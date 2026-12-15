@@ -1,4 +1,4 @@
-//! Linear interpolation: [`lerp`] of two floats, and [`Lerp`], the trait of a value that a
+//! Linear interpolation: [`lerp()`] of two floats, and [`Lerp`], the trait of a value that a
 //! [`Ramp`](crate::Ramp) can interpolate.
 
 use tutti_units::{Normalized, ReadPosition, Real, Samples};

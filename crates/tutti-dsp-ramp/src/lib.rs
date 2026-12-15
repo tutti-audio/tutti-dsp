@@ -8,7 +8,7 @@
 //! [`ReadPosition`](tutti_units::ReadPosition), or a set of coefficients. [`Steps`] says how long a
 //! ramp takes: a number of steps, or as many as keep its speed under a limit.
 //!
-//! [`lerp`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
+//! [`lerp()`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
 //! at a fractional position.
 //!
 //! The crate is `no_std` and depends only on `tutti-units`.
