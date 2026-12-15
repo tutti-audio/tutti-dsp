@@ -147,6 +147,21 @@ impl<T: Lerp> Ramp<T> {
 
     /// Advances by `frames` steps, stopping at the last. This is for reading one frame or a few at
     /// a time; use [`block`](Self::block) for a whole block.
+    ///
+    /// ```
+    /// use tutti_dsp_ramp::Ramp;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut ramp = Ramp::new(0.0f32).steps(Samples::new(4));
+    /// ramp.retarget(8.0);
+    /// // Step 2 of 4 can be read without stepping there.
+    /// assert_eq!(ramp.at(Samples::new(2)), 4.0);
+    /// ramp.advance(Samples::new(2));
+    /// assert_eq!(ramp.now(), 4.0);
+    /// // Advancing stops at the last step.
+    /// ramp.advance(Samples::new(10));
+    /// assert_eq!((ramp.now(), ramp.is_moving()), (8.0, false));
+    /// ```
     #[inline]
     pub fn advance(&mut self, frames: Samples) {
         self.k = if self.from == self.to {

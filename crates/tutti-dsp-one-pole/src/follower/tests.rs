@@ -2,7 +2,7 @@ use tutti_units::Real;
 use tutti_units::{SampleRate, Seconds};
 
 use super::*;
-use crate::testing::{BallisticsFigures, assert_close, wide_signal};
+use crate::testing::{assert_close, wide_signal};
 use tutti_units::Ballistics;
 
 // The tests other than the `f64` ones pin the `f32` instantiation, the session's audio format, so
@@ -123,6 +123,19 @@ fn the_edges_of_the_pair_are_the_instant_and_the_holding_pole() {
     assert!(slow.release.coefficient() < 1e-300);
 }
 
+/// The coefficients `(attack, release)` of the poles of `times` at `rate`.
+fn coefficients(times: Ballistics, rate: SampleRate) -> (f64, f64) {
+    (
+        Pole::<f64>::from_time_constant(times.attack(), rate).coefficient(),
+        Pole::<f64>::from_time_constant(times.release(), rate).coefficient(),
+    )
+}
+
+/// The coefficient of the pole of `tau` stepped every `step` seconds.
+fn over(tau: Seconds, step: Seconds) -> f64 {
+    Pole::<f64>::from_time_constant_over(tau, step).coefficient()
+}
+
 fn pair(attack: f64, release: f64) -> Ballistics {
     Ballistics::new(Seconds::new(attack), Seconds::new(release)).expect("a valid pair")
 }
@@ -132,7 +145,7 @@ fn pair(attack: f64, release: f64) -> Ballistics {
 /// once they are the closed form's `f32`.
 #[test]
 fn coeffs_are_one_minus_exp_of_minus_one_over_time_times_rate() {
-    let (attack, release) = pair(0.01, 0.1).to_coefficients(SampleRate::new(RATE).unwrap());
+    let (attack, release) = coefficients(pair(0.01, 0.1), SampleRate::new(RATE).unwrap());
     let closed = |t: f64| -(-1.0 / (t * RATE)).exp_m1();
     assert!(((attack - closed(0.01)) / attack).abs() < 1e-15, "{attack}");
     assert!(
@@ -145,22 +158,22 @@ fn coeffs_are_one_minus_exp_of_minus_one_over_time_times_rate() {
 
 /// A step of one sample of audio time is the per-sample coefficient.
 #[test]
-fn to_coefficient_over_one_sample_is_the_coefficient_at_that_rate() {
+fn the_over_form_of_one_sample_is_the_coefficient_at_that_rate() {
     let b = pair(0.01, 0.1);
-    let (attack, release) = b.to_coefficients(SampleRate::new(RATE).unwrap());
+    let (attack, release) = coefficients(b, SampleRate::new(RATE).unwrap());
     let dt = Seconds::new(1.0 / RATE);
-    assert!((b.to_coefficient_over(true, dt) - attack).abs() < 1e-9);
-    assert!((b.to_coefficient_over(false, dt) - release).abs() < 1e-9);
+    assert!((over(b.attack(), dt) - attack).abs() < 1e-9);
+    assert!((over(b.release(), dt) - release).abs() < 1e-9);
 }
 
 /// Over a step of one time constant a one-pole closes `1 - 1/e` of the gap, the attack's for
 /// a rising quantity and the release's for a falling one.
 #[test]
-fn to_coefficient_over_one_time_constant_closes_one_minus_inverse_e() {
+fn the_over_form_of_one_time_constant_closes_one_minus_inverse_e() {
     let b = pair(0.01, 0.1);
     let want = 1.0 - (-1.0f64).exp();
-    assert!((b.to_coefficient_over(true, Seconds::new(0.01)) - want).abs() < 1e-6);
-    assert!((b.to_coefficient_over(false, Seconds::new(0.1)) - want).abs() < 1e-6);
+    assert!((over(b.attack(), Seconds::new(0.01)) - want).abs() < 1e-6);
+    assert!((over(b.release(), Seconds::new(0.1)) - want).abs() < 1e-6);
 }
 
 /// The convention: an instant (zero) time is coefficient 1, closing the whole gap, and a
@@ -168,11 +181,8 @@ fn to_coefficient_over_one_time_constant_closes_one_minus_inverse_e() {
 #[test]
 fn a_zero_time_is_coefficient_one_and_a_zero_step_holds() {
     let b = pair(0.0, 0.0);
-    assert_eq!(
-        b.to_coefficients(SampleRate::new(RATE).unwrap()),
-        (1.0, 1.0)
-    );
-    assert_eq!(b.to_coefficient_over(true, Seconds::new(0.001)), 1.0);
-    assert_eq!(b.to_coefficient_over(false, Seconds::new(0.001)), 1.0);
-    assert_eq!(pair(0.1, 0.1).to_coefficient_over(true, Seconds::ZERO), 0.0);
+    assert_eq!(coefficients(b, SampleRate::new(RATE).unwrap()), (1.0, 1.0));
+    assert_eq!(over(b.attack(), Seconds::new(0.001)), 1.0);
+    assert_eq!(over(b.release(), Seconds::new(0.001)), 1.0);
+    assert_eq!(over(pair(0.1, 0.1).attack(), Seconds::ZERO), 0.0);
 }
