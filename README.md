@@ -11,6 +11,7 @@ Level 0, which depends on no other crate of this repository:
 | [`tutti-dsp-ramp`](crates/tutti-dsp-ramp) | A linear ramp that lands on its target in a set number of steps, read in closed form so that the values do not depend on the block size; linear and cubic interpolation. Depends on `tutti-units` and `libm`. |
 | [`tutti-dsp-one-pole`](crates/tutti-dsp-one-pole) | The one-pole smoother with error feedback and the attack and release follower. Depends on `tutti-units` and `libm`. |
 | [`tutti-dsp-oscillator`](crates/tutti-dsp-oscillator) | A band-limited sine, saw, square and triangle oscillator from an exact phase. Depends on `tutti-units` and `tutti-buffers`. |
+| [`tutti-dsp-spectrum`](crates/tutti-dsp-spectrum) | Typed spectral data: one frame, a frames by columns grid, and the column axis (frequency bin, pitch class, coefficient, band) in the type; the magnitude and phase of a bin. Depends on `tutti-units`, `libm`, `thiserror` and `num-complex`. |
 
 Later levels (filters, delays, dynamics, reverbs, analysis and the rest) are built on these as they are written. [`pending/`](pending) holds code of the first level-0 build that belongs to one of them; it is not part of the workspace.
 
