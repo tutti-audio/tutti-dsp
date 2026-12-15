@@ -83,7 +83,7 @@ fn the_f32_follower_takes_the_same_one_step_values() {
 }
 
 /// The attack's pole is the one taken while the target is above the value, and the release's
-/// otherwise, equal included: a state at its target is released, so a held level decays.
+/// otherwise, equal included: a state at its target is released, so a constant level decays.
 #[test]
 fn a_target_above_the_value_attacks_and_any_other_releases() {
     let times = Ballistics::new(Seconds::ZERO, Seconds::new(f64::MAX)).unwrap();
@@ -96,7 +96,7 @@ fn a_target_above_the_value_attacks_and_any_other_releases() {
     assert_eq!(
         follower.step(&mut Smoothed::at(0.5), 0.25),
         0.5,
-        "held release"
+        "release that does not move"
     );
     assert_eq!(follower.step(&mut Smoothed::at(0.5), 0.5), 0.5);
 }

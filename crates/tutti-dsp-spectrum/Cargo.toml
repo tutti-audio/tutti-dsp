@@ -7,7 +7,7 @@ description = "Typed views of spectral data: one frame, a frames by columns grid
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "spectrum", "fft", "no_std"]
+keywords = ["audio", "dsp", "spectrum", "spectrogram", "no_std"]
 categories = ["multimedia::audio", "no-std"]
 exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 
@@ -37,7 +37,3 @@ criterion = "0.8"
 [[bench]]
 name = "magnitude"
 harness = false
-
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = ["--cfg", "docsrs"]

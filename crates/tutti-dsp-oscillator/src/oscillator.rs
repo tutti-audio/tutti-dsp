@@ -3,7 +3,7 @@
 //! The phase is a [`RunningPhase`], a 64-bit integer count of `2^-64` cycles, so it does not
 //! accumulate floating-point drift however long the oscillator runs. In the formulas below `p` is
 //! the phase in cycles, `0 <= p < 1`, taken from its top bits as far as the float the wave is
-//! computed in holds.
+//! computed in has digits.
 //!
 //! A sine is `sin(2πp)`, with its argument reduced from the exact count to the nearest quarter
 //! cycle. The saw, square and triangle are the plain closed forms (`2p - 1`; `+1` then `-1`;
@@ -59,7 +59,7 @@ fn blamp<F: Real>(x: F) -> F {
 /// How far `phase` is from the discontinuity at the phase count `edge`, in steps of `step`
 /// (`-1..1`), when it is within one step of it. The distance is the wrapping difference of two
 /// exact counts and the quotient is formed from counts, so the position is exact whatever
-/// the width of `F`, which it crosses into once.
+/// the width of `F`, to which it is converted once.
 #[inline]
 fn near<F: Real>(phase: RunningPhase, edge: u64, step: PhaseStep) -> Option<F> {
     let distance = i128::from(phase.get().wrapping_sub(edge) as i64);
@@ -68,7 +68,7 @@ fn near<F: Real>(phase: RunningPhase, edge: u64, step: PhaseStep) -> Option<F> {
 }
 
 /// `sin(2πp)` for the running phase `p`, in `F`: the phase is reduced to the nearest quarter
-/// cycle and the offset from it, a signed count, crosses into `F` as an angle in `-π/4..π/4`
+/// cycle and the offset from it, a signed count, is converted to `F` as an angle in `-π/4..π/4`
 /// with full relative precision, so the sine's zeros are exact to the width of `F` at any
 /// phase.
 #[inline]

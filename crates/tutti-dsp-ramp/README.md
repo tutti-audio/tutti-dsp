@@ -15,7 +15,7 @@ let values: Vec<f32> = gain.block(Samples::new(6)).collect();
 assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
 ```
 
-The crate is `no_std`, has no `unsafe`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) only. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
+The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) only. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
 
 ## Minimum Rust version
 

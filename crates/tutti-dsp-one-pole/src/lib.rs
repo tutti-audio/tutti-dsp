@@ -1,7 +1,7 @@
 //! One-pole low-pass filtering, also called exponential smoothing: each step moves a value a
 //! fixed fraction of the way to its target.
 //!
-//! A [`Pole`] holds that fraction, built from a time constant, a cutoff frequency or a
+//! A [`Pole`] is that fraction, built from a time constant, a cutoff frequency or a
 //! coefficient. A [`Smoothed`] is the value being moved; it also carries the rounding error of each
 //! step into the next, so even a time constant of minutes converges in `f32`, and it ignores a
 //! target that is not finite. A [`Follower`] uses one pole when the target is above the value and

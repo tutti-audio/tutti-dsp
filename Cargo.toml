@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# Equals the pinned development toolchain in `rust-toolchain.toml`.
+# The development toolchain pinned in `rust-toolchain.toml`; not a measured minimum.
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tutti-audio/tutti-dsp"
@@ -14,9 +14,7 @@ repository = "https://github.com/tutti-audio/tutti-dsp"
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 
-# `cfg(docsrs)` (docs.rs) is set from outside the build.
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
 missing_docs = "warn"
 missing_debug_implementations = "deny"
 unreachable_pub = "deny"

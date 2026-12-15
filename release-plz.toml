@@ -2,12 +2,12 @@
 # crates that changed, checks each bump with cargo-semver-checks, and publishes
 # the crates in dependency order once that PR merges.
 #
-# Order: every crate here depends on `tutti-units` and `tutti-buffers`, git dependencies until
-# those crates are published, and crates.io refuses a crate with a git dependency. tutti-units
-# (and tutti-rt, which it needs) and then tutti-buffers are published first; only then can these be.
-# The three level-0 crates (`tutti-dsp-ramp`, `tutti-dsp-one-pole`, `tutti-dsp-oscillator`) depend on
-# no crate of this repository, so release-plz publishes them in any order; a crate of a later level
-# is published after the crates it names.
+# Order: every crate here depends on `tutti-units`, a git dependency until it is published, and
+# crates.io refuses a crate with a git dependency. tutti-units (and tutti-rt, which it needs) is
+# published first; only then can these be. The four level-0 crates (`tutti-dsp-ramp`,
+# `tutti-dsp-one-pole`, `tutti-dsp-oscillator`, `tutti-dsp-spectrum`) depend on no crate of this
+# repository, so release-plz publishes them in any order; a crate of a later level is published
+# after the crates it names.
 [workspace]
 changelog_update = true
 semver_check = true

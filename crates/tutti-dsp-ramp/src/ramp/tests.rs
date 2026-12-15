@@ -74,7 +74,7 @@ fn a_step_reads_the_closed_form_and_lands_on_the_target() {
     assert_eq!((g.k, g.now()), (8, 10.0));
 }
 
-/// A new target starts from the value in flight, not from the old start or target.
+/// A new target starts from the current value, not from the old start or target.
 #[test]
 fn a_retarget_mid_flight_starts_from_the_value_in_flight() {
     let mut g = Ramp::new(0.0f32).steps(samples(4));

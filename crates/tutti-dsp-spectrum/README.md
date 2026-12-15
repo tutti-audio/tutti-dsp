@@ -16,7 +16,7 @@ let peaks: Vec<f32> = grid.rows().map(|row| row.iter().copied().fold(0.0, f32::m
 assert_eq!(peaks, [0.0, 1.0]);
 ```
 
-The crate is `no_std` (with `alloc` for the owned grid), has no `unsafe`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), `libm`, `thiserror` and `num-complex`. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
+The crate is `no_std` (with `alloc` for the owned grid), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), `libm`, `thiserror` and `num-complex`. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
 
 ## Minimum Rust version
 

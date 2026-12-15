@@ -15,7 +15,7 @@ assert_eq!(osc.tick(step), 0.0);
 assert!((osc.tick(step) - 1.0).abs() < 1e-6); // 12 kHz at 48 kHz is a quarter cycle per sample
 ```
 
-The crate is `no_std`, has no `unsafe`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) only, a git dependency pinned by revision until it is on crates.io.
+The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) only, a git dependency pinned by revision until it is on crates.io.
 
 ## Minimum Rust version
 

@@ -24,7 +24,7 @@ fn an_f64_pole_follows_the_closed_form_of_the_one_pole() {
 }
 
 /// The `f32` step closes the coefficient of the gap: a tenth of the way up from 0 is `0.1_f32`'s
-/// product, the full gap at 1 is the target, and none at 0 holds.
+/// product, the full gap at 1 is the target, and none at 0 stays put.
 #[test]
 fn an_f32_step_closes_the_coefficient_of_the_gap() {
     let step = |from: f32, to: f32, c: f64| {
@@ -61,14 +61,17 @@ fn a_coefficient_is_kept_to_one_half_and_its_complement_beyond() {
 #[test]
 fn a_pole_leaves_its_exponential_to_one_half_and_closes_its_complement_beyond() {
     let frames = |n: f64| Seconds::new(n / RATE);
-    assert_eq!(
-        Pole::<f64>::from_time_constant(frames(1.0), rate()),
-        Pole::Decay((-1.0f64).exp())
-    );
-    assert_eq!(
-        Pole::<f64>::from_time_constant(frames(3.0), rate()),
-        Pole::Coefficient(-(-1.0f64 / 3.0).exp_m1())
-    );
+    // The figures are compared to the closed forms to a few ulps, since the closed forms here are
+    // the platform's functions and the pole's are `libm`'s.
+    let ulps = |got: f64, want: f64| (got - want).abs() <= 4.0 * f64::EPSILON * want.abs();
+    let Pole::Decay(r) = Pole::<f64>::from_time_constant(frames(1.0), rate()) else {
+        panic!("a time constant of one frame decays")
+    };
+    assert!(ulps(r, (-1.0f64).exp()), "{r}");
+    let Pole::Coefficient(c) = Pole::<f64>::from_time_constant(frames(3.0), rate()) else {
+        panic!("a time constant of three frames closes")
+    };
+    assert!(ulps(c, -(-1.0f64 / 3.0).exp_m1()), "{c}");
     assert_eq!(
         Pole::<f64>::from_time_constant(Seconds::ZERO, rate()),
         Pole::<f64>::INSTANT
@@ -127,7 +130,10 @@ fn a_cutoff_not_above_zero_holds() {
         );
     }
     let one_frame = Pole::<f64>::from_cutoff(Hz::new(48_000.0 / core::f64::consts::TAU), rate);
-    assert_eq!(one_frame, Pole::Decay((-1.0f64).exp()));
+    let Pole::Decay(r) = one_frame else {
+        panic!("a cutoff of fs / 2 pi decays")
+    };
+    assert!((r - (-1.0f64).exp()).abs() <= 4.0 * f64::EPSILON, "{r}");
 }
 
 /// A target that is NaN or infinite is ignored in both forms: the value stays where it was and the
@@ -202,7 +208,7 @@ fn an_f32_sub_frame_time_constant_keeps_its_retained_fraction_where_the_coeffici
 /// An f32 one-pole of 100 s and of 300 s at 192 kHz (coefficients `5.2e-8` and `1.7e-8`, under
 /// `2^-24`) reaches `1 - 1/e` of a unit step after `tau * rate` frames to within one frame's
 /// advance, `c / e`, plus the value's own rounding, `2^-24`, because the part of each step the
-/// value's ulp drops is carried into the next. The same recurrence with that part dropped,
+/// value's ulp rounds off is carried into the next. The same recurrence without that part,
 /// `s + c (1 - s)` in f32, adds less than half an ulp of the value from `s = 1/2` on and stalls
 /// there, `0.13` short.
 #[test]
@@ -340,14 +346,15 @@ fn the_one_pole_coefficients_are_the_closed_form_in_f64() {
     }
 }
 
-/// **The leave of a one-pole is `exp(-1 / (τ rate))`, held to the exponential's digits**: a time
+/// **The decay of a one-pole is `exp(-1 / (τ rate))`, to the exponential's digits**: a time
 /// constant of a twentieth of a frame leaves `exp(-20) = 2.06e-9` of the gap, and instant and
 /// holding times are 0 and 1.
 #[test]
 fn one_pole_leave_is_the_exponential_and_is_not_cancelled() {
     let sr = SampleRate::HZ_48000;
     let tau = Seconds::new(0.05 / 48_000.0);
-    assert_eq!(tau.to_one_pole_decay(sr), (-20.0f64).exp());
+    let want = (-20.0f64).exp();
+    assert!((tau.to_one_pole_decay(sr) - want).abs() <= 4.0 * f64::EPSILON * want);
     for t in [0.0, -1.0, f64::NAN, f64::NEG_INFINITY] {
         assert_eq!(Seconds::new(t).to_one_pole_decay(sr), 0.0, "τ {t}");
     }
