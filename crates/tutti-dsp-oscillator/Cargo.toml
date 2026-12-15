@@ -1,0 +1,31 @@
+[package]
+name = "tutti-dsp-oscillator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A band-limited oscillator: sine, saw, square and triangle from an exact 64-bit phase, with PolyBLEP and PolyBLAMP at the discontinuities, in f32 or f64"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "oscillator", "polyblep", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `SampleRate` and the exact phase types (`RunningPhase`, `PhaseStep`).
+tutti-units.workspace = true
+# `Float`, the `f32` or `f64` the wave is computed in, and its `from_phase` conversion.
+tutti-buffers.workspace = true
+
+[dev-dependencies]
+# The reference sine of the tests, pure Rust.
+libm.workspace = true
+# The allocation gate of `tick`: the test binary installs `AllocDisabler`.
+assert_no_alloc = { version = "1.1.2", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
