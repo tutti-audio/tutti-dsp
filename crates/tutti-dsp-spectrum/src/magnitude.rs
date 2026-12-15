@@ -1,7 +1,7 @@
 //! The magnitude and the phase of a bin.
 
 use num_complex::Complex;
-use tutti_units::Real;
+use tutti_units::{Radians, Real};
 
 /// The magnitude of a bin, `hypot(re, im)`, widened to `f64`.
 ///
@@ -26,12 +26,12 @@ pub fn magnitude<F: Real>(bin: Complex<F>) -> f64 {
 /// ```
 /// use tutti_dsp_spectrum::{Complex, phase};
 ///
-/// assert_eq!(phase(Complex::new(0.0f64, 1.0)), core::f64::consts::FRAC_PI_2);
+/// assert_eq!(phase(Complex::new(0.0f64, 1.0)).get(), core::f64::consts::FRAC_PI_2);
 /// ```
 #[inline]
 #[must_use]
-pub fn phase<F: Real>(bin: Complex<F>) -> f64 {
-    libm::atan2(bin.im.into(), bin.re.into())
+pub fn phase<F: Real>(bin: Complex<F>) -> Radians {
+    Radians::new(libm::atan2(bin.im.into(), bin.re.into()))
 }
 
 #[cfg(test)]

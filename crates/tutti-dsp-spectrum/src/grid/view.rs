@@ -1,7 +1,7 @@
 //! [`GridView`], a read-only view of a grid, and [`Rows`], its frames.
 
 use core::marker::PhantomData;
-use core::ops::RangeBounds;
+use core::ops::{Index, RangeBounds};
 
 use super::{matches_shape, whole_frames};
 use crate::range::resolve;
@@ -22,7 +22,7 @@ use crate::{Axis, ColumnCount, ColumnIndex, Dynamic, FrameCount, FrameIndex, Gri
 /// assert_eq!(grid.row(FrameIndex::new(0)).as_slice(), &[0, 1, 2, 3]);
 /// # Ok::<(), tutti_dsp_spectrum::GridError>(())
 /// ```
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct GridView<'a, T, C: Axis = crate::Bin> {
     pub(super) data: &'a [T],
     pub(super) frames: FrameCount,
@@ -195,6 +195,30 @@ impl<'a, T, C: Dynamic> GridView<'a, T, C> {
             frames: FrameCount::new(range.len()),
             columns: self.columns,
         }
+    }
+}
+
+impl<T, C: Axis> Index<(FrameIndex, ColumnIndex<C>)> for GridView<'_, T, C> {
+    type Output = T;
+
+    /// The value at `(frame, column)`.
+    ///
+    /// # Panics
+    ///
+    /// If either coordinate is out of range.
+    #[inline]
+    #[track_caller]
+    fn index(&self, (frame, column): (FrameIndex, ColumnIndex<C>)) -> &T {
+        self.at(frame, column)
+    }
+}
+
+impl<'a, T, C: Axis> IntoIterator for &GridView<'a, T, C> {
+    type Item = Spectrum<'a, T, C>;
+    type IntoIter = Rows<'a, T, C>;
+
+    fn into_iter(self) -> Rows<'a, T, C> {
+        self.rows()
     }
 }
 

@@ -49,7 +49,11 @@ fn magnitudes(c: &mut Criterion) {
         b.iter(|| f64s.iter().map(|&bin| black_box(bin).norm()).sum::<f64>());
     });
     group.bench_function("f64_libm_atan2", |b| {
-        b.iter(|| f64s.iter().map(|&bin| phase(black_box(bin))).sum::<f64>());
+        b.iter(|| {
+            f64s.iter()
+                .map(|&bin| phase(black_box(bin)).get())
+                .sum::<f64>()
+        });
     });
     group.bench_function("f64_complex_arg", |b| {
         b.iter(|| f64s.iter().map(|&bin| black_box(bin).arg()).sum::<f64>());

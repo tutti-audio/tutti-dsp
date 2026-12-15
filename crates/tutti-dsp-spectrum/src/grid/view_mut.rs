@@ -1,6 +1,7 @@
 //! [`GridViewMut`], a writable view of a grid, and [`RowsMut`], its frames.
 
 use core::marker::PhantomData;
+use core::ops::{Index, IndexMut};
 
 use super::{matches_shape, whole_frames};
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
 
 /// A frames by columns grid borrowed writable: the same shape as [`GridView`], the values
 /// writable. The shape is fixed; writing changes values, never the length.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct GridViewMut<'a, T, C: Axis = crate::Bin> {
     pub(super) data: &'a mut [T],
     pub(super) frames: FrameCount,
@@ -177,6 +178,42 @@ impl<T, C: Axis> DoubleEndedIterator for RowsMut<'_, T, C> {
 }
 
 impl<T, C: Axis> ExactSizeIterator for RowsMut<'_, T, C> {}
+
+impl<T, C: Axis> Index<(FrameIndex, ColumnIndex<C>)> for GridViewMut<'_, T, C> {
+    type Output = T;
+
+    /// The value at `(frame, column)`.
+    ///
+    /// # Panics
+    ///
+    /// If either coordinate is out of range.
+    #[inline]
+    #[track_caller]
+    fn index(&self, (frame, column): (FrameIndex, ColumnIndex<C>)) -> &T {
+        if frame.get() >= self.frames.get() || column.get() >= self.columns.get() {
+            panic!(
+                "grid index ({frame}, {column}) is outside {}x{}",
+                self.frames, self.columns
+            );
+        }
+        &self.data[frame.get() * self.columns.get() + column.get()]
+    }
+}
+
+impl<T, C: Axis> IndexMut<(FrameIndex, ColumnIndex<C>)> for GridViewMut<'_, T, C> {
+    /// # Panics
+    ///
+    /// If either coordinate is out of range.
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, (frame, column): (FrameIndex, ColumnIndex<C>)) -> &mut T {
+        let (frames, columns) = (self.frames, self.columns);
+        match self.get_mut(frame, column) {
+            Some(value) => value,
+            None => panic!("grid index ({frame}, {column}) is outside {frames}x{columns}"),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;

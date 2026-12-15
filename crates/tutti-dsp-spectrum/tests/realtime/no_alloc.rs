@@ -22,7 +22,7 @@ fn a_spectrogram_is_walked_and_measured_without_allocating() {
             let view = spectrogram.as_view();
             for (row, mut out) in view.rows().zip(magnitudes.rows_mut()) {
                 for (bin, y) in row.iter().zip(out.iter_mut()) {
-                    *y = magnitude(*bin) + phase(*bin) * 0.0;
+                    *y = magnitude(*bin) + phase(*bin).get() * 0.0;
                 }
             }
             for (row, mut band) in magnitudes.rows().zip(bands.rows_mut()) {
@@ -31,7 +31,7 @@ fn a_spectrogram_is_walked_and_measured_without_allocating() {
                 }
             }
             let _ = GridView::new(magnitudes.as_slice(), bins).unwrap();
-            let _ = bands.at(FrameIndex::new(15), ColumnIndex::new(7));
+            let _ = bands[(FrameIndex::new(15), ColumnIndex::new(7))];
         }
     });
     assert!(bands.as_slice().iter().all(|&v| v > 0.0));

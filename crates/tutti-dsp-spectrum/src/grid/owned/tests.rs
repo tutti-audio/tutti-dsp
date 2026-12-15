@@ -67,7 +67,7 @@ fn a_map_keeps_the_shape() {
     let g = grid();
     let doubled = g.map(|&v| f64::from(v) * 2.0);
     assert!(g.has_same_shape(&doubled));
-    assert_eq!(*doubled.at(f(2), b(3)), 46.0);
+    assert_eq!(doubled[(f(2), b(3))], 46.0);
 }
 
 /// A frame appended must be as wide as the grid; the grid is unchanged by a refusal.
@@ -85,7 +85,7 @@ fn a_pushed_row_must_have_the_grids_width() {
     assert_eq!(g.frames(), frames(3));
     g.push_row(Spectrum::new(&[30, 31, 32, 33])).unwrap();
     assert_eq!(g.frames(), frames(4));
-    assert_eq!(*g.at(f(3), b(3)), 33);
+    assert_eq!(g[(f(3), b(3))], 33);
 }
 
 /// A chroma grid's width is the type's: twelve columns, or the grid is refused. A count of
@@ -120,4 +120,45 @@ fn a_chroma_grid_is_twelve_columns_wide_or_it_is_refused() {
 #[should_panic(expected = "frames * columns fits in a usize")]
 fn filled_refuses_a_shape_whose_product_overflows() {
     let _ = Grid::filled(0u8, frames(usize::MAX), bins(2));
+}
+
+/// A grid is indexed by `(frame, column)` as a slice is by a number: a value out of range on its
+/// own axis panics, though its flat offset is inside the data.
+#[test]
+fn a_grid_is_indexed_by_a_frame_and_a_column() {
+    let mut g = grid();
+    assert_eq!(g[(f(2), b(3))], 23);
+    g[(f(1), b(2))] = 99;
+    assert_eq!(g.as_slice()[6], 99);
+    let caught = std::panic::catch_unwind(|| grid()[(f(1), b(4))]);
+    assert!(caught.is_err(), "bin 4 of 4 is not frame 2's first value");
+    let caught = std::panic::catch_unwind(|| {
+        let mut g = grid();
+        g[(f(3), b(0))] = 0;
+    });
+    assert!(caught.is_err());
+}
+
+/// `for row in &grid` walks the frames, and `for row in &mut grid` writes them.
+#[test]
+fn a_grid_walks_its_frames_in_a_for_loop() {
+    let mut g = grid();
+    let firsts: Vec<i32> = (&g).into_iter().map(|row| row.as_slice()[0]).collect();
+    assert_eq!(firsts, [0, 10, 20]);
+    for (n, mut row) in (&mut g).into_iter().enumerate() {
+        row.fill(n as i32);
+    }
+    assert_eq!(g.as_slice(), &[0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]);
+}
+
+/// Equal grids hash equal, so a grid can key a map.
+#[test]
+fn equal_grids_hash_equal() {
+    use std::hash::{BuildHasher, RandomState};
+    let state = RandomState::new();
+    let (a, c) = (grid(), grid());
+    assert_eq!(state.hash_one(&a), state.hash_one(&c));
+    let mut d = grid();
+    d[(f(0), b(0))] = -1;
+    assert_ne!(state.hash_one(&a), state.hash_one(&d));
 }

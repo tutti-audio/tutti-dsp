@@ -21,7 +21,7 @@ use crate::{Axis, Bin, ColumnCount, ColumnIndex, Dynamic, GridError, PitchClass}
 /// assert_eq!(frame.get(ColumnIndex::new(2)), Some(&1.0));
 /// assert_eq!(frame.get(ColumnIndex::new(4)), None);
 /// ```
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Spectrum<'a, T, C: Axis = Bin> {
     data: &'a [T],
     axis: PhantomData<fn() -> C>,
@@ -155,7 +155,7 @@ impl<'a, T, C: Axis> IntoIterator for Spectrum<'a, T, C> {
 /// frame.fill(1.0);
 /// assert_eq!(out, [1.0; 13]);
 /// ```
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SpectrumMut<'a, T, C: Axis = Bin> {
     data: &'a mut [T],
     axis: PhantomData<fn() -> C>,
@@ -280,6 +280,15 @@ impl<'a, T> SpectrumMut<'a, T, PitchClass> {
     #[must_use]
     pub const fn of_classes(classes: &'a mut [T; 12]) -> Self {
         Self::of_row(classes.as_mut_slice())
+    }
+}
+
+impl<'a, T, C: Axis> IntoIterator for &'a mut SpectrumMut<'_, T, C> {
+    type Item = &'a mut T;
+    type IntoIter = core::slice::IterMut<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.data.iter_mut()
     }
 }
 

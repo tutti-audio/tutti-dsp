@@ -21,7 +21,7 @@ mod sealed {
 ///
 /// let grid = Grid::<f32, Bin>::new(vec![0.0; 8], ColumnCount::new(4)).unwrap();
 /// // The frame and the column are the wrong way round.
-/// let _ = grid.at(ColumnIndex::new(0), FrameIndex::new(1));
+/// let _ = grid[(ColumnIndex::new(0), FrameIndex::new(1))];
 /// ```
 ///
 /// A grid of pitch classes is not a grid of bins:

@@ -6,7 +6,7 @@ use crate::grid::testing::{b, bins, f, frames, grid};
 fn mutation_goes_through_the_same_coordinates() {
     let mut g = grid();
     *g.get_mut(f(1), b(2)).unwrap() = 99;
-    assert_eq!(*g.at(f(1), b(2)), 99);
+    assert_eq!(g[(f(1), b(2))], 99);
     assert!(g.get_mut(f(1), b(4)).is_none());
     assert!(g.get_mut(f(3), b(0)).is_none());
 

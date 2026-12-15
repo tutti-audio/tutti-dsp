@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use core::marker::PhantomData;
+use core::ops::{Index, IndexMut};
 
 use super::{matches_shape, whole_frames};
 use crate::{
@@ -16,10 +17,10 @@ use crate::{
 ///
 /// let mut mel = Grid::<f64, Band>::filled(0.0, FrameCount::new(3), ColumnCount::new(40));
 /// *mel.get_mut(FrameIndex::new(1), ColumnIndex::new(7)).unwrap() = 0.5;
-/// assert_eq!(mel.at(FrameIndex::new(1), ColumnIndex::new(7)), &0.5);
+/// assert_eq!(mel[(FrameIndex::new(1), ColumnIndex::new(7))], 0.5);
 /// assert_eq!(mel.as_slice().len(), 120);
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Grid<T, C: Axis = crate::Bin> {
     data: Vec<T>,
     frames: FrameCount,
@@ -180,18 +181,6 @@ impl<T, C: Axis> Grid<T, C> {
         })
     }
 
-    /// The value at `(frame, column)`.
-    ///
-    /// # Panics
-    ///
-    /// If either coordinate is out of range. [`get`](Self::get) checks instead.
-    #[inline]
-    #[must_use]
-    #[track_caller]
-    pub fn at(&self, frame: FrameIndex, column: ColumnIndex<C>) -> &T {
-        self.as_view().at(frame, column)
-    }
-
     /// The value at `(frame, column)`, or `None` if either coordinate is out of range on its own
     /// axis.
     #[inline]
@@ -273,6 +262,60 @@ impl<T, C: Axis> Grid<T, C> {
     #[must_use]
     pub fn has_same_shape<U>(&self, other: &Grid<U, C>) -> bool {
         self.frames == other.frames && self.columns == other.columns
+    }
+}
+
+impl<T, C: Axis> Index<(FrameIndex, ColumnIndex<C>)> for Grid<T, C> {
+    type Output = T;
+
+    /// The value at `(frame, column)`.
+    ///
+    /// # Panics
+    ///
+    /// If either coordinate is out of range. [`get`](Grid::get) checks instead.
+    #[inline]
+    #[track_caller]
+    fn index(&self, (frame, column): (FrameIndex, ColumnIndex<C>)) -> &T {
+        match self.get(frame, column) {
+            Some(value) => value,
+            None => panic!(
+                "grid index ({frame}, {column}) is outside {}x{}",
+                self.frames, self.columns
+            ),
+        }
+    }
+}
+
+impl<T, C: Axis> IndexMut<(FrameIndex, ColumnIndex<C>)> for Grid<T, C> {
+    /// # Panics
+    ///
+    /// If either coordinate is out of range.
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, (frame, column): (FrameIndex, ColumnIndex<C>)) -> &mut T {
+        let (frames, columns) = (self.frames, self.columns);
+        match self.get_mut(frame, column) {
+            Some(value) => value,
+            None => panic!("grid index ({frame}, {column}) is outside {frames}x{columns}"),
+        }
+    }
+}
+
+impl<'a, T, C: Axis> IntoIterator for &'a Grid<T, C> {
+    type Item = Spectrum<'a, T, C>;
+    type IntoIter = Rows<'a, T, C>;
+
+    fn into_iter(self) -> Rows<'a, T, C> {
+        self.rows()
+    }
+}
+
+impl<'a, T, C: Axis> IntoIterator for &'a mut Grid<T, C> {
+    type Item = SpectrumMut<'a, T, C>;
+    type IntoIter = RowsMut<'a, T, C>;
+
+    fn into_iter(self) -> RowsMut<'a, T, C> {
+        self.rows_mut()
     }
 }
 
