@@ -6,6 +6,10 @@ workspace and are not compiled here. Each is the redone code with its tests as t
 
 | File | Items | Destination | Tests |
 |---|---|---|---|
+| `block.rs` | `BlockMismatch`, `expect_widths`, `expect_output` | proposed for tutti-buffers beside `Block`, waiting on the owner | 9 (one file for the five items) |
+| `block.rs` | `expect_key` | the dynamics crate, its only users | (shared) |
+| `block.rs` | `tick_channels` | the delay crate (comb, Karplus-Strong, waveguide use it), or replaced there by a zip of the input and output planes | (shared) |
+| `block.rs` | `all_finite` | candidate to drop: a runner can inline `iter().all(|v| v.is_finite())` | (shared) |
 | `lti.rs` | `Lti`, `TAIL_FLOOR` | the filter crate | 4 |
 | `newton.rs` | `NEWTON_CAP`, `newton`, `newton_warm` | the filter crate | 6 |
 | `key_levels.rs` | `key_levels` | the dynamics crate | 3 |
@@ -14,7 +18,7 @@ workspace and are not compiled here. Each is the redone code with its tests as t
 | `parabolic_peak.rs` | `ParabolicPeak`, `parabolic_peak` | the analysis crate | 3 |
 | `control_rate.rs` | `COEFF_INTERVAL`, `GAIN_RAMP` | candidate to drop: decide with the level-1 code | 2 |
 
-`lti.rs` needs `num-complex` and `tutti-buffers`; `newton.rs` `tutti-buffers`; `key_levels.rs`
+`block.rs` needs `tutti-buffers`, `tutti-units` and `thiserror`; its tests are one file of 9 tests for the five items together. `lti.rs` needs `num-complex` and `tutti-buffers`; `newton.rs` `tutti-buffers`; `key_levels.rs`
 `tutti-buffers`; `bs1770_loudness.rs` `tutti-buffers`, `tutti-units` and `thiserror`; `rms.rs`
 `tutti-buffers`, `tutti-units` and `libm`; `parabolic_peak.rs` `tutti-buffers`;
 `control_rate.rs` `tutti-units`. The tests of `key_levels.rs` and `rms.rs` use only those crates.
