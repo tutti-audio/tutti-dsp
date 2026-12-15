@@ -13,8 +13,10 @@
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod interp;
+mod hermite;
+mod lerp;
 mod ramp;
 
-pub use interp::{cubic_hermite, lerp};
-pub use ramp::{Lerp, Ramp, RampBlock, Steps};
+pub use hermite::cubic_hermite;
+pub use lerp::{Lerp, lerp};
+pub use ramp::{Ramp, RampBlock, Steps};

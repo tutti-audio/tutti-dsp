@@ -191,10 +191,3 @@ fn a_position_ramp_retargeted_by_rate_takes_the_distance_over_the_rate_in_steps(
     back.retarget_position(at(90_u64 << 32), Steps::Fixed(samples(10)));
     assert_eq!(back.at(samples(5)).get(), 95_u64 << 32);
 }
-
-#[test]
-fn a_ramp_step_past_the_end_reads_the_far_end_in_either_direction() {
-    let (a, b) = (at(100), at(900));
-    assert_eq!(a.lerp(&b, 50, 8), b);
-    assert_eq!(b.lerp(&a, 50, 8), a);
-}

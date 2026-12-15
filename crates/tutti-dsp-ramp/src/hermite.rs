@@ -1,24 +1,6 @@
-//! Interpolation: the linear blend [`lerp`] and the Catmull-Rom cubic [`cubic_hermite`] a delay
-//! line and a sampler read between taps with.
+//! Cubic Hermite interpolation with Catmull-Rom tangents.
 
 use tutti_units::Real;
-
-/// The linear blend of `a` toward `b` at `t`, `a (1 - t) + b t`: exactly `a` at `t = 0` and exactly
-/// `b` at `t = 1`, where `a + (b - a) t` rounds off `b`. Monotone between the ends for `t` in
-/// `0..=1`. One expression, so every blend rounds the same way.
-///
-/// ```
-/// use tutti_dsp_ramp::lerp;
-///
-/// assert_eq!(lerp(0.1_f32, 0.7, 0.0), 0.1);
-/// assert_eq!(lerp(0.1_f32, 0.7, 1.0), 0.7);
-/// assert_eq!(lerp(2.0_f64, 4.0, 0.5), 3.0);
-/// ```
-#[inline]
-#[must_use]
-pub fn lerp<F: Real>(a: F, b: F, t: F) -> F {
-    a * (F::ONE - t) + b * t
-}
 
 /// Catmull-Rom cubic Hermite interpolation (Catmull and Rom, 1974) across four consecutive taps.
 ///
