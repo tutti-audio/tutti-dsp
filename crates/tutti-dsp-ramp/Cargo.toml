@@ -1,0 +1,36 @@
+[package]
+name = "tutti-dsp-ramp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A linear ramp that lands on its target in a set number of steps, read in closed form and block-size independent, with linear and cubic interpolation"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "ramp", "interpolation", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Samples`, `Normalized` and `ReadPosition`, and `Real`, the float math the ramp is generic over.
+tutti-units.workspace = true
+# `ceil` for the number of steps of a ramp by rate, pure Rust so a result does not depend on the
+# platform's C math library.
+libm.workspace = true
+
+[dev-dependencies]
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc = { version = "1.1.2", default-features = false }
+# The ramp read bench.
+criterion = "0.8"
+
+[[bench]]
+name = "ramp"
+harness = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
