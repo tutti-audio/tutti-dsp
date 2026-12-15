@@ -62,13 +62,22 @@ impl<T, C: Axis> Grid<T, C> {
     }
 
     /// A grid of `frames` frames of `columns` columns, every value a copy of `value`.
+    ///
+    /// # Panics
+    ///
+    /// If `frames * columns` does not fit in a `usize`, or on allocation failure.
     #[must_use]
+    #[track_caller]
     pub fn filled(value: T, frames: FrameCount, columns: ColumnCount<C>) -> Self
     where
         T: Clone,
     {
+        let len = frames
+            .get()
+            .checked_mul(columns.get())
+            .expect("frames * columns fits in a usize");
         Self {
-            data: alloc::vec![value; frames.get() * columns.get()],
+            data: alloc::vec![value; len],
             frames,
             columns,
         }

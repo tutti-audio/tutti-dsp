@@ -113,3 +113,11 @@ fn a_chroma_grid_is_twelve_columns_wide_or_it_is_refused() {
     assert_eq!(chroma.row(f(1)).len(), twelve);
     assert_eq!(chroma.rows().map(|row| row.len().get()).sum::<usize>(), 24);
 }
+
+/// A shape whose value count overflows `usize` is refused, where an unchecked product would wrap
+/// in a release build and allocate the wrong size.
+#[test]
+#[should_panic(expected = "frames * columns fits in a usize")]
+fn filled_refuses_a_shape_whose_product_overflows() {
+    let _ = Grid::filled(0u8, frames(usize::MAX), bins(2));
+}
