@@ -44,7 +44,7 @@ mod magnitude;
 mod range;
 mod spectrum;
 
-pub use axis::{Axis, Band, Bin, Coefficient, Open, PitchClass};
+pub use axis::{Axis, Band, Bin, Coefficient, Dynamic, PitchClass};
 pub use column::{ColumnCount, ColumnIndex};
 pub use error::GridError;
 pub use frame::{FrameCount, FrameIndex};

@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 use core::ops::{Index, IndexMut, RangeBounds};
 
 use crate::range::resolve;
-use crate::{Axis, Bin, ColumnCount, ColumnIndex, GridError, Open, PitchClass};
+use crate::{Axis, Bin, ColumnCount, ColumnIndex, Dynamic, GridError, PitchClass};
 
 /// One frame of spectral data: a borrowed run of columns of the axis `C`, read-only.
 ///
@@ -50,7 +50,7 @@ impl<'a, T, C: Axis> Spectrum<'a, T, C> {
     /// # Errors
     ///
     /// [`GridError::Width`] when the axis fixes its width and `data` is not that long. A frame of
-    /// an [`Open`] axis is made by the infallible [`new`](Self::new).
+    /// an [`Dynamic`] axis is made by the infallible [`new`](Self::new).
     pub fn try_new(data: &'a [T]) -> Result<Self, GridError> {
         ColumnCount::<C>::try_new(data.len())?;
         Ok(Self::of_row(data))
@@ -90,20 +90,9 @@ impl<'a, T, C: Axis> Spectrum<'a, T, C> {
     pub fn iter(&self) -> core::slice::Iter<'a, T> {
         self.data.iter()
     }
-
-    /// Iterates the values with their column indices, in order.
-    #[inline]
-    pub fn enumerate(
-        &self,
-    ) -> impl DoubleEndedIterator<Item = (ColumnIndex<C>, &'a T)> + ExactSizeIterator {
-        self.data
-            .iter()
-            .enumerate()
-            .map(|(column, value)| (ColumnIndex::new(column), value))
-    }
 }
 
-impl<'a, T, C: Open> Spectrum<'a, T, C> {
+impl<'a, T, C: Dynamic> Spectrum<'a, T, C> {
     /// The frame `data`, of any length.
     #[inline]
     #[must_use]
@@ -276,7 +265,7 @@ impl<'a, T, C: Axis> SpectrumMut<'a, T, C> {
     }
 }
 
-impl<'a, T, C: Open> SpectrumMut<'a, T, C> {
+impl<'a, T, C: Dynamic> SpectrumMut<'a, T, C> {
     /// The frame `data`, of any length.
     #[inline]
     #[must_use]

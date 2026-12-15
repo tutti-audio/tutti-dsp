@@ -51,7 +51,7 @@ pub trait Axis: sealed::Sealed + Copy + Eq + Ord + Hash + Debug + Default + 'sta
 
 /// An [`Axis`] whose width is a figure of the data, so that any number of columns is a valid
 /// frame of it: every axis but [`PitchClass`].
-pub trait Open: Axis {}
+pub trait Dynamic: Axis {}
 
 /// A bin of a discrete Fourier transform of a real signal: bin `k` is the frequency `k` times the
 /// sample rate over the transform's size, from 0 to Nyquist.
@@ -77,7 +77,7 @@ impl Axis for Bin {
     const WIDTH: Option<usize> = None;
 }
 
-impl Open for Bin {}
+impl Dynamic for Bin {}
 
 impl sealed::Sealed for PitchClass {}
 
@@ -93,7 +93,7 @@ impl Axis for Coefficient {
     const WIDTH: Option<usize> = None;
 }
 
-impl Open for Coefficient {}
+impl Dynamic for Coefficient {}
 
 impl sealed::Sealed for Band {}
 
@@ -102,4 +102,4 @@ impl Axis for Band {
     const WIDTH: Option<usize> = None;
 }
 
-impl Open for Band {}
+impl Dynamic for Band {}

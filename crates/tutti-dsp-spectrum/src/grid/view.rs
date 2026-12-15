@@ -5,7 +5,7 @@ use core::ops::RangeBounds;
 
 use super::{matches_shape, whole_frames};
 use crate::range::resolve;
-use crate::{Axis, ColumnCount, ColumnIndex, FrameCount, FrameIndex, GridError, Open, Spectrum};
+use crate::{Axis, ColumnCount, ColumnIndex, Dynamic, FrameCount, FrameIndex, GridError, Spectrum};
 
 /// A frames by columns grid borrowed read-only: row-major in one slice, `frames * columns` values.
 ///
@@ -179,7 +179,7 @@ impl<'a, T, C: Axis> GridView<'a, T, C> {
     }
 }
 
-impl<'a, T, C: Open> GridView<'a, T, C> {
+impl<'a, T, C: Dynamic> GridView<'a, T, C> {
     /// The frames in `frames`, as a grid of the same columns.
     ///
     /// # Panics

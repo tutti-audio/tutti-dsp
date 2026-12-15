@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use tutti_units::Samples;
 
-use crate::{Axis, Bin, GridError, Open, PitchClass};
+use crate::{Axis, Bin, Dynamic, GridError, PitchClass};
 
 /// The position of one column of a frame of the axis `C`.
 ///
@@ -97,7 +97,7 @@ impl<C: Axis> ColumnCount<C> {
     }
 }
 
-impl<C: Open> ColumnCount<C> {
+impl<C: Dynamic> ColumnCount<C> {
     /// No columns.
     pub const ZERO: Self = Self::of(0);
 
@@ -143,7 +143,7 @@ impl<C: Axis> core::fmt::Display for ColumnCount<C> {
     }
 }
 
-impl<C: Open> Default for ColumnCount<C> {
+impl<C: Dynamic> Default for ColumnCount<C> {
     /// Returns [`ZERO`](Self::ZERO).
     fn default() -> Self {
         Self::ZERO

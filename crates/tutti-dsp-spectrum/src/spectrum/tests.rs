@@ -29,15 +29,12 @@ fn iteration_pairs_each_value_with_its_column() {
     let data = [5, 6, 7];
     let frame = Spectrum::<_, Bin>::new(&data);
     assert_eq!(frame.iter().sum::<i32>(), 18);
-    let pairs: Vec<_> = frame
-        .enumerate()
+    let pairs: Vec<_> = ColumnCount::<Bin>::new(3)
+        .indices()
+        .zip(frame.iter())
         .map(|(column, &v)| (column.get(), v))
         .collect();
     assert_eq!(pairs, [(0, 5), (1, 6), (2, 7)]);
-    assert_eq!(
-        frame.enumerate().next_back().map(|(column, _)| column),
-        Some(c(2))
-    );
     assert_eq!(frame.into_iter().count(), 3);
 }
 
