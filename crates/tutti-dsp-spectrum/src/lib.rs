@@ -36,17 +36,19 @@
 extern crate alloc;
 
 mod axis;
+mod column;
 mod error;
+mod frame;
 mod grid;
-mod index;
 mod magnitude;
 mod range;
 mod spectrum;
 
 pub use axis::{Axis, Band, Bin, Coefficient, Open, PitchClass};
+pub use column::{ColumnCount, ColumnIndex};
 pub use error::GridError;
+pub use frame::{FrameCount, FrameIndex};
 pub use grid::{Grid, GridView, GridViewMut, Rows, RowsMut};
-pub use index::{ColumnCount, ColumnIndex, FrameCount, FrameIndex};
 pub use magnitude::{magnitude, phase};
 /// The complex number a bin of a transform is.
 pub use num_complex::Complex;

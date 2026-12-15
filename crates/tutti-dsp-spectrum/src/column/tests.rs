@@ -3,12 +3,9 @@ use crate::{Band, Coefficient};
 
 #[test]
 fn an_index_and_a_count_read_back_what_they_were_made_with() {
-    assert_eq!(FrameIndex::new(7).get(), 7);
-    assert_eq!(FrameCount::new(3).get(), 3);
     assert_eq!(ColumnIndex::<Bin>::new(9).get(), 9);
     assert_eq!(ColumnCount::<Band>::new(40).get(), 40);
     assert_eq!(ColumnCount::<Coefficient>::default(), ColumnCount::ZERO);
-    assert_eq!(FrameCount::new(2).to_string(), "2");
     assert_eq!(ColumnIndex::<Bin>::new(5).to_string(), "5");
 }
 
@@ -47,8 +44,16 @@ fn indices_run_from_zero_to_the_count_from_either_end() {
     let gets: Vec<usize> = count.indices().map(ColumnIndex::get).collect();
     assert_eq!(gets, [0, 1, 2]);
     assert_eq!(count.indices().len(), 3);
+    assert_eq!(ColumnCount::<Bin>::new(0).indices().count(), 0);
     assert_eq!(
-        FrameCount::new(4).indices().next_back(),
-        Some(FrameIndex::new(3))
+        ColumnCount::<Bin>::new(3)
+            .indices()
+            .rev()
+            .collect::<Vec<_>>(),
+        [
+            ColumnIndex::new(2),
+            ColumnIndex::new(1),
+            ColumnIndex::new(0)
+        ]
     );
 }

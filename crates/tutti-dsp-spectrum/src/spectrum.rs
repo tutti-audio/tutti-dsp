@@ -192,10 +192,10 @@ impl<'a, T, C: Axis> SpectrumMut<'a, T, C> {
         Ok(Self::of_row(data))
     }
 
-    /// The values as the slice they are, borrowed for as long as the frame is.
+    /// The value at `column`, borrowed for as long as the frame is.
     #[inline]
-    pub(crate) fn into_slice(self) -> &'a mut [T] {
-        self.data
+    pub(crate) fn into_value(self, column: ColumnIndex<C>) -> Option<&'a mut T> {
+        self.data.get_mut(column.get())
     }
 
     /// The frame as a read-only one.
