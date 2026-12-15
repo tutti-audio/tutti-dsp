@@ -34,5 +34,3 @@ tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "23e2d
 tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "7f0444228918f4951b60a8b566adf6dcf49a91a3", version = "0.1.0", default-features = false }
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
 libm = "0.2.15"
-# `no_std`: the `Error` derive of the crates' error types, with core's `Error`.
-thiserror = { version = "2", default-features = false }
