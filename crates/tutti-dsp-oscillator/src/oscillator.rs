@@ -1,31 +1,31 @@
-//! The band-limited oscillator: a phase accumulator read through a sine, or
-//! through a saw, square or triangle corrected at its discontinuities.
+//! A band-limited oscillator.
 //!
-//! The phase is a [`RunningPhase`], a `u64` count of `2^-64` cycles, so a long render does
-//! not drift and a 0.01 Hz rate is exact; `p` below is its top bits in cycles, `[0, 1)`, as
-//! many as the float the wave is computed in holds, and the wave is computed in that float.
-//! A sine is `sin(2πp)`, its argument reduced from the exact count to the nearest quarter
-//! cycle. The other three are the naive closed forms (`2p - 1`; `+1` then `-1`;
-//! `1 - 4|p - 1/2|`) with a polynomial residual added within one sample of each
-//! discontinuity (Välimäki and Huovilainen, "Antialiasing Oscillators in Subtractive
-//! Synthesis", 2007):
-//! PolyBLEP at a jump of the signal (the saw's wrap, the square's two edges) and
-//! PolyBLAMP at a jump of its slope (the triangle's two corners). The residual
-//! is the difference between the signal band-limited by a two-sample
-//! polynomial kernel and the naive one, so what it removes is the energy the
-//! naive form folds back below Nyquist.
+//! The phase is a [`RunningPhase`], a 64-bit integer count of `2^-64` cycles, so it does not
+//! accumulate floating-point drift however long the oscillator runs. In the formulas below `p` is
+//! the phase in cycles, `0 <= p < 1`, taken from its top bits as far as the float the wave is
+//! computed in holds.
+//!
+//! A sine is `sin(2πp)`, with its argument reduced from the exact count to the nearest quarter
+//! cycle. The saw, square and triangle are the plain closed forms (`2p - 1`; `+1` then `-1`;
+//! `1 - 4|p - 1/2|`) with a polynomial correction added within one sample of each discontinuity
+//! (V. Välimäki and A. Huovilainen, "Antialiasing Oscillators in Subtractive Synthesis", IEEE
+//! Signal Processing Magazine, 2007). PolyBLEP, the polynomial band-limited step, corrects a jump
+//! of the signal (the saw's wrap, the square's two edges); PolyBLAMP, the polynomial band-limited
+//! ramp, corrects a jump of its slope (the triangle's two corners). The correction is the
+//! difference between the signal band-limited by a two-sample polynomial kernel and the plain one,
+//! so it removes the energy that the plain form folds back below Nyquist.
 
 use tutti_buffers::Float;
 use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, RunningPhase, SampleRate};
 
-/// The shape an [`Oscillator`] reads its phase through.
+/// The waveform an [`Oscillator`] produces, as a function of the phase `p` in cycles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OscillatorWave {
     /// `sin(2πp)`: starts at 0, rising.
     Sine,
     /// `2p - 1` with PolyBLEP at the wrap: a rising ramp from -1.
     Saw,
-    /// `+1` for the first half-cycle and `-1` for the second, with PolyBLEP at
+    /// `+1` for the first half-cycle and `-1` for the second (a 50% duty cycle), with PolyBLEP at
     /// both edges.
     Square,
     /// `1 - 4|p - 1/2|` with PolyBLAMP at both corners: -1 at the cycle start,
@@ -90,11 +90,10 @@ fn sine<F: Float>(phase: RunningPhase) -> F {
 /// The phase count of the half cycle.
 const HALF: u64 = 1 << 63;
 
-/// One sample's advance of an [`Oscillator`] at a frequency: the exact step of the running
-/// phase and its width in cycles as data of `F`.
+/// How far the phase moves each sample, for one frequency and sample rate.
 ///
-/// Built once per block for a frequency that holds, or per sample for one that moves; it is
-/// the one crossing of the frequency into the oscillator.
+/// Build it once per block when the frequency is constant, or once per sample when the frequency is
+/// being modulated, with [`new`](Self::new).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OscillatorStep<F: Float> {
     step: PhaseStep,
@@ -102,9 +101,23 @@ pub struct OscillatorStep<F: Float> {
 }
 
 impl<F: Float> OscillatorStep<F> {
-    /// The step of `frequency` at `rate`. The frequency is clamped to `0..=Nyquist`, so a
-    /// negative one holds the phase and one past Nyquist runs at Nyquist; a frequency that is
-    /// not finite holds the phase.
+    /// Returns the step for `frequency` at `rate`.
+    ///
+    /// A frequency below 0 Hz, or NaN or infinite, stops the phase. A frequency above half the
+    /// sample rate (Nyquist) is limited to it.
+    ///
+    /// ```
+    /// use tutti_dsp_oscillator::OscillatorStep;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let fast = OscillatorStep::<f32>::new(Hz::new(30_000.0), rate);
+    /// assert_eq!(fast, OscillatorStep::new(Hz::new(24_000.0), rate));
+    /// assert_eq!(
+    ///     OscillatorStep::<f32>::new(Hz::new(f64::NAN), rate),
+    ///     OscillatorStep::new(Hz::ZERO, rate),
+    /// );
+    /// ```
     #[inline]
     #[must_use]
     pub fn new(frequency: Hz, rate: SampleRate) -> Self {
@@ -117,12 +130,11 @@ impl<F: Float> OscillatorStep<F> {
     }
 }
 
-/// A scalar oscillator: one [`OscillatorWave`] at a frequency that may change
-/// every sample, given as an [`OscillatorStep`].
+/// Generates one waveform a sample at a time. The frequency may change on every call, because each
+/// call to [`tick`](Self::tick) takes its own [`OscillatorStep`].
 ///
-/// A saw, square or triangle never emits a value
-/// outside `[-1, 1]` by more than the small overshoot of the polynomial
-/// correction.
+/// A saw, square or triangle can leave `[-1, 1]` by a little near a jump, where the polynomial
+/// correction is added.
 ///
 /// # Examples
 ///
@@ -134,7 +146,7 @@ impl<F: Float> OscillatorStep<F> {
 /// let rate = SampleRate::HZ_48000;
 /// let step = OscillatorStep::<f32>::new(Hz::new(12_000.0), rate);
 /// assert_eq!(osc.tick(step), 0.0);
-/// // A quarter of a cycle later: the peak.
+/// // 12 kHz at 48 kHz advances a quarter cycle per sample, so the next sample is the peak.
 /// assert!((osc.tick(step) - 1.0).abs() < 1e-6);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,7 +156,7 @@ pub struct Oscillator {
 }
 
 impl Oscillator {
-    /// An oscillator of `wave` at phase 0.
+    /// Returns an oscillator that produces `wave`, starting at phase 0.
     #[must_use]
     pub const fn new(wave: OscillatorWave) -> Self {
         Self {
@@ -153,7 +165,8 @@ impl Oscillator {
         }
     }
 
-    /// An oscillator of `wave` at `phase`: a sine at 0.25 is the cosine of the one at 0.
+    /// Returns an oscillator that produces `wave`, starting at `phase`. The phase is in cycles, so
+    /// 0.25 is a quarter turn: a sine started there gives a cosine.
     #[must_use]
     pub fn at(wave: OscillatorWave, phase: Phase) -> Self {
         Self {
@@ -162,21 +175,23 @@ impl Oscillator {
         }
     }
 
-    /// The wave it reads.
+    /// Returns the waveform.
     #[must_use]
     pub const fn wave(&self) -> OscillatorWave {
         self.wave
     }
 
-    /// Returns the phase to 0.
+    /// Sets the phase back to 0.
     pub fn reset(&mut self) {
         self.phase = RunningPhase::ZERO;
     }
 
-    /// The sample at the current phase, in the float `F` it is wanted in, then the phase
-    /// advanced by `step`. The wave is computed in `F`: the sine from the exact phase reduced
-    /// to a quarter cycle, the others from the phase read as `F` ([`Float::from_phase`]) with
-    /// the distance to each edge taken exactly from the running phase.
+    /// Returns the next sample and advances the phase by `step`.
+    ///
+    /// The sample is computed in `F` (`f32` or `f64`): the sine from the exact phase, reduced to a
+    /// quarter cycle, so it is accurate to the precision of `F` at any phase; the saw, square and
+    /// triangle from the phase converted to `F`, with the distance to each jump taken exactly from
+    /// the integer phase.
     #[inline]
     pub fn tick<F: Float>(&mut self, step: OscillatorStep<F>) -> F {
         let phase = self.phase;

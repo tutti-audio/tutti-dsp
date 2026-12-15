@@ -21,6 +21,8 @@ tutti-units.workspace = true
 tutti-buffers.workspace = true
 
 [dev-dependencies]
+# The tick bench.
+criterion = "0.8"
 # The reference sine of the tests, pure Rust.
 libm.workspace = true
 # The allocation gate of `tick`: the test binary installs `AllocDisabler`.
@@ -29,3 +31,7 @@ assert_no_alloc = { version = "1.1.2", default-features = false }
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[[bench]]
+name = "tick"
+harness = false

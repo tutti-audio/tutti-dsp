@@ -707,6 +707,7 @@ name = "tutti-dsp-oscillator"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "criterion",
  "libm",
  "tutti-buffers",
  "tutti-units",

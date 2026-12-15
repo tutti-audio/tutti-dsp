@@ -1,7 +1,7 @@
 use super::*;
 use core::f64::consts::{PI, TAU};
-use tutti_units::Hz;
 use tutti_units::SampleRate;
+use tutti_units::{Hz, Phase};
 use tutti_units::{PhaseIncrement, PhaseStep, RunningPhase};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -263,4 +263,27 @@ fn amplitude_at(x: &[f32], hz: Hz, rate: SampleRate) -> f64 {
     }
     let k = 2.0 / x.len() as f64;
     (re * k).hypot(im * k)
+}
+
+/// A sine started a quarter cycle in is the cosine of the one started at 0, and `wave` gives back
+/// the waveform asked for, whatever the starting phase.
+#[test]
+fn an_oscillator_started_a_quarter_in_is_the_cosine_and_reports_its_wave() {
+    let quarter = Phase::wrapped(0.25).unwrap();
+    let mut osc = Oscillator::at(OscillatorWave::Sine, quarter);
+    assert_eq!(osc.wave(), OscillatorWave::Sine);
+    let step = OscillatorStep::<f64>::new(Hz::new(1_234.5), RATE);
+    for n in 0..4_800 {
+        let exact = libm::cos(TAU * 1_234.5 * f64::from(n) / RATE.get());
+        let y: f64 = osc.tick(step);
+        assert!((y - exact).abs() < 1e-12, "sample {n}: {y} vs {exact}");
+    }
+    for wave in [
+        OscillatorWave::Saw,
+        OscillatorWave::Square,
+        OscillatorWave::Triangle,
+    ] {
+        assert_eq!(Oscillator::new(wave).wave(), wave);
+        assert_eq!(Oscillator::at(wave, quarter).wave(), wave);
+    }
 }
