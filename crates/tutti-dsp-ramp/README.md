@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
 
-A linear ramp for a control that changes. A `Ramp` moves a value to a new target in a set number of steps, lands on it exactly, and gives the same values whatever the block size, because step `k` is read in closed form from the two ends. It blends floats, read positions and coefficient sets (anything that implements `Lerp`), and the first-order `lerp` and the Catmull-Rom `cubic_hermite` are here too.
+Linear interpolation of a value over a number of steps, for smoothing a parameter change so that it does not click. A `Ramp` moves from its current value to a new target in a fixed number of steps, reaches the target exactly, and produces the same values however the steps are split into blocks, because step `k` is computed from the two ends. It interpolates floats, read positions and sets of coefficients (anything that implements `Lerp`). The linear interpolation `lerp` and the Catmull-Rom `cubic_hermite` are here too, for reading a signal at a fractional position.
 
 ```rust
 use tutti_dsp_ramp::Ramp;
@@ -15,7 +15,7 @@ let values: Vec<f32> = gain.block(Samples::new(6)).collect();
 assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
 ```
 
-The crate is `no_std`, has no `unsafe`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) and `libm` only. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
+The crate is `no_std`, has no `unsafe`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) only. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
 
 ## Minimum Rust version
 

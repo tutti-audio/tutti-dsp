@@ -1,17 +1,34 @@
-//! A linear ramp for a control that changes: [`Ramp`] moves a value to a new target in a set
-//! number of steps, lands on it exactly, and gives the same values whatever the block size.
+//! Linear interpolation of a value over a number of steps, for smoothing a parameter change so that
+//! it does not click.
 //!
-//! A [`Ramp`] is read a block at a time with [`Ramp::block`], which returns a [`RampBlock`], the
-//! value of each frame. The value ramped is anything that implements [`Lerp`]: a float, a
+//! A [`Ramp`] moves from its current value to a new target in a fixed number of steps, reaches the
+//! target exactly, and produces the same values however the steps are split into blocks. It is
+//! read a block at a time with [`Ramp::block`], which returns a [`RampBlock`], the value of each
+//! frame. The value ramped is anything that implements [`Lerp`]: a float, a
 //! [`ReadPosition`](tutti_units::ReadPosition), or a set of coefficients. [`Steps`] says how long a
-//! ramp takes: a number of steps, or a rate. [`lerp`] and [`cubic_hermite`] are the interpolation
-//! a delay line or a sampler reads between taps with.
+//! ramp takes: a number of steps, or as many as keep its speed under a limit.
 //!
-//! The crate is `no_std` and depends only on `tutti-units` and `libm`.
+//! [`lerp`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
+//! at a fractional position.
+//!
+//! The crate is `no_std` and depends only on `tutti-units`.
+//!
+//! # Examples
+//!
+//! A gain that rises from 0 to 1 over four frames and then stays at 1:
+//!
+//! ```
+//! use tutti_dsp_ramp::Ramp;
+//! use tutti_units::Samples;
+//!
+//! let mut gain = Ramp::new(0.0f32).steps(Samples::new(4));
+//! gain.retarget(1.0);
+//! let values: Vec<f32> = gain.block(Samples::new(6)).collect();
+//! assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
+//! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod hermite;
 mod lerp;
@@ -20,3 +37,8 @@ mod ramp;
 pub use hermite::cubic_hermite;
 pub use lerp::{Lerp, lerp};
 pub use ramp::{Ramp, RampBlock, Steps};
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

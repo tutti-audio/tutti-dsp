@@ -1,11 +1,12 @@
-//! Linear interpolation: the blend [`lerp`] of two floats, and [`Lerp`], the trait of a value that a
+//! Linear interpolation: [`lerp`] of two floats, and [`Lerp`], the trait of a value that a
 //! [`Ramp`](crate::Ramp) can interpolate.
 
 use tutti_units::{Normalized, ReadPosition, Real, Samples};
 
-/// The linear blend of `a` toward `b` at `t`, `a (1 - t) + b t`: exactly `a` at `t = 0` and exactly
-/// `b` at `t = 1`, where `a + (b - a) t` rounds off `b`. Monotone between the ends for `t` in
-/// `0..=1`. One expression, so every blend rounds the same way.
+/// Linearly interpolates from `a` to `b`: returns `a` at `t = 0` and `b` at `t = 1`.
+///
+/// It is computed as `a (1 - t) + b t`, which is exact at both ends where `a + (b - a) t` can
+/// round off `b`. `t` is not clamped.
 ///
 /// ```
 /// use tutti_dsp_ramp::lerp;
@@ -20,18 +21,19 @@ pub fn lerp<F: Real>(a: F, b: F, t: F) -> F {
     a * (F::ONE - t) + b * t
 }
 
-/// A value that can be blended toward another.
+/// A value that can be linearly interpolated: for any two values, every point on the line between
+/// them is also a valid value. A type for which that is false (a set of filter coefficients that
+/// must stay stable, say) does not implement it.
 ///
-/// A [`Ramp`] assumes the space is affine: a blend of two values is a value the reader can use.
-/// A set of coefficients for which that is not true has no `Lerp`.
-///
-/// The step form (`k` of `n`) rather than a fraction lets an implementor blend in exact
-/// arithmetic: [`ReadPosition`] interpolates in integers, so step `n` is `to` to the bit and no
+/// The step form (`k` of `n`) rather than a fraction lets an implementation interpolate in exact
+/// arithmetic: [`ReadPosition`] interpolates integer counts, so step `n` is `to` exactly and no
 /// rounding enters between the steps.
 pub trait Lerp: Copy + PartialEq + core::fmt::Debug {
-    /// The value `k` of `n` steps of the way from `self` to `to`, computed from the two ends and
-    /// the step, never accumulated, so step `n` is `to` to the bit. Each type computes its own
-    /// `k / n`, in the precision it runs in.
+    /// Returns the value `k` steps of `n` of the way from `self` to `to`. It is computed from the
+    /// two ends rather than by accumulating, so `k == n` returns `to` exactly. `k` and `n` are
+    /// counts so that an implementation may interpolate in exact arithmetic.
+    ///
+    /// With `n == 0`, `k == 0` gives `self` and any larger `k` gives `to`.
     #[must_use]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self;
 }
@@ -60,8 +62,8 @@ impl Lerp for f64 {
 }
 
 impl Lerp for ReadPosition {
-    /// `from + (to - from) * k / n` in integers, truncated toward `from` to the quantum, and
-    /// between the two ends for any `k`: a `k` past `n` reads the far end, never a wrap.
+    /// Interpolates the integer position counts exactly, with no floating-point rounding,
+    /// rounding toward `from`. A `k` past `n` gives `to`.
     #[inline]
     fn lerp(&self, to: &ReadPosition, k: u32, n: u32) -> ReadPosition {
         let from = i128::from(self.get());

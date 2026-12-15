@@ -20,3 +20,15 @@ fn a_ramp_step_past_the_end_reads_the_far_end_in_either_direction() {
     assert_eq!(a.lerp(&b, 50, 8), b);
     assert_eq!(b.lerp(&a, 50, 8), a);
 }
+
+/// With no steps, step 0 is `self` and any later step is `to`, for floats and for positions.
+#[test]
+fn a_blend_over_zero_steps_is_the_start_at_step_zero_and_the_end_after() {
+    assert_eq!(2.0f32.lerp(&6.0, 0, 0), 2.0);
+    assert_eq!(2.0f32.lerp(&6.0, 1, 0), 6.0);
+    assert_eq!(2.0f64.lerp(&6.0, 0, 0), 2.0);
+    assert_eq!(2.0f64.lerp(&6.0, 5, 0), 6.0);
+    let (a, b) = (ReadPosition::new(100), ReadPosition::new(900));
+    assert_eq!(a.lerp(&b, 0, 0), a);
+    assert_eq!(a.lerp(&b, 1, 0), b);
+}

@@ -2,13 +2,12 @@
 
 use tutti_units::Real;
 
-/// Catmull-Rom cubic Hermite interpolation (Catmull and Rom, 1974) across four consecutive taps.
+/// Interpolates with the cubic Hermite spline that has Catmull-Rom tangents (E. Catmull and
+/// R. Rom, "A class of local interpolating splines", 1974) through four consecutive samples.
 ///
-/// `y1` is the sample at the integer position, `y0` one behind it, `y2` and `y3` ahead; `t` is the
-/// fractional offset in `[0, 1)` between `y1` and `y2`.
-///
-/// The operation order is part of the contract: a delay line and a sampler render bit for bit what
-/// this expression gives, so a re-association changes their output.
+/// The curve passes through `y1` at `t = 0` and through `y2` at `t = 1`; `y0` and `y3` are the
+/// samples before and after them, and set the slopes. `t` is the fractional offset from `y1`,
+/// from 0 to 1. The result is exactly `y1` at `t = 0` and exactly `y2` at `t = 1`.
 ///
 /// ```
 /// use tutti_dsp_ramp::cubic_hermite;

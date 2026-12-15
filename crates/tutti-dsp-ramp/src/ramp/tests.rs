@@ -16,7 +16,7 @@ fn a_rate_is_a_number_of_steps_from_the_distance() {
     let count = |g: &mut Ramp<f32>| {
         (0..100)
             .take_while(|_| {
-                let moved = g.moving() && g.from != g.to;
+                let moved = g.is_moving() && g.from != g.to;
                 g.advance(samples(1));
                 moved
             })
@@ -33,7 +33,7 @@ fn a_rate_is_a_number_of_steps_from_the_distance() {
     g.retarget_by(0.0, Steps::Fixed(samples(5)));
     assert_eq!(count(&mut g), 4);
     g.retarget_by(1.5, Steps::Fixed(samples(0)));
-    assert_eq!((g.now(), g.moving()), (1.5, false));
+    assert_eq!((g.now(), g.is_moving()), (1.5, false));
     // An exact multiple takes exactly that many steps.
     let mut h = Ramp::new(1.0f32);
     h.retarget_by(5.0, Steps::Rate(2.0));
@@ -121,7 +121,7 @@ fn a_block_reads_the_steps_after_the_taken_ones_and_takes_them() {
     g.retarget(1.0);
     let values: Vec<f32> = g.block(samples(6)).collect();
     assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
-    assert_eq!((g.k, g.moving(), g.now()), (4, false, 1.0));
+    assert_eq!((g.k, g.is_moving(), g.now()), (4, false, 1.0));
 }
 
 /// A block is a count of frames, whatever it is split into: the values over two blocks are the
@@ -190,4 +190,41 @@ fn a_position_ramp_retargeted_by_rate_takes_the_distance_over_the_rate_in_steps(
     let mut back = Ramp::new(at(100_u64 << 32));
     back.retarget_position(at(90_u64 << 32), Steps::Fixed(samples(10)));
     assert_eq!(back.at(samples(5)).get(), 95_u64 << 32);
+}
+
+/// `jump_to_target` skips the remaining steps: the value is the target, nothing is left to take,
+/// and `target` reports it throughout.
+#[test]
+fn jumping_to_the_target_finishes_the_ramp() {
+    let mut g = Ramp::new(0.0f32).steps(samples(100));
+    g.retarget(8.0);
+    g.advance(samples(10));
+    assert_eq!(g.target(), 8.0);
+    assert!(g.now() < 8.0 && g.is_moving());
+    g.jump_to_target();
+    assert_eq!((g.now(), g.target(), g.is_moving()), (8.0, 8.0, false));
+    assert_eq!(g.block(samples(3)).blended(), samples(0));
+}
+
+/// A ramp whose target equals its value still counts steps, and `advance` finishes them at once.
+#[test]
+fn a_ramp_on_its_target_counts_steps_that_advance_finishes() {
+    let mut g = Ramp::new(1.0f32).steps(samples(50));
+    g.retarget(1.0);
+    assert!(g.is_moving());
+    g.advance(samples(1));
+    assert!(!g.is_moving());
+}
+
+/// A block is fused: once it is exhausted it stays so.
+#[test]
+fn a_block_that_ended_stays_ended() {
+    let mut g = Ramp::new(0.0f32).steps(samples(4));
+    g.retarget(1.0);
+    let mut block = g.block(samples(2));
+    assert_eq!(
+        (block.next(), block.next(), block.next()),
+        (Some(0.25), Some(0.5), None)
+    );
+    assert_eq!(block.next(), None);
 }
