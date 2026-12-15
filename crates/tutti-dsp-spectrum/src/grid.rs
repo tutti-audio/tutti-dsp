@@ -1,8 +1,6 @@
-//! The grid: frames by columns of one axis, row-major in one slice. [`GridView`] and
-//! [`GridViewMut`] borrow one, [`Grid`] owns one, and [`Rows`] and [`RowsMut`] walk its frames.
-//!
-//! A grid is not called a plane: a plane is one deinterleaved audio channel, a one-dimensional
-//! series of samples, and a grid is a two-dimensional matrix of frames by columns.
+//! Two-dimensional spectral data: frames (rows, in time order) by columns (frequency bins, pitch
+//! classes and so on), stored row-major in one slice. [`GridView`] and [`GridViewMut`] borrow one,
+//! [`Grid`] owns one, and [`Rows`] and [`RowsMut`] walk its frames.
 
 mod owned;
 #[cfg(test)]

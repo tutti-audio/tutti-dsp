@@ -1,4 +1,6 @@
-//! The column axis of a grid: [`ColumnIndex`] and [`ColumnCount`].
+//! Positions and counts along the column axis of a grid: [`ColumnIndex`] and [`ColumnCount`]. An
+//! index says where, a count says how many; they are separate types, and the axis `C` is part of
+//! each.
 
 use core::marker::PhantomData;
 
@@ -8,7 +10,8 @@ use crate::{Axis, Bin, Dynamic, GridError, PitchClass};
 
 /// The position of one column of a frame of the axis `C`.
 ///
-/// Whether a column exists in a particular frame is checked where it is read.
+/// A `ColumnIndex` is not checked against any frame's length; accessors such as
+/// [`Spectrum::get`](crate::Spectrum::get) check it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ColumnIndex<C: Axis> {
     column: usize,
@@ -16,7 +19,7 @@ pub struct ColumnIndex<C: Axis> {
 }
 
 impl<C: Axis> ColumnIndex<C> {
-    /// The column `column`.
+    /// Creates an index for column number `column`.
     #[inline]
     #[must_use]
     pub const fn new(column: usize) -> Self {
@@ -26,7 +29,7 @@ impl<C: Axis> ColumnIndex<C> {
         }
     }
 
-    /// The position as a number.
+    /// Returns the position as a number.
     #[inline]
     #[must_use]
     pub const fn get(self) -> usize {
@@ -67,7 +70,7 @@ impl<C: Axis> ColumnCount<C> {
         }
     }
 
-    /// `columns` columns, if the axis allows that count.
+    /// Creates a count of `columns` columns, if the axis allows that count.
     ///
     /// # Errors
     ///
@@ -83,14 +86,21 @@ impl<C: Axis> ColumnCount<C> {
         }
     }
 
-    /// The count as a number.
+    /// Returns the count as a number.
     #[inline]
     #[must_use]
     pub const fn get(self) -> usize {
         self.columns
     }
 
-    /// Every column index this count covers, in order.
+    /// Returns an iterator over the indices `0..self`, in order.
+    ///
+    /// ```
+    /// use tutti_dsp_spectrum::{Bin, ColumnCount, ColumnIndex};
+    ///
+    /// let all: Vec<_> = ColumnCount::<Bin>::new(2).indices().collect();
+    /// assert_eq!(all, [ColumnIndex::new(0), ColumnIndex::new(1)]);
+    /// ```
     #[inline]
     pub fn indices(self) -> impl DoubleEndedIterator<Item = ColumnIndex<C>> + ExactSizeIterator {
         (0..self.columns).map(ColumnIndex::new)
@@ -101,7 +111,8 @@ impl<C: Dynamic> ColumnCount<C> {
     /// No columns.
     pub const ZERO: Self = Self::of(0);
 
-    /// `columns` columns: any count is one of an axis whose width is a figure of the data.
+    /// Creates a count of `columns` columns. Only available for axes that allow any width
+    /// ([`Dynamic`]); use [`try_new`](Self::try_new) otherwise.
     #[inline]
     #[must_use]
     pub const fn new(columns: usize) -> Self {
@@ -115,10 +126,9 @@ impl ColumnCount<PitchClass> {
 }
 
 impl ColumnCount<Bin> {
-    /// The bins of a discrete Fourier transform of a real signal of `size` samples: `size / 2 + 1`
-    /// (the bins from 0 up to Nyquist, which the other half mirrors). No samples have no bins.
-    ///
-    /// This is the one place the figure is written.
+    /// Returns the number of bins in the discrete Fourier transform (DFT) of a real signal of
+    /// `size` samples: `size / 2 + 1`, for the frequencies from 0 up to Nyquist (the remaining
+    /// bins mirror these). A `size` of 0 gives 0 bins.
     ///
     /// ```
     /// use tutti_dsp_spectrum::ColumnCount;

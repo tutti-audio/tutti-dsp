@@ -1,8 +1,11 @@
-//! The frame axis of a grid: [`FrameIndex`] and [`FrameCount`].
+//! Positions and counts along the time axis of a grid: [`FrameIndex`] and [`FrameCount`]. An index
+//! says where, a count says how many; they are separate types, as are the frame and column
+//! versions of each, so `grid[(column, frame)]` does not compile and a count of frames cannot be
+//! used as a count of samples.
 
 use tutti_units::{Samples, Unit};
 
-/// The position of one frame along the time axis of a grid: which analysis frame.
+/// The position of a frame in a grid, counted from 0 in time order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(Counted)]
 pub struct FrameIndex(usize);
@@ -13,14 +16,15 @@ pub struct FrameIndex(usize);
 pub struct FrameCount(usize);
 
 impl FrameCount {
-    /// How many whole frames of `window` samples, one every `hop`, fit over `len` samples: none
-    /// for a signal shorter than the window, otherwise `(len - window) / hop + 1`. A zero window
-    /// or hop fits none.
+    /// Returns the number of whole analysis frames of `window` samples, spaced `hop` samples
+    /// apart, that fit in `len` samples: `(len - window) / hop + 1` (rounded down), or 0 if
+    /// `len < window` or either of `window` and `hop` is zero.
     ///
     /// ```
     /// use tutti_dsp_spectrum::FrameCount;
     /// use tutti_units::Samples;
     ///
+    /// // Frames start at samples 0, 2 and 4.
     /// let frames = FrameCount::fitting(Samples::new(9), Samples::new(4), Samples::new(2));
     /// assert_eq!(frames, FrameCount::new(3));
     /// ```
@@ -36,7 +40,14 @@ impl FrameCount {
         }
     }
 
-    /// Every frame index this count covers, in order.
+    /// Returns an iterator over the indices `0..self`, in order.
+    ///
+    /// ```
+    /// use tutti_dsp_spectrum::{FrameCount, FrameIndex};
+    ///
+    /// let all: Vec<FrameIndex> = FrameCount::new(3).indices().collect();
+    /// assert_eq!(all, [FrameIndex::new(0), FrameIndex::new(1), FrameIndex::new(2)]);
+    /// ```
     #[inline]
     pub fn indices(self) -> impl DoubleEndedIterator<Item = FrameIndex> + ExactSizeIterator {
         (0..self.0).map(FrameIndex)

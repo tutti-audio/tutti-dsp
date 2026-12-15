@@ -1,21 +1,28 @@
-//! Typed spectral data: the frames of a spectrogram, with the axis of their columns in the type,
-//! as [`tutti-buffers`](https://docs.rs/tutti-buffers)' views are for audio.
+//! Types for spectrograms: a table of values with one row per time frame and one column per
+//! frequency bin (or pitch class, cepstral coefficient or filterbank band). The kind of column is
+//! part of the type, so a table of pitch classes cannot be passed where a table of frequency bins
+//! is expected, and a frame index cannot be used as a column index. A row is one frame.
 //!
 //! - A [`Spectrum`] (read-only) or [`SpectrumMut`] is one frame: a borrowed run of columns.
 //! - A [`GridView`], [`GridViewMut`] or [`Grid`] is frames by columns, row-major in one slice,
 //!   borrowed or owned, with [`Rows`] and [`RowsMut`] to walk its frames.
 //! - The column axis is a type parameter: [`Bin`] (a frequency bin), [`PitchClass`] (twelve
 //!   columns, so a chroma grid cannot be built with another width), [`Coefficient`] or [`Band`].
-//!   A mel filterbank takes a `Spectrum<_, Bin>` and gives a `Spectrum<_, Band>`; a chroma grid
-//!   cannot be passed to it.
-//! - [`FrameIndex`] and [`FrameCount`], [`ColumnIndex`] and [`ColumnCount`] are the positions and
-//!   counts, in the pairs of `ChannelIndex` and `ChannelCount`. `ColumnCount::<Bin>::of_real_dft`
-//!   is the bins of a transform of a real signal.
-//! - [`magnitude()`] and [`phase()`] read a [`Complex`] bin, with `libm`, the same on every platform.
+//!   For example, a mel filterbank would take a `Spectrum<_, Bin>` and give a `Spectrum<_, Band>`,
+//!   and a chroma grid could not be passed to it.
+//! - Positions ([`FrameIndex`], [`ColumnIndex`]) and counts ([`FrameCount`], [`ColumnCount`]) are
+//!   separate types, since a position and a length are different things.
+//!   `ColumnCount::<Bin>::of_real_dft` is the number of bins of a transform of a real signal.
+//! - [`magnitude()`] and [`phase()`] read a [`Complex`] bin, computed with `libm`.
 //!
-//! A view holds no sample rate: the width of a bin in hertz is an argument of whatever needs it.
+//! A view does not know the sample rate: functions that need the width of a bin in hertz take it as
+//! an argument.
 //!
 //! The crate is `no_std` and needs only `alloc`, for the owned [`Grid`].
+//!
+//! # Examples
+//!
+//! The largest value of each frame:
 //!
 //! ```
 //! use tutti_dsp_spectrum::{Bin, ColumnCount, ColumnIndex, FrameCount, FrameIndex, Grid};
@@ -31,7 +38,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 
 extern crate alloc;
 
@@ -50,6 +56,12 @@ pub use error::GridError;
 pub use frame::{FrameCount, FrameIndex};
 pub use grid::{Grid, GridView, GridViewMut, Rows, RowsMut};
 pub use magnitude::{magnitude, phase};
-/// The complex number a bin of a transform is.
+/// A complex number (from the `num-complex` crate): the value of one bin of a Fourier transform.
 pub use num_complex::Complex;
+
 pub use spectrum::{Spectrum, SpectrumMut};
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

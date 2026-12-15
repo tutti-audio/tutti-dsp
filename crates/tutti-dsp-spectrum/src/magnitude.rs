@@ -3,11 +3,12 @@
 use num_complex::Complex;
 use tutti_units::{Radians, Real};
 
-/// The magnitude of a bin, `hypot(re, im)`, widened to `f64`.
+/// Returns the magnitude `hypot(re, im)` of a bin as an `f64`: the length of the vector from the
+/// origin, computed without overflow.
 ///
-/// The square root is `libm`'s, so the result is the same on every platform: the standard
-/// library's `hypot` is the platform's. Where the platform's result is wanted, and the hot path is
-/// the reason, `Complex::norm` is the faster call (see the bench of this crate).
+/// It is computed with the pure-Rust `libm` rather than the platform's math library, so it does
+/// not depend on which platform the code runs on. `benches/magnitude.rs` compares it with
+/// `Complex::norm`.
 ///
 /// ```
 /// use tutti_dsp_spectrum::{Complex, magnitude};
@@ -20,8 +21,8 @@ pub fn magnitude<F: Real>(bin: Complex<F>) -> f64 {
     libm::hypot(bin.re.into(), bin.im.into())
 }
 
-/// The phase of a bin, `atan2(im, re)` in radians from `-pi` to `pi`, widened to `f64`, computed
-/// by `libm` so the result is the same on every platform.
+/// Returns the phase angle `atan2(im, re)` of a bin, in radians from `-pi` to `pi`, computed with
+/// the pure-Rust `libm`. A bin of `+0 + 0i` has phase 0.
 ///
 /// ```
 /// use tutti_dsp_spectrum::{Complex, phase};

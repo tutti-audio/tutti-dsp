@@ -7,10 +7,9 @@ use super::{matches_shape, whole_frames};
 use crate::range::resolve;
 use crate::{Axis, ColumnCount, ColumnIndex, Dynamic, FrameCount, FrameIndex, GridError, Spectrum};
 
-/// A frames by columns grid borrowed read-only: row-major in one slice, `frames * columns` values.
-///
-/// Rows are frames and columns are of the axis `C`, and the accessors take the matching index
-/// types, so the transposition that `at(usize, usize)` silently accepts does not compile here.
+/// A read-only view of a grid: `frames * columns` values stored row-major (frame by frame) in one
+/// slice. Rows are frames and columns are of the axis `C`. Indexing takes a [`FrameIndex`] and a
+/// [`ColumnIndex`], so passing them in the wrong order does not compile.
 ///
 /// ```
 /// use tutti_dsp_spectrum::{Bin, ColumnCount, ColumnIndex, FrameIndex, GridView};
@@ -38,7 +37,7 @@ impl<T, C: Axis> Clone for GridView<'_, T, C> {
 impl<T, C: Axis> Copy for GridView<'_, T, C> {}
 
 impl<'a, T, C: Axis> GridView<'a, T, C> {
-    /// `data` as frames of `columns` columns: as many frames as fit exactly.
+    /// Views `data` as frames of `columns` values each: as many frames as fit exactly.
     ///
     /// # Errors
     ///
@@ -53,8 +52,16 @@ impl<'a, T, C: Axis> GridView<'a, T, C> {
         })
     }
 
-    /// `data` as `frames` frames of `columns` columns, for the shape a grid with no columns
-    /// cannot say from its length.
+    /// Views `data` as `frames` frames of `columns` values each. This is the only way to make a
+    /// grid with zero columns (and so no values) but a number of frames.
+    ///
+    /// ```
+    /// use tutti_dsp_spectrum::{Bin, ColumnCount, FrameCount, GridView};
+    ///
+    /// let grid = GridView::<f32, Bin>::with_frames(&[], FrameCount::new(5), ColumnCount::new(0))?;
+    /// assert_eq!(grid.rows().count(), 5);
+    /// # Ok::<(), tutti_dsp_spectrum::GridError>(())
+    /// ```
     ///
     /// # Errors
     ///
@@ -72,21 +79,22 @@ impl<'a, T, C: Axis> GridView<'a, T, C> {
         })
     }
 
-    /// The number of frames, the time axis.
+    /// Returns the number of frames, the time axis.
     #[inline]
     #[must_use]
     pub fn frames(&self) -> FrameCount {
         self.frames
     }
 
-    /// The number of columns of each frame.
+    /// Returns the number of columns of each frame.
     #[inline]
     #[must_use]
     pub fn columns(&self) -> ColumnCount<C> {
         self.columns
     }
 
-    /// Whether the grid holds no values at all.
+    /// Returns `true` if the grid holds no values at all. A grid with frames but no columns is
+    /// empty.
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -128,9 +136,7 @@ impl<'a, T, C: Axis> GridView<'a, T, C> {
 
     /// The value at `(frame, column)`.
     ///
-    /// Both axes are checked, not just the flattened offset: a column past the end of its frame
-    /// lands inside the slice, and a flat bounds check would hand back a neighbouring frame's
-    /// value.
+    /// The column is checked against its own frame, not only against the whole slice.
     ///
     /// # Panics
     ///

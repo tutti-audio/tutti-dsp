@@ -7,12 +7,12 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// What the columns of a spectral frame are: a type, so that a grid of pitch classes and a grid
-/// of frequency bins are different types and one cannot be passed where the other is expected.
+/// Marks what the columns of a frame mean: frequency bins, pitch classes, cepstral coefficients or
+/// filterbank bands. It is a type parameter of [`Spectrum`](crate::Spectrum) and
+/// [`Grid`](crate::Grid), so values of different axes cannot be mixed. This trait is sealed: only
+/// [`Bin`], [`PitchClass`], [`Coefficient`] and [`Band`] implement it.
 ///
-/// The axes are [`Bin`], [`PitchClass`], [`Coefficient`] and [`Band`]. The trait is sealed.
-///
-/// # What the types refuse
+/// # Mistakes the types prevent
 ///
 /// A frame index and a column index are two types, so a transposed argument does not compile:
 ///
@@ -30,6 +30,7 @@ mod sealed {
 /// use tutti_dsp_spectrum::{Bin, ColumnCount, Grid, PitchClass};
 ///
 /// let chroma = Grid::<f32, PitchClass>::new(vec![0.0; 12], ColumnCount::TWELVE).unwrap();
+/// // A chroma grid is not a bin grid.
 /// let _: Grid<f32, Bin> = chroma;
 /// ```
 ///
@@ -44,25 +45,28 @@ pub trait Axis: sealed::Sealed + Copy + Eq + Ord + Hash + Debug + Default + 'sta
     /// The name of the axis, for error text.
     const NAME: &'static str;
 
-    /// The number of columns every frame of this axis has, if the axis fixes it: 12 for
-    /// [`PitchClass`]. `None` when the width is a figure of the data.
+    /// `Some(n)` if every frame of this axis has exactly `n` columns (12 for [`PitchClass`]);
+    /// `None` if the number of columns depends on the data.
     const WIDTH: Option<usize>;
 }
 
-/// An [`Axis`] whose width is a figure of the data, so that any number of columns is a valid
-/// frame of it: every axis but [`PitchClass`].
+/// An [`Axis`] with no fixed width: a frame may have any number of columns. Implemented by every
+/// axis except [`PitchClass`]. Methods that cannot be offered on a fixed-width axis, such as
+/// slicing a frame into a shorter one, are available only for `Dynamic` axes.
 pub trait Dynamic: Axis {}
 
-/// A bin of a discrete Fourier transform of a real signal: bin `k` is the frequency `k` times the
-/// sample rate over the transform's size, from 0 to Nyquist.
+/// A bin of a discrete Fourier transform of a real signal: bin `k` of a transform of size `N` is
+/// the frequency `k * rate / N`, from 0 up to Nyquist.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bin;
 
-/// One of the twelve pitch classes of the octave, from C: a chroma vector's columns.
+/// One of the twelve pitch classes of the octave (C, C#, ... B, in twelve-tone equal temperament):
+/// the columns of a chroma vector.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PitchClass;
 
-/// A cepstral coefficient, as in the mel-frequency cepstral coefficients (MFCC) of a frame.
+/// A coefficient of the cepstrum, the transform of a log spectrum, as in the mel-frequency cepstral
+/// coefficients (MFCC) of a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Coefficient;
 

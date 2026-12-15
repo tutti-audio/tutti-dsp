@@ -8,8 +8,8 @@ use crate::{
     Axis, ColumnCount, ColumnIndex, FrameCount, FrameIndex, GridError, GridView, SpectrumMut,
 };
 
-/// A frames by columns grid borrowed writable: the same shape as [`GridView`], the values
-/// writable. The shape is fixed; writing changes values, never the length.
+/// A writable view of a grid: the same shape as a [`GridView`], with writable values. The shape is
+/// fixed: writing changes values, never the length.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct GridViewMut<'a, T, C: Axis = crate::Bin> {
     pub(super) data: &'a mut [T],
@@ -18,7 +18,7 @@ pub struct GridViewMut<'a, T, C: Axis = crate::Bin> {
 }
 
 impl<'a, T, C: Axis> GridViewMut<'a, T, C> {
-    /// `data` as frames of `columns` columns: as many frames as fit exactly.
+    /// Views `data` as frames of `columns` values each: as many frames as fit exactly.
     ///
     /// # Errors
     ///
@@ -32,7 +32,7 @@ impl<'a, T, C: Axis> GridViewMut<'a, T, C> {
         })
     }
 
-    /// `data` as `frames` frames of `columns` columns.
+    /// Views `data` as `frames` frames of `columns` values each.
     ///
     /// # Errors
     ///
@@ -61,7 +61,7 @@ impl<'a, T, C: Axis> GridViewMut<'a, T, C> {
         }
     }
 
-    /// The same grid borrowed again for a shorter time, so that this one can be used after.
+    /// Reborrows the grid with a shorter lifetime, so that this one can be used again afterwards.
     #[inline]
     #[must_use]
     pub fn reborrow(&mut self) -> GridViewMut<'_, T, C> {

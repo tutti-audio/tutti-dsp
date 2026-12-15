@@ -6,11 +6,10 @@ use core::ops::{Index, IndexMut, RangeBounds};
 use crate::range::resolve;
 use crate::{Axis, Bin, ColumnCount, ColumnIndex, Dynamic, GridError, PitchClass};
 
-/// One frame of spectral data: a borrowed run of columns of the axis `C`, read-only.
+/// A read-only view of one frame of a spectrogram: a slice of values, one per column.
 ///
-/// What a column holds is `T`: a bin of a transform is a [`Complex`](crate::Complex), a magnitude
-/// or a power is a float. A view does not own its values and does not hold a sample rate; the
-/// width of a bin in hertz stays an argument of whatever needs it.
+/// `C` says what the columns are (frequency bins by default). `T` is the value in each column:
+/// [`Complex`](crate::Complex) for the output of a transform, a float for a magnitude or a power.
 ///
 /// ```
 /// use tutti_dsp_spectrum::{Bin, ColumnIndex, Spectrum};
@@ -45,18 +44,26 @@ impl<'a, T, C: Axis> Spectrum<'a, T, C> {
         }
     }
 
-    /// The frame `data`.
+    /// Wraps `data` as a frame, checking its length against the axis.
+    ///
+    /// ```
+    /// use tutti_dsp_spectrum::{PitchClass, Spectrum};
+    ///
+    /// let chroma = [0.0f32; 12];
+    /// assert!(Spectrum::<f32, PitchClass>::try_new(&chroma).is_ok());
+    /// assert!(Spectrum::<f32, PitchClass>::try_new(&chroma[..7]).is_err());
+    /// ```
     ///
     /// # Errors
     ///
     /// [`GridError::Width`] when the axis fixes its width and `data` is not that long. A frame of
-    /// an [`Dynamic`] axis is made by the infallible [`new`](Self::new).
+    /// a [`Dynamic`] axis is made by the infallible [`new`](Self::new).
     pub fn try_new(data: &'a [T]) -> Result<Self, GridError> {
         ColumnCount::<C>::try_new(data.len())?;
         Ok(Self::of_row(data))
     }
 
-    /// The number of columns.
+    /// Returns the number of columns, as a [`ColumnCount`].
     #[inline]
     #[must_use]
     pub fn len(&self) -> ColumnCount<C> {
@@ -93,16 +100,25 @@ impl<'a, T, C: Axis> Spectrum<'a, T, C> {
 }
 
 impl<'a, T, C: Dynamic> Spectrum<'a, T, C> {
-    /// The frame `data`, of any length.
+    /// Wraps `data` as a frame.
     #[inline]
     #[must_use]
     pub const fn new(data: &'a [T]) -> Self {
         Self::of_row(data)
     }
 
-    /// The columns in `columns`, as a frame of the same axis: a band of a spectrum.
+    /// Returns the frame made of the columns in `columns`.
     ///
-    /// Only an axis of any width has this: a part of twelve pitch classes is not twelve.
+    /// Available only for [`Dynamic`] axes, because a part of a pitch-class frame would not have
+    /// twelve columns.
+    ///
+    /// ```
+    /// use tutti_dsp_spectrum::{Bin, Spectrum};
+    ///
+    /// let data = [0, 1, 2, 3, 4];
+    /// let frame = Spectrum::<_, Bin>::new(&data);
+    /// assert_eq!(frame.slice(1..4).as_slice(), &[1, 2, 3]);
+    /// ```
     ///
     /// # Panics
     ///
@@ -115,7 +131,7 @@ impl<'a, T, C: Dynamic> Spectrum<'a, T, C> {
 }
 
 impl<'a, T> Spectrum<'a, T, PitchClass> {
-    /// The frame of twelve values `classes`, the length of the axis shown by the type.
+    /// Wraps twelve values as a pitch-class frame.
     #[inline]
     #[must_use]
     pub const fn of_classes(classes: &'a [T; 12]) -> Self {
@@ -194,7 +210,7 @@ impl<'a, T, C: Axis> SpectrumMut<'a, T, C> {
         Spectrum::of_row(self.data)
     }
 
-    /// The same frame borrowed again for a shorter time, so that this one can be used after.
+    /// Reborrows the frame with a shorter lifetime, so that this one can be used again afterwards.
     #[inline]
     #[must_use]
     pub fn reborrow(&mut self) -> SpectrumMut<'_, T, C> {

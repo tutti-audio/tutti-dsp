@@ -10,7 +10,8 @@ use crate::{
     RowsMut, Spectrum, SpectrumMut,
 };
 
-/// A frames by columns grid that owns its values: row-major in one `Vec`.
+/// A grid that owns its values: `frames * columns` values stored row-major in a `Vec`. Use
+/// [`as_view`](Self::as_view) to pass it to code that takes a [`GridView`].
 ///
 /// ```
 /// use tutti_dsp_spectrum::{Band, ColumnCount, ColumnIndex, FrameCount, FrameIndex, Grid};
@@ -28,7 +29,7 @@ pub struct Grid<T, C: Axis = crate::Bin> {
 }
 
 impl<T, C: Axis> Grid<T, C> {
-    /// `data` as frames of `columns` columns: as many frames as fit exactly.
+    /// Makes a grid of `data` as frames of `columns` values each: as many frames as fit exactly.
     ///
     /// # Errors
     ///
@@ -43,8 +44,8 @@ impl<T, C: Axis> Grid<T, C> {
         })
     }
 
-    /// `data` as `frames` frames of `columns` columns, the way to say a grid of frames with no
-    /// columns.
+    /// Makes a grid of `data` as `frames` frames of `columns` values each. This is the way to say
+    /// frames with no columns.
     ///
     /// # Errors
     ///
@@ -62,7 +63,7 @@ impl<T, C: Axis> Grid<T, C> {
         })
     }
 
-    /// A grid of `frames` frames of `columns` columns, every value a copy of `value`.
+    /// Creates a grid with every value a clone of `value`.
     ///
     /// # Panics
     ///
@@ -84,7 +85,7 @@ impl<T, C: Axis> Grid<T, C> {
         }
     }
 
-    /// The grid as a read-only view.
+    /// Returns the grid as a read-only view.
     #[inline]
     #[must_use]
     pub fn as_view(&self) -> GridView<'_, T, C> {
@@ -95,7 +96,7 @@ impl<T, C: Axis> Grid<T, C> {
         }
     }
 
-    /// The grid as a writable view.
+    /// Returns the grid as a writable view.
     #[inline]
     #[must_use]
     pub fn as_view_mut(&mut self) -> GridViewMut<'_, T, C> {
@@ -106,21 +107,21 @@ impl<T, C: Axis> Grid<T, C> {
         }
     }
 
-    /// The number of frames.
+    /// Returns the number of frames.
     #[inline]
     #[must_use]
     pub fn frames(&self) -> FrameCount {
         self.frames
     }
 
-    /// The number of columns of each frame.
+    /// Returns the number of columns of each frame.
     #[inline]
     #[must_use]
     pub fn columns(&self) -> ColumnCount<C> {
         self.columns
     }
 
-    /// Whether the grid holds no values at all.
+    /// Returns `true` if the grid holds no values at all.
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -216,8 +217,7 @@ impl<T, C: Axis> Grid<T, C> {
         }
     }
 
-    /// A grid of this shape whose values are `f` of each of this one's, in order: the shape
-    /// travels with the map.
+    /// Returns a grid of the same shape with each value replaced by `f` of it.
     #[must_use]
     pub fn map<U>(&self, f: impl FnMut(&T) -> U) -> Grid<U, C> {
         Grid {
@@ -227,7 +227,17 @@ impl<T, C: Axis> Grid<T, C> {
         }
     }
 
-    /// Appends `row` as one more frame.
+    /// Appends `row` as one more frame. May reallocate.
+    ///
+    /// ```
+    /// use tutti_dsp_spectrum::{Bin, ColumnCount, FrameCount, Grid, Spectrum};
+    ///
+    /// let mut grid = Grid::<i32, Bin>::filled(0, FrameCount::new(0), ColumnCount::new(2));
+    /// grid.push_row(Spectrum::new(&[1, 2]))?;
+    /// grid.push_row(Spectrum::new(&[3, 4]))?;
+    /// assert_eq!(grid.as_slice(), &[1, 2, 3, 4]);
+    /// # Ok::<(), tutti_dsp_spectrum::GridError>(())
+    /// ```
     ///
     /// # Errors
     ///
@@ -249,7 +259,7 @@ impl<T, C: Axis> Grid<T, C> {
         Ok(())
     }
 
-    /// The values, row-major, taken out of the grid: the shape is dropped with it.
+    /// Returns the values, row-major, discarding the shape.
     #[inline]
     #[must_use]
     pub fn into_vec(self) -> Vec<T> {
