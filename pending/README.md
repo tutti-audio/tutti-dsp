@@ -6,7 +6,7 @@ workspace and are not compiled here. Each is the redone code with its tests as t
 
 | File | Items | Destination | Tests |
 |---|---|---|---|
-| `block.rs` | `BlockMismatch`, `expect_widths`, `expect_output` | proposed for tutti-buffers beside `Block`, waiting on the owner | 9 (one file for the five items) |
+| `block.rs` | `BlockMismatch`, `expect_widths`, `expect_output` | superseded: tutti-buffers 894eb1a has `Block::check_channels`, `check_output`, `check_frames` and `BlockMismatch`; delete these when a family adopts them | 9 (one file for the five items) |
 | `block.rs` | `expect_key` | the dynamics crate, its only users | (shared) |
 | `block.rs` | `tick_channels` | the delay crate (comb, Karplus-Strong, waveguide use it), or replaced there by a zip of the input and output planes | (shared) |
 | `block.rs` | `all_finite` | candidate to drop: a runner can inline `iter().all(|v| v.is_finite())` | (shared) |
