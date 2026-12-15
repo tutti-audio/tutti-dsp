@@ -707,6 +707,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-one-pole"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "libm",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-ramp"
 version = "0.1.0"
 dependencies = [
