@@ -1,0 +1,43 @@
+[package]
+name = "tutti-dsp-spectrum"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Typed views of spectral data: one frame, a frames by columns grid, and a column axis (frequency bin, pitch class, coefficient, band) that is part of the type"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "spectrum", "fft", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Samples`, `Real` (the `f32` or `f64` a bin is made of) and the `Unit` derive of the frame
+# index and count.
+tutti-units.workspace = true
+# `hypot` and `atan2` for the magnitude and the phase of a bin, pure Rust so a result does not
+# depend on the platform's C math library.
+libm.workspace = true
+# The `Error` derive of `GridError`, with core's `Error`.
+thiserror.workspace = true
+# `Complex`, the value of a bin: it is in the public signature, so it is re-exported.
+num-complex = { version = "0.4.6", default-features = false }
+
+[dev-dependencies]
+# The allocation gate of the per-block reads: the test binary installs `AllocDisabler`.
+assert_no_alloc = { version = "1.1.2", default-features = false }
+# `Complex::norm` and `arg` (std's `hypot`) for the bench and the comparison test.
+num-complex = { version = "0.4.6", features = ["std"] }
+# The magnitude bench.
+criterion = "0.8"
+
+[[bench]]
+name = "magnitude"
+harness = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
