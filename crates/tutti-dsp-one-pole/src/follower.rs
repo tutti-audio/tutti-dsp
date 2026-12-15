@@ -1,27 +1,26 @@
-//! [`Follower`]: a quantity that moves toward a target by a one-pole step, at one rate growing and
-//! another falling.
+//! [`Follower`]: a one-pole smoother with separate attack and release times.
 
-use tutti_units::Real;
-use tutti_units::{SampleRate, Seconds};
+use tutti_units::{Ballistics, Real, SampleRate};
 
 use crate::{Pole, Smoothed};
 
-/// The poles of an envelope follower: the attack's while the quantity rises toward its target and
-/// the release's while it falls, the ballistics of a level meter (IEC 60268-10) or a compressor's
-/// detector.
+/// An envelope follower: a one-pole smoother with one time constant when its target is above the
+/// value (the attack) and another when it is below (the release), as in a level meter (see
+/// IEC 60268-10) or a compressor's level detector.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_one_pole::{Follower, Smoothed};
-/// use tutti_units::{SampleRate, Seconds};
+/// use tutti_units::{Ballistics, SampleRate, Seconds};
 ///
-/// let rate = SampleRate::HZ_48000;
-/// let follower = Follower::<f32>::of(Seconds::new(0.001), Seconds::new(0.1), rate);
+/// let times = Ballistics::new(Seconds::new(0.001), Seconds::new(0.1)).unwrap();
+/// let follower = Follower::<f32>::new(times, SampleRate::HZ_48000);
 /// let mut level = Smoothed::ZERO;
 /// // A burst of loudness is followed up quickly and let go slowly.
 /// let up = follower.step(&mut level, 1.0);
 /// let down = follower.step(&mut level, 0.0);
+/// // One frame of a 100 ms release is a small step, here under 2% of the value.
 /// assert!(up > 0.0 && up - down < 0.02 * up);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,29 +30,27 @@ pub struct Follower<F> {
 }
 
 impl<F: Real> Follower<F> {
-    /// Holds: a pole that closes none of the gap, so a state stays where it is. What a bank that
-    /// is not yet set starts with; [`of`](Self::of) replaces it before any frame runs.
-    pub const NEUTRAL: Self = Self {
+    /// A follower that never moves the value, for a field that is set before use.
+    /// [`new`](Self::new) builds a working one.
+    pub const HOLD: Self = Self {
         attack: Pole::HOLD,
         release: Pole::HOLD,
     };
 
-    /// The follower with the times `attack` and `release` at `rate`.
-    ///
-    /// The times may come straight from a control: one under 0 or NaN reads as 0 (instant) and
-    /// an infinite one holds (coefficient 0), as [`Seconds::to_one_pole_coefficient`] says. A
-    /// [`Ballistics`](tutti_units::Ballistics) is the same two times, already known to be valid:
-    /// pass its `attack()` and `release()`.
+    /// Returns the follower with the attack and release times of `times`, stepped once per frame
+    /// at `rate`. A time of zero jumps to the target in that direction (see
+    /// [`Pole::from_time_constant`]).
     #[must_use]
-    pub fn of(attack: Seconds, release: Seconds, rate: SampleRate) -> Self {
+    pub fn new(times: Ballistics, rate: SampleRate) -> Self {
         Self {
-            attack: Pole::of(attack, rate),
-            release: Pole::of(release, rate),
+            attack: Pole::from_time_constant(times.attack(), rate),
+            release: Pole::from_time_constant(times.release(), rate),
         }
     }
 
-    /// One step of `state` toward `target`, a per-sample value in `F`: at the attack's pole while
-    /// the target is above the value and at the release's otherwise; returns the new value.
+    /// Moves `state` one step toward `target` and returns the new value. The attack pole is used
+    /// when `target` is above the value, the release pole otherwise (including when they are
+    /// equal).
     #[inline]
     pub fn step(&self, state: &mut Smoothed<F>, target: F) -> F {
         let pole = if target > state.get() {

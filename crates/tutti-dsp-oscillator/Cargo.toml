@@ -15,10 +15,9 @@ exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 workspace = true
 
 [dependencies]
-# `Hz`, `SampleRate` and the exact phase types (`RunningPhase`, `PhaseStep`).
+# `Hz`, `SampleRate`, the exact phase types (`RunningPhase`, `PhaseStep`) and `Real`, the `f32` or
+# `f64` the wave is computed in.
 tutti-units.workspace = true
-# `Float`, the `f32` or `f64` the wave is computed in, and its `from_phase` conversion.
-tutti-buffers.workspace = true
 
 [dev-dependencies]
 # The tick bench.
@@ -27,10 +26,6 @@ criterion = "0.8"
 libm.workspace = true
 # The allocation gate of `tick`: the test binary installs `AllocDisabler`.
 assert_no_alloc = { version = "1.1.2", default-features = false }
-
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = ["--cfg", "docsrs"]
 
 [[bench]]
 name = "tick"

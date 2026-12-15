@@ -15,8 +15,7 @@
 //! difference between the signal band-limited by a two-sample polynomial kernel and the plain one,
 //! so it removes the energy that the plain form folds back below Nyquist.
 
-use tutti_buffers::Float;
-use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, RunningPhase, SampleRate};
+use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate};
 
 /// The waveform an [`Oscillator`] produces, as a function of the phase `p` in cycles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,7 +36,7 @@ pub enum OscillatorWave {
 /// from the jump (`x` in `[-1, 1)`): PolyBLEP, `(x + 1)^2 / 2` before it and
 /// `-(1 - x)^2 / 2` after.
 #[inline]
-fn blep<F: Float>(x: F) -> F {
+fn blep<F: Real>(x: F) -> F {
     let half = F::lit(0.5);
     if x < F::ZERO {
         let u = x + F::ONE;
@@ -52,7 +51,7 @@ fn blep<F: Float>(x: F) -> F {
 /// naive corner `x` samples from it (`x` in `[-1, 1)`): PolyBLAMP, the integral
 /// of [`blep`], `(1 + x)^3 / 6` before the corner and `(1 - x)^3 / 6` after.
 #[inline]
-fn blamp<F: Float>(x: F) -> F {
+fn blamp<F: Real>(x: F) -> F {
     let u = if x < F::ZERO { F::ONE + x } else { F::ONE - x };
     u * u * u / F::lit(6.0)
 }
@@ -62,7 +61,7 @@ fn blamp<F: Float>(x: F) -> F {
 /// exact counts and the quotient is formed from counts, so the position is exact whatever
 /// the width of `F`, which it crosses into once.
 #[inline]
-fn near<F: Float>(phase: RunningPhase, edge: u64, step: PhaseStep) -> Option<F> {
+fn near<F: Real>(phase: RunningPhase, edge: u64, step: PhaseStep) -> Option<F> {
     let distance = i128::from(phase.get().wrapping_sub(edge) as i64);
     let step = i128::from(step.get());
     (-step <= distance && distance < step).then(|| F::from_design(distance as f64 / step as f64))
@@ -73,7 +72,7 @@ fn near<F: Float>(phase: RunningPhase, edge: u64, step: PhaseStep) -> Option<F> 
 /// with full relative precision, so the sine's zeros are exact to the width of `F` at any
 /// phase.
 #[inline]
-fn sine<F: Float>(phase: RunningPhase) -> F {
+fn sine<F: Real>(phase: RunningPhase) -> F {
     const RADIANS_PER_COUNT: f64 = core::f64::consts::TAU / 18_446_744_073_709_551_616.0;
     let count = phase.get();
     let quarter = count.wrapping_add(1 << 61) >> 62;
@@ -95,12 +94,12 @@ const HALF: u64 = 1 << 63;
 /// Build it once per block when the frequency is constant, or once per sample when the frequency is
 /// being modulated, with [`new`](Self::new).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OscillatorStep<F: Float> {
+pub struct OscillatorStep<F: Real> {
     step: PhaseStep,
     cycles: F,
 }
 
-impl<F: Float> OscillatorStep<F> {
+impl<F: Real> OscillatorStep<F> {
     /// Returns the step for `frequency` at `rate`.
     ///
     /// A frequency below 0 Hz, or NaN or infinite, stops the phase. A frequency above half the
@@ -121,8 +120,8 @@ impl<F: Float> OscillatorStep<F> {
     #[inline]
     #[must_use]
     pub fn new(frequency: Hz, rate: SampleRate) -> Self {
-        let f = frequency.finite_or(Hz::ZERO).get();
-        let cycles = PhaseIncrement::new((f / rate.get()).clamp(0.0, 0.5));
+        let cycles = PhaseIncrement::from_frequency(frequency.finite_or(Hz::ZERO), rate)
+            .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
         Self {
             step: PhaseStep::from(cycles),
             cycles: F::from_unit(cycles),
@@ -193,7 +192,7 @@ impl Oscillator {
     /// triangle from the phase converted to `F`, with the distance to each jump taken exactly from
     /// the integer phase.
     #[inline]
-    pub fn tick<F: Float>(&mut self, step: OscillatorStep<F>) -> F {
+    pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>) -> F {
         let phase = self.phase;
         let (half, one) = (F::lit(0.5), F::ONE);
         let y = match self.wave {

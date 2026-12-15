@@ -15,17 +15,16 @@ exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 workspace = true
 
 [dependencies]
-# `Seconds`, `Hz`, `SampleRate` and `Db`, the time constants and cutoffs, and `Real`, the float
-# the smoother is generic over.
+# `Seconds`, `Hz`, `SampleRate`, `Db` and `Ballistics`, the time constants and cutoffs, and
+# `Real`, the float the smoother is generic over.
 tutti-units.workspace = true
-# `exp`, `expm1` and `ln` for the design figures, pure Rust so a result does not depend on the
-# platform's C math library.
-libm.workspace = true
 
 [dev-dependencies]
+# The step bench.
+criterion = "0.8"
 # The allocation gate of the per-sample steps: the test binary installs `AllocDisabler`.
 assert_no_alloc = { version = "1.1.2", default-features = false }
 
-[package.metadata.docs.rs]
-all-features = true
-rustdoc-args = ["--cfg", "docsrs"]
+[[bench]]
+name = "step"
+harness = false

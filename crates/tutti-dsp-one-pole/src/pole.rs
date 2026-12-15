@@ -1,37 +1,38 @@
 //! [`Pole`], the coefficient of a one-pole step, and [`Smoothed`], the value it moves.
 
-use tutti_units::Real;
-use tutti_units::{SampleRate, Seconds};
+use tutti_units::{Hz, Real, SampleRate, Seconds};
 
-/// A quantity a [`Pole`] smooths: its value, and the part of the last steps that the value's
-/// rounding dropped.
+/// A value being smoothed by a [`Pole`], together with the rounding error left over from earlier
+/// steps.
 ///
-/// A step lands on the value rounded to the float's ulp. When a step is smaller than half an ulp
-/// of the value (a coefficient under `2^-24` of the gap, a time constant past a few million
-/// frames) the plain recurrence `s + c (t - s)` adds nothing, and a smoother that should release
-/// freezes. The dropped part is kept here and added to the next step, so the value follows the
-/// one-pole to the rounding of the value itself however long the time constant: error feedback,
-/// as in Kahan's compensated sum.
+/// When a step is smaller than half a unit in the last place of the value (a coefficient below
+/// `2^-24` of the remaining distance in `f32`), `s + c (t - s)` leaves `s` unchanged and the value
+/// would stop moving. A `Smoothed` keeps the lost remainder and adds it to the next step, as Kahan
+/// summation does, so the value follows the ideal one-pole to within the rounding of the value
+/// itself at any time constant.
+///
+/// A target that is not finite (NaN or an infinity) is ignored by [`Pole::step`], so the value
+/// keeps the last finite one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Smoothed<F> {
     value: F,
-    dropped: F,
+    compensation: F,
 }
 
 impl<F: Real> Smoothed<F> {
-    /// At 0 with nothing dropped.
+    /// A value at 0 with no remainder.
     pub const ZERO: Self = Self::at(F::ZERO);
 
-    /// At `value` with nothing dropped.
+    /// A value at `value` with no remainder.
     #[must_use]
     pub const fn at(value: F) -> Self {
         Self {
             value,
-            dropped: F::ZERO,
+            compensation: F::ZERO,
         }
     }
 
-    /// The value.
+    /// Returns the value.
     #[inline]
     #[must_use]
     pub fn get(&self) -> F {
@@ -39,17 +40,22 @@ impl<F: Real> Smoothed<F> {
     }
 }
 
-/// The coefficient of a one-pole step at the float `F`, stored in the form that keeps its
-/// relative precision, and the step it makes on a [`Smoothed`]: `y += c (x - y)`.
+/// The coefficient of a one-pole low-pass filter, `y += c (x - y)`, where `c` is the fraction of
+/// the remaining distance to the target that one step covers; and the step it makes on a
+/// [`Smoothed`].
 ///
-/// A step closes the fraction `c` of the gap to the target. A small `c` (a long time constant) is
-/// stored as it is and applied as `s + (c (t - s) + dropped)`: the correction and what earlier
-/// steps dropped are summed first and added to the value once, and what that addition drops is
-/// kept for the next step. A `c` over one half (a short time constant) is stored as its
-/// complement `r`, the fraction of the gap the step leaves, designed directly from the time
-/// constant, and applied as `t + r (s - t)`: `1 - c` would have rounded `r` away, where `r` itself
-/// keeps full relative precision, and the step has no small term to drop. Both cross into `F`
-/// once.
+/// A pole is stored as `c` when `c` is at most one half ([`Coefficient`](Self::Coefficient)), and
+/// as `r = 1 - c`, the fraction of the distance that is left ([`Decay`](Self::Decay)), when `c` is
+/// larger. For a short time constant `1 - c` computed afterwards would lose precision, and for a
+/// long one `c` itself is the precise number.
+///
+/// A small `c` is applied as `s + (c (t - s) + remainder)`: the correction and the remainder of
+/// earlier steps are summed first and added to the value once, and what that addition rounds away
+/// is kept for the next step. A `Decay` is applied as `t + r (s - t)`, which has no small term to
+/// lose.
+///
+/// The two names are the smoothing coefficient `c` and the decay `exp(-1 / (tau * rate))` of a
+/// time constant `tau`.
 ///
 /// # Examples
 ///
@@ -57,77 +63,155 @@ impl<F: Real> Smoothed<F> {
 /// use tutti_dsp_one_pole::{Pole, Smoothed};
 /// use tutti_units::{SampleRate, Seconds};
 ///
-/// // A time constant of 0.1 s at 100 Hz: ten frames.
+/// // A time constant of 0.1 s at 100 Hz is ten frames.
 /// let rate = SampleRate::new(100.0).unwrap();
-/// let pole = Pole::<f64>::of(Seconds::new(0.1), rate);
+/// let pole = Pole::<f64>::from_time_constant(Seconds::new(0.1), rate);
 /// let mut state = Smoothed::ZERO;
 /// let mut y = 0.0;
 /// for _ in 0..10 {
 ///     y = pole.step(&mut state, 1.0);
 /// }
-/// // After one time constant, `1 - 1/e` of the way.
+/// // After one time constant the value has covered `1 - 1/e` of the way.
 /// assert!((y - (1.0 - (-1.0f64).exp())).abs() < 1e-12);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pole<F> {
-    /// `c`, the fraction of the gap one step closes, at most one half.
-    Closes(F),
-    /// `r`, the fraction of the gap one step leaves, under one half.
-    Leaves(F),
+    /// `c`, the fraction of the remaining distance one step covers, at most one half.
+    Coefficient(F),
+    /// `r`, the fraction of the remaining distance one step leaves, under one half.
+    Decay(F),
 }
 
 impl<F: Real> Pole<F> {
-    /// Holds: a step closes none of the gap, so a state stays where it is. What a bank that is
-    /// not yet set starts with.
-    pub const HOLD: Self = Self::Closes(F::ZERO);
+    /// A pole that never moves the value: every step leaves it where it is (`c = 0`). An infinite
+    /// time constant gives this pole.
+    pub const HOLD: Self = Self::Coefficient(F::ZERO);
 
-    /// Instant: a step lands on the target.
-    pub const INSTANT: Self = Self::Leaves(F::ZERO);
+    /// A pole that moves the value to the target in one step (`c = 1`). A time constant of zero
+    /// gives this pole.
+    pub const INSTANT: Self = Self::Decay(F::ZERO);
 
-    /// The pole of a one-pole smoother with time constant `tau` stepped once per frame at `rate`:
-    /// the coefficient [`Seconds::to_one_pole_coefficient`] up to one half, and over it the
-    /// decay [`Seconds::to_one_pole_decay`], so the form kept is the one designed without
-    /// cancelling.
+    /// Returns the pole of a smoother with time constant `tau`, stepped once per frame at `rate`.
+    /// After `tau` seconds the value has covered `1 - 1/e` (about 63%) of the distance to a
+    /// constant target.
     ///
-    /// A time constant that is zero, negative or NaN is [`INSTANT`](Self::INSTANT) and an
-    /// infinite one is [`HOLD`](Self::HOLD).
+    /// A `tau` that is zero, negative or NaN gives [`INSTANT`](Self::INSTANT); an infinite `tau`
+    /// gives [`HOLD`](Self::HOLD).
+    ///
+    /// The coefficient is computed as `-expm1(-1 / (tau * rate))`, so a time constant of minutes
+    /// keeps its relative precision where `1 - exp(..)` would lose it.
     #[must_use]
-    pub fn of(tau: Seconds, rate: SampleRate) -> Self {
-        let c = tau.to_one_pole_coefficient(rate);
-        if c > 0.5 {
-            Self::Leaves(F::from_design(tau.to_one_pole_decay(rate)))
+    pub fn from_time_constant(tau: Seconds, rate: SampleRate) -> Self {
+        Self::from_frames(tau.get() * rate.get())
+    }
+
+    /// Returns the pole of a smoother with time constant `tau` that is stepped every `step`
+    /// seconds, rather than once per frame: a meter that updates once per video frame, say.
+    ///
+    /// A `tau` that is zero, negative or NaN gives [`INSTANT`](Self::INSTANT). A `step` that is
+    /// zero, negative or NaN, with a positive `tau`, gives [`HOLD`](Self::HOLD).
+    #[must_use]
+    pub fn from_time_constant_over(tau: Seconds, step: Seconds) -> Self {
+        if tau.get() > 0.0 {
+            if step.get() > 0.0 {
+                Self::from_frames(tau.get() / step.get())
+            } else {
+                Self::HOLD
+            }
         } else {
-            Self::Closes(F::from_design(c))
+            Self::INSTANT
         }
     }
 
-    /// The pole that closes the fraction `c` of the gap each step, for a coefficient that is
-    /// already designed (by [`Ballistics::to_coefficient_over`](tutti_units::Ballistics::to_coefficient_over)
-    /// for a smoother stepped at an interval of time rather than once a frame). `c` is from 0
-    /// (holds) to 1 (instant).
+    /// Returns the pole of the one-pole low-pass filter whose corner is `cutoff`, stepped once per
+    /// frame at `rate`. Its time constant is `1 / (2 pi fc)`: the decay is `exp(-2 pi fc / fs)`.
     ///
-    /// A `c` over one half is stored as `1 - c`, which has already lost what a coefficient that
-    /// close to 1 could not keep; [`of`](Self::of) designs that case without the loss.
+    /// A cutoff that is zero, negative or NaN gives [`HOLD`](Self::HOLD). The pole is meant for a
+    /// cutoff up to Nyquist.
+    #[must_use]
+    pub fn from_cutoff(cutoff: Hz, rate: SampleRate) -> Self {
+        let x = cutoff.to_radians_per_frame(rate).get();
+        if x > 0.0 {
+            Self::from_exponent(x)
+        } else {
+            Self::HOLD
+        }
+    }
+
+    /// Returns the pole that covers the fraction `c` of the remaining distance each step, for a
+    /// coefficient you have already computed. `c` should be in `0..=1`: 0 never moves and 1 jumps
+    /// to the target. Values outside that range are not checked.
+    ///
+    /// Prefer the constructors from a time constant or a cutoff: for `c` near 1, `1 - c` has
+    /// already lost precision here.
     #[must_use]
     pub fn from_coefficient(c: f64) -> Self {
         if c > 0.5 {
-            Self::Leaves(F::from_design(1.0 - c))
+            Self::Decay(F::from_design(1.0 - c))
         } else {
-            Self::Closes(F::from_design(c))
+            Self::Coefficient(F::from_design(c))
         }
     }
 
-    /// One step of `state` toward `target`, per-sample values in `F`; returns the new value.
+    /// The pole of a decay over `n` frames, `exp(-1 / n)` a frame: zero for an `n` that is not
+    /// above zero (or NaN), and a hold for an infinite one.
+    fn from_frames(n: f64) -> Self {
+        if n > 0.0 {
+            Self::from_exponent(1.0 / n)
+        } else {
+            Self::INSTANT
+        }
+    }
+
+    /// The pole `exp(-x)` a frame, for `x` from 0 up.
+    fn from_exponent(x: f64) -> Self {
+        let c = -<f64 as Real>::exp_m1(-x);
+        if c > 0.5 {
+            Self::Decay(F::from_design(<f64 as Real>::exp(-x)))
+        } else {
+            Self::Coefficient(F::from_design(c))
+        }
+    }
+
+    /// Returns the coefficient `c`. For a pole stored as its decay this is `1 - r`, which has lost
+    /// the precision that `r` kept.
+    #[must_use]
+    pub fn coefficient(self) -> F {
+        match self {
+            Self::Coefficient(c) => c,
+            Self::Decay(r) => F::ONE - r,
+        }
+    }
+
+    /// Returns the decay `r = 1 - c`: the fraction of the remaining distance a step leaves. For a
+    /// pole stored as its coefficient this is `1 - c`, which has lost the precision that `c`
+    /// kept.
+    #[must_use]
+    pub fn decay(self) -> F {
+        match self {
+            Self::Coefficient(c) => F::ONE - c,
+            Self::Decay(r) => r,
+        }
+    }
+
+    /// Moves `state` one step toward `target` and returns the new value.
+    ///
+    /// A `target` that is NaN or infinite is ignored: the value stays where it was, so it keeps
+    /// the last finite value. A target that is not finite would otherwise make the value, and every
+    /// step after it, NaN or infinite.
     #[inline]
     pub fn step(self, state: &mut Smoothed<F>, target: F) -> F {
+        if !target.is_finite() {
+            return state.value;
+        }
         match self {
-            Self::Closes(c) => {
-                let moved = c * (target - state.value) + state.dropped;
+            Self::Coefficient(c) => {
+                let moved = c * (target - state.value) + state.compensation;
                 let value = state.value + moved;
-                state.dropped = moved - (value - state.value);
+                state.compensation = moved - (value - state.value);
                 state.value = value;
             }
-            Self::Leaves(r) => *state = Smoothed::at(target + r * (state.value - target)),
+            Self::Decay(r) => *state = Smoothed::at(target + r * (state.value - target)),
         }
         state.value
     }

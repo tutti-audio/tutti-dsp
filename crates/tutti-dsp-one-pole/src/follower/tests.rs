@@ -2,7 +2,8 @@ use tutti_units::Real;
 use tutti_units::{SampleRate, Seconds};
 
 use super::*;
-use crate::testing::{assert_close, wide_signal};
+use crate::testing::{BallisticsFigures, assert_close, wide_signal};
+use tutti_units::Ballistics;
 
 // The tests other than the `f64` ones pin the `f32` instantiation, the session's audio format, so
 // their tolerances are `f32`'s.
@@ -18,9 +19,8 @@ fn closed(tau: f64) -> f64 {
 }
 
 fn follower<F: Real>() -> Follower<F> {
-    Follower::of(
-        Seconds::new(ATTACK),
-        Seconds::new(RELEASE),
+    Follower::new(
+        Ballistics::new(Seconds::new(ATTACK), Seconds::new(RELEASE)).unwrap(),
         SampleRate::new(RATE).unwrap(),
     )
 }
@@ -62,7 +62,7 @@ fn an_f64_neutral_follower_holds_a_wide_state_exactly() {
     let held = wide_signal(16);
     let got: Vec<f64> = held
         .iter()
-        .map(|&s| Follower::<f64>::NEUTRAL.step(&mut Smoothed::at(s), 0.0))
+        .map(|&s| Follower::<f64>::HOLD.step(&mut Smoothed::at(s), 0.0))
         .collect();
     assert_close(&got, &held, 0.0);
 }
@@ -86,11 +86,8 @@ fn the_f32_follower_takes_the_same_one_step_values() {
 /// otherwise, equal included: a state at its target is released, so a held level decays.
 #[test]
 fn a_target_above_the_value_attacks_and_any_other_releases() {
-    let follower = Follower::<f64>::of(
-        Seconds::ZERO,
-        Seconds::new(f64::INFINITY),
-        SampleRate::HZ_48000,
-    );
+    let times = Ballistics::new(Seconds::ZERO, Seconds::new(f64::MAX)).unwrap();
+    let follower = Follower::<f64>::new(times, SampleRate::HZ_48000);
     assert_eq!(
         follower.step(&mut Smoothed::at(0.5), 0.75),
         0.75,
@@ -104,24 +101,78 @@ fn a_target_above_the_value_attacks_and_any_other_releases() {
     assert_eq!(follower.step(&mut Smoothed::at(0.5), 0.5), 0.5);
 }
 
-/// A hostile control reads as the pole's edges: a NaN or negative attack is instant and an
-/// infinite release holds, at every rate.
+/// The edges of the pair: a time of zero is the instant pole, and the largest time is the pole that
+/// holds, at every rate above 1 Hz. Below 1 Hz that time is `1.8e308 * rate` frames, a finite
+/// figure, and the release moves the value by a coefficient of `1e-308` a step, no more.
 #[test]
-fn hostile_times_are_brought_into_range() {
-    for rate in [44_100.0, 48_000.0, 96_000.0, 0.5] {
-        let rate = SampleRate::new(rate).unwrap();
-        for instant in [f64::NAN, -1.0, f64::NEG_INFINITY, -0.0, 0.0] {
-            for hold in [f64::INFINITY, f64::MAX] {
-                let follower = Follower::<f64>::of(Seconds::new(instant), Seconds::new(hold), rate);
-                assert_eq!(
-                    follower,
-                    Follower {
-                        attack: Pole::INSTANT,
-                        release: Pole::HOLD
-                    },
-                    "{instant} {hold} at {rate:?}"
-                );
-            }
-        }
+fn the_edges_of_the_pair_are_the_instant_and_the_holding_pole() {
+    let times = Ballistics::new(Seconds::ZERO, Seconds::new(f64::MAX)).unwrap();
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+        let follower = Follower::<f64>::new(times, SampleRate::new(rate).unwrap());
+        assert_eq!(
+            follower,
+            Follower {
+                attack: Pole::INSTANT,
+                release: Pole::HOLD
+            },
+            "at {rate}"
+        );
     }
+    let slow = Follower::<f64>::new(times, SampleRate::new(0.5).unwrap());
+    assert_eq!(slow.attack, Pole::INSTANT);
+    assert!(slow.release.coefficient() < 1e-300);
+}
+
+fn pair(attack: f64, release: f64) -> Ballistics {
+    Ballistics::new(Seconds::new(attack), Seconds::new(release)).expect("a valid pair")
+}
+
+/// The coefficients are `-expm1(-1 / (t * rate))`, the one-pole step that closes `1 - 1/e`
+/// of the gap in `t` seconds, pinned against the closed form to `1e-15` relative; narrowed
+/// once they are the closed form's `f32`.
+#[test]
+fn coeffs_are_one_minus_exp_of_minus_one_over_time_times_rate() {
+    let (attack, release) = pair(0.01, 0.1).to_coefficients(SampleRate::new(RATE).unwrap());
+    let closed = |t: f64| -(-1.0 / (t * RATE)).exp_m1();
+    assert!(((attack - closed(0.01)) / attack).abs() < 1e-15, "{attack}");
+    assert!(
+        ((release - closed(0.1)) / release).abs() < 1e-15,
+        "{release}"
+    );
+    assert_eq!(attack as f32, closed(0.01) as f32);
+    assert_eq!(release as f32, closed(0.1) as f32);
+}
+
+/// A step of one sample of audio time is the per-sample coefficient.
+#[test]
+fn to_coefficient_over_one_sample_is_the_coefficient_at_that_rate() {
+    let b = pair(0.01, 0.1);
+    let (attack, release) = b.to_coefficients(SampleRate::new(RATE).unwrap());
+    let dt = Seconds::new(1.0 / RATE);
+    assert!((b.to_coefficient_over(true, dt) - attack).abs() < 1e-9);
+    assert!((b.to_coefficient_over(false, dt) - release).abs() < 1e-9);
+}
+
+/// Over a step of one time constant a one-pole closes `1 - 1/e` of the gap, the attack's for
+/// a rising quantity and the release's for a falling one.
+#[test]
+fn to_coefficient_over_one_time_constant_closes_one_minus_inverse_e() {
+    let b = pair(0.01, 0.1);
+    let want = 1.0 - (-1.0f64).exp();
+    assert!((b.to_coefficient_over(true, Seconds::new(0.01)) - want).abs() < 1e-6);
+    assert!((b.to_coefficient_over(false, Seconds::new(0.1)) - want).abs() < 1e-6);
+}
+
+/// The convention: an instant (zero) time is coefficient 1, closing the whole gap, and a
+/// positive time over a step that is not above zero holds: 0.
+#[test]
+fn a_zero_time_is_coefficient_one_and_a_zero_step_holds() {
+    let b = pair(0.0, 0.0);
+    assert_eq!(
+        b.to_coefficients(SampleRate::new(RATE).unwrap()),
+        (1.0, 1.0)
+    );
+    assert_eq!(b.to_coefficient_over(true, Seconds::new(0.001)), 1.0);
+    assert_eq!(b.to_coefficient_over(false, Seconds::new(0.001)), 1.0);
+    assert_eq!(pair(0.1, 0.1).to_coefficient_over(true, Seconds::ZERO), 0.0);
 }

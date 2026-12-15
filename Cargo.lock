@@ -51,12 +51,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
-name = "bytemuck"
-version = "1.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-
-[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -683,22 +677,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-buffers"
-version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-buffers?rev=7f0444228918f4951b60a8b566adf6dcf49a91a3#7f0444228918f4951b60a8b566adf6dcf49a91a3"
-dependencies = [
- "bytemuck",
- "libm",
- "thiserror",
- "tutti-units",
-]
-
-[[package]]
 name = "tutti-dsp-one-pole"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
- "libm",
+ "criterion",
  "tutti-units",
 ]
 
@@ -709,7 +692,6 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "libm",
- "tutti-buffers",
  "tutti-units",
 ]
 
@@ -756,7 +738,7 @@ dependencies = [
 [[package]]
 name = "tutti-units"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=23e2d94440a3e6245ad3f8ca7d431a3ca5474be5#23e2d94440a3e6245ad3f8ca7d431a3ca5474be5"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=88cfed802724378b9ed30380f09a0c05ad2c74a6#88cfed802724378b9ed30380f09a0c05ad2c74a6"
 dependencies = [
  "libm",
  "thiserror",
@@ -767,7 +749,7 @@ dependencies = [
 [[package]]
 name = "tutti-units-derive"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=23e2d94440a3e6245ad3f8ca7d431a3ca5474be5#23e2d94440a3e6245ad3f8ca7d431a3ca5474be5"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=88cfed802724378b9ed30380f09a0c05ad2c74a6#88cfed802724378b9ed30380f09a0c05ad2c74a6"
 dependencies = [
  "proc-macro2",
  "quote",

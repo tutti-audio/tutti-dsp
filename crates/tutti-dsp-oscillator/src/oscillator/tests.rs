@@ -287,3 +287,20 @@ fn an_oscillator_started_a_quarter_in_is_the_cosine_and_reports_its_wave() {
         assert_eq!(Oscillator::at(wave, quarter).wave(), wave);
     }
 }
+
+/// A frequency past Nyquist runs at Nyquist, one below zero or not finite holds the phase, and a
+/// frequency inside the range is its own step.
+#[test]
+fn the_step_is_limited_to_zero_and_nyquist() {
+    let step = |hz: f64| OscillatorStep::<f64>::new(Hz::new(hz), RATE);
+    assert_eq!(step(30_000.0), step(24_000.0));
+    assert_eq!(step(1.0e12), step(24_000.0));
+    for hz in [-5.0, f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+        assert_eq!(step(hz), step(0.0), "{hz}");
+    }
+    assert_ne!(step(23_999.0), step(24_000.0));
+    let mut osc = Oscillator::new(OscillatorWave::Saw);
+    osc.tick(step(24_000.0));
+    // At Nyquist the phase moves half a cycle a sample.
+    assert_eq!(osc.phase.get(), 1 << 63);
+}
