@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::{assert_close, wide_signal};
 
 // The tests other than the `f64` ones pin the `f32` instantiation, the session's audio format,
 // so their tolerances are `f32`'s.
@@ -181,79 +182,6 @@ fn a_compensated_f32_pole_reaches_one_minus_one_over_e_in_tau_frames_where_the_p
         assert!(
             (stalled - want).abs() > 0.1 && stalled <= 0.5 + 1e-6,
             "{tau} s: the plain recurrence reads {stalled}, not stalled at one half"
-        );
-    }
-}
-
-/// A pole of 0.5 halves each frame, so 2^-10 is reached after 10 frames; 6.020599913 dB per halving
-/// puts 2^-10 at -20 log10(1024) dB.
-#[test]
-fn ring_frames_of_a_half_pole_to_two_to_the_minus_ten_is_ten() {
-    let floor = Db::from_amplitude(tutti_units::Amplitude::new(1.0 / 1024.0).unwrap());
-    assert!((ring_frames(0.5, floor) - 10.0).abs() < 1e-12);
-}
-
-#[test]
-fn ring_frames_edges_are_instant_for_pole_zero_and_never_for_pole_one() {
-    assert_eq!(ring_frames(0.0, Db::new(-60.0)), 0.0);
-    assert_eq!(ring_frames(1.0, Db::new(-60.0)), f64::INFINITY);
-    assert_eq!(
-        ring_frames(0.5, Db::new(6.0)),
-        0.0,
-        "a floor above 0 dB is reached"
-    );
-}
-
-/// `exp(-2 pi fc / fs)` for fc = fs / (2 pi) is `exp(-1)`.
-#[test]
-fn cutoff_pole_at_rate_over_two_pi_is_exp_minus_one() {
-    let fc = Hz::new(RATE / core::f64::consts::TAU);
-    assert!((cutoff_pole(fc, rate()) - (-1.0f64).exp()).abs() <= f64::EPSILON);
-}
-
-/// The complement and the pole sum to one, and the complement keeps its relative precision where
-/// `1 - pole` has none: a 1 Hz cutoff at 192 kHz has `c = 3.27e-5`, and a 1 mHz one `3.27e-8`.
-#[test]
-fn the_complement_is_one_minus_the_pole_without_the_cancellation() {
-    let fc = Hz::new(RATE / core::f64::consts::TAU);
-    let sum = cutoff_pole(fc, rate()) + cutoff_complement(fc, rate());
-    assert!((sum - 1.0).abs() <= f64::EPSILON);
-    let rate = SampleRate::HZ_192000;
-    for hz in [1.0, 1e-3] {
-        let angle = core::f64::consts::TAU * hz / rate.get();
-        // `-expm1(-x) = x - x^2/2 + x^3/6 - x^4/24`, to a relative error under `x^4 / 120`.
-        let series = angle - angle.powi(2) / 2.0 + angle.powi(3) / 6.0 - angle.powi(4) / 24.0;
-        let got = cutoff_complement(Hz::new(hz), rate);
-        assert!(
-            ((got - series) / series).abs() < 1e-15,
-            "{hz} Hz: {got} vs {series}"
-        );
-    }
-}
-
-/// `frames` of an `f64` signal that needs more than 24 significant bits: frame `k` is
-/// `(0x2000_0001 + 3k) / 2^31`, an odd 29-bit integer over a power of two, so an `f32` cannot hold
-/// it and a processor that narrows to `f32` anywhere returns a different value.
-fn wide_signal(frames: usize) -> Vec<f64> {
-    const BASE: i64 = 0x2000_0001;
-    const SCALE: f64 = 2_147_483_648.0;
-    (0..frames as i64)
-        .map(|k| (BASE + 3 * k) as f64 / SCALE)
-        .collect()
-}
-
-/// Asserts `got` and `want` have one length and agree to `tolerance` at every frame; the failure
-/// names the first frame that does not (a NaN never agrees), with both values.
-#[track_caller]
-fn assert_close<F: Real>(got: &[F], want: &[F], tolerance: f64) {
-    assert_eq!(got.len(), want.len(), "block lengths differ");
-    let diff = |i: usize| (Into::<f64>::into(got[i]) - Into::<f64>::into(want[i])).abs();
-    if let Some(i) = (0..got.len()).find(|&i| diff(i).is_nan() || diff(i) > tolerance) {
-        panic!(
-            "frame {i}: got {} want {} (|diff| {:e} over tolerance {tolerance:e})",
-            got[i],
-            want[i],
-            diff(i)
         );
     }
 }

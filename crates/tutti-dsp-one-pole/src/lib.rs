@@ -13,8 +13,12 @@
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod decay;
 mod follower;
-mod one_pole;
+mod pole;
+#[cfg(test)]
+mod testing;
 
+pub use decay::{cutoff_complement, cutoff_pole, ring_frames};
 pub use follower::Follower;
-pub use one_pole::{Pole, Smoothed, cutoff_complement, cutoff_pole, ring_frames};
+pub use pole::{Pole, Smoothed};
