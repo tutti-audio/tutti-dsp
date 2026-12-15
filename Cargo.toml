@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Equals the pinned development toolchain in `rust-toolchain.toml`.
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tutti-audio/tutti-dsp"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+
+# `cfg(docsrs)` (docs.rs) is set from outside the build.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
+missing_docs = "warn"
+missing_debug_implementations = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+debug_assert_with_mut_call = "warn"
+
+[workspace.dependencies]
+# Pinned by revision of their repositories until they are on crates.io.
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "23e2d94440a3e6245ad3f8ca7d431a3ca5474be5", version = "0.1.0", default-features = false }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "7f0444228918f4951b60a8b566adf6dcf49a91a3", version = "0.1.0", default-features = false }
+# Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
+libm = "0.2.15"
+# `no_std`: the `Error` derive of the crates' error types, with core's `Error`.
+thiserror = { version = "2", default-features = false }
