@@ -305,6 +305,12 @@ impl<F: Real + Lerp> Lerp for LadderCoefficients<F> {
             saturation: to.saturation,
         }
     }
+
+    /// The sum of the changes of the stage gain, the loop gain and the drive.
+    #[inline]
+    fn distance(&self, to: &Self) -> f64 {
+        self.g1.distance(&to.g1) + self.k.distance(&to.k) + self.drive.distance(&to.drive)
+    }
 }
 
 impl<F: Real + Lerp> Section for LadderCoefficients<F> {

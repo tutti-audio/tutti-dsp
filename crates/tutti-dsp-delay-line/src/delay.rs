@@ -241,13 +241,13 @@ impl<F: Float + Lerp> Delay<F> {
             (DelaySync::Free, _) => {
                 for c in 0..width {
                     let to = self.aimed(c, controls);
-                    self.time[c].retarget_position(to, slew);
+                    self.time[c].retarget_by(to, slew);
                 }
             }
             (DelaySync::Synced, Some(tempo)) => {
                 for c in 0..width {
                     let to = self.noted(c, tempo);
-                    self.time[c].retarget_position(to, slew);
+                    self.time[c].retarget_by(to, slew);
                 }
             }
             (DelaySync::Synced, None) => {}

@@ -214,6 +214,15 @@ impl Lerp for VbapGains {
             len: self.len,
         }
     }
+
+    /// The sum of the changes of the gains.
+    fn distance(&self, to: &Self) -> f64 {
+        self.gains
+            .iter()
+            .zip(&to.gains)
+            .map(|(a, b)| a.distance(b))
+            .sum()
+    }
 }
 
 #[cfg(test)]

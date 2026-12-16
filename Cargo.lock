@@ -841,6 +841,9 @@ dependencies = [
 name = "tutti-dsp-fixtures"
 version = "0.1.0"
 dependencies = [
+ "realfft",
+ "tutti-buffers",
+ "tutti-dsp-window",
  "tutti-units",
 ]
 
@@ -850,7 +853,6 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
- "libm",
  "tutti-dsp-window",
  "tutti-units",
 ]
@@ -904,10 +906,9 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
- "libm",
  "rand_core",
  "rand_xoshiro",
- "realfft",
+ "tutti-dsp-fixtures",
  "tutti-units",
 ]
 

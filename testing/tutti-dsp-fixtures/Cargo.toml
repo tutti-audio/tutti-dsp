@@ -14,3 +14,9 @@ workspace = true
 [dependencies]
 # `Real`, the float the checks compare, and `Hz` and `SampleRate`, the arguments of a sine.
 tutti-units.workspace = true
+# `Block`, the view `render` cuts into blocks, and its `Float`.
+tutti-buffers.workspace = true
+# `CosineWindow::HANN`, the window of `welch`.
+tutti-dsp-window.workspace = true
+# The real FFT of `welch`.
+realfft.workspace = true

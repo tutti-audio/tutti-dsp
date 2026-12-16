@@ -304,3 +304,29 @@ fn the_step_is_limited_to_zero_and_nyquist() {
     // At Nyquist the phase moves half a cycle a sample.
     assert_eq!(osc.phase.get(), 1 << 63);
 }
+
+/// The frequency may change on every call: a sine ticked with a different step each sample is the
+/// sine of the sum of the steps so far (its phase in cycles is the running sum of `f / fs`), and a
+/// triangle corner on a sample takes the correction of that sample's own step.
+#[test]
+fn the_frequency_may_change_on_every_call() {
+    let mut osc = Oscillator::new(OscillatorWave::Sine);
+    let mut cycles = 0.0f64;
+    for n in 0..5_000u32 {
+        let hz = 1_000.0 + f64::from(n * 37 % 5_000);
+        let y = osc.tick(OscillatorStep::<f64>::new(Hz::new(hz), RATE));
+        let want = libm::sin(TAU * cycles);
+        assert!((y - want).abs() < 1e-9, "sample {n}: {y} against {want}");
+        cycles += hz / 48_000.0;
+    }
+    // A triangle at phase 0 is at its corner: -1 plus the PolyBLAMP of its own step,
+    // `8 dt (1/6)` of a cycle's rise, so a faster first step lifts the corner more.
+    let corner = |hz: f64| {
+        Oscillator::new(OscillatorWave::Triangle)
+            .tick(OscillatorStep::<f64>::new(Hz::new(hz), RATE))
+    };
+    for hz in [100.0, 2_400.0, 12_000.0] {
+        let dt = hz / 48_000.0;
+        assert!((corner(hz) - (-1.0 + 8.0 * dt / 6.0)).abs() < 1e-12, "{hz}");
+    }
+}

@@ -382,6 +382,16 @@ impl<F: Real + Lerp> Lerp for SecondOrder<F> {
             a2: self.a2.lerp(&to.a2, k, n),
         }
     }
+
+    /// The sum of the changes of the coefficients.
+    #[inline]
+    fn distance(&self, to: &Self) -> f64 {
+        self.b0.distance(&to.b0)
+            + self.b1.distance(&to.b1)
+            + self.b2.distance(&to.b2)
+            + self.a1.distance(&to.a1)
+            + self.a2.distance(&to.a2)
+    }
 }
 
 impl<F: Real + Lerp> Section for SecondOrder<F> {

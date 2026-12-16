@@ -127,6 +127,18 @@ impl<S: Section, const MAX: usize> Lerp for Series<S, MAX> {
         }
         Self { sections, len }
     }
+
+    /// The sum of the distances of the sections, a section the shorter series lacks being the
+    /// identity.
+    #[inline]
+    fn distance(&self, to: &Self) -> f64 {
+        self.sections
+            .iter()
+            .zip(&to.sections)
+            .take(self.len.max(to.len))
+            .map(|(a, b)| a.distance(b))
+            .sum()
+    }
 }
 
 impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
@@ -274,6 +286,18 @@ impl<S: Section, const MAX: usize> Lerp for Parallel<S, MAX> {
             sections,
             len: self.len,
         }
+    }
+
+    /// The sum of the distances of the sections, a section the shorter parallel lacks being the
+    /// identity.
+    #[inline]
+    fn distance(&self, to: &Self) -> f64 {
+        self.sections
+            .iter()
+            .zip(&to.sections)
+            .take(self.len.max(to.len))
+            .map(|(a, b)| a.distance(b))
+            .sum()
     }
 }
 

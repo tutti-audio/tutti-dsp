@@ -149,7 +149,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
         let rate = self.sample_rate;
         if sweep.centre.get().is_finite() {
             let to = ReadPosition::from_seconds(sweep.centre, rate).min(self.capacity);
-            self.centre.retarget_position(to, Steps::Rate(DELAY_SLEW));
+            self.centre.retarget_by(to, Steps::Rate(DELAY_SLEW));
         }
         if sweep.depth.get().is_finite() {
             let frames = (sweep.depth.get() * rate.get()).clamp(0.0, self.capacity.span().get());

@@ -270,7 +270,9 @@ fn a_held_phase_reads_the_ideal_curve_on_a_jump() {
 }
 
 /// The value after a chunk is the value after the same frames one at a time, for the new waves too,
-/// and the value is within `-1..=1` across a jump.
+/// and on the frame of a jump (every 50 frames for the square, 100 for the saws, at 0.01 of a cycle
+/// a frame) the value is the PolyBLEP midpoint of the jump, 0, where the ideal curve is at an end,
+/// +-1.
 #[test]
 fn a_chunk_of_the_new_waves_is_the_same_frames_one_at_a_time() {
     for wave in [LfoWave::Square, LfoWave::Sawtooth, LfoWave::SawtoothDown] {
@@ -280,10 +282,99 @@ fn a_chunk_of_the_new_waves_is_the_same_frames_one_at_a_time() {
             chunk.advance(frames(1));
             single.advance(frames(1));
             assert_eq!(chunk.value(), single.value(), "{wave:?} at {n}");
-            assert!(chunk.value().get().abs() <= 1.0);
+            let frames_in = n + 1;
+            let jump_every = if wave == LfoWave::Square { 50 } else { 100 };
+            if frames_in % jump_every == 0 {
+                assert!(chunk.value().get().abs() < 1e-9, "{wave:?} at {frames_in}");
+            }
         }
         let mut one = lfo(wave);
         one.advance(frames(300));
         assert_eq!(one.value(), single.value(), "{wave:?}");
+    }
+}
+
+/// A retarget during the delay moves where the delay ends in the cycle, not when: the first cycle
+/// still starts at the frame the delay ends, now at the new rate. A sine delayed 30 frames at 1 Hz
+/// of 100 frames a second, retargeted to 2 Hz at frame 15, is at `sin(2 pi 2 n / 100)` at `n`
+/// frames past the delay; with the phase left where the old rate put it, it would be off by
+/// `15 (2 - 1) / 100` of a cycle.
+#[test]
+fn a_retarget_during_the_delay_starts_the_cycle_where_the_delay_ends() {
+    let rate = SampleRate::new(100.0).unwrap();
+    let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).delay(Seconds::new(0.3));
+    lfo.advance(frames(15));
+    lfo.retarget(Hz::new(2.0), rate);
+    lfo.advance(frames(15));
+    assert!(lfo.value().get().abs() < 1e-12, "{}", lfo.value().get());
+    for n in [1, 7, 12, 25] {
+        let mut later = lfo;
+        later.advance(frames(n));
+        let want = (core::f64::consts::TAU * 2.0 * n as f64 / 100.0).sin();
+        assert!(
+            (later.value().get() - want).abs() < 1e-12,
+            "{n} frames past the delay"
+        );
+    }
+}
+
+/// A retarget after the delay leaves where the cycle started alone, and a delay of a fraction of
+/// a frame still ends between two frames after a retarget in it.
+#[test]
+fn a_retarget_after_the_delay_does_not_move_the_start_of_the_cycle() {
+    let rate = SampleRate::new(100.0).unwrap();
+    let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).delay(Seconds::new(0.1));
+    lfo.advance(frames(10 + 25));
+    lfo.retarget(Hz::new(2.0), rate);
+    assert!((lfo.value().get() - 1.0).abs() < 1e-12);
+    lfo.advance(frames(25));
+    // A quarter cycle at 1 Hz, then 25 frames at 2 Hz: three quarters.
+    assert!((lfo.value().get() + 1.0).abs() < 1e-12);
+    let mut half = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).delay(Seconds::new(0.105));
+    half.advance(frames(4));
+    half.retarget(Hz::new(2.0), rate);
+    half.advance(frames(7));
+    // 10.5 frames of delay: 0.5 frame at 2 Hz past it is 0.01 of a cycle after 7 frames at 0.02.
+    let want = (core::f64::consts::TAU * 0.5 * 0.02).sin();
+    assert!(
+        (half.value().get() - want).abs() < 1e-12,
+        "{}",
+        half.value().get()
+    );
+}
+
+/// A position past `2^62` cycles is taken as `2^62`, in either direction, and the clock then runs
+/// on without the count of cycles overflowing, even when it is advanced by the most frames at the
+/// fastest step; it is never a value that is not finite.
+#[test]
+fn a_located_clock_far_out_saturates_and_runs_on_without_overflow() {
+    let mut up = Lfo::new(LfoWave::Sine, Hz::new(49_999.0), SampleRate::HZ_48000);
+    up.locate(1e300);
+    assert_eq!(up.cycles(), 4_611_686_018_427_387_904.0);
+    for _ in 0..4 {
+        up.advance(Samples::new(usize::MAX));
+        assert!(up.cycles().is_finite() && up.value().get().is_finite());
+    }
+    assert_eq!(up.cycles(), 9_223_372_036_854_775_807.0);
+    let mut down = lfo(LfoWave::Sine);
+    down.locate(-1e300);
+    assert_eq!(down.cycles(), -4_611_686_018_427_387_904.0);
+    down.advance(Samples::new(1000));
+    assert!(down.cycles() < -4_611_686_018_427_387_000.0);
+}
+
+/// A rate that is NaN or infinite stops the phase, as it does for an oscillator's step, in `new`
+/// and in `retarget`.
+#[test]
+fn a_rate_that_is_not_finite_stops_the_phase() {
+    for rate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut stopped = Lfo::new(LfoWave::Sine, Hz::new(rate), SampleRate::HZ_48000);
+        stopped.advance(frames(1000));
+        assert_eq!(stopped.cycles(), 0.0, "{rate}");
+        let mut moving = lfo(LfoWave::Sine);
+        moving.advance(frames(25));
+        moving.retarget(Hz::new(rate), SampleRate::new(RATE).unwrap());
+        moving.advance(frames(1000));
+        assert!((moving.cycles() - 0.25).abs() < 1e-15, "{rate}");
     }
 }

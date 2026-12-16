@@ -1,17 +1,20 @@
-//! An oscillator of every wave ticks without allocating.
+//! Every method of an oscillator and an LFO runs without allocating. Every loop in them is over
+//! the frames asked for or over a fixed count of terms, so none grows with the input.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_oscillator::{Lfo, LfoWave, Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Hz, SampleRate, Samples};
+use tutti_units::{Hz, Phase, SampleRate, Samples, Seconds};
+
+const WAVES: [OscillatorWave; 4] = [
+    OscillatorWave::Sine,
+    OscillatorWave::Saw,
+    OscillatorWave::Square,
+    OscillatorWave::Triangle,
+];
 
 #[test]
 fn an_oscillator_ticks_without_allocating() {
-    let mut oscillators = [
-        Oscillator::new(OscillatorWave::Sine),
-        Oscillator::new(OscillatorWave::Saw),
-        Oscillator::new(OscillatorWave::Square),
-        Oscillator::new(OscillatorWave::Triangle),
-    ];
+    let mut oscillators = WAVES.map(Oscillator::new);
     let step = OscillatorStep::<f32>::new(Hz::new(1_234.5), SampleRate::HZ_48000);
     let mut peak = 0.0f32;
     assert_no_alloc(|| {
@@ -19,6 +22,26 @@ fn an_oscillator_ticks_without_allocating() {
             for _ in 0..4_800 {
                 peak = peak.max(osc.tick(step).abs());
             }
+        }
+    });
+    assert!(peak > 0.9 && peak < 1.1, "{peak}");
+}
+
+/// In `f64`, with a step built for every sample (the frequency modulated), and a start phase,
+/// `reset` and the getter.
+#[test]
+fn a_modulated_f64_oscillator_runs_without_allocating() {
+    let mut peak = 0.0f64;
+    assert_no_alloc(|| {
+        for wave in WAVES {
+            let mut osc = Oscillator::at(wave, Phase::wrapped(0.25).unwrap());
+            for n in 0..4_800u32 {
+                let hz = Hz::new(200.0 + f64::from(n % 97) * 50.0);
+                let step = OscillatorStep::<f64>::new(hz, SampleRate::HZ_48000);
+                peak = peak.max(osc.tick(step).abs());
+            }
+            osc.reset();
+            assert_eq!(osc.wave(), wave);
         }
     });
     assert!(peak > 0.9 && peak < 1.1, "{peak}");
@@ -35,4 +58,37 @@ fn an_lfo_advances_and_reads_without_allocating() {
         }
     });
     assert!(peak > 0.9, "{peak}");
+}
+
+/// Building, retargeting, locating and resetting an LFO of every wave, with a delay and a fade-in,
+/// and reading its curve, none of it allocates.
+#[test]
+fn building_and_steering_an_lfo_runs_without_allocating() {
+    let mut sum = 0.0f64;
+    assert_no_alloc(|| {
+        for wave in [
+            LfoWave::Sine,
+            LfoWave::Triangle,
+            LfoWave::Square,
+            LfoWave::Sawtooth,
+            LfoWave::SawtoothDown,
+        ] {
+            let mut lfo = Lfo::new(wave, Hz::new(3.0), SampleRate::HZ_48000)
+                .delay(Seconds::new(0.01))
+                .fade_in(Seconds::new(0.02));
+            for round in 0..50 {
+                lfo.retarget(Hz::new(1.0 + f64::from(round)), SampleRate::HZ_44100);
+                lfo.advance(Samples::new(100));
+                sum += lfo.value().get() + lfo.cycles();
+                if round % 10 == 0 {
+                    lfo.locate(f64::from(round) * 0.37);
+                    lfo.locate(1e300);
+                    lfo.locate(f64::NAN);
+                }
+            }
+            lfo.reset();
+            sum += lfo.value().get() + wave.start().get();
+        }
+    });
+    assert!(sum.is_finite());
 }

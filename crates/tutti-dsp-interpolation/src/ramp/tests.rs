@@ -1,4 +1,5 @@
 use super::*;
+use tutti_units::ReadPosition;
 
 fn samples(n: usize) -> Samples {
     Samples::new(n)
@@ -182,13 +183,13 @@ fn a_position_ramp_lands_on_the_target_and_reads_the_closed_form_between() {
 fn a_position_ramp_retargeted_by_rate_takes_the_distance_over_the_rate_in_steps() {
     let mut ramp = Ramp::new(at(100_u64 << 32));
     // 20 frames at no more than 0.5 a step: 40 steps.
-    ramp.retarget_position(at(120_u64 << 32), Steps::Rate(0.5));
+    ramp.retarget_by(at(120_u64 << 32), Steps::Rate(0.5));
     assert_eq!(ramp.at(samples(20)).get(), 110_u64 << 32);
     assert!(ramp.at(samples(39)).get() < (120_u64 << 32));
     assert_eq!(ramp.at(samples(40)).get(), 120_u64 << 32);
     // A ramp runs backwards too.
     let mut back = Ramp::new(at(100_u64 << 32));
-    back.retarget_position(at(90_u64 << 32), Steps::Fixed(samples(10)));
+    back.retarget_by(at(90_u64 << 32), Steps::Fixed(samples(10)));
     assert_eq!(back.at(samples(5)).get(), 95_u64 << 32);
 }
 
@@ -206,14 +207,64 @@ fn jumping_to_the_target_finishes_the_ramp() {
     assert_eq!(g.block(samples(3)).blended(), samples(0));
 }
 
-/// A ramp whose target equals its value still counts steps, and `advance` finishes them at once.
+/// Setting the target a ramp already has leaves it where it is, whichever method sets it: a ramp
+/// at rest stays at rest, and one in flight keeps its remaining steps.
 #[test]
-fn a_ramp_on_its_target_counts_steps_that_advance_finishes() {
-    let mut g = Ramp::new(1.0f32).steps(samples(50));
-    g.retarget(1.0);
-    assert!(g.is_moving());
-    g.advance(samples(1));
-    assert!(!g.is_moving());
+fn a_target_the_ramp_already_has_leaves_it_as_it_is() {
+    let mut rest = Ramp::new(1.0f32).steps(samples(50));
+    rest.retarget(1.0);
+    rest.retarget_in(1.0, samples(9));
+    rest.retarget_by(1.0, Steps::Fixed(samples(9)));
+    assert_eq!(rest, Ramp::new(1.0f32).steps(samples(50)));
+    assert!(!rest.is_moving());
+    let mut g = Ramp::new(0.0f32).steps(samples(8));
+    g.retarget(8.0);
+    g.advance(samples(2));
+    let in_flight = g;
+    g.retarget(8.0);
+    g.retarget_in(8.0, samples(100));
+    g.retarget_by(8.0, Steps::Rate(0.001));
+    assert_eq!(g, in_flight);
+    assert_eq!(g.now(), 2.0);
+}
+
+/// A target that is not finite is ignored by every method, in `f32` and `f64`, and the ramp goes
+/// on to the next good target without a frame that is not finite: a NaN or an infinity does not
+/// latch.
+#[test]
+fn a_target_that_is_not_finite_is_ignored() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut g = Ramp::new(0.0f64).steps(samples(4));
+        g.retarget(bad);
+        g.retarget_in(bad, samples(3));
+        g.retarget_by(bad, Steps::Fixed(samples(3)));
+        g.retarget_by(bad, Steps::Rate(1.0));
+        assert_eq!((g.now(), g.target(), g.is_moving()), (0.0, 0.0, false));
+        g.retarget(1.0);
+        g.advance(samples(2));
+        g.retarget(bad);
+        let values: Vec<f64> = g.block(samples(4)).collect();
+        assert_eq!(values, [0.75, 1.0, 1.0, 1.0], "{bad}");
+        let mut f = Ramp::new(0.0f32).steps(samples(4));
+        f.retarget(bad as f32);
+        f.retarget(1.0);
+        assert_eq!(
+            f.block(samples(4)).collect::<Vec<_>>(),
+            [0.25, 0.5, 0.75, 1.0]
+        );
+    }
+}
+
+/// `distance` is the absolute difference of floats and the frames between two positions, and is
+/// not finite when an end is not.
+#[test]
+fn the_distance_is_the_absolute_difference_in_the_values_own_unit() {
+    assert_eq!(1.0f32.distance(&-1.5), 2.5);
+    assert_eq!(3.0f64.distance(&-1.5), 4.5);
+    assert_eq!(at(100_u64 << 32).distance(&at(90_u64 << 32)), 10.0);
+    assert_eq!(at(90_u64 << 32).distance(&at(100_u64 << 32)), 10.0);
+    assert!(1.0f64.distance(&f64::NAN).is_nan());
+    assert!(1.0f32.distance(&f32::INFINITY).is_infinite());
 }
 
 /// A block is fused: once it is exhausted it stays so.

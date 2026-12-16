@@ -1,50 +1,70 @@
-//! Coloured noise: [`Noise`], a seeded white, pink or brown source (Julius O. Smith, *Spectral
-//! Audio Signal Processing*, "White Noise"; the pink filter is Paul Kellet's).
+//! Coloured noise: [`Noise`], a seeded white, pink or brown source. White follows Julius O.
+//! Smith, *Spectral Audio Signal Processing*, "White Noise"; the pink filter is one published by
+//! Paul Kellet.
 //!
-//! White is one [`SplitMix64`] word per sample, uniform in `[-1, 1)` on the float's own grid
-//! ([`Real::from_fraction_bits`]).
+//! Pink is white through a six-pole filter with a delayed direct term, at the coefficients
+//! 0.99886, 0.99332, 0.969, 0.8665, 0.55 and -0.7616. It is chosen over the Voss-McCartney sum of
+//! random rows that update at fixed intervals because its output is a filter of the white
+//! stream, so one random word a sample drives it and the slope has no octave steps; and over
+//! Kellet's three-pole economy form because that one is within about 0.5 dB of the slope, where
+//! this one is within 0.16 dB of it from 47 Hz to 1.5 kHz at 48 kHz.
 //!
-//! Pink (a power spectral density falling 3 dB an octave) is that white through Paul Kellet's
-//! refined filter: six one-pole sections (at 0.99886, 0.99332, 0.969, 0.8665, 0.55 and -0.7616)
-//! and a delayed direct term. Its power per bin follows the 3 dB an octave slope to within
-//! 0.1 dB from 47 Hz to 1.5 kHz at 48 kHz, and bends away above 3 kHz. It is chosen over the
-//! Voss-McCartney sum of held random rows because its output is a filter of the white stream,
-//! so one word a sample drives it and the slope has no octave steps from rows that update at
-//! fixed intervals, and over Kellet's three-pole economy form because that one is within about
-//! 0.5 dB of the slope.
-//!
-//! Brown (falling 6 dB an octave) is white through a leaky integrator,
-//! `y[n] = (1 - 2^-9) y[n-1] + 0.02 w[n]`. The leak moves the pole off the unit circle, so the
-//! output is bounded (`|y| < 0.02 / 2^-9 = 10.24`, and a standard deviation of about 0.18)
-//! where a pure integrator is a random walk that drifts without bound; the pole sits at a
-//! corner of `2^-9 · rate / 2π` (15 Hz at 48 kHz), under which the spectrum flattens instead
-//! of rising without limit.
-//!
-//! The pink and brown coefficients are fixed per-sample constants, not rate-aware: the band
-//! over which the pink slope holds is given at 48 kHz and scales with the rate, and so does
-//! the brown corner.
+//! Brown is white through a leaky integrator, `y[n] = (1 - 2^-9) y[n-1] + 0.02 w[n]`. The leak
+//! moves the pole off the unit circle, so the output is bounded (`|y| < 0.02 / 2^-9 = 10.24`,
+//! with a standard deviation of about 0.18) where a pure integrator is a random walk that drifts
+//! without bound.
 
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
 use tutti_units::Real;
 
 /// The spectrum a [`Noise`] has.
+///
+/// The pink and brown filters have fixed coefficients for each sample, not for each second, so
+/// the frequencies below are those at a sample rate of 48 kHz, and they scale with the sample
+/// rate: at 96 kHz the pink slope holds from 94 Hz to 3 kHz.
+///
+/// More colours may be added, so a `match` on it needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum NoiseColour {
-    /// A flat spectrum: uniform in `[-1, 1)`, a variance of 1/3.
+    /// A flat spectrum: samples uniform in `[-1, 1)`, a variance of 1/3.
     White,
-    /// A power spectral density falling 3 dB an octave.
+    /// Pink noise: the power per hertz falls 3 dB with every doubling of the frequency (an
+    /// octave), to within 0.16 dB of a straight line from 47 Hz to 1.5 kHz, and bends away from it
+    /// above 3 kHz.
     Pink,
-    /// A power spectral density falling 6 dB an octave above 15 Hz at 48 kHz, at a standard
-    /// deviation of about 0.18.
+    /// Brown noise: the power per hertz falls 6 dB an octave above a corner of 15 Hz, below which
+    /// the spectrum flattens instead of rising without limit. The standard deviation of the
+    /// samples is about 0.18, and they stay within `-10.24..=10.24`.
     Brown,
 }
 
-/// A seeded noise source of one [`NoiseColour`], in the float `F`.
+/// A source of white, pink or brown noise of one [`NoiseColour`], in the float `F` (`f32` or
+/// `f64`), generated from a seed.
 ///
-/// One [`SplitMix64`] word a sample, in sample order, so the stream is continuous across blocks
-/// and the same seed gives the same samples. The filter state is finite whenever the stream is,
-/// which it always is.
+/// The same seed gives the same samples, and the samples continue unbroken from one block to the
+/// next: any way of cutting the stream into blocks gives the same samples. White is one word of the
+/// [`SplitMix64`] generator (G. Steele, D. Lea and C. Flood, 2014) a sample, uniform in `[-1, 1)` on
+/// the float's own grid. The output is always finite. A clone continues the same stream from where
+/// the source was.
+///
+/// No method allocates, locks or waits, and each sample takes the same work. The filters flush no
+/// denormals: a full-scale random word drives them every sample, so their state does not decay to
+/// one.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_noise::{Noise, NoiseColour};
+///
+/// let mut noise = Noise::<f64>::new(NoiseColour::White, 1);
+/// let first = noise.tick();
+/// assert!((-1.0..1.0).contains(&first));
+/// // `reset` starts the stream again.
+/// noise.reset();
+/// assert_eq!(noise.tick(), first);
+/// ```
 #[derive(Clone, Debug)]
 pub struct Noise<F: Real> {
     colour: NoiseColour,
@@ -56,7 +76,7 @@ pub struct Noise<F: Real> {
 }
 
 impl<F: Real> Noise<F> {
-    /// A source of `colour` at the start of the stream `seed` names.
+    /// Returns a source of noise of `colour`, at the start of the stream `seed` names.
     #[must_use]
     pub fn new(colour: NoiseColour, seed: u64) -> Self {
         Self {
@@ -67,8 +87,8 @@ impl<F: Real> Noise<F> {
         }
     }
 
-    /// Back to the start of the stream: the generator reseeded and the filters at rest. No
-    /// allocation.
+    /// Restarts the stream: the generator is seeded again and the filters are at rest, so the next
+    /// samples repeat the first ones.
     pub fn reset(&mut self) {
         *self = Self::new(self.colour, self.seed);
     }
@@ -79,7 +99,7 @@ impl<F: Real> Noise<F> {
         F::lit(2.0) * F::from_fraction_bits(self.rng.next_u64()) - F::ONE
     }
 
-    /// Returns the next sample of the colour.
+    /// Returns the next sample of the stream and advances it.
     #[inline]
     pub fn tick(&mut self) -> F {
         let w = self.white();
@@ -105,7 +125,18 @@ impl<F: Real> Noise<F> {
         }
     }
 
-    /// Fills `out` with the next samples of the stream. No allocation.
+    /// Fills `out` with the next samples of the stream, the same as `out.len()` calls of
+    /// [`tick`](Self::tick).
+    ///
+    /// ```
+    /// use tutti_dsp_noise::{Noise, NoiseColour};
+    ///
+    /// let mut by_block = Noise::<f32>::new(NoiseColour::Brown, 3);
+    /// let mut by_sample = by_block.clone();
+    /// let mut block = [0.0f32; 16];
+    /// by_block.process(&mut block);
+    /// assert!(block.iter().all(|&y| y == by_sample.tick()));
+    /// ```
     pub fn process(&mut self, out: &mut [F]) {
         for o in out {
             *o = self.tick();

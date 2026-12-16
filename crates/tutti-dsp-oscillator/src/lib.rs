@@ -1,22 +1,27 @@
-//! A band-limited oscillator that generates a sine, saw, square or triangle wave.
+//! A band-limited oscillator that generates a sine, saw, square or triangle wave, and a
+//! low-frequency oscillator for modulating parameters.
 //!
-//! The saw, square and triangle are computed with PolyBLEP or PolyBLAMP correction (V. Välimäki and
-//! A. Huovilainen, "Antialiasing Oscillators in Subtractive Synthesis", IEEE Signal Processing
-//! Magazine, 2007), which removes most of the aliasing that a plain waveform has. PolyBLEP is the
-//! polynomial band-limited step and PolyBLAMP the polynomial band-limited ramp, for a change of
-//! slope.
+//! The saw, square and triangle are corrected near each jump with PolyBLEP, the polynomial
+//! band-limited step, after V. Välimäki and A. Huovilainen, "Antialiasing Oscillators in
+//! Subtractive Synthesis", IEEE Signal Processing Magazine, 2007; the triangle's corners, where
+//! the slope jumps, take the same polynomial approach one integral up, PolyBLAMP (the polynomial
+//! band-limited ramp). The correction removes most of the aliasing that a plain waveform has.
 //!
-//! An [`Oscillator`] produces one sample at a time with [`Oscillator::tick`]. Each call takes an
-//! [`OscillatorStep`], how far the phase moves for one frequency and sample rate, so the frequency
-//! can change on every sample. The phase is a 64-bit integer count of `2^-64` cycles, so it does
-//! not accumulate floating-point drift however long the oscillator runs.
+//! An [`Oscillator`] produces one sample at a time with [`Oscillator::tick`], in `-1..=1` (a
+//! corrected wave leaves it by a little near a jump). Each call takes an [`OscillatorStep`], how
+//! far the phase moves for one frequency and sample rate, so the frequency can change on every
+//! sample. The phase is a 64-bit integer count of `2^-64` cycles, so it does not accumulate
+//! floating-point drift however long the oscillator runs. Where a type parameter `F` appears it is
+//! `f32` or `f64`, the type of the samples.
 //!
-//! An [`Lfo`] is the control-rate sibling: a sine, triangle, square or saw ([`LfoWave`]) at a rate in hertz,
-//! after a delay and with a fade-in, moved on a chunk of frames at a time with
-//! [`advance`](Lfo::advance) and read with [`value`](Lfo::value). It is a control signal, so its waves
-//! are the ideal curves; the jumps of a square or a saw are band-limited by PolyBLEP when read with
-//! [`value`](Lfo::value).
+//! An [`Lfo`] is a low-frequency oscillator for modulating parameters: a sine, triangle, square
+//! or saw ([`LfoWave`]) at a rate in hertz, with an optional delay and fade-in. Advance it by a
+//! block of frames with [`advance`](Lfo::advance) and read it with [`value`](Lfo::value), in
+//! `-1..=1`. The jumps of a square or a saw are smoothed with PolyBLEP when read with
+//! [`value`](Lfo::value); [`LfoWave::value_at`] gives the ideal curve.
 //!
+//! Nothing here allocates, locks or waits, and no loop depends on the input, so every method is
+//! safe to call on the audio thread. A frequency or rate that is NaN or infinite stops the phase.
 //! The crate is `no_std` and depends only on `tutti-units`.
 //!
 //! # Examples

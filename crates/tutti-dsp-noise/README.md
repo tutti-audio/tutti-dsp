@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
 
-Seeded white, pink and brown noise. White is one `SplitMix64` word a sample, uniform in `[-1, 1)` on the float's own grid; pink (a power spectral density falling 3 dB an octave) is that white through Paul Kellet's refined filter; brown (6 dB an octave) is white through a leaky integrator. The same seed gives the same samples, across blocks too, in `f32` or `f64`.
+Seeded white, pink and brown noise. White is uniform in `[-1, 1)` on the float's own grid; pink (the power per hertz falling 3 dB an octave) is that white through a filter published by Paul Kellet; brown (6 dB an octave) is white through a leaky integrator. The same seed gives the same samples, across blocks too, in `f32` or `f64`.
 
 ```rust
 use tutti_dsp_noise::{Noise, NoiseColour};

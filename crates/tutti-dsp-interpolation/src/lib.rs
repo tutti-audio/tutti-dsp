@@ -9,12 +9,14 @@
 //! ramp takes: a number of steps, or as many as keep its speed under a limit.
 //!
 //! [`lerp()`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
-//! at a fractional position.
+//! at a fractional position. Where a type parameter `F` appears it is `f32` or `f64`.
 //!
 //! [`WindowedSinc`] is the kernel of band-limited interpolation: a sinc low-pass tapered by a
 //! [`CosineWindow`](tutti_dsp_window::CosineWindow), evaluated at any fractional offset.
 //!
-//! The crate is `no_std` and depends on `tutti-units`, `tutti-dsp-window` and `libm`.
+//! Nothing here allocates, locks or waits: a ramp is read, retargeted and advanced on the audio
+//! thread, and each interpolation is a fixed number of operations. The crate is `no_std` and
+//! depends on `tutti-units` and `tutti-dsp-window`.
 //!
 //! # Examples
 //!

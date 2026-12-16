@@ -1,22 +1,36 @@
-//! Every colour fills a block without allocating.
+//! Every colour, in both widths, builds, ticks, fills a block, resets and clones without
+//! allocating. Each sample takes the same work, and a block takes as many as it has frames.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_noise::{Noise, NoiseColour};
+use tutti_units::Real;
 
-#[test]
-fn a_block_of_every_colour_is_filled_without_allocating() {
-    let mut noises = [
-        Noise::<f32>::new(NoiseColour::White, 1),
-        Noise::<f32>::new(NoiseColour::Pink, 2),
-        Noise::<f32>::new(NoiseColour::Brown, 3),
-    ];
-    let mut block = [0.0f32; 256];
+const COLOURS: [NoiseColour; 3] = [NoiseColour::White, NoiseColour::Pink, NoiseColour::Brown];
+
+fn every_method_without_allocating<F: Real>() {
+    let mut block = [F::ZERO; 256];
     assert_no_alloc(|| {
-        for _ in 0..100 {
-            for noise in &mut noises {
+        for (n, colour) in COLOURS.into_iter().enumerate() {
+            let mut noise = Noise::<F>::new(colour, n as u64);
+            for _ in 0..100 {
                 noise.process(&mut block);
             }
+            noise.reset();
+            let mut again = [F::ZERO; 1];
+            noise.process(&mut again);
+            noise.process(&mut []);
+            assert!(again[0] == Noise::<F>::new(colour, n as u64).tick());
         }
     });
-    assert!(block.iter().any(|&y| y != 0.0));
+    assert!(block.iter().any(|&y| y != F::ZERO));
+}
+
+#[test]
+fn every_method_of_a_single_precision_source_runs_without_allocating() {
+    every_method_without_allocating::<f32>();
+}
+
+#[test]
+fn every_method_of_a_double_precision_source_runs_without_allocating() {
+    every_method_without_allocating::<f64>();
 }

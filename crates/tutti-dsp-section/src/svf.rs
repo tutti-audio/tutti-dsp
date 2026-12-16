@@ -427,6 +427,17 @@ impl<F: Real + Lerp> Lerp for SvfCoefficients<F> {
             m2: self.m2.lerp(&to.m2, k, n),
         }
     }
+
+    /// The sum of the changes of the coefficients.
+    #[inline]
+    fn distance(&self, to: &Self) -> f64 {
+        self.d.distance(&to.d)
+            + self.a2.distance(&to.a2)
+            + self.a3.distance(&to.a3)
+            + self.m0.distance(&to.m0)
+            + self.m1.distance(&to.m1)
+            + self.m2.distance(&to.m2)
+    }
 }
 
 impl<F: Real + Lerp> Section for SvfCoefficients<F> {

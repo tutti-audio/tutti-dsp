@@ -1,3 +1,5 @@
+use tutti_dsp_fixtures::{moments, welch};
+
 use super::*;
 
 /// The length of one Welch segment, a power of two.
@@ -6,28 +8,16 @@ const SEGMENT: usize = 1 << 14;
 const SEGMENTS: usize = 512;
 /// The standard deviations a tolerance spans.
 const SIGMAS: f64 = 5.0;
+/// The variance of the white stream, uniform in `[-1, 1)`.
+const WHITE_VARIANCE: f64 = 1.0 / 3.0;
 
-/// The Hann-windowed periodogram of `SEGMENTS` consecutive segments, averaged per bin and
-/// normalised by the window's energy, so a white stream of variance `v` reads `v` in every
+/// The Hann-windowed periodogram of `SEGMENTS` consecutive segments of `noise`, averaged per bin
+/// and normalised by the window's energy, so a white stream of variance `v` reads `v` in every
 /// interior bin.
-fn welch(noise: &mut Noise<f64>) -> Vec<f64> {
-    let fft = realfft::RealFftPlanner::<f64>::new().plan_fft_forward(SEGMENT);
-    let mut bins = fft.make_output_vec();
-    let window: Vec<f64> = (0..SEGMENT)
-        .map(|n| 0.5 - 0.5 * libm::cos(core::f64::consts::TAU * n as f64 / SEGMENT as f64))
-        .collect();
-    let energy: f64 = window.iter().map(|w| w * w).sum();
-    let mut psd = vec![0.0; bins.len()];
-    let mut x = vec![0.0; SEGMENT];
-    for _ in 0..SEGMENTS {
-        noise.process(&mut x);
-        let mut windowed: Vec<f64> = x.iter().zip(&window).map(|(v, w)| v * w).collect();
-        fft.process(&mut windowed, &mut bins).unwrap();
-        for (p, b) in psd.iter_mut().zip(&bins) {
-            *p += (b.re * b.re + b.im * b.im) / energy;
-        }
-    }
-    psd.iter().map(|p| p / SEGMENTS as f64).collect()
+fn spectrum(noise: &mut Noise<f64>) -> Vec<f64> {
+    let mut x = vec![0.0; SEGMENT * SEGMENTS];
+    noise.process(&mut x);
+    welch(&x, SEGMENT, SEGMENT)
 }
 
 /// The mean of `psd` over the bins `lo..hi`.
@@ -44,18 +34,80 @@ fn band(psd: &[f64], lo: usize, hi: usize) -> f64 {
 /// the power of bins 1 and 2 apart by `(2/3)^2` and `(1/6)^2`, which inflates the variance of a
 /// sum of bins by `1 + 2 (4/9) + 2 (1/36) < 2`.
 fn relative_deviation(bins: usize) -> f64 {
-    libm::sqrt(1.2 * 2.0 / (bins * SEGMENTS) as f64)
+    (1.2 * 2.0 / (bins * SEGMENTS) as f64).sqrt()
 }
 
 /// A tolerance in dB for the ratio of two band means of `bins` bins each, `SIGMAS` deviations
 /// wide: the ratio's relative deviation is the two bands' in quadrature.
 fn ratio_tolerance_db(bins: usize) -> f64 {
-    let relative = SIGMAS * libm::sqrt(2.0) * relative_deviation(bins);
-    10.0 * libm::log10(1.0 + relative)
+    let relative = SIGMAS * 2.0f64.sqrt() * relative_deviation(bins);
+    10.0 * (1.0 + relative).log10()
 }
 
 fn db(ratio: f64) -> f64 {
-    10.0 * libm::log10(ratio)
+    10.0 * ratio.log10()
+}
+
+/// `(re, im)` of `a b`.
+fn times(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+}
+
+/// `(re, im)` of `1 / (1 - pole z^-1)` at the angular frequency `w`, with `z^-1 = e^{-jw}`.
+fn one_pole(pole: f64, w: f64) -> (f64, f64) {
+    let (re, im) = (1.0 - pole * w.cos(), pole * w.sin());
+    let norm = re * re + im * im;
+    (re / norm, -im / norm)
+}
+
+/// The squared magnitude of Kellet's refined pink filter at `w` radians a sample, from its
+/// published coefficients: the white sample times 0.5362 plus the six one-pole sections
+/// `g / (1 - p z^-1)` and a term of 0.115926, each of those delayed by a sample, all times 0.11.
+fn pink_power(w: f64) -> f64 {
+    const POLES: [f64; 6] = [0.99886, 0.99332, 0.969, 0.8665, 0.55, -0.7616];
+    const GAINS: [f64; 6] = [
+        0.055_517_9,
+        0.075_075_9,
+        0.153_852,
+        0.310_485_6,
+        0.532_952_2,
+        -0.016_898,
+    ];
+    let delay = (w.cos(), -w.sin());
+    let mut sum = (0.5362, 0.0);
+    for (pole, gain) in POLES.into_iter().zip(GAINS) {
+        let section = times(delay, one_pole(pole, w));
+        sum = (sum.0 + gain * section.0, sum.1 + gain * section.1);
+    }
+    sum = (sum.0 + 0.115_926 * delay.0, sum.1 + 0.115_926 * delay.1);
+    0.11 * 0.11 * (sum.0 * sum.0 + sum.1 * sum.1)
+}
+
+/// The squared magnitude of the brown integrator at `w`: `0.02 / (1 - (1 - 2^-9) z^-1)`.
+fn brown_power(w: f64) -> f64 {
+    let (re, im) = one_pole(1.0 - 1.0 / 512.0, w);
+    0.02 * 0.02 * (re * re + im * im)
+}
+
+/// Asserts that the power of `psd` in each octave band between the bin `edges` is `SIGMAS`
+/// statistical deviations of the band's expected power, which is the white variance times the
+/// filter's `power` at the bin frequencies.
+#[track_caller]
+fn assert_levels(psd: &[f64], edges: &[usize], power: impl Fn(f64) -> f64) {
+    for pair in edges.windows(2) {
+        let (lo, hi) = (pair[0], pair[1]);
+        let expected = (lo..hi)
+            .map(|k| WHITE_VARIANCE * power(core::f64::consts::TAU * k as f64 / SEGMENT as f64))
+            .sum::<f64>()
+            / (hi - lo) as f64;
+        let got = band(psd, lo, hi);
+        let relative = (got / expected - 1.0).abs();
+        let bound = SIGMAS * relative_deviation(hi - lo);
+        assert!(
+            relative < bound,
+            "bins {lo}..{hi}: {got:e} against {expected:e}, off by {relative}, bound {bound}"
+        );
+    }
 }
 
 /// White noise is uniform in `[-1, 1)`, so its mean over `N` samples has a standard deviation
@@ -65,7 +117,7 @@ fn white_has_a_mean_of_zero_within_its_standard_error() {
     let n = 1 << 20;
     let mut noise = Noise::<f64>::new(NoiseColour::White, 1);
     let mean = (0..n).map(|_| noise.tick()).sum::<f64>() / n as f64;
-    let bound = SIGMAS * libm::sqrt(1.0 / (3.0 * n as f64));
+    let bound = SIGMAS * (1.0 / (3.0 * n as f64)).sqrt();
     assert!(mean.abs() < bound, "{mean} against {bound}");
 }
 
@@ -82,7 +134,7 @@ fn white_stays_in_the_open_unit_interval() {
 /// The band power of white noise is its variance, 1/3, in every eighth of the spectrum.
 #[test]
 fn white_band_power_is_flat_at_one_third() {
-    let psd = welch(&mut Noise::new(NoiseColour::White, 3));
+    let psd = spectrum(&mut Noise::new(NoiseColour::White, 3));
     let bins = SEGMENT / 2 / 8;
     let bound = SIGMAS * relative_deviation(bins) / 3.0;
     for k in 0..8 {
@@ -97,7 +149,7 @@ fn white_band_power_is_flat_at_one_third() {
 /// The ratio of the power in adjacent octaves between bins `first` and `last` of the
 /// periodogram of `noise`, in dB, with the tolerance the run's length allows.
 fn octave_slopes(noise: &mut Noise<f64>, first: usize, last: usize) -> (Vec<f64>, f64) {
-    let psd = welch(noise);
+    let psd = spectrum(noise);
     let mut edges = vec![first];
     while *edges.last().unwrap() < last {
         edges.push(edges.last().unwrap() * 2);
@@ -164,7 +216,7 @@ fn brown_is_bounded_and_does_not_drift() {
     assert!(peak < 10.24, "{peak}");
     let a = 1.0 - 1.0 / 512.0;
     let variance = 0.02 * 0.02 / 3.0 / (1.0 - a * a);
-    let bound = SIGMAS * libm::sqrt(variance * 2.0 * 512.0 / n as f64);
+    let bound = SIGMAS * (variance * 2.0 * 512.0 / n as f64).sqrt();
     assert!(
         (sum / n as f64).abs() < bound,
         "{} against {bound}",
@@ -184,5 +236,166 @@ fn the_same_seed_gives_the_same_samples() {
         a.reset();
         assert_eq!(first, take(&mut a));
         assert_ne!(first, take(&mut Noise::<f32>::new(colour, 78)));
+    }
+}
+
+/// Pink power in every octave from bin 32 to the Nyquist rate is the white variance times the
+/// published filter's response there, within the run's statistical bound: this pins the level and
+/// the six poles, which the slope tests do not (a pole moved from 0.8665 to 0.84 keeps the slope
+/// within their tolerance).
+#[test]
+fn pink_power_is_the_published_filters_level_in_every_octave() {
+    let psd = spectrum(&mut Noise::new(NoiseColour::Pink, 4));
+    assert_levels(
+        &psd,
+        &[32, 64, 128, 256, 512, 1024, 2048, 4096, 8192],
+        pink_power,
+    );
+}
+
+/// The published response falls 3.01 dB an octave to within 0.16 dB of a straight line from 47 Hz
+/// to 1.5 kHz at 48 kHz, as the docs of `NoiseColour::Pink` say.
+#[test]
+fn the_pink_filter_is_a_three_db_slope_within_the_stated_band() {
+    let w = |hz: f64| core::f64::consts::TAU * hz / 48_000.0;
+    let line: Vec<(f64, f64)> = (0..=200)
+        .map(|i| {
+            let octaves = i as f64 / 200.0 * (1_500.0f64 / 47.0).log2();
+            (
+                octaves,
+                db(pink_power(w(47.0 * 2.0f64.powf(octaves)))) + 3.0103 * octaves,
+            )
+        })
+        .collect();
+    let mean = line.iter().map(|p| p.1).sum::<f64>() / line.len() as f64;
+    let worst = line.iter().map(|p| (p.1 - mean).abs()).fold(0.0, f64::max);
+    assert!(worst < 0.16, "{worst} dB");
+}
+
+/// Brown power from bin 64 to the Nyquist rate is the white variance times `0.02^2 / |1 - a
+/// z^-1|^2`, `a = 1 - 2^-9`, within the run's statistical bound: this pins the gain, which the
+/// slope tests do not (0.02 to 0.05 keeps the slope).
+#[test]
+fn brown_power_is_the_leaky_integrators_level_in_every_octave() {
+    let psd = spectrum(&mut Noise::new(NoiseColour::Brown, 5));
+    assert_levels(
+        &psd,
+        &[64, 128, 256, 512, 1024, 2048, 4096, 8192],
+        brown_power,
+    );
+}
+
+/// The leaky integrator's variance is `0.02^2 / 3 / (1 - a^2)` for white of variance 1/3, a
+/// standard deviation of 0.185, and it pins the pole `a` (the corner at 15 Hz): a pole of 0.99
+/// has a variance five times smaller. The sample variance of `N` samples of a process of
+/// correlation time `(1 + a^2) / (1 - a^2)` has a relative standard deviation of
+/// `sqrt(2 (1 + a^2) / (1 - a^2) / N)`.
+#[test]
+fn brown_has_the_variance_of_the_leaky_integrator() {
+    let n = 1 << 22;
+    let mut noise = Noise::<f64>::new(NoiseColour::Brown, 8);
+    let x: Vec<f64> = (0..n).map(|_| noise.tick()).collect();
+    let (_, variance) = moments(&x);
+    let a = 1.0 - 1.0 / 512.0;
+    let want = 0.02 * 0.02 * WHITE_VARIANCE / (1.0 - a * a);
+    assert!(
+        (want.sqrt() - 0.185).abs() < 1e-3,
+        "the doc's 0.18: {}",
+        want.sqrt()
+    );
+    let bound = SIGMAS * (2.0 * (1.0 + a * a) / (1.0 - a * a) / n as f64).sqrt();
+    assert!(
+        (variance / want - 1.0).abs() < bound,
+        "{variance} against {want}, bound {bound}"
+    );
+}
+
+const COLOURS: [NoiseColour; 3] = [NoiseColour::White, NoiseColour::Pink, NoiseColour::Brown];
+
+/// The stream is the same stream however it is cut into blocks, and `process` is `tick` in order,
+/// bit for bit: pink and brown carry filter state across a cut. In both widths.
+fn cuts_give_one_stream<F: Real + core::fmt::Debug>() {
+    const FRAMES: usize = 1000;
+    for colour in COLOURS {
+        let mut ticked = Noise::<F>::new(colour, 11);
+        let want: Vec<F> = (0..FRAMES).map(|_| ticked.tick()).collect();
+        for cut in [1, 7, 256, 999, FRAMES, 4096] {
+            let mut noise = Noise::<F>::new(colour, 11);
+            let mut got = vec![F::ZERO; FRAMES];
+            for block in got.chunks_mut(cut) {
+                noise.process(block);
+            }
+            assert_eq!(got, want, "{colour:?} cut at {cut}");
+            // The source is where the ticks left it, whichever way it was run.
+            assert_eq!(
+                noise.tick(),
+                ticked.clone().tick(),
+                "{colour:?} cut at {cut}"
+            );
+        }
+    }
+}
+
+#[test]
+fn process_is_tick_in_order_and_any_cut_gives_the_same_samples_in_f32() {
+    cuts_give_one_stream::<f32>();
+}
+
+#[test]
+fn process_is_tick_in_order_and_any_cut_gives_the_same_samples_in_f64() {
+    cuts_give_one_stream::<f64>();
+}
+
+/// A block of no frames takes nothing from the stream.
+#[test]
+fn an_empty_block_leaves_the_stream_where_it_was() {
+    for colour in COLOURS {
+        let mut a = Noise::<f64>::new(colour, 3);
+        let mut b = a.clone();
+        a.process(&mut []);
+        assert_eq!(a.tick(), b.tick());
+    }
+}
+
+/// `reset` is a new source: the next samples are the first ones, from any point, in both widths,
+/// and a clone continues where its source was, not from the start.
+#[test]
+fn a_reset_source_and_a_new_one_are_the_same_stream() {
+    for colour in COLOURS {
+        let mut noise = Noise::<f32>::new(colour, 5);
+        let mut burn = [0.0f32; 333];
+        noise.process(&mut burn);
+        let clone = noise.clone();
+        noise.reset();
+        let mut fresh = Noise::<f32>::new(colour, 5);
+        for n in 0..500 {
+            assert_eq!(noise.tick(), fresh.tick(), "{colour:?} sample {n}");
+        }
+        let (mut continued, mut again) = (clone.clone(), clone);
+        assert_eq!(continued.tick(), again.tick());
+        let mut start = Noise::<f32>::new(colour, 5);
+        assert_ne!(again.tick(), start.tick(), "a clone is not a restart");
+    }
+}
+
+/// The output is finite for every colour, width and seed, over a long run; white stays under 1 and
+/// brown under its bound `0.02 / 2^-9`.
+#[test]
+fn the_output_is_always_finite_and_bounded() {
+    for seed in [0, 1, u64::MAX, 0x9E37_79B9_7F4A_7C15] {
+        for colour in COLOURS {
+            let mut single = Noise::<f32>::new(colour, seed);
+            let mut double = Noise::<f64>::new(colour, seed);
+            for _ in 0..200_000 {
+                let (s, d) = (single.tick(), double.tick());
+                assert!(s.is_finite() && d.is_finite(), "{colour:?} seed {seed}");
+                let bound = if colour == NoiseColour::Brown {
+                    10.24
+                } else {
+                    4.0
+                };
+                assert!(f64::from(s).abs() < bound && d.abs() < bound);
+            }
+        }
     }
 }

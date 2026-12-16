@@ -1,12 +1,115 @@
 //! The signals and checks that the tests of more than one tutti-dsp crate use: a signal that
-//! needs more than 24 bits, a seeded noise, a sine, a Radau IIA step (the reference integrator of a model's differential equation), and a comparison that names the first frame
-//! that disagrees. The crate is a dev-dependency only and is not published.
+//! needs more than 24 bits, a seeded noise, a sine, a Radau IIA step (the reference integrator of
+//! a model's differential equation), a render of a planar signal block by block, a lock-in
+//! amplifier, a Welch estimate of a spectrum, and a comparison that names the first frame that
+//! disagrees. The crate is a dev-dependency only and is not published.
 #![forbid(unsafe_code)]
 
 mod radau;
 
+use std::ops::Range;
+
 pub use radau::radau5_step;
+use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
+use tutti_dsp_window::{CosineWindow, Window};
 use tutti_units::{Db, Hz, Real, SampleRate};
+
+/// Renders the planar `input` of `inputs` channels into a planar output of `outputs` channels,
+/// `cut` frames at a time (the last block may be shorter). `each(frames, block)` gets the range of
+/// frames the block covers in the whole signal and the block, a [`Block::slice_mut`] of the one
+/// block over the whole signal. Returns the planar output.
+///
+/// # Panics
+///
+/// When `input` is not a whole number of frames of `inputs` channels, or `cut` is 0.
+pub fn render<F: Float>(
+    inputs: ChannelCount,
+    outputs: ChannelCount,
+    input: &[F],
+    cut: usize,
+    mut each: impl FnMut(Range<usize>, &mut Block<'_, F>),
+) -> Vec<F> {
+    assert!(cut > 0, "a block of no frames");
+    let frames = input.len() / inputs.count();
+    let mut output = vec![F::ZERO; frames * outputs.count()];
+    let mut whole = Block::new(
+        Planes::new(input, inputs).unwrap(),
+        PlanesMut::new(&mut output, outputs).unwrap(),
+    )
+    .unwrap();
+    let mut start = 0;
+    while start < frames {
+        let end = (start + cut).min(frames);
+        each(start..end, &mut whole.slice_mut(start..end));
+        start = end;
+    }
+    output
+}
+
+/// Channel `c` of the planar `signal` of `width` channels.
+#[must_use]
+pub fn channel<F>(signal: &[F], width: ChannelCount, c: usize) -> &[F] {
+    let frames = signal.len() / width.count();
+    &signal[c * frames..(c + 1) * frames]
+}
+
+/// The lock-in of `x` at `frequency`: `(re, im) = 2/N sum x[n] e^{-j w n}`, so a sine `A sin(w n)`
+/// over whole periods reads `(0, -A)` and a cosine `A cos(w n)` reads `(A, 0)`. A window of whole
+/// periods of every line reads each without leakage.
+#[must_use]
+pub fn lock_in(x: &[f64], frequency: Hz, rate: SampleRate) -> (f64, f64) {
+    let w = frequency.to_radians_per_frame(rate).get();
+    let (re, im) = dtft(x, w);
+    let scale = 2.0 / x.len() as f64;
+    (re * scale, im * scale)
+}
+
+/// The mean and the variance (about the mean) of `x`.
+#[must_use]
+pub fn moments(x: &[f64]) -> (f64, f64) {
+    let n = x.len() as f64;
+    let mean = x.iter().sum::<f64>() / n;
+    let var = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n;
+    (mean, var)
+}
+
+/// A Welch estimate of the power spectral density of `x` on the bins `0..=segment / 2`: periodic
+/// Hann segments of `segment` frames, `hop` frames apart, each periodogram `|X_k|^2 / sum(w^2)`,
+/// averaged. A white `x` of variance `v` reads `v` in every interior bin; a `hop` of `segment`
+/// takes disjoint segments and half of it half-overlapping ones.
+///
+/// # Panics
+///
+/// When `segment` is odd or 0, `hop` is 0, or `x` is shorter than a segment.
+#[must_use]
+pub fn welch(x: &[f64], segment: usize, hop: usize) -> Vec<f64> {
+    assert!(hop > 0, "a hop of no frames");
+    assert!(x.len() >= segment, "less than one segment");
+    let fft = realfft::RealFftPlanner::<f64>::new().plan_fft_forward(segment);
+    let mut bins = fft.make_output_vec();
+    let window = CosineWindow::HANN.coefficients(segment);
+    let energy: f64 = window.iter().map(|w| w * w).sum();
+    let mut psd = vec![0.0; bins.len()];
+    let mut count = 0.0;
+    for part in x.windows(segment).step_by(hop) {
+        let mut windowed: Vec<f64> = part.iter().zip(&window).map(|(v, w)| v * w).collect();
+        fft.process(&mut windowed, &mut bins).unwrap();
+        for (p, b) in psd.iter_mut().zip(&bins) {
+            *p += (b.re * b.re + b.im * b.im) / energy;
+        }
+        count += 1.0;
+    }
+    psd.iter().map(|p| p / count).collect()
+}
+
+/// The mean of `psd` over each of `bands` equal runs of its bins `0..len - 1`.
+#[must_use]
+pub fn band_means(psd: &[f64], bands: usize) -> Vec<f64> {
+    let per = (psd.len() - 1) / bands;
+    (0..bands)
+        .map(|b| psd[b * per..(b + 1) * per].iter().sum::<f64>() / per as f64)
+        .collect()
+}
 
 /// `frames` of an `f64` signal that needs more than 24 significant bits: frame `k` is
 /// `(0x2000_0001 + 3k) / 2^31`, an odd 29-bit integer over a power of two, so an `f32` cannot hold
@@ -185,4 +288,81 @@ pub fn decay_time(curve: &[f64], rate: SampleRate, from: Db, to: Db) -> Option<f
     let first = |level: Db| curve.iter().position(|&c| c <= level.get());
     let (a, b) = (first(from)?, first(to)?);
     Some((b - a) as f64 / rate.get() * 60.0 / (from.get() - to.get()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `render` hands every frame to `each` once, in order, whatever the cut, and the output holds
+    /// what `each` wrote.
+    #[test]
+    fn render_covers_every_frame_once_at_any_cut() {
+        let width = ChannelCount::clamped(2);
+        let input: Vec<f64> = (0..20).map(f64::from).collect();
+        for cut in [1, 3, 10, 64] {
+            let mut ranges = Vec::new();
+            let out = render(width, width, &input, cut, |frames, block| {
+                ranges.push(frames);
+                let (input, mut output) = block.split();
+                for c in 0..2 {
+                    for (o, i) in output.plane_mut(c).iter_mut().zip(input.plane(c)) {
+                        *o = 2.0 * i;
+                    }
+                }
+            });
+            let want: Vec<f64> = input.iter().map(|v| 2.0 * v).collect();
+            assert_eq!(out, want, "cut {cut}");
+            assert_eq!(ranges.first().map(|r| r.start), Some(0));
+            assert_eq!(ranges.last().map(|r| r.end), Some(10));
+            assert!(ranges.windows(2).all(|w| w[0].end == w[1].start));
+        }
+    }
+
+    /// A unit sine of whole periods reads `(0, -1)` at its own frequency and 0 at another.
+    #[test]
+    fn the_lock_in_reads_a_sine_as_zero_minus_one() {
+        let rate = SampleRate::HZ_48000;
+        let x = sine(480, Hz::new(1_000.0), rate);
+        let (re, im) = lock_in(&x, Hz::new(1_000.0), rate);
+        assert!(re.abs() < 1e-12 && (im + 1.0).abs() < 1e-12, "{re} {im}");
+        let (re, im) = lock_in(&x, Hz::new(2_000.0), rate);
+        assert!(re.abs() < 1e-12 && im.abs() < 1e-12, "{re} {im}");
+    }
+
+    /// The moments of a ramp `0, 1, ..., 9` are its mean 4.5 and variance `(10^2 - 1) / 12`.
+    #[test]
+    fn the_moments_of_a_ramp_are_its_mean_and_variance() {
+        let x: Vec<f64> = (0..10).map(f64::from).collect();
+        let (mean, var) = moments(&x);
+        assert_eq!(mean, 4.5);
+        assert!((var - 99.0 / 12.0).abs() < 1e-12, "{var}");
+    }
+
+    /// The estimate is a density over the whole spectrum: summed over its bins (twice, for the
+    /// mirrored half) and divided by the segment, it is the mean square of the signal, `A^2 / 2`
+    /// for a unit sine, and the peak is the sine's own bin.
+    #[test]
+    fn welch_sums_to_the_mean_square_of_a_sine() {
+        let rate = SampleRate::HZ_48000;
+        let segment = 1024;
+        // Bin 64 of 1024 at 48 kHz.
+        let x = sine(8 * segment, Hz::new(48_000.0 * 64.0 / 1024.0), rate);
+        let psd = welch(&x, segment, segment / 2);
+        assert_eq!(psd.len(), segment / 2 + 1);
+        let power: f64 = psd.iter().sum::<f64>() * 2.0 / segment as f64;
+        assert!((power - 0.5).abs() < 0.02, "{power}");
+        let peak = psd.iter().cloned().fold(0.0, f64::max);
+        assert_eq!(psd[64], peak);
+    }
+
+    /// White noise of variance 1/3 reads about 1/3 in every band, and `band_means` splits the bins.
+    #[test]
+    fn welch_reads_white_noise_at_its_variance() {
+        let x = noise(1 << 18, 5);
+        let psd = welch(&x, 1024, 512);
+        for (b, m) in band_means(&psd, 8).iter().enumerate() {
+            assert!((m - 1.0 / 3.0).abs() < 0.01, "band {b}: {m}");
+        }
+    }
 }

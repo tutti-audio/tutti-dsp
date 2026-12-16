@@ -237,6 +237,17 @@ impl Lerp for CrossoverDesign {
         }
         out
     }
+
+    /// The sum of the changes of the split gains.
+    #[inline]
+    fn distance(&self, to: &Self) -> f64 {
+        self.gains
+            .iter()
+            .zip(&to.gains)
+            .take(to.splits())
+            .map(|(a, b)| a.distance(b))
+            .sum()
+    }
 }
 
 impl Lti for CrossoverDesign {

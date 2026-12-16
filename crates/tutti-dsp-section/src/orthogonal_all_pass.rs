@@ -146,6 +146,12 @@ impl<F: Real + Lerp> Lerp for OrthogonalAllPass<F> {
             *to
         }
     }
+
+    /// The sum of the changes of the two coefficients.
+    #[inline]
+    fn distance(&self, to: &Self) -> f64 {
+        self.c.distance(&to.c) + self.r.distance(&to.r)
+    }
 }
 
 impl<F: Real + Lerp> Section for OrthogonalAllPass<F> {

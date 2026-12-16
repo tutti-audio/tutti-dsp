@@ -1,5 +1,5 @@
 //! The windowed-sinc kernel: a low-pass impulse response, evaluated at any fractional offset
-//! (Julius O. Smith, *Physical Audio Signal Processing*, "Windowed Sinc Interpolation").
+//! (after Julius O. Smith, *Physical Audio Signal Processing*, "Windowed Sinc Interpolation").
 //!
 //! This is the kernel of band-limited interpolation, which reads a signal between its samples:
 //! `x(t) = sum_m x[m] kernel(t - m)`. A caller that needs a response evaluated at arbitrary
@@ -7,9 +7,18 @@
 //! the loop and the batching and asks this for the weights.
 
 use tutti_dsp_window::CosineWindow;
+use tutti_units::Real;
 
 /// A sinc low-pass cut at a fraction of the Nyquist rate, tapered by a [`CosineWindow`] over a
 /// fixed number of zero crossings each side.
+///
+/// Offsets are in input samples. The kernel is centred (`weight(0)` is the peak and
+/// `weight(-t) == weight(t)`), so it delays nothing. It is scaled so that the weights at the
+/// offsets `t - m`, for every whole number `m`, sum to 1 (to the window's truncation) for a cutoff
+/// at or below 1, so a constant signal keeps its level; a cutoff above 1 is accepted, and then the
+/// sum is not 1. It is evaluated in `f64`; the sample sums that use it stay in the caller.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_interpolation::WindowedSinc;
@@ -20,12 +29,6 @@ use tutti_dsp_window::CosineWindow;
 /// assert!((kernel.weight(0.0) - 1.0).abs() < 1e-7);
 /// assert!(kernel.weight(3.0).abs() < 1e-7);
 /// ```
-///
-/// Offsets are in input samples. The kernel is centred (`weight(0)` is the
-/// peak, `weight(-t) == weight(t)`) so it delays nothing, and normalised so
-/// that it integrates to 1: `Σₘ weight(t − m)` is 1 (to the window's
-/// truncation) for a cutoff at or below 1, so a constant signal keeps its
-/// level. Evaluated in `f64`; the sample sums that use it stay in the caller.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowedSinc {
     /// The cutoff as a fraction of Nyquist, in `(0, ∞)`. A plain ratio:
@@ -41,9 +44,10 @@ impl WindowedSinc {
     /// and `crossings` zero crossings of the sinc each side of the centre,
     /// shaped by `window`.
     ///
-    /// The support's half-width is `crossings / cutoff` samples: a lower cutoff
-    /// is a wider kernel. `None` for a cutoff or crossing count that is not
-    /// finite and positive.
+    /// The support's half-width is `crossings / cutoff` samples: a lower cutoff is a wider kernel.
+    /// `crossings` need not be a whole number.
+    ///
+    /// Returns `None` if `cutoff` or `crossings` is not finite and positive.
     #[must_use]
     pub fn new(cutoff: f64, crossings: f64, window: CosineWindow) -> Option<Self> {
         let ok = |v: f64| v.is_finite() && v > 0.0;
@@ -71,7 +75,11 @@ impl WindowedSinc {
             return 0.0;
         }
         let x = core::f64::consts::PI * self.cutoff * t;
-        let sinc = if x == 0.0 { 1.0 } else { libm::sin(x) / x };
+        let sinc = if x == 0.0 {
+            1.0
+        } else {
+            <f64 as Real>::sin(x) / x
+        };
         self.cutoff * sinc * self.window.centred(t / (2.0 * self.half))
     }
 }

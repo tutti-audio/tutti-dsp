@@ -1,11 +1,13 @@
-//! Coloured noise: [`Noise`] is a seeded white, pink or brown source, one generator word a
-//! sample, so a stream is continuous across blocks and the same seed gives the same samples.
+//! Coloured noise: [`Noise`] is a source of white, pink or brown noise generated from a seed. The
+//! same seed gives the same samples, and the samples continue unbroken from one block to the next.
 //!
-//! White is uniform in `[-1, 1)`. Pink falls 3 dB an octave and is white through Paul Kellet's
-//! refined filter; brown falls 6 dB an octave and is white through a leaky integrator. See
-//! [`NoiseColour`].
+//! White is uniform in `[-1, 1)`. Pink falls 3 dB an octave and is white through a filter
+//! published by Paul Kellet; brown falls 6 dB an octave and is white through a leaky integrator.
+//! See [`NoiseColour`], whose frequencies are for a sample rate of 48 kHz and scale with it. Where
+//! a type parameter `F` appears it is `f32` or `f64`, the type of the samples.
 //!
-//! The crate is `no_std` and depends on `tutti-units`, `rand_xoshiro` and `rand_core`.
+//! No method allocates, locks or waits. The crate is `no_std` and depends on `tutti-units`,
+//! `rand_xoshiro` and `rand_core`.
 //!
 //! # Examples
 //!
