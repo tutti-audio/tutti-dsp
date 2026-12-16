@@ -17,12 +17,29 @@ use tutti_dsp_noise::{Noise, NoiseColour};
 use tutti_units::Amplitude;
 
 /// The probability density of the noise a [`DitherNoise`] draws.
+///
+/// The enum can grow (a Gaussian or a high-pass TPDF are other dithers), so a caller does not match
+/// on it: what it needs of a shape is a method ([`peak`](Self::peak)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DitherShape {
     /// RPDF: one uniform draw in `[-1/2, 1/2)` steps, a variance of `Δ²/12`.
     Rectangular,
     /// TPDF: the sum of two independent RPDF draws, in `(-1, 1)` steps, a variance of `Δ²/6`.
     Triangular,
+}
+
+impl DitherShape {
+    /// The largest magnitude a draw of this shape can have, in steps: half a step for
+    /// [`Rectangular`](Self::Rectangular) and one for [`Triangular`](Self::Triangular). A caller
+    /// sizing headroom for the dither reads it here and does not copy the table.
+    #[must_use]
+    pub fn peak(self) -> Amplitude {
+        match self {
+            Self::Rectangular => Amplitude::clamped(0.5),
+            Self::Triangular => Amplitude::clamped(1.0),
+        }
+    }
 }
 
 /// A seeded source of dither, one generator word for each RPDF draw.

@@ -144,19 +144,37 @@ impl<F: Real> KarplusStrong<F> {
     }
 
     /// Takes `controls`; the loop's content is kept. No allocation.
+    ///
+    /// The tuning jumps with the call: the line's length changes and the all-pass coefficient steps,
+    /// so a retune is not click-free in itself. Retuned at control rate (every 16 to 64 frames) with
+    /// a small step the jumps are not heard: a bend of 0.2 semitone at 220 Hz is as smooth as the
+    /// unbent string, and one of a semitone in half a second at 1 kHz is a few small ticks, one
+    /// where the whole delay crosses a frame. A voice that glides or bends ramps the frequency
+    /// itself and calls this once per control tick (a few `sin`, `exp` and `sqrt`, no allocation); a
+    /// change of the read position per frame is `ModulatedDelay`'s
+    /// job and a different type.
     pub fn retarget(&mut self, controls: &KarplusStrongControls) {
-        self.period = period(
+        let (period, rho) = self.loop_of(controls);
+        self.period = period;
+        self.tuning = StringTuning::design(self.period, AVERAGE_DELAY, Self::SHORTEST_STEP);
+        self.allpass
+            .retarget(Bipolar::clamped(self.tuning.coefficient().get()));
+        self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
+        self.rho = rho;
+        self.gain = F::from_design(rho.get());
+    }
+
+    /// The loop's period in frames and its gain `rho` at `controls`, for this string's lowest pitch
+    /// and rate.
+    fn loop_of(&self, controls: &KarplusStrongControls) -> (f64, PerTripDecay) {
+        let period = period(
             controls.frequency,
             self.lowest,
             self.rate,
             Self::SHORTEST_STEP,
         );
-        self.tuning = StringTuning::design(self.period, AVERAGE_DELAY, Self::SHORTEST_STEP);
-        self.allpass
-            .retarget(Bipolar::clamped(self.tuning.coefficient().get()));
-        self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
-        self.rho = loop_gain(Seconds::new(self.period / self.rate.get()), controls.decay);
-        self.gain = F::from_design(self.rho.get());
+        let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
+        (period, rho)
     }
 
     /// Silences the loop. The tuning and the decay are kept. No allocation.
@@ -203,6 +221,15 @@ impl<F: Real> KarplusStrong<F> {
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::Finite(ring_out(self.rho, self.period))
+    }
+
+    /// The [`tail`](Self::tail) the string would have at `controls`, without taking them: the loop
+    /// is not touched, so a caller that asks for controls not yet applied (the ones in flight, or
+    /// the next target) does not retune the string. It is the `tail()` after `retarget(controls)`.
+    #[must_use]
+    pub fn tail_at(&self, controls: &KarplusStrongControls) -> Tail {
+        let (period, rho) = self.loop_of(controls);
+        Tail::Finite(ring_out(rho, period))
     }
 }
 

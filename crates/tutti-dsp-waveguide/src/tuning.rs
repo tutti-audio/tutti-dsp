@@ -100,6 +100,8 @@ impl StringTuning {
         let w = TAU / period;
         let eta = <f64 as Real>::sin((1.0 - d) * w / 2.0) / <f64 as Real>::sin((1.0 + d) * w / 2.0);
         Self {
+            // `whole` is at least 4 (Karplus-Strong) or 6 (waveguide), since `period` is at least
+            // `shortest_period(step)`, so the fallback is never taken; it only keeps the type total.
             whole: NonZeroUsize::new(whole as usize).unwrap_or(NonZeroUsize::MIN),
             allpass_delay: SampleSpan::clamped(d),
             coefficient: AllPassCoefficient::clamped(-eta),

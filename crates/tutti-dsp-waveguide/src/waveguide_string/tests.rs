@@ -332,12 +332,98 @@ fn a_loop_past_the_longest_line_saturates_to_it() {
     let _ = s.tick(1.0);
 }
 
-/// The default controls excite a fifth of the way along and read a third of the way along.
+/// A new string is at the default controls, read from what it does and not from the constants: its
+/// round trip is `fs / 220` frames, its gain falls 60 dB in 2 s (`rho^(2 fs / P) = 1e-3`), and its
+/// excitation and pickup are within a frame of a fifth and a third of the rail.
 #[test]
-fn the_default_controls_are_the_documented_ones() {
-    let c = WaveguideControls::default();
-    assert_eq!(c.frequency, Hz::new(220.0));
-    assert_eq!(c.decay, Seconds::new(2.0));
-    assert_eq!(c.excitation.get(), 0.2);
-    assert_eq!(c.pickup.get(), 0.33);
+fn a_new_string_has_a_220_hz_loop_that_falls_60_db_in_two_seconds() {
+    let rate = 48_000.0;
+    let s = WaveguideString::<f64>::new(LowestPitch::DEFAULT, SampleRate::new(rate).unwrap());
+    let t = s.tuning();
+    let period = t.whole().get() as f64 + ENDS_DELAY + t.allpass_delay().get();
+    assert!((period - rate / 220.0).abs() < 1e-9, "{period}");
+    let fall = s.loop_gain().get().powf(2.0 * rate / period);
+    assert!((fall / 1e-3 - 1.0).abs() < 1e-9, "{fall}");
+    let rail = (t.whole().get() / 2) as f64;
+    let (excite, pick) = s.taps();
+    assert!(
+        (excite.get() as f64 - rail / 5.0).abs() <= 0.5,
+        "{excite:?}"
+    );
+    assert!((pick.get() as f64 - rail * 0.33).abs() <= 0.5, "{pick:?}");
+}
+
+/// `tail_at(c)` on a string at other controls is the `tail()` of a string after `retarget(c)`, for
+/// pitches from the lowest to the highest and decays from none to infinite; the positions do not
+/// enter it.
+#[test]
+fn the_tail_at_controls_is_the_tail_after_retargeting_to_them() {
+    for frequency in [0.0, 20.0, 110.0, 440.0, 3_000.0, 7_000.0] {
+        for decay in [0.0, 0.05, 2.0, f64::INFINITY] {
+            for (excitation, pickup) in [(0.2, 0.33), (0.7, 0.9)] {
+                let c = controls(frequency, decay, excitation, pickup);
+                let other = string(&controls(330.0, 1.0, 0.2, 0.33), 48_000.0);
+                let mut retargeted = other.clone();
+                retargeted.retarget(&c);
+                assert_eq!(
+                    other.tail_at(&c),
+                    retargeted.tail(),
+                    "{frequency} Hz {decay} s"
+                );
+            }
+        }
+    }
+}
+
+/// Asking `tail_at` changes nothing: the render is bit-identical to one that never asked, and the
+/// string's own `tail`, tuning and taps are as they were.
+#[test]
+fn asking_for_a_tail_at_controls_leaves_the_render_bit_identical() {
+    let c = controls(330.0, 1.0, 0.2, 0.33);
+    let input = noise(2_000, 5);
+    let mut want = input.clone();
+    string(&c, 48_000.0).process(&mut want);
+    let mut asked = string(&c, 48_000.0);
+    let (tail, tuning, taps) = (asked.tail(), asked.tuning(), asked.taps());
+    let mut got = input;
+    for part in got.chunks_mut(500) {
+        let _ = asked.tail_at(&controls(1_000.0, 0.1, 0.5, 0.6));
+        asked.process(part);
+    }
+    assert_eq!(
+        (asked.tail(), asked.tuning(), asked.taps()),
+        (tail, tuning, taps)
+    );
+    assert!(
+        got.iter()
+            .zip(&want)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+}
+
+/// A string is linear at its controls, so a pluck on a ringing string is the ringing signal plus the
+/// pluck: the output of two bursts, the second while the first rings, is the sum of the outputs of
+/// each alone, to rounding.
+#[test]
+fn a_pluck_while_ringing_adds_to_the_ringing() {
+    let c = controls(220.0, 2.0, 0.2, 0.33);
+    let len = 6_000;
+    let mut first = noise(len, 1);
+    first[100..].fill(0.0);
+    let mut second = vec![0.0; len];
+    second[3_000..3_100].copy_from_slice(&noise(100, 2));
+    let both: Vec<f64> = first.iter().zip(&second).map(|(a, b)| a + b).collect();
+    let run = |mut x: Vec<f64>| {
+        string(&c, 48_000.0).process(&mut x);
+        x
+    };
+    let (sum, a, b) = (run(both), run(first), run(second));
+    let worst = sum
+        .iter()
+        .zip(a.iter().zip(&b))
+        .map(|(s, (a, b))| (s - a - b).abs())
+        .fold(0.0, f64::max);
+    let scale = sum.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(scale > 0.1, "{scale}");
+    assert!(worst <= 1e-12 * scale, "{worst} vs {scale}");
 }

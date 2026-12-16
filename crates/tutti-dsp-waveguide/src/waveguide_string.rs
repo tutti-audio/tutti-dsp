@@ -186,8 +186,17 @@ impl<F: Real> WaveguideString<F> {
     }
 
     /// Takes `controls`; the waves are kept. No allocation.
+    ///
+    /// The tuning jumps with the call (the rails' length changes and the all-pass coefficient
+    /// steps), so a retune is not click-free in itself. Retuned at control rate (every 16 to 64
+    /// frames) with a small step the jumps are not heard: a bend of 0.2 semitone at 220 Hz is as
+    /// smooth as the unbent string, and one of a semitone in half a second at 1 kHz is a few small
+    /// ticks, one where the whole delay crosses a frame. A voice that glides or bends ramps the
+    /// frequency itself and calls this once per control tick (a few `sin`, `exp` and `sqrt`, no
+    /// allocation).
     pub fn retarget(&mut self, controls: &WaveguideControls) {
-        self.period = period(controls.frequency, self.lowest, self.rate, Self::RAILS);
+        let (period, rho) = self.loop_of(controls);
+        self.period = period;
         self.tuning = StringTuning::design(self.period, ENDS_DELAY, Self::RAILS);
         self.rail = self.tuning.whole().get() / Self::RAILS;
         self.tap = ReadPosition::from_samples(Samples::new(self.rail));
@@ -201,8 +210,16 @@ impl<F: Real> WaveguideString<F> {
         };
         self.excite_at = at(controls.excitation);
         self.pick_at = at(controls.pickup);
-        self.rho = loop_gain(Seconds::new(self.period / self.rate.get()), controls.decay);
-        self.end = F::from_design(<f64 as Real>::sqrt(self.rho.get()));
+        self.rho = rho;
+        self.end = F::from_design(<f64 as Real>::sqrt(rho.get()));
+    }
+
+    /// The round trip's period in frames and its gain `rho` at `controls`, for this string's lowest
+    /// pitch and rate.
+    fn loop_of(&self, controls: &WaveguideControls) -> (f64, PerTripDecay) {
+        let period = period(controls.frequency, self.lowest, self.rate, Self::RAILS);
+        let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
+        (period, rho)
     }
 
     /// Silences the waves. The tuning, the decay and the positions are kept. No allocation.
@@ -267,6 +284,15 @@ impl<F: Real> WaveguideString<F> {
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::Finite(ring_out(self.rho, self.period))
+    }
+
+    /// The [`tail`](Self::tail) the string would have at `controls`, without taking them: the
+    /// string is not touched, so a caller that asks for controls not yet applied does not retune
+    /// it. It is the `tail()` after `retarget(controls)`; the positions do not enter it.
+    #[must_use]
+    pub fn tail_at(&self, controls: &WaveguideControls) -> Tail {
+        let (period, rho) = self.loop_of(controls);
+        Tail::Finite(ring_out(rho, period))
     }
 }
 

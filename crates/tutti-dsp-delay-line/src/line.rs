@@ -139,7 +139,9 @@ impl<F: Real> DelayLine<F> {
     /// force on a string adds to the traveling wave at its place). The frame is read at `delay`
     /// from then on, and one push later at `delay + 1`. A `delay` past the capacity adds to the
     /// capacity's frame. Like [`push`](Self::push), it takes `x` into the accumulator
-    /// [`is_finite`](Self::is_finite) reads, so an injected NaN or infinity is found. No allocation.
+    /// [`is_finite`](Self::is_finite) reads, so an injected NaN or infinity is found. A finite `x` whose sum
+    /// with the frame overflows to infinity inside the cell is not flagged here: it reaches the accumulator
+    /// when the loop reads and pushes the frame, so it is flagged one trip late. No allocation.
     #[inline]
     #[expect(
         clippy::eq_op,

@@ -54,6 +54,14 @@ pub enum QuantizerMismatch {
 /// `None` for the shape no noise is added. Seed the quantizers of signals that are summed later
 /// with different seeds, so they do not share a noise sequence.
 ///
+/// The channels draw from the one stream, so each channel's noise is its own (the errors of the left
+/// and the right are uncorrelated), and which words a channel gets depends on the width and on
+/// whether there is dither: a mono and a stereo quantizer of the same seed give different noise.
+///
+/// The dither is added in `F`. For a target wider than 16 bits use `F = f64`: in `f32` the dither
+/// of an `I24` target sits on the `2^-24` grid near full scale and the step of an `i32` target
+/// (`2^-31`) is finer than the float resolves.
+///
 /// [`with_noise_shaping`](Self::with_noise_shaping) runs the quantizer as error feedback through a
 /// [`NoiseShaping`]: the error of each value (against the signal, dither included) is held within
 /// two steps and fed through the filter into the next values, so a clip cannot make the loop run

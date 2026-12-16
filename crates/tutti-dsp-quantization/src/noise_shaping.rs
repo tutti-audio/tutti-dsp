@@ -87,6 +87,11 @@ impl NoiseShaping {
     /// The filter with the taps `c_1..=c_n` of `NTF(z) = 1 + Σ c_k z^-k`. Allocates: call it on the
     /// control side.
     ///
+    /// The taps are not bounded and the filter is not checked to be minimum phase: a filter with a
+    /// zero outside the unit circle has more noise power than its shape needs, and
+    /// [`feedback_gain`](Self::feedback_gain) saturates for taps that sum past its range. The
+    /// quantizer stays stable either way (it holds every recorded error within two steps).
+    ///
     /// # Errors
     ///
     /// [`NoiseShapingError::NoTaps`] for an empty list and [`NoiseShapingError::NotFinite`] for a
@@ -106,6 +111,9 @@ impl NoiseShaping {
     /// values outside that range), for blocks at `rate`: the noise is allowed where the ear is least
     /// sensitive (after Wannamaker, "Psychoacoustically optimal noise shaping", JAES 1992). Allocates:
     /// call it on the control side.
+    ///
+    /// The design is meant for 32 kHz and up. Below about 22 kHz the filter is crude (at 8 kHz it is
+    /// 13 dB up below 400 Hz and 6 dB down near 3 kHz), and at rates this low the taps are few.
     ///
     /// There are 32 taps at 44.1 kHz and the count scales with the rate, so the filter spans about
     /// 0.73 ms at every rate. That follows the threshold within 2.5 dB from 2 kHz to 16 kHz (the worst

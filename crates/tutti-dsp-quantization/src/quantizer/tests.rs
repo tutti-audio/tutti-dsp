@@ -11,15 +11,25 @@ fn mono<F: Float>(x: &[F]) -> Interleaved<'_, F> {
     Interleaved::mono(x)
 }
 
-/// `x` (mono) quantized to `i16` in writes of `piece` samples.
-fn run(quantizer: &mut Quantizer<f64>, x: &[f64], piece: usize) -> Vec<i16> {
-    let mut out = vec![0i16; x.len()];
+/// `x` (mono) quantized to the format `I` in writes of `piece` samples.
+fn run_as<I: Sample>(quantizer: &mut Quantizer<f64>, x: &[f64], piece: usize) -> Vec<I> {
+    let mut out = vec![I::SILENCE; x.len()];
     for (part, out) in x.chunks(piece).zip(out.chunks_mut(piece)) {
         quantizer
             .process(mono(part), InterleavedMut::mono(out))
             .unwrap();
     }
     out
+}
+
+/// [`run_as`] for `i16`.
+fn run(quantizer: &mut Quantizer<f64>, x: &[f64], piece: usize) -> Vec<i16> {
+    run_as(quantizer, x, piece)
+}
+
+/// The step of the integer format `I`, in the float domain.
+fn step_of<I: Sample>() -> f64 {
+    I::STEP.unwrap()
 }
 
 /// A sine of amplitude 0.25 at 997 Hz, far from clipping and incommensurate with every block size
@@ -31,17 +41,50 @@ fn tone(frames: usize, rate: f64) -> Vec<f64> {
         .collect()
 }
 
-/// The error `y - x` of a TPDF-dithered run of `x`, in `i16` steps, through `shaping` if given.
-fn error_in_steps(shaping: Option<&NoiseShaping>, x: &[f64]) -> Vec<f64> {
+/// The error `y - x` of a TPDF-dithered run of `x` into the format `I`, in steps of `I`, through
+/// `shaping` if given.
+fn error_in_steps_as<I: Sample>(shaping: Option<&NoiseShaping>, x: &[f64]) -> Vec<f64> {
     let mut quantizer = Quantizer::new(ChannelCount::MONO, Some(DitherShape::Triangular), SEED);
     if let Some(s) = shaping {
         quantizer = quantizer.with_noise_shaping(s);
     }
-    run(&mut quantizer, x, 4096)
+    run_as::<I>(&mut quantizer, x, 4096)
         .iter()
         .zip(x)
-        .map(|(&y, &x)| (f64::from(y) * STEP - x) / STEP)
+        .map(|(&y, &x)| (y.to_f64() - x) / step_of::<I>())
         .collect()
+}
+
+/// [`error_in_steps_as`] for `i16`.
+fn error_in_steps(shaping: Option<&NoiseShaping>, x: &[f64]) -> Vec<f64> {
+    error_in_steps_as::<i16>(shaping, x)
+}
+
+/// Runs `$body` once for each integer format the quantizer targets, with `$I` the format: the
+/// signed and the offset-binary, the narrow and the wide.
+macro_rules! for_each_format {
+    ($I:ident, $body:block) => {{
+        {
+            type $I = i16;
+            $body
+        }
+        {
+            type $I = I24;
+            $body
+        }
+        {
+            type $I = i32;
+            $body
+        }
+        {
+            type $I = u8;
+            $body
+        }
+        {
+            type $I = u16;
+            $body
+        }
+    }};
 }
 
 /// With no dither the error is the rounding's: within half a step of the format (`Sample::STEP`,
@@ -139,6 +182,89 @@ fn tpdf_error_moments_do_not_depend_on_the_signal() {
     ] {
         assert_moments(&error_in_steps(None, &x), 0.0, 0.25, 3.0);
     }
+}
+
+/// TPDF error moments (mean 0, variance `1/4` step squared) hold in every integer format, the
+/// offset-binary `u8` and `u16` and the wide `I24` and `i32` included, unshaped.
+#[test]
+fn tpdf_error_moments_hold_in_every_integer_format() {
+    const N: usize = 1 << 17;
+    for_each_format!(I, {
+        for x in [tone(N, 44_100.0), vec![0.3 * step_of::<I>(); N]] {
+            assert_moments(&error_in_steps_as::<I>(None, &x), 0.0, 0.25, 3.0);
+        }
+    });
+}
+
+/// The shaped error stays within `(1 + feedback_gain)` times 1.5 steps of the format in every
+/// integer format, and gets past the unshaped 1.5 steps: the loop's error is read in the format's
+/// own grid, offset-binary included.
+#[test]
+fn the_shaped_error_bound_holds_in_every_integer_format() {
+    let shaping = NoiseShaping::psychoacoustic(SampleRate::new(44_100.0).unwrap());
+    let gain = shaping.feedback_gain().get();
+    for_each_format!(I, {
+        let peak = error_in_steps_as::<I>(Some(&shaping), &tone(1 << 16, 44_100.0))
+            .iter()
+            .fold(0.0f64, |m, v| m.max(v.abs()));
+        assert!(peak <= 1.5 * (1.0 + gain) + 1e-9, "{}: {peak}", I::BITS);
+        assert!(peak > 1.5, "{}: {peak}", I::BITS);
+    });
+}
+
+/// Silence in is `I::SILENCE` out (mid-scale for the offset-binary formats), with no dither,
+/// unshaped and shaped, and nothing clips.
+#[test]
+fn silence_in_gives_the_formats_silence_out() {
+    let shaping = NoiseShaping::psychoacoustic(SampleRate::new(44_100.0).unwrap());
+    for_each_format!(I, {
+        for shaped in [false, true] {
+            let mut quantizer = Quantizer::<f64>::new(ChannelCount::STEREO, None, 0);
+            if shaped {
+                quantizer = quantizer.with_noise_shaping(&shaping);
+            }
+            let x = vec![0.0; 2048];
+            let mut out = vec![<I as Sample>::SILENCE; 2048];
+            // Not silence beforehand, so a sample the quantizer skips fails.
+            out.fill(1.0f64.convert_to::<I>());
+            let clipped = quantizer
+                .process(
+                    Interleaved::new(&x, ChannelCount::STEREO).unwrap(),
+                    InterleavedMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+                )
+                .unwrap();
+            assert_eq!(clipped.get(), 0);
+            assert!(
+                out.iter().all(|&y| y == <I as Sample>::SILENCE),
+                "{}",
+                I::BITS
+            );
+        }
+    });
+}
+
+/// A shaped offset-binary target counts a full-scale overload and recovers: `u8` at `2.0` is all
+/// `255` and counted, and the silence after it is within `(1 + feedback_gain) / 2` steps of
+/// the format's silence once the filter has forgotten it.
+#[test]
+fn a_shaped_offset_binary_overload_is_counted_and_forgotten() {
+    let shaping = NoiseShaping::psychoacoustic(SampleRate::new(44_100.0).unwrap());
+    let mut quantizer =
+        Quantizer::<f64>::new(ChannelCount::MONO, None, 0).with_noise_shaping(&shaping);
+    let loud = vec![2.0; 4096];
+    let mut out = vec![0u8; loud.len()];
+    let clipped = quantizer
+        .process(mono(&loud), InterleavedMut::mono(&mut out))
+        .unwrap();
+    assert_eq!(clipped.get(), 4096);
+    assert!(out.iter().all(|&y| y == u8::MAX));
+    let quiet: Vec<u8> = run_as(&mut quantizer, &vec![0.0; 4096], 4096);
+    let bound = 0.5 * (1.0 + shaping.feedback_gain().get());
+    let worst = quiet[shaping.order()..]
+        .iter()
+        .map(|&y| (f64::from(y) - f64::from(<u8 as Sample>::SILENCE)).abs())
+        .fold(0.0, f64::max);
+    assert!(worst <= bound, "{worst} vs {bound}");
 }
 
 /// RPDF dither: the mean of the error is 0 for every signal, through the integer path.
@@ -339,6 +465,41 @@ fn the_noise_runs_in_frame_order_across_channels() {
         .unwrap();
     let mut single = Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), SEED);
     assert_eq!(out, run(&mut single, &both, both.len()));
+}
+
+/// The channels' errors are independent: with the same signal in both channels of a seeded TPDF
+/// run, the correlation of the left and right errors is within `sigmas / sqrt(n)` of zero (the
+/// standard deviation of a sample correlation of independent series is `1 / sqrt(n)`).
+#[test]
+fn the_left_and_right_errors_are_uncorrelated() {
+    const N: usize = 1 << 17;
+    let x = tone(N, 44_100.0);
+    let both: Vec<f64> = x.iter().flat_map(|&v| [v, v]).collect();
+    let mut out = vec![0i16; both.len()];
+    Quantizer::<f64>::new(ChannelCount::STEREO, Some(DitherShape::Triangular), SEED)
+        .process(
+            Interleaved::new(&both, ChannelCount::STEREO).unwrap(),
+            InterleavedMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+        )
+        .unwrap();
+    let error = |c: usize| -> Vec<f64> {
+        out.chunks(2)
+            .zip(&x)
+            .map(|(f, &x)| (f64::from(f[c]) * STEP - x) / STEP)
+            .collect()
+    };
+    let (left, right) = (error(0), error(1));
+    let (ml, vl) = crate::testing::moments(&left);
+    let (mr, vr) = crate::testing::moments(&right);
+    let cov = left
+        .iter()
+        .zip(&right)
+        .map(|(l, r)| (l - ml) * (r - mr))
+        .sum::<f64>()
+        / N as f64;
+    let correlation = cov / libm::sqrt(vl * vr);
+    let bound = crate::testing::sigmas(N) / libm::sqrt(N as f64);
+    assert!(correlation.abs() <= bound, "{correlation} vs {bound}");
 }
 
 #[test]

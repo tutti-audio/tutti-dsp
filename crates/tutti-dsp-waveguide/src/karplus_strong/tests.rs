@@ -383,9 +383,89 @@ fn a_loop_past_the_longest_line_saturates_to_it() {
     let _ = s.tick(1.0);
 }
 
-/// The controls are a value: the default is the string at 220 Hz and 2 s.
+/// A new string is at the default controls, read from what it does and not from the constants: its
+/// loop is `fs / 220` frames and its gain falls 60 dB in 2 s (`rho^(2 fs / P) = 1e-3`).
 #[test]
-fn the_default_controls_are_220_hz_and_two_seconds() {
-    let c = KarplusStrongControls::default();
-    assert_eq!((c.frequency, c.decay), (Hz::new(220.0), Seconds::new(2.0)));
+fn a_new_string_has_a_220_hz_loop_that_falls_60_db_in_two_seconds() {
+    let rate = 48_000.0;
+    let s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::new(rate).unwrap());
+    let t = s.tuning();
+    let period = t.whole().get() as f64 + AVERAGE_DELAY + t.allpass_delay().get();
+    assert!((period - rate / 220.0).abs() < 1e-9, "{period}");
+    let fall = s.loop_gain().get().powf(2.0 * rate / period);
+    assert!((fall / 1e-3 - 1.0).abs() < 1e-9, "{fall}");
+}
+
+/// `tail_at(c)` on a string at other controls is the `tail()` of a string after `retarget(c)`, for
+/// pitches from the lowest to the highest and decays from none to infinite.
+#[test]
+fn the_tail_at_controls_is_the_tail_after_retargeting_to_them() {
+    for frequency in [0.0, 20.0, 110.0, 440.0, 4_000.0, 9_000.0] {
+        for decay in [0.0, 0.05, 2.0, f64::INFINITY] {
+            let c = KarplusStrongControls {
+                frequency: Hz::new(frequency),
+                decay: Seconds::new(decay),
+            };
+            let other = string(330.0, 1.0, 48_000.0);
+            let mut retargeted = other.clone();
+            retargeted.retarget(&c);
+            assert_eq!(
+                other.tail_at(&c),
+                retargeted.tail(),
+                "{frequency} Hz {decay} s"
+            );
+        }
+    }
+}
+
+/// Asking `tail_at` changes nothing: the render is bit-identical to one that never asked, and the
+/// string's own `tail` and tuning are as they were.
+#[test]
+fn asking_for_a_tail_at_controls_leaves_the_render_bit_identical() {
+    let input = noise(2_000, 5);
+    let mut quiet = string(330.0, 1.0, 48_000.0);
+    let mut want = input.clone();
+    quiet.process(&mut want);
+    let mut asked = string(330.0, 1.0, 48_000.0);
+    let (tail, tuning) = (asked.tail(), asked.tuning());
+    let mut got = input;
+    for part in got.chunks_mut(500) {
+        let _ = asked.tail_at(&KarplusStrongControls {
+            frequency: Hz::new(1_000.0),
+            decay: Seconds::new(0.1),
+        });
+        asked.process(part);
+    }
+    assert_eq!((asked.tail(), asked.tuning()), (tail, tuning));
+    assert!(
+        got.iter()
+            .zip(&want)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+}
+
+/// A string is linear at its controls, so a pluck on a ringing string is the ringing signal plus the
+/// pluck: the output of two bursts, the second while the first rings, is the sum of the outputs of
+/// each alone, to rounding.
+#[test]
+fn a_pluck_while_ringing_adds_to_the_ringing() {
+    let len = 6_000;
+    let mut first = noise(len, 1);
+    first[100..].fill(0.0);
+    let mut second = vec![0.0; len];
+    second[3_000..3_100].copy_from_slice(&noise(100, 2));
+    let both: Vec<f64> = first.iter().zip(&second).map(|(a, b)| a + b).collect();
+    let run = |mut x: Vec<f64>| {
+        string(220.0, 2.0, 48_000.0).process(&mut x);
+        x
+    };
+    let (sum, a, b) = (run(both), run(first), run(second));
+    let worst = sum
+        .iter()
+        .zip(a.iter().zip(&b))
+        .map(|(s, (a, b))| (s - a - b).abs())
+        .fold(0.0, f64::max);
+    let scale = sum.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(scale > 0.1, "{scale}");
+    assert!(worst <= 1e-12 * scale, "{worst} vs {scale}");
 }

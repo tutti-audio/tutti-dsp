@@ -43,6 +43,23 @@ fn the_draws_stay_in_their_density() {
     }
 }
 
+/// `peak` is the bound of the density and the draws reach it: half a step and one step, and the
+/// largest draw of a long run is within a hundredth of it.
+#[test]
+fn the_peak_is_the_edge_of_the_density() {
+    assert_eq!(DitherShape::Rectangular.peak().get(), 0.5);
+    assert_eq!(DitherShape::Triangular.peak().get(), 1.0);
+    for shape in [DitherShape::Rectangular, DitherShape::Triangular] {
+        let peak = shape.peak().get();
+        let mut n = DitherNoise::<f64>::new(SEED);
+        let largest = (0..1_000_000)
+            .map(|_| n.tick(shape).abs())
+            .fold(0.0, f64::max);
+        assert!(largest <= peak, "{shape:?}: {largest}");
+        assert!(largest > peak * 0.99, "{shape:?}: {largest}");
+    }
+}
+
 /// The stream continues across calls and `reset` restarts it: any cut of a block gives the same
 /// bits, and a reset source repeats the first draws.
 #[test]

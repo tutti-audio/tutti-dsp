@@ -76,13 +76,13 @@ fn terhardt_db(hz: f64) -> f64 {
 
 /// The NTF follows Terhardt's threshold in Hz: its dB response at `f` is the threshold at `f` less
 /// the threshold's mean over `[0, rate / 2]` (the monic filter's mean log magnitude is zero), at
-/// 44.1 kHz and at 96 kHz alike, within 2.5 dB from 2 kHz to 16 kHz. The tolerance is measured, not
-/// derived: the worst deviation seen at these rates is 2.1 dB, at 2 kHz, the fit of a 32-tap
+/// 32, 44.1, 48, 88.2, 96 and 192 kHz alike, within 2.5 dB from 2 kHz to 16 kHz. The tolerance is measured, not
+/// derived: the worst deviation seen at 44.1 and 96 kHz is 2.1 dB, at 2 kHz, the fit of a 32-tap
 /// truncation (70 taps at 96 kHz) of the target. Below 2 kHz the weighting's slope is steeper than
 /// the taps resolve.
 #[test]
-fn the_psychoacoustic_ntf_follows_the_threshold_in_hz_at_every_rate() {
-    for hz in [44_100.0, 96_000.0] {
+fn the_psychoacoustic_ntf_follows_the_threshold_in_hz_at_six_rates() {
+    for hz in [32_000.0, 44_100.0, 48_000.0, 88_200.0, 96_000.0, 192_000.0] {
         let shaping = NoiseShaping::psychoacoustic(rate(hz));
         let m = 20_000;
         let mean = (1..m)
