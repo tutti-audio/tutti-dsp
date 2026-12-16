@@ -1,4 +1,4 @@
-//! [`Runner`], a section applied to a block, channel by channel.
+//! [`Filter`], a section applied to a block, channel by channel.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -12,9 +12,9 @@ use crate::Section;
 /// A [`Section`] applied to every channel of a block: one set of coefficients, one state per
 /// channel, and the [`Ramp`] that carries the coefficients from one design to the next.
 ///
-/// The runner owns the ramp (Julius O. Smith, *Introduction to Digital Filters*, "Linear
-/// Time-Varying Filters"), so a node never smooths a value the runner smooths. [`retarget`]
-/// aims the coefficients at a new design; they reach it in the `steps` the runner was built with
+/// The filter owns the ramp (Julius O. Smith, *Introduction to Digital Filters*, "Linear
+/// Time-Varying Filters"), so a node never smooths a value the filter smooths. [`retarget`]
+/// aims the coefficients at a new design; they reach it in the `steps` the filter was built with
 /// and move the same way however the stream is cut into blocks, because step `k` of `n` is read
 /// in closed form from the two ends.
 ///
@@ -40,12 +40,12 @@ use crate::Section;
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_section::{FirstOrder, Runner};
+/// use tutti_dsp_section::{FirstOrder, Filter};
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), rate).unwrap();
-/// let mut runner = Runner::new(ChannelCount::MONO, lowpass, Samples::new(16));
+/// let mut filter = Filter::new(ChannelCount::MONO, lowpass, Samples::new(16));
 ///
 /// let input = [1.0f32; 64];
 /// let mut output = [0.0f32; 64];
@@ -54,22 +54,22 @@ use crate::Section;
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
-/// runner.process(&mut block).unwrap();
+/// filter.process(&mut block).unwrap();
 /// // A step through a lowpass settles at its DC gain, 1.
 /// assert!((output[63] - 1.0).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]
-pub struct Runner<S: Section> {
+pub struct Filter<S: Section> {
     width: ChannelCount,
     coefficients: Ramp<S>,
     states: Box<[S::State]>,
 }
 
-impl<S: Section> Runner<S>
+impl<S: Section> Filter<S>
 where
     S::Sample: Float,
 {
-    /// A silent runner of `width` channels at the design `initial`. A new design reached by
+    /// A silent filter of `width` channels at the design `initial`. A new design reached by
     /// [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates: build it on the
     /// control side.
     #[must_use]
@@ -87,7 +87,7 @@ where
         self.width
     }
 
-    /// Aims the coefficients at `to`: they move in a line from where they are over the runner's
+    /// Aims the coefficients at `to`: they move in a line from where they are over the filter's
     /// `steps`. The state is kept. A `to` that is already the target leaves the ramp as it is, so
     /// a design sent again every block does not stretch it. No allocation.
     pub fn retarget(&mut self, to: S) {
@@ -118,7 +118,7 @@ where
         Latency::ZERO
     }
 
-    /// How long the runner rings after its input stops, until it is
+    /// How long the filter rings after its input stops, until it is
     /// [`TAIL_FLOOR`] down, for the design it is aimed at.
     #[must_use]
     pub fn tail(&self) -> Tail {
@@ -130,7 +130,7 @@ where
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the runner's width. Nothing is
+    /// [`BlockMismatch`] when the block's input or output is not the filter's width. Nothing is
     /// processed then.
     pub fn process(&mut self, block: &mut Block<'_, S::Sample>) -> Result<(), BlockMismatch> {
         let width = self.width();

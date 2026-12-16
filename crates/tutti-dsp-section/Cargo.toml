@@ -3,7 +3,7 @@ name = "tutti-dsp-section"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Filter sections: the one-pole smoother, first- and second-order sections and their Cookbook designs, the trapezoidal state-variable filter, and the runner that applies a section to a block"
+description = "Filter sections: the one-pole smoother, first- and second-order sections and their Cookbook designs, the trapezoidal state-variable filter, and the filter that applies a section to a block"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -17,11 +17,11 @@ workspace = true
 [dependencies]
 # `Hz`, `Db`, `SampleRate`, `Tail` and `Real`, the arguments of a design and the float math a section is generic over.
 tutti-units.workspace = true
-# `ChannelCount`, `Block` and `BlockMismatch`: what a runner processes and refuses.
+# `ChannelCount`, `Block` and `BlockMismatch`: what a filter processes and refuses.
 tutti-buffers.workspace = true
 # `Lerp`, so a `Ramp` can carry a section's coefficients, and `Ramp` itself.
 tutti-dsp-interpolation.workspace = true
-# `TAIL_FLOOR`, the level a runner's tail is measured to.
+# `TAIL_FLOOR`, the level a filter's tail is measured to.
 tutti-dsp-lti.workspace = true
 # `Complex64`, the value of a frequency response and of a pole: it is in the public signature, so a
 # caller names the same crate.

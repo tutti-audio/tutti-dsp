@@ -7,18 +7,18 @@ Filter sections (Julius O. Smith, *Introduction to Digital Filters*; Vadim Zaval
 
 A section is plain coefficient data, one small state per channel and a `tick`; a response is a constructor on the section it is a special case of. `FirstOrder` has the lowpass, highpass, allpass, DC blocker and shelves; `SecondOrder` the Audio EQ Cookbook's lowpass, highpass, bandpass, notch, allpass, peaking and shelving filters and the two-pole resonator; `Svf` the trapezoidal state-variable filter with the same responses, for a low cutoff and a fast sweep. `OnePole` is the exponential smoother, with a state that carries the rounding of each step so that even a time constant of minutes reaches `1 - 1/e` of the way after one time constant in `f32`.
 
-`Runner` applies a section to the channels of a `tutti-buffers` block, owns the `Ramp` that carries the coefficients from one design to the next (the render does not depend on where the blocks are cut), and resets a channel whose state a NaN or an infinity has reached. `Series` and `Parallel` are sections made of sections. A design that cannot exist is a `DesignError`.
+`Filter` applies a section to the channels of a `tutti-buffers` block, owns the `Ramp` that carries the coefficients from one design to the next (the render does not depend on where the blocks are cut), and resets a channel whose state a NaN or an infinity has reached. `Series` and `Parallel` are sections made of sections. A design that cannot exist is a `DesignError`.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_section::{Runner, SecondOrder};
+use tutti_dsp_section::{Filter, SecondOrder};
 use tutti_units::{Db, Hz, Q, SampleRate, Samples};
 
 let rate = SampleRate::HZ_48000;
 let design = |gain: f64| {
     SecondOrder::<f32>::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate).unwrap()
 };
-let mut eq = Runner::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
+let mut eq = Filter::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
 eq.retarget(design(6.0));
 
 let input = [0.5f32; 2 * 64];

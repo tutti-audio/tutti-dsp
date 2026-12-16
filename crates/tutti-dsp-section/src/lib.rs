@@ -25,7 +25,7 @@
 //! subnormal limit cycle (a lowpass at 100 Hz still outputs 3.9e-44 after 20 million frames of
 //! silence; a 5 Hz DC blocker outputs -1.07e-42 after 30 million), and subnormal arithmetic is
 //! slow on many CPUs. A section relies on the caller's flush-to-zero, as the graph's nodes get it
-//! from `flush_denormals::with_no_denormals`; a per-sample loop or an offline [`Runner`] outside
+//! from `flush_denormals::with_no_denormals`; a per-sample loop or an offline [`Filter`] outside
 //! a node wraps its own calls in it.
 //!
 //! The `f32` direct form places its coefficients with 24 bits, which is not enough for a low
@@ -33,14 +33,14 @@
 //! 0.902 at 5 Hz where `f64` gives 0.998, though the pole radius agrees to 6e-9. Such a section
 //! is an `f64` section or an [`Svf`].
 //!
-//! [`Section`] is the one trait that generic code needs. [`Runner`] applies a section to the
+//! [`Section`] is the one trait that generic code needs. [`Filter`] applies a section to the
 //! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
 //! next on a [`Ramp`](tutti_dsp_interpolation::Ramp) it owns, and resets a channel whose state a
 //! NaN or an infinity has reached. [`Series`] and [`Parallel`] are sections made of sections. A
 //! design that cannot exist (a cutoff at or above Nyquist, a gain that is not finite) is a
 //! [`DesignError`].
 //!
-//! The crate is `no_std` and uses `alloc` for the per-channel states of a [`Runner`].
+//! The crate is `no_std` and uses `alloc` for the per-channel states of a [`Filter`].
 //!
 //! # Examples
 //!
@@ -48,14 +48,14 @@
 //!
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-//! use tutti_dsp_section::{Runner, SecondOrder};
+//! use tutti_dsp_section::{Filter, SecondOrder};
 //! use tutti_units::{Db, Hz, Q, SampleRate, Samples};
 //!
 //! let rate = SampleRate::HZ_48000;
 //! let design = |gain: f64| {
 //!     SecondOrder::<f32>::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate).unwrap()
 //! };
-//! let mut eq = Runner::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
+//! let mut eq = Filter::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
 //! eq.retarget(design(6.0));
 //!
 //! let input = [0.5f32; 2 * 64];
@@ -74,10 +74,10 @@
 extern crate alloc;
 
 mod design;
+mod filter;
 mod first_order;
 mod one_pole;
 mod ring;
-mod runner;
 mod second_order;
 mod section;
 mod series;
@@ -88,10 +88,10 @@ mod tail;
 mod testing;
 
 pub use design::{DesignError, MAX_GAIN};
+pub use filter::Filter;
 pub use first_order::{FirstOrder, FirstOrderState};
 pub use one_pole::{OnePole, OnePoleState};
 pub use ring::ring;
-pub use runner::Runner;
 pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
 pub use series::{Parallel, Series};

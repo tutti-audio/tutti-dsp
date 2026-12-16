@@ -23,18 +23,18 @@ use crate::{SecondOrder, Section};
 /// two integrator states that keep their precision at a low cutoff, and a recurrence that stays
 /// bounded under fast modulation of the cutoff in the cases tested. It is the section for a low cutoff at a high rate.
 ///
-/// `Svf` is the design; [`SvfCoefficients`] is what a [`Runner`](crate::Runner) runs.
+/// `Svf` is the design; [`SvfCoefficients`] is what a [`Filter`](crate::Filter) runs.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_section::{Runner, Svf, SvfCoefficients};
+/// use tutti_dsp_section::{Filter, Svf, SvfCoefficients};
 /// use tutti_buffers::ChannelCount;
 /// use tutti_units::{Hz, Q, SampleRate, Samples};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let design = Svf::<f32>::lowpass(Hz::new(80.0), Q::BUTTERWORTH, rate).unwrap();
-/// let _runner = Runner::new(ChannelCount::STEREO, SvfCoefficients::from(design), Samples::new(16));
+/// let _runner = Filter::new(ChannelCount::STEREO, SvfCoefficients::from(design), Samples::new(16));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Svf<F> {
@@ -413,7 +413,7 @@ impl<F: Real> SvfCoefficients<F> {
 impl<F: Real + Lerp> Lerp for SvfCoefficients<F> {
     /// Each coefficient blended linearly. `d`, `a2` and `a3` of a stable set are positive, and a
     /// blend of positive values is positive: every blend of two stable sets is stable as a frozen
-    /// filter. A set that moves every few frames is bounded in the cases measured (a `Runner`
+    /// filter. A set that moves every few frames is bounded in the cases measured (a `Filter`
     /// retargeted every 2, 4 and 8 frames between far-apart designs at `Q` up to 100, output
     /// under 4 on noise in `-1..1`), which is a test and not a proof.
     #[inline]

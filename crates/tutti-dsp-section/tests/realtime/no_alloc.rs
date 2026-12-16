@@ -17,43 +17,43 @@ fn smoothing_steps_without_allocating() {
     assert!(smoothed.get() > 0.0);
 }
 
-mod runner {
+mod filter {
     use assert_no_alloc::assert_no_alloc;
     use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
     use tutti_dsp_section::{
-        FirstOrder, Parallel, Runner, SecondOrder, Series, Svf, SvfCoefficients,
+        Filter, FirstOrder, Parallel, SecondOrder, Series, Svf, SvfCoefficients,
     };
     use tutti_units::{Db, Hz, Q, SampleRate, Samples};
 
     const FRAMES: usize = 64;
     const RATE: SampleRate = SampleRate::HZ_48000;
 
-    /// A runner processes, retargets, resets after a NaN and reports its tail without allocating.
+    /// A filter processes, retargets, resets after a NaN and reports its tail without allocating.
     #[test]
     fn a_runner_processes_and_retargets_without_allocating() {
         let q = Q::BUTTERWORTH;
         let low = SecondOrder::<f32>::lowpass(Hz::new(300.0), q, RATE).unwrap();
         let high = SecondOrder::<f32>::highpass(Hz::new(6_000.0), q, RATE).unwrap();
-        let mut runner = Runner::new(ChannelCount::STEREO, low, Samples::new(16));
+        let mut filter = Filter::new(ChannelCount::STEREO, low, Samples::new(16));
         let mut input = [0.25f32; 2 * FRAMES];
         input[FRAMES + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * FRAMES];
         assert_no_alloc(|| {
             for round in 0..200 {
-                runner.retarget(if round % 2 == 0 { high } else { low });
+                filter.retarget(if round % 2 == 0 { high } else { low });
                 let mut block = Block::new(
                     Planes::new(&input, ChannelCount::STEREO).unwrap(),
                     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
                 )
                 .unwrap();
-                runner.process(&mut block).unwrap();
-                let _ = runner.tail();
+                filter.process(&mut block).unwrap();
+                let _ = filter.tail();
             }
         });
         assert!(output[..FRAMES].iter().all(|y| y.is_finite()));
     }
 
-    /// The sections of a series and of a parallel run inside a runner without allocating.
+    /// The sections of a series and of a parallel run inside a filter without allocating.
     #[test]
     fn composed_sections_run_without_allocating() {
         let rate = RATE;
@@ -70,13 +70,13 @@ mod runner {
             .unwrap();
         let svf =
             Svf::<f32>::low_shelf(Hz::new(120.0), Q::BUTTERWORTH, Db::new(5.0), rate).unwrap();
-        let mut c = Runner::new(
+        let mut c = Filter::new(
             ChannelCount::MONO,
             SvfCoefficients::from(svf),
             Samples::new(16),
         );
-        let mut a = Runner::new(ChannelCount::MONO, series, Samples::new(16));
-        let mut b = Runner::new(ChannelCount::MONO, modes, Samples::new(16));
+        let mut a = Filter::new(ChannelCount::MONO, series, Samples::new(16));
+        let mut b = Filter::new(ChannelCount::MONO, modes, Samples::new(16));
         let input = [0.5f32; FRAMES];
         let (mut out_a, mut out_b, mut out_c) =
             ([0.0f32; FRAMES], [0.0f32; FRAMES], [0.0f32; FRAMES]);
