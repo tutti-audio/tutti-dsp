@@ -1,6 +1,7 @@
 use super::*;
-use crate::testing::{Polar, run, sine};
+use crate::testing::{Polar, run};
 use crate::{FirstOrder, SecondOrder};
+use tutti_dsp_fixtures::sine;
 use tutti_units::{Hz, Q, SampleRate};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -46,7 +47,7 @@ fn sections_in_parallel_add_their_outputs() {
     let mut modes = Parallel::<SecondOrder<f64>, 3>::new();
     modes.push(a).unwrap();
     modes.push(b).unwrap();
-    let x = crate::testing::noise(500, 9);
+    let x = tutti_dsp_fixtures::noise(500, 9);
     let (ya, yb) = (run(&a, &x), run(&b, &x));
     for (n, y) in run(&modes, &x).iter().enumerate() {
         assert!((y - (ya[n] + yb[n])).abs() < 1e-12, "frame {n}");
@@ -60,7 +61,7 @@ fn sections_in_parallel_add_their_outputs() {
 
 #[test]
 fn an_empty_series_passes_its_input_and_an_empty_parallel_is_silent() {
-    let x = crate::testing::noise(20, 1);
+    let x = tutti_dsp_fixtures::noise(20, 1);
     assert_eq!(run(&Series::<FirstOrder<f64>, 3>::new(), &x), x);
     assert!(
         run(&Parallel::<FirstOrder<f64>, 3>::new(), &x)
@@ -165,7 +166,7 @@ fn a_series_that_grows_again_starts_the_regained_sections_from_silence() {
             short.push(section).unwrap();
         }
     }
-    let loud = crate::testing::noise(200, 3);
+    let loud = tutti_dsp_fixtures::noise(200, 3);
     let mut state = SectionStates::default();
     for &x in &loud {
         long.tick(&mut state, x);
@@ -199,7 +200,7 @@ fn a_parallel_that_grows_again_starts_the_regained_sections_from_silence() {
             short.push(section).unwrap();
         }
     }
-    let loud = crate::testing::noise(200, 3);
+    let loud = tutti_dsp_fixtures::noise(200, 3);
     let mut state = SectionStates::default();
     let mut kept = SectionStates::default();
     for &x in &loud {

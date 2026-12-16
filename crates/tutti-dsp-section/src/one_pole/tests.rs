@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{assert_close, wide_signal};
+use tutti_dsp_fixtures::{assert_close, wide_signal};
 
 // The tests other than the `f64` ones pin the `f32` instantiation, the session's audio format,
 // so their tolerances are `f32`'s.

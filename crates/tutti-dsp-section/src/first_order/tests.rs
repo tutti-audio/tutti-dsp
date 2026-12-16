@@ -1,7 +1,8 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 
 use super::*;
-use crate::testing::{Polar, impulse, noise, run};
+use crate::testing::{Polar, impulse, run};
+use tutti_dsp_fixtures::noise;
 
 const RATES: [SampleRate; 3] = [
     SampleRate::HZ_44100,

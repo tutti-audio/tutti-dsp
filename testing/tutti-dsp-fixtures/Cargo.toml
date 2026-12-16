@@ -1,0 +1,16 @@
+[package]
+name = "tutti-dsp-fixtures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The signals and checks the tests of the tutti-dsp crates share; never published"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Real`, the float the checks compare, and `Hz` and `SampleRate`, the arguments of a sine.
+tutti-units.workspace = true

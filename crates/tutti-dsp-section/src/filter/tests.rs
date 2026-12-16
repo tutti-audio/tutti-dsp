@@ -1,7 +1,8 @@
 use super::*;
-use crate::testing::{noise, planar, run};
+use crate::testing::run;
 use crate::{FirstOrder, SecondOrder};
 use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{noise, planar};
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Hz, Q, SampleRate};
 
@@ -137,7 +138,7 @@ fn a_sine_comes_out_at_the_gain_of_the_response() {
         SecondOrder::<f64>::peaking(Hz::new(1_000.0), Q::new(2.0).unwrap(), Db::new(9.0), RATE)
             .unwrap();
     for f in [250.0, 1_000.0, 3_000.0] {
-        let x = crate::testing::sine(48_000, Hz::new(f), RATE);
+        let x = tutti_dsp_fixtures::sine(48_000, Hz::new(f), RATE);
         let mut filter = Filter::new(ChannelCount::MONO, section, RAMP);
         let y = run_blocks(&mut filter, ChannelCount::MONO, &x, &[48_000]);
         // The last 24 000 frames hold whole cycles of each frequency: the amplitude is `sqrt(2)`
