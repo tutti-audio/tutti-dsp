@@ -1,0 +1,223 @@
+use super::*;
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::planar;
+use tutti_units::SampleRate;
+
+const STEPS: Samples = Samples::new(16);
+
+fn nz(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).unwrap()
+}
+
+fn bipolar(g: f64) -> Bipolar {
+    Bipolar::new(g).unwrap()
+}
+
+/// Runs `input` (planar, `width` wide) through `comb` in blocks of the given lengths, which sum to
+/// the signal's frames, and returns the planar output.
+fn run_blocks(
+    comb: &mut Comb<f32>,
+    width: ChannelCount,
+    input: &[f32],
+    cuts: &[usize],
+) -> Vec<f32> {
+    let frames = input.len() / width.count();
+    assert_eq!(cuts.iter().sum::<usize>(), frames);
+    let mut output = vec![0.0; input.len()];
+    let mut start = 0;
+    for &len in cuts {
+        let x: Vec<f32> = (0..width.count())
+            .flat_map(|c| input[c * frames + start..][..len].to_vec())
+            .collect();
+        let mut y = vec![0.0; x.len()];
+        let mut block = Block::new(
+            Planes::new(&x, width).unwrap(),
+            PlanesMut::new(&mut y, width).unwrap(),
+        )
+        .unwrap();
+        comb.process(&mut block).unwrap();
+        for c in 0..width.count() {
+            output[c * frames + start..][..len].copy_from_slice(&y[c * len..][..len]);
+        }
+        start += len;
+    }
+    output
+}
+
+fn impulse_planar(width: ChannelCount, frames: usize) -> Vec<f32> {
+    let mut x = vec![0.0f32; width.count() * frames];
+    for c in 0..width.count() {
+        x[c * frames] = 1.0;
+    }
+    x
+}
+
+/// A comb runs one filter per channel and takes a new coefficient on every channel: after the
+/// ramp has landed, the echoes of a feedback comb are the coefficient set last, `1, g, g^2`.
+#[test]
+fn a_comb_retargets_every_channel() {
+    let width = ChannelCount::STEREO;
+    let mut comb = Comb::<f32>::new(width, CombForm::Feedback, nz(4), bipolar(0.5), STEPS);
+    assert_eq!(comb.delay(), Samples::new(4));
+    comb.retarget(bipolar(0.25));
+    comb.jump_to_target();
+    let y = run_blocks(&mut comb, width, &impulse_planar(width, 16), &[16]);
+    for ch in y.chunks(16) {
+        assert_eq!((ch[4], ch[8], ch[12]), (1.0, 0.25, 0.0625));
+    }
+}
+
+/// A coefficient that moves lands in `steps` frames, counted on the stream: the first echo is
+/// `1` (the impulse itself) and the echo at `2 D` has the coefficient of its own frame, step `D + 1`
+/// of `n`: with `D = 100` of 240 steps from 0.2 to 0.8 it is `0.2 + 0.6 * 101 / 240`, and one past
+/// the ramp, `D = 300`, is 0.8.
+#[test]
+fn a_coefficient_ramps_over_its_steps_counted_on_the_stream() {
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let steps = Samples::new((0.005 * rate.get()) as usize);
+    assert_eq!(steps, Samples::new(240));
+    for (d, want) in [(100usize, 0.2 + 0.6 * 101.0 / 240.0), (300, 0.8)] {
+        let mut comb = Comb::<f32>::new(
+            ChannelCount::MONO,
+            CombForm::Feedback,
+            nz(d),
+            bipolar(0.2),
+            steps,
+        );
+        comb.retarget(bipolar(0.8));
+        let y = run_blocks(
+            &mut comb,
+            ChannelCount::MONO,
+            &impulse_planar(ChannelCount::MONO, 2 * d + 8),
+            &[2 * d + 8],
+        );
+        let got = f64::from(y[2 * d]);
+        assert!((got - want).abs() < 1e-5, "D {d}: {got}, want {want}");
+    }
+}
+
+/// The render is a function of the stream, not of where its blocks fall: a coefficient in flight
+/// gives the same bits in any split, for both forms and with damping.
+#[test]
+fn any_split_of_the_stream_renders_the_same_bits() {
+    let len = 600;
+    let width = ChannelCount::STEREO;
+    let x: Vec<f32> = planar(2, len).iter().map(|&v| v as f32).collect();
+    for form in [CombForm::Feedback, CombForm::Feedforward] {
+        let render = |cuts: &[usize]| {
+            let mut comb = Comb::<f32>::new(width, form, nz(23), bipolar(0.2), Samples::new(300));
+            comb.retarget_damping(OnePole::from_coefficient(0.6));
+            comb.retarget(bipolar(0.8));
+            run_blocks(&mut comb, width, &x, cuts)
+        };
+        let whole = render(&[len]);
+        for block in [1usize, 7, 16, 64, 333] {
+            let cuts: Vec<usize> = (0..len / block)
+                .map(|_| block)
+                .chain((len % block != 0).then_some(len % block))
+                .collect();
+            assert_eq!(render(&cuts), whole, "{form:?}, blocks of {block}");
+        }
+        assert!(whole.iter().any(|&s| s != 0.0));
+    }
+}
+
+/// A block of another width is refused and nothing is processed.
+#[test]
+fn a_block_of_another_width_is_refused() {
+    let mut comb = Comb::<f32>::new(
+        ChannelCount::STEREO,
+        CombForm::Feedback,
+        nz(4),
+        bipolar(0.5),
+        STEPS,
+    );
+    let input = [1.0f32; 8];
+    let mut output = [9.0f32; 8];
+    let mut block = Block::new(
+        Planes::new(&input, ChannelCount::MONO).unwrap(),
+        PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        comb.process(&mut block),
+        Err(BlockMismatch::Input { .. })
+    ));
+    assert_eq!(output, [9.0; 8]);
+}
+
+/// A NaN in one channel does not reach another, and does not latch: one at frame `k` of channel 0,
+/// then a block of zeros, gives channel 0 a fresh comb's output bit for bit and leaves channel 1's
+/// echoes untouched.
+#[test]
+fn a_non_finite_input_resets_its_channel_alone() {
+    let width = ChannelCount::STEREO;
+    let make = || Comb::<f32>::new(width, CombForm::Feedback, nz(5), bipolar(0.7), STEPS);
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut comb = make();
+        let mut first = vec![0.25f32; 2 * 24];
+        first[7] = bad;
+        run_blocks(&mut comb, width, &first.clone(), &[24]);
+        let second = run_blocks(&mut comb, width, &vec![0.0; 2 * 40], &[40]);
+        let fresh = run_blocks(&mut make(), width, &vec![0.0; 2 * 40], &[40]);
+        assert_eq!(
+            &second[..40],
+            &fresh[..40],
+            "{bad}: channel 0 is a fresh comb's"
+        );
+        // Channel 1 kept the echoes of its own input.
+        assert!(second[40..].iter().any(|&s| s != 0.0));
+        assert!(second.iter().all(|s| s.is_finite()));
+    }
+}
+
+/// The declared tail covers the ring-out of both forms, and a feedforward comb's is its delay.
+#[test]
+fn the_tail_covers_the_ring_out() {
+    let (d, g) = (100usize, 0.9);
+    let comb = Comb::<f64>::new(
+        ChannelCount::MONO,
+        CombForm::Feedback,
+        nz(d),
+        bipolar(g),
+        STEPS,
+    );
+    let Tail::Finite(tail) = comb.tail() else {
+        panic!("finite");
+    };
+    let mut ring = DelayFilter::<f64>::comb(CombForm::Feedback, nz(d), bipolar(g));
+    let mut h = vec![0.0; tail.get() + d];
+    h[0] = 1.0;
+    ring.process(&mut h);
+    let last = h.iter().rposition(|&y| y.abs() >= 1e-3).unwrap();
+    assert!(last < tail.get(), "{last} vs {}", tail.get());
+    let ff = Comb::<f64>::new(
+        ChannelCount::MONO,
+        CombForm::Feedforward,
+        nz(d),
+        bipolar(g),
+        STEPS,
+    );
+    assert_eq!(ff.tail(), Tail::Finite(Samples::new(d)));
+    assert_eq!(ff.latency(), Latency::ZERO);
+}
+
+/// The tail follows `retarget`: it is where the coefficient is aimed, not where it is.
+#[test]
+fn the_tail_follows_the_target() {
+    let mut comb = Comb::<f32>::new(
+        ChannelCount::MONO,
+        CombForm::Feedback,
+        nz(100),
+        bipolar(0.1),
+        STEPS,
+    );
+    let low = comb.tail();
+    comb.retarget(bipolar(0.9));
+    assert_ne!(comb.tail(), low);
+    let Tail::Finite(a) = low else { panic!() };
+    let Tail::Finite(b) = comb.tail() else {
+        panic!()
+    };
+    assert!(b > a);
+}

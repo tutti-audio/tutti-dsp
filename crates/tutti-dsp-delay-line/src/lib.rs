@@ -6,10 +6,15 @@
 
 extern crate alloc;
 
+mod comb;
+mod delay_filter;
 mod line;
+mod ring_out;
 #[cfg(test)]
 mod testing;
 
+pub use comb::Comb;
+pub use delay_filter::{AllPassForm, CombForm, DelayFilter};
 pub use line::{DelayLine, InterpolationMode};
 
 // The README's examples are compiled as tests.

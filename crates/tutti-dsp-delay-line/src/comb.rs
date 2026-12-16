@@ -1,0 +1,191 @@
+//! [`Comb`]: a comb on every channel of a block.
+
+use alloc::boxed::Box;
+use core::num::NonZeroUsize;
+
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_section::OnePole;
+use tutti_units::{Bipolar, Latency, Samples, Tail};
+
+use crate::ring_out::echo_train;
+use crate::{CombForm, DelayFilter};
+
+/// A comb of one form and delay on every channel of a [`Block`], at one coefficient: a
+/// [`DelayFilter`] per channel, and the [`Ramp`] that carries the coefficient from one value to the
+/// next (Julius O. Smith, *Physical Audio Signal Processing*, "Comb Filters").
+///
+/// The comb owns the ramp, so a node never smooths a value the comb smooths. [`retarget`] aims the
+/// coefficient at a new value, held to the range of the comb's form ([`CombForm::clamp`]); it
+/// reaches it in the `steps` the comb was built with and moves the same way however the stream is
+/// cut into blocks, because step `k` of `n` is read in closed form from the two ends. A feedback
+/// comb's [damping](Self::retarget_damping) is not ramped: it moves the loop's cutoff and keeps the
+/// loop's state, so the output has no step to smooth.
+///
+/// A channel whose loop holds a NaN or an infinity after a block is reset after that block: the
+/// block that wrote it is passed on, and the next one starts from silence. A feedforward comb has
+/// no loop and passes the frame on until it leaves its `D` frames.
+///
+/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+///
+/// [`retarget`]: Self::retarget
+///
+/// # Examples
+///
+/// A stereo feedback comb of 4 frames, whose coefficient moves from 0.5 to 0.25 over 8 frames:
+///
+/// ```
+/// use core::num::NonZeroUsize;
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_delay_line::{Comb, CombForm};
+/// use tutti_units::{Bipolar, Samples};
+///
+/// let mut comb = Comb::<f32>::new(
+///     ChannelCount::STEREO,
+///     CombForm::Feedback,
+///     NonZeroUsize::new(4).unwrap(),
+///     Bipolar::new(0.5).unwrap(),
+///     Samples::new(8),
+/// );
+/// comb.retarget(Bipolar::new(0.25).unwrap());
+///
+/// let mut input = [0.0f32; 2 * 16];
+/// input[0] = 1.0;
+/// input[16] = 1.0;
+/// let mut output = [0.0f32; 2 * 16];
+/// let mut block = Block::new(
+///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+/// )
+/// .unwrap();
+/// comb.process(&mut block).unwrap();
+/// assert_eq!(output[4], 1.0);
+/// ```
+#[derive(Clone, Debug)]
+pub struct Comb<F> {
+    form: CombForm,
+    gain: Ramp<F>,
+    filters: Box<[DelayFilter<F>]>,
+}
+
+impl<F: Float + Lerp> Comb<F> {
+    /// A silent comb of `form` on `width` channels, each `delay` frames, at `gain` held to the
+    /// form's range. A new coefficient reached by [`retarget`](Self::retarget) takes `steps` frames
+    /// to arrive. Allocates: build it on the control side.
+    #[must_use]
+    pub fn new(
+        width: ChannelCount,
+        form: CombForm,
+        delay: NonZeroUsize,
+        gain: Bipolar,
+        steps: Samples,
+    ) -> Self {
+        let filter = DelayFilter::comb(form, delay, gain);
+        Self {
+            form,
+            gain: Ramp::new(F::from_unit(form.clamp(gain))).steps(steps),
+            filters: (0..width.count()).map(|_| filter.clone()).collect(),
+        }
+    }
+
+    /// The number of channels.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        ChannelCount::clamped(self.filters.len())
+    }
+
+    /// The delay in frames.
+    #[must_use]
+    pub fn delay(&self) -> Samples {
+        self.filters
+            .first()
+            .map_or(Samples::ZERO, DelayFilter::delay)
+    }
+
+    /// Aims the coefficient at `gain`, held to the form's range: it moves in a line from where it
+    /// is over the comb's `steps`. The loops keep what they hold. A `gain` that is already the
+    /// target leaves the ramp as it is. No allocation.
+    pub fn retarget(&mut self, gain: Bipolar) {
+        let to = F::from_unit(self.form.clamp(gain));
+        if to != self.gain.target() {
+            self.gain.retarget(to);
+        }
+    }
+
+    /// Takes the one-pole `damping` of every channel's loop, from the next frame on: see
+    /// [`DelayFilter::retarget_damping`]. A feedforward comb has no loop, so it changes nothing
+    /// there. No allocation.
+    pub fn retarget_damping(&mut self, damping: OnePole<F>) {
+        for filter in &mut self.filters {
+            filter.retarget_damping(damping);
+        }
+    }
+
+    /// Rests the coefficient on its target now, so a first design sounds whole.
+    pub fn jump_to_target(&mut self) {
+        self.gain.jump_to_target();
+    }
+
+    /// Silences every channel's loop. The coefficient and the damping keep their targets.
+    pub fn reset(&mut self) {
+        for filter in &mut self.filters {
+            filter.reset();
+        }
+    }
+
+    /// The processing latency: none, the echo is the effect.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    /// How long the comb rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the coefficient it is aimed at: a
+    /// feedforward comb's delay, a feedback comb's first echo and the trips to the floor. See
+    /// [`DelayFilter::tail`].
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        match self.form {
+            CombForm::Feedforward => Tail::Finite(self.delay()),
+            CombForm::Feedback => {
+                Tail::Finite(echo_train(self.delay().get(), self.gain.target().into()))
+            }
+        }
+    }
+
+    /// Runs channel `c` of the block's input through the comb into channel `c` of its output,
+    /// frame `i` at the coefficient of step `taken + 1 + i` of the ramp. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] when the block's input or output is not the comb's width. Nothing is
+    /// processed then.
+    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        let width = self.width();
+        block.check_channels(width, width)?;
+        let frames = block.frames();
+        let (input, mut output) = block.split();
+        let ramp = self.gain.block(frames);
+        let blended = ramp.blended().get();
+        let target = ramp.target();
+        for (c, filter) in self.filters.iter_mut().enumerate() {
+            let x = input.plane(c);
+            let y = output.plane_mut(c);
+            let (x_blended, x_rest) = x.split_at(blended);
+            let (y_blended, y_rest) = y.split_at_mut(blended);
+            for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
+                *y = filter.tick_with(ramp.at(i), x);
+            }
+            for (y, &x) in y_rest.iter_mut().zip(x_rest) {
+                *y = filter.tick_with(target, x);
+            }
+            if !filter.is_finite() {
+                filter.reset();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

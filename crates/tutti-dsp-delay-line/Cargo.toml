@@ -18,9 +18,16 @@ workspace = true
 # `Samples`, `ReadPosition`, `Seconds`, `Bpm`, `Feedback`, `Gain`, `Latency`, `Tail` and `Real`:
 # the arguments and answers of a delay and the float math it is generic over.
 tutti-units.workspace = true
+# `ChannelCount`, `Block` and `BlockMismatch`: what a comb or a delay processes and refuses.
+tutti-buffers.workspace = true
 # `Ramp` and `Lerp` (the delay time and feedback ramps), `lerp` and `cubic_hermite` (the reads of
 # a fractional delay).
 tutti-dsp-interpolation.workspace = true
+
+# `OnePole`, the damping of a feedback comb's loop, and `ring`, the frames a decay takes to fall.
+tutti-dsp-section.workspace = true
+# `TAIL_FLOOR`, the level a tail is measured to.
+tutti-dsp-lti.workspace = true
 
 [dev-dependencies]
 # The wide signal, the seeded noise and the comparison the tests share.

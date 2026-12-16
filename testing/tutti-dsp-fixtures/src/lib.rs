@@ -80,3 +80,24 @@ pub fn impulse<F: Real>(frames: usize) -> Vec<F> {
     }
     x
 }
+
+/// The DTFT `sum h[n] e^{-j w n}` of the impulse response `h` at the angular frequency `w`, in
+/// radians a frame, as `(re, im)`. The response is read as finite: cut it where it has fallen far
+/// below the precision the caller checks.
+#[must_use]
+pub fn dtft(h: &[f64], w: f64) -> (f64, f64) {
+    h.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, &x)| {
+        let a = w * n as f64;
+        (
+            re + x * <f64 as Real>::cos(a),
+            im - x * <f64 as Real>::sin(a),
+        )
+    })
+}
+
+/// The magnitude of [`dtft`].
+#[must_use]
+pub fn dtft_magnitude(h: &[f64], w: f64) -> f64 {
+    let (re, im) = dtft(h, w);
+    <f64 as Real>::sqrt(re * re + im * im)
+}
