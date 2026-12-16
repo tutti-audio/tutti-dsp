@@ -11,6 +11,10 @@
 //!   the air takes: moving it is the Doppler effect.
 //! - [`SpeakerLayout`] cuts speakers into pairs or triplets and [`gains`](SpeakerLayout::gains) gives
 //!   the [`VbapGains`] that pan a source to a direction (vector base amplitude panning).
+//! - [`Fold`] converts a signal of one [`ChannelMap`](tutti_buffers::ChannelMap) into another's, built
+//!   on the control side and applied to a block without allocating: the ITU-R BS.775 downmix and its
+//!   upmix, the fold of one speaker layout into another, and the conversion of one ambisonic format
+//!   into another. [`Edge`]s place channels by index.
 //! - [`AmbisonicEncoder`], [`AmbisonicRotator`] and [`AmbisonicDecoder`] code a source into the
 //!   spherical harmonics of its direction (ACN order, SN3D or N3D scaling), turn the sound field, and
 //!   decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
@@ -20,9 +24,6 @@
 //! - `HrtfSet` holds measured head-related impulse responses, brought to the rate they are played at,
 //!   and `HrtfBinaural` renders a mono source at a direction through them with the partitioned
 //!   convolver of `tutti-dsp-fir`, blending the responses of the base the direction lies in.
-//! - `MatrixConvolver` is a matrix of convolutions of `tutti-dsp-fir`'s convolver, `inputs` channels
-//!   in and `outputs` out with an impulse response per path: a true stereo response, or the
-//!   spherical-harmonic responses that decode ambisonics to the ears.
 //!
 //! Every processor allocates when it is built and nothing after that. Direction, gains and rotations
 //! move on a glide the processor owns, read in closed form from the frame, so any cut of the stream
@@ -39,10 +40,9 @@ extern crate alloc;
 
 mod ambisonic;
 mod distance;
+mod fold;
 #[cfg(feature = "fft")]
 mod hrtf;
-#[cfg(feature = "fft")]
-mod matrix_convolver;
 mod pan;
 mod polarity;
 mod speaker_layout;
@@ -55,10 +55,9 @@ pub use ambisonic::{
     OrderMismatch, Rotation,
 };
 pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};
+pub use fold::{Edge, Fold, FoldEnd, FoldError, FoldLevels};
 #[cfg(feature = "fft")]
 pub use hrtf::{HrtfBinaural, HrtfError, HrtfMeasurement, HrtfSet};
-#[cfg(feature = "fft")]
-pub use matrix_convolver::{MatrixConvolver, MatrixConvolverError};
 pub use pan::{PanLaw, pan_gains};
 pub use polarity::{ChannelOutOfRange, Polarity};
 pub use speaker_layout::{LayoutError, SpeakerLayout, UncoveredDirection, VbapGains};

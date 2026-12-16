@@ -1,4 +1,4 @@
-//! The binaural renderer runs, retargets (replaying the history into the vertices that join) and
+//! The binaural renderer runs, retargets (pointing a voice at the vertices that join) and
 //! resets without allocating.
 
 use std::sync::Arc;
@@ -16,18 +16,19 @@ fn at(azimuth: f64) -> Direction {
 
 #[test]
 fn a_binaural_render_runs_without_allocating() {
-    let irs: Vec<Vec<f32>> = (0..8)
+    // More measurements than the renderer has voices, so retargets swap the responses of a voice.
+    let irs: Vec<Vec<f32>> = (0..12)
         .map(|k| {
             (0..96)
                 .map(|n| ((n * 7 + k * 13) % 17) as f32 / 17.0 - 0.5)
                 .collect()
         })
         .collect();
-    let measurements: Vec<HrtfMeasurement<'_, f32>> = (0..8)
+    let measurements: Vec<HrtfMeasurement<'_, f32>> = (0..12)
         .map(|k| HrtfMeasurement {
-            direction: at(f64::from(k) * 45.0),
+            direction: at(f64::from(k) * 30.0),
             left: &irs[k as usize],
-            right: &irs[(k as usize + 1) % 8],
+            right: &irs[(k as usize + 1) % 12],
         })
         .collect();
     let set = Arc::new(

@@ -8,9 +8,8 @@ static ALLOC: AllocDisabler = AllocDisabler;
 
 mod ambisonic;
 mod distance;
+mod fold;
 #[cfg(feature = "fft")]
 mod hrtf;
 mod layout;
-#[cfg(feature = "fft")]
-mod matrix_convolver;
 mod stereo;

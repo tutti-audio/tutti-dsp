@@ -8,23 +8,31 @@
 //!
 //! # The algorithm
 //!
-//! Each filter partition `h_j` (`P` taps from `jP`, Wefers, *Partitioned Convolution Algorithms for
-//! Real-Time Auralization*) is transformed once, zero-padded to `2P` points, into `H_j`, a spectrum
-//! of `P + 1` bins; the [`FilterPartitions`] holds them, and every channel's
+//! Each partition `h_j` of the response (`P` taps from `jP`) is transformed once, zero-padded to `2P`
+//! points, into `H_j`, a spectrum of `P + 1` bins; the [`PartitionedResponse`] holds them, and every channel's
 //! [`Convolver`] reads the one copy. A block of `P` input frames, zero-padded to `2P` points, is
 //! transformed into `X_n`; the output block is the inverse transform of `sum_j H_j X_(n-j)`, whose
 //! first `P` frames, added to the last `P` frames of the previous block's inverse (the overlap),
 //! are the convolution. So the output at frame `n` is the convolution at frame `n - P`: the latency
-//! is `P`.
+//! is `P`. The history of the input blocks' spectra that the sum reads is the frequency-domain delay
+//! line of Wefers, *Partitioned Convolution Algorithms for Real-Time Auralization* (2015), whose
+//! uniformly partitioned algorithm this is.
 //!
 //! # Zero latency
 //!
-//! [`FilterPartitions::zero_latency`] splits the response at `P` (Gardner, "Efficient Convolution without
+//! [`PartitionedResponse::zero_latency`] splits the response at `P` (Gardner, "Efficient Convolution without
 //! Input-Output Delay", 1995). The first `P` taps run as a direct-form FIR, one output a frame with
 //! no wait: `P` multiply-adds a frame per channel. The taps from `P` on are a response of their own
 //! whose convolution has latency `P`, and a response starting `P` taps late is exactly that delay,
 //! so the partitioned output at frame `n` is the tail's contribution to the full convolution at
 //! frame `n`. The two are summed and the latency is `0`.
+//!
+//! # Swapping the response
+//!
+//! The history of the input blocks' spectra does not depend on the response, so
+//! [`Convolver::swap_spectra`] points a convolver at another response of the same shape with no
+//! replay of the input: it re-forms the output block being read and the overlap from the history, and
+//! the output from that frame on is the convolution of the whole input so far with the new response.
 //!
 //! # Splitting and allocation
 //!
@@ -45,11 +53,12 @@ use core::fmt;
 
 use num_complex::Complex;
 use realfft::{ComplexToReal, FftError, RealFftPlanner, RealToComplex};
-use rustfft::FftNum;
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, Sample};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Planes, Sample};
 use tutti_units::{Latency, Samples, Tail};
 
-/// What an [`FilterPartitions`] refuses.
+use crate::FftFloat;
+
+/// What an [`PartitionedResponse`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConvolverError {
@@ -73,14 +82,37 @@ pub enum ConvolverError {
     },
 }
 
-/// The longest partition of [`FilterPartitions`], in frames: 2^20, whose transform is 2^21 points.
+/// A response whose shape is not the convolver's, which [`Convolver::swap_spectra`] refuses. The
+/// convolver's state is sized by the response it was built over: the partition, the partitions after
+/// the direct head and the head's taps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the response has {found_partitions} partitions of {found_partition} frames and a head of {found_head} taps, \
+     but the convolver is built for {partitions} of {partition} and a head of {head}"
+)]
+pub struct ResponseMismatch {
+    /// The convolver's partition.
+    pub partition: Samples,
+    /// The convolver's partitions after the head.
+    pub partitions: usize,
+    /// The taps of the convolver's direct head, zero for a response with latency.
+    pub head: usize,
+    /// The partition of the response offered.
+    pub found_partition: Samples,
+    /// The partitions of the response offered after its head.
+    pub found_partitions: usize,
+    /// The taps of the head of the response offered.
+    pub found_head: usize,
+}
+
+/// The longest partition of [`PartitionedResponse`], in frames: 2^20, whose transform is 2^21 points.
 /// A longer one is refused before `2 * partition` can overflow.
 pub const MAX_PARTITION: usize = 1 << 20;
 
-/// An impulse response cut into filter partitions and transformed: its partitions' spectra and the plans of the transforms, built
-/// once and read-only after that. Nothing writes it, so every [`Convolver`] built from it (a
+/// An impulse response cut into partitions of equal length and transformed: the partitions' spectra and
+/// the plans of the transforms, built once and read-only after that. Nothing writes it, so every [`Convolver`] built from it (a
 /// channel, a clone) shares one behind an `Arc`.
-pub struct FilterPartitions<F: FftNum> {
+pub struct PartitionedResponse<F: FftFloat> {
     partition: usize,
     ir_len: usize,
     /// The partitions covered by the transforms.
@@ -93,9 +125,9 @@ pub struct FilterPartitions<F: FftNum> {
     inverse: Arc<dyn ComplexToReal<F>>,
 }
 
-impl<F: FftNum> fmt::Debug for FilterPartitions<F> {
+impl<F: FftFloat> fmt::Debug for PartitionedResponse<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FilterPartitions")
+        f.debug_struct("PartitionedResponse")
             .field("partition", &self.partition)
             .field("ir_len", &self.ir_len)
             .field("count", &self.count)
@@ -104,7 +136,7 @@ impl<F: FftNum> fmt::Debug for FilterPartitions<F> {
     }
 }
 
-impl<F: Float + FftNum> FilterPartitions<F> {
+impl<F: FftFloat> PartitionedResponse<F> {
     /// The response `ir`, one channel, cut into partitions of `partition` frames and transformed.
     /// The convolution's latency is `partition`. Control side; allocates.
     ///
@@ -205,12 +237,13 @@ impl<F: Float + FftNum> FilterPartitions<F> {
 
 /// One channel's running state: everything here is the channel's own; the spectra are only read.
 #[derive(Clone)]
-struct ChannelState<F: FftNum> {
+struct ChannelState<F: FftFloat> {
     /// The block being collected: the frames so far, then zeros up to `2 * partition`.
     input: Vec<F>,
     /// The frames of the block collected.
     pos: usize,
-    /// The input blocks' spectra, a ring of `count` slots of `partition + 1` bins.
+    /// The input blocks' spectra, a ring of `count + 1` slots of `partition + 1` bins: the `count`
+    /// the sum reads and the one before them, which [`rebuild`](Self::rebuild) reads.
     history: Vec<Complex<F>>,
     /// The slot of the newest block's spectrum.
     newest: usize,
@@ -229,8 +262,8 @@ struct ChannelState<F: FftNum> {
     ring_at: usize,
 }
 
-impl<F: Float + FftNum> ChannelState<F> {
-    fn new(spectra: &FilterPartitions<F>) -> Self {
+impl<F: FftFloat> ChannelState<F> {
+    fn new(spectra: &PartitionedResponse<F>) -> Self {
         let p = spectra.partition;
         let zero = Complex::new(F::ZERO, F::ZERO);
         let scratch = spectra
@@ -240,7 +273,7 @@ impl<F: Float + FftNum> ChannelState<F> {
         Self {
             input: vec![F::ZERO; 2 * p],
             pos: 0,
-            history: vec![zero; spectra.count * (p + 1)],
+            history: vec![zero; (spectra.count + 1) * (p + 1)],
             newest: 0,
             sum: vec![zero; p + 1],
             time: vec![F::ZERO; 2 * p],
@@ -266,30 +299,25 @@ impl<F: Float + FftNum> ChannelState<F> {
         self.ring_at = 0;
     }
 
-    /// The block of `partition` frames is complete: transform it, sum its products with every
-    /// partition, and make the output block the inverse's first half plus the overlap.
-    fn run_block(&mut self, spectra: &FilterPartitions<F>) {
-        let p = spectra.partition;
-        let bins = p + 1;
-        let count = spectra.count;
-        self.input[p..].fill(F::ZERO);
-        // The block `j` back from the newest is at slot `newest + j`.
-        self.newest = (self.newest + count - 1) % count;
-        let slot = &mut self.history[self.newest * bins..(self.newest + 1) * bins];
-        let done = spectra
-            .forward
-            .process_with_scratch(&mut self.input, slot, &mut self.scratch);
-        debug_assert!(done.is_ok());
-
+    /// The sum `sum_j H_j X_(newest + back + j)` over the partitions into `sum`: the products of the
+    /// blocks `back` before the newest.
+    fn product(&mut self, spectra: &PartitionedResponse<F>, back: usize) {
+        let bins = spectra.partition + 1;
+        let slots = spectra.count + 1;
         self.sum.fill(Complex::new(F::ZERO, F::ZERO));
         for (j, h) in spectra.spectra.chunks(bins).enumerate() {
-            let at = (self.newest + j) % count;
+            // The block `j` before the one `back` before the newest is at slot `newest + back + j`.
+            let at = (self.newest + back + j) % slots;
             let x = &self.history[at * bins..(at + 1) * bins];
             for ((s, h), x) in self.sum.iter_mut().zip(h).zip(x) {
                 s.re += h.re * x.re - h.im * x.im;
                 s.im += h.re * x.im + h.im * x.re;
             }
         }
+    }
+
+    /// The inverse transform of `sum` into `time`, normalised: `2 * partition` frames.
+    fn invert(&mut self, spectra: &PartitionedResponse<F>) {
         // A spectrum of a real signal has no imaginary part at DC and Nyquist; one that held a NaN
         // or an infinity may, and the transform ignores it and completes.
         if let Err(e) =
@@ -300,7 +328,28 @@ impl<F: Float + FftNum> ChannelState<F> {
             debug_assert!(matches!(e, FftError::InputValues(..)));
         }
         // The inverse is unnormalised.
-        let norm = F::from_design(0.5 / p as f64);
+        let norm = F::from_design(0.5 / spectra.partition as f64);
+        for t in &mut self.time {
+            *t *= norm;
+        }
+    }
+
+    /// The block of `partition` frames is complete: transform it, sum its products with every
+    /// partition, and make the output block the inverse's first half plus the overlap.
+    fn run_block(&mut self, spectra: &PartitionedResponse<F>) {
+        let p = spectra.partition;
+        let bins = p + 1;
+        self.input[p..].fill(F::ZERO);
+        let slots = spectra.count + 1;
+        self.newest = (self.newest + slots - 1) % slots;
+        let slot = &mut self.history[self.newest * bins..(self.newest + 1) * bins];
+        let done = spectra
+            .forward
+            .process_with_scratch(&mut self.input, slot, &mut self.scratch);
+        debug_assert!(done.is_ok());
+
+        self.product(spectra, 0);
+        self.invert(spectra);
         let (first, second) = self.time.split_at(p);
         for ((b, &y), (o, &z)) in self
             .block
@@ -308,8 +357,34 @@ impl<F: Float + FftNum> ChannelState<F> {
             .zip(first)
             .zip(self.overlap.iter_mut().zip(second))
         {
-            *b = y * norm + *o;
-            *o = z * norm;
+            *b = y + *o;
+            *o = z;
+        }
+    }
+
+    /// Makes the output block being read and the overlap what `spectra` would have made of the
+    /// blocks so far: the inverse of the block before the newest, whose second half is the output
+    /// block's overlap, and of the newest, whose first half is its own and whose second is the next
+    /// overlap. Nothing of the input is lost by a swap, for the history is of the input.
+    fn rebuild(&mut self, spectra: &PartitionedResponse<F>) {
+        if spectra.count == 0 {
+            return;
+        }
+        let p = spectra.partition;
+        self.product(spectra, 1);
+        self.invert(spectra);
+        self.block.copy_from_slice(&self.time[p..]);
+        self.product(spectra, 0);
+        self.invert(spectra);
+        let (first, second) = self.time.split_at(p);
+        for ((b, &y), (o, &z)) in self
+            .block
+            .iter_mut()
+            .zip(first)
+            .zip(self.overlap.iter_mut().zip(second))
+        {
+            *b += y;
+            *o = z;
         }
     }
 
@@ -328,7 +403,7 @@ impl<F: Float + FftNum> ChannelState<F> {
         }
     }
 
-    fn process(&mut self, spectra: &FilterPartitions<F>, x: &[F], y: &mut [F]) {
+    fn process(&mut self, spectra: &PartitionedResponse<F>, x: &[F], y: &mut [F]) {
         let p = spectra.partition;
         let mut done = 0;
         while done < x.len() {
@@ -353,10 +428,10 @@ impl<F: Float + FftNum> ChannelState<F> {
 
 /// The fast convolution of every channel of a block with one impulse response: a uniformly
 /// partitioned overlap-add convolver (see the module docs) whose transformed response is the one
-/// [`FilterPartitions`] its channels and its clones share.
+/// [`PartitionedResponse`] its channels and its clones share.
 ///
 /// The output at frame `n` is the convolution at frame `n - latency`, `latency` being the
-/// [`partition`](FilterPartitions::partition) or zero. A NaN or an infinity in the input is not recursive:
+/// [`partition`](PartitionedResponse::partition) or zero. A NaN or an infinity in the input is not recursive:
 /// it spreads over the partitions that carry it and leaves the output when they have gone by, so
 /// `ir_len + 2 * partition` frames of silence after it return the output to silence.
 ///
@@ -365,12 +440,12 @@ impl<F: Float + FftNum> ChannelState<F> {
 /// ```
 /// use std::sync::Arc;
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_fir::{Convolver, FilterPartitions};
+/// use tutti_dsp_fir::{Convolver, PartitionedResponse};
 /// use tutti_units::Samples;
 ///
 /// // An echo: the response is a 1 at frame 0 and a 0.5 at frame 5.
 /// let ir = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.5];
-/// let spectra = Arc::new(FilterPartitions::zero_latency(&Planes::mono(&ir), Samples::new(4)).unwrap());
+/// let spectra = Arc::new(PartitionedResponse::zero_latency(&Planes::mono(&ir), Samples::new(4)).unwrap());
 /// let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, &spectra);
 ///
 /// let mut input = [0.0f32; 8];
@@ -385,12 +460,12 @@ impl<F: Float + FftNum> ChannelState<F> {
 /// assert!((output[0] - 1.0).abs() < 1e-6 && (output[5] - 0.5).abs() < 1e-6);
 /// ```
 #[derive(Clone)]
-pub struct Convolver<F: FftNum> {
-    spectra: Arc<FilterPartitions<F>>,
+pub struct Convolver<F: FftFloat> {
+    spectra: Arc<PartitionedResponse<F>>,
     channels: Box<[ChannelState<F>]>,
 }
 
-impl<F: FftNum> fmt::Debug for Convolver<F> {
+impl<F: FftFloat> fmt::Debug for Convolver<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Convolver")
             .field("spectra", &self.spectra)
@@ -399,11 +474,11 @@ impl<F: FftNum> fmt::Debug for Convolver<F> {
     }
 }
 
-impl<F: Float + FftNum> Convolver<F> {
+impl<F: FftFloat> Convolver<F> {
     /// A silent convolver of `width` channels over `spectra`, which it shares. Allocates: build it
     /// on the control side.
     #[must_use]
-    pub fn new(width: ChannelCount, spectra: &Arc<FilterPartitions<F>>) -> Self {
+    pub fn new(width: ChannelCount, spectra: &Arc<PartitionedResponse<F>>) -> Self {
         Self {
             spectra: Arc::clone(spectra),
             channels: (0..width.count())
@@ -420,8 +495,53 @@ impl<F: Float + FftNum> Convolver<F> {
 
     /// The transformed response this convolver reads, shared.
     #[must_use]
-    pub fn spectra(&self) -> &Arc<FilterPartitions<F>> {
+    pub fn spectra(&self) -> &Arc<PartitionedResponse<F>> {
         &self.spectra
+    }
+
+    /// Replaces the response this convolver reads with `response`, from the next frame it processes:
+    /// the output before the call is the convolution with the old response and the output from there
+    /// on is the convolution of the whole input so far, the frames before the call included, with the
+    /// new one. A pool of convolvers that hear one input can so be pointed at another response without
+    /// being replayed over the input.
+    ///
+    /// The convolver keeps the spectra of the input blocks, which do not depend on the response, so
+    /// the swap re-forms the output block being read and the overlap from them: one sum over the
+    /// partitions and one inverse transform for each, per channel. It allocates nothing, and may be
+    /// called between any two calls of [`process`](Self::process). It drops this convolver's handle
+    /// to the old response, and the old response is freed if that was the last: a caller on the audio
+    /// thread keeps a handle of its own.
+    ///
+    /// # Errors
+    ///
+    /// [`ResponseMismatch`] when `response` has not the partition, the number of partitions after
+    /// the head or the head's taps of the response this convolver was built over: its state is that
+    /// size. Nothing changes then.
+    pub fn swap_spectra(
+        &mut self,
+        response: &Arc<PartitionedResponse<F>>,
+    ) -> Result<(), ResponseMismatch> {
+        let held = &self.spectra;
+        if (held.partition, held.count, held.head.len())
+            != (response.partition, response.count, response.head.len())
+        {
+            return Err(ResponseMismatch {
+                partition: held.partition(),
+                partitions: held.count,
+                head: held.head.len(),
+                found_partition: response.partition(),
+                found_partitions: response.count,
+                found_head: response.head.len(),
+            });
+        }
+        if Arc::ptr_eq(held, response) {
+            return Ok(());
+        }
+        self.spectra = Arc::clone(response);
+        for channel in &mut self.channels {
+            channel.rebuild(&self.spectra);
+        }
+        Ok(())
     }
 
     /// Silences every channel: the input, the spectra of the blocks, the overlap and the direct
@@ -433,7 +553,7 @@ impl<F: Float + FftNum> Convolver<F> {
     }
 
     /// The processing latency: the partition, or none for a
-    /// [zero-latency](FilterPartitions::zero_latency) response.
+    /// [zero-latency](PartitionedResponse::zero_latency) response.
     #[must_use]
     pub fn latency(&self) -> Latency {
         if self.spectra.is_zero_latency() {

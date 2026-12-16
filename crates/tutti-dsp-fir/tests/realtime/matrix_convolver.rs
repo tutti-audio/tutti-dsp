@@ -4,20 +4,21 @@ use std::sync::Arc;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_fir::FilterPartitions;
-use tutti_dsp_spatial::MatrixConvolver;
+use tutti_dsp_fir::{MatrixConvolver, PartitionedResponse};
 use tutti_units::Samples;
 
 const FRAMES: usize = 100;
 
 #[test]
 fn a_matrix_runs_without_allocating() {
-    let paths: Vec<Arc<FilterPartitions<f32>>> = (0..6)
+    let paths: Vec<Arc<PartitionedResponse<f32>>> = (0..6)
         .map(|k| {
             let ir: Vec<f32> = (0..40 + k)
                 .map(|n| ((n * 3 + k) % 11) as f32 / 11.0)
                 .collect();
-            Arc::new(FilterPartitions::zero_latency(&Planes::mono(&ir), Samples::new(16)).unwrap())
+            Arc::new(
+                PartitionedResponse::zero_latency(&Planes::mono(&ir), Samples::new(16)).unwrap(),
+            )
         })
         .collect();
     let mut matrix =

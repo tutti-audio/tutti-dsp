@@ -218,16 +218,158 @@ fn allrad_on_a_symmetric_layout_treats_every_speaker_alike_and_peaks_at_a_source
     }
 }
 
-/// A virtual source outside the layout goes to the nearest speaker, so a decoder of a layout with no
-/// speaker below the listener still carries the whole field.
+/// A ring of eight at the horizon and one above, with nothing below the listener, or the dome of a
+/// ring of eight at the horizon, four at 40 degrees and one above.
+fn ring_and_top() -> SpeakerLayout {
+    let ring = (0..8).map(|k| at(45.0 * f64::from(k), 0.0));
+    SpeakerLayout::new(&ring.chain([at(0.0, 90.0)]).collect::<Vec<_>>()).unwrap()
+}
+
+fn dome() -> SpeakerLayout {
+    let ring = (0..8).map(|k| at(45.0 * f64::from(k), 0.0));
+    let raised = (0..4).map(|k| at(45.0 + 90.0 * f64::from(k), 40.0));
+    let all: Vec<Direction> = ring.chain(raised).chain([at(0.0, 90.0)]).collect();
+    SpeakerLayout::new(&all).unwrap()
+}
+
+/// The energy vector `Σ g² u / Σ g²` of the feeds `g` of speakers in `layout`, with the power `Σ g²`.
+fn energy_vector(layout: &SpeakerLayout, g: &[f64]) -> ([f64; 3], f64) {
+    let power: f64 = g.iter().map(|g| g * g).sum();
+    let mut energy = [0.0; 3];
+    for (&g, &d) in g.iter().zip(layout.directions()) {
+        for (e, u) in energy.iter_mut().zip(unit_vector(d)) {
+            *e += g * g * u / power;
+        }
+    }
+    (energy, power)
+}
+
+/// A layout that already surrounds the listener needs no imaginary speaker; a ring and a top, open
+/// below, is closed by one at the nadir (the paper's example of an imaginary speaker), and a pair is
+/// closed by speakers of its own plane.
 #[test]
-fn allrad_keeps_the_energy_of_a_field_below_a_layout_with_no_speaker_under_it() {
-    let layout = SpeakerLayout::of_system(SoundSystem::Surround514).unwrap();
-    let decoder = AmbisonicDecoder::allrad(format(1), &layout).unwrap();
-    // The W channel alone is the field's mean: every virtual speaker's unit-power gains contribute.
-    let total: f64 = (0..layout.len()).map(|s| decoder.gain(s, 0)).sum();
-    assert!(total > 0.5, "{total}");
-    assert!((0..layout.len()).all(|s| decoder.gain(s, 0) >= 0.0));
+fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
+    let probes = quadrature();
+    for closed in [cube(), octahedron(), icosahedron()] {
+        assert!(imaginary(&closed, &probes).is_empty());
+    }
+    // A ring on one plane covers every direction by its projection on the plane.
+    let ring: Vec<Direction> = (0..8).map(|k| at(45.0 * f64::from(k), 0.0)).collect();
+    assert!(imaginary(&SpeakerLayout::new(&ring).unwrap(), &probes).is_empty());
+
+    for open in [ring_and_top(), dome()] {
+        let added = imaginary(&open, &probes);
+        assert_eq!(added.len(), 1);
+        let v = unit_vector(added[0]);
+        assert!(dot(v, [0.0, 0.0, -1.0]) > 1.0 - 1e-12, "the nadir: {v:?}");
+    }
+
+    // A standard layout with height and nothing below: closed by one speaker, under the listener.
+    let surround = SpeakerLayout::of_system(SoundSystem::Surround514).unwrap();
+    let added = imaginary(&surround, &probes);
+    assert_eq!(added.len(), 1);
+    assert!(unit_vector(added[0])[2] < -0.99, "{added:?}");
+
+    let stereo = SpeakerLayout::new(&[at(30.0, 0.0), at(-30.0, 0.0)]).unwrap();
+    let added = imaginary(&stereo, &probes);
+    assert!(!added.is_empty());
+    assert!(added.iter().all(|d| unit_vector(*d)[2].abs() < 1e-12));
+    let all: Vec<Direction> = stereo.directions().iter().chain(&added).copied().collect();
+    let closed = SpeakerLayout::new(&all).unwrap();
+    assert!(probes.iter().all(|&(d, _)| closed.gains(d).is_ok()));
+}
+
+/// The decoder of an open layout is the sampling rule over the quadrature's virtual speakers, panned by
+/// the VBAP gains over the real speakers and an imaginary one at the nadir, whose gains are dropped:
+/// each row is `Σ_q w_q g_q,s (2n + 1) Y(q) / scale` by the definition.
+#[test]
+fn the_rows_of_an_open_layout_are_the_virtual_decode_panned_with_the_imaginary_gains_dropped() {
+    let real = ring_and_top();
+    let nadir = at(0.0, -90.0);
+    let all: Vec<Direction> = real.directions().iter().copied().chain([nadir]).collect();
+    let augmented = SpeakerLayout::new(&all).unwrap();
+    let decoder = AmbisonicDecoder::allrad(format(3), &real).unwrap();
+    assert_eq!(decoder.speakers(), real.len());
+    for (s, _) in real.directions().iter().enumerate() {
+        for c in 0..16 {
+            let want: f64 = quadrature()
+                .into_iter()
+                .map(|(q, w)| {
+                    augmented.gains(q).unwrap().as_slice()[s]
+                        * virtual_row(format(3), q, w).unwrap()[c]
+                })
+                .sum();
+            assert!(
+                (decoder.gain(s, c) - want).abs() < 1e-12,
+                "speaker {s} channel {c}"
+            );
+        }
+    }
+}
+
+/// A field where there are speakers is decoded with a level that holds and an energy vector that points
+/// at it; a field where there is none is not moved to the nearest speaker, its energy is the imaginary
+/// speaker's and is dropped, so the level falls as the source goes under the horizon and is nearly
+/// nothing at the nadir.
+#[test]
+fn an_open_layout_decodes_a_covered_source_in_place_and_drops_what_has_no_speaker() {
+    let layout = dome();
+    let decoder = AmbisonicDecoder::allrad(format(3), &layout).unwrap();
+    let measure = |elevation: f64, azimuth: f64| {
+        let source = at(azimuth, elevation);
+        let (energy, power) = energy_vector(&layout, &feeds(&decoder, source));
+        let length = dot(energy, energy).sqrt();
+        let angle = (dot(energy, unit_vector(source)) / length)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        (power, angle)
+    };
+    // The power of the feeds of a regular layout at order 3 is `(order + 1)^2 / speakers`, 16 / 13 here
+    // (see `on_a_regular_layout_the_level_does_not_depend_on_the_direction`); the imaginary speaker
+    // only takes energy away, so over the covered half the level is below that and, with the dome's
+    // gaps, within 3 dB of it.
+    let mean = 16.0 / 13.0;
+    for elevation in [0.0, 10.0, 30.0, 60.0, 90.0] {
+        for azimuth in [0.0, 22.5, 50.0, 100.0] {
+            let (power, angle) = measure(elevation, azimuth);
+            assert!(
+                power > 0.5 * mean && power < 1.0 * mean,
+                "{elevation} {azimuth}: {power}"
+            );
+            assert!(
+                angle < 12.0,
+                "{elevation} {azimuth}: the energy vector is {angle} degrees off"
+            );
+        }
+    }
+    // Below the horizon the field has no speaker: the level falls with the depth, to almost nothing.
+    let levels: Vec<f64> = [0.0, -20.0, -45.0, -90.0]
+        .iter()
+        .map(|&el| measure(el, 0.0).0)
+        .collect();
+    assert!(levels.windows(2).all(|w| w[1] < w[0]), "{levels:?}");
+    assert!(levels[3] < 0.05 * levels[0], "{levels:?}");
+}
+
+/// The mirror of a layout is the mirror of its decoder: a stereo pair, whose behind is closed by
+/// imaginary speakers, decodes left and right alike but for the sign of the side channel.
+#[test]
+fn a_stereo_pair_decodes_symmetrically_with_the_imaginary_speakers_dropped() {
+    let stereo = SpeakerLayout::new(&[at(30.0, 0.0), at(-30.0, 0.0)]).unwrap();
+    let decoder = AmbisonicDecoder::allrad(format(1), &stereo).unwrap();
+    assert_eq!(decoder.speakers(), 2);
+    // ACN order 1: W, Y, Z, X. Mirroring across the front axis flips Y.
+    for (c, sign) in [(0, 1.0), (1, -1.0), (2, 1.0), (3, 1.0)] {
+        assert!(
+            (decoder.gain(0, c) - sign * decoder.gain(1, c)).abs() < 1e-12,
+            "channel {c}"
+        );
+    }
+    // The front is where the pair is: a source ahead is louder than one behind, which is dropped.
+    let ahead: f64 = feeds(&decoder, at(0.0, 0.0)).iter().map(|g| g * g).sum();
+    let behind: f64 = feeds(&decoder, at(180.0, 0.0)).iter().map(|g| g * g).sum();
+    assert!(behind < 0.5 * ahead, "{behind} against {ahead}");
 }
 
 /// The formats the coders do not take are refused, and a block of another shape is.

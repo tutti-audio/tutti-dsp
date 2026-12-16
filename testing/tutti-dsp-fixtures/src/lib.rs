@@ -117,18 +117,19 @@ pub fn tail_stimuli(burst: usize) -> [(&'static str, Vec<f32>); 3] {
     ]
 }
 
-/// Asserts that every frame of `channels` at and after `tail` frames past the last of `input_frames`
-/// of input is at most `floor` of the render's own peak.
+/// Asserts that every frame of `channels` after `tail` frames past the last of `input_frames` of
+/// input is at most `floor` of the render's own peak.
 ///
 /// The reference is the render's peak, not the input's: the floor is "below what it carried", and what
 /// a loop carries is its own response (a loop builds a step up far past it). A tail of `T` after a
 /// last input frame at index `n - 1` keeps frames `n ..= n - 1 + T`; the check starts at frame
-/// `n - 1 + T`, the last frame the tail keeps.
+/// `n + T`, the first frame past the tail, so the frame `n - 1 + T` (an exact FIR's last tap) may be
+/// nonzero.
 ///
 /// # Panics
 ///
-/// When the render is silent (it would prove nothing), or a frame at or past the tail is above the
-/// floor or not a number.
+/// When the render is silent (it would prove nothing), or a frame past the tail is above the floor or
+/// not a number.
 #[track_caller]
 pub fn assert_tail_covers(
     what: &str,
@@ -143,7 +144,7 @@ pub fn assert_tail_covers(
         .fold(0.0f64, |p, &y| p.max(f64::from(y).abs()));
     assert!(top > 0.0, "{what}: the render is silent");
     let floor = floor.to_amplitude().get() * top;
-    let from = input_frames - 1 + tail;
+    let from = input_frames + tail;
     let above = |y: &f32| y.is_nan() || f64::from(y.abs()) > floor;
     let last = channels
         .iter()

@@ -8,8 +8,9 @@ Spatial audio: panning, distance and ambisonics.
 - `PanLaw` and `pan_gains` place a mono source between two speakers by a constant-amplitude or a constant-power law. `MidSide` codes a left/right pair, `StereoWidening` scales its side, and `Polarity` inverts channels.
 - `Distance` hears a source through the time its sound takes, the level it loses (6 dB a doubling) and, if asked, the highs the air takes. Moving it is the Doppler effect: the pitch is `c / (c ± v)`, and the fastest the delay may move is a setting.
 - `SpeakerLayout` cuts speakers into pairs or triplets and gives the `VbapGains` that pan a source to a direction (vector base amplitude panning, Pulkki 1997), at unit power.
+- `Fold` converts a signal of one channel map into another's (`Fold::between`, on the control side), and applies to a block without allocating: the ITU-R BS.775 downmix and its upmix, the fold of one speaker layout into another, the conversion of one ambisonic format into another; `Edge`s place channels by index.
 - `AmbisonicEncoder`, `AmbisonicRotator` and `AmbisonicDecoder` (sampling and all-round) code a source into the spherical harmonics of its direction, turn the sound field and decode it to a layout, in the AmbiX convention: ACN order, SN3D or N3D scaling.
-- With the `fft` feature (which makes the crate `std`), `HrtfSet` and `HrtfBinaural` render a mono source at a direction through measured head-related impulse responses with the partitioned convolver of `tutti-dsp-fir`, and `MatrixConvolver` is a matrix of such convolutions, true stereo or ambisonics to the ears.
+- With the `fft` feature (which makes the crate `std`), `HrtfSet` and `HrtfBinaural` render a mono source at a direction through measured head-related impulse responses with the partitioned convolver of `tutti-dsp-fir`. `tutti-dsp-fir`'s `MatrixConvolver` is the matrix of such convolutions, true stereo or ambisonics to the ears.
 
 ```rust
 use tutti_dsp_spatial::{PanLaw, SpeakerLayout, pan_gains};

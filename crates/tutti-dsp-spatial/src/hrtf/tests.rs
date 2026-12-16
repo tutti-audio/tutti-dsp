@@ -1,5 +1,5 @@
 use tutti_buffers::PlanesMut;
-use tutti_dsp_fixtures::{assert_close, noise, sine};
+use tutti_dsp_fixtures::{assert_close, assert_tail_covers, noise, sine};
 use tutti_units::{Azimuth, Elevation, Hz};
 
 use super::*;
@@ -200,6 +200,14 @@ fn the_tail_is_the_response_and_there_is_no_latency() {
     let out = render_binaural(&mut renderer, &x, 100);
     // An impulse at frame 0 rings through frame `tail` (the response's last tap) and no further.
     for ear in 0..2 {
+        let ring: Vec<f32> = heard(&out, ear).iter().map(|&v| v as f32).collect();
+        assert_tail_covers(
+            &format!("ear {ear}"),
+            1,
+            tail.get(),
+            tutti_dsp_lti::TAIL_FLOOR,
+            &[&ring],
+        );
         assert!(
             heard(&out, ear)[tail.get() + 1..]
                 .iter()
@@ -364,4 +372,172 @@ fn a_set_at_another_rate_has_the_resampled_length() {
     .unwrap();
     assert_eq!(set.response_len().get(), 109);
     assert_eq!(set.len(), 2);
+}
+
+/// A sphere of measurements: a ring of twelve at the horizon, one above and one below.
+const SPHERE: usize = 14;
+
+fn sphere_direction(k: usize) -> Direction {
+    match k {
+        12 => at(0.0, 90.0),
+        13 => at(0.0, -90.0),
+        _ => at(30.0 * k as f64, 0.0),
+    }
+}
+
+fn sphere(partition: usize) -> Arc<HrtfSet<f64>> {
+    let irs: Vec<[Vec<f64>; 2]> = (0..SPHERE).map(responses).collect();
+    let measurements: Vec<HrtfMeasurement<'_, f64>> = irs
+        .iter()
+        .enumerate()
+        .map(|(k, [left, right])| HrtfMeasurement {
+            direction: sphere_direction(k),
+            left,
+            right,
+        })
+        .collect();
+    Arc::new(HrtfSet::new(&measurements, RATE, RATE, Samples::new(partition)).unwrap())
+}
+
+/// The weights of the measurements of `set` at `direction`: the coordinates in its base scaled to sum
+/// to 1.
+fn weights_at(set: &HrtfSet<f64>, direction: Direction) -> Vec<f64> {
+    let solution = set.layout().solve(direction).unwrap();
+    let sum: f64 = solution.weights[..solution.arity].iter().sum();
+    let mut weights = vec![0.0; set.len()];
+    for (&vertex, &w) in solution
+        .speakers
+        .iter()
+        .zip(&solution.weights[..solution.arity])
+    {
+        weights[vertex] = w / sum;
+    }
+    weights
+}
+
+/// More measurements than the pool has voices: a walk of moves, some made in the middle of a glide and
+/// some to a base that shares no vertex with the last two, renders `y = Σ_k w_k(t) (x * h_k)(t)` at every
+/// frame, `w_k` gliding from the weights in force to the base's coordinates in `steps` frames. A vertex
+/// that joins is heard from the frame it joins, with no replay of the input.
+#[test]
+fn a_walk_over_more_measurements_than_voices_is_the_blend_of_their_convolutions() {
+    let set = sphere(16);
+    assert!(set.len() > 9);
+    let steps = 100;
+    let x = noise(1500, 40);
+    // The frame of each move and its direction: a move inside the glide of the one before it, to a base
+    // that shares no vertex with the two before it, has nine measurements with weight.
+    let moves = [
+        (0, at(15.0, 40.0)),
+        (130, at(195.0, -40.0)),
+        (170, at(75.0, 60.0)),
+        (400, at(135.0, 30.0)),
+        (410, at(315.0, -50.0)),
+        (900, at(105.0, -65.0)),
+        (1000, at(15.0, 5.0)),
+        (1040, at(255.0, 70.0)),
+    ];
+    let mut renderer = HrtfBinaural::new(&set, moves[0].1, Samples::new(steps)).unwrap();
+    // The weights the test follows: the glide from `from` to `to`, `since` frames after it began.
+    let mut from = weights_at(&set, moves[0].1);
+    let mut to = from.clone();
+    let mut since = steps;
+    let mut want = [vec![0.0; x.len()], vec![0.0; x.len()]];
+    let convolved: Vec<[Vec<f64>; 2]> = (0..SPHERE)
+        .map(|k| {
+            let [left, right] = responses(k);
+            [direct(&x, &left), direct(&x, &right)]
+        })
+        .collect();
+    let mut out = [Vec::new(), Vec::new()];
+    let mut at_frame = 0;
+    let mut next_move = 1;
+    while at_frame < x.len() {
+        if next_move < moves.len() && moves[next_move].0 == at_frame {
+            let t = (since as f64 / steps as f64).min(1.0);
+            for (f, &o) in from.iter_mut().zip(&to) {
+                *f += (o - *f) * t;
+            }
+            to = weights_at(&set, moves[next_move].1);
+            since = 0;
+            renderer.retarget(moves[next_move].1).unwrap();
+            next_move += 1;
+        }
+        let stop = moves.get(next_move).map_or(x.len(), |m| m.0);
+        let n = (stop - at_frame).min(64);
+        let block = render(
+            ChannelCount::MONO,
+            ChannelCount::STEREO,
+            &x[at_frame..at_frame + n],
+            n,
+            |b| renderer.process(b),
+        );
+        for ear in 0..2 {
+            out[ear].extend_from_slice(&block[ear * n..(ear + 1) * n]);
+            for i in 0..n {
+                let t = (((since + i + 1) as f64) / steps as f64).min(1.0);
+                want[ear][at_frame + i] = (0..SPHERE)
+                    .map(|k| (from[k] + (to[k] - from[k]) * t) * convolved[k][ear][at_frame + i])
+                    .sum();
+            }
+        }
+        since += n;
+        at_frame += n;
+    }
+    for ear in 0..2 {
+        assert_close(&out[ear], &want[ear], 1e-9);
+    }
+}
+
+/// Moves made faster than the glide pile up fading vertices past the nine voices: the render stays
+/// finite, and once the last glide is over the output is the convolution with the blend of the last
+/// direction's responses, whatever was dropped on the way.
+#[test]
+fn moves_faster_than_the_glide_settle_on_the_last_direction() {
+    let set = sphere(16);
+    let steps = 100;
+    let x = noise(1200, 41);
+    let mut renderer = HrtfBinaural::new(&set, at(15.0, 40.0), Samples::new(steps)).unwrap();
+    let last = at(255.0, -30.0);
+    let walk = [
+        at(195.0, -40.0),
+        at(75.0, 60.0),
+        at(255.0, -20.0),
+        at(135.0, 30.0),
+        at(315.0, -50.0),
+        at(15.0, 5.0),
+        at(105.0, -65.0),
+        last,
+    ];
+    let mut out = Vec::new();
+    for (i, &direction) in walk.iter().enumerate() {
+        renderer.retarget(direction).unwrap();
+        let part = &x[i * 40..(i + 1) * 40];
+        out.extend(render(
+            ChannelCount::MONO,
+            ChannelCount::STEREO,
+            part,
+            40,
+            |b| renderer.process(b),
+        ));
+    }
+    // The first 320 frames are the walk; the rest is the last direction's blend after its glide.
+    assert!(out.iter().all(|v| v.is_finite()));
+    let rest = &x[walk.len() * 40..];
+    let tail = render(ChannelCount::MONO, ChannelCount::STEREO, rest, 64, |b| {
+        renderer.process(b)
+    });
+    let weights = weights_at(&set, last);
+    for ear in 0..2 {
+        let convolved: Vec<Vec<f64>> = (0..SPHERE)
+            .map(|k| direct(&x, &responses(k)[ear]))
+            .collect();
+        let want: Vec<f64> = (0..x.len())
+            .map(|n| (0..SPHERE).map(|k| weights[k] * convolved[k][n]).sum())
+            .collect();
+        let got = channel(&tail, ChannelCount::STEREO, ear);
+        // After the last glide (100 frames after the last move at frame 320).
+        let skip = steps;
+        assert_close(&got[skip..], &want[walk.len() * 40 + skip..], 1e-9);
+    }
 }

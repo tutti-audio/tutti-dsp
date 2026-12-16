@@ -4,13 +4,13 @@ use tutti_units::Samples;
 use super::*;
 use crate::testing::{channel, direct, render};
 
-fn partitions(ir: &[f64], partition: usize, zero_latency: bool) -> Arc<FilterPartitions<f64>> {
+fn partitions(ir: &[f64], partition: usize, zero_latency: bool) -> Arc<PartitionedResponse<f64>> {
     let ir = Planes::mono(ir);
     let p = Samples::new(partition);
     Arc::new(if zero_latency {
-        FilterPartitions::zero_latency(&ir, p).unwrap()
+        PartitionedResponse::zero_latency(&ir, p).unwrap()
     } else {
-        FilterPartitions::new(&ir, p).unwrap()
+        PartitionedResponse::new(&ir, p).unwrap()
     })
 }
 
@@ -23,7 +23,7 @@ fn paths(
     outputs: usize,
     partition: usize,
     zero: bool,
-) -> (Vec<Vec<f64>>, Vec<Arc<FilterPartitions<f64>>>) {
+) -> (Vec<Vec<f64>>, Vec<Arc<PartitionedResponse<f64>>>) {
     let irs: Vec<Vec<f64>> = (0..inputs * outputs)
         .map(|k| noise(20 + 13 * k, 40 + k as u64))
         .collect();

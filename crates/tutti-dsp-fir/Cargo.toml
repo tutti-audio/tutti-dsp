@@ -3,7 +3,7 @@ name = "tutti-dsp-fir"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Finite impulse response filters: the windowed-sinc design (low-pass, high-pass, band-pass, band-stop, half-band), the half-band oversampler, and with the fft feature the linear-phase design from a target magnitude and the partitioned FFT convolver"
+description = "Finite impulse response filters: the windowed-sinc design (low-pass, high-pass, band-pass, band-stop, half-band), the half-band oversampler, and with the fft feature the linear-phase design from a target magnitude, the partitioned FFT convolver and the matrix of convolutions"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -39,7 +39,8 @@ libm.workspace = true
 thiserror.workspace = true
 # The real-input FFT of the linear-phase design and the convolver, with the normal planner.
 realfft = { workspace = true, optional = true }
-# `FftNum`, the bound a float must meet to be transformed.
+# `FftNum`, the bound the FFT puts on a float: the sealed `FftFloat` implies it, so no signature of
+# this crate names it.
 rustfft = { workspace = true, optional = true }
 
 [dev-dependencies]

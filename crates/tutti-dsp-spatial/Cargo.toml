@@ -3,7 +3,7 @@ name = "tutti-dsp-spatial"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Spatial audio: pan laws, mid/side and stereo width, polarity, distance with Doppler and air absorption, vector base amplitude panning, ambisonic encoding, rotation and decoding, and with the fft feature the binaural HRTF renderer and the matrix convolver"
+description = "Spatial audio: pan laws, mid/side and stereo width, polarity, channel fold (up- and down-mix between channel maps), distance with Doppler and air absorption, vector base amplitude panning, ambisonic encoding, rotation and decoding, and with the fft feature the binaural HRTF renderer"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -15,9 +15,9 @@ exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 workspace = true
 
 [features]
-# The binaural HRTF renderer and the matrix convolver. They run on `tutti-dsp-fir`'s partitioned
+# The binaural HRTF renderer. It runs on `tutti-dsp-fir`'s partitioned
 # convolver, whose FFT is std only, so the feature makes the crate std.
-fft = ["dep:tutti-dsp-fir", "dep:rustfft"]
+fft = ["dep:tutti-dsp-fir"]
 
 [dependencies]
 # `Pan`, `Amplitude`, `Direction`, `Metres`, `Speed`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail`
@@ -38,15 +38,13 @@ tutti-dsp-delay-line.workspace = true
 tutti-dsp-section.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to.
 tutti-dsp-lti.workspace = true
-# `Convolver` and `FilterPartitions`: the HRTF renderer and the matrix convolver are built on them.
+# `Convolver`, `PartitionedResponse` and `FftFloat`, the float bound of both: the HRTF renderer is built on them.
 tutti-dsp-fir = { workspace = true, optional = true, features = ["fft"] }
 # `sin`, `cos`, `sqrt`, `asin` and `atan2` of the designs, pure Rust so a result does not depend on the
 # platform's C math library.
 libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
-# `FftNum`, the bound a float must meet to be convolved, which `tutti-dsp-fir`'s signatures name.
-rustfft = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The seeded noise, the sine, the impulse and the comparison the tests share.

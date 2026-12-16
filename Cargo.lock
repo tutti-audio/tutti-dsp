@@ -1015,7 +1015,6 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "libm",
- "rustfft",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-delay-line",

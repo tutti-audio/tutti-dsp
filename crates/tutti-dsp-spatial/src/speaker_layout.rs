@@ -341,6 +341,12 @@ impl SpeakerLayout {
         Ok(bases)
     }
 
+    /// The two axes of the plane of a layout on one plane through the listener, `None` for a layout on
+    /// the sphere.
+    pub(crate) fn plane(&self) -> Option<[[f64; 3]; 2]> {
+        self.plane
+    }
+
     /// The number of speakers.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -464,13 +470,6 @@ impl VbapGains {
     pub fn get(&self, speaker: usize) -> Option<f64> {
         self.as_slice().get(speaker).copied()
     }
-}
-
-/// All the gain on speaker `index` of a layout of `len`.
-pub(crate) fn single(len: usize, index: usize) -> VbapGains {
-    let mut gains = [0.0; MAX_CHANNELS];
-    gains[index] = 1.0;
-    VbapGains { gains, len }
 }
 
 impl Lerp for VbapGains {

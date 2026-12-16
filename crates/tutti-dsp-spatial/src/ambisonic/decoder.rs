@@ -63,16 +63,27 @@ impl AmbisonicDecoder {
     }
 
     /// All-round ambisonic decoding (Zotter and Frank, "All-Round Ambisonic Panning and Decoding",
-    /// JAES 60(10), 2012): the signal is decoded to a dense set of virtual speakers by the sampling
-    /// rule, with the weights of a quadrature, and each virtual speaker is panned to the real ones by the
-    /// layout's VBAP gains.
+    /// JAES 60(10), 2012, which combines an extended vector base amplitude panning with Ambisonics):
+    /// the signal is decoded to a dense set of virtual speakers by the sampling rule, with the weights
+    /// of a quadrature, and each virtual speaker is panned to the speakers by the layout's VBAP gains.
     ///
     /// The virtual speakers are 4 Gauss-Legendre latitudes by 16 bearings, offset by half a step from
     /// the front so none sits on a bearing of a regular ring: the quadrature is exact through the
     /// products of two harmonics of order 3, so the virtual decode is exact and every irregularity of
-    /// the array is the panner's alone. A virtual speaker that no base of the layout contains (below a
-    /// layout with no speaker under the listener, behind a stereo pair) is sent to the nearest
-    /// speaker, so its energy is not lost.
+    /// the array is the panner's alone.
+    ///
+    /// **Imaginary speakers.** A layout whose speakers do not surround the listener (a ring and a top
+    /// with nothing below, a stereo pair) has virtual speakers that no pair or triplet contains. The
+    /// triangulation is closed by imaginary speakers, which Zotter, Riedel and Frank ("All-Round
+    /// Ambisonic Decoding: Spread and Correlation", DAGA 2022) describe at the zenith and nadir of a
+    /// horizontal layout and whose signals they say to discard. Here, while some virtual speaker is
+    /// uncovered, one is added at the
+    /// candidate direction farthest from the speakers so far (a zenith, a nadir or a horizon axis, or
+    /// a cube's diagonal; for a layout on one plane, a direction of that plane). The virtual
+    /// speakers are panned over the real and imaginary speakers together and the imaginary speakers'
+    /// gains are dropped: the energy a field has where no speaker is goes nowhere, it is not moved to
+    /// the nearest speaker. A layout of the most speakers a bus holds has no room for an imaginary one,
+    /// and a virtual speaker it does not contain is dropped likewise.
     ///
     /// # Errors
     ///
@@ -81,12 +92,25 @@ impl AmbisonicDecoder {
         format: AmbisonicFormat,
         layout: &SpeakerLayout,
     ) -> Result<Self, AmbisonicFormatError> {
+        let virtual_speakers = quadrature();
+        let imaginary = imaginary(layout, &virtual_speakers);
+        let closed = if imaginary.is_empty() {
+            layout.clone()
+        } else {
+            let all: Vec<Direction> = layout
+                .directions()
+                .iter()
+                .chain(&imaginary)
+                .copied()
+                .collect();
+            SpeakerLayout::new(&all).unwrap_or_else(|_| layout.clone())
+        };
         let mut rows = alloc::vec![[0.0; MAX_CHANNELS]; layout.len()];
-        for (direction, weight) in quadrature() {
+        for (direction, weight) in virtual_speakers {
             let row = virtual_row(format, direction, weight)?;
-            let gains = match layout.gains(direction) {
-                Ok(gains) => gains,
-                Err(_) => nearest(layout, direction),
+            // The imaginary speakers come after the real ones: their gains are the ones `zip` leaves.
+            let Ok(gains) = closed.gains(direction) else {
+                continue;
             };
             for (out, &g) in rows.iter_mut().zip(gains.as_slice()) {
                 for (o, v) in out.iter_mut().zip(&row) {
@@ -157,22 +181,99 @@ impl AmbisonicDecoder {
     }
 }
 
-/// All the gain on the speaker nearest `direction`.
-fn nearest(layout: &SpeakerLayout, direction: Direction) -> crate::VbapGains {
-    let p = unit_vector(direction);
-    let best = layout
-        .directions()
-        .iter()
-        .map(|&d| {
-            let v = unit_vector(d);
-            v[0] * p[0] + v[1] * p[1] + v[2] * p[2]
-        })
-        .enumerate()
-        .fold((0, f64::NEG_INFINITY), |best, (i, dot)| {
-            if dot > best.1 { (i, dot) } else { best }
-        })
-        .0;
-    crate::speaker_layout::single(layout.len(), best)
+/// The most imaginary speakers that close a layout: a zenith, a nadir and two more is more than any
+/// layout needs.
+const MAX_IMAGINARY: usize = 4;
+
+/// The direction of a vector.
+fn direction_of(v: [f64; 3]) -> Direction {
+    Direction::new(
+        Azimuth::new(libm::atan2(v[1], v[0]).to_degrees()),
+        Elevation::clamped(libm::asin(v[2].clamp(-1.0, 1.0)).to_degrees()),
+    )
+}
+
+/// The directions an imaginary speaker may take: the six axes (zenith, nadir, then the horizon's
+/// four) and the eight diagonals of a cube; for a layout on one plane, twelve directions of the plane
+/// 30 degrees apart.
+fn candidates(layout: &SpeakerLayout) -> Vec<Direction> {
+    if let Some([e1, e2]) = layout.plane() {
+        return (0..12)
+            .map(|k| {
+                let angle = f64::from(k) * core::f64::consts::TAU / 12.0;
+                let (s, c) = (libm::sin(angle), libm::cos(angle));
+                direction_of([
+                    c * e1[0] + s * e2[0],
+                    c * e1[1] + s * e2[1],
+                    c * e1[2] + s * e2[2],
+                ])
+            })
+            .collect();
+    }
+    let mut vectors = alloc::vec![
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    let diagonal = 1.0 / libm::sqrt(3.0);
+    for z in [diagonal, -diagonal] {
+        for x in [diagonal, -diagonal] {
+            for y in [diagonal, -diagonal] {
+                vectors.push([x, y, z]);
+            }
+        }
+    }
+    vectors.into_iter().map(direction_of).collect()
+}
+
+/// The imaginary speakers that close `layout`'s triangulation over the virtual speakers: none when
+/// every virtual speaker lies in a pair or triplet; otherwise, one at a time, the candidate farthest
+/// from the speakers so far (the least cosine to the nearest), until all are covered, [`MAX_IMAGINARY`]
+/// are in, or the layout is as wide as a bus.
+fn imaginary(layout: &SpeakerLayout, virtual_speakers: &[(Direction, f64)]) -> Vec<Direction> {
+    let covered = |layout: &SpeakerLayout| {
+        virtual_speakers
+            .iter()
+            .all(|&(direction, _)| layout.gains(direction).is_ok())
+    };
+    let candidates = candidates(layout);
+    let mut closed = layout.clone();
+    let mut added = Vec::new();
+    while !covered(&closed) && added.len() < MAX_IMAGINARY {
+        let nearest = |candidate: &Direction| {
+            let c = unit_vector(*candidate);
+            closed
+                .directions()
+                .iter()
+                .map(|&d| {
+                    let v = unit_vector(d);
+                    v[0] * c[0] + v[1] * c[1] + v[2] * c[2]
+                })
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let Some(farthest) = candidates
+            .iter()
+            .min_by(|a, b| nearest(a).total_cmp(&nearest(b)))
+            .copied()
+        else {
+            break;
+        };
+        let all: Vec<Direction> = closed
+            .directions()
+            .iter()
+            .copied()
+            .chain([farthest])
+            .collect();
+        match SpeakerLayout::new(&all) {
+            Ok(wider) => closed = wider,
+            Err(_) => break,
+        }
+        added.push(farthest);
+    }
+    added
 }
 
 /// The virtual speakers of [`AmbisonicDecoder::allrad`] and their weights, which sum to 1: the product

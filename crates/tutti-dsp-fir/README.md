@@ -28,7 +28,7 @@ os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
 assert!(plan.latency().samples().get() > 0);
 ```
 
-With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude of any set of `Lti` bands, and `Convolver` is the fast convolution of every channel with a long impulse response, partitioned and overlap-added, with the transformed response shared between channels (`FilterPartitions`) and an optional zero-latency head. The feature makes the crate `std`, because the FFT is; without it the crate is `no_std`.
+With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude of any set of `Lti` bands, and `Convolver` is the fast convolution of every channel with a long impulse response, partitioned and overlap-added, with the transformed response shared between channels (`PartitionedResponse`) and an optional zero-latency head (`swap_spectra` points a convolver at another response of the same shape with no replay of the input), and `MatrixConvolver` is a matrix of such convolutions (true stereo, or ambisonics to the ears). The feature makes the crate `std`, because the FFT is; without it the crate is `no_std`.
 
 The crate has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window` (the Kaiser window), `tutti-dsp-lti`, `num-complex`, `libm` and `thiserror`, and with `fft` on `realfft` and `rustfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 

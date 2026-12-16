@@ -4,16 +4,16 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use rustfft::FftNum;
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_dsp_fir::{Convolver, FilterPartitions};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Planes, PlanesMut};
 use tutti_units::{Latency, Tail};
 
+use crate::{Convolver, FftFloat, PartitionedResponse};
+
 /// The frames a block is cut into: the size of the scratch, fixed.
-pub(crate) const CHUNK: usize = 64;
+const CHUNK: usize = 64;
 
 /// Runs `x` through `convolver` into `y`, one channel of as many frames.
-pub(crate) fn run<F: Float + FftNum>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
+fn run<F: FftFloat>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
     let block = Block::new(Planes::mono(x), PlanesMut::mono(y));
     debug_assert!(block.is_ok(), "equal frames on one channel");
     if let Ok(mut block) = block {
@@ -54,13 +54,13 @@ pub enum MatrixConvolverError {
 /// each (input, output) path. Output `o` is the sum over inputs `i` of input `i` convolved with the
 /// response of path `(i, o)`.
 ///
-/// Every path is one [`Convolver`] of `tutti-dsp-fir`, so the partitioning, the FFT and the bit for bit
+/// Every path is one [`Convolver`], so the partitioning, the FFT and the bit for bit
 /// independence from the cut of the stream are the convolver's; this type only routes: it feeds each
 /// path its input and sums the paths of an output in ascending input order. A 2 by 2 matrix is true
 /// stereo, an `(order + 1)²` by 2 matrix is the spherical-harmonic responses that decode an ambisonic
 /// signal to the ears, and a diagonal matrix is a convolution per channel.
 ///
-/// The paths of one matrix must have one latency (all [zero latency](FilterPartitions::zero_latency),
+/// The paths of one matrix must have one latency (all [zero latency](PartitionedResponse::zero_latency),
 /// or all with the same partition), or their outputs would be summed out of line. Everything is
 /// allocated in [`new`](Self::new).
 ///
@@ -71,12 +71,11 @@ pub enum MatrixConvolverError {
 /// ```
 /// use std::sync::Arc;
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_fir::FilterPartitions;
-/// use tutti_dsp_spatial::MatrixConvolver;
+/// use tutti_dsp_fir::{PartitionedResponse, MatrixConvolver};
 /// use tutti_units::Samples;
 ///
 /// let path = |taps: &[f32]| {
-///     Arc::new(FilterPartitions::<f32>::zero_latency(&Planes::mono(taps), Samples::new(8)).unwrap())
+///     Arc::new(PartitionedResponse::<f32>::zero_latency(&Planes::mono(taps), Samples::new(8)).unwrap())
 /// };
 /// // Input-major: [LL, LR, RL, RR].
 /// let mut matrix = MatrixConvolver::new(
@@ -99,14 +98,14 @@ pub enum MatrixConvolverError {
 /// assert!((output[8 + 2] - 0.5).abs() < 1e-6); // right out: the echo, two frames late
 /// ```
 #[derive(Debug)]
-pub struct MatrixConvolver<F: FftNum> {
+pub struct MatrixConvolver<F: FftFloat> {
     inputs: ChannelCount,
     outputs: ChannelCount,
     /// Input-major: path `(i, o)` is `paths[i * outputs + o]`.
     paths: Box<[Convolver<F>]>,
 }
 
-impl<F: Float + FftNum> MatrixConvolver<F> {
+impl<F: FftFloat> MatrixConvolver<F> {
     /// A silent matrix over `responses`, input-major: the response of the path from input `i` to
     /// output `o` is `responses[i * outputs + o]`. The transformed responses are shared, not copied.
     /// Allocates: build it on the control side.
@@ -119,7 +118,7 @@ impl<F: Float + FftNum> MatrixConvolver<F> {
     pub fn new(
         inputs: ChannelCount,
         outputs: ChannelCount,
-        responses: &[Arc<FilterPartitions<F>>],
+        responses: &[Arc<PartitionedResponse<F>>],
     ) -> Result<Self, MatrixConvolverError> {
         let (rows, columns) = (inputs.count(), outputs.count());
         if rows == 0 || columns == 0 {

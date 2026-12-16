@@ -14,15 +14,26 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use rustfft::FftNum;
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, Sample};
-use tutti_dsp_fir::{Convolver, ConvolverError, FilterPartitions};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Planes, PlanesMut, Sample};
+use tutti_dsp_fir::{Convolver, ConvolverError, FftFloat, PartitionedResponse};
 use tutti_dsp_interpolation::{Ramp, WindowedSinc, lerp};
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{Direction, Latency, SampleRate, Samples, Tail};
 
-use crate::matrix_convolver::{CHUNK, run};
 use crate::speaker_layout::{LayoutError, SpeakerLayout, UncoveredDirection};
+
+/// The frames a block is cut into: the size of the scratch, fixed.
+const CHUNK: usize = 64;
+
+/// Runs `x` through `convolver` into `y`, one channel of as many frames.
+fn run<F: FftFloat>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
+    let block = Block::new(Planes::mono(x), PlanesMut::mono(y));
+    debug_assert!(block.is_ok(), "equal frames on one channel");
+    if let Ok(mut block) = block {
+        let done = convolver.process(&mut block);
+        debug_assert!(done.is_ok(), "a mono convolver takes a mono block");
+    }
+}
 
 /// The zero crossings of the sinc each side of its centre that bring a response to another rate.
 const CROSSINGS: f64 = 16.0;
@@ -104,17 +115,17 @@ fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
 /// the rate they are played at and shared by every [`HrtfBinaural`] built from it.
 ///
 /// A set is built on the control side: it holds the partitioned spectra of every response
-/// (`FilterPartitions` of `tutti-dsp-fir`, zero latency), and the [`SpeakerLayout`] of the measured
+/// (`PartitionedResponse` of `tutti-dsp-fir`, zero latency), and the [`SpeakerLayout`] of the measured
 /// directions that finds the base a source lies in.
 #[derive(Debug)]
-pub struct HrtfSet<F: FftNum> {
+pub struct HrtfSet<F: FftFloat> {
     layout: SpeakerLayout,
     /// The left and right spectra of each measurement.
-    ears: Box<[[Arc<FilterPartitions<F>>; 2]]>,
+    ears: Box<[[Arc<PartitionedResponse<F>>; 2]]>,
     len: usize,
 }
 
-impl<F: Float + FftNum> HrtfSet<F> {
+impl<F: FftFloat> HrtfSet<F> {
     /// The set of `measurements`, taken at `measured` and brought to `rate` by windowed-sinc
     /// interpolation when the two differ, each response cut into partitions of `partition` frames (the
     /// first `partition` taps run as a direct filter, so the render has no latency).
@@ -156,7 +167,7 @@ impl<F: Float + FftNum> HrtfSet<F> {
                 }
                 let samples = resample(&samples, measured, rate);
                 len = samples.len();
-                pair.push(Arc::new(FilterPartitions::zero_latency(
+                pair.push(Arc::new(PartitionedResponse::zero_latency(
                     &Planes::mono(&samples),
                     partition,
                 )?));
@@ -199,13 +210,20 @@ impl<F: Float + FftNum> HrtfSet<F> {
     }
 }
 
-/// A measurement's two convolvers, and whether they have heard the input of the last
-/// [`history`](HrtfBinaural) frames.
+/// The voices of a renderer. A blend is the vertices of one base, at most three; a move made while a
+/// glide is under way leaves the three the weights glide from, the three they glide to and the three of
+/// the new base: nine measurements with weight, the most one move after a finished glide and one more
+/// made inside it have.
+const POOL: usize = 9;
+
+/// A pair of convolvers, one for each ear, loaded with the responses of one measurement. Every voice
+/// hears the whole input, so it is always up to date, and is pointed at another measurement's responses
+/// (`Convolver::swap_spectra`) when it has no weight and another measurement needs one.
 #[derive(Debug)]
-struct Voice<F: FftNum> {
+struct Voice<F: FftFloat> {
     ears: [Convolver<F>; 2],
-    /// Whether the convolvers hold the input up to now, so their output is the convolution.
-    warm: bool,
+    /// The measurement whose responses the convolvers hold.
+    measurement: usize,
 }
 
 /// A mono source at a direction, heard through an [`HrtfSet`]: the input convolved with the response of
@@ -215,14 +233,19 @@ struct Voice<F: FftNum> {
 /// direction lies in and aims at the weights of its vertices, which glide there from the weights in
 /// force over the `steps` the renderer was built with: the output is the sum over the vertices of the
 /// vertex's convolution times its weight, so the output moves from one filter to the next with no
-/// jump. A vertex whose weight is zero is not convolved.
+/// jump. A vertex whose weight is zero is not mixed.
 ///
-/// **A vertex that joins the blend** has not heard the input before. It is brought up to date from the
-/// last `ir_len + 2 * partition` frames of input the renderer keeps, in the call to
-/// [`retarget`](Self::retarget) that first gives it weight: its convolvers are run over that history, which
-/// costs a few transforms of one partition per vertex that joins, and an exact one, since a
-/// convolution at a frame reads only the last `ir_len` frames. That call is where a render's longest
-/// time is.
+/// **A pool of voices.** The renderer holds nine pairs of convolvers (fewer for a set of fewer
+/// measurements), not one for each measurement: a move after a finished glide, and one more made
+/// inside it, leave nine measurements with weight at most. Each
+/// pair hears the whole input, and a vertex that joins the blend takes a pair that has no weight and
+/// points it at the vertex's responses with `Convolver::swap_spectra` of `tutti-dsp-fir`, which
+/// leaves the pair's output the convolution of everything heard with the new responses. So a vertex
+/// that joins is exact from the call to [`retarget`](Self::retarget) that gives it weight, with no
+/// replay of the input, and memory does not grow with the set. Moves made faster than the glide, each
+/// inside the one before, pile up vertices that are still fading out; when every voice has weight, the
+/// fading vertex with the least loses it at once (its weight steps to zero) and its voice is the new
+/// vertex's.
 ///
 /// The output is the exact convolution of the input with the blended responses (see `HrtfSet`): `y = Σ_k
 /// w_k (x * h_k)` per ear. It has no latency, and rings for the response's length. Any cut of the
@@ -230,10 +253,9 @@ struct Voice<F: FftNum> {
 /// bits. A NaN or an infinity in the input passes through the convolvers and leaves them
 /// `ir_len + 2 * partition` frames after the last one.
 ///
-/// Everything is allocated in [`new`](Self::new), which builds a pair of convolvers for each
-/// measurement of the set; nothing after that does.
+/// Everything is allocated in [`new`](Self::new); nothing after that is.
 #[derive(Debug)]
-pub struct HrtfBinaural<F: FftNum> {
+pub struct HrtfBinaural<F: FftFloat> {
     set: Arc<HrtfSet<F>>,
     voices: Box<[Voice<F>]>,
     /// The weight of each measurement at the start of the glide, at its end, and the next target.
@@ -242,12 +264,9 @@ pub struct HrtfBinaural<F: FftNum> {
     next: Box<[f64]>,
     blend: Ramp<f64>,
     steps: Samples,
-    /// The last frames of input, as a ring whose oldest frame is at `write`.
-    history: Box<[F]>,
-    write: usize,
 }
 
-impl<F: Float + FftNum> HrtfBinaural<F> {
+impl<F: FftFloat> HrtfBinaural<F> {
     /// A silent renderer of `set` placed at `direction`, whose weights glide to another direction's
     /// in `steps` frames. Allocates: build it on the control side.
     ///
@@ -260,18 +279,19 @@ impl<F: Float + FftNum> HrtfBinaural<F> {
         steps: Samples,
     ) -> Result<Self, UncoveredDirection> {
         let count = set.ears.len();
-        let history = set.len + 2 * set.ears[0][0].partition().get();
         let mut renderer = Self {
             set: Arc::clone(set),
             voices: set
                 .ears
                 .iter()
-                .map(|[left, right]| Voice {
+                .take(POOL)
+                .enumerate()
+                .map(|(measurement, [left, right])| Voice {
                     ears: [
                         Convolver::new(ChannelCount::MONO, left),
                         Convolver::new(ChannelCount::MONO, right),
                     ],
-                    warm: false,
+                    measurement,
                 })
                 .collect(),
             from: vec![0.0; count].into_boxed_slice(),
@@ -279,17 +299,49 @@ impl<F: Float + FftNum> HrtfBinaural<F> {
             next: vec![0.0; count].into_boxed_slice(),
             blend: Ramp::new(1.0).steps(steps),
             steps,
-            history: vec![F::ZERO; history].into_boxed_slice(),
-            write: 0,
         };
         renderer.weigh(direction)?;
         renderer.to.copy_from_slice(&renderer.next);
         renderer.from.copy_from_slice(&renderer.next);
-        for (voice, &w) in renderer.voices.iter_mut().zip(&renderer.to) {
-            // The history is silence: a convolver that has heard none is up to date.
-            voice.warm = w > 0.0;
-        }
+        renderer.seat();
         Ok(renderer)
+    }
+
+    /// Gives every measurement that has weight in `to` a voice: one that holds its responses, or a
+    /// voice with no weight, pointed at them. When every voice has weight (moves made faster than the
+    /// glide pile up fading vertices), the fading vertex with the least weight loses it, at once, and
+    /// its voice is taken.
+    fn seat(&mut self) {
+        for measurement in 0..self.to.len() {
+            if self.to[measurement] == 0.0
+                || self.voices.iter().any(|v| v.measurement == measurement)
+            {
+                continue;
+            }
+            let (from, to) = (&self.from, &self.to);
+            let weight = |v: &Voice<F>| (from[v.measurement], to[v.measurement]);
+            let free = self.voices.iter().position(|v| weight(v) == (0.0, 0.0));
+            let taken = free.or_else(|| {
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| weight(v).1 == 0.0)
+                    .min_by(|(_, a), (_, b)| weight(a).0.total_cmp(&weight(b).0))
+                    .map(|(at, _)| at)
+            });
+            // Three measurements at most have weight in `to`, and there are more voices than that.
+            debug_assert!(taken.is_some(), "a voice holds no weight in the target");
+            if let Some(at) = taken {
+                let voice = &mut self.voices[at];
+                self.from[voice.measurement] = 0.0;
+                let [left, right] = &self.set.ears[measurement];
+                for (ear, response) in voice.ears.iter_mut().zip([left, right]) {
+                    let swapped = ear.swap_spectra(response);
+                    debug_assert!(swapped.is_ok(), "the responses of a set have one shape");
+                }
+                voice.measurement = measurement;
+            }
+        }
     }
 
     /// The weights of the measurements at `direction`, into `next`: the coordinates in the base,
@@ -306,8 +358,8 @@ impl<F: Float + FftNum> HrtfBinaural<F> {
     }
 
     /// Aims at `direction`: the weights glide there from where they are. Aiming at the direction
-    /// already set leaves the glide as it is. A vertex that joins the blend is brought up to date from
-    /// the history (see the type's docs). No allocation.
+    /// already set leaves the glide as it is. A vertex that joins the blend takes a voice with no weight
+    /// (see the type's docs). No allocation.
     ///
     /// # Errors
     ///
@@ -325,20 +377,7 @@ impl<F: Float + FftNum> HrtfBinaural<F> {
         self.to.copy_from_slice(&self.next);
         self.blend = Ramp::new(0.0).steps(self.steps);
         self.blend.retarget(1.0);
-        let (first, second) = self.history.split_at(self.write);
-        let mut scratch = [F::ZERO; CHUNK];
-        for (voice, &w) in self.voices.iter_mut().zip(&self.to) {
-            if w > 0.0 && !voice.warm {
-                for ear in &mut voice.ears {
-                    ear.reset();
-                    // The oldest frame is at `write`: the frames from there, then the ones before.
-                    for piece in second.chunks(CHUNK).chain(first.chunks(CHUNK)) {
-                        run(ear, piece, &mut scratch[..piece.len()]);
-                    }
-                }
-                voice.warm = true;
-            }
-        }
+        self.seat();
         Ok(())
     }
 
@@ -346,26 +385,15 @@ impl<F: Float + FftNum> HrtfBinaural<F> {
     pub fn jump_to_target(&mut self) {
         self.from.copy_from_slice(&self.to);
         self.blend = Ramp::new(1.0).steps(self.steps);
-        self.cool();
     }
 
-    /// Marks the vertices with no weight, now and after the glide, as no longer hearing the input.
-    fn cool(&mut self) {
-        for ((voice, &from), &to) in self.voices.iter_mut().zip(&self.from).zip(&self.to) {
-            if from == 0.0 && to == 0.0 {
-                voice.warm = false;
-            }
-        }
-    }
-
-    /// Silences every convolver and forgets the history. The weights keep their targets.
+    /// Silences every convolver. The weights keep their targets.
     pub fn reset(&mut self) {
         for voice in &mut self.voices {
             for ear in &mut voice.ears {
                 ear.reset();
             }
         }
-        self.history.fill(F::ZERO);
     }
 
     /// The processing latency: none, the head of every response is a direct filter.
@@ -393,13 +421,6 @@ impl<F: Float + FftNum> HrtfBinaural<F> {
         let frames = block.frames().get();
         let (input, mut output) = block.split();
         let x = input.plane(0);
-        for frame in x {
-            self.history[self.write] = *frame;
-            self.write += 1;
-            if self.write == self.history.len() {
-                self.write = 0;
-            }
-        }
         let mut heard = [F::ZERO; CHUNK];
         let mut sum = [[F::ZERO; CHUNK]; 2];
         let mut start = 0;
@@ -408,12 +429,14 @@ impl<F: Float + FftNum> HrtfBinaural<F> {
             let x = &x[start..start + n];
             sum[0][..n].fill(F::ZERO);
             sum[1][..n].fill(F::ZERO);
-            for ((voice, &from), &to) in self.voices.iter_mut().zip(&self.from).zip(&self.to) {
-                if from == 0.0 && to == 0.0 {
-                    continue;
-                }
+            for voice in &mut self.voices {
+                let (from, to) = (self.from[voice.measurement], self.to[voice.measurement]);
                 for (ear, sum) in voice.ears.iter_mut().zip(&mut sum) {
+                    // Every voice hears the input, whether or not it has weight.
                     run(ear, x, &mut heard[..n]);
+                    if from == 0.0 && to == 0.0 {
+                        continue;
+                    }
                     for (i, (s, &h)) in sum[..n].iter_mut().zip(&heard[..n]).enumerate() {
                         let w = from + (to - from) * blend.at(start + i);
                         *s += F::from_design(w) * h;
@@ -426,7 +449,6 @@ impl<F: Float + FftNum> HrtfBinaural<F> {
         }
         if !self.blend.is_moving() {
             self.from.copy_from_slice(&self.to);
-            self.cool();
         }
         Ok(())
     }

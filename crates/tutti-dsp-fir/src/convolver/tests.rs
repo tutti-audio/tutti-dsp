@@ -2,36 +2,29 @@ use tutti_buffers::PlanesMut;
 use tutti_dsp_fixtures::noise;
 
 use super::*;
-
-/// The convolution by direct summation, `y[n] = sum_k h[k] x[n - k]`, in `f64`: the definition the
-/// fast convolution must equal.
-fn direct(x: &[f64], h: &[f64]) -> Vec<f64> {
-    (0..x.len())
-        .map(|n| (0..=n.min(h.len() - 1)).map(|k| h[k] * x[n - k]).sum())
-        .collect()
-}
+use crate::testing::direct;
 
 fn ir(len: usize) -> Vec<f64> {
     noise(len, 11)
 }
 
-fn spectra<F: Float + FftNum>(
+fn spectra<F: FftFloat>(
     h: &[f64],
     partition: usize,
     zero_latency: bool,
-) -> Arc<FilterPartitions<F>> {
+) -> Arc<PartitionedResponse<F>> {
     let h: Vec<F> = h.iter().map(|&t| F::from_design(t)).collect();
     let part = Samples::new(partition);
     let planes = Planes::mono(&h);
     Arc::new(if zero_latency {
-        FilterPartitions::zero_latency(&planes, part).unwrap()
+        PartitionedResponse::zero_latency(&planes, part).unwrap()
     } else {
-        FilterPartitions::new(&planes, part).unwrap()
+        PartitionedResponse::new(&planes, part).unwrap()
     })
 }
 
 /// `x` through `convolver` in calls of `block` frames (the last shorter).
-fn run<F: Float + FftNum>(convolver: &mut Convolver<F>, x: &[F], block: usize) -> Vec<F> {
+fn run<F: FftFloat>(convolver: &mut Convolver<F>, x: &[F], block: usize) -> Vec<F> {
     let mut y = vec![F::ZERO; x.len()];
     for (xs, ys) in x.chunks(block).zip(y.chunks_mut(block)) {
         let mut b = Block::new(Planes::mono(xs), PlanesMut::mono(ys)).unwrap();
@@ -210,7 +203,7 @@ fn a_response_that_cannot_be_transformed_is_refused() {
     let h = [1.0f32; 4];
     let stereo = [0.0f32; 8];
     assert_eq!(
-        FilterPartitions::<f32>::new(
+        PartitionedResponse::<f32>::new(
             &Planes::new(&stereo, ChannelCount::STEREO).unwrap(),
             Samples::new(4)
         )
@@ -218,11 +211,11 @@ fn a_response_that_cannot_be_transformed_is_refused() {
         ConvolverError::NotMono(ChannelCount::STEREO)
     );
     assert_eq!(
-        FilterPartitions::<f32>::new(&Planes::<f32>::mono(&[]), Samples::new(4)).unwrap_err(),
+        PartitionedResponse::<f32>::new(&Planes::<f32>::mono(&[]), Samples::new(4)).unwrap_err(),
         ConvolverError::EmptyResponse
     );
     assert_eq!(
-        FilterPartitions::<f32>::new(&Planes::mono(&h), Samples::new(0)).unwrap_err(),
+        PartitionedResponse::<f32>::new(&Planes::mono(&h), Samples::new(0)).unwrap_err(),
         ConvolverError::EmptyPartition
     );
 }
@@ -236,9 +229,9 @@ fn a_partition_past_the_cap_is_refused() {
         for zero_latency in [false, true] {
             let ir = Planes::mono(&h);
             let got = if zero_latency {
-                FilterPartitions::<f32>::zero_latency(&ir, Samples::new(partition))
+                PartitionedResponse::<f32>::zero_latency(&ir, Samples::new(partition))
             } else {
-                FilterPartitions::<f32>::new(&ir, Samples::new(partition))
+                PartitionedResponse::<f32>::new(&ir, Samples::new(partition))
             };
             assert_eq!(
                 got.unwrap_err(),
@@ -249,7 +242,7 @@ fn a_partition_past_the_cap_is_refused() {
             );
         }
     }
-    let at_cap = FilterPartitions::<f32>::new(&Planes::mono(&h), Samples::new(MAX_PARTITION));
+    let at_cap = PartitionedResponse::<f32>::new(&Planes::mono(&h), Samples::new(MAX_PARTITION));
     assert_eq!(at_cap.unwrap().partition(), Samples::new(MAX_PARTITION));
 }
 
@@ -260,4 +253,207 @@ fn the_spectra_report_their_shape() {
     assert_eq!(s.partition(), Samples::new(32));
     assert!(s.is_zero_latency());
     assert!(!spectra::<f32>(&ir(100), 32, false).is_zero_latency());
+}
+
+/// `x` through `convolver` in calls of `block` frames, the response of `convolver` swapped to the
+/// next of `swaps` (a frame and a response) when the stream reaches its frame, whatever the cut.
+fn run_swapping(
+    convolver: &mut Convolver<f64>,
+    x: &[f64],
+    block: usize,
+    swaps: &[(usize, Arc<PartitionedResponse<f64>>)],
+) -> Vec<f64> {
+    let mut y = vec![0.0; x.len()];
+    let mut at = 0;
+    let mut next = 0;
+    while at < x.len() {
+        if let Some((frame, response)) = swaps.get(next)
+            && *frame == at
+        {
+            convolver.swap_spectra(response).unwrap();
+            next += 1;
+            continue;
+        }
+        let stop = swaps.get(next).map_or(x.len(), |(frame, _)| *frame);
+        let n = block.min(stop - at);
+        let mut b = Block::new(
+            Planes::mono(&x[at..at + n]),
+            PlanesMut::mono(&mut y[at..at + n]),
+        )
+        .unwrap();
+        convolver.process(&mut b).unwrap();
+        at += n;
+    }
+    y
+}
+
+/// The output of a convolver whose response was swapped at frame `T`: frame `n` is the convolution of
+/// the whole input with the response in force at `n` (by the direct sum), at frame `n - latency`.
+fn piecewise(x: &[f64], responses: &[(usize, &[f64])], latency: usize) -> Vec<f64> {
+    let direct: Vec<Vec<f64>> = responses.iter().map(|(_, h)| direct(x, h)).collect();
+    (0..x.len())
+        .map(|n| {
+            let held = responses.iter().rposition(|(from, _)| *from <= n).unwrap();
+            n.checked_sub(latency).map_or(0.0, |m| direct[held][m])
+        })
+        .collect()
+}
+
+/// A swap at any frame, a block boundary of the partition or not, in any call: the output before it
+/// is the convolution with the old response and the output from it on the convolution of everything
+/// heard so far with the new one, with and without latency, for a head and for partitions.
+#[test]
+fn a_swap_gives_the_convolution_with_each_response_from_its_frame_on() {
+    let x = noise(500, 21);
+    for (partition, zero_latency) in [(4, false), (5, true), (16, false), (16, true)] {
+        let (old, new) = (ir(100), noise(97, 22));
+        let (a, b) = (
+            spectra::<f64>(&old, partition, zero_latency),
+            spectra::<f64>(&new, partition, zero_latency),
+        );
+        let latency = if zero_latency { 0 } else { partition };
+        for at in [0, 1, partition - 1, partition, 37, 100, 101, 250] {
+            let want = piecewise(&x, &[(0, &old), (at, &new)], latency);
+            for block in [1, 7, 16, 500] {
+                let mut c = Convolver::<f64>::new(ChannelCount::MONO, &a);
+                let got = run_swapping(&mut c, &x, block, &[(at, Arc::clone(&b))]);
+                assert_within(&got, &want, 1e-12);
+                assert!(Arc::ptr_eq(c.spectra(), &b));
+                assert_eq!(c.tail(), Tail::Finite(Samples::new(96)));
+            }
+        }
+    }
+}
+
+/// Several swaps, back to the first response too, each from its own frame.
+#[test]
+fn swaps_in_a_row_each_take_hold_from_their_frame() {
+    let x = noise(600, 23);
+    let responses = [ir(100), noise(100, 24), noise(98, 25)];
+    for zero_latency in [false, true] {
+        let shared: Vec<_> = responses
+            .iter()
+            .map(|h| spectra::<f64>(h, 16, zero_latency))
+            .collect();
+        let latency = if zero_latency { 0 } else { 16 };
+        let swaps = [
+            (50, Arc::clone(&shared[1])),
+            (51, Arc::clone(&shared[2])),
+            (200, Arc::clone(&shared[0])),
+            (333, Arc::clone(&shared[1])),
+        ];
+        let want = piecewise(
+            &x,
+            &[
+                (0, &responses[0]),
+                (50, &responses[1]),
+                (51, &responses[2]),
+                (200, &responses[0]),
+                (333, &responses[1]),
+            ],
+            latency,
+        );
+        let mut c = Convolver::<f64>::new(ChannelCount::MONO, &shared[0]);
+        assert_within(&run_swapping(&mut c, &x, 29, &swaps), &want, 1e-12);
+    }
+}
+
+/// The cut of the stream into calls changes nothing across a swap either: the same bits.
+#[test]
+fn the_output_across_a_swap_does_not_depend_on_how_the_stream_is_cut() {
+    let x = noise(500, 26);
+    for zero_latency in [false, true] {
+        let a = spectra::<f64>(&ir(100), 16, zero_latency);
+        let b = spectra::<f64>(&noise(100, 27), 16, zero_latency);
+        let swaps = [(75, Arc::clone(&b))];
+        let whole = run_swapping(&mut Convolver::new(ChannelCount::MONO, &a), &x, 500, &swaps);
+        for block in [1, 3, 15, 16, 17] {
+            let cut = run_swapping(
+                &mut Convolver::new(ChannelCount::MONO, &a),
+                &x,
+                block,
+                &swaps,
+            );
+            assert_eq!(
+                whole.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                cut.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "zero latency {zero_latency}, block {block}"
+            );
+        }
+    }
+}
+
+/// Every channel of a convolver swaps, each the convolution of its own input.
+#[test]
+fn a_swap_reaches_every_channel() {
+    let (left, right) = (noise(300, 28), noise(300, 29));
+    let (old, new) = (ir(90), noise(90, 30));
+    let (a, b) = (
+        spectra::<f64>(&old, 16, true),
+        spectra::<f64>(&new, 16, true),
+    );
+    let input: Vec<f64> = [left.clone(), right.clone()].concat();
+    let mut c = Convolver::new(ChannelCount::STEREO, &a);
+    let mut out = vec![0.0; 600];
+    for (from, to, swap) in [(0, 123, false), (123, 300, true)] {
+        if swap {
+            c.swap_spectra(&b).unwrap();
+        }
+        let n = to - from;
+        let block_in: Vec<f64> = [&left[from..to], &right[from..to]].concat();
+        let mut block_out = vec![0.0; 2 * n];
+        let mut block = Block::new(
+            Planes::new(&block_in, ChannelCount::STEREO).unwrap(),
+            PlanesMut::new(&mut block_out, ChannelCount::STEREO).unwrap(),
+        )
+        .unwrap();
+        c.process(&mut block).unwrap();
+        out[from..to].copy_from_slice(&block_out[..n]);
+        out[300 + from..300 + to].copy_from_slice(&block_out[n..]);
+    }
+    assert_eq!(input.len(), out.len());
+    assert_within(
+        &out[..300],
+        &piecewise(&left, &[(0, &old), (123, &new)], 0),
+        1e-12,
+    );
+    assert_within(
+        &out[300..],
+        &piecewise(&right, &[(0, &old), (123, &new)], 0),
+        1e-12,
+    );
+}
+
+/// A response of another shape is refused by name and leaves the convolver as it was.
+#[test]
+fn a_response_of_another_shape_is_refused_and_changes_nothing() {
+    let x = noise(200, 31);
+    let a = spectra::<f64>(&ir(100), 16, false);
+    let mut c = Convolver::<f64>::new(ChannelCount::MONO, &a);
+    // The responses offered and their shapes: partition, partitions after the head, head taps.
+    for (other, shape) in [
+        (spectra::<f64>(&ir(100), 8, false), (8, 13, 0)),
+        (spectra::<f64>(&ir(200), 16, false), (16, 13, 0)),
+        (spectra::<f64>(&ir(100), 16, true), (16, 6, 16)),
+    ] {
+        let refused = c.swap_spectra(&other).unwrap_err();
+        assert_eq!(
+            (refused.partition, refused.partitions, refused.head),
+            (Samples::new(16), 7, 0)
+        );
+        assert_eq!(
+            (
+                refused.found_partition,
+                refused.found_partitions,
+                refused.found_head
+            ),
+            (Samples::new(shape.0), shape.1, shape.2)
+        );
+        assert!(Arc::ptr_eq(c.spectra(), &a));
+    }
+    assert_within(
+        &run(&mut c, &x, 50),
+        &piecewise(&x, &[(0, &ir(100))], 16),
+        1e-12,
+    );
 }
