@@ -22,10 +22,17 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
+mod design;
+mod first_order;
 mod one_pole;
 mod ring;
+mod section;
+mod tail;
 #[cfg(test)]
 mod testing;
 
+pub use design::{DesignError, MAX_GAIN};
+pub use first_order::{FirstOrder, FirstOrderState};
 pub use one_pole::{OnePole, OnePoleState};
 pub use ring::ring;
+pub use section::Section;

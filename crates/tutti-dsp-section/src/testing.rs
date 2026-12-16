@@ -28,3 +28,48 @@ pub(crate) fn assert_close<F: Real>(got: &[F], want: &[F], tolerance: f64) {
         );
     }
 }
+
+/// Runs `section` over `input` on one channel from silence and returns the output.
+pub(crate) fn run<S: crate::Section<f64>>(section: &S, input: &[f64]) -> Vec<f64> {
+    let mut state = S::State::default();
+    input.iter().map(|&x| section.tick(&mut state, x)).collect()
+}
+
+/// The unit impulse response of `section`, `frames` long.
+pub(crate) fn impulse<S: crate::Section<f64>>(section: &S, frames: usize) -> Vec<f64> {
+    let mut input = vec![0.0; frames];
+    input[0] = 1.0;
+    run(section, &input)
+}
+
+/// A fixed pseudo-random signal in `-1..1`, from the splitmix64 mixer: the same on every run.
+pub(crate) fn noise(frames: usize, seed: u64) -> Vec<f64> {
+    let mut x = seed;
+    (0..frames)
+        .map(|_| {
+            x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = x;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            (z >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        })
+        .collect()
+}
+
+/// The modulus and argument of a complex number: `num-complex` has them only with its `std` or
+/// `libm` feature, which this crate does not turn on.
+pub(crate) trait Polar {
+    fn modulus(self) -> f64;
+    fn argument(self) -> f64;
+}
+
+impl Polar for num_complex::Complex64 {
+    fn modulus(self) -> f64 {
+        <f64 as Real>::sqrt(self.re * self.re + self.im * self.im)
+    }
+
+    fn argument(self) -> f64 {
+        <f64 as Real>::atan2(self.im, self.re)
+    }
+}

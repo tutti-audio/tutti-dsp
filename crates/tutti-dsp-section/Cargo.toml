@@ -17,6 +17,13 @@ workspace = true
 [dependencies]
 # `Hz`, `Db`, `SampleRate`, `Tail` and `Real`, the arguments of a design and the float math a section is generic over.
 tutti-units.workspace = true
+# `Lerp`, so a `Ramp` can carry a section's coefficients, and `Ramp` itself.
+tutti-dsp-interpolation.workspace = true
+# `Complex64`, the value of a frequency response and of a pole: it is in the public signature, so a
+# caller names the same crate.
+num-complex.workspace = true
+# The `Error` derive of `DesignError`, with core's `Error`.
+thiserror.workspace = true
 
 [dev-dependencies]
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.

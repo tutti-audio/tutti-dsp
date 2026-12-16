@@ -828,6 +828,9 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "num-complex",
+ "thiserror",
+ "tutti-dsp-interpolation",
  "tutti-units",
 ]
 
