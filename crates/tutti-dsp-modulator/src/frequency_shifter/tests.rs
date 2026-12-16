@@ -1,6 +1,7 @@
 use super::*;
-use crate::testing::{amplitude_at, channel, render};
+use crate::testing::amplitude_at;
 use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{channel, render};
 use tutti_dsp_recursive_design::QUADRATURE_ERROR;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -31,7 +32,9 @@ fn shifted(f: f64, s: f64, frames: usize) -> Vec<f64> {
     let settle = settle();
     let x = tutti_dsp_fixtures::sine(settle + frames, Hz::new(f), RATE);
     let mut shifter = shifter::<f64>(ChannelCount::MONO, s);
-    let y = render(ChannelCount::MONO, &x, 4_096, |b| shifter.process(b));
+    let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 4_096, |_, b| {
+        shifter.process(b).unwrap()
+    });
     y[settle..].to_vec()
 }
 
@@ -148,7 +151,9 @@ fn a_shift_is_held_to_the_nyquist_frequency_and_a_non_finite_one_is_none() {
     let x = tutti_dsp_fixtures::noise(2_000, 5);
     let run = |shift: f64| {
         let mut s = shifter::<f64>(ChannelCount::MONO, shift);
-        render(ChannelCount::MONO, &x, 2_000, |b| s.process(b))
+        render(ChannelCount::MONO, ChannelCount::MONO, &x, 2_000, |_, b| {
+            s.process(b).unwrap()
+        })
     };
     assert_eq!(run(50_000.0), run(24_000.0));
     assert_eq!(run(f64::NAN), run(0.0));
@@ -156,21 +161,47 @@ fn a_shift_is_held_to_the_nyquist_frequency_and_a_non_finite_one_is_none() {
 }
 
 /// Any cut of the stream into blocks gives the bits of one call, and every channel has its own
-/// network on the one carrier.
+/// network on the one carrier, with a retarget at a frame the cuts share (frame 100).
 #[test]
 fn any_cut_into_blocks_renders_the_same_bits_and_the_channels_agree() {
     let w = ChannelCount::STEREO;
-    let one = tutti_dsp_fixtures::noise(2_048, 11);
+    let one = tutti_dsp_fixtures::noise(200, 11);
     let x: Vec<f64> = one.iter().chain(&one).copied().collect();
     let run = |cut: usize| {
         let mut s = shifter::<f64>(w, -2_345.0);
-        render(w, &x, cut, |b| s.process(b))
+        render(w, w, &x, cut, |frames, b| {
+            if frames.start == 100 {
+                s.retarget(&FrequencyShifterControls {
+                    shift: Hz::new(777.0),
+                });
+            }
+            s.process(b).unwrap();
+        })
     };
-    let whole = run(2_048);
+    // Two calls with the retarget between them.
+    let whole = run(100);
     assert_eq!(channel(&whole, w, 0), channel(&whole, w, 1));
-    for cut in [1, 7, 64, 100, 1_000] {
+    for cut in [1, 2, 4, 5, 10, 20, 25, 50] {
         assert_eq!(run(cut), whole, "cut {cut}");
     }
+}
+
+/// A reset after a retarget is a fresh shifter at the new shift: the carrier starts over at the new
+/// rate.
+#[test]
+fn reset_after_a_retarget_is_fresh_at_the_new_shift() {
+    let w = ChannelCount::MONO;
+    let x = tutti_dsp_fixtures::noise(300, 4);
+    let mut s = shifter::<f64>(w, 200.0);
+    s.retarget(&FrequencyShifterControls {
+        shift: Hz::new(-1_300.0),
+    });
+    let _ = render(w, w, &x[..111], 111, |_, b| s.process(b).unwrap());
+    s.reset();
+    let mut fresh = shifter::<f64>(w, -1_300.0);
+    let again = render(w, w, &x, 300, |_, b| s.process(b).unwrap());
+    let want = render(w, w, &x, 300, |_, b| fresh.process(b).unwrap());
+    assert_eq!(again, want);
 }
 
 /// A change of the shift, even one that flips its sign, keeps the carrier's phase: the output is
@@ -183,13 +214,23 @@ fn a_change_of_the_shift_does_not_jump_the_carrier() {
     let x = tutti_dsp_fixtures::sine(settle + 6_000, Hz::new(f), RATE);
     let mut s = shifter::<f64>(ChannelCount::MONO, 500.0);
     let mid = settle + 3_000;
-    let mut y = render(ChannelCount::MONO, &x[..mid], 3_000, |b| s.process(b));
+    let mut y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &x[..mid],
+        3_000,
+        |_, b| s.process(b).unwrap(),
+    );
     s.retarget(&FrequencyShifterControls {
         shift: Hz::new(-1_500.0),
     });
-    y.extend(render(ChannelCount::MONO, &x[mid..], 3_000, |b| {
-        s.process(b)
-    }));
+    y.extend(render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &x[mid..],
+        3_000,
+        |_, b| s.process(b).unwrap(),
+    ));
     // Before the change the phase moves by 2 pi 2500 / fs a frame, after it by 2 pi 500 / fs.
     let bound = core::f64::consts::TAU * 2_500.0 / 48_000.0 * 1.03;
     for (n, pair) in y.windows(2).enumerate().skip(settle) {
@@ -204,14 +245,22 @@ fn a_change_of_the_shift_does_not_jump_the_carrier() {
 fn a_clone_continues_and_a_reset_is_fresh() {
     let x = tutti_dsp_fixtures::noise(512, 2);
     let mut a = shifter::<f64>(ChannelCount::MONO, 777.0);
-    let first = render(ChannelCount::MONO, &x, 512, |b| a.process(b));
+    let first = render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, b| {
+        a.process(b).unwrap()
+    });
     let mut b = a.clone();
-    let from_a = render(ChannelCount::MONO, &x, 512, |blk| a.process(blk));
-    let from_b = render(ChannelCount::MONO, &x, 512, |blk| b.process(blk));
+    let from_a = render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, blk| {
+        a.process(blk).unwrap()
+    });
+    let from_b = render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, blk| {
+        b.process(blk).unwrap()
+    });
     assert_eq!(from_a, from_b);
     a.reset();
     assert_eq!(
-        render(ChannelCount::MONO, &x, 512, |blk| a.process(blk)),
+        render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, blk| a
+            .process(blk)
+            .unwrap()),
         first
     );
 }
@@ -228,8 +277,8 @@ fn a_nan_resets_its_channel_and_only_that_channel() {
     let planar = |left: &[f32]| left.iter().chain(&clean).copied().collect::<Vec<f32>>();
     let blocks = |left: &[f32]| {
         let mut s = shifter::<f32>(w, 900.0);
-        let first = render(w, &planar(left), 64, |b| s.process(b));
-        let second = render(w, &vec![0.0f32; 128], 64, |b| s.process(b));
+        let first = render(w, w, &planar(left), 64, |_, b| s.process(b).unwrap());
+        let second = render(w, w, &vec![0.0f32; 128], 64, |_, b| s.process(b).unwrap());
         (first, second)
     };
     let (bad_first, bad_second) = blocks(&poisoned);
@@ -253,7 +302,9 @@ fn the_tail_covers_the_ring_out() {
             let mut x = burst.clone();
             x.resize(burst.len() + tail + 2_000, 0.0);
             let mut s = shifter::<f32>(ChannelCount::MONO, shift);
-            let y = render(ChannelCount::MONO, &x, 1_000, |b| s.process(b));
+            let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 1_000, |_, b| {
+                s.process(b).unwrap()
+            });
             tutti_dsp_fixtures::assert_tail_covers(
                 &format!("{what}, shift {shift}"),
                 burst.len(),

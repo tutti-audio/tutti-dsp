@@ -5,7 +5,7 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_units::{Latency, Samples, StereoWidth, Tail};
 
-/// The direction of a mid/side conversion of a stereo pair.
+/// Converts a stereo pair between left/right and mid/side coding.
 ///
 /// The mid is the half sum and the side the half difference, `M = (L + R) / 2` and
 /// `S = (L - R) / 2`, so `L = M + S` and `R = M - S`: mono is the mid alone, and the pair's width is
@@ -28,7 +28,6 @@ use tutti_units::{Latency, Samples, StereoWidth, Tail};
 /// assert_eq!(mid_side, [0.5, 0.5, 0.25, 0.0]);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum MidSide {
     /// Left/right in, mid/side out: channel 0 is `(L + R) / 2`, channel 1 is `(L - R) / 2`.
     Encode,
@@ -111,7 +110,7 @@ impl MidSide {
 /// widening.process(&mut block).unwrap();
 /// assert_eq!(output, [0.5, 0.5]); // both sides are the mid
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct StereoWidening<F> {
     width: Ramp<F>,
 }
@@ -126,13 +125,13 @@ impl<F: Float + Lerp> StereoWidening<F> {
         }
     }
 
-    /// Aims at `width`, reached in the widening's `steps`. Aiming at the target already set leaves the
-    /// ramp as it is. No allocation.
+    /// Sets the target to `width`, reached from the current width over the widening's `steps`. A
+    /// target equal to the one already set leaves the ramp as it is. No allocation.
     pub fn retarget(&mut self, width: StereoWidth) {
         self.width.retarget(F::from_unit(width));
     }
 
-    /// Rests the width on its target now, so a first width sounds whole.
+    /// Moves the width to its target at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
         self.width.jump_to_target();
     }
@@ -149,8 +148,9 @@ impl<F: Float + Lerp> StereoWidening<F> {
         Tail::None
     }
 
-    /// Runs the two channels of the block's input into the two of its output at the width in force,
-    /// frame `i` at the ramp's step `i`. No allocation.
+    /// Runs the two channels of the block's input into the two of its output at the width in force:
+    /// frame `i` of the block is at the ramp's step `taken + 1 + i`, so the first frame after a
+    /// retarget is one step along it. No allocation.
     ///
     /// # Errors
     ///

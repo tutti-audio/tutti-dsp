@@ -3,7 +3,7 @@ use tutti_dsp_fixtures::{assert_close, planar};
 use tutti_units::StereoWidth;
 
 use super::*;
-use crate::testing::{channel, render};
+use tutti_dsp_fixtures::{channel, render};
 
 const STEREO: ChannelCount = ChannelCount::STEREO;
 
@@ -11,7 +11,9 @@ const STEREO: ChannelCount = ChannelCount::STEREO;
 #[test]
 fn encoding_is_the_half_sum_and_the_half_difference() {
     let input = planar(2, 300);
-    let out = render(STEREO, STEREO, &input, 300, |b| MidSide::Encode.process(b));
+    let out = render(STEREO, STEREO, &input, 300, |_, b| {
+        MidSide::Encode.process(b).unwrap()
+    });
     let (l, r) = (channel(&input, STEREO, 0), channel(&input, STEREO, 1));
     let mid: Vec<f64> = l.iter().zip(r).map(|(l, r)| (l + r) / 2.0).collect();
     let side: Vec<f64> = l.iter().zip(r).map(|(l, r)| (l - r) / 2.0).collect();
@@ -26,8 +28,12 @@ fn a_round_trip_is_exact_where_the_sums_are() {
     let input: Vec<f32> = (0..2 * 512)
         .map(|k| ((k * 37 + 11) % 1024) as f32 / 256.0 - 2.0)
         .collect();
-    let coded = render(STEREO, STEREO, &input, 77, |b| MidSide::Encode.process(b));
-    let back = render(STEREO, STEREO, &coded, 77, |b| MidSide::Decode.process(b));
+    let coded = render(STEREO, STEREO, &input, 77, |_, b| {
+        MidSide::Encode.process(b).unwrap()
+    });
+    let back = render(STEREO, STEREO, &coded, 77, |_, b| {
+        MidSide::Decode.process(b).unwrap()
+    });
     assert_eq!(back, input);
 }
 
@@ -39,8 +45,12 @@ fn a_round_trip_is_within_a_rounding_for_any_signal() {
             .iter()
             .map(|&v| v as f32)
             .collect();
-        let coded = render(STEREO, STEREO, &input, 64, |b| MidSide::Encode.process(b));
-        let back = render(STEREO, STEREO, &coded, 64, |b| MidSide::Decode.process(b));
+        let coded = render(STEREO, STEREO, &input, 64, |_, b| {
+            MidSide::Encode.process(b).unwrap()
+        });
+        let back = render(STEREO, STEREO, &coded, 64, |_, b| {
+            MidSide::Decode.process(b).unwrap()
+        });
         assert_close(&back, &input, 2.0 * f64::from(f32::EPSILON));
     }
 }
@@ -63,7 +73,9 @@ fn widened(width: StereoWidth, input: &[f64], cut: usize) -> Vec<f64> {
     let mut widening = StereoWidening::<f64>::new(Samples::new(32));
     widening.retarget(width);
     widening.jump_to_target();
-    render(STEREO, STEREO, input, cut, |b| widening.process(b))
+    render(STEREO, STEREO, input, cut, |_, b| {
+        widening.process(b).unwrap()
+    })
 }
 
 /// `L' = M + w S`, `R' = M - w S`, by definition, at several widths.
@@ -124,7 +136,9 @@ fn a_moving_width_renders_the_same_bits_for_any_cut() {
     let run = |cut: usize| {
         let mut widening = StereoWidening::<f64>::new(Samples::new(100));
         widening.retarget(StereoWidth::new(3.0).unwrap());
-        render(STEREO, STEREO, &input, cut, |b| widening.process(b))
+        render(STEREO, STEREO, &input, cut, |_, b| {
+            widening.process(b).unwrap()
+        })
     };
     let whole = run(500);
     for cut in [1, 7, 64, 333] {
@@ -136,4 +150,56 @@ fn a_moving_width_renders_the_same_bits_for_any_cut() {
         .map(|i| (l[i] + r[i]) / 2.0 + 3.0 * (l[i] - r[i]) / 2.0)
         .collect();
     assert_close(&channel(&whole, STEREO, 0)[100..], &tail_left, 1e-14);
+}
+
+/// A width that moves is a line over the steps: frame `k - 1` is at step `k`, so the left channel of
+/// a pair with only a side (`L = 1`, `R = -1`) reads `1 + (w - 1) k / n`, and `w` from step `n` on.
+#[test]
+fn a_moving_width_is_a_line_that_lands_on_its_target() {
+    let (n, target) = (20usize, 3.0);
+    let mut input = vec![1.0f64; 60];
+    input[60 / 2..].fill(-1.0);
+    let mut widening = StereoWidening::<f64>::new(Samples::new(n));
+    widening.retarget(StereoWidth::new(target).unwrap());
+    let out = render(STEREO, STEREO, &input, 7, |_, b| {
+        widening.process(b).unwrap()
+    });
+    for (i, &left) in channel(&out, STEREO, 0).iter().enumerate() {
+        let want = 1.0 + (target - 1.0) * ((i + 1).min(n) as f64) / n as f64;
+        assert!(
+            (left - want).abs() < 1e-12,
+            "frame {i}: {left}, want {want}"
+        );
+    }
+}
+
+/// A width sent again before every block is the target already set, so the ramp keeps going and lands
+/// at its step count: a retarget that restarted the ramp would still be short of it.
+#[test]
+fn a_width_sent_again_every_block_lands_in_the_steps() {
+    let (n, target) = (64usize, 3.0);
+    let input: Vec<f64> = (0..2 * 256)
+        .map(|k| if k < 256 { 1.0 } else { -1.0 })
+        .collect();
+    let mut widening = StereoWidening::<f64>::new(Samples::new(n));
+    let out = render(STEREO, STEREO, &input, 16, |_, b| {
+        widening.retarget(StereoWidth::new(target).unwrap());
+        widening.process(b).unwrap();
+    });
+    for (i, &left) in channel(&out, STEREO, 0).iter().enumerate() {
+        let want = 1.0 + (target - 1.0) * ((i + 1).min(n) as f64) / n as f64;
+        assert!(
+            (left - want).abs() < 1e-12,
+            "frame {i}: {left}, want {want}"
+        );
+    }
+}
+
+/// A width that is NaN or infinite is no width: the range type refuses it, so the ramp has none to
+/// take.
+#[test]
+fn a_width_that_is_not_finite_is_refused() {
+    for width in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(StereoWidth::new(width).is_none());
+    }
 }

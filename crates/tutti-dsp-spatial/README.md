@@ -3,14 +3,14 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
 
-Spatial audio: panning, distance and ambisonics.
+Spatial audio: pan laws, mid/side and stereo width, polarity, channel fold, distance with Doppler and air absorption, vector base amplitude panning, ambisonics and binaural HRTF rendering.
 
 - `PanLaw` and `pan_gains` place a mono source between two speakers by a constant-amplitude or a constant-power law. `MidSide` codes a left/right pair, `StereoWidening` scales its side, and `Polarity` inverts channels.
-- `Distance` hears a source through the time its sound takes, the level it loses (6 dB a doubling) and, if asked, the highs the air takes. Moving it is the Doppler effect: the pitch is `c / (c ± v)`, and the fastest the delay may move is a setting.
+- `Distance` simulates a source at a changing distance: it delays the input by the travel time, attenuates it (6 dB a doubling) and, if asked, low-passes it for the air. Moving it is the Doppler effect: the pitch is `c / (c ± v)`, and the fastest the delay may move is a setting.
 - `SpeakerLayout` cuts speakers into pairs or triplets and gives the `VbapGains` that pan a source to a direction (vector base amplitude panning, Pulkki 1997), at unit power.
-- `Fold` converts a signal of one channel map into another's (`Fold::between`, on the control side), and applies to a block without allocating: the ITU-R BS.775 downmix and its upmix, the fold of one speaker layout into another, the conversion of one ambisonic format into another; `Edge`s place channels by index.
+- `Fold` converts a signal of one channel map into another's (`Fold::between`, before audio processing starts), and applies to a block without allocating: the ITU-R BS.775 downmix and its upmix, the fold of one speaker layout into another, the conversion of one ambisonic format into another; `Edge`s place channels by index.
 - `AmbisonicEncoder`, `AmbisonicRotator` and `AmbisonicDecoder` (sampling and all-round) code a source into the spherical harmonics of its direction, turn the sound field and decode it to a layout, in the AmbiX convention: ACN order, SN3D or N3D scaling.
-- With the `fft` feature (which makes the crate `std`), `HrtfSet` and `HrtfBinaural` render a mono source at a direction through measured head-related impulse responses with the partitioned convolver of `tutti-dsp-fir`. `tutti-dsp-fir`'s `MatrixConvolver` is the matrix of such convolutions, true stereo or ambisonics to the ears.
+- With the `fft` feature (which makes the crate depend on `std`, because the FFT library does), `HrtfSet` and `HrtfBinaural` render a mono source at a direction through measured head-related impulse responses with the partitioned convolver of `tutti-dsp-fir`. `tutti-dsp-fir`'s `MatrixConvolver` is the matrix of such convolutions, true stereo or ambisonics to the ears.
 
 ```rust
 use tutti_dsp_spatial::{PanLaw, SpeakerLayout, pan_gains};
@@ -27,7 +27,7 @@ let gains = stereo.gains(at(10.0)).unwrap();
 assert!(gains.as_slice()[0] > gains.as_slice()[1]); // nearer the left speaker
 ```
 
-Every processor allocates when it is built and nothing after that. A direction, a gain or a rotation moves on a glide the processor owns, read in closed form from the frame, so any cut of the stream into blocks renders the same bits.
+Every processor allocates when it is built and nothing after that. Output does not depend on how the input is split into blocks. A direction, a gain or a rotation moves on a glide the processor owns, read in closed form from the frame, so any cut of the stream into blocks renders the same bits. A direction or an angle that is NaN or infinite is refused with a named error where it is given.
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 

@@ -2,7 +2,7 @@ use tutti_dsp_fixtures::{assert_close, assert_tail_covers, noise, sine, tail_sti
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
-use crate::testing::render;
+use tutti_dsp_fixtures::render;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const C: f64 = 343.0;
@@ -28,9 +28,13 @@ fn at_rest(design: &DistanceDesign, r: f64) -> Distance<f64> {
 }
 
 fn run(distance: &mut Distance<f64>, input: &[f64], cut: usize) -> Vec<f64> {
-    render(ChannelCount::MONO, ChannelCount::MONO, input, cut, |b| {
-        distance.process(b)
-    })
+    render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        input,
+        cut,
+        |_, b| distance.process(b).unwrap(),
+    )
 }
 
 /// An impulse arrives `r / c` seconds later, which is `n` whole frames for `r = c n / fs`, at the
@@ -119,7 +123,7 @@ fn doppler_ratio(u: f64, slew: f64, start: f64, from: usize, to: usize) -> f64 {
             ChannelCount::MONO,
             block,
             BLOCK,
-            |b| distance.process(b),
+            |_, b| distance.process(b).unwrap(),
         ));
     }
     // The upward zero crossings, each placed between its two frames.
@@ -256,9 +260,13 @@ fn the_tail_covers_the_ring_out() {
             let frames = input.len() + tail.get() + 2000;
             let mut padded = input.clone();
             padded.resize(frames, 0.0);
-            let out = render(ChannelCount::MONO, ChannelCount::MONO, &padded, 256, |b| {
-                distance.process(b)
-            });
+            let out = render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                &padded,
+                256,
+                |_, b| distance.process(b).unwrap(),
+            );
             assert_tail_covers(
                 &format!("{what} at {r} m"),
                 input.len(),
@@ -348,7 +356,7 @@ fn every_channel_is_the_same_source() {
         ChannelCount::STEREO,
         &input,
         300,
-        |b| stereo.process(b),
+        |_, b| stereo.process(b).unwrap(),
     );
     let mut mono = at_rest(&design, 7.0);
     let want = run(&mut mono, &one, 300);
@@ -371,4 +379,68 @@ fn a_reference_distance_keeps_the_range_checked_shape() {
             f64::NEG_INFINITY,
         ],
     });
+}
+
+/// A farthest distance whose delay does not fit the longest line is refused by name, with the frames
+/// it needs and the line's capacity.
+#[test]
+fn a_farthest_distance_longer_than_the_longest_line_is_refused() {
+    let design = DistanceDesign::new(metres(2_000_000.0));
+    let err = Distance::<f32>::new(ChannelCount::MONO, RATE, &design).unwrap_err();
+    // 2e6 m at 343 m/s is 5830.9 s, which is 279 884 337 frames at 48 kHz, plus the line's one.
+    let frames = (2_000_000.0 / C * RATE.get()).ceil() as usize + 1;
+    assert_eq!(
+        err,
+        DistanceError::TooLong {
+            frames,
+            capacity: MAX_CAPACITY
+        }
+    );
+    assert!(frames > MAX_CAPACITY.get());
+    // A line that fits is built, as far as the cap: about 120 km at 48 kHz.
+    let fits = DistanceDesign::new(metres(100_000.0));
+    assert!(Distance::<f32>::new(ChannelCount::MONO, RATE, &fits).is_ok());
+}
+
+/// While the distance moves the tail is the one of the farther of where it is and where it goes: with
+/// the move just begun that is where it was, not the target.
+#[test]
+fn the_tail_while_moving_is_the_one_of_the_distance_it_moves_from() {
+    let design = DistanceDesign {
+        absorption: Some(Hz::new(3000.0)),
+        ..DistanceDesign::new(metres(100.0))
+    };
+    let mut distance = at_rest(&design, 40.0);
+    distance.retarget(metres(0.5));
+    assert_eq!(distance.tail(), distance.tail_at(metres(40.0)));
+    assert_ne!(distance.tail(), distance.tail_at(metres(0.5)));
+    // The other way: moving out, the tail is the target's.
+    let mut distance = at_rest(&design, 0.5);
+    distance.retarget(metres(40.0));
+    assert_eq!(distance.tail(), distance.tail_at(metres(40.0)));
+}
+
+/// A distance sent again before every block is the target already set: the glide keeps going and
+/// lands, where a restart each block would never arrive.
+#[test]
+fn a_distance_sent_again_every_block_lands() {
+    let design = DistanceDesign {
+        glide: Samples::new(64),
+        ..DistanceDesign::new(metres(100.0))
+    };
+    let mut distance = at_rest(&design, 1.0);
+    // 0.2 m is 28 frames of delay, which the slew spreads over 224 frames: a move that lands in 1024.
+    let target = 1.2;
+    let out = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &vec![1.0; 1024],
+        16,
+        |_, b| {
+            distance.retarget(metres(target));
+            distance.process(b).unwrap();
+        },
+    );
+    // At rest at the target the level is 1 / target.
+    assert!((out[1023] - 1.0 / target).abs() < 1e-9, "{}", out[1023]);
 }

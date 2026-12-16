@@ -22,8 +22,8 @@ tutti-units.workspace = true
 tutti-buffers.workspace = true
 # `Ramp` and `Lerp`: the depth a tremolo or an auto-pan owns the ramp of.
 tutti-dsp-interpolation.workspace = true
-# `Lfo` and `LfoWave`, the control signal of a tremolo and an auto-pan; `Oscillator`, the carrier of
-# a ring modulator and a frequency shifter.
+# `Lfo` and `LfoWave`, the control signal of a tremolo and an auto-pan and the carrier of a frequency
+# shifter; `Oscillator`, the carrier of a ring modulator.
 tutti-dsp-oscillator.workspace = true
 # `Section`, which the frequency shifter ticks the two chains of its phase splitter through.
 tutti-dsp-section.workspace = true

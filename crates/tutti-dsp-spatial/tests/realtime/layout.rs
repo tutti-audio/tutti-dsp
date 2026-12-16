@@ -20,6 +20,10 @@ fn the_gains_of_a_direction_are_found_without_allocating() {
                 );
                 let _ = layout.gains(direction);
             }
+            for azimuth in [f64::NAN, f64::INFINITY] {
+                let direction = Direction::new(Azimuth::new(azimuth), Elevation::default());
+                assert!(layout.gains(direction).is_err());
+            }
         }
     });
 }

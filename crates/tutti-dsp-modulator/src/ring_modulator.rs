@@ -58,7 +58,7 @@ impl Default for RingModulatorControls {
 /// // The carrier of a quarter cycle a frame: 0, 1, 0, -1.
 /// assert!((output[1] - 1.0).abs() < 1e-6 && (output[3] + 1.0).abs() < 1e-6);
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct RingModulator {
     width: ChannelCount,
     sample_rate: SampleRate,

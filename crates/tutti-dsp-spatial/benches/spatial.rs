@@ -112,7 +112,7 @@ fn ambisonic(c: &mut Criterion) {
     group.bench_function("encoder_moving", |b| {
         b.iter(|| {
             k += 7.0;
-            encoder.retarget(at(k));
+            encoder.retarget(at(k)).unwrap();
             run(
                 |block| encoder.process(block).unwrap(),
                 &mono,
@@ -123,7 +123,7 @@ fn ambisonic(c: &mut Criterion) {
         });
     });
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)),
+        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)).unwrap(),
         Samples::new(240),
     );
     let mut turn = 0.0;
@@ -131,7 +131,7 @@ fn ambisonic(c: &mut Criterion) {
         b.iter(|| {
             turn += 5.0;
             rotator
-                .retarget(&Rotation::new(order, at(turn), ArcDegrees::new(0.0)))
+                .retarget(&Rotation::new(order, at(turn), ArcDegrees::new(0.0)).unwrap())
                 .unwrap();
             run(
                 |block| rotator.process(block).unwrap(),

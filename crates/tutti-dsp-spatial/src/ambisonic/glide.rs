@@ -41,7 +41,7 @@ impl<const N: usize> Glide<N> {
         self.blend.retarget(1.0);
     }
 
-    /// Lands on the target now.
+    /// Moves to the target now.
     pub(super) fn jump_to_target(&mut self) {
         self.from = self.to;
         self.blend = Ramp::new(1.0).steps(self.steps);

@@ -1,7 +1,7 @@
 use super::*;
-use crate::testing::{channel, render};
 use core::f64::consts::TAU;
 use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{channel, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -30,9 +30,13 @@ fn sine_gain(d: f64, rate: f64, n: usize) -> f64 {
 #[test]
 fn a_sine_tremolo_scales_by_one_minus_half_the_depth_times_one_minus_the_wave() {
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, 0.8));
-    let y = render(ChannelCount::MONO, &[1.0f64; 2_000], 2_000, |b| {
-        t.process(b)
-    });
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 2_000],
+        2_000,
+        |_, b| t.process(b).unwrap(),
+    );
     for (n, &y) in y.iter().enumerate() {
         assert!((y - sine_gain(0.8, 100.0, n)).abs() < 1e-12, "frame {n}");
     }
@@ -44,7 +48,13 @@ fn a_sine_tremolo_scales_by_one_minus_half_the_depth_times_one_minus_the_wave() 
 fn full_depth_swings_between_unity_and_silence() {
     // 100 Hz at 48 kHz is 480 frames a cycle.
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, 1.0));
-    let y = render(ChannelCount::MONO, &[1.0f64; 480], 480, |b| t.process(b));
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 480],
+        480,
+        |_, b| t.process(b).unwrap(),
+    );
     assert!((y[0] - 0.5).abs() < 1e-12);
     assert!((y[120] - 1.0).abs() < 1e-12);
     assert!(y[360].abs() < 1e-12);
@@ -58,7 +68,13 @@ fn full_depth_swings_between_unity_and_silence() {
 #[test]
 fn a_triangle_tremolo_follows_the_triangle() {
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Triangle, &controls(100.0, 0.6));
-    let y = render(ChannelCount::MONO, &[1.0f64; 480], 480, |b| t.process(b));
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 480],
+        480,
+        |_, b| t.process(b).unwrap(),
+    );
     for (frame, u) in [
         (0, 0.0),
         (120, 1.0),
@@ -80,7 +96,9 @@ fn a_triangle_tremolo_follows_the_triangle() {
 fn depth_zero_passes_the_input_unchanged() {
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(7.0, 0.0));
     let x = tutti_dsp_fixtures::noise(1_000, 3);
-    let y = render(ChannelCount::MONO, &x, 1_000, |b| t.process(b));
+    let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 1_000, |_, b| {
+        t.process(b).unwrap()
+    });
     assert_eq!(y, x);
 }
 
@@ -88,9 +106,13 @@ fn depth_zero_passes_the_input_unchanged() {
 #[test]
 fn every_channel_has_the_same_gain() {
     let mut t = tremolo(ChannelCount::STEREO, LfoWave::Sine, &controls(30.0, 0.7));
-    let y = render(ChannelCount::STEREO, &[1.0f64; 2 * 300], 300, |b| {
-        t.process(b)
-    });
+    let y = render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &[1.0f64; 2 * 300],
+        300,
+        |_, b| t.process(b).unwrap(),
+    );
     assert_eq!(
         channel(&y, ChannelCount::STEREO, 0),
         channel(&y, ChannelCount::STEREO, 1)
@@ -99,18 +121,83 @@ fn every_channel_has_the_same_gain() {
 }
 
 /// Any cut of the stream into blocks gives the bits of one call, with a retarget at a frame the cuts
-/// share.
+/// share (frame 100, which every cut that divides 100 starts a block at) and the depth ramp still in
+/// flight at the cut.
 #[test]
 fn any_cut_into_blocks_renders_the_same_bits() {
-    let x = tutti_dsp_fixtures::planar(2, 1_024);
+    let x = tutti_dsp_fixtures::planar(2, 200);
     let run = |cut: usize| {
-        let mut t = tremolo(ChannelCount::STEREO, LfoWave::Sine, &controls(5.0, 0.5));
-        render(ChannelCount::STEREO, &x, cut, |b| t.process(b))
+        let mut t = Tremolo::new(
+            ChannelCount::STEREO,
+            RATE,
+            LfoWave::Sine,
+            &controls(5.0, 0.2),
+            Samples::new(200),
+        );
+        render(
+            ChannelCount::STEREO,
+            ChannelCount::STEREO,
+            &x,
+            cut,
+            |frames, b| {
+                if frames.start == 100 {
+                    t.retarget(&controls(9.0, 1.0));
+                }
+                t.process(b).unwrap();
+            },
+        )
     };
-    let whole = run(1_024);
-    for cut in [1, 7, 64, 100, 512] {
+    // Two calls with the retarget between them.
+    let whole = run(100);
+    for cut in [1, 2, 4, 5, 10, 20, 25, 50] {
         assert_eq!(run(cut), whole, "cut {cut}");
     }
+}
+
+/// Aiming again at the depth already the target, before every block, leaves the ramp: it lands at
+/// frame `steps`, and a retarget that restarted it each block would still be short of the target.
+#[test]
+fn a_depth_sent_again_every_block_lands_in_the_steps() {
+    let mut t = Tremolo::new(
+        ChannelCount::MONO,
+        RATE,
+        LfoWave::Sine,
+        &controls(100.0, 0.0),
+        Samples::new(64),
+    );
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 128],
+        16,
+        |_, b| {
+            t.retarget(&controls(100.0, 1.0));
+            t.process(b).unwrap();
+        },
+    );
+    for (n, &y) in y.iter().enumerate().skip(63) {
+        assert!((y - sine_gain(1.0, 100.0, n)).abs() < 1e-12, "frame {n}");
+    }
+}
+
+/// A depth that is NaN is refused by the bipolar range, and a rate that is not finite is not taken:
+/// neither leaves a NaN in the output.
+#[test]
+fn a_non_finite_control_is_not_taken() {
+    assert!(Bipolar::new(f64::NAN).is_none());
+    let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, 1.0));
+    t.retarget(&controls(f64::INFINITY, 1.0));
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 480],
+        480,
+        |_, b| {
+            t.process(b).unwrap();
+        },
+    );
+    assert!(y.iter().all(|y| y.is_finite()));
+    assert!((y[120] - 1.0).abs() < 1e-12);
 }
 
 /// A new depth is a line over the `steps` it was built with: step `k` of `n` at frame `k - 1`, and the
@@ -125,7 +212,13 @@ fn a_new_depth_ramps_in_a_line_and_lands() {
         Samples::new(8),
     );
     t.retarget(&controls(100.0, 1.0));
-    let y = render(ChannelCount::MONO, &[1.0f64; 64], 64, |b| t.process(b));
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 64],
+        64,
+        |_, b| t.process(b).unwrap(),
+    );
     for (n, &y) in y.iter().enumerate() {
         let d = 0.2 + 0.8 * ((n + 1).min(8) as f64) / 8.0;
         assert!((y - sine_gain(d, 100.0, n)).abs() < 1e-12, "frame {n}");
@@ -136,9 +229,21 @@ fn a_new_depth_ramps_in_a_line_and_lands() {
 #[test]
 fn a_new_rate_keeps_the_phase() {
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(40.0, 1.0));
-    let first = render(ChannelCount::MONO, &[1.0f64; 100], 100, |b| t.process(b));
+    let first = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 100],
+        100,
+        |_, b| t.process(b).unwrap(),
+    );
     t.retarget(&controls(90.0, 1.0));
-    let second = render(ChannelCount::MONO, &[1.0f64; 100], 100, |b| t.process(b));
+    let second = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 100],
+        100,
+        |_, b| t.process(b).unwrap(),
+    );
     let cycles = |n: usize| {
         if n < 100 {
             40.0 * n as f64 / 48_000.0
@@ -155,10 +260,60 @@ fn a_new_rate_keeps_the_phase() {
 #[test]
 fn reset_puts_the_wave_back_at_its_start() {
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, 1.0));
-    let first = render(ChannelCount::MONO, &[1.0f64; 200], 200, |b| t.process(b));
+    let first = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 200],
+        200,
+        |_, b| t.process(b).unwrap(),
+    );
     t.reset();
-    let again = render(ChannelCount::MONO, &[1.0f64; 200], 200, |b| t.process(b));
+    let again = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 200],
+        200,
+        |_, b| t.process(b).unwrap(),
+    );
     assert_eq!(first, again);
+}
+
+/// A reset after a retarget is a fresh tremolo at the new rate: the wave starts over at the new rate.
+#[test]
+fn reset_after_a_retarget_is_fresh_at_the_new_rate() {
+    let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(40.0, 1.0));
+    t.retarget(&controls(90.0, 1.0));
+    t.jump_to_target();
+    let _ = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 123],
+        123,
+        |_, b| {
+            t.process(b).unwrap();
+        },
+    );
+    t.reset();
+    let again = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 200],
+        200,
+        |_, b| {
+            t.process(b).unwrap();
+        },
+    );
+    let mut fresh = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(90.0, 1.0));
+    let want = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 200],
+        200,
+        |_, b| {
+            fresh.process(b).unwrap();
+        },
+    );
+    assert_eq!(again, want);
 }
 
 /// A NaN in the input is the one frame it is: the gain has no memory to latch it in.
@@ -167,7 +322,9 @@ fn a_nan_does_not_latch() {
     let mut x = vec![1.0f64; 100];
     x[10] = f64::NAN;
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(5.0, 0.5));
-    let y = render(ChannelCount::MONO, &x, 100, |b| t.process(b));
+    let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 100, |_, b| {
+        t.process(b).unwrap()
+    });
     assert!(y[10].is_nan());
     assert!(y.iter().enumerate().all(|(n, y)| n == 10 || y.is_finite()));
 }
@@ -201,7 +358,13 @@ fn a_rate_that_is_not_finite_is_not_taken() {
         rate: Hz::new(f64::NAN),
         depth: depth(1.0),
     });
-    let y = render(ChannelCount::MONO, &[1.0f64; 480], 480, |b| t.process(b));
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 480],
+        480,
+        |_, b| t.process(b).unwrap(),
+    );
     assert!((y[120] - 1.0).abs() < 1e-12);
 }
 
@@ -210,7 +373,13 @@ fn a_rate_that_is_not_finite_is_not_taken() {
 #[test]
 fn a_negative_depth_swings_the_gain_the_other_way() {
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, -0.8));
-    let y = render(ChannelCount::MONO, &[1.0f64; 960], 960, |b| t.process(b));
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 960],
+        960,
+        |_, b| t.process(b).unwrap(),
+    );
     for (n, &y) in y.iter().enumerate() {
         let u = (TAU * 100.0 * n as f64 / 48_000.0).sin();
         assert!(
@@ -230,7 +399,13 @@ fn a_square_and_the_saws_are_read_as_their_waves() {
     // 100 Hz at 48 kHz is 480 frames a cycle; frames 100 and 300 are far from every jump.
     let expect = |wave: LfoWave, u100: f64, u300: f64| {
         let mut t = tremolo(ChannelCount::MONO, wave, &controls(100.0, 0.6));
-        let y = render(ChannelCount::MONO, &[1.0f64; 480], 480, |b| t.process(b));
+        let y = render(
+            ChannelCount::MONO,
+            ChannelCount::MONO,
+            &[1.0f64; 480],
+            480,
+            |_, b| t.process(b).unwrap(),
+        );
         for (n, u) in [(100, u100), (300, u300)] {
             let want = 1.0 - 0.6 * (1.0 - u) / 2.0;
             assert!((y[n] - want).abs() < 1e-12, "{wave:?} at {n}: {}", y[n]);

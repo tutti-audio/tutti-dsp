@@ -19,7 +19,6 @@ pub use levels::FoldLevels;
 
 /// Which end of a fold a [`FoldError`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum FoldEnd {
     /// The map being read.
     Source,
@@ -108,7 +107,8 @@ pub enum FoldError {
     },
 }
 
-/// A source channel's gain into a destination channel, and the pair of them.
+/// One connection of a [`Fold`]: destination channel `to` receives source channel `from` times
+/// `gain`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Edge {
     /// The source channel.
@@ -146,8 +146,8 @@ type Rows = Vec<Vec<(usize, f64)>>;
 ///   else the front pair; any other overhead speaker into the front speaker on its side. The LFE is
 ///   omitted unless the destination has one or [`FoldLevels::lfe`] sends it to the front pair. This is
 ///   the ITU-R BS.775 downmix for a stereo destination. For any other destination (5.1 to quad, 7.1.4
-///   to 7.1) the same table applies, and the choice of nearest speaker is this crate's own: no standard
-///   fixes it. A side or rear speaker whose counterpart the *source* lacks and the destination has is
+///   to 7.1) the same table applies, and the choice of nearest speaker is a convention of this crate.
+///   BS.775 covers only the stereo downmix of 5.1. A side or rear speaker whose counterpart the *source* lacks and the destination has is
 ///   moved there at gain 1 (a pure reposition, so 5.1 to quad keeps its surrounds at full level).
 /// - **A lone centre channel** (a mono source) feeds the destination's centre if it has one, else its
 ///   front left and right, each at gain 1.
@@ -181,15 +181,21 @@ type Rows = Vec<Vec<(usize, f64)>>;
 /// # Examples
 ///
 /// ```
-/// use tutti_buffers::{ChannelMap, SoundSystem};
+/// use tutti_buffers::{Block, ChannelMap, Planes, PlanesMut, SoundSystem};
 /// use tutti_dsp_spatial::Fold;
 ///
 /// let fold = Fold::<f64>::between(&ChannelMap::from(SoundSystem::Surround51), &ChannelMap::STEREO)
 ///     .unwrap();
 ///
 /// // Only the centre active: both sides get it at -3 dB.
+/// let input = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]; // one frame of six channels
 /// let mut out = [0.0; 2];
-/// fold.frame(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0], &mut out);
+/// let mut block = Block::new(
+///     Planes::new(&input, fold.src()).unwrap(),
+///     PlanesMut::new(&mut out, fold.dst()).unwrap(),
+/// )
+/// .unwrap();
+/// fold.process(&mut block).unwrap();
 /// assert_eq!(out, [core::f64::consts::FRAC_1_SQRT_2; 2]);
 /// ```
 ///
@@ -483,17 +489,23 @@ impl<F: Float> Fold<F> {
     ///
     /// # Examples
     ///
-    /// The right channel of a stereo pair, to both sides of a stereo bus:
+    /// The right channel of a stereo pair, to both sides of a stereo pair:
     ///
     /// ```
-    /// use tutti_buffers::ChannelCount;
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
     /// use tutti_dsp_spatial::{Edge, Fold};
     ///
     /// let edge = |to| Edge { from: 1, to, gain: 1.0 };
     /// let fold = Fold::<f32>::from_edges(ChannelCount::STEREO, ChannelCount::STEREO, &[edge(0), edge(1)])
     ///     .unwrap();
+    /// let input = [0.25, 0.75]; // one frame of two channels
     /// let mut out = [0.0; 2];
-    /// fold.frame(&[0.25, 0.75], &mut out);
+    /// let mut block = Block::new(
+    ///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+    ///     PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// fold.process(&mut block).unwrap();
     /// assert_eq!(out, [0.75, 0.75]);
     /// ```
     pub fn from_edges(
@@ -650,32 +662,6 @@ impl<F: Float> Fold<F> {
             src: self.src,
             rows,
         })
-    }
-
-    /// Folds one frame on raw slices: `src` has [`src`](Self::src) samples and `dst` [`dst`](Self::dst),
-    /// and every `dst` sample is written. Allocation-free. Each output is exactly what
-    /// [`process`](Self::process) writes for that frame.
-    ///
-    /// The widths are a precondition, debug-asserted and not checked in a release build: a `dst` of
-    /// another width leaves samples unwritten or the call panics.
-    ///
-    /// # Panics
-    ///
-    /// A `src` shorter than the source width panics at the index it reads.
-    pub fn frame(&self, src: &[F], dst: &mut [F]) {
-        debug_assert_eq!(src.len(), self.src.count(), "source width");
-        debug_assert_eq!(dst.len(), self.rows.len(), "destination width");
-        for (row, out) in self.rows.iter().zip(dst) {
-            *out = match **row {
-                [] => F::ZERO,
-                [(c, g)] if g == F::ONE => src[usize::from(c)],
-                [(c, g), ref rest @ ..] => {
-                    rest.iter().fold(g * src[usize::from(c)], |acc, &(c, g)| {
-                        acc + g * src[usize::from(c)]
-                    })
-                }
-            };
-        }
     }
 
     /// Folds the block's input into its output: output channel `j` is the sum of its row's gains times

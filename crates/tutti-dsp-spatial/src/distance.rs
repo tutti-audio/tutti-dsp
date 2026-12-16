@@ -1,10 +1,10 @@
-//! [`Distance`]: a source heard at a distance through the time its sound takes, the level it loses
+//! [`Distance`]: a source at a distance, simulated by the time its sound takes, the level it loses
 //! and, if asked, the highs the air takes.
 
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode};
+use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, MAX_CAPACITY};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{OnePole, OnePoleState, ring};
@@ -15,8 +15,7 @@ use tutti_units::{
 /// The frames a delay's two-tap linear read spreads an echo over, taken beyond the delay itself.
 const SPREAD: usize = 2;
 
-/// The distance at which a [`Distance`]'s level is 1: at least 1 mm, because the level is this over
-/// the distance.
+/// The distance, at least 1 mm, at which a [`Distance`] passes the input at full level.
 ///
 /// # Examples
 ///
@@ -58,6 +57,17 @@ pub enum DistanceError {
     /// distance.
     #[error("the slew must be finite and above zero, not {0}")]
     Slew(f64),
+    /// A farthest distance whose delay does not fit the longest line: the line holds `capacity`
+    /// frames and `max` is `frames` frames of delay at the speed and rate given.
+    #[error(
+        "a farthest distance of {frames} frames of delay is more than the {capacity} a line holds"
+    )]
+    TooLong {
+        /// The frames a line would need: the delay at the farthest distance, and one more.
+        frames: usize,
+        /// The longest line, [`MAX_CAPACITY`].
+        capacity: Samples,
+    },
 }
 
 /// What a [`Distance`] is built for.
@@ -112,7 +122,7 @@ impl DistanceDesign {
 }
 
 /// The cutoff of the air at distance `r` metres for the cutoff `absorption` at `reference` metres:
-/// `fc_ref r_ref / max(r, r_ref)`, held to Nyquist.
+/// `fc_ref r_ref / max(r, r_ref)`, limited to Nyquist.
 fn air_cutoff(absorption: Option<Hz>, reference: f64, rate: SampleRate, r: f64) -> Option<Hz> {
     absorption.map(|at_reference| {
         let near = r.max(reference);
@@ -120,12 +130,15 @@ fn air_cutoff(absorption: Option<Hz>, reference: f64, rate: SampleRate, r: f64) 
     })
 }
 
-/// A source at a distance, per channel: the input delayed by `r / c` (the distance over the speed of
-/// the wave), scaled by `r_ref / max(r, r_ref)` (the inverse-distance law, 6 dB a doubling, held at
-/// 1 inside the reference so a near source is not boosted), and optionally low-passed by the air.
+/// Simulates a sound source at a changing distance from the listener, per channel: the input delayed by
+/// `r / c` (the distance over the speed of the wave), scaled by `r_ref / max(r, r_ref)` (the
+/// inverse-distance law, 6 dB a doubling, limited to 1 inside the reference so a near source is not
+/// boosted), and optionally low-passed by the air. Moving the distance produces the Doppler effect.
 ///
 /// **Absorption** is a one-pole low-pass (DC gain 1) whose cutoff at distance `r` is
 /// `fc_ref r_ref / max(r, r_ref)`: the cutoff `fc_ref` at the reference, and falling with the level.
+/// That law is this crate's design; it is not taken from a standard (the absorption of air by ISO
+/// 9613-1 has another shape).
 ///
 /// **Doppler is the delay's own motion** (Julius O. Smith, *Physical Audio Signal Processing*,
 /// "Doppler Effect"). The distance is the length of the path of the sound that arrives now, and the
@@ -140,10 +153,17 @@ fn air_cutoff(absorption: Option<Hz>, reference: f64, rate: SampleRate, r: f64) 
 /// length a distance sent every block is the straight lines between them, which is the constant
 /// speed's Doppler, and any cut of the stream into blocks renders the same bits.
 ///
-/// The delay is musical, not processing latency: the latency is none.
+/// The delay is part of the effect and is not reported as latency: the latency is none.
 ///
-/// A channel whose line was pushed a NaN or an infinity is reset after the block that wrote it.
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+/// If a NaN or an infinity enters a channel's delay line, the line and the air are cleared at the end
+/// of that block, so the damage is limited to that block. Everything is allocated in
+/// [`new`](Self::new); [`process`](Self::process) allocates nothing.
+///
+/// # Denormals
+///
+/// In `f32` the air's one-pole can stay in the subnormal range long after the input stops, which is
+/// slow on many CPUs. Wrap the render in `flush_denormals::with_no_denormals`, as the filters of
+/// `tutti-dsp-section` ask.
 ///
 /// # Examples
 ///
@@ -190,12 +210,13 @@ pub struct Distance<F> {
 }
 
 impl<F: Float> Distance<F> {
-    /// A silent source of `width` channels at the reference distance, heard at `rate`. Allocates:
-    /// build it on the control side.
+    /// A silent source of `width` channels at the reference distance, at `rate`. Allocates.
     ///
     /// # Errors
     ///
-    /// [`DistanceError::Slew`] for a slew that is not finite and above zero.
+    /// [`DistanceError::Slew`] for a slew that is not finite and above zero, and
+    /// [`DistanceError::TooLong`] for a farthest distance whose delay is longer than the longest
+    /// delay line ([`MAX_CAPACITY`]: about 120 km of sound in air at 48 kHz).
     pub fn new(
         width: ChannelCount,
         rate: SampleRate,
@@ -206,7 +227,14 @@ impl<F: Float> Distance<F> {
         }
         let speed = design.speed.get();
         let frames = <f64 as Real>::ceil(design.max.get() / speed * rate.get()) as usize;
-        let line = DelayLine::new(Samples::new(frames.saturating_add(1)));
+        let needed = frames.saturating_add(1);
+        if needed > MAX_CAPACITY.get() {
+            return Err(DistanceError::TooLong {
+                frames: needed,
+                capacity: MAX_CAPACITY,
+            });
+        }
+        let line = DelayLine::new(Samples::new(needed));
         Ok(Self {
             rate,
             speed,
@@ -227,14 +255,11 @@ impl<F: Float> Distance<F> {
         ChannelCount::clamped(self.lines.len())
     }
 
-    /// Aims at `distance`, held to the design's farthest. It is reached in the design's glide or in
-    /// the frames that keep the delay at its slew, whichever is longer; aiming at the target already
-    /// set leaves the ramp as it is. No allocation.
+    /// Sets the target to `distance`, limited to the design's farthest. The distance moves there in
+    /// the design's glide or in the frames that keep the delay at its slew, whichever is longer; a
+    /// target equal to the one already set leaves the ramp as it is. No allocation.
     pub fn retarget(&mut self, distance: Metres) {
         let to = distance.get().min(self.max);
-        if to == self.distance.target() {
-            return;
-        }
         let frames = (to - self.distance.now()).abs() / self.speed * self.rate.get();
         // `as` saturates, so a distance that cannot be reached in a `usize` of frames is the longest.
         let by_slew = <f64 as Real>::ceil(frames / self.slew) as usize;
@@ -242,7 +267,7 @@ impl<F: Float> Distance<F> {
             .retarget_in(to, Samples::new(by_slew.max(self.glide.get())));
     }
 
-    /// Rests the distance on its target now, so a first distance sounds whole.
+    /// Moves the distance to its target at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
         self.distance.jump_to_target();
     }
@@ -262,7 +287,7 @@ impl<F: Float> Distance<F> {
     }
 
     /// How long the output rings after the input stops, until it is
-    /// [`TAIL_FLOOR`] down, for the distance it is aimed at or is moving from, whichever is farther:
+    /// [`TAIL_FLOOR`] down, for the distance it moves to or from, whichever is farther:
     /// the delay, the frames of a read and the air's ring-out at that distance.
     #[must_use]
     pub fn tail(&self) -> Tail {
@@ -270,7 +295,7 @@ impl<F: Float> Distance<F> {
         self.tail_at(Metres::clamped(farther))
     }
 
-    /// The tail of a source at `distance` (held to the design's farthest), as [`tail`](Self::tail)
+    /// The tail of a source at `distance` (limited to the design's farthest), as [`tail`](Self::tail)
     /// answers for it.
     #[must_use]
     pub fn tail_at(&self, distance: Metres) -> Tail {

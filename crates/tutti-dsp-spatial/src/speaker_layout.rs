@@ -5,16 +5,15 @@
 //! plane, a triplet on a sphere) weighted by gains, `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is
 //! `g = L⁻¹ p` with the speakers' vectors as the columns of `L`. The base the source lies inside is the
 //! one whose gains are all non-negative, and the gains are scaled to unit power (`Σ g² = 1`) so a
-//! source keeps its loudness wherever it sits. A layout with height is cut into non-overlapping
-//! triplets, the facets of the convex hull of the speakers' vectors, seen from the listener at the
+//! source keeps its loudness wherever it sits. Which bases a layout is cut into is this crate's choice:
+//! a layout with height is cut into non-overlapping triplets, the facets of the convex hull of the speakers' vectors, seen from the listener at the
 //! origin.
 
 use alloc::vec::Vec;
 
-use libm::sqrt;
 use tutti_buffers::{MAX_CHANNELS, SoundSystem};
 use tutti_dsp_interpolation::{Lerp, lerp};
-use tutti_units::Direction;
+use tutti_units::{Direction, Real};
 
 use crate::direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 
@@ -25,8 +24,8 @@ pub enum LayoutError {
     /// No speaker.
     #[error("a layout has at least one speaker")]
     Empty,
-    /// More speakers than a bus holds ([`MAX_CHANNELS`]).
-    #[error("{count} speakers is more than the {MAX_CHANNELS} a bus holds")]
+    /// More speakers than [`MAX_CHANNELS`] (16).
+    #[error("{count} speakers is more than the {MAX_CHANNELS} a layout holds")]
     TooMany {
         /// The speakers given.
         count: usize,
@@ -51,13 +50,14 @@ impl From<DirectionSetError> for LayoutError {
             DirectionSetError::Empty => Self::Empty,
             DirectionSetError::TooMany { count, .. } => Self::TooMany { count },
             DirectionSetError::Coincident { first, second } => Self::Coincident { first, second },
-            _ => Self::Degenerate,
+            DirectionSetError::Degenerate => Self::Degenerate,
         }
     }
 }
 
-/// The speakers of a layout, up to the 16 a bus holds, and the pairs or triplets a source is panned
-/// between. Built once on the control side; [`gains`](Self::gains) allocates nothing.
+/// The speakers of a layout, at most [`MAX_CHANNELS`] (16), and the pairs or triplets (*bases*) a
+/// source is panned between. Built before audio processing starts; [`gains`](Self::gains) allocates
+/// nothing.
 ///
 /// A layout whose speakers all lie in one plane through the listener (a horizontal ring) is cut into
 /// *pairs* of neighbours and a source is panned by its direction in that plane (a source above a
@@ -150,7 +150,7 @@ impl SpeakerLayout {
     /// [`UncoveredDirection`] when no pair or triplet contains the direction.
     pub fn gains(&self, direction: Direction) -> Result<VbapGains, UncoveredDirection> {
         let solution = self.set.solve(direction)?;
-        let power = sqrt(
+        let power = <f64 as Real>::sqrt(
             solution.weights[..solution.arity]
                 .iter()
                 .map(|g| g * g)

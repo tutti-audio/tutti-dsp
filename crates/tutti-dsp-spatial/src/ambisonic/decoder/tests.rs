@@ -2,8 +2,8 @@ use tutti_buffers::{AmbisonicNormalization, AmbisonicOrder, AmbisonicOrdering, S
 use tutti_dsp_fixtures::noise;
 
 use super::*;
-use crate::ambisonic::AmbisonicEncoder;
-use crate::testing::render;
+use crate::ambisonic::{AmbisonicEncoder, Harmonics};
+use tutti_dsp_fixtures::render;
 use tutti_units::Samples;
 
 fn format(order: u8) -> AmbisonicFormat {
@@ -86,15 +86,15 @@ fn legendre(n: usize, x: f64) -> f64 {
 fn feeds(decoder: &AmbisonicDecoder, source: Direction) -> Vec<f64> {
     let f = decoder.format();
     let mut encoder = AmbisonicEncoder::new(f, source, Samples::new(1)).unwrap();
-    let encoded = render(ChannelCount::MONO, f.channels(), &[1.0; 4], 4, |b| {
-        encoder.process(b)
+    let encoded = render(ChannelCount::MONO, f.channels(), &[1.0; 4], 4, |_, b| {
+        encoder.process(b).unwrap()
     });
     let decoded = render(
         f.channels(),
         ChannelCount::clamped(decoder.speakers()),
         &encoded,
         4,
-        |b| decoder.process(b),
+        |_, b| decoder.process(b).unwrap(),
     );
     (0..decoder.speakers()).map(|s| decoded[s * 4]).collect()
 }
@@ -249,7 +249,7 @@ fn energy_vector(layout: &SpeakerLayout, g: &[f64]) -> ([f64; 3], f64) {
 /// closed by speakers of its own plane.
 #[test]
 fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
-    let probes = quadrature();
+    let probes = reference_quadrature();
     for closed in [cube(), octahedron(), icosahedron()] {
         assert!(imaginary(&closed, &probes).is_empty());
     }
@@ -279,6 +279,72 @@ fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
     assert!(probes.iter().all(|&(d, _)| closed.gains(d).is_ok()));
 }
 
+/// The 4 x 16 product rule of the decoder, derived here and not read from it: the Gauss-Legendre
+/// nodes are the roots of `P4(x) = (35 x^4 - 30 x^2 + 3) / 8` by Newton's method and the weights are
+/// `2 / ((1 - x^2) P4'(x)^2)`, which sum to 2; the bearings are 16 equal steps offset by half a step.
+/// Each point's weight is its share of the sphere, so they sum to 1.
+fn reference_quadrature() -> Vec<(Direction, f64)> {
+    let p = |x: f64| (35.0 * x.powi(4) - 30.0 * x * x + 3.0) / 8.0;
+    let dp = |x: f64| (140.0 * x.powi(3) - 60.0 * x) / 8.0;
+    let mut points = Vec::new();
+    for i in (1..=4).rev() {
+        let mut x = (core::f64::consts::PI * (f64::from(i) - 0.25) / 4.5).cos();
+        for _ in 0..50 {
+            x -= p(x) / dp(x);
+        }
+        let weight = 2.0 / ((1.0 - x * x) * dp(x) * dp(x));
+        for k in 0..16 {
+            let azimuth = (f64::from(k) + 0.5) * 360.0 / 16.0;
+            points.push((
+                Direction::new(
+                    Azimuth::new(azimuth).wrap(),
+                    Elevation::new(x.asin().to_degrees()).unwrap(),
+                ),
+                weight / 2.0 / 16.0,
+            ));
+        }
+    }
+    points
+}
+
+/// The rule's own figures: its weights sum to 1 over the sphere, and it integrates the products of two
+/// harmonics of order 3 exactly, `sum w Y_i Y_j = delta_ij / (2 n + 1)` in SN3D (the mean of `Y_i Y_j`
+/// over the sphere, from the AmbiX normalisation), and the decoder's virtual speakers are its points.
+#[test]
+fn the_quadrature_integrates_the_products_of_harmonics_of_order_three_exactly() {
+    for rule in [quadrature(), reference_quadrature()] {
+        let total: f64 = rule.iter().map(|&(_, w)| w).sum();
+        assert!((total - 1.0).abs() < 1e-14, "weights sum to {total}");
+        let harmonics: Vec<_> = rule
+            .iter()
+            .map(|&(d, _)| Harmonics::new(format(3), d).unwrap())
+            .collect();
+        for i in 0..16 {
+            for j in 0..16 {
+                let product: f64 = rule
+                    .iter()
+                    .zip(&harmonics)
+                    .map(|(&(_, w), y)| w * y.as_slice()[i] * y.as_slice()[j])
+                    .sum();
+                let want = if i == j {
+                    1.0 / f64::from(2 * degree_of(i) + 1)
+                } else {
+                    0.0
+                };
+                assert!((product - want).abs() < 1e-13, "({i}, {j}): {product}");
+            }
+        }
+    }
+    // The decoder's virtual speakers are the reference's: the same directions and weights.
+    let (mine, reference) = (quadrature(), reference_quadrature());
+    assert_eq!(mine.len(), reference.len());
+    for ((a, wa), (b, wb)) in mine.iter().zip(&reference) {
+        assert!((wa - wb).abs() < 1e-14);
+        let (u, v) = (unit_vector(*a), unit_vector(*b));
+        assert!(dot(u, v) > 1.0 - 1e-12, "{a:?} against {b:?}");
+    }
+}
+
 /// The decoder of an open layout is the sampling rule over the quadrature's virtual speakers, panned by
 /// the VBAP gains over the real speakers and an imaginary one at the nadir, whose gains are dropped:
 /// each row is `Σ_q w_q g_q,s (2n + 1) Y(q) / scale` by the definition.
@@ -292,11 +358,15 @@ fn the_rows_of_an_open_layout_are_the_virtual_decode_panned_with_the_imaginary_g
     assert_eq!(decoder.speakers(), real.len());
     for (s, _) in real.directions().iter().enumerate() {
         for c in 0..16 {
-            let want: f64 = quadrature()
+            let n = f64::from(degree_of(c));
+            let want: f64 = reference_quadrature()
                 .into_iter()
                 .map(|(q, w)| {
+                    let y = Harmonics::new(format(3), q).unwrap();
                     augmented.gains(q).unwrap().as_slice()[s]
-                        * virtual_row(format(3), q, w).unwrap()[c]
+                        * w
+                        * (2.0 * n + 1.0)
+                        * y.as_slice()[c]
                 })
                 .sum();
             assert!(

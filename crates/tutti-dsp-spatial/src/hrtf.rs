@@ -3,7 +3,7 @@
 //!
 //! The response of each ear to a source at a direction is a head-related impulse response (HRIR); its
 //! Fourier transform is the head-related transfer function (HRTF). A set holds the pair measured at
-//! each of a number of directions. A source between them is heard through a blend of the responses at
+//! each of a number of directions. A source between them is rendered through a blend of the responses at
 //! the vertices of the pair or triplet it lies in, with the coordinates of the direction in that base
 //! scaled to sum to 1 (the base of [`DirectionSet`]: the facets of the convex hull of the measured
 //! directions). Convolution is linear, so the blend of the responses is the blend of the convolutions:
@@ -18,7 +18,7 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut
 use tutti_dsp_fir::{Convolver, ConvolverError, FftFloat, PartitionedResponse};
 use tutti_dsp_interpolation::{Ramp, WindowedSinc, lerp};
 use tutti_dsp_window::CosineWindow;
-use tutti_units::{Direction, Latency, SampleRate, Samples, Tail};
+use tutti_units::{Direction, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 
@@ -96,12 +96,12 @@ fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
         return ir.to_vec();
     };
     let reach = kernel.half_width();
-    let frames = libm::ceil(ir.len() as f64 * ratio) as usize;
+    let frames = <f64 as Real>::ceil(ir.len() as f64 * ratio) as usize;
     (0..frames)
         .map(|j| {
             let t = j as f64 / ratio;
-            let first = libm::ceil(t - reach).max(0.0) as usize;
-            let last = (libm::floor(t + reach) as usize).min(ir.len().saturating_sub(1));
+            let first = <f64 as Real>::ceil(t - reach).max(0.0) as usize;
+            let last = (<f64 as Real>::floor(t + reach) as usize).min(ir.len().saturating_sub(1));
             // The kernel is normalised for a cutoff at or under 1 in input samples, and a lower rate
             // has narrowed it by `ratio`: the sum is the interpolation at the input's rate.
             (first..=last)
@@ -114,7 +114,7 @@ fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
 /// The impulse responses of both ears at each of a set of directions, transformed for convolution at
 /// the rate they are played at and shared by every [`HrtfBinaural`] built from it.
 ///
-/// A set is built on the control side: it holds the partitioned spectra of every response
+/// A set allocates when it is built, before audio processing starts: it holds the partitioned spectra of every response
 /// (`PartitionedResponse` of `tutti-dsp-fir`, zero latency), and the [`DirectionSet`] of the measured
 /// directions that finds the base a source lies in. A set holds up to [`DirectionSet::MAX`]
 /// measurements: its size sets the memory of the spectra and the cost of finding a base (one dot
@@ -228,26 +228,22 @@ struct Voice<F: Float + FftFloat> {
     measurement: usize,
 }
 
-/// A mono source at a direction, heard through an [`HrtfSet`]: the input convolved with the response of
+/// A mono source at a direction, rendered through an [`HrtfSet`]: the input convolved with the response of
 /// each ear at the direction, the blend of the responses of the measurements around it.
 ///
 /// **Direction.** [`retarget`](Self::retarget) finds the base (a pair or triplet of measurements) the
-/// direction lies in and aims at the weights of its vertices, which glide there from the weights in
+/// direction lies in and sets the weights of its vertices as the target, which glide there from the weights in
 /// force over the `steps` the renderer was built with: the output is the sum over the vertices of the
 /// vertex's convolution times its weight, so the output moves from one filter to the next with no
 /// jump. A vertex whose weight is zero is not mixed.
 ///
-/// **A pool of voices.** The renderer holds nine pairs of convolvers (fewer for a set of fewer
-/// measurements), not one for each measurement: a move after a finished glide, and one more made
-/// inside it, leave nine measurements with weight at most. Each
-/// pair hears the whole input, and a vertex that joins the blend takes a pair that has no weight and
-/// points it at the vertex's responses with `Convolver::swap_response` of `tutti-dsp-fir`, which
-/// leaves the pair's output the convolution of everything heard with the new responses. So a vertex
-/// that joins is exact from the call to [`retarget`](Self::retarget) that gives it weight, with no
-/// replay of the input, and memory does not grow with the set. Moves made faster than the glide, each
-/// inside the one before, pile up vertices that are still fading out; when every voice has weight, the
-/// fading vertex with the least loses it at once (its weight steps to zero) and its voice is the new
-/// vertex's.
+/// **Moving quickly.** Moving the source quickly can fade out up to nine responses at once; the
+/// renderer's memory does not grow with the set (it holds nine pairs of convolvers, fewer for a set
+/// of fewer measurements). A vertex that joins the blend is exact from the call to
+/// [`retarget`](Self::retarget) that gives it weight, with no replay of the input. Moves made faster
+/// than the glide, each inside the one before, pile up vertices that are still fading out; when all
+/// nine have weight, the fading vertex with the least loses it at once (its weight steps to zero) and
+/// its place is the new vertex's.
 ///
 /// The output is the exact convolution of the input with the blended responses (see `HrtfSet`): `y = Σ_k
 /// w_k (x * h_k)` per ear. It has no latency, and rings for the response's length. Any cut of the
@@ -256,6 +252,41 @@ struct Voice<F: Float + FftFloat> {
 /// `ir_len + 2 * partition` frames after the last one.
 ///
 /// Everything is allocated in [`new`](Self::new); nothing after that is.
+///
+/// # Examples
+///
+/// Two measurements, each ear a delta of one gain; a source at the first one's direction is heard
+/// through its responses:
+///
+/// ```
+/// use std::sync::Arc;
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_spatial::{HrtfBinaural, HrtfMeasurement, HrtfSet};
+/// use tutti_units::{Azimuth, Direction, Elevation, SampleRate, Samples};
+///
+/// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+/// let loud = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// let quiet = [0.5f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// let measurements = [
+///     HrtfMeasurement { direction: at(30.0), left: &loud, right: &quiet },
+///     HrtfMeasurement { direction: at(-30.0), left: &quiet, right: &loud },
+/// ];
+/// let rate = SampleRate::HZ_48000;
+/// let set = Arc::new(HrtfSet::<f32>::new(&measurements, rate, rate, Samples::new(8)).unwrap());
+/// let mut renderer = HrtfBinaural::new(&set, at(30.0), Samples::new(16)).unwrap();
+///
+/// let mut input = [0.0f32; 16];
+/// input[0] = 1.0;
+/// let mut output = [0.0f32; 2 * 16];
+/// let mut block = Block::new(
+///     Planes::mono(&input),
+///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+/// )
+/// .unwrap();
+/// renderer.process(&mut block).unwrap();
+/// assert!((output[0] - 1.0).abs() < 1e-5); // left ear
+/// assert!((output[16] - 0.5).abs() < 1e-5); // right ear
+/// ```
 #[derive(Debug)]
 pub struct HrtfBinaural<F: Float + FftFloat> {
     set: Arc<HrtfSet<F>>,
@@ -270,11 +301,12 @@ pub struct HrtfBinaural<F: Float + FftFloat> {
 
 impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// A silent renderer of `set` placed at `direction`, whose weights glide to another direction's
-    /// in `steps` frames. Allocates: build it on the control side.
+    /// in `steps` frames. Allocates.
     ///
     /// # Errors
     ///
-    /// [`UncoveredDirection`] when no base of the set contains `direction`.
+    /// [`UncoveredDirection`] when no base of the set contains `direction` or its azimuth is NaN or
+    /// infinite.
     pub fn new(
         set: &Arc<HrtfSet<F>>,
         direction: Direction,
@@ -360,14 +392,13 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         Ok(())
     }
 
-    /// Aims at `direction`: the weights glide there from where they are. Aiming at the direction
-    /// already set leaves the glide as it is. A vertex that joins the blend takes a voice with no weight
-    /// (see the type's docs). No allocation.
+    /// Sets the target to `direction`: the weights glide there from where they are. A direction equal
+    /// to the one already set leaves the glide as it is. No allocation.
     ///
     /// # Errors
     ///
-    /// [`UncoveredDirection`] when no base of the set contains the direction; the renderer keeps
-    /// its target.
+    /// [`UncoveredDirection`] when no base of the set contains the direction or its azimuth is NaN or
+    /// infinite; the renderer keeps its target.
     pub fn retarget(&mut self, direction: Direction) -> Result<(), UncoveredDirection> {
         self.weigh(direction)?;
         if self.next == self.to {
@@ -384,7 +415,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         Ok(())
     }
 
-    /// Lands on the direction it glides to now.
+    /// Moves to the direction it glides to now, skipping the rest of the glide.
     pub fn jump_to_target(&mut self) {
         self.from.copy_from_slice(&self.to);
         self.blend = Ramp::new(1.0).steps(self.steps);

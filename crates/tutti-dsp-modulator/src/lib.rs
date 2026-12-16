@@ -1,6 +1,6 @@
-//! Modulators, as in Udo Zölzer (ed.), *DAFX* (chapter "Modulators and demodulators") and Vadim
-//! Zavalishin, *The Art of VA Filter Design* (section 10.12, "Frequency shifter"): a signal changed
-//! by a second one.
+//! Modulators, as in Udo Zölzer (ed.), *DAFX* (chapter "Modulators and demodulators") and the
+//! "Frequency shifter" of Vadim Zavalishin, *The Art of VA Filter Design*: a signal changed by a
+//! second one.
 //!
 //! - [`Tremolo`] multiplies the input by a gain that an LFO moves between unity and `1 - |depth|`; a
 //!   negative depth swings it the other way.
@@ -12,7 +12,7 @@
 //!   single-sideband modulation of the quadrature pair of
 //!   [`PhaseSplitter`](tutti_dsp_recursive_design::PhaseSplitter). Within
 //!   [`quadrature_band`](tutti_dsp_recursive_design::quadrature_band) the sideband it should not make
-//!   is at most `sin(QUADRATURE_ERROR / 2)` of the wanted one (-44 dB), where
+//!   is at most `tan(QUADRATURE_ERROR / 2)` of the wanted one (-44 dB), where
 //!   [`QUADRATURE_ERROR`](tutti_dsp_recursive_design::QUADRATURE_ERROR) is the splitter's phase error.
 //!
 //! A tremolo's and an auto-pan's LFO is the closed form of its wave at each frame, and a carrier's phase
@@ -21,7 +21,42 @@
 //! was built with; a carrier's or a shift's frequency is not ramped, because a change of frequency
 //! bends the phase's slope and never jumps it.
 //!
+//! The frequency shifter's two all-pass chains are direct-form sections: in `f32` their output can
+//! stay in the subnormal range long after the input stops, which is slow on many CPUs. Wrap the
+//! render in `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask. The
+//! tremolo, the auto-pan and the ring modulator have no state that decays.
+//!
 //! The crate is `no_std` and uses `alloc` for the per-channel states.
+//!
+//! # Examples
+//!
+//! A tremolo at half depth scales a block of 0.5 by a gain that starts at three quarters:
+//!
+//! ```
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_modulator::{Tremolo, TremoloControls};
+//! use tutti_dsp_oscillator::LfoWave;
+//! use tutti_units::{SampleRate, Samples};
+//!
+//! let mut tremolo = Tremolo::new(
+//!     ChannelCount::STEREO,
+//!     SampleRate::HZ_48000,
+//!     LfoWave::Sine,
+//!     &TremoloControls::DEFAULT,
+//!     Samples::new(240),
+//! );
+//!
+//! let input = [0.5f32; 2 * 64];
+//! let mut output = [0.0f32; 2 * 64];
+//! let mut block = Block::new(
+//!     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+//!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+//! )
+//! .unwrap();
+//! tremolo.process(&mut block).unwrap();
+//! // The wave starts at zero, so the gain starts at `1 - depth / 2`: three quarters at half depth.
+//! assert!((output[0] - 0.375).abs() < 1e-6);
+//! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

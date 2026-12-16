@@ -71,15 +71,6 @@ impl Carrier {
     }
 }
 
-/// The longer of two tails: unbounded or unknown wins.
-fn longer(a: Tail, b: Tail) -> Tail {
-    match (a.samples(), b.samples()) {
-        (Some(x), Some(y)) => Tail::Finite(x.max(y)),
-        (None, _) => a,
-        (_, None) => b,
-    }
-}
-
 /// One channel's states of the two chains.
 type Pair<F> = (
     <InPhase<F> as Section>::State,
@@ -87,8 +78,8 @@ type Pair<F> = (
 );
 
 /// A frequency shifter of any width: every frequency of the input moved by a shift in hertz, up or
-/// down, by single-sideband modulation (Vadim Zavalishin, *The Art of VA Filter Design*, section
-/// 10.12, "Frequency shifter").
+/// down, by single-sideband modulation (as in the "Frequency shifter" of Vadim Zavalishin, *The Art
+/// of VA Filter Design*).
 ///
 /// A [`PhaseSplitter`] turns each channel into the analytic signal `I - jQ`, the pair of all-pass
 /// chains whose outputs are 90 degrees apart. With the carrier phase `theta[n] = 2 pi s n / fs` for the
@@ -101,18 +92,16 @@ type Pair<F> = (
 /// most 0.0061 of the wanted one (-44 dB). Outside that band the pair is not in quadrature and a
 /// sine there comes out as both sidebands.
 ///
-/// The name is not `FrequencyShifterBank`: the per-channel networks are independent but they are one
-/// effect over one carrier, not a bank of filters to index.
-///
 /// The carrier is shared by the channels, an [`Lfo`]'s exact phase count read as the ideal sine and
 /// cosine, so they stay in phase and any cut of the stream into blocks renders the same bits. A
 /// change of the shift, through zero too, bends the carrier's phase slope and never jumps it, so it
 /// needs no ramp. The network is a phase network,
 /// not a delay, so it has no latency; it rings for its slowest pole's decay ([`tail`](Self::tail)).
-/// A channel whose state a NaN or an infinity reached is reset after the block that wrote it.
+/// If a NaN or an infinity enters a channel's filter state, that state is cleared at the end of the
+/// block, so the damage is limited to that block.
 ///
-/// The chains are the splitter's named sections ([`InPhase`] and [`Quadrature`]), held by value and
-/// ticked a frame at a time. Everything is allocated in [`new`](Self::new).
+/// The chains are the splitter's sections ([`InPhase`] and [`Quadrature`]), ticked a frame at a
+/// time. Everything is allocated in [`new`](Self::new), which is the only call that allocates.
 ///
 /// # Examples
 ///
@@ -160,7 +149,7 @@ pub struct FrequencyShifter<F: Float + Lerp> {
 
 impl<F: Float + Lerp> FrequencyShifter<F> {
     /// A silent shifter of `width` channels at `sample_rate`, shifting by `controls`, the carrier at
-    /// phase 0. Allocates: build it on the control side.
+    /// phase 0. Allocates.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -177,9 +166,7 @@ impl<F: Float + Lerp> FrequencyShifter<F> {
             carrier: Carrier::new(controls.shift.finite_or(Hz::ZERO), sample_rate),
         }
     }
-}
 
-impl<F: Float + Lerp> FrequencyShifter<F> {
     /// The number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
@@ -210,10 +197,9 @@ impl<F: Float + Lerp> FrequencyShifter<F> {
     /// longer of its two chains' tails.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        longer(
-            self.in_phase.tail(TAIL_FLOOR),
-            self.quadrature.tail(TAIL_FLOOR),
-        )
+        self.in_phase
+            .tail(TAIL_FLOOR)
+            .max(self.quadrature.tail(TAIL_FLOOR))
     }
 
     /// Shifts channel `c` of the block's input into channel `c` of its output, every channel on the

@@ -3,9 +3,10 @@
 //!
 //! A source in direction `p` is the sum of the unit vectors of the directions of a *base* (a pair on a
 //! plane, a triplet on a sphere) weighted by coordinates, `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is
-//! `g = L⁻¹ p` with the vectors as the columns of `L` (Pulkki, "Virtual Sound Source Positioning Using
-//! Vector Base Amplitude Panning", JAES 45(6), 1997). The base the source lies inside is the one whose
-//! coordinates are all non-negative. A set with height is cut into non-overlapping triplets, the facets of
+//! `g = L⁻¹ p` with the vectors as the columns of `L` (the vector base amplitude panning of Pulkki,
+//! "Virtual Sound Source Positioning Using Vector Base Amplitude Panning", JAES 45(6), 1997). The base
+//! the source lies inside is the one whose coordinates are all non-negative. Which bases a set is cut
+//! into is this crate's choice: a set with height is cut into non-overlapping triplets, the facets of
 //! the convex hull of the vectors seen from the listener at the origin, found by inserting the vectors one
 //! at a time (`hull`), so the cost of building is quadratic in the set and nothing is searched at a
 //! source's direction but the bases themselves.
@@ -13,8 +14,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use libm::{atan2, cos, sin, sqrt};
-use tutti_units::Direction;
+use tutti_units::{Direction, Real};
 
 mod hull;
 
@@ -57,9 +57,9 @@ pub enum DirectionSetError {
 }
 
 /// A direction no base of the set contains: the source is outside the directions (behind a stereo pair,
-/// below a set with nothing under the listener).
+/// below a set with nothing under the listener), or its azimuth is NaN or infinite.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
-#[error("no pair or triplet contains the direction")]
+#[error("no pair or triplet contains the direction, or its azimuth is not finite")]
 pub struct UncoveredDirection {
     /// The direction asked for.
     pub direction: Direction,
@@ -69,6 +69,7 @@ pub struct UncoveredDirection {
 pub(crate) fn unit_vector(direction: Direction) -> [f64; 3] {
     let azimuth = direction.azimuth.to_radians().get();
     let elevation = direction.elevation.to_radians().get();
+    let (sin, cos) = (<f64 as Real>::sin, <f64 as Real>::cos);
     let flat = cos(elevation);
     [flat * cos(azimuth), flat * sin(azimuth), sin(elevation)]
 }
@@ -90,7 +91,7 @@ pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 pub(crate) fn norm(a: [f64; 3]) -> f64 {
-    sqrt(dot(a, a))
+    <f64 as Real>::sqrt(dot(a, a))
 }
 
 /// The inverse of the matrix whose columns are `a`, `b` and `c`, or `None` when they are
@@ -159,7 +160,7 @@ pub(crate) struct Solution {
 }
 
 /// Distinct directions around a listener and the pairs or triplets of them that a source is panned
-/// between. Built once on the control side; finding a source's base allocates nothing.
+/// between. Built before audio processing starts; finding a source's base allocates nothing.
 ///
 /// A set whose directions all lie in one plane through the listener (a horizontal ring) is cut into
 /// *pairs* of neighbours and a source is placed by its direction in that plane (a source above a
@@ -167,11 +168,12 @@ pub(crate) struct Solution {
 /// ring raised above the horizon) is one polygon, cut into triangles from its first corner. Any other
 /// set is cut into *triplets*.
 ///
-/// A set holds up to [`MAX`](Self::MAX) directions. The bound is the set the largest measured HRTF
-/// databases need, with room: databases of 440 (HUTUBS), 865 (RIEC), 1250 (CIPIC), 1680 (BiLi) and 2818
-/// (SADIE II) directions are the counts in the dataset table of "HRTF Field: Unifying Measured HRTF
-/// Magnitude Representation with Neural Fields" (arXiv:2210.15196), read for these counts; a [`SpeakerLayout`](crate::SpeakerLayout) is the set a bus holds,
-/// at most 16.
+/// A *base* is the pair (in a plane) or triplet (on a sphere) of directions that a source direction
+/// lies between.
+///
+/// A set holds up to [`MAX`](Self::MAX) directions, enough for the largest published HRTF measurement
+/// sets (440 to 2818 directions, as tabulated in "HRTF Field: Unifying Measured HRTF Magnitude
+/// Representation with Neural Fields", arXiv:2210.15196).
 ///
 /// # Examples
 ///
@@ -281,7 +283,7 @@ impl DirectionSet {
             .enumerate()
             .map(|(i, v)| {
                 let [x, y] = coordinates(*v);
-                (atan2(y, x), i)
+                (<f64 as Real>::atan2(y, x), i)
             })
             .collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -371,7 +373,7 @@ impl DirectionSet {
             .enumerate()
             .map(|(i, v)| {
                 let d = sub(*v, middle);
-                (atan2(dot(d, e2), dot(d, e1)), i as u32)
+                (<f64 as Real>::atan2(dot(d, e2), dot(d, e1)), i as u32)
             })
             .collect();
         order.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -419,6 +421,9 @@ impl DirectionSet {
     /// direction is near.
     pub(crate) fn solve(&self, direction: Direction) -> Result<Solution, UncoveredDirection> {
         let uncovered = UncoveredDirection { direction };
+        if !direction.azimuth.get().is_finite() {
+            return Err(uncovered);
+        }
         if self.directions.len() == 1 {
             return Ok(Solution {
                 vertices: [0; 3],

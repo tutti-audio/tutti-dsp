@@ -9,8 +9,10 @@
 use alloc::vec::Vec;
 
 use tutti_buffers::{AmbisonicFormat, AmbisonicNormalization, AmbisonicOrdering};
+use tutti_units::Real;
 
 use super::{FoldError, Rows};
+use crate::ambisonic::{degree_of, n3d_over_sn3d};
 
 /// The ACN index held by FuMa channel `i` (`W X Y Z R S T U V K L M N O P Q`).
 ///
@@ -46,11 +48,6 @@ const MAXN_SQUARED: [(u32, u32); 16] = [
     (8, 5),
 ];
 
-/// The degree `l` of ACN harmonic `n`: `⌊√n⌋`.
-fn degree(n: usize) -> usize {
-    n.isqrt()
-}
-
 /// A full-sphere normalization: the four whose scales over SN3D are defined for every harmonic.
 #[derive(Clone, Copy)]
 enum Scale {
@@ -77,11 +74,11 @@ impl Scale {
     fn over_sn3d(self, n: usize) -> f64 {
         let maxn = || {
             let (num, den) = MAXN_SQUARED[n];
-            libm::sqrt(f64::from(num) / f64::from(den))
+            <f64 as Real>::sqrt(f64::from(num) / f64::from(den))
         };
         match self {
             Self::Sn3d => 1.0,
-            Self::N3d => libm::sqrt((2 * degree(n) + 1) as f64),
+            Self::N3d => n3d_over_sn3d(degree_of(n)),
             Self::MaxN => maxn(),
             // FuMa is MaxN with W at -3 dB.
             Self::FuMa if n == 0 => maxn() * core::f64::consts::FRAC_1_SQRT_2,

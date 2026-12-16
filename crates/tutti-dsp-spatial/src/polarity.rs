@@ -13,8 +13,8 @@ pub struct ChannelOutOfRange {
     pub width: ChannelCount,
 }
 
-/// The channels of a width that [`process`](Self::process) inverts: `y = -x`, exactly, for every
-/// sample of an inverted channel, and a copy for the others.
+/// A set of channels whose sign is flipped (`y = -x`, exactly) when a block is processed, and which
+/// are copied unchanged otherwise.
 ///
 /// The inversion is a multiplication by -1 and nothing else: a zero stays a zero (of the other sign)
 /// and a NaN stays a NaN, and it is memoryless, so a block renders the same wherever the stream is
@@ -31,7 +31,7 @@ pub struct ChannelOutOfRange {
 /// assert!(flip_right.inverts(ChannelIndex::new(1).unwrap()));
 /// assert!(Polarity::new(ChannelCount::STEREO, [ChannelIndex::new(2).unwrap()]).is_err());
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Polarity {
     width: ChannelCount,
     /// Bit `c` is set when channel `c` is inverted; a width holds at most [`MAX_CHANNELS`] = 16.

@@ -2,20 +2,20 @@
 //! source through them.
 
 use tutti_buffers::{AmbisonicFormat, Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
-use tutti_units::{Direction, Latency, Samples, Tail};
+use tutti_units::{Direction, Latency, Real, Samples, Tail};
 
 use super::glide::Glide;
-use super::{AmbisonicFormatError, degree_of, scale};
+use super::{AmbisonicFormatError, NonFiniteAngle, degree_of, scale};
 
 /// The real SN3D spherical harmonics of `direction` up to `order`, in ACN order.
 ///
 /// `Y(n, m) = sqrt((2 - [m = 0]) (n - |m|)! / (n + |m|)!) P(n, |m|)(sin θ)` times `cos(|m| φ)` for
 /// `m >= 0` and `sin(|m| φ)` for `m < 0`, with `P` the associated Legendre function without the
 /// Condon-Shortley phase, by the upward recurrence in the degree.
-fn sn3d(order: u8, direction: Direction) -> [f64; MAX_CHANNELS] {
+pub(super) fn sn3d(order: u8, direction: Direction) -> [f64; MAX_CHANNELS] {
     let azimuth = direction.azimuth.to_radians().get();
     let elevation = direction.elevation.to_radians().get();
-    let (sin_el, cos_el) = (libm::sin(elevation), libm::cos(elevation));
+    let (sin_el, cos_el) = (<f64 as Real>::sin(elevation), <f64 as Real>::cos(elevation));
     let mut out = [0.0; MAX_CHANNELS];
     // `P(m, m) = (2m - 1)!! cos(el)^m`, kept across the `m` loop.
     let mut diagonal = 1.0;
@@ -40,19 +40,72 @@ fn sn3d(order: u8, direction: Direction) -> [f64; MAX_CHANNELS] {
             for j in (n - m + 1)..=(n + m) {
                 ratio /= f64::from(j);
             }
-            let norm = libm::sqrt(if m == 0 { 1.0 } else { 2.0 } * ratio) * p;
+            let norm = <f64 as Real>::sqrt(if m == 0 { 1.0 } else { 2.0 } * ratio) * p;
             let centre = usize::from(n) * usize::from(n) + usize::from(n);
-            out[centre + usize::from(m)] = norm * libm::cos(f64::from(m) * azimuth);
+            out[centre + usize::from(m)] = norm * <f64 as Real>::cos(f64::from(m) * azimuth);
             if m > 0 {
-                out[centre - usize::from(m)] = norm * libm::sin(f64::from(m) * azimuth);
+                out[centre - usize::from(m)] = norm * <f64 as Real>::sin(f64::from(m) * azimuth);
             }
         }
     }
     out
 }
 
+/// Why a [`Harmonics`] or an [`AmbisonicEncoder`] was not built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HarmonicsError {
+    /// A format other than ACN order with SN3D or N3D scaling.
+    #[error(transparent)]
+    Format(#[from] AmbisonicFormatError),
+    /// A direction with a NaN or an infinite azimuth.
+    #[error(transparent)]
+    NonFinite(#[from] NonFiniteAngle),
+}
+
+/// The factor over SN3D of each of the channels of `format`, by ACN index: a degree's scale repeats
+/// over its channels.
+fn scales(format: AmbisonicFormat) -> Result<[f64; MAX_CHANNELS], AmbisonicFormatError> {
+    let mut scales = [0.0; MAX_CHANNELS];
+    for (acn, s) in scales
+        .iter_mut()
+        .enumerate()
+        .take(format.channels().count())
+    {
+        *s = scale(format, degree_of(acn))?;
+    }
+    Ok(scales)
+}
+
+/// The spherical harmonics of `direction` up to `order` times `scales`, the channels past the
+/// order zero.
+///
+/// # Errors
+///
+/// [`NonFiniteAngle`] for a direction whose azimuth is not finite.
+fn scaled(
+    order: u8,
+    scales: &[f64; MAX_CHANNELS],
+    direction: Direction,
+) -> Result<Harmonics, NonFiniteAngle> {
+    if !direction.azimuth.get().is_finite() {
+        return Err(NonFiniteAngle);
+    }
+    let channels = (usize::from(order) + 1) * (usize::from(order) + 1);
+    let mut values = sn3d(order, direction);
+    for (v, s) in values.iter_mut().zip(scales).take(channels) {
+        *v *= s;
+    }
+    values[channels..].fill(0.0);
+    Ok(Harmonics { values, channels })
+}
+
 /// The spherical harmonics of a direction in a format: the gains a plane wave from that direction
 /// takes into each ambisonic channel.
+///
+/// The channels are in the AmbiX convention: ACN order, `acn = n² + n + m` for the degree `n` and
+/// index `m` in `-n..=n`, scaled SN3D (or N3D, SN3D times `sqrt(2n + 1)`). The first four are
+/// `1, y, z, x`, with `x` ahead, `y` to the left and `z` up: a source at azimuth `φ` (counter-clockwise
+/// from the front) and elevation `θ` has `y = sin φ cos θ`, `z = sin θ` and `x = cos φ cos θ`.
 ///
 /// # Examples
 ///
@@ -79,18 +132,10 @@ impl Harmonics {
     ///
     /// # Errors
     ///
-    /// [`AmbisonicFormatError`] for a format other than ACN order with SN3D or N3D scaling.
-    pub fn new(
-        format: AmbisonicFormat,
-        direction: Direction,
-    ) -> Result<Self, AmbisonicFormatError> {
-        let mut values = sn3d(format.order().get(), direction);
-        let channels = format.channels().count();
-        for (acn, v) in values.iter_mut().enumerate().take(channels) {
-            *v *= scale(format, degree_of(acn))?;
-        }
-        values[channels..].fill(0.0);
-        Ok(Self { values, channels })
+    /// [`HarmonicsError::Format`] for a format other than ACN order with SN3D or N3D scaling, and
+    /// [`HarmonicsError::NonFinite`] for a direction whose azimuth is NaN or infinite.
+    pub fn new(format: AmbisonicFormat, direction: Direction) -> Result<Self, HarmonicsError> {
+        Ok(scaled(format.order().get(), &scales(format)?, direction)?)
     }
 
     /// The values in ACN order.
@@ -132,6 +177,7 @@ impl Harmonics {
 #[derive(Clone, Debug)]
 pub struct AmbisonicEncoder {
     format: AmbisonicFormat,
+    scales: [f64; MAX_CHANNELS],
     glide: Glide<MAX_CHANNELS>,
 }
 
@@ -140,15 +186,18 @@ impl AmbisonicEncoder {
     ///
     /// # Errors
     ///
-    /// [`AmbisonicFormatError`] for a format other than ACN order with SN3D or N3D scaling.
+    /// [`HarmonicsError::Format`] for a format other than ACN order with SN3D or N3D scaling, and
+    /// [`HarmonicsError::NonFinite`] for a direction whose azimuth is NaN or infinite.
     pub fn new(
         format: AmbisonicFormat,
         direction: Direction,
         steps: Samples,
-    ) -> Result<Self, AmbisonicFormatError> {
-        let harmonics = Harmonics::new(format, direction)?;
+    ) -> Result<Self, HarmonicsError> {
+        let scales = scales(format)?;
+        let harmonics = scaled(format.order().get(), &scales, direction)?;
         Ok(Self {
             format,
+            scales,
             glide: Glide::new(harmonics.values, steps),
         })
     }
@@ -159,15 +208,20 @@ impl AmbisonicEncoder {
         self.format
     }
 
-    /// Glides to `direction` from where the glide is now. No allocation.
-    pub fn retarget(&mut self, direction: Direction) {
-        // The format was accepted by `new`, so its harmonics exist.
-        if let Ok(harmonics) = Harmonics::new(self.format, direction) {
-            self.glide.retarget(harmonics.values);
-        }
+    /// Sets the direction to `direction`, which the encoder glides to from where the glide is now over
+    /// its `steps`. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`NonFiniteAngle`] for a direction whose azimuth is NaN or infinite. The encoder is left as it
+    /// was.
+    pub fn retarget(&mut self, direction: Direction) -> Result<(), NonFiniteAngle> {
+        let harmonics = scaled(self.format.order().get(), &self.scales, direction)?;
+        self.glide.retarget(harmonics.values);
+        Ok(())
     }
 
-    /// Lands on the direction it glides to now.
+    /// Moves to the direction it glides to now, skipping the rest of the glide.
     pub fn jump_to_target(&mut self) {
         self.glide.jump_to_target();
     }

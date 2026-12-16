@@ -1,7 +1,7 @@
 use super::*;
-use crate::testing::{channel, render};
 use core::f64::consts::{FRAC_PI_4, TAU};
 use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{channel, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const STEREO: ChannelCount = ChannelCount::STEREO;
@@ -19,8 +19,8 @@ fn pan(wave: LfoWave, controls: &AutoPanControls) -> AutoPan {
 
 /// A source in both channels: the left and right outputs of each frame.
 fn gains(pan: &mut AutoPan, frames: usize) -> (Vec<f64>, Vec<f64>) {
-    let y = render(STEREO, &vec![1.0f64; 2 * frames], frames, |b| {
-        pan.process(b)
+    let y = render(STEREO, STEREO, &vec![1.0f64; 2 * frames], frames, |_, b| {
+        pan.process(b).unwrap()
     });
     (
         channel(&y, STEREO, 0).to_vec(),
@@ -85,22 +85,76 @@ fn a_channel_is_scaled_by_its_own_gain() {
     let mut p = pan(LfoWave::Sine, &controls(100.0, 1.0));
     let mut x = vec![0.0f64; 2 * 480];
     x[..480].fill(1.0);
-    let y = render(STEREO, &x, 480, |b| p.process(b));
+    let y = render(STEREO, STEREO, &x, 480, |_, b| p.process(b).unwrap());
     assert!(channel(&y, STEREO, 1).iter().all(|&v| v == 0.0));
     assert!((channel(&y, STEREO, 0)[360] - 1.0).abs() < 1e-12);
 }
 
+/// Any cut gives the bits of one call, with a retarget at a frame the cuts share (frame 100) and the
+/// depth ramp still in flight at the cut.
 #[test]
 fn any_cut_into_blocks_renders_the_same_bits() {
-    let x = tutti_dsp_fixtures::planar(2, 1_024);
+    let x = tutti_dsp_fixtures::planar(2, 200);
     let run = |cut: usize| {
-        let mut p = pan(LfoWave::Triangle, &controls(9.0, 0.8));
-        render(STEREO, &x, cut, |b| p.process(b))
+        let mut p = AutoPan::new(
+            RATE,
+            LfoWave::Triangle,
+            &controls(9.0, 0.2),
+            Samples::new(200),
+        );
+        render(STEREO, STEREO, &x, cut, |frames, b| {
+            if frames.start == 100 {
+                p.retarget(&controls(13.0, 1.0));
+            }
+            p.process(b).unwrap();
+        })
     };
-    let whole = run(1_024);
-    for cut in [1, 7, 64, 100, 512] {
+    // Two calls with the retarget between them.
+    let whole = run(100);
+    for cut in [1, 2, 4, 5, 10, 20, 25, 50] {
         assert_eq!(run(cut), whole, "cut {cut}");
     }
+}
+
+/// A depth sent again before every block is the target already set, so the ramp lands in `steps`.
+#[test]
+fn a_depth_sent_again_every_block_lands_in_the_steps() {
+    let mut p = AutoPan::new(RATE, LfoWave::Sine, &controls(100.0, 0.0), Samples::new(64));
+    let y = render(STEREO, STEREO, &vec![1.0f64; 2 * 128], 16, |_, b| {
+        p.retarget(&controls(100.0, 1.0));
+        p.process(b).unwrap();
+    });
+    for n in 63..128 {
+        let u = (TAU * 100.0 * n as f64 / 48_000.0).sin();
+        let theta = FRAC_PI_4 * (1.0 + u);
+        assert!(
+            (channel(&y, STEREO, 0)[n] - theta.cos()).abs() < 1e-12,
+            "frame {n}"
+        );
+    }
+}
+
+/// A rate that is not finite is not taken: the LFO runs on at the one it had.
+#[test]
+fn a_rate_that_is_not_finite_is_not_taken() {
+    let mut p = pan(LfoWave::Sine, &controls(100.0, 1.0));
+    for rate in [f64::NAN, f64::INFINITY] {
+        p.retarget(&controls(rate, 1.0));
+    }
+    let (_, r) = gains(&mut p, 480);
+    // A quarter of a cycle of the 100 Hz it had: hard right.
+    assert!((r[120] - 1.0).abs() < 1e-12);
+}
+
+/// A reset after a retarget is a fresh auto-pan at the new rate.
+#[test]
+fn reset_after_a_retarget_is_fresh_at_the_new_rate() {
+    let mut p = pan(LfoWave::Sine, &controls(40.0, 1.0));
+    p.retarget(&controls(90.0, 1.0));
+    let _ = gains(&mut p, 123);
+    p.reset();
+    let mut fresh = pan(LfoWave::Sine, &controls(90.0, 1.0));
+    assert_eq!(gains(&mut p, 200), gains(&mut fresh, 200));
 }
 
 /// A new depth is a line over the `steps` and lands on its target.
@@ -152,7 +206,9 @@ fn it_has_no_latency_and_no_tail() {
 #[test]
 fn constant_power_holds_in_f32() {
     let mut p = pan(LfoWave::Sine, &controls(11.0, 1.0));
-    let y = render(STEREO, &vec![1.0f32; 2 * 2_000], 256, |b| p.process(b));
+    let y = render(STEREO, STEREO, &vec![1.0f32; 2 * 2_000], 256, |_, b| {
+        p.process(b).unwrap()
+    });
     let (l, r) = (channel(&y, STEREO, 0), channel(&y, STEREO, 1));
     assert!(
         l.iter()

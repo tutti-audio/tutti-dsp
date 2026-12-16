@@ -7,31 +7,59 @@
 //!   [`Sine`](PanLaw::Sine)).
 //! - [`MidSide`] codes a left/right pair as mid and side, and [`StereoWidening`] scales the side.
 //!   [`Polarity`] inverts channels.
-//! - [`Distance`] is a source heard through the time its sound takes, the level it loses and the highs
-//!   the air takes: moving it is the Doppler effect.
-//! - [`SpeakerLayout`] cuts speakers into pairs or triplets and [`gains`](SpeakerLayout::gains) gives
-//!   the [`VbapGains`] that pan a source to a direction (vector base amplitude panning).
+//! - [`Distance`] simulates a source at a changing distance: it delays the input by the travel time,
+//!   attenuates it and, if asked, low-passes it for the air. Moving it is the Doppler effect.
+//! - [`SpeakerLayout`] cuts speakers into pairs or triplets, the *bases* a source direction lies
+//!   between, and [`gains`](SpeakerLayout::gains) gives the [`VbapGains`] that pan a source to a
+//!   direction (vector base amplitude panning).
 //! - [`Fold`] converts a signal of one [`ChannelMap`](tutti_buffers::ChannelMap) into another's, built
-//!   on the control side and applied to a block without allocating: the ITU-R BS.775 downmix and its
+//!   before audio processing starts and applied to a block without allocating: the ITU-R BS.775 downmix and its
 //!   upmix, the fold of one speaker layout into another, and the conversion of one ambisonic format
 //!   into another. [`Edge`]s place channels by index.
 //! - [`AmbisonicEncoder`], [`AmbisonicRotator`] and [`AmbisonicDecoder`] code a source into the
 //!   spherical harmonics of its direction (ACN order, SN3D or N3D scaling), turn the sound field, and
 //!   decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
 //!
-//! With the `fft` feature, which makes the crate `std` because the FFT is:
+//! With the `fft` feature, which makes the crate depend on `std` because the FFT library does:
 //!
 //! - `HrtfSet` holds measured head-related impulse responses, brought to the rate they are played at,
 //!   and `HrtfBinaural` renders a mono source at a direction through them with the partitioned
 //!   convolver of `tutti-dsp-fir`, blending the responses of the base the direction lies in.
 //!
 //! Every processor allocates when it is built and nothing after that. Direction, gains and rotations
-//! move on a glide the processor owns, read in closed form from the frame, so any cut of the stream
-//! into blocks renders the same bits. A processor with state (the distance's line) resets a channel a
-//! NaN or an infinity reached after the block that wrote it; the memoryless ones (pan, mid/side,
-//! polarity, the ambisonic coders) have none to latch.
+//! move on a glide the processor owns, read in closed form from the frame, so output does not depend
+//! on how the input is split into blocks.
+//!
+//! A NaN or an infinity in the input of the memoryless processors (pan, mid/side, polarity, the
+//! decoders) is the frame it is in the output and nothing more. If one enters the state of
+//! [`Distance`], its line is cleared at the end of that block. A direction, a rotation or a width
+//! that is NaN or infinite never enters a glide: it is refused with a named error where it is given
+//! ([`NonFiniteAngle`], [`UncoveredDirection`]) or by the range of its type. The glides are not
+//! reset; a finite target given after a refusal is reached from where the glide was.
+//!
+//! The processors are real-time safe unless their documentation says otherwise: no allocation, no
+//! lock and no wait, in work bounded by a size fixed when they were built. A float processor does not
+//! flush subnormal numbers: the caller runs it under `flush_denormals::with_no_denormals`.
 //!
 //! Without the feature the crate is `no_std` and uses `alloc`.
+//!
+//! # Examples
+//!
+//! A constant-power pan, and a source between a stereo pair at plus and minus 30 degrees:
+//!
+//! ```
+//! use tutti_dsp_spatial::{PanLaw, SpeakerLayout, pan_gains};
+//! use tutti_units::{Azimuth, Direction, Elevation, Pan};
+//!
+//! // The centre is 3 dB down on each side.
+//! let (left, right) = pan_gains::<f64>(Pan::default(), PanLaw::Sine);
+//! assert!((left * left + right * right - 1.0).abs() < 1e-12);
+//!
+//! let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+//! let stereo = SpeakerLayout::new(&[at(30.0), at(-30.0)]).unwrap();
+//! let gains = stereo.gains(at(10.0)).unwrap();
+//! assert!(gains.as_slice()[0] > gains.as_slice()[1]); // nearer the left speaker
+//! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(any(test, feature = "fft")), no_std)]
 #![deny(missing_docs)]
@@ -48,12 +76,12 @@ mod pan;
 mod polarity;
 mod speaker_layout;
 mod stereo;
-#[cfg(test)]
+#[cfg(all(test, feature = "fft"))]
 mod testing;
 
 pub use ambisonic::{
     AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicRotator, Harmonics,
-    OrderMismatch, Rotation,
+    HarmonicsError, NonFiniteAngle, OrderMismatch, Rotation,
 };
 pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};

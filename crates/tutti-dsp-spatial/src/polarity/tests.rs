@@ -2,7 +2,7 @@ use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::planar;
 
 use super::*;
-use crate::testing::{channel, render};
+use tutti_dsp_fixtures::{channel, render};
 
 fn index(c: usize) -> ChannelIndex {
     ChannelIndex::new(c).unwrap()
@@ -17,7 +17,9 @@ fn inverted_channels_are_negated_and_the_others_copied() {
     let mut input = planar(4, 64);
     input[64] = 0.0;
     input[65] = f64::NAN;
-    let out = render(width, width, &input, 64, |b| polarity.process(b));
+    let out = render(width, width, &input, 64, |_, b| {
+        polarity.process(b).unwrap()
+    });
     for c in 0..4 {
         let (x, y) = (channel(&input, width, c), channel(&out, width, c));
         for (x, y) in x.iter().zip(y) {
@@ -71,7 +73,9 @@ fn twice_is_the_identity() {
     let width = ChannelCount::STEREO;
     let polarity = Polarity::all(width);
     let input = planar(2, 100);
-    let once = render(width, width, &input, 33, |b| polarity.process(b));
-    let twice = render(width, width, &once, 33, |b| polarity.process(b));
+    let once = render(width, width, &input, 33, |_, b| {
+        polarity.process(b).unwrap()
+    });
+    let twice = render(width, width, &once, 33, |_, b| polarity.process(b).unwrap());
     assert_eq!(twice, input);
 }

@@ -71,7 +71,7 @@ impl Default for AutoPanControls {
 /// // A quarter of a cycle in, the position is hard right.
 /// assert!(left[120].abs() < 1e-6 && (right[120] - 1.0).abs() < 1e-6);
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct AutoPan {
     sample_rate: SampleRate,
     lfo: Lfo,
@@ -79,9 +79,9 @@ pub struct AutoPan {
 }
 
 impl AutoPan {
-    /// An auto-pan at `sample_rate`, reading `wave` at the rate and depth of `controls`, sounding
-    /// whole from the first frame. A depth reached later by [`retarget`](Self::retarget) takes
-    /// `steps` frames to arrive.
+    /// An auto-pan at `sample_rate`, reading `wave` at the rate and depth of `controls`, with no
+    /// ramp at the start. A depth set later by [`retarget`](Self::retarget) takes `steps` frames to
+    /// arrive.
     #[must_use]
     pub fn new(
         sample_rate: SampleRate,
@@ -99,20 +99,18 @@ impl AutoPan {
         this
     }
 
-    /// Aims the auto-pan at `controls`: the LFO keeps its phase and runs at the new rate from here,
-    /// and the depth moves in a line over the effect's `steps`. Aiming again at a depth that is
-    /// already the target leaves the ramp as it is. No allocation.
+    /// Sets the target to `controls`: the LFO keeps its phase and runs at the new rate from here,
+    /// and the depth moves in a line to the new one over the effect's `steps`. A depth equal to the
+    /// target, and a rate that is not finite, leave the ramp and the rate as they are. No
+    /// allocation.
     pub fn retarget(&mut self, controls: &AutoPanControls) {
         if controls.rate.get().is_finite() {
             self.lfo.retarget(controls.rate, self.sample_rate);
         }
-        let to = controls.depth.get();
-        if to != self.depth.target() {
-            self.depth.retarget(to);
-        }
+        self.depth.retarget(controls.depth.get());
     }
 
-    /// Rests the depth on its target now, so a first design sounds whole.
+    /// Moves the depth to its target at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
         self.depth.jump_to_target();
     }

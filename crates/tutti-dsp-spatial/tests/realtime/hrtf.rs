@@ -47,6 +47,7 @@ fn a_binaural_render_runs_without_allocating() {
     assert_no_alloc(|| {
         for round in 0..200 {
             renderer.retarget(at(f64::from(round) * 23.0)).unwrap();
+            assert!(renderer.retarget(at(f64::NAN)).is_err());
             let mut block = Block::new(
                 Planes::mono(&input),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),

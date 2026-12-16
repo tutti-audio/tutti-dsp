@@ -4,9 +4,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use tutti_buffers::{AmbisonicFormat, Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
-use tutti_units::{Azimuth, Direction, Elevation, Latency, Tail};
+use tutti_units::{Azimuth, Direction, Elevation, Latency, Real, Tail};
 
-use super::harmonics::Harmonics;
+use super::harmonics::sn3d;
 use super::{AmbisonicFormatError, degree_of, scale};
 use crate::direction_set::unit_vector;
 use crate::speaker_layout::SpeakerLayout;
@@ -19,11 +19,47 @@ const LATITUDES: usize = 4;
 /// to degree 15 and a multiple of the 8-fold symmetry of a speaker ring.
 const BEARINGS: usize = 16;
 
-/// A decoder matrix: speaker `s` is `sum_c matrix[s][c] a_c` of the ambisonic channels `a_c`.
+/// Decodes an ambisonic signal to the speakers of a [`SpeakerLayout`]. There are two constructors,
+/// [`sampling`](Self::sampling) and [`allrad`](Self::allrad); each builds a fixed matrix before audio
+/// processing starts, so decoding is memoryless: speaker `s` is the sum over ambisonic channels `c`
+/// of `matrix[s][c] a_c`. Any cut of the stream renders the same bits and a NaN or an infinity stays
+/// in the frame that carried it.
 ///
-/// Both decoders are built once, on the control side, from a [`SpeakerLayout`] and a format, and the
-/// matrix is fixed after that: the decode is memoryless, so any cut of the stream renders the same
-/// bits and a NaN or an infinity stays in the frame that carried it.
+/// # Examples
+///
+/// A first-order sampling decoder on the vertices of a cube: a source at the front of the cube's
+/// vertices nearest it gets the largest gain.
+///
+/// ```
+/// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_spatial::{AmbisonicDecoder, Harmonics, SpeakerLayout};
+/// use tutti_units::{Azimuth, Direction, Elevation};
+///
+/// let at = |azimuth: f64, elevation: f64| {
+///     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
+/// };
+/// let up = (1.0f64 / 3.0f64.sqrt()).asin().to_degrees();
+/// let cube: Vec<Direction> = [45.0, 135.0, -135.0, -45.0]
+///     .iter()
+///     .flat_map(|&a| [at(a, up), at(a, -up)])
+///     .collect();
+/// let layout = SpeakerLayout::new(&cube).unwrap();
+/// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());
+/// let decoder = AmbisonicDecoder::sampling(format, &layout).unwrap();
+///
+/// // One frame of a plane wave from the first speaker's direction.
+/// let wave = Harmonics::new(format, cube[0]).unwrap();
+/// let field: Vec<f64> = wave.as_slice().to_vec();
+/// let mut feeds = [0.0f64; 8];
+/// let mut block = Block::new(
+///     Planes::new(&field, format.channels()).unwrap(),
+///     PlanesMut::new(&mut feeds, ChannelCount::clamped(8)).unwrap(),
+/// )
+/// .unwrap();
+/// decoder.process(&mut block).unwrap();
+/// let loudest = (0..8).max_by(|&a, &b| feeds[a].total_cmp(&feeds[b])).unwrap();
+/// assert_eq!(loudest, 0);
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct AmbisonicDecoder {
     format: AmbisonicFormat,
@@ -63,9 +99,8 @@ impl AmbisonicDecoder {
         })
     }
 
-    /// All-round ambisonic decoding (Zotter and Frank, "All-Round Ambisonic Panning and Decoding",
-    /// JAES 60(10), 2012, which combines an extended vector base amplitude panning with Ambisonics):
-    /// the signal is decoded to a dense set of virtual speakers by the sampling rule, with the weights
+    /// All-round ambisonic decoding, after Zotter and Frank, "All-Round Ambisonic Panning and
+    /// Decoding", JAES 60(10), 2012: the signal is decoded to a dense set of virtual speakers by the sampling rule, with the weights
     /// of a quadrature, and each virtual speaker is panned to the speakers by the layout's VBAP gains.
     ///
     /// The virtual speakers are 4 Gauss-Legendre latitudes by 16 bearings, offset by half a step from
@@ -83,7 +118,7 @@ impl AmbisonicDecoder {
     /// a cube's diagonal; for a layout on one plane, a direction of that plane). The virtual
     /// speakers are panned over the real and imaginary speakers together and the imaginary speakers'
     /// gains are dropped: the energy a field has where no speaker is goes nowhere, it is not moved to
-    /// the nearest speaker. A layout of the most speakers a bus holds has no room for an imaginary one,
+    /// the nearest speaker. A layout of the most speakers a layout holds has no room for an imaginary one,
     /// and a virtual speaker it does not contain is dropped likewise.
     ///
     /// # Errors
@@ -189,7 +224,7 @@ const MAX_IMAGINARY: usize = 4;
 /// The direction of a vector.
 fn direction_of(v: [f64; 3]) -> Direction {
     Direction::new(
-        Azimuth::new(libm::atan2(v[1], v[0]).to_degrees()),
+        Azimuth::new(<f64 as Real>::atan2(v[1], v[0]).to_degrees()),
         Elevation::clamped(libm::asin(v[2].clamp(-1.0, 1.0)).to_degrees()),
     )
 }
@@ -202,7 +237,7 @@ fn candidates(layout: &SpeakerLayout) -> Vec<Direction> {
         return (0..12)
             .map(|k| {
                 let angle = f64::from(k) * core::f64::consts::TAU / 12.0;
-                let (s, c) = (libm::sin(angle), libm::cos(angle));
+                let (s, c) = (<f64 as Real>::sin(angle), <f64 as Real>::cos(angle));
                 direction_of([
                     c * e1[0] + s * e2[0],
                     c * e1[1] + s * e2[1],
@@ -219,7 +254,7 @@ fn candidates(layout: &SpeakerLayout) -> Vec<Direction> {
         [-1.0, 0.0, 0.0],
         [0.0, -1.0, 0.0],
     ];
-    let diagonal = 1.0 / libm::sqrt(3.0);
+    let diagonal = 1.0 / <f64 as Real>::sqrt(3.0);
     for z in [diagonal, -diagonal] {
         for x in [diagonal, -diagonal] {
             for y in [diagonal, -diagonal] {
@@ -233,7 +268,7 @@ fn candidates(layout: &SpeakerLayout) -> Vec<Direction> {
 /// The imaginary speakers that close `layout`'s triangulation over the virtual speakers: none when
 /// every virtual speaker lies in a pair or triplet; otherwise, one at a time, the candidate farthest
 /// from the speakers so far (the least cosine to the nearest), until all are covered, [`MAX_IMAGINARY`]
-/// are in, or the layout is as wide as a bus.
+/// are in, or the layout is as wide as [`MAX_CHANNELS`].
 fn imaginary(layout: &SpeakerLayout, virtual_speakers: &[(Direction, f64)]) -> Vec<Direction> {
     let covered = |layout: &SpeakerLayout| {
         virtual_speakers
@@ -281,11 +316,11 @@ fn imaginary(layout: &SpeakerLayout, virtual_speakers: &[(Direction, f64)]) -> V
 /// rule of [`LATITUDES`] Gauss-Legendre latitudes and [`BEARINGS`] equal bearings, offset by half a
 /// step from the front.
 fn quadrature() -> Vec<(Direction, f64)> {
-    let root = libm::sqrt(6.0 / 5.0);
-    let inner = libm::sqrt(3.0 / 7.0 - 2.0 / 7.0 * root);
-    let outer = libm::sqrt(3.0 / 7.0 + 2.0 / 7.0 * root);
-    let heavy = (18.0 + libm::sqrt(30.0)) / 36.0;
-    let light = (18.0 - libm::sqrt(30.0)) / 36.0;
+    let root = <f64 as Real>::sqrt(6.0 / 5.0);
+    let inner = <f64 as Real>::sqrt(3.0 / 7.0 - 2.0 / 7.0 * root);
+    let outer = <f64 as Real>::sqrt(3.0 / 7.0 + 2.0 / 7.0 * root);
+    let heavy = (18.0 + <f64 as Real>::sqrt(30.0)) / 36.0;
+    let light = (18.0 - <f64 as Real>::sqrt(30.0)) / 36.0;
     let latitudes: [(f64, f64); LATITUDES] = [
         (-outer, light),
         (-inner, heavy),
@@ -312,9 +347,14 @@ fn virtual_row(
     direction: Direction,
     weight: f64,
 ) -> Result<[f64; MAX_CHANNELS], AmbisonicFormatError> {
-    let sn3d = Harmonics::new(AmbisonicFormat::ambix(format.order()), direction)?;
+    let harmonics = sn3d(format.order().get(), direction);
     let mut row = [0.0; MAX_CHANNELS];
-    for (acn, (r, y)) in row.iter_mut().zip(sn3d.as_slice()).enumerate() {
+    for (acn, (r, y)) in row
+        .iter_mut()
+        .zip(&harmonics)
+        .enumerate()
+        .take(format.channels().count())
+    {
         let n = degree_of(acn);
         *r = weight * f64::from(2 * n + 1) * y / scale(format, n)?;
     }

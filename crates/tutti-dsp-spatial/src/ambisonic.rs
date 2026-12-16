@@ -9,13 +9,16 @@
 //! plane wave's degree-`n` channels have squared sum 1. N3D is SN3D times `sqrt(2n + 1)` in degree `n`.
 //! The first four channels are `1, y, z, x`, with `x` ahead, `y` to the left and `z` up: a source at
 //! azimuth `φ` (counter-clockwise from the front) and elevation `θ` has
-//! `y = sin φ cos θ`, `z = sin θ`, `x = cos φ cos θ`. Furse-Malham order and scaling, MaxN and the
-//! 2-D scalings are not implemented ([`AmbisonicFormatError`]).
+//! `y = sin φ cos θ`, `z = sin θ`, `x = cos φ cos θ`. The coders (encoder, decoders and
+//! [`Harmonics`]) take only this order and these two scalings: Furse-Malham order, MaxN and the 2-D
+//! scalings are refused by name ([`AmbisonicFormatError`]); [`Fold`](crate::Fold) converts a signal
+//! between all of these formats.
 //!
 //! The harmonics of order up to 3 are exact in their closed form (the AmbiX paper's table); the code
 //! builds them by the upward recurrence of the associated Legendre functions.
 
 use tutti_buffers::{AmbisonicFormat, AmbisonicNormalization, AmbisonicOrdering};
+use tutti_units::Real;
 
 mod decoder;
 mod glide;
@@ -23,10 +26,17 @@ mod harmonics;
 mod rotation;
 
 pub use decoder::AmbisonicDecoder;
-pub use harmonics::{AmbisonicEncoder, Harmonics};
+pub use harmonics::{AmbisonicEncoder, Harmonics, HarmonicsError};
 pub use rotation::{AmbisonicRotator, OrderMismatch, Rotation};
 
-/// A format this crate does not code: it takes ACN order with SN3D or N3D scaling.
+/// An azimuth, or an angle of a rotation, that is NaN or infinite. A source cannot be placed there,
+/// and a field cannot be turned by it: the glide would carry the NaN into every later direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("an angle that is NaN or infinite cannot place a source or turn a sound field")]
+pub struct NonFiniteAngle;
+
+/// An ambisonic format the coders do not support. Only ACN channel order with SN3D or N3D
+/// normalization is supported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
     "{ordering:?} order with {normalization:?} scaling is not supported: ACN order with SN3D or N3D is"
@@ -42,9 +52,7 @@ pub struct AmbisonicFormatError {
 pub(crate) fn scale(format: AmbisonicFormat, degree: u8) -> Result<f64, AmbisonicFormatError> {
     match (format.ordering(), format.normalization()) {
         (AmbisonicOrdering::Acn, AmbisonicNormalization::Sn3d) => Ok(1.0),
-        (AmbisonicOrdering::Acn, AmbisonicNormalization::N3d) => {
-            Ok(libm::sqrt(f64::from(2 * degree + 1)))
-        }
+        (AmbisonicOrdering::Acn, AmbisonicNormalization::N3d) => Ok(n3d_over_sn3d(degree)),
         (ordering, normalization) => Err(AmbisonicFormatError {
             ordering,
             normalization,
@@ -52,11 +60,12 @@ pub(crate) fn scale(format: AmbisonicFormat, degree: u8) -> Result<f64, Ambisoni
     }
 }
 
+/// The factor of N3D over SN3D in `degree`: `sqrt(2 degree + 1)`.
+pub(crate) fn n3d_over_sn3d(degree: u8) -> f64 {
+    <f64 as Real>::sqrt(f64::from(2 * u16::from(degree) + 1))
+}
+
 /// The degree of ACN channel `acn`: `floor(sqrt(acn))`.
 pub(crate) const fn degree_of(acn: usize) -> u8 {
-    let mut n = 0;
-    while (n + 1) * (n + 1) <= acn {
-        n += 1;
-    }
-    n as u8
+    acn.isqrt() as u8
 }

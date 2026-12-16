@@ -2,8 +2,9 @@
 //! applies one that glides.
 
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, Float, MAX_CHANNELS};
-use tutti_units::{ArcDegrees, Direction, Latency, Samples, Tail};
+use tutti_units::{ArcDegrees, Direction, Latency, Real, Samples, Tail};
 
+use super::NonFiniteAngle;
 use super::glide::{CHUNK, Glide};
 
 /// The highest degree: the order cap.
@@ -12,8 +13,9 @@ const MAX_DEGREE: usize = 3;
 /// A square matrix over the ambisonic channels, row by column.
 type Matrix = [[f64; MAX_CHANNELS]; MAX_CHANNELS];
 
-/// A rotation of the sound field about the listener, as the matrix on ambisonic channels that carries
-/// a source at `d` to a source at `R d`: for every direction `d`, `Harmonics(R d) = M Harmonics(d)`.
+/// A rotation of an ambisonic sound field about the listener, stored as the matrix on ambisonic
+/// channels that carries a source at `d` to a source at `R d`: for every direction `d`,
+/// `Harmonics(R d) = M Harmonics(d)`. Construct it from the direction the front moves to and a roll.
 ///
 /// `R = Rz(azimuth) Ry(-elevation) Rx(roll)`, each a right-handed rotation about an axis of the
 /// listener's frame (`x` ahead, `y` left, `z` up): it carries a source straight ahead to the `front`
@@ -25,6 +27,27 @@ type Matrix = [[f64; MAX_CHANNELS]; MAX_CHANNELS];
 /// Chem. 100, 1996, with the corrections of J. Phys. Chem. A 102, 1998). It is the same in SN3D and
 /// N3D, whose channels differ by a factor per degree, and it is orthogonal: it preserves the energy of
 /// every degree.
+///
+/// # Examples
+///
+/// A quarter turn to the left carries a source at the front to the left: channel `y` (ACN 1) takes
+/// what channel `x` (ACN 3) held.
+///
+/// ```
+/// use tutti_buffers::AmbisonicOrder;
+/// use tutti_dsp_spatial::Rotation;
+/// use tutti_units::{ArcDegrees, Azimuth, Direction, Elevation};
+///
+/// let order = AmbisonicOrder::new(1).unwrap();
+/// let left = Direction::new(Azimuth::new(90.0), Elevation::default());
+/// let quarter_turn = Rotation::new(order, left, ArcDegrees::new(0.0)).unwrap();
+/// assert!((quarter_turn.get(1, 3) - 1.0).abs() < 1e-12);
+/// assert!(quarter_turn.get(3, 3).abs() < 1e-12);
+///
+/// // A direction that is not finite is refused.
+/// let bad = Direction::new(Azimuth::new(f64::NAN), Elevation::default());
+/// assert!(Rotation::new(order, bad, ArcDegrees::new(0.0)).is_err());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rotation {
     order: AmbisonicOrder,
@@ -33,8 +56,18 @@ pub struct Rotation {
 
 impl Rotation {
     /// The rotation that carries the front to `front`, after a `roll` about the front.
-    #[must_use]
-    pub fn new(order: AmbisonicOrder, front: Direction, roll: ArcDegrees) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`NonFiniteAngle`] when the azimuth of `front` or the `roll` is NaN or infinite.
+    pub fn new(
+        order: AmbisonicOrder,
+        front: Direction,
+        roll: ArcDegrees,
+    ) -> Result<Self, NonFiniteAngle> {
+        if !(front.azimuth.get().is_finite() && roll.get().is_finite()) {
+            return Err(NonFiniteAngle);
+        }
         let r = cartesian(
             front.azimuth.to_radians().get(),
             -front.elevation.to_radians().get(),
@@ -62,7 +95,7 @@ impl Rotation {
                 }
             }
         }
-        Self { order, matrix }
+        Ok(Self { order, matrix })
     }
 
     /// The inverse rotation: the transpose, as the matrix is orthogonal.
@@ -108,9 +141,9 @@ impl Rotation {
 
 /// `Rz(yaw) Ry(pitch) Rx(roll)` as a matrix on `(x, y, z)`, the angles in radians.
 fn cartesian(yaw: f64, pitch: f64, roll: f64) -> [[f64; 3]; 3] {
-    let (sy, cy) = (libm::sin(yaw), libm::cos(yaw));
-    let (sp, cp) = (libm::sin(pitch), libm::cos(pitch));
-    let (sr, cr) = (libm::sin(roll), libm::cos(roll));
+    let (sy, cy) = (<f64 as Real>::sin(yaw), <f64 as Real>::cos(yaw));
+    let (sp, cp) = (<f64 as Real>::sin(pitch), <f64 as Real>::cos(pitch));
+    let (sr, cr) = (<f64 as Real>::sin(roll), <f64 as Real>::cos(roll));
     let rz = [[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]];
     let ry = [[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]];
     let rx = [[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]];
@@ -162,11 +195,13 @@ fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut Degre
                 (2 * l * (2 * l - 1)) as f64
             };
             let am = m.abs();
-            let u = libm::sqrt(((l + m) * (l - m)) as f64 / d);
+            let u = <f64 as Real>::sqrt(((l + m) * (l - m)) as f64 / d);
             let v = 0.5
-                * libm::sqrt((1.0 + delta(m, 0)) * ((l + am - 1) * (l + am)) as f64 / d)
+                * <f64 as Real>::sqrt((1.0 + delta(m, 0)) * ((l + am - 1) * (l + am)) as f64 / d)
                 * (1.0 - 2.0 * delta(m, 0));
-            let w = -0.5 * libm::sqrt(((l - am - 1) * (l - am)) as f64 / d) * (1.0 - delta(m, 0));
+            let w = -0.5
+                * <f64 as Real>::sqrt(((l - am - 1) * (l - am)) as f64 / d)
+                * (1.0 - delta(m, 0));
             let mut value = 0.0;
             if u != 0.0 {
                 value += u * p(0, m, nn);
@@ -175,11 +210,11 @@ fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut Degre
                 let big_v = if m == 0 {
                     p(1, 1, nn) + p(-1, -1, nn)
                 } else if m > 0 {
-                    p(1, m - 1, nn) * libm::sqrt(1.0 + delta(m, 1))
+                    p(1, m - 1, nn) * <f64 as Real>::sqrt(1.0 + delta(m, 1))
                         - p(-1, -m + 1, nn) * (1.0 - delta(m, 1))
                 } else {
                     p(1, m + 1, nn) * (1.0 - delta(m, -1))
-                        + p(-1, -m - 1, nn) * libm::sqrt(1.0 + delta(m, -1))
+                        + p(-1, -m - 1, nn) * <f64 as Real>::sqrt(1.0 + delta(m, -1))
                 };
                 value += v * big_v;
             }
@@ -198,12 +233,12 @@ fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut Degre
 
 /// A [`Rotation`] of another order than the rotator's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("a rotation of order {found} cannot aim a rotator of order {expected}")]
+#[error("a rotation of order {} cannot aim a rotator of order {}", found.get(), expected.get())]
 pub struct OrderMismatch {
     /// The order of the rotator.
-    pub expected: u8,
+    pub expected: AmbisonicOrder,
     /// The order of the rotation given.
-    pub found: u8,
+    pub found: AmbisonicOrder,
 }
 
 /// The rotator of an ambisonic signal: a [`Rotation`] that glides to a new one over the `steps` it was
@@ -214,6 +249,10 @@ pub struct OrderMismatch {
 /// glide is read in closed form, so any cut of the stream into blocks renders the same bits. There is
 /// no state but the glide.
 ///
+/// A [`Rotation`] is orthogonal and preserves energy, but a blend of two orthogonal matrices is not
+/// orthogonal: while the glide is under way the energy of the field can dip below that of its input,
+/// and it is the input's again once the glide has landed.
+///
 /// # Examples
 ///
 /// ```
@@ -223,7 +262,7 @@ pub struct OrderMismatch {
 ///
 /// let order = AmbisonicOrder::new(1).unwrap();
 /// let quarter_turn = Direction::new(Azimuth::new(90.0), Elevation::default());
-/// let mut rotator = AmbisonicRotator::new(Rotation::new(order, quarter_turn, ArcDegrees::new(0.0)), Samples::new(64));
+/// let mut rotator = AmbisonicRotator::new(Rotation::new(order, quarter_turn, ArcDegrees::new(0.0)).unwrap(), Samples::new(64));
 ///
 /// // A source straight ahead (channels `w y z x`) is carried to the left (`y`).
 /// let input = [1.0f32, 0.0, 0.0, 1.0];
@@ -260,15 +299,15 @@ impl AmbisonicRotator {
     pub fn retarget(&mut self, rotation: &Rotation) -> Result<(), OrderMismatch> {
         if rotation.order != self.order {
             return Err(OrderMismatch {
-                expected: self.order.get(),
-                found: rotation.order.get(),
+                expected: self.order,
+                found: rotation.order,
             });
         }
         self.glide.retarget(rotation.flat());
         Ok(())
     }
 
-    /// Lands on the rotation it glides to now.
+    /// Moves to the rotation it glides to now, skipping the rest of the glide.
     pub fn jump_to_target(&mut self) {
         self.glide.jump_to_target();
     }

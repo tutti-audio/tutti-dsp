@@ -232,3 +232,22 @@ fn the_gains_blend_and_land_on_both_ends() {
     let half = a.lerp(&b, 4, 8);
     assert!((half.as_slice()[0] - 0.5).abs() < 1e-15 && (half.as_slice()[1] - 0.5).abs() < 1e-15);
 }
+
+/// A direction whose azimuth is NaN or infinite is no direction: the gains are refused where they
+/// were once `Ok` with a NaN in them.
+#[test]
+fn a_direction_that_is_not_finite_has_no_gains() {
+    let layouts = [
+        ring(&[30.0, -30.0]),
+        ring(&[0.0, 90.0, 180.0, -90.0]),
+        cube(),
+    ];
+    for layout in &layouts {
+        for azimuth in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = layout.gains(at(azimuth, 0.0)).unwrap_err();
+            assert!(!err.direction.azimuth.get().is_finite());
+        }
+    }
+    let one = SpeakerLayout::new(&[at(0.0, 0.0)]).unwrap();
+    assert!(one.gains(at(f64::NAN, 0.0)).is_err());
+}

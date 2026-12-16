@@ -24,8 +24,8 @@ pub enum PanLaw {
     /// Constant power by the square root of the linear gains: the centre is `sqrt(1/2)` on each
     /// side.
     SquareRoot,
-    /// Constant power by a quarter turn of sine and cosine, the MIDI Default Pan Formula (RP-036,
-    /// which the SoundFont and MIDI channel pans use): the centre is `cos(π/4)` on each side.
+    /// Constant power by a quarter turn of sine and cosine, the MIDI Default Pan Formula (RP-036, the
+    /// MIDI Recommended Practice for the default pan law): the centre is `cos(π/4)` on each side.
     Sine,
 }
 

@@ -1,7 +1,8 @@
 use super::*;
-use crate::testing::{amplitude_at, channel, render};
+use crate::testing::amplitude_at;
 use core::f64::consts::TAU;
 use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{channel, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -27,7 +28,13 @@ fn a_sine_gives_only_the_sum_and_the_difference() {
     // The difference of the second pair is negative: a cosine's sign does not matter, so it folds.
     for (f, fc) in [(1_000.0, 3_000.0), (5_000.0, 2_000.0), (700.0, 11_300.0)] {
         let mut r = ring(ChannelCount::MONO, fc);
-        let y = render(ChannelCount::MONO, &sine(4_800, f), 4_800, |b| r.process(b));
+        let y = render(
+            ChannelCount::MONO,
+            ChannelCount::MONO,
+            &sine(4_800, f),
+            4_800,
+            |_, b| r.process(b).unwrap(),
+        );
         let at = |hz: f64| amplitude_at(&y, 0, hz, RATE);
         assert!((at(f + fc) - 0.5).abs() < 1e-9, "sum, {f} and {fc}");
         assert!(
@@ -45,9 +52,13 @@ fn a_sine_gives_only_the_sum_and_the_difference() {
 #[test]
 fn a_sine_at_the_carrier_gives_a_half_of_dc() {
     let mut r = ring(ChannelCount::MONO, 2_000.0);
-    let y = render(ChannelCount::MONO, &sine(4_800, 2_000.0), 4_800, |b| {
-        r.process(b)
-    });
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &sine(4_800, 2_000.0),
+        4_800,
+        |_, b| r.process(b).unwrap(),
+    );
     let mean = y.iter().sum::<f64>() / y.len() as f64;
     assert!((mean - 0.5).abs() < 1e-9);
     assert!((amplitude_at(&y, 0, 4_000.0, RATE) - 0.5).abs() < 1e-9);
@@ -57,7 +68,13 @@ fn a_sine_at_the_carrier_gives_a_half_of_dc() {
 #[test]
 fn a_constant_input_gives_the_carrier() {
     let mut r = ring(ChannelCount::MONO, 1_234.5);
-    let y = render(ChannelCount::MONO, &[1.0f64; 2_000], 333, |b| r.process(b));
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 2_000],
+        333,
+        |_, b| r.process(b).unwrap(),
+    );
     for (n, &y) in y.iter().enumerate() {
         assert!(
             (y - (TAU * 1_234.5 * n as f64 / 48_000.0).sin()).abs() < 1e-12,
@@ -72,11 +89,23 @@ fn a_constant_input_gives_the_carrier() {
 fn a_change_of_frequency_does_not_jump_the_carrier() {
     let mut r = ring(ChannelCount::MONO, 100.0);
     let x = [1.0f64; 4_000];
-    let a = render(ChannelCount::MONO, &x[..1_000], 1_000, |b| r.process(b));
+    let a = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &x[..1_000],
+        1_000,
+        |_, b| r.process(b).unwrap(),
+    );
     r.retarget(&RingModulatorControls {
         frequency: Hz::new(3_000.0),
     });
-    let b = render(ChannelCount::MONO, &x[..3_000], 3_000, |b| r.process(b));
+    let b = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &x[..3_000],
+        3_000,
+        |_, b| r.process(b).unwrap(),
+    );
     let carrier: Vec<f64> = a.into_iter().chain(b).collect();
     let bound = TAU * 3_000.0 / 48_000.0;
     for (n, pair) in carrier.windows(2).enumerate() {
@@ -87,32 +116,93 @@ fn a_change_of_frequency_does_not_jump_the_carrier() {
     assert!((carrier[2_000] - (TAU * phase(2_000)).sin()).abs() < 1e-9);
 }
 
-/// Every channel is on the one carrier, in phase, and any cut of the stream renders the same bits.
+/// Every channel is on the one carrier, in phase, and any cut of the stream renders the same bits,
+/// with a retarget at a frame the cuts share (frame 100).
 #[test]
 fn the_channels_share_the_carrier_and_any_cut_renders_the_same_bits() {
     let w = ChannelCount::STEREO;
-    let one = sine(1_024, 800.0);
+    let one = sine(200, 800.0);
     let x: Vec<f64> = one.iter().chain(&one).copied().collect();
     let run = |cut: usize| {
         let mut r = ring(w, 1_700.0);
-        render(w, &x, cut, |b| r.process(b))
+        render(w, w, &x, cut, |frames, b| {
+            if frames.start == 100 {
+                r.retarget(&RingModulatorControls {
+                    frequency: Hz::new(2_900.0),
+                });
+            }
+            r.process(b).unwrap();
+        })
     };
-    let whole = run(1_024);
+    // Two calls with the retarget between them.
+    let whole = run(100);
     assert_eq!(channel(&whole, w, 0), channel(&whole, w, 1));
-    for cut in [1, 7, 64, 100, 512] {
+    for cut in [1, 2, 4, 5, 10, 20, 25, 50] {
         assert_eq!(run(cut), whole, "cut {cut}");
     }
+}
+
+/// Below 0 Hz, or not finite, the carrier's phase holds, so a block of ones reads the sine's value at
+/// the phase it stopped at; above half the sample rate it runs at half the sample rate.
+#[test]
+fn a_frequency_that_is_negative_or_not_finite_holds_the_phase_and_a_high_one_is_nyquist() {
+    let w = ChannelCount::MONO;
+    // A quarter cycle a frame, so one frame leaves the phase at a quarter cycle, the sine's peak; a
+    // held phase reads 1 from then on, and one that ran on would read 0, -1, 0, 1.
+    for held in [-100.0, f64::NAN, f64::INFINITY] {
+        let mut r = ring(w, 12_000.0);
+        let _ = render(w, w, &[1.0f64; 1], 1, |_, b| r.process(b).unwrap());
+        r.retarget(&RingModulatorControls {
+            frequency: Hz::new(held),
+        });
+        let y = render(w, w, &[1.0f64; 8], 8, |_, b| r.process(b).unwrap());
+        assert!(y.iter().all(|&y| (y - 1.0).abs() < 1e-12), "{held}: {y:?}");
+    }
+    let x = [1.0f64; 8];
+    let run = |f: f64| {
+        let mut r = ring(w, f);
+        render(w, w, &x, 8, |_, b| r.process(b).unwrap())
+    };
+    assert_eq!(run(30_000.0), run(24_000.0));
 }
 
 #[test]
 fn reset_puts_the_carrier_back_at_phase_zero() {
     let mut r = ring(ChannelCount::MONO, 440.0);
-    let first = render(ChannelCount::MONO, &[1.0f64; 100], 100, |b| r.process(b));
+    let first = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &[1.0f64; 100],
+        100,
+        |_, b| r.process(b).unwrap(),
+    );
     r.reset();
     assert_eq!(
-        render(ChannelCount::MONO, &[1.0f64; 100], 100, |b| r.process(b)),
+        render(
+            ChannelCount::MONO,
+            ChannelCount::MONO,
+            &[1.0f64; 100],
+            100,
+            |_, b| r.process(b).unwrap()
+        ),
         first
     );
+}
+
+/// A reset after a retarget is a fresh modulator at the new frequency.
+#[test]
+fn reset_after_a_retarget_is_fresh_at_the_new_frequency() {
+    let w = ChannelCount::MONO;
+    let mut r = ring(w, 440.0);
+    r.retarget(&RingModulatorControls {
+        frequency: Hz::new(1_234.0),
+    });
+    let _ = render(w, w, &[1.0f64; 77], 77, |_, b| r.process(b).unwrap());
+    r.reset();
+    let mut fresh = ring(w, 1_234.0);
+    let again = render(w, w, &[1.0f64; 100], 100, |_, b| r.process(b).unwrap());
+    let want = render(w, w, &[1.0f64; 100], 100, |_, b| fresh.process(b).unwrap());
+    assert_eq!(again, want);
 }
 
 #[test]
@@ -120,7 +210,9 @@ fn a_nan_does_not_latch() {
     let mut x = vec![1.0f64; 100];
     x[10] = f64::NAN;
     let mut r = ring(ChannelCount::MONO, 440.0);
-    let y = render(ChannelCount::MONO, &x, 100, |b| r.process(b));
+    let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 100, |_, b| {
+        r.process(b).unwrap()
+    });
     assert!(y[10].is_nan());
     assert!(y.iter().enumerate().all(|(n, y)| n == 10 || y.is_finite()));
 }

@@ -7,8 +7,8 @@ use tutti_units::{Azimuth, Direction, Elevation};
 
 use super::*;
 use crate::Harmonics;
-use crate::testing::render;
 use Speaker::*;
+use tutti_dsp_fixtures::render;
 
 /// `-3 dB` as BS.775 writes it, `1/√2`.
 const M: f64 = core::f64::consts::FRAC_1_SQRT_2;
@@ -30,6 +30,18 @@ fn row(f: &Fold<f64>, o: usize) -> Vec<(usize, f64)> {
     f.contributions(o).unwrap().collect()
 }
 
+/// One frame folded by the definition: output `o` is the sum of its row's gains times the source
+/// samples, from the row's first term on, a row of no term being silence.
+fn fold_frame<F: Float>(fold: &Fold<F>, src: &[F], dst: &mut [F]) {
+    for (o, out) in dst.iter_mut().enumerate() {
+        let mut terms = fold.contributions(o).unwrap();
+        *out = match terms.next() {
+            None => F::ZERO,
+            Some((c, g)) => terms.fold(g * src[c], |acc, (c, g)| acc + g * src[c]),
+        };
+    }
+}
+
 /// The response of output `o` to a unit impulse on each source channel: one gain a source channel.
 fn response(f: &Fold<f64>, o: usize) -> Vec<f64> {
     let (s, d) = (f.src().count(), f.dst().count());
@@ -38,7 +50,7 @@ fn response(f: &Fold<f64>, o: usize) -> Vec<f64> {
             let mut frame = vec![0.0; s];
             frame[k] = 1.0;
             let mut out = vec![f64::NAN; d];
-            f.frame(&frame, &mut out);
+            fold_frame(f, &frame, &mut out);
             out[o]
         })
         .collect()
@@ -99,7 +111,7 @@ fn the_stereo_downmix_is_the_bs775_table() {
     }
     let five_one = fold(&system(SoundSystem::Surround51), &ChannelMap::STEREO);
     let mut out = [0.0; 2];
-    five_one.frame(&[1.0; 6], &mut out);
+    fold_frame(&five_one, &[1.0; 6], &mut out);
     near(out[0], 1.0 + 2.0 * M, "full-scale 5.1");
 }
 
@@ -129,10 +141,10 @@ fn the_mono_downmix_is_the_bs775_table() {
         near(*got, want, "quad");
     }
     let mut out = [0.0];
-    fold(&ChannelMap::STEREO, &mono).frame(&[0.1, 0.2], &mut out);
+    fold_frame(&fold(&ChannelMap::STEREO, &mono), &[0.1, 0.2], &mut out);
     near(out[0], 0.15, "[0.1, 0.2]");
     let three = speakers(&[FrontLeft, FrontRight, FrontCenter]);
-    fold(&three, &mono).frame(&[0.1, 0.2, 0.0], &mut out);
+    fold_frame(&fold(&three, &mono), &[0.1, 0.2, 0.0], &mut out);
     near(out[0], M * 0.3, "[0.1, 0.2, 0.0]");
 }
 
@@ -184,7 +196,7 @@ fn the_same_speakers_in_another_order_is_a_bit_exact_permutation() {
         f64::MAX,
     ];
     let mut out = [0.0; 3];
-    f.frame(&[specials[0], specials[1], specials[2]], &mut out);
+    fold_frame(&f, &[specials[0], specials[1], specials[2]], &mut out);
     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&out), bits(&[specials[2], specials[0], specials[1]]));
 
@@ -331,7 +343,7 @@ fn an_upmix_zero_fills_and_a_lone_centre_feeds_the_centre() {
         assert_eq!(row(&up, silent), [], "channel {silent}");
     }
     let mut out = [9.0; 6];
-    up.frame(&[0.25, 0.5], &mut out);
+    fold_frame(&up, &[0.25, 0.5], &mut out);
     assert_eq!(out, [0.25, 0.5, 0.0, 0.0, 0.0, 0.0]);
 
     let centre = fold(&ChannelMap::MONO, &system(SoundSystem::Surround51));
@@ -472,15 +484,19 @@ fn a_block_is_the_frame_fold_on_any_cut_and_a_wrong_width_is_refused() {
     for n in 0..frames {
         let frame: Vec<f32> = (0..width).map(|c| planar[c * frames + n]).collect();
         let mut out = [0.0f32; 2];
-        f32_fold.frame(&frame, &mut out);
+        fold_frame(&f32_fold, &frame, &mut out);
         want[n] = out[0];
         want[frames + n] = out[1];
     }
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     for cut in [1, 7, 64, 150] {
-        let got = render(src.channels(), ChannelCount::STEREO, &planar, cut, |b| {
-            f32_fold.process(b)
-        });
+        let got = render(
+            src.channels(),
+            ChannelCount::STEREO,
+            &planar,
+            cut,
+            |_, b| f32_fold.process(b).unwrap(),
+        );
         assert_eq!(bits(&got), bits(&want), "cut {cut}");
     }
 
@@ -511,7 +527,7 @@ fn the_gains_are_rounded_once_to_the_float_of_the_fold() {
     let want = core::f32::consts::FRAC_1_SQRT_2;
     assert_eq!(f.contributions(0).unwrap().nth(1), Some((2, want)));
     let mut out = [0.0f32; 2];
-    f.frame(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0], &mut out);
+    fold_frame(&f, &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0], &mut out);
     assert_eq!(out, [want; 2]);
 }
 
@@ -614,7 +630,7 @@ fn an_edge_list_is_the_matrix_it_names() {
     let select =
         Fold::<f64>::from_edges(count(8), count(2), &[edge(3, 0, 1.0), edge(4, 1, 1.0)]).unwrap();
     let mut out = [0.0; 2];
-    select.frame(&[0., 1., 2., 3., 4., 5., 6., 7.], &mut out);
+    fold_frame(&select, &[0., 1., 2., 3., 4., 5., 6., 7.], &mut out);
     assert_eq!(out, [3.0, 4.0]);
     // Two sources to one destination sum, in ascending source.
     let sum = Fold::<f64>::from_edges(
@@ -637,7 +653,7 @@ fn an_edge_list_is_the_matrix_it_names() {
     )
     .unwrap();
     let mut out = [9.0; 5];
-    widen.frame(&[1.0, 2.0, 3.0], &mut out);
+    fold_frame(&widen, &[1.0, 2.0, 3.0], &mut out);
     assert_eq!(out, [1.0, 2.0, 3.0, 0.0, 0.0]);
     assert!(
         Fold::<f64>::from_edges(count(2), count(2), &[edge(0, 0, 1.0), edge(1, 1, 1.0)])

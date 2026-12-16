@@ -3,7 +3,7 @@ use tutti_dsp_fixtures::{assert_close, noise};
 use tutti_units::{Azimuth, Elevation};
 
 use super::*;
-use crate::testing::render;
+use tutti_dsp_fixtures::render;
 
 fn format(order: u8) -> AmbisonicFormat {
     AmbisonicFormat::ambix(AmbisonicOrder::new(order).unwrap())
@@ -122,6 +122,9 @@ fn a_format_that_is_not_acn_with_sn3d_or_n3d_is_refused() {
         AmbisonicFormat::new(order, AmbisonicOrdering::FuMa, AmbisonicNormalization::Sn3d),
     ] {
         let err = Harmonics::new(format, at(0.0, 0.0)).unwrap_err();
+        let HarmonicsError::Format(err) = err else {
+            panic!("not a format refusal: {err:?}");
+        };
         assert_eq!(err.ordering, format.ordering());
         assert!(AmbisonicEncoder::new(format, at(0.0, 0.0), Samples::new(8)).is_err());
     }
@@ -133,7 +136,7 @@ fn encode(encoder: &mut AmbisonicEncoder, input: &[f64], cut: usize) -> Vec<f64>
         encoder.format().channels(),
         input,
         cut,
-        |b| encoder.process(b),
+        |_, b| encoder.process(b).unwrap(),
     )
 }
 
@@ -159,7 +162,7 @@ fn a_plane_wave_encodes_to_its_signal_times_the_harmonics() {
 fn the_gains_glide_linearly_and_land_on_the_new_harmonics() {
     let (a, b) = (at(0.0, 0.0), at(90.0, 30.0));
     let mut encoder = AmbisonicEncoder::new(format(1), a, Samples::new(10)).unwrap();
-    encoder.retarget(b);
+    encoder.retarget(b).unwrap();
     let out = encode(&mut encoder, &[1.0; 20], 20);
     let (from, to) = (
         Harmonics::new(format(1), a).unwrap(),
@@ -185,7 +188,7 @@ fn any_cut_renders_the_same_bits() {
     let run = |cut| {
         let mut encoder =
             AmbisonicEncoder::new(format(3), at(10.0, 5.0), Samples::new(200)).unwrap();
-        encoder.retarget(at(-120.0, 50.0));
+        encoder.retarget(at(-120.0, 50.0)).unwrap();
         encode(&mut encoder, &signal, cut)
     };
     let whole = run(500);
@@ -198,7 +201,7 @@ fn any_cut_renders_the_same_bits() {
 #[test]
 fn a_wrong_block_is_refused() {
     let mut encoder = AmbisonicEncoder::new(format(1), at(0.0, 0.0), Samples::new(8)).unwrap();
-    encoder.retarget(at(90.0, 0.0));
+    encoder.retarget(at(90.0, 0.0)).unwrap();
     let input = [1.0f64; 8];
     let mut output = [0.0f64; 8 * 3];
     let mut block = Block::new(
@@ -208,4 +211,59 @@ fn a_wrong_block_is_refused() {
     .unwrap();
     assert!(encoder.process(&mut block).is_err());
     assert_eq!(output, [0.0; 24]);
+}
+
+/// A direction whose azimuth is NaN or infinite is refused, by `new`, by the harmonics and by the
+/// encoder's retarget, and what was refused leaves no NaN behind: a later finite direction renders
+/// finite, at the harmonics of that direction.
+#[test]
+fn a_direction_that_is_not_finite_is_refused_and_does_not_latch() {
+    let bad = |azimuth: f64| Direction::new(Azimuth::new(azimuth), Elevation::default());
+    let f = format(3);
+    for azimuth in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            Harmonics::new(f, bad(azimuth)),
+            Err(HarmonicsError::NonFinite(NonFiniteAngle))
+        );
+        assert!(matches!(
+            AmbisonicEncoder::new(f, bad(azimuth), Samples::new(8)),
+            Err(HarmonicsError::NonFinite(_))
+        ));
+        let mut encoder = AmbisonicEncoder::new(f, at(10.0, 5.0), Samples::new(8)).unwrap();
+        assert_eq!(encoder.retarget(bad(azimuth)), Err(NonFiniteAngle));
+        encoder.retarget(at(40.0, 0.0)).unwrap();
+        let out = encode(&mut encoder, &[1.0; 64], 16);
+        assert!(out.iter().all(|v| v.is_finite()), "azimuth {azimuth}");
+        // The glide lands on the finite direction, from the one the encoder was at.
+        let want = Harmonics::new(f, at(40.0, 0.0)).unwrap();
+        for (c, w) in want.as_slice().iter().enumerate() {
+            assert!((out[c * 64 + 63] - w).abs() < 1e-12, "channel {c}");
+        }
+    }
+}
+
+/// A direction sent again before every block is the target already set: the glide keeps going and
+/// lands in its steps, where a restart each block would never arrive.
+#[test]
+fn a_direction_sent_again_every_block_lands_in_the_steps() {
+    let mut encoder = AmbisonicEncoder::new(format(1), at(0.0, 0.0), Samples::new(64)).unwrap();
+    let target = at(90.0, 0.0);
+    let out = render(
+        ChannelCount::MONO,
+        format(1).channels(),
+        &[1.0f64; 160],
+        16,
+        |_, b| {
+            encoder.retarget(target).unwrap();
+            encoder.process(b).unwrap();
+        },
+    );
+    let want = Harmonics::new(format(1), target).unwrap();
+    for (c, w) in want.as_slice().iter().enumerate() {
+        assert!((out[c * 160 + 159] - w).abs() < 1e-12, "channel {c}");
+        assert!(
+            (out[c * 160 + 63] - w).abs() < 1e-12,
+            "channel {c} at the last step"
+        );
+    }
 }

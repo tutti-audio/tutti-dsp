@@ -3,7 +3,8 @@ use tutti_dsp_fixtures::{assert_close, assert_tail_covers, noise, sine};
 use tutti_units::{Azimuth, Elevation, Hz};
 
 use super::*;
-use crate::testing::{channel, direct, render};
+use crate::testing::direct;
+use tutti_dsp_fixtures::{channel, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const LEN: usize = 100;
@@ -40,8 +41,8 @@ fn set(partition: usize) -> Arc<HrtfSet<f64>> {
 }
 
 fn render_binaural(renderer: &mut HrtfBinaural<f64>, x: &[f64], cut: usize) -> Vec<f64> {
-    render(ChannelCount::MONO, ChannelCount::STEREO, x, cut, |b| {
-        renderer.process(b)
+    render(ChannelCount::MONO, ChannelCount::STEREO, x, cut, |_, b| {
+        renderer.process(b).unwrap()
     })
 }
 
@@ -126,7 +127,7 @@ fn a_move_glides_between_the_two_filters_and_the_new_vertex_hears_the_whole_sign
             ChannelCount::STEREO,
             &x[300..],
             64,
-            |b| renderer.process(b),
+            |_, b| renderer.process(b).unwrap(),
         )
         .iter(),
     );
@@ -470,7 +471,7 @@ fn a_walk_over_more_measurements_than_voices_is_the_blend_of_their_convolutions(
             ChannelCount::STEREO,
             &x[at_frame..at_frame + n],
             n,
-            |b| renderer.process(b),
+            |_, b| renderer.process(b).unwrap(),
         );
         for ear in 0..2 {
             out[ear].extend_from_slice(&block[ear * n..(ear + 1) * n]);
@@ -518,15 +519,19 @@ fn moves_faster_than_the_glide_settle_on_the_last_direction() {
             ChannelCount::STEREO,
             part,
             40,
-            |b| renderer.process(b),
+            |_, b| renderer.process(b).unwrap(),
         ));
     }
     // The first 320 frames are the walk; the rest is the last direction's blend after its glide.
     assert!(out.iter().all(|v| v.is_finite()));
     let rest = &x[walk.len() * 40..];
-    let tail = render(ChannelCount::MONO, ChannelCount::STEREO, rest, 64, |b| {
-        renderer.process(b)
-    });
+    let tail = render(
+        ChannelCount::MONO,
+        ChannelCount::STEREO,
+        rest,
+        64,
+        |_, b| renderer.process(b).unwrap(),
+    );
     let weights = weights_at(&set, last);
     for ear in 0..2 {
         let convolved: Vec<Vec<f64>> = (0..SPHERE)
@@ -674,5 +679,91 @@ fn a_large_sets_blend_of_the_unit_vectors_points_at_the_source() {
                 "{direction:?}: {got:?} against {want:?}"
             );
         }
+    }
+}
+
+/// A NaN or an infinity in the input passes through the convolvers and leaves them
+/// `ir_len + 2 * partition` frames after the last one, and a reset after it is a fresh renderer.
+#[test]
+fn a_nan_in_the_input_leaves_the_renderer_within_the_documented_frames() {
+    let partition = 32;
+    let set = set(partition);
+    let hit = 10;
+    for poison in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut x = noise(600, 12);
+        x[hit] = poison;
+        let mut renderer = HrtfBinaural::new(&set, at(30.0, 0.0), Samples::new(50)).unwrap();
+        let out = render_binaural(&mut renderer, &x, 64);
+        let bound = hit + LEN + 2 * partition;
+        for ear in 0..2 {
+            let ear = heard(&out, ear);
+            assert!(!ear[hit].is_finite(), "the frame that carried it");
+            assert!(
+                ear.iter().skip(bound).all(|v| v.is_finite()),
+                "{poison}: a non-finite sample after frame {bound}"
+            );
+            // The poison is in the output for a while, not only at its own frame.
+            assert!(ear[hit + 1..hit + LEN / 2].iter().any(|v| !v.is_finite()));
+        }
+        // After a reset the renderer is as a fresh one: nothing of the poison remains.
+        renderer.reset();
+        let y = noise(300, 13);
+        let after = render_binaural(&mut renderer, &y, 64);
+        let mut fresh = HrtfBinaural::new(&set, at(30.0, 0.0), Samples::new(50)).unwrap();
+        assert_eq!(after, render_binaural(&mut fresh, &y, 64));
+    }
+}
+
+/// A direction whose azimuth is NaN or infinite is no direction: building at it and retargeting to
+/// it are refused, the renderer keeps its target, and a finite retarget after it renders finite
+/// and ends on the new filter.
+#[test]
+fn a_direction_that_is_not_finite_is_refused_and_does_not_latch() {
+    let set = set(32);
+    for azimuth in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(HrtfBinaural::new(&set, at(azimuth, 0.0), Samples::new(50)).is_err());
+        let mut renderer = HrtfBinaural::new(&set, at(0.0, 0.0), Samples::new(50)).unwrap();
+        assert!(renderer.retarget(at(azimuth, 0.0)).is_err());
+        renderer.retarget(at(90.0, 0.0)).unwrap();
+        let x = noise(400, 14);
+        let out = render_binaural(&mut renderer, &x, 64);
+        assert!(out.iter().all(|v| v.is_finite()), "azimuth {azimuth}");
+        for (ear, ir) in responses(1).iter().enumerate() {
+            let want = direct(&x, ir);
+            assert_close(&heard(&out, ear)[100..], &want[100..], 1e-9);
+        }
+    }
+}
+
+/// The f32 renderer is the direct convolution of the f32-rounded response, within `len` roundings.
+#[test]
+fn the_f32_renderer_matches_the_direct_convolution_of_its_responses() {
+    let irs: Vec<[Vec<f32>; 2]> = (0..4)
+        .map(|k| responses(k).map(|ear| ear.iter().map(|&v| v as f32).collect()))
+        .collect();
+    let measurements: Vec<HrtfMeasurement<'_, f32>> = AZIMUTHS
+        .iter()
+        .zip(&irs)
+        .map(|(&a, [left, right])| HrtfMeasurement {
+            direction: at(a, 0.0),
+            left,
+            right,
+        })
+        .collect();
+    let set = Arc::new(HrtfSet::<f32>::new(&measurements, RATE, RATE, Samples::new(32)).unwrap());
+    let x: Vec<f32> = noise(700, 21).iter().map(|&v| v as f32).collect();
+    let mut renderer = HrtfBinaural::new(&set, at(90.0, 0.0), Samples::new(50)).unwrap();
+    let out = render(ChannelCount::MONO, ChannelCount::STEREO, &x, 64, |_, b| {
+        renderer.process(b).unwrap()
+    });
+    let x64: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
+    for (ear, ir) in irs[1].iter().enumerate() {
+        let ir64: Vec<f64> = ir.iter().map(|&v| f64::from(v)).collect();
+        let want: Vec<f32> = direct(&x64, &ir64).iter().map(|&v| v as f32).collect();
+        assert_close(
+            channel(&out, ChannelCount::STEREO, ear),
+            &want,
+            LEN as f64 * 1.2e-7,
+        );
     }
 }

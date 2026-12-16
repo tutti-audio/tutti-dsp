@@ -5,10 +5,10 @@ use tutti_units::Amplitude;
 /// The gains a fold applies where a speaker the destination lacks folds into the nearest ones.
 ///
 /// An [`Amplitude`] is a finite gain that is not negative, so a level that is not a gain cannot be
-/// written. The default is ITU-R BS.775's (Recommendation BS.775-2, Annex 4, Table 2, read: the stereo downmix
-/// `L' = L + 0.7071 C + 0.7071 LS` and the mono `C' = 0.7071 L + 0.7071 R + C + 0.5 LS + 0.5 RS`, with no LFE):
-/// the centre and the surrounds at -3 dB (`1/√2`, the half power), the heights at -3 dB into
-/// the layer below, and the LFE omitted. The table has no heights; their level is the rule of this crate. A deliverable that states its own (-4.5 or -6 dB, the LFE in)
+/// written. The defaults are the ITU-R BS.775-2 downmix coefficients (Annex 4, Table 2): in the stereo downmix
+/// `L' = L + 0.7071 C + 0.7071 LS`, and in the mono downmix `C' = 0.7071 L + 0.7071 R + C + 0.5 LS + 0.5 RS`,
+/// where 0.7071 is -3 dB (`1/√2`, the half power), with no LFE. The recommendation has no overhead
+/// speakers; this crate folds them at -3 dB into the layer below. A deliverable that states its own (-4.5 or -6 dB, the LFE in)
 /// builds the fold with [`Fold::with_levels`](super::Fold::with_levels).
 ///
 /// # Examples
@@ -46,16 +46,21 @@ pub struct FoldLevels {
     pub lfe: Option<Amplitude>,
 }
 
-impl Default for FoldLevels {
+/// -3 dB, `1/√2`.
+const MINUS_3_DB: Amplitude = Amplitude::new(core::f64::consts::FRAC_1_SQRT_2).unwrap();
+
+impl FoldLevels {
     /// ITU-R BS.775: -3 dB (`1/√2`) for the centre, the surrounds and the heights, and no LFE.
+    pub const DEFAULT: Self = Self {
+        centre: MINUS_3_DB,
+        surround: MINUS_3_DB,
+        height: MINUS_3_DB,
+        lfe: None,
+    };
+}
+
+impl Default for FoldLevels {
     fn default() -> Self {
-        let minus_3_db =
-            Amplitude::new(core::f64::consts::FRAC_1_SQRT_2).unwrap_or(Amplitude::UNITY);
-        Self {
-            centre: minus_3_db,
-            surround: minus_3_db,
-            height: minus_3_db,
-            lfe: None,
-        }
+        Self::DEFAULT
     }
 }

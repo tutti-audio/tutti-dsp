@@ -9,7 +9,7 @@ fn at(azimuth: f64, elevation: f64) -> Direction {
 /// `n` directions spread over the sphere on a spiral: height `1 - (2k + 1)/n`, which cuts the sphere
 /// into bands of equal area, and the golden angle between azimuths.
 fn spiral(n: usize) -> Vec<Direction> {
-    let golden = core::f64::consts::PI * (3.0 - sqrt(5.0));
+    let golden = core::f64::consts::PI * (3.0 - 5.0f64.sqrt());
     (0..n)
         .map(|k| {
             let z = 1.0 - (2 * k + 1) as f64 / n as f64;
@@ -85,7 +85,7 @@ fn assert_tiles(set: &DirectionSet, probes: &[Direction]) {
 /// ring as many pairs as speakers, and a stereo pair one.
 #[test]
 fn the_bases_are_the_facets_of_the_hull() {
-    let elevation = libm::asin(1.0 / sqrt(3.0)).to_degrees();
+    let elevation = libm::asin(1.0 / 3.0f64.sqrt()).to_degrees();
     let cube: Vec<Direction> = [45.0, 135.0, -135.0, -45.0]
         .iter()
         .flat_map(|&a| [at(a, elevation), at(a, -elevation)])

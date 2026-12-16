@@ -31,11 +31,9 @@ impl Default for TremoloControls {
 }
 
 /// A tremolo of any width: every channel scaled by one gain `g = 1 - (|d| - d u) / 2` for the depth
-/// `d` and the LFO's wave `u` in `-1..=1` at that frame. This is amplitude modulation by an LFO
-/// (Udo Zolzer (ed.), *DAFX*, chapter "Modulators and demodulators", which names the tremolo as an
-/// amplitude modulation); the gain form is the old tremolo's own, which the chapter's text was not
-/// read to confirm. It is `(1 - |d| / 2)` times `1 + a u` for a depth-dependent `a`, so the gain
-/// never passes unity.
+/// `d` and the LFO's wave `u` in `-1..=1` at that frame. This is amplitude modulation by a
+/// low-frequency oscillator (Udo Zölzer (ed.), *DAFX*, chapter "Modulators and demodulators"). The
+/// gain is `1 - |d| / 2` times `1 + a u` for a depth-dependent `a`, so it never passes unity.
 ///
 /// For a positive depth the gain swings between unity, where the wave is at its peak, and `1 - d`,
 /// where it is at its trough, so depth 0 passes the input unchanged and depth 1 swings down to
@@ -75,7 +73,7 @@ impl Default for TremoloControls {
 /// assert!((output[120] - 1.0).abs() < 1e-6);
 /// assert!(output[360].abs() < 1e-6);
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Tremolo {
     width: ChannelCount,
     sample_rate: SampleRate,
@@ -85,8 +83,8 @@ pub struct Tremolo {
 
 impl Tremolo {
     /// A tremolo of `width` channels at `sample_rate`, reading `wave` at the rate and depth of
-    /// `controls`, sounding whole from the first frame. A depth reached later by
-    /// [`retarget`](Self::retarget) takes `steps` frames to arrive.
+    /// `controls`, with no ramp at the start. A depth set later by [`retarget`](Self::retarget)
+    /// takes `steps` frames to arrive.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -112,20 +110,18 @@ impl Tremolo {
         self.width
     }
 
-    /// Aims the tremolo at `controls`: the LFO keeps its phase and runs at the new rate from here,
-    /// and the depth moves in a line over the tremolo's `steps`. Aiming again at a depth that is
-    /// already the target leaves the ramp as it is. No allocation.
+    /// Sets the target to `controls`: the LFO keeps its phase and runs at the new rate from here,
+    /// and the depth moves in a line to the new one over the tremolo's `steps`. A depth equal to the
+    /// target, and a rate that is not finite, leave the ramp and the rate as they are. No
+    /// allocation.
     pub fn retarget(&mut self, controls: &TremoloControls) {
         if controls.rate.get().is_finite() {
             self.lfo.retarget(controls.rate, self.sample_rate);
         }
-        let to = controls.depth.get();
-        if to != self.depth.target() {
-            self.depth.retarget(to);
-        }
+        self.depth.retarget(controls.depth.get());
     }
 
-    /// Rests the depth on its target now, so a first design sounds whole.
+    /// Moves the depth to its target at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
         self.depth.jump_to_target();
     }
