@@ -71,3 +71,62 @@ fn the_first_step_does_not_evaluate_the_start_again() {
     let _ = newton_warm::<f64, 4>(f, 1.5, 1.4);
     assert_eq!(calls.get(), 5);
 }
+
+/// The diode clipper's step equation `a u + g beta sinh u = q` (`a = 1 + g`; Yeh, Abel and Smith's
+/// circuit at the trapezoid's prewarp `g`), with `beta = 2 R I_s / (n V_T)` of the 1N4148 fit.
+const BETA: f64 = 2.0 * 2_200.0 * 2.52e-9 / (1.752 * 0.025_85);
+
+/// The root of `a u + gb sinh u = q` for `q >= 0` by bisection of an increasing function over
+/// `0..=q / a`, to the width of `f64`.
+fn bisect(a: f64, gb: f64, q: f64) -> f64 {
+    let (mut lo, mut hi) = (0.0f64, q / a);
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if a * mid + gb * mid.sinh() < q {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// The closed-form seed of the same equation: with `sinh u ~ e^u / 2` it is `a u + b e^u = q`,
+/// `b = g beta / 2`, solved by `u = q / a - omega(q / a + ln(b / a))`.
+fn seed(a: f64, gb: f64, q: f64) -> f64 {
+    let ln_ab = (2.0 * a / gb).ln();
+    let qa = q / a;
+    let z = crate::wright_omega(qa - ln_ab);
+    let u = if z > 1.0 { z.ln() + ln_ab } else { qa - z };
+    u.max(0.0)
+}
+
+/// On the diode equation from the closed-form seed, `NEWTON_CAP` steps leave an error under `1e-12`
+/// in `u` for every prewarp `g` from `3e-3` to 3 and every right side from 0 to the highest drive's
+/// (`u` to about 19). The seed alone is off by up to `beta / 2` (measured 9e-5, over `1e-5` and
+/// under `beta`), so the steps are what take it below the rounding; one step already leaves
+/// 1.5e-13 (measured) and the second is the margin the cap's figure `1e-24` rests on.
+#[test]
+fn two_steps_from_the_wright_omega_seed_solve_the_diode_equation_to_1e_12() {
+    let mut seed_error = 0.0f64;
+    let mut one_step_error = 0.0f64;
+    for g in [3e-3, 0.03, 0.3, 1.0, 3.0] {
+        let (a, gb) = (1.0 + g, g * BETA);
+        for k in 0..400 {
+            let q = 40_000.0 * (f64::from(k) / 400.0).powi(3);
+            let root = bisect(a, gb, q);
+            let f = |u: f64| (q - a * u - gb * u.sinh(), -(a + gb * u.cosh()));
+            let start = seed(a, gb, q);
+            seed_error = seed_error.max((start - root).abs());
+            one_step_error = one_step_error.max((newton::<f64, 1>(f, start) - root).abs());
+            let solved = newton::<f64, NEWTON_CAP>(f, start);
+            assert!(
+                (solved - root).abs() <= 1e-12,
+                "g {g}, q {q}: {solved} against {root}"
+            );
+        }
+    }
+    assert!(seed_error > 1e-5, "the seed alone is off by {seed_error:e}");
+    assert!(seed_error < BETA, "and by under beta: {seed_error:e}");
+    assert!(one_step_error < 1e-12, "one step leaves {one_step_error:e}");
+}

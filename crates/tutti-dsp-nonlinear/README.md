@@ -1,0 +1,44 @@
+# tutti-dsp-nonlinear
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+
+Nonlinear processing (Vadim Zavalishin, *The Art of VA Filter Design*, chapter 6, "Nonlinearities").
+
+`Curve` is a memoryless waveshaping curve (`tanh`, `atan`, softsign, the hard clip, the triangle fold and two staircases); `Waveshape` pairs a curve with the order of `Antialiasing` it is shaped with, the antiderivative form of Parker, Zavalishin and Le Bivic, to the second order where the curve has an elementary second antiderivative; `Waveshaper` runs it over a block at a drive it ramps. `newton` and `newton_warm` solve with a fixed number of Newton steps, `NEWTON_CAP`, and `wright_omega` is the closed form of `a u + b e^u = q`. `DiodeClipper` (Yeh, Abel and Smith), `TubeStage` (Koren's 12AX7 with its coupling DC blocker) and `Hysteresis` (Jiles and Atherton) are circuits solved by the trapezoidal rule, one capped Newton solve a sample, from a closed-form seed.
+
+```rust
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_nonlinear::{Curve, Waveshape, Waveshaper, WaveshaperControls};
+use tutti_units::{Drive, Samples};
+
+let mut shaper = Waveshaper::<f32>::new(
+    ChannelCount::MONO,
+    Waveshape::new(Curve::Tanh),
+    Samples::new(240),
+);
+shaper.retarget(&WaveshaperControls { drive: Drive::new(3.0) });
+shaper.jump_to_target();
+
+let input = [0.5f32; 8];
+let mut output = [0.0f32; 8];
+let mut block = Block::new(
+    Planes::new(&input, ChannelCount::MONO).unwrap(),
+    PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+)
+.unwrap();
+shaper.process(None, &mut block).unwrap();
+assert!((output[0] - 1.5f32.tanh()).abs() < 1e-6);
+```
+
+The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-interpolation` (the ramps), `tutti-dsp-section` (the coupling DC blocker and the decay of a pole), `tutti-dsp-fir` (the oversampling factor an antialiasing order is counted at) and `tutti-dsp-lti` (the tail floor). `tutti-units` and `tutti-buffers` are git dependencies pinned by revision until they are on crates.io.
+
+## Minimum Rust version
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

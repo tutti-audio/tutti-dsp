@@ -1,0 +1,48 @@
+[package]
+name = "tutti-dsp-nonlinear"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Nonlinear processing: waveshaping curves with antiderivative antialiasing, the capped Newton solve and the Wright omega function, the diode clipper, the triode tube stage and Jiles-Atherton hysteresis"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "waveshaper", "distortion", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Drive`, `Db`, `Hz`, `Normalized`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the
+# arguments and answers of a nonlinear stage and the float math it runs in.
+tutti-units.workspace = true
+# `Float`, `ChannelCount`, `Block` and `BlockMismatch`: what a stage processes and refuses.
+tutti-buffers.workspace = true
+# `Ramp` and `Lerp`: the drive, cutoff and gain a stage moves to a new value without a step.
+tutti-dsp-interpolation.workspace = true
+# `FirstOrder::dc_blocker`, the coupling capacitor of the tube stage, and `ring`, the decay of the
+# diode clipper's tail.
+tutti-dsp-section.workspace = true
+# `OversamplingFactor`: the rate an antialiasing order's delay and ring-out are counted at.
+tutti-dsp-fir.workspace = true
+# `TAIL_FLOOR`, the level a tail is measured to.
+tutti-dsp-lti.workspace = true
+# `tan`, `pow`, `ceil` and `cbrt` of the designs, pure Rust so a result does not depend on the
+# platform's C math library.
+libm.workspace = true
+
+[dev-dependencies]
+# The wide signal, the sine and the comparison the tests share.
+tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (the drives).
+tutti-test-support.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-block benches.
+criterion.workspace = true
+
+[[bench]]
+name = "nonlinear"
+harness = false
