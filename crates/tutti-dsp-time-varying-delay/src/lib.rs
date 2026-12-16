@@ -1,0 +1,52 @@
+//! Time-varying delay effects, as in Julius O. Smith, *Physical Audio Signal Processing* (chapter 5,
+//! "Time-Varying Delay Effects": "Flanging", "Phasing", "Vibrato", "Chorus"), and Udo Zölzer (ed.),
+//! *DAFX* (chapter 3).
+//!
+//! - [`ModulatedDelay`] is a delay line of any width read at a delay an LFO sweeps, with
+//!   recirculation. Flanging, chorus and vibrato are one structure with different numbers, so they
+//!   are values of [`Sweep`] and not types: [`Sweep::FLANGER`], [`Sweep::CHORUS`] and
+//!   [`Sweep::vibrato`].
+//! - [`Phaser`] is a chain of first-order all-pass sections whose break frequency an LFO sweeps across
+//!   a [`SweepRange`], with recirculation. Added to the direct signal it has a notch for every two
+//!   stages, where a flanger has a comb of them.
+//!
+//! Both output the **wet** signal: the sum with the direct signal, which is what makes notches, is
+//! the caller's mix.
+//!
+//! A delay or an all-pass that moves is a time-varying system. The delay's own moves are the effect
+//! and are read in closed form from an LFO, so any cut of the stream into blocks renders the same bits;
+//! a move the caller asks for ([`ModulatedDelay::retarget`]) is held to [`DELAY_SLEW`](tutti_dsp_delay_line::DELAY_SLEW) frames of
+//! delay per frame, because a delay that moves is a pitch bend (the Doppler effect, `1 - d(delay)/dt`).
+//!
+//! **The phaser's stage is the orthogonal form of the first-order all-pass**, with the transfer
+//! function of [`FirstOrder::allpass`](tutti_dsp_section::FirstOrder::allpass) and a coefficient solved
+//! again every frame. A direct-form first-order section is bounded under a sweep but not lossless, and
+//! in a feedback loop at an audio-rate sweep it overflows; the orthogonal form keeps the energy of its
+//! input and state whatever the coefficient does, so the loop's gain is at most the feedback.
+//! (A modulated second-order filter is a state-variable filter,
+//! [`SvfCoefficients`](tutti_dsp_section::SvfCoefficients).)
+//!
+//! A line or a chain is sized when it is built and nothing after that allocates or grows. A channel
+//! that a NaN or an infinity reached is reset after the block that wrote it.
+//!
+//! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), no_std)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+mod modulated_delay;
+mod phaser;
+mod sweep;
+#[cfg(test)]
+mod testing;
+
+pub use modulated_delay::ModulatedDelay;
+pub use phaser::{Phaser, PhaserControls, SweepRange, SweepRangeError};
+pub use sweep::Sweep;
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

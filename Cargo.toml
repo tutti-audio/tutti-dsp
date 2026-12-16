@@ -32,6 +32,7 @@ tutti-dsp-delay-line = { path = "crates/tutti-dsp-delay-line", version = "0.1.0"
 tutti-dsp-interpolation = { path = "crates/tutti-dsp-interpolation", version = "0.1.0" }
 tutti-dsp-lti = { path = "crates/tutti-dsp-lti", version = "0.1.0" }
 tutti-dsp-noise = { path = "crates/tutti-dsp-noise", version = "0.1.0" }
+tutti-dsp-oscillator = { path = "crates/tutti-dsp-oscillator", version = "0.1.0" }
 tutti-dsp-section = { path = "crates/tutti-dsp-section", version = "0.1.0" }
 tutti-dsp-window = { path = "crates/tutti-dsp-window", version = "0.1.0" }
 # The signals and checks the tests of more than one crate share; a dev-dependency only.

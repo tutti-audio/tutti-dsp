@@ -1,0 +1,50 @@
+//! A modulated delay processes, retargets, reports its tail and resets after a NaN without allocating.
+
+use assert_no_alloc::assert_no_alloc;
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
+use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
+use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds};
+
+const FRAMES: usize = 64;
+
+#[test]
+fn a_modulated_delay_runs_in_every_read_mode_without_allocating() {
+    for mode in [
+        InterpolationMode::Nearest,
+        InterpolationMode::Linear,
+        InterpolationMode::CubicHermite,
+    ] {
+        let mut delay = ModulatedDelay::<f32>::new(
+            ChannelCount::STEREO,
+            SampleRate::HZ_48000,
+            DelayTime::new(Seconds::new(0.05)).unwrap(),
+            Phase::new(0.25).unwrap(),
+            &Sweep::CHORUS,
+            Samples::new(32),
+        )
+        .with_interpolation(mode);
+        let mut input = [0.25f32; 2 * FRAMES];
+        input[FRAMES + 3] = f32::NAN;
+        let mut output = [0.0f32; 2 * FRAMES];
+        assert_no_alloc(|| {
+            for round in 0..200 {
+                delay.retarget(&Sweep {
+                    depth: Seconds::new(if round % 2 == 0 { 0.004 } else { 0.001 }),
+                    rate: Hz::new(0.5 + f64::from(round % 7)),
+                    feedback: Feedback::new(0.1 + f64::from(round % 8) * 0.1).unwrap(),
+                    ..Sweep::CHORUS
+                });
+                let mut block = Block::new(
+                    Planes::new(&input, ChannelCount::STEREO).unwrap(),
+                    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+                )
+                .unwrap();
+                delay.process(&mut block).unwrap();
+                let _ = delay.tail();
+            }
+            delay.jump_to_target();
+            delay.reset();
+        });
+    }
+}

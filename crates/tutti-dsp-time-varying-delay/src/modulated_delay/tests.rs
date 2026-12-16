@@ -1,0 +1,447 @@
+use super::*;
+use crate::testing::{assert_tail_covers, channel, render, stimuli};
+use tutti_dsp_fixtures::{dtft_magnitude, impulse};
+use tutti_units::{Cents, Feedback, Hz, Seconds};
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn longest(seconds: f64) -> DelayTime {
+    DelayTime::new(Seconds::new(seconds)).unwrap()
+}
+
+fn quarter() -> Phase {
+    Phase::new(0.25).unwrap()
+}
+
+/// A modulated delay in `f64`, whose figures are the book's up to the position's quantum.
+fn build(width: ChannelCount, longest_s: f64, spread: Phase, sweep: &Sweep) -> ModulatedDelay<f64> {
+    ModulatedDelay::new(
+        width,
+        RATE,
+        longest(longest_s),
+        spread,
+        sweep,
+        Samples::new(240),
+    )
+}
+
+fn run(delay: &mut ModulatedDelay<f64>, input: &[f64], cut: usize) -> Vec<f64> {
+    render(delay.width(), input, cut, |block| delay.process(block))
+}
+
+/// A ramp `x[n] = n` of `frames` frames on each of `width` channels, planar.
+fn ramp(width: usize, frames: usize) -> Vec<f64> {
+    (0..width)
+        .flat_map(|_| (0..frames).map(|n| n as f64))
+        .collect()
+}
+
+fn sweep(centre: f64, depth: f64, rate: f64, feedback: f64) -> Sweep {
+    Sweep {
+        centre: Seconds::new(centre),
+        depth: Seconds::new(depth),
+        rate: Hz::new(rate),
+        feedback: Feedback::new(feedback).unwrap(),
+    }
+}
+
+/// The delay of channel `c` at frame `n` that the book's law gives: `centre + depth sin(2 pi (rate
+/// n / fs + c spread))`, in frames, held between none and the line.
+fn law(sweep: &Sweep, spread: f64, capacity: f64, c: usize, n: usize) -> f64 {
+    let (centre, depth) = (
+        sweep.centre.get() * RATE.get(),
+        sweep.depth.get() * RATE.get(),
+    );
+    let phase = sweep.rate.get() * n as f64 / RATE.get() + c as f64 * spread;
+    (centre + depth * (core::f64::consts::TAU * phase).sin()).clamp(0.0, capacity)
+}
+
+/// A ramp through a linear or cubic read comes out as `n - delay`: both reproduce a line, so the
+/// output is the delay law itself, read off the signal, at every frame, on every channel.
+#[test]
+fn the_delay_follows_the_sine_of_each_channel() {
+    let s = sweep(0.002, 0.001, 7.0, 0.0);
+    let frames = 6_000;
+    for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
+        let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s).with_interpolation(mode);
+        let capacity = delay.capacity().get() as f64;
+        let y = run(&mut delay, &ramp(2, frames), 512);
+        for c in 0..2 {
+            for (n, &y) in channel(&y, ChannelCount::STEREO, c)
+                .iter()
+                .enumerate()
+                .skip(480)
+            {
+                let d = n as f64 - y;
+                let want = law(&s, 0.25, capacity, c, n);
+                // The position is held to 2^-32 of a frame.
+                assert!(
+                    (d - want).abs() < 1e-8,
+                    "{mode:?} channel {c} frame {n}: {d} against {want}"
+                );
+            }
+        }
+    }
+}
+
+/// The two channels of a stereo effect are a quarter cycle apart: channel 1's delay at frame `n` is
+/// channel 0's a quarter of a period of the LFO later.
+#[test]
+fn the_channels_are_a_spread_apart() {
+    let s = sweep(0.003, 0.002, 12.0, 0.0);
+    let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+    let y = run(&mut delay, &ramp(2, 8_000), 100);
+    let d = |c: usize, n: usize| n as f64 - channel(&y, ChannelCount::STEREO, c)[n];
+    // A quarter period of 12 Hz at 48 kHz is 1000 frames.
+    for n in 1_500..4_000 {
+        assert!((d(1, n) - d(0, n + 1_000)).abs() < 1e-8);
+    }
+}
+
+/// Any cut of the stream into blocks renders the same bits, with the depth and the feedback in
+/// flight from the first frame.
+#[test]
+fn any_cut_of_the_blocks_renders_the_same_bits() {
+    let input = tutti_dsp_fixtures::planar(2, 3_000);
+    let from = sweep(0.004, 0.0005, 3.0, 0.2);
+    let to = sweep(0.006, 0.003, 9.0, 0.8);
+    let mut renders = Vec::new();
+    for cut in [1, 7, 64, 1_000, 3_000] {
+        let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &from);
+        delay.retarget(&to);
+        renders.push(run(&mut delay, &input, cut));
+    }
+    for (i, other) in renders.iter().enumerate().skip(1) {
+        let same = renders[0]
+            .iter()
+            .zip(other)
+            .all(|(a, b)| a.to_bits() == b.to_bits());
+        assert!(same, "cut {i} differs from cut 0");
+    }
+}
+
+/// The instantaneous pitch of a vibrato is `1 - d(delay)/dt` times the input's (the Doppler
+/// relation), for a sine delay. The pitch is read off the output of a tone by the one-coefficient
+/// estimator of a sinusoid, `cos w = sum y[n] (y[n-1] + y[n+1]) / (2 sum y[n]^2)` over a window of
+/// five cycles, and compared at the window's centre with the derivative of the sine, in closed
+/// form.
+#[test]
+fn a_vibrato_bends_the_pitch_by_one_minus_the_slope_of_the_delay() {
+    let (swing, hz) = (200.0, 4.0);
+    let s = Sweep::vibrato(Seconds::new(0.006), Cents::new(swing), Hz::new(hz)).unwrap();
+    let mut delay = build(ChannelCount::MONO, 0.02, Phase::START, &s)
+        .with_interpolation(InterpolationMode::CubicHermite);
+    let tone = 1_000.0;
+    let w0 = core::f64::consts::TAU * tone / RATE.get();
+    let frames = 24_000;
+    let x: Vec<f64> = (0..frames).map(|n| (w0 * n as f64).sin()).collect();
+    let y = run(&mut delay, &x, 256);
+
+    let window = 240;
+    let depth = s.depth.get() * RATE.get();
+    let slope = |n: f64| {
+        depth * core::f64::consts::TAU * hz / RATE.get()
+            * (core::f64::consts::TAU * hz * n / RATE.get()).cos()
+    };
+    let mut worst = 0.0f64;
+    let mut peak = 0.0f64;
+    for centre in (1_000..frames - 1_000).step_by(97) {
+        let span = &y[centre - window / 2..centre + window / 2];
+        let num: f64 = (1..span.len() - 1)
+            .map(|i| span[i] * (span[i - 1] + span[i + 1]))
+            .sum();
+        let den: f64 = (1..span.len() - 1).map(|i| span[i] * span[i]).sum();
+        let ratio = (num / (2.0 * den)).acos() / w0;
+        worst = worst.max((ratio - (1.0 - slope(centre as f64))).abs());
+        peak = peak.max(ratio);
+    }
+    // The pitch swings by +-12%: the estimate follows its slope to under a hundredth of that.
+    assert!(
+        worst < 1e-3,
+        "the pitch is off the Doppler relation by {worst}"
+    );
+    // The peak rise is the swing the sweep was asked for.
+    let rise = Cents::new(swing).to_pitch_ratio();
+    assert!((peak - rise).abs() < 1e-3, "peak {peak} against {rise}");
+}
+
+/// With a frozen delay of `tau` frames the sum of the direct and the wet signal is the comb
+/// `1 + z^-tau`: its notches are at `(2k + 1) fs / (2 tau)` and its peaks, 2, at `k fs / tau`.
+#[test]
+fn a_flanger_notches_are_the_odd_multiples_of_half_the_delay_frequency() {
+    let tau = 48usize;
+    let still = Sweep {
+        depth: Seconds::ZERO,
+        feedback: Feedback::NEUTRAL,
+        ..Sweep::FLANGER
+    };
+    let still = Sweep {
+        centre: Seconds::new(tau as f64 / RATE.get()),
+        ..still
+    };
+    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &still);
+    let frames = 4 * tau;
+    let wet = run(&mut delay, &impulse::<f64>(frames), 100);
+    let mut sum = wet.clone();
+    sum[0] += 1.0;
+    let w = |f: f64| core::f64::consts::TAU * f / RATE.get();
+    for k in 0..8 {
+        let notch = (2 * k + 1) as f64 * RATE.get() / (2.0 * tau as f64);
+        assert!(
+            dtft_magnitude(&sum, w(notch)) < 1e-9,
+            "no notch at {notch} Hz"
+        );
+        let peak = k as f64 * RATE.get() / tau as f64;
+        assert!(
+            (dtft_magnitude(&sum, w(peak)) - 2.0).abs() < 1e-9,
+            "no peak at {peak} Hz"
+        );
+    }
+}
+
+/// With feedback `g` the wet signal alone is the feedback comb `z^-tau / (1 - g z^-tau)`: its gain is
+/// `1 / (1 - g)` at `k fs / tau` and `1 / (1 + g)` at `(2k + 1) fs / (2 tau)`.
+#[test]
+fn a_flanger_with_feedback_is_a_feedback_comb() {
+    let (tau, g) = (48usize, 0.5);
+    let s = sweep(tau as f64 / RATE.get(), 0.0, 0.5, g);
+    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+    let wet = run(&mut delay, &impulse::<f64>(60 * tau), 100);
+    let w = |f: f64| core::f64::consts::TAU * f / RATE.get();
+    for k in 0..6 {
+        let peak = k as f64 * RATE.get() / tau as f64;
+        assert!((dtft_magnitude(&wet, w(peak)) - 1.0 / (1.0 - g)).abs() < 1e-9);
+        let trough = (2 * k + 1) as f64 * RATE.get() / (2.0 * tau as f64);
+        assert!((dtft_magnitude(&wet, w(trough)) - 1.0 / (1.0 + g)).abs() < 1e-9);
+    }
+}
+
+/// The first echo of a feedback loop is at the delay and each next one a delay later, at `g^k`.
+#[test]
+fn the_loop_period_is_the_delay() {
+    let s = sweep(100.0 / RATE.get(), 0.0, 1.0, 0.5);
+    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+    let y = run(&mut delay, &impulse::<f64>(500), 64);
+    for (n, &y) in y.iter().enumerate() {
+        let want = match n {
+            100 => 1.0,
+            200 => 0.5,
+            300 => 0.25,
+            400 => 0.125,
+            _ => 0.0,
+        };
+        assert!((y - want).abs() < 1e-12, "frame {n}");
+    }
+}
+
+/// A sweep that reaches past the line reads the line's length and no further, and a centre
+/// retargeted far past it is held to it: the delay read off a ramp never exceeds the capacity or
+/// goes below none.
+#[test]
+fn the_delay_never_reads_past_the_capacity() {
+    let s = sweep(0.008, 0.005, 3.0, 0.0);
+    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+    let capacity = delay.capacity().get() as f64;
+    assert_eq!(capacity, 480.0);
+    let y = run(&mut delay, &ramp(1, 30_000), 333);
+    let mut clamped = 0;
+    for (n, &y) in y.iter().enumerate().skip(480) {
+        let d = n as f64 - y;
+        assert!(
+            (-1e-8..=capacity + 1e-8).contains(&d),
+            "frame {n}: delay {d}"
+        );
+        assert!((d - law(&s, 0.0, capacity, 0, n)).abs() < 1e-8);
+        clamped += usize::from(d > capacity - 1e-6);
+    }
+    assert!(
+        clamped > 100,
+        "the sweep never reached the end of the line ({clamped})"
+    );
+
+    delay.retarget(&sweep(1.0, 1.0, 3.0, 0.0));
+    let y = run(&mut delay, &ramp(1, 30_000), 333);
+    for (n, &y) in y.iter().enumerate().skip(480) {
+        let d = n as f64 - y;
+        assert!(d <= capacity + 1e-8, "frame {n}: delay {d}");
+    }
+}
+
+/// A centre that is retargeted moves at no more than `DELAY_SLEW` frames of delay per frame and lands
+/// on its target.
+#[test]
+fn a_retargeted_centre_moves_at_the_slew_and_lands() {
+    let mut delay = build(
+        ChannelCount::MONO,
+        0.02,
+        Phase::START,
+        &sweep(0.002, 0.0, 1.0, 0.0),
+    );
+    delay.retarget(&sweep(0.006, 0.0, 1.0, 0.0));
+    let y = run(&mut delay, &ramp(1, 4_000), 500);
+    let d: Vec<f64> = y.iter().enumerate().map(|(n, y)| n as f64 - y).collect();
+    for (n, pair) in d.windows(2).enumerate().skip(400) {
+        assert!((pair[1] - pair[0]).abs() <= DELAY_SLEW + 1e-8, "frame {n}");
+    }
+    // 96 to 288 frames at 1/8 a frame is 1 536 steps, and frame `n` is step `n + 1` of them.
+    for (n, &d) in d.iter().enumerate().take(1_535).skip(300) {
+        assert!(
+            (d - (96.0 + DELAY_SLEW * (n + 1) as f64)).abs() < 1e-8,
+            "frame {n}"
+        );
+    }
+    assert!((d[1_600] - 288.0).abs() < 1e-8);
+    assert!((d[3_999] - 288.0).abs() < 1e-8);
+}
+
+/// A feedback that is retargeted arrives in the steps the effect was built with, and then the steady
+/// gain of a constant is `1 / (1 - g)`.
+#[test]
+fn the_feedback_ramps_and_lands() {
+    let mut delay = build(
+        ChannelCount::MONO,
+        0.01,
+        Phase::START,
+        &sweep(0.001, 0.0, 1.0, 0.0),
+    );
+    delay.retarget(&sweep(0.001, 0.0, 1.0, 0.5));
+    let y = run(&mut delay, &vec![1.0; 2_000], 64);
+    assert!((y[1_999] - 2.0).abs() < 1e-9);
+    // Before the first echo returns the output is silence or the first copy: no recirculation yet.
+    assert_eq!(y[47], 0.0);
+    assert_eq!(y[48], 1.0);
+}
+
+#[test]
+fn a_block_of_another_width_is_refused() {
+    let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &Sweep::DEFAULT);
+    let input = [0.0f64; 8];
+    let mut output = [0.0f64; 8];
+    let mut block = Block::new(
+        tutti_buffers::Planes::new(&input, ChannelCount::MONO).unwrap(),
+        tutti_buffers::PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    )
+    .unwrap();
+    assert!(delay.process(&mut block).is_err());
+}
+
+/// A control that is not finite is not taken: the delay keeps what it had.
+#[test]
+fn a_control_that_is_not_finite_is_not_taken() {
+    let s = sweep(0.002, 0.001, 5.0, 0.0);
+    let bad = Sweep {
+        centre: Seconds::new(f64::NAN),
+        depth: Seconds::new(f64::INFINITY),
+        rate: Hz::new(f64::NAN),
+        feedback: Feedback::NEUTRAL,
+    };
+    let (mut a, mut b) = (
+        build(ChannelCount::MONO, 0.01, Phase::START, &s),
+        build(ChannelCount::MONO, 0.01, Phase::START, &s),
+    );
+    b.retarget(&bad);
+    let x = ramp(1, 2_000);
+    assert_eq!(run(&mut a, &x, 100), run(&mut b, &x, 100));
+}
+
+/// A NaN or an infinity in the input drops the channel's echoes with it after the block: the next
+/// block of silence is silent, where without the reset a feedback loop would carry it for ever.
+#[test]
+fn a_non_finite_input_does_not_latch() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for feedback in [0.0, 0.6] {
+            let s = sweep(0.003, 0.001, 4.0, feedback);
+            let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s);
+            let mut poisoned = vec![0.25f64; 2 * 400];
+            poisoned[100] = bad;
+            let first = run(&mut delay, &poisoned, 400);
+            assert!(
+                first[..400].iter().any(|y| !y.is_finite()),
+                "the block that wrote it is passed on"
+            );
+            assert!(
+                first[400..].iter().all(|y| y.is_finite()),
+                "channel 1 never saw it"
+            );
+            let after = run(&mut delay, &vec![0.0; 2 * 2_000], 400);
+            // Channel 1 was clean: its echoes are its own, and only channel 0 is dropped.
+            let after = channel(&after, ChannelCount::STEREO, 0);
+            let at = after.iter().position(|y| y.to_bits() != 0);
+            assert!(
+                at.is_none(),
+                "{bad} with feedback {feedback} latched at {at:?}: {:?}",
+                at.map(|i| after[i])
+            );
+        }
+    }
+}
+
+/// The tail covers the ring-out: past it, every frame is under the floor of what the render carried,
+/// for each read, with and without feedback, with the sweep's own movement and with a depth in flight.
+#[test]
+fn the_tail_covers_the_ring_out() {
+    let settings = [
+        sweep(0.002, 0.001, 0.5, 0.0),
+        sweep(0.001, 0.0009, 0.5, 0.7),
+        sweep(0.010, 0.005, 1.0, 0.9),
+        sweep(0.004, 0.003, 30.0, 0.99),
+    ];
+    for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
+        for s in &settings {
+            let mut delay = ModulatedDelay::<f32>::new(
+                ChannelCount::STEREO,
+                RATE,
+                longest(0.02),
+                quarter(),
+                s,
+                Samples::new(240),
+            )
+            .with_interpolation(mode);
+            let Tail::Finite(tail) = delay.tail() else {
+                panic!("a sweep rings for ever")
+            };
+            for (name, input) in stimuli(2_000) {
+                delay.reset();
+                let frames = input.len() + tail.get() + 4_000;
+                let planar: Vec<f32> = (0..2)
+                    .flat_map(|_| {
+                        input
+                            .iter()
+                            .copied()
+                            .chain(core::iter::repeat_n(0.0, frames - input.len()))
+                    })
+                    .collect();
+                let y = render(ChannelCount::STEREO, &planar, 512, |b| delay.process(b));
+                for c in 0..2 {
+                    assert_tail_covers(
+                        &format!("{mode:?} {name} {s:?}"),
+                        input.len(),
+                        tail.get(),
+                        channel(&y, ChannelCount::STEREO, c),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The tail follows where the controls are aimed: a longer delay and more feedback ring longer, and a
+/// delay with no feedback rings the longest delay it reaches and a few frames.
+#[test]
+fn the_tail_is_the_trips_of_the_longest_delay() {
+    let delay = build(
+        ChannelCount::MONO,
+        0.02,
+        Phase::START,
+        &sweep(0.002, 0.001, 1.0, 0.0),
+    );
+    // (1 + 0 trips) * (144 + 3).
+    assert_eq!(delay.tail(), Tail::Finite(Samples::new(147)));
+    let mut delay = delay;
+    delay.retarget(&sweep(0.002, 0.001, 1.0, 0.5));
+    let Tail::Finite(more) = delay.tail() else {
+        panic!()
+    };
+    assert!(more.get() > 147 * 8, "{more:?}");
+    assert_eq!(delay.latency(), Latency::ZERO);
+}
