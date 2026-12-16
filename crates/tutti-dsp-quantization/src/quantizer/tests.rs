@@ -1,0 +1,376 @@
+use super::*;
+use crate::testing::{SEGMENT, assert_moments, band_means, ntf_power, welch};
+use tutti_buffers::I24;
+use tutti_units::{Hz, SampleRate};
+
+/// One `i16` step in the float domain.
+const STEP: f64 = 1.0 / 32768.0;
+const SEED: u64 = 0x1234_5678;
+
+fn mono<F: Float>(x: &[F]) -> Interleaved<'_, F> {
+    Interleaved::mono(x)
+}
+
+/// `x` (mono) quantized to `i16` in writes of `piece` samples.
+fn run(quantizer: &mut Quantizer<f64>, x: &[f64], piece: usize) -> Vec<i16> {
+    let mut out = vec![0i16; x.len()];
+    for (part, out) in x.chunks(piece).zip(out.chunks_mut(piece)) {
+        quantizer
+            .process(mono(part), InterleavedMut::mono(out))
+            .unwrap();
+    }
+    out
+}
+
+/// A sine of amplitude 0.25 at 997 Hz, far from clipping and incommensurate with every block size
+/// used here.
+fn tone(frames: usize, rate: f64) -> Vec<f64> {
+    tutti_dsp_fixtures::sine(frames, Hz::new(997.0), SampleRate::new(rate).unwrap())
+        .iter()
+        .map(|v| v * 0.25)
+        .collect()
+}
+
+/// The error `y - x` of a TPDF-dithered run of `x`, in `i16` steps, through `shaping` if given.
+fn error_in_steps(shaping: Option<&NoiseShaping>, x: &[f64]) -> Vec<f64> {
+    let mut quantizer = Quantizer::new(ChannelCount::MONO, Some(DitherShape::Triangular), SEED);
+    if let Some(s) = shaping {
+        quantizer = quantizer.with_noise_shaping(s);
+    }
+    run(&mut quantizer, x, 4096)
+        .iter()
+        .zip(x)
+        .map(|(&y, &x)| (f64::from(y) * STEP - x) / STEP)
+        .collect()
+}
+
+/// With no dither the error is the rounding's: within half a step of the format (`Sample::STEP`,
+/// `2^-15` for `i16`), and the output is a whole number of steps, for `|x|` under the top step.
+#[test]
+fn the_step_is_the_formats_and_the_error_is_within_half_of_it() {
+    let mut quantizer = Quantizer::<f64>::new(ChannelCount::MONO, None, 0);
+    let x: Vec<f64> = (-32_000..=32_000).map(|i| f64::from(i) * 3.1e-5).collect();
+    let y = run(&mut quantizer, &x, 1000);
+    for (&y, &x) in y.iter().zip(&x) {
+        assert!(
+            (f64::from(y) * STEP - x).abs() <= STEP / 2.0 * (1.0 + 1e-12),
+            "{x}"
+        );
+    }
+    assert_eq!(<i16 as Sample>::STEP, Some(STEP));
+}
+
+/// The same in `i24` and `i32`: the step is `2^-23` and `2^-31`.
+#[test]
+fn the_error_is_within_half_a_step_in_wider_formats() {
+    let mut quantizer = Quantizer::<f64>::new(ChannelCount::MONO, None, 0);
+    let x = tone(5000, 48_000.0);
+    let mut out24 = vec![I24::ZERO; x.len()];
+    quantizer
+        .process(mono(&x), InterleavedMut::mono(&mut out24))
+        .unwrap();
+    for (y, x) in out24.iter().zip(&x) {
+        let step = 2f64.powi(-23);
+        assert!((f64::from(y.get()) * step - x).abs() <= step / 2.0 * (1.0 + 1e-12));
+    }
+    let mut out32 = vec![0i32; x.len()];
+    quantizer
+        .process(mono(&x), InterleavedMut::mono(&mut out32))
+        .unwrap();
+    for (&y, x) in out32.iter().zip(&x) {
+        let step = 2f64.powi(-31);
+        assert!((f64::from(y) * step - x).abs() <= step / 2.0 * (1.0 + 1e-12));
+    }
+}
+
+/// The rule in `Sample`: a value past the range before the clamp clips and counts (1.0 is one
+/// step past `MAX`), `-1.0` is `MIN` exactly and is not a clip, and a NaN is silence and not a clip.
+#[test]
+fn clips_are_counted_and_a_nan_is_silence() {
+    let mut quantizer = Quantizer::<f32>::new(ChannelCount::MONO, None, 0);
+    let x = [0.5f32, 1.0, 2.0, -1.0, -2.0, f32::NAN];
+    let mut out = [0i16; 6];
+    let clipped = quantizer
+        .process(mono(&x), InterleavedMut::mono(&mut out))
+        .unwrap();
+    assert_eq!(out, [16384, i16::MAX, i16::MAX, i16::MIN, i16::MIN, 0]);
+    assert_eq!(clipped.get(), 3);
+}
+
+/// An `f64` signal converts into `i24` by the rule: `x` times `2^23`, rounded half to even.
+#[test]
+fn an_f64_signal_converts_into_i24_by_the_rule() {
+    let mut quantizer = Quantizer::<f64>::new(ChannelCount::MONO, None, 0);
+    let x = [0.5, -0.25, 3.0 * 2f64.powi(-24)];
+    let mut out = [I24::ZERO; 3];
+    quantizer
+        .process(mono(&x), InterleavedMut::mono(&mut out))
+        .unwrap();
+    // 3 * 2^-24 is one and a half steps of 2^-23: the tie goes to 2.
+    assert_eq!(out.map(I24::get), [1 << 22, -(1 << 21), 2]);
+}
+
+/// A float target has no step: no noise is added whatever the dither, and the conversion is a
+/// cast.
+#[test]
+fn a_float_target_gets_no_noise() {
+    let mut quantizer = Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), 5);
+    let x = tone(256, 48_000.0);
+    let mut out = vec![0.0f32; x.len()];
+    let clipped = quantizer
+        .process(mono(&x), InterleavedMut::mono(&mut out))
+        .unwrap();
+    assert_eq!(clipped.get(), 0);
+    for (&y, &x) in out.iter().zip(&x) {
+        assert_eq!(y, x as f32);
+    }
+}
+
+/// TPDF dither: the mean of the error is 0 and its variance `Δ²/4` (the dither's `1/6` and the
+/// rounding's `1/12`, in steps squared), for a tone and for a DC level between two steps alike.
+#[test]
+fn tpdf_error_moments_do_not_depend_on_the_signal() {
+    const N: usize = 1 << 18;
+    for x in [
+        tone(N, 44_100.0),
+        vec![0.3 * STEP; N],
+        vec![0.5 * STEP; N],
+        vec![0.0; N],
+    ] {
+        assert_moments(&error_in_steps(None, &x), 0.0, 0.25, 3.0);
+    }
+}
+
+/// RPDF dither: the mean of the error is 0 for every signal, through the integer path.
+#[test]
+fn rpdf_error_has_zero_mean() {
+    const N: usize = 1 << 18;
+    for x in [tone(N, 44_100.0), vec![0.3 * STEP; N]] {
+        let mut quantizer =
+            Quantizer::new(ChannelCount::MONO, Some(DitherShape::Rectangular), SEED);
+        let e: Vec<f64> = run(&mut quantizer, &x, N)
+            .iter()
+            .zip(&x)
+            .map(|(&y, &x)| (f64::from(y) * STEP - x) / STEP)
+            .collect();
+        let mean = e.iter().sum::<f64>() / N as f64;
+        // The variance of the error is at most 1/4 step^2.
+        let bound = crate::testing::sigmas(N) * 0.5 / (N as f64).sqrt();
+        assert!(mean.abs() <= bound, "mean {mean} vs {bound}");
+    }
+}
+
+/// The error spectrum is `|NTF|²` times the unshaped error's variance `1/4` (in steps squared): the
+/// error `e` the loop records is white at that variance and `y - x = e * NTF` exactly. Each of 16
+/// equal bands of a Welch estimate (2047 half-overlapped segments, 32 bins a band: the relative
+/// standard deviation of a band is under 1 %) matches the band mean of `|NTF|² / 4` over the same
+/// bins to 5 %. The unshaped quantizer is the `NTF = 1` case. `1 - z^-1` has `|NTF|² = 4 sin²(ω/2)`.
+#[test]
+fn the_error_spectrum_follows_the_noise_transfer_function() {
+    const N: usize = 1 << 20;
+    let first_order = NoiseShaping::from_taps(&[-1.0]).unwrap();
+    let cases = [
+        (None, 44_100.0),
+        (Some(first_order), 44_100.0),
+        (
+            Some(NoiseShaping::psychoacoustic(
+                SampleRate::new(44_100.0).unwrap(),
+            )),
+            44_100.0,
+        ),
+        (
+            Some(NoiseShaping::psychoacoustic(
+                SampleRate::new(96_000.0).unwrap(),
+            )),
+            96_000.0,
+        ),
+    ];
+    for (shaping, rate) in &cases {
+        let e = error_in_steps(shaping.as_ref(), &tone(N, *rate));
+        let measured = band_means(&welch(&e), 16);
+        let taps = shaping.as_ref().map_or(&[][..], NoiseShaping::taps);
+        let per = SEGMENT / 2 / 16;
+        for (b, got) in measured.iter().enumerate() {
+            let want = (b * per..(b + 1) * per)
+                .map(|k| ntf_power(taps, k as f64 / SEGMENT as f64 * rate, *rate) / 4.0)
+                .sum::<f64>()
+                / per as f64;
+            assert!(
+                (got / want - 1.0).abs() < 0.05,
+                "taps {} at {rate} Hz, band {b}: {got} vs {want}",
+                taps.len()
+            );
+        }
+    }
+}
+
+/// The error of a shaped, dithered run stays within `(1 + feedback_gain)` times the largest error
+/// the loop records, 1.5 steps (a step of TPDF dither and half a step of rounding), and the shaping
+/// is not slack: the run gets past the unshaped 1.5.
+#[test]
+fn the_feedback_gain_bounds_the_shaped_error() {
+    let shaping = NoiseShaping::psychoacoustic(SampleRate::new(44_100.0).unwrap());
+    let gain = shaping.feedback_gain().get();
+    assert!(gain > 1.0);
+    let peak = error_in_steps(Some(&shaping), &tone(1 << 18, 44_100.0))
+        .iter()
+        .fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(peak <= 1.5 * (1.0 + gain) + 1e-9, "{peak}");
+    assert!(peak > 1.5, "{peak}");
+}
+
+/// The output is the same bit for bit however the writes are cut: the history and the dither source
+/// both continue across writes.
+#[test]
+fn the_shaped_output_does_not_depend_on_the_write_sizes() {
+    let shaping = NoiseShaping::psychoacoustic(SampleRate::new(48_000.0).unwrap());
+    let x = tone(5000, 48_000.0);
+    let make = || {
+        Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), SEED)
+            .with_noise_shaping(&shaping)
+    };
+    let whole = run(&mut make(), &x, x.len());
+    for piece in [1, 7, 700, 1024, 1025] {
+        assert_eq!(whole, run(&mut make(), &x, piece), "piece {piece}");
+    }
+}
+
+/// A seed picks the noise, and `reset` restarts both the noise and the error history.
+#[test]
+fn a_seed_picks_the_noise_and_reset_restarts_it() {
+    let shaping = NoiseShaping::from_taps(&[-1.0, 0.5]).unwrap();
+    let x = tone(2000, 48_000.0);
+    let make = |seed| {
+        Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), seed)
+            .with_noise_shaping(&shaping)
+    };
+    let mut quantizer = make(1);
+    let first = run(&mut quantizer, &x, 2000);
+    assert_ne!(first, run(&mut make(2), &x, 2000));
+    quantizer.reset();
+    assert_eq!(first, run(&mut quantizer, &x, 2000));
+}
+
+/// An overload (a value past full scale) puts the error at its bound, two steps, and no more: the
+/// loop forgets it. Then silence: the first `order` outputs still see the overload and the rest do
+/// not, so each is `e + Σ c_k e[n-k]` of rounding errors under half a step, within
+/// `(1 + feedback_gain) / 2` steps of silence.
+#[test]
+fn an_overload_is_forgotten_after_as_many_frames_as_the_filter_has_taps() {
+    let shaping = NoiseShaping::psychoacoustic(SampleRate::new(44_100.0).unwrap());
+    let mut quantizer =
+        Quantizer::<f64>::new(ChannelCount::MONO, None, 0).with_noise_shaping(&shaping);
+    let loud = run(&mut quantizer, &vec![2.0; 4096], 4096);
+    assert!(loud.iter().all(|&y| y == i16::MAX));
+    let quiet = run(&mut quantizer, &vec![0.0; 4096], 4096);
+    let bound = 0.5 * (1.0 + shaping.feedback_gain().get());
+    let worst = quiet[shaping.order()..]
+        .iter()
+        .map(|&y| f64::from(y).abs())
+        .fold(0.0, f64::max);
+    assert!(worst <= bound, "{worst} vs {bound}");
+    // Before it forgets, the overload is heard: the error of 2 steps through the filter.
+    assert!(
+        quiet[..shaping.order()]
+            .iter()
+            .any(|&y| f64::from(y).abs() > bound)
+    );
+}
+
+/// A NaN, then an infinity, leave nothing in the history: the NaN is silence, the infinity clips, and
+/// the finite signal after them is shaped as before, within `(1 + feedback_gain) / 2` steps of the
+/// input once the filter has flushed.
+#[test]
+fn a_nan_and_an_infinity_do_not_latch_in_the_history() {
+    let shaping = NoiseShaping::psychoacoustic(SampleRate::new(44_100.0).unwrap());
+    let mut quantizer =
+        Quantizer::<f64>::new(ChannelCount::MONO, None, 0).with_noise_shaping(&shaping);
+    let mut x = vec![0.1; 8];
+    x[2] = f64::NAN;
+    x[5] = f64::INFINITY;
+    let mut out = vec![0i16; 8];
+    let clipped = quantizer
+        .process(mono(&x), InterleavedMut::mono(&mut out))
+        .unwrap();
+    assert_eq!((out[2], clipped.get()), (0, 1));
+    assert_eq!(out[5], i16::MAX);
+    let finite = tone(4096, 44_100.0);
+    let y = run(&mut quantizer, &finite, 4096);
+    let bound = 0.5 * (1.0 + shaping.feedback_gain().get());
+    for (&y, &x) in y.iter().zip(&finite).skip(shaping.order()) {
+        let err = (f64::from(y) * STEP - x).abs() / STEP;
+        assert!(err <= bound, "error {err} steps past {bound}");
+    }
+}
+
+/// Each channel has its own history: with the left overloaded and the right silent, the right stays
+/// exactly 0 (a zero quantizes to zero with nothing fed back) and the left is clipped.
+#[test]
+fn each_channel_keeps_its_own_history() {
+    let shaping = NoiseShaping::psychoacoustic(SampleRate::new(44_100.0).unwrap());
+    let mut quantizer =
+        Quantizer::<f64>::new(ChannelCount::STEREO, None, 0).with_noise_shaping(&shaping);
+    let x: Vec<f64> = (0..4096).flat_map(|_| [2.0, 0.0]).collect();
+    let mut out = vec![0i16; x.len()];
+    let clipped = quantizer
+        .process(
+            Interleaved::new(&x, ChannelCount::STEREO).unwrap(),
+            InterleavedMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+        )
+        .unwrap();
+    assert!(out.chunks(2).all(|f| f[0] == i16::MAX && f[1] == 0));
+    assert_eq!(clipped.get(), 4096);
+}
+
+/// The dither draws go frame by frame and channel by channel: a stereo run with the same signal in
+/// both channels gets the draws of a mono run of twice the length, left then right.
+#[test]
+fn the_noise_runs_in_frame_order_across_channels() {
+    let x = tone(500, 44_100.0);
+    let mut stereo =
+        Quantizer::<f64>::new(ChannelCount::STEREO, Some(DitherShape::Triangular), SEED);
+    let both: Vec<f64> = x.iter().flat_map(|&v| [v, v]).collect();
+    let mut out = vec![0i16; both.len()];
+    stereo
+        .process(
+            Interleaved::new(&both, ChannelCount::STEREO).unwrap(),
+            InterleavedMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+        )
+        .unwrap();
+    let mut single = Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), SEED);
+    assert_eq!(out, run(&mut single, &both, both.len()));
+}
+
+#[test]
+fn a_view_of_the_wrong_shape_is_refused_and_nothing_is_written() {
+    let mut quantizer =
+        Quantizer::<f32>::new(ChannelCount::STEREO, Some(DitherShape::Triangular), 0);
+    let x = [0.1f32; 8];
+    let mut out = [7i16; 8];
+    let stereo_in = Interleaved::new(&x, ChannelCount::STEREO).unwrap();
+    fn stereo_out(out: &mut [i16]) -> InterleavedMut<'_, i16> {
+        InterleavedMut::new(out, ChannelCount::STEREO).unwrap()
+    }
+    assert_eq!(
+        quantizer.process(mono(&x), stereo_out(&mut out)),
+        Err(QuantizerMismatch::Input {
+            expected: ChannelCount::STEREO,
+            found: ChannelCount::MONO
+        })
+    );
+    assert_eq!(
+        quantizer.process(stereo_in, InterleavedMut::mono(&mut out)),
+        Err(QuantizerMismatch::Output {
+            expected: ChannelCount::STEREO,
+            found: ChannelCount::MONO
+        })
+    );
+    assert_eq!(
+        quantizer.process(stereo_in, stereo_out(&mut out[..6])),
+        Err(QuantizerMismatch::Frames {
+            input: Samples::new(4),
+            output: Samples::new(3)
+        })
+    );
+    assert_eq!(out, [7; 8]);
+}

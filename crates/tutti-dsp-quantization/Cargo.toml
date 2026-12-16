@@ -1,0 +1,46 @@
+[package]
+name = "tutti-dsp-quantization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Quantization of audio: the uniform quantizer, RPDF and TPDF dither, error-feedback noise shaping into an integer sample format, and the bit crusher"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "dither", "noise-shaping", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `BitDepth`, `HoldFactor`, `Amplitude`, `Samples`, `ClippedSamples`, `Latency`, `Tail`,
+# `SampleRate` and `Real`: the arguments and answers of a quantizer and the float math it runs in.
+tutti-units.workspace = true
+# `Float`, `Sample` and its conversion, `Interleaved`, `Block`, `ChannelCount`, `BlockMismatch`:
+# what a quantizer reads and writes.
+tutti-buffers.workspace = true
+# `Noise`, the seeded white stream the dither is drawn from.
+tutti-dsp-noise.workspace = true
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+# Pure-Rust `exp`, `ln`, `cos` and `pow` of the noise-shaping design, so it is the same on every platform.
+libm.workspace = true
+
+[dev-dependencies]
+# The wide signal, the sine and the comparison the tests share.
+tutti-dsp-fixtures.workspace = true
+# The real FFT of the Welch periodograms of the spectral tests.
+realfft.workspace = true
+# The generator the dither's stream is checked against.
+rand_xoshiro.workspace = true
+rand_core.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-block benches.
+criterion.workspace = true
+
+[[bench]]
+name = "quantization"
+harness = false
