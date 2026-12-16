@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{planar, run};
+use crate::testing::{noise, planar, run};
 use crate::{FirstOrder, SecondOrder};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_interpolation::Lerp;
@@ -261,4 +261,93 @@ fn a_runner_has_no_latency_and_the_tail_of_its_target() {
     assert_eq!(runner.tail(), lowpass(6_000.0).tail(TAIL_FLOOR));
     assert_ne!(runner.tail(), before);
     assert_eq!(runner.width(), ChannelCount::MONO);
+}
+
+/// Runs `frames` frames of noise through a mono runner over `a`, retargeted between `a` and `b`
+/// at the start of every block of `period` frames, the ramp being `period` frames long. Returns
+/// the largest absolute output and whether every output frame was finite.
+fn alternate<S: Section<Sample = f64>>(a: S, b: S, period: usize, frames: usize) -> (f64, bool) {
+    let input = noise(frames, 7);
+    let mut runner = Runner::new(ChannelCount::MONO, a, Samples::new(period));
+    let (mut peak, mut finite) = (0.0f64, true);
+    for (n, x) in input.chunks(period).enumerate() {
+        runner.retarget(if n % 2 == 0 { b } else { a });
+        let mut y = vec![0.0; x.len()];
+        let mut block = Block::new(
+            Planes::new(x, ChannelCount::MONO).unwrap(),
+            PlanesMut::new(&mut y, ChannelCount::MONO).unwrap(),
+        )
+        .unwrap();
+        runner.process(&mut block).unwrap();
+        for v in y {
+            finite &= v.is_finite();
+            peak = peak.max(v.abs());
+        }
+    }
+    (peak, finite)
+}
+
+/// Two designs far apart: the corners, and the `Q` of both.
+type Pair = (f64, f64, f64);
+
+const SVF_CASES: [Pair; 4] = [
+    (500.0, 2_000.0, 5.0),
+    (150.0, 9_000.0, 2.0),
+    (150.0, 9_000.0, 5.0),
+    (500.0, 2_000.0, 100.0),
+];
+
+const PERIODS: [usize; 3] = [2, 4, 8];
+
+fn lowpass_pair<S: Section<Sample = f64>>(
+    design: impl Fn(Hz, Q) -> S,
+    (lo, hi, q): Pair,
+) -> (S, S) {
+    let q = Q::new(q).unwrap();
+    (design(Hz::new(lo), q), design(Hz::new(hi), q))
+}
+
+/// `SvfCoefficients` retargeted every 2, 4 and 8 frames between far-apart lowpass designs, on
+/// noise in `-1..1`, stays finite and its output stays under 4. Measured over 50,000 frames the
+/// largest output is 1.98 at `Q` 2 and 5 and 3.10 at `Q` 100 (500 to 2000 Hz); 4 leaves a quarter
+/// above the largest.
+#[test]
+fn an_svf_retargeted_every_few_frames_stays_finite_and_bounded() {
+    for case in SVF_CASES.into_iter().chain([(150.0, 9_000.0, 100.0)]) {
+        let (a, b) = lowpass_pair(
+            |f, q| crate::SvfCoefficients::from(crate::Svf::<f64>::lowpass(f, q, RATE).unwrap()),
+            case,
+        );
+        for period in PERIODS {
+            let (peak, finite) = alternate(a, b, period, 50_000);
+            assert!(finite, "{case:?} every {period} frames");
+            assert!(peak < 4.0, "{case:?} every {period} frames: peak {peak}");
+        }
+    }
+}
+
+/// The biquad of the same designs does not: a direct-form section whose coefficients move every
+/// few frames diverges, though every blend of the two sets is stable when held. At these
+/// periods the output is non-finite or past 1e6 (measured: infinity at `Q` 5 every 8 frames and
+/// at `Q` 2 every 2, 1.7e133 at `Q` 5 every 4). The signal is a fixed-seed noise and the
+/// arithmetic is `f64`, so the figures are the same on every run; the margin is many orders of
+/// magnitude, so a last-place difference in a `tan` or `sin` does not change the verdict.
+#[test]
+fn a_biquad_retargeted_every_few_frames_can_diverge() {
+    for (case, period) in [
+        ((500.0, 2_000.0, 5.0), 8),
+        ((150.0, 9_000.0, 2.0), 2),
+        ((150.0, 9_000.0, 5.0), 2),
+        ((150.0, 9_000.0, 5.0), 4),
+    ] {
+        let (a, b) = lowpass_pair(
+            |f, q| SecondOrder::<f64>::lowpass(f, q, RATE).unwrap(),
+            case,
+        );
+        let (peak, finite) = alternate(a, b, period, 50_000);
+        assert!(
+            !finite || peak > 1e6,
+            "{case:?} every {period} frames: peak {peak}"
+        );
+    }
 }

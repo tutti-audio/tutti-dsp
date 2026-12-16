@@ -21,7 +21,7 @@ use crate::{SecondOrder, Section};
 /// [`SecondOrder`] of the same name and `Q`: [`From<Svf>`](SecondOrder#impl-From%3CSvf%3CF%3E%3E-for-SecondOrder%3CF%3E)
 /// converts one into the other. What the SVF has that the direct form lacks is its realization:
 /// two integrator states that keep their precision at a low cutoff, and a recurrence that stays
-/// stable under fast modulation of the cutoff. It is the section for a low cutoff at a high rate.
+/// bounded under fast modulation of the cutoff in the cases tested. It is the section for a low cutoff at a high rate.
 ///
 /// `Svf` is the design; [`SvfCoefficients`] is what a [`Runner`](crate::Runner) runs.
 ///
@@ -381,7 +381,10 @@ impl<F: Real> SvfCoefficients<F> {
 
 impl<F: Real + Lerp> Lerp for SvfCoefficients<F> {
     /// Each coefficient blended linearly. `d`, `a2` and `a3` of a stable set are positive, and a
-    /// blend of positive values is positive.
+    /// blend of positive values is positive: every blend of two stable sets is stable as a frozen
+    /// filter. A set that moves every few frames is bounded in the cases measured (a `Runner`
+    /// retargeted every 2, 4 and 8 frames between far-apart designs at `Q` up to 100, output
+    /// under 4 on noise in `-1..1`), which is a test and not a proof.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {

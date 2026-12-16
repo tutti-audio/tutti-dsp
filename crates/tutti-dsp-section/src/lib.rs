@@ -16,6 +16,11 @@
 //!   of `c`. A `FirstOrder` built from the same pole loses all of that (in `f32` at 60 s and 48
 //!   kHz its DC gain is 0.973). [`ring()`] is how many frames a decay takes to fall to a level.
 //!
+//! A filter whose coefficients are modulated (a retarget every few frames) or whose `Q` is high
+//! uses [`SvfCoefficients`]: every blend of two stable sets ([`Lerp`](tutti_dsp_interpolation::Lerp))
+//! is stable as a frozen filter, but a direct-form [`FirstOrder`] or [`SecondOrder`] whose
+//! coefficients move every few frames can still diverge.
+//!
 //! [`Section`] is the one trait that generic code needs. [`Runner`] applies a section to the
 //! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
 //! next on a [`Ramp`](tutti_dsp_interpolation::Ramp) it owns, and resets a channel whose state a

@@ -23,8 +23,14 @@ use crate::{FirstOrder, Section};
 ///
 /// The direct form is badly conditioned for a pole close to `z = 1` (a low cutoff at a high
 /// rate): in `f32` the coefficients cannot place it. [`Svf`](crate::Svf) is the section for that
-/// range. The stable `(a1, a2)` pairs are the points of a triangle, which is convex, so
-/// interpolating two designs ([`Lerp`]) stays stable.
+/// range.
+///
+/// Interpolating two designs ([`Lerp`]) gives sets that are each stable when held: the stable
+/// `(a1, a2)` pairs are the points of a triangle, which is convex. That says nothing about a
+/// recurrence whose coefficients change every few frames: a direct-form section retargeted every
+/// 2 to 8 frames between far-apart designs can diverge (an `f64` lowpass at 500 and 2000 Hz, `Q`
+/// 5, moved every 8 frames, overflows on noise). A modulated or high-`Q` filter uses
+/// [`SvfCoefficients`](crate::SvfCoefficients).
 ///
 /// # Examples
 ///
@@ -354,7 +360,9 @@ impl<F: Real> From<FirstOrder<F>> for SecondOrder<F> {
 
 impl<F: Real + Lerp> Lerp for SecondOrder<F> {
     /// Each coefficient blended linearly. The pairs `(a1, a2)` of the stable sections are the
-    /// points of a triangle, which is convex, so a blend of two stable sections is stable.
+    /// points of a triangle, which is convex, so every blend of two stable sets is stable as a
+    /// frozen filter. A section whose coefficients move every few frames is not guaranteed
+    /// stable in the direct form: see [`SecondOrder`].
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {

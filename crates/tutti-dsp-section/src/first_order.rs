@@ -4,9 +4,9 @@ use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
+use crate::Section;
 use crate::design::{DesignError, half_gain, prewarp, unit_delay};
 use crate::tail::ring_out;
-use crate::Section;
 
 /// The first-order section `H(z) = (b0 + b1 z^-1) / (1 + a1 z^-1)`, in transposed direct form II
 /// (Julius O. Smith, *Introduction to Digital Filters*, "Implementation Structures"), and the
@@ -18,8 +18,10 @@ use crate::Section;
 /// the allpass and the shelves are the bilinear transform of the analog prototype with its
 /// corner prewarped to the cutoff (Zavalishin, *The Art of VA Filter Design*, sections 3.6 to
 /// 3.8), so the response passes through the book's figure at the cutoff exactly. The pole of a
-/// design is `-a1` and is inside the unit circle for every design here, so interpolating two
-/// designs ([`Lerp`]) moves the pole along a line inside it and stays stable.
+/// design is `-a1` and is inside the unit circle for every design here, so every blend of two
+/// designs ([`Lerp`]) is stable as a frozen filter. A section whose coefficients move every few
+/// frames is not guaranteed stable in the direct form: a modulated filter uses
+/// [`SvfCoefficients`](crate::SvfCoefficients).
 ///
 /// # Examples
 ///
@@ -197,7 +199,8 @@ impl<F: Real> FirstOrder<F> {
 
 impl<F: Real + Lerp> Lerp for FirstOrder<F> {
     /// Each coefficient blended linearly. The poles of two stable sections are in `-1..1` and
-    /// so is every point between them: the blend is stable.
+    /// so is every point between them: every blend is stable as a frozen filter. A section whose
+    /// coefficients move every few frames is not guaranteed stable in the direct form.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {

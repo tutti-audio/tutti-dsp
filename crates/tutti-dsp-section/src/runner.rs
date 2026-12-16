@@ -18,6 +18,11 @@ use crate::Section;
 /// and move the same way however the stream is cut into blocks, because step `k` of `n` is read
 /// in closed form from the two ends.
 ///
+/// A coefficient set that moves every few frames is not stable because each frozen set is: a
+/// direct-form section ([`FirstOrder`](crate::FirstOrder), [`SecondOrder`](crate::SecondOrder))
+/// can diverge under a fast retarget, so a modulated or high-`Q` filter runs
+/// [`SvfCoefficients`](crate::SvfCoefficients).
+///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
 /// A channel whose state is not finite after a block (a NaN or an infinity in its input reached
 /// the recursion) is reset after that block: the block that wrote it is passed on, and the next
