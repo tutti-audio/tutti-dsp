@@ -5,8 +5,9 @@ use alloc::vec;
 
 use tutti_buffers::Float;
 
-/// The minimum of the last `window` values pushed, kept as a monotone queue (Lemire's streaming
-/// maximum-minimum filter, run for the minimum): a value that a later, smaller one outlives is
+/// The minimum of the last `window` values pushed, kept as a monotone queue (after Lemire, "Streaming
+/// Maximum-Minimum Filter Using No More than Three Comparisons per Element", 2006, run for the
+/// minimum only): a value that a later, smaller one outlives is
 /// dropped, so the front is the minimum. Each value enters and leaves once, so a push is constant
 /// time on average and never more than `window` steps; the queue never holds more than `window`
 /// entries, so its storage is fixed when it is built.

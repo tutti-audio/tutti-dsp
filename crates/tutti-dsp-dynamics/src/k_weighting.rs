@@ -3,7 +3,7 @@
 use num_complex::Complex64;
 use tutti_buffers::Float;
 use tutti_dsp_interpolation::Lerp;
-use tutti_dsp_recursive_design::prewarp;
+use tutti_dsp_section::prewarp;
 use tutti_dsp_section::{DesignError, Series, Svf, SvfCoefficients};
 use tutti_units::{Db, Hz, Q, Real, SampleRate};
 
@@ -24,9 +24,10 @@ use tutti_units::{Db, Hz, Q, Real, SampleRate};
 /// reproduces the published coefficients (the response to 1e-12). The shelf is 0 dB at DC and `G` dB
 /// well above its corner; `Vb = Vh^0.4996667741545416` sets its slope. It is **not** the Cookbook's
 /// shelf, whose `Vb` is `Vh^0.5`: the two differ by 0.0046 dB at most, but the standard's figures are
-/// the standard's. The parameters are those of Brecht De Man's "Evaluation of Implementations of the
-/// EBU R128 Loudness Measurement" (AES 145th Convention, 2018), who recovered them from the
-/// published 48 kHz coefficients.
+/// the standard's. The form and the exponent are after Brecht De Man's "Evaluation of Implementations of
+/// the EBU R128 Loudness Measurement" (AES 145th Convention, 2018), whose prototypes reproduce the
+/// published 48 kHz coefficients at any rate; the standard's tables, not the paper, are the oracle of
+/// the tests.
 ///
 /// The high-pass is the published `b = (1, -2, 1)` over the normalized denominator, which is the
 /// prototype times `a0 = 1 + K / Q + K^2` (`K = tan(pi f / fs)`), the exact figure BS.1770 prints

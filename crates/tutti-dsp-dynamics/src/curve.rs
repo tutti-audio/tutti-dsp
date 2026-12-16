@@ -8,9 +8,9 @@ use crate::common::MAX_KNEE;
 use crate::error::{ControlsError, finite, within};
 
 /// The gain reduction, in dB and at least 0, of the compressor's static curve at `input_db`, in
-/// `F`: the static curve of Giannoulis, Massberg and Reiss (2012), "Digital Dynamic Range
-/// Compressor Design: A Tutorial and Analysis", written as the reduction `x - y` of the output
-/// level `y`.
+/// `F`: the static curve of a compressor, written as the reduction `x - y` of the output level
+/// `y` (after Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic Range Compressor Design: A
+/// Tutorial and Analysis").
 ///
 /// With `slope = 1 - 1/ratio` the reduction is 0 for `2 (x - T) < -W`, `slope (x - T + W/2)^2 /
 /// (2 W)` inside the knee `|2 (x - T)| <= W` and `slope (x - T)` above it; a hard knee (`W = 0`)
@@ -44,11 +44,20 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
 }
 
 /// The static curve of a downward compressor: the output level for an input level, from a
-/// threshold, a ratio and a knee (Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic Range
-/// Compressor Design: A Tutorial and Analysis").
+/// threshold, a ratio and a knee (after Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic
+/// Range Compressor Design: A Tutorial and Analysis").
 ///
-/// Below the knee the output is the input; above it, `threshold + (input - threshold) / ratio`; in
-/// the knee, the quadratic that joins the two with the same slope at both edges.
+/// With `T` the threshold, `R` the ratio and `W` the knee, the output `y` for the input `x` is
+///
+/// ```text
+///   y = x                                   for x < T - W/2
+///   y = x + (1/R - 1) (x - T + W/2)^2 / 2W  for T - W/2 <= x <= T + W/2
+///   y = T + (x - T) / R                     for x > T + W/2
+/// ```
+///
+/// The middle piece is the quadratic that leaves the first line at `T - W/2` with its slope 1 and
+/// reaches the last line at `T + W/2` with its slope `1/R`, so the curve and its slope are
+/// continuous. A hard knee (`W = 0`) is the first and the last line.
 ///
 /// # Examples
 ///

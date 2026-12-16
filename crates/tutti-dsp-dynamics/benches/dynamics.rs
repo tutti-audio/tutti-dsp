@@ -8,7 +8,7 @@ use tutti_dsp_dynamics::{
     ChannelWeight, ChannelWeights, Compressor, CompressorControls, CompressorSignals, DynamicEq,
     DynamicEqControls, EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Gate, GateControls,
     GateSignals, Limiter, LimiterControls, LimiterSignals, Lookahead, LoudnessMeter, Multiband,
-    MultibandControls, TruePeakMeter,
+    MultibandControls, MultibandSignals, TruePeakMeter,
 };
 use tutti_dsp_recursive_design::CrossoverDesign;
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
@@ -134,7 +134,11 @@ fn processors(c: &mut Criterion) {
     group.bench_function("multiband_three_bands", |b| {
         b.iter(|| {
             run(
-                |block| multiband.process(block).unwrap(),
+                |block| {
+                    multiband
+                        .process(MultibandSignals::default(), block)
+                        .unwrap()
+                },
                 &input,
                 &mut output,
             )

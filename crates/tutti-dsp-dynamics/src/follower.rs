@@ -11,8 +11,8 @@ use tutti_units::{Ballistics, Real, SampleRate};
 use crate::key_levels;
 
 /// An envelope follower: a one-pole smoother with one time constant when its target is above the
-/// value (the attack) and another when it is below (the release), as in a level meter (IEC 60268-10
-/// is the standard for the ballistics of one) or a compressor's level detector.
+/// value (the attack) and another when it is below (the release), as in a level meter or a compressor's
+/// level detector.
 ///
 /// The choice of pole depends on the state, so the follower is nonlinear and is not a filter
 /// section: the response to a sum of two inputs is not the sum of the responses.

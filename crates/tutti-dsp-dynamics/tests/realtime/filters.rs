@@ -5,7 +5,7 @@ use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
 use tutti_dsp_dynamics::{
     BandControls, CompressorControls, DynamicEq, DynamicEqControls, DynamicMode, EnvelopeFilter,
-    EnvelopeFilterControls, FilterResponse, Multiband, MultibandControls,
+    EnvelopeFilterControls, FilterResponse, Multiband, MultibandControls, MultibandSignals,
 };
 use tutti_dsp_recursive_design::CrossoverDesign;
 use tutti_units::{CompressionRatio, Db, Hz, Q, SampleRate, Samples, Semitones};
@@ -79,6 +79,9 @@ fn a_multiband_runs_without_allocating() {
         Multiband::<f32>::new(ChannelCount::STEREO, design(200.0), Samples::new(240)).unwrap();
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    // A threshold signal for band 1 that is shorter than the block and holds a NaN.
+    let mut threshold = vec![-20.0f32; FRAMES - 9];
+    threshold[5] = f32::NAN;
     assert_no_alloc(|| {
         for round in 0..100 {
             let mut controls = MultibandControls::new(design(150.0 + f64::from(round) * 5.0));
@@ -93,7 +96,9 @@ fn a_multiband_runs_without_allocating() {
             };
             multiband.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
-            multiband.process(&mut block).unwrap();
+            let mut signals = MultibandSignals::default();
+            signals.thresholds[1] = Some(&threshold);
+            multiband.process(signals, &mut block).unwrap();
             let _ = (multiband.take_reading(), multiband.tail());
         }
         multiband.jump_to_target();

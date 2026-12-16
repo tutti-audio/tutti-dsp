@@ -7,7 +7,7 @@ use tutti_dsp_dynamics::{
     Brickwall, BrickwallControls, BrickwallSignals, ChannelWeight, ChannelWeights, Compressor,
     CompressorControls, CompressorSignals, Gate, GateControls, GateSignals, KeyFilter, Leveller,
     LevellerControls, Limiter, LimiterControls, LimiterSignals, Lookahead, TransientControls,
-    TransientShaper,
+    TransientDetector, TransientDetectorControls, TransientShaper,
 };
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
 
@@ -173,5 +173,21 @@ fn a_leveller_runs_without_allocating() {
             let _ = (leveller.gain(), leveller.short_term(), leveller.tail());
         }
         leveller.reset();
+    });
+}
+
+#[test]
+fn a_transient_detector_runs_without_allocating() {
+    let mut detector =
+        TransientDetector::<f32>::new(RATE, &TransientDetectorControls::default()).unwrap();
+    let input = stereo_input();
+    assert_no_alloc(|| {
+        for _ in 0..100 {
+            // The second channel carries a NaN, an infinity and loud frames.
+            for &x in &input[FRAMES..] {
+                let _ = detector.push(x);
+            }
+            detector.reset();
+        }
     });
 }

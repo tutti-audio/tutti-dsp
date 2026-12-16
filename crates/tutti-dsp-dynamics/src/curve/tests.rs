@@ -9,22 +9,32 @@ fn compressor(threshold: f64, ratio: f64, knee: f64) -> CompressorCurve {
     .unwrap()
 }
 
-/// Giannoulis, Massberg and Reiss (2012), written out here and not taken from the
-/// code: the output level for the input level `x`.
-fn paper_output(x: f64, t: f64, r: f64, w: f64) -> f64 {
-    if 2.0 * (x - t) < -w {
+/// The output level of a compressor's static curve for the input level `x` (dB), threshold `t`,
+/// ratio `r` and knee `w > 0`, written from its definition and not taken from the code.
+///
+/// Derivation. Three pieces: the line `y = x` under the knee, the line `y = t + (x - t) / r` over it,
+/// and between them, over `t - w/2 <= x <= t + w/2`, a quadratic. The quadratic is fixed by three
+/// conditions: it meets the first line at `x0 = t - w/2` with slope 1; its second derivative is
+/// constant, and its slope falls from 1 at `x0` to `1/r` at `x0 + w` (the second line's slope), so
+/// that constant is `(1/r - 1) / w`. Integrating twice from `y(x0) = x0`, `y'(x0) = 1`:
+/// `y = x + (1/r - 1) (x - x0)^2 / (2 w)`. Check at the upper edge `x = x0 + w = t + w/2`:
+/// `y = t + w/2 + (1/r - 1) w / 2 = t + w / (2r)`, which is the second line there,
+/// `t + (w/2) / r`. So the curve is continuous, and so is its slope, at both edges.
+fn knee_curve(x: f64, t: f64, r: f64, w: f64) -> f64 {
+    let x0 = t - w / 2.0;
+    if x < x0 {
         x
-    } else if 2.0 * (x - t).abs() <= w {
-        x + (1.0 / r - 1.0) * (x - t + w / 2.0).powi(2) / (2.0 * w)
+    } else if x <= x0 + w {
+        x + (1.0 / r - 1.0) * (x - x0).powi(2) / (2.0 * w)
     } else {
         t + (x - t) / r
     }
 }
 
-/// The output level of the curve is the paper's piecewise function at every input level, for hard
+/// The output level of the curve is the defined piecewise function at every input level, for hard
 /// and soft knees and ratios from 1.5 to infinity.
 #[test]
-fn the_output_level_is_the_papers_static_curve() {
+fn the_output_level_is_the_static_curve() {
     for (t, r, w) in [
         (-20.0, 4.0, 0.0),
         (-20.0, 4.0, 6.0),
@@ -41,7 +51,7 @@ fn the_output_level_is_the_papers_static_curve() {
             } else if w == 0.0 {
                 t + (x - t) / r
             } else {
-                paper_output(x, t, r, w)
+                knee_curve(x, t, r, w)
             };
             let got = curve.output(Db::new(x)).get();
             assert!(

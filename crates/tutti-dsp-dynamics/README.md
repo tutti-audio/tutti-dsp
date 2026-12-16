@@ -6,8 +6,8 @@
 Dynamics: processors that shape a signal by its level, and the loudness of ITU-R BS.1770.
 
 - The level: `Follower`, a one-pole with an attack and a release, and `Detector` over a `Peak` or a `MeanSquare` measure. `key_levels` and `expect_key` read the loudest channel of a side-chain.
-- The curves: `CompressorCurve` (Giannoulis, Massberg and Reiss 2012) and `LimiterCurve`.
-- The processors, each linked across its channels and each with a side-chain where it makes sense: `Compressor`, `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter, with a true-peak detector from the `fir` crate's oversampler), `Brickwall`, `TransientShaper`, `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover) and `EnvelopeFilter`.
+- The curves: `CompressorCurve` (after Giannoulis, Massberg and Reiss 2012) and `LimiterCurve`.
+- The processors, each linked across its channels and each with a side-chain where it makes sense: `Compressor`, `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter, with a true-peak detector from the `fir` crate's oversampler), `Brickwall`, `TransientShaper` (with the `TransientDetector`, which positions each attack to the sample), `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover, each band's threshold drivable per frame) and `EnvelopeFilter`.
 - The loudness: `KWeighting`, `ChannelWeights`, the `LoudnessMeter` (momentary, short-term and gated integrated) and the `TruePeakMeter` of Annex 2.
 
 ```rust

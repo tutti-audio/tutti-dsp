@@ -43,8 +43,8 @@ fn gains_db(c: &mut Compressor<f64>, x: f64, frames: usize) -> Vec<f64> {
     .collect()
 }
 
-/// With instant times the gain is the static curve of Giannoulis, Massberg and Reiss (2012), written
-/// out here independently of the code: a constant input at `x` dB over a threshold `T` at ratio `R`
+/// With instant times the gain is the static curve, written out here from its definition
+/// (see `curve::tests::knee_curve`) independently of the code: a constant input at `x` dB over a threshold `T` at ratio `R`
 /// and knee `W` comes out at the curve's output level. Hard and soft knees, four ratios.
 #[test]
 fn a_steady_level_comes_out_at_the_static_curve() {

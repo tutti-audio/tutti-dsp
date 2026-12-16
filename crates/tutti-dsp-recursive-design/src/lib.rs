@@ -91,7 +91,6 @@ pub use response::Response;
 pub use sos::{MAX_SECTIONS, Sos};
 pub use tilt::Tilt;
 pub use tolerance::{PassbandRipple, StopbandAttenuation};
-pub use tutti_dsp_section::prewarp;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

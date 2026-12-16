@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Lerp, Ramp};
@@ -41,6 +42,24 @@ impl MultibandControls {
         Self {
             crossover,
             bands: [BandControls::default(); CrossoverDesign::MAX_BANDS],
+        }
+    }
+}
+
+/// The per-frame control signals a [`Multiband`] reads beside its audio, `None` where nothing drives
+/// them. A signal is indexed by the frames a call renders; a frame past its end, or one that is not
+/// finite, is not driven and reads the band's set control.
+#[derive(Clone, Copy, Debug)]
+pub struct MultibandSignals<'a, F: Float> {
+    /// Band `b`'s threshold in dB, per frame, lowest band first; the entries past the bands are not
+    /// read. The band's compressor compares its level against it where the signal is finite.
+    pub thresholds: [Option<&'a [F]>; CrossoverDesign::MAX_BANDS],
+}
+
+impl<F: Float> Default for MultibandSignals<'_, F> {
+    fn default() -> Self {
+        Self {
+            thresholds: [None; CrossoverDesign::MAX_BANDS],
         }
     }
 }
@@ -103,7 +122,7 @@ impl BandReductions {
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_dynamics::{Multiband, MultibandControls};
+/// use tutti_dsp_dynamics::{Multiband, MultibandControls, MultibandSignals};
 /// use tutti_dsp_recursive_design::CrossoverDesign;
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
@@ -119,7 +138,7 @@ impl BandReductions {
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
-/// multiband.process(&mut block).unwrap();
+/// multiband.process(MultibandSignals::default(), &mut block).unwrap();
 /// ```
 #[derive(Clone, Debug)]
 pub struct Multiband<F: Float + Lerp> {
@@ -273,28 +292,43 @@ impl<F: Float + Lerp> Multiband<F> {
         self.crossover.tail()
     }
 
-    /// Runs the block's input into its output through the crossover, the compressors and the sum. No
-    /// allocation.
+    /// Runs the block's input into its output through the crossover, the compressors and the sum,
+    /// each band's threshold read per frame from `signals` where it is driven. No allocation.
     ///
     /// # Errors
     ///
     /// [`BlockMismatch`] when the block's channels are not the multiband's width. Nothing is processed
     /// then.
-    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    pub fn process(
+        &mut self,
+        signals: MultibandSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let frames = block.frames().get();
         let (input, mut output) = block.split();
         let mut start = 0;
         while start < frames {
             let end = (start + CHUNK).min(frames);
-            self.chunk(&input.slice(start..end), &mut output.slice_mut(start..end));
+            self.chunk(
+                &signals,
+                start..end,
+                &input.slice(start..end),
+                &mut output.slice_mut(start..end),
+            );
             start = end;
         }
         Ok(())
     }
 
     /// One chunk of at most [`CHUNK`] frames.
-    fn chunk(&mut self, input: &Planes<'_, F>, output: &mut PlanesMut<'_, F>) {
+    fn chunk(
+        &mut self,
+        signals: &MultibandSignals<'_, F>,
+        frames: Range<usize>,
+        input: &Planes<'_, F>,
+        output: &mut PlanesMut<'_, F>,
+    ) {
         let n = input.frames().get();
         let width = self.width;
         let plane = width.count() * n;
@@ -324,8 +358,14 @@ impl<F: Float + Lerp> Multiband<F> {
                 let mut squeezing = Block::new(heard, squeezed);
                 debug_assert!(squeezing.is_ok(), "the scratch is `n` frames long");
                 if let Ok(squeezing) = &mut squeezing {
-                    let squeezed =
-                        self.compressors[b].process(CompressorSignals::default(), heard, squeezing);
+                    // The part of the signal under this chunk; a frame past its end is not driven.
+                    let threshold = signals.thresholds[b]
+                        .map(|t| &t[frames.start.min(t.len())..frames.end.min(t.len())]);
+                    let squeezed = self.compressors[b].process(
+                        CompressorSignals { threshold },
+                        heard,
+                        squeezing,
+                    );
                     debug_assert!(squeezed.is_ok(), "the scratch is the compressor's width");
                 }
             }

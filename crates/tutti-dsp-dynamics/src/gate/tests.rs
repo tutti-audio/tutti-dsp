@@ -143,6 +143,37 @@ fn an_unconnected_key_holds_the_gate_closed() {
     assert_eq!(out[31], 0.5);
 }
 
+/// The detector listens to the signal itself (`block.input()`), to a side-chain, or to nothing, as
+/// the caller passes. A signal at -40 dB under a -30 dB threshold is closed to the range's -40 dB
+/// on its own key and open on a loud side-chain, and its own key is bit for bit a side-chain that
+/// carries a copy of it.
+#[test]
+fn the_detector_hears_the_signal_itself_or_a_sidechain() {
+    let input = vec![amp(-40.0); 64];
+    let mut own = gate::<f64>(&hard(-30.0, -40.0));
+    let on_itself = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
+        own.process(GateSignals::default(), block.input(), block)
+            .unwrap();
+    });
+    assert!((on_itself[63] - amp(-40.0) * amp(-40.0)).abs() < 1e-12);
+
+    let mut copy = gate::<f64>(&hard(-30.0, -40.0));
+    let on_copy = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
+        copy.process(GateSignals::default(), Planes::mono(&input), block)
+            .unwrap();
+    });
+    assert_eq!(on_copy, on_itself);
+
+    let loud = vec![1.0; 64];
+    let mut keyed = gate::<f64>(&hard(-30.0, -40.0));
+    let on_loud = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
+        keyed
+            .process(GateSignals::default(), Planes::mono(&loud), block)
+            .unwrap();
+    });
+    assert!((on_loud[63] - amp(-40.0)).abs() < 1e-12);
+}
+
 /// A threshold driven per frame decides each frame: a key at -20 dB is under a -10 dB threshold
 /// signal and over a -30 dB one.
 #[test]

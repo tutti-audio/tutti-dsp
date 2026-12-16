@@ -67,7 +67,7 @@ fn a_band_that_never_acts_is_the_identity() {
 }
 
 /// A tone at the band's centre over the threshold is turned down by what the compressor's curve
-/// gives for its level (Giannoulis, Massberg and Reiss, hard knee: `(1 - 1/R)(x - T)`), the bell's
+/// gives for its level (hard knee: `(1 - 1/R)(x - T)`), the bell's
 /// gain at its centre being its design gain; and held to the range when the curve asks for more.
 #[test]
 fn a_tone_at_the_centre_is_turned_down_by_the_curve_and_held_to_the_range() {
