@@ -87,7 +87,7 @@ mod tail;
 #[cfg(test)]
 mod testing;
 
-pub use design::{DesignError, MAX_GAIN};
+pub use design::{DesignError, MAX_GAIN, prewarp};
 pub use filter::Filter;
 pub use first_order::{FirstOrder, FirstOrderState};
 pub use one_pole::{OnePole, OnePoleState};
@@ -97,6 +97,7 @@ pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
 pub use svf::{Svf, SvfCoefficients, SvfState};
+pub use tail::tail_at;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

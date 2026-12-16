@@ -8,7 +8,7 @@ use tutti_dsp_modulator::{
     RingModulatorControls, Tremolo, TremoloControls,
 };
 use tutti_dsp_oscillator::LfoWave;
-use tutti_units::{Hz, Normalized, SampleRate, Samples};
+use tutti_units::{Bipolar, Hz, SampleRate, Samples};
 
 const FRAMES: usize = 64;
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -36,7 +36,7 @@ fn a_tremolo_runs_without_allocating() {
         for round in 0..100 {
             tremolo.retarget(&TremoloControls {
                 rate: Hz::new(0.5 + f64::from(round % 7)),
-                depth: Normalized::new(f64::from(round % 5) * 0.25).unwrap(),
+                depth: Bipolar::new(f64::from(round % 5) * 0.25).unwrap(),
             });
             tremolo.process(&mut block(&input, &mut output)).unwrap();
             let _ = (tremolo.tail(), tremolo.latency());
@@ -60,7 +60,7 @@ fn an_auto_pan_runs_without_allocating() {
         for round in 0..100 {
             pan.retarget(&AutoPanControls {
                 rate: Hz::new(0.5 + f64::from(round % 7)),
-                depth: Normalized::new(f64::from(round % 5) * 0.25).unwrap(),
+                depth: Bipolar::new(f64::from(round % 5) * 0.25).unwrap(),
             });
             pan.process(&mut block(&input, &mut output)).unwrap();
             let _ = (pan.tail(), pan.latency());

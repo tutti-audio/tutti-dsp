@@ -8,7 +8,8 @@ use crate::analog::{Poles, Prototype, design};
 use crate::chebyshev::dc_gain;
 use crate::jacobi::{Modulus, cd, complete_k, incomplete_k, sn_cn_dn};
 use crate::tolerance::epsilon;
-use crate::{Order, PassbandRipple, Response, Sos, StopbandAttenuation, prewarp};
+use crate::{Order, PassbandRipple, Response, Sos, StopbandAttenuation};
+use tutti_dsp_section::prewarp;
 
 /// The two tolerances of an elliptic filter: a passband ripple and a stopband attenuation that is
 /// above it, so a transition lies between the bands.

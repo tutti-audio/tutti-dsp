@@ -5,7 +5,8 @@ use tutti_dsp_section::{DesignError, SecondOrder};
 use tutti_units::{Hz, SampleRate};
 
 use crate::stage::{Parts, Stage};
-use crate::{Order, Response, Sos, prewarp};
+use crate::{Order, Response, Sos};
+use tutti_dsp_section::prewarp;
 
 /// The poles of one analog stage, in the left half plane.
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +29,7 @@ pub(crate) struct Prototype {
 }
 
 impl Prototype {
-    /// The stage of this prototype stage at the prewarped edge `g` (see [`prewarp()`](crate::prewarp())),
+    /// The stage of this prototype stage at the prewarped edge `g` (see [`prewarp()`](tutti_dsp_section::prewarp())),
     /// as a lowpass (`s = g p`) or as a highpass (`s = g / p`), in the two forms a filter runs.
     ///
     /// The map `z = (1 + s) / (1 - s)` takes the stage's poles and zeros to the unit disc, and

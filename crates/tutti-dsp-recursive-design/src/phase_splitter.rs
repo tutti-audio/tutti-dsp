@@ -1,7 +1,7 @@
 //! The phase splitter: a pair of allpass chains whose outputs are in quadrature.
 
 use tutti_dsp_interpolation::Lerp;
-use tutti_dsp_section::{SecondOrder, Section, Series};
+use tutti_dsp_section::{SecondOrder, Series};
 use tutti_units::{Hz, Radians, Real, SampleRate};
 
 /// The coefficients `a_k` of the in-phase chain: its sections are `a_k^2` in `z^-2`.
@@ -40,12 +40,21 @@ pub fn quadrature_band(rate: SampleRate) -> (Hz, Hz) {
     (rate.nyquist_scaled(0.002), rate.nyquist_scaled(0.998))
 }
 
+/// The in-phase chain of a [`PhaseSplitter`]: a frame of delay and four allpass sections in
+/// `z^-2`. A [`Section`](tutti_dsp_section::Section) a [`Filter`](tutti_dsp_section::Filter) runs.
+pub type InPhase<F> = Series<SecondOrder<F>, 5>;
+
+/// The quadrature chain of a [`PhaseSplitter`]: four allpass sections in `z^-2`. A
+/// [`Section`](tutti_dsp_section::Section) a [`Filter`](tutti_dsp_section::Filter) runs.
+pub type Quadrature<F> = Series<SecondOrder<F>, 4>;
+
 /// A phase splitter (Zavalishin, *The Art of VA Filter Design*, "Phase splitter"; Smith, *Introduction
 /// to Digital Filters*, "Allpass filters"): two chains of first-order allpass sections in `z^-2`,
 /// `H(z) = (z^-2 - a^2) / (1 - a^2 z^-2)`, whose outputs have unit gain at every frequency and whose
 /// phases differ by 90 degrees to within [`QUADRATURE_ERROR`] over [`quadrature_band`]. The design
-/// is Olli Niemitalo's "Hilbert transform" (Polyphase IIR half-band design, 2003); the coefficients
-/// are his published table.
+/// is Olli Niemitalo's "Hilbert transform" (Polyphase IIR half-band design, 2003), the 12-coefficient
+/// design; the coefficients are his, not rederived here. The test that holds them is the phase
+/// difference of the two chains against 90 degrees over [`quadrature_band`].
 ///
 /// # Sign
 ///
@@ -75,9 +84,9 @@ pub fn quadrature_band(rate: SampleRate) -> (Hz, Hz) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhaseSplitter<F: Real + Lerp> {
     /// A frame of delay and four allpass sections.
-    in_phase: Series<SecondOrder<F>, 5>,
+    in_phase: InPhase<F>,
     /// Four allpass sections.
-    quadrature: Series<SecondOrder<F>, 4>,
+    quadrature: Quadrature<F>,
 }
 
 impl<F: Real + Lerp> PhaseSplitter<F> {
@@ -107,16 +116,16 @@ impl<F: Real + Lerp> PhaseSplitter<F> {
 
     /// The chain whose output lags the quadrature chain's by 90 degrees: the `I` of `I - jQ`. A
     /// [`Filter`](tutti_dsp_section::Filter) runs it, and a consumer that steps both chains a frame
-    /// at a time ticks it with [`Section::tick`]. The section does not borrow the splitter and its
-    /// state is `Send` and `Sync`, so a consumer can own both beside its per-channel states.
+    /// at a time ticks it with [`Section::tick`](tutti_dsp_section::Section::tick). The chain is
+    /// plain data: a consumer owns both beside its per-channel states.
     #[must_use]
-    pub fn in_phase(&self) -> impl Section<Sample = F, State: Send + Sync> + use<F> {
+    pub fn in_phase(&self) -> InPhase<F> {
         self.in_phase
     }
 
     /// The chain whose output leads the in-phase chain's by 90 degrees: the `Q` of `I - jQ`.
     #[must_use]
-    pub fn quadrature(&self) -> impl Section<Sample = F, State: Send + Sync> + use<F> {
+    pub fn quadrature(&self) -> Quadrature<F> {
         self.quadrature
     }
 }

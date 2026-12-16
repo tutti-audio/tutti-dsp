@@ -11,8 +11,9 @@ use tutti_dsp_lti::{Lti, OutputOutOfRange, TAIL_FLOOR};
 use tutti_dsp_section::{SecondOrder, Svf, SvfCoefficients, SvfState};
 use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
+use crate::Sos;
 use crate::stage::{Parts, Stage};
-use crate::{Sos, prewarp};
+use tutti_dsp_section::prewarp;
 
 /// The most splits a crossover has: five, which make six bands.
 pub const MAX_SPLITS: usize = 5;

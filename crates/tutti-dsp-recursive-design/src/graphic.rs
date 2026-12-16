@@ -3,8 +3,9 @@ use core::f64::consts::LN_2;
 use tutti_dsp_section::{DesignError, SecondOrder};
 use tutti_units::{Db, Hz, Q, SampleRate};
 
+use crate::Sos;
 use crate::stage::Stage;
-use crate::{Sos, prewarp};
+use tutti_dsp_section::prewarp;
 
 /// The ISO 266 preferred third-octave centres, 20 Hz to 20 kHz.
 const THIRD_OCTAVE: [Hz; 31] = [

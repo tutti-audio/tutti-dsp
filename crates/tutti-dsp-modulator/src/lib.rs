@@ -2,9 +2,10 @@
 //! Zavalishin, *The Art of VA Filter Design* (section 10.12, "Frequency shifter"): a signal changed
 //! by a second one.
 //!
-//! - [`Tremolo`] multiplies the input by a gain that an LFO moves between unity and `1 - depth`.
-//! - [`AutoPan`] places a stereo pair between left and right by an LFO, under the equal-power law, so
-//!   a source in both channels keeps its power across the sweep.
+//! - [`Tremolo`] multiplies the input by a gain that an LFO moves between unity and `1 - |depth|`; a
+//!   negative depth swings it the other way.
+//! - [`AutoPan`] places a stereo pair between left and right by an LFO, under the equal-power law of
+//!   `tutti-dsp-spatial`, so a source in both channels keeps its power across the sweep.
 //! - [`RingModulator`] multiplies the input by a sine carrier. A sine in gives its sum and difference
 //!   frequencies, with neither the carrier nor the input.
 //! - [`FrequencyShifter`] moves every frequency of the input by a shift in hertz, up or down, by

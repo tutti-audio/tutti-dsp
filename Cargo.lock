@@ -878,6 +878,7 @@ dependencies = [
  "tutti-dsp-oscillator",
  "tutti-dsp-recursive-design",
  "tutti-dsp-section",
+ "tutti-dsp-spatial",
  "tutti-units",
 ]
 

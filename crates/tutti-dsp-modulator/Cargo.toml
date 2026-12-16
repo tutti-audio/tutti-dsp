@@ -15,7 +15,7 @@ exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 workspace = true
 
 [dependencies]
-# `Hz`, `Normalized`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the controls and answers
+# `Hz`, `Bipolar`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the controls and answers
 # of a modulator and the float math it is generic over.
 tutti-units.workspace = true
 # `ChannelCount`, `Block` and `BlockMismatch`: what a modulator processes and refuses.
@@ -27,6 +27,8 @@ tutti-dsp-interpolation.workspace = true
 tutti-dsp-oscillator.workspace = true
 # `Section`, which the frequency shifter ticks the two chains of its phase splitter through.
 tutti-dsp-section.workspace = true
+# `pan_gains` and `PanLaw`: the equal-power law an auto-pan places its stereo pair by.
+tutti-dsp-spatial.workspace = true
 # `PhaseSplitter`, the pair of all-pass chains in quadrature the frequency shifter modulates.
 tutti-dsp-recursive-design.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to.

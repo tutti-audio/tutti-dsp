@@ -5,7 +5,7 @@
 
 Modulators (Udo Zölzer (ed.), *DAFX*, "Modulators and demodulators"; Vadim Zavalishin, *The Art of VA Filter Design*, section 10.12).
 
-`Tremolo` scales the input by a gain an LFO moves between unity and `1 - depth`. `AutoPan` places a stereo pair between left and right by an LFO under the equal-power law, so a source in both channels keeps its power. `RingModulator` multiplies the input by a sine carrier: a sine in gives its sum and difference frequencies and neither the carrier nor the input. `FrequencyShifter` moves every frequency by a shift in hertz, up or down, by single-sideband modulation of the quadrature pair of `tutti-dsp-recursive-design`'s `PhaseSplitter`; within its quadrature band the unwanted sideband is at most 44 dB down. Any cut of the stream into blocks renders the same bits.
+`Tremolo` scales the input by a gain an LFO moves between unity and `1 - |depth|` (a negative depth swings it the other way). `AutoPan` places a stereo pair between left and right by an LFO under `tutti-dsp-spatial`'s equal-power law, so a source in both channels keeps its power. `RingModulator` multiplies the input by a sine carrier: a sine in gives its sum and difference frequencies and neither the carrier nor the input. `FrequencyShifter` moves every frequency by a shift in hertz, up or down, by single-sideband modulation of the quadrature pair of `tutti-dsp-recursive-design`'s `PhaseSplitter`; within its quadrature band the unwanted sideband is at most 44 dB down. Any cut of the stream into blocks renders the same bits.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};

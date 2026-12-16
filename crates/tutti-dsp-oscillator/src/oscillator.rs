@@ -36,7 +36,7 @@ pub enum OscillatorWave {
 /// from the jump (`x` in `[-1, 1)`): PolyBLEP, `(x + 1)^2 / 2` before it and
 /// `-(1 - x)^2 / 2` after.
 #[inline]
-fn blep<F: Real>(x: F) -> F {
+pub(crate) fn blep<F: Real>(x: F) -> F {
     let half = F::lit(0.5);
     if x < F::ZERO {
         let u = x + F::ONE;
@@ -61,7 +61,7 @@ fn blamp<F: Real>(x: F) -> F {
 /// exact counts and the quotient is formed from counts, so the position is exact whatever
 /// the width of `F`, to which it is converted once.
 #[inline]
-fn near<F: Real>(phase: RunningPhase, edge: u64, step: PhaseStep) -> Option<F> {
+pub(crate) fn near<F: Real>(phase: RunningPhase, edge: u64, step: PhaseStep) -> Option<F> {
     let distance = i128::from(phase.get().wrapping_sub(edge) as i64);
     let step = i128::from(step.get());
     (-step <= distance && distance < step).then(|| F::from_design(distance as f64 / step as f64))

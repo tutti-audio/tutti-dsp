@@ -9,7 +9,7 @@ const STEREO: ChannelCount = ChannelCount::STEREO;
 fn controls(rate: f64, d: f64) -> AutoPanControls {
     AutoPanControls {
         rate: Hz::new(rate),
-        depth: Normalized::new(d).unwrap(),
+        depth: Bipolar::new(d).unwrap(),
     }
 }
 
@@ -159,4 +159,29 @@ fn constant_power_holds_in_f32() {
             .zip(r)
             .all(|(l, r)| (l * l + r * r - 1.0).abs() < 2e-6)
     );
+}
+
+/// A negative depth sweeps the opposite way: the left gain of `-d` is the right gain of `d`.
+#[test]
+fn a_negative_depth_sweeps_the_opposite_way() {
+    let (l, r) = gains(&mut pan(LfoWave::Sine, &controls(100.0, 0.7)), 480);
+    let (l2, r2) = gains(&mut pan(LfoWave::Sine, &controls(100.0, -0.7)), 480);
+    for n in 0..480 {
+        assert!(
+            (l[n] - r2[n]).abs() < 1e-12 && (r[n] - l2[n]).abs() < 1e-12,
+            "frame {n}"
+        );
+    }
+    // A quarter cycle in, the sine is at its peak: depth -1 puts the source hard left.
+    let (left, right) = gains(&mut pan(LfoWave::Sine, &controls(100.0, -1.0)), 121);
+    assert!((left[120] - 1.0).abs() < 1e-12 && right[120].abs() < 1e-12);
+}
+
+/// A saw sweeps the position linearly with the phase: `p = d (2 phase - 1)`, so a quarter cycle in,
+/// the position is `-1/2` and the gains `cos` and `sin` of `pi/4 (1 + p)`.
+#[test]
+fn a_saw_sweeps_the_position_with_the_phase() {
+    let (l, r) = gains(&mut pan(LfoWave::Sawtooth, &controls(100.0, 1.0)), 481);
+    let theta = FRAC_PI_4 * 0.5;
+    assert!((l[120] - theta.cos()).abs() < 1e-12 && (r[120] - theta.sin()).abs() < 1e-12);
 }

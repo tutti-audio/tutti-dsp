@@ -2,13 +2,12 @@
 
 use alloc::boxed::Box;
 use alloc::vec;
-use core::fmt;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_dsp_recursive_design::PhaseSplitter;
+use tutti_dsp_recursive_design::{InPhase, PhaseSplitter, Quadrature};
 use tutti_dsp_section::Section;
 use tutti_units::{Hz, Latency, SampleRate, Samples, Tail};
 
@@ -72,33 +71,6 @@ impl Carrier {
     }
 }
 
-/// What a shifter runs per channel, behind the one type the chains of a splitter cannot be named
-/// as (`PhaseSplitter` hands them out as `impl Section`).
-trait Channels<F: Float>: fmt::Debug + Send + Sync {
-    fn clone_box(&self) -> Box<dyn Channels<F>>;
-    fn reset(&mut self);
-    fn tail(&self) -> Tail;
-    /// Channel `c`: `y = I cos(theta) + Q sin(theta)` from the carrier's phase `start`, and the
-    /// channel's state reset if the block left it non-finite. Returns the carrier a frame past the
-    /// block's last.
-    fn run(&mut self, c: usize, x: &[F], y: &mut [F], start: Carrier) -> Carrier;
-}
-
-/// One channel's states beside the two chains every channel shares.
-struct Pairs<I: Section, Q: Section> {
-    in_phase: I,
-    quadrature: Q,
-    states: Box<[(I::State, Q::State)]>,
-}
-
-impl<I: Section, Q: Section> fmt::Debug for Pairs<I, Q> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pairs")
-            .field("states", &self.states)
-            .finish_non_exhaustive()
-    }
-}
-
 /// The longer of two tails: unbounded or unknown wins.
 fn longer(a: Tail, b: Tail) -> Tail {
     match (a.samples(), b.samples()) {
@@ -108,50 +80,11 @@ fn longer(a: Tail, b: Tail) -> Tail {
     }
 }
 
-impl<F, I, Q> Channels<F> for Pairs<I, Q>
-where
-    F: Float,
-    I: Section<Sample = F> + Send + Sync + 'static,
-    Q: Section<Sample = F> + Send + Sync + 'static,
-    I::State: Send + Sync,
-    Q::State: Send + Sync,
-{
-    fn clone_box(&self) -> Box<dyn Channels<F>> {
-        Box::new(Self {
-            in_phase: self.in_phase,
-            quadrature: self.quadrature,
-            states: self.states.clone(),
-        })
-    }
-
-    fn reset(&mut self) {
-        self.states.fill((I::State::default(), Q::State::default()));
-    }
-
-    fn tail(&self) -> Tail {
-        longer(
-            self.in_phase.tail(TAIL_FLOOR),
-            self.quadrature.tail(TAIL_FLOOR),
-        )
-    }
-
-    fn run(&mut self, c: usize, x: &[F], y: &mut [F], start: Carrier) -> Carrier {
-        let mut carrier = start;
-        let (i_state, q_state) = &mut self.states[c];
-        for (y, &x) in y.iter_mut().zip(x) {
-            let i = self.in_phase.tick(i_state, x);
-            let q = self.quadrature.tick(q_state, x);
-            let (cos, sin) = carrier.read::<F>();
-            carrier.advance();
-            *y = i * cos + q * sin;
-        }
-        if !I::is_finite(i_state) || !Q::is_finite(q_state) {
-            *i_state = I::State::default();
-            *q_state = Q::State::default();
-        }
-        carrier
-    }
-}
+/// One channel's states of the two chains.
+type Pair<F> = (
+    <InPhase<F> as Section>::State,
+    <Quadrature<F> as Section>::State,
+);
 
 /// A frequency shifter of any width: every frequency of the input moved by a shift in hertz, up or
 /// down, by single-sideband modulation (Vadim Zavalishin, *The Art of VA Filter Design*, section
@@ -178,9 +111,8 @@ where
 /// not a delay, so it has no latency; it rings for its slowest pole's decay ([`tail`](Self::tail)).
 /// A channel whose state a NaN or an infinity reached is reset after the block that wrote it.
 ///
-/// The chains are held behind one boxed trait object, since a splitter hands them out as
-/// `impl Section`; the call is one per channel per block, not per frame. Everything is allocated in
-/// [`new`](Self::new).
+/// The chains are the splitter's named sections ([`InPhase`] and [`Quadrature`]), held by value and
+/// ticked a frame at a time. Everything is allocated in [`new`](Self::new).
 ///
 /// # Examples
 ///
@@ -216,23 +148,14 @@ where
 /// let amplitude = 2.0 * (re * re + im * im).sqrt() / 480.0;
 /// assert!((amplitude - 1.0).abs() < 0.01);
 /// ```
-#[derive(Debug)]
-pub struct FrequencyShifter<F: Float> {
+#[derive(Clone, Debug)]
+pub struct FrequencyShifter<F: Float + Lerp> {
     width: ChannelCount,
     sample_rate: SampleRate,
-    channels: Box<dyn Channels<F>>,
+    in_phase: InPhase<F>,
+    quadrature: Quadrature<F>,
+    states: Box<[Pair<F>]>,
     carrier: Carrier,
-}
-
-impl<F: Float> Clone for FrequencyShifter<F> {
-    fn clone(&self) -> Self {
-        Self {
-            width: self.width,
-            sample_rate: self.sample_rate,
-            channels: self.channels.clone_box(),
-            carrier: self.carrier,
-        }
-    }
 }
 
 impl<F: Float + Lerp> FrequencyShifter<F> {
@@ -245,21 +168,18 @@ impl<F: Float + Lerp> FrequencyShifter<F> {
         controls: &FrequencyShifterControls,
     ) -> Self {
         let splitter = PhaseSplitter::<F>::new();
-        let channels = Pairs {
-            in_phase: splitter.in_phase(),
-            quadrature: splitter.quadrature(),
-            states: vec![Default::default(); width.count()].into_boxed_slice(),
-        };
         Self {
             width,
             sample_rate,
-            channels: Box::new(channels),
+            in_phase: splitter.in_phase(),
+            quadrature: splitter.quadrature(),
+            states: vec![Pair::<F>::default(); width.count()].into_boxed_slice(),
             carrier: Carrier::new(controls.shift.finite_or(Hz::ZERO), sample_rate),
         }
     }
 }
 
-impl<F: Float> FrequencyShifter<F> {
+impl<F: Float + Lerp> FrequencyShifter<F> {
     /// The number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
@@ -274,7 +194,7 @@ impl<F: Float> FrequencyShifter<F> {
 
     /// Silences the networks and puts the carrier back at phase 0. The shift keeps its target.
     pub fn reset(&mut self) {
-        self.channels.reset();
+        self.states.fill(Pair::<F>::default());
         self.carrier.sine.reset();
         self.carrier.cosine.reset();
         self.carrier.cosine.locate(0.25);
@@ -290,7 +210,10 @@ impl<F: Float> FrequencyShifter<F> {
     /// longer of its two chains' tails.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        self.channels.tail()
+        longer(
+            self.in_phase.tail(TAIL_FLOOR),
+            self.quadrature.tail(TAIL_FLOOR),
+        )
     }
 
     /// Shifts channel `c` of the block's input into channel `c` of its output, every channel on the
@@ -313,10 +236,20 @@ impl<F: Float> FrequencyShifter<F> {
                 end.advance();
             }
         }
-        for c in 0..self.width.count() {
-            end = self
-                .channels
-                .run(c, input.plane(c), output.plane_mut(c), start);
+        for (c, (i_state, q_state)) in self.states.iter_mut().enumerate() {
+            let mut carrier = start;
+            for (y, &x) in output.plane_mut(c).iter_mut().zip(input.plane(c)) {
+                let i = self.in_phase.tick(i_state, x);
+                let q = self.quadrature.tick(q_state, x);
+                let (cos, sin) = carrier.read::<F>();
+                carrier.advance();
+                *y = i * cos + q * sin;
+            }
+            if !InPhase::<F>::is_finite(i_state) || !Quadrature::<F>::is_finite(q_state) {
+                *i_state = Default::default();
+                *q_state = Default::default();
+            }
+            end = carrier;
         }
         self.carrier = end;
         Ok(())

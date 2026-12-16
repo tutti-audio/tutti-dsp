@@ -1,8 +1,9 @@
 use tutti_dsp_section::{DesignError, SecondOrder};
 use tutti_units::{Db, Hz, Q, SampleRate};
 
+use crate::Sos;
 use crate::stage::Stage;
-use crate::{Sos, prewarp};
+use tutti_dsp_section::prewarp;
 
 /// A peaking equalizer whose digital magnitude is the analog one at DC, at the centre and at
 /// Nyquist: the analog bell `H(s) = (s^2 + s A / Q + 1) / (s^2 + s / (A Q) + 1)` in `s / w0`, for the

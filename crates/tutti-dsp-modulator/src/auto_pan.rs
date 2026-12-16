@@ -3,7 +3,8 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_units::{Hz, Latency, Normalized, Real, SampleRate, Samples, Tail};
+use tutti_dsp_spatial::{PanLaw, pan_gains};
+use tutti_units::{Bipolar, Hz, Latency, Pan, SampleRate, Samples, Tail};
 
 /// The controls of an [`AutoPan`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -12,15 +13,15 @@ pub struct AutoPanControls {
     /// is.
     pub rate: Hz,
     /// How far the position travels either side of the centre: 0 none, 1 from hard left to hard
-    /// right.
-    pub depth: Normalized,
+    /// right. A negative depth sweeps the opposite way.
+    pub depth: Bipolar,
 }
 
 impl AutoPanControls {
     /// 1 Hz across the whole field.
     pub const DEFAULT: Self = Self {
         rate: Hz::new(1.0),
-        depth: Normalized::new(1.0).unwrap(),
+        depth: Bipolar::new(1.0).unwrap(),
     };
 }
 
@@ -30,25 +31,16 @@ impl Default for AutoPanControls {
     }
 }
 
-/// The `(left, right)` gains of the position `p` in `-1..=1` under the equal-power law:
-/// `left = cos(theta)`, `right = sin(theta)` for `theta = pi/4 (1 + p)`, so `left^2 + right^2 = 1`
-/// at every position and each side is `sqrt(1/2)`, -3 dB, at the centre.
-fn equal_power(p: f64) -> (f64, f64) {
-    let theta = core::f64::consts::FRAC_PI_4 * (1.0 + p);
-    (<f64 as Real>::cos(theta), <f64 as Real>::sin(theta))
-}
-
 /// An auto-pan of a left/right pair: the left channel scaled by `cos(theta)` and the right by
 /// `sin(theta)`, for `theta = pi/4 (1 + p)` at the position `p = depth u` of the LFO's wave `u` in
 /// `-1..=1` at each frame.
 ///
-/// The two gains' squares sum to 1 at every position (the equal-power law), so a source that is in
-/// both channels keeps its power across the sweep, and each side is `sqrt(1/2)`, -3 dB, at the
-/// centre. Position -1 is hard left, `(1, 0)`, and 1 is hard right, `(0, 1)`. The wave is
-/// [`LfoWave::Sine`] or [`LfoWave::Triangle`], at the centre at the start.
-///
-/// The law is this crate's own, three lines: `tutti-dsp-spatial` is not a dependency of
-/// `tutti-dsp-modulator`.
+/// The gains are [`pan_gains`] under [`PanLaw::Sine`], the equal-power law of `tutti-dsp-spatial`:
+/// the MIDI Default Pan Formula (RP-036), `cos` and `sin` of a quarter turn. The two gains' squares sum to 1
+/// at every position, so a source that is in both channels keeps its power across the sweep, and each
+/// side is `sqrt(1/2)`, -3 dB, at the centre. Position -1 is hard left, `(1, 0)`, and 1 is hard right,
+/// `(0, 1)`. The wave is any [`LfoWave`] (the square and the saws have their jumps band-limited by
+/// [`Lfo::value`]); the sine and the triangle are at the centre at the start.
 ///
 /// Channel 0 is the left and channel 1 the right; the block has two of each. The depth is ramped over
 /// the `steps` the effect was built with when [`retarget`](Self::retarget) moves it, and any cut of
@@ -61,9 +53,9 @@ fn equal_power(p: f64) -> (f64, f64) {
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_modulator::{AutoPan, AutoPanControls};
 /// use tutti_dsp_oscillator::LfoWave;
-/// use tutti_units::{Hz, Normalized, SampleRate, Samples};
+/// use tutti_units::{Bipolar, Hz, SampleRate, Samples};
 ///
-/// let controls = AutoPanControls { rate: Hz::new(100.0), depth: Normalized::new(1.0).unwrap() };
+/// let controls = AutoPanControls { rate: Hz::new(100.0), depth: Bipolar::new(1.0).unwrap() };
 /// let mut pan = AutoPan::new(SampleRate::HZ_48000, LfoWave::Sine, &controls, Samples::new(32));
 /// // A source in both channels: each frame's two gains keep its power.
 /// let input = [1.0f32; 2 * 480];
@@ -158,7 +150,8 @@ impl AutoPan {
             let mut lfo = self.lfo;
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
-                let (left, right) = equal_power(depth.at(i) * lfo.value().get());
+                let position = Pan::clamped(depth.at(i) * lfo.value().get());
+                let (left, right) = pan_gains::<f64>(position, PanLaw::Sine);
                 lfo.advance(Samples::new(1));
                 *y = x * F::from_design(if c == 0 { left } else { right });
             }

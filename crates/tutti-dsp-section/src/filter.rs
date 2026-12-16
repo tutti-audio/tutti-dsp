@@ -4,10 +4,9 @@ use alloc::boxed::Box;
 use alloc::vec;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Latency, Samples, Tail};
 
-use crate::Section;
+use crate::{Section, tail_at};
 
 /// A [`Section`] applied to every channel of a block: one set of coefficients, one state per
 /// channel, and the [`Ramp`] that carries the coefficients from one design to the next.
@@ -119,10 +118,35 @@ where
     }
 
     /// How long the filter rings after its input stops, until it is
-    /// [`TAIL_FLOOR`] down, for the design it is aimed at.
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the design it is aimed at.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        self.target().tail(TAIL_FLOOR)
+        tail_at(&self.target())
+    }
+
+    /// How long the filter would ring at the `design` it has not been aimed at: [`tail_at`] of
+    /// it, the same figure [`tail`](Self::tail) gives once the filter takes that design. It reads
+    /// only its argument, never the filter's state or ramp, so a node can ask for its
+    /// `Shape::tail` ceiling before [`retarget`](Self::retarget). No allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_section::{Filter, FirstOrder};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let low = FirstOrder::<f64>::lowpass(Hz::new(50.0), rate).unwrap();
+    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
+    /// let mut filter = Filter::new(ChannelCount::MONO, high, Samples::new(16));
+    /// let asked = filter.tail_at(&low);
+    /// filter.retarget(low);
+    /// assert_eq!(filter.tail(), asked);
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, design: &S) -> Tail {
+        tail_at(design)
     }
 
     /// Runs channel `c` of the block's input through the section into channel `c` of its output,

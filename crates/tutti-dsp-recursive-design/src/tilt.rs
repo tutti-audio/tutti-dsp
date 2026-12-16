@@ -1,8 +1,9 @@
 use tutti_dsp_section::{DesignError, MAX_GAIN, SecondOrder};
 use tutti_units::{Db, Hz, SampleRate};
 
+use crate::Sos;
 use crate::stage::{Parts, Stage};
-use crate::{Sos, prewarp};
+use tutti_dsp_section::prewarp;
 
 /// A tilt equalizer, described without a sample rate: a first-order shelf pivoting about a centre,
 /// the low end down by half the gain and the high end up by half. The analog shelf is

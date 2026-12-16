@@ -8,7 +8,7 @@
 //! A design starts from an analog prototype in zero-pole-gain form (the poles of a
 //! [`Butterworth`] filter on the unit circle, the Chebyshev and elliptic poles from `sinh`, `cosh`
 //! and the Jacobi functions), maps it through the bilinear transform with prewarping at the cutoff
-//! ([`prewarp()`]), and pairs the poles into second-order sections: a [`Sos`].
+//! ([`prewarp()`](tutti_dsp_section::prewarp())), and pairs the poles into second-order sections: a [`Sos`].
 //!
 //! - [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`], [`Elliptic`] and [`LinkwitzRiley`]: lowpass
 //!   and highpass filters of an [`Order`] (a [`LinkwitzRiley`] one of a [`LinkwitzRileyOrder`], LR4
@@ -17,7 +17,8 @@
 //!   `tutti-dsp-section` do not make (its Cookbook filters, [`SecondOrder`](tutti_dsp_section::SecondOrder)
 //!   and [`Svf`](tutti_dsp_section::Svf), are not repeated here).
 //! - [`Crossover`] and [`CrossoverDesign`]: a Linkwitz-Riley band tree of up to six bands.
-//! - [`PhaseSplitter`]: a pair of allpass chains whose outputs are 90 degrees apart.
+//! - [`PhaseSplitter`]: a pair of allpass chains whose outputs are 90 degrees apart, the named
+//!   sections [`InPhase`] and [`Quadrature`].
 //! - [`CutDesign`]: the family and order of a lowpass or a highpass, as a value.
 //!
 //! A [`Sos`] holds each section in direct form and in state-variable form, and hands a filter the
@@ -69,7 +70,6 @@ mod graphic;
 mod jacobi;
 mod order;
 mod phase_splitter;
-mod prewarp;
 mod response;
 mod sos;
 mod stage;
@@ -86,12 +86,12 @@ pub use cut::{CutAlignment, CutDesign};
 pub use elliptic::{Elliptic, EllipticTolerances};
 pub use graphic::GraphicBands;
 pub use order::Order;
-pub use phase_splitter::{PhaseSplitter, QUADRATURE_ERROR, quadrature_band};
-pub use prewarp::prewarp;
+pub use phase_splitter::{InPhase, PhaseSplitter, QUADRATURE_ERROR, Quadrature, quadrature_band};
 pub use response::Response;
 pub use sos::{MAX_SECTIONS, Sos};
 pub use tilt::Tilt;
 pub use tolerance::{PassbandRipple, StopbandAttenuation};
+pub use tutti_dsp_section::prewarp;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

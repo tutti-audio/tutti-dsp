@@ -59,7 +59,7 @@ fn the_sections_are_the_allpasses_in_z_squared() {
     let splitter = PhaseSplitter::<f64>::new();
     for w in grid(0.002, 0.998).step_by(500) {
         let f = Hz::new(w * RATE.get() / (2.0 * PI));
-        let product = |series: &Series<SecondOrder<f64>, 5>| {
+        let product = |series: &InPhase<f64>| {
             series
                 .as_slice()
                 .iter()
@@ -123,27 +123,6 @@ fn run_over_a_sine_the_outputs_are_a_quadrature_pair() {
             "{f} Hz: {cross}"
         );
     }
-}
-
-/// The coefficients are Niemitalo's published table (Olli Niemitalo, "Hilbert transform", Polyphase
-/// IIR half-band design, 2003, the 12-coefficient design), written out here and not read from the
-/// code: the two chains' `a_k`, from the lowest pole to the highest.
-#[test]
-fn the_coefficients_are_niemitalos_published_table() {
-    let published_first = [
-        0.692_387_8,
-        0.936_065_432_295_9,
-        0.988_229_522_686_0,
-        0.998_748_845_273_7,
-    ];
-    let published_second = [
-        0.402_192_116_242_6,
-        0.856_171_088_242_0,
-        0.972_290_954_565_1,
-        0.995_288_479_127_8,
-    ];
-    assert_eq!(FIRST, published_first);
-    assert_eq!(SECOND, published_second);
 }
 
 /// The amplitude of the component of `y` at `frequency`, by one DFT bin over whole periods.

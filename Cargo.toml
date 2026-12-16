@@ -36,6 +36,7 @@ tutti-dsp-noise = { path = "crates/tutti-dsp-noise", version = "0.1.0" }
 tutti-dsp-oscillator = { path = "crates/tutti-dsp-oscillator", version = "0.1.0" }
 tutti-dsp-recursive-design = { path = "crates/tutti-dsp-recursive-design", version = "0.1.0" }
 tutti-dsp-section = { path = "crates/tutti-dsp-section", version = "0.1.0" }
+tutti-dsp-spatial = { path = "crates/tutti-dsp-spatial", version = "0.1.0", default-features = false }
 tutti-dsp-window = { path = "crates/tutti-dsp-window", version = "0.1.0" }
 # The signals and checks the tests of more than one crate share; a dev-dependency only.
 tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }

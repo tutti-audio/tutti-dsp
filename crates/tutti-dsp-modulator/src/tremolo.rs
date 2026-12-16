@@ -3,7 +3,7 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_units::{Hz, Latency, Normalized, SampleRate, Samples, Tail};
+use tutti_units::{Bipolar, Hz, Latency, SampleRate, Samples, Tail};
 
 /// The controls of a [`Tremolo`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11,15 +11,16 @@ pub struct TremoloControls {
     /// How fast the gain swings. A negative rate runs the LFO backwards and a rate that is not
     /// finite is not taken ([`Lfo::retarget`] holds the step under half a cycle a frame).
     pub rate: Hz,
-    /// How far the gain falls below unity: 0 none, 1 down to silence.
-    pub depth: Normalized,
+    /// How far the gain falls below unity: 0 none, 1 down to silence at the wave's trough. A
+    /// negative depth swings the other way, down to silence at the wave's peak.
+    pub depth: Bipolar,
 }
 
 impl TremoloControls {
     /// 5 Hz at half depth.
     pub const DEFAULT: Self = Self {
         rate: Hz::new(5.0),
-        depth: Normalized::new(0.5).unwrap(),
+        depth: Bipolar::new(0.5).unwrap(),
     };
 }
 
@@ -29,14 +30,19 @@ impl Default for TremoloControls {
     }
 }
 
-/// A tremolo of any width: every channel scaled by one gain `g = 1 - depth (1 - u) / 2`, where `u` is
-/// the LFO's wave in `-1..=1` at that frame (the amplitude modulator of DAFX, "Modulators and
-/// demodulators").
+/// A tremolo of any width: every channel scaled by one gain `g = 1 - (|d| - d u) / 2` for the depth
+/// `d` and the LFO's wave `u` in `-1..=1` at that frame. This is amplitude modulation by an LFO
+/// (Udo Zolzer (ed.), *DAFX*, chapter "Modulators and demodulators", which names the tremolo as an
+/// amplitude modulation); the gain form is the old tremolo's own, which the chapter's text was not
+/// read to confirm. It is `(1 - |d| / 2)` times `1 + a u` for a depth-dependent `a`, so the gain
+/// never passes unity.
 ///
-/// The gain swings between unity, where the wave is at its peak, and `1 - depth`, where it is at its
-/// trough, so depth 0 passes the input unchanged and depth 1 swings down to silence. The wave is
-/// [`LfoWave::Sine`] or [`LfoWave::Triangle`], at phase 0 at the start, so the first frame has the
-/// gain `1 - depth / 2`. The depth is ramped over the `steps` the tremolo was built with when
+/// For a positive depth the gain swings between unity, where the wave is at its peak, and `1 - d`,
+/// where it is at its trough, so depth 0 passes the input unchanged and depth 1 swings down to
+/// silence: `g = 1 - d (1 - u) / 2`. A negative depth swings the other way, `g = 1 - |d| (1 + u) / 2`,
+/// unity at the trough. The wave is any [`LfoWave`] (the square and the saws have their jumps
+/// band-limited by [`Lfo::value`]); the sine and the triangle start at zero, so the first frame has the
+/// gain `1 - |d| / 2`. The depth is ramped over the `steps` the tremolo was built with when
 /// [`retarget`](Self::retarget) moves it; the LFO is the closed form of its wave at each frame, so
 /// any cut of the stream into blocks renders the same bits.
 ///
@@ -50,9 +56,9 @@ impl Default for TremoloControls {
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_modulator::{Tremolo, TremoloControls};
 /// use tutti_dsp_oscillator::LfoWave;
-/// use tutti_units::{Hz, Normalized, SampleRate, Samples};
+/// use tutti_units::{Bipolar, Hz, SampleRate, Samples};
 ///
-/// let controls = TremoloControls { rate: Hz::new(100.0), depth: Normalized::new(1.0).unwrap() };
+/// let controls = TremoloControls { rate: Hz::new(100.0), depth: Bipolar::new(1.0).unwrap() };
 /// let mut tremolo =
 ///     Tremolo::new(ChannelCount::MONO, SampleRate::HZ_48000, LfoWave::Sine, &controls, Samples::new(32));
 /// let input = [1.0f32; 480];
@@ -158,7 +164,8 @@ impl Tremolo {
             let mut lfo = self.lfo;
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
-                let gain = 1.0 - depth.at(i) * (1.0 - lfo.value().get()) * 0.5;
+                let d = depth.at(i);
+                let gain = 1.0 - (d.abs() - d * lfo.value().get()) * 0.5;
                 lfo.advance(Samples::new(1));
                 *y = x * F::from_design(gain);
             }

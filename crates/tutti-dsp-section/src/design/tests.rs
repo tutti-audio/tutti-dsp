@@ -21,7 +21,7 @@ fn prewarp_is_the_image_of_the_unit_circle_under_the_bilinear_transform() {
         for fraction in [1e-6, 1e-3, 0.1, 0.25, 0.5, 0.9, 0.999, 0.999_999] {
             let f = Hz::new(fraction * rate.get() / 2.0);
             let w = 2.0 * PI * f.get() / rate.get();
-            let z = Complex64::new(libm::cos(w), libm::sin(w));
+            let z = Complex64::new(<f64 as Real>::cos(w), <f64 as Real>::sin(w));
             let s = (z - 1.0) / (z + 1.0);
             let g = prewarp(f, rate).unwrap();
             assert!(
@@ -44,7 +44,7 @@ fn prewarp_inverts_to_the_frequency_it_came_from() {
         for fraction in [1e-5, 0.01, 0.3, 0.5, 0.75, 0.99, 0.9999] {
             let f = fraction * rate.get() / 2.0;
             let g = prewarp(Hz::new(f), rate).unwrap();
-            let back = libm::atan(g) * rate.get() / PI;
+            let back = <f64 as Real>::atan(g) * rate.get() / PI;
             assert!((back - f).abs() <= 1e-10 * f, "{f} at {rate:?}: {back}");
         }
     }

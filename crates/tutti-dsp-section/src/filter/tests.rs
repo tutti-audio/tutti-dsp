@@ -4,6 +4,7 @@ use crate::{FirstOrder, SecondOrder};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, planar};
 use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Db, Hz, Q, SampleRate};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -351,4 +352,69 @@ fn a_biquad_retargeted_every_few_frames_can_diverge() {
             "{case:?} every {period} frames: peak {peak}"
         );
     }
+}
+
+/// `design` at rest, run over each tail stimulus followed by silence in `f32`: the ring-out of the
+/// design measured, and the figure `tail_at` gave for it from a filter aimed at another design
+/// covers it (below the floor from the last frame the tail keeps).
+fn assert_tail_at_covers<S: Section<Sample = f32>>(name: &str, aimed_at: S, design: S) {
+    let asked = Filter::new(ChannelCount::MONO, aimed_at, RAMP).tail_at(&design);
+    let Tail::Finite(tail) = asked else {
+        panic!("{name}: {asked:?} is not finite");
+    };
+    for (stimulus, input) in tutti_dsp_fixtures::tail_stimuli(64) {
+        let mut x = input.clone();
+        x.resize(x.len() + tail.get() + 4_096, 0.0);
+        let mut y = vec![0.0f32; x.len()];
+        let mut filter = Filter::new(ChannelCount::MONO, design, RAMP);
+        let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+        filter.process(&mut block).unwrap();
+        tutti_dsp_fixtures::assert_tail_covers(
+            &format!("{name}, {stimulus}"),
+            input.len(),
+            tail.get(),
+            TAIL_FLOOR,
+            &[&y],
+        );
+    }
+}
+
+/// `tail_at` of a design not yet taken covers what that design rings, from a filter aimed at a
+/// design with a far shorter tail, so the answer comes from the argument.
+#[test]
+fn the_tail_at_a_design_covers_its_measured_ring_out() {
+    let fast = FirstOrder::<f32>::lowpass(Hz::new(8_000.0), RATE).unwrap();
+    assert_tail_at_covers(
+        "first order, 200 Hz",
+        fast,
+        FirstOrder::<f32>::lowpass(Hz::new(200.0), RATE).unwrap(),
+    );
+    let fast2 = SecondOrder::<f32>::lowpass(Hz::new(8_000.0), Q::new(0.7).unwrap(), RATE).unwrap();
+    assert_tail_at_covers(
+        "second order, Q 20",
+        fast2,
+        SecondOrder::<f32>::lowpass(Hz::new(1_000.0), Q::new(20.0).unwrap(), RATE).unwrap(),
+    );
+}
+
+/// Asking for a tail leaves the filter alone, and the ceiling over designs is their longest.
+#[test]
+fn asking_for_a_tail_changes_nothing_and_a_ceiling_is_the_longest_of_the_designs() {
+    let input = noise(100, 3);
+    let mut asked = Filter::new(ChannelCount::MONO, lowpass(900.0), RAMP);
+    let mut never = asked.clone();
+    let designs = [lowpass(30.0), lowpass(300.0), lowpass(3_000.0)];
+    let ceiling = designs
+        .iter()
+        .fold(Tail::None, |longest, d| longest.max(asked.tail_at(d)));
+    for d in &designs {
+        assert_ne!(asked.tail_at(d), Tail::None);
+    }
+    assert_eq!(ceiling, asked.tail_at(&designs[0]));
+    assert!(asked.tail_at(&designs[1]).samples() < ceiling.samples());
+    assert_eq!(asked.target(), never.target());
+    assert_eq!(
+        run_blocks(&mut asked, ChannelCount::MONO, &input, &[100]),
+        run_blocks(&mut never, ChannelCount::MONO, &input, &[100])
+    );
 }

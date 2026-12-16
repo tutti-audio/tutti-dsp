@@ -109,7 +109,7 @@ fn a_reset_returns_to_the_delay() {
     lfo.advance(frames(125));
     lfo.reset();
     lfo.advance(frames(99));
-    assert_eq!(lfo.value(), LfoWave::START);
+    assert_eq!(lfo.value(), LfoWave::Triangle.start());
 }
 
 /// The clock position in cycles is the rate times the frames over the sample rate, exact in
@@ -172,5 +172,118 @@ fn a_located_clock_ignores_a_position_that_is_not_finite() {
     for at in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         clock.locate(at);
         assert_eq!(clock.cycles(), before);
+    }
+}
+
+/// The square is `1, 1, 1, 1, -1, -1, -1, -1`, the rising saw `2 p - 1` and the falling saw `1 - 2 p`
+/// at the eighths of a cycle (a jump has the value of the cycle that starts there), and each wave's
+/// start value is its value at phase 0.
+#[test]
+fn the_square_and_the_saws_are_their_closed_forms_at_the_eighths_of_a_cycle() {
+    for k in 0..8 {
+        let p = k as f64 / 8.0;
+        let phase = RunningPhase::at(Phase::wrapped(p).unwrap());
+        let square = if k < 4 { 1.0 } else { -1.0 };
+        assert_eq!(
+            LfoWave::Square.value_at(phase).get(),
+            square,
+            "square {k}/8"
+        );
+        let rising = LfoWave::Sawtooth.value_at(phase).get();
+        assert!(
+            (rising - (2.0 * p - 1.0)).abs() < 1e-15,
+            "saw {k}/8: {rising}"
+        );
+        let falling = LfoWave::SawtoothDown.value_at(phase).get();
+        assert!(
+            (falling - (1.0 - 2.0 * p)).abs() < 1e-15,
+            "saw down {k}/8: {falling}"
+        );
+    }
+    assert_eq!(LfoWave::Square.start().get(), 1.0);
+    assert_eq!(LfoWave::Sawtooth.start().get(), -1.0);
+    assert_eq!(LfoWave::SawtoothDown.start().get(), 1.0);
+    assert_eq!(LfoWave::Sine.start().get(), 0.0);
+}
+
+/// The jumps are PolyBLEP steps over the frame the phase moves (0.01 of a cycle at 480 Hz): half a
+/// step either side of a jump of 2 is `ideal -+ 2 blep(+-1/2)`, `blep(-1/2) = 1/8` and
+/// `blep(1/2) = -1/8`, so the rising saw is 0.74 just before its wrap and -0.74 just after, the
+/// square 0.75 and -0.75 around its two jumps; a step or more away the value is the ideal curve. A
+/// phase that runs backwards is the same function of the phase.
+#[test]
+fn the_jumps_of_the_square_and_the_saws_are_polyblep_steps() {
+    for rate in [480.0, -480.0] {
+        let at = |wave: LfoWave, cycles: f64| {
+            let mut lfo = Lfo::new(wave, Hz::new(rate), SampleRate::new(RATE).unwrap());
+            lfo.locate(cycles);
+            lfo.value().get()
+        };
+        let close = |got: f64, want: f64, what: &str| {
+            assert!(
+                (got - want).abs() < 1e-12,
+                "{what} at {rate} Hz: {got} against {want}"
+            );
+        };
+        close(at(LfoWave::Sawtooth, 0.995), 0.74, "saw before");
+        close(at(LfoWave::Sawtooth, 0.005), -0.74, "saw after");
+        close(at(LfoWave::SawtoothDown, 0.995), -0.74, "saw down before");
+        close(at(LfoWave::SawtoothDown, 0.005), 0.74, "saw down after");
+        close(
+            at(LfoWave::Square, 0.005),
+            0.75,
+            "square after the first jump",
+        );
+        close(
+            at(LfoWave::Square, 0.995),
+            -0.75,
+            "square before the first jump",
+        );
+        close(
+            at(LfoWave::Square, 0.495),
+            0.75,
+            "square before the second jump",
+        );
+        close(
+            at(LfoWave::Square, 0.505),
+            -0.75,
+            "square after the second jump",
+        );
+        close(at(LfoWave::Sawtooth, 0.25), -0.5, "saw away from a jump");
+        close(at(LfoWave::Square, 0.25), 1.0, "square away from a jump");
+        close(
+            at(LfoWave::Sawtooth, 0.98),
+            0.96,
+            "saw a step and more before",
+        );
+        close(at(LfoWave::Sine, 0.25), 1.0, "sine is not touched");
+    }
+}
+
+/// A rate of zero holds the phase, so a phase on a jump has no step to correct over and reads the
+/// ideal value.
+#[test]
+fn a_held_phase_reads_the_ideal_curve_on_a_jump() {
+    let mut lfo = Lfo::new(LfoWave::Sawtooth, Hz::ZERO, SampleRate::new(RATE).unwrap());
+    lfo.locate(0.0);
+    assert_eq!(lfo.value().get(), -1.0);
+}
+
+/// The value after a chunk is the value after the same frames one at a time, for the new waves too,
+/// and the value is within `-1..=1` across a jump.
+#[test]
+fn a_chunk_of_the_new_waves_is_the_same_frames_one_at_a_time() {
+    for wave in [LfoWave::Square, LfoWave::Sawtooth, LfoWave::SawtoothDown] {
+        let mut chunk = lfo(wave);
+        let mut single = lfo(wave);
+        for n in 0..300 {
+            chunk.advance(frames(1));
+            single.advance(frames(1));
+            assert_eq!(chunk.value(), single.value(), "{wave:?} at {n}");
+            assert!(chunk.value().get().abs() <= 1.0);
+        }
+        let mut one = lfo(wave);
+        one.advance(frames(300));
+        assert_eq!(one.value(), single.value(), "{wave:?}");
     }
 }
