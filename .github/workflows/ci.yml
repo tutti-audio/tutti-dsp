@@ -26,8 +26,8 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  # The crates are `no_std` (alloc comes with them): build them for a target with
-  # no std, and for the browser.
+  # The crates are `no_std` (alloc comes with them) except tutti-dsp-stft: build them for a
+  # target with no std, and for the browser.
   targets:
     runs-on: ubuntu-latest
     steps:
@@ -36,6 +36,8 @@ jobs:
       - run: cargo check --workspace --target wasm32-unknown-unknown --locked
       - run: |
           for dir in crates/*; do
+            # tutti-dsp-stft needs std: rustfft has no no_std mode.
+            [ "$(basename "$dir")" = tutti-dsp-stft ] && continue
             cargo build -p "$(basename "$dir")" --target x86_64-unknown-none --locked
           done
 

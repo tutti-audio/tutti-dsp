@@ -1,0 +1,206 @@
+//! The one phase solution every channel of a [`PhaseVocoder`](super::PhaseVocoder) shares.
+//!
+//! The solution is solved on a reference spectrum (the channel sum) and applied to every channel
+//! as a per-bin rotation, so each channel keeps the phase it had relative to the reference and the
+//! inter-channel phase differences survive the stretch.
+
+use core::f64::consts::TAU;
+
+use rustfft::FftNum;
+use tutti_buffers::Float;
+use tutti_spectrum::Complex;
+
+/// How far under the channels' summed power the sum's power may fall before the reference follows
+/// the loudest channel instead: a sum 30 dB down (the channels within about 2.6 degrees of
+/// antiphase) has no phase worth tracking.
+const SUM_FLOOR: f64 = 1e-3;
+
+/// The phase of `z`, in radians.
+fn arg<F: Float + FftNum>(z: Complex<F>) -> f64 {
+    libm::atan2(z.im.into(), z.re.into())
+}
+
+/// Zero for a bin whose parts are finite, NaN for one that holds a NaN or an infinity (and NaN
+/// absorbs, so a sum of them tests every bin at once).
+#[expect(
+    clippy::eq_op,
+    reason = "`x - x` is 0 for a finite `x` and NaN for a NaN or an infinity, the one test of is_finite"
+)]
+fn poison_of<F: Float + FftNum>(bin: Complex<F>) -> F {
+    (bin.re - bin.re) + (bin.im - bin.im)
+}
+
+/// `angle` wrapped to `[-pi, pi]`.
+fn wrapped(angle: f64) -> f64 {
+    angle - TAU * libm::round(angle / TAU)
+}
+
+/// The reference spectrum, its history, and the per-bin rotation solved from them.
+///
+/// Identity phase locking (Laroche and Dolson, "Improved phase vocoder time-scale modification of
+/// audio", IEEE Trans. Speech and Audio Processing 7(3), 1999): the reference's spectral peaks
+/// are the only bins whose phase advance is measured and accumulated; every bin between two peaks,
+/// up to the midpoint, takes its peak's rotation, so a partial's lobe keeps the phase
+/// relationships its window gave it. A peak's phase advance is its bin's expected advance plus the
+/// wrapped deviation of the measured one (the instantaneous frequency, Smith, "Phase Vocoder"),
+/// carried over the synthesis hop from the phase the output last carried. The lock spans channels:
+/// the rotation of bin `k` is one value for all channels.
+pub(super) struct PhaseLock<F: Float + FftNum> {
+    /// The reference of the frame in hand.
+    reference: Vec<Complex<F>>,
+    /// The previous frame's reference.
+    previous: Vec<Complex<F>>,
+    /// The previous frame's reference after its rotation: the phase the output last carried.
+    synthesized: Vec<Complex<F>>,
+    /// `|reference|^2` of the frame in hand.
+    power: Vec<F>,
+    /// The peak bins of the frame in hand, ascending.
+    peaks: Vec<usize>,
+    /// The rotation of each bin, a unit complex number.
+    rotation: Vec<Complex<F>>,
+    /// Whether a frame has been solved since the last reset.
+    primed: bool,
+}
+
+impl<F: Float + FftNum> PhaseLock<F> {
+    /// A lock over spectra of `bins` bins, with no history.
+    pub(super) fn new(bins: usize) -> Self {
+        let zero = Complex::new(F::ZERO, F::ZERO);
+        Self {
+            reference: vec![zero; bins],
+            previous: vec![zero; bins],
+            synthesized: vec![zero; bins],
+            power: vec![F::ZERO; bins],
+            peaks: Vec::with_capacity(bins),
+            rotation: vec![Complex::new(F::ONE, F::ZERO); bins],
+            primed: false,
+        }
+    }
+
+    /// Forgets every frame: the next one is adopted as it is.
+    pub(super) fn reset(&mut self) {
+        let zero = Complex::new(F::ZERO, F::ZERO);
+        self.previous.fill(zero);
+        self.synthesized.fill(zero);
+        self.primed = false;
+    }
+
+    /// The rotation of every bin for the frame whose channel spectra are `spectra`.
+    ///
+    /// `hops` is `(analysis, synthesis)`, the frame's measured step through the input and the step
+    /// the output takes, for every frame after the first; `length` is the window length. A frame
+    /// with a bin that is not finite is not solved: the lock forgets its history, so the NaN or
+    /// infinity does not latch. No allocation.
+    pub(super) fn solve(
+        &mut self,
+        spectra: &[Vec<Complex<F>>],
+        hops: Option<(usize, usize)>,
+        length: usize,
+    ) -> &[Complex<F>] {
+        let one = Complex::new(F::ONE, F::ZERO);
+        self.rotation.fill(one);
+        if !self.fold(spectra) {
+            self.reset();
+            return &self.rotation;
+        }
+        self.find_peaks();
+        if let Some((analysis, synthesis)) = hops.filter(|_| self.primed) {
+            self.rotate_peaks(analysis, synthesis, length);
+        }
+        for ((previous, synthesized), (&reference, &rotation)) in self
+            .previous
+            .iter_mut()
+            .zip(&mut self.synthesized)
+            .zip(self.reference.iter().zip(&self.rotation))
+        {
+            *previous = reference;
+            *synthesized = reference * rotation;
+        }
+        self.primed = true;
+        &self.rotation
+    }
+
+    /// The reference: the channel sum, or the loudest channel's bin where the sum cancels. Whether
+    /// every bin it read is finite.
+    fn fold(&mut self, spectra: &[Vec<Complex<F>>]) -> bool {
+        let floor = F::from_design(SUM_FLOOR);
+        let mut poison = F::ZERO;
+        for (k, reference) in self.reference.iter_mut().enumerate() {
+            let mut sum = Complex::new(F::ZERO, F::ZERO);
+            let (mut total, mut loudest, mut loudest_power) = (F::ZERO, 0, F::ZERO);
+            for (c, spectrum) in spectra.iter().enumerate() {
+                let bin = spectrum[k];
+                let power = bin.norm_sqr();
+                poison += poison_of(bin);
+                sum = sum + bin;
+                total += power;
+                if power > loudest_power {
+                    (loudest, loudest_power) = (c, power);
+                }
+            }
+            *reference = if sum.norm_sqr() >= floor * total {
+                sum
+            } else {
+                spectra[loudest][k]
+            };
+        }
+        for (power, reference) in self.power.iter_mut().zip(&self.reference) {
+            *power = reference.norm_sqr();
+        }
+        poison == F::ZERO
+    }
+
+    /// The bins whose power exceeds that of the two bins below and reaches that of the two above
+    /// (so two peaks are never adjacent).
+    fn find_peaks(&mut self) {
+        self.peaks.clear();
+        let power = &self.power;
+        for k in 0..power.len() {
+            let p = power[k];
+            let left = (1..=2).all(|d| k < d || p > power[k - d]);
+            let right = (1..=2).all(|d| k + d >= power.len() || p >= power[k + d]);
+            if p > F::ZERO && left && right {
+                self.peaks.push(k);
+            }
+        }
+    }
+
+    /// Solves each peak's rotation and spreads it over the bins up to the midpoint to its
+    /// neighbouring peaks.
+    fn rotate_peaks(&mut self, analysis: usize, synthesis: usize, length: usize) {
+        let stretch = synthesis as f64 / analysis as f64;
+        let bins = self.power.len();
+        for (i, &peak) in self.peaks.iter().enumerate() {
+            let current = self.reference[peak];
+            let before = self.previous[peak];
+            let carried = if before.norm_sqr() > F::ZERO {
+                let expected = TAU * (peak as f64 * analysis as f64 / length as f64);
+                let measured = arg(current * before.conj());
+                let advance = expected + wrapped(measured - expected);
+                arg(self.synthesized[peak]) + advance * stretch
+            } else {
+                // A partial that was silent a frame ago has no advance to measure: it starts from
+                // the phase it has.
+                arg(current)
+            };
+            // The rotation `e^(i carried) * conj(current) / |current|`.
+            let (re, im): (f64, f64) = (current.re.into(), current.im.into());
+            let magnitude = libm::hypot(re, im);
+            let (sin, cos) = libm::sincos(carried);
+            let rotation = Complex::new(
+                F::from_design((cos * re + sin * im) / magnitude),
+                F::from_design((sin * re - cos * im) / magnitude),
+            );
+            let from = if i == 0 {
+                0
+            } else {
+                (self.peaks[i - 1] + peak) / 2 + 1
+            };
+            let to = self
+                .peaks
+                .get(i + 1)
+                .map_or(bins, |&next| (peak + next) / 2 + 1);
+            self.rotation[from..to].fill(rotation);
+        }
+    }
+}

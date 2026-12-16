@@ -54,7 +54,9 @@ rand_core = { version = "0.10.1", default-features = false }
 assert_no_alloc = { version = "1.1.2", default-features = false }
 # The per-sample benches.
 criterion = "0.8.2"
-# The real-input FFT of the spectral tests of a crate (a dev-dependency here), with the normal planner.
+# The real-input FFT, with the normal planner: a dependency of `tutti-dsp-stft`, and the reference
+# transform of the spectral tests of the crates that check a spectrum.
 realfft = "3.5.1"
-# The FFT under `realfft`, named where a crate needs its `FftNum` bound.
+# The FFT under `realfft`: `FftNum`, the float bound of a transform, which the public APIs of
+# `tutti-dsp-fir` (behind `fft`) and `tutti-dsp-stft` expose, at the version `realfft` builds on.
 rustfft = "6.4.1"

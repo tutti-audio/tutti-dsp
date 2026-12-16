@@ -17,6 +17,7 @@ Levels are computed from the dependencies (a crate is one above the highest crat
 | 0 | [`tutti-dsp-analysis`](crates/tutti-dsp-analysis) | Spectral shape features, onset novelty, band edges, median and local maxima, RMS and parabolic peak. |
 | 1 | [`tutti-dsp-interpolation`](crates/tutti-dsp-interpolation) | A linear ramp that lands in a set number of steps, linear and cubic interpolation, and the windowed-sinc kernel. Depends on `tutti-dsp-window`. |
 | 1 | [`tutti-dsp-fir`](crates/tutti-dsp-fir) | FIR filters: the windowed-sinc design (low-pass, high-pass, band-pass, band-stop, half-band) as linear-phase taps, the half-band oversampler, and with the `fft` feature the linear-phase design from a target magnitude and the partitioned FFT convolver. Depends on `tutti-dsp-window` and `tutti-dsp-lti`. |
+| 1 | [`tutti-dsp-stft`](crates/tutti-dsp-stft) | The short-time Fourier transform: the geometry of a window and a hop (`StftGeometry`, `ColaGeometry`) and `PhaseVocoder`, a streaming time-scale modification that keeps the pitch. Needs `std` (the FFT). Depends on `tutti-dsp-window`. |
 | 2 | [`tutti-dsp-section`](crates/tutti-dsp-section) | Filter sections: first- and second-order sections and the state-variable filter with their designs, the one-pole smoother, and the `Filter` that applies a section to a block. Depends on `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
 | 3 | [`tutti-dsp-delay-line`](crates/tutti-dsp-delay-line) | Delay lines: the interpolating `DelayLine`, the comb and the Schroeder all-pass (`DelayFilter`, `Comb`), and `Delay`, the feedback delay of any width with tempo-synced times, cross-feedback routing and time and feedback ramps it owns. Depends on `tutti-dsp-section`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
 
@@ -37,7 +38,7 @@ tutti-dsp is a set of crates in levels. A crate depends only on crates at a lowe
 
 Every dependency is declared once, in the root `[workspace.dependencies]`. `tutti-units`, `tutti-buffers` and `tutti-spectrum` are git dependencies pinned by full revision until they are on crates.io, and crates.io refuses a crate with a git dependency, so these crates are published after them (release-plz publishes in dependency order).
 
-Every crate is `no_std` (with `alloc` where a crate says so), and builds for `wasm32-unknown-unknown` and for `x86_64-unknown-none`; CI checks both.
+Every crate but `tutti-dsp-stft` is `no_std` (with `alloc` where a crate says so) and builds for `x86_64-unknown-none`; `tutti-dsp-stft` needs `std` because `rustfft` does. Every crate builds for `wasm32-unknown-unknown`. CI checks both targets.
 
 ## Minimum Rust version
 
