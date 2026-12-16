@@ -6,8 +6,8 @@ the level that takes one starts from it.
 
 | Path | Items | Destination (DESIGN.md) | Tests |
 |---|---|---|---|
-| `section/` | `OnePole`, `OnePoleState`, `ring_frames` (the finished one-pole code, with its bench, its allocation test and its README) | `tutti-dsp-section`, level 2: `OnePole`, `OnePoleState`, `OnePole::ring` (section 4, 8.1) | 30 unit, 1 allocation, 5 doc |
-| `dynamics/` | `Follower` | `tutti-dsp-dynamics`, level 4: `Follower` over `OnePole` (section 8.1) | 5 unit, 1 doc |
+| `section/` | `OnePole`, `OnePoleState`, `ring_frames` (the finished one-pole code, with its bench, its allocation test and its README) | `tutti-dsp-section`, level 2: `OnePole`, `OnePoleState`, `OnePole::ring` (section 4, 8.1) | 20 unit (17 `OnePole` and `OnePoleState`, 3 `ring_frames`), 1 allocation test (shared with `Follower`), the doc examples of its files |
+| `dynamics/` | `Follower` | `tutti-dsp-dynamics`, level 4: `Follower` over `OnePole` (section 8.1) | 10 unit, 1 doc |
 | `block.rs` | `expect_key` | `tutti-dsp-dynamics` (calls `Block::check_frames` only for a key with channels) | 9 (one file for the five items) |
 | `block.rs` | `tick_channels` | `tutti-dsp-delay-line`, or a zip of the input and output planes there | (shared) |
 | `block.rs` | `BlockMismatch`, `expect_widths`, `expect_output`, `all_finite` | dropped: `Block::check_channels`, `check_output`, `check_frames` and `BlockMismatch` are in tutti-buffers; `all_finite` is inlined per runner (DESIGN.md 3.4). Delete the file when `expect_key` and `tick_channels` have left. | (shared) |
