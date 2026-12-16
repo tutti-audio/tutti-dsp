@@ -1,0 +1,355 @@
+use super::*;
+use crate::testing::pos;
+use tutti_dsp_fixtures::{assert_close, wide_signal};
+
+/// The fraction of a frame that `at` holds: the `2^-32` counts below its whole frames, which is
+/// what a read weighs by (`pos` rounds a fraction to them).
+fn fraction_of(at: ReadPosition) -> f64 {
+    (at.get() & 0xffff_ffff) as f64 / ReadPosition::COUNTS_PER_FRAME
+}
+
+const MODES: [InterpolationMode; 3] = [
+    InterpolationMode::Nearest,
+    InterpolationMode::Linear,
+    InterpolationMode::CubicHermite,
+];
+
+/// An integer delay is exact: an impulse pushed at frame `k` is read at delay `d` on frame
+/// `k + d` and on no other, for every delay the line holds, every mode and every position of the
+/// write cursor (so across every wrap).
+#[test]
+fn an_integer_delay_is_exact_at_every_cursor_position() {
+    const MAX: usize = 6;
+    for mode in MODES {
+        for at in 0..3 * (MAX + 3) {
+            let mut line = DelayLine::<f32>::new(Samples::new(MAX));
+            for frame in 0..at + MAX + 2 {
+                line.push(if frame == at { 1.0 } else { 0.0 });
+                for d in 0..=MAX {
+                    let want = f32::from(frame == at + d);
+                    assert_eq!(
+                        line.read(pos(d as f64), mode),
+                        want,
+                        "{mode:?}: impulse at {at}, frame {frame}, delay {d}"
+                    );
+                    assert_eq!(line.read_whole(Samples::new(d)), want);
+                }
+            }
+        }
+    }
+}
+
+/// A line of `f64` returns a 29-bit signal `d` frames later bit for bit, in every mode: nothing
+/// is narrowed to `f32` on the way through the buffer or the read.
+#[test]
+fn an_f64_line_returns_a_wide_signal_d_frames_later_exactly() {
+    const MAX: usize = 6;
+    let signal = wide_signal(4 * MAX + 1);
+    assert_ne!(
+        f64::from(signal[0] as f32),
+        signal[0],
+        "the signal needs 29 bits"
+    );
+    for mode in MODES {
+        for d in 0..=MAX {
+            let mut line = DelayLine::<f64>::new(Samples::new(MAX));
+            let got: Vec<f64> = signal
+                .iter()
+                .map(|&x| {
+                    line.push(x);
+                    line.read(pos(d as f64), mode)
+                })
+                .collect();
+            let want: Vec<f64> = (0..signal.len())
+                .map(|i| if i >= d { signal[i - d] } else { 0.0 })
+                .collect();
+            assert_close(&got, &want, 0.0);
+        }
+    }
+}
+
+/// Halfway between delay `d` (frame `a`) and delay `d + 1` (frame `b`) the linear read is
+/// `(a + b) / 2`, and a quarter of the way it is `(3a + b) / 4`: `(1 - f) a + f b`.
+#[test]
+fn a_linear_read_is_one_minus_f_of_the_nearer_frame_and_f_of_the_older() {
+    let mut line = DelayLine::<f64>::new(Samples::new(8));
+    for n in 0..11 {
+        line.push(f64::from(n * n));
+    }
+    for d in 0..7usize {
+        let (a, b) = (
+            line.read_whole(Samples::new(d)),
+            line.read_whole(Samples::new(d + 1)),
+        );
+        for (f, name) in [(0.5, "half"), (0.25, "quarter"), (0.875, "seven eighths")] {
+            let got = line.read(pos(d as f64 + f), InterpolationMode::Linear);
+            assert_eq!(got, (1.0 - f) * a + f * b, "{name} at {d}");
+        }
+    }
+}
+
+/// The cubic read is the Catmull-Rom spline written out as its polynomial in `t`,
+/// `y1 + t (y2 - y0) / 2 + t^2 (2 y0 - 5 y1 + 4 y2 - y3) / 2 + t^3 (3 (y1 - y2) + y3 - y0) / 2`,
+/// through the frames at delays `d - 1`, `d`, `d + 1` and `d + 2`; and it reproduces a line that
+/// is a quadratic in the delay exactly (a Catmull-Rom spline is exact up to degree two).
+#[test]
+fn a_cubic_read_is_the_catmull_rom_polynomial_and_exact_on_a_quadratic() {
+    let mut line = DelayLine::<f64>::new(Samples::new(16));
+    let samples = [0.3, -1.2, 0.7, 2.5, -0.4, 1.1, 0.0, -2.0, 0.9, 0.2];
+    for &x in &samples {
+        line.push(x);
+    }
+    for d in 1..6usize {
+        let at = |k: usize| line.read_whole(Samples::new(k));
+        let (y0, y1, y2, y3) = (at(d - 1), at(d), at(d + 1), at(d + 2));
+        for t in [0.1, 0.5, 0.9] {
+            let t = fraction_of(pos(t));
+            let want = y1
+                + 0.5 * t * (y2 - y0)
+                + 0.5 * t * t * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3)
+                + 0.5 * t * t * t * (3.0 * (y1 - y2) + y3 - y0);
+            let got = line.read(pos(d as f64 + t), InterpolationMode::CubicHermite);
+            assert!(
+                (got - want).abs() < 1e-12,
+                "delay {d} + {t}: {got} vs {want}"
+            );
+        }
+    }
+    // The newest frame is delay 0: a quadratic p(delay) = 3 delay^2 - 2 delay + 5.
+    let p = |delay: f64| 3.0 * delay * delay - 2.0 * delay + 5.0;
+    let mut quadratic = DelayLine::<f64>::new(Samples::new(16));
+    for age in (0..12).rev() {
+        quadratic.push(p(age as f64));
+    }
+    for d in 1..9 {
+        for t in [0.2, 0.5, 0.8] {
+            let t = fraction_of(pos(t));
+            let got = quadratic.read(pos(d as f64 + t), InterpolationMode::CubicHermite);
+            assert!((got - p(d as f64 + t)).abs() < 1e-9, "delay {d} + {t}");
+        }
+    }
+}
+
+/// The nearest read rounds the delay to the nearest whole frame, a half to the older one.
+#[test]
+fn a_nearest_read_rounds_to_the_nearest_frame_and_a_half_to_the_older() {
+    let mut line = DelayLine::<f32>::new(Samples::new(8));
+    for n in 0..9 {
+        line.push(n as f32);
+    }
+    // The frame at delay `d` holds `8 - d`.
+    for (delay, want) in [
+        (2.0, 6.0),
+        (2.25, 6.0),
+        (2.49, 6.0),
+        (2.5, 5.0),
+        (2.75, 5.0),
+    ] {
+        assert_eq!(
+            line.read(pos(delay), InterpolationMode::Nearest),
+            want,
+            "{delay}"
+        );
+    }
+}
+
+/// A delay past the capacity reads the capacity, in every mode and by `read_whole`: the longest
+/// frame the line holds, never a wrapped one and never a panic.
+#[test]
+fn a_delay_past_the_capacity_reads_the_capacity() {
+    const MAX: usize = 5;
+    let mut line = DelayLine::<f32>::new(Samples::new(MAX));
+    for n in 0..20 {
+        line.push(n as f32);
+    }
+    let longest = 19.0 - MAX as f32;
+    for mode in MODES {
+        for delay in [MAX as f64, MAX as f64 + 0.5, 9.0, 1e6] {
+            assert_eq!(line.read(pos(delay), mode), longest, "{mode:?} at {delay}");
+        }
+        assert_eq!(line.read(ReadPosition::MAX, mode), longest);
+    }
+    assert_eq!(line.read_whole(Samples::new(usize::MAX)), longest);
+    assert_eq!(line.capacity(), Samples::new(MAX));
+}
+
+/// At a whole delay the read is the stored frame whatever its neighbours hold: a NaN or an
+/// infinity beside it is not weighed by a zero.
+#[test]
+fn a_whole_delay_ignores_a_non_finite_neighbour() {
+    let mut line = DelayLine::<f32>::new(Samples::new(8));
+    for x in [f32::NAN, 2.0, f32::INFINITY, 3.0, f32::NEG_INFINITY] {
+        line.push(x);
+    }
+    for mode in MODES {
+        assert_eq!(line.read(pos(1.0), mode), 3.0, "{mode:?}");
+        assert_eq!(line.read(pos(3.0), mode), 2.0, "{mode:?}");
+    }
+}
+
+/// `reset` silences the line: a read of any delay is 0 after it, and the cursor starts again.
+#[test]
+fn a_reset_line_reads_silence() {
+    let mut line = DelayLine::<f32>::new(Samples::new(4));
+    for x in [1.0, 2.0, 3.0, 4.0, 5.0] {
+        line.push(x);
+    }
+    line.reset();
+    for mode in MODES {
+        assert!((0..=4).all(|d| line.read(pos(d as f64), mode) == 0.0));
+    }
+    line.push(7.0);
+    assert_eq!(line.read_whole(Samples::new(0)), 7.0);
+}
+
+/// A linear read at 100000.3 frames on a long `f64` line is the lerp of its two wide slots at
+/// the position's own fraction, to `2^-45`: an `f32` position (a fraction error near `4e-3`) or an
+/// `f32` slot (an error near `2^-25`) misses it.
+#[test]
+fn an_f64_read_at_a_distant_fraction_is_the_lerp_of_the_wide_slots() {
+    const N: usize = 200_000;
+    let signal = wide_signal(N);
+    let mut line = DelayLine::<f64>::new(Samples::new(N));
+    signal.iter().for_each(|&x| line.push(x));
+    let at = pos(100_000.3);
+    let fraction = (at.get() & 0xffff_ffff) as f64 / ReadPosition::COUNTS_PER_FRAME;
+    let (a, b) = (signal[N - 1 - 100_000], signal[N - 1 - 100_001]);
+    let want = a + fraction * (b - a);
+    let got = line.read(at, InterpolationMode::Linear);
+    assert!(
+        (got - want).abs() <= 2f64.powi(-45),
+        "got {got} want {want}"
+    );
+}
+
+/// 9.9 s at 192 kHz is 1 900 800 frames. On an `f32` line holding the ramp `0, 1, 2, ..`, the
+/// linear read at that delay plus 0.3 of a frame is the ramp at that fraction: an `f32` delay has
+/// steps of 1/8 frame at that distance, so a position kept in `f32` would read 0.25 or 0.375 and
+/// miss by 0.05 or more. The fraction is cut to its top 24 bits (error under `2^-24`) and the blend
+/// of `2` and `1` rounds three `f32` operations: `12 * 2^-25` bounds them.
+#[test]
+fn an_f32_read_at_9_9_seconds_and_a_third_of_a_frame_interpolates_at_that_fraction() {
+    const WHOLE: usize = 1_900_800;
+    const N: usize = WHOLE + 3;
+    let mut line = DelayLine::<f32>::new(Samples::new(WHOLE + 1));
+    for n in 0..N {
+        line.push(n as f32);
+    }
+    let at = ReadPosition::from_seconds(
+        tutti_units::Seconds::new((WHOLE as f64 + 0.3) / 192_000.0),
+        tutti_units::SampleRate::new(192_000.0).unwrap(),
+    );
+    assert_eq!(at.frames().get(), WHOLE);
+    // Delay `k` holds the ramp's `N - 1 - k`, so `WHOLE + 0.3` back is `2 - 0.3`.
+    let want = 2.0 - 0.3;
+    let got = f64::from(line.read(at, InterpolationMode::Linear));
+    assert!(
+        (got - want).abs() <= 12.0 * 2f64.powi(-25),
+        "got {got} want {want}"
+    );
+}
+
+/// Sweeping an `f64` read through a whole-frame boundary in steps of one quantum (`2^-32`
+/// frame) moves the value by the ramp's slope (1 a frame) times the quantum, and the
+/// interpolation's rounding (a few `f64` half-ulps of values under 2048): no step jumps, at the
+/// boundary or either side, in the linear and the cubic read.
+#[test]
+fn an_f64_read_swept_across_a_whole_frame_moves_by_the_slope_times_the_quantum() {
+    const LEN: usize = 2048;
+    let mut line = DelayLine::<f64>::new(Samples::new(LEN - 4));
+    for n in 0..LEN {
+        line.push(n as f64);
+    }
+    let boundary = 1000_u64 << 32;
+    let quantum = 2f64.powi(-32);
+    for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
+        // The ramp rises toward the newest frame, so a larger delay reads a smaller value.
+        let mut last = line.read(ReadPosition::new(boundary - 64), mode);
+        for count in boundary - 63..=boundary + 64 {
+            let now = line.read(ReadPosition::new(count), mode);
+            let step = last - now;
+            assert!(
+                (step - quantum).abs() <= 2f64.powi(-40),
+                "{mode:?}, count {count}: step {step}"
+            );
+            last = now;
+        }
+    }
+}
+
+/// A feedback `tick` of `d` frames in `f64` follows `w[n] = x[n] + g w[n - d]`, output `w[n - d]`
+/// (PASP, "Feedback Comb Filters"), to `2^-50` with a `g` an `f32` cannot hold; with `g = 0` it
+/// returns the input `d` frames later exactly.
+#[test]
+fn a_tick_follows_the_feedback_comb_recursion() {
+    const D: usize = 4;
+    const G: f64 = 0.3;
+    let x = wide_signal(60);
+    let run = |g: f64| {
+        let mut line = DelayLine::<f64>::new(Samples::new(8));
+        x.iter()
+            .map(|&x| line.tick(x, pos(D as f64), g, InterpolationMode::Linear))
+            .collect::<Vec<_>>()
+    };
+    let mut w = vec![0.0f64; x.len()];
+    for n in 0..x.len() {
+        w[n] = x[n] + if n >= D { G * w[n - D] } else { 0.0 };
+    }
+    let want: Vec<f64> = (0..x.len())
+        .map(|n| if n >= D { w[n - D] } else { 0.0 })
+        .collect();
+    assert_close(&run(G), &want, 2f64.powi(-50));
+    let plain: Vec<f64> = (0..x.len())
+        .map(|n| if n >= D { x[n - D] } else { 0.0 })
+        .collect();
+    assert_close(&run(0.0), &plain, 0.0);
+}
+
+/// With a whole delay of `D` frames and feedback `g` the impulse response of `tick` is `g^k` at
+/// `(k + 1) D` and zero between; and a delay under one frame feeds back the frame just pushed, so
+/// the loop is as short as the line allows.
+#[test]
+fn a_tick_has_the_impulse_response_g_to_the_k_at_k_plus_one_periods() {
+    let (d, g) = (7usize, 0.5f64);
+    let mut line = DelayLine::<f64>::new(Samples::new(16));
+    let y: Vec<f64> = (0..10 * d)
+        .map(|n| {
+            line.tick(
+                f64::from(n == 0),
+                pos(d as f64),
+                g,
+                InterpolationMode::Linear,
+            )
+        })
+        .collect();
+    for (n, &y) in y.iter().enumerate() {
+        let want = if n >= d && n % d == 0 {
+            g.powi((n / d - 1) as i32)
+        } else {
+            0.0
+        };
+        assert_eq!(y, want, "frame {n}");
+    }
+}
+
+/// A NaN or an infinity pushed into the line makes [`DelayLine::is_finite`] false until the line
+/// is reset, however long ago it was pushed; a finite frame, however large, does not.
+#[test]
+fn a_non_finite_push_is_remembered_until_reset() {
+    let mut line = DelayLine::<f32>::new(Samples::new(4));
+    assert!(line.is_finite());
+    for x in [1.0, f32::MAX, -f32::MAX, 0.0] {
+        line.push(x);
+    }
+    assert!(line.is_finite(), "finite frames, large ones too");
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut line = DelayLine::<f32>::new(Samples::new(4));
+        line.push(bad);
+        for _ in 0..50 {
+            line.push(0.0);
+        }
+        assert!(!line.is_finite(), "{bad}");
+        line.reset();
+        assert!(line.is_finite());
+    }
+}

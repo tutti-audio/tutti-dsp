@@ -37,6 +37,7 @@ tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same `tutti-units` revision, or its types do not unify.
 tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "88cfed802724378b9ed30380f09a0c05ad2c74a6", version = "0.1.0", default-features = false }
+tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "88cfed802724378b9ed30380f09a0c05ad2c74a6", version = "0.1.0", default-features = false }
 tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "8dd5a51c3af652919b5c37c5414e8044bb4678af", version = "0.1.0", default-features = false }
 tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "8dd5a51c3af652919b5c37c5414e8044bb4678af", version = "0.1.0", default-features = false }
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.

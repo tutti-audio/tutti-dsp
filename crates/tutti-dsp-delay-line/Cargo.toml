@@ -1,0 +1,35 @@
+[package]
+name = "tutti-dsp-delay-line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Delay lines and what is built on them: the interpolating delay line, the comb and the Schroeder all-pass, and the feedback delay of any width with its tempo-synced times and cross-feedback routing"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "delay", "comb", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Samples`, `ReadPosition`, `Seconds`, `Bpm`, `Feedback`, `Gain`, `Latency`, `Tail` and `Real`:
+# the arguments and answers of a delay and the float math it is generic over.
+tutti-units.workspace = true
+# `Ramp` and `Lerp` (the delay time and feedback ramps), `lerp` and `cubic_hermite` (the reads of
+# a fractional delay).
+tutti-dsp-interpolation.workspace = true
+
+[dev-dependencies]
+# The wide signal, the seeded noise and the comparison the tests share.
+tutti-dsp-fixtures.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "delay_line"
+harness = false
