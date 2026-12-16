@@ -30,13 +30,13 @@ pub(crate) fn assert_close<F: Real>(got: &[F], want: &[F], tolerance: f64) {
 }
 
 /// Runs `section` over `input` on one channel from silence and returns the output.
-pub(crate) fn run<S: crate::Section<f64>>(section: &S, input: &[f64]) -> Vec<f64> {
+pub(crate) fn run<S: crate::Section<Sample = f64>>(section: &S, input: &[f64]) -> Vec<f64> {
     let mut state = S::State::default();
     input.iter().map(|&x| section.tick(&mut state, x)).collect()
 }
 
 /// The unit impulse response of `section`, `frames` long.
-pub(crate) fn impulse<S: crate::Section<f64>>(section: &S, frames: usize) -> Vec<f64> {
+pub(crate) fn impulse<S: crate::Section<Sample = f64>>(section: &S, frames: usize) -> Vec<f64> {
     let mut input = vec![0.0; frames];
     input[0] = 1.0;
     run(section, &input)
@@ -72,4 +72,24 @@ impl Polar for num_complex::Complex64 {
     fn argument(self) -> f64 {
         <f64 as Real>::atan2(self.im, self.re)
     }
+}
+
+/// A `channels`-channel `f64` signal of `frames` frames, planar: channel `c` is [`noise`] with a
+/// seed of its own.
+pub(crate) fn planar(channels: usize, frames: usize) -> Vec<f64> {
+    (0..channels)
+        .flat_map(|c| noise(frames, 100 + c as u64))
+        .collect()
+}
+
+/// A sine of `frames` frames at `frequency`, amplitude 1.
+pub(crate) fn sine(
+    frames: usize,
+    frequency: tutti_units::Hz,
+    rate: tutti_units::SampleRate,
+) -> Vec<f64> {
+    let w = frequency.to_radians_per_frame(rate).get();
+    (0..frames)
+        .map(|n| <f64 as Real>::sin(w * n as f64))
+        .collect()
 }

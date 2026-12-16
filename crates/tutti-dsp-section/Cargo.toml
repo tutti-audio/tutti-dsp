@@ -17,8 +17,12 @@ workspace = true
 [dependencies]
 # `Hz`, `Db`, `SampleRate`, `Tail` and `Real`, the arguments of a design and the float math a section is generic over.
 tutti-units.workspace = true
+# `ChannelCount`, `Block` and `BlockMismatch`: what a runner processes and refuses.
+tutti-buffers.workspace = true
 # `Lerp`, so a `Ramp` can carry a section's coefficients, and `Ramp` itself.
 tutti-dsp-interpolation.workspace = true
+# `TAIL_FLOOR`, the level a runner's tail is measured to.
+tutti-dsp-lti.workspace = true
 # `Complex64`, the value of a frequency response and of a pole: it is in the public signature, so a
 # caller names the same crate.
 num-complex.workspace = true
@@ -33,4 +37,8 @@ criterion.workspace = true
 
 [[bench]]
 name = "one_pole"
+harness = false
+
+[[bench]]
+name = "section"
 harness = false

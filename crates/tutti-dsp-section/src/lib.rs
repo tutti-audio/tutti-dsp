@@ -5,7 +5,7 @@
 //! [`OnePoleState`] is the value it moves, carrying the rounding error of each step into the
 //! next. [`ring()`] is how many frames a decay takes to fall to a level.
 //!
-//! The crate is `no_std`.
+//! The crate is `no_std` and uses `alloc` for the per-channel states of a [`Runner`].
 //!
 //! # Examples
 //!
@@ -22,12 +22,17 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
+extern crate alloc;
+
 mod design;
 mod first_order;
 mod one_pole;
 mod ring;
+mod runner;
 mod second_order;
 mod section;
+mod series;
+mod states;
 mod tail;
 #[cfg(test)]
 mod testing;
@@ -36,5 +41,8 @@ pub use design::{DesignError, MAX_GAIN};
 pub use first_order::{FirstOrder, FirstOrderState};
 pub use one_pole::{OnePole, OnePoleState};
 pub use ring::ring;
+pub use runner::Runner;
 pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
+pub use series::{Parallel, Series};
+pub use states::SectionStates;

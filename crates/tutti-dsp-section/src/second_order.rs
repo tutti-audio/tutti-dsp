@@ -367,7 +367,9 @@ impl<F: Real + Lerp> Lerp for SecondOrder<F> {
     }
 }
 
-impl<F: Real + Lerp> Section<F> for SecondOrder<F> {
+impl<F: Real + Lerp> Section for SecondOrder<F> {
+    type Sample = F;
+    const IDENTITY: Self = Self::IDENTITY;
     type State = SecondOrderState<F>;
 
     #[inline]

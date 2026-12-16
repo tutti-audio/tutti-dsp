@@ -31,8 +31,11 @@ use crate::{OnePole, Section};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let lowpass = FirstOrder::<f64>::lowpass(Hz::new(1_000.0), rate).unwrap();
-/// let at_dc = lowpass.response(Hz::ZERO, rate).norm();
-/// let at_cutoff = lowpass.response(Hz::new(1_000.0), rate).norm();
+/// let gain = |f: f64| {
+///     let h = lowpass.response(Hz::new(f), rate);
+///     h.re.hypot(h.im)
+/// };
+/// let (at_dc, at_cutoff) = (gain(0.0), gain(1_000.0));
 /// assert!((at_dc - 1.0).abs() < 1e-12);
 /// assert!((at_cutoff - 0.5f64.sqrt()).abs() < 1e-12);
 /// ```
@@ -217,7 +220,9 @@ impl<F: Real + Lerp> Lerp for FirstOrder<F> {
     }
 }
 
-impl<F: Real + Lerp> Section<F> for FirstOrder<F> {
+impl<F: Real + Lerp> Section for FirstOrder<F> {
+    type Sample = F;
+    const IDENTITY: Self = Self::IDENTITY;
     type State = FirstOrderState<F>;
 
     #[inline]

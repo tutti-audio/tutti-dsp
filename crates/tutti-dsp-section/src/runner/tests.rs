@@ -1,0 +1,256 @@
+use super::*;
+use crate::testing::{planar, run};
+use crate::{FirstOrder, SecondOrder};
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_interpolation::Lerp;
+use tutti_units::{Db, Hz, Q, SampleRate};
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+const RAMP: Samples = Samples::new(16);
+
+fn lowpass(fc: f64) -> FirstOrder<f64> {
+    FirstOrder::lowpass(Hz::new(fc), RATE).unwrap()
+}
+
+/// Runs `input` (planar, `channels` wide) through `runner` in blocks of the given lengths, which
+/// sum to the signal's frames, and returns the planar output.
+fn run_blocks(
+    runner: &mut Runner<impl Section<Sample = f64>>,
+    channels: ChannelCount,
+    input: &[f64],
+    cuts: &[usize],
+) -> Vec<f64> {
+    let frames = input.len() / channels.count();
+    assert_eq!(cuts.iter().sum::<usize>(), frames);
+    let mut output = vec![0.0; input.len()];
+    let mut start = 0;
+    for &len in cuts {
+        let chunk = |signal: &[f64], c: usize| signal[c * frames + start..][..len].to_vec();
+        let x: Vec<f64> = (0..channels.count())
+            .flat_map(|c| chunk(input, c))
+            .collect();
+        let mut y = vec![0.0; x.len()];
+        let mut block = Block::new(
+            Planes::new(&x, channels).unwrap(),
+            PlanesMut::new(&mut y, channels).unwrap(),
+        )
+        .unwrap();
+        runner.process(&mut block).unwrap();
+        for c in 0..channels.count() {
+            output[c * frames + start..][..len].copy_from_slice(&y[c * len..][..len]);
+        }
+        start += len;
+    }
+    output
+}
+
+/// A channel through a runner at rest is the section's own `tick` on that channel.
+#[test]
+fn a_runner_at_rest_runs_each_channel_through_the_section() {
+    let section = lowpass(900.0);
+    let input = planar(3, 200);
+    let mut runner = Runner::new(ChannelCount::from_count(3), section, RAMP);
+    let got = run_blocks(&mut runner, ChannelCount::from_count(3), &input, &[200]);
+    for c in 0..3 {
+        let want = run(&section, &input[c * 200..][..200]);
+        assert_eq!(&got[c * 200..][..200], &want[..], "channel {c}");
+    }
+}
+
+/// Step `k` of an `n`-step ramp is `from.lerp(to, k, n)` for the frames from the retarget on, and the
+/// target after; the output is the section ticked with exactly those coefficients.
+#[test]
+fn a_retarget_moves_the_coefficients_a_step_a_frame_and_lands_on_the_design() {
+    let (from, to) = (lowpass(200.0), lowpass(6_000.0));
+    let input = planar(1, 40);
+    let mut runner = Runner::new(ChannelCount::MONO, from, RAMP);
+    runner.retarget(to);
+    let got = run_blocks(&mut runner, ChannelCount::MONO, &input, &[40]);
+    let mut state = Default::default();
+    for (n, &x) in input.iter().enumerate() {
+        let coefficients = if n < 16 {
+            from.lerp(&to, n as u32 + 1, 16)
+        } else {
+            to
+        };
+        let want = coefficients.tick(&mut state, x);
+        assert_eq!(got[n], want, "frame {n}");
+    }
+}
+
+/// The ramp is read in closed form, so the render does not depend on where the blocks are cut.
+#[test]
+fn the_render_is_the_same_for_any_cut_of_the_blocks() {
+    let input = planar(2, 300);
+    let stereo = ChannelCount::STEREO;
+    let make = || {
+        let mut r = Runner::new(stereo, lowpass(300.0), RAMP);
+        r.retarget(lowpass(7_000.0));
+        r
+    };
+    let whole = run_blocks(&mut make(), stereo, &input, &[300]);
+    for cuts in [
+        &[1usize, 299][..],
+        &[7, 5, 100, 188],
+        &[16, 16, 268],
+        &[150, 150],
+        &[299, 1],
+    ] {
+        let cut = run_blocks(&mut make(), stereo, &input, cuts);
+        assert_eq!(whole, cut, "{cuts:?}");
+    }
+}
+
+/// A design sent again while the ramp runs leaves it alone: the retarget every block of a control
+/// that has not moved does not stretch the ramp.
+#[test]
+fn retargeting_the_same_design_does_not_restart_the_ramp() {
+    let input = planar(1, 32);
+    let make = || {
+        let mut r = Runner::new(ChannelCount::MONO, lowpass(300.0), RAMP);
+        r.retarget(lowpass(7_000.0));
+        r
+    };
+    let mut once = make();
+    let want = run_blocks(&mut once, ChannelCount::MONO, &input, &[8, 8, 16]);
+    let mut again = make();
+    let mut got = Vec::new();
+    for chunk in input.chunks(8).take(2) {
+        again.retarget(lowpass(7_000.0));
+        got.extend(run_blocks(&mut again, ChannelCount::MONO, chunk, &[8]));
+    }
+    again.retarget(lowpass(7_000.0));
+    got.extend(run_blocks(
+        &mut again,
+        ChannelCount::MONO,
+        &input[16..],
+        &[16],
+    ));
+    assert_eq!(got, want);
+}
+
+/// A runner of a second-order section passes a sine at the gain of its response (Smith, "Frequency
+/// Response Analysis"): the steady-state amplitude is `|H|` at that frequency.
+#[test]
+fn a_sine_comes_out_at_the_gain_of_the_response() {
+    let section =
+        SecondOrder::<f64>::peaking(Hz::new(1_000.0), Q::new(2.0).unwrap(), Db::new(9.0), RATE)
+            .unwrap();
+    for f in [250.0, 1_000.0, 3_000.0] {
+        let x = crate::testing::sine(48_000, Hz::new(f), RATE);
+        let mut runner = Runner::new(ChannelCount::MONO, section, RAMP);
+        let y = run_blocks(&mut runner, ChannelCount::MONO, &x, &[48_000]);
+        // The last 24 000 frames hold whole cycles of each frequency: the amplitude is `sqrt(2)`
+        // times the root mean square.
+        let tail = &y[24_000..];
+        let peak = (2.0 * tail.iter().map(|v| v * v).sum::<f64>() / tail.len() as f64).sqrt();
+        let want = {
+            let h = section.response(Hz::new(f), RATE);
+            (h.re * h.re + h.im * h.im).sqrt()
+        };
+        assert!(
+            (peak - want).abs() < 1e-3 * want,
+            "{f} Hz: {peak} against {want}"
+        );
+    }
+}
+
+#[test]
+fn a_block_of_another_width_is_refused_and_not_processed() {
+    let mut runner = Runner::new(ChannelCount::STEREO, lowpass(500.0), RAMP);
+    let input = [1.0f64; 8];
+    let mut output = [7.0f64; 8];
+    let mut block = Block::new(
+        Planes::new(&input, ChannelCount::MONO).unwrap(),
+        PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    )
+    .unwrap();
+    let want = BlockMismatch::Input {
+        expected: ChannelCount::STEREO,
+        found: ChannelCount::MONO,
+    };
+    assert_eq!(runner.process(&mut block), Err(want));
+    assert_eq!(output, [7.0; 8]);
+
+    // A mono runner given a stereo output.
+    let mut runner = Runner::new(ChannelCount::MONO, lowpass(500.0), RAMP);
+    let mut stereo_out = [7.0f64; 8];
+    let mut block = Block::new(
+        Planes::new(&input[..4], ChannelCount::MONO).unwrap(),
+        PlanesMut::new(&mut stereo_out, ChannelCount::STEREO).unwrap(),
+    )
+    .unwrap();
+    let want = BlockMismatch::Output {
+        expected: ChannelCount::MONO,
+        found: ChannelCount::STEREO,
+    };
+    assert_eq!(runner.process(&mut block), Err(want));
+    assert_eq!(stereo_out, [7.0; 8]);
+}
+
+/// A NaN or an infinity in the input must not latch: the block that carried it is passed on, and
+/// after it the recursion is silent, so a block of zeros comes out as a fresh runner's.
+#[test]
+fn a_nan_or_an_infinity_does_not_latch() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for section in [
+            FirstOrder::<f64>::dc_blocker(Hz::new(20.0), RATE).unwrap(),
+            lowpass(1_000.0),
+        ] {
+            let stereo = ChannelCount::STEREO;
+            let mut poisoned = Runner::new(stereo, section, RAMP);
+            let mut input = planar(2, 64);
+            input[10] = bad;
+            let first = run_blocks(&mut poisoned, stereo, &input, &[64]);
+            assert!(
+                first[10..64].iter().any(|y| !y.is_finite()),
+                "the block carries it"
+            );
+            assert!(
+                first[64..].iter().all(|y| y.is_finite()),
+                "the other channel is clean"
+            );
+            let zeros = vec![0.0; 128];
+            let after = run_blocks(&mut poisoned, stereo, &zeros, &[64]);
+            // The channel that took it starts from silence, as a fresh runner's does.
+            let fresh = run_blocks(
+                &mut Runner::new(stereo, section, RAMP),
+                stereo,
+                &zeros,
+                &[64],
+            );
+            assert_eq!(after[..64], fresh[..64]);
+            // The other keeps its own recursion: the same as a runner that was never poisoned.
+            let mut clean_input = planar(2, 64);
+            clean_input[10] = 0.5;
+            let mut clean = Runner::new(stereo, section, RAMP);
+            run_blocks(&mut clean, stereo, &clean_input, &[64]);
+            let clean_after = run_blocks(&mut clean, stereo, &zeros, &[64]);
+            assert_eq!(after[64..], clean_after[64..]);
+        }
+    }
+}
+
+#[test]
+fn reset_silences_the_recursion_and_keeps_the_target() {
+    let mut runner = Runner::new(ChannelCount::MONO, lowpass(300.0), RAMP);
+    let input = planar(1, 50);
+    run_blocks(&mut runner, ChannelCount::MONO, &input, &[50]);
+    runner.retarget(lowpass(5_000.0));
+    runner.reset();
+    assert_eq!(runner.target(), lowpass(5_000.0));
+    runner.jump_to_target();
+    let got = run_blocks(&mut runner, ChannelCount::MONO, &input, &[50]);
+    assert_eq!(got, run(&lowpass(5_000.0), &input));
+}
+
+#[test]
+fn a_runner_has_no_latency_and_the_tail_of_its_target() {
+    let mut runner = Runner::new(ChannelCount::MONO, lowpass(300.0), RAMP);
+    assert_eq!(runner.latency(), Latency::ZERO);
+    let before = runner.tail();
+    runner.retarget(lowpass(6_000.0));
+    assert_eq!(runner.tail(), lowpass(6_000.0).tail(TAIL_FLOOR));
+    assert_ne!(runner.tail(), before);
+    assert_eq!(runner.width(), ChannelCount::MONO);
+}

@@ -1,0 +1,278 @@
+//! [`Series`], sections one after another, and [`Parallel`], sections side by side.
+
+use tutti_dsp_interpolation::Lerp;
+use tutti_units::{Db, Tail};
+
+use crate::{Section, SectionStates};
+
+/// Up to `MAX` sections run one after another: the output of each is the input of the next
+/// (Julius O. Smith, *Introduction to Digital Filters*, "Series and Parallel Filter Sections").
+/// The transfer function is the product of the sections', and the tails add. A series of none
+/// passes its input unchanged.
+///
+/// The sections are stored inline, so a `Series` is `Copy` and a [`Ramp`] can carry it. The
+/// unused places hold [`Section::IDENTITY`], so blending a series with one of more sections
+/// brings the extra sections in from the identity and the blend is as smooth as the sections'.
+///
+/// [`Ramp`]: tutti_dsp_interpolation::Ramp
+///
+/// # Examples
+///
+/// A highpass and a lowpass in series pass a band:
+///
+/// ```
+/// use tutti_dsp_section::{FirstOrder, Series};
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let rate = SampleRate::HZ_48000;
+/// let mut band = Series::<FirstOrder<f64>, 2>::new();
+/// band.push(FirstOrder::highpass(Hz::new(200.0), rate).unwrap()).unwrap();
+/// band.push(FirstOrder::lowpass(Hz::new(2_000.0), rate).unwrap()).unwrap();
+/// assert_eq!(band.len(), 2);
+/// // A third section does not fit; it comes back.
+/// assert!(band.push(FirstOrder::IDENTITY).is_err());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Series<S, const MAX: usize> {
+    sections: [S; MAX],
+    len: usize,
+}
+
+impl<S: Section, const MAX: usize> Series<S, MAX> {
+    /// A series of no sections.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            sections: [S::IDENTITY; MAX],
+            len: 0,
+        }
+    }
+
+    /// Appends `section` after the others.
+    ///
+    /// # Errors
+    ///
+    /// The section itself, when the series already has `MAX` sections.
+    pub fn push(&mut self, section: S) -> Result<(), S> {
+        match self.sections.get_mut(self.len) {
+            Some(place) => {
+                *place = section;
+                self.len += 1;
+                Ok(())
+            }
+            None => Err(section),
+        }
+    }
+
+    /// The sections in order, first to last.
+    #[must_use]
+    pub fn as_slice(&self) -> &[S] {
+        &self.sections[..self.len]
+    }
+
+    /// The number of sections.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there are no sections.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl<S: Section, const MAX: usize> Default for Series<S, MAX> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S: Section, const MAX: usize> Lerp for Series<S, MAX> {
+    /// Each section blended with its counterpart; a section the shorter series lacks is the
+    /// identity.
+    #[inline]
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        if k >= n {
+            return *to;
+        }
+        if k == 0 {
+            return *self;
+        }
+        let len = self.len.max(to.len);
+        let mut sections = [S::IDENTITY; MAX];
+        for ((out, a), b) in sections
+            .iter_mut()
+            .zip(&self.sections)
+            .zip(&to.sections)
+            .take(len)
+        {
+            *out = a.lerp(b, k, n);
+        }
+        Self { sections, len }
+    }
+}
+
+impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
+    type Sample = S::Sample;
+    type State = SectionStates<S::State, MAX>;
+    const IDENTITY: Self = Self::new();
+
+    #[inline]
+    fn tick(&self, state: &mut Self::State, x: S::Sample) -> S::Sample {
+        let mut y = x;
+        for (section, state) in self.as_slice().iter().zip(&mut state.0) {
+            y = section.tick(state, y);
+        }
+        y
+    }
+
+    fn is_finite(state: &Self::State) -> bool {
+        state.0.iter().all(S::is_finite)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        self.as_slice()
+            .iter()
+            .fold(Tail::None, |tail, section| tail.then(section.tail(floor)))
+    }
+}
+
+/// Up to `MAX` sections fed the same input, their outputs summed (Julius O. Smith, *Introduction
+/// to Digital Filters*, "Series and Parallel Filter Sections"; the modal expansion of *Physical
+/// Audio Signal Processing*). The transfer function is the sum of the sections', and the tail is
+/// the longest. A parallel of none outputs silence.
+///
+/// The sections are stored inline, so a `Parallel` is `Copy` and a [`Ramp`] can carry it. Blending
+/// two parallels of the same number of sections blends each pair; two of different numbers do not
+/// blend, and the new number takes effect when the ramp ends.
+///
+/// [`Ramp`]: tutti_dsp_interpolation::Ramp
+///
+/// # Examples
+///
+/// Two resonators summed:
+///
+/// ```
+/// use tutti_dsp_section::{Parallel, SecondOrder};
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let rate = SampleRate::HZ_48000;
+/// let mut modes = Parallel::<SecondOrder<f32>, 4>::new();
+/// modes.push(SecondOrder::resonator(Hz::new(220.0), 0.999, rate).unwrap()).unwrap();
+/// modes.push(SecondOrder::resonator(Hz::new(331.0), 0.998, rate).unwrap()).unwrap();
+/// assert_eq!(modes.len(), 2);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Parallel<S, const MAX: usize> {
+    sections: [S; MAX],
+    len: usize,
+}
+
+impl<S: Section, const MAX: usize> Parallel<S, MAX> {
+    /// A parallel of no sections.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            sections: [S::IDENTITY; MAX],
+            len: 0,
+        }
+    }
+
+    /// Adds `section` to the sum.
+    ///
+    /// # Errors
+    ///
+    /// The section itself, when the parallel already has `MAX` sections.
+    pub fn push(&mut self, section: S) -> Result<(), S> {
+        match self.sections.get_mut(self.len) {
+            Some(place) => {
+                *place = section;
+                self.len += 1;
+                Ok(())
+            }
+            None => Err(section),
+        }
+    }
+
+    /// The sections, in the order they were added.
+    #[must_use]
+    pub fn as_slice(&self) -> &[S] {
+        &self.sections[..self.len]
+    }
+
+    /// The number of sections.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether there are no sections.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl<S: Section, const MAX: usize> Default for Parallel<S, MAX> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S: Section, const MAX: usize> Lerp for Parallel<S, MAX> {
+    /// Each section blended with its counterpart when both have the same number of sections;
+    /// otherwise `self` until the ramp ends, then `to`.
+    #[inline]
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        if self.len != to.len {
+            return if k >= n { *to } else { *self };
+        }
+        let mut sections = self.sections;
+        for ((out, a), b) in sections
+            .iter_mut()
+            .zip(&self.sections)
+            .zip(&to.sections)
+            .take(self.len)
+        {
+            *out = a.lerp(b, k, n);
+        }
+        Self {
+            sections,
+            len: self.len,
+        }
+    }
+}
+
+impl<S: Section, const MAX: usize> Section for Parallel<S, MAX> {
+    type Sample = S::Sample;
+    type State = SectionStates<S::State, MAX>;
+    /// One identity section: the output is the input.
+    const IDENTITY: Self = Self {
+        sections: [S::IDENTITY; MAX],
+        len: if MAX > 0 { 1 } else { 0 },
+    };
+
+    #[inline]
+    fn tick(&self, state: &mut Self::State, x: S::Sample) -> S::Sample {
+        let mut sum = <S::Sample as tutti_units::Real>::ZERO;
+        for (section, state) in self.as_slice().iter().zip(&mut state.0) {
+            sum += section.tick(state, x);
+        }
+        sum
+    }
+
+    fn is_finite(state: &Self::State) -> bool {
+        state.0.iter().all(S::is_finite)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        self.as_slice()
+            .iter()
+            .fold(Tail::None, |tail, section| tail.max(section.tail(floor)))
+    }
+}
+
+#[cfg(test)]
+mod tests;

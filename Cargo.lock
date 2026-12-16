@@ -830,7 +830,9 @@ dependencies = [
  "criterion",
  "num-complex",
  "thiserror",
+ "tutti-buffers",
  "tutti-dsp-interpolation",
+ "tutti-dsp-lti",
  "tutti-units",
 ]
 
