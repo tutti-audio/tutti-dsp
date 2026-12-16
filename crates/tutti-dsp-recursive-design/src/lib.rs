@@ -1,0 +1,94 @@
+//! Recursive filter design, after Julius O. Smith, *Introduction to Digital Filters* ("Recursive
+//! Digital Filter Design") and Vadim Zavalishin, *The Art of VA Filter Design* (chapters 8 to 10).
+//!
+//! A design starts from an analog prototype in zero-pole-gain form (the poles of a
+//! [`Butterworth`] filter on the unit circle, the Chebyshev and elliptic poles from `sinh`, `cosh`
+//! and the Jacobi functions), maps it through the bilinear transform with prewarping at the cutoff
+//! ([`prewarp()`]), and pairs the poles into second-order sections: a [`Sos`].
+//!
+//! - [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`], [`Elliptic`] and [`LinkwitzRiley`]: lowpass
+//!   and highpass filters of an [`Order`].
+//! - [`MatchedBell`], [`Tilt`] and [`GraphicBands`]: the equalizer designs the sections of
+//!   `tutti-dsp-section` do not make (its Cookbook filters, [`SecondOrder`](tutti_dsp_section::SecondOrder)
+//!   and [`Svf`](tutti_dsp_section::Svf), are not repeated here).
+//! - [`Crossover`] and [`CrossoverDesign`]: a Linkwitz-Riley band tree of up to six bands.
+//! - [`PhaseSplitter`]: a pair of allpass chains whose outputs are 90 degrees apart.
+//! - [`CutDesign`]: the family and order of a lowpass or a highpass, as a value.
+//!
+//! A [`Sos`] holds each section in direct form and in state-variable form, and hands a filter the
+//! [`Series`](tutti_dsp_section::Series) it runs ([`Sos::second_order`], [`Sos::svf`]); it is an
+//! [`Lti`](tutti_dsp_lti::Lti), so its response, poles, norms and tail are asked of the design. A
+//! cascade is not a type of its own: it is `Filter<Series<..>>` of `tutti-dsp-section`.
+//!
+//! The crate is `no_std`; a design allocates nothing.
+//!
+//! # Examples
+//!
+//! A fourth-order Butterworth lowpass over a stereo block, run as state-variable sections:
+//!
+//! ```
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_recursive_design::{Butterworth, Order, Response};
+//! use tutti_dsp_section::Filter;
+//! use tutti_units::{Hz, SampleRate, Samples};
+//!
+//! let rate = SampleRate::HZ_48000;
+//! let design = Butterworth::new(Response::LowPass, Order::new(4).unwrap())
+//!     .design(Hz::new(2_000.0), rate)
+//!     .unwrap();
+//! let mut filter = Filter::new(ChannelCount::STEREO, design.svf::<f32, 2>().unwrap(), Samples::new(16));
+//!
+//! let input = [0.5f32; 2 * 64];
+//! let mut output = [0.0f32; 2 * 64];
+//! let mut block = Block::new(
+//!     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+//!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+//! )
+//! .unwrap();
+//! filter.process(&mut block).unwrap();
+//! ```
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), no_std)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+mod analog;
+mod bell;
+mod butterworth;
+mod chebyshev;
+mod crossover;
+mod cut;
+mod elliptic;
+mod graphic;
+mod jacobi;
+mod order;
+mod phase_splitter;
+mod prewarp;
+mod response;
+mod sos;
+mod stage;
+#[cfg(test)]
+mod testing;
+mod tilt;
+mod tolerance;
+
+pub use bell::MatchedBell;
+pub use butterworth::{Butterworth, LinkwitzRiley};
+pub use chebyshev::{ChebyshevI, ChebyshevII};
+pub use crossover::{Crossover, CrossoverDesign, CrossoverError, MAX_SPLITS};
+pub use cut::{CutAlignment, CutDesign};
+pub use elliptic::{Elliptic, EllipticTolerances};
+pub use graphic::GraphicBands;
+pub use order::Order;
+pub use phase_splitter::{PhaseSplitter, QUADRATURE_ERROR, quadrature_band};
+pub use prewarp::prewarp;
+pub use response::Response;
+pub use sos::{MAX_SECTIONS, Sos};
+pub use tilt::Tilt;
+pub use tolerance::{PassbandRipple, StopbandAttenuation};
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -1,0 +1,117 @@
+use tutti_dsp_section::DesignError;
+use tutti_units::{Hz, SampleRate};
+
+use crate::{
+    Butterworth, ChebyshevI, ChebyshevII, Elliptic, EllipticTolerances, LinkwitzRiley, Order,
+    PassbandRipple, Response, Sos, StopbandAttenuation,
+};
+
+/// The family and order of a cut filter, a lowpass or a highpass whose cutoff is the one control:
+/// the setting a node declares and persists, as a value.
+///
+/// The cutoff is `-3.01 dB` for a Butterworth filter, `-6.02 dB` for a Linkwitz-Riley one, the
+/// passband edge of a Chebyshev I or an elliptic one and the stopband edge of a Chebyshev II one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CutAlignment {
+    /// A [`Butterworth`] filter of this order: `20 N` dB a decade, `-3.01 dB` at the cutoff.
+    Butterworth(Order),
+    /// A [`LinkwitzRiley`] filter of twice this order (the Butterworth order it squares):
+    /// `40 N` dB a decade, `-6.02 dB` at the cutoff.
+    LinkwitzRiley(Order),
+    /// A [`ChebyshevI`] filter: equiripple in the passband, `-ripple` dB at the cutoff.
+    ChebyshevI {
+        /// The order.
+        order: Order,
+        /// The passband ripple.
+        ripple: PassbandRipple,
+    },
+    /// A [`ChebyshevII`] filter: equiripple in the stopband, `-attenuation` dB at the cutoff, the
+    /// stopband edge.
+    ChebyshevII {
+        /// The order.
+        order: Order,
+        /// The stopband attenuation.
+        attenuation: StopbandAttenuation,
+    },
+    /// An [`Elliptic`] filter: equiripple in both bands, `-ripple` dB at the cutoff, the passband
+    /// edge.
+    Elliptic {
+        /// The order.
+        order: Order,
+        /// The passband ripple and the stopband attenuation.
+        tolerances: EllipticTolerances,
+    },
+}
+
+/// A highpass or a lowpass of an [`alignment`](CutAlignment): the design a cutoff control drives.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_recursive_design::{CutAlignment, CutDesign, Order, Response};
+/// use tutti_units::{Hz, SampleRate};
+///
+/// // A fourth-order Butterworth highpass, 24 dB an octave, at 80 Hz.
+/// let alignment = CutAlignment::Butterworth(Order::new(4).unwrap());
+/// let cut = CutDesign::new(Response::HighPass, alignment).unwrap();
+/// assert_eq!(cut.design(Hz::new(80.0), SampleRate::HZ_48000).unwrap().len(), 2);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CutDesign {
+    family: Family,
+}
+
+/// The design of an alignment, built once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Family {
+    Butterworth(Butterworth),
+    LinkwitzRiley(LinkwitzRiley),
+    ChebyshevI(ChebyshevI),
+    ChebyshevII(ChebyshevII),
+    Elliptic(Elliptic),
+}
+
+impl CutDesign {
+    /// The `alignment` as a `response`; `None` for an elliptic alignment whose transition is too
+    /// narrow for [`Elliptic::new`] to place.
+    #[must_use]
+    pub fn new(response: Response, alignment: CutAlignment) -> Option<Self> {
+        let family = match alignment {
+            CutAlignment::Butterworth(order) => {
+                Family::Butterworth(Butterworth::new(response, order))
+            }
+            CutAlignment::LinkwitzRiley(half) => {
+                Family::LinkwitzRiley(LinkwitzRiley::new(response, half))
+            }
+            CutAlignment::ChebyshevI { order, ripple } => {
+                Family::ChebyshevI(ChebyshevI::new(response, order, ripple))
+            }
+            CutAlignment::ChebyshevII { order, attenuation } => {
+                Family::ChebyshevII(ChebyshevII::new(response, order, attenuation))
+            }
+            CutAlignment::Elliptic { order, tolerances } => {
+                Family::Elliptic(Elliptic::new(response, order, tolerances)?)
+            }
+        };
+        Some(Self { family })
+    }
+
+    /// The design at `cutoff` and `rate`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
+    pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+        match self.family {
+            Family::Butterworth(design) => design.design(cutoff, rate),
+            Family::LinkwitzRiley(design) => design.design(cutoff, rate),
+            Family::ChebyshevI(design) => design.design(cutoff, rate),
+            Family::ChebyshevII(design) => design.design(cutoff, rate),
+            Family::Elliptic(design) => design.design(cutoff, rate),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

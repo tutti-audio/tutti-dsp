@@ -883,6 +883,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-recursive-design"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "criterion",
+ "libm",
+ "num-complex",
+ "thiserror",
+ "tutti-buffers",
+ "tutti-dsp-fixtures",
+ "tutti-dsp-interpolation",
+ "tutti-dsp-lti",
+ "tutti-dsp-section",
+ "tutti-test-support",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-section"
 version = "0.1.0"
 dependencies = [

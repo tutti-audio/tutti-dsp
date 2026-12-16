@@ -1,0 +1,120 @@
+//! The cost of a design and of the cascade it makes: one block of 512 frames at `f32`, one channel.
+
+use std::hint::black_box;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_recursive_design::{
+    Butterworth, Crossover, CrossoverDesign, Elliptic, EllipticTolerances, Order, PassbandRipple,
+    Response, StopbandAttenuation,
+};
+use tutti_dsp_section::Filter;
+use tutti_units::{Db, Hz, SampleRate, Samples};
+
+const FRAMES: usize = 512;
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn designs(c: &mut Criterion) {
+    let mut group = c.benchmark_group("design");
+    let butterworth = Butterworth::new(Response::LowPass, Order::new(8).unwrap());
+    group.bench_function("butterworth_8", |b| {
+        b.iter(|| {
+            butterworth
+                .design(black_box(Hz::new(1_000.0)), RATE)
+                .unwrap()
+        });
+    });
+    let tolerances = EllipticTolerances::new(
+        PassbandRipple::new(Db::new(1.0)).unwrap(),
+        StopbandAttenuation::new(Db::new(60.0)).unwrap(),
+    )
+    .unwrap();
+    let elliptic = Elliptic::new(Response::LowPass, Order::new(8).unwrap(), tolerances).unwrap();
+    group.bench_function("elliptic_8", |b| {
+        b.iter(|| elliptic.design(black_box(Hz::new(1_000.0)), RATE).unwrap());
+    });
+    group.finish();
+}
+
+fn cascades(c: &mut Criterion) {
+    let mut group = c.benchmark_group("cascade_512_frames");
+    let sos = Butterworth::new(Response::LowPass, Order::new(8).unwrap())
+        .design(Hz::new(1_000.0), RATE)
+        .unwrap();
+    let input = [0.25f32; FRAMES];
+    let mut output = [0.0f32; FRAMES];
+    group.bench_function("svf_8_f32", |b| {
+        let mut filter = Filter::new(
+            ChannelCount::MONO,
+            sos.svf::<f32, 4>().unwrap(),
+            Samples::new(16),
+        );
+        b.iter(|| {
+            let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+            filter.process(black_box(&mut block)).unwrap();
+        });
+    });
+    group.bench_function("direct_8_f32", |b| {
+        let mut filter = Filter::new(
+            ChannelCount::MONO,
+            sos.second_order::<f32, 4>().unwrap(),
+            Samples::new(16),
+        );
+        b.iter(|| {
+            let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+            filter.process(black_box(&mut block)).unwrap();
+        });
+    });
+    group.finish();
+}
+
+/// A block of one channel in and three bands out.
+fn planes<'a>(input: &'a [f32], output: &'a mut [f32]) -> Block<'a, f32> {
+    Block::new(
+        Planes::mono(input),
+        PlanesMut::new(output, ChannelCount::from_count(3)).unwrap(),
+    )
+    .unwrap()
+}
+
+fn crossovers(c: &mut Criterion) {
+    let mut group = c.benchmark_group("crossover_512_frames");
+    let design = |a: f64, b: f64| CrossoverDesign::new(&[Hz::new(a), Hz::new(b)], RATE).unwrap();
+    let input = [0.25f32; FRAMES];
+    let mut output = [0.0f32; 3 * FRAMES];
+    group.bench_function("three_bands_at_rest", |b| {
+        let mut crossover =
+            Crossover::<f32>::new(ChannelCount::MONO, design(300.0, 3_000.0), Samples::new(16))
+                .unwrap();
+        b.iter(|| {
+            crossover
+                .process(black_box(&mut planes(&input, &mut output)))
+                .unwrap()
+        });
+    });
+    group.bench_function("three_bands_moving", |b| {
+        let mut crossover = Crossover::<f32>::new(
+            ChannelCount::MONO,
+            design(300.0, 3_000.0),
+            Samples::new(FRAMES),
+        )
+        .unwrap();
+        let mut flip = false;
+        b.iter(|| {
+            flip = !flip;
+            let to = if flip {
+                design(600.0, 4_000.0)
+            } else {
+                design(300.0, 3_000.0)
+            };
+            crossover.retarget(to).unwrap();
+            crossover
+                .process(black_box(&mut planes(&input, &mut output)))
+                .unwrap();
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, designs, cascades, crossovers);
+criterion_main!(benches);

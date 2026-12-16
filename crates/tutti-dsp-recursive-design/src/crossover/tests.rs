@@ -1,0 +1,349 @@
+use super::*;
+use crate::testing::{RATES, log_grid};
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{noise, sine};
+use tutti_dsp_section::Filter;
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn hz(values: &[f64]) -> Vec<Hz> {
+    values.iter().map(|&f| Hz::new(f)).collect()
+}
+
+fn design(values: &[f64]) -> CrossoverDesign {
+    CrossoverDesign::new(&hz(values), RATE).unwrap()
+}
+
+fn band_response(design: &CrossoverDesign, band: usize, f: f64) -> Complex64 {
+    let mut gain = [Complex64::new(0.0, 0.0)];
+    design
+        .frequency_response(ChannelIndex::new(band).unwrap(), &[Hz::new(f)], &mut gain)
+        .unwrap();
+    gain[0]
+}
+
+const SPLITS: [&[f64]; 5] = [
+    &[1_000.0],
+    &[300.0, 3_000.0],
+    &[100.0, 800.0, 6_000.0],
+    &[60.0, 250.0, 1_200.0, 5_000.0],
+    &[50.0, 200.0, 800.0, 3_200.0, 12_800.0],
+];
+
+/// Two bands are `-6.02 dB` at their split (Linkwitz and Riley: a lowpass and a highpass of two
+/// cascaded Butterworth sections, `|H|^2 = 1 / (1 + x^4)` squared at `x = 1` is 1/2 in amplitude)
+/// and in phase, so they sum to unit magnitude: the sum of the bands is the allpass of the split.
+#[test]
+fn two_bands_are_minus_6_db_at_the_split_and_sum_to_an_allpass() {
+    for split in [60.0, 1_000.0, 7_000.0, 20_000.0] {
+        let d = design(&[split]);
+        let (low, high) = (band_response(&d, 0, split), band_response(&d, 1, split));
+        assert!(
+            (low.norm_sqr().sqrt() - 0.5).abs() < 1e-12,
+            "{split}: {low}"
+        );
+        assert!(
+            (high.norm_sqr().sqrt() - 0.5).abs() < 1e-12,
+            "{split}: {high}"
+        );
+        for f in log_grid(5.0, 23_900.0, 80) {
+            let sum = band_response(&d, 0, f) + band_response(&d, 1, f);
+            assert!(
+                (sum.norm_sqr().sqrt() - 1.0).abs() < 1e-9,
+                "{split} at {f}: {}",
+                sum.norm_sqr().sqrt()
+            );
+        }
+    }
+}
+
+/// Any number of bands, up to six, sum to unit magnitude at every frequency: each band runs through
+/// the allpass of the later splits, so the bands are in phase and the tree is an allpass.
+#[test]
+fn every_tree_of_bands_sums_to_an_allpass() {
+    for splits in SPLITS {
+        let d = design(splits);
+        assert_eq!(d.bands(), splits.len() + 1);
+        for f in log_grid(5.0, 23_900.0, 120) {
+            let sum: Complex64 = (0..d.bands()).map(|b| band_response(&d, b, f)).sum();
+            assert!(
+                (sum.norm_sqr().sqrt() - 1.0).abs() < 1e-9,
+                "{splits:?} at {f}: {}",
+                sum.norm_sqr().sqrt()
+            );
+        }
+    }
+}
+
+/// A band is `HP^2` of every earlier split, `LP^2` of its own and the allpass of every later one:
+/// its magnitude is the product of the three, from the analog responses at the prewarped frequency
+/// (a squared second-order Butterworth section: `|LP^2| = 1 / (1 + x^4)`, `|HP^2| = x^4 / (1 + x^4)`,
+/// an allpass 1).
+#[test]
+fn a_band_is_the_product_of_its_highpasses_lowpass_and_allpasses() {
+    let splits = [100.0, 800.0, 6_000.0];
+    let d = design(&splits);
+    let x = |f: f64, s: f64| libm::tan(PI * f / RATE.get()) / libm::tan(PI * s / RATE.get());
+    for f in log_grid(10.0, 23_000.0, 60) {
+        for band in 0..4 {
+            let mut want = 1.0;
+            for (j, &s) in splits.iter().enumerate() {
+                let x4 = libm::pow(x(f, s), 4.0);
+                if j < band {
+                    want *= x4 / (1.0 + x4);
+                } else if j == band {
+                    want *= 1.0 / (1.0 + x4);
+                }
+            }
+            let got = band_response(&d, band, f).norm_sqr().sqrt();
+            assert!(
+                (got - want).abs() < 1e-9 * want.max(1e-9) + 1e-14,
+                "band {band} at {f}: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// Every pole is inside the unit circle at every rate up to 192 kHz and for splits from 1 Hz to a
+/// part in a million under Nyquist, and no response is above 1.
+#[test]
+fn every_pole_is_inside_the_unit_circle() {
+    for rate in RATES {
+        let nyquist = rate.get() / 2.0;
+        for split in [
+            1.0,
+            20.0,
+            0.1 * nyquist,
+            0.9 * nyquist,
+            nyquist * (1.0 - 1e-6),
+        ] {
+            let d = CrossoverDesign::new(&hz(&[split]), rate).unwrap();
+            assert!(d.spectral_radius() < 1.0, "{split} Hz at {rate:?}");
+            assert!(d.is_stable());
+            assert!(d.l1_norm() >= 1.0 - 1e-9);
+            assert!(matches!(
+                d.tail(Db::new(-60.0)),
+                Tail::Finite(_) | Tail::Unbounded
+            ));
+        }
+    }
+}
+
+/// A set of splits that is not two to six bands, not above 0 Hz and below Nyquist, or not strictly
+/// increasing, is refused by name, with the index.
+#[test]
+fn a_design_refuses_what_a_crossover_cannot_be() {
+    let bad = |values: &[f64]| CrossoverDesign::new(&hz(values), RATE).unwrap_err();
+    assert!(matches!(bad(&[]), CrossoverError::Bands { bands: 1, .. }));
+    assert!(matches!(
+        bad(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+        CrossoverError::Bands { bands: 7, .. }
+    ));
+    for f in [0.0, -5.0, 24_000.0, 30_000.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            matches!(bad(&[100.0, f]), CrossoverError::Frequency { index: 1, .. }),
+            "{f}"
+        );
+    }
+    assert_eq!(bad(&[500.0, 500.0]), CrossoverError::Order { index: 1 });
+    assert_eq!(bad(&[500.0, 100.0]), CrossoverError::Order { index: 1 });
+}
+
+fn run(crossover: &mut Crossover<f64>, input: &[f64], cut: usize) -> Vec<Vec<f64>> {
+    let bands = crossover.target().bands();
+    let width = crossover.width().count();
+    let mut bands_out = vec![Vec::new(); bands * width];
+    let length = input.len() / width;
+    for chunk in (0..length).step_by(cut) {
+        let end = (chunk + cut).min(length);
+        let frames = end - chunk;
+        // The input is channel-major per chunk.
+        let mut x = vec![0.0; frames * width];
+        for c in 0..width {
+            x[c * frames..(c + 1) * frames].copy_from_slice(&input[c * length + chunk..][..frames]);
+        }
+        let mut y = vec![0.0; frames * bands * width];
+        let mut block = Block::new(
+            Planes::new(&x, crossover.width()).unwrap(),
+            PlanesMut::new(&mut y, crossover.outputs()).unwrap(),
+        )
+        .unwrap();
+        crossover.process(&mut block).unwrap();
+        for p in 0..bands * width {
+            bands_out[p].extend_from_slice(&y[p * frames..(p + 1) * frames]);
+        }
+    }
+    bands_out
+}
+
+/// The tree runs the bands as the cascades `band` gives: for noise, each band of the runner equals
+/// a `Filter` of that band's state-variable sections, two realizations of one transfer function
+/// (the tree shares the prefix of each band), in `f64` to 1e-9.
+#[test]
+fn the_tree_runs_each_band_as_its_cascade() {
+    let x = noise(6_000, 5);
+    for splits in SPLITS {
+        let d = design(splits);
+        let mut tree = Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1)).unwrap();
+        let got = run(&mut tree, &x, 6_000);
+        for (band, got_band) in got.iter().enumerate() {
+            let sos = d.band(band).unwrap();
+            let mut filter = Filter::new(
+                ChannelCount::MONO,
+                sos.svf::<f64, { crate::MAX_SECTIONS }>().unwrap(),
+                Samples::new(1),
+            );
+            let mut y = vec![0.0; x.len()];
+            let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+            filter.process(&mut block).unwrap();
+            tutti_dsp_fixtures::assert_close(got_band, &y, 1e-9);
+        }
+    }
+}
+
+/// The bands of a sine sum to a sine of the same amplitude (the sum is an allpass), at a frequency
+/// under, between and over the splits.
+#[test]
+fn the_bands_of_a_sine_sum_to_its_amplitude() {
+    let d = design(&[300.0, 3_000.0]);
+    for f in [80.0, 960.0, 9_600.0] {
+        let mut tree = Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1)).unwrap();
+        let bands = run(&mut tree, &sine(30_000, Hz::new(f), RATE), 30_000);
+        let sum: Vec<f64> = (0..30_000)
+            .map(|i| bands.iter().map(|b| b[i]).sum())
+            .collect();
+        let tail = &sum[18_000..];
+        let amplitude =
+            libm::sqrt(2.0 * tail.iter().map(|v| v * v).sum::<f64>() / tail.len() as f64);
+        assert!((amplitude - 1.0).abs() < 1e-3, "{f} Hz: {amplitude}");
+    }
+}
+
+/// The render does not depend on where the blocks are cut, while the splits move: one block, blocks
+/// of 7 and blocks of 1 give the same bits.
+#[test]
+fn any_cut_of_the_stream_renders_the_same() {
+    let x = noise(500, 9);
+    let render = |cut: usize| {
+        let mut c = Crossover::<f64>::new(
+            ChannelCount::MONO,
+            design(&[400.0, 4_000.0]),
+            Samples::new(64),
+        )
+        .unwrap();
+        c.retarget(design(&[900.0, 2_000.0])).unwrap();
+        run(&mut c, &x, cut)
+    };
+    let whole = render(500);
+    for cut in [7, 1] {
+        assert_eq!(render(cut), whole, "cut {cut}");
+    }
+}
+
+/// A width of channels runs independently: each channel's bands are those of a mono crossover of
+/// that channel, in band-major planes.
+#[test]
+fn channels_are_independent_and_band_major() {
+    let d = design(&[700.0]);
+    let (a, b) = (noise(300, 1), noise(300, 2));
+    let both: Vec<f64> = a.iter().chain(&b).copied().collect();
+    let mut stereo = Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1)).unwrap();
+    let got = run(&mut stereo, &both, 300);
+    for (c, x) in [&a, &b].into_iter().enumerate() {
+        let mut mono = Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1)).unwrap();
+        let want = run(&mut mono, x, 300);
+        for band in 0..2 {
+            assert_eq!(got[band * 2 + c], want[band], "band {band} channel {c}");
+        }
+    }
+}
+
+/// A NaN, then silence: the second block equals a fresh crossover's, bit for bit, for NaN and both
+/// infinities; the channel that took it is reset after its block and the other keeps its state.
+#[test]
+fn a_non_finite_input_does_not_latch() {
+    let d = design(&[500.0, 5_000.0]);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut c = Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1)).unwrap();
+        let mut x = noise(64, 3);
+        x[10] = bad;
+        let clean = noise(64, 4);
+        let first: Vec<f64> = x.iter().chain(&clean).copied().collect();
+        let _ = run(&mut c, &first, 64);
+        let zeros = vec![0.0; 128];
+        let got = run(&mut c, &zeros, 64);
+        // The second channel never saw the bad frame: not reset, still ringing.
+        let mut fresh = Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1)).unwrap();
+        let want = run(&mut fresh, &zeros, 64);
+        for band in 0..3 {
+            assert_eq!(
+                got[band * 2],
+                want[band * 2],
+                "{bad}: band {band} of the channel that took it"
+            );
+        }
+        assert!(
+            got[1].iter().any(|v| *v != 0.0),
+            "{bad}: the clean channel keeps its state"
+        );
+    }
+}
+
+/// The state is bounded under the fastest motion: splits that alternate every few frames over a
+/// decade of frequency, over noise, never leave a bound a few times the input (the state's norm
+/// cannot grow at a frame whatever the gain does).
+#[test]
+fn the_bands_stay_bounded_under_a_split_that_moves_every_few_frames() {
+    let x = noise(20_000, 11);
+    let mut c = Crossover::<f64>::new(
+        ChannelCount::MONO,
+        design(&[300.0, 3_000.0]),
+        Samples::new(2),
+    )
+    .unwrap();
+    let mut worst = 0.0f64;
+    for (round, chunk) in x.chunks(4).enumerate() {
+        let to = if round % 2 == 0 {
+            design(&[3_000.0, 9_000.0])
+        } else {
+            design(&[200.0, 600.0])
+        };
+        c.retarget(to).unwrap();
+        let mut y = vec![0.0; chunk.len() * 3];
+        let mut block = Block::new(
+            Planes::mono(chunk),
+            PlanesMut::new(&mut y, ChannelCount::from_count(3)).unwrap(),
+        )
+        .unwrap();
+        c.process(&mut block).unwrap();
+        worst = y.iter().fold(worst, |m, v| m.max(v.abs()));
+    }
+    assert!(worst < 20.0, "worst band sample {worst}");
+}
+
+/// A block of another width is refused by name, and so is a design of another band count and a
+/// width whose bands do not fit a block.
+#[test]
+fn a_crossover_refuses_what_does_not_fit() {
+    let d = design(&[1_000.0]);
+    let mut c = Crossover::<f32>::new(ChannelCount::MONO, d, Samples::new(8)).unwrap();
+    let input = [0.0f32; 8];
+    let mut output = [0.0f32; 8];
+    let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    assert!(matches!(
+        c.process(&mut block),
+        Err(BlockMismatch::Output { .. })
+    ));
+    assert!(matches!(
+        c.retarget(design(&[100.0, 1_000.0])),
+        Err(CrossoverError::Bands { .. })
+    ));
+    assert!(matches!(
+        Crossover::<f32>::new(
+            ChannelCount::from_count(20_000),
+            design(&[1.0, 2.0, 3.0, 4.0, 5.0]),
+            Samples::new(8)
+        ),
+        Err(CrossoverError::Channels { .. })
+    ));
+}

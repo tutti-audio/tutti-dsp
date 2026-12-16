@@ -1,0 +1,50 @@
+[package]
+name = "tutti-dsp-recursive-design"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Recursive filter design: Butterworth, Chebyshev, elliptic and Linkwitz-Riley filters, the matched bell, tilt and graphic equalizer, a crossover, and the phase splitter, each as sections a filter runs"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "filter", "butterworth", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Db`, `Q`, `SampleRate`, `Tail` and `Real`: the arguments of a design and the float math a
+# section is generic over.
+tutti-units.workspace = true
+# `ChannelCount`, `Block` and `BlockMismatch`: what a crossover processes and refuses.
+tutti-buffers.workspace = true
+# `Ramp` and `Lerp`: the crossover carries its split frequencies from one design to the next, and
+# a series of sections is blended through `Lerp`.
+tutti-dsp-interpolation.workspace = true
+# The sections a design makes (`SecondOrder`, `SvfCoefficients`, `Series`) and `DesignError`.
+tutti-dsp-section.workspace = true
+# `Lti`, which a cascade and a crossover implement, and `TAIL_FLOOR`.
+tutti-dsp-lti.workspace = true
+# `Complex64`, the value of a frequency response: it is in the public signature of `Lti`.
+num-complex.workspace = true
+# The sine, cosine, hyperbolic and Jacobi functions of the analog prototypes, the same on every
+# platform.
+libm.workspace = true
+# The `Error` derive of `CrossoverError`, with core's `Error`.
+thiserror.workspace = true
+
+[dev-dependencies]
+# The seeded noise, the sine, the impulse and the comparison the tests share.
+tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (`Order`).
+tutti-test-support.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "recursive_design"
+harness = false

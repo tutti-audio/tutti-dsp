@@ -1,0 +1,43 @@
+# tutti-dsp-recursive-design
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+
+Recursive filter design (Julius O. Smith, *Introduction to Digital Filters*, "Recursive Digital Filter Design"; Vadim Zavalishin, *The Art of VA Filter Design*, chapters 8 to 10).
+
+A design takes the zeros, poles and gain of an analog prototype, maps them through the bilinear transform with prewarping at the cutoff (`prewarp`), and pairs the poles into second-order sections: a `Sos`. `Butterworth`, `ChebyshevI`, `ChebyshevII`, `Elliptic` and `LinkwitzRiley` make lowpass and highpass filters of an `Order`; `MatchedBell`, `Tilt` and `GraphicBands` the equalizers `tutti-dsp-section` has no design for; `CutDesign` holds the family and order of a cut filter as a value. A `Sos` keeps each section in direct form and in state-variable form, each derived from the analog stage, hands a `Filter` the `Series` it runs, and is an `Lti`: its response, poles, norms and tail are asked of the design. `CrossoverDesign` and `Crossover` are a Linkwitz-Riley band tree of up to six bands, and `PhaseSplitter` two allpass chains whose outputs are 90 degrees apart.
+
+```rust
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_recursive_design::{Butterworth, Order, Response};
+use tutti_dsp_section::Filter;
+use tutti_units::{Hz, SampleRate, Samples};
+
+// A fourth-order Butterworth lowpass at 2 kHz: two sections, run as state-variable sections.
+let rate = SampleRate::HZ_48000;
+let design = Butterworth::new(Response::LowPass, Order::new(4).unwrap())
+    .design(Hz::new(2_000.0), rate)
+    .unwrap();
+let mut filter = Filter::new(ChannelCount::STEREO, design.svf::<f32, 2>().unwrap(), Samples::new(16));
+
+let input = [0.5f32; 2 * 64];
+let mut output = [0.0f32; 2 * 64];
+let mut block = Block::new(
+    Planes::new(&input, ChannelCount::STEREO).unwrap(),
+    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+)
+.unwrap();
+filter.process(&mut block).unwrap();
+```
+
+The crate is `no_std` (with `alloc` for a `Crossover`'s states), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-section` (the sections), `tutti-dsp-lti`, `num-complex`, `libm` and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+
+## Minimum Rust version
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
