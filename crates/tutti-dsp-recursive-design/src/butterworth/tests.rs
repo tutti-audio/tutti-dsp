@@ -13,27 +13,27 @@ fn lr_order(half: u8) -> LinkwitzRileyOrder {
     LinkwitzRileyOrder::new(2 * half).unwrap()
 }
 
-fn butterworth(response: Response, n: u8, fc: f64, rate: SampleRate) -> Sos {
-    Butterworth::new(response, order(n))
+fn butterworth(filter_type: FilterType, n: u8, fc: f64, rate: SampleRate) -> Sos {
+    Butterworth::new(filter_type, order(n))
         .design(Hz::new(fc), rate)
         .unwrap()
 }
 
 /// `tan(w / 2) / g` for the cutoff `fc`: the frequency `f` in units of the prewarped cutoff.
 fn x(f: f64, fc: f64, rate: SampleRate) -> f64 {
-    let t = |f: f64| libm::tan(core::f64::consts::PI * f / rate.get());
+    let t = |f: f64| (core::f64::consts::PI * f / rate.get()).tan();
     t(f) / t(fc)
 }
 
 /// The analog Butterworth magnitude at the bilinear image of `f` (Smith, "Butterworth Lowpass
 /// Filter Design"): `1 / sqrt(1 + x^2N)` for a lowpass and `1 / sqrt(1 + x^-2N)` for a highpass.
-fn analytic(response: Response, n: u8, fc: f64, f: f64, rate: SampleRate) -> f64 {
+fn analytic(filter_type: FilterType, n: u8, fc: f64, f: f64, rate: SampleRate) -> f64 {
     let x = x(f, fc, rate);
-    let power = match response {
-        Response::LowPass => libm::pow(x, 2.0 * f64::from(n)),
-        Response::HighPass => libm::pow(x, -2.0 * f64::from(n)),
+    let power = match filter_type {
+        FilterType::LowPass => x.powf(2.0 * f64::from(n)),
+        FilterType::HighPass => x.powf(-2.0 * f64::from(n)),
     };
-    1.0 / libm::sqrt(1.0 + power)
+    1.0 / (1.0 + power).sqrt()
 }
 
 /// Every design answers `1 / sqrt(1 + x^2N)` at the prewarped frequency, to 1e-8 of the figure (a
@@ -44,7 +44,7 @@ fn the_butterworth_magnitude_is_the_analog_one_at_the_prewarped_frequency() {
     for rate in [RATES[1], RATES[2], RATES[4]] {
         for fc in [80.0, 1_000.0, 7_000.0, 0.45 * rate.get()] {
             for n in 1..=16 {
-                for response_kind in [Response::LowPass, Response::HighPass] {
+                for response_kind in [FilterType::LowPass, FilterType::HighPass] {
                     let sos = butterworth(response_kind, n, fc, rate);
                     for f in log_grid(30.0, 0.495 * rate.get(), 40) {
                         let want = analytic(response_kind, n, fc, f, rate);
@@ -64,12 +64,12 @@ fn the_butterworth_magnitude_is_the_analog_one_at_the_prewarped_frequency() {
 /// both responses, every rate: the prewarp puts the analog edge exactly on the cutoff.
 #[test]
 fn the_gain_at_the_cutoff_is_minus_3_0103_db() {
-    let half_power = 10.0 * libm::log10(0.5);
+    let half_power = 10.0 * 0.5_f64.log10();
     assert!((half_power + 3.0103).abs() < 1e-4);
     for rate in RATES {
         for fc in [40.0, 1_000.0, 0.4 * rate.get(), 0.49 * rate.get()] {
             for n in 1..=16 {
-                for response_kind in [Response::LowPass, Response::HighPass] {
+                for response_kind in [FilterType::LowPass, FilterType::HighPass] {
                     let sos = butterworth(response_kind, n, fc, rate);
                     let got = db(&sos, fc);
                     assert!(
@@ -89,17 +89,17 @@ fn the_gain_at_the_cutoff_is_minus_3_0103_db() {
 fn the_passband_is_maximally_flat() {
     let rate = SampleRate::HZ_96000;
     let fc = 10_000.0;
-    let t = |f: f64| libm::tan(core::f64::consts::PI * f / rate.get());
+    let t = |f: f64| (core::f64::consts::PI * f / rate.get()).tan();
     for n in 1..=4u8 {
         // `1 - |H|^2 = x^2N / (1 + x^2N)`: the ratio at `x = 0.1` and `x = 0.05` is `2^2N` times the
         // ratio of the two denominators.
-        let power = |x: f64| libm::pow(x, 2.0 * f64::from(n));
-        let want = libm::pow(2.0, 2.0 * f64::from(n)) * (1.0 + power(0.05)) / (1.0 + power(0.1));
+        let power = |x: f64| x.powf(2.0 * f64::from(n));
+        let want = 2.0_f64.powf(2.0 * f64::from(n)) * (1.0 + power(0.05)) / (1.0 + power(0.1));
         // Lowpass at DC: `x` is 0.05 and 0.1; highpass at Nyquist: `1 / x` is 0.05 and 0.1.
-        let lowpass = butterworth(Response::LowPass, n, fc, rate);
-        let highpass = butterworth(Response::HighPass, n, fc, rate);
-        let at_x = |x: f64| libm::atan(x * t(fc)) * rate.get() / core::f64::consts::PI;
-        let at_inverse = |u: f64| libm::atan(t(fc) / u) * rate.get() / core::f64::consts::PI;
+        let lowpass = butterworth(FilterType::LowPass, n, fc, rate);
+        let highpass = butterworth(FilterType::HighPass, n, fc, rate);
+        let at_x = |x: f64| (x * t(fc)).atan() * rate.get() / core::f64::consts::PI;
+        let at_inverse = |u: f64| (t(fc) / u).atan() * rate.get() / core::f64::consts::PI;
         let loss = |sos: &Sos, f: f64| 1.0 - magnitude(sos, f).powi(2);
         let low = loss(&lowpass, at_x(0.1)) / loss(&lowpass, at_x(0.05));
         let high = loss(&highpass, at_inverse(0.1)) / loss(&highpass, at_inverse(0.05));
@@ -124,16 +124,16 @@ fn the_passband_is_maximally_flat() {
 fn the_stopband_falls_20_n_db_a_decade() {
     let rate = SampleRate::HZ_192000;
     for n in 1..=16u8 {
-        let lowpass = butterworth(Response::LowPass, n, 10.0, rate);
+        let lowpass = butterworth(FilterType::LowPass, n, 10.0, rate);
         let slope = db(&lowpass, 10_000.0) - db(&lowpass, 1_000.0);
         // The analog decade is in `tan`, which is a decade to 1 part in 1e-3 at these frequencies.
         let decade = x(10_000.0, 10.0, rate) / x(1_000.0, 10.0, rate);
-        let want = -20.0 * f64::from(n) * libm::log10(decade);
+        let want = -20.0 * f64::from(n) * decade.log10();
         assert!(
             (slope - want).abs() < 1e-3,
             "lowpass order {n}: {slope} against {want}"
         );
-        let highpass = butterworth(Response::HighPass, n, 10_000.0, rate);
+        let highpass = butterworth(FilterType::HighPass, n, 10_000.0, rate);
         let slope = db(&highpass, 1.0) - db(&highpass, 10.0);
         assert!(
             (slope + 20.0 * f64::from(n)).abs() < 0.01 * f64::from(n),
@@ -149,9 +149,9 @@ fn the_stopband_falls_20_n_db_a_decade() {
 fn the_section_poles_are_the_bilinear_image_of_the_prototype_poles() {
     let rate = SampleRate::HZ_48000;
     let fc = 3_000.0;
-    let g = libm::tan(core::f64::consts::PI * fc / rate.get());
+    let g = (core::f64::consts::PI * fc / rate.get()).tan();
     for n in 1..=16u8 {
-        for response_kind in [Response::LowPass, Response::HighPass] {
+        for response_kind in [FilterType::LowPass, FilterType::HighPass] {
             let sos = butterworth(response_kind, n, fc, rate);
             let mut got: Vec<Complex64> = sos
                 .sections()
@@ -163,10 +163,10 @@ fn the_section_poles_are_the_bilinear_image_of_the_prototype_poles() {
             let want: Vec<Complex64> = (0..n)
                 .map(|m| {
                     let angle = core::f64::consts::PI * f64::from(2 * m + n + 1) / f64::from(2 * n);
-                    let p = Complex64::new(libm::cos(angle), libm::sin(angle));
+                    let p = Complex64::new(angle.cos(), angle.sin());
                     let s = match response_kind {
-                        Response::LowPass => p * g,
-                        Response::HighPass => Complex64::new(g, 0.0) / p,
+                        FilterType::LowPass => p * g,
+                        FilterType::HighPass => Complex64::new(g, 0.0) / p,
                     };
                     (1.0 + s) / (1.0 - s)
                 })
@@ -193,9 +193,9 @@ fn the_section_poles_are_the_bilinear_image_of_the_prototype_poles() {
 fn a_design_makes_a_section_for_each_pair_of_poles() {
     let rate = SampleRate::HZ_48000;
     for n in 1..=16u8 {
-        let b = butterworth(Response::LowPass, n, 1_000.0, rate);
+        let b = butterworth(FilterType::LowPass, n, 1_000.0, rate);
         assert_eq!(b.len(), order(n).sections(), "Butterworth {n}");
-        let lr = LinkwitzRiley::new(Response::HighPass, lr_order(n))
+        let lr = LinkwitzRiley::new(FilterType::HighPass, lr_order(n))
             .design(Hz::new(1_000.0), rate)
             .unwrap();
         assert_eq!(lr.len(), 2 * order(n).sections(), "Linkwitz-Riley {n}");
@@ -210,7 +210,7 @@ fn linkwitz_riley_is_butterworth_squared() {
     let rate = SampleRate::HZ_96000;
     let fc = 2_500.0;
     for n in 1..=8u8 {
-        for response_kind in [Response::LowPass, Response::HighPass] {
+        for response_kind in [FilterType::LowPass, FilterType::HighPass] {
             let lr = LinkwitzRiley::new(response_kind, lr_order(n))
                 .design(Hz::new(fc), rate)
                 .unwrap();
@@ -243,10 +243,10 @@ fn the_linkwitz_riley_pair_sums_to_an_allpass() {
     let rate = SampleRate::HZ_48000;
     for fc in [60.0, 700.0, 5_000.0, 15_000.0] {
         for n in 1..=8u8 {
-            let low = LinkwitzRiley::new(Response::LowPass, lr_order(n))
+            let low = LinkwitzRiley::new(FilterType::LowPass, lr_order(n))
                 .design(Hz::new(fc), rate)
                 .unwrap();
-            let high = LinkwitzRiley::new(Response::HighPass, lr_order(n))
+            let high = LinkwitzRiley::new(FilterType::HighPass, lr_order(n))
                 .design(Hz::new(fc), rate)
                 .unwrap();
             for f in log_grid(10.0, 23_000.0, 60) {
@@ -279,7 +279,7 @@ fn every_pole_is_inside_the_unit_circle() {
             nyquist * (1.0 - 1e-6),
         ] {
             for n in 1..=16u8 {
-                for response_kind in [Response::LowPass, Response::HighPass] {
+                for response_kind in [FilterType::LowPass, FilterType::HighPass] {
                     for half in [false, true] {
                         let design = if half {
                             LinkwitzRiley::new(response_kind, lr_order(n)).design(Hz::new(fc), rate)
@@ -315,7 +315,7 @@ fn the_direct_and_state_variable_forms_have_one_response() {
     for rate in [RATES[1], RATES[4]] {
         for fc in [150.0, 2_000.0, 0.4 * rate.get()] {
             for n in 1..=16u8 {
-                for response_kind in [Response::LowPass, Response::HighPass] {
+                for response_kind in [FilterType::LowPass, FilterType::HighPass] {
                     let sos = butterworth(response_kind, n, fc, rate);
                     for f in log_grid(60.0, 0.49 * rate.get(), 30) {
                         let (a, b) = (response(&sos, f), direct_response(&sos, f));
@@ -336,8 +336,8 @@ fn a_design_refuses_a_cutoff_the_rate_cannot_take() {
     let rate = SampleRate::HZ_48000;
     for fc in [0.0, -10.0, 24_000.0, 40_000.0, f64::NAN, f64::INFINITY] {
         for result in [
-            Butterworth::new(Response::LowPass, order(4)).design(Hz::new(fc), rate),
-            LinkwitzRiley::new(Response::HighPass, lr_order(2)).design(Hz::new(fc), rate),
+            Butterworth::new(FilterType::LowPass, order(4)).design(Hz::new(fc), rate),
+            LinkwitzRiley::new(FilterType::HighPass, lr_order(2)).design(Hz::new(fc), rate),
         ] {
             assert!(
                 matches!(result, Err(DesignError::Cutoff { nyquist, .. }) if nyquist == Hz::new(24_000.0)),
@@ -366,7 +366,7 @@ fn a_linkwitz_riley_order_is_the_books_number() {
     for total in (2..=32u8).step_by(2) {
         let order = LinkwitzRileyOrder::new(total).unwrap();
         assert_eq!(order.butterworth().get(), total / 2);
-        let sos = LinkwitzRiley::new(Response::LowPass, order)
+        let sos = LinkwitzRiley::new(FilterType::LowPass, order)
             .design(Hz::new(1_000.0), SampleRate::HZ_48000)
             .unwrap();
         assert_eq!(sos.len(), order.sections(), "LR{total}");
@@ -375,4 +375,19 @@ fn a_linkwitz_riley_order_is_the_books_number() {
     // second, LR8 two second-order ones; each twice.
     let sections = |total| LinkwitzRileyOrder::new(total).unwrap().sections();
     assert_eq!([2, 4, 6, 8].map(sections), [2, 2, 4, 4]);
+}
+
+/// The getters return what the constructors took.
+#[test]
+fn the_getters_return_the_constructors_arguments() {
+    let design = Butterworth::new(FilterType::HighPass, order(5));
+    assert_eq!(
+        (design.filter_type(), design.order()),
+        (FilterType::HighPass, order(5))
+    );
+    let design = LinkwitzRiley::new(FilterType::LowPass, lr_order(2));
+    assert_eq!(
+        (design.filter_type(), design.order()),
+        (FilterType::LowPass, lr_order(2))
+    );
 }

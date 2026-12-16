@@ -1,23 +1,29 @@
 use tutti_dsp_section::{DesignError, SecondOrder};
-use tutti_units::{Db, Hz, Q, SampleRate};
+use tutti_units::{Db, Hz, Q, Real, SampleRate};
 
 use crate::Sos;
 use crate::stage::Stage;
 use tutti_dsp_section::prewarp;
 
-/// A peaking equalizer whose digital magnitude is the analog one at DC, at the centre and at
-/// Nyquist: the analog bell `H(s) = (s^2 + s A / Q + 1) / (s^2 + s / (A Q) + 1)` in `s / w0`, for the
-/// centre `w0`, the quality factor `Q` and `A = 10^(gain / 40)`, a gain of `A^2` at the centre and
-/// 1 far from it.
+/// A peaking (bell) equalizer whose gain at DC, at the centre and at Nyquist matches the analog
+/// bell it models, so a centre near Nyquist keeps its shape.
 ///
-/// The digital filter is M. Vicanek's "Matched Second Order Digital Filters" (2016): the poles are
-/// the analog poles by impulse invariance, and the numerator is the one whose magnitude equals the
-/// analog one at DC, at the centre and at Nyquist. The bilinear bell of the Audio EQ Cookbook
-/// (`SecondOrder::peaking`) has the gain at the centre and 0 dB at DC too, but is cramped toward
-/// Nyquist; this one keeps the analog gain there, so a centre at a large fraction of the rate keeps
-/// its shape. A cut is the exact inverse of the boost of the same gain, which matches the analog cut
+/// The analog bell is `H(s) = (s^2 + s A / Q + 1) / (s^2 + s / (A Q) + 1)` in `s / w0`, for the
+/// centre `w0`, the quality factor `Q` and `A = 10^(gain / 40)`: a gain of `A^2` at the centre and
+/// 1 far from it. The bilinear bell of the Audio EQ Cookbook
+/// ([`SecondOrder::peaking`](tutti_dsp_section::SecondOrder::peaking)) has the gain at the centre
+/// and 0 dB at DC too, but its gain is squeezed toward Nyquist; this one keeps the analog gain
+/// there. A cut is the exact inverse of the boost of the same gain, which matches the analog cut
 /// at all three points because the analog bell is reciprocal under `A -> 1 / A`, so the two cancel
 /// exactly.
+///
+/// The poles are the analog poles by impulse invariance, after M. Vicanek, "Matched Second Order
+/// Digital Filters" (14 February 2016), whose peaking filter (his section 4.4) fixes its
+/// numerator by unity gain at DC, the analog gain at the centre and a stationary point of the
+/// magnitude there. This design instead matches the analog gain at DC, at the centre and at
+/// Nyquist; the idea of matching the Nyquist gain is after Orfanidis, "Digital Parametric
+/// Equalizer Design With Prescribed Nyquist-Frequency Gain" (JAES, 1997), which was not checked
+/// against this numerator.
 ///
 /// # Examples
 ///
@@ -27,7 +33,6 @@ use tutti_dsp_section::prewarp;
 /// use tutti_units::{Db, Hz, Q, SampleRate};
 ///
 /// let bell = MatchedBell::new(Q::BUTTERWORTH, Db::new(12.0))
-///     .unwrap()
 ///     .design(Hz::new(8_000.0), SampleRate::HZ_48000)
 ///     .unwrap();
 /// assert_eq!(bell.len(), 1);
@@ -40,38 +45,51 @@ pub struct MatchedBell {
 }
 
 impl MatchedBell {
-    /// The largest gain magnitude a bell takes: 120 dB. The squared amplitude gain `A^4` is then
-    /// 1e12 at the centre, which `f64` still places to a part in 1e3 of the stated decibels; at
-    /// 200 dB and a Q of 30 the centre is 14% off.
+    /// The largest gain magnitude [`design`](Self::design) takes: 120 dB.
+    // The squared amplitude gain `A^4` is then 1e12 at the centre, which `f64` still places to a
+    // part in 1e3 of the stated decibels; at 200 dB and a Q of 30 the centre is 14% off.
     pub const MAX_GAIN: Db = Db::new(120.0);
 
-    /// A bell of quality factor `q` and `gain` at the centre: a boost for a positive gain, a cut
-    /// for a negative one, a wire at 0 dB; `None` for a gain that is not finite or is past
-    /// [`MAX_GAIN`](Self::MAX_GAIN) either way.
+    /// Creates a bell of quality factor `q` and `gain` at the centre: a boost for a positive
+    /// gain, a cut for a negative one, the identity at 0 dB. The gain is checked by
+    /// [`design`](Self::design).
     #[must_use]
-    pub fn new(q: Q, gain: Db) -> Option<Self> {
-        (gain.get().is_finite() && gain.get().abs() <= Self::MAX_GAIN.get())
-            .then_some(Self { q, gain })
+    pub const fn new(q: Q, gain: Db) -> Self {
+        Self { q, gain }
+    }
+
+    /// The quality factor.
+    #[must_use]
+    pub const fn q(&self) -> Q {
+        self.q
+    }
+
+    /// The gain at the centre.
+    #[must_use]
+    pub const fn gain(&self) -> Db {
+        self.gain
     }
 
     /// Designs the bell at `centre` and `rate`: one section.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a centre outside `(0, Nyquist)`.
+    /// [`DesignError::Cutoff`] for a centre outside `(0, Nyquist)`, [`DesignError::Gain`] for a
+    /// gain that is not finite or is past [`MAX_GAIN`](Self::MAX_GAIN) either way (not the
+    /// `MAX_GAIN` of `tutti_dsp_section`, 200 dB), and [`DesignError::Unstable`] if the
+    /// arguments design a section that is not stable.
     pub fn design(&self, centre: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         prewarp(centre, rate)?;
+        if !(self.gain.get().is_finite() && self.gain.get().abs() <= Self::MAX_GAIN.get()) {
+            return Err(DesignError::Gain(self.gain));
+        }
         let boost = matched(centre, self.q, Db::new(self.gain.get().abs()), rate);
         let direct = if self.gain.get() < 0.0 {
             inverse(boost)
         } else {
             boost
         };
-        let nyquist = rate.nyquist_scaled(1.0);
-        let stage = Stage::of_direct(direct).ok_or(DesignError::Cutoff {
-            cutoff: centre,
-            nyquist,
-        })?;
+        let stage = Stage::of_direct(direct).ok_or(DesignError::Unstable)?;
         let mut sos = Sos::new(rate);
         sos.push(stage);
         Ok(sos)
@@ -108,11 +126,11 @@ fn matched(fc: Hz, q: Q, db: Db, rate: SampleRate) -> SecondOrder<f64> {
     let (fc, q, fs) = (fc.get(), q.get(), rate.get());
     let a = Db::new(db.get() / 2.0).to_amplitude().get();
     let zeta = 1.0 / (2.0 * a * q);
-    let decay = libm::exp(-zeta * w0);
+    let decay = <f64 as Real>::exp(-zeta * w0);
     let shape = if zeta < 1.0 {
-        libm::cos(w0 * libm::sqrt(1.0 - zeta * zeta))
+        <f64 as Real>::cos(w0 * <f64 as Real>::sqrt(1.0 - zeta * zeta))
     } else {
-        libm::cosh(w0 * libm::sqrt(zeta * zeta - 1.0))
+        libm::cosh(w0 * <f64 as Real>::sqrt(zeta * zeta - 1.0))
     };
     let (a1, a2) = (-2.0 * decay * shape, decay * decay);
     // The squared magnitudes `B` of the denominator and the analog ones to match.
@@ -120,19 +138,20 @@ fn matched(fc: Hz, q: Q, db: Db, rate: SampleRate) -> SecondOrder<f64> {
     let (b0, b1, b2) = (u * u, d * d, -4.0 * a2);
     let omega = fs / (2.0 * fc);
     let off = 1.0 - omega * omega;
-    let nyquist =
-        (off * off + libm::pow(a * omega / q, 2.0)) / (off * off + libm::pow(omega / (a * q), 2.0));
-    let centre = libm::pow(a, 4.0);
+    let nyquist = (off * off + <f64 as Real>::powf(a * omega / q, 2.0))
+        / (off * off + <f64 as Real>::powf(omega / (a * q), 2.0));
+    let centre = <f64 as Real>::powf(a, 4.0);
     let (p1, p0) = (
-        libm::pow(libm::sin(w0 / 2.0), 2.0),
-        libm::pow(libm::cos(w0 / 2.0), 2.0),
+        <f64 as Real>::powf(<f64 as Real>::sin(w0 / 2.0), 2.0),
+        <f64 as Real>::powf(<f64 as Real>::cos(w0 / 2.0), 2.0),
     );
     let p2 = 4.0 * p0 * p1;
     let c2 = (centre * (b0 * p0 + b1 * p1 + b2 * p2) - b0 * p0 - nyquist * b1 * p1) / p2;
-    let v = libm::sqrt(nyquist) * d;
+    let v = <f64 as Real>::sqrt(nyquist) * d;
     let sum = (u + v) / 2.0;
     let product = -c2 / 4.0;
-    let lead = (sum + libm::sqrt(libm::fmax(sum * sum - 4.0 * product, 0.0))) / 2.0;
+    let lead =
+        (sum + <f64 as Real>::sqrt(<f64 as Real>::max(sum * sum - 4.0 * product, 0.0))) / 2.0;
     SecondOrder {
         b0: lead,
         b1: (u - v) / 2.0,

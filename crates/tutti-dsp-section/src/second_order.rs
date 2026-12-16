@@ -1,5 +1,5 @@
 //! [`SecondOrder`], the second-order section (the biquad), and [`SecondOrderState`], its two
-//! delayed words.
+//! stored values.
 
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
@@ -10,15 +10,14 @@ use crate::tail::ring_out;
 use crate::{FirstOrder, Section};
 
 /// The second-order section `H(z) = (b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2)`, in
-/// transposed direct form II (Julius O. Smith, *Introduction to Digital Filters*,
-/// "Implementation Structures"), and the designs of Robert Bristow-Johnson's *Audio EQ Cookbook*:
-/// the lowpass, highpass, bandpass, notch, allpass, peaking and shelving filters, and the
-/// two-pole resonator of "Elementary Filter Sections".
+/// transposed direct form II (after Julius O. Smith, *Introduction to Digital Filters*), with the
+/// designs of Robert Bristow-Johnson's *Audio EQ Cookbook*: the lowpass, highpass, bandpass,
+/// notch, allpass, peaking and shelving filters, and the two-pole resonator.
 ///
 /// The coefficients are plain data: a response is a constructor, and every constructor returns
 /// this type. A design is solved in `f64` and narrowed to `F` once; its `a0` is divided out.
 /// Each response is the bilinear transform of the analog prototype with its corner prewarped to
-/// the cutoff (Zavalishin, *The Art of VA Filter Design*, section 3.8), so the figures the
+/// the cutoff (after Zavalishin, *The Art of VA Filter Design*, section 3.8), so the figures the
 /// Cookbook gives at the cutoff hold exactly.
 ///
 /// The direct form is badly conditioned for a pole close to `z = 1` (a low cutoff at a high
@@ -60,7 +59,8 @@ pub struct SecondOrder<F> {
     pub a2: F,
 }
 
-/// The two delayed words of a [`SecondOrder`] section on one channel, silent when built.
+/// The two stored values (state variables) of a [`SecondOrder`] section for one channel.
+/// `Default` is the zero state: the filter has seen only zeros.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SecondOrderState<F>([F; 2]);
 
@@ -71,8 +71,8 @@ impl<F: Real> Default for SecondOrderState<F> {
 }
 
 impl<F: Real> SecondOrderState<F> {
-    /// The two delayed words `[s0, s1]`: the next output is `b0 x + s0`, and `s0` then becomes
-    /// `b1 x - a1 y + s1`.
+    /// Returns the stored values `[s0, s1]`: the next output for input `x` is `b0 * x + s0`, and
+    /// `s0` then becomes `b1 * x - a1 * y + s1`.
     #[must_use]
     pub fn get(&self) -> [F; 2] {
         self.0
@@ -223,7 +223,8 @@ impl<F: Real> SecondOrder<F> {
     }
 
     /// The peaking equalizer `(s^2 + s A / Q + 1) / (s^2 + s / (A Q) + 1)` with `A = 10^(gain /
-    /// 40)` (Smith, "Peaking Equalizers"): gain 1 at DC and at Nyquist and `gain` at `centre`.
+    /// 40)`, after the Audio EQ Cookbook (Smith's "Peaking Equalizers" is the same family with `B = 1 /
+    /// (A Q)`): gain 1 at DC and at Nyquist and `gain` at `centre`.
     ///
     /// # Errors
     ///
@@ -239,8 +240,8 @@ impl<F: Real> SecondOrder<F> {
     }
 
     /// The low shelf `A (s^2 + (sqrt A / Q) s + A) / (A s^2 + (sqrt A / Q) s + 1)` with `A =
-    /// 10^(gain / 40)` (Smith, "Low and High Shelf Filters"): gain `gain` at DC, 1 at Nyquist
-    /// and half the decibels at `cutoff`.
+    /// 10^(gain / 40)`, after the Audio EQ Cookbook (Smith's shelf is first-order and so is another
+    /// design): gain `gain` at DC, 1 at Nyquist and half the decibels at `cutoff`.
     ///
     /// # Errors
     ///
@@ -287,7 +288,7 @@ impl<F: Real> SecondOrder<F> {
         ))
     }
 
-    /// The two-pole resonator (Smith, "Elementary Filter Sections"): poles at `radius e^(+-jw)`
+    /// The two-pole resonator (after Smith, *Introduction to Digital Filters*): poles at `radius e^(+-jw)`
     /// for the frequency `frequency`, `1 / (1 - 2 R cos w z^-1 + R^2 z^-2)` scaled so that its
     /// gain at `frequency` is 1. The closer `radius` is to 1, the narrower the resonance and the
     /// longer it rings.

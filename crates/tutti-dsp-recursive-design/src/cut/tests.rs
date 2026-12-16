@@ -26,10 +26,10 @@ fn each_alignment_is_its_family_at_its_cutoff_gain() {
     let ripple = PassbandRipple::new(Db::new(1.0)).unwrap();
     let attenuation = StopbandAttenuation::new(Db::new(50.0)).unwrap();
     let cases: [(CutAlignment, f64); 5] = [
-        (CutAlignment::Butterworth(order(4)), 10.0 * libm::log10(0.5)),
+        (CutAlignment::Butterworth(order(4)), 10.0 * 0.5_f64.log10()),
         (
             CutAlignment::LinkwitzRiley(LinkwitzRileyOrder::new(4).unwrap()),
-            20.0 * libm::log10(0.5),
+            20.0 * 0.5_f64.log10(),
         ),
         (
             CutAlignment::ChebyshevI {
@@ -53,7 +53,7 @@ fn each_alignment_is_its_family_at_its_cutoff_gain() {
             -1.0,
         ),
     ];
-    for response in [Response::LowPass, Response::HighPass] {
+    for response in [FilterType::LowPass, FilterType::HighPass] {
         for (alignment, want) in cases {
             let cut = CutDesign::new(response, alignment).unwrap();
             let sos = cut.design(Hz::new(1_000.0), RATE).unwrap();
@@ -64,10 +64,10 @@ fn each_alignment_is_its_family_at_its_cutoff_gain() {
             assert!(sos.is_stable());
         }
     }
-    let by_hand = Butterworth::new(Response::HighPass, order(4))
+    let by_hand = Butterworth::new(FilterType::HighPass, order(4))
         .design(Hz::new(80.0), RATE)
         .unwrap();
-    let cut = CutDesign::new(Response::HighPass, CutAlignment::Butterworth(order(4))).unwrap();
+    let cut = CutDesign::new(FilterType::HighPass, CutAlignment::Butterworth(order(4))).unwrap();
     assert_eq!(cut.design(Hz::new(80.0), RATE).unwrap(), by_hand);
 }
 
@@ -75,7 +75,7 @@ fn each_alignment_is_its_family_at_its_cutoff_gain() {
 /// no `f64` design can place is not a cut design.
 #[test]
 fn a_cut_design_refuses_what_its_family_refuses() {
-    let cut = CutDesign::new(Response::LowPass, CutAlignment::Butterworth(order(2))).unwrap();
+    let cut = CutDesign::new(FilterType::LowPass, CutAlignment::Butterworth(order(2))).unwrap();
     for cutoff in [0.0, 24_000.0, f64::NAN] {
         assert!(matches!(
             cut.design(Hz::new(cutoff), RATE),
@@ -87,14 +87,33 @@ fn a_cut_design_refuses_what_its_family_refuses() {
         StopbandAttenuation::new(Db::new(20.5)).unwrap(),
     )
     .unwrap();
-    assert_eq!(
-        CutDesign::new(
-            Response::LowPass,
-            CutAlignment::Elliptic {
-                order: order(16),
-                tolerances: narrow
-            }
-        ),
-        None
+    let refused = CutDesign::new(
+        FilterType::LowPass,
+        CutAlignment::Elliptic {
+            order: order(16),
+            tolerances: narrow,
+        },
     );
+    assert!(
+        matches!(refused, Err(DesignError::Selectivity { max, .. }) if max == Elliptic::MAX_SELECTIVITY),
+        "{refused:?}"
+    );
+}
+
+/// The getters return what the constructor took.
+#[test]
+fn the_getters_return_the_constructors_arguments() {
+    for alignment in [
+        CutAlignment::Butterworth(order(3)),
+        CutAlignment::Elliptic {
+            order: order(5),
+            tolerances: tolerances(),
+        },
+    ] {
+        let cut = CutDesign::new(FilterType::HighPass, alignment).unwrap();
+        assert_eq!(
+            (cut.filter_type(), cut.alignment()),
+            (FilterType::HighPass, alignment)
+        );
+    }
 }

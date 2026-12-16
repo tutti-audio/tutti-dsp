@@ -99,4 +99,89 @@ mod filter {
                 .all(|o| o[FRAMES - 1].is_finite())
         );
     }
+
+    /// The methods the other tests leave out run without allocating or freeing: the designs, the
+    /// reads of a section, the all-pass, the free functions and the filter's own setup calls
+    /// other than `new` (which allocates and is documented to).
+    #[test]
+    fn the_remaining_methods_run_without_allocating() {
+        use tutti_dsp_interpolation::Lerp;
+        use tutti_dsp_section::{
+            OnePole, OrthogonalAllPass, OrthogonalAllPassState, Section, SvfParts, prewarp, ring,
+            ring_out, tail_at,
+        };
+        use tutti_units::{Seconds, Tail};
+
+        let rate = RATE;
+        let mut series = Series::<FirstOrder<f32>, 3>::new();
+        series
+            .push(FirstOrder::highpass(Hz::new(80.0), rate).unwrap())
+            .unwrap();
+        let mut modes = Parallel::<SecondOrder<f32>, 2>::new();
+        modes
+            .push(SecondOrder::resonator(Hz::new(300.0), 0.99, rate).unwrap())
+            .unwrap();
+        let svf = SvfCoefficients::from(
+            Svf::<f32>::peaking(Hz::new(900.0), Q::BUTTERWORTH, Db::new(6.0), rate).unwrap(),
+        );
+        let mut filter = Filter::new(ChannelCount::MONO, svf, Samples::new(16));
+        let mut state = OrthogonalAllPassState::<f32>::default();
+        let mut checksum = 0.0f64;
+        assert_no_alloc(|| {
+            for round in 0..100 {
+                let f = Hz::new(100.0 + 10.0 * f64::from(round));
+                checksum += FirstOrder::<f32>::lowpass(f, rate)
+                    .unwrap()
+                    .spectral_radius();
+                checksum += FirstOrder::<f32>::high_shelf(f, Db::new(3.0), rate)
+                    .unwrap()
+                    .response(f, rate)
+                    .re;
+                checksum += f64::from(FirstOrder::<f32>::dc_blocker(f, rate).unwrap().pole());
+                checksum += SecondOrder::<f32>::notch(f, Q::BUTTERWORTH, rate)
+                    .unwrap()
+                    .poles()[0]
+                    .re;
+                checksum += SecondOrder::<f32>::low_shelf(f, Q::BUTTERWORTH, Db::new(3.0), rate)
+                    .unwrap()
+                    .spectral_radius();
+                let design = Svf::<f32>::bandpass(f, Q::BUTTERWORTH, rate).unwrap();
+                checksum += design.spectral_radius() + design.response(f, rate).re;
+                let parts = SvfParts {
+                    g: prewarp(f, rate).unwrap(),
+                    k: 0.5,
+                    m0: 0.0,
+                    m1: 0.0,
+                    m2: 1.0,
+                };
+                checksum += Svf::<f32>::from_parts(parts).unwrap().poles()[0].re;
+                // A refusal is a value, not an allocation.
+                assert!(Svf::<f32>::from_parts(SvfParts { k: 0.0, ..parts }).is_err());
+                let allpass = OrthogonalAllPass::<f32>::new(f, rate).unwrap();
+                checksum += f64::from(allpass.tick(&mut state, 0.5));
+                checksum += allpass.spectral_radius();
+                let blended = allpass.lerp(
+                    &OrthogonalAllPass::new(Hz::new(5_000.0), rate).unwrap(),
+                    3,
+                    8,
+                );
+                checksum += blended.distance(&allpass);
+                assert_ne!(allpass.tail(Db::new(-60.0)), Tail::None);
+                checksum += series.distance(&Series::new());
+                checksum += modes.distance(&Parallel::new());
+                let _ = (series.tail(Db::new(-60.0)), modes.tail(Db::new(-60.0)));
+                let _ = (svf.tail(Db::new(-60.0)), tail_at(&svf));
+                filter.retarget(svf);
+                filter.jump_to_target();
+                filter.reset();
+                let _ = (filter.tail_at(&svf), filter.latency(), filter.target());
+                checksum += ring(0.5 + f64::from(round) * 0.004, Db::new(-60.0)).get();
+                let _ = ring_out(0.9, 2, 2, Db::new(-60.0));
+                let step = OnePole::<f32>::from_cutoff(f, rate);
+                let _ = (step.coefficient(), step.decay());
+                let _ = OnePole::<f32>::from_time_constant(Seconds::new(0.01), rate);
+            }
+        });
+        assert!(checksum.is_finite());
+    }
 }

@@ -3,37 +3,55 @@
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Real, Tail};
 
-/// A filter section: coefficients that run one frame of a recurrence over a small state, as in
-/// Julius O. Smith, *Introduction to Digital Filters*, "Implementation Structures".
+/// A digital filter stage that processes one sample at a time: a small set of coefficients plus a
+/// state that remembers the previous samples (after Julius O. Smith, *Introduction to Digital
+/// Filters*).
 ///
-/// A section is pure data. Its [`State`](Self::State) is one value per channel, built on the
-/// control side, and [`tick`](Self::tick) is a pure function of the coefficients, the state and
-/// the input frame: it allocates nothing and has no dynamic dispatch. The coefficients are
-/// [`Lerp`], so a [`Ramp`](tutti_dsp_interpolation::Ramp) can carry a section from one design to
-/// the next (Smith, "Linear Time-Varying Filters").
+/// A section is pure data. Its [`State`](Self::State) is one value per channel, made during setup,
+/// and [`tick`](Self::tick) is a pure function of the coefficients, the state and the input
+/// frame: it allocates nothing and has no dynamic dispatch. The coefficients are [`Lerp`], so a
+/// [`Ramp`](tutti_dsp_interpolation::Ramp) can carry a section from one design to the next.
 ///
 /// The trait exists only because [`Filter`](crate::Filter), [`Series`](crate::Series) and
 /// [`Parallel`](crate::Parallel) are generic over the sections. Code that names one section
 /// calls its own `tick`.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::{FirstOrder, Section};
+/// use tutti_units::{Hz, SampleRate};
+///
+/// fn run<S: Section>(section: &S, input: &[S::Sample]) -> Vec<S::Sample> {
+///     let mut state = S::State::default();
+///     input.iter().map(|&x| section.tick(&mut state, x)).collect()
+/// }
+///
+/// let lowpass = FirstOrder::<f64>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap();
+/// let out = run(&lowpass, &[1.0; 8]);
+/// // A step through a lowpass rises toward its DC gain, 1.
+/// assert!(out[0] > 0.0 && out[7] > out[0] && out[7] < 1.0);
+/// ```
 pub trait Section: Copy + Lerp {
     /// The float the section computes in.
     type Sample: Real;
 
-    /// The memory of one channel: its delayed words.
+    /// The memory of one channel: the values the recurrence carries from one frame to the next.
     type State: Copy + Default + core::fmt::Debug;
 
-    /// The section that passes its input unchanged: `H(z) = 1`. A [`Series`](crate::Series) pads
-    /// with it, so a change in the number of sections blends.
+    /// The section that passes its input unchanged (`H(z) = 1`). It fills the unused places of a
+    /// [`Series`](crate::Series), which lets two series of different lengths be blended.
     const IDENTITY: Self;
 
     /// Runs one frame: returns the output for the input `x` and moves `state` on by one frame.
     fn tick(&self, state: &mut Self::State, x: Self::Sample) -> Self::Sample;
 
-    /// Whether every word of `state` is a finite number. A [`Filter`](crate::Filter) resets a
+    /// Whether every value of `state` is a finite number. A [`Filter`](crate::Filter) resets a
     /// channel whose state is not, after the block that wrote it.
     fn is_finite(state: &Self::State) -> bool;
 
-    /// How long the section rings after its input stops, until it is `floor` below what it
-    /// carried; [`Tail::Unbounded`] when its slowest pole is on or outside the unit circle.
+    /// How long the section rings after its input stops, until its output has fallen `floor` below
+    /// the level it had when the input stopped; [`Tail::Unbounded`] when its slowest pole is on or
+    /// outside the unit circle.
     fn tail(&self, floor: Db) -> Tail;
 }

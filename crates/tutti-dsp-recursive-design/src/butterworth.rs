@@ -2,15 +2,15 @@ use core::f64::consts::PI;
 
 use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
-use tutti_units::{Hz, SampleRate, Unit};
+use tutti_units::{Hz, Real, SampleRate, Unit};
 
 use crate::analog::{Poles, Prototype, design};
-use crate::{Order, Response, Sos};
+use crate::{FilterType, Order, Sos};
 
 /// A Butterworth filter, described without a sample rate: maximally flat in the passband,
 /// `|H|^2 = 1 / (1 + (tan(w / 2) / g)^(2N))` for the order `N` and `g = tan(pi fc / fs)` (the analog
 /// `1 / (1 + (Omega / Omega_c)^(2N))` at the prewarped frequency), `-3.0103 dB` at the cutoff and `20 N`
-/// dB a decade (Smith, *Introduction to Digital Filters*, "Butterworth Lowpass Filter Design";
+/// dB a decade (after Smith, *Introduction to Digital Filters*, "Butterworth Lowpass Design";
 /// Zavalishin, *The Art of VA Filter Design*, "Butterworth filters").
 ///
 /// The analog poles are `exp(j pi (2m + N + 1) / 2N)` on the unit circle, with no finite zeros;
@@ -21,13 +21,13 @@ use crate::{Order, Response, Sos};
 ///
 /// ```
 /// use tutti_dsp_lti::Lti;
-/// use tutti_dsp_recursive_design::{Butterworth, Order, Response};
+/// use tutti_dsp_recursive_design::{Butterworth, Order, FilterType};
 /// use tutti_buffers::ChannelIndex;
 /// use tutti_units::{Hz, SampleRate};
 /// use num_complex::Complex64;
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let filter = Butterworth::new(Response::LowPass, Order::new(4).unwrap())
+/// let filter = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
 ///     .design(Hz::new(1_000.0), rate)
 ///     .unwrap();
 /// // Half the power at the cutoff: -3.01 dB.
@@ -37,15 +37,27 @@ use crate::{Order, Response, Sos};
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Butterworth {
-    response: Response,
+    filter_type: FilterType,
     order: Order,
 }
 
 impl Butterworth {
     /// A Butterworth filter of `order`.
     #[must_use]
-    pub const fn new(response: Response, order: Order) -> Self {
-        Self { response, order }
+    pub const fn new(filter_type: FilterType, order: Order) -> Self {
+        Self { filter_type, order }
+    }
+
+    /// Whether the filter is a low-pass or a high-pass.
+    #[must_use]
+    pub const fn filter_type(&self) -> FilterType {
+        self.filter_type
+    }
+
+    /// The order.
+    #[must_use]
+    pub const fn order(&self) -> Order {
+        self.order
     }
 
     /// Designs the filter at `cutoff` and `rate`: `ceil(order / 2)` sections, a first-order one
@@ -55,7 +67,7 @@ impl Butterworth {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        cascade(self.response, self.order, 1, cutoff, rate)
+        cascade(self.filter_type, self.order, 1, cutoff, rate)
     }
 }
 
@@ -92,7 +104,8 @@ impl LinkwitzRileyOrder {
         Order::new(self.0 / 2).unwrap_or(Order::MAX)
     }
 
-    /// The sections of a filter of this order: the Butterworth ones twice over.
+    /// Returns the number of sections of a Linkwitz-Riley filter of this order: twice those of the
+    /// Butterworth filter of half the order.
     #[must_use]
     pub fn sections(self) -> usize {
         2 * self.butterworth().sections()
@@ -100,10 +113,11 @@ impl LinkwitzRileyOrder {
 }
 
 /// A Linkwitz-Riley filter, described without a sample rate: a Butterworth filter of half the
-/// order, cascaded with itself, so `-6.02 dB` at the cutoff and `20 N` dB a decade for the order
-/// `N` (Linkwitz and Riley, "Active Crossover Networks for Noncoincident Drivers", JAES 1976).
-/// `LinkwitzRiley::new(response, LinkwitzRileyOrder::new(4))` is LR4, 24 dB an octave, the
-/// Butterworth filter of order 2 squared.
+/// order, cascaded with itself: a filter of order `N` (even) is two Butterworth filters of order
+/// `N / 2` in series, `-6.02 dB` at the cutoff and `20 N` dB a decade (after Linkwitz and Riley,
+/// "Active Crossover Networks for Noncoincident Drivers", JAES, 1976).
+/// `LinkwitzRiley::new(filter_type, LinkwitzRileyOrder::new(4).unwrap())` is LR4, 24 dB an octave,
+/// the Butterworth filter of order 2 squared.
 ///
 /// A lowpass and a highpass of one order sum to a flat magnitude when the Butterworth order is even
 /// (an LR4 or LR8: the filters are in phase at every frequency and the sum is an allpass); when it
@@ -112,26 +126,38 @@ impl LinkwitzRileyOrder {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_recursive_design::{LinkwitzRiley, LinkwitzRileyOrder, Response};
+/// use tutti_dsp_recursive_design::{LinkwitzRiley, LinkwitzRileyOrder, FilterType};
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// // LR4: two second-order sections, the Butterworth one twice.
-/// let lr4 = LinkwitzRiley::new(Response::LowPass, LinkwitzRileyOrder::new(4).unwrap())
+/// let lr4 = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(4).unwrap())
 ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
 ///     .unwrap();
 /// assert_eq!(lr4.len(), 2);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinkwitzRiley {
-    response: Response,
+    filter_type: FilterType,
     order: LinkwitzRileyOrder,
 }
 
 impl LinkwitzRiley {
     /// A Linkwitz-Riley filter of `order`.
     #[must_use]
-    pub const fn new(response: Response, order: LinkwitzRileyOrder) -> Self {
-        Self { response, order }
+    pub const fn new(filter_type: FilterType, order: LinkwitzRileyOrder) -> Self {
+        Self { filter_type, order }
+    }
+
+    /// Whether the filter is a low-pass or a high-pass.
+    #[must_use]
+    pub const fn filter_type(&self) -> FilterType {
+        self.filter_type
+    }
+
+    /// The order.
+    #[must_use]
+    pub const fn order(&self) -> LinkwitzRileyOrder {
+        self.order
     }
 
     /// Designs the filter at `cutoff` and `rate`: each section of the Butterworth filter of half
@@ -141,23 +167,26 @@ impl LinkwitzRiley {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        cascade(self.response, self.order.butterworth(), 2, cutoff, rate)
+        cascade(self.filter_type, self.order.butterworth(), 2, cutoff, rate)
     }
 }
 
 /// The sections of a Butterworth filter of `order`, each `repeats` times.
 fn cascade(
-    response: Response,
+    filter_type: FilterType,
     order: Order,
     repeats: usize,
     cutoff: Hz,
     rate: SampleRate,
 ) -> Result<Sos, DesignError> {
     let n = usize::from(order.get());
-    design(response, cutoff, rate, order, repeats, -1.0, |k| {
+    design(filter_type, cutoff, rate, order, repeats, -1.0, |k| {
         let theta = PI * (2 * k - 1) as f64 / (2 * n) as f64;
         Prototype {
-            poles: Poles::Pair(Complex64::new(-libm::sin(theta), libm::cos(theta))),
+            poles: Poles::Pair(Complex64::new(
+                -<f64 as Real>::sin(theta),
+                <f64 as Real>::cos(theta),
+            )),
             zero: None,
             dc: 1.0,
         }

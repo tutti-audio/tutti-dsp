@@ -2,32 +2,35 @@
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Lerp;
-use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_section::{DesignError, Filter, Section};
-use tutti_units::{Latency, SampleRate, Samples, Tail};
+use tutti_dsp_section::{DesignError, Filter, tail_at};
+use tutti_units::{Latency, Real, SampleRate, Samples, Tail};
 
 use crate::{LadderCoefficients, LadderControls};
 
-/// A ladder filter over every channel of a block: one set of coefficients, one set of four
-/// integrator words per channel, and the ramp that carries the coefficients from one design to the
-/// next.
+/// A Moog-style ladder filter that processes whole blocks of audio, with a cutoff and resonance
+/// that can change smoothly between blocks.
 ///
 /// It is a [`Filter`] of [`LadderCoefficients`] that designs from [`LadderControls`] at the rate it
-/// was built for. The filter owns the ramp (Julius O. Smith, *Introduction to Digital Filters*,
-/// "Linear Time-Varying Filters"), so a node never smooths a value the filter smooths; step `k` of
-/// `n` is read in closed form from the two ends, so the output is the same bits however the stream
-/// is cut into blocks. A ladder is stable under a cutoff or a resonance that moves every frame as
-/// far as the saturated models are bounded and the linear one is bounded below a resonance of 1
-/// (the tests move the cutoff at audio rate); a resonance of 1 in the linear model is the analog
-/// ladder's own oscillation.
+/// was built for: one set of coefficients, four stored integrator values per channel, and the ramp
+/// that carries the coefficients from one design to the next. The filter owns the ramp, so the
+/// caller must not smooth the same coefficients a second time; step `k` of `n` is read in closed
+/// form from the two ends, so the output is the same bits however the stream is cut into blocks.
+///
+/// With the saturating models the output stays bounded however fast the cutoff or resonance moves.
+/// With the linear model it stays bounded as long as the resonance is below 1; at a resonance of 1
+/// the filter oscillates on its own, as the analog ladder does.
 ///
 /// A channel whose state is not finite after a block (a NaN or an infinity in its input reached
 /// the recursion) is reset after that block: the block that wrote it is passed on, and the next one
-/// starts from silence. A voice engine that runs a ladder per voice calls
-/// [`LadderCoefficients::tick`] and does the same with [`Section::is_finite`].
+/// starts from the zero state. A polyphonic synthesizer that runs a ladder per voice calls
+/// [`LadderCoefficients::tick`] and does the same with
+/// [`Section::is_finite`](tutti_dsp_section::Section::is_finite).
 ///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process), [`retarget`](Self::retarget),
-/// [`reset`](Self::reset) and [`tail`](Self::tail) allocate nothing.
+/// Everything is allocated in [`new`](Self::new); [`process`](Self::process),
+/// [`retarget`](Self::retarget), [`reset`](Self::reset) and [`tail`](Self::tail) allocate nothing.
+/// Like every `f32` filter here, a ladder settles in a subnormal limit cycle rather than at zero
+/// and relies on the caller's flush-to-zero (the `flush_denormals` crate's `with_no_denormals`)
+/// to keep that fast.
 ///
 /// # Examples
 ///
@@ -61,15 +64,18 @@ use crate::{LadderCoefficients, LadderControls};
 /// assert!((output[511] - 0.1 / 3.0).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ladder<F: Float + Lerp> {
+pub struct Ladder<F: Real + Lerp> {
     rate: SampleRate,
     filter: Filter<LadderCoefficients<F>>,
 }
 
-impl<F: Float + Lerp> Ladder<F> {
-    /// A silent ladder of `width` channels at `controls` and `rate`. A new design reached by
-    /// [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates: build it on the
-    /// control side.
+impl<F: Real + Lerp> Ladder<F> {
+    /// Creates a ladder for `width` channels at `controls` and `rate`, with a zero state. A later
+    /// [`retarget`](Self::retarget) takes `steps` frames to reach its design.
+    ///
+    /// # Real-time
+    ///
+    /// Allocates the states. Call it during setup, not from a real-time audio callback.
     ///
     /// # Errors
     ///
@@ -92,8 +98,8 @@ impl<F: Float + Lerp> Ladder<F> {
         self.filter.width()
     }
 
-    /// Aims the coefficients at `controls`: they move in a line from where they are over the
-    /// ladder's `steps`. The state is kept. No allocation.
+    /// Moves the filter smoothly to the design of `controls`: the coefficients change in a straight
+    /// line over the ladder's `steps` frames, and the filter's state is kept. No allocation.
     ///
     /// # Errors
     ///
@@ -104,12 +110,14 @@ impl<F: Float + Lerp> Ladder<F> {
         Ok(())
     }
 
-    /// Rests the coefficients on their target now, so a first design sounds whole.
+    /// Moves the coefficients to the target design at once, skipping the ramp. Call it after
+    /// building a ladder whose first design should be heard from the first frame.
     pub fn jump_to_target(&mut self) {
         self.filter.jump_to_target();
     }
 
-    /// Silences the recursion of every channel. The coefficients keep their target.
+    /// Returns every channel to the zero state, as if the input had always been silent. The
+    /// coefficients keep their target.
     pub fn reset(&mut self) {
         self.filter.reset();
     }
@@ -120,25 +128,52 @@ impl<F: Float + Lerp> Ladder<F> {
         self.filter.latency()
     }
 
-    /// How long the ladder rings after its input stops, until it is [`TAIL_FLOOR`] down, for the
-    /// design it is aimed at.
+    /// How long the ladder rings after its input stops, until it is the tail floor of
+    /// [`Filter::tail`] down, for the design it is aimed at.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.filter.tail()
     }
 
-    /// The tail of the ladder as `controls` design it, without aiming at them: for a node that
-    /// reports the tail before a control change arrives.
+    /// Returns the tail that [`tail`](Self::tail) would report if the ladder were retargeted to
+    /// `controls`, without changing the ladder, so a caller can learn the ring-out before it
+    /// applies a control change.
     ///
     /// # Errors
     ///
     /// [`DesignError::Cutoff`] as for [`new`](Self::new).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_ladder::{Ladder, LadderControls, LadderSaturation, LadderType};
+    /// use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
+    ///
+    /// let controls = |cutoff: f64| LadderControls {
+    ///     ty: LadderType::LP24,
+    ///     cutoff: Hz::new(cutoff),
+    ///     resonance: Resonance::new(0.5).unwrap(),
+    ///     drive: Drive::UNITY,
+    ///     saturation: LadderSaturation::Linear,
+    /// };
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut ladder =
+    ///     Ladder::<f64>::new(ChannelCount::MONO, rate, &controls(5_000.0), Samples::new(16))
+    ///         .unwrap();
+    /// let asked = ladder.tail_at(&controls(100.0)).unwrap();
+    /// ladder.retarget(&controls(100.0)).unwrap();
+    /// assert_eq!(ladder.tail(), asked);
+    /// ```
     pub fn tail_at(&self, controls: &LadderControls) -> Result<Tail, DesignError> {
-        Ok(LadderCoefficients::<F>::new(controls, self.rate)?.tail(TAIL_FLOOR))
+        Ok(tail_at(&LadderCoefficients::<F>::new(controls, self.rate)?))
     }
+}
 
-    /// Runs channel `c` of the block's input through the ladder into channel `c` of its output,
-    /// frame `i` at the coefficients of step `taken + 1 + i` of the ramp. No allocation.
+impl<F: Float + Lerp> Ladder<F> {
+    /// Filters one block: channel `c` of the input goes through the ladder into channel `c` of the
+    /// output. While a retarget is in progress the coefficients advance one step per frame, so the
+    /// output does not depend on how the stream is cut into blocks. No allocation.
     ///
     /// # Errors
     ///

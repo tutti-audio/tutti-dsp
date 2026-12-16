@@ -1,11 +1,13 @@
 use num_complex::Complex64;
 use tutti_buffers::ChannelCount;
-use tutti_dsp_fixtures::{assert_tail_covers, dtft, impulse, noise, sine, tail_stimuli};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, channel, dtft, impulse, noise, render, sine, tail_stimuli,
+};
 use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, Real, SampleRate, Samples, Tail};
 
 use super::*;
-use crate::testing::{RATE, analog, controls, lock_in, magnitude, render};
+use crate::testing::{RATE, analog, controls, lock_in, magnitude};
 use crate::{LadderCoefficients, LadderSaturation, LadderState, LadderType};
 
 const TYPES: [LadderType; 4] = [
@@ -32,9 +34,13 @@ fn the_linear_render_is_the_bilinear_image_of_the_analog_ladder_to_1e_9() {
                 c.drive = tutti_units::Drive::new(1.7);
                 let mut ladder = ladder::<f64>(ChannelCount::MONO, &c);
                 ladder.jump_to_target();
-                let h = render(ChannelCount::MONO, &impulse::<f64>(60_000), 4_096, |b| {
-                    ladder.process(b)
-                });
+                let h = render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    &impulse::<f64>(60_000),
+                    4_096,
+                    |_, b| ladder.process(b).unwrap(),
+                );
                 for f in [37.0, 400.0, 1_800.0, 6_000.0, 15_000.0, 23_000.0] {
                     let w = core::f64::consts::TAU * f / RATE.get();
                     let (re, im) = dtft(&h, w);
@@ -70,7 +76,13 @@ fn the_saturated_models_reduce_to_the_linear_ladder_for_a_small_signal() {
                     .iter()
                     .map(|v| v * amplitude)
                     .collect();
-                let y = render(ChannelCount::MONO, &input, 512, |b| ladder.process(b));
+                let y = render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    &input,
+                    512,
+                    |_, b| ladder.process(b).unwrap(),
+                );
                 // Whole periods of `f` from 4 000 frames on, past the ring-out of the stages.
                 let got = lock_in(&y[24_000..], f, RATE);
                 // A sine at phase 0 reads `(0, -A)` and so the response is the reading over `-j A`.
@@ -99,9 +111,13 @@ fn the_linear_ladder_oscillates_at_the_cutoff_at_a_resonance_of_one() {
         &controls(LadderType::LP24, cutoff, 1.0, LadderSaturation::Linear),
     );
     ladder.jump_to_target();
-    let y = render(ChannelCount::MONO, &impulse::<f64>(500_960), 4_096, |b| {
-        ladder.process(b)
-    });
+    let y = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &impulse::<f64>(500_960),
+        4_096,
+        |_, b| ladder.process(b).unwrap(),
+    );
     let two_cos = 2.0 * <f64 as Real>::cos(core::f64::consts::TAU * cutoff / RATE.get());
     let peak = |from: usize| {
         y[from..from + 960]
@@ -142,7 +158,13 @@ fn a_saturated_ladder_rings_at_the_cutoff_and_does_not_grow() {
             ladder.jump_to_target();
             let mut kick = impulse::<f64>(96_000);
             kick[0] = amplitude;
-            render(ChannelCount::MONO, &kick, 1_000, |b| ladder.process(b))
+            render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                &kick,
+                1_000,
+                |_, b| ladder.process(b).unwrap(),
+            )
         };
         let small = run(1e-3);
         let (first, last) = (peak(&small, 5_000), peak(&small, 95_040));
@@ -189,7 +211,9 @@ fn the_slope_is_twenty_four_decibels_per_octave() {
             .unwrap();
             let frames = 192_000;
             let x = sine(frames, Hz::new(f), rate);
-            let y = render(ChannelCount::MONO, &x, 4_096, |b| ladder.process(b));
+            let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 4_096, |_, b| {
+                ladder.process(b).unwrap()
+            });
             // Whole periods of the tone from frame 96 000 on (the ring-out of a 100 Hz ladder is
             // 30 000 frames at 60 dB).
             magnitude(lock_in(&y[96_000..], f, rate))
@@ -272,9 +296,13 @@ fn the_ladder_is_bounded_under_audio_rate_cutoff_modulation() {
                     ladder
                         .retarget(&controls(ty, cutoff_at(start + 4), resonance, saturation))
                         .unwrap();
-                    y.extend(render(ChannelCount::MONO, &x[start..start + 4], 4, |b| {
-                        ladder.process(b)
-                    }));
+                    y.extend(render(
+                        ChannelCount::MONO,
+                        ChannelCount::MONO,
+                        &x[start..start + 4],
+                        4,
+                        |_, b| ladder.process(b).unwrap(),
+                    ));
                 }
                 let worst = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
                 assert!(
@@ -303,10 +331,28 @@ fn a_nan_does_not_latch() {
             fresh.reset();
             let mut bad = noise(2 * 64, 5);
             bad[10] = poison;
-            let _ = render(ChannelCount::STEREO, &bad, 64, |b| ladder.process(b));
+            let _ = render(
+                ChannelCount::STEREO,
+                ChannelCount::STEREO,
+                &bad,
+                64,
+                |_, b| ladder.process(b).unwrap(),
+            );
             let clean = noise(2 * 64, 6);
-            let after = render(ChannelCount::STEREO, &clean, 64, |b| ladder.process(b));
-            let want = render(ChannelCount::STEREO, &clean, 64, |b| fresh.process(b));
+            let after = render(
+                ChannelCount::STEREO,
+                ChannelCount::STEREO,
+                &clean,
+                64,
+                |_, b| ladder.process(b).unwrap(),
+            );
+            let want = render(
+                ChannelCount::STEREO,
+                ChannelCount::STEREO,
+                &clean,
+                64,
+                |_, b| fresh.process(b).unwrap(),
+            );
             assert!(
                 after.iter().all(|v| v.is_finite()),
                 "{saturation:?} {poison}"
@@ -334,11 +380,21 @@ fn a_nan_resets_only_its_channel() {
     let mut input = noise(64, 8);
     input[3] = f64::NAN;
     input.extend(&right);
-    let both = render(ChannelCount::STEREO, &input, 64, |b| {
-        both_channels.process(b)
-    });
-    let want = render(ChannelCount::MONO, &right, 64, |b| alone.process(b));
-    assert_eq!(&both[64..], &want[..]);
+    let both = render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &input,
+        64,
+        |_, b| both_channels.process(b).unwrap(),
+    );
+    let want = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &right,
+        64,
+        |_, b| alone.process(b).unwrap(),
+    );
+    assert_eq!(channel(&both, ChannelCount::STEREO, 1), &want[..]);
 }
 
 /// The output is the same bits however the stream is cut into blocks, with a design in flight:
@@ -361,9 +417,10 @@ fn any_cut_into_blocks_renders_the_same_bits() {
                 .unwrap();
             render(
                 ChannelCount::STEREO,
+                ChannelCount::STEREO,
                 &tutti_dsp_fixtures::planar(2, 2_000),
                 cut,
-                |b| ladder.process(b),
+                |_, b| ladder.process(b).unwrap(),
             )
         };
         let whole = render_cut(2_000);
@@ -428,7 +485,9 @@ fn the_tail_covers_the_ring_out() {
                     let input_frames = x.len();
                     x.resize(input_frames + tail.get() + 2_000, 0.0);
                     ladder.reset();
-                    let y = render(ChannelCount::MONO, &x, 1_024, |b| ladder.process(b));
+                    let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 1_024, |_, b| {
+                        ladder.process(b).unwrap()
+                    });
                     assert_tail_covers(
                         &format!(
                             "{saturation:?} {ty:?} fc {cutoff} res {resonance} drive {drive} {what}"

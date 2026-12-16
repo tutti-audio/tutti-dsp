@@ -213,3 +213,23 @@ fn a_break_frequency_outside_zero_to_nyquist_is_refused() {
         );
     }
 }
+
+/// `distance` is the sum of the absolute changes of `c` and `r`, and it is not finite when one is
+/// not.
+#[test]
+fn the_distance_is_the_sum_of_the_coefficient_changes() {
+    let from = OrthogonalAllPass::<f64> { c: 0.5, r: 0.25 };
+    let to = OrthogonalAllPass::<f64> { c: -0.25, r: 0.5 };
+    // 0.75 + 0.25.
+    assert_eq!(from.distance(&to), 1.0);
+    assert_eq!(to.distance(&from), 1.0);
+    assert_eq!(from.distance(&from), 0.0);
+    assert!(
+        !from
+            .distance(&OrthogonalAllPass {
+                c: f64::NAN,
+                r: 0.5
+            })
+            .is_finite()
+    );
+}

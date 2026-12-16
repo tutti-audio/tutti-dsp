@@ -1,13 +1,13 @@
 use super::*;
 use crate::testing::{RATES, direct_response, log_grid, response};
-use crate::{Butterworth, LinkwitzRiley, LinkwitzRileyOrder, Order, Response};
+use crate::{Butterworth, FilterType, LinkwitzRiley, LinkwitzRileyOrder, Order};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_section::Filter;
 use tutti_units::Samples;
 
-fn butterworth(n: u8, fc: f64, rate: SampleRate, response: Response) -> Sos {
-    Butterworth::new(response, Order::new(n).unwrap())
+fn butterworth(n: u8, fc: f64, rate: SampleRate, filter_type: FilterType) -> Sos {
+    Butterworth::new(filter_type, Order::new(n).unwrap())
         .design(Hz::new(fc), rate)
         .unwrap()
 }
@@ -28,7 +28,7 @@ where
 #[test]
 fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
     let rate = SampleRate::HZ_48000;
-    let sos = butterworth(6, 1_000.0, rate, Response::LowPass);
+    let sos = butterworth(6, 1_000.0, rate, FilterType::LowPass);
     for f in [300.0, 900.0, 1_000.0, 1_500.0, 3_000.0] {
         let want = response(&sos, f).norm_sqr().sqrt();
         let x: Vec<f64> = sine(40_000, Hz::new(f), rate);
@@ -73,7 +73,7 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
 /// each rounded to the nearest `f32`.
 #[test]
 fn the_series_are_the_design_narrowed_once() {
-    let sos = butterworth(5, 700.0, SampleRate::HZ_44100, Response::HighPass);
+    let sos = butterworth(5, 700.0, SampleRate::HZ_44100, FilterType::HighPass);
     let series = sos.second_order::<f32, 3>().unwrap();
     assert_eq!(series.len(), sos.len());
     for (narrow, wide) in series.as_slice().iter().zip(sos.sections()) {
@@ -106,7 +106,7 @@ fn the_series_are_the_design_narrowed_once() {
 #[test]
 fn a_five_hz_high_pass_at_192_khz_holds_its_gain_and_noise_in_f32() {
     let rate = SampleRate::HZ_192000;
-    let sos = butterworth(2, 5.0, rate, Response::HighPass);
+    let sos = butterworth(2, 5.0, rate, FilterType::HighPass);
     let sections = sos.svf::<f32, 1>().unwrap();
     let mut filter = Filter::new(ChannelCount::MONO, sections, Samples::new(1));
     // Gain at the cutoff, from a sine in `f32`: the section is at `1 / sqrt 2` there.
@@ -175,7 +175,7 @@ fn ring_of(h: &[f64], floor: f64) -> usize {
 fn the_tail_of_a_long_cascade_is_that_of_all_its_poles_together() {
     let rate = SampleRate::HZ_48000;
     let floor = Db::new(-60.0);
-    let sos = LinkwitzRiley::new(Response::LowPass, LinkwitzRileyOrder::new(16).unwrap())
+    let sos = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(16).unwrap())
         .design(Hz::new(300.0), rate)
         .unwrap();
     let Tail::Finite(declared) = sos.tail(floor) else {
@@ -217,7 +217,7 @@ fn the_tail_covers_the_impulse_response() {
     for rate in [RATES[0], RATES[2], RATES[4]] {
         for fc in [60.0, 800.0, 6_000.0] {
             for n in [1u8, 2, 3, 6, 9] {
-                for response_kind in [Response::LowPass, Response::HighPass] {
+                for response_kind in [FilterType::LowPass, FilterType::HighPass] {
                     let sos = butterworth(n, fc, rate, response_kind);
                     let Tail::Finite(declared) = sos.tail(Db::new(-60.0)) else {
                         panic!("{n} {fc} {rate:?}")
@@ -235,29 +235,56 @@ fn the_tail_covers_the_impulse_response() {
     }
 }
 
-/// The slowest designs, LR32 at 10 Hz, ring for fewer frames than the run follows (`2^24`) at the
-/// rates a node runs at; a cascade of no section has no tail, and a floor that is not a level is
-/// unbounded.
+/// The slowest design a node runs, LR32 at 10 Hz, rings for fewer frames than the run follows
+/// (`2^24`), so its tail is finite and covers its impulse response; a cascade of no section has
+/// no tail, and a floor that is not a level is unbounded.
 #[test]
 fn the_tail_is_finite_where_the_run_can_follow_it_and_otherwise_unbounded() {
-    for rate in [RATES[2], RATES[4]] {
-        for response_kind in [Response::LowPass, Response::HighPass] {
-            let sos = LinkwitzRiley::new(response_kind, LinkwitzRileyOrder::new(32).unwrap())
-                .design(Hz::new(10.0), rate)
-                .unwrap();
-            // The run is the one that is long; it is checked once, at the cost it has.
-            if rate == RATES[2] && response_kind == Response::LowPass {
-                assert!(
-                    matches!(sos.tail(Db::new(-60.0)), Tail::Finite(_))
-                        || sos.tail(Db::new(-60.0)) == Tail::Unbounded
-                );
-            }
-        }
-    }
-    assert_eq!(Sos::new(RATES[2]).tail(Db::new(-60.0)), Tail::None);
-    let sos = butterworth(2, 1_000.0, RATES[2], Response::LowPass);
+    let rate = RATES[2];
+    let sos = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(32).unwrap())
+        .design(Hz::new(10.0), rate)
+        .unwrap();
+    let Tail::Finite(declared) = sos.tail(Db::new(-60.0)) else {
+        panic!("{:?}", sos.tail(Db::new(-60.0)))
+    };
+    let h = impulse(&sos, declared.get() * 2);
+    assert!(declared.get() >= ring_of(&h, 1e-3), "{}", declared.get());
+    assert_eq!(Sos::new(rate).tail(Db::new(-60.0)), Tail::None);
+    let sos = butterworth(2, 1_000.0, rate, FilterType::LowPass);
     for floor in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
         assert_eq!(sos.tail(Db::new(floor)), Tail::Unbounded, "{floor}");
+    }
+}
+
+/// The run is held to the frames it is given: the same design is `Unbounded` under a limit its
+/// ring-out does not fit and the exact figure at one it fits, and a ring-out far past the limit
+/// (a cutoff of a ten-thousandth of a hertz, whose window alone is hundreds of millions of frames)
+/// is answered at once, as `Unbounded`, instead of after the run.
+#[test]
+fn the_tail_run_is_bounded_by_its_limit() {
+    let floor = Db::new(-60.0);
+    let sos = butterworth(4, 100.0, RATES[2], FilterType::LowPass);
+    let Tail::Finite(frames) = sos.tail(floor) else {
+        panic!("{:?}", sos.tail(floor))
+    };
+    // The run goes on to a lull past the ring-out, so a limit near the figure is too short.
+    assert_eq!(
+        sos.tail_within(floor, frames.get() as u64 / 2),
+        Tail::Unbounded
+    );
+    assert_eq!(sos.tail_within(floor, 1 << 24), Tail::Finite(frames));
+    // Every length of ring-out the cascade can have, from a design that cannot be followed.
+    for rate in [RATES[2], RATES[4]] {
+        for response_kind in [FilterType::LowPass, FilterType::HighPass] {
+            let slow = LinkwitzRiley::new(response_kind, LinkwitzRileyOrder::new(32).unwrap())
+                .design(Hz::new(1e-4), rate)
+                .unwrap();
+            assert_eq!(
+                slow.tail(floor),
+                Tail::Unbounded,
+                "{rate:?} {response_kind:?}"
+            );
+        }
     }
 }
 
@@ -266,9 +293,9 @@ fn the_tail_is_finite_where_the_run_can_follow_it_and_otherwise_unbounded() {
 #[test]
 fn the_norms_bound_the_response() {
     for (n, fc, response_kind) in [
-        (2u8, 500.0, Response::LowPass),
-        (5, 3_000.0, Response::HighPass),
-        (8, 90.0, Response::LowPass),
+        (2u8, 500.0, FilterType::LowPass),
+        (5, 3_000.0, FilterType::HighPass),
+        (8, 90.0, FilterType::LowPass),
     ] {
         let sos = butterworth(n, fc, SampleRate::HZ_48000, response_kind);
         let h = impulse(&sos, 200_000);
@@ -288,7 +315,7 @@ fn the_norms_bound_the_response() {
 /// A cascade is an `Lti` of one input and one output: a second output is refused by name.
 #[test]
 fn a_cascade_has_one_output() {
-    let sos = butterworth(3, 1_000.0, SampleRate::HZ_48000, Response::LowPass);
+    let sos = butterworth(3, 1_000.0, SampleRate::HZ_48000, FilterType::LowPass);
     let mut gain = [Complex64::new(0.0, 0.0)];
     let second = ChannelIndex::new(1).unwrap();
     assert!(
@@ -301,18 +328,19 @@ fn a_cascade_has_one_output() {
     let _ = direct_response(&sos, 100.0);
 }
 
-/// A series with room for fewer sections than the cascade has is refused, in both forms, and one
-/// with exactly the room holds every section.
+/// A series with room for fewer sections than the cascade has is refused by name, in both forms,
+/// and one with exactly the room holds every section.
 #[test]
 fn a_series_too_small_for_the_cascade_is_refused() {
-    let sos = butterworth(6, 1_000.0, SampleRate::HZ_48000, Response::LowPass);
+    let sos = butterworth(6, 1_000.0, SampleRate::HZ_48000, FilterType::LowPass);
     assert_eq!(sos.len(), 3);
-    assert!(sos.svf::<f32, 2>().is_none());
-    assert!(sos.second_order::<f32, 2>().is_none());
-    assert_eq!(sos.svf::<f32, 3>().map(|s| s.len()), Some(3));
+    let refused = DesignError::Sections { needed: 3, room: 2 };
+    assert_eq!(sos.svf::<f32, 2>().unwrap_err(), refused);
+    assert_eq!(sos.second_order::<f32, 2>().unwrap_err(), refused);
+    assert_eq!(sos.svf::<f32, 3>().map(|s| s.len()), Ok(3));
     assert_eq!(
         sos.second_order::<f32, MAX_SECTIONS>().map(|s| s.len()),
-        Some(3)
+        Ok(3)
     );
 }
 
@@ -331,12 +359,12 @@ fn a_state_variable_filter_stays_bounded_across_designs_of_different_order_and_f
     let tolerances =
         EllipticTolerances::new(ripple, StopbandAttenuation::new(Db::new(60.0)).unwrap()).unwrap();
     let designs = [
-        Butterworth::new(Response::LowPass, order(2)).design(Hz::new(200.0), rate),
-        Elliptic::new(Response::LowPass, order(15), tolerances)
+        Butterworth::new(FilterType::LowPass, order(2)).design(Hz::new(200.0), rate),
+        Elliptic::new(FilterType::LowPass, order(15), tolerances)
             .unwrap()
             .design(Hz::new(9_000.0), rate),
-        Butterworth::new(Response::HighPass, order(1)).design(Hz::new(30.0), rate),
-        ChebyshevI::new(Response::LowPass, order(16), ripple).design(Hz::new(100.0), rate),
+        Butterworth::new(FilterType::HighPass, order(1)).design(Hz::new(30.0), rate),
+        ChebyshevI::new(FilterType::LowPass, order(16), ripple).design(Hz::new(100.0), rate),
     ]
     .map(|design| design.unwrap().svf::<f64, 8>().unwrap());
     let x = noise(16_384, 21);
@@ -354,4 +382,22 @@ fn a_state_variable_filter_stays_bounded_across_designs_of_different_order_and_f
             assert!(peak < 4.0, "steps {steps}, every {every}: peak {peak}");
         }
     }
+}
+
+/// A frequency response asked with a mismatched number of places is refused by name before
+/// anything is written.
+#[test]
+fn a_mismatched_response_request_is_refused_and_writes_nothing() {
+    let sos = butterworth(4, 1_000.0, RATES[2], FilterType::LowPass);
+    let first = tutti_buffers::ChannelIndex::new(0).unwrap();
+    let freqs = [Hz::new(100.0), Hz::new(200.0), Hz::new(300.0)];
+    let mut gain = [Complex64::new(7.0, 7.0); 2];
+    assert_eq!(
+        sos.frequency_response(first, &freqs, &mut gain),
+        Err(ResponseError::Length { freqs: 3, gain: 2 })
+    );
+    assert_eq!(gain, [Complex64::new(7.0, 7.0); 2]);
+    sos.frequency_response(first, &freqs[..2], &mut gain)
+        .unwrap();
+    assert_ne!(gain[0], Complex64::new(7.0, 7.0));
 }

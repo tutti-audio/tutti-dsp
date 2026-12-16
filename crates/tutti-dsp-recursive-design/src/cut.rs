@@ -2,12 +2,14 @@ use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, SampleRate};
 
 use crate::{
-    Butterworth, ChebyshevI, ChebyshevII, Elliptic, EllipticTolerances, LinkwitzRiley,
-    LinkwitzRileyOrder, Order, PassbandRipple, Response, Sos, StopbandAttenuation,
+    Butterworth, ChebyshevI, ChebyshevII, Elliptic, EllipticTolerances, FilterType, LinkwitzRiley,
+    LinkwitzRileyOrder, Order, PassbandRipple, Sos, StopbandAttenuation,
 };
 
-/// The family and order of a cut filter, a lowpass or a highpass whose cutoff is the one control:
-/// the setting a node declares and persists, as a value.
+/// The kind of low-pass or high-pass filter a [`CutDesign`] designs: a Butterworth, Linkwitz-Riley,
+/// Chebyshev or elliptic family, with its order and, where the family has them, its ripple and
+/// attenuation. "Alignment" is the books' name for the choice of a filter's response family. The
+/// value can be stored in a preset.
 ///
 /// The cutoff is `-3.01 dB` for a Butterworth filter, `-6.02 dB` for a Linkwitz-Riley one, the
 /// passband edge of a Chebyshev I or an elliptic one and the stopband edge of a Chebyshev II one.
@@ -44,21 +46,24 @@ pub enum CutAlignment {
     },
 }
 
-/// A highpass or a lowpass of an [`alignment`](CutAlignment): the design a cutoff control drives.
+/// A high-pass or a low-pass of an [`alignment`](CutAlignment): the design a cutoff control drives.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_recursive_design::{CutAlignment, CutDesign, Order, Response};
+/// use tutti_dsp_recursive_design::{CutAlignment, CutDesign, Order, FilterType};
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// // A fourth-order Butterworth highpass, 24 dB an octave, at 80 Hz.
 /// let alignment = CutAlignment::Butterworth(Order::new(4).unwrap());
-/// let cut = CutDesign::new(Response::HighPass, alignment).unwrap();
+/// let cut = CutDesign::new(FilterType::HighPass, alignment).unwrap();
+/// assert_eq!(cut.alignment(), alignment);
 /// assert_eq!(cut.design(Hz::new(80.0), SampleRate::HZ_48000).unwrap().len(), 2);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CutDesign {
+    filter_type: FilterType,
+    alignment: CutAlignment,
     family: Family,
 }
 
@@ -73,28 +78,47 @@ enum Family {
 }
 
 impl CutDesign {
-    /// The `alignment` as a `response`; `None` for an elliptic alignment whose transition is too
-    /// narrow for [`Elliptic::new`] to place.
-    #[must_use]
-    pub fn new(response: Response, alignment: CutAlignment) -> Option<Self> {
+    /// Creates the `alignment` as a `filter_type`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Elliptic::new`], for an elliptic alignment whose transition is too narrow
+    /// for it to place.
+    pub fn new(filter_type: FilterType, alignment: CutAlignment) -> Result<Self, DesignError> {
         let family = match alignment {
             CutAlignment::Butterworth(order) => {
-                Family::Butterworth(Butterworth::new(response, order))
+                Family::Butterworth(Butterworth::new(filter_type, order))
             }
             CutAlignment::LinkwitzRiley(order) => {
-                Family::LinkwitzRiley(LinkwitzRiley::new(response, order))
+                Family::LinkwitzRiley(LinkwitzRiley::new(filter_type, order))
             }
             CutAlignment::ChebyshevI { order, ripple } => {
-                Family::ChebyshevI(ChebyshevI::new(response, order, ripple))
+                Family::ChebyshevI(ChebyshevI::new(filter_type, order, ripple))
             }
             CutAlignment::ChebyshevII { order, attenuation } => {
-                Family::ChebyshevII(ChebyshevII::new(response, order, attenuation))
+                Family::ChebyshevII(ChebyshevII::new(filter_type, order, attenuation))
             }
             CutAlignment::Elliptic { order, tolerances } => {
-                Family::Elliptic(Elliptic::new(response, order, tolerances)?)
+                Family::Elliptic(Elliptic::new(filter_type, order, tolerances)?)
             }
         };
-        Some(Self { family })
+        Ok(Self {
+            filter_type,
+            alignment,
+            family,
+        })
+    }
+
+    /// Whether the filter is a low-pass or a high-pass.
+    #[must_use]
+    pub const fn filter_type(&self) -> FilterType {
+        self.filter_type
+    }
+
+    /// The family and order.
+    #[must_use]
+    pub const fn alignment(&self) -> CutAlignment {
+        self.alignment
     }
 
     /// The design at `cutoff` and `rate`.

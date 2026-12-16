@@ -220,3 +220,26 @@ fn the_state_reads_back_its_word() {
     assert_eq!(y, 1.0);
     assert_eq!(state.get(), 0.25 * 2.0 + 0.5 * 1.0);
 }
+
+/// `distance` is the sum of the absolute changes of the three coefficients, so a ramp by a rate
+/// counts the steps a set takes, and it is not finite when a coefficient is not.
+#[test]
+fn the_distance_is_the_sum_of_the_coefficient_changes() {
+    let from = FirstOrder::<f64> {
+        b0: 0.5,
+        b1: 0.25,
+        a1: -0.5,
+    };
+    let to = FirstOrder::<f64> {
+        b0: 0.75,
+        b1: -0.25,
+        a1: 0.25,
+    };
+    // 0.25 + 0.5 + 0.75.
+    assert_eq!(from.distance(&to), 1.5);
+    assert_eq!(to.distance(&from), 1.5);
+    assert_eq!(from.distance(&from), 0.0);
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert!(!from.distance(&FirstOrder { a1: bad, ..to }).is_finite());
+    }
+}

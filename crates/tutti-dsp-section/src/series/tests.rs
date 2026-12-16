@@ -217,3 +217,40 @@ fn a_parallel_that_grows_again_starts_the_regained_sections_from_silence() {
         assert_eq!(got, want, "frame {n}");
     }
 }
+
+/// `distance` of two series of one length is the sum over the sections; of two of different
+/// lengths, the sections the shorter lacks count from the identity. A parallel does the same.
+#[test]
+fn the_distance_sums_the_sections_and_counts_a_missing_one_from_the_identity() {
+    let a = FirstOrder::<f64> {
+        b0: 0.5,
+        b1: 0.0,
+        a1: 0.0,
+    };
+    let b = FirstOrder::<f64> {
+        b0: 0.25,
+        b1: 0.25,
+        a1: 0.0,
+    };
+    let (mut one, mut two) = (Series::<FirstOrder<f64>, 3>::new(), Series::new());
+    one.push(a).unwrap();
+    two.push(b).unwrap();
+    // 0.25 + 0.25.
+    assert_eq!(one.distance(&two), 0.5);
+    two.push(b).unwrap();
+    // The second section of `two` against the identity (b0 = 1): 0.75 + 0.25.
+    assert_eq!(one.distance(&two), 0.5 + 1.0);
+    assert_eq!(two.distance(&one), 1.5);
+    assert_eq!(two.distance(&two), 0.0);
+
+    let (mut p, mut q) = (Parallel::<FirstOrder<f64>, 3>::new(), Parallel::new());
+    p.push(a).unwrap();
+    q.push(b).unwrap();
+    assert_eq!(p.distance(&q), 0.5);
+    q.push(b).unwrap();
+    assert_eq!(p.distance(&q), 1.5);
+
+    let mut bad = one;
+    bad.push(FirstOrder { b0: f64::NAN, ..a }).unwrap();
+    assert!(!one.distance(&bad).is_finite());
+}

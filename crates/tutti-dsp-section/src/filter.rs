@@ -8,28 +8,19 @@ use tutti_units::{Latency, Samples, Tail};
 
 use crate::{Section, tail_at};
 
-/// A [`Section`] applied to every channel of a block: one set of coefficients, one state per
-/// channel, and the [`Ramp`] that carries the coefficients from one design to the next.
+/// Applies a [`Section`] to every channel of a block, with smooth changes of its coefficients.
 ///
-/// The filter owns the ramp (Julius O. Smith, *Introduction to Digital Filters*, "Linear
-/// Time-Varying Filters"), so a node never smooths a value the filter smooths. [`retarget`]
-/// aims the coefficients at a new design; they reach it in the `steps` the filter was built with
-/// and move the same way however the stream is cut into blocks, because step `k` of `n` is read
-/// in closed form from the two ends.
-///
-/// A coefficient set that moves every few frames is not stable because each frozen set is: a
-/// direct-form section ([`FirstOrder`](crate::FirstOrder), [`SecondOrder`](crate::SecondOrder))
-/// can diverge under a fast retarget, so a modulated or high-`Q` filter runs
-/// [`SvfCoefficients`](crate::SvfCoefficients).
-///
-/// An `f32` section settles in a subnormal limit cycle rather than at zero; the caller's
-/// flush-to-zero (`flush_denormals::with_no_denormals`) keeps it fast. A low cutoff at a high
-/// rate wants `f64` or an SVF, as the crate documentation says.
+/// One set of coefficients, one state per channel, and the [`Ramp`] that carries the coefficients
+/// from one design to the next. The filter owns the ramp, so the caller must not smooth the same
+/// coefficients a second time. [`retarget`] aims the coefficients at a new design; they reach it
+/// in the `steps` the filter was built with and move the same way however the stream is cut into
+/// blocks, because step `k` of `n` is read in closed form from the two ends.
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
 /// A channel whose state is not finite after a block (a NaN or an infinity in its input reached
-/// the recursion) is reset after that block: the block that wrote it is passed on, and the next
-/// one starts from silence.
+/// the recursion) is reset after that block: the block that wrote it is passed on, so every frame
+/// from the first bad one to the end of that block can be not finite, and the next block starts
+/// from the zero state.
 ///
 /// [`retarget`]: Self::retarget
 ///
@@ -57,6 +48,18 @@ use crate::{Section, tail_at};
 /// // A step through a lowpass settles at its DC gain, 1.
 /// assert!((output[63] - 1.0).abs() < 1e-3);
 /// ```
+///
+/// # Numerical behaviour
+///
+/// A coefficient set that moves every few frames is not stable because each frozen set is: a
+/// direct-form section ([`FirstOrder`](crate::FirstOrder), [`SecondOrder`](crate::SecondOrder))
+/// can diverge under a fast retarget, so a modulated or high-`Q` filter runs
+/// [`SvfCoefficients`](crate::SvfCoefficients).
+///
+/// An `f32` section settles in a subnormal limit cycle rather than at zero, and subnormal
+/// arithmetic is slow on many CPUs. The filter relies on the caller's flush-to-zero (the
+/// `flush_denormals` crate's `with_no_denormals`, in a real-time audio callback) to keep it fast.
+/// A low cutoff at a high rate wants `f64` or an SVF, as the crate documentation says.
 #[derive(Clone, Debug)]
 pub struct Filter<S: Section> {
     width: ChannelCount,
@@ -64,13 +67,14 @@ pub struct Filter<S: Section> {
     states: Box<[S::State]>,
 }
 
-impl<S: Section> Filter<S>
-where
-    S::Sample: Float,
-{
-    /// A silent filter of `width` channels at the design `initial`. A new design reached by
-    /// [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates: build it on the
-    /// control side.
+impl<S: Section> Filter<S> {
+    /// Creates a filter for `width` channels with the coefficients of `initial` and a zero state:
+    /// the filter has seen only zeros. A later [`retarget`](Self::retarget) takes `steps` frames
+    /// to reach its design.
+    ///
+    /// # Real-time
+    ///
+    /// Allocates the states. Call it during setup, not from a real-time audio callback.
     #[must_use]
     pub fn new(width: ChannelCount, initial: S, steps: Samples) -> Self {
         Self {
@@ -86,21 +90,40 @@ where
         self.width
     }
 
-    /// Aims the coefficients at `to`: they move in a line from where they are over the filter's
-    /// `steps`. The state is kept. A `to` that is already the target leaves the ramp as it is, so
-    /// a design sent again every block does not stretch it. No allocation.
+    /// Moves the filter smoothly to the design `to`: the coefficients change in a straight line
+    /// over the filter's `steps` frames, and the state is kept. A `to` that is already the target
+    /// leaves the ramp as it is, so a design sent again every block does not stretch it, and a
+    /// `to` whose coefficients are not finite is ignored. No allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_section::{Filter, FirstOrder};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let low = FirstOrder::<f64>::lowpass(Hz::new(100.0), rate).unwrap();
+    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
+    /// let mut filter = Filter::new(ChannelCount::MONO, low, Samples::new(16));
+    /// filter.retarget(high);
+    /// assert_eq!(filter.target(), high);
+    /// // A coefficient that is not a number leaves the target as it was.
+    /// filter.retarget(FirstOrder { b0: f64::NAN, ..high });
+    /// assert_eq!(filter.target(), high);
+    /// ```
     pub fn retarget(&mut self, to: S) {
-        if to != self.coefficients.target() {
-            self.coefficients.retarget(to);
-        }
+        self.coefficients.retarget(to);
     }
 
-    /// Rests the coefficients on their target now, so a first design sounds whole.
+    /// Moves the coefficients to the target design at once, skipping the ramp. Call it after
+    /// building a filter whose first design should be heard from the first frame.
     pub fn jump_to_target(&mut self) {
         self.coefficients.jump_to_target();
     }
 
-    /// Silences the recursion of every channel. The coefficients keep their target.
+    /// Returns every channel to the zero state, as if the input had always been silent. The
+    /// coefficients keep their target.
     pub fn reset(&mut self) {
         self.states.fill(S::State::default());
     }
@@ -124,10 +147,10 @@ where
         tail_at(&self.target())
     }
 
-    /// How long the filter would ring at the `design` it has not been aimed at: [`tail_at`] of
-    /// it, the same figure [`tail`](Self::tail) gives once the filter takes that design. It reads
-    /// only its argument, never the filter's state or ramp, so a node can ask for its
-    /// `Shape::tail` ceiling before [`retarget`](Self::retarget). No allocation.
+    /// Returns the tail [`tail`](Self::tail) would report if the filter were retargeted to
+    /// `design`, without changing the filter: [`tail_at`] of it. It reads only its argument, never
+    /// the filter's state or ramp, so a caller can learn the longest ring-out a range of designs
+    /// can have before it switches the filter to any of them. No allocation.
     ///
     /// # Examples
     ///
@@ -148,9 +171,17 @@ where
     pub fn tail_at(&self, design: &S) -> Tail {
         tail_at(design)
     }
+}
 
-    /// Runs channel `c` of the block's input through the section into channel `c` of its output,
-    /// frame `i` at the coefficients of step `taken + 1 + i` of the ramp. No allocation.
+impl<S: Section> Filter<S>
+where
+    S::Sample: Float,
+{
+    /// Filters one block: channel `c` of the input goes through the section into channel `c` of the
+    /// output. While a retarget is in progress the coefficients advance one step per frame, so the
+    /// output does not depend on how the stream is cut into blocks. No allocation.
+    ///
+    /// See the example on [`Filter`].
     ///
     /// # Errors
     ///

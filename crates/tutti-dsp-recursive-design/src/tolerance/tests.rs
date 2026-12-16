@@ -42,6 +42,6 @@ fn a_stopband_attenuation_keeps_the_range_checked_shape() {
 /// closed value `sqrt(10^0.1 - 1)` at 1 dB.
 #[test]
 fn the_ripple_factor_is_the_power_ratio_minus_one() {
-    assert!((epsilon(Db::new(10.0 * libm::log10(2.0))) - 1.0).abs() < 1e-12);
-    assert!((epsilon(Db::new(1.0)) - libm::sqrt(libm::pow(10.0, 0.1) - 1.0)).abs() < 1e-12);
+    assert!((epsilon(Db::new(10.0 * 2.0_f64.log10())) - 1.0).abs() < 1e-12);
+    assert!((epsilon(Db::new(1.0)) - (10.0_f64.powf(0.1) - 1.0).sqrt()).abs() < 1e-12);
 }

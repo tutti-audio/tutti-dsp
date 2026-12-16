@@ -11,7 +11,7 @@ const RATES: [SampleRate; 6] = [
 ];
 
 /// The bilinear transform `s = (z - 1) / (z + 1)` takes `z = e^(jw)` to `s = j tan(w / 2)`
-/// (Smith, "Bilinear Transformation"): the frequency a filter whose edge is 1 is scaled by to put
+/// (after Smith, "Bilinear A/D Transformation"): the frequency a filter whose edge is 1 is scaled by to put
 /// its edge on `f` is `tan(w / 2)` with `w = 2 pi f / fs`. The figure is checked against the
 /// transform itself, evaluated on the unit circle in complex arithmetic.
 #[test]

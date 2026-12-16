@@ -5,8 +5,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_recursive_design::{
-    Butterworth, Crossover, CrossoverDesign, Elliptic, EllipticTolerances, Order, PassbandRipple,
-    Response, StopbandAttenuation,
+    Butterworth, Crossover, CrossoverDesign, Elliptic, EllipticTolerances, FilterType, Order,
+    PassbandRipple, StopbandAttenuation,
 };
 use tutti_dsp_section::Filter;
 use tutti_units::{Db, Hz, SampleRate, Samples};
@@ -16,7 +16,7 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 
 fn designs(c: &mut Criterion) {
     let mut group = c.benchmark_group("design");
-    let butterworth = Butterworth::new(Response::LowPass, Order::new(8).unwrap());
+    let butterworth = Butterworth::new(FilterType::LowPass, Order::new(8).unwrap());
     group.bench_function("butterworth_8", |b| {
         b.iter(|| {
             butterworth
@@ -29,7 +29,7 @@ fn designs(c: &mut Criterion) {
         StopbandAttenuation::new(Db::new(60.0)).unwrap(),
     )
     .unwrap();
-    let elliptic = Elliptic::new(Response::LowPass, Order::new(8).unwrap(), tolerances).unwrap();
+    let elliptic = Elliptic::new(FilterType::LowPass, Order::new(8).unwrap(), tolerances).unwrap();
     group.bench_function("elliptic_8", |b| {
         b.iter(|| elliptic.design(black_box(Hz::new(1_000.0)), RATE).unwrap());
     });
@@ -38,7 +38,7 @@ fn designs(c: &mut Criterion) {
 
 fn cascades(c: &mut Criterion) {
     let mut group = c.benchmark_group("cascade_512_frames");
-    let sos = Butterworth::new(Response::LowPass, Order::new(8).unwrap())
+    let sos = Butterworth::new(FilterType::LowPass, Order::new(8).unwrap())
         .design(Hz::new(1_000.0), RATE)
         .unwrap();
     let input = [0.25f32; FRAMES];

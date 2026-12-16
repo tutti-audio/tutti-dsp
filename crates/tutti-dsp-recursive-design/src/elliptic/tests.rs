@@ -7,7 +7,7 @@ use tutti_units::Db;
 const RATE: SampleRate = SampleRate::HZ_48000;
 const FC: f64 = 1_000.0;
 const ORDERS: [u8; 8] = [1, 2, 3, 4, 5, 8, 11, 16];
-const RESPONSES: [Response; 2] = [Response::LowPass, Response::HighPass];
+const RESPONSES: [FilterType; 2] = [FilterType::LowPass, FilterType::HighPass];
 
 fn order(n: u8) -> Order {
     Order::new(n).unwrap()
@@ -21,8 +21,8 @@ fn tolerances(ripple_db: f64, attenuation_db: f64) -> EllipticTolerances {
     .unwrap()
 }
 
-fn elliptic(response: Response, n: u8, ripple: f64, attenuation: f64) -> Elliptic {
-    Elliptic::new(response, order(n), tolerances(ripple, attenuation)).unwrap()
+fn elliptic(filter_type: FilterType, n: u8, ripple: f64, attenuation: f64) -> Elliptic {
+    Elliptic::new(filter_type, order(n), tolerances(ripple, attenuation)).unwrap()
 }
 
 /// The passband edge is `-ripple` dB, the stopband edge the design reports is `-attenuation` dB, and
@@ -124,9 +124,9 @@ fn elliptic_zeros_are_at_the_mapped_cd_frequencies() {
 fn elliptic_selectivity_solves_the_degree_equation() {
     for n in ORDERS {
         for (r, a) in [(0.5, 40.0), (1.0, 60.0), (0.1, 90.0), (3.0, 40.0)] {
-            let design = elliptic(Response::LowPass, n, r, a);
+            let design = elliptic(FilterType::LowPass, n, r, a);
             let m = Modulus::new(design.selectivity().get());
-            let eps = |db: f64| libm::sqrt(libm::pow(10.0, db / 10.0) - 1.0);
+            let eps = |db: f64| (10.0_f64.powf(db / 10.0) - 1.0).sqrt();
             let k1 = Modulus::new(eps(r) / eps(a));
             let got = complete_k(m) * complete_k(k1.complement())
                 / (complete_k(m.complement()) * complete_k(k1));
@@ -145,7 +145,7 @@ fn elliptic_selectivity_solves_the_degree_equation() {
 /// `-A` there.
 #[test]
 fn elliptic_meets_a_specification_at_the_order_the_degree_equation_gives() {
-    let eps = |db: f64| libm::sqrt(libm::pow(10.0, db / 10.0) - 1.0);
+    let eps = |db: f64| (10.0_f64.powf(db / 10.0) - 1.0).sqrt();
     for (r, a, edge) in [
         (1.0, 40.0, 1.5),
         (0.5, 60.0, 1.25),
@@ -154,18 +154,17 @@ fn elliptic_meets_a_specification_at_the_order_the_degree_equation_gives() {
     ] {
         let k = Modulus::new(1.0 / edge);
         let k1 = Modulus::new(eps(r) / eps(a));
-        let n = libm::ceil(
-            complete_k(k) * complete_k(k1.complement())
-                / (complete_k(k.complement()) * complete_k(k1)),
-        ) as u8;
-        let stop = mapped(Response::LowPass, edge, FC, RATE);
-        let met = elliptic(Response::LowPass, n, r, a)
+        let n = (complete_k(k) * complete_k(k1.complement())
+            / (complete_k(k.complement()) * complete_k(k1)))
+        .ceil() as u8;
+        let stop = mapped(FilterType::LowPass, edge, FC, RATE);
+        let met = elliptic(FilterType::LowPass, n, r, a)
             .design(Hz::new(FC), RATE)
             .unwrap();
         // Everything past the stopband edge is at or under `-A`, and the passband holds its ripple.
         for step in 0..100 {
             let f = mapped(
-                Response::LowPass,
+                FilterType::LowPass,
                 edge * (1.0 + 0.04 * f64::from(step)),
                 FC,
                 RATE,
@@ -178,7 +177,7 @@ fn elliptic_meets_a_specification_at_the_order_the_degree_equation_gives() {
         }
         assert!(db(&met, stop) <= -a + 1e-7);
         assert!((db(&met, FC) + r).abs() < 1e-8);
-        let short = elliptic(Response::LowPass, n - 1, r, a)
+        let short = elliptic(FilterType::LowPass, n - 1, r, a)
             .design(Hz::new(FC), RATE)
             .unwrap();
         let worst = (0..100)
@@ -186,7 +185,7 @@ fn elliptic_meets_a_specification_at_the_order_the_degree_equation_gives() {
                 db(
                     &short,
                     mapped(
-                        Response::LowPass,
+                        FilterType::LowPass,
                         edge * (1.0 + 0.04 * f64::from(step)),
                         FC,
                         RATE,
@@ -206,7 +205,7 @@ fn elliptic_meets_a_specification_at_the_order_the_degree_equation_gives() {
 #[test]
 fn elliptic_stopband_edge_narrows_with_the_order() {
     let edge = |n| {
-        elliptic(Response::LowPass, n, 1.0, 60.0)
+        elliptic(FilterType::LowPass, n, 1.0, 60.0)
             .stopband_edge(Hz::new(FC), RATE)
             .unwrap()
             .get()
@@ -219,7 +218,7 @@ fn elliptic_stopband_edge_narrows_with_the_order() {
 #[test]
 fn bad_settings_are_refused_by_name() {
     for cutoff in [0.0, -1.0, 24_000.0, 30_000.0, f64::NAN] {
-        let design = elliptic(Response::LowPass, 4, 1.0, 40.0);
+        let design = elliptic(FilterType::LowPass, 4, 1.0, 40.0);
         let hz = Hz::new(cutoff);
         assert!(matches!(
             design.design(hz, RATE),
@@ -236,7 +235,10 @@ fn bad_settings_are_refused_by_name() {
                 PassbandRipple::new(Db::new(r)).unwrap(),
                 StopbandAttenuation::new(Db::new(a)).unwrap()
             ),
-            None
+            Err(DesignError::Tolerances {
+                ripple: Db::new(r),
+                attenuation: Db::new(a)
+            })
         );
     }
 }
@@ -262,8 +264,7 @@ fn every_pole_is_inside_the_unit_circle() {
                     for (r, a) in [(1e-3, 150.0), (20.0, 20.5), (0.1, 60.0), (3.0, 150.0)] {
                         // A transition too narrow for `f64` is not a design: skipped, and pinned by
                         // its own test.
-                        let Some(design) = Elliptic::new(response, order(n), tolerances(r, a))
-                        else {
+                        let Ok(design) = Elliptic::new(response, order(n), tolerances(r, a)) else {
                             continue;
                         };
                         let sos = design.design(Hz::new(fc), rate).unwrap();
@@ -322,9 +323,18 @@ fn the_direct_and_state_variable_forms_have_one_response() {
 /// stated gains to 1e-4 dB, and its poles inside the circle.
 #[test]
 fn a_transition_too_narrow_to_place_is_refused() {
-    assert!(Elliptic::new(Response::LowPass, order(16), tolerances(20.0, 20.5)).is_none());
-    assert!(Elliptic::new(Response::HighPass, order(15), tolerances(1.0, 3.0)).is_none());
-    assert!(Elliptic::new(Response::LowPass, order(16), tolerances(0.1, 0.5)).is_none());
+    for (filter_type, n, ripple, attenuation) in [
+        (FilterType::LowPass, 16, 20.0, 20.5),
+        (FilterType::HighPass, 15, 1.0, 3.0),
+        (FilterType::LowPass, 16, 0.1, 0.5),
+    ] {
+        let refused = Elliptic::new(filter_type, order(n), tolerances(ripple, attenuation));
+        assert!(
+            matches!(refused, Err(DesignError::Selectivity { selectivity, max })
+                if max == Elliptic::MAX_SELECTIVITY && selectivity >= max),
+            "{n} {ripple} {attenuation}: {refused:?}"
+        );
+    }
     for n in 1..=16u8 {
         for r in [1e-3, 0.01, 0.1, 1.0, 3.0, 10.0, 20.0] {
             for a in [0.5, 1.0, 3.0, 10.0, 20.5, 25.0, 40.0, 60.0, 90.0, 150.0] {
@@ -334,10 +344,10 @@ fn a_transition_too_narrow_to_place_is_refused() {
                 ) else {
                     continue;
                 };
-                let Some(t) = EllipticTolerances::new(ripple, attenuation) else {
+                let Ok(t) = EllipticTolerances::new(ripple, attenuation) else {
                     continue;
                 };
-                let Some(design) = Elliptic::new(Response::LowPass, order(n), t) else {
+                let Ok(design) = Elliptic::new(FilterType::LowPass, order(n), t) else {
                     continue;
                 };
                 let sos = design.design(Hz::new(FC), RATE).unwrap();
@@ -354,4 +364,15 @@ fn a_transition_too_narrow_to_place_is_refused() {
             }
         }
     }
+}
+
+/// The getters return what the constructor took.
+#[test]
+fn the_getters_return_the_constructors_arguments() {
+    let t = tolerances(0.5, 60.0);
+    let design = Elliptic::new(FilterType::HighPass, order(6), t).unwrap();
+    assert_eq!(
+        (design.filter_type(), design.order(), design.tolerances()),
+        (FilterType::HighPass, order(6), t)
+    );
 }

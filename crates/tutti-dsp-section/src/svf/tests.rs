@@ -225,12 +225,25 @@ fn a_design_from_its_parts_is_the_named_response_and_refuses_what_cannot_be_stab
     let rate = SampleRate::HZ_48000;
     let g = crate::design::prewarp(Hz::new(700.0), rate).unwrap();
     let k = 1.0 / 3.0;
+    let parts = SvfParts {
+        g,
+        k,
+        m0: 0.0,
+        m1: 0.0,
+        m2: 1.0,
+    };
     assert_eq!(
-        Svf::<f64>::from_parts(g, k, 0.0, 0.0, 1.0).unwrap(),
+        Svf::<f64>::from_parts(parts).unwrap(),
         Svf::lowpass(Hz::new(700.0), q(3.0), rate).unwrap()
     );
     assert_eq!(
-        Svf::<f64>::from_parts(g, k, 1.0, -k, -1.0).unwrap(),
+        Svf::<f64>::from_parts(SvfParts {
+            m0: 1.0,
+            m1: -k,
+            m2: -1.0,
+            ..parts
+        })
+        .unwrap(),
         Svf::highpass(Hz::new(700.0), q(3.0), rate).unwrap()
     );
     for (g, k) in [
@@ -241,12 +254,19 @@ fn a_design_from_its_parts_is_the_named_response_and_refuses_what_cannot_be_stab
         (g, -k),
         (g, f64::INFINITY),
     ] {
+        let refused = Svf::<f64>::from_parts(SvfParts { g, k, ..parts });
         assert!(
-            Svf::<f64>::from_parts(g, k, 0.0, 0.0, 1.0).is_none(),
-            "{g} {k}"
+            matches!(refused, Err(DesignError::Integrator { .. })),
+            "{g} {k}: {refused:?}"
         );
     }
-    assert!(Svf::<f64>::from_parts(g, k, 0.0, f64::NAN, 1.0).is_none());
+    for weight in [f64::NAN, f64::INFINITY] {
+        let refused = Svf::<f64>::from_parts(SvfParts {
+            m1: weight,
+            ..parts
+        });
+        assert_eq!(refused, Err(DesignError::Mix), "{weight}");
+    }
 }
 
 #[test]
@@ -336,4 +356,37 @@ fn the_state_reads_back_its_integrators() {
     assert_eq!(state.get(), [0.0, 0.0]);
     set.tick(&mut state, 2.0);
     assert_eq!(state.get(), [1.0, 0.5]);
+}
+
+/// `distance` is the sum of the absolute changes of the six coefficients, and it is not finite
+/// when a coefficient is not.
+#[test]
+fn the_distance_is_the_sum_of_the_coefficient_changes() {
+    let from = SvfCoefficients::<f64> {
+        d: 0.5,
+        a2: 0.25,
+        a3: 0.125,
+        m0: 0.0,
+        m1: 0.5,
+        m2: 1.0,
+    };
+    let to = SvfCoefficients::<f64> {
+        d: 0.25,
+        a2: 0.5,
+        a3: 0.125,
+        m0: 1.0,
+        m1: -0.5,
+        m2: 0.5,
+    };
+    // 0.25 + 0.25 + 0 + 1 + 1 + 0.5.
+    assert_eq!(from.distance(&to), 3.0);
+    assert_eq!(to.distance(&from), 3.0);
+    assert_eq!(from.distance(&from), 0.0);
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert!(
+            !from
+                .distance(&SvfCoefficients { m2: bad, ..to })
+                .is_finite()
+        );
+    }
 }

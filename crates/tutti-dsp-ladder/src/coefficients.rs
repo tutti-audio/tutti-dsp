@@ -1,18 +1,19 @@
 //! [`LadderCoefficients`], the set a ladder's recurrence runs on, and [`LadderState`], its four
-//! integrator words.
+//! stored integrator values.
 
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_nonlinear::{Curve, NEWTON_CAP, newton};
-use tutti_dsp_section::{DesignError, Section};
+use tutti_dsp_section::{DesignError, Section, prewarp};
 use tutti_units::{Db, Drive, Hz, Real, SampleRate, Tail};
 
 use crate::{LadderControls, LadderSaturation, LadderType};
 
-/// The four integrator words of a ladder on one channel, silent when built.
+/// The four stored integrator values of a ladder for one channel. `Default` is the zero state: the
+/// filter has seen only zeros.
 ///
-/// Word `n` is the state `s` of the trapezoidal stage `n + 1`: the stage's output is `y = s + G (a -
-/// s)` for the input `a`, and the word moves to `y + G (a - s)`.
+/// Value `n` is the state `s` of the trapezoidal stage `n + 1`: the stage's output is `y = s + G (a -
+/// s)` for the input `a`, and the value moves to `y + G (a - s)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LadderState<F>([F; 4]);
 
@@ -23,34 +24,23 @@ impl<F: Real> Default for LadderState<F> {
 }
 
 impl<F: Real> LadderState<F> {
-    /// The four words, first stage first.
+    /// Returns the four stored values, first stage first.
     #[must_use]
     pub fn get(&self) -> [F; 4] {
         self.0
     }
 }
 
-/// The set a ladder's recurrence reads: the stage gain, the loop gain, the gain into the loop, the
-/// tap and where it saturates.
+/// The coefficients that [`Ladder`](crate::Ladder) runs on, for one design. Build one with
+/// [`new`](Self::new) and filter one sample at a time with [`tick`](Self::tick), for example in a
+/// polyphonic synthesizer with one ladder per voice.
 ///
-/// The fields are public: a set with no relation between them still runs, and a voice engine that
-/// gives each voice a cutoff of its own builds the sets by hand or by [`new`](Self::new), `Copy`s
-/// them, and calls [`tick`](Self::tick) per voice. A blend of two sets
+/// A set holds the stage gain, the loop gain, the gain into the loop, the tap and where it
+/// saturates. The fields are public: a set with no relation between them still runs, and a
+/// synthesizer that gives each voice a cutoff of its own builds the sets by hand or by
+/// [`new`](Self::new), copies them, and calls [`tick`](Self::tick) per voice. A blend of two sets
 /// ([`Lerp`]) blends the three numbers linearly and takes the tap
 /// and the saturation of the target, so the tap changes at once.
-///
-/// One stage is the trapezoidal one-pole of Zavalishin, *The Art of VA Filter Design*, section 3.6,
-/// `y = s + G (a - s)`, `s' = y + G (a - s)`, with the stage gain `G = g / (1 + g)` of the
-/// prewarped `g = tan(pi fc / fs)` (section 3.8). The stage keeps the integrator pair of section 3.6
-/// and is not a [`FirstOrder`](tutti_dsp_section::FirstOrder) in transposed form: both are the
-/// trapezoidal rule, but the increment `G (a - s)` is exact for a small `G`, where the direct form
-/// rounds its pole `1 - 2 G` to the float's last place. An `f32` ladder at 5 Hz and 192 kHz at
-/// resonance 0 reads `-1/4` at its cutoff to `2.5e-10` of a sine of `1e-3`; four `FirstOrder`
-/// low-passes in `f32` read it to `1.3e-8`.
-///
-/// The loop is closed with no unit delay (section 3.9, zero-delay feedback): each stage is affine
-/// in its input, so `y4 = G^4 u + S` with `S = (1 - G) (G^3 s1 + G^2 s2 + G s3 + s4)` and the
-/// linear loop `u = x - k y4` solves to `u = (x - k S) / (1 + k G^4)`.
 ///
 /// # Examples
 ///
@@ -71,6 +61,21 @@ impl<F: Real> LadderState<F> {
 /// let settled = (0..2_000).map(|_| ladder.tick(&mut state, 1.0)).last().unwrap();
 /// assert!((settled - 1.0).abs() < 1e-12);
 /// ```
+///
+/// # Numerical behaviour
+///
+/// One stage is the trapezoidal one-pole of Zavalishin, *The Art of VA Filter Design*, section 3.6,
+/// `y = s + G (a - s)`, `s' = y + G (a - s)`, with the stage gain `G = g / (1 + g)` of the
+/// prewarped `g = tan(pi fc / fs)` (section 3.8). The stage keeps the integrator pair of section 3.6
+/// and is not a [`FirstOrder`](tutti_dsp_section::FirstOrder) in transposed form: both are the
+/// trapezoidal rule, but the increment `G (a - s)` is exact for a small `G`, where the direct form
+/// rounds its pole `1 - 2 G` to the float's last place. An `f32` ladder at 5 Hz and 192 kHz at
+/// resonance 0 reads `-1/4` at its cutoff to `2.5e-10` of a sine of `1e-3`; four `FirstOrder`
+/// low-passes in `f32` read it to `1.3e-8`.
+///
+/// The loop is closed with no unit delay (section 3.9, zero-delay feedback): each stage is affine
+/// in its input, so `y4 = G^4 u + S` with `S = (1 - G) (G^3 s1 + G^2 s2 + G s3 + s4)` and the
+/// linear loop `u = x - k y4` solves to `u = (x - k S) / (1 + k G^4)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LadderCoefficients<F> {
     /// The stage gain `G = g / (1 + g)`, `g = tan(pi fc / fs)`.
@@ -92,7 +97,7 @@ fn tanh<F: Real>(x: F) -> F {
 }
 
 /// The stages from the first stage's input `a0` (before any saturator): the saturated stage inputs
-/// `a`, the stage outputs `y` and the increments `v` (`y = s + v`, the word moving by `v` more).
+/// `a`, the stage outputs `y` and the increments `v` (`y = s + v`, the stored value moving by `v` more).
 struct Chain<F> {
     a: [F; 4],
     y: [F; 4],
@@ -117,7 +122,7 @@ impl<F: Real> Chain<F> {
         Self { a, y, v }
     }
 
-    /// Moves the words on and returns the tap `ty`.
+    /// Moves the stored values on and returns the tap `ty`.
     #[inline(always)]
     fn finish(self, s: &mut [F; 4], ty: LadderType) -> F {
         for ((s, y), v) in s.iter_mut().zip(self.y).zip(self.v) {
@@ -151,12 +156,7 @@ impl<F: Real> LadderCoefficients<F> {
     /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
     /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
     pub fn new(controls: &LadderControls, rate: SampleRate) -> Result<Self, DesignError> {
-        let nyquist = rate.nyquist_scaled(1.0);
-        let cutoff = controls.cutoff;
-        if !(cutoff.get() > 0.0 && cutoff < nyquist) {
-            return Err(DesignError::Cutoff { cutoff, nyquist });
-        }
-        let g = <f64 as Real>::tan(cutoff.to_radians_per_frame(rate).get() / 2.0);
+        let g = prewarp(controls.cutoff, rate)?;
         Ok(Self {
             g1: F::from_design(g / (1.0 + g)),
             k: F::from_design(4.0 * controls.resonance.get()),
@@ -187,22 +187,25 @@ impl<F: Real> LadderCoefficients<F> {
         (x - self.k * tail) / (one + self.k * g2 * g2)
     }
 
-    /// One frame of [`LadderSaturation::Linear`], whatever the set's own saturation is.
+    /// Filters one sample as [`LadderSaturation::Linear`] would, ignoring this set's own
+    /// `saturation`.
     #[inline]
     pub fn tick_linear(&self, state: &mut LadderState<F>, x: F) -> F {
         let u = self.linear_loop(&state.0, x * self.drive);
         Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ty)
     }
 
-    /// One frame of [`LadderSaturation::Input`], whatever the set's own saturation is: the linear
-    /// loop's solution through one `tanh`, which is the first stage's input.
+    /// Filters one sample as [`LadderSaturation::Input`] would, ignoring this set's own
+    /// `saturation`: the linear loop's solution through one `tanh`, which is the first stage's
+    /// input.
     #[inline]
     pub fn tick_input(&self, state: &mut LadderState<F>, x: F) -> F {
         let u = tanh(self.linear_loop(&state.0, x * self.drive));
         Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ty)
     }
 
-    /// One frame of [`LadderSaturation::PerStage`], whatever the set's own saturation is.
+    /// Filters one sample as [`LadderSaturation::PerStage`] would, ignoring this set's own
+    /// `saturation`.
     ///
     /// With `tanh` at every stage input the stage outputs are explicit functions of the loop
     /// variable `u`, and the loop closes on the one scalar equation `F(u) = u - x + k y4(u) = 0`
@@ -328,7 +331,7 @@ impl<F: Real + Lerp> Section for LadderCoefficients<F> {
     }
 
     /// The ring-out of the linearised loop, past which the saturators only lower the loop gain: the
-    /// slowest of the four resonant poles and of the stage pole `1 - 2 G` the loop's gain falls to,
+    /// slowest of the four poles (at resonance 0 they are the stage pole `1 - 2 G` four times),
     /// as a pole repeated four times (so the envelope is `n^3 r^n`), erring long. [`Tail::Unbounded`]
     /// from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
@@ -337,13 +340,7 @@ impl<F: Real + Lerp> Section for LadderCoefficients<F> {
         if self.k >= F::lit(4.0) {
             return Tail::Unbounded;
         }
-        let stage = <f64 as Real>::abs(1.0 - 2.0 * Into::<f64>::into(self.g1));
-        tutti_dsp_section::ring_out(
-            <f64 as Real>::max(self.spectral_radius(), stage),
-            4,
-            0,
-            floor,
-        )
+        tutti_dsp_section::ring_out(self.spectral_radius(), 4, 0, floor)
     }
 }
 

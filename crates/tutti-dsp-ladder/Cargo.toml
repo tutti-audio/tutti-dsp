@@ -23,17 +23,18 @@ tutti-buffers.workspace = true
 # `Lerp`, so a `Ramp` can carry the ladder's coefficients from one design to the next.
 tutti-dsp-interpolation.workspace = true
 # `Section` and `Filter`, which apply a ladder to a block with its coefficient ramp and the reset of
-# a channel a NaN reached; `DesignError`, the refusal of a cutoff; `ring`, the decay of a pole.
+# a channel a NaN reached; `DesignError`, the refusal of a cutoff; `prewarp`, the cutoff's
+# prewarped gain; `tail_at` and `ring_out`, the tail of a design.
 tutti-dsp-section.workspace = true
 # `Curve::Tanh`, the saturator, and `newton` and `NEWTON_CAP`, the capped solve of the per-stage
 # loop.
 tutti-dsp-nonlinear.workspace = true
-# `TAIL_FLOOR`, the level a tail is measured to.
-tutti-dsp-lti.workspace = true
 # `Complex64`, the value of a frequency response and of a pole: it is in the public signature.
 num-complex.workspace = true
 
 [dev-dependencies]
+# `TAIL_FLOOR`, the level the tests measure a tail to.
+tutti-dsp-lti.workspace = true
 # The sine, the DTFT and the tail-cover check the tests share.
 tutti-dsp-fixtures.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.

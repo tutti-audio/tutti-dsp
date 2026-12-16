@@ -10,13 +10,13 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 /// The squared analog tilt `(A^2 x^2 + 1) / (x^2 + A^2)` for `A = 10^(db / 40)`, at the frequency
 /// ratio `x`, as a magnitude.
 fn analog_tilt(db: f64, x: f64) -> f64 {
-    let a2 = libm::pow(10.0, db / 20.0);
-    libm::sqrt((a2 * x * x + 1.0) / (x * x + a2))
+    let a2 = 10.0_f64.powf(db / 20.0);
+    ((a2 * x * x + 1.0) / (x * x + a2)).sqrt()
 }
 
 /// The ratio the bilinear transform prewarped at `fc` gives frequency `f`.
 fn warped(fc: f64, f: f64) -> f64 {
-    libm::tan(PI * f / RATE.get()) / libm::tan(PI * fc / RATE.get())
+    (PI * f / RATE.get()).tan() / (PI * fc / RATE.get()).tan()
 }
 
 fn tilt(fc: f64, db: f64) -> Sos {
@@ -30,7 +30,7 @@ fn the_tilt_is_half_the_gain_down_at_dc_up_at_nyquist_and_unity_at_the_centre() 
     for fc in [30.0f64, 500.0, 4000.0, 15000.0, 23000.0] {
         for db in [-24.0f64, -6.0, 6.0, 24.0] {
             let sos = tilt(fc, db);
-            let half = libm::pow(10.0, db / 40.0);
+            let half = 10.0_f64.powf(db / 40.0);
             let tag = format!("fc {fc} gain {db}");
             assert!(
                 (magnitude(&sos, 0.0) * half - 1.0).abs() < 1e-12,
@@ -149,4 +149,10 @@ fn the_tilt_tail_covers_the_impulse_response() {
             );
         }
     }
+}
+
+/// The getter returns what the constructor took.
+#[test]
+fn the_getter_returns_the_constructors_argument() {
+    assert_eq!(Tilt::new(Db::new(-4.5)).gain(), Db::new(-4.5));
 }

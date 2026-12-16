@@ -1,9 +1,8 @@
-use tutti_units::{Db, Unit};
+use tutti_units::{Db, Real, Unit};
 
-/// The passband ripple of a Chebyshev I or an elliptic filter: above 0 dB and at most 20 dB, the
-/// peak-to-peak deviation of the passband from its maximum (Smith, *Introduction to Digital
-/// Filters*, "Chebyshev and Elliptic Filters"). [`new`](Self::new) refuses what is not a ripple
-/// and never clamps.
+/// The passband ripple of a Chebyshev I or an elliptic filter: above 0 dB and at most 20 dB, how
+/// far the gain may vary in the passband (the peak-to-peak deviation from its maximum).
+/// [`new`](Self::new) refuses what is not a ripple and never clamps.
 ///
 /// ```
 /// use tutti_dsp_recursive_design::PassbandRipple;
@@ -43,7 +42,7 @@ pub struct StopbandAttenuation(Db);
 pub(crate) fn epsilon(db: Db) -> f64 {
     let amplitude = db.to_amplitude().get();
     let power = amplitude * amplitude;
-    libm::sqrt(power - 1.0)
+    <f64 as Real>::sqrt(power - 1.0)
 }
 
 #[cfg(test)]

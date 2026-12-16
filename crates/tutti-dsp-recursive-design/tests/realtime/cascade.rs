@@ -2,7 +2,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_recursive_design::{Butterworth, Order, Response};
+use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
 use tutti_dsp_section::{Filter, Section};
 use tutti_units::{Hz, SampleRate, Samples};
 
@@ -22,7 +22,7 @@ fn process<S: Section<Sample = f32>>(filter: &mut Filter<S>, input: &[f32], outp
 /// a filter that ramps to it allocates nothing, and a NaN in the block is dropped with the state.
 #[test]
 fn a_design_remade_every_block_runs_without_allocating() {
-    let butterworth = Butterworth::new(Response::LowPass, Order::new(8).unwrap());
+    let butterworth = Butterworth::new(FilterType::LowPass, Order::new(8).unwrap());
     let first = butterworth.design(Hz::new(500.0), RATE).unwrap();
     let mut state_variable = Filter::new(
         ChannelCount::STEREO,
@@ -63,20 +63,20 @@ fn every_family_designs_without_allocating() {
     let ripple = PassbandRipple::new(Db::new(1.0)).unwrap();
     let attenuation = StopbandAttenuation::new(Db::new(60.0)).unwrap();
     let tolerances = EllipticTolerances::new(ripple, attenuation).unwrap();
-    let elliptic = Elliptic::new(Response::LowPass, order, tolerances).unwrap();
-    let bell = MatchedBell::new(Q::BUTTERWORTH, Db::new(9.0)).unwrap();
-    let gains = [Db::new(3.0); GraphicBands::MAX_COUNT];
+    let elliptic = Elliptic::new(FilterType::LowPass, order, tolerances).unwrap();
+    let bell = MatchedBell::new(Q::BUTTERWORTH, Db::new(9.0));
+    let gains = [Db::new(3.0); 31];
     assert_no_alloc(|| {
         for round in 0..50 {
             let fc = Hz::new(200.0 + 50.0 * f64::from(round));
-            let _ = ChebyshevI::new(Response::LowPass, order, ripple)
+            let _ = ChebyshevI::new(FilterType::LowPass, order, ripple)
                 .design(fc, RATE)
                 .unwrap();
-            let _ = ChebyshevII::new(Response::HighPass, order, attenuation)
+            let _ = ChebyshevII::new(FilterType::HighPass, order, attenuation)
                 .design(fc, RATE)
                 .unwrap();
             let _ = elliptic.design(fc, RATE).unwrap();
-            let _ = LinkwitzRiley::new(Response::LowPass, LinkwitzRileyOrder::new(12).unwrap())
+            let _ = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(12).unwrap())
                 .design(fc, RATE)
                 .unwrap();
             let sos = bell.design(fc, RATE).unwrap();
@@ -85,4 +85,75 @@ fn every_family_designs_without_allocating() {
             let _ = GraphicBands::ThirdOctave.design(&gains, RATE).unwrap();
         }
     });
+}
+
+/// The methods the other tests leave out allocate nothing: the crossover's setup calls after
+/// `new`, its design's reads, the cascade's reads and its narrowing, the cut design and the
+/// elliptic reads, and a refusal, which is a value.
+#[test]
+fn the_remaining_methods_run_without_allocating() {
+    use tutti_dsp_lti::Lti;
+    use tutti_dsp_recursive_design::{
+        Crossover, CrossoverDesign, CutAlignment, CutDesign, Elliptic, EllipticTolerances,
+        GraphicBands, PassbandRipple, StopbandAttenuation,
+    };
+    use tutti_units::Db;
+
+    let design = |a: f64| CrossoverDesign::new(&[Hz::new(a), Hz::new(4.0 * a)], RATE).unwrap();
+    let mut crossover =
+        Crossover::<f32>::new(ChannelCount::STEREO, design(300.0), Samples::new(16)).unwrap();
+    let order = Order::new(6).unwrap();
+    let ripple = PassbandRipple::new(Db::new(1.0)).unwrap();
+    let attenuation = StopbandAttenuation::new(Db::new(60.0)).unwrap();
+    let tolerances = EllipticTolerances::new(ripple, attenuation).unwrap();
+    let elliptic = Elliptic::new(FilterType::LowPass, order, tolerances).unwrap();
+    let cut = CutDesign::new(
+        FilterType::HighPass,
+        CutAlignment::Elliptic { order, tolerances },
+    )
+    .unwrap();
+    let sos = Butterworth::new(FilterType::LowPass, order)
+        .design(Hz::new(700.0), RATE)
+        .unwrap();
+    let mut checksum = 0.0f64;
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            let a = 200.0 + 5.0 * f64::from(round);
+            crossover.retarget(design(a)).unwrap();
+            crossover.jump_to_target();
+            let d = crossover.target();
+            let _ = (crossover.width(), crossover.outputs(), crossover.latency());
+            let _ = crossover.tail_at(&d);
+            crossover.reset();
+            checksum += d.frequency(1).unwrap().get() + d.spectral_radius() + d.l1_norm();
+            checksum += f64::from(u8::from(d.band(2).is_some()));
+            let _ = (d.bands(), d.rate(), d.latency(), d.outputs());
+            checksum += sos.spectral_radius() + sos.l1_norm() + sos.hinf_norm();
+            let _ = (
+                sos.len(),
+                sos.rate(),
+                sos.is_empty(),
+                sos.sections().count(),
+            );
+            let _ = sos.svf::<f32, 4>().unwrap();
+            let _ = sos.second_order::<f32, 4>().unwrap();
+            // A cascade that does not fit is refused by value.
+            assert!(sos.svf::<f32, 1>().is_err());
+            checksum += elliptic.selectivity().get();
+            checksum += elliptic.stopband_edge(Hz::new(a), RATE).unwrap().get();
+            let _ = (
+                elliptic.order(),
+                elliptic.tolerances(),
+                elliptic.filter_type(),
+            );
+            let _ = cut.design(Hz::new(a), RATE).unwrap();
+            let _ = (cut.alignment(), cut.filter_type());
+            assert!(
+                GraphicBands::Octave
+                    .design(&[Db::new(1.0); 3], RATE)
+                    .is_err()
+            );
+        }
+    });
+    assert!(checksum.is_finite());
 }

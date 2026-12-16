@@ -57,8 +57,9 @@ const OCTAVE: [Hz; 10] = [
 ];
 
 /// The band spacing of a graphic equalizer: the ISO 266 octave or third-octave centres. A graphic
-/// equalizer is a cascade of peaking bells (the Audio EQ Cookbook's, `SecondOrder::peaking`), one
-/// for each band, a gain each; the bank is designed whole so that its sections are one [`Sos`].
+/// equalizer is a cascade of peaking bells (the Audio EQ Cookbook's,
+/// [`SecondOrder::peaking`](tutti_dsp_section::SecondOrder::peaking)), one for each band, a gain
+/// each; the bank is designed whole so that its sections are one [`Sos`].
 ///
 /// # Examples
 ///
@@ -67,10 +68,12 @@ const OCTAVE: [Hz; 10] = [
 /// use tutti_units::{Db, SampleRate};
 ///
 /// // Ten octave bands, the 1 kHz band up 6 dB.
-/// let mut gains = [Db::new(0.0); GraphicBands::MAX_COUNT];
+/// let mut gains = [Db::new(0.0); 10];
 /// gains[5] = Db::new(6.0);
 /// let bank = GraphicBands::Octave.design(&gains, SampleRate::HZ_48000).unwrap();
 /// assert_eq!(bank.len(), 10);
+/// // A gain for every band, and no more.
+/// assert!(GraphicBands::Octave.design(&gains[..9], SampleRate::HZ_48000).is_err());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -82,9 +85,6 @@ pub enum GraphicBands {
 }
 
 impl GraphicBands {
-    /// The most bands of any spacing: the third-octave ones.
-    pub const MAX_COUNT: usize = THIRD_OCTAVE.len();
-
     /// The nominal centre of each band, lowest first.
     #[must_use]
     pub const fn centres(self) -> &'static [Hz] {
@@ -101,7 +101,8 @@ impl GraphicBands {
     }
 
     /// The quality factor of every band: `Q = 1 / (2 sinh(ln(2) / 2 * BW))` of a bandwidth `BW` of
-    /// one band's spacing in octaves (1 or 1/3), the Audio EQ Cookbook's bandwidth-to-`Q` relation.
+    /// one band's spacing in octaves (1 or 1/3), the analog form of the Audio EQ Cookbook's
+    /// bandwidth-to-`Q` relation (without its `w0 / sin w0` factor).
     #[must_use]
     pub fn q(self) -> Q {
         let octaves = match self {
@@ -111,27 +112,31 @@ impl GraphicBands {
         Q::clamped(1.0 / (2.0 * libm::sinh(LN_2 / 2.0 * octaves)))
     }
 
-    /// Designs the bank at `rate`: one peaking bell per band, band `i` with `gains[i]` (the gains
-    /// past [`count`](Self::count) are not read). A band whose centre is not below Nyquist is a
-    /// wire, so the section count is the band count at every rate.
+    /// Designs the bank at `rate`: one peaking bell per band, band `i` with `gains[i]`, lowest
+    /// band first. A band whose centre is not below Nyquist is the identity, so the section count
+    /// is the band count at every rate.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Gain`] for a gain that is read and is not finite or is beyond `MAX_GAIN`
-    /// either way.
-    pub fn design(
-        self,
-        gains: &[Db; Self::MAX_COUNT],
-        rate: SampleRate,
-    ) -> Result<Sos, DesignError> {
+    /// [`DesignError::Count`] if `gains` is not [`count`](Self::count) long,
+    /// [`DesignError::Gain`] for a gain that is not finite or is beyond
+    /// [`MAX_GAIN`](tutti_dsp_section::MAX_GAIN) either way, and [`DesignError::Unstable`] if a
+    /// band designs a section that is not stable.
+    pub fn design(self, gains: &[Db], rate: SampleRate) -> Result<Sos, DesignError> {
+        if gains.len() != self.count() {
+            return Err(DesignError::Count {
+                expected: self.count(),
+                got: gains.len(),
+            });
+        }
         let q = self.q();
         let mut sos = Sos::new(rate);
         for (&centre, &gain) in self.centres().iter().zip(gains) {
             let stage = if prewarp(centre, rate).is_ok() {
                 let direct = SecondOrder::<f64>::peaking(centre, q, gain, rate)?;
-                Stage::of_direct(direct).ok_or(DesignError::Gain(gain))?
+                Stage::of_direct(direct).ok_or(DesignError::Unstable)?
             } else {
-                Stage::WIRE
+                Stage::IDENTITY
             };
             sos.push(stage);
         }

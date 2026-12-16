@@ -15,17 +15,16 @@ fn q(value: f64) -> Q {
 
 /// The analog bell `(s^2 + s A/Q + 1) / (s^2 + s / (A Q) + 1)` at `s = j f / fc`, in dB.
 fn analog_bell_db(fc: f64, q: f64, db: f64, f: f64) -> f64 {
-    let a = libm::pow(10.0, db / 40.0);
+    let a = 10.0_f64.powf(db / 40.0);
     let x = f / fc;
     let off = 1.0 - x * x;
     let num = off * off + (a * x / q).powi(2);
     let den = off * off + (x / (a * q)).powi(2);
-    10.0 * libm::log10(num / den)
+    10.0 * (num / den).log10()
 }
 
 fn bell(fc: f64, qv: f64, db: f64) -> Sos {
     MatchedBell::new(q(qv), Db::new(db))
-        .unwrap()
         .design(Hz::new(fc), RATE)
         .unwrap()
 }
@@ -107,8 +106,8 @@ fn the_bilinear_bell_leaves_every_bound_the_matched_bell_holds() {
                     .map(|i| f64::from(i) * 100.0)
                     .take_while(|f| *f <= 0.9 * RATE.get() / 2.0)
                     .map(|f| {
-                        let got = 20.0
-                            * libm::log10(section.response(Hz::new(f), RATE).norm_sqr().sqrt());
+                        let got =
+                            20.0 * (section.response(Hz::new(f), RATE).norm_sqr().sqrt()).log10();
                         (got - analog_bell_db(fc, qv, db, f)).abs()
                     })
                     .fold(0.0, f64::max)
@@ -121,7 +120,7 @@ fn the_bilinear_bell_leaves_every_bound_the_matched_bell_holds() {
     }
 }
 
-/// A bell of 0 dB is a wire: its numerator is its denominator to 1e-12 (the closed form reaches it
+/// A bell of 0 dB is the identity: its numerator is its denominator to 1e-12 (the closed form reaches it
 /// through a square root).
 #[test]
 fn a_bell_of_zero_gain_is_the_identity() {
@@ -226,9 +225,7 @@ fn a_bell_up_to_the_limit_of_the_gain_is_stable_and_has_its_gain() {
 #[test]
 fn the_design_refuses_what_the_rate_or_the_range_cannot_take() {
     for centre in [24000.0f64, 30000.0, 0.0, -10.0, f64::NAN] {
-        let err = MatchedBell::new(q(1.0), Db::new(6.0))
-            .unwrap()
-            .design(Hz::new(centre), RATE);
+        let err = MatchedBell::new(q(1.0), Db::new(6.0)).design(Hz::new(centre), RATE);
         assert!(
             matches!(err, Err(DesignError::Cutoff { nyquist, .. }) if nyquist == Hz::new(24000.0)),
             "bell {centre}: {err:?}"
@@ -244,14 +241,27 @@ fn the_design_refuses_what_the_rate_or_the_range_cannot_take() {
         f64::NAN,
         f64::INFINITY,
     ] {
-        assert_eq!(MatchedBell::new(q(1.0), Db::new(gain)), None, "bell {gain}");
+        let refused = MatchedBell::new(q(1.0), Db::new(gain)).design(Hz::new(1_000.0), RATE);
+        assert!(
+            matches!(refused, Err(DesignError::Gain(g)) if g.get().to_bits() == gain.to_bits()),
+            "bell {gain}: {refused:?}"
+        );
     }
     for gain in [limit, -limit] {
         assert!(
-            MatchedBell::new(q(1.0), Db::new(gain)).is_some(),
+            MatchedBell::new(q(1.0), Db::new(gain))
+                .design(Hz::new(1_000.0), RATE)
+                .is_ok(),
             "bell {gain}"
         );
     }
+}
+
+/// The getters return what the constructor took.
+#[test]
+fn the_getters_return_the_constructors_arguments() {
+    let bell = MatchedBell::new(q(2.5), Db::new(-7.0));
+    assert_eq!((bell.q(), bell.gain()), (q(2.5), Db::new(-7.0)));
 }
 
 /// The bell rings no longer than its tail says: the declared tail covers the last frame of an `f64`
@@ -322,9 +332,8 @@ fn the_narrowest_boost_has_a_tail_as_long_as_its_ring() {
     let (c1, c0) = (b.b1 - b.b0 * b.a1, b.b2 - b.b0 * b.a2);
     let residues = ((p1 * c1 + c0).norm_sqr().sqrt() + (p2 * c1 + c0).norm_sqr().sqrt())
         / (p1 - p2).norm_sqr().sqrt();
-    let analytic = 1.0 + libm::ceil(libm::log(1e-3 * peak / residues) / libm::log(r)).max(0.0);
-    let quarter_period =
-        libm::ceil(core::f64::consts::TAU / libm::fabs(libm::atan2(p1.im, p1.re)) / 4.0);
+    let analytic = 1.0 + ((1e-3 * peak / residues).ln() / r.ln()).ceil().max(0.0);
+    let quarter_period = (core::f64::consts::TAU / (p1.im.atan2(p1.re)).abs() / 4.0).ceil();
     assert!(
         last as f64 <= analytic,
         "the ring {last} is past its bound {analytic}"

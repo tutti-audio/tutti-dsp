@@ -1,14 +1,15 @@
-//! The Moog ladder filter, after Vadim Zavalishin, *The Art of VA Filter Design*, chapter 5
-//! ("Ladder filter"), with the zero-delay feedback of section 3.9 and the nonlinear loop of
-//! sections 6.4 and 6.5.
+//! A model of the Moog transistor-ladder filter: a four-pole resonant low-pass or high-pass whose
+//! cutoff and resonance can change every sample without clicks. After Vadim Zavalishin, *The Art of
+//! VA Filter Design*, chapter 5 ("Ladder filter"), with the zero-delay feedback of section 3.9
+//! and the nonlinear loop of sections 6.4 and 6.5.
 //!
 //! - [`Ladder`] applies a ladder to the channels of a block, carrying its coefficients from one
 //!   design to the next on a ramp it owns. [`LadderControls`] says what to design: the tap
 //!   ([`LadderType`], the 12 and 24 dB low-pass and high-pass), the cutoff, the resonance, the drive
 //!   and where the saturators sit ([`LadderSaturation`]).
 //! - [`LadderCoefficients`] and [`LadderState`] are what a [`tick`](LadderCoefficients::tick) runs
-//!   on, public for a voice engine that runs one ladder per voice: the coefficients are `Copy`,
-//!   built by [`LadderCoefficients::new`] in a few operations, and the state is four floats.
+//!   on, public so that a polyphonic synthesizer can keep one ladder per voice: the coefficients
+//!   are `Copy`, cheap to build with [`LadderCoefficients::new`], and the state is four floats.
 //!
 //! Four trapezoidal one-pole stages are closed in a loop of gain `k = 4 resonance` with no unit
 //! delay, so the filter is the bilinear image, prewarped at the cutoff, of the analog ladder `1 /
@@ -20,8 +21,10 @@
 //! `tutti-dsp-nonlinear`'s capped Newton iteration.
 //!
 //! A [`Ladder`] renders the same bits however the stream is cut into blocks, resets a channel whose
-//! state a NaN or an infinity has reached, and allocates nothing after it is built. The crate is
-//! `no_std`, and uses `alloc` for the per-channel states.
+//! state a NaN or an infinity has reached, and allocates nothing after it is built. An `f32`
+//! ladder settles in a subnormal limit cycle and relies on the caller's flush-to-zero (the
+//! `flush_denormals` crate's `with_no_denormals`), as the filters of `tutti-dsp-section` do. The
+//! crate is `no_std`, and uses `alloc` for the per-channel states.
 //!
 //! # Examples
 //!

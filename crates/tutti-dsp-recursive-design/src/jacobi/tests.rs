@@ -37,10 +37,10 @@ fn jacobi_functions_at_zero_modulus_are_the_circular_ones() {
     for step in 0..40 {
         let u = 0.2 * f64::from(step);
         let (sn, cn, dn) = sn_cn_dn(u, m);
-        assert!((sn - libm::sin(u)).abs() < 1e-14, "u {u}");
-        assert!((cn - libm::cos(u)).abs() < 1e-14, "u {u}");
+        assert!((sn - u.sin()).abs() < 1e-14, "u {u}");
+        assert!((cn - u.cos()).abs() < 1e-14, "u {u}");
         assert!((dn - 1.0).abs() < 1e-15, "u {u}");
-        assert!((cd(u, m) - libm::cos(u)).abs() < 1e-14, "u {u}");
+        assert!((cd(u, m) - u.cos()).abs() < 1e-14, "u {u}");
     }
 }
 
@@ -69,7 +69,7 @@ fn incomplete_k_is_the_inverse_of_sn() {
         for step in 1..20 {
             let phi = f64::from(step) * PI / 40.0;
             let (sn, _, _) = sn_cn_dn(incomplete_k(phi, m), m);
-            assert!((sn - libm::sin(phi)).abs() < 1e-12, "k {k} phi {phi}");
+            assert!((sn - phi.sin()).abs() < 1e-12, "k {k} phi {phi}");
         }
     }
 }
@@ -79,7 +79,7 @@ fn incomplete_k_is_the_inverse_of_sn() {
 fn the_modulus_of_a_nome_has_that_nome() {
     for q in [1e-6, 0.01, 0.2, 0.6, 0.9] {
         let m = Modulus::from_nome(q);
-        let back = libm::exp(-PI * complete_k(m.complement()) / complete_k(m));
+        let back = (-PI * complete_k(m.complement()) / complete_k(m)).exp();
         assert!((back - q).abs() < 1e-12 * q.max(1e-3), "q {q}: {back}");
     }
 }

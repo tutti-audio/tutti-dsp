@@ -1,4 +1,4 @@
-//! [`FirstOrder`], the first-order section, and [`FirstOrderState`], its one delayed word.
+//! [`FirstOrder`], the first-order section, and [`FirstOrderState`], its one stored value.
 
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
@@ -9,14 +9,13 @@ use crate::design::{DesignError, half_gain, prewarp, unit_delay};
 use crate::tail::ring_out;
 
 /// The first-order section `H(z) = (b0 + b1 z^-1) / (1 + a1 z^-1)`, in transposed direct form II
-/// (Julius O. Smith, *Introduction to Digital Filters*, "Implementation Structures"), and the
-/// design of each first-order response the book names ("Elementary Filter Sections", "DC
-/// Blocker", "Allpass Filter Sections", "Low and High Shelf Filters").
+/// (after Julius O. Smith, *Introduction to Digital Filters*), with a constructor for each
+/// first-order response: the lowpass, highpass, allpass, DC blocker and shelves.
 ///
 /// The coefficients are plain data: a response is a constructor, and every constructor returns
 /// this type. A design is solved in `f64` and narrowed to `F` once. The lowpass, the highpass,
 /// the allpass and the shelves are the bilinear transform of the analog prototype with its
-/// corner prewarped to the cutoff (Zavalishin, *The Art of VA Filter Design*, sections 3.6 to
+/// corner prewarped to the cutoff (after Zavalishin, *The Art of VA Filter Design*, sections 3.6 to
 /// 3.8), so the response passes through the book's figure at the cutoff exactly. The pole of a
 /// design is `-a1` and is inside the unit circle for every design here, so every blend of two
 /// designs ([`Lerp`]) is stable as a frozen filter. A section whose coefficients move every few
@@ -51,7 +50,8 @@ pub struct FirstOrder<F> {
     pub a1: F,
 }
 
-/// The delayed word of a [`FirstOrder`] section on one channel, silent when built.
+/// The one stored value (state variable) of a [`FirstOrder`] section for one channel. `Default`
+/// is the zero state: the filter has seen only zeros.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FirstOrderState<F>(F);
 
@@ -62,7 +62,7 @@ impl<F: Real> Default for FirstOrderState<F> {
 }
 
 impl<F: Real> FirstOrderState<F> {
-    /// The delayed word `s`: the next output is `b0 x + s`.
+    /// Returns the stored value `s`; the next output for input `x` is `b0 * x + s`.
     #[must_use]
     pub fn get(&self) -> F {
         self.0
@@ -151,9 +151,14 @@ impl<F: Real> FirstOrder<F> {
         Ok(Self::solved(1.0, -1.0, -pole))
     }
 
-    /// The low shelf: a gain of `gain` below `cutoff` and 1 above it, joined by the analog
-    /// prototype `(s + A w) / (s + w / A)` with `A = 10^(gain / 40)`, whose gain at the cutoff is
-    /// `A`, half the shelf's decibels. Its gain is `A^2` at DC and 1 at Nyquist.
+    /// Creates a first-order low shelf: it boosts or cuts the frequencies below `cutoff` by `gain`
+    /// and leaves those above it alone. The gain at the cutoff is half of `gain`, in decibels.
+    ///
+    /// The analog prototype is `(s + A w) / (s + w / A)` with `A = 10^(gain / 40)`, whose gain at
+    /// the cutoff is `A`. Its gain is `A^2` at DC and 1 at Nyquist. This puts the cutoff in the
+    /// middle of the slope, the shelf of Zavalishin, *The Art of VA Filter Design*, section 10.2
+    /// (after); the first-order shelf of Smith, *Introduction to Digital Filters*, "Low and High
+    /// Shelf Filters", puts its transition frequency at the pole instead.
     ///
     /// # Errors
     ///
@@ -170,8 +175,12 @@ impl<F: Real> FirstOrder<F> {
         ))
     }
 
-    /// The high shelf: 1 below `cutoff` and a gain of `gain` above it, the analog prototype `(A s
-    /// + w) / (s + A w)` mirrored. Its gain is 1 at DC, `A^2` at Nyquist and `A` at the cutoff.
+    /// Creates a first-order high shelf: it leaves the frequencies below `cutoff` alone and
+    /// boosts or cuts those above it by `gain`. The gain at the cutoff is half of `gain`, in
+    /// decibels.
+    ///
+    /// The analog prototype is `(A s + w) / (s + A w)`, the low shelf mirrored. Its gain is 1 at
+    /// DC, `A^2` at Nyquist and `A` at the cutoff.
     ///
     /// # Errors
     ///

@@ -1,5 +1,5 @@
 //! [`OrthogonalAllPass`], the first-order all-pass as a rotation, and [`OrthogonalAllPassState`], its
-//! word.
+//! one stored value.
 
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
@@ -8,12 +8,12 @@ use crate::design::{DesignError, prewarp};
 use crate::tail::ring_out;
 use crate::{FirstOrder, Section};
 
-/// The first-order all-pass `H(z) = (c + z^-1) / (1 + c z^-1)` as a rotation of its input and its
-/// state: `y = c x + r s` and `s' = r x - c s`, with `r = sqrt(1 - c^2)`.
+/// A first-order all-pass filter that keeps its energy even while its coefficient changes every
+/// sample: `H(z) = (c + z^-1) / (1 + c z^-1)` as a rotation of its input and its state,
+/// `y = c x + r s` and `s' = r x - c s`, with `r = sqrt(1 - c^2)`.
 ///
-/// It has the transfer function of [`FirstOrder::allpass`] (Julius O. Smith, *Introduction to
-/// Digital Filters*, "Allpass Filter Sections"; the book gives that transfer function and does not
-/// name this form), and a state of its own: the matrix `[[c, r], [r, -c]]` is orthogonal, so each
+/// It has the transfer function of [`FirstOrder::allpass`] (after Julius O. Smith, *Introduction to
+/// Digital Filters*; the form is not his), and a state of its own: the matrix `[[c, r], [r, -c]]` is orthogonal, so each
 /// frame keeps `y^2 + s'^2 = x^2 + s^2` **whatever `c` is at that frame**. The direct form
 /// [`FirstOrder::tick`] is an all-pass only while its coefficient holds still. With the coefficient
 /// designed again every frame, an all-pass swept at an audio rate in a feedback loop (a phaser)
@@ -22,7 +22,8 @@ use crate::{FirstOrder, Section};
 /// of the input's.
 ///
 /// The two coefficients are one design, a pair on the unit circle with `r >= 0`: the only way to
-/// make one is [`new`](Self::new) (and [`IDENTITY`](Self::IDENTITY)), so the pair cannot drift off it.
+/// make one is [`new`](Self::new) (and [`IDENTITY`](Self::IDENTITY)), so the pair stays on the unit
+/// circle and the filter stays lossless.
 /// Blending two sections ([`Lerp`]) is a blend of the pairs taken back to the circle, so a
 /// [`Ramp`](tutti_dsp_interpolation::Ramp) between two designs is lossless too.
 ///
@@ -51,7 +52,8 @@ pub struct OrthogonalAllPass<F> {
     r: F,
 }
 
-/// The word `s` of an [`OrthogonalAllPass`] on one channel, silent when built.
+/// The stored value `s` of an [`OrthogonalAllPass`] for one channel. `Default` is the zero state:
+/// the filter has seen only zeros.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrthogonalAllPassState<F>(F);
 
@@ -62,7 +64,7 @@ impl<F: Real> Default for OrthogonalAllPassState<F> {
 }
 
 impl<F: Real> OrthogonalAllPassState<F> {
-    /// The word `s`: the next output is `c x + r s`.
+    /// Returns the stored value `s`; the next output for input `x` is `c * x + r * s`.
     #[must_use]
     pub fn get(&self) -> F {
         self.0
@@ -70,7 +72,7 @@ impl<F: Real> OrthogonalAllPassState<F> {
 }
 
 impl<F: Real> OrthogonalAllPass<F> {
-    /// The section that passes its input unchanged: `c = 1` and `r = 0`, so `H(z) = 1` and the word
+    /// The section that passes its input unchanged: `c = 1` and `r = 0`, so `H(z) = 1` and the state
     /// is never read.
     pub const IDENTITY: Self = Self {
         c: F::ONE,
@@ -123,8 +125,10 @@ impl<F: Real> From<OrthogonalAllPass<F>> for FirstOrder<F> {
 
 impl<F: Real + Lerp> Lerp for OrthogonalAllPass<F> {
     /// Each coefficient blended linearly, then divided by the length of the pair, so the blend is
-    /// on the unit circle again; the ends are the sections themselves. Two sections a half turn apart on the circle (`c = 1` and `c = -1`
-    /// with `r = 0`) blend through nothing, and the blend is then the target.
+    /// on the unit circle again; the ends are the sections themselves.
+    ///
+    /// A blend of two sections that are opposite on the circle (`c = 1` and `c = -1`, with
+    /// `r = 0`) passes through the origin, where no direction exists; the result is then `to`.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         // The ends are the designs, to the bit; the division would round them.
@@ -169,7 +173,7 @@ impl<F: Real + Lerp> Section for OrthogonalAllPass<F> {
     }
 
     fn tail(&self, floor: Db) -> Tail {
-        // With `r = 0` the word is never read: the section is `+-1`.
+        // With `r = 0` the state is never read: the section is `+-1`.
         if self.r == F::ZERO {
             Tail::None
         } else {

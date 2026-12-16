@@ -1,12 +1,12 @@
 //! One second-order stage of a cascade, in the two forms a filter runs.
 
 use num_complex::Complex64;
-use tutti_dsp_section::{SecondOrder, Svf, SvfCoefficients};
+use tutti_dsp_section::{SecondOrder, Svf, SvfCoefficients, SvfParts};
 use tutti_units::{Hz, Real, SampleRate};
 
 /// The state-variable form of a stage: the prewarped integrator gain `g`, the damping `k` and the
 /// mix of the input, the band-pass state and the low-pass state, `m0 + (m1 s + m2) / (s^2 + k s +
-/// 1)` under `s = (z - 1) / (g (z + 1))`: [`Svf::from_parts`]'s arguments.
+/// 1)` under `s = (z - 1) / (g (z + 1))`: the fields of [`SvfParts`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Parts {
     pub(crate) g: f64,
@@ -38,7 +38,7 @@ impl Parts {
             };
         }
         let d = 1.0 - b.a1 + b.a2;
-        let g = libm::sqrt((1.0 + b.a1 + b.a2) / d);
+        let g = <f64 as Real>::sqrt((1.0 + b.a1 + b.a2) / d);
         let d0 = 4.0 / d;
         let k = (d0 - 1.0 - g * g) / g;
         let m0 = (b.b0 - b.b1 + b.b2) / d;
@@ -55,7 +55,14 @@ impl Parts {
     /// section.
     pub(crate) fn svf(&self) -> Option<Svf<f64>> {
         let [m0, m1, m2] = self.mix;
-        Svf::from_parts(self.g, self.k, m0, m1, m2)
+        Svf::from_parts(SvfParts {
+            g: self.g,
+            k: self.k,
+            m0,
+            m1,
+            m2,
+        })
+        .ok()
     }
 }
 
@@ -69,7 +76,7 @@ pub(crate) struct Stage {
 
 impl Stage {
     /// A stage that passes its input: what the unused places of a cascade hold.
-    pub(crate) const WIRE: Self = Self {
+    pub(crate) const IDENTITY: Self = Self {
         direct: SecondOrder::IDENTITY,
         parts: Parts {
             g: 1.0,

@@ -4,30 +4,84 @@
 use num_complex::Complex64;
 use tutti_units::{Db, Hz, Real, SampleRate};
 
-/// A section that cannot be designed from the arguments.
+/// A design that cannot be made from its arguments.
 ///
-/// A design is solved in `f64` at control time and returns this where its arguments have no
-/// section: a cutoff the bilinear transform cannot place, a gain that is not finite, a radius
-/// outside the unit circle.
+/// A design is solved in `f64` at setup time and returns this where its arguments have no
+/// section: a frequency the bilinear transform cannot place, a gain that is not finite, a radius
+/// outside the unit circle, a cascade that does not fit the room it is asked into.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DesignError {
-    /// The cutoff is not above 0 Hz and below the Nyquist frequency, where `tan(pi fc / fs)` of
-    /// the prewarping (Zavalishin, section 3.8) is zero or diverges.
-    #[error("the cutoff {cutoff:?} is not above 0 Hz and below the Nyquist frequency {nyquist:?}")]
+    /// A frequency (a cutoff, a centre, a corner or a break frequency) is not above 0 Hz and below
+    /// the Nyquist frequency, half the sample rate, where the prewarping `tan(pi f / fs)`
+    /// (after Zavalishin, section 3.8) is zero or diverges.
+    #[error(
+        "the frequency {cutoff:?} is not above 0 Hz and below the Nyquist frequency {nyquist:?}"
+    )]
     Cutoff {
-        /// The cutoff asked for.
+        /// The frequency asked for.
         cutoff: Hz,
         /// Half the sample rate.
         nyquist: Hz,
     },
-    /// The gain of a shelf or a peaking filter is not finite or is beyond [`MAX_GAIN`] either way.
-    #[error("the gain {0:?} is not finite or is beyond 200 dB either way")]
+    /// The gain of a shelf or a peaking filter is not finite or is beyond the largest the design
+    /// takes either way ([`MAX_GAIN`], or less for a design that says so).
+    #[error("the gain {0:?} is not finite or is beyond the largest the design takes either way")]
     Gain(Db),
     /// The radius of a resonator's poles is not in `0..1`: at 1 or beyond the filter is not
     /// stable.
     #[error("the radius {0} is not in 0 up to, and not including, 1")]
     Radius(f64),
+    /// The arguments design a section whose poles are not inside the unit circle, or whose
+    /// coefficients are not finite.
+    #[error("the arguments design a section that is not stable")]
+    Unstable,
+    /// The integrator gain `g` or the damping `k` of a state-variable filter is not finite and
+    /// above 0.
+    #[error("the integrator gain {g} and the damping {k} must both be finite and above 0")]
+    Integrator {
+        /// The integrator gain asked for.
+        g: f64,
+        /// The damping asked for.
+        k: f64,
+    },
+    /// A mix weight of a state-variable filter is not finite.
+    #[error("a mix weight is not finite")]
+    Mix,
+    /// The cascade has more sections than the room it is asked into.
+    #[error("the cascade needs {needed} sections and there is room for {room}")]
+    Sections {
+        /// The sections the cascade has.
+        needed: usize,
+        /// The sections the destination holds.
+        room: usize,
+    },
+    /// The attenuation of an elliptic filter is not above its ripple, so no transition lies
+    /// between the bands.
+    #[error("the attenuation {attenuation:?} is not above the ripple {ripple:?}")]
+    Tolerances {
+        /// The passband ripple asked for.
+        ripple: Db,
+        /// The stopband attenuation asked for.
+        attenuation: Db,
+    },
+    /// The transition an order leaves between an elliptic filter's bands is narrower than `f64`
+    /// can place: its selectivity is above `max`, or is not a number.
+    #[error("the selectivity {selectivity} is above {max}, or not a number")]
+    Selectivity {
+        /// The selectivity the order gives.
+        selectivity: f64,
+        /// The largest selectivity a design takes.
+        max: f64,
+    },
+    /// The number of gains is not the number of bands.
+    #[error("{got} gains were given for {expected} bands")]
+    Count {
+        /// The number of bands.
+        expected: usize,
+        /// The number of gains given.
+        got: usize,
+    },
 }
 
 /// The largest gain, in decibels either way, a shelf or a peaking design solves for. 200 dB is a
@@ -35,29 +89,36 @@ pub enum DesignError {
 /// `f32`.
 pub const MAX_GAIN: Db = Db::new(200.0);
 
-/// The digital angular frequency `w = 2 pi fc / fs` of `cutoff`, or the refusal of a cutoff
-/// outside `(0, Nyquist)`: at 0 and at Nyquist the prewarping and the Cookbook's `sin w` leave
-/// the filter without a corner.
-pub(crate) fn omega(cutoff: Hz, rate: SampleRate) -> Result<f64, DesignError> {
+/// `frequency` itself, or the refusal of one outside `(0, Nyquist)`: at 0 and at Nyquist the
+/// prewarping `tan(pi f / fs)` and the Cookbook's `sin w` leave the filter without a corner.
+fn checked(frequency: Hz, rate: SampleRate) -> Result<Hz, DesignError> {
     let nyquist = rate.nyquist_scaled(1.0);
-    if cutoff.get() > 0.0 && cutoff < nyquist {
-        Ok(cutoff.to_radians_per_frame(rate).get())
+    if frequency.get() > 0.0 && frequency < nyquist {
+        Ok(frequency)
     } else {
-        Err(DesignError::Cutoff { cutoff, nyquist })
+        Err(DesignError::Cutoff {
+            cutoff: frequency,
+            nyquist,
+        })
     }
 }
 
-/// The analog frequency the bilinear transform takes `frequency` from: `tan(pi f / fs)`.
+/// The digital angular frequency `w = 2 pi fc / fs` of `cutoff`, or the refusal of a cutoff
+/// outside `(0, Nyquist)`.
+pub(crate) fn omega(cutoff: Hz, rate: SampleRate) -> Result<f64, DesignError> {
+    Ok(checked(cutoff, rate)?.to_radians_per_frame(rate).get())
+}
+
+/// Returns `tan(pi * frequency / rate)`, the frequency prewarped for the bilinear transform.
 ///
-/// The bilinear transform of Julius O. Smith, *Introduction to Digital Filters* ("Bilinear
-/// Transformation"), `s = 2 fs (z - 1) / (z + 1)`, takes the analog frequency `Omega` to the
-/// digital frequency `w` by `Omega = 2 fs tan(w / 2)`: the whole analog axis is squeezed into
-/// `0..fs / 2`, and a design whose edge is to land on `frequency` must put it at the analog `Omega`
-/// of this map (prewarping, Zavalishin, *The Art of VA Filter Design*, "Prewarping").
-/// `prewarp` returns that `Omega` over `2 fs`, the gain `g` of a trapezoidal integrator
-/// (Zavalishin, "Trapezoidal integration"): the analog frequency in the units of the transform
-/// `s = (z - 1) / (z + 1)`, where `w = 2 atan(g)` exactly and the digital response at `f` is the
-/// analog response at `g` for the filter whose edge is 1.
+/// The bilinear transform `s = 2 fs (z - 1) / (z + 1)` takes the analog frequency `Omega` to the
+/// digital frequency `w` by `Omega = 2 fs tan(w / 2)`, so the whole analog axis is squeezed into
+/// `0..fs / 2`. A design whose edge is to land on `frequency` puts its analog edge at the
+/// `Omega` of this map (prewarping, after Zavalishin, *The Art of VA Filter Design*, section 3.8;
+/// the transform itself after Smith, *Introduction to Digital Filters*, "Bilinear A/D
+/// Transformation"). `prewarp` returns that `Omega` over `2 fs`, which is also the gain `g` of a
+/// trapezoidal integrator (after Zavalishin, section 3.6): the analog frequency in the units of
+/// the transform `s = (z - 1) / (z + 1)`, where `w = 2 atan(g)` exactly.
 ///
 /// # Errors
 ///
@@ -75,17 +136,10 @@ pub(crate) fn omega(cutoff: Hz, rate: SampleRate) -> Result<f64, DesignError> {
 /// assert!((g - 1.0).abs() < 1e-15);
 /// ```
 pub fn prewarp(frequency: Hz, rate: SampleRate) -> Result<f64, DesignError> {
-    let nyquist = rate.nyquist_scaled(1.0);
-    if frequency.get() > 0.0 && frequency < nyquist {
-        Ok(<f64 as Real>::tan(
-            core::f64::consts::PI * frequency.get() / rate.get(),
-        ))
-    } else {
-        Err(DesignError::Cutoff {
-            cutoff: frequency,
-            nyquist,
-        })
-    }
+    let frequency = checked(frequency, rate)?;
+    Ok(<f64 as Real>::tan(
+        core::f64::consts::PI * frequency.get() / rate.get(),
+    ))
 }
 
 /// The amplitude `A = 10^(gain / 40)` of the Cookbook's shelves and peaking filter: the square

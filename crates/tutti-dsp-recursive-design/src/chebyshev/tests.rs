@@ -6,7 +6,7 @@ use tutti_dsp_lti::Lti;
 const RATE: SampleRate = SampleRate::HZ_48000;
 const FC: f64 = 1_000.0;
 const ORDERS: [u8; 8] = [1, 2, 3, 4, 5, 8, 11, 16];
-const RESPONSES: [Response; 2] = [Response::LowPass, Response::HighPass];
+const RESPONSES: [FilterType; 2] = [FilterType::LowPass, FilterType::HighPass];
 
 fn order(n: u8) -> Order {
     Order::new(n).unwrap()
@@ -51,12 +51,12 @@ fn chebyshev_i_passband_extrema_alternate_between_0_db_and_minus_ripple() {
                 .unwrap();
             let order = usize::from(n);
             for k in 0..=order / 2 {
-                let omega = libm::cos(PI * k as f64 / order as f64);
+                let omega = (PI * k as f64 / order as f64).cos();
                 let got = db(&sos, mapped(response, omega, FC, RATE));
                 assert!((got + r).abs() < 1e-8, "min {response:?} {n} k {k}: {got}");
             }
             for k in 1..=order.div_ceil(2) {
-                let omega = libm::cos(PI * (2 * k - 1) as f64 / (2 * order) as f64);
+                let omega = (PI * (2 * k - 1) as f64 / (2 * order) as f64).cos();
                 let got = db(&sos, mapped(response, omega, FC, RATE));
                 assert!(got.abs() < 1e-8, "max {response:?} {n} k {k}: {got}");
             }
@@ -107,16 +107,16 @@ fn chebyshev_i_passband_is_equiripple_of_the_stated_ripple() {
 /// at or under `-A` dB at the stopband edge `ws`, and the design of one order less is not.
 #[test]
 fn chebyshev_i_meets_a_specification_at_the_order_the_formula_gives() {
-    let power = |db: f64| libm::pow(10.0, db / 10.0) - 1.0;
+    let power = |db: f64| 10.0_f64.powf(db / 10.0) - 1.0;
     for (r, a, edge) in [
         (1.0, 40.0, 2.0),
         (0.5, 60.0, 1.6),
         (3.0, 50.0, 3.0),
         (0.1, 80.0, 1.3),
     ] {
-        let n = libm::ceil(libm::acosh(libm::sqrt(power(a) / power(r))) / libm::acosh(edge)) as u8;
-        let stop = mapped(Response::LowPass, edge, FC, RATE);
-        let met = ChebyshevI::new(Response::LowPass, order(n), ripple(r))
+        let n = (libm::acosh((power(a) / power(r)).sqrt()) / libm::acosh(edge)).ceil() as u8;
+        let stop = mapped(FilterType::LowPass, edge, FC, RATE);
+        let met = ChebyshevI::new(FilterType::LowPass, order(n), ripple(r))
             .design(Hz::new(FC), RATE)
             .unwrap();
         assert!(
@@ -124,7 +124,7 @@ fn chebyshev_i_meets_a_specification_at_the_order_the_formula_gives() {
             "order {n}: {} dB at the stopband edge",
             db(&met, stop)
         );
-        let short = ChebyshevI::new(Response::LowPass, order(n - 1), ripple(r))
+        let short = ChebyshevI::new(FilterType::LowPass, order(n - 1), ripple(r))
             .design(Hz::new(FC), RATE)
             .unwrap();
         assert!(
@@ -183,7 +183,7 @@ fn chebyshev_ii_stopband_is_equiripple_of_the_stated_attenuation() {
             let order = usize::from(n);
             // The peaks, `k = 0` the edge itself, up to the largest `k` with `cos(k pi / N) > 0`.
             for k in 0..=(order - 1) / 2 + usize::from(order % 2 == 0) {
-                let cos = libm::cos(PI * k as f64 / order as f64);
+                let cos = (PI * k as f64 / order as f64).cos();
                 if cos <= 1e-6 {
                     continue;
                 }
@@ -192,7 +192,7 @@ fn chebyshev_ii_stopband_is_equiripple_of_the_stated_attenuation() {
             }
             // The nulls, one for each pair of poles.
             for k in 1..=order / 2 {
-                let omega = 1.0 / libm::cos(PI * (2 * k - 1) as f64 / (2 * order) as f64);
+                let omega = 1.0 / (PI * (2 * k - 1) as f64 / (2 * order) as f64).cos();
                 let got = db(&sos, mapped(response, omega, FC, RATE));
                 assert!(got < -250.0, "{response:?} {n} k {k}: {got} dB");
             }
@@ -281,4 +281,21 @@ fn the_direct_and_state_variable_forms_have_one_response() {
             }
         }
     }
+}
+
+/// The getters return what the constructors took.
+#[test]
+fn the_getters_return_the_constructors_arguments() {
+    let ripple = PassbandRipple::new(Db::new(0.5)).unwrap();
+    let one = ChebyshevI::new(FilterType::HighPass, order(7), ripple);
+    assert_eq!(
+        (one.filter_type(), one.order(), one.ripple()),
+        (FilterType::HighPass, order(7), ripple)
+    );
+    let attenuation = StopbandAttenuation::new(Db::new(70.0)).unwrap();
+    let two = ChebyshevII::new(FilterType::LowPass, order(4), attenuation);
+    assert_eq!(
+        (two.filter_type(), two.order(), two.attenuation()),
+        (FilterType::LowPass, order(4), attenuation)
+    );
 }

@@ -131,6 +131,36 @@ fn retargeting_the_same_design_does_not_restart_the_ramp() {
     assert_eq!(got, want);
 }
 
+/// A design with a coefficient that is not finite leaves the ramp and the target as they were
+/// (the ramp's guard, not the filter's): the render continues as if it had not been sent.
+#[test]
+fn a_design_that_is_not_finite_is_ignored() {
+    let input = planar(1, 32);
+    let make = || {
+        let mut r = Filter::new(ChannelCount::MONO, lowpass(300.0), RAMP);
+        r.retarget(lowpass(7_000.0));
+        r
+    };
+    let want = run_blocks(&mut make(), ChannelCount::MONO, &input, &[8, 24]);
+    let mut filter = make();
+    let mut got = run_blocks(&mut filter, ChannelCount::MONO, &input[..8], &[8]);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        filter.retarget(FirstOrder {
+            b0: bad,
+            ..lowpass(50.0)
+        });
+        assert_eq!(filter.target(), lowpass(7_000.0), "{bad}");
+    }
+    got.extend(run_blocks(
+        &mut filter,
+        ChannelCount::MONO,
+        &input[8..],
+        &[24],
+    ));
+    assert_eq!(got, want);
+    assert!(got.iter().all(|y| y.is_finite()));
+}
+
 /// A filter of a second-order section passes a sine at the gain of its response (Smith, "Frequency
 /// Response Analysis"): the steady-state amplitude is `|H|` at that frequency.
 #[test]

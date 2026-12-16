@@ -322,3 +322,30 @@ fn the_state_reads_back_its_words() {
     assert_eq!(y, 1.0);
     assert_eq!(state.get(), [0.5 + 0.5, 0.25 - 0.25]);
 }
+
+/// `distance` is the sum of the absolute changes of the five coefficients, and it is not finite
+/// when a coefficient is not.
+#[test]
+fn the_distance_is_the_sum_of_the_coefficient_changes() {
+    let from = SecondOrder::<f64> {
+        b0: 1.0,
+        b1: 0.5,
+        b2: 0.25,
+        a1: -1.0,
+        a2: 0.5,
+    };
+    let to = SecondOrder::<f64> {
+        b0: 0.5,
+        b1: 0.5,
+        b2: -0.25,
+        a1: -0.5,
+        a2: 0.75,
+    };
+    // 0.5 + 0 + 0.5 + 0.5 + 0.25.
+    assert_eq!(from.distance(&to), 1.75);
+    assert_eq!(to.distance(&from), 1.75);
+    assert_eq!(from.distance(&from), 0.0);
+    for bad in [f64::NAN, f64::NEG_INFINITY] {
+        assert!(!from.distance(&SecondOrder { b2: bad, ..to }).is_finite());
+    }
+}

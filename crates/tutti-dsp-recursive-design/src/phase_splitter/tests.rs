@@ -10,7 +10,7 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 
 /// `e^{jw}`.
 fn unit(w: f64) -> Complex64 {
-    Complex64::new(libm::cos(w), libm::sin(w))
+    Complex64::new(w.cos(), w.sin())
 }
 
 /// A chain's `H(e^{jw}) = prod (z^-2 - a^2) / (1 - a^2 z^-2)`, the closed form of its allpass
@@ -25,7 +25,7 @@ fn chain(a: &[f64; 4], w: f64) -> Complex64 {
 /// The frequencies of `lo..=hi` of the Nyquist frequency, spaced evenly on the logarithm, as
 /// radians a frame.
 fn grid(lo: f64, hi: f64) -> impl Iterator<Item = f64> {
-    (0..=20_000).map(move |k| PI * lo * libm::pow(hi / lo, f64::from(k) / 20_000.0))
+    (0..=20_000).map(move |k| PI * lo * (hi / lo).powf(f64::from(k) / 20_000.0))
 }
 
 /// Both chains have unit magnitude at every frequency, and the second leads the first (on the input
@@ -42,7 +42,7 @@ fn the_chains_are_in_quadrature_within_the_stated_error_over_the_stated_band() {
         // The first chain is fed one frame late: `e^{-jw}`.
         let lead = {
             let r = a * unit(-w) / b;
-            libm::atan2(r.im, r.re)
+            r.im.atan2(r.re)
         } + FRAC_PI_2;
         worst = worst.max(lead.abs());
         assert!(lead.abs() <= QUADRATURE_ERROR.get(), "w = {w}: {lead} rad");
@@ -119,7 +119,7 @@ fn run_over_a_sine_the_outputs_are_a_quadrature_pair() {
         // `<I Q> = (1/2) cos(phase)`: a phase of 90 degrees within the error is a cross term under
         // `sin(error) / 2`.
         assert!(
-            cross.abs() <= 0.5 * libm::sin(QUADRATURE_ERROR.get()) + 1e-3,
+            cross.abs() <= 0.5 * (QUADRATURE_ERROR.get()).sin() + 1e-3,
             "{f} Hz: {cross}"
         );
     }
@@ -130,9 +130,9 @@ fn amplitude(y: &[f64], frequency: f64) -> f64 {
     let w = 2.0 * PI * frequency / RATE.get();
     let (re, im) = y.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, &v)| {
         let a = w * n as f64;
-        (re + v * libm::cos(a), im - v * libm::sin(a))
+        (re + v * a.cos(), im - v * a.sin())
     });
-    2.0 / y.len() as f64 * libm::sqrt(re * re + im * im)
+    2.0 / y.len() as f64 * (re * re + im * im).sqrt()
 }
 
 /// The sign: the pair `(I, Q)` is `I - jQ`, so `I cos(Wt) + Q sin(Wt)` shifts a sine at `f` up to
@@ -153,7 +153,7 @@ fn the_pair_shifts_a_sine_up_with_cosine_and_down_with_minus_sine() {
             .clone()
             .map(|n| {
                 let w = 2.0 * PI * shift * n as f64 / RATE.get();
-                i[n] * libm::cos(w) + sign * q[n] * libm::sin(w)
+                i[n] * w.cos() + sign * q[n] * w.sin()
             })
             .collect();
         // The window starts at a whole number of periods of both sidebands.

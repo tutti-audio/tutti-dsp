@@ -6,6 +6,8 @@
 
 use core::f64::consts::PI;
 
+use tutti_units::Real;
+
 /// The longest Landen descent: the mean converges quadratically, so a few steps reach `f64`.
 const STEPS: usize = 32;
 
@@ -25,7 +27,7 @@ impl Modulus {
     pub(crate) fn new(k: f64) -> Self {
         Self {
             k,
-            kc: libm::sqrt((1.0 - k) * (1.0 + k)),
+            kc: <f64 as Real>::sqrt((1.0 - k) * (1.0 + k)),
         }
     }
 
@@ -48,15 +50,16 @@ impl Modulus {
         // Past 1/2 the series for `k'` cancels and converges slowly: the nome of `k'` is
         // `exp(pi^2 / ln q)`, small there.
         if q > 0.5 {
-            return Self::from_nome(libm::exp(PI * PI / libm::log(q))).complement();
+            return Self::from_nome(<f64 as Real>::exp(PI * PI / <f64 as Real>::ln(q)))
+                .complement();
         }
         let (mut theta2, mut theta3, mut theta4) = (0.0, 1.0, 1.0);
         let mut sign = 1.0;
         let mut n = 1u32;
         loop {
             // q^(n^2) and q^(n(n-1)) over the same n.
-            let square = libm::pow(q, f64::from(n) * f64::from(n));
-            let pronic = libm::pow(q, f64::from(n) * f64::from(n - 1));
+            let square = <f64 as Real>::powf(q, f64::from(n) * f64::from(n));
+            let pronic = <f64 as Real>::powf(q, f64::from(n) * f64::from(n - 1));
             sign = -sign;
             theta3 += 2.0 * square;
             theta4 += 2.0 * sign * square;
@@ -66,7 +69,7 @@ impl Modulus {
             }
             n += 1;
         }
-        let theta2 = 2.0 * libm::pow(q, 0.25) * theta2;
+        let theta2 = 2.0 * <f64 as Real>::powf(q, 0.25) * theta2;
         Self {
             k: (theta2 / theta3) * (theta2 / theta3),
             kc: (theta4 / theta3) * (theta4 / theta3),
@@ -81,7 +84,7 @@ pub(crate) fn complete_k(m: Modulus) -> f64 {
         if (a - b).abs() <= 1e-16 * a {
             break;
         }
-        (a, b) = (0.5 * (a + b), libm::sqrt(a * b));
+        (a, b) = (0.5 * (a + b), <f64 as Real>::sqrt(a * b));
     }
     PI / (2.0 * a)
 }
@@ -97,17 +100,21 @@ pub(crate) fn sn_cn_dn(u: f64, m: Modulus) -> (f64, f64, f64) {
     while n < STEPS && c[n].abs() > 1e-17 {
         a[n + 1] = 0.5 * (a[n] + b);
         c[n + 1] = 0.5 * (a[n] - b);
-        b = libm::sqrt(a[n] * b);
+        b = <f64 as Real>::sqrt(a[n] * b);
         n += 1;
     }
     let mut phi = libm::ldexp(a[n] * u, n as i32);
     for i in (1..=n).rev() {
         // sin(2 phi' - phi) = (c / a) sin phi with c < a: the principal arcsine is the branch.
-        phi = 0.5 * (phi + libm::asin(c[i] / a[i] * libm::sin(phi)));
+        phi = 0.5 * (phi + libm::asin(c[i] / a[i] * <f64 as Real>::sin(phi)));
     }
-    let (sn, cn) = (libm::sin(phi), libm::cos(phi));
+    let (sn, cn) = (<f64 as Real>::sin(phi), <f64 as Real>::cos(phi));
     // dn^2 = 1 - k^2 sn^2 = k'^2 + k^2 cn^2, with no cancellation near sn = 1.
-    (sn, cn, libm::sqrt(m.kc * m.kc + m.k * m.k * cn * cn))
+    (
+        sn,
+        cn,
+        <f64 as Real>::sqrt(m.kc * m.kc + m.k * m.k * cn * cn),
+    )
 }
 
 /// `cd(u, k) = cn(u, k) / dn(u, k) = sn(u + K, k)`.
@@ -125,9 +132,9 @@ pub(crate) fn incomplete_k(phi: f64, m: Modulus) -> f64 {
     while n < STEPS && (a - b).abs() > 1e-16 * a {
         // tan(phi' - phi) = (b / a) tan phi, the step nearest phi itself (b is near a, so
         // phi' is near 2 phi): the angle of (a cos phi, b sin phi) up to whole half turns.
-        let step = libm::atan2(b * libm::sin(phi), a * libm::cos(phi));
-        phi += step + PI * libm::round((phi - step) / PI);
-        (a, b) = (0.5 * (a + b), libm::sqrt(a * b));
+        let step = <f64 as Real>::atan2(b * <f64 as Real>::sin(phi), a * <f64 as Real>::cos(phi));
+        phi += step + PI * <f64 as Real>::round((phi - step) / PI);
+        (a, b) = (0.5 * (a + b), <f64 as Real>::sqrt(a * b));
         n += 1;
     }
     libm::ldexp(phi / a, -(n as i32))

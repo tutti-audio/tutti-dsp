@@ -9,8 +9,8 @@ use tutti_dsp_section::prewarp;
 /// the low end down by half the gain and the high end up by half. The analog shelf is
 /// `H(s) = (A s + 1) / (s + A)` in `s / wc`, for the centre `wc` and `A = 10^(gain / 40)`. Its
 /// magnitude is `-gain / 2` dB at DC, `+gain / 2` dB far above the centre and 0 dB at the centre,
-/// the geometric mean of its pole and zero (Smith, *Introduction to Digital Filters*, "Shelving
-/// Filters"; Zavalishin, *The Art of VA Filter Design*, "Shelving filters", "Tilt filters").
+/// the geometric mean of its pole and zero (after Zavalishin, *The Art of VA Filter Design*,
+/// section 10.2, "Shelving and tilting filters").
 ///
 /// The digital filter is its bilinear transform prewarped at the centre, so the response at the
 /// centre is exactly 0 dB, at DC `-gain / 2` dB and at Nyquist `+gain / 2` dB, and at any frequency
@@ -32,19 +32,27 @@ pub struct Tilt {
 }
 
 impl Tilt {
-    /// A tilt of `gain` between DC and Nyquist: positive brightens (the high end up, the low end
-    /// down), negative darkens, a wire at 0 dB.
+    /// Creates a tilt equalizer: with a positive `gain` the low end is cut and the high end
+    /// boosted by `gain / 2` each (brighter), with a negative `gain` the reverse (darker), and
+    /// at 0 dB it is the identity. The gain is checked by [`design`](Self::design).
     #[must_use]
     pub const fn new(gain: Db) -> Self {
         Self { gain }
+    }
+
+    /// The gain between DC and Nyquist.
+    #[must_use]
+    pub const fn gain(&self) -> Db {
+        self.gain
     }
 
     /// Designs the tilt at `centre` and `rate`: one first-order section.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a centre outside `(0, Nyquist)` and [`DesignError::Gain`] for a
-    /// gain that is not finite or is beyond [`MAX_GAIN`] either way.
+    /// [`DesignError::Cutoff`] for a centre outside `(0, Nyquist)`, [`DesignError::Gain`] for a
+    /// gain that is not finite or is beyond [`MAX_GAIN`] either way, and
+    /// [`DesignError::Unstable`] if the arguments design a section that is not stable.
     pub fn design(&self, centre: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         let g = prewarp(centre, rate)?;
         if !(self.gain.get().is_finite() && self.gain.get().abs() <= MAX_GAIN.get()) {
@@ -69,11 +77,7 @@ impl Tilt {
             k: 2.0,
             mix: [c1, c0 - c1, c0 - c1],
         };
-        let nyquist = rate.nyquist_scaled(1.0);
-        let stage = Stage::new(direct, parts).ok_or(DesignError::Cutoff {
-            cutoff: centre,
-            nyquist,
-        })?;
+        let stage = Stage::new(direct, parts).ok_or(DesignError::Unstable)?;
         let mut sos = Sos::new(rate);
         sos.push(stage);
         Ok(sos)

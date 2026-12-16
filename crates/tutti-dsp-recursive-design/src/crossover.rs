@@ -8,8 +8,8 @@ use num_complex::Complex64;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_lti::{Lti, OutputOutOfRange, ResponseError, TAIL_FLOOR};
-use tutti_dsp_section::{SecondOrder, Svf, SvfCoefficients, SvfState};
-use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
+use tutti_dsp_section::{SecondOrder, Svf, SvfCoefficients, SvfParts, SvfState};
+use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::Sos;
 use crate::stage::{Parts, Stage};
@@ -73,8 +73,8 @@ pub enum CrossoverError {
 }
 
 /// The design of a Linkwitz-Riley crossover: the integrator gain of each split at a rate, a value
-/// without state (Linkwitz and Riley, "Active Crossover Networks for Noncoincident Drivers", JAES
-/// 1976; Zavalishin, *The Art of VA Filter Design*, "Crossovers").
+/// without state (after Linkwitz and Riley, "Active Crossover Networks for Noncoincident
+/// Drivers", JAES, 1976; Zavalishin, *The Art of VA Filter Design*, section 10.8, "Crossovers").
 ///
 /// Each split is a lowpass and a highpass of two cascaded second-order Butterworth sections
 /// (`k = sqrt 2`) at the split frequency, `-6.02 dB` and in phase at it, so they sum to unit
@@ -163,7 +163,7 @@ impl CrossoverDesign {
     #[must_use]
     pub fn frequency(&self, index: usize) -> Option<Hz> {
         (index < self.splits())
-            .then(|| Hz::new(libm::atan(self.gains[index]) * self.rate.get() / PI))
+            .then(|| Hz::new(<f64 as Real>::atan(self.gains[index]) * self.rate.get() / PI))
     }
 
     /// The sections that make band `index` from the input, lowest band first: the highpass of
@@ -275,7 +275,7 @@ impl Lti for CrossoverDesign {
         freqs: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_output(output)?;
+        self.check_response(output, freqs, gain)?;
         // Every band is one output of its own cascade, whose only output is the first.
         match (self.band(output.get()), ChannelCount::MONO.index(0)) {
             (Some(band), Some(first)) => band.frequency_response(first, freqs, gain),
@@ -291,7 +291,7 @@ impl Lti for CrossoverDesign {
         (0..self.bands)
             .filter_map(|band| self.band(band))
             .map(|band| band.spectral_radius())
-            .fold(0.0, libm::fmax)
+            .fold(0.0, <f64 as Real>::max)
     }
 
     /// The largest band's bound.
@@ -299,7 +299,7 @@ impl Lti for CrossoverDesign {
         (0..self.bands)
             .filter_map(|band| self.band(band))
             .map(|band| band.l1_norm())
-            .fold(0.0, libm::fmax)
+            .fold(0.0, <f64 as Real>::max)
     }
 
     /// 1: every band is a product of Butterworth lowpasses and highpasses (each under 1 everywhere,
@@ -318,9 +318,9 @@ struct SplitSections<F> {
     all: SvfCoefficients<F>,
 }
 
-impl<F: Float> SplitSections<F> {
+impl<F: Real> SplitSections<F> {
     /// The sections at `g`, solved in `f64` and narrowed once. A `g` that is not a split's (not
-    /// finite and above 0: no design holds one) is a wire.
+    /// finite and above 0: no design holds one) is the identity.
     fn at(g: f64) -> Self {
         let narrow = |c: SvfCoefficients<f64>, mix: [f64; 3]| SvfCoefficients {
             d: F::from_design(c.d),
@@ -331,8 +331,14 @@ impl<F: Float> SplitSections<F> {
             m2: F::from_design(mix[2]),
         };
         let [lm, hm, am] = [Kind::Low, Kind::High, Kind::All].map(Kind::mix);
-        let base = Svf::<f64>::from_parts(g, DAMPING, lm[0], lm[1], lm[2])
-            .map_or(SvfCoefficients::IDENTITY, SvfCoefficients::from);
+        let base = Svf::<f64>::from_parts(SvfParts {
+            g,
+            k: DAMPING,
+            m0: lm[0],
+            m1: lm[1],
+            m2: lm[2],
+        })
+        .map_or(SvfCoefficients::IDENTITY, SvfCoefficients::from);
         Self {
             low: narrow(base, lm),
             high: narrow(base, hm),
@@ -343,14 +349,24 @@ impl<F: Float> SplitSections<F> {
 
 /// The state of one channel: two sections each of the lowpass and the highpass of every split, and
 /// the allpass of each later split for each band.
-#[derive(Clone, Copy, Debug, Default)]
-struct ChannelState<F: Float> {
+#[derive(Clone, Copy, Debug)]
+struct ChannelState<F: Real> {
     low: [[SvfState<F>; 2]; MAX_SPLITS],
     high: [[SvfState<F>; 2]; MAX_SPLITS],
     all: [[SvfState<F>; MAX_SPLITS]; MAX_SPLITS],
 }
 
-impl<F: Float> ChannelState<F> {
+impl<F: Real> Default for ChannelState<F> {
+    fn default() -> Self {
+        Self {
+            low: [[SvfState::default(); 2]; MAX_SPLITS],
+            high: [[SvfState::default(); 2]; MAX_SPLITS],
+            all: [[SvfState::default(); MAX_SPLITS]; MAX_SPLITS],
+        }
+    }
+}
+
+impl<F: Real> ChannelState<F> {
     fn is_finite(&self) -> bool {
         let finite = |s: &SvfState<F>| s.get().iter().all(|w| w.is_finite());
         self.low.iter().flatten().all(finite)
@@ -388,14 +404,22 @@ impl<F: Float> ChannelState<F> {
 ///
 /// A split that moves ramps its integrator gain linearly: each frame runs at the coefficients of a
 /// split at some frequency in between, so the bands are a Linkwitz-Riley set at every frame. The
-/// sections are trapezoidal state-variable sections (Zavalishin, "Trapezoidal integration"), whose
-/// states stay bounded for any motion of the gain: with `V(s) = s' P s` for a symmetric positive
-/// definite `P`, `V(s') - V(s) = 4 g v' P u` at each frame for its own `g`, the state's
-/// coordinates do not depend on `g`, and with no input `P = I` gives `|s'|^2 = |s|^2 - 4 g k
-/// bp^2`, so the state's norm never grows. The filters are IIR: the response is not linear-phase,
-/// the sum of the bands is an allpass and not a delayed copy of the input, and there is no latency.
+/// sections are trapezoidal state-variable sections (after Zavalishin, section 3.6), whose states
+/// stay bounded for any motion of the gain. The filters are IIR: the response is not
+/// linear-phase, the sum of the bands is an allpass and not a delayed copy of the input, and there
+/// is no latency.
 ///
-/// A NaN or an infinity that reaches a channel's state resets that channel after the block.
+/// A NaN or an infinity that reaches a channel's state resets that channel after the block, so
+/// every frame from the first bad one to the end of that block can be not finite. An `f32`
+/// crossover settles in a subnormal limit cycle rather than at zero and relies on the caller's
+/// flush-to-zero (the `flush_denormals` crate's `with_no_denormals`), as the filters of
+/// `tutti-dsp-section` do.
+///
+/// # Stability
+///
+/// With `V(s) = s' P s` for a symmetric positive definite `P`, `V(s') - V(s) = 4 g v' P u` at
+/// each frame for its own `g`; the state's coordinates do not depend on `g`, and with no input
+/// `P = I` gives `|s'|^2 = |s|^2 - 4 g k bp^2`, so the state's norm never grows.
 ///
 /// # Examples
 ///
@@ -416,15 +440,19 @@ impl<F: Float> ChannelState<F> {
 /// crossover.process(&mut block).unwrap();
 /// ```
 #[derive(Clone, Debug)]
-pub struct Crossover<F: Float> {
+pub struct Crossover<F: Real> {
     width: ChannelCount,
     design: Ramp<CrossoverDesign>,
     states: Box<[ChannelState<F>]>,
 }
 
-impl<F: Float + Lerp> Crossover<F> {
-    /// A silent crossover of `width` channels at `initial`, which a later design reaches over
-    /// `steps` frames. Allocates: build it on the control side.
+impl<F: Real + Lerp> Crossover<F> {
+    /// Creates a crossover for `width` channels at `initial` with a zero state, which a later
+    /// design reaches over `steps` frames.
+    ///
+    /// # Real-time
+    ///
+    /// Allocates the states. Call it during setup, not from a real-time audio callback.
     ///
     /// # Errors
     ///
@@ -445,7 +473,7 @@ impl<F: Float + Lerp> Crossover<F> {
         })
     }
 
-    /// The channels in, and the channels of each band.
+    /// Returns the number of input channels, which is also the number of channels in each band.
     #[must_use]
     pub const fn width(&self) -> ChannelCount {
         self.width
@@ -464,7 +492,8 @@ impl<F: Float + Lerp> Crossover<F> {
     }
 
     /// Moves the splits to `to` over the steps the crossover was built with. A design equal to the
-    /// target leaves the ramp as it is, so one sent every block does not stretch it.
+    /// target leaves the ramp as it is, so one sent every block does not stretch it, and a design
+    /// whose splits are not finite is ignored.
     ///
     /// # Errors
     ///
@@ -478,36 +507,76 @@ impl<F: Float + Lerp> Crossover<F> {
                 requested: to.bands(),
             });
         }
-        if to != self.design.target() {
-            self.design.retarget(to);
-        }
+        self.design.retarget(to);
         Ok(())
     }
 
-    /// Rests the ramp on its target.
+    /// Moves the splits to the target design at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
         self.design.jump_to_target();
     }
 
-    /// Silences the recursion; the ramp keeps its target.
+    /// Returns every channel to the zero state, as if the input had always been silent; the ramp
+    /// keeps its target.
     pub fn reset(&mut self) {
         self.states.fill(ChannelState::default());
     }
 
-    /// Zero: the bands are not delayed.
+    /// Returns the processing delay, which is zero: the crossover is a recursive (IIR) filter.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
     }
 
-    /// The tail of the design the splits are moving to, to [`TAIL_FLOOR`].
+    /// Returns the tail of the design the splits are moving to, to [`TAIL_FLOOR`]: the longest
+    /// ring-out of any band.
+    ///
+    /// # Real-time
+    ///
+    /// Does not allocate, but runs the filter over the ring-out of every band: the work is at most
+    /// `2^24` frames through every section of each band, which takes up to a second a band. Call
+    /// it when the design changes, not for every block.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        self.design.target().tail(TAIL_FLOOR)
+        self.tail_at(&self.design.target())
     }
 
-    /// Runs the block: channel `c` of the input makes planes `c`, `width + c`, ... of the output,
-    /// one a band.
+    /// Returns the tail [`tail`](Self::tail) would report if the crossover were retargeted to
+    /// `design`, without changing the crossover. A design of another band count has the tail of
+    /// its own bands; a crossover is rebuilt to take it.
+    ///
+    /// # Real-time
+    ///
+    /// As [`tail`](Self::tail).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_recursive_design::{Crossover, CrossoverDesign};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let design = |f: f64| CrossoverDesign::new(&[Hz::new(f)], rate).unwrap();
+    /// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16)).unwrap();
+    /// let asked = crossover.tail_at(&design(200.0));
+    /// crossover.retarget(design(200.0)).unwrap();
+    /// assert_eq!(crossover.tail(), asked);
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, design: &CrossoverDesign) -> Tail {
+        design.tail(TAIL_FLOOR)
+    }
+
+    /// The sections of each split of `design`.
+    fn sections(design: &CrossoverDesign) -> [SplitSections<F>; MAX_SPLITS] {
+        core::array::from_fn(|j| SplitSections::at(design.gains[j]))
+    }
+}
+
+impl<F: Float + Lerp> Crossover<F> {
+    /// Splits each input channel into bands: plane `band * width + c` of the output holds band
+    /// `band` of input channel `c`. No allocation.
     ///
     /// # Errors
     ///
@@ -540,11 +609,6 @@ impl<F: Float + Lerp> Crossover<F> {
             }
         }
         Ok(())
-    }
-
-    /// The sections of each split of `design`.
-    fn sections(design: &CrossoverDesign) -> [SplitSections<F>; MAX_SPLITS] {
-        core::array::from_fn(|j| SplitSections::at(design.gains[j]))
     }
 }
 

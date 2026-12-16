@@ -1,9 +1,10 @@
-//! Filter sections, as in Julius O. Smith, *Introduction to Digital Filters* ("Implementation
-//! Structures", "Elementary Audio Digital Filters") and Vadim Zavalishin, *The Art of VA Filter
-//! Design* (chapters 3 and 4).
+//! Digital filters built from small sections: first- and second-order (biquad) sections with the
+//! Audio EQ Cookbook designs, a state-variable filter, a one-pole smoother, and a [`Filter`] that
+//! runs a section over a block of audio. After Julius O. Smith, *Introduction to Digital
+//! Filters*, and Vadim Zavalishin, *The Art of VA Filter Design* (chapters 3 and 4).
 //!
-//! A section is plain coefficient data, one small state per channel and a `tick` that runs one
-//! frame. A response is a constructor on the section it is a special case of:
+//! A section is plain coefficient data, one small state per channel and a `tick` method that
+//! filters one sample frame. A response is a constructor on the section it is a special case of:
 //!
 //! - [`FirstOrder`]: the lowpass, highpass, allpass, DC blocker and shelves.
 //! - [`SecondOrder`]: the Cookbook's lowpass, highpass, bandpass, notch, allpass, peaking and
@@ -16,24 +17,14 @@
 //!   coefficient is `0 <= c <= 1`, so it is monotone and never overshoots, its state carries the
 //!   rounding of each step, its step ignores a NaN target, and it stores `1 - c` at the precision
 //!   of `c`. A `FirstOrder` built from the same pole loses all of that (in `f32` at 60 s and 48
-//!   kHz its DC gain is 0.973). [`ring()`] is how many frames a decay takes to fall to a level.
+//!   kHz its DC gain is 0.973).
+//! - [`ring()`] returns how many frames a one-pole decay takes to fall to a given level, for
+//!   sizing a smoothing time.
 //!
 //! A filter whose coefficients are modulated (a retarget every few frames) or whose `Q` is high
 //! uses [`SvfCoefficients`]: every blend of two stable sets ([`Lerp`](tutti_dsp_interpolation::Lerp))
 //! is stable as a frozen filter, but a direct-form [`FirstOrder`] or [`SecondOrder`] whose
 //! coefficients move every few frames can still diverge.
-//!
-//! An `f32` direct-form section does not decay to zero by itself: its recursion settles in a
-//! subnormal limit cycle (a lowpass at 100 Hz still outputs 3.9e-44 after 20 million frames of
-//! silence; a 5 Hz DC blocker outputs -1.07e-42 after 30 million), and subnormal arithmetic is
-//! slow on many CPUs. A section relies on the caller's flush-to-zero, as the graph's nodes get it
-//! from `flush_denormals::with_no_denormals`; a per-sample loop or an offline [`Filter`] outside
-//! a node wraps its own calls in it.
-//!
-//! The `f32` direct form places its coefficients with 24 bits, which is not enough for a low
-//! cutoff at a high rate: a [`SecondOrder`] lowpass at 20 Hz and 192 kHz in `f32` has a gain of
-//! 0.902 at 5 Hz where `f64` gives 0.998, though the pole radius agrees to 6e-9. Such a section
-//! is an `f64` section or an [`Svf`].
 //!
 //! [`Section`] is the one trait that generic code needs. [`Filter`] applies a section to the
 //! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
@@ -68,7 +59,23 @@
 //! )
 //! .unwrap();
 //! eq.process(&mut block).unwrap();
+//! // The bell has gain 1 at DC, so a constant settles near its own level.
+//! assert!((output[2 * 64 - 1] - 0.5).abs() < 0.01);
 //! ```
+//!
+//! # Numerical behaviour
+//!
+//! An `f32` direct-form section does not decay to zero by itself: its recursion settles in a
+//! subnormal limit cycle (a lowpass at 100 Hz still outputs 3.9e-44 after 20 million frames of
+//! silence; a 5 Hz DC blocker outputs -1.07e-42 after 30 million). Subnormal numbers (tiny values
+//! near zero) are slow on many CPUs, so a section relies on the caller's flush-to-zero: run the
+//! filter under `flush_denormals::with_no_denormals` in a real-time audio callback, or wrap a
+//! per-sample loop or an offline [`Filter`] in it yourself.
+//!
+//! The `f32` direct form places its coefficients with 24 bits, which is not enough for a low
+//! cutoff at a high rate: a [`SecondOrder`] lowpass at 20 Hz and 192 kHz in `f32` has a gain of
+//! 0.902 at 5 Hz where `f64` gives 0.998, though the pole radius agrees to 6e-9. Such a section
+//! is an `f64` section or an [`Svf`].
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
@@ -100,7 +107,7 @@ pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
-pub use svf::{Svf, SvfCoefficients, SvfState};
+pub use svf::{Svf, SvfCoefficients, SvfParts, SvfState};
 pub use tail::{ring_out, tail_at};
 
 // The README's examples are compiled as tests.

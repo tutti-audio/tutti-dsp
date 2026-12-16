@@ -1,9 +1,11 @@
-//! Recursive (IIR) filter design: the coefficients of a filter computed from its specification
-//! (a response, an order, a cutoff, a ripple), after Julius O. Smith, *Introduction to Digital
-//! Filters* ("Recursive Digital Filter Design") and Vadim Zavalishin, *The Art of VA Filter
-//! Design* (chapters 8 to 10). A design processes no audio: `tutti-dsp-section` runs the sections
-//! it computes. [`Crossover`] and [`PhaseSplitter`] are the two exceptions, runners built from
-//! this crate's designs.
+//! Designs recursive (IIR) filters from a specification: given a filter type (low-pass or
+//! high-pass), an order and a cutoff, [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`],
+//! [`Elliptic`] and [`LinkwitzRiley`] return the coefficients as a [`Sos`], a cascade of
+//! second-order sections. After Julius O. Smith, *Introduction to Digital Filters* ("Recursive
+//! Digital Filter Design") and Vadim Zavalishin, *The Art of VA Filter Design* (chapters 8 to 10).
+//! A design processes no audio: `tutti-dsp-section` runs the sections it computes. [`Crossover`]
+//! is the one runner here, built from this crate's designs; [`PhaseSplitter`] is a pair of
+//! chains of sections that a `Filter` runs.
 //!
 //! A design starts from an analog prototype in zero-pole-gain form (the poles of a
 //! [`Butterworth`] filter on the unit circle, the Chebyshev and elliptic poles from `sinh`, `cosh`
@@ -11,8 +13,8 @@
 //! ([`prewarp()`](tutti_dsp_section::prewarp())), and pairs the poles into second-order sections: a [`Sos`].
 //!
 //! - [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`], [`Elliptic`] and [`LinkwitzRiley`]: lowpass
-//!   and highpass filters of an [`Order`] (a [`LinkwitzRiley`] one of a [`LinkwitzRileyOrder`], LR4
-//!   being 4).
+//!   and highpass filters ([`FilterType`]) of an [`Order`] (a [`LinkwitzRiley`] one of a
+//!   [`LinkwitzRileyOrder`], LR4 being 4).
 //! - [`MatchedBell`], [`Tilt`] and [`GraphicBands`]: the equalizer designs the sections of
 //!   `tutti-dsp-section` do not make (its Cookbook filters, [`SecondOrder`](tutti_dsp_section::SecondOrder)
 //!   and [`Svf`](tutti_dsp_section::Svf), are not repeated here).
@@ -34,12 +36,12 @@
 //!
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-//! use tutti_dsp_recursive_design::{Butterworth, Order, Response};
+//! use tutti_dsp_recursive_design::{Butterworth, Order, FilterType};
 //! use tutti_dsp_section::Filter;
 //! use tutti_units::{Hz, SampleRate, Samples};
 //!
 //! let rate = SampleRate::HZ_48000;
-//! let design = Butterworth::new(Response::LowPass, Order::new(4).unwrap())
+//! let design = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
 //!     .design(Hz::new(2_000.0), rate)
 //!     .unwrap();
 //! let mut filter = Filter::new(ChannelCount::STEREO, design.svf::<f32, 2>().unwrap(), Samples::new(16));
@@ -66,11 +68,11 @@ mod chebyshev;
 mod crossover;
 mod cut;
 mod elliptic;
+mod filter_type;
 mod graphic;
 mod jacobi;
 mod order;
 mod phase_splitter;
-mod response;
 mod sos;
 mod stage;
 #[cfg(test)]
@@ -84,10 +86,10 @@ pub use chebyshev::{ChebyshevI, ChebyshevII};
 pub use crossover::{Crossover, CrossoverDesign, CrossoverError, MAX_SPLITS};
 pub use cut::{CutAlignment, CutDesign};
 pub use elliptic::{Elliptic, EllipticTolerances};
+pub use filter_type::FilterType;
 pub use graphic::GraphicBands;
 pub use order::Order;
 pub use phase_splitter::{InPhase, PhaseSplitter, QUADRATURE_ERROR, Quadrature, quadrature_band};
-pub use response::Response;
 pub use sos::{MAX_SECTIONS, Sos};
 pub use tilt::Tilt;
 pub use tolerance::{PassbandRipple, StopbandAttenuation};

@@ -67,7 +67,14 @@ impl Parts {
     fn svf<F: Real>(self) -> Svf<F> {
         let [m0, m1, m2] = self.mix;
         // `g` and `k` are finite and above 0 by construction, and the mix is finite.
-        Svf::from_parts(self.g, self.k, m0, m1, m2).expect("the K-weighting's parts are valid")
+        Svf::from_parts(tutti_dsp_section::SvfParts {
+            g: self.g,
+            k: self.k,
+            m0,
+            m1,
+            m2,
+        })
+        .expect("the K-weighting's parts are valid")
     }
 }
 

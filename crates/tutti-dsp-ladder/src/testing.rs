@@ -1,8 +1,6 @@
 //! The helpers the tests of this crate share.
 
-use alloc::vec::Vec;
 use num_complex::Complex64;
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_units::{Drive, Hz, Real, Resonance, SampleRate};
 
 use crate::{LadderControls, LadderSaturation, LadderType};
@@ -23,43 +21,6 @@ pub(crate) fn controls(
         drive: Drive::UNITY,
         saturation,
     }
-}
-
-/// Renders the planar `input` of `width` channels through `process`, `cut` frames at a time (the
-/// last block may be shorter), and returns the planar output.
-pub(crate) fn render<F: Float>(
-    width: ChannelCount,
-    input: &[F],
-    cut: usize,
-    mut process: impl FnMut(&mut Block<'_, F>) -> Result<(), BlockMismatch>,
-) -> Vec<F> {
-    let channels = width.count();
-    let frames = input.len() / channels;
-    let mut output = alloc::vec![F::ZERO; input.len()];
-    let mut start = 0;
-    while start < frames {
-        let n = cut.min(frames - start);
-        let block_in: Vec<F> = (0..channels)
-            .flat_map(|c| {
-                input[c * frames + start..c * frames + start + n]
-                    .iter()
-                    .copied()
-            })
-            .collect();
-        let mut block_out = alloc::vec![F::ZERO; n * channels];
-        let mut block = Block::new(
-            Planes::new(&block_in, width).unwrap(),
-            PlanesMut::new(&mut block_out, width).unwrap(),
-        )
-        .unwrap();
-        process(&mut block).unwrap();
-        for c in 0..channels {
-            output[c * frames + start..c * frames + start + n]
-                .copy_from_slice(&block_out[c * n..(c + 1) * n]);
-        }
-        start += n;
-    }
-    output
 }
 
 /// The analog ladder `1 / ((1 + s)^4 + k)` and its taps at `s = j tan(pi f / fs) / tan(pi fc / fs)`:
@@ -88,16 +49,11 @@ pub(crate) fn analog(
     h * drive
 }
 
-/// The complex amplitude of the `hz` component of `y`: `2 / N sum y[n] e^(-j w n)` over `y`, whole
-/// periods of `hz` (a unit sine at phase 0 reads `(0, -1)`).
+/// The complex amplitude of the `hz` component of `y` over whole periods (a unit sine at phase 0
+/// reads `(0, -1)`): the fixtures' lock-in as a `Complex64`, which the tests divide and subtract.
 pub(crate) fn lock_in(y: &[f64], hz: f64, rate: SampleRate) -> Complex64 {
-    let w = core::f64::consts::TAU * hz / rate.get();
-    let (mut re, mut im) = (0.0, 0.0);
-    for (n, &v) in y.iter().enumerate() {
-        re += v * <f64 as Real>::cos(w * n as f64);
-        im -= v * <f64 as Real>::sin(w * n as f64);
-    }
-    Complex64::new(re, im) * (2.0 / y.len() as f64)
+    let (re, im) = tutti_dsp_fixtures::lock_in(y, Hz::new(hz), rate);
+    Complex64::new(re, im)
 }
 
 /// The modulus of `z`.

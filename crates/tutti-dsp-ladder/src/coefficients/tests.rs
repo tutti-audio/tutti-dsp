@@ -321,3 +321,35 @@ fn the_tail_is_at_least_a_stage_poles_ring() {
     };
     assert!(frames.get() as f64 >= <f64 as Real>::ln(1e-3) / <f64 as Real>::ln(stage));
 }
+
+/// `distance` is the sum of the absolute changes of the stage gain, the loop gain and the drive,
+/// whatever the tap and the saturation (which are the target's), and it is not finite when one of
+/// the three is not.
+#[test]
+fn the_distance_is_the_sum_of_the_gain_changes() {
+    let from = LadderCoefficients::<f64> {
+        g1: 0.25,
+        k: 1.0,
+        drive: 1.0,
+        ty: LadderType::LP24,
+        saturation: LadderSaturation::Linear,
+    };
+    let to = LadderCoefficients::<f64> {
+        g1: 0.5,
+        k: 0.5,
+        drive: 3.0,
+        ty: LadderType::HP12,
+        saturation: LadderSaturation::PerStage,
+    };
+    // 0.25 + 0.5 + 2.
+    assert_eq!(from.distance(&to), 2.75);
+    assert_eq!(to.distance(&from), 2.75);
+    assert_eq!(from.distance(&from), 0.0);
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert!(
+            !from
+                .distance(&LadderCoefficients { drive: bad, ..to })
+                .is_finite()
+        );
+    }
+}

@@ -83,12 +83,12 @@ fn every_tree_of_bands_sums_to_an_allpass() {
 fn a_band_is_the_product_of_its_highpasses_lowpass_and_allpasses() {
     let splits = [100.0, 800.0, 6_000.0];
     let d = design(&splits);
-    let x = |f: f64, s: f64| libm::tan(PI * f / RATE.get()) / libm::tan(PI * s / RATE.get());
+    let x = |f: f64, s: f64| (PI * f / RATE.get()).tan() / (PI * s / RATE.get()).tan();
     for f in log_grid(10.0, 23_000.0, 60) {
         for band in 0..4 {
             let mut want = 1.0;
             for (j, &s) in splits.iter().enumerate() {
-                let x4 = libm::pow(x(f, s), 4.0);
+                let x4 = (x(f, s)).powf(4.0);
                 if j < band {
                     want *= x4 / (1.0 + x4);
                 } else if j == band {
@@ -121,10 +121,12 @@ fn every_pole_is_inside_the_unit_circle() {
             assert!(d.spectral_radius() < 1.0, "{split} Hz at {rate:?}");
             assert!(d.is_stable());
             assert!(d.l1_norm() >= 1.0 - 1e-9);
-            assert!(matches!(
-                d.tail(Db::new(-60.0)),
-                Tail::Finite(_) | Tail::Unbounded
-            ));
+            // Stable poles ring for a finite time the run can follow, even at 1 Hz and 192 kHz.
+            assert!(
+                matches!(d.tail(Db::new(-60.0)), Tail::Finite(_)),
+                "{split} Hz at {rate:?}: {:?}",
+                d.tail(Db::new(-60.0))
+            );
         }
     }
 }
@@ -213,8 +215,7 @@ fn the_bands_of_a_sine_sum_to_its_amplitude() {
             .map(|i| bands.iter().map(|b| b[i]).sum())
             .collect();
         let tail = &sum[18_000..];
-        let amplitude =
-            libm::sqrt(2.0 * tail.iter().map(|v| v * v).sum::<f64>() / tail.len() as f64);
+        let amplitude = (2.0 * tail.iter().map(|v| v * v).sum::<f64>() / tail.len() as f64).sqrt();
         assert!((amplitude - 1.0).abs() < 1e-3, "{f} Hz: {amplitude}");
     }
 }
@@ -357,12 +358,12 @@ fn a_crossover_refuses_what_does_not_fit() {
 #[test]
 fn a_two_band_crossover_is_the_linkwitz_riley_pair() {
     use crate::testing::response;
-    use crate::{LinkwitzRiley, LinkwitzRileyOrder, Response};
+    use crate::{FilterType, LinkwitzRiley, LinkwitzRileyOrder};
     let lr4 = LinkwitzRileyOrder::new(4).unwrap();
     for rate in RATES {
         for split in [80.0, 1_000.0, 0.3 * rate.get()] {
             let d = CrossoverDesign::new(&hz(&[split]), rate).unwrap();
-            for (band, kind) in [(0, Response::LowPass), (1, Response::HighPass)] {
+            for (band, kind) in [(0, FilterType::LowPass), (1, FilterType::HighPass)] {
                 let lr = LinkwitzRiley::new(kind, lr4)
                     .design(Hz::new(split), rate)
                     .unwrap();
@@ -376,4 +377,159 @@ fn a_two_band_crossover_is_the_linkwitz_riley_pair() {
             }
         }
     }
+}
+
+/// The channels of the planar render of `width` input channels into `bands * width` planes: the
+/// band-major planes `band * width + c`.
+fn planes(out: &[f32], outputs: usize) -> Vec<&[f32]> {
+    out.chunks(out.len() / outputs).collect()
+}
+
+/// The declared tail covers the ring-out of every band: after an impulse, a noise burst and a step,
+/// every frame past the tail is at most `TAIL_FLOOR` of the render's peak, for a stereo crossover
+/// of two and of six bands, also after a retarget that has jumped to its target. Splits at 20 and
+/// 21 Hz are the case where the middle band, not the lowest, rings longest.
+#[test]
+fn the_tail_covers_the_ring_out_of_every_band() {
+    use tutti_dsp_fixtures::{assert_tail_covers, render, tail_stimuli};
+    let stereo = ChannelCount::STEREO;
+    for splits in [SPLITS[0], &[20.0, 21.0][..], SPLITS[4]] {
+        let bands = splits.len() + 1;
+        let outputs = ChannelCount::clamped(bands * 2);
+        for retargeted in [false, true] {
+            let mut crossover = Crossover::<f32>::new(
+                stereo,
+                if retargeted {
+                    design(&[300.0, 600.0, 900.0, 1_200.0, 1_500.0][..splits.len()])
+                } else {
+                    design(splits)
+                },
+                Samples::new(8),
+            )
+            .unwrap();
+            if retargeted {
+                crossover.retarget(design(splits)).unwrap();
+                crossover.jump_to_target();
+            }
+            let Tail::Finite(tail) = crossover.tail() else {
+                panic!("{:?}", crossover.tail())
+            };
+            for (name, stimulus) in tail_stimuli(256) {
+                let frames = stimulus.len() + tail.get() + 4_096;
+                let mut mono = stimulus.clone();
+                mono.resize(frames, 0.0);
+                let input: Vec<f32> = mono.iter().chain(&mono).copied().collect();
+                let out = render(stereo, outputs, &input, 512, |_, block| {
+                    crossover.process(block).unwrap();
+                });
+                assert_tail_covers(
+                    &format!("{bands} bands, retargeted {retargeted}, {name}"),
+                    stimulus.len(),
+                    tail.get(),
+                    TAIL_FLOOR,
+                    &planes(&out, outputs.count()),
+                );
+                crossover.reset();
+            }
+        }
+    }
+}
+
+/// `tail_at` of a design is the tail the crossover reports once it has taken that design, and a
+/// slower split rings longer.
+#[test]
+fn the_tail_at_a_design_is_the_tail_after_taking_it() {
+    let (fast, slow) = (design(&[4_000.0]), design(&[200.0]));
+    let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, fast, Samples::new(8)).unwrap();
+    let asked = crossover.tail_at(&slow);
+    assert_eq!(crossover.tail_at(&fast), crossover.tail());
+    crossover.retarget(slow).unwrap();
+    assert_eq!(crossover.tail(), asked);
+    let (Tail::Finite(fast), Tail::Finite(slow)) = (fast.tail(TAIL_FLOOR), slow.tail(TAIL_FLOOR))
+    else {
+        panic!()
+    };
+    assert!(slow > fast);
+}
+
+/// A design with a split that is not finite is ignored: the target and the render stay as if it
+/// had not been sent, with the ramp in flight.
+#[test]
+fn a_design_that_is_not_finite_is_ignored() {
+    let (from, to) = (design(&[300.0, 3_000.0]), design(&[400.0, 4_000.0]));
+    let make = || {
+        let mut crossover =
+            Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(32)).unwrap();
+        crossover.retarget(to).unwrap();
+        crossover
+    };
+    let x = noise(64, 3);
+    let want = run(&mut make(), &x, 64);
+    let mut crossover = make();
+    let mut got = run(&mut crossover, &x[..16], 16);
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut broken = design(&[500.0, 5_000.0]);
+        broken.gains[1] = bad;
+        crossover.retarget(broken).unwrap();
+        assert_eq!(crossover.target(), to, "{bad}");
+    }
+    for (band, tail) in got.iter_mut().zip(run(&mut crossover, &x[16..], 48)) {
+        band.extend(tail);
+    }
+    assert_eq!(got, want);
+}
+
+/// The distance of two designs is the sum of the changes of the split gains `tan(pi f / fs)` of the
+/// target's splits, whatever the sections past them hold, and it is symmetric.
+#[test]
+fn the_distance_is_the_sum_of_the_split_gain_changes() {
+    let gain = |f: f64| (core::f64::consts::PI * f / RATE.get()).tan();
+    let (a, b) = (design(&[300.0, 3_000.0]), design(&[450.0, 2_000.0]));
+    let want = (gain(450.0) - gain(300.0)).abs() + (gain(2_000.0) - gain(3_000.0)).abs();
+    assert!((a.distance(&b) - want).abs() < 1e-12 * want);
+    assert!((b.distance(&a) - want).abs() < 1e-12 * want);
+    assert_eq!(a.distance(&a), 0.0);
+    // Only the target's splits count: two bands against three read one split of the target.
+    let two = design(&[300.0]);
+    assert_eq!(a.distance(&two), (gain(300.0) - gain(300.0)).abs());
+    assert!(two.distance(&a) > 0.0);
+    let mut bad = a;
+    bad.gains[0] = f64::NAN;
+    assert!(!a.distance(&bad).is_finite());
+}
+
+/// A frequency response asked of a band with a mismatched number of places is refused by name
+/// before anything is written, as is a band that does not exist.
+#[test]
+fn a_mismatched_response_request_is_refused_and_writes_nothing() {
+    let d = design(&[1_000.0]);
+    let (first, missing) = (ChannelIndex::new(0).unwrap(), ChannelIndex::new(2).unwrap());
+    let mut gain = [Complex64::new(7.0, 7.0); 2];
+    let three = [Hz::new(100.0), Hz::new(200.0), Hz::new(300.0)];
+    assert_eq!(
+        d.frequency_response(first, &three, &mut gain),
+        Err(ResponseError::Length { freqs: 3, gain: 2 })
+    );
+    assert_eq!(gain, [Complex64::new(7.0, 7.0); 2]);
+    assert!(matches!(
+        d.frequency_response(missing, &three[..2], &mut gain),
+        Err(ResponseError::Output(_))
+    ));
+    d.frequency_response(first, &three[..2], &mut gain).unwrap();
+    assert_ne!(gain[0], Complex64::new(7.0, 7.0));
+}
+
+/// A crossover rings as long as its longest band, not its lowest: with splits at 20 and 21 Hz the
+/// middle band, the high-pass of one and the low-pass of the other, rings longer than the lowest,
+/// and the design's tail is that band's.
+#[test]
+fn the_tail_is_the_longest_bands() {
+    let d = design(&[20.0, 21.0]);
+    let band = |i: usize| d.band(i).unwrap().tail(TAIL_FLOOR);
+    let (Tail::Finite(lowest), Tail::Finite(middle)) = (band(0), band(1)) else {
+        panic!("{:?} {:?}", band(0), band(1))
+    };
+    assert!(middle > lowest);
+    assert_eq!(d.tail(TAIL_FLOOR), band(1).max(band(0)).max(band(2)));
+    assert_eq!(d.tail(TAIL_FLOOR), Tail::Finite(middle));
 }

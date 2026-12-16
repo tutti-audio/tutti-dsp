@@ -84,3 +84,43 @@ fn a_voice_ticks_and_redesigns_without_allocating() {
         }
     });
 }
+
+/// The reads of a set and the three fixed-model ticks, the blend and the width and latency of a
+/// ladder, allocate nothing.
+#[test]
+fn the_remaining_methods_run_without_allocating() {
+    use tutti_dsp_interpolation::Lerp;
+    use tutti_dsp_section::Section;
+    use tutti_units::Db;
+
+    let ladder = Ladder::<f32>::new(
+        ChannelCount::STEREO,
+        RATE,
+        &controls(LadderSaturation::Linear, 500.0),
+        Samples::new(32),
+    )
+    .unwrap();
+    let mut state = LadderState::<f32>::default();
+    let mut checksum = 0.0f64;
+    assert_no_alloc(|| {
+        for n in 0..200 {
+            let f = 100.0 + 50.0 * f64::from(n);
+            let a = LadderCoefficients::<f32>::new(&controls(LadderSaturation::PerStage, f), RATE)
+                .unwrap();
+            let b = LadderCoefficients::<f32>::IDENTITY;
+            checksum += f64::from(a.tick_linear(&mut state, 0.5));
+            checksum += f64::from(a.tick_input(&mut state, 0.5));
+            checksum += f64::from(a.tick_per_stage(&mut state, 0.5));
+            checksum += a.response(Hz::new(f), RATE).re + a.poles()[0].re + a.spectral_radius();
+            checksum += a.lerp(&b, 1, 4).distance(&a);
+            let _ = a.tail(Db::new(-60.0));
+            let _ = (ladder.width(), ladder.latency());
+            // A refusal is a value, not an allocation.
+            assert!(
+                LadderCoefficients::<f32>::new(&controls(LadderSaturation::Linear, 0.0), RATE)
+                    .is_err()
+            );
+        }
+    });
+    assert!(checksum.is_finite());
+}

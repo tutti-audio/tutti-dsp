@@ -40,21 +40,24 @@ pub fn quadrature_band(rate: SampleRate) -> (Hz, Hz) {
     (rate.nyquist_scaled(0.002), rate.nyquist_scaled(0.998))
 }
 
-/// The in-phase chain of a [`PhaseSplitter`]: a frame of delay and four allpass sections in
-/// `z^-2`. A [`Section`](tutti_dsp_section::Section) a [`Filter`](tutti_dsp_section::Filter) runs.
+/// The in-phase chain of a [`PhaseSplitter`]: one frame of delay followed by four all-pass
+/// sections in `z^-2`. Run it with a [`Filter`](tutti_dsp_section::Filter).
 pub type InPhase<F> = Series<SecondOrder<F>, 5>;
 
-/// The quadrature chain of a [`PhaseSplitter`]: four allpass sections in `z^-2`. A
-/// [`Section`](tutti_dsp_section::Section) a [`Filter`](tutti_dsp_section::Filter) runs.
+/// The quadrature chain of a [`PhaseSplitter`]: four all-pass sections in `z^-2`. Run it with a
+/// [`Filter`](tutti_dsp_section::Filter).
 pub type Quadrature<F> = Series<SecondOrder<F>, 4>;
 
-/// A phase splitter (Zavalishin, *The Art of VA Filter Design*, "Phase splitter"; Smith, *Introduction
-/// to Digital Filters*, "Allpass filters"): two chains of first-order allpass sections in `z^-2`,
-/// `H(z) = (z^-2 - a^2) / (1 - a^2 z^-2)`, whose outputs have unit gain at every frequency and whose
-/// phases differ by 90 degrees to within [`QUADRATURE_ERROR`] over [`quadrature_band`]. The design
-/// is Olli Niemitalo's "Hilbert transform" (Polyphase IIR half-band design, 2003), the 12-coefficient
-/// design; the coefficients are his, not rederived here. The test that holds them is the phase
-/// difference of the two chains against 90 degrees over [`quadrature_band`].
+/// A pair of all-pass filter chains whose outputs differ in phase by 90 degrees.
+///
+/// Both chains have unit gain at every frequency; over [`quadrature_band`] their phase difference
+/// is within [`QUADRATURE_ERROR`] of a quarter turn. Together they produce the analytic signal of
+/// the input (a signal and its Hilbert transform), which is what a frequency shifter or a
+/// single-sideband modulator needs. Each chain is first-order all-pass sections in `z^-2`,
+/// `H(z) = (z^-2 - a^2) / (1 - a^2 z^-2)`. The design is Olli Niemitalo's polyphase IIR Hilbert
+/// transformer (after Niemitalo, 2003; the page was not checked), whose coefficients are used
+/// here and not rederived; the concept is after Zavalishin, *The Art of VA Filter Design*,
+/// section 10.11, "Phase splitter", which builds a different one.
 ///
 /// # Sign
 ///

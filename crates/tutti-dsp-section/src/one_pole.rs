@@ -47,9 +47,8 @@ impl<F: Real> Default for OnePoleState<F> {
     }
 }
 
-/// The coefficient of a one-pole low-pass filter, `y += c (x - y)`, where `c` is the fraction of
-/// the remaining distance to the target that one step covers; and the step it makes on a
-/// [`OnePoleState`].
+/// A one-pole smoother: each step moves a value a fixed fraction `c` of the way to a target,
+/// `y += c (x - y)`. The step acts on a [`OnePoleState`].
 ///
 /// A pole is stored as `c` when `c` is at most one half ([`Coefficient`](Self::Coefficient)), and
 /// as `r = 1 - c`, the fraction of the distance that is left ([`Decay`](Self::Decay)), when `c` is
@@ -61,8 +60,9 @@ impl<F: Real> Default for OnePoleState<F> {
 /// is kept for the next step. A `Decay` is applied as `t + r (s - t)`, which has no small term to
 /// lose.
 ///
-/// The two names are the smoothing coefficient `c` and the decay `exp(-1 / (tau * rate))` of a
-/// time constant `tau`.
+/// The variants are two ways to store the same pole: [`Coefficient`](Self::Coefficient) holds
+/// `c`, and [`Decay`](Self::Decay) holds `r = 1 - c`, which for a time constant `tau` is
+/// `exp(-1 / (tau * rate))`.
 ///
 /// # Examples
 ///
@@ -147,7 +147,8 @@ impl<F: Real> OnePole<F> {
 
     /// Returns the pole that covers the fraction `c` of the remaining distance each step, for a
     /// coefficient you have already computed. `c` should be in `0..=1`: 0 never moves and 1 jumps
-    /// to the target. Values outside that range are not checked.
+    /// to the target. Values outside that range are not checked, and a `c` outside it is not a
+    /// smoother: the step no longer stays between the value and the target.
     ///
     /// Prefer the constructors from a time constant or a cutoff: for `c` near 1, `1 - c` has
     /// already lost precision here.

@@ -6,7 +6,7 @@ use tutti_units::{Db, Tail};
 use crate::{Section, SectionStates};
 
 /// Up to `MAX` sections run one after another: the output of each is the input of the next
-/// (Julius O. Smith, *Introduction to Digital Filters*, "Series and Parallel Filter Sections").
+/// (after Julius O. Smith, *Introduction to Digital Filters*).
 /// The transfer function is the product of the sections', and the tails add. A series of none
 /// passes its input unchanged.
 ///
@@ -67,7 +67,7 @@ impl<S: Section, const MAX: usize> Series<S, MAX> {
     ///
     /// # Errors
     ///
-    /// The section itself, when the series already has `MAX` sections.
+    /// Returns the section back as `Err(section)` if the series already holds `MAX` sections.
     pub fn push(&mut self, section: S) -> Result<(), S> {
         match self.sections.get_mut(self.len) {
             Some(place) => {
@@ -167,9 +167,8 @@ impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
     }
 }
 
-/// Up to `MAX` sections fed the same input, their outputs summed (Julius O. Smith, *Introduction
-/// to Digital Filters*, "Series and Parallel Filter Sections"; the modal expansion of *Physical
-/// Audio Signal Processing*). The transfer function is the sum of the sections', and the tail is
+/// Up to `MAX` sections fed the same input, their outputs summed (after Julius O. Smith, *Introduction
+/// to Digital Filters*; the modal expansion is after his *Physical Audio Signal Processing*). The transfer function is the sum of the sections', and the tail is
 /// the longest. A parallel of none outputs silence.
 ///
 /// The sections are stored inline, so a `Parallel` is `Copy` and a [`Ramp`] can carry it. Blending
@@ -207,9 +206,6 @@ impl<S: Section, const MAX: usize> Parallel<S, MAX> {
     /// A parallel of no sections.
     ///
     /// `MAX` is 1 or more: a parallel of `MAX = 0` is refused when it is built, at compile time.
-    /// The trait's identity is one identity section, which needs a place; a `MAX` of 0 has none,
-    /// and a zero-length parallel would be silent, which is not the identity. `Series` takes the
-    /// same rule so the two types agree.
     ///
     /// ```compile_fail
     /// use tutti_dsp_section::{FirstOrder, Parallel};
@@ -228,7 +224,7 @@ impl<S: Section, const MAX: usize> Parallel<S, MAX> {
     ///
     /// # Errors
     ///
-    /// The section itself, when the parallel already has `MAX` sections.
+    /// Returns the section back as `Err(section)` if the parallel already holds `MAX` sections.
     pub fn push(&mut self, section: S) -> Result<(), S> {
         match self.sections.get_mut(self.len) {
             Some(place) => {

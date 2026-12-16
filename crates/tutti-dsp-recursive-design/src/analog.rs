@@ -2,10 +2,10 @@
 
 use num_complex::Complex64;
 use tutti_dsp_section::{DesignError, SecondOrder};
-use tutti_units::{Hz, SampleRate};
+use tutti_units::{Hz, Real, SampleRate};
 
 use crate::stage::{Parts, Stage};
-use crate::{Order, Response, Sos};
+use crate::{FilterType, Order, Sos};
 use tutti_dsp_section::prewarp;
 
 /// The poles of one analog stage, in the left half plane.
@@ -36,12 +36,12 @@ impl Prototype {
     /// the numerator is scaled to the stage's DC gain at `z = 1` (lowpass) or to its gain at
     /// Nyquist (highpass), the images of `s = 0` and of `s = infinity`. `None` for a stage that is
     /// not finite.
-    pub(crate) fn stage(&self, response: Response, g: f64) -> Option<Stage> {
-        Stage::new(self.direct(response, g), self.parts(response, g))
+    pub(crate) fn stage(&self, filter_type: FilterType, g: f64) -> Option<Stage> {
+        Stage::new(self.direct(filter_type, g), self.parts(filter_type, g))
     }
 
-    fn direct(&self, response: Response, g: f64) -> SecondOrder<f64> {
-        let low = response == Response::LowPass;
+    fn direct(&self, filter_type: FilterType, g: f64) -> SecondOrder<f64> {
+        let low = filter_type == FilterType::LowPass;
         let map = |p: Complex64| {
             let s = if low {
                 p * g
@@ -91,8 +91,8 @@ impl Prototype {
     /// integrator gain `g |p|` (`g / |p|` for the highpass, whose pole is `1 / p`) and the damping
     /// `k = -2 Re p / |p|` for both. The numerator over the denominator is split into the mix of
     /// the input, the band-pass state and the low-pass state.
-    fn parts(&self, response: Response, g: f64) -> Parts {
-        let low = response == Response::LowPass;
+    fn parts(&self, filter_type: FilterType, g: f64) -> Parts {
+        let low = filter_type == FilterType::LowPass;
         let dc = self.dc;
         match self.poles {
             // The first-order stage `1 / (S' + 1)`, written as the second-order one with a double
@@ -115,7 +115,7 @@ impl Prototype {
                 }
             }
             Poles::Pair(p) => {
-                let modulus = libm::sqrt(p.norm_sqr());
+                let modulus = <f64 as Real>::sqrt(p.norm_sqr());
                 let k = -2.0 * p.re / modulus;
                 if low {
                     // `dc (S'^2 / r^2 + 1) / (S'^2 + k S' + 1)` for the zero at `r = w / |p|`,
@@ -157,7 +157,7 @@ impl Prototype {
 /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`, or one at which a stage is not
 /// finite.
 pub(crate) fn design(
-    response: Response,
+    filter_type: FilterType,
     cutoff: Hz,
     rate: SampleRate,
     order: Order,
@@ -171,7 +171,7 @@ pub(crate) fn design(
     let n = usize::from(order.get());
     let mut push = |prototype: Prototype| {
         let stage = prototype
-            .stage(response, g)
+            .stage(filter_type, g)
             .ok_or(DesignError::Cutoff { cutoff, nyquist })?;
         sos.push(stage);
         sos.repeat_last(repeats - 1);

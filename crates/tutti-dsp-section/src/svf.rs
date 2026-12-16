@@ -45,8 +45,8 @@ pub struct Svf<F> {
     m2: F,
 }
 
-/// The two integrator states of an [`SvfCoefficients`] section on one channel, silent when
-/// built.
+/// The two integrator states of an [`SvfCoefficients`] section for one channel. `Default` is the
+/// zero state: the filter has seen only zeros.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvfState<F> {
     ic1eq: F,
@@ -63,15 +63,16 @@ impl<F: Real> Default for SvfState<F> {
 }
 
 impl<F: Real> SvfState<F> {
-    /// The two integrator words `[ic1eq, ic2eq]`: the band-pass and the low-pass integrators'
-    /// stored values, Simper's names.
+    /// Returns the values held by the two integrators, `[ic1eq, ic2eq]`: the band-pass and the
+    /// low-pass integrator (the names Andrew Simper's derivation of the trapezoidal state-variable
+    /// filter uses).
     #[must_use]
     pub fn get(&self) -> [F; 2] {
         [self.ic1eq, self.ic2eq]
     }
 }
 
-/// The set a state-variable filter's recurrence reads, in the form that keeps its precision at a
+/// The coefficients a state-variable filter runs on, stored in the form that stays accurate at a
 /// low cutoff: with `a1 = 1 / (1 + g (g + k))`, the filter holds `d = 1 - a1 = g (g + k) / (1 + g
 /// (g + k))`, which is within `g (g + k)` of zero where `a1` is within it of one, and `a2 = g
 /// a1`, `a3 = g a2`, and the mix.
@@ -81,7 +82,7 @@ impl<F: Real> SvfState<F> {
 /// stable; a set made of positive `d`, `a2` and `a3` of a stable one stays stable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvfCoefficients<F> {
-    /// `1 - a1`.
+    /// `1 - a1`, computed without the cancellation.
     pub d: F,
     /// `g a1`.
     pub a2: F,
@@ -93,6 +94,25 @@ pub struct SvfCoefficients<F> {
     pub m1: F,
     /// The weight of the low-pass state in the output.
     pub m2: F,
+}
+
+/// The parameters of a state-variable filter: the prewarped integrator gain `g`, the damping `k`
+/// and the weights of the three signals the output mixes.
+///
+/// The fields are named so that the three weights cannot be transposed. They are in `f64`, the
+/// precision a design is solved in; [`Svf::from_parts`] narrows them to the filter's `F`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SvfParts {
+    /// The integrator gain `g = tan(pi * cutoff / rate)`, as [`prewarp`] returns it.
+    pub g: f64,
+    /// The damping `k = 1 / Q`.
+    pub k: f64,
+    /// The weight of the input in the output.
+    pub m0: f64,
+    /// The weight of the band-pass state in the output.
+    pub m1: f64,
+    /// The weight of the low-pass state in the output.
+    pub m2: f64,
 }
 
 /// The design of one response: the prewarped gain `g`, the damping `k` and the mix, in `f64`.
@@ -138,22 +158,44 @@ impl<F: Real> Svf<F> {
         }
     }
 
-    /// The design of a prewarped gain `g`, a damping `k` and a mix of the input, the band-pass
-    /// state and the low-pass state: `m0 + (m1 s + m2) / (s^2 + k s + 1)` under `s = (z - 1) /
-    /// (g (z + 1))`. For a designer whose poles or zeros the named responses do not place (an
-    /// elliptic section at a low cutoff): the set its recurrence runs on is [`SvfCoefficients`]'s
-    /// `From<Svf>`, so the derivation of `d`, `a2` and `a3` is not repeated. The values are
-    /// narrowed to `F` once.
+    /// Creates a state-variable filter from its internal parameters, narrowed to `F` once.
     ///
-    /// `None` for a `g` or a `k` that is not finite and above 0 (the poles are then not inside
-    /// the unit circle) and for a mix weight that is not finite.
-    #[must_use]
-    pub fn from_parts(g: f64, k: f64, m0: f64, m1: f64, m2: f64) -> Option<Self> {
+    /// The transfer function is `m0 + (m1 s + m2) / (s^2 + k s + 1)` under
+    /// `s = (z - 1) / (g (z + 1))`, with the values of [`SvfParts`]. Use this when none of the
+    /// named constructors ([`lowpass`](Self::lowpass), ...) places the poles or zeros needed.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Integrator`] if `g` or `k` is not finite and above 0 (the poles would not be
+    /// inside the unit circle), and [`DesignError::Mix`] if a mix weight is not finite.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{DesignError, Svf, SvfParts};
+    /// use tutti_units::{Hz, SampleRate, Tail};
+    ///
+    /// // The lowpass of the named constructor: the weights (0, 0, 1).
+    /// let g = tutti_dsp_section::prewarp(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap();
+    /// let parts = SvfParts { g, k: core::f64::consts::SQRT_2, m0: 0.0, m1: 0.0, m2: 1.0 };
+    /// let svf = Svf::<f64>::from_parts(parts).unwrap();
+    /// // It is 1 at DC, whatever the cutoff.
+    /// let dc = svf.response(Hz::new(1e-3), SampleRate::HZ_48000);
+    /// assert!((dc.re - 1.0).abs() < 1e-9);
+    /// // A damping of 0 would put the poles on the unit circle.
+    /// let undamped = SvfParts { k: 0.0, ..parts };
+    /// assert!(matches!(Svf::<f64>::from_parts(undamped), Err(DesignError::Integrator { .. })));
+    /// ```
+    pub fn from_parts(parts: SvfParts) -> Result<Self, DesignError> {
+        let SvfParts { g, k, m0, m1, m2 } = parts;
         let positive = |x: f64| x.is_finite() && x > 0.0;
-        if !(positive(g) && positive(k) && [m0, m1, m2].iter().all(|m| m.is_finite())) {
-            return None;
+        if !(positive(g) && positive(k)) {
+            return Err(DesignError::Integrator { g, k });
         }
-        Some(Self::new(Solved {
+        if ![m0, m1, m2].iter().all(|m| m.is_finite()) {
+            return Err(DesignError::Mix);
+        }
+        Ok(Self::new(Solved {
             g,
             k,
             mix: [m0, m1, m2],
@@ -234,7 +276,7 @@ impl<F: Real> Svf<F> {
         Self::tuned(centre, q, rate, |k| [1.0, -2.0 * k, 0.0])
     }
 
-    /// The peaking equalizer of `gain` at `centre` (Smith, "Peaking Equalizers"): with `A = 10^(gain
+    /// The peaking equalizer of `gain` at `centre` (after the Audio EQ Cookbook): with `A = 10^(gain
     /// / 40)`, the damping is `1 / (A Q)` and the band-pass state is added to the input with
     /// weight `k (A^2 - 1)`.
     ///
@@ -253,7 +295,7 @@ impl<F: Real> Svf<F> {
         }))
     }
 
-    /// The low shelf of `gain` below `cutoff` (Smith, "Low and High Shelf Filters"): the prototype
+    /// The low shelf of `gain` below `cutoff` (after the Audio EQ Cookbook): the prototype
     /// is tuned `sqrt(A)` below the cutoff, so that the gain at the cutoff is half the decibels.
     ///
     /// # Errors

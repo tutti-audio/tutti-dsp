@@ -4,38 +4,48 @@ use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::{Lti, ResponseError};
-use tutti_dsp_section::{SecondOrder, Series, SvfCoefficients, SvfState};
+use tutti_dsp_section::{DesignError, SecondOrder, Series, SvfCoefficients, SvfState};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::stage::{Stage, narrow};
 
-/// The most sections a [`Sos`] holds: 32, the 31 bells of a third-octave graphic equalizer
-/// ([`GraphicBands`](crate::GraphicBands)) and above the 16 sections of a Linkwitz-Riley filter
-/// built on a Butterworth filter of order 16.
+/// The most second-order sections a [`Sos`] holds: 32, enough for a 31-band third-octave graphic
+/// equalizer ([`GraphicBands`](crate::GraphicBands)) and for the 16 sections of the largest
+/// Linkwitz-Riley filter.
 pub const MAX_SECTIONS: usize = 32;
 
 /// The longest impulse response [`Sos::tail`](Lti::tail) follows, in frames: a longer ring-out
 /// reads as [`Tail::Unbounded`].
 const MAX_TAIL_FRAMES: u64 = 1 << 24;
 
-/// A cascade of second-order sections at a sample rate: the design and analysis form of a
-/// recursive filter of any order (Smith, *Introduction to Digital Filters*, "Series Second-Order
-/// Sections"), the product of its sections' transfer functions.
+/// A filter of any order stored as a cascade of second-order sections (a first-order section is
+/// one with `b2 = a2 = 0`), at one sample rate. The transfer function is the product of the
+/// sections' (after Smith, *Introduction to Digital Filters*, "Series Second-Order Sections").
 ///
 /// A design ([`Butterworth`](crate::Butterworth), [`Elliptic`](crate::Elliptic), ...) makes one
-/// in `f64`, from the zeros, poles and gain of its analog prototype, and holds each section in both
-/// forms a filter runs: direct form and the trapezoidal state-variable form (Zavalishin, *The Art
-/// of VA Filter Design*, chapter 4), each derived from the analog stage and not from the other, so
-/// that the state-variable form keeps its precision at a cutoff far below the rate. A filter takes
-/// the cascade as the [`Series`] of [`second_order`](Self::second_order) or of
-/// [`svf`](Self::svf): the first for a cascade that is not modulated and whose cutoff is not low,
-/// the second for a modulated one, a high `Q` or a low cutoff (a direct-form section whose
-/// coefficients move every few frames can diverge, and one at a low cutoff places its coefficients
-/// too coarsely in `f32`).
-///
-/// A first-order section is a second-order one with `b2 = a2 = 0`.
+/// in `f64`, from the zeros, poles and gain of its analog prototype, and keeps each section in both
+/// forms a filter runs: direct form and the trapezoidal state-variable form (after Zavalishin,
+/// *The Art of VA Filter Design*, chapter 4), each derived from the analog stage and not from the
+/// other, so that the state-variable form keeps its precision at a cutoff far below the rate.
+/// Run it as the [`Series`] of [`second_order`](Self::second_order) for a filter whose
+/// coefficients do not move, and of [`svf`](Self::svf) for one that does, has a high `Q`, or has a
+/// cutoff far below the sample rate.
 ///
 /// A `Sos` is plain data and allocates nothing, so a design can be remade on every block.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_lti::Lti;
+/// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let sos = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
+///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
+///     .unwrap();
+/// assert_eq!(sos.len(), 2);
+/// assert!(sos.is_stable());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sos {
     stages: [Stage; MAX_SECTIONS],
@@ -44,10 +54,10 @@ pub struct Sos {
 }
 
 impl Sos {
-    /// A cascade of no sections at `rate`: a wire.
+    /// A cascade of no sections at `rate`: the identity.
     pub(crate) fn new(rate: SampleRate) -> Self {
         Self {
-            stages: [Stage::WIRE; MAX_SECTIONS],
+            stages: [Stage::IDENTITY; MAX_SECTIONS],
             len: 0,
             rate,
         }
@@ -87,37 +97,69 @@ impl Sos {
         self.len
     }
 
-    /// Whether there is no section: the cascade is a wire.
+    /// Whether there is no section: the cascade is the identity.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
-    /// The sections in direct form, in order, in `f64`: the poles nearest the unit circle last.
+    /// Returns the sections in direct form, in order, in `f64`: the poles nearest the unit circle
+    /// last.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let sos = Butterworth::new(FilterType::LowPass, Order::new(1).unwrap())
+    ///     .design(Hz::new(1_000.0), SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// // A first-order section has no `b2` and no `a2`.
+    /// let first = sos.sections().next().unwrap();
+    /// assert_eq!((first.b2, first.a2), (0.0, 0.0));
+    /// ```
     pub fn sections(&self) -> impl ExactSizeIterator<Item = SecondOrder<f64>> + '_ {
         self.stages().iter().map(|stage| stage.direct)
     }
 
-    /// The cascade as the series of direct-form sections a [`Filter`](tutti_dsp_section::Filter)
-    /// runs, each coefficient narrowed to `F` once from the `f64` design; `None` when the cascade
-    /// has more than `N` sections.
+    /// Returns the cascade as the [`Series`] of direct-form sections a
+    /// [`Filter`](tutti_dsp_section::Filter) runs, each coefficient narrowed to `F` once from the
+    /// `f64` design.
     ///
-    /// The `N` is the series' room: a cascade of more than `N` sections is refused. A series runs
-    /// only the sections it holds, and a ramp between two series pads the shorter with the identity,
-    /// so a filter whose order is a control, or that retargets across designs, takes one `N = 8`
-    /// (`Order::sections` of the largest order, 16) for every order of every family, and `N = 16`
-    /// to take a [`LinkwitzRiley`](crate::LinkwitzRiley) above order 16 as well
-    /// ([`MAX_SECTIONS`] bounds any cascade). A filter of one fixed order takes that order's
-    /// section count.
+    /// `N` is the most sections the series can hold. A filter of one fixed order uses that order's
+    /// section count ([`Order::sections`](crate::Order::sections)). A filter whose order is a
+    /// control, or that is retargeted between designs, should use `N = 8` (an order-16 filter has
+    /// 8 sections), because a ramp between two series pads the shorter with the identity; a
+    /// [`LinkwitzRiley`](crate::LinkwitzRiley) filter of order 32 needs `N = 16`.
+    /// [`MAX_SECTIONS`] bounds any cascade.
     ///
-    /// A direct-form section can diverge when its coefficients move every few frames and loses
-    /// precision at a low cutoff in `f32`. The recipe for a cascade that moves (a modulated or
-    /// swept cutoff, a retarget between designs), has a high `Q` or a cutoff far below the rate is
-    /// [`svf`](Self::svf) at `N = 8`; `second_order` is for a design that rests.
-    #[must_use]
+    /// Direct-form sections lose precision at a low cutoff in `f32` and can diverge when their
+    /// coefficients change every few frames; use [`svf`](Self::svf) for those cases.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Sections`] if the cascade has more than `N` sections.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+    /// use tutti_dsp_section::DesignError;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let sos = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
+    ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// assert!(sos.second_order::<f64, 2>().is_ok());
+    /// assert_eq!(
+    ///     sos.second_order::<f64, 1>().unwrap_err(),
+    ///     DesignError::Sections { needed: 2, room: 1 }
+    /// );
+    /// ```
     pub fn second_order<F: Real + Lerp, const N: usize>(
         &self,
-    ) -> Option<Series<SecondOrder<F>, N>> {
+    ) -> Result<Series<SecondOrder<F>, N>, DesignError> {
         let mut series = Series::new();
         for stage in self.stages() {
             let b = stage.direct;
@@ -129,18 +171,35 @@ impl Sos {
                     a1: narrow(b.a1),
                     a2: narrow(b.a2),
                 })
-                .ok()?;
+                .map_err(|_| self.too_many(N))?;
         }
-        Some(series)
+        Ok(series)
     }
 
-    /// The cascade as the series of state-variable sections a
+    /// Returns the cascade as the [`Series`] of state-variable sections a
     /// [`Filter`](tutti_dsp_section::Filter) runs, each coefficient narrowed to `F` once from the
-    /// `f64` design; `None` when the cascade has more than `N` sections (see
-    /// [`second_order`](Self::second_order) for the `N`). Its states stay bounded under a
-    /// coefficient set that moves every few frames and keep their precision at a low cutoff.
-    #[must_use]
-    pub fn svf<F: Real + Lerp, const N: usize>(&self) -> Option<Series<SvfCoefficients<F>, N>> {
+    /// `f64` design. Its states stay bounded under a coefficient set that moves every few frames
+    /// and keep their precision at a low cutoff. See [`second_order`](Self::second_order) for the
+    /// choice of `N`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Sections`] if the cascade has more than `N` sections.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let sos = Butterworth::new(FilterType::HighPass, Order::new(6).unwrap())
+    ///     .design(Hz::new(80.0), SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// assert_eq!(sos.svf::<f32, 8>().unwrap().len(), 3);
+    /// ```
+    pub fn svf<F: Real + Lerp, const N: usize>(
+        &self,
+    ) -> Result<Series<SvfCoefficients<F>, N>, DesignError> {
         let mut series = Series::new();
         for stage in self.stages() {
             let c = stage.state_variable;
@@ -153,9 +212,69 @@ impl Sos {
                     m1: narrow(c.m1),
                     m2: narrow(c.m2),
                 })
-                .ok()?;
+                .map_err(|_| self.too_many(N))?;
         }
-        Some(series)
+        Ok(series)
+    }
+
+    /// The refusal of a series with room for `room` sections.
+    fn too_many(&self, room: usize) -> DesignError {
+        DesignError::Sections {
+            needed: self.len,
+            room,
+        }
+    }
+
+    /// [`tail`](Lti::tail) with the run held to `limit` frames: longer is [`Tail::Unbounded`]. The
+    /// run is a measure of the response, so its length is the ring-out; a cascade that cannot fit
+    /// is refused before it starts, and the frame count is checked at every frame, so the work is
+    /// at most `limit` frames through the sections.
+    fn tail_within(&self, floor: Db, limit: u64) -> Tail {
+        if self.is_empty() {
+            return Tail::None;
+        }
+        let eps = floor.to_amplitude().get();
+        let radius = self.spectral_radius();
+        if !floor.get().is_finite() || radius.is_nan() || radius >= 1.0 {
+            return Tail::Unbounded;
+        }
+        let (tau, period) = self.slowest();
+        let settled = (2.0 * self.len as f64 * tau) as u64;
+        let window = <f64 as Real>::max(<f64 as Real>::ceil(3.0 * tau + period), 16.0) as u64;
+        // The run ends after a whole window past `settled`, so one that is longer than `limit`
+        // does not fit, whatever the response does.
+        if settled.max(window) > limit {
+            return Tail::Unbounded;
+        }
+        let mut states = [SvfState::<f64>::default(); MAX_SECTIONS];
+        let (mut peak, mut last, mut n) = (0.0f64, 0u64, 0u64);
+        loop {
+            let mut lull = 0.0f64;
+            for _ in 0..window {
+                let mut y = if n == 0 { 1.0 } else { 0.0 };
+                for (stage, state) in self.stages().iter().zip(&mut states) {
+                    y = stage.state_variable.tick(state, y);
+                }
+                let a = y.abs();
+                peak = <f64 as Real>::max(peak, a);
+                if a >= eps * peak {
+                    last = n;
+                }
+                lull = <f64 as Real>::max(lull, a);
+                n += 1;
+                if n > limit {
+                    return Tail::Unbounded;
+                }
+            }
+            if !peak.is_finite() {
+                return Tail::Unbounded;
+            }
+            if n >= settled && lull < 0.1 * eps * peak {
+                break;
+            }
+        }
+        let frames = last + 1 + <f64 as Real>::ceil(period / 4.0) as u64;
+        Tail::Finite(Samples::new(frames as usize))
     }
 
     /// The pole of the slowest section: its decay per frame and its angle.
@@ -164,9 +283,12 @@ impl Sos {
         for stage in self.stages() {
             if let Some(svf) = stage.parts.svf() {
                 for pole in svf.poles() {
-                    let radius = libm::sqrt(pole.norm_sqr());
+                    let radius = <f64 as Real>::sqrt(pole.norm_sqr());
                     if radius > slowest.0 {
-                        slowest = (radius, libm::fabs(libm::atan2(pole.im, pole.re)));
+                        slowest = (
+                            radius,
+                            <f64 as Real>::abs(<f64 as Real>::atan2(pole.im, pole.re)),
+                        );
                     }
                 }
             }
@@ -177,7 +299,7 @@ impl Sos {
         } else {
             0.0
         };
-        (-1.0 / libm::log(radius), period)
+        (-1.0 / <f64 as Real>::ln(radius), period)
     }
 }
 
@@ -186,19 +308,22 @@ impl Sos {
 /// slowest pole and `K = 2r / |p1 - p2|` (the all-pole response is at most `min(n + 1, K) r^n`).
 fn section_l1(c: &SecondOrder<f64>) -> f64 {
     let [p, q] = c.poles();
-    let r = libm::fmax(libm::sqrt(p.norm_sqr()), libm::sqrt(q.norm_sqr()));
+    let r = <f64 as Real>::max(
+        <f64 as Real>::sqrt(p.norm_sqr()),
+        <f64 as Real>::sqrt(q.norm_sqr()),
+    );
     if r.is_nan() || r >= 1.0 {
         return f64::INFINITY;
     }
     let diff = p - q;
-    let gap = libm::sqrt(diff.norm_sqr());
+    let gap = <f64 as Real>::sqrt(diff.norm_sqr());
     let k = if gap > 0.0 {
         2.0 * r / gap
     } else {
         f64::INFINITY
     };
     let slack = 1.0 - r;
-    let all_pole = libm::fmin(1.0 / (slack * slack), k / slack);
+    let all_pole = <f64 as Real>::min(1.0 / (slack * slack), k / slack);
     (c.b0.abs() + c.b1.abs() + c.b2.abs()) * all_pole
 }
 
@@ -213,57 +338,23 @@ impl Lti for Sos {
     /// above `floor` of the peak, plus a quarter period of the slowest pole's oscillation (the most
     /// a sample can fall short of the envelope's crossing), so the figure errs long.
     ///
-    /// Not the longest of the sections' tails, and not their sum (the tail a
+    /// This is not the longest of the sections' tails, and not their sum (the tail a
     /// [`Filter`](tutti_dsp_section::Filter) of the sections reports, which needs no run and errs
     /// long by about the number of sections): a pole repeated `m` times (a Linkwitz-Riley section
     /// is a Butterworth one twice) rings as `n^(m-1) r^n`, which peaks `(m - 1)` time constants
-    /// (`1 / -ln r`) in, so a cascade whose peak is its slow response (a lowpass) falls to the
-    /// floor sooner than its sections' tails add up to. A partial-fraction bound is not used: the
-    /// residues of a narrow high-order cascade are a ratio of near-equal poles to the order, and
-    /// their sum cancels to nothing in `f64`. The run ends once it is past the peak of the slowest envelope (one time constant per pole) and a
-    /// window of three time constants and a period stays a tenth of the floor under the peak.
-    /// [`Tail::Unbounded`] when a pole is not inside the unit circle or the run passes `2^24`
-    /// frames, and for a floor that is not a finite level under 0 dB.
+    /// in, so a cascade whose peak is its slow response (a lowpass) falls to the floor sooner than
+    /// its sections' tails add up to.
     ///
-    /// Control-side: the run is as long as the ring-out.
+    /// [`Tail::Unbounded`] when a pole is not inside the unit circle, when the run would pass
+    /// `2^24` frames, and for a floor that is not a finite level under 0 dB.
+    ///
+    /// # Real-time
+    ///
+    /// Does not allocate, but runs the filter over the ring-out: the work is at most `2^24` frames
+    /// through every section (`MAX_SECTIONS` of them), which takes up to a second. Call it when the
+    /// design changes, not for every block.
     fn tail(&self, floor: Db) -> Tail {
-        if self.is_empty() {
-            return Tail::None;
-        }
-        let eps = floor.to_amplitude().get();
-        let radius = self.spectral_radius();
-        if !floor.get().is_finite() || radius.is_nan() || radius >= 1.0 {
-            return Tail::Unbounded;
-        }
-        let (tau, period) = self.slowest();
-        let settled = (2.0 * self.len as f64 * tau) as u64;
-        let window = libm::fmax(libm::ceil(3.0 * tau + period), 16.0) as u64;
-        let mut states = [SvfState::<f64>::default(); MAX_SECTIONS];
-        let (mut peak, mut last, mut n) = (0.0f64, 0u64, 0u64);
-        loop {
-            let mut lull = 0.0f64;
-            for _ in 0..window {
-                let mut y = if n == 0 { 1.0 } else { 0.0 };
-                for (stage, state) in self.stages().iter().zip(&mut states) {
-                    y = stage.state_variable.tick(state, y);
-                }
-                let a = y.abs();
-                peak = libm::fmax(peak, a);
-                if a >= eps * peak {
-                    last = n;
-                }
-                lull = libm::fmax(lull, a);
-                n += 1;
-            }
-            if !peak.is_finite() || n > MAX_TAIL_FRAMES {
-                return Tail::Unbounded;
-            }
-            if n >= settled && lull < 0.1 * eps * peak {
-                break;
-            }
-        }
-        let frames = last + 1 + libm::ceil(period / 4.0) as u64;
-        Tail::Finite(Samples::new(frames as usize))
+        self.tail_within(floor, MAX_TAIL_FRAMES)
     }
 
     /// The product of the sections' responses, each read from its state-variable form.
@@ -273,7 +364,7 @@ impl Lti for Sos {
         freqs: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_output(output)?;
+        self.check_response(output, freqs, gain)?;
         for (g, &f) in gain.iter_mut().zip(freqs) {
             *g = self
                 .stages()
@@ -290,7 +381,7 @@ impl Lti for Sos {
         self.stages()
             .iter()
             .map(Stage::spectral_radius)
-            .fold(0.0, libm::fmax)
+            .fold(0.0, <f64 as Real>::max)
     }
 
     /// The product of the sections' bounds: the l1 norm of a convolution is at most the product of
