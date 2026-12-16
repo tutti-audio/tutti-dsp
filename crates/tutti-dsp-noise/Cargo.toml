@@ -1,0 +1,37 @@
+[package]
+name = "tutti-dsp-noise"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Seeded white, pink (Kellet) and brown noise, in f32 or f64, one generator word a sample"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "noise", "pink-noise", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Real`, the `f32` or `f64` the noise is made in, and its `from_fraction_bits`.
+tutti-units.workspace = true
+# `SplitMix64`, the one pseudo-random generator.
+rand_xoshiro.workspace = true
+# `Rng` for its `next_u64` and `SeedableRng` for `seed_from_u64`.
+rand_core.workspace = true
+
+[dev-dependencies]
+# The real FFT of the Welch periodograms of the spectral tests.
+realfft.workspace = true
+# The reference cosine and logarithm of the tests, pure Rust.
+libm.workspace = true
+# The allocation gate of `process`: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The tick bench.
+criterion.workspace = true
+
+[[bench]]
+name = "tick"
+harness = false
