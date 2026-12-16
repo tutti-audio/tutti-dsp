@@ -41,7 +41,7 @@ pub fn tail_at<S: Section>(design: &S) -> Tail {
 /// (`1 / -ln radius`), because the response of a section peaks some frames in and not at the
 /// first one, and plus the `delays` of the numerator. It errs long. A radius that is NaN or at
 /// least 1 is [`Tail::Unbounded`]; a radius of 0 or less has only the `delays`.
-pub(crate) fn ring_out(radius: f64, multiplicity: u32, delays: u32, floor: Db) -> Tail {
+pub fn ring_out(radius: f64, multiplicity: u32, delays: u32, floor: Db) -> Tail {
     if radius.is_nan() || radius >= 1.0 {
         return Tail::Unbounded;
     }

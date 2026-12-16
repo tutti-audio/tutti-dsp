@@ -1,0 +1,46 @@
+[package]
+name = "tutti-dsp-ladder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The Moog ladder filter, after Zavalishin: four trapezoidal one-pole stages in a zero-delay feedback loop, linear or saturated at the loop input or at every stage, with the 12 and 24 dB low-pass and high-pass taps"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "filter", "moog", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Resonance`, `Drive`, `SampleRate`, `Samples`, `Db`, `Tail` and `Real`: the controls and answers
+# of a ladder and the float math it is generic over.
+tutti-units.workspace = true
+# `ChannelCount`, `Block`, `BlockMismatch` and `Float`: what a ladder processes and refuses.
+tutti-buffers.workspace = true
+# `Lerp`, so a `Ramp` can carry the ladder's coefficients from one design to the next.
+tutti-dsp-interpolation.workspace = true
+# `Section` and `Filter`, which apply a ladder to a block with its coefficient ramp and the reset of
+# a channel a NaN reached; `DesignError`, the refusal of a cutoff; `ring`, the decay of a pole.
+tutti-dsp-section.workspace = true
+# `Curve::Tanh`, the saturator, and `newton` and `NEWTON_CAP`, the capped solve of the per-stage
+# loop.
+tutti-dsp-nonlinear.workspace = true
+# `TAIL_FLOOR`, the level a tail is measured to.
+tutti-dsp-lti.workspace = true
+# `Complex64`, the value of a frequency response and of a pole: it is in the public signature.
+num-complex.workspace = true
+
+[dev-dependencies]
+# The sine, the DTFT and the tail-cover check the tests share.
+tutti-dsp-fixtures.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "ladder"
+harness = false

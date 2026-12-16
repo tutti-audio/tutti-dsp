@@ -101,7 +101,7 @@ pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
 pub use svf::{Svf, SvfCoefficients, SvfState};
-pub use tail::tail_at;
+pub use tail::{ring_out, tail_at};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

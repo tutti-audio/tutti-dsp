@@ -1,0 +1,65 @@
+//! The Moog ladder filter, after Vadim Zavalishin, *The Art of VA Filter Design*, chapter 5
+//! ("Ladder filter"), with the zero-delay feedback of section 3.9 and the nonlinear loop of
+//! sections 6.4 and 6.5.
+//!
+//! - [`Ladder`] applies a ladder to the channels of a block, carrying its coefficients from one
+//!   design to the next on a ramp it owns. [`LadderControls`] says what to design: the tap
+//!   ([`LadderType`], the 12 and 24 dB low-pass and high-pass), the cutoff, the resonance, the drive
+//!   and where the saturators sit ([`LadderSaturation`]).
+//! - [`LadderCoefficients`] and [`LadderState`] are what a [`tick`](LadderCoefficients::tick) runs
+//!   on, public for a voice engine that runs one ladder per voice: the coefficients are `Copy`,
+//!   built by [`LadderCoefficients::new`] in a few operations, and the state is four floats.
+//!
+//! Four trapezoidal one-pole stages are closed in a loop of gain `k = 4 resonance` with no unit
+//! delay, so the filter is the bilinear image, prewarped at the cutoff, of the analog ladder `1 /
+//! ((1 + s)^4 + k)`: its poles leave the unit circle exactly at a resonance of 1, where the analog
+//! ladder oscillates by itself at the cutoff. Three models of the loop share that small-signal
+//! response and differ for a loud signal: [`Linear`](LadderSaturation::Linear) has no saturator,
+//! [`Input`](LadderSaturation::Input) one `tanh` on the loop's input, and
+//! [`PerStage`](LadderSaturation::PerStage) a `tanh` at every stage, the implicit loop solved by
+//! `tutti-dsp-nonlinear`'s capped Newton iteration.
+//!
+//! A [`Ladder`] renders the same bits however the stream is cut into blocks, resets a channel whose
+//! state a NaN or an infinity has reached, and allocates nothing after it is built. The crate is
+//! `no_std`, and uses `alloc` for the per-channel states.
+//!
+//! # Examples
+//!
+//! At resonance 0 the 24 dB low-pass is `1 / (1 + j)^4 = -1/4` at the cutoff, 12 dB down:
+//!
+//! ```
+//! use tutti_dsp_ladder::{LadderCoefficients, LadderControls, LadderSaturation, LadderType};
+//! use tutti_units::{Drive, Hz, Resonance, SampleRate};
+//!
+//! let rate = SampleRate::HZ_48000;
+//! let controls = LadderControls {
+//!     ty: LadderType::LP24,
+//!     cutoff: Hz::new(1_000.0),
+//!     resonance: Resonance::MIN,
+//!     drive: Drive::UNITY,
+//!     saturation: LadderSaturation::Linear,
+//! };
+//! let ladder = LadderCoefficients::<f64>::new(&controls, rate).unwrap();
+//! let h = ladder.response(Hz::new(1_000.0), rate);
+//! assert!((h.re + 0.25).abs() < 1e-12 && h.im.abs() < 1e-12);
+//! ```
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), no_std)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+mod coefficients;
+mod controls;
+mod ladder;
+#[cfg(test)]
+mod testing;
+
+pub use coefficients::{LadderCoefficients, LadderState};
+pub use controls::{LadderControls, LadderSaturation, LadderType};
+pub use ladder::Ladder;
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
