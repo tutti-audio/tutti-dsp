@@ -22,6 +22,7 @@ fn a_line_runs_every_mode_without_allocating() {
                 sum += line.read(delay, mode);
             }
         }
+        line.add(Samples::new(3), 0.25);
         line.push(f32::NAN);
         assert!(!line.is_finite());
         line.reset();

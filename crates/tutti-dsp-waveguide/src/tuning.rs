@@ -1,0 +1,157 @@
+//! What the two strings share: the lowest pitch that sizes them, the tuning of a loop to its
+//! period, and the loop gain of a decay time.
+
+use core::f64::consts::{LN_10, TAU};
+use core::num::NonZeroUsize;
+
+use tutti_dsp_delay_line::MAX_CAPACITY;
+use tutti_dsp_section::FirstOrder;
+use tutti_units::{
+    AllPassCoefficient, Hz, PerTripDecay, Real, SampleRate, SampleSpan, Seconds, Unit,
+};
+
+/// The lowest pitch a string plays: finite and at least 1 Hz.
+///
+/// It sizes the string's delay lines (a loop of `rate / lowest` frames), so a zero, a negative or
+/// a non-finite pitch cannot size one, and a sub-hertz pitch cannot ask for a line seconds long.
+/// [`new`](Self::new) refuses anything else and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_waveguide::LowestPitch;
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let lowest = LowestPitch::new(Hz::new(50.0)).unwrap();
+/// // A loop of 48 000 / 50 = 960 frames.
+/// assert_eq!(lowest.longest_period(SampleRate::HZ_48000).get(), 960.0);
+/// assert_eq!(LowestPitch::new(Hz::new(0.5)), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(
+    what = "finite and at least 1 Hz",
+    valid = |raw| raw.get().is_finite() && raw.get() >= 1.0
+))]
+pub struct LowestPitch(Hz);
+
+impl LowestPitch {
+    /// 20 Hz: the bottom of hearing.
+    pub const DEFAULT: Self = Self(Hz::new(20.0));
+
+    /// The longest loop a string of this lowest pitch holds at `rate`, in frames: `rate / lowest`,
+    /// at most [`MAX_CAPACITY`], the longest line there is. A rate so high that the loop would not
+    /// fit raises the string's lowest pitch to `rate / MAX_CAPACITY` and does not allocate more.
+    #[must_use]
+    pub fn longest_period(self, rate: SampleRate) -> SampleSpan {
+        SampleSpan::clamped((rate.get() / self.0.get()).min(MAX_CAPACITY.get() as f64))
+    }
+}
+
+impl Default for LowestPitch {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How a loop of one period is split into whole frames of delay line, the fixed delay of its loss
+/// filter and a first-order all-pass that supplies the rest (Jaffe and Smith, "Extensions of the
+/// Karplus-Strong Plucked-String Algorithm", on tuning with an all-pass; Julius O. Smith,
+/// *Physical Audio Signal Processing*, "Allpass Interpolated Delay Lines").
+///
+/// The all-pass `H(z) = (z^-1 - g) / (1 - g z^-1)` has the phase delay
+/// `d(w) = 1 + (2 / w) atan2(g sin w, 1 - g cos w)` frames, and
+/// `g = -sin((1 - d) w / 2) / sin((1 + d) w / 2)` makes it exactly `d` at `w`. The loop is then
+/// `whole + fixed + d = P` frames at the fundamental `w = 2 pi / P`, so the string sounds
+/// `fs / P`. The delay `d` lies in `[1, 1 + step)`, `g` in `[0, 1)`, and the all-pass is stable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StringTuning {
+    whole: NonZeroUsize,
+    allpass_delay: SampleSpan,
+    coefficient: AllPassCoefficient,
+}
+
+impl StringTuning {
+    /// The frames of delay line the loop holds: a multiple of the number of rails.
+    #[must_use]
+    pub fn whole(&self) -> NonZeroUsize {
+        self.whole
+    }
+
+    /// The phase delay of the all-pass at the fundamental, in frames.
+    #[must_use]
+    pub fn allpass_delay(&self) -> SampleSpan {
+        self.allpass_delay
+    }
+
+    /// The all-pass's coefficient `g`, in `H(z) = (z^-1 - g) / (1 - g z^-1)`.
+    #[must_use]
+    pub fn coefficient(&self) -> AllPassCoefficient {
+        self.coefficient
+    }
+
+    /// Splits `period` frames into a whole delay that is a multiple of `step` (the rails of a
+    /// waveguide), the `fixed` delay of the loop's other parts and an all-pass of delay `d` in
+    /// `[1, 1 + step)`.
+    pub(crate) fn design(period: f64, fixed: f64, step: usize) -> Self {
+        let step_frames = step as f64;
+        let remaining = period - fixed;
+        let whole = step_frames * <f64 as Real>::floor((remaining - 1.0) / step_frames);
+        let d = remaining - whole;
+        let w = TAU / period;
+        let eta = <f64 as Real>::sin((1.0 - d) * w / 2.0) / <f64 as Real>::sin((1.0 + d) * w / 2.0);
+        Self {
+            whole: NonZeroUsize::new(whole as usize).unwrap_or(NonZeroUsize::MIN),
+            allpass_delay: SampleSpan::clamped(d),
+            coefficient: AllPassCoefficient::clamped(-eta),
+        }
+    }
+}
+
+/// The shortest loop the tuning designs, `2 (2 + step)` frames: the argument `(1 + d) w / 2` of
+/// the tuning stays at or under `pi / 2` while `P >= 2 (2 + step)`, which keeps `|g| < 1`.
+pub(crate) fn shortest_period(step: usize) -> f64 {
+    2.0 * (2.0 + step as f64)
+}
+
+/// The loop's period in frames at `frequency`, held between the longest the lowest pitch allows
+/// and the shortest the tuning designs. A frequency that is not finite and above zero reads as
+/// `lowest`.
+pub(crate) fn period(frequency: Hz, lowest: LowestPitch, rate: SampleRate, step: usize) -> f64 {
+    let f = if frequency.get().is_finite() && frequency.get() > 0.0 {
+        frequency.get()
+    } else {
+        lowest.0.get()
+    };
+    (rate.get() / f)
+        .min(lowest.longest_period(rate).get())
+        .max(shortest_period(step))
+}
+
+/// The two-point average `(1 + z^-1) / 2`: the loss filter of Karplus and Strong, with the
+/// magnitude `cos(w / 2)` and a phase delay of exactly half a frame at every frequency.
+pub(crate) fn two_point_average<F: Real>() -> FirstOrder<F> {
+    FirstOrder {
+        b0: F::lit(0.5),
+        b1: F::lit(0.5),
+        a1: F::ZERO,
+    }
+}
+
+/// The delay of the two-point average, in frames.
+pub(crate) const AVERAGE_DELAY: f64 = 0.5;
+
+/// The gain a loop of `trip` seconds holds so that the signal falls 60 dB in `t60` (Smith, PASP,
+/// "T60"): `exp(-ln(1000) trip / t60)`, below 1 for every `t60` above zero, held at
+/// [`PerTripDecay::LONGEST`] for an infinite one. A `t60` that is not above zero, or a NaN, is a
+/// loop that does not ring.
+pub(crate) fn loop_gain(trip: Seconds, t60: Seconds) -> PerTripDecay {
+    if t60.get() > 0.0 && trip.get() >= 0.0 {
+        // ln(1000) = 3 ln(10): the natural-log span of 60 dB of amplitude.
+        PerTripDecay::clamped(<f64 as Real>::exp(-3.0 * LN_10 * (trip.get() / t60.get())))
+    } else {
+        PerTripDecay::SILENT
+    }
+}
+
+#[cfg(test)]
+mod tests;

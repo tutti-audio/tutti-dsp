@@ -1,0 +1,38 @@
+# tutti-dsp-waveguide
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+
+Strings as digital waveguides (Julius O. Smith, *Physical Audio Signal Processing*, chapter 6), tuned by an all-pass (Jaffe and Smith, "Extensions of the Karplus-Strong Plucked-String Algorithm").
+
+`KarplusStrong` is the plucked string of Karplus and Strong: a delay loop with a two-point-average loss filter, excited by the signal summed into it. `WaveguideString` is a string as two traveling waves between two reflecting ends, excited and read at a position along it. Both are tuned so that the loop is `fs / f0` frames long at the fundamental: the whole delay, the half frame of the average and the phase delay of a first-order all-pass add up to it. `LowestPitch` sizes the lines, and a loop never asks for more than the longest line.
+
+```rust
+use tutti_dsp_waveguide::{KarplusStrong, KarplusStrongControls, LowestPitch};
+use tutti_units::{Hz, SampleRate, Seconds};
+
+let mut string = KarplusStrong::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+string.retarget(&KarplusStrongControls {
+    frequency: Hz::new(220.0),
+    decay: Seconds::new(2.0),
+});
+// A short burst plucks it; the rest of the block is its ring.
+let mut block = vec![0.0f32; 4_800];
+for (i, x) in block.iter_mut().take(218).enumerate() {
+    *x = if i % 3 == 0 { 1.0 } else { -0.5 };
+}
+string.process(&mut block);
+assert!(block[1_000..].iter().any(|&y| y != 0.0));
+```
+
+The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), `tutti-dsp-delay-line` (the lines and the all-pass), `tutti-dsp-section` (the loss filter) and `tutti-dsp-lti` (the tail floor). The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+
+## Minimum Rust version
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

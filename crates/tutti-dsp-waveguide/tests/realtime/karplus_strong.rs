@@ -1,0 +1,36 @@
+//! A Karplus-Strong string processes, retunes, is re-plucked while ringing and resets after a NaN
+//! without allocating.
+
+use assert_no_alloc::assert_no_alloc;
+use tutti_dsp_waveguide::{KarplusStrong, KarplusStrongControls, LowestPitch};
+use tutti_units::{Hz, SampleRate, Seconds};
+
+#[test]
+fn a_string_is_processed_retuned_and_replucked_without_allocating() {
+    let mut string = KarplusStrong::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    let mut block = [0.0f32; 256];
+    assert_no_alloc(|| {
+        for round in 0..200 {
+            string.retarget(&KarplusStrongControls {
+                frequency: Hz::new(if round % 2 == 0 { 110.0 } else { 7_000.0 }),
+                decay: Seconds::new(1.0),
+            });
+            // A pluck: a burst on the string that is still ringing.
+            for (i, x) in block.iter_mut().enumerate() {
+                *x = if i < 64 {
+                    ((i * 37) % 17) as f32 / 17.0 - 0.5
+                } else {
+                    0.0
+                };
+            }
+            if round == 100 {
+                block[3] = f32::NAN;
+            }
+            string.process(&mut block);
+            let _ = string.tail();
+            let _ = string.tick(0.5);
+        }
+        string.reset();
+    });
+    assert!(string.is_finite());
+}

@@ -13,11 +13,6 @@ the level that takes one starts from it.
 | `key_levels.rs` | `key_levels` | `tutti-dsp-dynamics`, into `Detector` | 3 |
 | `bs1770_loudness.rs` | `ChannelWeight`, `ChannelWeights`, `ChannelWeightError`, `channel_weights` | `tutti-dsp-dynamics`, module `loudness` | 7 |
 
-`DelayLine::add` (the waveguide's injection into a frame already in the line) is left out of
-`tutti-dsp-delay-line` until `tutti-dsp-waveguide` is built; it is additive then, and it must feed
-`x - x` into the line's non-finite accumulator as `push` does, or an injected NaN is missed by
-`is_finite`.
-
 The doc examples of `dynamics/` name `tutti_dsp_section` and `tutti_dsp_dynamics`;
 those of the other files name `tutti_dsp_core`, which no longer exists: rename to the destination
 crate when moved. `newton.rs`, `key_levels.rs` and `bs1770_loudness.rs` need `tutti-buffers`;

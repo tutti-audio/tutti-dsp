@@ -1,0 +1,343 @@
+use super::*;
+use crate::testing::{cents, peak, ring_frames};
+use core::f64::consts::TAU;
+use num_complex::Complex64;
+use tutti_dsp_fixtures::{dtft, impulse, noise};
+use tutti_dsp_lti::TAIL_FLOOR;
+
+fn controls(frequency: f64, decay: f64, excitation: f64, pickup: f64) -> WaveguideControls {
+    WaveguideControls {
+        frequency: Hz::new(frequency),
+        decay: Seconds::new(decay),
+        excitation: Normalized::new(excitation).unwrap(),
+        pickup: Normalized::new(pickup).unwrap(),
+    }
+}
+
+fn string_with(lowest: f64, c: &WaveguideControls, rate: f64) -> WaveguideString<f64> {
+    let mut s = WaveguideString::new(
+        LowestPitch::new(Hz::new(lowest)).unwrap(),
+        SampleRate::new(rate).unwrap(),
+    );
+    s.retarget(c);
+    s
+}
+
+fn string(c: &WaveguideControls, rate: f64) -> WaveguideString<f64> {
+    string_with(20.0, c, rate)
+}
+
+fn impulse_response(s: &mut WaveguideString<f64>, len: usize) -> Vec<f64> {
+    let mut h = impulse(len);
+    s.process(&mut h);
+    h
+}
+
+/// The transfer function from the input to the pickup at `z^-1 = e^(-jw)`, from the rails'
+/// equations. With `r` the wave entering the right rail at the nut and `l` the one entering the left
+/// rail at the bridge (`M` frames), an input `X` injected at `e` frames from the nut as `X / 2` into
+/// each rail, the ends `Rn = -g A (1 + z^-1) / 2` (nut, with the tuning all-pass `A`) and `Rb = -g (1 +
+/// z^-1) / 2` (bridge), `g^2 = rho`:
+/// `r = Rn (l z^-M + X z^-e / 2)`, `l = Rb (r z^-M + X z^-(M-e) / 2)`. The pickup at `p` is the
+/// right rail's wave there, `r z^-p` plus the injection's if it has passed (`p >= e`), and the
+/// left rail's, `l z^-(M-p)` plus the injection's if it has passed (`p <= e`).
+fn transfer(w: f64, rho: f64, g_allpass: f64, m: usize, e: usize, p: usize) -> Complex64 {
+    let zi = Complex64::new(w.cos(), -w.sin());
+    let z = |k: i64| zi.powi(k as i32);
+    let allpass = (zi - g_allpass) / (1.0 - zi * g_allpass);
+    let average = (zi + 1.0) * 0.5;
+    let end = rho.sqrt();
+    let rb = average * (-end);
+    let rn = allpass * rb;
+    let (m, e, p) = (m as i64, e as i64, p as i64);
+    let den = Complex64::new(1.0, 0.0) - rn * rb * z(2 * m);
+    let r = (rn * z(e) + rn * rb * z(2 * m - e)) * 0.5 / den;
+    let l = rb * (r * z(m) + z(m - e) * 0.5);
+    let mut out = r * z(p) + l * z(m - p);
+    if p >= e {
+        out += z(p - e) * 0.5;
+    }
+    if p <= e {
+        out += z(e - p) * 0.5;
+    }
+    out
+}
+
+/// The pickup's response is the rails' transfer function at every frequency: the impulse response
+/// summed to where it has fallen under 1e-14, its DTFT against the closed form, for several pitches,
+/// rates and every order of the excitation and the pickup (before it, after it, at it), with the
+/// tuning all-pass of the string (a coefficient above zero where the loop is not a whole frame).
+#[test]
+fn the_pickup_response_is_the_transfer_function_of_the_rails() {
+    let cases = [
+        (500.0, 49_000.0, 0.2, 0.33),
+        (500.0, 49_000.0, 0.6, 0.25),
+        (440.0, 48_000.0, 0.3, 0.3),
+        (1_234.5, 44_100.0, 0.15, 0.9),
+        (110.0, 96_000.0, 0.5, 0.05),
+    ];
+    for (f0, rate, excitation, pickup) in cases {
+        let c = controls(f0, 0.4, excitation, pickup);
+        let mut s = string(&c, rate);
+        let (e, p) = s.taps();
+        let m = s.tuning().whole().get() / 2;
+        let rho = s.loop_gain().get();
+        let g = s.tuning().coefficient().get();
+        let h = impulse_response(&mut s, ring_frames(rho, rate / f0));
+        let w0 = TAU * f0 / rate;
+        for w in [0.01, 0.3 * w0, w0, 1.7 * w0, 2.0 * w0, 3.1 * w0, 0.9, 2.5] {
+            let (re, im) = dtft(&h, w);
+            let want = transfer(w, rho, g, m, e.get(), p.get());
+            let err = (Complex64::new(re, im) - want)
+                .re
+                .hypot((Complex64::new(re, im) - want).im);
+            assert!(
+                err < 1e-9 * (1.0 + want.re.hypot(want.im)),
+                "{f0} Hz, e {excitation} p {pickup}, w {w}: {re} {im} against {want}"
+            );
+        }
+    }
+}
+
+/// At `d = 1` the all-pass is a frame of delay, so with the ends' averages `[1/2, 1/2]` and the end
+/// gains `g g = rho` the pickup repeats at the round trip:
+/// `h[n] = rho (h[n - 2M - 1] + 2 h[n - 2M - 2] + h[n - 2M - 3]) / 4` once the first injection has
+/// been through (`n >= 2M + 3`). The long decay has a round-trip gain above the 0.99 that bounds a comb's feedback, which holds.
+#[test]
+fn the_pickup_repeats_at_the_round_trip_through_the_two_averages() {
+    let (rate, f0, m) = (49_000.0, 500.0, 48usize);
+    for t60 in [0.5, 5.0] {
+        let mut s = string(&controls(f0, t60, 0.2, 0.33), rate);
+        assert_eq!(s.tuning().whole().get(), 2 * m);
+        assert_eq!(s.tuning().coefficient().get(), 0.0);
+        let rho = s.loop_gain().get();
+        assert!(t60 < 1.0 || rho > 0.99);
+        let h = impulse_response(&mut s, 3_000);
+        let k = 2 * m;
+        for n in k + 3..h.len() {
+            let want = rho * (h[n - k - 1] + 2.0 * h[n - k - 2] + h[n - k - 3]) / 4.0;
+            assert!((h[n] - want).abs() < 1e-14, "t60 {t60}, frame {n}");
+        }
+    }
+}
+
+/// The pickup's spectrum peaks at the requested frequency: within the pole's shift, which for two
+/// ends is `e tan(w0 / 2) / D` (the loop's log-gain falls `tan(w0 / 2)` a radian: `rho cos^2(w0 / 2)`
+/// a round trip), `e = -ln(rho cos^2(w0 / 2)) / D` a frame and `D` the round trip's group delay,
+/// `2M + 1` and the all-pass's; the bound is 10% over that for the second order, plus 1e-7 of `w0`.
+#[test]
+fn the_pitch_is_the_requested_frequency_to_the_poles_shift() {
+    let cases = [
+        (50.0, 48_000.0),
+        (110.0, 48_000.0),
+        (220.0, 44_100.0),
+        (440.0, 48_000.0),
+        (1_000.0, 48_000.0),
+        (1_760.0, 96_000.0),
+        (3_000.0, 48_000.0),
+        (5_000.0, 48_000.0),
+    ];
+    for (f0, rate) in cases {
+        let mut s = string(&controls(f0, 2.0, 0.2, 0.33), rate);
+        // A record of at least 330 periods keeps the DC mode's leak under the bound.
+        let h = impulse_response(&mut s, (330.0 * rate / f0).max(16_384.0) as usize);
+        let w0 = TAU * f0 / rate;
+        let eta = -s.tuning().coefficient().get();
+        let group = s.tuning().whole().get() as f64
+            + 1.0
+            + (1.0 - eta * eta) / (1.0 + 2.0 * eta * w0.cos() + eta * eta);
+        let rho = s.loop_gain().get();
+        let decay = -(rho * (w0 / 2.0).cos().powi(2)).ln() / group;
+        let shift = decay * (w0 / 2.0).tan() / group;
+        let got = peak(&h, 0.97 * w0, 1.03 * w0);
+        let bound = 1.1 * shift + 1e-7 * w0;
+        assert!(
+            (got - w0).abs() <= bound,
+            "{f0} Hz at {rate}: {} cents off, the pole's shift {} cents",
+            cents(got, w0),
+            cents(w0 + bound, w0)
+        );
+    }
+}
+
+/// A frequency above an eighth of the rate is held at it (a loop of 8 frames: rails of 3), a
+/// frequency that is not finite and above zero reads as the lowest, and the excitation and the
+/// pickup are rounded to a whole frame of the rail and held inside it (`1..M`).
+#[test]
+fn the_pitch_and_the_positions_are_held() {
+    let rate = 48_000.0;
+    let render = |c: &WaveguideControls| {
+        let mut s = string_with(50.0, c, rate);
+        (impulse_response(&mut s, 1_500), s.tuning(), s.taps())
+    };
+    let (at_limit, tuning, _) = render(&controls(6_000.0, 1.0, 0.2, 0.33));
+    assert_eq!(tuning.whole().get(), 6);
+    for high in [6_001.0, 20_000.0, 1e9] {
+        let (h, t, _) = render(&controls(high, 1.0, 0.2, 0.33));
+        assert_eq!(t, tuning);
+        assert!(
+            h.iter()
+                .zip(&at_limit)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+    let (lowest, lowest_tuning, _) = render(&controls(50.0, 1.0, 0.2, 0.33));
+    for bad in [f64::NAN, 0.0, -3.0, f64::INFINITY, 10.0] {
+        let (h, t, _) = render(&controls(bad, 1.0, 0.2, 0.33));
+        assert_eq!(t, lowest_tuning, "{bad}");
+        assert!(
+            h.iter()
+                .zip(&lowest)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+    // 49 kHz at 500 Hz: rails of 48.
+    let at = |x: f64, y: f64| {
+        let s = string(&controls(500.0, 1.0, x, y), 49_000.0);
+        (s.taps().0.get(), s.taps().1.get())
+    };
+    assert_eq!(at(0.2, 0.33), (10, 16));
+    assert_eq!(at(0.0, 0.0), (1, 1));
+    assert_eq!(at(1.0, 1.0), (47, 47));
+    assert_eq!(at(0.5, 0.5), (24, 24));
+}
+
+/// A decay that is not above zero is a string that does not ring: the response is the input's own
+/// two halves met at the pickup, and nothing after.
+#[test]
+fn a_decay_of_no_time_does_not_ring() {
+    for decay in [0.0, -1.0, f64::NAN] {
+        let mut s = string(&controls(500.0, decay, 0.3, 0.3), 49_000.0);
+        assert_eq!(s.loop_gain(), PerTripDecay::SILENT);
+        let h = impulse_response(&mut s, 400);
+        assert_eq!(h[0], 1.0, "excited and read at one point: the input itself");
+        assert!(h[1..].iter().all(|&y| y == 0.0), "{decay}");
+    }
+}
+
+/// A NaN or an infinity in the input enters the rails by `DelayLine::add`, is passed on in its block and
+/// the string is reset after it: the next block, an impulse, sounds as a fresh string's does.
+#[test]
+fn a_non_finite_input_does_not_latch() {
+    let c = controls(440.0, 1.0, 0.2, 0.33);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut s = string(&c, 48_000.0);
+        let mut first = noise(400, 11);
+        first[7] = bad;
+        s.process(&mut first);
+        assert!(first.iter().any(|y| !y.is_finite()), "{bad}: passed on");
+        assert!(s.is_finite(), "{bad}: reset after the block");
+        let mut fresh = string(&c, 48_000.0);
+        let after = impulse_response(&mut s, 1_000);
+        let want = impulse_response(&mut fresh, 1_000);
+        assert!(
+            after
+                .iter()
+                .zip(&want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{bad}: the second block is a fresh string's"
+        );
+    }
+}
+
+/// A caller of `tick` finds an injected NaN with `is_finite`, which the injection alone reaches
+/// (nothing was pushed that was not finite).
+#[test]
+fn a_tick_that_injected_a_non_finite_frame_is_found_by_is_finite() {
+    let mut s = string(&controls(440.0, 1.0, 0.2, 0.33), 48_000.0);
+    assert!(s.is_finite());
+    let _ = s.tick(1.0);
+    assert!(s.is_finite());
+    let _ = s.tick(f64::NAN);
+    assert!(!s.is_finite());
+    s.reset();
+    assert!(s.is_finite());
+}
+
+/// The tail covers the ring-out of an impulse, a noise burst and a step, and is not absurdly long.
+#[test]
+fn the_tail_covers_the_ring_out_of_every_stimulus() {
+    for (f0, t60, rate) in [
+        (100.0, 0.3, 48_000.0),
+        (400.0, 0.3, 48_000.0),
+        (2_000.0, 1.0, 44_100.0),
+    ] {
+        let period = (rate / f0) as usize;
+        let stimuli: [(&str, Vec<f64>); 3] = [
+            ("impulse", impulse(1)),
+            ("noise burst", noise(2 * period, 5)),
+            ("step", vec![1.0; 2 * period]),
+        ];
+        for (name, input) in stimuli {
+            let mut s = string(&controls(f0, t60, 0.2, 0.33), rate);
+            let Tail::Finite(tail) = s.tail() else {
+                panic!("a finite tail")
+            };
+            let mut y = input.clone();
+            y.resize(input.len() + tail.get() + 20_000, 0.0);
+            s.process(&mut y);
+            let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+            let floor = TAIL_FLOOR.to_amplitude().get() * peak;
+            let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
+            assert!(
+                last < input.len() - 1 + tail.get(),
+                "{f0} Hz, {name}: rings to {last}, tail {}",
+                tail.get()
+            );
+            assert!(
+                last > tail.get() / 20,
+                "{f0} Hz, {name}: tail {} is far past {last}",
+                tail.get()
+            );
+        }
+    }
+}
+
+/// Any cut of the stream renders the same bits.
+#[test]
+fn any_split_of_the_stream_renders_the_same_bits() {
+    let c = controls(330.0, 1.0, 0.2, 0.33);
+    let input = noise(1_000, 3);
+    let mut want = input.clone();
+    string(&c, 48_000.0).process(&mut want);
+    let mut cut = string(&c, 48_000.0);
+    let mut got = input;
+    let mut at = 0;
+    for len in [1, 7, 64, 200, 1, 727] {
+        cut.process(&mut got[at..at + len]);
+        at += len;
+    }
+    assert_eq!(at, got.len());
+    assert!(
+        got.iter()
+            .zip(&want)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+}
+
+/// A rate no device has saturates the rails at `MAX_CAPACITY` frames each and the string still
+/// sounds the period it was asked for: `2M + 1 + d` is the longest loop.
+#[test]
+fn a_loop_past_the_longest_line_saturates_to_it() {
+    let rate = SampleRate::new(4e9).unwrap();
+    let mut s = WaveguideString::<f32>::new(LowestPitch::new(Hz::new(1.0)).unwrap(), rate);
+    s.retarget(&WaveguideControls {
+        frequency: Hz::new(1.0),
+        ..WaveguideControls::DEFAULT
+    });
+    let t = s.tuning();
+    let total = t.whole().get() as f64 + 1.0 + t.allpass_delay().get();
+    assert_eq!(total, tutti_dsp_delay_line::MAX_CAPACITY.get() as f64);
+    assert!(t.whole().get() / 2 <= tutti_dsp_delay_line::MAX_CAPACITY.get());
+    let _ = s.tick(1.0);
+}
+
+/// The default controls excite a fifth of the way along and read a third of the way along.
+#[test]
+fn the_default_controls_are_the_documented_ones() {
+    let c = WaveguideControls::default();
+    assert_eq!(c.frequency, Hz::new(220.0));
+    assert_eq!(c.decay, Seconds::new(2.0));
+    assert_eq!(c.excitation.get(), 0.2);
+    assert_eq!(c.pickup.get(), 0.33);
+}

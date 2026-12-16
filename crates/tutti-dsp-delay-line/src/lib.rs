@@ -33,7 +33,8 @@
 //! `DelayFilter::allpass(AllPassForm::Lattice, NonZeroUsize::MIN, g)` in series with a whole delay:
 //! all-pass interpolation is stateful (it keeps the previous output), so it is not a read mode of
 //! the `&self` [`DelayLine::read`], and PASP recommends it for a fixed tuning, not for modulation.
-//! [`DelayTime::frames`] is a ceiling that sizes a capacity, not a tuning.
+//! [`DelayTime::frames`] is a ceiling that sizes a capacity, not a tuning. A wave injected at a point
+//! along a line is [`DelayLine::add`].
 //!
 //! **Non-finite and denormal values.** [`DelayLine::is_finite`] is `false` once a NaN or an infinity
 //! has entered since the last reset, and stays so while the value circulates or not: a feedforward

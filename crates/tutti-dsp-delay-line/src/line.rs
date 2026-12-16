@@ -134,6 +134,25 @@ impl<F: Real> DelayLine<F> {
         }
     }
 
+    /// Adds `x` to the frame `delay` whole frames back, which is a wave injected at a point along a
+    /// line (Julius O. Smith, *Physical Audio Signal Processing*, "Digital Waveguide Models": a
+    /// force on a string adds to the traveling wave at its place). The frame is read at `delay`
+    /// from then on, and one push later at `delay + 1`. A `delay` past the capacity adds to the
+    /// capacity's frame. Like [`push`](Self::push), it takes `x` into the accumulator
+    /// [`is_finite`](Self::is_finite) reads, so an injected NaN or infinity is found. No allocation.
+    #[inline]
+    #[expect(
+        clippy::eq_op,
+        reason = "`x - x` is 0 for a finite `x` and NaN for a NaN or an infinity, the one test of is_finite"
+    )]
+    pub fn add(&mut self, delay: Samples, x: F) {
+        self.pushed += x - x;
+        let k = delay.get().min(self.capacity.get());
+        let len = self.buf.len();
+        let i = self.write + len - 1 - k;
+        self.buf[if i >= len { i - len } else { i }] += x;
+    }
+
     /// The frame `k` pushes before the last, `k` below the buffer's length.
     #[inline]
     fn tap(&self, k: usize) -> F {

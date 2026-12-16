@@ -399,3 +399,71 @@ fn the_loop_tap_is_one_frame_nearer_than_the_output() {
         );
     }
 }
+
+/// An injection adds to the frame `d` back and to no other: the frame is then read at `d` with
+/// the injection and, one push later, at `d + 1`; injecting at every delay the line holds, at every
+/// cursor position, leaves the other frames as they were.
+#[test]
+fn an_added_frame_is_the_sum_at_its_delay_and_moves_with_the_line() {
+    const MAX: usize = 6;
+    for at in 0..3 * (MAX + 3) {
+        for d in 0..=MAX {
+            let mut line = DelayLine::<f64>::new(Samples::new(MAX));
+            for k in 0..at {
+                line.push(f64::from(k as u32) + 1.0);
+            }
+            let before: Vec<f64> = (0..=MAX)
+                .map(|k| line.read_whole(Samples::new(k)))
+                .collect();
+            line.add(Samples::new(d), 100.0);
+            for (k, &old) in before.iter().enumerate() {
+                let want = if k == d { old + 100.0 } else { old };
+                assert_eq!(
+                    line.read_whole(Samples::new(k)),
+                    want,
+                    "at {at}, d {d}, k {k}"
+                );
+            }
+            line.push(0.0);
+            for (k, &old) in before.iter().enumerate().take(MAX) {
+                let want = if k == d { old + 100.0 } else { old };
+                assert_eq!(
+                    line.read_whole(Samples::new(k + 1)),
+                    want,
+                    "pushed: at {at}, d {d}, k {k}"
+                );
+            }
+        }
+    }
+}
+
+/// A delay past the capacity adds to the capacity's frame.
+#[test]
+fn an_add_past_the_capacity_is_the_capacity() {
+    let mut line = DelayLine::<f32>::new(Samples::new(4));
+    for k in 0..10 {
+        line.push(k as f32);
+    }
+    let oldest = line.read_whole(Samples::new(4));
+    line.add(Samples::new(1_000), 0.5);
+    assert_eq!(line.read_whole(Samples::new(4)), oldest + 0.5);
+}
+
+/// A NaN or an infinity injected into a frame is found by `is_finite` as a pushed one is, until the
+/// line is reset; a large finite one is not.
+#[test]
+fn a_non_finite_add_is_remembered_until_reset() {
+    let mut line = DelayLine::<f32>::new(Samples::new(4));
+    line.add(Samples::new(2), f32::MAX);
+    assert!(line.is_finite());
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut line = DelayLine::<f32>::new(Samples::new(4));
+        line.add(Samples::new(1), bad);
+        for _ in 0..50 {
+            line.push(0.0);
+        }
+        assert!(!line.is_finite(), "{bad}");
+        line.reset();
+        assert!(line.is_finite());
+    }
+}

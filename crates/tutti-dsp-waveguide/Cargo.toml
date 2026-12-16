@@ -1,0 +1,44 @@
+[package]
+name = "tutti-dsp-waveguide"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Plucked and struck strings as digital waveguides: the Karplus-Strong string with its all-pass tuning, and the two-rail waveguide string with an excitation and a pickup position"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "karplus-strong", "waveguide", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Seconds`, `SampleRate`, `AllPassCoefficient`, `PerTripDecay`, `Normalized`, `Tail` and
+# `Real`: the controls of a string and the float math it is generic over.
+tutti-units.workspace = true
+# `DelayLine` (the loop's whole delay and the rails), `DelayFilter` (the tuning all-pass) and
+# `MAX_CAPACITY` (the longest loop a lowest pitch may ask for).
+tutti-dsp-delay-line.workspace = true
+# `FirstOrder`, the two-point average of the loss filter, and `ring`, the trips a decay takes to
+# fall to the tail floor.
+tutti-dsp-section.workspace = true
+# `TAIL_FLOOR`, the level a tail is measured to.
+tutti-dsp-lti.workspace = true
+
+[dev-dependencies]
+# The seeded noise, the impulse and the DTFT the tests share.
+tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (`LowestPitch`).
+tutti-test-support.workspace = true
+# `Complex64`, the value of a transfer function at a frequency.
+num-complex.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "waveguide"
+harness = false
