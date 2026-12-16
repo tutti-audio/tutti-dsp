@@ -3,16 +3,20 @@ name = "tutti-dsp-analysis"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Audio analysis: spectral shape features, onset novelty, the mel filterbank, DCT-II and MFCC, Viterbi decoding, beat tracking, band edges, the median and local maxima of a curve, a block's RMS level, the vertex of a spectral peak and, with the fft feature, the correlator"
+description = "Audio analysis: spectral shape and onset features, mel filterbank, MFCC, Viterbi decoding, beat tracking and, with the fft feature, a correlator"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "analysis", "spectral", "no_std"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true
+
+# docs.rs builds default features only: build the `fft` items too.
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 # The correlator. realfft is std only, so the feature makes the crate std.

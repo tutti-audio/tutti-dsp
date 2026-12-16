@@ -1,7 +1,7 @@
 # tutti-dsp-spatial
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
 Spatial audio: pan laws, mid/side and stereo width, polarity, channel fold, distance with Doppler and air absorption, vector base amplitude panning, ambisonics and binaural HRTF rendering.
 
@@ -29,10 +29,12 @@ assert!(gains.as_slice()[0] > gains.as_slice()[1]); // nearer the left speaker
 
 Every processor allocates when it is built and nothing after that. Output does not depend on how the input is split into blocks. A direction, a gain or a rotation moves on a glide the processor owns, read in closed form from the frame, so any cut of the stream into blocks renders the same bits. A direction or an angle that is NaN or infinite is refused with a named error where it is given.
 
+Without the `fft` feature the crate is `no_std` (with `alloc`), has no `unsafe`, and builds for `wasm32-unknown-unknown`; the feature adds `tutti-dsp-fir` and makes the crate `std`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-window`, `tutti-dsp-lti`, `libm` and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

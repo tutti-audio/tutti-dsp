@@ -1,7 +1,7 @@
 # tutti-dsp-lti
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
 The queries of a linear time-invariant (LTI) system (the frequency response after Julius O. Smith, *Introduction to Digital Filters*): the frequency response `H(e^jw)` of an output, a bound on the spectral radius (the largest pole magnitude), the l1 and H-infinity norms, stability, and the latency and tail a processor reports. A response exists only for a system that is linear and commutes with the unit delay; a nonlinear processor implements `Lti` for its small-signal model.
 
@@ -36,6 +36,6 @@ Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

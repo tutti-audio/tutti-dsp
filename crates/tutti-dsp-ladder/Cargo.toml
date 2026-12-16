@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "filter", "moog", "no_std"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true
@@ -20,7 +20,7 @@ workspace = true
 tutti-units.workspace = true
 # `ChannelCount`, `Block`, `BlockMismatch` and `Float`: what a ladder processes and refuses.
 tutti-buffers.workspace = true
-# `Lerp`, so a `Ramp` can carry the ladder's coefficients from one design to the next.
+# `Lerp`, so the coefficient ramp of `Filter` can carry the ladder's coefficients from one design to the next.
 tutti-dsp-interpolation.workspace = true
 # `Section` and `Filter`, which apply a ladder to a block with its coefficient ramp and the reset of
 # a channel a NaN reached; `DesignError`, the refusal of a cutoff; `prewarp`, the cutoff's

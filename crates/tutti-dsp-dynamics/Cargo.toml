@@ -3,13 +3,13 @@ name = "tutti-dsp-dynamics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Dynamics processors: the envelope follower and level detector, the compressor, gate, limiter and brickwall, the transient shaper and leveller, the dynamic equalizer, the multiband compressor, the envelope filter, and BS.1770 loudness (K-weighting, channel weights, the loudness and true-peak meters)"
+description = "Dynamics: envelope follower, compressor, gate, limiter, multiband compressor and dynamic equalizer, and BS.1770 loudness meters"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "compressor", "limiter", "loudness", "no_std"]
+keywords = ["dsp", "compressor", "limiter", "loudness", "no_std"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true

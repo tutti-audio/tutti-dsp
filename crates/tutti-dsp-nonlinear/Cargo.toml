@@ -3,13 +3,13 @@ name = "tutti-dsp-nonlinear"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Nonlinear processing: waveshaping curves with antiderivative antialiasing, the capped Newton solve and the Wright omega function, the diode clipper, the triode tube stage and Jiles-Atherton hysteresis"
+description = "Nonlinear processing: antialiased waveshaping, a capped Newton solve, the diode clipper, triode tube stage and Jiles-Atherton hysteresis"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "waveshaper", "distortion", "no_std"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true

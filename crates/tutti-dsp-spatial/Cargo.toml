@@ -3,16 +3,20 @@ name = "tutti-dsp-spatial"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Spatial audio: pan laws, mid/side and stereo width, polarity, channel fold (up- and down-mix between channel maps), distance with Doppler and air absorption, vector base amplitude panning, ambisonic encoding, rotation and decoding, and with the fft feature the binaural HRTF renderer"
+description = "Spatial audio: pan laws, mid/side, channel fold, distance with Doppler, VBAP, ambisonics and, with the fft feature, a binaural HRTF renderer"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "ambisonics", "vbap", "hrtf"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true
+
+# docs.rs builds default features only: build the `fft` items too.
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 # The binaural HRTF renderer. It runs on `tutti-dsp-fir`'s partitioned

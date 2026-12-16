@@ -9,6 +9,8 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tutti-audio/tutti-dsp"
+# Tests, benches and their helpers stay out of a published package.
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
@@ -37,14 +39,14 @@ tutti-dsp-nonlinear = { path = "crates/tutti-dsp-nonlinear", version = "0.1.0" }
 tutti-dsp-oscillator = { path = "crates/tutti-dsp-oscillator", version = "0.1.0" }
 tutti-dsp-recursive-design = { path = "crates/tutti-dsp-recursive-design", version = "0.1.0" }
 tutti-dsp-section = { path = "crates/tutti-dsp-section", version = "0.1.0" }
-tutti-dsp-spatial = { path = "crates/tutti-dsp-spatial", version = "0.1.0", default-features = false }
+tutti-dsp-spatial = { path = "crates/tutti-dsp-spatial", version = "0.1.0" }
 tutti-dsp-window = { path = "crates/tutti-dsp-window", version = "0.1.0" }
 # The signals and checks the tests of more than one crate share; a dev-dependency only.
 tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same `tutti-units` revision, or its types do not unify.
 tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.1.0", default-features = false }
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.0.0" }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67" }
 tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.1.0", default-features = false }
 tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "38e5967613aef66b5537669eb8683108c42cb1fc", version = "0.1.0", default-features = false }
 tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "38e5967613aef66b5537669eb8683108c42cb1fc", version = "0.1.0", default-features = false }

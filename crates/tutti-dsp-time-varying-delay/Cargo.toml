@@ -7,16 +7,16 @@ description = "Time-varying delay effects: the modulated delay (chorus, flanger 
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "chorus", "flanger", "phaser", "no_std"]
+keywords = ["dsp", "chorus", "flanger", "phaser", "no_std"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
-# `Hz`, `Seconds`, `Feedback`, `Phase`, `ReadPosition`, `Samples`, `Latency`, `Tail` and `Real`: the
-# arguments and answers of a sweep and the float math it is generic over.
+# `Hz`, `Seconds`, `Feedback`, `Phase`, `ReadPosition`, `Samples`, `Latency` and `Tail`: the
+# arguments and answers of a sweep.
 tutti-units.workspace = true
 # `ChannelCount`, `Block` and `BlockMismatch`: what an effect processes and refuses.
 tutti-buffers.workspace = true

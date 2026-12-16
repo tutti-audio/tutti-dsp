@@ -1,7 +1,7 @@
 # tutti-dsp-interpolation
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
 Linear interpolation of a value over a number of steps, for smoothing a parameter change so that it does not click. A `Ramp` moves from its current value to a new target in a fixed number of steps, reaches the target exactly, and produces the same values however the steps are split into blocks, because step `k` is computed from the two ends. It interpolates floats, read positions and sets of coefficients (anything that implements `Lerp`). The linear interpolation `lerp` and the Catmull-Rom `cubic_hermite` are here too, for reading a signal at a fractional position, and `WindowedSinc` is the kernel of band-limited interpolation, a sinc low-pass tapered by a window.
 
@@ -23,6 +23,6 @@ Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

@@ -1,7 +1,7 @@
 # tutti-dsp-modulator
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
 Modulators (Udo Zölzer (ed.), *DAFX*, "Modulators and demodulators"; the "Frequency shifter" of Vadim Zavalishin, *The Art of VA Filter Design*).
 
@@ -33,10 +33,12 @@ tremolo.process(&mut block).unwrap();
 assert!((output[0] - 0.375).abs() < 1e-6);
 ```
 
+The crate is `no_std` (with `alloc` for the per-channel states), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-oscillator` (the LFO and the carrier), `tutti-dsp-section`, `tutti-dsp-recursive-design` (the phase splitter), `tutti-dsp-spatial` (the pan law) and `tutti-dsp-lti` (the tail floor). The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

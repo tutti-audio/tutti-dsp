@@ -3,19 +3,23 @@ name = "tutti-dsp-stft"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The short-time Fourier transform: the geometry of a window and a hop (constant overlap-add), a streaming transform with a hook over the bins of each frame, the phase vocoder for time-scale modification, and a pitch shifter"
+description = "The short-time Fourier transform: window and hop geometry, a streaming transform, a phase vocoder and a pitch shifter"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "stft", "phase-vocoder", "pitch-shift"]
 categories = ["multimedia::audio"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
+
+# CI builds every crate for a target with no std except those that mark themselves std only.
+[package.metadata.tutti]
+std-only = true
 
 [lints]
 workspace = true
 
 [dependencies]
-# `Samples`, `SampleRate`, `Hz`, `Latency`, `PlaybackRate`, `Radians` and `Real`: the quantities of
+# `Samples`, `SampleRate`, `Hz`, `Latency`, `Radians` and `Real`: the quantities of
 # a geometry and the float the vocoder is generic over.
 tutti-units.workspace = true
 # `Planes` and `PlanesMut`, the views the vocoder is pulled over, and `ChannelCount`.

@@ -1,7 +1,7 @@
 # tutti-dsp-quantization
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
 Quantization of audio (after Udo Zölzer, *Digital Audio Signal Processing*, and Zölzer (ed.), *DAFX*).
 
@@ -27,7 +27,7 @@ let clipped = quantizer
 assert_eq!(clipped.get(), 0);
 ```
 
-The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) and `tutti-dsp-noise`. `tutti-units` and `tutti-buffers` are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) `tutti-dsp-noise` and `thiserror`. `tutti-units` and `tutti-buffers` are git dependencies pinned by revision until they are on crates.io.
 
 ## Minimum Rust version
 
@@ -35,6 +35,6 @@ Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

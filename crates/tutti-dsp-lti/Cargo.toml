@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "lti", "filter", "no_std"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true

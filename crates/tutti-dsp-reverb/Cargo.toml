@@ -3,13 +3,13 @@ name = "tutti-dsp-reverb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Artificial reverberation: Freeverb, the feedback delay network, the Dattorro plate, the spring, early reflections from a shoebox room, and the velvet-noise decorrelator, with the network model that states their decay"
+description = "Artificial reverberation: Freeverb, feedback delay network, Dattorro plate, spring, early reflections and a velvet-noise decorrelator"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "reverb", "fdn", "no_std"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true

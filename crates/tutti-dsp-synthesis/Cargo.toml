@@ -3,16 +3,20 @@ name = "tutti-dsp-synthesis"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Sound synthesis: an additive bank of sine partials, phase-modulation (FM) voices, a band-limited wavetable oscillator, granular synthesis, and the multi-stage envelope"
+description = "Sound synthesis: additive bank, FM voices, granular engine, multi-stage envelope and, with the fft feature, a band-limited wavetable oscillator"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "synthesis", "fm", "wavetable"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true
+
+# docs.rs builds default features only: build the `fft` items too.
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 # The wavetable: building a table runs a real FFT per frame. rustfft is std only, so the feature makes

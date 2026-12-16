@@ -9,14 +9,14 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dsp", "tremolo", "ring-modulator", "no_std"]
 categories = ["multimedia::audio", "no-std"]
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+exclude.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
-# `Hz`, `Bipolar`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the controls and answers
-# of a modulator and the float math it is generic over.
+# `Hz`, `Bipolar`, `SampleRate`, `Samples`, `Latency` and `Tail`: the controls and answers of a
+# modulator.
 tutti-units.workspace = true
 # `ChannelCount`, `Block` and `BlockMismatch`: what a modulator processes and refuses.
 tutti-buffers.workspace = true

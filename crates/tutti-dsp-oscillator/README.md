@@ -1,7 +1,7 @@
 # tutti-dsp-oscillator
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
 A band-limited oscillator that generates a sine, saw, square or triangle wave, and an `Lfo` for modulating parameters. The saw, square and triangle are computed with PolyBLEP correction after V. Välimäki and A. Huovilainen, "Antialiasing Oscillators in Subtractive Synthesis", IEEE Signal Processing Magazine, 2007, and PolyBLAMP for the triangle's corners, which removes most of the aliasing that a plain waveform has. The phase is a 64-bit integer count of `2^-64` cycles, so it does not accumulate floating-point drift however long the oscillator runs. The wave is computed in `f32` or `f64`, whichever you ask for.
 
@@ -23,6 +23,6 @@ Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

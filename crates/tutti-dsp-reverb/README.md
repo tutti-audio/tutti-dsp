@@ -1,7 +1,7 @@
 # tutti-dsp-reverb
 
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
 Artificial reverberation: Freeverb, a feedback delay network, a plate, a spring, and the early-reflection and decorrelation stages that go with them. After Julius O. Smith, *Physical Audio Signal Processing*.
 
@@ -41,10 +41,12 @@ assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
 assert!(reverb.tail().samples().is_some());
 ```
 
+The crate is `no_std` (with `alloc` for the lines), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line` (the lines and all-passes), `tutti-dsp-section` (the damping one-pole), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-lti` (the tail floor), `rand_xoshiro` and `rand_core` (the velvet-noise sequences) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
