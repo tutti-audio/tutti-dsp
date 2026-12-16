@@ -33,6 +33,7 @@ mod second_order;
 mod section;
 mod series;
 mod states;
+mod svf;
 mod tail;
 #[cfg(test)]
 mod testing;
@@ -46,3 +47,4 @@ pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
+pub use svf::{Svf, SvfCoefficients, SvfState};

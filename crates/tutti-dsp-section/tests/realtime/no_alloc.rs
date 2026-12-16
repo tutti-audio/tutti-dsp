@@ -20,7 +20,9 @@ fn smoothing_steps_without_allocating() {
 mod runner {
     use assert_no_alloc::assert_no_alloc;
     use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-    use tutti_dsp_section::{FirstOrder, Parallel, Runner, SecondOrder, Series};
+    use tutti_dsp_section::{
+        FirstOrder, Parallel, Runner, SecondOrder, Series, Svf, SvfCoefficients,
+    };
     use tutti_units::{Db, Hz, Q, SampleRate, Samples};
 
     const FRAMES: usize = 64;
@@ -66,10 +68,18 @@ mod runner {
         modes
             .push(SecondOrder::resonator(Hz::new(300.0), 0.99, rate).unwrap())
             .unwrap();
+        let svf =
+            Svf::<f32>::low_shelf(Hz::new(120.0), Q::BUTTERWORTH, Db::new(5.0), rate).unwrap();
+        let mut c = Runner::new(
+            ChannelCount::MONO,
+            SvfCoefficients::from(svf),
+            Samples::new(16),
+        );
         let mut a = Runner::new(ChannelCount::MONO, series, Samples::new(16));
         let mut b = Runner::new(ChannelCount::MONO, modes, Samples::new(16));
         let input = [0.5f32; FRAMES];
-        let (mut out_a, mut out_b) = ([0.0f32; FRAMES], [0.0f32; FRAMES]);
+        let (mut out_a, mut out_b, mut out_c) =
+            ([0.0f32; FRAMES], [0.0f32; FRAMES], [0.0f32; FRAMES]);
         assert_no_alloc(|| {
             for _ in 0..100 {
                 let mut block =
@@ -78,8 +88,15 @@ mod runner {
                 let mut block =
                     Block::new(Planes::mono(&input), PlanesMut::mono(&mut out_b)).unwrap();
                 b.process(&mut block).unwrap();
+                let mut block =
+                    Block::new(Planes::mono(&input), PlanesMut::mono(&mut out_c)).unwrap();
+                c.process(&mut block).unwrap();
             }
         });
-        assert!(out_a[FRAMES - 1].is_finite() && out_b[FRAMES - 1].is_finite());
+        assert!(
+            [out_a, out_b, out_c]
+                .iter()
+                .all(|o| o[FRAMES - 1].is_finite())
+        );
     }
 }

@@ -1,0 +1,289 @@
+use core::f64::consts::PI;
+
+use super::*;
+use crate::testing::{Polar, impulse, noise, run, sine};
+
+const RATES: [SampleRate; 3] = [
+    SampleRate::HZ_44100,
+    SampleRate::HZ_48000,
+    SampleRate::HZ_192000,
+];
+const CENTRES: [f64; 4] = [60.0, 440.0, 1_000.0, 9_000.0];
+const QS: [f64; 4] = [0.3, 0.8, 2.0, 12.0];
+
+fn q(raw: f64) -> Q {
+    Q::new(raw).unwrap()
+}
+
+fn nyquist(rate: SampleRate) -> Hz {
+    rate.nyquist_scaled(1.0)
+}
+
+fn grid(mut check: impl FnMut(Hz, Q, SampleRate)) {
+    for rate in RATES {
+        for fc in CENTRES {
+            for raw in QS {
+                check(Hz::new(fc), q(raw), rate);
+            }
+        }
+    }
+}
+
+fn close(a: Complex64, b: Complex64, tolerance: f64) -> bool {
+    let diff = Complex64::new(a.re - b.re, a.im - b.im);
+    diff.modulus() <= tolerance * (1.0 + b.modulus())
+}
+
+/// The figures of each response, as the Cookbook gives them for the biquad: the gain at DC,
+/// Nyquist and the centre.
+#[test]
+fn each_response_has_the_gains_of_its_prototype() {
+    grid(|fc, q, rate| {
+        let gain = |s: &Svf<f64>, f: Hz| s.response(f, rate).modulus();
+        let ny = nyquist(rate);
+        let lowpass = Svf::<f64>::lowpass(fc, q, rate).unwrap();
+        assert!((gain(&lowpass, Hz::ZERO) - 1.0).abs() < 1e-9);
+        assert!(gain(&lowpass, ny) < 1e-9);
+        assert!((gain(&lowpass, fc) - q.get()).abs() < 1e-9 * q.get());
+        let highpass = Svf::<f64>::highpass(fc, q, rate).unwrap();
+        assert!(gain(&highpass, Hz::ZERO) < 1e-9);
+        assert!((gain(&highpass, ny) - 1.0).abs() < 1e-9);
+        assert!((gain(&highpass, fc) - q.get()).abs() < 1e-9 * q.get());
+        let peak = Svf::<f64>::bandpass(fc, q, rate).unwrap();
+        assert!((gain(&peak, fc) - 1.0).abs() < 1e-9);
+        let skirt = Svf::<f64>::bandpass_constant_skirt_gain(fc, q, rate).unwrap();
+        assert!((gain(&skirt, fc) - q.get()).abs() < 1e-9 * q.get());
+        for band in [peak, skirt] {
+            assert!(gain(&band, Hz::ZERO) < 1e-9 && gain(&band, ny) < 1e-9);
+        }
+        let notch = Svf::<f64>::notch(fc, q, rate).unwrap();
+        assert!(gain(&notch, fc) < 1e-9);
+        assert!((gain(&notch, Hz::ZERO) - 1.0).abs() < 1e-9);
+        let allpass = Svf::<f64>::allpass(fc, q, rate).unwrap();
+        for f in [0.0, 80.0, 1_500.0, 12_000.0] {
+            assert!((gain(&allpass, Hz::new(f)) - 1.0).abs() < 1e-9);
+        }
+    });
+}
+
+#[test]
+fn the_peaking_filter_and_the_shelves_have_the_gains_of_the_cookbook() {
+    for gain_db in [12.0, 4.0, -9.0, -24.0] {
+        let linear = 10f64.powf(gain_db / 20.0);
+        let g = Db::new(gain_db);
+        grid(|fc, q, rate| {
+            let gain = |s: &Svf<f64>, f: Hz| s.response(f, rate).modulus();
+            let tol = 1e-9 * linear.max(1.0);
+            let bell = Svf::<f64>::peaking(fc, q, g, rate).unwrap();
+            assert!((gain(&bell, fc) - linear).abs() < tol);
+            assert!((gain(&bell, Hz::ZERO) - 1.0).abs() < 1e-9);
+            assert!((gain(&bell, nyquist(rate)) - 1.0).abs() < 1e-9);
+            let low = Svf::<f64>::low_shelf(fc, q, g, rate).unwrap();
+            assert!((gain(&low, Hz::ZERO) - linear).abs() < tol);
+            assert!((gain(&low, nyquist(rate)) - 1.0).abs() < 1e-9);
+            assert!((gain(&low, fc) - linear.sqrt()).abs() < tol);
+            let high = Svf::<f64>::high_shelf(fc, q, g, rate).unwrap();
+            assert!((gain(&high, Hz::ZERO) - 1.0).abs() < 1e-9);
+            assert!((gain(&high, nyquist(rate)) - linear).abs() < tol);
+            assert!((gain(&high, fc) - linear.sqrt()).abs() < tol);
+        });
+    }
+}
+
+/// The SVF of a design and the biquad of the same name and `Q` are one transfer function: their
+/// responses agree to `1e-9` of `1 + |H|` (`f64`, the error being the direct form's conditioning
+/// at a low cutoff), at frequencies from 3 Hz to Nyquist.
+#[test]
+fn the_svf_has_the_response_of_the_biquad_of_the_same_design() {
+    let freqs = [
+        3.0, 40.0, 300.0, 1_000.0, 2_500.0, 8_000.0, 15_000.0, 20_000.0,
+    ];
+    for gain_db in [9.0, -9.0] {
+        grid(|fc, q, rate| {
+            let g = Db::new(gain_db);
+            let pairs = [
+                (Svf::lowpass(fc, q, rate), SecondOrder::lowpass(fc, q, rate)),
+                (
+                    Svf::highpass(fc, q, rate),
+                    SecondOrder::highpass(fc, q, rate),
+                ),
+                (
+                    Svf::bandpass(fc, q, rate),
+                    SecondOrder::bandpass(fc, q, rate),
+                ),
+                (
+                    Svf::bandpass_constant_skirt_gain(fc, q, rate),
+                    SecondOrder::bandpass_constant_skirt_gain(fc, q, rate),
+                ),
+                (Svf::notch(fc, q, rate), SecondOrder::notch(fc, q, rate)),
+                (Svf::allpass(fc, q, rate), SecondOrder::allpass(fc, q, rate)),
+                (
+                    Svf::peaking(fc, q, g, rate),
+                    SecondOrder::peaking(fc, q, g, rate),
+                ),
+                (
+                    Svf::low_shelf(fc, q, g, rate),
+                    SecondOrder::low_shelf(fc, q, g, rate),
+                ),
+                (
+                    Svf::high_shelf(fc, q, g, rate),
+                    SecondOrder::high_shelf(fc, q, g, rate),
+                ),
+            ];
+            for (n, (svf, biquad)) in pairs.into_iter().enumerate() {
+                let (svf, biquad): (Svf<f64>, SecondOrder<f64>) = (svf.unwrap(), biquad.unwrap());
+                for f in freqs {
+                    let f = Hz::new(f);
+                    assert!(
+                        close(svf.response(f, rate), biquad.response(f, rate), 1e-9),
+                        "response {n} at {f:?}, {fc:?}, {q:?}, {rate}"
+                    );
+                }
+            }
+        });
+    }
+}
+
+/// `From<Svf> for SecondOrder` is the same transfer function in direct-form coefficients.
+#[test]
+fn the_direct_form_of_an_svf_has_its_response() {
+    let rate = SampleRate::HZ_48000;
+    let svf = Svf::<f64>::peaking(Hz::new(700.0), q(1.3), Db::new(7.0), rate).unwrap();
+    let biquad = SecondOrder::from(svf);
+    for f in [10.0, 700.0, 5_000.0, 22_000.0] {
+        let f = Hz::new(f);
+        assert!(close(biquad.response(f, rate), svf.response(f, rate), 1e-9));
+    }
+}
+
+/// The recurrence of `SvfCoefficients::tick` runs the biquad's difference equation: the same
+/// output on noise to `1e-9` at moderate cutoffs, where both forms are well conditioned.
+#[test]
+fn the_svf_recurrence_agrees_with_the_biquad_on_a_signal() {
+    let x = noise(2_000, 21);
+    for rate in [SampleRate::HZ_44100, SampleRate::HZ_48000] {
+        for fc in [300.0, 1_500.0, 8_000.0] {
+            for raw in [0.5, 2.0, 8.0] {
+                let svf = Svf::<f64>::peaking(Hz::new(fc), q(raw), Db::new(8.0), rate).unwrap();
+                let from_svf = run(&SvfCoefficients::from(svf), &x);
+                let from_biquad = run(&SecondOrder::from(svf), &x);
+                for (n, (a, b)) in from_svf.iter().zip(&from_biquad).enumerate() {
+                    assert!((a - b).abs() < 1e-9, "{fc} Hz, Q {raw}: frame {n}");
+                }
+            }
+        }
+    }
+}
+
+/// A lowpass of a few hertz at 192 kHz in `f32` still settles on its DC gain of 1: the
+/// integrators keep the small terms the direct form's coefficients lose.
+#[test]
+fn a_low_cutoff_in_f32_settles_on_the_dc_gain() {
+    let rate = SampleRate::HZ_192000;
+    let svf = Svf::<f32>::lowpass(Hz::new(20.0), Q::BUTTERWORTH, rate).unwrap();
+    let section = SvfCoefficients::from(svf);
+    let mut state = SvfState::default();
+    let mut y = 0.0f32;
+    // Twenty radians of the 20 Hz corner (1 / (2 pi 20) seconds each): the Butterworth envelope
+    // `exp(-w t / sqrt 2)` is under `1e-6` by then.
+    for _ in 0..(20.0 * 192_000.0 / (2.0 * PI * 20.0)) as usize {
+        y = section.tick(&mut state, 1.0);
+    }
+    assert!((y - 1.0).abs() < 1e-3, "{y}");
+}
+
+/// The poles of the lowpass of damping `k` at prewarped gain `g` have `|z|^2 = (1 - g k + g^2) /
+/// (1 + g k + g^2)` for a `Q` above one half, and the set recovers them.
+#[test]
+fn the_pole_radius_is_the_closed_form() {
+    grid(|fc, q, rate| {
+        if q.get() > 0.5 {
+            let svf = Svf::<f64>::lowpass(fc, q, rate).unwrap();
+            let g = (PI * fc.get() / rate.get()).tan();
+            let k = 1.0 / q.get();
+            let want = ((1.0 - g * k + g * g) / (1.0 + g * k + g * g)).sqrt();
+            assert!((svf.spectral_radius() - want).abs() < 1e-12);
+            let set = SvfCoefficients::from(svf);
+            let Tail::Finite(frames) = set.tail(Db::new(-60.0)) else {
+                panic!("finite");
+            };
+            let h = impulse(&set, frames.get() + 30_000);
+            let peak = h.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            assert!(
+                h[frames.get()..].iter().all(|v| v.abs() <= peak * 1e-3),
+                "{fc:?} {q:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn the_identity_set_passes_its_input_and_has_no_tail() {
+    let x = noise(50, 4);
+    assert_eq!(run(&SvfCoefficients::<f64>::IDENTITY, &x), x);
+    assert_eq!(
+        SvfCoefficients::<f64>::IDENTITY.tail(Db::new(-60.0)),
+        Tail::None
+    );
+}
+
+/// The ends of a blend are the sets, and every set between two designs of a stable filter keeps
+/// its poles inside the circle.
+#[test]
+fn blending_two_sets_ends_on_them_and_stays_stable() {
+    let rate = SampleRate::HZ_48000;
+    let a = SvfCoefficients::from(Svf::<f64>::lowpass(Hz::new(30.0), q(8.0), rate).unwrap());
+    let b = SvfCoefficients::from(Svf::<f64>::highpass(Hz::new(12_000.0), q(8.0), rate).unwrap());
+    assert_eq!(a.lerp(&b, 0, 16), a);
+    assert_eq!(a.lerp(&b, 16, 16), b);
+    for k in 1..16 {
+        let mid = a.lerp(&b, k, 16);
+        let (g, kk) = mid.prototype();
+        assert!(g > 0.0 && kk > 0.0, "step {k}");
+        assert!(
+            !matches!(mid.tail(Db::new(-60.0)), Tail::Unbounded),
+            "step {k}"
+        );
+    }
+}
+
+#[test]
+fn a_cutoff_or_a_gain_that_cannot_design_a_filter_is_refused() {
+    let rate = SampleRate::HZ_48000;
+    for f in [0.0, -1.0, 24_000.0, f64::NAN] {
+        let f = Hz::new(f);
+        assert!(matches!(
+            Svf::<f32>::lowpass(f, Q::BUTTERWORTH, rate),
+            Err(DesignError::Cutoff { .. })
+        ));
+        assert!(matches!(
+            Svf::<f32>::allpass(f, Q::BUTTERWORTH, rate),
+            Err(DesignError::Cutoff { .. })
+        ));
+        assert!(matches!(
+            Svf::<f32>::low_shelf(f, Q::BUTTERWORTH, Db::UNITY, rate),
+            Err(DesignError::Cutoff { .. })
+        ));
+    }
+    for g in [f64::NAN, 300.0, -300.0] {
+        let r = Svf::<f32>::peaking(Hz::new(500.0), Q::BUTTERWORTH, Db::new(g), rate);
+        assert!(matches!(r, Err(DesignError::Gain(_))), "{g}");
+        let r = Svf::<f32>::high_shelf(Hz::new(500.0), Q::BUTTERWORTH, Db::new(g), rate);
+        assert!(matches!(r, Err(DesignError::Gain(_))), "{g}");
+    }
+}
+
+/// A sine through the recurrence comes out at the gain of the design's response.
+#[test]
+fn a_sine_comes_out_at_the_gain_of_the_response() {
+    let rate = SampleRate::HZ_48000;
+    let svf = Svf::<f64>::bandpass(Hz::new(1_000.0), q(3.0), rate).unwrap();
+    let section = SvfCoefficients::from(svf);
+    for f in [250.0, 1_000.0, 3_000.0] {
+        let y = run(&section, &sine(48_000, Hz::new(f), rate));
+        let tail = &y[24_000..];
+        let amplitude = (2.0 * tail.iter().map(|v| v * v).sum::<f64>() / tail.len() as f64).sqrt();
+        let want = svf.response(Hz::new(f), rate).modulus();
+        assert!((amplitude - want).abs() < 1e-6, "{f} Hz");
+    }
+}

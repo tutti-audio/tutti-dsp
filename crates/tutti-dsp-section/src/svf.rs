@@ -1,0 +1,427 @@
+//! [`Svf`], the state-variable filter as a design; [`SvfCoefficients`], the set its recurrence
+//! runs on; and [`SvfState`], the two integrators it moves.
+
+use num_complex::Complex64;
+use tutti_dsp_interpolation::Lerp;
+use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
+
+use crate::design::{DesignError, half_gain, prewarp};
+use crate::tail::ring_out;
+use crate::{SecondOrder, Section};
+
+/// The second-order state-variable filter (SVF) as a design: the integrator gain `g`, the damping
+/// `k` and the mix of the three signals the filter has (the input, its band-pass state and its
+/// low-pass state), from which every response is a weighted sum.
+///
+/// This is the filter of Vadim Zavalishin, *The Art of VA Filter Design*, chapter 4 (the
+/// trapezoidal integrator of section 3.6, the zero-delay feedback of section 3.9 and the
+/// "further filter types" of section 4.7) in the form Andrew Simper gives it. A response is a
+/// constructor, and each one is the bilinear transform of the analog prototype `1 / (s^2 + k s +
+/// 1)` with its corner prewarped to the cutoff, so the section has the transfer function of the
+/// [`SecondOrder`] of the same name and `Q`: [`From<Svf>`](SecondOrder#impl-From%3CSvf%3CF%3E%3E-for-SecondOrder%3CF%3E)
+/// converts one into the other. What the SVF has that the direct form lacks is its realization:
+/// two integrator states that keep their precision at a low cutoff, and a recurrence that stays
+/// stable under fast modulation of the cutoff. It is the section for a low cutoff at a high rate.
+///
+/// `Svf` is the design; [`SvfCoefficients`] is what a [`Runner`](crate::Runner) runs.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::{Runner, Svf, SvfCoefficients};
+/// use tutti_buffers::ChannelCount;
+/// use tutti_units::{Hz, Q, SampleRate, Samples};
+///
+/// let rate = SampleRate::HZ_48000;
+/// let design = Svf::<f32>::lowpass(Hz::new(80.0), Q::BUTTERWORTH, rate).unwrap();
+/// let _runner = Runner::new(ChannelCount::STEREO, SvfCoefficients::from(design), Samples::new(16));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Svf<F> {
+    g: F,
+    k: F,
+    m0: F,
+    m1: F,
+    m2: F,
+}
+
+/// The two integrator states of an [`SvfCoefficients`] section on one channel, silent when
+/// built.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SvfState<F> {
+    ic1eq: F,
+    ic2eq: F,
+}
+
+impl<F: Real> Default for SvfState<F> {
+    fn default() -> Self {
+        Self {
+            ic1eq: F::ZERO,
+            ic2eq: F::ZERO,
+        }
+    }
+}
+
+/// The set a state-variable filter's recurrence reads, in the form that keeps its precision at a
+/// low cutoff: with `a1 = 1 / (1 + g (g + k))`, the filter holds `d = 1 - a1 = g (g + k) / (1 + g
+/// (g + k))`, which is within `g (g + k)` of zero where `a1` is within it of one, and `a2 = g
+/// a1`, `a3 = g a2`, and the mix.
+///
+/// The fields are public: a set with no relation between them still runs, and an app that gives
+/// each of its voices a cutoff of its own builds the sets by hand. A set built by [`Svf`] is
+/// stable; a set made of positive `d`, `a2` and `a3` of a stable one stays stable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SvfCoefficients<F> {
+    /// `1 - a1`.
+    pub d: F,
+    /// `g a1`.
+    pub a2: F,
+    /// `g^2 a1`.
+    pub a3: F,
+    /// The weight of the input in the output.
+    pub m0: F,
+    /// The weight of the band-pass state in the output.
+    pub m1: F,
+    /// The weight of the low-pass state in the output.
+    pub m2: F,
+}
+
+/// The design of one response: the prewarped gain `g`, the damping `k` and the mix, in `f64`.
+struct Solved {
+    g: f64,
+    k: f64,
+    mix: [f64; 3],
+}
+
+/// The roots of `s^2 + k s + 1`, mapped through `z = (1 + g s) / (1 - g s)`.
+fn poles(g: f64, k: f64) -> [Complex64; 2] {
+    let map = |s: Complex64| {
+        let one = Complex64::new(1.0, 0.0);
+        (one + s * g) / (one - s * g)
+    };
+    let disc = k * k - 4.0;
+    if disc < 0.0 {
+        let s = Complex64::new(-k / 2.0, <f64 as Real>::sqrt(-disc) / 2.0);
+        [map(s), map(Complex64::new(s.re, -s.im))]
+    } else {
+        // The two real roots, `fast * slow = 1`, found without cancelling.
+        let fast = -(k + <f64 as Real>::sqrt(disc)) / 2.0;
+        [
+            map(Complex64::new(fast, 0.0)),
+            map(Complex64::new(1.0 / fast, 0.0)),
+        ]
+    }
+}
+
+fn modulus(z: Complex64) -> f64 {
+    <f64 as Real>::sqrt(z.re * z.re + z.im * z.im)
+}
+
+impl<F: Real> Svf<F> {
+    fn new(solved: Solved) -> Self {
+        let [m0, m1, m2] = solved.mix;
+        Self {
+            g: F::from_design(solved.g),
+            k: F::from_design(solved.k),
+            m0: F::from_design(m0),
+            m1: F::from_design(m1),
+            m2: F::from_design(m2),
+        }
+    }
+
+    /// The prototype tuned at `cutoff` with the damping `1 / q` and `mix`.
+    fn tuned(
+        cutoff: Hz,
+        q: Q,
+        rate: SampleRate,
+        mix: impl FnOnce(f64) -> [f64; 3],
+    ) -> Result<Self, DesignError> {
+        let g = prewarp(cutoff, rate)?;
+        let k = 1.0 / q.get();
+        Ok(Self::new(Solved { g, k, mix: mix(k) }))
+    }
+
+    /// The lowpass `1 / (s^2 + k s + 1)`, `k = 1 / Q`: the low-pass state. Its gain is 1 at DC,
+    /// 0 at Nyquist and `Q` at the cutoff.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
+    /// frequency.
+    pub fn lowpass(cutoff: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        Self::tuned(cutoff, q, rate, |_| [0.0, 0.0, 1.0])
+    }
+
+    /// The highpass `s^2 / (s^2 + k s + 1)`: the input less the band-pass and low-pass states. Its
+    /// gain is 0 at DC, 1 at Nyquist and `Q` at the cutoff.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn highpass(cutoff: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        Self::tuned(cutoff, q, rate, |k| [1.0, -k, -1.0])
+    }
+
+    /// The bandpass of constant 0 dB peak gain `k s / (s^2 + k s + 1)`: gain 1 at the centre.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn bandpass(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        Self::tuned(centre, q, rate, |k| [0.0, k, 0.0])
+    }
+
+    /// The bandpass of constant skirt gain `s / (s^2 + k s + 1)`, the band-pass state itself: its
+    /// gain at the centre is `Q`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn bandpass_constant_skirt_gain(
+        centre: Hz,
+        q: Q,
+        rate: SampleRate,
+    ) -> Result<Self, DesignError> {
+        Self::tuned(centre, q, rate, |_| [0.0, 1.0, 0.0])
+    }
+
+    /// The notch `(s^2 + 1) / (s^2 + k s + 1)`: the input less the band-pass state.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn notch(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        Self::tuned(centre, q, rate, |k| [1.0, -k, 0.0])
+    }
+
+    /// The allpass `(s^2 - k s + 1) / (s^2 + k s + 1)`: the input less twice the band-pass state.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn allpass(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        Self::tuned(centre, q, rate, |k| [1.0, -2.0 * k, 0.0])
+    }
+
+    /// The peaking equalizer of `gain` at `centre` (Smith, "Peaking Equalizers"): with `A = 10^(gain
+    /// / 40)`, the damping is `1 / (A Q)` and the band-pass state is added to the input with
+    /// weight `k (A^2 - 1)`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] as for [`lowpass`](Self::lowpass), and [`DesignError::Gain`] for a
+    /// gain that is not finite or is beyond [`MAX_GAIN`](crate::MAX_GAIN) either way.
+    pub fn peaking(centre: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
+        let g = prewarp(centre, rate)?;
+        let a = half_gain(gain)?;
+        let k = 1.0 / (q.get() * a);
+        Ok(Self::new(Solved {
+            g,
+            k,
+            mix: [1.0, k * (a * a - 1.0), 0.0],
+        }))
+    }
+
+    /// The low shelf of `gain` below `cutoff` (Smith, "Low and High Shelf Filters"): the prototype
+    /// is tuned `sqrt(A)` below the cutoff, so that the gain at the cutoff is half the decibels.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`peaking`](Self::peaking).
+    pub fn low_shelf(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
+        let g = prewarp(cutoff, rate)?;
+        let a = half_gain(gain)?;
+        let k = 1.0 / q.get();
+        Ok(Self::new(Solved {
+            g: g / <f64 as Real>::sqrt(a),
+            k,
+            mix: [1.0, k * (a - 1.0), a * a - 1.0],
+        }))
+    }
+
+    /// The high shelf of `gain` above `cutoff`: tuned `sqrt(A)` above it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`peaking`](Self::peaking).
+    pub fn high_shelf(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
+        let g = prewarp(cutoff, rate)?;
+        let a = half_gain(gain)?;
+        let k = 1.0 / q.get();
+        Ok(Self::new(Solved {
+            g: g * <f64 as Real>::sqrt(a),
+            k,
+            mix: [a * a, k * (1.0 - a) * a, 1.0 - a * a],
+        }))
+    }
+
+    /// The two poles, from the prototype's roots of `s^2 + k s + 1` through `z = (1 + g s) / (1 -
+    /// g s)`, in `f64`.
+    #[must_use]
+    pub fn poles(&self) -> [Complex64; 2] {
+        poles(self.g.into(), self.k.into())
+    }
+
+    /// The larger pole modulus: the slowest decay per frame. The section is stable below 1.
+    #[must_use]
+    pub fn spectral_radius(&self) -> f64 {
+        let [p, q] = self.poles();
+        <f64 as Real>::max(modulus(p), modulus(q))
+    }
+
+    /// `H(e^jw)` at `frequency`, read from the trapezoidal form: with `t = tan(w / 2) / g` the
+    /// frequency in units of the prototype's corner, `H = m0 + (m2 + j m1 t) / (1 - t^2 + j k t)`.
+    /// Well conditioned at a low cutoff, where the direct form's coefficients are not.
+    #[must_use]
+    pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
+        let [g, k, m0, m1, m2]: [f64; 5] = [
+            self.g.into(),
+            self.k.into(),
+            self.m0.into(),
+            self.m1.into(),
+            self.m2.into(),
+        ];
+        let w = frequency.to_radians_per_frame(rate).get();
+        let t = <f64 as Real>::tan(w / 2.0) / g;
+        let denominator = Complex64::new(1.0 - t * t, k * t);
+        m0 + Complex64::new(m2, m1 * t) / denominator
+    }
+}
+
+impl<F: Real> From<Svf<F>> for SvfCoefficients<F> {
+    /// The recurrence's set of a design: `d`, `a2` and `a3` solved in `f64` from `g` and `k` and
+    /// narrowed once.
+    fn from(svf: Svf<F>) -> Self {
+        let (g, k): (f64, f64) = (svf.g.into(), svf.k.into());
+        let h = g * (g + k);
+        let a1 = 1.0 / (1.0 + h);
+        let a2 = g * a1;
+        Self {
+            d: F::from_design(h * a1),
+            a2: F::from_design(a2),
+            a3: F::from_design(g * a2),
+            m0: svf.m0,
+            m1: svf.m1,
+            m2: svf.m2,
+        }
+    }
+}
+
+impl<F: Real> From<Svf<F>> for SecondOrder<F> {
+    /// The same transfer function as direct-form coefficients, what a transposed direct form II
+    /// realizes.
+    ///
+    /// Under `s = (z - 1) / (g (z + 1))` the denominator `s^2 + k s + 1`, times `g^2 (z + 1)^2`,
+    /// is `d0 z^2 + d1 z + d2` with `d0 = 1 + g (g + k)`, `d1 = 2 g^2 - 2` and `d2 = 1 - g k +
+    /// g^2`. The numerator `m0 + (m1 s + m2) / (s^2 + k s + 1)` is `m0` times that polynomial,
+    /// with `m1 g (z^2 - 1)` and `m2 g^2 (z + 1)^2` added. Both are divided by `d0`. For a pole
+    /// near `z = 1` the coefficients cannot hold what the integrators do.
+    fn from(svf: Svf<F>) -> Self {
+        let [g, k, m0, m1, m2]: [f64; 5] = [
+            svf.g.into(),
+            svf.k.into(),
+            svf.m0.into(),
+            svf.m1.into(),
+            svf.m2.into(),
+        ];
+        let d0 = 1.0 + g * (g + k);
+        let d1 = 2.0 * g * g - 2.0;
+        let d2 = 1.0 - g * k + g * g;
+        Self {
+            b0: F::from_design((m0 * d0 + m1 * g + m2 * g * g) / d0),
+            b1: F::from_design((m0 * d1 + 2.0 * m2 * g * g) / d0),
+            b2: F::from_design((m0 * d2 - m1 * g + m2 * g * g) / d0),
+            a1: F::from_design(d1 / d0),
+            a2: F::from_design(d2 / d0),
+        }
+    }
+}
+
+impl<F: Real> SvfCoefficients<F> {
+    /// The set that passes its input unchanged.
+    pub const IDENTITY: Self = Self {
+        d: F::ZERO,
+        a2: F::ZERO,
+        a3: F::ZERO,
+        m0: F::ONE,
+        m1: F::ZERO,
+        m2: F::ZERO,
+    };
+
+    /// Runs one frame: Simper's trapezoidal integrator step over the state `[ic1eq, ic2eq]`
+    /// (Zavalishin, section 4.4), then the mix.
+    ///
+    /// Each tap is its state plus a sum of small terms, and the sum is formed first: `v1 = ic1 +
+    /// (a2 v3 - d ic1)` is Simper's `a1 ic1 + a2 v3` with `a1 = 1 - d`, and `v2 = ic2 + (a2 ic1 +
+    /// a3 v3)`. At a low cutoff `d`, `a2` and `a3` are within `g (g + k)`, `g` and `g^2` of zero,
+    /// so a term added to the state one at a time is lost whenever it is under half the state's
+    /// ulp, while the sum of the terms keeps its relative precision and rounds into the state
+    /// once.
+    #[inline]
+    pub fn tick(&self, state: &mut SvfState<F>, x: F) -> F {
+        let SvfState { ic1eq, ic2eq } = *state;
+        let v3 = x - ic2eq;
+        let v1 = ic1eq + (self.a2 * v3 - self.d * ic1eq);
+        let v2 = ic2eq + (self.a2 * ic1eq + self.a3 * v3);
+        *state = SvfState {
+            ic1eq: v1 + v1 - ic1eq,
+            ic2eq: v2 + v2 - ic2eq,
+        };
+        self.m0 * x + self.m1 * v1 + self.m2 * v2
+    }
+
+    /// The prewarped gain and the damping of the set, recovered in `f64`: `g = a2 / (1 - d)` and
+    /// `k = d / ((1 - d) g) - g`.
+    fn prototype(&self) -> (f64, f64) {
+        let (d, a2): (f64, f64) = (self.d.into(), self.a2.into());
+        let g = a2 / (1.0 - d);
+        (g, d / ((1.0 - d) * g) - g)
+    }
+}
+
+impl<F: Real + Lerp> Lerp for SvfCoefficients<F> {
+    /// Each coefficient blended linearly. `d`, `a2` and `a3` of a stable set are positive, and a
+    /// blend of positive values is positive.
+    #[inline]
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        Self {
+            d: self.d.lerp(&to.d, k, n),
+            a2: self.a2.lerp(&to.a2, k, n),
+            a3: self.a3.lerp(&to.a3, k, n),
+            m0: self.m0.lerp(&to.m0, k, n),
+            m1: self.m1.lerp(&to.m1, k, n),
+            m2: self.m2.lerp(&to.m2, k, n),
+        }
+    }
+}
+
+impl<F: Real + Lerp> Section for SvfCoefficients<F> {
+    type Sample = F;
+    type State = SvfState<F>;
+    const IDENTITY: Self = Self::IDENTITY;
+
+    #[inline]
+    fn tick(&self, state: &mut Self::State, x: F) -> F {
+        SvfCoefficients::tick(self, state, x)
+    }
+
+    fn is_finite(state: &Self::State) -> bool {
+        state.ic1eq.is_finite() && state.ic2eq.is_finite()
+    }
+
+    /// The tail of the set's poles, read from the `g` and `k` it was solved from. A set that mixes
+    /// in neither integrator state has no recursion in its output and no tail.
+    fn tail(&self, floor: Db) -> Tail {
+        let zero = F::ZERO;
+        if self.m1 == zero && self.m2 == zero {
+            return Tail::None;
+        }
+        let (g, k) = self.prototype();
+        let [p, q] = poles(g, k);
+        let radius = <f64 as Real>::max(modulus(p), modulus(q));
+        ring_out(radius, 2, 2, floor)
+    }
+}
+
+#[cfg(test)]
+mod tests;

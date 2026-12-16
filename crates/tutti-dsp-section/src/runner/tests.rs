@@ -190,45 +190,53 @@ fn a_block_of_another_width_is_refused_and_not_processed() {
 
 /// A NaN or an infinity in the input must not latch: the block that carried it is passed on, and
 /// after it the recursion is silent, so a block of zeros comes out as a fresh runner's.
+fn assert_no_latch<S: Section<Sample = f64>>(section: S) {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let stereo = ChannelCount::STEREO;
+        let mut poisoned = Runner::new(stereo, section, RAMP);
+        let mut input = planar(2, 64);
+        input[10] = bad;
+        let first = run_blocks(&mut poisoned, stereo, &input, &[64]);
+        assert!(
+            first[10..64].iter().any(|y| !y.is_finite()),
+            "the block carries it"
+        );
+        assert!(
+            first[64..].iter().all(|y| y.is_finite()),
+            "the other channel is clean"
+        );
+        let zeros = vec![0.0; 128];
+        let after = run_blocks(&mut poisoned, stereo, &zeros, &[64]);
+        // The channel that took it starts from silence, as a fresh runner's does.
+        let fresh = run_blocks(
+            &mut Runner::new(stereo, section, RAMP),
+            stereo,
+            &zeros,
+            &[64],
+        );
+        assert_eq!(after[..64], fresh[..64]);
+        // The other keeps its own recursion: the same as a runner that was never poisoned.
+        let mut clean_input = planar(2, 64);
+        clean_input[10] = 0.5;
+        let mut clean = Runner::new(stereo, section, RAMP);
+        run_blocks(&mut clean, stereo, &clean_input, &[64]);
+        let clean_after = run_blocks(&mut clean, stereo, &zeros, &[64]);
+        assert_eq!(after[64..], clean_after[64..]);
+    }
+}
+
 #[test]
 fn a_nan_or_an_infinity_does_not_latch() {
-    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        for section in [
-            FirstOrder::<f64>::dc_blocker(Hz::new(20.0), RATE).unwrap(),
-            lowpass(1_000.0),
-        ] {
-            let stereo = ChannelCount::STEREO;
-            let mut poisoned = Runner::new(stereo, section, RAMP);
-            let mut input = planar(2, 64);
-            input[10] = bad;
-            let first = run_blocks(&mut poisoned, stereo, &input, &[64]);
-            assert!(
-                first[10..64].iter().any(|y| !y.is_finite()),
-                "the block carries it"
-            );
-            assert!(
-                first[64..].iter().all(|y| y.is_finite()),
-                "the other channel is clean"
-            );
-            let zeros = vec![0.0; 128];
-            let after = run_blocks(&mut poisoned, stereo, &zeros, &[64]);
-            // The channel that took it starts from silence, as a fresh runner's does.
-            let fresh = run_blocks(
-                &mut Runner::new(stereo, section, RAMP),
-                stereo,
-                &zeros,
-                &[64],
-            );
-            assert_eq!(after[..64], fresh[..64]);
-            // The other keeps its own recursion: the same as a runner that was never poisoned.
-            let mut clean_input = planar(2, 64);
-            clean_input[10] = 0.5;
-            let mut clean = Runner::new(stereo, section, RAMP);
-            run_blocks(&mut clean, stereo, &clean_input, &[64]);
-            let clean_after = run_blocks(&mut clean, stereo, &zeros, &[64]);
-            assert_eq!(after[64..], clean_after[64..]);
-        }
-    }
+    assert_no_latch(FirstOrder::<f64>::dc_blocker(Hz::new(20.0), RATE).unwrap());
+    assert_no_latch(lowpass(1_000.0));
+    let q = Q::BUTTERWORTH;
+    assert_no_latch(SecondOrder::<f64>::peaking(Hz::new(900.0), q, Db::new(6.0), RATE).unwrap());
+    let svf = crate::Svf::<f64>::lowpass(Hz::new(400.0), q, RATE).unwrap();
+    assert_no_latch(crate::SvfCoefficients::from(svf));
+    let mut series = crate::Series::<FirstOrder<f64>, 2>::new();
+    series.push(lowpass(2_000.0)).unwrap();
+    series.push(lowpass(300.0)).unwrap();
+    assert_no_latch(series);
 }
 
 #[test]

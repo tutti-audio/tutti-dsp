@@ -22,7 +22,7 @@ use crate::{FirstOrder, Section};
 /// Cookbook gives at the cutoff hold exactly.
 ///
 /// The direct form is badly conditioned for a pole close to `z = 1` (a low cutoff at a high
-/// rate): in `f32` the coefficients cannot place it. `Svf` is the section for that
+/// rate): in `f32` the coefficients cannot place it. [`Svf`](crate::Svf) is the section for that
 /// range. The stable `(a1, a2)` pairs are the points of a triangle, which is convex, so
 /// interpolating two designs ([`Lerp`]) stays stable.
 ///
