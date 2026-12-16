@@ -1,0 +1,29 @@
+[package]
+name = "tutti-dsp-section"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Filter sections: the one-pole smoother, first- and second-order sections and their Cookbook designs, the trapezoidal state-variable filter, and the runner that applies a section to a block"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "filter", "biquad", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Db`, `SampleRate`, `Tail` and `Real`, the arguments of a design and the float math a section is generic over.
+tutti-units.workspace = true
+
+[dev-dependencies]
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "one_pole"
+harness = false

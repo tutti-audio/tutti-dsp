@@ -1,4 +1,4 @@
-//! The signals and checks the tests of the smoother and the follower share.
+//! The signals and checks the tests of the smoother share.
 
 use tutti_units::Real;
 

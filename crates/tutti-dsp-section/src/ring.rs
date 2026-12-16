@@ -12,15 +12,15 @@ use tutti_units::{Db, Real, SampleSpan};
 /// [`to_samples_ceil`](SampleSpan::to_samples_ceil) to get whole frames.
 ///
 /// ```
-/// use tutti_dsp_section::ring_frames;
+/// use tutti_dsp_section::ring;
 /// use tutti_units::{Db, Samples};
 ///
 /// // A pole of one half loses 6.02 dB a frame: 60 dB takes 9.97 frames.
-/// let span = ring_frames(0.5, Db::new(-60.0));
+/// let span = ring(0.5, Db::new(-60.0));
 /// assert_eq!(span.to_samples_ceil(), Samples::new(10));
 /// ```
 #[must_use]
-pub fn ring_frames(pole: f64, floor: Db) -> SampleSpan {
+pub fn ring(pole: f64, floor: Db) -> SampleSpan {
     if pole >= 1.0 {
         return SampleSpan::MAX;
     }
