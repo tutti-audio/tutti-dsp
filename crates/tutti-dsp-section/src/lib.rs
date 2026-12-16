@@ -21,6 +21,18 @@
 //! is stable as a frozen filter, but a direct-form [`FirstOrder`] or [`SecondOrder`] whose
 //! coefficients move every few frames can still diverge.
 //!
+//! An `f32` direct-form section does not decay to zero by itself: its recursion settles in a
+//! subnormal limit cycle (a lowpass at 100 Hz still outputs 3.9e-44 after 20 million frames of
+//! silence; a 5 Hz DC blocker outputs -1.07e-42 after 30 million), and subnormal arithmetic is
+//! slow on many CPUs. A section relies on the caller's flush-to-zero, as the graph's nodes get it
+//! from `flush_denormals::with_no_denormals`; a per-sample loop or an offline [`Runner`] outside
+//! a node wraps its own calls in it.
+//!
+//! The `f32` direct form places its coefficients with 24 bits, which is not enough for a low
+//! cutoff at a high rate: a [`SecondOrder`] lowpass at 20 Hz and 192 kHz in `f32` has a gain of
+//! 0.902 at 5 Hz where `f64` gives 0.998, though the pole radius agrees to 6e-9. Such a section
+//! is an `f64` section or an [`Svf`].
+//!
 //! [`Section`] is the one trait that generic code needs. [`Runner`] applies a section to the
 //! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
 //! next on a [`Ramp`](tutti_dsp_interpolation::Ramp) it owns, and resets a channel whose state a
