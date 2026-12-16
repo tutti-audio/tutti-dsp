@@ -82,9 +82,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # The binary, not the Docker action: the action pulls its image from Docker Hub, which
+      # refuses the runners at times. Same deny.toml, same version as a local `cargo deny`.
+      - uses: taiki-e/install-action@v2
         with:
-          command: check
+          tool: cargo-deny@0.20.2
+      - run: cargo deny check
 
   # The one job a branch rule requires: it fails when any job above did not succeed.
   result:
