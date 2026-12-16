@@ -8,8 +8,9 @@
 //!
 //! # The algorithm
 //!
-//! Each partition `h_j` (`P` taps from `jP`) is transformed once, zero-padded to `2P` points, into
-//! `H_j`, a spectrum of `P + 1` bins; the [`IrSpectra`] holds them, and every channel's
+//! Each filter partition `h_j` (`P` taps from `jP`, Wefers, *Partitioned Convolution Algorithms for
+//! Real-Time Auralization*) is transformed once, zero-padded to `2P` points, into `H_j`, a spectrum
+//! of `P + 1` bins; the [`FilterPartitions`] holds them, and every channel's
 //! [`Convolver`] reads the one copy. A block of `P` input frames, zero-padded to `2P` points, is
 //! transformed into `X_n`; the output block is the inverse transform of `sum_j H_j X_(n-j)`, whose
 //! first `P` frames, added to the last `P` frames of the previous block's inverse (the overlap),
@@ -18,7 +19,7 @@
 //!
 //! # Zero latency
 //!
-//! [`IrSpectra::zero_latency`] splits the response at `P` (Gardner, "Efficient Convolution without
+//! [`FilterPartitions::zero_latency`] splits the response at `P` (Gardner, "Efficient Convolution without
 //! Input-Output Delay", 1995). The first `P` taps run as a direct-form FIR, one output a frame with
 //! no wait: `P` multiply-adds a frame per channel. The taps from `P` on are a response of their own
 //! whose convolution has latency `P`, and a response starting `P` taps late is exactly that delay,
@@ -32,7 +33,9 @@
 //! frame a partition completes, and the blocks' sums are in a fixed order). Everything is allocated
 //! when the state is built; [`process`](Convolver::process) allocates nothing. A transform costs
 //! its time in the call that completes a partition, so a block as long as `P` carries one forward
-//! and one inverse transform and the sum over every partition.
+//! and one inverse transform and the sum over every partition. The call that completes a partition
+//! is several times slower than the rest (the `convolver` bench's `longest_call_64_frames_ir_240000` case measures
+//! the longest call); the work is not spread over the calls of a partition.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -46,7 +49,7 @@ use rustfft::FftNum;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, Sample};
 use tutti_units::{Latency, Samples, Tail};
 
-/// What an [`IrSpectra`] refuses.
+/// What an [`FilterPartitions`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConvolverError {
@@ -59,12 +62,25 @@ pub enum ConvolverError {
     /// A partition of no frames.
     #[error("a partition is at least one frame")]
     EmptyPartition,
+    /// A partition longer than [`MAX_PARTITION`], whose transform of twice its length and
+    /// per-channel buffers are out of proportion to any response this builds.
+    #[error("a partition of {partition} frames is longer than the {max} supported")]
+    PartitionTooLong {
+        /// The partition asked for.
+        partition: Samples,
+        /// The longest partition, [`MAX_PARTITION`].
+        max: Samples,
+    },
 }
 
-/// An impulse response, transformed: its partitions' spectra and the plans of the transforms, built
+/// The longest partition of [`FilterPartitions`], in frames: 2^20, whose transform is 2^21 points.
+/// A longer one is refused before `2 * partition` can overflow.
+pub const MAX_PARTITION: usize = 1 << 20;
+
+/// An impulse response cut into filter partitions and transformed: its partitions' spectra and the plans of the transforms, built
 /// once and read-only after that. Nothing writes it, so every [`Convolver`] built from it (a
 /// channel, a clone) shares one behind an `Arc`.
-pub struct IrSpectra<F: FftNum> {
+pub struct FilterPartitions<F: FftNum> {
     partition: usize,
     ir_len: usize,
     /// The partitions covered by the transforms.
@@ -77,9 +93,9 @@ pub struct IrSpectra<F: FftNum> {
     inverse: Arc<dyn ComplexToReal<F>>,
 }
 
-impl<F: FftNum> fmt::Debug for IrSpectra<F> {
+impl<F: FftNum> fmt::Debug for FilterPartitions<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IrSpectra")
+        f.debug_struct("FilterPartitions")
             .field("partition", &self.partition)
             .field("ir_len", &self.ir_len)
             .field("count", &self.count)
@@ -88,7 +104,7 @@ impl<F: FftNum> fmt::Debug for IrSpectra<F> {
     }
 }
 
-impl<F: Float + FftNum> IrSpectra<F> {
+impl<F: Float + FftNum> FilterPartitions<F> {
     /// The response `ir`, one channel, cut into partitions of `partition` frames and transformed.
     /// The convolution's latency is `partition`. Control side; allocates.
     ///
@@ -96,7 +112,8 @@ impl<F: Float + FftNum> IrSpectra<F> {
     ///
     /// [`ConvolverError::NotMono`] for a response of more than one channel,
     /// [`ConvolverError::EmptyResponse`] for one of no frames and
-    /// [`ConvolverError::EmptyPartition`] for a `partition` of zero.
+    /// [`ConvolverError::EmptyPartition`] for a `partition` of zero and
+    /// [`ConvolverError::PartitionTooLong`] for one past [`MAX_PARTITION`].
     pub fn new<S: Sample>(ir: &Planes<'_, S>, partition: Samples) -> Result<Self, ConvolverError> {
         Self::split(ir, partition, false)
     }
@@ -128,6 +145,12 @@ impl<F: Float + FftNum> IrSpectra<F> {
         }
         if partition.is_zero() {
             return Err(ConvolverError::EmptyPartition);
+        }
+        if partition.get() > MAX_PARTITION {
+            return Err(ConvolverError::PartitionTooLong {
+                partition,
+                max: Samples::new(MAX_PARTITION),
+            });
         }
         let p = partition.get();
         let taps: Vec<F> = ir
@@ -207,7 +230,7 @@ struct ChannelState<F: FftNum> {
 }
 
 impl<F: Float + FftNum> ChannelState<F> {
-    fn new(spectra: &IrSpectra<F>) -> Self {
+    fn new(spectra: &FilterPartitions<F>) -> Self {
         let p = spectra.partition;
         let zero = Complex::new(F::ZERO, F::ZERO);
         let scratch = spectra
@@ -245,7 +268,7 @@ impl<F: Float + FftNum> ChannelState<F> {
 
     /// The block of `partition` frames is complete: transform it, sum its products with every
     /// partition, and make the output block the inverse's first half plus the overlap.
-    fn run_block(&mut self, spectra: &IrSpectra<F>) {
+    fn run_block(&mut self, spectra: &FilterPartitions<F>) {
         let p = spectra.partition;
         let bins = p + 1;
         let count = spectra.count;
@@ -305,7 +328,7 @@ impl<F: Float + FftNum> ChannelState<F> {
         }
     }
 
-    fn process(&mut self, spectra: &IrSpectra<F>, x: &[F], y: &mut [F]) {
+    fn process(&mut self, spectra: &FilterPartitions<F>, x: &[F], y: &mut [F]) {
         let p = spectra.partition;
         let mut done = 0;
         while done < x.len() {
@@ -330,10 +353,10 @@ impl<F: Float + FftNum> ChannelState<F> {
 
 /// The fast convolution of every channel of a block with one impulse response: a uniformly
 /// partitioned overlap-add convolver (see the module docs) whose transformed response is the one
-/// [`IrSpectra`] its channels and its clones share.
+/// [`FilterPartitions`] its channels and its clones share.
 ///
 /// The output at frame `n` is the convolution at frame `n - latency`, `latency` being the
-/// [`partition`](IrSpectra::partition) or zero. A NaN or an infinity in the input is not recursive:
+/// [`partition`](FilterPartitions::partition) or zero. A NaN or an infinity in the input is not recursive:
 /// it spreads over the partitions that carry it and leaves the output when they have gone by, so
 /// `ir_len + 2 * partition` frames of silence after it return the output to silence.
 ///
@@ -342,12 +365,12 @@ impl<F: Float + FftNum> ChannelState<F> {
 /// ```
 /// use std::sync::Arc;
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_fir::{Convolver, IrSpectra};
+/// use tutti_dsp_fir::{Convolver, FilterPartitions};
 /// use tutti_units::Samples;
 ///
 /// // An echo: the response is a 1 at frame 0 and a 0.5 at frame 5.
 /// let ir = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.5];
-/// let spectra = Arc::new(IrSpectra::zero_latency(&Planes::mono(&ir), Samples::new(4)).unwrap());
+/// let spectra = Arc::new(FilterPartitions::zero_latency(&Planes::mono(&ir), Samples::new(4)).unwrap());
 /// let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, &spectra);
 ///
 /// let mut input = [0.0f32; 8];
@@ -363,7 +386,7 @@ impl<F: Float + FftNum> ChannelState<F> {
 /// ```
 #[derive(Clone)]
 pub struct Convolver<F: FftNum> {
-    spectra: Arc<IrSpectra<F>>,
+    spectra: Arc<FilterPartitions<F>>,
     channels: Box<[ChannelState<F>]>,
 }
 
@@ -380,7 +403,7 @@ impl<F: Float + FftNum> Convolver<F> {
     /// A silent convolver of `width` channels over `spectra`, which it shares. Allocates: build it
     /// on the control side.
     #[must_use]
-    pub fn new(width: ChannelCount, spectra: &Arc<IrSpectra<F>>) -> Self {
+    pub fn new(width: ChannelCount, spectra: &Arc<FilterPartitions<F>>) -> Self {
         Self {
             spectra: Arc::clone(spectra),
             channels: (0..width.count())
@@ -397,7 +420,7 @@ impl<F: Float + FftNum> Convolver<F> {
 
     /// The transformed response this convolver reads, shared.
     #[must_use]
-    pub fn spectra(&self) -> &Arc<IrSpectra<F>> {
+    pub fn spectra(&self) -> &Arc<FilterPartitions<F>> {
         &self.spectra
     }
 
@@ -410,7 +433,7 @@ impl<F: Float + FftNum> Convolver<F> {
     }
 
     /// The processing latency: the partition, or none for a
-    /// [zero-latency](IrSpectra::zero_latency) response.
+    /// [zero-latency](FilterPartitions::zero_latency) response.
     #[must_use]
     pub fn latency(&self) -> Latency {
         if self.spectra.is_zero_latency() {

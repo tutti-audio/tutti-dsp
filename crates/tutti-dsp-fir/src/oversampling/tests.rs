@@ -69,7 +69,7 @@ fn through(
     let mut y = vec![0.0; x.len()];
     for (xs, ys) in x.chunks(block).zip(y.chunks_mut(block)) {
         os.upsample(&Planes::mono(xs)).unwrap();
-        let (high, mut out) = os.high_rate();
+        let (high, mut out) = os.oversampled();
         process(high.plane(0), out.plane_mut(0));
         os.downsample(&mut PlanesMut::mono(ys)).unwrap();
     }
@@ -78,43 +78,6 @@ fn through(
 
 fn pass_through(os: &mut Oversampler<f32>, x: &[f32], block: usize) -> Vec<f32> {
     through(os, x, block, |high, out| out.copy_from_slice(high))
-}
-
-/// The latency is the round trip's group delay: the stage delays `D_j` (odd, each at its own
-/// rate) summed at the top rate, padded to whole base frames. Here from `FirDesign` alone, for each
-/// factor.
-#[test]
-fn the_latency_is_the_padded_round_trip_of_the_stage_delays() {
-    for factor in FACTORS {
-        let stages = factor.get().trailing_zeros() as usize;
-        let delays: Vec<usize> = (0..stages)
-            .map(|j| {
-                let wide = f64::from(1u32 << j);
-                let transition = Hz::new(BASE * (wide - 0.9).min(wide / 2.0));
-                FirDesign::new(FirResponse::HalfBand, transition)
-                    .attenuation(Db::new(100.0))
-                    .design(SampleRate::new(BASE * f64::from(2u32 << j)).unwrap())
-                    .unwrap()
-                    .delay()
-                    .get()
-            })
-            .collect();
-        assert!(delays.iter().all(|d| d % 2 == 1), "{factor:?}: {delays:?}");
-        let top: usize = delays
-            .iter()
-            .enumerate()
-            .map(|(j, d)| 2 * d * (1 << (stages - 1 - j)))
-            .sum();
-        let padded = top.next_multiple_of(factor.get());
-        assert_eq!(
-            plan(factor).latency().samples(),
-            Samples::new(padded / factor.get()),
-            "{factor:?}: {delays:?}"
-        );
-    }
-    // A pad is needed past 2x: with D_0 and D_1 odd, 4x's round trip is half a base frame over.
-    let (two, four) = (plan(OversamplingFactor::X2), plan(OversamplingFactor::X4));
-    assert!(four.shared.lead > 0 && two.shared.lead == 0);
 }
 
 /// An impulse through up and down peaks exactly `latency()` frames later, in blocks of any size:
@@ -146,6 +109,88 @@ fn an_impulse_peaks_at_the_reported_latency() {
             );
         }
     }
+}
+
+/// The up-sampling half alone delays by `up_delay()`: an impulse read at the higher rate peaks at
+/// `up_delay() * factor` frames there, and the two halves add up to the round trip.
+#[test]
+fn an_impulse_peaks_at_the_up_delay_at_the_higher_rate() {
+    for factor in FACTORS {
+        let plan = plan(factor);
+        for block in [1, 5, 64] {
+            let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(block));
+            let mut x = vec![0.0f32; 256];
+            x[0] = 1.0;
+            let mut high = Vec::new();
+            through(&mut os, &x, block, |h, out| {
+                high.extend_from_slice(h);
+                out.fill(0.0);
+            });
+            let peak = (0..high.len())
+                .max_by(|&a, &b| high[a].abs().total_cmp(&high[b].abs()))
+                .unwrap();
+            let up = plan.up_delay().get() * factor.get() as f64;
+            assert_eq!(peak as f64, up, "{factor:?} block {block}");
+        }
+        assert_eq!(
+            plan.up_delay().get() + plan.down_delay().get(),
+            plan.latency().samples().get() as f64,
+            "{factor:?}"
+        );
+    }
+}
+
+/// The round trip's response ends at twice the latency, so the tail past the onset is the latency:
+/// the last frame that is not zero is at most `latency + tail`, and no more than a frame short of
+/// it (the outermost taps of the last stage are under a float's resolution).
+#[test]
+fn the_tail_is_the_measured_support_past_the_latency() {
+    for factor in FACTORS {
+        let plan = plan(factor);
+        let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(64));
+        let mut x = vec![0.0f32; 1024];
+        x[0] = 1.0;
+        let y = pass_through(&mut os, &x, 64);
+        let last = y.iter().rposition(|&s| s != 0.0).unwrap();
+        let Tail::Finite(tail) = plan.tail() else {
+            panic!("{factor:?}: the tail is not finite");
+        };
+        let end = plan.latency().samples().get() + tail.get();
+        assert!(
+            (end - 1..=end).contains(&last),
+            "{factor:?}: {last} vs {end}"
+        );
+    }
+}
+
+/// An output of another length than the block in flight is refused by name, whichever side opened
+/// the block, and nothing is written.
+#[test]
+fn an_output_of_another_length_than_the_block_is_refused() {
+    let mut os = plan(OversamplingFactor::X2).state::<f32>(ChannelCount::MONO, max_block(64));
+    let error = |expected, found| {
+        Err(OversamplerError::Length(BlockLengthMismatch {
+            expected: Samples::new(expected),
+            found: Samples::new(found),
+        }))
+    };
+    os.upsample(&Planes::mono(&[0.5f32; 32])).unwrap();
+    for frames in [31, 33, 64] {
+        let mut out = vec![7.0f32; frames];
+        assert_eq!(
+            os.downsample(&mut PlanesMut::mono(&mut out)),
+            error(32, frames)
+        );
+        assert!(out.iter().all(|&s| s == 7.0), "{frames}");
+    }
+    os.downsample(&mut PlanesMut::mono(&mut [0.0f32; 32]))
+        .unwrap();
+    // A generator's block is the same.
+    os.open(Samples::new(16)).unwrap();
+    assert_eq!(
+        os.downsample(&mut PlanesMut::mono(&mut [0.0f32; 17])),
+        error(16, 17)
+    );
 }
 
 /// The phase of a passband tone is the latency: a sine round-trips as itself delayed by
@@ -254,7 +299,7 @@ fn the_down_delay_is_the_delay_of_a_sine_written_at_the_higher_rate() {
         let mut n_hi = 0usize;
         let mut y = vec![0.0f32; SETTLE + WINDOW];
         for ys in y.chunks_mut(256) {
-            let mut source = os.source(Samples::new(ys.len())).unwrap();
+            let mut source = os.open(Samples::new(ys.len())).unwrap();
             for o in source.plane_mut(0) {
                 *o = libm::sin(TAU * f * n_hi as f64 / f_hi) as f32;
                 n_hi += 1;
@@ -292,7 +337,7 @@ fn channels_are_independent() {
             let input: Vec<f32> = [&left[start..end], &right[start..end]].concat();
             os.upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                 .unwrap();
-            let (high, mut processed) = os.high_rate();
+            let (high, mut processed) = os.oversampled();
             for c in 0..2 {
                 processed.plane_mut(c).copy_from_slice(high.plane(c));
             }
@@ -316,7 +361,7 @@ fn a_block_has_factor_times_the_frames() {
             let input = vec![0.5f32; 2 * frames];
             os.upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                 .unwrap();
-            let (high, processed) = os.high_rate();
+            let (high, processed) = os.oversampled();
             assert_eq!(high.frames(), Samples::new(frames * factor.get()));
             assert_eq!(processed.frames(), high.frames());
             assert_eq!(high.channels(), ChannelCount::STEREO);
@@ -345,7 +390,7 @@ fn a_block_past_the_prepared_maximum_is_refused_and_changes_nothing() {
         Err(OversamplerError::TooLong(_))
     ));
     assert!(out.iter().all(|&s| s == 0.0));
-    assert!(a.source(Samples::new(49)).is_err());
+    assert!(a.open(Samples::new(49)).is_err());
     // What was refused left nothing behind.
     assert_eq!(pass_through(&mut a, &x, 48), pass_through(&mut b, &x, 48));
 }
@@ -416,7 +461,7 @@ fn a_block_round_trips_in_either_format() {
         let mut y = vec![F::ZERO; x.len()];
         for (xs, ys) in x.chunks(256).zip(y.chunks_mut(256)) {
             os.upsample(&Planes::mono(xs)).unwrap();
-            let (high, mut out) = os.high_rate();
+            let (high, mut out) = os.oversampled();
             out.plane_mut(0).copy_from_slice(high.plane(0));
             os.downsample(&mut PlanesMut::mono(ys)).unwrap();
         }

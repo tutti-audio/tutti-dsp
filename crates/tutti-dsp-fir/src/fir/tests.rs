@@ -42,8 +42,6 @@ fn a_fir_is_a_stable_system_with_its_delay_as_latency() {
     assert_eq!(fir.tail(Db::new(-60.0)), Tail::Finite(d));
     assert_eq!(fir.spectral_radius(), 0.0);
     assert!(fir.is_stable());
-    let l1: f64 = fir.taps().iter().map(|h| h.abs()).sum();
-    assert_eq!(fir.l1_norm(), l1);
     // The peak of the response never exceeds the l1 norm.
     let peak = (0..=256)
         .map(|i| {
@@ -71,4 +69,18 @@ fn an_output_the_filter_does_not_have_is_refused() {
         })
     );
     assert_eq!(gain[0], Complex64::new(7.0, 0.0));
+}
+
+/// The l1 norm is the sum of the taps' magnitudes and the tail the taps after the centre, of a
+/// filter written out by hand: `|.25| + |-.5| + 1 + |-.5| + .25` is 2.5 and two taps follow the
+/// centre.
+#[test]
+fn the_norm_and_tail_of_a_filter_written_by_hand() {
+    let fir = Fir::new([0.25, -0.5, 1.0, -0.5, 0.25].into(), SampleRate::HZ_48000);
+    assert_eq!(fir.l1_norm(), 2.5);
+    assert_eq!(fir.tail(Db::new(-60.0)), Tail::Finite(Samples::new(2)));
+    assert_eq!(fir.latency().samples(), Samples::new(2));
+    let one = Fir::new([1.0].into(), SampleRate::HZ_48000);
+    assert_eq!(one.tail(Db::new(-60.0)), Tail::None);
+    assert_eq!(one.l1_norm(), 1.0);
 }

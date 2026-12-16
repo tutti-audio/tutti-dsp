@@ -34,6 +34,17 @@ pub enum CrossoverError {
         /// The most supported.
         max: usize,
     },
+    /// A design of another band count than the crossover it retargets: a crossover's output width
+    /// is fixed when it is built, so a change of band count is a rebuild.
+    #[error(
+        "a crossover of {built} bands cannot take a design of {requested}: a change of band count is a rebuild"
+    )]
+    BandCount {
+        /// The bands of the crossover.
+        built: usize,
+        /// The bands of the design given.
+        requested: usize,
+    },
     /// A frequency that is not finite and above 0 Hz, or not below Nyquist.
     #[error("split {index} is {frequency:?}: it must be above 0 Hz and below {nyquist:?}")]
     Frequency {
@@ -444,15 +455,14 @@ impl<F: Float + Lerp> Crossover<F> {
     ///
     /// # Errors
     ///
-    /// [`CrossoverError::Bands`] for a design of another band count than the crossover's: its
-    /// output width is fixed when it is built.
+    /// [`CrossoverError::BandCount`] for a design of another band count than the crossover's: its
+    /// output width is fixed when it is built, so a change of band count is a new crossover.
     pub fn retarget(&mut self, to: CrossoverDesign) -> Result<(), CrossoverError> {
         let bands = self.design.target().bands();
         if to.bands() != bands {
-            return Err(CrossoverError::Bands {
-                bands: to.bands(),
-                min: bands,
-                max: bands,
+            return Err(CrossoverError::BandCount {
+                built: bands,
+                requested: to.bands(),
             });
         }
         if to != self.design.target() {

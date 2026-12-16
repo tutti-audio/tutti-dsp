@@ -1,7 +1,7 @@
 //! The phase splitter: a pair of allpass chains whose outputs are in quadrature.
 
 use tutti_dsp_interpolation::Lerp;
-use tutti_dsp_section::{SecondOrder, Series};
+use tutti_dsp_section::{SecondOrder, Section, Series};
 use tutti_units::{Hz, Radians, Real, SampleRate};
 
 /// The coefficients `a_k` of the in-phase chain: its sections are `a_k^2` in `z^-2`.
@@ -43,31 +43,41 @@ pub fn quadrature_band(rate: SampleRate) -> (Hz, Hz) {
 /// A phase splitter (Zavalishin, *The Art of VA Filter Design*, "Phase splitter"; Smith, *Introduction
 /// to Digital Filters*, "Allpass filters"): two chains of first-order allpass sections in `z^-2`,
 /// `H(z) = (z^-2 - a^2) / (1 - a^2 z^-2)`, whose outputs have unit gain at every frequency and whose
-/// phases differ by 90 degrees to within [`QUADRATURE_ERROR`] over [`quadrature_band`]: the pair is
-/// the analytic signal `I - jQ` of the input, to that error. The design is Olli Niemitalo's
-/// "Hilbert transform" (Polyphase IIR half-band design, 2003).
+/// phases differ by 90 degrees to within [`QUADRATURE_ERROR`] over [`quadrature_band`]. The design
+/// is Olli Niemitalo's "Hilbert transform" (Polyphase IIR half-band design, 2003); the coefficients
+/// are his published table.
 ///
-/// The in-phase chain runs on the input delayed by one frame, which is its first section (`y[n] =
-/// x[n - 1]`); the quadrature chain leads it by 90 degrees. Each is a [`Series`] a
-/// [`Filter`](tutti_dsp_section::Filter) runs over the same input. The network is a phase network, not
-/// a delay, so it has no latency; it rings for its slowest pole's decay.
+/// # Sign
+///
+/// The [`quadrature`](Self::quadrature) chain leads the [`in_phase`](Self::in_phase) chain by 90
+/// degrees: for an input `sin(wt)` the pair `(I, Q)` is `(sin(wt - p), cos(wt - p))` for the phase
+/// `p` the in-phase chain adds. The pair is the analytic signal `I - jQ` of the input, so
+/// `I cos(Wt) + Q sin(Wt)` is the input shifted up by `W` and `I cos(Wt) - Q sin(Wt)` shifted down
+/// (the real part of `(I - jQ) e^(+jWt)` and of `(I - jQ) e^(-jWt)`), each to the quadrature error.
+///
+/// The in-phase chain runs on the input delayed by one frame, which is its first section. Each
+/// chain is a section a [`Filter`](tutti_dsp_section::Filter) runs over the same input. The network
+/// is a phase network, not a delay, so it has no latency; it rings for its slowest pole's decay.
 ///
 /// # Examples
 ///
 /// ```
+/// use tutti_buffers::ChannelCount;
 /// use tutti_dsp_recursive_design::PhaseSplitter;
+/// use tutti_dsp_section::Filter;
+/// use tutti_units::Samples;
 ///
 /// let splitter = PhaseSplitter::<f32>::new();
-/// // A frame of delay and four allpass sections, and four allpass sections.
-/// assert_eq!((splitter.in_phase.len(), splitter.quadrature.len()), (5, 4));
+/// let in_phase = Filter::new(ChannelCount::MONO, splitter.in_phase(), Samples::new(1));
+/// let quadrature = Filter::new(ChannelCount::MONO, splitter.quadrature(), Samples::new(1));
+/// assert_eq!(in_phase.width(), quadrature.width());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhaseSplitter<F: Real + Lerp> {
-    /// The chain whose output lags the other's by 90 degrees: a frame of delay and four allpass
-    /// sections.
-    pub in_phase: Series<SecondOrder<F>, 5>,
-    /// The chain whose output leads the other's by 90 degrees: four allpass sections.
-    pub quadrature: Series<SecondOrder<F>, 4>,
+    /// A frame of delay and four allpass sections.
+    in_phase: Series<SecondOrder<F>, 5>,
+    /// Four allpass sections.
+    quadrature: Series<SecondOrder<F>, 4>,
 }
 
 impl<F: Real + Lerp> PhaseSplitter<F> {
@@ -93,6 +103,20 @@ impl<F: Real + Lerp> PhaseSplitter<F> {
             in_phase,
             quadrature,
         }
+    }
+
+    /// The chain whose output lags the quadrature chain's by 90 degrees: the `I` of `I - jQ`. A
+    /// [`Filter`](tutti_dsp_section::Filter) runs it, and a consumer that steps both chains a frame
+    /// at a time ticks it with [`Section::tick`].
+    #[must_use]
+    pub fn in_phase(&self) -> impl Section<Sample = F> {
+        self.in_phase
+    }
+
+    /// The chain whose output leads the in-phase chain's by 90 degrees: the `Q` of `I - jQ`.
+    #[must_use]
+    pub fn quadrature(&self) -> impl Section<Sample = F> {
+        self.quadrature
     }
 }
 

@@ -102,14 +102,18 @@ impl Sos {
     /// runs, each coefficient narrowed to `F` once from the `f64` design; `None` when the cascade
     /// has more than `N` sections.
     ///
-    /// The `N` is the series' room, and a series steps every one of its `N` places each frame (the
-    /// unused ones run as the identity), so a filter takes the `N` of its cascade: `Order::sections`
-    /// for a lowpass or a highpass, twice it for a [`LinkwitzRiley`](crate::LinkwitzRiley), and
-    /// [`MAX_SECTIONS`] for any.
+    /// The `N` is the series' room: a cascade of more than `N` sections is refused. A series runs
+    /// only the sections it holds, and a ramp between two series pads the shorter with the identity,
+    /// so a filter whose order is a control, or that retargets across designs, takes one `N = 8`
+    /// (`Order::sections` of the largest order, 16) for every order of every family, and `N = 16`
+    /// to take a [`LinkwitzRiley`](crate::LinkwitzRiley) above order 16 as well
+    /// ([`MAX_SECTIONS`] bounds any cascade). A filter of one fixed order takes that order's
+    /// section count.
     ///
     /// A direct-form section can diverge when its coefficients move every few frames and loses
-    /// precision at a low cutoff in `f32`: a cascade that is modulated, has a high `Q` or a cutoff far
-    /// below the rate runs as [`svf`](Self::svf).
+    /// precision at a low cutoff in `f32`. The recipe for a cascade that moves (a modulated or
+    /// swept cutoff, a retarget between designs), has a high `Q` or a cutoff far below the rate is
+    /// [`svf`](Self::svf) at `N = 8`; `second_order` is for a design that rests.
     #[must_use]
     pub fn second_order<F: Real + Lerp, const N: usize>(
         &self,

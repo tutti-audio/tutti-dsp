@@ -18,7 +18,7 @@
 //!   [`Lti`](tutti_dsp_lti::Lti) bands, an equalizer's sections among them.
 //! - `Convolver` is the fast convolution of a signal with a long impulse response (SASP,
 //!   "Convolving with Long Signals"): uniformly partitioned overlap-add, with the transformed
-//!   response shared between channels in an `IrSpectra`. `zero_latency` splits the first
+//!   response shared between channels in its `FilterPartitions`. `zero_latency` splits the first
 //!   partition off as a direct filter, so the output has no delay.
 //!
 //! Without the feature the crate is `no_std` and uses `alloc` for the taps and the states.
@@ -55,15 +55,15 @@ mod linear_phase;
 mod oversampling;
 
 #[cfg(feature = "fft")]
-pub use convolver::{Convolver, ConvolverError, IrSpectra};
+pub use convolver::{Convolver, ConvolverError, FilterPartitions, MAX_PARTITION};
 pub use design::{FirDesign, FirResponse, MAX_ATTENUATION};
 pub use error::FirError;
 pub use fir::Fir;
 #[cfg(feature = "fft")]
 pub use linear_phase::{LinearPhaseDesign, MAX_GRID};
 pub use oversampling::{
-    BlockTooLong, Oversampler, OversamplerError, Oversampling, OversamplingFactor,
-    OversamplingPlan, Passband,
+    BlockLengthMismatch, BlockTooLong, Oversampler, OversamplerError, Oversampling,
+    OversamplingFactor, OversamplingPlan, Passband,
 };
 
 // The README's examples are compiled as tests.

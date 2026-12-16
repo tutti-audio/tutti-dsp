@@ -2,7 +2,7 @@ use core::f64::consts::PI;
 
 use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
-use tutti_units::{Hz, SampleRate};
+use tutti_units::{Hz, SampleRate, Unit};
 
 use crate::analog::{Poles, Prototype, design};
 use crate::{Order, Response, Sos};
@@ -59,24 +59,64 @@ impl Butterworth {
     }
 }
 
-/// A Linkwitz-Riley filter, described without a sample rate: a Butterworth filter of the order `N`
-/// it squares, cascaded with itself, so `-6.02 dB` at the cutoff and `40 N` dB a decade
-/// (Linkwitz and Riley, "Active Crossover Networks for Noncoincident Drivers", JAES 1976).
-/// `LinkwitzRiley::new(response, Order::new(2))` is LR4, the Butterworth filter of order 2
-/// squared, and order 8 is LR16.
+/// The order of a Linkwitz-Riley filter as the books and the crossover controls name it: LR4 is 4,
+/// the total number of poles, even and `2..=32`. [`new`](Self::new) refuses an odd order, 0 and
+/// anything past 32 and never clamps.
 ///
-/// A lowpass and a highpass of one order sum to a flat magnitude when the Butterworth order is even
-/// (the filters are in phase at every frequency and the sum is an allpass); when it is odd they
-/// are in antiphase and their difference is the allpass.
+/// A Linkwitz-Riley filter of order `2N` is a Butterworth filter of order `N` squared;
+/// [`butterworth`](Self::butterworth) is that `N`.
 ///
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_recursive_design::{LinkwitzRiley, Order, Response};
+/// use tutti_dsp_recursive_design::LinkwitzRileyOrder;
+///
+/// let lr4 = LinkwitzRileyOrder::new(4).unwrap();
+/// assert_eq!(lr4.get(), 4);
+/// assert_eq!(lr4.butterworth().get(), 2);
+/// assert_eq!(LinkwitzRileyOrder::new(3), None);
+/// assert_eq!(LinkwitzRileyOrder::new(34), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(
+    what = "an even order from 2 to 32",
+    valid = |raw| raw >= 2 && raw <= 32 && raw.is_multiple_of(2)
+))]
+pub struct LinkwitzRileyOrder(u8);
+
+impl LinkwitzRileyOrder {
+    /// The order of the Butterworth filter this one squares: half of it, `1..=16`.
+    #[must_use]
+    pub fn butterworth(self) -> Order {
+        // An even order of 2 to 32 halves to 1 to 16, which `Order` takes.
+        Order::new(self.0 / 2).unwrap_or(Order::MAX)
+    }
+
+    /// The sections of a filter of this order: the Butterworth ones twice over.
+    #[must_use]
+    pub fn sections(self) -> usize {
+        2 * self.butterworth().sections()
+    }
+}
+
+/// A Linkwitz-Riley filter, described without a sample rate: a Butterworth filter of half the
+/// order, cascaded with itself, so `-6.02 dB` at the cutoff and `20 N` dB a decade for the order
+/// `N` (Linkwitz and Riley, "Active Crossover Networks for Noncoincident Drivers", JAES 1976).
+/// `LinkwitzRiley::new(response, LinkwitzRileyOrder::new(4))` is LR4, 24 dB an octave, the
+/// Butterworth filter of order 2 squared.
+///
+/// A lowpass and a highpass of one order sum to a flat magnitude when the Butterworth order is even
+/// (an LR4 or LR8: the filters are in phase at every frequency and the sum is an allpass); when it
+/// is odd (an LR2 or LR6) they are in antiphase and their difference is the allpass.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_recursive_design::{LinkwitzRiley, LinkwitzRileyOrder, Response};
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// // LR4: two second-order sections, the Butterworth one twice.
-/// let lr4 = LinkwitzRiley::new(Response::LowPass, Order::new(2).unwrap())
+/// let lr4 = LinkwitzRiley::new(Response::LowPass, LinkwitzRileyOrder::new(4).unwrap())
 ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
 ///     .unwrap();
 /// assert_eq!(lr4.len(), 2);
@@ -84,25 +124,24 @@ impl Butterworth {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinkwitzRiley {
     response: Response,
-    half: Order,
+    order: LinkwitzRileyOrder,
 }
 
 impl LinkwitzRiley {
-    /// A Linkwitz-Riley filter of twice `half` the order: `half` is the order of the Butterworth
-    /// filter it squares.
+    /// A Linkwitz-Riley filter of `order`.
     #[must_use]
-    pub const fn new(response: Response, half: Order) -> Self {
-        Self { response, half }
+    pub const fn new(response: Response, order: LinkwitzRileyOrder) -> Self {
+        Self { response, order }
     }
 
-    /// Designs the filter at `cutoff` and `rate`: each section of the Butterworth filter of
-    /// `half` the order twice over.
+    /// Designs the filter at `cutoff` and `rate`: each section of the Butterworth filter of half
+    /// the order twice over.
     ///
     /// # Errors
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        cascade(self.response, self.half, 2, cutoff, rate)
+        cascade(self.response, self.order.butterworth(), 2, cutoff, rate)
     }
 }
 

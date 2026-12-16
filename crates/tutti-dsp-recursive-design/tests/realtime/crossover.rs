@@ -43,8 +43,8 @@ fn a_crossover_runs_and_retargets_without_allocating() {
 #[test]
 fn a_phase_splitter_runs_without_allocating() {
     let splitter = PhaseSplitter::<f32>::new();
-    let mut in_phase = Filter::new(ChannelCount::MONO, splitter.in_phase, Samples::new(1));
-    let mut quadrature = Filter::new(ChannelCount::MONO, splitter.quadrature, Samples::new(1));
+    let mut in_phase = Filter::new(ChannelCount::MONO, splitter.in_phase(), Samples::new(1));
+    let mut quadrature = Filter::new(ChannelCount::MONO, splitter.quadrature(), Samples::new(1));
     let input = [0.5f32; FRAMES];
     let (mut a, mut b) = ([0.0f32; FRAMES], [0.0f32; FRAMES]);
     assert_no_alloc(|| {

@@ -67,7 +67,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, MaxBlock, Planes, PlanesMut};
-use tutti_units::{Db, Hz, Latency, SampleRate, SampleSpan, Samples, Unit};
+use tutti_units::{Db, Hz, Latency, SampleRate, SampleSpan, Samples, Tail, Unit};
 
 use crate::{FirDesign, FirError, FirResponse};
 
@@ -119,6 +119,16 @@ pub struct BlockTooLong {
     pub max: Samples,
 }
 
+/// A block to down-sample that is not the length of the block that was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the output is {found} frames; the block in flight is {expected}")]
+pub struct BlockLengthMismatch {
+    /// The frames [`upsample`](Oversampler::upsample) or [`open`](Oversampler::open) opened.
+    pub expected: Samples,
+    /// The frames of the output.
+    pub found: Samples,
+}
+
 /// What [`Oversampler`] refuses a block for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -129,6 +139,9 @@ pub enum OversamplerError {
     /// The block is not the width the oversampler was built for.
     #[error(transparent)]
     Width(#[from] BlockMismatch),
+    /// The output is not the length of the block in flight.
+    #[error(transparent)]
+    Length(#[from] BlockLengthMismatch),
 }
 
 /// How many times the base rate an [`Oversampler`] runs at.
@@ -177,7 +190,7 @@ impl OversamplingFactor {
 /// let input = [0.0f32; 64];
 /// os.upsample(&Planes::mono(&input)).unwrap();
 /// // The block is twice as long at the higher rate; a pass-through copies it back.
-/// let (up, mut processed) = os.high_rate();
+/// let (up, mut processed) = os.oversampled();
 /// assert_eq!(up.frames(), Samples::new(128));
 /// processed.plane_mut(0).copy_from_slice(up.plane(0));
 /// let mut output = [0.0f32; 64];
@@ -327,11 +340,29 @@ impl OversamplingPlan {
     }
 
     /// The group delay of the down-sampling half alone, in base frames: how far a generator that
-    /// writes at the higher rate ([`Oversampler::source`]) is delayed. It is half the round trip
+    /// writes at the higher rate ([`Oversampler::open`]) is delayed. It is half the round trip
     /// before the latency's padding to whole frames.
     #[must_use]
     pub fn down_delay(&self) -> SampleSpan {
         SampleSpan::clamped(self.stage_delay() as f64 / self.shared.factor.get() as f64)
+    }
+
+    /// The group delay of the up-sampling half alone, in base frames: how far the block of
+    /// [`Oversampler::oversampled`] trails the input, the padding of the last stage included. A
+    /// processor that only up-samples (a true-peak detector reading the oversampled signal) reports
+    /// it. It is the stage delays plus the pad (`factor * latency` less the down-sampling half), so
+    /// `up_delay + down_delay` is the [`latency`](Self::latency).
+    #[must_use]
+    pub fn up_delay(&self) -> SampleSpan {
+        let high_frames = self.stage_delay() + 2 * self.shared.lead;
+        SampleSpan::clamped(high_frames as f64 / self.shared.factor.get() as f64)
+    }
+
+    /// How long the round trip rings after its onset (the [`latency`](Self::latency)): the response
+    /// spans twice the latency, so the frames after the onset are the latency again.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        Tail::Finite(self.shared.latency)
     }
 
     /// The summed stage delays, in frames of the higher rate.
@@ -474,7 +505,7 @@ fn down_stage<F: Float, O: Float>(
 /// the filters and the oversampled signal run in.
 ///
 /// A block goes through [`upsample`](Self::upsample), is processed at the higher rate in
-/// [`high_rate`](Self::high_rate) (read from the first view, written to the second), and comes back
+/// [`oversampled`](Self::oversampled) (read from the first view, written to the second), and comes back
 /// through [`downsample`](Self::downsample). The two views hold `factor` times the frames of the
 /// block, planar, one plane per channel.
 #[derive(Clone, Debug)]
@@ -523,7 +554,7 @@ impl<F: Float> Oversampler<F> {
         self.frames = 0;
     }
 
-    /// Up-samples `input` into [`high_rate`](Self::high_rate)'s first view, which is then
+    /// Up-samples `input` into [`oversampled`](Self::oversampled)'s first view, which is then
     /// `input.frames() * factor` frames. No allocation.
     ///
     /// # Errors
@@ -580,9 +611,9 @@ impl<F: Float> Oversampler<F> {
     /// # Errors
     ///
     /// [`BlockTooLong`] when `frames` is past the prepared maximum; the state is unchanged.
-    pub fn source(&mut self, frames: Samples) -> Result<PlanesMut<'_, F>, BlockTooLong> {
+    pub fn open(&mut self, frames: Samples) -> Result<PlanesMut<'_, F>, BlockTooLong> {
         self.frames = self.check(frames)?;
-        Ok(self.high_rate().1)
+        Ok(self.oversampled().1)
     }
 
     /// The block [`upsample`](Self::upsample) took, at the higher rate, and where its processed form
@@ -592,7 +623,7 @@ impl<F: Float> Oversampler<F> {
     /// # Panics
     ///
     /// Never: both views are whole planes of the width.
-    pub fn high_rate(&mut self) -> (Planes<'_, F>, PlanesMut<'_, F>) {
+    pub fn oversampled(&mut self) -> (Planes<'_, F>, PlanesMut<'_, F>) {
         let len = self.width.count() * (self.frames << self.up.len());
         // Both slices are `width` planes of the same frames laid one after another.
         (
@@ -601,14 +632,15 @@ impl<F: Float> Oversampler<F> {
         )
     }
 
-    /// Down-samples what was written to [`high_rate`](Self::high_rate)'s second view into `output`,
+    /// Down-samples what was written to [`oversampled`](Self::oversampled)'s second view into `output`,
     /// the same number of base frames as the block that was up-sampled. No allocation.
     ///
     /// # Errors
     ///
-    /// [`OversamplerError::Width`] when `output` is not the oversampler's width and
-    /// [`OversamplerError::TooLong`] when it is longer than the prepared maximum; nothing is written
-    /// and the state is unchanged.
+    /// [`OversamplerError::Width`] when `output` is not the oversampler's width,
+    /// [`OversamplerError::TooLong`] when it is longer than the prepared maximum and
+    /// [`OversamplerError::Length`] when it is not the frames of the block that was up-sampled or
+    /// opened; nothing is written and the state is unchanged.
     pub fn downsample<S: Float>(
         &mut self,
         output: &mut PlanesMut<'_, S>,
@@ -621,6 +653,13 @@ impl<F: Float> Oversampler<F> {
             .into());
         }
         let n = self.check(output.frames())?;
+        if n != self.frames {
+            return Err(BlockLengthMismatch {
+                expected: Samples::new(self.frames),
+                found: output.frames(),
+            }
+            .into());
+        }
         let stages = self.down.len();
         let high_frames = n << stages;
         for c in 0..self.width.count() {

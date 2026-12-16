@@ -19,14 +19,14 @@ fn spectra<F: Float + FftNum>(
     h: &[f64],
     partition: usize,
     zero_latency: bool,
-) -> Arc<IrSpectra<F>> {
+) -> Arc<FilterPartitions<F>> {
     let h: Vec<F> = h.iter().map(|&t| F::from_design(t)).collect();
     let part = Samples::new(partition);
     let planes = Planes::mono(&h);
     Arc::new(if zero_latency {
-        IrSpectra::zero_latency(&planes, part).unwrap()
+        FilterPartitions::zero_latency(&planes, part).unwrap()
     } else {
-        IrSpectra::new(&planes, part).unwrap()
+        FilterPartitions::new(&planes, part).unwrap()
     })
 }
 
@@ -210,7 +210,7 @@ fn a_response_that_cannot_be_transformed_is_refused() {
     let h = [1.0f32; 4];
     let stereo = [0.0f32; 8];
     assert_eq!(
-        IrSpectra::<f32>::new(
+        FilterPartitions::<f32>::new(
             &Planes::new(&stereo, ChannelCount::STEREO).unwrap(),
             Samples::new(4)
         )
@@ -218,13 +218,39 @@ fn a_response_that_cannot_be_transformed_is_refused() {
         ConvolverError::NotMono(ChannelCount::STEREO)
     );
     assert_eq!(
-        IrSpectra::<f32>::new(&Planes::<f32>::mono(&[]), Samples::new(4)).unwrap_err(),
+        FilterPartitions::<f32>::new(&Planes::<f32>::mono(&[]), Samples::new(4)).unwrap_err(),
         ConvolverError::EmptyResponse
     );
     assert_eq!(
-        IrSpectra::<f32>::new(&Planes::mono(&h), Samples::new(0)).unwrap_err(),
+        FilterPartitions::<f32>::new(&Planes::mono(&h), Samples::new(0)).unwrap_err(),
         ConvolverError::EmptyPartition
     );
+}
+
+/// A partition past the cap is refused by name before `2 * partition` is computed, `usize::MAX`
+/// included; the cap itself builds.
+#[test]
+fn a_partition_past_the_cap_is_refused() {
+    let h = [1.0f32; 4];
+    for partition in [MAX_PARTITION + 1, usize::MAX / 2 + 1, usize::MAX] {
+        for zero_latency in [false, true] {
+            let ir = Planes::mono(&h);
+            let got = if zero_latency {
+                FilterPartitions::<f32>::zero_latency(&ir, Samples::new(partition))
+            } else {
+                FilterPartitions::<f32>::new(&ir, Samples::new(partition))
+            };
+            assert_eq!(
+                got.unwrap_err(),
+                ConvolverError::PartitionTooLong {
+                    partition: Samples::new(partition),
+                    max: Samples::new(MAX_PARTITION)
+                }
+            );
+        }
+    }
+    let at_cap = FilterPartitions::<f32>::new(&Planes::mono(&h), Samples::new(MAX_PARTITION));
+    assert_eq!(at_cap.unwrap().partition(), Samples::new(MAX_PARTITION));
 }
 
 #[test]

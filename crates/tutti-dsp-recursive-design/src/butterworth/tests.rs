@@ -2,9 +2,15 @@ use super::*;
 use crate::testing::{RATES, db, direct_response, log_grid, magnitude, response};
 use crate::{MAX_SECTIONS, Order};
 use tutti_dsp_lti::Lti;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 fn order(n: u8) -> Order {
     Order::new(n).unwrap()
+}
+
+/// The Linkwitz-Riley order that squares a Butterworth filter of order `half`: `2 * half`.
+fn lr_order(half: u8) -> LinkwitzRileyOrder {
+    LinkwitzRileyOrder::new(2 * half).unwrap()
 }
 
 fn butterworth(response: Response, n: u8, fc: f64, rate: SampleRate) -> Sos {
@@ -181,7 +187,7 @@ fn the_section_poles_are_the_bilinear_image_of_the_prototype_poles() {
     }
 }
 
-/// A design makes `ceil(N / 2)` sections, and a Linkwitz-Riley filter of half-order `N` twice that,
+/// A design makes `ceil(N / 2)` sections, and a Linkwitz-Riley filter of order `2N` twice that,
 /// within the room a cascade has.
 #[test]
 fn a_design_makes_a_section_for_each_pair_of_poles() {
@@ -189,7 +195,7 @@ fn a_design_makes_a_section_for_each_pair_of_poles() {
     for n in 1..=16u8 {
         let b = butterworth(Response::LowPass, n, 1_000.0, rate);
         assert_eq!(b.len(), order(n).sections(), "Butterworth {n}");
-        let lr = LinkwitzRiley::new(Response::HighPass, order(n))
+        let lr = LinkwitzRiley::new(Response::HighPass, lr_order(n))
             .design(Hz::new(1_000.0), rate)
             .unwrap();
         assert_eq!(lr.len(), 2 * order(n).sections(), "Linkwitz-Riley {n}");
@@ -205,7 +211,7 @@ fn linkwitz_riley_is_butterworth_squared() {
     let fc = 2_500.0;
     for n in 1..=8u8 {
         for response_kind in [Response::LowPass, Response::HighPass] {
-            let lr = LinkwitzRiley::new(response_kind, order(n))
+            let lr = LinkwitzRiley::new(response_kind, lr_order(n))
                 .design(Hz::new(fc), rate)
                 .unwrap();
             let b = butterworth(response_kind, n, fc, rate);
@@ -229,7 +235,7 @@ fn linkwitz_riley_is_butterworth_squared() {
     }
 }
 
-/// A Linkwitz-Riley lowpass and highpass of Butterworth order `N` have unit magnitude summed when
+/// A Linkwitz-Riley lowpass and highpass of order `2N` (Butterworth order `N`) have unit magnitude summed when
 /// `N` is even (they are in phase at every frequency), and their difference does when `N` is odd
 /// (in antiphase); the sum or difference is the allpass of the Butterworth filter squared.
 #[test]
@@ -237,10 +243,10 @@ fn the_linkwitz_riley_pair_sums_to_an_allpass() {
     let rate = SampleRate::HZ_48000;
     for fc in [60.0, 700.0, 5_000.0, 15_000.0] {
         for n in 1..=8u8 {
-            let low = LinkwitzRiley::new(Response::LowPass, order(n))
+            let low = LinkwitzRiley::new(Response::LowPass, lr_order(n))
                 .design(Hz::new(fc), rate)
                 .unwrap();
-            let high = LinkwitzRiley::new(Response::HighPass, order(n))
+            let high = LinkwitzRiley::new(Response::HighPass, lr_order(n))
                 .design(Hz::new(fc), rate)
                 .unwrap();
             for f in log_grid(10.0, 23_000.0, 60) {
@@ -276,7 +282,7 @@ fn every_pole_is_inside_the_unit_circle() {
                 for response_kind in [Response::LowPass, Response::HighPass] {
                     for half in [false, true] {
                         let design = if half {
-                            LinkwitzRiley::new(response_kind, order(n)).design(Hz::new(fc), rate)
+                            LinkwitzRiley::new(response_kind, lr_order(n)).design(Hz::new(fc), rate)
                         } else {
                             Butterworth::new(response_kind, order(n)).design(Hz::new(fc), rate)
                         };
@@ -331,7 +337,7 @@ fn a_design_refuses_a_cutoff_the_rate_cannot_take() {
     for fc in [0.0, -10.0, 24_000.0, 40_000.0, f64::NAN, f64::INFINITY] {
         for result in [
             Butterworth::new(Response::LowPass, order(4)).design(Hz::new(fc), rate),
-            LinkwitzRiley::new(Response::HighPass, order(2)).design(Hz::new(fc), rate),
+            LinkwitzRiley::new(Response::HighPass, lr_order(2)).design(Hz::new(fc), rate),
         ] {
             assert!(
                 matches!(result, Err(DesignError::Cutoff { nyquist, .. }) if nyquist == Hz::new(24_000.0)),
@@ -339,4 +345,34 @@ fn a_design_refuses_a_cutoff_the_rate_cannot_take() {
             );
         }
     }
+}
+
+/// `LinkwitzRileyOrder` keeps the range-checked shape: the even orders `2..=32` build, an odd one,
+/// 0 and anything past 32 are refused, and nothing clamps.
+#[test]
+fn a_linkwitz_riley_order_is_even_and_keeps_the_range_checked_shape() {
+    check_range_contract(&RangeContract {
+        new: LinkwitzRileyOrder::new,
+        get: LinkwitzRileyOrder::get,
+        valid: &[2, 4, 8, 30, 32],
+        invalid: &[0, 1, 3, 5, 31, 33, 34, 255],
+    });
+}
+
+/// The books' LR4 is order 4 and squares the Butterworth filter of order 2, in every order's
+/// sections.
+#[test]
+fn a_linkwitz_riley_order_is_the_books_number() {
+    for total in (2..=32u8).step_by(2) {
+        let order = LinkwitzRileyOrder::new(total).unwrap();
+        assert_eq!(order.butterworth().get(), total / 2);
+        let sos = LinkwitzRiley::new(Response::LowPass, order)
+            .design(Hz::new(1_000.0), SampleRate::HZ_48000)
+            .unwrap();
+        assert_eq!(sos.len(), order.sections(), "LR{total}");
+    }
+    // By hand: LR2 squares a first-order section, LR4 a second-order one, LR6 a first and a
+    // second, LR8 two second-order ones; each twice.
+    let sections = |total| LinkwitzRileyOrder::new(total).unwrap().sections();
+    assert_eq!([2, 4, 6, 8].map(sections), [2, 2, 4, 4]);
 }

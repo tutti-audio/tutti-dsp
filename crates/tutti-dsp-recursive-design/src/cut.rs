@@ -2,8 +2,8 @@ use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, SampleRate};
 
 use crate::{
-    Butterworth, ChebyshevI, ChebyshevII, Elliptic, EllipticTolerances, LinkwitzRiley, Order,
-    PassbandRipple, Response, Sos, StopbandAttenuation,
+    Butterworth, ChebyshevI, ChebyshevII, Elliptic, EllipticTolerances, LinkwitzRiley,
+    LinkwitzRileyOrder, Order, PassbandRipple, Response, Sos, StopbandAttenuation,
 };
 
 /// The family and order of a cut filter, a lowpass or a highpass whose cutoff is the one control:
@@ -16,9 +16,9 @@ use crate::{
 pub enum CutAlignment {
     /// A [`Butterworth`] filter of this order: `20 N` dB a decade, `-3.01 dB` at the cutoff.
     Butterworth(Order),
-    /// A [`LinkwitzRiley`] filter of twice this order (the Butterworth order it squares):
-    /// `40 N` dB a decade, `-6.02 dB` at the cutoff.
-    LinkwitzRiley(Order),
+    /// A [`LinkwitzRiley`] filter of this order (LR4 is 4): `20 N` dB a decade, `-6.02 dB` at the
+    /// cutoff.
+    LinkwitzRiley(LinkwitzRileyOrder),
     /// A [`ChebyshevI`] filter: equiripple in the passband, `-ripple` dB at the cutoff.
     ChebyshevI {
         /// The order.
@@ -81,8 +81,8 @@ impl CutDesign {
             CutAlignment::Butterworth(order) => {
                 Family::Butterworth(Butterworth::new(response, order))
             }
-            CutAlignment::LinkwitzRiley(half) => {
-                Family::LinkwitzRiley(LinkwitzRiley::new(response, half))
+            CutAlignment::LinkwitzRiley(order) => {
+                Family::LinkwitzRiley(LinkwitzRiley::new(response, order))
             }
             CutAlignment::ChebyshevI { order, ripple } => {
                 Family::ChebyshevI(ChebyshevI::new(response, order, ripple))

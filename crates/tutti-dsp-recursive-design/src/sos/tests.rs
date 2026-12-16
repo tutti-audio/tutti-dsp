@@ -1,9 +1,10 @@
 use super::*;
 use crate::testing::{RATES, direct_response, log_grid, response};
-use crate::{Butterworth, LinkwitzRiley, Order, Response};
+use crate::{Butterworth, LinkwitzRiley, LinkwitzRileyOrder, Order, Response};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_section::Filter;
+use tutti_units::Samples;
 
 fn butterworth(n: u8, fc: f64, rate: SampleRate, response: Response) -> Sos {
     Butterworth::new(response, Order::new(n).unwrap())
@@ -174,7 +175,7 @@ fn ring_of(h: &[f64], floor: f64) -> usize {
 fn the_tail_of_a_long_cascade_is_that_of_all_its_poles_together() {
     let rate = SampleRate::HZ_48000;
     let floor = Db::new(-60.0);
-    let sos = LinkwitzRiley::new(Response::LowPass, Order::new(8).unwrap())
+    let sos = LinkwitzRiley::new(Response::LowPass, LinkwitzRileyOrder::new(16).unwrap())
         .design(Hz::new(300.0), rate)
         .unwrap();
     let Tail::Finite(declared) = sos.tail(floor) else {
@@ -241,7 +242,7 @@ fn the_tail_covers_the_impulse_response() {
 fn the_tail_is_finite_where_the_run_can_follow_it_and_otherwise_unbounded() {
     for rate in [RATES[2], RATES[4]] {
         for response_kind in [Response::LowPass, Response::HighPass] {
-            let sos = LinkwitzRiley::new(response_kind, Order::new(16).unwrap())
+            let sos = LinkwitzRiley::new(response_kind, LinkwitzRileyOrder::new(32).unwrap())
                 .design(Hz::new(10.0), rate)
                 .unwrap();
             // The run is the one that is long; it is checked once, at the cost it has.
@@ -313,4 +314,44 @@ fn a_series_too_small_for_the_cascade_is_refused() {
         sos.second_order::<f32, MAX_SECTIONS>().map(|s| s.len()),
         Some(3)
     );
+}
+
+/// One `N = 8` filter in the state-variable form ramps between designs of different order and
+/// family, retargeted every 2, 8 or 64 frames over ramps of 1, 16 or 64 frames, on seeded noise,
+/// and its output stays finite and bounded: Butterworth 2 at 200 Hz, elliptic 15 at 9 kHz,
+/// Butterworth highpass 1 at 30 Hz and Chebyshev I 16 at 100 Hz. (Direct form on the same sequence
+/// peaks at 34 and 70.)
+#[test]
+fn a_state_variable_filter_stays_bounded_across_designs_of_different_order_and_family() {
+    use crate::{ChebyshevI, Elliptic, EllipticTolerances, PassbandRipple, StopbandAttenuation};
+    use tutti_units::Db;
+    let rate = SampleRate::HZ_48000;
+    let order = |n| Order::new(n).unwrap();
+    let ripple = PassbandRipple::new(Db::new(1.0)).unwrap();
+    let tolerances =
+        EllipticTolerances::new(ripple, StopbandAttenuation::new(Db::new(60.0)).unwrap()).unwrap();
+    let designs = [
+        Butterworth::new(Response::LowPass, order(2)).design(Hz::new(200.0), rate),
+        Elliptic::new(Response::LowPass, order(15), tolerances)
+            .unwrap()
+            .design(Hz::new(9_000.0), rate),
+        Butterworth::new(Response::HighPass, order(1)).design(Hz::new(30.0), rate),
+        ChebyshevI::new(Response::LowPass, order(16), ripple).design(Hz::new(100.0), rate),
+    ]
+    .map(|design| design.unwrap().svf::<f64, 8>().unwrap());
+    let x = noise(16_384, 21);
+    for steps in [1, 16, 64] {
+        for every in [2, 8, 64] {
+            let mut filter = Filter::new(ChannelCount::MONO, designs[0], Samples::new(steps));
+            let mut peak = 0.0f64;
+            for (i, block) in x.chunks(every).enumerate() {
+                filter.retarget(designs[i % designs.len()]);
+                for y in run(&mut filter, block) {
+                    assert!(y.is_finite(), "steps {steps}, every {every}: {y}");
+                    peak = peak.max(y.abs());
+                }
+            }
+            assert!(peak < 4.0, "steps {steps}, every {every}: peak {peak}");
+        }
+    }
 }

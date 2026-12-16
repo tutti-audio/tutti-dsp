@@ -336,7 +336,10 @@ fn a_crossover_refuses_what_does_not_fit() {
     ));
     assert!(matches!(
         c.retarget(design(&[100.0, 1_000.0])),
-        Err(CrossoverError::Bands { .. })
+        Err(CrossoverError::BandCount {
+            built: 2,
+            requested: 3
+        })
     ));
     assert!(matches!(
         Crossover::<f32>::new(
@@ -346,4 +349,31 @@ fn a_crossover_refuses_what_does_not_fit() {
         ),
         Err(CrossoverError::Channels { .. })
     ));
+}
+
+/// The bands of a two-band crossover are the LR4 lowpass and highpass of `LinkwitzRiley` at the
+/// split: the damping `k = sqrt 2` the crossover hard-codes is the Butterworth section's, so the
+/// two designs agree at every frequency, at every rate.
+#[test]
+fn a_two_band_crossover_is_the_linkwitz_riley_pair() {
+    use crate::testing::response;
+    use crate::{LinkwitzRiley, LinkwitzRileyOrder, Response};
+    let lr4 = LinkwitzRileyOrder::new(4).unwrap();
+    for rate in RATES {
+        for split in [80.0, 1_000.0, 0.3 * rate.get()] {
+            let d = CrossoverDesign::new(&hz(&[split]), rate).unwrap();
+            for (band, kind) in [(0, Response::LowPass), (1, Response::HighPass)] {
+                let lr = LinkwitzRiley::new(kind, lr4)
+                    .design(Hz::new(split), rate)
+                    .unwrap();
+                for f in log_grid(20.0, 0.45 * rate.get(), 40) {
+                    let (got, want) = (band_response(&d, band, f), response(&lr, f));
+                    assert!(
+                        (got - want).norm_sqr().sqrt() < 1e-9,
+                        "{rate:?} split {split} band {band} at {f} Hz: {got} against {want}"
+                    );
+                }
+            }
+        }
+    }
 }

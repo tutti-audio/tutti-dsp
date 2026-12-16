@@ -31,7 +31,7 @@ fn bench_round_trip<F: Float>(c: &mut Criterion, name: &str) {
         group.bench_function(factor_name, |b| {
             b.iter(|| {
                 os.upsample(&Planes::mono(black_box(&input))).unwrap();
-                let (up, mut processed) = os.high_rate();
+                let (up, mut processed) = os.oversampled();
                 processed.plane_mut(0).copy_from_slice(up.plane(0));
                 os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
                 black_box(output[FRAMES - 1])

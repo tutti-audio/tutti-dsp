@@ -124,3 +124,69 @@ fn run_over_a_sine_the_outputs_are_a_quadrature_pair() {
         );
     }
 }
+
+/// The coefficients are Niemitalo's published table (Olli Niemitalo, "Hilbert transform", Polyphase
+/// IIR half-band design, 2003, the 12-coefficient design), written out here and not read from the
+/// code: the two chains' `a_k`, from the lowest pole to the highest.
+#[test]
+fn the_coefficients_are_niemitalos_published_table() {
+    let published_first = [
+        0.692_387_8,
+        0.936_065_432_295_9,
+        0.988_229_522_686_0,
+        0.998_748_845_273_7,
+    ];
+    let published_second = [
+        0.402_192_116_242_6,
+        0.856_171_088_242_0,
+        0.972_290_954_565_1,
+        0.995_288_479_127_8,
+    ];
+    assert_eq!(FIRST, published_first);
+    assert_eq!(SECOND, published_second);
+}
+
+/// The amplitude of the component of `y` at `frequency`, by one DFT bin over whole periods.
+fn amplitude(y: &[f64], frequency: f64) -> f64 {
+    let w = 2.0 * PI * frequency / RATE.get();
+    let (re, im) = y.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, &v)| {
+        let a = w * n as f64;
+        (re + v * libm::cos(a), im - v * libm::sin(a))
+    });
+    2.0 / y.len() as f64 * libm::sqrt(re * re + im * im)
+}
+
+/// The sign: the pair `(I, Q)` is `I - jQ`, so `I cos(Wt) + Q sin(Wt)` shifts a sine at `f` up to
+/// `f + W` and `I cos(Wt) - Q sin(Wt)` down to `f - W`, each leaving the other sideband under the
+/// quadrature error (about `tan(error / 2)`, 0.0062, in amplitude). The cross term of the other
+/// test is the same for either sign; this one fails for the opposite.
+#[test]
+fn the_pair_shifts_a_sine_up_with_cosine_and_down_with_minus_sine() {
+    let splitter = PhaseSplitter::<f64>::new();
+    let mut a = Filter::new(ChannelCount::MONO, splitter.in_phase(), Samples::new(1));
+    let mut b = Filter::new(ChannelCount::MONO, splitter.quadrature(), Samples::new(1));
+    let (f, shift) = (2_000.0, 500.0);
+    let x = sine(48_000, Hz::new(f), RATE);
+    let (i, q) = (run(&mut a, &x), run(&mut b, &x));
+    let settled = 24_000..48_000;
+    for (sign, wanted, image) in [(1.0, f + shift, f - shift), (-1.0, f - shift, f + shift)] {
+        let shifted: Vec<f64> = settled
+            .clone()
+            .map(|n| {
+                let w = 2.0 * PI * shift * n as f64 / RATE.get();
+                i[n] * libm::cos(w) + sign * q[n] * libm::sin(w)
+            })
+            .collect();
+        // The window starts at a whole number of periods of both sidebands.
+        assert!(
+            (amplitude(&shifted, wanted) - 1.0).abs() < 0.01,
+            "sign {sign}: {}",
+            amplitude(&shifted, wanted)
+        );
+        assert!(
+            amplitude(&shifted, image) < 0.01,
+            "sign {sign}: the image is {}",
+            amplitude(&shifted, image)
+        );
+    }
+}

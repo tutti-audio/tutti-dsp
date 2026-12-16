@@ -7,7 +7,8 @@
 //! ([`prewarp()`]), and pairs the poles into second-order sections: a [`Sos`].
 //!
 //! - [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`], [`Elliptic`] and [`LinkwitzRiley`]: lowpass
-//!   and highpass filters of an [`Order`].
+//!   and highpass filters of an [`Order`] (a [`LinkwitzRiley`] one of a [`LinkwitzRileyOrder`], LR4
+//!   being 4).
 //! - [`MatchedBell`], [`Tilt`] and [`GraphicBands`]: the equalizer designs the sections of
 //!   `tutti-dsp-section` do not make (its Cookbook filters, [`SecondOrder`](tutti_dsp_section::SecondOrder)
 //!   and [`Svf`](tutti_dsp_section::Svf), are not repeated here).
@@ -74,7 +75,7 @@ mod tilt;
 mod tolerance;
 
 pub use bell::MatchedBell;
-pub use butterworth::{Butterworth, LinkwitzRiley};
+pub use butterworth::{Butterworth, LinkwitzRiley, LinkwitzRileyOrder};
 pub use chebyshev::{ChebyshevI, ChebyshevII};
 pub use crossover::{Crossover, CrossoverDesign, CrossoverError, MAX_SPLITS};
 pub use cut::{CutAlignment, CutDesign};

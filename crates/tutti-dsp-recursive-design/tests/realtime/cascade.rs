@@ -56,7 +56,7 @@ fn a_design_remade_every_block_runs_without_allocating() {
 fn every_family_designs_without_allocating() {
     use tutti_dsp_recursive_design::{
         ChebyshevI, ChebyshevII, Elliptic, EllipticTolerances, GraphicBands, LinkwitzRiley,
-        MatchedBell, PassbandRipple, StopbandAttenuation, Tilt,
+        LinkwitzRileyOrder, MatchedBell, PassbandRipple, StopbandAttenuation, Tilt,
     };
     use tutti_units::{Db, Q};
     let order = Order::new(6).unwrap();
@@ -76,7 +76,7 @@ fn every_family_designs_without_allocating() {
                 .design(fc, RATE)
                 .unwrap();
             let _ = elliptic.design(fc, RATE).unwrap();
-            let _ = LinkwitzRiley::new(Response::LowPass, order)
+            let _ = LinkwitzRiley::new(Response::LowPass, LinkwitzRileyOrder::new(12).unwrap())
                 .design(fc, RATE)
                 .unwrap();
             let sos = bell.design(fc, RATE).unwrap();

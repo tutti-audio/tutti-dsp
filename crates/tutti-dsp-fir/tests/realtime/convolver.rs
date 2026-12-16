@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_fir::{Convolver, IrSpectra};
+use tutti_dsp_fir::{Convolver, FilterPartitions};
 use tutti_units::Samples;
 
 #[test]
@@ -14,9 +14,9 @@ fn a_convolver_processes_blocks_without_allocating() {
     for zero_latency in [false, true] {
         let ir = Planes::mono(&ir);
         let spectra = Arc::new(if zero_latency {
-            IrSpectra::zero_latency(&ir, Samples::new(32)).unwrap()
+            FilterPartitions::zero_latency(&ir, Samples::new(32)).unwrap()
         } else {
-            IrSpectra::new(&ir, Samples::new(32)).unwrap()
+            FilterPartitions::new(&ir, Samples::new(32)).unwrap()
         });
         let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &spectra);
         let mut input = [0.25f32; 2 * 100];

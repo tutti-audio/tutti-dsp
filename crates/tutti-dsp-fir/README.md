@@ -18,7 +18,7 @@ let mut os = plan.state::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64
 
 let input = [0.5f32; 64];
 os.upsample(&Planes::mono(&input)).unwrap();
-let (high, mut processed) = os.high_rate();
+let (high, mut processed) = os.oversampled();
 assert_eq!(high.frames(), Samples::new(256));
 // A pass-through; a waveshaper would run here, at four times the rate.
 processed.plane_mut(0).copy_from_slice(high.plane(0));
@@ -28,7 +28,7 @@ os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
 assert!(plan.latency().samples().get() > 0);
 ```
 
-With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude of any set of `Lti` bands, and `Convolver` is the fast convolution of every channel with a long impulse response, partitioned and overlap-added, with the transformed response shared between channels (`IrSpectra`) and an optional zero-latency head. The feature makes the crate `std`, because the FFT is; without it the crate is `no_std`.
+With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude of any set of `Lti` bands, and `Convolver` is the fast convolution of every channel with a long impulse response, partitioned and overlap-added, with the transformed response shared between channels (`FilterPartitions`) and an optional zero-latency head. The feature makes the crate `std`, because the FFT is; without it the crate is `no_std`.
 
 The crate has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window` (the Kaiser window), `tutti-dsp-lti`, `num-complex`, `libm` and `thiserror`, and with `fft` on `realfft` and `rustfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 

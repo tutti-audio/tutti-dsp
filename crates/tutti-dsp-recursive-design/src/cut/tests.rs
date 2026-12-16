@@ -28,7 +28,7 @@ fn each_alignment_is_its_family_at_its_cutoff_gain() {
     let cases: [(CutAlignment, f64); 5] = [
         (CutAlignment::Butterworth(order(4)), 10.0 * libm::log10(0.5)),
         (
-            CutAlignment::LinkwitzRiley(order(2)),
+            CutAlignment::LinkwitzRiley(LinkwitzRileyOrder::new(4).unwrap()),
             20.0 * libm::log10(0.5),
         ),
         (

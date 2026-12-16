@@ -29,7 +29,7 @@ fn an_oversampler_runs_its_blocks_without_allocating() {
             for _ in 0..50 {
                 os.upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                     .unwrap();
-                let (high, mut processed) = os.high_rate();
+                let (high, mut processed) = os.oversampled();
                 for c in 0..2 {
                     processed.plane_mut(c).copy_from_slice(high.plane(c));
                 }
@@ -42,7 +42,7 @@ fn an_oversampler_runs_its_blocks_without_allocating() {
                         .is_err()
                 );
             }
-            os.source(Samples::new(8)).unwrap();
+            os.open(Samples::new(8)).unwrap();
             os.reset();
         });
         assert!(output[..FRAMES].iter().any(|y| y.is_finite()));
