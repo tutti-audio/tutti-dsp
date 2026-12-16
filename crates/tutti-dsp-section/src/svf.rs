@@ -129,6 +129,28 @@ impl<F: Real> Svf<F> {
         }
     }
 
+    /// The design of a prewarped gain `g`, a damping `k` and a mix of the input, the band-pass
+    /// state and the low-pass state: `m0 + (m1 s + m2) / (s^2 + k s + 1)` under `s = (z - 1) /
+    /// (g (z + 1))`. For a designer whose poles or zeros the named responses do not place (an
+    /// elliptic section at a low cutoff): the set its recurrence runs on is [`SvfCoefficients`]'s
+    /// `From<Svf>`, so the derivation of `d`, `a2` and `a3` is not repeated. The values are
+    /// narrowed to `F` once.
+    ///
+    /// `None` for a `g` or a `k` that is not finite and above 0 (the poles are then not inside
+    /// the unit circle) and for a mix weight that is not finite.
+    #[must_use]
+    pub fn from_parts(g: f64, k: f64, m0: f64, m1: f64, m2: f64) -> Option<Self> {
+        let positive = |x: f64| x.is_finite() && x > 0.0;
+        if !(positive(g) && positive(k) && [m0, m1, m2].iter().all(|m| m.is_finite())) {
+            return None;
+        }
+        Some(Self::new(Solved {
+            g,
+            k,
+            mix: [m0, m1, m2],
+        }))
+    }
+
     /// The prototype tuned at `cutoff` with the damping `1 / q` and `mix`.
     fn tuned(
         cutoff: Hz,

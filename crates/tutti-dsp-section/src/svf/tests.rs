@@ -217,6 +217,37 @@ fn the_pole_radius_is_the_closed_form() {
     });
 }
 
+/// `from_parts` over the values a named response solves is that response, and a value that cannot
+/// make a stable filter is refused.
+#[test]
+fn a_design_from_its_parts_is_the_named_response_and_refuses_what_cannot_be_stable() {
+    let rate = SampleRate::HZ_48000;
+    let g = crate::design::prewarp(Hz::new(700.0), rate).unwrap();
+    let k = 1.0 / 3.0;
+    assert_eq!(
+        Svf::<f64>::from_parts(g, k, 0.0, 0.0, 1.0).unwrap(),
+        Svf::lowpass(Hz::new(700.0), q(3.0), rate).unwrap()
+    );
+    assert_eq!(
+        Svf::<f64>::from_parts(g, k, 1.0, -k, -1.0).unwrap(),
+        Svf::highpass(Hz::new(700.0), q(3.0), rate).unwrap()
+    );
+    for (g, k) in [
+        (0.0, k),
+        (-g, k),
+        (f64::NAN, k),
+        (g, 0.0),
+        (g, -k),
+        (g, f64::INFINITY),
+    ] {
+        assert!(
+            Svf::<f64>::from_parts(g, k, 0.0, 0.0, 1.0).is_none(),
+            "{g} {k}"
+        );
+    }
+    assert!(Svf::<f64>::from_parts(g, k, 0.0, f64::NAN, 1.0).is_none());
+}
+
 #[test]
 fn the_identity_set_passes_its_input_and_has_no_tail() {
     let x = noise(50, 4);
