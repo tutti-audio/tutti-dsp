@@ -1,0 +1,45 @@
+[package]
+name = "tutti-dsp-modulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Modulators: tremolo and auto-pan from an LFO, the ring modulator, and the single-sideband frequency shifter, in f32 or f64"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "tremolo", "ring-modulator", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Normalized`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the controls and answers
+# of a modulator and the float math it is generic over.
+tutti-units.workspace = true
+# `ChannelCount`, `Block` and `BlockMismatch`: what a modulator processes and refuses.
+tutti-buffers.workspace = true
+# `Ramp` and `Lerp`: the depth a tremolo or an auto-pan owns the ramp of.
+tutti-dsp-interpolation.workspace = true
+# `Lfo` and `LfoWave`, the control signal of a tremolo and an auto-pan; `Oscillator`, the carrier of
+# a ring modulator and a frequency shifter.
+tutti-dsp-oscillator.workspace = true
+# `Section`, which the frequency shifter ticks the two chains of its phase splitter through.
+tutti-dsp-section.workspace = true
+# `PhaseSplitter`, the pair of all-pass chains in quadrature the frequency shifter modulates.
+tutti-dsp-recursive-design.workspace = true
+# `TAIL_FLOOR`, the level a tail is measured to.
+tutti-dsp-lti.workspace = true
+
+[dev-dependencies]
+# The sine and the DTFT the tests share, and the tail-cover check.
+tutti-dsp-fixtures.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "modulator"
+harness = false

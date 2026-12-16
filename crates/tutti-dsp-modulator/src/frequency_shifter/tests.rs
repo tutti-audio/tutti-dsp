@@ -1,0 +1,296 @@
+use super::*;
+use crate::testing::{amplitude_at, channel, render};
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_recursive_design::QUADRATURE_ERROR;
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn shifter<F: Float + Lerp>(width: ChannelCount, shift: f64) -> FrequencyShifter<F> {
+    FrequencyShifter::new(
+        width,
+        RATE,
+        &FrequencyShifterControls {
+            shift: Hz::new(shift),
+        },
+    )
+}
+
+/// The frames a render settles over before it is measured: three times the tail, which is `-60 dB`,
+/// so what is left is far below the figures the tests check.
+fn settle() -> usize {
+    3 * shifter::<f64>(ChannelCount::MONO, 0.0)
+        .tail()
+        .samples()
+        .unwrap()
+        .get()
+}
+
+/// A sine at `f` through a shifter by `s`, settled, then `frames` frames (whole cycles of what is
+/// measured, which the caller chooses).
+fn shifted(f: f64, s: f64, frames: usize) -> Vec<f64> {
+    let settle = settle();
+    let x = tutti_dsp_fixtures::sine(settle + frames, Hz::new(f), RATE);
+    let mut shifter = shifter::<f64>(ChannelCount::MONO, s);
+    let y = render(ChannelCount::MONO, &x, 4_096, |b| shifter.process(b));
+    y[settle..].to_vec()
+}
+
+/// The wanted sideband is at least `cos(e / 2)` of the input's amplitude, and the unwanted one at most
+/// `sin(e / 2)`, for the quadrature error `e` (with `tan(e / 2)` their ratio). Over the stated band
+/// `e` is at most `QUADRATURE_ERROR`.
+fn bounds() -> (f64, f64) {
+    let half = QUADRATURE_ERROR.get() / 2.0;
+    (half.cos(), half.sin())
+}
+
+/// A sine moves by exactly the shift: up or down, at the frequency `f + s` (or its fold below zero)
+/// with the unwanted sideband at `|f - s|` held under the quadrature error's figure, and nothing at
+/// the input's or the shift's frequency. 4800 frames hold whole cycles of every multiple of 10 Hz.
+#[test]
+fn a_sine_moves_by_the_shift_in_both_directions_with_the_other_sideband_suppressed() {
+    let (wanted_least, image_most) = bounds();
+    // (input, shift): up, down, down through zero (a fold), the band's low and high ends.
+    for (f, s) in [
+        (3_000.0, 1_000.0),
+        (3_000.0, -1_000.0),
+        (200.0, 5_000.0),
+        (500.0, -1_000.0),
+        (60.0, 1_000.0),
+        (23_900.0, -100.0),
+        (12_000.0, 7_000.0),
+        (12_000.0, -7_000.0),
+    ] {
+        let y = shifted(f, s, 4_800);
+        let at = |hz: f64| amplitude_at(&y, 0, hz, RATE);
+        let wanted = at((f + s).abs());
+        let image = at((f - s).abs());
+        assert!(
+            (wanted_least - 1e-9..=1.0 + 1e-9).contains(&wanted),
+            "{f} Hz shifted by {s}: wanted sideband {wanted}"
+        );
+        assert!(
+            image <= image_most + 1e-9,
+            "{f} Hz shifted by {s}: image {image}"
+        );
+        // Nothing at the input's or the shift's own frequency, unless a sideband falls on it.
+        for hz in [f, s.abs()] {
+            if hz != (f + s).abs() && hz != (f - s).abs() {
+                assert!(
+                    at(hz) < 1e-9,
+                    "{f} Hz shifted by {s}: {} at {hz} Hz",
+                    at(hz)
+                );
+            }
+        }
+    }
+}
+
+/// The wanted sideband is more than 40 dB above the unwanted one, and the figure is the
+/// `-44 dB` of `tan(QUADRATURE_ERROR / 2)`.
+#[test]
+fn the_suppression_is_the_figure_the_quadrature_error_implies() {
+    let (_, image_most) = bounds();
+    let db = 20.0 * (image_most / (QUADRATURE_ERROR.get() / 2.0).cos()).log10();
+    assert!((-44.5..-44.0).contains(&db), "{db} dB");
+    let y = shifted(3_000.0, 1_000.0, 4_800);
+    let (wanted, image) = (
+        amplitude_at(&y, 0, 4_000.0, RATE),
+        amplitude_at(&y, 0, 2_000.0, RATE),
+    );
+    assert!(20.0 * (image / wanted).log10() < -40.0);
+}
+
+/// The frequency is the shift to better than a bin of a 2 s window: a shift that is not a multiple of
+/// the bin spacing puts the sine on `f + s` exactly, and a half hertz either side of it is empty.
+#[test]
+fn the_output_is_at_exactly_the_input_plus_the_shift() {
+    let frames = 96_000;
+    for s in [1_234.5, -1_234.5] {
+        let f = 3_000.0;
+        let y = shifted(f, s, frames);
+        let at = |hz: f64| amplitude_at(&y, 0, hz, RATE);
+        assert!(at(f + s) > 0.99, "shift {s}: {}", at(f + s));
+        assert!(
+            at(f + s + 0.5) < 1e-3 && at(f + s - 0.5) < 1e-3,
+            "shift {s}"
+        );
+    }
+}
+
+/// No shift passes the sine at its own frequency with unit gain: the network is all-pass.
+#[test]
+fn no_shift_is_unit_gain() {
+    for f in [100.0, 3_000.0, 20_000.0] {
+        let y = shifted(f, 0.0, 4_800);
+        assert!((amplitude_at(&y, 0, f, RATE) - 1.0).abs() < 1e-9, "{f} Hz");
+    }
+}
+
+/// The two directions are mirror images: a shift down is the shift up of the same input conjugated, so
+/// the sine at `f` shifted by `-s` and by `s` have the wanted sidebands at `f - s` and `f + s`.
+#[test]
+fn the_sign_of_the_shift_picks_the_direction() {
+    let up = shifted(5_000.0, 1_500.0, 4_800);
+    let down = shifted(5_000.0, -1_500.0, 4_800);
+    assert!(
+        amplitude_at(&up, 0, 6_500.0, RATE) > 0.99 && amplitude_at(&up, 0, 3_500.0, RATE) < 0.01
+    );
+    assert!(
+        amplitude_at(&down, 0, 3_500.0, RATE) > 0.99
+            && amplitude_at(&down, 0, 6_500.0, RATE) < 0.01
+    );
+}
+
+/// A shift past half the sample rate in magnitude is half the sample rate, and one that is not finite
+/// is none.
+#[test]
+fn a_shift_is_held_to_the_nyquist_frequency_and_a_non_finite_one_is_none() {
+    let x = tutti_dsp_fixtures::noise(2_000, 5);
+    let run = |shift: f64| {
+        let mut s = shifter::<f64>(ChannelCount::MONO, shift);
+        render(ChannelCount::MONO, &x, 2_000, |b| s.process(b))
+    };
+    assert_eq!(run(50_000.0), run(24_000.0));
+    assert_eq!(run(f64::NAN), run(0.0));
+    assert_eq!(run(f64::INFINITY), run(0.0));
+}
+
+/// Any cut of the stream into blocks gives the bits of one call, and every channel has its own
+/// network on the one carrier.
+#[test]
+fn any_cut_into_blocks_renders_the_same_bits_and_the_channels_agree() {
+    let w = ChannelCount::STEREO;
+    let one = tutti_dsp_fixtures::noise(2_048, 11);
+    let x: Vec<f64> = one.iter().chain(&one).copied().collect();
+    let run = |cut: usize| {
+        let mut s = shifter::<f64>(w, -2_345.0);
+        render(w, &x, cut, |b| s.process(b))
+    };
+    let whole = run(2_048);
+    assert_eq!(channel(&whole, w, 0), channel(&whole, w, 1));
+    for cut in [1, 7, 64, 100, 1_000] {
+        assert_eq!(run(cut), whole, "cut {cut}");
+    }
+}
+
+/// A change of the shift, even one that flips its sign, keeps the carrier's phase: the output is
+/// `cos(Phi)` for the input's phase plus the carrier's, which moves at most `2 pi (f + s) / fs` a
+/// frame, so a frame-to-frame step above that (a little over, for the quadrature error) is a jump.
+#[test]
+fn a_change_of_the_shift_does_not_jump_the_carrier() {
+    let f = 2_000.0;
+    let settle = settle();
+    let x = tutti_dsp_fixtures::sine(settle + 6_000, Hz::new(f), RATE);
+    let mut s = shifter::<f64>(ChannelCount::MONO, 500.0);
+    let mid = settle + 3_000;
+    let mut y = render(ChannelCount::MONO, &x[..mid], 3_000, |b| s.process(b));
+    s.retarget(&FrequencyShifterControls {
+        shift: Hz::new(-1_500.0),
+    });
+    y.extend(render(ChannelCount::MONO, &x[mid..], 3_000, |b| {
+        s.process(b)
+    }));
+    // Before the change the phase moves by 2 pi 2500 / fs a frame, after it by 2 pi 500 / fs.
+    let bound = core::f64::consts::TAU * 2_500.0 / 48_000.0 * 1.03;
+    for (n, pair) in y.windows(2).enumerate().skip(settle) {
+        assert!((pair[1] - pair[0]).abs() <= bound, "frame {n}");
+    }
+    // The step across the change is the carrier's own, not a flip of the sideband's sign.
+    assert!((y[mid] - y[mid - 1]).abs() <= bound);
+}
+
+/// A clone carries on from where the original is, and a reset is a fresh shifter.
+#[test]
+fn a_clone_continues_and_a_reset_is_fresh() {
+    let x = tutti_dsp_fixtures::noise(512, 2);
+    let mut a = shifter::<f64>(ChannelCount::MONO, 777.0);
+    let first = render(ChannelCount::MONO, &x, 512, |b| a.process(b));
+    let mut b = a.clone();
+    let from_a = render(ChannelCount::MONO, &x, 512, |blk| a.process(blk));
+    let from_b = render(ChannelCount::MONO, &x, 512, |blk| b.process(blk));
+    assert_eq!(from_a, from_b);
+    a.reset();
+    assert_eq!(
+        render(ChannelCount::MONO, &x, 512, |blk| a.process(blk)),
+        first
+    );
+}
+
+/// A NaN reaches one channel's state: the block that wrote it is passed on, and the next block of
+/// that channel starts from silence, like a fresh shifter's; the other channel is untouched.
+#[test]
+fn a_nan_resets_its_channel_and_only_that_channel() {
+    let w = ChannelCount::STEREO;
+    let noise = tutti_dsp_fixtures::noise(64, 9);
+    let clean: Vec<f32> = noise.iter().map(|&v| v as f32).collect();
+    let mut poisoned = vec![0.0f32; 64];
+    poisoned[5] = f32::NAN;
+    let planar = |left: &[f32]| left.iter().chain(&clean).copied().collect::<Vec<f32>>();
+    let blocks = |left: &[f32]| {
+        let mut s = shifter::<f32>(w, 900.0);
+        let first = render(w, &planar(left), 64, |b| s.process(b));
+        let second = render(w, &vec![0.0f32; 128], 64, |b| s.process(b));
+        (first, second)
+    };
+    let (bad_first, bad_second) = blocks(&poisoned);
+    let (ref_first, ref_second) = blocks(&[0.0; 64]);
+    assert!(channel(&bad_first, w, 0).iter().any(|y| y.is_nan()));
+    // The second block of the poisoned channel is silence; the other channel's is as if nothing
+    // had been poisoned, bit for bit.
+    assert!(channel(&bad_second, w, 0).iter().all(|&y| y == 0.0));
+    assert_eq!(channel(&bad_first, w, 1), channel(&ref_first, w, 1));
+    assert_eq!(channel(&bad_second, w, 1), channel(&ref_second, w, 1));
+    assert!(channel(&bad_second, w, 1).iter().any(|&y| y != 0.0));
+}
+
+/// The declared tail covers the ring-out after an impulse, a noise burst and a step, up and down.
+#[test]
+fn the_tail_covers_the_ring_out() {
+    for shift in [1_234.0, -1_234.0] {
+        let probe = shifter::<f32>(ChannelCount::MONO, shift);
+        let tail = probe.tail().samples().unwrap().get();
+        for (what, burst) in tutti_dsp_fixtures::tail_stimuli(1_500) {
+            let mut x = burst.clone();
+            x.resize(burst.len() + tail + 2_000, 0.0);
+            let mut s = shifter::<f32>(ChannelCount::MONO, shift);
+            let y = render(ChannelCount::MONO, &x, 1_000, |b| s.process(b));
+            tutti_dsp_fixtures::assert_tail_covers(
+                &format!("{what}, shift {shift}"),
+                burst.len(),
+                tail,
+                TAIL_FLOOR,
+                &[&y],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_block_of_another_width_is_refused() {
+    let mut s = shifter::<f32>(ChannelCount::STEREO, 100.0);
+    let input = [1.0f32; 8];
+    let mut output = [7.0f32; 8];
+    let mut block = Block::new(
+        Planes::new(&input, ChannelCount::MONO).unwrap(),
+        PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    )
+    .unwrap();
+    assert!(s.process(&mut block).is_err());
+    assert_eq!(output, [7.0; 8]);
+}
+
+#[test]
+fn it_has_no_latency() {
+    assert_eq!(
+        shifter::<f32>(ChannelCount::MONO, 0.0).latency(),
+        Latency::ZERO
+    );
+}
+
+/// The shifter moves to the audio thread and is shared by reference.
+#[test]
+fn it_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<FrequencyShifter<f32>>();
+    assert_send_sync::<FrequencyShifter<f64>>();
+}

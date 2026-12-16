@@ -107,15 +107,16 @@ impl<F: Real + Lerp> PhaseSplitter<F> {
 
     /// The chain whose output lags the quadrature chain's by 90 degrees: the `I` of `I - jQ`. A
     /// [`Filter`](tutti_dsp_section::Filter) runs it, and a consumer that steps both chains a frame
-    /// at a time ticks it with [`Section::tick`].
+    /// at a time ticks it with [`Section::tick`]. The section does not borrow the splitter and its
+    /// state is `Send` and `Sync`, so a consumer can own both beside its per-channel states.
     #[must_use]
-    pub fn in_phase(&self) -> impl Section<Sample = F> {
+    pub fn in_phase(&self) -> impl Section<Sample = F, State: Send + Sync> + use<F> {
         self.in_phase
     }
 
     /// The chain whose output leads the in-phase chain's by 90 degrees: the `Q` of `I - jQ`.
     #[must_use]
-    pub fn quadrature(&self) -> impl Section<Sample = F> {
+    pub fn quadrature(&self) -> impl Section<Sample = F, State: Send + Sync> + use<F> {
         self.quadrature
     }
 }

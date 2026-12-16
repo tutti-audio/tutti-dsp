@@ -843,6 +843,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-modulator"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "criterion",
+ "tutti-buffers",
+ "tutti-dsp-fixtures",
+ "tutti-dsp-interpolation",
+ "tutti-dsp-lti",
+ "tutti-dsp-oscillator",
+ "tutti-dsp-recursive-design",
+ "tutti-dsp-section",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-noise"
 version = "0.1.0"
 dependencies = [
