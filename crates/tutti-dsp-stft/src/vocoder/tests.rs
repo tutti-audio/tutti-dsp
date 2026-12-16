@@ -1,13 +1,11 @@
-use realfft::RealFftPlanner;
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_close, impulse, noise, sine};
 use tutti_dsp_window::{CosineWindow, Window};
-use tutti_units::{Hz, SampleRate, Samples};
+use tutti_units::{Hz, SampleRate, Samples, StretchFactor};
 
 use super::*;
-use crate::{HopSize, WindowLength};
-
-const RATE: f64 = 48_000.0;
+use crate::testing::{RATE, measured_frequency};
+use crate::{FftFloat, HopSize, StftGeometry, WindowLength};
 
 fn geometry(length: usize, hop: usize, window: CosineWindow) -> ColaGeometry {
     ColaGeometry::try_from(
@@ -27,7 +25,7 @@ fn stretch(factor: f64) -> StretchFactor {
 
 /// Runs `input` through `vocoder` in `block` output frames per call, pulling each block's input
 /// with `input_needed`, until `frames` output frames are written. Returns the output.
-fn pull<F: Float + FftNum>(
+fn pull<F: FftFloat>(
     vocoder: &mut PhaseVocoder<F>,
     input: &[F],
     frames: usize,
@@ -103,33 +101,6 @@ fn an_impulse_is_out_after_the_reported_latency() {
         .map(|(_, y)| y.abs())
         .fold(0.0, f64::max);
     assert!(strays < 1e-10, "largest stray {strays}");
-}
-
-/// Splits `signal` into `block` frames and measures the frequency of its steady part by the phase
-/// difference of two transforms `lag` frames apart (Smith, "Phase Vocoder": the instantaneous
-/// frequency is the bin's expected advance plus the wrapped deviation of the measured one).
-fn measured_frequency(signal: &[f64], length: usize, lag: usize) -> f64 {
-    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(length);
-    let window = CosineWindow::HANN.coefficients(length);
-    let bins = |at: usize| {
-        let mut frame: Vec<f64> = signal[at..at + length]
-            .iter()
-            .zip(&window)
-            .map(|(x, w)| x * w)
-            .collect();
-        let mut out = fft.make_output_vec();
-        fft.process(&mut frame, &mut out).unwrap();
-        out
-    };
-    let (a, b) = (bins(0), bins(lag));
-    let k = (0..a.len())
-        .max_by(|&i, &j| a[i].norm().total_cmp(&a[j].norm()))
-        .unwrap();
-    let expected = std::f64::consts::TAU * k as f64 * lag as f64 / length as f64;
-    let measured = (b[k] * a[k].conj()).arg();
-    let deviation = measured - expected;
-    let wrapped = deviation - std::f64::consts::TAU * (deviation / std::f64::consts::TAU).round();
-    (expected + wrapped) / (std::f64::consts::TAU * lag as f64) * RATE
 }
 
 /// The phase vocoder's instantaneous frequency: a sine between two bins keeps its frequency at
@@ -499,4 +470,215 @@ fn the_vocoder_runs_in_f32() {
         (found - frequency.get()).abs() < 0.02 * RATE / length as f64,
         "{found}"
     );
+}
+
+/// `input_needed` exceeds `output / stretch` by at most `min(4 hop, window) + 1` frames (the
+/// documented bound: the frame in flight sits up to a hop of output behind the position, which is
+/// at most `4 hop` of input at the stretch of 0.25), at any stretch and across changes of stretch
+/// between calls. A random walk of stretch and block sizes, 1000 calls; the seed is fixed. The
+/// walk reaches more than half the bound, so the bound is not slack.
+#[test]
+fn input_needed_exceeds_the_output_over_the_stretch_by_at_most_a_window_and_a_frame() {
+    let length = 512;
+    let input = noise(2_000_000, 11);
+    let mut seed = 99u64;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64
+    };
+    for hop in [64, 128] {
+        let mut vocoder = PhaseVocoder::<f64>::new(
+            ChannelCount::MONO,
+            geometry(length, hop, CosineWindow::HANN),
+        );
+        let (mut taken, mut worst) = (0usize, f64::MIN);
+        for call in 0..1_000 {
+            let factor = 0.25 * 16f64.powf(next());
+            vocoder.retarget(stretch(factor));
+            let block = 1 + (next() * 700.0) as usize;
+            let needed = vocoder.input_needed(Samples::new(block)).get();
+            let excess = needed as f64 - block as f64 / factor;
+            worst = worst.max(excess);
+            assert!(
+                excess <= (length.min(4 * hop) + 1) as f64,
+                "hop {hop} call {call}: stretch {factor}, {block} frames take {needed}"
+            );
+            let mut out = vec![0.0; block];
+            let counts = vocoder.process(
+                Planes::mono(&input[taken..taken + needed]),
+                PlanesMut::mono(&mut out),
+            );
+            assert_eq!(counts.produced.get(), block);
+            taken += counts.consumed.get();
+        }
+        assert!(
+            worst > 0.5 * length.min(4 * hop) as f64,
+            "hop {hop}: the worst excess {worst} is far below the bound"
+        );
+    }
+}
+
+/// A window of the geometry's hop that is a large part of the window cannot step through the input
+/// by more than the window: a rectangular window at a hop of its length reads a stretch under 1 as
+/// 1, so a stream takes as much input as it gives; a Hann window at a quarter hop never reaches the
+/// hold and takes `output / stretch`.
+#[test]
+fn a_step_past_the_window_is_held_at_the_window() {
+    let run = |window: CosineWindow, hop: usize, factor: f64| {
+        let mut vocoder = PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry(256, hop, window));
+        vocoder.retarget(stretch(factor));
+        let input = noise(80_000, 2);
+        let mut taken = 0;
+        for _ in 0..20 {
+            let needed = vocoder.input_needed(Samples::new(500)).get();
+            let mut out = vec![0.0; 500];
+            let counts = vocoder.process(
+                Planes::mono(&input[taken..taken + needed]),
+                PlanesMut::mono(&mut out),
+            );
+            assert_eq!(counts.produced.get(), 500);
+            taken += counts.consumed.get();
+        }
+        taken as f64 / 10_000.0
+    };
+    let held = run(CosineWindow::RECTANGULAR, 256, 0.5);
+    assert!(
+        (held - 1.0).abs() < 0.1,
+        "held to {held} input frames per output frame"
+    );
+    let free = run(CosineWindow::HANN, 64, 0.25);
+    assert!(
+        (free - 4.0).abs() < 0.2,
+        "{free} input frames per output frame at stretch 0.25"
+    );
+}
+
+/// At a stretch the last window of the input comes out of a flush, and the flush is the stream fed
+/// a window of silence: its frames are those of a stream given the input and then zeros, bit for bit.
+#[test]
+fn a_flush_at_a_stretch_is_the_stream_fed_silence() {
+    for factor in [0.6, 1.0, 1.7, 4.0] {
+        let input = sine(2_500, Hz::new(1_900.0), SampleRate::new(RATE).unwrap());
+        let make = || {
+            let mut vocoder =
+                PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry(256, 64, CosineWindow::HANN));
+            vocoder.retarget(stretch(factor));
+            vocoder
+        };
+        let mut flushed = make();
+        let (mut head, mut taken) = (Vec::new(), 0);
+        while taken < input.len() {
+            let needed = flushed
+                .input_needed(Samples::new(100))
+                .get()
+                .min(input.len() - taken);
+            let mut out = vec![0.0; 100];
+            let counts = flushed.process(
+                Planes::mono(&input[taken..taken + needed]),
+                PlanesMut::mono(&mut out),
+            );
+            taken += counts.consumed.get();
+            head.extend_from_slice(&out[..counts.produced.get()]);
+        }
+        let flush_len = flushed.flush_len().get();
+        let mut tail = vec![0.0; flush_len];
+        assert_eq!(flushed.flush(PlanesMut::mono(&mut tail)).get(), flush_len);
+        assert!(flush_len > 0);
+
+        let mut padded = make();
+        let mut with_zeros = input.clone();
+        with_zeros.extend(std::iter::repeat_n(0.0, 256));
+        let mut whole = vec![0.0; head.len() + flush_len];
+        let counts = padded.process(Planes::mono(&with_zeros), PlanesMut::mono(&mut whole));
+        assert_eq!(counts.produced.get(), whole.len(), "stretch {factor}");
+        assert_eq!(&whole[..head.len()], &head[..], "stretch {factor}");
+        assert_eq!(&whole[head.len()..], &tail[..], "stretch {factor}");
+    }
+}
+
+/// A seated stream has no silence ahead: output frame `k` is input frame `k` from one window on,
+/// and the first window is the ramp of frames that began before the input did.
+#[test]
+fn a_seated_stream_is_the_input_from_the_first_frame_on() {
+    let length = 256;
+    let input = noise(3_000, 14);
+    let mut vocoder =
+        PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry(length, 64, CosineWindow::HANN));
+    vocoder.seat();
+    let mut output = vec![0.0; 2_000];
+    let needed = vocoder.input_needed(Samples::new(2_000)).get();
+    let counts = vocoder.process(Planes::mono(&input[..needed]), PlanesMut::mono(&mut output));
+    assert_eq!(counts.produced.get(), 2_000);
+    assert_close(&output[length..], &input[length..2_000], 1e-10);
+    let ramp = (0..length)
+        .map(|n| (output[n] - input[n]).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        ramp > 0.1,
+        "the first window is a ramp, off the input by {ramp}"
+    );
+}
+
+/// `discard` leaves the stream as `process` would: the same counts, and, a window on, the same
+/// bits, at unity and stretched. The phase history is the one thing that cannot be rebuilt
+/// from the output, so equal bits are the proof that it advanced as if the frames had been
+/// synthesised. The window right after the discard is short of the overlap-add the discarded
+/// frames would have added.
+#[test]
+fn discard_leaves_the_stream_as_process_would_a_window_on() {
+    let (length, hop, discarded) = (512, 128, 1_024);
+    let input = noise(40_000, 15);
+    for factor in [1.0, 1.5, 0.7] {
+        let make = || {
+            let mut vocoder = PhaseVocoder::<f64>::new(
+                ChannelCount::MONO,
+                geometry(length, hop, CosineWindow::HANN),
+            );
+            vocoder.seat();
+            vocoder.retarget(stretch(factor));
+            vocoder
+        };
+        let total = 6_000;
+        let run = |discard: bool| {
+            let mut vocoder = make();
+            let mut out = vec![0.0; total];
+            let needed = vocoder.input_needed(Samples::new(discarded)).get();
+            let first = if discard {
+                vocoder.discard(Planes::mono(&input[..needed]), Samples::new(discarded))
+            } else {
+                vocoder.process(
+                    Planes::mono(&input[..needed]),
+                    PlanesMut::mono(&mut out[..discarded]),
+                )
+            };
+            assert_eq!(first.produced.get(), discarded);
+            let rest = total - discarded;
+            let more = vocoder.input_needed(Samples::new(rest)).get();
+            let at = first.consumed.get();
+            let second = vocoder.process(
+                Planes::mono(&input[at..at + more]),
+                PlanesMut::mono(&mut out[discarded..]),
+            );
+            assert_eq!(second.produced.get(), rest);
+            (first, second, out)
+        };
+        let (kept_first, kept_second, kept) = run(false);
+        let (dropped_first, dropped_second, dropped) = run(true);
+        assert_eq!(dropped_first, kept_first, "stretch {factor}");
+        assert_eq!(dropped_second, kept_second, "stretch {factor}");
+        assert_eq!(
+            &dropped[discarded + length..],
+            &kept[discarded + length..],
+            "stretch {factor}"
+        );
+        let short = (discarded..discarded + length - hop)
+            .map(|n| (dropped[n] - kept[n]).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            short > 1e-3,
+            "stretch {factor}: the discarded frames left the overlap-add whole"
+        );
+    }
 }

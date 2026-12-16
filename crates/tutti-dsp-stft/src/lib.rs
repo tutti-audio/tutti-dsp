@@ -8,14 +8,26 @@
 //! - [`ColaGeometry`] is a geometry whose squared window is constant-overlap-add, which an
 //!   overlap-add synthesis needs to return its input. The conversion refuses the others with a
 //!   [`StftError`].
-//! - [`PhaseVocoder`] is the streaming phase vocoder of the chapter's "Time Scale Modification":
-//!   it lengthens or shortens its input by a [`StretchFactor`] without moving its pitch,
-//!   over any number of channels, pulled by its output. [`StretchFactor`] is what it is
-//!   retargeted with and [`StreamCounts`] what a call moved.
+//! - [`Stft`] is the streaming transform: analysis, a hook over the bins of each frame, and
+//!   synthesis, over any number of channels, pulled by its output. A hook that leaves the bins alone
+//!   returns the input one window late; a hook that changes them is a spectral effect (a gate, a
+//!   freeze, a denoiser, a channel vocoder). [`analyze`] is its one-shot form: the transform of
+//!   every frame of a signal, as a [`Grid`](tutti_spectrum::Grid) of the spectral views of
+//!   `tutti-spectrum`.
+//! - [`PhaseVocoder`] is the transform and a phase handling, the streaming phase vocoder of the
+//!   chapter's "Time Scale Modification": it lengthens or shortens its input by a
+//!   [`StretchFactor`](tutti_units::StretchFactor) without moving its pitch, with one phase
+//!   solution (identity phase locking, Laroche and Dolson) shared between the channels.
+//! - [`PitchShifter`] is a phase vocoder and a cubic read of its output
+//!   ([`cubic_hermite`](tutti_dsp_interpolation::cubic_hermite)): a shift by a [`PitchShift`] of up
+//!   to two octaves either way, independent of the stretch, so the two combine. It keeps `n` frames
+//!   in giving `n` out at any shift, with a fixed lead, and reports a total
+//!   [`latency`](PitchShifter::latency).
+//! - [`FftFloat`] is the one float bound of the generic types: `f32` or `f64`, sealed.
 //!
-//! A pitch shift is a time-scale modification followed by a resampling, and the resampling is the
-//! caller's (a `rubato` resampler, or `tutti-dsp-interpolation` for a cubic read): the vocoder
-//! changes the duration only.
+//! [`StreamCounts`] is what a call of a stream moved. Each stream ends at the last input frame:
+//! `flush` brings out the last window of it, and `seat` and `discard` start a stream on a signal's
+//! own history without the silence that leads a fresh one.
 //!
 //! The crate needs `std`: the FFT of `realfft` does.
 //!
@@ -25,10 +37,8 @@
 //!
 //! ```
 //! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
-//! use tutti_dsp_stft::{
-//!     ColaGeometry, HopSize, PhaseVocoder, StftGeometry, StretchFactor, WindowLength,
-//! };
-//! use tutti_units::{SampleRate, Samples};
+//! use tutti_dsp_stft::{ColaGeometry, HopSize, PhaseVocoder, StftGeometry, WindowLength};
+//! use tutti_units::{SampleRate, Samples, StretchFactor};
 //!
 //! let geometry = StftGeometry::new(
 //!     SampleRate::new(48_000.0).unwrap(),
@@ -50,14 +60,20 @@
 #![deny(missing_docs)]
 
 mod error;
+mod float;
 mod geometry;
-mod stretch;
+mod pitch;
+mod stft;
+#[cfg(test)]
+mod testing;
 mod vocoder;
 
 pub use error::StftError;
+pub use float::FftFloat;
 pub use geometry::{ColaGeometry, HopSize, StftGeometry, WindowLength};
-pub use stretch::StretchFactor;
-pub use vocoder::{PhaseVocoder, StreamCounts};
+pub use pitch::{PitchShift, PitchShifter};
+pub use stft::{Stft, StreamCounts, analyze};
+pub use vocoder::PhaseVocoder;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

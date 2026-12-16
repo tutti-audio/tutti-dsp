@@ -39,11 +39,11 @@ tutti-dsp-window = { path = "crates/tutti-dsp-window", version = "0.1.0" }
 tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same `tutti-units` revision, or its types do not unify.
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "88cfed802724378b9ed30380f09a0c05ad2c74a6", version = "0.1.0", default-features = false }
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "88cfed802724378b9ed30380f09a0c05ad2c74a6", version = "0.0.0" }
-tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "88cfed802724378b9ed30380f09a0c05ad2c74a6", version = "0.1.0", default-features = false }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "8dd5a51c3af652919b5c37c5414e8044bb4678af", version = "0.1.0", default-features = false }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "8dd5a51c3af652919b5c37c5414e8044bb4678af", version = "0.1.0", default-features = false }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.1.0", default-features = false }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.0.0" }
+tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.1.0", default-features = false }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "3bfd48292d778fe0c7a6364ae986742e4748df6c", version = "0.1.0", default-features = false }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "3bfd48292d778fe0c7a6364ae986742e4748df6c", version = "0.1.0", default-features = false }
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
 libm = "0.2.16"
 # The `Error` derive of the crates' error types, with core's `Error`.
@@ -60,6 +60,7 @@ criterion = "0.8.2"
 # The real-input FFT, with the normal planner: a dependency of `tutti-dsp-stft`, and the reference
 # transform of the spectral tests of the crates that check a spectrum.
 realfft = "3.5.1"
-# The FFT under `realfft`: `FftNum`, the float bound of a transform, which the public APIs of
-# `tutti-dsp-fir` (behind `fft`) and `tutti-dsp-stft` expose, at the version `realfft` builds on.
+# The FFT under `realfft`: `FftNum`, the float bound of a transform, which the public API of
+# `tutti-dsp-fir` (behind `fft`) exposes and the sealed `FftFloat` of `tutti-dsp-stft` implies, at
+# the version `realfft` builds on.
 rustfft = "6.4.1"

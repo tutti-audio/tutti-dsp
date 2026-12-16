@@ -5,12 +5,20 @@
 
 The short-time Fourier transform (Julius O. Smith, *Spectral Audio Signal Processing*, chapters 8 to 11).
 
-`StftGeometry` is the window length, the hop size, the window and the sample rate of a transform, with the arithmetic of its frames and bins: the bin a frequency falls on, the frames over a signal, the gain the window leaves on a sinusoid. `ColaGeometry` is a geometry whose squared window is constant-overlap-add, which an overlap-add synthesis needs to return its input; the conversion refuses the others with a named `StftError`. `PhaseVocoder` is the streaming phase vocoder of "Time Scale Modification": it lengthens or shortens its input by a `StretchFactor` without moving its pitch, over any number of channels with one phase solution shared between them (identity phase locking), pulled by its output. At unity stretch it returns its input, one window late. A NaN or an infinity in the input reaches the output for the frames whose windows hold it and does not latch.
+`StftGeometry` is the window length, the hop size, the window and the sample rate of a transform, with the arithmetic of its frames and bins: the bin a frequency falls on, the frames over a signal, the gain the window leaves on a sinusoid. `ColaGeometry` is a geometry whose squared window is constant-overlap-add, which an overlap-add synthesis needs to return its input; the conversion refuses the others with a named `StftError`.
+
+`Stft` is the streaming transform of "Overlap-Add (OLA) STFT Processing": the analysis, a hook over the bins of each frame (a `GridViewMut` whose rows are the channels' `SpectrumMut`), and the synthesis, over any number of channels, pulled by its output. A hook that leaves the bins alone returns the input one window late; one that changes them is a spectral effect. `analyze` is its one-shot form, a `Grid` of the transform of every frame of a signal.
+
+`PhaseVocoder` is the transform and a phase handling, the streaming phase vocoder of "Time Scale Modification": it lengthens or shortens its input by a `StretchFactor` (of `tutti-units`) without moving its pitch, over any number of channels with one phase solution shared between them (identity phase locking), pulled by its output. At unity stretch it returns its input, one window late. A NaN or an infinity in the input reaches the output for the frames whose windows hold it and does not latch.
+
+`PitchShifter` is a phase vocoder and a cubic read of its output: a `PitchShift` of up to two octaves either way, independent of the stretch, so the two combine. Its stream is led with a fixed lead of silence, so the input it asks for is enough for the output it is given at any shift, however either control moves; `latency()` is the window and that lead, and is the delay of an impulse at no shift.
+
+`flush` brings out the last window of a stream, `seat` starts a stream on a signal's own history, and `discard` runs the frames of its ramp without the synthesis.
 
 ```rust
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
-use tutti_dsp_stft::{ColaGeometry, HopSize, PhaseVocoder, StftGeometry, StretchFactor, WindowLength};
-use tutti_units::{SampleRate, Samples};
+use tutti_dsp_stft::{ColaGeometry, HopSize, PhaseVocoder, StftGeometry, WindowLength};
+use tutti_units::{SampleRate, Samples, StretchFactor};
 
 let geometry = StftGeometry::new(
     SampleRate::new(48_000.0).unwrap(),
@@ -28,9 +36,7 @@ let counts = vocoder.process(Planes::mono(&source), PlanesMut::mono(&mut out));
 assert_eq!((counts.consumed.get(), counts.produced.get()), (needed, 512));
 ```
 
-A pitch shift is a time-scale modification followed by a resampling, and the resampling is the caller's.
-
-The crate needs `std`, because the FFT of [`realfft`](https://crates.io/crates/realfft) and [`rustfft`](https://crates.io/crates/rustfft) does; it has no `unsafe` and builds for `wasm32-unknown-unknown`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-spectrum` (in the same repository) and `tutti-dsp-window`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+The crate needs `std`, because the FFT of [`realfft`](https://crates.io/crates/realfft) and [`rustfft`](https://crates.io/crates/rustfft) does; it has no `unsafe` and builds for `wasm32-unknown-unknown`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-spectrum` (in the same repository), `tutti-dsp-window` and `tutti-dsp-interpolation`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Minimum Rust version
 

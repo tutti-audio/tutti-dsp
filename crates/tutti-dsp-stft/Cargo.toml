@@ -3,11 +3,11 @@ name = "tutti-dsp-stft"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "The short-time Fourier transform: the geometry of a window and a hop (constant overlap-add) and a streaming phase vocoder for time-scale modification"
+description = "The short-time Fourier transform: the geometry of a window and a hop (constant overlap-add), a streaming transform with a hook over the bins of each frame, the phase vocoder for time-scale modification, and a pitch shifter"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "stft", "phase-vocoder", "time-stretch"]
+keywords = ["audio", "dsp", "stft", "phase-vocoder", "pitch-shift"]
 categories = ["multimedia::audio"]
 exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 
@@ -25,10 +25,12 @@ tutti-buffers.workspace = true
 tutti-spectrum.workspace = true
 # `CosineWindow` and `Window`: the shape of the analysis and synthesis window.
 tutti-dsp-window.workspace = true
+# `cubic_hermite`, the read of the pitch shifter's finished output between its frames.
+tutti-dsp-interpolation.workspace = true
 # The real-input FFT of one frame.
 realfft.workspace = true
-# `FftNum`, the bound of the float `PhaseVocoder` is generic over. No part of the crate plans a
-# complex transform or splits one, so nothing else of it is named.
+# `FftNum`, which the sealed `FftFloat` the crate's types are generic over implies. No part of
+# the crate plans a complex transform or splits one, so nothing else of it is named.
 rustfft.workspace = true
 # `atan2`, `sin`, `cos` and `round` of the phase solution, pure Rust so a result does not depend on
 # the platform's C math library.

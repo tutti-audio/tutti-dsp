@@ -1,0 +1,298 @@
+use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_dsp_fixtures::{assert_close, noise};
+use tutti_dsp_window::{CosineWindow, Window};
+use tutti_spectrum::{ColumnIndex, FrameCount};
+use tutti_units::{Hz, SampleRate, Samples};
+
+use super::*;
+use crate::testing::RATE;
+use crate::{HopSize, WindowLength};
+
+fn geometry(length: usize, hop: usize, window: CosineWindow) -> StftGeometry {
+    StftGeometry::new(
+        SampleRate::new(RATE).unwrap(),
+        WindowLength::new(Samples::new(length)).unwrap(),
+        HopSize::new(Samples::new(hop)).unwrap(),
+    )
+    .with_window(window)
+}
+
+fn cola(length: usize, hop: usize, window: CosineWindow) -> ColaGeometry {
+    ColaGeometry::try_from(geometry(length, hop, window)).unwrap()
+}
+
+/// Runs `input` through `stft` with `hook`, `block` frames at a time, until `frames` output frames
+/// are written.
+fn run<F: FftFloat>(
+    stft: &mut Stft<F>,
+    input: &[F],
+    frames: usize,
+    block: usize,
+    mut hook: impl FnMut(FrameIndex, GridViewMut<'_, Complex<F>, Bin>),
+) -> Vec<F> {
+    let mut output = vec![F::ZERO; frames];
+    let mut taken = 0;
+    for chunk in output.chunks_mut(block) {
+        let needed = stft.input_needed(Samples::new(chunk.len())).get();
+        let end = (taken + needed).min(input.len());
+        let counts = stft.process(
+            Planes::mono(&input[taken..end]),
+            PlanesMut::mono(chunk),
+            &mut hook,
+        );
+        taken += counts.consumed.get();
+    }
+    output
+}
+
+/// A bin-centre sine of `bin` over `frames` frames: `sin(2 pi bin n / length)`.
+fn centred(frames: usize, bin: usize, length: usize) -> Vec<f64> {
+    (0..frames)
+        .map(|n| (std::f64::consts::TAU * (bin * n) as f64 / length as f64).sin())
+        .collect()
+}
+
+/// The identity hook is Smith's overlap-add: analysis then synthesis returns the input after the
+/// latency, for every window at its own overlap, in `f64` to `1e-10` and `f32` to `5e-5`. The
+/// hook is called once per frame with the indices in order from zero, and sees one row per channel
+/// of `bins` bins.
+#[test]
+fn the_identity_hook_returns_the_input_after_the_latency() {
+    let length = 256;
+    let input = noise(3_000, 1);
+    let narrow: Vec<f32> = input.iter().map(|&x| x as f32).collect();
+    for window in [
+        CosineWindow::RECTANGULAR,
+        CosineWindow::HANN,
+        CosineWindow::HAMMING,
+        CosineWindow::BLACKMAN,
+    ] {
+        let hop = length / window.cola_overlap();
+        let geometry = cola(length, hop, window);
+        let mut stft = Stft::<f64>::new(ChannelCount::MONO, geometry);
+        let latency = stft.latency().samples().get();
+        assert_eq!(latency, length);
+        let mut seen = 0;
+        let output = run(&mut stft, &input, input.len(), 100, |index, spectra| {
+            assert_eq!(index, FrameIndex::new(seen));
+            assert_eq!(spectra.frames(), FrameCount::new(1));
+            assert_eq!(spectra.columns(), geometry.geometry().bins());
+            seen += 1;
+        });
+        assert_close(&output[latency..], &input[..input.len() - latency], 1e-10);
+        assert!(seen >= (input.len() - length) / hop, "{seen} frames");
+
+        let mut stft = Stft::<f32>::new(ChannelCount::MONO, geometry);
+        let output = run(&mut stft, &narrow, narrow.len(), 100, |_, _| {});
+        assert_close(&output[latency..], &narrow[..narrow.len() - latency], 5e-5);
+    }
+}
+
+/// A hook that zeroes one bin removes that frequency to a stated attenuation. A Hann window at a
+/// quarter hop spreads a bin-centre sine over three bins: `A / 2` on the centre and `-A / 4` on
+/// each side (the window's transform at 0 and +-1). Zeroing the centre keeps the sides, which the
+/// synthesis window and the overlap-add (squared window sum 1.5 at this hop) turn into a sine of
+/// `1 / 3` the amplitude, in phase: `-9.5 dB`. A sine twenty bins away is untouched, and zeroing the
+/// three bins removes the first altogether (to the rounding of the transform).
+#[test]
+fn a_hook_that_zeroes_one_bin_attenuates_that_frequency_to_a_third() {
+    let (length, hop) = (512, 128);
+    let (low, high) = (40, 100);
+    let frames = 6_000;
+    let sum: Vec<f64> = centred(frames, low, length)
+        .iter()
+        .zip(centred(frames, high, length))
+        .map(|(a, b)| a + 0.5 * b)
+        .collect();
+    let steady = 4 * length..frames - 2 * length;
+    let render = |zeroed: &[usize]| {
+        let mut stft = Stft::<f64>::new(ChannelCount::MONO, cola(length, hop, CosineWindow::HANN));
+        let latency = stft.latency().samples().get();
+        let output = run(&mut stft, &sum, frames, 256, |_, mut spectra| {
+            for mut row in spectra.rows_mut() {
+                for &bin in zeroed {
+                    row[ColumnIndex::new(bin)] = Complex::new(0.0, 0.0);
+                }
+            }
+        });
+        output[latency..].to_vec()
+    };
+    let delayed = |signal: Vec<f64>, gain: f64| -> Vec<f64> {
+        signal.into_iter().map(|x| x * gain).collect()
+    };
+    let high_tone = centred(frames, high, length);
+    let low_tone = centred(frames, low, length);
+
+    let one = render(&[low]);
+    let expected: Vec<f64> = delayed(low_tone.clone(), 1.0 / 3.0)
+        .iter()
+        .zip(delayed(high_tone.clone(), 0.5))
+        .map(|(a, b)| a + b)
+        .collect();
+    let range = steady.start..steady.end - length;
+    assert_close(&one[range.clone()], &expected[range.clone()], 1e-9);
+
+    let three = render(&[low - 1, low, low + 1]);
+    let expected = delayed(high_tone, 0.5);
+    assert_close(&three[range.clone()], &expected[range], 1e-9);
+}
+
+/// `analyze` is the transform of each frame: a bin-centre sine reads `A / 2` times the geometry's
+/// gain on its bin, with the phase of the sine less a quarter turn, and a sine well away from the
+/// bin leaves only the window's sidelobes (under 1e-3 of the peak at 20 bins for Hann). The grid
+/// has `frames_for` rows of `bins` columns, the first frame at sample 0.
+#[test]
+fn analyze_reads_a_sine_on_its_bin() {
+    let (length, hop, bin) = (512, 128, 37);
+    let geometry = geometry(length, hop, CosineWindow::HANN);
+    let amplitude = 0.7;
+    let phase = 0.4;
+    let signal: Vec<f64> = (0..3_000)
+        .map(|n| {
+            amplitude * (std::f64::consts::TAU * (bin * n) as f64 / length as f64 + phase).sin()
+        })
+        .collect();
+    let grid = analyze(geometry, &signal);
+    assert_eq!(grid.frames(), geometry.frames_for(Samples::new(3_000)));
+    assert_eq!(grid.columns(), geometry.bins());
+    let peak = amplitude / 2.0 * geometry.magnitude_gain();
+    for frame in grid.frames().indices() {
+        let row = grid.row(frame);
+        let at = row[ColumnIndex::new(bin)];
+        // A frame starts `hop * frame` into the sine, a phase of `tau bin hop frame / length`.
+        let turn = std::f64::consts::TAU * (bin * hop * frame.get()) as f64 / length as f64;
+        let want = phase + turn - std::f64::consts::FRAC_PI_2;
+        assert!((at.norm() - peak).abs() < 1e-9 * peak, "frame {frame}");
+        let off = (at.arg() - want + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+            - std::f64::consts::PI;
+        assert!(off.abs() < 1e-9, "frame {frame}: phase off by {off}");
+        assert!(row[ColumnIndex::new(bin + 20)].norm() < 1e-3 * peak);
+    }
+    assert_eq!(
+        analyze(geometry, &signal[..length - 1]).frames(),
+        FrameCount::new(0)
+    );
+}
+
+/// The last window of the input comes out of `flush`. At unity the frames that follow the last
+/// input are the input's own tail: the output of `process` is `n` frames and ends `latency` short
+/// of the input; the flush gives it, to the rounding of the transform, and what follows is silence.
+#[test]
+fn flush_gives_the_last_window_of_the_input() {
+    let (length, hop) = (256, 64);
+    let input = noise(2_000, 9);
+    let mut stft = Stft::<f64>::new(ChannelCount::MONO, cola(length, hop, CosineWindow::HANN));
+    let latency = stft.latency().samples().get();
+    let mut output = vec![0.0; input.len()];
+    let counts = stft.process(
+        Planes::mono(&input),
+        PlanesMut::mono(&mut output),
+        |_, _| {},
+    );
+    assert_eq!(counts.consumed.get(), input.len());
+    assert_eq!(counts.produced.get(), input.len());
+
+    let flush_len = stft.flush_len().get();
+    assert!(
+        flush_len >= latency,
+        "{flush_len} frames cannot hold a window"
+    );
+    let mut tail = vec![1.0; flush_len + 100];
+    let written = stft.flush(PlanesMut::mono(&mut tail), |_, _| {});
+    assert_eq!(written.get(), flush_len);
+    output.extend_from_slice(&tail[..flush_len]);
+    // Every input frame is out, the last window included.
+    assert_close(&output[latency..latency + input.len()], &input, 1e-10);
+    assert_close(
+        &output[latency + input.len()..],
+        &vec![0.0; flush_len - latency],
+        1e-10,
+    );
+    // Past what the silence completes, the output is silence.
+    assert!(tail[flush_len..].iter().all(|&y| y == 0.0));
+}
+
+/// A flush is the stream fed a window of silence: the frames it writes are those of a stream
+/// given the input and then that many zeros, bit for bit, whatever the cut.
+#[test]
+fn a_flush_is_the_stream_fed_silence() {
+    let input = noise(1_500, 4);
+    let make = || Stft::<f64>::new(ChannelCount::MONO, cola(256, 64, CosineWindow::HANN));
+    let mut flushed = make();
+    let mut head = vec![0.0; input.len()];
+    flushed.process(Planes::mono(&input), PlanesMut::mono(&mut head), |_, _| {});
+    let mut tail = vec![0.0; flushed.flush_len().get()];
+    flushed.flush(PlanesMut::mono(&mut tail), |_, _| {});
+
+    let mut padded = make();
+    let mut with_zeros = input.clone();
+    with_zeros.extend(std::iter::repeat_n(0.0, 256));
+    let mut whole = vec![0.0; head.len() + tail.len()];
+    padded.process(
+        Planes::mono(&with_zeros),
+        PlanesMut::mono(&mut whole),
+        |_, _| {},
+    );
+    assert_eq!(&whole[..head.len()], &head[..]);
+    assert_eq!(&whole[head.len()..], &tail[..]);
+}
+
+/// The hook of a stereo stream sees a row per channel, and a change to one row reaches that channel
+/// only.
+#[test]
+fn a_hook_sees_each_channel_in_its_own_row() {
+    let (length, hop) = (256, 64);
+    let width = ChannelCount::STEREO;
+    let frames = 2_000;
+    let left = noise(frames, 5);
+    let right = noise(frames, 6);
+    let planar: Vec<f64> = left.iter().chain(&right).copied().collect();
+    let mut stft = Stft::<f64>::new(width, cola(length, hop, CosineWindow::HANN));
+    let latency = stft.latency().samples().get();
+    let mut out = vec![0.0; 2 * frames];
+    let counts = stft.process(
+        Planes::new(&planar, width).unwrap(),
+        PlanesMut::new(&mut out, width).unwrap(),
+        |_, mut spectra| {
+            assert_eq!(spectra.frames(), FrameCount::new(2));
+            // Silence the right channel.
+            spectra
+                .row_mut(FrameIndex::new(1))
+                .fill(Complex::new(0.0, 0.0));
+        },
+    );
+    assert_eq!(counts.produced.get(), frames);
+    assert_close(&out[latency..frames], &left[..frames - latency], 1e-10);
+    assert!(out[frames..].iter().all(|y| y.abs() < 1e-12));
+    let _ = Hz::new(1.0);
+}
+
+/// `discard` hands the hook the frames `process` would: the same indices in order, and the same
+/// counts, with no output; a seated stream starts at the first input frame.
+#[test]
+fn discard_calls_the_hook_for_the_frames_process_would_run() {
+    let input = noise(4_000, 21);
+    let make = || {
+        let mut stft = Stft::<f64>::new(ChannelCount::MONO, cola(256, 64, CosineWindow::HANN));
+        stft.seat();
+        stft
+    };
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    let mut stft = make();
+    let mut out = vec![0.0; 1_000];
+    let first = stft.process(
+        Planes::mono(&input),
+        PlanesMut::mono(&mut out),
+        |index, _| {
+            kept.push(index.get());
+        },
+    );
+    let mut stft = make();
+    let second = stft.discard(Planes::mono(&input), Samples::new(1_000), |index, _| {
+        dropped.push(index.get());
+    });
+    assert_eq!(first, second);
+    assert_eq!(kept, dropped);
+    assert_eq!(kept, (0..kept.len()).collect::<Vec<_>>());
+    assert!(!kept.is_empty());
+}

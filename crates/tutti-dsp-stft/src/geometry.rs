@@ -244,6 +244,32 @@ impl TryFrom<StftGeometry> for ColaGeometry {
     }
 }
 
+impl ColaGeometry {
+    /// The geometry: the window length, the hop, the window and the sample rate.
+    #[must_use]
+    pub const fn geometry(self) -> StftGeometry {
+        self.0
+    }
+
+    /// The window length, in [`Samples`].
+    #[must_use]
+    pub const fn length(self) -> Samples {
+        self.0.length()
+    }
+
+    /// The hop, in [`Samples`]: a divisor of the length.
+    #[must_use]
+    pub const fn hop(self) -> Samples {
+        self.0.hop()
+    }
+}
+
+impl AsRef<StftGeometry> for ColaGeometry {
+    fn as_ref(&self) -> &StftGeometry {
+        &self.0
+    }
+}
+
 impl From<ColaGeometry> for StftGeometry {
     fn from(cola: ColaGeometry) -> Self {
         cola.0

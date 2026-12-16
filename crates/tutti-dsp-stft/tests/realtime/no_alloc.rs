@@ -1,15 +1,16 @@
-//! Everything a vocoder does after `new` allocates nothing: asking what a block needs, retargeting,
-//! streaming at every stretch (the frames, the phase solution, the transforms and the overlap-add),
-//! and resetting.
+//! Everything a vocoder, a shifter or a transform does after `new` allocates nothing: asking what a
+//! block needs, retargeting, streaming at every stretch and shift (the frames, the phase solution, the
+//! transforms and the overlap-add), the hook of a transform, flushing and resetting.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::noise;
 use tutti_dsp_stft::{
-    ColaGeometry, HopSize, PhaseVocoder, StftGeometry, StretchFactor, WindowLength,
+    ColaGeometry, FftFloat, HopSize, PhaseVocoder, PitchShift, PitchShifter, Stft, StftGeometry,
+    WindowLength,
 };
 use tutti_dsp_window::CosineWindow;
-use tutti_units::{SampleRate, Samples};
+use tutti_units::{SampleRate, Samples, StretchFactor};
 
 fn geometry() -> ColaGeometry {
     ColaGeometry::try_from(
@@ -23,7 +24,7 @@ fn geometry() -> ColaGeometry {
     .unwrap()
 }
 
-fn run<F: tutti_buffers::Float + rustfft::FftNum>(width: ChannelCount, convert: fn(f64) -> F) {
+fn run<F: FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
     let channels = width.count();
     let frames = 512;
     let mut vocoder = PhaseVocoder::<F>::new(width, geometry());
@@ -67,4 +68,111 @@ fn streaming_allocates_nothing_in_f32() {
 #[test]
 fn streaming_allocates_nothing_in_f64() {
     run::<f64>(ChannelCount::MONO, |x| x);
+}
+
+/// A shifter at every stretch and shift, with a reset between, and its flush.
+fn shifter<F: FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
+    let channels = width.count();
+    let frames = 512;
+    let mut shifter = PitchShifter::<F>::new(width, geometry());
+    let input: Vec<F> = (0..channels)
+        .flat_map(|c| noise(16 * frames, 60 + c as u64))
+        .map(convert)
+        .collect();
+    let mut output = vec![convert(0.0); channels * frames];
+    let mut total = 0usize;
+    assert_no_alloc(|| {
+        for (round, (factor, cents)) in [
+            (1.0, 0.0),
+            (0.5, 700.0),
+            (2.0, -1_200.0),
+            (4.0, 2_400.0),
+            (0.25, -2_400.0),
+            (1.3, 100.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            shifter.retarget(
+                StretchFactor::new(factor).unwrap(),
+                PitchShift::new(cents).unwrap(),
+            );
+            for _ in 0..4 {
+                let needed = shifter
+                    .input_needed(Samples::new(frames))
+                    .get()
+                    .min(16 * frames);
+                let planes = Planes::with_stride(
+                    &input,
+                    width,
+                    Samples::new(needed),
+                    Samples::new(16 * frames),
+                )
+                .unwrap();
+                let counts = shifter.process(planes, PlanesMut::new(&mut output, width).unwrap());
+                total += counts.produced.get();
+            }
+            if round == 2 {
+                shifter.reset();
+            }
+        }
+        let flush = shifter.flush_len().get().min(frames);
+        shifter.flush(PlanesMut::new(&mut output, width).unwrap());
+        total += flush;
+    });
+    assert!(total >= 6 * 4 * frames);
+}
+
+#[test]
+fn shifting_allocates_nothing_in_f32() {
+    shifter::<f32>(ChannelCount::STEREO, |x| x as f32);
+}
+
+#[test]
+fn shifting_allocates_nothing_in_f64() {
+    shifter::<f64>(ChannelCount::MONO, |x| x);
+}
+
+/// A transform with a hook that changes bins, its flush and its reset.
+#[test]
+fn transforming_allocates_nothing() {
+    let width = ChannelCount::STEREO;
+    let frames = 512;
+    let mut stft = Stft::<f32>::new(width, geometry());
+    let input: Vec<f32> = noise(2 * 4 * frames, 70)
+        .into_iter()
+        .map(|x| x as f32)
+        .collect();
+    let mut output = vec![0.0f32; 2 * frames];
+    let mut produced = 0usize;
+    assert_no_alloc(|| {
+        for round in 0..6 {
+            let planes = Planes::with_stride(
+                &input,
+                width,
+                Samples::new(frames),
+                Samples::new(4 * frames),
+            )
+            .unwrap();
+            let counts = stft.process(
+                planes,
+                PlanesMut::new(&mut output, width).unwrap(),
+                |_, mut spectra| {
+                    for mut row in spectra.rows_mut() {
+                        for bin in row.iter_mut().skip(100) {
+                            *bin *= 0.5;
+                        }
+                    }
+                },
+            );
+            produced += counts.produced.get();
+            if round == 3 {
+                stft.reset();
+            }
+        }
+        let needed = stft.input_needed(Samples::new(frames));
+        assert!(needed.get() <= 4 * frames);
+        stft.flush(PlanesMut::new(&mut output, width).unwrap(), |_, _| {});
+    });
+    assert_eq!(produced, 6 * frames);
 }

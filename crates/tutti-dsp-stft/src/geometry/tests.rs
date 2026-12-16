@@ -6,7 +6,6 @@ use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Hz, SampleRate, Samples};
 
 use super::*;
-use crate::StretchFactor;
 
 const RATE: f64 = 48_000.0;
 
@@ -26,8 +25,7 @@ const WINDOWS: [CosineWindow; 5] = [
     CosineWindow::BLACKMAN_HARRIS,
 ];
 
-/// A window length and a hop are at least one sample and never clamp; the stretch is within 0.25
-/// and 4 and never clamps.
+/// A window length and a hop are at least one sample and never clamp.
 #[test]
 fn the_range_checked_types_keep_the_range_checked_shape() {
     let samples = |n: usize| Samples::new(n);
@@ -42,12 +40,6 @@ fn the_range_checked_types_keep_the_range_checked_shape() {
         get: HopSize::get,
         valid: &[samples(1), samples(256)],
         invalid: &[samples(0)],
-    });
-    check_range_contract(&RangeContract {
-        new: StretchFactor::new,
-        get: StretchFactor::get,
-        valid: &[0.25, 1.0, 2.5, 4.0],
-        invalid: &[0.249, 4.001, 0.0, -1.0, f64::NAN, f64::INFINITY],
     });
 }
 

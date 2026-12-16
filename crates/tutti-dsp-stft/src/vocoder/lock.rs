@@ -6,9 +6,10 @@
 
 use core::f64::consts::TAU;
 
-use rustfft::FftNum;
-use tutti_buffers::Float;
-use tutti_spectrum::Complex;
+use tutti_spectrum::{Bin, Complex, GridViewMut};
+
+use crate::FftFloat;
+use crate::stft::FrameContext;
 
 /// How far under the channels' summed power the sum's power may fall before the reference follows
 /// the loudest channel instead: a sum 30 dB down (the channels within about 2.6 degrees of
@@ -16,7 +17,7 @@ use tutti_spectrum::Complex;
 const SUM_FLOOR: f64 = 1e-3;
 
 /// The phase of `z`, in radians.
-fn arg<F: Float + FftNum>(z: Complex<F>) -> f64 {
+fn arg<F: FftFloat>(z: Complex<F>) -> f64 {
     libm::atan2(z.im.into(), z.re.into())
 }
 
@@ -26,7 +27,7 @@ fn arg<F: Float + FftNum>(z: Complex<F>) -> f64 {
     clippy::eq_op,
     reason = "`x - x` is 0 for a finite `x` and NaN for a NaN or an infinity, the one test of is_finite"
 )]
-fn poison_of<F: Float + FftNum>(bin: Complex<F>) -> F {
+fn poison_of<F: FftFloat>(bin: Complex<F>) -> F {
     (bin.re - bin.re) + (bin.im - bin.im)
 }
 
@@ -45,7 +46,7 @@ fn wrapped(angle: f64) -> f64 {
 /// wrapped deviation of the measured one (the instantaneous frequency, Smith, "Phase Vocoder"),
 /// carried over the synthesis hop from the phase the output last carried. The lock spans channels:
 /// the rotation of bin `k` is one value for all channels.
-pub(super) struct PhaseLock<F: Float + FftNum> {
+pub(crate) struct PhaseLock<F: FftFloat> {
     /// The reference of the frame in hand.
     reference: Vec<Complex<F>>,
     /// The previous frame's reference.
@@ -62,9 +63,9 @@ pub(super) struct PhaseLock<F: Float + FftNum> {
     primed: bool,
 }
 
-impl<F: Float + FftNum> PhaseLock<F> {
+impl<F: FftFloat> PhaseLock<F> {
     /// A lock over spectra of `bins` bins, with no history.
-    pub(super) fn new(bins: usize) -> Self {
+    pub(crate) fn new(bins: usize) -> Self {
         let zero = Complex::new(F::ZERO, F::ZERO);
         Self {
             reference: vec![zero; bins],
@@ -78,22 +79,43 @@ impl<F: Float + FftNum> PhaseLock<F> {
     }
 
     /// Forgets every frame: the next one is adopted as it is.
-    pub(super) fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         let zero = Complex::new(F::ZERO, F::ZERO);
         self.previous.fill(zero);
         self.synthesized.fill(zero);
         self.primed = false;
     }
 
-    /// The rotation of every bin for the frame whose channel spectra are `spectra`.
+    /// Rotates the bins of every channel of the frame in hand so its partials continue where the
+    /// last frame's left off after the synthesis hop `hop`: the phase handling of the vocoder,
+    /// run as the hook of the transform.
+    pub(crate) fn rotate(
+        &mut self,
+        frame: &FrameContext,
+        mut spectra: GridViewMut<'_, Complex<F>, Bin>,
+        length: usize,
+        hop: usize,
+    ) {
+        let bins = spectra.columns().get();
+        let hops = frame.analysis_hop.map(|analysis| (analysis, hop));
+        let rotation = self.solve(spectra.as_mut_slice(), hops, length);
+        for row in spectra.as_mut_slice().chunks_exact_mut(bins) {
+            for (bin, &rotate) in row.iter_mut().zip(rotation) {
+                *bin = *bin * rotate;
+            }
+        }
+    }
+
+    /// The rotation of every bin for the frame whose channel spectra are `spectra`, one row of
+    /// bins per channel.
     ///
     /// `hops` is `(analysis, synthesis)`, the frame's measured step through the input and the step
     /// the output takes, for every frame after the first; `length` is the window length. A frame
     /// with a bin that is not finite is not solved: the lock forgets its history, so the NaN or
     /// infinity does not latch. No allocation.
-    pub(super) fn solve(
+    fn solve(
         &mut self,
-        spectra: &[Vec<Complex<F>>],
+        spectra: &[Complex<F>],
         hops: Option<(usize, usize)>,
         length: usize,
     ) -> &[Complex<F>] {
@@ -122,13 +144,14 @@ impl<F: Float + FftNum> PhaseLock<F> {
 
     /// The reference: the channel sum, or the loudest channel's bin where the sum cancels. Whether
     /// every bin it read is finite.
-    fn fold(&mut self, spectra: &[Vec<Complex<F>>]) -> bool {
+    fn fold(&mut self, spectra: &[Complex<F>]) -> bool {
+        let bins = self.reference.len();
         let floor = F::from_design(SUM_FLOOR);
         let mut poison = F::ZERO;
         for (k, reference) in self.reference.iter_mut().enumerate() {
             let mut sum = Complex::new(F::ZERO, F::ZERO);
             let (mut total, mut loudest, mut loudest_power) = (F::ZERO, 0, F::ZERO);
-            for (c, spectrum) in spectra.iter().enumerate() {
+            for (c, spectrum) in spectra.chunks_exact(bins).enumerate() {
                 let bin = spectrum[k];
                 let power = bin.norm_sqr();
                 poison += poison_of(bin);
@@ -141,7 +164,7 @@ impl<F: Float + FftNum> PhaseLock<F> {
             *reference = if sum.norm_sqr() >= floor * total {
                 sum
             } else {
-                spectra[loudest][k]
+                spectra[loudest * bins + k]
             };
         }
         for (power, reference) in self.power.iter_mut().zip(&self.reference) {
