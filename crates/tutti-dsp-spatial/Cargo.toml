@@ -1,0 +1,63 @@
+[package]
+name = "tutti-dsp-spatial"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Spatial audio: pan laws, mid/side and stereo width, polarity, distance with Doppler and air absorption, vector base amplitude panning, ambisonic encoding, rotation and decoding, and with the fft feature the binaural HRTF renderer and the matrix convolver"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "ambisonics", "vbap", "hrtf"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[features]
+# The binaural HRTF renderer and the matrix convolver. They run on `tutti-dsp-fir`'s partitioned
+# convolver, whose FFT is std only, so the feature makes the crate std.
+fft = ["dep:tutti-dsp-fir", "dep:rustfft"]
+
+[dependencies]
+# `Pan`, `Amplitude`, `Direction`, `Metres`, `Speed`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail`
+# and `Real`: the arguments and answers of a panner, a distance and an ambisonic coder.
+tutti-units.workspace = true
+# `ChannelCount`, `Block`, `BlockMismatch`, `AmbisonicFormat` and `SoundSystem`: what a processor reads,
+# writes and refuses, and the formats and layouts it is told by name.
+tutti-buffers.workspace = true
+# `Ramp`, `Lerp` and `WindowedSinc`: the controls a processor moves on ramps it owns, and the kernel
+# that brings a measured HRTF set to the rate it is played at.
+tutti-dsp-interpolation.workspace = true
+# `CosineWindow`, which a `WindowedSinc` is built with.
+tutti-dsp-window.workspace = true
+# `DelayLine`, `InterpolationMode` and `DELAY_SLEW`: the line a distance reads and the speed at
+# which its delay may move.
+tutti-dsp-delay-line.workspace = true
+# `OnePole` and `ring`: the air's low-pass and the frames it takes to fall.
+tutti-dsp-section.workspace = true
+# `TAIL_FLOOR`, the level a tail is measured to.
+tutti-dsp-lti.workspace = true
+# `Convolver` and `FilterPartitions`: the HRTF renderer and the matrix convolver are built on them.
+tutti-dsp-fir = { workspace = true, optional = true, features = ["fft"] }
+# `sin`, `cos`, `sqrt`, `asin` and `atan2` of the designs, pure Rust so a result does not depend on the
+# platform's C math library.
+libm.workspace = true
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+# `FftNum`, the bound a float must meet to be convolved, which `tutti-dsp-fir`'s signatures name.
+rustfft = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The seeded noise, the sine, the impulse and the comparison the tests share.
+tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (`ReferenceDistance`).
+tutti-test-support.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "spatial"
+harness = false

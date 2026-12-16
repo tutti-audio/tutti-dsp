@@ -1,0 +1,74 @@
+//! The ambisonic encoder, rotator and decoders run and retarget without allocating.
+
+use assert_no_alloc::assert_no_alloc;
+use tutti_buffers::{
+    AmbisonicFormat, AmbisonicOrder, Block, ChannelCount, Planes, PlanesMut, SoundSystem,
+};
+use tutti_dsp_spatial::{
+    AmbisonicDecoder, AmbisonicEncoder, AmbisonicRotator, Rotation, SpeakerLayout,
+};
+use tutti_units::{ArcDegrees, Azimuth, Direction, Elevation, Samples};
+
+const FRAMES: usize = 64;
+
+fn at(azimuth: f64) -> Direction {
+    Direction::new(Azimuth::new(azimuth), Elevation::new(10.0).unwrap())
+}
+
+#[test]
+fn the_ambisonic_coders_run_without_allocating() {
+    let order = AmbisonicOrder::new(3).unwrap();
+    let format = AmbisonicFormat::ambix(order);
+    let layout = SpeakerLayout::of_system(SoundSystem::Surround714).unwrap();
+    let mut encoder = AmbisonicEncoder::new(format, at(0.0), Samples::new(32)).unwrap();
+    let mut rotator = AmbisonicRotator::new(
+        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)),
+        Samples::new(32),
+    );
+    let rotations: Vec<Rotation> = (0..8)
+        .map(|k| {
+            Rotation::new(
+                order,
+                at(f64::from(k) * 40.0),
+                ArcDegrees::new(f64::from(k)),
+            )
+        })
+        .collect();
+    let decoders = [
+        AmbisonicDecoder::sampling(format, &layout).unwrap(),
+        AmbisonicDecoder::allrad(format, &layout).unwrap(),
+    ];
+    let mut input = [0.25f32; FRAMES];
+    input[5] = f32::NAN;
+    let mut field = [0.0f32; 16 * FRAMES];
+    let mut rotated = [0.0f32; 16 * FRAMES];
+    let mut feeds = [0.0f32; 11 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100usize {
+            encoder.retarget(at(round as f64 * 7.0));
+            let mut block = Block::new(
+                Planes::mono(&input),
+                PlanesMut::new(&mut field, format.channels()).unwrap(),
+            )
+            .unwrap();
+            encoder.process(&mut block).unwrap();
+            rotator.retarget(&rotations[round % 8]).unwrap();
+            let mut block = Block::new(
+                Planes::new(&field, format.channels()).unwrap(),
+                PlanesMut::new(&mut rotated, format.channels()).unwrap(),
+            )
+            .unwrap();
+            rotator.process(&mut block).unwrap();
+            for decoder in &decoders {
+                let mut block = Block::new(
+                    Planes::new(&rotated, format.channels()).unwrap(),
+                    PlanesMut::new(&mut feeds, ChannelCount::clamped(11)).unwrap(),
+                )
+                .unwrap();
+                decoder.process(&mut block).unwrap();
+            }
+        }
+        encoder.jump_to_target();
+        rotator.jump_to_target();
+    });
+}

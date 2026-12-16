@@ -1,0 +1,211 @@
+use tutti_buffers::{AmbisonicNormalization, AmbisonicOrder, AmbisonicOrdering, Planes, PlanesMut};
+use tutti_dsp_fixtures::{assert_close, noise};
+use tutti_units::{Azimuth, Elevation};
+
+use super::*;
+use crate::testing::render;
+
+fn format(order: u8) -> AmbisonicFormat {
+    AmbisonicFormat::ambix(AmbisonicOrder::new(order).unwrap())
+}
+
+fn at(azimuth: f64, elevation: f64) -> Direction {
+    Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
+}
+
+fn directions() -> Vec<Direction> {
+    let mut all = vec![
+        at(0.0, 0.0),
+        at(90.0, 0.0),
+        at(0.0, 90.0),
+        at(-135.0, -40.0),
+    ];
+    for (i, &v) in noise(40, 9).iter().enumerate().step_by(2) {
+        all.push(at(v * 180.0, noise(40, 9)[i + 1] * 89.0));
+    }
+    all
+}
+
+/// The AmbiX paper's table of the real spherical harmonics in SN3D and ACN order up to third order, as
+/// closed forms of the azimuth `phi` and the elevation `theta`.
+fn table(phi: f64, theta: f64) -> [f64; 16] {
+    let (sp, cp, s2p, c2p) = (phi.sin(), phi.cos(), (2.0 * phi).sin(), (2.0 * phi).cos());
+    let (s3p, c3p) = ((3.0 * phi).sin(), (3.0 * phi).cos());
+    let (st, ct) = (theta.sin(), theta.cos());
+    let r3 = 3.0f64.sqrt();
+    [
+        1.0,
+        sp * ct,
+        st,
+        cp * ct,
+        r3 / 2.0 * s2p * ct * ct,
+        r3 / 2.0 * sp * (2.0 * theta).sin(),
+        0.5 * (3.0 * st * st - 1.0),
+        r3 / 2.0 * cp * (2.0 * theta).sin(),
+        r3 / 2.0 * c2p * ct * ct,
+        (5.0f64 / 8.0).sqrt() * s3p * ct.powi(3),
+        (15.0f64).sqrt() / 2.0 * s2p * st * ct * ct,
+        (3.0f64 / 8.0).sqrt() * sp * ct * (5.0 * st * st - 1.0),
+        0.5 * st * (5.0 * st * st - 3.0),
+        (3.0f64 / 8.0).sqrt() * cp * ct * (5.0 * st * st - 1.0),
+        (15.0f64).sqrt() / 2.0 * c2p * st * ct * ct,
+        (5.0f64 / 8.0).sqrt() * c3p * ct.powi(3),
+    ]
+}
+
+/// The harmonics are the AmbiX table's, channel by channel, to third order, in SN3D.
+#[test]
+fn the_harmonics_are_the_ambix_table_in_sn3d() {
+    for d in directions() {
+        let want = table(d.azimuth.to_radians().get(), d.elevation.to_radians().get());
+        let got = Harmonics::new(format(3), d).unwrap();
+        assert_close(got.as_slice(), &want, 1e-12);
+    }
+}
+
+/// A lower order is the first channels of a higher one.
+#[test]
+fn a_lower_order_is_the_start_of_a_higher_one() {
+    for d in directions() {
+        let full = Harmonics::new(format(3), d).unwrap();
+        for order in 0..3u8 {
+            let low = Harmonics::new(format(order), d).unwrap();
+            assert_eq!(low.as_slice(), &full.as_slice()[..low.as_slice().len()]);
+        }
+    }
+}
+
+/// N3D is SN3D times `sqrt(2n + 1)` in degree `n`.
+#[test]
+fn n3d_is_sn3d_scaled_by_the_root_of_the_degree() {
+    let n3d = AmbisonicFormat::new(
+        AmbisonicOrder::new(3).unwrap(),
+        AmbisonicOrdering::Acn,
+        AmbisonicNormalization::N3d,
+    );
+    for d in directions() {
+        let sn3d = Harmonics::new(format(3), d).unwrap();
+        let scaled = Harmonics::new(n3d, d).unwrap();
+        for (acn, (a, b)) in sn3d.as_slice().iter().zip(scaled.as_slice()).enumerate() {
+            let n = f64::from(degree_of(acn));
+            assert!(
+                (b - a * (2.0 * n + 1.0).sqrt()).abs() < 1e-12,
+                "channel {acn}"
+            );
+        }
+    }
+}
+
+/// In SN3D the squares of a degree's channels sum to 1 for a plane wave from anywhere (the addition
+/// theorem, `Σ_m Y_nm(d)² = P_n(1) = 1`); in N3D they sum to `2n + 1`.
+#[test]
+fn a_degrees_squares_sum_to_one_in_sn3d() {
+    for d in directions() {
+        let h = Harmonics::new(format(3), d).unwrap();
+        for n in 0..=3usize {
+            let sum: f64 = h.as_slice()[n * n..(n + 1) * (n + 1)]
+                .iter()
+                .map(|y| y * y)
+                .sum();
+            assert!((sum - 1.0).abs() < 1e-12, "degree {n}: {sum}");
+        }
+    }
+}
+
+/// The formats this crate does not code are refused by name.
+#[test]
+fn a_format_that_is_not_acn_with_sn3d_or_n3d_is_refused() {
+    let order = AmbisonicOrder::new(1).unwrap();
+    for format in [
+        AmbisonicFormat::fuma(order),
+        AmbisonicFormat::new(order, AmbisonicOrdering::Acn, AmbisonicNormalization::MaxN),
+        AmbisonicFormat::new(order, AmbisonicOrdering::FuMa, AmbisonicNormalization::Sn3d),
+    ] {
+        let err = Harmonics::new(format, at(0.0, 0.0)).unwrap_err();
+        assert_eq!(err.ordering, format.ordering());
+        assert!(AmbisonicEncoder::new(format, at(0.0, 0.0), Samples::new(8)).is_err());
+    }
+}
+
+fn encode(encoder: &mut AmbisonicEncoder, input: &[f64], cut: usize) -> Vec<f64> {
+    render(
+        ChannelCount::MONO,
+        encoder.format().channels(),
+        input,
+        cut,
+        |b| encoder.process(b),
+    )
+}
+
+/// A plane wave `x(t)` from a direction is `x(t) Y_c(d)` in channel `c`, to third order, in both
+/// scalings: the encoder's output against the table.
+#[test]
+fn a_plane_wave_encodes_to_its_signal_times_the_harmonics() {
+    let signal = noise(200, 4);
+    for d in directions() {
+        let mut encoder = AmbisonicEncoder::new(format(3), d, Samples::new(16)).unwrap();
+        let out = encode(&mut encoder, &signal, 200);
+        let want = table(d.azimuth.to_radians().get(), d.elevation.to_radians().get());
+        for (c, y) in want.iter().enumerate() {
+            let expected: Vec<f64> = signal.iter().map(|x| x * y).collect();
+            assert_close(&out[c * 200..(c + 1) * 200], &expected, 1e-12);
+        }
+    }
+}
+
+/// A new direction glides: at step `k` of `n` the gains are `from + (to - from) k / n`, and the glide
+/// lands on the harmonics of the new direction.
+#[test]
+fn the_gains_glide_linearly_and_land_on_the_new_harmonics() {
+    let (a, b) = (at(0.0, 0.0), at(90.0, 30.0));
+    let mut encoder = AmbisonicEncoder::new(format(1), a, Samples::new(10)).unwrap();
+    encoder.retarget(b);
+    let out = encode(&mut encoder, &[1.0; 20], 20);
+    let (from, to) = (
+        Harmonics::new(format(1), a).unwrap(),
+        Harmonics::new(format(1), b).unwrap(),
+    );
+    for c in 0..4 {
+        for k in 1..=10usize {
+            let want =
+                from.as_slice()[c] + (to.as_slice()[c] - from.as_slice()[c]) * k as f64 / 10.0;
+            assert!(
+                (out[c * 20 + k - 1] - want).abs() < 1e-12,
+                "channel {c} step {k}"
+            );
+        }
+        assert!((out[c * 20 + 19] - to.as_slice()[c]).abs() < 1e-12);
+    }
+}
+
+/// Any cut of the stream renders the same bits, through a glide.
+#[test]
+fn any_cut_renders_the_same_bits() {
+    let signal = noise(500, 8);
+    let run = |cut| {
+        let mut encoder =
+            AmbisonicEncoder::new(format(3), at(10.0, 5.0), Samples::new(200)).unwrap();
+        encoder.retarget(at(-120.0, 50.0));
+        encode(&mut encoder, &signal, cut)
+    };
+    let whole = run(500);
+    for cut in [1, 63, 64, 65, 250] {
+        assert_eq!(run(cut), whole, "cut {cut}");
+    }
+}
+
+/// A block of another shape is refused before the glide moves.
+#[test]
+fn a_wrong_block_is_refused() {
+    let mut encoder = AmbisonicEncoder::new(format(1), at(0.0, 0.0), Samples::new(8)).unwrap();
+    encoder.retarget(at(90.0, 0.0));
+    let input = [1.0f64; 8];
+    let mut output = [0.0f64; 8 * 3];
+    let mut block = Block::new(
+        Planes::mono(&input),
+        PlanesMut::new(&mut output, ChannelCount::from_count(3)).unwrap(),
+    )
+    .unwrap();
+    assert!(encoder.process(&mut block).is_err());
+    assert_eq!(output, [0.0; 24]);
+}

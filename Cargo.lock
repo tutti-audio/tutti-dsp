@@ -952,6 +952,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-spatial"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "criterion",
+ "libm",
+ "rustfft",
+ "thiserror",
+ "tutti-buffers",
+ "tutti-dsp-delay-line",
+ "tutti-dsp-fir",
+ "tutti-dsp-fixtures",
+ "tutti-dsp-interpolation",
+ "tutti-dsp-lti",
+ "tutti-dsp-section",
+ "tutti-dsp-window",
+ "tutti-test-support",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-stft"
 version = "0.1.0"
 dependencies = [

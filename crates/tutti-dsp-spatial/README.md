@@ -1,0 +1,37 @@
+# tutti-dsp-spatial
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+
+Spatial audio: panning, distance and ambisonics.
+
+- `PanLaw` and `pan_gains` place a mono source between two speakers by a constant-amplitude or a constant-power law. `MidSide` codes a left/right pair, `StereoWidening` scales its side, and `Polarity` inverts channels.
+- `Distance` hears a source through the time its sound takes, the level it loses (6 dB a doubling) and, if asked, the highs the air takes. Moving it is the Doppler effect: the pitch is `c / (c ± v)`, and the fastest the delay may move is a setting.
+- `SpeakerLayout` cuts speakers into pairs or triplets and gives the `VbapGains` that pan a source to a direction (vector base amplitude panning, Pulkki 1997), at unit power.
+- `AmbisonicEncoder`, `AmbisonicRotator` and `AmbisonicDecoder` (sampling and all-round) code a source into the spherical harmonics of its direction, turn the sound field and decode it to a layout, in the AmbiX convention: ACN order, SN3D or N3D scaling.
+- With the `fft` feature (which makes the crate `std`), `HrtfSet` and `HrtfBinaural` render a mono source at a direction through measured head-related impulse responses with the partitioned convolver of `tutti-dsp-fir`, and `MatrixConvolver` is a matrix of such convolutions, true stereo or ambisonics to the ears.
+
+```rust
+use tutti_dsp_spatial::{PanLaw, SpeakerLayout, pan_gains};
+use tutti_units::{Azimuth, Direction, Elevation, Pan};
+
+// A constant-power pan: the centre is 3 dB down on each side.
+let (left, right) = pan_gains::<f64>(Pan::default(), PanLaw::Sine);
+assert!((left * left + right * right - 1.0).abs() < 1e-12);
+
+// A source at 10 degrees between a stereo pair at plus and minus 30.
+let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+let stereo = SpeakerLayout::new(&[at(30.0), at(-30.0)]).unwrap();
+let gains = stereo.gains(at(10.0)).unwrap();
+assert!(gains.as_slice()[0] > gains.as_slice()[1]); // nearer the left speaker
+```
+
+Every processor allocates when it is built and nothing after that. A direction, a gain or a rotation moves on a glide the processor owns, read in closed form from the frame, so any cut of the stream into blocks renders the same bits.
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

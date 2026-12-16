@@ -1,0 +1,436 @@
+//! [`HrtfSet`] and [`HrtfBinaural`]: a mono source heard at a direction through the head-related
+//! impulse responses measured around a head.
+//!
+//! The response of each ear to a source at a direction is a head-related impulse response (HRIR); its
+//! Fourier transform is the head-related transfer function (HRTF). A set holds the pair measured at
+//! each of a number of directions. A source between them is heard through a blend of the responses at
+//! the vertices of the pair or triplet it lies in, with the coordinates of the direction in that base
+//! scaled to sum to 1 (the base of [`SpeakerLayout`]: the facets of the convex hull of the measured
+//! directions). Convolution is linear, so the blend of the responses is the blend of the convolutions:
+//! `x * (Σ w_k h_k) = Σ w_k (x * h_k)`.
+
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use rustfft::FftNum;
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, Sample};
+use tutti_dsp_fir::{Convolver, ConvolverError, FilterPartitions};
+use tutti_dsp_interpolation::{Ramp, WindowedSinc, lerp};
+use tutti_dsp_window::CosineWindow;
+use tutti_units::{Direction, Latency, SampleRate, Samples, Tail};
+
+use crate::matrix_convolver::{CHUNK, run};
+use crate::speaker_layout::{LayoutError, SpeakerLayout, UncoveredDirection};
+
+/// The zero crossings of the sinc each side of its centre that bring a response to another rate.
+const CROSSINGS: f64 = 16.0;
+
+/// The responses of the two ears measured at one direction, as the samples of the format they were
+/// stored in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HrtfMeasurement<'a, S: Sample> {
+    /// Where the source was, from the listener.
+    pub direction: Direction,
+    /// The response of the left ear.
+    pub left: &'a [S],
+    /// The response of the right ear.
+    pub right: &'a [S],
+}
+
+/// A set of responses that cannot be rendered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HrtfError {
+    /// The directions are not a layout.
+    #[error("the measured directions are not a layout: {0}")]
+    Layout(#[from] LayoutError),
+    /// A response is not as long as the first.
+    #[error(
+        "measurement {measurement} has a response of {found} frames, but the first has {expected}"
+    )]
+    Length {
+        /// The measurement.
+        measurement: usize,
+        /// The first response's length.
+        expected: usize,
+        /// The length found.
+        found: usize,
+    },
+    /// The responses have no frames.
+    #[error("the responses have no frames")]
+    Empty,
+    /// A response holds a NaN or an infinity.
+    #[error("measurement {measurement} holds a sample that is not finite")]
+    NotFinite {
+        /// The measurement.
+        measurement: usize,
+    },
+    /// The convolution of a response could not be set up.
+    #[error("the responses cannot be convolved: {0}")]
+    Convolver(#[from] ConvolverError),
+}
+
+/// A response `ir` measured at `from` read at `to`: the band-limited interpolation `y(t) = Σ x[m]
+/// w(t - m)` at the output frames' positions (Julius O. Smith, *Physical Audio Signal Processing*,
+/// "Windowed Sinc Interpolation"), with the kernel's cutoff at the lower Nyquist so a response brought
+/// to a lower rate is band-limited first. The length scales with the rates, rounded up.
+fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
+    if from == to {
+        return ir.to_vec();
+    }
+    let ratio = to.get() / from.get();
+    let Some(kernel) = WindowedSinc::new(ratio.min(1.0), CROSSINGS, CosineWindow::BLACKMAN) else {
+        return ir.to_vec();
+    };
+    let reach = kernel.half_width();
+    let frames = libm::ceil(ir.len() as f64 * ratio) as usize;
+    (0..frames)
+        .map(|j| {
+            let t = j as f64 / ratio;
+            let first = libm::ceil(t - reach).max(0.0) as usize;
+            let last = (libm::floor(t + reach) as usize).min(ir.len().saturating_sub(1));
+            // The kernel is normalised for a cutoff at or under 1 in input samples, and a lower rate
+            // has narrowed it by `ratio`: the sum is the interpolation at the input's rate.
+            (first..=last)
+                .map(|m| ir[m] * kernel.weight(t - m as f64))
+                .sum::<f64>()
+        })
+        .collect()
+}
+
+/// The impulse responses of both ears at each of a set of directions, transformed for convolution at
+/// the rate they are played at and shared by every [`HrtfBinaural`] built from it.
+///
+/// A set is built on the control side: it holds the partitioned spectra of every response
+/// (`FilterPartitions` of `tutti-dsp-fir`, zero latency), and the [`SpeakerLayout`] of the measured
+/// directions that finds the base a source lies in.
+#[derive(Debug)]
+pub struct HrtfSet<F: FftNum> {
+    layout: SpeakerLayout,
+    /// The left and right spectra of each measurement.
+    ears: Box<[[Arc<FilterPartitions<F>>; 2]]>,
+    len: usize,
+}
+
+impl<F: Float + FftNum> HrtfSet<F> {
+    /// The set of `measurements`, taken at `measured` and brought to `rate` by windowed-sinc
+    /// interpolation when the two differ, each response cut into partitions of `partition` frames (the
+    /// first `partition` taps run as a direct filter, so the render has no latency).
+    ///
+    /// A smaller partition costs more transforms per frame and a larger one more direct
+    /// multiply-adds; HRIRs are a few hundred frames long, for which 64 is a fair split.
+    ///
+    /// # Errors
+    ///
+    /// [`HrtfError`] when the directions are not a layout, a response is empty, not as long as the
+    /// first or not finite, or the partition is not one the convolver takes.
+    pub fn new<S: Sample>(
+        measurements: &[HrtfMeasurement<'_, S>],
+        measured: SampleRate,
+        rate: SampleRate,
+        partition: Samples,
+    ) -> Result<Self, HrtfError> {
+        let directions: Vec<Direction> = measurements.iter().map(|m| m.direction).collect();
+        let layout = SpeakerLayout::new(&directions)?;
+        let expected = measurements[0].left.len();
+        if expected == 0 {
+            return Err(HrtfError::Empty);
+        }
+        let mut ears = Vec::with_capacity(measurements.len());
+        let mut len = 0;
+        for (measurement, m) in measurements.iter().enumerate() {
+            let mut pair = Vec::with_capacity(2);
+            for ir in [m.left, m.right] {
+                if ir.len() != expected {
+                    return Err(HrtfError::Length {
+                        measurement,
+                        expected,
+                        found: ir.len(),
+                    });
+                }
+                let samples: Vec<f64> = ir.iter().map(|s| s.to_f64()).collect();
+                if samples.iter().any(|s| !s.is_finite()) {
+                    return Err(HrtfError::NotFinite { measurement });
+                }
+                let samples = resample(&samples, measured, rate);
+                len = samples.len();
+                pair.push(Arc::new(FilterPartitions::zero_latency(
+                    &Planes::mono(&samples),
+                    partition,
+                )?));
+            }
+            let right = pair.pop();
+            let left = pair.pop();
+            if let (Some(left), Some(right)) = (left, right) {
+                ears.push([left, right]);
+            }
+        }
+        Ok(Self {
+            layout,
+            ears: ears.into_boxed_slice(),
+            len,
+        })
+    }
+
+    /// The number of measured directions.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.ears.len()
+    }
+
+    /// Whether the set has no measurement: never, a set has at least one.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ears.is_empty()
+    }
+
+    /// The frames of a response at the rate they are played at.
+    #[must_use]
+    pub fn response_len(&self) -> Samples {
+        Samples::new(self.len)
+    }
+
+    /// The layout of the measured directions.
+    #[must_use]
+    pub fn layout(&self) -> &SpeakerLayout {
+        &self.layout
+    }
+}
+
+/// A measurement's two convolvers, and whether they have heard the input of the last
+/// [`history`](HrtfBinaural) frames.
+#[derive(Debug)]
+struct Voice<F: FftNum> {
+    ears: [Convolver<F>; 2],
+    /// Whether the convolvers hold the input up to now, so their output is the convolution.
+    warm: bool,
+}
+
+/// A mono source at a direction, heard through an [`HrtfSet`]: the input convolved with the response of
+/// each ear at the direction, the blend of the responses of the measurements around it.
+///
+/// **Direction.** [`retarget`](Self::retarget) finds the base (a pair or triplet of measurements) the
+/// direction lies in and aims at the weights of its vertices, which glide there from the weights in
+/// force over the `steps` the renderer was built with: the output is the sum over the vertices of the
+/// vertex's convolution times its weight, so the output moves from one filter to the next with no
+/// jump. A vertex whose weight is zero is not convolved.
+///
+/// **A vertex that joins the blend** has not heard the input before. It is brought up to date from the
+/// last `ir_len + 2 * partition` frames of input the renderer keeps, in the call to
+/// [`retarget`](Self::retarget) that first gives it weight: its convolvers are run over that history, which
+/// costs a few transforms of one partition per vertex that joins, and an exact one, since a
+/// convolution at a frame reads only the last `ir_len` frames. That call is where a render's longest
+/// time is.
+///
+/// The output is the exact convolution of the input with the blended responses (see `HrtfSet`): `y = Σ_k
+/// w_k (x * h_k)` per ear. It has no latency, and rings for the response's length. Any cut of the
+/// stream into blocks, with the same [`retarget`](Self::retarget)s at the same frames, renders the same
+/// bits. A NaN or an infinity in the input passes through the convolvers and leaves them
+/// `ir_len + 2 * partition` frames after the last one.
+///
+/// Everything is allocated in [`new`](Self::new), which builds a pair of convolvers for each
+/// measurement of the set; nothing after that does.
+#[derive(Debug)]
+pub struct HrtfBinaural<F: FftNum> {
+    set: Arc<HrtfSet<F>>,
+    voices: Box<[Voice<F>]>,
+    /// The weight of each measurement at the start of the glide, at its end, and the next target.
+    from: Box<[f64]>,
+    to: Box<[f64]>,
+    next: Box<[f64]>,
+    blend: Ramp<f64>,
+    steps: Samples,
+    /// The last frames of input, as a ring whose oldest frame is at `write`.
+    history: Box<[F]>,
+    write: usize,
+}
+
+impl<F: Float + FftNum> HrtfBinaural<F> {
+    /// A silent renderer of `set` placed at `direction`, whose weights glide to another direction's
+    /// in `steps` frames. Allocates: build it on the control side.
+    ///
+    /// # Errors
+    ///
+    /// [`UncoveredDirection`] when no base of the set contains `direction`.
+    pub fn new(
+        set: &Arc<HrtfSet<F>>,
+        direction: Direction,
+        steps: Samples,
+    ) -> Result<Self, UncoveredDirection> {
+        let count = set.ears.len();
+        let history = set.len + 2 * set.ears[0][0].partition().get();
+        let mut renderer = Self {
+            set: Arc::clone(set),
+            voices: set
+                .ears
+                .iter()
+                .map(|[left, right]| Voice {
+                    ears: [
+                        Convolver::new(ChannelCount::MONO, left),
+                        Convolver::new(ChannelCount::MONO, right),
+                    ],
+                    warm: false,
+                })
+                .collect(),
+            from: vec![0.0; count].into_boxed_slice(),
+            to: vec![0.0; count].into_boxed_slice(),
+            next: vec![0.0; count].into_boxed_slice(),
+            blend: Ramp::new(1.0).steps(steps),
+            steps,
+            history: vec![F::ZERO; history].into_boxed_slice(),
+            write: 0,
+        };
+        renderer.weigh(direction)?;
+        renderer.to.copy_from_slice(&renderer.next);
+        renderer.from.copy_from_slice(&renderer.next);
+        for (voice, &w) in renderer.voices.iter_mut().zip(&renderer.to) {
+            // The history is silence: a convolver that has heard none is up to date.
+            voice.warm = w > 0.0;
+        }
+        Ok(renderer)
+    }
+
+    /// The weights of the measurements at `direction`, into `next`: the coordinates in the base,
+    /// scaled to sum to 1.
+    fn weigh(&mut self, direction: Direction) -> Result<(), UncoveredDirection> {
+        let solution = self.set.layout.solve(direction)?;
+        let weights = &solution.weights[..solution.arity];
+        let sum: f64 = weights.iter().sum();
+        self.next.fill(0.0);
+        for (&vertex, &w) in solution.speakers.iter().zip(weights) {
+            self.next[vertex] = w / sum;
+        }
+        Ok(())
+    }
+
+    /// Aims at `direction`: the weights glide there from where they are. Aiming at the direction
+    /// already set leaves the glide as it is. A vertex that joins the blend is brought up to date from
+    /// the history (see the type's docs). No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`UncoveredDirection`] when no base of the set contains the direction; the renderer keeps
+    /// its target.
+    pub fn retarget(&mut self, direction: Direction) -> Result<(), UncoveredDirection> {
+        self.weigh(direction)?;
+        if self.next == self.to {
+            return Ok(());
+        }
+        let t = self.blend.now();
+        for (from, &to) in self.from.iter_mut().zip(&self.to) {
+            *from = lerp(*from, to, t);
+        }
+        self.to.copy_from_slice(&self.next);
+        self.blend = Ramp::new(0.0).steps(self.steps);
+        self.blend.retarget(1.0);
+        let (first, second) = self.history.split_at(self.write);
+        let mut scratch = [F::ZERO; CHUNK];
+        for (voice, &w) in self.voices.iter_mut().zip(&self.to) {
+            if w > 0.0 && !voice.warm {
+                for ear in &mut voice.ears {
+                    ear.reset();
+                    // The oldest frame is at `write`: the frames from there, then the ones before.
+                    for piece in second.chunks(CHUNK).chain(first.chunks(CHUNK)) {
+                        run(ear, piece, &mut scratch[..piece.len()]);
+                    }
+                }
+                voice.warm = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lands on the direction it glides to now.
+    pub fn jump_to_target(&mut self) {
+        self.from.copy_from_slice(&self.to);
+        self.blend = Ramp::new(1.0).steps(self.steps);
+        self.cool();
+    }
+
+    /// Marks the vertices with no weight, now and after the glide, as no longer hearing the input.
+    fn cool(&mut self) {
+        for ((voice, &from), &to) in self.voices.iter_mut().zip(&self.from).zip(&self.to) {
+            if from == 0.0 && to == 0.0 {
+                voice.warm = false;
+            }
+        }
+    }
+
+    /// Silences every convolver and forgets the history. The weights keep their targets.
+    pub fn reset(&mut self) {
+        for voice in &mut self.voices {
+            for ear in &mut voice.ears {
+                ear.reset();
+            }
+        }
+        self.history.fill(F::ZERO);
+    }
+
+    /// The processing latency: none, the head of every response is a direct filter.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    /// How long the output rings after the input stops: the response's frames after its first.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        Tail::Finite(Samples::new(self.set.len.saturating_sub(1)))
+    }
+
+    /// Renders the block's mono input into its two output channels (left, right) at the direction in
+    /// force. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] when the block's input is not mono or its output not stereo. Nothing is
+    /// processed then, and the weights do not move.
+    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        block.check_channels(ChannelCount::MONO, ChannelCount::STEREO)?;
+        let blend = self.blend.block(block.frames());
+        let frames = block.frames().get();
+        let (input, mut output) = block.split();
+        let x = input.plane(0);
+        for frame in x {
+            self.history[self.write] = *frame;
+            self.write += 1;
+            if self.write == self.history.len() {
+                self.write = 0;
+            }
+        }
+        let mut heard = [F::ZERO; CHUNK];
+        let mut sum = [[F::ZERO; CHUNK]; 2];
+        let mut start = 0;
+        while start < frames {
+            let n = CHUNK.min(frames - start);
+            let x = &x[start..start + n];
+            sum[0][..n].fill(F::ZERO);
+            sum[1][..n].fill(F::ZERO);
+            for ((voice, &from), &to) in self.voices.iter_mut().zip(&self.from).zip(&self.to) {
+                if from == 0.0 && to == 0.0 {
+                    continue;
+                }
+                for (ear, sum) in voice.ears.iter_mut().zip(&mut sum) {
+                    run(ear, x, &mut heard[..n]);
+                    for (i, (s, &h)) in sum[..n].iter_mut().zip(&heard[..n]).enumerate() {
+                        let w = from + (to - from) * blend.at(start + i);
+                        *s += F::from_design(w) * h;
+                    }
+                }
+            }
+            output.plane_mut(0)[start..start + n].copy_from_slice(&sum[0][..n]);
+            output.plane_mut(1)[start..start + n].copy_from_slice(&sum[1][..n]);
+            start += n;
+        }
+        if !self.blend.is_moving() {
+            self.from.copy_from_slice(&self.to);
+            self.cool();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

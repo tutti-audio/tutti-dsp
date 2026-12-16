@@ -27,6 +27,7 @@ Levels are computed from the dependencies (a crate is one above the highest crat
 | 4 | [`tutti-dsp-time-varying-delay`](crates/tutti-dsp-time-varying-delay) | Time-varying delay effects: `ModulatedDelay`, a delay line of any width read at a delay an LFO sweeps (flanger, chorus and vibrato are values of `Sweep`), and `Phaser`, a swept chain of first-order all-pass sections. Depends on `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-oscillator` and `tutti-dsp-interpolation`. |
 | 4 | [`tutti-dsp-reverb`](crates/tutti-dsp-reverb) | Artificial reverberation: `Freeverb`, the feedback delay network (`FdnReverb`, Jot's `Absorption`, `Matrix`), Dattorro's `PlateReverb`, `SpringReverb`, `EarlyReflections` with `ShoeboxRoom`, the velvet-noise `Decorrelator`, and `Network`, a reverb as a value that states its decay and tail. Depends on `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
 | 4 | [`tutti-dsp-modulator`](crates/tutti-dsp-modulator) | Modulators: `Tremolo` and `AutoPan` (equal-power) from an LFO, the `RingModulator`, and the single-sideband `FrequencyShifter` over the phase splitter. Depends on `tutti-dsp-oscillator`, `tutti-dsp-section`, `tutti-dsp-recursive-design`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
+| 4 | [`tutti-dsp-spatial`](crates/tutti-dsp-spatial) | Spatial audio: pan laws, mid/side and `StereoWidening`, `Polarity`, `Distance` with Doppler and air absorption, vector base amplitude panning over a `SpeakerLayout`, AmbiX ambisonics (`AmbisonicEncoder`, `AmbisonicRotator`, `AmbisonicDecoder`), and with the `fft` feature the binaural `HrtfBinaural` and the `MatrixConvolver`. Depends on `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-window` and `tutti-dsp-lti`, and with `fft` on `tutti-dsp-fir`. |
 
 [`pending/`](pending) holds code of the earlier builds that has not landed in a crate; it is not part of the workspace.
 
@@ -46,6 +47,7 @@ tutti-dsp is a set of crates in levels. A crate depends only on crates at a lowe
 Every dependency is declared once, in the root `[workspace.dependencies]`. `tutti-units`, `tutti-buffers` and `tutti-spectrum` are git dependencies pinned by full revision until they are on crates.io, and crates.io refuses a crate with a git dependency, so these crates are published after them (release-plz publishes in dependency order).
 
 Every crate but `tutti-dsp-stft` is `no_std` (with `alloc` where a crate says so) and builds for `x86_64-unknown-none`; `tutti-dsp-stft` needs `std` because `rustfft` does, and the `fft` feature of a crate (`tutti-dsp-fir`, `tutti-dsp-synthesis`) makes it `std`. Every crate builds for `wasm32-unknown-unknown`. CI checks both targets.
+Every crate but `tutti-dsp-stft` is `no_std` (with `alloc` where a crate says so) and builds for `x86_64-unknown-none`; `tutti-dsp-stft` needs `std` because `rustfft` does, and so do `tutti-dsp-fir` and `tutti-dsp-spatial` with their `fft` feature. Every crate builds for `wasm32-unknown-unknown`. CI checks both targets.
 
 ## Minimum Rust version
 

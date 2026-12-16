@@ -1,0 +1,25 @@
+//! A layout pans a direction to gains without allocating.
+
+use assert_no_alloc::assert_no_alloc;
+use tutti_buffers::SoundSystem;
+use tutti_dsp_spatial::SpeakerLayout;
+use tutti_units::{Azimuth, Direction, Elevation};
+
+#[test]
+fn the_gains_of_a_direction_are_found_without_allocating() {
+    let layouts = [
+        SpeakerLayout::of_system(SoundSystem::Surround51).unwrap(),
+        SpeakerLayout::of_system(SoundSystem::Surround714).unwrap(),
+    ];
+    assert_no_alloc(|| {
+        for layout in &layouts {
+            for k in 0..360 {
+                let direction = Direction::new(
+                    Azimuth::new(f64::from(k) - 180.0),
+                    Elevation::new(f64::from(k % 90)).unwrap(),
+                );
+                let _ = layout.gains(direction);
+            }
+        }
+    });
+}
