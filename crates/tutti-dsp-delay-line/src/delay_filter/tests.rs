@@ -209,7 +209,7 @@ fn freeverbs_all_pass_is_its_transfer_function() {
 fn a_one_frame_loop_has_its_closed_form() {
     let g = 0.5;
     let comb = DelayFilter::<f64>::comb(CombForm::Feedback, NonZeroUsize::MIN, bipolar(g));
-    assert_eq!(comb.delay(), Samples::new(1));
+    assert_eq!(comb.delay(), NonZeroUsize::MIN);
     let h = response(comb, 5);
     for (n, got) in h.iter().enumerate() {
         let want = if n == 0 { 0.0 } else { g.powi(n as i32 - 1) };

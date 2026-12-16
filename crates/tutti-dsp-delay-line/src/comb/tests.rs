@@ -58,7 +58,7 @@ fn impulse_planar(width: ChannelCount, frames: usize) -> Vec<f32> {
 fn a_comb_retargets_every_channel() {
     let width = ChannelCount::STEREO;
     let mut comb = Comb::<f32>::new(width, CombForm::Feedback, nz(4), bipolar(0.5), STEPS);
-    assert_eq!(comb.delay(), Samples::new(4));
+    assert_eq!(comb.delay().get(), 4);
     comb.retarget(bipolar(0.25));
     comb.jump_to_target();
     let y = run_blocks(&mut comb, width, &impulse_planar(width, 16), &[16]);

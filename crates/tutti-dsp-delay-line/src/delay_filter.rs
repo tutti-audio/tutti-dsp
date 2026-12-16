@@ -136,10 +136,11 @@ impl<F: Real> DelayFilter<F> {
         }
     }
 
-    /// The delay in frames.
+    /// The delay in frames, as the constructor took it: at most one more than
+    /// [`DelayLine::MAX_CAPACITY`], where the line saturates.
     #[must_use]
-    pub fn delay(&self) -> Samples {
-        Samples::new(self.line.capacity().get() + 1)
+    pub fn delay(&self) -> NonZeroUsize {
+        NonZeroUsize::MIN.saturating_add(self.line.capacity().get())
     }
 
     /// Takes the coefficient `gain`, held to the range of what the filter realizes: a comb's
@@ -229,7 +230,9 @@ impl<F: Real> DelayFilter<F> {
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.realization {
-            Realization::Comb(CombForm::Feedforward) => Tail::Finite(self.delay()),
+            Realization::Comb(CombForm::Feedforward) => {
+                Tail::Finite(Samples::new(self.delay().get()))
+            }
             _ => Tail::Finite(echo_train(self.delay().get(), self.gain.into())),
         }
     }

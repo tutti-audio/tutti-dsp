@@ -64,6 +64,7 @@ use crate::{CombForm, DelayFilter};
 #[derive(Clone, Debug)]
 pub struct Comb<F> {
     form: CombForm,
+    delay: NonZeroUsize,
     gain: Ramp<F>,
     filters: Box<[DelayFilter<F>]>,
 }
@@ -83,6 +84,7 @@ impl<F: Float + Lerp> Comb<F> {
         let filter = DelayFilter::comb(form, delay, gain);
         Self {
             form,
+            delay: filter.delay(),
             gain: Ramp::new(F::from_unit(form.clamp(gain))).steps(steps),
             filters: (0..width.count()).map(|_| filter.clone()).collect(),
         }
@@ -94,12 +96,10 @@ impl<F: Float + Lerp> Comb<F> {
         ChannelCount::clamped(self.filters.len())
     }
 
-    /// The delay in frames.
+    /// The delay in frames, as [`DelayFilter::delay`] answers it.
     #[must_use]
-    pub fn delay(&self) -> Samples {
-        self.filters
-            .first()
-            .map_or(Samples::ZERO, DelayFilter::delay)
+    pub fn delay(&self) -> NonZeroUsize {
+        self.delay
     }
 
     /// Aims the coefficient at `gain`, held to the form's range: it moves in a line from where it
@@ -146,9 +146,9 @@ impl<F: Float + Lerp> Comb<F> {
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.form {
-            CombForm::Feedforward => Tail::Finite(self.delay()),
+            CombForm::Feedforward => Tail::Finite(Samples::new(self.delay.get())),
             CombForm::Feedback => {
-                Tail::Finite(echo_train(self.delay().get(), self.gain.target().into()))
+                Tail::Finite(echo_train(self.delay.get(), self.gain.target().into()))
             }
         }
     }

@@ -353,3 +353,23 @@ fn a_non_finite_push_is_remembered_until_reset() {
         assert!(line.is_finite());
     }
 }
+
+/// A capacity past [`DelayLine::MAX_CAPACITY`], `usize::MAX` included, is built at the maximum and
+/// `capacity` says so; one under it is kept; the line reads its oldest frame at the maximum.
+#[test]
+fn a_capacity_past_the_maximum_saturates() {
+    assert_eq!(DelayLine::<f32>::MAX_CAPACITY, Samples::new(1 << 24));
+    let mut line = DelayLine::<f32>::new(Samples::new(usize::MAX));
+    assert_eq!(line.capacity(), DelayLine::<f32>::MAX_CAPACITY);
+    let exact = DelayLine::<f32>::new(DelayLine::<f32>::MAX_CAPACITY);
+    assert_eq!(exact.capacity(), DelayLine::<f32>::MAX_CAPACITY);
+    let small = DelayLine::<f32>::new(Samples::new(5));
+    assert_eq!(small.capacity(), Samples::new(5));
+    line.push(1.0);
+    for _ in 0..(1 << 24) {
+        line.push(0.0);
+    }
+    // The impulse is exactly `MAX_CAPACITY` pushes back, and a delay past that reads it too.
+    assert_eq!(line.read_whole(DelayLine::<f32>::MAX_CAPACITY), 1.0);
+    assert_eq!(line.read_whole(Samples::new(usize::MAX)), 1.0);
+}

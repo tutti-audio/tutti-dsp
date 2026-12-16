@@ -4,6 +4,8 @@ use core::num::NonZeroUsize;
 
 use tutti_units::{SampleRate, Seconds, Unit};
 
+use crate::DelayLine;
+
 /// A delay time that sizes a line: finite, above zero and at most [`CAP`](Self::CAP).
 ///
 /// [`new`](Self::new) refuses anything else and never clamps: the time becomes an allocation (a line
@@ -37,17 +39,24 @@ impl DelayTime {
     pub const DEFAULT: Self = Self(Seconds::new(2.0));
 
     /// The frames of a line that holds it at `rate`: `ceil(time * rate)`, from the exact product,
-    /// which is at least one for a time above zero. Saturated at 16.7 million frames, over 87 s at 192
-    /// kHz: a rate no device has must not make an allocation that aborts.
+    /// which is at least one for a time above zero. Saturated at [`DelayLine::MAX_CAPACITY`], over 87 s at
+    /// 192 kHz: a rate no device has must not make an allocation that aborts.
+    ///
+    /// This is a ceiling that sizes a capacity, not a tuning: a time that is a loop length (a comb's
+    /// 25 ms) can land one frame high, because the product of a time and a rate in `f64` can sit just
+    /// above a whole number (0.3 s at 44.1 kHz is 13231). Take a loop length from the tuning in
+    /// frames.
     #[must_use]
     pub fn frames(self, rate: SampleRate) -> NonZeroUsize {
-        NonZeroUsize::new(self.0.to_samples_ceil(rate).get().min(MAX_FRAMES))
-            .unwrap_or(NonZeroUsize::MIN)
+        NonZeroUsize::new(
+            self.0
+                .to_samples_ceil(rate)
+                .get()
+                .min(DelayLine::<f32>::MAX_CAPACITY.get()),
+        )
+        .unwrap_or(NonZeroUsize::MIN)
     }
 }
-
-/// The most frames a line is allocated for whatever the rate: 2^24.
-const MAX_FRAMES: usize = 1 << 24;
 
 impl Default for DelayTime {
     fn default() -> Self {
