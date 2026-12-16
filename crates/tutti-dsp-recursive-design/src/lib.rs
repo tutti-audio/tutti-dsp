@@ -1,5 +1,9 @@
-//! Recursive filter design, after Julius O. Smith, *Introduction to Digital Filters* ("Recursive
-//! Digital Filter Design") and Vadim Zavalishin, *The Art of VA Filter Design* (chapters 8 to 10).
+//! Recursive (IIR) filter design: the coefficients of a filter computed from its specification
+//! (a response, an order, a cutoff, a ripple), after Julius O. Smith, *Introduction to Digital
+//! Filters* ("Recursive Digital Filter Design") and Vadim Zavalishin, *The Art of VA Filter
+//! Design* (chapters 8 to 10). A design processes no audio: `tutti-dsp-section` runs the sections
+//! it computes. [`Crossover`] and [`PhaseSplitter`] are the two exceptions, runners built from
+//! this crate's designs.
 //!
 //! A design starts from an analog prototype in zero-pole-gain form (the poles of a
 //! [`Butterworth`] filter on the unit circle, the Chebyshev and elliptic poles from `sinh`, `cosh`
