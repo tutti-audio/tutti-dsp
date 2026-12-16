@@ -1,0 +1,366 @@
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, decay_time, impulse, noise, schroeder_curve, tail_stimuli,
+};
+use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Db;
+
+use super::*;
+
+const RATE: SampleRate = SampleRate::HZ_44100;
+
+fn controls(room: f64, damp: f64) -> FreeverbControls {
+    FreeverbControls {
+        room: Mix::clamped(room),
+        damp: Mix::clamped(damp),
+    }
+}
+
+/// `x` through `reverb` in blocks of `block`: `(left, right)`.
+fn run<F: Float + Lerp>(reverb: &mut Freeverb<F>, x: &[F], block: usize) -> (Vec<F>, Vec<F>) {
+    let mut out = (vec![F::ZERO; x.len()], vec![F::ZERO; x.len()]);
+    let mut at = 0;
+    while at < x.len() {
+        let end = (at + block).min(x.len());
+        let mut planes = vec![F::ZERO; 2 * (end - at)];
+        let mut b = Block::new(
+            Planes::mono(&x[at..end]),
+            PlanesMut::new(&mut planes, ChannelCount::STEREO).unwrap(),
+        )
+        .unwrap();
+        reverb.process(&mut b).unwrap();
+        let n = end - at;
+        out.0[at..end].copy_from_slice(&planes[..n]);
+        out.1[at..end].copy_from_slice(&planes[n..]);
+        at = end;
+    }
+    out
+}
+
+fn settled<F: Float + Lerp>(rate: SampleRate, c: &FreeverbControls) -> Freeverb<F> {
+    let mut reverb = Freeverb::new(rate);
+    reverb.retarget(c);
+    reverb.jump_to_target();
+    reverb
+}
+
+/// Freeverb's structure written out from its definition, in plain arrays: eight damped combs summed
+/// and four all-passes, on one channel, in `f64`.
+fn reference(x: &[f64], combs: &[usize], all_passes: &[usize], g: f64, d: f64) -> Vec<f64> {
+    let mut sum = vec![0.0; x.len()];
+    for &l in combs {
+        let (mut v, mut s) = (vec![0.0; x.len()], 0.0);
+        for n in 0..x.len() {
+            let y = if n >= l { v[n - l] } else { 0.0 };
+            s = (1.0 - d) * y + d * s;
+            v[n] = x[n] * Freeverb::<f64>::FIXED_GAIN + g * s;
+            sum[n] += y;
+        }
+    }
+    for &l in all_passes {
+        let mut buf = vec![0.0; sum.len()];
+        for n in 0..sum.len() {
+            let old = if n >= l { buf[n - l] } else { 0.0 };
+            buf[n] = sum[n] + 0.5 * old;
+            sum[n] = old - sum[n];
+        }
+    }
+    sum
+}
+
+/// The reverb is the structure of its definition with Freeverb's tunings (combs 1116 ... 1617 and
+/// all-passes 556, 441, 341, 225 at 44.1 kHz; the right channel's 23 frames longer; at another rate
+/// each is `round(rate / 44100 * tuning)`), the room's loop gain `0.84` and damping `0.2`: the whole
+/// response to noise agrees with the plain recurrences to rounding, left and right, at 44.1 kHz and
+/// at 48 kHz.
+#[test]
+fn the_reverb_is_freeverbs_structure_with_its_tunings() {
+    let gm = FreeverbControls::GENERAL_MIDI;
+    assert_eq!((gm.feedback(), gm.damping()), (0.84, 0.2));
+    let x = noise(6_000, 5);
+    for hz in [44_100.0, 48_000.0] {
+        let rate = SampleRate::new(hz).unwrap();
+        let scale = |t: usize| (hz / 44_100.0 * t as f64).round() as usize;
+        let mut reverb = settled::<f64>(rate, &gm);
+        let (l, r) = run(&mut reverb, &x, 500);
+        for (got, spread) in [(l, 0), (r, STEREO_SPREAD)] {
+            let combs: Vec<usize> = COMBS.iter().map(|&t| scale(t + spread)).collect();
+            let aps: Vec<usize> = ALL_PASSES.iter().map(|&t| scale(t + spread)).collect();
+            let want = reference(&x, &combs, &aps, 0.84, 0.2);
+            tutti_dsp_fixtures::assert_close(&got, &want, 1e-11);
+        }
+    }
+}
+
+/// An impulse sounds out of the left at the shortest comb, 1116 frames, as the input scaled by the
+/// fixed gain (the all-passes' direct paths are `(-1)^4`), and out of the right 23 frames later,
+/// with silence before each. In `f64` the first echoes of the combs at 1116, 1188 and 1277 are
+/// exactly `0.015` and nothing sounds between.
+#[test]
+fn the_right_channel_sounds_23_frames_after_the_left_scaled_by_the_fixed_gain() {
+    let mut reverb = settled::<f64>(RATE, &FreeverbControls::GENERAL_MIDI);
+    let (l, r) = run(&mut reverb, &impulse(1_300), 64);
+    assert!(l[..1116].iter().all(|&s| s == 0.0));
+    assert!(r[..1139].iter().all(|&s| s == 0.0));
+    for at in [1116, 1188, 1277] {
+        assert_eq!(l[at], 0.015, "{at}");
+    }
+    assert!((1117..1188).chain(1189..1277).all(|n| l[n] == 0.0));
+    assert_eq!((r[1139], r[1211]), (0.015, 0.015));
+}
+
+/// The decay is the network's: eight combs of different lengths fall at their own rates, so the
+/// Schroeder curve of the impulse response is the sum of the eight. The network's lines say each loop
+/// gain `g`, damping pole `d` and length `L` ([`Freeverb::network`]); the echo `k` of a comb, at
+/// `k L`, has been through `k - 1` passes of `g (1 - d) / (1 - d z^-1)` and has the energy
+/// `g^(2 (k - 1))` times the mean of `|(1 - d) / (1 - d e^-jw)|^(2 (k - 1))` over the spectrum. The
+/// energy left after frame `n` is the sum of the echoes from `n` on, and the slope of the rendered
+/// curve between 45 and 65 dB down is the sum's within 3%, with and without damping.
+#[test]
+fn the_measured_decay_is_the_networks() {
+    for (room, damp) in [(0.5, 0.0), (0.9, 0.0), (0.5, 0.5), (0.9, 1.0)] {
+        let c = controls(room, damp);
+        let mut reverb = settled::<f64>(RATE, &c);
+        let network = reverb.network();
+        let [dc, _] = network.rt60();
+        let len = (dc.get() * 3.0 * RATE.get()) as usize;
+        let Stage::Fdn(fdn) = &network.stages[0] else {
+            panic!("the combs")
+        };
+        // Each line's echo energies, echo 1 first, until they are 130 dB down; echo `k` spreads
+        // evenly over the `L` frames that end at `k L`, as the all-passes smear it.
+        let tables: Vec<(usize, Vec<f64>)> = fdn
+            .lines
+            .iter()
+            .map(|l| {
+                let (g, d) = (l.absorption.gain().get(), l.absorption.pole());
+                let energy = |k: i32| -> f64 {
+                    let spectrum = (0..512)
+                        .map(|i| {
+                            let w = core::f64::consts::PI * (f64::from(i) + 0.5) / 512.0;
+                            ((1.0 - d) * (1.0 - d) / (1.0 - 2.0 * d * w.cos() + d * d)).powi(k - 1)
+                        })
+                        .sum::<f64>()
+                        / 512.0;
+                    g.powi(2 * (k - 1)) * spectrum
+                };
+                let mut suffix = vec![0.0; 2_002];
+                for k in (1..=2_000).rev() {
+                    suffix[k as usize - 1] = suffix[k as usize] + energy(k);
+                }
+                (l.length.get(), suffix)
+            })
+            .collect();
+        // The energy left after frame `n`: the rest of the echo `n` is inside and all the later ones.
+        let energy = |n: usize| -> f64 {
+            tables
+                .iter()
+                .map(|(length, suffix)| {
+                    let k = n / length; // the echo `k + 1` is the one `n` is inside
+                    let whole = suffix[k + 1];
+                    let own = suffix[k] - suffix[k + 1];
+                    whole + own * ((k + 1) * length - n) as f64 / *length as f64
+                })
+                .sum()
+        };
+        let total = energy(0);
+        let predicted: Vec<f64> = (0..len)
+            .map(|n| 10.0 * (energy(n) / total).log10())
+            .collect();
+        let (l, _) = run(&mut reverb, &impulse(len), 512);
+        let curve = schroeder_curve(&l);
+        let (from, to) = (Db::new(-45.0), Db::new(-65.0));
+        let measured = decay_time(&curve, RATE, from, to).unwrap();
+        let want = decay_time(&predicted, RATE, from, to).unwrap();
+        assert!(
+            (measured / want - 1.0).abs() < 0.03,
+            "room {room}, damping {damp}: measured {measured} s, the network's lines {want} s"
+        );
+        // The slowest comb is the network's decay, which no sum of combs falls slower than.
+        assert!(want <= dc.get() * 1.0001, "{want} against {dc:?}");
+    }
+}
+
+/// The network says what the reverb is: eight lines through the identity and four all-passes of one
+/// half, and a tail of the slowest comb's echo train and the chain's, which the reverb reports.
+#[test]
+fn the_reverb_is_an_instance_of_the_network_model() {
+    let reverb = settled::<f32>(RATE, &FreeverbControls::GENERAL_MIDI);
+    let network = reverb.network();
+    let [Stage::Fdn(fdn), Stage::AllPass(chain)] = &network.stages[..] else {
+        panic!("a feedback stage and a chain")
+    };
+    assert_eq!(fdn.matrix, Matrix::Diagonal);
+    let lengths: Vec<usize> = fdn.lines.iter().map(|l| l.length.get()).collect();
+    assert_eq!(lengths, [1139, 1211, 1300, 1379, 1445, 1514, 1580, 1640]);
+    let chain: Vec<usize> = chain.iter().map(|a| a.delay.get()).collect();
+    assert_eq!(chain, [579, 464, 364, 248]);
+    assert_eq!(network.tail(), reverb.tail());
+    assert!(!network.is_lossless());
+}
+
+/// The tail is the longest comb's echo train `(1 + trips)(1640 + 2 + 1)` with the room at 0.84 (the
+/// one frame is the damping's group delay at DC, `0.2 / 0.8` frame, rounded up) and each all-pass's
+/// `11 (D + 2)`; a larger room rings longer, more damping rings a hair longer (never past one frame a
+/// trip), and the ceiling is the room at its largest and the damping at its own.
+#[test]
+fn the_tail_is_the_comb_echo_train_plus_the_chain() {
+    let mut reverb = settled::<f32>(RATE, &FreeverbControls::GENERAL_MIDI);
+    let trips = (3.0 / 0.84f64.log10().abs()).ceil() as usize;
+    let comb = (1 + trips) * 1_643;
+    let chain: usize = [579, 464, 364, 248].iter().map(|d| 11 * (d + 2)).sum();
+    assert_eq!(reverb.tail(), Tail::Finite(Samples::new(comb + chain)));
+    let tail = |reverb: &Freeverb<f32>| reverb.tail().samples().unwrap().get();
+    let at = |room: f64, damp: f64| {
+        let r = settled::<f32>(RATE, &controls(room, damp));
+        tail(&r)
+    };
+    assert!(at(0.9, 0.5) > at(0.5, 0.5) && at(0.5, 0.5) > at(0.1, 0.5));
+    assert!(at(0.5, 0.0) < at(0.5, 1.0) && at(0.5, 1.0) < at(0.5, 0.0) + at(0.5, 0.0) / 1_000);
+    assert_eq!(
+        reverb.tail_ceiling(),
+        Tail::Finite(Samples::new(at(1.0, 1.0)))
+    );
+    // A room that falls is still ringing from the larger one until the ramp lands.
+    reverb.retarget(&controls(0.0, 0.5));
+    assert_eq!(tail(&reverb), comb + chain);
+    reverb.jump_to_target();
+    assert!(tail(&reverb) < comb + chain);
+}
+
+/// The declared tail covers the ring-out of the worst inputs (an impulse, a full-scale noise burst
+/// and a full-scale step, over a loop longer than every comb) at the corners of both controls at
+/// 8 kHz and at the General MIDI room at 44.1 and 48 kHz: past it no frame of either channel is above
+/// the floor of the render's own peak.
+#[test]
+fn the_declared_tail_covers_the_ring_out() {
+    let low = SampleRate::new(8_000.0).unwrap();
+    let settings = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.5, 0.5)];
+    let runs = settings
+        .into_iter()
+        .map(|s| (low, s))
+        .chain([SampleRate::HZ_48000, SampleRate::HZ_44100].map(|r| (r, (0.5, 0.5))));
+    for (rate, (room, damp)) in runs {
+        let period = (1640.0f64 * rate.get() / 44_100.0).ceil() as usize;
+        let c = controls(room, damp);
+        let mut reverb = settled::<f32>(rate, &c);
+        let tail = reverb.tail().samples().unwrap().get();
+        for (name, input) in tail_stimuli(4 * period) {
+            reverb.reset();
+            let mut x = input.clone();
+            x.resize(input.len() + tail + 2 * period, 0.0);
+            let (l, r) = run(&mut reverb, &x, 480);
+            let what = format!("{rate:?} room {room} damping {damp}, {name}");
+            assert_tail_covers(&what, input.len(), tail, TAIL_FLOOR, &[&l, &r]);
+        }
+    }
+}
+
+/// A room that moves lands in 20 ms: an impulse rendered while the room moves from its start is the
+/// response of the target's room bit for bit, since the first echo comes after the ramp has landed
+/// (a comb is 25 ms or longer); one that moves while the first echoes circulate is between those of the
+/// two rooms; and a value sent again every block does not stretch the ramp.
+#[test]
+fn a_moving_room_lands_in_twenty_milliseconds() {
+    let (from, to) = (controls(0.1, 0.1), controls(0.9, 0.7));
+    let x = impulse(9_000);
+    let target = {
+        let mut r = settled::<f32>(RATE, &to);
+        run(&mut r, &x, 512)
+    };
+    let mut moving = settled::<f32>(RATE, &from);
+    moving.retarget(&to);
+    assert_eq!(run(&mut moving, &x, 512), target);
+
+    let energy = |y: &[f32]| {
+        y[2_300..]
+            .iter()
+            .map(|&s| f64::from(s).powi(2))
+            .sum::<f64>()
+    };
+    let early = {
+        let mut r = settled::<f32>(RATE, &from);
+        run(&mut r, &x, 512)
+    };
+    let mut mid = settled::<f32>(RATE, &from);
+    let mut y = run(&mut mid, &x[..300], 300).0;
+    mid.retarget(&to);
+    y.extend(run(&mut mid, &x[300..], 512).0);
+    assert!(
+        energy(&y) > energy(&early.0).min(energy(&target.0))
+            && energy(&y) < energy(&early.0).max(energy(&target.0)),
+        "{} not between {} and {}",
+        energy(&y),
+        energy(&early.0),
+        energy(&target.0)
+    );
+
+    let mut once = settled::<f32>(RATE, &from);
+    let mut every = once.clone();
+    once.retarget(&to);
+    let a = run(&mut once, &x[..4_096], 64);
+    let mut b = (vec![], vec![]);
+    for chunk in x[..4_096].chunks(64) {
+        every.retarget(&to);
+        let (l, r) = run(&mut every, chunk, 64);
+        b.0.extend(l);
+        b.1.extend(r);
+    }
+    assert_eq!(a, b);
+}
+
+/// The chunks are counted from the last reset, not from a call's edge: any cut of the stream gives the
+/// bits of one call, with the room moving through it.
+#[test]
+fn any_block_size_gives_the_same_bits() {
+    let x: Vec<f32> = noise(3_000, 9).iter().map(|&v| v as f32).collect();
+    let render = |block: usize| {
+        let mut r = settled::<f32>(RATE, &controls(0.2, 0.1));
+        r.retarget(&controls(0.9, 0.7));
+        run(&mut r, &x, block)
+    };
+    let whole = render(x.len());
+    assert!(whole.0.iter().any(|&s| s != 0.0));
+    for block in [1, 7, 31, 32, 33, 64, 100, 255] {
+        assert_eq!(render(block), whole, "blocks of {block}");
+    }
+}
+
+/// A NaN or an infinity does not latch: after one at frame `k`, the next block from silence and
+/// then an impulse is a fresh reverb's, bit for bit. Two input channels are averaged, and a block
+/// whose output is not stereo is refused whole.
+#[test]
+fn a_non_finite_input_does_not_latch_and_the_block_shape_is_checked() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut reverb = settled::<f32>(RATE, &FreeverbControls::GENERAL_MIDI);
+        let mut x = vec![0.0f32; 700];
+        x[333] = bad;
+        run(&mut reverb, &x, 700);
+        let probe = impulse::<f32>(3_000);
+        let after = run(&mut reverb, &probe, 700);
+        let mut fresh = settled::<f32>(RATE, &FreeverbControls::GENERAL_MIDI);
+        assert_eq!(after, run(&mut fresh, &probe, 700), "{bad}");
+    }
+    let mut reverb = settled::<f64>(RATE, &FreeverbControls::GENERAL_MIDI);
+    let (a, b) = (noise(500, 1), noise(500, 2));
+    let both: Vec<f64> = a.iter().chain(&b).copied().collect();
+    let mean: Vec<f64> = a.iter().zip(&b).map(|(a, b)| (a + b) / 2.0).collect();
+    let mut out = vec![0.0; 1_000];
+    reverb
+        .process(
+            &mut Block::new(
+                Planes::new(&both, ChannelCount::STEREO).unwrap(),
+                PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut mono = settled::<f64>(RATE, &FreeverbControls::GENERAL_MIDI);
+    let want = run(&mut mono, &mean, 500);
+    tutti_dsp_fixtures::assert_close(&out[..500], &want.0, 1e-12);
+    let mut one = [0.0f64; 8];
+    let err = reverb
+        .process(&mut Block::new(Planes::mono(&both[..8]), PlanesMut::mono(&mut one)).unwrap())
+        .unwrap_err();
+    assert!(matches!(err, BlockMismatch::Output { .. }));
+}

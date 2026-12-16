@@ -1,0 +1,182 @@
+//! [`Decorrelator`]: each channel through its own sparse velvet-noise filter.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_delay_line::DelayLine;
+use tutti_units::{Latency, SampleRate, Samples, Tail};
+
+use crate::{VelvetDensity, VelvetLength, VelvetNoise, VelvetNoiseError};
+use rand_core::{Rng, SeedableRng};
+use rand_xoshiro::SplitMix64;
+
+/// One channel's sparse FIR: its line and the taps, `(frames back, gain)`.
+#[derive(Clone, Debug)]
+struct Channel<F> {
+    line: DelayLine<F>,
+    taps: Box<[(Samples, F)]>,
+}
+
+/// A velvet-noise decorrelator of any width (Alary, Politis and Valimaki, "Velvet-Noise
+/// Decorrelator", 2017): a sparse FIR on each channel whose taps are a [`VelvetNoise`] sequence under
+/// a decaying envelope, so a mono signal heard through all the channels is heard as a diffuse source.
+///
+/// Tap `k` is `s_k e(m_k)` at the position `m_k`, with `e` falling 60 dB over the length, scaled by
+/// `1 / sqrt(sum e(m_k)^2)` so that white noise keeps its power: the energy gain `sum h^2` of a
+/// channel is exactly one, and the average of `|H|^2` over the spectrum with it. Each channel draws
+/// its own sequence from the seed (channel `c`'s is the `c`-th word of the seed's stream), and the
+/// zero-lag inner product `sum h_a[n] h_b[n]` of two channels' filters is the correlation of their
+/// outputs to one white input, which two sparse sequences keep low. The convolution visits only the
+/// nonzero taps.
+///
+/// A NaN or an infinity in the input leaves each line after its length: the filter has no loop to
+/// latch it.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_reverb::{Decorrelator, VelvetDensity, VelvetLength};
+/// use tutti_units::SampleRate;
+///
+/// let rate = SampleRate::HZ_48000;
+/// let mut decorrelator = Decorrelator::<f32>::new(
+///     ChannelCount::STEREO,
+///     VelvetDensity::DEFAULT,
+///     VelvetLength::DEFAULT,
+///     rate,
+///     1,
+/// )
+/// .unwrap();
+/// let input = [1.0f32; 2 * 64];
+/// let mut output = [0.0f32; 2 * 64];
+/// let mut block = Block::new(
+///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+/// )
+/// .unwrap();
+/// decorrelator.process(&mut block).unwrap();
+/// ```
+#[derive(Clone, Debug)]
+pub struct Decorrelator<F> {
+    sequences: Vec<VelvetNoise>,
+    channels: Box<[Channel<F>]>,
+    width: ChannelCount,
+    tail: Samples,
+}
+
+impl<F: Float> Decorrelator<F> {
+    /// A decorrelator of `width` channels at `rate`. Allocates.
+    ///
+    /// # Errors
+    ///
+    /// [`VelvetNoiseError::DensityPastRate`], as [`VelvetNoise::new`].
+    pub fn new(
+        width: ChannelCount,
+        density: VelvetDensity,
+        length: VelvetLength,
+        rate: SampleRate,
+        seed: u64,
+    ) -> Result<Self, VelvetNoiseError> {
+        let mut seeds = SplitMix64::seed_from_u64(seed);
+        let sequences = (0..width.count())
+            .map(|_| VelvetNoise::new(density, length, rate, seeds.next_u64()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let frames = length.get().get() * rate.get();
+        let channels: Box<[Channel<F>]> = sequences
+            .iter()
+            .map(|s| {
+                // The envelope falls 60 dB over the length: `10^(-3 m / frames)`.
+                let envelope = |m: Samples| libm::pow(10.0, -3.0 * m.get() as f64 / frames);
+                let norm = 1.0
+                    / libm::sqrt(
+                        s.pulses()
+                            .iter()
+                            .map(|p| {
+                                let e = envelope(p.position);
+                                e * e
+                            })
+                            .sum::<f64>(),
+                    );
+                let last = s.pulses().last().map_or(Samples::ZERO, |p| p.position);
+                Channel {
+                    line: DelayLine::new(last),
+                    taps: s
+                        .pulses()
+                        .iter()
+                        .map(|p| {
+                            let gain = p.sign.get() * envelope(p.position) * norm;
+                            (p.position, F::from_design(gain))
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        let tail = sequences
+            .iter()
+            .filter_map(|s| s.pulses().last())
+            .map(|p| p.position)
+            .max()
+            .unwrap_or(Samples::ZERO);
+        Ok(Self {
+            sequences,
+            channels,
+            width,
+            tail,
+        })
+    }
+
+    /// Channel `c`'s velvet sequence, before its envelope and scale.
+    #[must_use]
+    pub fn sequence(&self, c: usize) -> Option<&VelvetNoise> {
+        self.sequences.get(c)
+    }
+
+    /// The processing latency: none, the first tap of a channel may sit at its first frame.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    /// How long it rings after its input stops: the latest impulse of any channel.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        if self.channels.is_empty() {
+            Tail::None
+        } else {
+            Tail::Finite(self.tail + Samples::new(1))
+        }
+    }
+
+    /// Back to silence. No allocation.
+    pub fn reset(&mut self) {
+        for channel in &mut self.channels {
+            channel.line.reset();
+        }
+    }
+
+    /// Runs each input channel through its own filter into the same channel of the output. No
+    /// allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] when the block's input or output is not the decorrelator's width.
+    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        block.check_channels(self.width, self.width)?;
+        let (input, mut output) = block.split();
+        for (c, channel) in self.channels.iter_mut().enumerate() {
+            let x = input.plane(c);
+            for (y, &x) in output.plane_mut(c).iter_mut().zip(x) {
+                channel.line.push(x);
+                *y = channel.taps.iter().fold(F::ZERO, |sum, &(back, gain)| {
+                    sum + gain * channel.line.read_whole(back)
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

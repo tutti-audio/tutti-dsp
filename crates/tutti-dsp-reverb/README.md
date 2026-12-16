@@ -1,0 +1,45 @@
+# tutti-dsp-reverb
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+
+Artificial reverberation (Julius O. Smith, *Physical Audio Signal Processing*, chapter 3).
+
+`Freeverb`, `FdnReverb` (a feedback delay network through a Householder, Hadamard or diagonal `Matrix`, each line absorbing as `Absorption` says, Jot's loop filter from the decay times at DC and at Nyquist), `PlateReverb` (Dattorro's figure-eight tank) and `SpringReverb` (a dispersive loop) process a block, their decay controls moving on ramps they own. `Network` is a reverb as a value that says how it decays and how long it rings without running it, and each reverb gives its own. `EarlyReflections` is a tapped delay line, `ShoeboxRoom` makes its taps by the image-source method, and `Decorrelator` runs a `VelvetNoise` filter on each channel.
+
+```rust
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
+use tutti_units::{SampleRate, Seconds};
+
+// Eight lines through a Householder matrix at 48 kHz, 3 s at DC and 0.6 s at Nyquist.
+let rate = SampleRate::HZ_48000;
+let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+reverb
+    .retarget(&FdnControls { low: Seconds::new(3.0), high: Seconds::new(0.6) })
+    .unwrap();
+reverb.jump_to_target();
+
+let mut input = [0.0f32; 4_800];
+input[0] = 1.0;
+let mut output = [0.0f32; 2 * 4_800];
+let mut block = Block::new(
+    Planes::mono(&input),
+    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+)
+.unwrap();
+reverb.process(&mut block).unwrap();
+
+// The network says the decay asked for, and the tail it declares covers the ring-out.
+let [dc, nyquist] = reverb.network().rt60();
+assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
+assert!(reverb.tail().samples().is_some());
+```
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

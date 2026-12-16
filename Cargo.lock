@@ -901,6 +901,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-reverb"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "criterion",
+ "libm",
+ "rand_core",
+ "rand_xoshiro",
+ "thiserror",
+ "tutti-buffers",
+ "tutti-dsp-delay-line",
+ "tutti-dsp-fixtures",
+ "tutti-dsp-interpolation",
+ "tutti-dsp-lti",
+ "tutti-dsp-section",
+ "tutti-test-support",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-section"
 version = "0.1.0"
 dependencies = [

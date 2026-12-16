@@ -1,0 +1,51 @@
+[package]
+name = "tutti-dsp-reverb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Artificial reverberation: Freeverb, the feedback delay network, the Dattorro plate, the spring, early reflections from a shoebox room, and the velvet-noise decorrelator, with the network model that states their decay"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "reverb", "fdn", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Seconds`, `SampleRate`, `Samples`, `PerTripDecay`, `Mix`, `Metres`, `Speed`, `Tail`, `Latency` and
+# `Real`: the arguments and answers of a reverb and the float math it is generic over.
+tutti-units.workspace = true
+# `ChannelCount`, `Block` and `BlockMismatch`: what a reverb processes and refuses.
+tutti-buffers.workspace = true
+# `Ramp` and `Lerp`: the controls a reverb moves on ramps it owns.
+tutti-dsp-interpolation.workspace = true
+# `OnePole`, the damping of a loop, and `ring`, the frames a decay takes to fall.
+tutti-dsp-section.workspace = true
+# `DelayLine` and `DelayFilter`: the lines, combs and all-passes every reverb here is built of.
+tutti-dsp-delay-line.workspace = true
+# `TAIL_FLOOR`, the level a tail is measured to.
+tutti-dsp-lti.workspace = true
+# `SplitMix64`, the generator of the velvet-noise sequences, and `rand_core` for its `next_u64`.
+rand_xoshiro.workspace = true
+rand_core.workspace = true
+# `log10`, `pow` and `sqrt` of a design computed in `f64`, pure Rust.
+libm.workspace = true
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+
+[dev-dependencies]
+# The seeded noise, the impulse, the DTFT and the comparison the tests share.
+tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (`MaxDecay`).
+tutti-test-support.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "reverb"
+harness = false

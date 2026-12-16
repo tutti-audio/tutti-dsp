@@ -1,0 +1,290 @@
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{assert_tail_covers, dtft, impulse, noise, tail_stimuli};
+use tutti_dsp_lti::TAIL_FLOOR;
+
+use super::*;
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn layout(stages: usize, length: f64, width: usize) -> SpringLayout {
+    SpringLayout {
+        width: ChannelCount::clamped(width),
+        stages,
+        length: Seconds::new(length),
+        max_decay: MaxDecay::DEFAULT,
+    }
+}
+
+fn controls(decay: f64, tone: f64, dispersion: f64) -> SpringControls {
+    SpringControls {
+        decay: Seconds::new(decay),
+        tone: Hz::new(tone),
+        dispersion: Mix::new(dispersion).unwrap(),
+    }
+}
+
+fn build<F: Float + Lerp>(
+    l: &SpringLayout,
+    rate: SampleRate,
+    c: &SpringControls,
+) -> SpringReverb<F> {
+    let mut spring = SpringReverb::new(l, rate).unwrap();
+    spring.retarget(c).unwrap();
+    spring.jump_to_target();
+    spring
+}
+
+/// `x` (planar) through `spring` in blocks of `block`, one vector per channel.
+fn run<F: Float + Lerp>(spring: &mut SpringReverb<F>, x: &[F], block: usize) -> Vec<Vec<F>> {
+    let width = spring.width;
+    let frames = x.len() / width.count();
+    let mut out = vec![Vec::new(); width.count()];
+    for start in (0..frames).step_by(block) {
+        let end = (start + block).min(frames);
+        let n = end - start;
+        let mut input = Vec::new();
+        for c in 0..width.count() {
+            input.extend_from_slice(&x[c * frames + start..c * frames + end]);
+        }
+        let mut y = vec![F::ZERO; width.count() * n];
+        spring
+            .process(
+                &mut Block::new(
+                    Planes::new(&input, width).unwrap(),
+                    PlanesMut::new(&mut y, width).unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        for (c, o) in out.iter_mut().enumerate() {
+            o.extend_from_slice(&y[c * n..(c + 1) * n]);
+        }
+    }
+    out
+}
+
+/// At zero dispersion the cascades are plain delays of `M K` frames and the spring is a comb: the echo
+/// `k` of an impulse is at `k (N + M K)` and `g^(k - 1)` high, the loop gain being the one that makes the
+/// trip fall 60 dB in the decay asked for, so the first echo under 1e-3 of the first is within one
+/// trip of the decay time, and the network states that decay.
+#[test]
+fn at_zero_dispersion_the_echoes_fall_sixty_decibels_in_the_decay_time() {
+    let l = layout(10, 0.01, 1);
+    for decay in [0.5, 1.5, 4.0] {
+        let mut spring = build::<f64>(&l, RATE, &controls(decay, 100_000.0, 0.0));
+        let trip = 480 + 10 * 4;
+        let network = spring.network();
+        let Stage::Fdn(fdn) = &network.stages[0] else {
+            panic!("a loop")
+        };
+        assert_eq!(fdn.lines[0].length.get(), trip);
+        assert!((network.rt60()[0].get() / decay - 1.0).abs() < 1e-9);
+        let g = fdn.lines[0].absorption.gain().get();
+        let frames = (decay * 1.2 * RATE.get()) as usize;
+        let h = run(&mut spring, &impulse(frames), 480).remove(0);
+        for k in 1..(frames / trip) {
+            assert!(
+                (h[k * trip] - g.powi(k as i32 - 1)).abs() < 1e-12,
+                "echo {k}"
+            );
+        }
+        let echoes = frames / trip;
+        assert!((1..echoes).filter(|k| h[k * trip] == 0.0).count() == 0);
+        assert!(
+            (0..frames)
+                .filter(|n| n % trip != 0)
+                .all(|n| h[n].abs() < 1e-12)
+        );
+        let first_below = (1..echoes).find(|&k| h[k * trip].abs() < 1e-3).unwrap();
+        let measured = (first_below - 1) as f64 * trip as f64 / RATE.get();
+        assert!(
+            (measured - decay).abs() <= trip as f64 / RATE.get(),
+            "{measured} for {decay}"
+        );
+    }
+}
+
+/// The path is the mean of two all-pass cascades: its DC gain is one (`sum h = P(1) = 1`) and its
+/// magnitude never above one, and at the lowest frequencies its group delay is the cascades' mean,
+/// `M K ((1 + g_low) / (1 - g_low) + (1 + g_high) / (1 - g_high)) / 2` frames: 468.6 frames for 40 stages
+/// against the 160 of a plain delay, so the lows arrive after the loop's delay by far more than a
+/// plain delay of the same stages would hold them.
+#[test]
+fn the_path_is_the_mean_of_two_cascades_and_the_lows_are_late() {
+    let l = layout(40, 0.2, 1);
+    let n = 9_600;
+    let mut spring = build::<f64>(&l, RATE, &controls(60.0, 100_000.0, 1.0));
+    let h = run(&mut spring, &impulse(2 * n - 1_000), 4_800).remove(0);
+    // The first echo is the path's response, delayed by the loop; the second starts at 2 N + ...
+    let echo = &h[n..2 * n - 1_000];
+    let sum: f64 = echo.iter().sum();
+    assert!((sum - 1.0).abs() < 1e-6, "DC gain {sum}");
+    for k in 0..64 {
+        let w = core::f64::consts::PI * f64::from(k) / 63.0;
+        let (re, im) = dtft(echo, w);
+        assert!(re.hypot(im) <= 1.0 + 1e-9, "|P| at {w}: {}", re.hypot(im));
+    }
+    let w = 0.002;
+    let (re, im) = dtft(echo, w);
+    let delay = -im.atan2(re) / w;
+    let (gl, gh) = (0.6, 0.3);
+    let want = 40.0 * 4.0 * ((1.0 + gl) / (1.0 - gl) + (1.0 + gh) / (1.0 - gh)) / 2.0;
+    assert!(
+        (delay / want - 1.0).abs() < 0.01,
+        "group delay {delay} against {want}"
+    );
+    assert!(delay > 2.0 * 160.0);
+}
+
+/// The loop gain is under one at every frequency whatever the controls (a bounded response for a
+/// sweep of dispersion, tone and decay), and a decay that the gain ceiling cannot hold rings at the
+/// ceiling: the network's loop gain is at most 0.99.
+#[test]
+fn the_loop_is_stable_for_every_control() {
+    let l = layout(20, 0.01, 1);
+    for decay in [0.05, 2.0, 8.0] {
+        for tone in [20.0, 1_000.0, 100_000.0] {
+            for dispersion in [0.0, 0.5, 1.0] {
+                let mut spring = build::<f64>(&l, RATE, &controls(decay, tone, dispersion));
+                let h = run(&mut spring, &impulse(4 * 48_000), 480).remove(0);
+                assert!(h.iter().all(|y| y.is_finite() && y.abs() <= 1.0 + 1e-9));
+                let energy =
+                    |from: usize, to: usize| h[from..to].iter().map(|y| y * y).sum::<f64>();
+                let (early, late) = (energy(0, 48_000), energy(3 * 48_000, 4 * 48_000));
+                // It falls: by 60 dB in the decay asked, so a decay of 2 s or less is down by 40 dB in 3 s.
+                assert!(
+                    late < early,
+                    "{decay} {tone} {dispersion}: {late} against {early}"
+                );
+                if decay <= 2.0 {
+                    assert!(
+                        late < 1e-4 * early,
+                        "{decay} {tone} {dispersion}: {late} against {early}"
+                    );
+                }
+                let g = spring.network().stages.iter().find_map(|s| match s {
+                    Stage::Fdn(f) => Some(f.lines[0].absorption.gain().get()),
+                    _ => None,
+                });
+                assert!(g.unwrap() <= 0.99 + 1e-12);
+            }
+        }
+    }
+}
+
+/// The declared tail covers the ring-out: an impulse, a full-scale noise burst and a full-scale step
+/// (over a trip) at the corners of the decay, tone and dispersion, at 8 kHz and at 48 kHz.
+#[test]
+fn the_declared_tail_covers_the_ring_out() {
+    let low = SampleRate::new(8_000.0).unwrap();
+    let l = layout(20, 0.01, 2);
+    let settings = [
+        (low, controls(0.3, 100_000.0, 0.0)),
+        (low, controls(8.0, 100_000.0, 1.0)),
+        (low, controls(2.0, 60.0, 1.0)),
+        (low, controls(8.0, 20.0, 0.5)),
+        (RATE, SpringControls::DEFAULT),
+    ];
+    for (rate, c) in settings {
+        let mut spring = build::<f32>(&l, rate, &c);
+        let Tail::Finite(tail) = spring.tail() else {
+            panic!("finite")
+        };
+        let burst = 3 * spring.length;
+        for (name, input) in tail_stimuli(burst) {
+            spring.reset();
+            let mut x = input.clone();
+            x.resize(input.len() + tail.get() + 1_000, 0.0);
+            let both: Vec<f32> = x.iter().chain(&x).copied().collect();
+            let y = run(&mut spring, &both, 480);
+            assert_tail_covers(
+                &format!("{rate:?} {c:?}, {name}"),
+                input.len(),
+                tail.get(),
+                TAIL_FLOOR,
+                &[&y[0], &y[1]],
+            );
+        }
+        assert!(spring.tail().samples() <= spring.tail_ceiling().samples());
+    }
+}
+
+/// A channel with no input stays silent, any cut of the stream renders the same bits with the controls
+/// moving through it, and a NaN in one channel resets that channel and leaves the other alone.
+#[test]
+fn channels_are_independent_blocks_do_not_matter_and_nan_does_not_latch() {
+    let l = layout(20, 0.01, 2);
+    let mut spring = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+    let mut x = vec![0.0f32; 2 * 3_000];
+    x[0] = 1.0;
+    let y = run(&mut spring, &x, 700);
+    assert!(y[1].iter().all(|&s| s == 0.0) && y[0].iter().any(|&s| s != 0.0));
+
+    let noise: Vec<f32> = (0..2)
+        .flat_map(|c| noise(4_000, 8 + c))
+        .map(|v| v as f32)
+        .collect();
+    let render = |block: usize| {
+        let mut s = build::<f32>(&l, RATE, &controls(0.5, 800.0, 0.2));
+        s.retarget(&controls(3.0, 5_000.0, 0.9)).unwrap();
+        run(&mut s, &noise, block)
+    };
+    let whole = render(4_000);
+    for block in [1, 31, 32, 33, 777] {
+        assert_eq!(render(block), whole, "blocks of {block}");
+    }
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut s = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut dirty = vec![0.0f32; 2 * 900];
+        dirty[400] = bad;
+        let mut quiet = dirty.clone();
+        quiet[900 + 100] = 0.5;
+        dirty[900 + 100] = 0.5;
+        run(&mut s, &dirty, 900);
+        // After the block, channel 0 is as a fresh one's; channel 1 kept its own history.
+        let mut fresh = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut probe = vec![0.0f32; 2 * 3_000];
+        probe[0] = 1.0;
+        let after = run(&mut s, &probe, 700);
+        let reference = run(&mut fresh, &probe, 700);
+        assert_eq!(after[0], reference[0], "{bad}");
+        assert_ne!(after[1], reference[1], "channel 1 keeps what it was sent");
+    }
+}
+
+/// What cannot be built or asked is refused by name, and a block of another width is refused whole.
+#[test]
+fn what_cannot_be_asked_or_built_is_refused() {
+    let new = |l: SpringLayout| SpringReverb::<f32>::new(&l, RATE).err();
+    assert_eq!(new(layout(0, 0.04, 2)), Some(SpringError::Stages(0)));
+    assert_eq!(new(layout(513, 0.04, 2)), Some(SpringError::Stages(513)));
+    assert_eq!(
+        new(layout(10, 0.004, 2)),
+        Some(SpringError::Length(Seconds::new(0.004)))
+    );
+    assert_eq!(
+        new(layout(10, 1.5, 2)),
+        Some(SpringError::Length(Seconds::new(1.5)))
+    );
+    assert_eq!(new(layout(10, 0.04, 0)), Some(SpringError::Width));
+    assert_eq!(new(layout(512, 1.0, 1)), None);
+    let mut spring = build::<f32>(&layout(10, 0.04, 2), RATE, &SpringControls::DEFAULT);
+    let before = spring.network();
+    for bad in [0.0, -1.0, f64::NAN] {
+        assert!(matches!(
+            spring.retarget(&controls(bad, 1_000.0, 0.5)),
+            Err(SpringControlError::Decay(AbsorptionError::Decay(_)))
+        ));
+    }
+    assert!(matches!(
+        spring.retarget(&controls(1.0, f64::INFINITY, 0.5)),
+        Err(SpringControlError::Tone(_))
+    ));
+    assert_eq!(spring.network(), before);
+    let mut out = [0.0f32; 4];
+    let err = spring
+        .process(&mut Block::new(Planes::mono(&[0.0; 4]), PlanesMut::mono(&mut out)).unwrap())
+        .unwrap_err();
+    assert!(matches!(err, BlockMismatch::Input { .. }));
+}

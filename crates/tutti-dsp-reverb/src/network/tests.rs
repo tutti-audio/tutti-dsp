@@ -1,0 +1,136 @@
+use core::num::NonZeroUsize;
+
+use tutti_units::{PerTripDecay, SampleRate, Seconds};
+
+use super::*;
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+const LENGTHS: [usize; 4] = [1_031, 1_327, 1_523, 1_801];
+
+fn frames(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).unwrap()
+}
+
+fn fdn(matrix: Matrix, low: f64, high: f64) -> Fdn {
+    Fdn {
+        lines: LENGTHS
+            .map(|m| Line {
+                length: frames(m),
+                absorption: Absorption::from_rt60(
+                    frames(m),
+                    Seconds::new(low),
+                    Seconds::new(high),
+                    RATE,
+                )
+                .unwrap(),
+            })
+            .to_vec(),
+        matrix,
+    }
+}
+
+fn network(stages: Vec<Stage>) -> Network {
+    Network { rate: RATE, stages }
+}
+
+/// A loop whose lines absorb nothing is lossless and never falls; one that absorbs anything does not.
+#[test]
+fn a_loop_without_absorption_is_lossless_and_never_falls() {
+    let lossless = Fdn {
+        lines: LENGTHS
+            .map(|m| Line {
+                length: frames(m),
+                absorption: Absorption::LOSSLESS,
+            })
+            .to_vec(),
+        matrix: Matrix::Hadamard,
+    };
+    let n = network(vec![Stage::Fdn(lossless.clone())]);
+    assert!(n.is_lossless());
+    assert_eq!(n.tail(), Tail::Unbounded);
+    assert_eq!(n.rt60(), [Seconds::new(f64::INFINITY); 2]);
+    // One line that keeps a hair less than all it carries is no longer lossless.
+    let mut damped = lossless;
+    damped.lines[2].absorption =
+        Absorption::new(PerTripDecay::new(0.999_999).unwrap(), 0.0).unwrap();
+    let n = network(vec![Stage::Fdn(damped)]);
+    assert!(!n.is_lossless());
+    assert!(matches!(n.tail(), Tail::Finite(_)));
+    // A network with no loop is not lossless, and a network of no stage has no tail.
+    assert!(!network(vec![]).is_lossless());
+    assert_eq!(network(vec![]).tail(), Tail::None);
+    assert_eq!(network(vec![]).rt60(), [Seconds::ZERO; 2]);
+}
+
+/// Lines designed to one decay time fall in that time, at DC and at Nyquist, whichever matrix mixes
+/// them; lines of two decay times fall as the slower does.
+#[test]
+fn the_network_decays_as_its_slowest_line_does() {
+    let designed = network(vec![Stage::Fdn(fdn(Matrix::Householder, 2.0, 0.4))]);
+    let [dc, nyquist] = designed.rt60();
+    assert!((dc.get() / 2.0 - 1.0).abs() < 1e-9 && (nyquist.get() / 0.4 - 1.0).abs() < 1e-8);
+    let mut mixed = fdn(Matrix::Hadamard, 2.0, 2.0);
+    mixed.lines[1].absorption = Absorption::from_rt60(
+        frames(LENGTHS[1]),
+        Seconds::new(5.0),
+        Seconds::new(5.0),
+        RATE,
+    )
+    .unwrap();
+    let [dc, _] = mixed.rt60(RATE);
+    assert!((dc.get() / 5.0 - 1.0).abs() < 1e-9, "{dc:?}");
+}
+
+/// The tails of the stages add: taps end at the last reflection and one frame more (a fractional read
+/// spreads it), an all-pass chain rings its echo trains in turn, and a combs' network rings as long
+/// as its longest echo train.
+#[test]
+fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
+    let tap = |delay: f64| Tap {
+        delay: SampleSpan::new(delay).unwrap(),
+        gain: Gain::UNITY,
+        channel: ChannelIndex::new(0).unwrap(),
+    };
+    let taps = Stage::Taps(vec![tap(10.0), tap(250.25), tap(3.0)]);
+    assert_eq!(
+        network(vec![taps.clone()]).tail(),
+        Tail::Finite(Samples::new(252))
+    );
+    let g = AllPassCoefficient::new(0.5).unwrap();
+    let chain = Stage::AllPass(vec![
+        AllPass {
+            delay: frames(556),
+            gain: g,
+        },
+        AllPass {
+            delay: frames(441),
+            gain: g,
+        },
+    ]);
+    // A coefficient of one half falls 60 dB in 10 trips: the first echo and ten more.
+    let train = |d: usize| Samples::new(11 * (d + 2));
+    let want = train(556) + train(441);
+    assert_eq!(network(vec![chain.clone()]).tail(), Tail::Finite(want));
+    let combs = Stage::Fdn(fdn(Matrix::Diagonal, 2.0, 2.0));
+    let Tail::Finite(ring) = network(vec![combs.clone()]).tail() else {
+        panic!("finite")
+    };
+    // The slowest comb is the longest line (the same decay time on every line falls fewest trips there).
+    let g = Absorption::from_rt60(frames(1_801), Seconds::new(2.0), Seconds::new(2.0), RATE)
+        .unwrap()
+        .gain()
+        .get();
+    let trips = (-60.0f64 / (20.0 * g.log10())).ceil() as usize;
+    assert_eq!(ring, Samples::new((1 + trips) * (1_801 + 2)));
+    let all = network(vec![taps, chain, combs]).tail();
+    assert_eq!(all, Tail::Finite(Samples::new(252) + want + ring));
+}
+
+/// A matrix a network cannot have is named.
+#[test]
+fn a_matrix_that_does_not_fit_its_lines_is_refused() {
+    let mut f = fdn(Matrix::Hadamard, 1.0, 1.0);
+    assert_eq!(f.check(), Ok(()));
+    f.lines.pop();
+    assert_eq!(f.check(), Err(MatrixError::NotPowerOfTwo(3)));
+}

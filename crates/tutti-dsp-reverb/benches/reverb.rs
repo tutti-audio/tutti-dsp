@@ -1,0 +1,109 @@
+//! The per-sample cost of the reverbs: one block of 480 frames at `f32` for Freeverb, a feedback delay
+//! network of 8 lines through each matrix, the plate and the spring (stereo), early reflections of a
+//! first-order room and the decorrelator.
+
+use std::hint::black_box;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_reverb::{
+    Decorrelator, EarlyReflections, FdnLayout, FdnReverb, Freeverb, Matrix, MaxDecay, PlateReverb,
+    ShoeboxRoom, SpringLayout, SpringReverb, VelvetDensity, VelvetLength,
+};
+use tutti_units::{Metres, Normalized, SampleRate};
+
+const FRAMES: usize = 480;
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn input() -> Vec<f32> {
+    (0..2 * FRAMES)
+        .map(|i| ((i * 7919) % 200) as f32 / 100.0 - 1.0)
+        .collect()
+}
+
+fn reverbs(c: &mut Criterion) {
+    let x = input();
+    let mut group = c.benchmark_group("reverb_480_frames");
+    macro_rules! bench {
+        ($name:expr, $reverb:expr, $in:expr, $out:expr) => {{
+            let mut reverb = $reverb;
+            let mut y = vec![0.0f32; $out.count() * FRAMES];
+            group.bench_function($name, |b| {
+                b.iter(|| {
+                    let mut block = Block::new(
+                        Planes::new(&x[..$in.count() * FRAMES], $in).unwrap(),
+                        PlanesMut::new(&mut y, $out).unwrap(),
+                    )
+                    .unwrap();
+                    reverb.process(&mut block).unwrap();
+                    black_box(y[FRAMES - 1])
+                })
+            });
+        }};
+    }
+    bench!(
+        "freeverb",
+        Freeverb::<f32>::new(RATE),
+        ChannelCount::MONO,
+        ChannelCount::STEREO
+    );
+    for (name, matrix) in [
+        ("fdn_8_householder", Matrix::Householder),
+        ("fdn_8_hadamard", Matrix::Hadamard),
+        ("fdn_8_diagonal", Matrix::Diagonal),
+    ] {
+        let layout = FdnLayout {
+            matrix,
+            ..FdnLayout::tuned(RATE, 8)
+        };
+        bench!(
+            name,
+            FdnReverb::<f32>::new(&layout, RATE).unwrap(),
+            ChannelCount::MONO,
+            ChannelCount::STEREO
+        );
+    }
+    bench!(
+        "plate",
+        PlateReverb::<f32>::new(RATE, MaxDecay::DEFAULT),
+        ChannelCount::MONO,
+        ChannelCount::STEREO
+    );
+    bench!(
+        "spring_40_stages_stereo",
+        SpringReverb::<f32>::new(&SpringLayout::DEFAULT, RATE).unwrap(),
+        ChannelCount::STEREO,
+        ChannelCount::STEREO
+    );
+    let m = |v| Metres::new(v).unwrap();
+    let room = ShoeboxRoom::new(
+        [m(10.0), m(8.0), m(6.0)],
+        [m(3.0), m(4.0), m(2.0)],
+        [m(6.0), m(3.0), m(1.5)],
+        Normalized::new(0.3).unwrap(),
+    )
+    .unwrap();
+    bench!(
+        "early_reflections_6_taps",
+        EarlyReflections::<f32>::new(&room.taps(RATE)).unwrap(),
+        ChannelCount::MONO,
+        ChannelCount::MONO
+    );
+    bench!(
+        "decorrelator_stereo_50_ms",
+        Decorrelator::<f32>::new(
+            ChannelCount::STEREO,
+            VelvetDensity::DEFAULT,
+            VelvetLength::DEFAULT,
+            RATE,
+            1
+        )
+        .unwrap(),
+        ChannelCount::STEREO,
+        ChannelCount::STEREO
+    );
+    group.finish();
+}
+
+criterion_group!(benches, reverbs);
+criterion_main!(benches);
