@@ -7,9 +7,8 @@ the level that takes one starts from it.
 | Path | Items | Destination (DESIGN.md) | Tests |
 |---|---|---|---|
 | `dynamics/` | `Follower` | `tutti-dsp-dynamics`, level 4: `Follower` over `OnePole` (section 8.1) | 10 unit, 1 doc |
-| `block.rs` | `expect_key` | `tutti-dsp-dynamics` (calls `Block::check_frames` only for a key with channels) | 9 (one file for the five items) |
-| `block.rs` | `tick_channels` | `tutti-dsp-delay-line`, or a zip of the input and output planes there | (shared) |
-| `block.rs` | `BlockMismatch`, `expect_widths`, `expect_output`, `all_finite` | dropped: `Block::check_channels`, `check_output`, `check_frames` and `BlockMismatch` are in tutti-buffers; `all_finite` is inlined per filter (DESIGN.md 3.4). Delete the file when `expect_key` and `tick_channels` have left. | (shared) |
+| `block.rs` | `expect_key` | `tutti-dsp-dynamics` (calls `Block::check_frames` only for a key with channels) | 6 (one file for the four items) |
+| `block.rs` | `BlockMismatch`, `expect_widths`, `expect_output`, `all_finite` | dropped: `Block::check_channels`, `check_output`, `check_frames` and `BlockMismatch` are in tutti-buffers; `all_finite` is inlined per filter (DESIGN.md 3.4). `tick_channels` is dropped too: `Filter`, `Comb` and `Delay` each loop over the planes of `Block::split` themselves (the loop is two lines, and a runner that resets a channel after the block, ramps its coefficient or couples its channels cannot use a shared closure). Delete the file when `expect_key` has left. | (shared) |
 | `newton.rs` | `NEWTON_CAP`, `newton`, `newton_warm` | `tutti-dsp-nonlinear` (Zavalishin 6.5) | 6 |
 | `key_levels.rs` | `key_levels` | `tutti-dsp-dynamics`, into `Detector` | 3 |
 | `bs1770_loudness.rs` | `ChannelWeight`, `ChannelWeights`, `ChannelWeightError`, `channel_weights` | `tutti-dsp-dynamics`, module `loudness` | 7 |

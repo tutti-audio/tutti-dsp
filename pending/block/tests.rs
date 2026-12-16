@@ -29,34 +29,6 @@ fn width(channels: usize) -> ChannelCount {
     ChannelCount::try_from(channels).unwrap()
 }
 
-/// A processor of `n` channels refuses a block of another width on either side before it
-/// writes a sample, and takes one of its width.
-#[test]
-fn a_block_of_another_width_is_refused_whole_and_one_of_its_width_is_written() {
-    let process = |block: &mut Block<'_, f32>| tick_channels(block, &mut [(); 3], |(), x| x + 1.0);
-    let (result, out) = run(2, 3, process);
-    assert_eq!(
-        result,
-        Err(BlockMismatch::Input {
-            expected: width(3),
-            found: width(2)
-        })
-    );
-    assert!(out.iter().all(|&y| y == UNTOUCHED), "refused, not written");
-    let (result, out) = run(3, 4, process);
-    assert_eq!(
-        result,
-        Err(BlockMismatch::Output {
-            expected: width(3),
-            found: width(4)
-        })
-    );
-    assert!(out.iter().all(|&y| y == UNTOUCHED), "refused, not written");
-    let (result, out) = run(3, 3, process);
-    assert_eq!(result, Ok(()));
-    assert!(out.iter().all(|&y| y == 2.0), "written whole");
-}
-
 /// The input is checked before the output: a block wrong on both sides names the input.
 #[test]
 fn the_input_is_checked_before_the_output() {
@@ -88,8 +60,8 @@ fn a_mixdown_checks_only_the_output() {
     }
 }
 
-/// An instrument has no input: a block with an empty input has the width an instrument expects,
-/// and `tick_channels` over no states is a block of no channels.
+/// An instrument has no input: a block with an empty input has the width an instrument expects.
+
 #[test]
 fn an_empty_side_is_a_width_of_its_own() {
     let mut output = [0.0f32; 8];
@@ -109,44 +81,6 @@ fn an_empty_side_is_a_width_of_its_own() {
             found: ChannelCount::EMPTY
         })
     );
-    let mut block = Block::<f32>::empty(Samples::new(4));
-    assert_eq!(tick_channels(&mut block, &mut [(); 0], |(), x| x), Ok(()));
-}
-
-/// More than sixteen channels is a width like any other: every plane is visited, none is
-/// dropped.
-#[test]
-fn a_wide_block_is_written_on_every_channel() {
-    let channels = 40;
-    let (result, out) = run(channels, channels, |block| {
-        let mut states = vec![0usize; channels];
-        tick_channels(block, &mut states, |count, x| {
-            *count += 1;
-            x * 3.0
-        })
-    });
-    assert_eq!(result, Ok(()));
-    assert!(out.iter().all(|&y| y == 3.0), "a channel was left behind");
-}
-
-/// Each channel runs on its own state, frame after frame.
-#[test]
-fn each_channel_has_its_own_state() {
-    let input = [1.0f32, 2.0, 3.0, 10.0, 20.0, 30.0];
-    let mut output = [0.0f32; 6];
-    let mut block = Block::new(
-        Planes::new(&input, ChannelCount::STEREO).unwrap(),
-        PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
-    )
-    .unwrap();
-    let mut sums = [0.0f32; 2];
-    tick_channels(&mut block, &mut sums, |sum, x| {
-        *sum += x;
-        *sum
-    })
-    .unwrap();
-    assert_eq!(output, [1.0, 3.0, 6.0, 10.0, 30.0, 60.0]);
-    assert_eq!(sums, [6.0, 60.0]);
 }
 
 /// A key at another frame count is refused; one at the block's frames, or none, is taken.

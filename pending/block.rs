@@ -120,52 +120,6 @@ pub fn expect_key<S: Sample>(
     Ok(())
 }
 
-/// Runs each channel of `block` through `tick` with its own state, one frame at a time:
-/// channel `c` is `states[c]`'s.
-///
-/// # Errors
-///
-/// [`BlockMismatch`] when the block is not `states.len()` channels wide on both sides. Nothing is
-/// written then.
-///
-/// # Examples
-///
-/// ```
-/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_core::tick_channels;
-///
-/// let input = [1.0f32, 2.0, 10.0, 20.0];
-/// let mut output = [0.0f32; 4];
-/// let mut block = Block::new(
-///     Planes::new(&input, ChannelCount::STEREO)?,
-///     PlanesMut::new(&mut output, ChannelCount::STEREO)?,
-/// )?;
-/// // A running sum per channel.
-/// let mut sums = [0.0f32; 2];
-/// tick_channels(&mut block, &mut sums, |sum, x| {
-///     *sum += x;
-///     *sum
-/// })?;
-/// drop(block);
-/// assert_eq!(output, [1.0, 3.0, 10.0, 30.0]);
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-pub fn tick_channels<S: Sample, T>(
-    block: &mut Block<'_, S>,
-    states: &mut [T],
-    mut tick: impl FnMut(&mut T, S) -> S,
-) -> Result<(), BlockMismatch> {
-    let width = ChannelCount::clamped(states.len());
-    expect_widths(block, width, width)?;
-    let (input, mut output) = block.split();
-    for ((state, x), y) in states.iter_mut().zip(input.iter()).zip(output.iter_mut()) {
-        for (y, &x) in y.iter_mut().zip(x) {
-            *y = tick(state, x);
-        }
-    }
-    Ok(())
-}
-
 /// Whether every word of `words` is finite: neither NaN nor infinite.
 ///
 /// A recursive processor that has written a non-finite value passes the block on and resets its
