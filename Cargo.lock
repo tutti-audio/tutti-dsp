@@ -796,6 +796,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-dynamics"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "criterion",
+ "libm",
+ "num-complex",
+ "thiserror",
+ "tutti-buffers",
+ "tutti-dsp-delay-line",
+ "tutti-dsp-fir",
+ "tutti-dsp-fixtures",
+ "tutti-dsp-interpolation",
+ "tutti-dsp-lti",
+ "tutti-dsp-recursive-design",
+ "tutti-dsp-section",
+ "tutti-test-support",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-fir"
 version = "0.1.0"
 dependencies = [

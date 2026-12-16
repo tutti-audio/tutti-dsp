@@ -1,0 +1,67 @@
+//! What the processors share: the chunk a pass over a block takes, the decibel conversions in
+//! the graph's float, and the scaling of a block by a gain a frame.
+
+use core::ops::Range;
+
+use tutti_buffers::{Float, Planes, PlanesMut};
+use tutti_units::{Db, Seconds};
+
+/// The frames a pass over a block takes at a time: the levels of a stretch become its gains in a
+/// stack array.
+pub(crate) const CHUNK: usize = 64;
+
+/// How long a makeup, a gate's range or a bypass that moves takes to arrive by default: 5 ms.
+/// A processor is built with its ramp in frames; this is the figure to convert
+/// (`GAIN_RAMP.to_samples_ceil(rate)`).
+pub const GAIN_RAMP: Seconds = Seconds::new(0.005);
+
+/// The widest knee, in dB, a curve runs: the knee term is at most `knee / 2`, and its square
+/// stays finite in `f32` up to this.
+pub(crate) const MAX_KNEE: Db = Db::new(400.0);
+
+/// The decibels of an amplitude `level` in `F`, floored at [`Db::FLOOR`]: a level of zero or below
+/// is the floor, so a level can be compared and clamped without an infinity.
+#[inline]
+pub(crate) fn level_db<F: Float>(level: F) -> F {
+    if level <= F::ZERO {
+        F::from_unit(Db::FLOOR)
+    } else {
+        F::lit(20.0) * level.log10()
+    }
+}
+
+/// The amplitude ratio of `db` decibels in `F`, `10^(db / 20)`.
+#[inline]
+pub(crate) fn db_gain<F: Float>(db: F) -> F {
+    F::lit(10.0).powf(db / F::lit(20.0))
+}
+
+/// `frames` of every channel of `input` scaled by `gains`, one gain a frame, into `output`.
+#[inline]
+pub(crate) fn scale_by_gains<F: Float>(
+    input: &Planes<'_, F>,
+    output: &mut PlanesMut<'_, F>,
+    frames: Range<usize>,
+    gains: &[F],
+) {
+    for c in 0..input.channels().count() {
+        let xs = &input.plane(c)[frames.clone()];
+        let ys = &mut output.plane_mut(c)[frames.clone()];
+        for ((y, &x), &g) in ys.iter_mut().zip(xs).zip(gains) {
+            *y = x * g;
+        }
+    }
+}
+
+/// A pass over `frames` frames in chunks of at most [`CHUNK`]: `pass(range, gains)` for each
+/// chunk's frames, with the stack array of that many gains to fill.
+#[inline]
+pub(crate) fn for_chunks<F: Float>(frames: usize, mut pass: impl FnMut(Range<usize>, &mut [F])) {
+    let mut gains = [F::ZERO; CHUNK];
+    let mut start = 0;
+    while start < frames {
+        let n = (frames - start).min(CHUNK);
+        pass(start..start + n, &mut gains[..n]);
+        start += n;
+    }
+}

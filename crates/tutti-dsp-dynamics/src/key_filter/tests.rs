@@ -1,0 +1,99 @@
+use tutti_dsp_fixtures::sine;
+
+use super::*;
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+/// The peak level the path reports for a sine at `frequency` after the filter has settled.
+fn heard(filter: KeyFilter, frequency: f64) -> f64 {
+    let mut path = KeyPath::<f64>::new(ChannelCount::MONO, RATE);
+    path.retarget(filter).unwrap();
+    let key = sine(24_000, Hz::new(frequency), RATE);
+    let mut out = vec![0.0; key.len()];
+    path.levels(&Planes::mono(&key), 0..key.len(), &mut out);
+    out[12_000..].iter().fold(0.0f64, |p, &l| p.max(l))
+}
+
+/// A Butterworth high-pass at 200 Hz has the magnitude `r^2 / sqrt(1 + r^4)` at `r = f / 200` (the
+/// analog prototype, prewarped, so the frequency is the corner's own); the band-pass is unity at its
+/// centre and falls either side.
+#[test]
+fn the_responses_have_their_analytic_magnitudes() {
+    let high_pass = KeyFilter::high_pass(Hz::new(200.0));
+    for f in [50.0f64, 100.0, 200.0, 400.0] {
+        // The bilinear transform warps the frequency axis by tan(pi f / fs): compare in the
+        // prewarped variable, which is the filter's own.
+        let t = |f: f64| (core::f64::consts::PI * f / 48_000.0).tan();
+        let rw = t(f) / t(200.0);
+        let want_warped = rw * rw / (1.0f64 + rw.powi(4)).sqrt();
+        let got = heard(high_pass, f);
+        assert!(
+            (got - want_warped).abs() < 2e-3,
+            "{f} Hz: {got} against {want_warped}"
+        );
+    }
+    let band_pass = KeyFilter::BandPass {
+        cutoff: Hz::new(1_000.0),
+        q: Q::new(4.0).unwrap(),
+    };
+    assert!((heard(band_pass, 1_000.0) - 1.0).abs() < 2e-3);
+    assert!(heard(band_pass, 250.0) < 0.3);
+    assert!(heard(band_pass, 4_000.0) < 0.3);
+}
+
+/// With the filter off the level is the key's own magnitude.
+#[test]
+fn off_is_the_key_itself() {
+    assert!((heard(KeyFilter::Off, 100.0) - 1.0).abs() < 1e-3);
+}
+
+/// A cutoff the rate cannot place is refused by the check and by the switch, and the path keeps
+/// what it had.
+#[test]
+fn a_cutoff_outside_the_rate_is_refused() {
+    let mut path = KeyPath::<f32>::new(ChannelCount::MONO, RATE);
+    let too_high = KeyFilter::high_pass(Hz::new(24_000.0));
+    assert!(matches!(
+        path.check(too_high),
+        Err(DesignError::Cutoff { .. })
+    ));
+    assert!(path.retarget(too_high).is_err());
+    assert!(path.coefficients.is_none());
+    assert!(path.retarget(KeyFilter::high_pass(Hz::new(0.0))).is_err());
+}
+
+/// A switch in from off starts the filter from silence; a switch between the two responses keeps
+/// the state; a non-finite key sample is heard as itself for the call and the state is clean after.
+#[test]
+fn a_switch_resets_from_off_keeps_between_responses_and_a_nan_does_not_latch() {
+    let mut path = KeyPath::<f32>::new(ChannelCount::MONO, RATE);
+    let loud = [1.0f32; 64];
+    path.retarget(KeyFilter::high_pass(Hz::new(100.0))).unwrap();
+    let mut out = [0.0f32; 64];
+    path.levels(&Planes::mono(&loud), 0..64, &mut out);
+    let state = path.states[0];
+    assert_ne!(state, SvfState::default());
+    path.retarget(KeyFilter::BandPass {
+        cutoff: Hz::new(100.0),
+        q: Q::BUTTERWORTH,
+    })
+    .unwrap();
+    assert_eq!(path.states[0], state);
+    path.retarget(KeyFilter::Off).unwrap();
+    path.retarget(KeyFilter::high_pass(Hz::new(100.0))).unwrap();
+    assert_eq!(path.states[0], SvfState::default());
+
+    let mut bad = [0.5f32; 16];
+    bad[4] = f32::NAN;
+    bad[5] = f32::INFINITY;
+    let mut out = [0.0f32; 16];
+    path.levels(&Planes::mono(&bad), 0..16, &mut out);
+    assert!(out.iter().all(|l| l.is_finite()));
+    assert_eq!(
+        path.states[0],
+        SvfState::default(),
+        "the channel resets after the bad call"
+    );
+    path.levels(&Planes::mono(&[0.5f32; 16]), 0..16, &mut out);
+    assert!(out.iter().all(|&l| l.is_finite() && l > 0.0));
+}

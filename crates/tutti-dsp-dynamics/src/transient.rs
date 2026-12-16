@@ -1,0 +1,237 @@
+//! [`TransientShaper`], which turns the attack of a note up or down, and its sustain.
+
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_section::OnePoleState;
+use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
+
+use crate::Follower;
+use crate::common::{db_gain, for_chunks, scale_by_gains};
+use crate::error::{ControlsError, within};
+use crate::key::key_levels;
+
+/// The controls of a [`TransientShaper`]: the dB the two branches of the gain reach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransientControls {
+    /// The most the gain adds while the fast envelope is above the slow one, the attack of a note.
+    /// Within [`MAX_AMOUNT`](TransientControls::MAX_AMOUNT) either way.
+    pub attack: Db,
+    /// The most the gain adds while the fast envelope is below the slow one, the decay and the
+    /// room. Within [`MAX_AMOUNT`](TransientControls::MAX_AMOUNT) either way.
+    pub sustain: Db,
+}
+
+impl TransientControls {
+    /// The most either amount reaches, either way: 24 dB.
+    pub const MAX_AMOUNT: Db = Db::new(24.0);
+
+    /// No change: both amounts 0 dB.
+    pub const DEFAULT: Self = Self {
+        attack: Db::UNITY,
+        sustain: Db::UNITY,
+    };
+}
+
+impl Default for TransientControls {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The gain in dB at the envelopes `fast` and `slow` (both at least 0 and finite) for the amounts
+/// `attack` and `sustain`: the closed form of the shaper.
+#[inline]
+fn gain_db<F: Float>(fast: F, slow: F, attack: F, sustain: F) -> F {
+    if fast > slow {
+        attack * (F::ONE - slow / fast)
+    } else if slow > fast {
+        sustain * (F::ONE - fast / slow)
+    } else {
+        F::ZERO
+    }
+}
+
+/// A transient shaper of any width: one gain from the loudest channel's fast and slow envelopes,
+/// applied to every channel.
+///
+/// A transient is where the signal's fast envelope runs ahead of its slow one. With `f` the fast
+/// envelope and `s` the slow one of the loudest channel, the gain in dB is
+///
+/// ```text
+///   attack  * (1 - s / f)   while f > s   (the onset of a note)
+///   sustain * (1 - f / s)   while s > f   (its decay)
+///   0                       while f = s
+/// ```
+///
+/// so a steady level changes nothing, the onset is lifted or cut by up to `attack` dB and the decay
+/// by up to `sustain` dB. The two envelopes are one-pole followers of the level, with the time
+/// constants the shaper is built with: the fast one catches a note's attack, the slow one follows the
+/// body. (A transient shaper is a literature design with no chapter in the books the other crates
+/// cite; the gain law is the shaper's own.) The amounts ramp over the steps the shaper was built with.
+///
+/// It has no latency (the detector is on the signal, never ahead of it) and no tail (the gain only
+/// scales). A NaN sample reads as quiet and an infinite one as the largest `f32`.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_dynamics::{TransientControls, TransientShaper};
+/// use tutti_units::{Db, SampleRate, Samples, Seconds};
+///
+/// let mut shaper = TransientShaper::<f32>::new(
+///     ChannelCount::MONO,
+///     SampleRate::HZ_48000,
+///     Seconds::new(0.001),
+///     Seconds::new(0.05),
+///     Samples::new(240),
+/// )
+/// .unwrap();
+/// shaper.retarget(&TransientControls { attack: Db::new(6.0), sustain: Db::new(-6.0) }).unwrap();
+/// shaper.jump_to_target();
+/// let input = [0.0f32, 1.0, 1.0, 1.0];
+/// let mut output = [0.0f32; 4];
+/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+/// shaper.process(&mut block).unwrap();
+/// // The onset is louder than the input it follows.
+/// assert!(output[1] > 1.0);
+/// ```
+#[derive(Clone, Debug)]
+pub struct TransientShaper<F: Float> {
+    width: ChannelCount,
+    fast: Follower<F>,
+    slow: Follower<F>,
+    fast_level: OnePoleState<F>,
+    slow_level: OnePoleState<F>,
+    attack: Ramp<F>,
+    sustain: Ramp<F>,
+    steps: Samples,
+}
+
+impl<F: Float + Lerp> TransientShaper<F> {
+    /// A shaper of `width` channels at `rate` whose fast envelope has the time constant `fast` and
+    /// whose slow one has `slow`, at no change; the amounts ramp over `ramp` frames. Allocates
+    /// nothing: the state is two values.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a time that is not finite or
+    /// is negative.
+    pub fn new(
+        width: ChannelCount,
+        rate: SampleRate,
+        fast: Seconds,
+        slow: Seconds,
+        ramp: Samples,
+    ) -> Result<Self, ControlsError> {
+        let follower = |name: &'static str, t: Seconds| {
+            within(name, t.get(), 0.0, f64::MAX, "finite and at least 0")?;
+            let times = Ballistics::new(t, t).ok_or(ControlsError::NotFinite {
+                control: name,
+                value: t.get(),
+            })?;
+            Ok::<_, ControlsError>(Follower::new(times, rate))
+        };
+        Ok(Self {
+            width,
+            fast: follower("fast", fast)?,
+            slow: follower("slow", slow)?,
+            fast_level: OnePoleState::ZERO,
+            slow_level: OnePoleState::ZERO,
+            attack: Ramp::new(F::ZERO).steps(ramp),
+            sustain: Ramp::new(F::ZERO).steps(ramp),
+            steps: ramp,
+        })
+    }
+
+    /// The number of channels.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        self.width
+    }
+
+    /// Back to silence: both envelopes at 0 and the amounts at rest. No allocation.
+    pub fn reset(&mut self) {
+        self.fast_level = OnePoleState::ZERO;
+        self.slow_level = OnePoleState::ZERO;
+        self.jump_to_target();
+    }
+
+    /// Lands the amounts on their target now.
+    pub fn jump_to_target(&mut self) {
+        self.attack.jump_to_target();
+        self.sustain.jump_to_target();
+    }
+
+    /// Aims at `controls`: the amounts ramp. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for an amount that is not finite
+    /// or is past 24 dB either way. Nothing changes then.
+    pub fn retarget(&mut self, controls: &TransientControls) -> Result<(), ControlsError> {
+        let max = TransientControls::MAX_AMOUNT.get();
+        let attack = within(
+            "attack",
+            controls.attack.get(),
+            -max,
+            max,
+            "within 24 dB either way",
+        )?;
+        let sustain = within(
+            "sustain",
+            controls.sustain.get(),
+            -max,
+            max,
+            "within 24 dB either way",
+        )?;
+        for (ramp, to) in [(&mut self.attack, attack), (&mut self.sustain, sustain)] {
+            let to = F::from_design(to);
+            if ramp.target() != to {
+                ramp.retarget_in(to, self.steps);
+            }
+        }
+        Ok(())
+    }
+
+    /// No latency.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    /// No tail: the gain only scales its input.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        Tail::None
+    }
+
+    /// Runs the block's input into its output, scaled by one gain from the loudest channel's
+    /// envelopes. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] when the block's channels are not the shaper's width. Nothing is processed
+    /// then.
+    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        block.check_channels(self.width, self.width)?;
+        let frames = block.frames();
+        let (input, mut output) = block.split();
+        let attack = self.attack.block(frames);
+        let sustain = self.sustain.block(frames);
+        for_chunks(frames.get(), |chunk, gains| {
+            key_levels(&input, chunk.clone(), gains);
+            for (k, g) in gains.iter_mut().enumerate() {
+                let i = chunk.start + k;
+                let fast = self.fast.step(&mut self.fast_level, *g);
+                let slow = self.slow.step(&mut self.slow_level, *g);
+                *g = db_gain(gain_db(fast, slow, attack.at(i), sustain.at(i)));
+            }
+            scale_by_gains(&input, &mut output, chunk, gains);
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

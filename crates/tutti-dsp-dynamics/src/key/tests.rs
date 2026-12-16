@@ -1,8 +1,9 @@
 use super::*;
-use tutti_buffers::ChannelCount;
+use tutti_buffers::{BlockMismatch, PlanesMut};
+use tutti_units::Samples;
 
 fn levels(planes: &[f32], channels: u16, frames: Range<usize>) -> Vec<f32> {
-    let key = Planes::new(planes, ChannelCount::from(channels)).unwrap();
+    let key = Planes::new(planes, ChannelCount::from_count(channels)).unwrap();
     let mut out = vec![9.0; frames.len()];
     key_levels(&key, frames, &mut out);
     out
@@ -43,4 +44,30 @@ fn an_empty_key_is_silent_and_a_nan_does_not_hide_another_channel() {
     );
     assert_eq!(out3, [0.5, 0.25]);
     assert_eq!(out, [9.0; 3], "an empty range writes nothing");
+}
+
+const FRAMES: usize = 8;
+
+/// A key with channels must hold the block's frames; the refusal names both counts and a key with
+/// no channels (not connected) passes.
+#[test]
+fn a_key_must_hold_the_blocks_frames() {
+    let input = [0.0f32; FRAMES];
+    let mut output = [0.0f32; FRAMES];
+    let block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    let long = [0.0f32; FRAMES + 1];
+    assert_eq!(
+        expect_key(&block, &Planes::mono(&long)),
+        Err(BlockMismatch::Frames {
+            expected: Samples::new(FRAMES),
+            found: Samples::new(FRAMES + 1),
+        })
+    );
+    let exact = [0.0f32; FRAMES];
+    assert_eq!(expect_key(&block, &Planes::mono(&exact)), Ok(()));
+    assert_eq!(
+        expect_key(&block, &Planes::default()),
+        Ok(()),
+        "no key connected"
+    );
 }

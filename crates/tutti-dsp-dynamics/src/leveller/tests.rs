@@ -1,0 +1,221 @@
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::sine;
+use tutti_units::Hz;
+
+use super::*;
+use crate::testing::{CUTS, amp, render};
+use crate::weights::ChannelWeight;
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+const MONO: [ChannelWeight; 1] = [ChannelWeight::Unity];
+
+/// A 997 Hz sine of `loudness` LKFS in one channel: its level is `loudness + 3.01` dBFS (Annex 1).
+fn tone(seconds: f64, loudness: f64) -> Vec<f64> {
+    let wave = sine((seconds * 48_000.0) as usize, Hz::new(997.0), RATE);
+    wave.iter().map(|&x| amp(loudness + 3.01) * x).collect()
+}
+
+fn controls(target: f64, attack: f64, release: f64) -> LevellerControls {
+    LevellerControls {
+        target: Db::new(target),
+        times: Ballistics::new(Seconds::new(attack), Seconds::new(release)).unwrap(),
+        ..LevellerControls::default()
+    }
+}
+
+fn leveller<F: Float + Lerp>(controls: &LevellerControls) -> Leveller<F> {
+    let mut l = Leveller::new(RATE, &ChannelWeights::new(MONO).unwrap()).unwrap();
+    l.retarget(controls).unwrap();
+    l
+}
+
+fn run(l: &mut Leveller<f64>, input: &[f64]) -> Vec<f64> {
+    render(ChannelCount::MONO, input, usize::MAX, |_, b| {
+        l.process(b).unwrap()
+    })
+}
+
+/// A programme 7 dB under the target is lifted by 7 dB: the gain settles at `target - loudness`
+/// (the loudness of the sine is `-3.01 + 20 log10 amplitude`, Annex 1), and a meter reading the
+/// output finds the target.
+#[test]
+fn a_programme_is_moved_to_the_target() {
+    let mut l = leveller::<f64>(&controls(-23.0, 0.2, 0.2));
+    let out = run(&mut l, &tone(30.0, -30.0));
+    assert!((l.gain().get() - 7.0).abs() < 0.02, "{:?}", l.gain());
+    assert!((l.short_term().unwrap().get() + 30.0).abs() < 0.02);
+
+    let weights = ChannelWeights::new(MONO).unwrap();
+    let mut meter = LoudnessMeter::<f64>::new(RATE, &weights, Seconds::ZERO).unwrap();
+    meter.process(&Planes::mono(&out)).unwrap();
+    assert!((meter.short_term().unwrap().get() + 23.0).abs() < 0.05);
+}
+
+/// The boost and the cut are limits: a programme 22 dB under the target is lifted by 12 dB only, and
+/// one 15 dB over it is cut by 12.
+#[test]
+fn the_boost_and_the_cut_are_limits() {
+    let mut l = leveller::<f64>(&controls(-23.0, 0.1, 0.1));
+    run(&mut l, &tone(20.0, -45.0));
+    assert!((l.gain().get() - 12.0).abs() < 1e-3, "{:?}", l.gain());
+    let mut l = leveller::<f64>(&controls(-23.0, 0.1, 0.1));
+    run(&mut l, &tone(20.0, -8.0));
+    assert!((l.gain().get() + 12.0).abs() < 1e-3, "{:?}", l.gain());
+}
+
+/// Under the gate the gain does not rise: a programme at -60 LKFS, under -50, is left alone, and
+/// so is silence.
+#[test]
+fn the_gain_does_not_rise_under_the_gate() {
+    let mut l = leveller::<f64>(&controls(-23.0, 0.1, 0.1));
+    let out = run(&mut l, &tone(10.0, -60.0));
+    assert_eq!(l.gain(), Db::UNITY);
+    assert!(out.iter().zip(tone(10.0, -60.0)).all(|(&y, x)| y == x));
+    run(&mut l, &vec![0.0; 48_000]);
+    assert_eq!(l.gain(), Db::UNITY);
+}
+
+/// Until the first hop of 100 ms there is no reading and the gain is 0 dB: the first 4800 frames
+/// come out as they went in, bit for bit.
+#[test]
+fn the_first_hop_passes_unchanged() {
+    let mut l = leveller::<f64>(&controls(-23.0, 0.0, 0.0));
+    let input = tone(1.0, -40.0);
+    let out = run(&mut l, &input);
+    assert_eq!(out[..4_800], input[..4_800]);
+    assert!(
+        out[4_800..]
+            .iter()
+            .zip(&input[4_800..])
+            .any(|(y, x)| y != x)
+    );
+}
+
+/// The gain follows its aim with the release while it rises and the attack while it falls: after one
+/// time constant of frames it has covered `1 - 1/e` of the distance. The aim moves by 6 dB when the
+/// target does, the programme being steady.
+#[test]
+fn the_gain_moves_with_the_attack_and_release_time_constants() {
+    // A rise: release 0.1 s (4800 frames), attack 0.3 s.
+    let mut l = leveller::<f64>(&controls(-23.0, 0.3, 0.1));
+    let input = tone(60.0, -30.0);
+    let first = &input[..30 * 48_000];
+    let rest = &input[30 * 48_000..];
+    run(&mut l, first);
+    let from = l.gain().get();
+    l.retarget(&controls(-19.0, 0.3, 0.1)).unwrap();
+    let mut gains = Vec::new();
+    let mut block = [0.0f64; 1];
+    for x in rest[..20_000].chunks(1) {
+        let mut b = Block::new(Planes::mono(x), PlanesMut::mono(&mut block)).unwrap();
+        l.process(&mut b).unwrap();
+        gains.push(l.gain().get());
+    }
+    // The programme is at -30 LKFS, so the aim is `target + 30`: 11 dB, 4 dB over where the gain was.
+    let covered = (11.0 - from) * (1.0 - (-1.0f64).exp());
+    // Frame 4799 is 4800 steps in; the hop boundaries leave the aim as it was (a steady loudness).
+    assert!(
+        (gains[4_799] - from - covered).abs() < 6e-3,
+        "{} against {covered}",
+        gains[4_799] - from
+    );
+
+    // A fall: the target drops to -29, an aim of 1 dB, with the 0.3 s attack (14 400 frames).
+    let from = l.gain().get();
+    l.retarget(&controls(-29.0, 0.3, 0.1)).unwrap();
+    let mut last = 0.0;
+    for x in rest[20_000..20_000 + 14_400].chunks(1) {
+        let mut b = Block::new(Planes::mono(x), PlanesMut::mono(&mut block)).unwrap();
+        l.process(&mut b).unwrap();
+        last = l.gain().get();
+    }
+    let covered = (from - 1.0) * (1.0 - (-1.0f64).exp());
+    assert!(
+        (from - last - covered).abs() < 6e-3,
+        "{} against {covered}",
+        from - last
+    );
+}
+
+/// Any cut of the stream renders the same bits: the gain is aimed at the hops, not at the blocks.
+#[test]
+fn the_output_does_not_depend_on_how_the_stream_is_cut() {
+    let input: Vec<f32> = tone(3.0, -35.0).iter().map(|&x| x as f32).collect();
+    let make = || leveller::<f32>(&controls(-23.0, 0.05, 0.05));
+    let whole = {
+        let mut l = make();
+        render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+            l.process(b).unwrap()
+        })
+    };
+    assert!(whole != input);
+    for cut in CUTS.into_iter().chain([4_800, 4_799, 4_801]) {
+        let mut l = make();
+        let got = render(ChannelCount::MONO, &input, cut, |_, b| {
+            l.process(b).unwrap()
+        });
+        assert_eq!(got, whole, "cut {cut}");
+    }
+}
+
+/// A NaN counts for nothing and comes out as NaN; the gain after it is the finite signal's.
+#[test]
+fn a_non_finite_sample_does_not_latch() {
+    let mut l = leveller::<f32>(&controls(-23.0, 0.1, 0.1));
+    let mut input: Vec<f32> = tone(12.0, -30.0).iter().map(|&x| x as f32).collect();
+    input[1_000] = f32::NAN;
+    let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+        l.process(b).unwrap()
+    });
+    assert!(out[1_000].is_nan());
+    assert!(out[1_001..].iter().all(|y| y.is_finite()));
+    assert!((l.gain().get() - 7.0).abs() < 0.05, "{:?}", l.gain());
+}
+
+/// Another width and controls that cannot run are refused; a reset starts over.
+#[test]
+fn what_cannot_run_is_refused_and_reset_starts_over() {
+    let mut l = leveller::<f32>(&controls(-23.0, 0.1, 0.1));
+    let stereo = [0.0f32; 8];
+    let mut out = [7.0f32; 8];
+    let mut block = Block::new(
+        Planes::new(&stereo, ChannelCount::STEREO).unwrap(),
+        PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        l.process(&mut block),
+        Err(BlockMismatch::Input { .. })
+    ));
+    assert_eq!(out, [7.0; 8]);
+    let before = l.settings;
+    for bad in [
+        LevellerControls {
+            target: Db::new(f64::NAN),
+            ..LevellerControls::default()
+        },
+        LevellerControls {
+            gate: Db::new(f64::INFINITY),
+            ..LevellerControls::default()
+        },
+        LevellerControls {
+            max_boost: Db::new(61.0),
+            ..LevellerControls::default()
+        },
+        LevellerControls {
+            max_cut: Db::new(-1.0),
+            ..LevellerControls::default()
+        },
+    ] {
+        assert!(l.retarget(&bad).is_err(), "{bad:?}");
+        assert_eq!(l.settings, before);
+    }
+    let input: Vec<f32> = tone(3.0, -35.0).iter().map(|&x| x as f32).collect();
+    render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+        l.process(b).unwrap()
+    });
+    assert!(l.short_term().is_some() && l.gain() != Db::UNITY);
+    l.reset();
+    assert_eq!((l.short_term(), l.gain()), (None, Db::UNITY));
+    assert_eq!((l.latency(), l.tail()), (Latency::ZERO, Tail::None));
+}

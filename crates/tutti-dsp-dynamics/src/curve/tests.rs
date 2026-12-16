@@ -1,0 +1,198 @@
+use super::*;
+
+fn compressor(threshold: f64, ratio: f64, knee: f64) -> CompressorCurve {
+    CompressorCurve::new(
+        Db::new(threshold),
+        CompressionRatio::new(ratio),
+        Db::new(knee),
+    )
+    .unwrap()
+}
+
+/// Giannoulis, Massberg and Reiss (2012), written out here and not taken from the
+/// code: the output level for the input level `x`.
+fn paper_output(x: f64, t: f64, r: f64, w: f64) -> f64 {
+    if 2.0 * (x - t) < -w {
+        x
+    } else if 2.0 * (x - t).abs() <= w {
+        x + (1.0 / r - 1.0) * (x - t + w / 2.0).powi(2) / (2.0 * w)
+    } else {
+        t + (x - t) / r
+    }
+}
+
+/// The output level of the curve is the paper's piecewise function at every input level, for hard
+/// and soft knees and ratios from 1.5 to infinity.
+#[test]
+fn the_output_level_is_the_papers_static_curve() {
+    for (t, r, w) in [
+        (-20.0, 4.0, 0.0),
+        (-20.0, 4.0, 6.0),
+        (-12.0, 1.5, 10.0),
+        (-40.0, 20.0, 12.0),
+        (-6.0, f64::INFINITY, 4.0),
+        (0.0, 2.0, 24.0),
+    ] {
+        let curve = compressor(t, r, w);
+        for step in -1_000..=200 {
+            let x = f64::from(step) * 0.1;
+            let want = if w == 0.0 && x < t {
+                x
+            } else if w == 0.0 {
+                t + (x - t) / r
+            } else {
+                paper_output(x, t, r, w)
+            };
+            let got = curve.output(Db::new(x)).get();
+            assert!(
+                (got - want).abs() < 1e-9,
+                "T {t} R {r} W {w} x {x}: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// The figures a reader can check by hand: 12 dB over a -20 dB threshold at 4:1 comes out 3 dB
+/// over, so it is reduced by 9 dB; the middle of a 6 dB knee is reduced by `(1 - 1/R) (W/2)^2 /
+/// (2 W)`; the knee's edges join the straight pieces.
+#[test]
+fn the_curve_has_the_values_worked_by_hand() {
+    let hard = compressor(-20.0, 4.0, 0.0);
+    assert_eq!(hard.reduction(Db::new(-8.0)), Db::new(9.0));
+    assert_eq!(hard.reduction(Db::new(-20.0)), Db::new(0.0));
+    assert_eq!(hard.reduction(Db::new(-60.0)), Db::new(0.0));
+    let soft = compressor(-20.0, 4.0, 6.0);
+    assert!((soft.reduction(Db::new(-20.0)).get() - 0.75 * 9.0 / 12.0).abs() < 1e-12);
+    assert_eq!(soft.reduction(Db::new(-23.0)), Db::new(0.0));
+    assert!((soft.reduction(Db::new(-17.0)).get() - 0.75 * 3.0).abs() < 1e-12);
+}
+
+/// The reduction never decreases as the level rises, and the knee is continuous: a step of a
+/// thousandth of a dB moves the reduction by at most the slope times that.
+#[test]
+fn the_reduction_rises_continuously_with_the_level() {
+    let curve = compressor(-18.0, 8.0, 9.0);
+    let mut last = curve.reduction(Db::new(-100.0)).get();
+    for step in -9_999..=3_000 {
+        let x = f64::from(step) * 0.01;
+        let now = curve.reduction(Db::new(x)).get();
+        assert!(now >= last, "{x}");
+        assert!(now - last <= 0.875 * 0.01 + 1e-12, "{x}");
+        last = now;
+    }
+}
+
+/// A ratio of 1 compresses nothing, a knee of 0 is hard, and an infinite ratio is a limiter: the
+/// output stops at the threshold.
+#[test]
+fn the_edges_of_the_ratio_and_the_knee() {
+    let none = compressor(-20.0, 1.0, 10.0);
+    assert_eq!(none.reduction(Db::new(0.0)), Db::new(0.0));
+    let wall = compressor(-20.0, f64::INFINITY, 0.0);
+    assert_eq!(wall.output(Db::new(0.0)), Db::new(-20.0));
+}
+
+/// Controls that cannot make a curve are refused by name.
+#[test]
+fn a_curve_refuses_a_ratio_under_one_a_wide_knee_and_what_is_not_a_number() {
+    let make = |t: f64, r: f64, w: f64| {
+        CompressorCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w))
+    };
+    assert!(matches!(
+        make(-20.0, 0.5, 0.0),
+        Err(ControlsError::OutOfRange {
+            control: "ratio",
+            ..
+        })
+    ));
+    assert!(matches!(
+        make(-20.0, 2.0, -1.0),
+        Err(ControlsError::OutOfRange {
+            control: "knee",
+            ..
+        })
+    ));
+    assert!(matches!(
+        make(-20.0, 2.0, 401.0),
+        Err(ControlsError::OutOfRange {
+            control: "knee",
+            ..
+        })
+    ));
+    assert!(matches!(
+        make(f64::NAN, 2.0, 0.0),
+        Err(ControlsError::NotFinite {
+            control: "threshold",
+            ..
+        })
+    ));
+    assert!(matches!(
+        make(-20.0, f64::NAN, 0.0),
+        Err(ControlsError::NotFinite {
+            control: "ratio",
+            ..
+        })
+    ));
+    assert!(matches!(
+        make(-20.0, 2.0, f64::INFINITY),
+        Err(ControlsError::NotFinite {
+            control: "knee",
+            ..
+        })
+    ));
+}
+
+/// The upward curve is the reduction curve mirrored about the threshold.
+#[test]
+fn the_upward_lift_mirrors_the_reduction_about_the_threshold() {
+    for under in [0.0, 1.0, 6.0, 30.0] {
+        let lift = upward_gain_lift(-20.0 - under, -20.0, 4.0, 6.0);
+        let reduction = gain_reduction(-20.0 + under, -20.0, 4.0, 6.0);
+        assert_eq!(lift, reduction);
+    }
+    assert_eq!(upward_gain_lift(-60.0, -20.0, 1.0, 6.0), 0.0);
+}
+
+/// A limiter's curve: a peak over the threshold is brought to the ceiling and one under it is moved
+/// by the drive `ceiling - threshold`, so the curve is continuous at the threshold.
+#[test]
+fn a_limiter_curve_settles_a_peak_at_the_ceiling() {
+    let curve = LimiterCurve::new(Db::new(-6.0), Db::new(-1.0));
+    let ceiling = Db::new(-1.0).to_amplitude().get();
+    for peak in [0.6, 1.0, 4.0, 1.0e6] {
+        let out = curve.gain(Amplitude::new(peak).unwrap()).get() * peak;
+        assert!(
+            (out - ceiling).abs() < 1e-12 * ceiling.max(1.0),
+            "{peak}: {out}"
+        );
+    }
+    let drive = Db::new(5.0).to_amplitude().get();
+    let under = Db::new(-30.0).to_amplitude().get();
+    assert!((curve.gain(Amplitude::new(under).unwrap()).get() - drive).abs() < 1e-12);
+    let at = Db::new(-6.0).to_amplitude().get();
+    let just_over = curve.gain(Amplitude::new(at * 1.000_000_1).unwrap()).get();
+    assert!((just_over - drive).abs() < 1e-6);
+}
+
+/// The held figures keep every gain finite in `f32`, even for a threshold far under the floor, and
+/// the output of a peak under the threshold is never raised past the ceiling.
+#[test]
+fn the_held_figures_keep_the_gain_finite_and_under_the_ceiling() {
+    for threshold in [-1.0e9, -800.0, -144.0, f64::NEG_INFINITY] {
+        let curve = LimiterCurve::new(Db::new(threshold), Db::new(0.0)).in_float::<f32>();
+        for peak in [0.0f32, f32::MIN_POSITIVE, 1.0e-30, 1.0, 1.0e30, f32::MAX] {
+            let gain = curve.gain(peak);
+            assert!(
+                gain.is_finite() && gain >= 0.0,
+                "{threshold} {peak}: {gain}"
+            );
+            assert!(
+                gain * peak <= 1.0 + 1e-6,
+                "{threshold} {peak}: {}",
+                gain * peak
+            );
+        }
+    }
+    let nan = LimiterCurve::new(Db::new(f64::NAN), Db::new(f64::NAN));
+    assert_eq!(nan, LimiterCurve::new(Db::UNITY, Db::UNITY));
+}

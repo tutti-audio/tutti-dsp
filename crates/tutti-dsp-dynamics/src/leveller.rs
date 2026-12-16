@@ -1,0 +1,306 @@
+//! [`Leveller`], which moves a programme to a target loudness.
+
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_section::{DesignError, OnePoleState};
+use tutti_units::{Ballistics, Db, Latency, SampleRate, Seconds, Tail};
+
+use crate::Follower;
+use crate::common::db_gain;
+use crate::error::{ControlsError, finite, within};
+use crate::loudness_meter::{LoudnessMeter, SHORT_TERM_HOPS};
+use crate::weights::ChannelWeights;
+
+/// The controls of a [`Leveller`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LevellerControls {
+    /// The short-term loudness, in LKFS, the output is moved to.
+    pub target: Db,
+    /// The most the gain adds, from 0 to [`MAX_RANGE`](Self::MAX_RANGE) dB.
+    pub max_boost: Db,
+    /// The most the gain removes, from 0 to [`MAX_RANGE`](Self::MAX_RANGE) dB.
+    pub max_cut: Db,
+    /// The short-term loudness, in LKFS, under which the gain does not rise: a silence between
+    /// programmes is not lifted.
+    pub gate: Db,
+    /// How fast the gain falls toward a smaller one (`attack`: the programme got louder) and rises
+    /// toward a larger one (`release`), as time constants.
+    pub times: Ballistics,
+}
+
+impl LevellerControls {
+    /// The most the boost or the cut reaches: 60 dB, a gain of 1000.
+    pub const MAX_RANGE: Db = Db::new(60.0);
+}
+
+impl Default for LevellerControls {
+    /// EBU R128's programme loudness, -23 LKFS, with up to 12 dB of boost and 12 dB of cut, a gate at
+    /// -50 LKFS, a 0.5 s attack and a 2 s release.
+    fn default() -> Self {
+        Self {
+            target: Db::new(-23.0),
+            max_boost: Db::new(12.0),
+            max_cut: Db::new(12.0),
+            gate: Db::new(-50.0),
+            times: Ballistics::new(Seconds::new(0.5), Seconds::new(2.0))
+                .expect("the default times are finite and not negative"),
+        }
+    }
+}
+
+/// The controls in the leveller's form.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Settings<F> {
+    target: f64,
+    max_boost: f64,
+    max_cut: f64,
+    gate: f64,
+    /// The follower on the gain: its rising pole is the release.
+    follower: Follower<F>,
+}
+
+/// Where the gain aims: the dB it moves toward and whether it may rise there (it may not before the
+/// first reading or under the gate).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Aim<F> {
+    to: F,
+    may_rise: bool,
+}
+
+/// A loudness leveller of any width: one gain from the short-term loudness of the K-weighted,
+/// channel-weighted sum, applied to every channel.
+///
+/// The leveller measures the loudness of its **input** as BS.1770 does (a [`LoudnessMeter`]'s
+/// weighting and 100 ms hops, over the last 3 s, or fewer in the first 3 s), and at each hop aims the
+/// gain at `target - loudness`, within the boost and the cut. A [`Follower`] moves the gain toward its
+/// aim, in dB: the release while it rises, the attack while it falls, and it does not rise toward an
+/// aim while the loudness is under the gate or before a first reading. The gain is linked across
+/// channels.
+///
+/// The gain in force and the loudness read are measurements ([`gain`](Self::gain),
+/// [`short_term`](Self::short_term)). There is no latency (the measurement is of the signal being
+/// shaped, so the gain lags the programme) and no tail. A frame whose K-weighted value is not finite
+/// counts for nothing, as in the meter. Nothing allocates after construction.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_dynamics::{ChannelWeight, ChannelWeights, Leveller, LevellerControls};
+/// use tutti_units::SampleRate;
+///
+/// let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
+/// let mut leveller = Leveller::<f32>::new(SampleRate::HZ_48000, &weights).unwrap();
+/// leveller.retarget(&LevellerControls::default()).unwrap();
+///
+/// let input = [0.01f32; 4_800];
+/// let mut output = [0.0f32; 4_800];
+/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+/// leveller.process(&mut block).unwrap();
+/// // A quiet programme is read after its first 100 ms and lifted from then on.
+/// assert!(leveller.short_term().is_some());
+/// ```
+#[derive(Clone, Debug)]
+pub struct Leveller<F: Float> {
+    rate: SampleRate,
+    meter: LoudnessMeter<F>,
+    settings: Settings<F>,
+    /// The gain in dB.
+    gain: OnePoleState<F>,
+    /// The gain the last frame applied, in dB and as an amplitude: a gain that did not move reuses it.
+    applied: (F, F),
+    aim: Aim<F>,
+    /// The short-term loudness at the last hop, or `None` before the first.
+    loudness: Option<Db>,
+    hops: u64,
+}
+
+impl<F: Float + Lerp> Leveller<F> {
+    /// A leveller at `rate` over channels weighted by `weights`, at [`LevellerControls::default`] and
+    /// 0 dB. Allocates: build it on the control side.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError`] when `rate` has no K-weighting (under 3.4 kHz).
+    pub fn new(rate: SampleRate, weights: &ChannelWeights) -> Result<Self, DesignError> {
+        let mut leveller = Self {
+            rate,
+            meter: LoudnessMeter::new(rate, weights, Seconds::ZERO)?,
+            settings: Settings {
+                target: 0.0,
+                max_boost: 0.0,
+                max_cut: 0.0,
+                gate: 0.0,
+                follower: Follower::HOLD,
+            },
+            gain: OnePoleState::ZERO,
+            applied: (F::ZERO, F::ONE),
+            aim: Aim {
+                to: F::ZERO,
+                may_rise: false,
+            },
+            loudness: None,
+            hops: 0,
+        };
+        let default = leveller.retarget(&LevellerControls::default());
+        debug_assert!(default.is_ok());
+        Ok(leveller)
+    }
+
+    /// The number of channels.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        self.meter.width()
+    }
+
+    /// Back to the start: the weighting's state and the window empty, the gain at 0 dB, no reading.
+    /// No allocation.
+    pub fn reset(&mut self) {
+        self.meter.reset();
+        self.gain = OnePoleState::ZERO;
+        self.applied = (F::ZERO, F::ONE);
+        self.loudness = None;
+        self.hops = 0;
+        self.aim = self.aimed();
+    }
+
+    /// Aims at `controls`: a target or a range that moves takes effect at the next frame, and the
+    /// gain follows it at the new times. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlsError::NotFinite`] for a target or gate that is not finite and
+    /// [`ControlsError::OutOfRange`] for a boost or a cut outside 0 to 60 dB. Nothing changes then.
+    pub fn retarget(&mut self, controls: &LevellerControls) -> Result<(), ControlsError> {
+        let target = finite("target", controls.target.get())?;
+        let gate = finite("gate", controls.gate.get())?;
+        let max = LevellerControls::MAX_RANGE.get();
+        let max_boost = within(
+            "max_boost",
+            controls.max_boost.get(),
+            0.0,
+            max,
+            "within 0 to 60 dB",
+        )?;
+        let max_cut = within(
+            "max_cut",
+            controls.max_cut.get(),
+            0.0,
+            max,
+            "within 0 to 60 dB",
+        )?;
+        // The follower's rising pole is the gain recovering, the release.
+        let times = Ballistics::new(controls.times.release(), controls.times.attack()).ok_or(
+            ControlsError::NotFinite {
+                control: "times",
+                value: f64::NAN,
+            },
+        )?;
+        self.settings = Settings {
+            target,
+            max_boost,
+            max_cut,
+            gate,
+            follower: Follower::new(times, self.rate),
+        };
+        self.aim = self.aimed();
+        Ok(())
+    }
+
+    /// The short-term loudness of the input, in LKFS, as of the last completed hop of 100 ms (over
+    /// the last 3 s, or all of the first 3 s); `None` until the first hop. It is the loudness before
+    /// the gain.
+    #[must_use]
+    pub fn short_term(&self) -> Option<Db> {
+        self.loudness
+    }
+
+    /// The gain in force, in dB.
+    #[must_use]
+    pub fn gain(&self) -> Db {
+        Db::new(self.gain.get().into())
+    }
+
+    /// No latency: the gain follows the programme it measures.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    /// No tail: the gain only scales its input.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        Tail::None
+    }
+
+    /// Where the gain aims for the loudness read and the settings: `target - L` within the range, and
+    /// not rising before a reading or under the gate.
+    fn aimed(&self) -> Aim<F> {
+        let s = &self.settings;
+        let Some(loudness) = self.loudness else {
+            return Aim {
+                to: F::ZERO,
+                may_rise: false,
+            };
+        };
+        let wanted = (s.target - loudness.get()).clamp(-s.max_cut, s.max_boost);
+        Aim {
+            to: F::from_design(wanted),
+            may_rise: loudness.get() >= s.gate,
+        }
+    }
+
+    /// One frame of the gain, as an amplitude: the follower's step toward the aim, none where the aim
+    /// is above the gain and may not be risen to.
+    #[inline]
+    fn gain_frame(&mut self) -> F {
+        let value = self.gain.get();
+        let climbs = self.aim.to > value;
+        if (climbs && self.aim.may_rise) || self.aim.to < value {
+            self.settings.follower.step(&mut self.gain, self.aim.to);
+        }
+        let db = self.gain.get();
+        if db != self.applied.0 {
+            self.applied = (db, db_gain(db));
+        }
+        self.applied.1
+    }
+
+    /// Runs the block's input into its output, scaled by the gain; the meter reads the input, and
+    /// the gain is aimed at each hop of 100 ms, so any cut of the stream renders the same bits. No
+    /// allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] when the block's channels are not the weights'. Nothing is processed then.
+    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        let width = self.meter.width();
+        block.check_channels(width, width)?;
+        let frames = block.frames().get();
+        let (input, mut output) = block.split();
+        let mut start = 0;
+        while start < frames {
+            // A segment ends where a hop does, so the aim changes at the same frame whatever the
+            // block.
+            let n = (frames - start).min(self.meter.window().frames_to_hop());
+            let end = start + n;
+            self.meter.process(&input.slice(start..end))?;
+            for i in start..end {
+                let g = self.gain_frame();
+                for c in 0..width.count() {
+                    output.plane_mut(c)[i] = input.plane(c)[i] * g;
+                }
+            }
+            if self.meter.window().completed() != self.hops {
+                self.hops = self.meter.window().completed();
+                self.loudness = self.meter.window().loudness_over(SHORT_TERM_HOPS);
+                self.aim = self.aimed();
+            }
+            start = end;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,266 @@
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{assert_tail_covers, noise, tail_stimuli};
+
+use super::*;
+use crate::testing::{CUTS, render};
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn times(attack: f64, release: f64) -> Ballistics {
+    Ballistics::new(Seconds::new(attack), Seconds::new(release)).unwrap()
+}
+
+fn controls(depth: f64, attack: f64, release: f64) -> EnvelopeFilterControls {
+    EnvelopeFilterControls {
+        base: Hz::new(500.0),
+        depth: Semitones::new(depth),
+        q: Q::new(2.0).unwrap(),
+        times: times(attack, release),
+    }
+}
+
+fn wah<F: Float + Lerp>(response: FilterResponse, c: &EnvelopeFilterControls) -> EnvelopeFilter<F> {
+    let mut w = EnvelopeFilter::new(ChannelCount::MONO, response, RATE, Samples::new(16)).unwrap();
+    w.retarget(c).unwrap();
+    w.jump_to_target();
+    w
+}
+
+fn rms(x: &[f64]) -> f64 {
+    (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+/// A tone of amplitude `a` at 1500 Hz, whose samples include its peaks exactly (a quarter cycle is
+/// 8 frames), so a peak-holding level reads `a`.
+fn tone(a: f64, frames: usize) -> Vec<f64> {
+    (0..frames)
+        .map(|n| a * (core::f64::consts::TAU * n as f64 / 32.0).sin())
+        .collect()
+}
+
+/// The gain of the settled filter on the tone, against the response of the section designed at the
+/// cutoff the controls give for that level: `base * 2^(depth * level / 12)`.
+#[test]
+fn a_steady_level_sets_the_cutoff_the_controls_give_it() {
+    let hold = f64::MAX;
+    for response in [
+        FilterResponse::LowPass,
+        FilterResponse::BandPass,
+        FilterResponse::HighPass,
+    ] {
+        for (depth, a) in [(12.0, 1.0), (12.0, 0.5), (-12.0, 0.75), (24.0, 0.25)] {
+            let c = controls(depth, 0.0, hold);
+            let mut w = wah::<f64>(response, &c);
+            let input = tone(a, 4_800);
+            let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+                w.process(b).unwrap()
+            });
+            let got = rms(&out[3_200..]) / rms(&input[3_200..]);
+
+            let cutoff = Hz::new(500.0 * 2f64.powf(depth * a / 12.0));
+            let svf = response
+                .design::<f64>(cutoff, Q::new(2.0).unwrap(), RATE)
+                .unwrap();
+            let z = svf.response(Hz::new(1_500.0), RATE);
+            let want = z.re.hypot(z.im);
+            assert!(
+                (got - want).abs() < 2e-3 * want.max(1.0),
+                "{response:?} depth {depth} level {a}: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// A quiet input leaves the cutoff at the base: a tone a millionth of full scale reads the section's
+/// response at the base cutoff, and a depth of 0 does not move it whatever the level.
+#[test]
+fn a_quiet_input_or_no_depth_leaves_the_cutoff_at_the_base() {
+    let base = FilterResponse::LowPass
+        .design::<f64>(Hz::new(500.0), Q::new(2.0).unwrap(), RATE)
+        .unwrap()
+        .response(Hz::new(1_500.0), RATE);
+    let want = base.re.hypot(base.im);
+    for (depth, a) in [(24.0, 1e-6), (0.0, 1.0)] {
+        let mut w = wah::<f64>(FilterResponse::LowPass, &controls(depth, 0.0, f64::MAX));
+        let input = tone(a, 4_800);
+        let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+            w.process(b).unwrap()
+        });
+        let got = rms(&out[3_200..]) / rms(&input[3_200..]);
+        assert!(
+            (got - want).abs() < 1e-4,
+            "depth {depth} level {a}: {got} against {want}"
+        );
+    }
+}
+
+/// The level is an attack and a release time constant: a full-scale input for one attack constant
+/// reads `1 - 1/e`, and silence for one release constant after reads `1/e` of that.
+#[test]
+fn the_level_rises_and_falls_with_the_time_constants() {
+    let mut w = wah::<f64>(FilterResponse::LowPass, &controls(12.0, 0.010, 0.020));
+    let input = vec![1.0f64; 480];
+    render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+        w.process(b).unwrap()
+    });
+    let rise = 1.0 - (-1.0f64).exp();
+    assert!((w.level.get() - rise).abs() < 1e-9, "{}", w.level.get());
+    render(
+        ChannelCount::MONO,
+        &vec![0.0f64; 960],
+        usize::MAX,
+        |_, b| w.process(b).unwrap(),
+    );
+    assert!(
+        (w.level.get() - rise * (-1.0f64).exp()).abs() < 1e-9,
+        "{}",
+        w.level.get()
+    );
+}
+
+/// A level over full scale is full scale: the cutoff stops at `base * 2^(depth / 12)`.
+#[test]
+fn a_level_over_full_scale_is_held_to_it() {
+    let c = controls(12.0, 0.0, f64::MAX);
+    let loud = tone(8.0, 4_800);
+    let mut w = wah::<f64>(FilterResponse::LowPass, &c);
+    let out = render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
+        w.process(b).unwrap()
+    });
+    assert_eq!(w.level.get(), 1.0);
+    let svf = FilterResponse::LowPass
+        .design::<f64>(Hz::new(1_000.0), Q::new(2.0).unwrap(), RATE)
+        .unwrap();
+    let z = svf.response(Hz::new(1_500.0), RATE);
+    assert!((rms(&out[3_200..]) / rms(&loud[3_200..]) - z.re.hypot(z.im)).abs() < 2e-3);
+}
+
+/// Any cut of the stream into blocks renders the same bits, with the cutoff moving.
+#[test]
+fn the_output_does_not_depend_on_how_the_stream_is_cut() {
+    let input: Vec<f32> = noise(2 * 1_500, 3)
+        .iter()
+        .map(|&x| 0.7 * x as f32)
+        .collect();
+    let whole = {
+        let mut w = EnvelopeFilter::<f32>::new(
+            ChannelCount::STEREO,
+            FilterResponse::BandPass,
+            RATE,
+            Samples::new(16),
+        )
+        .unwrap();
+        w.retarget(&controls(18.0, 0.002, 0.03)).unwrap();
+        render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
+            w.process(b).unwrap()
+        })
+    };
+    assert!(whole != input);
+    for cut in CUTS {
+        let mut w = EnvelopeFilter::<f32>::new(
+            ChannelCount::STEREO,
+            FilterResponse::BandPass,
+            RATE,
+            Samples::new(16),
+        )
+        .unwrap();
+        w.retarget(&controls(18.0, 0.002, 0.03)).unwrap();
+        let got = render(ChannelCount::STEREO, &input, cut, |_, b| {
+            w.process(b).unwrap()
+        });
+        assert_eq!(got, whole, "cut {cut}");
+    }
+}
+
+/// The filter rings for the tail it reports, at either end of the sweep, for an impulse, a noise burst
+/// and a step.
+#[test]
+fn the_tail_covers_the_ring_out() {
+    for (name, input) in tail_stimuli(400) {
+        let mut w = wah::<f32>(FilterResponse::LowPass, &controls(-12.0, 0.0, 0.05));
+        let Tail::Finite(tail) = w.tail() else {
+            panic!("a finite tail");
+        };
+        let mut padded = input.clone();
+        padded.resize(input.len() + tail.get() + 4_000, 0.0);
+        let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
+            w.process(b).unwrap()
+        });
+        assert_tail_covers(
+            name,
+            input.len(),
+            tail.get(),
+            tutti_dsp_lti::TAIL_FLOOR,
+            &[&out],
+        );
+    }
+}
+
+/// A NaN or an infinity resets the channel after the block and the level reads it as quiet or full
+/// scale: the output after it is finite.
+#[test]
+fn a_non_finite_sample_does_not_latch() {
+    let mut w = wah::<f32>(FilterResponse::LowPass, &controls(12.0, 0.001, 0.01));
+    let mut input: Vec<f32> = tone(0.5, 30_000).iter().map(|&x| x as f32).collect();
+    input[100] = f32::NAN;
+    input[200] = f32::INFINITY;
+    let mut out = render(ChannelCount::MONO, &input, 1_000, |_, b| {
+        w.process(b).unwrap()
+    });
+    let tail = out.split_off(10_000);
+    assert!(tail.iter().all(|y| y.is_finite()));
+    assert!(w.level.get().is_finite());
+}
+
+/// Controls and intervals that cannot run are refused by name and change nothing; another width is
+/// refused.
+#[test]
+fn what_cannot_run_is_refused() {
+    assert!(
+        EnvelopeFilter::<f32>::new(
+            ChannelCount::MONO,
+            FilterResponse::LowPass,
+            RATE,
+            Samples::new(0)
+        )
+        .is_err()
+    );
+    assert!(
+        EnvelopeFilter::<f32>::new(
+            ChannelCount::MONO,
+            FilterResponse::LowPass,
+            RATE,
+            Samples::new(65)
+        )
+        .is_err()
+    );
+    let mut w = wah::<f32>(FilterResponse::LowPass, &controls(12.0, 0.0, 0.1));
+    let before = w.controls;
+    for bad in [
+        EnvelopeFilterControls {
+            base: Hz::new(24_000.0),
+            ..controls(0.0, 0.0, 0.0)
+        },
+        EnvelopeFilterControls {
+            base: Hz::new(0.0),
+            ..controls(0.0, 0.0, 0.0)
+        },
+        controls(121.0, 0.0, 0.0),
+        controls(f64::NAN, 0.0, 0.0),
+    ] {
+        assert!(w.retarget(&bad).is_err(), "{bad:?}");
+        assert_eq!(w.controls, before);
+    }
+    let stereo = [0.0f32; 8];
+    let mut out = [7.0f32; 8];
+    let mut block = Block::new(
+        Planes::new(&stereo, ChannelCount::STEREO).unwrap(),
+        PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        w.process(&mut block),
+        Err(BlockMismatch::Input { .. })
+    ));
+    assert_eq!(w.latency(), Latency::ZERO);
+}

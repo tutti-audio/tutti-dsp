@@ -1,0 +1,102 @@
+//! The dynamic equalizer, the envelope filter and the multiband compressor process, retarget, report
+//! their tail and reset without allocating.
+
+use assert_no_alloc::assert_no_alloc;
+use tutti_buffers::ChannelCount;
+use tutti_dsp_dynamics::{
+    BandControls, CompressorControls, DynamicEq, DynamicEqControls, DynamicMode, EnvelopeFilter,
+    EnvelopeFilterControls, FilterResponse, Multiband, MultibandControls,
+};
+use tutti_dsp_recursive_design::CrossoverDesign;
+use tutti_units::{CompressionRatio, Db, Hz, Q, SampleRate, Samples, Semitones};
+
+use crate::{FRAMES, block, stereo_input};
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+#[test]
+fn a_dynamic_eq_runs_without_allocating() {
+    let mut eq = DynamicEq::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(16)).unwrap();
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            eq.retarget(&DynamicEqControls {
+                centre: Hz::new(500.0 + f64::from(round) * 20.0),
+                q: Q::new(1.0 + f64::from(round % 4)).unwrap(),
+                mode: if round % 2 == 0 {
+                    DynamicMode::Downward
+                } else {
+                    DynamicMode::Upward
+                },
+                threshold: Db::new(-40.0 + f64::from(round % 10)),
+                ratio: CompressionRatio::new(2.0 + f64::from(round % 3)),
+                ..DynamicEqControls::default()
+            })
+            .unwrap();
+            let mut block = block(&input, &mut output);
+            let key = block.input();
+            eq.process(key, &mut block).unwrap();
+            let _ = (eq.gain(), eq.tail(), eq.latency());
+        }
+        eq.jump_to_target();
+        eq.reset();
+    });
+}
+
+#[test]
+fn an_envelope_filter_runs_without_allocating() {
+    let mut wah = EnvelopeFilter::<f32>::new(
+        ChannelCount::STEREO,
+        FilterResponse::BandPass,
+        RATE,
+        Samples::new(16),
+    )
+    .unwrap();
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            wah.retarget(&EnvelopeFilterControls {
+                base: Hz::new(300.0 + f64::from(round) * 10.0),
+                depth: Semitones::new(f64::from(round % 36)),
+                ..EnvelopeFilterControls::default()
+            })
+            .unwrap();
+            let mut block = block(&input, &mut output);
+            wah.process(&mut block).unwrap();
+            let _ = (wah.tail(), wah.latency());
+        }
+        wah.jump_to_target();
+        wah.reset();
+    });
+}
+
+#[test]
+fn a_multiband_runs_without_allocating() {
+    let design = |a: f64| CrossoverDesign::new(&[Hz::new(a), Hz::new(4.0 * a)], RATE).unwrap();
+    let mut multiband =
+        Multiband::<f32>::new(ChannelCount::STEREO, design(200.0), Samples::new(240)).unwrap();
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            let mut controls = MultibandControls::new(design(150.0 + f64::from(round) * 5.0));
+            controls.bands[1] = BandControls {
+                compressor: CompressorControls {
+                    threshold: Db::new(-30.0 + f64::from(round % 9)),
+                    ratio: CompressionRatio::new(3.0),
+                    ..CompressorControls::default()
+                },
+                bypass: round % 7 == 0,
+                solo: round % 11 == 0,
+            };
+            multiband.retarget(&controls).unwrap();
+            let mut block = block(&input, &mut output);
+            multiband.process(&mut block).unwrap();
+            let _ = (multiband.take_reading(), multiband.tail());
+        }
+        multiband.jump_to_target();
+        multiband.reset();
+    });
+}

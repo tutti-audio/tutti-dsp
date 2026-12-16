@@ -1,0 +1,177 @@
+//! The compressor, gate, limiter, brickwall, transient shaper and leveller process, retarget, report
+//! their latency and tail and reset after a NaN without allocating.
+
+use assert_no_alloc::assert_no_alloc;
+use tutti_buffers::ChannelCount;
+use tutti_dsp_dynamics::{
+    Brickwall, BrickwallControls, BrickwallSignals, ChannelWeight, ChannelWeights, Compressor,
+    CompressorControls, CompressorSignals, Gate, GateControls, GateSignals, KeyFilter, Leveller,
+    LevellerControls, Limiter, LimiterControls, LimiterSignals, Lookahead, TransientControls,
+    TransientShaper,
+};
+use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
+
+use crate::{FRAMES, block, stereo_input};
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+#[test]
+fn a_compressor_runs_without_allocating() {
+    let mut compressor = Compressor::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(240));
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            compressor
+                .retarget(&CompressorControls {
+                    threshold: Db::new(-30.0 + f64::from(round % 7)),
+                    ratio: CompressionRatio::new(2.0 + f64::from(round % 5)),
+                    makeup: Db::new(f64::from(round % 3)),
+                    key_filter: if round % 2 == 0 {
+                        KeyFilter::high_pass(Hz::new(100.0 + f64::from(round)))
+                    } else {
+                        KeyFilter::Off
+                    },
+                    ..CompressorControls::default()
+                })
+                .unwrap();
+            let mut block = block(&input, &mut output);
+            let key = block.input();
+            compressor
+                .process(CompressorSignals::default(), key, &mut block)
+                .unwrap();
+            let _ = (
+                compressor.take_deepest(),
+                compressor.latency(),
+                compressor.tail(),
+            );
+        }
+        compressor.jump_to_target();
+        compressor.reset();
+    });
+}
+
+#[test]
+fn a_gate_runs_without_allocating() {
+    let mut gate = Gate::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(240));
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            gate.retarget(&GateControls {
+                threshold: Db::new(-20.0 - f64::from(round % 9)),
+                range: Db::new(-f64::from(round % 40)),
+                hold: Seconds::new(0.001 * f64::from(round % 4)),
+                ratio: CompressionRatio::new(1.0 + f64::from(round % 3)),
+                ..GateControls::default()
+            })
+            .unwrap();
+            let mut block = block(&input, &mut output);
+            let key = block.input();
+            gate.process(GateSignals::default(), key, &mut block)
+                .unwrap();
+            let _ = (gate.latency(), gate.tail());
+        }
+        gate.jump_to_target();
+        gate.reset();
+    });
+}
+
+#[test]
+fn a_limiter_runs_in_both_modes_without_allocating() {
+    let lookahead = Lookahead::new(Seconds::new(0.002)).unwrap();
+    let mut limiters = [
+        Limiter::<f32>::new(ChannelCount::STEREO, lookahead, RATE),
+        Limiter::<f32>::true_peak(ChannelCount::STEREO, lookahead, RATE).unwrap(),
+    ];
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for limiter in &mut limiters {
+            for round in 0..100 {
+                limiter
+                    .retarget(&LimiterControls {
+                        threshold: Db::new(-12.0 + f64::from(round % 6)),
+                        ceiling: Db::new(-3.0 + f64::from(round % 3) * 0.5),
+                        release: Seconds::new(0.002 + f64::from(round % 5) * 0.01),
+                    })
+                    .unwrap();
+                let mut block = block(&input, &mut output);
+                limiter
+                    .process(LimiterSignals::default(), &mut block)
+                    .unwrap();
+                let _ = (limiter.latency(), limiter.tail());
+            }
+            limiter.reset();
+        }
+    });
+}
+
+#[test]
+fn a_brickwall_runs_without_allocating() {
+    let mut wall = Brickwall::<f32>::new(ChannelCount::STEREO);
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            wall.retarget(&BrickwallControls {
+                ceiling: Db::new(-f64::from(round % 12)),
+            })
+            .unwrap();
+            let mut block = block(&input, &mut output);
+            wall.process(BrickwallSignals::default(), &mut block)
+                .unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_transient_shaper_runs_without_allocating() {
+    let mut shaper = TransientShaper::<f32>::new(
+        ChannelCount::STEREO,
+        RATE,
+        Seconds::new(0.001),
+        Seconds::new(0.05),
+        Samples::new(240),
+    )
+    .unwrap();
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            shaper
+                .retarget(&TransientControls {
+                    attack: Db::new(f64::from(round % 25) - 12.0),
+                    sustain: Db::new(f64::from(round % 13) - 6.0),
+                })
+                .unwrap();
+            let mut block = block(&input, &mut output);
+            shaper.process(&mut block).unwrap();
+        }
+        shaper.jump_to_target();
+        shaper.reset();
+    });
+}
+
+#[test]
+fn a_leveller_runs_without_allocating() {
+    let weights = ChannelWeights::new([ChannelWeight::Unity, ChannelWeight::Unity]).unwrap();
+    let mut leveller = Leveller::<f32>::new(RATE, &weights).unwrap();
+    let input = stereo_input();
+    let mut output = vec![0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        // 100 frames a call: a hop of 4800 frames completes every 48 calls.
+        for round in 0..300 {
+            leveller
+                .retarget(&LevellerControls {
+                    target: Db::new(-23.0 + f64::from(round % 5)),
+                    ..LevellerControls::default()
+                })
+                .unwrap();
+            let mut block = block(&input, &mut output);
+            leveller.process(&mut block).unwrap();
+            let _ = (leveller.gain(), leveller.short_term(), leveller.tail());
+        }
+        leveller.reset();
+    });
+}

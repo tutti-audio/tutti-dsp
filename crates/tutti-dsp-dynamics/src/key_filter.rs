@@ -1,0 +1,154 @@
+//! [`KeyFilter`], the filter a detector hears its key through, and the path that runs it.
+
+use alloc::boxed::Box;
+use alloc::vec;
+use core::ops::Range;
+
+use tutti_buffers::{ChannelCount, Float, Planes};
+use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_section::{DesignError, Svf, SvfCoefficients, SvfState};
+use tutti_units::{Hz, Q, SampleRate};
+
+use crate::key::{key_levels, largest_level, level};
+
+/// The filter a detector hears its key through: the signal that is shaped is never filtered.
+///
+/// A high-pass keeps a bass note from driving a compressor, and a band-pass makes a de-esser. The
+/// filter is a state-variable filter ([`Svf`]) at the cutoff and `Q`; a running processor that
+/// switches from [`Off`](Self::Off) starts it from silence, and one that switches between the
+/// two responses keeps the state, since both read the same two integrators. A change of cutoff or
+/// `Q` takes effect at once: the filter only feeds a detector, which smooths what it hears.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_dynamics::KeyFilter;
+/// use tutti_units::Hz;
+///
+/// let filter = KeyFilter::high_pass(Hz::new(100.0));
+/// assert_ne!(filter, KeyFilter::Off);
+/// assert_eq!(KeyFilter::default(), KeyFilter::Off);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum KeyFilter {
+    /// The detector hears the key as it is.
+    #[default]
+    Off,
+    /// A second-order high-pass: the key without its low frequencies.
+    HighPass {
+        /// The corner, above 0 Hz and below Nyquist.
+        cutoff: Hz,
+        /// The quality at the corner; [`Q::BUTTERWORTH`] is the flattest.
+        q: Q,
+    },
+    /// A second-order band-pass of unity gain at its centre: only the band around the cutoff.
+    BandPass {
+        /// The centre, above 0 Hz and below Nyquist.
+        cutoff: Hz,
+        /// The quality: the narrower, the higher.
+        q: Q,
+    },
+}
+
+impl KeyFilter {
+    /// A Butterworth high-pass at `cutoff`.
+    #[must_use]
+    pub const fn high_pass(cutoff: Hz) -> Self {
+        Self::HighPass {
+            cutoff,
+            q: Q::BUTTERWORTH,
+        }
+    }
+
+    /// The filter's coefficients at `rate`, or `None` for [`Off`](Self::Off).
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below Nyquist.
+    fn design<F: Float + Lerp>(
+        self,
+        rate: SampleRate,
+    ) -> Result<Option<SvfCoefficients<F>>, DesignError> {
+        Ok(match self {
+            Self::Off => None,
+            Self::HighPass { cutoff, q } => Some(Svf::highpass(cutoff, q, rate)?.into()),
+            Self::BandPass { cutoff, q } => Some(Svf::bandpass(cutoff, q, rate)?.into()),
+        })
+    }
+}
+
+/// The path a key takes to a detector: through its [`KeyFilter`] while one is on, one state per
+/// channel.
+#[derive(Clone, Debug)]
+pub(crate) struct KeyPath<F: Float> {
+    rate: SampleRate,
+    coefficients: Option<SvfCoefficients<F>>,
+    states: Box<[SvfState<F>]>,
+}
+
+impl<F: Float + Lerp> KeyPath<F> {
+    /// A path with no filter that would filter `width` key channels. Allocates.
+    pub(crate) fn new(width: ChannelCount, rate: SampleRate) -> Self {
+        Self {
+            rate,
+            coefficients: None,
+            states: vec![SvfState::default(); width.count()].into_boxed_slice(),
+        }
+    }
+
+    /// Checks that `filter` can be designed, so a set of controls is refused before it changes
+    /// anything.
+    pub(crate) fn check(&self, filter: KeyFilter) -> Result<(), DesignError> {
+        filter.design::<F>(self.rate).map(|_| ())
+    }
+
+    /// Takes `filter`: a design that fails leaves the path as it was. A switch in from off starts
+    /// the filter from silence.
+    pub(crate) fn retarget(&mut self, filter: KeyFilter) -> Result<(), DesignError> {
+        let coefficients = filter.design::<F>(self.rate)?;
+        if self.coefficients.is_none() {
+            self.states.fill(SvfState::default());
+        }
+        self.coefficients = coefficients;
+        Ok(())
+    }
+
+    /// Silences the filter's state.
+    pub(crate) fn reset(&mut self) {
+        self.states.fill(SvfState::default());
+    }
+
+    /// The key's level at each frame of `frames`, into `out` (as long as `frames`): the loudest
+    /// channel of the filtered key. Key channels past the path's width are not heard through the
+    /// filter. A frame where the filter's output is not finite reads the unfiltered key's level
+    /// there, and the filter's state of the channel resets after the call, so a non-finite key is
+    /// heard for at most one call. No allocation.
+    pub(crate) fn levels(&mut self, key: &Planes<'_, F>, frames: Range<usize>, out: &mut [F]) {
+        let Some(coefficients) = self.coefficients else {
+            key_levels(key, frames, out);
+            return;
+        };
+        out.fill(F::ZERO);
+        for (c, state) in self.states.iter_mut().enumerate() {
+            let Some(plane) = key.get_plane(c) else {
+                break;
+            };
+            for (m, &x) in out.iter_mut().zip(&plane[frames.clone()]) {
+                let y = coefficients.tick(state, x);
+                let heard = if y.is_finite() {
+                    y.abs().min(largest_level())
+                } else {
+                    level(x)
+                };
+                *m = m.max(heard);
+            }
+            if !state.get().iter().all(|s| s.is_finite()) {
+                *state = SvfState::default();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

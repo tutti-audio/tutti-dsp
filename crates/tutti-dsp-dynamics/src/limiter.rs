@@ -1,0 +1,459 @@
+//! [`Limiter`], the lookahead peak limiter of any width, and [`Lookahead`], how far it looks.
+
+use alloc::boxed::Box;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MaxBlock, Planes};
+use tutti_dsp_delay_line::DelayLine;
+use tutti_dsp_fir::{FirError, Oversampler, Oversampling, OversamplingFactor};
+use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_section::{OnePole, OnePoleState};
+use tutti_units::{Db, Latency, SampleRate, Samples, Seconds, Tail, Unit};
+
+use crate::common::{CHUNK, db_gain, level_db};
+use crate::curve::{FloatCurve, LimiterCurve};
+use crate::error::{ControlsError, finite, within};
+use crate::key::{largest_level, level};
+use crate::sliding_min::SlidingMinimum;
+
+/// How far a [`Limiter`] looks ahead: above 0 and at most one second.
+///
+/// The limiter delays its signal by the lookahead and starts turning the gain down that far ahead
+/// of a peak, so the attack is a ramp over the lookahead and not a click. [`new`](Self::new) refuses
+/// anything else and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_dynamics::Lookahead;
+/// use tutti_units::Seconds;
+///
+/// assert!(Lookahead::new(Seconds::new(0.005)).is_some());
+/// assert_eq!(Lookahead::new(Seconds::new(0.0)), None);
+/// assert_eq!(Lookahead::new(Seconds::new(2.0)), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(
+    what = "above 0 seconds and at most 1 second",
+    valid = |raw| raw.get().is_finite() && raw.get() > 0.0 && raw.get() <= 1.0
+))]
+pub struct Lookahead(Seconds);
+
+impl Lookahead {
+    /// 5 ms.
+    #[must_use]
+    pub fn default_time() -> Self {
+        Self(Seconds::new(0.005))
+    }
+}
+
+/// The controls of a [`Limiter`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimiterControls {
+    /// The level above which the gain falls. A signal under it is moved by the drive,
+    /// `ceiling - threshold` (see [`LimiterCurve`]).
+    pub threshold: Db,
+    /// The level a peak is limited to: the output never exceeds it.
+    pub ceiling: Db,
+    /// The time constant of the gain's recovery after a peak, at least
+    /// [`MIN_RELEASE`](Self::MIN_RELEASE). The attack is instant, and the lookahead makes it a
+    /// ramp.
+    pub release: Seconds,
+}
+
+impl LimiterControls {
+    /// The shortest release: 1 ms.
+    pub const MIN_RELEASE: Seconds = Seconds::new(0.001);
+
+    /// A limiter at -6 dB threshold, -0.3 dB ceiling and a 100 ms release.
+    pub const DEFAULT: Self = Self {
+        threshold: Db::new(-6.0),
+        ceiling: Db::new(-0.3),
+        release: Seconds::new(0.1),
+    };
+}
+
+impl Default for LimiterControls {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The per-frame control signals a limiter reads beside its audio, `None` where nothing drives
+/// them. A signal is as long as the frames a call renders; a frame past its end, or one that is not
+/// finite, is not driven and reads the set control. A driven value is limited to 300 dB either
+/// way.
+#[derive(Clone, Copy, Debug)]
+pub struct LimiterSignals<'a, F: Float> {
+    /// The threshold in dB.
+    pub threshold: Option<&'a [F]>,
+    /// The ceiling in dB: the level a peak is limited to, read per frame.
+    pub ceiling: Option<&'a [F]>,
+}
+
+impl<F: Float> Default for LimiterSignals<'_, F> {
+    fn default() -> Self {
+        Self {
+            threshold: None,
+            ceiling: None,
+        }
+    }
+}
+
+/// The widest level, in dB either way, a driven control is limited to.
+const SIGNAL_DB_LIMIT: f64 = 300.0;
+
+/// The largest magnitude the oversampler is fed: `2^100`, so its sums stay finite in `f32`.
+const TRUE_PEAK_INPUT_LIMIT: f64 = 1.267_650_600_228_229_4e30;
+
+/// The controls of a limiter, checked and in the limiter's float.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Design<F> {
+    curve: FloatCurve<F>,
+    threshold: F,
+    ceiling: F,
+    release: OnePole<F>,
+}
+
+/// The detector of a true-peak limiter: an oversampler of the signal, whose peak at the higher rate
+/// is the limiter's level.
+#[derive(Clone, Debug)]
+struct TruePeak<F: Float> {
+    oversampler: Oversampler<F>,
+    /// The chunk's input, cleaned of NaN and limited in range, planar.
+    clean: Box<[F]>,
+}
+
+/// A lookahead peak limiter of any width: one gain from the loudest channel's peak, applied to every
+/// channel, that holds the output under the ceiling.
+///
+/// The signal is delayed by the lookahead. The peak of each frame becomes a target gain by the
+/// limiter's curve ([`LimiterCurve`]); the gain follows it with an instant attack and a one-pole
+/// release; and the gain applied to a delayed frame is the **minimum** over the frames the delay
+/// spans (a sliding minimum, constant time per frame), so the gain is already down when the peak
+/// arrives. The gain is linked, so the stereo image does not move.
+///
+/// The ceiling is a guarantee about *samples*: after the lookahead, no output sample is over the
+/// ceiling. [`true_peak`](Self::true_peak)
+/// strengthens it to the true peak between samples: the detector reads the signal oversampled
+/// four times (the `fir` crate's half-band oversampler), the lookahead is at least the
+/// oversampler's `up_delay` plus one frame, and the minimum window covers the frames that the
+/// oversampler's peaks of a sample's neighbourhood arrive in. The oversampled estimate of the
+/// output is then within [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) of the ceiling.
+///
+/// The latency is the lookahead; there is no tail, since the gain only scales the delayed signal. A NaN input sample reads as quiet and comes out as NaN; an infinite
+/// one is limited to `f32::MAX` and comes out finite, and nothing latches. Nothing allocates after
+/// construction.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_dynamics::{Limiter, LimiterControls, LimiterSignals, Lookahead};
+/// use tutti_units::{Db, SampleRate, Seconds};
+///
+/// let rate = SampleRate::HZ_48000;
+/// let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, Lookahead::new(Seconds::new(0.001)).unwrap(), rate);
+/// limiter.retarget(&LimiterControls { threshold: Db::new(-6.0), ceiling: Db::new(-1.0), ..LimiterControls::DEFAULT }).unwrap();
+///
+/// let input = [4.0f32; 256]; // 12 dB over full scale
+/// let mut output = [0.0f32; 256];
+/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+/// limiter.process(LimiterSignals::default(), &mut block).unwrap();
+/// let ceiling = 10f32.powf(-1.0 / 20.0);
+/// assert!(output.iter().all(|y| y.abs() <= ceiling * 1.000_001));
+/// ```
+#[derive(Clone, Debug)]
+pub struct Limiter<F: Float> {
+    width: ChannelCount,
+    rate: SampleRate,
+    design: Design<F>,
+    /// The delay, in frames.
+    lookahead: usize,
+    /// The gain: `+inf` until the first frame, so the first target is taken at once.
+    envelope: OnePoleState<F>,
+    lines: Vec<DelayLine<F>>,
+    window: SlidingMinimum<F>,
+    detector: Option<TruePeak<F>>,
+}
+
+impl<F: Float + Lerp> Limiter<F> {
+    /// How far the true peak of the output of a [`true_peak`](Self::true_peak) limiter may exceed
+    /// the ceiling: 1 dB. Two things make up the margin: a four times oversampled detector
+    /// under-reads a component at half the sample rate by 0.69 dB (ITU-R BS.1770-5, Annex 2,
+    /// Attachment 1: `20 log10 cos(pi f / n)` at `f = 0.5`, `n = 4`), and the gain changes between
+    /// the frames that the reconstruction between two samples is made of. The second term grows as
+    /// the release shortens; the margin is measured on loud noise, spikes and tones for releases
+    /// from 1 ms up.
+    pub const TRUE_PEAK_MARGIN: Db = Db::new(1.0);
+
+    /// A sample-peak limiter of `width` channels at `rate`, looking `lookahead` ahead (rounded up
+    /// to whole frames), at [`LimiterControls::DEFAULT`]. Allocates: build it on the control side.
+    #[must_use]
+    pub fn new(width: ChannelCount, lookahead: Lookahead, rate: SampleRate) -> Self {
+        let frames = lookahead_frames(lookahead, rate);
+        Self::build(width, frames, frames + 1, rate, None)
+    }
+
+    /// A true-peak limiter: the detector oversamples four times, so the ceiling holds between the
+    /// samples too (see the type's documentation). The lookahead is at least what the oversampler's
+    /// `up_delay` needs, so [`latency`](Self::latency) can be longer than `lookahead`.
+    ///
+    /// # Errors
+    ///
+    /// [`FirError`] when the oversampler cannot be designed at `rate`.
+    pub fn true_peak(
+        width: ChannelCount,
+        lookahead: Lookahead,
+        rate: SampleRate,
+    ) -> Result<Self, FirError> {
+        let plan = Oversampling::new(OversamplingFactor::X4).plan(rate)?;
+        // The oversampler's blocks trail the input by `up_delay` base frames, so the peaks of a
+        // frame's neighbourhood (one frame either side) have all arrived `ceil(up_delay) + 1`
+        // frames after it; the gains older than `floor(up_delay) - 1` frames belong to earlier
+        // frames and stay out of the window.
+        let up_delay = plan.up_delay().get();
+        let need = libm::ceil(up_delay) as usize + 1;
+        let first = (libm::floor(up_delay) as usize).saturating_sub(1);
+        let frames = lookahead_frames(lookahead, rate).max(need);
+        let detector = TruePeak {
+            oversampler: plan.state(width, MaxBlock::of(Samples::new(CHUNK))),
+            clean: vec![F::ZERO; width.count() * CHUNK].into_boxed_slice(),
+        };
+        Ok(Self::build(
+            width,
+            frames,
+            frames + 1 - first,
+            rate,
+            Some(detector),
+        ))
+    }
+
+    fn build(
+        width: ChannelCount,
+        frames: usize,
+        window: usize,
+        rate: SampleRate,
+        detector: Option<TruePeak<F>>,
+    ) -> Self {
+        let mut limiter = Self {
+            width,
+            rate,
+            design: Design {
+                curve: LimiterCurve::new(Db::UNITY, Db::UNITY).in_float(),
+                threshold: F::ZERO,
+                ceiling: F::ZERO,
+                release: OnePole::HOLD,
+            },
+            lookahead: frames,
+            envelope: OnePoleState::at(F::INFINITY),
+            lines: (0..width.count())
+                .map(|_| DelayLine::new(Samples::new(frames)))
+                .collect(),
+            window: SlidingMinimum::new(window),
+            detector,
+        };
+        let default = limiter.retarget(&LimiterControls::DEFAULT);
+        debug_assert!(default.is_ok());
+        limiter
+    }
+
+    /// The number of channels.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        self.width
+    }
+
+    /// The delay of the signal: the lookahead, whole frames.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        Latency::new(Samples::new(self.lookahead))
+    }
+
+    /// No tail: the gain only scales the delayed signal, whose delay is the
+    /// [`latency`](Self::latency) and not a tail (a tail does not include latency).
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        Tail::None
+    }
+
+    /// Back to silence: the gain unset, the delay lines and the window empty. No allocation.
+    pub fn reset(&mut self) {
+        self.envelope = OnePoleState::at(F::INFINITY);
+        self.window.clear();
+        for line in &mut self.lines {
+            line.reset();
+        }
+        if let Some(detector) = &mut self.detector {
+            detector.oversampler.reset();
+        }
+    }
+
+    /// Takes `controls`: the curve and the release land whole. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlsError::NotFinite`] for a threshold, ceiling or release that is not finite and
+    /// [`ControlsError::OutOfRange`] for a release under [`MIN_RELEASE`](LimiterControls::MIN_RELEASE).
+    /// Nothing changes when a control is refused.
+    pub fn retarget(&mut self, controls: &LimiterControls) -> Result<(), ControlsError> {
+        finite("threshold", controls.threshold.get())?;
+        finite("ceiling", controls.ceiling.get())?;
+        within(
+            "release",
+            controls.release.get(),
+            LimiterControls::MIN_RELEASE.get(),
+            f64::MAX,
+            "at least 1 ms",
+        )?;
+        self.design = Design {
+            curve: LimiterCurve::new(controls.threshold, controls.ceiling).in_float(),
+            threshold: F::from_unit(controls.threshold),
+            ceiling: F::from_unit(controls.ceiling),
+            release: OnePole::from_time_constant(controls.release, self.rate),
+        };
+        Ok(())
+    }
+
+    /// The target gain for a `peak` with the controls as set or as driven at frame `i`.
+    #[inline]
+    fn target_gain(&self, signals: &LimiterSignals<'_, F>, i: usize, peak: F) -> F {
+        if signals.threshold.is_none() && signals.ceiling.is_none() {
+            return self.design.curve.gain(peak);
+        }
+        let limit = F::from_design(SIGNAL_DB_LIMIT);
+        let driven = |signal: Option<&[F]>, set: F| {
+            signal
+                .and_then(|s| s.get(i))
+                .copied()
+                .filter(|x| x.is_finite())
+                .map_or(set, |x| x.clamp(-limit, limit))
+        };
+        let threshold = driven(signals.threshold, self.design.threshold);
+        let ceiling = driven(signals.ceiling, self.design.ceiling.min(limit));
+        let peak_db = level_db(peak);
+        if peak_db > threshold {
+            db_gain(ceiling - peak_db)
+        } else {
+            db_gain(ceiling - threshold)
+        }
+    }
+
+    /// Runs the block's input into its output, delayed by the lookahead and scaled by one gain.
+    /// No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] when the block's channels are not the limiter's width. Nothing is
+    /// processed then.
+    pub fn process(
+        &mut self,
+        signals: LimiterSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
+        block.check_channels(self.width, self.width)?;
+        let frames = block.frames().get();
+        let (input, mut output) = block.split();
+        let mut levels = [F::ZERO; CHUNK];
+        let mut start = 0;
+        while start < frames {
+            let n = (frames - start).min(CHUNK);
+            let end = start + n;
+            let peaks = &mut levels[..n];
+
+            // The linked peak: the loudest channel at each frame, or at each frame's group of
+            // oversampled samples.
+            match &mut self.detector {
+                None => {
+                    peaks.fill(F::ZERO);
+                    for plane in input.iter() {
+                        for (p, &x) in peaks.iter_mut().zip(&plane[start..end]) {
+                            *p = p.max(level(x));
+                        }
+                    }
+                }
+                Some(detector) => group_peaks(detector, &input.slice(start..end), peaks),
+            }
+
+            // The recursive half: the gain and the sliding minimum, one frame at a time.
+            for (k, g) in peaks.iter_mut().enumerate() {
+                let target = self.target_gain(&signals, start + k, *g);
+                // The instant attack: an unset gain (`+inf`) takes its first target here.
+                if target < self.envelope.get() {
+                    self.envelope = OnePoleState::at(target);
+                } else {
+                    self.design.release.step(&mut self.envelope, target);
+                }
+                *g = self.window.push(self.envelope.get());
+            }
+
+            for (c, line) in self.lines.iter_mut().enumerate() {
+                let xs = &input.plane(c)[start..end];
+                let ys = &mut output.plane_mut(c)[start..end];
+                for ((y, &x), &g) in ys.iter_mut().zip(xs).zip(peaks.iter()) {
+                    line.push(x);
+                    let d = line.read_whole(Samples::new(self.lookahead));
+                    // A NaN stays NaN, and an infinite sample is limited to the level the detector
+                    // read it at, so its product with the gain (a ceiling over that level, or 0)
+                    // is finite and not `inf * 0`.
+                    *y = if d.is_nan() {
+                        d + d
+                    } else {
+                        d.clamp(-largest_level::<F>(), largest_level::<F>()) * g
+                    };
+                }
+            }
+            start = end;
+        }
+        Ok(())
+    }
+}
+
+/// The delay of `lookahead` at `rate`, in whole frames: at least 1, at most one second.
+fn lookahead_frames(lookahead: Lookahead, rate: SampleRate) -> usize {
+    lookahead.get().to_samples_ceil(rate).get().max(1)
+}
+
+/// The loudest point of each frame's group of four oversampled samples, over the channels, into
+/// `peaks` (one a frame of `input`). The input is cleaned first: a NaN reads as 0 and a magnitude
+/// is limited to `2^100`, so the oversampler's recursion cannot be poisoned.
+fn group_peaks<F: Float>(detector: &mut TruePeak<F>, input: &Planes<'_, F>, peaks: &mut [F]) {
+    let n = peaks.len();
+    let limit = F::from_design(TRUE_PEAK_INPUT_LIMIT);
+    for (c, plane) in input.iter().enumerate() {
+        for (clean, &x) in detector.clean[c * n..(c + 1) * n].iter_mut().zip(plane) {
+            *clean = if x.is_nan() {
+                F::ZERO
+            } else {
+                x.clamp(-limit, limit)
+            };
+        }
+    }
+    peaks.fill(F::ZERO);
+    let clean = Planes::new(
+        &detector.clean[..input.channels().count() * n],
+        input.channels(),
+    );
+    // A chunk is at most `CHUNK` frames, the `max_block` the oversampler is built for, and the
+    // width is the oversampler's.
+    let (Ok(clean), true) = (clean, n <= CHUNK) else {
+        debug_assert!(
+            false,
+            "the chunk is a planar view of the oversampler's width"
+        );
+        return;
+    };
+    let uploaded = detector.oversampler.upsample(&clean);
+    debug_assert!(uploaded.is_ok(), "the chunk fits the oversampler");
+    let (high, _) = detector.oversampler.oversampled();
+    for plane in high.iter() {
+        let (groups, _) = plane.as_chunks::<4>();
+        for (p, group) in peaks.iter_mut().zip(groups) {
+            *p = group.iter().fold(*p, |peak, &x| peak.max(level(x)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

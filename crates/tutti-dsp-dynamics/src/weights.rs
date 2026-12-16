@@ -29,7 +29,7 @@ impl ChannelWeight {
     /// degrees (inclusive) to either side, else [`Unity`](Self::Unity).
     ///
     /// ```
-    /// use tutti_dsp_core::ChannelWeight;
+    /// use tutti_dsp_dynamics::ChannelWeight;
     /// use tutti_units::{Azimuth, Direction, Elevation};
     ///
     /// let side = Direction::new(Azimuth::new(110.0), Elevation::NEUTRAL);
@@ -104,12 +104,12 @@ pub enum ChannelWeightError {
 ///
 /// ```
 /// use tutti_buffers::{ChannelMap, SoundSystem};
-/// use tutti_dsp_core::{ChannelWeight::{Silent, Surround, Unity}, channel_weights};
+/// use tutti_dsp_dynamics::{ChannelWeight::{Silent, Surround, Unity}, channel_weights};
 ///
 /// // FL FR FC LFE SL SR
 /// let weights = channel_weights(&ChannelMap::from(SoundSystem::Surround51))?;
 /// assert_eq!(weights.as_slice(), &[Unity, Unity, Unity, Silent, Surround, Surround]);
-/// # Ok::<(), tutti_dsp_core::ChannelWeightError>(())
+/// # Ok::<(), tutti_dsp_dynamics::ChannelWeightError>(())
 /// ```
 pub fn channel_weights(map: &ChannelMap) -> Result<ChannelWeights, ChannelWeightError> {
     let arrangement = match map {
