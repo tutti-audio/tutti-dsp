@@ -32,7 +32,6 @@ Levels are computed from the dependencies (a crate is one above the highest crat
 | 4 | [`tutti-dsp-ladder`](crates/tutti-dsp-ladder) | The Moog ladder filter: four trapezoidal stages in a zero-delay loop, the 12 and 24 dB low-pass and high-pass taps, linear or saturated at the loop input or at every stage (the implicit loop solved by `tutti-dsp-nonlinear`'s Newton iteration), as `Ladder` over a block and `LadderCoefficients` with a `tick` for a voice. Depends on `tutti-dsp-section`, `tutti-dsp-nonlinear` and `tutti-dsp-interpolation`. |
 | 5 | [`tutti-dsp-modulator`](crates/tutti-dsp-modulator) | Modulators: `Tremolo` and `AutoPan` (equal-power) from an LFO (a sine, triangle, square or saw, at a positive or negative depth), the `RingModulator`, and the single-sideband `FrequencyShifter` over the phase splitter. Depends on `tutti-dsp-oscillator`, `tutti-dsp-spatial` (the pan law), `tutti-dsp-section`, `tutti-dsp-recursive-design`, `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
 
-[`pending/`](pending) holds code of the earlier builds that has not landed in a crate; it is not part of the workspace.
 
 ## How the crates are cut
 
