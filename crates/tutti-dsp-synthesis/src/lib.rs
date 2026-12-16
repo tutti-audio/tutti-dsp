@@ -1,0 +1,99 @@
+//! Sound synthesis: a bank of sine partials, phase-modulation voices, a band-limited wavetable
+//! oscillator, a granular engine and the multi-stage envelope.
+//!
+//! - [`AdditiveBank`] is additive synthesis (Julius O. Smith, *Spectral Audio Signal Processing*,
+//!   "Additive Synthesis"): [`Partial`]s, each a sine at a ratio of the played frequency and at an
+//!   amplitude, in [`Partials`]. Its spectrum holds exactly those partials, none above the Nyquist.
+//! - [`FmVoice`] is frequency (phase) modulation (Chowning 1973; SASP, "FM Synthesis"): an
+//!   [`FmPatch`] of operators ([`OperatorSpec`]) wired by an [`Algorithm`], run at a multiple of the
+//!   rate through the half-band oversampler of `tutti-dsp-fir`.
+//! - [`Granular`] is a cloud of windowed grains read from a [`GrainSource`], started at the onsets a
+//!   [`GrainScheduler`] draws from its [`GrainSettings`].
+//! - [`Envelope`] is the delay, attack, hold, decay, sustain and release envelope: an
+//!   [`EnvelopeDesign`] of [`EnvelopeStages`] and [`EnvelopeCurve`]s, whose [`EnvelopeLeg`] of a
+//!   stage is the closed form and the per-frame step a vector of voices reads.
+//!
+//! With the `fft` feature, which makes the crate `std` because the FFT is, `Wavetable` and
+//! `WavetableOscillator` play single-cycle frames band-limited at every pitch: a table is built
+//! by cutting each frame's spectrum at each octave. Without it the crate is `no_std` and uses
+//! `alloc`.
+//!
+//! # Voices
+//!
+//! Every synthesizer is built on the control side for one rate, where it allocates (so does a
+//! `clone`), and nothing it holds grows afterwards: a polyphonic instrument builds one per voice,
+//! or clones a built one. The phases run on across a `retarget`, so a change of frequency does not
+//! click; a level that changes steps at the next block, whole, and the owner of the level ramps it.
+//! A retrigger on a sounding voice does not reset its phases: the envelope attacks from its
+//! current level ([`Envelope::retrigger`], or [`EnvelopeDesign::enter`] at the attack for a bank
+//! that keeps the levels itself).
+//!
+//! # Examples
+//!
+//! A saw's first eight harmonics as additive partials, under an envelope that has reached its
+//! sustain:
+//!
+//! ```
+//! use tutti_dsp_synthesis::{
+//!     AdditiveBank, AdditiveControls, Envelope, EnvelopeDesign, EnvelopeStages, Partial, Partials,
+//! };
+//! use tutti_units::{Amplitude, FrequencyRatio, Hz, Normalized, SampleRate, Samples, Seconds};
+//!
+//! let rate = SampleRate::HZ_48000;
+//! let partials: Vec<Partial> = (1..=8)
+//!     .map(|h| {
+//!         Partial::new(
+//!             FrequencyRatio::new(f64::from(h)).unwrap(),
+//!             Amplitude::new(1.0 / f64::from(h)).unwrap(),
+//!         )
+//!     })
+//!     .collect();
+//! let mut bank = AdditiveBank::<f32>::new(Partials::try_from(&partials[..]).unwrap(), rate);
+//! bank.retarget(&AdditiveControls { frequency: Hz::new(220.0), ..AdditiveControls::DEFAULT });
+//!
+//! let stages = EnvelopeStages::new(
+//!     Seconds::new(0.01),
+//!     Seconds::new(0.1),
+//!     Normalized::new(0.5).unwrap(),
+//!     Seconds::new(0.2),
+//! );
+//! let mut envelope = Envelope::new(EnvelopeDesign::new(&stages, rate));
+//! envelope.start(EnvelopeDesign::new(&stages, rate));
+//! envelope.advance(Samples::new(48_000));
+//! assert_eq!(envelope.level().get(), 0.5);
+//!
+//! let mut block = [0.0f32; 64];
+//! bank.process(&mut block);
+//! ```
+#![forbid(unsafe_code)]
+#![cfg_attr(not(any(test, feature = "fft")), no_std)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+mod additive;
+mod envelope;
+mod fm;
+mod granular;
+#[cfg(test)]
+mod testing;
+#[cfg(feature = "fft")]
+mod wavetable;
+
+pub use additive::{AdditiveBank, AdditiveControls, MAX_PARTIALS, Partial, PartialCount, Partials};
+pub use envelope::{
+    Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopeLeg, EnvelopePace, EnvelopeStage,
+    EnvelopeStages, EnvelopeStep,
+};
+pub use fm::{
+    Algorithm, AlgorithmError, FmControls, FmPatch, FmVoice, MAX_OPERATORS, Operator,
+    OperatorCount, OperatorFrequency, OperatorSpec, Route,
+};
+pub use granular::{GrainScheduler, GrainSettings, GrainSource, GrainStart, Granular, MaxGrains};
+#[cfg(feature = "fft")]
+pub use wavetable::{TableSize, Wavetable, WavetableError, WavetableOscillator, WavetableStep};
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -1,0 +1,144 @@
+//! The per-sample cost of each synthesizer: one block of 512 frames of a bank of 64 partials, an
+//! FM voice of three operators at each oversampling factor, a wavetable oscillator (with the `fft`
+//! feature), a cloud of 32 grains, and the envelope's per-block advance.
+
+use std::hint::black_box;
+use std::sync::Arc;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use tutti_buffers::{ChannelCount, MaxBlock, PlanesBuf, PlanesMut};
+use tutti_dsp_fir::{Oversampling, OversamplingFactor};
+use tutti_dsp_synthesis::{
+    AdditiveBank, AdditiveControls, Algorithm, Envelope, EnvelopeDesign, EnvelopeStages,
+    FmControls, FmPatch, GrainSettings, GrainSource, Granular, MaxGrains, OperatorCount, Partial,
+    Partials,
+};
+use tutti_units::{
+    Amplitude, FrequencyRatio, Hz, ModulationIndex, Normalized, SampleRate, Samples, Seconds,
+};
+
+const FRAMES: usize = 512;
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn additive(c: &mut Criterion) {
+    let partials: Vec<Partial> = (1..=64)
+        .map(|h| {
+            Partial::new(
+                FrequencyRatio::new(f64::from(h)).unwrap(),
+                Amplitude::new(1.0 / f64::from(h)).unwrap(),
+            )
+        })
+        .collect();
+    let partials = Partials::try_from(&partials[..]).unwrap();
+    let mut group = c.benchmark_group("additive_64_partials_512_frames");
+    let mut bank32 = AdditiveBank::<f32>::new(partials.clone(), RATE);
+    bank32.retarget(&AdditiveControls {
+        frequency: Hz::new(200.0),
+        ..AdditiveControls::DEFAULT
+    });
+    group.bench_function("f32", |b| {
+        let mut out = [0.0f32; FRAMES];
+        b.iter(|| bank32.process(black_box(&mut out)));
+    });
+    let mut bank64 = AdditiveBank::<f64>::new(partials, RATE);
+    bank64.retarget(&AdditiveControls {
+        frequency: Hz::new(200.0),
+        ..AdditiveControls::DEFAULT
+    });
+    group.bench_function("f64", |b| {
+        let mut out = [0.0f64; FRAMES];
+        b.iter(|| bank64.process(black_box(&mut out)));
+    });
+    group.finish();
+}
+
+fn fm(c: &mut Criterion) {
+    let mut group = c.benchmark_group("fm_three_operators_512_frames");
+    for (name, factor) in [
+        ("x2", OversamplingFactor::X2),
+        ("x4", OversamplingFactor::X4),
+        ("x8", OversamplingFactor::X8),
+    ] {
+        let patch = FmPatch::new(Algorithm::chain(OperatorCount::new(3).unwrap()));
+        let mut voice = patch
+            .voice::<f32>(
+                Oversampling::new(factor),
+                RATE,
+                MaxBlock::new(Samples::new(FRAMES)).unwrap(),
+            )
+            .unwrap();
+        voice.retarget(&FmControls {
+            index: ModulationIndex::new(2.0).unwrap(),
+            ..FmControls::DEFAULT
+        });
+        group.bench_function(name, |b| {
+            let mut out = [0.0f32; FRAMES];
+            b.iter(|| voice.process(black_box(&mut out)).unwrap());
+        });
+    }
+    group.finish();
+}
+
+#[cfg(feature = "fft")]
+fn wavetable(c: &mut Criterion) {
+    use tutti_dsp_synthesis::{Wavetable, WavetableOscillator, WavetableStep};
+    let saw: Vec<f32> = (0..2_048).map(|i| 2.0 * i as f32 / 2_048.0 - 1.0).collect();
+    let table = Wavetable::new(&[&saw]).unwrap();
+    let step = WavetableStep::new(&table, Hz::new(1_234.5), RATE, Normalized::MIN);
+    let mut osc = WavetableOscillator::new(table);
+    c.bench_function("wavetable_512_frames_f32", |b| {
+        let mut out = [0.0f32; FRAMES];
+        b.iter(|| osc.process(black_box(step), &mut out));
+    });
+}
+
+#[cfg(not(feature = "fft"))]
+fn wavetable(_: &mut Criterion) {}
+
+fn granular(c: &mut Criterion) {
+    let audio: Vec<f32> = (0..96_000).map(|i| ((i % 100) as f32) * 0.01).collect();
+    let mut cloud = Granular::new(
+        GrainSource::new(Arc::new(PlanesBuf::from_mono(&audio)), RATE),
+        RATE,
+        MaxGrains::new(64).unwrap(),
+        1,
+    );
+    // 32 grains of 20 ms a second apart on average 0.6 ms: about 32 sounding at once.
+    let settings = GrainSettings {
+        timing_jitter: Normalized::new(0.2).unwrap(),
+        ..GrainSettings::new(Hz::new(1_600.0), Seconds::new(0.02))
+    };
+    c.bench_function("granular_32_grains_512_frames", |b| {
+        let mut out = [0.0f32; 2 * FRAMES];
+        b.iter(|| {
+            cloud.process(
+                &settings,
+                &mut PlanesMut::new(black_box(&mut out), ChannelCount::STEREO).unwrap(),
+            );
+        });
+    });
+}
+
+fn envelope(c: &mut Criterion) {
+    let stages = EnvelopeStages::new(
+        Seconds::new(0.01),
+        Seconds::new(0.1),
+        Normalized::new(0.5).unwrap(),
+        Seconds::new(0.2),
+    );
+    let design = EnvelopeDesign::new(&stages, RATE);
+    let mut envelope = Envelope::new(design);
+    envelope.start(design);
+    c.bench_function("envelope_advance_and_read", |b| {
+        b.iter(|| {
+            envelope.advance(Samples::new(black_box(64)));
+            if envelope.is_idle() {
+                envelope.start(design);
+            }
+            envelope.level()
+        });
+    });
+}
+
+criterion_group!(benches, additive, fm, wavetable, granular, envelope);
+criterion_main!(benches);

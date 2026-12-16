@@ -1,0 +1,62 @@
+[package]
+name = "tutti-dsp-synthesis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Sound synthesis: an additive bank of sine partials, phase-modulation (FM) voices, a band-limited wavetable oscillator, granular synthesis, and the multi-stage envelope"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "synthesis", "fm", "wavetable"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[features]
+# The wavetable: building a table runs a real FFT per frame. rustfft is std only, so the feature makes
+# the crate std.
+fft = ["dep:realfft"]
+
+[dependencies]
+# `Hz`, `Amplitude`, `FrequencyRatio`, `ModulationIndex`, `Samples`, `SampleSpan`, `Seconds`, `Db`,
+# the exact phase types and `Real`: the quantities of every synthesizer here.
+tutti-units.workspace = true
+# `Float`, the width the oversampler and the grain mixer are generic over; `PlanesMut` and `PlanesBuf`,
+# the views the granular engine reads and writes; `MaxBlock` and `ChannelCount`.
+tutti-buffers.workspace = true
+# `Oscillator`, the exact sine of each additive partial.
+tutti-dsp-oscillator.workspace = true
+# `Window`, the shape of a grain.
+tutti-dsp-window.workspace = true
+# `cubic_hermite` and `lerp`, the reads of a wavetable and of a grain's source and window.
+tutti-dsp-interpolation.workspace = true
+# `Oversampler`, which runs the operators of an FM voice at a multiple of the rate.
+tutti-dsp-fir.workspace = true
+# The real-input FFT that cuts a frame's spectrum at each level of a table.
+realfft = { workspace = true, optional = true }
+# `exp`, `log` and `log2` of the envelope and the level of a table, pure Rust so a result does not depend
+# on the platform's C math library.
+libm.workspace = true
+# The `Error` derive of the error types.
+thiserror.workspace = true
+# `SplitMix64`, the seeded stream of a grain scheduler's jitter, and `rand_core`'s `next_u64`.
+rand_xoshiro.workspace = true
+rand_core.workspace = true
+
+[dev-dependencies]
+# The sine, the noise and the transform the tests share.
+tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of the range-checked counts.
+tutti-test-support.workspace = true
+# The reference transform of the spectral oracles.
+realfft.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "synthesis"
+harness = false

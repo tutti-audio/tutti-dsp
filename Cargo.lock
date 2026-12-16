@@ -971,6 +971,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-synthesis"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "criterion",
+ "libm",
+ "rand_core",
+ "rand_xoshiro",
+ "realfft",
+ "thiserror",
+ "tutti-buffers",
+ "tutti-dsp-fir",
+ "tutti-dsp-fixtures",
+ "tutti-dsp-interpolation",
+ "tutti-dsp-oscillator",
+ "tutti-dsp-window",
+ "tutti-test-support",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-time-varying-delay"
 version = "0.1.0"
 dependencies = [

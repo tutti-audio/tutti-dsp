@@ -1,0 +1,15 @@
+//! The `tutti-dsp-synthesis` integration tests: the per-block paths (processing, retarget, reset,
+//! the envelope's stages) run without allocating. The binary installs `AllocDisabler`, so an
+//! allocation inside an `assert_no_alloc` closure aborts.
+
+use assert_no_alloc::AllocDisabler;
+
+#[global_allocator]
+static ALLOC: AllocDisabler = AllocDisabler;
+
+mod additive;
+mod envelope;
+mod fm;
+mod granular;
+#[cfg(feature = "fft")]
+mod wavetable;
