@@ -318,11 +318,11 @@ fn a_drive_takes_exactly_the_documented_range() {
     });
 }
 
-/// A live drive value (a control signal has no caller to refuse it to) is clamped in the
+/// A live drive value (a control signal has no caller to refuse it to) is clamped to the
 /// range: past an end it reads that end, a NaN reads the default, and a value in range
 /// reads as itself.
 #[test]
-fn a_live_drive_is_held_in_the_range() {
+fn a_live_drive_is_clamped_in_the_range() {
     let clamped = |db: f64| TubeDrive::clamped(Db::new(db)).get().get();
     assert_eq!(clamped(1.0e9), 30.0);
     assert_eq!(clamped(f64::INFINITY), 30.0);

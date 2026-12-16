@@ -615,10 +615,10 @@ fn a_drive_takes_exactly_the_documented_range() {
     });
 }
 
-/// A live drive value is clamped in the range: past an end it reads that end, a NaN reads the
+/// A live drive value is clamped to the range: past an end it reads that end, a NaN reads the
 /// default, and a value in range reads as itself.
 #[test]
-fn a_live_drive_is_held_in_the_range() {
+fn a_live_drive_is_clamped_in_the_range() {
     let clamped = |db: f64| HysteresisDrive::clamped(Db::new(db)).get().get();
     assert_eq!(clamped(1.0e9), 18.0);
     assert_eq!(clamped(f64::INFINITY), 18.0);

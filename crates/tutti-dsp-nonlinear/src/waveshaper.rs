@@ -182,7 +182,7 @@ impl<F: Float + Lerp> Waveshaper<F> {
         if self.shape.antialiasing() == Antialiasing::Off && drive.is_none() && blended == 0 {
             let hardness = curve.hardness(ramp.target());
             for c in 0..width.count() {
-                curve.shape_held(hardness, input.plane(c), output.plane_mut(c));
+                curve.shape_steady(hardness, input.plane(c), output.plane_mut(c));
             }
             return Ok(());
         }

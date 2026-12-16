@@ -328,16 +328,16 @@ fn the_tail_is_the_frames_the_linear_decay_takes_to_reach_the_floor() {
     );
 }
 
-/// A cutoff past 0.4 of the rate is steady_level there, one below the lowest at the lowest; a value
+/// A cutoff past 0.4 of the rate is clamped there, one below the lowest at the lowest; a value
 /// that is not finite reads as the default's.
 #[test]
-fn the_cutoff_is_held_in_its_documented_range() {
-    let steady_level = |cutoff: f64| {
+fn the_cutoff_is_clamped_in_its_documented_range() {
+    let clamped = |cutoff: f64| {
         DiodeClipperControls {
             cutoff: Hz::new(cutoff),
             ..DiodeClipperControls::DEFAULT
         }
-        .held_cutoff(rate())
+        .clamped_cutoff(rate())
         .get()
     };
     assert_eq!(clamped(1.0e9), 0.4 * FS);
@@ -363,11 +363,11 @@ fn a_drive_takes_exactly_the_documented_range() {
     });
 }
 
-/// A live drive value (a control signal has no caller to refuse it to) is steady_level in the
+/// A live drive value (a control signal has no caller to refuse it to) is clamped to the
 /// range: past an end it reads that end, a NaN reads the default, and a value in range
 /// reads as itself.
 #[test]
-fn a_live_drive_is_held_in_the_range() {
+fn a_live_drive_is_clamped_in_the_range() {
     let clamped = |db: f64| ClipperDrive::clamped(Db::new(db)).get().get();
     assert_eq!(clamped(1.0e9), 60.0);
     assert_eq!(clamped(f64::INFINITY), 60.0);

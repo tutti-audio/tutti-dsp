@@ -128,7 +128,7 @@ impl Curve {
     /// `input` through the curve at one `hardness`, into `output`. The loop is compiled for the
     /// curve, so the curve inlines.
     #[inline(always)]
-    pub(crate) fn shape_held<F: Real>(self, hardness: F, input: &[F], output: &mut [F]) {
+    pub(crate) fn shape_steady<F: Real>(self, hardness: F, input: &[F], output: &mut [F]) {
         self.specialize(|k| {
             for (o, &x) in output.iter_mut().zip(input) {
                 *o = k.at_hardness(hardness, x);

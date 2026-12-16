@@ -184,7 +184,7 @@ impl DiodeClipperControls {
 
     /// The cutoff as a clipper running at `rate` reads it: finite, within [`MIN_CUTOFF`](Self::MIN_CUTOFF)
     /// and 0.4 of the rate.
-    fn held_cutoff(&self, rate: SampleRate) -> Hz {
+    fn clamped_cutoff(&self, rate: SampleRate) -> Hz {
         self.cutoff
             .finite_or(Self::DEFAULT.cutoff)
             .clamp(Self::MIN_CUTOFF, rate.nyquist_scaled(0.8))
@@ -319,7 +319,7 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let controls = DiodeClipperControls::DEFAULT;
-        let cutoff = F::from_unit(controls.held_cutoff(rate));
+        let cutoff = F::from_unit(controls.clamped_cutoff(rate));
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         let mut clipper = Self {
             rate,
@@ -344,7 +344,7 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     /// the clipper's `steps`. A value that is already the target leaves its ramp as it is. No
     /// allocation.
     pub fn retarget(&mut self, controls: &DiodeClipperControls) {
-        let cutoff = F::from_unit(controls.held_cutoff(self.rate));
+        let cutoff = F::from_unit(controls.clamped_cutoff(self.rate));
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         self.cutoff.retarget_by(cutoff, Steps::Fixed(self.steps));
         self.drive.retarget_by(drive, Steps::Fixed(self.steps));
@@ -392,7 +392,7 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     #[must_use]
     pub fn tail_at(&self, controls: &DiodeClipperControls) -> Tail {
         let drive = controls.drive.get().to_amplitude().get();
-        self.tail_for(controls.held_cutoff(self.rate).get(), drive)
+        self.tail_for(controls.clamped_cutoff(self.rate).get(), drive)
     }
 
     fn tail_for(&self, cutoff: f64, drive: f64) -> Tail {
