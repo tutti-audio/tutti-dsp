@@ -1,25 +1,26 @@
 # pending
 
-Modules of the first level-0 build that belong to a crate of a later level. They are not in the
-workspace and are not compiled here. Each is the redone code with its tests as they were at
-`tutti-dsp-core`; the level that takes one starts from it.
+Code of the earlier builds that has not landed in a crate of this workspace. Nothing here is
+compiled. Each item has its destination in `design/DESIGN.md` (the coordinator's design reference);
+the level that takes one starts from it.
 
-| File | Items | Destination | Tests |
+| Path | Items | Destination (DESIGN.md) | Tests |
 |---|---|---|---|
-| `block.rs` | `BlockMismatch`, `expect_widths`, `expect_output` | superseded: tutti-buffers 894eb1a has `Block::check_channels`, `check_output`, `check_frames` and `BlockMismatch`; delete these when a family adopts them | 9 (one file for the five items) |
-| `block.rs` | `expect_key` | the dynamics crate, its only users | (shared) |
-| `block.rs` | `tick_channels` | the delay crate (comb, Karplus-Strong, waveguide use it), or replaced there by a zip of the input and output planes | (shared) |
-| `block.rs` | `all_finite` | candidate to drop: a runner can inline `iter().all(|v| v.is_finite())` | (shared) |
-| `lti.rs` | `Lti`, `TAIL_FLOOR` | the filter crate | 4 |
-| `newton.rs` | `NEWTON_CAP`, `newton`, `newton_warm` | the filter crate | 6 |
-| `key_levels.rs` | `key_levels` | the dynamics crate | 3 |
-| `bs1770_loudness.rs` | `ChannelWeight`, `ChannelWeights`, `ChannelWeightError`, `channel_weights` | the dynamics crate | 7 |
-| `rms.rs` | `rms` | the analysis crate | 5 |
-| `parabolic_peak.rs` | `ParabolicPeak`, `parabolic_peak` | the analysis crate | 3 |
-| `control_rate.rs` | `COEFF_INTERVAL`, `GAIN_RAMP` | candidate to drop: decide with the level-1 code | 2 |
+| `section/` | `OnePole`, `OnePoleState`, `ring_frames` (the finished one-pole code, with its bench, its allocation test and its README) | `tutti-dsp-section`, level 2: `OnePole`, `OnePoleState`, `OnePole::ring` (section 4, 8.1) | 30 unit, 1 allocation, 5 doc |
+| `dynamics/` | `Follower` | `tutti-dsp-dynamics`, level 4: `Follower` over `OnePole` (section 8.1) | 5 unit, 1 doc |
+| `block.rs` | `expect_key` | `tutti-dsp-dynamics` (calls `Block::check_frames` only for a key with channels) | 9 (one file for the five items) |
+| `block.rs` | `tick_channels` | `tutti-dsp-delay-line`, or a zip of the input and output planes there | (shared) |
+| `block.rs` | `BlockMismatch`, `expect_widths`, `expect_output`, `all_finite` | dropped: `Block::check_channels`, `check_output`, `check_frames` and `BlockMismatch` are in tutti-buffers; `all_finite` is inlined per runner (DESIGN.md 3.4). Delete the file when `expect_key` and `tick_channels` have left. | (shared) |
+| `newton.rs` | `NEWTON_CAP`, `newton`, `newton_warm` | `tutti-dsp-nonlinear` (Zavalishin 6.5) | 6 |
+| `key_levels.rs` | `key_levels` | `tutti-dsp-dynamics`, into `Detector` | 3 |
+| `bs1770_loudness.rs` | `ChannelWeight`, `ChannelWeights`, `ChannelWeightError`, `channel_weights` | `tutti-dsp-dynamics`, module `loudness` | 7 |
+| `control_rate.rs` | `COEFF_INTERVAL`, `GAIN_RAMP` | dropped by DESIGN.md 8.2: they become `Runner` arguments (10.5); kept until `tutti-dsp-section` writes `Runner` | 2 |
 
-`block.rs` needs `tutti-buffers`, `tutti-units` and `thiserror`; its tests are one file of 9 tests for the five items together. `lti.rs` needs `num-complex` and `tutti-buffers`; `newton.rs` `tutti-buffers`; `key_levels.rs`
-`tutti-buffers`; `bs1770_loudness.rs` `tutti-buffers`, `tutti-units` and `thiserror`; `rms.rs`
-`tutti-buffers`, `tutti-units` and `libm`; `parabolic_peak.rs` `tutti-buffers`;
-`control_rate.rs` `tutti-units`. The tests of `key_levels.rs` and `rms.rs` use only those crates.
-Their doc examples name `tutti_dsp_core`, which no longer exists: rename it to the destination crate.
+The doc examples of `section/` and `dynamics/` name `tutti_dsp_section` and `tutti_dsp_dynamics`;
+those of the other files name `tutti_dsp_core`, which no longer exists: rename to the destination
+crate when moved. `newton.rs`, `key_levels.rs` and `bs1770_loudness.rs` need `tutti-buffers`;
+`bs1770_loudness.rs` also `thiserror`.
+
+Not yet built from the monolith: `tutti-dsp-analysis` has the spectral features, novelty, bands,
+sequence, `rms` and `parabolic_peak`; `mel`, `dct`, `mfcc`, `viterbi`, `beat` and the correlator
+are left for its next round.

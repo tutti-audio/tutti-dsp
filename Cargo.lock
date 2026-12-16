@@ -766,6 +766,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-analysis"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "libm",
+ "rand_core",
+ "rand_xoshiro",
+ "realfft",
+ "tutti-spectrum",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-interpolation"
 version = "0.1.0"
 dependencies = [
@@ -834,6 +847,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tutti-spectrum"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-buffers?rev=8dd5a51c3af652919b5c37c5414e8044bb4678af#8dd5a51c3af652919b5c37c5414e8044bb4678af"
+dependencies = [
+ "libm",
+ "num-complex",
+ "thiserror",
+ "tutti-units",
 ]
 
 [[package]]

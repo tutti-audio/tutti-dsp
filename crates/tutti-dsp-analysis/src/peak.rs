@@ -1,6 +1,6 @@
 //! Parabolic interpolation of a spectral peak.
 
-use tutti_buffers::Float;
+use tutti_units::Real;
 
 /// The vertex of a parabola through three equally spaced samples around a maximum: where
 /// [`parabolic_peak`] puts the peak, and how high.
@@ -23,7 +23,7 @@ pub struct ParabolicPeak<F> {
 /// offset `0` at `mid`. For the minimum of a curve, pass the negated samples.
 ///
 /// ```
-/// use tutti_dsp_core::parabolic_peak;
+/// use tutti_dsp_analysis::parabolic_peak;
 ///
 /// // y = -(x - 0.3)^2 sampled at -1, 0, 1 peaks at 0.3, where it is 0.
 /// let peak = parabolic_peak(-1.69_f64, -0.09, -0.49);
@@ -31,7 +31,7 @@ pub struct ParabolicPeak<F> {
 /// ```
 #[inline]
 #[must_use]
-pub fn parabolic_peak<F: Float>(below: F, mid: F, above: F) -> ParabolicPeak<F> {
+pub fn parabolic_peak<F: Real>(below: F, mid: F, above: F) -> ParabolicPeak<F> {
     let half = F::lit(0.5);
     let curvature = below - (mid + mid) + above;
     if curvature.is_nan() || curvature >= F::ZERO {

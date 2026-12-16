@@ -1,0 +1,28 @@
+# tutti-dsp-analysis
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+
+Features of audio: the shape of a magnitude spectrum (centroid, bandwidth, flatness, crest, slope, rolloff), onset novelty between two spectra (flux, distance, high-frequency content), the vertex of a spectral peak (parabolic interpolation), the median and local maxima of a curve, a block's RMS level, and log-frequency band edges. Spectra are typed `Spectrum` frames from `tutti-spectrum`, so a pitch-class frame cannot be passed where bins are expected, and two spectra of different widths are an error, not a comparison of the shorter part.
+
+```rust
+use tutti_dsp_analysis::spectral_centroid;
+use tutti_spectrum::Spectrum;
+use tutti_units::Hz;
+
+let mut magnitudes = [0.0f32; 64];
+magnitudes[10] = 2.0;
+assert_eq!(spectral_centroid(Spectrum::new(&magnitudes), Hz::new(100.0)), Hz::new(1000.0));
+```
+
+The crate is `no_std` (with `alloc` for the band edges), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers) and `libm`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+
+## Minimum Rust version
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

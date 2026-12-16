@@ -6,30 +6,33 @@ This repository holds algorithms only. The views of audio data, in time and in f
 
 ## Crates
 
-Level 0, which depends on no other crate of this repository:
+Levels are computed from the dependencies (a crate is one above the highest crate it names, and 0 if it names none of this repository). The design is `DESIGN.md` in the coordinator's audit folder; the rest of the map is built level by level.
 
-| Crate | What it is |
-|---|---|
-| [`tutti-dsp-interpolation`](crates/tutti-dsp-interpolation) | A linear ramp that lands on its target in a set number of steps, read in closed form so that the values do not depend on the block size; linear and cubic interpolation. Depends on `tutti-units`. |
-| [`tutti-dsp-one-pole`](crates/tutti-dsp-one-pole) | The one-pole smoother with error feedback, built from a time constant or a cutoff, and the attack and release follower. Depends on `tutti-units`. |
-| [`tutti-dsp-oscillator`](crates/tutti-dsp-oscillator) | A band-limited sine, saw, square and triangle oscillator from an exact phase. Depends on `tutti-units`. |
+| Level | Crate | What it is |
+|---|---|---|
+| 0 | [`tutti-dsp-window`](crates/tutti-dsp-window) | Spectrum analysis windows: the generalized cosine family and the Kaiser window, periodic. |
+| 0 | [`tutti-dsp-lti`](crates/tutti-dsp-lti) | `Lti`, the queries of a linear time-invariant system: frequency response, spectral radius, norms, stability, latency and tail. |
+| 0 | [`tutti-dsp-oscillator`](crates/tutti-dsp-oscillator) | A band-limited sine, saw, square and triangle oscillator from an exact phase, and the control-rate `Lfo`. |
+| 0 | [`tutti-dsp-noise`](crates/tutti-dsp-noise) | Seeded white, pink (Kellet) and brown noise. |
+| 0 | [`tutti-dsp-analysis`](crates/tutti-dsp-analysis) | Spectral shape features, onset novelty, band edges, median and local maxima, RMS and parabolic peak. |
+| 1 | [`tutti-dsp-interpolation`](crates/tutti-dsp-interpolation) | A linear ramp that lands in a set number of steps, linear and cubic interpolation, and the windowed-sinc kernel. Depends on `tutti-dsp-window`. |
 
-Later levels (filters, delays, dynamics, reverbs, analysis and the rest) are built on these as they are written. [`pending/`](pending) holds code of the first level-0 build that belongs to one of them; it is not part of the workspace.
+[`pending/`](pending) holds code of the earlier builds that has not landed in a crate; it is not part of the workspace.
 
 ## How the crates are cut
 
 tutti-dsp is a set of crates in levels. A crate depends only on crates at a lower level, never on one beside it or above it.
 
-- **Level 0 holds small crates of one concept each:** a ramp, a one-pole smoother, a band-limited oscillator. A level-0 crate exists only for a concept that two or more families use. It depends on nothing but tutti-units (and tutti-buffers where it touches audio views).
-- **Levels 1 to 3 hold family crates:** filters, delay lines, the FFT, dynamics, reverb, spatial audio, synthesis, analysis. Each is a coherent family that may be large, because what it holds belongs together.
+- **A level is computed from the dependencies:** a crate with no dependency on another crate here is level 0, and any other is one above the highest crate it names. Level 0 holds the crates the others stand on (a window, an LTI system, an oscillator, noise, analysis); kind (small or family) is a separate matter.
+- **A crate is a coherent set.** A small crate holds one concept that two or more families use; a family crate (filters, delay lines, dynamics, reverb, spatial audio, synthesis) may be large, because what it holds belongs together.
 - **No crate is a bag.** There is no `core`, `common` or `util` crate. A helper used by one family lives in that family. A helper used by several becomes a level-0 crate of its own, or moves to the lower crate whose type it is about.
-- **A figure lives with the algorithm that designs it.** A one-pole coefficient from a time constant or a cutoff is `tutti-dsp-one-pole`'s; a biquad section is the filter crate's.
+- **A figure lives with the algorithm that designs it.** A one-pole coefficient from a time constant or a cutoff is the section crate's; a biquad section is the section crate's too.
 - **A policy lives with the algorithm that chooses it.** An oscillator that refuses to run backwards or past Nyquist clamps its own increment; the lower crate gives only the fact, `PhaseIncrement::NYQUIST`.
 - **A lower crate gets only what is about its own types.** tutti-buffers gained `Block::check_channels`, because a block's shape is a buffer fact. A sidechain's "no key connected passes" stays in dynamics.
 
 ## Dependencies
 
-`tutti-units` is a git dependency pinned by revision until it is on crates.io, and crates.io refuses a crate with a git dependency, so these crates are published after it (release-plz publishes in dependency order).
+Every dependency is declared once, in the root `[workspace.dependencies]`. `tutti-units`, `tutti-buffers` and `tutti-spectrum` are git dependencies pinned by full revision until they are on crates.io, and crates.io refuses a crate with a git dependency, so these crates are published after them (release-plz publishes in dependency order).
 
 Every crate is `no_std` (with `alloc` where a crate says so), and builds for `wasm32-unknown-unknown` and for `x86_64-unknown-none`; CI checks both.
 

@@ -1,0 +1,33 @@
+[package]
+name = "tutti-dsp-analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Audio analysis: spectral shape features, onset novelty, band edges, the median and local maxima of a curve, a block's RMS level and the vertex of a spectral peak"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "analysis", "spectral", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Normalized`, `Amplitude` and `Real`, the quantities and the float of the features.
+tutti-units.workspace = true
+# `Spectrum` and `Bin`, the typed frame every spectral feature reads, `Complex`, and `magnitude`.
+tutti-spectrum.workspace = true
+# `log`, `exp`, `sqrt` and `pow` of the features, pure Rust so a result does not depend on the
+# platform's C math library.
+libm.workspace = true
+
+[dev-dependencies]
+# The reference sine and the real FFT of the band-limited noise test.
+realfft.workspace = true
+# The generator of that test's fixed-seed noise.
+rand_xoshiro.workspace = true
+rand_core.workspace = true
+# The allocation gate of the per-frame features: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
