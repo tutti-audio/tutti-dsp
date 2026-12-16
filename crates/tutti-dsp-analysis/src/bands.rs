@@ -48,7 +48,7 @@ pub fn log_band_edges(lo: Hz, hi: Hz, count: usize) -> Vec<Hz> {
 pub fn octave_band_edges(lo: Hz, hi: Hz, per_octave: usize) -> Vec<Hz> {
     let (lo, hi) = (lo.get(), hi.get());
     let n = per_octave as f64;
-    let bands = (n * libm::log2(hi / lo) + 1e-9).floor() as usize;
+    let bands = libm::floor(n * libm::log2(hi / lo) + 1e-9) as usize;
     if per_octave == 0 || bands == 0 {
         return Vec::new();
     }
