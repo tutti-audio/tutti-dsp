@@ -1,20 +1,12 @@
 use super::*;
 
-/// With an odd count of maxima the threshold is half the middle score:
-/// scores 12, 10, 2 have median 10, so the last beat is the one scoring 10.
+/// The backtrace starts at the largest cumulative score, and at the earliest of equal ones: a
+/// chain that goes on at one period a step adds nothing after the last click.
 #[test]
-fn the_tail_threshold_is_half_the_median_of_an_odd_count_of_maxima() {
-    let cumulative = [0.0, 12.0, 0.0, 10.0, 0.0, 2.0, 0.0];
-    assert_eq!(last_beat(&cumulative), 3);
-}
-
-/// With an even count the median is the mean of the middle two: scores 2,
-/// 10, 12, 4 have median (4 + 10) / 2 = 7, a threshold of 3.5, which the
-/// last maximum (4) reaches. The upper middle score (10) would put it at 5.
-#[test]
-fn the_tail_threshold_is_half_the_mean_median_of_an_even_count_of_maxima() {
-    let cumulative = [0.0, 2.0, 0.0, 10.0, 0.0, 12.0, 0.0, 4.0, 0.0];
-    assert_eq!(last_beat(&cumulative), 7);
+fn the_backtrace_starts_at_the_earliest_largest_cumulative_score() {
+    assert_eq!(last_beat(&[0.0, 12.0, 0.0, 10.0, 0.0, 2.0, 0.0]), 1);
+    assert_eq!(last_beat(&[0.0, 2.0, 5.0, 10.0, 10.0, 10.0, 9.0]), 3);
+    assert_eq!(last_beat(&[1.0, 1.0, 1.0]), 0);
 }
 
 /// A period far past the curve sizes no table past the curve.
@@ -57,25 +49,39 @@ fn a_click_train_gives_its_tempo_and_phase() {
     }
 }
 
-/// With silence after the last click the tempo and phase are still the train's: every gap is the
-/// period and the first beat is the first click, up to the last two beats, where the end of the
-/// curve is a candidate for the final beat (the chain ends on the curve's last frame, as the
-/// final-candidate rule allows).
+/// With any length of silence after the last click, from none to several periods, every click is
+/// returned on its frame and nothing else: the tail of less than a period (where the old rule took
+/// the curve's last frame, returning the click at 834 as 833 and dropping the one at 877), exactly
+/// one period, and longer. The train has `count` clicks and is padded with zeros. The tempo given is the train's, a few frames off, and a loose and a tight
+/// penalty.
 #[test]
-fn a_click_train_with_trailing_silence_keeps_its_tempo_and_phase() {
-    let (phase, period, len) = (17usize, 43usize, 900usize);
-    let beats = track_beat_frames(&clicks(len, phase, period), 43.0, 100.0);
+fn a_click_train_with_any_silence_after_it_returns_every_click_on_its_frame() {
+    let (phase, period, count) = (17usize, 43usize, 20usize);
+    let want: Vec<FrameIndex> = (0..count)
+        .map(|k| FrameIndex::new(phase + k * period))
+        .collect();
+    let last = phase + (count - 1) * period;
+    for (given, tightness) in [(43.0, 100.0), (42.0, 100.0), (44.0, 400.0), (43.0, 10.0)] {
+        for tail in 0..=3 * period + 5 {
+            let mut novelty = clicks(last + 1, phase, period);
+            novelty.resize(last + 1 + tail, 0.0);
+            let beats = track_beat_frames(&novelty, given, tightness);
+            assert_eq!(
+                beats, want,
+                "period {given} tightness {tightness} tail {tail}"
+            );
+        }
+    }
+}
+
+/// The failing case itself: 900 frames, clicks every 43 from 17, the last at 877 with 22 frames
+/// after it.
+#[test]
+fn the_last_two_clicks_of_the_padded_train_are_834_and_877() {
+    let beats = track_beat_frames(&clicks(900, 17, 43), 43.0, 100.0);
     let at: Vec<usize> = beats.iter().map(|b| b.get()).collect();
-    assert_eq!(at[0], phase);
-    let steady = &at[..at.len() - 2];
-    assert!(steady.windows(2).all(|w| w[1] - w[0] == period), "{at:?}");
-    assert!(
-        at.len() >= 19
-            && at
-                .windows(2)
-                .all(|w| w[1] - w[0] >= period - 2 && w[1] - w[0] <= period + 2),
-        "{at:?}"
-    );
+    assert_eq!(&at[at.len() - 2..], [834, 877]);
+    assert_eq!(at.len(), 21);
 }
 
 /// The same train in `f32` and at another phase and period.

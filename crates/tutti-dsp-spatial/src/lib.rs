@@ -39,6 +39,7 @@
 extern crate alloc;
 
 mod ambisonic;
+mod direction_set;
 mod distance;
 mod fold;
 #[cfg(feature = "fft")]
@@ -54,13 +55,14 @@ pub use ambisonic::{
     AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicRotator, Harmonics,
     OrderMismatch, Rotation,
 };
+pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};
 pub use fold::{Edge, Fold, FoldEnd, FoldError, FoldLevels};
 #[cfg(feature = "fft")]
 pub use hrtf::{HrtfBinaural, HrtfError, HrtfMeasurement, HrtfSet};
 pub use pan::{PanLaw, pan_gains};
 pub use polarity::{ChannelOutOfRange, Polarity};
-pub use speaker_layout::{LayoutError, SpeakerLayout, UncoveredDirection, VbapGains};
+pub use speaker_layout::{LayoutError, SpeakerLayout, VbapGains};
 pub use stereo::{MidSide, StereoWidening};
 
 // The README's examples are compiled as tests.

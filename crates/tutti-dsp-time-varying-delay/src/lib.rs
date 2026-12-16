@@ -1,6 +1,6 @@
 //! Time-varying delay effects, as in Julius O. Smith, *Physical Audio Signal Processing* (chapter 5,
 //! "Time-Varying Delay Effects": "Flanging", "Phasing", "Vibrato", "Chorus"), and Udo Zölzer (ed.),
-//! *DAFX* (chapter 3).
+//! *DAFX* (second edition, 2011; the chapter that holds these effects is not checked).
 //!
 //! - [`ModulatedDelay`] is a delay line of any width read at a delay an LFO sweeps, with
 //!   recirculation. Flanging, chorus and vibrato are one structure with different numbers, so they
@@ -29,10 +29,18 @@
 //!
 //! **The limits of a control are the node's.** A [`Sweep`] and a [`PhaserControls`] are settings, not
 //! limits: the crate clamps a delay to the line and a feedback to `0..0.99` ([`Feedback`](tutti_units::Feedback)),
-//! and nothing else. A rate of 0 stands the LFO still and a negative one runs it backwards; a depth floor, a
-//! rate floor or a hold under Nyquist belongs to the node that wants one, which clamps before it retargets. For
+//! and nothing else. A rate of 0 stands the LFO still and a negative one runs it backwards; a depth floor
+//! or a rate floor belongs to the node that wants one, which clamps before it retargets. The one limit the
+//! crate holds is the phaser's top: a [`PhaserLayout`] refuses a [`SweepRange`] above
+//! [`SweepRange::ceiling`] (90 percent of Nyquist), because the tail grows without bound as the top
+//! nears Nyquist (the docs of [`SweepRange`] give the figures). For
 //! the tail a node declares, [`ModulatedDelay::tail_ceiling`] and [`Phaser::tail_ceiling`] give the figure
 //! over the limits the node chose, and `tail` narrows it as the controls move.
+//!
+//! **What an effect is built to is a layout**: a [`ModulatedDelayLayout`] and a [`PhaserLayout`] hold
+//! the width, the rate and the rest of the build, so a parameter added later is a method of the layout
+//! and not a new argument. A [`Sweep`] is the setting of a delay effect and a [`PhaserControls`] the
+//! controls of a phaser; [`SweepRange`] is the band a phaser's break frequency crosses, not a setting.
 //!
 //! A line or a chain is sized when it is built and nothing after that allocates or grows. A channel
 //! that a NaN or an infinity reached is reset after the block that wrote it.
@@ -47,12 +55,14 @@
 
 extern crate alloc;
 
+mod layout;
 mod modulated_delay;
 mod phaser;
 mod sweep;
 #[cfg(test)]
 mod testing;
 
+pub use layout::{ModulatedDelayLayout, PhaserLayout};
 pub use modulated_delay::ModulatedDelay;
 pub use phaser::{Phaser, PhaserControls, SweepRange, SweepRangeError};
 pub use sweep::Sweep;

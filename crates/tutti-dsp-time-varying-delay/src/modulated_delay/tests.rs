@@ -1,3 +1,6 @@
+use tutti_dsp_delay_line::DelayTime;
+use tutti_units::Phase;
+
 use super::*;
 use crate::testing::{channel, render};
 use tutti_dsp_fixtures::{assert_tail_covers, dtft_magnitude, impulse, tail_stimuli};
@@ -16,13 +19,21 @@ fn quarter() -> Phase {
 
 /// A modulated delay in `f64`, whose figures are the book's up to the position's quantum.
 fn build(width: ChannelCount, longest_s: f64, spread: Phase, sweep: &Sweep) -> ModulatedDelay<f64> {
+    build_reading(width, longest_s, spread, InterpolationMode::Linear, sweep)
+}
+
+fn build_reading(
+    width: ChannelCount,
+    longest_s: f64,
+    spread: Phase,
+    mode: InterpolationMode,
+    sweep: &Sweep,
+) -> ModulatedDelay<f64> {
     ModulatedDelay::new(
-        width,
-        RATE,
-        longest(longest_s),
-        spread,
+        &ModulatedDelayLayout::new(width, RATE, longest(longest_s), Samples::new(240))
+            .with_spread(spread)
+            .with_interpolation(mode),
         sweep,
-        Samples::new(240),
     )
 }
 
@@ -64,7 +75,7 @@ fn the_delay_follows_the_sine_of_each_channel() {
     let s = sweep(0.002, 0.001, 7.0, 0.0);
     let frames = 6_000;
     for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
-        let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s).with_interpolation(mode);
+        let mut delay = build_reading(ChannelCount::STEREO, 0.01, quarter(), mode, &s);
         let capacity = delay.capacity().get() as f64;
         let y = run(&mut delay, &ramp(2, frames), 512);
         for c in 0..2 {
@@ -130,8 +141,13 @@ fn any_cut_of_the_blocks_renders_the_same_bits() {
 fn a_vibrato_bends_the_pitch_by_one_minus_the_slope_of_the_delay() {
     let (swing, hz) = (200.0, 4.0);
     let s = Sweep::vibrato(Seconds::new(0.006), Cents::new(swing), Hz::new(hz)).unwrap();
-    let mut delay = build(ChannelCount::MONO, 0.02, Phase::START, &s)
-        .with_interpolation(InterpolationMode::CubicHermite);
+    let mut delay = build_reading(
+        ChannelCount::MONO,
+        0.02,
+        Phase::START,
+        InterpolationMode::CubicHermite,
+        &s,
+    );
     let tone = 1_000.0;
     let w0 = core::f64::consts::TAU * tone / RATE.get();
     let frames = 24_000;
@@ -390,14 +406,16 @@ fn the_tail_covers_the_ring_out() {
     for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
         for s in &settings {
             let mut delay = ModulatedDelay::<f32>::new(
-                ChannelCount::STEREO,
-                RATE,
-                longest(0.02),
-                quarter(),
+                &ModulatedDelayLayout::new(
+                    ChannelCount::STEREO,
+                    RATE,
+                    longest(0.02),
+                    Samples::new(240),
+                )
+                .with_spread(quarter())
+                .with_interpolation(mode),
                 s,
-                Samples::new(240),
-            )
-            .with_interpolation(mode);
+            );
             let Tail::Finite(tail) = delay.tail() else {
                 panic!("a sweep rings for ever")
             };
@@ -455,12 +473,14 @@ fn the_tail_covers_the_ring_out_with_the_depth_in_flight() {
     // The input starts at once, with the depth and the feedback far from the target.
     for (name, input) in tail_stimuli(2_000) {
         let mut delay = ModulatedDelay::<f32>::new(
-            ChannelCount::STEREO,
-            RATE,
-            longest(0.02),
-            quarter(),
+            &ModulatedDelayLayout::new(
+                ChannelCount::STEREO,
+                RATE,
+                longest(0.02),
+                Samples::new(240),
+            )
+            .with_spread(quarter()),
             &small,
-            Samples::new(240),
         );
         delay.retarget(&large);
         let Tail::Finite(tail) = delay.tail() else {

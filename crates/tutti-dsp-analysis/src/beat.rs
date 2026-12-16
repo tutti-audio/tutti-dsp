@@ -1,11 +1,12 @@
 //! Beat placement by dynamic programming (Ellis, "Beat Tracking by Dynamic
-//! Programming", 2007, as recalled).
+//! Programming", 2007).
 //!
 //! A beat sequence scores the novelty at each beat, minus a penalty on how far
 //! each gap strays from the target period. The best sequence ending at frame
 //! `i` is `local[i]` plus the best predecessor `j` in `[i - 2P, i - P/2]`, whose
-//! score is cut by `tightness * ln(gap / P)^2`. Backtracking from the best
-//! final frame gives the beats. The penalty is on the log ratio, so a gap of
+//! score is cut by `tightness * ln(gap / P)^2`. Backtracking from the frame of
+//! the largest cumulative score (the paper's "largest value of C*", its code's
+//! `max(cumscore)`) gives the beats. The penalty is on the log ratio, so a gap of
 //! half the period costs the same as one of double.
 //!
 //! A pure function over a novelty curve: [`track_beat_frames`].
@@ -16,7 +17,7 @@ use alloc::vec::Vec;
 use tutti_spectrum::FrameIndex;
 use tutti_units::Real;
 
-use crate::{local_maxima, median, rms};
+use crate::rms;
 
 /// The standard deviation of the smoothing kernel as a fraction of the period.
 const SMOOTH_PERIOD_FRACTION: f64 = 1.0 / 32.0;
@@ -27,9 +28,6 @@ const TRIM_FRACTION: f64 = 0.5;
 
 /// A frame starts the chain once its score reaches this share of the maximum.
 const START_FRACTION: f64 = 0.01;
-
-/// A final candidate must reach this share of the median final-candidate score.
-const TAIL_FRACTION: f64 = 0.5;
 
 /// Beat frames over `novelty`, with beats `period` frames apart.
 ///
@@ -168,21 +166,20 @@ fn local_score(novelty: &[f64], period: f64) -> Vec<f64> {
         .collect()
 }
 
-/// The last frame the backtrace should start from: the final local maximum of
-/// the cumulative score that reaches half the median of all local maxima, so
-/// a trailing stretch of silence does not drag the chain out to the end.
+/// The frame the backtrace starts from: the largest cumulative score, the earliest of equal ones
+/// (Ellis, section 3: "we look for the largest value of C*"). A stretch after the last click
+/// continues the chain at exactly one period a step, which adds nothing to the score, so the click
+/// is the earliest frame at the maximum; the ghost beats a longer tail would add are dropped by
+/// [`trim`]. Choosing the curve's last local maximum instead takes a boundary maximum of that
+/// ghost chain and moves the last beats off their clicks.
 fn last_beat(cumulative: &[f64]) -> usize {
-    let n = cumulative.len();
-    let maxima: Vec<usize> = local_maxima(cumulative, 0..n).collect();
-    let mut scores: Vec<f64> = maxima.iter().map(|&i| cumulative[i]).collect();
-    let median = median(&mut scores).unwrap_or(0.0);
-    let threshold = TAIL_FRACTION * median;
-    maxima
+    cumulative
         .iter()
-        .rev()
-        .copied()
-        .find(|&i| cumulative[i] >= threshold)
-        .unwrap_or(n - 1)
+        .enumerate()
+        .fold((0, f64::NEG_INFINITY), |best, (i, &c)| {
+            if c > best.1 { (i, c) } else { best }
+        })
+        .0
 }
 
 /// Drops weak beats from both ends, judged on the local score smoothed over

@@ -1,4 +1,4 @@
-//! Radau IIA of three stages and order 5, the reference integrator of the nonlinear tests.
+//! Radau IIA of three stages and order 5, the reference integrator of the tests that check a discrete model against its ordinary differential equation.
 
 /// One step `h` of Radau IIA (three stages, order 5) on `u' = rhs(t, u)` from `u` at `t`.
 ///
@@ -7,7 +7,11 @@
 /// stage, to `1e-13` of the largest slope (50 iterations at most). A Jacobian that is only close
 /// (the iteration is then a chord iteration) converges to the same `K`. The local error is
 /// `O((h L)^6)` for the Lipschitz constant `L` of `rhs`.
-pub(crate) fn radau5_step<const N: usize>(
+///
+/// # Panics
+///
+/// When `N` is over 21 (the Newton update of the `3N` unknowns is held in 64 words).
+pub fn radau5_step<const N: usize>(
     rhs: &impl Fn(f64, &[f64; N]) -> [f64; N],
     jac: &impl Fn(f64, &[f64; N]) -> [[f64; N]; N],
     t: f64,
@@ -59,7 +63,7 @@ pub(crate) fn radau5_step<const N: usize>(
         for p in 0..size {
             let pivot = (p..size)
                 .max_by(|&x, &y| m[x][p].abs().total_cmp(&m[y][p].abs()))
-                .expect("a row");
+                .unwrap_or(p);
             m.swap(p, pivot);
             for i in p + 1..size {
                 let r = m[i][p] / m[p][p];

@@ -3,7 +3,7 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
-use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
+use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
 use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 64;
@@ -16,14 +16,16 @@ fn a_modulated_delay_runs_in_every_read_mode_without_allocating() {
         InterpolationMode::CubicHermite,
     ] {
         let mut delay = ModulatedDelay::<f32>::new(
-            ChannelCount::STEREO,
-            SampleRate::HZ_48000,
-            DelayTime::new(Seconds::new(0.05)).unwrap(),
-            Phase::new(0.25).unwrap(),
+            &ModulatedDelayLayout::new(
+                ChannelCount::STEREO,
+                SampleRate::HZ_48000,
+                DelayTime::new(Seconds::new(0.05)).unwrap(),
+                Samples::new(32),
+            )
+            .with_spread(Phase::new(0.25).unwrap())
+            .with_interpolation(mode),
             &Sweep::CHORUS,
-            Samples::new(32),
-        )
-        .with_interpolation(mode);
+        );
         let mut input = [0.25f32; 2 * FRAMES];
         input[FRAMES + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * FRAMES];

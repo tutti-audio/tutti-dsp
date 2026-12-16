@@ -1,3 +1,4 @@
+use tutti_dsp_fixtures::radau5_step;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
@@ -131,69 +132,21 @@ impl Ja {
         (self.slope(h, m + e, delta) - self.slope(h, m - e, delta)) / (2.0 * e)
     }
 
-    /// `m` after `h0 -> h1` by Radau IIA (three stages, order 5) in `substeps` equal steps,
-    /// the stage equations solved by Newton to `1e-14`. Its error is the kink's: the pull
-    /// `max(0, ..)` has a corner, a local error of about `hs^2 / 2` times the corner's jump in
-    /// slope, under `1e-9` at the steps used.
+    /// `m` after `h0 -> h1` by Radau IIA (three stages, order 5, [`radau5_step`]) in `substeps` equal
+    /// steps, the field `h` the independent variable. Its error is the kink's: the pull `max(0, ..)`
+    /// has a corner, a local error of about `hs^2 / 2` times the corner's jump in slope, under `1e-9`
+    /// at the steps used.
     fn radau(&self, h0: f64, m0: f64, h1: f64, substeps: usize) -> f64 {
         let delta = (h1 - h0).signum();
         let hs = (h1 - h0) / substeps as f64;
-        let r6 = 6.0f64.sqrt();
-        let cc = [(4.0 - r6) / 10.0, (4.0 + r6) / 10.0, 1.0];
-        let a = [
-            [
-                (88.0 - 7.0 * r6) / 360.0,
-                (296.0 - 169.0 * r6) / 1800.0,
-                (-2.0 + 3.0 * r6) / 225.0,
-            ],
-            [
-                (296.0 + 169.0 * r6) / 1800.0,
-                (88.0 + 7.0 * r6) / 360.0,
-                (-2.0 - 3.0 * r6) / 225.0,
-            ],
-            [(16.0 - r6) / 36.0, (16.0 + r6) / 36.0, 1.0 / 9.0],
-        ];
-        let (mut h, mut m) = (h0, m0);
+        let rhs = |h: f64, m: &[f64; 1]| [self.slope(h, m[0], delta)];
+        let jac = |h: f64, m: &[f64; 1]| [[self.slope_m(h, m[0], delta)]];
+        let (mut h, mut m) = (h0, [m0]);
         for _ in 0..substeps {
-            let mut k = [self.slope(h, m, delta); 3];
-            for _ in 0..60 {
-                let stage: [f64; 3] =
-                    core::array::from_fn(|i| m + hs * (0..3).map(|j| a[i][j] * k[j]).sum::<f64>());
-                let g: [f64; 3] =
-                    core::array::from_fn(|i| self.slope(h + cc[i] * hs, stage[i], delta) - k[i]);
-                let fm: [f64; 3] =
-                    core::array::from_fn(|i| self.slope_m(h + cc[i] * hs, stage[i], delta));
-                let mut sys = [[0.0; 4]; 3];
-                for i in 0..3 {
-                    for j in 0..3 {
-                        sys[i][j] = f64::from(u8::from(i == j)) - hs * a[i][j] * fm[j];
-                    }
-                    sys[i][3] = g[i];
-                }
-                for p in 0..3 {
-                    for i in p + 1..3 {
-                        let r = sys[i][p] / sys[p][p];
-                        for j in p..4 {
-                            sys[i][j] -= r * sys[p][j];
-                        }
-                    }
-                }
-                let mut dk = [0.0; 3];
-                for i in (0..3).rev() {
-                    dk[i] = (sys[i][3] - (i + 1..3).map(|j| sys[i][j] * dk[j]).sum::<f64>())
-                        / sys[i][i];
-                }
-                for i in 0..3 {
-                    k[i] += dk[i];
-                }
-                if dk.iter().all(|d| d.abs() <= 1e-14) {
-                    break;
-                }
-            }
-            m += hs * (0..3).map(|j| a[2][j] * k[j]).sum::<f64>();
+            m = radau5_step(&rhs, &jac, h, &m, hs);
             h += hs;
         }
-        m
+        m[0]
     }
 }
 

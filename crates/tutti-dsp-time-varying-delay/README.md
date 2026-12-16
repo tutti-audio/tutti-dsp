@@ -10,18 +10,18 @@ Time-varying delay effects (Julius O. Smith, *Physical Audio Signal Processing*,
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::DelayTime;
-use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
+use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
 use tutti_units::{Phase, SampleRate, Samples, Seconds};
 
 // A stereo flanger, the channels half a cycle apart.
-let mut flanger = ModulatedDelay::<f32>::new(
+let layout = ModulatedDelayLayout::new(
     ChannelCount::STEREO,
     SampleRate::HZ_48000,
     DelayTime::new(Seconds::new(0.02)).unwrap(),
-    Phase::new(0.5).unwrap(),
-    &Sweep::FLANGER,
     Samples::new(240),
-);
+)
+.with_spread(Phase::new(0.5).unwrap());
+let mut flanger = ModulatedDelay::<f32>::new(&layout, &Sweep::FLANGER);
 
 let input = [0.25f32; 2 * 64];
 let mut output = [0.0f32; 2 * 64];

@@ -1,11 +1,7 @@
 //! Helpers the unit tests share.
 
-mod radau;
-
 use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
 use tutti_units::Real;
-
-pub(crate) use radau::radau5_step;
 
 /// `frames` of seeded noise in `-level..level`, in the float `F`.
 pub(crate) fn noise<F: Real>(seed: u64, frames: usize, level: f64) -> Vec<F> {

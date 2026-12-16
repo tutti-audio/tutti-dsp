@@ -4,6 +4,8 @@ use tutti_units::{Hz, SampleRate};
 use super::*;
 use crate::testing::{RATE, analog, controls, lock_in, magnitude};
 
+mod ode;
+
 const TYPES: [LadderType; 4] = [
     LadderType::LP12,
     LadderType::LP24,

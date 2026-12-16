@@ -40,6 +40,13 @@ impl<F: Real> OnePoleState<F> {
     }
 }
 
+impl<F: Real> Default for OnePoleState<F> {
+    /// A value at 0 with no remainder: [`ZERO`](Self::ZERO).
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
 /// The coefficient of a one-pole low-pass filter, `y += c (x - y)`, where `c` is the fraction of
 /// the remaining distance to the target that one step covers; and the step it makes on a
 /// [`OnePoleState`].

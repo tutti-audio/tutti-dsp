@@ -1,6 +1,7 @@
 use tutti_units::{Azimuth, Elevation};
 
 use super::*;
+use crate::direction_set::{dot, norm, unit_vector};
 
 fn at(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
@@ -127,26 +128,6 @@ fn a_source_at_a_speaker_is_that_speaker() {
             }
         }
     }
-}
-
-/// The cube's hull has twelve triangles (two to a face, one diagonal each), the octahedron's eight, a
-/// ring as many pairs as speakers, and a stereo pair one.
-#[test]
-fn the_bases_are_the_facets_of_the_hull() {
-    assert_eq!(cube().bases.len(), 12);
-    let octahedron = SpeakerLayout::new(&[
-        at(0.0, 0.0),
-        at(90.0, 0.0),
-        at(180.0, 0.0),
-        at(-90.0, 0.0),
-        at(0.0, 90.0),
-        at(0.0, -90.0),
-    ])
-    .unwrap();
-    assert_eq!(octahedron.bases.len(), 8);
-    assert_eq!(ring(&[0.0, 72.0, 144.0, -144.0, -72.0]).bases.len(), 5);
-    assert_eq!(ring(&[30.0, -30.0]).bases.len(), 1);
-    assert!(ring(&[30.0, -30.0]).is_planar() && !cube().is_planar());
 }
 
 /// A direction no base contains is refused by name: behind a stereo pair, below a layout whose lowest

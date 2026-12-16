@@ -7,7 +7,9 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
-use tutti_dsp_time_varying_delay::{ModulatedDelay, Phaser, PhaserControls, Sweep, SweepRange};
+use tutti_dsp_time_varying_delay::{
+    ModulatedDelay, ModulatedDelayLayout, Phaser, PhaserControls, PhaserLayout, Sweep, SweepRange,
+};
 use tutti_units::{Phase, SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 512;
@@ -31,29 +33,33 @@ fn effects(c: &mut Criterion) {
         ("modulated_delay_cubic", InterpolationMode::CubicHermite),
     ] {
         let mut delay = ModulatedDelay::<f32>::new(
-            ChannelCount::STEREO,
-            RATE,
-            DelayTime::new(Seconds::new(0.05)).unwrap(),
-            Phase::new(0.25).unwrap(),
+            &ModulatedDelayLayout::new(
+                ChannelCount::STEREO,
+                RATE,
+                DelayTime::new(Seconds::new(0.05)).unwrap(),
+                Samples::new(240),
+            )
+            .with_spread(Phase::new(0.25).unwrap())
+            .with_interpolation(mode),
             &Sweep::CHORUS,
-            Samples::new(240),
-        )
-        .with_interpolation(mode);
+        );
         group.bench_function(name, |b| {
             b.iter(|| run(|block| delay.process(block), &input, &mut output));
         });
     }
     for stages in [4, 8] {
         let mut phaser = Phaser::<f32>::new(
-            ChannelCount::STEREO,
-            RATE,
-            NonZeroUsize::new(stages).unwrap(),
-            SweepRange::DEFAULT,
-            Phase::new(0.25).unwrap(),
+            &PhaserLayout::new(
+                ChannelCount::STEREO,
+                RATE,
+                NonZeroUsize::new(stages).unwrap(),
+                SweepRange::DEFAULT,
+                Samples::new(240),
+            )
+            .unwrap()
+            .with_spread(Phase::new(0.25).unwrap()),
             &PhaserControls::DEFAULT,
-            Samples::new(240),
-        )
-        .unwrap();
+        );
         group.bench_function(format!("phaser_{stages}_stages"), |b| {
             b.iter(|| run(|block| phaser.process(block), &input, &mut output));
         });

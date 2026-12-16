@@ -1,8 +1,8 @@
-use tutti_dsp_fixtures::sine as unit_sine;
+use tutti_dsp_fixtures::{radau5_step, sine as unit_sine};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
-use crate::testing::{self, radau5_step};
+use crate::testing;
 
 /// The rate the clipper runs at under the default oversampling: 4 times 48 kHz.
 const FS: f64 = 192_000.0;
@@ -103,7 +103,7 @@ fn a_slow_sine_follows_the_wright_omega_static_curve_when_the_cutoff_is_far_abov
 }
 
 /// Radau IIA of three stages and order 5 on `u' = w (x(t) - u - beta sinh u)`
-/// ([`crate::testing::radau5_step`], stage equations to `1e-13` of the largest slope). Its local error is `O((w h)^6)`, under `1e-15`
+/// ([`tutti_dsp_fixtures::radau5_step`], stage equations to `1e-13` of the largest slope). Its local error is `O((w h)^6)`, under `1e-15`
 /// at `w h = 2.5e-3`, so the reference is exact to the Newton tolerance.
 struct Radau {
     w: f64,

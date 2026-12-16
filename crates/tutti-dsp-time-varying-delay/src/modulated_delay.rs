@@ -3,14 +3,12 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{
-    DELAY_SLEW, DelayLine, DelayTime, InterpolationMode, echo_train_spread,
-};
+use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, echo_train_spread};
 use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_units::{Feedback, Hz, Latency, Phase, ReadPosition, SampleRate, Samples, Tail};
+use tutti_units::{Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail};
 
-use crate::Sweep;
+use crate::{ModulatedDelayLayout, Sweep};
 
 /// The frames an echo spreads over beyond its delay: the two taps of a linear read and the fourth of
 /// a cubic one, taken for every mode so that a tail errs long.
@@ -22,8 +20,9 @@ const SPREAD: usize = 3;
 /// Effects"). Which of the three it is, is the [`Sweep`] it is told.
 ///
 /// Channel `c` of the input feeds channel `c` of the output, and its LFO is `c * spread` cycles
-/// ahead of channel 0's: a quarter cycle apart makes a chorus wide, a half cycle a flanger, none is
-/// what a vibrato wants (a pitch swing that moved between channels would be a chorus).
+/// ahead of channel 0's, the `spread` of the [`ModulatedDelayLayout`]: a quarter cycle apart makes a
+/// chorus wide, a half cycle a flanger, none is what a vibrato wants (a pitch swing that moved
+/// between channels would be a chorus).
 ///
 /// **The output is the delayed signal, the wet signal.** The direct signal added to it, which
 /// flanging and chorus are, is the caller's mix.
@@ -57,19 +56,18 @@ const SPREAD: usize = 3;
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_delay_line::DelayTime;
-/// use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
-/// use tutti_units::{Cents, Hz, Phase, SampleRate, Samples, Seconds};
+/// use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+/// use tutti_units::{Cents, Hz, SampleRate, Samples, Seconds};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let sweep = Sweep::vibrato(Seconds::new(0.002), Cents::new(50.0), Hz::new(5.0)).unwrap();
-/// let mut vibrato = ModulatedDelay::<f32>::new(
+/// let layout = ModulatedDelayLayout::new(
 ///     ChannelCount::MONO,
 ///     rate,
 ///     DelayTime::new(Seconds::new(0.02)).unwrap(),
-///     Phase::START,
-///     &sweep,
 ///     Samples::new(240),
 /// );
+/// let mut vibrato = ModulatedDelay::<f32>::new(&layout, &sweep);
 /// let input = [0.5f32; 64];
 /// let mut output = [0.0f32; 64];
 /// let mut block = Block::new(
@@ -97,52 +95,35 @@ pub struct ModulatedDelay<F> {
 }
 
 impl<F: Float + Lerp> ModulatedDelay<F> {
-    /// A silent delay of `width` channels at `sample_rate`: a line of `longest` per channel, the
-    /// channels' LFOs `spread` of a cycle apart, and every control at what `sweep` says, sounding
-    /// whole from the first frame. A new feedback reached by [`retarget`](Self::retarget) takes
-    /// `steps` frames to arrive. Reads are linear: [`with_interpolation`](Self::with_interpolation)
-    /// changes that. Allocates: build it on the control side.
+    /// A silent delay built to `layout`, every control at what `sweep` says, sounding whole from the
+    /// first frame. A new feedback reached by [`retarget`](Self::retarget) takes the layout's `steps`
+    /// frames to arrive. Allocates: build it on the control side.
     #[must_use]
-    pub fn new(
-        width: ChannelCount,
-        sample_rate: SampleRate,
-        longest: DelayTime,
-        spread: Phase,
-        sweep: &Sweep,
-        steps: Samples,
-    ) -> Self {
-        let line = DelayLine::new(Samples::new(longest.frames(sample_rate).get()));
+    pub fn new(layout: &ModulatedDelayLayout, sweep: &Sweep) -> Self {
+        let sample_rate = layout.sample_rate();
+        let width = layout.width();
+        let line = DelayLine::new(Samples::new(layout.longest().frames(sample_rate).get()));
         let capacity = ReadPosition::from_samples(line.capacity());
         let lfo = Lfo::new(LfoWave::Sine, sweep.rate.finite_or(Hz::ZERO), sample_rate);
         let mut this = Self {
             sample_rate,
-            mode: InterpolationMode::Linear,
+            mode: layout.interpolation(),
             lfos: (0..width.count())
                 .map(|c| {
                     let mut lfo = lfo;
-                    lfo.locate(c as f64 * spread.get());
+                    lfo.locate(c as f64 * layout.spread().get());
                     lfo
                 })
                 .collect(),
             lines: (0..width.count()).map(|_| line.clone()).collect(),
             centre: Ramp::new(ReadPosition::ZERO),
             depth: Ramp::new(0.0),
-            feedback: Ramp::new(F::ZERO).steps(steps),
+            feedback: Ramp::new(F::ZERO).steps(layout.steps()),
             capacity,
         };
         this.retarget(sweep);
         this.jump_to_target();
         this
-    }
-
-    /// Reads with `mode`: [`Linear`](InterpolationMode::Linear) is the default, the cubic read keeps
-    /// the highs a linear one loses (it is bounded under fast modulation, with peaks of a loop at
-    /// most 1.5 times the linear read's), and [`Nearest`](InterpolationMode::Nearest) steps by a whole
-    /// frame at a time, which a swept delay hears as zipper noise.
-    #[must_use]
-    pub fn with_interpolation(mut self, mode: InterpolationMode) -> Self {
-        self.mode = mode;
-        self
     }
 
     /// The number of channels.
@@ -240,7 +221,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_delay_line::DelayTime;
-    /// use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
+    /// use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
     /// use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds, Tail};
     ///
     /// let sweep = Sweep {
@@ -249,14 +230,14 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     ///     rate: Hz::new(0.4),
     ///     feedback: Feedback::NEUTRAL,
     /// };
-    /// let chorus = ModulatedDelay::<f32>::new(
+    /// let layout = ModulatedDelayLayout::new(
     ///     ChannelCount::STEREO,
     ///     SampleRate::HZ_48000,
     ///     DelayTime::new(Seconds::new(0.005)).unwrap(),
-    ///     Phase::new(0.25).unwrap(),
-    ///     &sweep,
     ///     Samples::new(240),
-    /// );
+    /// )
+    /// .with_spread(Phase::new(0.25).unwrap());
+    /// let chorus = ModulatedDelay::<f32>::new(&layout, &sweep);
     /// // The line is 240 frames: with no feedback the ceiling is the line and three frames.
     /// assert_eq!(chorus.tail_ceiling(Feedback::NEUTRAL), Tail::Finite(Samples::new(243)));
     /// ```

@@ -11,12 +11,27 @@ use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_dsp_section::{FirstOrder, OrthogonalAllPass, OrthogonalAllPassState, Section};
-use tutti_units::{Feedback, Hz, Latency, Normalized, Phase, SampleRate, Samples, Tail};
+use tutti_units::{Feedback, Hz, Latency, Normalized, SampleRate, Samples, Tail};
+
+use crate::PhaserLayout;
 
 /// The band an all-pass break frequency sweeps across: its trough `min` and its peak `max`.
 ///
 /// A range-checked value: [`new`](Self::new) refuses a bound that is not finite, a `min` that is not
-/// above zero and a `min` above the `max`, and never clamps.
+/// above zero and a `min` above the `max`, and never clamps. A [`PhaserLayout`] refuses a top above
+/// [`ceiling`](Self::ceiling) of its rate.
+///
+/// **The ring-out grows without bound at both ends of the band.** An all-pass at a break frequency `f`
+/// delays by `1 / tan(pi f / fs)` frames at DC when `f` is under a quarter of the rate and by
+/// `tan(pi f / fs)` at Nyquist above it, and the tail of a chain of `N` stages in a loop of feedback
+/// `g` is the loop's `ln(floor) / ln(g)` trips of `1 + N` times the larger of the two (the
+/// [`Phaser::tail`] figure). The top is held at 90 percent of Nyquist by [`ceiling`](Self::ceiling),
+/// where the delay is `tan(0.45 pi) = 6.31` frames a stage; at 99.9 percent it would be 637 frames a
+/// stage, and as the top nears Nyquist it has no bound (a tail of 4.6 thousand frames at 21.6 kHz, 914
+/// thousand at 23.999 kHz and 91 million at 23.99999 kHz, for four stages at feedback 0.5, 48 kHz and
+/// a bottom of 200 Hz: the review's measurement). The bottom is not held, and its delay is the
+/// larger of the two for a low `min`: 76 frames a stage at 200 Hz, 764 at 20 Hz and 15 thousand at
+/// 1 Hz, at 48 kHz.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SweepRange {
     min: Hz,
@@ -46,13 +61,13 @@ pub enum SweepRangeError {
         /// The refused top.
         max: Hz,
     },
-    /// The top is not below the Nyquist frequency of the rate the phaser is built at.
-    #[error("the sweep top {max:?} is not below the Nyquist frequency {nyquist:?}")]
-    AboveNyquist {
+    /// The top is above [`SweepRange::ceiling`] of the rate the phaser is built at.
+    #[error("the sweep top {max:?} is above the ceiling {ceiling:?} of the rate")]
+    TooHigh {
         /// The refused top.
         max: Hz,
-        /// Half the sample rate.
-        nyquist: Hz,
+        /// The highest top the rate allows.
+        ceiling: Hz,
     },
 }
 
@@ -81,6 +96,18 @@ impl SweepRange {
             return Err(SweepRangeError::Order { min, max });
         }
         Ok(Self { min, max })
+    }
+
+    /// The share of the Nyquist frequency a top may reach: 0.9.
+    pub const NYQUIST_FRACTION: f64 = 0.9;
+
+    /// The highest top a phaser at `rate` takes: [`NYQUIST_FRACTION`](Self::NYQUIST_FRACTION) of its
+    /// Nyquist frequency. A [`PhaserLayout`] refuses a range above it, so a stage's group delay at the
+    /// top is at most `tan(0.45 pi)` frames, 6.31, and the tail of a phaser is bounded (see the
+    /// type's docs).
+    #[must_use]
+    pub fn ceiling(rate: SampleRate) -> Hz {
+        rate.nyquist_scaled(Self::NYQUIST_FRACTION)
     }
 
     /// The bottom: where the break frequency sits at the LFO's trough.
@@ -134,7 +161,7 @@ impl Default for PhaserControls {
 /// A phaser of any width: on each channel a chain of `stages` first-order all-pass sections
 /// `(c + z^-1) / (1 + c z^-1)`, all at one break frequency that an LFO sweeps across a
 /// [`SweepRange`], with the chain's output fed back into its input (Julius O. Smith, *Physical Audio
-/// Signal Processing*, chapter 5, "Phasing"; Udo Zölzer (ed.), *DAFX*, chapter 3, "Phaser").
+/// Signal Processing*, chapter 5, "Phasing"; Udo Zölzer (ed.), *DAFX*, second edition, on the phaser).
 ///
 /// **The output is the chain's, the wet signal.** One all-pass has gain 1 at every frequency and its
 /// phase falls from 0 at DC to a half turn at Nyquist (a quarter turn at its break frequency), so a
@@ -157,8 +184,8 @@ impl Default for PhaserControls {
 /// ([`SvfCoefficients`](tutti_dsp_section::SvfCoefficients)). The break frequency is held between the
 /// range's ends, and the range's top is below Nyquist, so `|c| < 1`.
 ///
-/// The channels' LFOs are `spread` of a cycle apart. The depth and the feedback are ramped over the
-/// `steps` the phaser was built with; the rate keeps the LFOs' phases.
+/// The channels' LFOs are the layout's `spread` of a cycle apart. The depth and the feedback are ramped
+/// over the layout's `steps`; the rate keeps the LFOs' phases.
 ///
 /// A channel whose chain holds a NaN or an infinity after a block is reset after that block: the block
 /// that wrote it is passed on and the next starts from silence. The LFO keeps running.
@@ -170,19 +197,18 @@ impl Default for PhaserControls {
 /// ```
 /// use core::num::NonZeroUsize;
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, SweepRange};
-/// use tutti_units::{Phase, SampleRate, Samples};
+/// use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
+/// use tutti_units::{SampleRate, Samples};
 ///
-/// let mut phaser = Phaser::<f32>::new(
+/// let layout = PhaserLayout::new(
 ///     ChannelCount::MONO,
 ///     SampleRate::HZ_48000,
 ///     NonZeroUsize::new(4).unwrap(),
 ///     SweepRange::DEFAULT,
-///     Phase::START,
-///     &PhaserControls::DEFAULT,
 ///     Samples::new(240),
 /// )
 /// .unwrap();
+/// let mut phaser = Phaser::<f32>::new(&layout, &PhaserControls::DEFAULT);
 /// let input = [0.5f32; 64];
 /// let mut output = [0.0f32; 64];
 /// let mut block = Block::new(
@@ -208,56 +234,38 @@ pub struct Phaser<F> {
 }
 
 impl<F: Float + Lerp> Phaser<F> {
-    /// A silent phaser of `width` channels at `sample_rate`, `stages` all-passes on each, sweeping
-    /// `range`, the channels' LFOs `spread` of a cycle apart, and every control at what `controls`
-    /// say, sounding whole from the first frame. A new depth or feedback reached by
-    /// [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates: build it on the control
-    /// side.
-    ///
-    /// # Errors
-    ///
-    /// [`SweepRangeError::AboveNyquist`] when the top of `range` is not below Nyquist.
-    pub fn new(
-        width: ChannelCount,
-        sample_rate: SampleRate,
-        stages: NonZeroUsize,
-        range: SweepRange,
-        spread: Phase,
-        controls: &PhaserControls,
-        steps: Samples,
-    ) -> Result<Self, SweepRangeError> {
-        let nyquist = sample_rate.nyquist_scaled(1.0);
-        if range.max >= nyquist {
-            return Err(SweepRangeError::AboveNyquist {
-                max: range.max,
-                nyquist,
-            });
-        }
+    /// A silent phaser built to `layout`, every control at what `controls` say, sounding whole from
+    /// the first frame. A new depth or feedback reached by [`retarget`](Self::retarget) takes the
+    /// layout's `steps` frames to arrive. Allocates: build it on the control side.
+    #[must_use]
+    pub fn new(layout: &PhaserLayout, controls: &PhaserControls) -> Self {
+        let width = layout.width();
+        let stages = layout.stages();
         let lfo = Lfo::new(
             LfoWave::Sine,
             controls.rate.finite_or(Hz::ZERO),
-            sample_rate,
+            layout.sample_rate(),
         );
         let mut this = Self {
-            sample_rate,
-            range,
+            sample_rate: layout.sample_rate(),
+            range: layout.range(),
             stages,
             lfos: (0..width.count())
                 .map(|c| {
                     let mut lfo = lfo;
-                    lfo.locate(c as f64 * spread.get());
+                    lfo.locate(c as f64 * layout.spread().get());
                     lfo
                 })
                 .collect(),
             states: vec![OrthogonalAllPassState::default(); width.count() * stages.get()]
                 .into_boxed_slice(),
             last: vec![F::ZERO; width.count()].into_boxed_slice(),
-            depth: Ramp::new(0.0).steps(steps),
-            feedback: Ramp::new(F::ZERO).steps(steps),
+            depth: Ramp::new(0.0).steps(layout.steps()),
+            feedback: Ramp::new(F::ZERO).steps(layout.steps()),
         };
         this.retarget(controls);
         this.jump_to_target();
-        Ok(this)
+        this
     }
 
     /// The number of channels.

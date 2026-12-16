@@ -7,8 +7,8 @@ use tutti_units::{Cents, Feedback, Hz, Seconds};
 /// much of the delayed signal recirculates.
 ///
 /// Julius O. Smith, *Physical Audio Signal Processing* (chapter 5, "Time-Varying Delay Effects"),
-/// and Udo Zölzer (ed.), *DAFX* (chapter 3, "Modulators and demodulators", "Time-varying delay
-/// effects"), describe flanging, chorus and vibrato as one structure, a delay line read at `delay(t) =
+/// and Udo Zölzer (ed.), *DAFX* (second edition, 2011; the chapter that holds these effects is
+/// not checked), describe flanging, chorus and vibrato as one structure, a delay line read at `delay(t) =
 /// centre + depth * sin(2 pi rate t)`, and tell them apart by the numbers:
 ///
 /// - **Flanging** is the delayed signal added to the direct one at a short delay (a few
@@ -32,19 +32,18 @@ use tutti_units::{Cents, Feedback, Hz, Seconds};
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_delay_line::DelayTime;
-/// use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
-/// use tutti_units::{Feedback, Phase, SampleRate, Samples, Seconds};
+/// use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+/// use tutti_units::{Feedback, SampleRate, Samples, Seconds};
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let still = Sweep { depth: Seconds::ZERO, feedback: Feedback::NEUTRAL, ..Sweep::FLANGER };
-/// let mut flanger = ModulatedDelay::<f64>::new(
+/// let layout = ModulatedDelayLayout::new(
 ///     ChannelCount::MONO,
 ///     rate,
 ///     DelayTime::new(Seconds::new(0.01)).unwrap(),
-///     Phase::START,
-///     &still,
 ///     Samples::new(240),
 /// );
+/// let mut flanger = ModulatedDelay::<f64>::new(&layout, &still);
 /// let mut input = [0.0f64; 128];
 /// input[0] = 1.0;
 /// let mut wet = [0.0f64; 128];
@@ -77,8 +76,13 @@ pub struct Sweep {
     /// finite is not taken ([`Lfo::retarget`](tutti_dsp_oscillator::Lfo::retarget) holds the step under
     /// half a cycle a frame).
     pub rate: Hz,
-    /// How much of the delayed signal recirculates into the line. Zero is a feedforward comb (a
-    /// flanger with no regeneration, a chorus, a vibrato).
+    /// How much of the delayed signal recirculates into the line, `0..=0.99`. Zero is a feedforward
+    /// comb (a flanger with no regeneration, a chorus, a vibrato).
+    ///
+    /// The range has no negative side, so a flanger of negative feedback (which DAFX allows: the
+    /// comb's notches and peaks swap places) is not expressible. Adding one is a change of this
+    /// field's type, which breaks every `Sweep` literal; it is made when a caller needs it, at a 0.x
+    /// release, and the loop-bound proof (`1 / (1 - g)`) then holds for `|g|`.
     pub feedback: Feedback,
 }
 

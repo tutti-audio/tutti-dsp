@@ -4,7 +4,7 @@ use core::num::NonZeroUsize;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, SweepRange};
+use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
 use tutti_units::{Feedback, Hz, Normalized, Phase, SampleRate, Samples};
 
 const FRAMES: usize = 64;
@@ -12,15 +12,17 @@ const FRAMES: usize = 64;
 #[test]
 fn a_phaser_runs_without_allocating() {
     let mut phaser = Phaser::<f32>::new(
-        ChannelCount::STEREO,
-        SampleRate::HZ_48000,
-        NonZeroUsize::new(6).unwrap(),
-        SweepRange::DEFAULT,
-        Phase::new(0.25).unwrap(),
+        &PhaserLayout::new(
+            ChannelCount::STEREO,
+            SampleRate::HZ_48000,
+            NonZeroUsize::new(6).unwrap(),
+            SweepRange::DEFAULT,
+            Samples::new(32),
+        )
+        .unwrap()
+        .with_spread(Phase::new(0.25).unwrap()),
         &PhaserControls::DEFAULT,
-        Samples::new(32),
-    )
-    .unwrap();
+    );
     let mut input = [0.25f32; 2 * FRAMES];
     input[FRAMES + 3] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];

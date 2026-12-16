@@ -288,12 +288,12 @@ fn a_bad_set_is_refused_by_name() {
     );
     assert!(matches!(
         make(&[0.0; 8], &[0.0; 8], 0.0),
-        Err(HrtfError::Layout(LayoutError::Coincident { .. }))
+        Err(HrtfError::Directions(DirectionSetError::Coincident { .. }))
     ));
     let none: [HrtfMeasurement<'_, f32>; 0] = [];
     assert_eq!(
         HrtfSet::<f32>::new(&none, RATE, RATE, Samples::new(8)).map(|_| ()),
-        Err(HrtfError::Layout(LayoutError::Empty))
+        Err(HrtfError::Directions(DirectionSetError::Empty))
     );
     let empty = [HrtfMeasurement {
         direction: at(0.0, 0.0),
@@ -402,11 +402,11 @@ fn sphere(partition: usize) -> Arc<HrtfSet<f64>> {
 /// The weights of the measurements of `set` at `direction`: the coordinates in its base scaled to sum
 /// to 1.
 fn weights_at(set: &HrtfSet<f64>, direction: Direction) -> Vec<f64> {
-    let solution = set.layout().solve(direction).unwrap();
+    let solution = set.directions().solve(direction).unwrap();
     let sum: f64 = solution.weights[..solution.arity].iter().sum();
     let mut weights = vec![0.0; set.len()];
     for (&vertex, &w) in solution
-        .speakers
+        .vertices
         .iter()
         .zip(&solution.weights[..solution.arity])
     {
@@ -539,5 +539,140 @@ fn moves_faster_than_the_glide_settle_on_the_last_direction() {
         // After the last glide (100 frames after the last move at frame 320).
         let skip = steps;
         assert_close(&got[skip..], &want[walk.len() * 40 + skip..], 1e-9);
+    }
+}
+
+/// How many directions the large set holds: the order of a measured database (the sets of 440 to 2818
+/// directions the `DirectionSet` docs name).
+const LARGE: usize = 400;
+
+/// `LARGE` directions spread over the sphere on a spiral of equal-area bands and the golden angle.
+fn large_direction(k: usize) -> Direction {
+    let golden = core::f64::consts::PI * (3.0 - 5.0f64.sqrt());
+    let z = 1.0 - (2 * k + 1) as f64 / LARGE as f64;
+    let azimuth = (k as f64 * golden).to_degrees();
+    at(
+        (azimuth + 180.0).rem_euclid(360.0) - 180.0,
+        z.asin().to_degrees(),
+    )
+}
+
+/// The directions the large set is probed at, between its measurements.
+fn probes(n: usize) -> Vec<Direction> {
+    (0..n)
+        .map(|k| {
+            let u = (k as f64 * 0.618_033_988_749_895).fract();
+            let v = (k as f64 * 0.754_877_666_246_693).fract();
+            at(360.0 * u - 180.0, (2.0 * v - 1.0).asin().to_degrees())
+        })
+        .collect()
+}
+
+/// The set of `LARGE` measurements whose response at index `k` is `ir(k)`, for both ears.
+fn large(ir: impl Fn(usize) -> [Vec<f64>; 2]) -> Arc<HrtfSet<f64>> {
+    let irs: Vec<[Vec<f64>; 2]> = (0..LARGE).map(ir).collect();
+    let measurements: Vec<HrtfMeasurement<'_, f64>> = irs
+        .iter()
+        .enumerate()
+        .map(|(k, [left, right])| HrtfMeasurement {
+            direction: large_direction(k),
+            left,
+            right,
+        })
+        .collect();
+    Arc::new(HrtfSet::new(&measurements, RATE, RATE, Samples::new(16)).unwrap())
+}
+
+fn noisy(k: usize) -> [Vec<f64>; 2] {
+    [noise(40, 1000 + k as u64), noise(40, 5000 + k as u64)]
+}
+
+/// A set of several hundred measurements renders each measured direction as the direct convolution with
+/// that measurement's responses, each ear.
+#[test]
+fn a_large_set_at_a_measured_direction_is_the_direct_convolution_with_its_responses() {
+    let set = large(noisy);
+    let x = noise(500, 7);
+    for k in (0..LARGE).step_by(37) {
+        let mut renderer = HrtfBinaural::new(&set, large_direction(k), Samples::new(50)).unwrap();
+        let out = render_binaural(&mut renderer, &x, 100);
+        for (ear, ir) in noisy(k).iter().enumerate() {
+            assert_close(heard(&out, ear), &direct(&x, ir), 1e-10);
+        }
+    }
+}
+
+/// Between measurements of a large set the output is the direct convolution with the blend of the
+/// responses of the base's vertices, weighted by the coordinates scaled to sum to 1; several
+/// directions, and a move between them lands on each as a new renderer does.
+#[test]
+fn a_large_set_between_measurements_is_the_direct_convolution_with_the_blended_responses() {
+    let set = large(noisy);
+    let x = noise(500, 8);
+    let mut renderer = HrtfBinaural::new(&set, large_direction(0), Samples::new(30)).unwrap();
+    for direction in probes(12) {
+        let solution = set.directions().solve(direction).unwrap();
+        let sum: f64 = solution.weights[..solution.arity].iter().sum();
+        let mut blend = [vec![0.0; 40], vec![0.0; 40]];
+        for (&vertex, &w) in solution
+            .vertices
+            .iter()
+            .zip(&solution.weights)
+            .take(solution.arity)
+        {
+            for (ear, ir) in blend.iter_mut().zip(noisy(vertex)) {
+                for (b, v) in ear.iter_mut().zip(ir) {
+                    *b += w / sum * v;
+                }
+            }
+        }
+        renderer.retarget(direction).unwrap();
+        renderer.jump_to_target();
+        renderer.reset();
+        let out = render_binaural(&mut renderer, &x, 100);
+        for (ear, ir) in blend.iter().enumerate() {
+            assert_close(heard(&out, ear), &direct(&x, ir), 1e-10);
+        }
+    }
+}
+
+/// The weights of a large set blend the measurements that surround the source, found without the
+/// solver: responses that are the measurement's own unit vector (its coordinates as the first three
+/// taps) blend to a vector whose direction is the source's, with a length near 1 (the vertices are a
+/// few degrees from it) and the same from every direction probed.
+#[test]
+fn a_large_sets_blend_of_the_unit_vectors_points_at_the_source() {
+    let set = large(|k| {
+        let d = large_direction(k);
+        let (a, e) = (d.azimuth.to_radians().get(), d.elevation.to_radians().get());
+        let mut ir = vec![0.0; 40];
+        ir[..3].copy_from_slice(&[e.cos() * a.cos(), e.cos() * a.sin(), e.sin()]);
+        [ir.clone(), ir]
+    });
+    let mut impulse = vec![0.0; 64];
+    impulse[0] = 1.0;
+    let mut renderer = HrtfBinaural::new(&set, large_direction(0), Samples::new(30)).unwrap();
+    for direction in probes(300) {
+        renderer.retarget(direction).unwrap();
+        renderer.jump_to_target();
+        renderer.reset();
+        let out = render_binaural(&mut renderer, &impulse, 64);
+        let got = [heard(&out, 0)[0], heard(&out, 0)[1], heard(&out, 0)[2]];
+        let (a, e) = (
+            direction.azimuth.to_radians().get(),
+            direction.elevation.to_radians().get(),
+        );
+        let want = [e.cos() * a.cos(), e.cos() * a.sin(), e.sin()];
+        let length = (got[0] * got[0] + got[1] * got[1] + got[2] * got[2]).sqrt();
+        assert!(
+            length > 0.98 && length <= 1.0 + 1e-12,
+            "{direction:?}: {length}"
+        );
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g / length - w).abs() < 1e-9,
+                "{direction:?}: {got:?} against {want:?}"
+            );
+        }
     }
 }

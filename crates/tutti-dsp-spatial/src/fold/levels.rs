@@ -5,8 +5,10 @@ use tutti_units::Amplitude;
 /// The gains a fold applies where a speaker the destination lacks folds into the nearest ones.
 ///
 /// An [`Amplitude`] is a finite gain that is not negative, so a level that is not a gain cannot be
-/// written. The default is ITU-R BS.775's: the centre and the surrounds at -3 dB (`1/√2`, the half power), the heights at -3 dB into
-/// the layer below, and the LFE omitted. A deliverable that states its own (-4.5 or -6 dB, the LFE in)
+/// written. The default is ITU-R BS.775's (Recommendation BS.775-2, Annex 4, Table 2, read: the stereo downmix
+/// `L' = L + 0.7071 C + 0.7071 LS` and the mono `C' = 0.7071 L + 0.7071 R + C + 0.5 LS + 0.5 RS`, with no LFE):
+/// the centre and the surrounds at -3 dB (`1/√2`, the half power), the heights at -3 dB into
+/// the layer below, and the LFE omitted. The table has no heights; their level is the rule of this crate. A deliverable that states its own (-4.5 or -6 dB, the LFE in)
 /// builds the fold with [`Fold::with_levels`](super::Fold::with_levels).
 ///
 /// # Examples

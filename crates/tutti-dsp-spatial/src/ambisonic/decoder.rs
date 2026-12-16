@@ -8,7 +8,8 @@ use tutti_units::{Azimuth, Direction, Elevation, Latency, Tail};
 
 use super::harmonics::Harmonics;
 use super::{AmbisonicFormatError, degree_of, scale};
-use crate::speaker_layout::{SpeakerLayout, unit_vector};
+use crate::direction_set::unit_vector;
+use crate::speaker_layout::SpeakerLayout;
 
 /// Latitudes of the virtual speakers of [`AmbisonicDecoder::allrad`]: the 4-point Gauss-Legendre rule,
 /// exact for polynomials of degree 7 in the sine of the elevation.

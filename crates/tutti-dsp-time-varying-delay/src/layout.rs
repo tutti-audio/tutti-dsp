@@ -1,0 +1,236 @@
+//! [`ModulatedDelayLayout`] and [`PhaserLayout`]: what an effect is built to, as the delay line's
+//! `DelayLayout` is, so a build parameter added later is a method and not a new argument.
+
+use core::num::NonZeroUsize;
+
+use tutti_buffers::ChannelCount;
+use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
+use tutti_units::{Phase, SampleRate, Samples};
+
+use crate::{SweepRange, SweepRangeError};
+
+/// What a [`ModulatedDelay`](crate::ModulatedDelay) is built to: `width` channels at `sample_rate`,
+/// each a line of up to `longest`, a feedback that takes `steps` frames to reach a new value, and
+/// optionally the `spread` of the channels' LFOs and the read's [`InterpolationMode`].
+///
+/// These are construction constants, not controls: the longest delay sizes the lines, and the rest
+/// is a build-time choice. A control is a [`Sweep`](crate::Sweep).
+///
+/// # Examples
+///
+/// ```
+/// use tutti_buffers::ChannelCount;
+/// use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
+/// use tutti_dsp_time_varying_delay::ModulatedDelayLayout;
+/// use tutti_units::{Phase, SampleRate, Samples, Seconds};
+///
+/// // A stereo chorus whose channels are a quarter cycle apart, read cubically.
+/// let layout = ModulatedDelayLayout::new(
+///     ChannelCount::STEREO,
+///     SampleRate::HZ_48000,
+///     DelayTime::new(Seconds::new(0.05)).unwrap(),
+///     Samples::new(240),
+/// )
+/// .with_spread(Phase::new(0.25).unwrap())
+/// .with_interpolation(InterpolationMode::CubicHermite);
+/// assert_eq!(layout.width(), ChannelCount::STEREO);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModulatedDelayLayout {
+    width: ChannelCount,
+    sample_rate: SampleRate,
+    longest: DelayTime,
+    steps: Samples,
+    spread: Phase,
+    interpolation: InterpolationMode,
+}
+
+impl ModulatedDelayLayout {
+    /// A layout of `width` channels at `sample_rate`, each a line of `longest`, whose feedback takes
+    /// `steps` frames to reach a new value; the channels' LFOs in phase (no spread) and linear reads.
+    #[must_use]
+    pub const fn new(
+        width: ChannelCount,
+        sample_rate: SampleRate,
+        longest: DelayTime,
+        steps: Samples,
+    ) -> Self {
+        Self {
+            width,
+            sample_rate,
+            longest,
+            steps,
+            spread: Phase::START,
+            interpolation: InterpolationMode::Linear,
+        }
+    }
+
+    /// The layout with channel `c`'s LFO `c * spread` cycles ahead of channel 0's: a quarter cycle
+    /// makes a chorus wide, a half cycle a flanger, none is what a vibrato wants (a pitch swing that
+    /// moved between channels would be a chorus).
+    #[must_use]
+    pub const fn with_spread(mut self, spread: Phase) -> Self {
+        self.spread = spread;
+        self
+    }
+
+    /// The layout reading with `interpolation`: [`Linear`](InterpolationMode::Linear) is the default,
+    /// the cubic read keeps the highs a linear one loses (it is bounded under fast modulation, with
+    /// peaks of a loop at most 1.5 times the linear read's), and
+    /// [`Nearest`](InterpolationMode::Nearest) steps by a whole frame at a time, which a swept delay
+    /// hears as zipper noise.
+    #[must_use]
+    pub const fn with_interpolation(mut self, interpolation: InterpolationMode) -> Self {
+        self.interpolation = interpolation;
+        self
+    }
+
+    /// The channels.
+    #[must_use]
+    pub const fn width(&self) -> ChannelCount {
+        self.width
+    }
+
+    /// The rate the effect runs at.
+    #[must_use]
+    pub const fn sample_rate(&self) -> SampleRate {
+        self.sample_rate
+    }
+
+    /// The longest delay a line holds.
+    #[must_use]
+    pub const fn longest(&self) -> DelayTime {
+        self.longest
+    }
+
+    /// The frames a new feedback takes to arrive.
+    #[must_use]
+    pub const fn steps(&self) -> Samples {
+        self.steps
+    }
+
+    /// How far apart the channels' LFOs are, in cycles.
+    #[must_use]
+    pub const fn spread(&self) -> Phase {
+        self.spread
+    }
+
+    /// The read's interpolation.
+    #[must_use]
+    pub const fn interpolation(&self) -> InterpolationMode {
+        self.interpolation
+    }
+}
+
+/// What a [`Phaser`](crate::Phaser) is built to: `width` channels at `sample_rate`, a chain of
+/// `stages` all-passes on each, the [`SweepRange`] the break frequency crosses, the frames a depth or
+/// feedback takes to reach a new value, and optionally the `spread` of the channels' LFOs.
+///
+/// A layout is checked once, when it is made: a range whose top is above
+/// [`SweepRange::ceiling`] for the rate is refused, so a phaser built from a layout cannot have a tail
+/// that grows without bound near Nyquist.
+///
+/// # Examples
+///
+/// ```
+/// use core::num::NonZeroUsize;
+/// use tutti_buffers::ChannelCount;
+/// use tutti_dsp_time_varying_delay::{PhaserLayout, SweepRange};
+/// use tutti_units::{Phase, SampleRate, Samples};
+///
+/// let layout = PhaserLayout::new(
+///     ChannelCount::STEREO,
+///     SampleRate::HZ_48000,
+///     NonZeroUsize::new(4).unwrap(),
+///     SweepRange::DEFAULT,
+///     Samples::new(240),
+/// )
+/// .unwrap()
+/// .with_spread(Phase::new(0.25).unwrap());
+/// assert_eq!(layout.stages().get(), 4);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhaserLayout {
+    width: ChannelCount,
+    sample_rate: SampleRate,
+    stages: NonZeroUsize,
+    range: SweepRange,
+    steps: Samples,
+    spread: Phase,
+}
+
+impl PhaserLayout {
+    /// A layout of `width` channels at `sample_rate`, `stages` all-passes on each, sweeping `range`,
+    /// whose depth and feedback take `steps` frames to reach a new value; the channels' LFOs in phase.
+    ///
+    /// # Errors
+    ///
+    /// [`SweepRangeError::TooHigh`] when the top of `range` is above
+    /// [`SweepRange::ceiling`] of the rate.
+    pub fn new(
+        width: ChannelCount,
+        sample_rate: SampleRate,
+        stages: NonZeroUsize,
+        range: SweepRange,
+        steps: Samples,
+    ) -> Result<Self, SweepRangeError> {
+        let ceiling = SweepRange::ceiling(sample_rate);
+        if range.max() > ceiling {
+            return Err(SweepRangeError::TooHigh {
+                max: range.max(),
+                ceiling,
+            });
+        }
+        Ok(Self {
+            width,
+            sample_rate,
+            stages,
+            range,
+            steps,
+            spread: Phase::START,
+        })
+    }
+
+    /// The layout with channel `c`'s LFO `c * spread` cycles ahead of channel 0's.
+    #[must_use]
+    pub const fn with_spread(mut self, spread: Phase) -> Self {
+        self.spread = spread;
+        self
+    }
+
+    /// The channels.
+    #[must_use]
+    pub const fn width(&self) -> ChannelCount {
+        self.width
+    }
+
+    /// The rate the effect runs at.
+    #[must_use]
+    pub const fn sample_rate(&self) -> SampleRate {
+        self.sample_rate
+    }
+
+    /// The all-pass sections on each channel.
+    #[must_use]
+    pub const fn stages(&self) -> NonZeroUsize {
+        self.stages
+    }
+
+    /// The band the break frequency sweeps.
+    #[must_use]
+    pub const fn range(&self) -> SweepRange {
+        self.range
+    }
+
+    /// The frames a new depth or feedback takes to arrive.
+    #[must_use]
+    pub const fn steps(&self) -> Samples {
+        self.steps
+    }
+
+    /// How far apart the channels' LFOs are, in cycles.
+    #[must_use]
+    pub const fn spread(&self) -> Phase {
+        self.spread
+    }
+}

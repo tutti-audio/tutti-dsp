@@ -4,7 +4,7 @@ use tutti_units::{Azimuth, Elevation};
 
 use super::*;
 use crate::ambisonic::{Harmonics, degree_of};
-use crate::speaker_layout::unit_vector;
+use crate::direction_set::unit_vector;
 use crate::testing::render;
 
 fn order(n: u8) -> AmbisonicOrder {

@@ -5,7 +5,7 @@
 //! Fourier transform is the head-related transfer function (HRTF). A set holds the pair measured at
 //! each of a number of directions. A source between them is heard through a blend of the responses at
 //! the vertices of the pair or triplet it lies in, with the coordinates of the direction in that base
-//! scaled to sum to 1 (the base of [`SpeakerLayout`]: the facets of the convex hull of the measured
+//! scaled to sum to 1 (the base of [`DirectionSet`]: the facets of the convex hull of the measured
 //! directions). Convolution is linear, so the blend of the responses is the blend of the convolutions:
 //! `x * (Σ w_k h_k) = Σ w_k (x * h_k)`.
 
@@ -20,7 +20,7 @@ use tutti_dsp_interpolation::{Ramp, WindowedSinc, lerp};
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{Direction, Latency, SampleRate, Samples, Tail};
 
-use crate::speaker_layout::{LayoutError, SpeakerLayout, UncoveredDirection};
+use crate::direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 
 /// The frames a block is cut into: the size of the scratch, fixed.
 const CHUNK: usize = 64;
@@ -54,9 +54,9 @@ pub struct HrtfMeasurement<'a, S: Sample> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HrtfError {
-    /// The directions are not a layout.
-    #[error("the measured directions are not a layout: {0}")]
-    Layout(#[from] LayoutError),
+    /// The directions are not a set that can be panned between.
+    #[error("the measured directions cannot be panned between: {0}")]
+    Directions(#[from] DirectionSetError),
     /// A response is not as long as the first.
     #[error(
         "measurement {measurement} has a response of {found} frames, but the first has {expected}"
@@ -115,11 +115,13 @@ fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
 /// the rate they are played at and shared by every [`HrtfBinaural`] built from it.
 ///
 /// A set is built on the control side: it holds the partitioned spectra of every response
-/// (`PartitionedResponse` of `tutti-dsp-fir`, zero latency), and the [`SpeakerLayout`] of the measured
-/// directions that finds the base a source lies in.
+/// (`PartitionedResponse` of `tutti-dsp-fir`, zero latency), and the [`DirectionSet`] of the measured
+/// directions that finds the base a source lies in. A set holds up to [`DirectionSet::MAX`]
+/// measurements: its size sets the memory of the spectra and the cost of finding a base (one dot
+/// product for each base), and no part of what a block costs, which is nine voices.
 #[derive(Debug)]
 pub struct HrtfSet<F: FftFloat> {
-    layout: SpeakerLayout,
+    directions: DirectionSet,
     /// The left and right spectra of each measurement.
     ears: Box<[[Arc<PartitionedResponse<F>>; 2]]>,
     len: usize,
@@ -144,7 +146,7 @@ impl<F: FftFloat> HrtfSet<F> {
         partition: Samples,
     ) -> Result<Self, HrtfError> {
         let directions: Vec<Direction> = measurements.iter().map(|m| m.direction).collect();
-        let layout = SpeakerLayout::new(&directions)?;
+        let layout = DirectionSet::new(&directions)?;
         let expected = measurements[0].left.len();
         if expected == 0 {
             return Err(HrtfError::Empty);
@@ -179,7 +181,7 @@ impl<F: FftFloat> HrtfSet<F> {
             }
         }
         Ok(Self {
-            layout,
+            directions: layout,
             ears: ears.into_boxed_slice(),
             len,
         })
@@ -203,10 +205,10 @@ impl<F: FftFloat> HrtfSet<F> {
         Samples::new(self.len)
     }
 
-    /// The layout of the measured directions.
+    /// The measured directions and the bases a source between them is blended over.
     #[must_use]
-    pub fn layout(&self) -> &SpeakerLayout {
-        &self.layout
+    pub fn directions(&self) -> &DirectionSet {
+        &self.directions
     }
 }
 
@@ -347,11 +349,11 @@ impl<F: FftFloat> HrtfBinaural<F> {
     /// The weights of the measurements at `direction`, into `next`: the coordinates in the base,
     /// scaled to sum to 1.
     fn weigh(&mut self, direction: Direction) -> Result<(), UncoveredDirection> {
-        let solution = self.set.layout.solve(direction)?;
+        let solution = self.set.directions.solve(direction)?;
         let weights = &solution.weights[..solution.arity];
         let sum: f64 = weights.iter().sum();
         self.next.fill(0.0);
-        for (&vertex, &w) in solution.speakers.iter().zip(weights) {
+        for (&vertex, &w) in solution.vertices.iter().zip(weights) {
             self.next[vertex] = w / sum;
         }
         Ok(())

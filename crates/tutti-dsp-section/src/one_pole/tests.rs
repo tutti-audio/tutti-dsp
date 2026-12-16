@@ -446,3 +446,18 @@ fn a_cutoff_one_pole_is_exp_minus_one_at_a_frame_and_keeps_its_precision() {
     );
     assert_eq!(OnePole::<f64>::from_cutoff(Hz::ZERO, rate).decay(), 1.0);
 }
+
+/// A struct holding a state derives `Default`: the default state is at 0 and steps like a fresh one,
+/// with no remainder.
+#[test]
+fn the_default_state_starts_at_zero_with_no_remainder() {
+    #[derive(Default)]
+    struct Holder {
+        state: OnePoleState<f64>,
+    }
+    let mut holder = Holder::default();
+    assert_eq!(holder.state.get(), 0.0);
+    let pole = OnePole::<f64>::from_coefficient(0.5);
+    assert_eq!(pole.step(&mut holder.state, 1.0), 0.5);
+    assert_eq!(pole.step(&mut holder.state, 1.0), 0.75);
+}

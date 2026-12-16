@@ -63,7 +63,7 @@ const SYSTEMS: [SoundSystem; 10] = [
 ];
 
 /// The gain of `speaker` into the left (`side` 0) or right (`side` 1) channel of an ITU-R BS.775
-/// downmix, Annex 4: `L = FL + 0.707 C + 0.707 Ls`, `R = FR + 0.707 C + 0.707 Rs`, the LFE left out;
+/// downmix, Annex 4, Table 2 of BS.775-2 (read in the Recommendation's 2006 text): `L = FL + 0.707 C + 0.707 Ls`, `R = FR + 0.707 C + 0.707 Rs`, the LFE left out;
 /// carried on to the other speakers by the rule that every other speaker goes to the front on its
 /// side, and one on the centre line to both, at `0.707` (-3 dB).
 fn bs775_stereo(speaker: Speaker, side: usize) -> f64 {
@@ -104,7 +104,8 @@ fn the_stereo_downmix_is_the_bs775_table() {
 }
 
 /// Mono: one channel copies, a stereo pair averages, anything wider is the stereo fold times -3 dB (the
-/// centre then lands at `2 M² = 1`), and the two rules do not meet.
+/// centre then lands at `2 M² = 1`), and the two rules do not meet. For a 5.1 it is BS.775-2's Table 2
+/// mono row, `0.7071 L + 0.7071 R + 1.0 C + 0.5 LS + 0.5 RS`.
 #[test]
 fn the_mono_downmix_is_the_bs775_table() {
     let mono = ChannelMap::MONO;

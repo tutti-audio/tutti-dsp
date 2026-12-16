@@ -1,8 +1,11 @@
 //! The signals and checks that the tests of more than one tutti-dsp crate use: a signal that
-//! needs more than 24 bits, a seeded noise, a sine, and a comparison that names the first frame
+//! needs more than 24 bits, a seeded noise, a sine, a Radau IIA step (the reference integrator of a model's differential equation), and a comparison that names the first frame
 //! that disagrees. The crate is a dev-dependency only and is not published.
 #![forbid(unsafe_code)]
 
+mod radau;
+
+pub use radau::radau5_step;
 use tutti_units::{Db, Hz, Real, SampleRate};
 
 /// `frames` of an `f64` signal that needs more than 24 significant bits: frame `k` is

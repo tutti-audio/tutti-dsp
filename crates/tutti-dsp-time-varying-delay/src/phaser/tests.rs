@@ -1,3 +1,5 @@
+use tutti_units::Phase;
+
 use super::*;
 use crate::testing::{channel, render};
 use tutti_dsp_fixtures::{assert_tail_covers, dtft, dtft_magnitude, impulse, noise, tail_stimuli};
@@ -27,15 +29,11 @@ fn build(
     controls: &PhaserControls,
 ) -> Phaser<f64> {
     Phaser::new(
-        width,
-        RATE,
-        stages(n),
-        range,
-        Phase::new(0.25).unwrap(),
+        &PhaserLayout::new(width, RATE, stages(n), range, Samples::new(240))
+            .unwrap()
+            .with_spread(Phase::new(0.25).unwrap()),
         controls,
-        Samples::new(240),
     )
-    .unwrap()
 }
 
 fn run(phaser: &mut Phaser<f64>, input: &[f64], cut: usize) -> Vec<f64> {
@@ -151,11 +149,11 @@ fn the_wet_signal_has_unit_gain_at_every_frequency() {
 /// whatever the order of the coefficients.
 #[test]
 fn the_sweep_is_bounded_at_audio_rate() {
-    let r = range(20.0, 23_000.0);
+    let r = range(20.0, 21_600.0);
     let c_max = {
         let g = |f: f64| (core::f64::consts::PI * f / RATE.get()).tan();
         let c = |f: f64| ((g(f) - 1.0) / (g(f) + 1.0)).abs();
-        c(20.0).max(c(23_000.0))
+        c(20.0).max(c(21_600.0))
     };
     let x = noise(48_000, 9);
     let peak = x.iter().fold(0.0f64, |p, v| p.max(v.abs()));
@@ -197,7 +195,7 @@ fn a_frozen_phaser_is_a_series_of_first_order_all_passes() {
 /// input and state, so what leaves is at most what came in.
 #[test]
 fn a_swept_chain_never_gains_energy_at_audio_rate() {
-    let r = range(20.0, 23_000.0);
+    let r = range(20.0, 21_600.0);
     let x = noise(48_000, 9);
     for lfo in [1.0, 1_000.0, 12_000.0, 23_900.0] {
         for n in [1, 4, 8, 12] {
@@ -215,7 +213,7 @@ fn a_swept_chain_never_gains_energy_at_audio_rate() {
 /// at most `1 / (1 - g)` of the input's, for the greatest feedback, at every sweep rate and chain length.
 #[test]
 fn the_swept_loop_is_bounded_at_audio_rate() {
-    let r = range(20.0, 23_000.0);
+    let r = range(20.0, 21_600.0);
     let g = Feedback::MAX_STABLE.get();
     let x = noise(96_000, 11);
     for lfo in [0.5, 50.0, 1_000.0, 12_000.0, 23_900.0] {
@@ -243,16 +241,17 @@ fn the_default_sweep_range_is_inside_the_band_at_every_supported_rate() {
             min.get() > 0.0 && max < rate.nyquist_scaled(1.0),
             "{rate:?}"
         );
-        Phaser::<f32>::new(
-            ChannelCount::MONO,
-            rate,
-            stages(4),
-            SweepRange::DEFAULT,
-            Phase::START,
+        let _ = Phaser::<f32>::new(
+            &PhaserLayout::new(
+                ChannelCount::MONO,
+                rate,
+                stages(4),
+                SweepRange::DEFAULT,
+                Samples::new(16),
+            )
+            .unwrap(),
             &PhaserControls::DEFAULT,
-            Samples::new(16),
-        )
-        .unwrap();
+        );
     }
 }
 
@@ -279,23 +278,68 @@ fn a_sweep_range_refuses_what_it_cannot_sweep() {
     assert!(matches!(new(2.0, 1.0), Err(SweepRangeError::Order { .. })));
 }
 
+/// A top above the ceiling (90 percent of Nyquist, 21.6 kHz at 48 kHz) is refused with the ceiling it
+/// was held to, and the ceiling itself is taken.
 #[test]
-fn a_range_with_its_top_at_nyquist_is_refused() {
-    for top in [24_000.0, 30_000.0] {
-        let made = Phaser::<f32>::new(
+fn a_range_with_its_top_above_the_ceiling_is_refused() {
+    let layout = |top: f64| {
+        PhaserLayout::new(
             ChannelCount::MONO,
             RATE,
             stages(4),
             range(100.0, top),
-            Phase::START,
-            &PhaserControls::DEFAULT,
             Samples::new(16),
-        );
-        assert!(
-            matches!(made, Err(SweepRangeError::AboveNyquist { .. })),
+        )
+    };
+    let ceiling = SweepRange::ceiling(RATE);
+    assert_eq!(ceiling, Hz::new(21_600.0));
+    for top in [21_600.5, 23_999.0, 24_000.0, 30_000.0] {
+        assert_eq!(
+            layout(top).unwrap_err(),
+            SweepRangeError::TooHigh {
+                max: Hz::new(top),
+                ceiling
+            },
             "{top}"
         );
     }
+    assert!(layout(21_600.0).is_ok());
+}
+
+/// At the ceiling the phaser's tail is bounded by the figure the type's docs derive: `ln(floor) /
+/// ln(g)` trips of the frame of the loop and `N` stage delays (the larger of `1 / tan(pi f / fs)` at the
+/// bottom and `tan(pi f / fs)` at the top), and `N` stage ring-outs of `ln(floor) / ln|c|` frames; the
+/// stage's own tail errs a few frames long, which the 0.1 percent allows.
+#[test]
+fn the_tail_at_the_ceiling_is_the_derived_bound() {
+    let n = 12;
+    let (bottom, top) = (1_000.0, SweepRange::ceiling(RATE).get());
+    let g = Feedback::MAX_STABLE;
+    let phaser = Phaser::<f64>::new(
+        &PhaserLayout::new(
+            ChannelCount::MONO,
+            RATE,
+            stages(n),
+            range(bottom, top),
+            Samples::new(16),
+        )
+        .unwrap(),
+        &PhaserControls::DEFAULT,
+    );
+    let tan = |f: f64| (core::f64::consts::PI * f / RATE.get()).tan();
+    let delay = (1.0 / tan(bottom)).max(tan(top));
+    let trips = (0.001f64.ln() / g.get().ln()).ceil();
+    let radius = |f: f64| ((tan(f) - 1.0) / (tan(f) + 1.0)).abs();
+    let ring = (0.001f64.ln() / radius(bottom).max(radius(top)).ln()).ceil() + 2.0;
+    let bound = (1.0 + trips) * (1.0 + n as f64 * delay) + n as f64 * ring;
+    let Tail::Finite(tail) = phaser.tail_ceiling(g) else {
+        panic!("a phaser at the ceiling has a finite tail")
+    };
+    assert!(
+        (tail.get() as f64) <= 1.001 * bound && (tail.get() as f64) >= 0.5 * bound,
+        "{} against {bound}",
+        tail.get()
+    );
 }
 
 #[test]
@@ -396,15 +440,17 @@ fn the_tail_covers_the_ring_out() {
     ];
     for (n, r, c) in &cases {
         let mut phaser = Phaser::<f32>::new(
-            ChannelCount::STEREO,
-            RATE,
-            stages(*n),
-            *r,
-            Phase::new(0.25).unwrap(),
+            &PhaserLayout::new(
+                ChannelCount::STEREO,
+                RATE,
+                stages(*n),
+                *r,
+                Samples::new(240),
+            )
+            .unwrap()
+            .with_spread(Phase::new(0.25).unwrap()),
             c,
-            Samples::new(240),
-        )
-        .unwrap();
+        );
         let Tail::Finite(tail) = phaser.tail() else {
             panic!("a phaser rings for ever")
         };

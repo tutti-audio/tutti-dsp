@@ -6,7 +6,7 @@ use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::DelayTime;
 use tutti_dsp_fixtures::{assert_tail_covers, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
+use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
 use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds, Tail};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -19,14 +19,16 @@ fn chorus(mode: tutti_dsp_delay_line::InterpolationMode) -> ModulatedDelay<f32> 
         feedback: Feedback::NEUTRAL,
     };
     ModulatedDelay::new(
-        ChannelCount::STEREO,
-        RATE,
-        DelayTime::new(Seconds::new(0.005)).unwrap(),
-        Phase::new(0.25).unwrap(),
+        &ModulatedDelayLayout::new(
+            ChannelCount::STEREO,
+            RATE,
+            DelayTime::new(Seconds::new(0.005)).unwrap(),
+            Samples::new(240),
+        )
+        .with_spread(Phase::new(0.25).unwrap())
+        .with_interpolation(mode),
         &sweep,
-        Samples::new(240),
     )
-    .with_interpolation(mode)
 }
 
 fn render(delay: &mut ModulatedDelay<f32>, input: &[f32], frames: usize) -> Vec<f32> {
