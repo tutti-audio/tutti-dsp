@@ -70,6 +70,15 @@ impl<F: Real> Default for SecondOrderState<F> {
     }
 }
 
+impl<F: Real> SecondOrderState<F> {
+    /// The two delayed words `[s0, s1]`: the next output is `b0 x + s0`, and `s0` then becomes
+    /// `b1 x - a1 y + s1`.
+    #[must_use]
+    pub fn get(&self) -> [F; 2] {
+        self.0
+    }
+}
+
 /// The Cookbook's intermediate values at a cutoff and a `Q`.
 struct Corner {
     cos: f64,

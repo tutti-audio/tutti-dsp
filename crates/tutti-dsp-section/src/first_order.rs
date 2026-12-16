@@ -61,6 +61,14 @@ impl<F: Real> Default for FirstOrderState<F> {
     }
 }
 
+impl<F: Real> FirstOrderState<F> {
+    /// The delayed word `s`: the next output is `b0 x + s`.
+    #[must_use]
+    pub fn get(&self) -> F {
+        self.0
+    }
+}
+
 impl<F: Real> FirstOrder<F> {
     /// The section that passes its input unchanged: `H(z) = 1`.
     pub const IDENTITY: Self = Self {

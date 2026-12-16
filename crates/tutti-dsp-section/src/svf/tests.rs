@@ -318,3 +318,21 @@ fn a_sine_comes_out_at_the_gain_of_the_response() {
         assert!((amplitude - want).abs() < 1e-6, "{f} Hz");
     }
 }
+
+/// The words a state reads are the two integrators: after one frame `x` from silence the
+/// trapezoidal step gives `ic1eq = 2 a2 x` and `ic2eq = 2 a3 x`.
+#[test]
+fn the_state_reads_back_its_integrators() {
+    let set = SvfCoefficients::<f64> {
+        d: 0.5,
+        a2: 0.25,
+        a3: 0.125,
+        m0: 0.0,
+        m1: 0.0,
+        m2: 1.0,
+    };
+    let mut state = SvfState::default();
+    assert_eq!(state.get(), [0.0, 0.0]);
+    set.tick(&mut state, 2.0);
+    assert_eq!(state.get(), [1.0, 0.5]);
+}

@@ -303,3 +303,21 @@ fn the_tail_covers_the_impulse_response_to_the_floor() {
     };
     assert_eq!(ring.tail(Db::new(-60.0)), Tail::Unbounded);
 }
+
+/// The words a state reads are the two the transposed form stores: after one frame `x` from
+/// silence, `y = b0 x`, `s0 = b1 x - a1 y` and `s1 = b2 x - a2 y`.
+#[test]
+fn the_state_reads_back_its_words() {
+    let section = SecondOrder::<f64> {
+        b0: 0.5,
+        b1: 0.25,
+        b2: 0.125,
+        a1: -0.5,
+        a2: 0.25,
+    };
+    let mut state = SecondOrderState::default();
+    assert_eq!(state.get(), [0.0, 0.0]);
+    let y = section.tick(&mut state, 2.0);
+    assert_eq!(y, 1.0);
+    assert_eq!(state.get(), [0.5 + 0.5, 0.25 - 0.25]);
+}

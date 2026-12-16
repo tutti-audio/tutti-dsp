@@ -62,6 +62,15 @@ impl<F: Real> Default for SvfState<F> {
     }
 }
 
+impl<F: Real> SvfState<F> {
+    /// The two integrator words `[ic1eq, ic2eq]`: the band-pass and the low-pass integrators'
+    /// stored values, Simper's names.
+    #[must_use]
+    pub fn get(&self) -> [F; 2] {
+        [self.ic1eq, self.ic2eq]
+    }
+}
+
 /// The set a state-variable filter's recurrence reads, in the form that keeps its precision at a
 /// low cutoff: with `a1 = 1 / (1 + g (g + k))`, the filter holds `d = 1 - a1 = g (g + k) / (1 + g
 /// (g + k))`, which is within `g (g + k)` of zero where `a1` is within it of one, and `a2 = g
