@@ -18,6 +18,29 @@
 //! whose loop a NaN or an infinity reached is reset after the block that wrote it (the line asks
 //! [`is_finite`](DelayLine::is_finite) of one accumulated sum, and does not scan itself).
 //!
+//! **A length of frames.** A span of frames is [`Samples`](tutti_units::Samples). A length where zero
+//! is wrong, a loop of `D >= 1` frames, is a `NonZeroUsize` until `tutti-units` has a non-zero span,
+//! and a getter answers the type its constructor takes: [`DelayLine::new`] takes `Samples` (a
+//! capacity of 0 holds delay 0), [`DelayFilter::comb`], [`DelayFilter::allpass`] and [`Comb::new`]
+//! take a `NonZeroUsize`, and [`DelayFilter::delay`] and [`Comb::delay`] return one. A capacity is
+//! at most [`DelayLine::MAX_CAPACITY`] frames: [`DelayLine::new`] saturates to it and
+//! [`capacity`](DelayLine::capacity) reports what was built.
+//!
+//! **A loop of `D` frames** is a line of capacity `D - 1`, the feedback tap read at `D - 1` before the
+//! push ([`DelayLine::loop_tap`]) and the output read at `D` after it, so the period is `D`.
+//! [`DelayLine::tick`] is that for one feedback gain; a feedback matrix or a filter in the loop is
+//! `loop_tap`, `push` and `read` composed by the caller. A waveguide's fine tuning is
+//! `DelayFilter::allpass(AllPassForm::Lattice, NonZeroUsize::MIN, g)` in series with a whole delay:
+//! all-pass interpolation is stateful (it keeps the previous output), so it is not a read mode of
+//! the `&self` [`DelayLine::read`], and PASP recommends it for a fixed tuning, not for modulation.
+//! [`DelayTime::frames`] is a ceiling that sizes a capacity, not a tuning.
+//!
+//! **Non-finite and denormal values.** [`DelayLine::is_finite`] is `false` once a NaN or an infinity
+//! has entered since the last reset, and stays so while the value circulates or not: a feedforward
+//! consumer, which does not recirculate, does not reset on it. An `f32` line in a decaying loop
+//! runs through the subnormals on its way to zero (a feedback comb of `D = 100` at gain 0.9 produced
+//! 1170 subnormal outputs after an impulse), so the caller wraps the render in flush-to-zero.
+//!
 //! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
 //!
 //! # Examples

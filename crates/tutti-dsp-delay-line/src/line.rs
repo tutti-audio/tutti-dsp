@@ -218,7 +218,9 @@ impl<F: Real> DelayLine<F> {
     }
 
     /// Whether every frame pushed since the line was built or last [reset](Self::reset) is
-    /// finite. A line whose recurrence feeds a frame back into itself keeps a NaN or an infinity
+    /// finite: `false` means a non-finite value has ever entered since the reset, not that one is
+    /// in the line now, so a feedforward reader, which does not recirculate it, does not reset on
+    /// it. A line whose recurrence feeds a frame back into itself keeps a NaN or an infinity
     /// for as long as it circulates: the caller that runs one asks at the end of a block and
     /// resets the line if the answer is no.
     #[must_use]
