@@ -15,11 +15,14 @@ use tutti_units::{Feedback, Hz, Latency, Normalized, SampleRate, Samples, Tail};
 
 use crate::PhaserLayout;
 
-/// The band an all-pass break frequency sweeps across: its trough `min` and its peak `max`.
+/// The band of frequencies a [`Phaser`]'s all-pass filters sweep across, from `min` (the low end of
+/// the sweep) to `max` (the high end).
 ///
 /// A range-checked value: [`new`](Self::new) refuses a bound that is not finite, a `min` that is not
 /// above zero and a `min` above the `max`, and never clamps. A [`PhaserLayout`] refuses a top above
 /// [`ceiling`](Self::ceiling) of its rate.
+///
+/// # Choosing a range
 ///
 /// **The ring-out grows without bound at both ends of the band.** An all-pass at a break frequency `f`
 /// delays by `1 / tan(pi f / fs)` frames at DC when `f` is under a quarter of the rate and by
@@ -29,16 +32,31 @@ use crate::PhaserLayout;
 /// where the delay is `tan(0.45 pi) = 6.31` frames a stage; at 99.9 percent it would be 637 frames a
 /// stage, and as the top nears Nyquist it has no bound (a tail of 4.6 thousand frames at 21.6 kHz, 914
 /// thousand at 23.999 kHz and 91 million at 23.99999 kHz, for four stages at feedback 0.5, 48 kHz and
-/// a bottom of 200 Hz: the review's measurement). The bottom is not held, and its delay is the
-/// larger of the two for a low `min`: 76 frames a stage at 200 Hz, 764 at 20 Hz and 15 thousand at
+/// a bottom of 200 Hz). The bottom is not limited, and its delay is the larger of the two for a
+/// low `min`: 76 frames a stage at 200 Hz, 764 at 20 Hz and 15 thousand at
 /// 1 Hz, at 48 kHz.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_time_varying_delay::{SweepRange, SweepRangeError};
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let range = SweepRange::new(Hz::new(200.0), Hz::new(4_000.0)).unwrap();
+/// assert_eq!(range, SweepRange::DEFAULT);
+/// assert_eq!(
+///     SweepRange::new(Hz::new(0.0), Hz::new(1.0)),
+///     Err(SweepRangeError::NotPositive(Hz::new(0.0)))
+/// );
+/// assert_eq!(SweepRange::ceiling(SampleRate::HZ_48000), Hz::new(21_600.0));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SweepRange {
     min: Hz,
     max: Hz,
 }
 
-/// A refused [`SweepRange`] or a phaser that cannot be built to one: the raws it carries.
+/// Why a [`SweepRange`] is invalid.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SweepRangeError {
@@ -61,14 +79,6 @@ pub enum SweepRangeError {
         /// The refused top.
         max: Hz,
     },
-    /// The top is above [`SweepRange::ceiling`] of the rate the phaser is built at.
-    #[error("the sweep top {max:?} is above the ceiling {ceiling:?} of the rate")]
-    TooHigh {
-        /// The refused top.
-        max: Hz,
-        /// The highest top the rate allows.
-        ceiling: Hz,
-    },
 }
 
 impl SweepRange {
@@ -82,8 +92,9 @@ impl SweepRange {
     ///
     /// # Errors
     ///
-    /// [`SweepRangeError::NotFinite`], [`NotPositive`](SweepRangeError::NotPositive) and
-    /// [`Order`](SweepRangeError::Order).
+    /// [`SweepRangeError::NotFinite`] if either bound is NaN or infinite,
+    /// [`NotPositive`](SweepRangeError::NotPositive) if `min` is 0 or below, and
+    /// [`Order`](SweepRangeError::Order) if `min > max`.
     pub fn new(min: Hz, max: Hz) -> Result<Self, SweepRangeError> {
         let (lo, hi) = (min.get(), max.get());
         if !(lo.is_finite() && hi.is_finite()) {
@@ -129,7 +140,7 @@ impl Default for SweepRange {
     }
 }
 
-/// The controls of a [`Phaser`].
+/// The settings of a [`Phaser`] that can change while it runs: sweep rate, depth and feedback.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PhaserControls {
     /// How fast the notches sweep. Phaser rates are slow, typically 0.1 to 2 Hz. A negative rate
@@ -144,7 +155,7 @@ pub struct PhaserControls {
 }
 
 impl PhaserControls {
-    /// 0.3 Hz, half depth, half feedback: where a phaser starts.
+    /// A gentle default: 0.3 Hz, half depth, half feedback.
     pub const DEFAULT: Self = Self {
         rate: Hz::new(0.3),
         depth: Normalized::new(0.5).unwrap(),
@@ -160,8 +171,8 @@ impl Default for PhaserControls {
 
 /// A phaser of any width: on each channel a chain of `stages` first-order all-pass sections
 /// `(c + z^-1) / (1 + c z^-1)`, all at one break frequency that an LFO sweeps across a
-/// [`SweepRange`], with the chain's output fed back into its input (Julius O. Smith, *Physical Audio
-/// Signal Processing*, chapter 5, "Phasing"; Udo Zölzer (ed.), *DAFX*, second edition, on the phaser).
+/// [`SweepRange`], with the chain's output fed back into its input (after Julius O. Smith,
+/// *Physical Audio Signal Processing*, on the phaser).
 ///
 /// **The output is the chain's, the wet signal.** One all-pass has gain 1 at every frequency and its
 /// phase falls from 0 at DC to a half turn at Nyquist (a quarter turn at its break frequency), so a
@@ -171,6 +182,8 @@ impl Default for PhaserControls {
 /// stages put the one notch at the break frequency itself. A flanger's delay has a notch for every
 /// `1 / delay` of frequency; a phaser's are few and unevenly spaced.
 ///
+/// # Stability
+///
 /// **The sweep is stable at any rate, because the stage is lossless.** A stage is the orthogonal
 /// (normalized) form of the all-pass, `y = c x + r s`, `s' = r x - c s` with `r = sqrt(1 - c^2)`, which
 /// has the transfer function `(c + z^-1) / (1 + c z^-1)` of [`FirstOrder::allpass`] at a frozen `c`
@@ -179,7 +192,7 @@ impl Default for PhaserControls {
 /// contraction, whose gain is at most `g < 1`: the energy of the output is at most `1 / (1 - g)`
 /// times the input's, for any sweep. The direct-form section ([`FirstOrder::tick`]) does not give that:
 /// its state obeys `s' = (1 - c^2) x - c s`, which is bounded without feedback but is not lossless, and
-/// in a loop at feedback 0.99 under an LFO of 1 to 24 kHz it overflows (the tests run it). A modulated
+/// in a loop at feedback 0.99 under an LFO of 1 to 24 kHz it overflows. A modulated
 /// second-order filter is a state-variable filter instead
 /// ([`SvfCoefficients`](tutti_dsp_section::SvfCoefficients)). The break frequency is held between the
 /// range's ends, and the range's top is below Nyquist, so `|c| < 1`.
@@ -190,7 +203,7 @@ impl Default for PhaserControls {
 /// A channel whose chain holds a NaN or an infinity after a block is reset after that block: the block
 /// that wrote it is passed on and the next starts from silence. The LFO keeps running.
 ///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+/// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// # Examples
 ///
@@ -234,9 +247,10 @@ pub struct Phaser<F> {
 }
 
 impl<F: Float + Lerp> Phaser<F> {
-    /// A silent phaser built to `layout`, every control at what `controls` say, sounding whole from
-    /// the first frame. A new depth or feedback reached by [`retarget`](Self::retarget) takes the
-    /// layout's `steps` frames to arrive. Allocates: build it on the control side.
+    /// Creates a silent phaser built to `layout`, every control at what `controls` say, with no ramp
+    /// on the first frame. A new depth or feedback set by [`retarget`](Self::retarget) takes the
+    /// layout's `steps` frames to arrive. Allocates, so call it when setting up and not from a
+    /// real-time audio callback.
     #[must_use]
     pub fn new(layout: &PhaserLayout, controls: &PhaserControls) -> Self {
         let width = layout.width();
@@ -268,38 +282,56 @@ impl<F: Float + Lerp> Phaser<F> {
         this
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.last.len())
     }
 
-    /// The number of all-pass sections on each channel.
+    /// Returns the number of all-pass sections on each channel.
     #[must_use]
     pub fn stages(&self) -> NonZeroUsize {
         self.stages
     }
 
-    /// Aims the phaser at `controls`: the depth and the feedback are ramped over the phaser's
-    /// `steps`, the rate keeps the LFOs' phases (a rate that is not finite is not taken). Aiming
-    /// again at a target that is already set leaves the ramp as it is. No allocation.
+    /// Sets the targets of the phaser's ramps from `controls`: the depth and the feedback are ramped
+    /// over the phaser's `steps`, the rate keeps the LFOs' phases (a rate that is not finite is not
+    /// taken). Setting a target that is already set leaves the ramp as it is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let layout = PhaserLayout::new(
+    ///     ChannelCount::MONO,
+    ///     SampleRate::HZ_48000,
+    ///     NonZeroUsize::new(4).unwrap(),
+    ///     SweepRange::DEFAULT,
+    ///     Samples::new(240),
+    /// )
+    /// .unwrap();
+    /// let mut phaser = Phaser::<f32>::new(&layout, &PhaserControls::DEFAULT);
+    /// // A rate that is not finite is not taken: the target stays where it was.
+    /// let before = phaser.tail();
+    /// phaser.retarget(&PhaserControls { rate: Hz::new(f64::NAN), ..PhaserControls::DEFAULT });
+    /// assert_eq!(phaser.tail(), before);
+    /// ```
     pub fn retarget(&mut self, controls: &PhaserControls) {
         if controls.rate.get().is_finite() {
             for lfo in &mut self.lfos {
                 lfo.retarget(controls.rate, self.sample_rate);
             }
         }
-        let depth = controls.depth.get();
-        if depth != self.depth.target() {
-            self.depth.retarget(depth);
-        }
-        let feedback = F::from_unit(controls.feedback);
-        if feedback != self.feedback.target() {
-            self.feedback.retarget(feedback);
-        }
+        self.depth.retarget(controls.depth.get());
+        self.feedback.retarget(F::from_unit(controls.feedback));
     }
 
-    /// Rests the depth and the feedback on their targets now, so a first design sounds whole.
+    /// Moves the depth and the feedback to their targets immediately, skipping the transition. Call
+    /// it after the first `retarget` so the phaser starts at its settings.
     pub fn jump_to_target(&mut self) {
         self.depth.jump_to_target();
         self.feedback.jump_to_target();
@@ -326,7 +358,8 @@ impl<F: Float + Lerp> Phaser<F> {
     }
 
     /// How long the phaser rings after its input stops, until it is
-    /// [`TAIL_FLOOR`] down, for the controls it is aimed at, erring long.
+    /// [`TAIL_FLOOR`] down, for the controls it is aimed at. The result may be longer than the true
+    /// ring-out but never shorter.
     ///
     /// The feedback loop `g z^-1 A(z)^N` loses `g` a trip, a trip takes the frame of the delay and
     /// the group delay of the chain, at most `N` times the greatest of one stage's, and the first
@@ -339,9 +372,44 @@ impl<F: Float + Lerp> Phaser<F> {
         self.tail_at_gain(gain)
     }
 
-    /// The most [`tail`](Self::tail) reports for any controls of this phaser with a feedback of at
-    /// most `feedback_max`: the value for a node's `Shape::tail`, taken before any control moves.
-    /// The range is fixed when the phaser is built, so only the feedback is left to bound.
+    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// `controls`, without changing the phaser. Only the feedback enters it: the range is fixed when
+    /// the phaser is built.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
+    /// use tutti_units::{Feedback, SampleRate, Samples};
+    ///
+    /// let layout = PhaserLayout::new(
+    ///     ChannelCount::MONO,
+    ///     SampleRate::HZ_48000,
+    ///     NonZeroUsize::new(4).unwrap(),
+    ///     SweepRange::DEFAULT,
+    ///     Samples::new(240),
+    /// )
+    /// .unwrap();
+    /// let mut phaser = Phaser::<f32>::new(&layout, &PhaserControls::DEFAULT);
+    /// let louder = PhaserControls { feedback: Feedback::new(0.9).unwrap(), ..PhaserControls::DEFAULT };
+    /// let asked = phaser.tail_at(&louder);
+    /// phaser.retarget(&louder);
+    /// assert_eq!(phaser.tail(), asked);
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, controls: &PhaserControls) -> Tail {
+        let gain: f64 = f64::max(
+            self.feedback.now().into(),
+            F::from_unit(controls.feedback).into(),
+        );
+        self.tail_at_gain(gain)
+    }
+
+    /// Returns the longest [`tail`](Self::tail) any controls of this phaser can have with feedback at
+    /// most `feedback_max`: use it to report a worst case before the controls are known. The range is
+    /// fixed when the phaser is built, so only the feedback is left to bound.
     #[must_use]
     pub fn tail_ceiling(&self, feedback_max: Feedback) -> Tail {
         self.tail_at_gain(feedback_max.into())
@@ -376,7 +444,7 @@ impl<F: Float + Lerp> Phaser<F> {
 
     /// Runs channel `c` of the block's input through its chain into channel `c` of its output: frame
     /// `i` of each channel is the input plus the last output scaled by the feedback, through the
-    /// stages at the break frequency the LFO gives that frame. No allocation.
+    /// stages at the break frequency the LFO gives that frame.
     ///
     /// # Errors
     ///

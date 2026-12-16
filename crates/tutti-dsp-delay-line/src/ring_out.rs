@@ -4,12 +4,13 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring;
 use tutti_units::{Real, Samples};
 
-/// The frames an echo train rings, from the first echo to the floor, when each trip round a loop
-/// of `delay` frames keeps `gain` of what it carried: the first echo and then `ceil(ln floor /
-/// ln gain)` trips, each as long as the delay and the two frames that a read spreads an echo
-/// over (the echo of trip `k` is spread over `k + 1` frames at most for a linear read, and two a
-/// trip errs long). A gain of 0 is the first echo alone, and one of 1 or more never falls
-/// (the count saturates).
+/// Returns how many frames a feedback loop rings before it falls to the tail floor (-60 dB), when
+/// each trip round a loop of `delay` frames keeps `gain` of what it carried.
+///
+/// The figure is the first echo and then `ceil(ln floor / ln gain)` trips, each as long as the
+/// delay and the two frames that a read spreads an echo over,, so it errs long. A gain of 0 is the
+/// first echo alone, and a gain of 1 or more never falls: the count saturates to a very large
+/// number.
 ///
 /// It is the figure [`DelayFilter::tail`](crate::DelayFilter::tail) gives for a loop of one
 /// line, and what a network of loops sums for its own tail.
@@ -32,8 +33,8 @@ pub fn echo_train(delay: usize, gain: f64) -> Samples {
     echo_train_spread(delay as f64, 2, gain)
 }
 
-/// [`echo_train`] for a trip of any length and any spread: `ceil((1 + trips)(trip + spread))`, `trips`
-/// being `ceil(ln floor / ln gain)`.
+/// Like [`echo_train`], for a loop of any length (`trip`, in frames) and any read spread (`spread`,
+/// in frames): `ceil((1 + trips)(trip + spread))`, `trips` being `ceil(ln floor / ln gain)`.
 ///
 /// `trip` is the frames round the loop and `spread` the frames a read spreads an echo over beyond it.
 /// [`echo_train`] is `spread` 2, a read of four taps; a delay that moves takes a frame more, and a loop
@@ -56,11 +57,11 @@ pub fn echo_train_spread(trip: f64, spread: usize, gain: f64) -> Samples {
     Samples::new(<f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize)
 }
 
-/// [`echo_train_spread`] with the trips to the floor not rounded up: `ceil((1 + x)(trip + 2))` for
-/// `x = ln floor / ln gain`.
+/// Like [`echo_train`], but without rounding the number of trips up to a whole number:
+/// `ceil((1 + x)(trip + 2))` for `x = ln floor / ln gain`.
 ///
-/// It is the figure for a loop whose gain follows its trip (a design that makes every trip fall 60 dB
-/// in the same time, as a spring's does). The trips to the floor of [`echo_train`] are a whole count,
+/// It is the figure for a loop whose gain follows its trip, so that every trip falls 60 dB in the
+/// same time (see [`loop_gain`](crate::loop_gain)). The trips to the floor of [`echo_train`] are a whole count,
 /// which steps by one where `x` crosses a whole number, so
 /// its figure falls by a trip as the trip lengthens there; this one is continuous and convex in the
 /// trip for such a gain (a trip `t` gives `(1 + c / t)(t + 2)` for a constant `c`), so a figure

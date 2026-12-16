@@ -5,12 +5,27 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::ChannelCount;
 use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
-use tutti_units::{Phase, SampleRate, Samples};
+use tutti_units::{Hz, Phase, SampleRate, Samples};
 
-use crate::{SweepRange, SweepRangeError};
+use crate::SweepRange;
+
+/// Why a [`PhaserLayout`] cannot be made.
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PhaserLayoutError {
+    /// The top of the range is above [`SweepRange::ceiling`] of the rate the phaser is built at.
+    #[error("the sweep top {max:?} is above the ceiling {ceiling:?} of the rate")]
+    TooHigh {
+        /// The refused top.
+        max: Hz,
+        /// The highest top the rate allows.
+        ceiling: Hz,
+    },
+}
 
 /// What a [`ModulatedDelay`](crate::ModulatedDelay) is built to: `width` channels at `sample_rate`,
-/// each a line of up to `longest`, a feedback that takes `steps` frames to reach a new value, and
+/// each a line of up to `longest`, a feedback that takes `steps` frames to reach a new value
+/// (the number of frames of the ramp from the old feedback to the new one), and
 /// optionally the `spread` of the channels' LFOs and the read's [`InterpolationMode`].
 ///
 /// These are construction constants, not controls: the longest delay sizes the lines, and the rest
@@ -77,45 +92,45 @@ impl ModulatedDelayLayout {
     /// The layout reading with `interpolation`: [`Linear`](InterpolationMode::Linear) is the default,
     /// the cubic read keeps the highs a linear one loses (it is bounded under fast modulation, with
     /// peaks of a loop at most 1.5 times the linear read's), and
-    /// [`Nearest`](InterpolationMode::Nearest) steps by a whole frame at a time, which a swept delay
-    /// hears as zipper noise.
+    /// [`Nearest`](InterpolationMode::Nearest) steps by a whole frame at a time, which
+    /// sounds like zipper noise when the delay is swept.
     #[must_use]
     pub const fn with_interpolation(mut self, interpolation: InterpolationMode) -> Self {
         self.interpolation = interpolation;
         self
     }
 
-    /// The channels.
+    /// Returns the number of channels.
     #[must_use]
     pub const fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The rate the effect runs at.
+    /// Returns the sample rate the effect was built for.
     #[must_use]
     pub const fn sample_rate(&self) -> SampleRate {
         self.sample_rate
     }
 
-    /// The longest delay a line holds.
+    /// Returns the longest delay a line holds.
     #[must_use]
     pub const fn longest(&self) -> DelayTime {
         self.longest
     }
 
-    /// The frames a new feedback takes to arrive.
+    /// Returns the number of frames a new feedback takes to arrive.
     #[must_use]
     pub const fn steps(&self) -> Samples {
         self.steps
     }
 
-    /// How far apart the channels' LFOs are, in cycles.
+    /// Returns how far apart the channels' LFOs are, in cycles.
     #[must_use]
     pub const fn spread(&self) -> Phase {
         self.spread
     }
 
-    /// The read's interpolation.
+    /// Returns how the line is read between frames.
     #[must_use]
     pub const fn interpolation(&self) -> InterpolationMode {
         self.interpolation
@@ -136,7 +151,7 @@ impl ModulatedDelayLayout {
 /// use core::num::NonZeroUsize;
 /// use tutti_buffers::ChannelCount;
 /// use tutti_dsp_time_varying_delay::{PhaserLayout, SweepRange};
-/// use tutti_units::{Phase, SampleRate, Samples};
+/// use tutti_units::{Hz, Phase, SampleRate, Samples};
 ///
 /// let layout = PhaserLayout::new(
 ///     ChannelCount::STEREO,
@@ -165,7 +180,7 @@ impl PhaserLayout {
     ///
     /// # Errors
     ///
-    /// [`SweepRangeError::TooHigh`] when the top of `range` is above
+    /// [`PhaserLayoutError::TooHigh`] when the top of `range` is above
     /// [`SweepRange::ceiling`] of the rate.
     pub fn new(
         width: ChannelCount,
@@ -173,10 +188,10 @@ impl PhaserLayout {
         stages: NonZeroUsize,
         range: SweepRange,
         steps: Samples,
-    ) -> Result<Self, SweepRangeError> {
+    ) -> Result<Self, PhaserLayoutError> {
         let ceiling = SweepRange::ceiling(sample_rate);
         if range.max() > ceiling {
-            return Err(SweepRangeError::TooHigh {
+            return Err(PhaserLayoutError::TooHigh {
                 max: range.max(),
                 ceiling,
             });
@@ -198,37 +213,37 @@ impl PhaserLayout {
         self
     }
 
-    /// The channels.
+    /// Returns the number of channels.
     #[must_use]
     pub const fn width(&self) -> ChannelCount {
         self.width
     }
 
-    /// The rate the effect runs at.
+    /// Returns the sample rate the effect was built for.
     #[must_use]
     pub const fn sample_rate(&self) -> SampleRate {
         self.sample_rate
     }
 
-    /// The all-pass sections on each channel.
+    /// Returns the number of all-pass sections on each channel.
     #[must_use]
     pub const fn stages(&self) -> NonZeroUsize {
         self.stages
     }
 
-    /// The band the break frequency sweeps.
+    /// Returns the band the break frequency sweeps.
     #[must_use]
     pub const fn range(&self) -> SweepRange {
         self.range
     }
 
-    /// The frames a new depth or feedback takes to arrive.
+    /// Returns the number of frames a new depth or feedback takes to arrive.
     #[must_use]
     pub const fn steps(&self) -> Samples {
         self.steps
     }
 
-    /// How far apart the channels' LFOs are, in cycles.
+    /// Returns how far apart the channels' LFOs are, in cycles.
     #[must_use]
     pub const fn spread(&self) -> Phase {
         self.spread

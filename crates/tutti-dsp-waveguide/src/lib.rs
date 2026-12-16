@@ -1,6 +1,10 @@
-//! Strings as digital waveguides (Julius O. Smith, *Physical Audio Signal Processing*, chapter 6,
-//! "Digital Waveguide Models"), tuned by an all-pass (Jaffe and Smith, "Extensions of the
-//! Karplus-Strong Plucked-String Algorithm", 1983).
+//! String models: the Karplus-Strong plucked string and a two-wave digital waveguide string, tuned
+//! to a given pitch.
+//!
+//! Based on Julius O. Smith, *Physical Audio Signal Processing* ("Digital Waveguide Models"),
+//! cited as *PASP* and found at <https://ccrma.stanford.edu/~jos/pasp/>, and on Jaffe and Smith,
+//! "Extensions of the Karplus-Strong Plucked-String Algorithm" (1983), which tunes the loop with an
+//! all-pass. *T60* is the time for a level to fall by 60 dB, and `fs` the sample rate.
 //!
 //! - [`KarplusStrong`] is the plucked string of Karplus and Strong (1983): one delay loop with a
 //!   two-point-average loss filter, excited by the signal summed into it.
@@ -13,7 +17,15 @@
 //! [`DelayFilter`](tutti_dsp_delay_line::DelayFilter) all-pass in a loop, whose period is
 //! `fs / f0` to the precision of the tuning: the whole delay, the phase delay of the loss filter
 //! at the fundamental and the phase delay of the all-pass add up to it. A pitch is held between
-//! the string's lowest and the highest its tuning designs (`fs / 6` and `fs / 8`).
+//! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
+//! `fs / 8` for a [`WaveguideString`]).
+//!
+//! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
+//! gone silent; a `tail` here may be longer than the true ring-out but never shorter, and
+//! `tail_at(&controls)` is what `tail` would return after `retarget` with those controls. Only the
+//! constructors allocate; every other method is allocation-free and safe to call from a real-time
+//! audio callback. A string's loop decays through the `f32` subnormals, so the caller wraps the
+//! render in flush-to-zero, as the delay-line crate says of its loops.
 //!
 //! A string takes one channel, frame by frame ([`KarplusStrong::tick`]) or as a slice
 //! ([`KarplusStrong::process`]). Excitation is the caller's: a burst of noise, an impulse, or a
@@ -56,7 +68,7 @@ mod waveguide_string;
 
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
 pub use tuning::{LowestPitch, StringTuning};
-pub use waveguide_string::{WaveguideControls, WaveguideString};
+pub use waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

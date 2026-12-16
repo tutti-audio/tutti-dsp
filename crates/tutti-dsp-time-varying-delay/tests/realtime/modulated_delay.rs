@@ -31,19 +31,22 @@ fn a_modulated_delay_runs_in_every_read_mode_without_allocating() {
         let mut output = [0.0f32; 2 * FRAMES];
         assert_no_alloc(|| {
             for round in 0..200 {
-                delay.retarget(&Sweep {
+                let sweep = Sweep {
                     depth: Seconds::new(if round % 2 == 0 { 0.004 } else { 0.001 }),
                     rate: Hz::new(0.5 + f64::from(round % 7)),
                     feedback: Feedback::new(0.1 + f64::from(round % 8) * 0.1).unwrap(),
                     ..Sweep::CHORUS
-                });
+                };
+                let _ = delay.tail_at(&sweep);
+                delay.retarget(&sweep);
                 let mut block = Block::new(
                     Planes::new(&input, ChannelCount::STEREO).unwrap(),
                     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
                 )
                 .unwrap();
                 delay.process(&mut block).unwrap();
-                let _ = delay.tail();
+                let _ = (delay.tail(), delay.tail_ceiling(Feedback::MAX_STABLE));
+                let _ = (delay.latency(), delay.width(), delay.capacity());
             }
             delay.jump_to_target();
             delay.reset();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::VibratoError;
 
 #[test]
 fn a_vibrato_depth_is_the_closed_form_of_its_swing() {
@@ -21,18 +22,26 @@ fn a_vibrato_depth_is_the_closed_form_of_its_swing() {
 fn a_vibrato_needs_a_rate_and_a_swing_above_zero() {
     let at =
         |cents: f64, hz: f64| Sweep::vibrato(Seconds::new(0.01), Cents::new(cents), Hz::new(hz));
-    assert!(at(50.0, 5.0).is_some());
-    for (cents, hz) in [
-        (50.0, 0.0),
-        (50.0, -1.0),
-        (50.0, f64::NAN),
-        (50.0, f64::INFINITY),
-        (0.0, 5.0),
-        (-10.0, 5.0),
-        (f64::NAN, 5.0),
-    ] {
-        assert_eq!(at(cents, hz), None, "{cents} cents at {hz} Hz");
+    assert!(at(50.0, 5.0).is_ok());
+    for hz in [0.0, -1.0, f64::INFINITY] {
+        assert_eq!(
+            at(50.0, hz),
+            Err(VibratoError::Rate(Hz::new(hz))),
+            "{hz} Hz"
+        );
     }
+    // A NaN is not equal to itself: the variant says what was refused.
+    assert!(matches!(at(50.0, f64::NAN), Err(VibratoError::Rate(r)) if r.get().is_nan()));
+    for cents in [0.0, -10.0, f64::INFINITY] {
+        assert_eq!(
+            at(cents, 5.0),
+            Err(VibratoError::Swing(Cents::new(cents))),
+            "{cents} cents"
+        );
+    }
+    assert!(matches!(at(f64::NAN, 5.0), Err(VibratoError::Swing(s)) if s.get().is_nan()));
+    // The rate is the first refusal when both are wrong.
+    assert!(matches!(at(0.0, 0.0), Err(VibratoError::Rate(_))));
 }
 
 #[test]

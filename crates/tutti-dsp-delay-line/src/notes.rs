@@ -18,69 +18,65 @@ use tutti_music::NoteDuration;
 /// )
 /// .unwrap();
 /// assert_eq!(notes.notes().len(), 2);
-/// assert!(NoteTimes::all(NoteDuration::QUARTER).is_linked());
+/// assert!(NoteTimes::linked(NoteDuration::QUARTER).is_linked());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoteTimes {
-    count: usize,
-    notes: [NoteDuration; MAX_CHANNELS],
-    linked: bool,
+pub struct NoteTimes(Notes);
+
+/// What [`NoteTimes`] holds: one note for every channel, or a note for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Notes {
+    Linked(NoteDuration),
+    Each {
+        count: usize,
+        notes: [NoteDuration; MAX_CHANNELS],
+    },
 }
 
-/// A refused [`NoteTimes`], or [`NoteTimes`] a [`DelayLayout`](crate::DelayLayout) refuses.
+/// Why a [`NoteTimes`] could not be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum NoteTimesError {
     /// No note was given.
     #[error("a synced delay has a note for each channel: none given")]
     Empty,
-    /// More notes than a bus has channels.
-    #[error("{count} note times: a bus has at most {max} channels")]
+    /// More notes than [`MAX_CHANNELS`].
+    #[error("{count} note times: at most {max} channels are supported")]
     TooMany {
         /// The notes given.
         count: usize,
-        /// The channels a bus has.
+        /// The most channels there are.
         max: usize,
-    },
-    /// Not one note for each channel.
-    #[error("{got} note times on a {width}-channel delay")]
-    Length {
-        /// The channels of the delay.
-        width: usize,
-        /// The notes given.
-        got: usize,
     },
 }
 
 impl NoteTimes {
-    /// Every channel plays `note`.
+    /// Returns the notes of a delay whose every channel plays `note`.
     #[must_use]
-    pub const fn all(note: NoteDuration) -> Self {
-        Self {
-            count: 1,
-            notes: [note; MAX_CHANNELS],
-            linked: true,
+    pub const fn linked(note: NoteDuration) -> Self {
+        Self(Notes::Linked(note))
+    }
+
+    /// Returns the notes given: one when every channel plays the same.
+    #[must_use]
+    pub fn notes(&self) -> &[NoteDuration] {
+        match &self.0 {
+            Notes::Linked(note) => core::slice::from_ref(note),
+            Notes::Each { count, notes } => &notes[..*count],
         }
     }
 
-    /// The notes given: one when every channel plays the same.
-    #[must_use]
-    pub fn notes(&self) -> &[NoteDuration] {
-        &self.notes[..self.count]
-    }
-
-    /// Whether every channel plays one note.
+    /// Returns whether every channel plays one note.
     #[must_use]
     pub const fn is_linked(&self) -> bool {
-        self.linked
+        matches!(self.0, Notes::Linked(_))
     }
 
     /// Channel `c`'s note.
     pub(crate) fn of_channel(&self, c: usize) -> NoteDuration {
-        if self.linked {
-            self.notes[0]
-        } else {
-            self.notes[c]
+        match &self.0 {
+            Notes::Linked(note) => *note,
+            Notes::Each { notes, .. } => notes[c],
         }
     }
 }
@@ -88,7 +84,12 @@ impl NoteTimes {
 impl TryFrom<&[NoteDuration]> for NoteTimes {
     type Error = NoteTimesError;
 
-    /// One note for each channel, from channel 0.
+    /// Builds one note per channel, starting at channel 0.
+    ///
+    /// # Errors
+    ///
+    /// [`NoteTimesError::Empty`] for an empty slice, and [`NoteTimesError::TooMany`] for more than
+    /// [`MAX_CHANNELS`] notes.
     fn try_from(notes: &[NoteDuration]) -> Result<Self, NoteTimesError> {
         let Some(&first) = notes.first() else {
             return Err(NoteTimesError::Empty);
@@ -101,10 +102,9 @@ impl TryFrom<&[NoteDuration]> for NoteTimes {
         }
         let mut all = [first; MAX_CHANNELS];
         all[..notes.len()].copy_from_slice(notes);
-        Ok(Self {
+        Ok(Self(Notes::Each {
             count: notes.len(),
             notes: all,
-            linked: false,
-        })
+        }))
     }
 }

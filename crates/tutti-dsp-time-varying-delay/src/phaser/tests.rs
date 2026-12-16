@@ -1,8 +1,10 @@
 use tutti_units::Phase;
 
 use super::*;
-use crate::testing::{channel, render};
-use tutti_dsp_fixtures::{assert_tail_covers, dtft, dtft_magnitude, impulse, noise, tail_stimuli};
+use crate::PhaserLayoutError;
+use tutti_dsp_fixtures::{
+    assert_tail_covers, channel, dtft, dtft_magnitude, impulse, noise, render, tail_stimuli,
+};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -37,7 +39,9 @@ fn build(
 }
 
 fn run(phaser: &mut Phaser<f64>, input: &[f64], cut: usize) -> Vec<f64> {
-    render(phaser.width(), input, cut, |block| phaser.process(block))
+    render(phaser.width(), phaser.width(), input, cut, |_, block| {
+        phaser.process(block).unwrap()
+    })
 }
 
 /// A phaser at a frozen break frequency: the range is one frequency, so the LFO has nothing to move.
@@ -191,6 +195,35 @@ fn a_frozen_phaser_is_a_series_of_first_order_all_passes() {
     }
 }
 
+/// The loop's feedback gain is the transfer function `H = A / (1 - g z^-1 A)` of the frozen chain `A`,
+/// whose stages are 1 at DC and -1 at Nyquist: so `H(1) = 1 / (1 - g)` for every chain, and
+/// `H(-1) = 1 / (1 + g)` for an even chain and `-1 / (1 - g)` for an odd one. A feedback of half the
+/// gain would give `1 / (1 - g / 2)` at DC.
+#[test]
+fn the_feedback_gain_is_the_loop_the_transfer_function_says() {
+    for n in [1, 2, 3, 4] {
+        for g in [0.3, 0.6, 0.9] {
+            let mut phaser = frozen(n, 1_500.0, g);
+            let h = run(&mut phaser, &impulse::<f64>(40_000), 4_000);
+            let (dc, dc_im) = dtft(&h, 0.0);
+            let (ny, ny_im) = dtft(&h, core::f64::consts::PI);
+            let want_ny = if n % 2 == 0 {
+                1.0 / (1.0 + g)
+            } else {
+                -1.0 / (1.0 - g)
+            };
+            assert!(
+                (dc - 1.0 / (1.0 - g)).abs() < 1e-9 && dc_im.abs() < 1e-9,
+                "{n} stages, g {g}: DC {dc}"
+            );
+            assert!(
+                (ny - want_ny).abs() < 1e-9 && ny_im.abs() < 1e-9,
+                "{n} stages, g {g}: Nyquist {ny}"
+            );
+        }
+    }
+}
+
 /// With no feedback the chain never gains energy, whatever the sweep: a stage is a rotation of its
 /// input and state, so what leaves is at most what came in.
 #[test]
@@ -296,7 +329,7 @@ fn a_range_with_its_top_above_the_ceiling_is_refused() {
     for top in [21_600.5, 23_999.0, 24_000.0, 30_000.0] {
         assert_eq!(
             layout(top).unwrap_err(),
-            SweepRangeError::TooHigh {
+            PhaserLayoutError::TooHigh {
                 max: Hz::new(top),
                 ceiling
             },
@@ -465,7 +498,13 @@ fn the_tail_covers_the_ring_out() {
                         .chain(core::iter::repeat_n(0.0, frames - input.len()))
                 })
                 .collect();
-            let y = render(ChannelCount::STEREO, &planar, 512, |b| phaser.process(b));
+            let y = render(
+                ChannelCount::STEREO,
+                ChannelCount::STEREO,
+                &planar,
+                512,
+                |_, b| phaser.process(b).unwrap(),
+            );
             for ch in 0..2 {
                 assert_tail_covers(
                     &format!("{n} stages {name} {c:?}"),
@@ -511,4 +550,53 @@ fn a_phaser_reports_its_shape() {
         (phaser.width(), phaser.stages().get(), phaser.latency()),
         (ChannelCount::STEREO, 6, Latency::ZERO)
     );
+}
+
+/// `tail_at` is the tail after taking the controls, read without taking them: it grows with the
+/// feedback asked for and, from a loud setting, stays at the one the ramp is leaving.
+#[test]
+fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
+    let r = range(200.0, 4_000.0);
+    let (quiet, loud) = (controls(0.5, 0.5, 0.2), controls(0.5, 0.5, 0.9));
+    for (from, to) in [(quiet, loud), (loud, quiet), (loud, loud)] {
+        let mut phaser = build(ChannelCount::STEREO, 4, r, &from);
+        let before = phaser.tail();
+        let asked = phaser.tail_at(&to);
+        assert_eq!(phaser.tail(), before, "asking changes nothing");
+        phaser.retarget(&to);
+        assert_eq!(phaser.tail(), asked);
+    }
+    let phaser = build(ChannelCount::MONO, 4, r, &quiet);
+    let (Tail::Finite(low), Tail::Finite(high)) = (phaser.tail_at(&quiet), phaser.tail_at(&loud))
+    else {
+        panic!("finite")
+    };
+    assert!(high > low);
+    // Asked of a lower feedback while at a higher one, the ramp leaves the higher.
+    let at_rest = build(ChannelCount::MONO, 4, r, &loud);
+    assert_eq!(at_rest.tail_at(&quiet), at_rest.tail());
+}
+
+/// With no feedback the tail is the first echo of the chain and the ring-out of each stage: the chain's
+/// group delay at its largest, `1 / tan(pi f / fs)` frames a stage for a break frequency under a
+/// quarter of the rate, plus one frame, and `n` times the ring-out of one stage to the floor. Removing
+/// either term shortens it.
+#[test]
+fn the_tail_without_feedback_is_the_chain_delay_and_the_stage_ring_out() {
+    for (n, f) in [(2usize, 300.0), (4, 300.0), (6, 1_000.0)] {
+        let phaser = frozen(n, f, 0.0);
+        let Tail::Finite(tail) = phaser.tail() else {
+            panic!("finite")
+        };
+        let delay = 1.0 / (core::f64::consts::PI * f / RATE.get()).tan();
+        let first = (1.0 + n as f64 * delay).ceil() as usize;
+        let Tail::Finite(ring) = FirstOrder::<f64>::allpass(Hz::new(f), RATE)
+            .unwrap()
+            .tail(TAIL_FLOOR)
+        else {
+            panic!("finite")
+        };
+        assert_eq!(tail.get(), first + n * ring.get(), "{n} stages at {f} Hz");
+        assert!(ring.get() > 0);
+    }
 }

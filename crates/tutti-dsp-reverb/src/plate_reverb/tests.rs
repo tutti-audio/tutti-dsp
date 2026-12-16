@@ -62,8 +62,8 @@ fn the_tank_is_the_papers_loop_and_the_decay_is_its_figure() {
     assert_eq!(plate.loop_frames, 21_589);
     // The loop the network states is the longest trip any frequency takes: each lattice at its own
     // largest group delay `D (1 + |g|) / (1 - |g|)`, summed. Decay diffusion 1 is -0.7 and decay
-    // diffusion 2 is `c + 0.15` held to 0.25..=0.5.
-    let g2 = (plate.aimed.gain + 0.15).clamp(0.25, 0.5);
+    // diffusion 2 is `c + 0.15` clamped to 0.25..=0.5.
+    let g2 = (plate.taken.gain + 0.15).clamp(0.25, 0.5);
     let peak = |d: f64, g: f64| d * (1.0 + g) / (1.0 - g);
     let bound = 4453.0
         + 3720.0
@@ -88,7 +88,7 @@ fn the_tank_is_the_papers_loop_and_the_decay_is_its_figure() {
     // The paper's `decay = 0.5`: the control that makes `c = 0.5`.
     let t = 3.0 * 21_589.0 / (4.0 * 29_761.0 * 2.0f64.log10());
     let half = build::<f64>(paper, &controls(t, 0.0, 20_000.0));
-    assert!((half.aimed.gain - 0.5).abs() < 1e-12, "{}", half.aimed.gain);
+    assert!((half.taken.gain - 0.5).abs() < 1e-12, "{}", half.taken.gain);
 }
 
 /// The reverb is the network of its loop: with no damping, the Schroeder curve of the impulse
@@ -202,6 +202,26 @@ fn blocks_nan_and_refusals() {
             "{bad}"
         );
     }
+    // A NaN or an infinity in the input is replaced by the bandwidth filter's last finite value and never
+    // reaches the tank (the loop above would pass with or without the reset). A finite input large enough
+    // to overflow the tank to infinity does reach it: the block that wrote it is passed on and the next
+    // starts from silence.
+    let c = controls(8.0, 0.0, 20_000.0);
+    let mut plate = build::<f32>(RATE, &c);
+    let loud: Vec<f32> = (0..4_000)
+        .map(|n| if n % 2 == 0 { 3.0e38 } else { -3.0e38 })
+        .collect();
+    let (left, _) = run(&mut plate, &loud, 4_000);
+    assert!(
+        left.iter().any(|y| !y.is_finite()),
+        "the overflow is passed on"
+    );
+    let silence = vec![0.0f32; 4_000];
+    let mut fresh = build::<f32>(RATE, &c);
+    assert_eq!(
+        run(&mut plate, &silence, 700),
+        run(&mut fresh, &silence, 700)
+    );
     let mut plate = build::<f32>(RATE, &PlateControls::DEFAULT);
     let before = plate.network();
     for bad in [0.0, -1.0, f64::NAN] {
@@ -215,14 +235,14 @@ fn blocks_nan_and_refusals() {
         Err(PlateError::Bandwidth(_))
     ));
     assert_eq!(plate.network(), before);
-    // A decay past the longest is held to it.
+    // A decay past the longest is clamped to it.
     plate.retarget(&controls(100.0, 0.0, 1_000.0)).unwrap();
-    let held = plate.network();
-    let Stage::Fdn(tank) = &held.stages[1] else {
+    let clamped = plate.network();
+    let Stage::Fdn(tank) = &clamped.stages[1] else {
         panic!("the tank")
     };
     let stretch = tank.lines[0].length.get() as f64 / plate.loop_frames as f64;
-    assert!((held.rt60()[0].get() / (8.0 * stretch) - 1.0).abs() < 1e-3);
+    assert!((clamped.rt60()[0].get() / (8.0 * stretch) - 1.0).abs() < 1e-3);
     let mut out = [0.0f32; 4];
     let err = plate
         .process(&mut Block::new(Planes::mono(&[0.0; 4]), PlanesMut::mono(&mut out)).unwrap())
@@ -236,7 +256,7 @@ fn frames_of(tail: Tail) -> usize {
 
 /// The group delay in frames of the four lattices of the tank in series at `w` radians a frame, from
 /// `D (1 - g^2) / (1 + g^2 - 2 g cos(w D))` of each, for the plate's lengths and the decay gain `c` (decay
-/// diffusion 1 is -0.7, decay diffusion 2 is `c + 0.15` held to 0.25..=0.5).
+/// diffusion 1 is -0.7, decay diffusion 2 is `c + 0.15` clamped to 0.25..=0.5).
 fn tank_group_delay(plate: &PlateReverb<f64>, c: f64, w: f64) -> f64 {
     let g2 = (c + 0.15).clamp(0.25, 0.5);
     plate
@@ -284,7 +304,7 @@ fn rings_past(plate: &mut PlateReverb<f64>, w: f64, burst: usize, silence: usize
 #[test]
 fn a_tone_at_the_slowest_frequency_rings_inside_the_tail() {
     let mut plate = build::<f64>(RATE, &controls(8.0, 0.0, 20_000.0));
-    let c = plate.aimed.gain;
+    let c = plate.taken.gain;
     let (w, delay) = slowest_frequency(&plate, c);
     assert!((w - 0.4957).abs() < 1e-3, "the peak is at {w}");
     // The old figure, the larger of the DC and Nyquist sums, is what this stimulus beats.
@@ -340,7 +360,7 @@ fn a_tone_at_the_slowest_frequency_rings_inside_the_tail() {
 #[test]
 fn tone_bursts_across_the_band_ring_inside_the_tail() {
     let mut plate = build::<f64>(RATE, &controls(2.0, 0.0, 20_000.0));
-    let (w, _) = slowest_frequency(&plate, plate.aimed.gain);
+    let (w, _) = slowest_frequency(&plate, plate.taken.gain);
     let Tail::Finite(tail) = plate.tail() else {
         panic!("finite")
     };
@@ -464,7 +484,7 @@ fn the_diffusion_is_the_coefficient_of_every_lattice() {
                 ..controls(1.8, 0.0, 20_000.0)
             },
         );
-        let g2 = diffusion * (plate.aimed.gain + 0.15).clamp(0.25, 0.5);
+        let g2 = diffusion * (plate.taken.gain + 0.15).clamp(0.25, 0.5);
         let mut lattices: Vec<(DelayFilter<f64>, usize, f64)> = Vec::new();
         for (f, (_, g)) in plate.input.iter().zip(INPUT_DIFFUSERS) {
             lattices.push((f.clone(), f.delay().get(), diffusion * g));
@@ -618,4 +638,27 @@ fn a_value_sent_every_block_settles_as_one_sent_once() {
         };
         assert_eq!(render(true), render(false), "blocks of {block}");
     }
+}
+
+/// The input's bandwidth low-pass rings on past the tank: a lower bandwidth lengthens the tail by exactly
+/// the difference of the two filters' ring-outs to the floor.
+#[test]
+fn the_bandwidth_filter_adds_its_ring_out_to_the_tail() {
+    let plate = build::<f64>(RATE, &PlateControls::DEFAULT);
+    let tail_at = |hz: f64| {
+        let t = plate.tail_at(&PlateControls {
+            bandwidth: Hz::new(hz),
+            ..PlateControls::DEFAULT
+        });
+        t.samples().map(|s| s.get()).unwrap()
+    };
+    let ring_of = |hz: f64| {
+        let pole = OnePole::<f64>::from_cutoff(Hz::new(hz), RATE).decay();
+        tutti_dsp_section::ring(pole, tutti_dsp_lti::TAIL_FLOOR)
+            .to_samples_ceil()
+            .get()
+    };
+    let (open, closed) = (tail_at(20_000.0), tail_at(10.0));
+    assert!(ring_of(10.0) > 1_000);
+    assert_eq!(closed - open, ring_of(10.0) - ring_of(20_000.0));
 }

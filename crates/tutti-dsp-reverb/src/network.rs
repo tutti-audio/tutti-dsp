@@ -7,12 +7,12 @@ use tutti_buffers::ChannelIndex;
 use tutti_dsp_delay_line::{echo_train, echo_train_smooth};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring;
-use tutti_units::{AllPassCoefficient, Gain, SampleRate, SampleSpan, Samples, Seconds, Tail};
+use tutti_units::{AllPassCoefficient, Gain, Real, SampleRate, SampleSpan, Samples, Seconds, Tail};
 
 use crate::{Absorption, Matrix, MatrixError};
 
-/// One tap of a tapped delay line (Julius O. Smith, *Physical Audio Signal Processing*, "Tapped Delay
-/// Line"): a delayed, scaled copy of the input on an output channel. A reflection is a tap.
+/// One tap of a tapped delay line: a delayed, scaled copy of the input on an output channel. A
+/// reflection is a tap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tap {
     /// The delay in frames; a fraction is read between two frames. A tap under a frame is the
@@ -35,7 +35,8 @@ pub struct AllPass {
     pub gain: AllPassCoefficient,
 }
 
-/// One delay line of a feedback delay network and what it absorbs each trip.
+/// One delay line of a feedback delay network, with the filter (its absorption) that it applies on
+/// each trip round the loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Line {
@@ -69,7 +70,7 @@ impl Line {
 /// Delay lines whose outputs a [`Matrix`] mixes and feeds back (PASP, "Feedback Delay Networks"):
 /// `s[n + M_i] = A G(s[n]) + b x[n]`.
 ///
-/// Build one with [`new`](Self::new); a field added later does not break it.
+/// Use [`Fdn::new`]: the struct is `#[non_exhaustive]`, so it cannot be built with a struct literal.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Fdn {
@@ -107,9 +108,9 @@ impl Fdn {
     ///
     /// # Errors
     ///
-    /// As [`Matrix::check`].
-    pub fn check(&self) -> Result<(), MatrixError> {
-        self.matrix.check(self.lines.len())
+    /// As [`Matrix::validate`].
+    pub fn validate(&self) -> Result<(), MatrixError> {
+        self.matrix.validate(self.lines.len())
     }
 
     /// The decay times of the network at DC and at Nyquist: those of its slowest line, with
@@ -152,12 +153,12 @@ impl Fdn {
             return Tail::Unbounded;
         }
         feedback_tail(
-            self.matrix != Matrix::Diagonal,
+            self.matrix != Matrix::Identity,
             false,
             self.lines.iter().map(|l| {
                 let trip = l.length.get() + l.excursion.get() + self.loop_delay.get();
                 (
-                    trip + libm::ceil(l.absorption.peak_group_delay()) as usize,
+                    trip + <f64 as Real>::ceil(l.absorption.peak_group_delay().get()) as usize,
                     l.absorption.gain().get(),
                 )
             }),
@@ -200,7 +201,7 @@ pub(crate) fn feedback_tail(
         .fold(0.0, f64::max);
     // `as` saturates, so a line that keeps all but the last bit gives the longest count.
     Tail::Finite(Samples::new(
-        (libm::ceil(slowest) as usize)
+        (<f64 as Real>::ceil(slowest) as usize)
             .saturating_add(longest)
             .saturating_add(2),
     ))
@@ -236,11 +237,12 @@ impl Stage {
     }
 }
 
-/// A reverb as a value: its stages run in series, input to output, and it says how it decays
-/// without being run (PASP, chapter 3).
+/// A description of a reverb's structure, from which its decay time and tail can be computed.
 ///
-/// A network is a description and not an instruction stream: no code interprets every
-/// network, and each reverb of this crate runs its own structure. The queries read centre lengths.
+/// A [`Network`] only describes a reverb: it does not process audio. Its stages run in series, input
+/// to output. Use it to ask how long a reverb rings and how fast it decays (a modulated line is taken
+/// at its average length). Each reverb here has its own processing code and can describe itself as a
+/// [`Network`] with its `network()` method.
 ///
 /// # Examples
 ///

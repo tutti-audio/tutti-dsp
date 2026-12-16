@@ -16,8 +16,7 @@ const SPREAD: usize = 3;
 
 /// A delay line per channel, each read at `delay(t) = centre + depth * sin(2 pi (rate t + offset))`
 /// with the recirculation of a feedback comb: the structure behind flanging, chorus and vibrato
-/// (Julius O. Smith, *Physical Audio Signal Processing*, chapter 5, "Time-Varying Delay
-/// Effects"). Which of the three it is, is the [`Sweep`] it is told.
+/// (after Julius O. Smith, *Physical Audio Signal Processing*, on time-varying delay). Which of the three it is, is the [`Sweep`] it is told.
 ///
 /// Channel `c` of the input feeds channel `c` of the output, and its LFO is `c * spread` cycles
 /// ahead of channel 0's, the `spread` of the [`ModulatedDelayLayout`]: a quarter cycle apart makes a
@@ -47,11 +46,13 @@ const SPREAD: usize = 3;
 /// whether it recirculates now or not (the feedback may be raised while the value sits in the line):
 /// the block that wrote it is passed on and the next starts from silence. The LFO keeps running.
 ///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+/// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// # Examples
 ///
-/// A vibrato of 50 cents at 5 Hz on a mono signal:
+/// A vibrato of 50 cents at 5 Hz around a 2 ms delay, fed a ramp `x[n] = n` so that the output `y[n]`
+/// shows the delay itself, `n - y[n]`: it swings by `depth = (2^(50/1200) - 1) / (2 pi 5)` seconds,
+/// 44.7 frames at 48 kHz, either side of 96 frames.
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -67,17 +68,23 @@ const SPREAD: usize = 3;
 ///     DelayTime::new(Seconds::new(0.02)).unwrap(),
 ///     Samples::new(240),
 /// );
-/// let mut vibrato = ModulatedDelay::<f32>::new(&layout, &sweep);
-/// let input = [0.5f32; 64];
-/// let mut output = [0.0f32; 64];
+/// let mut vibrato = ModulatedDelay::<f64>::new(&layout, &sweep);
+/// // One period of the 5 Hz sweep.
+/// let input: Vec<f64> = (0..9_600).map(|n| n as f64).collect();
+/// let mut output = vec![0.0f64; 9_600];
 /// let mut block = Block::new(
 ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
 /// vibrato.process(&mut block).unwrap();
-/// // The line starts silent: the first frames are the delay, not the signal.
-/// assert_eq!(output[0], 0.0);
+/// // Past the first 200 frames the line is full: the delay is the read of the ramp.
+/// let delays: Vec<f64> = (200..9_600).map(|n| n as f64 - output[n]).collect();
+/// let (least, most) = delays
+///     .iter()
+///     .fold((f64::MAX, f64::MIN), |(lo, hi), &d| (lo.min(d), hi.max(d)));
+/// let depth = (2f64.powf(50.0 / 1200.0) - 1.0) / (core::f64::consts::TAU * 5.0) * 48_000.0;
+/// assert!((least - (96.0 - depth)).abs() < 0.1 && (most - (96.0 + depth)).abs() < 0.1);
 /// ```
 #[derive(Clone, Debug)]
 pub struct ModulatedDelay<F> {
@@ -95,9 +102,10 @@ pub struct ModulatedDelay<F> {
 }
 
 impl<F: Float + Lerp> ModulatedDelay<F> {
-    /// A silent delay built to `layout`, every control at what `sweep` says, sounding whole from the
-    /// first frame. A new feedback reached by [`retarget`](Self::retarget) takes the layout's `steps`
-    /// frames to arrive. Allocates: build it on the control side.
+    /// Creates a silent delay built to `layout`, every control at what `sweep` says, with no ramp on
+    /// the first frame. A new feedback set by [`retarget`](Self::retarget) takes the layout's `steps`
+    /// frames to arrive. Allocates, so call it when setting up and not from a real-time audio
+    /// callback.
     #[must_use]
     pub fn new(layout: &ModulatedDelayLayout, sweep: &Sweep) -> Self {
         let sample_rate = layout.sample_rate();
@@ -126,48 +134,58 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
         this
     }
 
-    /// The number of channels.
+    /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         ChannelCount::clamped(self.lines.len())
     }
 
-    /// The longest delay a line holds, in frames: no read reaches past it.
+    /// Returns the longest delay a line holds, in frames: no read reaches past it.
     #[must_use]
     pub fn capacity(&self) -> Samples {
         self.capacity.frames()
     }
 
-    /// Aims the effect at `sweep`.
+    /// Sets the targets of the effect's ramps from `sweep`.
     ///
     /// The centre and the depth are clamped into the line and move at no more than [`DELAY_SLEW`]
     /// frames of delay per frame from where they are (a value that is not finite is not taken); the
-    /// rate keeps the LFOs' phases; the feedback is ramped over the effect's `steps`. Aiming again at
-    /// a target that is already set leaves the ramp as it is, so a sweep sent every block does not
-    /// stretch it. No allocation.
+    /// rate keeps the LFOs' phases; the feedback is ramped over the effect's `steps`. Setting a target
+    /// that is already set leaves the ramp as it is, so a sweep sent every block does not stretch it.
     pub fn retarget(&mut self, sweep: &Sweep) {
-        let rate = self.sample_rate;
-        if sweep.centre.get().is_finite() {
-            let to = ReadPosition::from_seconds(sweep.centre, rate).min(self.capacity);
+        if let Some(to) = self.centre_to(sweep) {
             self.centre.retarget_by(to, Steps::Rate(DELAY_SLEW));
         }
-        if sweep.depth.get().is_finite() {
-            let frames = (sweep.depth.get() * rate.get()).clamp(0.0, self.capacity.span().get());
+        if let Some(frames) = self.depth_to(sweep) {
             self.depth.retarget_by(frames, Steps::Rate(DELAY_SLEW));
         }
         if sweep.rate.get().is_finite() {
             for lfo in &mut self.lfos {
-                lfo.retarget(sweep.rate, rate);
+                lfo.retarget(sweep.rate, self.sample_rate);
             }
         }
-        let to = F::from_unit(sweep.feedback);
-        if to != self.feedback.target() {
-            self.feedback.retarget(to);
-        }
+        self.feedback.retarget(F::from_unit(sweep.feedback));
     }
 
-    /// Rests the centre, the depth and the feedback on their targets now, so a first design sounds
-    /// whole.
+    /// The centre `sweep` aims at, clamped into the line, or `None` for one that is not finite.
+    fn centre_to(&self, sweep: &Sweep) -> Option<ReadPosition> {
+        sweep
+            .centre
+            .get()
+            .is_finite()
+            .then(|| ReadPosition::from_seconds(sweep.centre, self.sample_rate).min(self.capacity))
+    }
+
+    /// The depth `sweep` aims at, in frames clamped into the line, or `None` for one that is not
+    /// finite.
+    fn depth_to(&self, sweep: &Sweep) -> Option<f64> {
+        sweep.depth.get().is_finite().then(|| {
+            (sweep.depth.get() * self.sample_rate.get()).clamp(0.0, self.capacity.span().get())
+        })
+    }
+
+    /// Moves the centre, the depth and the feedback to their targets immediately, skipping the
+    /// transition. Call it after the first `retarget` so the effect starts at its settings.
     pub fn jump_to_target(&mut self) {
         self.centre.jump_to_target();
         self.depth.jump_to_target();
@@ -187,33 +205,74 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
         Latency::ZERO
     }
 
-    /// How long the effect rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the sweep it is aimed at, erring long: the first echo and the trips
-    /// of the feedback to the floor, each as long as the longest delay the sweep reaches (the larger
-    /// end of the centre and of the depth over the ramps where they are and where they go, held to the
-    /// line) and the frames a read spreads an echo over.
+    /// Returns how long the effect rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the sweep it is aimed at. The result may
+    /// be longer than the true ring-out but never shorter.
+    ///
+    /// The figure is the first echo and the trips of the feedback to the floor, each as long as the
+    /// longest delay the sweep reaches (the larger end of the centre and of the depth over the ramps
+    /// where they are and where they go, clamped to the line) and the frames a read spreads an echo
+    /// over.
     ///
     /// An output frame `n` reads the input at `n - delay(n)` and no later, so a moving delay never
     /// stretches an echo past the longest delay, whatever its slope.
     #[must_use]
     pub fn tail(&self) -> Tail {
+        self.ring(
+            self.centre.target(),
+            self.depth.target(),
+            self.feedback.target().into(),
+        )
+    }
+
+    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// `sweep`, without changing the effect.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::DelayTime;
+    /// use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+    /// use tutti_units::{SampleRate, Samples, Seconds};
+    ///
+    /// let layout = ModulatedDelayLayout::new(
+    ///     ChannelCount::MONO,
+    ///     SampleRate::HZ_48000,
+    ///     DelayTime::new(Seconds::new(0.05)).unwrap(),
+    ///     Samples::new(240),
+    /// );
+    /// let mut delay = ModulatedDelay::<f32>::new(&layout, &Sweep::DEFAULT);
+    /// let asked = delay.tail_at(&Sweep::CHORUS);
+    /// delay.retarget(&Sweep::CHORUS);
+    /// assert_eq!(delay.tail(), asked);
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, sweep: &Sweep) -> Tail {
+        self.ring(
+            self.centre_to(sweep).unwrap_or(self.centre.target()),
+            self.depth_to(sweep).unwrap_or(self.depth.target()),
+            F::from_unit(sweep.feedback).into(),
+        )
+    }
+
+    /// The tail with the centre, the depth (in frames) and the feedback going to the given values:
+    /// the larger of where each ramp is and where it goes.
+    fn ring(&self, centre_to: ReadPosition, depth_to: f64, feedback_to: f64) -> Tail {
         let larger = |a: f64, b: f64| a.max(b);
-        let centre = larger(
-            self.centre.now().span().get(),
-            self.centre.target().span().get(),
-        );
-        let depth = larger(self.depth.now(), self.depth.target());
+        let centre = larger(self.centre.now().span().get(), centre_to.span().get());
+        let depth = larger(self.depth.now(), depth_to);
         let reach = (centre + depth).min(self.capacity.span().get());
-        let gain = larger(self.feedback.now().into(), self.feedback.target().into());
+        let gain = larger(self.feedback.now().into(), feedback_to);
         Tail::Finite(echo_train_spread(reach, SPREAD, gain))
     }
 
-    /// The most [`tail`](Self::tail) reports for any sweep of this effect with a feedback of at most
-    /// `feedback_max`: the value for a node's `Shape::tail`, taken before any control moves.
+    /// Returns the longest [`tail`](Self::tail) any sweep of this effect can have with feedback at
+    /// most `feedback_max`: use it to report a worst case before the controls are known.
     ///
     /// The centre and the depth are at the line (no sweep reaches further, the delay is held to it)
     /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`: with no
-    /// feedback, the line and three frames. A node narrows it per block with
+    /// feedback, the line and three frames. A caller narrows it per block with
     /// [`tail`](Self::tail) as the controls move.
     ///
     /// # Examples
@@ -251,8 +310,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     }
 
     /// Runs channel `c` of the block's input through its line into channel `c` of its output, frame
-    /// `i` at the delay `centre + depth * lfo` of that frame and the feedback of that frame. No
-    /// allocation.
+    /// `i` at the delay `centre + depth * lfo` of that frame and the feedback of that frame.
     ///
     /// # Errors
     ///

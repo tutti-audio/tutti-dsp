@@ -1,17 +1,21 @@
-//! Artificial reverberation, as in Julius O. Smith, *Physical Audio Signal Processing*, chapter 3
-//! ("Artificial Reverberation": early reflections, Schroeder reverberators, Freeverb, feedback
-//! delay network reverberation), built on the delay lines of `tutti-dsp-delay-line`.
+//! Artificial reverberation: Freeverb, a feedback delay network, a plate, a spring, and the
+//! early-reflection and decorrelation stages that go with them.
 //!
-//! - [`Network`] is a reverb as a value: [`Stage`]s in series, [`Tap`]s (early reflections),
+//! After Julius O. Smith, *Physical Audio Signal Processing* (cited as *PASP*, at
+//! <https://ccrma.stanford.edu/~jos/pasp/>), built on the delay lines of `tutti-dsp-delay-line`. A
+//! *frame* is one sample of every channel, *T60* is the time for a level to fall by 60 dB, and `fs`
+//! is the sample rate.
+//!
+//! - [`Network`] describes a reverb: [`Stage`]s in series, [`Tap`]s (early reflections),
 //!   [`AllPass`]es (diffusers) and an [`Fdn`] of [`Line`]s through a [`Matrix`] with an
 //!   [`Absorption`] each. It says how a reverb decays ([`rt60`](Network::rt60),
 //!   [`is_lossless`](Network::is_lossless)) and how long it rings ([`tail`](Network::tail)) without
 //!   running it. [`Freeverb`], [`FdnReverb`], [`PlateReverb`] and [`SpringReverb`] each give theirs
-//!   (`network`), and a test renders each and compares the decay of the render with the network's.
-//! - [`Absorption`] is Jot's loop filter: from the decay times at DC and at Nyquist (a one-pole), or of
-//!   three bands (a gain and two shelves), it makes each line of an [`FdnReverb`] fall at the same
-//!   rate, whatever its length. [`MaxDecay`] is the longest decay a control may ask for, the ceiling of
-//!   a reverb's tail.
+//!   (`network`).
+//! - [`Absorption`] is the loss in a feedback loop: from the decay times at DC and at Nyquist (a
+//!   one-pole), or of three bands (a gain and two shelves), it makes each line of an [`FdnReverb`]
+//!   fall at the same rate, whatever its length. [`MaxDecay`] is the longest decay a control may ask
+//!   for, which sizes a reverb's tail.
 //! - [`Freeverb`] (eight damped feedback combs and four all-passes a channel), [`FdnReverb`] (a
 //!   feedback delay network of any number of lines through a [`Matrix`]), [`PlateReverb`] (Dattorro's
 //!   figure-eight tank) and [`SpringReverb`] (a dispersive loop) process a [`Block`](tutti_buffers::Block).
@@ -19,30 +23,72 @@
 //!   by the image-source method. [`VelvetNoise`] is a sparse sequence and [`Decorrelator`] a velvet
 //!   filter on each channel.
 //!
-//! **Controls and ramps.** A reverb's controls move on ramps it owns, 20 ms long, and take a step at
-//! the start of each chunk of 32 frames counted from the last reset, so the render is the same for
-//! any cut of the stream into blocks. A control that cannot be asked for is refused at the call with a
-//! named error and the reverb is left as it was; one past its range is held to it.
+//! **Controls and ramps.** Controls change smoothly: a new value is reached over about 20 ms, in
+//! steps every 32 frames. Because the steps are counted from the last reset, not from the start of
+//! each call, the output is the same however the input is split into blocks. A value that can never be
+//! valid (NaN, a decay of zero) returns an error and changes nothing; a value outside the allowed
+//! range is moved to the nearest allowed value. `retarget` sets the target of a control, and
+//! `jump_to_target` skips the ramp so that the reverb starts at its settings.
 //!
-//! **Tail.** Each reverb's `tail` is where its controls are aimed (the longer of the aimed and the
-//! present figure while a ramp moves), erring long. `tail_at(&controls)` is the tail at controls not
-//! yet taken, which a node asks for the longest value of a control it drives: the reverb is untouched,
-//! and it does not fall as a decay rises. `tail_ceiling` is the longest any controls make: the
-//! ceiling a node declares and narrows per block. A lossless loop is [`Tail::Unbounded`], so an
-//! [`FdnReverb`], which takes infinite decays, has [`Tail::Unbounded`] for a ceiling and
-//! [`finite_tail_ceiling`](FdnReverb::finite_tail_ceiling) for the decays it holds to [`MaxDecay`].
+//! **Tail.** [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its
+//! input has gone silent. Each reverb's `tail` may be longer than the true ring-out but never
+//! shorter. `tail_at(&controls)` returns the tail the reverb would have at those controls without
+//! changing it; it never gets shorter when a decay is made longer, so the largest value of a control
+//! that you might later use gives the longest tail. `tail_ceiling` is the longest tail any controls
+//! make. A lossless loop is [`Tail::Unbounded`], so an [`FdnReverb`], which takes infinite decays,
+//! has [`Tail::Unbounded`] for a ceiling and [`finite_tail_ceiling`](FdnReverb::finite_tail_ceiling)
+//! for the decays it holds to [`MaxDecay`].
 //!
-//! **Features of a node.** What a node adds in front of or behind a reverb (the pre-delay, the stereo
-//! width, the wet level) is the node's: a [`Delay`](tutti_dsp_delay_line::Delay) before it, a
-//! mid/side gain after it. What changes what [`process`](FdnReverb::process) reads is the reverb's: the
+//! **What is not in the reverbs.** A pre-delay, a stereo width control and a wet/dry level are not
+//! part of any reverb here; add them around it (a [`Delay`](tutti_dsp_delay_line::Delay) before, a
+//! mid/side gain after). What changes what [`process`](FdnReverb::process) reads is the reverb's: the
 //! three decay bands, the size, the diffusion and the modulation of [`FdnReverb`], and the diffusion
 //! and the modulation of [`PlateReverb`].
 //!
-//! **Non-finite values.** A NaN or an infinity that reaches a loop is passed on in the block that
-//! wrote it and the loop is reset after that block; early reflections and the decorrelator have no loop
-//! and the value leaves after their longest delay.
+//! **Non-finite and denormal values.** A NaN or an infinity that reaches a loop is passed on in the
+//! block that wrote it and the loop is reset after that block; early reflections and the decorrelator
+//! have no loop and the value leaves after their longest delay. A loop decays through the `f32`
+//! subnormals, so the caller wraps the render in flush-to-zero, as the delay-line crate says.
 //!
 //! The crate is `no_std` and uses `alloc` for the lines.
+//!
+//! # Examples
+//!
+//! Eight lines through a Householder matrix at 48 kHz, with 3 s of decay at DC, 1.5 s in the mid band
+//! and 0.6 s at Nyquist:
+//!
+//! ```
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
+//! use tutti_units::{SampleRate, Seconds};
+//!
+//! let rate = SampleRate::HZ_48000;
+//! let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+//! reverb
+//!     .retarget(&FdnControls {
+//!         low: Seconds::new(3.0),
+//!         mid: Seconds::new(1.5),
+//!         high: Seconds::new(0.6),
+//!         ..FdnControls::DEFAULT
+//!     })
+//!     .unwrap();
+//! reverb.jump_to_target();
+//!
+//! let mut input = [0.0f32; 4_800];
+//! input[0] = 1.0;
+//! let mut output = [0.0f32; 2 * 4_800];
+//! let mut block = Block::new(
+//!     Planes::mono(&input),
+//!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+//! )
+//! .unwrap();
+//! reverb.process(&mut block).unwrap();
+//!
+//! // The network says the decay asked for, and the tail covers the ring-out.
+//! let [dc, nyquist] = reverb.network().rt60();
+//! assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
+//! assert!(reverb.tail().samples().is_some());
+//! ```
 //!
 //! [`Tail::Unbounded`]: tutti_units::Tail::Unbounded
 #![forbid(unsafe_code)]
@@ -66,7 +112,6 @@ mod spring_reverb;
 mod velvet;
 
 pub use absorption::{Absorption, AbsorptionError};
-pub use chunk::CHUNK;
 pub use decorrelator::Decorrelator;
 pub use early_reflections::{EarlyReflections, EarlyReflectionsError, MAX_TAP_DELAY};
 pub use fdn_reverb::{FdnControlError, FdnControls, FdnError, FdnLayout, FdnReverb, MAX_LINES};
@@ -75,7 +120,7 @@ pub use matrix::{Matrix, MatrixError};
 pub use max_decay::MaxDecay;
 pub use network::{AllPass, Fdn, Line, Network, Stage, Tap};
 pub use plate_reverb::{PlateControls, PlateError, PlateLayout, PlateReverb};
-pub use shoebox::{ReflectionOrder, ShoeboxError, ShoeboxRoom, Wall};
+pub use shoebox::{Axis, Position, ReflectionOrder, ShoeboxError, ShoeboxRoom, Wall};
 pub use spring_reverb::{
     MAX_STAGES, SpringControlError, SpringControls, SpringError, SpringLayout, SpringReverb,
 };

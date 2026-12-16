@@ -1,4 +1,5 @@
 use super::*;
+use crate::{ChannelTimesError, NoteTimesError};
 use tutti_buffers::MAX_CHANNELS;
 use tutti_music::NoteValue;
 use tutti_units::{Amplitude, Gain};
@@ -205,23 +206,21 @@ fn channel_times_refuse_what_is_not_a_time_and_what_does_not_fit() {
     let layout = |n| DelayLayout::new(width(n), max_delay(1.0));
     assert_eq!(
         layout(2).with_times(times),
-        Err(ChannelTimesError::Length {
+        Err(DelayLayoutError::TimesLength {
             width: 2,
             expected: 1,
             got: 2
-        }
-        .into())
+        })
     );
     assert_eq!(layout(3).with_times(times).unwrap().times(), &times);
     let past = ChannelTimes::try_from(&[s(1.5)][..]).unwrap();
     assert_eq!(
         layout(2).with_times(past),
-        Err(ChannelTimesError::Past {
+        Err(DelayLayoutError::TimePast {
             channel: 1,
             time: s(1.5),
             max: s(1.0)
-        }
-        .into())
+        })
     );
     // A time exactly the longest is a time.
     assert!(
@@ -249,12 +248,12 @@ fn note_times_fit_the_width_they_are_built_for() {
     let both = NoteTimes::try_from(&[quarter, half][..]).unwrap();
     assert_eq!(both.notes(), &[quarter, half]);
     assert_eq!((both.of_channel(0), both.of_channel(1)), (quarter, half));
-    let all = NoteTimes::all(half);
+    let all = NoteTimes::linked(half);
     assert_eq!((all.of_channel(0), all.of_channel(7)), (half, half));
     let layout = |n| DelayLayout::new(width(n), max_delay(1.0));
     assert_eq!(
         layout(3).with_notes(both),
-        Err(NoteTimesError::Length { width: 3, got: 2 }.into())
+        Err(DelayLayoutError::NotesLength { width: 3, got: 2 })
     );
     assert_eq!(layout(2).with_notes(both).unwrap().notes(), &both);
     assert!(layout(6).with_notes(all).is_ok());

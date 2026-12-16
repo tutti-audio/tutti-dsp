@@ -19,13 +19,19 @@ use tutti_units::Seconds;
 /// assert!(ChannelTimes::linked().is_linked());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChannelTimes {
-    count: usize,
-    times: [Seconds; MAX_CHANNELS - 1],
-    linked: bool,
+pub struct ChannelTimes(Times);
+
+/// What [`ChannelTimes`] holds: no time of its own, or a time for each channel past the first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Times {
+    Linked,
+    Each {
+        count: usize,
+        times: [Seconds; MAX_CHANNELS - 1],
+    },
 }
 
-/// A refused [`ChannelTimes`], or [`ChannelTimes`] a [`DelayLayout`](crate::DelayLayout) refuses.
+/// Why a [`ChannelTimes`] could not be built.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChannelTimesError {
@@ -37,64 +43,48 @@ pub enum ChannelTimesError {
         /// The time.
         time: Seconds,
     },
-    /// More times than a bus has channels past the first.
-    #[error("{count} channel times: a bus has at most {max} past the first")]
+    /// More times than [`MAX_CHANNELS`] less the first channel.
+    #[error("{count} channel times: at most {max} are supported past the first channel")]
     TooMany {
         /// The times given.
         count: usize,
         /// The most there are room for.
         max: usize,
     },
-    /// Not one time for each channel past the first.
-    #[error("{got} channel times on a {width}-channel delay, which takes {expected}")]
-    Length {
-        /// The channels of the delay.
-        width: usize,
-        /// The times it takes.
-        expected: usize,
-        /// The times given.
-        got: usize,
-    },
-    /// A time past the longest delay.
-    #[error("the time of channel {channel} is {time:?}, past the longest delay {max:?}")]
-    Past {
-        /// The channel, counted from 1.
-        channel: usize,
-        /// The time.
-        time: Seconds,
-        /// The longest delay.
-        max: Seconds,
-    },
 }
 
 impl ChannelTimes {
-    /// Every channel follows the control.
+    /// Returns the times of a delay whose every channel follows the control.
     #[must_use]
     pub const fn linked() -> Self {
-        Self {
-            count: 0,
-            times: [Seconds::ZERO; MAX_CHANNELS - 1],
-            linked: true,
-        }
+        Self(Times::Linked)
     }
 
-    /// Whether every channel follows the control.
+    /// Returns whether every channel follows the control.
     #[must_use]
     pub const fn is_linked(&self) -> bool {
-        self.linked
+        matches!(self.0, Times::Linked)
     }
 
-    /// The times of channels 1 and up, empty when linked.
+    /// Returns the times of channels 1 and up, empty when linked.
     #[must_use]
     pub fn fixed(&self) -> &[Seconds] {
-        &self.times[..self.count]
+        match &self.0 {
+            Times::Linked => &[],
+            Times::Each { count, times } => &times[..*count],
+        }
     }
 }
 
 impl TryFrom<&[Seconds]> for ChannelTimes {
     type Error = ChannelTimesError;
 
-    /// The times of channels 1 and up, each finite and not negative.
+    /// Builds the times of channels 1 and up, each finite and not negative.
+    ///
+    /// # Errors
+    ///
+    /// [`ChannelTimesError::TooMany`] for more than `MAX_CHANNELS - 1` times, and
+    /// [`ChannelTimesError::NotATime`] for a time that is NaN, infinite or negative.
     fn try_from(times: &[Seconds]) -> Result<Self, ChannelTimesError> {
         if times.len() > MAX_CHANNELS - 1 {
             return Err(ChannelTimesError::TooMany {
@@ -112,11 +102,10 @@ impl TryFrom<&[Seconds]> for ChannelTimes {
             }
             all[i] = t;
         }
-        Ok(Self {
+        Ok(Self(Times::Each {
             count: times.len(),
             times: all,
-            linked: false,
-        })
+        }))
     }
 }
 

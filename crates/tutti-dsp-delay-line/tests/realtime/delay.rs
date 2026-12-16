@@ -40,15 +40,17 @@ fn a_delay_processes_and_retargets_without_allocating() {
                 } else {
                     DelaySync::Synced
                 };
-                delay.retarget(
-                    &DelayControls {
-                        sync,
-                        time: Seconds::new(0.05 + f64::from(round % 7) * 0.01),
-                        feedback: Feedback::new(0.5).unwrap(),
-                        cross_feedback: Feedback::new(0.3).unwrap(),
-                    },
-                    Some(Bpm::new(120.0).unwrap()),
-                );
+                let controls = DelayControls {
+                    sync,
+                    time: Seconds::new(0.05 + f64::from(round % 7) * 0.01),
+                    feedback: Feedback::new(0.5).unwrap(),
+                    cross_feedback: Feedback::new(0.3).unwrap(),
+                };
+                let _ = delay.tail_at(&controls);
+                delay.retarget(&controls, Some(Bpm::new(120.0).unwrap()));
+                if round % 50 == 0 {
+                    delay.jump_to_target();
+                }
                 let signals = if round % 3 == 0 {
                     DelaySignals {
                         time: Some(&time),
@@ -64,6 +66,7 @@ fn a_delay_processes_and_retargets_without_allocating() {
                 .unwrap();
                 delay.process(signals, &mut block).unwrap();
                 let _ = delay.tail();
+                let _ = (delay.latency(), delay.width(), delay.rate());
             }
             delay.reset();
         });

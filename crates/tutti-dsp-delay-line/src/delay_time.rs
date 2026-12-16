@@ -6,7 +6,8 @@ use tutti_units::{SampleRate, Seconds, Unit};
 
 use crate::MAX_CAPACITY;
 
-/// A delay time that sizes a line: finite, above zero and at most [`CAP`](Self::CAP).
+/// The longest delay a line is built to hold: a finite time above zero, at most
+/// [`CAP`](Self::CAP).
 ///
 /// [`new`](Self::new) refuses anything else and never clamps: the time becomes an allocation (a line
 /// per channel), so a NaN, a negative span or a finite one of 1e30 seconds must not reach it.
@@ -30,22 +31,21 @@ use crate::MAX_CAPACITY;
 pub struct DelayTime(Seconds);
 
 impl DelayTime {
-    /// The longest time [`new`](Self::new) accepts: 10 s. A line of that length at 192 kHz is 1.92
-    /// million frames of `f32`, so 16 channels hold 123 MB: the cap is what a capacity allocated at a
-    /// device's rate can be.
+    /// The longest time [`new`](Self::new) accepts: 10 s. A line this long at 192 kHz is 1.92
+    /// million frames, which is 7.7 MB per channel as `f32`; 16 channels hold 123 MB.
     pub const CAP: Seconds = Seconds::new(10.0);
 
     /// The longest delay of a delay built without one: 2 s.
     pub const DEFAULT: Self = Self(Seconds::new(2.0));
 
-    /// The frames of a line that holds it at `rate`: `ceil(time * rate)`, from the exact product,
-    /// which is at least one for a time above zero. Saturated at [`MAX_CAPACITY`], over 87 s at
-    /// 192 kHz: a rate no device has must not make an allocation that aborts.
+    /// Returns the number of frames needed to hold this time at `rate`: the time times the rate,
+    /// rounded up (at least 1). Saturated at [`MAX_CAPACITY`], over 87 s at 192 kHz, so a rate no
+    /// device has cannot make an allocation that aborts.
     ///
     /// This is a ceiling that sizes a capacity, not a tuning: a time that is a loop length (a comb's
     /// 25 ms) can land one frame high, because the product of a time and a rate in `f64` can sit just
-    /// above a whole number (0.3 s at 44.1 kHz is 13231). Take a loop length from the tuning in
-    /// frames.
+    /// above a whole number (0.3 s at 44.1 kHz is 13231). To get a loop length in frames, convert from
+    /// the tuning in frames instead of from a time.
     #[must_use]
     pub fn frames(self, rate: SampleRate) -> NonZeroUsize {
         NonZeroUsize::new(self.0.to_samples_ceil(rate).get().min(MAX_CAPACITY.get()))

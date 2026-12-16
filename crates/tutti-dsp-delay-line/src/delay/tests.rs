@@ -646,7 +646,7 @@ fn a_non_finite_input_does_not_latch() {
 /// A mono synced delay of `note` that holds up to four seconds.
 fn synced(note: NoteDuration) -> DelayLayout {
     DelayLayout::new(ChannelCount::MONO, max_delay(4.0))
-        .with_notes(NoteTimes::all(note))
+        .with_notes(NoteTimes::linked(note))
         .unwrap()
 }
 
@@ -957,6 +957,61 @@ fn a_ramp_in_flight_is_the_longer_of_its_two_ends() {
     );
 }
 
+/// A cubic read reaches a frame beyond a linear one, which it adds to every trip of the tail: the echo and
+/// each of the ten trips to the floor at a feedback of one half.
+#[test]
+fn a_cubic_read_adds_a_frame_to_every_trip_of_the_tail() {
+    let c = controls(0.1, 0.5, 0.0);
+    let tail_of = |mode| frames_of(Rig::at(&mono(mode), &c, khz8()).delay.tail());
+    let (linear, cubic) = (
+        tail_of(InterpolationMode::Linear),
+        tail_of(InterpolationMode::CubicHermite),
+    );
+    assert_eq!(cubic - linear, 11);
+}
+
+/// `tail_at` is the tail at the controls it is given, read without taking them: the larger of the
+/// two ends of each ramp, as in flight to them, and it changes nothing.
+#[test]
+fn tail_at_is_the_tail_after_taking_the_controls_and_changes_nothing() {
+    let layout = mono(InterpolationMode::Linear);
+    let (long, short) = (controls(0.1, 0.9, 0.0), controls(0.01, 0.2, 0.0));
+    let mut rig = Rig::at(&layout, &short, khz8());
+    let at_rest = rig.delay.tail();
+    assert_eq!(frames_of(at_rest), analytic_tail(0.2, 80));
+    // Asked of the long setting, the tail is the long one's, whether or not it is taken.
+    let asked = rig.delay.tail_at(&long);
+    assert_eq!(frames_of(asked), analytic_tail(0.9, 800));
+    assert_eq!(
+        rig.delay.tail(),
+        at_rest,
+        "asking leaves the delay as it was"
+    );
+    rig.retarget(&long);
+    assert_eq!(rig.delay.tail(), asked);
+    rig.delay.jump_to_target();
+    // At rest on the long setting, asked of the short one, the ramp would be leaving the long end.
+    assert_eq!(
+        frames_of(rig.delay.tail_at(&short)),
+        analytic_tail(0.9, 800)
+    );
+    // A synced delay is the longest the line holds, at any tempo.
+    let synced = DelayControls {
+        sync: DelaySync::Synced,
+        ..short
+    };
+    assert_eq!(
+        frames_of(rig.delay.tail_at(&synced)),
+        analytic_tail(0.9, 8_000)
+    );
+    // A routing of none leaves the cross-feedback out of the figure.
+    let rig = Rig::at(&stereo_apart(0.1), &short, khz8());
+    assert_eq!(
+        frames_of(rig.delay.tail_at(&controls(0.1, 0.5, 0.9))),
+        analytic_tail(0.5, 800)
+    );
+}
+
 /// A synced delay's time is its note at a tempo that moves between blocks with no control moving, so
 /// its tail is the longest the line holds: 4 s of line at 8 kHz is 32000 frames.
 #[test]
@@ -1091,7 +1146,7 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
 #[test]
 fn a_note_longer_than_the_line_reads_as_the_longest() {
     let layout = DelayLayout::new(ChannelCount::MONO, max_delay(1.0))
-        .with_notes(NoteTimes::all(NoteDuration::new(NoteValue::WHOLE)))
+        .with_notes(NoteTimes::linked(NoteDuration::new(NoteValue::WHOLE)))
         .unwrap();
     // A whole note at 60 bpm is 4 s on a 1 s line.
     let rig = synced_at(&layout, bpm(60.0));

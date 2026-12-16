@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::DelayLine;
-use tutti_units::{Latency, SampleRate, Samples, Tail};
+use tutti_units::{Latency, Real, SampleRate, Samples, Tail};
 
 use crate::{VelvetDensity, VelvetLength, VelvetNoise, VelvetNoiseError};
 use rand_core::{Rng, SeedableRng};
@@ -18,9 +18,11 @@ struct Channel<F> {
     taps: Box<[(Samples, F)]>,
 }
 
-/// A velvet-noise decorrelator of any width (Alary, Politis and Valimaki, "Velvet-Noise
-/// Decorrelator", 2017): a sparse FIR on each channel whose taps are a [`VelvetNoise`] sequence under
-/// a decaying envelope, so a mono signal heard through all the channels is heard as a diffuse source.
+/// Makes the channels of a signal less alike, by filtering each channel with its own sparse random
+/// filter. A mono signal fed through all the channels becomes a diffuse source.
+///
+/// After Alary, Politis and Valimaki, "Velvet-Noise Decorrelator" (2017): a sparse FIR on each
+/// channel whose taps are a [`VelvetNoise`] sequence under a decaying envelope.
 ///
 /// Tap `k` is `s_k e(m_k)` at the position `m_k`, with `e` falling 60 dB over the length, scaled by
 /// `1 / sqrt(sum e(m_k)^2)` so that white noise keeps its power: the energy gain `sum h^2` of a
@@ -57,6 +59,9 @@ struct Channel<F> {
 /// )
 /// .unwrap();
 /// decorrelator.process(&mut block).unwrap();
+/// // The two channels are filtered differently, so a mono input comes out different on each.
+/// assert_ne!(output[..64], output[64..]);
+/// assert!(decorrelator.tail().samples().is_some());
 /// ```
 #[derive(Clone, Debug)]
 pub struct Decorrelator<F> {
@@ -67,7 +72,11 @@ pub struct Decorrelator<F> {
 }
 
 impl<F: Float> Decorrelator<F> {
-    /// A decorrelator of `width` channels at `rate`. Allocates.
+    /// Creates a decorrelator of `width` channels.
+    ///
+    /// Each channel gets its own velvet-noise filter of `length` at `density` impulses per second (for
+    /// sample rate `rate`); `seed` selects the random sequences, and the same seed gives the same
+    /// filters. Allocates, so call it when setting up and not from a real-time audio callback.
     ///
     /// # Errors
     ///
@@ -88,9 +97,10 @@ impl<F: Float> Decorrelator<F> {
             .iter()
             .map(|s| {
                 // The envelope falls 60 dB over the length: `10^(-3 m / frames)`.
-                let envelope = |m: Samples| libm::pow(10.0, -3.0 * m.get() as f64 / frames);
+                let envelope =
+                    |m: Samples| <f64 as Real>::powf(10.0, -3.0 * m.get() as f64 / frames);
                 let norm = 1.0
-                    / libm::sqrt(
+                    / <f64 as Real>::sqrt(
                         s.pulses()
                             .iter()
                             .map(|p| {
@@ -149,7 +159,7 @@ impl<F: Float> Decorrelator<F> {
         }
     }
 
-    /// Back to silence. No allocation.
+    /// Back to silence.
     pub fn reset(&mut self) {
         for channel in &mut self.channels {
             channel.line.reset();

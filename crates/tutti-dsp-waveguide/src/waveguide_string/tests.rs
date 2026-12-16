@@ -79,7 +79,10 @@ fn the_pickup_response_is_the_transfer_function_of_the_rails() {
     for (f0, rate, excitation, pickup) in cases {
         let c = controls(f0, 0.4, excitation, pickup);
         let mut s = string(&c, rate);
-        let (e, p) = s.taps();
+        let StringTaps {
+            excitation: e,
+            pickup: p,
+        } = s.taps();
         let m = s.tuning().whole().get() / 2;
         let rho = s.loop_gain().get();
         let g = s.tuning().coefficient().get();
@@ -194,7 +197,7 @@ fn the_pitch_and_the_positions_are_held() {
     // 49 kHz at 500 Hz: rails of 48.
     let at = |x: f64, y: f64| {
         let s = string(&controls(500.0, 1.0, x, y), 49_000.0);
-        (s.taps().0.get(), s.taps().1.get())
+        (s.taps().excitation.get(), s.taps().pickup.get())
     };
     assert_eq!(at(0.2, 0.33), (10, 16));
     assert_eq!(at(0.0, 0.0), (1, 1));
@@ -345,7 +348,10 @@ fn a_new_string_has_a_220_hz_loop_that_falls_60_db_in_two_seconds() {
     let fall = s.loop_gain().get().powf(2.0 * rate / period);
     assert!((fall / 1e-3 - 1.0).abs() < 1e-9, "{fall}");
     let rail = (t.whole().get() / 2) as f64;
-    let (excite, pick) = s.taps();
+    let StringTaps {
+        excitation: excite,
+        pickup: pick,
+    } = s.taps();
     assert!(
         (excite.get() as f64 - rail / 5.0).abs() <= 0.5,
         "{excite:?}"

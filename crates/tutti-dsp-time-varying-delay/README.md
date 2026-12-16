@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
 
-Time-varying delay effects (Julius O. Smith, *Physical Audio Signal Processing*, chapter 5).
+Flanger, chorus, vibrato and phaser effects: a delay line read at a delay that an oscillator sweeps, and a chain of swept all-pass filters.
 
 `ModulatedDelay` is a delay line of any width read at a delay an LFO sweeps, with recirculation. Flanging, chorus and vibrato are one structure with different numbers, so they are values of `Sweep` (`Sweep::FLANGER`, `Sweep::CHORUS`, `Sweep::vibrato`) and not types. `Phaser` is a chain of first-order all-pass sections whose break frequency an LFO sweeps across a `SweepRange`, with recirculation. Both output the wet signal: the sum with the direct signal, which makes the notches, is the caller's mix. A delay that the caller moves is held to `DELAY_SLEW`, because a moving delay is a pitch bend; the sweep's own moves are the effect and are read in closed form, so any cut of the stream into blocks renders the same bits. A NaN or an infinity that reaches a channel is dropped with it after the block that wrote it.
 

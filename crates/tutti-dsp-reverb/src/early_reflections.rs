@@ -10,7 +10,7 @@ use tutti_units::{Latency, ReadPosition, SampleSpan, Samples, Tail};
 use crate::Tap;
 use crate::chunk::{CHUNK, mix_down};
 
-/// The longest tap a stage holds, in frames: ten seconds at 192 kHz.
+/// The longest delay a tap may have: 1,920,000 frames (10 s at 192 kHz).
 pub const MAX_TAP_DELAY: Samples = Samples::new(1_920_000);
 
 /// Why a set of taps cannot be realized.
@@ -31,7 +31,7 @@ pub enum EarlyReflectionsError {
         /// The channel it names.
         channel: usize,
     },
-    /// A tap is later than the longest delay a stage holds.
+    /// A tap is later than the longest delay a stage allows.
     #[error("tap {index} is {delay} frames late, past the longest delay ({longest})")]
     Delay {
         /// The tap's place in the list.
@@ -51,19 +51,20 @@ struct Reflection<F> {
     channel: usize,
 }
 
-/// A sum of delayed, scaled copies of one signal, each tap `g z^-d` on an output channel:
-/// `y_c[n] = sum over the taps t of channel c of g_t x[n - d_t]`, where `x` is the mean of the
-/// input's channels. There is no feedback and no direct term unless a tap sits at delay zero, so the
+/// A set of delayed, scaled copies of the input (echoes), each sent to an output channel.
+///
+/// Each tap is `g z^-d` on an output channel: `y_c[n] = sum over the taps t of channel c of g_t x[n -
+/// d_t]`, where `x` is the mean of the input's channels. There is no feedback and no direct term unless a tap sits at delay zero, so the
 /// response is finite, `d_max` frames long. A whole delay reads one frame of the line; a fractional one
 /// is the linear blend of the two frames around it, so an impulse puts `g (1 - f)` at `floor(d)` and
 /// `g f` one frame later, `f` the fraction of the delay (PASP, "Delay-Line Interpolation").
 ///
 /// The stage has one output channel more than the highest a [`Tap`] feeds. Early reflections are the
 /// first sound of a room: [`ShoeboxRoom`](crate::ShoeboxRoom) makes the taps of a rectangular one. A
-/// NaN or an infinity in the input is passed on to the taps it reaches and leaves the line after
-/// `d_max` frames: the stage has no loop to latch it.
+/// NaN or an infinity in the input affects the output only for `d_max` frames, since there is no
+/// feedback.
 ///
-/// Everything is allocated in [`new`](Self::new).
+/// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// # Examples
 ///
@@ -98,7 +99,8 @@ pub struct EarlyReflections<F> {
 }
 
 impl<F: Float> EarlyReflections<F> {
-    /// The stage `taps` describe. Allocates the line and the tap list.
+    /// Creates the stage with these `taps`. Allocates the line and the tap list, so call it when
+    /// setting up and not from a real-time audio callback.
     ///
     /// # Errors
     ///
@@ -142,7 +144,7 @@ impl<F: Float> EarlyReflections<F> {
 
     /// The channels it outputs: one more than the highest a tap feeds.
     #[must_use]
-    pub fn channels(&self) -> ChannelCount {
+    pub fn width(&self) -> ChannelCount {
         self.channels
     }
 
@@ -162,27 +164,28 @@ impl<F: Float> EarlyReflections<F> {
         }
     }
 
-    /// Back to silence. No allocation.
+    /// Back to silence.
     pub fn reset(&mut self) {
         self.line.reset();
     }
 
     /// Runs the mean of the block's input channels through the taps: each output channel is the sum
-    /// of the taps that feed it, and a channel no tap feeds is silent. No allocation.
+    /// of the taps that feed it, and a channel no tap feeds is silent.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch::Output`] when the block's output is not [`channels`](Self::channels) wide.
+    /// [`BlockMismatch::Output`] when the block's output is not [`width`](Self::width) wide.
     /// Nothing is processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_output(self.channels)?;
         let frames = block.frames().get();
-        let (input, mut output) = block.split();
-        let scale = F::from_design(1.0 / input.channels().count().max(1) as f64);
-        let mut mean = [F::ZERO; CHUNK];
+        let scale = F::from_design(1.0 / block.input().channels().count().max(1) as f64);
         for start in (0..frames).step_by(CHUNK) {
-            let run = CHUNK.min(frames - start);
-            mix_down(&input, start, scale, &mut mean[..run]);
+            let mut part = block.slice_mut(start..(start + CHUNK).min(frames));
+            let (input, mut output) = part.split();
+            let run = input.frames().get();
+            let mut mean = [F::ZERO; CHUNK];
+            mix_down(&input, scale, &mut mean[..run]);
             for (i, &x) in mean[..run].iter().enumerate() {
                 self.line.push(x);
                 let mut sum = [F::ZERO; MAX_CHANNELS];
@@ -190,7 +193,7 @@ impl<F: Float> EarlyReflections<F> {
                     sum[t.channel] += t.gain * self.line.read(t.delay, InterpolationMode::Linear);
                 }
                 for (c, &s) in sum.iter().enumerate().take(self.channels.count()) {
-                    output.plane_mut(c)[start + i] = s;
+                    output.plane_mut(c)[i] = s;
                 }
             }
         }

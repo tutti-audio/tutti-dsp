@@ -18,13 +18,13 @@ workspace = true
 # `Hz`, `Seconds`, `SampleRate`, `AllPassCoefficient`, `PerTripDecay`, `Normalized`, `Tail` and
 # `Real`: the controls of a string and the float math it is generic over.
 tutti-units.workspace = true
-# `DelayLine` (the loop's whole delay and the rails), `DelayFilter` (the tuning all-pass) and
-# `MAX_CAPACITY` (the longest loop a lowest pitch may ask for).
+# `DelayLine` (the loop's whole delay and the rails), `DelayFilter` (the tuning all-pass),
+# `loop_gain` (the gain a decay time makes) and `MAX_CAPACITY` (the longest loop a lowest pitch may
+# ask for).
 tutti-dsp-delay-line.workspace = true
-# `FirstOrder`, the two-point average of the loss filter, and `ring`, the trips a decay takes to
-# fall to the tail floor.
+# `FirstOrder`, the two-point average of the loss filter.
 tutti-dsp-section.workspace = true
-# `TAIL_FLOOR`, the level a tail is measured to.
+# `TAIL_FLOOR`, the level a tail is measured to, linked from the `tail` docs.
 tutti-dsp-lti.workspace = true
 
 [dev-dependencies]

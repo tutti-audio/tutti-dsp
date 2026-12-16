@@ -1,8 +1,18 @@
-//! Delay lines, as in Julius O. Smith, *Physical Audio Signal Processing* (chapter 2, "Delay
-//! Lines", "Comb Filters", "Allpass Filters"; chapter 4, "Delay-Line Interpolation").
+//! Delay lines and the effects built from them: an interpolating delay line, comb and all-pass
+//! filters, and a multi-channel feedback delay.
+//!
+//! After Julius O. Smith, *Physical Audio Signal Processing* ("Delay Lines", "Comb Filters",
+//! "Allpass Filters", "Delay-Line Interpolation"), cited as *PASP* and found at
+//! <https://ccrma.stanford.edu/~jos/pasp/>. A *frame* is one sample of every channel.
+//! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
+//! gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever and `Tail::None` is
+//! none. Every `tail` here may be longer than the true ring-out but never shorter, and
+//! `tail_at(&controls)` is what `tail` would return after `retarget` with those controls.
+//! `retarget` sets the target of a control, which is reached by a ramp over the `steps` frames
+//! the processor was built with, and `jump_to_target` skips the ramp.
 //!
 //! - [`DelayLine`] stores the last frames of a signal and reads any of them back, at a whole or
-//!   fractional delay, as an [`InterpolationMode`] says. Its origin is the frame pushed last, and
+//!   fractional delay, as an [`InterpolationMode`] says. Delay 0 is the frame pushed last, and
 //!   its capacity is fixed when it is built.
 //! - [`DelayFilter`] is a comb ([`CombForm`]) or a Schroeder all-pass ([`AllPassForm`]) on one line:
 //!   the loop `v[n] = x[n] + g v[n - D]` that their outputs are read from. The feedback comb's loop
@@ -13,34 +23,38 @@
 //!   [`NoteTimes`], a [`FeedbackRouting`] between the channels, and [`DelaySignals`] that drive the
 //!   time and the feedback of every frame. [`DelayLayout`] is what it is built to, [`DelayTime`] the
 //!   longest delay it holds, and [`DELAY_SLEW`] the speed at which a delay time may move.
+//! - [`loop_gain`] is the gain per trip that makes a loop fall 60 dB in a given time, and
+//!   [`echo_train`] is how long a loop of a given gain rings.
 //!
-//! A line is sized when it is built and nothing after that allocates or grows. A filter or a delay
-//! whose loop a NaN or an infinity reached is reset after the block that wrote it (the line asks
-//! [`is_finite`](DelayLine::is_finite) of one accumulated sum, and does not scan itself).
+//! Only the constructors allocate; every other method is allocation-free and safe to call from a
+//! real-time audio callback. A filter or a delay whose loop a NaN or an infinity reached is reset
+//! after the block that wrote it (the line asks [`is_finite`](DelayLine::is_finite) of one
+//! accumulated sum, and does not scan itself).
 //!
-//! **A length of frames.** A span of frames is [`Samples`](tutti_units::Samples). A length where zero
-//! is wrong, a loop of `D >= 1` frames, is a `NonZeroUsize` until `tutti-units` has a non-zero span,
-//! and a getter answers the type its constructor takes: [`DelayLine::new`] takes `Samples` (a
-//! capacity of 0 holds delay 0), [`DelayFilter::comb`], [`DelayFilter::allpass`] and [`Comb::new`]
-//! take a `NonZeroUsize`, and [`DelayFilter::delay`] and [`Comb::delay`] return one. A capacity is
-//! at most [`MAX_CAPACITY`] frames: [`DelayLine::new`] saturates to it and
+//! **Lengths.** A span of frames is [`Samples`](tutti_units::Samples), and zero is valid: a
+//! [`DelayLine::new`] capacity of 0 holds delay 0 only. A loop of `D >= 1` frames, where zero is
+//! wrong, is a `NonZeroUsize`: [`DelayFilter::comb`], [`DelayFilter::allpass`] and [`Comb::new`]
+//! take one, and [`DelayFilter::delay`] and [`Comb::delay`] return one. A capacity is at most
+//! [`MAX_CAPACITY`] frames: [`DelayLine::new`] saturates to it and
 //! [`capacity`](DelayLine::capacity) reports what was built.
 //!
-//! **A loop of `D` frames** is a line of capacity `D - 1`, the feedback tap read at `D - 1` before the
-//! push ([`DelayLine::loop_tap`]) and the output read at `D` after it, so the period is `D`.
-//! [`DelayLine::tick`] is that for one feedback gain; a feedback matrix or a filter in the loop is
-//! `loop_tap`, `push` and `read` composed by the caller. A waveguide's fine tuning is
-//! `DelayFilter::allpass(AllPassForm::Lattice, NonZeroUsize::MIN, g)` in series with a whole delay:
-//! all-pass interpolation is stateful (it keeps the previous output), so it is not a read mode of
-//! the `&self` [`DelayLine::read`], and PASP recommends it for a fixed tuning, not for modulation.
-//! [`DelayTime::frames`] is a ceiling that sizes a capacity, not a tuning. A wave injected at a point
-//! along a line is [`DelayLine::add`].
+//! **A loop of `D` frames.** The feedback tap is read at `D - 1` before the push
+//! ([`DelayLine::loop_tap`]) and the output at `D` after it, so the period is `D`. A line of
+//! capacity `D` runs [`DelayLine::tick`], which is that for one feedback gain. A [`DelayFilter`]
+//! reads its output before the push, the same frame, so its line has capacity `D - 1`. A feedback
+//! matrix or a filter in the loop is `loop_tap`, `push` and `read` composed by the caller. A
+//! waveguide's fine tuning is `DelayFilter::allpass(AllPassForm::Lattice, NonZeroUsize::MIN, g)`
+//! in series with a whole delay: all-pass interpolation is stateful (it keeps the previous
+//! output), so it is not a read mode of the `&self` [`DelayLine::read`], and PASP recommends it for
+//! a fixed tuning, not for modulation. [`DelayTime::frames`] is a ceiling that sizes a capacity,
+//! not a tuning. A wave injected at a point along a line is [`DelayLine::add`].
 //!
 //! **Non-finite and denormal values.** [`DelayLine::is_finite`] is `false` once a NaN or an infinity
 //! has entered since the last reset, and stays so while the value circulates or not: a feedforward
 //! consumer, which does not recirculate, does not reset on it. An `f32` line in a decaying loop
 //! runs through the subnormals on its way to zero (a feedback comb of `D = 100` at gain 0.9 produced
-//! 1170 subnormal outputs after an impulse), so the caller wraps the render in flush-to-zero.
+//! 1170 subnormal outputs after an impulse), so the caller wraps the render in flush-to-zero. The
+//! other crates of this family leave the same wrapping to the caller.
 //!
 //! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
 //!
@@ -87,6 +101,7 @@ mod sync;
 #[cfg(test)]
 mod testing;
 mod times;
+mod trip_gain;
 
 pub use comb::Comb;
 pub use delay::{Delay, DelaySignals};
@@ -99,6 +114,7 @@ pub use ring_out::{echo_train, echo_train_smooth, echo_train_spread};
 pub use routing::{FeedbackRouting, FeedbackRoutingError};
 pub use sync::DelaySync;
 pub use times::{ChannelTimes, ChannelTimesError};
+pub use trip_gain::loop_gain;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

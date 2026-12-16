@@ -7,12 +7,10 @@ use super::*;
 const RATE: SampleRate = SampleRate::HZ_48000;
 
 fn layout(stages: usize, length: f64, width: usize) -> SpringLayout {
-    SpringLayout {
-        width: ChannelCount::clamped(width),
-        stages,
-        length: Seconds::new(length),
-        max_decay: MaxDecay::DEFAULT,
-    }
+    SpringLayout::DEFAULT
+        .with_width(ChannelCount::clamped(width))
+        .with_stages(stages)
+        .with_length(Seconds::new(length))
 }
 
 fn controls(decay: f64, tone: f64, dispersion: f64) -> SpringControls {
@@ -253,6 +251,24 @@ fn channels_are_independent_blocks_do_not_matter_and_nan_does_not_latch() {
     }
 }
 
+/// A NaN that is still in the loop's line at the end of the block (it entered within one loop delay of
+/// the end) is dropped with the line: the next block, silent, is silent, as a fresh reverb's is.
+#[test]
+fn a_non_finite_value_still_in_the_line_at_the_end_of_a_block_is_reset() {
+    let l = layout(20, 0.01, 1);
+    for bad in [f32::NAN, f32::INFINITY] {
+        let mut s = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut dirty = vec![0.0f32; 900];
+        dirty[895] = bad;
+        run(&mut s, &dirty, 900);
+        let after = run(&mut s, &vec![0.0f32; 900], 900);
+        let mut fresh = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let reference = run(&mut fresh, &vec![0.0f32; 900], 900);
+        assert!(after[0].iter().all(|y| y.is_finite()), "{bad}");
+        assert_eq!(after, reference, "{bad}");
+    }
+}
+
 /// What cannot be built or asked is refused by name, and a block of another width is refused whole.
 #[test]
 fn what_cannot_be_asked_or_built_is_refused() {
@@ -361,4 +377,28 @@ fn tail_at_is_the_tail_after_the_controls_settle() {
         run(&mut s, &both, 300)
     };
     assert_eq!(moving(true), moving(false));
+}
+
+/// The tail never falls as a control that lengthens the trip rises: with a long decay and a short loop
+/// the figure is on the falling side of its curve, where a longer trip alone would give a shorter tail,
+/// and the figure of the shortest trip (no dispersion, no tone) holds it up.
+#[test]
+fn the_tail_does_not_fall_as_the_dispersion_rises() {
+    let l = layout(5, 0.01, 1);
+    for decay in [4.0, 8.0] {
+        let spring = build::<f64>(&l, RATE, &controls(decay, 100_000.0, 0.0));
+        let tail_at = |dispersion: f64| {
+            let t = spring.tail_at(&controls(decay, 100_000.0, dispersion));
+            t.samples().map(|s| s.get()).unwrap()
+        };
+        let mut last = tail_at(0.0);
+        for step in 1..=10 {
+            let now = tail_at(f64::from(step) / 10.0);
+            assert!(
+                now >= last,
+                "decay {decay}, dispersion {step}/10: {now} < {last}"
+            );
+            last = now;
+        }
+    }
 }

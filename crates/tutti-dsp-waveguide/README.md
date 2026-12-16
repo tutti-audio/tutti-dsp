@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
 
-Strings as digital waveguides (Julius O. Smith, *Physical Audio Signal Processing*, chapter 6), tuned by an all-pass (Jaffe and Smith, "Extensions of the Karplus-Strong Plucked-String Algorithm").
+String models: the Karplus-Strong plucked string and a two-wave digital waveguide string, tuned to a given pitch. Based on Julius O. Smith, *Physical Audio Signal Processing*, and on Jaffe and Smith, "Extensions of the Karplus-Strong Plucked-String Algorithm".
 
 `KarplusStrong` is the plucked string of Karplus and Strong: a delay loop with a two-point-average loss filter, excited by the signal summed into it. `WaveguideString` is a string as two traveling waves between two reflecting ends, excited and read at a position along it. Both are tuned so that the loop is `fs / f0` frames long at the fundamental: the whole delay, the half frame of the average and the phase delay of a first-order all-pass add up to it. `LowestPitch` sizes the lines, and a loop never asks for more than the longest line.
 

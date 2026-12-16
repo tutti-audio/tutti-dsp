@@ -11,10 +11,12 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
     let mut block = [0.0f32; 256];
     assert_no_alloc(|| {
         for round in 0..200 {
-            string.retarget(&KarplusStrongControls {
+            let controls = KarplusStrongControls {
                 frequency: Hz::new(if round % 2 == 0 { 110.0 } else { 7_000.0 }),
                 decay: Seconds::new(1.0),
-            });
+            };
+            let _ = string.tail_at(&controls);
+            string.retarget(&controls);
             // A pluck: a burst on the string that is still ringing.
             for (i, x) in block.iter_mut().enumerate() {
                 *x = if i < 64 {
@@ -27,7 +29,7 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
                 block[3] = f32::NAN;
             }
             string.process(&mut block);
-            let _ = string.tail();
+            let _ = (string.tail(), string.tuning(), string.loop_gain());
             let _ = string.tick(0.5);
         }
         string.reset();

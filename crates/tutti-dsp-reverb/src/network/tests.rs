@@ -106,7 +106,7 @@ fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
     let train = |d: usize| Samples::new(11 * (d + 2));
     let want = train(556) + train(441);
     assert_eq!(network(vec![chain.clone()]).tail(), Tail::Finite(want));
-    let combs = Stage::Fdn(fdn(Matrix::Diagonal, 2.0, 2.0));
+    let combs = Stage::Fdn(fdn(Matrix::Identity, 2.0, 2.0));
     let Tail::Finite(ring) = network(vec![combs.clone()]).tail() else {
         panic!("finite")
     };
@@ -125,9 +125,9 @@ fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
 #[test]
 fn a_matrix_that_does_not_fit_its_lines_is_refused() {
     let mut f = fdn(Matrix::Hadamard, 1.0, 1.0);
-    assert_eq!(f.check(), Ok(()));
+    assert_eq!(f.validate(), Ok(()));
     f.lines.pop();
-    assert_eq!(f.check(), Err(MatrixError::NotPowerOfTwo(3)));
+    assert_eq!(f.validate(), Err(MatrixError::NotPowerOfTwo(3)));
 }
 
 /// Every trip is as long as the line, the excursion of a modulated line, the delay of a processor in the
@@ -138,7 +138,7 @@ fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
     let gain = PerTripDecay::new(0.5).unwrap();
     let line = Line::new(frames(1_000), Absorption::new(gain, 0.0).unwrap());
     let comb = |line: Line, delay: usize| {
-        Fdn::new(vec![line], Matrix::Diagonal).with_loop_delay(Samples::new(delay))
+        Fdn::new(vec![line], Matrix::Identity).with_loop_delay(Samples::new(delay))
     };
     let train = |trip: usize| Tail::Finite(echo_train(trip, 0.5));
     assert_eq!(comb(line, 0).tail(), train(1_000));
@@ -166,7 +166,7 @@ fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
     assert!(b.get() >= a.get() + 300);
     let lossless = Fdn::new(
         vec![Line::new(frames(1_000), Absorption::LOSSLESS)],
-        Matrix::Diagonal,
+        Matrix::Identity,
     );
     assert_eq!(
         lossless.with_loop_delay(Samples::new(500)).tail(),

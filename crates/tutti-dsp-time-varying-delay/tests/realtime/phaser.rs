@@ -28,18 +28,21 @@ fn a_phaser_runs_without_allocating() {
     let mut output = [0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {
         for round in 0..200 {
-            phaser.retarget(&PhaserControls {
+            let controls = PhaserControls {
                 rate: Hz::new(0.5 + f64::from(round % 7)),
                 depth: Normalized::new(f64::from(round % 5) * 0.25).unwrap(),
                 feedback: Feedback::new(0.1 + f64::from(round % 8) * 0.1).unwrap(),
-            });
+            };
+            let _ = phaser.tail_at(&controls);
+            phaser.retarget(&controls);
             let mut block = Block::new(
                 Planes::new(&input, ChannelCount::STEREO).unwrap(),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
             )
             .unwrap();
             phaser.process(&mut block).unwrap();
-            let _ = phaser.tail();
+            let _ = (phaser.tail(), phaser.tail_ceiling(Feedback::MAX_STABLE));
+            let _ = (phaser.latency(), phaser.width(), phaser.stages());
         }
         phaser.jump_to_target();
         phaser.reset();

@@ -1,14 +1,12 @@
-//! What the two strings share: the lowest pitch that sizes them, the tuning of a loop to its
-//! period, and the loop gain of a decay time.
+//! What the two strings share: the lowest pitch that sizes them and the tuning of a loop to its
+//! period.
 
-use core::f64::consts::{LN_10, TAU};
+use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::MAX_CAPACITY;
 use tutti_dsp_section::FirstOrder;
-use tutti_units::{
-    AllPassCoefficient, Hz, PerTripDecay, Real, SampleRate, SampleSpan, Seconds, Unit,
-};
+use tutti_units::{AllPassCoefficient, Hz, Real, SampleRate, SampleSpan, Unit};
 
 /// The lowest pitch a string plays: finite and at least 1 Hz.
 ///
@@ -53,16 +51,34 @@ impl Default for LowestPitch {
     }
 }
 
-/// How a loop of one period is split into whole frames of delay line, the fixed delay of its loss
-/// filter and a first-order all-pass that supplies the rest (Jaffe and Smith, "Extensions of the
-/// Karplus-Strong Plucked-String Algorithm", on tuning with an all-pass; Julius O. Smith,
-/// *Physical Audio Signal Processing*, "Allpass Interpolated Delay Lines").
+/// How a string's loop length is divided between whole delay frames and a fractional all-pass delay.
+///
+/// Obtain one from [`KarplusStrong::tuning`](crate::KarplusStrong::tuning) or
+/// [`WaveguideString::tuning`](crate::WaveguideString::tuning). The loop is split into whole frames
+/// of delay line, the fixed delay of its loss filter and a first-order all-pass that supplies the
+/// rest, after Jaffe and Smith, "Extensions of the Karplus-Strong Plucked-String Algorithm", which
+/// tunes the loop with an all-pass.
 ///
 /// The all-pass `H(z) = (z^-1 - g) / (1 - g z^-1)` has the phase delay
 /// `d(w) = 1 + (2 / w) atan2(g sin w, 1 - g cos w)` frames, and
 /// `g = -sin((1 - d) w / 2) / sin((1 + d) w / 2)` makes it exactly `d` at `w`. The loop is then
 /// `whole + fixed + d = P` frames at the fundamental `w = 2 pi / P`, so the string sounds
 /// `fs / P`. The delay `d` lies in `[1, 1 + step)`, `g` in `[0, 1)`, and the all-pass is stable.
+///
+/// # Examples
+///
+/// A 1 kHz string at 48 kHz has a loop of 48 frames, which is `46 + 1/2 + 3/2`:
+///
+/// ```
+/// use tutti_dsp_waveguide::{KarplusStrong, KarplusStrongControls, LowestPitch};
+/// use tutti_units::{Hz, SampleRate, Seconds};
+///
+/// let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+/// s.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Seconds::new(1.0) });
+/// let t = s.tuning();
+/// assert_eq!(t.whole().get(), 46);
+/// assert_eq!(t.allpass_delay().get(), 1.5);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StringTuning {
     whole: NonZeroUsize,
@@ -71,19 +87,21 @@ pub struct StringTuning {
 }
 
 impl StringTuning {
-    /// The frames of delay line the loop holds: a multiple of the number of rails.
+    /// Returns the frames of delay line in the loop: 46 for a 1 kHz Karplus-Strong string at 48
+    /// kHz. For a [`WaveguideString`](crate::WaveguideString) it is twice the length of one of its
+    /// two delay lines.
     #[must_use]
     pub fn whole(&self) -> NonZeroUsize {
         self.whole
     }
 
-    /// The phase delay of the all-pass at the fundamental, in frames.
+    /// Returns the phase delay of the all-pass at the fundamental, in frames.
     #[must_use]
     pub fn allpass_delay(&self) -> SampleSpan {
         self.allpass_delay
     }
 
-    /// The all-pass's coefficient `g`, in `H(z) = (z^-1 - g) / (1 - g z^-1)`.
+    /// Returns the all-pass's coefficient `g`, in `H(z) = (z^-1 - g) / (1 - g z^-1)`.
     #[must_use]
     pub fn coefficient(&self) -> AllPassCoefficient {
         self.coefficient
@@ -141,19 +159,6 @@ pub(crate) fn two_point_average<F: Real>() -> FirstOrder<F> {
 
 /// The delay of the two-point average, in frames.
 pub(crate) const AVERAGE_DELAY: f64 = 0.5;
-
-/// The gain a loop of `trip` seconds holds so that the signal falls 60 dB in `t60` (Smith, PASP,
-/// "T60"): `exp(-ln(1000) trip / t60)`, below 1 for every `t60` above zero, held at
-/// [`PerTripDecay::LONGEST`] for an infinite one. A `t60` that is not above zero, or a NaN, is a
-/// loop that does not ring.
-pub(crate) fn loop_gain(trip: Seconds, t60: Seconds) -> PerTripDecay {
-    if t60.get() > 0.0 && trip.get() >= 0.0 {
-        // ln(1000) = 3 ln(10): the natural-log span of 60 dB of amplitude.
-        PerTripDecay::clamped(<f64 as Real>::exp(-3.0 * LN_10 * (trip.get() / t60.get())))
-    } else {
-        PerTripDecay::SILENT
-    }
-}
 
 #[cfg(test)]
 mod tests;

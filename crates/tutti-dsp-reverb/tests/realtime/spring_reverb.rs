@@ -17,13 +17,13 @@ fn the_spring_processes_and_retargets_without_allocating() {
     assert_no_alloc(|| {
         for round in 0..100 {
             let decay = if round % 2 == 0 { 6.0 } else { 0.5 };
-            spring
-                .retarget(&SpringControls {
-                    decay: Seconds::new(decay),
-                    tone: Hz::new(3_000.0),
-                    dispersion: Mix::new(0.7).unwrap(),
-                })
-                .unwrap();
+            let controls = SpringControls {
+                decay: Seconds::new(decay),
+                tone: Hz::new(3_000.0),
+                dispersion: Mix::new(0.7).unwrap(),
+            };
+            let _ = spring.tail_at(&controls);
+            spring.retarget(&controls).unwrap();
             let mut block = Block::new(
                 Planes::new(&input, ChannelCount::STEREO).unwrap(),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),

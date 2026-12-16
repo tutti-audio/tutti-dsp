@@ -15,8 +15,8 @@ use crate::{CombForm, DelayFilter};
 /// [`DelayFilter`] per channel, and the [`Ramp`] that carries the coefficient from one value to the
 /// next (Julius O. Smith, *Physical Audio Signal Processing*, "Comb Filters").
 ///
-/// The comb owns the ramp, so a node never smooths a value the comb smooths. [`retarget`] aims the
-/// coefficient at a new value, held to the range of the comb's form ([`CombForm::clamp`]); it
+/// The comb owns the ramp, so the caller never smooths a value the comb smooths. [`retarget`] sets
+/// the target of the coefficient, clamped to the range of the comb's form ([`CombForm::clamp`]); it
 /// reaches it in the `steps` the comb was built with and moves the same way however the stream is
 /// cut into blocks, because step `k` of `n` is read in closed form from the two ends. A feedback
 /// comb's [damping](Self::retarget_damping) is not ramped: it moves the loop's cutoff and keeps the
@@ -26,7 +26,7 @@ use crate::{CombForm, DelayFilter};
 /// block that wrote it is passed on, and the next one starts from silence. A feedforward comb has
 /// no loop and passes the frame on until it leaves its `D` frames.
 ///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+/// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// [`retarget`]: Self::retarget
 ///
@@ -70,9 +70,9 @@ pub struct Comb<F> {
 }
 
 impl<F: Float + Lerp> Comb<F> {
-    /// A silent comb of `form` on `width` channels, each `delay` frames, at `gain` held to the
-    /// form's range. A new coefficient reached by [`retarget`](Self::retarget) takes `steps` frames
-    /// to arrive. Allocates: build it on the control side.
+    /// A silent comb of `form` on `width` channels, each `delay` frames, at `gain` clamped to
+    /// the form's range. A new coefficient set by [`retarget`](Self::retarget) takes `steps` frames
+    /// to arrive. Allocates, so call it when setting up and not from a real-time audio callback.
     #[must_use]
     pub fn new(
         width: ChannelCount,
@@ -102,26 +102,24 @@ impl<F: Float + Lerp> Comb<F> {
         self.delay
     }
 
-    /// Aims the coefficient at `gain`, held to the form's range: it moves in a line from where it
-    /// is over the comb's `steps`. The loops keep what they hold. A `gain` that is already the
-    /// target leaves the ramp as it is. No allocation.
+    /// Sets the target of the coefficient to `gain`, clamped to the form's range: it moves in a line
+    /// from where it is over the comb's `steps`. The loops keep what they hold. A `gain` that is
+    /// already the target leaves the ramp as it is.
     pub fn retarget(&mut self, gain: Bipolar) {
-        let to = F::from_unit(self.form.clamp(gain));
-        if to != self.gain.target() {
-            self.gain.retarget(to);
-        }
+        self.gain.retarget(F::from_unit(self.form.clamp(gain)));
     }
 
     /// Takes the one-pole `damping` of every channel's loop, from the next frame on: see
     /// [`DelayFilter::retarget_damping`]. A feedforward comb has no loop, so it changes nothing
-    /// there. No allocation.
+    /// there.
     pub fn retarget_damping(&mut self, damping: OnePole<F>) {
         for filter in &mut self.filters {
             filter.retarget_damping(damping);
         }
     }
 
-    /// Rests the coefficient on its target now, so a first design sounds whole.
+    /// Moves the coefficient to its target immediately, skipping the transition. Call it after the
+    /// first `retarget` so the comb starts at its settings and does not fade in.
     pub fn jump_to_target(&mut self) {
         self.gain.jump_to_target();
     }
@@ -139,22 +137,27 @@ impl<F: Float + Lerp> Comb<F> {
         Latency::ZERO
     }
 
-    /// How long the comb rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the coefficient it is aimed at: a
-    /// feedforward comb's delay, a feedback comb's first echo and the trips to the floor. See
-    /// [`DelayFilter::tail`].
+    /// Returns how long the comb rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the coefficient it is aimed at. The
+    /// result may be longer than the true ring-out but never shorter. See [`DelayFilter::tail`].
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay.get())),
             CombForm::Feedback => {
-                Tail::Finite(echo_train(self.delay.get(), self.gain.target().into()))
+                let frames = self
+                    .filters
+                    .first()
+                    .map_or(self.delay.get(), DelayFilter::loop_frames);
+                Tail::Finite(echo_train(frames, self.gain.target().into()))
             }
         }
     }
 
-    /// Runs channel `c` of the block's input through the comb into channel `c` of its output,
-    /// frame `i` at the coefficient of step `taken + 1 + i` of the ramp. No allocation.
+    /// Runs channel `c` of the block's input through the comb into channel `c` of its output.
+    ///
+    /// The coefficient moves one step along its ramp for every frame, so the result does not depend
+    /// on how the stream is split into blocks.
     ///
     /// # Errors
     ///

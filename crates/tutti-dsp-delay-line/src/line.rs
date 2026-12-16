@@ -12,12 +12,11 @@ const SPARE: usize = 3;
 /// Half a frame, the step that rounds a position to its nearest whole frame.
 const HALF: ReadPosition = ReadPosition::new(1 << (ReadPosition::FRACTION_BITS - 1));
 
-/// How a [`DelayLine`] reads a delay that falls between two frames, as in Julius O. Smith,
-/// *Physical Audio Signal Processing*, "Delay-Line Interpolation".
+/// How a [`DelayLine`] reads a delay that falls between two frames.
 ///
-/// A delay that is swept lands between frames, and how the gap is filled is the difference
-/// between a clean chorus and a gritty one. At a whole delay all three modes return the same
-/// frame.
+/// After Julius O. Smith, *Physical Audio Signal Processing*, "Delay-Line Interpolation". A delay
+/// that is swept lands between frames, and how the gap is filled sets how clean a chorus sounds.
+/// At a whole delay all three modes return the same frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum InterpolationMode {
@@ -99,7 +98,8 @@ pub const MAX_CAPACITY: Samples = Samples::new(1 << 24);
 impl<F: Real> DelayLine<F> {
     /// A silent line that holds delays from 0 to `capacity` frames, saturated to
     /// [`MAX_CAPACITY`]: [`capacity`](Self::capacity) reports what it holds.
-    /// Allocates `capacity + 3` words: build it on the control side.
+    /// Allocates `capacity + 3` words, so call it when setting up and not from a real-time audio
+    /// callback.
     #[must_use]
     pub fn new(capacity: Samples) -> Self {
         let capacity = Samples::new(capacity.get().min(MAX_CAPACITY.get()));
@@ -112,7 +112,7 @@ impl<F: Real> DelayLine<F> {
         }
     }
 
-    /// The longest delay the line holds, in frames.
+    /// Returns the longest delay the line holds, in frames.
     #[must_use]
     pub fn capacity(&self) -> Samples {
         self.capacity
@@ -134,14 +134,35 @@ impl<F: Real> DelayLine<F> {
         }
     }
 
-    /// Adds `x` to the frame `delay` whole frames back, which is a wave injected at a point along a
-    /// line (Julius O. Smith, *Physical Audio Signal Processing*, "Digital Waveguide Models": a
-    /// force on a string adds to the traveling wave at its place). The frame is read at `delay`
-    /// from then on, and one push later at `delay + 1`. A `delay` past the capacity adds to the
-    /// capacity's frame. Like [`push`](Self::push), it takes `x` into the accumulator
-    /// [`is_finite`](Self::is_finite) reads, so an injected NaN or infinity is found. A finite `x` whose sum
-    /// with the frame overflows to infinity inside the cell is not flagged here: it reaches the accumulator
-    /// when the loop reads and pushes the frame, so it is flagged one trip late. No allocation.
+    /// Adds `x` to the frame stored `delay` frames back, as a wave injected at a point along the
+    /// line.
+    ///
+    /// Use it to excite a digital waveguide at a position along the string (Julius O. Smith,
+    /// *Physical Audio Signal Processing*, "Digital Waveguide Models": a force on a string adds to
+    /// the traveling wave at its place). The frame keeps the sum from then on: it is read at `delay`
+    /// now and at `delay + 1` after the next [`push`](Self::push). A `delay` past the capacity adds
+    /// to the oldest frame.
+    ///
+    /// A NaN or an infinity in `x` is recorded as for `push`, so [`is_finite`](Self::is_finite)
+    /// reports it. A finite `x` that makes the stored frame overflow to infinity is reported one loop
+    /// trip later, when the frame is read and pushed again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayLine;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut line = DelayLine::<f64>::new(Samples::new(4));
+    /// line.push(1.0);
+    /// line.push(0.0);
+    /// // The frame pushed first is now at delay 1; add to it.
+    /// line.add(Samples::new(1), 0.5);
+    /// assert_eq!(line.read_whole(Samples::new(1)), 1.5);
+    /// // One push later it is at delay 2.
+    /// line.push(0.0);
+    /// assert_eq!(line.read_whole(Samples::new(2)), 1.5);
+    /// ```
     #[inline]
     #[expect(
         clippy::eq_op,
@@ -166,7 +187,7 @@ impl<F: Real> DelayLine<F> {
     }
 
     /// Reads the line `delay` back from the last push, filling a fraction of a frame as `mode`
-    /// says. A `delay` past [`capacity`](Self::capacity) reads the capacity. No allocation.
+    /// says. A `delay` past [`capacity`](Self::capacity) reads the capacity.
     ///
     /// A cubic read at the newest frame has no frame before it and uses the newest in its place.
     #[inline]
@@ -200,7 +221,23 @@ impl<F: Real> DelayLine<F> {
     }
 
     /// Reads the frame `delay` whole frames back, with no interpolation. A `delay` past the
-    /// capacity reads the capacity. No allocation.
+    /// capacity reads the capacity.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayLine;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut line = DelayLine::<f32>::new(Samples::new(2));
+    /// for x in [1.0, 2.0, 3.0] {
+    ///     line.push(x);
+    /// }
+    /// assert_eq!(line.read_whole(Samples::new(0)), 3.0);
+    /// assert_eq!(line.read_whole(Samples::new(2)), 1.0);
+    /// // Past the capacity it reads the capacity.
+    /// assert_eq!(line.read_whole(Samples::new(9)), 1.0);
+    /// ```
     #[inline]
     #[must_use]
     pub fn read_whole(&self, delay: Samples) -> F {
@@ -211,23 +248,56 @@ impl<F: Real> DelayLine<F> {
     /// nearer, read before the push, so that the loop's period is `delay` and not `delay + 1`.
     ///
     /// A loop of `D` whole frames (a comb, an all-pass, an FDN line, a plate's lattice, a
-    /// waveguide's rail) is a line of capacity `D - 1`, this tap at `D - 1`, then the push, then the
-    /// output at `D`. A `delay` past the capacity is the capacity, and one under a frame reads the
-    /// frame pushed last. [`tick`](Self::tick) is the scalar loop built from it. No allocation.
+    /// waveguide's rail) reads this tap at `D - 1`, pushes, then reads the output at `D`. A `delay`
+    /// past the capacity is the capacity, and one under a frame reads the frame pushed last.
+    /// [`tick`](Self::tick) is the scalar loop built from it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
+    /// use tutti_units::{ReadPosition, Samples};
+    ///
+    /// let mut line = DelayLine::<f64>::new(Samples::new(3));
+    /// for x in [1.0, 2.0, 3.0] {
+    ///     line.push(x);
+    /// }
+    /// // The tap of a loop of 3 frames is the frame 2 back from the last push, which is 1.0.
+    /// let three = ReadPosition::from_samples(Samples::new(3));
+    /// assert_eq!(line.loop_tap(three, InterpolationMode::Nearest), 1.0);
+    /// ```
     #[inline]
     #[must_use]
     pub fn loop_tap(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
         self.read(delay.min(self.end).saturating_sub(Samples::new(1)), mode)
     }
 
-    /// One frame of a feedback delay: reads the feedback tap, pushes `x` plus the tap scaled by
+    /// Runs one frame of a feedback delay: reads the feedback tap, pushes `x` plus the tap scaled by
     /// `feedback`, and returns the output read at `delay`.
     ///
-    /// The tap is read one frame nearer than the output (before the push), so the loop's period
-    /// is the output delay: with a whole `delay` of `D` frames the impulse response is
-    /// `feedback^k` at `(k + 1) D` (PASP, "Feedback Comb Filters"). A `delay` under one frame
-    /// feeds back the frame just pushed. A `delay` past the capacity is the capacity. No
-    /// allocation.
+    /// The tap is read one frame nearer than the output (before the push), so the loop's period is
+    /// the output delay: with a whole `delay` of `D` frames the impulse response is `feedback^k` at
+    /// `(k + 1) D` (PASP, "Feedback Comb Filters"). A line of capacity `D` holds a loop of `D`: a
+    /// `delay` past the capacity is the capacity. A `delay` under one frame feeds back the frame just
+    /// pushed.
+    ///
+    /// # Examples
+    ///
+    /// A loop of 3 frames that keeps half of what comes round echoes an impulse at 3, 6 and 9:
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
+    /// use tutti_units::{ReadPosition, Samples};
+    ///
+    /// let mut line = DelayLine::<f64>::new(Samples::new(3));
+    /// let delay = ReadPosition::from_samples(Samples::new(3));
+    /// let mut out = [0.0; 10];
+    /// for (n, y) in out.iter_mut().enumerate() {
+    ///     let x = if n == 0 { 1.0 } else { 0.0 };
+    ///     *y = line.tick(x, delay, 0.5, InterpolationMode::Nearest);
+    /// }
+    /// assert_eq!(out, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.25]);
+    /// ```
     #[inline]
     pub fn tick(&mut self, x: F, delay: ReadPosition, feedback: F, mode: InterpolationMode) -> F {
         let tap = self.loop_tap(delay, mode);
@@ -235,19 +305,33 @@ impl<F: Real> DelayLine<F> {
         self.read(delay, mode)
     }
 
-    /// Whether every frame pushed since the line was built or last [reset](Self::reset) is
-    /// finite: `false` means a non-finite value has ever entered since the reset, not that one is
-    /// in the line now, so a feedforward reader, which does not recirculate it, does not reset on
-    /// it. A line whose recurrence feeds a frame back into itself keeps a NaN or an infinity
-    /// for as long as it circulates: the caller that runs one asks at the end of a block and
-    /// resets the line if the answer is no.
+    /// Returns `false` if a NaN or an infinity has been pushed (or added) since the line was built
+    /// or last [reset](Self::reset), even if it has since left the line.
+    ///
+    /// A feedback loop recirculates such a value, so after a block that fed one in, call
+    /// [`reset`](Self::reset). A feedforward reader does not recirculate it and need not reset.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayLine;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut line = DelayLine::<f32>::new(Samples::new(2));
+    /// line.push(1.0);
+    /// assert!(line.is_finite());
+    /// line.push(f32::NAN);
+    /// assert!(!line.is_finite());
+    /// line.reset();
+    /// assert!(line.is_finite());
+    /// ```
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.pushed.is_finite()
     }
 
     /// Silences the line, forgets every non-finite frame pushed, and returns to delay 0 of
-    /// silence. No allocation.
+    /// silence.
     pub fn reset(&mut self) {
         self.buf.fill(F::ZERO);
         self.write = 0;

@@ -25,7 +25,7 @@ pub struct DelaySignals<'a, F> {
     /// [`Free`](DelaySync::Free). A frame that is not finite is not driven: the ramped delay is
     /// read; one past the longest delay reads the longest.
     pub time: Option<&'a [F]>,
-    /// The feedback, in `0..=`[`Feedback::MAX_STABLE`] (a frame past it is held there, and one that
+    /// The feedback, in `0..=`[`Feedback::MAX_STABLE`] (a frame past it is clamped there, and one that
     /// is not finite is not driven: the ramped feedback is read).
     pub feedback: Option<&'a [F]>,
 }
@@ -59,7 +59,7 @@ pub struct DelaySignals<'a, F> {
 /// pushed one is reset after the block, so the block that wrote it is passed on and the next one
 /// starts from silence. The echoes in flight in that line are dropped with it.
 ///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+/// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// # Examples
 ///
@@ -104,7 +104,7 @@ pub struct Delay<F> {
     end: ReadPosition,
     /// The longest delay in seconds.
     max: Seconds,
-    /// Where the times were last aimed from: a time signal drives the delay only while
+    /// Where the times were last set from: a time signal drives the delay only while
     /// [`Free`](DelaySync::Free).
     sync: DelaySync,
     time: [Ramp<ReadPosition>; MAX_CHANNELS],
@@ -131,9 +131,10 @@ fn stable_pair<F: Float>(feedback: F, cross: F, bound: F) -> (F, F) {
 }
 
 impl<F: Float + Lerp> Delay<F> {
-    /// A silent delay of `layout` at `rate`: a line per channel of `ceil(max_delay * rate)` frames,
-    /// at rest on no delay and no feedback. The feedback and cross-feedback take `steps` frames to
-    /// reach a new control. Allocates: build it on the control side.
+    /// Creates a silent delay of `layout` at `rate`: a line per channel of `ceil(max_delay * rate)`
+    /// frames, starting on no delay and no feedback. The feedback and cross-feedback take `steps`
+    /// frames to reach a new control. Allocates, so call it when setting up and not from a
+    /// real-time audio callback.
     #[must_use]
     pub fn new(layout: &DelayLayout, rate: SampleRate, steps: Samples) -> Self {
         let width = layout.width().count();
@@ -172,7 +173,7 @@ impl<F: Float + Lerp> Delay<F> {
         self.rate
     }
 
-    /// Silences every line. The ramps keep their targets. No allocation.
+    /// Silences every line. The ramps keep their targets.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
@@ -180,7 +181,8 @@ impl<F: Float + Lerp> Delay<F> {
         self.taps.fill(F::ZERO);
     }
 
-    /// Rests every ramp on its target now, so a first control sounds whole.
+    /// Moves every ramp to its target immediately, skipping the transition. Call it after the first
+    /// `retarget` so the delay starts at its settings and does not fade in.
     pub fn jump_to_target(&mut self) {
         for time in &mut self.time {
             time.jump_to_target();
@@ -202,7 +204,7 @@ impl<F: Float + Lerp> Delay<F> {
 
     /// Channel `c`'s delay while [`Free`](DelaySync::Free) at `controls`: channel 0's time, which
     /// the channels past the first follow when they are linked, or the time of their own.
-    fn aimed(&self, c: usize, controls: &DelayControls) -> ReadPosition {
+    fn target_of(&self, c: usize, controls: &DelayControls) -> ReadPosition {
         if c == 0 || self.times.is_linked() {
             self.position(controls.time)
         } else {
@@ -214,7 +216,7 @@ impl<F: Float + Lerp> Delay<F> {
     /// Channel `c`'s note at `tempo`, as a delay position: the frames of its beats
     /// ([`Bpm::to_frames_per_beat`]), clamped into the line. A tempo too slow for a finite count of
     /// frames a beat reads as the longest delay.
-    fn noted(&self, c: usize, tempo: Bpm) -> ReadPosition {
+    fn note_position(&self, c: usize, tempo: Bpm) -> ReadPosition {
         let beats = self.notes.of_channel(c).to_beat_duration();
         tempo
             .to_frames_per_beat(self.rate)
@@ -224,15 +226,46 @@ impl<F: Float + Lerp> Delay<F> {
             })
     }
 
-    /// Aims the ramps at `controls`, at `tempo`.
+    /// Sets the targets of the delay's ramps from `controls` and the current `tempo` (`None` when no
+    /// tempo is known yet).
     ///
-    /// While [`Free`](DelaySync::Free) each channel's time is aimed at its seconds: a time past the
+    /// While [`Free`](DelaySync::Free) each channel's time goes to its seconds: a time past the
     /// longest reads as the longest and one that is not finite as none. While
-    /// [`Synced`](DelaySync::Synced) it is aimed at its note at `tempo`, clamped into the line; with no
-    /// tempo yet (`None`) the times stay where they are aimed. Either way a time reaches its target
-    /// at no more than [`DELAY_SLEW`] frames of delay per frame from where it is, so a switch of
-    /// [`DelayControls::sync`] bends the pitch and jumps nothing, and aiming again at the same
-    /// target leaves the ramp as it is. No allocation.
+    /// [`Synced`](DelaySync::Synced) it goes to its note at `tempo`, clamped into the line; with no
+    /// tempo yet the times keep their targets. Either way a time reaches its target at no more than
+    /// [`DELAY_SLEW`] frames of delay per frame from where it is, so switching
+    /// [`DelayControls::sync`] glides the delay time (and bends the pitch briefly) instead of
+    /// clicking, and setting the same target again leaves the ramp as it is.
+    ///
+    /// # Examples
+    ///
+    /// A quarter note at 120 beats a minute is 500 ms, which is 500 frames at 1 kHz:
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_delay_line::{
+    ///     Delay, DelayControls, DelayLayout, DelaySignals, DelaySync, DelayTime,
+    /// };
+    /// use tutti_units::{Bpm, SampleRate, Samples, Seconds};
+    ///
+    /// let rate = SampleRate::new(1_000.0).unwrap();
+    /// let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::new(Seconds::new(1.0)).unwrap());
+    /// let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
+    /// let synced = DelayControls { sync: DelaySync::Synced, ..DelayControls::DEFAULT };
+    /// delay.retarget(&synced, Some(Bpm::new(120.0).unwrap()));
+    /// delay.jump_to_target();
+    ///
+    /// let mut input = [0.0f32; 600];
+    /// input[0] = 1.0;
+    /// let mut output = [0.0f32; 600];
+    /// let mut block = Block::new(
+    ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
+    ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// delay.process(DelaySignals::default(), &mut block).unwrap();
+    /// assert_eq!(output.iter().position(|&y| y != 0.0), Some(500));
+    /// ```
     pub fn retarget(&mut self, controls: &DelayControls, tempo: Option<Bpm>) {
         self.sync = controls.sync;
         let width = self.lines.len();
@@ -240,13 +273,13 @@ impl<F: Float + Lerp> Delay<F> {
         match (controls.sync, tempo) {
             (DelaySync::Free, _) => {
                 for c in 0..width {
-                    let to = self.aimed(c, controls);
+                    let to = self.target_of(c, controls);
                     self.time[c].retarget_by(to, slew);
                 }
             }
             (DelaySync::Synced, Some(tempo)) => {
                 for c in 0..width {
-                    let to = self.noted(c, tempo);
+                    let to = self.note_position(c, tempo);
                     self.time[c].retarget_by(to, slew);
                 }
             }
@@ -270,8 +303,8 @@ impl<F: Float + Lerp> Delay<F> {
     }
 
     /// How long the delay rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, erring long, for the controls it is aimed
-    /// at, at most [`DelayLayout::tail`].
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the controls it was last given. The result
+    /// may be longer than the true ring-out but never shorter, and is at most [`DelayLayout::tail`].
     ///
     /// A pass round the loop takes at most the longest channel's delay and scales by at most
     /// `feedback + cross_feedback` (a routing's rows sum to at most 1 in magnitude), the pair bounded
@@ -287,17 +320,72 @@ impl<F: Float + Lerp> Delay<F> {
     /// they settle: a time still moving is covered in length, not in level.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        let larger = |ramp: &Ramp<F>| -> f64 { f64::max(ramp.now().into(), ramp.target().into()) };
+        self.ring(
+            self.sync,
+            |c| self.time[c].target(),
+            self.feedback.target(),
+            self.cross.target(),
+        )
+    }
+
+    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// `controls`, without changing the delay. The tempo does not matter: a
+    /// [`Synced`](DelaySync::Synced) delay is the longest the line holds.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{Delay, DelayControls, DelayLayout, DelayTime};
+    /// use tutti_units::{Feedback, SampleRate, Samples, Seconds};
+    ///
+    /// let rate = SampleRate::new(1_000.0).unwrap();
+    /// let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::new(Seconds::new(1.0)).unwrap());
+    /// let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
+    /// let controls = DelayControls {
+    ///     time: Seconds::new(0.1),
+    ///     feedback: Feedback::new(0.5).unwrap(),
+    ///     ..DelayControls::DEFAULT
+    /// };
+    /// let asked = delay.tail_at(&controls);
+    /// delay.retarget(&controls, None);
+    /// assert_eq!(delay.tail(), asked);
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, controls: &DelayControls) -> Tail {
+        let cross = if self.routing.is_none() {
+            F::ZERO
+        } else {
+            F::from_unit(controls.cross_feedback)
+        };
+        self.ring(
+            controls.sync,
+            |c| self.target_of(c, controls),
+            F::from_unit(controls.feedback),
+            cross,
+        )
+    }
+
+    /// The tail of a delay in `sync` whose ramps go to `time_to(c)` for channel `c`, `feedback_to`
+    /// and `cross_to`: the larger of where each ramp is and where it goes, as
+    /// [`tail`](Self::tail) says.
+    fn ring(
+        &self,
+        sync: DelaySync,
+        time_to: impl Fn(usize) -> ReadPosition,
+        feedback_to: F,
+        cross_to: F,
+    ) -> Tail {
+        let larger = |ramp: &Ramp<F>, to: F| -> f64 { f64::max(ramp.now().into(), to.into()) };
         let (feedback, cross) = Feedback::stable_pair(
-            Feedback::clamped(larger(&self.feedback)),
-            Feedback::clamped(larger(&self.cross)),
+            Feedback::clamped(larger(&self.feedback, feedback_to)),
+            Feedback::clamped(larger(&self.cross, cross_to)),
         );
-        let longest = if self.sync == DelaySync::Synced {
+        let longest = if sync == DelaySync::Synced {
             self.end
         } else {
-            self.time[..self.lines.len()]
-                .iter()
-                .flat_map(|time| [time.now(), time.target()])
+            (0..self.lines.len())
+                .flat_map(|c| [self.time[c].now(), time_to(c)])
                 .max()
                 .unwrap_or(ReadPosition::ZERO)
         };
@@ -316,7 +404,7 @@ impl<F: Float + Lerp> Delay<F> {
     ///
     /// Channel `c` of the input feeds channel `c` of the output. A time signal frame is clamped into
     /// the line, and one that is not finite is the ramped delay; a feedback signal frame is clamped
-    /// into the stable range, and one that is not finite is the ramped feedback. No allocation.
+    /// into the stable range, and one that is not finite is the ramped feedback.
     ///
     /// # Errors
     ///
@@ -391,7 +479,7 @@ impl<F: Float + Lerp> Delay<F> {
             let delay_at = |c: usize, i: usize| -> ReadPosition {
                 // A signal frame is seconds in the audio's own float: frames in that float, then
                 // a position by the one data-to-position direction. A time driven by a signal has
-                // the signal's own precision; a held time keeps the exact `from_seconds` path.
+                // the signal's own precision; a time from the controls keeps the exact `from_seconds` path.
                 match time_signal.and_then(|s| s.get(i)) {
                     Some(&x) if x.is_finite() => {
                         ReadPosition::ZERO.saturating_add_frames((x * signal_rate).into())

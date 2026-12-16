@@ -20,6 +20,10 @@ fn a_line_runs_every_mode_without_allocating() {
                 let delay = ReadPosition::new(i * 0x1234_5678 % (1_200 << 32));
                 sum += line.tick((i % 7) as f32 * 0.1, delay, 0.5, mode);
                 sum += line.read(delay, mode);
+                sum += line.loop_tap(delay, mode);
+                sum += line.read_whole(Samples::new(i as usize % 1_200));
+                sum += f32::from(u8::from(line.is_finite()));
+                let _ = line.capacity();
             }
         }
         line.add(Samples::new(3), 0.25);

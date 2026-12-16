@@ -1,4 +1,5 @@
 use super::*;
+use crate::echo_train;
 use core::f64::consts::{PI, TAU};
 use tutti_dsp_fixtures::{assert_close, dtft, dtft_magnitude, impulse, wide_signal};
 
@@ -388,7 +389,7 @@ fn a_driven_coefficient_is_held_to_the_range_of_what_the_filter_realizes() {
 
     // Retargeted live, the held coefficient is what recirculates.
     let mut fb = DelayFilter::<f64>::comb(CombForm::Feedback, nz(2), bipolar(0.5));
-    fb.retarget(Bipolar::MAX);
+    fb.retarget_comb(Bipolar::MAX);
     assert_eq!(fb.tick(1.0), 0.0);
     let echoes: Vec<f64> = (0..4).map(|_| fb.tick(0.0)).collect();
     assert_eq!(echoes[0], 0.0);
@@ -396,7 +397,7 @@ fn a_driven_coefficient_is_held_to_the_range_of_what_the_filter_realizes() {
     assert_eq!(echoes[3], Feedback::MAX_STABLE.get());
     // An all-pass at the end of the range still decays: its tail is finite.
     let mut ap = DelayFilter::<f64>::allpass(AllPassForm::Lattice, nz(3), coefficient(0.5));
-    ap.retarget(Bipolar::MAX);
+    ap.retarget_allpass(AllPassCoefficient::MAX);
     assert!(matches!(ap.tail(), Tail::Finite(_)));
 }
 
@@ -436,6 +437,87 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
     let peak = h.iter().fold(0.0f64, |p, y| p.max(y.abs()));
     let last = h.iter().rposition(|&y| y.abs() >= 1e-3 * peak).unwrap();
     assert!(last < tail.get(), "{last} vs {}", tail.get());
+}
+
+/// The damping smears each echo over about `1 / (1 - p)` frames, so a damped loop rings past the
+/// undamped figure: the tail still covers the last frame at 1e-3 of the first echo. The rows are
+/// the ones that overran the figure without the damping term (D = 1 to 20, poles from 0.95 to 0.99).
+#[test]
+fn the_tail_of_a_damped_comb_covers_the_ring_out() {
+    for (d, g, p) in [
+        (20, 0.7, 0.98),
+        (20, 0.9, 0.98),
+        (20, 0.99, 0.99),
+        (5, 0.9, 0.95),
+        (1, 0.9, 0.95),
+    ] {
+        let mut filter = DelayFilter::<f64>::comb(CombForm::Feedback, nz(d), bipolar(g));
+        filter.retarget_damping(damping(p));
+        let Tail::Finite(tail) = filter.tail() else {
+            panic!("finite");
+        };
+        let h = response(filter, tail.get() + 10 * d);
+        let last = h.iter().rposition(|&y| y.abs() >= 1e-3).unwrap();
+        assert!(
+            last < tail.get(),
+            "D {d} g {g} p {p}: {last} vs {}",
+            tail.get()
+        );
+        // The figure is an upper bound that is not absurd: within four times the ring-out.
+        assert!(
+            tail.get() < 4 * last,
+            "D {d} g {g} p {p}: {last} vs {}",
+            tail.get()
+        );
+    }
+}
+
+/// The damping adds exactly its group delay at DC, `ceil(p / (1 - p))`, to every trip of the figure,
+/// and none to a form that has no loop filter.
+#[test]
+fn the_damping_adds_its_group_delay_to_each_trip() {
+    let mut filter = DelayFilter::<f64>::comb(CombForm::Feedback, nz(20), bipolar(0.5));
+    let Tail::Finite(plain) = filter.tail() else {
+        panic!("finite");
+    };
+    filter.retarget_damping(damping(0.75));
+    // p / (1 - p) = 3 exactly at p = 3/4.
+    let group = 3usize;
+    let Tail::Finite(damped) = filter.tail() else {
+        panic!("finite");
+    };
+    assert_eq!(damped, echo_train(20 + group, 0.5));
+    assert!(damped > plain);
+    // A feedforward comb and an all-pass have no loop filter: the damping changes nothing.
+    let mut ff = DelayFilter::<f64>::comb(CombForm::Feedforward, nz(20), bipolar(0.5));
+    let before = ff.tail();
+    ff.retarget_damping(damping(0.75));
+    assert_eq!(ff.tail(), before);
+    let mut ap = DelayFilter::<f64>::allpass(AllPassForm::Lattice, nz(20), coefficient(0.5));
+    let before = ap.tail();
+    ap.retarget_damping(damping(0.75));
+    assert_eq!(ap.tail(), before);
+}
+
+/// Each realization takes only its own coefficient: a comb ignores an all-pass coefficient and an
+/// all-pass a comb's, so a call for the wrong one leaves the response as it was.
+#[test]
+fn a_coefficient_for_the_other_realization_changes_nothing() {
+    let comb = DelayFilter::<f64>::comb(CombForm::Feedback, nz(3), bipolar(0.5));
+    let mut moved = comb.clone();
+    moved.retarget_allpass(coefficient(0.9));
+    assert_eq!(response(moved, 20), response(comb.clone(), 20));
+    let mut moved = comb.clone();
+    moved.retarget_comb(bipolar(0.9));
+    assert_ne!(response(moved, 20), response(comb, 20));
+
+    let ap = DelayFilter::<f64>::allpass(AllPassForm::Lattice, nz(3), coefficient(0.5));
+    let mut moved = ap.clone();
+    moved.retarget_comb(bipolar(0.9));
+    assert_eq!(response(moved, 20), response(ap.clone(), 20));
+    let mut moved = ap.clone();
+    moved.retarget_allpass(coefficient(0.9));
+    assert_ne!(response(moved, 20), response(ap, 20));
 }
 
 /// A NaN or an infinity does not latch in a loop: one at frame `k` of a block, then a block of

@@ -3,26 +3,24 @@
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{
-    AllPassForm, DelayFilter, DelayLine, InterpolationMode, echo_train_spread,
+    AllPassForm, DelayFilter, DelayLine, InterpolationMode, echo_train_spread, loop_gain,
 };
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    AllPassCoefficient, Bipolar, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples,
-    Seconds, Tail,
+    AllPassCoefficient, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples, Seconds, Tail,
 };
 
-use crate::tuning::{
-    AVERAGE_DELAY, LowestPitch, StringTuning, loop_gain, period, two_point_average,
-};
+use crate::tuning::{AVERAGE_DELAY, LowestPitch, StringTuning, period, two_point_average};
 
-/// The controls of a [`KarplusStrong`].
+/// The pitch and decay time of a [`KarplusStrong`] string.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KarplusStrongControls {
-    /// The pitch, held between the string's lowest and `fs / 6`. One that is not finite and above
-    /// zero reads as the lowest.
+    /// The pitch, limited to between the string's lowest and `fs / 6` (`fs` is the sample rate); a
+    /// frequency outside that moves to the nearest limit, and one that is not finite and above zero
+    /// is taken as the lowest.
     pub frequency: Hz,
-    /// The time the loop gain `rho` takes to fall 60 dB, the loss filter apart (T60). One that is
-    /// not above zero is a loop that does not ring.
+    /// The time for the ring to fall by 60 dB (the T60 decay time), not counting the extra damping of
+    /// the loss filter. A value that is not above zero gives a string that does not ring.
     pub decay: Seconds,
 }
 
@@ -44,7 +42,7 @@ impl Default for KarplusStrongControls {
 /// `y[n] = x[n] + rho A(z) L(z) y[n - N]` (Karplus and Strong, "Digital Synthesis of
 /// Plucked-String and Drum Timbres", 1983; Jaffe and Smith, "Extensions of the Karplus-Strong
 /// Plucked-String Algorithm", 1983; Julius O. Smith, *Physical Audio Signal Processing*,
-/// "Karplus-Strong Algorithm").
+/// "The Karplus-Strong Algorithm").
 ///
 /// `x` is the excitation, summed into the loop (a burst of noise is the plucked string of the
 /// original, which filled the delay with it), and `y` is the output. The loop is a delay line of
@@ -62,7 +60,7 @@ impl Default for KarplusStrongControls {
 /// round it until [`process`](Self::process) resets the string after the block that wrote it; a
 /// caller of [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block.
 ///
-/// Everything is allocated in [`new`](Self::new); nothing after it allocates.
+/// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// # Examples
 ///
@@ -103,9 +101,10 @@ impl<F: Real> KarplusStrong<F> {
     /// The shortest period: a string holds at most `fs / 6`.
     const SHORTEST_STEP: usize = 1;
 
-    /// A silent string at [`KarplusStrongControls::DEFAULT`] whose pitch goes down to `lowest` at
-    /// `rate`. Allocates a delay line as long as the loop of the lowest pitch: build it on the
-    /// control side. A `lowest` above `fs / 6` leaves one pitch, the highest.
+    /// Creates a silent string at [`KarplusStrongControls::DEFAULT`] whose pitch goes down to
+    /// `lowest` at `rate`. Allocates a delay line as long as the loop of the lowest pitch, so call it
+    /// when setting up and not from a real-time audio callback. A `lowest` above `fs / 6` leaves one
+    /// pitch, the highest.
     #[must_use]
     pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
         let longest = period(Hz::ZERO, lowest, rate, Self::SHORTEST_STEP);
@@ -131,35 +130,33 @@ impl<F: Real> KarplusStrong<F> {
         string
     }
 
-    /// The loop's split at the controls last taken: its whole delay and the all-pass.
+    /// Returns the loop's split at the controls last taken: its whole delay and the all-pass.
     #[must_use]
     pub fn tuning(&self) -> StringTuning {
         self.tuning
     }
 
-    /// The loop gain `rho` at the controls last taken, the fraction one trip keeps before the
-    /// loss filter.
+    /// Returns the loop gain `rho` at the controls last taken, the fraction one trip keeps before
+    /// the loss filter.
     #[must_use]
     pub fn loop_gain(&self) -> PerTripDecay {
         self.rho
     }
 
-    /// Takes `controls`; the loop's content is kept. No allocation.
+    /// Takes `controls`; the loop's content is kept.
     ///
-    /// The tuning jumps with the call: the line's length changes and the all-pass coefficient steps,
-    /// so a retune is not click-free in itself. Retuned at control rate (every 16 to 64 frames) with
-    /// a small step the jumps are not heard: a bend of 0.2 semitone at 220 Hz is as smooth as the
-    /// unbent string, and one of a semitone in half a second at 1 kHz is a few small ticks, one
-    /// where the whole delay crosses a frame. A voice that glides or bends ramps the frequency
-    /// itself and calls this once per control tick (a few `sin`, `exp` and `sqrt`, no allocation); a
-    /// change of the read position per frame is `ModulatedDelay`'s
-    /// job and a different type.
+    /// To glide, ramp the frequency and call this every 16 to 64 frames. The tuning jumps with each
+    /// call: the line's length changes and the all-pass coefficient steps, so a retune is not
+    /// click-free in itself, but with a small step the jumps are not heard: a bend of 0.2 semitone at
+    /// 220 Hz is as smooth as the unbent string, and one of a semitone in half a second at 1 kHz is a
+    /// few small ticks, one where the whole delay crosses a frame. Each call costs a few `sin`, `exp`
+    /// and `sqrt`. For a per-frame change of delay (vibrato), use
+    /// `tutti_dsp_time_varying_delay::ModulatedDelay`.
     pub fn retarget(&mut self, controls: &KarplusStrongControls) {
         let (period, rho) = self.loop_of(controls);
         self.period = period;
         self.tuning = StringTuning::design(self.period, AVERAGE_DELAY, Self::SHORTEST_STEP);
-        self.allpass
-            .retarget(Bipolar::clamped(self.tuning.coefficient().get()));
+        self.allpass.retarget_allpass(self.tuning.coefficient());
         self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
         self.rho = rho;
         self.gain = F::from_design(rho.get());
@@ -178,21 +175,22 @@ impl<F: Real> KarplusStrong<F> {
         (period, rho)
     }
 
-    /// Silences the loop. The tuning and the decay are kept. No allocation.
+    /// Silences the loop. The tuning and the decay are kept.
     pub fn reset(&mut self) {
         self.line.reset();
         self.loss_state = FirstOrderState::default();
         self.allpass.reset();
     }
 
-    /// Whether the loop holds only finite frames; asked at the end of a block, a `false` is
+    /// Returns whether the loop holds only finite frames; asked at the end of a block, a `false` is
     /// answered by [`reset`](Self::reset).
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.line.is_finite()
     }
 
-    /// One frame in, one out.
+    /// Processes one frame: `x` is the excitation added into the loop, and the return value is the
+    /// string's output.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
         // The frame `N` steps before the one pushed now.
@@ -205,7 +203,7 @@ impl<F: Real> KarplusStrong<F> {
 
     /// Runs `block` through the string in place, and resets the string if a NaN or an infinity
     /// reached its loop: the block that wrote it is passed on, and the next one starts from
-    /// silence. No allocation.
+    /// silence.
     pub fn process(&mut self, block: &mut [F]) {
         for x in &mut *block {
             *x = self.tick(*x);
@@ -215,18 +213,34 @@ impl<F: Real> KarplusStrong<F> {
         }
     }
 
-    /// How long the string rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, erring long, for the controls last taken: the first trip and the
-    /// trips to the floor at the loop gain `rho` (the loss filter only shortens it), each as long
-    /// as the period and the two frames the all-pass spreads an echo over.
+    /// Returns how long the string rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the controls last taken. The result may be
+    /// longer than the true ring-out but never shorter.
+    ///
+    /// The figure is the first trip and the trips to the floor at the loop gain `rho`, each as long as
+    /// the period and the two frames the all-pass spreads an echo over. The loss filter is the
+    /// two-point average, an FIR of a fixed half frame inside those two frames, so it only shortens
+    /// the ring.
     #[must_use]
     pub fn tail(&self) -> Tail {
         Tail::Finite(echo_train_spread(self.period, 2, self.rho.get()))
     }
 
-    /// The [`tail`](Self::tail) the string would have at `controls`, without taking them: the loop
-    /// is not touched, so a caller that asks for controls not yet applied (the ones in flight, or
-    /// the next target) does not retune the string. It is the `tail()` after `retarget(controls)`.
+    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// `controls`, without changing the string.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_waveguide::{KarplusStrong, KarplusStrongControls, LowestPitch};
+    /// use tutti_units::{Hz, SampleRate, Seconds};
+    ///
+    /// let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    /// let long = KarplusStrongControls { frequency: Hz::new(220.0), decay: Seconds::new(5.0) };
+    /// let asked = s.tail_at(&long);
+    /// s.retarget(&long);
+    /// assert_eq!(s.tail(), asked);
+    /// ```
     #[must_use]
     pub fn tail_at(&self, controls: &KarplusStrongControls) -> Tail {
         let (period, rho) = self.loop_of(controls);

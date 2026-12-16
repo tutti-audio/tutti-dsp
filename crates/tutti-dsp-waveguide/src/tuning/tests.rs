@@ -134,32 +134,6 @@ fn the_period_is_held_and_a_bad_frequency_reads_as_the_lowest() {
     }
 }
 
-/// A decay time is the loop gain `exp(-ln(1000) trip / T60)`: after `T60 / trip` trips the loop has
-/// fallen 60 dB. A time that is not above zero, or NaN, is a loop that does not ring; an infinite
-/// one is the slowest decay there is, still below one.
-#[test]
-fn a_decay_time_is_the_loop_gain_that_falls_60_db_in_it() {
-    for (trip, t60) in [(0.001, 2.0), (0.02, 0.5), (0.0001, 30.0), (0.5, 0.5)] {
-        let rho = loop_gain(Seconds::new(trip), Seconds::new(t60)).get();
-        let after = rho.powf(t60 / trip);
-        assert!(
-            (after - 1e-3).abs() < 1e-12,
-            "{trip} s trips, T60 {t60}: {after}"
-        );
-    }
-    for bad in [0.0, -1.0, f64::NAN] {
-        assert_eq!(
-            loop_gain(Seconds::new(0.01), Seconds::new(bad)),
-            PerTripDecay::SILENT,
-            "{bad}"
-        );
-    }
-    assert_eq!(
-        loop_gain(Seconds::new(0.01), Seconds::new(f64::INFINITY)),
-        PerTripDecay::LONGEST
-    );
-}
-
 /// The two-point average has the magnitude `cos(w / 2)` and the phase delay of half a frame at
 /// every frequency: the loss filter of Karplus and Strong.
 #[test]

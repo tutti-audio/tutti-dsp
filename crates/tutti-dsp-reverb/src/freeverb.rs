@@ -1,5 +1,5 @@
-//! [`Freeverb`]: Jezar's Schroeder-Moorer reverberator, as in Julius O. Smith, *Physical Audio
-//! Signal Processing*, "Freeverb".
+//! [`Freeverb`]: the public-domain reverb by Jezar at Dreampoint, as Julius O. Smith, *Physical
+//! Audio Signal Processing*, describes it ("Freeverb").
 
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
@@ -9,10 +9,11 @@ use tutti_dsp_delay_line::{AllPassForm, CombForm, DelayFilter, echo_train};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::OnePole;
 use tutti_units::{
-    AllPassCoefficient, Bipolar, Latency, Mix, PerTripDecay, SampleRate, Samples, Tail,
+    AllPassCoefficient, Bipolar, Feedback, Gain, Latency, Mix, Normalized, PerTripDecay, Real,
+    SampleRate, Samples, Tail,
 };
 
-use crate::chunk::{CHUNK, mix_down, ramp_chunks};
+use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
 use crate::{Absorption, AllPass, Fdn, Line, Matrix, Network, Stage};
 
 /// The all-pass coefficient.
@@ -29,13 +30,15 @@ const MAX_LINE: usize = 1 << 16;
 
 /// A tuning scaled to `rate`, in whole frames: at least one and at most [`MAX_LINE`].
 fn scale_tuning(rate: SampleRate, tuning: usize) -> NonZeroUsize {
-    let frames = (libm::round(rate.get() / 44_100.0 * tuning as f64) as usize).min(MAX_LINE);
+    let frames =
+        (<f64 as Real>::round(rate.get() / 44_100.0 * tuning as f64) as usize).min(MAX_LINE);
     NonZeroUsize::new(frames).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// Freeverb's two controls, as positions on `0..1`: Jezar's own scalings of them are the comb's
-/// loop gain, `room * 0.28 + 0.7`, and the damping pole, `damp * 0.4`. A [`Mix`] is finite and in
-/// `0..=1`, so every control gives a stable loop.
+/// The two controls of [`Freeverb`], each from 0 to 1: `room` sets how long it rings and `damp` how
+/// quickly high frequencies die. The original's scalings of them are the comb's loop gain, `room *
+/// 0.28 + 0.7`, and the damping pole, `damp * 0.4`. A [`Mix`] is finite and in `0..=1`, so every
+/// control gives a stable loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FreeverbControls {
     /// The room size: the comb loop gain is `room * 0.28 + 0.7`, from 0.7 to 0.98.
@@ -45,28 +48,28 @@ pub struct FreeverbControls {
 }
 
 impl FreeverbControls {
-    /// The General MIDI reverb: room 0.5, damping 0.5.
-    pub const GENERAL_MIDI: Self = Self {
+    /// A room and a damping of one half.
+    pub const DEFAULT: Self = Self {
         room: Mix::new(0.5).unwrap(),
         damp: Mix::new(0.5).unwrap(),
     };
 
-    /// The comb loop gain these controls make, `room * 0.28 + 0.7`, in `0.7..=0.98`.
+    /// Returns the comb loop gain these controls make, `room * 0.28 + 0.7`, in `0.7..=0.98`.
     #[must_use]
-    pub fn feedback(&self) -> f64 {
-        self.room.get() * 0.28 + 0.7
+    pub fn feedback(&self) -> Feedback {
+        Feedback::clamped(self.room.get() * 0.28 + 0.7)
     }
 
-    /// The pole of the comb's damping, `damp * 0.4`, in `0..=0.4`.
+    /// Returns the pole of the comb's damping, `damp * 0.4`, in `0..=0.4`.
     #[must_use]
-    pub fn damping(&self) -> f64 {
-        self.damp.get() * 0.4
+    pub fn damping(&self) -> Normalized {
+        Normalized::clamped(self.damp.get() * 0.4)
     }
 }
 
 impl Default for FreeverbControls {
     fn default() -> Self {
-        Self::GENERAL_MIDI
+        Self::DEFAULT
     }
 }
 
@@ -85,14 +88,13 @@ impl Default for FreeverbControls {
 /// The comb gain and the damping are the controls: each moves on a ramp the reverb owns, 20 ms in
 /// chunks of 32 frames ([`retarget`](Self::retarget)), so the output does not click when they move
 /// and does not depend on how the stream is cut into blocks. A NaN or an infinity that reaches a
-/// line resets it after the chunk that wrote it ([`DelayFilter::process`]).
+/// line is passed on in the block that wrote it, and the line is reset after that block.
 ///
 /// Freeverb is the [`Network`] of one feedback stage of eight lines through the identity (the
-/// combs are independent, [`Matrix::Diagonal`]) and four all-passes ([`network`](Self::network)): the
-/// reverb's decay and tail are what that value says, and a test renders the reverb and compares the
-/// two.
+/// combs are independent, [`Matrix::Identity`]) and four all-passes ([`network`](Self::network)): the
+/// decay and the tail of the reverb are what that value says.
 ///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+/// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// # Examples
 ///
@@ -102,7 +104,7 @@ impl Default for FreeverbControls {
 /// use tutti_units::SampleRate;
 ///
 /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
-/// reverb.retarget(&FreeverbControls::GENERAL_MIDI);
+/// reverb.retarget(&FreeverbControls::DEFAULT);
 /// reverb.jump_to_target();
 /// let mut input = [0.0f32; 1_200];
 /// input[0] = 1.0;
@@ -125,16 +127,16 @@ pub struct Freeverb<F> {
     /// The comb loop gain and the damping pole, stepped once a chunk.
     feedback: Ramp<F>,
     damp: Ramp<F>,
-    /// Frames of the current chunk already run: 0 at a chunk's start.
-    into: usize,
+    chunks: Chunks,
 }
 
 impl<F: Float + Lerp> Freeverb<F> {
-    /// The gain the input is scaled by.
-    pub const FIXED_GAIN: f64 = 0.015;
+    /// The constant gain (0.015) that the input is multiplied by, as in the original.
+    pub const FIXED_GAIN: Gain = Gain::new(0.015);
 
-    /// A silent Freeverb at `rate`, on the General MIDI controls and at rest on them. Allocates the
-    /// lines: each is at least one frame and at most 65,536 (a rate no device has saturates).
+    /// Creates a silent Freeverb at `rate`, on [`FreeverbControls::DEFAULT`]. Allocates the lines,
+    /// so call it when setting up and not from a real-time audio callback: each line is at least one
+    /// frame and at most 65,536 (a rate no device has saturates).
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         let comb = |tuning: usize| {
@@ -159,37 +161,34 @@ impl<F: Float + Lerp> Freeverb<F> {
         };
         let (comb_left, all_pass_left) = side(0);
         let (comb_right, all_pass_right) = side(STEREO_SPREAD);
-        let start = FreeverbControls::GENERAL_MIDI;
+        let start = FreeverbControls::DEFAULT;
         let steps = Samples::new(ramp_chunks(rate));
         let mut reverb = Self {
             rate,
             combs: [comb_left, comb_right],
             all_passes: [all_pass_left, all_pass_right],
-            feedback: Ramp::new(F::from_design(start.feedback())).steps(steps),
-            damp: Ramp::new(F::from_design(start.damping())).steps(steps),
-            into: 0,
+            feedback: Ramp::new(F::from_unit(start.feedback())).steps(steps),
+            damp: Ramp::new(F::from_unit(start.damping())).steps(steps),
+            chunks: Chunks::new(),
         };
         reverb.set_combs();
         reverb
     }
 
-    /// Aims the comb loop gain and the damping at those of `controls`: each moves in a line from
-    /// where it is over 20 ms. A control already aimed there is left as it is, so a value sent every
-    /// block does not stretch the ramp. No allocation.
+    /// Sets the targets of the comb loop gain and the damping from `controls`: each moves in a line
+    /// from where it is over 20 ms. A control that is already at its target is left as it is, so a
+    /// value sent every block does not stretch the ramp.
     pub fn retarget(&mut self, controls: &FreeverbControls) {
         let (feedback, damp) = (
-            F::from_design(controls.feedback()),
-            F::from_design(controls.damping()),
+            F::from_unit(controls.feedback()),
+            F::from_unit(controls.damping()),
         );
-        if feedback != self.feedback.target() {
-            self.feedback.retarget(feedback);
-        }
-        if damp != self.damp.target() {
-            self.damp.retarget(damp);
-        }
+        self.feedback.retarget(feedback);
+        self.damp.retarget(damp);
     }
 
-    /// Rests both controls on their targets now, so a first design sounds whole.
+    /// Moves both controls to their targets immediately, skipping the transition. Call it after the
+    /// first `retarget` so the reverb starts at its settings.
     pub fn jump_to_target(&mut self) {
         self.feedback.jump_to_target();
         self.damp.jump_to_target();
@@ -202,7 +201,7 @@ impl<F: Float + Lerp> Freeverb<F> {
         for filter in self.combs.iter_mut().chain(&mut self.all_passes).flatten() {
             filter.reset();
         }
-        self.into = 0;
+        self.chunks.reset();
     }
 
     /// Sets every comb to the ramps' present loop gain and damping.
@@ -211,7 +210,7 @@ impl<F: Float + Lerp> Freeverb<F> {
         // Freeverb's pole is a decay: `s = old + d (s - old)`, so the designed `d` rounds once.
         let damping = OnePole::Decay(self.damp.now());
         for comb in self.combs.iter_mut().flatten() {
-            comb.retarget(gain);
+            comb.retarget_comb(gain);
             comb.retarget_damping(damping);
         }
     }
@@ -222,11 +221,14 @@ impl<F: Float + Lerp> Freeverb<F> {
         Latency::ZERO
     }
 
-    /// How long it rings after its input stops, until it is [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR)
-    /// down, for the room and the damping it is aimed at and those it is leaving, whichever are larger:
-    /// the longest comb's echo train and the all-passes' echo trains in turn. Each comb trip is the
-    /// line, the two frames a read spreads an echo over and the damping's group delay at DC,
-    /// rounded up.
+    /// Returns how long it rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down. The result may be longer than the true ring-out
+    /// but never shorter.
+    ///
+    /// It is [`tail_at`](Self::tail_at) of the room and the damping it was last given or those it is
+    /// leaving, whichever are larger: the longest comb's echo train and the all-passes' echo trains in
+    /// turn. Each comb trip is the line, the two frames a read spreads an echo over and the damping's
+    /// group delay at DC, rounded up.
     #[must_use]
     pub fn tail(&self) -> Tail {
         let room = self.feedback.target().max(self.feedback.now());
@@ -234,10 +236,9 @@ impl<F: Float + Lerp> Freeverb<F> {
         self.ring(room.into(), damp.into())
     }
 
-    /// How long it would ring at `controls`, as [`tail`](Self::tail) after they were
-    /// [aimed](Self::retarget) at and the ramps had settled: the reverb is not touched. It is
-    /// the figure a node asks for the longest value of a control it drives, and it does not fall
-    /// as the room or the damping rises. [`tail`](Self::tail) while the ramps move is the longer of
+    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// `controls` and the ramps had settled, without changing the reverb. It does not fall as the
+    /// room or the damping rises. While the ramps move, [`tail`](Self::tail) is the longer of
     /// `tail_at` of the controls they leave and of those they go to.
     ///
     /// # Examples
@@ -256,18 +257,21 @@ impl<F: Float + Lerp> Freeverb<F> {
     #[must_use]
     pub fn tail_at(&self, controls: &FreeverbControls) -> Tail {
         let through = |x: f64| -> f64 { F::from_design(x).into() };
-        self.ring(through(controls.feedback()), through(controls.damping()))
+        self.ring(
+            through(controls.feedback().get()),
+            through(controls.damping().get()),
+        )
     }
 
-    /// The longest [`tail`](Self::tail) any controls make: the room at its largest. A node declares
-    /// this as the ceiling and narrows it per block.
+    /// Returns the longest [`tail`](Self::tail) any controls make: the room at its largest. Use it to
+    /// report a worst case before the controls are known.
     #[must_use]
     pub fn tail_ceiling(&self) -> Tail {
         self.ring(0.28 + 0.7, 0.4)
     }
 
     fn ring(&self, loop_gain: f64, damping: f64) -> Tail {
-        let group_delay = libm::ceil(damping / (1.0 - damping)) as usize;
+        let group_delay = <f64 as Real>::ceil(damping / (1.0 - damping)) as usize;
         let longest = self.combs[1]
             .iter()
             .map(|c| c.delay().get() + group_delay)
@@ -279,9 +283,9 @@ impl<F: Float + Lerp> Freeverb<F> {
         Tail::Finite(chain.fold(echo_train(longest, loop_gain), |sum, t| sum + t))
     }
 
-    /// The reverb as a [`Network`], at the controls it is aimed at: the longer, right channel's
+    /// The reverb as a [`Network`], at the controls it was last given: the longer, right channel's
     /// eight combs through the identity (each with its gain and damping pole as an [`Absorption`])
-    /// and its four all-passes. Allocates: it is a control-side answer.
+    /// and its four all-passes. Allocates, so it is not for a real-time audio callback.
     #[must_use]
     pub fn network(&self) -> Network {
         let gain = PerTripDecay::clamped(self.feedback.target().into());
@@ -301,7 +305,7 @@ impl<F: Float + Lerp> Freeverb<F> {
         Network {
             rate: self.rate,
             stages: alloc::vec![
-                Stage::Fdn(Fdn::new(lines, Matrix::Diagonal)),
+                Stage::Fdn(Fdn::new(lines, Matrix::Identity)),
                 Stage::AllPass(chain),
             ],
         }
@@ -309,7 +313,7 @@ impl<F: Float + Lerp> Freeverb<F> {
 
     /// Runs the mean of the block's input channels, scaled by [`FIXED_GAIN`](Self::FIXED_GAIN),
     /// through the combs and all-passes of the left channel into output channel 0 and of the right
-    /// into channel 1. No allocation.
+    /// into channel 1.
     ///
     /// # Errors
     ///
@@ -317,35 +321,41 @@ impl<F: Float + Lerp> Freeverb<F> {
     /// processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_output(ChannelCount::STEREO)?;
-        let frames = block.frames().get();
-        let (input, mut output) = block.split();
-        let scale = F::from_design(Self::FIXED_GAIN / input.channels().count().max(1) as f64);
-        let mut x = [F::ZERO; CHUNK];
-        let mut at = 0;
-        while at < frames {
-            if self.into == 0 {
+        let scale =
+            F::from_design(Self::FIXED_GAIN.get() / block.input().channels().count().max(1) as f64);
+        let mut chunks = self.chunks;
+        chunks.each(block, |starts, _, run| {
+            if starts {
                 self.feedback.advance(Samples::new(1));
                 self.damp.advance(Samples::new(1));
                 self.set_combs();
             }
-            let run = (CHUNK - self.into).min(frames - at);
-            mix_down(&input, at, scale, &mut x[..run]);
+            let frames = run.frames().get();
+            let (input, mut output) = run.split();
+            let mut x = [F::ZERO; CHUNK];
+            mix_down(&input, scale, &mut x[..frames]);
             for side in 0..2 {
                 let mut wet = [F::ZERO; CHUNK];
                 for comb in &mut self.combs[side] {
-                    let mut y = x;
-                    comb.process(&mut y[..run]);
-                    for (w, &y) in wet.iter_mut().zip(&y[..run]) {
-                        *w += y;
+                    for (w, &x) in wet.iter_mut().zip(&x[..frames]) {
+                        *w += comb.tick(x);
                     }
                 }
                 for all_pass in &mut self.all_passes[side] {
-                    all_pass.process(&mut wet[..run]);
+                    for w in &mut wet[..frames] {
+                        *w = all_pass.tick(*w);
+                    }
                 }
-                output.plane_mut(side)[at..at + run].copy_from_slice(&wet[..run]);
+                output.plane_mut(side).copy_from_slice(&wet[..frames]);
             }
-            self.into = (self.into + run) % CHUNK;
-            at += run;
+        });
+        self.chunks = chunks;
+        // A line that a NaN or an infinity reached is reset once, after the whole block: the block that
+        // wrote it is passed on, and the render does not depend on where the stream is cut.
+        for filter in self.combs.iter_mut().chain(&mut self.all_passes).flatten() {
+            if !filter.is_finite() {
+                filter.reset();
+            }
         }
         Ok(())
     }

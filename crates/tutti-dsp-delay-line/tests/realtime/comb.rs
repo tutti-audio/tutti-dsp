@@ -34,6 +34,10 @@ fn a_comb_processes_and_retargets_without_allocating() {
                 .unwrap();
                 comb.process(&mut block).unwrap();
                 let _ = comb.tail();
+                let _ = (comb.latency(), comb.width(), comb.delay());
+                if round % 50 == 0 {
+                    comb.jump_to_target();
+                }
             }
             comb.reset();
         });

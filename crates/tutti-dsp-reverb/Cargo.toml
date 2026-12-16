@@ -31,12 +31,12 @@ tutti-dsp-lti.workspace = true
 # `SplitMix64`, the generator of the velvet-noise sequences, and `rand_core` for its `next_u64`.
 rand_xoshiro.workspace = true
 rand_core.workspace = true
-# `log10`, `pow` and `sqrt` of a design computed in `f64`, pure Rust.
-libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
 
 [dev-dependencies]
+# `tan`, `atan2` and `acos` of the oracles in the tests, which `Real` does not have.
+libm.workspace = true
 # The seeded noise, the impulse, the DTFT and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of a range-checked type (`MaxDecay`).

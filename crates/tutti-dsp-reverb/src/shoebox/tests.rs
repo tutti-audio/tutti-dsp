@@ -11,6 +11,10 @@ fn m(x: f64) -> Metres {
     Metres::new(x).unwrap()
 }
 
+fn at(x: f64, y: f64, z: f64) -> Position {
+    Position::new(m(x), m(y), m(z))
+}
+
 fn alpha(x: f64) -> Normalized {
     Normalized::new(x).unwrap()
 }
@@ -20,8 +24,8 @@ fn alpha(x: f64) -> Normalized {
 fn room() -> ShoeboxRoom {
     ShoeboxRoom::new(
         [m(10.0), m(8.0), m(6.0)],
-        [m(3.0), m(4.0), m(2.0)],
-        [m(3.0), m(4.0), m(2.0)],
+        at(3.0, 4.0, 2.0),
+        at(3.0, 4.0, 2.0),
         alpha(0.0),
     )
     .unwrap()
@@ -99,7 +103,7 @@ fn the_image_count_is_the_closed_form() {
     let second = room().with_order(ReflectionOrder::Second);
     assert_eq!(count(second), images_of_order(1) + images_of_order(2));
     assert_eq!(
-        count(second.with_direct()),
+        count(second.with_direct(true)),
         1 + images_of_order(1) + images_of_order(2)
     );
 }
@@ -110,7 +114,7 @@ fn the_delays_are_sorted() {
     for order in [ReflectionOrder::First, ReflectionOrder::Second] {
         let delays: Vec<f64> = room()
             .with_order(order)
-            .with_direct()
+            .with_direct(true)
             .taps(RATE)
             .iter()
             .map(|t| t.delay.get())
@@ -143,14 +147,14 @@ fn the_direct_path_is_a_tap_when_asked_and_a_near_one_is_not_louder() {
     let room = |listener: f64| {
         ShoeboxRoom::new(
             [m(10.0), m(8.0), m(6.0)],
-            [m(2.0), m(4.0), m(3.0)],
-            [m(listener), m(4.0), m(3.0)],
+            at(2.0, 4.0, 3.0),
+            at(listener, 4.0, 3.0),
             alpha(0.5),
         )
         .unwrap()
     };
     let direct = |r: ShoeboxRoom| {
-        let all = pairs(&r.with_direct());
+        let all = pairs(&r.with_direct(true));
         let without = pairs(&r);
         assert_eq!(all.len(), without.len() + 1);
         *all.iter().find(|t| !without.contains(t)).unwrap()
@@ -165,24 +169,24 @@ fn the_direct_path_is_a_tap_when_asked_and_a_near_one_is_not_louder() {
 #[test]
 fn a_source_or_listener_outside_the_room_is_refused() {
     let size = [m(10.0), m(8.0), m(6.0)];
-    let inside = [m(1.0), m(1.0), m(1.0)];
+    let inside = at(1.0, 1.0, 1.0);
     let new = |source, listener| ShoeboxRoom::new(size, source, listener, alpha(0.5));
     assert_eq!(
-        new([m(10.5), m(1.0), m(1.0)], inside).err(),
-        Some(ShoeboxError::Source { axis: 0 })
+        new(at(10.5, 1.0, 1.0), inside).err(),
+        Some(ShoeboxError::Source { axis: Axis::X })
     );
     assert_eq!(
-        new(inside, [m(1.0), m(8.5), m(1.0)]).err(),
-        Some(ShoeboxError::Listener { axis: 1 })
+        new(inside, at(1.0, 8.5, 1.0)).err(),
+        Some(ShoeboxError::Listener { axis: Axis::Y })
     );
     assert_eq!(
-        new([m(1.0), m(1.0), m(6.5)], inside).err(),
-        Some(ShoeboxError::Source { axis: 2 })
+        new(at(1.0, 1.0, 6.5), inside).err(),
+        Some(ShoeboxError::Source { axis: Axis::Z })
     );
-    assert!(new([m(10.0), m(8.0), m(6.0)], [m(0.0), m(0.0), m(0.0)]).is_ok());
+    assert!(new(at(10.0, 8.0, 6.0), at(0.0, 0.0, 0.0)).is_ok());
     assert_eq!(
         ShoeboxRoom::new([m(10.0), m(0.0), m(6.0)], inside, inside, alpha(0.5)).err(),
-        Some(ShoeboxError::Empty { axis: 1 })
+        Some(ShoeboxError::Empty { axis: Axis::Y })
     );
 }
 

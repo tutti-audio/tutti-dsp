@@ -226,11 +226,11 @@ fn the_group_delays_are_the_phase_slope_and_its_bound() {
         // The phase at DC is odd, so a one-sided difference there.
         let dc = -(phase(1e-6) - phase(0.0)) / 1e-6;
         assert!(
-            (a.dc_group_delay() - dc).abs() < 1e-3 * (1.0 + dc.abs()),
+            (a.dc_group_delay().get() - dc).abs() < 1e-3 * (1.0 + dc.abs()),
             "{times:?}: {} against {dc}",
-            a.dc_group_delay()
+            a.dc_group_delay().get()
         );
-        let bound = a.peak_group_delay();
+        let bound = a.peak_group_delay().get();
         for k in 1..400 {
             let w = PI * f64::from(k) / 400.0;
             assert!(
@@ -239,7 +239,7 @@ fn the_group_delays_are_the_phase_slope_and_its_bound() {
                 tau(w)
             );
         }
-        assert!(bound >= a.dc_group_delay());
+        assert!(bound >= a.dc_group_delay().get());
     }
     // The one-pole's is its DC figure.
     let one = Absorption::new(PerTripDecay::new(0.9).unwrap(), 0.5).unwrap();

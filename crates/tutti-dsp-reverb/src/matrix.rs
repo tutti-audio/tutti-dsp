@@ -36,7 +36,7 @@ pub enum Matrix {
     Hadamard,
     /// The identity: each line feeds only itself, so the network is `N` parallel combs, the sparse
     /// end of the choice (Freeverb's combs are this).
-    Diagonal,
+    Identity,
 }
 
 impl Matrix {
@@ -46,7 +46,7 @@ impl Matrix {
     ///
     /// [`MatrixError::Empty`] for no lines, and [`MatrixError::NotPowerOfTwo`] for a Hadamard
     /// matrix of another size.
-    pub fn check(self, lines: usize) -> Result<(), MatrixError> {
+    pub fn validate(self, lines: usize) -> Result<(), MatrixError> {
         if lines == 0 {
             return Err(MatrixError::Empty);
         }
@@ -56,13 +56,13 @@ impl Matrix {
         Ok(())
     }
 
-    /// Replaces `v` with `A v`. `v` is as long as the lines the matrix was [checked](Self::check) for
-    /// (a Hadamard matrix of another length mixes the largest power of two inside it). No
-    /// allocation.
+    /// Replaces `v` with `A v`. `v` is as long as the lines the matrix was
+    /// [validated](Self::validate) for. For a length that is not a power of two, a Hadamard matrix
+    /// mixes the largest power of two inside it and leaves the trailing elements unchanged.
     #[inline]
     pub fn apply<F: Real>(self, v: &mut [F]) {
         match self {
-            Self::Diagonal => {}
+            Self::Identity => {}
             Self::Householder => {
                 let n = v.len();
                 let sum = v.iter().fold(F::ZERO, |s, &x| s + x);
@@ -94,7 +94,7 @@ impl Matrix {
                     }
                     half *= 2;
                 }
-                let scale = F::from_design(1.0 / libm::sqrt(n as f64));
+                let scale = F::from_design(1.0 / <f64 as Real>::sqrt(n as f64));
                 for x in v {
                     *x *= scale;
                 }

@@ -16,10 +16,13 @@ fn freeverb_processes_and_retargets_without_allocating() {
     assert_no_alloc(|| {
         for round in 0..100 {
             let room = if round % 2 == 0 { 0.9 } else { 0.1 };
-            reverb.retarget(&FreeverbControls {
+            let controls = FreeverbControls {
                 room: Mix::new(room).unwrap(),
                 damp: Mix::new(0.5).unwrap(),
-            });
+            };
+            let _ = reverb.tail_at(&controls);
+            reverb.retarget(&controls);
+            let _ = (controls.feedback(), controls.damping());
             let mut block = Block::new(
                 Planes::mono(&input),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),

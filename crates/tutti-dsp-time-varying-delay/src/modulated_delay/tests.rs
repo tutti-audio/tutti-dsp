@@ -2,8 +2,9 @@ use tutti_dsp_delay_line::DelayTime;
 use tutti_units::Phase;
 
 use super::*;
-use crate::testing::{channel, render};
-use tutti_dsp_fixtures::{assert_tail_covers, dtft_magnitude, impulse, tail_stimuli};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, channel, dtft_magnitude, impulse, render, tail_stimuli,
+};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Cents, Feedback, Hz, Seconds};
 
@@ -38,7 +39,9 @@ fn build_reading(
 }
 
 fn run(delay: &mut ModulatedDelay<f64>, input: &[f64], cut: usize) -> Vec<f64> {
-    render(delay.width(), input, cut, |block| delay.process(block))
+    render(delay.width(), delay.width(), input, cut, |_, block| {
+        delay.process(block).unwrap()
+    })
 }
 
 /// A ramp `x[n] = n` of `frames` frames on each of `width` channels, planar.
@@ -430,7 +433,13 @@ fn the_tail_covers_the_ring_out() {
                             .chain(core::iter::repeat_n(0.0, frames - input.len()))
                     })
                     .collect();
-                let y = render(ChannelCount::STEREO, &planar, 512, |b| delay.process(b));
+                let y = render(
+                    ChannelCount::STEREO,
+                    ChannelCount::STEREO,
+                    &planar,
+                    512,
+                    |_, b| delay.process(b).unwrap(),
+                );
                 for c in 0..2 {
                     assert_tail_covers(
                         &format!("{mode:?} {name} {s:?}"),
@@ -495,7 +504,13 @@ fn the_tail_covers_the_ring_out_with_the_depth_in_flight() {
                     .chain(core::iter::repeat_n(0.0, frames - input.len()))
             })
             .collect();
-        let y = render(ChannelCount::STEREO, &planar, 512, |b| delay.process(b));
+        let y = render(
+            ChannelCount::STEREO,
+            ChannelCount::STEREO,
+            &planar,
+            512,
+            |_, b| delay.process(b).unwrap(),
+        );
         for c in 0..2 {
             assert_tail_covers(
                 &format!("in flight, {name}"),
@@ -565,4 +580,46 @@ fn the_tail_is_the_trips_of_the_longest_delay() {
     };
     assert!(more.get() > 147 * 8, "{more:?}");
     assert_eq!(delay.latency(), Latency::ZERO);
+}
+
+/// `tail_at` is the tail after taking the sweep, read without taking it: the figure of the centre,
+/// the depth and the feedback it asks for, and of where the ramps are if that is longer. A value that
+/// is not finite is not taken, so it asks for what the delay has.
+#[test]
+fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
+    let (small, large) = (
+        sweep(0.004, 0.0001, 3.0, 0.2),
+        sweep(0.004, 0.006, 3.0, 0.8),
+    );
+    let tail_of = |d: &ModulatedDelay<f64>| d.tail();
+    for (from, to) in [(small, large), (large, small), (small, small)] {
+        let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &from);
+        let before = tail_of(&delay);
+        let asked = delay.tail_at(&to);
+        assert_eq!(tail_of(&delay), before, "asking changes nothing");
+        delay.retarget(&to);
+        assert_eq!(tail_of(&delay), asked);
+    }
+    // The figure is the oracle's: no feedback is the first echo of the longest reach and 3 frames, at
+    // the clamped centre and depth: (0.004 + 0.001) s at 48 kHz is 240 frames.
+    let delay = build(
+        ChannelCount::MONO,
+        0.02,
+        Phase::START,
+        &sweep(0.0, 0.0, 1.0, 0.0),
+    );
+    assert_eq!(
+        delay.tail_at(&sweep(0.004, 0.001, 1.0, 0.0)),
+        Tail::Finite(Samples::new(240 + 3))
+    );
+    // A centre that is not finite is not taken.
+    let held = build(
+        ChannelCount::MONO,
+        0.02,
+        Phase::START,
+        &sweep(0.004, 0.001, 1.0, 0.0),
+    );
+    let mut bad = sweep(0.0, 0.001, 1.0, 0.0);
+    bad.centre = Seconds::new(f64::NAN);
+    assert_eq!(held.tail_at(&bad), held.tail());
 }

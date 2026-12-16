@@ -26,7 +26,7 @@ pub enum CombForm {
 }
 
 impl CombForm {
-    /// The coefficient of a comb of this form that a driven `gain` is held to: a feedforward
+    /// Returns the coefficient of a comb of this form that a driven `gain` is clamped to: a feedforward
     /// comb's is inside `-1..=1` (`1 + g z^-D` is a filter of either sign, and a negative gain
     /// moves the notches to where the peaks were) and a feedback comb's inside
     /// `0..=`[`Feedback::MAX_STABLE`] (the loop must decay).
@@ -48,9 +48,9 @@ impl CombForm {
 pub enum AllPassForm {
     /// Schroeder's all-pass `H(z) = (z^-D - g) / (1 - g z^-D)`: unit magnitude at every
     /// frequency, with the impulse response `-g` at frame 0 and `(1 - g^2) g^(k-1)` at `k D`, and
-    /// the phase of a delay of `D (1 + g) / (1 - g)` frames at DC.
+    /// a group delay of `D (1 + g) / (1 - g)` frames at DC.
     Lattice,
-    /// Freeverb's all-pass: the lattice's loop with the output `v[n - D] - x[n]`,
+    /// The all-pass used in Freeverb (Jezar's public-domain reverb): the lattice's loop with the output `v[n - D] - x[n]`,
     /// `H(z) = ((1 + g) z^-D - 1) / (1 - g z^-D)`. It is not of unit magnitude: the response is
     /// `-1` at frame 0 and `g^(k-1)` at `k D`.
     Freeverb,
@@ -79,7 +79,7 @@ enum Realization {
 /// block. A feedforward comb is not recursive and passes the poisoned frames on until they leave
 /// its `D` frames.
 ///
-/// Everything is allocated in the constructors.
+/// Only the constructors allocate; every other method is allocation-free.
 ///
 /// # Examples
 ///
@@ -111,15 +111,17 @@ pub struct DelayFilter<F> {
 }
 
 impl<F: Real> DelayFilter<F> {
-    /// A silent comb of `form`, its delay `delay` frames and its coefficient `gain` held to the
-    /// form's range ([`CombForm::clamp`]), with no damping. Allocates.
+    /// Creates a silent comb of `form`, its delay `delay` frames and its coefficient `gain` clamped
+    /// to the form's range ([`CombForm::clamp`]), with no damping. Allocates, so call it when
+    /// setting up and not from a real-time audio callback.
     #[must_use]
     pub fn comb(form: CombForm, delay: NonZeroUsize, gain: Bipolar) -> Self {
         Self::new(Realization::Comb(form), delay, form.clamp(gain).get())
     }
 
-    /// A silent all-pass of `form`, its delay `delay` frames and its coefficient `gain`, which is
-    /// inside `-1..1` so the loop decays. Allocates.
+    /// Creates a silent all-pass of `form`, its delay `delay` frames and its coefficient `gain`,
+    /// which is inside `-1..1` so the loop decays. Allocates, so call it when setting up and not
+    /// from a real-time audio callback.
     #[must_use]
     pub fn allpass(form: AllPassForm, delay: NonZeroUsize, gain: AllPassCoefficient) -> Self {
         Self::new(Realization::AllPass(form), delay, gain.get())
@@ -136,33 +138,38 @@ impl<F: Real> DelayFilter<F> {
         }
     }
 
-    /// The delay in frames, as the constructor took it: at most one more than
-    /// [`MAX_CAPACITY`](crate::MAX_CAPACITY), where the line saturates.
+    /// Returns the loop length in frames, as passed to the constructor. A length over
+    /// [`MAX_CAPACITY`](crate::MAX_CAPACITY)` + 1` is shortened to that.
     #[must_use]
     pub fn delay(&self) -> NonZeroUsize {
         NonZeroUsize::MIN.saturating_add(self.line.capacity().get())
     }
 
-    /// Takes the coefficient `gain`, held to the range of what the filter realizes: a comb's
-    /// ([`CombForm::clamp`]) and an all-pass's inside `-1..1`. The line and its contents are kept.
-    /// No allocation.
-    pub fn retarget(&mut self, gain: Bipolar) {
-        let gain = match self.realization {
-            Realization::Comb(form) => form.clamp(gain).get(),
-            Realization::AllPass(_) => AllPassCoefficient::clamped(gain.get()).get(),
-        };
-        self.gain = F::from_design(gain);
+    /// Takes the coefficient `gain` of a comb, clamped to the range of its form
+    /// ([`CombForm::clamp`]). The line and its contents are kept. An all-pass takes
+    /// [`retarget_allpass`](Self::retarget_allpass) instead, so a call on one changes nothing.
+    pub fn retarget_comb(&mut self, gain: Bipolar) {
+        if let Realization::Comb(form) = self.realization {
+            self.gain = F::from_design(form.clamp(gain).get());
+        }
+    }
+
+    /// Takes the coefficient `gain` of an all-pass. The line and its contents are kept. A comb
+    /// takes [`retarget_comb`](Self::retarget_comb) instead, so a call on one changes nothing.
+    pub fn retarget_allpass(&mut self, gain: AllPassCoefficient) {
+        if let Realization::AllPass(_) = self.realization {
+            self.gain = F::from_design(gain.get());
+        }
     }
 
     /// Takes the one-pole `damping` of the loop of a feedback comb ([`OnePole::INSTANT`] is
-    /// none). The other realizations have no loop filter, so it changes nothing for them. No
-    /// allocation.
+    /// none). The other realizations have no loop filter, so it changes nothing for them.
     pub fn retarget_damping(&mut self, damping: OnePole<F>) {
         self.damping = damping;
     }
 
     /// Silences the filter: the line, and the loop filter's state. The coefficient and the
-    /// damping are kept. No allocation.
+    /// damping are kept.
     pub fn reset(&mut self) {
         self.line.reset();
         self.store = OnePoleState::ZERO;
@@ -198,7 +205,7 @@ impl<F: Real> DelayFilter<F> {
     /// and a fraction is filled as `mode` says, so a line built for `D + E` frames takes a delay
     /// of `D` frames moved by up to `E` either way. A `delay` past the one the filter was built with is that delay,
     /// the longest the line holds, and one under a frame reads the frame pushed last. With the whole delay the line was built
-    /// with it is [`tick`](Self::tick), bit for bit. No allocation.
+    /// with it is [`tick`](Self::tick), bit for bit.
     ///
     /// # Examples
     ///
@@ -254,7 +261,7 @@ impl<F: Real> DelayFilter<F> {
     /// filling a fraction of a frame as `mode` says. The tank of a reverb reads its output taps
     /// from inside its lattices this way (Dattorro's table 2). A `delay` past the line's
     /// [capacity](DelayLine::capacity), one frame under [`delay`](Self::delay), reads the
-    /// capacity. No allocation.
+    /// capacity.
     ///
     /// # Examples
     ///
@@ -287,7 +294,7 @@ impl<F: Real> DelayFilter<F> {
 
     /// Runs `block` through the filter in place, and resets the filter if a NaN or an infinity
     /// reached its loop: the block that wrote it is passed on, and the next one starts from
-    /// silence. No allocation.
+    /// silence.
     pub fn process(&mut self, block: &mut [F]) {
         for x in &mut *block {
             *x = self.tick(*x);
@@ -297,20 +304,41 @@ impl<F: Real> DelayFilter<F> {
         }
     }
 
-    /// How long the filter rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, erring long: a feedforward comb's delay,
-    /// and for a loop its first echo and the trips to the floor at the coefficient it is
-    /// aimed at, each as long as the delay and the two frames a read spreads an echo over. The
-    /// loop filter only shortens it, so it is not counted.
+    /// Returns how long the filter rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down. The result may be longer than the true
+    /// ring-out but never shorter.
+    ///
+    /// A feedforward comb rings for its delay. A loop rings for its first echo and the trips to the
+    /// floor at the coefficient it is aimed at, each as long as the loop (the delay plus, for a
+    /// feedback comb, the group delay of its damping at DC, `ceil(p / (1 - p))` frames for a pole
+    /// `p`) and the two frames a read spreads an echo over. The damping lowers the level of every
+    /// trip but smears it in time, so it lengthens the ring-out where its pole is close to one.
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.realization {
             Realization::Comb(CombForm::Feedforward) => {
                 Tail::Finite(Samples::new(self.delay().get()))
             }
-            _ => Tail::Finite(echo_train(self.delay().get(), self.gain.into())),
+            _ => Tail::Finite(echo_train(self.loop_frames(), self.gain.into())),
         }
     }
+
+    /// The frames of one trip round the loop: the delay and, for a feedback comb, the group delay
+    /// of the damping at DC.
+    pub(crate) fn loop_frames(&self) -> usize {
+        let damping = match self.realization {
+            Realization::Comb(CombForm::Feedback) => damping_delay(self.damping.decay().into()),
+            _ => 0,
+        };
+        self.delay().get().saturating_add(damping)
+    }
+}
+
+/// The frames the one-pole of pole `p` delays DC by, rounded up: `ceil(p / (1 - p))`, saturating at
+/// the longest count for a pole at or past one.
+fn damping_delay(p: f64) -> usize {
+    // `as` saturates, and a NaN is no delay.
+    <f64 as Real>::ceil(p / (1.0 - p)) as usize
 }
 
 #[cfg(test)]

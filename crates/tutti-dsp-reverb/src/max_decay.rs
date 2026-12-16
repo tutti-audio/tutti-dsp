@@ -5,9 +5,8 @@ use tutti_units::{Seconds, Unit};
 /// The longest reverberation time (the time to fall 60 dB) that a reverb's control may ask for: finite,
 /// at least 50 ms and at most [`CAP`](Self::CAP).
 ///
-/// [`new`](Self::new) refuses anything else and never clamps. A reverb holds its decay at or
-/// under it, so that the tail a node declares has a ceiling that no
-/// control can pass.
+/// [`new`](Self::new) refuses anything else and never clamps. A reverb clamps a decay it is asked for
+/// to this value, so that the longest possible tail is known when the reverb is built.
 ///
 /// # Examples
 ///

@@ -8,7 +8,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_reverb::{
     Decorrelator, EarlyReflections, FdnLayout, FdnReverb, Freeverb, Matrix, PlateLayout,
-    PlateReverb, ShoeboxRoom, SpringLayout, SpringReverb, VelvetDensity, VelvetLength,
+    PlateReverb, Position, ShoeboxRoom, SpringLayout, SpringReverb, VelvetDensity, VelvetLength,
 };
 use tutti_units::{Metres, Normalized, SampleRate};
 
@@ -50,12 +50,9 @@ fn reverbs(c: &mut Criterion) {
     for (name, matrix) in [
         ("fdn_8_householder", Matrix::Householder),
         ("fdn_8_hadamard", Matrix::Hadamard),
-        ("fdn_8_diagonal", Matrix::Diagonal),
+        ("fdn_8_identity", Matrix::Identity),
     ] {
-        let layout = FdnLayout {
-            matrix,
-            ..FdnLayout::tuned(RATE, 8)
-        };
+        let layout = FdnLayout::tuned(RATE, 8).with_matrix(matrix);
         bench!(
             name,
             FdnReverb::<f32>::new(&layout, RATE).unwrap(),
@@ -78,8 +75,8 @@ fn reverbs(c: &mut Criterion) {
     let m = |v| Metres::new(v).unwrap();
     let room = ShoeboxRoom::new(
         [m(10.0), m(8.0), m(6.0)],
-        [m(3.0), m(4.0), m(2.0)],
-        [m(6.0), m(3.0), m(1.5)],
+        Position::new(m(3.0), m(4.0), m(2.0)),
+        Position::new(m(6.0), m(3.0), m(1.5)),
         Normalized::new(0.3).unwrap(),
     )
     .unwrap();

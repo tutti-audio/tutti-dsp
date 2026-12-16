@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use tutti_buffers::ChannelIndex;
-use tutti_units::{Gain, Metres, Normalized, SampleRate, SampleSpan, Samples, Speed};
+use tutti_units::{Gain, Metres, Normalized, Real, SampleRate, SampleSpan, Samples, Speed};
 
 use crate::Tap;
 
@@ -34,7 +34,8 @@ pub enum ReflectionOrder {
     /// One reflection: the six images in the walls.
     #[default]
     First,
-    /// Up to two: the first order and the eighteen images in two walls.
+    /// Up to two reflections: the first-order images and the eighteen images that have reflected
+    /// twice.
     Second,
 }
 
@@ -47,27 +48,72 @@ impl ReflectionOrder {
     }
 }
 
+/// An axis of a room: the length (`X`), the width (`Y`) or the height (`Z`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Axis {
+    /// The axis between the walls [`LowX`](Wall::LowX) and [`HighX`](Wall::HighX).
+    X,
+    /// The axis between the walls [`LowY`](Wall::LowY) and [`HighY`](Wall::HighY).
+    Y,
+    /// The axis between the walls [`LowZ`](Wall::LowZ) and [`HighZ`](Wall::HighZ).
+    Z,
+}
+
+impl Axis {
+    /// The axes in order.
+    const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+}
+
+/// A point in a room: its distance from the `x = 0`, `y = 0` and `z = 0` walls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Position {
+    /// The distance from the wall at `x = 0`.
+    pub x: Metres,
+    /// The distance from the wall at `y = 0`.
+    pub y: Metres,
+    /// The distance from the wall at `z = 0`.
+    pub z: Metres,
+}
+
+impl Position {
+    /// Creates the point `(x, y, z)`.
+    #[must_use]
+    pub const fn new(x: Metres, y: Metres, z: Metres) -> Self {
+        Self { x, y, z }
+    }
+
+    /// Returns the distance along `axis`.
+    #[must_use]
+    pub const fn along(&self, axis: Axis) -> Metres {
+        match axis {
+            Axis::X => self.x,
+            Axis::Y => self.y,
+            Axis::Z => self.z,
+        }
+    }
+}
+
 /// Why a [`ShoeboxRoom`] cannot be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum ShoeboxError {
     /// A dimension is zero.
-    #[error("the room has no extent on axis {axis}")]
+    #[error("the room has no extent on axis {axis:?}")]
     Empty {
-        /// 0, 1 or 2 for x, y or z.
-        axis: usize,
+        /// The axis with no extent.
+        axis: Axis,
     },
     /// The source is outside the room.
-    #[error("the source is outside the room on axis {axis}")]
+    #[error("the source is outside the room on axis {axis:?}")]
     Source {
-        /// 0, 1 or 2 for x, y or z.
-        axis: usize,
+        /// The axis the source is out on.
+        axis: Axis,
     },
     /// The listener is outside the room.
-    #[error("the listener is outside the room on axis {axis}")]
+    #[error("the listener is outside the room on axis {axis:?}")]
     Listener {
-        /// 0, 1 or 2 for x, y or z.
-        axis: usize,
+        /// The axis the listener is out on.
+        axis: Axis,
     },
 }
 
@@ -91,13 +137,13 @@ pub enum ShoeboxError {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_reverb::ShoeboxRoom;
+/// use tutti_dsp_reverb::{Position, ShoeboxRoom};
 /// use tutti_units::{Metres, Normalized, SampleRate};
 ///
 /// let m = |x| Metres::new(x).unwrap();
 /// // A 10 by 8 by 6 m room with the source and the listener at one point, and walls that absorb
 /// // a tenth: the six images are twice the wall distances away.
-/// let at = [m(3.0), m(4.0), m(2.0)];
+/// let at = Position::new(m(3.0), m(4.0), m(2.0));
 /// let room = ShoeboxRoom::new([m(10.0), m(8.0), m(6.0)], at, at, Normalized::new(0.1).unwrap())
 ///     .unwrap();
 /// let taps = room.taps(SampleRate::HZ_48000);
@@ -108,8 +154,8 @@ pub enum ShoeboxError {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShoeboxRoom {
     size: [Metres; 3],
-    source: [Metres; 3],
-    listener: [Metres; 3],
+    source: Position,
+    listener: Position,
     absorption: [Normalized; 6],
     order: ReflectionOrder,
     speed: Speed,
@@ -127,18 +173,19 @@ impl ShoeboxRoom {
     /// position on a wall is inside).
     pub fn new(
         size: [Metres; 3],
-        source: [Metres; 3],
-        listener: [Metres; 3],
+        source: Position,
+        listener: Position,
         absorption: Normalized,
     ) -> Result<Self, ShoeboxError> {
-        for axis in 0..3 {
-            if size[axis].get() == 0.0 {
+        for axis in Axis::ALL {
+            let length = size[axis as usize];
+            if length.get() == 0.0 {
                 return Err(ShoeboxError::Empty { axis });
             }
-            if source[axis] > size[axis] {
+            if source.along(axis) > length {
                 return Err(ShoeboxError::Source { axis });
             }
-            if listener[axis] > size[axis] {
+            if listener.along(axis) > length {
                 return Err(ShoeboxError::Listener { axis });
             }
         }
@@ -153,37 +200,35 @@ impl ShoeboxRoom {
         })
     }
 
-    /// One wall's absorption.
+    /// Returns the room with `wall`'s absorption set to `absorption`.
     #[must_use]
     pub fn with_wall(mut self, wall: Wall, absorption: Normalized) -> Self {
         self.absorption[wall as usize] = absorption;
         self
     }
 
-    /// The most reflections an image has.
+    /// Returns the room with images of at most `order` reflections.
     #[must_use]
     pub fn with_order(self, order: ReflectionOrder) -> Self {
         Self { order, ..self }
     }
 
-    /// The speed of sound the delays are computed from.
+    /// Returns the room with the delays computed from the speed of sound `speed`.
     #[must_use]
     pub fn with_speed(self, speed: Speed) -> Self {
         Self { speed, ..self }
     }
 
-    /// The direct path is a tap too.
+    /// Returns the room with the direct (source to listener) path included as a tap if `direct` is
+    /// true, and left out if it is false.
     #[must_use]
-    pub fn with_direct(self) -> Self {
-        Self {
-            direct: true,
-            ..self
-        }
+    pub fn with_direct(self, direct: bool) -> Self {
+        Self { direct, ..self }
     }
 
-    /// The taps at `rate`: one channel, sorted by delay, each image's delay `r / c` in frames and gain
-    /// `prod (1 - alpha_w) / max(r, 1 m)` over the walls it was reflected off. At most 25 taps.
-    /// Allocates.
+    /// Returns the taps at `rate`: one channel, sorted by delay, each image's delay `r / c` in frames
+    /// and gain `prod (1 - alpha_w) / max(r, 1 m)` over the walls it was reflected off. At most 25
+    /// taps (the direct path, 6 first-order and 18 second-order images). Allocates.
     #[must_use]
     pub fn taps(&self, rate: SampleRate) -> Vec<Tap> {
         let order = self.order.reflections();
@@ -215,22 +260,23 @@ impl ShoeboxRoom {
             // The image's signed coordinate and its gap to the listener: no unit covers a signed
             // coordinate, so this one sum of squares is plain metres.
             let length = self.size[axis].get();
-            let source = self.source[axis].get();
+            let source = self.source.along(Axis::ALL[axis]).get();
             let mirrored = if image.mirrored { -source } else { source };
-            let gap = 2.0 * f64::from(image.n) * length + mirrored - self.listener[axis].get();
+            let gap = 2.0 * f64::from(image.n) * length + mirrored
+                - self.listener.along(Axis::ALL[axis]).get();
             squared += gap * gap;
             let (low, high) = image.walls();
-            gain *= libm::pow(1.0 - self.absorption[2 * axis].get(), f64::from(low))
-                * libm::pow(1.0 - self.absorption[2 * axis + 1].get(), f64::from(high));
+            gain *= <f64 as Real>::powf(1.0 - self.absorption[2 * axis].get(), f64::from(low))
+                * <f64 as Real>::powf(1.0 - self.absorption[2 * axis + 1].get(), f64::from(high));
         }
-        let distance = libm::sqrt(squared);
+        let distance = <f64 as Real>::sqrt(squared);
         let level = REFERENCE / distance.max(REFERENCE);
         let travel = Metres::new(distance).unwrap_or(Metres::NEUTRAL) / self.speed;
         Tap {
             delay: SampleSpan::from_seconds(travel, rate)
                 .unwrap_or(SampleSpan::from_samples(Samples::ZERO)),
             gain: Gain::new(gain * level),
-            channel: ChannelIndex::new(0).unwrap_or_else(|| unreachable!("0 is an index")),
+            channel: ChannelIndex::MIN,
         }
     }
 }

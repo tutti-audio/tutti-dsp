@@ -25,13 +25,13 @@ tutti-dsp-interpolation.workspace = true
 # `DelayLine`, `InterpolationMode`, `DelayTime` and `DELAY_SLEW`: the line a sweep reads and the speed
 # at which its delay may move.
 tutti-dsp-delay-line.workspace = true
-# `FirstOrder`, the phaser's all-pass stage, and `ring`, the trips a feedback takes to fall.
+# `FirstOrder` and `OrthogonalAllPass`, the phaser's all-pass stages.
 tutti-dsp-section.workspace = true
 # `Lfo`, the sine that sweeps a delay or an all-pass.
 tutti-dsp-oscillator.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to.
 tutti-dsp-lti.workspace = true
-# The `Error` derive of `SweepRangeError`, with core's `Error`.
+# The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
 
 [dev-dependencies]

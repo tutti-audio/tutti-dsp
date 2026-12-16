@@ -6,7 +6,7 @@ use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
 use tutti_units::{Gain, Hz, Real, SampleRate, Samples, Seconds, Unit};
 
-/// The impulses a second of velvet noise holds: from 1 to 20000. Above the sample rate a sequence
+/// The number of impulses per second of a velvet sequence: from 1 to 20,000. Above the sample rate a sequence
 /// would have more than one impulse a frame, which [`VelvetNoise::new`] refuses.
 ///
 /// # Examples
@@ -92,15 +92,16 @@ pub struct VelvetPulse {
     pub sign: Gain,
 }
 
-/// A velvet-noise sequence (Karjalainen and Jarvelainen, "Reducing Artifacts in Digital Reverberation
-/// by Velvet Noise", 2007): a sparse sequence of `+1` and `-1` impulses, one in each period
+/// A sparse sequence of `+1` and `-1` impulses (velvet noise), used as a decorrelation filter. After
+/// Karjalainen and Jarvelainen, "Reducing Artifacts in Digital Reverberation by Velvet Noise"
+/// (2007): one impulse in each period
 /// `Td = fs / density` frames, at the position `round(k Td + r_k (Td - 1))` of the period `k` for a
 /// uniform `r_k` in `[0, 1)`, with the sign of a fair coin.
 ///
 /// The positions fall in `[round(k Td), round((k + 1) Td) - 1]`, so they are distinct and rise with
 /// `k`. A sequence of `length` seconds holds `floor(length * density)` impulses (at least one), so its
-/// pulse density is the one asked for to within one impulse in the length. The stream is a
-/// [`SplitMix64`] of the seed: one word for the position and one for the sign of each period.
+/// pulse density is the one asked for to within one impulse in the length. The stream is a small
+/// deterministic generator (SplitMix64) seeded by `seed`: one word for the position and one for the sign of each period.
 ///
 /// # Examples
 ///
@@ -142,12 +143,13 @@ impl VelvetNoise {
             return Err(VelvetNoiseError::DensityPastRate { density, rate });
         }
         let period = rate.get() / per_second;
-        let count = (libm::floor(length.get().get() * per_second) as usize).max(1);
+        let count = (<f64 as Real>::floor(length.get().get() * per_second) as usize).max(1);
         let mut rng = SplitMix64::seed_from_u64(seed);
         let pulses = (0..count)
             .map(|k| {
                 let r = <f64 as Real>::from_fraction_bits(rng.next_u64());
-                let position = libm::round(k as f64 * period + r * (period - 1.0)) as usize;
+                let position =
+                    <f64 as Real>::round(k as f64 * period + r * (period - 1.0)) as usize;
                 let sign = if rng.next_u64() >> 63 == 0 {
                     Gain::UNITY
                 } else {

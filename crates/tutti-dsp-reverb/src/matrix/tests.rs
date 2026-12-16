@@ -15,10 +15,10 @@ fn every_matrix_is_orthogonal() {
     for (matrix, sizes) in [
         (Matrix::Householder, &[1usize, 2, 3, 8, 12, 16][..]),
         (Matrix::Hadamard, &[1, 2, 4, 8, 16][..]),
-        (Matrix::Diagonal, &[1, 5, 8][..]),
+        (Matrix::Identity, &[1, 5, 8][..]),
     ] {
         for &n in sizes {
-            matrix.check(n).unwrap();
+            matrix.validate(n).unwrap();
             let columns: Vec<Vec<f64>> = (0..n).map(|j| column(matrix, n, j)).collect();
             for (i, a) in columns.iter().enumerate() {
                 for (j, b) in columns.iter().enumerate() {
@@ -43,7 +43,7 @@ fn the_entries_are_the_definitions() {
     for j in 0..n {
         let householder = column(Matrix::Householder, n, j);
         let hadamard = column(Matrix::Hadamard, n, j);
-        let diagonal = column(Matrix::Diagonal, n, j);
+        let diagonal = column(Matrix::Identity, n, j);
         for i in 0..n {
             let h = if i == j {
                 1.0 - 2.0 / n as f64
@@ -78,11 +78,11 @@ fn a_reflection_applied_twice_is_the_identity() {
 /// The sizes a matrix refuses are named.
 #[test]
 fn a_size_a_matrix_cannot_mix_is_refused() {
-    assert_eq!(Matrix::Householder.check(0), Err(MatrixError::Empty));
+    assert_eq!(Matrix::Householder.validate(0), Err(MatrixError::Empty));
     assert_eq!(
-        Matrix::Hadamard.check(6),
+        Matrix::Hadamard.validate(6),
         Err(MatrixError::NotPowerOfTwo(6))
     );
-    assert_eq!(Matrix::Householder.check(6), Ok(()));
-    assert_eq!(Matrix::Diagonal.check(6), Ok(()));
+    assert_eq!(Matrix::Householder.validate(6), Ok(()));
+    assert_eq!(Matrix::Identity.validate(6), Ok(()));
 }
