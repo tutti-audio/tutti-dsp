@@ -11,6 +11,11 @@
 //! can change on every sample. The phase is a 64-bit integer count of `2^-64` cycles, so it does
 //! not accumulate floating-point drift however long the oscillator runs.
 //!
+//! An [`Lfo`] is the control-rate sibling: a sine or triangle ([`LfoWave`]) at a rate in hertz,
+//! after a delay and with a fade-in, moved on a chunk of frames at a time with
+//! [`advance`](Lfo::advance) and read with [`value`](Lfo::value). It is a control signal, so its waves
+//! are the ideal curves, not band-limited.
+//!
 //! The crate is `no_std` and depends only on `tutti-units`.
 //!
 //! # Examples
@@ -30,8 +35,10 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
+mod lfo;
 mod oscillator;
 
+pub use lfo::{Lfo, LfoWave};
 pub use oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 
 // The README's examples are compiled as tests.

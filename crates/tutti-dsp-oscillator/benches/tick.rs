@@ -3,8 +3,8 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Hz, SampleRate};
+use tutti_dsp_oscillator::{Lfo, LfoWave, Oscillator, OscillatorStep, OscillatorWave};
+use tutti_units::{Hz, SampleRate, Samples};
 
 const FRAMES: usize = 512;
 
@@ -33,6 +33,17 @@ fn ticks(c: &mut Criterion) {
                 (0..FRAMES)
                     .map(|_| osc.tick(black_box(step64)))
                     .sum::<f64>()
+            });
+        });
+    }
+    group.finish();
+    let mut group = c.benchmark_group("lfo");
+    for (name, wave) in [("sine", LfoWave::Sine), ("triangle", LfoWave::Triangle)] {
+        group.bench_function(format!("advance_and_value_{name}"), |b| {
+            let mut lfo = Lfo::new(wave, Hz::new(5.0), rate);
+            b.iter(|| {
+                lfo.advance(Samples::new(16));
+                lfo.value().get()
             });
         });
     }
