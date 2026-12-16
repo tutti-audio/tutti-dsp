@@ -1,5 +1,49 @@
 //! Delay lines, as in Julius O. Smith, *Physical Audio Signal Processing* (chapter 2, "Delay
 //! Lines", "Comb Filters", "Allpass Filters"; chapter 4, "Delay-Line Interpolation").
+//!
+//! - [`DelayLine`] stores the last frames of a signal and reads any of them back, at a whole or
+//!   fractional delay, as an [`InterpolationMode`] says. Its origin is the frame pushed last, and
+//!   its capacity is fixed when it is built.
+//! - [`DelayFilter`] is a comb ([`CombForm`]) or a Schroeder all-pass ([`AllPassForm`]) on one line:
+//!   the loop `v[n] = x[n] + g v[n - D]` that their outputs are read from. The feedback comb's loop
+//!   takes the damping of a [`OnePole`](tutti_dsp_section::OnePole). [`Comb`] runs a comb on every
+//!   channel of a block with its coefficient on a ramp it owns.
+//! - [`Delay`] is a feedback delay of any width over a block, with the times, feedbacks and
+//!   cross-feedback of its [`DelayControls`] on ramps it owns, a time that follows a tempo through
+//!   [`NoteTimes`], a [`FeedbackRouting`] between the channels, and [`DelaySignals`] that drive the
+//!   time and the feedback of every frame. [`DelayLayout`] is what it is built to, [`DelayTime`] the
+//!   longest delay it holds, and [`DELAY_SLEW`] the speed at which a delay time may move.
+//!
+//! A line is sized when it is built and nothing after that allocates or grows. A filter or a delay
+//! whose loop a NaN or an infinity reached is reset after the block that wrote it (the line asks
+//! [`is_finite`](DelayLine::is_finite) of one accumulated sum, and does not scan itself).
+//!
+//! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
+//!
+//! # Examples
+//!
+//! A damped feedback comb, as Freeverb runs one: 1116 frames, a loop gain of 0.84 and a one-pole
+//! in the loop that loses a fifth of the highs on each trip:
+//!
+//! ```
+//! use core::num::NonZeroUsize;
+//! use tutti_dsp_delay_line::{CombForm, DelayFilter};
+//! use tutti_dsp_section::OnePole;
+//! use tutti_units::Bipolar;
+//!
+//! let mut comb = DelayFilter::<f32>::comb(
+//!     CombForm::Feedback,
+//!     NonZeroUsize::new(1116).unwrap(),
+//!     Bipolar::new(0.84).unwrap(),
+//! );
+//! comb.retarget_damping(OnePole::from_coefficient(1.0 - 0.2));
+//! let mut y = vec![0.0f32; 2300];
+//! y[0] = 1.0;
+//! comb.process(&mut y);
+//! // The first echo is the impulse itself, at one trip; the second has been through the loop.
+//! assert_eq!(y[1116], 1.0);
+//! assert!(y[2232] > 0.0 && y[2232] < 0.84);
+//! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
@@ -7,15 +51,29 @@
 extern crate alloc;
 
 mod comb;
+mod delay;
 mod delay_filter;
+mod delay_time;
+mod layout;
 mod line;
+mod notes;
 mod ring_out;
+mod routing;
+mod sync;
 #[cfg(test)]
 mod testing;
+mod times;
 
 pub use comb::Comb;
+pub use delay::{Delay, DelaySignals};
 pub use delay_filter::{AllPassForm, CombForm, DelayFilter};
+pub use delay_time::DelayTime;
+pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode};
+pub use notes::{NoteTimes, NoteTimesError};
+pub use routing::{FeedbackRouting, FeedbackRoutingError};
+pub use sync::DelaySync;
+pub use times::{ChannelTimes, ChannelTimesError};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

@@ -784,11 +784,14 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "thiserror",
  "tutti-buffers",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
  "tutti-dsp-section",
+ "tutti-music",
+ "tutti-test-support",
  "tutti-units",
 ]
 
@@ -867,6 +870,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-music"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=88cfed802724378b9ed30380f09a0c05ad2c74a6#88cfed802724378b9ed30380f09a0c05ad2c74a6"
+dependencies = [
+ "libm",
+ "thiserror",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-rt-atomic-cell"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-rt?rev=107df38c922971f816c809a874fa36eec90ebfbe#107df38c922971f816c809a874fa36eec90ebfbe"
@@ -894,6 +907,15 @@ dependencies = [
  "num-complex",
  "thiserror",
  "tutti-units",
+]
+
+[[package]]
+name = "tutti-test-support"
+version = "0.0.0"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=88cfed802724378b9ed30380f09a0c05ad2c74a6#88cfed802724378b9ed30380f09a0c05ad2c74a6"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -35,6 +35,17 @@ pub enum InterpolationMode {
     CubicHermite,
 }
 
+impl InterpolationMode {
+    /// The frames beyond a delay that this read reaches and so spreads an echo over, past the two
+    /// that the tail already allows: the cubic read's fourth tap.
+    pub(crate) const fn spread(self) -> usize {
+        match self {
+            Self::CubicHermite => 1,
+            Self::Nearest | Self::Linear => 0,
+        }
+    }
+}
+
 /// A delay line over frames of the float `F`: one frame is pushed each step and any earlier
 /// frame is read back, at a whole or fractional delay, up to the line's capacity.
 ///

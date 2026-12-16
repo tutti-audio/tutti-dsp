@@ -8,5 +8,6 @@ use assert_no_alloc::AllocDisabler;
 static ALLOC: AllocDisabler = AllocDisabler;
 
 mod comb;
+mod delay;
 mod delay_filter;
 mod line;

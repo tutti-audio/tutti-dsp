@@ -5,21 +5,41 @@
 
 Delay lines (Julius O. Smith, *Physical Audio Signal Processing*).
 
-`DelayLine` stores a fixed number of frames and reads any earlier one back, at a whole or a fractional delay, with nearest, linear or cubic Hermite interpolation.
+`DelayLine` stores a fixed number of frames and reads any earlier one back, at a whole or a fractional delay, with nearest, linear or cubic Hermite interpolation. `DelayFilter` is a comb (feedforward or feedback, the feedback comb's loop damped by a one-pole) or a Schroeder all-pass on one line, and `Comb` runs a comb on every channel of a block with its coefficient on a ramp it owns. `Delay` is a feedback delay of any width: its time ramps at no more than `DELAY_SLEW`, follows a tempo through `NoteTimes`, recirculates through a `FeedbackRouting`, and can be driven frame by frame by a time and a feedback signal. A NaN or an infinity that reaches a loop is dropped with the loop after the block that wrote it.
 
 ```rust
-use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
-use tutti_units::{ReadPosition, Samples};
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_delay_line::{Delay, DelayControls, DelayLayout, DelaySignals, DelayTime};
+use tutti_units::{Feedback, SampleRate, Samples, Seconds};
 
-let mut line = DelayLine::<f32>::new(Samples::new(8));
-for x in [0.0, 1.0, 0.0] {
-    line.push(x);
-}
-let half = ReadPosition::new((1 << 32) + (1 << 31));
-assert_eq!(line.read(half, InterpolationMode::Linear), 0.5);
+// A mono delay of up to a second, at 1 kHz: 20 frames of delay, half of it fed back.
+let rate = SampleRate::new(1_000.0).unwrap();
+let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::new(Seconds::new(1.0)).unwrap());
+let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(16));
+delay.retarget(
+    &DelayControls {
+        time: Seconds::new(0.02),
+        feedback: Feedback::new(0.5).unwrap(),
+        ..DelayControls::DEFAULT
+    },
+    None,
+);
+delay.jump_to_target();
+
+let mut input = [0.0f32; 64];
+input[0] = 1.0;
+let mut output = [0.0f32; 64];
+let mut block = Block::new(
+    Planes::new(&input, ChannelCount::MONO).unwrap(),
+    PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+)
+.unwrap();
+delay.process(DelaySignals::default(), &mut block).unwrap();
+// The impulse is heard 20 frames later, and each echo is half the last.
+assert_eq!((output[20], output[40], output[60]), (1.0, 0.5, 0.25));
 ```
 
-The crate is `no_std`, has no `unsafe`, and builds for `wasm32-unknown-unknown`.
+The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) and `tutti-music` (the note values of a tempo-synced delay), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp and the reads), `tutti-dsp-section` (the loop's one-pole), `tutti-dsp-lti` (the tail floor) and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Minimum Rust version
 

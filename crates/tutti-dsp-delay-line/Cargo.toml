@@ -18,6 +18,8 @@ workspace = true
 # `Samples`, `ReadPosition`, `Seconds`, `Bpm`, `Feedback`, `Gain`, `Latency`, `Tail` and `Real`:
 # the arguments and answers of a delay and the float math it is generic over.
 tutti-units.workspace = true
+# `NoteDuration`, the value `NoteTimes` stores for each channel of a tempo-synced delay.
+tutti-music.workspace = true
 # `ChannelCount`, `Block` and `BlockMismatch`: what a comb or a delay processes and refuses.
 tutti-buffers.workspace = true
 # `Ramp` and `Lerp` (the delay time and feedback ramps), `lerp` and `cubic_hermite` (the reads of
@@ -29,9 +31,14 @@ tutti-dsp-section.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to.
 tutti-dsp-lti.workspace = true
 
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+
 [dev-dependencies]
 # The wide signal, the seeded noise and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (`DelayTime`).
+tutti-test-support.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The per-sample benches.
@@ -39,4 +46,8 @@ criterion.workspace = true
 
 [[bench]]
 name = "delay_line"
+harness = false
+
+[[bench]]
+name = "delay"
 harness = false
