@@ -766,6 +766,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-interpolation"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "criterion",
+ "libm",
+ "tutti-dsp-window",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-lti"
 version = "0.1.0"
 dependencies = [
@@ -804,15 +815,6 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "libm",
- "tutti-units",
-]
-
-[[package]]
-name = "tutti-dsp-ramp"
-version = "0.1.0"
-dependencies = [
- "assert_no_alloc",
- "criterion",
  "tutti-units",
 ]
 

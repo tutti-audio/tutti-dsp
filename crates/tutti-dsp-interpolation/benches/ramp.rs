@@ -5,7 +5,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use tutti_dsp_ramp::Ramp;
+use tutti_dsp_interpolation::Ramp;
 use tutti_units::Samples;
 
 const FRAMES: usize = 512;

@@ -2,7 +2,8 @@
 //! allocating.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_dsp_ramp::{Ramp, Steps, cubic_hermite, lerp};
+use tutti_dsp_interpolation::{Ramp, Steps, WindowedSinc, cubic_hermite, lerp};
+use tutti_dsp_window::CosineWindow;
 use tutti_units::{SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 64;
@@ -34,4 +35,16 @@ fn the_interpolation_runs_without_allocating() {
         }
     });
     assert!(sum > 0.0);
+}
+
+#[test]
+fn the_windowed_sinc_is_evaluated_without_allocating() {
+    let kernel = WindowedSinc::new(0.95, 16.0, CosineWindow::BLACKMAN).unwrap();
+    let mut sum = 0.0f64;
+    assert_no_alloc(|| {
+        for i in 0..1000 {
+            sum += kernel.weight(f64::from(i) * 0.037 - 18.0);
+        }
+    });
+    assert!(sum.is_finite());
 }

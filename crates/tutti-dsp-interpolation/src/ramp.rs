@@ -42,7 +42,7 @@ fn step_count(frames: Samples) -> u32 {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_ramp::Ramp;
+/// use tutti_dsp_interpolation::Ramp;
 /// use tutti_units::Samples;
 ///
 /// let mut gain = Ramp::new(0.0f32).steps(Samples::new(4));
@@ -149,7 +149,7 @@ impl<T: Lerp> Ramp<T> {
     /// a time; use [`block`](Self::block) for a whole block.
     ///
     /// ```
-    /// use tutti_dsp_ramp::Ramp;
+    /// use tutti_dsp_interpolation::Ramp;
     /// use tutti_units::Samples;
     ///
     /// let mut ramp = Ramp::new(0.0f32).steps(Samples::new(4));
@@ -215,7 +215,7 @@ impl<F: Real + Lerp> Ramp<F> {
     /// `|to - now|`. A target that is already set leaves the ramp as it is.
     ///
     /// ```
-    /// use tutti_dsp_ramp::{Ramp, Steps};
+    /// use tutti_dsp_interpolation::{Ramp, Steps};
     /// use tutti_units::Samples;
     ///
     /// // A delay of 100 frames moves to 110 at no more than half a frame per frame:
@@ -248,7 +248,7 @@ impl Ramp<ReadPosition> {
 /// instead of a multiply) can test `blended() == 0` and use the target.
 ///
 /// ```
-/// use tutti_dsp_ramp::Ramp;
+/// use tutti_dsp_interpolation::Ramp;
 /// use tutti_units::Samples;
 ///
 /// let mut width = Ramp::new(1.0f32).steps(Samples::new(8));

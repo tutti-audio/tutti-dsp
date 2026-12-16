@@ -11,14 +11,17 @@
 //! [`lerp()`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
 //! at a fractional position.
 //!
-//! The crate is `no_std` and depends only on `tutti-units`.
+//! [`WindowedSinc`] is the kernel of band-limited interpolation: a sinc low-pass tapered by a
+//! [`CosineWindow`](tutti_dsp_window::CosineWindow), evaluated at any fractional offset.
+//!
+//! The crate is `no_std` and depends on `tutti-units`, `tutti-dsp-window` and `libm`.
 //!
 //! # Examples
 //!
 //! A gain that rises from 0 to 1 over four frames and then stays at 1:
 //!
 //! ```
-//! use tutti_dsp_ramp::Ramp;
+//! use tutti_dsp_interpolation::Ramp;
 //! use tutti_units::Samples;
 //!
 //! let mut gain = Ramp::new(0.0f32).steps(Samples::new(4));
@@ -33,10 +36,12 @@
 mod hermite;
 mod lerp;
 mod ramp;
+mod windowed_sinc;
 
 pub use hermite::cubic_hermite;
 pub use lerp::{Lerp, lerp};
 pub use ramp::{Ramp, RampBlock, Steps};
+pub use windowed_sinc::WindowedSinc;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

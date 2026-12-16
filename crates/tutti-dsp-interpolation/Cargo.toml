@@ -1,13 +1,13 @@
 [package]
-name = "tutti-dsp-ramp"
+name = "tutti-dsp-interpolation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "A linear ramp that lands on its target in a set number of steps, read in closed form and block-size independent, with linear and cubic interpolation"
+description = "Interpolation: a linear ramp that lands on its target in a set number of steps, linear and cubic interpolation, and the windowed-sinc kernel of band-limited interpolation"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "ramp", "interpolation", "no_std"]
+keywords = ["audio", "dsp", "interpolation", "ramp", "no_std"]
 categories = ["multimedia::audio", "no-std"]
 exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 
@@ -17,6 +17,10 @@ workspace = true
 [dependencies]
 # `Samples`, `Normalized` and `ReadPosition`, and `Real`, the float math the ramp is generic over.
 tutti-units.workspace = true
+# `CosineWindow`, the taper of the windowed-sinc kernel.
+tutti-dsp-window.workspace = true
+# `sin` of the sinc, pure Rust so a result does not depend on the platform's C math library.
+libm.workspace = true
 
 [dev-dependencies]
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.

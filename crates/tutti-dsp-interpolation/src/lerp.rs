@@ -9,7 +9,7 @@ use tutti_units::{Normalized, ReadPosition, Real, Samples};
 /// round off `b`. `t` is not clamped.
 ///
 /// ```
-/// use tutti_dsp_ramp::lerp;
+/// use tutti_dsp_interpolation::lerp;
 ///
 /// assert_eq!(lerp(0.1_f32, 0.7, 0.0), 0.1);
 /// assert_eq!(lerp(0.1_f32, 0.7, 1.0), 0.7);

@@ -10,7 +10,7 @@ use tutti_units::Real;
 /// from 0 to 1. The result is exactly `y1` at `t = 0` and exactly `y2` at `t = 1`.
 ///
 /// ```
-/// use tutti_dsp_ramp::cubic_hermite;
+/// use tutti_dsp_interpolation::cubic_hermite;
 ///
 /// // Along a line the cubic is the line.
 /// assert_eq!(cubic_hermite(0.0, 1.0, 2.0, 3.0, 0.5), 1.5);

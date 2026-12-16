@@ -10,7 +10,7 @@ Level 0, which depends on no other crate of this repository:
 
 | Crate | What it is |
 |---|---|
-| [`tutti-dsp-ramp`](crates/tutti-dsp-ramp) | A linear ramp that lands on its target in a set number of steps, read in closed form so that the values do not depend on the block size; linear and cubic interpolation. Depends on `tutti-units`. |
+| [`tutti-dsp-interpolation`](crates/tutti-dsp-interpolation) | A linear ramp that lands on its target in a set number of steps, read in closed form so that the values do not depend on the block size; linear and cubic interpolation. Depends on `tutti-units`. |
 | [`tutti-dsp-one-pole`](crates/tutti-dsp-one-pole) | The one-pole smoother with error feedback, built from a time constant or a cutoff, and the attack and release follower. Depends on `tutti-units`. |
 | [`tutti-dsp-oscillator`](crates/tutti-dsp-oscillator) | A band-limited sine, saw, square and triangle oscillator from an exact phase. Depends on `tutti-units`. |
 
