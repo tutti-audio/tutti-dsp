@@ -1,0 +1,22 @@
+[package]
+name = "tutti-dsp-window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Spectrum analysis windows: the generalized cosine family (rectangular, Hann, Hamming, Blackman, Blackman-Harris) and the Kaiser window, periodic, with their coherent gain and overlap-add factor"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "window", "hann", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Db`, the attenuation of the Kaiser parameter, and `Real`, the float a coefficient is narrowed to.
+tutti-units.workspace = true
+# `cos`, `sqrt` and `pow` of the window formulas, pure Rust so a result does not depend on the
+# platform's C math library.
+libm.workspace = true

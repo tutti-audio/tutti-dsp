@@ -696,6 +696,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-window"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-rt-atomic-cell"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-rt?rev=107df38c922971f816c809a874fa36eec90ebfbe#107df38c922971f816c809a874fa36eec90ebfbe"
