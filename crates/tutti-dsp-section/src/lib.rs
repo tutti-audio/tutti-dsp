@@ -10,6 +10,8 @@
 //!   shelving filters, and the two-pole resonator.
 //! - [`Svf`] and [`SvfCoefficients`]: the trapezoidal state-variable filter, with the same
 //!   responses, for a low cutoff and a fast sweep.
+//! - [`OrthogonalAllPass`] and [`OrthogonalAllPassState`]: the first-order all-pass in its normalized
+//!   (orthogonal) form, lossless at every frame, so a swept all-pass chain cannot gain energy.
 //! - [`OnePole`] and [`OnePoleState`]: the smoother. It is its own type, not a [`FirstOrder`]: its
 //!   coefficient is `0 <= c <= 1`, so it is monotone and never overshoots, its state carries the
 //!   rounding of each step, its step ignores a NaN target, and it stores `1 - c` at the precision
@@ -77,6 +79,7 @@ mod design;
 mod filter;
 mod first_order;
 mod one_pole;
+mod orthogonal_all_pass;
 mod ring;
 mod second_order;
 mod section;
@@ -91,6 +94,7 @@ pub use design::{DesignError, MAX_GAIN, prewarp};
 pub use filter::Filter;
 pub use first_order::{FirstOrder, FirstOrderState};
 pub use one_pole::{OnePole, OnePoleState};
+pub use orthogonal_all_pass::{OrthogonalAllPass, OrthogonalAllPassState};
 pub use ring::ring;
 pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;

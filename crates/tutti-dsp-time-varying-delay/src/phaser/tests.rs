@@ -1,6 +1,6 @@
 use super::*;
-use crate::testing::{assert_tail_covers, channel, render, stimuli};
-use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse, noise};
+use crate::testing::{channel, render};
+use tutti_dsp_fixtures::{assert_tail_covers, dtft, dtft_magnitude, impulse, noise, tail_stimuli};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -175,10 +175,10 @@ fn energy(x: &[f64]) -> f64 {
     x.iter().map(|v| v * v).sum()
 }
 
-/// A frozen phaser is the chain of `FirstOrder::allpass` sections of that break frequency, which is
-/// the special case its stage must equal.
+/// A frozen phaser is the chain of `n` `FirstOrder::allpass` sections of that break frequency (the
+/// stage's own equality with it is `section`'s test): the chain is wired in series, one state each.
 #[test]
-fn a_frozen_stage_is_the_first_order_all_pass() {
+fn a_frozen_phaser_is_a_series_of_first_order_all_passes() {
     let x = noise(4_000, 5);
     for (n, f) in [(1, 800.0), (4, 300.0), (6, 7_000.0)] {
         let mut phaser = frozen(n, f, 0.0);
@@ -231,48 +231,29 @@ fn the_swept_loop_is_bounded_at_audio_rate() {
     }
 }
 
-/// The reason the stage is not the direct form: the same loop built of `FirstOrder::tick` sections
-/// with the coefficient designed again every frame leaves any bound the energy argument gives, at
-/// the rates where the coefficient changes most between frames.
+/// The default range is a range (`default()` is `DEFAULT`), and it is a band a phaser can be built to at
+/// every rate from 11.025 kHz up: its bottom is above 0 Hz and its top below Nyquist.
 #[test]
-fn the_direct_form_stage_overflows_in_the_swept_loop() {
-    let (min, max) = (20.0, 23_000.0);
-    let g = Feedback::MAX_STABLE.get();
-    let x = noise(96_000, 11);
-    let bound = energy(&x).sqrt() / (1.0 - g);
-    let mut over = 0;
-    for lfo in [1_000.0, 12_000.0, 23_900.0] {
-        let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(lfo), RATE);
-        let mut states = [Default::default(); 8];
-        let mut last = 0.0f64;
-        let mut y = Vec::new();
-        for &x in &x {
-            let f = min + (max - min) * (lfo.value().get() * 0.5 + 0.5);
-            lfo.advance(Samples::new(1));
-            let section = FirstOrder::<f64>::allpass(Hz::new(f), RATE).unwrap();
-            last = states
-                .iter_mut()
-                .fold(x + g * last, |v, s| section.tick(s, v));
-            y.push(last);
-        }
-        over += usize::from(
-            energy(&y).sqrt().partial_cmp(&bound) != Some(core::cmp::Ordering::Less)
-                && energy(&y).sqrt().partial_cmp(&bound) != Some(core::cmp::Ordering::Equal),
-        );
-    }
-    assert!(
-        over > 0,
-        "the direct form kept inside the bound at every rate"
-    );
-}
-
-#[test]
-fn the_default_sweep_range_is_inside_the_band() {
+fn the_default_sweep_range_is_inside_the_band_at_every_supported_rate() {
     assert_eq!(SweepRange::default(), SweepRange::DEFAULT);
-    assert_eq!(
-        (SweepRange::DEFAULT.min(), SweepRange::DEFAULT.max()),
-        (Hz::new(200.0), Hz::new(4_000.0))
-    );
+    for rate in [11_025.0, 22_050.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        let rate = SampleRate::new(rate).unwrap();
+        let (min, max) = (SweepRange::DEFAULT.min(), SweepRange::DEFAULT.max());
+        assert!(
+            min.get() > 0.0 && max < rate.nyquist_scaled(1.0),
+            "{rate:?}"
+        );
+        Phaser::<f32>::new(
+            ChannelCount::MONO,
+            rate,
+            stages(4),
+            SweepRange::DEFAULT,
+            Phase::START,
+            &PhaserControls::DEFAULT,
+            Samples::new(16),
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -427,7 +408,7 @@ fn the_tail_covers_the_ring_out() {
         let Tail::Finite(tail) = phaser.tail() else {
             panic!("a phaser rings for ever")
         };
-        for (name, input) in stimuli(4_000) {
+        for (name, input) in tail_stimuli(4_000) {
             phaser.reset();
             let frames = input.len() + tail.get() + 2_000;
             let planar: Vec<f32> = (0..2)
@@ -444,11 +425,31 @@ fn the_tail_covers_the_ring_out() {
                     &format!("{n} stages {name} {c:?}"),
                     input.len(),
                     tail.get(),
-                    channel(&y, ChannelCount::STEREO, ch),
+                    TAIL_FLOOR,
+                    &[channel(&y, ChannelCount::STEREO, ch)],
                 );
             }
         }
     }
+}
+
+/// The ceiling is the tail at the greatest feedback the node allows, whatever the feedback is now: it
+/// is the tail of a phaser aimed at that feedback and is no shorter than the tail at any lower one.
+#[test]
+fn the_ceiling_is_the_tail_at_the_greatest_feedback() {
+    let r = range(200.0, 4_000.0);
+    let low = build(ChannelCount::MONO, 4, r, &controls(0.5, 1.0, 0.2));
+    for max in [0.2, 0.7, Feedback::MAX_STABLE.get()] {
+        let aimed = build(ChannelCount::MONO, 4, r, &controls(0.5, 1.0, max));
+        assert_eq!(
+            low.tail_ceiling(Feedback::new(max).unwrap()),
+            aimed.tail(),
+            "{max}"
+        );
+    }
+    let ceiling = low.tail_ceiling(Feedback::MAX_STABLE);
+    assert_eq!(Tail::max(low.tail(), ceiling), ceiling);
+    assert_ne!(low.tail(), ceiling);
 }
 
 /// The stages are the width of the phaser, and a phaser has no latency.

@@ -18,16 +18,27 @@
 //! a move the caller asks for ([`ModulatedDelay::retarget`]) is held to [`DELAY_SLEW`](tutti_dsp_delay_line::DELAY_SLEW) frames of
 //! delay per frame, because a delay that moves is a pitch bend (the Doppler effect, `1 - d(delay)/dt`).
 //!
-//! **The phaser's stage is the orthogonal form of the first-order all-pass**, with the transfer
-//! function of [`FirstOrder::allpass`](tutti_dsp_section::FirstOrder::allpass) and a coefficient solved
+//! **The phaser's stage is [`OrthogonalAllPass`](tutti_dsp_section::OrthogonalAllPass)**, the orthogonal form of the
+//! first-order all-pass, with the transfer function of
+//! [`FirstOrder::allpass`](tutti_dsp_section::FirstOrder::allpass) and a coefficient solved
 //! again every frame. A direct-form first-order section is bounded under a sweep but not lossless, and
 //! in a feedback loop at an audio-rate sweep it overflows; the orthogonal form keeps the energy of its
 //! input and state whatever the coefficient does, so the loop's gain is at most the feedback.
 //! (A modulated second-order filter is a state-variable filter,
 //! [`SvfCoefficients`](tutti_dsp_section::SvfCoefficients).)
 //!
+//! **The limits of a control are the node's.** A [`Sweep`] and a [`PhaserControls`] are settings, not
+//! limits: the crate clamps a delay to the line and a feedback to `0..0.99` ([`Feedback`](tutti_units::Feedback)),
+//! and nothing else. A rate of 0 stands the LFO still and a negative one runs it backwards; a depth floor, a
+//! rate floor or a hold under Nyquist belongs to the node that wants one, which clamps before it retargets. For
+//! the tail a node declares, [`ModulatedDelay::tail_ceiling`] and [`Phaser::tail_ceiling`] give the figure
+//! over the limits the node chose, and `tail` narrows it as the controls move.
+//!
 //! A line or a chain is sized when it is built and nothing after that allocates or grows. A channel
 //! that a NaN or an infinity reached is reset after the block that wrote it.
+//!
+//! A feedback loop with silent input decays toward subnormal numbers in `f32`, which are slow on many CPUs: a
+//! node runs it under `flush_denormals::with_no_denormals`, and a caller outside a node does the same.
 //!
 //! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
 #![forbid(unsafe_code)]

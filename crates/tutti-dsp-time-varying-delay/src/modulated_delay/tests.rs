@@ -1,6 +1,7 @@
 use super::*;
-use crate::testing::{assert_tail_covers, channel, render, stimuli};
-use tutti_dsp_fixtures::{dtft_magnitude, impulse};
+use crate::testing::{channel, render};
+use tutti_dsp_fixtures::{assert_tail_covers, dtft_magnitude, impulse, tail_stimuli};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Cents, Feedback, Hz, Seconds};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -400,7 +401,7 @@ fn the_tail_covers_the_ring_out() {
             let Tail::Finite(tail) = delay.tail() else {
                 panic!("a sweep rings for ever")
             };
-            for (name, input) in stimuli(2_000) {
+            for (name, input) in tail_stimuli(2_000) {
                 delay.reset();
                 let frames = input.len() + tail.get() + 4_000;
                 let planar: Vec<f32> = (0..2)
@@ -417,10 +418,110 @@ fn the_tail_covers_the_ring_out() {
                         &format!("{mode:?} {name} {s:?}"),
                         input.len(),
                         tail.get(),
-                        channel(&y, ChannelCount::STEREO, c),
+                        TAIL_FLOOR,
+                        &[channel(&y, ChannelCount::STEREO, c)],
                     );
                 }
             }
+        }
+    }
+}
+
+/// A depth and a feedback in flight: the tail is the larger of where each is and where it goes, so
+/// it is the target's before the ramp has moved and the old value's after a retarget down, and it
+/// covers the ring-out of an input that starts just after the retarget, while the depth is still on
+/// its way (it moves at `DELAY_SLEW` frames of delay per frame at most).
+#[test]
+fn the_tail_covers_the_ring_out_with_the_depth_in_flight() {
+    let (small, large) = (
+        sweep(0.004, 0.0001, 3.0, 0.2),
+        sweep(0.004, 0.006, 3.0, 0.8),
+    );
+    let tail_of = |d: &ModulatedDelay<f64>| match d.tail() {
+        Tail::Finite(t) => t.get(),
+        other => panic!("{other:?}"),
+    };
+    let settled = |s: &Sweep| tail_of(&build(ChannelCount::MONO, 0.02, Phase::START, s));
+    let (short, long) = (settled(&small), settled(&large));
+    assert!(short < long);
+    // Up: the target's figure at once.
+    let mut up = build(ChannelCount::STEREO, 0.02, quarter(), &small);
+    up.retarget(&large);
+    assert_eq!(tail_of(&up), long);
+    // Down: the figure of where it was, until it has arrived.
+    let mut down = build(ChannelCount::STEREO, 0.02, quarter(), &large);
+    down.retarget(&small);
+    assert_eq!(tail_of(&down), long);
+    // The input starts at once, with the depth and the feedback far from the target.
+    for (name, input) in tail_stimuli(2_000) {
+        let mut delay = ModulatedDelay::<f32>::new(
+            ChannelCount::STEREO,
+            RATE,
+            longest(0.02),
+            quarter(),
+            &small,
+            Samples::new(240),
+        );
+        delay.retarget(&large);
+        let Tail::Finite(tail) = delay.tail() else {
+            panic!("a finite tail")
+        };
+        let frames = input.len() + tail.get() + 4_000;
+        let planar: Vec<f32> = (0..2)
+            .flat_map(|_| {
+                input
+                    .iter()
+                    .copied()
+                    .chain(core::iter::repeat_n(0.0, frames - input.len()))
+            })
+            .collect();
+        let y = render(ChannelCount::STEREO, &planar, 512, |b| delay.process(b));
+        for c in 0..2 {
+            assert_tail_covers(
+                &format!("in flight, {name}"),
+                input.len(),
+                tail.get(),
+                TAIL_FLOOR,
+                &[channel(&y, ChannelCount::STEREO, c)],
+            );
+        }
+    }
+}
+
+/// The ceiling is the tail of the sweep that reaches the line at the greatest feedback: `(1 + trips)
+/// (capacity + 3)`, which is the tail of no sweep exceeding it, and with no feedback the line and
+/// three frames.
+#[test]
+fn the_ceiling_is_the_tail_of_the_line_at_the_greatest_feedback() {
+    let line = 0.02;
+    let capacity = (line * RATE.get()) as usize;
+    let delay = build(
+        ChannelCount::MONO,
+        line,
+        Phase::START,
+        &sweep(0.002, 0.001, 1.0, 0.0),
+    );
+    assert_eq!(
+        delay.tail_ceiling(Feedback::NEUTRAL),
+        Tail::Finite(Samples::new(capacity + 3))
+    );
+    // The same line with the sweep at its limit and the same feedback has that tail.
+    for max in [0.0, 0.5, Feedback::MAX_STABLE.get()] {
+        let ceiling = delay.tail_ceiling(Feedback::new(max).unwrap());
+        let at_limit = build(
+            ChannelCount::MONO,
+            line,
+            Phase::START,
+            &sweep(line, line, 1.0, max),
+        );
+        assert_eq!(ceiling, at_limit.tail(), "feedback {max}");
+        // And no sweep up to it rings longer.
+        for s in [
+            sweep(0.002, 0.001, 1.0, max),
+            sweep(0.01, 0.009, 5.0, max / 2.0),
+        ] {
+            let own = build(ChannelCount::MONO, line, Phase::START, &s).tail();
+            assert_eq!(Tail::max(own, ceiling), ceiling, "{s:?}");
         }
     }
 }

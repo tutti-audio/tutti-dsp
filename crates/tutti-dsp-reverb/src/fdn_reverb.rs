@@ -139,6 +139,13 @@ impl FdnLayout {
 /// a gain and two shelves that give the reverb `low` at DC and below the layout's first crossover,
 /// `mid` between the crossovers and `high` at Nyquist and above the second, so all the lines decay
 /// alike whatever their length.
+///
+/// **The bands fall in order**, `low >= mid >= high`, and [`retarget`](FdnReverb::retarget) refuses
+/// others. With the bands in order the loop filter's gain at no frequency passes its DC gain, so the
+/// loop is stable by that order alone; with a band out of order the filter that gives each band its
+/// gain is a sum of three, which peaks up to 5% over its largest gain (measured for first-order
+/// splits at 300 Hz and 4 kHz), and a long decay cannot take that. A node that offers the three
+/// decays as independent controls orders them before it retargets, as it holds its other limits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FdnControls {
     /// The time to fall 60 dB at DC and in the low band: from 50 ms to the layout's [`MaxDecay`], held

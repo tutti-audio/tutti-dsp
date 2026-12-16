@@ -1,8 +1,9 @@
 use super::*;
 use crate::DelayTime;
-use crate::testing::{assert_tail_covers, binary_rate, stimuli};
+use crate::testing::binary_rate;
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{assert_close, impulse, wide_signal};
+use tutti_dsp_fixtures::{assert_close, assert_tail_covers, impulse, tail_stimuli, wide_signal};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_music::{NoteDuration, NoteValue};
 
 // The tests other than the `f64` ones pin the `f32` instantiation, the session's audio format, so
@@ -1063,7 +1064,7 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
             DelaySync::Free
         };
         let (at, to) = (DelayControls { sync, ..at }, DelayControls { sync, ..to });
-        for (input_name, input) in stimuli(4 * period) {
+        for (input_name, input) in tail_stimuli(4 * period) {
             let mut rig = Rig::at(&layout, &at, khz8());
             rig.delay.retarget(&to, tempo);
             if sync == DelaySync::Synced {
@@ -1079,6 +1080,7 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
                 &format!("{name}, {input_name}"),
                 input.len(),
                 tail,
+                TAIL_FLOOR,
                 &channels,
             );
         }

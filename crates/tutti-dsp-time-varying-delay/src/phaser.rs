@@ -6,11 +6,12 @@ use alloc::vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_delay_line::echo_train_spread;
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_dsp_section::{FirstOrder, Section, ring};
-use tutti_units::{Feedback, Hz, Latency, Normalized, Phase, Real, SampleRate, Samples, Tail};
+use tutti_dsp_section::{FirstOrder, OrthogonalAllPass, OrthogonalAllPassState, Section};
+use tutti_units::{Feedback, Hz, Latency, Normalized, Phase, SampleRate, Samples, Tail};
 
 /// The band an all-pass break frequency sweeps across: its trough `min` and its peak `max`.
 ///
@@ -198,8 +199,8 @@ pub struct Phaser<F> {
     range: SweepRange,
     stages: NonZeroUsize,
     lfos: Box<[Lfo]>,
-    /// The delayed word of every stage, channel-major: `states[c * stages + s]`.
-    states: Box<[F]>,
+    /// The word of every stage, channel-major: `states[c * stages + s]`.
+    states: Box<[OrthogonalAllPassState<F>]>,
     /// Each channel's last output, fed back into its input.
     last: Box<[F]>,
     depth: Ramp<f64>,
@@ -248,7 +249,8 @@ impl<F: Float + Lerp> Phaser<F> {
                     lfo
                 })
                 .collect(),
-            states: vec![F::ZERO; width.count() * stages.get()].into_boxed_slice(),
+            states: vec![OrthogonalAllPassState::default(); width.count() * stages.get()]
+                .into_boxed_slice(),
             last: vec![F::ZERO; width.count()].into_boxed_slice(),
             depth: Ramp::new(0.0).steps(steps),
             feedback: Ramp::new(F::ZERO).steps(steps),
@@ -298,7 +300,7 @@ impl<F: Float + Lerp> Phaser<F> {
     /// Silences every chain and its feedback. The controls keep their targets and the LFOs their
     /// phases.
     pub fn reset(&mut self) {
-        self.states.fill(F::ZERO);
+        self.states.fill(OrthogonalAllPassState::default());
         self.last.fill(F::ZERO);
     }
 
@@ -325,6 +327,20 @@ impl<F: Float + Lerp> Phaser<F> {
     /// (`tan(pi f / fs)`), so the range's ends bound it.
     #[must_use]
     pub fn tail(&self) -> Tail {
+        let gain: f64 = f64::max(self.feedback.now().into(), self.feedback.target().into());
+        self.tail_at_gain(gain)
+    }
+
+    /// The most [`tail`](Self::tail) reports for any controls of this phaser with a feedback of at
+    /// most `feedback_max`: the value for a node's `Shape::tail`, taken before any control moves.
+    /// The range is fixed when the phaser is built, so only the feedback is left to bound.
+    #[must_use]
+    pub fn tail_ceiling(&self, feedback_max: Feedback) -> Tail {
+        self.tail_at_gain(feedback_max.into())
+    }
+
+    /// The tail at a loop gain of `gain`.
+    fn tail_at_gain(&self, gain: f64) -> Tail {
         let n = self.stages.get() as f64;
         let ends = [self.range.min, self.range.max].map(|f| self.design(f));
         let group_delay = ends
@@ -343,12 +359,10 @@ impl<F: Float + Lerp> Phaser<F> {
         let Tail::Finite(ring_out) = ring_out else {
             return Tail::Unbounded;
         };
-        let gain: f64 = f64::max(self.feedback.now().into(), self.feedback.target().into());
-        let trips = ring(gain.abs(), TAIL_FLOOR).to_samples_ceil().get() as f64;
-        // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
-        let frames = <f64 as Real>::ceil(
-            (1.0 + trips) * (1.0 + n * group_delay) + n * ring_out.get() as f64,
-        ) as usize;
+        // A trip is the frame of the delay and the chain's group delay; the chain's own ring-out is
+        // added to the first echo of each of the `n` stages.
+        let trips = echo_train_spread(1.0 + n * group_delay, 0, gain);
+        let frames = trips.get().saturating_add(n as usize * ring_out.get());
         Tail::Finite(Samples::new(frames))
     }
 
@@ -368,7 +382,6 @@ impl<F: Float + Lerp> Phaser<F> {
         let depth = self.depth.block(frames);
         let feedback = self.feedback.block(frames);
         let span = self.range.max.get() - self.range.min.get();
-        let rate = self.sample_rate.get();
         let stages = self.stages.get();
         for c in 0..width.count() {
             let x = input.plane(c);
@@ -380,25 +393,20 @@ impl<F: Float + Lerp> Phaser<F> {
                 let sweep = lfo.value().get() * 0.5 + 0.5;
                 lfo.advance(Samples::new(1));
                 let frequency = self.range.min.get() + span * sweep * depth.at(i);
-                // `g = tan(pi f / fs)`, `c = (g - 1) / (g + 1)` and `sqrt(1 - c^2) = 2 sqrt(g) / (1 +
-                // g)`, solved in `f64` and narrowed once; the root is not taken of a difference.
-                let g = <f64 as Real>::tan(core::f64::consts::PI * frequency / rate);
-                let c = F::from_design((g - 1.0) / (g + 1.0));
-                let r = F::from_design(2.0 * <f64 as Real>::sqrt(g) / (1.0 + g));
+                // The frequency is inside the range the phaser was built to, which is above 0 Hz and
+                // below Nyquist, so the design exists.
+                let stage = OrthogonalAllPass::new(Hz::new(frequency), self.sample_rate)
+                    .unwrap_or(OrthogonalAllPass::IDENTITY);
                 let mut v = x + last * feedback.at(i);
                 for s in chain.iter_mut() {
-                    // The rotation `[y; s'] = [[c, r], [r, -c]] [x; s]`: orthogonal, since `c^2 + r^2
-                    // = 1`, so it keeps the energy of `(x, s)` whatever `c` is at each frame.
-                    let y = c * v + r * *s;
-                    *s = r * v - c * *s;
-                    v = y;
+                    v = stage.tick(s, v);
                 }
                 last = v;
                 *y = v;
             }
             self.last[c] = last;
-            if !(last.is_finite() && chain.iter().all(|s| s.is_finite())) {
-                chain.fill(F::ZERO);
+            if !(last.is_finite() && chain.iter().all(OrthogonalAllPass::<F>::is_finite)) {
+                chain.fill(OrthogonalAllPassState::default());
                 self.last[c] = F::ZERO;
             }
         }

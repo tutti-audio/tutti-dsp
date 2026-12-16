@@ -30,11 +30,39 @@ use tutti_units::{Cents, Feedback, Hz, Seconds};
 /// and so on (`(2k + 1) / (2 * 1 ms)`):
 ///
 /// ```
-/// use tutti_dsp_time_varying_delay::Sweep;
-/// use tutti_units::{Feedback, Hz, Seconds};
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_delay_line::DelayTime;
+/// use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
+/// use tutti_units::{Feedback, Phase, SampleRate, Samples, Seconds};
 ///
+/// let rate = SampleRate::HZ_48000;
 /// let still = Sweep { depth: Seconds::ZERO, feedback: Feedback::NEUTRAL, ..Sweep::FLANGER };
-/// assert_eq!(still.centre, Seconds::new(0.001));
+/// let mut flanger = ModulatedDelay::<f64>::new(
+///     ChannelCount::MONO,
+///     rate,
+///     DelayTime::new(Seconds::new(0.01)).unwrap(),
+///     Phase::START,
+///     &still,
+///     Samples::new(240),
+/// );
+/// let mut input = [0.0f64; 128];
+/// input[0] = 1.0;
+/// let mut wet = [0.0f64; 128];
+/// let mut block = Block::new(
+///     Planes::new(&input, ChannelCount::MONO).unwrap(),
+///     PlanesMut::new(&mut wet, ChannelCount::MONO).unwrap(),
+/// )
+/// .unwrap();
+/// flanger.process(&mut block).unwrap();
+/// // The wet signal is the impulse 48 frames late, so the sum with the direct signal is `1 + z^-48`.
+/// assert!((wet[48] - 1.0).abs() < 1e-12);
+/// // Its gain is `|1 + e^(-j w 48)|`: nothing at 500 Hz and 1.5 kHz, 2 at 1 kHz.
+/// let gain = |f: f64| {
+///     let w = core::f64::consts::TAU * f / rate.get();
+///     (1.0 + (w * 48.0).cos()).hypot((w * 48.0).sin())
+/// };
+/// assert!(gain(500.0) < 1e-9 && gain(1_500.0) < 1e-9);
+/// assert!((gain(1_000.0) - 2.0).abs() < 1e-9);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sweep {

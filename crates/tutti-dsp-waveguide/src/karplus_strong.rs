@@ -2,9 +2,10 @@
 
 use core::num::NonZeroUsize;
 
-use tutti_dsp_delay_line::{AllPassForm, DelayFilter, DelayLine, InterpolationMode};
-use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_section::{FirstOrder, FirstOrderState, ring};
+use tutti_dsp_delay_line::{
+    AllPassForm, DelayFilter, DelayLine, InterpolationMode, echo_train_spread,
+};
+use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
     AllPassCoefficient, Bipolar, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples,
     Seconds, Tail,
@@ -215,12 +216,12 @@ impl<F: Real> KarplusStrong<F> {
     }
 
     /// How long the string rings after its input stops, until it is
-    /// [`TAIL_FLOOR`] down, erring long, for the controls last taken: the first trip and the
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, erring long, for the controls last taken: the first trip and the
     /// trips to the floor at the loop gain `rho` (the loss filter only shortens it), each as long
     /// as the period and the two frames the all-pass spreads an echo over.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        Tail::Finite(ring_out(self.rho, self.period))
+        Tail::Finite(echo_train_spread(self.period, 2, self.rho.get()))
     }
 
     /// The [`tail`](Self::tail) the string would have at `controls`, without taking them: the loop
@@ -229,15 +230,8 @@ impl<F: Real> KarplusStrong<F> {
     #[must_use]
     pub fn tail_at(&self, controls: &KarplusStrongControls) -> Tail {
         let (period, rho) = self.loop_of(controls);
-        Tail::Finite(ring_out(rho, period))
+        Tail::Finite(echo_train_spread(period, 2, rho.get()))
     }
-}
-
-/// The frames a loop of `period` frames rings to the tail floor at `rho` a trip.
-pub(crate) fn ring_out(rho: PerTripDecay, period: f64) -> Samples {
-    let trips = ring(rho.get(), TAIL_FLOOR).to_samples_ceil().get() as f64;
-    // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
-    Samples::new(<f64 as Real>::ceil((1.0 + trips) * (period + 2.0)) as usize)
 }
 
 #[cfg(test)]

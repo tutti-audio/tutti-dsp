@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{AllPassForm, DelayFilter, DelayLine};
+use tutti_dsp_delay_line::{AllPassForm, DelayFilter, DelayLine, echo_train_smooth};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::{OnePole, OnePoleState};
 use tutti_units::{
@@ -15,7 +15,6 @@ use tutti_units::{
 };
 
 use crate::chunk::{CHUNK, ramp_chunks};
-use crate::network::echo_train_smooth;
 use crate::{Absorption, AbsorptionError, Fdn, Line, Matrix, MaxDecay, Network, Stage};
 
 /// The stretched unit delay `K` of every all-pass, in frames.

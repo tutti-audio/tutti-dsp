@@ -2,14 +2,15 @@
 
 use core::num::NonZeroUsize;
 
-use tutti_dsp_delay_line::{AllPassForm, DelayFilter, DelayLine, InterpolationMode};
+use tutti_dsp_delay_line::{
+    AllPassForm, DelayFilter, DelayLine, InterpolationMode, echo_train_spread,
+};
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
     AllPassCoefficient, Bipolar, Hz, Normalized, PerTripDecay, ReadPosition, Real, SampleRate,
     Samples, Seconds, Tail,
 };
 
-use crate::karplus_strong::ring_out;
 use crate::tuning::{LowestPitch, StringTuning, loop_gain, period, two_point_average};
 
 /// The controls of a [`WaveguideString`].
@@ -283,7 +284,7 @@ impl<F: Real> WaveguideString<F> {
     /// spreads an echo over.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        Tail::Finite(ring_out(self.rho, self.period))
+        Tail::Finite(echo_train_spread(self.period, 2, self.rho.get()))
     }
 
     /// The [`tail`](Self::tail) the string would have at `controls`, without taking them: the
@@ -292,7 +293,7 @@ impl<F: Real> WaveguideString<F> {
     #[must_use]
     pub fn tail_at(&self, controls: &WaveguideControls) -> Tail {
         let (period, rho) = self.loop_of(controls);
-        Tail::Finite(ring_out(rho, period))
+        Tail::Finite(echo_train_spread(period, 2, rho.get()))
     }
 }
 

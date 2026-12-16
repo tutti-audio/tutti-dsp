@@ -3,6 +3,7 @@ use crate::testing::{cents, peak, ring_frames};
 use core::f64::consts::TAU;
 use tutti_dsp_delay_line::AllPassForm;
 use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse, noise};
+use tutti_dsp_lti::TAIL_FLOOR;
 
 fn string_with(lowest: f64, frequency: f64, decay: f64, rate: f64) -> KarplusStrong<f64> {
     let mut s = KarplusStrong::new(

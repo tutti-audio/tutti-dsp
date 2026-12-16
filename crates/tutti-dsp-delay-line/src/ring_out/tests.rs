@@ -1,0 +1,70 @@
+use super::*;
+
+/// A feedback comb of `delay` frames at `gain`, driven by an impulse: the last frame above the tail
+/// floor, which is where the echo `k` of height `gain^k` last clears it.
+fn last_echo_above_floor(delay: usize, gain: f64) -> usize {
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    let mut k = 0usize;
+    let mut level = 1.0;
+    while level * gain > floor {
+        level *= gain;
+        k += 1;
+    }
+    k * delay
+}
+
+/// The figure is a ceiling on where an echo train last clears the floor, and for a loop of `d` frames
+/// it is `(1 + ceil(ln floor / ln g))(d + 2)`.
+#[test]
+fn an_echo_train_covers_the_last_echo_above_the_floor() {
+    for (delay, gain) in [(100, 0.5), (7, 0.9), (1_000, 0.99), (3, 0.1)] {
+        let last = last_echo_above_floor(delay, gain);
+        let figure = echo_train(delay, gain).get();
+        assert!(figure > last, "{delay} at {gain}: {figure} <= {last}");
+        let trips = (1e-3f64.ln() / gain.ln()).ceil();
+        assert_eq!(
+            figure,
+            ((1.0 + trips) * (delay as f64 + 2.0)).ceil() as usize
+        );
+    }
+}
+
+/// A spread of 2 is `echo_train`, a longer one adds its frames to every trip, and a trip needs not be whole.
+#[test]
+fn the_spread_is_added_to_every_trip() {
+    assert_eq!(echo_train_spread(100.0, 2, 0.5), echo_train(100, 0.5));
+    // ceil(ln 0.001 / ln 0.5) = 10 trips after the first echo: 11 trips of 4.5 frames.
+    assert_eq!(echo_train_spread(1.5, 3, 0.5).get(), 50);
+    assert_eq!(echo_train_spread(1.5, 0, 0.5).get(), 17);
+    // No feedback is the first echo alone.
+    assert_eq!(echo_train_spread(240.0, 3, 0.0).get(), 243);
+}
+
+/// A gain of 1 or more never falls: the count saturates and is not wrapped to a short one.
+#[test]
+fn a_gain_that_does_not_fall_is_the_longest_figure() {
+    assert!(echo_train(100, 1.0).get() > 1 << 40);
+    assert!(echo_train_spread(100.0, 3, 1.5).get() > 1 << 40);
+    assert!(echo_train_smooth(100.0, 1.0).get() > 1 << 40);
+}
+
+/// For a loop whose gain falls 60 dB in a fixed time whatever its trip, the figure is `(1 + c / t)(t + 2)`:
+/// it rises with the trip past `sqrt(2 c)` (here 69 frames) and never exceeds the rounded one; the rounded one steps down somewhere in the scan, which is why
+/// the smooth one exists.
+#[test]
+fn the_smooth_figure_rises_with_the_trip_where_the_rounded_one_is_not() {
+    let (decay, rate) = (0.05, 48_000.0);
+    let gain = |trip: f64| 10f64.powf(-3.0 * trip / (decay * rate));
+    let (mut smooth_previous, mut rounded_previous) = (0, 0);
+    let mut rounded_fell = false;
+    for trip in 70..400usize {
+        let g = gain(trip as f64);
+        let smooth = echo_train_smooth(trip as f64, g).get();
+        let rounded = echo_train(trip, g).get();
+        assert!(smooth >= smooth_previous, "trip {trip}");
+        assert!(smooth <= rounded, "trip {trip}");
+        rounded_fell |= rounded < rounded_previous;
+        (smooth_previous, rounded_previous) = (smooth, rounded);
+    }
+    assert!(rounded_fell);
+}

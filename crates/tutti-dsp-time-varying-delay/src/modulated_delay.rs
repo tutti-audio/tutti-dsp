@@ -3,12 +3,12 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, DelayTime, InterpolationMode};
+use tutti_dsp_delay_line::{
+    DELAY_SLEW, DelayLine, DelayTime, InterpolationMode, echo_train_spread,
+};
 use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_dsp_section::ring;
-use tutti_units::{Hz, Latency, Phase, ReadPosition, Real, SampleRate, Samples, Tail};
+use tutti_units::{Feedback, Hz, Latency, Phase, ReadPosition, SampleRate, Samples, Tail};
 
 use crate::Sweep;
 
@@ -207,7 +207,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     }
 
     /// How long the effect rings after its input stops, until it is
-    /// [`TAIL_FLOOR`] down, for the sweep it is aimed at, erring long: the first echo and the trips
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the sweep it is aimed at, erring long: the first echo and the trips
     /// of the feedback to the floor, each as long as the longest delay the sweep reaches (the larger
     /// end of the centre and of the depth over the ramps where they are and where they go, held to the
     /// line) and the frames a read spreads an echo over.
@@ -224,10 +224,49 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
         let depth = larger(self.depth.now(), self.depth.target());
         let reach = (centre + depth).min(self.capacity.span().get());
         let gain = larger(self.feedback.now().into(), self.feedback.target().into());
-        let trips = ring(gain.abs(), TAIL_FLOOR).to_samples_ceil().get() as f64;
-        // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
-        let frames = <f64 as Real>::ceil((1.0 + trips) * (reach + SPREAD as f64)) as usize;
-        Tail::Finite(Samples::new(frames))
+        Tail::Finite(echo_train_spread(reach, SPREAD, gain))
+    }
+
+    /// The most [`tail`](Self::tail) reports for any sweep of this effect with a feedback of at most
+    /// `feedback_max`: the value for a node's `Shape::tail`, taken before any control moves.
+    ///
+    /// The centre and the depth are at the line (no sweep reaches further, the delay is held to it)
+    /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`: with no
+    /// feedback, the line and three frames. A node narrows it per block with
+    /// [`tail`](Self::tail) as the controls move.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::DelayTime;
+    /// use tutti_dsp_time_varying_delay::{ModulatedDelay, Sweep};
+    /// use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds, Tail};
+    ///
+    /// let sweep = Sweep {
+    ///     centre: Seconds::new(0.002),
+    ///     depth: Seconds::new(0.0019),
+    ///     rate: Hz::new(0.4),
+    ///     feedback: Feedback::NEUTRAL,
+    /// };
+    /// let chorus = ModulatedDelay::<f32>::new(
+    ///     ChannelCount::STEREO,
+    ///     SampleRate::HZ_48000,
+    ///     DelayTime::new(Seconds::new(0.005)).unwrap(),
+    ///     Phase::new(0.25).unwrap(),
+    ///     &sweep,
+    ///     Samples::new(240),
+    /// );
+    /// // The line is 240 frames: with no feedback the ceiling is the line and three frames.
+    /// assert_eq!(chorus.tail_ceiling(Feedback::NEUTRAL), Tail::Finite(Samples::new(243)));
+    /// ```
+    #[must_use]
+    pub fn tail_ceiling(&self, feedback_max: Feedback) -> Tail {
+        Tail::Finite(echo_train_spread(
+            self.capacity.span().get(),
+            SPREAD,
+            feedback_max.into(),
+        ))
     }
 
     /// Runs channel `c` of the block's input through its line into channel `c` of its output, frame

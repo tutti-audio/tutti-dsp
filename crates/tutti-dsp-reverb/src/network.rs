@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::ChannelIndex;
-use tutti_dsp_delay_line::echo_train;
+use tutti_dsp_delay_line::{echo_train, echo_train_smooth};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring;
 use tutti_units::{AllPassCoefficient, Gain, SampleRate, SampleSpan, Samples, Seconds, Tail};
@@ -204,15 +204,6 @@ pub(crate) fn feedback_tail(
             .saturating_add(longest)
             .saturating_add(2),
     ))
-}
-
-/// [`echo_train`] with the trips to the floor not rounded up: `ceil((1 + x)(trip + 2))` for `x = ln
-/// floor / ln gain`. It is the figure a design whose gain follows its trip has, which is smooth in the
-/// trip.
-pub(crate) fn echo_train_smooth(trip: f64, gain: f64) -> Samples {
-    let x = ring(gain.abs(), TAIL_FLOOR).get();
-    // `as` saturates.
-    Samples::new(libm::ceil((1.0 + x) * (trip + 2.0)) as usize)
 }
 
 /// One stage of a [`Network`].
