@@ -6,7 +6,7 @@ use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
 use crate::design::{DesignError, half_gain, prewarp, unit_delay};
 use crate::tail::ring_out;
-use crate::{OnePole, Section};
+use crate::Section;
 
 /// The first-order section `H(z) = (b0 + b1 z^-1) / (1 + a1 z^-1)`, in transposed direct form II
 /// (Julius O. Smith, *Introduction to Digital Filters*, "Implementation Structures"), and the
@@ -192,18 +192,6 @@ impl<F: Real> FirstOrder<F> {
         let z1 = unit_delay(frequency, rate);
         let [b0, b1, a1]: [f64; 3] = [self.b0.into(), self.b1.into(), self.a1.into()];
         (b0 + b1 * z1) / (1.0 + a1 * z1)
-    }
-}
-
-impl<F: Real> From<OnePole<F>> for FirstOrder<F> {
-    /// The one-pole smoother as a first-order section: `y += c (x - y)` is `b0 = c`, `b1 = 0`,
-    /// `a1 = -(1 - c)`. The decay is read as the pole is stored, so the pole keeps its precision.
-    fn from(pole: OnePole<F>) -> Self {
-        Self {
-            b0: pole.coefficient(),
-            b1: F::ZERO,
-            a1: -pole.decay(),
-        }
     }
 }
 

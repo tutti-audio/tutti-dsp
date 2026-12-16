@@ -166,43 +166,6 @@ fn a_gain_that_is_not_finite_or_is_past_200_decibels_is_refused() {
     assert!(FirstOrder::<f32>::high_shelf(Hz::new(1_000.0), Db::new(200.0), rate).is_ok());
 }
 
-/// A `OnePole` is the `b1 = 0` case: the same step response as its `FirstOrder`, and the closed
-/// form `|H|^2 = c^2 / (1 - 2 r cos w + r^2)` of one pole (Smith, "Time Constant of One Pole").
-#[test]
-fn a_one_pole_is_the_first_order_section_with_no_zero() {
-    let rate = SampleRate::HZ_48000;
-    for pole in [
-        OnePole::<f64>::from_time_constant(tutti_units::Seconds::new(0.002), rate),
-        OnePole::<f64>::from_cutoff(Hz::new(300.0), rate),
-        OnePole::<f64>::from_coefficient(0.9),
-    ] {
-        let section = FirstOrder::from(pole);
-        assert_eq!(section.b1, 0.0);
-        let x = noise(300, 11);
-        let mut state = crate::OnePoleState::ZERO;
-        let smoothed: Vec<f64> = x.iter().map(|&x| pole.step(&mut state, x)).collect();
-        for (n, y) in run(&section, &x).iter().enumerate() {
-            assert!((y - smoothed[n]).abs() < 1e-12, "frame {n}");
-        }
-        let (c, r) = (pole.coefficient(), pole.decay());
-        assert!((section.response(Hz::ZERO, rate).modulus() - 1.0).abs() < 1e-12);
-        for f in [50.0, 1_000.0, 12_000.0] {
-            let w = 2.0 * PI * f / 48_000.0;
-            let want = c / (1.0 - 2.0 * r * w.cos() + r * r).sqrt();
-            assert!((section.response(Hz::new(f), rate).modulus() - want).abs() < 1e-12);
-        }
-    }
-}
-
-/// Smith, "Time Constant of One Pole": the section reaches `1 - 1/e` of a step after `tau` frames.
-#[test]
-fn the_one_pole_section_reaches_one_minus_one_over_e_after_a_time_constant() {
-    let rate = SampleRate::new(100.0).unwrap();
-    let pole = OnePole::<f64>::from_time_constant(tutti_units::Seconds::new(0.1), rate);
-    let y = run(&FirstOrder::from(pole), &[1.0; 10]);
-    assert!((y[9] - (1.0 - (-1.0f64).exp())).abs() < 1e-12);
-}
-
 /// The lerp ends are the designs, and between two stable designs the poles stay inside the unit
 /// circle (the interval `-1..1` is convex).
 #[test]

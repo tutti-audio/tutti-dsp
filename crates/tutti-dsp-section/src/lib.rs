@@ -10,10 +10,11 @@
 //!   shelving filters, and the two-pole resonator.
 //! - [`Svf`] and [`SvfCoefficients`]: the trapezoidal state-variable filter, with the same
 //!   responses, for a low cutoff and a fast sweep.
-//! - [`OnePole`] and [`OnePoleState`]: the smoother. It is not a special case of [`FirstOrder`] by
-//!   a design function: its coefficient is `0 <= c <= 1`, so it is monotone and never overshoots,
-//!   its state carries the rounding of each step, and its step is different. `FirstOrder::from`
-//!   takes one. [`ring()`] is how many frames a decay takes to fall to a level.
+//! - [`OnePole`] and [`OnePoleState`]: the smoother. It is its own type, not a [`FirstOrder`]: its
+//!   coefficient is `0 <= c <= 1`, so it is monotone and never overshoots, its state carries the
+//!   rounding of each step, its step ignores a NaN target, and it stores `1 - c` at the precision
+//!   of `c`. A `FirstOrder` built from the same pole loses all of that (in `f32` at 60 s and 48
+//!   kHz its DC gain is 0.973). [`ring()`] is how many frames a decay takes to fall to a level.
 //!
 //! [`Section`] is the one trait that generic code needs. [`Runner`] applies a section to the
 //! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
