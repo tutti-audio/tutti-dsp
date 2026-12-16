@@ -10,13 +10,23 @@
 //! - **Peaks and order statistics**: [`parabolic_peak`] refines a spectral peak by parabolic
 //!   interpolation (Julius O. Smith, *Spectral Audio Signal Processing*); [`median`] and
 //!   [`local_maxima`] work on a curve.
+//! - **Mel features**: [`MelFilterbank`] (a [`MelConfig`] of a [`MelScale`] and a [`MelNorm`]) turns
+//!   a magnitude spectrum into band energies, [`Dct2`] is the orthonormal DCT-II and [`Mfcc`] is
+//!   the filterbank, a logarithm and the DCT (Davis and Mermelstein, 1980).
+//! - **Sequences over frames**: [`viterbi()`] and [`sticky_viterbi`] decode the best state path
+//!   under a [`Transition`] ([`StickyTransition`], [`BandedTransition`]); [`track_beat_frames`]
+//!   places beats on a novelty curve by dynamic programming (Ellis, 2007).
+//! - **Correlation** (the `fft` feature): [`Correlator`] is the circular cross-correlation of two
+//!   signals through the FFT.
 //! - **Levels and bands**: [`rms`] is a block's root-mean-square level; [`log_band_edges`] and
 //!   [`octave_band_edges`] are the edges of bands on a logarithmic frequency axis.
 //!
 //! A shape mismatch between two spectra is a [`GridError`](tutti_spectrum::GridError), never a
 //! comparison of the shorter part.
 //!
-//! The crate is `no_std` and needs only `alloc`, for the band edges.
+//! The crate is `no_std` and needs only `alloc`, for the band edges, the filterbank's tables and the
+//! decoders' paths. The `fft` feature adds the correlator and makes the crate `std`, because the FFT
+//! is.
 //!
 //! # Examples
 //!
@@ -32,26 +42,42 @@
 //! assert_eq!(spectral_centroid(Spectrum::new(&magnitudes), Hz::new(100.0)), Hz::new(1000.0));
 //! ```
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "fft")), no_std)]
 #![deny(missing_docs)]
 
 extern crate alloc;
 
 mod bands;
+mod beat;
+#[cfg(feature = "fft")]
+mod correlator;
+mod dct;
 mod level;
+mod mel;
+mod mfcc;
 mod novelty;
 mod peak;
 mod sequence;
 mod spectral;
+mod viterbi;
 
 pub use bands::{log_band_edges, octave_band_edges};
+pub use beat::track_beat_frames;
+#[cfg(feature = "fft")]
+pub use correlator::{Correlator, CorrelatorError};
+pub use dct::{Dct2, TooManyOutputs};
 pub use level::rms;
+pub use mel::{MelConfig, MelError, MelFilterbank, MelNorm, MelScale};
+pub use mfcc::Mfcc;
 pub use novelty::{high_frequency_content, spectral_distance, spectral_energy, spectral_flux};
 pub use peak::{ParabolicPeak, parabolic_peak};
 pub use sequence::{local_maxima, median};
 pub use spectral::{
     spectral_bandwidth, spectral_centroid, spectral_crest, spectral_flatness, spectral_rolloff,
     spectral_slope,
+};
+pub use viterbi::{
+    BandedTransition, StickyTransition, TooManyStates, Transition, sticky_viterbi, viterbi,
 };
 
 // The README's examples are compiled as tests.

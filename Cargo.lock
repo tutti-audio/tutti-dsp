@@ -774,6 +774,8 @@ dependencies = [
  "rand_core",
  "rand_xoshiro",
  "realfft",
+ "thiserror",
+ "tutti-dsp-fixtures",
  "tutti-spectrum",
  "tutti-units",
 ]

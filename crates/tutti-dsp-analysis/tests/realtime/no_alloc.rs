@@ -36,3 +36,64 @@ fn the_features_of_a_frame_run_without_allocating() {
     });
     assert!(total.is_finite() && total > 0.0);
 }
+
+/// The mel filterbank, the DCT-II and the MFCC of a frame, and the correlator, allocate nothing
+/// once built.
+#[test]
+fn the_mel_features_and_the_correlation_run_without_allocating() {
+    use core::num::NonZeroUsize;
+    use tutti_dsp_analysis::{Dct2, MelConfig, MelFilterbank, Mfcc};
+    use tutti_spectrum::{Band, Bin, Coefficient, ColumnCount, SpectrumMut};
+
+    let bank = MelFilterbank::try_from(MelConfig::new(
+        ColumnCount::<Band>::new(26),
+        ColumnCount::<Bin>::new(513),
+        Hz::new(15.625),
+    ))
+    .unwrap();
+    let mut mfcc = Mfcc::new(bank.clone(), NonZeroUsize::new(13).unwrap()).unwrap();
+    let dct = Dct2::new(
+        NonZeroUsize::new(26).unwrap(),
+        NonZeroUsize::new(13).unwrap(),
+    )
+    .unwrap();
+    let magnitudes: Vec<f32> = (0..513).map(|k| 1.0 / (1.0 + k as f32)).collect();
+    let (mut energies, mut coefficients, mut cepstrum) = ([0.0f32; 26], [0.0f32; 13], [0.0f32; 13]);
+    assert_no_alloc(|| {
+        for _ in 0..10 {
+            bank.process(Spectrum::new(&magnitudes), SpectrumMut::new(&mut energies))
+                .unwrap();
+            mfcc.process(
+                Spectrum::new(&magnitudes),
+                SpectrumMut::<f32, Coefficient>::new(&mut coefficients),
+            )
+            .unwrap();
+            dct.process(
+                Spectrum::<f32, Band>::new(&energies),
+                SpectrumMut::new(&mut cepstrum),
+            )
+            .unwrap();
+        }
+    });
+    assert!(coefficients.iter().all(|c| c.is_finite()) && cepstrum.iter().all(|c| c.is_finite()));
+}
+
+#[cfg(feature = "fft")]
+#[test]
+fn the_correlation_runs_without_allocating() {
+    use core::num::NonZeroUsize;
+    use tutti_dsp_analysis::Correlator;
+
+    let mut correlator = Correlator::<f32>::new(NonZeroUsize::new(512).unwrap()).unwrap();
+    let a: Vec<f32> = (0..300).map(|i| ((i * 7) % 11) as f32 - 5.0).collect();
+    let mut out = vec![0.0f32; 512];
+    assert_no_alloc(|| {
+        for _ in 0..10 {
+            correlator.correlate(&a, &a, &mut out).unwrap();
+            correlator
+                .correlate_weighted(&a, &a, |_| {}, &mut out)
+                .unwrap();
+        }
+    });
+    assert!(out[0] > 0.0);
+}

@@ -3,7 +3,7 @@ name = "tutti-dsp-analysis"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Audio analysis: spectral shape features, onset novelty, band edges, the median and local maxima of a curve, a block's RMS level and the vertex of a spectral peak"
+description = "Audio analysis: spectral shape features, onset novelty, the mel filterbank, DCT-II and MFCC, Viterbi decoding, beat tracking, band edges, the median and local maxima of a curve, a block's RMS level, the vertex of a spectral peak and, with the fft feature, the correlator"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -14,6 +14,10 @@ exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 [lints]
 workspace = true
 
+[features]
+# The correlator. realfft is std only, so the feature makes the crate std.
+fft = ["dep:realfft"]
+
 [dependencies]
 # `Hz`, `Normalized`, `Amplitude` and `Real`, the quantities and the float of the features.
 tutti-units.workspace = true
@@ -22,10 +26,17 @@ tutti-spectrum.workspace = true
 # `log`, `exp`, `sqrt` and `pow` of the features, pure Rust so a result does not depend on the
 # platform's C math library.
 libm.workspace = true
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+# The real-input FFT of the correlator, with the normal planner; it also exposes `FftNum`, the
+# bound a float must meet to be transformed.
+realfft = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The reference sine and the real FFT of the band-limited noise test.
 realfft.workspace = true
+# The seeded noise, the sine and the closeness check the tests share.
+tutti-dsp-fixtures.workspace = true
 # The generator of that test's fixed-seed noise.
 rand_xoshiro.workspace = true
 rand_core.workspace = true
