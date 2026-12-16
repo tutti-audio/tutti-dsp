@@ -1,0 +1,43 @@
+# tutti-dsp-fir
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
+
+Finite impulse response filters (Julius O. Smith, *Spectral Audio Signal Processing* and *Introduction to Digital Filters*).
+
+`FirDesign` designs a low-pass, high-pass, band-pass, band-stop or half-band filter by the window method with a Kaiser window, from the width of its transition bands and the attenuation of its stopband. The result is a `Fir`: symmetric taps of odd length, so the phase is exactly linear and the group delay is `(N - 1) / 2` frames, which is also an `Lti` system. `Oversampling` plans a cascade of half-band stages that takes a block up by 2, 4 or 8 and back, with the latency of the round trip exact.
+
+```rust
+use tutti_buffers::{ChannelCount, MaxBlock, Planes, PlanesMut};
+use tutti_dsp_fir::{Oversampling, OversamplingFactor};
+use tutti_units::{SampleRate, Samples};
+
+// Four times oversampled at 48 kHz, for blocks of up to 64 frames.
+let plan = Oversampling::new(OversamplingFactor::X4).plan(SampleRate::HZ_48000).unwrap();
+let mut os = plan.state::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
+
+let input = [0.5f32; 64];
+os.upsample(&Planes::mono(&input)).unwrap();
+let (high, mut processed) = os.high_rate();
+assert_eq!(high.frames(), Samples::new(256));
+// A pass-through; a waveshaper would run here, at four times the rate.
+processed.plane_mut(0).copy_from_slice(high.plane(0));
+let mut output = [0.0f32; 64];
+os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
+// The block comes out `plan.latency()` frames late.
+assert!(plan.latency().samples().get() > 0);
+```
+
+With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude of any set of `Lti` bands, and `Convolver` is the fast convolution of every channel with a long impulse response, partitioned and overlap-added, with the transformed response shared between channels (`IrSpectra`) and an optional zero-latency head. The feature makes the crate `std`, because the FFT is; without it the crate is `no_std`.
+
+The crate has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window` (the Kaiser window), `tutti-dsp-lti`, `num-complex`, `libm` and `thiserror`, and with `fft` on `realfft` and `rustfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+
+## Minimum Rust version
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in these crates by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

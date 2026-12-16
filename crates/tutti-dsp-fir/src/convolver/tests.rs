@@ -1,0 +1,237 @@
+use tutti_buffers::PlanesMut;
+use tutti_dsp_fixtures::noise;
+
+use super::*;
+
+/// The convolution by direct summation, `y[n] = sum_k h[k] x[n - k]`, in `f64`: the definition the
+/// fast convolution must equal.
+fn direct(x: &[f64], h: &[f64]) -> Vec<f64> {
+    (0..x.len())
+        .map(|n| (0..=n.min(h.len() - 1)).map(|k| h[k] * x[n - k]).sum())
+        .collect()
+}
+
+fn ir(len: usize) -> Vec<f64> {
+    noise(len, 11)
+}
+
+fn spectra<F: Float + FftNum>(
+    h: &[f64],
+    partition: usize,
+    zero_latency: bool,
+) -> Arc<IrSpectra<F>> {
+    let h: Vec<F> = h.iter().map(|&t| F::from_design(t)).collect();
+    let part = Samples::new(partition);
+    let planes = Planes::mono(&h);
+    Arc::new(if zero_latency {
+        IrSpectra::zero_latency(&planes, part).unwrap()
+    } else {
+        IrSpectra::new(&planes, part).unwrap()
+    })
+}
+
+/// `x` through `convolver` in calls of `block` frames (the last shorter).
+fn run<F: Float + FftNum>(convolver: &mut Convolver<F>, x: &[F], block: usize) -> Vec<F> {
+    let mut y = vec![F::ZERO; x.len()];
+    for (xs, ys) in x.chunks(block).zip(y.chunks_mut(block)) {
+        let mut b = Block::new(Planes::mono(xs), PlanesMut::mono(ys)).unwrap();
+        convolver.process(&mut b).unwrap();
+    }
+    y
+}
+
+fn assert_within(got: &[f64], want: &[f64], tolerance: f64) {
+    assert_eq!(got.len(), want.len());
+    for (n, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!((g - w).abs() <= tolerance, "frame {n}: {g} vs {w}");
+    }
+}
+
+/// The convolution theorem: the partitioned FFT convolution equals the direct sum, for responses
+/// shorter than, equal to, one over and many times the partition, and for partitions that are not
+/// powers of two. In `f64` the two agree to `1e-12`: the transforms' rounding is a few epsilon
+/// of the signal's sum of `L` products.
+#[test]
+fn fft_convolution_equals_direct_summation_in_f64() {
+    let x = noise(700, 5);
+    for partition in [1, 4, 5, 64] {
+        for len in [1, 3, partition, partition + 1, 3 * partition + 5, 300] {
+            let h = ir(len);
+            let want = direct(&x, &h);
+            let mut c = Convolver::<f64>::new(ChannelCount::MONO, &spectra(&h, partition, false));
+            let got = run(&mut c, &x, 97);
+            // Latency: the output at frame n is the convolution at frame n - partition.
+            assert!(got[..partition].iter().all(|&y| y == 0.0));
+            assert_within(&got[partition..], &want[..x.len() - partition], 1e-12);
+        }
+    }
+}
+
+#[test]
+fn zero_latency_convolution_equals_direct_summation() {
+    let x = noise(700, 6);
+    for partition in [1, 4, 5, 64] {
+        for len in [1, 3, partition, partition + 1, 3 * partition + 5, 300] {
+            let h = ir(len);
+            let mut c = Convolver::<f64>::new(ChannelCount::MONO, &spectra(&h, partition, true));
+            assert_eq!(c.latency(), Latency::ZERO);
+            assert_within(&run(&mut c, &x, 41), &direct(&x, &h), 1e-12);
+        }
+    }
+}
+
+/// In `f32` the figure is the format's: about `1e-6` per product of unit-scale values, so
+/// `1e-4` over the sum of 300.
+#[test]
+fn fft_convolution_equals_direct_summation_in_f32() {
+    let x = noise(900, 7);
+    let h = ir(300);
+    let want = direct(&x, &h);
+    for zero_latency in [false, true] {
+        let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
+        let mut c = Convolver::<f32>::new(ChannelCount::MONO, &spectra(&h, 64, zero_latency));
+        let got: Vec<f64> = run(&mut c, &x32, 100)
+            .iter()
+            .map(|&v| f64::from(v))
+            .collect();
+        let lag = if zero_latency { 0 } else { 64 };
+        assert_within(&got[lag..], &want[..x.len() - lag], 1e-4);
+    }
+}
+
+/// The reported latency is the measured delay of the response: the impulse response (an impulse
+/// in, the taps out) starts at frame `latency`, whatever it is.
+#[test]
+fn the_latency_is_the_measured_delay_of_the_response() {
+    let h = ir(100);
+    for (zero_latency, partition) in [(false, 16), (false, 32), (true, 16)] {
+        let mut c =
+            Convolver::<f64>::new(ChannelCount::MONO, &spectra(&h, partition, zero_latency));
+        let mut x = vec![0.0; 300];
+        x[0] = 1.0;
+        let y = run(&mut c, &x, 300);
+        let latency = c.latency().samples().get();
+        assert_eq!(latency, if zero_latency { 0 } else { partition });
+        assert!(y[..latency].iter().all(|&v| v == 0.0));
+        assert_within(&y[latency..latency + 100], &h, 1e-13);
+        // The tail is how long the response rings past its onset: the taps after the first.
+        assert_eq!(c.tail(), Tail::Finite(Samples::new(99)));
+        // ... and the output is silent after it.
+        assert!(y[latency + 100..].iter().all(|&v| v.abs() < 1e-13));
+    }
+}
+
+/// The stream's cut into calls changes nothing: any block size, and a call of one frame, give the
+/// same bits.
+#[test]
+fn the_output_does_not_depend_on_how_the_stream_is_cut() {
+    let x = noise(1000, 8);
+    let h = ir(250);
+    for zero_latency in [false, true] {
+        let s = spectra::<f64>(&h, 16, zero_latency);
+        let whole = run(&mut Convolver::new(ChannelCount::MONO, &s), &x, 1000);
+        for block in [1, 3, 15, 16, 17, 255] {
+            let cut = run(&mut Convolver::new(ChannelCount::MONO, &s), &x, block);
+            assert_eq!(
+                whole.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                cut.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "zero latency {zero_latency}, block {block}"
+            );
+        }
+    }
+}
+
+/// A channel is its own: a stereo convolver gives each plane what a mono one gives that signal, and
+/// every channel reads one stored copy of the spectra.
+#[test]
+fn channels_are_independent_and_share_one_response() {
+    let (left, right) = (noise(300, 9), noise(300, 10));
+    let s = spectra::<f64>(&ir(90), 16, false);
+    let stereo_in: Vec<f64> = [left.clone(), right.clone()].concat();
+    let mut stereo_out = vec![0.0; 600];
+    let mut c = Convolver::new(ChannelCount::STEREO, &s);
+    assert_eq!(Arc::strong_count(&s), 2);
+    let copy = c.clone();
+    assert_eq!(Arc::strong_count(&s), 3);
+    let mut b = Block::new(
+        Planes::new(&stereo_in, ChannelCount::STEREO).unwrap(),
+        PlanesMut::new(&mut stereo_out, ChannelCount::STEREO).unwrap(),
+    )
+    .unwrap();
+    c.process(&mut b).unwrap();
+    let mono = |x: &[f64]| run(&mut Convolver::new(ChannelCount::MONO, &s), x, 300);
+    assert_eq!(&stereo_out[..300], &mono(&left)[..]);
+    assert_eq!(&stereo_out[300..], &mono(&right)[..]);
+    assert!(Arc::ptr_eq(copy.spectra(), &s));
+}
+
+#[test]
+fn a_block_of_another_width_is_refused() {
+    let mut c = Convolver::<f32>::new(ChannelCount::STEREO, &spectra(&ir(8), 4, false));
+    let (x, mut y) = ([0.0f32; 8], [0.0f32; 8]);
+    let mut b = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+    assert!(matches!(
+        c.process(&mut b),
+        Err(BlockMismatch::Input { .. })
+    ));
+}
+
+#[test]
+fn a_reset_silences_every_channel_and_keeps_the_response() {
+    let x = noise(200, 12);
+    let s = spectra::<f64>(&ir(70), 16, true);
+    let mut c = Convolver::new(ChannelCount::MONO, &s);
+    let fresh = run(&mut Convolver::new(ChannelCount::MONO, &s), &x, 50);
+    run(&mut c, &noise(333, 13), 50);
+    c.reset();
+    assert_eq!(run(&mut c, &x, 50), fresh);
+}
+
+/// A convolution is not recursive: a NaN spreads over the partitions that carry it and leaves with
+/// them, so `ir_len + 2 * partition` frames of silence after it return the output to exact silence.
+#[test]
+fn a_nan_is_not_latched() {
+    let (len, partition) = (70, 16);
+    for zero_latency in [false, true] {
+        let mut c = Convolver::<f64>::new(
+            ChannelCount::MONO,
+            &spectra(&ir(len), partition, zero_latency),
+        );
+        let mut x = vec![0.0; 40 + len + 2 * partition];
+        x[5] = f64::NAN;
+        let y = run(&mut c, &x, 32);
+        assert!(y.iter().any(|v| v.is_nan()));
+        assert!(y[40 + len + 2 * partition - 1..].iter().all(|&v| v == 0.0));
+    }
+}
+
+#[test]
+fn a_response_that_cannot_be_transformed_is_refused() {
+    let h = [1.0f32; 4];
+    let stereo = [0.0f32; 8];
+    assert_eq!(
+        IrSpectra::<f32>::new(
+            &Planes::new(&stereo, ChannelCount::STEREO).unwrap(),
+            Samples::new(4)
+        )
+        .unwrap_err(),
+        ConvolverError::NotMono(ChannelCount::STEREO)
+    );
+    assert_eq!(
+        IrSpectra::<f32>::new(&Planes::<f32>::mono(&[]), Samples::new(4)).unwrap_err(),
+        ConvolverError::EmptyResponse
+    );
+    assert_eq!(
+        IrSpectra::<f32>::new(&Planes::mono(&h), Samples::new(0)).unwrap_err(),
+        ConvolverError::EmptyPartition
+    );
+}
+
+#[test]
+fn the_spectra_report_their_shape() {
+    let s = spectra::<f32>(&ir(100), 32, true);
+    assert_eq!(s.len(), Samples::new(100));
+    assert_eq!(s.partition(), Samples::new(32));
+    assert!(s.is_zero_latency());
+    assert!(!spectra::<f32>(&ir(100), 32, false).is_zero_latency());
+}

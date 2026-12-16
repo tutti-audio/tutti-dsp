@@ -1,0 +1,74 @@
+use num_complex::Complex64;
+use tutti_buffers::ChannelIndex;
+use tutti_dsp_fixtures::dtft;
+use tutti_dsp_lti::OutputOutOfRange;
+
+use super::*;
+use crate::{FirDesign, FirResponse};
+
+fn low_pass() -> Fir {
+    FirDesign::new(
+        FirResponse::LowPass {
+            cutoff: Hz::new(4_000.0),
+        },
+        Hz::new(1_000.0),
+    )
+    .design(SampleRate::HZ_48000)
+    .unwrap()
+}
+
+/// The response the system reports is the DTFT of the taps, the sum `h[n] e^(-jwn)`.
+#[test]
+fn the_frequency_response_is_the_dtft_of_the_taps() {
+    let fir = low_pass();
+    let freqs = [0.0, 1_000.0, 4_000.0, 9_000.0, 24_000.0].map(Hz::new);
+    let mut gain = [Complex64::new(0.0, 0.0); 5];
+    fir.frequency_response(ChannelIndex::new(0).unwrap(), &freqs, &mut gain)
+        .unwrap();
+    for (g, f) in gain.iter().zip(freqs) {
+        let (re, im) = dtft(fir.taps(), f.get() / 48_000.0 * core::f64::consts::TAU);
+        assert!(
+            (g.re - re).abs() < 1e-12 && (g.im - im).abs() < 1e-12,
+            "{f:?}"
+        );
+    }
+}
+
+#[test]
+fn a_fir_is_a_stable_system_with_its_delay_as_latency() {
+    let fir = low_pass();
+    let d = fir.delay();
+    assert_eq!(fir.latency().samples(), d);
+    assert_eq!(fir.tail(Db::new(-60.0)), Tail::Finite(d));
+    assert_eq!(fir.spectral_radius(), 0.0);
+    assert!(fir.is_stable());
+    let l1: f64 = fir.taps().iter().map(|h| h.abs()).sum();
+    assert_eq!(fir.l1_norm(), l1);
+    // The peak of the response never exceeds the l1 norm.
+    let peak = (0..=256)
+        .map(|i| {
+            tutti_dsp_fixtures::dtft_magnitude(
+                fir.taps(),
+                core::f64::consts::PI * f64::from(i) / 256.0,
+            )
+        })
+        .fold(0.0, f64::max);
+    assert!(peak <= fir.hinf_norm());
+    assert_eq!(fir.rate(), SampleRate::HZ_48000);
+}
+
+#[test]
+fn an_output_the_filter_does_not_have_is_refused() {
+    let fir = low_pass();
+    let mut gain = [Complex64::new(7.0, 0.0)];
+    let output = ChannelIndex::new(1).unwrap();
+    let got = fir.frequency_response(output, &[Hz::new(100.0)], &mut gain);
+    assert_eq!(
+        got,
+        Err(OutputOutOfRange {
+            output,
+            outputs: fir.outputs()
+        })
+    );
+    assert_eq!(gain[0], Complex64::new(7.0, 0.0));
+}

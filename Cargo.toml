@@ -56,3 +56,5 @@ assert_no_alloc = { version = "1.1.2", default-features = false }
 criterion = "0.8.2"
 # The real-input FFT of the spectral tests of a crate (a dev-dependency here), with the normal planner.
 realfft = "3.5.1"
+# The FFT under `realfft`, named where a crate needs its `FftNum` bound.
+rustfft = "6.4.1"

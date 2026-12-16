@@ -1,0 +1,62 @@
+[package]
+name = "tutti-dsp-fir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Finite impulse response filters: the windowed-sinc design (low-pass, high-pass, band-pass, band-stop, half-band), the half-band oversampler, and with the fft feature the linear-phase design from a target magnitude and the partitioned FFT convolver"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "fir", "oversampling", "convolution"]
+categories = ["multimedia::audio"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[features]
+# The linear-phase design and the convolver. rustfft is std only, so the feature makes the crate
+# std.
+fft = ["dep:realfft", "dep:rustfft"]
+
+[dependencies]
+# `Db`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the arguments and answers of a
+# design and the float math the runners are generic over.
+tutti-units.workspace = true
+# `ChannelCount`, `Planes`, `PlanesMut`, `Block` and `BlockMismatch`: what an oversampler and a
+# convolver read, write and refuse.
+tutti-buffers.workspace = true
+# `KaiserWindow` and `kaiser_beta`, the window of every design.
+tutti-dsp-window.workspace = true
+# `Lti`, the queries a `Fir` answers and the bands a linear-phase design reads.
+tutti-dsp-lti.workspace = true
+# `Complex64`, the value of a frequency response: it is in `Lti`'s signature.
+num-complex.workspace = true
+# `sin`, `cos`, `ceil` and `log` of the designs, pure Rust so a result does not depend on the
+# platform's C math library.
+libm.workspace = true
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+# The real-input FFT of the linear-phase design and the convolver, with the normal planner.
+realfft = { workspace = true, optional = true }
+# `FftNum`, the bound a float must meet to be transformed.
+rustfft = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The noise, the sine, the impulse and the DTFT the tests share.
+tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (`Passband`).
+tutti-test-support.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The per-sample benches.
+criterion.workspace = true
+
+[[bench]]
+name = "oversampler"
+harness = false
+
+[[bench]]
+name = "convolver"
+harness = false
+required-features = ["fft"]

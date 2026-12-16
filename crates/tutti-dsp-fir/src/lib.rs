@@ -1,0 +1,72 @@
+//! Finite impulse response filters, as in Julius O. Smith's *Spectral Audio Signal Processing*
+//! ("FIR Digital Filter Design", "Upsampling and Downsampling", "Polyphase Decomposition") and
+//! *Introduction to Digital Filters* ("Linear Phase Filters").
+//!
+//! - [`FirDesign`] designs a low-pass, high-pass, band-pass, band-stop or half-band filter by the
+//!   window method with a Kaiser window, from the width of its transition bands and the attenuation
+//!   of its stopband ([`FirResponse`]). The result is a [`Fir`]: odd-length symmetric taps, so the
+//!   phase is exactly linear, which is also an [`Lti`](tutti_dsp_lti::Lti) system. A design that
+//!   cannot exist is a [`FirError`].
+//! - [`Oversampling`] describes a cascade of half-band stages that takes a block up by 2, 4 or 8 and
+//!   back; [`Oversampling::plan`] designs it at a rate into an [`OversamplingPlan`] (its latency is
+//!   exact) and [`OversamplingPlan::state`] makes the [`Oversampler`] that runs it, allocating
+//!   nothing after that. [`Passband`] is the edge of the band it keeps flat.
+//!
+//! With the `fft` feature, which makes the crate `std` because the FFT is:
+//!
+//! - `LinearPhaseDesign` designs the taps from the magnitude of any set of
+//!   [`Lti`](tutti_dsp_lti::Lti) bands, an equalizer's sections among them.
+//! - `Convolver` is the fast convolution of a signal with a long impulse response (SASP,
+//!   "Convolving with Long Signals"): uniformly partitioned overlap-add, with the transformed
+//!   response shared between channels in an `IrSpectra`. `zero_latency` splits the first
+//!   partition off as a direct filter, so the output has no delay.
+//!
+//! Without the feature the crate is `no_std` and uses `alloc` for the taps and the states.
+//!
+//! # Examples
+//!
+//! A low-pass at 4 kHz with a 1 kHz transition and 60 dB of stopband, at 48 kHz, whose gain at DC
+//! is 1:
+//!
+//! ```
+//! use tutti_dsp_fir::{FirDesign, FirResponse};
+//! use tutti_units::{Db, Hz, SampleRate};
+//!
+//! let fir = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(1_000.0))
+//!     .attenuation(Db::new(60.0))
+//!     .design(SampleRate::HZ_48000)
+//!     .unwrap();
+//! let dc: f64 = fir.taps().iter().sum();
+//! assert!((dc - 1.0).abs() < 1e-12);
+//! ```
+#![forbid(unsafe_code)]
+#![cfg_attr(not(any(test, feature = "fft")), no_std)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+#[cfg(feature = "fft")]
+mod convolver;
+mod design;
+mod error;
+mod fir;
+#[cfg(feature = "fft")]
+mod linear_phase;
+mod oversampling;
+
+#[cfg(feature = "fft")]
+pub use convolver::{Convolver, ConvolverError, IrSpectra};
+pub use design::{FirDesign, FirResponse, MAX_ATTENUATION};
+pub use error::FirError;
+pub use fir::Fir;
+#[cfg(feature = "fft")]
+pub use linear_phase::{LinearPhaseDesign, MAX_GRID};
+pub use oversampling::{
+    BlockTooLong, Oversampler, OversamplerError, Oversampling, OversamplingFactor,
+    OversamplingPlan, Passband,
+};
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

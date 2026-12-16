@@ -1,0 +1,506 @@
+use core::f64::consts::TAU;
+
+use tutti_dsp_fixtures::noise;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+
+use super::*;
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+const BASE: f64 = 48_000.0;
+const FACTORS: [OversamplingFactor; 3] = [
+    OversamplingFactor::X2,
+    OversamplingFactor::X4,
+    OversamplingFactor::X8,
+];
+/// The window of the spectral tests, in base frames; a tone at bin `k` is `k / WINDOW` of the base
+/// rate and completes `k` periods in it.
+const WINDOW: usize = 4096;
+/// Frames run before a window, past the round trip's response (`2 * latency`, under 200).
+const SETTLE: usize = 512;
+/// The tone in the passband: bin 1500 is 0.73 of the base Nyquist, under the 0.9 edge.
+const TONE_BIN: usize = 1500;
+/// A half-band's ripple and stopband for the default 100 dB: `10^(-100/20)`.
+const DELTA: f64 = 1e-5;
+/// A margin on the images and aliases: they are at most `-attenuation + 3 dB`, so a loss of
+/// rejection fails the test.
+const MARGIN_DB: f64 = 3.0;
+
+fn plan(factor: OversamplingFactor) -> OversamplingPlan {
+    Oversampling::new(factor).plan(RATE).unwrap()
+}
+
+fn max_block(frames: usize) -> MaxBlock {
+    MaxBlock::new(Samples::new(frames)).unwrap()
+}
+
+/// `frames` samples of a unit sine with `bin` whole cycles in every [`WINDOW`] samples.
+fn sine(bin: usize, frames: usize) -> Vec<f32> {
+    (0..frames)
+        .map(|n| libm::sin(TAU * (bin * n) as f64 / WINDOW as f64) as f32)
+        .collect()
+}
+
+/// The amplitude of the component of `x` at `frequency`, by one DFT bin over whole periods: `2 / N`
+/// times the magnitude of `sum x[n] e^(-jwn)`.
+fn amplitude_at(x: &[f32], frequency: f64, rate: f64) -> f64 {
+    let w = TAU * frequency / rate;
+    let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, &s)| {
+        let a = w * n as f64;
+        (
+            re + f64::from(s) * libm::cos(a),
+            im - f64::from(s) * libm::sin(a),
+        )
+    });
+    2.0 / x.len() as f64 * libm::sqrt(re * re + im * im)
+}
+
+fn db(amplitude: f64) -> f64 {
+    20.0 * libm::log10(amplitude)
+}
+
+/// `x` up and down in blocks of `block`, `process` between at the high rate (the oversampled block
+/// in, its processed form out).
+fn through(
+    os: &mut Oversampler<f32>,
+    x: &[f32],
+    block: usize,
+    mut process: impl FnMut(&[f32], &mut [f32]),
+) -> Vec<f32> {
+    let mut y = vec![0.0; x.len()];
+    for (xs, ys) in x.chunks(block).zip(y.chunks_mut(block)) {
+        os.upsample(&Planes::mono(xs)).unwrap();
+        let (high, mut out) = os.high_rate();
+        process(high.plane(0), out.plane_mut(0));
+        os.downsample(&mut PlanesMut::mono(ys)).unwrap();
+    }
+    y
+}
+
+fn pass_through(os: &mut Oversampler<f32>, x: &[f32], block: usize) -> Vec<f32> {
+    through(os, x, block, |high, out| out.copy_from_slice(high))
+}
+
+/// The latency is the round trip's group delay: the stage delays `D_j` (odd, each at its own
+/// rate) summed at the top rate, padded to whole base frames. Here from `FirDesign` alone, for each
+/// factor.
+#[test]
+fn the_latency_is_the_padded_round_trip_of_the_stage_delays() {
+    for factor in FACTORS {
+        let stages = factor.get().trailing_zeros() as usize;
+        let delays: Vec<usize> = (0..stages)
+            .map(|j| {
+                let wide = f64::from(1u32 << j);
+                let transition = Hz::new(BASE * (wide - 0.9).min(wide / 2.0));
+                FirDesign::new(FirResponse::HalfBand, transition)
+                    .attenuation(Db::new(100.0))
+                    .design(SampleRate::new(BASE * f64::from(2u32 << j)).unwrap())
+                    .unwrap()
+                    .delay()
+                    .get()
+            })
+            .collect();
+        assert!(delays.iter().all(|d| d % 2 == 1), "{factor:?}: {delays:?}");
+        let top: usize = delays
+            .iter()
+            .enumerate()
+            .map(|(j, d)| 2 * d * (1 << (stages - 1 - j)))
+            .sum();
+        let padded = top.next_multiple_of(factor.get());
+        assert_eq!(
+            plan(factor).latency().samples(),
+            Samples::new(padded / factor.get()),
+            "{factor:?}: {delays:?}"
+        );
+    }
+    // A pad is needed past 2x: with D_0 and D_1 odd, 4x's round trip is half a base frame over.
+    let (two, four) = (plan(OversamplingFactor::X2), plan(OversamplingFactor::X4));
+    assert!(four.shared.lead > 0 && two.shared.lead == 0);
+}
+
+/// An impulse through up and down peaks exactly `latency()` frames later, in blocks of any size:
+/// the reported latency is the measured group delay. The response sums to the unity DC gain, and it
+/// is zero past its support, twice the latency.
+#[test]
+fn an_impulse_peaks_at_the_reported_latency() {
+    for factor in FACTORS {
+        let plan = plan(factor);
+        let latency = plan.latency().samples().get();
+        for block in [1, 7, 64, 700] {
+            let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(block));
+            assert_eq!(os.latency(), plan.latency());
+            let mut x = vec![0.0; 1024];
+            x[0] = 1.0;
+            let y = pass_through(&mut os, &x, block);
+            let peak = (0..y.len())
+                .max_by(|&a, &b| y[a].abs().total_cmp(&y[b].abs()))
+                .unwrap();
+            assert_eq!(peak, latency, "{factor:?} block {block}");
+            let dc: f64 = y.iter().map(|&s| f64::from(s)).sum();
+            assert!(
+                (dc - 1.0).abs() < 4.0 * 3.0 * DELTA,
+                "{factor:?}: the response sums to {dc}, not the unity DC gain"
+            );
+            assert!(
+                y[2 * latency + 1..].iter().all(|&s| s == 0.0),
+                "{factor:?}: the response outlives twice the latency"
+            );
+        }
+    }
+}
+
+/// The phase of a passband tone is the latency: a sine round-trips as itself delayed by
+/// `latency()`, the error is the ripple of the `2 * stages` half-band passes it crosses, each
+/// `10^(-100/20)`, times 2 for Kaiser's estimate.
+#[test]
+fn a_passband_sine_round_trips_delayed_within_the_ripple() {
+    for factor in FACTORS {
+        let stages = factor.get().trailing_zeros() as f64;
+        let bound = 2.0 * 2.0 * stages * DELTA;
+        let plan = plan(factor);
+        let latency = plan.latency().samples().get();
+        for bin in [60, TONE_BIN, 1800] {
+            let x = sine(bin, SETTLE + WINDOW);
+            let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(128));
+            let y = pass_through(&mut os, &x, 100);
+            let worst = (SETTLE..x.len())
+                .map(|n| (f64::from(y[n]) - f64::from(x[n - latency])).abs())
+                .fold(0.0, f64::max);
+            assert!(worst < bound, "{factor:?} bin {bin}: {worst} vs {bound}");
+            let gain = amplitude_at(&y[SETTLE..], bin as f64 / WINDOW as f64 * BASE, BASE);
+            assert!(
+                (gain - 1.0).abs() < bound,
+                "{factor:?} bin {bin}: gain {gain}"
+            );
+        }
+    }
+}
+
+/// The images of a tone `f` sit at `m * base +- f` in the oversampled signal, `m = 1, 2, ..` below
+/// its Nyquist, and are at least `attenuation - 3 dB` under it; the tone itself is unity.
+#[test]
+fn the_up_sampler_rejects_its_images() {
+    for factor in FACTORS {
+        let f = TONE_BIN as f64 / WINDOW as f64 * BASE;
+        let f_hi = BASE * factor.get() as f64;
+        let x = sine(TONE_BIN, SETTLE + WINDOW);
+        let mut os = plan(factor).state::<f32>(ChannelCount::MONO, max_block(256));
+        let mut high = Vec::new();
+        through(&mut os, &x, 256, |h, out| {
+            high.extend_from_slice(h);
+            out.fill(0.0);
+        });
+        let window = &high[SETTLE * factor.get()..];
+        assert!(
+            (amplitude_at(window, f, f_hi) - 1.0).abs() < 1e-4,
+            "{factor:?}"
+        );
+        let mut checked = 0;
+        for m in 1..=factor.get() / 2 {
+            for image in [m as f64 * BASE - f, m as f64 * BASE + f] {
+                if image >= f_hi / 2.0 {
+                    continue;
+                }
+                checked += 1;
+                let level = db(amplitude_at(window, image, f_hi));
+                assert!(
+                    level <= -100.0 + MARGIN_DB,
+                    "{factor:?}: image at {image} Hz is {level} dB"
+                );
+            }
+        }
+        assert!(checked >= 2 * factor.get() / 2 - 1, "{factor:?}: {checked}");
+    }
+}
+
+/// A tone in the oversampled signal that aliases onto `f` when decimated, `m * base - f` for each
+/// `m` below the oversampled Nyquist, is at least `attenuation - 3 dB` down after the
+/// down-sampler.
+#[test]
+fn the_down_sampler_rejects_what_would_alias() {
+    for factor in FACTORS {
+        let f = TONE_BIN as f64 / WINDOW as f64 * BASE;
+        let f_hi = BASE * factor.get() as f64;
+        for m in 1..=factor.get() / 2 {
+            let g = m as f64 * BASE - f;
+            let mut os = plan(factor).state::<f32>(ChannelCount::MONO, max_block(256));
+            let mut n_hi = 0usize;
+            let y = through(&mut os, &vec![0.0; SETTLE + WINDOW], 256, |_, out| {
+                for o in out.iter_mut() {
+                    *o = libm::sin(TAU * g * n_hi as f64 / f_hi) as f32;
+                    n_hi += 1;
+                }
+            });
+            let level = db(amplitude_at(&y[SETTLE..], f, BASE));
+            assert!(
+                level <= -100.0 + MARGIN_DB,
+                "{factor:?}: the tone at {g} Hz leaves {level} dB at {f} Hz"
+            );
+        }
+    }
+}
+
+/// A generator that writes at the higher rate is delayed by `down_delay()` base frames: a sine at
+/// the oversampled rate comes out as the same sine shifted by that many frames, with the ripple of
+/// the `stages` half-bands it crosses.
+#[test]
+fn the_down_delay_is_the_delay_of_a_sine_written_at_the_higher_rate() {
+    for factor in FACTORS {
+        let plan = plan(factor);
+        let delay = plan.down_delay().get();
+        let stages = factor.get().trailing_zeros() as f64;
+        let f = TONE_BIN as f64 / WINDOW as f64 * BASE;
+        let f_hi = plan.high_rate().get();
+        let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(256));
+        let mut n_hi = 0usize;
+        let mut y = vec![0.0f32; SETTLE + WINDOW];
+        for ys in y.chunks_mut(256) {
+            let mut source = os.source(Samples::new(ys.len())).unwrap();
+            for o in source.plane_mut(0) {
+                *o = libm::sin(TAU * f * n_hi as f64 / f_hi) as f32;
+                n_hi += 1;
+            }
+            os.downsample(&mut PlanesMut::mono(ys)).unwrap();
+        }
+        let worst = (SETTLE..y.len())
+            .map(|n| {
+                let want = libm::sin(TAU * f * (n as f64 - delay) / BASE);
+                (f64::from(y[n]) - want).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 2.0 * 2.0 * stages * DELTA, "{factor:?}: {worst}");
+    }
+}
+
+/// Every channel is its own: a stereo oversampler gives each plane what a mono one gives that
+/// signal, bit for bit.
+#[test]
+fn channels_are_independent() {
+    let frames = 300;
+    let left: Vec<f32> = noise(frames, 1).iter().map(|&x| x as f32).collect();
+    let right: Vec<f32> = noise(frames, 2).iter().map(|&x| x as f32).collect();
+    for factor in FACTORS {
+        let plan = plan(factor);
+        let mono = |x: &[f32]| {
+            let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(100));
+            pass_through(&mut os, x, 100)
+        };
+        let mut os = plan.state::<f32>(ChannelCount::STEREO, max_block(100));
+        let mut out = vec![0.0f32; 2 * frames];
+        for start in (0..frames).step_by(100) {
+            let end = (start + 100).min(frames);
+            let n = end - start;
+            let input: Vec<f32> = [&left[start..end], &right[start..end]].concat();
+            os.upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
+                .unwrap();
+            let (high, mut processed) = os.high_rate();
+            for c in 0..2 {
+                processed.plane_mut(c).copy_from_slice(high.plane(c));
+            }
+            let mut block = vec![0.0f32; 2 * n];
+            os.downsample(&mut PlanesMut::new(&mut block, ChannelCount::STEREO).unwrap())
+                .unwrap();
+            out[start..end].copy_from_slice(&block[..n]);
+            out[frames + start..frames + end].copy_from_slice(&block[n..]);
+        }
+        assert_eq!(&out[..frames], &mono(&left)[..], "{factor:?} left");
+        assert_eq!(&out[frames..], &mono(&right)[..], "{factor:?} right");
+    }
+}
+
+/// The oversampled block is `factor` times as long.
+#[test]
+fn a_block_has_factor_times_the_frames() {
+    for factor in FACTORS {
+        let mut os = plan(factor).state::<f32>(ChannelCount::STEREO, max_block(64));
+        for frames in [1, 5, 64] {
+            let input = vec![0.5f32; 2 * frames];
+            os.upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
+                .unwrap();
+            let (high, processed) = os.high_rate();
+            assert_eq!(high.frames(), Samples::new(frames * factor.get()));
+            assert_eq!(processed.frames(), high.frames());
+            assert_eq!(high.channels(), ChannelCount::STEREO);
+        }
+    }
+}
+
+#[test]
+fn a_block_past_the_prepared_maximum_is_refused_and_changes_nothing() {
+    let plan = plan(OversamplingFactor::X4);
+    let x = noise(48, 3).iter().map(|&x| x as f32).collect::<Vec<_>>();
+    let long = vec![1.0f32; 49];
+    let mut a = plan.state::<f32>(ChannelCount::MONO, max_block(48));
+    let mut b = a.clone();
+    let err = a.upsample(&Planes::mono(&long)).unwrap_err();
+    assert_eq!(
+        err,
+        OversamplerError::TooLong(BlockTooLong {
+            frames: Samples::new(49),
+            max: Samples::new(48)
+        })
+    );
+    let mut out = vec![0.0f32; 49];
+    assert!(matches!(
+        a.downsample(&mut PlanesMut::mono(&mut out)),
+        Err(OversamplerError::TooLong(_))
+    ));
+    assert!(out.iter().all(|&s| s == 0.0));
+    assert!(a.source(Samples::new(49)).is_err());
+    // What was refused left nothing behind.
+    assert_eq!(pass_through(&mut a, &x, 48), pass_through(&mut b, &x, 48));
+}
+
+#[test]
+fn a_block_of_another_width_is_refused() {
+    let mut os = plan(OversamplingFactor::X2).state::<f32>(ChannelCount::STEREO, max_block(16));
+    let mono = [0.0f32; 16];
+    assert_eq!(
+        os.upsample(&Planes::mono(&mono)),
+        Err(OversamplerError::Width(BlockMismatch::Input {
+            expected: ChannelCount::STEREO,
+            found: ChannelCount::MONO
+        }))
+    );
+    let mut out = [0.0f32; 16];
+    assert_eq!(
+        os.downsample(&mut PlanesMut::mono(&mut out)),
+        Err(OversamplerError::Width(BlockMismatch::Output {
+            expected: ChannelCount::STEREO,
+            found: ChannelCount::MONO
+        }))
+    );
+}
+
+#[test]
+fn a_reset_leaves_silence_exact() {
+    for factor in FACTORS {
+        let mut os = plan(factor).state::<f32>(ChannelCount::MONO, max_block(64));
+        let loud: Vec<f32> = noise(64, 4).iter().map(|&x| x as f32).collect();
+        pass_through(&mut os, &loud, 64);
+        os.reset();
+        let silent = pass_through(&mut os, &[0.0; 64], 64);
+        assert!(silent.iter().all(|&s| s == 0.0), "{factor:?}");
+    }
+}
+
+/// The filters are not recursive, so a NaN is not latched: one NaN at frame 3, then zeros for twice
+/// the latency and a block, and the output is silence again.
+#[test]
+fn a_nan_leaves_with_its_response() {
+    for factor in FACTORS {
+        let plan = plan(factor);
+        let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(64));
+        let mut x = vec![0.0f32; 64];
+        x[3] = f32::NAN;
+        let first = pass_through(&mut os, &x, 64);
+        assert!(first.iter().any(|s| s.is_nan()));
+        let rest = pass_through(&mut os, &[0.0; 64 * 8], 64);
+        let latency = plan.latency().samples().get();
+        assert!(
+            rest[2 * latency + 64..].iter().all(|&s| s == 0.0),
+            "{factor:?}"
+        );
+    }
+}
+
+/// The state runs in `f64` and takes `f32` or `f64` blocks, in and out.
+#[test]
+fn a_block_round_trips_in_either_format() {
+    fn run<F: Float>() {
+        let plan = plan(OversamplingFactor::X2);
+        let latency = plan.latency().samples().get();
+        let mut os = plan.state::<F>(ChannelCount::MONO, max_block(256));
+        let x: Vec<F> = (0..SETTLE + WINDOW)
+            .map(|n| F::from_design(libm::sin(TAU * (60 * n) as f64 / WINDOW as f64)))
+            .collect();
+        let mut y = vec![F::ZERO; x.len()];
+        for (xs, ys) in x.chunks(256).zip(y.chunks_mut(256)) {
+            os.upsample(&Planes::mono(xs)).unwrap();
+            let (high, mut out) = os.high_rate();
+            out.plane_mut(0).copy_from_slice(high.plane(0));
+            os.downsample(&mut PlanesMut::mono(ys)).unwrap();
+        }
+        for n in SETTLE..x.len() {
+            let err = (Into::<f64>::into(y[n]) - Into::<f64>::into(x[n - latency])).abs();
+            assert!(err < 4.0 * DELTA, "{n}: {err}");
+        }
+    }
+    run::<f32>();
+    run::<f64>();
+}
+
+#[test]
+fn a_bad_attenuation_is_the_designs_refusal() {
+    for a in [0.0, -3.0, f64::NAN] {
+        let got = Oversampling::new(OversamplingFactor::X2)
+            .attenuation(Db::new(a))
+            .plan(RATE);
+        assert!(
+            matches!(got, Err(FirError::NonPositiveAttenuation(_))),
+            "{a}"
+        );
+    }
+    assert!(matches!(
+        Oversampling::new(OversamplingFactor::X2)
+            .attenuation(Db::new(301.0))
+            .plan(RATE),
+        Err(FirError::AttenuationTooHigh { .. })
+    ));
+}
+
+#[test]
+fn a_rate_that_cannot_be_scaled_is_refused() {
+    let huge = SampleRate::new(f64::MAX).unwrap();
+    assert_eq!(
+        Oversampling::new(OversamplingFactor::X2)
+            .plan(huge)
+            .unwrap_err(),
+        FirError::RateOverflow
+    );
+}
+
+#[test]
+fn the_factor_is_two_four_or_eight() {
+    assert_eq!(FACTORS.map(OversamplingFactor::get), [2, 4, 8]);
+    for factor in FACTORS {
+        let plan = plan(factor);
+        assert_eq!(plan.factor(), factor);
+        assert_eq!(plan.high_rate().get(), BASE * factor.get() as f64);
+        assert_eq!(Oversampling::new(factor).factor(), factor);
+    }
+}
+
+#[test]
+fn a_passband_keeps_the_range_checked_shape() {
+    check_range_contract(&RangeContract {
+        new: Passband::new,
+        get: Passband::get,
+        valid: &[1e-6, 0.5, 0.9, 0.999_999],
+        invalid: &[
+            0.0,
+            1.0,
+            -0.5,
+            2.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ],
+    });
+}
+
+/// A narrower passband leaves a wider first transition, so a shorter filter: the latency never
+/// grows as the edge moves down.
+#[test]
+fn a_lower_passband_edge_is_a_shorter_filter() {
+    let latency = |p: f64| {
+        Oversampling::new(OversamplingFactor::X2)
+            .passband(Passband::new(p).unwrap())
+            .plan(RATE)
+            .unwrap()
+            .latency()
+            .samples()
+            .get()
+    };
+    assert!(latency(0.5) < latency(0.9));
+    assert!(latency(0.9) < latency(0.95));
+}
