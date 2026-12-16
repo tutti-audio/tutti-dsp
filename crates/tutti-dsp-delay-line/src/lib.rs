@@ -23,7 +23,7 @@
 //! and a getter answers the type its constructor takes: [`DelayLine::new`] takes `Samples` (a
 //! capacity of 0 holds delay 0), [`DelayFilter::comb`], [`DelayFilter::allpass`] and [`Comb::new`]
 //! take a `NonZeroUsize`, and [`DelayFilter::delay`] and [`Comb::delay`] return one. A capacity is
-//! at most [`DelayLine::MAX_CAPACITY`] frames: [`DelayLine::new`] saturates to it and
+//! at most [`MAX_CAPACITY`] frames: [`DelayLine::new`] saturates to it and
 //! [`capacity`](DelayLine::capacity) reports what was built.
 //!
 //! **A loop of `D` frames** is a line of capacity `D - 1`, the feedback tap read at `D - 1` before the
@@ -92,7 +92,7 @@ pub use delay::{Delay, DelaySignals};
 pub use delay_filter::{AllPassForm, CombForm, DelayFilter};
 pub use delay_time::DelayTime;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
-pub use line::{DelayLine, InterpolationMode};
+pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};
 pub use notes::{NoteTimes, NoteTimesError};
 pub use routing::{FeedbackRouting, FeedbackRoutingError};
 pub use sync::DelaySync;

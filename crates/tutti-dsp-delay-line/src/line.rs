@@ -91,21 +91,18 @@ pub struct DelayLine<F> {
     pushed: F,
 }
 
-impl<F> DelayLine<F> {
-    /// The longest capacity a line is built with: 2^24 frames, 87 s at 192 kHz. [`new`](Self::new)
-    /// saturates a longer `capacity` to it, so a rate or a length no device has cannot make an
-    /// allocation that aborts. It does not depend on `F`: name it as `DelayLine::<f32>::MAX_CAPACITY`.
-    /// [`DelayTime`](crate::DelayTime) sizes lines up to it.
-    pub const MAX_CAPACITY: Samples = Samples::new(1 << 24);
-}
+/// The longest capacity a [`DelayLine`] is built with: 2^24 frames, 87 s at 192 kHz.
+/// [`DelayLine::new`] saturates a longer `capacity` to it, so a rate or a length no device has
+/// cannot make an allocation that aborts. [`DelayTime`](crate::DelayTime) sizes lines up to it.
+pub const MAX_CAPACITY: Samples = Samples::new(1 << 24);
 
 impl<F: Real> DelayLine<F> {
     /// A silent line that holds delays from 0 to `capacity` frames, saturated to
-    /// [`MAX_CAPACITY`](Self::MAX_CAPACITY): [`capacity`](Self::capacity) reports what it holds.
+    /// [`MAX_CAPACITY`]: [`capacity`](Self::capacity) reports what it holds.
     /// Allocates `capacity + 3` words: build it on the control side.
     #[must_use]
     pub fn new(capacity: Samples) -> Self {
-        let capacity = Samples::new(capacity.get().min(Self::MAX_CAPACITY.get()));
+        let capacity = Samples::new(capacity.get().min(MAX_CAPACITY.get()));
         Self {
             buf: vec![F::ZERO; capacity.get() + SPARE].into_boxed_slice(),
             write: 0,

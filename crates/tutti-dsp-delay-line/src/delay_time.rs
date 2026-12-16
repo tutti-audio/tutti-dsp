@@ -4,7 +4,7 @@ use core::num::NonZeroUsize;
 
 use tutti_units::{SampleRate, Seconds, Unit};
 
-use crate::DelayLine;
+use crate::MAX_CAPACITY;
 
 /// A delay time that sizes a line: finite, above zero and at most [`CAP`](Self::CAP).
 ///
@@ -39,7 +39,7 @@ impl DelayTime {
     pub const DEFAULT: Self = Self(Seconds::new(2.0));
 
     /// The frames of a line that holds it at `rate`: `ceil(time * rate)`, from the exact product,
-    /// which is at least one for a time above zero. Saturated at [`DelayLine::MAX_CAPACITY`], over 87 s at
+    /// which is at least one for a time above zero. Saturated at [`MAX_CAPACITY`], over 87 s at
     /// 192 kHz: a rate no device has must not make an allocation that aborts.
     ///
     /// This is a ceiling that sizes a capacity, not a tuning: a time that is a loop length (a comb's
@@ -48,13 +48,8 @@ impl DelayTime {
     /// frames.
     #[must_use]
     pub fn frames(self, rate: SampleRate) -> NonZeroUsize {
-        NonZeroUsize::new(
-            self.0
-                .to_samples_ceil(rate)
-                .get()
-                .min(DelayLine::<f32>::MAX_CAPACITY.get()),
-        )
-        .unwrap_or(NonZeroUsize::MIN)
+        NonZeroUsize::new(self.0.to_samples_ceil(rate).get().min(MAX_CAPACITY.get()))
+            .unwrap_or(NonZeroUsize::MIN)
     }
 }
 

@@ -137,7 +137,7 @@ impl<F: Real> DelayFilter<F> {
     }
 
     /// The delay in frames, as the constructor took it: at most one more than
-    /// [`DelayLine::MAX_CAPACITY`], where the line saturates.
+    /// [`MAX_CAPACITY`](crate::MAX_CAPACITY), where the line saturates.
     #[must_use]
     pub fn delay(&self) -> NonZeroUsize {
         NonZeroUsize::MIN.saturating_add(self.line.capacity().get())
