@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::f64::consts::PI;
 
-use tutti_dsp_window::{KaiserWindow, kaiser_beta};
+use tutti_dsp_window::{KaiserBeta, KaiserWindow, kaiser_beta};
 use tutti_units::{Db, Hz, SampleRate};
 
 use crate::{Fir, FirError};
@@ -209,7 +209,7 @@ impl FirDesign {
 
     /// The taps of a `len`-tap filter whose edges are `omega` rad/frame: the ideal response, the
     /// Kaiser window, then the scaling.
-    fn taps(&self, len: usize, omega: &[f64], beta: f64) -> Box<[f64]> {
+    fn taps(&self, len: usize, omega: &[f64], beta: KaiserBeta) -> Box<[f64]> {
         let m = (len - 1) / 2;
         let bands: &[(f64, f64)] = match self.response {
             FirResponse::LowPass { .. } | FirResponse::HalfBand => &[(0.0, omega[0])],

@@ -1,8 +1,9 @@
 use super::*;
-use crate::testing::{assert_moments, moments, sigmas};
+use crate::testing::{assert_moments, sigmas};
 use crate::{quantization_step, quantize};
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
+use tutti_dsp_fixtures::moments;
 use tutti_units::BitDepth;
 
 const SEED: u64 = 0x1234_5678;
@@ -138,7 +139,7 @@ fn rpdf_error_has_zero_mean_and_a_variance_that_follows_the_signal() {
         let e = error_in_steps(DitherShape::Rectangular, x);
         let (mean, _) = moments(&e);
         // The variance of the error is at most 1/4 step², so the mean is within sigmas of 0.5/sqrt(N).
-        let bound = sigmas(e.len()) * 0.5 / libm::sqrt(e.len() as f64);
+        let bound = sigmas(e.len()) * 0.5 / f64::sqrt(e.len() as f64);
         assert!(mean.abs() <= bound, "x = {x} steps: mean {mean} vs {bound}");
     }
     let (_, at_level) = moments(&error_in_steps(DitherShape::Rectangular, 0.0));

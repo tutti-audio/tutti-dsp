@@ -7,7 +7,7 @@ use core::f64::consts::{PI, SQRT_2};
 use num_complex::Complex64;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp};
-use tutti_dsp_lti::{Lti, OutputOutOfRange, TAIL_FLOOR};
+use tutti_dsp_lti::{Lti, OutputOutOfRange, ResponseError, TAIL_FLOOR};
 use tutti_dsp_section::{SecondOrder, Svf, SvfCoefficients, SvfState};
 use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
@@ -274,7 +274,7 @@ impl Lti for CrossoverDesign {
         output: ChannelIndex,
         freqs: &[Hz],
         gain: &mut [Complex64],
-    ) -> Result<(), OutputOutOfRange> {
+    ) -> Result<(), ResponseError> {
         self.check_output(output)?;
         // Every band is one output of its own cascade, whose only output is the first.
         match (self.band(output.get()), ChannelCount::MONO.index(0)) {
@@ -282,7 +282,8 @@ impl Lti for CrossoverDesign {
             _ => Err(OutputOutOfRange {
                 output,
                 outputs: self.outputs(),
-            }),
+            }
+            .into()),
         }
     }
 

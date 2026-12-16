@@ -113,23 +113,19 @@ fn thirty_two_bits_passes_a_wide_signal_exactly() {
     }
 }
 
-/// The factor is read rounded to the nearest whole, ties to even, and is at least 1.
+/// A denormal input is quantized to 0, as the docs of `BitCrusher` and the crate say: the product
+/// with `q` is far below half a step and rounds to zero.
 #[test]
-fn the_hold_factor_is_read_rounded_ties_to_even() {
-    for (factor, frames) in [
-        (1.0, 1),
-        (1.4, 1),
-        (1.5, 2),
-        (2.4, 2),
-        (2.5, 2),
-        (2.6, 3),
-        (3.5, 4),
-        (4_294_967_295.0, u32::MAX as usize),
+fn a_denormal_quantizes_to_zero() {
+    for x in [
+        f64::from_bits(1),
+        f64::MIN_POSITIVE / 2.0,
+        -f64::MIN_POSITIVE / 4.0,
     ] {
-        assert_eq!(
-            hold_frames(HoldFactor::new(factor).unwrap()),
-            Samples::new(frames),
-            "{factor}"
-        );
+        for b in [1.0, 8.0, 16.0, 32.0] {
+            let y = quantize(x, bits(b));
+            assert_eq!(y, 0.0, "{x:e} at {b} bits");
+        }
     }
+    assert_eq!(quantize(f32::from_bits(1), bits(24.0)), 0.0);
 }

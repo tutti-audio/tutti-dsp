@@ -355,7 +355,7 @@ fn a_grain_of_ones_is_the_window_it_is_given() {
         CosineWindow::RECTANGULAR,
     ];
     for window in windows {
-        let bound: f64 = (1..window.terms())
+        let bound: f64 = (1..window.term_count())
             .map(|h| {
                 let w = core::f64::consts::TAU * h as f64 / WINDOW_POINTS as f64;
                 0.5 * (4.0 / 81.0 * w.powi(3) + w.powi(4) / 384.0)

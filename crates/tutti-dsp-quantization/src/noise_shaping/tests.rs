@@ -45,7 +45,7 @@ fn the_psychoacoustic_filter_spans_the_same_time_at_every_rate() {
 /// The mean of `ln |NTF|` over `[0, pi]`, by the trapezoid rule on `M` points.
 fn mean_ln_ntf(taps: &[f64]) -> f64 {
     const M: usize = 1 << 14;
-    let f = |i: usize| 0.5 * libm::log(ntf_power(taps, i as f64 / M as f64 * 0.5, 1.0));
+    let f = |i: usize| 0.5 * f64::ln(ntf_power(taps, i as f64 / M as f64 * 0.5, 1.0));
     let inner: f64 = (1..M).map(f).sum();
     (inner + 0.5 * (f(0) + f(M))) / M as f64
 }
@@ -70,8 +70,8 @@ fn the_psychoacoustic_ntf_log_magnitude_integrates_to_zero() {
 /// Terhardt's threshold in dB at `hz`, held at its 100 Hz and 12 kHz values outside them.
 fn terhardt_db(hz: f64) -> f64 {
     let k = hz.clamp(100.0, 12_000.0) / 1000.0;
-    3.64 * libm::pow(k, -0.8) - 6.5 * libm::exp(-0.6 * (k - 3.3) * (k - 3.3))
-        + 1e-3 * libm::pow(k, 4.0)
+    3.64 * f64::powf(k, -0.8) - 6.5 * f64::exp(-0.6 * (k - 3.3) * (k - 3.3))
+        + 1e-3 * f64::powf(k, 4.0)
 }
 
 /// The NTF follows Terhardt's threshold in Hz: its dB response at `f` is the threshold at `f` less
@@ -90,7 +90,7 @@ fn the_psychoacoustic_ntf_follows_the_threshold_in_hz_at_six_rates() {
             .sum::<f64>()
             / m as f64;
         for f in [2000.0, 3300.0, 5000.0, 8000.0, 12_000.0, 16_000.0] {
-            let got = 10.0 * libm::log10(ntf_power(shaping.taps(), f, hz));
+            let got = 10.0 * f64::log10(ntf_power(shaping.taps(), f, hz));
             let want = terhardt_db(f) - mean;
             assert!(
                 (got - want).abs() < 2.5,
@@ -98,4 +98,19 @@ fn the_psychoacoustic_ntf_follows_the_threshold_in_hz_at_six_rates() {
             );
         }
     }
+}
+
+/// `TryFrom<&[f64]>` is `from_taps`: the same filter, the same refusals.
+#[test]
+fn a_slice_converts_like_from_taps() {
+    let taps: &[f64] = &[-1.0, 0.25];
+    assert_eq!(NoiseShaping::try_from(taps), NoiseShaping::from_taps(taps));
+    assert_eq!(
+        NoiseShaping::try_from(&[][..]),
+        Err(NoiseShapingError::NoTaps)
+    );
+    assert_eq!(
+        NoiseShaping::try_from(&[0.5, f64::INFINITY][..]),
+        Err(NoiseShapingError::NotFinite { index: 1 })
+    );
 }

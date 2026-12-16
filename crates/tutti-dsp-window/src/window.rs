@@ -1,92 +1,97 @@
-//! Spectrum analysis windows: the generalized cosine family (rectangular, Hann, Hamming, Blackman,
-//! Blackman-Harris) and the Kaiser window, as in Julius O. Smith, *Spectral Audio Signal Processing*,
-//! chapter 4, "Spectrum Analysis Windows".
-//!
-//! The windows are the *periodic* forms (divided by `size`, not `size - 1`): only
-//! the periodic Hann satisfies the COLA property the inverse transform's
-//! normalization assumes, and it is defined at `size == 1`.
-//!
-//! # A window is one function, and everything else derives from it
-//!
-//! In the maths a window is `w: [0, 1) → ℝ`, and that is the whole surface.
-//! Sampling it at `i / n` gives the coefficients; the two facts a transform
-//! additionally needs are *functionals* of the same `w`:
-//!
-//! - **coherent gain** is `∫₀¹ w(t) dt` — the DC term, what a forward transform
-//!   leaves in every magnitude because it does not normalize by the window sum.
-//! - **COLA overlap** is the smallest `R` for which `Σₖ w²(t + k/R)` is constant.
-//!
-//! So [`Window`] has exactly one required method and provides the rest. That is
-//! the boundary in one sentence with no "and": *given a position in the window,
-//! produce its weight.*
-//!
-//! # Why the cosine family is a single type
-//!
-//! Hann, Hamming, Blackman, Nuttall and Blackman-Harris are **not five
-//! functions**. They are one function
-//!
-//! ```text
-//! w(t) = Σₖ (−1)ᵏ aₖ cos(2πkt)
-//! ```
-//!
-//! at five coefficient vectors. Writing them as five enum variants meant three
-//! parallel tables — the coefficients, the coherent gains, the COLA overlaps —
-//! that had to be kept consistent by hand, and adding Blackman-Harris meant
-//! touching all three. [`CosineWindow`] carries the coefficients and derives the
-//! other two, so a new member is one `const`.
-//!
-//! Both derivations are exact rather than numeric, which is why they can be
-//! `const fn`. See [`CosineWindow::coherent_gain`] and
-//! [`CosineWindow::cola_overlap`] for the arguments.
+//! [`Window`], a function of position over one period, and the overlap-add test its default
+//! methods share.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use tutti_units::Db;
-
-/// A window function, sampled over `[0, 1)`.
+/// A window function, a weight for each position `t` in `[0, 1)`.
 ///
-/// One required method, because in the maths there is one: a window *is* a
-/// function of position. The rest are integrals of it, provided here so an
-/// implementor gets them for free and overrides only when it knows a closed
-/// form (as [`CosineWindow`] does for both).
+/// Only [`at`](Self::at) is required. Sampling it gives the coefficients of a table, and two
+/// facts a transform needs are derived from it: the [`coherent_gain`](Self::coherent_gain) (the
+/// mean of the window) and the [`cola_overlap`](Self::cola_overlap) (the overlap at which the
+/// squared windows add to a constant). A window with a closed form for either overrides it, as
+/// [`CosineWindow`](crate::CosineWindow) does for both.
 ///
-/// Object-safe, so a caller holding heterogeneous windows can box them. A type that must be
-/// `Copy + PartialEq` holds a [`CosineWindow`] by value instead.
+/// The trait is object safe, so a caller holding windows of several types can box them. A type
+/// that must be `Copy + PartialEq` holds a [`CosineWindow`](crate::CosineWindow) by value instead.
+///
+/// # Examples
+///
+/// A triangle gives its mean from the default method, `1/2`:
+///
+/// ```
+/// use tutti_dsp_window::Window;
+///
+/// struct Triangle;
+///
+/// impl Window for Triangle {
+///     fn at(&self, t: f64) -> f64 {
+///         1.0 - (2.0 * t - 1.0).abs()
+///     }
+/// }
+///
+/// assert_eq!(Triangle.at(0.5), 1.0);
+/// assert!((Triangle.coherent_gain() - 0.5).abs() < 1e-6);
+/// ```
+///
+/// # Real-time
+///
+/// [`at`](Self::at) of the windows in this crate does not allocate and runs a loop fixed by the
+/// window. [`coefficients`](Self::coefficients) allocates, and so do the default
+/// [`coherent_gain`](Self::coherent_gain) and [`cola_overlap`](Self::cola_overlap), which sample
+/// the window into a vector: build a table on the control side.
 pub trait Window {
-    /// The window's weight at `t`, where `t` runs `[0, 1)` across the window.
+    /// Returns the weight of the window at `t`, where `t` runs over `[0, 1)` across the window.
     ///
-    /// Periodic by construction: `at(0.0)` and the limit approaching `1.0` are
-    /// *not* the same point, which is what makes the window tile. A symmetric
-    /// window duplicates its endpoint and breaks the overlap-add sum — the exact
-    /// defect the eighth copy of Hann had.
+    /// A window that is periodic, like [`CosineWindow`](crate::CosineWindow), has different weights
+    /// at `0.0` and just below `1.0`, so copies placed end to end repeat without duplicating a
+    /// point. A symmetric window, like [`KaiserWindow`](crate::KaiserWindow), has the same weight at
+    /// both ends; sampled at `i / size` by [`coefficients`](Self::coefficients) it gives a table
+    /// whose weight at `i` equals the weight at `size - i`, so the table repeats without
+    /// duplicating a point.
+    ///
+    /// A `t` that is NaN gives a NaN weight.
     fn at(&self, t: f64) -> f64;
 
-    /// `size` points, sampled at `i / size`.
+    /// Returns `size` weights, the window sampled at `i / size` for `i` in `0..size`.
     ///
-    /// `size == 0` yields an empty window; `size == 1` does not divide by zero. The window is
-    /// designed in `f64`; a caller crosses each coefficient once into its own float with
-    /// [`Real::from_design`](tutti_units::Real::from_design).
+    /// `size == 0` gives an empty table. The window is designed in `f64`; a caller crosses each
+    /// coefficient once into its own float with [`Real::from_design`](tutti_units::Real::from_design).
+    ///
+    /// # Real-time
+    ///
+    /// Allocates a vector of `size` values.
     fn coefficients(&self, size: usize) -> Vec<f64> {
         (0..size).map(|i| self.at(i as f64 / size as f64)).collect()
     }
 
-    /// `∫₀¹ w(t) dt` — the DC gain a forward transform leaves in every
-    /// magnitude.
+    /// Returns the mean of the window over one period, `∫₀¹ w(t) dt`.
     ///
-    /// The default integrates numerically. An implementor with a closed form
-    /// should override it: this is used to scale a display, and a value that
-    /// drifts with the sample count makes a dB window untunable.
+    /// This is the factor by which the window scales a constant (DC) signal. The default sums
+    /// 4096 samples; a window with a closed form overrides it.
+    ///
+    /// # Real-time
+    ///
+    /// The default allocates, through [`coefficients`](Self::coefficients).
     fn coherent_gain(&self) -> f64 {
         const SAMPLES: usize = 4096;
         self.coefficients(SAMPLES).iter().sum::<f64>() / SAMPLES as f64
     }
 
-    /// The smallest overlap factor `window / hop` at which `w²` sums flat.
+    /// Returns the smallest overlap `window length / hop` at which the squared window, added at
+    /// that overlap, is constant.
     ///
-    /// The default searches powers of two — the only ratios a grid can express,
-    /// since the hop must divide the window. Returns the first that is flat
-    /// within `1e-9`, or 16 if none is.
+    /// This is the constant-overlap-add (COLA) condition applied to `w²`, the condition that a
+    /// window used for both analysis and synthesis must meet. The condition is usually stated for
+    /// the window itself, `Σ w(n − mR)` constant, which is a different requirement.
+    ///
+    /// The overlap is a power of two from 1 to 16. The default tests each in turn at a window
+    /// length of 64, accepts a ripple under `1e-9`, and returns 16 when none passes: a result of
+    /// 16 from the default is not a proof that 16 is flat.
+    ///
+    /// # Real-time
+    ///
+    /// The default allocates, through [`coefficients`](Self::coefficients).
     fn cola_overlap(&self) -> usize {
         const N: usize = 64;
         [1usize, 2, 4, 8, 16]
@@ -96,12 +101,8 @@ pub trait Window {
     }
 }
 
-/// Ripple of `Σ w²` across the steady-state interior, at `overlap` frames per
-/// window. Zero (to float precision) exactly when the window constant-overlap-
-/// adds at that rate.
-///
-/// Shared by [`Window::cola_overlap`]'s default and the tests, so the property
-/// the trait *claims* and the property the tests *check* are one function.
+/// The ripple of `Σ w²` across the steady-state interior, `(max - min) / max`, at `overlap` frames
+/// per window: zero, to float precision, exactly when the window adds to a constant at that rate.
 pub(crate) fn cola_ripple<W: Window + ?Sized>(window: &W, size: usize, overlap: usize) -> f64 {
     let hop = (size / overlap).max(1);
     let w = window.coefficients(size);
@@ -121,266 +122,6 @@ pub(crate) fn cola_ripple<W: Window + ?Sized>(window: &W, size: usize, overlap: 
         .iter()
         .fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     (hi - lo) / hi.max(f64::MIN_POSITIVE)
-}
-
-/// A generalized cosine window: `w(t) = Σₖ (−1)ᵏ aₖ cos(2πkt)`.
-///
-/// The whole raised-cosine family is this one formula at different coefficient
-/// vectors, so they are constants rather than variants — [`HANN`](Self::HANN),
-/// [`HAMMING`](Self::HAMMING), [`BLACKMAN`](Self::BLACKMAN) and friends. Adding
-/// Nuttall is one line and no new match arms.
-///
-/// `Copy + PartialEq` despite holding a slice, so a type that derives them can hold a window by
-/// value where a `Box<dyn Window>` is not available. `&'static [f64]` compares by *contents*, so
-/// two windows with the same coefficients are equal wherever their slices live.
-///
-/// **Not `Eq` or `Hash`**, because `f64` is neither. If a document type ever
-/// needs to hash a window, it wants a serializable *name* — a small enum in the
-/// crate that owns the document — rather than these coefficients; the two are
-/// different jobs, and this one is the maths.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CosineWindow {
-    /// `a₀, a₁, …`, applied with alternating sign. Never empty.
-    terms: &'static [f64],
-}
-
-/// The coefficients of the product of Blackman-Harris with itself.
-const SQUARED_BLACKMAN_HARRIS: [f64; 7] = {
-    let a = [0.35875f64, 0.48829, 0.14128, 0.01168];
-    let mut b = [0.0f64; 7];
-    let mut j = 0;
-    while j < 4 {
-        let mut k = 0;
-        while k < 4 {
-            let half = 0.5 * a[j] * a[k];
-            b[j + k] += half;
-            b[j.abs_diff(k)] += half;
-            k += 1;
-        }
-        j += 1;
-    }
-    b
-};
-
-impl CosineWindow {
-    /// A window from raised-cosine coefficients.
-    ///
-    /// # Panics
-    ///
-    /// If `terms` is empty — a window with no terms is the zero function, which
-    /// silences the signal rather than tapering it. `const`, so a bad constant
-    /// fails the build rather than the audio.
-    #[must_use]
-    pub const fn new(terms: &'static [f64]) -> Self {
-        assert!(
-            !terms.is_empty(),
-            "a cosine window needs at least one coefficient"
-        );
-        Self { terms }
-    }
-
-    /// Periodic Hann. The default, and the shape every inverse path in this
-    /// workspace was written against.
-    pub const HANN: Self = Self::new(&[0.5, 0.5]);
-
-    /// Periodic Hamming — the same raised cosine on a non-zero pedestal, which
-    /// buys a much lower *first* sidelobe at the cost of a slower far-field
-    /// rolloff. Reach for it to separate a quiet partial from a loud neighbour.
-    pub const HAMMING: Self = Self::new(&[0.54, 0.46]);
-
-    /// Periodic Blackman — three terms, a wider main lobe, and far deeper
-    /// sidelobes than either raised cosine above.
-    ///
-    /// Its [`cola_overlap`](Window::cola_overlap) is **8**, not 4, and that is
-    /// not an arbitrary table entry — see that method for why a third term
-    /// doubles the required overlap.
-    pub const BLACKMAN: Self = Self::new(&[0.42, 0.5, 0.08]);
-
-    /// Periodic Blackman-Harris — four terms, deeper still.
-    ///
-    /// Its [`cola_overlap`](Window::cola_overlap) follows from its four
-    /// terms.
-    pub const BLACKMAN_HARRIS: Self = Self::new(&[0.35875, 0.48829, 0.14128, 0.01168]);
-
-    /// Periodic Blackman-Harris squared: seven terms, the product of
-    /// [`BLACKMAN_HARRIS`](Self::BLACKMAN_HARRIS) with itself. Its far
-    /// sidelobes sit below those of the window it squares, at the price of a
-    /// wider main lobe, which a windowed-sinc low-pass pays as a wider
-    /// transition band.
-    ///
-    /// The terms are `Σⱼₖ ½ aⱼ aₖ [cos((j+k)θ) + cos((j−k)θ)]` collected by
-    /// harmonic; the alternating sign `(−1)ᵐ` of harmonic `m` is the product of
-    /// its factors' signs.
-    pub const BLACKMAN_HARRIS_SQUARED: Self = Self::new(&SQUARED_BLACKMAN_HARRIS);
-
-    /// No window at all — the identity, for callers holding samples that are
-    /// already windowed.
-    ///
-    /// The one-term degenerate case, and the only one whose COLA condition is
-    /// trivially "the frames tile".
-    pub const RECTANGULAR: Self = Self::new(&[1.0]);
-
-    /// The window centred on 0, in `f64`: `Σₖ aₖ cos(2πkx)` for `x` in
-    /// `[−0.5, 0.5]`, the periodic window shifted half a period (the sign
-    /// `(−1)ᵏ` becomes the shift), peak at `x = 0` and zero at `x = ±0.5` for
-    /// Hann and Blackman. For a symmetric kernel evaluated at an offset, where
-    /// [`at`](Window::at)'s phase over `[0, 1)` would round the offset.
-    /// `x` outside the range
-    /// repeats with period 1; a caller bounds it.
-    #[inline]
-    #[must_use]
-    pub fn centred(&self, x: f64) -> f64 {
-        let phase = core::f64::consts::TAU * x;
-        self.terms
-            .iter()
-            .enumerate()
-            .map(|(k, &a)| a * libm::cos(k as f64 * phase))
-            .sum()
-    }
-
-    /// How many cosine terms — the number both derived facts turn on.
-    #[inline]
-    #[must_use]
-    pub const fn terms(self) -> usize {
-        self.terms.len()
-    }
-}
-
-impl Default for CosineWindow {
-    /// [`HANN`](Self::HANN).
-    fn default() -> Self {
-        Self::HANN
-    }
-}
-
-impl Window for CosineWindow {
-    #[inline]
-    fn at(&self, t: f64) -> f64 {
-        let phase = core::f64::consts::TAU * t;
-        self.terms
-            .iter()
-            .enumerate()
-            .map(|(k, &a)| {
-                let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
-                sign * a * libm::cos(k as f64 * phase)
-            })
-            .sum()
-    }
-
-    /// `a₀`, exactly.
-    ///
-    /// Over a full period every cosine term above the first integrates to zero,
-    /// so `∫₀¹ w = a₀` with nothing left over. Verified against direct summation
-    /// at n = 64 and n = 1024: identical to eight decimal places and independent
-    /// of `n`, which is why this needs no length and no integration.
-    ///
-    /// The consumer is a magnitude display. Without it, a spectrogram's dB
-    /// window is pinned to whichever shape it was tuned on, and every other one
-    /// reads between 0.6 dB (Hamming) and 6 dB (rectangular) off — with nothing
-    /// erroring.
-    #[inline]
-    fn coherent_gain(&self) -> f64 {
-        self.terms[0]
-    }
-
-    /// Derived from the term count, not tabulated.
-    ///
-    /// Squaring a `K`-term cosine window produces harmonics up to `2(K−1)`.
-    /// Overlap-adding at rate `R` annihilates every harmonic that is not a
-    /// multiple of `R`, so the sum is flat exactly when `R > 2(K−1)`, i.e.
-    /// `R ≥ 2K−1`. A grid's hop must divide its window, so that rounds up to a
-    /// power of two.
-    ///
-    /// | terms | `2K−1` | overlap |
-    /// |---|---|---|
-    /// | 1 (rectangular) | 1 | **1** |
-    /// | 2 (Hann, Hamming) | 3 | **4** |
-    /// | 3 (Blackman) | 5 | **8** |
-    /// | 4 (Blackman-Harris) | 7 | **8** |
-    ///
-    /// Measured against all five shipped windows and tight in both directions:
-    /// each is flat at its own overlap (≤ 6e-16) and ripples at half of it
-    /// (2.1% for Blackman, 42% for Hamming). `the_cola_rule_is_tight` pins both
-    /// halves.
-    ///
-    /// Flat to `f64` rounding: the cosine windows are exactly COLA once the overlap passes their
-    /// harmonics.
-    ///
-    /// Derived rather than tabulated: Blackman at 4, by analogy with its
-    /// raised-cosine neighbours, would ripple by 2.1%.
-    #[inline]
-    fn cola_overlap(&self) -> usize {
-        let needed = 2 * self.terms.len() - 1;
-        needed.next_power_of_two()
-    }
-}
-
-/// The zeroth-order modified Bessel function of the first kind,
-/// `Σₖ ((x/2)ᵏ / k!)²`, summed until a term falls below `f64` precision.
-fn bessel_i0(x: f64) -> f64 {
-    let quarter = x * x / 4.0;
-    let (mut term, mut sum) = (1.0, 1.0);
-    let mut k = 1.0;
-    while term > sum * f64::EPSILON * 1e-2 {
-        term *= quarter / (k * k);
-        sum += term;
-        k += 1.0;
-    }
-    sum
-}
-
-/// The Kaiser window (J. F. Kaiser, 1974) of shape `beta`: `w(t) = I0(β √(1 − (2t − 1)²)) / I0(β)`, peak 1 at the
-/// middle and `1 / I0(β)` at the ends; `beta = 0` is [`CosineWindow::RECTANGULAR`].
-///
-/// [`centred`](Self::centred) is the symmetric form in `f64`, which a filter design takes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct KaiserWindow {
-    beta: f64,
-    /// `I0(beta)`.
-    norm: f64,
-}
-
-impl KaiserWindow {
-    /// The window of shape `beta`, at least 0.
-    #[must_use]
-    pub fn new(beta: f64) -> Self {
-        Self {
-            beta,
-            norm: bessel_i0(beta),
-        }
-    }
-
-    /// The window centred on 0, in `f64`: `x` in `[−0.5, 0.5]`, peak 1 at `x = 0` and
-    /// `1 / I0(β)` at `x = ±0.5`; `x` outside the range reads as the end value.
-    #[inline]
-    #[must_use]
-    pub fn centred(&self, x: f64) -> f64 {
-        let r = 2.0 * x;
-        bessel_i0(self.beta * libm::sqrt((1.0 - r * r).max(0.0))) / self.norm
-    }
-}
-
-/// The Kaiser window parameter `β` for a stopband attenuation of `attenuation`
-/// (Kaiser 1974; Oppenheim & Schafer eq. 7.62): `0.1102 (A - 8.7)` above 50 dB,
-/// `0.5842 (A - 21)^0.4 + 0.07886 (A - 21)` from 21 to 50 dB, and 0 below 21 dB.
-///
-/// ```
-/// use tutti_dsp_window::kaiser_beta;
-/// use tutti_units::Db;
-///
-/// // The scipy documentation's example, `kaiserord(65, ..)`: beta is 6.20426.
-/// assert!((kaiser_beta(Db::new(65.0)) - 6.20426).abs() < 1e-5);
-/// ```
-#[must_use]
-pub fn kaiser_beta(attenuation: Db) -> f64 {
-    let a = attenuation.get();
-    if a > 50.0 {
-        0.1102 * (a - 8.7)
-    } else if a >= 21.0 {
-        0.5842 * libm::pow(a - 21.0, 0.4) + 0.07886 * (a - 21.0)
-    } else {
-        0.0
-    }
 }
 
 #[cfg(test)]

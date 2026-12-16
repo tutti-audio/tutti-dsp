@@ -1,7 +1,6 @@
-//! The uniform quantizer of a word length, and the frame count of a hold.
+//! [`quantize`], the uniform quantizer of a word length, and its step.
 
-use tutti_buffers::Float;
-use tutti_units::{Amplitude, BitDepth, HoldFactor, Real, Samples};
+use tutti_units::{Amplitude, BitDepth, Real};
 
 /// The levels per unit of amplitude of `bits`, `q = 2^(b-1)`. A whole depth is an exact power of
 /// two.
@@ -16,10 +15,10 @@ pub(crate) fn levels(bits: BitDepth) -> f64 {
     }
 }
 
-/// The step `Δ = 2^(1-b)` of a quantizer of `bits`, for a signal that peaks at 1: the distance
-/// between neighbouring levels, and so the least significant bit of a word of `bits` bits (Zölzer,
-/// *Digital Audio Signal Processing*, "Quantization"). A depth need not be whole: the step is
-/// `2^(1-b)` for the real `b`.
+/// Returns the distance between neighbouring levels of [`quantize`] for a word length of `bits`
+/// bits, `Δ = 2^(1-b)`, for a signal whose peak is 1: the least significant bit of a word of `bits`
+/// bits (after Zölzer, *Digital Audio Signal Processing*). `bits` runs from 1 to 32 and need not
+/// be whole: the step is `2^(1-b)` for the real `b`.
 ///
 /// # Examples
 ///
@@ -34,15 +33,16 @@ pub fn quantization_step(bits: BitDepth) -> Amplitude {
     Amplitude::clamped(1.0 / levels(bits))
 }
 
-/// `x` rounded to the nearest level of a uniform mid-tread quantizer of `bits`:
-/// `clamp(round(x q) / q, -1, 1)` with `q = 2^(b-1)`, so the levels are the multiples of
-/// [`quantization_step`] and 0 is one of them.
+/// Returns `x` rounded to the nearest level of a uniform quantizer of `bits` bits,
+/// `clamp(round(x q) / q, -1, 1)` with `q = 2^(b-1)`.
 ///
-/// The rounding is half to even. For `|x| <= 1` the error `quantize(x) - x` is within half a step.
-/// A whole depth `b` has `2^b + 1` levels over `-1..=1`: the ends are levels of the quantizer, not
-/// of a `b`-bit word, which has one level fewer at the top. The clamp holds a value past `±1` at
-/// the end level. NaN stays NaN, and an infinity is an end level. `q` is solved in `f64` and
-/// crosses to `F` once.
+/// The levels are the multiples of [`quantization_step`], and 0 is one of them (a mid-tread
+/// quantizer). The rounding is half to even, and for `|x| <= 1` the error `quantize(x) - x` is
+/// within half a step. A value past `±1` is clamped to the end level, NaN stays NaN, and an
+/// infinity is an end level.
+///
+/// A whole depth `b` has `2^b + 1` levels over `-1..=1`: both ends are levels, so `+1.0` is one
+/// here though a `b`-bit two's-complement word has no level at `+1.0`. `F` is `f32` or `f64`.
 ///
 /// # Examples
 ///
@@ -56,33 +56,14 @@ pub fn quantization_step(bits: BitDepth) -> Amplitude {
 /// assert_eq!(quantize(2.0f64, bits), 1.0);
 /// ```
 #[must_use]
-pub fn quantize<F: Float>(x: F, bits: BitDepth) -> F {
+pub fn quantize<F: Real>(x: F, bits: BitDepth) -> F {
     crush(x, F::from_design(levels(bits)))
 }
 
 /// [`quantize`] with `q` already read from the depth.
 #[inline(always)]
-pub(crate) fn crush<F: Float>(x: F, q: F) -> F {
+pub(crate) fn crush<F: Real>(x: F, q: F) -> F {
     ((x * q).round_ties_even() / q).clamp(-F::ONE, F::ONE)
-}
-
-/// The frames one held value lasts at `hold`: the factor rounded to the nearest whole number, ties
-/// to even (`2.4` is 2, `2.6` is 3, `2.5` is 2 and `3.5` is 4), and at least 1. The largest factor,
-/// [`HoldFactor::MAX`], is `u32::MAX` frames: a hold that in practice never captures again.
-///
-/// # Examples
-///
-/// ```
-/// use tutti_dsp_quantization::hold_frames;
-/// use tutti_units::{HoldFactor, Samples};
-///
-/// assert_eq!(hold_frames(HoldFactor::new(2.6).unwrap()), Samples::new(3));
-/// assert_eq!(hold_frames(HoldFactor::new(2.5).unwrap()), Samples::new(2));
-/// ```
-#[must_use]
-pub fn hold_frames(hold: HoldFactor) -> Samples {
-    // A factor is within `1..=u32::MAX`, which `usize` holds on every target this crate runs on.
-    Samples::new(<f64 as Real>::round_ties_even(hold.get()) as usize)
 }
 
 #[cfg(test)]

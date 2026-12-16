@@ -1,21 +1,27 @@
-//! Quantization of audio, as in Udo Zölzer, *Digital Audio Signal Processing* (chapter 2,
-//! "Quantization": the uniform quantizer, dither, and spectral shaping of the quantization error)
-//! and Zölzer (ed.), *DAFX* (word-length and sampling-rate reduction).
+//! Quantization of audio, after Udo Zölzer, *Digital Audio Signal Processing* (the uniform
+//! quantizer, dither, and spectral shaping of the quantization error) and Zölzer (ed.), *DAFX*
+//! (word-length and sampling-rate reduction).
 //!
 //! - [`quantize`] rounds a value to a word length: the uniform mid-tread quantizer of step
 //!   `Δ = 2^(1-b)` for a signal that peaks at 1, whose error is within `Δ/2`
 //!   ([`quantization_step`] is `Δ`).
-//! - [`DitherNoise`] draws the noise added before quantizing, of one [`DitherShape`]: RPDF (a
-//!   rectangular density of width `Δ`: the mean of the error is zero) or TPDF (a triangular density
-//!   of width `2Δ`: the mean and variance of the error are zero and `Δ²/4` whatever the signal is).
+//! - [`DitherNoise`] draws the noise added before quantizing, of one [`DitherShape`]: RPDF
+//!   (rectangular probability density, width `Δ`: the mean of the error is zero) or TPDF
+//!   (triangular probability density, width `2Δ`: the mean of the error is zero and its variance
+//!   is `Δ²/4` whatever the signal is).
 //! - [`Quantizer`] turns floats into an integer [`Sample`](tutti_buffers::Sample) format: dither,
-//!   then the conversion, optionally through the error feedback of a [`NoiseShaping`], which gives
-//!   the error the spectrum of its noise transfer function.
+//!   then the conversion, optionally through the error feedback of a [`NoiseShaping`], which
+//!   shapes the spectrum of the quantization error.
 //! - [`BitCrusher`] is the sample-rate reducer (a sample-and-hold of an integer [`hold_frames`]
 //!   factor, with no filter before it) followed by [`quantize`].
 //!
-//! The crate is `no_std` and uses `alloc` for the per-channel states. Nothing allocates after a
-//! value is built.
+//! The float `F` of these types is `f32` or `f64`, the type of the samples. A [`NoiseShaping`] is
+//! designed in `f64` and each tap crosses once into `F`.
+//!
+//! The crate is `no_std` and uses `alloc` for the per-channel states, which are allocated when a
+//! value is built; the processing methods allocate nothing. Every state is a finite history of
+//! errors or a captured sample: a NaN or an infinity in the input does not stay in it, and a
+//! denormal in it can come only from a denormal in the input, so denormal control is the caller's.
 //!
 //! # Examples
 //!
@@ -52,11 +58,11 @@ mod quantizer;
 mod testing;
 mod uniform;
 
-pub use bit_crusher::{BitCrusher, BitCrusherControls};
+pub use bit_crusher::{BitCrusher, BitCrusherControls, hold_frames};
 pub use dither::{DitherNoise, DitherShape};
 pub use noise_shaping::{NoiseShaping, NoiseShapingError};
-pub use quantizer::{Quantizer, QuantizerMismatch};
-pub use uniform::{hold_frames, quantization_step, quantize};
+pub use quantizer::Quantizer;
+pub use uniform::{quantization_step, quantize};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

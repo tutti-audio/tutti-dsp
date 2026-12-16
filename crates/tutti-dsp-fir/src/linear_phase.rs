@@ -41,7 +41,7 @@ use num_complex::Complex64;
 use realfft::RealFftPlanner;
 use tutti_buffers::{ChannelCount, ChannelIndex};
 use tutti_dsp_lti::Lti;
-use tutti_dsp_window::{KaiserWindow, kaiser_beta};
+use tutti_dsp_window::{KaiserBeta, KaiserWindow, kaiser_beta};
 use tutti_units::{Db, Hz, SampleRate};
 
 use crate::design::{MAX_LEN, kaiser_order, mirrored, odd_up};
@@ -211,7 +211,7 @@ fn target_magnitude<L: Lti>(
 /// The `len` taps of the zero-phase response `target` (a real, even spectrum on `target.len()` bins
 /// of a `2 (target.len() - 1)`-point transform): the right half of the inverse transform, windowed
 /// and mirrored so the taps are symmetric bit for bit.
-fn taps(target: &[f64], len: usize, beta: f64) -> Box<[f64]> {
+fn taps(target: &[f64], len: usize, beta: KaiserBeta) -> Box<[f64]> {
     let size = 2 * (target.len() - 1);
     let inverse = RealFftPlanner::<f64>::new().plan_fft_inverse(size);
     let mut bins: Vec<Complex64> = target.iter().map(|&m| Complex64::new(m, 0.0)).collect();

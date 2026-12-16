@@ -255,3 +255,43 @@ fn a_block_of_the_wrong_width_is_refused() {
         })
     );
 }
+
+/// The factor is read rounded to the nearest whole, ties to even, and is at least 1.
+#[test]
+fn the_hold_factor_is_read_rounded_ties_to_even() {
+    for (factor, frames) in [
+        (1.0, 1),
+        (1.4, 1),
+        (1.5, 2),
+        (2.4, 2),
+        (2.5, 2),
+        (2.6, 3),
+        (3.5, 4),
+        (4_294_967_295.0, u32::MAX as usize),
+    ] {
+        assert_eq!(
+            hold_frames(HoldFactor::new(factor).unwrap()),
+            Samples::new(frames),
+            "{factor}"
+        );
+    }
+}
+
+/// An `f32` crusher is `quantize` of the held input in `f32`, frame by frame: with a hold of 3 the
+/// output of frame `k` is `quantize(x[3 floor(k / 3)])`.
+#[test]
+fn an_f32_crusher_is_quantize_of_the_captured_input() {
+    let x: Vec<f32> = (0..30).map(|i| (i as f32 * 0.37).sin()).collect();
+    let mut y = vec![0.0f32; 30];
+    let mut crusher = BitCrusher::<f32>::new(ChannelCount::MONO, controls(5.0, 3.0));
+    let mut block = Block::new(
+        Planes::new(&x, ChannelCount::MONO).unwrap(),
+        PlanesMut::new(&mut y, ChannelCount::MONO).unwrap(),
+    )
+    .unwrap();
+    crusher.process(&mut block).unwrap();
+    for (k, &got) in y.iter().enumerate() {
+        let want = quantize(x[3 * (k / 3)], BitDepth::new(5.0).unwrap());
+        assert_eq!(got, want, "frame {k}");
+    }
+}

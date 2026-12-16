@@ -71,7 +71,7 @@ fn published_order(a: f64, delta_omega: f64) -> usize {
 #[test]
 fn the_order_and_beta_reproduce_the_scipy_example() {
     assert_eq!(kaiser_order(65.0, 0.048 * PI), 167);
-    assert!((kaiser_beta(Db::new(65.0)) - 6.20426).abs() < 1e-5);
+    assert!((kaiser_beta(Db::new(65.0)).get() - 6.20426).abs() < 1e-5);
 }
 
 #[test]

@@ -156,7 +156,7 @@ fn a_sine_lands_on_its_bin_at_the_gain_of_the_window() {
             "{window:?}: {} vs {peak}",
             on[100]
         );
-        let lobe = window.terms();
+        let lobe = window.term_count();
         for (k, &m) in on.iter().enumerate() {
             if k.abs_diff(100) >= lobe {
                 assert!(m < 1e-9 * peak, "{window:?}: bin {k} holds {m}");

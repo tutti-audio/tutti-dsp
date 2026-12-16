@@ -1,7 +1,7 @@
 use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
 use tutti_dsp_fixtures::dtft;
-use tutti_dsp_lti::OutputOutOfRange;
+use tutti_dsp_lti::{OutputOutOfRange, ResponseError};
 
 use super::*;
 use crate::{FirDesign, FirResponse};
@@ -63,10 +63,10 @@ fn an_output_the_filter_does_not_have_is_refused() {
     let got = fir.frequency_response(output, &[Hz::new(100.0)], &mut gain);
     assert_eq!(
         got,
-        Err(OutputOutOfRange {
+        Err(ResponseError::Output(OutputOutOfRange {
             output,
             outputs: fir.outputs()
-        })
+        }))
     );
     assert_eq!(gain[0], Complex64::new(7.0, 0.0));
 }

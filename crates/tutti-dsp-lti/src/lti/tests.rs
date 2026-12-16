@@ -1,10 +1,17 @@
 use super::*;
-use tutti_units::Samples;
 
-/// `H(z) = g`, a gain: radius 0, `l1 = |g|`, and the same response at every frequency.
-struct Gain(f64);
+/// A system of `outputs` outputs that follows the contract of `frequency_response`: it checks its
+/// arguments first, then writes a marker the test can find.
+struct Wide {
+    outputs: ChannelCount,
+    radius: f64,
+    l1: f64,
+}
 
-impl Lti for Gain {
+impl Lti for Wide {
+    fn outputs(&self) -> ChannelCount {
+        self.outputs
+    }
     fn latency(&self) -> Latency {
         Latency::ZERO
     }
@@ -16,43 +23,24 @@ impl Lti for Gain {
         output: ChannelIndex,
         freqs: &[Hz],
         gain: &mut [Complex64],
-    ) -> Result<(), OutputOutOfRange> {
-        self.check_output(output)?;
-        assert_eq!(freqs.len(), gain.len());
-        gain.fill(Complex64::new(self.0, 0.0));
+    ) -> Result<(), ResponseError> {
+        self.check_response(output, freqs, gain)?;
+        gain.fill(Complex64::new(1.0, 0.0));
         Ok(())
     }
     fn spectral_radius(&self) -> f64 {
-        0.0
+        self.radius
     }
     fn l1_norm(&self) -> f64 {
-        self.0.abs()
+        self.l1
     }
 }
 
-/// `H(z) = 1 / (1 - a z^-1)`: a pole at `a`, `l1 = 1 / (1 - |a|)` for `|a| < 1`.
-struct Pole(f64);
-
-impl Lti for Pole {
-    fn latency(&self) -> Latency {
-        Latency::new(Samples::new(3))
-    }
-    fn tail(&self, _floor: Db) -> Tail {
-        Tail::Unbounded
-    }
-    fn frequency_response(
-        &self,
-        output: ChannelIndex,
-        _: &[Hz],
-        _: &mut [Complex64],
-    ) -> Result<(), OutputOutOfRange> {
-        self.check_output(output)
-    }
-    fn spectral_radius(&self) -> f64 {
-        self.0.abs()
-    }
-    fn l1_norm(&self) -> f64 {
-        1.0 / (1.0 - self.0.abs())
+fn system(radius: f64) -> Wide {
+    Wide {
+        outputs: ChannelCount::MONO,
+        radius,
+        l1: 0.25,
     }
 }
 
@@ -60,64 +48,127 @@ impl Lti for Pole {
 /// defaults to the l1 norm that never falls under it.
 #[test]
 fn the_defaults_are_mono_and_the_l1_norm() {
-    let gain = Gain(-0.25);
+    let s = system(0.0);
     assert_eq!(
-        (gain.inputs(), gain.outputs()),
+        (s.inputs(), s.outputs()),
         (ChannelCount::MONO, ChannelCount::MONO)
     );
-    assert_eq!(gain.hinf_norm(), 0.25);
+    assert_eq!(s.hinf_norm(), s.l1_norm());
 }
 
-/// Stable means a spectral radius under 1: 0.99 is, 1.0 (a lossless loop) and 1.01 are not.
+/// Stable means a spectral radius under 1: 0.99 is, 1.0 (a lossless loop) and 1.01 are not, and a
+/// radius that is NaN is not.
 #[test]
 fn a_system_is_stable_below_a_radius_of_one() {
-    assert!(
-        Gain(2.0).is_stable(),
-        "a gain has no state, whatever its size"
+    assert!(system(0.0).is_stable());
+    assert!(system(0.99).is_stable());
+    assert!(!system(1.0).is_stable());
+    assert!(!system(1.01).is_stable());
+    assert!(!system(f64::NAN).is_stable());
+    assert!(!system(f64::INFINITY).is_stable());
+}
+
+/// `check_output` accepts each output below `outputs()` and refuses the next, naming both.
+#[test]
+fn an_output_is_accepted_below_the_count_and_refused_at_it() {
+    let two = Wide {
+        outputs: ChannelCount::STEREO,
+        radius: 0.0,
+        l1: 1.0,
+    };
+    for output in 0..2 {
+        assert_eq!(two.check_output(ChannelIndex::new(output).unwrap()), Ok(()));
+    }
+    let output = ChannelIndex::new(2).unwrap();
+    assert_eq!(
+        two.check_output(output),
+        Err(OutputOutOfRange {
+            output,
+            outputs: ChannelCount::STEREO
+        })
     );
-    assert!(Pole(0.99).is_stable());
-    assert!(!Pole(1.0).is_stable());
-    assert!(!Pole(1.01).is_stable());
-    assert!(!Pole(f64::NAN).is_stable());
 }
 
-/// The latency is a count of frames and the tail a figure in frames, `Unbounded` for a loop.
-#[test]
-fn latency_and_tail_are_in_frames() {
-    assert_eq!(Pole(0.5).latency(), Latency::new(Samples::new(3)));
-    assert_eq!(Pole(0.5).tail(TAIL_FLOOR), Tail::Unbounded);
-    assert_eq!(Gain(1.0).tail(TAIL_FLOOR), Tail::None);
-    assert_eq!(TAIL_FLOOR, Db::new(-60.0));
-}
-
-/// The response of a gain is the gain at every frequency.
-#[test]
-fn a_gains_response_is_flat() {
-    let freqs = [Hz::new(100.0), Hz::new(1_000.0), Hz::new(10_000.0)];
-    let mut gain = [Complex64::new(f64::NAN, f64::NAN); 3];
-    Gain(0.5)
-        .frequency_response(ChannelIndex::new(0).unwrap(), &freqs, &mut gain)
-        .unwrap();
-    assert_eq!(gain, [Complex64::new(0.5, 0.0); 3]);
-}
-
-/// A response asked of an output the system does not have is an error at the call and writes
-/// nothing, where the old answer was a NaN-filled gain: a one-output system has outputs 0 only.
+/// A response asked of an output the system does not have is refused at the call and writes
+/// nothing: a one-output system has output 0 only.
 #[test]
 fn an_output_the_system_does_not_have_is_refused_and_nothing_is_written() {
     let freqs = [Hz::new(100.0)];
     let mut gain = [Complex64::new(7.0, 7.0)];
     let output = ChannelIndex::new(1).unwrap();
     assert_eq!(
-        Gain(0.5).frequency_response(output, &freqs, &mut gain),
-        Err(OutputOutOfRange {
+        system(0.0).frequency_response(output, &freqs, &mut gain),
+        Err(ResponseError::Output(OutputOutOfRange {
             output,
             outputs: ChannelCount::MONO
-        })
+        }))
     );
     assert_eq!(gain, [Complex64::new(7.0, 7.0)]);
+}
+
+/// A `gain` of another length than `freqs` is refused in either direction and writes nothing,
+/// where a zip would write the shorter prefix and return `Ok`.
+#[test]
+fn a_length_mismatch_is_refused_and_nothing_is_written() {
+    let first = ChannelIndex::new(0).unwrap();
+    let freqs = [Hz::new(100.0), Hz::new(200.0), Hz::new(300.0)];
+    let marker = Complex64::new(7.0, 7.0);
+
+    let mut short = [marker; 2];
     assert_eq!(
-        Gain(0.5).check_output(ChannelIndex::new(0).unwrap()),
+        system(0.0).frequency_response(first, &freqs, &mut short),
+        Err(ResponseError::Length { freqs: 3, gain: 2 })
+    );
+    assert_eq!(short, [marker; 2]);
+
+    let mut long = [marker; 4];
+    assert_eq!(
+        system(0.0).frequency_response(first, &freqs, &mut long),
+        Err(ResponseError::Length { freqs: 3, gain: 4 })
+    );
+    assert_eq!(long, [marker; 4]);
+
+    let mut exact = [marker; 3];
+    assert_eq!(
+        system(0.0).frequency_response(first, &freqs, &mut exact),
         Ok(())
+    );
+    assert_eq!(exact, [Complex64::new(1.0, 0.0); 3]);
+}
+
+/// The output is checked before the length, so a call that is wrong in both names the output.
+#[test]
+fn a_call_wrong_in_both_names_the_output() {
+    let output = ChannelIndex::new(5).unwrap();
+    let mut gain = [Complex64::new(0.0, 0.0); 2];
+    assert!(matches!(
+        system(0.0).frequency_response(output, &[Hz::new(1.0)], &mut gain),
+        Err(ResponseError::Output(_))
+    ));
+}
+
+/// The messages say what is wrong in numbers.
+#[test]
+fn the_errors_print_their_figures() {
+    let output = ChannelIndex::new(3).unwrap();
+    assert_eq!(
+        OutputOutOfRange {
+            output,
+            outputs: ChannelCount::MONO
+        }
+        .to_string(),
+        "output 3 does not exist: the system has 1 outputs"
+    );
+    assert_eq!(
+        ResponseError::Length { freqs: 5, gain: 4 }.to_string(),
+        "5 frequencies asked for, 4 places to write the gains"
+    );
+    assert_eq!(
+        ResponseError::from(OutputOutOfRange {
+            output,
+            outputs: ChannelCount::STEREO
+        })
+        .to_string(),
+        "output 3 does not exist: the system has 2 outputs"
     );
 }

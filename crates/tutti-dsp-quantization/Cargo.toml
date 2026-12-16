@@ -16,7 +16,9 @@ workspace = true
 
 [dependencies]
 # `BitDepth`, `HoldFactor`, `Amplitude`, `Samples`, `ClippedSamples`, `Latency`, `Tail`,
-# `SampleRate` and `Real`: the arguments and answers of a quantizer and the float math it runs in.
+# `SampleRate` and `Real`: the arguments and answers of a quantizer and the float math it runs in (the
+# `exp`, `cos` and `powf` of the noise-shaping design are `Real`'s, pure Rust, so they are the same on
+# every platform).
 tutti-units.workspace = true
 # `Float`, `Sample` and its conversion, `Interleaved`, `Block`, `ChannelCount`, `BlockMismatch`:
 # what a quantizer reads and writes.
@@ -25,14 +27,10 @@ tutti-buffers.workspace = true
 tutti-dsp-noise.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
-# Pure-Rust `exp`, `ln`, `cos` and `pow` of the noise-shaping design, so it is the same on every platform.
-libm.workspace = true
 
 [dev-dependencies]
 # The wide signal, the sine and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
-# The real FFT of the Welch periodograms of the spectral tests.
-realfft.workspace = true
 # The generator the dither's stream is checked against.
 rand_xoshiro.workspace = true
 rand_core.workspace = true

@@ -32,7 +32,7 @@ impl Lti for OnePole {
         output: tutti_buffers::ChannelIndex,
         freqs: &[Hz],
         gain: &mut [Complex64],
-    ) -> Result<(), tutti_dsp_lti::OutputOutOfRange> {
+    ) -> Result<(), tutti_dsp_lti::ResponseError> {
         self.check_output(output)?;
         for (g, f) in gain.iter_mut().zip(freqs) {
             let w = f.to_radians_per_frame(RATE).get();
@@ -66,7 +66,7 @@ fn bessel(order: i32, x: f64) -> f64 {
 /// `1/2 |H''| mu2` plus twice the sidelobe level `10^(-A/20)`, with `mu2 = 4 beta I1(beta) / (I0(beta)
 /// (N - 1)^2)`.
 fn bound(target: impl Fn(f64) -> f64, w: f64, attenuation: f64, len: usize) -> f64 {
-    let beta = kaiser_beta(Db::new(attenuation));
+    let beta = kaiser_beta(Db::new(attenuation)).get();
     let mu2 = 4.0 * beta * bessel(1, beta) / (bessel(0, beta) * ((len - 1) as f64).powi(2));
     let h = 1e-3;
     let second = (target(w + h) - 2.0 * target(w) + target(w - h)) / (h * h);
@@ -215,7 +215,7 @@ fn a_band_that_is_not_one_input_and_an_output_is_refused() {
             _: tutti_buffers::ChannelIndex,
             _: &[Hz],
             gain: &mut [Complex64],
-        ) -> Result<(), tutti_dsp_lti::OutputOutOfRange> {
+        ) -> Result<(), tutti_dsp_lti::ResponseError> {
             gain.fill(Complex64::new(1.0, 0.0));
             Ok(())
         }
@@ -256,7 +256,7 @@ fn a_band_with_no_finite_response_is_refused() {
             _: tutti_buffers::ChannelIndex,
             _: &[Hz],
             gain: &mut [Complex64],
-        ) -> Result<(), tutti_dsp_lti::OutputOutOfRange> {
+        ) -> Result<(), tutti_dsp_lti::ResponseError> {
             gain.fill(Complex64::new(f64::INFINITY, 0.0));
             Ok(())
         }
@@ -292,7 +292,7 @@ impl Lti for BrickWall {
         output: tutti_buffers::ChannelIndex,
         freqs: &[Hz],
         gain: &mut [Complex64],
-    ) -> Result<(), tutti_dsp_lti::OutputOutOfRange> {
+    ) -> Result<(), tutti_dsp_lti::ResponseError> {
         self.check_output(output)?;
         for (g, f) in gain.iter_mut().zip(freqs) {
             *g = Complex64::new(if *f < self.edge { 1.0 } else { 0.0 }, 0.0);

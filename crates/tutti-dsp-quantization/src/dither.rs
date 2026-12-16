@@ -1,38 +1,50 @@
-//! Dither: the noise added to a signal before it is quantized.
-//!
-//! Dither decorrelates the quantization error from the signal (Zölzer, *Digital Audio Signal
-//! Processing*, "Dither"; Lipshitz, Wannamaker and Vanderkooy, "Quantization and dither: a
-//! theoretical survey", JAES 1992). With a quantizer of step `Δ` and a dither `d` drawn from a
-//! density of width `Δ` (RPDF) or `2Δ` (TPDF), the error `e = Q(x + d) - x` has:
-//!
-//! | dither | mean of `e` | variance of `e` |
-//! |---|---|---|
-//! | RPDF, uniform on `[-Δ/2, Δ/2)` | 0, for every `x` | between 0 and `Δ²/4`, depending on `x` |
-//! | TPDF, triangular on `(-Δ, Δ)` | 0, for every `x` | `Δ²/4`, for every `x` |
-//!
-//! The variance of the TPDF error is the dither's `Δ²/6` and the rounding's `Δ²/12`.
+//! [`DitherNoise`] and [`DitherShape`]: the noise added to a signal before it is quantized.
 
-use tutti_buffers::Float;
 use tutti_dsp_noise::{Noise, NoiseColour};
-use tutti_units::Amplitude;
+use tutti_units::{Amplitude, Real};
 
-/// The probability density of the noise a [`DitherNoise`] draws.
+/// The probability density of the dither noise a [`DitherNoise`] draws.
 ///
-/// The enum can grow (a Gaussian or a high-pass TPDF are other dithers), so a caller does not match
-/// on it: what it needs of a shape is a method ([`peak`](Self::peak)).
+/// Dither decorrelates the quantization error from the signal (after Lipshitz, Wannamaker and
+/// Vanderkooy, 1992). With a quantizer of
+/// step `Δ` and a dither `d` drawn from a density of width `Δ` (RPDF) or `2Δ` (TPDF), the error
+/// `e = Q(x + d) - x` has:
+///
+/// | dither | mean of `e` | variance of `e` |
+/// |---|---|---|
+/// | RPDF, uniform on `[-Δ/2, Δ/2)` | 0, for every `x` | between 0 and `Δ²/4`, depending on `x` |
+/// | TPDF, triangular on `(-Δ, Δ)` | 0, for every `x` | `Δ²/4`, for every `x` |
+///
+/// The variance of the TPDF error is the dither's `Δ²/6` plus the rounding's `Δ²/12`.
+///
+/// New shapes may be added, so match with a wildcard arm; [`peak`](Self::peak) gives what a caller
+/// needs of a shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DitherShape {
-    /// RPDF: one uniform draw in `[-1/2, 1/2)` steps, a variance of `Δ²/12`.
+    /// Rectangular probability density function (RPDF): every value in `[-1/2, 1/2)` steps is
+    /// equally likely, a variance of `Δ²/12` for the dither. The mean of the error is zero, but its
+    /// variance depends on the signal.
     Rectangular,
-    /// TPDF: the sum of two independent RPDF draws, in `(-1, 1)` steps, a variance of `Δ²/6`.
+    /// Triangular probability density function (TPDF): the sum of two independent RPDF draws, in
+    /// `(-1, 1)` steps, a variance of `Δ²/6` for the dither. The mean and the variance of the
+    /// error (`Δ²/4`) do not depend on the signal.
     Triangular,
 }
 
 impl DitherShape {
-    /// The largest magnitude a draw of this shape can have, in steps: half a step for
+    /// Returns the largest magnitude a draw of this shape can have, in steps: half a step for
     /// [`Rectangular`](Self::Rectangular) and one for [`Triangular`](Self::Triangular). A caller
-    /// sizing headroom for the dither reads it here and does not copy the table.
+    /// sizing headroom for the dither reads it here.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_quantization::DitherShape;
+    ///
+    /// assert_eq!(DitherShape::Rectangular.peak().get(), 0.5);
+    /// assert_eq!(DitherShape::Triangular.peak().get(), 1.0);
+    /// ```
     #[must_use]
     pub fn peak(self) -> Amplitude {
         match self {
@@ -42,18 +54,35 @@ impl DitherShape {
     }
 }
 
-/// A seeded source of dither, one generator word for each RPDF draw.
+/// A source of dither noise, generated from a seed.
 ///
-/// The words come from the white stream of [`Noise`], in the order the draws are asked for, so the
-/// stream is continuous across blocks and the same seed gives the same draws: a TPDF draw takes two
-/// words. A draw is on the float's own grid (`2^-24` for `f32`, `2^-53` for `f64`).
+/// Each RPDF draw takes one word of the white stream of [`Noise`], in the order the draws are
+/// asked for, so the stream is continuous across blocks and the same seed gives the same draws; a
+/// TPDF draw takes two words. A draw is on the float's own grid (`2^-24` for `f32`, `2^-53` for
+/// `f64`), the finest resolution the float has. `F` is `f32` or `f64`.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_quantization::{DitherNoise, DitherShape};
+///
+/// let mut dither = DitherNoise::<f32>::new(1);
+/// let draw = dither.tick(DitherShape::Triangular);
+/// assert!(draw.abs() < 1.0, "in steps");
+/// dither.reset();
+/// assert_eq!(dither.tick(DitherShape::Triangular), draw, "the same seed, the same stream");
+/// ```
+///
+/// # Real-time
+///
+/// No method allocates; a draw is one or two words of the generator.
 #[derive(Clone, Debug)]
-pub struct DitherNoise<F: Float> {
+pub struct DitherNoise<F: Real> {
     white: Noise<F>,
 }
 
-impl<F: Float> DitherNoise<F> {
-    /// A source at the start of the stream `seed` names.
+impl<F: Real> DitherNoise<F> {
+    /// Creates a source at the start of the stream `seed` names.
     #[must_use]
     pub fn new(seed: u64) -> Self {
         Self {
@@ -61,13 +90,14 @@ impl<F: Float> DitherNoise<F> {
         }
     }
 
-    /// Back to the start of the stream.
+    /// Returns to the start of the stream.
     pub fn reset(&mut self) {
         self.white.reset();
     }
 
-    /// The next draw of `shape`, in steps: in `[-1/2, 1/2)` for [`Rectangular`] and in `(-1, 1)` for
-    /// [`Triangular`]. Multiply it by the step of the quantizer.
+    /// Returns the next dither value of `shape`, as a fraction of the quantizer's step: in
+    /// `[-1/2, 1/2)` for [`Rectangular`] and in `(-1, 1)` for [`Triangular`]. Multiply it by the
+    /// step ([`quantization_step`](crate::quantization_step)) to get an amplitude.
     ///
     /// [`Rectangular`]: DitherShape::Rectangular
     /// [`Triangular`]: DitherShape::Triangular
@@ -83,7 +113,7 @@ impl<F: Float> DitherNoise<F> {
         }
     }
 
-    /// Adds a draw of `shape` times `step` to every sample of `signal`, in order. No allocation.
+    /// Adds a draw of `shape` times `step` to every sample of `signal`, in order.
     pub fn process(&mut self, shape: DitherShape, step: Amplitude, signal: &mut [F]) {
         let step = F::from_unit(step);
         for s in signal {

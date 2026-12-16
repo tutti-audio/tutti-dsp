@@ -3,12 +3,12 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
 
-The queries of a linear time-invariant (LTI) system (Julius O. Smith, *Introduction to Digital Filters*): the frequency response `H(e^jw)` of an output, the spectral radius (the slowest decay per frame), the l1 and H-infinity norms, stability, and the latency and tail a processor reports. A response exists only for a system that is linear and commutes with the unit delay; a nonlinear processor implements `Lti` for its small-signal model.
+The queries of a linear time-invariant (LTI) system (the frequency response after Julius O. Smith, *Introduction to Digital Filters*): the frequency response `H(e^jw)` of an output, a bound on the spectral radius (the largest pole magnitude), the l1 and H-infinity norms, stability, and the latency and tail a processor reports. A response exists only for a system that is linear and commutes with the unit delay; a nonlinear processor implements `Lti` for its small-signal model.
 
 ```rust
 use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
-use tutti_dsp_lti::{Lti, OutputOutOfRange};
+use tutti_dsp_lti::{Lti, ResponseError};
 use tutti_units::{Db, Hz, Latency, Tail};
 
 struct Half;
@@ -16,8 +16,8 @@ struct Half;
 impl Lti for Half {
     fn latency(&self) -> Latency { Latency::ZERO }
     fn tail(&self, _floor: Db) -> Tail { Tail::None }
-    fn frequency_response(&self, output: ChannelIndex, _freqs: &[Hz], gain: &mut [Complex64]) -> Result<(), OutputOutOfRange> {
-        self.check_output(output)?;
+    fn frequency_response(&self, output: ChannelIndex, freqs: &[Hz], gain: &mut [Complex64]) -> Result<(), ResponseError> {
+        self.check_response(output, freqs, gain)?;
         gain.fill(Complex64::new(0.5, 0.0));
         Ok(())
     }

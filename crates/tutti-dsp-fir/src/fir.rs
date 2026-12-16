@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
-use tutti_dsp_lti::{Lti, OutputOutOfRange};
+use tutti_dsp_lti::{Lti, ResponseError};
 use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
 /// The designed taps of a linear-phase FIR filter (Julius O. Smith, *Introduction to Digital
@@ -90,7 +90,7 @@ impl Lti for Fir {
         output: ChannelIndex,
         freqs: &[Hz],
         gain: &mut [Complex64],
-    ) -> Result<(), OutputOutOfRange> {
+    ) -> Result<(), ResponseError> {
         self.check_output(output)?;
         for (g, f) in gain.iter_mut().zip(freqs) {
             let w = f.to_radians_per_frame(self.rate).get();

@@ -3,7 +3,7 @@
 use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
 use tutti_dsp_interpolation::Lerp;
-use tutti_dsp_lti::{Lti, OutputOutOfRange};
+use tutti_dsp_lti::{Lti, ResponseError};
 use tutti_dsp_section::{SecondOrder, Series, SvfCoefficients, SvfState};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
@@ -272,7 +272,7 @@ impl Lti for Sos {
         output: ChannelIndex,
         freqs: &[Hz],
         gain: &mut [Complex64],
-    ) -> Result<(), OutputOutOfRange> {
+    ) -> Result<(), ResponseError> {
         self.check_output(output)?;
         for (g, &f) in gain.iter_mut().zip(freqs) {
             *g = self

@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](../../Cargo.toml)
 
-Spectrum analysis windows (Julius O. Smith, *Spectral Audio Signal Processing*, chapter 4): the generalized cosine family (rectangular, Hann, Hamming, Blackman, Blackman-Harris) as one type at different coefficients, and the Kaiser window with its `kaiser_beta` design formula. A `Window` is a function of a position in `[0, 1)`; its coefficients, its coherent gain and the overlap at which its squares add to a constant are derived from it. The windows are periodic, which is what makes the Hann window tile.
+Spectrum analysis windows (Julius O. Smith, *Spectral Audio Signal Processing*, chapter 4): the generalized cosine family (rectangular, Hann, Hamming, Blackman, Blackman-Harris) as one type at different coefficients, and the Kaiser window with its range-checked shape `KaiserBeta` and the `kaiser_beta` design formula. A `Window` is a function of a position in `[0, 1)`; its coefficients, its coherent gain (the mean of the window) and the overlap at which its squares add to a constant are derived from it. The cosine windows are the periodic forms, so a table of them tiles.
 
 ```rust
 use tutti_dsp_window::{CosineWindow, Window};
@@ -14,7 +14,7 @@ assert!((hann[4] - 1.0).abs() < 1e-15);
 assert_eq!(CosineWindow::HANN.cola_overlap(), 4);
 ```
 
-The crate is `no_std` (with `alloc` for the coefficients), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) and `libm` only. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
+The crate is `no_std` (with `alloc` for the coefficients), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) only. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
 
 ## Minimum Rust version
 

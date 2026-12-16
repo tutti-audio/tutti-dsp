@@ -877,6 +877,7 @@ dependencies = [
 name = "tutti-dsp-lti"
 version = "0.1.0"
 dependencies = [
+ "assert_no_alloc",
  "num-complex",
  "thiserror",
  "tutti-buffers",
@@ -945,10 +946,8 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
- "libm",
  "rand_core",
  "rand_xoshiro",
- "realfft",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-fixtures",
@@ -1105,7 +1104,8 @@ dependencies = [
 name = "tutti-dsp-window"
 version = "0.1.0"
 dependencies = [
- "libm",
+ "assert_no_alloc",
+ "tutti-test-support",
  "tutti-units",
 ]
 

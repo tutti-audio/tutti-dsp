@@ -1,7 +1,8 @@
 use super::*;
-use crate::testing::{SEGMENT, assert_moments, band_means, ntf_power, welch};
+use crate::testing::{SEGMENT, assert_moments, ntf_power};
 use tutti_buffers::I24;
-use tutti_units::{Hz, SampleRate};
+use tutti_dsp_fixtures::{band_means, moments, welch};
+use tutti_units::{Hz, SampleRate, Samples};
 
 /// One `i16` step in the float domain.
 const STEP: f64 = 1.0 / 32768.0;
@@ -313,7 +314,7 @@ fn the_error_spectrum_follows_the_noise_transfer_function() {
     ];
     for (shaping, rate) in &cases {
         let e = error_in_steps(shaping.as_ref(), &tone(N, *rate));
-        let measured = band_means(&welch(&e), 16);
+        let measured = band_means(&welch(&e, SEGMENT, SEGMENT / 2), 16);
         let taps = shaping.as_ref().map_or(&[][..], NoiseShaping::taps);
         let per = SEGMENT / 2 / 16;
         for (b, got) in measured.iter().enumerate() {
@@ -489,16 +490,16 @@ fn the_left_and_right_errors_are_uncorrelated() {
             .collect()
     };
     let (left, right) = (error(0), error(1));
-    let (ml, vl) = crate::testing::moments(&left);
-    let (mr, vr) = crate::testing::moments(&right);
+    let (ml, vl) = moments(&left);
+    let (mr, vr) = moments(&right);
     let cov = left
         .iter()
         .zip(&right)
         .map(|(l, r)| (l - ml) * (r - mr))
         .sum::<f64>()
         / N as f64;
-    let correlation = cov / libm::sqrt(vl * vr);
-    let bound = crate::testing::sigmas(N) / libm::sqrt(N as f64);
+    let correlation = cov / f64::sqrt(vl * vr);
+    let bound = crate::testing::sigmas(N) / f64::sqrt(N as f64);
     assert!(correlation.abs() <= bound, "{correlation} vs {bound}");
 }
 
@@ -514,24 +515,60 @@ fn a_view_of_the_wrong_shape_is_refused_and_nothing_is_written() {
     }
     assert_eq!(
         quantizer.process(mono(&x), stereo_out(&mut out)),
-        Err(QuantizerMismatch::Input {
+        Err(BlockMismatch::Input {
             expected: ChannelCount::STEREO,
             found: ChannelCount::MONO
         })
     );
     assert_eq!(
         quantizer.process(stereo_in, InterleavedMut::mono(&mut out)),
-        Err(QuantizerMismatch::Output {
+        Err(BlockMismatch::Output {
             expected: ChannelCount::STEREO,
             found: ChannelCount::MONO
         })
     );
     assert_eq!(
         quantizer.process(stereo_in, stereo_out(&mut out[..6])),
-        Err(QuantizerMismatch::Frames {
-            input: Samples::new(4),
-            output: Samples::new(3)
+        Err(BlockMismatch::Frames {
+            expected: Samples::new(4),
+            found: Samples::new(3)
         })
     );
     assert_eq!(out, [7; 8]);
+}
+
+/// The error the loop records is clamped to two steps. With the first-order filter `[-1]` (exact
+/// taps), `2.0` clips at `i16::MAX` with an error of 32771 steps, recorded as 2 steps, so the next
+/// value of 0 is `0 + 2 steps`: exactly `+2`, where a bound of 20 steps gives 20 and no bound
+/// 32771 clipped to `i16::MAX`. The same at the other end of the range, and in an offset-binary
+/// format whose silence is 128.
+#[test]
+fn the_error_the_loop_records_is_clamped_to_two_steps() {
+    let shaping = NoiseShaping::from_taps(&[-1.0]).unwrap();
+    let make = || Quantizer::<f64>::new(ChannelCount::MONO, None, 0).with_noise_shaping(&shaping);
+    assert_eq!(run(&mut make(), &[2.0, 0.0], 2), [i16::MAX, 2]);
+    assert_eq!(run(&mut make(), &[-2.0, 0.0], 2), [i16::MIN, -2]);
+    assert_eq!(run_as::<u8>(&mut make(), &[2.0, 0.0], 2), [u8::MAX, 130]);
+    assert_eq!(run_as::<u8>(&mut make(), &[-2.0, 0.0], 2), [0, 126]);
+}
+
+/// An `f32` quantizer into `i16` with TPDF dither has the error moments `0` and `Δ²/4` of the
+/// `f64` one.
+#[test]
+fn an_f32_quantizer_has_the_tpdf_error_moments() {
+    const N: usize = 1 << 16;
+    let x: Vec<f32> = (0..N).map(|i| 0.3 * ((i as f32) * 0.01).sin()).collect();
+    let mut quantizer =
+        Quantizer::<f32>::new(ChannelCount::MONO, Some(DitherShape::Triangular), SEED);
+    let mut out = vec![0i16; N];
+    quantizer
+        .process(mono(&x), InterleavedMut::mono(&mut out))
+        .unwrap();
+    let error: Vec<f64> = out
+        .iter()
+        .zip(&x)
+        .map(|(&y, &x)| f64::from(y) - f64::from(x) * 32768.0)
+        .collect();
+    // In steps: mean 0, variance 1/4, and the error of a TPDF-dithered round has kurtosis under 3.
+    assert_moments(&error, 0.0, 0.25, 3.0);
 }

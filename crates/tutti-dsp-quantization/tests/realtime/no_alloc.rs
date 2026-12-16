@@ -71,6 +71,10 @@ fn a_quantizer_allocates_nothing_with_or_without_shaping() {
             }
         }
         shaped.reset();
+        assert_eq!(shaped.width(), ChannelCount::STEREO);
+        assert_eq!(shaping.order(), shaping.taps().len());
+        assert!(shaping.feedback_gain().get() > 0.0);
+        assert_eq!(DitherShape::Triangular.peak().get(), 1.0);
     });
     assert!(out.iter().any(|&y| y != 0));
 }
@@ -92,7 +96,7 @@ fn a_bit_crusher_allocates_nothing() {
             )
             .unwrap();
             crusher.process(&mut block).unwrap();
-            let _ = crusher.tail();
+            let _ = (crusher.tail(), crusher.latency(), crusher.width());
         }
         crusher.reset();
     });

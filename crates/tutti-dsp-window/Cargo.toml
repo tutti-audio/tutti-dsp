@@ -15,8 +15,12 @@ exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
 workspace = true
 
 [dependencies]
-# `Db`, the attenuation of the Kaiser parameter, and `Real`, the float a coefficient is narrowed to.
+# `Db`, the attenuation of the Kaiser parameter, `Unit` for `KaiserBeta`, and `Real`: its `cos`, `sqrt`
+# and `powf` are pure Rust, so a result does not depend on the platform's C math library.
 tutti-units.workspace = true
-# `cos`, `sqrt` and `pow` of the window formulas, pure Rust so a result does not depend on the
-# platform's C math library.
-libm.workspace = true
+
+[dev-dependencies]
+# The range contract of `KaiserBeta`.
+tutti-test-support.workspace = true
+# The allocation gate of the audio-thread methods: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
