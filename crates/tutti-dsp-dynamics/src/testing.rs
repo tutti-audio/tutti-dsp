@@ -1,40 +1,35 @@
-//! The helpers the tests of the processors share: rendering a planar signal block by block.
+//! The helpers the tests of the processors share: rendering a planar signal block by block, and
+//! the decibel conversions of a plain float.
 
 use core::ops::Range;
 
-use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
+use tutti_buffers::{Block, ChannelCount, Float};
+use tutti_units::Db;
 
 /// Renders planar `input` of `channels` through `each` in blocks of `cut` frames (the last one
 /// shorter): `each(frames, block)` gets the frame range of the block in the whole signal and the
 /// block. Returns the planar output.
+///
+/// A processor of this crate has as many output channels as input channels, so this is
+/// [`tutti_dsp_fixtures::render`] with one width for both; the fixture takes the two.
 pub(crate) fn render<F: Float>(
     channels: ChannelCount,
     input: &[F],
     cut: usize,
-    mut each: impl FnMut(Range<usize>, &mut Block<'_, F>),
+    each: impl FnMut(Range<usize>, &mut Block<'_, F>),
 ) -> Vec<F> {
-    let frames = input.len() / channels.count();
-    let mut out = vec![F::ZERO; input.len()];
-    let planes = Planes::new(input, channels).unwrap();
-    let mut dst = PlanesMut::new(&mut out, channels).unwrap();
-    let mut start = 0;
-    while start < frames {
-        let end = (start + cut).min(frames);
-        let mut block = Block::new(planes.slice(start..end), dst.slice_mut(start..end)).unwrap();
-        each(start..end, &mut block);
-        start = end;
-    }
-    out
+    tutti_dsp_fixtures::render(channels, channels, input, cut, each)
 }
 
-/// `20 log10 |x|`.
+/// `20 log10 |x|`, the level of a gain that may be negative (a phase), which an `Amplitude`, and
+/// so [`Db::from_amplitude`], is not.
 pub(crate) fn db(x: f64) -> f64 {
     20.0 * x.abs().log10()
 }
 
 /// The amplitude of `db` decibels.
 pub(crate) fn amp(db: f64) -> f64 {
-    10f64.powf(db / 20.0)
+    Db::new(db).to_amplitude().get()
 }
 
 /// The cuts every block-independence test renders at: one frame, an odd length, a chunk, a

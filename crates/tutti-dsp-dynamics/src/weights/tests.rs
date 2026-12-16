@@ -8,7 +8,7 @@ use super::*;
 #[test]
 fn table_4_edges_are_closed_on_azimuth_and_open_on_elevation() {
     let at = |azimuth: f64, elevation: f64| {
-        ChannelWeight::of(Direction::new(
+        ChannelWeight::from(Direction::new(
             Azimuth::new(azimuth),
             Elevation::new(elevation).unwrap(),
         )) == ChannelWeight::Surround
@@ -23,6 +23,24 @@ fn table_4_edges_are_closed_on_azimuth_and_open_on_elevation() {
         assert!(at(sign * 90.0, -29.9), "elevation -29.9 is inside");
         assert!(!at(sign * 90.0, -30.0), "elevation -30 is outside");
     }
+}
+
+/// A set of weights reads as a slice and iterates by reference, in channel order.
+#[test]
+fn the_weights_are_a_slice_in_channel_order() {
+    let weights = ChannelWeights::new([
+        ChannelWeight::Unity,
+        ChannelWeight::Silent,
+        ChannelWeight::Surround,
+    ])
+    .unwrap();
+    let as_ref: &[ChannelWeight] = weights.as_ref();
+    assert_eq!(as_ref, weights.as_slice());
+    let mut powers = Vec::new();
+    for weight in &weights {
+        powers.push(weight.power());
+    }
+    assert_eq!(powers, [1.0, 0.0, 1.41]);
 }
 
 /// A quad given as VST3 spells it (`FL FR SL SR`) is the system's M+-135 backs, which weigh 1.0.

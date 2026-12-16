@@ -246,8 +246,8 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     }
 }
 
-/// A NaN in the key reads as quiet and an infinity as the largest level, and nothing latches: the
-/// gate after the bad frames follows the finite key.
+/// A NaN or an infinity in the key reads as quiet, and nothing latches: the gate after the bad
+/// frames follows the finite key.
 #[test]
 fn a_non_finite_key_sample_does_not_latch() {
     let mut g = gate::<f32>(&hard(-30.0, -40.0));
@@ -264,7 +264,10 @@ fn a_non_finite_key_sample_does_not_latch() {
         (out[3] - amp(-40.0) as f32).abs() < 1e-7,
         "a NaN key is quiet: closed"
     );
-    assert_eq!(out[5], 1.0);
+    assert!(
+        (out[5] - amp(-40.0) as f32).abs() < 1e-7,
+        "an infinite key is quiet too: closed"
+    );
     assert_eq!(out[15], 1.0);
 }
 
@@ -329,4 +332,56 @@ fn what_cannot_run_is_refused() {
     }
     assert_eq!(g.latency(), Latency::ZERO);
     assert_eq!(g.tail(), Tail::None);
+}
+
+/// The range ramp is the ramp's own business: a range sent again every block does not restart it,
+/// and a NaN range is refused with the ramp left where it was, so the render is the one of a single
+/// retarget.
+#[test]
+fn a_repeated_or_nan_range_leaves_the_ramp_alone() {
+    let controls = |range| GateControls {
+        range: Db::new(range),
+        ..GateControls::default()
+    };
+    let input = vec![1.0f32; 600];
+    let silent = vec![0.0f32; 600];
+    let once = {
+        let mut g = Gate::<f32>::new(ChannelCount::MONO, RATE, STEPS);
+        g.retarget(&controls(-24.0)).unwrap();
+        render(ChannelCount::MONO, &input, 100, |range, block| {
+            g.process(GateSignals::default(), Planes::mono(&silent[range]), block)
+                .unwrap();
+        })
+    };
+    let mut g = Gate::<f32>::new(ChannelCount::MONO, RATE, STEPS);
+    let again = render(ChannelCount::MONO, &input, 100, |range, block| {
+        g.retarget(&controls(-24.0)).unwrap();
+        for bad in [f64::NAN, f64::NEG_INFINITY] {
+            assert!(g.retarget(&controls(bad)).is_err());
+        }
+        g.process(GateSignals::default(), Planes::mono(&silent[range]), block)
+            .unwrap();
+    });
+    assert_eq!(again, once);
+    // A closed gate (a silent key, an instant release) is the range: a line over `STEPS` frames.
+    assert!((db(f64::from(once[59])) + 24.0 * 60.0 / 240.0).abs() < 1e-4);
+    assert!((db(f64::from(once[599])) + 24.0).abs() < 1e-4);
+}
+
+/// The hold is a whole number of frames, rounded down: a hold of 10.5 frames keeps the gate open
+/// through the 10 frames after the one that opened it, and the 11th after it is closed.
+#[test]
+fn a_hold_of_half_a_frame_more_rounds_down() {
+    let mut g = gate::<f64>(&GateControls {
+        hold: Seconds::new(10.5 / 48_000.0),
+        ..hard(-30.0, -40.0)
+    });
+    let mut key = vec![0.0f64; 40];
+    key[5] = 0.5; // -6 dB: over the threshold
+    let gain = gains(&mut g, 1.0, &key);
+    let closed = amp(-40.0);
+    for (i, &y) in gain.iter().enumerate() {
+        let want = if (5..=15).contains(&i) { 1.0 } else { closed };
+        assert!((y - want).abs() < 1e-12, "frame {i}: {y} against {want}");
+    }
 }

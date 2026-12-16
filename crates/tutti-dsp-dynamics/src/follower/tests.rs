@@ -203,3 +203,24 @@ fn a_detector_follows_the_loudest_channel_of_a_key() {
     again.follow_key(&planes, 0..3, &mut out);
     assert_eq!(out, [2.0, 0.25, 0.75]);
 }
+
+/// A release of any length keeps its time constant in `f32` (the claim `Compressor` makes): after
+/// one time constant of frames a level of 1 has fallen to `1/e`, for 10 s at 48 kHz and 192 kHz and
+/// for 60 s at 48 kHz, where a one-pole coefficient of `1 - e^(-1/n)` would round to 0 in a
+/// careless `f32` form.
+#[test]
+fn a_long_f32_release_keeps_its_time_constant() {
+    for (rate, seconds) in [(48_000.0, 10.0), (192_000.0, 10.0), (48_000.0, 60.0)] {
+        let follower = Follower::<f32>::new(pair(0.0, seconds), SampleRate::new(rate).unwrap());
+        let mut state = OnePoleState::at(1.0);
+        for _ in 0..(rate * seconds) as usize {
+            follower.step(&mut state, 0.0);
+        }
+        let want = (-1.0f64).exp();
+        assert!(
+            (f64::from(state.get()) - want).abs() < 1e-3,
+            "{seconds} s at {rate}: {}",
+            state.get()
+        );
+    }
+}

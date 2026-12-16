@@ -21,7 +21,7 @@ pub struct BandControls {
     pub compressor: CompressorControls,
     /// The band passes as it is, with no compression and no makeup. The change ramps.
     pub bypass: bool,
-    /// Only the soloed bands are heard, while any is. The change ramps.
+    /// While any band has `solo` set, only the soloed bands are in the output. The change ramps.
     pub solo: bool,
 }
 
@@ -68,8 +68,8 @@ impl<F: Float> Default for MultibandSignals<'_, F> {
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum MultibandError {
-    /// The splits cannot be taken: another band count than the multiband was built with, which is a
-    /// rebuild.
+    /// The splits cannot be taken: they have another band count than the multiband was built with.
+    /// Build a new [`Multiband`] to change the number of bands.
     #[error("the crossover is refused: {0}")]
     Crossover(#[from] CrossoverError),
     /// A band's compressor controls cannot run.
@@ -98,10 +98,45 @@ impl BandReductions {
     }
 
     /// The bands' reductions, lowest first.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = Db> + '_ {
-        self.deepest[..self.bands].iter().copied()
+    pub fn iter(&self) -> BandReductionsIter<'_> {
+        self.into_iter()
     }
 }
+
+impl<'a> IntoIterator for &'a BandReductions {
+    type Item = Db;
+    type IntoIter = BandReductionsIter<'a>;
+
+    fn into_iter(self) -> BandReductionsIter<'a> {
+        BandReductionsIter(self.deepest[..self.bands].iter())
+    }
+}
+
+/// The iterator of [`BandReductions::iter`]: each band's reduction in dB, lowest band first.
+#[derive(Clone, Debug)]
+pub struct BandReductionsIter<'a>(core::slice::Iter<'a, Db>);
+
+impl Iterator for BandReductionsIter<'_> {
+    type Item = Db;
+
+    fn next(&mut self) -> Option<Db> {
+        self.0.next().copied()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for BandReductionsIter<'_> {
+    fn next_back(&mut self) -> Option<Db> {
+        self.0.next_back().copied()
+    }
+}
+
+impl ExactSizeIterator for BandReductionsIter<'_> {}
+
+impl core::iter::FusedIterator for BandReductionsIter<'_> {}
 
 /// A multiband compressor of any width: the signal is split into two to six bands by a Linkwitz-Riley
 /// crossover ([`Crossover`], band-major: a band is `width` contiguous planes), each band goes through
@@ -110,12 +145,13 @@ impl BandReductions {
 /// The bands of a crossover sum to an all-pass of the input, so with every compressor at no
 /// reduction and no makeup the output is the input with the crossover's phase and the same magnitude
 /// at every frequency (the low-pass and high-pass of a Linkwitz-Riley pair of order 4 sum to the
-/// all-pass `(s^2 - sqrt 2 s + 1) / (s^2 + sqrt 2 s + 1)`). Each band's compressor listens to its own band, linked across the band's
-/// channels. A bypassed band is mixed back from its uncompressed signal and a band that is not soloed
-/// while another is falls silent, both over the ramp the multiband was built with.
+/// all-pass `(s^2 - sqrt 2 s + 1) / (s^2 + sqrt 2 s + 1)`, a standard result for the pair).
+/// Each band's compressor measures its own band, linked across the band's channels. A bypassed band
+/// is mixed back from its uncompressed signal and a band that is not soloed while another is falls
+/// silent, both over the ramp the multiband was built with.
 ///
 /// The latency is 0 and the tail the crossover's (the compressors only scale). The moving splits are
-/// the crossover's: safe, and ramped over the same steps. The scratch is sized when it is built, so
+/// the crossover's: safe, and ramped over the same `steps`. The scratch is sized when it is built, so
 /// nothing allocates after.
 ///
 /// # Examples
@@ -131,25 +167,28 @@ impl BandReductions {
 /// let mut multiband = Multiband::<f32>::new(ChannelCount::STEREO, design, Samples::new(240)).unwrap();
 /// multiband.retarget(&MultibandControls::new(design)).unwrap();
 ///
-/// let input = [0.25f32; 2 * 64];
-/// let mut output = [0.0f32; 2 * 64];
+/// // A constant 0.25 for 100 ms: the bands sum to an all-pass, which passes DC at unity, so the
+/// // output settles at the input with no compression set.
+/// let input = vec![0.25f32; 2 * 4_800];
+/// let mut output = vec![0.0f32; 2 * 4_800];
 /// let mut block = Block::new(
 ///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
 /// multiband.process(MultibandSignals::default(), &mut block).unwrap();
+/// assert!((output[4_799] - 0.25).abs() < 1e-3);
+/// assert!((output[2 * 4_800 - 1] - 0.25).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]
 pub struct Multiband<F: Float + Lerp> {
     width: ChannelCount,
     bands: usize,
-    steps: Samples,
     crossover: Crossover<F>,
     compressors: Vec<Compressor<F>>,
     /// 0 compressed, 1 bypassed.
     bypass: Vec<Ramp<F>>,
-    /// 1 heard, 0 silenced by another band's solo.
+    /// 1 audible, 0 silenced by another band's solo.
     audible: Vec<Ramp<F>>,
     deepest: [Db; CrossoverDesign::MAX_BANDS],
     /// The chunk's bands, band-major, planar.
@@ -175,20 +214,21 @@ impl<F: Float + Lerp> Multiband<F> {
     pub fn new(
         width: ChannelCount,
         crossover: CrossoverDesign,
-        ramp: Samples,
+        steps: Samples,
     ) -> Result<Self, CrossoverError> {
         let bands = crossover.bands();
         let rate = crossover.rate();
         let mut multiband = Self {
             width,
             bands,
-            steps: ramp,
-            crossover: Crossover::new(width, crossover, ramp)?,
+            crossover: Crossover::new(width, crossover, steps)?,
             compressors: (0..bands)
-                .map(|_| Compressor::new(width, rate, ramp))
+                .map(|_| Compressor::new(width, rate, steps))
                 .collect(),
-            bypass: (0..bands).map(|_| Ramp::new(F::ZERO).steps(ramp)).collect(),
-            audible: (0..bands).map(|_| Ramp::new(F::ONE).steps(ramp)).collect(),
+            bypass: (0..bands)
+                .map(|_| Ramp::new(F::ZERO).steps(steps))
+                .collect(),
+            audible: (0..bands).map(|_| Ramp::new(F::ONE).steps(steps)).collect(),
             deepest: [Db::UNITY; CrossoverDesign::MAX_BANDS],
             split: vec![F::ZERO; bands * width.count() * CHUNK].into_boxed_slice(),
             squeezed: vec![F::ZERO; width.count() * CHUNK].into_boxed_slice(),
@@ -263,9 +303,7 @@ impl<F: Float + Lerp> Multiband<F> {
                 (&mut self.bypass[b], flag(settings.bypass)),
                 (&mut self.audible[b], flag(!any_solo || settings.solo)),
             ] {
-                if ramp.target() != to {
-                    ramp.retarget_in(to, self.steps);
-                }
+                ramp.retarget(to);
             }
         }
         Ok(())
@@ -273,7 +311,7 @@ impl<F: Float + Lerp> Multiband<F> {
 
     /// The deepest reduction of each band since the last reading (or the reset), then clears it. A
     /// band that is bypassed throughout is not counted. No allocation.
-    pub fn take_reading(&mut self) -> BandReductions {
+    pub fn take_deepest(&mut self) -> BandReductions {
         BandReductions {
             deepest: core::mem::replace(&mut self.deepest, [Db::UNITY; CrossoverDesign::MAX_BANDS]),
             bands: self.bands,
@@ -292,6 +330,34 @@ impl<F: Float + Lerp> Multiband<F> {
         self.crossover.tail()
     }
 
+    /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
+    /// multiband: the tail of `controls.crossover` ([`Crossover::tail_at`]), since the compressors
+    /// only scale. A crossover of another band count has the tail of its own bands, though
+    /// [`retarget`](Self::retarget) refuses it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_dynamics::{Multiband, MultibandControls};
+    /// use tutti_dsp_recursive_design::CrossoverDesign;
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let design = |f: f64| CrossoverDesign::new(&[Hz::new(f)], rate).unwrap();
+    /// let mut multiband = Multiband::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16))?;
+    /// let low = MultibandControls::new(design(80.0));
+    /// let asked = multiband.tail_at(&low);
+    /// assert_ne!(asked, multiband.tail());
+    /// multiband.retarget(&low)?;
+    /// assert_eq!(multiband.tail(), asked);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, controls: &MultibandControls) -> Tail {
+        self.crossover.tail_at(&controls.crossover)
+    }
+
     /// Runs the block's input into its output through the crossover, the compressors and the sum,
     /// each band's threshold read per frame from `signals` where it is driven. No allocation.
     ///
@@ -306,30 +372,26 @@ impl<F: Float + Lerp> Multiband<F> {
     ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let frames = block.frames().get();
-        let (input, mut output) = block.split();
         let mut start = 0;
         while start < frames {
             let end = (start + CHUNK).min(frames);
-            self.chunk(
-                &signals,
-                start..end,
-                &input.slice(start..end),
-                &mut output.slice_mut(start..end),
-            );
+            self.chunk(&signals, start..end, &mut block.slice_mut(start..end));
             start = end;
         }
         Ok(())
     }
 
-    /// One chunk of at most [`CHUNK`] frames.
+    /// One chunk of at most [`CHUNK`] frames: the frames `frames` of the whole block, which `part`
+    /// is the slice of.
     fn chunk(
         &mut self,
         signals: &MultibandSignals<'_, F>,
         frames: Range<usize>,
-        input: &Planes<'_, F>,
-        output: &mut PlanesMut<'_, F>,
+        part: &mut Block<'_, F>,
     ) {
-        let n = input.frames().get();
+        let n = frames.len();
+        let (input, mut output) = part.split();
+        let input = &input;
         let width = self.width;
         let plane = width.count() * n;
         let split_channels = ChannelCount::clamped(width.count() * self.bands);

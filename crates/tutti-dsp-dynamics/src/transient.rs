@@ -3,21 +3,23 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::OnePoleState;
-use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
+use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::Follower;
 use crate::common::{db_gain, for_chunks, scale_by_gains};
 use crate::error::{ControlsError, within};
 use crate::key::key_levels;
+use crate::transient_detector::{TransientTimes, envelope_follower};
 
 /// The controls of a [`TransientShaper`]: the dB the two branches of the gain reach.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransientControls {
-    /// The most the gain adds while the fast envelope is above the slow one, the attack of a note.
+    /// The most the gain adds while the fast envelope is above the slow one, the start of a note.
     /// Within [`MAX_AMOUNT`](TransientControls::MAX_AMOUNT) either way.
     pub attack: Db,
-    /// The most the gain adds while the fast envelope is below the slow one, the decay and the
-    /// room. Within [`MAX_AMOUNT`](TransientControls::MAX_AMOUNT) either way.
+    /// The most the gain adds while the fast envelope is below the slow one, the decay of a note
+    /// and the room sound. (The knob is called sustain, as on common products, though it acts on
+    /// the decay.) Within [`MAX_AMOUNT`](TransientControls::MAX_AMOUNT) either way.
     pub sustain: Db,
 }
 
@@ -66,27 +68,27 @@ fn gain_db<F: Float>(fast: F, slow: F, attack: F, sustain: F) -> F {
 /// so a steady level changes nothing, the onset is lifted or cut by up to `attack` dB and the decay
 /// by up to `sustain` dB. The two envelopes are one-pole followers of the level, with the time
 /// constants the shaper is built with: the fast one catches a note's attack, the slow one follows the
-/// body. (A transient shaper is a literature design with no chapter in the books the other crates
-/// cite; the gain law is the shaper's own.) The amounts ramp over the steps the shaper was built with.
+/// body. The gain law is this crate's own design: transient shapers are common but not
+/// standardised. The amounts ramp over the `steps` the shaper was built with.
 ///
 /// It has no latency (the detector is on the signal, never ahead of it) and no tail (the gain only
-/// scales). A NaN sample reads as quiet and an infinite one as the largest `f32`.
+/// scales). A NaN or an infinite sample reads as quiet.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_dynamics::{TransientControls, TransientShaper};
+/// use tutti_dsp_dynamics::{TransientControls, TransientShaper, TransientTime, TransientTimes};
 /// use tutti_units::{Db, SampleRate, Samples, Seconds};
 ///
+/// let time = |s| TransientTime::new(Seconds::new(s)).unwrap();
+/// let times = TransientTimes::new(time(0.001), time(0.05))?;
 /// let mut shaper = TransientShaper::<f32>::new(
 ///     ChannelCount::MONO,
 ///     SampleRate::HZ_48000,
-///     Seconds::new(0.001),
-///     Seconds::new(0.05),
+///     times,
 ///     Samples::new(240),
-/// )
-/// .unwrap();
+/// );
 /// shaper.retarget(&TransientControls { attack: Db::new(6.0), sustain: Db::new(-6.0) }).unwrap();
 /// shaper.jump_to_target();
 /// let input = [0.0f32, 1.0, 1.0, 1.0];
@@ -95,6 +97,7 @@ fn gain_db<F: Float>(fast: F, slow: F, attack: F, sustain: F) -> F {
 /// shaper.process(&mut block).unwrap();
 /// // The onset is louder than the input it follows.
 /// assert!(output[1] > 1.0);
+/// # Ok::<(), tutti_dsp_dynamics::TransientTimesError>(())
 /// ```
 #[derive(Clone, Debug)]
 pub struct TransientShaper<F: Float> {
@@ -105,43 +108,31 @@ pub struct TransientShaper<F: Float> {
     slow_level: OnePoleState<F>,
     attack: Ramp<F>,
     sustain: Ramp<F>,
-    steps: Samples,
 }
 
 impl<F: Float + Lerp> TransientShaper<F> {
-    /// A shaper of `width` channels at `rate` whose fast envelope has the time constant `fast` and
-    /// whose slow one has `slow`, at no change; the amounts ramp over `ramp` frames. Allocates
-    /// nothing: the state is two values.
+    /// A shaper of `width` channels at `rate` whose fast envelope has the time constant
+    /// `times.fast()` and whose slow one has `times.slow()`, at no change; the amounts ramp over
+    /// `steps` frames. Allocates nothing: the state is two values.
     ///
-    /// # Errors
-    ///
-    /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a time that is not finite or
-    /// is negative.
+    /// The times are the pair of a [`TransientDetector`](crate::TransientDetector): each from
+    /// 0.1 ms to 1 s, the fast one the shorter, which [`TransientTimes`] checks when it is built.
+    #[must_use]
     pub fn new(
         width: ChannelCount,
         rate: SampleRate,
-        fast: Seconds,
-        slow: Seconds,
-        ramp: Samples,
-    ) -> Result<Self, ControlsError> {
-        let follower = |name: &'static str, t: Seconds| {
-            within(name, t.get(), 0.0, f64::MAX, "finite and at least 0")?;
-            let times = Ballistics::new(t, t).ok_or(ControlsError::NotFinite {
-                control: name,
-                value: t.get(),
-            })?;
-            Ok::<_, ControlsError>(Follower::new(times, rate))
-        };
-        Ok(Self {
+        times: TransientTimes,
+        steps: Samples,
+    ) -> Self {
+        Self {
             width,
-            fast: follower("fast", fast)?,
-            slow: follower("slow", slow)?,
+            fast: envelope_follower(times.fast(), rate),
+            slow: envelope_follower(times.slow(), rate),
             fast_level: OnePoleState::ZERO,
             slow_level: OnePoleState::ZERO,
-            attack: Ramp::new(F::ZERO).steps(ramp),
-            sustain: Ramp::new(F::ZERO).steps(ramp),
-            steps: ramp,
-        })
+            attack: Ramp::new(F::ZERO).steps(steps),
+            sustain: Ramp::new(F::ZERO).steps(steps),
+        }
     }
 
     /// The number of channels.
@@ -157,7 +148,7 @@ impl<F: Float + Lerp> TransientShaper<F> {
         self.jump_to_target();
     }
 
-    /// Lands the amounts on their target now.
+    /// Sets the amounts to their target at once, without a ramp.
     pub fn jump_to_target(&mut self) {
         self.attack.jump_to_target();
         self.sustain.jump_to_target();
@@ -186,10 +177,7 @@ impl<F: Float + Lerp> TransientShaper<F> {
             "within 24 dB either way",
         )?;
         for (ramp, to) in [(&mut self.attack, attack), (&mut self.sustain, sustain)] {
-            let to = F::from_design(to);
-            if ramp.target() != to {
-                ramp.retarget_in(to, self.steps);
-            }
+            ramp.retarget(F::from_design(to));
         }
         Ok(())
     }

@@ -27,7 +27,7 @@ const MAX_KEY: f64 = 1.0e15;
 /// The most gain a band moves, in dB: its bell is designed to this far either way.
 const MAX_RANGE: f64 = 100.0;
 
-/// The way a [`DynamicEq`] moves its band.
+/// Whether a [`DynamicEq`] turns its band down (when loud) or up (when quiet).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DynamicMode {
@@ -44,7 +44,7 @@ pub enum DynamicMode {
 pub struct DynamicEqControls {
     /// The centre of the band, above 0 Hz and below Nyquist.
     pub centre: Hz,
-    /// The quality of the band: of the bell and of the band-pass the detector hears the signal
+    /// The quality of the band: of the bell and of the band-pass the detector measures the signal
     /// through.
     pub q: Q,
     /// Whether the band is turned down or lifted.
@@ -95,7 +95,7 @@ struct Design<F> {
 /// One band of dynamic equalization: a peaking filter (a bell) at a centre whose gain moves with the
 /// level of the signal in its own band.
 ///
-/// The detector hears the signal through a band-pass at the bell's centre and `Q`, takes its mean
+/// The detector reads the signal through a band-pass at the bell's centre and `Q`, takes its mean
 /// square over eight periods of the centre (at most 25 ms), and turns the root of twice that, the
 /// amplitude of a sine of the same power, into decibels. The curve of a compressor
 /// ([`CompressorCurve`], or its mirror for [`Upward`](DynamicMode::Upward)) turns the level into a
@@ -103,14 +103,13 @@ struct Design<F> {
 /// bell's gain is minus the movement (downward) or plus it (upward).
 ///
 /// The bell is a state-variable section ([`Svf::peaking`]): a coefficient set that moves is safe
-/// there where a direct form can diverge. Its gain is designed every `interval` frames and the
-/// coefficients ramp between the designs over the interval, so the cut of the stream into blocks
-/// does not change a bit. The detector listens to the input, so there is no feedback to wait for. With
-/// the gain at 0 dB the bell is the identity, bit for bit.
+/// there where a direct form can diverge. Its coefficients are recomputed every `interval` frames
+/// and ramp between the designs over the interval, so the output is the same however the signal is
+/// split into blocks. With the gain at 0 dB the bell is the identity, bit for bit.
 ///
 /// The key is the signal itself (pass `block.input()`) or a side-chain. There is no latency; the tail
 /// is the longer of the bell's at the largest boost and cut. A NaN or an infinity in the key reads as
-/// quiet or as the largest level; one in the signal resets the bell's channel after the block.
+/// quiet; one in the signal resets the bell's channel after the block.
 ///
 /// # Examples
 ///
@@ -127,10 +126,15 @@ struct Design<F> {
 /// })
 /// .unwrap();
 ///
-/// let input = [0.0f32; 64];
-/// let mut output = [0.0f32; 64];
+/// // A 1 kHz sine at -10 dB, 20 dB over the threshold: the band turns down by the range, 12 dB.
+/// let input: Vec<f32> = (0..4_800)
+///     .map(|n| 0.316 * (core::f64::consts::TAU * 1_000.0 * f64::from(n) / 48_000.0).sin() as f32)
+///     .collect();
+/// let mut output = vec![0.0f32; 4_800];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 /// eq.process(block.input(), &mut block).unwrap();
+/// let peak = |x: &[f32]| x[4_320..].iter().fold(0.0f32, |p, &y| p.max(y.abs()));
+/// assert!(peak(&output) < 0.5 * peak(&input));
 /// ```
 #[derive(Clone, Debug)]
 pub struct DynamicEq<F: Float + Lerp> {
@@ -150,8 +154,9 @@ pub struct DynamicEq<F: Float + Lerp> {
 
 impl<F: Float + Lerp> DynamicEq<F> {
     /// A band of `width` channels at `rate` that does nothing until [`retarget`](Self::retarget),
-    /// whose bell is designed every `interval` frames (16 is a good figure) and ramped between.
-    /// Allocates: build it on the control side.
+    /// whose bell's coefficients are recomputed every `interval` frames (a smaller value tracks the
+    /// level faster and costs more; 16 is a good figure) and ramped between.
+    /// Allocates. Do not call it from the audio thread.
     ///
     /// # Errors
     ///
@@ -209,7 +214,7 @@ impl<F: Float + Lerp> DynamicEq<F> {
     }
 
     /// The gain of the bell now, in dB: minus the movement for [`Downward`](DynamicMode::Downward),
-    /// plus it for [`Upward`](DynamicMode::Upward). A measurement, for a display.
+    /// plus it for [`Upward`](DynamicMode::Upward). The reading to show on a display.
     #[must_use]
     pub fn gain(&self) -> Db {
         Db::new(self.signed().into())
@@ -311,13 +316,42 @@ impl<F: Float + Lerp> DynamicEq<F> {
     /// How long the bell rings after its input stops, at the largest boost or cut the range allows.
     #[must_use]
     pub fn tail(&self) -> Tail {
+        self.tail_for(self.design.centre, self.design.q, self.design.range.into())
+    }
+
+    /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
+    /// band: the bell's ring-out at the largest boost or cut `controls.range` allows.
+    /// [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget) would refuse.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_dynamics::{DynamicEq, DynamicEqControls};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16))?;
+    /// let low = DynamicEqControls { centre: Hz::new(80.0), ..DynamicEqControls::default() };
+    /// let asked = eq.tail_at(&low);
+    /// assert_ne!(asked, eq.tail());
+    /// eq.retarget(&low)?;
+    /// assert_eq!(eq.tail(), asked);
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, controls: &DynamicEqControls) -> Tail {
+        self.tail_for(controls.centre, controls.q, controls.range.get())
+    }
+
+    fn tail_for(&self, centre: Hz, q: Q, range: f64) -> Tail {
+        if !(0.0..=MAX_RANGE).contains(&range) {
+            return Tail::Unknown;
+        }
         let at = |gain: f64| {
-            Svf::<F>::peaking(self.design.centre, self.design.q, Db::new(gain), self.rate)
-                .map_or(Tail::Unknown, |bell| {
-                    SvfCoefficients::from(bell).tail(TAIL_FLOOR)
-                })
+            Svf::<F>::peaking(centre, q, Db::new(gain), self.rate).map_or(Tail::Unknown, |bell| {
+                SvfCoefficients::from(bell).tail(TAIL_FLOOR)
+            })
         };
-        let range: f64 = self.design.range.into();
         at(range).max(at(-range))
     }
 
@@ -351,7 +385,6 @@ impl<F: Float + Lerp> DynamicEq<F> {
         block.check_channels(width, width)?;
         expect_key(block, &key)?;
         let frames = block.frames().get();
-        let (input, mut output) = block.split();
         let mut levels = [F::ZERO; CHUNK];
         let mut start = 0;
         while start < frames {
@@ -365,12 +398,8 @@ impl<F: Float + Lerp> DynamicEq<F> {
             for &level in levels.iter() {
                 self.frame(level);
             }
-            let mut part = Block::new(input.slice(start..end), output.slice_mut(start..end));
-            debug_assert!(part.is_ok(), "both slices are `n` frames of the block");
-            if let Ok(part) = &mut part {
-                let ran = self.bell.process(part);
-                debug_assert!(ran.is_ok(), "the slices are the bell's width");
-            }
+            let ran = self.bell.process(&mut block.slice_mut(start..end));
+            debug_assert!(ran.is_ok(), "the slice is the bell's width");
             self.phase = (self.phase + n) % self.interval;
             start = end;
         }

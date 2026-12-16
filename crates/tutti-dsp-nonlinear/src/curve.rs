@@ -12,7 +12,7 @@ pub(crate) use adaa::{Guard, History};
 /// Every curve is odd (`g(-x) = -g(x)`, the staircases too) and passes `0` to `0`, so a sine
 /// gains only odd harmonics; the saturators `Tanh`, `Atan` and `Softsign` have unit slope at the
 /// origin, so at drive 1 a small signal passes unchanged and a larger one is bent toward `+-1`.
-/// The curve is what a waveshaper is, so it has no default.
+/// There is no `Default`: every use picks a curve.
 ///
 /// The drive is the gain into the curve, floored at 0. For the two staircases it is instead the
 /// number of levels per unit, floored at 1 (fewer than one level per unit is not a staircase).
@@ -56,7 +56,7 @@ pub enum Curve {
 impl Curve {
     /// Shapes one sample: `x` through this curve at `drive`, in the float `F`.
     ///
-    /// Memoryless and total: every curve maps every finite `x` to a finite output.
+    /// Gives a finite result for every finite `x` and any drive.
     #[inline]
     #[must_use]
     pub fn apply<F: Real>(self, x: F, drive: Drive) -> F {

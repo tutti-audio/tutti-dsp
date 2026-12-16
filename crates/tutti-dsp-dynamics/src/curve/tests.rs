@@ -167,7 +167,7 @@ fn the_upward_lift_mirrors_the_reduction_about_the_threshold() {
 /// by the drive `ceiling - threshold`, so the curve is continuous at the threshold.
 #[test]
 fn a_limiter_curve_settles_a_peak_at_the_ceiling() {
-    let curve = LimiterCurve::new(Db::new(-6.0), Db::new(-1.0));
+    let curve = LimiterCurve::new(Db::new(-6.0), Db::new(-1.0)).unwrap();
     let ceiling = Db::new(-1.0).to_amplitude().get();
     for peak in [0.6, 1.0, 4.0, 1.0e6] {
         let out = curve.gain(Amplitude::new(peak).unwrap()).get() * peak;
@@ -188,8 +188,10 @@ fn a_limiter_curve_settles_a_peak_at_the_ceiling() {
 /// the output of a peak under the threshold is never raised past the ceiling.
 #[test]
 fn the_held_figures_keep_the_gain_finite_and_under_the_ceiling() {
-    for threshold in [-1.0e9, -800.0, -144.0, f64::NEG_INFINITY] {
-        let curve = LimiterCurve::new(Db::new(threshold), Db::new(0.0)).in_float::<f32>();
+    for threshold in [-1.0e300, -1.0e9, -800.0, -144.0] {
+        let curve = LimiterCurve::new(Db::new(threshold), Db::new(0.0))
+            .unwrap()
+            .in_float::<f32>();
         for peak in [0.0f32, f32::MIN_POSITIVE, 1.0e-30, 1.0, 1.0e30, f32::MAX] {
             let gain = curve.gain(peak);
             assert!(
@@ -203,6 +205,20 @@ fn the_held_figures_keep_the_gain_finite_and_under_the_ceiling() {
             );
         }
     }
-    let nan = LimiterCurve::new(Db::new(f64::NAN), Db::new(f64::NAN));
-    assert_eq!(nan, LimiterCurve::new(Db::UNITY, Db::UNITY));
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            LimiterCurve::new(Db::new(bad), Db::UNITY),
+            Err(ControlsError::NotFinite {
+                control: "threshold",
+                ..
+            })
+        ));
+        assert!(matches!(
+            LimiterCurve::new(Db::UNITY, Db::new(bad)),
+            Err(ControlsError::NotFinite {
+                control: "ceiling",
+                ..
+            })
+        ));
+    }
 }

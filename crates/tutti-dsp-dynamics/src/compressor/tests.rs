@@ -277,8 +277,8 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     }
 }
 
-/// A NaN or an infinity in the key reads as quiet or as the largest level and never latches: the
-/// reduction after it is the reduction of the finite key.
+/// A NaN or an infinity in the key reads as quiet and never latches: the reduction after it is the
+/// reduction of the finite key.
 #[test]
 fn a_non_finite_key_sample_does_not_latch() {
     let mut c = compressor::<f32>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
@@ -296,13 +296,36 @@ fn a_non_finite_key_sample_does_not_latch() {
         out[3], 1.0,
         "NaN reads as quiet: no reduction on an instant release"
     );
-    assert!(out[4] < out[2], "an infinity reads as the largest level");
+    assert_eq!(out[4], 1.0, "an infinity reads as quiet too");
+    assert_eq!(out[5], 1.0);
     let steady = 10f32.powf(-0.75 * (db(0.5) + 20.0) as f32 / 20.0);
     assert!((out[31] - steady).abs() < 1e-5);
     assert!(
         (out[6] - steady).abs() < 1e-5,
         "the reduction after the bad frames is the finite key's"
     );
+}
+
+/// One infinite key sample does not hold the detector. The key sits at the threshold, so the
+/// reduction is 0 dB throughout, and the gain stays at unity through and after the infinity even at
+/// a release of 100 ms, where a key read as the largest `f32` level (770 dB over the threshold)
+/// would hold about 577 dB of reduction and take 0.87 s to let go.
+#[test]
+fn an_infinite_key_sample_does_not_hold_the_detector() {
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        let mut c = compressor::<f32>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.1));
+        let input = vec![1.0f32; 4_000];
+        let mut key = vec![0.1f32; 4_000]; // -20 dB: at the threshold
+        key[1_000] = bad;
+        let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
+            c.process(CompressorSignals::default(), Planes::mono(&key), block)
+                .unwrap();
+        });
+        for (i, y) in out.iter().enumerate() {
+            assert!((y - 1.0).abs() < 1e-6, "{bad} at 1000: frame {i} is {y}");
+        }
+        assert_eq!(c.take_deepest(), Db::new(0.0), "{bad}");
+    }
 }
 
 /// A block of other channels than the compressor's, or a key at another frame count, is refused
@@ -366,4 +389,37 @@ fn the_meter_reads_the_deepest_reduction_and_clears() {
     assert_eq!(c.take_deepest(), Db::UNITY);
     assert_eq!(c.latency(), Latency::ZERO);
     assert_eq!(c.tail(), Tail::None);
+}
+
+/// The makeup ramp is the ramp's own business: a makeup sent again every block does not restart it,
+/// and a NaN makeup is refused with the ramp left where it was, so the render is the one of a single
+/// retarget.
+#[test]
+fn a_repeated_or_nan_makeup_leaves_the_ramp_alone() {
+    let makeup = |db| CompressorControls {
+        makeup: Db::new(db),
+        ..CompressorControls::default()
+    };
+    let input = vec![1.0f32; 600];
+    let once = {
+        let mut c = Compressor::<f32>::new(ChannelCount::MONO, RATE, STEPS);
+        c.retarget(&makeup(12.0)).unwrap();
+        render(ChannelCount::MONO, &input, 100, |_, block| {
+            c.process(CompressorSignals::default(), Planes::default(), block)
+                .unwrap();
+        })
+    };
+    let mut c = Compressor::<f32>::new(ChannelCount::MONO, RATE, STEPS);
+    let again = render(ChannelCount::MONO, &input, 100, |range, block| {
+        c.retarget(&makeup(12.0)).unwrap();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(c.retarget(&makeup(bad)).is_err(), "frame {}", range.start);
+        }
+        c.process(CompressorSignals::default(), Planes::default(), block)
+            .unwrap();
+    });
+    assert_eq!(again, once);
+    // The ramp is a line over `STEPS` frames from 0 dB to 12 dB: a quarter of the way at 60 frames.
+    assert!((db(f64::from(once[59])) - 12.0 * 60.0 / 240.0).abs() < 1e-4);
+    assert!((db(f64::from(once[599])) - 12.0).abs() < 1e-4);
 }

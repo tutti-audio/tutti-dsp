@@ -14,14 +14,14 @@ fn time(raw: f64) -> TransientTime {
     TransientTime::new(Seconds::new(raw)).unwrap()
 }
 
-fn controls(min_gap: f64) -> TransientDetectorControls {
-    TransientDetectorControls {
+fn controls(min_gap: f64) -> TransientDetectorDesign {
+    TransientDetectorDesign {
         min_gap: Seconds::new(min_gap),
-        ..TransientDetectorControls::default()
+        ..TransientDetectorDesign::default()
     }
 }
 
-fn detector<F: Float>(controls: &TransientDetectorControls) -> TransientDetector<F> {
+fn detector<F: Float>(controls: &TransientDetectorDesign) -> TransientDetector<F> {
     TransientDetector::new(RATE, controls).unwrap()
 }
 
@@ -315,9 +315,9 @@ fn a_gap_that_cannot_be_kept_is_refused() {
             "{gap}: {refused:?}"
         );
     }
-    let tiny = TransientDetectorControls {
+    let tiny = TransientDetectorDesign {
         threshold: threshold(f64::MIN_POSITIVE),
-        ..TransientDetectorControls::default()
+        ..TransientDetectorDesign::default()
     };
     assert!(TransientDetector::<f32>::new(RATE, &tiny).is_ok());
 }

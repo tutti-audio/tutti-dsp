@@ -20,7 +20,8 @@ fn clipper(cutoff: f64, drive: f64) -> DiodeClipper<f64> {
     c.retarget(&DiodeClipperControls {
         cutoff: Hz::new(cutoff),
         drive: ClipperDrive::new(Db::new(drive)).unwrap(),
-    });
+    })
+    .unwrap();
     c.jump_to_target();
     c
 }
@@ -328,21 +329,34 @@ fn the_tail_is_the_frames_the_linear_decay_takes_to_reach_the_floor() {
     );
 }
 
-/// A cutoff past 0.4 of the rate is clamped there, one below the lowest at the lowest; a value
-/// that is not finite reads as the default's.
+/// A cutoff past 0.4 of the rate is limited there and one below the lowest at the lowest; one that is
+/// not finite is refused by name, and the clipper is as it was.
 #[test]
-fn the_cutoff_is_clamped_in_its_documented_range() {
-    let clamped = |cutoff: f64| {
+fn the_cutoff_is_limited_in_its_documented_range_and_refused_when_not_finite() {
+    let limited = |cutoff: f64| {
         DiodeClipperControls {
             cutoff: Hz::new(cutoff),
             ..DiodeClipperControls::DEFAULT
         }
         .clamped_cutoff(rate())
-        .get()
+        .map(Hz::get)
     };
-    assert_eq!(clamped(1.0e9), 0.4 * FS);
-    assert_eq!(clamped(-5.0), 20.0);
-    assert_eq!(clamped(f64::NAN), 5_000.0);
+    assert_eq!(limited(1.0e9), Ok(0.4 * FS));
+    assert_eq!(limited(-5.0), Ok(20.0));
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error = limited(bad).unwrap_err();
+        assert_eq!(error.control, "cutoff");
+        assert_eq!(error.value.to_bits(), bad.to_bits());
+    }
+    let mut c = DiodeClipper::<f64>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
+    let before = (c.cutoff.target(), c.drive.target());
+    let bad = DiodeClipperControls {
+        cutoff: Hz::new(f64::NAN),
+        drive: ClipperDrive::MAX,
+    };
+    assert!(c.retarget(&bad).is_err());
+    assert_eq!((c.cutoff.target(), c.drive.target()), before);
+    assert_eq!(c.tail_at(&bad), Tail::Unknown);
 }
 
 /// **The drive runs from -60 dB to +60 dB**, the range the solver's residual is stated over:
@@ -476,7 +490,8 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
         c.retarget(&DiodeClipperControls {
             cutoff: Hz::new(9_000.0),
             drive: ClipperDrive::new(Db::new(30.0)).unwrap(),
-        });
+        })
+        .unwrap();
         x.chunks(cuts)
             .flat_map(|piece| run(&mut c, piece))
             .collect::<Vec<f64>>()
@@ -499,10 +514,12 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
 #[test]
 fn a_retarget_arrives_in_its_steps() {
     let mut moved = clipper(800.0, 0.0);
-    moved.retarget(&DiodeClipperControls {
-        cutoff: Hz::new(6_000.0),
-        drive: ClipperDrive::new(Db::new(24.0)).unwrap(),
-    });
+    moved
+        .retarget(&DiodeClipperControls {
+            cutoff: Hz::new(6_000.0),
+            drive: ClipperDrive::new(Db::new(24.0)).unwrap(),
+        })
+        .unwrap();
     let _ = run(&mut moved, &vec![0.0; STEPS]);
     moved.reset();
     let x = sine(1_000.0, 0.6, 200);
@@ -585,6 +602,130 @@ fn the_tail_is_that_of_the_controls_it_is_aimed_at() {
     let frames = |t: Tail| t.samples().unwrap().get();
     assert!(frames(c.tail_at(&fast_quiet)) < frames(c.tail()));
     assert!(frames(c.tail_at(&fast_hot)) > frames(c.tail_at(&fast_quiet)));
-    c.retarget(&fast_hot);
+    c.retarget(&fast_hot).unwrap();
     assert_eq!(c.tail(), c.tail_at(&fast_hot));
+}
+
+/// Solves `u + beta sinh u = x` by bisection: the circuit's equilibrium, from the figures of the
+/// 1N4148 fit of Yeh, Abel and Smith (2007) as the module states them (`I_s` 2.52 nA, `n` 1.752, a
+/// thermal voltage of 25.85 mV at 300 K) and `R` 2.2 kOhm, typed here and not read from the module.
+/// Returns `(volts, beta)` for a source of `volts_in`.
+fn equilibrium(volts_in: f64) -> (f64, f64) {
+    let (i_s, n, v_t, r) = (2.52e-9, 1.752, 0.025_85, 2_200.0);
+    let nvt = n * v_t;
+    let beta = 2.0 * r * i_s / nvt;
+    let x = volts_in / nvt;
+    let (mut lo, mut hi) = (0.0f64, x);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if mid + beta * mid.sinh() > x {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    (0.5 * (lo + hi) * nvt, beta)
+}
+
+/// The doc's `beta` of about `2.4e-4`, and the equilibrium the 1N4148 fit gives: a constant input
+/// settles at the root of `u + beta sinh u = x`, at -60 dB (1 mV, a DC gain of `1 / (1 + beta)`), at
+/// 0 dB, and at +12 dB (4 V in). `n`, `I_s` and `R` each move one of these: 1.9 for `n`, 5 nA for
+/// `I_s` and 3.3 kOhm for `R` all fail.
+#[test]
+fn a_constant_input_settles_at_the_1n4148_equilibrium() {
+    let (_, beta) = equilibrium(1.0);
+    assert!((beta - 2.4e-4).abs() < 0.1e-4, "the doc's beta: {beta}");
+    for (drive, volts_in) in [(-60.0, 1.0e-3), (0.0, 1.0), (12.0, 3.981_071_705_534_972_5)] {
+        let mut c = clipper(5_000.0, drive);
+        let out = run(&mut c, &vec![1.0; 4_096]);
+        let (want, _) = equilibrium(volts_in);
+        let got = out[4_095];
+        assert!(
+            (got - want).abs() < 1e-8 * want.max(1.0e-3),
+            "{drive} dB: {got} against {want}"
+        );
+    }
+    // The diodes hold a 4 V source to about 0.6 V.
+    let (v, _) = equilibrium(3.981_071_705_534_972_5);
+    assert!(v > 0.5 && v < 0.7, "{v}");
+}
+
+/// At -60 dB the pair is off and the circuit is the one-pole low-pass of the trapezoid with
+/// `g' = (1 + beta) tan(pi f_c / f_s)`: `H(z) = b0 (1 + z^-1) / (1 - p z^-1)`, `b0 = g / (1 + g')`, `p = (1 - g') / (1 + g')`, so `h[0] = b0` and `h[n] = 2 b0 p^(n-1) / (1 + g')` after it. The geometric decay
+/// to the floor takes `k = ceil(ln 1e-3 / ln |p|)` frames; the tail counts them, one frame for the
+/// first frame of the response, which is not on the decay, and one for the stiff mode of a pair
+/// that conducts at all. It covers the last frame of the response above the floor.
+#[test]
+fn the_tail_of_the_linear_circuit_is_its_impulse_response_to_the_floor() {
+    for cutoff in [20.0, 100.0, 1_000.0, 5_000.0, 20_000.0, 0.4 * FS] {
+        let beta = 2.0 * 2_200.0 * 2.52e-9 / (1.752 * 0.025_85);
+        let g = (core::f64::consts::PI * cutoff / FS).tan();
+        let gp = (1.0 + beta) * g;
+        let (b0, p) = (g / (1.0 + gp), (1.0 - gp) / (1.0 + gp));
+        let h = |n: usize| match n {
+            0 => b0,
+            n => 2.0 * b0 * p.abs().powi(n as i32 - 1) / (1.0 + gp),
+        };
+        let floor = 1e-3 * h(0).max(h(1));
+        let last = (0..40_000).rev().find(|&n| h(n) > floor).unwrap();
+        let k = (1e-3f64.ln() / p.abs().ln()).ceil() as usize;
+        let c = clipper(cutoff, -60.0);
+        assert_eq!(
+            c.tail(),
+            Tail::Finite(Samples::new(k + 2)),
+            "{cutoff} Hz: the decay is {k} frames"
+        );
+        assert!(
+            k + 2 >= last,
+            "{cutoff} Hz: the response rings to frame {last}"
+        );
+        // The response measured on the render is that response.
+        let mut c = clipper(cutoff, -60.0);
+        let mut x = vec![0.0; 20_000];
+        x[0] = 1.0 / 0.001; // 1 mV after the drive's -60 dB
+        let out = run(&mut c, &x);
+        let top = out.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let measured_last = out.iter().rposition(|y| y.abs() > 1e-3 * top).unwrap();
+        assert!(
+            measured_last.abs_diff(last) <= 1,
+            "{cutoff} Hz: {measured_last} against {last}"
+        );
+    }
+}
+
+/// The `f32` clipper follows the `f64` one: over a loud sine the two agree to `2e-5` of the output's
+/// peak at 20 Hz and +12 dB and to `3e-4` at 0.4 of the rate and +40 dB, where the prewarp
+/// `tan(pi f_c / f_s)` near the Nyquist frequency is the least conditioned step (measured `1.7e-5`
+/// and `3.0e-4`; the bounds are twice them).
+#[test]
+fn the_f32_clipper_follows_the_f64_one() {
+    for (cutoff, drive, bound) in [
+        (20.0, 12.0, 4e-5),
+        (5_000.0, 12.0, 1e-6),
+        (0.4 * FS, 40.0, 6e-4),
+    ] {
+        let x = sine(1_000.0, 0.9, 4_800);
+        let want = run(&mut clipper(cutoff, drive), &x);
+        let mut narrow = DiodeClipper::<f32>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
+        narrow
+            .retarget(&DiodeClipperControls {
+                cutoff: Hz::new(cutoff),
+                drive: ClipperDrive::new(Db::new(drive)).unwrap(),
+            })
+            .unwrap();
+        narrow.jump_to_target();
+        let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
+        let (got, result) = testing::run(&[x32], |block| narrow.process(block));
+        result.unwrap();
+        let peak = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let worst = got[0]
+            .iter()
+            .zip(&want)
+            .fold(0.0f64, |m, (&g, &w)| m.max((f64::from(g) - w).abs()));
+        assert!(
+            worst < bound * peak,
+            "{cutoff} Hz, {drive} dB: {} of the peak",
+            worst / peak
+        );
+    }
 }

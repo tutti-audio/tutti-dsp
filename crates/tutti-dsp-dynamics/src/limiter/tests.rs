@@ -7,6 +7,17 @@ use crate::testing::{CUTS, amp, render, true_peak};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
+/// The default lookahead is 5 ms, from `Default` and the constant alike.
+#[test]
+fn the_default_lookahead_is_five_milliseconds() {
+    assert_eq!(Lookahead::default(), Lookahead::DEFAULT);
+    assert_eq!(Lookahead::DEFAULT.get(), Seconds::new(0.005));
+    assert_eq!(
+        Lookahead::new(Seconds::new(0.005)),
+        Some(Lookahead::DEFAULT)
+    );
+}
+
 fn lookahead(seconds: f64) -> Lookahead {
     Lookahead::new(Seconds::new(seconds)).unwrap()
 }
@@ -20,7 +31,7 @@ fn controls(threshold: f64, ceiling: f64, release: f64) -> LimiterControls {
 }
 
 fn limiter<F: Float + Lerp>(channels: ChannelCount, controls: &LimiterControls) -> Limiter<F> {
-    let mut l = Limiter::new(channels, lookahead(0.002), RATE);
+    let mut l = Limiter::new(channels, RATE, lookahead(0.002));
     l.retarget(controls).unwrap();
     l
 }
@@ -70,7 +81,7 @@ fn the_output_never_exceeds_the_ceiling() {
         let out = run(&mut l, ChannelCount::STEREO, &narrow);
         let top = out.iter().fold(0.0f32, |p, &y| p.max(y.abs()));
         assert!(
-            f64::from(top) <= limit * (1.0 + 1e-6),
+            f64::from(top) <= limit * (1.0 + 2.0 * f64::from(f32::EPSILON)),
             "f32 {ceiling} dB: {top}"
         );
     }
@@ -98,7 +109,7 @@ fn a_quiet_signal_is_moved_by_the_drive_only() {
 #[test]
 fn the_signal_is_delayed_by_the_lookahead() {
     for ms in [0.0005, 0.002, 0.005] {
-        let mut l = Limiter::<f64>::new(ChannelCount::MONO, lookahead(ms), RATE);
+        let mut l = Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(ms));
         l.retarget(&controls(0.0, 0.0, 0.1)).unwrap();
         let mut input = vec![0.0; 1_000];
         input[3] = 0.5;
@@ -139,9 +150,9 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     for true_peak in [false, true] {
         let make = || {
             let mut l = if true_peak {
-                Limiter::<f32>::true_peak(ChannelCount::STEREO, lookahead(0.002), RATE).unwrap()
+                Limiter::<f32>::true_peak(ChannelCount::STEREO, RATE, lookahead(0.002)).unwrap()
             } else {
-                Limiter::<f32>::new(ChannelCount::STEREO, lookahead(0.002), RATE)
+                Limiter::<f32>::new(ChannelCount::STEREO, RATE, lookahead(0.002))
             };
             l.retarget(&controls(-12.0, -3.0, 0.02)).unwrap();
             l
@@ -191,11 +202,11 @@ fn a_true_peak_limiter_holds_the_inter_sample_peak_a_sample_limiter_leaves() {
         "the true peak is over the ceiling by 3 dB"
     );
 
-    let mut exact = Limiter::<f64>::true_peak(ChannelCount::MONO, lookahead(0.0001), RATE).unwrap();
+    let mut exact = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.0001)).unwrap();
     exact.retarget(&c).unwrap();
     let out = run(&mut exact, ChannelCount::MONO, &quarter);
     let top = true_peak(&out[settle..], 64);
-    let margin = Limiter::<f64>::TRUE_PEAK_MARGIN.to_amplitude().get();
+    let margin = amp(1.0);
     assert!(top <= margin, "{top} over {margin}");
     assert!(top > 0.9, "and not far under the ceiling: {top}");
 }
@@ -204,9 +215,9 @@ fn a_true_peak_limiter_holds_the_inter_sample_peak_a_sample_limiter_leaves() {
 /// margin, and its latency covers the oversampler's up delay.
 #[test]
 fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
-    let limit = amp(-3.0) * Limiter::<f64>::TRUE_PEAK_MARGIN.to_amplitude().get();
+    let limit = amp(-3.0) * amp(1.0);
     for release in [0.001, 0.01, 0.1] {
-        let mut l = Limiter::<f64>::true_peak(ChannelCount::MONO, lookahead(0.0001), RATE).unwrap();
+        let mut l = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.0001)).unwrap();
         l.retarget(&controls(-12.0, -3.0, release)).unwrap();
         // The 100 us request is under what the oversampler needs: the latency is longer.
         assert!(l.latency().samples().get() > 5);
@@ -217,15 +228,58 @@ fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
     }
 }
 
+/// The margin is the figure the documentation states, 1 dB: 0.69 dB of a four times oversampled
+/// detector at half the sample rate and the rest the gain's motion.
+#[test]
+fn the_true_peak_margin_is_one_decibel() {
+    assert_eq!(Limiter::<f64>::TRUE_PEAK_MARGIN, Db::new(1.0));
+    // 20 log10 cos(pi f / n) at f = 1/2, n = 4: BS.1770-5 Annex 2, Attachment 1.
+    let under_read = -20.0 * (core::f64::consts::PI / 8.0).cos().log10();
+    assert!((under_read - 0.688).abs() < 1e-3, "{under_read}");
+    assert!(under_read < Limiter::<f64>::TRUE_PEAK_MARGIN.get());
+}
+
+/// The documented rule: the lookahead of a true-peak limiter is at least the oversampler's
+/// `up_delay` plus one frame, and what is asked for when that is more. The oversampler's own plan
+/// states the delay.
+#[test]
+fn the_true_peak_lookahead_is_the_up_delay_plus_one_frame() {
+    for rate in [
+        SampleRate::HZ_44100,
+        SampleRate::HZ_48000,
+        SampleRate::HZ_96000,
+    ] {
+        let up_delay = Oversampling::new(OversamplingFactor::X4)
+            .plan(rate)
+            .unwrap()
+            .up_delay()
+            .get();
+        let least = up_delay.ceil() as usize + 1;
+        assert!(
+            least > 10,
+            "the oversampler delays by tens of frames: {least}"
+        );
+        let short = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, lookahead(0.0001)).unwrap();
+        assert_eq!(short.latency().samples().get(), least, "{rate:?}");
+        // A lookahead past what the oversampler needs is what is asked for, whole frames.
+        let long = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, lookahead(0.01)).unwrap();
+        assert_eq!(
+            long.latency().samples().get(),
+            (0.01 * rate.get()).ceil() as usize
+        );
+        assert!(long.latency().samples().get() >= least);
+    }
+}
+
 /// A NaN reads as quiet and comes out as NaN; an infinity comes out finite; the gain after them is
 /// the finite signal's.
 #[test]
 fn a_non_finite_sample_does_not_latch() {
     for true_peak in [false, true] {
         let mut l = if true_peak {
-            Limiter::<f32>::true_peak(ChannelCount::MONO, lookahead(0.001), RATE).unwrap()
+            Limiter::<f32>::true_peak(ChannelCount::MONO, RATE, lookahead(0.001)).unwrap()
         } else {
-            Limiter::<f32>::new(ChannelCount::MONO, lookahead(0.001), RATE)
+            Limiter::<f32>::new(ChannelCount::MONO, RATE, lookahead(0.001))
         };
         l.retarget(&controls(-6.0, -1.0, 0.002)).unwrap();
         let mut input = vec![0.1f32; 4_000];
@@ -243,6 +297,40 @@ fn a_non_finite_sample_does_not_latch() {
             "{}",
             out[3_900]
         );
+    }
+}
+
+/// An infinite sample is limited to `f32::MAX` and the gain it asks for, about `1e-38`, recovers as
+/// every limiter gain does, with the release's time constant: five of them after the sliding window
+/// has let it go, the gain is within 1 % of the steady one (`1 - e^-5` of the way). The recovery is
+/// the one a finite sample of `1e30` has, not a longer one.
+#[test]
+fn a_gain_ducked_by_an_infinity_recovers_in_a_few_release_constants() {
+    let release = 0.01; // 480 frames
+    for true_peak in [false, true] {
+        let mut l = if true_peak {
+            Limiter::<f32>::true_peak(ChannelCount::MONO, RATE, lookahead(0.001)).unwrap()
+        } else {
+            Limiter::<f32>::new(ChannelCount::MONO, RATE, lookahead(0.001))
+        };
+        l.retarget(&controls(-6.0, -1.0, release)).unwrap();
+        let mut input = vec![0.1f32; 6_000];
+        input[200] = f32::INFINITY;
+        let out = run(&mut l, ChannelCount::MONO, &input);
+        let steady = 0.1 * amp(5.0) as f32;
+        // The window that holds the minimum is at most the lookahead plus the oversampler's reach.
+        let window = l.latency().samples().get() + 16;
+        let at = 200 + l.latency().samples().get() + window + 5 * 480;
+        assert!(
+            out[200 + l.latency().samples().get() + 3] < 0.01 * steady,
+            "the infinity ducks the gain"
+        );
+        assert!(
+            (out[at] - steady).abs() < 0.01 * steady,
+            "true peak {true_peak}: {} against {steady}",
+            out[at]
+        );
+        assert!(out[5_999].is_finite() && (out[5_999] - steady).abs() < 1e-4 * steady);
     }
 }
 
@@ -271,7 +359,7 @@ fn a_driven_ceiling_is_read_per_frame() {
 #[test]
 fn there_is_no_tail_past_the_latency() {
     for (name, input) in tail_stimuli(300) {
-        let mut l = Limiter::<f32>::new(ChannelCount::MONO, lookahead(0.002), RATE);
+        let mut l = Limiter::<f32>::new(ChannelCount::MONO, RATE, lookahead(0.002));
         l.retarget(&controls(0.0, 0.0, 0.01)).unwrap();
         assert_eq!(l.tail(), Tail::None);
         let mut padded = input.clone();

@@ -156,6 +156,27 @@ fn the_reading_is_the_largest_peak_and_does_not_depend_on_the_cut() {
     assert_eq!(meter.peak().get(), want);
 }
 
+/// An infinity in the input makes the peak the largest amplitude an `f64` has, `20 log10 f64::MAX`
+/// (6165 dB TP) as an `Amplitude` is clamped to it, and it stays so until the reset: the meter holds
+/// the largest value seen. The frames after it do not bring it back.
+#[test]
+fn an_infinite_sample_holds_the_peak_infinite_until_reset() {
+    for bad in [f32::INFINITY, f32::NEG_INFINITY] {
+        let mut meter = TruePeakMeter::<f32>::new(ChannelCount::MONO);
+        let mut input = [0.5f32; 64];
+        input[10] = bad;
+        meter.process(&Planes::mono(&input)).unwrap();
+        let largest = 20.0 * f64::MAX.log10();
+        assert!((largest - 6165.1).abs() < 0.1);
+        assert_eq!(meter.peak().get(), largest, "{bad}");
+        meter.process(&Planes::mono(&[0.5; 64])).unwrap();
+        assert_eq!(meter.peak().get(), largest, "{bad}");
+        meter.reset();
+        meter.process(&Planes::mono(&[0.5; 64])).unwrap();
+        assert!(meter.peak().get() < 0.0, "{bad}");
+    }
+}
+
 /// Silence reads `-inf`; a reset forgets; a NaN is not a peak and the filter has no recursion to
 /// latch it; a block of another width is refused.
 #[test]

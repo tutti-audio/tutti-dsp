@@ -4,10 +4,10 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_nonlinear::{
-    Curve, DiodeClipper, Hysteresis, SecondOrderCurve, TubeStage, Waveshape, Waveshaper,
-    WaveshaperControls, wright_omega,
+    Curve, DiodeClipper, Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial,
+    SecondOrderCurve, TubeStage, Waveshape, Waveshaper, WaveshaperControls, wright_omega,
 };
-use tutti_units::{Drive, Normalized, SampleRate, Samples};
+use tutti_units::{Drive, SampleRate, Samples};
 
 const FRAMES: usize = 512;
 
@@ -40,9 +40,11 @@ fn waveshapers(c: &mut Criterion) {
     ] {
         group.bench_function(name, |b| {
             let mut shaper = Waveshaper::<f32>::new(stereo, shape, Samples::new(240));
-            shaper.retarget(&WaveshaperControls {
-                drive: Drive::new(3.0),
-            });
+            shaper
+                .retarget(&WaveshaperControls {
+                    drive: Drive::new(3.0),
+                })
+                .unwrap();
             shaper.jump_to_target();
             let mut out = vec![0.0f32; 2 * FRAMES];
             b.iter(|| {
@@ -63,16 +65,27 @@ fn block<S>(
     c: &mut Criterion,
     group: &str,
     name: &str,
-    mut stage: S,
+    stage: S,
     process: impl Fn(&mut S, &mut Block<'_, f32>),
 ) {
-    let input = signal();
+    block_of(c, group, name, stage, &signal(), process);
+}
+
+/// `block` over a given stereo `input` of `FRAMES` frames a channel.
+fn block_of<S>(
+    c: &mut Criterion,
+    group: &str,
+    name: &str,
+    mut stage: S,
+    input: &[f32],
+    process: impl Fn(&mut S, &mut Block<'_, f32>),
+) {
     let stereo = ChannelCount::STEREO;
     let mut out = vec![0.0f32; 2 * FRAMES];
     c.benchmark_group(group).bench_function(name, |b| {
         b.iter(|| {
             let mut block = Block::new(
-                Planes::new(&input, stereo).unwrap(),
+                Planes::new(input, stereo).unwrap(),
                 PlanesMut::new(&mut out, stereo).unwrap(),
             )
             .unwrap();
@@ -103,12 +116,39 @@ fn circuits(c: &mut Criterion) {
         c,
         "circuit_512_frames_stereo",
         "hysteresis",
-        Hysteresis::<f32>::new(
-            stereo,
-            Normalized::new(0.2).unwrap(),
-            Normalized::new(0.5).unwrap(),
-            steps,
-        ),
+        Hysteresis::<f32>::new(stereo, HysteresisMaterial::default(), steps),
+        |s, b| s.process(b).unwrap(),
+    );
+
+    // The material's cost follows the input: a sine moves the field a little a sample, uniform
+    // noise at the default drive a few substeps, and a full-scale alternation at the highest drive
+    // the whole 128. The node's budget is the last.
+    let noise: Vec<f32> = tutti_dsp_fixtures::noise(2 * FRAMES, 11)
+        .iter()
+        .map(|&x| x as f32)
+        .collect();
+    block_of(
+        c,
+        "hysteresis_512_frames_stereo",
+        "uniform_noise_default_drive",
+        Hysteresis::<f32>::new(stereo, HysteresisMaterial::default(), steps),
+        &noise,
+        |s, b| s.process(b).unwrap(),
+    );
+    let alternating: Vec<f32> = (0..2 * FRAMES)
+        .map(|i| if i % 2 == 0 { 2.0 } else { -2.0 })
+        .collect();
+    let mut worst = Hysteresis::<f32>::new(stereo, HysteresisMaterial::default(), steps);
+    worst.retarget(&HysteresisControls {
+        drive: HysteresisDrive::MAX,
+    });
+    worst.jump_to_target();
+    block_of(
+        c,
+        "hysteresis_512_frames_stereo",
+        "alternating_2_highest_drive",
+        worst,
+        &alternating,
         |s, b| s.process(b).unwrap(),
     );
 }

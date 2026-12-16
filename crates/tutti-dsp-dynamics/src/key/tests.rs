@@ -17,17 +17,18 @@ fn a_level_is_the_loudest_channels_magnitude() {
     assert_eq!(levels(&key, 2, 1..3), [0.25, 0.75]);
 }
 
-/// A NaN reads as quiet and an infinity as `f32::MAX`, at both widths, so a detector's dB stays
-/// finite.
+/// A sample that is not finite reads as quiet, at both widths, so a detector's dB stays finite and
+/// one such sample cannot push it to a state it takes seconds to leave; a finite sample past
+/// `f32::MAX` reads as `f32::MAX`.
 #[test]
-fn a_nan_is_quiet_and_an_infinity_is_the_largest_f32() {
-    let key = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5];
-    assert_eq!(levels(&key, 1, 0..4), [0.0, f32::MAX, f32::MAX, 0.5]);
-    let wide = [f64::INFINITY, f64::NAN];
+fn a_sample_that_is_not_finite_is_quiet() {
+    let key = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5, f32::MAX];
+    assert_eq!(levels(&key, 1, 0..5), [0.0, 0.0, 0.0, 0.5, f32::MAX]);
+    let wide = [f64::INFINITY, f64::NAN, 1.0e300, -1.0e300];
     let key = Planes::new(&wide, ChannelCount::MONO).unwrap();
-    let mut out = [9.0f64; 2];
-    key_levels(&key, 0..2, &mut out);
-    assert_eq!(out, [f64::from(f32::MAX), 0.0]);
+    let mut out = [9.0f64; 4];
+    key_levels(&key, 0..4, &mut out);
+    assert_eq!(out, [0.0, 0.0, f64::from(f32::MAX), f64::from(f32::MAX)]);
 }
 
 /// A key with no channels is silent, and a NaN on one channel does not hide a sample on another.

@@ -11,9 +11,9 @@ use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{OnePole, OnePoleState};
 use tutti_units::{Db, Latency, SampleRate, Samples, Seconds, Tail, Unit};
 
-use crate::common::{CHUNK, db_gain, level_db};
+use crate::common::{CHUNK, db_gain, driven, level_db};
 use crate::curve::{FloatCurve, LimiterCurve};
-use crate::error::{ControlsError, finite, within};
+use crate::error::{ControlsError, within};
 use crate::key::{largest_level, level};
 use crate::sliding_min::SlidingMinimum;
 
@@ -41,10 +41,13 @@ use crate::sliding_min::SlidingMinimum;
 pub struct Lookahead(Seconds);
 
 impl Lookahead {
-    /// 5 ms.
-    #[must_use]
-    pub fn default_time() -> Self {
-        Self(Seconds::new(0.005))
+    /// The default lookahead: 5 ms.
+    pub const DEFAULT: Self = Self(Seconds::new(0.005));
+}
+
+impl Default for Lookahead {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -135,16 +138,19 @@ struct TruePeak<F: Float> {
 /// arrives. The gain is linked, so the stereo image does not move.
 ///
 /// The ceiling is a guarantee about *samples*: after the lookahead, no output sample is over the
-/// ceiling. [`true_peak`](Self::true_peak)
-/// strengthens it to the true peak between samples: the detector reads the signal oversampled
-/// four times (the `fir` crate's half-band oversampler), the lookahead is at least the
-/// oversampler's `up_delay` plus one frame, and the minimum window covers the frames that the
-/// oversampler's peaks of a sample's neighbourhood arrive in. The oversampled estimate of the
-/// output is then within [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) of the ceiling.
+/// ceiling to `f32` rounding. [`Limiter::true_peak`] also holds the ceiling between samples. It
+/// measures the level on a copy of the signal oversampled four times
+/// ([`Oversampler`]). The oversampler delays its output, so the
+/// lookahead is made at least that delay plus one frame, which can make the latency of a true-peak
+/// limiter longer than the `lookahead` you pass. The true peak of the output is then at most
+/// [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (1 dB) above the ceiling.
 ///
-/// The latency is the lookahead; there is no tail, since the gain only scales the delayed signal. A NaN input sample reads as quiet and comes out as NaN; an infinite
-/// one is limited to `f32::MAX` and comes out finite, and nothing latches. Nothing allocates after
-/// construction.
+/// The latency is the lookahead; there is no tail, since the gain only scales the delayed signal.
+///
+/// A NaN input sample reads as quiet and comes out as NaN. An infinite one is limited to `f32::MAX`
+/// and comes out finite, and the gain it asks for (about `1e-38`) recovers as any limiter gain
+/// does, with the release's time constant: within 1 % in five of them once the sliding window has
+/// let it go. Nothing latches. Nothing allocates after construction.
 ///
 /// # Examples
 ///
@@ -154,7 +160,7 @@ struct TruePeak<F: Float> {
 /// use tutti_units::{Db, SampleRate, Seconds};
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, Lookahead::new(Seconds::new(0.001)).unwrap(), rate);
+/// let mut limiter = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::new(Seconds::new(0.001)).unwrap());
 /// limiter.retarget(&LimiterControls { threshold: Db::new(-6.0), ceiling: Db::new(-1.0), ..LimiterControls::DEFAULT }).unwrap();
 ///
 /// let input = [4.0f32; 256]; // 12 dB over full scale
@@ -162,7 +168,7 @@ struct TruePeak<F: Float> {
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 /// limiter.process(LimiterSignals::default(), &mut block).unwrap();
 /// let ceiling = 10f32.powf(-1.0 / 20.0);
-/// assert!(output.iter().all(|y| y.abs() <= ceiling * 1.000_001));
+/// assert!(output.iter().all(|y| y.abs() <= ceiling * (1.0 + 2.0 * f32::EPSILON)));
 /// ```
 #[derive(Clone, Debug)]
 pub struct Limiter<F: Float> {
@@ -189,33 +195,49 @@ impl<F: Float + Lerp> Limiter<F> {
     pub const TRUE_PEAK_MARGIN: Db = Db::new(1.0);
 
     /// A sample-peak limiter of `width` channels at `rate`, looking `lookahead` ahead (rounded up
-    /// to whole frames), at [`LimiterControls::DEFAULT`]. Allocates: build it on the control side.
+    /// to whole frames), at [`LimiterControls::DEFAULT`]. Allocates. Do not call it from the
+    /// audio thread.
     #[must_use]
-    pub fn new(width: ChannelCount, lookahead: Lookahead, rate: SampleRate) -> Self {
+    pub fn new(width: ChannelCount, rate: SampleRate, lookahead: Lookahead) -> Self {
         let frames = lookahead_frames(lookahead, rate);
         Self::build(width, frames, frames + 1, rate, None)
     }
 
     /// A true-peak limiter: the detector oversamples four times, so the ceiling holds between the
     /// samples too (see the type's documentation). The lookahead is at least what the oversampler's
-    /// `up_delay` needs, so [`latency`](Self::latency) can be longer than `lookahead`.
+    /// delay needs, so [`latency`](Self::latency) can be longer than `lookahead`.
     ///
     /// # Errors
     ///
     /// [`FirError`] when the oversampler cannot be designed at `rate`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_dynamics::{Limiter, Lookahead};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let plain = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::DEFAULT);
+    /// let exact = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, Lookahead::DEFAULT)?;
+    /// // The oversampler adds delay, so the latency is the lookahead asked for or longer.
+    /// assert!(exact.latency().samples() >= plain.latency().samples());
+    /// # Ok::<(), tutti_dsp_fir::FirError>(())
+    /// ```
     pub fn true_peak(
         width: ChannelCount,
-        lookahead: Lookahead,
         rate: SampleRate,
+        lookahead: Lookahead,
     ) -> Result<Self, FirError> {
         let plan = Oversampling::new(OversamplingFactor::X4).plan(rate)?;
         // The oversampler's blocks trail the input by `up_delay` base frames, so the peaks of a
         // frame's neighbourhood (one frame either side) have all arrived `ceil(up_delay) + 1`
         // frames after it; the gains older than `floor(up_delay) - 1` frames belong to earlier
         // frames and stay out of the window.
-        let up_delay = plan.up_delay().get();
-        let need = libm::ceil(up_delay) as usize + 1;
-        let first = (libm::floor(up_delay) as usize).saturating_sub(1);
+        let up_delay = plan.up_delay();
+        let need = up_delay.to_samples_ceil().get() + 1;
+        let first = up_delay.to_samples_floor().get().saturating_sub(1);
         let frames = lookahead_frames(lookahead, rate).max(need);
         let detector = TruePeak {
             oversampler: plan.state(width, MaxBlock::of(Samples::new(CHUNK))),
@@ -241,7 +263,9 @@ impl<F: Float + Lerp> Limiter<F> {
             width,
             rate,
             design: Design {
-                curve: LimiterCurve::new(Db::UNITY, Db::UNITY).in_float(),
+                curve: LimiterCurve::new(Db::UNITY, Db::UNITY)
+                    .expect("0 dB is finite")
+                    .in_float(),
                 threshold: F::ZERO,
                 ceiling: F::ZERO,
                 release: OnePole::HOLD,
@@ -290,7 +314,7 @@ impl<F: Float + Lerp> Limiter<F> {
         }
     }
 
-    /// Takes `controls`: the curve and the release land whole. No allocation.
+    /// Takes `controls`: the curve and the release take effect at once. No allocation.
     ///
     /// # Errors
     ///
@@ -298,8 +322,7 @@ impl<F: Float + Lerp> Limiter<F> {
     /// [`ControlsError::OutOfRange`] for a release under [`MIN_RELEASE`](LimiterControls::MIN_RELEASE).
     /// Nothing changes when a control is refused.
     pub fn retarget(&mut self, controls: &LimiterControls) -> Result<(), ControlsError> {
-        finite("threshold", controls.threshold.get())?;
-        finite("ceiling", controls.ceiling.get())?;
+        let curve = LimiterCurve::new(controls.threshold, controls.ceiling)?;
         within(
             "release",
             controls.release.get(),
@@ -308,7 +331,7 @@ impl<F: Float + Lerp> Limiter<F> {
             "at least 1 ms",
         )?;
         self.design = Design {
-            curve: LimiterCurve::new(controls.threshold, controls.ceiling).in_float(),
+            curve: curve.in_float(),
             threshold: F::from_unit(controls.threshold),
             ceiling: F::from_unit(controls.ceiling),
             release: OnePole::from_time_constant(controls.release, self.rate),
@@ -323,15 +346,11 @@ impl<F: Float + Lerp> Limiter<F> {
             return self.design.curve.gain(peak);
         }
         let limit = F::from_design(SIGNAL_DB_LIMIT);
-        let driven = |signal: Option<&[F]>, set: F| {
-            signal
-                .and_then(|s| s.get(i))
-                .copied()
-                .filter(|x| x.is_finite())
-                .map_or(set, |x| x.clamp(-limit, limit))
+        let read = |signal: Option<&[F]>, set: F| {
+            driven(signal, i).map_or(set, |x| x.clamp(-limit, limit))
         };
-        let threshold = driven(signals.threshold, self.design.threshold);
-        let ceiling = driven(signals.ceiling, self.design.ceiling.min(limit));
+        let threshold = read(signals.threshold, self.design.threshold);
+        let ceiling = read(signals.ceiling, self.design.ceiling.min(limit));
         let peak_db = level_db(peak);
         if peak_db > threshold {
             db_gain(ceiling - peak_db)

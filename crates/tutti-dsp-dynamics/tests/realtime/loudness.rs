@@ -43,7 +43,15 @@ fn a_loudness_meter_runs_without_allocating() {
             meter
                 .process(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                 .unwrap();
-            let _ = (meter.momentary(), meter.short_term(), meter.integrated());
+            // `integrated` is a pass over the blocks stored, bounded by the history: it allocates
+            // nothing, though it is a call for a display and not for each block.
+            let _ = (
+                meter.width(),
+                meter.momentary(),
+                meter.short_term(),
+                meter.integrated(),
+                meter.dropped_blocks(),
+            );
         }
         meter.reset();
     });
@@ -58,7 +66,7 @@ fn a_true_peak_meter_runs_without_allocating() {
             meter
                 .process(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                 .unwrap();
-            let _ = meter.peak();
+            let _ = (meter.width(), meter.peak());
         }
         meter.reset();
     });

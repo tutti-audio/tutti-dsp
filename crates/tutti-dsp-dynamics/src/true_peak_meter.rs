@@ -71,9 +71,10 @@ const PHASES: [[f64; TAPS]; 4] = [
 /// The taps of a phase.
 const TAPS: usize = 12;
 
-/// The true-peak meter of ITU-R BS.1770-5, Annex 2: the signal is oversampled four times by the
-/// standard's 48-tap interpolating FIR, and the largest magnitude of the oversampled signal is the
-/// true peak, which a meter shows as dB TP, decibels relative to full scale.
+/// The true-peak meter of ITU-R BS.1770-5, Annex 2: the signal is oversampled four times by a
+/// 48-tap interpolating FIR, and the largest magnitude of the oversampled signal is the true peak,
+/// which a meter shows as dB TP, decibels relative to full scale. The taps are the example filter the
+/// standard gives, which satisfies its requirements; the standard does not make them normative.
 ///
 /// The peak of a sampled signal usually falls between the samples. A tone at a quarter of the sample
 /// rate whose samples all fall 45 degrees from its peaks reads 3 dB low on a sample meter (Annex 2,
@@ -81,12 +82,14 @@ const TAPS: usize = 12;
 /// dB for that tone and at most 0.69 dB for a component at half the rate.
 ///
 /// The standard's 12.04 dB of attenuation is for integer arithmetic and is not needed in floating
-/// point. The standard's coefficients assume 48 kHz; at 96 kHz two times oversampling would be
-/// enough and above 192 kHz none, but four times is on the safe side at every rate, so the meter
-/// takes no rate. It holds the largest peak since the last [`reset`](Self::reset) and reads
-/// [`peak`](Self::peak). The FIR has no recursion: a NaN or an infinity in the input is heard as a
-/// NaN or an infinite reading for the twelve frames it is in the filter, and a NaN does not
-/// register as a peak.
+/// point. The standard's coefficients assume 48 kHz, and it says a meter at 96 kHz would be served by
+/// two times oversampling and one at 192 kHz or more by an oversampled rate of at least 192 kHz; this
+/// crate's reading is that four times is on the safe side at every rate, so the meter takes no rate.
+///
+/// The meter keeps the largest value seen since the last [`reset`](Self::reset), which
+/// [`peak`](Self::peak) reads. A NaN in the input is ignored: it does not count as a peak. An
+/// infinity makes the peak the largest amplitude an `f64` has (about 6165 dB TP) until the next
+/// reset. The FIR has no recursion, so nothing else latches.
 ///
 /// # Examples
 ///
@@ -112,7 +115,7 @@ pub struct TruePeakMeter<F: Float> {
 }
 
 impl<F: Float> TruePeakMeter<F> {
-    /// A meter of `width` channels reading nothing. Allocates: build it on the control side.
+    /// A meter of `width` channels reading nothing. Allocates. Do not call it from the audio thread.
     #[must_use]
     pub fn new(width: ChannelCount) -> Self {
         Self {

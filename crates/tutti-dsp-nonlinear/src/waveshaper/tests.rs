@@ -21,9 +21,11 @@ const RATE: f64 = 48_000.0;
 /// A waveshaper of `width` channels of `shape`, at rest on `drive`.
 fn shaper<F: Float + Lerp>(shape: Waveshape, width: usize, drive: f64) -> Waveshaper<F> {
     let mut shaper = Waveshaper::<F>::new(ChannelCount::clamped(width), shape, Samples::new(STEPS));
-    shaper.retarget(&WaveshaperControls {
-        drive: Drive::new(drive),
-    });
+    shaper
+        .retarget(&WaveshaperControls {
+            drive: Drive::new(drive),
+        })
+        .unwrap();
     shaper.jump_to_target();
     shaper
 }
@@ -109,9 +111,11 @@ fn a_drive_step_ramps_linearly_over_the_ramp() {
     let x = 0.2f32;
     for block in [n + 40, 7] {
         let mut waveshaper = at_rest(Curve::HardClip, 1.0);
-        waveshaper.retarget(&WaveshaperControls {
-            drive: Drive::new(3.0),
-        });
+        waveshaper
+            .retarget(&WaveshaperControls {
+                drive: Drive::new(3.0),
+            })
+            .unwrap();
         let mut out = Vec::new();
         while out.len() < n + 40 {
             out.extend(run(&mut waveshaper, None, &[vec![x; block]]).remove(0));
@@ -142,9 +146,11 @@ fn channels_are_independent() {
 #[test]
 fn settle_lands_on_the_target() {
     let mut waveshaper = at_rest(Curve::Softsign, 1.0);
-    waveshaper.retarget(&WaveshaperControls {
-        drive: Drive::new(3.0),
-    });
+    waveshaper
+        .retarget(&WaveshaperControls {
+            drive: Drive::new(3.0),
+        })
+        .unwrap();
     waveshaper.jump_to_target();
     let out = run(&mut waveshaper, None, &[vec![1.0]]);
     assert_eq!(out[0][0], 0.75);
@@ -157,9 +163,11 @@ fn settle_lands_on_the_target() {
 fn a_non_finite_signal_frame_mid_ramp_reads_the_ramp() {
     let n = STEPS;
     let mut waveshaper = at_rest(Curve::HardClip, 1.0);
-    waveshaper.retarget(&WaveshaperControls {
-        drive: Drive::new(3.0),
-    });
+    waveshaper
+        .retarget(&WaveshaperControls {
+            drive: Drive::new(3.0),
+        })
+        .unwrap();
     let mut signal = vec![f32::NAN; 20];
     signal[5] = 2.0;
     let out = run(&mut waveshaper, Some(&signal), &[vec![0.2; 20]]).remove(0);
@@ -194,7 +202,8 @@ fn the_drive_floors_hold_on_the_signal_and_the_ramp() {
     let mut clip = at_rest(Curve::HardClip, 1.0);
     clip.retarget(&WaveshaperControls {
         drive: Drive::new(-2.0),
-    });
+    })
+    .unwrap();
     let n = STEPS;
     let out = run(&mut clip, None, &[vec![0.25; n + 10]]).remove(0);
     for (i, &y) in out.iter().enumerate() {
@@ -203,9 +212,11 @@ fn the_drive_floors_hold_on_the_signal_and_the_ramp() {
         assert!((f64::from(y) - 0.25 * drive).abs() < 1e-6, "frame {i}: {y}");
     }
     let mut crush = at_rest(Curve::Crush, 4.0);
-    crush.retarget(&WaveshaperControls {
-        drive: Drive::new(-3.0),
-    });
+    crush
+        .retarget(&WaveshaperControls {
+            drive: Drive::new(-3.0),
+        })
+        .unwrap();
     let out = run(&mut crush, None, &[vec![0.6; n + 10]]).remove(0);
     // One level per unit once the line is under 1: round(0.6) = 1; above it the line is at
     // hardness h and the output is round(0.6 h) / h.
@@ -254,9 +265,11 @@ fn antialiased(curve: Curve, drive: f64, order: Antialiasing) -> Waveshaper<f32>
         shape_at(curve, order),
         Samples::new(STEPS),
     );
-    waveshaper.retarget(&WaveshaperControls {
-        drive: Drive::new(drive),
-    });
+    waveshaper
+        .retarget(&WaveshaperControls {
+            drive: Drive::new(drive),
+        })
+        .unwrap();
     waveshaper.jump_to_target();
     waveshaper
 }
@@ -387,9 +400,9 @@ fn second_order_holds_at_large_u_on_a_slow_signal() {
 /// `F1` of each curve's unit curve in `f64`, the integral of `g` from 0.
 fn closed_f1(curve: Curve, u: f64) -> f64 {
     match curve {
-        Curve::Tanh => u.abs() + libm::log1p(libm::exp(-2.0 * u.abs())) - std::f64::consts::LN_2,
-        Curve::Atan => u * libm::atan(u) - 0.5 * libm::log1p(u * u),
-        Curve::Softsign => u.abs() - libm::log1p(u.abs()),
+        Curve::Tanh => u.abs() + (-2.0 * u.abs()).exp().ln_1p() - std::f64::consts::LN_2,
+        Curve::Atan => u * u.atan() - 0.5 * (u * u).ln_1p(),
+        Curve::Softsign => u.abs() - u.abs().ln_1p(),
         Curve::HardClip => {
             if u.abs() <= 1.0 {
                 0.5 * u * u
@@ -398,7 +411,7 @@ fn closed_f1(curve: Curve, u: f64) -> f64 {
             }
         }
         Curve::Crush => {
-            let k = libm::round(u);
+            let k = u.round();
             k * u - 0.5 * k * k
         }
         _ => unreachable!("the conditioned curves"),
@@ -409,7 +422,7 @@ fn closed_f1(curve: Curve, u: f64) -> f64 {
 fn closed_f2(curve: Curve, u: f64) -> f64 {
     let a = u.abs();
     match curve {
-        Curve::Softsign => (0.5 * a * a + a - (1.0 + a) * libm::log1p(a)).copysign(u),
+        Curve::Softsign => (0.5 * a * a + a - (1.0 + a) * a.ln_1p()).copysign(u),
         _ => {
             let m = if a <= 1.0 {
                 a * a * a / 6.0
@@ -559,7 +572,7 @@ fn f32_second_order_hard_clip_is_within_a_few_epsilon_of_the_closed_form() {
 #[test]
 fn f32_second_order_softsign_holds_the_closed_form_to_its_derived_bound() {
     let eps = f64::from(f32::EPSILON);
-    let guard = libm::cbrt(36.0 * eps);
+    let guard = (36.0 * eps).cbrt();
     for (c, b, a, scale) in windows() {
         let (y, want) = second_order_window(Curve::Softsign, c, b, a);
         let [fa, fb, fc] = [a, b, c].map(f64::from);
@@ -893,6 +906,30 @@ fn the_delay_is_the_centroid_of_the_impulse_response() {
     );
 }
 
+/// A curve converts to and from its second-order name: the two that have one round-trip, every
+/// other curve is handed back as the error.
+#[test]
+fn a_curve_converts_to_its_second_order_name_and_back() {
+    for curve in CURVES {
+        match SecondOrderCurve::try_from(curve) {
+            Ok(second) => {
+                assert!(
+                    matches!(curve, Curve::HardClip | Curve::Softsign),
+                    "{curve:?}"
+                );
+                assert_eq!(Curve::from(second), curve);
+            }
+            Err(returned) => {
+                assert!(
+                    !matches!(curve, Curve::HardClip | Curve::Softsign),
+                    "{curve:?}"
+                );
+                assert_eq!(returned, curve);
+            }
+        }
+    }
+}
+
 /// Each constructor yields the curve and the order it names: `new` is `Off`, `first_order` is
 /// `FirstOrder` for every curve, and `second_order` is `SecondOrder` of the curve of its
 /// [`SecondOrderCurve`]; a waveshaper shapes with the shape it is built from.
@@ -913,7 +950,7 @@ fn each_constructor_yields_the_curve_and_order_it_names() {
         (SecondOrderCurve::Softsign, Curve::Softsign),
     ] {
         let shape = Waveshape::second_order(second);
-        assert_eq!(second.curve(), curve);
+        assert_eq!(Curve::from(second), curve);
         assert_eq!(shape.curve(), curve);
         assert_eq!(shape.antialiasing(), Antialiasing::SecondOrder);
         assert_eq!(
@@ -965,9 +1002,11 @@ fn through_f64(curve: Curve, drive: f64, order: Antialiasing, x: &[f64]) -> Vec<
         shape_at(curve, order),
         Samples::new(STEPS),
     );
-    waveshaper.retarget(&WaveshaperControls {
-        drive: Drive::new(drive),
-    });
+    waveshaper
+        .retarget(&WaveshaperControls {
+            drive: Drive::new(drive),
+        })
+        .unwrap();
     waveshaper.jump_to_target();
     run(&mut waveshaper, None, &[x.to_vec()]).remove(0)
 }
@@ -1131,9 +1170,11 @@ fn first_order_fold_across_a_kink_at_a_tiny_gap_holds_to_a_few_epsilon() {
 /// history is live, cut into pieces of `cuts` frames: the concatenated output.
 fn cut_render(shape: Waveshape, cuts: usize, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
     let mut shaper = shaper::<f32>(shape, 2, 1.0);
-    shaper.retarget(&WaveshaperControls {
-        drive: Drive::new(5.0),
-    });
+    shaper
+        .retarget(&WaveshaperControls {
+            drive: Drive::new(5.0),
+        })
+        .unwrap();
     let mut out = vec![Vec::new(); 2];
     let mut start = 0;
     while start < x[0].len() {
@@ -1305,5 +1346,38 @@ fn oversampled_waveshaping_has_far_less_aliasing_than_the_naive_curve() {
                 "{curve:?} at {factor:?}: {gain} dB against the naive curve"
             );
         }
+    }
+}
+
+/// A drive that is not a number is refused by name and changes nothing: the drive keeps its value
+/// and a later finite drive ramps from it, a line from 1 to 2 over 8 frames, where a NaN taken as
+/// the drive would silence the output and step to the next one.
+#[test]
+fn a_non_finite_drive_is_refused_and_the_ramp_runs_on() {
+    let mut waveshaper = Waveshaper::<f64>::new(
+        ChannelCount::MONO,
+        Waveshape::new(Curve::Tanh),
+        Samples::new(8),
+    );
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error = waveshaper
+            .retarget(&WaveshaperControls {
+                drive: Drive::new(bad),
+            })
+            .unwrap_err();
+        assert_eq!(error.control, "drive");
+        assert_eq!(error.value.to_bits(), bad.to_bits());
+    }
+    waveshaper.jump_to_target();
+    waveshaper
+        .retarget(&WaveshaperControls {
+            drive: Drive::new(2.0),
+        })
+        .unwrap();
+    let out = run(&mut waveshaper, None, &[vec![0.5f64; 10]]);
+    // Frame `i` is at step `i + 1` of 8: the drive is `1 + (i + 1) / 8`, then 2.
+    for (i, y) in out[0].iter().enumerate() {
+        let drive = 1.0 + ((i + 1).min(8) as f64) / 8.0;
+        assert!((y - (0.5 * drive).tanh()).abs() < 1e-12, "frame {i}: {y}");
     }
 }

@@ -142,10 +142,9 @@ impl HysteresisDrive {
     /// +12 dB, a field of 4 `a`: the [`HysteresisControls::DEFAULT`] drive.
     pub const DEFAULT: Self = Self(Db::new(12.0));
 
-    /// The drive a live control value reads as: `raw` held within [`MIN`](Self::MIN) and
-    /// [`MAX`](Self::MAX), and [`DEFAULT`](Self::DEFAULT) for a NaN. A control signal arrives
-    /// every frame with no caller to refuse it to, so this is the one place a value out of
-    /// range is changed; a configured drive is refused by [`new`](Self::new) instead.
+    /// `raw` limited to `MIN..=MAX`, and [`DEFAULT`](Self::DEFAULT) for a NaN. Use it for a control
+    /// that changes every frame, where there is nobody to return an error to; use
+    /// [`new`](Self::new) to validate a setting, which returns `None` instead of changing the value.
     #[must_use]
     pub fn clamped(raw: Db) -> Self {
         let db = raw.get();
@@ -153,6 +152,39 @@ impl HysteresisDrive {
             return Self::DEFAULT;
         }
         Self(Db::new(db.clamp(Self::MIN.0.get(), Self::MAX.0.get())))
+    }
+}
+
+/// The material of a [`Hysteresis`]: the two numbers that set its loop, fixed when it is built.
+///
+/// [`Default`] is the steel of the module's figures: a saturation of 0.2 and a coercivity of 0.5.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_nonlinear::HysteresisMaterial;
+/// use tutti_units::Normalized;
+///
+/// // A wider loop than the default steel: a quarter of the way up the coercivity scale.
+/// let hard = HysteresisMaterial { coercivity: Normalized::new(0.75).unwrap(), ..Default::default() };
+/// assert_ne!(hard, HysteresisMaterial::default());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HysteresisMaterial {
+    /// The share of the magnetization that is reversible, from 0 (the widest loop the pinning
+    /// allows) to 1 (no loop: a memoryless saturating curve).
+    pub saturation: Normalized,
+    /// The loop's width: 0.5 is the default steel (pinning `k` of 400 A/m), and each half of the
+    /// scale changes the pinning by a factor of 16 (0 is 16 times softer, 1 is 16 times harder).
+    pub coercivity: Normalized,
+}
+
+impl Default for HysteresisMaterial {
+    fn default() -> Self {
+        Self {
+            saturation: Normalized::new(0.2).expect("0.2 is in 0 to 1"),
+            coercivity: Normalized::new(0.5).expect("0.5 is in 0 to 1"),
+        }
     }
 }
 
@@ -168,6 +200,12 @@ impl HysteresisControls {
     pub const DEFAULT: Self = Self {
         drive: HysteresisDrive::DEFAULT,
     };
+}
+
+impl Default for HysteresisControls {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// The Langevin function `L(x) = coth x - 1 / x` with its first and second derivatives, from
@@ -231,7 +269,7 @@ impl<F: Real> Model<F> {
     /// The model at saturation `c` and coercivity position `w` (see the module).
     pub(crate) fn new(saturation: Normalized, coercivity: Normalized) -> Self {
         let c = saturation.get();
-        let kappa = KAPPA_REF * libm::pow(KAPPA_SPAN, 2.0 * coercivity.get() - 1.0);
+        let kappa = KAPPA_REF * <f64 as Real>::powf(KAPPA_SPAN, 2.0 * coercivity.get() - 1.0);
         Self::from_parts(ALPHA, kappa, c)
     }
 
@@ -295,7 +333,7 @@ impl<F: Real> Model<F> {
     #[inline]
     fn advance(&self, h_p: F, m_p: F, h: F) -> F {
         let dh = h - h_p;
-        let wanted = libm::ceil(Into::<f64>::into(dh.abs()) / STEP) as usize;
+        let wanted = <f64 as Real>::ceil(Into::<f64>::into(dh.abs()) / STEP) as usize;
         let n = wanted.clamp(1, MAX_SUBSTEPS);
         let (mut at, mut m) = (h_p, m_p);
         for k in 1..=n {
@@ -315,9 +353,15 @@ impl<F: Real> Model<F> {
 /// not depend on where blocks fall.
 const CHUNK: usize = 16;
 
-/// A hysteresis stage of any width in the float `F`: every channel a piece of magnetic material
-/// driven by the signal as its field, the output its magnetization in units of the saturation
-/// (`-1..1`), by the Jiles-Atherton model.
+/// A model of magnetic hysteresis (the Jiles-Atherton model) of any width in the float `F`: the
+/// output depends on the path the input has taken, not on its present value alone.
+///
+/// Every channel is a piece of magnetic material driven by the signal as its field, the output its
+/// magnetization in units of the saturation (`-1..1`). The figures of the material are typical of
+/// the Jiles-Atherton literature for a steel, not the 1986 paper's table, so do not expect its
+/// published loops. A [`HysteresisMaterial`] sets the loop's shape and the saturation share:
+/// `saturation` is the share of the magnetization that is reversible, from 0 (the widest loop the
+/// pinning allows) to 1 (no loop), and `coercivity` is the loop's width, 0.5 being the default steel.
 ///
 /// The material keeps its remanence: when the input stops at 0 the output holds the
 /// magnetization it was left at, a constant that never decays, so the tail is unbounded (a graph
@@ -330,32 +374,44 @@ const CHUNK: usize = 16;
 /// A channel whose state holds a NaN or an infinity after a block is reset after that block (the
 /// material demagnetized): the block that wrote it is passed on and the next one starts from rest.
 ///
-/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing and
-/// takes at most `MAX_SUBSTEPS` solves a sample.
+/// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+///
+/// **Cost.** The work of a sample depends on the input: a move of the field up to 0.25 `a` is one
+/// solve of five slope evaluations (an Euler predictor and four Newton steps), and a larger move is
+/// split into equal substeps, at most 128, so a sample costs at most 128 of those solves, 640 slope
+/// evaluations. A sine that moves the field 0.1 `a` a sample takes one solve; uniform noise at the
+/// default drive takes a few (about 6 times a sine's time, measured); and a signal that jumps full
+/// scale back and forth at the highest drive takes the whole 128 (about 70 times a sine's). Budget
+/// a node for its worst case, not for a sine.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_nonlinear::Hysteresis;
-/// use tutti_units::{Normalized, Samples};
+/// use tutti_dsp_nonlinear::{Hysteresis, HysteresisMaterial};
+/// use tutti_units::Samples;
 ///
-/// let mut material = Hysteresis::<f64>::new(
-///     ChannelCount::MONO,
-///     Normalized::new(0.2).unwrap(),
-///     Normalized::new(0.5).unwrap(),
-///     Samples::new(240),
-/// );
-/// let input = [0.0f64; 8];
-/// let mut output = [1.0f64; 8];
+/// let mut material =
+///     Hysteresis::<f64>::new(ChannelCount::MONO, HysteresisMaterial::default(), Samples::new(240));
+/// // A field that rises from 0 to 1 and falls back to 0, then stays at 0.
+/// let input: Vec<f64> = (0..464)
+///     .map(|n| match n {
+///         0..200 => f64::from(n) / 200.0,
+///         200..400 => f64::from(400 - n) / 200.0,
+///         _ => 0.0,
+///     })
+///     .collect();
+/// let mut output = vec![0.0f64; input.len()];
 /// let mut block = Block::new(
 ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
 /// material.process(&mut block).unwrap();
-/// // Demagnetized, with no field: no magnetization.
-/// assert_eq!(output, [0.0; 8]);
+/// // With the field gone the material holds the magnetization it was left at, which is not 0
+/// // (the output followed the way up, not the way down), and it does not decay.
+/// assert!(output[400] > 0.1);
+/// assert_eq!(output[400], output[463]);
 /// ```
 #[derive(Clone, Debug)]
 pub struct Hysteresis<F: Float> {
@@ -372,20 +428,14 @@ pub struct Hysteresis<F: Float> {
 }
 
 impl<F: Float + Lerp> Hysteresis<F> {
-    /// A stage of `width` channels of the given saturation and coercivity positions (see the
-    /// module), at [`HysteresisControls::DEFAULT`]. A new drive reached by
-    /// [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates: build it on the
-    /// control side.
+    /// A stage of `width` channels of `material`, at [`HysteresisControls::DEFAULT`]. A new drive
+    /// reached by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do not
+    /// call it from the audio thread.
     #[must_use]
-    pub fn new(
-        width: ChannelCount,
-        saturation: Normalized,
-        coercivity: Normalized,
-        steps: Samples,
-    ) -> Self {
+    pub fn new(width: ChannelCount, material: HysteresisMaterial, steps: Samples) -> Self {
         let drive = F::from_design(HysteresisControls::DEFAULT.drive.get().to_amplitude().get());
         Self {
-            model: Model::new(saturation, coercivity),
+            model: Model::new(material.saturation, material.coercivity),
             drive: Ramp::new(drive).steps(steps),
             steps,
             gain: drive,
@@ -407,14 +457,14 @@ impl<F: Float + Lerp> Hysteresis<F> {
         self.drive.retarget_by(drive, Steps::Fixed(self.steps));
     }
 
-    /// Rests the drive on its target now.
+    /// Sets the drive to its target at once, without ramping.
     pub fn jump_to_target(&mut self) {
         self.drive.jump_to_target();
         self.gain = self.drive.now();
         self.into = 0;
     }
 
-    /// Back to rest: demagnetized and the chunk grid restarted. The drive keeps its target.
+    /// Back to rest: demagnetized. The drive keeps its target.
     pub fn reset(&mut self) {
         self.state.fill((F::ZERO, F::ZERO));
         self.gain = self.drive.now();
@@ -435,10 +485,12 @@ impl<F: Float + Lerp> Hysteresis<F> {
     }
 
     /// Runs channel `c` of the block's input through the material into channel `c` of its output.
-    /// No allocation, at most `MAX_SUBSTEPS` solves a sample.
+    /// No allocation; at most 128 solves a sample (see the type's cost note).
     ///
-    /// The gain is designed every 16 frames from the first frame after a reset, so the render is
-    /// the same whatever the blocks.
+    /// The gain is recomputed every 16 frames, counted from the first frame after a reset, so the
+    /// output is the same however the signal is split into blocks. An input past magnitude 2 at the
+    /// highest drive moves the field more than 128 narrow substeps cover, so its substeps are wider
+    /// and the solve less accurate there.
     ///
     /// # Errors
     ///

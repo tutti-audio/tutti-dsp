@@ -5,10 +5,12 @@
 
 Dynamics: processors that shape a signal by its level, and the loudness of ITU-R BS.1770.
 
+A *key* (a side-chain) is the signal a processor measures to decide how much gain to apply; by default it is the processor's own input.
+
 - The level: `Follower`, a one-pole with an attack and a release, and `Detector` over a `Peak` or a `MeanSquare` measure. `key_levels` and `expect_key` read the loudest channel of a side-chain.
 - The curves: `CompressorCurve` (after Giannoulis, Massberg and Reiss 2012) and `LimiterCurve`.
-- The processors, each linked across its channels and each with a side-chain where it makes sense: `Compressor`, `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter, with a true-peak detector from the `fir` crate's oversampler), `Brickwall`, `TransientShaper` (with the `TransientDetector`, which positions each attack to the sample), `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover, each band's threshold drivable per frame) and `EnvelopeFilter`.
-- The loudness: `KWeighting`, `ChannelWeights`, the `LoudnessMeter` (momentary, short-term and gated integrated) and the `TruePeakMeter` of Annex 2.
+- The processors, each linked across its channels and each with a side-chain where it makes sense: `Compressor`, `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter: no output sample is over its ceiling, and no point between samples is either with `Limiter::true_peak`, which measures a copy of the signal oversampled four times), `Brickwall`, `TransientShaper` (with the `TransientDetector`, which positions each attack to the sample), `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover, each band's threshold drivable per frame) and `EnvelopeFilter`.
+- The loudness: `KWeighting`, `ChannelWeights`, the `LoudnessMeter` (the gated integrated loudness of BS.1770-5, and the momentary and short-term windows of EBU R128) and the `TruePeakMeter` of BS.1770-5 Annex 2.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -35,7 +37,7 @@ compressor.process(CompressorSignals::default(), block.input(), &mut block).unwr
 assert!((output[0] - 10f32.powf(-15.0 / 20.0)).abs() < 1e-5);
 ```
 
-Every processor takes a block of `tutti-buffers`, allocates when it is built and never after, and reports its `latency` and its `tail`. A control that is a number is checked when it is given (`retarget` returns a `ControlsError` that names it and changes nothing), and a control that moves a gain ramps. A NaN or an infinity in a key reads as quiet or as the largest level, so it does not latch; one in the signal resets the recursion of its channel after the block. The crate is `no_std` with `alloc`.
+Every processor takes a block of `tutti-buffers`, allocates when it is built and never after, and reports its `latency` and its `tail`. A control that is a number is checked when it is given (`retarget` returns a `ControlsError` that names it and changes nothing), and a control that moves a gain ramps. A key sample that is not finite reads as quiet, so it cannot hold a detector; one in the signal resets the recursion of its channel after the block. A processor with a filter in it runs through the subnormals in `f32`; wrap the render in `flush_denormals::with_no_denormals` where that matters. The crate is `no_std` with `alloc`.
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 

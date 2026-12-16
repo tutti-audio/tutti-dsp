@@ -6,7 +6,7 @@ use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::{db_gain, for_chunks, level_db, scale_by_gains};
+use crate::common::{db_gain, driven, for_chunks, level_db, scale_by_gains};
 use crate::curve::CompressorCurve;
 use crate::error::{ControlsError, finite, within};
 use crate::key::expect_key;
@@ -30,10 +30,10 @@ pub struct GateControls {
     /// ramps to a new value.
     pub range: Db,
     /// The expander's ratio: a closed gate's gain falls `ratio - 1` dB for each dB the key is under
-    /// the threshold, down to the range. At least 1; infinite, the default, is the gate, whose gain
-    /// is the range at every level under the threshold.
+    /// the threshold, down to the range. 1 or more; infinity (the default) is a full gate: the
+    /// closed gain is `range` at every level under the threshold.
     pub ratio: CompressionRatio,
-    /// The filter the detector hears the key through.
+    /// The filter the detector reads the key through.
     pub key_filter: KeyFilter,
 }
 
@@ -58,7 +58,8 @@ impl Default for GateControls {
 /// is not driven and reads the set control.
 #[derive(Clone, Copy, Debug)]
 pub struct GateSignals<'a, F: Float> {
-    /// The threshold in dB.
+    /// A threshold in dB for each frame of the block. A frame that is missing or not finite uses
+    /// [`GateControls::threshold`].
     pub threshold: Option<&'a [F]>,
 }
 
@@ -109,8 +110,9 @@ fn expander_fraction<F: Float>(slope: F, under: F, range: F) -> F {
 /// place of toward 0.
 ///
 /// The key is the side-chain, or the input itself (pass `block.input()`); a key with no channels is
-/// not connected and holds the gate closed. The threshold may be driven per frame
-/// ([`GateSignals`]). The range ramps over the steps the gate was built with.
+/// not connected and holds the gate closed; a key sample that is not finite reads as quiet. The
+/// threshold may be driven per frame
+/// ([`GateSignals`]). The range ramps over the `steps` the gate was built with.
 ///
 /// A gate has no latency and no tail: the gain only scales its input.
 ///
@@ -140,7 +142,6 @@ pub struct Gate<F: Float> {
     design: Design<F>,
     /// The closed gain in dB, ramping over `steps`.
     range: Ramp<F>,
-    steps: Samples,
     /// The smoothed open fraction: 0 closed to 1 open.
     open: OnePoleState<F>,
     /// The frames of hold left.
@@ -150,10 +151,10 @@ pub struct Gate<F: Float> {
 
 impl<F: Float + Lerp> Gate<F> {
     /// A gate of `width` channels at `rate` that passes everything until
-    /// [`retarget`](Self::retarget), whose range ramps over `ramp` frames. Allocates: build it on
-    /// the control side.
+    /// [`retarget`](Self::retarget), whose range ramps over `steps` frames. Allocates. Do not call
+    /// it from the audio thread.
     #[must_use]
-    pub fn new(width: ChannelCount, rate: SampleRate, ramp: Samples) -> Self {
+    pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let mut gate = Self {
             width,
             rate,
@@ -166,8 +167,7 @@ impl<F: Float + Lerp> Gate<F> {
                 range: F::ZERO,
                 slope: None,
             },
-            range: Ramp::new(F::ZERO).steps(ramp),
-            steps: ramp,
+            range: Ramp::new(F::ZERO).steps(steps),
             open: OnePoleState::ZERO,
             hold_left: 0,
             key: KeyPath::new(width, rate),
@@ -191,13 +191,14 @@ impl<F: Float + Lerp> Gate<F> {
         self.key.reset();
     }
 
-    /// Lands the range on its target now.
+    /// Sets the range to its target at once, without a ramp, so the first block uses the new value
+    /// and not a ramp from the default.
     pub fn jump_to_target(&mut self) {
         self.range.jump_to_target();
     }
 
-    /// Aims at `controls`: the times, hold, ratio and threshold land whole and the range ramps. No
-    /// allocation.
+    /// Aims at `controls`: the times, hold, ratio and threshold take effect at once and the range
+    /// ramps. No allocation.
     ///
     /// # Errors
     ///
@@ -234,9 +235,7 @@ impl<F: Float + Lerp> Gate<F> {
             range: F::from_design(range),
             slope: ratio.is_finite().then(|| F::from_design(ratio - 1.0)),
         };
-        if self.range.target() != self.design.range {
-            self.range.retarget_in(self.design.range, self.steps);
-        }
+        self.range.retarget(self.design.range);
         Ok(())
     }
 
@@ -253,7 +252,11 @@ impl<F: Float + Lerp> Gate<F> {
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel of
-    /// `key`. Channel `c` of the input feeds channel `c` of the output. No allocation.
+    /// `key`. Channel `c` of the input feeds channel `c` of the output.
+    ///
+    /// `signals` can drive the threshold per frame. `key` is the signal the level is measured on:
+    /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
+    /// (which keeps the gate closed). No allocation.
     ///
     /// # Errors
     ///
@@ -277,12 +280,7 @@ impl<F: Float + Lerp> Gate<F> {
             for (k, g) in gains.iter_mut().enumerate() {
                 let i = chunk.start + k;
                 let level = *g;
-                let driven = signals
-                    .threshold
-                    .and_then(|t| t.get(i))
-                    .copied()
-                    .filter(|t| t.is_finite());
-                let (open, threshold_db) = match driven {
+                let (open, threshold_db) = match driven(signals.threshold, i) {
                     Some(t) => (level_db(level) >= t, t),
                     None => (
                         level >= d.threshold || (level <= F::ZERO && d.silence_opens),

@@ -1,4 +1,4 @@
-//! [`KeyFilter`], the filter a detector hears its key through, and the path that runs it.
+//! [`KeyFilter`], the filter a detector reads its key through, and the path that runs it.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -9,15 +9,15 @@ use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, Svf, SvfCoefficients, SvfState};
 use tutti_units::{Hz, Q, SampleRate};
 
-use crate::key::{key_levels, largest_level, level};
+use crate::key::{key_level, key_levels, largest_level};
 
-/// The filter a detector hears its key through: the signal that is shaped is never filtered.
+/// A filter applied to the signal a dynamics processor measures, not to the signal it processes.
 ///
 /// A high-pass keeps a bass note from driving a compressor, and a band-pass makes a de-esser. The
 /// filter is a state-variable filter ([`Svf`]) at the cutoff and `Q`; a running processor that
 /// switches from [`Off`](Self::Off) starts it from silence, and one that switches between the
 /// two responses keeps the state, since both read the same two integrators. A change of cutoff or
-/// `Q` takes effect at once: the filter only feeds a detector, which smooths what it hears.
+/// `Q` takes effect at once: the filter only feeds a detector, which smooths what it reads.
 ///
 /// # Examples
 ///
@@ -32,7 +32,7 @@ use crate::key::{key_levels, largest_level, level};
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum KeyFilter {
-    /// The detector hears the key as it is.
+    /// No filtering: the processor measures its key unchanged.
     #[default]
     Off,
     /// A second-order high-pass: the key without its low frequencies.
@@ -120,10 +120,10 @@ impl<F: Float + Lerp> KeyPath<F> {
     }
 
     /// The key's level at each frame of `frames`, into `out` (as long as `frames`): the loudest
-    /// channel of the filtered key. Key channels past the path's width are not heard through the
+    /// channel of the filtered key. Key channels past the path's width are not read through the
     /// filter. A frame where the filter's output is not finite reads the unfiltered key's level
-    /// there, and the filter's state of the channel resets after the call, so a non-finite key is
-    /// heard for at most one call. No allocation.
+    /// there (quiet for a key sample that is not finite), and the filter's state of the channel
+    /// resets after the call, so a non-finite key affects at most one call. No allocation.
     pub(crate) fn levels(&mut self, key: &Planes<'_, F>, frames: Range<usize>, out: &mut [F]) {
         let Some(coefficients) = self.coefficients else {
             key_levels(key, frames, out);
@@ -136,12 +136,12 @@ impl<F: Float + Lerp> KeyPath<F> {
             };
             for (m, &x) in out.iter_mut().zip(&plane[frames.clone()]) {
                 let y = coefficients.tick(state, x);
-                let heard = if y.is_finite() {
+                let level = if y.is_finite() {
                     y.abs().min(largest_level())
                 } else {
-                    level(x)
+                    key_level(x)
                 };
-                *m = m.max(heard);
+                *m = m.max(level);
             }
             if !state.get().iter().all(|s| s.is_finite()) {
                 *state = SvfState::default();

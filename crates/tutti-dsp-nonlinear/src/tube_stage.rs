@@ -74,7 +74,7 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{FirstOrder, FirstOrderState, Section};
-use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail, Unit};
+use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail, Unit};
 
 use crate::newton;
 
@@ -106,14 +106,14 @@ const FULL_SCALE: f64 = 1.0;
 /// cap, against `4e-4` V at three (the module's measured sweep).
 pub(crate) const TUBE_NEWTON_CAP: usize = 4;
 
-/// The corner of the coupling capacitor's high-pass: 10 Hz, well under the audible band's low end
-/// and a few time constants (`1 / 2 pi fc`, 16 ms) from settling a step. Held to half the Nyquist
-/// frequency at a rate under 40 Hz.
+/// The corner of the output coupling capacitor, 10 Hz: below the audible range, with a time constant
+/// of about 16 ms (`1 / (2 pi 10 Hz)`). At a sample rate under 40 Hz it is limited to a quarter of
+/// the rate.
 pub const COUPLING_CORNER: Hz = Hz::new(10.0);
 
 /// The gain into a [`TubeStage`], in decibels over 1 V per unit of signal: from
-/// [`MIN`](Self::MIN) (-60 dB) to [`MAX`](Self::MAX) (+30 dB), the range the solver's
-/// residual is stated over (a grid swing of 31.6 V).
+/// [`MIN`](Self::MIN) (-60 dB) to [`MAX`](Self::MAX) (+30 dB, a grid swing of 31.6 V), the range
+/// the Newton solve was measured over.
 ///
 /// [`new`](Self::new) refuses a value outside it, and NaN, and never clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
@@ -132,10 +132,9 @@ impl TubeDrive {
     /// bias of about -1.2 V.
     pub const DEFAULT: Self = Self(Db::new(6.0));
 
-    /// The drive a live control value reads as: `raw` held within [`MIN`](Self::MIN) and
-    /// [`MAX`](Self::MAX), and [`DEFAULT`](Self::DEFAULT) for a NaN. A control signal arrives
-    /// every frame with no caller to refuse it to, so this is the one place a value out of
-    /// range is changed; a configured drive is refused by [`new`](Self::new) instead.
+    /// `raw` limited to `MIN..=MAX`, and [`DEFAULT`](Self::DEFAULT) for a NaN. Use it for a control
+    /// that changes every frame, where there is nobody to return an error to; use
+    /// [`new`](Self::new) to validate a setting, which returns `None` instead of changing the value.
     #[must_use]
     pub fn clamped(raw: Db) -> Self {
         let db = raw.get();
@@ -158,6 +157,12 @@ impl TubeStageControls {
     pub const DEFAULT: Self = Self {
         drive: TubeDrive::DEFAULT,
     };
+}
+
+impl Default for TubeStageControls {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// 0 for a finite `x` and NaN for a NaN or an infinity, which the solve alone would read as a
@@ -202,11 +207,11 @@ impl<F: Float> Triode<F> {
             kp: F::from_design(KP),
             inv_kp: F::from_design(1.0 / KP),
             kvb: F::from_design(KVB),
-            sqrt_kvb: F::from_design(libm::sqrt(KVB)),
+            sqrt_kvb: F::from_design(<f64 as Real>::sqrt(KVB)),
             supply: F::from_design(SUPPLY),
             load: F::from_design(PLATE_LOAD),
-            supply_root: F::from_design(libm::pow(SUPPLY, 1.0 / EX)),
-            kappa: F::from_design(libm::pow(PLATE_LOAD * 2.0 / KG1, -1.0 / EX)),
+            supply_root: F::from_design(<f64 as Real>::powf(SUPPLY, 1.0 / EX)),
+            kappa: F::from_design(<f64 as Real>::powf(PLATE_LOAD * 2.0 / KG1, -1.0 / EX)),
         }
     }
 
@@ -331,14 +336,18 @@ impl Operating {
     }
 }
 
-/// A tube stage of any width in the float `F`: every channel a 12AX7 common-cathode stage with a
-/// plate load and a coupling capacitor, at one drive (Koren 1996).
+/// A model of a 12AX7 triode gain stage, of any width in the float `F`: a common-cathode stage with a
+/// bypassed cathode resistor, a plate load and a coupling capacitor at the output, after Koren (1996).
+/// The supply is 250 V, the plate load 100 kOhm and the cathode resistor 1.5 kOhm.
 ///
-/// It runs at the rate it is built for, which is a multiple of the signal's: the nonlinearity
-/// creates harmonics that an oversampled stage ([`Oversampler`](tutti_dsp_fir::Oversampler))
-/// filters out. The drive is a [`Ramp`] the stage owns: [`retarget`](Self::retarget) aims it at a
-/// new value, which it reaches in the `steps` the stage was built with, in a line that does not
-/// depend on how the stream is cut into blocks.
+/// The output is the plate voltage's change from its rest value, scaled so that a small signal at 0
+/// dB drive passes with gain 1: the tube's inversion is undone, and silence gives 0. The drive
+/// ([`TubeDrive`]) is decibels over 1 V of grid voltage per unit of signal.
+///
+/// A tube creates harmonics that fold at a low rate, so build the stage for an oversampled rate and
+/// filter with an [`Oversampler`](tutti_dsp_fir::Oversampler). The drive is a [`Ramp`] the stage
+/// owns: [`retarget`](Self::retarget) aims it at a new value, which it reaches in the `steps` the
+/// stage was built with, in a line that does not depend on how the stream is cut into blocks.
 ///
 /// The plate is asymmetric: a sine at the grid gains even harmonics as well as odd ones, which the
 /// odd waveshaping [`Curve`](crate::Curve)s do not.
@@ -353,24 +362,31 @@ impl Operating {
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_nonlinear::TubeStage;
-/// use tutti_units::{SampleRate, Samples};
+/// use tutti_dsp_nonlinear::{TubeDrive, TubeStage, TubeStageControls};
+/// use tutti_units::{Db, SampleRate, Samples};
 ///
 /// let mut stage = TubeStage::<f32>::new(
 ///     ChannelCount::MONO,
 ///     SampleRate::new(192_000.0).unwrap(),
 ///     Samples::new(960),
 /// );
-/// let input = [0.0f32; 64];
-/// let mut output = [1.0f32; 64];
+/// stage
+///     .retarget(&TubeStageControls { drive: TubeDrive::new(Db::new(0.0)).unwrap() });
+/// stage.jump_to_target();
+///
+/// // Ten periods of a 1 kHz sine of 1 mV: a small signal at 0 dB drive has gain 1.
+/// let input: Vec<f32> = (0..1_920)
+///     .map(|n| 0.001 * (core::f64::consts::TAU * f64::from(n) / 192.0).sin() as f32)
+///     .collect();
+/// let mut output = vec![0.0f32; input.len()];
 /// let mut block = Block::new(
 ///     Planes::new(&input, ChannelCount::MONO).unwrap(),
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
 /// stage.process(&mut block).unwrap();
-/// // At rest the plate sits at its rest voltage, which the output reads as 0.
-/// assert!(output.iter().all(|y| y.abs() < 1e-6));
+/// let peak = output[1_728..].iter().fold(0.0f32, |p, &y| p.max(y.abs()));
+/// assert!((peak - 0.001).abs() < 2e-5, "{peak}");
 /// ```
 #[derive(Clone, Debug)]
 pub struct TubeStage<F: Float> {
@@ -394,8 +410,8 @@ pub struct TubeStage<F: Float> {
 
 impl<F: Float + Lerp> TubeStage<F> {
     /// A stage of `width` channels running at `rate`, at [`TubeStageControls::DEFAULT`]. A new
-    /// drive reached by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates:
-    /// build it on the control side.
+    /// drive reached by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do
+    /// not call it from the audio thread.
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let operating = Operating::solve();
@@ -445,7 +461,7 @@ impl<F: Float + Lerp> TubeStage<F> {
         self.into = 0;
     }
 
-    /// Back to rest: the coupling capacitor discharged and the chunk grid restarted. The drive
+    /// Back to rest: the coupling capacitor is discharged. The drive
     /// keeps its target.
     pub fn reset(&mut self) {
         self.state.fill(FirstOrderState::default());
@@ -459,9 +475,8 @@ impl<F: Float + Lerp> TubeStage<F> {
         Latency::ZERO
     }
 
-    /// How long the stage rings after its input stops, until it is [`TAIL_FLOOR`] down: the
-    /// plate is memoryless, so only the coupling high-pass of corner [`COUPLING_CORNER`] carries
-    /// state, and the drive does not move it.
+    /// How long the stage rings after its input stops: until the coupling high-pass has decayed to
+    /// [`TAIL_FLOOR`]. Only that high-pass has memory, so the drive does not change it.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.coupling.tail(TAIL_FLOOR)
@@ -473,11 +488,10 @@ impl<F: Float + Lerp> TubeStage<F> {
     }
 
     /// Runs channel `c` of the block's input through the stage into channel `c` of its output; at
-    /// rest the output is 0 and a small signal at drive 0 dB has gain 1 (module docs,
-    /// "Normalization"). No allocation.
+    /// rest the output is 0 and a small signal at drive 0 dB has gain 1. No allocation.
     ///
-    /// The drive is designed every 16 frames from the first frame after a reset, so the render
-    /// is the same whatever the blocks.
+    /// The drive's gain is recomputed every 16 frames, counted from the first frame after a reset,
+    /// so the output is the same however the signal is split into blocks.
     ///
     /// # Errors
     ///

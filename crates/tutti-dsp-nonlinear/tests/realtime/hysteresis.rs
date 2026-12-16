@@ -2,8 +2,8 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
-use tutti_dsp_nonlinear::{Hysteresis, HysteresisControls, HysteresisDrive};
-use tutti_units::{Db, Normalized, Samples};
+use tutti_dsp_nonlinear::{Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial};
+use tutti_units::{Db, Samples};
 
 use crate::stereo;
 
@@ -13,8 +13,7 @@ const FRAMES: usize = 64;
 fn a_hysteresis_stage_processes_and_retargets_without_allocating() {
     let mut stage = Hysteresis::<f32>::new(
         ChannelCount::STEREO,
-        Normalized::new(0.2).unwrap(),
-        Normalized::new(0.5).unwrap(),
+        HysteresisMaterial::default(),
         Samples::new(64),
     );
     let mut input: Vec<f32> = (0..2 * FRAMES).map(|i| (i as f32 * 0.21).sin()).collect();
@@ -27,7 +26,7 @@ fn a_hysteresis_stage_processes_and_retargets_without_allocating() {
                     .unwrap(),
             });
             stage.process(&mut stereo(&input, &mut output)).unwrap();
-            let _ = (stage.tail(), stage.latency());
+            let _ = (stage.width(), stage.tail(), stage.latency());
         }
         stage.jump_to_target();
         stage.reset();

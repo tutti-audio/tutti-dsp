@@ -14,7 +14,8 @@ use crate::weights::ChannelWeights;
 /// The controls of a [`Leveller`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LevellerControls {
-    /// The short-term loudness, in LKFS, the output is moved to.
+    /// The short-term loudness, in LKFS, the output is moved to. The default is -23 LKFS, the
+    /// programme loudness of EBU R128 (not checked here).
     pub target: Db,
     /// The most the gain adds, from 0 to [`MAX_RANGE`](Self::MAX_RANGE) dB.
     pub max_boost: Db,
@@ -23,8 +24,8 @@ pub struct LevellerControls {
     /// The short-term loudness, in LKFS, under which the gain does not rise: a silence between
     /// programmes is not lifted.
     pub gate: Db,
-    /// How fast the gain falls toward a smaller one (`attack`: the programme got louder) and rises
-    /// toward a larger one (`release`), as time constants.
+    /// `attack` is how quickly the gain is turned down when the programme gets louder; `release`,
+    /// how quickly it is turned up when it gets quieter. Both are time constants.
     pub times: Ballistics,
 }
 
@@ -67,18 +68,19 @@ struct Aim<F> {
     may_rise: bool,
 }
 
-/// A loudness leveller of any width: one gain from the short-term loudness of the K-weighted,
-/// channel-weighted sum, applied to every channel.
+/// An automatic gain control of any width that moves the programme to a target loudness: one gain
+/// from the short-term loudness of the K-weighted, channel-weighted sum, applied to every channel.
+/// The gain turns up or down slowly toward the target, within a boost and a cut.
 ///
 /// The leveller measures the loudness of its **input** as BS.1770 does (a [`LoudnessMeter`]'s
-/// weighting and 100 ms hops, over the last 3 s, or fewer in the first 3 s), and at each hop aims the
+/// weighting and hops of 100 ms, over the last 3 s, or fewer in the first 3 s), and at each hop aims the
 /// gain at `target - loudness`, within the boost and the cut. A [`Follower`] moves the gain toward its
 /// aim, in dB: the release while it rises, the attack while it falls, and it does not rise toward an
 /// aim while the loudness is under the gate or before a first reading. The gain is linked across
 /// channels.
 ///
-/// The gain in force and the loudness read are measurements ([`gain`](Self::gain),
-/// [`short_term`](Self::short_term)). There is no latency (the measurement is of the signal being
+/// The gain in force and the loudness read are [`gain`](Self::gain) and
+/// [`short_term`](Self::short_term). There is no latency (the measurement is of the signal being
 /// shaped, so the gain lags the programme) and no tail. A frame whose K-weighted value is not finite
 /// counts for nothing, as in the meter. Nothing allocates after construction.
 ///
@@ -117,7 +119,7 @@ pub struct Leveller<F: Float> {
 
 impl<F: Float + Lerp> Leveller<F> {
     /// A leveller at `rate` over channels weighted by `weights`, at [`LevellerControls::default`] and
-    /// 0 dB. Allocates: build it on the control side.
+    /// 0 dB. Allocates. Do not call it from the audio thread.
     ///
     /// # Errors
     ///
@@ -267,8 +269,8 @@ impl<F: Float + Lerp> Leveller<F> {
     }
 
     /// Runs the block's input into its output, scaled by the gain; the meter reads the input, and
-    /// the gain is aimed at each hop of 100 ms, so any cut of the stream renders the same bits. No
-    /// allocation.
+    /// the gain is aimed at each hop of 100 ms, so the output is the same however the signal is
+    /// split into blocks. No allocation.
     ///
     /// # Errors
     ///

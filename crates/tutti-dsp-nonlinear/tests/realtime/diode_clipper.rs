@@ -26,13 +26,20 @@ fn a_diode_clipper_processes_and_retargets_without_allocating() {
     };
     assert_no_alloc(|| {
         for round in 0..100 {
-            clipper.retarget(&if round % 2 == 0 {
-                loud
-            } else {
-                DiodeClipperControls::DEFAULT
-            });
+            clipper
+                .retarget(&if round % 2 == 0 {
+                    loud
+                } else {
+                    DiodeClipperControls::DEFAULT
+                })
+                .unwrap();
             clipper.process(&mut stereo(&input, &mut output)).unwrap();
-            let _ = (clipper.tail(), clipper.tail_at(&loud), clipper.latency());
+            let _ = (
+                clipper.width(),
+                clipper.tail(),
+                clipper.tail_at(&loud),
+                clipper.latency(),
+            );
         }
         clipper.jump_to_target();
         clipper.reset();

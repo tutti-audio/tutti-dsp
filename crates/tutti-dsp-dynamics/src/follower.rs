@@ -42,9 +42,8 @@ pub struct Follower<F> {
 }
 
 impl<F: Real> Follower<F> {
-    /// A follower that never moves the value, for a field that is set before use.
-    /// [`new`](Self::new) builds a working one.
-    pub const HOLD: Self = Self {
+    /// A follower that never moves the value: a processor's field until its first `retarget`.
+    pub(crate) const HOLD: Self = Self {
         attack: OnePole::HOLD,
         release: OnePole::HOLD,
     };
@@ -74,13 +73,12 @@ impl<F: Real> Follower<F> {
     }
 }
 
-/// What a detector squeezes out of a sample before smoothing it: the quantity whose envelope the
-/// detector follows.
+/// A function from a sample to the quantity a [`Detector`] smooths.
 ///
 /// A trait because [`Detector`] is generic over it; the two measures are the unit types [`Peak`]
 /// and [`MeanSquare`].
 pub trait Measure {
-    /// The measure of the sample `x`.
+    /// `x` converted to the quantity being followed.
     fn measure<F: Real>(x: F) -> F;
 }
 
@@ -106,11 +104,10 @@ impl Measure for MeanSquare {
     }
 }
 
-/// A level detector: the [`Measure`] `M` of each sample, followed with an attack and a release.
-///
-/// Level measurement is the rectifier and the smoother of a meter or a compressor's detector. A measure that is not finite, or a sample
-/// whose measure overflows, leaves the level where it was, as the follower ignores a target that
-/// is not finite.
+/// Follows the level of a signal: each sample is passed through the [`Measure`] `M` ([`Peak`]: `|x|`;
+/// [`MeanSquare`]: `x * x`) and smoothed with an attack and a release, as the rectifier and the
+/// smoother of a meter or a compressor's detector do. A sample whose measure is not finite or
+/// overflows leaves the level where it was, as the follower ignores a target that is not finite.
 ///
 /// # Examples
 ///
@@ -181,8 +178,8 @@ impl<F: Real> MeanSquareDetector<F> {
 
 impl<F: Float, M: Measure> Detector<F, M> {
     /// Follows the loudest channel of `key` over `frames` (see [`key_levels`]): writes the
-    /// detector's level at each frame into `out`. A NaN in the key reads as quiet and an infinity
-    /// as the largest `f32`, so the level stays finite.
+    /// detector's level at each frame into `out`. A key sample that is not finite reads as quiet,
+    /// so the level stays finite.
     ///
     /// `out` is as long as `frames`, as for [`key_levels`].
     ///

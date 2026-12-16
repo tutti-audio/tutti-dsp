@@ -13,51 +13,56 @@
 //!   [`Oversampler`](tutti_dsp_fir::Oversampler) of `tutti-dsp-fir` keeps the harmonics from
 //!   folding; [`Antialiasing::latency`] and [`Antialiasing::tail`] count the delay and the
 //!   ring-out of the antialiasing at that rate.
-//! - [`newton()`] and [`newton_warm`] solve `f(u) = 0` with exactly [`NEWTON_CAP`] Newton steps, and
-//!   [`wright_omega()`] is the closed form of `a u + b e^u = q`; a nonlinear feedback loop that
-//!   cannot be solved in closed form (a ladder stage, a circuit) takes its solve from them.
+//! - [`newton`] and [`newton_warm`] find a root of `f` with a fixed number `CAP` of Newton steps,
+//!   a count you pass as a const generic ([`NEWTON_CAP`], 2, is the count that suffices when you
+//!   start from a close closed-form guess), and [`wright_omega`] is the closed form of
+//!   `a u + b e^u = q`; a nonlinear feedback loop that cannot be solved in closed form (a ladder
+//!   stage, a circuit) takes its solve from them.
 //! - [`DiodeClipper`] (an RC-loaded antiparallel diode pair, Yeh, Abel and Smith 2007),
 //!   [`TubeStage`] (a 12AX7 gain stage after Koren 1996, with its coupling capacitor as the
 //!   [`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)) and [`Hysteresis`]
 //!   (the Jiles-Atherton model of magnetic hysteresis, Jiles and Atherton 1986) are circuits solved
 //!   by the trapezoidal rule with a capped Newton step per sample.
 //!
-//! Every runner takes a [`Block`](tutti_buffers::Block) of its width, owns the ramp of its drive
-//! (and the diode clipper's cutoff), renders the same bits however the stream is cut into blocks,
-//! and resets a channel whose state holds a NaN or an infinity after the block that wrote it. The
+//! Every processor here takes a [`Block`](tutti_buffers::Block) of its width, owns the ramp of its
+//! drive (and the diode clipper's cutoff), gives the same output however the signal is split into
+//! blocks, and resets a channel whose state holds a NaN or an infinity after the block that wrote it.
+//! A control that is not a finite number is refused when it is given ([`NonFiniteControl`]). The
 //! crate is `no_std` and uses `alloc` for the per-channel states. Nothing allocates after a value
 //! is built.
 //!
+//! The tube stage and the diode clipper run through the subnormals on their way to zero in `f32`
+//! (after a short burst a 192 kHz tube stage's output was subnormal for about a third of the next
+//! 400 000 frames), so a caller that cannot afford the cost wraps the render in
+//! `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask.
+//!
 //! # Examples
 //!
-//! The aliasing a curve makes, and what the antiderivative form takes out of it: a sine at 5 kHz
-//! through the hard clip at drive 3, at 44.1 kHz, at the naive rate and at first order.
+//! A step from 0 to 1 through the hard clip at drive 1: the curve at each sample jumps to 1 at the
+//! step, and the antiderivative form of first order gives the mean of the curve over the segment
+//! the input crossed, `(1/2 - 0) / (1 - 0)`, which is half.
 //!
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 //! use tutti_dsp_nonlinear::{Curve, Waveshape, Waveshaper, WaveshaperControls};
-//! use tutti_units::{Drive, Samples};
+//! use tutti_units::Samples;
 //!
-//! let sine: Vec<f32> = (0..441 * 9)
-//!     .map(|i| (0.9 * (core::f64::consts::TAU * 5_000.0 * i as f64 / 44_100.0).sin()) as f32)
-//!     .collect();
+//! let step = [0.0f32, 0.0, 1.0, 1.0, 1.0];
 //! let render = |shape: Waveshape| {
 //!     let mut shaper = Waveshaper::<f32>::new(ChannelCount::MONO, shape, Samples::new(240));
-//!     shaper.retarget(&WaveshaperControls { drive: Drive::new(3.0) });
+//!     shaper.retarget(&WaveshaperControls::default()).unwrap();
 //!     shaper.jump_to_target();
-//!     let mut out = vec![0.0f32; sine.len()];
+//!     let mut out = [0.0f32; 5];
 //!     let mut block = Block::new(
-//!         Planes::new(&sine, ChannelCount::MONO).unwrap(),
+//!         Planes::new(&step, ChannelCount::MONO).unwrap(),
 //!         PlanesMut::new(&mut out, ChannelCount::MONO).unwrap(),
 //!     )
 //!     .unwrap();
 //!     shaper.process(None, &mut block).unwrap();
 //!     out
 //! };
-//! let naive = render(Waveshape::new(Curve::HardClip));
-//! let averaged = render(Waveshape::new(Curve::HardClip).first_order());
-//! // The antiderivative form is the curve's mean over each segment: it is not the naive curve.
-//! assert_ne!(naive, averaged);
+//! assert_eq!(render(Waveshape::new(Curve::HardClip))[2], 1.0);
+//! assert_eq!(render(Waveshape::new(Curve::HardClip).first_order())[2], 0.5);
 //! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -67,6 +72,7 @@ extern crate alloc;
 
 mod curve;
 mod diode_clipper;
+mod error;
 mod hysteresis;
 mod solver;
 #[cfg(test)]
@@ -78,7 +84,8 @@ mod wright;
 
 pub use curve::Curve;
 pub use diode_clipper::{ClipperDrive, DiodeClipper, DiodeClipperControls};
-pub use hysteresis::{Hysteresis, HysteresisControls, HysteresisDrive};
+pub use error::NonFiniteControl;
+pub use hysteresis::{Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial};
 pub use solver::{NEWTON_CAP, newton, newton_warm};
 pub use tube_stage::{COUPLING_CORNER, TubeDrive, TubeStage, TubeStageControls};
 pub use waveshape::{Antialiasing, SecondOrderCurve, Waveshape};

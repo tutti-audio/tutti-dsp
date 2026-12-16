@@ -12,8 +12,8 @@ pub(crate) fn largest_level<F: Float>() -> F {
     F::from_f32(f32::MAX)
 }
 
-/// `x`'s magnitude as a level: a NaN reads as quiet (0) and an infinity as the largest `f32`, so a
-/// detector never sees a value its dB conversion turns into an infinity.
+/// `x`'s magnitude as a level of a signal: a NaN reads as quiet (0) and an infinity as the largest
+/// `f32`, so a detector never sees a value its dB conversion turns into an infinity.
 #[inline]
 pub(crate) fn level<F: Float>(x: F) -> F {
     let a = x.abs();
@@ -24,11 +24,20 @@ pub(crate) fn level<F: Float>(x: F) -> F {
     }
 }
 
+/// `x`'s magnitude as the level of a key: a NaN or an infinity reads as quiet (0), a finite sample
+/// as its magnitude, at most the largest `f32`. A key sample that is not a number says nothing about
+/// the level, so it cannot push a follower to a state that takes seconds to leave.
+#[inline]
+pub(crate) fn key_level<F: Float>(x: F) -> F {
+    if x.is_finite() { level(x) } else { F::ZERO }
+}
+
 /// Writes the key's level at each frame of `frames` into `out`: the loudest channel of `key`, as
 /// per-sample levels in `F`.
 ///
-/// A level is a magnitude, never NaN and never infinite: a NaN reads as 0 and an infinity as
-/// `f32::MAX`, so what a detector does with it stays finite. A key with no channels gives zeros.
+/// A level is a magnitude, never NaN and never infinite: a sample that is not finite (a NaN or an
+/// infinity) reads as 0, quiet, and a finite one is limited to `f32::MAX`. A key with no channels
+/// gives zeros.
 ///
 /// `out` is as long as `frames`; a longer one is zeroed past them, and a shorter one gets the
 /// levels that fit.
@@ -55,7 +64,7 @@ pub fn key_levels<F: Float>(key: &Planes<'_, F>, frames: Range<usize>, out: &mut
     out.fill(F::ZERO);
     for plane in key.iter() {
         for (m, &x) in out.iter_mut().zip(&plane[frames.clone()]) {
-            *m = m.max(level(x));
+            *m = m.max(key_level(x));
         }
     }
 }

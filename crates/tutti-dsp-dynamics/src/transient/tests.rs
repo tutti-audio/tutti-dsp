@@ -1,7 +1,9 @@
 use tutti_buffers::{BlockMismatch, Planes, PlanesMut};
 use tutti_dsp_fixtures::noise;
+use tutti_units::Seconds;
 
 use super::*;
+use crate::TransientTime;
 use crate::testing::{CUTS, db, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -9,14 +11,9 @@ const FAST: f64 = 0.001; // 48 frames
 const SLOW: f64 = 0.02; // 960 frames
 
 fn shaper<F: Float + Lerp>(width: ChannelCount, attack: f64, sustain: f64) -> TransientShaper<F> {
-    let mut s = TransientShaper::new(
-        width,
-        RATE,
-        Seconds::new(FAST),
-        Seconds::new(SLOW),
-        Samples::new(240),
-    )
-    .unwrap();
+    let time = |t| TransientTime::new(Seconds::new(t)).unwrap();
+    let times = TransientTimes::new(time(FAST), time(SLOW)).unwrap();
+    let mut s = TransientShaper::new(width, RATE, times, Samples::new(240));
     s.retarget(&TransientControls {
         attack: Db::new(attack),
         sustain: Db::new(sustain),
@@ -159,9 +156,8 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     }
 }
 
-/// A NaN reads as quiet: it comes out as NaN, and the gain after it is the finite signal's. An
-/// infinity reads as the largest `f32` level, which the envelopes then take seriously; it comes out
-/// as itself, scaled, and every frame after it is finite.
+/// A NaN or an infinity reads as quiet: it comes out as itself, scaled, and the gain after it is the
+/// finite signal's, every frame after it finite.
 #[test]
 fn a_non_finite_sample_does_not_latch() {
     let mut s = shaper::<f32>(ChannelCount::MONO, 6.0, 6.0);
@@ -208,18 +204,6 @@ fn what_cannot_run_is_refused() {
         assert!(s.retarget(&bad).is_err(), "{bad:?}");
         assert_eq!((s.attack.target(), s.sustain.target()), before);
     }
-    for (fast, slow) in [(-1.0, 0.1), (0.1, f64::NAN), (f64::INFINITY, 0.1)] {
-        assert!(
-            TransientShaper::<f32>::new(
-                ChannelCount::MONO,
-                RATE,
-                Seconds::new(fast),
-                Seconds::new(slow),
-                Samples::new(1)
-            )
-            .is_err()
-        );
-    }
     let stereo = [0.0f32; 8];
     let mut out = [7.0f32; 8];
     let mut block = Block::new(
@@ -232,4 +216,35 @@ fn what_cannot_run_is_refused() {
         Err(BlockMismatch::Input { .. })
     ));
     assert_eq!((s.latency(), s.tail()), (Latency::ZERO, Tail::None));
+}
+
+/// The amounts' ramps are the ramp's own business: an amount sent again every block does not restart
+/// them, and a NaN amount is refused with them left where they were, so the render is the one of a
+/// single retarget.
+#[test]
+fn a_repeated_or_nan_amount_leaves_the_ramps_alone() {
+    let controls = |attack, sustain| TransientControls {
+        attack: Db::new(attack),
+        sustain: Db::new(sustain),
+    };
+    let input: Vec<f32> = noise(2_000, 4).iter().map(|&x| 0.5 * x as f32).collect();
+    let time = |t| TransientTime::new(Seconds::new(t)).unwrap();
+    let times = TransientTimes::new(time(FAST), time(SLOW)).unwrap();
+    let once = {
+        let mut s = TransientShaper::<f32>::new(ChannelCount::MONO, RATE, times, Samples::new(240));
+        s.retarget(&controls(9.0, -6.0)).unwrap();
+        render(ChannelCount::MONO, &input, 100, |_, b| {
+            s.process(b).unwrap()
+        })
+    };
+    let mut s = TransientShaper::<f32>::new(ChannelCount::MONO, RATE, times, Samples::new(240));
+    let again = render(ChannelCount::MONO, &input, 100, |_, b| {
+        s.retarget(&controls(9.0, -6.0)).unwrap();
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert!(s.retarget(&controls(bad, -6.0)).is_err());
+            assert!(s.retarget(&controls(9.0, bad)).is_err());
+        }
+        s.process(b).unwrap();
+    });
+    assert_eq!(again, once);
 }

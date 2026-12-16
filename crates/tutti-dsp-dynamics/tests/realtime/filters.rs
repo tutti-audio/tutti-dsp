@@ -21,7 +21,7 @@ fn a_dynamic_eq_runs_without_allocating() {
     let mut output = vec![0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {
         for round in 0..100 {
-            eq.retarget(&DynamicEqControls {
+            let controls = DynamicEqControls {
                 centre: Hz::new(500.0 + f64::from(round) * 20.0),
                 q: Q::new(1.0 + f64::from(round % 4)).unwrap(),
                 mode: if round % 2 == 0 {
@@ -32,8 +32,9 @@ fn a_dynamic_eq_runs_without_allocating() {
                 threshold: Db::new(-40.0 + f64::from(round % 10)),
                 ratio: CompressionRatio::new(2.0 + f64::from(round % 3)),
                 ..DynamicEqControls::default()
-            })
-            .unwrap();
+            };
+            let _ = eq.tail_at(&controls);
+            eq.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
             let key = block.input();
             eq.process(key, &mut block).unwrap();
@@ -48,8 +49,8 @@ fn a_dynamic_eq_runs_without_allocating() {
 fn an_envelope_filter_runs_without_allocating() {
     let mut wah = EnvelopeFilter::<f32>::new(
         ChannelCount::STEREO,
-        FilterResponse::BandPass,
         RATE,
+        FilterResponse::BandPass,
         Samples::new(16),
     )
     .unwrap();
@@ -57,12 +58,13 @@ fn an_envelope_filter_runs_without_allocating() {
     let mut output = vec![0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {
         for round in 0..100 {
-            wah.retarget(&EnvelopeFilterControls {
+            let controls = EnvelopeFilterControls {
                 base: Hz::new(300.0 + f64::from(round) * 10.0),
                 depth: Semitones::new(f64::from(round % 36)),
                 ..EnvelopeFilterControls::default()
-            })
-            .unwrap();
+            };
+            let _ = wah.tail_at(&controls);
+            wah.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
             wah.process(&mut block).unwrap();
             let _ = (wah.tail(), wah.latency());
@@ -94,12 +96,13 @@ fn a_multiband_runs_without_allocating() {
                 bypass: round % 7 == 0,
                 solo: round % 11 == 0,
             };
+            let _ = multiband.tail_at(&controls);
             multiband.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
             let mut signals = MultibandSignals::default();
             signals.thresholds[1] = Some(&threshold);
             multiband.process(signals, &mut block).unwrap();
-            let _ = (multiband.take_reading(), multiband.tail());
+            let _ = (multiband.take_deepest(), multiband.tail());
         }
         multiband.jump_to_target();
         multiband.reset();

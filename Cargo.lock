@@ -803,7 +803,6 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
- "libm",
  "num-complex",
  "thiserror",
  "tutti-buffers",

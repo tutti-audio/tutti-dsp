@@ -11,6 +11,18 @@ const PERIOD: usize = 192;
 /// The frames a drive takes to arrive: 5 ms at the rate.
 const STEPS: usize = 960;
 
+// The oracle's figures, typed from the 12AX7 set of Koren's paper and the usual values of a gain
+// stage, as the module's documentation states them, and not read from the module: a wrong figure
+// in the stage then fails the comparisons with these. They shadow the module's own.
+const MU: f64 = 100.0;
+const EX: f64 = 1.4;
+const KG1: f64 = 1060.0;
+const KP: f64 = 600.0;
+const KVB: f64 = 300.0;
+const SUPPLY: f64 = 250.0;
+const PLATE_LOAD: f64 = 100_000.0;
+const CATHODE_RESISTOR: f64 = 1_500.0;
+
 /// The error in the plate voltage from the seed alone after the cap, volts: measured worst
 /// `2.8e-10` over the grid voltages `+/- 35` V, rounded up.
 const SEED_ERROR: f64 = 5e-10;
@@ -410,4 +422,57 @@ fn a_held_grid_voltage_decays_to_the_rest_output() {
         y[n - 1],
         y[0]
     );
+}
+
+/// The coupling capacitor is a first-order high-pass with its corner at 10 Hz (the figure the doc
+/// states): a small signal at 10 Hz comes out at `1 / sqrt 2` of its gain at 1 kHz (the analog
+/// `(f / fc) / sqrt(1 + (f / fc)^2)` is 0.7071 and 0.99995), within the sampling's warp of the
+/// 10 Hz corner at 192 kHz. A corner of 25 Hz reads 0.371.
+#[test]
+fn the_coupling_corner_is_ten_hertz() {
+    let level = |frequency: f64| {
+        let mut s = stage(0.0);
+        // Seven periods of 10 Hz and the last three measured: past twelve time constants (0.19 s).
+        let n = (7.0 * FS / 10.0) as usize;
+        let out = run(&mut s, &sine(frequency, 0.001, n));
+        let whole = ((3.0 * FS / 10.0) as usize / PERIOD) * PERIOD;
+        let from = out.len() - whole;
+        amplitude_at(&out[from..], frequency, FS)
+    };
+    let ratio = level(10.0) / level(1_000.0);
+    assert!(
+        (ratio - core::f64::consts::FRAC_1_SQRT_2).abs() < 0.002,
+        "{ratio}"
+    );
+}
+
+/// The rest bias the doc states, about -1.2 V: the cathode sits at `I_p0 R_k` with the 12AX7 set of
+/// Koren's paper (`Kp` 600) and a 1.5 kOhm cathode resistor. A `Kp` of 500 or a resistor of 2.7 kOhm
+/// move it out of 1.15 to 1.25 V.
+#[test]
+fn the_rest_bias_is_about_one_point_two_volts() {
+    let grid = Operating::solve().grid;
+    assert!((-1.25..=-1.15).contains(&grid), "{grid}");
+}
+
+/// The `f32` stage follows the `f64` one: over a loud sine at +30 dB, a grid swing of 31.6 V, the
+/// two agree to `2e-5` of the output's peak (measured `8.5e-6`).
+#[test]
+fn the_f32_stage_follows_the_f64_one() {
+    let x = sine(1_000.0, 0.9, 4_800);
+    let want = run(&mut stage(30.0), &x);
+    let mut narrow = TubeStage::<f32>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
+    narrow.retarget(&TubeStageControls {
+        drive: TubeDrive::new(Db::new(30.0)).unwrap(),
+    });
+    narrow.jump_to_target();
+    let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
+    let (got, result) = testing::run(&[x32], |block| narrow.process(block));
+    result.unwrap();
+    let peak = want.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let worst = got[0]
+        .iter()
+        .zip(&want)
+        .fold(0.0f64, |m, (&g, &w)| m.max((f64::from(g) - w).abs()));
+    assert!(worst < 2e-5 * peak, "{} of the peak", worst / peak);
 }

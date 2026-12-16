@@ -2,11 +2,28 @@
 
 use tutti_dsp_section::DesignError;
 
-/// A control that cannot be run: a value that is not finite, a value outside the range the control
-/// has, or a filter the rate cannot design.
+/// A control value that a processor refuses: one that is not finite, one outside the range the
+/// control has, or a filter the rate cannot design.
 ///
 /// A processor checks all of its controls before it changes any, so a refused set leaves it as it
 /// was.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_dynamics::{Compressor, CompressorControls, ControlsError, GAIN_RAMP};
+/// use tutti_buffers::ChannelCount;
+/// use tutti_units::{Db, SampleRate};
+///
+/// let rate = SampleRate::HZ_48000;
+/// let mut compressor =
+///     Compressor::<f32>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate));
+/// let error = compressor
+///     .retarget(&CompressorControls { threshold: Db::new(f64::NAN), ..CompressorControls::default() })
+///     .unwrap_err();
+/// assert!(matches!(error, ControlsError::NotFinite { control: "threshold", .. }));
+/// assert_eq!(error.to_string(), "the control `threshold` is NaN, which is not a finite number");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ControlsError {
@@ -25,11 +42,12 @@ pub enum ControlsError {
         control: &'static str,
         /// The value given.
         value: f64,
-        /// The range, in words.
+        /// A description of the allowed range, for the message.
         must: &'static str,
     },
-    /// A filter of the controls (the key filter, a bell, an envelope filter) has no design at the rate: its
-    /// frequency is not above 0 Hz and below Nyquist.
+    /// A filter in the controls (a key filter, a bell, an envelope filter) cannot be built at this
+    /// sample rate, usually because its frequency is not between 0 Hz and the Nyquist frequency;
+    /// [`DesignError`] says which.
     #[error("a filter cannot be designed at the rate: {0}")]
     Design(#[from] DesignError),
 }

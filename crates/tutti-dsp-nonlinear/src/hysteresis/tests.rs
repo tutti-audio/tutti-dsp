@@ -26,8 +26,10 @@ const STEPS: usize = 960;
 fn stage(c: f64, w: f64, drive: f64) -> Hysteresis<f64> {
     let mut s = Hysteresis::new(
         ChannelCount::MONO,
-        Normalized::new(c).unwrap(),
-        Normalized::new(w).unwrap(),
+        HysteresisMaterial {
+            saturation: Normalized::new(c).unwrap(),
+            coercivity: Normalized::new(w).unwrap(),
+        },
         Samples::new(STEPS),
     );
     s.retarget(&HysteresisControls {
@@ -51,7 +53,7 @@ fn run(s: &mut Hysteresis<f64>, x: &[f64]) -> Vec<f64> {
 /// `periods` periods of a unit sine of `per` samples each.
 fn sine(per: usize, periods: usize) -> Vec<f64> {
     (0..per * periods)
-        .map(|n| libm::sin(core::f64::consts::TAU * n as f64 / per as f64))
+        .map(|n| (core::f64::consts::TAU * n as f64 / per as f64).sin())
         .collect()
 }
 
@@ -585,8 +587,7 @@ fn a_live_drive_is_clamped_in_the_range() {
 fn a_block_of_another_width_is_refused_before_a_sample_is_touched() {
     let mut s = Hysteresis::<f64>::new(
         ChannelCount::STEREO,
-        Normalized::new(0.2).unwrap(),
-        Normalized::new(0.5).unwrap(),
+        HysteresisMaterial::default(),
         Samples::new(STEPS),
     );
     let (out, result) = testing::run(&[vec![0.5f64; 4]], |block| s.process(block));
@@ -727,4 +728,34 @@ fn the_remanence_makes_the_tail_unbounded() {
     let s = default_stage(0.0);
     assert_eq!(s.tail(), Tail::Unbounded);
     assert_eq!(s.latency(), Latency::ZERO);
+}
+
+/// The `f32` stage follows the `f64` one: over a loud sine at +18 dB the two agree to `1e-6` of the
+/// output's peak (measured `3.2e-7`).
+#[test]
+fn the_f32_stage_follows_the_f64_one() {
+    let x: Vec<f64> = (0..4_800)
+        .map(|n| 0.9 * (core::f64::consts::TAU * 1_000.0 * n as f64 / 192_000.0).sin())
+        .collect();
+    let (want, _) = testing::run(std::slice::from_ref(&x), |block| {
+        default_stage(18.0).process(block)
+    });
+    let mut narrow = Hysteresis::<f32>::new(
+        ChannelCount::MONO,
+        HysteresisMaterial::default(),
+        Samples::new(STEPS),
+    );
+    narrow.retarget(&HysteresisControls {
+        drive: HysteresisDrive::new(Db::new(18.0)).unwrap(),
+    });
+    narrow.jump_to_target();
+    let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
+    let (got, result) = testing::run(&[x32], |block| narrow.process(block));
+    result.unwrap();
+    let peak = want[0].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let worst = got[0]
+        .iter()
+        .zip(&want[0])
+        .fold(0.0f64, |m, (&g, &w)| m.max((f64::from(g) - w).abs()));
+    assert!(worst < 1e-6 * peak, "{} of the peak", worst / peak);
 }

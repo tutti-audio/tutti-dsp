@@ -3,7 +3,7 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_units::{Db, Latency, Tail};
 
-use crate::common::db_gain;
+use crate::common::{db_gain, driven};
 use crate::error::{ControlsError, finite};
 
 /// The controls of a [`Brickwall`].
@@ -14,7 +14,7 @@ pub struct BrickwallControls {
 }
 
 impl BrickwallControls {
-    /// A ceiling at full scale.
+    /// A ceiling of 0 dB: samples between -1 and 1 pass unchanged.
     pub const DEFAULT: Self = Self { ceiling: Db::UNITY };
 }
 
@@ -43,8 +43,9 @@ impl<F: Float> Default for BrickwallSignals<'_, F> {
 /// that makes the ceiling a guarantee whatever the limiter's release did, or a clipper on its own.
 ///
 /// Every sample is limited to `-ceiling..=ceiling`; one under it passes untouched. It has no memory, no
-/// latency and no tail. A NaN passes as NaN (a clip of nothing), and an infinite sample is limited to the
-/// ceiling. It is not a limiter: a clip distorts, where a limiter turns the gain down.
+/// latency and no tail. A NaN passes as NaN, and an infinite sample is limited to the ceiling. It is
+/// not a limiter, though "brickwall" often names one: a clip distorts, where a limiter turns the
+/// gain down.
 ///
 /// # Examples
 ///
@@ -139,12 +140,7 @@ impl<F: Float> Brickwall<F> {
             for (i, (y, &x)) in ys.iter_mut().zip(xs).enumerate() {
                 // Each frame's ceiling is found once per channel: a driven one is a power, so a
                 // frame is cheap only when nothing drives it.
-                let ceiling = signals
-                    .ceiling
-                    .and_then(|s| s.get(i))
-                    .copied()
-                    .filter(|db| db.is_finite())
-                    .map_or(self.ceiling, amplitude);
+                let ceiling = driven(signals.ceiling, i).map_or(self.ceiling, amplitude);
                 *y = x.clamp(-ceiling, ceiling);
             }
         }

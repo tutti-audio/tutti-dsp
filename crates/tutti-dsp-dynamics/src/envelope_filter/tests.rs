@@ -20,7 +20,7 @@ fn controls(depth: f64, attack: f64, release: f64) -> EnvelopeFilterControls {
 }
 
 fn wah<F: Float + Lerp>(response: FilterResponse, c: &EnvelopeFilterControls) -> EnvelopeFilter<F> {
-    let mut w = EnvelopeFilter::new(ChannelCount::MONO, response, RATE, Samples::new(16)).unwrap();
+    let mut w = EnvelopeFilter::new(ChannelCount::MONO, RATE, response, Samples::new(16)).unwrap();
     w.retarget(c).unwrap();
     w.jump_to_target();
     w
@@ -145,8 +145,8 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     let whole = {
         let mut w = EnvelopeFilter::<f32>::new(
             ChannelCount::STEREO,
-            FilterResponse::BandPass,
             RATE,
+            FilterResponse::BandPass,
             Samples::new(16),
         )
         .unwrap();
@@ -159,8 +159,8 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     for cut in CUTS {
         let mut w = EnvelopeFilter::<f32>::new(
             ChannelCount::STEREO,
-            FilterResponse::BandPass,
             RATE,
+            FilterResponse::BandPass,
             Samples::new(16),
         )
         .unwrap();
@@ -210,6 +210,25 @@ fn a_non_finite_sample_does_not_latch() {
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()));
     assert!(w.level.get().is_finite());
+
+    // The block after a block that held one reads as a fresh filter does, bit for bit.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let run = |w: &mut EnvelopeFilter<f32>, input: &[f32]| {
+            render(ChannelCount::MONO, input, usize::MAX, |_, b| {
+                w.process(b).unwrap()
+            })
+        };
+        let c = controls(12.0, 0.001, 0.01);
+        let mut hit = wah::<f32>(FilterResponse::LowPass, &c);
+        let mut zeros = vec![0.0f32; 64];
+        zeros[5] = bad;
+        run(&mut hit, &zeros);
+        let next: Vec<f32> = noise(64, 9).iter().map(|&x| 0.5 * x as f32).collect();
+        let after = run(&mut hit, &next);
+        let mut fresh = wah::<f32>(FilterResponse::LowPass, &c);
+        assert_eq!(after, run(&mut fresh, &next), "{bad}");
+        assert!(after.iter().any(|&y| y != 0.0));
+    }
 }
 
 /// Controls and intervals that cannot run are refused by name and change nothing; another width is
@@ -219,8 +238,8 @@ fn what_cannot_run_is_refused() {
     assert!(
         EnvelopeFilter::<f32>::new(
             ChannelCount::MONO,
-            FilterResponse::LowPass,
             RATE,
+            FilterResponse::LowPass,
             Samples::new(0)
         )
         .is_err()
@@ -228,8 +247,8 @@ fn what_cannot_run_is_refused() {
     assert!(
         EnvelopeFilter::<f32>::new(
             ChannelCount::MONO,
-            FilterResponse::LowPass,
             RATE,
+            FilterResponse::LowPass,
             Samples::new(65)
         )
         .is_err()
@@ -263,4 +282,53 @@ fn what_cannot_run_is_refused() {
         Err(BlockMismatch::Input { .. })
     ));
     assert_eq!(w.latency(), Latency::ZERO);
+}
+
+/// `tail_at(c)` is the `tail()` of a filter that took `c`, for every response, in both floats; a lower
+/// base is a longer tail; controls `retarget` refuses have the tail `Unknown`.
+#[test]
+fn tail_at_is_the_tail_after_the_controls_are_taken() {
+    let mut previous = 0;
+    for base in [4_000.0, 1_000.0, 250.0, 60.0] {
+        let c = EnvelopeFilterControls {
+            base: Hz::new(base),
+            ..controls(12.0, 0.01, 0.1)
+        };
+        for response in [
+            FilterResponse::LowPass,
+            FilterResponse::BandPass,
+            FilterResponse::HighPass,
+        ] {
+            let before = wah::<f32>(response, &controls(12.0, 0.01, 0.1));
+            let asked = before.tail_at(&c);
+            assert_eq!(
+                wah::<f32>(response, &c).tail(),
+                asked,
+                "{response:?} {base}"
+            );
+            assert_eq!(
+                wah::<f64>(response, &c).tail(),
+                wah::<f64>(response, &controls(0.0, 0.0, 0.0)).tail_at(&c),
+                "{response:?} {base}"
+            );
+        }
+        let Tail::Finite(frames) = wah::<f32>(FilterResponse::LowPass, &c).tail() else {
+            panic!("a finite tail");
+        };
+        assert!(frames.get() > previous, "{base} Hz");
+        previous = frames.get();
+    }
+    let probe = wah::<f32>(FilterResponse::LowPass, &controls(12.0, 0.01, 0.1));
+    for bad in [
+        EnvelopeFilterControls {
+            depth: Semitones::new(121.0),
+            ..controls(12.0, 0.01, 0.1)
+        },
+        EnvelopeFilterControls {
+            base: Hz::new(30_000.0),
+            ..controls(12.0, 0.01, 0.1)
+        },
+    ] {
+        assert_eq!(probe.tail_at(&bad), Tail::Unknown, "{bad:?}");
+    }
 }

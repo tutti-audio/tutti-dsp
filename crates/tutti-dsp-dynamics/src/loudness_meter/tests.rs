@@ -55,7 +55,10 @@ fn a_full_scale_997_hz_sine_in_one_channel_reads_minus_3_01_lkfs() {
             ("f32 integrated", m32.integrated()),
         ] {
             let got = got.unwrap().get();
-            assert!((got + 3.01).abs() < 0.01, "channel {channel} {what}: {got}");
+            assert!(
+                (got + 3.01).abs() < 0.002,
+                "channel {channel} {what}: {got}"
+            );
         }
     }
 }
@@ -189,6 +192,57 @@ fn the_gate_leaves_out_the_part_ten_lu_under_and_keeps_the_rest() {
     assert_eq!(kept, 197, "every block is inside the gate");
     assert!((got - want).abs() < 0.02, "{got} against {want}");
     assert!(got < -23.01 - 0.5, "and pull the loudness down: {got}");
+}
+
+/// The relative gate is 10 LU under the loudness of the blocks over the absolute gate (eq. 6): a
+/// soft half whose blocks lie 12.6 dB under the loud half (0.2 dB over the gate it makes) is kept,
+/// and one 13.0 dB under (0.2 dB under it) is dropped. Gates of 9 LU or of 11 LU change one of the
+/// two.
+#[test]
+fn the_relative_gate_is_ten_lu_under_the_gated_loudness() {
+    let (got, want, kept) = gated(-20.0, -32.6);
+    assert!(kept > 190, "12.6 dB under is inside the gate: {kept}");
+    assert!((got - want).abs() < 0.02, "{got} against {want}");
+    assert!(got < -23.01 - 1.0, "and pulls the loudness down: {got}");
+
+    let (got, want, kept) = gated(-20.0, -33.0);
+    assert!(kept < 110, "13.0 dB under is outside the gate: {kept}");
+    assert!((got - want).abs() < 0.02, "{got} against {want}");
+    assert!(
+        (got - (-23.01)).abs() < 0.5,
+        "it reads the loud part: {got}"
+    );
+}
+
+/// The absolute gate is -70 LKFS (eq. 6): a tone that reads -69.8 LKFS has an integrated loudness,
+/// one that reads -70.2 has none. A sine of `level` dBFS reads `level - 3.01` LKFS.
+#[test]
+fn the_absolute_gate_is_minus_70_lkfs() {
+    let mut over = meter::<f64>(&[ChannelWeight::Unity], 60.0);
+    feed(&mut over, &tone(10.0, -66.79, 1, &[0]), ChannelCount::MONO);
+    let got = over
+        .integrated()
+        .expect("-69.8 LKFS is over the gate")
+        .get();
+    assert!((got + 69.8).abs() < 0.01, "{got}");
+
+    let mut under = meter::<f64>(&[ChannelWeight::Unity], 60.0);
+    feed(&mut under, &tone(10.0, -67.19, 1, &[0]), ChannelCount::MONO);
+    assert!((under.momentary().unwrap().get() + 70.2).abs() < 0.01);
+    assert_eq!(under.integrated(), None);
+}
+
+/// The history is at most a day of blocks, one per 100 ms, whatever is asked: a longer or an
+/// infinite one is a day, a negative one or a NaN keeps none.
+#[test]
+fn the_history_is_at_most_a_day() {
+    let blocks = |history: f64| meter::<f32>(&[ChannelWeight::Unity], history).blocks.len();
+    assert_eq!(blocks(3_600.0), 36_000);
+    assert_eq!(blocks(86_400.0), 864_000);
+    assert_eq!(blocks(1.0e12), 864_000);
+    assert_eq!(blocks(f64::INFINITY), 864_000);
+    assert_eq!(blocks(-5.0), 0);
+    assert_eq!(blocks(f64::NAN), 0);
 }
 
 /// A signal under the absolute gate of -70 LKFS has no integrated loudness.

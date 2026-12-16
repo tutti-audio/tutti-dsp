@@ -10,14 +10,31 @@ use tutti_units::{Db, Seconds};
 /// stack array.
 pub(crate) const CHUNK: usize = 64;
 
-/// How long a makeup, a gate's range or a bypass that moves takes to arrive by default: 5 ms.
-/// A processor is built with its ramp in frames; this is the figure to convert
-/// (`GAIN_RAMP.to_samples_ceil(rate)`).
+/// The default length of a gain change: 5 ms. A processor ramps a changed makeup, range or bypass
+/// over this long so the change does not click. A processor is built with the ramp in frames; this
+/// is the figure to convert (`GAIN_RAMP.to_samples_ceil(rate)`).
+///
+/// ```
+/// use tutti_dsp_dynamics::GAIN_RAMP;
+/// use tutti_units::SampleRate;
+///
+/// assert_eq!(GAIN_RAMP.to_samples_ceil(SampleRate::HZ_48000).get(), 240);
+/// ```
 pub const GAIN_RAMP: Seconds = Seconds::new(0.005);
 
 /// The widest knee, in dB, a curve runs: the knee term is at most `knee / 2`, and its square
 /// stays finite in `f32` up to this.
 pub(crate) const MAX_KNEE: Db = Db::new(400.0);
+
+/// Frame `i` of a control `signal`, or `None` where nothing drives it: no signal, a frame past its
+/// end, or a value that is not finite.
+#[inline]
+pub(crate) fn driven<F: Float>(signal: Option<&[F]>, i: usize) -> Option<F> {
+    signal
+        .and_then(|s| s.get(i))
+        .copied()
+        .filter(|x| x.is_finite())
+}
 
 /// The decibels of an amplitude `level` in `F`, floored at [`Db::FLOOR`]: a level of zero or below
 /// is the floor, so a level can be compared and clamped without an infinity.

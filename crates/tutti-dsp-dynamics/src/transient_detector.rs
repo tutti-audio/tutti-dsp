@@ -5,7 +5,7 @@ use alloc::vec;
 
 use tutti_buffers::Float;
 use tutti_dsp_section::OnePoleState;
-use tutti_units::{Amplitude, Ballistics, SampleRate, Samples, Seconds, Unit};
+use tutti_units::{Amplitude, Ballistics, Real, SampleRate, Samples, Seconds, Unit};
 
 use crate::Follower;
 use crate::error::{ControlsError, within};
@@ -56,8 +56,7 @@ pub struct TransientThreshold(Amplitude);
 ))]
 pub struct TransientTime(Seconds);
 
-/// A pair of [`TransientTime`]s whose fast time is not below the slow one: the difference of the
-/// two envelopes would not mark a rise.
+/// The error from [`TransientTimes::new`] when the fast time is not shorter than the slow time.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[error("the fast envelope time {fast} is not below the slow envelope time {slow}")]
 pub struct TransientTimesError {
@@ -128,10 +127,18 @@ impl Default for TransientTimes {
     }
 }
 
+/// The follower of one envelope: both its attack and its release are `time`.
+pub(crate) fn envelope_follower<F: Real>(time: TransientTime, rate: SampleRate) -> Follower<F> {
+    // A time within 0.1 ms to 1 s is finite and not negative, so the pair is always built.
+    let times = Ballistics::new(time.get(), time.get())
+        .expect("a transient time is finite and not negative");
+    Follower::new(times, rate)
+}
+
 /// The controls of a [`TransientDetector`]. They are fixed when it is built: the fast time sets the
 /// length of the ring the detector looks back through.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TransientDetectorControls {
+pub struct TransientDetectorDesign {
     /// How far the fast envelope must stand above the slow one, and rise within the lookback.
     pub threshold: TransientThreshold,
     /// The time constants of the two envelopes.
@@ -140,7 +147,7 @@ pub struct TransientDetectorControls {
     pub min_gap: Seconds,
 }
 
-impl Default for TransientDetectorControls {
+impl Default for TransientDetectorDesign {
     /// A threshold of 0.05, the default [`TransientTimes`] and a minimum gap of 50 ms.
     fn default() -> Self {
         Self {
@@ -151,8 +158,8 @@ impl Default for TransientDetectorControls {
     }
 }
 
-/// An attack detector over one channel, fed a sample at a time: it reports the position of each
-/// attack to the sample.
+/// Finds where notes begin in a signal, to the exact sample: an attack detector over one channel,
+/// fed a sample at a time.
 ///
 /// The detector follows the magnitude `|x|` of the signal with two one-pole envelopes of time
 /// constants `tau_fast < tau_slow` (the envelopes of a [`TransientShaper`](crate::TransientShaper)),
@@ -183,6 +190,9 @@ impl Default for TransientDetectorControls {
 /// two positions are closer than the minimum gap: an attack inside the gap of the last position is
 /// consumed, not reported later.
 ///
+/// The position [`push`](Self::push) returns is in frames since the first sample pushed (or the last
+/// reset), and is at or before the sample just pushed.
+///
 /// A NaN sample reads as quiet and an infinite one as the largest `f32` level, so the envelopes
 /// stay finite and nothing latches. The detector has no latency and no tail: it passes no signal. The
 /// ring is allocated when it is built and nothing after that allocates.
@@ -190,10 +200,10 @@ impl Default for TransientDetectorControls {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_dynamics::{TransientDetector, TransientDetectorControls};
+/// use tutti_dsp_dynamics::{TransientDetector, TransientDetectorDesign};
 /// use tutti_units::{SampleRate, Samples};
 ///
-/// let controls = TransientDetectorControls::default();
+/// let controls = TransientDetectorDesign::default();
 /// let mut detector = TransientDetector::<f64>::new(SampleRate::HZ_48000, &controls).unwrap();
 /// let mut found = Vec::new();
 /// for n in 0..2_000 {
@@ -227,8 +237,8 @@ pub struct TransientDetector<F: Float> {
 }
 
 impl<F: Float> TransientDetector<F> {
-    /// A detector at `rate` with `controls`. Allocates the lookback ring: build it on the control
-    /// side.
+    /// A detector at `rate` with `controls`. Allocates the lookback ring. Do not call it from the audio
+    /// thread.
     ///
     /// # Errors
     ///
@@ -236,7 +246,7 @@ impl<F: Float> TransientDetector<F> {
     /// finite or is negative.
     pub fn new(
         rate: SampleRate,
-        controls: &TransientDetectorControls,
+        controls: &TransientDetectorDesign,
     ) -> Result<Self, ControlsError> {
         let gap = within(
             "min_gap",
@@ -245,20 +255,13 @@ impl<F: Float> TransientDetector<F> {
             f64::MAX,
             "finite and at least 0",
         )?;
-        let (fast, slow) = (controls.times.fast().get(), controls.times.slow().get());
-        let lookback = libm::ceil(LOOKBACK_TIME_CONSTANTS * fast.get() * rate.get()) as usize + 1;
+        let times = controls.times;
+        let lookback_frames = LOOKBACK_TIME_CONSTANTS * times.fast().get().get() * rate.get();
+        let lookback = lookback_frames.ceil() as usize + 1;
         let threshold = controls.threshold.get();
-        // A time within 0.1 ms to 1 s is finite, so the pair is always built.
-        let follower = |tau: Seconds| {
-            let times = Ballistics::new(tau, tau).ok_or(ControlsError::NotFinite {
-                control: "times",
-                value: tau.get(),
-            })?;
-            Ok::<_, ControlsError>(Follower::new(times, rate))
-        };
         Ok(Self {
-            fast: follower(fast)?,
-            slow: follower(slow)?,
+            fast: envelope_follower(times.fast(), rate),
+            slow: envelope_follower(times.slow(), rate),
             fast_level: OnePoleState::ZERO,
             slow_level: OnePoleState::ZERO,
             threshold: F::from_unit(threshold),

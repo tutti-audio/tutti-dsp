@@ -25,7 +25,7 @@ fn a_tube_stage_processes_and_retargets_without_allocating() {
                 drive: TubeDrive::new(Db::new(if round % 2 == 0 { 24.0 } else { -12.0 })).unwrap(),
             });
             stage.process(&mut stereo(&input, &mut output)).unwrap();
-            let _ = (stage.tail(), stage.latency());
+            let _ = (stage.width(), stage.tail(), stage.latency());
         }
         stage.jump_to_target();
         stage.reset();

@@ -36,8 +36,9 @@
 //! **Static limit.** At `w_c` far above the signal `du/dt` is small and `x = u + beta sinh u`.
 //! With `sinh u ~ e^u / 2` (an error of `beta e^-u / 2` in the equation, at most `beta / 2`
 //! in `u` for `u >= 0`) the solution is `u = x - omega(x + ln(beta / 2))`, with `omega` the
-//! Wright omega function (`omega + ln omega = x`), after Paiva, Pakarinen, Esqueda and
-//! Valimaki (2012, "Real-time audio transformer emulation") for the resistor-diode circuit.
+//! Wright omega function (`omega + ln omega = x`). The Lambert W form of a diode is after Paiva,
+//! D'Angelo, Pakarinen and Valimaki (2012); that paper was not read in full here, and the
+//! derivation above is this module's own.
 //!
 //! # The discretization
 //!
@@ -88,10 +89,10 @@ use alloc::boxed::Box;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_section::ring;
-use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail, Unit};
+use tutti_dsp_section::{prewarp, ring};
+use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail, Unit};
 
-use crate::{NEWTON_CAP, newton_warm, wright_omega};
+use crate::{NEWTON_CAP, NonFiniteControl, newton_warm, wright_omega};
 
 /// The frames a coefficient set (the prewarped `g` and what follows from it) holds for: a
 /// control grid of the stream, counted from the last reset, so the render does not depend on
@@ -117,10 +118,11 @@ const BETA: f64 = 2.0 * RESISTANCE * SATURATION_CURRENT / SLOPE_VOLTAGE;
 const SCALE: f64 = FULL_SCALE / SLOPE_VOLTAGE;
 
 /// The gain into a [`DiodeClipper`], in decibels over 1 V per unit of signal: from
-/// [`MIN`](Self::MIN) (-60 dB) to [`MAX`](Self::MAX) (+60 dB), the range the solver's
-/// residual is stated over.
+/// [`MIN`](Self::MIN) (-60 dB) to [`MAX`](Self::MAX) (+60 dB), the range the Newton solve's residual
+/// is stated over.
 ///
-/// [`new`](Self::new) refuses a value outside it, and NaN, and never clamps.
+/// [`new`](Self::new) refuses a value outside it, and NaN, and never clamps;
+/// [`clamped`](Self::clamped) limits a live value to it.
 ///
 /// ```
 /// use tutti_dsp_nonlinear::ClipperDrive;
@@ -128,6 +130,8 @@ const SCALE: f64 = FULL_SCALE / SLOPE_VOLTAGE;
 ///
 /// assert_eq!(ClipperDrive::new(Db::new(12.0)), Some(ClipperDrive::DEFAULT));
 /// assert_eq!(ClipperDrive::new(Db::new(61.0)), None);
+/// assert_eq!(ClipperDrive::clamped(Db::new(100.0)), ClipperDrive::MAX);
+/// assert_eq!(ClipperDrive::clamped(Db::new(f64::NAN)), ClipperDrive::DEFAULT);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(
@@ -139,15 +143,15 @@ pub struct ClipperDrive(Db);
 impl ClipperDrive {
     /// The lowest drive: -60 dB.
     pub const MIN: Self = Self(Db::new(-60.0));
-    /// The highest drive: +60 dB, where `u` reaches about 19.
+    /// The highest drive: +60 dB, a source of 1000 V into the clipper's volts, where the diode
+    /// voltage in units of `n V_T` reaches about 19.
     pub const MAX: Self = Self(Db::new(60.0));
     /// +12 dB, the [`DiodeClipperControls::DEFAULT`] drive.
     pub const DEFAULT: Self = Self(Db::new(12.0));
 
-    /// The drive a live control value reads as: `raw` held within [`MIN`](Self::MIN) and
-    /// [`MAX`](Self::MAX), and [`DEFAULT`](Self::DEFAULT) for a NaN. A control signal arrives
-    /// every frame with no caller to refuse it to, so this is the one place a value out of
-    /// range is changed; a configured drive is refused by [`new`](Self::new) instead.
+    /// `raw` limited to `MIN..=MAX`, and [`DEFAULT`](Self::DEFAULT) for a NaN. Use it for a control
+    /// that changes every frame, where there is nobody to return an error to; use
+    /// [`new`](Self::new) to validate a setting, which returns `None` instead of changing the value.
     #[must_use]
     pub fn clamped(raw: Db) -> Self {
         let db = raw.get();
@@ -161,33 +165,46 @@ impl ClipperDrive {
 /// The controls of a [`DiodeClipper`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiodeClipperControls {
-    /// The RC corner `1 / (2 pi R C)`: the low-pass the circuit is below the diodes' knee.
-    /// Held within [`MIN_CUTOFF`](Self::MIN_CUTOFF) and 0.4 of the rate the clipper runs at
-    /// (the prewarp `tan(pi f_c / f_s)` diverges at the Nyquist frequency); a value that is not
-    /// finite reads as [`DEFAULT`](Self::DEFAULT)'s. The upper bound depends on the rate, which
-    /// is not known where the controls are written, so it is held when the clipper reads them
-    /// rather than refused as the drive is.
+    /// The corner frequency of the resistor-capacitor low-pass, `1 / (2 pi R C)`: the circuit
+    /// behaves as this low-pass for signals too small to switch the diodes on.
+    ///
+    /// A finite value is limited to [`MIN_CUTOFF`](Self::MIN_CUTOFF) up to 0.4 of the rate the
+    /// clipper runs at (the prewarp `tan(pi f_c / f_s)` diverges at the Nyquist frequency); the
+    /// upper bound depends on the rate, which is not known where the controls are written, so it
+    /// is limited when the clipper reads them. A value that is not finite is refused by
+    /// [`DiodeClipper::retarget`].
     pub cutoff: Hz,
     /// The gain into the circuit; in range by its type.
     pub drive: ClipperDrive,
 }
 
 impl DiodeClipperControls {
-    /// The lowest cutoff: 20 Hz, the bottom of the audible band; below it the circuit is a
-    /// DC-coupled shunt and rings for seconds.
+    /// The lowest cutoff: 20 Hz, the bottom of the audible band. A lower corner makes the circuit
+    /// ring longer than the tail it reports is meant to cover (about 55 ms to -60 dB at 20 Hz).
     pub const MIN_CUTOFF: Hz = Hz::new(20.0);
-    /// 5 kHz at +12 dB.
+    /// A cutoff of 5 kHz and a drive of +12 dB.
     pub const DEFAULT: Self = Self {
         cutoff: Hz::new(5_000.0),
         drive: ClipperDrive::DEFAULT,
     };
 
-    /// The cutoff as a clipper running at `rate` reads it: finite, within [`MIN_CUTOFF`](Self::MIN_CUTOFF)
+    /// The cutoff as a clipper running at `rate` reads it: within [`MIN_CUTOFF`](Self::MIN_CUTOFF)
     /// and 0.4 of the rate.
-    fn clamped_cutoff(&self, rate: SampleRate) -> Hz {
-        self.cutoff
-            .finite_or(Self::DEFAULT.cutoff)
-            .clamp(Self::MIN_CUTOFF, rate.nyquist_scaled(0.8))
+    ///
+    /// # Errors
+    ///
+    /// [`NonFiniteControl`] for a cutoff that is NaN or infinite.
+    fn clamped_cutoff(&self, rate: SampleRate) -> Result<Hz, NonFiniteControl> {
+        NonFiniteControl::check("cutoff", self.cutoff.get())?;
+        Ok(self
+            .cutoff
+            .clamp(Self::MIN_CUTOFF, rate.nyquist_scaled(0.8)))
+    }
+}
+
+impl Default for DiodeClipperControls {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -257,16 +274,22 @@ impl<F: Float> Step<F> {
     }
 }
 
-/// A diode clipper of any width in the float `F`: every channel an RC circuit with an
-/// antiparallel diode pair across the capacitor, at one cutoff and drive (Yeh, Abel and Smith,
-/// 2007).
+/// A model of a diode clipper, of any width in the float `F`: every channel a resistor and a
+/// capacitor with an antiparallel pair of diodes across the capacitor, after Yeh, Abel and Smith
+/// (2007). The resistor is 2.2 kOhm and the diodes are 1N4148 (`I_s` 2.52 nA, `n` 1.752). The
+/// cutoff is the corner `1 / (2 pi R C)` of the resistor and the capacitor, which sets `C`.
 ///
-/// It runs at the rate it is built for, which is a multiple of the signal's: the nonlinearity
-/// creates harmonics that an oversampled stage ([`Oversampler`](tutti_dsp_fir::Oversampler))
-/// filters out. The cutoff and the drive are [`Ramp`]s the clipper owns: [`retarget`](Self::retarget)
-/// aims them at new values, which they reach in the `steps` the clipper was
-/// built with, in a line that does not depend on how the stream is cut into blocks. The output
-/// is the capacitor voltage in volts, 1 V a unit of signal.
+/// The output is the capacitor voltage in volts, 1 V a unit of signal at 0 dB drive.
+///
+/// A diode creates harmonics that fold at a low rate, so build the clipper for an oversampled rate and
+/// filter with an [`Oversampler`](tutti_dsp_fir::Oversampler). The cutoff and the drive are
+/// [`Ramp`]s the clipper owns: [`retarget`](Self::retarget) aims them at new values, which they reach
+/// in the `steps` the clipper was built with, in a line that does not depend on how the stream is cut
+/// into blocks.
+///
+/// In `f32` the clipper follows the `f64` one to about `2e-5` of the output's peak at ordinary
+/// cutoffs and to about `3e-4` at 0.4 of the rate and +40 dB, where the prewarp `tan` near the
+/// Nyquist frequency is the least conditioned step.
 ///
 /// A channel whose state holds a NaN or an infinity after a block is reset after that block: the
 /// block that wrote it is passed on and the next one starts from the discharged capacitor.
@@ -280,6 +303,7 @@ impl<F: Float> Step<F> {
 /// use tutti_dsp_nonlinear::DiodeClipper;
 /// use tutti_units::{SampleRate, Samples};
 ///
+/// // At 192 kHz, with a drive ramp of 960 frames (5 ms).
 /// let mut clipper = DiodeClipper::<f64>::new(
 ///     ChannelCount::MONO,
 ///     SampleRate::new(192_000.0).unwrap(),
@@ -293,7 +317,8 @@ impl<F: Float> Step<F> {
 /// )
 /// .unwrap();
 /// clipper.process(&mut block).unwrap();
-/// // A step of 4 V (+12 dB at 1 V) settles near the diodes' knee, far under it.
+/// // A constant input of 1 at the default +12 dB drive is about 4 V; the diodes hold the output
+/// // to under one volt (here between 0.4 and 1 V).
 /// assert!(output[255] > 0.4 && output[255] < 1.0, "{}", output[255]);
 /// ```
 #[derive(Clone, Debug)]
@@ -315,11 +340,16 @@ pub struct DiodeClipper<F: Float> {
 impl<F: Float + Lerp> DiodeClipper<F> {
     /// A clipper of `width` channels running at `rate`, at [`DiodeClipperControls::DEFAULT`]. A
     /// new cutoff or drive reached by [`retarget`](Self::retarget) takes `steps` frames to
-    /// arrive. Allocates: build it on the control side.
+    /// arrive. Allocates. Do not call it from the audio thread.
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let controls = DiodeClipperControls::DEFAULT;
-        let cutoff = F::from_unit(controls.clamped_cutoff(rate));
+        // The default cutoff is finite.
+        let cutoff = F::from_unit(
+            controls
+                .cutoff
+                .clamp(DiodeClipperControls::MIN_CUTOFF, rate.nyquist_scaled(0.8)),
+        );
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         let mut clipper = Self {
             rate,
@@ -341,16 +371,23 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     }
 
     /// Aims the cutoff and the drive at `controls`: they move in a line from where they are over
-    /// the clipper's `steps`. A value that is already the target leaves its ramp as it is. No
-    /// allocation.
-    pub fn retarget(&mut self, controls: &DiodeClipperControls) {
-        let cutoff = F::from_unit(controls.clamped_cutoff(self.rate));
+    /// the clipper's `steps`. A value that is already the target leaves its ramp as it is. A
+    /// cutoff outside [`MIN_CUTOFF`](DiodeClipperControls::MIN_CUTOFF) up to 0.4 of the rate is
+    /// limited to it. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`NonFiniteControl`] for a cutoff that is NaN or infinite; nothing changes then.
+    pub fn retarget(&mut self, controls: &DiodeClipperControls) -> Result<(), NonFiniteControl> {
+        let cutoff = F::from_unit(controls.clamped_cutoff(self.rate)?);
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         self.cutoff.retarget_by(cutoff, Steps::Fixed(self.steps));
         self.drive.retarget_by(drive, Steps::Fixed(self.steps));
+        Ok(())
     }
 
-    /// Rests the cutoff and drive on their targets now.
+    /// Sets the cutoff and the drive to their targets at once, without ramping. Call it after the
+    /// first [`retarget`](Self::retarget) so the first block does not start from the default.
     pub fn jump_to_target(&mut self) {
         self.cutoff.jump_to_target();
         self.drive.jump_to_target();
@@ -358,15 +395,14 @@ impl<F: Float + Lerp> DiodeClipper<F> {
         self.into = 0;
     }
 
-    /// Back to rest: the capacitor discharged and the chunk grid restarted. The cutoff and the
-    /// drive keep their targets.
+    /// Back to rest: the capacitor is discharged. The cutoff and the drive keep their targets.
     pub fn reset(&mut self) {
         self.state.fill((F::ZERO, F::ZERO));
         self.step = self.design(self.cutoff.now(), self.drive.now());
         self.into = 0;
     }
 
-    /// The processing latency: none, the trapezoid answers from its first frame.
+    /// The processing latency: none. The output at a frame depends on that frame's input.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::ZERO
@@ -376,38 +412,54 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     /// from its peak, for the controls it is aimed at: [`tail_at`](Self::tail_at) of the targets.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        self.tail_for(self.cutoff.target().into(), self.drive.target().into())
+        self.tail_for(
+            Hz::new(self.cutoff.target().into()),
+            self.drive.target().into(),
+        )
     }
 
-    /// The tail for `controls`, before they are taken; the clipper is not touched.
+    /// The tail the clipper would report if `controls` were taken, without changing it.
+    /// [`Tail::Unknown`] for a cutoff that is not finite, which [`retarget`](Self::retarget)
+    /// refuses.
     ///
-    /// With the prewarp `g = tan(pi f_c / f_s)` it is two figures added. The linear circuit's
-    /// decay, the pole `(1 - g') / (1 + g')`, `g' = (1 + beta) g`, to the floor, which is all a
-    /// signal under the diodes' knee rings. And the stiff mode of a conducting pair: with the
-    /// diodes on, the trapezoid's pole at the operating point `g (1 + beta cosh u)` is near `-1`,
-    /// and `u` leaves its peak `u_p` (the root of `u + beta sinh u = x` for the input `x` at full
-    /// scale, which is `x - omega(x + ln(beta / 2))` by [`wright_omega()`]) by that alternating mode
-    /// for `6 u_p g / (1 + g)` frames more, measured at most 0.7 of that over cutoffs from 20 Hz to
-    /// 0.4 of the rate and drives from -40 dB to +60 dB. The figure is for an input of at most full scale (1 V at 0 dB drive).
+    /// With the prewarp `g = tan(pi f_c / f_s)` the tail is the sum of:
+    ///
+    /// - the linear circuit's decay to the floor: the pole `(1 - g') / (1 + g')`, `g' = (1 + beta)
+    ///   g`, which is all a signal under the diodes' knee rings;
+    /// - the stiff mode of a conducting pair: with the diodes on, the trapezoid's pole at the
+    ///   operating point `g (1 + beta cosh u)` is near `-1`, and `u` leaves its peak `u_p` (the
+    ///   root of `u + beta sinh u = x` for the input `x` at full scale, which is `x - omega(x +
+    ///   ln(beta / 2))` by [`wright_omega()`]) by that alternating mode for `6 u_p g / (1 + g)`
+    ///   frames more, measured at most 0.7 of that over cutoffs from 20 Hz to 0.4 of the rate and
+    ///   drives from -40 dB to +60 dB.
+    ///
+    /// The decay is counted one frame past the geometric decay (the first frame of the response is not
+    /// on it), and the stiff mode's frames are rounded up, so at least one while the diodes conduct at
+    /// all. The figure is for an input of at most full scale (1 V at 0 dB drive).
     #[must_use]
     pub fn tail_at(&self, controls: &DiodeClipperControls) -> Tail {
         let drive = controls.drive.get().to_amplitude().get();
-        self.tail_for(controls.clamped_cutoff(self.rate).get(), drive)
+        controls
+            .clamped_cutoff(self.rate)
+            .map_or(Tail::Unknown, |cutoff| self.tail_for(cutoff, drive))
     }
 
-    fn tail_for(&self, cutoff: f64, drive: f64) -> Tail {
-        let g = libm::tan(core::f64::consts::PI * cutoff / self.rate.get());
+    fn tail_for(&self, cutoff: Hz, drive: f64) -> Tail {
+        // A cutoff is limited to 0.4 of the rate, under Nyquist, so it has a prewarp.
+        let Ok(g) = prewarp(cutoff, self.rate) else {
+            return Tail::Unknown;
+        };
         let linear = (1.0 + BETA) * g;
         let pole = ((1.0 - linear) / (1.0 + linear)).abs();
         let x = drive * SCALE;
-        let peak = x - wright_omega(x + libm::log(BETA / 2.0));
+        let peak = x - wright_omega(x + <f64 as Real>::ln(BETA / 2.0));
         let stiff = 6.0 * peak.max(0.0) * g / (1.0 + g);
         let frames = ring(pole, TAIL_FLOOR).to_samples_ceil().get();
         // `as` saturates, and a figure that is not a number is no frames.
         Tail::Finite(Samples::new(
             frames
                 .saturating_add(1)
-                .saturating_add(libm::ceil(stiff) as usize),
+                .saturating_add(<f64 as Real>::ceil(stiff) as usize),
         ))
     }
 
@@ -421,8 +473,8 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     /// Runs channel `c` of the block's input through the circuit into channel `c` of its output;
     /// the output is the capacitor voltage in volts, 1 V a unit of signal. No allocation.
     ///
-    /// The coefficients are designed every 16 frames from the first frame after a reset, so the
-    /// render is the same whatever the blocks.
+    /// The coefficients are recomputed every 16 frames, counted from the first frame after a reset,
+    /// so the output is the same however the signal is split into blocks.
     ///
     /// # Errors
     ///

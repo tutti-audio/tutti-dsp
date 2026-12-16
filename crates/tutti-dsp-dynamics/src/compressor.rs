@@ -6,7 +6,7 @@ use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::{db_gain, for_chunks, level_db, scale_by_gains};
+use crate::common::{db_gain, driven, for_chunks, level_db, scale_by_gains};
 use crate::curve::{CompressorCurve, gain_reduction};
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
@@ -25,13 +25,12 @@ pub struct CompressorControls {
     pub ratio: CompressionRatio,
     /// The width of the soft knee, centred on the threshold: 0 to 400 dB, 0 is a hard knee.
     pub knee: Db,
-    /// How fast the reduction rises toward a deeper one (attack) and falls once the level drops
-    /// (release), as the time constants of a [`Follower`]. A release of any length keeps its time
-    /// constant at every float, `f32` included.
+    /// The attack and release time constants of the gain reduction: the attack while the reduction
+    /// deepens, the release while it eases.
     pub times: Ballistics,
     /// Gain added after the reduction, within 400 dB either way. It ramps to a new value.
     pub makeup: Db,
-    /// The filter the detector hears the key through.
+    /// The filter the detector reads the key through.
     pub key_filter: KeyFilter,
 }
 
@@ -56,7 +55,8 @@ impl Default for CompressorControls {
 /// finite, is not driven and reads the set control.
 #[derive(Clone, Copy, Debug)]
 pub struct CompressorSignals<'a, F: Float> {
-    /// The threshold in dB: the level to compare against is read per frame when a graph drives it.
+    /// A threshold in dB for each frame of the block. A frame that is missing or not finite uses
+    /// [`CompressorControls::threshold`].
     pub threshold: Option<&'a [F]>,
 }
 
@@ -76,8 +76,11 @@ struct Design<F> {
     makeup: F,
 }
 
-/// A feed-forward compressor of any width: one gain from the loudest key channel, applied to every
-/// channel, with the follower that smooths it and the makeup that ramps.
+/// A feed-forward compressor of any width: it turns the gain down when the level of its key is over
+/// a threshold, measuring the level before the gain is applied, not after.
+///
+/// One gain comes from the loudest key channel and is applied to every channel, with a follower that
+/// smooths it and a makeup that ramps.
 ///
 /// The level of the key (the loudest channel at each frame, after the key filter) becomes decibels,
 /// the static curve ([`CompressorCurve`]) turns the level over the threshold into a gain reduction,
@@ -89,14 +92,15 @@ struct Design<F> {
 /// `block.input()`. A key with no channels is not connected and reads as silence, which compresses
 /// nothing. The threshold may be driven per frame ([`CompressorSignals`]); every other control is
 /// block-rate, and the follower smooths what they move. The makeup multiplies the output directly,
-/// so a step in it would click: it ramps over the steps the compressor was built with
+/// so a step in it would click: it ramps over the `steps` the compressor was built with
 /// ([`GAIN_RAMP`](crate::GAIN_RAMP) is the default length).
 ///
 /// A compressor has no latency (the detector is on the signal and the key, never ahead of them) and
 /// no tail (the gain only scales, so a silent signal is a silent output whatever the follower is
-/// doing). A NaN key sample reads as quiet and an infinite one as the largest `f32`, so a bad
-/// sample reaches the output only as itself, scaled, and nothing latches. Nothing allocates after
-/// construction.
+/// doing). A key sample that is not finite reads as quiet, so one bad sample cannot hold the
+/// reduction, and one in the signal reaches the output only as itself, scaled. Nothing allocates
+/// after construction. A release of any length keeps its time constant at every float, `f32`
+/// included.
 ///
 /// # Examples
 ///
@@ -131,7 +135,6 @@ pub struct Compressor<F: Float> {
     design: Design<F>,
     /// The makeup in dB, ramping over `steps`.
     makeup: Ramp<F>,
-    steps: Samples,
     /// The smoothed reduction, in dB and positive.
     reduction: OnePoleState<F>,
     /// The deepest reduction since the last [`take_deepest`](Self::take_deepest).
@@ -141,11 +144,11 @@ pub struct Compressor<F: Float> {
 
 impl<F: Float + Lerp> Compressor<F> {
     /// A compressor of `width` channels at `rate` that does nothing until [`retarget`](Self::retarget),
-    /// whose makeup ramps over `ramp` frames and whose key filter covers `width` key channels
-    /// (key channels past `width` are not heard through it). Allocates: build it on the control
-    /// side.
+    /// whose makeup ramps over `steps` frames and whose key filter covers `width` key channels
+    /// (key channels past `width` are not read through it). Allocates. Do not call it from the
+    /// audio thread.
     #[must_use]
-    pub fn new(width: ChannelCount, rate: SampleRate, ramp: Samples) -> Self {
+    pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let mut compressor = Self {
             width,
             rate,
@@ -156,8 +159,7 @@ impl<F: Float + Lerp> Compressor<F> {
                 follower: Follower::HOLD,
                 makeup: F::ZERO,
             },
-            makeup: Ramp::new(F::ZERO).steps(ramp),
-            steps: ramp,
+            makeup: Ramp::new(F::ZERO).steps(steps),
             reduction: OnePoleState::ZERO,
             deepest: F::ZERO,
             key: KeyPath::new(width, rate),
@@ -183,13 +185,14 @@ impl<F: Float + Lerp> Compressor<F> {
         self.key.reset();
     }
 
-    /// Lands the makeup on its target now, so a first design sounds whole.
+    /// Sets the makeup to its target at once, without a ramp, so the first block uses the new value
+    /// and not a ramp from the default.
     pub fn jump_to_target(&mut self) {
         self.makeup.jump_to_target();
     }
 
-    /// Aims at `controls`: the detector's figures land whole (the follower smooths them) and the
-    /// makeup ramps. No allocation.
+    /// Aims at `controls`. The threshold, ratio, knee and times take effect at once (the follower
+    /// smooths the result); the makeup changes over the ramp length. No allocation.
     ///
     /// # Errors
     ///
@@ -207,9 +210,7 @@ impl<F: Float + Lerp> Compressor<F> {
             follower: Follower::new(controls.times, self.rate),
             makeup: F::from_design(makeup),
         };
-        if self.makeup.target() != self.design.makeup {
-            self.makeup.retarget_in(self.design.makeup, self.steps);
-        }
+        self.makeup.retarget(self.design.makeup);
         Ok(())
     }
 
@@ -229,8 +230,8 @@ impl<F: Float + Lerp> Compressor<F> {
     }
 
     /// The deepest smoothed reduction any frame reached since the last call (or since
-    /// [`reset`](Self::reset)), in dB and positive; [`Db::UNITY`] is none. A measurement, for a
-    /// reduction meter. No allocation.
+    /// [`reset`](Self::reset)), in dB and positive; 0 dB is none. Reading it clears it, so call it
+    /// once per display refresh to drive a gain-reduction meter. No allocation.
     pub fn take_deepest(&mut self) -> Db {
         Db::new(core::mem::replace(&mut self.deepest, F::ZERO).into())
     }
@@ -249,8 +250,12 @@ impl<F: Float + Lerp> Compressor<F> {
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel of
     /// `key`, through the key filter while it is on (the signal it gains is never filtered).
-    /// Channel `c` of the input feeds channel `c` of the output. Frame `i` reads the makeup at the
-    /// ramp's step `taken + 1 + i`. No allocation.
+    /// Channel `c` of the input feeds channel `c` of the output. The makeup moves along its ramp,
+    /// one step a frame.
+    ///
+    /// `signals` can drive the threshold per frame. `key` is the signal the level is measured on:
+    /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
+    /// (which compresses nothing). No allocation.
     ///
     /// # Errors
     ///
@@ -272,12 +277,7 @@ impl<F: Float + Lerp> Compressor<F> {
             self.key.levels(&key, chunk.clone(), gains);
             for (k, g) in gains.iter_mut().enumerate() {
                 let i = chunk.start + k;
-                let threshold = signals
-                    .threshold
-                    .and_then(|t| t.get(i))
-                    .copied()
-                    .filter(|t| t.is_finite())
-                    .unwrap_or(d.threshold);
+                let threshold = driven(signals.threshold, i).unwrap_or(d.threshold);
                 let target = gain_reduction(level_db(*g), threshold, d.ratio, d.knee);
                 let reduced = d.follower.step(&mut self.reduction, target);
                 self.deepest = self.deepest.max(reduced);

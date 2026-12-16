@@ -19,30 +19,33 @@ pub enum ChannelWeight {
     Silent,
     /// Weighs 1.0: the front, the back and every upper speaker.
     Unity,
-    /// Weighs 1.41: a speaker beside the listener.
+    /// Weighs 1.41: a speaker beside the listener (BS.1770 calls these the surround channels).
     Surround,
 }
 
-impl ChannelWeight {
-    /// The weight `G` of a speaker standing at `direction`: [`Surround`](Self::Surround) when its
-    /// elevation is within 30 degrees (exclusive) of the horizontal and its azimuth is 60 to 120
-    /// degrees (inclusive) to either side, else [`Unity`](Self::Unity).
-    ///
-    /// ```
-    /// use tutti_dsp_dynamics::ChannelWeight;
-    /// use tutti_units::{Azimuth, Direction, Elevation};
-    ///
-    /// let side = Direction::new(Azimuth::new(110.0), Elevation::NEUTRAL);
-    /// assert_eq!(ChannelWeight::of(side), ChannelWeight::Surround);
-    /// assert_eq!(ChannelWeight::of(Direction::new(Azimuth::FRONT, Elevation::NEUTRAL)), ChannelWeight::Unity);
-    /// ```
-    #[must_use]
-    pub fn of(direction: Direction) -> Self {
+/// The weight `G` of a speaker standing at `direction`: [`Surround`](ChannelWeight::Surround) when
+/// its elevation is within 30 degrees (exclusive) of the horizontal and its azimuth is 60 to 120
+/// degrees (inclusive) to either side, else [`Unity`](ChannelWeight::Unity). A direction never
+/// weighs [`Silent`](ChannelWeight::Silent): that is the LFE channel, which has no direction.
+///
+/// ```
+/// use tutti_dsp_dynamics::ChannelWeight;
+/// use tutti_units::{Azimuth, Direction, Elevation};
+///
+/// let side = Direction::new(Azimuth::new(110.0), Elevation::NEUTRAL);
+/// assert_eq!(ChannelWeight::from(side), ChannelWeight::Surround);
+/// let front = Direction::new(Azimuth::FRONT, Elevation::NEUTRAL);
+/// assert_eq!(ChannelWeight::from(front), ChannelWeight::Unity);
+/// ```
+impl From<Direction> for ChannelWeight {
+    fn from(direction: Direction) -> Self {
         let beside = direction.elevation.get().abs() < 30.0
             && (60.0..=120.0).contains(&direction.azimuth.get().abs());
         if beside { Self::Surround } else { Self::Unity }
     }
+}
 
+impl ChannelWeight {
     /// The weight `G` a mean square is multiplied by: 0, 1.0 or 1.41, a power ratio.
     #[must_use]
     pub const fn power(self) -> f64 {
@@ -74,6 +77,21 @@ impl ChannelWeights {
     }
 }
 
+impl AsRef<[ChannelWeight]> for ChannelWeights {
+    fn as_ref(&self) -> &[ChannelWeight] {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a ChannelWeights {
+    type Item = &'a ChannelWeight;
+    type IntoIter = core::slice::Iter<'a, ChannelWeight>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 /// A channel map [`channel_weights`] cannot weigh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -90,7 +108,7 @@ pub enum ChannelWeightError {
 }
 
 /// The [`ChannelWeight`] of every channel of `map`, in channel order: the LFE
-/// [`Silent`](ChannelWeight::Silent), every other speaker by [`ChannelWeight::of`] the direction
+/// [`Silent`](ChannelWeight::Silent), every other speaker by [`ChannelWeight::from`] the direction
 /// its [`SoundSystem`] gives it. A side or back speaker the system spells the other way stands for
 /// the system's own (a VST3 quad's `FL FR SL SR` is the system's `M+-135` backs, weight 1.0).
 ///
@@ -135,7 +153,7 @@ pub fn channel_weights(map: &ChannelMap) -> Result<ChannelWeights, ChannelWeight
             system
                 .direction(speaker)
                 .or_else(|| speaker.counterpart().and_then(|c| system.direction(c)))
-                .map(ChannelWeight::of)
+                .map(ChannelWeight::from)
                 .ok_or(unplaced)
         })
         .collect::<Result<Box<[_]>, _>>()?;

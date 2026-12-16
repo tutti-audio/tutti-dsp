@@ -186,6 +186,25 @@ fn a_non_finite_sample_does_not_latch() {
     });
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()), "the bell recovers");
+
+    // The block after a block that held one reads as a fresh band does, bit for bit.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let run = |e: &mut DynamicEq<f32>, input: &[f32]| {
+            render(ChannelCount::MONO, input, usize::MAX, |_, b| {
+                e.process(b.input(), b).unwrap()
+            })
+        };
+        let c = controls(DynamicMode::Downward, -20.0, 4.0);
+        let mut hit = eq::<f32>(&c);
+        let mut zeros = vec![0.0f32; 64];
+        zeros[5] = bad;
+        run(&mut hit, &zeros);
+        let next: Vec<f32> = noise(64, 9).iter().map(|&x| 0.5 * x as f32).collect();
+        let after = run(&mut hit, &next);
+        let mut fresh = eq::<f32>(&c);
+        assert_eq!(after, run(&mut fresh, &next), "{bad}");
+        assert!(after.iter().any(|&y| y != 0.0));
+    }
 }
 
 /// Controls that cannot run are refused by name and change nothing; the interval is 1 to 64 frames;
@@ -235,4 +254,83 @@ fn what_cannot_run_is_refused() {
     ));
     assert_eq!(out, [7.0; 16]);
     assert_eq!(e.latency(), Latency::ZERO);
+}
+
+/// `tail_at(c)` is the `tail()` of a band that took `c`, over centres, qualities and ranges, in both
+/// floats; a longer ring-out (a lower centre, a higher `Q`, more range) is a longer tail; a control
+/// `retarget` refuses has the tail `Unknown`; and asking changes nothing.
+#[test]
+fn tail_at_is_the_tail_after_the_controls_are_taken() {
+    let probe = eq::<f32>(&controls(DynamicMode::Downward, -20.0, 4.0));
+    let mut previous = 0;
+    for centre in [4_000.0, 1_000.0, 250.0, 60.0] {
+        let c = DynamicEqControls {
+            centre: Hz::new(centre),
+            ..controls(DynamicMode::Downward, -20.0, 4.0)
+        };
+        let asked = probe.tail_at(&c);
+        let mut taken = eq::<f32>(&c);
+        assert_eq!(taken.tail(), asked, "centre {centre}");
+        assert_eq!(eq::<f64>(&c).tail(), probe_f64().tail_at(&c));
+        let Tail::Finite(frames) = asked else {
+            panic!("a finite tail at {centre} Hz")
+        };
+        assert!(frames.get() > previous, "{centre} Hz: {frames:?}");
+        previous = frames.get();
+        taken.reset();
+    }
+    let wide = DynamicEqControls {
+        range: Db::new(24.0),
+        ..controls(DynamicMode::Downward, -20.0, 4.0)
+    };
+    let narrow = DynamicEqControls {
+        range: Db::new(6.0),
+        ..wide
+    };
+    assert_ne!(probe.tail_at(&wide), probe.tail_at(&narrow));
+    for bad in [
+        DynamicEqControls {
+            range: Db::new(101.0),
+            ..wide
+        },
+        DynamicEqControls {
+            range: Db::new(f64::NAN),
+            ..wide
+        },
+        DynamicEqControls {
+            centre: Hz::new(30_000.0),
+            ..wide
+        },
+    ] {
+        assert_eq!(probe.tail_at(&bad), Tail::Unknown, "{bad:?}");
+    }
+}
+
+fn probe_f64() -> DynamicEq<f64> {
+    eq::<f64>(&controls(DynamicMode::Downward, -20.0, 4.0))
+}
+
+/// The detector's mean square is smoothed over eight periods of the centre: a sine at the centre
+/// that starts at frame 0 reads `A sqrt(1 - e^(-t / tau))` after `t`, `tau` eight periods, so after
+/// one `tau` (384 frames at 1 kHz and 48 kHz) the level is 1.99 dB under the sine's. A window of
+/// four periods reads 0.63 dB under there. With an infinite ratio, a floor of -100 dB and a range of
+/// 100 dB the band's gain is minus the level over the floor, instantly.
+#[test]
+fn the_detector_averages_over_eight_periods_of_the_centre() {
+    let mut e = eq::<f64>(&DynamicEqControls {
+        threshold: Db::new(-100.0),
+        ratio: CompressionRatio::new(f64::INFINITY),
+        times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
+        range: Db::new(100.0),
+        ..controls(DynamicMode::Downward, -100.0, 4.0)
+    });
+    let a = amp(-20.0);
+    let input: Vec<f64> = sine(384, Hz::new(1_000.0), RATE)
+        .iter()
+        .map(|&x| a * x)
+        .collect();
+    run(&mut e, &input);
+    let level = -e.gain().get() - 100.0;
+    let want = -20.0 + 10.0 * (1.0 - (-1.0f64).exp()).log10();
+    assert!((level - want).abs() < 0.35, "{level} dB against {want} dB");
 }

@@ -78,12 +78,12 @@ impl Default for EnvelopeFilterControls {
 /// The cutoff is `base * 2^(depth * level / 12)`, limited between 1 Hz and 0.998 of Nyquist. The filter
 /// is a state-variable section ([`Svf`]), which is safe under a moving cutoff where a direct form can
 /// diverge (see [`Filter`]); the cutoff is designed every `interval` frames and the coefficients ramp
-/// between the designs, so any cut of the stream into blocks renders the same bits. The level is of
-/// the input, so there is no feedback.
+/// between the designs, so the output is the same however the signal is split into blocks. The level
+/// is of the input, so there is no feedback.
 ///
 /// There is no latency; the tail is the longest ring-out of the filter over the cutoffs it can reach.
 /// A NaN or an infinity in the signal resets the filter's channel after the block that had it; in the
-/// level it reads as quiet or as full scale.
+/// level it reads as quiet.
 ///
 /// # Examples
 ///
@@ -94,16 +94,19 @@ impl Default for EnvelopeFilterControls {
 ///
 /// let mut wah = EnvelopeFilter::<f32>::new(
 ///     ChannelCount::MONO,
-///     FilterResponse::LowPass,
 ///     SampleRate::HZ_48000,
+///     FilterResponse::LowPass,
 ///     Samples::new(16),
 /// )
 /// .unwrap();
 /// wah.retarget(&EnvelopeFilterControls::default()).unwrap();
-/// let input = [0.5f32; 64];
-/// let mut output = [0.0f32; 64];
+/// // A constant 0.5 is the lowest frequency there is: a low-pass passes it whatever its cutoff, and
+/// // the output settles at it.
+/// let input = vec![0.5f32; 960];
+/// let mut output = vec![0.0f32; 960];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 /// wah.process(&mut block).unwrap();
+/// assert!((output[959] - 0.5).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]
 pub struct EnvelopeFilter<F: Float + Lerp> {
@@ -119,17 +122,17 @@ pub struct EnvelopeFilter<F: Float + Lerp> {
 }
 
 impl<F: Float + Lerp> EnvelopeFilter<F> {
-    /// A filter of `width` channels and `response` at `rate`, at [`EnvelopeFilterControls::default`],
+    /// A filter of `width` channels at `rate` and `response`, at [`EnvelopeFilterControls::default`],
     /// whose cutoff is designed every `interval` frames (16 is a good figure) and ramped between.
-    /// Allocates: build it on the control side.
+    /// Allocates. Do not call it from the audio thread.
     ///
     /// # Errors
     ///
     /// [`ControlsError::OutOfRange`] for an interval of 0 or one over 64 frames.
     pub fn new(
         width: ChannelCount,
-        response: FilterResponse,
         rate: SampleRate,
+        response: FilterResponse,
         interval: Samples,
     ) -> Result<Self, ControlsError> {
         within(
@@ -162,20 +165,44 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
         self.filter.width()
     }
 
-    /// The cutoff for a level `level` (0 to 1), in Hz.
-    fn cutoff_at(&self, level: F) -> Hz {
-        let ratio = (self.controls.depth * level.into()).to_pitch_ratio();
-        (self.controls.base * ratio).clamp(Hz::new(1.0), self.rate.nyquist_scaled(NYQUIST_MARGIN))
+    /// The cutoff of `controls` for a level `level` (0 to 1), in Hz.
+    fn cutoff_at(&self, controls: &EnvelopeFilterControls, level: F) -> Hz {
+        let ratio = (controls.depth * level.into()).to_pitch_ratio();
+        (controls.base * ratio).clamp(Hz::new(1.0), self.rate.nyquist_scaled(NYQUIST_MARGIN))
+    }
+
+    /// The filter's design for `controls` at `level`.
+    fn design_for(
+        &self,
+        controls: &EnvelopeFilterControls,
+        level: F,
+    ) -> Result<SvfCoefficients<F>, DesignError> {
+        self.response
+            .design::<F>(self.cutoff_at(controls, level), controls.q, self.rate)
+            .map(SvfCoefficients::from)
     }
 
     /// The filter's design at `level`.
     fn design(&self, level: F) -> SvfCoefficients<F> {
         // The cutoff is limited to the rate's range, and `Q` is range-checked.
-        let svf = self
-            .response
-            .design::<F>(self.cutoff_at(level), self.controls.q, self.rate);
+        let svf = self.design_for(&self.controls, level);
         debug_assert!(svf.is_ok());
-        svf.map_or(SvfCoefficients::IDENTITY, SvfCoefficients::from)
+        svf.unwrap_or(SvfCoefficients::IDENTITY)
+    }
+
+    /// Checks `controls` as [`retarget`](Self::retarget) does, changing nothing.
+    fn check(&self, controls: &EnvelopeFilterControls) -> Result<(), ControlsError> {
+        let max = EnvelopeFilterControls::MAX_DEPTH.get();
+        within(
+            "depth",
+            controls.depth.get(),
+            -max,
+            max,
+            "within 120 semitones either way",
+        )?;
+        self.response
+            .design::<f64>(controls.base, controls.q, self.rate)?;
+        Ok(())
     }
 
     /// Back to silence: the level at 0, the state empty, the filter at the base cutoff. No allocation.
@@ -186,7 +213,8 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
         self.jump_to_target();
     }
 
-    /// Rests the filter on the cutoff of the current level now, so a first design sounds whole.
+    /// Sets the filter to the cutoff of the current level at once, so the first block starts there
+    /// and not from the default.
     pub fn jump_to_target(&mut self) {
         self.filter.retarget(self.design(self.level.get()));
         self.filter.jump_to_target();
@@ -200,16 +228,7 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
     /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a depth that is not finite or
     /// is past 120 semitones either way. Nothing changes then.
     pub fn retarget(&mut self, controls: &EnvelopeFilterControls) -> Result<(), ControlsError> {
-        let max = EnvelopeFilterControls::MAX_DEPTH.get();
-        within(
-            "depth",
-            controls.depth.get(),
-            -max,
-            max,
-            "within 120 semitones either way",
-        )?;
-        self.response
-            .design::<f64>(controls.base, controls.q, self.rate)?;
+        self.check(controls)?;
         self.controls = *controls;
         self.follower = Follower::new(controls.times, self.rate);
         Ok(())
@@ -226,9 +245,46 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
     /// toward the cutoff the level then sets).
     #[must_use]
     pub fn tail(&self) -> Tail {
-        self.design(F::ZERO)
-            .tail(TAIL_FLOOR)
-            .max(self.design(F::ONE).tail(TAIL_FLOOR))
+        self.tail_for(&self.controls)
+    }
+
+    /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
+    /// filter: the longest ring-out over the cutoffs `controls` can reach. [`Tail::Unknown`] for
+    /// controls that [`retarget`](Self::retarget) would refuse.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let mut wah = EnvelopeFilter::<f32>::new(
+    ///     ChannelCount::MONO,
+    ///     SampleRate::HZ_48000,
+    ///     FilterResponse::LowPass,
+    ///     Samples::new(16),
+    /// )?;
+    /// let low = EnvelopeFilterControls { base: Hz::new(50.0), ..EnvelopeFilterControls::default() };
+    /// let asked = wah.tail_at(&low);
+    /// wah.retarget(&low)?;
+    /// assert_eq!(wah.tail(), asked);
+    /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, controls: &EnvelopeFilterControls) -> Tail {
+        self.tail_for(controls)
+    }
+
+    fn tail_for(&self, controls: &EnvelopeFilterControls) -> Tail {
+        if self.check(controls).is_err() {
+            return Tail::Unknown;
+        }
+        let at = |level: F| {
+            self.design_for(controls, level)
+                .map_or(Tail::Unknown, |design| design.tail(TAIL_FLOOR))
+        };
+        at(F::ZERO).max(at(F::ONE))
     }
 
     /// Runs the block's input into its output through the filter, the cutoff following the level of
@@ -242,7 +298,7 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
         let width = self.filter.width();
         block.check_channels(width, width)?;
         let frames = block.frames().get();
-        let (input, mut output) = block.split();
+        let input = block.input();
         let mut levels = [F::ZERO; CHUNK];
         let mut start = 0;
         while start < frames {
@@ -256,12 +312,8 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
             for l in levels.iter() {
                 self.follower.step(&mut self.level, l.min(F::ONE));
             }
-            let mut part = Block::new(input.slice(start..end), output.slice_mut(start..end));
-            debug_assert!(part.is_ok(), "both slices are `n` frames of the block");
-            if let Ok(part) = &mut part {
-                let ran = self.filter.process(part);
-                debug_assert!(ran.is_ok(), "the slices are the filter's width");
-            }
+            let ran = self.filter.process(&mut block.slice_mut(start..end));
+            debug_assert!(ran.is_ok(), "the slice is the filter's width");
             self.phase = (self.phase + n) % self.interval;
             start = end;
         }

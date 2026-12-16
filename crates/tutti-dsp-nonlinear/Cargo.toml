@@ -29,8 +29,8 @@ tutti-dsp-section.workspace = true
 tutti-dsp-fir.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to.
 tutti-dsp-lti.workspace = true
-# `tan`, `pow`, `ceil` and `cbrt` of the designs, pure Rust so a result does not depend on the
-# platform's C math library.
+# `cbrt` of the antialiasing guard, which `Real` has no form of; pure Rust so a result does not
+# depend on the platform's C math library.
 libm.workspace = true
 
 [dev-dependencies]

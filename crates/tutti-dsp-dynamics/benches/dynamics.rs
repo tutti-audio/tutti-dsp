@@ -72,7 +72,7 @@ fn processors(c: &mut Criterion) {
     });
 
     let lookahead = Lookahead::new(Seconds::new(0.002)).unwrap();
-    let mut sample = Limiter::<f32>::new(ChannelCount::STEREO, lookahead, RATE);
+    let mut sample = Limiter::<f32>::new(ChannelCount::STEREO, RATE, lookahead);
     sample.retarget(&LimiterControls::DEFAULT).unwrap();
     group.bench_function("limiter_sample_peak", |b| {
         b.iter(|| {
@@ -83,7 +83,7 @@ fn processors(c: &mut Criterion) {
             );
         });
     });
-    let mut exact = Limiter::<f32>::true_peak(ChannelCount::STEREO, lookahead, RATE).unwrap();
+    let mut exact = Limiter::<f32>::true_peak(ChannelCount::STEREO, RATE, lookahead).unwrap();
     exact.retarget(&LimiterControls::DEFAULT).unwrap();
     group.bench_function("limiter_true_peak", |b| {
         b.iter(|| {
@@ -117,8 +117,8 @@ fn processors(c: &mut Criterion) {
 
     let mut wah = EnvelopeFilter::<f32>::new(
         ChannelCount::STEREO,
-        FilterResponse::LowPass,
         RATE,
+        FilterResponse::LowPass,
         Samples::new(16),
     )
     .unwrap();

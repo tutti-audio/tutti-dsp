@@ -122,7 +122,7 @@ fn a_band_compresses_its_own_band() {
         db(gain),
         -reduction
     );
-    let reading = m.take_reading();
+    let reading = m.take_deepest();
     assert!((reading.band(0).unwrap().get() - reduction).abs() < 0.1);
     assert!(
         reading.band(1).unwrap().get() < 0.01,
@@ -130,6 +130,17 @@ fn a_band_compresses_its_own_band() {
     );
     assert_eq!(reading.band(2), None);
     assert_eq!(reading.iter().len(), 2);
+    // `for` takes the reduction of each band, lowest first, and from either end.
+    let from_the_top: Vec<Db> = reading.iter().rev().collect();
+    let mut from_the_bottom = Vec::new();
+    for reduction in &reading {
+        from_the_bottom.push(reduction);
+    }
+    assert_eq!(
+        from_the_bottom,
+        [reading.band(0).unwrap(), reading.band(1).unwrap()]
+    );
+    assert_eq!(from_the_top, [from_the_bottom[1], from_the_bottom[0]]);
 
     // A tone in the high band is not reduced by the low band's compressor.
     let mut high = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
@@ -171,7 +182,7 @@ fn a_band_reads_its_own_threshold_signal() {
             }
             m.process(s, b).unwrap()
         });
-        m.take_reading()
+        m.take_deepest()
     };
     let w = (PI * 100.0 / 48_000.0).tan() / (PI * 1_000.0 / 48_000.0).tan();
     let low_level = 20.0 * (a / (1.0 + w.powi(4))).log10();
@@ -372,6 +383,24 @@ fn a_non_finite_sample_does_not_latch() {
     });
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()));
+
+    // The block after a block that held one reads as a fresh multiband does, bit for bit.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let run = |m: &mut Multiband<f32>, input: &[f32]| {
+            render(ChannelCount::MONO, input, usize::MAX, |_, b| {
+                m.process(MultibandSignals::default(), b).unwrap()
+            })
+        };
+        let mut hit = multiband::<f32>(ChannelCount::MONO, &[500.0, 5_000.0]);
+        let mut zeros = vec![0.0f32; 64];
+        zeros[5] = bad;
+        run(&mut hit, &zeros);
+        let next: Vec<f32> = noise(64, 9).iter().map(|&x| 0.5 * x as f32).collect();
+        let after = run(&mut hit, &next);
+        let mut fresh = multiband::<f32>(ChannelCount::MONO, &[500.0, 5_000.0]);
+        assert_eq!(after, run(&mut fresh, &next), "{bad}");
+        assert!(after.iter().any(|&y| y != 0.0));
+    }
 }
 
 /// Controls that cannot run are refused by name, the band named, and change nothing; splits of
@@ -431,4 +460,54 @@ fn what_cannot_run_is_refused() {
         ),
         Err(CrossoverError::Channels { .. })
     ));
+}
+
+/// `tail_at(c)` is the `tail()` of a multiband that took `c`, for splits that give a shorter and a
+/// longer ring-out; asking changes nothing.
+#[test]
+fn tail_at_is_the_tail_after_the_controls_are_taken() {
+    let probe = multiband::<f32>(ChannelCount::MONO, &[4_000.0]);
+    let before = probe.tail();
+    let mut previous = 0;
+    for split in [2_000.0, 500.0, 100.0, 40.0] {
+        let c = MultibandControls::new(design(&[split]));
+        let asked = probe.tail_at(&c);
+        let mut taken = multiband::<f32>(ChannelCount::MONO, &[4_000.0]);
+        taken.retarget(&c).unwrap();
+        assert_eq!(taken.tail(), asked, "split {split}");
+        let Tail::Finite(frames) = asked else {
+            panic!("a finite tail");
+        };
+        assert!(frames.get() > previous, "split {split}");
+        previous = frames.get();
+    }
+    assert_eq!(probe.tail(), before);
+}
+
+/// The bypass and solo ramps are the ramp's own business: controls sent again every block do not
+/// restart them, and a refused set leaves them where they were, so the render is the one of a single
+/// retarget.
+#[test]
+fn repeated_or_refused_controls_leave_the_ramps_alone() {
+    let d = design(&[1_000.0]);
+    let mut controls = MultibandControls::new(d);
+    controls.bands[0] = band(-40.0, 4.0);
+    controls.bands[1].solo = true;
+    let mut bad = controls;
+    bad.bands[0].compressor.threshold = Db::new(f64::NAN);
+    let input: Vec<f32> = noise(2_000, 7).iter().map(|&x| 0.5 * x as f32).collect();
+    let once = {
+        let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP).unwrap();
+        m.retarget(&controls).unwrap();
+        render(ChannelCount::MONO, &input, 100, |_, b| {
+            m.process(MultibandSignals::default(), b).unwrap()
+        })
+    };
+    let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP).unwrap();
+    let again = render(ChannelCount::MONO, &input, 100, |_, b| {
+        m.retarget(&controls).unwrap();
+        assert!(m.retarget(&bad).is_err());
+        m.process(MultibandSignals::default(), b).unwrap()
+    });
+    assert_eq!(again, once);
 }

@@ -1,4 +1,5 @@
-//! [`LoudnessMeter`], the loudness of ITU-R BS.1770: momentary, short-term and gated integrated.
+//! [`LoudnessMeter`], the gated loudness of ITU-R BS.1770 and the momentary and short-term windows of
+//! EBU R128.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -21,6 +22,9 @@ const BLOCK_HOPS: usize = 4;
 /// The hops in the short-term window: 3 s of 100 ms.
 pub(crate) const SHORT_TERM_HOPS: usize = 30;
 
+/// The longest history the integrated measurement keeps: a day, 864 000 blocks of 8 bytes.
+const MAX_HISTORY: Seconds = Seconds::new(86_400.0);
+
 /// The absolute gate, in LKFS (eq. 6).
 const ABSOLUTE_GATE: f64 = -70.0;
 
@@ -34,20 +38,21 @@ const RELATIVE_GATE: f64 = 10.0;
 /// steps of 100 ms (75% overlap), is summed over the channels with their weights `G`, and a block's
 /// loudness is `-0.691 + 10 log10 (sum G z)` LKFS (eq. 2 to 4). The loudness of a signal is then:
 ///
-/// - [`momentary`](Self::momentary): the last gating block, 400 ms;
-/// - [`short_term`](Self::short_term): the last 3 s;
-/// - [`integrated`](Self::integrated): the gated loudness of everything since the start (eq. 5 to
-///   7): the blocks over an absolute gate of -70 LKFS, then those within 10 LU of their own
-///   loudness.
+/// - [`integrated`](Self::integrated): the gated loudness of everything since the start (BS.1770-5,
+///   eq. 5 to 7): the blocks over an absolute gate of -70 LKFS, then those within 10 LU of their own
+///   loudness;
+/// - [`momentary`](Self::momentary): the last gating block, 400 ms, and
+///   [`short_term`](Self::short_term): the last 3 s. BS.1770-5 defines neither; the two windows are
+///   those of EBU R128, which this crate has not read.
 ///
 /// A 997 Hz sine at 0 dBFS in one channel reads -3.01 LKFS (Annex 1), and the same sine in both
 /// channels of a stereo pair reads 3.01 LKFS more: each channel's power is summed.
 ///
 /// The integrated measurement keeps the power of each gating block, one every 100 ms, in a store
-/// whose length is fixed when the meter is built; blocks past it are counted
-/// ([`dropped_blocks`](Self::dropped_blocks)) and not measured. A frame whose K-weighted value is not
-/// finite counts for nothing, and the weighting's state of that channel resets after the call, so a
-/// NaN is heard for at most one call.
+/// whose length is fixed when the meter is built, for at most a day of signal; blocks past it are
+/// counted ([`dropped_blocks`](Self::dropped_blocks)) and not measured. A frame whose K-weighted
+/// value is not finite counts for nothing, and the weighting's state of that channel resets after
+/// the call, so a NaN shows in the reading for at most one call.
 ///
 /// # Examples
 ///
@@ -60,12 +65,15 @@ const RELATIVE_GATE: f64 = 10.0;
 /// let weights = ChannelWeights::new([ChannelWeight::Unity]).unwrap();
 /// let mut meter = LoudnessMeter::<f32>::new(rate, &weights, Seconds::new(60.0)).unwrap();
 ///
-/// // One second of a 997 Hz sine at full scale in one channel.
-/// let sine: Vec<f32> = (0..48_000)
+/// // Three seconds of a 997 Hz sine at full scale in one channel.
+/// let sine: Vec<f32> = (0..144_000)
 ///     .map(|n| (core::f64::consts::TAU * 997.0 * f64::from(n) / 48_000.0).sin() as f32)
 ///     .collect();
+/// assert_eq!(meter.momentary(), None); // nothing has been measured yet
 /// meter.process(&Planes::mono(&sine)).unwrap();
 /// assert!((meter.momentary().unwrap().get() + 3.01).abs() < 0.01);
+/// assert!((meter.short_term().unwrap().get() + 3.01).abs() < 0.01);
+/// assert!((meter.integrated().unwrap().get() + 3.01).abs() < 0.01);
 /// ```
 #[derive(Clone, Debug)]
 pub struct LoudnessMeter<F: Float> {
@@ -178,12 +186,15 @@ fn loudness(power: f64) -> Db {
 
 impl<F: Float + Lerp> LoudnessMeter<F> {
     /// A meter at `rate` over the channels of `weights`, keeping the gating blocks of `history` of
-    /// signal for the integrated measurement (one block per 100 ms; 0 keeps none). Allocates: build
-    /// it on the control side.
+    /// signal for the integrated measurement: the longest signal it can cover, one block stored per
+    /// 100 ms, at most a day, and 0 keeps none. Once the store is full further blocks are counted
+    /// in [`dropped_blocks`](Self::dropped_blocks) and left out. Allocates. Do not call it from the
+    /// audio thread.
     ///
     /// # Errors
     ///
-    /// [`DesignError`] when `rate` has no K-weighting (under 3.4 kHz).
+    /// [`DesignError`] when `rate` is too low for the K-weighting's shelf: its corner, 1.68 kHz, must
+    /// be under half the rate, so rates under about 3.4 kHz are refused.
     pub fn new(
         rate: SampleRate,
         weights: &ChannelWeights,
@@ -198,7 +209,7 @@ impl<F: Float + Lerp> LoudnessMeter<F> {
             .collect();
         let window = HopWindow::new(rate);
         let hop_seconds = window.hop as f64 / rate.get();
-        let capacity = (history.get().max(0.0) / hop_seconds).min(1.0e9) as usize;
+        let capacity = (history.get().clamp(0.0, MAX_HISTORY.get()) / hop_seconds) as usize;
         Ok(Self {
             states: vec![SectionStates::default(); weights.len()].into_boxed_slice(),
             weights,
@@ -225,8 +236,9 @@ impl<F: Float + Lerp> LoudnessMeter<F> {
         self.dropped = 0;
     }
 
-    /// The gating blocks that did not fit the integrated store since the start, and so are not in
-    /// [`integrated`](Self::integrated).
+    /// The gating blocks that did not fit the integrated store since the start (or the last
+    /// [`reset`](Self::reset), which clears the count), and so are not in
+    /// [`integrated`](Self::integrated). A plain count of blocks, not a count of lost events.
     #[must_use]
     pub fn dropped_blocks(&self) -> usize {
         self.dropped
@@ -310,6 +322,10 @@ impl<F: Float + Lerp> LoudnessMeter<F> {
     /// The gated integrated loudness in LKFS of every gating block stored (BS.1770-5, eq. 5 to 7):
     /// the blocks over -70 LKFS, then those over the relative gate 10 LU under the loudness of the
     /// first set. `None` when no block is over the absolute gate.
+    ///
+    /// The work is a pass over every block stored, so it is bounded by the `history` the meter was
+    /// built with (about 390 microseconds for an hour of blocks, 9.6 ms for a day). It allocates
+    /// nothing, but it is a call for a display, not for each audio block.
     #[must_use]
     pub fn integrated(&self) -> Option<Db> {
         let blocks = &self.blocks[..self.recorded];

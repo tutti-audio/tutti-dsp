@@ -15,8 +15,8 @@
 //! - `x >= 1`: the first terms of the large-`x` series `omega = x - ln x + ln x / x + ...`;
 //!   its relative error is at most 8% at `x = 1.5` (largest on `1..=3`) and falls as `(ln x / x)^2`.
 //!   At `x = 1` it is exactly 1.
-//! - `x < 1`: Barry et al.'s approximation `W(t) ~ L (1 - ln(1 + L) / (2 + L))`, `L = ln(1 + t)`,
-//!   at `t = e^x`, within 2% relative error for `t` in `0..=e`.
+//! - `x < 1`: the approximation `W(t) ~ L (1 - ln(1 + L) / (2 + L))`, `L = ln(1 + t)`, at
+//!   `t = e^x`, within 2% relative error for `t` in `0..=e`.
 //! - `e^x <= eps / 2`: `omega = e^x (1 - e^x + ...)` is `e^x` to the float's rounding, so it is
 //!   returned as it is (and an `x` too negative for `e^x` returns 0).
 //!
@@ -35,11 +35,30 @@ use tutti_units::Real;
 /// relative error (8%) to below the resolution of `f64`.
 const FRITSCH: usize = 2;
 
-/// `omega(x)` in the float `F`, after Lawrence, Corless and Jeffrey (2012).
+/// The Wright omega function: the real `w` with `w + ln w = x`.
 ///
-/// `omega(1) = 1`, `omega(0) = W(1) = 0.567143290409783873...`, `omega(x) ~ e^x` as `x`
-/// goes to minus infinity and `omega(x) ~ x - ln x` as it goes to infinity. NaN gives NaN,
-/// minus infinity 0 and infinity infinity. No allocation.
+/// For real `x` this is `W0(e^x)`, the principal branch of the Lambert W function, but it is
+/// computed without forming `e^x`, so it stays finite wherever the result is. It solves a linear
+/// term against an exponential in closed form: for `a` and `b` of the same sign (`b / a > 0`),
+/// `a u + b e^u = q` has the solution `u = q / a - wright_omega(q / a + ln(b / a))`.
+///
+/// The result satisfies `|w + ln w - x| <= 4 eps max(1, |x|)` for `eps` the float's epsilon
+/// (measured 1.5 eps at `f64` and 1.3 at `f32`). `wright_omega(1) = 1`, `wright_omega(0) =
+/// 0.567143290409783873...`, `omega(x) ~ e^x` as `x` goes to minus infinity and `omega(x) ~ x - ln
+/// x` as it goes to infinity. NaN gives NaN, minus infinity 0 and infinity infinity. The method is
+/// after Lawrence, Corless and Jeffrey (2012), restricted to the real line. No allocation.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_nonlinear::wright_omega;
+///
+/// // 1 + ln 1 = 1.
+/// assert!((wright_omega(1.0f64) - 1.0).abs() < 1e-15);
+/// // `u + 2 e^u = 3` solves to `3 - omega(3 + ln 2)`.
+/// let u = 3.0 - wright_omega(3.0 + 2f64.ln());
+/// assert!((u + 2.0 * u.exp() - 3.0).abs() < 1e-14);
+/// ```
 #[inline]
 #[must_use]
 pub fn wright_omega<F: Real>(x: F) -> F {

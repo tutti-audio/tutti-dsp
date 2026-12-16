@@ -141,21 +141,25 @@ impl CompressorCurve {
     }
 }
 
-/// The limiter's static curve: the gain for a peak, from a threshold and a ceiling, fixed across a
-/// block.
+/// The static gain of a limiter: the gain applied to a signal with a given peak, from a threshold and
+/// a ceiling. The curve is this crate's own design, not a textbook's.
 ///
-/// The threshold drives the input. With `drive = ceiling - threshold` (a gain, in dB a difference)
-/// the gain at a peak is `min(drive, ceiling / peak)`, so the output peak is `min(peak * drive,
-/// ceiling)`: a signal under the threshold is moved by the drive (a boost when the ceiling is
-/// above the threshold, a cut when below), and a louder one stops at the ceiling. The two
-/// pieces meet at `peak == threshold`, so the curve is continuous and monotonic whatever the
-/// ordering of the ceiling and the threshold.
+/// A peak at or under the threshold gets a fixed gain of `ceiling - threshold` in dB, a boost when
+/// the ceiling is above the threshold and a cut when below. A louder peak gets the gain that takes
+/// it exactly to the ceiling, `ceiling / peak`. In all, the gain at a peak is
+/// `min(drive, ceiling / peak)` with `drive = ceiling - threshold`, so the output peak is
+/// `min(peak * drive, ceiling)`. The two parts meet at the threshold, so the curve is continuous
+/// and monotonic whatever the ordering of the ceiling and the threshold.
 ///
 /// To keep every gain finite in `f32`, the narrowest float a processor runs in, the figures are
-/// limited: the gap `ceiling - threshold` to 760 dB, the threshold's amplitude to at least
-/// `f32::MIN_POSITIVE`, the ceiling's to at most 1e37 and to `f32::MAX` times the threshold's.
-/// None of this moves a curve whose ceiling is under 740 dB and no more than about 770 dB over its
-/// threshold.
+/// limited:
+///
+/// - the gap `ceiling - threshold` to 760 dB;
+/// - the threshold's amplitude to at least `f32::MIN_POSITIVE`;
+/// - the ceiling's amplitude to at most 1e37 and to `f32::MAX` times the threshold's.
+///
+/// A curve whose ceiling is under 740 dB and no more than about 770 dB over its threshold is not
+/// moved by these limits.
 ///
 /// # Examples
 ///
@@ -163,10 +167,12 @@ impl CompressorCurve {
 /// use tutti_dsp_dynamics::LimiterCurve;
 /// use tutti_units::{Amplitude, Db};
 ///
-/// let curve = LimiterCurve::new(Db::new(-6.0), Db::new(0.0));
+/// let curve = LimiterCurve::new(Db::new(-6.0), Db::new(0.0))?;
 /// // A peak over the threshold is brought to the ceiling, 0 dB.
 /// let peak = Amplitude::new(2.0).unwrap();
 /// assert!((curve.gain(peak).get() * peak.get() - 1.0).abs() < 1e-12);
+/// assert!(LimiterCurve::new(Db::new(f64::NAN), Db::new(0.0)).is_err());
+/// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LimiterCurve {
@@ -182,11 +188,16 @@ impl LimiterCurve {
     const MAX_GAP: f64 = 760.0;
     const MAX_OVER: f64 = 1.0e37;
 
-    /// The curve for `threshold` and `ceiling`. A NaN reads as 0 dB.
-    #[must_use]
-    pub fn new(threshold: Db, ceiling: Db) -> Self {
-        let zero = |db: Db| if db.get().is_nan() { 0.0 } else { db.get() };
-        let (threshold, ceiling) = (zero(threshold), zero(ceiling));
+    /// The curve for `threshold` and `ceiling`.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlsError::NotFinite`] for a threshold or a ceiling that is not finite.
+    pub fn new(threshold: Db, ceiling: Db) -> Result<Self, ControlsError> {
+        let (threshold, ceiling) = (
+            finite("threshold", threshold.get())?,
+            finite("ceiling", ceiling.get())?,
+        );
         let amplitude = |db: f64| Db::new(db).to_amplitude().get();
         let gap = (ceiling - threshold).min(Self::MAX_GAP);
         let threshold_lin = amplitude(threshold).max(f64::from(f32::MIN_POSITIVE));
@@ -195,11 +206,11 @@ impl LimiterCurve {
         let over = amplitude(ceiling)
             .min(Self::MAX_OVER)
             .min(threshold_lin * f64::from(f32::MAX));
-        Self {
+        Ok(Self {
             threshold: threshold_lin,
             over,
             below: amplitude(gap).min(over / threshold_lin),
-        }
+        })
     }
 
     /// The gain for a peak amplitude. It divides by `peak` only when `peak` is over the threshold,

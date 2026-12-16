@@ -6,10 +6,16 @@ use tutti_units::{Latency, Samples, Tail};
 
 use crate::Curve;
 
-/// The order of antiderivative antialiasing (ADAA) a [`Waveshaper`](crate::Waveshaper) shapes
-/// with (Parker, Zavalishin and Le Bivic, "Reducing the aliasing of nonlinear waveshaping using
-/// continuous-time convolution", DAFx 2016; Zavalishin 6.13 "Antialiasing of waveshaping" is the
-/// book's section on the aliasing of a waveshaper).
+/// How a [`Waveshaper`](crate::Waveshaper) reduces aliasing: not at all, or by antiderivative
+/// antialiasing (ADAA) of the first or second order.
+///
+/// A curve that bends a signal makes harmonics above half the sample rate that fold back as
+/// aliasing. ADAA replaces the curve at a sample with its average over the stretch between this
+/// input and the previous one (first order) or the last two (second order). A higher order aliases
+/// less and delays and rings a little more. See Parker, Zavalishin and Le Bivic, "Reducing the
+/// aliasing of nonlinear waveshaping using continuous-time convolution", DAFx 2016; Zavalishin 6.13
+/// "Antialiasing of waveshaping" is the book's section on the aliasing of a waveshaper, and this
+/// crate has not checked that it gives the antiderivative form.
 ///
 /// With `F1` the antiderivative of the curve `g` and `F2` that of `F1`, **first-order** ADAA
 /// outputs, from the input `x` and the one before it `x'`, `(F1(x) - F1(x')) / (x - x')`: the mean
@@ -25,12 +31,14 @@ use crate::Curve;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[non_exhaustive]
 pub enum Antialiasing {
-    /// The curve at each sample.
+    /// The curve at each sample: no delay, no ring-out, and the most aliasing.
     #[default]
     Off,
-    /// The mean of the curve over the segment between two inputs.
+    /// The mean of the curve over the segment between two inputs: half a frame of delay and one
+    /// frame of ring-out.
     FirstOrder,
-    /// The second-order form over three inputs, of the curves of [`SecondOrderCurve`].
+    /// The second-order form over three inputs, of the curves of [`SecondOrderCurve`]: a whole
+    /// frame of delay and two of ring-out, and the least aliasing.
     SecondOrder,
 }
 
@@ -46,9 +54,9 @@ impl Antialiasing {
     }
 
     /// The delay, in whole frames of the signal, of a waveshaper running at `factor` times the
-    /// signal's rate (`None`: at the signal's own rate), rounded to the nearest frame, a half up:
-    /// a first-order waveshaper at the rate itself delays by half a frame, which a whole-frame
-    /// latency declares as one.
+    /// signal's rate (`None`: at the signal's own rate), rounded to the nearest frame, a half
+    /// rounding up: a first-order waveshaper at the rate itself delays by half a frame, which a
+    /// whole-frame latency reports as one.
     ///
     /// The oversampler's own latency is [`OversamplingPlan::latency`], not included.
     ///
@@ -97,7 +105,9 @@ impl Antialiasing {
 /// The curves whose antiderivative has an elementary second antiderivative: the two a
 /// [`Waveshape`] takes at the [second order](Antialiasing::SecondOrder)
 /// ([`Waveshape::second_order`]). The others' antiderivatives are elementary to the first order
-/// only: `Tanh` (`ln cosh`), `Atan`, `Crush` and `SoftCrush` (a polynomial per step).
+/// only: `Tanh` (`ln cosh`), `Atan`, `Crush` and `SoftCrush` (a polynomial per step). A [`Curve`]
+/// converts from one ([`From`]) and back when it has a second order ([`TryFrom`], the error is
+/// the curve that has none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SecondOrderCurve {
     /// [`Curve::HardClip`].
@@ -106,13 +116,24 @@ pub enum SecondOrderCurve {
     Softsign,
 }
 
-impl SecondOrderCurve {
-    /// The curve.
-    #[must_use]
-    pub const fn curve(self) -> Curve {
-        match self {
-            Self::HardClip => Curve::HardClip,
-            Self::Softsign => Curve::Softsign,
+impl From<SecondOrderCurve> for Curve {
+    fn from(curve: SecondOrderCurve) -> Self {
+        match curve {
+            SecondOrderCurve::HardClip => Curve::HardClip,
+            SecondOrderCurve::Softsign => Curve::Softsign,
+        }
+    }
+}
+
+/// The curve that has no second order, returned by [`SecondOrderCurve::try_from`].
+impl TryFrom<Curve> for SecondOrderCurve {
+    type Error = Curve;
+
+    fn try_from(curve: Curve) -> Result<Self, Curve> {
+        match curve {
+            Curve::HardClip => Ok(Self::HardClip),
+            Curve::Softsign => Ok(Self::Softsign),
+            other => Err(other),
         }
     }
 }
@@ -120,7 +141,7 @@ impl SecondOrderCurve {
 /// The curve and order of a [`Waveshaper`](crate::Waveshaper): the second order holds only a
 /// curve that has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Form {
+pub(crate) enum Form {
     Memoryless(Curve),
     FirstOrder(Curve),
     SecondOrder(SecondOrderCurve),
@@ -162,7 +183,8 @@ impl Waveshape {
         }
     }
 
-    /// The curve shaped with [`Antialiasing::FirstOrder`], which every curve has.
+    /// This shape's curve with [`Antialiasing::FirstOrder`], which every curve has, whatever order
+    /// it had.
     #[must_use]
     pub const fn first_order(self) -> Self {
         Self {
@@ -170,7 +192,7 @@ impl Waveshape {
         }
     }
 
-    /// The curve `curve` shaped with [`Antialiasing::SecondOrder`].
+    /// A shape of `curve` with [`Antialiasing::SecondOrder`].
     #[must_use]
     pub const fn second_order(curve: SecondOrderCurve) -> Self {
         Self {
@@ -178,18 +200,19 @@ impl Waveshape {
         }
     }
 
-    /// The curve.
+    /// The curve this shape applies.
     #[must_use]
-    pub const fn curve(&self) -> Curve {
+    pub const fn curve(self) -> Curve {
         match self.form {
             Form::Memoryless(curve) | Form::FirstOrder(curve) => curve,
-            Form::SecondOrder(curve) => curve.curve(),
+            Form::SecondOrder(SecondOrderCurve::HardClip) => Curve::HardClip,
+            Form::SecondOrder(SecondOrderCurve::Softsign) => Curve::Softsign,
         }
     }
 
-    /// The order it is shaped with.
+    /// The [`Antialiasing`] order this shape applies.
     #[must_use]
-    pub const fn antialiasing(&self) -> Antialiasing {
+    pub const fn antialiasing(self) -> Antialiasing {
         match self.form {
             Form::Memoryless(_) => Antialiasing::Off,
             Form::FirstOrder(_) => Antialiasing::FirstOrder,
@@ -197,11 +220,8 @@ impl Waveshape {
         }
     }
 
-    /// The second-order curve, when it is shaped with the second order.
-    pub(crate) const fn second(&self) -> Option<SecondOrderCurve> {
-        match self.form {
-            Form::SecondOrder(curve) => Some(curve),
-            _ => None,
-        }
+    /// The curve and its order together.
+    pub(crate) const fn form(self) -> Form {
+        self.form
     }
 }

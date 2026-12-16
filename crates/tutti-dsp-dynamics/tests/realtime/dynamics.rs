@@ -7,7 +7,7 @@ use tutti_dsp_dynamics::{
     Brickwall, BrickwallControls, BrickwallSignals, ChannelWeight, ChannelWeights, Compressor,
     CompressorControls, CompressorSignals, Gate, GateControls, GateSignals, KeyFilter, Leveller,
     LevellerControls, Limiter, LimiterControls, LimiterSignals, Lookahead, TransientControls,
-    TransientDetector, TransientDetectorControls, TransientShaper,
+    TransientDetector, TransientDetectorDesign, TransientShaper, TransientTime, TransientTimes,
 };
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
 
@@ -15,11 +15,20 @@ use crate::{FRAMES, block, stereo_input};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
+/// A control signal of `FRAMES` values around `db` dB, one NaN and one infinity among them.
+fn driven_db(db: f32) -> Vec<f32> {
+    let mut signal: Vec<f32> = (0..FRAMES).map(|i| db + (i % 7) as f32).collect();
+    signal[11] = f32::NAN;
+    signal[12] = f32::INFINITY;
+    signal
+}
+
 #[test]
 fn a_compressor_runs_without_allocating() {
     let mut compressor = Compressor::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(240));
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let driven = driven_db(-25.0);
     assert_no_alloc(|| {
         for round in 0..100 {
             compressor
@@ -40,7 +49,18 @@ fn a_compressor_runs_without_allocating() {
             compressor
                 .process(CompressorSignals::default(), key, &mut block)
                 .unwrap();
+            // A threshold driven per frame, with a NaN and a frame short of the block's.
+            compressor
+                .process(
+                    CompressorSignals {
+                        threshold: Some(&driven[..FRAMES - 3]),
+                    },
+                    block.input(),
+                    &mut block,
+                )
+                .unwrap();
             let _ = (
+                compressor.width(),
                 compressor.take_deepest(),
                 compressor.latency(),
                 compressor.tail(),
@@ -56,6 +76,7 @@ fn a_gate_runs_without_allocating() {
     let mut gate = Gate::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(240));
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let driven = driven_db(-25.0);
     assert_no_alloc(|| {
         for round in 0..100 {
             gate.retarget(&GateControls {
@@ -70,7 +91,15 @@ fn a_gate_runs_without_allocating() {
             let key = block.input();
             gate.process(GateSignals::default(), key, &mut block)
                 .unwrap();
-            let _ = (gate.latency(), gate.tail());
+            gate.process(
+                GateSignals {
+                    threshold: Some(&driven[..FRAMES - 3]),
+                },
+                block.input(),
+                &mut block,
+            )
+            .unwrap();
+            let _ = (gate.width(), gate.latency(), gate.tail());
         }
         gate.jump_to_target();
         gate.reset();
@@ -81,11 +110,12 @@ fn a_gate_runs_without_allocating() {
 fn a_limiter_runs_in_both_modes_without_allocating() {
     let lookahead = Lookahead::new(Seconds::new(0.002)).unwrap();
     let mut limiters = [
-        Limiter::<f32>::new(ChannelCount::STEREO, lookahead, RATE),
-        Limiter::<f32>::true_peak(ChannelCount::STEREO, lookahead, RATE).unwrap(),
+        Limiter::<f32>::new(ChannelCount::STEREO, RATE, lookahead),
+        Limiter::<f32>::true_peak(ChannelCount::STEREO, RATE, lookahead).unwrap(),
     ];
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let driven = driven_db(-9.0);
     assert_no_alloc(|| {
         for limiter in &mut limiters {
             for round in 0..100 {
@@ -100,7 +130,17 @@ fn a_limiter_runs_in_both_modes_without_allocating() {
                 limiter
                     .process(LimiterSignals::default(), &mut block)
                     .unwrap();
-                let _ = (limiter.latency(), limiter.tail());
+                // A threshold and a ceiling driven per frame, a NaN among them.
+                limiter
+                    .process(
+                        LimiterSignals {
+                            threshold: Some(&driven),
+                            ceiling: Some(&driven[..FRAMES - 3]),
+                        },
+                        &mut block,
+                    )
+                    .unwrap();
+                let _ = (limiter.width(), limiter.latency(), limiter.tail());
             }
             limiter.reset();
         }
@@ -112,6 +152,7 @@ fn a_brickwall_runs_without_allocating() {
     let mut wall = Brickwall::<f32>::new(ChannelCount::STEREO);
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let driven = driven_db(-6.0);
     assert_no_alloc(|| {
         for round in 0..100 {
             wall.retarget(&BrickwallControls {
@@ -121,20 +162,24 @@ fn a_brickwall_runs_without_allocating() {
             let mut block = block(&input, &mut output);
             wall.process(BrickwallSignals::default(), &mut block)
                 .unwrap();
+            wall.process(
+                BrickwallSignals {
+                    ceiling: Some(&driven),
+                },
+                &mut block,
+            )
+            .unwrap();
+            let _ = (wall.width(), wall.latency(), wall.tail());
         }
     });
 }
 
 #[test]
 fn a_transient_shaper_runs_without_allocating() {
-    let mut shaper = TransientShaper::<f32>::new(
-        ChannelCount::STEREO,
-        RATE,
-        Seconds::new(0.001),
-        Seconds::new(0.05),
-        Samples::new(240),
-    )
-    .unwrap();
+    let time = |t| TransientTime::new(Seconds::new(t)).unwrap();
+    let times = TransientTimes::new(time(0.001), time(0.05)).unwrap();
+    let mut shaper =
+        TransientShaper::<f32>::new(ChannelCount::STEREO, RATE, times, Samples::new(240));
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {
@@ -147,6 +192,7 @@ fn a_transient_shaper_runs_without_allocating() {
                 .unwrap();
             let mut block = block(&input, &mut output);
             shaper.process(&mut block).unwrap();
+            let _ = (shaper.width(), shaper.latency(), shaper.tail());
         }
         shaper.jump_to_target();
         shaper.reset();
@@ -170,7 +216,13 @@ fn a_leveller_runs_without_allocating() {
                 .unwrap();
             let mut block = block(&input, &mut output);
             leveller.process(&mut block).unwrap();
-            let _ = (leveller.gain(), leveller.short_term(), leveller.tail());
+            let _ = (
+                leveller.width(),
+                leveller.gain(),
+                leveller.short_term(),
+                leveller.latency(),
+                leveller.tail(),
+            );
         }
         leveller.reset();
     });
@@ -179,7 +231,7 @@ fn a_leveller_runs_without_allocating() {
 #[test]
 fn a_transient_detector_runs_without_allocating() {
     let mut detector =
-        TransientDetector::<f32>::new(RATE, &TransientDetectorControls::default()).unwrap();
+        TransientDetector::<f32>::new(RATE, &TransientDetectorDesign::default()).unwrap();
     let input = stereo_input();
     assert_no_alloc(|| {
         for _ in 0..100 {
