@@ -84,9 +84,10 @@ fn a_section_past_the_capacity_comes_back() {
     assert_eq!(series.push(one), Ok(()));
     assert_eq!(series.push(first(200.0, false)), Err(first(200.0, false)));
     assert_eq!(series.as_slice(), &[one]);
-    let mut parallel = Parallel::<FirstOrder<f64>, 0>::new();
+    let mut parallel = Parallel::<FirstOrder<f64>, 1>::new();
+    assert_eq!(parallel.push(one), Ok(()));
     assert_eq!(parallel.push(one), Err(one));
-    assert!(parallel.is_empty());
+    assert_eq!(parallel.as_slice(), &[one]);
 }
 
 /// A series blends with one of more sections by bringing the extra ones in from the identity:
@@ -144,4 +145,74 @@ fn a_nan_word_in_any_section_is_not_finite() {
     series.tick(&mut state, f64::NAN);
     assert!(!<Series<FirstOrder<f64>, 2> as Section>::is_finite(&state));
     let _ = Q::BUTTERWORTH;
+}
+
+fn four_resonant_lowpasses() -> [SecondOrder<f64>; 4] {
+    [150.0, 300.0, 450.0, 600.0]
+        .map(|f| SecondOrder::lowpass(Hz::new(f), Q::new(8.0).unwrap(), RATE).unwrap())
+}
+
+/// A series that shrinks and grows again brings its regained sections back from silence: after a
+/// frame at the shorter length the states past it are silent, so the grown series continues as
+/// one whose first sections kept their words and whose others never ran.
+#[test]
+fn a_series_that_grows_again_starts_the_regained_sections_from_silence() {
+    let sections = four_resonant_lowpasses();
+    let (mut long, mut short) = (Series::<_, 4>::new(), Series::<_, 4>::new());
+    for (n, section) in sections.into_iter().enumerate() {
+        long.push(section).unwrap();
+        if n < 2 {
+            short.push(section).unwrap();
+        }
+    }
+    let loud = crate::testing::noise(200, 3);
+    let mut state = SectionStates::default();
+    for &x in &loud {
+        long.tick(&mut state, x);
+    }
+    // The first two sections alone, from silence, over the same input.
+    let mut kept = SectionStates::default();
+    for &x in &loud {
+        short.tick(&mut kept, x);
+    }
+    // One frame at the short length, then the long series again over silence.
+    let (x0, x1) = (0.25, 0.0);
+    short.tick(&mut state, x0);
+    short.tick(&mut kept, x0);
+    let mut reference = SectionStates::default();
+    reference.0[..2].copy_from_slice(&kept.0[..2]);
+    for n in 0..50 {
+        let got = long.tick(&mut state, x1);
+        let want = long.tick(&mut reference, x1);
+        assert_eq!(got, want, "frame {n}");
+    }
+}
+
+/// The same for the places of a parallel past its length.
+#[test]
+fn a_parallel_that_grows_again_starts_the_regained_sections_from_silence() {
+    let sections = four_resonant_lowpasses();
+    let (mut long, mut short) = (Parallel::<_, 4>::new(), Parallel::<_, 4>::new());
+    for (n, section) in sections.into_iter().enumerate() {
+        long.push(section).unwrap();
+        if n < 2 {
+            short.push(section).unwrap();
+        }
+    }
+    let loud = crate::testing::noise(200, 3);
+    let mut state = SectionStates::default();
+    let mut kept = SectionStates::default();
+    for &x in &loud {
+        long.tick(&mut state, x);
+        short.tick(&mut kept, x);
+    }
+    short.tick(&mut state, 0.25);
+    short.tick(&mut kept, 0.25);
+    let mut reference = SectionStates::default();
+    reference.0[..2].copy_from_slice(&kept.0[..2]);
+    for n in 0..50 {
+        let got = long.tick(&mut state, 0.0);
+        let want = long.tick(&mut reference, 0.0);
+        assert_eq!(got, want, "frame {n}");
+    }
 }

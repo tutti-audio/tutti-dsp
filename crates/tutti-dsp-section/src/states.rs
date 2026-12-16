@@ -9,6 +9,17 @@ use core::fmt;
 #[derive(Clone, Copy, PartialEq)]
 pub struct SectionStates<T, const MAX: usize>(pub(crate) [T; MAX]);
 
+impl<T: Default, const MAX: usize> SectionStates<T, MAX> {
+    /// Silences the states from place `len` on: the places a shorter series or parallel does not
+    /// run.
+    #[inline]
+    pub(crate) fn clear_from(&mut self, len: usize) {
+        for state in self.0.iter_mut().skip(len) {
+            *state = T::default();
+        }
+    }
+}
+
 impl<T: Copy + Default, const MAX: usize> Default for SectionStates<T, MAX> {
     fn default() -> Self {
         Self([T::default(); MAX])

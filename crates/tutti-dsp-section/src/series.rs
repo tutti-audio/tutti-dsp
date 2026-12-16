@@ -14,6 +14,10 @@ use crate::{Section, SectionStates};
 /// unused places hold [`Section::IDENTITY`], so blending a series with one of more sections
 /// brings the extra sections in from the identity and the blend is as smooth as the sections'.
 ///
+/// A section past the series' length keeps no state: a frame of a shorter series silences the
+/// states of the places it does not run, so a series that grows again brings its new sections in
+/// from silence and not from what they last held.
+///
 /// [`Ramp`]: tutti_dsp_interpolation::Ramp
 ///
 /// # Examples
@@ -39,9 +43,20 @@ pub struct Series<S, const MAX: usize> {
 }
 
 impl<S: Section, const MAX: usize> Series<S, MAX> {
+    /// A series of no places holds nothing: building one does not compile.
+    const NOT_EMPTY: () = assert!(MAX > 0, "a Series needs room for at least one section");
+
     /// A series of no sections.
+    ///
+    /// `MAX` is 1 or more: a series of `MAX = 0` is refused when it is built, at compile time.
+    ///
+    /// ```compile_fail
+    /// use tutti_dsp_section::{FirstOrder, Series};
+    /// let _ = Series::<FirstOrder<f32>, 0>::new();
+    /// ```
     #[must_use]
     pub const fn new() -> Self {
+        let () = Self::NOT_EMPTY;
         Self {
             sections: [S::IDENTITY; MAX],
             len: 0,
@@ -125,6 +140,7 @@ impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
         for (section, state) in self.as_slice().iter().zip(&mut state.0) {
             y = section.tick(state, y);
         }
+        state.clear_from(self.len);
         y
     }
 
@@ -146,7 +162,8 @@ impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
 ///
 /// The sections are stored inline, so a `Parallel` is `Copy` and a [`Ramp`] can carry it. Blending
 /// two parallels of the same number of sections blends each pair; two of different numbers do not
-/// blend, and the new number takes effect when the ramp ends.
+/// blend, and the new number takes effect when the ramp ends. A section past the length keeps no
+/// state: a frame silences the states of the places it does not run.
 ///
 /// [`Ramp`]: tutti_dsp_interpolation::Ramp
 ///
@@ -171,9 +188,24 @@ pub struct Parallel<S, const MAX: usize> {
 }
 
 impl<S: Section, const MAX: usize> Parallel<S, MAX> {
+    /// A parallel of no places cannot hold the identity section that passes the input, so
+    /// building one does not compile.
+    const NOT_EMPTY: () = assert!(MAX > 0, "a Parallel needs room for at least one section");
+
     /// A parallel of no sections.
+    ///
+    /// `MAX` is 1 or more: a parallel of `MAX = 0` is refused when it is built, at compile time.
+    /// The trait's identity is one identity section, which needs a place; a `MAX` of 0 has none,
+    /// and a zero-length parallel would be silent, which is not the identity. `Series` takes the
+    /// same rule so the two types agree.
+    ///
+    /// ```compile_fail
+    /// use tutti_dsp_section::{FirstOrder, Parallel};
+    /// let _ = Parallel::<FirstOrder<f32>, 0>::new();
+    /// ```
     #[must_use]
     pub const fn new() -> Self {
+        let () = Self::NOT_EMPTY;
         Self {
             sections: [S::IDENTITY; MAX],
             len: 0,
@@ -249,9 +281,12 @@ impl<S: Section, const MAX: usize> Section for Parallel<S, MAX> {
     type Sample = S::Sample;
     type State = SectionStates<S::State, MAX>;
     /// One identity section: the output is the input.
-    const IDENTITY: Self = Self {
-        sections: [S::IDENTITY; MAX],
-        len: if MAX > 0 { 1 } else { 0 },
+    const IDENTITY: Self = {
+        let () = Self::NOT_EMPTY;
+        Self {
+            sections: [S::IDENTITY; MAX],
+            len: 1,
+        }
     };
 
     #[inline]
@@ -260,6 +295,7 @@ impl<S: Section, const MAX: usize> Section for Parallel<S, MAX> {
         for (section, state) in self.as_slice().iter().zip(&mut state.0) {
             sum += section.tick(state, x);
         }
+        state.clear_from(self.len);
         sum
     }
 
