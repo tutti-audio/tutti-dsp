@@ -5,14 +5,14 @@ use tutti_units::{Db, Real, SampleSpan};
 /// Returns how many frames a one-pole decay `pole^n` takes to fall to `floor`, as a
 /// [`SampleSpan`] (a fractional count): `ln(floor) / ln(pole)`.
 ///
-/// `pole` is the decay factor (see [`Pole::decay`](crate::Pole::decay)), the fraction of the output
+/// `pole` is the decay factor (see [`OnePole::decay`](crate::OnePole::decay)), the fraction of the output
 /// that remains after each frame. A `pole` of 0 or less decays at once (a span of 0); one of 1 or
 /// more never does, and gives the longest span, `SampleSpan::MAX`. A `floor` of 0 dB or above is
 /// already reached (0), and a NaN `pole` gives 0. Round up with
 /// [`to_samples_ceil`](SampleSpan::to_samples_ceil) to get whole frames.
 ///
 /// ```
-/// use tutti_dsp_one_pole::ring_frames;
+/// use tutti_dsp_section::ring_frames;
 /// use tutti_units::{Db, Samples};
 ///
 /// // A pole of one half loses 6.02 dB a frame: 60 dB takes 9.97 frames.

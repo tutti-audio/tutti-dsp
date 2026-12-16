@@ -33,7 +33,7 @@ fn an_f64_attack_step_from_zero_is_the_coefficient_times_the_target() {
     let targets = wide_signal(64);
     let got: Vec<f64> = targets
         .iter()
-        .map(|&t| follower.step(&mut Smoothed::at(0.0), t))
+        .map(|&t| follower.step(&mut OnePoleState::at(0.0), t))
         .collect();
     let want: Vec<f64> = targets.iter().map(|&t| closed(ATTACK) * t).collect();
     assert_close(&got, &want, 1e-12);
@@ -47,7 +47,7 @@ fn an_f64_release_step_to_zero_keeps_one_minus_the_coefficient() {
     let states = wide_signal(64);
     let got: Vec<f64> = states
         .iter()
-        .map(|&s| follower.step(&mut Smoothed::at(s), 0.0))
+        .map(|&s| follower.step(&mut OnePoleState::at(s), 0.0))
         .collect();
     let want: Vec<f64> = states
         .iter()
@@ -62,7 +62,7 @@ fn an_f64_neutral_follower_holds_a_wide_state_exactly() {
     let held = wide_signal(16);
     let got: Vec<f64> = held
         .iter()
-        .map(|&s| Follower::<f64>::HOLD.step(&mut Smoothed::at(s), 0.0))
+        .map(|&s| Follower::<f64>::HOLD.step(&mut OnePoleState::at(s), 0.0))
         .collect();
     assert_close(&got, &held, 0.0);
 }
@@ -73,9 +73,9 @@ fn an_f64_neutral_follower_holds_a_wide_state_exactly() {
 fn the_f32_follower_takes_the_same_one_step_values() {
     let follower = follower::<f32>();
     let (attack, release) = (closed(ATTACK) as f32, closed(RELEASE) as f32);
-    let up = follower.step(&mut Smoothed::at(0.0), 0.5);
+    let up = follower.step(&mut OnePoleState::at(0.0), 0.5);
     assert_eq!(up, attack * 0.5);
-    let down = follower.step(&mut Smoothed::at(0.5), 0.0);
+    let down = follower.step(&mut OnePoleState::at(0.5), 0.0);
     assert!(
         (down - 0.5 * (1.0 - release)).abs() <= 0.5 * 2f32.powi(-24),
         "{down}"
@@ -89,16 +89,16 @@ fn a_target_above_the_value_attacks_and_any_other_releases() {
     let times = Ballistics::new(Seconds::ZERO, Seconds::new(f64::MAX)).unwrap();
     let follower = Follower::<f64>::new(times, SampleRate::HZ_48000);
     assert_eq!(
-        follower.step(&mut Smoothed::at(0.5), 0.75),
+        follower.step(&mut OnePoleState::at(0.5), 0.75),
         0.75,
         "instant attack"
     );
     assert_eq!(
-        follower.step(&mut Smoothed::at(0.5), 0.25),
+        follower.step(&mut OnePoleState::at(0.5), 0.25),
         0.5,
         "release that does not move"
     );
-    assert_eq!(follower.step(&mut Smoothed::at(0.5), 0.5), 0.5);
+    assert_eq!(follower.step(&mut OnePoleState::at(0.5), 0.5), 0.5);
 }
 
 /// The edges of the pair: a time of zero is the instant pole, and the largest time is the pole that
@@ -112,28 +112,28 @@ fn the_edges_of_the_pair_are_the_instant_and_the_holding_pole() {
         assert_eq!(
             follower,
             Follower {
-                attack: Pole::INSTANT,
-                release: Pole::HOLD
+                attack: OnePole::INSTANT,
+                release: OnePole::HOLD
             },
             "at {rate}"
         );
     }
     let slow = Follower::<f64>::new(times, SampleRate::new(0.5).unwrap());
-    assert_eq!(slow.attack, Pole::INSTANT);
+    assert_eq!(slow.attack, OnePole::INSTANT);
     assert!(slow.release.coefficient() < 1e-300);
 }
 
 /// The coefficients `(attack, release)` of the poles of `times` at `rate`.
 fn coefficients(times: Ballistics, rate: SampleRate) -> (f64, f64) {
     (
-        Pole::<f64>::from_time_constant(times.attack(), rate).coefficient(),
-        Pole::<f64>::from_time_constant(times.release(), rate).coefficient(),
+        OnePole::<f64>::from_time_constant(times.attack(), rate).coefficient(),
+        OnePole::<f64>::from_time_constant(times.release(), rate).coefficient(),
     )
 }
 
 /// The coefficient of the pole of `tau` stepped every `step` seconds.
 fn over(tau: Seconds, step: Seconds) -> f64 {
-    Pole::<f64>::from_time_constant_over(tau, step).coefficient()
+    OnePole::<f64>::from_time_constant_over(tau, step).coefficient()
 }
 
 fn pair(attack: f64, release: f64) -> Ballistics {

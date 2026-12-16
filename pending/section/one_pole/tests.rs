@@ -16,8 +16,8 @@ fn rate() -> SampleRate {
 fn an_f64_pole_follows_the_closed_form_of_the_one_pole() {
     let (y0, t) = (wide_signal(1)[0], wide_signal(40)[39]);
     let c = 0.125_f64;
-    let pole = Pole::<f64>::from_coefficient(c);
-    let mut state = Smoothed::at(y0);
+    let pole = OnePole::<f64>::from_coefficient(c);
+    let mut state = OnePoleState::at(y0);
     let got: Vec<f64> = (0..32).map(|_| pole.step(&mut state, t)).collect();
     let want: Vec<f64> = (1..=32).map(|n| t - (t - y0) * (1.0 - c).powi(n)).collect();
     assert_close(&got, &want, 2f64.powi(-45));
@@ -28,7 +28,7 @@ fn an_f64_pole_follows_the_closed_form_of_the_one_pole() {
 #[test]
 fn an_f32_step_closes_the_coefficient_of_the_gap() {
     let step = |from: f32, to: f32, c: f64| {
-        Pole::<f32>::from_coefficient(c).step(&mut Smoothed::at(from), to)
+        OnePole::<f32>::from_coefficient(c).step(&mut OnePoleState::at(from), to)
     };
     assert_eq!(step(0.0, 1.0, 0.1), 0.1_f32);
     assert_eq!(step(1.0, 0.0, 0.1), 0.9_f32);
@@ -41,7 +41,7 @@ fn an_f32_step_closes_the_coefficient_of_the_gap() {
 #[test]
 fn a_coefficient_of_one_lands_on_the_target() {
     for (state, target) in [(1.0e8_f32, 1.0), (-3.0, 1.0e-8), (0.3, 0.7)] {
-        let got = Pole::<f32>::from_coefficient(1.0).step(&mut Smoothed::at(state), target);
+        let got = OnePole::<f32>::from_coefficient(1.0).step(&mut OnePoleState::at(state), target);
         assert_eq!(got.to_bits(), target.to_bits());
     }
 }
@@ -49,10 +49,13 @@ fn a_coefficient_of_one_lands_on_the_target() {
 /// A coefficient up to one half is kept as it is and one over it as its complement.
 #[test]
 fn a_coefficient_is_kept_to_one_half_and_its_complement_beyond() {
-    assert_eq!(Pole::<f64>::from_coefficient(0.5), Pole::Coefficient(0.5));
-    assert_eq!(Pole::<f64>::from_coefficient(0.75), Pole::Decay(0.25));
-    assert_eq!(Pole::<f64>::from_coefficient(1.0), Pole::INSTANT);
-    assert_eq!(Pole::<f64>::from_coefficient(0.0), Pole::HOLD);
+    assert_eq!(
+        OnePole::<f64>::from_coefficient(0.5),
+        OnePole::Coefficient(0.5)
+    );
+    assert_eq!(OnePole::<f64>::from_coefficient(0.75), OnePole::Decay(0.25));
+    assert_eq!(OnePole::<f64>::from_coefficient(1.0), OnePole::INSTANT);
+    assert_eq!(OnePole::<f64>::from_coefficient(0.0), OnePole::HOLD);
 }
 
 /// A time constant of up to 1.44 frames (a coefficient over one half) is a pole that leaves
@@ -64,25 +67,25 @@ fn a_pole_leaves_its_exponential_to_one_half_and_closes_its_complement_beyond() 
     // The figures are compared to the closed forms to a few ulps, since the closed forms here are
     // the platform's functions and the pole's are `libm`'s.
     let ulps = |got: f64, want: f64| (got - want).abs() <= 4.0 * f64::EPSILON * want.abs();
-    let Pole::Decay(r) = Pole::<f64>::from_time_constant(frames(1.0), rate()) else {
+    let OnePole::Decay(r) = OnePole::<f64>::from_time_constant(frames(1.0), rate()) else {
         panic!("a time constant of one frame decays")
     };
     assert!(ulps(r, (-1.0f64).exp()), "{r}");
-    let Pole::Coefficient(c) = Pole::<f64>::from_time_constant(frames(3.0), rate()) else {
+    let OnePole::Coefficient(c) = OnePole::<f64>::from_time_constant(frames(3.0), rate()) else {
         panic!("a time constant of three frames closes")
     };
     assert!(ulps(c, -(-1.0f64 / 3.0).exp_m1()), "{c}");
     assert_eq!(
-        Pole::<f64>::from_time_constant(Seconds::ZERO, rate()),
-        Pole::<f64>::INSTANT
+        OnePole::<f64>::from_time_constant(Seconds::ZERO, rate()),
+        OnePole::<f64>::INSTANT
     );
     assert_eq!(
-        Pole::<f64>::from_time_constant(Seconds::new(f64::INFINITY), rate()),
-        Pole::<f64>::HOLD
+        OnePole::<f64>::from_time_constant(Seconds::new(f64::INFINITY), rate()),
+        OnePole::<f64>::HOLD
     );
     for n in [0.5, 1.0, 1.4, 1.5, 3.0, 100.0] {
-        let mut state = Smoothed::at(0.3);
-        let got = Pole::<f64>::from_time_constant(frames(n), rate()).step(&mut state, 1.1);
+        let mut state = OnePoleState::at(0.3);
+        let got = OnePole::<f64>::from_time_constant(frames(n), rate()).step(&mut state, 1.1);
         let want = 1.1 + (0.3 - 1.1) * (-1.0 / n).exp();
         assert!((got - want).abs() < 1e-15, "{n} frames: {got} vs {want}");
     }
@@ -96,21 +99,21 @@ fn a_nan_or_negative_time_is_instant_and_an_infinite_one_holds() {
         let rate = SampleRate::new(rate).unwrap();
         for instant in [f64::NAN, -1.0, f64::NEG_INFINITY, -0.0, 0.0] {
             assert_eq!(
-                Pole::<f64>::from_time_constant(Seconds::new(instant), rate),
-                Pole::INSTANT,
+                OnePole::<f64>::from_time_constant(Seconds::new(instant), rate),
+                OnePole::INSTANT,
                 "{instant} at {rate:?}"
             );
         }
         assert_eq!(
-            Pole::<f64>::from_time_constant(Seconds::new(f64::INFINITY), rate),
-            Pole::HOLD,
+            OnePole::<f64>::from_time_constant(Seconds::new(f64::INFINITY), rate),
+            OnePole::HOLD,
             "at {rate:?}"
         );
         // The largest finite time is a finite number of frames at a rate under 1 Hz, whose
         // coefficient `-expm1` keeps as the `1e-308` it is, where `1 - exp` would round it to 0.
-        let longest = Pole::<f64>::from_time_constant(Seconds::new(f64::MAX), rate);
+        let longest = OnePole::<f64>::from_time_constant(Seconds::new(f64::MAX), rate);
         if rate.get() > 1.0 {
-            assert_eq!(longest, Pole::HOLD, "at {rate:?}");
+            assert_eq!(longest, OnePole::HOLD, "at {rate:?}");
         } else {
             assert!(longest.coefficient() < 1e-300, "at {rate:?}");
         }
@@ -124,13 +127,13 @@ fn a_cutoff_not_above_zero_holds() {
     let rate = SampleRate::HZ_48000;
     for hz in [0.0, -0.0, -100.0, f64::NAN, f64::NEG_INFINITY] {
         assert_eq!(
-            Pole::<f64>::from_cutoff(Hz::new(hz), rate),
-            Pole::HOLD,
+            OnePole::<f64>::from_cutoff(Hz::new(hz), rate),
+            OnePole::HOLD,
             "{hz}"
         );
     }
-    let one_frame = Pole::<f64>::from_cutoff(Hz::new(48_000.0 / core::f64::consts::TAU), rate);
-    let Pole::Decay(r) = one_frame else {
+    let one_frame = OnePole::<f64>::from_cutoff(Hz::new(48_000.0 / core::f64::consts::TAU), rate);
+    let OnePole::Decay(r) = one_frame else {
         panic!("a cutoff of fs / 2 pi decays")
     };
     assert!((r - (-1.0f64).exp()).abs() <= 4.0 * f64::EPSILON, "{r}");
@@ -142,10 +145,10 @@ fn a_cutoff_not_above_zero_holds() {
 fn a_target_that_is_not_finite_is_ignored() {
     let rate = SampleRate::HZ_48000;
     for pole in [
-        Pole::<f32>::from_time_constant(Seconds::new(0.01), rate),
-        Pole::<f32>::from_time_constant(Seconds::new(1e-6), rate),
+        OnePole::<f32>::from_time_constant(Seconds::new(0.01), rate),
+        OnePole::<f32>::from_time_constant(Seconds::new(1e-6), rate),
     ] {
-        let mut state = Smoothed::ZERO;
+        let mut state = OnePoleState::ZERO;
         pole.step(&mut state, 1.0);
         let before = state;
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -161,10 +164,10 @@ fn a_target_that_is_not_finite_is_ignored() {
 #[test]
 fn the_coefficient_and_the_decay_are_complements() {
     for pole in [
-        Pole::Coefficient(0.25f64),
-        Pole::Decay(0.125),
-        Pole::HOLD,
-        Pole::INSTANT,
+        OnePole::Coefficient(0.25f64),
+        OnePole::Decay(0.125),
+        OnePole::HOLD,
+        OnePole::INSTANT,
     ] {
         assert_eq!(pole.coefficient() + pole.decay(), 1.0, "{pole:?}");
     }
@@ -187,9 +190,9 @@ fn an_f32_sub_frame_time_constant_keeps_its_retained_fraction_where_the_coeffici
         let frames = 0.05 + 0.65 * f64::from(i) / 199.0;
         let tau = Seconds::new(frames / rate.get());
         let keep = (-1.0 / frames).exp();
-        let pole = Pole::<f32>::from_time_constant(tau, rate);
-        let c = Pole::<f64>::from_time_constant(tau, rate).coefficient() as f32;
-        let (mut new, mut old) = (Smoothed::at(1.0f32), 1.0f32);
+        let pole = OnePole::<f32>::from_time_constant(tau, rate);
+        let c = OnePole::<f64>::from_time_constant(tau, rate).coefficient() as f32;
+        let (mut new, mut old) = (OnePoleState::at(1.0f32), 1.0f32);
         for _ in 0..4 {
             pole.step(&mut new, 0.0);
             old += c * (0.0 - old);
@@ -218,12 +221,12 @@ fn a_compensated_f32_pole_reaches_one_minus_one_over_e_in_tau_frames_where_the_p
     let want = 1.0 - (-1.0f64).exp();
     for tau in [100.0, 300.0] {
         let n = (tau * rate.get()) as u64;
-        let pole = Pole::<f32>::from_time_constant(Seconds::new(tau), rate);
-        let Pole::Coefficient(c) = pole else {
+        let pole = OnePole::<f32>::from_time_constant(Seconds::new(tau), rate);
+        let OnePole::Coefficient(c) = pole else {
             panic!("{pole:?}")
         };
         assert!(f64::from(c) < 2f64.powi(-24), "{tau} s: c {c}");
-        let (mut state, mut plain) = (Smoothed::ZERO, 0.0f32);
+        let (mut state, mut plain) = (OnePoleState::ZERO, 0.0f32);
         let mut frozen_at = None;
         for k in 0..n {
             pole.step(&mut state, 1.0);
@@ -251,15 +254,16 @@ fn a_compensated_f32_pole_reaches_one_minus_one_over_e_in_tau_frames_where_the_p
     }
 }
 
-/// **A one-pole smoother built from `Pole::from_time_constant` reaches `1 − e⁻¹`
+/// **A one-pole smoother built from `OnePole::from_time_constant` reaches `1 − e⁻¹`
 /// of a unit step after `τ` seconds**, stepped per sample at `rate` and
-/// per block through `Pole::from_time_constant_over`.
+/// per block through `OnePole::from_time_constant_over`.
 #[test]
 fn one_pole_step_response_reaches_one_minus_inverse_e_after_tau() {
     let want = 1.0 - (-1.0f64).exp();
     for (tau, rate) in [(0.01, 48_000.0), (0.5, 44_100.0), (2.0, 96_000.0)] {
-        let c = Pole::<f64>::from_time_constant(Seconds::new(tau), SampleRate::new(rate).unwrap())
-            .coefficient();
+        let c =
+            OnePole::<f64>::from_time_constant(Seconds::new(tau), SampleRate::new(rate).unwrap())
+                .coefficient();
         let n = Seconds::new(tau)
             .to_samples(SampleRate::new(rate).unwrap())
             .get();
@@ -270,8 +274,8 @@ fn one_pole_step_response_reaches_one_minus_inverse_e_after_tau() {
         assert!((y - want).abs() < 1e-4, "τ {tau} at {rate}: {y}");
     }
     // Stepped once per 10 ms block, τ = 100 ms: ten steps.
-    let c =
-        Pole::<f64>::from_time_constant_over(Seconds::new(0.1), Seconds::new(0.01)).coefficient();
+    let c = OnePole::<f64>::from_time_constant_over(Seconds::new(0.1), Seconds::new(0.01))
+        .coefficient();
     let mut y = 0.0f64;
     for _ in 0..10 {
         y += c * (1.0 - y);
@@ -289,44 +293,44 @@ fn one_pole_zero_time_is_instant_and_bad_input_is_defined() {
     let sr = SampleRate::HZ_48000;
     for tau in [0.0, -0.0, -1.0, f64::NAN, f64::NEG_INFINITY] {
         assert_eq!(
-            Pole::<f64>::from_time_constant(Seconds::new(tau), sr).coefficient(),
+            OnePole::<f64>::from_time_constant(Seconds::new(tau), sr).coefficient(),
             1.0,
             "τ {tau}"
         );
         assert_eq!(
-            Pole::<f64>::from_time_constant_over(Seconds::new(tau), Seconds::new(0.01))
+            OnePole::<f64>::from_time_constant_over(Seconds::new(tau), Seconds::new(0.01))
                 .coefficient(),
             1.0
         );
         assert_eq!(
-            Pole::<f64>::from_time_constant_over(Seconds::new(tau), Seconds::new(0.0))
+            OnePole::<f64>::from_time_constant_over(Seconds::new(tau), Seconds::new(0.0))
                 .coefficient(),
             1.0
         );
     }
     assert_eq!(
-        Pole::<f64>::from_time_constant(Seconds::new(f64::INFINITY), sr).coefficient(),
+        OnePole::<f64>::from_time_constant(Seconds::new(f64::INFINITY), sr).coefficient(),
         0.0
     );
     for step in [0.0, -0.01, f64::NAN] {
         assert_eq!(
-            Pole::<f64>::from_time_constant_over(Seconds::new(0.1), Seconds::new(step))
+            OnePole::<f64>::from_time_constant_over(Seconds::new(0.1), Seconds::new(step))
                 .coefficient(),
             0.0
         );
     }
     // 1000 s at 48 kHz: about 2.08e-8, not cancelled to 0.
-    let long = Pole::<f64>::from_time_constant(Seconds::new(1_000.0), sr).coefficient();
+    let long = OnePole::<f64>::from_time_constant(Seconds::new(1_000.0), sr).coefficient();
     assert!((long * 48e6 - 1.0).abs() < 1e-6, "{long}");
     // Every finite positive input lands in [0, 1].
     for tau in [1e-9, 1e-3, 1.0, 1e6] {
-        let c = Pole::<f64>::from_time_constant(Seconds::new(tau), sr).coefficient();
+        let c = OnePole::<f64>::from_time_constant(Seconds::new(tau), sr).coefficient();
         assert!((0.0..=1.0).contains(&c), "τ {tau}: {c}");
     }
 }
 
-/// `Pole::from_time_constant` has the coefficient of the closed form `-expm1(-1 / (tau * rate))` to `1e-15` relative and
-/// `Pole::from_time_constant_over` that of `-expm1(-step / tau)` to `1e-12` relative, both in `f64`; narrowed
+/// `OnePole::from_time_constant` has the coefficient of the closed form `-expm1(-1 / (tau * rate))` to `1e-15` relative and
+/// `OnePole::from_time_constant_over` that of `-expm1(-step / tau)` to `1e-12` relative, both in `f64`; narrowed
 /// once they are the closed form's `f32`.
 #[test]
 fn the_one_pole_coefficients_are_the_closed_form_in_f64() {
@@ -337,8 +341,9 @@ fn the_one_pole_coefficients_are_the_closed_form_in_f64() {
         (1e-5, 8_000.0),
     ] {
         let closed = -(-1.0 / (tau * rate)).exp_m1();
-        let c = Pole::<f64>::from_time_constant(Seconds::new(tau), SampleRate::new(rate).unwrap())
-            .coefficient();
+        let c =
+            OnePole::<f64>::from_time_constant(Seconds::new(tau), SampleRate::new(rate).unwrap())
+                .coefficient();
         assert!(
             ((c - closed) / closed).abs() <= 1e-15,
             "τ {tau}: {c} vs {closed}"
@@ -346,7 +351,7 @@ fn the_one_pole_coefficients_are_the_closed_form_in_f64() {
         assert_eq!(c as f32, closed as f32);
         let step = 1.0 / rate;
         let closed_over = -(-step / tau).exp_m1();
-        let over = Pole::<f64>::from_time_constant_over(Seconds::new(tau), Seconds::new(step))
+        let over = OnePole::<f64>::from_time_constant_over(Seconds::new(tau), Seconds::new(step))
             .coefficient();
         assert!(
             ((over - closed_over) / closed_over).abs() <= 1e-12,
@@ -365,24 +370,24 @@ fn one_pole_leave_is_the_exponential_and_is_not_cancelled() {
     let tau = Seconds::new(0.05 / 48_000.0);
     let want = (-20.0f64).exp();
     assert!(
-        (Pole::<f64>::from_time_constant(tau, sr).decay() - want).abs()
+        (OnePole::<f64>::from_time_constant(tau, sr).decay() - want).abs()
             <= 4.0 * f64::EPSILON * want
     );
     for t in [0.0, -1.0, f64::NAN, f64::NEG_INFINITY] {
         assert_eq!(
-            Pole::<f64>::from_time_constant(Seconds::new(t), sr).decay(),
+            OnePole::<f64>::from_time_constant(Seconds::new(t), sr).decay(),
             0.0,
             "τ {t}"
         );
     }
     assert_eq!(
-        Pole::<f64>::from_time_constant(Seconds::new(f64::INFINITY), sr).decay(),
+        OnePole::<f64>::from_time_constant(Seconds::new(f64::INFINITY), sr).decay(),
         1.0
     );
     for t in [1e-6, 1e-3, 0.1, 10.0] {
         let (c, r) = (
-            Pole::<f64>::from_time_constant(Seconds::new(t), sr).coefficient(),
-            Pole::<f64>::from_time_constant(Seconds::new(t), sr).decay(),
+            OnePole::<f64>::from_time_constant(Seconds::new(t), sr).coefficient(),
+            OnePole::<f64>::from_time_constant(Seconds::new(t), sr).decay(),
         );
         assert!((c + r - 1.0).abs() < 1e-15, "τ {t}: {c} + {r}");
     }
@@ -397,11 +402,11 @@ fn a_long_time_constant_keeps_its_relative_precision() {
     let x = 1e-9f64;
     let series = x - x * x / 2.0 + x * x * x / 6.0;
     let tau = Seconds::new(1e9 / 48_000.0);
-    let got = Pole::<f64>::from_time_constant(tau, sr).coefficient();
+    let got = OnePole::<f64>::from_time_constant(tau, sr).coefficient();
     assert!(((got - series) / series).abs() < 1e-12, "{got} vs {series}");
     // The coefficient over a step of one frame is the same figure.
     let over =
-        Pole::<f64>::from_time_constant_over(tau, Seconds::new(1.0 / 48_000.0)).coefficient();
+        OnePole::<f64>::from_time_constant_over(tau, Seconds::new(1.0 / 48_000.0)).coefficient();
     assert!(
         ((over - series) / series).abs() < 1e-12,
         "{over} vs {series}"
@@ -418,21 +423,26 @@ fn a_long_time_constant_keeps_its_relative_precision() {
 fn a_cutoff_one_pole_is_exp_minus_one_at_a_frame_and_keeps_its_precision() {
     let rate = SampleRate::HZ_48000;
     let fc = Hz::new(48_000.0 / core::f64::consts::TAU);
-    assert!((Pole::<f64>::from_cutoff(fc, rate).decay() - (-1.0f64).exp()).abs() <= f64::EPSILON);
-    let sum = Pole::<f64>::from_cutoff(fc, rate).decay()
-        + Pole::<f64>::from_cutoff(fc, rate).coefficient();
+    assert!(
+        (OnePole::<f64>::from_cutoff(fc, rate).decay() - (-1.0f64).exp()).abs() <= f64::EPSILON
+    );
+    let sum = OnePole::<f64>::from_cutoff(fc, rate).decay()
+        + OnePole::<f64>::from_cutoff(fc, rate).coefficient();
     assert!((sum - 1.0).abs() <= f64::EPSILON);
     let rate = SampleRate::HZ_192000;
     for hz in [1.0, 1e-3] {
         let x = core::f64::consts::TAU * hz / rate.get();
         // `-expm1(-x) = x - x^2/2 + x^3/6 - x^4/24`, to a relative error under `x^4 / 120`.
         let series = x - x.powi(2) / 2.0 + x.powi(3) / 6.0 - x.powi(4) / 24.0;
-        let got = Pole::<f64>::from_cutoff(Hz::new(hz), rate).coefficient();
+        let got = OnePole::<f64>::from_cutoff(Hz::new(hz), rate).coefficient();
         assert!(
             ((got - series) / series).abs() < 1e-15,
             "{hz} Hz: {got} vs {series}"
         );
     }
-    assert_eq!(Pole::<f64>::from_cutoff(Hz::ZERO, rate).coefficient(), 0.0);
-    assert_eq!(Pole::<f64>::from_cutoff(Hz::ZERO, rate).decay(), 1.0);
+    assert_eq!(
+        OnePole::<f64>::from_cutoff(Hz::ZERO, rate).coefficient(),
+        0.0
+    );
+    assert_eq!(OnePole::<f64>::from_cutoff(Hz::ZERO, rate).decay(), 1.0);
 }

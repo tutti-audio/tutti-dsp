@@ -800,15 +800,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-dsp-one-pole"
-version = "0.1.0"
-dependencies = [
- "assert_no_alloc",
- "criterion",
- "tutti-units",
-]
-
-[[package]]
 name = "tutti-dsp-oscillator"
 version = "0.1.0"
 dependencies = [

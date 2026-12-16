@@ -1,25 +1,25 @@
-//! [`Pole`], the coefficient of a one-pole step, and [`Smoothed`], the value it moves.
+//! [`OnePole`], the coefficient of a one-pole step, and [`OnePoleState`], the value it moves.
 
 use tutti_units::{Hz, Real, SampleRate, Seconds};
 
-/// A value being smoothed by a [`Pole`], together with the rounding error left over from earlier
+/// A value being smoothed by a [`OnePole`], together with the rounding error left over from earlier
 /// steps.
 ///
 /// When a step is smaller than half a unit in the last place of the value (a coefficient below
 /// `2^-24` of the remaining distance in `f32`), `s + c (t - s)` leaves `s` unchanged and the value
-/// would stop moving. A `Smoothed` keeps the lost remainder and adds it to the next step, as Kahan
+/// would stop moving. A `OnePoleState` keeps the lost remainder and adds it to the next step, as Kahan
 /// summation does, so the value follows the ideal one-pole to within the rounding of the value
 /// itself at any time constant.
 ///
-/// A target that is not finite (NaN or an infinity) is ignored by [`Pole::step`], so the value
+/// A target that is not finite (NaN or an infinity) is ignored by [`OnePole::step`], so the value
 /// keeps the last finite one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Smoothed<F> {
+pub struct OnePoleState<F> {
     value: F,
     compensation: F,
 }
 
-impl<F: Real> Smoothed<F> {
+impl<F: Real> OnePoleState<F> {
     /// A value at 0 with no remainder.
     pub const ZERO: Self = Self::at(F::ZERO);
 
@@ -42,7 +42,7 @@ impl<F: Real> Smoothed<F> {
 
 /// The coefficient of a one-pole low-pass filter, `y += c (x - y)`, where `c` is the fraction of
 /// the remaining distance to the target that one step covers; and the step it makes on a
-/// [`Smoothed`].
+/// [`OnePoleState`].
 ///
 /// A pole is stored as `c` when `c` is at most one half ([`Coefficient`](Self::Coefficient)), and
 /// as `r = 1 - c`, the fraction of the distance that is left ([`Decay`](Self::Decay)), when `c` is
@@ -60,13 +60,13 @@ impl<F: Real> Smoothed<F> {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_one_pole::{Pole, Smoothed};
+/// use tutti_dsp_section::{OnePole, OnePoleState};
 /// use tutti_units::{SampleRate, Seconds};
 ///
 /// // A time constant of 0.1 s at 100 Hz is ten frames.
 /// let rate = SampleRate::new(100.0).unwrap();
-/// let pole = Pole::<f64>::from_time_constant(Seconds::new(0.1), rate);
-/// let mut state = Smoothed::ZERO;
+/// let pole = OnePole::<f64>::from_time_constant(Seconds::new(0.1), rate);
+/// let mut state = OnePoleState::ZERO;
 /// let mut y = 0.0;
 /// for _ in 0..10 {
 ///     y = pole.step(&mut state, 1.0);
@@ -75,14 +75,14 @@ impl<F: Real> Smoothed<F> {
 /// assert!((y - (1.0 - (-1.0f64).exp())).abs() < 1e-12);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Pole<F> {
+pub enum OnePole<F> {
     /// `c`, the fraction of the remaining distance one step covers, at most one half.
     Coefficient(F),
     /// `r`, the fraction of the remaining distance one step leaves, under one half.
     Decay(F),
 }
 
-impl<F: Real> Pole<F> {
+impl<F: Real> OnePole<F> {
     /// A pole that never moves the value: every step leaves it where it is (`c = 0`). An infinite
     /// time constant gives this pole.
     pub const HOLD: Self = Self::Coefficient(F::ZERO);
@@ -200,7 +200,7 @@ impl<F: Real> Pole<F> {
     /// the last finite value. A target that is not finite would otherwise make the value, and every
     /// step after it, NaN or infinite.
     #[inline]
-    pub fn step(self, state: &mut Smoothed<F>, target: F) -> F {
+    pub fn step(self, state: &mut OnePoleState<F>, target: F) -> F {
         if !target.is_finite() {
             return state.value;
         }
@@ -211,7 +211,7 @@ impl<F: Real> Pole<F> {
                 state.compensation = moved - (value - state.value);
                 state.value = value;
             }
-            Self::Decay(r) => *state = Smoothed::at(target + r * (state.value - target)),
+            Self::Decay(r) => *state = OnePoleState::at(target + r * (state.value - target)),
         }
         state.value
     }

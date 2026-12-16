@@ -1,4 +1,4 @@
-//! The `tutti-dsp-one-pole` integration tests: the steps run without allocating. The binary
+//! The `tutti-dsp-section` integration tests: the steps run without allocating. The binary
 //! installs `AllocDisabler`, so an allocation inside an `assert_no_alloc` closure aborts.
 
 use assert_no_alloc::AllocDisabler;
