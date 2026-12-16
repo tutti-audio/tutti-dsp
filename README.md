@@ -16,7 +16,7 @@ Levels are computed from the dependencies (a crate is one above the highest crat
 | 0 | [`tutti-dsp-noise`](crates/tutti-dsp-noise) | Seeded white, pink (Kellet) and brown noise. |
 | 0 | [`tutti-dsp-analysis`](crates/tutti-dsp-analysis) | Spectral shape features, onset novelty, band edges, median and local maxima, RMS and parabolic peak. |
 | 1 | [`tutti-dsp-interpolation`](crates/tutti-dsp-interpolation) | A linear ramp that lands in a set number of steps, linear and cubic interpolation, and the windowed-sinc kernel. Depends on `tutti-dsp-window`. |
-| 2 | [`tutti-dsp-section`](crates/tutti-dsp-section) | Filter sections: the one-pole smoother and its ring-out. |
+| 2 | [`tutti-dsp-section`](crates/tutti-dsp-section) | Filter sections: first- and second-order sections and the state-variable filter with their designs, the one-pole smoother, and the `Runner` that applies a section to a block. Depends on `tutti-dsp-interpolation` and `tutti-dsp-lti`. |
 
 [`pending/`](pending) holds code of the earlier builds that has not landed in a crate; it is not part of the workspace.
 

@@ -1,22 +1,53 @@
-//! The one-pole smoother, as in Julius O. Smith, *Introduction to Digital Filters* ("Pole-Zero
-//! Analysis": the time constant and the bandwidth of one pole).
+//! Filter sections, as in Julius O. Smith, *Introduction to Digital Filters* ("Implementation
+//! Structures", "Elementary Audio Digital Filters") and Vadim Zavalishin, *The Art of VA Filter
+//! Design* (chapters 3 and 4).
 //!
-//! [`OnePole`] is the coefficient of one-pole low-pass filtering (exponential smoothing), and
-//! [`OnePoleState`] is the value it moves, carrying the rounding error of each step into the
-//! next. [`ring()`] is how many frames a decay takes to fall to a level.
+//! A section is plain coefficient data, one small state per channel and a `tick` that runs one
+//! frame. A response is a constructor on the section it is a special case of:
+//!
+//! - [`FirstOrder`]: the lowpass, highpass, allpass, DC blocker and shelves.
+//! - [`SecondOrder`]: the Cookbook's lowpass, highpass, bandpass, notch, allpass, peaking and
+//!   shelving filters, and the two-pole resonator.
+//! - [`Svf`] and [`SvfCoefficients`]: the trapezoidal state-variable filter, with the same
+//!   responses, for a low cutoff and a fast sweep.
+//! - [`OnePole`] and [`OnePoleState`]: the smoother. It is not a special case of [`FirstOrder`] by
+//!   a design function: its coefficient is `0 <= c <= 1`, so it is monotone and never overshoots,
+//!   its state carries the rounding of each step, and its step is different. `FirstOrder::from`
+//!   takes one. [`ring()`] is how many frames a decay takes to fall to a level.
+//!
+//! [`Section`] is the one trait that generic code needs. [`Runner`] applies a section to the
+//! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
+//! next on a [`Ramp`](tutti_dsp_interpolation::Ramp) it owns, and resets a channel whose state a
+//! NaN or an infinity has reached. [`Series`] and [`Parallel`] are sections made of sections. A
+//! design that cannot exist (a cutoff at or above Nyquist, a gain that is not finite) is a
+//! [`DesignError`].
 //!
 //! The crate is `no_std` and uses `alloc` for the per-channel states of a [`Runner`].
 //!
 //! # Examples
 //!
-//! ```
-//! use tutti_dsp_section::{OnePole, OnePoleState};
-//! use tutti_units::{SampleRate, Seconds};
+//! A peaking equalizer over a stereo block, moving to a new gain without a click:
 //!
-//! let pole = OnePole::<f32>::from_time_constant(Seconds::new(0.01), SampleRate::HZ_48000);
-//! let mut value = OnePoleState::ZERO;
-//! let first = pole.step(&mut value, 1.0);
-//! assert!(first > 0.0 && first < 1.0);
+//! ```
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_section::{Runner, SecondOrder};
+//! use tutti_units::{Db, Hz, Q, SampleRate, Samples};
+//!
+//! let rate = SampleRate::HZ_48000;
+//! let design = |gain: f64| {
+//!     SecondOrder::<f32>::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate).unwrap()
+//! };
+//! let mut eq = Runner::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
+//! eq.retarget(design(6.0));
+//!
+//! let input = [0.5f32; 2 * 64];
+//! let mut output = [0.0f32; 2 * 64];
+//! let mut block = Block::new(
+//!     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+//!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+//! )
+//! .unwrap();
+//! eq.process(&mut block).unwrap();
 //! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
@@ -48,3 +79,8 @@ pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
 pub use svf::{Svf, SvfCoefficients, SvfState};
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

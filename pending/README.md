@@ -13,7 +13,6 @@ the level that takes one starts from it.
 | `newton.rs` | `NEWTON_CAP`, `newton`, `newton_warm` | `tutti-dsp-nonlinear` (Zavalishin 6.5) | 6 |
 | `key_levels.rs` | `key_levels` | `tutti-dsp-dynamics`, into `Detector` | 3 |
 | `bs1770_loudness.rs` | `ChannelWeight`, `ChannelWeights`, `ChannelWeightError`, `channel_weights` | `tutti-dsp-dynamics`, module `loudness` | 7 |
-| `control_rate.rs` | `COEFF_INTERVAL`, `GAIN_RAMP` | dropped by DESIGN.md 8.2: they become `Runner` arguments (10.5); kept until `tutti-dsp-section` writes `Runner` | 2 |
 
 The doc examples of `dynamics/` name `tutti_dsp_section` and `tutti_dsp_dynamics`;
 those of the other files name `tutti_dsp_core`, which no longer exists: rename to the destination

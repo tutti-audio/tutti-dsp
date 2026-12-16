@@ -5,19 +5,33 @@
 
 Filter sections (Julius O. Smith, *Introduction to Digital Filters*; Vadim Zavalishin, *The Art of VA Filter Design*).
 
-One-pole low-pass filtering, also called exponential smoothing: each step moves a value a fixed fraction of the way to its target. A `OnePole` is that fraction, built from a time constant, a cutoff frequency or a coefficient; a `OnePoleState` is the value being moved, which also carries the rounding error of each step into the next, so even a time constant of minutes reaches `1 - 1/e` of the way after one time constant in `f32`, and which ignores a target that is not finite. `ring` is how many frames a decay takes to ring down to a level.
+A section is plain coefficient data, one small state per channel and a `tick`; a response is a constructor on the section it is a special case of. `FirstOrder` has the lowpass, highpass, allpass, DC blocker and shelves; `SecondOrder` the Audio EQ Cookbook's lowpass, highpass, bandpass, notch, allpass, peaking and shelving filters and the two-pole resonator; `Svf` the trapezoidal state-variable filter with the same responses, for a low cutoff and a fast sweep. `OnePole` is the exponential smoother, with a state that carries the rounding of each step so that even a time constant of minutes reaches `1 - 1/e` of the way after one time constant in `f32`.
+
+`Runner` applies a section to the channels of a `tutti-buffers` block, owns the `Ramp` that carries the coefficients from one design to the next (the render does not depend on where the blocks are cut), and resets a channel whose state a NaN or an infinity has reached. `Series` and `Parallel` are sections made of sections. A design that cannot exist is a `DesignError`.
 
 ```rust
-use tutti_dsp_section::{OnePole, OnePoleState};
-use tutti_units::{SampleRate, Seconds};
+use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_section::{Runner, SecondOrder};
+use tutti_units::{Db, Hz, Q, SampleRate, Samples};
 
-let pole = OnePole::<f32>::from_time_constant(Seconds::new(0.01), SampleRate::HZ_48000);
-let mut value = OnePoleState::ZERO;
-let first = pole.step(&mut value, 1.0);
-assert!(first > 0.0 && first < 1.0);
+let rate = SampleRate::HZ_48000;
+let design = |gain: f64| {
+    SecondOrder::<f32>::peaking(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate).unwrap()
+};
+let mut eq = Runner::new(ChannelCount::STEREO, design(0.0), Samples::new(16));
+eq.retarget(design(6.0));
+
+let input = [0.5f32; 2 * 64];
+let mut output = [0.0f32; 2 * 64];
+let mut block = Block::new(
+    Planes::new(&input, ChannelCount::STEREO).unwrap(),
+    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+)
+.unwrap();
+eq.process(&mut block).unwrap();
 ```
 
-The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units). `tutti-units` is a git dependency pinned by revision until it is on crates.io.
+The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-lti` (the tail floor), `num-complex` and `thiserror`. Both tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Minimum Rust version
 
