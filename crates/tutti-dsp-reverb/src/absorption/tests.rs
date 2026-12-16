@@ -1,7 +1,8 @@
 use core::num::NonZeroUsize;
 
 use tutti_dsp_fixtures::dtft_magnitude;
-use tutti_units::{PerTripDecay, SampleRate, Seconds};
+use tutti_dsp_section::FirstOrderState;
+use tutti_units::{Hz, PerTripDecay, SampleRate, Seconds};
 
 use super::*;
 
@@ -125,4 +126,200 @@ fn a_pole_never_passes_the_largest_f32_below_one() {
     assert_eq!(a.pole() as f32 as f64, a.pole());
     let [dc, nyquist] = a.rt60(frames(20_000), rate);
     assert!((dc.get() / 10.0 - 1.0).abs() < 1e-9 && nyquist.get() > 0.05 && nyquist.get() < 0.5);
+}
+
+const CROSSOVER: [Hz; 2] = [Hz::new(300.0), Hz::new(3_000.0)];
+
+fn three_bands(m: usize, times: [f64; 3], rate: SampleRate) -> Absorption {
+    Absorption::from_band_rt60(frames(m), times.map(Seconds::new), CROSSOVER, rate).unwrap()
+}
+
+/// The three-band absorption has the decays asked for at DC and at Nyquist exactly, at lengths from a
+/// millisecond to two seconds and rates from 8 kHz to 192 kHz, and between them the mid gain times each
+/// shelf's analog prototype, `|S_low| = sqrt((W^2 + A^2) / (W^2 + A^-2))` and `|S_high| = sqrt((1 + A^2 W^2) /
+/// (1 + W^2 / A^2))` (`A` the root of the gain ratio, `W = tan(w / 2) / tan(w_c / 2)`), whose gain at the
+/// crossover is `A`.
+#[test]
+fn the_three_bands_decay_as_asked_and_follow_the_shelves() {
+    use core::f64::consts::PI;
+    for (hz, m) in [
+        (8_000.0, 17),
+        (44_100.0, 1_031),
+        (48_000.0, 5_393),
+        (192_000.0, 20_001),
+    ] {
+        let rate = SampleRate::new(hz).unwrap();
+        let times = [8.0, 2.0, 0.3];
+        let a = three_bands(m, times, rate);
+        let [dc, nyquist] = a.rt60(frames(m), rate);
+        assert!((dc.get() / times[0] - 1.0).abs() < 1e-9, "{hz} Hz: {dc:?}");
+        assert!(
+            (nyquist.get() / times[2] - 1.0).abs() < 1e-8,
+            "{hz} Hz: {nyquist:?}"
+        );
+        let per_trip = |t: f64| 3.0 * m as f64 / (t * hz);
+        let [gl, gm, gh] = times.map(|t| libm::pow(10.0, -per_trip(t)));
+        let wc = CROSSOVER.map(|f| 2.0 * PI * f.get() / hz);
+        for k in 1..64 {
+            let w = PI * f64::from(k) / 64.0;
+            let low = {
+                let (a2, big) = (gl / gm, libm::tan(w / 2.0) / libm::tan(wc[0] / 2.0));
+                libm::sqrt((big * big + a2) / (big * big + 1.0 / a2))
+            };
+            let high = {
+                let (a2, big) = (gh / gm, libm::tan(w / 2.0) / libm::tan(wc[1] / 2.0));
+                libm::sqrt((1.0 + a2 * big * big) / (1.0 + big * big / a2))
+            };
+            let want = gm * low * high;
+            assert!(
+                (a.magnitude(w) / want - 1.0).abs() < 1e-10,
+                "{hz} Hz, M {m}, w {w}: {} against {want}",
+                a.magnitude(w)
+            );
+            // No frequency is slower than DC.
+            assert!(a.magnitude(w) <= a.gain().get());
+        }
+    }
+}
+
+/// The magnitude is that of the impulse response of the filter the absorption makes: the mid gain
+/// through the two shelves, run as a recurrence.
+#[test]
+fn the_three_band_magnitude_is_that_of_the_impulse_response() {
+    let rate = SampleRate::HZ_48000;
+    let a = three_bands(1_000, [3.0, 1.0, 0.2], rate);
+    let (mid, low, high) = a.sections::<f64>().unwrap();
+    let (mut s1, mut s2) = (FirstOrderState::default(), FirstOrderState::default());
+    let h: Vec<f64> = (0..20_000)
+        .map(|n| mid * high.tick(&mut s2, low.tick(&mut s1, if n == 0 { 1.0 } else { 0.0 })))
+        .collect();
+    for k in 0..=24 {
+        let w = core::f64::consts::PI * f64::from(k) / 24.0;
+        let (got, want) = (a.magnitude(w), dtft_magnitude(&h, w));
+        assert!((got - want).abs() < 1e-12, "w = {w}: {got} against {want}");
+    }
+}
+
+/// `dc_group_delay` is the slope of the phase at DC, and `peak_group_delay` is at least the group delay
+/// at every frequency, from the phase of the shelves.
+#[test]
+fn the_group_delays_are_the_phase_slope_and_its_bound() {
+    use core::f64::consts::PI;
+    for (hz, m, times) in [
+        (48_000.0, 1_031, [3.0, 2.0, 1.2]),
+        (48_000.0, 1_031, [8.0, 0.05, 0.05]),
+        (192_000.0, 20_000, [8.0, 0.3, 0.05]),
+    ] {
+        let rate = SampleRate::new(hz).unwrap();
+        let a = three_bands(m, times, rate);
+        let (_, low, high) = a.sections::<f64>().unwrap();
+        let phase = |w: f64| {
+            let f = Hz::new(w * hz / (2.0 * PI));
+            let (l, h) = (low.response(f, rate), high.response(f, rate));
+            let z = l * h;
+            libm::atan2(z.im, z.re)
+        };
+        let tau = |w: f64| {
+            let dw = 1e-6;
+            -(phase(w + dw) - phase(w - dw)) / (2.0 * dw)
+        };
+        // The phase at DC is odd, so a one-sided difference there.
+        let dc = -(phase(1e-6) - phase(0.0)) / 1e-6;
+        assert!(
+            (a.dc_group_delay() - dc).abs() < 1e-3 * (1.0 + dc.abs()),
+            "{times:?}: {} against {dc}",
+            a.dc_group_delay()
+        );
+        let bound = a.peak_group_delay();
+        for k in 1..400 {
+            let w = PI * f64::from(k) / 400.0;
+            assert!(
+                tau(w) <= bound + 1e-6,
+                "{times:?}, w {w}: {} past {bound}",
+                tau(w)
+            );
+        }
+        assert!(bound >= a.dc_group_delay());
+    }
+    // The one-pole's is its DC figure.
+    let one = Absorption::new(PerTripDecay::new(0.9).unwrap(), 0.5).unwrap();
+    assert_eq!(one.peak_group_delay(), one.dc_group_delay());
+}
+
+/// What cannot be designed is named; a step of more than 40 dB a trip between bands is held to it; the
+/// loop with every band infinite is lossless.
+#[test]
+fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
+    let rate = SampleRate::HZ_48000;
+    let ok = [2.0, 1.0, 0.5].map(Seconds::new);
+    let build = |t: [Seconds; 3], c: [Hz; 2]| Absorption::from_band_rt60(frames(1_000), t, c, rate);
+    for bad in [0.0, -1.0, f64::NAN] {
+        for band in 0..3 {
+            let mut t = ok;
+            t[band] = Seconds::new(bad);
+            assert!(matches!(
+                build(t, CROSSOVER),
+                Err(AbsorptionError::Decay(_))
+            ));
+        }
+    }
+    for t in [[1.0, 2.0, 0.5], [2.0, 1.0, 1.5], [1.0, 2.0, 3.0]] {
+        let t = t.map(Seconds::new);
+        assert_eq!(
+            build(t, CROSSOVER),
+            Err(AbsorptionError::Bands {
+                low: t[0],
+                mid: t[1],
+                high: t[2]
+            })
+        );
+    }
+    for c in [
+        [Hz::new(4_000.0), Hz::new(300.0)],
+        [Hz::new(300.0), Hz::new(300.0)],
+        [Hz::new(0.0), Hz::new(300.0)],
+        [Hz::new(300.0), Hz::new(24_000.0)],
+    ] {
+        assert_eq!(
+            build(ok, c),
+            Err(AbsorptionError::Crossover {
+                low: c[0],
+                high: c[1]
+            }),
+            "{c:?}"
+        );
+    }
+    assert!(matches!(
+        build(ok, [Hz::new(300.0), Hz::new(f64::NAN)]),
+        Err(AbsorptionError::Crossover { .. })
+    ));
+    // 8 s, then 50 ms: on 8000 frames at 48 kHz a trip is 167 ms, which asks 220 dB of the mid band and
+    // again of the high one; each is held 40 dB (two decades) below the band under it.
+    let a = Absorption::from_band_rt60(
+        frames(8_000),
+        [8.0, 0.05, 0.05].map(Seconds::new),
+        CROSSOVER,
+        rate,
+    )
+    .unwrap();
+    let (mid, _, _) = a.sections::<f64>().unwrap();
+    assert!(
+        (mid / a.gain().get() - 0.01).abs() < 1e-12,
+        "{}",
+        mid / a.gain().get()
+    );
+    assert!((a.magnitude(libm::acos(-1.0)) / mid - 0.01).abs() < 1e-12);
+    let [dc, _] = a.rt60(frames(8_000), rate);
+    assert!((dc.get() / 8.0 - 1.0).abs() < 1e-9);
+    let forever = Seconds::new(f64::INFINITY);
+    let lossless = build([forever; 3], CROSSOVER).unwrap();
+    assert!(lossless.is_lossless());
+    assert_eq!(lossless.rt60(frames(1_000), rate), [forever; 2]);
+    assert!(
+        !a.is_lossless()
+            && !Absorption::new(PerTripDecay::new(0.5).unwrap(), 0.0)
+                .unwrap()
+                .is_lossless()
+    );
+    assert!(Absorption::LOSSLESS.is_lossless());
 }

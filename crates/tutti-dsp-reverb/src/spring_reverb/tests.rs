@@ -288,3 +288,77 @@ fn what_cannot_be_asked_or_built_is_refused() {
         .unwrap_err();
     assert!(matches!(err, BlockMismatch::Input { .. }));
 }
+
+/// `tail_at(c)` is the `tail()` of a spring that took `c` and settled, over a grid of the three
+/// controls; it does not fall as any control moves toward its longest (a longer decay, a darker tone,
+/// more dispersion); a control `retarget` refuses answers the ceiling; and asking it changes no
+/// state: the render with the asks is the render without them.
+#[test]
+fn tail_at_is_the_tail_after_the_controls_settle() {
+    let l = layout(20, 0.02, 2);
+    let decays = [0.05, 0.3, 1.0, 4.0, 8.0, 100.0];
+    let tones = [100_000.0, 8_000.0, 1_000.0, 100.0, 20.0, 1.0];
+    let dispersions = [0.0, 0.25, 0.5, 1.0];
+    let reference = SpringReverb::<f32>::new(&l, RATE).unwrap();
+    for &d in &decays {
+        for &t in &tones {
+            for &p in &dispersions {
+                let c = controls(d, t, p);
+                assert_eq!(
+                    reference.tail_at(&c),
+                    build::<f32>(&l, RATE, &c).tail(),
+                    "{c:?}"
+                );
+            }
+        }
+    }
+    let at = |d: f64, t: f64, p: f64| {
+        reference
+            .tail_at(&controls(d, t, p))
+            .samples()
+            .unwrap()
+            .get()
+    };
+    for (i, &d) in decays.iter().enumerate() {
+        for (j, &t) in tones.iter().enumerate() {
+            for (k, &p) in dispersions.iter().enumerate() {
+                let here = at(d, t, p);
+                if let Some(&next) = decays.get(i + 1) {
+                    assert!(here <= at(next, t, p), "decay {d} {t} {p}");
+                }
+                if let Some(&next) = tones.get(j + 1) {
+                    assert!(
+                        here <= at(d, next, p),
+                        "tone {d} {t} {p}: {here} {}",
+                        at(d, next, p)
+                    );
+                }
+                if let Some(&next) = dispersions.get(k + 1) {
+                    assert!(here <= at(d, t, next), "dispersion {d} {t} {p}");
+                }
+            }
+        }
+    }
+    for bad in [
+        controls(0.0, 1_000.0, 0.5),
+        controls(f64::NAN, 1_000.0, 0.5),
+    ] {
+        assert_eq!(reference.tail_at(&bad), reference.tail_ceiling());
+    }
+    assert_eq!(
+        reference.tail_at(&controls(1.0, f64::NAN, 0.5)),
+        reference.tail_ceiling()
+    );
+
+    let x: Vec<f32> = noise(4_000, 4).iter().map(|&v| v as f32).collect();
+    let both: Vec<f32> = x.iter().chain(&x).copied().collect();
+    let moving = |ask: bool| {
+        let mut s = build::<f32>(&l, RATE, &controls(0.5, 8_000.0, 0.2));
+        s.retarget(&controls(4.0, 500.0, 0.9)).unwrap();
+        if ask {
+            let _ = s.tail_at(&controls(8.0, 20.0, 1.0));
+        }
+        run(&mut s, &both, 300)
+    };
+    assert_eq!(moving(true), moving(false));
+}

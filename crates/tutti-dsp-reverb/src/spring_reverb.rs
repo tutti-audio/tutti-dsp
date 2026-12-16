@@ -15,6 +15,7 @@ use tutti_units::{
 };
 
 use crate::chunk::{CHUNK, ramp_chunks};
+use crate::network::echo_train_smooth;
 use crate::{Absorption, AbsorptionError, Fdn, Line, Matrix, MaxDecay, Network, Stage};
 
 /// The stretched unit delay `K` of every all-pass, in frames.
@@ -262,6 +263,25 @@ impl<F: Float + Lerp> SpringReverb<F> {
     /// [`SpringControlError`] for a decay that is not above zero or is NaN, and a tone that is not
     /// finite; the reverb is left as it was.
     pub fn retarget(&mut self, controls: &SpringControls) -> Result<(), SpringControlError> {
+        let aimed = self.hold(controls)?;
+        self.aimed = aimed;
+        let (decay, pole, dispersion) = aimed;
+        for (ramp, to) in [
+            (&mut self.decay, decay),
+            (&mut self.tone, pole),
+            (&mut self.dispersion, dispersion),
+        ] {
+            let to = F::from_design(to);
+            if to != ramp.target() {
+                ramp.retarget(to);
+            }
+        }
+        Ok(())
+    }
+
+    /// The decay time, the tone's decay pole and the dispersion that `controls` ask for once held to
+    /// their ranges: what [`retarget`](Self::retarget) aims at.
+    fn hold(&self, controls: &SpringControls) -> Result<(f64, f64, f64), SpringControlError> {
         let t = controls.decay;
         if t.get().is_nan() || t.get() <= 0.0 {
             return Err(AbsorptionError::Decay(t).into());
@@ -279,19 +299,7 @@ impl<F: Float + Lerp> SpringReverb<F> {
         } else {
             OnePole::<f64>::from_cutoff(Hz::new(cutoff), self.rate).decay()
         };
-        let dispersion = controls.dispersion.get();
-        self.aimed = (decay, pole, dispersion);
-        for (ramp, to) in [
-            (&mut self.decay, decay),
-            (&mut self.tone, pole),
-            (&mut self.dispersion, dispersion),
-        ] {
-            let to = F::from_design(to);
-            if to != ramp.target() {
-                ramp.retarget(to);
-            }
-        }
-        Ok(())
+        Ok((decay, pole, controls.dispersion.get()))
     }
 
     /// Rests the three controls on their targets now, so a first design sounds whole.
@@ -330,16 +338,13 @@ impl<F: Float + Lerp> SpringReverb<F> {
     fn model(&self, (decay, pole, dispersion): (f64, f64, f64)) -> Network {
         let trip = trip_frames(self.length, self.stages, LOW_COEFFICIENT * dispersion, pole);
         let gain = PerTripDecay::clamped(loop_gain(trip, decay, self.rate));
-        let line = Line {
-            length: NonZeroUsize::new(libm::ceil(trip) as usize).unwrap_or(NonZeroUsize::MIN),
-            absorption: Absorption::new(gain, 0.0).unwrap_or(Absorption::LOSSLESS),
-        };
+        let line = Line::new(
+            NonZeroUsize::new(libm::ceil(trip) as usize).unwrap_or(NonZeroUsize::MIN),
+            Absorption::new(gain, 0.0).unwrap_or(Absorption::LOSSLESS),
+        );
         Network {
             rate: self.rate,
-            stages: alloc::vec![Stage::Fdn(Fdn {
-                lines: alloc::vec![line],
-                matrix: Matrix::Diagonal,
-            })],
+            stages: alloc::vec![Stage::Fdn(Fdn::new(alloc::vec![line], Matrix::Diagonal))],
         }
     }
 
@@ -354,6 +359,22 @@ impl<F: Float + Lerp> SpringReverb<F> {
         self.ring(decay, pole, dispersion)
     }
 
+    /// How long it would ring at `controls`, as [`tail`](Self::tail) after they were
+    /// [aimed](Self::retarget) at and the ramps had settled: the reverb is not touched. The
+    /// controls are held as `retarget` holds them, and one it would refuse (a decay that is not
+    /// above zero, a tone that is not finite) answers the [ceiling](Self::tail_ceiling). It does
+    /// not fall as the decay, the dispersion or the tone's darkness rises.
+    /// [`tail`](Self::tail) while the ramps move is the longer of `tail_at` of the controls they
+    /// leave and of those they go to, per control.
+    #[must_use]
+    pub fn tail_at(&self, controls: &SpringControls) -> Tail {
+        let Ok((decay, pole, dispersion)) = self.hold(controls) else {
+            return self.tail_ceiling();
+        };
+        let through = |x: f64| -> f64 { F::from_design(x).into() };
+        self.ring(through(decay), through(pole), through(dispersion))
+    }
+
     /// The longest [`tail`](Self::tail) any controls make: the layout's [`MaxDecay`] at full
     /// dispersion with the tone at its lowest. A node declares this as the ceiling and narrows it per
     /// block.
@@ -363,10 +384,20 @@ impl<F: Float + Lerp> SpringReverb<F> {
         self.ring(self.max_decay.get().get(), pole, 1.0)
     }
 
+    /// The frames the echoes ring at these controls, erring long, and not falling as a control
+    /// rises. The echoes of a loop of `trip` frames at gain `g` fall to the floor in `x = ln floor
+    /// / ln g` trips, each `trip + 2` frames with the frames a read spreads an echo over, so `(1 + x)
+    /// (trip + 2)`. Here `g` follows the trip (it is the gain that makes the trip fall 60 dB in
+    /// `decay`), so `x` is `decay fs / trip` and the figure is `decay fs + trip + 2 + 2 decay fs /
+    /// trip`, which is convex in the trip and falls where a longer trip is a shorter ring (a trip
+    /// under `sqrt(2 decay fs)`). The figure is the larger of this trip's and the shortest trip's
+    /// (no dispersion, no tone), which the convexity makes the largest over every trip between them:
+    /// a longer trip never gives a shorter tail.
     fn ring(&self, decay: f64, pole: f64, dispersion: f64) -> Tail {
+        let figure = |trip: f64| echo_train_smooth(trip, loop_gain(trip, decay, self.rate)).get();
         let trip = trip_frames(self.length, self.stages, LOW_COEFFICIENT * dispersion, pole);
-        let gain = loop_gain(trip, decay, self.rate);
-        Tail::Finite(crate::ring_out::echo_train(libm::ceil(trip) as usize, gain))
+        let shortest = trip_frames(self.length, self.stages, 0.0, 0.0);
+        Tail::Finite(Samples::new(figure(trip).max(figure(shortest))))
     }
 
     /// Runs channel `c` of the block's input through spring `c` into channel `c` of its output. No

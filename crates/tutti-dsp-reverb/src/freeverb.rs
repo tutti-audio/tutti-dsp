@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{AllPassForm, CombForm, DelayFilter};
+use tutti_dsp_delay_line::{AllPassForm, CombForm, DelayFilter, echo_train};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::OnePole;
 use tutti_units::{
@@ -13,7 +13,6 @@ use tutti_units::{
 };
 
 use crate::chunk::{CHUNK, mix_down, ramp_chunks};
-use crate::ring_out::echo_train;
 use crate::{Absorption, AllPass, Fdn, Line, Matrix, Network, Stage};
 
 /// The all-pass coefficient.
@@ -235,6 +234,31 @@ impl<F: Float + Lerp> Freeverb<F> {
         self.ring(room.into(), damp.into())
     }
 
+    /// How long it would ring at `controls`, as [`tail`](Self::tail) after they were
+    /// [aimed](Self::retarget) at and the ramps had settled: the reverb is not touched. It is
+    /// the figure a node asks for the longest value of a control it drives, and it does not fall
+    /// as the room or the damping rises. [`tail`](Self::tail) while the ramps move is the longer of
+    /// `tail_at` of the controls they leave and of those they go to.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{Freeverb, FreeverbControls};
+    /// use tutti_units::{Mix, SampleRate};
+    ///
+    /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// let big = FreeverbControls { room: Mix::new(0.9).unwrap(), damp: Mix::new(0.2).unwrap() };
+    /// let asked = reverb.tail_at(&big);
+    /// reverb.retarget(&big);
+    /// reverb.jump_to_target();
+    /// assert_eq!(reverb.tail(), asked);
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, controls: &FreeverbControls) -> Tail {
+        let through = |x: f64| -> f64 { F::from_design(x).into() };
+        self.ring(through(controls.feedback()), through(controls.damping()))
+    }
+
     /// The longest [`tail`](Self::tail) any controls make: the room at its largest. A node declares
     /// this as the ceiling and narrows it per block.
     #[must_use]
@@ -265,10 +289,7 @@ impl<F: Float + Lerp> Freeverb<F> {
         let absorption = Absorption::new(gain, pole).unwrap_or(Absorption::LOSSLESS);
         let lines = self.combs[1]
             .iter()
-            .map(|c| Line {
-                length: c.delay(),
-                absorption,
-            })
+            .map(|c| Line::new(c.delay(), absorption))
             .collect();
         let chain = self.all_passes[1]
             .iter()
@@ -280,10 +301,7 @@ impl<F: Float + Lerp> Freeverb<F> {
         Network {
             rate: self.rate,
             stages: alloc::vec![
-                Stage::Fdn(Fdn {
-                    lines,
-                    matrix: Matrix::Diagonal
-                }),
+                Stage::Fdn(Fdn::new(lines, Matrix::Diagonal)),
                 Stage::AllPass(chain),
             ],
         }

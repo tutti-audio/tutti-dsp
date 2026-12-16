@@ -95,6 +95,7 @@ pub use delay_time::DelayTime;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};
 pub use notes::{NoteTimes, NoteTimesError};
+pub use ring_out::echo_train;
 pub use routing::{FeedbackRouting, FeedbackRoutingError};
 pub use sync::DelaySync;
 pub use times::{ChannelTimes, ChannelTimesError};

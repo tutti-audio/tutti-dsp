@@ -3,10 +3,10 @@
 use core::num::NonZeroUsize;
 
 use tutti_dsp_section::{OnePole, OnePoleState};
-use tutti_units::{AllPassCoefficient, Bipolar, Feedback, Real, Samples, Tail};
+use tutti_units::{AllPassCoefficient, Bipolar, Feedback, ReadPosition, Real, Samples, Tail};
 
-use crate::DelayLine;
 use crate::ring_out::echo_train;
+use crate::{DelayLine, InterpolationMode};
 
 /// Which way a comb sums its delayed signal in (Julius O. Smith, *Physical Audio Signal
 /// Processing*, "Comb Filters").
@@ -189,6 +189,45 @@ impl<F: Real> DelayFilter<F> {
         // The frame `D` steps before the one pushed now is `D - 1` back from the last push, the
         // line's capacity.
         let old = self.line.read_whole(self.line.capacity());
+        self.step(gain, x, old)
+    }
+
+    /// One frame in, one out with the loop read at `delay` frames in place of
+    /// [`delay`](Self::delay): a delay that moves, as the modulated all-pass of Dattorro's plate
+    /// ("Effect Design, Part 1", 1997) or a flanger's comb. `delay` is the loop's period in frames
+    /// and a fraction is filled as `mode` says, so a line built for `D + E` frames takes a delay
+    /// of `D` frames moved by up to `E` either way. A `delay` past the one the filter was built with is that delay,
+    /// the longest the line holds, and one under a frame reads the frame pushed last. With the whole delay the line was built
+    /// with it is [`tick`](Self::tick), bit for bit. No allocation.
+    ///
+    /// # Examples
+    ///
+    /// A lattice built for 9 frames and run at 4 is a lattice of 4:
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{AllPassForm, DelayFilter, InterpolationMode};
+    /// use tutti_units::{AllPassCoefficient, ReadPosition, Samples};
+    ///
+    /// let g = AllPassCoefficient::clamped(0.5);
+    /// let mut roomy = DelayFilter::<f64>::allpass(AllPassForm::Lattice, NonZeroUsize::new(9).unwrap(), g);
+    /// let mut exact = DelayFilter::<f64>::allpass(AllPassForm::Lattice, NonZeroUsize::new(4).unwrap(), g);
+    /// let four = ReadPosition::from_samples(Samples::new(4));
+    /// for n in 0..20 {
+    ///     let x = if n == 0 { 1.0 } else { 0.0 };
+    ///     assert_eq!(roomy.tick_at(x, four, InterpolationMode::Nearest), exact.tick(x));
+    /// }
+    /// ```
+    #[inline]
+    pub fn tick_at(&mut self, x: F, delay: ReadPosition, mode: InterpolationMode) -> F {
+        // The loop's output `D` frames back is `D - 1` back from the last push, as in `tick`.
+        let old = self.line.read(delay.saturating_sub(Samples::new(1)), mode);
+        self.step(self.gain, x, old)
+    }
+
+    /// The frame of the recurrence, given the loop's `old` output `D` frames back.
+    #[inline]
+    fn step(&mut self, gain: F, x: F, old: F) -> F {
         match self.realization {
             Realization::Comb(CombForm::Feedforward) => {
                 self.line.push(x);
@@ -208,6 +247,42 @@ impl<F: Real> DelayFilter<F> {
                 }
             }
         }
+    }
+
+    /// A read tap inside the line: the loop signal `v` (`v[n] = x[n] + g v[n - D]`, which every
+    /// form reads its output from) `delay` frames back from the last [`tick`](Self::tick),
+    /// filling a fraction of a frame as `mode` says. The tank of a reverb reads its output taps
+    /// from inside its lattices this way (Dattorro's table 2). A `delay` past the line's
+    /// [capacity](DelayLine::capacity), one frame under [`delay`](Self::delay), reads the
+    /// capacity. No allocation.
+    ///
+    /// # Examples
+    ///
+    /// A lattice of 4 frames passes an impulse as `-g` at once and holds `v = 1` in its line, which
+    /// the tap sees at the frame the impulse was pushed and 3 frames later at the end of the line:
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{AllPassForm, DelayFilter, InterpolationMode};
+    /// use tutti_units::{AllPassCoefficient, ReadPosition, Samples};
+    ///
+    /// let mut lattice = DelayFilter::<f64>::allpass(
+    ///     AllPassForm::Lattice,
+    ///     NonZeroUsize::new(4).unwrap(),
+    ///     AllPassCoefficient::clamped(0.5),
+    /// );
+    /// let at = |frames| ReadPosition::from_samples(Samples::new(frames));
+    /// assert_eq!(lattice.tick(1.0), -0.5);
+    /// assert_eq!(lattice.read(at(0), InterpolationMode::Nearest), 1.0);
+    /// for _ in 0..3 {
+    ///     lattice.tick(0.0);
+    /// }
+    /// assert_eq!(lattice.read(at(3), InterpolationMode::Nearest), 1.0);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn read(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
+        self.line.read(delay, mode)
     }
 
     /// Runs `block` through the filter in place, and resets the filter if a NaN or an infinity

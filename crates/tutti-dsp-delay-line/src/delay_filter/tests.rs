@@ -500,3 +500,95 @@ fn a_feedforward_comb_passes_a_non_finite_frame_on_and_clears_after_d_frames() {
         assert_eq!(v.is_nan(), n == 4, "frame {n}: {v}");
     }
 }
+
+/// The read tap sees the loop signal `v[n] = x[n] + g v[n - D]` that the all-pass forms read their
+/// output from: after frame `n`, `read(k)` is `v[n - k]` for `k` below `D`, and a fractional
+/// position is the line between the two frames around it.
+#[test]
+fn the_read_tap_is_the_loop_signal_k_frames_back() {
+    let (d, g) = (7usize, 0.6);
+    let x = wide_signal(200);
+    let mut v = vec![0.0f64; x.len()];
+    for n in 0..x.len() {
+        let old = if n >= d { v[n - d] } else { 0.0 };
+        v[n] = x[n] + g * old;
+    }
+    for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+        let mut filter = DelayFilter::<f64>::allpass(form, nz(d), coefficient(g));
+        for (n, &x) in x.iter().enumerate() {
+            filter.tick(x);
+            for k in 0..d.min(n + 1) {
+                let at = ReadPosition::from_samples(Samples::new(k));
+                let got = filter.read(at, InterpolationMode::Nearest);
+                assert_eq!(got, v[n - k], "frame {n}, tap {k}");
+            }
+            if n >= d {
+                let half = ReadPosition::from_samples(Samples::new(2)).saturating_add_frames(0.25);
+                let want = 0.75 * v[n - 2] + 0.25 * v[n - 3];
+                let got = filter.read(half, InterpolationMode::Linear);
+                assert!(
+                    (got - want).abs() < 1e-12,
+                    "frame {n}: {got} against {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A filter read at the whole delay it was built with is `tick`, bit for bit, in every form; one built
+/// for more frames and read at fewer is the filter of fewer frames; and a feedforward comb read at a
+/// fraction of a frame is the line read between its two frames, `y[n] = x[n] + g (0.75 x[n - 7] + 0.25
+/// x[n - 8])` at 7.25.
+#[test]
+fn tick_at_is_the_filter_of_the_delay_it_reads() {
+    let x = wide_signal(300);
+    let at =
+        |frames: f64| ReadPosition::from_samples(Samples::new(0)).saturating_add_frames(frames);
+    let forms: [(&str, fn(usize) -> DelayFilter<f64>); 4] = [
+        ("lattice", |d| {
+            DelayFilter::allpass(AllPassForm::Lattice, nz(d), coefficient(0.6))
+        }),
+        ("freeverb", |d| {
+            DelayFilter::allpass(AllPassForm::Freeverb, nz(d), coefficient(0.6))
+        }),
+        ("feedback", |d| {
+            DelayFilter::comb(CombForm::Feedback, nz(d), bipolar(0.7))
+        }),
+        ("feedforward", |d| {
+            DelayFilter::comb(CombForm::Feedforward, nz(d), bipolar(-0.4))
+        }),
+    ];
+    for (name, make) in forms {
+        let (mut plain, mut ticked) = (make(11), make(11));
+        let (mut roomy, mut exact) = (make(30), make(11));
+        for (n, &x) in x.iter().enumerate() {
+            let want = plain.tick(x);
+            assert_eq!(
+                ticked.tick_at(x, at(11.0), InterpolationMode::Nearest),
+                want,
+                "{name} {n}"
+            );
+            assert_eq!(
+                roomy.tick_at(x, at(11.0), InterpolationMode::Nearest),
+                exact.tick(x),
+                "{name} {n}, roomy"
+            );
+        }
+    }
+}
+
+#[test]
+fn tick_at_reads_between_frames() {
+    let x = wide_signal(100);
+    let mut comb = DelayFilter::<f64>::comb(CombForm::Feedforward, nz(20), bipolar(-0.4));
+    let at = ReadPosition::from_samples(Samples::new(7)).saturating_add_frames(0.25);
+    for (n, &x0) in x.iter().enumerate() {
+        let past = |k: usize| if n >= k { x[n - k] } else { 0.0 };
+        let want = x0 - 0.4 * (0.75 * past(7) + 0.25 * past(8));
+        let got = comb.tick_at(x0, at, InterpolationMode::Linear);
+        assert!(
+            (got - want).abs() < 1e-12,
+            "frame {n}: {got} against {want}"
+        );
+    }
+}

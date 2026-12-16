@@ -4,10 +4,11 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::ChannelIndex;
+use tutti_dsp_delay_line::echo_train;
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_dsp_section::ring;
 use tutti_units::{AllPassCoefficient, Gain, SampleRate, SampleSpan, Samples, Seconds, Tail};
 
-use crate::ring_out::echo_train;
 use crate::{Absorption, Matrix, MatrixError};
 
 /// One tap of a tapped delay line (Julius O. Smith, *Physical Audio Signal Processing*, "Tapped Delay
@@ -36,24 +37,72 @@ pub struct AllPass {
 
 /// One delay line of a feedback delay network and what it absorbs each trip.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Line {
     /// The length in frames.
     pub length: NonZeroUsize,
     /// The filter after the line.
     pub absorption: Absorption,
+    /// The most frames a modulated line's read moves from its length, either way; zero for a line that
+    /// does not move. A trip takes this many frames longer at most.
+    pub excursion: Samples,
+}
+
+impl Line {
+    /// A line of `length` frames that absorbs as `absorption` says and does not move.
+    #[must_use]
+    pub fn new(length: NonZeroUsize, absorption: Absorption) -> Self {
+        Self {
+            length,
+            absorption,
+            excursion: Samples::ZERO,
+        }
+    }
+
+    /// The same line modulated by up to `excursion` frames either way.
+    #[must_use]
+    pub fn with_excursion(self, excursion: Samples) -> Self {
+        Self { excursion, ..self }
+    }
 }
 
 /// Delay lines whose outputs a [`Matrix`] mixes and feeds back (PASP, "Feedback Delay Networks"):
 /// `s[n + M_i] = A G(s[n]) + b x[n]`.
+///
+/// Build one with [`new`](Self::new); a field added later does not break it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Fdn {
     /// The lines.
     pub lines: Vec<Line>,
     /// The feedback matrix `A`.
     pub matrix: Matrix,
+    /// The frames a processor in the feedback adds to the trip of a line (a pitch shifter's latency,
+    /// for a shimmer): [`rt60`](Self::rt60) and [`tail`](Self::tail) count every trip that long.
+    /// Zero for a plain network.
+    pub loop_delay: Samples,
 }
 
 impl Fdn {
+    /// A network of `lines` through `matrix`, with nothing in its feedback.
+    #[must_use]
+    pub fn new(lines: Vec<Line>, matrix: Matrix) -> Self {
+        Self {
+            lines,
+            matrix,
+            loop_delay: Samples::ZERO,
+        }
+    }
+
+    /// The same network with `delay` frames of processing in its feedback.
+    #[must_use]
+    pub fn with_loop_delay(self, delay: Samples) -> Self {
+        Self {
+            loop_delay: delay,
+            ..self
+        }
+    }
+
     /// Whether the matrix mixes this many lines.
     ///
     /// # Errors
@@ -64,7 +113,7 @@ impl Fdn {
     }
 
     /// The decay times of the network at DC and at Nyquist: those of its slowest line, with
-    /// each line's `-3 M / (fs log10 |H|)` ([`Absorption::rt60`]).
+    /// each line's `-3 (M + loop_delay) / (fs log10 |H|)` ([`Absorption::rt60`]).
     ///
     /// Through the identity the lines are independent combs and the network falls as its slowest one does.
     /// Through a mixing matrix a mode is carried by every line in turn, so it falls at a rate between
@@ -74,7 +123,11 @@ impl Fdn {
     pub fn rt60(&self, rate: SampleRate) -> [Seconds; 2] {
         self.lines
             .iter()
-            .map(|l| l.absorption.rt60(l.length, rate))
+            .map(|l| {
+                let trip = NonZeroUsize::new(l.length.get().saturating_add(self.loop_delay.get()))
+                    .unwrap_or(NonZeroUsize::MIN);
+                l.absorption.rt60(trip, rate)
+            })
             .fold([Seconds::ZERO; 2], |slowest, t| {
                 [0, 1].map(|i| if t[i] > slowest[i] { t[i] } else { slowest[i] })
             })
@@ -84,53 +137,82 @@ impl Fdn {
     /// for ever.
     #[must_use]
     pub fn is_lossless(&self) -> bool {
-        !self.lines.is_empty()
-            && self
-                .lines
-                .iter()
-                .all(|l| l.absorption == Absorption::LOSSLESS)
+        !self.lines.is_empty() && self.lines.iter().all(|l| l.absorption.is_lossless())
     }
 
     /// The frames the network rings after its input stops, until it is [`TAIL_FLOOR`] down, erring
     /// long. A loop of the identity is a set of combs, each an echo train; a mixing matrix falls at
     /// the slowest line's decay, from a peak that the input has built within the longest line.
-    /// Each trip is as long as the line, the two frames a read spreads an echo over and the
-    /// filter's group delay at DC ([`Absorption::dc_group_delay`]).
+    /// Each trip is as long as the line, its [excursion](Line::excursion), the network's
+    /// [loop delay](Self::loop_delay), the two frames a read spreads an echo over and the
+    /// longest group delay of the line's filter ([`Absorption::peak_group_delay`]).
     #[must_use]
     pub fn tail(&self) -> Tail {
         if self.is_lossless() {
             return Tail::Unbounded;
         }
-        let trip = |l: &Line| l.length.get() + libm::ceil(l.absorption.dc_group_delay()) as usize;
-        match self.matrix {
-            Matrix::Diagonal => self
-                .lines
-                .iter()
-                .map(|l| echo_train(trip(l), l.absorption.gain().get()))
-                .max()
-                .map_or(Tail::None, Tail::Finite),
-            _ => {
-                let Some(longest) = self.lines.iter().map(trip).max() else {
-                    return Tail::None;
-                };
-                let slowest = self
-                    .lines
-                    .iter()
-                    .map(|l| {
-                        let g = l.absorption.gain().get();
-                        let trips = tutti_dsp_section::ring(g, TAIL_FLOOR).get();
-                        trips * trip(l) as f64
-                    })
-                    .fold(0.0, f64::max);
-                // `as` saturates, so a line that keeps all but the last bit gives the longest count.
-                Tail::Finite(Samples::new(
-                    (libm::ceil(slowest) as usize)
-                        .saturating_add(longest)
-                        .saturating_add(2),
-                ))
-            }
-        }
+        feedback_tail(
+            self.matrix != Matrix::Diagonal,
+            false,
+            self.lines.iter().map(|l| {
+                let trip = l.length.get() + l.excursion.get() + self.loop_delay.get();
+                (
+                    trip + libm::ceil(l.absorption.peak_group_delay()) as usize,
+                    l.absorption.gain().get(),
+                )
+            }),
+        )
     }
+}
+
+/// The tail of lines of `(trip, gain)`: a trip is the frames round the line at the longest, and the gain
+/// is the most it keeps of a signal at any frequency. Through the identity the lines are combs and the
+/// tail is the longest echo train. Through a mixing matrix it is the slowest line's trips to the floor, each
+/// as long as its own, from a peak built within the longest trip, and the two frames a read spreads an
+/// echo over.
+///
+/// A loop whose gain follows its trip (a design that makes every trip fall 60 dB in the same time)
+/// asks for the `smooth` figure: the echoes of a comb are `x = ln floor / ln g` trips and `echo_train`
+/// rounds that up, which steps by a trip where `x` crosses a whole number, so the figure
+/// falls as the trip grows there. The smooth one is `(1 + x)(trip + 2)` with `x` as it is.
+pub(crate) fn feedback_tail(
+    mixing: bool,
+    smooth: bool,
+    lines: impl Iterator<Item = (usize, f64)> + Clone,
+) -> Tail {
+    if !mixing {
+        return lines
+            .map(|(trip, gain)| {
+                if smooth {
+                    echo_train_smooth(trip as f64, gain)
+                } else {
+                    echo_train(trip, gain)
+                }
+            })
+            .max()
+            .map_or(Tail::None, Tail::Finite);
+    }
+    let Some(longest) = lines.clone().map(|(trip, _)| trip).max() else {
+        return Tail::None;
+    };
+    let slowest = lines
+        .map(|(trip, gain)| ring(gain, TAIL_FLOOR).get() * trip as f64)
+        .fold(0.0, f64::max);
+    // `as` saturates, so a line that keeps all but the last bit gives the longest count.
+    Tail::Finite(Samples::new(
+        (libm::ceil(slowest) as usize)
+            .saturating_add(longest)
+            .saturating_add(2),
+    ))
+}
+
+/// [`echo_train`] with the trips to the floor not rounded up: `ceil((1 + x)(trip + 2))` for `x = ln
+/// floor / ln gain`. It is the figure a design whose gain follows its trip has, which is smooth in the
+/// trip.
+pub(crate) fn echo_train_smooth(trip: f64, gain: f64) -> Samples {
+    let x = ring(gain.abs(), TAIL_FLOOR).get();
+    // `as` saturates.
+    Samples::new(libm::ceil((1.0 + x) * (trip + 2.0)) as usize)
 }
 
 /// One stage of a [`Network`].
@@ -178,12 +260,10 @@ impl Stage {
 /// use tutti_dsp_reverb::{Absorption, Fdn, Line, Matrix, Network, Stage};
 /// use tutti_units::{SampleRate, Tail};
 ///
-/// let lines = [1031, 1327, 1523, 1801].map(|m| Line {
-///     length: NonZeroUsize::new(m).unwrap(),
-///     absorption: Absorption::LOSSLESS,
-/// });
+/// let lines = [1031, 1327, 1523, 1801]
+///     .map(|m| Line::new(NonZeroUsize::new(m).unwrap(), Absorption::LOSSLESS));
 /// let mut network = Network::new(SampleRate::HZ_48000);
-/// network.stages.push(Stage::Fdn(Fdn { lines: lines.to_vec(), matrix: Matrix::Householder }));
+/// network.stages.push(Stage::Fdn(Fdn::new(lines.to_vec(), Matrix::Householder)));
 /// assert!(network.is_lossless());
 /// assert_eq!(network.tail(), Tail::Unbounded);
 /// ```

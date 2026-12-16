@@ -1,4 +1,5 @@
 use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_delay_line::echo_train;
 use tutti_dsp_fixtures::{
     assert_tail_covers, decay_time, impulse, noise, schroeder_curve, tail_stimuli,
 };
@@ -13,11 +14,12 @@ fn controls(decay: f64, damping: f64, bandwidth: f64) -> PlateControls {
         decay: Seconds::new(decay),
         damping: Mix::new(damping).unwrap(),
         bandwidth: Hz::new(bandwidth),
+        ..PlateControls::DEFAULT
     }
 }
 
 fn build<F: Float + Lerp>(rate: SampleRate, c: &PlateControls) -> PlateReverb<F> {
-    let mut plate = PlateReverb::new(rate, MaxDecay::DEFAULT);
+    let mut plate = PlateReverb::new(&PlateLayout::DEFAULT, rate);
     plate.retarget(c).unwrap();
     plate.jump_to_target();
     plate
@@ -41,31 +43,6 @@ fn run<F: Float + Lerp>(plate: &mut PlateReverb<F>, x: &[F], block: usize) -> (V
     out
 }
 
-/// A lattice of `D` frames and coefficient `g` has the transfer function `(z^-D - g) / (1 - g z^-D)`:
-/// its impulse response is `-g` at frame 0 and `(1 - g^2) g^(k - 1)` at frame `k D`, zero between,
-/// and unit energy (it is an all-pass).
-#[test]
-fn a_lattice_is_the_all_pass_equation() {
-    let (d, g) = (7usize, 0.7f64);
-    let mut line = DelayLine::<f64>::new(Samples::new(d));
-    let h: Vec<f64> = impulse(40 * d)
-        .into_iter()
-        .map(|x| lattice(&mut line, x, g, ReadPosition::from_samples(Samples::new(d))))
-        .collect();
-    assert!((h[0] + g).abs() < 1e-15);
-    for k in 1..40 {
-        let want = (1.0 - g * g) * g.powi(k as i32 - 1);
-        assert!(
-            (h[k * d] - want).abs() < 1e-14,
-            "k = {k}: {} against {want}",
-            h[k * d]
-        );
-    }
-    assert!((0..h.len()).filter(|n| n % d != 0).all(|n| h[n] == 0.0));
-    let energy: f64 = h.iter().map(|x| x * x).sum();
-    assert!((energy - 1.0).abs() < 1e-12, "{energy}");
-}
-
 /// The tank is the paper's: at 29761 Hz the eight delays of tables 1 sum to `T = 21589` frames, which
 /// is the loop the network states, and the decay gain `c` makes `-3 T / (fs log10 c^4)` the decay
 /// asked for (1.8 s is the paper's decay of 0.5 within the figure `c = 10^(-3 T / (4 T60 fs))` of
@@ -83,29 +60,35 @@ fn the_tank_is_the_papers_loop_and_the_decay_is_its_figure() {
         672 + 4453 + 1800 + 3720 + 908 + 4217 + 2656 + 3163
     );
     assert_eq!(plate.loop_frames, 21_589);
-    // The loop the network states is the longest trip: the lattices add their group delay (decay
-    // diffusion 2 is `c + 0.15` held to 0.25..=0.5, and DC is the longer sum).
-    let g2 = (plate.aimed_gain + 0.15).clamp(0.25, 0.5);
-    let dc = 4453.0
+    // The loop the network states is the longest trip any frequency takes: each lattice at its own
+    // largest group delay `D (1 + |g|) / (1 - |g|)`, summed. Decay diffusion 1 is -0.7 and decay
+    // diffusion 2 is `c + 0.15` held to 0.25..=0.5.
+    let g2 = (plate.aimed.gain + 0.15).clamp(0.25, 0.5);
+    let peak = |d: f64, g: f64| d * (1.0 + g) / (1.0 - g);
+    let bound = 4453.0
         + 3720.0
         + 4217.0
         + 3163.0
-        + (672.0 + 908.0) * (1.0 - 0.7) / (1.0 + 0.7)
-        + (1800.0 + 2656.0) * (1.0 + g2) / (1.0 - g2);
-    assert_eq!(tank.lines[0].length.get(), dc.ceil() as usize);
+        + peak(672.0, 0.7)
+        + peak(908.0, 0.7)
+        + peak(1800.0, g2)
+        + peak(2656.0, g2);
+    assert_eq!(tank.lines[0].length.get(), bound.ceil() as usize);
     let Stage::AllPass(diffusers) = &network.stages[0] else {
         panic!("the input diffusers")
     };
     let lengths: Vec<usize> = diffusers.iter().map(|a| a.delay.get()).collect();
     assert_eq!(lengths, [142, 107, 379, 277]);
     let [dc, _] = network.rt60();
+    // The paper's lattices stretch the trip to 1.75 of the loop of eight delays: `(15553 + 5.667 *
+    // 1580 + 3 * 4456) / 21589` at the decay gain that makes decay diffusion 2 its largest, 0.5.
     let stretch = tank.lines[0].length.get() as f64 / 21_589.0;
-    assert!(stretch > 1.0 && stretch < 1.4, "{stretch}");
+    assert!((stretch - 1.754).abs() < 0.001, "{stretch}");
     assert!((dc.get() / (1.8 * stretch) - 1.0).abs() < 1e-3, "{dc:?}");
     // The paper's `decay = 0.5`: the control that makes `c = 0.5`.
     let t = 3.0 * 21_589.0 / (4.0 * 29_761.0 * 2.0f64.log10());
     let half = build::<f64>(paper, &controls(t, 0.0, 20_000.0));
-    assert!((half.aimed_gain - 0.5).abs() < 1e-12, "{}", half.aimed_gain);
+    assert!((half.aimed.gain - 0.5).abs() < 1e-12, "{}", half.aimed.gain);
 }
 
 /// The reverb is the network of its loop: with no damping, the Schroeder curve of the impulse
@@ -179,7 +162,14 @@ fn the_declared_tail_covers_the_ring_out() {
         }
         assert!(plate.tail().samples() <= plate.tail_ceiling().samples());
     }
-    let plate = build::<f32>(RATE, &controls(8.0, 0.0, 10.0));
+    // The ceiling is the longest decay, the lowest bandwidth, the full diffusion and the deepest modulation.
+    let plate = build::<f32>(
+        RATE,
+        &PlateControls {
+            depth: Mix::WET,
+            ..controls(8.0, 0.0, 10.0)
+        },
+    );
     assert_eq!(plate.tail(), plate.tail_ceiling());
 }
 
@@ -238,4 +228,394 @@ fn blocks_nan_and_refusals() {
         .process(&mut Block::new(Planes::mono(&[0.0; 4]), PlanesMut::mono(&mut out)).unwrap())
         .unwrap_err();
     assert!(matches!(err, BlockMismatch::Output { .. }));
+}
+
+fn frames_of(tail: Tail) -> usize {
+    tail.samples().map_or(usize::MAX, |s| s.get())
+}
+
+/// The group delay in frames of the four lattices of the tank in series at `w` radians a frame, from
+/// `D (1 - g^2) / (1 + g^2 - 2 g cos(w D))` of each, for the plate's lengths and the decay gain `c` (decay
+/// diffusion 1 is -0.7, decay diffusion 2 is `c + 0.15` held to 0.25..=0.5).
+fn tank_group_delay(plate: &PlateReverb<f64>, c: f64, w: f64) -> f64 {
+    let g2 = (c + 0.15).clamp(0.25, 0.5);
+    plate
+        .halves
+        .iter()
+        .flat_map(|h| [(h.lengths[0], DECAY_DIFFUSION_1), (h.lengths[2], g2)])
+        .map(|(d, g)| {
+            let d = d.get() as f64;
+            d * (1.0 - g * g) / (1.0 + g * g - 2.0 * g * (w * d).cos())
+        })
+        .sum()
+}
+
+/// The frequency where the tank's four lattices together take longest, and that time, scanned at
+/// 1e-5 radian.
+fn slowest_frequency(plate: &PlateReverb<f64>, c: f64) -> (f64, f64) {
+    (1..314_000)
+        .map(|k| f64::from(k) * 1e-5)
+        .map(|w| (w, tank_group_delay(plate, c, w)))
+        .fold(
+            (0.0, 0.0),
+            |best, now| if now.1 > best.1 { now } else { best },
+        )
+}
+
+/// The frames past the burst that the render rings until it is `TAIL_FLOOR` under its own peak.
+fn rings_past(plate: &mut PlateReverb<f64>, w: f64, burst: usize, silence: usize) -> usize {
+    let mut x: Vec<f64> = (0..burst).map(|n| (w * n as f64).sin()).collect();
+    x.resize(burst + silence, 0.0);
+    let (l, r) = run(plate, &x, 4_800);
+    let peak = l.iter().chain(&r).fold(0.0f64, |m, y| m.max(y.abs()));
+    let floor = peak * TAIL_FLOOR.to_amplitude().get();
+    let last = (0..x.len())
+        .rev()
+        .find(|&n| l[n].abs() > floor || r[n].abs() > floor)
+        .unwrap();
+    last.saturating_sub(burst)
+}
+
+/// The trip at the frequency where the four lattices take longest is longer than the larger of the two
+/// ends (DC and Nyquist) the tail was built on, and a tone there rings past that figure: the
+/// reviewer's burst at 0.4957 rad, 8 s decay, 48 kHz, 800000 frames, rang 657854 frames past it against
+/// a declared 640 thousand. The declared tail covers it, and a tone burst at the slowest frequency and
+/// around it never rings past.
+#[test]
+fn a_tone_at_the_slowest_frequency_rings_inside_the_tail() {
+    let mut plate = build::<f64>(RATE, &controls(8.0, 0.0, 20_000.0));
+    let c = plate.aimed.gain;
+    let (w, delay) = slowest_frequency(&plate, c);
+    assert!((w - 0.4957).abs() < 1e-3, "the peak is at {w}");
+    // The old figure, the larger of the DC and Nyquist sums, is what this stimulus beats.
+    let g2 = (c + 0.15).clamp(0.25, 0.5);
+    let ends = |dc: bool| -> f64 {
+        plate
+            .halves
+            .iter()
+            .flat_map(|h| [(h.lengths[0], DECAY_DIFFUSION_1), (h.lengths[2], g2)])
+            .map(|(d, g)| {
+                let d = d.get() as f64;
+                if dc {
+                    d * (1.0 + g) / (1.0 - g)
+                } else {
+                    d * (1.0 - g) / (1.0 + g)
+                }
+            })
+            .sum()
+    };
+    let fixed: f64 = plate
+        .halves
+        .iter()
+        .map(|h| (h.lengths[1].get() + h.lengths[3].get()) as f64)
+        .sum();
+    let old_loop = (fixed + ends(true).max(ends(false))).ceil() as usize;
+    let new_loop = plate.effective_loop(c, 1.0, 0.0);
+    assert!(delay > ends(true).max(ends(false)) && new_loop > old_loop);
+    let Tail::Finite(tail) = plate.tail() else {
+        panic!("finite")
+    };
+    let burst = 800_000;
+    let rang = rings_past(&mut plate, w, burst, tail.get() + 50_000);
+    let old = frames_of(Tail::Finite(
+        echo_train(old_loop, c.powi(4))
+            + INPUT_DIFFUSERS
+                .iter()
+                .map(|&(n, g)| echo_train(scaled(n, RATE).get(), g))
+                .fold(Samples::ZERO, |s, t| s + t),
+    ));
+    assert!(
+        rang > old,
+        "the stimulus rings {rang}, past the old figure {old}"
+    );
+    assert!(
+        rang <= tail.get(),
+        "rings {rang} frames, the tail says {tail:?}"
+    );
+}
+
+/// A sweep of tone bursts around the slowest frequency and across the band never rings past the tail,
+/// at a shorter decay: the peak of the trip is a tenth of a milliradian wide, so the sweep includes
+/// it to its precision and brackets it.
+#[test]
+fn tone_bursts_across_the_band_ring_inside_the_tail() {
+    let mut plate = build::<f64>(RATE, &controls(2.0, 0.0, 20_000.0));
+    let (w, _) = slowest_frequency(&plate, plate.aimed.gain);
+    let Tail::Finite(tail) = plate.tail() else {
+        panic!("finite")
+    };
+    let tones = [
+        0.02,
+        0.1,
+        0.3,
+        w - 0.01,
+        w - 1e-3,
+        w - 1e-4,
+        w,
+        w + 1e-4,
+        w + 1e-3,
+        w + 0.01,
+        0.8,
+        1.4,
+        2.2,
+        3.0,
+        3.1,
+    ];
+    for w in tones {
+        plate.reset();
+        let rang = rings_past(&mut plate, w, 150_000, tail.get() + 20_000);
+        assert!(
+            rang <= tail.get(),
+            "tone at {w}: rings {rang}, tail {tail:?}"
+        );
+    }
+}
+
+/// `tail_at(c)` is the `tail()` of a plate that took `c` and settled, in both floats, over the decay,
+/// bandwidth, diffusion and depth; it does not fall as the decay, the diffusion or the depth rises or the
+/// bandwidth falls; a control that `retarget` refuses answers the ceiling; no controls pass the
+/// ceiling; and asking changes nothing that is rendered.
+#[test]
+fn tail_at_is_the_tail_after_the_controls_settle() {
+    let make = |decay: f64, bandwidth: f64, diffusion: f64, depth: f64| PlateControls {
+        diffusion: Mix::new(diffusion).unwrap(),
+        depth: Mix::new(depth).unwrap(),
+        ..controls(decay, 0.2, bandwidth)
+    };
+    let decays = [0.05, 0.3, 1.8, 5.0, 8.0, 100.0];
+    let bandwidths = [20_000.0, 5_000.0, 500.0, 50.0, 10.0, 1.0];
+    let fractions = [0.0, 0.3, 0.7, 1.0];
+    let reference = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, RATE);
+    let ceiling = frames_of(reference.tail_ceiling());
+    for (i, &decay) in decays.iter().enumerate() {
+        for (j, &bandwidth) in bandwidths.iter().enumerate() {
+            for (k, &diffusion) in fractions.iter().enumerate() {
+                for (m, &depth) in fractions.iter().enumerate() {
+                    let c = make(decay, bandwidth, diffusion, depth);
+                    let here = reference.tail_at(&c);
+                    assert_eq!(here, build::<f32>(RATE, &c).tail(), "f32 {c:?}");
+                    assert_eq!(
+                        PlateReverb::<f64>::new(&PlateLayout::DEFAULT, RATE).tail_at(&c),
+                        build::<f64>(RATE, &c).tail(),
+                        "f64 {c:?}"
+                    );
+                    let here = frames_of(here);
+                    assert!(here <= ceiling, "{c:?}: {here} past {ceiling}");
+                    for longer in [
+                        decays
+                            .get(i + 1)
+                            .map(|&d| make(d, bandwidth, diffusion, depth)),
+                        bandwidths
+                            .get(j + 1)
+                            .map(|&b| make(decay, b, diffusion, depth)),
+                        fractions
+                            .get(k + 1)
+                            .map(|&d| make(decay, bandwidth, d, depth)),
+                        fractions
+                            .get(m + 1)
+                            .map(|&d| make(decay, bandwidth, diffusion, d)),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        assert!(
+                            here <= frames_of(reference.tail_at(&longer)),
+                            "{c:?} -> {longer:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for bad in [
+        controls(0.0, 0.0, 1_000.0),
+        controls(f64::NAN, 0.0, 1_000.0),
+        controls(1.0, 0.0, f64::NAN),
+        PlateControls {
+            rate: Hz::new(f64::INFINITY),
+            ..PlateControls::DEFAULT
+        },
+    ] {
+        assert_eq!(reference.tail_at(&bad), reference.tail_ceiling(), "{bad:?}");
+    }
+    let x: Vec<f32> = noise(5_000, 11).iter().map(|&v| v as f32).collect();
+    let render = |ask: bool| {
+        let mut p = build::<f32>(RATE, &controls(0.5, 0.1, 5_000.0));
+        p.retarget(&make(3.0, 800.0, 0.5, 1.0)).unwrap();
+        if ask {
+            let _ = p.tail_at(&make(8.0, 10.0, 1.0, 1.0));
+        }
+        run(&mut p, &x, 700)
+    };
+    assert_eq!(render(true), render(false));
+}
+
+/// Diffusion is the lattices' coefficient: every one of the four input diffusers and of the tank's
+/// lattices has the paper's coefficient times it (decay diffusion 2 after its `c + 0.15` rule), seen
+/// in its impulse response, `-g` at frame 0 and `(1 - g^2) g^(k - 1)` at `k D`; and the network says the
+/// same, with the tank's loop at the delays alone when it is zero.
+#[test]
+fn the_diffusion_is_the_coefficient_of_every_lattice() {
+    for diffusion in [0.0, 0.3, 1.0] {
+        let plate = build::<f64>(
+            RATE,
+            &PlateControls {
+                diffusion: Mix::new(diffusion).unwrap(),
+                ..controls(1.8, 0.0, 20_000.0)
+            },
+        );
+        let g2 = diffusion * (plate.aimed.gain + 0.15).clamp(0.25, 0.5);
+        let mut lattices: Vec<(DelayFilter<f64>, usize, f64)> = Vec::new();
+        for (f, (_, g)) in plate.input.iter().zip(INPUT_DIFFUSERS) {
+            lattices.push((f.clone(), f.delay().get(), diffusion * g));
+        }
+        for h in &plate.halves {
+            lattices.push((h.lattice2.clone(), h.lengths[2].get(), g2));
+        }
+        for (mut filter, d, g) in lattices {
+            let h: Vec<f64> = impulse::<f64>(12 * d)
+                .into_iter()
+                .map(|x| filter.tick(x))
+                .collect();
+            assert!(
+                (h[0] + g).abs() < 1e-14,
+                "diffusion {diffusion}, D {d}: {}",
+                h[0]
+            );
+            for k in 1..12 {
+                let want = (1.0 - g * g) * g.powi(k as i32 - 1);
+                assert!(
+                    (h[k * d] - want).abs() < 1e-14,
+                    "diffusion {diffusion}, D {d}, k {k}"
+                );
+            }
+        }
+        let network = plate.network();
+        let Stage::AllPass(diffusers) = &network.stages[0] else {
+            panic!("the input diffusers")
+        };
+        for (a, (_, g)) in diffusers.iter().zip(INPUT_DIFFUSERS) {
+            assert!((a.gain.get() - diffusion * g).abs() < 1e-15);
+        }
+        if diffusion == 0.0 {
+            // With no lattice the tank is eight delays and the decay asked is the decay the loop has.
+            let Stage::Fdn(tank) = &network.stages[1] else {
+                panic!("the tank")
+            };
+            assert_eq!(tank.lines[0].length.get(), plate.loop_frames);
+            assert!((network.rt60()[0].get() / 1.8 - 1.0).abs() < 1e-9);
+        }
+    }
+}
+
+/// With no diffusion and no damping the tank is eight delays at the gain `c^4` a trip: the render decays
+/// in the time asked, 1.8 s, to the Schroeder curve's own accuracy.
+#[test]
+fn a_plate_with_no_diffusion_decays_in_the_time_asked() {
+    let mut plate = build::<f64>(
+        RATE,
+        &PlateControls {
+            diffusion: Mix::DRY,
+            ..controls(1.8, 0.0, 20_000.0)
+        },
+    );
+    let (l, _) = run(&mut plate, &impulse(4 * 48_000), 480);
+    let t = decay_time(&schroeder_curve(&l), RATE, Db::new(-5.0), Db::new(-35.0)).unwrap();
+    assert!((t / 1.8 - 1.0).abs() < 0.03, "{t}");
+}
+
+/// The modulation moves the two modulated lattices' delays by `depth` times the excursion, 16 frames at
+/// 29761 Hz (25.8 at 48 kHz), in quadrature between the halves, linearly across a chunk; a depth of zero
+/// is the unmodulated plate whatever the rate, bit for bit; and the modulation leaves the decay where the
+/// network says it is.
+#[test]
+fn the_modulation_stays_inside_its_excursion_and_leaves_the_decay() {
+    let swing = 16.0 * RATE.get() / 29_761.0;
+    let mut plate = build::<f64>(
+        RATE,
+        &PlateControls {
+            depth: Mix::WET,
+            rate: Hz::new(2.0),
+            ..controls(1.8, 0.0, 20_000.0)
+        },
+    );
+    let nominal = [
+        plate.halves[0].lengths[0].get() as f64,
+        plate.halves[1].lengths[0].get() as f64,
+    ];
+    let (mut peak, mut cross, mut energy) = ([0.0f64; 2], 0.0, 0.0);
+    let silence = [0.0f64; CHUNK];
+    // One period of the modulation is 0.5 s, 750 chunks at 48 kHz.
+    for _ in 0..750 {
+        run(&mut plate, &silence, CHUNK);
+        let off = [0, 1].map(|h| plate.end[h] - nominal[h]);
+        for h in 0..2 {
+            assert!(off[h].abs() <= swing + 1e-9, "half {h}: {}", off[h]);
+            peak[h] = peak[h].max(off[h].abs());
+        }
+        cross += off[0] * off[1];
+        energy += off[0] * off[0];
+    }
+    assert!(
+        peak.iter().all(|&p| p > 0.99 * swing),
+        "{peak:?} of {swing}"
+    );
+    // A quarter of a turn apart: the product of the two sines has no mean over a period.
+    assert!((cross / energy).abs() < 0.02, "{}", cross / energy);
+
+    let x: Vec<f64> = noise(3_000, 14);
+    let render = |c: &PlateControls| run(&mut build::<f64>(RATE, c), &x, 700);
+    let still = controls(1.8, 0.2, 8_000.0);
+    assert_eq!(
+        render(&still),
+        render(&PlateControls {
+            rate: Hz::new(4.0),
+            ..still
+        })
+    );
+    // The modulation does not touch the loop's gain: the render falls as the network says.
+    let mut moving = build::<f64>(
+        RATE,
+        &PlateControls {
+            depth: Mix::WET,
+            rate: Hz::new(2.0),
+            ..controls(1.0, 0.0, 20_000.0)
+        },
+    );
+    let [dc, _] = moving.network().rt60();
+    let (l, _) = run(&mut moving, &impulse(3 * 48_000), 480);
+    let t = decay_time(&schroeder_curve(&l), RATE, Db::new(-5.0), Db::new(-35.0)).unwrap();
+    assert!(
+        t > 0.97 && t < 1.03 * dc.get(),
+        "measured {t}, network {dc:?}"
+    );
+}
+
+/// A value sent every block does not stretch the ramps: the render with the same controls retargeted at
+/// every block is the render of one retarget, bit for bit.
+#[test]
+fn a_value_sent_every_block_settles_as_one_sent_once() {
+    let x: Vec<f32> = noise(6_000, 15).iter().map(|&v| v as f32).collect();
+    let to = PlateControls {
+        diffusion: Mix::new(0.4).unwrap(),
+        depth: Mix::new(0.7).unwrap(),
+        ..controls(3.0, 0.6, 900.0)
+    };
+    for block in [32, 96, 480] {
+        let render = |every: bool| {
+            let mut p = build::<f32>(RATE, &controls(0.5, 0.1, 8_000.0));
+            p.retarget(&to).unwrap();
+            let mut out = (Vec::new(), Vec::new());
+            for chunk in x.chunks(block) {
+                if every {
+                    p.retarget(&to).unwrap();
+                }
+                let (l, r) = run(&mut p, chunk, block);
+                out.0.extend(l);
+                out.1.extend(r);
+            }
+            out
+        };
+        assert_eq!(render(true), render(false), "blocks of {block}");
+    }
 }

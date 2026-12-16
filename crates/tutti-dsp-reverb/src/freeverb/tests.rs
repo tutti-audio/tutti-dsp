@@ -364,3 +364,53 @@ fn a_non_finite_input_does_not_latch_and_the_block_shape_is_checked() {
         .unwrap_err();
     assert!(matches!(err, BlockMismatch::Output { .. }));
 }
+
+/// `tail_at(c)` is the `tail()` of a reverb that took `c` and settled, for every room and damping on a
+/// grid and in both floats; it does not fall as either control rises; and asking it changes no
+/// state: the render after the asks is the render without them.
+#[test]
+fn tail_at_is_the_tail_after_the_controls_settle() {
+    let grid = [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0];
+    for room in grid {
+        for damp in grid {
+            let c = controls(room, damp);
+            let a = Freeverb::<f32>::new(RATE).tail_at(&c);
+            assert_eq!(a, settled::<f32>(RATE, &c).tail(), "f32 {room} {damp}");
+            let a = Freeverb::<f64>::new(RATE).tail_at(&c);
+            assert_eq!(a, settled::<f64>(RATE, &c).tail(), "f64 {room} {damp}");
+        }
+    }
+    let reverb = Freeverb::<f32>::new(RATE);
+    let tail = |room: f64, damp: f64| reverb.tail_at(&controls(room, damp)).samples().unwrap();
+    for pair in grid.windows(2) {
+        for fixed in grid {
+            assert!(tail(pair[0], fixed) <= tail(pair[1], fixed), "room");
+            assert!(tail(fixed, pair[0]) <= tail(fixed, pair[1]), "damp");
+        }
+    }
+    assert!(tail(1.0, 1.0) <= reverb.tail_ceiling().samples().unwrap());
+}
+
+/// Asking `tail_at` while a ramp moves changes nothing of what is rendered.
+#[test]
+fn asking_tail_at_leaves_the_render_unchanged() {
+    let x: Vec<f32> = noise(4_000, 9).iter().map(|&v| v as f32).collect();
+    let moving = |ask: bool| {
+        let mut r = settled::<f32>(RATE, &controls(0.3, 0.2));
+        let mut out = (Vec::new(), Vec::new());
+        for (i, chunk) in x.chunks(100).enumerate() {
+            if i == 5 {
+                r.retarget(&controls(0.9, 0.7));
+            }
+            if ask {
+                let _ = r.tail_at(&controls(1.0, 1.0));
+                let _ = r.tail_at(&controls(0.0, 0.0));
+            }
+            let (l, rr) = run(&mut r, chunk, 100);
+            out.0.extend(l);
+            out.1.extend(rr);
+        }
+        out
+    };
+    assert_eq!(moving(true), moving(false));
+}

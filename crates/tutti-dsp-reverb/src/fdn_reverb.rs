@@ -3,15 +3,20 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
 use tutti_dsp_interpolation::{Lerp, Ramp};
-use tutti_dsp_section::{OnePole, OnePoleState};
-use tutti_units::{Latency, ReadPosition, SampleRate, Samples, Seconds, Tail};
+use tutti_dsp_section::{FirstOrder, FirstOrderState};
+use tutti_units::{
+    Hz, Latency, Mix, PerTripDecay, ReadPosition, SampleRate, SampleSpan, Samples, Seconds, Tail,
+};
 
+use crate::absorption::MAX_STEP;
 use crate::chunk::{CHUNK, mix_down, ramp_chunks};
+use crate::network::feedback_tail;
 use crate::{
     Absorption, AbsorptionError, Fdn, Line, Matrix, MatrixError, MaxDecay, Network, Stage,
 };
@@ -25,8 +30,26 @@ const LENGTHS: [usize; 16] = [
     1031, 1327, 1523, 1801, 2053, 2287, 2621, 2999, 3331, 3571, 3911, 4241, 4549, 4793, 5099, 5393,
 ];
 
+/// The lengths of a layout are those at a size of one half: a size `s` scales them by `0.5 + s`,
+/// from half to one and a half times.
+const SIZE_OFFSET: f64 = 0.5;
+
+/// The longest scale a size makes, which the lines have room for.
+const LONGEST_SCALE: f64 = 1.5;
+
+/// The most a line's length moves in a chunk while the size changes: half a frame, a pitch bend of
+/// 27 cents at the 32-frame chunk, so a size sweep has no audible pitch artefact. The longest line
+/// going from the shortest size to the longest takes seconds.
+const SLEW: f64 = 0.5;
+
+/// The deepest modulation, in frames at 44.1 kHz and scaled to the rate, at a depth of one.
+const MAX_MODULATION: f64 = 8.0;
+
+/// The rates of the modulation, in hertz.
+const MODULATION_RATES: (Hz, Hz) = (Hz::new(0.05), Hz::new(5.0));
+
 /// Why an [`FdnReverb`] cannot be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FdnError {
     /// A network has from one to [`MAX_LINES`] lines.
@@ -38,25 +61,57 @@ pub enum FdnError {
     /// The matrix does not mix this many lines.
     #[error(transparent)]
     Matrix(#[from] MatrixError),
+    /// The crossovers are not two frequencies below Nyquist, the first below the second.
+    #[error(
+        "the crossovers ({low:?}, {high:?}) are not two frequencies below Nyquist, the first below the second"
+    )]
+    Crossover {
+        /// The crossover of the low and mid bands.
+        low: Hz,
+        /// The crossover of the mid and high bands.
+        high: Hz,
+    },
 }
 
-/// What an [`FdnReverb`] is built to: the lines, how they mix and how many channels it outputs.
+/// Why an [`FdnReverb`] cannot be aimed.
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FdnControlError {
+    /// A decay time is not above zero, or the bands are not in falling order.
+    #[error(transparent)]
+    Decay(#[from] AbsorptionError),
+    /// The modulation rate is not finite.
+    #[error("the modulation rate {0:?} is not finite")]
+    Rate(Hz),
+}
+
+/// What an [`FdnReverb`] is built to: the lines, how they mix, how many channels it outputs and where
+/// its bands divide.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FdnLayout {
-    /// The length of each line in frames: they should share few factors.
+    /// The length of each line in frames at a size of one half (a size scales them from half to one and
+    /// a half times): they should share few factors.
     pub lengths: Vec<NonZeroUsize>,
-    /// The feedback matrix.
+    /// The feedback matrix. A [`Matrix::Householder`] is the one [`FdnControls::diffusion`] moves.
     pub matrix: Matrix,
     /// The output channels. Line `i` feeds channel `i mod width`, scaled by `sqrt(width / N)` so
     /// that the output has the energy of the lines.
     pub width: ChannelCount,
     /// The longest decay the controls may ask for.
     pub max_decay: MaxDecay,
+    /// The two crossover frequencies of the three decay bands, the first below the second and both
+    /// below Nyquist: at each a shelf of the loop filter is half way (in decibels) between the bands it
+    /// joins.
+    pub crossover: [Hz; 2],
 }
 
 impl FdnLayout {
+    /// The crossovers of [`tuned`](Self::tuned): 300 Hz and 4 kHz.
+    pub const CROSSOVER: [Hz; 2] = [Hz::new(300.0), Hz::new(4_000.0)];
+
     /// The first `lines` (at most 16) of a table of lengths near primes, from 1031 to 5393 frames at
-    /// 44.1 kHz, scaled to `rate`; a Householder matrix, a stereo output and the default longest decay.
+    /// 44.1 kHz, scaled to `rate`; a Householder matrix, a stereo output, the default longest decay
+    /// and the crossovers [`CROSSOVER`](Self::CROSSOVER).
     #[must_use]
     pub fn tuned(rate: SampleRate, lines: usize) -> Self {
         let lengths = LENGTHS
@@ -72,32 +127,65 @@ impl FdnLayout {
             matrix: Matrix::Householder,
             width: ChannelCount::STEREO,
             max_decay: MaxDecay::DEFAULT,
+            crossover: Self::CROSSOVER,
         }
     }
 }
 
-/// What an [`FdnReverb`] is told: the decay times at DC and at Nyquist, which become each line's
-/// [`Absorption`] (Jot's design, so every line decays alike).
+/// What an [`FdnReverb`] is told: the decay times of the three bands, the size, the diffusion and the
+/// modulation of the lines.
+///
+/// The decay times are Jot's design (see [`Absorption::from_band_rt60`]): every line's loop filter is
+/// a gain and two shelves that give the reverb `low` at DC and below the layout's first crossover,
+/// `mid` between the crossovers and `high` at Nyquist and above the second, so all the lines decay
+/// alike whatever their length.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FdnControls {
-    /// The time to fall 60 dB at DC: from 50 ms to the layout's [`MaxDecay`], held to it, or
-    /// infinite for a loop that never decays.
+    /// The time to fall 60 dB at DC and in the low band: from 50 ms to the layout's [`MaxDecay`], held
+    /// to it, or infinite for a loop that never decays.
     pub low: Seconds,
-    /// The time at Nyquist, no longer than `low`.
+    /// The time in the mid band, no longer than `low`.
+    pub mid: Seconds,
+    /// The time at Nyquist and in the high band, no longer than `mid`.
     pub high: Seconds,
+    /// The size: `0` to `1` scales every line from half to one and a half times the layout's
+    /// lengths (rounded to whole frames). **A move lands over seconds, by design**: a line's length
+    /// moves half a frame a chunk, a pitch bend of 27 cents, so the longest line going from one end to the
+    /// other takes seconds.
+    pub size: Mix,
+    /// How much the lines mix, `0` to `1`, for a [`Matrix::Householder`] layout: the matrix is the
+    /// reflection `I - 2 v v^T` of the unit vector `v` that goes from one axis (no line feeds
+    /// another: parallel combs, the sparse end) at `0` to `1 / sqrt(N)` on every line (the Householder
+    /// matrix, the smooth end) at `1`. It is orthogonal at every setting, so the loop never gains. A
+    /// Hadamard or a diagonal layout has no diffusion to move.
+    pub diffusion: Mix,
+    /// The depth of the modulation of the lines' lengths: `1` is 8 frames at 44.1 kHz (scaled to
+    /// the rate) either way, `0` none. The lines read between frames while it is above zero.
+    pub depth: Mix,
+    /// The rate of that modulation, held from 0.05 Hz to 5 Hz.
+    pub rate: Hz,
 }
 
 impl FdnControls {
-    /// Two seconds, darker above: 2 s at DC and 1.2 s at Nyquist.
+    /// 2.4 s in the low band, 2 s in the mid and 1.2 s in the high, a size of one half, full
+    /// diffusion and no modulation, which at its rate of 0.5 Hz it would move by 8 frames.
     pub const DEFAULT: Self = Self {
-        low: Seconds::new(2.0),
+        low: Seconds::new(2.4),
+        mid: Seconds::new(2.0),
         high: Seconds::new(1.2),
+        size: Mix::new(0.5).unwrap(),
+        diffusion: Mix::WET,
+        depth: Mix::DRY,
+        rate: Hz::new(0.5),
     };
 
-    /// A loop that never decays: the lossless prototype.
+    /// A loop that never decays: the lossless prototype, with the size, diffusion and modulation of
+    /// [`DEFAULT`](Self::DEFAULT).
     pub const LOSSLESS: Self = Self {
         low: Seconds::new(f64::INFINITY),
+        mid: Seconds::new(f64::INFINITY),
         high: Seconds::new(f64::INFINITY),
+        ..Self::DEFAULT
     };
 }
 
@@ -107,11 +195,25 @@ impl Default for FdnControls {
     }
 }
 
-/// One line's coefficients: the gain and the damping its [`Absorption`] makes.
+/// The controls held to their ranges: what [`FdnReverb::retarget`] aims at.
+#[derive(Clone, Copy, Debug)]
+struct Design {
+    /// The decay rates of the bands in decades (60 dB over three) a second: `3 / T60`, zero for a
+    /// time that is infinite.
+    rates: [f64; 3],
+    /// The scale of the lengths, `0.5 + size`.
+    scale: f64,
+    diffusion: f64,
+    depth: f64,
+    rate: f64,
+}
+
+/// One line's coefficients: the mid gain and the two shelves its [`Absorption`] makes.
 #[derive(Clone, Copy, Debug)]
 struct Coefficients<F> {
     gain: F,
-    damping: OnePole<F>,
+    low: FirstOrder<F>,
+    high: FirstOrder<F>,
 }
 
 /// A feedback delay network of `N` lines: `s[n + M_i] = A G(s[n]) + b x[n]`, the output the sum of
@@ -120,16 +222,34 @@ struct Coefficients<F> {
 ///
 /// Each line's output goes through its [`Absorption`] `G_i`, the matrix mixes the `N` of them and the
 /// input is added back in. Lines of a mixing [`Matrix`] with absorption at gain one are lossless: the
-/// energy in the lines is kept for ever. The decay times are the controls ([`FdnControls`]): at DC and
-/// at Nyquist they become every line's gain and one-pole damping, designed for that line's length, so
-/// all the lines decay at one rate and the reverb at the times asked for (PASP: `g_i =
-/// 10^(-3 M_i T / T60(0))`). The input is the mean of the input's channels and `b` has gain
+/// energy in the lines is kept for ever. The decay times of the three bands are the controls
+/// ([`FdnControls`]): they become every line's gain and two shelves, designed for that line's
+/// length, so all the lines decay at one rate and the reverb at the times asked for (PASP:
+/// `g_i = 10^(-3 M_i T / T60)`). The input is the mean of the input's channels and `b` has gain
 /// `1 / sqrt(N)` on every line and the opposite sign on the last, which is not an eigenvector of the
 /// Householder matrix, so a mixing matrix spreads it.
 ///
+/// **Size, diffusion and modulation.** The lines are read with linear interpolation. A line's length is
+/// the layout's scaled by the size (`0.5` to `1.5`) and moves half a frame a chunk toward it; the
+/// modulation adds a sine of the depth and rate, a quarter of a turn per line apart, to every
+/// line's length, linearly across each chunk; the diffusion makes the matrix the reflection of
+/// [`FdnControls::diffusion`]. The loop's gain is none of their business: the matrix stays
+/// orthogonal and the reads are of two frames, so a loop with its gain at one keeps its energy
+/// (with the modulation off) or loses it only to the interpolation (with it on).
+///
 /// The controls move on ramps the reverb owns, 20 ms in chunks of 32 frames. A NaN or an infinity
 /// that reaches a line resets the whole network after the block that wrote it (the lines are
-/// coupled). It is the [`Network`] [`network`](Self::network) returns, and its tail is that value's.
+/// coupled).
+///
+/// **Tail.** [`tail`](Self::tail) and [`tail_at`](Self::tail_at) are the tail of the low band, the
+/// slowest, with the longest group delay the shelves can have for the same low band, so they do
+/// not fall as a decay moves toward its longest; the mid and the high decays do not change them.
+/// The tail with the controls of [`network`](Self::network) is no longer than these.
+///
+/// **Shimmer.** [`process_with`](Self::process_with) runs a closure over the feedback every frame,
+/// and [`set_loop_delay`](Self::set_loop_delay) says the frames it adds to a trip: a pitch shifter
+/// in the feedback is the node's composition of this reverb and a shifter, and this crate depends on
+/// none.
 ///
 /// # Examples
 ///
@@ -164,39 +284,53 @@ pub struct FdnReverb<F> {
     matrix: Matrix,
     width: ChannelCount,
     max_decay: MaxDecay,
+    crossover: [Hz; 2],
+    /// The layout's lengths: those of a size of one half.
+    nominal: Box<[usize]>,
     lines: Box<[DelayLine<F>]>,
-    /// Where each line's output is read: its length.
-    reads: Box<[ReadPosition]>,
-    stores: Box<[OnePoleState<F>]>,
+    /// The two shelves' delayed words of every line.
+    stores: Box<[[FirstOrderState<F>; 2]]>,
     coefficients: Box<[Coefficients<F>]>,
     /// The input gains `b`.
     input: Box<[F]>,
     /// The scale of a channel's sum of lines, `sqrt(width / N)`.
     output: F,
-    /// The decay rates at DC and at Nyquist, in decades (60 dB) a second, stepped once a chunk.
-    low: Ramp<F>,
-    high: Ramp<F>,
+    /// The decay rates of the low, mid and high bands in decades a second, stepped once a chunk.
+    decay: [Ramp<F>; 3],
+    diffusion: Ramp<F>,
+    depth: Ramp<F>,
+    /// The controls aimed at, held to their ranges.
+    aimed: Design,
+    /// The length of each line in frames, moving toward the size's.
+    base: Box<[f64]>,
+    /// Where each line is read at the start and at the end of the chunk, in frames: the length and
+    /// the modulation. A frame of the chunk reads between them.
+    start: Box<[f64]>,
+    end: Box<[f64]>,
+    /// The modulation's phase in turns, at the end of the last chunk begun.
+    phase: f64,
+    /// The unit vector of the reflection, `N` words.
+    reflection: Box<[F]>,
     /// Frames of the current chunk already run: 0 at a chunk's start.
     into: usize,
     /// The line outputs and the mixed feedback of a frame.
     outs: Box<[F]>,
     mixed: Box<[F]>,
-    /// The network at the controls it is aimed at, and the slower of that and the one it left while
-    /// the ramps move: the longest it can ring.
-    aimed: Fdn,
-    bound: Fdn,
-    /// The tail at the layout's longest decay.
+    /// The frames a processor in the feedback adds to a trip.
+    loop_delay: Samples,
+    /// The longest finite tail any finite controls make.
     ceiling: Tail,
 }
 
 impl<F: Float + Lerp> FdnReverb<F> {
-    /// A silent network of `layout` at `rate`, on the default controls and at rest on them.
-    /// Allocates the lines.
+    /// A silent network of `layout` at `rate`, on the default controls and at rest on them. Allocates
+    /// the lines, with room for the longest size and the deepest modulation.
     ///
     /// # Errors
     ///
-    /// [`FdnError`] for no lines or more than [`MAX_LINES`], an output of no channel, and a matrix
-    /// that does not mix this many lines (a Hadamard matrix of a number that is not a power of two).
+    /// [`FdnError`] for no lines or more than [`MAX_LINES`], an output of no channel, a matrix that
+    /// does not mix this many lines (a Hadamard matrix of a number that is not a power of two) and
+    /// crossovers that are not two frequencies below Nyquist in rising order.
     pub fn new(layout: &FdnLayout, rate: SampleRate) -> Result<Self, FdnError> {
         let n = layout.lengths.len();
         if n == 0 || n > MAX_LINES {
@@ -206,146 +340,219 @@ impl<F: Float + Lerp> FdnReverb<F> {
             return Err(FdnError::Width);
         }
         layout.matrix.check(n)?;
-        let unit = |m: &NonZeroUsize| Line {
-            length: *m,
-            absorption: Absorption::LOSSLESS,
-        };
-        let model = Fdn {
-            lines: layout.lengths.iter().map(unit).collect(),
-            matrix: layout.matrix,
-        };
+        if Absorption::from_band_decades([0.0; 3], layout.crossover, rate).is_none() {
+            return Err(FdnError::Crossover {
+                low: layout.crossover[0],
+                high: layout.crossover[1],
+            });
+        }
         let sign = |i: usize| if n > 2 && i + 1 == n { -1.0 } else { 1.0 };
         let steps = Samples::new(ramp_chunks(rate));
+        let room = libm::ceil(MAX_MODULATION * rate.get() / 44_100.0) as usize + 2;
+        let nominal: Box<[usize]> = layout.lengths.iter().map(|m| m.get()).collect();
+        let identity = Coefficients {
+            gain: F::ONE,
+            low: FirstOrder::IDENTITY,
+            high: FirstOrder::IDENTITY,
+        };
+        let start = FdnControls::DEFAULT;
         let mut reverb = Self {
             rate,
             matrix: layout.matrix,
             width: layout.width,
             max_decay: layout.max_decay,
+            crossover: layout.crossover,
             // The delay `M` of a line is read before the push that writes it, one nearer.
-            lines: layout
-                .lengths
+            lines: nominal
                 .iter()
-                .map(|m| DelayLine::new(Samples::new(m.get())))
-                .collect(),
-            reads: layout
-                .lengths
-                .iter()
-                .map(|m| ReadPosition::from_samples(Samples::new(m.get())))
-                .collect(),
-            stores: (0..n).map(|_| OnePoleState::ZERO).collect(),
-            coefficients: (0..n)
-                .map(|_| Coefficients {
-                    gain: F::ZERO,
-                    damping: OnePole::INSTANT,
+                .map(|&m| {
+                    let longest = libm::ceil(LONGEST_SCALE * m as f64) as usize;
+                    DelayLine::new(Samples::new(longest + room))
                 })
                 .collect(),
+            nominal,
+            stores: (0..n).map(|_| [FirstOrderState::default(); 2]).collect(),
+            coefficients: (0..n).map(|_| identity).collect(),
             input: (0..n)
                 .map(|i| F::from_design(sign(i) / libm::sqrt(n as f64)))
                 .collect(),
             output: F::from_design(libm::sqrt(layout.width.count() as f64 / n as f64)),
-            low: Ramp::new(F::ZERO).steps(steps),
-            high: Ramp::new(F::ZERO).steps(steps),
+            decay: [(); 3].map(|()| Ramp::new(F::ZERO).steps(steps)),
+            diffusion: Ramp::new(F::ONE).steps(steps),
+            depth: Ramp::new(F::ZERO).steps(steps),
+            aimed: Design {
+                rates: [0.0; 3],
+                scale: 1.0,
+                diffusion: 1.0,
+                depth: 0.0,
+                rate: start.rate.get(),
+            },
+            base: (0..n).map(|_| 1.0).collect(),
+            start: (0..n).map(|_| 1.0).collect(),
+            end: (0..n).map(|_| 1.0).collect(),
+            phase: 0.0,
+            reflection: (0..n).map(|_| F::ZERO).collect(),
             into: 0,
             outs: (0..n).map(|_| F::ZERO).collect(),
             mixed: (0..n).map(|_| F::ZERO).collect(),
-            aimed: model.clone(),
-            bound: model,
+            loop_delay: Samples::ZERO,
             ceiling: Tail::None,
         };
-        let start = FdnControls::DEFAULT;
-        reverb.aim(3.0 / start.low.get(), 3.0 / start.high.get());
+        // The default controls are in range, so they are never refused.
+        reverb.retarget(&start).ok();
         reverb.jump_to_target();
-        reverb.ceiling = {
-            let max = 3.0 / layout.max_decay.get().get();
-            design(&mut reverb.bound, rate, max, max);
-            let tail = reverb.bound.tail();
-            reverb.rest_bound();
-            tail
-        };
+        reverb.ceiling = reverb.finite_ceiling();
         Ok(reverb)
     }
 
-    /// Aims the decay times at those of `controls`: `low` is held to [`MaxDecay`] (and to 50 ms) unless
-    /// it is infinite, and `high` to no more than `low`. Each rate moves in a line from where it is
-    /// over 20 ms. No allocation.
-    ///
-    /// # Errors
-    ///
-    /// [`AbsorptionError`] for a time that is not above zero or is NaN, and for a `high` longer than
-    /// `low`; the reverb is left as it was.
-    pub fn retarget(&mut self, controls: &FdnControls) -> Result<(), AbsorptionError> {
-        for t in [controls.low, controls.high] {
+    /// The controls held to their ranges: the decays from 50 ms to the layout's [`MaxDecay`] unless
+    /// infinite, the rate from 0.05 Hz to 5 Hz.
+    fn hold(&self, controls: &FdnControls) -> Result<Design, FdnControlError> {
+        let [low, mid, high] = [controls.low, controls.mid, controls.high];
+        for t in [low, mid, high] {
             if t.get().is_nan() || t.get() <= 0.0 {
-                return Err(AbsorptionError::Decay(t));
+                return Err(AbsorptionError::Decay(t).into());
             }
         }
-        if controls.high > controls.low {
-            return Err(AbsorptionError::HighLongerThanLow {
-                low: controls.low,
-                high: controls.high,
-            });
+        if mid > low || high > mid {
+            return Err(AbsorptionError::Bands { low, mid, high }.into());
         }
-        let hold = |t: Seconds| {
+        if !controls.rate.get().is_finite() {
+            return Err(FdnControlError::Rate(controls.rate));
+        }
+        let rate_of = |t: Seconds| {
             if t.get().is_infinite() {
-                t.get()
+                0.0
             } else {
-                t.get()
+                3.0 / t
+                    .get()
                     .clamp(MaxDecay::MIN.get(), self.max_decay.get().get())
             }
         };
-        let (low, high) = (hold(controls.low), hold(controls.high.min(controls.low)));
-        self.aim(3.0 / low, 3.0 / high);
+        Ok(Design {
+            rates: [low, mid, high].map(rate_of),
+            scale: SIZE_OFFSET + controls.size.get(),
+            diffusion: controls.diffusion.get(),
+            depth: controls.depth.get(),
+            rate: controls
+                .rate
+                .get()
+                .clamp(MODULATION_RATES.0.get(), MODULATION_RATES.1.get()),
+        })
+    }
+
+    /// Aims the decay times, size, diffusion and modulation at those of `controls`. The decays are
+    /// held from 50 ms to [`MaxDecay`] unless infinite, and the rate from 0.05 Hz to 5 Hz. The decay
+    /// rates, the diffusion and the depth each move in a line from where they are over 20 ms, one
+    /// already aimed there is left as it is (a value sent every block does not stretch its ramp); a
+    /// line's length moves half a frame a chunk. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`FdnControlError`] for a time that is not above zero or is NaN, for bands that are not in
+    /// falling order (`low >= mid >= high`) and for a modulation rate that is not finite; the reverb is
+    /// left as it was.
+    pub fn retarget(&mut self, controls: &FdnControls) -> Result<(), FdnControlError> {
+        let aimed = self.hold(controls)?;
+        self.aimed = aimed;
+        for (ramp, to) in self.decay.iter_mut().zip(aimed.rates) {
+            let to = F::from_design(to);
+            if to != ramp.target() {
+                ramp.retarget(to);
+            }
+        }
+        for (ramp, to) in [
+            (&mut self.diffusion, aimed.diffusion),
+            (&mut self.depth, aimed.depth),
+        ] {
+            let to = F::from_design(to);
+            if to != ramp.target() {
+                ramp.retarget(to);
+            }
+        }
         Ok(())
     }
 
-    /// Aims the rates at `low` and `high` decades a second, the models with them.
-    fn aim(&mut self, low: f64, high: f64) {
-        let (was_low, was_high): (f64, f64) = (self.low.now().into(), self.high.now().into());
-        self.low.retarget(F::from_design(low));
-        self.high.retarget(F::from_design(high));
-        design(&mut self.aimed, self.rate, low, high);
-        // The slower of the two designs on each end is the smaller rate.
-        design(
-            &mut self.bound,
-            self.rate,
-            was_low.min(low),
-            was_high.min(high),
-        );
-    }
-
-    /// Rests both rates on their targets now, so a first design sounds whole.
+    /// Rests the ramps on their targets and the lines on the size's lengths now, so a first design
+    /// sounds whole.
     pub fn jump_to_target(&mut self) {
-        self.low.jump_to_target();
-        self.high.jump_to_target();
-        self.rest_bound();
-        self.set_coefficients();
+        for ramp in &mut self.decay {
+            ramp.jump_to_target();
+        }
+        self.diffusion.jump_to_target();
+        self.depth.jump_to_target();
+        self.begin_chunk(true);
     }
 
-    /// Makes the bound the aimed design, line by line (a `clone_from` of the model would allocate).
-    fn rest_bound(&mut self) {
-        for (bound, aimed) in self.bound.lines.iter_mut().zip(&self.aimed.lines) {
-            bound.absorption = aimed.absorption;
+    /// The length of line `i` at `scale`, in whole frames, at least one.
+    fn length_at(&self, i: usize, scale: f64) -> usize {
+        (libm::round(self.nominal[i] as f64 * scale) as usize).max(1)
+    }
+
+    /// Takes the chunk's constants from the ramps: every line's length a step nearer the size's (all the
+    /// way when `jump`), the modulation a chunk on, the line's absorption for that length and the
+    /// reflection of the diffusion.
+    fn begin_chunk(&mut self, jump: bool) {
+        let n = self.lines.len();
+        let rates: [f64; 3] = [0, 1, 2].map(|b| self.decay[b].now().into());
+        let depth: f64 = self.depth.now().into();
+        let depth_frames = depth * MAX_MODULATION * self.rate.get() / 44_100.0;
+        if !jump {
+            self.phase += self.aimed.rate * CHUNK as f64 / self.rate.get();
+            self.phase -= libm::floor(self.phase);
+        }
+        for i in 0..n {
+            let target = self.length_at(i, self.aimed.scale) as f64;
+            self.base[i] = if jump {
+                target
+            } else {
+                self.base[i] + (target - self.base[i]).clamp(-SLEW, SLEW)
+            };
+            let per_trip = rates.map(|r| r * self.base[i] / self.rate.get());
+            let sections = Absorption::from_band_decades(per_trip, self.crossover, self.rate)
+                .and_then(|a| a.sections::<F>());
+            if let Some((gain, low, high)) = sections {
+                self.coefficients[i] = Coefficients { gain, low, high };
+            }
+            let turns = self.phase + i as f64 / n as f64;
+            let at = (self.base[i] + depth_frames * libm::sin(TAU * turns)).max(1.0);
+            self.start[i] = if jump { at } else { self.end[i] };
+            self.end[i] = at;
+        }
+        self.set_reflection();
+    }
+
+    /// The reflection's unit vector `v` for the diffusion now: `(1 - d) e_0 + d u` over its length, for the
+    /// flat vector `u`.
+    fn set_reflection(&mut self) {
+        let d: f64 = self.diffusion.now().into();
+        let n = self.reflection.len();
+        let flat = d / libm::sqrt(n as f64);
+        let first = (1.0 - d) + flat;
+        let norm = libm::sqrt(first * first + (n - 1) as f64 * flat * flat);
+        for (i, v) in self.reflection.iter_mut().enumerate() {
+            *v = F::from_design(if i == 0 { first } else { flat } / norm);
         }
     }
 
-    /// Sets every line's gain and damping from the ramps' present rates.
-    fn set_coefficients(&mut self) {
-        let (low, high): (f64, f64) = (self.low.now().into(), self.high.now().into());
-        for (c, line) in self.coefficients.iter_mut().zip(&self.aimed.lines) {
-            let a = Absorption::from_decade_rates(line.length, low, high.max(low), self.rate);
-            c.gain = F::from_design(a.gain().get());
-            c.damping = OnePole::Decay(F::from_design(a.pole()));
-        }
-    }
-
-    /// Silences the lines and the damping, and counts the chunks from here. The controls keep
-    /// their targets. No allocation.
+    /// Silences the lines and the shelves, and counts the chunks from here: the modulation starts again at
+    /// its phase 0. The controls keep their targets. No allocation.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
         }
-        self.stores.fill(OnePoleState::ZERO);
+        self.stores.fill([FirstOrderState::default(); 2]);
         self.into = 0;
+        self.phase = 0.0;
+        let depth: f64 = self.depth.now().into();
+        let depth_frames = depth * MAX_MODULATION * self.rate.get() / 44_100.0;
+        let n = self.lines.len();
+        for i in 0..n {
+            let turns = i as f64 / n as f64;
+            let at = (self.base[i] + depth_frames * libm::sin(TAU * turns)).max(1.0);
+            self.start[i] = at;
+            self.end[i] = at;
+        }
     }
 
     /// The processing latency: none, the reverb is the effect.
@@ -354,34 +561,215 @@ impl<F: Float + Lerp> FdnReverb<F> {
         Latency::ZERO
     }
 
-    /// How long it rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, erring long: [`Fdn::tail`] of the controls it
-    /// is aimed at, or while the rates move of the slower of those and the ones it left.
-    /// [`Tail::Unbounded`] for the lossless loop.
+    /// Sets the frames a processor in the feedback (a pitch shifter, in [`process_with`](Self::process_with))
+    /// adds to a trip round a line: the [`network`](Self::network)'s [`Fdn::loop_delay`], which its
+    /// [`rt60`](Fdn::rt60) and the reverb's tail count. Control side; no allocation.
+    pub fn set_loop_delay(&mut self, delay: Samples) {
+        self.loop_delay = delay;
+        self.ceiling = self.finite_ceiling();
+    }
+
+    /// The frames a processor in the feedback adds to a trip: what [`set_loop_delay`](Self::set_loop_delay)
+    /// was given.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        if self.low.is_moving() || self.high.is_moving() {
-            self.bound.tail()
-        } else {
-            self.aimed.tail()
+    pub fn loop_delay(&self) -> Samples {
+        self.loop_delay
+    }
+
+    /// The frames the reverb rings at the controls of the low band `rates`, with lines of `length(i)`
+    /// frames, modulated by up to `depth` and mixed (`mixing`) or not: erring long.
+    ///
+    /// The band that falls slowest is the low one (the loop's gain at no frequency passes its DC gain), so
+    /// the mid and high decays are no part of it. A trip of line `i` is its length, the
+    /// modulation's excursion, the loop delay and the longest group delay its shelves can have
+    /// for this low band (their largest steps: `min(2, 60 L / fs - dl)` decades each, where `dl` is
+    /// the decades the low band loses a trip and `60 L / fs` those of 50 ms): that does not change
+    /// as the mid or the high decays do, and it does not fall as the low decay lengthens.
+    /// A mixing loop rings its slowest line's trips to the floor and an unmixed one is a set of
+    /// combs, each one's echoes `x = ln floor / ln g` trips of `trip + 2` frames. All the bands
+    /// infinite is the loop that never decays.
+    fn figure(
+        &self,
+        rates: [f64; 3],
+        length: impl Fn(usize) -> usize,
+        depth: f64,
+        mixing: bool,
+    ) -> Tail {
+        if rates == [0.0; 3] {
+            return Tail::Unbounded;
+        }
+        let excursion = libm::ceil(depth * MAX_MODULATION * self.rate.get() / 44_100.0) as usize;
+        let lines = (0..self.lines.len()).map(|i| {
+            let l = length(i) as f64;
+            let per_trip = l / self.rate.get();
+            let low = rates[0] * per_trip;
+            // The steps that the shelves can have and the longest group delay of such shelves.
+            let step = MAX_STEP
+                .min(3.0 / MaxDecay::MIN.get() * per_trip - low)
+                .max(0.0);
+            let delay = Absorption::from_band_decades(
+                [low, low + step, low + 2.0 * step],
+                self.crossover,
+                self.rate,
+            )
+            .map_or(0.0, |a| a.peak_group_delay());
+            let trip = length(i) + excursion + self.loop_delay.get() + libm::ceil(delay) as usize;
+            (trip, PerTripDecay::clamped(libm::pow(10.0, -low)).get())
+        });
+        feedback_tail(mixing, true, lines)
+    }
+
+    /// Whether the matrix mixes at this diffusion.
+    fn mixes(&self, diffusion: f64) -> bool {
+        match self.matrix {
+            Matrix::Householder => diffusion > 0.0,
+            Matrix::Diagonal => false,
+            _ => true,
         }
     }
 
-    /// The longest finite [`tail`](Self::tail) any controls make: the layout's [`MaxDecay`] at DC and
-    /// at Nyquist. A node declares this as the ceiling and narrows it per block; a lossless
-    /// loop is unbounded, past it.
+    /// How long it rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, erring long: [`tail_at`](Self::tail_at) of the
+    /// controls it is aimed at, or while a rate or a length moves of the slower decay and the
+    /// longer lines of those and the ones it left. [`Tail::Unbounded`] for the lossless loop.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        let rates = [0, 1, 2].map(|b| {
+            let (now, target): (f64, f64) =
+                (self.decay[b].now().into(), self.decay[b].target().into());
+            now.min(target)
+        });
+        let larger = |ramp: &Ramp<F>| -> f64 {
+            let (now, target): (f64, f64) = (ramp.now().into(), ramp.target().into());
+            now.max(target)
+        };
+        let (diffusion, depth) = (larger(&self.diffusion), larger(&self.depth));
+        let length = |i: usize| {
+            let moving = libm::ceil(self.base[i]) as usize;
+            moving.max(self.length_at(i, self.aimed.scale))
+        };
+        self.figure(rates, length, depth, self.mixes(diffusion))
+    }
+
+    /// How long it would ring at `controls`, as [`tail`](Self::tail) after they were
+    /// [aimed](Self::retarget) at and everything had settled: the reverb is not touched. The
+    /// controls are held as `retarget` holds them, and one it would refuse answers the
+    /// [ceiling](Self::tail_ceiling). It is the figure a node asks for the longest value of a
+    /// decay it drives, and it does not fall as `low`, `mid` or `high` rises. No allocation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
+    /// use tutti_units::{SampleRate, Seconds};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
+    /// let long = FdnControls { low: Seconds::new(6.0), mid: Seconds::new(4.0), ..FdnControls::DEFAULT };
+    /// let asked = reverb.tail_at(&long);
+    /// reverb.retarget(&long).unwrap();
+    /// reverb.jump_to_target();
+    /// assert_eq!(reverb.tail(), asked);
+    /// ```
+    #[must_use]
+    pub fn tail_at(&self, controls: &FdnControls) -> Tail {
+        let Ok(d) = self.hold(controls) else {
+            return self.tail_ceiling();
+        };
+        // The figure the reverb gives after the ramps settle: the values as the ramps hold them.
+        let through = |x: f64| -> f64 { F::from_design(x).into() };
+        let rates = d.rates.map(through);
+        let (diffusion, depth) = (through(d.diffusion), through(d.depth));
+        self.figure(
+            rates,
+            |i| self.length_at(i, d.scale),
+            depth,
+            self.mixes(diffusion),
+        )
+    }
+
+    /// The longest [`tail`](Self::tail) any controls make, which is [`Tail::Unbounded`]:
+    /// [`retarget`](Self::retarget) takes infinite decays, [`FdnControls::LOSSLESS`] is the loop
+    /// that never decays, and a loop one bit short of it rings past any frame count a node
+    /// declares. A node that declares a finite ceiling for the decays it holds to
+    /// [`MaxDecay`] declares [`finite_tail_ceiling`](Self::finite_tail_ceiling).
     #[must_use]
     pub fn tail_ceiling(&self) -> Tail {
+        Tail::Unbounded
+    }
+
+    /// The longest [`tail`](Self::tail) any finite controls make: the layout's [`MaxDecay`] in the
+    /// low band, the longest size and the deepest modulation, with the longest group delay the
+    /// shelves have, mixed or not. A node whose decays are held to [`MaxDecay`] and that never
+    /// takes an infinite one declares this as the ceiling and narrows it per block.
+    #[must_use]
+    pub fn finite_tail_ceiling(&self) -> Tail {
         self.ceiling
     }
 
+    fn finite_ceiling(&self) -> Tail {
+        let rate = 3.0 / self.max_decay.get().get();
+        let rates = [rate, 3.0 / MaxDecay::MIN.get(), 3.0 / MaxDecay::MIN.get()];
+        let mut longest = Samples::ZERO;
+        // The figure is convex in the lengths' scale and its largest is at an end, but the lengths
+        // are whole frames and the group delay bound rounds up, so it is not exactly so: a grid over
+        // the scale covers it, and a trip of the longest line is added for what lies between two
+        // points of the grid.
+        for step in 0..=50 {
+            let scale = SIZE_OFFSET + f64::from(step) / 50.0;
+            for mixing in [false, true] {
+                let possible = match self.matrix {
+                    Matrix::Householder => true,
+                    Matrix::Diagonal => !mixing,
+                    _ => mixing,
+                };
+                if !possible {
+                    continue;
+                }
+                if let Tail::Finite(t) =
+                    self.figure(rates, |i| self.length_at(i, scale), 1.0, mixing)
+                {
+                    longest = longest.max(t);
+                }
+            }
+        }
+        let trip = (0..self.lines.len())
+            .map(|i| self.length_at(i, LONGEST_SCALE))
+            .max()
+            .unwrap_or(0);
+        Tail::Finite(longest + Samples::new(trip))
+    }
+
     /// The reverb as a [`Network`], at the controls it is aimed at: one feedback stage whose lines carry
-    /// the [`Absorption`] designed for each length. Allocates: it is a control-side answer.
+    /// the [`Absorption`] designed for each length, with the modulation as their excursion and the
+    /// [loop delay](Self::set_loop_delay). Allocates: it is a control-side answer.
     #[must_use]
     pub fn network(&self) -> Network {
+        let excursion =
+            libm::ceil(self.aimed.depth * MAX_MODULATION * self.rate.get() / 44_100.0) as usize;
+        let lines = (0..self.lines.len())
+            .map(|i| {
+                let l = self.length_at(i, self.aimed.scale);
+                let per_trip = self.aimed.rates.map(|r| r * l as f64 / self.rate.get());
+                let absorption = Absorption::from_band_decades(per_trip, self.crossover, self.rate)
+                    .unwrap_or(Absorption::LOSSLESS);
+                Line::new(
+                    NonZeroUsize::new(l).unwrap_or(NonZeroUsize::MIN),
+                    absorption,
+                )
+                .with_excursion(Samples::new(excursion))
+            })
+            .collect();
+        let matrix = if self.mixes(self.aimed.diffusion) {
+            self.matrix
+        } else {
+            Matrix::Diagonal
+        };
         Network {
             rate: self.rate,
-            stages: alloc::vec![Stage::Fdn(self.aimed.clone())],
+            stages: alloc::vec![Stage::Fdn(
+                Fdn::new(lines, matrix).with_loop_delay(self.loop_delay)
+            )],
         }
     }
 
@@ -393,6 +781,29 @@ impl<F: Float + Lerp> FdnReverb<F> {
     /// [`BlockMismatch::Output`] when the block's output is not the layout's width. Nothing is
     /// processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        self.process_with(block, |_, _| {})
+    }
+
+    /// [`process`](Self::process) with `feedback` run on the feedback of every frame: after the lines'
+    /// outputs have gone through their absorption and the matrix, `f = A G(d)`, and before the input is added
+    /// and the lines are written. `feedback(into, f)` is given `into`, the frame's place in its chunk of
+    /// [`CHUNK`] frames counted from the last [`reset`](Self::reset), and `f`, one word a
+    /// line, to read and to change. A closure that works a chunk at a time collects `f` and acts
+    /// at `into == CHUNK - 1`, and the delay of that is the [loop delay](Self::set_loop_delay).
+    /// Nothing the closure does may allocate or wait.
+    ///
+    /// A closure that does nothing is [`process`](Self::process). One that scales `f` by `k`
+    /// multiplies the loop's gain by `k` (the decay of a loop whose gain is `g k` per trip).
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Output`] when the block's output is not the layout's width. Nothing is
+    /// processed then.
+    pub fn process_with(
+        &mut self,
+        block: &mut Block<'_, F>,
+        mut feedback: impl FnMut(usize, &mut [F]),
+    ) -> Result<(), BlockMismatch> {
         block.check_output(self.width)?;
         let frames = block.frames().get();
         let (input, mut output) = block.split();
@@ -402,20 +813,46 @@ impl<F: Float + Lerp> FdnReverb<F> {
         let mut at = 0;
         while at < frames {
             if self.into == 0 {
-                self.low.advance(Samples::new(1));
-                self.high.advance(Samples::new(1));
-                self.set_coefficients();
+                for ramp in &mut self.decay {
+                    ramp.advance(Samples::new(1));
+                }
+                self.diffusion.advance(Samples::new(1));
+                self.depth.advance(Samples::new(1));
+                self.begin_chunk(false);
             }
             let run = (CHUNK - self.into).min(frames - at);
             mix_down(&input, at, scale, &mut x[..run]);
+            let diffusion: f64 = self.diffusion.now().into();
             for (k, &x) in x[..run].iter().enumerate() {
+                let place = self.into + k;
+                let across = (place + 1) as f64 / CHUNK as f64;
                 for (i, line) in self.lines.iter().enumerate() {
-                    let y = line.loop_tap(self.reads[i], InterpolationMode::Nearest);
+                    let at = self.start[i] + (self.end[i] - self.start[i]) * across;
+                    let y = line.loop_tap(
+                        ReadPosition::from_span(SampleSpan::clamped(at)),
+                        InterpolationMode::Linear,
+                    );
                     self.outs[i] = y;
-                    let c = self.coefficients[i];
-                    self.mixed[i] = c.gain * c.damping.step(&mut self.stores[i], y);
+                    let c = &self.coefficients[i];
+                    let [low, high] = &mut self.stores[i];
+                    self.mixed[i] = c.gain * c.high.tick(high, c.low.tick(low, y));
                 }
-                self.matrix.apply(&mut self.mixed);
+                match self.matrix {
+                    Matrix::Householder if diffusion <= 0.0 => {}
+                    Matrix::Householder if diffusion < 1.0 => {
+                        let dot = self
+                            .reflection
+                            .iter()
+                            .zip(&self.mixed)
+                            .fold(F::ZERO, |s, (&v, &f)| s + v * f);
+                        let twice = dot + dot;
+                        for (f, &v) in self.mixed.iter_mut().zip(&self.reflection) {
+                            *f -= twice * v;
+                        }
+                    }
+                    matrix => matrix.apply(&mut self.mixed),
+                }
+                feedback(place, &mut self.mixed);
                 for (i, line) in self.lines.iter_mut().enumerate() {
                     line.push(self.input[i] * x + self.mixed[i]);
                 }
@@ -436,14 +873,6 @@ impl<F: Float + Lerp> FdnReverb<F> {
             self.reset();
         }
         Ok(())
-    }
-}
-
-/// Writes into `fdn` the absorption of every line for the decay rates `low` and `high`, in decades a
-/// second.
-fn design(fdn: &mut Fdn, rate: SampleRate, low: f64, high: f64) {
-    for line in &mut fdn.lines {
-        line.absorption = Absorption::from_decade_rates(line.length, low, high.max(low), rate);
     }
 }
 

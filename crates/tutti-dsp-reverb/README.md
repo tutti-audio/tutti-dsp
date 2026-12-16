@@ -5,18 +5,23 @@
 
 Artificial reverberation (Julius O. Smith, *Physical Audio Signal Processing*, chapter 3).
 
-`Freeverb`, `FdnReverb` (a feedback delay network through a Householder, Hadamard or diagonal `Matrix`, each line absorbing as `Absorption` says, Jot's loop filter from the decay times at DC and at Nyquist), `PlateReverb` (Dattorro's figure-eight tank) and `SpringReverb` (a dispersive loop) process a block, their decay controls moving on ramps they own. `Network` is a reverb as a value that says how it decays and how long it rings without running it, and each reverb gives its own. `EarlyReflections` is a tapped delay line, `ShoeboxRoom` makes its taps by the image-source method, and `Decorrelator` runs a `VelvetNoise` filter on each channel.
+`Freeverb`, `FdnReverb` (a feedback delay network through a Householder, Hadamard or diagonal `Matrix`, each line absorbing as `Absorption` says, Jot's loop filter from the decay times of three bands, with a size, a diffusion and a modulation), `PlateReverb` (Dattorro's figure-eight tank) and `SpringReverb` (a dispersive loop) process a block, their decay controls moving on ramps they own. `Network` is a reverb as a value that says how it decays and how long it rings without running it, and each reverb gives its own. `EarlyReflections` is a tapped delay line, `ShoeboxRoom` makes its taps by the image-source method, and `Decorrelator` runs a `VelvetNoise` filter on each channel.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
 use tutti_units::{SampleRate, Seconds};
 
-// Eight lines through a Householder matrix at 48 kHz, 3 s at DC and 0.6 s at Nyquist.
+// Eight lines through a Householder matrix at 48 kHz: 3 s at DC, 1.5 s in the mid band and 0.6 s at Nyquist.
 let rate = SampleRate::HZ_48000;
 let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
 reverb
-    .retarget(&FdnControls { low: Seconds::new(3.0), high: Seconds::new(0.6) })
+    .retarget(&FdnControls {
+        low: Seconds::new(3.0),
+        mid: Seconds::new(1.5),
+        high: Seconds::new(0.6),
+        ..FdnControls::DEFAULT
+    })
     .unwrap();
 reverb.jump_to_target();
 

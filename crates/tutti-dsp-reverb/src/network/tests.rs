@@ -1,5 +1,6 @@
 use core::num::NonZeroUsize;
 
+use tutti_dsp_delay_line::echo_train;
 use tutti_units::{PerTripDecay, SampleRate, Seconds};
 
 use super::*;
@@ -12,21 +13,18 @@ fn frames(n: usize) -> NonZeroUsize {
 }
 
 fn fdn(matrix: Matrix, low: f64, high: f64) -> Fdn {
-    Fdn {
-        lines: LENGTHS
-            .map(|m| Line {
-                length: frames(m),
-                absorption: Absorption::from_rt60(
+    Fdn::new(
+        LENGTHS
+            .map(|m| {
+                Line::new(
                     frames(m),
-                    Seconds::new(low),
-                    Seconds::new(high),
-                    RATE,
+                    Absorption::from_rt60(frames(m), Seconds::new(low), Seconds::new(high), RATE)
+                        .unwrap(),
                 )
-                .unwrap(),
             })
             .to_vec(),
         matrix,
-    }
+    )
 }
 
 fn network(stages: Vec<Stage>) -> Network {
@@ -36,15 +34,12 @@ fn network(stages: Vec<Stage>) -> Network {
 /// A loop whose lines absorb nothing is lossless and never falls; one that absorbs anything does not.
 #[test]
 fn a_loop_without_absorption_is_lossless_and_never_falls() {
-    let lossless = Fdn {
-        lines: LENGTHS
-            .map(|m| Line {
-                length: frames(m),
-                absorption: Absorption::LOSSLESS,
-            })
+    let lossless = Fdn::new(
+        LENGTHS
+            .map(|m| Line::new(frames(m), Absorption::LOSSLESS))
             .to_vec(),
-        matrix: Matrix::Hadamard,
-    };
+        Matrix::Hadamard,
+    );
     let n = network(vec![Stage::Fdn(lossless.clone())]);
     assert!(n.is_lossless());
     assert_eq!(n.tail(), Tail::Unbounded);
@@ -133,4 +128,48 @@ fn a_matrix_that_does_not_fit_its_lines_is_refused() {
     assert_eq!(f.check(), Ok(()));
     f.lines.pop();
     assert_eq!(f.check(), Err(MatrixError::NotPowerOfTwo(3)));
+}
+
+/// Every trip is as long as the line, the excursion of a modulated line, the delay of a processor in the
+/// feedback and the group delay of the loop filter, so the tail is the echo train of that trip and a
+/// decay time stretches by it.
+#[test]
+fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
+    let gain = PerTripDecay::new(0.5).unwrap();
+    let line = Line::new(frames(1_000), Absorption::new(gain, 0.0).unwrap());
+    let comb = |line: Line, delay: usize| {
+        Fdn::new(vec![line], Matrix::Diagonal).with_loop_delay(Samples::new(delay))
+    };
+    let train = |trip: usize| Tail::Finite(echo_train(trip, 0.5));
+    assert_eq!(comb(line, 0).tail(), train(1_000));
+    assert_eq!(comb(line, 200).tail(), train(1_200));
+    assert_eq!(
+        comb(line.with_excursion(Samples::new(30)), 0).tail(),
+        train(1_030)
+    );
+    assert_eq!(
+        comb(line.with_excursion(Samples::new(30)), 200).tail(),
+        train(1_230)
+    );
+    // The decay time is that of the longer trip, at any frequency.
+    let [dc, nyquist] = comb(line, 0).rt60(RATE);
+    let [dc_late, nyquist_late] = comb(line, 250).rt60(RATE);
+    assert!((dc_late.get() / dc.get() - 1.25).abs() < 1e-12);
+    assert!((nyquist_late.get() / nyquist.get() - 1.25).abs() < 1e-12);
+    // Through a mixing matrix too, and a delay does not make a lossless loop finite.
+    let mixed = |delay: usize| {
+        Fdn::new(vec![line; 4], Matrix::Hadamard).with_loop_delay(Samples::new(delay))
+    };
+    let (Tail::Finite(a), Tail::Finite(b)) = (mixed(0).tail(), mixed(300).tail()) else {
+        panic!("finite")
+    };
+    assert!(b.get() >= a.get() + 300);
+    let lossless = Fdn::new(
+        vec![Line::new(frames(1_000), Absorption::LOSSLESS)],
+        Matrix::Diagonal,
+    );
+    assert_eq!(
+        lossless.with_loop_delay(Samples::new(500)).tail(),
+        Tail::Unbounded
+    );
 }

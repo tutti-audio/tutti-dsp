@@ -7,8 +7,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_reverb::{
-    Decorrelator, EarlyReflections, FdnLayout, FdnReverb, Freeverb, Matrix, MaxDecay, PlateReverb,
-    ShoeboxRoom, SpringLayout, SpringReverb, VelvetDensity, VelvetLength,
+    Decorrelator, EarlyReflections, FdnLayout, FdnReverb, Freeverb, Matrix, PlateLayout,
+    PlateReverb, ShoeboxRoom, SpringLayout, SpringReverb, VelvetDensity, VelvetLength,
 };
 use tutti_units::{Metres, Normalized, SampleRate};
 
@@ -65,7 +65,7 @@ fn reverbs(c: &mut Criterion) {
     }
     bench!(
         "plate",
-        PlateReverb::<f32>::new(RATE, MaxDecay::DEFAULT),
+        PlateReverb::<f32>::new(&PlateLayout::DEFAULT, RATE),
         ChannelCount::MONO,
         ChannelCount::STEREO
     );
