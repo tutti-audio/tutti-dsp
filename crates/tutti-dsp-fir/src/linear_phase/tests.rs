@@ -2,7 +2,7 @@ use core::f64::consts::PI;
 
 use tutti_buffers::ChannelCount;
 use tutti_dsp_fixtures::{dtft, dtft_magnitude};
-use tutti_units::{Latency, Tail};
+use tutti_units::{Latency, Real, Tail};
 
 use super::*;
 
@@ -16,7 +16,7 @@ struct OnePole {
 
 impl OnePole {
     fn magnitude(&self, w: f64) -> f64 {
-        1.0 / libm::sqrt(1.0 - 2.0 * self.a * libm::cos(w) + self.a * self.a)
+        1.0 / Real::sqrt(1.0 - 2.0 * self.a * Real::cos(w) + self.a * self.a)
     }
 }
 
@@ -102,7 +102,7 @@ fn the_response_is_the_target_magnitude_within_the_window_error() {
         for i in 1..200 {
             let w = PI * f64::from(i) / 200.0;
             let (re, im) = dtft(fir.taps(), w);
-            let got = libm::sqrt(re * re + im * im);
+            let got = Real::sqrt(re * re + im * im);
             let limit = bound(target, w, attenuation, len) * peak;
             assert!(
                 (got - target(w)).abs() <= limit,
@@ -110,7 +110,7 @@ fn the_response_is_the_target_magnitude_within_the_window_error() {
                 target(w)
             );
             // Zero phase after the shift by D: the imaginary part of H e^(jwD) vanishes.
-            let rotated_im = re * libm::sin(w * d) + im * libm::cos(w * d);
+            let rotated_im = re * Real::sin(w * d) + im * Real::cos(w * d);
             assert!(rotated_im.abs() < 1e-12 * peak, "w={w}: {rotated_im}");
         }
     }
@@ -141,7 +141,7 @@ fn the_length_follows_the_resolution() {
         .design::<OnePole>(RATE, &[])
         .unwrap();
     let delta_omega = 2.0 * PI * 1_000.0 / 48_000.0;
-    let want = libm::ceil((65.0 - 7.95) / (2.285 * delta_omega) + 1.0) as usize | 1;
+    let want = Real::ceil((65.0 - 7.95) / (2.285 * delta_omega) + 1.0) as usize | 1;
     assert_eq!(fir.len().get(), want);
 }
 

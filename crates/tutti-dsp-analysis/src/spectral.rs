@@ -37,14 +37,12 @@ pub fn spectral_centroid<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: H
     }
 }
 
-/// Wiener entropy: the geometric over the arithmetic mean of the power
+/// Wiener entropy (the flatness of the spectrum): the geometric over the arithmetic mean of the power
 /// spectrum, `1` for a flat (noise-like) spectrum and toward `0` for a
 /// tonal one. Bins under `1e-12` of the mean power count as that much, so the
 /// result depends on the spectrum's shape and not on its level.
 ///
-/// A plain `f64` in `0..=1`, not a unit type: no unit covers a 0..1 spectral
-/// ratio. `Confidence` is an estimator's certainty and `Mix` is a blend
-/// control, and a new unit needs a distinct range or algebra.
+/// The ratio is dimensionless and lies in `0..=1`.
 ///
 /// `0.0` for a silent spectrum, and for one with a NaN or infinite magnitude.
 pub fn spectral_flatness<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> f64 {
@@ -63,11 +61,11 @@ pub fn spectral_flatness<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> f64 {
     let floor = mean * RELATIVE_POWER_FLOOR;
     let mean_log: f64 = magnitudes
         .iter()
-        .map(|&m| libm::log(power(m).max(floor)))
+        .map(|&m| Real::ln(power(m).max(floor)))
         .sum::<f64>()
         / magnitudes.len().get() as f64;
     // Both means in the log domain: exp(mean_log) / mean.
-    libm::exp(mean_log - libm::log(mean)).clamp(0.0, 1.0)
+    Real::exp(mean_log - Real::ln(mean)).clamp(0.0, 1.0)
 }
 
 /// The frequency below which `fraction` of the spectrum's energy lies: the
@@ -138,7 +136,7 @@ pub fn spectral_bandwidth<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: 
             m.into() * d * d
         })
         .sum();
-    Hz::new(libm::sqrt(spread / total) * bin_width.get())
+    Hz::new(Real::sqrt(spread / total) * bin_width.get())
 }
 
 /// The peak of the spectrum over its mean: `max(m_k) / mean(m_k)` (Peeters, 2004, the spectral

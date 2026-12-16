@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fir::{Convolver, PartitionedResponse};
-use tutti_units::Samples;
+use tutti_units::{Real, Samples};
 
 const FRAMES: usize = 512;
 
 fn bench_block(c: &mut Criterion) {
     let ir: Vec<f32> = (0..48_000)
-        .map(|n| libm::exp(-f64::from(n) / 8_000.0) as f32 * if n % 2 == 0 { 1.0 } else { -1.0 })
+        .map(|n| Real::exp(-f64::from(n) / 8_000.0) as f32 * if n % 2 == 0 { 1.0 } else { -1.0 })
         .collect();
     let mut group = c.benchmark_group("block_512_frames_ir_48000");
     for (name, zero_latency) in [("partitioned", false), ("zero_latency", true)] {
@@ -50,7 +50,7 @@ fn bench_block(c: &mut Criterion) {
 fn bench_longest_call(c: &mut Criterion) {
     const BLOCK: usize = 64;
     let ir: Vec<f32> = (0..240_000)
-        .map(|n| libm::exp(-f64::from(n) / 40_000.0) as f32 * if n % 2 == 0 { 1.0 } else { -1.0 })
+        .map(|n| Real::exp(-f64::from(n) / 40_000.0) as f32 * if n % 2 == 0 { 1.0 } else { -1.0 })
         .collect();
     let spectra =
         Arc::new(PartitionedResponse::new(&Planes::mono(&ir), Samples::new(1024)).unwrap());

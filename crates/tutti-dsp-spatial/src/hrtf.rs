@@ -14,7 +14,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Planes, PlanesMut, Sample};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut, Sample};
 use tutti_dsp_fir::{Convolver, ConvolverError, FftFloat, PartitionedResponse};
 use tutti_dsp_interpolation::{Ramp, WindowedSinc, lerp};
 use tutti_dsp_window::CosineWindow;
@@ -26,7 +26,7 @@ use crate::direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 const CHUNK: usize = 64;
 
 /// Runs `x` through `convolver` into `y`, one channel of as many frames.
-fn run<F: FftFloat>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
+fn run<F: Float + FftFloat>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
     let block = Block::new(Planes::mono(x), PlanesMut::mono(y));
     debug_assert!(block.is_ok(), "equal frames on one channel");
     if let Ok(mut block) = block {
@@ -120,14 +120,14 @@ fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
 /// measurements: its size sets the memory of the spectra and the cost of finding a base (one dot
 /// product for each base), and no part of what a block costs, which is nine voices.
 #[derive(Debug)]
-pub struct HrtfSet<F: FftFloat> {
+pub struct HrtfSet<F: Float + FftFloat> {
     directions: DirectionSet,
     /// The left and right spectra of each measurement.
     ears: Box<[[Arc<PartitionedResponse<F>>; 2]]>,
     len: usize,
 }
 
-impl<F: FftFloat> HrtfSet<F> {
+impl<F: Float + FftFloat> HrtfSet<F> {
     /// The set of `measurements`, taken at `measured` and brought to `rate` by windowed-sinc
     /// interpolation when the two differ, each response cut into partitions of `partition` frames (the
     /// first `partition` taps run as a direct filter, so the render has no latency).
@@ -220,9 +220,9 @@ const POOL: usize = 9;
 
 /// A pair of convolvers, one for each ear, loaded with the responses of one measurement. Every voice
 /// hears the whole input, so it is always up to date, and is pointed at another measurement's responses
-/// (`Convolver::swap_spectra`) when it has no weight and another measurement needs one.
+/// (`Convolver::swap_response`) when it has no weight and another measurement needs one.
 #[derive(Debug)]
-struct Voice<F: FftFloat> {
+struct Voice<F: Float + FftFloat> {
     ears: [Convolver<F>; 2],
     /// The measurement whose responses the convolvers hold.
     measurement: usize,
@@ -241,7 +241,7 @@ struct Voice<F: FftFloat> {
 /// measurements), not one for each measurement: a move after a finished glide, and one more made
 /// inside it, leave nine measurements with weight at most. Each
 /// pair hears the whole input, and a vertex that joins the blend takes a pair that has no weight and
-/// points it at the vertex's responses with `Convolver::swap_spectra` of `tutti-dsp-fir`, which
+/// points it at the vertex's responses with `Convolver::swap_response` of `tutti-dsp-fir`, which
 /// leaves the pair's output the convolution of everything heard with the new responses. So a vertex
 /// that joins is exact from the call to [`retarget`](Self::retarget) that gives it weight, with no
 /// replay of the input, and memory does not grow with the set. Moves made faster than the glide, each
@@ -257,7 +257,7 @@ struct Voice<F: FftFloat> {
 ///
 /// Everything is allocated in [`new`](Self::new); nothing after that is.
 #[derive(Debug)]
-pub struct HrtfBinaural<F: FftFloat> {
+pub struct HrtfBinaural<F: Float + FftFloat> {
     set: Arc<HrtfSet<F>>,
     voices: Box<[Voice<F>]>,
     /// The weight of each measurement at the start of the glide, at its end, and the next target.
@@ -268,7 +268,7 @@ pub struct HrtfBinaural<F: FftFloat> {
     steps: Samples,
 }
 
-impl<F: FftFloat> HrtfBinaural<F> {
+impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// A silent renderer of `set` placed at `direction`, whose weights glide to another direction's
     /// in `steps` frames. Allocates: build it on the control side.
     ///
@@ -338,7 +338,8 @@ impl<F: FftFloat> HrtfBinaural<F> {
                 self.from[voice.measurement] = 0.0;
                 let [left, right] = &self.set.ears[measurement];
                 for (ear, response) in voice.ears.iter_mut().zip([left, right]) {
-                    let swapped = ear.swap_spectra(response);
+                    // The set holds every response, so the one handed back is not the last handle.
+                    let swapped = ear.swap_response(Arc::clone(response));
                     debug_assert!(swapped.is_ok(), "the responses of a set have one shape");
                 }
                 voice.measurement = measurement;

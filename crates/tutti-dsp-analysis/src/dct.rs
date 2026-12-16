@@ -8,30 +8,46 @@
 //! the 20 to 128 bands of a mel bank.
 
 use alloc::vec::Vec;
-use core::num::NonZeroUsize;
 
 use tutti_spectrum::{Band, Coefficient, ColumnCount, GridError, Spectrum, SpectrumMut};
 use tutti_units::Real;
 
-/// More coefficients asked of a DCT-II than it has points.
+/// What a [`Dct2`] refuses to be built as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{outputs} coefficients asked of a transform of {inputs} points")]
-pub struct TooManyOutputs {
-    /// The coefficients asked for.
-    pub outputs: usize,
-    /// The points of the transform, the most it can give.
-    pub inputs: usize,
+#[non_exhaustive]
+pub enum Dct2Error {
+    /// A transform of no points.
+    #[error("a transform of no points")]
+    NoInputs,
+    /// No coefficients kept.
+    #[error("no coefficients asked of the transform")]
+    NoOutputs,
+    /// More coefficients asked of a DCT-II than it has points.
+    #[error("{} coefficients asked of a transform of {} points", outputs.get(), inputs.get())]
+    TooManyOutputs {
+        /// The coefficients asked for.
+        outputs: ColumnCount<Coefficient>,
+        /// The points of the transform, the most it can give.
+        inputs: ColumnCount<Band>,
+    },
 }
 
-/// A DCT-II of `inputs` band values that keeps the first `outputs` coefficients.
+/// The type-II discrete cosine transform, orthonormal, of `inputs` band values, keeping the first
+/// `outputs` coefficients: `c_k = s_k * sum_n x_n cos(pi k (2n + 1) / 2N)` with `s_0 = sqrt(1 / N)`
+/// and `s_k = sqrt(2 / N)` (Ahmed, Natarajan and Rao, 1974).
+///
+/// The scaling makes the transform preserve the vector's norm, so its inverse is its transpose. It
+/// is computed directly in `O(N * K)` from a cosine table built once, which suits the 20 to 128
+/// bands of a mel filterbank.
+///
+///
+/// # Examples
 ///
 /// ```
-/// use core::num::NonZeroUsize;
 /// use tutti_dsp_analysis::Dct2;
-/// use tutti_spectrum::{Band, Coefficient, Spectrum, SpectrumMut};
+/// use tutti_spectrum::{Band, Coefficient, ColumnCount, Spectrum, SpectrumMut};
 ///
-/// let n = NonZeroUsize::new(4).unwrap();
-/// let dct = Dct2::new(n, n).unwrap();
+/// let dct = Dct2::new(ColumnCount::<Band>::new(4), ColumnCount::<Coefficient>::new(4)).unwrap();
 /// let mut out = [0.0f64; 4];
 /// dct.process(Spectrum::<f64, Band>::new(&[1.0; 4]), SpectrumMut::<f64, Coefficient>::new(&mut out))
 ///     .unwrap();
@@ -50,25 +66,32 @@ impl Dct2 {
     ///
     /// # Errors
     ///
-    /// [`TooManyOutputs`] when `outputs` is more than `inputs`.
-    pub fn new(inputs: NonZeroUsize, outputs: NonZeroUsize) -> Result<Self, TooManyOutputs> {
+    /// [`Dct2Error::NoInputs`] or [`Dct2Error::NoOutputs`] for a count of zero, and
+    /// [`Dct2Error::TooManyOutputs`] when `outputs` is more than `inputs`.
+    pub fn new(
+        inputs: ColumnCount<Band>,
+        outputs: ColumnCount<Coefficient>,
+    ) -> Result<Self, Dct2Error> {
         let n = inputs.get();
         let k_count = outputs.get();
+        if n == 0 {
+            return Err(Dct2Error::NoInputs);
+        }
+        if k_count == 0 {
+            return Err(Dct2Error::NoOutputs);
+        }
         if k_count > n {
-            return Err(TooManyOutputs {
-                outputs: k_count,
-                inputs: n,
-            });
+            return Err(Dct2Error::TooManyOutputs { outputs, inputs });
         }
         let table = (0..k_count)
             .flat_map(|k| {
                 let s = if k == 0 {
-                    libm::sqrt(1.0 / n as f64)
+                    Real::sqrt(1.0 / n as f64)
                 } else {
-                    libm::sqrt(2.0 / n as f64)
+                    Real::sqrt(2.0 / n as f64)
                 };
                 (0..n).map(move |i| {
-                    s * libm::cos(core::f64::consts::PI * (k * (2 * i + 1)) as f64 / (2 * n) as f64)
+                    s * Real::cos(core::f64::consts::PI * (k * (2 * i + 1)) as f64 / (2 * n) as f64)
                 })
             })
             .collect();

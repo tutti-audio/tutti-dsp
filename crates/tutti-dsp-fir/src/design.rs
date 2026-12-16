@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::f64::consts::PI;
 
 use tutti_dsp_window::{KaiserBeta, KaiserWindow, kaiser_beta};
-use tutti_units::{Db, Hz, SampleRate};
+use tutti_units::{Db, Hz, Real, SampleRate};
 
 use crate::{Fir, FirError};
 
@@ -21,6 +21,7 @@ pub const MAX_ATTENUATION: Db = Db::new(300.0);
 
 /// What a [`FirDesign`] passes. Cutoffs are the midpoints of their transition bands, in [`Hz`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum FirResponse {
     /// Passes below `cutoff`.
     LowPass {
@@ -46,24 +47,25 @@ pub enum FirResponse {
         /// The upper edge, in `(low, Nyquist)`.
         high: Hz,
     },
-    /// A low-pass at a quarter of the sample rate whose taps at even offsets from the centre, other
-    /// than the centre, are exactly zero, so a convolution skips half its multiplies (a half-band
-    /// filter: its response is odd-symmetric about a quarter of the rate, and its centre tap is
-    /// `1/2`). The length is `4m + 3`.
+    /// A low-pass with its cutoff at a quarter of the sample rate, built so that every tap at an
+    /// even offset from the centre, other than the centre, is exactly zero: a convolution with it
+    /// needs about half the multiplies. The length is `4m + 3` taps and the centre tap is `1/2`.
     HalfBand,
 }
 
-/// A windowed-sinc FIR filter, described without a sample rate: the window method (Julius O.
-/// Smith, *Spectral Audio Signal Processing*, "FIR Digital Filter Design", "Window Method") with a
-/// Kaiser window.
+/// A recipe for a linear-phase FIR filter, designed by the window method with a Kaiser window.
+///
+/// The recipe holds no sample rate; [`design`](Self::design) binds one and returns the taps. The
+/// window method is Julius O. Smith's, *Spectral Audio Signal Processing*, "FIR Digital Filter
+/// Design", "Window Method".
 ///
 /// The ideal response of the [`FirResponse`] is the inverse transform of its brick-wall spectrum, a
 /// sum of sinc functions; the window truncates it. Built as `FirDesign::new(response, transition)`
 /// and the option [`attenuation`](Self::attenuation); [`design`](Self::design) binds the rate.
 ///
 /// The length and the window shape come from Kaiser's formulas (Kaiser 1974, as scipy's `kaiserord`
-/// and `firwin` use them; Oppenheim and Schafer, *Discrete-Time Signal Processing*, 3rd ed.,
-/// eq. 7.62 for the shape): for a stopband attenuation `A` dB and a transition of `dw` rad/frame,
+/// and `firwin` use them, and after Oppenheim and Schafer, *Discrete-Time Signal Processing*, for
+/// the shape): for a stopband attenuation `A` dB and a transition of `dw` rad/frame,
 /// `beta = kaiser_beta(A)` and `N = (A - 7.95) / (2.285 dw) + 1`, rounded up to an odd length so
 /// the filter is type I (symmetric, a whole-frame delay of `(N - 1) / 2`).
 ///
@@ -104,7 +106,7 @@ impl FirDesign {
         }
     }
 
-    /// The stopband attenuation, in positive dB: the stopband sits at about `-attenuation` and the
+    /// Sets how far below the passband the stopband sits, in positive dB: the stopband sits at about `-attenuation` and the
     /// passband ripple is about `10^(-attenuation/20)`. Kaiser's formulas are estimates, so a design
     /// can miss either by a dB or two, most with a wide transition.
     #[must_use]
@@ -261,7 +263,7 @@ impl FirDesign {
                         .iter()
                         .enumerate()
                         .skip(1)
-                        .map(|(k, tap)| tap * libm::cos(reference * k as f64))
+                        .map(|(k, tap)| tap * Real::cos(reference * k as f64))
                         .sum::<f64>();
             for tap in &mut right {
                 *tap /= gain;
@@ -281,7 +283,7 @@ fn sin_edge(edge: f64, k: f64) -> f64 {
     if edge == 0.0 || edge == PI {
         0.0
     } else {
-        libm::sin(edge * k)
+        Real::sin(edge * k)
     }
 }
 
@@ -290,7 +292,7 @@ fn sin_edge(edge: f64, k: f64) -> f64 {
 /// still yields a filter of three taps.
 pub(crate) fn kaiser_order(attenuation: f64, delta_omega: f64) -> usize {
     let n = (attenuation - 7.95) / (2.285 * delta_omega) + 1.0;
-    libm::ceil(n.max(3.0)) as usize
+    Real::ceil(n.max(3.0)) as usize
 }
 
 /// `len` if odd, else `len + 1`.

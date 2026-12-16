@@ -84,3 +84,17 @@ fn the_norm_and_tail_of_a_filter_written_by_hand() {
     assert_eq!(one.tail(Db::new(-60.0)), Tail::None);
     assert_eq!(one.l1_norm(), 1.0);
 }
+
+/// Frequencies and places for the gains that differ in number are refused by name and write
+/// nothing, not truncated to the shorter.
+#[test]
+fn a_length_mismatch_is_refused_and_writes_nothing() {
+    let fir = low_pass();
+    let freqs = [Hz::new(100.0); 3];
+    let mut gain = [Complex64::new(7.0, 7.0); 2];
+    assert_eq!(
+        fir.frequency_response(ChannelIndex::new(0).unwrap(), &freqs, &mut gain),
+        Err(ResponseError::Length { freqs: 3, gain: 2 })
+    );
+    assert_eq!(gain, [Complex64::new(7.0, 7.0); 2]);
+}

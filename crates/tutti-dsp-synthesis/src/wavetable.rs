@@ -1,7 +1,9 @@
 //! The wavetable oscillator: single-cycle frames, band-limited at each pitch by a mip-map of
 //! levels cut with an FFT, read by a running phase through cubic Hermite interpolation.
 //!
-//! No book of the spine covers the wavetable; the construction here is this crate's.
+//! The table and its separately generated envelope are after Julius O. Smith, *Spectral Audio
+//! Signal Processing*, "Wavetable Synthesis"; the band-limiting mip-map cut by FFT, the level
+//! crossfade in `log2 f` and the interpolation bound are this crate's.
 //!
 //! # The table
 //!
@@ -86,7 +88,13 @@ pub enum WavetableError {
     },
 }
 
-/// Single-cycle frames and their mip-map levels; see the module docs.
+/// A set of single-cycle waveforms (frames), stored so that each can be played at any pitch
+/// without aliasing.
+///
+/// Each frame is stored at several levels, from the full harmonic content down to a plain sine; a
+/// [`WavetableOscillator`] picks and blends the levels for the pitch it plays (a mip-map, as in
+/// image textures). Build one with [`new`](Self::new) and share it in an [`Arc`] between
+/// oscillators. A frame is chosen by a position in `0..=1`: 0 is the first frame and 1 the last.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wavetable<F: Real> {
     size: TableSize,
@@ -97,19 +105,19 @@ pub struct Wavetable<F: Real> {
 }
 
 impl<F: Real> Wavetable<F> {
-    /// The table of `frames`, each a single cycle of `N` samples, in an [`Arc`] to share.
-    /// Allocates; control side.
+    /// The table of `frames`, each a single cycle of `N` samples. A table is shared between
+    /// oscillators in an [`Arc`], which the caller wraps it in. This allocates and runs the
+    /// transforms: call it while setting up, not from the audio callback.
     ///
     /// # Errors
     ///
     /// [`WavetableError`] for no frames, a first frame whose length is not a [`TableSize`], a
     /// frame of another length, or a sample that is not finite.
-    ///
-    /// # Panics
-    ///
-    /// Never: the transforms are planned for the frame's length and run over buffers of it, which
-    /// is all they refuse.
-    pub fn new(frames: &[&[F]]) -> Result<Arc<Self>, WavetableError> {
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "the transforms are planned for the frame's length and run over buffers of it, which is all they refuse"
+    )]
+    pub fn new(frames: &[&[F]]) -> Result<Self, WavetableError> {
         let first = frames.first().ok_or(WavetableError::NoFrames)?;
         let size = TableSize::try_from(first.len())?;
         let n = size.get();
@@ -150,12 +158,12 @@ impl<F: Real> Wavetable<F> {
                 data.extend(x.iter().map(|&v| F::from_design(v / n as f64)));
             }
         }
-        Ok(Arc::new(Self {
+        Ok(Self {
             size,
             frames: frames.len(),
             levels,
             data,
-        }))
+        })
     }
 
     /// The samples in a frame.
@@ -195,8 +203,8 @@ impl<F: Real> Wavetable<F> {
         Some(&self.data[start..start + n])
     }
 
-    /// The interpolation error of reading a harmonic of unit amplitude: `E(h)` of the module
-    /// docs. A harmonic of amplitude `a` is read within `a E(h)`.
+    /// The interpolation error of reading a harmonic of unit amplitude: `E(h) = (4/81) w^3 + w^4 /
+    /// 384` with `w = 2 pi h / N` for the table's `N` samples. A harmonic of amplitude `a` is read within `a E(h)`.
     #[must_use]
     pub fn interpolation_error(&self, harmonic: usize) -> f64 {
         let w = core::f64::consts::TAU * harmonic as f64 / self.size.get() as f64;
@@ -256,7 +264,7 @@ impl<F: Real> WavetableStep<F> {
         // `f <= f_m`, and `log2(f / f_{m-1}) = log2 r - m`.
         let (level, level_weight) = if cycles.get() > 0.0 {
             let r = libm::log2(cycles.get() * n);
-            let m = libm::ceil(r - 1.0).max(0.0) as usize;
+            let m = Real::ceil(r - 1.0).max(0.0) as usize;
             if m >= top {
                 (top, 0.0)
             } else {
@@ -304,13 +312,14 @@ impl<F: Real> WavetableStep<F> {
 /// # Examples
 ///
 /// ```
+/// use std::sync::Arc;
 /// use tutti_dsp_synthesis::{Wavetable, WavetableOscillator, WavetableStep};
 /// use tutti_units::{Hz, Normalized, SampleRate, Unit};
 ///
 /// let frame: Vec<f64> = (0..64)
 ///     .map(|i| (core::f64::consts::TAU * i as f64 / 64.0).sin())
 ///     .collect();
-/// let table = Wavetable::new(&[&frame]).unwrap();
+/// let table = Arc::new(Wavetable::new(&[&frame]).unwrap());
 /// let step = WavetableStep::new(&table, Hz::new(12_000.0), SampleRate::HZ_48000, Normalized::MIN);
 /// let mut osc = WavetableOscillator::new(table);
 /// assert!(osc.tick(step).abs() < 1e-9);

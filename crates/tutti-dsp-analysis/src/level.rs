@@ -8,8 +8,10 @@ use tutti_units::{Amplitude, Real};
 ///
 /// The squares are summed in `f64` whatever the block's float, so a long block does not lose its
 /// low bits to the running total. An [`Amplitude`] is never NaN or infinite, so a NaN in `x` reads
-/// as [`Amplitude::SILENT`] and an infinity as [`Amplitude::MAX`], as a key's level does; a caller that must tell them apart checks the block for a non-finite
-/// sample first.
+/// as [`Amplitude::SILENT`] and an infinity as [`Amplitude::MAX`]; a caller that must tell them
+/// apart checks the block for a non-finite sample first.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::rms;
@@ -28,7 +30,7 @@ pub fn rms<F: Real>(x: &[F]) -> Amplitude {
             v * v
         })
         .sum();
-    Amplitude::clamped(libm::sqrt(sum / x.len() as f64))
+    Amplitude::clamped(Real::sqrt(sum / x.len() as f64))
 }
 
 #[cfg(test)]

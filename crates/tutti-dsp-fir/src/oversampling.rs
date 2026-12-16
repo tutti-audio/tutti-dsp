@@ -98,8 +98,8 @@ const DEFAULT_ATTENUATION: Db = Db::new(100.0);
 pub struct Passband(f64);
 
 impl Passband {
-    /// 0.9 of the base Nyquist: 19.8 kHz at 44.1 kHz and 21.6 kHz at 48 kHz, the audible band for a
-    /// transition a tenth of the base rate wide.
+    /// The default edge, 0.9 of the base Nyquist frequency: 19.8 kHz at 44.1 kHz and 21.6 kHz at
+    /// 48 kHz.
     pub const DEFAULT: Self = Self(0.9);
 }
 
@@ -145,7 +145,8 @@ pub enum OversamplerError {
 }
 
 /// How many times the base rate an [`Oversampler`] runs at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum OversamplingFactor {
     /// Twice the base rate: one stage.
     X2,
@@ -237,13 +238,19 @@ impl Oversampling {
         self.factor
     }
 
-    /// Designs the cascade for signals at `rate`. Control side; allocates.
+    /// Designs the cascade for signals at `rate`. This allocates; call it while setting up, not from
+    /// the audio callback.
     ///
     /// # Errors
     ///
-    /// The [`FirError`] of the half-band that cannot be designed: an attenuation that is not positive
-    /// and finite or is past [`MAX_ATTENUATION`](crate::MAX_ATTENUATION), or [`FirError::RateOverflow`]
-    /// for a rate whose scaled rate is not a sample rate.
+    /// The [`FirError`] of the half-band that cannot be designed:
+    ///
+    /// - [`FirError::NonPositiveAttenuation`] or [`FirError::AttenuationTooHigh`] for an attenuation
+    ///   that is not positive and finite or is past [`MAX_ATTENUATION`](crate::MAX_ATTENUATION);
+    /// - [`FirError::RateOverflow`] for a rate whose scaled rate is not a sample rate;
+    /// - [`FirError::TransitionTooWide`] or [`FirError::TooLong`] when a stage's transition does not
+    ///   fit, or its filter would exceed the longest a design builds (a [`Passband`] near 1 makes a
+    ///   long first stage).
     pub fn plan(&self, rate: SampleRate) -> Result<OversamplingPlan, FirError> {
         let base = rate.get();
         let stages = self.factor.stages();
@@ -331,9 +338,14 @@ impl OversamplingPlan {
         self.shared.high
     }
 
-    /// The round trip's delay in base-rate frames, up then down, a whole number (see the module
-    /// docs). Every frequency of the passband is delayed by exactly this much, because every
-    /// half-band is linear-phase.
+    /// The delay of one round trip through the oversampler, in frames at the base rate.
+    ///
+    /// Every frequency of the passband is delayed by exactly this much, because every half-band is
+    /// linear-phase: a block passed through [`Oversampler::upsample`] and
+    /// [`Oversampler::downsample`] comes out this many frames late. The value is a whole number of
+    /// base-rate frames. The stages' own delay is a whole number only for a factor of 2, so for a
+    /// larger factor the last up stage reads its input a few higher-rate frames late to pad it;
+    /// [`up_delay`](Self::up_delay) and [`down_delay`](Self::down_delay) split the figure.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(self.shared.latency)
@@ -377,7 +389,8 @@ impl OversamplingPlan {
     }
 
     /// The oversampler of `width` channels for blocks of at most `max_block` base frames, its filters
-    /// and oversampled signal in `F`. Control side; allocates.
+    /// and oversampled signal in `F`. This allocates; call it while setting up, not from the audio
+    /// callback.
     #[must_use]
     pub fn state<F: Float>(&self, width: ChannelCount, max_block: MaxBlock) -> Oversampler<F> {
         let stages = self.shared.taps.len();
@@ -546,7 +559,8 @@ impl<F: Float> Oversampler<F> {
         self.plan.latency()
     }
 
-    /// Back to silence: every delay line is zero. No allocation.
+    /// Clears the delay lines, so the next block starts from silence. This does not allocate, so it is
+    /// safe to call from the audio callback.
     pub fn reset(&mut self) {
         for line in self.up.iter_mut().chain(&mut self.down) {
             line.buf.fill(F::ZERO);
@@ -555,7 +569,8 @@ impl<F: Float> Oversampler<F> {
     }
 
     /// Up-samples `input` into [`oversampled`](Self::oversampled)'s first view, which is then
-    /// `input.frames() * factor` frames. No allocation.
+    /// `input.frames() * factor` frames.
+    /// This does not allocate, so it is safe to call from the audio callback.
     ///
     /// # Errors
     ///
@@ -606,7 +621,8 @@ impl<F: Float> Oversampler<F> {
 
     /// Opens a block of `frames` base frames for a generator that has no input to up-sample: returns
     /// the higher-rate view (`frames * factor` frames) to write, which
-    /// [`downsample`](Self::downsample) then reads. No allocation.
+    /// [`downsample`](Self::downsample) then reads.
+    /// This does not allocate, so it is safe to call from the audio callback.
     ///
     /// # Errors
     ///
@@ -619,10 +635,10 @@ impl<F: Float> Oversampler<F> {
     /// The block [`upsample`](Self::upsample) took, at the higher rate, and where its processed form
     /// is written: `frames * factor` frames each. The second view is what
     /// [`downsample`](Self::downsample) reads, so a pass-through copies the first into it.
-    ///
-    /// # Panics
-    ///
-    /// Never: both views are whole planes of the width.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "both views are whole planes of the width, so the checked constructors cannot refuse"
+    )]
     pub fn oversampled(&mut self) -> (Planes<'_, F>, PlanesMut<'_, F>) {
         let len = self.width.count() * (self.frames << self.up.len());
         // Both slices are `width` planes of the same frames laid one after another.
@@ -633,7 +649,8 @@ impl<F: Float> Oversampler<F> {
     }
 
     /// Down-samples what was written to [`oversampled`](Self::oversampled)'s second view into `output`,
-    /// the same number of base frames as the block that was up-sampled. No allocation.
+    /// the same number of base frames as the block that was up-sampled.
+    /// This does not allocate, so it is safe to call from the audio callback.
     ///
     /// # Errors
     ///

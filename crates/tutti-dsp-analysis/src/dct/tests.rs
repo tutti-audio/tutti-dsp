@@ -1,12 +1,16 @@
 use super::*;
 use tutti_dsp_fixtures::noise;
 
-fn nz(n: usize) -> NonZeroUsize {
-    NonZeroUsize::new(n).unwrap()
+fn inputs(n: usize) -> ColumnCount<Band> {
+    ColumnCount::new(n)
+}
+
+fn outputs(n: usize) -> ColumnCount<Coefficient> {
+    ColumnCount::new(n)
 }
 
 fn full(n: usize) -> Dct2 {
-    Dct2::new(nz(n), nz(n)).unwrap()
+    Dct2::new(inputs(n), outputs(n)).unwrap()
 }
 
 fn run(d: &Dct2, x: &[f64]) -> Vec<f64> {
@@ -127,7 +131,7 @@ fn a_constant_vector_maps_to_its_dc_coefficient_alone() {
 fn keeping_fewer_outputs_is_a_prefix() {
     let x: Vec<f64> = (0..12).map(|i| ((i * i) % 7) as f64 - 3.0).collect();
     let all = run(&full(12), &x);
-    let few = Dct2::new(nz(12), nz(5)).unwrap();
+    let few = Dct2::new(inputs(12), outputs(5)).unwrap();
     assert_eq!(few.outputs().get(), 5);
     assert_eq!(run(&few, &x), all[..5]);
 }
@@ -136,19 +140,26 @@ fn keeping_fewer_outputs_is_a_prefix() {
 #[test]
 fn more_outputs_than_inputs_is_refused() {
     assert_eq!(
-        Dct2::new(nz(12), nz(40)),
-        Err(TooManyOutputs {
-            outputs: 40,
-            inputs: 12
+        Dct2::new(inputs(12), outputs(40)),
+        Err(Dct2Error::TooManyOutputs {
+            outputs: outputs(40),
+            inputs: inputs(12)
         })
     );
-    assert!(Dct2::new(nz(12), nz(12)).is_ok());
+    assert!(Dct2::new(inputs(12), outputs(12)).is_ok());
+}
+
+/// A transform of no points, or one that keeps none, is refused by name.
+#[test]
+fn a_count_of_zero_is_refused() {
+    assert_eq!(Dct2::new(inputs(0), outputs(0)), Err(Dct2Error::NoInputs));
+    assert_eq!(Dct2::new(inputs(4), outputs(0)), Err(Dct2Error::NoOutputs));
 }
 
 /// An input or an output of another width is a `GridError`.
 #[test]
 fn a_vector_of_another_width_is_refused() {
-    let d = Dct2::new(nz(8), nz(4)).unwrap();
+    let d = Dct2::new(inputs(8), outputs(4)).unwrap();
     let mut out = [0.0f64; 4];
     assert!(matches!(
         d.process(Spectrum::new(&[0.0; 7]), SpectrumMut::new(&mut out)),

@@ -6,7 +6,7 @@ use core::f64::consts::TAU;
 fn a_full_scale_sine_reads_one_over_root_two() {
     let n = 4800;
     let sine: Vec<f64> = (0..n)
-        .map(|i| libm::sin(TAU * 10.0 * i as f64 / n as f64))
+        .map(|i| Real::sin(TAU * 10.0 * i as f64 / n as f64))
         .collect();
     let got = rms(&sine).get();
     assert!(

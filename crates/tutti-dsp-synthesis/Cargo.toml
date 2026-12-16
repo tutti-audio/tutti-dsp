@@ -26,6 +26,8 @@ tutti-units.workspace = true
 # `Float`, the width the oversampler and the grain mixer are generic over; `PlanesMut` and `PlanesBuf`,
 # the views the granular engine reads and writes; `MaxBlock` and `ChannelCount`.
 tutti-buffers.workspace = true
+# `Noise`, the seeded white stream of a grain scheduler's jitter.
+tutti-dsp-noise.workspace = true
 # `Oscillator`, the exact sine of each additive partial.
 tutti-dsp-oscillator.workspace = true
 # `Window`, the shape of a grain.
@@ -41,9 +43,6 @@ realfft = { workspace = true, optional = true }
 libm.workspace = true
 # The `Error` derive of the error types.
 thiserror.workspace = true
-# `SplitMix64`, the seeded stream of a grain scheduler's jitter, and `rand_core`'s `next_u64`.
-rand_xoshiro.workspace = true
-rand_core.workspace = true
 
 [dev-dependencies]
 # The sine, the noise and the transform the tests share.

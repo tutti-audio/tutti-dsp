@@ -7,13 +7,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_spectrum::{Bin, Complex, FrameCount, FrameIndex, Grid, GridViewMut};
-use tutti_units::{Latency, Samples};
+use tutti_units::{Latency, Real, Samples};
 
 use crate::{ColaGeometry, FftFloat, StftGeometry};
 
-/// What one [`process`](Stft::process) call moved.
+/// How many frames a call of [`process`](Stft::process) (or `discard`) read from its input and
+/// wrote to its output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamCounts {
     /// The input frames taken: the first this many of the input view.
@@ -89,19 +90,19 @@ impl Cursor {
     /// The whole-sample start of a frame at input position `position`: the position rounded, and
     /// past the last frame's start (a step under one sample steps one sample).
     fn next_start(&self, position: f64) -> usize {
-        let start = libm::round(position.max(0.0)) as usize;
+        let start = Real::round(position.max(0.0)) as usize;
         self.last_start.map_or(start, |last| start.max(last + 1))
     }
 }
 
 /// Where a frame's input comes from: a view, or silence.
-pub(crate) struct Feed<'a, 'b, F: FftFloat> {
+pub(crate) struct Feed<'a, 'b, F: Float + FftFloat> {
     planes: Option<&'a Planes<'b, F>>,
     taken: usize,
     limit: usize,
 }
 
-impl<'a, 'b, F: FftFloat> Feed<'a, 'b, F> {
+impl<'a, 'b, F: Float + FftFloat> Feed<'a, 'b, F> {
     /// The frames of `planes`.
     pub(crate) fn planes(planes: &'a Planes<'b, F>) -> Self {
         Self {
@@ -138,8 +139,8 @@ impl<'a, 'b, F: FftFloat> Feed<'a, 'b, F> {
 /// frame of the input is windowed, transformed, handed to a hook, inverse-transformed, windowed
 /// again and added at the geometry's hop; each output frame is divided by the squared window
 /// summed over the frames that cover it. The analysis hop equals the synthesis hop, so a hook
-/// that leaves the bins alone returns the input, [`latency`](Self::latency) frames late (Smith,
-/// "Constant Overlap-Add (COLA) Constraint"); a hook that changes them is a spectral effect
+/// that leaves the bins alone returns the input, [`latency`](Self::latency) frames late (the
+/// squared window sums to a constant: [`ColaGeometry`]); a hook that changes them is a spectral effect
 /// (a filter, a gate, a freeze, a denoiser) whose figures are the bins'.
 ///
 /// The hook sees each frame once, as a [`GridViewMut`] whose rows are the channels (each row a
@@ -149,15 +150,15 @@ impl<'a, 'b, F: FftFloat> Feed<'a, 'b, F> {
 /// geometry's [`magnitude_gain`](StftGeometry::magnitude_gain). A real signal's DC and Nyquist
 /// bins are real: the imaginary part a hook leaves on them is dropped.
 ///
-/// Built on the control side: every buffer is sized there, and nothing after allocates, the hook
-/// permitting.
+/// Everything is allocated by [`new`](Self::new); processing allocates nothing unless the hook
+/// does.
 ///
 /// # Examples
 ///
 /// A hook that removes every bin above a cutoff:
 ///
 /// ```
-/// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+/// use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_stft::{ColaGeometry, HopSize, Stft, StftGeometry, WindowLength};
 /// use tutti_spectrum::Complex;
 /// use tutti_units::{SampleRate, Samples};
@@ -179,10 +180,10 @@ impl<'a, 'b, F: FftFloat> Feed<'a, 'b, F> {
 ///             row.as_mut_slice()[32..].fill(Complex::new(0.0, 0.0));
 ///         }
 ///     },
-/// );
+/// ).unwrap();
 /// assert_eq!(counts.produced.get(), 512);
 /// ```
-pub struct Stft<F: FftFloat> {
+pub struct Stft<F: Float + FftFloat> {
     cola: ColaGeometry,
     geometry: StftGeometry,
     /// The analysis and synthesis window.
@@ -211,7 +212,7 @@ pub struct Stft<F: FftFloat> {
     clock: Clock,
 }
 
-impl<F: FftFloat> fmt::Debug for Stft<F> {
+impl<F: Float + FftFloat> fmt::Debug for Stft<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Stft")
             .field("geometry", &self.geometry)
@@ -220,7 +221,7 @@ impl<F: FftFloat> fmt::Debug for Stft<F> {
     }
 }
 
-impl<F: FftFloat> Stft<F> {
+impl<F: Float + FftFloat> Stft<F> {
     /// A transform of `width` channels on `geometry`.
     ///
     /// The stream starts with [`latency`](Self::latency) frames of silence ahead of the input, so
@@ -384,28 +385,33 @@ impl<F: FftFloat> Stft<F> {
         self.clock.set_rate(rate);
     }
 
-    /// Fills `output` from `input`, calling `hook` on the bins of each frame, as far as the input
-    /// reaches.
+    /// Reads `input`, writes `output`, and calls `hook(frame, spectra)` once for every analysis
+    /// frame, between the forward and the inverse transform, as far as the input reaches.
+    /// `frame` counts the frames since the last [`reset`](Self::reset); `spectra` has one row per
+    /// channel, and the edits the hook makes to it are what the inverse transform sees.
     ///
     /// Frames are taken from `input` as the output needs them; what the output does not need is
     /// kept up to the ring's room (about three windows) and counted in
-    /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front of
-    /// the input and no more. When the input is short of what `output` needs, the output is
+    /// [`consumed`](StreamCounts::consumed), so the caller advances the input by `consumed` frames
+    /// before the next call, and by no more. When the input is short of what `output` needs, the output is
     /// written as far as it reaches, the rest is silence, and
-    /// [`produced`](StreamCounts::produced) says how far. The channels of `input` beyond the
-    /// transform's width are ignored and those short of it read silence; the channels of `output`
-    /// beyond it are silent.
+    /// [`produced`](StreamCounts::produced) says how far.
     ///
     /// The hook runs once per frame, with the frame's index counted from the last
     /// [`reset`](Self::reset), as many times as the output needs frames. The stream ends at
     /// the last input frame: the last window of it comes out only after
     /// [`flush`](Self::flush).
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
+    /// [`width`](Self::width) channels. Nothing is processed then.
     pub fn process<H>(
         &mut self,
         input: Planes<'_, F>,
         output: PlanesMut<'_, F>,
         mut hook: H,
-    ) -> StreamCounts
+    ) -> Result<StreamCounts, BlockMismatch>
     where
         H: FnMut(FrameIndex, GridViewMut<'_, Complex<F>, Bin>),
     {
@@ -420,19 +426,21 @@ impl<F: FftFloat> Stft<F> {
         input: Planes<'_, F>,
         mut output: PlanesMut<'_, F>,
         hook: &mut H,
-    ) -> StreamCounts
+    ) -> Result<StreamCounts, BlockMismatch>
     where
         H: FnMut(FrameContext, GridViewMut<'_, Complex<F>, Bin>),
     {
+        self.check_input(&input)?;
+        self.check_output(&output)?;
         let mut feed = Feed::planes(&input);
         let produced = self.pump(&mut feed, &mut output, hook);
         // What the output did not need, up to the ring's room.
         let keep = self.keep_room().min(feed.left());
         self.feed(&mut feed, keep);
-        StreamCounts {
+        Ok(StreamCounts {
             consumed: Samples::new(feed.taken()),
             produced: Samples::new(produced),
-        }
+        })
     }
 
     /// Fills `output` from `feed` as far as it reaches; the frames written.
@@ -476,7 +484,17 @@ impl<F: FftFloat> Stft<F> {
     /// history discards the frames whose output lies wholly inside the ramp, and a hook with
     /// a state of its own (a phase history) has been through them as if they had been synthesised.
     /// The counts are `process`'s: `produced` is the output frames discarded.
-    pub fn discard<H>(&mut self, input: Planes<'_, F>, output: Samples, mut hook: H) -> StreamCounts
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn discard<H>(
+        &mut self,
+        input: Planes<'_, F>,
+        output: Samples,
+        mut hook: H,
+    ) -> Result<StreamCounts, BlockMismatch>
     where
         H: FnMut(FrameIndex, GridViewMut<'_, Complex<F>, Bin>),
     {
@@ -491,10 +509,11 @@ impl<F: FftFloat> Stft<F> {
         input: Planes<'_, F>,
         output: usize,
         hook: &mut H,
-    ) -> StreamCounts
+    ) -> Result<StreamCounts, BlockMismatch>
     where
         H: FnMut(FrameContext, GridViewMut<'_, Complex<F>, Bin>),
     {
+        self.check_input(&input)?;
         let mut feed = Feed::planes(&input);
         self.discarding = true;
         let mut produced = 0;
@@ -510,10 +529,10 @@ impl<F: FftFloat> Stft<F> {
         self.discarding = false;
         let keep = self.keep_room().min(feed.left());
         self.feed(&mut feed, keep);
-        StreamCounts {
+        Ok(StreamCounts {
             consumed: Samples::new(feed.taken()),
             produced: Samples::new(produced),
-        }
+        })
     }
 
     /// Whether the frames run from now on are discarded.
@@ -547,7 +566,16 @@ impl<F: FftFloat> Stft<F> {
     /// counted every frame the caller has), with `output` of at least [`flush_len`](Self::flush_len)
     /// frames. The hook runs for the frames the silence completes. Returns the frames written, at
     /// most `flush_len`; what follows them is silence.
-    pub fn flush<H>(&mut self, output: PlanesMut<'_, F>, mut hook: H) -> Samples
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn flush<H>(
+        &mut self,
+        output: PlanesMut<'_, F>,
+        mut hook: H,
+    ) -> Result<Samples, BlockMismatch>
     where
         H: FnMut(FrameIndex, GridViewMut<'_, Complex<F>, Bin>),
     {
@@ -555,12 +583,17 @@ impl<F: FftFloat> Stft<F> {
     }
 
     /// [`flush`](Self::flush) with the frame's whole context.
-    pub(crate) fn flush_with<H>(&mut self, mut output: PlanesMut<'_, F>, hook: &mut H) -> Samples
+    pub(crate) fn flush_with<H>(
+        &mut self,
+        mut output: PlanesMut<'_, F>,
+        hook: &mut H,
+    ) -> Result<Samples, BlockMismatch>
     where
         H: FnMut(FrameContext, GridViewMut<'_, Complex<F>, Bin>),
     {
+        self.check_output(&output)?;
         let mut feed = Feed::silence(self.geometry.length().get());
-        Samples::new(self.pump(&mut feed, &mut output, hook))
+        Ok(Samples::new(self.pump(&mut feed, &mut output, hook)))
     }
 
     /// Appends `count` frames of `feed` to the input rings.
@@ -814,9 +847,32 @@ impl<F: FftFloat> Stft<F> {
         self.input[0].len() - self.cursor.fed.saturating_sub(next)
     }
 
-    /// The channels.
-    pub(crate) fn width(&self) -> usize {
-        self.input.len()
+    /// The channels of every block this stream takes and writes.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        ChannelCount::clamped(self.input.len())
+    }
+
+    /// Refuses a block read of other channels than the stream's.
+    pub(crate) fn check_input(&self, input: &Planes<'_, F>) -> Result<(), BlockMismatch> {
+        match input.channels() {
+            found if found == self.width() => Ok(()),
+            found => Err(BlockMismatch::Input {
+                expected: self.width(),
+                found,
+            }),
+        }
+    }
+
+    /// Refuses a block written of other channels than the stream's.
+    pub(crate) fn check_output(&self, output: &PlanesMut<'_, F>) -> Result<(), BlockMismatch> {
+        match output.channels() {
+            found if found == self.width() => Ok(()),
+            found => Err(BlockMismatch::Output {
+                expected: self.width(),
+                found,
+            }),
+        }
     }
 
     /// The window length, in frames.
@@ -855,7 +911,7 @@ impl<F: FftFloat> Stft<F> {
 /// assert_eq!(grid.columns(), geometry.bins());
 /// ```
 #[must_use]
-pub fn analyze<F: FftFloat>(geometry: StftGeometry, signal: &[F]) -> Grid<Complex<F>, Bin> {
+pub fn analyze<F: Float + FftFloat>(geometry: StftGeometry, signal: &[F]) -> Grid<Complex<F>, Bin> {
     let (length, hop) = (geometry.length().get(), geometry.hop().get());
     let frames = geometry.frames_for(Samples::new(signal.len()));
     let zero = Complex::new(F::ZERO, F::ZERO);

@@ -21,20 +21,59 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use core::num::NonZeroUsize;
 
 use tutti_spectrum::{Bin, Coefficient, ColumnCount, GridError, Spectrum, SpectrumMut};
 use tutti_units::Real;
 
 use crate::spectral::RELATIVE_POWER_FLOOR;
-use crate::{Dct2, MelFilterbank, TooManyOutputs};
+use crate::{Dct2, Dct2Error, MelFilterbank};
 
-/// A mel filterbank, a logarithm and a DCT-II, with the scratch they share.
-#[derive(Debug, Clone, PartialEq)]
+/// Computes mel-frequency cepstral coefficients (MFCCs), a compact description of the shape of a
+/// spectrum.
+///
+/// For each magnitude spectrum it applies a [`MelFilterbank`], takes the natural logarithm of each
+/// band's energy and applies the orthonormal [`Dct2`], keeping the first coefficients (after Davis
+/// and Mermelstein, 1980). Coefficient 0 follows the overall level and the others do not, as the
+/// module text says; a silent spectrum gives all zeros.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::{MelConfig, MelFilterbank, MelNorm, Mfcc};
+/// use tutti_spectrum::{Band, Bin, Coefficient, ColumnCount, Spectrum, SpectrumMut};
+/// use tutti_units::Hz;
+///
+/// let mut config = MelConfig::new(
+///     ColumnCount::<Band>::new(26),
+///     ColumnCount::<Bin>::new(513),
+///     Hz::new(15.625),
+/// );
+/// config.norm = MelNorm::Sum;
+/// let mut mfcc = Mfcc::new(
+///     MelFilterbank::try_from(config).unwrap(),
+///     ColumnCount::<Coefficient>::new(13),
+/// )
+/// .unwrap();
+///
+/// // A flat spectrum puts the same energy in every band, so only coefficient 0 is not zero.
+/// let magnitudes = [0.5f64; 513];
+/// let mut out = [0.0f64; 13];
+/// mfcc.process(Spectrum::new(&magnitudes), SpectrumMut::new(&mut out)).unwrap();
+/// assert!(out[0] != 0.0);
+/// assert!(out[1..].iter().all(|c| c.abs() < 1e-9));
+/// ```
+#[derive(Debug, Clone)]
 pub struct Mfcc {
     bank: MelFilterbank,
     dct: Dct2,
+    /// Scratch: the band energies of the frame in hand, which no reading of the type depends on.
     energies: Vec<f64>,
+}
+
+impl PartialEq for Mfcc {
+    fn eq(&self, other: &Self) -> bool {
+        self.bank == other.bank && self.dct == other.dct
+    }
 }
 
 impl Mfcc {
@@ -42,16 +81,16 @@ impl Mfcc {
     ///
     /// # Errors
     ///
-    /// [`TooManyOutputs`] when `coefficients` is more than the bank has bands.
-    pub fn new(bank: MelFilterbank, coefficients: NonZeroUsize) -> Result<Self, TooManyOutputs> {
-        let bands = bank.bands().get();
+    /// [`Dct2Error::NoOutputs`] for no coefficients, and [`Dct2Error::TooManyOutputs`] when
+    /// `coefficients` is more than the bank has bands.
+    pub fn new(
+        bank: MelFilterbank,
+        coefficients: ColumnCount<Coefficient>,
+    ) -> Result<Self, Dct2Error> {
+        let bands = bank.bands();
         Ok(Self {
-            // A bank has at least one band.
-            dct: Dct2::new(
-                NonZeroUsize::new(bands).unwrap_or(NonZeroUsize::MIN),
-                coefficients,
-            )?,
-            energies: vec![0.0; bands],
+            dct: Dct2::new(bands, coefficients)?,
+            energies: vec![0.0; bands.get()],
             bank,
         })
     }
@@ -95,7 +134,7 @@ impl Mfcc {
         }
         let floor = mean * RELATIVE_POWER_FLOOR;
         for e in &mut self.energies {
-            *e = libm::log(e.max(floor));
+            *e = Real::ln(e.max(floor));
         }
         self.dct.apply(&self.energies, output.as_mut_slice());
         Ok(())

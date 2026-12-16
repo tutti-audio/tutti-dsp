@@ -1,4 +1,5 @@
-//! [`PhaseVocoder`]: time-scale modification of a stream, pulled by its output.
+//! [`PhaseVocoder`]: time-scale modification of a stream: the caller asks for output frames and the
+//! vocoder takes the input it needs.
 
 pub(crate) mod lock;
 #[cfg(test)]
@@ -6,7 +7,7 @@ mod tests;
 
 use std::fmt;
 
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_units::{Latency, Samples, StretchFactor};
 
 use crate::stft::StreamCounts;
@@ -23,7 +24,7 @@ use lock::PhaseLock;
 /// frames are inverse-transformed, windowed and added at the geometry's hop. Each output frame is
 /// divided by the squared window summed over the frames that cover it. At [`StretchFactor::UNITY`]
 /// the analysis and synthesis hops are equal, the rotation is the identity and the output is the
-/// input, `latency` frames late (Smith, "Constant Overlap-Add (COLA) Constraint").
+/// input, `latency` frames late (the squared window sums to a constant: [`ColaGeometry`]).
 ///
 /// Built on the control side: every buffer is sized there, and nothing after allocates. One phase
 /// solution serves every channel, so a stereo image survives the stretch and identical channels
@@ -39,7 +40,7 @@ use lock::PhaseLock;
 /// At unity the output is the input after the latency:
 ///
 /// ```
-/// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+/// use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_stft::{ColaGeometry, HopSize, PhaseVocoder, StftGeometry, WindowLength};
 /// use tutti_units::{SampleRate, Samples};
 ///
@@ -54,17 +55,17 @@ use lock::PhaseLock;
 ///
 /// let input: Vec<f64> = (0..1_024).map(|n| (n as f64 * 0.05).sin()).collect();
 /// let mut output = vec![0.0; 1_024];
-/// let counts = vocoder.process(Planes::mono(&input), PlanesMut::mono(&mut output));
+/// let counts = vocoder.process(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 /// assert_eq!(counts.produced.get(), 1_024);
 /// assert!((output[latency + 500] - input[500]).abs() < 1e-9);
 /// ```
-pub struct PhaseVocoder<F: FftFloat> {
+pub struct PhaseVocoder<F: Float + FftFloat> {
     pub(crate) stft: Stft<F>,
     pub(crate) lock: PhaseLock<F>,
     stretch: StretchFactor,
 }
 
-impl<F: FftFloat> fmt::Debug for PhaseVocoder<F> {
+impl<F: Float + FftFloat> fmt::Debug for PhaseVocoder<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PhaseVocoder")
             .field("stft", &self.stft)
@@ -73,7 +74,7 @@ impl<F: FftFloat> fmt::Debug for PhaseVocoder<F> {
     }
 }
 
-impl<F: FftFloat> PhaseVocoder<F> {
+impl<F: Float + FftFloat> PhaseVocoder<F> {
     /// A vocoder of `width` channels on `geometry`, at [`StretchFactor::UNITY`].
     ///
     /// The stream starts with [`latency`](Self::latency) frames of silence ahead of the input, so
@@ -92,6 +93,12 @@ impl<F: FftFloat> PhaseVocoder<F> {
             lock: PhaseLock::new(bins),
             stretch: StretchFactor::UNITY,
         }
+    }
+
+    /// The channels of every block the vocoder takes and writes.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        self.stft.width()
     }
 
     /// The frames from an input impulse to its output at unity: one window, which a frame waits to
@@ -155,12 +162,20 @@ impl<F: FftFloat> PhaseVocoder<F> {
     /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front of
     /// the input and no more. When the input is short of what `output` needs, the output is
     /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
-    /// says how far. The channels of `input` beyond the vocoder's width are ignored and those
-    /// short of it read silence; the channels of `output` beyond it are silent. No allocation.
+    /// says how far. No allocation.
     ///
     /// The stream ends at the last input frame: the last window of it comes out only after
     /// [`flush`](Self::flush), as an offline bounce needs.
-    pub fn process(&mut self, input: Planes<'_, F>, output: PlanesMut<'_, F>) -> StreamCounts {
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
+    /// [`width`](Self::width) channels. Nothing is processed then.
+    pub fn process(
+        &mut self,
+        input: Planes<'_, F>,
+        output: PlanesMut<'_, F>,
+    ) -> Result<StreamCounts, BlockMismatch> {
         let lock = &mut self.lock;
         let (length, hop) = (self.stft.length(), self.stft.hop());
         self.stft
@@ -195,7 +210,16 @@ impl<F: FftFloat> PhaseVocoder<F> {
     /// frames is short of the frames that would have overlapped it, and from there on it is
     /// `process`'s. The counts are `process`'s: `produced` is the output frames discarded. No
     /// allocation.
-    pub fn discard(&mut self, input: Planes<'_, F>, output: Samples) -> StreamCounts {
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn discard(
+        &mut self,
+        input: Planes<'_, F>,
+        output: Samples,
+    ) -> Result<StreamCounts, BlockMismatch> {
         let lock = &mut self.lock;
         let (length, hop) = (self.stft.length(), self.stft.hop());
         self.stft
@@ -217,7 +241,12 @@ impl<F: FftFloat> PhaseVocoder<F> {
     /// [`consumed`](StreamCounts::consumed)), with `output` of at least
     /// [`flush_len`](Self::flush_len) frames. Returns the frames written; what follows them is
     /// silence. No allocation.
-    pub fn flush(&mut self, output: PlanesMut<'_, F>) -> Samples {
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn flush(&mut self, output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         let lock = &mut self.lock;
         let (length, hop) = (self.stft.length(), self.stft.hop());
         // The flush hands the hook the same frames the stream would.

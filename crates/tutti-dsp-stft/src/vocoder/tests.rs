@@ -1,4 +1,4 @@
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_close, impulse, noise, sine};
 use tutti_dsp_window::{CosineWindow, Window};
 use tutti_units::{Hz, SampleRate, Samples, StretchFactor};
@@ -25,7 +25,7 @@ fn stretch(factor: f64) -> StretchFactor {
 
 /// Runs `input` through `vocoder` in `block` output frames per call, pulling each block's input
 /// with `input_needed`, until `frames` output frames are written. Returns the output.
-fn pull<F: FftFloat>(
+fn pull<F: Float + FftFloat>(
     vocoder: &mut PhaseVocoder<F>,
     input: &[F],
     frames: usize,
@@ -36,7 +36,9 @@ fn pull<F: FftFloat>(
     for chunk in output.chunks_mut(block) {
         let needed = vocoder.input_needed(Samples::new(chunk.len())).get();
         let end = (taken + needed).min(input.len());
-        let counts = vocoder.process(Planes::mono(&input[taken..end]), PlanesMut::mono(chunk));
+        let counts = vocoder
+            .process(Planes::mono(&input[taken..end]), PlanesMut::mono(chunk))
+            .unwrap();
         taken += counts.consumed.get();
     }
     output
@@ -155,10 +157,12 @@ fn the_input_a_stream_takes_is_the_output_over_the_stretch() {
         let mut out = vec![0.0; 256];
         while produced < 8_192 {
             let needed = vocoder.input_needed(Samples::new(256)).get();
-            let counts = vocoder.process(
-                Planes::mono(&input[consumed..consumed + needed]),
-                PlanesMut::mono(&mut out),
-            );
+            let counts = vocoder
+                .process(
+                    Planes::mono(&input[consumed..consumed + needed]),
+                    PlanesMut::mono(&mut out),
+                )
+                .unwrap();
             consumed += counts.consumed.get();
             produced += counts.produced.get();
         }
@@ -194,24 +198,30 @@ fn input_needed_is_the_least_input_that_fills_the_output() {
                 for &earlier in &blocks[..i] {
                     let n = replay.input_needed(Samples::new(earlier)).get();
                     let mut out = vec![0.0; earlier];
-                    replay.process(Planes::mono(&input[at..at + n]), PlanesMut::mono(&mut out));
+                    replay
+                        .process(Planes::mono(&input[at..at + n]), PlanesMut::mono(&mut out))
+                        .unwrap();
                     at += n;
                 }
                 let mut out = vec![0.0; block];
-                let counts = replay.process(
-                    Planes::mono(&input[taken..taken + needed - 1]),
-                    PlanesMut::mono(&mut out),
-                );
+                let counts = replay
+                    .process(
+                        Planes::mono(&input[taken..taken + needed - 1]),
+                        PlanesMut::mono(&mut out),
+                    )
+                    .unwrap();
                 assert!(
                     counts.produced.get() < block,
                     "stretch {factor}: {needed} is not least"
                 );
             }
             let mut out = vec![0.0; block];
-            let counts = vocoder.process(
-                Planes::mono(&input[taken..taken + needed]),
-                PlanesMut::mono(&mut out),
-            );
+            let counts = vocoder
+                .process(
+                    Planes::mono(&input[taken..taken + needed]),
+                    PlanesMut::mono(&mut out),
+                )
+                .unwrap();
             assert_eq!(
                 counts.produced.get(),
                 block,
@@ -247,10 +257,12 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
         let mut output = vec![0.0; 2_000];
         for (i, chunk) in output.chunks_mut(piece).enumerate() {
             let from = i * piece;
-            let counts = vocoder.process(
-                Planes::mono(&input[from..from + chunk.len()]),
-                PlanesMut::mono(chunk),
-            );
+            let counts = vocoder
+                .process(
+                    Planes::mono(&input[from..from + chunk.len()]),
+                    PlanesMut::mono(chunk),
+                )
+                .unwrap();
             assert_eq!(counts.produced.get(), chunk.len());
         }
         output
@@ -276,10 +288,12 @@ fn a_stretch_changed_mid_stream_keeps_the_amplitude() {
         vocoder.retarget(stretch(1.0 + (i % 20) as f64 * 0.1));
         let needed = vocoder.input_needed(Samples::new(block)).get();
         let mut out = vec![0.0; block];
-        let counts = vocoder.process(
-            Planes::mono(&input[taken..taken + needed]),
-            PlanesMut::mono(&mut out),
-        );
+        let counts = vocoder
+            .process(
+                Planes::mono(&input[taken..taken + needed]),
+                PlanesMut::mono(&mut out),
+            )
+            .unwrap();
         taken += counts.consumed.get();
         output.extend(out);
     }
@@ -303,16 +317,18 @@ fn channels_share_one_phase_solution() {
     vocoder.retarget(stretch(1.4));
     let needed = vocoder.input_needed(Samples::new(frames)).get();
     let mut out = vec![0.0; 2 * frames];
-    let counts = vocoder.process(
-        Planes::with_stride(
-            &planar,
-            ChannelCount::STEREO,
-            Samples::new(needed),
-            Samples::new(frames),
+    let counts = vocoder
+        .process(
+            Planes::with_stride(
+                &planar,
+                ChannelCount::STEREO,
+                Samples::new(needed),
+                Samples::new(frames),
+            )
+            .unwrap(),
+            PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
         )
-        .unwrap(),
-        PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
-    );
+        .unwrap();
     assert_eq!(counts.produced.get(), frames);
     let (left, right) = out.split_at(frames);
     let quarter: Vec<f64> = left.iter().map(|&y| 0.25 * y).collect();
@@ -324,47 +340,110 @@ fn channels_share_one_phase_solution() {
         PhaseVocoder::<f64>::new(ChannelCount::STEREO, geometry(512, 128, CosineWindow::HANN));
     vocoder.retarget(stretch(1.4));
     let mut out = vec![0.0; 2 * frames];
-    vocoder.process(
-        Planes::with_stride(
-            &same,
-            ChannelCount::STEREO,
-            Samples::new(needed),
-            Samples::new(frames),
+    vocoder
+        .process(
+            Planes::with_stride(
+                &same,
+                ChannelCount::STEREO,
+                Samples::new(needed),
+                Samples::new(frames),
+            )
+            .unwrap(),
+            PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
         )
-        .unwrap(),
-        PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
-    );
+        .unwrap();
     assert_eq!(&out[..frames], &out[frames..]);
 }
 
-/// A view narrower than the vocoder reads silence in the channels it lacks, and an output wider
-/// than the vocoder is silent in the channels beyond it.
+/// A view of another width than the stream's is refused by name, before anything is read or written,
+/// by the vocoder, the shifter and the transform under them.
 #[test]
-fn the_views_may_differ_in_width_from_the_vocoder() {
+fn a_view_of_another_width_is_refused_and_changes_nothing() {
+    use crate::{PitchShifter, Stft};
     let input = noise(3_000, 13);
     let g = geometry(256, 64, CosineWindow::HANN);
-    let mut narrow = PhaseVocoder::<f64>::new(ChannelCount::STEREO, g);
-    let mut out = vec![1.0; 2 * 2_000];
-    narrow.process(
-        Planes::mono(&input[..2_000]),
-        PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
-    );
-    assert!(
-        out[2_000..].iter().all(|&y| y == 0.0),
-        "the missing channel is silence"
-    );
-    assert!(out[..2_000].iter().any(|&y| y != 0.0));
+    let (mono, stereo) = (ChannelCount::MONO, ChannelCount::STEREO);
+    let narrow_in = Planes::mono(&input[..2_000]);
+    let input_mismatch = BlockMismatch::Input {
+        expected: stereo,
+        found: mono,
+    };
+    let output_mismatch = BlockMismatch::Output {
+        expected: mono,
+        found: stereo,
+    };
+    let mut wide_out = vec![1.0; 2 * 2_000];
 
-    let mut mono = PhaseVocoder::<f64>::new(ChannelCount::MONO, g);
+    let mut vocoder = PhaseVocoder::<f64>::new(stereo, g);
+    assert_eq!(vocoder.width(), stereo);
     let mut out = vec![1.0; 2 * 2_000];
-    mono.process(
-        Planes::mono(&input[..2_000]),
-        PlanesMut::new(&mut out, ChannelCount::STEREO).unwrap(),
+    assert_eq!(
+        vocoder.process(narrow_in, PlanesMut::new(&mut out, stereo).unwrap()),
+        Err(input_mismatch)
     );
-    assert!(
-        out[2_000..].iter().all(|&y| y == 0.0),
-        "a channel beyond the width is silent"
+    assert_eq!(
+        vocoder.discard(narrow_in, Samples::new(100)),
+        Err(input_mismatch)
     );
+    assert_eq!(
+        vocoder.flush(PlanesMut::mono(&mut out[..2_000])),
+        Err(BlockMismatch::Output {
+            expected: stereo,
+            found: mono
+        })
+    );
+    assert!(out.iter().all(|&y| y == 1.0), "nothing was written");
+
+    let mut vocoder = PhaseVocoder::<f64>::new(mono, g);
+    assert_eq!(
+        vocoder.process(narrow_in, PlanesMut::new(&mut wide_out, stereo).unwrap()),
+        Err(output_mismatch)
+    );
+    assert_eq!(
+        vocoder.flush(PlanesMut::new(&mut wide_out, stereo).unwrap()),
+        Err(output_mismatch)
+    );
+
+    let mut shifter = PitchShifter::<f64>::new(stereo, g);
+    assert_eq!(shifter.width(), stereo);
+    assert_eq!(
+        shifter.process(narrow_in, PlanesMut::new(&mut out, stereo).unwrap()),
+        Err(input_mismatch)
+    );
+    assert_eq!(
+        shifter.discard(narrow_in, Samples::new(100)),
+        Err(input_mismatch)
+    );
+    assert_eq!(
+        shifter.flush(PlanesMut::mono(&mut out[..2_000])),
+        Err(BlockMismatch::Output {
+            expected: stereo,
+            found: mono
+        })
+    );
+
+    let mut stft = Stft::<f64>::new(stereo, g);
+    assert_eq!(stft.width(), stereo);
+    assert_eq!(
+        stft.process(
+            narrow_in,
+            PlanesMut::new(&mut out, stereo).unwrap(),
+            |_, _| {}
+        ),
+        Err(input_mismatch)
+    );
+    assert_eq!(
+        stft.discard(narrow_in, Samples::new(100), |_, _| {}),
+        Err(input_mismatch)
+    );
+    assert_eq!(
+        stft.flush(PlanesMut::mono(&mut out[..2_000]), |_, _| {}),
+        Err(BlockMismatch::Output {
+            expected: stereo,
+            found: mono
+        })
+    );
+    assert!(out.iter().all(|&y| y == 1.0), "nothing was written");
 }
 
 /// A call short of input writes as far as the input reaches and is silent after; it takes all it
@@ -375,13 +454,17 @@ fn a_starved_call_writes_as_far_as_the_input_reaches() {
     let mut vocoder = PhaseVocoder::<f64>::new(ChannelCount::MONO, g);
     let input = noise(100, 17);
     let mut out = vec![1.0; 1_000];
-    let counts = vocoder.process(Planes::mono(&input), PlanesMut::mono(&mut out));
+    let counts = vocoder
+        .process(Planes::mono(&input), PlanesMut::mono(&mut out))
+        .unwrap();
     assert_eq!(counts.consumed.get(), 100);
     let produced = counts.produced.get();
     assert!(produced > 0 && produced < 1_000, "{produced}");
     assert!(out[produced..].iter().all(|&y| y == 0.0));
     // With no input there is nothing to take and the first window's worth of silence is not yet out.
-    let none = vocoder.process(Planes::mono(&[]), PlanesMut::mono(&mut out));
+    let none = vocoder
+        .process(Planes::mono(&[]), PlanesMut::mono(&mut out))
+        .unwrap();
     assert_eq!(none.consumed.get(), 0);
 }
 
@@ -506,10 +589,12 @@ fn input_needed_exceeds_the_output_over_the_stretch_by_at_most_a_window_and_a_fr
                 "hop {hop} call {call}: stretch {factor}, {block} frames take {needed}"
             );
             let mut out = vec![0.0; block];
-            let counts = vocoder.process(
-                Planes::mono(&input[taken..taken + needed]),
-                PlanesMut::mono(&mut out),
-            );
+            let counts = vocoder
+                .process(
+                    Planes::mono(&input[taken..taken + needed]),
+                    PlanesMut::mono(&mut out),
+                )
+                .unwrap();
             assert_eq!(counts.produced.get(), block);
             taken += counts.consumed.get();
         }
@@ -534,10 +619,12 @@ fn a_step_past_the_window_is_held_at_the_window() {
         for _ in 0..20 {
             let needed = vocoder.input_needed(Samples::new(500)).get();
             let mut out = vec![0.0; 500];
-            let counts = vocoder.process(
-                Planes::mono(&input[taken..taken + needed]),
-                PlanesMut::mono(&mut out),
-            );
+            let counts = vocoder
+                .process(
+                    Planes::mono(&input[taken..taken + needed]),
+                    PlanesMut::mono(&mut out),
+                )
+                .unwrap();
             assert_eq!(counts.produced.get(), 500);
             taken += counts.consumed.get();
         }
@@ -575,23 +662,30 @@ fn a_flush_at_a_stretch_is_the_stream_fed_silence() {
                 .get()
                 .min(input.len() - taken);
             let mut out = vec![0.0; 100];
-            let counts = flushed.process(
-                Planes::mono(&input[taken..taken + needed]),
-                PlanesMut::mono(&mut out),
-            );
+            let counts = flushed
+                .process(
+                    Planes::mono(&input[taken..taken + needed]),
+                    PlanesMut::mono(&mut out),
+                )
+                .unwrap();
             taken += counts.consumed.get();
             head.extend_from_slice(&out[..counts.produced.get()]);
         }
         let flush_len = flushed.flush_len().get();
         let mut tail = vec![0.0; flush_len];
-        assert_eq!(flushed.flush(PlanesMut::mono(&mut tail)).get(), flush_len);
+        assert_eq!(
+            flushed.flush(PlanesMut::mono(&mut tail)).unwrap().get(),
+            flush_len
+        );
         assert!(flush_len > 0);
 
         let mut padded = make();
         let mut with_zeros = input.clone();
         with_zeros.extend(std::iter::repeat_n(0.0, 256));
         let mut whole = vec![0.0; head.len() + flush_len];
-        let counts = padded.process(Planes::mono(&with_zeros), PlanesMut::mono(&mut whole));
+        let counts = padded
+            .process(Planes::mono(&with_zeros), PlanesMut::mono(&mut whole))
+            .unwrap();
         assert_eq!(counts.produced.get(), whole.len(), "stretch {factor}");
         assert_eq!(&whole[..head.len()], &head[..], "stretch {factor}");
         assert_eq!(&whole[head.len()..], &tail[..], "stretch {factor}");
@@ -609,7 +703,9 @@ fn a_seated_stream_is_the_input_from_the_first_frame_on() {
     vocoder.seat();
     let mut output = vec![0.0; 2_000];
     let needed = vocoder.input_needed(Samples::new(2_000)).get();
-    let counts = vocoder.process(Planes::mono(&input[..needed]), PlanesMut::mono(&mut output));
+    let counts = vocoder
+        .process(Planes::mono(&input[..needed]), PlanesMut::mono(&mut output))
+        .unwrap();
     assert_eq!(counts.produced.get(), 2_000);
     assert_close(&output[length..], &input[length..2_000], 1e-10);
     let ramp = (0..length)
@@ -646,21 +742,27 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
             let mut out = vec![0.0; total];
             let needed = vocoder.input_needed(Samples::new(discarded)).get();
             let first = if discard {
-                vocoder.discard(Planes::mono(&input[..needed]), Samples::new(discarded))
+                vocoder
+                    .discard(Planes::mono(&input[..needed]), Samples::new(discarded))
+                    .unwrap()
             } else {
-                vocoder.process(
-                    Planes::mono(&input[..needed]),
-                    PlanesMut::mono(&mut out[..discarded]),
-                )
+                vocoder
+                    .process(
+                        Planes::mono(&input[..needed]),
+                        PlanesMut::mono(&mut out[..discarded]),
+                    )
+                    .unwrap()
             };
             assert_eq!(first.produced.get(), discarded);
             let rest = total - discarded;
             let more = vocoder.input_needed(Samples::new(rest)).get();
             let at = first.consumed.get();
-            let second = vocoder.process(
-                Planes::mono(&input[at..at + more]),
-                PlanesMut::mono(&mut out[discarded..]),
-            );
+            let second = vocoder
+                .process(
+                    Planes::mono(&input[at..at + more]),
+                    PlanesMut::mono(&mut out[discarded..]),
+                )
+                .unwrap();
             assert_eq!(second.produced.get(), rest);
             (first, second, out)
         };

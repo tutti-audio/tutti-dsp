@@ -1,5 +1,5 @@
 //! The short-time Fourier transform, as in Julius O. Smith, *Spectral Audio Signal Processing*,
-//! chapters 8 to 11: "Time-Frequency Displays", "Overlap-Add (OLA) STFT Processing", "Filter Bank
+//! after the chapters "Time-Frequency Displays", "Overlap-Add (OLA) STFT Processing", "Filter Bank
 //! View of the STFT" and the application "Time Scale Modification".
 //!
 //! - [`StftGeometry`] is the window length ([`WindowLength`]), the hop size ([`HopSize`]), the
@@ -9,7 +9,8 @@
 //!   overlap-add synthesis needs to return its input. The conversion refuses the others with a
 //!   [`StftError`].
 //! - [`Stft`] is the streaming transform: analysis, a hook over the bins of each frame, and
-//!   synthesis, over any number of channels, pulled by its output. A hook that leaves the bins alone
+//!   synthesis, over any number of channels, which takes the input it needs for the output asked of it
+//!   ([`Stft::input_needed`] gives the count). A hook that leaves the bins alone
 //!   returns the input one window late; a hook that changes them is a spectral effect (a gate, a
 //!   freeze, a denoiser, a channel vocoder). [`analyze`] is its one-shot form: the transform of
 //!   every frame of a signal, as a [`Grid`](tutti_spectrum::Grid) of the spectral views of
@@ -53,14 +54,13 @@
 //! let needed = vocoder.input_needed(Samples::new(512)).get();
 //! let source = vec![0.25f32; needed];
 //! let mut out = vec![0.0f32; 512];
-//! let counts = vocoder.process(Planes::mono(&source), PlanesMut::mono(&mut out));
+//! let counts = vocoder.process(Planes::mono(&source), PlanesMut::mono(&mut out)).unwrap();
 //! assert_eq!((counts.consumed.get(), counts.produced.get()), (needed, 512));
 //! ```
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod error;
-mod float;
 mod geometry;
 mod pitch;
 mod stft;
@@ -69,10 +69,10 @@ mod testing;
 mod vocoder;
 
 pub use error::StftError;
-pub use float::FftFloat;
 pub use geometry::{ColaGeometry, HopSize, StftGeometry, WindowLength};
 pub use pitch::{PitchShift, PitchShifter};
 pub use stft::{Stft, StreamCounts, analyze};
+pub use tutti_spectrum::FftFloat;
 pub use vocoder::PhaseVocoder;
 
 // The README's examples are compiled as tests.

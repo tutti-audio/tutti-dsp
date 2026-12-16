@@ -4,7 +4,7 @@ use std::sync::Arc;
 use realfft::RealFftPlanner;
 use tutti_dsp_fixtures::noise;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::{Hz, Normalized, SampleRate};
+use tutti_units::{Hz, Normalized, Real, SampleRate};
 
 use super::*;
 
@@ -18,7 +18,7 @@ fn fft_tolerance(n: usize) -> f64 {
 
 fn table(frames: &[Vec<f64>]) -> Arc<Wavetable<f64>> {
     let views: Vec<&[f64]> = frames.iter().map(Vec::as_slice).collect();
-    Wavetable::new(&views).expect("a table")
+    Arc::new(Wavetable::new(&views).expect("a table"))
 }
 
 fn at(position: f64) -> Normalized {
@@ -36,7 +36,7 @@ fn few_harmonics(n: usize, seed: u64) -> Vec<f64> {
             parts
                 .iter()
                 .enumerate()
-                .map(|(h, &(a, p))| a * libm::sin(TAU * (h + 1) as f64 * i as f64 / n as f64 + p))
+                .map(|(h, &(a, p))| a * Real::sin(TAU * (h + 1) as f64 * i as f64 / n as f64 + p))
                 .sum()
         })
         .collect()
@@ -132,14 +132,14 @@ fn a_level_is_never_played_above_its_alias_free_limit() {
 fn a_sine_table_played_at_f_is_a_sine_at_f_within_the_interpolation_bound() {
     let n = 2048;
     let frame: Vec<f64> = (0..n)
-        .map(|i| libm::sin(TAU * i as f64 / n as f64))
+        .map(|i| Real::sin(TAU * i as f64 / n as f64))
         .collect();
     let t = table(&[frame]);
     let bound = t.interpolation_error(1) + fft_tolerance(n);
     for hz in [40.0, 997.0, 5_000.0, 17_000.0] {
         let y = play(&t, hz, 0.0, 4_800);
         for (i, &v) in y.iter().enumerate() {
-            let exact = libm::sin(TAU * hz * i as f64 / RATE.get());
+            let exact = Real::sin(TAU * hz * i as f64 / RATE.get());
             assert!(
                 (v - exact).abs() <= bound,
                 "{hz} Hz, sample {i}: {}",
@@ -372,7 +372,7 @@ fn the_output_is_continuous_across_a_level_boundary() {
 /// A clone shares the table and has a phase of its own.
 #[test]
 fn a_clone_shares_the_table_and_runs_on_its_own_phase() {
-    let frame: Vec<f64> = (0..64).map(|i| libm::sin(TAU * i as f64 / 64.0)).collect();
+    let frame: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
     let t = table(&[frame]);
     let step = WavetableStep::new(&t, Hz::new(1_000.0), RATE, at(0.0));
     let mut a = WavetableOscillator::new(Arc::clone(&t));
@@ -397,7 +397,7 @@ fn a_clone_shares_the_table_and_runs_on_its_own_phase() {
 /// keeps the phase: the output is continuous in the phase across the change.
 #[test]
 fn a_frequency_that_is_not_finite_stops_the_phase() {
-    let frame: Vec<f64> = (0..64).map(|i| libm::sin(TAU * i as f64 / 64.0)).collect();
+    let frame: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
     let t = table(&[frame]);
     let mut osc = WavetableOscillator::new(Arc::clone(&t));
     let run = WavetableStep::new(&t, Hz::new(1_000.0), RATE, at(0.0));

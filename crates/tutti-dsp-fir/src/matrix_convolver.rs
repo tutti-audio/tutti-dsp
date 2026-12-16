@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_units::{Latency, Tail};
 
 use crate::{Convolver, FftFloat, PartitionedResponse};
@@ -13,7 +13,7 @@ use crate::{Convolver, FftFloat, PartitionedResponse};
 const CHUNK: usize = 64;
 
 /// Runs `x` through `convolver` into `y`, one channel of as many frames.
-fn run<F: FftFloat>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
+fn run<F: Float + FftFloat>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
     let block = Block::new(Planes::mono(x), PlanesMut::mono(y));
     debug_assert!(block.is_ok(), "equal frames on one channel");
     if let Ok(mut block) = block {
@@ -98,17 +98,17 @@ pub enum MatrixConvolverError {
 /// assert!((output[8 + 2] - 0.5).abs() < 1e-6); // right out: the echo, two frames late
 /// ```
 #[derive(Debug)]
-pub struct MatrixConvolver<F: FftFloat> {
+pub struct MatrixConvolver<F: Float + FftFloat> {
     inputs: ChannelCount,
     outputs: ChannelCount,
     /// Input-major: path `(i, o)` is `paths[i * outputs + o]`.
     paths: Box<[Convolver<F>]>,
 }
 
-impl<F: FftFloat> MatrixConvolver<F> {
+impl<F: Float + FftFloat> MatrixConvolver<F> {
     /// A silent matrix over `responses`, input-major: the response of the path from input `i` to
     /// output `o` is `responses[i * outputs + o]`. The transformed responses are shared, not copied.
-    /// Allocates: build it on the control side.
+    /// This allocates; build it while setting up, not in the audio callback.
     ///
     /// # Errors
     ///
@@ -188,7 +188,8 @@ impl<F: FftFloat> MatrixConvolver<F> {
     }
 
     /// Convolves the block: output channel `o` is the sum over input channels `i` of input `i`
-    /// through path `(i, o)`, summed in ascending `i`. No allocation.
+    /// through path `(i, o)`, summed in ascending `i`. This does not allocate,
+    /// so it is safe to call from the audio callback.
     ///
     /// # Errors
     ///

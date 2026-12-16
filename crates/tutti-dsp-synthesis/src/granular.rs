@@ -1,7 +1,7 @@
 //! Granular synthesis: [`Granular`], a cloud of windowed grains read from a shared source at
 //! fractional positions, started by a [`GrainScheduler`].
 //!
-//! No book of the spine covers granular synthesis; the construction here is this crate's. A grain
+//! The construction here is this crate's own; it follows no textbook. A grain
 //! is a short piece of the source under a window: its envelope is the window, sampled over the
 //! grain's length. The window is any [`Window`]; [`Granular::new`] takes Hann.
 
@@ -9,10 +9,9 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use rand_core::{Rng, SeedableRng};
-use rand_xoshiro::SplitMix64;
 use tutti_buffers::{Float, PlanesBuf, PlanesMut};
 use tutti_dsp_interpolation::cubic_hermite;
+use tutti_dsp_noise::{Noise, NoiseColour};
 use tutti_dsp_window::{CosineWindow, Window};
 use tutti_units::{
     Bipolar, Cents, Hz, Normalized, PlaybackRate, ReadPosition, Real, SampleRate, SampleSpan,
@@ -31,7 +30,7 @@ const WINDOW_POINTS: usize = 4096;
 
 /// How a cloud of grains is made: density, length, source position, pitch and jitter.
 ///
-/// Read when a grain starts, so a change is heard from the next grain.
+/// Read when a grain starts, so a change takes effect from the next grain.
 ///
 /// # Examples
 ///
@@ -50,7 +49,8 @@ const WINDOW_POINTS: usize = 4096;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GrainSettings {
-    /// Grains started a second; one that is not above zero or not finite starts none.
+    /// Grains started a second; one that is not above zero or not finite starts none, and one
+    /// above the sample rate is limited to it: at most one grain starts a frame.
     pub density: Hz,
     /// How long a grain lasts, at least one frame.
     pub length: Seconds,
@@ -107,7 +107,8 @@ pub struct GrainStart {
 #[derive(Clone, Debug)]
 pub struct GrainScheduler {
     seed: u64,
-    rng: SplitMix64,
+    /// The white stream the onsets' jitter is drawn from, uniform in `[-1, 1)`.
+    draws: Noise<f64>,
     /// The nominal time of the run's onset 0, in output frames from the start.
     base: SampleSpan,
     /// The index of the last onset in the run.
@@ -122,7 +123,7 @@ impl GrainScheduler {
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
-            rng: SplitMix64::seed_from_u64(seed),
+            draws: Noise::new(NoiseColour::White, seed),
             base: SampleSpan::MIN,
             index: 0,
             density: Hz::ZERO,
@@ -136,7 +137,7 @@ impl GrainScheduler {
 
     /// A uniform draw in `[-1, 1)`.
     fn draw(&mut self) -> Bipolar {
-        Bipolar::clamped(2.0 * f64::from_fraction_bits(self.rng.next_u64()) - 1.0)
+        Bipolar::clamped(self.draws.tick())
     }
 
     /// The nominal time of onset `index` of a run from `base` at `density`: `index * rate /
@@ -172,6 +173,12 @@ impl GrainScheduler {
         settings.density.get() > 0.0 && settings.density.get().is_finite()
     }
 
+    /// The density of the run `settings` asks for at `rate`: at most one onset a frame, so the
+    /// onsets a block of `n` frames holds are at most `n` however high the density is.
+    fn density_at(settings: &GrainSettings, rate: SampleRate) -> Hz {
+        Hz::new(settings.density.get().min(rate.get()))
+    }
+
     /// Begins a run at frame `at` and returns its first onset; `None` when the density is not
     /// above zero.
     pub fn restart(
@@ -185,7 +192,7 @@ impl GrainScheduler {
         }
         self.base = SampleSpan::from_samples(at);
         self.index = 0;
-        self.density = settings.density;
+        self.density = Self::density_at(settings, rate);
         Some(self.onset(settings, rate))
     }
 
@@ -195,10 +202,11 @@ impl GrainScheduler {
         if !Self::valid(settings) {
             return None;
         }
-        if settings.density != self.density {
+        let density = Self::density_at(settings, rate);
+        if density != self.density {
             self.base = Self::nominal(self.base, self.index, self.density, rate);
             self.index = 0;
-            self.density = settings.density;
+            self.density = density;
         }
         self.index += 1;
         Some(self.onset(settings, rate))
@@ -291,7 +299,7 @@ impl Grain {
 /// Grains start at integer output frames. The [`GrainScheduler`] places the onsets of a density as
 /// a running time in fractional frames, each grain starting at the whole frame of its onset, so
 /// the mean density is exact however the rate divides it. Position and timing jitter are drawn from
-/// a seeded [`SplitMix64`]: the same seed and settings give the same onsets and positions.
+/// a seeded white noise ([`Noise`]): the same seed and settings give the same onsets and positions.
 ///
 /// The grain slots are allocated once, by [`Granular::new`] (so a `clone` allocates too). A grain
 /// whose onset finds every slot busy is not started and is counted ([`Granular::dropped`]), never
@@ -359,7 +367,8 @@ impl<F: Float> Granular<F> {
         self
     }
 
-    /// The onsets that found every slot busy and were not started, since the start.
+    /// The onsets that found every slot busy and were not started, since the start or the last
+    /// [`reset`](Self::reset), which clears the count.
     #[must_use]
     pub const fn dropped(&self) -> u64 {
         self.dropped

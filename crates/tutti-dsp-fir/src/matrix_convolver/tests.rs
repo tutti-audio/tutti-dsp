@@ -1,8 +1,8 @@
-use tutti_dsp_fixtures::{assert_close, noise};
+use tutti_dsp_fixtures::{assert_close, channel, noise, render};
 use tutti_units::Samples;
 
 use super::*;
-use crate::testing::{channel, direct, render};
+use crate::testing::direct;
 
 fn partitions(ir: &[f64], partition: usize, zero_latency: bool) -> Arc<PartitionedResponse<f64>> {
     let ir = Planes::mono(ir);
@@ -42,8 +42,8 @@ fn each_output_is_the_sum_of_its_paths_by_definition() {
         let (irs, shared) = paths(inputs, outputs, 8, zero);
         let mut matrix = MatrixConvolver::new(counts(inputs), counts(outputs), &shared).unwrap();
         let x = noise(inputs * 300, 7);
-        let y = render(counts(inputs), counts(outputs), &x, 100, |b| {
-            matrix.process(b)
+        let y = render(counts(inputs), counts(outputs), &x, 100, |_, b| {
+            matrix.process(b).unwrap()
         });
         let delay = if zero { 0 } else { 8 };
         assert_eq!(matrix.latency() != Latency::ZERO, !zero);
@@ -68,9 +68,13 @@ fn an_impulse_on_an_input_is_the_response_of_each_path() {
         MatrixConvolver::new(ChannelCount::STEREO, ChannelCount::STEREO, &shared).unwrap();
     let mut x = vec![0.0; 2 * 128];
     x[128] = 1.0; // the right input
-    let y = render(ChannelCount::STEREO, ChannelCount::STEREO, &x, 128, |b| {
-        matrix.process(b)
-    });
+    let y = render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &x,
+        128,
+        |_, b| matrix.process(b).unwrap(),
+    );
     for o in 0..2 {
         let out = channel(&y, ChannelCount::STEREO, o);
         assert_close(&out[..irs[2 + o].len()], &irs[2 + o], 1e-12);
@@ -84,7 +88,9 @@ fn any_cut_renders_the_same_bits() {
     let x = noise(3 * 500, 3);
     let run = |cut| {
         let mut matrix = MatrixConvolver::new(counts(3), counts(2), &shared).unwrap();
-        render(counts(3), counts(2), &x, cut, |b| matrix.process(b))
+        render(counts(3), counts(2), &x, cut, |_, b| {
+            matrix.process(b).unwrap()
+        })
     };
     let whole = run(500);
     for cut in [1, 7, 64, 65, 333] {
@@ -104,17 +110,25 @@ fn a_reset_matrix_is_a_new_one() {
         ChannelCount::STEREO,
         &noise(2 * 90, 2),
         90,
-        |b| used.process(b),
+        |_, b| used.process(b).unwrap(),
     );
     used.reset();
     let mut new =
         MatrixConvolver::new(ChannelCount::STEREO, ChannelCount::STEREO, &shared).unwrap();
-    let a = render(ChannelCount::STEREO, ChannelCount::STEREO, &x, 50, |b| {
-        used.process(b)
-    });
-    let b = render(ChannelCount::STEREO, ChannelCount::STEREO, &x, 50, |b| {
-        new.process(b)
-    });
+    let a = render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &x,
+        50,
+        |_, b| used.process(b).unwrap(),
+    );
+    let b = render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &x,
+        50,
+        |_, b| new.process(b).unwrap(),
+    );
     assert_eq!(a, b);
 }
 
@@ -129,9 +143,13 @@ fn the_tail_is_the_longest_response() {
     let mut x = vec![0.0; 2 * 400];
     x[0] = 1.0;
     x[400] = 1.0;
-    let y = render(ChannelCount::STEREO, ChannelCount::STEREO, &x, 400, |b| {
-        matrix.process(b)
-    });
+    let y = render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &x,
+        400,
+        |_, b| matrix.process(b).unwrap(),
+    );
     for o in 0..2 {
         assert!(
             channel(&y, ChannelCount::STEREO, o)[longest..]

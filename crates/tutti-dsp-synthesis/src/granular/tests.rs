@@ -144,6 +144,33 @@ fn an_onset_that_finds_no_free_slot_is_counted_and_not_started() {
     assert_eq!((cloud.dropped(), cloud.active()), (0, 0));
 }
 
+/// A density past the sample rate is limited to it, so a block starts at most one onset a frame:
+/// at one onset a frame over 128 frames and four slots, 128 onsets come, 4 start and 124 are
+/// dropped, however far past the rate the density is (a density of `1e30` once never returned).
+#[test]
+fn a_density_past_the_rate_is_one_onset_a_frame() {
+    for density in [48_000.0, 1e9, 1e30, f64::MAX] {
+        let source = source(RATE, &[1.0_f64; 1024]);
+        let mut cloud = Granular::new(source, RATE, MaxGrains::new(4).unwrap(), 0);
+        let settings = GrainSettings::new(Hz::new(density), Seconds::new(1.0));
+        render(&mut cloud, &settings, 128);
+        assert_eq!(
+            (cloud.active(), cloud.dropped()),
+            (4, 124),
+            "density {density}"
+        );
+    }
+}
+
+/// The limit is the scheduler's: onsets of a density past the rate are the frames one apart.
+#[test]
+fn the_scheduler_limits_its_density_to_the_rate() {
+    let settings = GrainSettings::new(Hz::new(1e12), Seconds::new(0.01));
+    let list = onsets(0, &settings, 8);
+    let frames: Vec<usize> = list.iter().map(|o| o.frame.get()).collect();
+    assert_eq!(frames, [0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
 fn onsets(seed: u64, settings: &GrainSettings, count: usize) -> Vec<GrainStart> {
     let mut scheduler = GrainScheduler::new(seed);
     let mut list = vec![scheduler.restart(Samples::ZERO, settings, RATE).unwrap()];
@@ -187,9 +214,13 @@ fn jittered_onsets_stay_within_their_spread_and_keep_the_mean_density() {
     let n = 20_000;
     let list = onsets(3, &jittered(), n);
     let (t, j) = (960.0, 0.5);
-    let mut sum = 0.0;
+    let (mut sum, mut sum_abs, mut widest) = (0.0, 0.0, 0.0f64);
+    let (mut low, mut high) = (1.0f64, 0.0f64);
     for (k, o) in list.iter().enumerate() {
         let displacement = o.frame.get() as f64 - k as f64 * t;
+        sum_abs += displacement.abs();
+        widest = widest.max(displacement.abs());
+        (low, high) = (low.min(o.position.get()), high.max(o.position.get()));
         assert!(
             displacement.abs() <= t * j + 1.0,
             "onset {k}: {displacement}"
@@ -203,6 +234,17 @@ fn jittered_onsets_stay_within_their_spread_and_keep_the_mean_density() {
         "mean {}",
         sum / n as f64
     );
+    // The draws are uniform in `[-1, 1)`, so the displacement is uniform on `+-j t`: its extreme
+    // reaches the spread and its mean magnitude is half of it (a standard deviation of
+    // `j t / sqrt(12 n)`, checked to 5), which a smaller jitter does not.
+    assert!(widest > 0.99 * t * j, "the widest displacement {widest}");
+    let mean_abs = sum_abs / n as f64;
+    assert!(
+        (mean_abs - t * j / 2.0).abs() < 5.0 * t * j / (12.0 * n as f64).sqrt() + 0.5,
+        "mean magnitude {mean_abs}"
+    );
+    // The position moves by `+-0.25` of the source around 0.5 and reaches both ends.
+    assert!(low < 0.251 && high > 0.749, "positions {low}..{high}");
 }
 
 /// With no jitter onset `k` is at `floor(k * 48000 / 9)` for every `k`, the whole-frame ones

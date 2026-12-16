@@ -8,12 +8,13 @@
 //!   compare a frame with the one before (Bello et al., 2005; Masri, 1996); [`spectral_energy`] is
 //!   a time-domain frame's L2 norm.
 //! - **Peaks and order statistics**: [`parabolic_peak`] refines a spectral peak by parabolic
-//!   interpolation (Julius O. Smith, *Spectral Audio Signal Processing*); [`median`] and
+//!   interpolation (after Julius O. Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak
+//!   Interpolation"); [`median`] and
 //!   [`local_maxima`] work on a curve.
 //! - **Mel features**: [`MelFilterbank`] (a [`MelConfig`] of a [`MelScale`] and a [`MelNorm`]) turns
 //!   a magnitude spectrum into band energies, [`Dct2`] is the orthonormal DCT-II and [`Mfcc`] is
 //!   the filterbank, a logarithm and the DCT (Davis and Mermelstein, 1980).
-//! - **Sequences over frames**: [`viterbi()`] and [`sticky_viterbi`] decode the best state path
+//! - **Sequences over frames**: [`viterbi()`] decodes the best state path
 //!   under a [`Transition`] ([`StickyTransition`], [`BandedTransition`]); [`track_beat_frames`]
 //!   places beats on a novelty curve by dynamic programming (Ellis, 2007).
 //! - **Correlation** (the `fft` feature): [`Correlator`] is the circular cross-correlation of two
@@ -61,11 +62,11 @@ mod sequence;
 mod spectral;
 mod viterbi;
 
-pub use bands::{log_band_edges, octave_band_edges};
+pub use bands::{BandEdgesError, MAX_BANDS, log_band_edges, octave_band_edges};
 pub use beat::track_beat_frames;
 #[cfg(feature = "fft")]
 pub use correlator::{Correlator, CorrelatorError};
-pub use dct::{Dct2, TooManyOutputs};
+pub use dct::{Dct2, Dct2Error};
 pub use level::rms;
 pub use mel::{MelConfig, MelError, MelFilterbank, MelNorm, MelScale};
 pub use mfcc::Mfcc;
@@ -76,9 +77,9 @@ pub use spectral::{
     spectral_bandwidth, spectral_centroid, spectral_crest, spectral_flatness, spectral_rolloff,
     spectral_slope,
 };
-pub use viterbi::{
-    BandedTransition, StickyTransition, TooManyStates, Transition, sticky_viterbi, viterbi,
-};
+#[cfg(feature = "fft")]
+pub use tutti_spectrum::FftFloat;
+pub use viterbi::{BandedTransition, BandedTransitionError, StickyTransition, Transition, viterbi};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

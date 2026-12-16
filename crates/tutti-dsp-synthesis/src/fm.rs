@@ -1,7 +1,7 @@
 //! Phase-modulation (FM) synthesis: operators that modulate one another's phase, run oversampled.
 //!
 //! J. Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation"
-//! (1973), and Julius O. Smith, *Spectral Audio Signal Processing*, "FM Synthesis". An operator
+//! (1973), and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM) Synthesis". An operator
 //! is a sine at a frequency whose phase a modulation `m`, in radians, moves:
 //! `y = sin(2 pi phi + m)`, the form of the DX7's operators. A modulator `j` of an operator `k`
 //! adds `I level_j y_j` to `m_k`, for the index of modulation `I` ([`FmControls::index`]) and the
@@ -131,14 +131,16 @@ impl Algorithm {
         self.modulated_by[usize::from(target.get())] >> modulator.get() & 1 == 1
     }
 
-    /// Whether `operator` is heard.
+    /// Returns whether `operator` is a carrier: its output goes to the voice's output and does not
+    /// only modulate others.
     #[must_use]
     pub fn is_carrier(&self, operator: Operator) -> bool {
         self.carriers >> operator.get() & 1 == 1
     }
 }
 
-/// An algorithm of `count` operators with `routes`, the operators in `carriers` heard.
+/// An algorithm of `count` operators with modulation `routes`, whose operators in `carriers` are
+/// the carriers: those whose output is part of the voice's sound.
 ///
 /// # Errors
 ///

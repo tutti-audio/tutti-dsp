@@ -6,7 +6,11 @@
 
 use core::f64::consts::TAU;
 
-use tutti_spectrum::{Bin, Complex, GridViewMut};
+use tutti_rt_capped_vec::CappedVec;
+use tutti_spectrum::{Bin, Complex, GridViewMut, magnitude, phase};
+use tutti_units::Radians;
+
+use tutti_buffers::Float;
 
 use crate::FftFloat;
 use crate::stft::FrameContext;
@@ -16,24 +20,24 @@ use crate::stft::FrameContext;
 /// antiphase) has no phase worth tracking.
 const SUM_FLOOR: f64 = 1e-3;
 
-/// The phase of `z`, in radians.
-fn arg<F: FftFloat>(z: Complex<F>) -> f64 {
-    libm::atan2(z.im.into(), z.re.into())
-}
-
 /// Zero for a bin whose parts are finite, NaN for one that holds a NaN or an infinity (and NaN
 /// absorbs, so a sum of them tests every bin at once).
 #[expect(
     clippy::eq_op,
     reason = "`x - x` is 0 for a finite `x` and NaN for a NaN or an infinity, the one test of is_finite"
 )]
-fn poison_of<F: FftFloat>(bin: Complex<F>) -> F {
+fn poison_of<F: Float + FftFloat>(bin: Complex<F>) -> F {
     (bin.re - bin.re) + (bin.im - bin.im)
 }
 
-/// `angle` wrapped to `[-pi, pi]`.
+/// The phase of `z`, in radians.
+fn arg<F: Float + FftFloat>(z: Complex<F>) -> f64 {
+    phase(z).get()
+}
+
+/// `angle` wrapped to `[-pi, pi)`.
 fn wrapped(angle: f64) -> f64 {
-    angle - TAU * libm::round(angle / TAU)
+    Radians::new(angle).wrapped_signed().get()
 }
 
 /// The reference spectrum, its history, and the per-bin rotation solved from them.
@@ -46,7 +50,7 @@ fn wrapped(angle: f64) -> f64 {
 /// wrapped deviation of the measured one (the instantaneous frequency, Smith, "Phase Vocoder"),
 /// carried over the synthesis hop from the phase the output last carried. The lock spans channels:
 /// the rotation of bin `k` is one value for all channels.
-pub(crate) struct PhaseLock<F: FftFloat> {
+pub(crate) struct PhaseLock<F: Float + FftFloat> {
     /// The reference of the frame in hand.
     reference: Vec<Complex<F>>,
     /// The previous frame's reference.
@@ -56,14 +60,14 @@ pub(crate) struct PhaseLock<F: FftFloat> {
     /// `|reference|^2` of the frame in hand.
     power: Vec<F>,
     /// The peak bins of the frame in hand, ascending.
-    peaks: Vec<usize>,
+    peaks: CappedVec<usize>,
     /// The rotation of each bin, a unit complex number.
     rotation: Vec<Complex<F>>,
     /// Whether a frame has been solved since the last reset.
     primed: bool,
 }
 
-impl<F: FftFloat> PhaseLock<F> {
+impl<F: Float + FftFloat> PhaseLock<F> {
     /// A lock over spectra of `bins` bins, with no history.
     pub(crate) fn new(bins: usize) -> Self {
         let zero = Complex::new(F::ZERO, F::ZERO);
@@ -72,7 +76,7 @@ impl<F: FftFloat> PhaseLock<F> {
             previous: vec![zero; bins],
             synthesized: vec![zero; bins],
             power: vec![F::ZERO; bins],
-            peaks: Vec::with_capacity(bins),
+            peaks: CappedVec::with_capacity(bins),
             rotation: vec![Complex::new(F::ONE, F::ZERO); bins],
             primed: false,
         }
@@ -183,7 +187,9 @@ impl<F: FftFloat> PhaseLock<F> {
             let left = (1..=2).all(|d| k < d || p > power[k - d]);
             let right = (1..=2).all(|d| k + d >= power.len() || p >= power[k + d]);
             if p > F::ZERO && left && right {
-                self.peaks.push(k);
+                // At most one peak per two bins, so the cap of `bins` is never reached.
+                let pushed = self.peaks.push_within_capacity(k);
+                debug_assert!(pushed.is_ok(), "more peaks than bins");
             }
         }
     }
@@ -193,7 +199,7 @@ impl<F: FftFloat> PhaseLock<F> {
     fn rotate_peaks(&mut self, analysis: usize, synthesis: usize, length: usize) {
         let stretch = synthesis as f64 / analysis as f64;
         let bins = self.power.len();
-        for (i, &peak) in self.peaks.iter().enumerate() {
+        for (i, &peak) in self.peaks.as_slice().iter().enumerate() {
             let current = self.reference[peak];
             let before = self.previous[peak];
             let carried = if before.norm_sqr() > F::ZERO {
@@ -208,7 +214,7 @@ impl<F: FftFloat> PhaseLock<F> {
             };
             // The rotation `e^(i carried) * conj(current) / |current|`.
             let (re, im): (f64, f64) = (current.re.into(), current.im.into());
-            let magnitude = libm::hypot(re, im);
+            let magnitude = magnitude(current);
             let (sin, cos) = libm::sincos(carried);
             let rotation = Complex::new(
                 F::from_design((cos * re + sin * im) / magnitude),
@@ -217,10 +223,11 @@ impl<F: FftFloat> PhaseLock<F> {
             let from = if i == 0 {
                 0
             } else {
-                (self.peaks[i - 1] + peak) / 2 + 1
+                (self.peaks.as_slice()[i - 1] + peak) / 2 + 1
             };
             let to = self
                 .peaks
+                .as_slice()
                 .get(i + 1)
                 .map_or(bins, |&next| (peak + next) / 2 + 1);
             self.rotation[from..to].fill(rotation);

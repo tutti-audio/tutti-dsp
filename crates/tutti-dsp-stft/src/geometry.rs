@@ -107,7 +107,8 @@ impl StftGeometry {
 
     /// Whether the squared window sums to a constant at this hop: the hop divides the length and
     /// the overlap `length / hop` reaches the window's
-    /// [`cola_overlap`](Window::cola_overlap) (Smith, "Constant Overlap-Add (COLA) Constraint").
+    /// [`cola_overlap`](Window::cola_overlap) (after Smith, "Weighted Overlap Add": with the analysis
+    /// and the synthesis window the same, the condition is on the squared window).
     #[must_use]
     pub fn is_cola(self) -> bool {
         let (length, hop) = (self.length().get(), self.hop().get());
@@ -180,8 +181,8 @@ impl StftGeometry {
     /// The gain the window and the transform leave on a sinusoid: the window's coherent gain times
     /// the length, the magnitude of a DC input of amplitude one.
     ///
-    /// A real sinusoid of amplitude `A` on a bin centre has magnitude `A / 2` times this (Smith,
-    /// "Spectrum Analysis of a Sinusoid"), so dividing by it puts every window and length on one
+    /// A real sinusoid of amplitude `A` on a bin centre has magnitude `A / 2` times this (after
+    /// Smith, *Spectral Audio Signal Processing*, "Spectrum Analysis of Sinusoids"), so dividing by it puts every window and length on one
     /// scale.
     #[must_use]
     pub fn magnitude_gain(self) -> f64 {
@@ -191,8 +192,9 @@ impl StftGeometry {
 
 /// A geometry an inverse transform accepts: the squared window is constant-overlap-add.
 ///
-/// Smith, "Constant Overlap-Add (COLA) Constraint": the window `w` at hop `R` satisfies
-/// `sum_m w^2(n - mR) = constant` when the hop divides the length and the overlap `length / hop`
+/// After Smith, "Weighted Overlap Add" and "PSF and Weighted Overlap Add" (a window `w` applied
+/// twice, to analyse and to synthesise, adds up to a constant when the squared window does): the
+/// window `w` at hop `R` satisfies `sum_m w^2(n - mR) = constant` when the hop divides the length and the overlap `length / hop`
 /// reaches the window's [`cola_overlap`](Window::cola_overlap). Then the overlap-add of frames
 /// that were windowed twice, once to analyse and once to synthesise, is the input.
 /// `ColaGeometry::try_from(geometry)` checks it, and [`StftGeometry::from`] gives the geometry

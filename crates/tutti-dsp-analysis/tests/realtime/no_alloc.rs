@@ -41,7 +41,6 @@ fn the_features_of_a_frame_run_without_allocating() {
 /// once built.
 #[test]
 fn the_mel_features_and_the_correlation_run_without_allocating() {
-    use core::num::NonZeroUsize;
     use tutti_dsp_analysis::{Dct2, MelConfig, MelFilterbank, Mfcc};
     use tutti_spectrum::{Band, Bin, Coefficient, ColumnCount, SpectrumMut};
 
@@ -51,10 +50,10 @@ fn the_mel_features_and_the_correlation_run_without_allocating() {
         Hz::new(15.625),
     ))
     .unwrap();
-    let mut mfcc = Mfcc::new(bank.clone(), NonZeroUsize::new(13).unwrap()).unwrap();
+    let mut mfcc = Mfcc::new(bank.clone(), ColumnCount::<Coefficient>::new(13)).unwrap();
     let dct = Dct2::new(
-        NonZeroUsize::new(26).unwrap(),
-        NonZeroUsize::new(13).unwrap(),
+        ColumnCount::<Band>::new(26),
+        ColumnCount::<Coefficient>::new(13),
     )
     .unwrap();
     let magnitudes: Vec<f32> = (0..513).map(|k| 1.0 / (1.0 + k as f32)).collect();
@@ -81,17 +80,16 @@ fn the_mel_features_and_the_correlation_run_without_allocating() {
 #[cfg(feature = "fft")]
 #[test]
 fn the_correlation_runs_without_allocating() {
-    use core::num::NonZeroUsize;
     use tutti_dsp_analysis::Correlator;
 
-    let mut correlator = Correlator::<f32>::new(NonZeroUsize::new(512).unwrap()).unwrap();
+    let mut correlator = Correlator::<f32>::new(512).unwrap();
     let a: Vec<f32> = (0..300).map(|i| ((i * 7) % 11) as f32 - 5.0).collect();
     let mut out = vec![0.0f32; 512];
     assert_no_alloc(|| {
         for _ in 0..10 {
             correlator.correlate(&a, &a, &mut out).unwrap();
             correlator
-                .correlate_weighted(&a, &a, |_| {}, &mut out)
+                .correlate_weighted(&a, &a, &mut out, |_| {})
                 .unwrap();
         }
     });

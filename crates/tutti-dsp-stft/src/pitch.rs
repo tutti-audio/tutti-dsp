@@ -1,13 +1,14 @@
-//! [`PitchShifter`]: a phase vocoder and a cubic read of its output, pulled by the output.
+//! [`PitchShifter`]: a phase vocoder and a cubic read of its output: the caller asks for output
+//! frames and the shifter takes the input it needs.
 
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::cubic_hermite;
-use tutti_units::{Cents, Latency, Samples, StretchFactor, Unit};
+use tutti_units::{Cents, FrequencyRatio, Latency, Real, Samples, StretchFactor, Unit};
 
 use crate::stft::{Feed, StreamCounts};
 use crate::{ColaGeometry, FftFloat, Stft};
@@ -18,7 +19,7 @@ const LOOKAHEAD: usize = 2;
 
 /// Frames of the lead that cover a caller rounding its output counts to whole frames: one output
 /// frame is up to four input frames at the lowest stretch, and the errors of successive calls
-/// partly cancel. Sixteen is three times the worst the review's push-driven loop met (5 frames
+/// partly cancel. Sixteen is three times the worst a push-driven loop met (5 frames
 /// over 2000 calls with the stretch redrawn every call across its range).
 const ROUNDING: usize = 16;
 
@@ -63,16 +64,18 @@ impl PitchShift {
     /// The frequency ratio of the shift, `2^(cents / 1200)`: 2 for an octave up.
     #[must_use]
     pub fn ratio(self) -> f64 {
-        libm::exp2(self.0 / 1_200.0)
+        self.cents().to_pitch_ratio()
     }
 }
 
 /// A pitch shifter over `width` channels in the float `F`: a [`PhaseVocoder`](crate::PhaseVocoder)
-/// whose output is read at the frequency ratio by a cubic interpolator, pulled by its output.
+/// whose output is read at the frequency ratio by a cubic interpolator; the caller asks for output frames and it takes the input
+/// it needs.
 ///
-/// Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale Modification" and "Pitch
-/// Shifting": a shift by the ratio `r` is a time-scale modification by `r` followed by a
-/// resampling at `r`, which restores the duration and moves the pitch. The vocoder stretches
+/// After Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale Modification", which
+/// notes that its Fourier dual, frequency scaling, can be done as time-scale modification preceded
+/// or followed by sampling-rate conversion: a shift by the ratio `r` is a time-scale modification
+/// by `r` followed by a resampling at `r`, which restores the duration and moves the pitch. The vocoder stretches
 /// by `stretch * r` and each output frame reads the finished output `r` frames on (a cubic
 /// Hermite read through four frames, [`cubic_hermite`]), so the two controls combine: the output
 /// is `stretch` times as long as the input and `shift` higher.
@@ -97,7 +100,7 @@ impl PitchShift {
 /// A shift an octave up at unity stretch gives as many frames as it takes:
 ///
 /// ```
-/// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+/// use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_stft::{ColaGeometry, HopSize, PitchShift, PitchShifter, StftGeometry, WindowLength};
 /// use tutti_units::{SampleRate, Samples, StretchFactor};
 ///
@@ -112,10 +115,10 @@ impl PitchShift {
 ///
 /// let source = vec![0.25f32; 512];
 /// let mut out = vec![0.0f32; 512];
-/// let counts = shifter.process(Planes::mono(&source), PlanesMut::mono(&mut out));
+/// let counts = shifter.process(Planes::mono(&source), PlanesMut::mono(&mut out)).unwrap();
 /// assert_eq!(counts.produced.get(), 512);
 /// ```
-pub struct PitchShifter<F: FftFloat> {
+pub struct PitchShifter<F: Float + FftFloat> {
     vocoder: crate::PhaseVocoder<F>,
     stretch: StretchFactor,
     shift: PitchShift,
@@ -129,7 +132,7 @@ pub struct PitchShifter<F: FftFloat> {
     read: f64,
 }
 
-impl<F: FftFloat> fmt::Debug for PitchShifter<F> {
+impl<F: Float + FftFloat> fmt::Debug for PitchShifter<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PitchShifter")
             .field("stft", &self.vocoder.stft)
@@ -139,7 +142,7 @@ impl<F: FftFloat> fmt::Debug for PitchShifter<F> {
     }
 }
 
-impl<F: FftFloat> PitchShifter<F> {
+impl<F: Float + FftFloat> PitchShifter<F> {
     /// A shifter of `width` channels on `geometry`, at unity stretch and no shift.
     #[must_use]
     pub fn new(width: ChannelCount, geometry: ColaGeometry) -> Self {
@@ -164,6 +167,12 @@ impl<F: FftFloat> PitchShifter<F> {
     /// reaches it, and a frame steps by at most `length / hop` input frames per hop of output.
     fn lead_for(length: usize, hop: usize) -> usize {
         (LOOKAHEAD * length).div_ceil(hop) + 2 + ROUNDING
+    }
+
+    /// The channels of every block the shifter takes and writes.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        self.vocoder.width()
     }
 
     /// The frames of silence the stream is led with beyond the vocoder's window: twice the
@@ -198,7 +207,10 @@ impl<F: FftFloat> PitchShifter<F> {
     /// `hop / (window * stretch)`, which is a stretch under 1 at a quarter hop.
     #[must_use]
     pub fn pitch(&self) -> PitchShift {
-        PitchShift::clamped(1_200.0 * libm::log2(self.ratio))
+        // The ratio is above zero (the floor of `retarget` keeps it so), the one `FrequencyRatio` takes.
+        FrequencyRatio::new(self.ratio).map_or(PitchShift::UNISON, |ratio| {
+            PitchShift::clamped(Cents::from_pitch_ratio(ratio).get())
+        })
     }
 
     /// Reads the stretch and the shift from the next output frame on; the phase history carries
@@ -250,7 +262,7 @@ impl<F: FftFloat> PitchShifter<F> {
         let mut read = self.read;
         let mut required = 0;
         for emitted in 0..output {
-            let base = libm::floor(read) as usize;
+            let base = Real::floor(read) as usize;
             while finished < base + LOOKAHEAD + 1 {
                 let extra = (finished as f64 - read) / self.ratio;
                 let start = stft.place(last_start, emitted, extra, &mut slip);
@@ -280,19 +292,29 @@ impl<F: FftFloat> PitchShifter<F> {
     /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front of
     /// the input and no more. When the input is short of what `output` needs, the output is
     /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
-    /// says how far. The channels of `input` beyond the shifter's width are ignored and those
-    /// short of it read silence; the channels of `output` beyond it are silent. No allocation.
-    pub fn process(&mut self, input: Planes<'_, F>, mut output: PlanesMut<'_, F>) -> StreamCounts {
+    /// says how far. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
+    /// [`width`](Self::width) channels. Nothing is processed then.
+    pub fn process(
+        &mut self,
+        input: Planes<'_, F>,
+        mut output: PlanesMut<'_, F>,
+    ) -> Result<StreamCounts, BlockMismatch> {
+        self.vocoder.stft.check_input(&input)?;
+        self.vocoder.stft.check_output(&output)?;
         let wanted = output.frames().get();
         let mut feed = Feed::planes(&input);
         let produced = self.pump(&mut feed, Some(&mut output), wanted);
         let room = self.vocoder.stft.keep_room();
         let keep = room.min(feed.left());
         self.vocoder.stft.feed(&mut feed, keep);
-        StreamCounts {
+        Ok(StreamCounts {
             consumed: Samples::new(feed.taken()),
             produced: Samples::new(produced),
-        }
+        })
     }
 
     /// Back to silence like [`reset`](Self::reset), with the stream starting at the first input
@@ -319,17 +341,27 @@ impl<F: FftFloat> PitchShifter<F> {
     /// the output of the next window of frames is short of the frames that would have overlapped
     /// it, and from there on it is `process`'s. The counts are `process`'s: `produced` is the
     /// output frames discarded. No allocation.
-    pub fn discard(&mut self, input: Planes<'_, F>, output: Samples) -> StreamCounts {
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn discard(
+        &mut self,
+        input: Planes<'_, F>,
+        output: Samples,
+    ) -> Result<StreamCounts, BlockMismatch> {
+        self.vocoder.stft.check_input(&input)?;
         let mut feed = Feed::planes(&input);
         self.vocoder.stft.set_discarding(true);
         let produced = self.pump(&mut feed, None, output.get());
         self.vocoder.stft.set_discarding(false);
         let keep = self.vocoder.stft.keep_room().min(feed.left());
         self.vocoder.stft.feed(&mut feed, keep);
-        StreamCounts {
+        Ok(StreamCounts {
             consumed: Samples::new(feed.taken()),
             produced: Samples::new(produced),
-        }
+        })
     }
 
     /// The output frames [`flush`](Self::flush) gives now: the frames a window of silence
@@ -348,10 +380,20 @@ impl<F: FftFloat> PitchShifter<F> {
     /// Call it once the last input frame has been taken, with `output` of at least
     /// [`flush_len`](Self::flush_len) frames. Returns the frames written; what follows them is
     /// silence. No allocation.
-    pub fn flush(&mut self, mut output: PlanesMut<'_, F>) -> Samples {
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn flush(&mut self, mut output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
+        self.vocoder.stft.check_output(&output)?;
         let wanted = output.frames().get();
         let mut feed = Feed::silence(self.vocoder.stft.length());
-        Samples::new(self.pump(&mut feed, Some(&mut output), wanted))
+        Ok(Samples::new(self.pump(
+            &mut feed,
+            Some(&mut output),
+            wanted,
+        )))
     }
 
     /// Writes up to `wanted` output frames from `feed`, or runs them without the read when there is
@@ -373,10 +415,10 @@ impl<F: FftFloat> PitchShifter<F> {
         let (length, hop) = (stft.length(), stft.hop());
         let width = output
             .as_ref()
-            .map_or(0, |o| o.channels().count().min(stft.width()));
+            .map_or(0, |o| o.channels().count().min(stft.width().count()));
         let mut produced = 0;
         'frames: while produced < wanted {
-            let base = libm::floor(*read) as usize;
+            let base = Real::floor(*read) as usize;
             while stft.finished_frames() < base + LOOKAHEAD + 1 {
                 let made = stft.frames_run();
                 let slot = made % steps.len();
@@ -406,7 +448,11 @@ impl<F: FftFloat> PitchShifter<F> {
         }
         if let Some(output) = output {
             for c in 0..output.channels().count() {
-                let silent = if c < stft.width() { produced } else { 0 };
+                let silent = if c < stft.width().count() {
+                    produced
+                } else {
+                    0
+                };
                 output.plane_mut(c)[silent..].fill(F::ZERO);
             }
         }

@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};
-use tutti_dsp_fixtures::{assert_close, impulse, noise, sine};
+use tutti_dsp_fixtures::{impulse, noise, sine};
 use tutti_dsp_window::CosineWindow;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Hz, SampleRate, Samples, StretchFactor};
@@ -58,10 +58,12 @@ fn push(
         }
         let held = needed.min(fifo.len());
         let mut out = vec![0.0f32; wanted];
-        let counts = shifter.process(
-            Planes::mono(&fifo.make_contiguous()[..held]),
-            PlanesMut::mono(&mut out),
-        );
+        let counts = shifter
+            .process(
+                Planes::mono(&fifo.make_contiguous()[..held]),
+                PlanesMut::mono(&mut out),
+            )
+            .unwrap();
         fifo.drain(..counts.consumed.get());
         if needed <= fifo.len() + counts.consumed.get() {
             assert_eq!(counts.produced.get(), wanted, "block {block}");
@@ -178,10 +180,12 @@ fn the_output_pitch_of_a_sine_is_the_ratio_within_a_cent() {
             let (mut out, mut taken) = (vec![0.0; frames], 0);
             for chunk in out.chunks_mut(512) {
                 let needed = shifter.input_needed(Samples::new(chunk.len())).get();
-                let counts = shifter.process(
-                    Planes::mono(&input[taken..taken + needed]),
-                    PlanesMut::mono(chunk),
-                );
+                let counts = shifter
+                    .process(
+                        Planes::mono(&input[taken..taken + needed]),
+                        PlanesMut::mono(chunk),
+                    )
+                    .unwrap();
                 assert_eq!(counts.produced.get(), chunk.len());
                 taken += counts.consumed.get();
             }
@@ -215,7 +219,9 @@ fn the_reported_latency_is_the_delay_of_an_impulse() {
         input[300] = 0.5;
         let mut output = vec![0.0; 8_192];
         let needed = shifter.input_needed(Samples::new(8_192)).get();
-        let counts = shifter.process(Planes::mono(&input[..needed]), PlanesMut::mono(&mut output));
+        let counts = shifter
+            .process(Planes::mono(&input[..needed]), PlanesMut::mono(&mut output))
+            .unwrap();
         assert_eq!(counts.produced.get(), 8_192);
         assert!((output[latency] - 1.0).abs() < 1e-10, "{length}/{hop}");
         assert!(
@@ -256,10 +262,12 @@ fn input_needed_exceeds_the_output_over_the_stretch_by_the_documented_bound() {
             "call {call}: stretch {factor}, {cents} cents, {block} frames take {needed}"
         );
         let mut out = vec![0.0; block];
-        let counts = shifter.process(
-            Planes::mono(&input[taken..taken + needed]),
-            PlanesMut::mono(&mut out),
-        );
+        let counts = shifter
+            .process(
+                Planes::mono(&input[taken..taken + needed]),
+                PlanesMut::mono(&mut out),
+            )
+            .unwrap();
         assert_eq!(counts.produced.get(), block);
         taken += counts.consumed.get();
     }
@@ -323,10 +331,12 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
             let mut taken = 0;
             for chunk in out.chunks_mut(block) {
                 let needed = shifter.input_needed(Samples::new(chunk.len())).get();
-                let counts = shifter.process(
-                    Planes::mono(&input[taken..taken + needed]),
-                    PlanesMut::mono(chunk),
-                );
+                let counts = shifter
+                    .process(
+                        Planes::mono(&input[taken..taken + needed]),
+                        PlanesMut::mono(chunk),
+                    )
+                    .unwrap();
                 assert_eq!(counts.produced.get(), chunk.len());
                 taken += counts.consumed.get();
             }
@@ -350,7 +360,9 @@ fn reset_restarts_the_stream() {
     let run = |shifter: &mut PitchShifter<f64>| {
         let mut out = vec![0.0; 2_000];
         let needed = shifter.input_needed(Samples::new(2_000)).get();
-        shifter.process(Planes::mono(&input[..needed]), PlanesMut::mono(&mut out));
+        shifter
+            .process(Planes::mono(&input[..needed]), PlanesMut::mono(&mut out))
+            .unwrap();
         out
     };
     let mut fresh = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(512, 128));
@@ -379,23 +391,30 @@ fn a_flush_is_the_stream_fed_silence() {
                 .get()
                 .min(input.len() - taken);
             let mut out = vec![0.0; 100];
-            let counts = flushed.process(
-                Planes::mono(&input[taken..taken + needed]),
-                PlanesMut::mono(&mut out),
-            );
+            let counts = flushed
+                .process(
+                    Planes::mono(&input[taken..taken + needed]),
+                    PlanesMut::mono(&mut out),
+                )
+                .unwrap();
             taken += counts.consumed.get();
             head.extend_from_slice(&out[..counts.produced.get()]);
         }
         let flush_len = flushed.flush_len().get();
         assert!(flush_len > 0);
         let mut tail = vec![0.0; flush_len];
-        assert_eq!(flushed.flush(PlanesMut::mono(&mut tail)).get(), flush_len);
+        assert_eq!(
+            flushed.flush(PlanesMut::mono(&mut tail)).unwrap().get(),
+            flush_len
+        );
 
         let mut padded = make();
         let mut with_zeros = input.clone();
         with_zeros.extend(std::iter::repeat_n(0.0, 512));
         let mut whole = vec![0.0; head.len() + flush_len];
-        let counts = padded.process(Planes::mono(&with_zeros), PlanesMut::mono(&mut whole));
+        let counts = padded
+            .process(Planes::mono(&with_zeros), PlanesMut::mono(&mut whole))
+            .unwrap();
         assert_eq!(
             counts.produced.get(),
             whole.len(),
@@ -419,10 +438,12 @@ fn a_non_finite_input_does_not_latch() {
         let mut taken = 0;
         for chunk in out.chunks_mut(256) {
             let needed = shifter.input_needed(Samples::new(chunk.len())).get();
-            let counts = shifter.process(
-                Planes::mono(&input[taken..taken + needed]),
-                PlanesMut::mono(chunk),
-            );
+            let counts = shifter
+                .process(
+                    Planes::mono(&input[taken..taken + needed]),
+                    PlanesMut::mono(chunk),
+                )
+                .unwrap();
             taken += counts.consumed.get();
         }
         assert!(out[..1_000].iter().all(|y| y.is_finite()));
@@ -432,7 +453,6 @@ fn a_non_finite_input_does_not_latch() {
             "{bad} did not reach the output"
         );
     }
-    let _ = assert_close::<f64>;
 }
 
 /// A seated shifter has no silence ahead, and `discard` leaves the stream as `process` would: the
@@ -451,21 +471,27 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
             let mut out = vec![0.0; total];
             let needed = shifter.input_needed(Samples::new(discarded)).get();
             let first = if discard {
-                shifter.discard(Planes::mono(&input[..needed]), Samples::new(discarded))
+                shifter
+                    .discard(Planes::mono(&input[..needed]), Samples::new(discarded))
+                    .unwrap()
             } else {
-                shifter.process(
-                    Planes::mono(&input[..needed]),
-                    PlanesMut::mono(&mut out[..discarded]),
-                )
+                shifter
+                    .process(
+                        Planes::mono(&input[..needed]),
+                        PlanesMut::mono(&mut out[..discarded]),
+                    )
+                    .unwrap()
             };
             assert_eq!(first.produced.get(), discarded);
             let rest = total - discarded;
             let more = shifter.input_needed(Samples::new(rest)).get();
             let at = first.consumed.get();
-            let second = shifter.process(
-                Planes::mono(&input[at..at + more]),
-                PlanesMut::mono(&mut out[discarded..]),
-            );
+            let second = shifter
+                .process(
+                    Planes::mono(&input[at..at + more]),
+                    PlanesMut::mono(&mut out[discarded..]),
+                )
+                .unwrap();
             assert_eq!(second.produced.get(), rest);
             (first, second, out)
         };

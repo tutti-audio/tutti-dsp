@@ -29,13 +29,15 @@ const TRIM_FRACTION: f64 = 0.5;
 /// A frame starts the chain once its score reaches this share of the maximum.
 const START_FRACTION: f64 = 0.01;
 
-/// Beat frames over `novelty`, with beats `period` frames apart.
+/// Finds the frames at which beats fall in an onset-strength curve `novelty`, by the
+/// dynamic-programming method of Ellis (2007), with beats `period` frames apart.
 ///
 /// `novelty` is read as non-negative strength per frame. It is divided by its
 /// own standard deviation first, so `tightness` means the same at any level.
 /// `period` is in frames and may be fractional; `tightness` is the weight of
-/// the gap penalty against the novelty score (0 turns the period off).
-/// The curve is read at `f64` whatever its float. Returns ascending frame indices;
+/// the gap penalty against the novelty score: the larger it is, the closer the beats are held to
+/// `period`, and 0 turns the period off (the example uses 100).
+/// The curve is read at `f64` whatever its float. Returns ascending [`FrameIndex`]es;
 /// empty for a flat or too short curve. It allocates its tables, so it is for
 /// the control or offline side, not the audio thread.
 ///
@@ -66,7 +68,7 @@ pub fn track_beat_frames<F: Real>(novelty: &[F], period: f64, tightness: f64) ->
     let penalty: Vec<f64> = (lo..=hi)
         .map(|t| {
             -tightness * {
-                let g = libm::log(t as f64 / period);
+                let g = Real::ln(t as f64 / period);
                 g * g
             }
         })
@@ -133,7 +135,7 @@ fn local_score(novelty: &[f64], period: f64) -> Vec<f64> {
         .map(|&v| (v - mean) * (v - mean))
         .sum::<f64>()
         / n;
-    let std = libm::sqrt(var);
+    let std = Real::sqrt(var);
     if std.is_nan() || std <= 0.0 || !std.is_finite() {
         return Vec::new();
     }
@@ -142,7 +144,7 @@ fn local_score(novelty: &[f64], period: f64) -> Vec<f64> {
     let half = kernel_half(sigma, novelty.len());
     let kernel: Vec<f64> = (-half..=half)
         .map(|k| {
-            libm::exp(
+            Real::exp(
                 -0.5 * {
                     let u = k as f64 / sigma;
                     u * u

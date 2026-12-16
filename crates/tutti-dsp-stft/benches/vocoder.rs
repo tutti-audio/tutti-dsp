@@ -41,7 +41,7 @@ fn vocoder(c: &mut Criterion) {
                 )
                 .unwrap();
                 let out = PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap();
-                black_box(vocoder.process(planes, out))
+                black_box(vocoder.process(planes, out).unwrap())
             });
         });
     }
@@ -80,7 +80,7 @@ fn shifter(c: &mut Criterion) {
                 )
                 .unwrap();
                 let out = PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap();
-                black_box(shifter.process(planes, out))
+                black_box(shifter.process(planes, out).unwrap())
             });
         });
     }

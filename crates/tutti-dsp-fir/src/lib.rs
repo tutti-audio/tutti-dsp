@@ -55,8 +55,6 @@ mod design;
 mod error;
 mod fir;
 #[cfg(feature = "fft")]
-mod float;
-#[cfg(feature = "fft")]
 mod linear_phase;
 #[cfg(feature = "fft")]
 mod matrix_convolver;
@@ -66,13 +64,11 @@ mod testing;
 
 #[cfg(feature = "fft")]
 pub use convolver::{
-    Convolver, ConvolverError, MAX_PARTITION, PartitionedResponse, ResponseMismatch,
+    Convolver, ConvolverError, MAX_PARTITION, PartitionedResponse, ResponseMismatch, SwapRefused,
 };
 pub use design::{FirDesign, FirResponse, MAX_ATTENUATION};
 pub use error::FirError;
 pub use fir::Fir;
-#[cfg(feature = "fft")]
-pub use float::FftFloat;
 #[cfg(feature = "fft")]
 pub use linear_phase::{LinearPhaseDesign, MAX_GRID};
 #[cfg(feature = "fft")]
@@ -81,6 +77,8 @@ pub use oversampling::{
     BlockLengthMismatch, BlockTooLong, Oversampler, OversamplerError, Oversampling,
     OversamplingFactor, OversamplingPlan, Passband,
 };
+#[cfg(feature = "fft")]
+pub use tutti_spectrum::FftFloat;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

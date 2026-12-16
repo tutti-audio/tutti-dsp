@@ -1,7 +1,8 @@
 use core::f64::consts::TAU;
 
-use tutti_dsp_fixtures::noise;
+use tutti_dsp_fixtures::{dtft, noise};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+use tutti_units::Real;
 
 use super::*;
 
@@ -36,26 +37,20 @@ fn max_block(frames: usize) -> MaxBlock {
 /// `frames` samples of a unit sine with `bin` whole cycles in every [`WINDOW`] samples.
 fn sine(bin: usize, frames: usize) -> Vec<f32> {
     (0..frames)
-        .map(|n| libm::sin(TAU * (bin * n) as f64 / WINDOW as f64) as f32)
+        .map(|n| Real::sin(TAU * (bin * n) as f64 / WINDOW as f64) as f32)
         .collect()
 }
 
 /// The amplitude of the component of `x` at `frequency`, by one DFT bin over whole periods: `2 / N`
 /// times the magnitude of `sum x[n] e^(-jwn)`.
 fn amplitude_at(x: &[f32], frequency: f64, rate: f64) -> f64 {
-    let w = TAU * frequency / rate;
-    let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, &s)| {
-        let a = w * n as f64;
-        (
-            re + f64::from(s) * libm::cos(a),
-            im - f64::from(s) * libm::sin(a),
-        )
-    });
-    2.0 / x.len() as f64 * libm::sqrt(re * re + im * im)
+    let x: Vec<f64> = x.iter().copied().map(f64::from).collect();
+    let (re, im) = dtft(&x, TAU * frequency / rate);
+    2.0 / x.len() as f64 * Real::sqrt(re * re + im * im)
 }
 
 fn db(amplitude: f64) -> f64 {
-    20.0 * libm::log10(amplitude)
+    20.0 * Real::log10(amplitude)
 }
 
 /// `x` up and down in blocks of `block`, `process` between at the high rate (the oversampled block
@@ -271,7 +266,7 @@ fn the_down_sampler_rejects_what_would_alias() {
             let mut n_hi = 0usize;
             let y = through(&mut os, &vec![0.0; SETTLE + WINDOW], 256, |_, out| {
                 for o in out.iter_mut() {
-                    *o = libm::sin(TAU * g * n_hi as f64 / f_hi) as f32;
+                    *o = Real::sin(TAU * g * n_hi as f64 / f_hi) as f32;
                     n_hi += 1;
                 }
             });
@@ -301,14 +296,14 @@ fn the_down_delay_is_the_delay_of_a_sine_written_at_the_higher_rate() {
         for ys in y.chunks_mut(256) {
             let mut source = os.open(Samples::new(ys.len())).unwrap();
             for o in source.plane_mut(0) {
-                *o = libm::sin(TAU * f * n_hi as f64 / f_hi) as f32;
+                *o = Real::sin(TAU * f * n_hi as f64 / f_hi) as f32;
                 n_hi += 1;
             }
             os.downsample(&mut PlanesMut::mono(ys)).unwrap();
         }
         let worst = (SETTLE..y.len())
             .map(|n| {
-                let want = libm::sin(TAU * f * (n as f64 - delay) / BASE);
+                let want = Real::sin(TAU * f * (n as f64 - delay) / BASE);
                 (f64::from(y[n]) - want).abs()
             })
             .fold(0.0, f64::max);
@@ -456,7 +451,7 @@ fn a_block_round_trips_in_either_format() {
         let latency = plan.latency().samples().get();
         let mut os = plan.state::<F>(ChannelCount::MONO, max_block(256));
         let x: Vec<F> = (0..SETTLE + WINDOW)
-            .map(|n| F::from_design(libm::sin(TAU * (60 * n) as f64 / WINDOW as f64)))
+            .map(|n| F::from_design(Real::sin(TAU * (60 * n) as f64 / WINDOW as f64)))
             .collect();
         let mut y = vec![F::ZERO; x.len()];
         for (xs, ys) in x.chunks(256).zip(y.chunks_mut(256)) {

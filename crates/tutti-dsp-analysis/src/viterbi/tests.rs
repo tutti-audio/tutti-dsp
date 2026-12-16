@@ -8,6 +8,21 @@ fn scores(count: usize, seed: u64) -> Vec<f64> {
 
 const STATES: usize = 25;
 
+/// The search under a sticky model.
+fn sticky(
+    states: u16,
+    frames: usize,
+    stay: f64,
+    switch: f64,
+    emission: impl FnMut(usize, &mut [f64]),
+) -> Vec<u16> {
+    viterbi(
+        StickyTransition::new(states, stay, switch),
+        frames,
+        emission,
+    )
+}
+
 /// The linear-time search finds the same best path as trying every path:
 /// all 25^4 over four random frames, at three self-transitions (one under
 /// the even share, where a state must not "switch" into itself).
@@ -36,7 +51,7 @@ fn viterbi_is_the_best_path() {
                     best = (score, path);
                 }
             }
-            let found = sticky_viterbi(STATES as u16, 4, stay, switch, |t, row| {
+            let found = sticky(STATES as u16, 4, stay, switch, |t, row| {
                 row.copy_from_slice(&emit[t]);
             });
             let found: Vec<usize> = found.iter().map(|&s| usize::from(s)).collect();
@@ -49,9 +64,9 @@ fn viterbi_is_the_best_path() {
 /// throughout.
 #[test]
 fn an_empty_input_has_no_path_and_a_lone_state_holds_throughout() {
-    assert!(sticky_viterbi(3, 0, -0.1, -2.0, |_, _| unreachable!()).is_empty());
-    assert_eq!(sticky_viterbi(1, 5, -0.1, -2.0, |_, _| {}), [0; 5]);
-    assert_eq!(sticky_viterbi(0, 2, -0.1, -2.0, |_, _| {}), [0; 2]);
+    assert!(sticky(3, 0, -0.1, -2.0, |_, _| unreachable!()).is_empty());
+    assert_eq!(sticky(1, 5, -0.1, -2.0, |_, _| {}), [0; 5]);
+    assert_eq!(sticky(0, 2, -0.1, -2.0, |_, _| {}), [0; 2]);
 }
 
 /// A switch is taken exactly when it pays for its two crossings: the middle
@@ -60,8 +75,7 @@ fn an_empty_input_has_no_path_and_a_lone_state_holds_throughout() {
 #[test]
 fn a_switch_is_taken_exactly_when_it_pays_for_its_two_crossings() {
     let rows = [[1.0, 0.0], [0.0, 1.5], [1.0, 0.0]];
-    let run =
-        |switch: f64| sticky_viterbi(2, 3, 0.0, switch, |t, row| row.copy_from_slice(&rows[t]));
+    let run = |switch: f64| sticky(2, 3, 0.0, switch, |t, row| row.copy_from_slice(&rows[t]));
     assert_eq!(run(-0.7), [0, 1, 0]);
     assert_eq!(run(-0.8), [0, 0, 0]);
 }
@@ -74,7 +88,7 @@ fn a_long_input_keeps_the_stay_prior() {
     let (stay, switch) = (0.0, -10.0);
     let frames = 300_001;
     for (margin, kept) in [(20.3f64, true), (19.7, false)] {
-        let path = sticky_viterbi(2, frames, stay, switch, |t, row| {
+        let path = sticky(2, frames, stay, switch, |t, row| {
             row.copy_from_slice(&if t == 150_000 {
                 [0.0, margin]
             } else {
@@ -193,9 +207,22 @@ fn the_banded_search_is_the_best_path() {
 fn a_banded_model_too_large_for_a_state_index_is_refused() {
     assert_eq!(
         BandedTransition::<f64>::triangular(400, 200, 1, -0.1, -2.0).unwrap_err(),
-        TooManyStates {
+        BandedTransitionError::TooManyStates {
             pitches: 400,
             layers: 200
         }
+    );
+}
+
+/// A model of no pitches or no layers is refused when built, not divided by at its first move.
+#[test]
+fn a_banded_model_of_nothing_is_refused() {
+    assert_eq!(
+        BandedTransition::<f64>::triangular(0, 3, 1, -0.1, -2.0).unwrap_err(),
+        BandedTransitionError::NoPitches
+    );
+    assert_eq!(
+        BandedTransition::<f64>::triangular(3, 0, 1, -0.1, -2.0).unwrap_err(),
+        BandedTransitionError::NoLayers
     );
 }

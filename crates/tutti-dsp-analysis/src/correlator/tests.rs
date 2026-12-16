@@ -1,13 +1,9 @@
 use super::*;
 use tutti_dsp_fixtures::noise;
 
-fn size(n: usize) -> NonZeroUsize {
-    NonZeroUsize::new(n).unwrap()
-}
-
 fn correlate(a: &[f64], b: &[f64], n: usize) -> Vec<f64> {
     let mut out = vec![0.0; n];
-    Correlator::<f64>::new(size(n))
+    Correlator::<f64>::new(n)
         .unwrap()
         .correlate(a, b, &mut out)
         .unwrap();
@@ -117,17 +113,12 @@ fn a_short_transform_keeps_the_short_lags_exact() {
 fn a_weighted_spectrum_is_what_is_inverted() {
     let mut out = vec![0.0; 16];
     let mut seen = 0;
-    Correlator::<f64>::new(size(16))
+    Correlator::<f64>::new(16)
         .unwrap()
-        .correlate_weighted(
-            &[1.0, 2.0],
-            &[3.0],
-            |mut bins| {
-                seen = bins.len().get();
-                bins.fill(Complex::new(1.0, 0.0));
-            },
-            &mut out,
-        )
+        .correlate_weighted(&[1.0, 2.0], &[3.0], &mut out, |mut bins| {
+            seen = bins.len().get();
+            bins.fill(Complex::new(1.0, 0.0));
+        })
         .unwrap();
     assert_eq!(seen, 9);
     assert!((out[0] - 1.0).abs() < 1e-12);
@@ -139,14 +130,11 @@ fn a_weighted_spectrum_is_what_is_inverted() {
 #[test]
 fn a_weighting_may_leave_an_imaginary_dc() {
     let mut out = vec![0.0; 8];
-    Correlator::<f64>::new(size(8))
+    Correlator::<f64>::new(8)
         .unwrap()
-        .correlate_weighted(
-            &[1.0],
-            &[1.0],
-            |mut bins| bins.iter_mut().for_each(|b| *b = Complex::new(1.0, 1.0)),
-            &mut out,
-        )
+        .correlate_weighted(&[1.0], &[1.0], &mut out, |mut bins| {
+            bins.iter_mut().for_each(|b| *b = Complex::new(1.0, 1.0))
+        })
         .unwrap();
     assert!(out.iter().all(|v| v.is_finite()));
 }
@@ -157,7 +145,7 @@ fn f32_agrees_with_the_direct_sum() {
     let a: Vec<f32> = noise(30, 1).iter().map(|&v| v as f32).collect();
     let b: Vec<f32> = noise(30, 2).iter().map(|&v| v as f32).collect();
     let mut out = vec![0.0f32; 64];
-    Correlator::<f32>::new(size(64))
+    Correlator::<f32>::new(64)
         .unwrap()
         .correlate(&a, &b, &mut out)
         .unwrap();
@@ -173,7 +161,7 @@ fn f32_agrees_with_the_direct_sum() {
 /// A NaN in one call does not mark the next: the buffers are rewritten each time.
 #[test]
 fn a_nan_does_not_latch() {
-    let mut c = Correlator::<f64>::new(size(32)).unwrap();
+    let mut c = Correlator::<f64>::new(32).unwrap();
     let (a, b) = (noise(10, 3), noise(10, 4));
     let mut want = vec![0.0; 32];
     c.correlate(&a, &b, &mut want).unwrap();
@@ -189,11 +177,13 @@ fn a_nan_does_not_latch() {
 /// A size under two, an input past the size and an output of another length are refused.
 #[test]
 fn bad_shapes_are_refused() {
-    assert_eq!(
-        Correlator::<f64>::new(size(1)).unwrap_err(),
-        CorrelatorError::TooShort(1)
-    );
-    let mut c = Correlator::<f64>::new(size(8)).unwrap();
+    for size in [0, 1] {
+        assert_eq!(
+            Correlator::<f64>::new(size).unwrap_err(),
+            CorrelatorError::TooShort(size)
+        );
+    }
+    let mut c = Correlator::<f64>::new(8).unwrap();
     assert_eq!(c.size(), 8);
     let mut out = [0.0; 8];
     assert_eq!(

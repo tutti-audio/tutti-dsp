@@ -100,11 +100,11 @@ impl Default for AdditiveControls {
 /// A bank of sine partials at one rate.
 ///
 /// Built on the control side, where it allocates (so does a `clone`); nothing it holds grows. A
-/// partial that is dropped for being at or above the Nyquist keeps its phase until it is heard
-/// again, and the phases run on across a [`retarget`](Self::retarget), so a change of frequency
+/// partial that is dropped for being at or above the Nyquist keeps its phase while it is silent,
+/// so it resumes in phase when the frequency drops, and the phases run on across a [`retarget`](Self::retarget), so a change of frequency
 /// does not click; only [`reset`](Self::reset) returns the phases to 0. A change of
-/// [`level`](AdditiveControls::level) or of the set of partials heard takes effect at the next
-/// block, whole: the owner of the level ramps it.
+/// [`level`](AdditiveControls::level) or of the set of partials played takes effect at the start
+/// of the next block, all at once: ramp the level yourself to avoid a click.
 ///
 /// # Examples
 ///
@@ -160,14 +160,13 @@ impl<F: Real> AdditiveBank<F> {
     /// frequency that is not finite, gets a gain of 0. No allocation.
     pub fn retarget(&mut self, controls: &AdditiveControls) {
         let nyquist = self.rate.get() / 2.0;
-        let level = controls.level.get();
         for (slot, partial) in self.steps.iter_mut().zip(&*self.partials.0) {
-            let frequency = Hz::new(controls.frequency.get() * partial.ratio.get());
+            let frequency = controls.frequency * partial.ratio;
             let played = frequency.get().is_finite() && frequency.get() < nyquist;
             *slot = (
                 OscillatorStep::new(frequency, self.rate),
                 if played {
-                    F::from_design(partial.amplitude.get() * level)
+                    F::from_unit(partial.amplitude * controls.level)
                 } else {
                     F::ZERO
                 },

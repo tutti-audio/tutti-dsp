@@ -3,7 +3,7 @@ use super::*;
 /// Neighbouring log-band edges have one ratio, and the ends are the range's.
 #[test]
 fn log_edges_share_one_ratio_from_the_low_edge_to_the_high() {
-    let edges = log_band_edges(Hz::new(20.0), Hz::new(20_480.0), 10);
+    let edges = log_band_edges(Hz::new(20.0), Hz::new(20_480.0), 10).unwrap();
     assert_eq!(edges.len(), 11);
     assert_eq!(edges[0], Hz::new(20.0));
     assert!((edges[10].get() - 20_480.0).abs() < 1e-6);
@@ -13,10 +13,69 @@ fn log_edges_share_one_ratio_from_the_low_edge_to_the_high() {
     }
 }
 
-/// No bands have no edges, not a NaN one.
+/// No bands is refused by name, not answered with a NaN edge or an empty list.
 #[test]
-fn zero_log_bands_have_no_edges() {
-    assert!(log_band_edges(Hz::new(20.0), Hz::new(20_000.0), 0).is_empty());
+fn zero_bands_are_refused() {
+    assert_eq!(
+        log_band_edges(Hz::new(20.0), Hz::new(20_000.0), 0),
+        Err(BandEdgesError::NoBands)
+    );
+    assert_eq!(
+        octave_band_edges(Hz::new(100.0), Hz::new(1000.0), 0),
+        Err(BandEdgesError::NoBands)
+    );
+}
+
+/// A range with a zero, negative, NaN or infinite edge, or an inverted one, is refused: the
+/// logarithm of its ratio has no meaning.
+#[test]
+fn a_range_with_no_logarithm_is_refused() {
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        // A NaN is not equal to itself, so the refusal is matched, not compared.
+        assert!(
+            matches!(
+                log_band_edges(Hz::new(bad), Hz::new(1000.0), 3),
+                Err(BandEdgesError::Edge(_))
+            ),
+            "lo {bad}"
+        );
+        assert!(
+            matches!(
+                octave_band_edges(Hz::new(100.0), Hz::new(bad), 3),
+                Err(BandEdgesError::Edge(_))
+            ),
+            "hi {bad}"
+        );
+    }
+    let (lo, hi) = (Hz::new(1000.0), Hz::new(100.0));
+    assert_eq!(
+        octave_band_edges(lo, hi, 3),
+        Err(BandEdgesError::Unordered { lo, hi })
+    );
+    assert_eq!(
+        log_band_edges(lo, lo, 3),
+        Err(BandEdgesError::Unordered { lo, hi: lo })
+    );
+}
+
+/// A count past the cap is refused before anything is allocated, however it is reached.
+#[test]
+fn more_bands_than_the_cap_are_refused() {
+    assert_eq!(
+        log_band_edges(Hz::new(20.0), Hz::new(20_000.0), MAX_BANDS + 1),
+        Err(BandEdgesError::TooManyBands {
+            bands: MAX_BANDS + 1,
+            max: MAX_BANDS
+        })
+    );
+    // A range of 1e300 octaves would saturate the cast.
+    assert!(matches!(
+        octave_band_edges(Hz::new(1e-300), Hz::new(1e300), 1_000),
+        Err(BandEdgesError::TooManyBands { max: MAX_BANDS, .. })
+    ));
+    // Whole octaves from 1 Hz hold 2^16 bands at the cap.
+    assert!(octave_band_edges(Hz::new(1.0), Hz::new(1e300), 1).is_ok());
+    assert!(octave_band_edges(Hz::new(1.0), Hz::new(1e300), 100).is_err());
 }
 
 /// Octave edges are `lo * 2^(j / n)`, and a band that would end past the
@@ -24,7 +83,7 @@ fn zero_log_bands_have_no_edges() {
 /// bands.
 #[test]
 fn octave_edges_count_whole_bands_only() {
-    let edges = octave_band_edges(Hz::new(100.0), Hz::new(1000.0), 3);
+    let edges = octave_band_edges(Hz::new(100.0), Hz::new(1000.0), 3).unwrap();
     assert_eq!(edges.len(), 10);
     for (j, e) in edges.iter().enumerate() {
         assert!(
@@ -42,18 +101,25 @@ fn octave_edges_count_whole_bands_only() {
 #[test]
 fn an_exact_octave_multiple_keeps_its_top_band() {
     assert_eq!(
-        octave_band_edges(Hz::new(100.0), Hz::new(400.0), 1).len(),
+        octave_band_edges(Hz::new(100.0), Hz::new(400.0), 1)
+            .unwrap()
+            .len(),
         3
     );
     assert_eq!(
-        octave_band_edges(Hz::new(100.0), Hz::new(400.0), 6).len(),
+        octave_band_edges(Hz::new(100.0), Hz::new(400.0), 6)
+            .unwrap()
+            .len(),
         13
     );
 }
 
-/// A range narrower than one band, or no bands per octave, has no edges.
+/// A range narrower than one band has no edges.
 #[test]
 fn a_range_narrower_than_a_band_has_no_octave_edges() {
-    assert!(octave_band_edges(Hz::new(100.0), Hz::new(150.0), 1).is_empty());
-    assert!(octave_band_edges(Hz::new(100.0), Hz::new(1000.0), 0).is_empty());
+    assert!(
+        octave_band_edges(Hz::new(100.0), Hz::new(150.0), 1)
+            .unwrap()
+            .is_empty()
+    );
 }

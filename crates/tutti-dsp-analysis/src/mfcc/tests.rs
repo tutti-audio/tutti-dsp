@@ -18,7 +18,7 @@ fn bank(norm: MelNorm) -> MelFilterbank {
 }
 
 fn mfcc(norm: MelNorm, coefficients: usize) -> Mfcc {
-    Mfcc::new(bank(norm), NonZeroUsize::new(coefficients).unwrap()).unwrap()
+    Mfcc::new(bank(norm), ColumnCount::new(coefficients)).unwrap()
 }
 
 fn spectrum(seed: u64) -> Vec<f64> {
@@ -124,10 +124,10 @@ fn a_silent_or_non_finite_spectrum_reads_zero_and_does_not_latch() {
 #[test]
 fn more_coefficients_than_bands_is_refused() {
     assert_eq!(
-        Mfcc::new(bank(MelNorm::Peak), NonZeroUsize::new(BANDS + 1).unwrap()),
-        Err(TooManyOutputs {
-            outputs: BANDS + 1,
-            inputs: BANDS
+        Mfcc::new(bank(MelNorm::Peak), ColumnCount::new(BANDS + 1)),
+        Err(Dct2Error::TooManyOutputs {
+            outputs: ColumnCount::new(BANDS + 1),
+            inputs: ColumnCount::new(BANDS)
         })
     );
 }

@@ -17,7 +17,7 @@ workspace = true
 [features]
 # The linear-phase design and the convolver. rustfft is std only, so the feature makes the crate
 # std.
-fft = ["dep:realfft", "dep:rustfft"]
+fft = ["dep:realfft", "dep:tutti-spectrum"]
 
 [dependencies]
 # `Db`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the arguments and answers of a
@@ -32,16 +32,12 @@ tutti-dsp-window.workspace = true
 tutti-dsp-lti.workspace = true
 # `Complex64`, the value of a frequency response: it is in `Lti`'s signature.
 num-complex.workspace = true
-# `sin`, `cos`, `ceil` and `log` of the designs, pure Rust so a result does not depend on the
-# platform's C math library.
-libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
 # The real-input FFT of the linear-phase design and the convolver, with the normal planner.
 realfft = { workspace = true, optional = true }
-# `FftNum`, the bound the FFT puts on a float: the sealed `FftFloat` implies it, so no signature of
-# this crate names it.
-rustfft = { workspace = true, optional = true }
+# `FftFloat`, the float bound of a transform, which the convolvers' signatures name.
+tutti-spectrum = { workspace = true, optional = true, features = ["fft"] }
 
 [dev-dependencies]
 # The noise, the sine, the impulse and the DTFT the tests share.

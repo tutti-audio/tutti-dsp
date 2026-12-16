@@ -47,7 +47,7 @@ pub enum FirError {
         /// The widest width the edges allow.
         widest: Hz,
     },
-    /// A rate whose multiple by an oversampling factor is not a sample rate.
+    /// The sample rate multiplied by the oversampling factor is not a valid sample rate.
     #[error("the rate times the oversampling factor is not a sample rate")]
     RateOverflow,
     /// A resolution that is not positive and finite (the linear-phase design).
@@ -74,11 +74,12 @@ pub enum FirError {
     /// linear-phase design).
     #[error("the target magnitude has a value that is not finite")]
     NonFiniteTarget,
-    /// A band with a pole on or outside the unit circle: its response never decays, so no grid
-    /// samples it without wrapping (the linear-phase design).
+    /// A band has a pole on or outside the unit circle, so its impulse response never dies away and
+    /// no grid samples it without wrapping (the linear-phase design).
     #[error("a band has a pole on or outside the unit circle and never decays")]
     UnstableBand,
-    /// Bands that ring too long to sample on the largest grid (the linear-phase design).
+    /// The bands decay too slowly to be sampled on a grid of at most `MAX_GRID` points (the
+    /// linear-phase design).
     #[error("the bands need a grid of {needed} points; the most is {max}")]
     GridTooLarge {
         /// The points needed.

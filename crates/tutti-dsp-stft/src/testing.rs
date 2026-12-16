@@ -2,6 +2,7 @@
 
 use realfft::RealFftPlanner;
 use tutti_dsp_window::{CosineWindow, Window};
+use tutti_units::Radians;
 
 /// The sample rate the tests run at, in hertz.
 pub(crate) const RATE: f64 = 48_000.0;
@@ -28,7 +29,6 @@ pub(crate) fn measured_frequency(signal: &[f64], length: usize, lag: usize) -> f
         .unwrap();
     let expected = std::f64::consts::TAU * k as f64 * lag as f64 / length as f64;
     let measured = (b[k] * a[k].conj()).arg();
-    let deviation = measured - expected;
-    let wrapped = deviation - std::f64::consts::TAU * (deviation / std::f64::consts::TAU).round();
+    let wrapped = Radians::new(measured - expected).wrapped_signed().get();
     (expected + wrapped) / (std::f64::consts::TAU * lag as f64) * RATE
 }

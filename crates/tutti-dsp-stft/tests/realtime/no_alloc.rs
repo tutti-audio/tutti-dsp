@@ -3,7 +3,7 @@
 //! transforms and the overlap-add), the hook of a transform, flushing and resetting.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_fixtures::noise;
 use tutti_dsp_stft::{
     ColaGeometry, FftFloat, HopSize, PhaseVocoder, PitchShift, PitchShifter, Stft, StftGeometry,
@@ -24,7 +24,7 @@ fn geometry() -> ColaGeometry {
     .unwrap()
 }
 
-fn run<F: FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
+fn run<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
     let channels = width.count();
     let frames = 512;
     let mut vocoder = PhaseVocoder::<F>::new(width, geometry());
@@ -49,7 +49,9 @@ fn run<F: FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
                     Samples::new(4 * frames),
                 )
                 .unwrap();
-                let counts = vocoder.process(planes, PlanesMut::new(&mut output, width).unwrap());
+                let counts = vocoder
+                    .process(planes, PlanesMut::new(&mut output, width).unwrap())
+                    .unwrap();
                 total += counts.produced.get();
             }
             if round == 3 {
@@ -71,7 +73,7 @@ fn streaming_allocates_nothing_in_f64() {
 }
 
 /// A shifter at every stretch and shift, with a reset between, and its flush.
-fn shifter<F: FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
+fn shifter<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
     let channels = width.count();
     let frames = 512;
     let mut shifter = PitchShifter::<F>::new(width, geometry());
@@ -109,7 +111,9 @@ fn shifter<F: FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
                     Samples::new(16 * frames),
                 )
                 .unwrap();
-                let counts = shifter.process(planes, PlanesMut::new(&mut output, width).unwrap());
+                let counts = shifter
+                    .process(planes, PlanesMut::new(&mut output, width).unwrap())
+                    .unwrap();
                 total += counts.produced.get();
             }
             if round == 2 {
@@ -117,7 +121,9 @@ fn shifter<F: FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
             }
         }
         let flush = shifter.flush_len().get().min(frames);
-        shifter.flush(PlanesMut::new(&mut output, width).unwrap());
+        shifter
+            .flush(PlanesMut::new(&mut output, width).unwrap())
+            .unwrap();
         total += flush;
     });
     assert!(total >= 6 * 4 * frames);
@@ -154,17 +160,19 @@ fn transforming_allocates_nothing() {
                 Samples::new(4 * frames),
             )
             .unwrap();
-            let counts = stft.process(
-                planes,
-                PlanesMut::new(&mut output, width).unwrap(),
-                |_, mut spectra| {
-                    for mut row in spectra.rows_mut() {
-                        for bin in row.iter_mut().skip(100) {
-                            *bin *= 0.5;
+            let counts = stft
+                .process(
+                    planes,
+                    PlanesMut::new(&mut output, width).unwrap(),
+                    |_, mut spectra| {
+                        for mut row in spectra.rows_mut() {
+                            for bin in row.iter_mut().skip(100) {
+                                *bin *= 0.5;
+                            }
                         }
-                    }
-                },
-            );
+                    },
+                )
+                .unwrap();
             produced += counts.produced.get();
             if round == 3 {
                 stft.reset();
@@ -172,7 +180,88 @@ fn transforming_allocates_nothing() {
         }
         let needed = stft.input_needed(Samples::new(frames));
         assert!(needed.get() <= 4 * frames);
-        stft.flush(PlanesMut::new(&mut output, width).unwrap(), |_, _| {});
+        stft.flush(PlanesMut::new(&mut output, width).unwrap(), |_, _| {})
+            .unwrap();
     });
     assert_eq!(produced, 6 * frames);
+}
+
+/// The calls a seek makes (`seat`, `discard`), the flush, a refused block and a NaN in the input
+/// allocate nothing, in the transform, the vocoder and the shifter.
+fn seeking<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
+    let channels = width.count();
+    let frames = 512;
+    let stride = 8 * frames;
+    let mut input: Vec<F> = (0..channels)
+        .flat_map(|c| noise(stride, 80 + c as u64))
+        .map(convert)
+        .collect();
+    // A NaN in the last channel.
+    input[(channels - 1) * stride + 300] = convert(f64::NAN);
+    let mut output = vec![convert(0.0); channels * frames];
+    let mut stft = Stft::<F>::new(width, geometry());
+    let mut vocoder = PhaseVocoder::<F>::new(width, geometry());
+    let mut shifter = PitchShifter::<F>::new(width, geometry());
+    let wide = ChannelCount::clamped(channels + 1);
+    let wide_input = vec![convert(0.0); (channels + 1) * frames];
+    assert_no_alloc(|| {
+        let planes = || {
+            Planes::with_stride(
+                &input,
+                width,
+                Samples::new(2 * frames),
+                Samples::new(stride),
+            )
+            .unwrap()
+        };
+        for _ in 0..2 {
+            stft.seat();
+            vocoder.seat();
+            shifter.seat();
+            stft.discard(planes(), Samples::new(frames), |_, _| {})
+                .unwrap();
+            vocoder.discard(planes(), Samples::new(frames)).unwrap();
+            shifter.discard(planes(), Samples::new(frames)).unwrap();
+            stft.process(
+                planes(),
+                PlanesMut::new(&mut output, width).unwrap(),
+                |_, _| {},
+            )
+            .unwrap();
+            vocoder
+                .process(planes(), PlanesMut::new(&mut output, width).unwrap())
+                .unwrap();
+            shifter
+                .process(planes(), PlanesMut::new(&mut output, width).unwrap())
+                .unwrap();
+            let _ = (stft.flush_len(), vocoder.flush_len(), shifter.flush_len());
+            stft.flush(PlanesMut::new(&mut output, width).unwrap(), |_, _| {})
+                .unwrap();
+            vocoder
+                .flush(PlanesMut::new(&mut output, width).unwrap())
+                .unwrap();
+            shifter
+                .flush(PlanesMut::new(&mut output, width).unwrap())
+                .unwrap();
+            // A refused block allocates nothing either.
+            assert!(
+                vocoder
+                    .discard(
+                        Planes::new(&wide_input, wide).unwrap(),
+                        Samples::new(frames)
+                    )
+                    .is_err()
+            );
+        }
+    });
+}
+
+#[test]
+fn seeking_and_a_nan_allocate_nothing_in_f32() {
+    seeking::<f32>(ChannelCount::STEREO, |x| x as f32);
+}
+
+#[test]
+fn seeking_and_a_nan_allocate_nothing_in_f64() {
+    seeking::<f64>(ChannelCount::MONO, |x| x);
 }

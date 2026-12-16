@@ -14,13 +14,19 @@ pub struct ParabolicPeak<F> {
 
 /// The vertex of the parabola through `below`, `mid` and `above`, the samples at offsets `-1`, `0`
 /// and `1`, for a peak whose middle sample is the largest: parabolic interpolation of a spectral
-/// peak (Julius O. Smith, *Spectral Audio Signal Processing*).
+/// peak (after Julius O. Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak
+/// Interpolation").
+///
+/// The function is only the vertex of three samples. To refine a spectral peak, pass the
+/// logarithm of the magnitudes (decibels) around it, where a lobe is close to a parabola.
 ///
 /// The offset is `(below - above) / (2 (below - 2 mid + above))`, clamped to half a spacing: a
 /// middle sample that is not the largest has its vertex beyond a neighbour, and the clamp keeps
 /// the refinement within the sample it refines. The three points must bend down
 /// (`below - 2 mid + above < 0`); a flat top, a minimum or a NaN has no vertex, and the result is
 /// offset `0` at `mid`. For the minimum of a curve, pass the negated samples.
+///
+/// # Examples
 ///
 /// ```
 /// use tutti_dsp_analysis::parabolic_peak;

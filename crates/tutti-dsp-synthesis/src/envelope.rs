@@ -2,7 +2,8 @@
 //! runner ([`Envelope`]) and, as per-frame increments, by a bank of voices that keeps its own
 //! levels.
 //!
-//! No book of the spine covers the envelope; the stages are the delay, attack, hold, decay,
+//! The envelope is a separate generator from the table it shapes, as in Julius O. Smith, *Spectral
+//! Audio Signal Processing*, "Wavetable Synthesis"; the stages are the delay, attack, hold, decay,
 //! sustain and release of a synthesizer's envelope generator.
 //!
 //! # Stages
@@ -42,7 +43,7 @@
 //! once. [`Envelope`] advances by the closed form, so a caller that reads a chunk at a time
 //! and one that reads every frame see the same levels.
 
-use tutti_units::{Amplitude, Db, Normalized, Real, SampleRate, Samples, Seconds};
+use tutti_units::{Amplitude, Db, Normalized, Real, SampleRate, SampleSpan, Samples, Seconds};
 
 /// The frames under which a time is none: one that short has no frame to reach its end in, and a
 /// slope over it would not be finite.
@@ -51,12 +52,7 @@ const NO_FRAME: f64 = 1e-12;
 /// `time` at `rate` as a count of frames, exactly and so possibly fractional; a negative or
 /// non-finite time is none.
 fn exact_frames(time: Seconds, rate: SampleRate) -> f64 {
-    let frames = time.get() * rate.get();
-    if frames.is_finite() {
-        frames.max(0.0)
-    } else {
-        0.0
-    }
+    SampleSpan::from_seconds(time, rate).map_or(0.0, SampleSpan::get)
 }
 
 /// A relative tolerance on a leg's length: a leg whose elapsed frames are within it of its
@@ -114,8 +110,12 @@ pub struct EnvelopeStages {
 }
 
 impl EnvelopeStages {
-    /// Stages with no delay and no hold, linear curves and the full-scale pace.
-    /// The sustain is a fraction of the peak.
+    /// Creates the stages of an ADSR envelope: the `attack` and `decay` times, the `sustain` level
+    /// (a fraction of the peak, 0 to 1) and the `release` time.
+    ///
+    /// There is no delay and no hold, both curves are straight lines in amplitude, and decay and
+    /// release times measure a fall across the whole scale ([`EnvelopePace::FullScale`]). The
+    /// other methods change those.
     #[must_use]
     pub const fn new(
         attack: Seconds,
@@ -310,7 +310,7 @@ impl EnvelopeLeg {
         match self.law {
             Law::Hold => self.from,
             Law::Linear { per_frame } => self.from + per_frame * elapsed,
-            Law::DbLinear { ln_per_frame } => self.from * libm::exp(ln_per_frame * elapsed),
+            Law::DbLinear { ln_per_frame } => self.from * Real::exp(ln_per_frame * elapsed),
         }
     }
 
@@ -321,7 +321,7 @@ impl EnvelopeLeg {
             Law::Hold => EnvelopeStep::Hold,
             Law::Linear { per_frame } => EnvelopeStep::Add(F::from_design(per_frame)),
             Law::DbLinear { ln_per_frame } => {
-                EnvelopeStep::Mul(F::from_design(libm::exp(ln_per_frame)))
+                EnvelopeStep::Mul(F::from_design(Real::exp(ln_per_frame)))
             }
         }
     }
@@ -347,7 +347,7 @@ impl Fall {
     /// The lowest level the fall reaches: silence, or `depth` below unity.
     fn floor(&self) -> f64 {
         self.depth
-            .map_or(0.0, |depth| libm::exp(-depth * NEPERS_PER_DB))
+            .map_or(0.0, |depth| Db::new(-depth).to_amplitude().get())
     }
 
     /// The leg of `stage` from `from` down to `to`, where `to` is at or above the floor.
@@ -359,7 +359,7 @@ impl Fall {
                 if depth == 0.0 || to <= 0.0 {
                     return hold(to);
                 }
-                (libm::log(from / to), depth * NEPERS_PER_DB)
+                (Real::ln(from / to), depth * NEPERS_PER_DB)
             }
         };
         if span <= 0.0 || self.frames < NO_FRAME {

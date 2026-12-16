@@ -9,7 +9,7 @@
 //! - [`StickyTransition`]: the path pays one cost to stay and another to switch
 //!   to any other state. Every switch costs the same, so the best predecessor
 //!   of a state is its own previous score or the best of the others, and a
-//!   frame takes time linear in the number of states ([`sticky_viterbi`]).
+//!   frame takes time linear in the number of states.
 //! - [`BandedTransition`]: states are pitches in layers, a move changes the
 //!   pitch by at most a half width with a triangular weight and may change the
 //!   layer. A frame takes time `states * layers * (2 * half_width + 1)`.
@@ -47,6 +47,20 @@ pub trait Transition<F: Real> {
 /// throughout. No frames decode to an empty path. It allocates the table of
 /// back pointers (`frames * states` of them, two bytes each) and the path, so
 /// it is for the control or offline side, not the audio thread.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::{StickyTransition, viterbi};
+///
+/// // Two states; the middle frame prefers state 1, but a switch costs more than that frame is
+/// // worth.
+/// let rows = [[0.0, -1.0], [-0.5, 0.0], [0.0, -1.0]];
+/// let path = viterbi(StickyTransition::new(2, 0.0, -2.0), 3, |t, row| {
+///     row.copy_from_slice(&rows[t]);
+/// });
+/// assert_eq!(path, [0, 0, 0]);
+/// ```
 #[must_use]
 pub fn viterbi<F: Real, T: Transition<F>>(
     mut transition: T,
@@ -141,14 +155,24 @@ impl<F: Real> Transition<F> for StickyTransition<F> {
     }
 }
 
-/// More states than the `u16` a state is counted in.
+/// What a [`BandedTransition`] refuses to be built as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{pitches} pitches in {layers} layers are more states than a u16 counts")]
-pub struct TooManyStates {
-    /// The pitches asked for.
-    pub pitches: u16,
-    /// The layers asked for.
-    pub layers: u16,
+#[non_exhaustive]
+pub enum BandedTransitionError {
+    /// No pitch positions.
+    #[error("a model of no pitches")]
+    NoPitches,
+    /// No layers.
+    #[error("a model of no layers")]
+    NoLayers,
+    /// More states than the `u16` a state is counted in.
+    #[error("{pitches} pitches in {layers} layers are more states than a u16 counts")]
+    TooManyStates {
+        /// The pitches asked for.
+        pitches: u16,
+        /// The layers asked for.
+        layers: u16,
+    },
 }
 
 /// States that are `pitches` positions in each of `layers` layers (state
@@ -180,17 +204,25 @@ impl<F: Real> BandedTransition<F> {
     ///
     /// # Errors
     ///
-    /// [`TooManyStates`] when `pitches * layers` does not fit a `u16`.
+    /// [`BandedTransitionError::NoPitches`] or [`BandedTransitionError::NoLayers`] for a count of
+    /// zero, and [`BandedTransitionError::TooManyStates`] when `pitches * layers` does not fit a
+    /// `u16`.
     pub fn triangular(
         pitches: u16,
         layers: u16,
         half_width: u16,
         stay: F,
         switch: F,
-    ) -> Result<Self, TooManyStates> {
+    ) -> Result<Self, BandedTransitionError> {
+        if pitches == 0 {
+            return Err(BandedTransitionError::NoPitches);
+        }
+        if layers == 0 {
+            return Err(BandedTransitionError::NoLayers);
+        }
         pitches
             .checked_mul(layers)
-            .ok_or(TooManyStates { pitches, layers })?;
+            .ok_or(BandedTransitionError::TooManyStates { pitches, layers })?;
         // The weights `1, 2, .. half_width + 1` from the widest distance in.
         let mut weight = vec![F::ONE; usize::from(half_width) + 1];
         for d in (0..usize::from(half_width)).rev() {
@@ -269,48 +301,6 @@ impl<F: Real> Transition<F> for BandedTransition<F> {
             via[usize::from(to)] = v;
         }
     }
-}
-
-/// [`viterbi()`] under a [`StickyTransition`]: the best state path over `frames`
-/// frames of `states` states, as one state per frame.
-///
-/// `emission(frame, row)` fills `row` (`states` long) with the score of each
-/// state at `frame`. `stay` is added to a state's score when the path remains
-/// in it and `switch` when it moves to any other state; all three are log
-/// scores in the float `F` the search runs in, so a larger sum is a likelier path. A state never counts as one of
-/// the "other" states of itself, so a `switch` above `stay` does not let a
-/// state switch into itself. Each frame's scores are shifted so the best is
-/// zero, which keeps them exact over any number of frames.
-///
-/// A tie takes the state that stays, then the lower state. Fewer than two
-/// states have nothing to switch to and decode to state 0 throughout. No
-/// frames decode to an empty path. `states` is a `u16`, so a back pointer is
-/// two bytes per frame and state. It allocates the table of back pointers
-/// (`frames * states` of them) and the path, so it is for the control or
-/// offline side, not the audio thread.
-///
-/// ```
-/// use tutti_dsp_analysis::sticky_viterbi;
-///
-/// // Two states; the middle frame prefers state 1, but a switch costs more
-/// // than that frame is worth.
-/// let rows = [[0.0, -1.0], [-0.5, 0.0], [0.0, -1.0]];
-/// let path = sticky_viterbi(2, 3, 0.0, -2.0, |t, row| row.copy_from_slice(&rows[t]));
-/// assert_eq!(path, [0, 0, 0]);
-/// ```
-#[must_use]
-pub fn sticky_viterbi<F: Real>(
-    states: u16,
-    frames: usize,
-    stay: F,
-    switch: F,
-    emission: impl FnMut(usize, &mut [F]),
-) -> Vec<u16> {
-    viterbi(
-        StickyTransition::new(states, stay, switch),
-        frames,
-        emission,
-    )
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Amplitude, FrequencyRatio, Hz, ModulationIndex, SampleRate, Samples};
 
 use super::*;
-use crate::testing::lock_in;
+use tutti_dsp_fixtures::lock_in;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 /// A window of whole periods of every multiple of 10 Hz at 48 kHz.

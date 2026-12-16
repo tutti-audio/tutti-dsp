@@ -24,9 +24,11 @@ use alloc::vec::Vec;
 use tutti_spectrum::{Band, Bin, ColumnCount, ColumnIndex, GridError, Spectrum, SpectrumMut};
 use tutti_units::{Hz, Real};
 
-/// Which frequency-to-mel map a filterbank spaces its edges by.
+/// A formula that converts a frequency to a position on the mel scale, which a filterbank spaces
+/// its edges by.
 ///
-/// A mel value is a plain `f64`: no unit covers a perceptual pitch coordinate.
+/// A mel scale is a perceptual pitch coordinate, in which equal steps sound equally far apart; a
+/// mel value is a plain `f64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum MelScale {
@@ -58,10 +60,10 @@ impl MelScale {
     pub fn mel(self, frequency: Hz) -> f64 {
         let f = frequency.get();
         match self {
-            Self::Htk => 2595.0 * libm::log10(1.0 + f / 700.0),
+            Self::Htk => 2595.0 * Real::log10(1.0 + f / 700.0),
             Self::Slaney if f < SLANEY_KNEE => f / SLANEY_HZ_PER_MEL,
             Self::Slaney => {
-                SLANEY_KNEE / SLANEY_HZ_PER_MEL + libm::log(f / SLANEY_KNEE) / SLANEY_LOG_STEP
+                SLANEY_KNEE / SLANEY_HZ_PER_MEL + Real::ln(f / SLANEY_KNEE) / SLANEY_LOG_STEP
             }
         }
     }
@@ -70,10 +72,10 @@ impl MelScale {
     #[must_use]
     pub fn frequency(self, mel: f64) -> Hz {
         Hz::new(match self {
-            Self::Htk => 700.0 * (libm::pow(10.0, mel / 2595.0) - 1.0),
+            Self::Htk => 700.0 * (Real::powf(10.0, mel / 2595.0) - 1.0),
             Self::Slaney if mel < SLANEY_KNEE / SLANEY_HZ_PER_MEL => mel * SLANEY_HZ_PER_MEL,
             Self::Slaney => {
-                SLANEY_KNEE * libm::exp(SLANEY_LOG_STEP * (mel - SLANEY_KNEE / SLANEY_HZ_PER_MEL))
+                SLANEY_KNEE * Real::exp(SLANEY_LOG_STEP * (mel - SLANEY_KNEE / SLANEY_HZ_PER_MEL))
             }
         })
     }
@@ -191,8 +193,18 @@ struct Span {
     len: usize,
 }
 
-/// Triangular filters equally spaced in mel over the bins of a magnitude spectrum. See the module
-/// documentation.
+/// A bank of triangular filters, equally spaced on the mel scale, that sums a magnitude spectrum
+/// into a few perceptual bands. Build it from a [`MelConfig`] with `MelFilterbank::try_from` and
+/// apply it with [`process`](Self::process).
+///
+/// The bank has `bands` filters over the bins of one magnitude spectrum (`DC..=Nyquist`, bin `k`
+/// at `k * bin_width`). The `bands + 2` edge frequencies are the inverse mel of equally spaced mels
+/// from `low` to `high`; filter `i` rises from edge `i` to edge `i + 1` (its centre) and falls to
+/// edge `i + 2`, so adjacent filters cross at half height over the span they share and a
+/// [`Peak`](MelNorm::Peak) bank sums to one across it. A band's weights are [`MelNorm`] scaled.
+///
+/// A band that holds no bin's weight is refused: its log energy would be the floor whatever the
+/// signal. A longer window (narrower bins), fewer bands or a narrower range cure it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MelFilterbank {
     bands: ColumnCount<Band>,
@@ -246,8 +258,8 @@ impl TryFrom<MelConfig> for MelFilterbank {
                 edges[band + 1].get(),
                 edges[band + 2].get(),
             );
-            let first_bin = libm::floor(lower / width) as usize;
-            let last_bin = (libm::ceil(upper / width) as usize).min(bins.get() - 1);
+            let first_bin = Real::floor(lower / width) as usize;
+            let last_bin = (Real::ceil(upper / width) as usize).min(bins.get() - 1);
             let triangle: Vec<f64> = (first_bin..=last_bin)
                 .map(|k| {
                     let f = k as f64 * width;

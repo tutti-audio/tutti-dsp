@@ -26,10 +26,25 @@ fn same_bins<A, B>(
     }
 }
 
-/// Positive-rectified sum of magnitude increases (the spectral flux of Bello et al.).
+/// Measures how much the spectrum has grown since the previous frame: the sum, over bins, of the
+/// increase in magnitude, where a decrease counts as zero (the spectral flux of Bello et al.).
 ///
 /// Only *growth* counts: a bin that quietens contributes nothing, which is what makes this an
-/// onset detector rather than a change detector.
+/// onset detector rather than a change detector. A large value marks an onset. `previous` holds
+/// the previous frame's magnitudes.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::spectral_flux;
+/// use tutti_spectrum::{Bin, Complex, Spectrum};
+///
+/// let previous = [1.0f64, 1.0, 1.0];
+/// // The first bin doubles, the second falls to zero, the third stays: only the growth counts.
+/// let current = [Complex::new(2.0, 0.0), Complex::new(0.0, 0.0), Complex::new(0.0, 1.0)];
+/// let flux = spectral_flux(Spectrum::<f64, Bin>::new(&previous), Spectrum::new(&current)).unwrap();
+/// assert!((flux - 1.0).abs() < 1e-12);
+/// ```
 ///
 /// # Errors
 ///
@@ -52,10 +67,25 @@ fn power<F: Real>(bin: Complex<F>) -> f64 {
     re * re + im * im
 }
 
-/// Magnitude energy weighted by bin index (the high-frequency content of Masri).
+/// The square root of the sum over bins of `(k + 1) |X_k|^2`: each bin's squared magnitude
+/// weighted by one more than its index, so DC has weight 1.
 ///
-/// Bright transients concentrate energy at high frequencies, so weighting by bin favours them
-/// over low-frequency rumble.
+/// It follows the high-frequency content of Masri (1996) in weighting the energy by the bin
+/// index; the offset of one and the square root are this function's. Bright transients
+/// concentrate energy at high frequencies, so the weight favours them over low-frequency rumble.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_analysis::high_frequency_content;
+/// use tutti_spectrum::{Bin, Complex, Spectrum};
+///
+/// // Bins 0 and 2 of magnitude 3 and 2: sqrt(1 * 9 + 3 * 4).
+/// let bins = [Complex::new(3.0f64, 0.0), Complex::new(0.0, 0.0), Complex::new(0.0, 2.0)];
+/// let hfc = high_frequency_content(Spectrum::<_, Bin>::new(&bins));
+/// assert!((hfc - 21.0f64.sqrt()).abs() < 1e-12);
+/// ```
+#[must_use]
 pub fn high_frequency_content<F: Real>(current: Spectrum<'_, Complex<F>, Bin>) -> f64 {
     current
         .iter()
@@ -70,6 +100,7 @@ pub fn high_frequency_content<F: Real>(current: Spectrum<'_, Complex<F>, Bin>) -
 /// Not an RMS: the sum is not divided by the frame's length, so the value grows with the window
 /// (by `sqrt(len)` for a steady signal). Onset detection compares frames of one length, where the
 /// scale cancels.
+#[must_use]
 pub fn spectral_energy<F: Real>(frame: &[F]) -> f64 {
     frame
         .iter()

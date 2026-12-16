@@ -48,6 +48,8 @@ tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev =
 tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.1.0", default-features = false }
 tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "38e5967613aef66b5537669eb8683108c42cb1fc", version = "0.1.0", default-features = false }
 tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "38e5967613aef66b5537669eb8683108c42cb1fc", version = "0.1.0", default-features = false }
+# `CappedVec`, a `Vec` whose cap is fixed when it is built; no_std with alloc since this revision.
+tutti-rt-capped-vec = { git = "https://github.com/tutti-audio/tutti-rt", rev = "0164f8ce4d8d60868ce2bf14c6fa929ea682f761", version = "0.1.0" }
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
 libm = "0.2.16"
 # The `Error` derive of the crates' error types, with core's `Error`.
@@ -64,7 +66,3 @@ criterion = "0.8.2"
 # The real-input FFT, with the normal planner: a dependency of `tutti-dsp-stft`, and the reference
 # transform of the spectral tests of the crates that check a spectrum.
 realfft = "3.5.1"
-# The FFT under `realfft`: `FftNum`, the float bound of a transform, which the public API of
-# `tutti-dsp-fir` (behind `fft`) exposes and the sealed `FftFloat` of `tutti-dsp-stft` implies, at
-# the version `realfft` builds on.
-rustfft = "6.4.1"

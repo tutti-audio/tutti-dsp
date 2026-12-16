@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
 use tutti_dsp_lti::{Lti, ResponseError};
-use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
+use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
 /// The designed taps of a linear-phase FIR filter (Julius O. Smith, *Introduction to Digital
 /// Filters*, "Linear Phase Filters"): a type I filter, of odd length and symmetric about its centre,
@@ -91,14 +91,14 @@ impl Lti for Fir {
         freqs: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_output(output)?;
+        self.check_response(output, freqs, gain)?;
         for (g, f) in gain.iter_mut().zip(freqs) {
             let w = f.to_radians_per_frame(self.rate).get();
             let (mut re, mut im) = (0.0, 0.0);
             for (n, &h) in self.taps.iter().enumerate() {
                 let a = w * n as f64;
-                re += h * libm::cos(a);
-                im -= h * libm::sin(a);
+                re += h * Real::cos(a);
+                im -= h * Real::sin(a);
             }
             *g = Complex64::new(re, im);
         }

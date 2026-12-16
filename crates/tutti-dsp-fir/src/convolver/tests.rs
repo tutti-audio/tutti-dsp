@@ -8,7 +8,7 @@ fn ir(len: usize) -> Vec<f64> {
     noise(len, 11)
 }
 
-fn spectra<F: FftFloat>(
+fn spectra<F: Float + FftFloat>(
     h: &[f64],
     partition: usize,
     zero_latency: bool,
@@ -24,7 +24,7 @@ fn spectra<F: FftFloat>(
 }
 
 /// `x` through `convolver` in calls of `block` frames (the last shorter).
-fn run<F: FftFloat>(convolver: &mut Convolver<F>, x: &[F], block: usize) -> Vec<F> {
+fn run<F: Float + FftFloat>(convolver: &mut Convolver<F>, x: &[F], block: usize) -> Vec<F> {
     let mut y = vec![F::ZERO; x.len()];
     for (xs, ys) in x.chunks(block).zip(y.chunks_mut(block)) {
         let mut b = Block::new(Planes::mono(xs), PlanesMut::mono(ys)).unwrap();
@@ -155,7 +155,7 @@ fn channels_are_independent_and_share_one_response() {
     let mono = |x: &[f64]| run(&mut Convolver::new(ChannelCount::MONO, &s), x, 300);
     assert_eq!(&stereo_out[..300], &mono(&left)[..]);
     assert_eq!(&stereo_out[300..], &mono(&right)[..]);
-    assert!(Arc::ptr_eq(copy.spectra(), &s));
+    assert!(Arc::ptr_eq(copy.response(), &s));
 }
 
 #[test]
@@ -270,7 +270,7 @@ fn run_swapping(
         if let Some((frame, response)) = swaps.get(next)
             && *frame == at
         {
-            convolver.swap_spectra(response).unwrap();
+            drop(convolver.swap_response(Arc::clone(response)).unwrap());
             next += 1;
             continue;
         }
@@ -318,7 +318,7 @@ fn a_swap_gives_the_convolution_with_each_response_from_its_frame_on() {
                 let mut c = Convolver::<f64>::new(ChannelCount::MONO, &a);
                 let got = run_swapping(&mut c, &x, block, &[(at, Arc::clone(&b))]);
                 assert_within(&got, &want, 1e-12);
-                assert!(Arc::ptr_eq(c.spectra(), &b));
+                assert!(Arc::ptr_eq(c.response(), &b));
                 assert_eq!(c.tail(), Tail::Finite(Samples::new(96)));
             }
         }
@@ -397,7 +397,7 @@ fn a_swap_reaches_every_channel() {
     let mut out = vec![0.0; 600];
     for (from, to, swap) in [(0, 123, false), (123, 300, true)] {
         if swap {
-            c.swap_spectra(&b).unwrap();
+            drop(c.swap_response(Arc::clone(&b)).unwrap());
         }
         let n = to - from;
         let block_in: Vec<f64> = [&left[from..to], &right[from..to]].concat();
@@ -436,7 +436,12 @@ fn a_response_of_another_shape_is_refused_and_changes_nothing() {
         (spectra::<f64>(&ir(200), 16, false), (16, 13, 0)),
         (spectra::<f64>(&ir(100), 16, true), (16, 6, 16)),
     ] {
-        let refused = c.swap_spectra(&other).unwrap_err();
+        let refused = c.swap_response(Arc::clone(&other)).unwrap_err();
+        assert!(
+            Arc::ptr_eq(&refused.response, &other),
+            "the refused response comes back"
+        );
+        let refused = refused.mismatch;
         assert_eq!(
             (refused.partition, refused.partitions, refused.head),
             (Samples::new(16), 7, 0)
@@ -449,11 +454,27 @@ fn a_response_of_another_shape_is_refused_and_changes_nothing() {
             ),
             (Samples::new(shape.0), shape.1, shape.2)
         );
-        assert!(Arc::ptr_eq(c.spectra(), &a));
+        assert!(Arc::ptr_eq(c.response(), &a));
     }
     assert_within(
         &run(&mut c, &x, 50),
         &piecewise(&x, &[(0, &ir(100))], 16),
         1e-12,
     );
+}
+
+/// A swap returns the response the convolver read until then, so the caller drops it.
+#[test]
+fn a_swap_hands_back_the_old_response() {
+    let (a, b) = (
+        spectra::<f64>(&ir(100), 16, false),
+        spectra::<f64>(&noise(100, 5), 16, false),
+    );
+    let mut c = Convolver::<f64>::new(ChannelCount::MONO, &a);
+    let old = c.swap_response(Arc::clone(&b)).unwrap();
+    assert!(Arc::ptr_eq(&old, &a));
+    assert!(Arc::ptr_eq(c.response(), &b));
+    // The same response again is no change, and comes back as it went in.
+    let same = c.swap_response(Arc::clone(&b)).unwrap();
+    assert!(Arc::ptr_eq(&same, &b));
 }

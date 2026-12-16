@@ -156,14 +156,22 @@ fn recurrence_matches<F: Real>(epsilon: f64) {
         let mut level = F::from_design(leg.from().get());
         let n = (leg.duration(rate()).get() * RATE).floor() as usize;
         for k in 1..=n {
-            level = match leg.step::<F>() {
-                EnvelopeStep::Add(s) => level + s,
-                EnvelopeStep::Mul(g) => level * g,
-                EnvelopeStep::Hold => level,
+            // Relative to the level for a multiplied step, absolute (a level is at most 1) for an
+            // added one.
+            let scale = match leg.step::<F>() {
+                EnvelopeStep::Add(s) => {
+                    level += s;
+                    1.0
+                }
+                EnvelopeStep::Mul(g) => {
+                    level *= g;
+                    0.0
+                }
+                EnvelopeStep::Hold => 1.0,
             };
             let want = leg.level_at(frames(k)).get();
             let got: f64 = level.into();
-            let bound = (k as f64 + 1.0) * epsilon * want.abs().max(1.0);
+            let bound = (k as f64 + 1.0) * epsilon * want.abs().max(scale);
             assert!(
                 (got - want).abs() <= bound,
                 "{stage:?} frame {k}: {got} against {want}"

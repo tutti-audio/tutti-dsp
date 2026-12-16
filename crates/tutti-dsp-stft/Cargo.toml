@@ -20,20 +20,19 @@ workspace = true
 tutti-units.workspace = true
 # `Planes` and `PlanesMut`, the views the vocoder is pulled over, and `ChannelCount`.
 tutti-buffers.workspace = true
-# `ColumnCount`, `ColumnIndex`, `Bin` and `FrameCount`, the typed counts of a transform, and
-# `Complex`, the value of a bin.
-tutti-spectrum.workspace = true
+# `ColumnCount`, `ColumnIndex`, `Bin` and `FrameCount`, the typed counts of a transform,
+# `Complex`, the value of a bin, and `FftFloat`, the float bound of the generic types.
+tutti-spectrum = { workspace = true, features = ["fft"] }
+# `CappedVec`, the peaks of a frame, whose cap is the bin count fixed when the lock is built.
+tutti-rt-capped-vec.workspace = true
 # `CosineWindow` and `Window`: the shape of the analysis and synthesis window.
 tutti-dsp-window.workspace = true
 # `cubic_hermite`, the read of the pitch shifter's finished output between its frames.
 tutti-dsp-interpolation.workspace = true
 # The real-input FFT of one frame.
 realfft.workspace = true
-# `FftNum`, which the sealed `FftFloat` the crate's types are generic over implies. No part of
-# the crate plans a complex transform or splits one, so nothing else of it is named.
-rustfft.workspace = true
-# `atan2`, `sin`, `cos` and `round` of the phase solution, pure Rust so a result does not depend on
-# the platform's C math library.
+# `sincos` of the phase solution, which `Real` has no function for, pure Rust so a result does not
+# depend on the platform's C math library.
 libm.workspace = true
 # The `Error` derive of `StftError`.
 thiserror.workspace = true

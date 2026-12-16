@@ -1,6 +1,8 @@
 //! A wavetable oscillator steps, is retuned and reset without allocating (the table is built
 //! before, which allocates).
 
+use std::sync::Arc;
+
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_synthesis::{Wavetable, WavetableOscillator, WavetableStep};
 use tutti_units::{Hz, Normalized, SampleRate};
@@ -9,7 +11,7 @@ use tutti_units::{Hz, Normalized, SampleRate};
 fn an_oscillator_runs_its_blocks_without_allocating() {
     let saw: Vec<f32> = (0..1_024).map(|i| 2.0 * i as f32 / 1_024.0 - 1.0).collect();
     let ramp: Vec<f32> = (0..1_024).map(|i| i as f32 / 1_024.0).collect();
-    let table = Wavetable::new(&[&saw, &ramp]).unwrap();
+    let table = Arc::new(Wavetable::new(&[&saw, &ramp]).unwrap());
     let mut osc = WavetableOscillator::new(table.clone());
     let mut block = [0.0f32; 128];
     let rate = SampleRate::HZ_48000;

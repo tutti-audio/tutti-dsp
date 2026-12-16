@@ -824,15 +824,14 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
- "libm",
  "num-complex",
  "realfft",
- "rustfft",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-fixtures",
  "tutti-dsp-lti",
  "tutti-dsp-window",
+ "tutti-spectrum",
  "tutti-test-support",
  "tutti-units",
 ]
@@ -1036,12 +1035,12 @@ dependencies = [
  "criterion",
  "libm",
  "realfft",
- "rustfft",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
  "tutti-dsp-window",
+ "tutti-rt-capped-vec",
  "tutti-spectrum",
  "tutti-test-support",
  "tutti-units",
@@ -1054,14 +1053,13 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "libm",
- "rand_core",
- "rand_xoshiro",
  "realfft",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-fir",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
+ "tutti-dsp-noise",
  "tutti-dsp-oscillator",
  "tutti-dsp-window",
  "tutti-test-support",
@@ -1139,12 +1137,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-rt-capped-vec"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=0164f8ce4d8d60868ce2bf14c6fa929ea682f761#0164f8ce4d8d60868ce2bf14c6fa929ea682f761"
+
+[[package]]
 name = "tutti-spectrum"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-buffers?rev=38e5967613aef66b5537669eb8683108c42cb1fc#38e5967613aef66b5537669eb8683108c42cb1fc"
 dependencies = [
  "libm",
  "num-complex",
+ "rustfft",
  "thiserror",
  "tutti-units",
 ]

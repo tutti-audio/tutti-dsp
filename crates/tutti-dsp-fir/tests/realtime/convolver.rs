@@ -22,6 +22,7 @@ fn a_convolver_processes_blocks_without_allocating() {
         let mut input = [0.25f32; 2 * 100];
         input[100 + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * 100];
+        let mut nan_seen = false;
         assert_no_alloc(|| {
             for _ in 0..40 {
                 let mut block = Block::new(
@@ -31,10 +32,26 @@ fn a_convolver_processes_blocks_without_allocating() {
                 .unwrap();
                 convolver.process(&mut block).unwrap();
                 let _ = (convolver.latency(), convolver.tail());
+                // The NaN is in channel 1, so it reaches channel 1 of the output.
+                nan_seen |= output[100..].iter().any(|y| y.is_nan());
+            }
+            // The input without the NaN: it has left the output once the response has gone by.
+            input[100 + 3] = 0.25;
+            for _ in 0..8 {
+                let mut block = Block::new(
+                    Planes::new(&input, ChannelCount::STEREO).unwrap(),
+                    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+                )
+                .unwrap();
+                convolver.process(&mut block).unwrap();
             }
             convolver.reset();
         });
-        assert!(output[..100].iter().any(|y| y.is_finite()));
+        assert!(nan_seen, "the NaN reached channel 1 of the output");
+        assert!(
+            output.iter().all(|y| y.is_finite()),
+            "the NaN is not latched"
+        );
     }
 }
 
@@ -54,20 +71,23 @@ fn a_swap_of_the_response_runs_without_allocating() {
         };
         let (a, b) = (response(1.0), response(-0.5));
         let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &a);
+        // The convolver and `spare` hold the only handles: a swap that dropped the old response
+        // would free it, and the allocation guard aborts on a free.
+        drop(a);
+        let mut spare = Some(b);
         let mut input = [0.25f32; 2 * 100];
         input[100 + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * 100];
         assert_no_alloc(|| {
-            for round in 0..40 {
+            for _ in 0..40 {
                 let mut block = Block::new(
                     Planes::new(&input, ChannelCount::STEREO).unwrap(),
                     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
                 )
                 .unwrap();
                 convolver.process(&mut block).unwrap();
-                convolver
-                    .swap_spectra(if round % 2 == 0 { &b } else { &a })
-                    .unwrap();
+                let old = convolver.swap_response(spare.take().unwrap()).unwrap();
+                spare = Some(old);
             }
         });
     }

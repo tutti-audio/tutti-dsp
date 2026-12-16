@@ -32,11 +32,11 @@ vocoder.retarget(StretchFactor::new(1.5).unwrap());
 let needed = vocoder.input_needed(Samples::new(512)).get();
 let source = vec![0.25f32; needed];
 let mut out = vec![0.0f32; 512];
-let counts = vocoder.process(Planes::mono(&source), PlanesMut::mono(&mut out));
+let counts = vocoder.process(Planes::mono(&source), PlanesMut::mono(&mut out)).unwrap();
 assert_eq!((counts.consumed.get(), counts.produced.get()), (needed, 512));
 ```
 
-The crate needs `std`, because the FFT of [`realfft`](https://crates.io/crates/realfft) and [`rustfft`](https://crates.io/crates/rustfft) does; it has no `unsafe` and builds for `wasm32-unknown-unknown`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-spectrum` (in the same repository), `tutti-dsp-window` and `tutti-dsp-interpolation`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+The crate needs `std`, because the FFT of [`realfft`](https://crates.io/crates/realfft) and [`rustfft`](https://crates.io/crates/rustfft) does; it has no `unsafe` and builds for `wasm32-unknown-unknown`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-spectrum` (in the same repository, with its `fft` feature for `FftFloat`) and `tutti-rt-capped-vec`, `tutti-dsp-window` and `tutti-dsp-interpolation`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Minimum Rust version
 

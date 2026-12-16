@@ -1,4 +1,4 @@
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_close, noise};
 use tutti_dsp_window::{CosineWindow, Window};
 use tutti_spectrum::{ColumnIndex, FrameCount};
@@ -23,7 +23,7 @@ fn cola(length: usize, hop: usize, window: CosineWindow) -> ColaGeometry {
 
 /// Runs `input` through `stft` with `hook`, `block` frames at a time, until `frames` output frames
 /// are written.
-fn run<F: FftFloat>(
+fn run<F: Float + FftFloat>(
     stft: &mut Stft<F>,
     input: &[F],
     frames: usize,
@@ -35,11 +35,13 @@ fn run<F: FftFloat>(
     for chunk in output.chunks_mut(block) {
         let needed = stft.input_needed(Samples::new(chunk.len())).get();
         let end = (taken + needed).min(input.len());
-        let counts = stft.process(
-            Planes::mono(&input[taken..end]),
-            PlanesMut::mono(chunk),
-            &mut hook,
-        );
+        let counts = stft
+            .process(
+                Planes::mono(&input[taken..end]),
+                PlanesMut::mono(chunk),
+                &mut hook,
+            )
+            .unwrap();
         taken += counts.consumed.get();
     }
     output
@@ -184,11 +186,13 @@ fn flush_gives_the_last_window_of_the_input() {
     let mut stft = Stft::<f64>::new(ChannelCount::MONO, cola(length, hop, CosineWindow::HANN));
     let latency = stft.latency().samples().get();
     let mut output = vec![0.0; input.len()];
-    let counts = stft.process(
-        Planes::mono(&input),
-        PlanesMut::mono(&mut output),
-        |_, _| {},
-    );
+    let counts = stft
+        .process(
+            Planes::mono(&input),
+            PlanesMut::mono(&mut output),
+            |_, _| {},
+        )
+        .unwrap();
     assert_eq!(counts.consumed.get(), input.len());
     assert_eq!(counts.produced.get(), input.len());
 
@@ -198,7 +202,7 @@ fn flush_gives_the_last_window_of_the_input() {
         "{flush_len} frames cannot hold a window"
     );
     let mut tail = vec![1.0; flush_len + 100];
-    let written = stft.flush(PlanesMut::mono(&mut tail), |_, _| {});
+    let written = stft.flush(PlanesMut::mono(&mut tail), |_, _| {}).unwrap();
     assert_eq!(written.get(), flush_len);
     output.extend_from_slice(&tail[..flush_len]);
     // Every input frame is out, the last window included.
@@ -220,19 +224,25 @@ fn a_flush_is_the_stream_fed_silence() {
     let make = || Stft::<f64>::new(ChannelCount::MONO, cola(256, 64, CosineWindow::HANN));
     let mut flushed = make();
     let mut head = vec![0.0; input.len()];
-    flushed.process(Planes::mono(&input), PlanesMut::mono(&mut head), |_, _| {});
+    flushed
+        .process(Planes::mono(&input), PlanesMut::mono(&mut head), |_, _| {})
+        .unwrap();
     let mut tail = vec![0.0; flushed.flush_len().get()];
-    flushed.flush(PlanesMut::mono(&mut tail), |_, _| {});
+    flushed
+        .flush(PlanesMut::mono(&mut tail), |_, _| {})
+        .unwrap();
 
     let mut padded = make();
     let mut with_zeros = input.clone();
     with_zeros.extend(std::iter::repeat_n(0.0, 256));
     let mut whole = vec![0.0; head.len() + tail.len()];
-    padded.process(
-        Planes::mono(&with_zeros),
-        PlanesMut::mono(&mut whole),
-        |_, _| {},
-    );
+    padded
+        .process(
+            Planes::mono(&with_zeros),
+            PlanesMut::mono(&mut whole),
+            |_, _| {},
+        )
+        .unwrap();
     assert_eq!(&whole[..head.len()], &head[..]);
     assert_eq!(&whole[head.len()..], &tail[..]);
 }
@@ -250,17 +260,19 @@ fn a_hook_sees_each_channel_in_its_own_row() {
     let mut stft = Stft::<f64>::new(width, cola(length, hop, CosineWindow::HANN));
     let latency = stft.latency().samples().get();
     let mut out = vec![0.0; 2 * frames];
-    let counts = stft.process(
-        Planes::new(&planar, width).unwrap(),
-        PlanesMut::new(&mut out, width).unwrap(),
-        |_, mut spectra| {
-            assert_eq!(spectra.frames(), FrameCount::new(2));
-            // Silence the right channel.
-            spectra
-                .row_mut(FrameIndex::new(1))
-                .fill(Complex::new(0.0, 0.0));
-        },
-    );
+    let counts = stft
+        .process(
+            Planes::new(&planar, width).unwrap(),
+            PlanesMut::new(&mut out, width).unwrap(),
+            |_, mut spectra| {
+                assert_eq!(spectra.frames(), FrameCount::new(2));
+                // Silence the right channel.
+                spectra
+                    .row_mut(FrameIndex::new(1))
+                    .fill(Complex::new(0.0, 0.0));
+            },
+        )
+        .unwrap();
     assert_eq!(counts.produced.get(), frames);
     assert_close(&out[latency..frames], &left[..frames - latency], 1e-10);
     assert!(out[frames..].iter().all(|y| y.abs() < 1e-12));
@@ -280,17 +292,21 @@ fn discard_calls_the_hook_for_the_frames_process_would_run() {
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());
     let mut stft = make();
     let mut out = vec![0.0; 1_000];
-    let first = stft.process(
-        Planes::mono(&input),
-        PlanesMut::mono(&mut out),
-        |index, _| {
-            kept.push(index.get());
-        },
-    );
+    let first = stft
+        .process(
+            Planes::mono(&input),
+            PlanesMut::mono(&mut out),
+            |index, _| {
+                kept.push(index.get());
+            },
+        )
+        .unwrap();
     let mut stft = make();
-    let second = stft.discard(Planes::mono(&input), Samples::new(1_000), |index, _| {
-        dropped.push(index.get());
-    });
+    let second = stft
+        .discard(Planes::mono(&input), Samples::new(1_000), |index, _| {
+            dropped.push(index.get());
+        })
+        .unwrap();
     assert_eq!(first, second);
     assert_eq!(kept, dropped);
     assert_eq!(kept, (0..kept.len()).collect::<Vec<_>>());

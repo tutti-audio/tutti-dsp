@@ -19,8 +19,8 @@ pub enum StftError {
         /// The hop, in [`Samples`]; larger than `length`.
         hop: Samples,
     },
-    /// The squared window does not sum to a constant at this hop: the hop must divide the window
-    /// length, and the overlap `length / hop` must reach the window's own
+    /// The squared window does not add up to a constant at this hop. The hop must divide the window
+    /// length, and the overlap `length / hop` must be at least what the window needs, its
     /// [`cola_overlap`](tutti_dsp_window::Window::cola_overlap) (4 for Hann and Hamming, 8 for
     /// Blackman).
     #[error(

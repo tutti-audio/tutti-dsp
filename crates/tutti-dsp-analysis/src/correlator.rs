@@ -4,17 +4,16 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
-use core::num::NonZeroUsize;
 
-use realfft::{ComplexToReal, FftNum, RealFftPlanner, RealToComplex};
-use tutti_spectrum::{Bin, Complex, SpectrumMut};
-use tutti_units::Real;
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use tutti_spectrum::{Bin, Complex, FftFloat, SpectrumMut};
 
 /// What a [`Correlator`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CorrelatorError {
-    /// A transform of fewer than two points: a one-point real transform has no Nyquist bin.
+    /// A transform of fewer than two points (none, or one: a one-point real transform has no
+    /// Nyquist bin).
     #[error("a correlation needs at least two points, not {0}")]
     TooShort(usize),
     /// An input is longer than the transform.
@@ -45,10 +44,9 @@ pub enum CorrelatorError {
 /// allocates nothing.
 ///
 /// ```
-/// use core::num::NonZeroUsize;
 /// use tutti_dsp_analysis::Correlator;
 ///
-/// let mut correlator = Correlator::<f64>::new(NonZeroUsize::new(8).unwrap()).unwrap();
+/// let mut correlator = Correlator::<f64>::new(8).unwrap();
 /// let mut out = [0.0; 8];
 /// // b delayed by one frame is a: the peak is at lag 1.
 /// correlator
@@ -57,7 +55,7 @@ pub enum CorrelatorError {
 /// let peak = (0..8).max_by(|&i, &j| out[i].total_cmp(&out[j])).unwrap();
 /// assert_eq!(peak, 1);
 /// ```
-pub struct Correlator<F: Real + FftNum> {
+pub struct Correlator<F: FftFloat> {
     size: usize,
     forward: Arc<dyn RealToComplex<F>>,
     inverse: Arc<dyn ComplexToReal<F>>,
@@ -68,7 +66,7 @@ pub struct Correlator<F: Real + FftNum> {
     scratch: Vec<Complex<F>>,
 }
 
-impl<F: Real + FftNum> fmt::Debug for Correlator<F> {
+impl<F: FftFloat> fmt::Debug for Correlator<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Correlator")
             .field("size", &self.size)
@@ -76,14 +74,13 @@ impl<F: Real + FftNum> fmt::Debug for Correlator<F> {
     }
 }
 
-impl<F: Real + FftNum> Correlator<F> {
+impl<F: FftFloat> Correlator<F> {
     /// A correlator of transforms of `size` points.
     ///
     /// # Errors
     ///
-    /// [`CorrelatorError::TooShort`] when `size` is 1.
-    pub fn new(size: NonZeroUsize) -> Result<Self, CorrelatorError> {
-        let size = size.get();
+    /// [`CorrelatorError::TooShort`] when `size` is 0 or 1.
+    pub fn new(size: usize) -> Result<Self, CorrelatorError> {
         if size < 2 {
             return Err(CorrelatorError::TooShort(size));
         }
@@ -124,7 +121,7 @@ impl<F: Real + FftNum> Correlator<F> {
     /// [`CorrelatorError::InputTooLong`] when an input is longer than [`size`](Self::size) and
     /// [`CorrelatorError::OutputLength`] when `out` is not that long.
     pub fn correlate(&mut self, a: &[F], b: &[F], out: &mut [F]) -> Result<(), CorrelatorError> {
-        self.correlate_weighted(a, b, |_| {}, out)
+        self.correlate_weighted(a, b, out, |_| {})
     }
 
     /// As [`correlate`](Self::correlate), with `weight` run on the cross-spectrum `A * conj(B)`
@@ -138,8 +135,8 @@ impl<F: Real + FftNum> Correlator<F> {
         &mut self,
         a: &[F],
         b: &[F],
-        weight: impl FnOnce(SpectrumMut<'_, Complex<F>, Bin>),
         out: &mut [F],
+        weight: impl FnOnce(SpectrumMut<'_, Complex<F>, Bin>),
     ) -> Result<(), CorrelatorError> {
         let size = self.size;
         for len in [a.len(), b.len()] {

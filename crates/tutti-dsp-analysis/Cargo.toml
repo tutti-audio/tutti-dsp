@@ -16,20 +16,19 @@ workspace = true
 
 [features]
 # The correlator. realfft is std only, so the feature makes the crate std.
-fft = ["dep:realfft"]
+fft = ["dep:realfft", "tutti-spectrum/fft"]
 
 [dependencies]
 # `Hz`, `Normalized`, `Amplitude` and `Real`, the quantities and the float of the features.
 tutti-units.workspace = true
 # `Spectrum` and `Bin`, the typed frame every spectral feature reads, `Complex`, and `magnitude`.
 tutti-spectrum.workspace = true
-# `log`, `exp`, `sqrt` and `pow` of the features, pure Rust so a result does not depend on the
-# platform's C math library.
+# `log2` of the octave band edges, which `Real` has no function for, pure Rust so a result does
+# not depend on the platform's C math library.
 libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
-# The real-input FFT of the correlator, with the normal planner; it also exposes `FftNum`, the
-# bound a float must meet to be transformed.
+# The real-input FFT of the correlator, with the normal planner.
 realfft = { workspace = true, optional = true }
 
 [dev-dependencies]

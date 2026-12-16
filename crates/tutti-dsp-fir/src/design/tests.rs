@@ -1,7 +1,7 @@
 use core::f64::consts::PI;
 
 use tutti_dsp_fixtures::{dtft, dtft_magnitude};
-use tutti_units::Samples;
+use tutti_units::{Real, Samples};
 
 use super::*;
 
@@ -59,19 +59,18 @@ fn responses() -> [FirResponse; 5] {
     ]
 }
 
-/// Kaiser's published length and shape formulas, written out from the text (Kaiser 1974;
-/// Oppenheim and Schafer eq. 7.62), so the expected figures do not pass through the
+/// Kaiser's published length and shape formulas, written out from the text (Kaiser 1974, and
+/// after Oppenheim and Schafer), so the expected figures do not pass through the
 /// implementation.
 fn published_order(a: f64, delta_omega: f64) -> usize {
     ((a - 7.95) / (2.285 * delta_omega) + 1.0).ceil() as usize
 }
 
 /// scipy's documented example `kaiserord(65, 24/500)`: a width of 24/500 of Nyquist is 0.048 pi
-/// rad/frame, and the answer is 167 taps with beta 6.20426.
+/// rad/frame, and the answer is 167 taps (the beta is the window crate's).
 #[test]
-fn the_order_and_beta_reproduce_the_scipy_example() {
+fn the_order_reproduces_the_scipy_example() {
     assert_eq!(kaiser_order(65.0, 0.048 * PI), 167);
-    assert!((kaiser_beta(Db::new(65.0)).get() - 6.20426).abs() < 1e-5);
 }
 
 #[test]
@@ -179,7 +178,7 @@ fn the_phase_is_linear_with_a_delay_of_half_the_length() {
         for i in 0..=512 {
             let w = PI * f64::from(i) / 512.0;
             let (re, im) = dtft(fir.taps(), w);
-            let (cos, sin) = (libm::cos(w * d), libm::sin(w * d));
+            let (cos, sin) = (Real::cos(w * d), Real::sin(w * d));
             let rotated_im = re * sin + im * cos;
             assert!(rotated_im.abs() < 1e-12, "{response:?} w={w}: {rotated_im}");
         }
@@ -247,7 +246,7 @@ fn the_half_band_has_exact_zeros_and_a_centre_of_one_half() {
         let d = m as f64;
         let amplitude = |w: f64| {
             let (re, im) = dtft(h, w);
-            re * libm::cos(w * d) - im * libm::sin(w * d)
+            re * Real::cos(w * d) - im * Real::sin(w * d)
         };
         for i in 0..=64 {
             let w = PI * f64::from(i) / 64.0;
