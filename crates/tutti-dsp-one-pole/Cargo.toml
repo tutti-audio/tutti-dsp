@@ -21,9 +21,9 @@ tutti-units.workspace = true
 
 [dev-dependencies]
 # The step bench.
-criterion = "0.8"
+criterion.workspace = true
 # The allocation gate of the per-sample steps: the test binary installs `AllocDisabler`.
-assert_no_alloc = { version = "1.1.2", default-features = false }
+assert_no_alloc.workspace = true
 
 [[bench]]
 name = "step"

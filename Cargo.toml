@@ -27,7 +27,23 @@ missing_panics_doc = "warn"
 debug_assert_with_mut_call = "warn"
 
 [workspace.dependencies]
-# Pinned by revision of their repositories until they are on crates.io.
+# Pinned by full revision of their repositories until they are on crates.io. Every repository of
+# the build takes the same `tutti-units` revision, or its types do not unify.
 tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "88cfed802724378b9ed30380f09a0c05ad2c74a6", version = "0.1.0", default-features = false }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "8dd5a51c3af652919b5c37c5414e8044bb4678af", version = "0.1.0", default-features = false }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "8dd5a51c3af652919b5c37c5414e8044bb4678af", version = "0.1.0", default-features = false }
+# `check_range_contract` for the range-checked types of a crate; never published.
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "88cfed802724378b9ed30380f09a0c05ad2c74a6" }
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
-libm = "0.2.15"
+libm = "0.2.16"
+# The `Error` derive of the crates' error types, with core's `Error`.
+thiserror = { version = "2", default-features = false }
+# `Complex`, the value of a bin or a pole.
+num-complex = { version = "0.4.6", default-features = false }
+# `SplitMix64`, the one pseudo-random generator, and `rand_core` for its `next_u64`.
+rand_xoshiro = { version = "0.8.2", default-features = false }
+rand_core = { version = "0.10.1", default-features = false }
+# The allocation gate of the per-block paths: a test binary installs `AllocDisabler`.
+assert_no_alloc = { version = "1.1.2", default-features = false }
+# The per-sample benches.
+criterion = "0.8.2"
