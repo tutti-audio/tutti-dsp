@@ -373,3 +373,29 @@ fn a_capacity_past_the_maximum_saturates() {
     assert_eq!(line.read_whole(DelayLine::<f32>::MAX_CAPACITY), 1.0);
     assert_eq!(line.read_whole(Samples::new(usize::MAX)), 1.0);
 }
+
+/// The loop tap of a delay `D` is the frame `D - 1` back, in every mode at a whole `D`; a delay
+/// past the capacity is the capacity's tap; a delay under a frame is the frame pushed last.
+#[test]
+fn the_loop_tap_is_one_frame_nearer_than_the_output() {
+    let mut line = DelayLine::<f64>::new(Samples::new(6));
+    for k in 0..20 {
+        line.push(f64::from(k) + 1.0);
+    }
+    for mode in MODES {
+        for d in 1..=6usize {
+            assert_eq!(
+                line.loop_tap(pos(d as f64), mode),
+                line.read_whole(Samples::new(d - 1))
+            );
+        }
+        assert_eq!(
+            line.loop_tap(pos(40.0), mode),
+            line.read_whole(Samples::new(5))
+        );
+        assert_eq!(
+            line.loop_tap(pos(0.5), mode),
+            line.read_whole(Samples::ZERO)
+        );
+    }
+}

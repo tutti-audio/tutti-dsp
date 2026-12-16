@@ -189,6 +189,19 @@ impl<F: Real> DelayLine<F> {
         self.tap(delay.get().min(self.capacity.get()))
     }
 
+    /// The feedback tap of a loop whose output is read at `delay` after the push: the frame one
+    /// nearer, read before the push, so that the loop's period is `delay` and not `delay + 1`.
+    ///
+    /// A loop of `D` whole frames (a comb, an all-pass, an FDN line, a plate's lattice, a
+    /// waveguide's rail) is a line of capacity `D - 1`, this tap at `D - 1`, then the push, then the
+    /// output at `D`. A `delay` past the capacity is the capacity, and one under a frame reads the
+    /// frame pushed last. [`tick`](Self::tick) is the scalar loop built from it. No allocation.
+    #[inline]
+    #[must_use]
+    pub fn loop_tap(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
+        self.read(delay.min(self.end).saturating_sub(Samples::new(1)), mode)
+    }
+
     /// One frame of a feedback delay: reads the feedback tap, pushes `x` plus the tap scaled by
     /// `feedback`, and returns the output read at `delay`.
     ///
@@ -199,8 +212,7 @@ impl<F: Real> DelayLine<F> {
     /// allocation.
     #[inline]
     pub fn tick(&mut self, x: F, delay: ReadPosition, feedback: F, mode: InterpolationMode) -> F {
-        let delay = delay.min(self.end);
-        let tap = self.read(delay.saturating_sub(Samples::new(1)), mode);
+        let tap = self.loop_tap(delay, mode);
         self.push(x + tap * feedback);
         self.read(delay, mode)
     }

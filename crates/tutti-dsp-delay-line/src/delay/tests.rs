@@ -1095,3 +1095,53 @@ fn a_note_longer_than_the_line_reads_as_the_longest() {
     let rig = synced_at(&layout, bpm(60.0));
     assert_eq!(rig.settled(), [1024.0]);
 }
+
+/// A time or a feedback signal shorter than the block is refused, naming both lengths, and nothing is
+/// processed; one as long, or longer, is taken.
+#[test]
+fn a_signal_shorter_than_the_block_is_refused() {
+    let mut k = runner(&stereo(), &controls(0.01, 0.0, 0.0));
+    let signal = [0.01f32; 8];
+    for which in 0..2 {
+        let short = &signal[..7];
+        let signals = if which == 0 {
+            DelaySignals {
+                time: Some(short),
+                feedback: None,
+            }
+        } else {
+            DelaySignals {
+                time: None,
+                feedback: Some(short),
+            }
+        };
+        let input = [1.0f32; 16];
+        let mut output = [9.0f32; 16];
+        let mut block = Block::new(
+            Planes::new(&input, ChannelCount::STEREO).unwrap(),
+            PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            k.delay.process(signals, &mut block),
+            Err(BlockMismatch::Frames {
+                expected: Samples::new(8),
+                found: Samples::new(7)
+            })
+        );
+        assert_eq!(output, [9.0; 16]);
+    }
+    let long = [0.01f32; 9];
+    let signals = DelaySignals {
+        time: Some(&long),
+        feedback: Some(&signal),
+    };
+    let input = [1.0f32; 16];
+    let mut output = [9.0f32; 16];
+    let mut block = Block::new(
+        Planes::new(&input, ChannelCount::STEREO).unwrap(),
+        PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(k.delay.process(signals, &mut block), Ok(()));
+}

@@ -17,8 +17,8 @@ use crate::{
 };
 
 /// The per-frame control signals a delay reads beside its audio, in the audio's float, each
-/// `None` where nothing drives it. A signal is at least as long as the frames a call renders; a
-/// frame past its end is not driven.
+/// `None` where nothing drives it. A signal is at least as long as the frames a call renders:
+/// [`process`](Delay::process) refuses a shorter one and renders nothing.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DelaySignals<'a, F> {
     /// The delay time in seconds, of every channel, while the delay is
@@ -320,7 +320,8 @@ impl<F: Float + Lerp> Delay<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the delay's width. Nothing is
+    /// [`BlockMismatch`] when the block's input or output is not the delay's width, or
+    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
     /// processed then.
     pub fn process(
         &mut self,
@@ -331,6 +332,14 @@ impl<F: Float + Lerp> Delay<F> {
         block.check_channels(width, width)?;
         let frames = block.frames();
         let n = frames.get();
+        for signal in [signals.time, signals.feedback].into_iter().flatten() {
+            if signal.len() < n {
+                return Err(BlockMismatch::Frames {
+                    expected: frames,
+                    found: Samples::new(signal.len()),
+                });
+            }
+        }
         let w = width.count();
         let (input, mut output) = block.split();
         let xs: [&[F]; MAX_CHANNELS] =
@@ -425,12 +434,10 @@ impl<F: Float + Lerp> Delay<F> {
         }
         // Cross-fed: every channel's feedback tap is read before any line is written, so the loop
         // is frame-outer.
-        let end = self.end;
         for i in 0..ys[0].len() {
             let (fb, cf) = gain(i);
             for (c, line) in self.lines.iter().enumerate() {
-                let d = delay_at(c, i).min(end);
-                self.taps[c] = line.read(d.saturating_sub(Samples::new(1)), interpolation);
+                self.taps[c] = line.loop_tap(delay_at(c, i), interpolation);
             }
             for (c, line) in self.lines.iter_mut().enumerate() {
                 let mut acc = xs[c][i] + self.taps[c] * fb;
