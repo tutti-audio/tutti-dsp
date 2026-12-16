@@ -35,18 +35,23 @@ pub enum DesignError {
 /// `f32`.
 pub const MAX_GAIN: Db = Db::new(200.0);
 
+/// The digital angular frequency `w = 2 pi fc / fs` of `cutoff`, or the refusal of a cutoff
+/// outside `(0, Nyquist)`: at 0 and at Nyquist the prewarping and the Cookbook's `sin w` leave
+/// the filter without a corner.
+pub(crate) fn omega(cutoff: Hz, rate: SampleRate) -> Result<f64, DesignError> {
+    let nyquist = rate.nyquist_scaled(1.0);
+    if cutoff.get() > 0.0 && cutoff < nyquist {
+        Ok(cutoff.to_radians_per_frame(rate).get())
+    } else {
+        Err(DesignError::Cutoff { cutoff, nyquist })
+    }
+}
+
 /// `tan(pi fc / fs)`, the frequency of the analog prototype that the bilinear transform places at
 /// `cutoff` (prewarping, Zavalishin, section 3.8), or the refusal of a cutoff outside `(0,
 /// Nyquist)`.
 pub(crate) fn prewarp(cutoff: Hz, rate: SampleRate) -> Result<f64, DesignError> {
-    let nyquist = rate.nyquist_scaled(1.0);
-    if cutoff.get() > 0.0 && cutoff < nyquist {
-        Ok(<f64 as Real>::tan(
-            cutoff.to_radians_per_frame(rate).get() / 2.0,
-        ))
-    } else {
-        Err(DesignError::Cutoff { cutoff, nyquist })
-    }
+    omega(cutoff, rate).map(|w| <f64 as Real>::tan(w / 2.0))
 }
 
 /// The amplitude `A = 10^(gain / 40)` of the Cookbook's shelves and peaking filter: the square

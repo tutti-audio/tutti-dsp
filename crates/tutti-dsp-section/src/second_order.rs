@@ -1,0 +1,388 @@
+//! [`SecondOrder`], the second-order section (the biquad), and [`SecondOrderState`], its two
+//! delayed words.
+
+use num_complex::Complex64;
+use tutti_dsp_interpolation::Lerp;
+use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
+
+use crate::design::{DesignError, half_gain, omega, unit_delay};
+use crate::tail::ring_out;
+use crate::{FirstOrder, Section};
+
+/// The second-order section `H(z) = (b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2)`, in
+/// transposed direct form II (Julius O. Smith, *Introduction to Digital Filters*,
+/// "Implementation Structures"), and the designs of Robert Bristow-Johnson's *Audio EQ Cookbook*:
+/// the lowpass, highpass, bandpass, notch, allpass, peaking and shelving filters, and the
+/// two-pole resonator of "Elementary Filter Sections".
+///
+/// The coefficients are plain data: a response is a constructor, and every constructor returns
+/// this type. A design is solved in `f64` and narrowed to `F` once; its `a0` is divided out.
+/// Each response is the bilinear transform of the analog prototype with its corner prewarped to
+/// the cutoff (Zavalishin, *The Art of VA Filter Design*, section 3.8), so the figures the
+/// Cookbook gives at the cutoff hold exactly.
+///
+/// The direct form is badly conditioned for a pole close to `z = 1` (a low cutoff at a high
+/// rate): in `f32` the coefficients cannot place it. `Svf` is the section for that
+/// range. The stable `(a1, a2)` pairs are the points of a triangle, which is convex, so
+/// interpolating two designs ([`Lerp`]) stays stable.
+///
+/// # Examples
+///
+/// A lowpass peaks at its cutoff by `Q`:
+///
+/// ```
+/// use tutti_dsp_section::SecondOrder;
+/// use tutti_units::{Hz, Q, SampleRate};
+///
+/// let rate = SampleRate::HZ_48000;
+/// let q = Q::new(4.0).unwrap();
+/// let lowpass = SecondOrder::<f64>::lowpass(Hz::new(1_000.0), q, rate).unwrap();
+/// let h = lowpass.response(Hz::new(1_000.0), rate);
+/// assert!((h.re.hypot(h.im) - 4.0).abs() < 1e-9);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SecondOrder<F> {
+    /// The numerator at `z^0`.
+    pub b0: F,
+    /// The numerator at `z^-1`.
+    pub b1: F,
+    /// The numerator at `z^-2`.
+    pub b2: F,
+    /// The denominator at `z^-1`.
+    pub a1: F,
+    /// The denominator at `z^-2`.
+    pub a2: F,
+}
+
+/// The two delayed words of a [`SecondOrder`] section on one channel, silent when built.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SecondOrderState<F>([F; 2]);
+
+impl<F: Real> Default for SecondOrderState<F> {
+    fn default() -> Self {
+        Self([F::ZERO; 2])
+    }
+}
+
+/// The Cookbook's intermediate values at a cutoff and a `Q`.
+struct Corner {
+    cos: f64,
+    sin: f64,
+    alpha: f64,
+}
+
+impl Corner {
+    fn new(cutoff: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        let w = omega(cutoff, rate)?;
+        let sin = <f64 as Real>::sin(w);
+        Ok(Self {
+            cos: <f64 as Real>::cos(w),
+            sin,
+            alpha: sin / (2.0 * q.get()),
+        })
+    }
+}
+
+impl<F: Real> SecondOrder<F> {
+    /// The section that passes its input unchanged: `H(z) = 1`.
+    pub const IDENTITY: Self = Self {
+        b0: F::ONE,
+        b1: F::ZERO,
+        b2: F::ZERO,
+        a1: F::ZERO,
+        a2: F::ZERO,
+    };
+
+    /// The section of Cookbook numerator `b` and denominator `a`, divided by `a[0]` and narrowed.
+    fn cookbook(b: [f64; 3], a: [f64; 3]) -> Self {
+        let narrow = |x: f64| F::from_design(x / a[0]);
+        Self {
+            b0: narrow(b[0]),
+            b1: narrow(b[1]),
+            b2: narrow(b[2]),
+            a1: narrow(a[1]),
+            a2: narrow(a[2]),
+        }
+    }
+
+    /// Runs one frame: `y = b0 x + s0`, then `s0 = b1 x - a1 y + s1` and `s1 = b2 x - a2 y`.
+    #[inline]
+    pub fn tick(&self, state: &mut SecondOrderState<F>, x: F) -> F {
+        let [s0, s1] = state.0;
+        let y = self.b0 * x + s0;
+        state.0 = [self.b1 * x - self.a1 * y + s1, self.b2 * x - self.a2 * y];
+        y
+    }
+
+    /// The lowpass `1 / (s^2 + s / Q + 1)` of corner `cutoff`. Its gain is 1 at DC, 0 at Nyquist
+    /// and `Q` at the cutoff.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
+    /// frequency.
+    pub fn lowpass(cutoff: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        let Corner { cos, alpha, .. } = Corner::new(cutoff, q, rate)?;
+        let half = (1.0 - cos) / 2.0;
+        Ok(Self::cookbook(
+            [half, 1.0 - cos, half],
+            [1.0 + alpha, -2.0 * cos, 1.0 - alpha],
+        ))
+    }
+
+    /// The highpass `s^2 / (s^2 + s / Q + 1)`. Its gain is 0 at DC, 1 at Nyquist and `Q` at the
+    /// cutoff.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn highpass(cutoff: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        let Corner { cos, alpha, .. } = Corner::new(cutoff, q, rate)?;
+        let half = (1.0 + cos) / 2.0;
+        Ok(Self::cookbook(
+            [half, -(1.0 + cos), half],
+            [1.0 + alpha, -2.0 * cos, 1.0 - alpha],
+        ))
+    }
+
+    /// The bandpass of constant 0 dB peak gain `(s / Q) / (s^2 + s / Q + 1)`, centred on
+    /// `centre`. Its gain is 1 at the centre and 0 at DC and at Nyquist.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn bandpass(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        let Corner { cos, alpha, .. } = Corner::new(centre, q, rate)?;
+        Ok(Self::cookbook(
+            [alpha, 0.0, -alpha],
+            [1.0 + alpha, -2.0 * cos, 1.0 - alpha],
+        ))
+    }
+
+    /// The bandpass of constant skirt gain `s / (s^2 + s / Q + 1)`: its peak gain at `centre` is
+    /// `Q`, and its skirts are the same whatever `Q`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn bandpass_constant_skirt_gain(
+        centre: Hz,
+        q: Q,
+        rate: SampleRate,
+    ) -> Result<Self, DesignError> {
+        let Corner {
+            cos, sin, alpha, ..
+        } = Corner::new(centre, q, rate)?;
+        Ok(Self::cookbook(
+            [sin / 2.0, 0.0, -sin / 2.0],
+            [1.0 + alpha, -2.0 * cos, 1.0 - alpha],
+        ))
+    }
+
+    /// The notch `(s^2 + 1) / (s^2 + s / Q + 1)`: a zero on the unit circle at `centre`. Its gain
+    /// is 1 at DC and at Nyquist and 0 at the centre.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn notch(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        let Corner { cos, alpha, .. } = Corner::new(centre, q, rate)?;
+        Ok(Self::cookbook(
+            [1.0, -2.0 * cos, 1.0],
+            [1.0 + alpha, -2.0 * cos, 1.0 - alpha],
+        ))
+    }
+
+    /// The allpass `(s^2 - s / Q + 1) / (s^2 + s / Q + 1)`: gain 1 at every frequency and a half
+    /// turn of phase at `centre`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lowpass`](Self::lowpass).
+    pub fn allpass(centre: Hz, q: Q, rate: SampleRate) -> Result<Self, DesignError> {
+        let Corner { cos, alpha, .. } = Corner::new(centre, q, rate)?;
+        Ok(Self::cookbook(
+            [1.0 - alpha, -2.0 * cos, 1.0 + alpha],
+            [1.0 + alpha, -2.0 * cos, 1.0 - alpha],
+        ))
+    }
+
+    /// The peaking equalizer `(s^2 + s A / Q + 1) / (s^2 + s / (A Q) + 1)` with `A = 10^(gain /
+    /// 40)` (Smith, "Peaking Equalizers"): gain 1 at DC and at Nyquist and `gain` at `centre`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] as for [`lowpass`](Self::lowpass), and [`DesignError::Gain`] for a
+    /// gain that is not finite or is beyond [`MAX_GAIN`](crate::MAX_GAIN) either way.
+    pub fn peaking(centre: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
+        let Corner { cos, alpha, .. } = Corner::new(centre, q, rate)?;
+        let a = half_gain(gain)?;
+        Ok(Self::cookbook(
+            [1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a],
+            [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a],
+        ))
+    }
+
+    /// The low shelf `A (s^2 + (sqrt A / Q) s + A) / (A s^2 + (sqrt A / Q) s + 1)` with `A =
+    /// 10^(gain / 40)` (Smith, "Low and High Shelf Filters"): gain `gain` at DC, 1 at Nyquist
+    /// and half the decibels at `cutoff`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`peaking`](Self::peaking).
+    pub fn low_shelf(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
+        let Corner { cos, alpha, .. } = Corner::new(cutoff, q, rate)?;
+        let a = half_gain(gain)?;
+        let edge = 2.0 * <f64 as Real>::sqrt(a) * alpha;
+        Ok(Self::cookbook(
+            [
+                a * ((a + 1.0) - (a - 1.0) * cos + edge),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                a * ((a + 1.0) - (a - 1.0) * cos - edge),
+            ],
+            [
+                (a + 1.0) + (a - 1.0) * cos + edge,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                (a + 1.0) + (a - 1.0) * cos - edge,
+            ],
+        ))
+    }
+
+    /// The high shelf, the low shelf mirrored: gain 1 at DC, `gain` at Nyquist and half the
+    /// decibels at `cutoff`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`peaking`](Self::peaking).
+    pub fn high_shelf(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
+        let Corner { cos, alpha, .. } = Corner::new(cutoff, q, rate)?;
+        let a = half_gain(gain)?;
+        let edge = 2.0 * <f64 as Real>::sqrt(a) * alpha;
+        Ok(Self::cookbook(
+            [
+                a * ((a + 1.0) + (a - 1.0) * cos + edge),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                a * ((a + 1.0) + (a - 1.0) * cos - edge),
+            ],
+            [
+                (a + 1.0) - (a - 1.0) * cos + edge,
+                2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                (a + 1.0) - (a - 1.0) * cos - edge,
+            ],
+        ))
+    }
+
+    /// The two-pole resonator (Smith, "Elementary Filter Sections"): poles at `radius e^(+-jw)`
+    /// for the frequency `frequency`, `1 / (1 - 2 R cos w z^-1 + R^2 z^-2)` scaled so that its
+    /// gain at `frequency` is 1. The closer `radius` is to 1, the narrower the resonance and the
+    /// longer it rings.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] for a frequency that is not above 0 Hz and below the Nyquist
+    /// frequency, and [`DesignError::Radius`] for a radius outside `0..1`.
+    pub fn resonator(frequency: Hz, radius: f64, rate: SampleRate) -> Result<Self, DesignError> {
+        let w = omega(frequency, rate)?;
+        if !(0.0..1.0).contains(&radius) {
+            return Err(DesignError::Radius(radius));
+        }
+        let a1 = -2.0 * radius * <f64 as Real>::cos(w);
+        let a2 = radius * radius;
+        // The gain of `1 / D` at the resonance is `1 / ((1 - R) |1 - R e^(-2jw)|)`.
+        let (c, s) = (<f64 as Real>::cos(2.0 * w), <f64 as Real>::sin(2.0 * w));
+        let gain = (1.0 - radius)
+            * <f64 as Real>::sqrt(
+                (1.0 - radius * c) * (1.0 - radius * c) + radius * radius * s * s,
+            );
+        Ok(Self::cookbook([gain, 0.0, 0.0], [1.0, a1, a2]))
+    }
+
+    /// The two poles, the roots of `z^2 + a1 z + a2`, in `f64`.
+    #[must_use]
+    pub fn poles(&self) -> [Complex64; 2] {
+        let a1: f64 = self.a1.into();
+        let a2: f64 = self.a2.into();
+        let disc = a1 * a1 - 4.0 * a2;
+        if disc < 0.0 {
+            let im = <f64 as Real>::sqrt(-disc) / 2.0;
+            [
+                Complex64::new(-a1 / 2.0, im),
+                Complex64::new(-a1 / 2.0, -im),
+            ]
+        } else {
+            // The root of larger modulus first, found without the cancellation of `-a1 +- sqrt`.
+            let root = <f64 as Real>::sqrt(disc);
+            let signed = if a1 >= 0.0 { root } else { -root };
+            let big = -(a1 + signed) / 2.0;
+            let small = if big == 0.0 { 0.0 } else { a2 / big };
+            [Complex64::new(big, 0.0), Complex64::new(small, 0.0)]
+        }
+    }
+
+    /// The larger pole modulus: the slowest decay per frame. The section is stable below 1.
+    #[must_use]
+    pub fn spectral_radius(&self) -> f64 {
+        let [p, q] = self.poles();
+        let modulus = |z: Complex64| <f64 as Real>::sqrt(z.re * z.re + z.im * z.im);
+        <f64 as Real>::max(modulus(p), modulus(q))
+    }
+
+    /// `H(e^jw)` at `frequency`, evaluated from the coefficients in `f64`. Poorly conditioned for
+    /// a pole very near `z = 1` at a frequency near DC.
+    #[must_use]
+    pub fn response(&self, frequency: Hz, rate: SampleRate) -> Complex64 {
+        let z1 = unit_delay(frequency, rate);
+        let z2 = z1 * z1;
+        let c = |x: F| -> f64 { x.into() };
+        (c(self.b0) + c(self.b1) * z1 + c(self.b2) * z2) / (1.0 + c(self.a1) * z1 + c(self.a2) * z2)
+    }
+}
+
+impl<F: Real> From<FirstOrder<F>> for SecondOrder<F> {
+    /// The first-order section as a second-order one with a zero second numerator and
+    /// denominator coefficient: the same transfer function.
+    fn from(section: FirstOrder<F>) -> Self {
+        Self {
+            b0: section.b0,
+            b1: section.b1,
+            b2: F::ZERO,
+            a1: section.a1,
+            a2: F::ZERO,
+        }
+    }
+}
+
+impl<F: Real + Lerp> Lerp for SecondOrder<F> {
+    /// Each coefficient blended linearly. The pairs `(a1, a2)` of the stable sections are the
+    /// points of a triangle, which is convex, so a blend of two stable sections is stable.
+    #[inline]
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        Self {
+            b0: self.b0.lerp(&to.b0, k, n),
+            b1: self.b1.lerp(&to.b1, k, n),
+            b2: self.b2.lerp(&to.b2, k, n),
+            a1: self.a1.lerp(&to.a1, k, n),
+            a2: self.a2.lerp(&to.a2, k, n),
+        }
+    }
+}
+
+impl<F: Real + Lerp> Section<F> for SecondOrder<F> {
+    type State = SecondOrderState<F>;
+
+    #[inline]
+    fn tick(&self, state: &mut Self::State, x: F) -> F {
+        SecondOrder::tick(self, state, x)
+    }
+
+    fn is_finite(state: &Self::State) -> bool {
+        state.0.iter().all(|s| s.is_finite())
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        ring_out(self.spectral_radius(), 2, 2, floor)
+    }
+}
+
+#[cfg(test)]
+mod tests;

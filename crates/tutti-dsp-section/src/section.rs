@@ -12,8 +12,8 @@ use tutti_units::{Db, Real, Tail};
 /// [`Lerp`], so a [`Ramp`](tutti_dsp_interpolation::Ramp) can carry a section from one design to
 /// the next (Smith, "Linear Time-Varying Filters").
 ///
-/// The trait exists only because [`Runner`](crate::Runner), [`Series`](crate::Series) and
-/// [`Parallel`](crate::Parallel) are generic over the sections. Code that names one section
+/// The trait exists only because `Runner`, `Series` and
+/// `Parallel` are generic over the sections. Code that names one section
 /// calls its own `tick`.
 pub trait Section<F: Real>: Copy + Lerp {
     /// The memory of one channel: its delayed words.
@@ -22,7 +22,7 @@ pub trait Section<F: Real>: Copy + Lerp {
     /// Runs one frame: returns the output for the input `x` and moves `state` on by one frame.
     fn tick(&self, state: &mut Self::State, x: F) -> F;
 
-    /// Whether every word of `state` is a finite number. A [`Runner`](crate::Runner) resets a
+    /// Whether every word of `state` is a finite number. A `Runner` resets a
     /// channel whose state is not, after the block that wrote it.
     fn is_finite(state: &Self::State) -> bool;
 

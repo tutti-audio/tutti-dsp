@@ -26,6 +26,7 @@ mod design;
 mod first_order;
 mod one_pole;
 mod ring;
+mod second_order;
 mod section;
 mod tail;
 #[cfg(test)]
@@ -35,4 +36,5 @@ pub use design::{DesignError, MAX_GAIN};
 pub use first_order::{FirstOrder, FirstOrderState};
 pub use one_pole::{OnePole, OnePoleState};
 pub use ring::ring;
+pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
