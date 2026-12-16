@@ -1,9 +1,20 @@
 //! [`Lti`], a linear time-invariant system, and [`TAIL_FLOOR`], the level a tail is measured to.
+//! The queries are those of Julius O. Smith, *Introduction to Digital Filters*: the frequency
+//! response, the poles (through the spectral radius) and stability.
 
+use num_complex::Complex64;
 use tutti_buffers::{ChannelCount, ChannelIndex};
 use tutti_units::{Db, Hz, Latency, Tail};
 
-use num_complex::Complex64;
+/// A response was asked of an output the system does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("output {output:?} is asked of a system with {outputs:?}")]
+pub struct OutputOutOfRange {
+    /// The output asked for.
+    pub output: ChannelIndex,
+    /// The outputs the system has.
+    pub outputs: ChannelCount,
+}
 
 /// The level a tail is measured to when nothing says otherwise: -60 dB, the definition of a
 /// reverberation time (RT60).
@@ -34,8 +45,9 @@ pub const TAIL_FLOOR: Db = Db::new(-60.0);
 /// A gain of one half:
 ///
 /// ```
+/// use num_complex::Complex64;
 /// use tutti_buffers::ChannelIndex;
-/// use tutti_dsp_core::{Complex64, Lti};
+/// use tutti_dsp_lti::{Lti, OutputOutOfRange};
 /// use tutti_units::{Db, Hz, Latency, Tail};
 ///
 /// struct Half;
@@ -43,16 +55,29 @@ pub const TAIL_FLOOR: Db = Db::new(-60.0);
 /// impl Lti for Half {
 ///     fn latency(&self) -> Latency { Latency::ZERO }
 ///     fn tail(&self, _floor: Db) -> Tail { Tail::None }
-///     fn frequency_response(&self, output: ChannelIndex, freqs: &[Hz], gain: &mut [Complex64]) {
-///         assert_eq!(output.get(), 0, "one output");
+///     fn frequency_response(
+///         &self,
+///         output: ChannelIndex,
+///         _freqs: &[Hz],
+///         gain: &mut [Complex64],
+///     ) -> Result<(), OutputOutOfRange> {
+///         self.check_output(output)?;
 ///         gain.fill(Complex64::new(0.5, 0.0));
+///         Ok(())
 ///     }
 ///     fn spectral_radius(&self) -> f64 { 0.0 }
 ///     fn l1_norm(&self) -> f64 { 0.5 }
 /// }
 ///
+/// let mut gain = [Complex64::new(0.0, 0.0); 2];
+/// let freqs = [Hz::new(100.0), Hz::new(1_000.0)];
+/// Half.frequency_response(ChannelIndex::new(0).unwrap(), &freqs, &mut gain)?;
+/// assert_eq!(gain, [Complex64::new(0.5, 0.0); 2]);
+/// // There is no second output.
+/// assert!(Half.frequency_response(ChannelIndex::new(1).unwrap(), &freqs, &mut gain).is_err());
 /// assert!(Half.is_stable());
 /// assert_eq!(Half.hinf_norm(), 0.5);
+/// # Ok::<(), OutputOutOfRange>(())
 /// ```
 pub trait Lti {
     /// The number of input signals. The default is one.
@@ -78,12 +103,32 @@ pub trait Lti {
     fn tail(&self, floor: Db) -> Tail;
 
     /// Writes `H(e^jw)` from the system's input to output `output`, at each frequency of `freqs`
-    /// into `gain` (the same length). Control side: it may allocate.
+    /// into `gain` (the same length). Control side: it may allocate. An implementation starts
+    /// with [`check_output`](Self::check_output).
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// If `output` is not below [`outputs`](Self::outputs).
-    fn frequency_response(&self, output: ChannelIndex, freqs: &[Hz], gain: &mut [Complex64]);
+    /// [`OutputOutOfRange`] if `output` is not below [`outputs`](Self::outputs). Nothing is
+    /// written then.
+    fn frequency_response(
+        &self,
+        output: ChannelIndex,
+        freqs: &[Hz],
+        gain: &mut [Complex64],
+    ) -> Result<(), OutputOutOfRange>;
+
+    /// Checks that `output` names an output of this system.
+    ///
+    /// # Errors
+    ///
+    /// [`OutputOutOfRange`] if `output` is not below [`outputs`](Self::outputs).
+    fn check_output(&self, output: ChannelIndex) -> Result<(), OutputOutOfRange> {
+        let outputs = self.outputs();
+        match outputs.index(output.get()) {
+            Some(_) => Ok(()),
+            None => Err(OutputOutOfRange { output, outputs }),
+        }
+    }
 
     /// An upper bound on the spectral radius of the state map: the slowest decay per frame. The
     /// system is stable when it is below 1.

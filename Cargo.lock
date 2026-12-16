@@ -51,6 +51,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -333,6 +339,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys",
+]
+
+[[package]]
+name = "num-complex"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -665,6 +680,27 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "tutti-buffers"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-buffers?rev=8dd5a51c3af652919b5c37c5414e8044bb4678af#8dd5a51c3af652919b5c37c5414e8044bb4678af"
+dependencies = [
+ "bytemuck",
+ "libm",
+ "thiserror",
+ "tutti-units",
+]
+
+[[package]]
+name = "tutti-dsp-lti"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "thiserror",
+ "tutti-buffers",
+ "tutti-units",
 ]
 
 [[package]]

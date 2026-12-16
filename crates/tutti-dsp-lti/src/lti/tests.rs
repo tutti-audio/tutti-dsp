@@ -11,10 +11,16 @@ impl Lti for Gain {
     fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
-    fn frequency_response(&self, output: ChannelIndex, freqs: &[Hz], gain: &mut [Complex64]) {
-        assert_eq!(output.get(), 0);
+    fn frequency_response(
+        &self,
+        output: ChannelIndex,
+        freqs: &[Hz],
+        gain: &mut [Complex64],
+    ) -> Result<(), OutputOutOfRange> {
+        self.check_output(output)?;
         assert_eq!(freqs.len(), gain.len());
         gain.fill(Complex64::new(self.0, 0.0));
+        Ok(())
     }
     fn spectral_radius(&self) -> f64 {
         0.0
@@ -34,7 +40,14 @@ impl Lti for Pole {
     fn tail(&self, _floor: Db) -> Tail {
         Tail::Unbounded
     }
-    fn frequency_response(&self, _: ChannelIndex, _: &[Hz], _: &mut [Complex64]) {}
+    fn frequency_response(
+        &self,
+        output: ChannelIndex,
+        _: &[Hz],
+        _: &mut [Complex64],
+    ) -> Result<(), OutputOutOfRange> {
+        self.check_output(output)
+    }
     fn spectral_radius(&self) -> f64 {
         self.0.abs()
     }
@@ -82,6 +95,29 @@ fn latency_and_tail_are_in_frames() {
 fn a_gains_response_is_flat() {
     let freqs = [Hz::new(100.0), Hz::new(1_000.0), Hz::new(10_000.0)];
     let mut gain = [Complex64::new(f64::NAN, f64::NAN); 3];
-    Gain(0.5).frequency_response(ChannelIndex::new(0).unwrap(), &freqs, &mut gain);
+    Gain(0.5)
+        .frequency_response(ChannelIndex::new(0).unwrap(), &freqs, &mut gain)
+        .unwrap();
     assert_eq!(gain, [Complex64::new(0.5, 0.0); 3]);
+}
+
+/// A response asked of an output the system does not have is an error at the call and writes
+/// nothing, where the old answer was a NaN-filled gain: a one-output system has outputs 0 only.
+#[test]
+fn an_output_the_system_does_not_have_is_refused_and_nothing_is_written() {
+    let freqs = [Hz::new(100.0)];
+    let mut gain = [Complex64::new(7.0, 7.0)];
+    let output = ChannelIndex::new(1).unwrap();
+    assert_eq!(
+        Gain(0.5).frequency_response(output, &freqs, &mut gain),
+        Err(OutputOutOfRange {
+            output,
+            outputs: ChannelCount::MONO
+        })
+    );
+    assert_eq!(gain, [Complex64::new(7.0, 7.0)]);
+    assert_eq!(
+        Gain(0.5).check_output(ChannelIndex::new(0).unwrap()),
+        Ok(())
+    );
 }

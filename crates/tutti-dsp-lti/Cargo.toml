@@ -1,0 +1,26 @@
+[package]
+name = "tutti-dsp-lti"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The queries of a linear time-invariant system: its frequency response, its spectral radius and norms, its stability, its latency and its tail"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "lti", "filter", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Db`, `Latency` and `Tail`, the arguments and answers of the queries.
+tutti-units.workspace = true
+# `ChannelCount` and `ChannelIndex`: the inputs and outputs of a system.
+tutti-buffers.workspace = true
+# `Complex64`, the value of a frequency response: it is in the public signature, so a caller names
+# the same crate.
+num-complex.workspace = true
+# The `Error` derive of `OutputOutOfRange`, with core's `Error`.
+thiserror.workspace = true
