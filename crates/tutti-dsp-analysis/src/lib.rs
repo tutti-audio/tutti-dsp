@@ -97,6 +97,7 @@ mod onset;
 mod peak;
 mod sequence;
 mod spectral;
+mod stereo;
 mod tempo;
 mod viterbi;
 
@@ -123,6 +124,7 @@ pub use spectral::{
     spectral_bandwidth, spectral_centroid, spectral_crest, spectral_flatness, spectral_rolloff,
     spectral_slope,
 };
+pub use stereo::{StereoError, StereoReading, stereo_reading};
 pub use tempo::{TempoCandidate, TempoConfig, TempoError, TempoEstimate, estimate_tempo};
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
