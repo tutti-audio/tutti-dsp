@@ -1,3 +1,4 @@
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Azimuth, Elevation};
 
 use super::*;
@@ -250,4 +251,203 @@ fn a_direction_that_is_not_finite_has_no_gains() {
     }
     let one = SpeakerLayout::new(&[at(0.0, 0.0)]).unwrap();
     assert!(one.gains(at(f64::NAN, 0.0)).is_err());
+}
+
+fn spread(degrees: f64) -> SpreadAngle {
+    SpreadAngle::new(degrees).unwrap()
+}
+
+fn power(gains: &VbapGains) -> f64 {
+    gains.as_slice().iter().map(|g| g * g).sum()
+}
+
+/// **Zero spread is VBAP.** The virtual sources all sit at the source, so the gains are those of
+/// `gains`, over the grid, on a planar ring and on a layout with height.
+#[test]
+fn zero_spread_is_vbap() {
+    for (name, layout) in [
+        ("five", ring(&[30.0, -30.0, 0.0, 110.0, -110.0])),
+        ("cube", cube()),
+    ] {
+        for direction in grid() {
+            let Ok(want) = layout.gains(direction) else {
+                continue;
+            };
+            let got = layout.mdap_gains(direction, SpreadAngle::POINT).unwrap();
+            for (g, w) in got.as_slice().iter().zip(want.as_slice()) {
+                assert!((g - w).abs() < 1e-12, "{name} {direction:?}: {g} {w}");
+            }
+        }
+    }
+}
+
+/// **The spread gains keep unit power**, at any spread, wherever the source is: the squares of the
+/// gains sum to 1, on a ring of eight (planar) and on a cube (a sphere).
+#[test]
+fn spread_gains_have_unit_power() {
+    let eight = ring(&[0.0, 45.0, 90.0, 135.0, 180.0, -135.0, -90.0, -45.0]);
+    for layout in [&eight, &cube()] {
+        for direction in grid() {
+            for degrees in [5.0, 20.0, 45.0, 90.0] {
+                let gains = layout.mdap_gains(direction, spread(degrees)).unwrap();
+                let p = power(&gains);
+                assert!((p - 1.0).abs() < 1e-12, "{direction:?} {degrees}: {p}");
+            }
+        }
+    }
+}
+
+/// **A symmetric spread on a symmetric layout gives symmetric gains.** A source on the median plane
+/// of the five-speaker ring (left and right pairs at 30 and 110 degrees) has equal gains on each
+/// pair; a source off it, mirrored, has the gains mirrored. The same on an octahedron, at a source
+/// level, above and off to the side.
+#[test]
+fn a_symmetric_spread_on_a_symmetric_layout_is_symmetric() {
+    // Left then right: front pair, centre, rear pair.
+    let five = ring(&[30.0, -30.0, 0.0, 110.0, -110.0]);
+    let mirror_five = |g: &VbapGains| {
+        let g = g.as_slice();
+        [g[1], g[0], g[2], g[4], g[3]]
+    };
+    let ahead = five.mdap_gains(at(0.0, 0.0), spread(12.0)).unwrap();
+    assert!((ahead.as_slice()[0] - ahead.as_slice()[1]).abs() < 1e-12);
+    assert!((ahead.as_slice()[3] - ahead.as_slice()[4]).abs() < 1e-12);
+    for azimuth in [10.0, 25.0, 60.0, 90.0, 150.0] {
+        let left = five.mdap_gains(at(azimuth, 0.0), spread(12.0)).unwrap();
+        let right = five.mdap_gains(at(-azimuth, 0.0), spread(12.0)).unwrap();
+        for (l, r) in mirror_five(&left).iter().zip(right.as_slice()) {
+            assert!((l - r).abs() < 1e-12, "azimuth {azimuth}");
+        }
+    }
+
+    // The octahedron: its faces are triangles, so its bases mirror too. Speakers: front, back, left,
+    // right, up, down; mirroring across the front swaps left and right.
+    let octahedron = SpeakerLayout::new(&[
+        at(0.0, 0.0),
+        at(180.0, 0.0),
+        at(90.0, 0.0),
+        at(-90.0, 0.0),
+        at(0.0, 90.0),
+        at(0.0, -90.0),
+    ])
+    .unwrap();
+    let mirror_octahedron = |g: &VbapGains| {
+        let g = g.as_slice();
+        [g[0], g[1], g[3], g[2], g[4], g[5]]
+    };
+    for (azimuth, elevation) in [(0.0, 0.0), (0.0, 40.0), (20.0, 10.0), (100.0, -30.0)] {
+        let left = octahedron
+            .mdap_gains(at(azimuth, elevation), spread(25.0))
+            .unwrap();
+        let right = octahedron
+            .mdap_gains(at(-azimuth, elevation), spread(25.0))
+            .unwrap();
+        for (l, r) in mirror_octahedron(&left).iter().zip(right.as_slice()) {
+            assert!((l - r).abs() < 1e-12, "{azimuth} {elevation}");
+        }
+    }
+}
+
+/// The figure for a stereo pair at plus and minus 30 degrees (the tangent law of Bauer and Pulkki):
+/// a source at 10 degrees spread by 5 is two virtual sources at 5 and 15, whose gains are
+/// `(1 + t, 1 - t) / sqrt((1 + t)^2 + (1 - t)^2)` with `t = tan(angle) / tan(30 degrees)`, summed in
+/// power and halved.
+#[test]
+fn a_stereo_pair_spreads_by_the_tangent_law_of_each_virtual_source() {
+    let stereo = ring(&[30.0, -30.0]);
+    let gains = |degrees: f64| {
+        let t = degrees.to_radians().tan() / 30.0f64.to_radians().tan();
+        let norm = ((1.0 + t).powi(2) + (1.0 - t).powi(2)).sqrt();
+        ((1.0 + t) / norm, (1.0 - t) / norm)
+    };
+    let ((l5, r5), (l15, r15)) = (gains(5.0), gains(15.0));
+    let want = [
+        ((l5 * l5 + l15 * l15) / 2.0).sqrt(),
+        ((r5 * r5 + r15 * r15) / 2.0).sqrt(),
+    ];
+    let got = stereo.mdap_gains(at(10.0, 0.0), spread(5.0)).unwrap();
+    for (g, w) in got.as_slice().iter().zip(want) {
+        assert!((g - w).abs() < 1e-12, "{g} {w}");
+    }
+    // The point source at 10 degrees is not the same: the spread moves energy to the far speaker.
+    let point = stereo.gains(at(10.0, 0.0)).unwrap();
+    assert!(got.as_slice()[1] > point.as_slice()[1] + 1e-3);
+}
+
+/// A wider spread brings more of the energy to the speakers further from the source: the rear
+/// speakers of a quad, for a source straight ahead, gain monotonically with the spread.
+#[test]
+fn a_wider_spread_reaches_further() {
+    let quad = ring(&[45.0, 135.0, -135.0, -45.0]);
+    let mut last = -1.0;
+    for degrees in [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0] {
+        let g = quad.mdap_gains(at(0.0, 0.0), spread(degrees)).unwrap();
+        let rear = g.as_slice()[1] + g.as_slice()[2];
+        assert!(rear >= last, "{degrees}: {rear} after {last}");
+        last = rear;
+    }
+    assert!(last > 0.1);
+}
+
+/// The virtual sources are on the circle of the spread's radius round the source: each at that angle
+/// from it, and together centred on it (the sum of their vectors is `n cos(spread)` along the
+/// source). A planar layout has two, at the same height to either side, at the bearing plus and
+/// minus the spread.
+#[test]
+fn the_virtual_sources_ring_the_source_at_the_spread() {
+    for direction in [
+        at(0.0, 0.0),
+        at(30.0, 40.0),
+        at(-120.0, -20.0),
+        at(10.0, 85.0),
+    ] {
+        for degrees in [5.0, 30.0, 90.0] {
+            let p = unit_vector(direction);
+            let mut sum = [0.0; 3];
+            for k in 0..RING {
+                let v = unit_vector(virtual_source(direction, spread(degrees), k, RING));
+                let cos = dot(v, p);
+                assert!(
+                    (cos - degrees.to_radians().cos()).abs() < 1e-9,
+                    "{direction:?} {degrees} {k}: {cos}"
+                );
+                for (s, v) in sum.iter_mut().zip(v) {
+                    *s += v;
+                }
+            }
+            let along = dot(sum, p);
+            assert!((along - RING as f64 * degrees.to_radians().cos()).abs() < 1e-9);
+            let across = norm([
+                sum[0] - along * p[0],
+                sum[1] - along * p[1],
+                sum[2] - along * p[2],
+            ]);
+            assert!(across < 1e-9, "{direction:?} {degrees}: {across}");
+        }
+    }
+    let left = virtual_source(at(20.0, 0.0), spread(7.0), 0, 2);
+    let right = virtual_source(at(20.0, 0.0), spread(7.0), 1, 2);
+    assert!((left.azimuth.get() - 27.0).abs() < 1e-9 && left.elevation.get().abs() < 1e-9);
+    assert!((right.azimuth.get() - 13.0).abs() < 1e-9 && right.elevation.get().abs() < 1e-9);
+}
+
+/// A virtual source outside the layout's coverage refuses the spread and names that direction: a
+/// source at 28 degrees spread by 5 on a pair at plus and minus 30 has one at 33.
+#[test]
+fn a_spread_that_leaves_the_layout_is_refused_by_name() {
+    let stereo = ring(&[30.0, -30.0]);
+    assert!(stereo.mdap_gains(at(28.0, 0.0), SpreadAngle::POINT).is_ok());
+    let err = stereo.mdap_gains(at(28.0, 0.0), spread(5.0)).unwrap_err();
+    assert!((err.direction.azimuth.get() - 33.0).abs() < 1e-9, "{err:?}");
+    assert!(stereo.mdap_gains(at(f64::NAN, 0.0), spread(5.0)).is_err());
+}
+
+#[test]
+fn the_spread_angle_is_range_checked() {
+    check_range_contract(&RangeContract {
+        new: SpreadAngle::new,
+        get: SpreadAngle::get,
+        valid: &[0.0, 1.0, 90.0, 180.0],
+        invalid: &[-0.001, 180.001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+    });
 }

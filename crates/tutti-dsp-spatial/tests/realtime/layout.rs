@@ -2,7 +2,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::SoundSystem;
-use tutti_dsp_spatial::SpeakerLayout;
+use tutti_dsp_spatial::{SpeakerLayout, SpreadAngle};
 use tutti_units::{Azimuth, Direction, Elevation};
 
 #[test]
@@ -24,6 +24,28 @@ fn the_gains_of_a_direction_are_found_without_allocating() {
                 let direction = Direction::new(Azimuth::new(azimuth), Elevation::default());
                 assert!(layout.gains(direction).is_err());
             }
+        }
+    });
+}
+
+#[test]
+fn a_spread_is_panned_without_allocating() {
+    let layouts = [
+        SpeakerLayout::try_from(SoundSystem::Surround51).unwrap(),
+        SpeakerLayout::try_from(SoundSystem::Surround714).unwrap(),
+    ];
+    let spread = SpreadAngle::new(20.0).unwrap();
+    assert_no_alloc(|| {
+        for layout in &layouts {
+            for k in 0..360 {
+                let direction = Direction::new(
+                    Azimuth::new(f64::from(k) - 180.0),
+                    Elevation::new(f64::from(k % 90)).unwrap(),
+                );
+                let _ = layout.mdap_gains(direction, spread);
+            }
+            let nan = Direction::new(Azimuth::new(f64::NAN), Elevation::default());
+            assert!(layout.mdap_gains(nan, spread).is_err());
         }
     });
 }

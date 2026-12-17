@@ -13,7 +13,9 @@
 //!   attenuates it and, if asked, low-passes it for the air. Moving it is the Doppler effect.
 //! - [`SpeakerLayout`] cuts speakers into pairs or triplets, the *bases* a source direction lies
 //!   between, and [`gains`](SpeakerLayout::gains) gives the [`VbapGains`] that pan a source to a
-//!   direction (vector base amplitude panning).
+//!   direction (vector base amplitude panning), or, with a [`SpreadAngle`],
+//!   [`mdap_gains`](SpeakerLayout::mdap_gains) spread over virtual sources round it (multiple-direction
+//!   amplitude panning).
 //! - [`Fold`] converts a signal of one [`ChannelMap`](tutti_buffers::ChannelMap) into another's, built
 //!   before audio processing starts and applied to a block without allocating: the ITU-R BS.775 downmix and its
 //!   upmix, the fold of one speaker layout into another, and the conversion of one ambisonic format
@@ -92,7 +94,7 @@ pub use fold::{Fold, FoldEnd, FoldError, FoldLevels, Route};
 pub use hrtf::{HrtfBinaural, HrtfError, HrtfMeasurement, HrtfSet};
 pub use pan::{PanLaw, balance_gains_in, pan_gains};
 pub use polarity::{ChannelOutOfRange, Polarity};
-pub use speaker_layout::{LayoutError, SpeakerLayout, VbapGains};
+pub use speaker_layout::{LayoutError, RING, SpeakerLayout, SpreadAngle, VbapGains};
 pub use stereo::{MidSide, StereoWidening};
 
 // The README's examples are compiled as tests.

@@ -8,14 +8,17 @@
 //! source keeps its loudness wherever it sits. Which bases a layout is cut into is this crate's choice:
 //! a layout with height is cut into non-overlapping triplets, the facets of the convex hull of the speakers' vectors, seen from the listener at the
 //! origin.
+//!
+//! [`mdap_gains`](SpeakerLayout::mdap_gains) spreads a source over several directions around its own
+//! (Pulkki, "Uniform spreading of amplitude panned virtual sources", 1999).
 
 use alloc::vec::Vec;
 
 use tutti_buffers::{MAX_CHANNELS, SoundSystem};
 use tutti_dsp_interpolation::{Lerp, lerp};
-use tutti_units::{Direction, Real};
+use tutti_units::{Azimuth, Direction, Elevation, Real, Unit};
 
-use crate::direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
+use crate::direction_set::{DirectionSet, DirectionSetError, UncoveredDirection, dot, unit_vector};
 
 /// A layout that cannot be panned to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -153,6 +156,14 @@ impl SpeakerLayout {
     ///
     /// [`UncoveredDirection`] when no pair or triplet contains the direction.
     pub fn gains(&self, direction: Direction) -> Result<VbapGains, UncoveredDirection> {
+        Ok(VbapGains {
+            gains: self.unit_gains(direction)?,
+            len: self.set.len(),
+        })
+    }
+
+    /// The gains of the base `direction` lies in, scaled to unit power, in the layout's order.
+    fn unit_gains(&self, direction: Direction) -> Result<[f64; MAX_CHANNELS], UncoveredDirection> {
         let solution = self.set.solve(direction)?;
         let power = <f64 as Real>::sqrt(
             solution.weights[..solution.arity]
@@ -169,11 +180,144 @@ impl SpeakerLayout {
         {
             gains[speaker] = g / power;
         }
+        Ok(gains)
+    }
+
+    /// The gains that pan a source to `direction` spread over the virtual sources that lie
+    /// `spread` from it (multiple-direction amplitude panning, Pulkki 1999), scaled to unit power.
+    ///
+    /// Each virtual source is panned by [`gains`](Self::gains), and the results are summed in power
+    /// and divided by their number: the gain of a speaker is `sqrt(mean of g²)` over the virtual
+    /// sources, so the squares of the gains sum to 1 and the loudness does not change with the
+    /// spread. Because every source is panned over the same number of virtual directions, the width
+    /// is the same wherever the source sits, which a spread by diffusion over the speakers of one
+    /// base is not. A `spread` of 0 puts all of them at `direction`, and the gains are those of
+    /// [`gains`](Self::gains).
+    ///
+    /// The virtual sources are on the circle of angular radius `spread` around `direction`: two, at
+    /// the bearings to either side at the same height, when the layout is planar (a horizontal ring
+    /// pans by bearing), and [`RING`] equally spaced round it, starting at the bearing to the left,
+    /// otherwise. A layout and a direction that mirror each other about the vertical plane through
+    /// the front give gains that mirror each other.
+    ///
+    /// # Errors
+    ///
+    /// [`UncoveredDirection`] naming the virtual direction (not `direction`, unless the spread is 0)
+    /// that no pair or triplet contains: the spread of a source at the edge of the layout is
+    /// refused, not clipped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spatial::{SpeakerLayout, SpreadAngle};
+    /// use tutti_units::{Azimuth, Direction, Elevation};
+    ///
+    /// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+    /// let quad = SpeakerLayout::new(&[at(45.0), at(135.0), at(-135.0), at(-45.0)]).unwrap();
+    ///
+    /// // A point source ahead is shared by the two front speakers; spread, it reaches the back too.
+    /// let point = quad.mdap_gains(at(0.0), SpreadAngle::POINT).unwrap();
+    /// let wide = quad.mdap_gains(at(0.0), SpreadAngle::new(60.0).unwrap()).unwrap();
+    /// assert_eq!(point.as_slice()[1], 0.0);
+    /// assert!(wide.as_slice()[1] > 0.0);
+    /// // Both are at unit power.
+    /// let power = |g: &tutti_dsp_spatial::VbapGains| g.as_slice().iter().map(|g| g * g).sum::<f64>();
+    /// assert!((power(&point) - 1.0).abs() < 1e-12 && (power(&wide) - 1.0).abs() < 1e-12);
+    /// ```
+    pub fn mdap_gains(
+        &self,
+        direction: Direction,
+        spread: SpreadAngle,
+    ) -> Result<VbapGains, UncoveredDirection> {
+        let sources = if self.set.is_planar() { 2 } else { RING };
+        let mut power = [0.0; MAX_CHANNELS];
+        for k in 0..sources {
+            let gains = self.unit_gains(virtual_source(direction, spread, k, sources))?;
+            for (sum, g) in power.iter_mut().zip(gains) {
+                *sum += g * g;
+            }
+        }
+        let mut gains = [0.0; MAX_CHANNELS];
+        for (g, sum) in gains.iter_mut().zip(power) {
+            *g = <f64 as Real>::sqrt(sum / sources as f64);
+        }
         Ok(VbapGains {
             gains,
             len: self.set.len(),
         })
     }
+}
+
+/// The virtual sources of a spread source on a layout with height: the circle round the source is
+/// cut into this many.
+pub const RING: usize = 8;
+
+/// The angle of the virtual sources of a spread source from its direction, in degrees, `0..=180`.
+///
+/// 0 is a point source; a larger angle pans the source over directions further from it. See
+/// [`SpeakerLayout::mdap_gains`].
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_spatial::SpreadAngle;
+///
+/// assert_eq!(SpreadAngle::POINT.get(), 0.0);
+/// assert_eq!(SpreadAngle::new(-1.0), None);
+/// assert_eq!(SpreadAngle::new(181.0), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.0, max = 180.0, neutral = 0.0))]
+pub struct SpreadAngle(f64);
+
+impl SpreadAngle {
+    /// A point source, 0 degrees.
+    pub const POINT: SpreadAngle = SpreadAngle::MIN;
+}
+
+/// Virtual source `k` of `sources` round `direction`: the source's unit vector turned `spread` away,
+/// in the direction that leaves it at angle `phi = 2 pi k / sources` from the bearing to the left (the
+/// tangent along the horizon), toward up. A planar layout has two, `phi` 0 and `pi`: the bearings to
+/// the left and to the right.
+fn virtual_source(
+    direction: Direction,
+    spread: SpreadAngle,
+    k: usize,
+    sources: usize,
+) -> Direction {
+    let angle = spread.get().to_radians();
+    if angle == 0.0 || !direction.azimuth.get().is_finite() {
+        // No offset, or no direction to offset from: the solve names the direction asked for.
+        return direction;
+    }
+    let p = unit_vector(direction);
+    let (azimuth, elevation) = (
+        direction.azimuth.to_radians().get(),
+        direction.elevation.to_radians().get(),
+    );
+    let (sin, cos) = (<f64 as Real>::sin, <f64 as Real>::cos);
+    // The tangents at `p`: to the left along the horizon, and up.
+    let left = [-sin(azimuth), cos(azimuth), 0.0];
+    let up = [
+        -sin(elevation) * cos(azimuth),
+        -sin(elevation) * sin(azimuth),
+        cos(elevation),
+    ];
+    let phi = if sources == 2 {
+        // The bearings to the left and the right.
+        core::f64::consts::PI * k as f64
+    } else {
+        core::f64::consts::TAU * k as f64 / sources as f64
+    };
+    let mut v = [0.0; 3];
+    for i in 0..3 {
+        v[i] = cos(angle) * p[i] + sin(angle) * (cos(phi) * left[i] + sin(phi) * up[i]);
+    }
+    debug_assert!((dot(v, v) - 1.0).abs() < 1e-9);
+    Direction::new(
+        Azimuth::new(<f64 as Real>::atan2(v[1], v[0]).to_degrees()),
+        Elevation::clamped(libm::asin(v[2].clamp(-1.0, 1.0)).to_degrees()),
+    )
 }
 
 /// The gain of each speaker of a layout for one source direction, at unit power: `Σ g² = 1`, with at
