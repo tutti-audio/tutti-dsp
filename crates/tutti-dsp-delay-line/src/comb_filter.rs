@@ -52,6 +52,10 @@ impl CombForm {
 /// lowpass-feedback comb. Without a [damping](Self::retarget_damping) it passes everything and the
 /// comb is the plain one. A feedforward comb has no loop to filter, so its damping is ignored.
 ///
+/// A feedback comb can be [frozen](Self::set_frozen): its loop then runs at gain exactly one with no
+/// damping, so what it holds goes round for ever. The coefficient is clamped to
+/// [`Feedback::MAX_STABLE`] ([`CombForm::clamp`]) and a freeze is the only way past it.
+///
 /// A feedback comb carries a NaN or an infinity round its loop until it is reset.
 /// [`process`](Self::process) resets after a slice that wrote one; a caller of
 /// [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block. A feedforward
@@ -85,6 +89,8 @@ pub struct CombFilter<F> {
     core: LoopLine<F>,
     damping: OnePole<F>,
     store: OnePoleState<F>,
+    /// Whether the loop is frozen: gain one, no damping.
+    frozen: bool,
 }
 
 impl<F: Real> CombFilter<F> {
@@ -98,6 +104,7 @@ impl<F: Real> CombFilter<F> {
             core: LoopLine::new(delay, form.clamp(gain).get()),
             damping: OnePole::INSTANT,
             store: OnePoleState::ZERO,
+            frozen: false,
         }
     }
 
@@ -118,6 +125,46 @@ impl<F: Real> CombFilter<F> {
     /// none). A feedforward comb has no loop filter, so it changes nothing for it.
     pub fn retarget_damping(&mut self, damping: OnePole<F>) {
         self.damping = damping;
+    }
+
+    /// Freezes the loop of a feedback comb or thaws it. A frozen loop runs at gain exactly one and
+    /// with no damping, a lossless loop that repeats what it holds for ever (the freeze mode of
+    /// Jezar's Freeverb: every comb's feedback one and damping zero, and the input muted, which is
+    /// the caller's, as the comb's input is the caller's). It is the only way to a gain past
+    /// [`Feedback::MAX_STABLE`]. The coefficient and the damping that [`retarget`](Self::retarget)
+    /// and [`retarget_damping`](Self::retarget_damping) take while frozen are kept and apply when it
+    /// thaws, and the loop filter's state follows the signal while frozen, so the thaw starts from
+    /// it. A frozen comb's [`tail`](Self::tail) is [`Tail::Unbounded`]. A feedforward comb has no
+    /// loop, so a freeze changes nothing for it.
+    ///
+    /// # Examples
+    ///
+    /// A frozen comb of 4 frames repeats an impulse for ever, at the gain it was built with or not:
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{CombFilter, CombForm};
+    /// use tutti_units::Bipolar;
+    ///
+    /// let mut comb = CombFilter::<f32>::new(
+    ///     CombForm::Feedback,
+    ///     NonZeroUsize::new(4).unwrap(),
+    ///     Bipolar::new(0.5).unwrap(),
+    /// );
+    /// comb.set_frozen(true);
+    /// let mut y = [0.0f32; 13];
+    /// y[0] = 1.0;
+    /// comb.process(&mut y);
+    /// assert_eq!((y[4], y[8], y[12]), (1.0, 1.0, 1.0));
+    /// ```
+    pub fn set_frozen(&mut self, frozen: bool) {
+        self.frozen = frozen;
+    }
+
+    /// Whether the loop is frozen: what [`set_frozen`](Self::set_frozen) was given.
+    #[must_use]
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
     }
 
     /// Silences the comb: the line, and the loop filter's state. The coefficient and the damping
@@ -189,7 +236,12 @@ impl<F: Real> CombFilter<F> {
                 x + gain * old
             }
             CombForm::Feedback => {
-                let loop_out = self.damping.step(&mut self.store, old);
+                let (gain, damping) = if self.frozen {
+                    (F::ONE, OnePole::INSTANT)
+                } else {
+                    (gain, self.damping)
+                };
+                let loop_out = damping.step(&mut self.store, old);
                 self.core.push(x + gain * loop_out);
                 old
             }
@@ -225,11 +277,13 @@ impl<F: Real> CombFilter<F> {
     /// trips to the floor at the coefficient it is aimed at, each as long as the loop (the delay
     /// plus the group delay of its damping at DC, `ceil(p / (1 - p))` frames for a pole `p`) and
     /// the two frames a read spreads an echo over. The damping lowers the level of every trip but
-    /// smears it in time, so it lengthens the ring-out where its pole is close to one.
+    /// smears it in time, so it lengthens the ring-out where its pole is close to one. A frozen
+    /// feedback comb never stops: [`Tail::Unbounded`].
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay().get())),
+            CombForm::Feedback if self.frozen => Tail::Unbounded,
             CombForm::Feedback => {
                 Tail::Finite(echo_train(self.loop_frames(), self.core.gain.into()))
             }

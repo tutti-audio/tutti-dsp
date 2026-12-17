@@ -432,3 +432,136 @@ fn asking_tail_at_leaves_the_render_unchanged() {
     };
     assert_eq!(moving(true), moving(false));
 }
+
+/// A frozen Freeverb keeps the energy of what was in its combs: a burst goes in, the reverb is frozen
+/// with the input muted, and the energy of each of 100 windows of 16384 frames is within 7% of the mean
+/// window's whatever the room and the damping were (a room of 0.3 and damping 1 would lose 60 dB in the
+/// first windows), and the last ten windows' energy is within 3% of the first ten's, which a loop gain of
+/// 0.9999 would break. The bound on a window is above the FDN's because the eight combs' periods (1116 to
+/// 1617 frames) do not divide the window, so the cross terms between combs move the energy a few percent
+/// from window to window, and the all-passes after them are not unit-magnitude.
+#[test]
+fn a_frozen_reverb_keeps_its_energy_whatever_the_room_and_damping_were() {
+    let mut reverb = at_target::<f64>(RATE, &controls(0.3, 1.0));
+    run(&mut reverb, &noise(2_000, 5), 500);
+    reverb.set_frozen(true);
+    reverb.jump_to_target();
+    assert!(reverb.is_frozen());
+    let window = 16_384;
+    let (left, right) = run(&mut reverb, &vec![0.0; 100 * window], 4_096);
+    let energy = |k: usize| -> f64 {
+        [&left, &right]
+            .iter()
+            .flat_map(|c| &c[k * window..(k + 1) * window])
+            .map(|y| y * y)
+            .sum()
+    };
+    let mean = (0..100).map(energy).sum::<f64>() / 100.0;
+    assert!(mean > 1e-6, "the frozen loop sounds: {mean}");
+    for k in 0..100 {
+        assert!(
+            (energy(k) / mean - 1.0).abs() < 0.07,
+            "window {k}: {}",
+            energy(k) / mean
+        );
+    }
+    let ten = |from: usize| (from..from + 10).map(energy).sum::<f64>();
+    assert!(
+        (ten(90) / ten(0) - 1.0).abs() < 0.03,
+        "{}",
+        ten(90) / ten(0)
+    );
+}
+
+/// While frozen the input is muted (noise fed in after the freeze leaves the output as it was without
+/// it, bit for bit), and a thaw restores the controls kept: the room taken while frozen is in force
+/// after, and the input is heard again.
+#[test]
+fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_the_controls_kept() {
+    let burst = noise(1_000, 2);
+    let more = noise(8_000, 3);
+    let prepare = || {
+        let mut r = at_target::<f64>(RATE, &controls(0.5, 0.5));
+        run(&mut r, &burst, 500);
+        r.set_frozen(true);
+        r.jump_to_target();
+        r
+    };
+    assert_eq!(
+        run(&mut prepare(), &more, 500),
+        run(&mut prepare(), &vec![0.0; more.len()], 500)
+    );
+    let mut r = prepare();
+    r.retarget(&controls(0.2, 0.9));
+    assert_eq!(r.tail(), Tail::Unbounded, "still frozen");
+    assert_eq!(r.tail_at(&controls(0.2, 0.9)), Tail::Unbounded);
+    // The network is that of the controls taken, not the frozen loop.
+    assert_eq!(
+        r.network(),
+        at_target::<f64>(RATE, &controls(0.2, 0.9)).network()
+    );
+    r.set_frozen(false);
+    assert!(!r.is_frozen());
+    r.jump_to_target();
+    let thawed = at_target::<f64>(RATE, &controls(0.2, 0.9));
+    assert_eq!(r.tail(), thawed.tail());
+    // The loop decays at the room taken while frozen: 60 dB down inside the tail it states.
+    let ring = thawed.tail().samples().unwrap().get();
+    let (left, _) = run(&mut r, &vec![0.0; 2 * ring], 4_096);
+    let energy = |from: usize, to: usize| -> f64 { left[from..to].iter().map(|y| y * y).sum() };
+    assert!(energy(ring, 2 * ring) < 1e-6 * energy(0, 8_000));
+    // The input is heard again.
+    r.reset();
+    let (heard, _) = run(&mut r, &impulse(2_000), 500);
+    assert!(heard.iter().any(|&y| y != 0.0));
+}
+
+/// A freeze ramps in 20 ms and no sooner: right after the call the input is still passing at nearly
+/// its gain, and after 20 ms it is muted.
+#[test]
+fn the_freeze_moves_on_a_twenty_millisecond_ramp() {
+    let mut r = at_target::<f64>(RATE, &controls(0.5, 0.5));
+    r.set_frozen(true);
+    let ones = vec![1.0; 2_000];
+    let (left, _) = run(&mut r, &ones, 100);
+    // The shortest comb's first echo is at 1116 frames, carrying the input gain at frame 0.
+    assert!(left[1116] > 0.9 * 0.015, "{}", left[1116]);
+    r.jump_to_target();
+    r.reset();
+    let (left, _) = run(&mut r, &ones, 100);
+    assert!(left.iter().all(|&y| y == 0.0));
+}
+
+/// The freeze takes 20 ms, then holds. Frozen with no jump, the loop gain climbs to one over 882 frames
+/// and the loop lets go some of its energy meanwhile, so a later window holds less than a freeze that
+/// jumped; the input is muted by the end of the ramp, so noise fed after it changes nothing, bit for bit;
+/// and the energy afterwards is constant.
+#[test]
+fn a_freeze_that_ramps_lets_go_energy_while_it_climbs_and_then_keeps_the_rest() {
+    let prepare = |jump: bool| {
+        let mut r = at_target::<f64>(RATE, &controls(0.5, 0.5));
+        run(&mut r, &noise(3_000, 4), 500);
+        r.set_frozen(true);
+        if jump {
+            r.jump_to_target();
+        }
+        r
+    };
+    let window =
+        |y: &[f64], from: usize| -> f64 { y[from..from + 8_192].iter().map(|v| v * v).sum() };
+    let silence = vec![0.0; 40_000];
+    let (jumped, _) = run(&mut prepare(true), &silence, 1_000);
+    let (ramped, _) = run(&mut prepare(false), &silence, 1_000);
+    assert!(
+        window(&ramped, 4_000) < 0.98 * window(&jumped, 4_000),
+        "{} against {}",
+        window(&ramped, 4_000),
+        window(&jumped, 4_000)
+    );
+    let (early, late) = (window(&ramped, 4_000), window(&ramped, 24_000));
+    assert!((late / early - 1.0).abs() < 0.1, "{}", late / early);
+    // Input after the ramp (882 frames) is muted.
+    let mut more = silence.clone();
+    more[1_500..].copy_from_slice(&noise(38_500, 6));
+    assert_eq!(run(&mut prepare(false), &more, 1_000).0, ramped);
+}

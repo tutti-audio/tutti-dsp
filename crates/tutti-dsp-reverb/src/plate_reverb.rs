@@ -492,7 +492,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
     /// Freezes the plate or thaws it: a frozen plate has the decay gain `c` at one and no damping,
     /// so the tank is a lossless loop of all-passes and delays, and the input is muted: what is in the
     /// tank goes round for ever (the freeze mode of Jezar's Freeverb: room size 1, damping 0 and the
-    /// input gain 0; from memory, its source was not read, and Dattorro's paper has no freeze). The
+    /// input gain 0, as its `revmodel.cpp` sets them; Dattorro's paper has no freeze). The
     /// controls [`retarget`](Self::retarget) takes while frozen are kept and apply when it thaws.
     /// The gain, the damping and the input's gain move on 20 ms ramps;
     /// [`jump_to_target`](Self::jump_to_target) rests them now. A frozen plate's

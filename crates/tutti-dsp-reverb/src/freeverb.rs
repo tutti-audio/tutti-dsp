@@ -94,6 +94,9 @@ impl Default for FreeverbControls {
 /// combs are independent, [`Matrix::Identity`]) and four all-passes ([`network`](Self::network)): the
 /// decay and the tail of the reverb are what that value says.
 ///
+/// [`set_frozen`](Self::set_frozen) is the original's freeze mode: every comb's loop gain one and
+/// damping zero, and the input muted, so what the combs hold goes round for ever.
+///
 /// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// # Examples
@@ -127,6 +130,12 @@ pub struct Freeverb<F> {
     /// The comb loop gain and the damping pole, stepped once a chunk.
     feedback: Ramp<F>,
     damp: Ramp<F>,
+    /// The controls last taken.
+    taken: FreeverbControls,
+    /// Whether the reverb is frozen: the loop gain one, no damping and the input muted.
+    frozen: bool,
+    /// The gain of the input, one, or zero while frozen, stepped once a chunk.
+    gate: Ramp<F>,
     chunks: Chunks,
 }
 
@@ -169,6 +178,9 @@ impl<F: Float + Lerp> Freeverb<F> {
             all_passes: [all_pass_left, all_pass_right],
             feedback: Ramp::new(F::from_unit(start.feedback())).steps(steps),
             damp: Ramp::new(F::from_unit(start.damping())).steps(steps),
+            taken: start,
+            frozen: false,
+            gate: Ramp::new(F::ONE).steps(steps),
             chunks: Chunks::new(),
         };
         reverb.set_combs();
@@ -179,19 +191,63 @@ impl<F: Float + Lerp> Freeverb<F> {
     /// from where it is over 20 ms. A control that is already at its target is left as it is, so a
     /// value sent every block does not stretch the ramp.
     pub fn retarget(&mut self, controls: &FreeverbControls) {
-        let (feedback, damp) = (
-            F::from_unit(controls.feedback()),
-            F::from_unit(controls.damping()),
-        );
-        self.feedback.retarget(feedback);
-        self.damp.retarget(damp);
+        self.taken = *controls;
+        self.aim();
     }
 
-    /// Moves both controls to their targets immediately, skipping the transition. Call it after the
-    /// first `retarget` so the reverb starts at its settings.
+    /// Freezes the reverb or thaws it, as the original's freeze mode does (Jezar's `revmodel.cpp`,
+    /// `update`: `if (mode >= freezemode) { roomsize1 = 1; damp1 = 0; gain = muted; }`, with `muted`
+    /// zero): every comb's loop gain is one and its damping zero, and the input is muted, so what the
+    /// combs hold goes round for ever. The controls [`retarget`](Self::retarget) takes while frozen
+    /// are kept and apply when it thaws. The loop gain, the damping and the input's gain move on
+    /// 20 ms ramps (the original steps them at once); [`jump_to_target`](Self::jump_to_target) rests
+    /// them now. A frozen reverb's [`tail`](Self::tail) is [`Tail::Unbounded`].
+    ///
+    /// The combs are [frozen](CombFilter::set_frozen) once the ramps reach the loop gain one; until
+    /// then the loop gain is the ramp's, at most [`Feedback::MAX_STABLE`]. The all-passes that follow
+    /// the combs are not unit-magnitude, so the output's energy is constant only as an average over
+    /// many comb periods.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::Freeverb;
+    /// use tutti_units::{SampleRate, Tail};
+    ///
+    /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// reverb.set_frozen(true);
+    /// assert!(reverb.is_frozen());
+    /// assert_eq!(reverb.tail(), Tail::Unbounded);
+    /// ```
+    pub fn set_frozen(&mut self, frozen: bool) {
+        self.frozen = frozen;
+        self.aim();
+    }
+
+    /// Whether the reverb is frozen: what [`set_frozen`](Self::set_frozen) was given.
+    #[must_use]
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+
+    /// Aims the ramps at the controls last taken, or at the frozen loop and the muted input.
+    fn aim(&mut self) {
+        let (feedback, damp, gate) = if self.frozen {
+            (1.0, 0.0, 0.0)
+        } else {
+            (self.taken.feedback().get(), self.taken.damping().get(), 1.0)
+        };
+        self.feedback.retarget(F::from_design(feedback));
+        self.damp.retarget(F::from_design(damp));
+        self.gate.retarget(F::from_design(gate));
+    }
+
+    /// Moves the controls, the freeze and the input's gain to their targets immediately, skipping
+    /// the transition. Call it after the first `retarget` so the reverb starts at its settings.
     pub fn jump_to_target(&mut self) {
         self.feedback.jump_to_target();
         self.damp.jump_to_target();
+        self.gate.jump_to_target();
         self.set_combs();
     }
 
@@ -207,14 +263,17 @@ impl<F: Float + Lerp> Freeverb<F> {
         self.chunks.reset();
     }
 
-    /// Sets every comb to the ramps' present loop gain and damping.
+    /// Sets every comb to the ramps' present loop gain and damping, and freezes them once the loop
+    /// gain the ramps carry has reached one.
     fn set_combs(&mut self) {
         let gain = Bipolar::clamped(self.feedback.now().into());
         // Freeverb's pole is a decay: `s = old + d (s - old)`, so the designed `d` rounds once.
         let damping = OnePole::Decay(self.damp.now());
+        let frozen = self.frozen && !self.feedback.is_moving();
         for comb in self.combs.iter_mut().flatten() {
             comb.retarget(gain);
             comb.retarget_damping(damping);
+            comb.set_frozen(frozen);
         }
     }
 
@@ -226,7 +285,7 @@ impl<F: Float + Lerp> Freeverb<F> {
 
     /// Returns how long it rings after its input stops, until it is
     /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down. The result may be longer than the true ring-out
-    /// but never shorter.
+    /// but never shorter. A frozen reverb never stops: [`Tail::Unbounded`].
     ///
     /// It is [`tail_at`](Self::tail_at) of the room and the damping it was last given or those it is
     /// leaving, whichever are larger: the longest comb's echo train and the all-passes' echo trains in
@@ -249,6 +308,9 @@ impl<F: Float + Lerp> Freeverb<F> {
     /// ```
     #[must_use]
     pub fn tail(&self) -> Tail {
+        if self.frozen {
+            return Tail::Unbounded;
+        }
         let room = self.feedback.target().max(self.feedback.now());
         let damp = self.damp.target().max(self.damp.now());
         self.ring(room.into(), damp.into())
@@ -274,6 +336,9 @@ impl<F: Float + Lerp> Freeverb<F> {
     /// ```
     #[must_use]
     pub fn tail_at(&self, controls: &FreeverbControls) -> Tail {
+        if self.frozen {
+            return Tail::Unbounded;
+        }
         let through = |x: f64| -> f64 { F::from_design(x).into() };
         self.ring(
             through(controls.feedback().get()),
@@ -301,14 +366,15 @@ impl<F: Float + Lerp> Freeverb<F> {
         Tail::Finite(chain.fold(echo_train(longest, loop_gain), |sum, t| sum + t))
     }
 
-    /// The reverb as a [`Network`], at the controls it was last given: the longer, right channel's
+    /// The reverb as a [`Network`], at the controls it was last given (not the frozen loop, whose gain
+    /// of one a [`PerTripDecay`] cannot state): the longer, right channel's
     /// eight combs through the identity (each with its gain and damping pole as an [`Absorption`])
     /// and its four all-passes. Allocates, so it is not for a real-time audio callback.
     #[must_use]
     pub fn network(&self) -> Network {
-        let gain = PerTripDecay::clamped(self.feedback.target().into());
+        let gain = PerTripDecay::clamped(self.taken.feedback().get());
         // The damping pole is `damp * 0.4`, in `0..=0.4`.
-        let pole = Pole::new(self.damp.target().into()).unwrap_or(Pole::ZERO);
+        let pole = Pole::new(self.taken.damping().get()).unwrap_or(Pole::ZERO);
         let absorption = Absorption::new(gain, pole);
         let lines = self.combs[1]
             .iter()
@@ -340,19 +406,20 @@ impl<F: Float + Lerp> Freeverb<F> {
     /// processed then.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
         block.check_output(ChannelCount::STEREO)?;
-        let scale =
+        let scale: F =
             F::from_design(Self::FIXED_GAIN.get() / block.input().channels().count().max(1) as f64);
         let mut chunks = self.chunks;
         chunks.each(block, |starts, _, run| {
             if starts {
                 self.feedback.advance(Samples::new(1));
                 self.damp.advance(Samples::new(1));
+                self.gate.advance(Samples::new(1));
                 self.set_combs();
             }
             let frames = run.frames().get();
             let (input, mut output) = run.split();
             let mut x = [F::ZERO; CHUNK];
-            mix_down(&input, scale, &mut x[..frames]);
+            mix_down(&input, scale * self.gate.now(), &mut x[..frames]);
             for side in 0..2 {
                 let mut wet = [F::ZERO; CHUNK];
                 for comb in &mut self.combs[side] {

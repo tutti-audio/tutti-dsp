@@ -482,3 +482,43 @@ fn tick_at_is_the_filter_of_the_delay_it_reads() {
         }
     }
 }
+
+/// A frozen feedback comb is the lossless loop: an impulse comes back at every multiple of `D` with
+/// amplitude exactly one, at any gain and damping it was given, and a thaw restores the gain and the
+/// damping kept (the loop then decays at `g` a trip).
+#[test]
+fn a_frozen_feedback_comb_recirculates_at_gain_one_and_a_thaw_restores_the_loop() {
+    let d = 7;
+    let mut comb = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(0.3));
+    comb.retarget_damping(OnePole::Decay(0.5));
+    comb.set_frozen(true);
+    assert!(comb.is_frozen());
+    comb.retarget(bipolar(0.4));
+    let mut y = impulse::<f64>(1_000 * d + 1);
+    comb.process(&mut y);
+    for k in 1..=1_000 {
+        assert_eq!(y[k * d], 1.0, "echo {k}");
+    }
+    assert_eq!(comb.tail(), Tail::Unbounded);
+    // Thawed, the gain taken while frozen (0.4) is in force and the loop is undamped by the thaw's own
+    // state: a fresh loop at 0.4 with the same damping has the same echoes.
+    comb.set_frozen(false);
+    assert!(!comb.is_frozen());
+    assert!(matches!(comb.tail(), Tail::Finite(_)));
+    comb.reset();
+    let mut fresh = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(0.4));
+    fresh.retarget_damping(OnePole::Decay(0.5));
+    let h = response(comb, 40 * d);
+    assert_eq!(h, response(fresh, 40 * d));
+}
+
+/// A freeze is a feedback comb's only way past `MAX_STABLE`: a frozen feedforward comb is the plain
+/// one, and an unfrozen feedback comb stays clamped.
+#[test]
+fn only_a_frozen_feedback_comb_passes_the_stable_gain() {
+    let mut ff = CombFilter::<f64>::new(CombForm::Feedforward, nz(5), bipolar(0.5));
+    ff.set_frozen(true);
+    assert_eq!(response(ff, 10)[5], 0.5);
+    let h = comb(CombForm::Feedback, 3, 1.0, 301);
+    assert!((h[300] - Feedback::MAX_STABLE.get().powi(99)).abs() < 1e-12);
+}
