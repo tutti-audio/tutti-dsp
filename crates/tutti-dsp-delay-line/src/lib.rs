@@ -12,7 +12,8 @@
 //! the processor was built with, and `jump_to_target` skips the ramp.
 //!
 //! - [`DelayLine`] stores the last frames of a signal and reads any of them back, at a whole or
-//!   fractional delay, as an [`InterpolationMode`] says. Delay 0 is the frame pushed last, and
+//!   fractional delay, as an [`InterpolationMode`] says (nearest, linear, cubic Hermite, or a
+//!   Lagrange polynomial of a [`LagrangeOrder`]). Delay 0 is the frame pushed last, and
 //!   its capacity is fixed when it is built.
 //! - [`CombFilter`] is a comb ([`CombForm`]) and [`AllPassFilter`] a Schroeder all-pass
 //!   ([`AllPassForm`]) on one line: the loop `v[n] = x[n] + g v[n - D]` that their outputs are read
@@ -97,6 +98,7 @@ mod comb_filter;
 mod delay;
 mod delay_time;
 mod feedback_pair;
+mod lagrange_order;
 mod layout;
 mod line;
 mod loop_line;
@@ -115,6 +117,7 @@ pub use comb_filter::{CombFilter, CombForm};
 pub use delay::{Delay, DelaySignals};
 pub use delay_time::DelayTime;
 pub use feedback_pair::stable_pair;
+pub use lagrange_order::LagrangeOrder;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};
 pub use notes::{NoteTimes, NoteTimesError};

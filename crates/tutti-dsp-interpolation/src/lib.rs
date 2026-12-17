@@ -9,7 +9,8 @@
 //! ramp takes: a number of steps, or as many as keep its speed under a limit.
 //!
 //! [`lerp()`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
-//! at a fractional position. Where a type parameter `F` appears it is `f32` or `f64`.
+//! at a fractional position, and [`lagrange`] is the weights of the polynomial through any number
+//! of them. Where a type parameter `F` appears it is `f32` or `f64`.
 //!
 //! [`FrameProgress`] counts a move of a possibly fractional number of frames from 0 to 1, where a
 //! [`Ramp`] takes a whole number of steps.
@@ -43,6 +44,7 @@
 
 mod fade;
 mod hermite;
+mod lagrange;
 mod lerp;
 mod progress;
 mod ramp;
@@ -50,6 +52,7 @@ mod windowed_sinc;
 
 pub use fade::FadeLaw;
 pub use hermite::cubic_hermite;
+pub use lagrange::lagrange;
 pub use lerp::{Lerp, lerp};
 pub use progress::FrameProgress;
 pub use ramp::{Ramp, RampBlock, Steps};

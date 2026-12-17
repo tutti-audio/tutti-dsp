@@ -8,10 +8,18 @@ fn fraction_of(at: ReadPosition) -> f64 {
     (at.get() & 0xffff_ffff) as f64 / ReadPosition::COUNTS_PER_FRAME
 }
 
-const MODES: [InterpolationMode; 3] = [
+/// The order `n` Lagrange read.
+fn lagrange_mode(n: u8) -> InterpolationMode {
+    InterpolationMode::Lagrange(LagrangeOrder::new(n).unwrap())
+}
+
+const MODES: [InterpolationMode; 6] = [
     InterpolationMode::Nearest,
     InterpolationMode::Linear,
     InterpolationMode::CubicHermite,
+    InterpolationMode::Lagrange(LagrangeOrder::MIN),
+    InterpolationMode::Lagrange(LagrangeOrder::MID),
+    InterpolationMode::Lagrange(LagrangeOrder::MAX),
 ];
 
 /// An integer delay is exact: an impulse pushed at frame `k` is read at delay `d` on frame
@@ -465,5 +473,120 @@ fn a_non_finite_add_is_remembered_until_reset() {
         assert!(!line.is_finite(), "{bad}");
         line.reset();
         assert!(line.is_finite());
+    }
+}
+
+/// The value at `n` of the degree-`d` polynomial `sum_i c_i n^i` with small coefficients.
+fn poly(d: usize, n: f64) -> f64 {
+    let c = [0.7, -0.4, 0.25, -0.125, 0.0625, -0.03, 0.015, -0.007];
+    c[..=d].iter().rev().fold(0.0, |acc, &ci| acc * n + ci)
+}
+
+/// An order `N` Lagrange read returns a degree-`N` polynomial signal at any delay: the frame
+/// `K - 1 - d` of the signal, for delays across the line, at the newest frame (where the nodes
+/// shift off-centre) and at the capacity, for every order (Smith, "Lagrange Interpolation": the
+/// polynomial through the `N + 1` frames is unique).
+#[test]
+fn a_lagrange_read_returns_a_polynomial_of_its_degree_at_any_delay() {
+    const K: usize = 40;
+    const CAP: usize = 30;
+    for order in 1..=7u8 {
+        let degree = usize::from(order);
+        let mut line = DelayLine::<f64>::new(Samples::new(CAP));
+        for n in 0..K {
+            line.push(poly(degree, n as f64 / 8.0));
+        }
+        let mode = lagrange_mode(order);
+        for step in 0..=(CAP * 8) {
+            let d = step as f64 / 8.0 + 0.013;
+            if d > CAP as f64 {
+                break;
+            }
+            let want = poly(degree, (K as f64 - 1.0 - d) / 8.0);
+            let got = line.read(pos(d), mode);
+            assert!(
+                (got - want).abs() < 1e-8 * want.abs().max(1.0),
+                "order {order}, delay {d}: {got} vs {want}"
+            );
+        }
+    }
+}
+
+/// A polynomial one degree above the order is not read exactly: the error of the order 3 read of
+/// `n^4` between the middle two frames at half a frame is `prod (x - k)` over the nodes
+/// `0..3` at `x = 1.5`: `1.5 * 0.5 * -0.5 * -1.5 = 0.5625`.
+#[test]
+fn a_lagrange_read_of_a_polynomial_one_degree_up_misses_by_the_remainder() {
+    let mut line = DelayLine::<f64>::new(Samples::new(8));
+    for n in 0..12 {
+        line.push(f64::from(n).powi(4));
+    }
+    // Delay 4.5 is frame `11 - 4.5 = 6.5`; its nodes are the frames 5, 6, 7, 8.
+    let got = line.read(pos(4.5), lagrange_mode(3));
+    let want = 6.5f64.powi(4) - 0.5625;
+    assert!((got - want).abs() < 1e-9, "{got} vs {want}");
+}
+
+/// Order 1 is the linear read, to rounding, and a whole delay is the stored frame whatever its
+/// neighbours hold, as for every mode (a NaN neighbour does not reach it).
+#[test]
+fn a_first_order_lagrange_read_is_the_linear_read() {
+    let mut line = DelayLine::<f64>::new(Samples::new(8));
+    for n in 0..11 {
+        line.push(f64::from(n * n));
+    }
+    for step in 0..=56 {
+        let at = pos(f64::from(step) / 8.0);
+        let (a, b) = (
+            line.read(at, InterpolationMode::Linear),
+            line.read(at, lagrange_mode(1)),
+        );
+        assert!((a - b).abs() < 1e-12, "{at:?}: {a} vs {b}");
+    }
+}
+
+/// An odd-order read centres its nodes on the delay: order 3 at delay 4.5 reads the frames
+/// 3, 4, 5, 6 back, so a spike at 6 back moves the result and one at 7 back does not.
+#[test]
+fn an_odd_order_read_is_centred_on_the_delay() {
+    for (spike, moves) in [(3, true), (6, true), (2, false), (7, false)] {
+        let mut line = DelayLine::<f64>::new(Samples::new(12));
+        for n in 0..12 {
+            line.push(if n == 11 - spike { 1.0 } else { 0.0 });
+        }
+        let got = line.read(pos(4.5), lagrange_mode(3));
+        assert_eq!(got != 0.0, moves, "spike {spike} back: {got}");
+    }
+}
+
+/// The largest order at a delay that reaches the end of the line reads only frames the buffer
+/// holds: the read at the capacity and just under it, on a line of 1 frame (the nodes then start
+/// at the newest frame and reach 8 frames).
+#[test]
+fn a_lagrange_read_near_both_ends_of_a_short_line_stays_in_the_buffer() {
+    for cap in [1usize, 2, 5] {
+        let mut line = DelayLine::<f64>::new(Samples::new(cap));
+        for n in 0..20 {
+            line.push(f64::from(n));
+        }
+        for step in 0..=(cap * 4) {
+            let d = step as f64 / 4.0 + 0.01;
+            let got = line.read(pos(d.min(cap as f64)), lagrange_mode(7));
+            assert!(got.is_finite());
+        }
+    }
+}
+
+/// An even-order read starts its nodes at the delay's whole frame: order 2 at delay 4.5 reads
+/// the frames 4, 5, 6 back, so a spike at 6 back moves the result and one at 3 back does not.
+#[test]
+fn an_even_order_read_starts_its_nodes_at_the_whole_frame() {
+    for (spike, moves) in [(4, true), (6, true), (3, false), (7, false)] {
+        let mut line = DelayLine::<f64>::new(Samples::new(12));
+        for n in 0..12 {
+            line.push(if n == 11 - spike { 1.0 } else { 0.0 });
+        }
+        let got = line.read(pos(4.5), lagrange_mode(2));
+        assert_eq!(got != 0.0, moves, "spike {spike} back: {got}");
     }
 }

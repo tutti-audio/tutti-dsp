@@ -2,7 +2,7 @@
 //! allocating.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_dsp_interpolation::{Lerp, Ramp, Steps, WindowedSinc, cubic_hermite, lerp};
+use tutti_dsp_interpolation::{Lerp, Ramp, Steps, WindowedSinc, cubic_hermite, lagrange, lerp};
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{ReadPosition, SampleRate, Samples, Seconds};
 
@@ -31,7 +31,9 @@ fn the_interpolation_runs_without_allocating() {
     assert_no_alloc(|| {
         for i in 0..1000 {
             let t = (i % 100) as f32 / 100.0;
-            sum += lerp(0.0, 1.0, t) + cubic_hermite(0.0, 1.0, 2.0, 3.0, t);
+            sum += lerp(0.0, 1.0, t)
+                + cubic_hermite(0.0, 1.0, 2.0, 3.0, t)
+                + lagrange::<f32, 8>(t + 3.0)[2];
         }
     });
     assert!(sum > 0.0);

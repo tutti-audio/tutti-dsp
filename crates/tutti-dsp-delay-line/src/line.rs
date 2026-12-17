@@ -2,12 +2,16 @@
 
 use alloc::boxed::Box;
 use alloc::vec;
-use tutti_dsp_interpolation::{cubic_hermite, lerp};
+use tutti_dsp_interpolation::{cubic_hermite, lagrange, lerp};
 use tutti_units::{ReadPosition, Real, Samples};
 
+use crate::LagrangeOrder;
+
 /// The frames the buffer holds past the longest delay: the taps an interpolating read reaches
-/// beyond a delay at the end of the line (a linear read one, a cubic read two).
-const SPARE: usize = 3;
+/// beyond a delay at the end of the line (a linear read one, a cubic read two, and a Lagrange read
+/// of the highest order near the newest frame, whose nodes are that order plus one frames from
+/// the newest).
+const SPARE: usize = LagrangeOrder::MAX_FRAMES;
 
 /// Half a frame, the step that rounds a position to its nearest whole frame.
 const HALF: ReadPosition = ReadPosition::new(1 << (ReadPosition::FRACTION_BITS - 1));
@@ -16,7 +20,7 @@ const HALF: ReadPosition = ReadPosition::new(1 << (ReadPosition::FRACTION_BITS -
 ///
 /// After Julius O. Smith, *Physical Audio Signal Processing*, "Delay-Line Interpolation". A delay
 /// that is swept lands between frames, and how the gap is filled sets how clean a chorus sounds.
-/// At a whole delay all three modes return the same frame.
+/// At a whole delay every mode returns the same frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum InterpolationMode {
@@ -32,6 +36,19 @@ pub enum InterpolationMode {
     /// delay ([`cubic_hermite`]). It keeps the high frequencies that
     /// [`Linear`](Self::Linear) loses, for four reads a sample in place of two.
     CubicHermite,
+    /// The Lagrange polynomial of the order given, through the order plus one frames around the
+    /// delay ([`lagrange`]): a delay-centred read for an odd order, which reproduces every
+    /// polynomial of that degree exactly (Julius O. Smith, *Physical Audio Signal Processing*,
+    /// "Lagrange Interpolation"). Its magnitude is 1 at DC and falls with frequency, less so the
+    /// higher the order.
+    ///
+    /// The nodes are the `order + 1` frames from `floor(delay) - (order - 1) / 2` (an integer
+    /// division), so an odd order has the delay between the middle two nodes and an even order
+    /// has it in the interval one before the middle node: the integer part of the delay never
+    /// jumps within the interval it is read in, which a rounded centre would do. A delay near
+    /// the newest frame has fewer frames before it than the centre wants, so the nodes start at
+    /// the newest frame and the delay is read off-centre, at the same degree.
+    Lagrange(LagrangeOrder),
 }
 
 impl InterpolationMode {
@@ -40,6 +57,7 @@ impl InterpolationMode {
     pub(crate) const fn spread(self) -> usize {
         match self {
             Self::CubicHermite => 1,
+            Self::Lagrange(order) => order.spread(),
             Self::Nearest | Self::Linear => 0,
         }
     }
@@ -98,7 +116,7 @@ pub const MAX_CAPACITY: Samples = Samples::new(1 << 24);
 impl<F: Real> DelayLine<F> {
     /// A silent line that holds delays from 0 to `capacity` frames, saturated to
     /// [`MAX_CAPACITY`]: [`capacity`](Self::capacity) reports what it holds.
-    /// Allocates `capacity + 3` words, so call it when setting up and not from a real-time audio
+    /// Allocates `capacity + 8` words, so call it when setting up and not from a real-time audio
     /// callback.
     #[must_use]
     pub fn new(capacity: Samples) -> Self {
@@ -217,7 +235,38 @@ impl<F: Real> DelayLine<F> {
                 let y0 = self.tap(whole.saturating_sub(1));
                 cubic_hermite(y0, y1, self.tap(whole + 1), self.tap(whole + 2), fraction)
             }
+            InterpolationMode::Lagrange(order) => {
+                let whole = delay.frames().get();
+                let fraction = F::from_fraction_bits(delay.fraction_bits());
+                if fraction == F::ZERO {
+                    return self.tap(whole);
+                }
+                // The first node, and the offset of the delay from it.
+                let first = whole.saturating_sub(order.reach());
+                let x = F::lit((whole - first) as f64) + fraction;
+                match order.get() {
+                    1 => self.lagrange_read::<2>(first, x),
+                    2 => self.lagrange_read::<3>(first, x),
+                    3 => self.lagrange_read::<4>(first, x),
+                    4 => self.lagrange_read::<5>(first, x),
+                    5 => self.lagrange_read::<6>(first, x),
+                    6 => self.lagrange_read::<7>(first, x),
+                    _ => self.lagrange_read::<8>(first, x),
+                }
+            }
         }
+    }
+
+    /// The Lagrange polynomial through the `M` frames from `first` back, read at `x` frames from
+    /// the first.
+    #[inline]
+    fn lagrange_read<const M: usize>(&self, first: usize, x: F) -> F {
+        let weights = lagrange::<F, M>(x);
+        let mut sum = F::ZERO;
+        for (k, weight) in weights.into_iter().enumerate() {
+            sum += weight * self.tap(first + k);
+        }
+        sum
     }
 
     /// Reads the frame `delay` whole frames back, with no interpolation. A `delay` past the
