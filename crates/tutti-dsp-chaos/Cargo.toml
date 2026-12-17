@@ -1,0 +1,25 @@
+[package]
+name = "tutti-dsp-chaos"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Chaos generators: the logistic and Henon maps iterated once per sample, and the Lorenz and Rossler flows integrated by fourth-order Runge-Kutta, with range-checked parameters"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "chaos", "lorenz", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Real`, the `f32` or `f64` the generators run in, and the `Unit` derive of the range-checked parameters.
+tutti-units.workspace = true
+
+[dev-dependencies]
+# `check_range_contract`, the edge test of every range-checked parameter.
+tutti-test-support.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
