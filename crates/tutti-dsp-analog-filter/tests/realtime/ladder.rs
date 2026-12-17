@@ -3,7 +3,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_ladder::{
+use tutti_dsp_analog_filter::{
     Ladder, LadderCoefficients, LadderControls, LadderSaturation, LadderState, LadderType,
 };
 use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
@@ -127,7 +127,7 @@ fn the_remaining_methods_run_without_allocating() {
 
 #[test]
 fn a_diode_ladder_runs_without_allocating() {
-    use tutti_dsp_ladder::{
+    use tutti_dsp_analog_filter::{
         DiodeLadderCoefficients, DiodeLadderControls, DiodeLadderState, DiodeSaturation,
     };
     use tutti_dsp_section::Filter;

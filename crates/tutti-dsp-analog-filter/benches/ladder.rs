@@ -5,7 +5,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_ladder::{
+use tutti_dsp_analog_filter::{
     Ladder, LadderCoefficients, LadderControls, LadderSaturation, LadderState, LadderType,
 };
 use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};

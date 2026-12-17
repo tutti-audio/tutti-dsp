@@ -35,9 +35,9 @@ pub enum LadderType {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_ladder::LadderSaturation;
+/// use tutti_dsp_analog_filter::LadderSaturation;
 ///
-/// # use tutti_dsp_ladder::{LadderCoefficients, LadderControls, LadderState, LadderType};
+/// # use tutti_dsp_analog_filter::{LadderCoefficients, LadderControls, LadderState, LadderType};
 /// # use tutti_units::{Drive, Hz, Resonance, SampleRate};
 /// let rate = SampleRate::HZ_48000;
 /// let mut controls = LadderControls {
@@ -85,7 +85,7 @@ pub enum LadderSaturation {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_ladder::{LadderControls, LadderSaturation, LadderType};
+/// use tutti_dsp_analog_filter::{LadderControls, LadderSaturation, LadderType};
 /// use tutti_units::{Drive, Hz, Resonance};
 ///
 /// let controls = LadderControls {

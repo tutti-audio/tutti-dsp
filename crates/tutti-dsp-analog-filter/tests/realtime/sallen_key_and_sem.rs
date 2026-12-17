@@ -1,13 +1,13 @@
-//! The two-pole filters process, retarget, reset and report their tails without allocating, through a
+//! The Sallen-Key and SEM filters process, retarget, reset and report their tails without allocating, through a
 //! NaN too; a voice's `tick` and its design allocate nothing.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_section::Filter;
-use tutti_dsp_two_pole::{
+use tutti_dsp_analog_filter::{
     SallenKeyCoefficients, SallenKeyControls, SallenKeyMode, SallenKeySaturation, SallenKeyState,
     SemCoefficients, SemControls, SemOutput, SemSaturation, SemState,
 };
+use tutti_dsp_section::Filter;
 use tutti_units::{Drive, Hz, Mix, Normalized, Resonance, SampleRate, Samples};
 
 const FRAMES: usize = 64;

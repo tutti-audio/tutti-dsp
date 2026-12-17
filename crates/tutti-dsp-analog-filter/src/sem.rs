@@ -45,7 +45,7 @@ pub enum SemSaturation {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_two_pole::{SemControls, SemOutput, SemSaturation};
+/// use tutti_dsp_analog_filter::{SemControls, SemOutput, SemSaturation};
 /// use tutti_units::{Drive, Hz, Mix, Resonance};
 ///
 /// let controls = SemControls {
@@ -113,7 +113,7 @@ impl<F: Real> SemState<F> {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_two_pole::{SemCoefficients, SemControls, SemOutput, SemSaturation};
+/// use tutti_dsp_analog_filter::{SemCoefficients, SemControls, SemOutput, SemSaturation};
 /// use tutti_units::{Drive, Hz, Mix, Resonance, SampleRate};
 ///
 /// let controls = SemControls {

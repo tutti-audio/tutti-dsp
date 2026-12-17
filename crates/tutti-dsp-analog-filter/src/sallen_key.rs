@@ -54,7 +54,7 @@ pub enum SallenKeySaturation {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_two_pole::{SallenKeyControls, SallenKeyMode, SallenKeySaturation};
+/// use tutti_dsp_analog_filter::{SallenKeyControls, SallenKeyMode, SallenKeySaturation};
 /// use tutti_units::{Drive, Hz, Normalized, Resonance};
 ///
 /// let controls = SallenKeyControls {
@@ -122,7 +122,7 @@ impl<F: Real> SallenKeyState<F> {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_two_pole::{SallenKeyCoefficients, SallenKeyControls, SallenKeyMode, SallenKeySaturation};
+/// use tutti_dsp_analog_filter::{SallenKeyCoefficients, SallenKeyControls, SallenKeyMode, SallenKeySaturation};
 /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
 ///
 /// let controls = SallenKeyControls {

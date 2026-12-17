@@ -40,7 +40,7 @@ pub enum DiodeSaturation {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_ladder::{DiodeLadderControls, DiodeSaturation};
+/// use tutti_dsp_analog_filter::{DiodeLadderControls, DiodeSaturation};
 /// use tutti_units::{Drive, Hz, Resonance};
 ///
 /// let controls = DiodeLadderControls {
@@ -106,7 +106,7 @@ impl<F: Real> DiodeLadderState<F> {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_ladder::{DiodeLadderControls, DiodeLadderCoefficients, DiodeLadderState, DiodeSaturation};
+/// use tutti_dsp_analog_filter::{DiodeLadderControls, DiodeLadderCoefficients, DiodeLadderState, DiodeSaturation};
 /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
 ///
 /// let controls = DiodeLadderControls {

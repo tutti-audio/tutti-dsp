@@ -38,7 +38,7 @@ use crate::{LadderCoefficients, LadderControls};
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_ladder::{Ladder, LadderControls, LadderSaturation, LadderType};
+/// use tutti_dsp_analog_filter::{Ladder, LadderControls, LadderSaturation, LadderType};
 /// use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
 ///
 /// let controls = LadderControls {
@@ -147,7 +147,7 @@ impl<F: Real + Lerp> Ladder<F> {
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
-    /// use tutti_dsp_ladder::{Ladder, LadderControls, LadderSaturation, LadderType};
+    /// use tutti_dsp_analog_filter::{Ladder, LadderControls, LadderSaturation, LadderType};
     /// use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
     ///
     /// let controls = |cutoff: f64| LadderControls {

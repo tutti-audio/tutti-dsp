@@ -1,13 +1,13 @@
 [package]
-name = "tutti-dsp-ladder"
+name = "tutti-dsp-analog-filter"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "The Moog and diode ladder filters, after Zavalishin: four trapezoidal one-pole stages in a zero-delay feedback loop, linear or saturated at the loop input or at every stage, with the 12 and 24 dB low-pass and high-pass taps"
+description = "Zero-delay-feedback models of analog filter circuits, after Zavalishin: the Moog and diode ladders, the Sallen-Key filter and the state-variable filter of the Oberheim SEM, each linear or with its saturator solved within the frame"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "filter", "moog", "no_std"]
+keywords = ["audio", "dsp", "filter", "analog", "no_std"]
 categories = ["multimedia::audio", "no-std"]
 exclude.workspace = true
 
@@ -15,8 +15,8 @@ exclude.workspace = true
 workspace = true
 
 [dependencies]
-# `Hz`, `Resonance`, `Drive`, `SampleRate`, `Samples`, `Db`, `Tail` and `Real`: the controls and answers
-# of a ladder and the float math it is generic over.
+# `Hz`, `Resonance`, `Drive`, `Normalized`, `Mix`, `SampleRate`, `Samples`, `Db`, `Tail` and `Real`: the
+# controls and answers of a filter and the float math it is generic over.
 tutti-units.workspace = true
 # `ChannelCount`, `Block`, `BlockMismatch` and `Float`: what a ladder processes and refuses.
 tutti-buffers.workspace = true
@@ -26,8 +26,8 @@ tutti-dsp-interpolation.workspace = true
 # a channel a NaN reached; `DesignError`, the refusal of a cutoff; `prewarp`, the cutoff's
 # prewarped gain; `tail_at` and `ring_out`, the tail of a design.
 tutti-dsp-section.workspace = true
-# `Curve::Tanh`, the saturator, and `newton` and `NEWTON_CAP`, the capped solve of the per-stage
-# loop.
+# `Curve::Tanh`, the saturator, and `newton` and `NEWTON_CAP`, the capped solve of a filter's
+# implicit loop (the ladders' per-stage loop, the scalar equation of the Sallen-Key and SEM filters).
 tutti-dsp-nonlinear.workspace = true
 # `Complex64`, the value of a frequency response and of a pole: it is in the public signature.
 num-complex.workspace = true
@@ -35,8 +35,10 @@ num-complex.workspace = true
 [dev-dependencies]
 # `TAIL_FLOOR`, the level the tests measure a tail to.
 tutti-dsp-lti.workspace = true
-# The sine, the DTFT and the tail-cover check the tests share.
+# The sine, the DTFT, the Radau reference and the tail-cover check the tests share.
 tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type.
+tutti-test-support.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The per-sample benches.

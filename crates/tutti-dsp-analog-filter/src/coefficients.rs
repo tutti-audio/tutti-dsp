@@ -45,7 +45,7 @@ impl<F: Real> LadderState<F> {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_ladder::{LadderCoefficients, LadderControls, LadderSaturation, LadderState, LadderType};
+/// use tutti_dsp_analog_filter::{LadderCoefficients, LadderControls, LadderSaturation, LadderState, LadderType};
 /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
 ///
 /// let controls = LadderControls {
