@@ -10,8 +10,11 @@
 //! origin.
 //!
 //! [`mdap_gains`](SpeakerLayout::mdap_gains) spreads a source over several directions around its own
-//! (Pulkki, "Uniform spreading of amplitude panned virtual sources", 1999).
+//! (Pulkki, "Uniform spreading of amplitude panned virtual sources", 1999); a virtual source outside
+//! the speakers' bases is panned over imaginary speakers whose gains are dropped, as in all-round
+//! ambisonic decoding.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use tutti_buffers::{MAX_CHANNELS, SoundSystem};
@@ -59,8 +62,9 @@ impl From<DirectionSetError> for LayoutError {
 }
 
 /// The speakers of a layout, at most [`MAX_CHANNELS`] (16), and the pairs or triplets (*bases*) a
-/// source is panned between. Built before audio processing starts; [`gains`](Self::gains) allocates
-/// nothing.
+/// source is panned between. Built before audio processing starts, which also closes a layout that
+/// does not surround the listener with imaginary speakers for [`mdap_gains`](Self::mdap_gains);
+/// [`gains`](Self::gains) and `mdap_gains` allocate nothing.
 ///
 /// A layout whose speakers all lie in one plane through the listener (a horizontal ring) is cut into
 /// *pairs* of neighbours and a source is panned by its direction in that plane (a source above a
@@ -84,6 +88,10 @@ impl From<DirectionSetError> for LayoutError {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpeakerLayout {
     set: DirectionSet,
+    /// The layout closed by imaginary speakers over the whole sphere, when the speakers do not
+    /// surround the listener: what [`mdap_gains`](Self::mdap_gains) pans a virtual source outside the
+    /// speakers' own bases over.
+    closed: Option<Box<SpeakerLayout>>,
 }
 
 impl TryFrom<SoundSystem> for SpeakerLayout {
@@ -114,8 +122,21 @@ impl SpeakerLayout {
     ///
     /// [`LayoutError`] for no speaker, more than 16, two in one direction, or all on one line.
     pub fn new(directions: &[Direction]) -> Result<Self, LayoutError> {
+        let mut layout = Self::open(directions)?;
+        let added = imaginary(&layout, &coverage());
+        if !added.is_empty() {
+            let all: Vec<Direction> = directions.iter().chain(&added).copied().collect();
+            // A layout of the most speakers has no room for an imaginary one, and stays open.
+            layout.closed = Self::open(&all).ok().map(Box::new);
+        }
+        Ok(layout)
+    }
+
+    /// A layout of speakers at `directions`, with no imaginary speakers.
+    fn open(directions: &[Direction]) -> Result<Self, LayoutError> {
         Ok(Self {
             set: DirectionSet::with_limit(directions, MAX_CHANNELS)?,
+            closed: None,
         })
     }
 
@@ -200,11 +221,22 @@ impl SpeakerLayout {
     /// otherwise. A layout and a direction that mirror each other about the vertical plane through
     /// the front give gains that mirror each other.
     ///
+    /// **Imaginary speakers.** A virtual source that no pair or triplet of the layout contains (a
+    /// source near the edge of a stereo pair, a source on the horizon of a bed with height and nothing
+    /// below) is panned as [`AmbisonicDecoder::allrad`](crate::AmbisonicDecoder::allrad) pans its
+    /// virtual speakers: the layout is closed by imaginary speakers when it is built, the virtual
+    /// source is panned over the real and imaginary speakers together, and the imaginary speakers'
+    /// gains are dropped. The energy of a virtual source where no speaker exists goes nowhere; it is
+    /// not moved to the nearest speaker. So the summed power is exactly 1 only where every virtual
+    /// source lies in the speakers' own bases, and below 1 near the edge of the layout. A virtual
+    /// source the speakers' own bases contain is panned by them alone, as [`gains`](Self::gains) pans
+    /// it, so a spread of 0 is always `gains`. A layout of the most speakers has no room for an
+    /// imaginary one, and a virtual source outside it is dropped likewise.
+    ///
     /// # Errors
     ///
-    /// [`UncoveredDirection`] naming the virtual direction (not `direction`, unless the spread is 0)
-    /// that no pair or triplet contains: the spread of a source at the edge of the layout is
-    /// refused, not clipped.
+    /// [`UncoveredDirection`] naming `direction` when no pair or triplet of the layout contains the
+    /// source itself, whatever the spread, or when it has no direction.
     ///
     /// # Examples
     ///
@@ -229,11 +261,24 @@ impl SpeakerLayout {
         direction: Direction,
         spread: SpreadAngle,
     ) -> Result<VbapGains, UncoveredDirection> {
+        // The direction asked for must be in the layout: the spread never hides a source that is out.
+        self.unit_gains(direction)?;
         let sources = if self.set.is_planar() { 2 } else { RING };
         let mut power = [0.0; MAX_CHANNELS];
         for k in 0..sources {
-            let gains = self.unit_gains(virtual_source(direction, spread, k, sources))?;
-            for (sum, g) in power.iter_mut().zip(gains) {
+            let v = virtual_source(direction, spread, k, sources);
+            // A virtual source the speakers' own bases hold is panned by `gains`; one outside them is
+            // panned over the layout closed by imaginary speakers, whose gains are dropped as AllRAD
+            // drops them. One that not even the closed layout holds adds nothing.
+            let gains = self.unit_gains(v).ok().or_else(|| {
+                self.closed
+                    .as_ref()
+                    .and_then(|closed| closed.unit_gains(v).ok())
+            });
+            let Some(gains) = gains else {
+                continue;
+            };
+            for (sum, g) in power.iter_mut().zip(gains).take(self.set.len()) {
                 *sum += g * g;
             }
         }
@@ -246,6 +291,131 @@ impl SpeakerLayout {
             len: self.set.len(),
         })
     }
+
+    /// The layout closed over `probes`: this layout's speakers, then the imaginary speakers
+    /// ([`imaginary`]) that put every probe in a pair or triplet. It is this layout when none are
+    /// needed. The imaginary speakers' gains are the ones past [`len`](Self::len); a caller that wants
+    /// the real speakers' alone drops them. Allocates.
+    pub(crate) fn closed_over(&self, probes: &[Direction]) -> Self {
+        let added = imaginary(self, probes);
+        if added.is_empty() {
+            return self.clone();
+        }
+        let all: Vec<Direction> = self.directions().iter().chain(&added).copied().collect();
+        Self::open(&all).unwrap_or_else(|_| self.clone())
+    }
+}
+
+/// The most imaginary speakers that close a layout: a zenith, a nadir and two more is more than any
+/// layout needs.
+const MAX_IMAGINARY: usize = 4;
+
+/// The direction of a vector.
+fn direction_of(v: [f64; 3]) -> Direction {
+    Direction::new(
+        Azimuth::new(<f64 as Real>::atan2(v[1], v[0]).to_degrees()),
+        Elevation::clamped(libm::asin(v[2].clamp(-1.0, 1.0)).to_degrees()),
+    )
+}
+
+/// The directions an imaginary speaker may take: the six axes (zenith, nadir, then the horizon's
+/// four) and the eight diagonals of a cube; for a layout on one plane, twelve directions of the plane
+/// 30 degrees apart.
+fn candidates(layout: &SpeakerLayout) -> Vec<Direction> {
+    if let Some([e1, e2]) = layout.plane() {
+        return (0..12)
+            .map(|k| {
+                let angle = f64::from(k) * core::f64::consts::TAU / 12.0;
+                let (s, c) = (<f64 as Real>::sin(angle), <f64 as Real>::cos(angle));
+                direction_of([
+                    c * e1[0] + s * e2[0],
+                    c * e1[1] + s * e2[1],
+                    c * e1[2] + s * e2[2],
+                ])
+            })
+            .collect();
+    }
+    let mut vectors = alloc::vec![
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    let diagonal = 1.0 / <f64 as Real>::sqrt(3.0);
+    for z in [diagonal, -diagonal] {
+        for x in [diagonal, -diagonal] {
+            for y in [diagonal, -diagonal] {
+                vectors.push([x, y, z]);
+            }
+        }
+    }
+    vectors.into_iter().map(direction_of).collect()
+}
+
+/// The directions a layout is closed over, for [`SpeakerLayout::mdap_gains`]: a 10 degree grid of the
+/// sphere from 80 degrees below to 80 above the horizon, so that what is covered of it is covered but
+/// for a sliver. The poles are not in it: a direction perpendicular to the plane of a planar layout
+/// has no bearing and no pair holds it.
+fn coverage() -> Vec<Direction> {
+    let mut probes = Vec::new();
+    for elevation in -8..=8 {
+        for azimuth in 0..36 {
+            probes.push(Direction::new(
+                Azimuth::new(f64::from(azimuth) * 10.0 - 180.0),
+                Elevation::clamped(f64::from(elevation) * 10.0),
+            ));
+        }
+    }
+    probes
+}
+
+/// The imaginary speakers that close `layout`'s triangulation over the `probes`: none when every
+/// probe lies in a pair or triplet; otherwise, one at a time, the candidate farthest
+/// from the speakers so far (the least cosine to the nearest), until all are covered, [`MAX_IMAGINARY`]
+/// are in, or the layout is as wide as [`MAX_CHANNELS`].
+pub(crate) fn imaginary(layout: &SpeakerLayout, probes: &[Direction]) -> Vec<Direction> {
+    let covered = |layout: &SpeakerLayout| {
+        probes
+            .iter()
+            .all(|&direction| layout.gains(direction).is_ok())
+    };
+    let candidates = candidates(layout);
+    let mut closed = layout.clone();
+    let mut added = Vec::new();
+    while !covered(&closed) && added.len() < MAX_IMAGINARY {
+        let nearest = |candidate: &Direction| {
+            let c = unit_vector(*candidate);
+            closed
+                .directions()
+                .iter()
+                .map(|&d| {
+                    let v = unit_vector(d);
+                    v[0] * c[0] + v[1] * c[1] + v[2] * c[2]
+                })
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let Some(farthest) = candidates
+            .iter()
+            .min_by(|a, b| nearest(a).total_cmp(&nearest(b)))
+            .copied()
+        else {
+            break;
+        };
+        let all: Vec<Direction> = closed
+            .directions()
+            .iter()
+            .copied()
+            .chain([farthest])
+            .collect();
+        match SpeakerLayout::open(&all) {
+            Ok(wider) => closed = wider,
+            Err(_) => break,
+        }
+        added.push(farthest);
+    }
+    added
 }
 
 /// The virtual sources of a spread source on a layout with height: the circle round the source is

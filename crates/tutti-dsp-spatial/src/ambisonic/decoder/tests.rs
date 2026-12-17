@@ -3,6 +3,8 @@ use tutti_dsp_fixtures::noise;
 
 use super::*;
 use crate::ambisonic::{AmbisonicEncoder, Harmonics};
+use crate::direction_set::unit_vector;
+use crate::speaker_layout::imaginary;
 use tutti_dsp_fixtures::render;
 use tutti_units::Samples;
 
@@ -247,7 +249,7 @@ fn energy_vector(layout: &SpeakerLayout, g: &[f64]) -> ([f64; 3], f64) {
 /// closed by speakers of its own plane.
 #[test]
 fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
-    let probes = reference_quadrature();
+    let probes: Vec<Direction> = reference_quadrature().iter().map(|&(d, _)| d).collect();
     for closed in [cube(), octahedron(), icosahedron()] {
         assert!(imaginary(&closed, &probes).is_empty());
     }
@@ -274,7 +276,7 @@ fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
     assert!(added.iter().all(|d| unit_vector(*d)[2].abs() < 1e-12));
     let all: Vec<Direction> = stereo.directions().iter().chain(&added).copied().collect();
     let closed = SpeakerLayout::new(&all).unwrap();
-    assert!(probes.iter().all(|&(d, _)| closed.gains(d).is_ok()));
+    assert!(probes.iter().all(|&d| closed.gains(d).is_ok()));
 }
 
 /// The 4 x 16 product rule of the decoder, derived here and not read from it: the Gauss-Legendre

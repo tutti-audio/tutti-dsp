@@ -431,15 +431,116 @@ fn the_virtual_sources_ring_the_source_at_the_spread() {
     assert!((right.azimuth.get() - 13.0).abs() < 1e-9 && right.elevation.get().abs() < 1e-9);
 }
 
-/// A virtual source outside the layout's coverage refuses the spread and names that direction: a
-/// source at 28 degrees spread by 5 on a pair at plus and minus 30 has one at 33.
+/// The direction a caller asks for must be in the layout, spread or not: a source at 40 degrees on a
+/// pair at plus and minus 30 is refused by name, and so is one with no direction.
 #[test]
-fn a_spread_that_leaves_the_layout_is_refused_by_name() {
+fn a_source_outside_the_layout_is_refused_by_name_at_any_spread() {
     let stereo = ring(&[30.0, -30.0]);
-    assert!(stereo.mdap_gains(at(28.0, 0.0), SpreadAngle::POINT).is_ok());
-    let err = stereo.mdap_gains(at(28.0, 0.0), spread(5.0)).unwrap_err();
-    assert!((err.direction.azimuth.get() - 33.0).abs() < 1e-9, "{err:?}");
+    for degrees in [0.0, 5.0, 60.0] {
+        let err = stereo
+            .mdap_gains(at(40.0, 0.0), spread(degrees))
+            .unwrap_err();
+        assert!((err.direction.azimuth.get() - 40.0).abs() < 1e-9, "{err:?}");
+    }
     assert!(stereo.mdap_gains(at(f64::NAN, 0.0), spread(5.0)).is_err());
+}
+
+/// **Where the spread leaves the speakers, the energy is dropped.** A source at 28 degrees on a pair at
+/// plus and minus 30, spread by 5, has one virtual source at 23, inside, and one at 33, outside. The
+/// layout is closed by an imaginary speaker behind (the farthest from the pair, 180 degrees), the
+/// outside source is panned over the three speakers and the imaginary gain is dropped, so the squares
+/// of the gains sum to less than one: the outside source's energy on the imaginary speaker is gone.
+#[test]
+fn a_spread_past_the_edge_drops_the_energy_on_the_imaginary_speaker() {
+    let stereo = ring(&[30.0, -30.0]);
+    let closed = ring(&[30.0, -30.0, 180.0]);
+    let inside = stereo.gains(at(23.0, 0.0)).unwrap();
+    let outside = closed.gains(at(33.0, 0.0)).unwrap();
+    assert!(
+        outside.as_slice()[2] > 0.0,
+        "the imaginary speaker takes part"
+    );
+    let want: Vec<f64> = (0..2)
+        .map(|i| {
+            let (a, b) = (inside.as_slice()[i], outside.as_slice()[i]);
+            ((a * a + b * b) / 2.0).sqrt()
+        })
+        .collect();
+    let got = stereo.mdap_gains(at(28.0, 0.0), spread(5.0)).unwrap();
+    assert_eq!(got.as_slice().len(), 2);
+    for (g, w) in got.as_slice().iter().zip(&want) {
+        assert!((g - w).abs() < 1e-12, "{g} {w}");
+    }
+    let p = power(&got);
+    assert!(p < 1.0 - 1e-3 && p > 0.5, "{p}");
+}
+
+/// A 7.1.4 bed has nothing below the horizon, so a horizon source spread over the circle round it was
+/// refused. It is panned now: the gains are the real speakers' alone (their count, none for a nadir
+/// speaker the layout does not have), mirror each other for a frontal source, are the panning over
+/// the bed with a nadir speaker whose gain is dropped, and carry less than unit power, because the
+/// virtual sources below the horizon send some of their energy to that speaker.
+#[test]
+fn a_horizon_source_spread_over_a_bed_with_height_drops_what_goes_below() {
+    let system = tutti_buffers::SoundSystem::Surround714;
+    let bed = SpeakerLayout::try_from(system).unwrap();
+    let spread30 = spread(30.0);
+    let gains = bed.mdap_gains(at(0.0, 0.0), spread30).unwrap();
+    assert_eq!(gains.as_slice().len(), bed.len());
+
+    // Left/right symmetry: a speaker at azimuth `a` and the one at `-a` share a gain.
+    for (i, a) in bed.directions().iter().enumerate() {
+        let mirror = bed
+            .directions()
+            .iter()
+            .position(|b| {
+                (b.azimuth.get() + a.azimuth.get()).abs() < 1e-9
+                    && (b.elevation.get() - a.elevation.get()).abs() < 1e-9
+            })
+            .unwrap();
+        assert!(
+            (gains.as_slice()[i] - gains.as_slice()[mirror]).abs() < 1e-12,
+            "speaker {i} and {mirror}"
+        );
+    }
+
+    // The bed with an imaginary speaker at the nadir, each virtual source panned over it, its gain
+    // dropped.
+    let mut all: Vec<Direction> = bed.directions().to_vec();
+    all.push(at(0.0, -90.0));
+    let closed = SpeakerLayout::new(&all).unwrap();
+    let mut sums = vec![0.0; bed.len()];
+    for k in 0..RING {
+        let v = virtual_source(at(0.0, 0.0), spread30, k, RING);
+        let g = closed.gains(v).unwrap();
+        for (sum, g) in sums.iter_mut().zip(g.as_slice()) {
+            *sum += g * g;
+        }
+    }
+    for (g, sum) in gains.as_slice().iter().zip(&sums) {
+        assert!((g - (sum / RING as f64).sqrt()).abs() < 1e-12, "{g} {sum}");
+    }
+    let p = power(&gains);
+    assert!(p < 1.0 - 1e-3 && p > 0.5, "{p}");
+}
+
+/// **The power is at most one, and one where the whole circle is covered.** On a 7.1.4 bed, over a
+/// grid of covered sources and several spreads: never above one; and a source high enough that its
+/// circle of virtual sources stays above the horizon has exactly one.
+#[test]
+fn a_spread_over_a_bed_has_at_most_unit_power_and_unit_power_where_covered() {
+    let bed = SpeakerLayout::try_from(tutti_buffers::SoundSystem::Surround714).unwrap();
+    for direction in grid() {
+        for degrees in [10.0, 30.0, 60.0] {
+            if let Ok(gains) = bed.mdap_gains(direction, spread(degrees)) {
+                assert!(power(&gains) <= 1.0 + 1e-12, "{direction:?} {degrees}");
+            }
+        }
+    }
+    for azimuth in [-170.0, -90.0, -30.0, 0.0, 45.0, 120.0] {
+        let gains = bed.mdap_gains(at(azimuth, 70.0), spread(20.0)).unwrap();
+        assert!((power(&gains) - 1.0).abs() < 1e-12, "{azimuth}");
+    }
 }
 
 #[test]

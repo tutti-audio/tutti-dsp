@@ -15,7 +15,8 @@
 //!   between, and [`gains`](SpeakerLayout::gains) gives the [`VbapGains`] that pan a source to a
 //!   direction (vector base amplitude panning), or, with a [`SpreadAngle`],
 //!   [`mdap_gains`](SpeakerLayout::mdap_gains) spread over virtual sources round it (multiple-direction
-//!   amplitude panning).
+//!   amplitude panning); a virtual source outside the speakers' bases is panned over imaginary
+//!   speakers whose gains are dropped, as in [`AmbisonicDecoder::allrad`].
 //! - [`DbapLayout`] pans a source at a [`Position`] to speakers at positions by their distances
 //!   (distance-based amplitude panning), with a [`Rolloff`] in decibels per doubling of distance and
 //!   a spatial blur: no hull, every speaker sounding.
