@@ -269,12 +269,6 @@ fn shapes_and_configs_are_checked() {
 #[test]
 fn the_settings_refuse_what_they_cannot_hold() {
     check_range_contract(&RangeContract {
-        new: PositiveHz::new,
-        get: PositiveHz::get,
-        valid: &[1e-3, 1.0, 440.0, 1e12],
-        invalid: &[0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
-    });
-    check_range_contract(&RangeContract {
         new: HarmonicCount::new,
         get: HarmonicCount::get,
         valid: &[1, 4, 16],

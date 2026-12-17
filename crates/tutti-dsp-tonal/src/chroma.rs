@@ -29,7 +29,7 @@
 //! in partials is a few cents off, which only matters near the quarter-tone ambiguity.
 
 use libm::{atan2, cos, exp, log, log2, sin};
-use tutti_dsp_analysis::{local_maxima, parabolic_peak};
+use tutti_dsp_analysis::{PositiveHz, local_maxima, parabolic_peak};
 use tutti_music::Note;
 use tutti_spectrum::{Bin, ColumnCount, GridError, PitchClass, Spectrum, SpectrumMut};
 use tutti_units::{Amplitude, Cents, Db, Hz, Real, Unit};
@@ -37,19 +37,6 @@ use tutti_units::{Amplitude, Cents, Db, Hz, Real, Unit};
 /// The smallest positive magnitude, standing in for an empty neighbour bin before its logarithm
 /// is taken.
 const TINY: f64 = 1e-30;
-
-/// A frequency above zero and finite: the edge of a band or the width of a bin.
-#[derive(Clone, Copy, Debug, PartialEq, Unit)]
-#[unit(range(what = "finite and above zero", valid = |raw| raw > 0.0 && raw < f64::INFINITY))]
-pub struct PositiveHz(f64);
-
-impl PositiveHz {
-    /// This frequency as [`Hz`].
-    #[must_use]
-    pub fn hz(self) -> Hz {
-        Hz::new(self.0)
-    }
-}
 
 /// How many partials a peak may be, itself included: `1..=16`. 1 folds a peak to its own class
 /// only.

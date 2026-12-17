@@ -31,10 +31,12 @@ pub use chord::{
     ChordConfig, ChordError, ChordTemplates, SelfTransition, Sharpness, decode_chords,
 };
 pub use chroma::{
-    ChromaConfig, ChromaError, ChromaFolder, HarmonicCount, HarmonicDecay, PeakFloor, PositiveHz,
+    ChromaConfig, ChromaError, ChromaFolder, HarmonicCount, HarmonicDecay, PeakFloor,
     TuningEstimate,
 };
 pub use key::{KeyError, KeyEstimate, KeyProfile, estimate_key, mean_chroma};
+/// The frequency type of [`ChromaConfig`]'s band edges and [`ChromaFolder::new`]'s bin width.
+pub use tutti_dsp_analysis::PositiveHz;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
