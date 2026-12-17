@@ -33,7 +33,7 @@ use alloc::vec::Vec;
 use tutti_dsp_analysis::{StickyTransition, viterbi};
 use tutti_music::{Chord, PitchClass, PitchClassSet};
 use tutti_spectrum::{GridView, PitchClass as Class, Spectrum};
-use tutti_units::{Normalized, Real};
+use tutti_units::{Normalized, Real, Unit};
 
 /// The score of "no chord" in a frame with pitch: between the 0.816 of a bare fifth and the 0.87
 /// of a triad with a third at 0.15 of the others, and clear of the 0.577 of a single pitch
@@ -64,12 +64,6 @@ pub enum ChordError {
         /// The length given.
         found: usize,
     },
-    /// The self-transition is not in `(0, 1)`.
-    #[error("the self-transition {0} is not within (0, 1)")]
-    SelfTransition(f64),
-    /// The sharpness is not in `(0, 100]`.
-    #[error("the sharpness {0} is not within (0, 100]")]
-    Sharpness(f64),
     /// A chroma value is NaN or infinite.
     #[error("the chromagram holds a NaN or an infinity")]
     NonFiniteInput,
@@ -215,16 +209,26 @@ impl Default for ChordTemplates {
     }
 }
 
+/// The probability of staying in a chord from one frame to the next: `0.001..=0.999`, 0.9 by
+/// default. The even share `1 / states` leaves each frame to its own best state.
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.001, max = 0.999, neutral = 0.9))]
+pub struct SelfTransition(f64);
+
+/// How strongly a frame's similarity weighs against the transition prior: `0.01..=100`, 8 by
+/// default. The Viterbi scores are summed over every frame, so the upper bound keeps their sum
+/// within what `f64` resolves.
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.01, max = 100.0, neutral = 8.0))]
+pub struct Sharpness(f64);
+
 /// What [`decode_chords`] smooths with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChordConfig {
-    /// The probability of staying in a state from one frame to the next: within `(0, 1)`. The
-    /// even share `1 / states` leaves each frame to its own best state.
-    pub self_transition: Normalized,
-    /// How strongly a frame's similarity weighs against the transition prior: within
-    /// `(0, 100]`. The Viterbi scores are summed over every frame, so the upper bound keeps
-    /// their sum within what `f64` resolves.
-    pub sharpness: f64,
+    /// The probability of staying in a state from one frame to the next.
+    pub self_transition: SelfTransition,
+    /// How strongly a frame's similarity weighs against the transition prior.
+    pub sharpness: Sharpness,
 }
 
 impl Default for ChordConfig {
@@ -232,8 +236,8 @@ impl Default for ChordConfig {
     /// three frames to be kept.
     fn default() -> Self {
         Self {
-            self_transition: Normalized::clamped(0.9),
-            sharpness: 8.0,
+            self_transition: SelfTransition::NEUTRAL,
+            sharpness: Sharpness::NEUTRAL,
         }
     }
 }
@@ -273,7 +277,6 @@ impl Default for ChordConfig {
 ///
 /// # Errors
 ///
-/// [`ChordError::SelfTransition`] or [`ChordError::Sharpness`] for a config out of range,
 /// [`ChordError::NonFiniteInput`] for a NaN or an infinity in the chromagram, and
 /// [`ChordError::NegativeInput`] for a negative value. Nothing is decoded then.
 pub fn decode_chords<F: Real>(
@@ -282,12 +285,7 @@ pub fn decode_chords<F: Real>(
     config: ChordConfig,
 ) -> Result<Vec<Option<Chord>>, ChordError> {
     let p = config.self_transition.get();
-    if !(p > 0.0 && p < 1.0) {
-        return Err(ChordError::SelfTransition(p));
-    }
-    if !(config.sharpness > 0.0 && config.sharpness <= 100.0) {
-        return Err(ChordError::Sharpness(config.sharpness));
-    }
+    let sharpness = config.sharpness.get();
     if chromagram.as_slice().iter().any(|v| !v.is_finite()) {
         return Err(ChordError::NonFiniteInput);
     }
@@ -304,7 +302,7 @@ pub fn decode_chords<F: Real>(
             let frame = chromagram.row(tutti_spectrum::FrameIndex::new(t));
             // The row is `states` long, so the scores cannot be refused.
             let _ = templates.scores(frame, row);
-            row.iter_mut().for_each(|s| *s *= config.sharpness);
+            row.iter_mut().for_each(|s| *s *= sharpness);
         },
     );
     Ok(path

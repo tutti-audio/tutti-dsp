@@ -1161,6 +1161,7 @@ dependencies = [
  "tutti-dsp-analysis",
  "tutti-music",
  "tutti-spectrum",
+ "tutti-test-support",
  "tutti-units",
 ]
 

@@ -1,5 +1,6 @@
 use super::*;
 use tutti_spectrum::{ColumnCount, Grid};
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 fn triads() -> ChordTemplates {
     ChordTemplates::triads()
@@ -153,12 +154,17 @@ fn the_decode_is_the_best_path_of_the_model() {
         frame(&A_MINOR),
     ];
     let config = ChordConfig {
-        self_transition: Normalized::new(0.5).unwrap(),
-        sharpness: 3.0,
+        self_transition: SelfTransition::new(0.5).unwrap(),
+        sharpness: Sharpness::new(3.0).unwrap(),
     };
     let emission: Vec<Vec<f64>> = frames
         .iter()
-        .map(|f| scores(&t, f).iter().map(|s| s * config.sharpness).collect())
+        .map(|f| {
+            scores(&t, f)
+                .iter()
+                .map(|s| s * config.sharpness.get())
+                .collect()
+        })
         .collect();
     let (stay, switch) = (0.5f64.ln(), (0.5 / (states - 1) as f64).ln());
     let total = |path: &[usize]| -> f64 {
@@ -229,8 +235,7 @@ fn a_state_names_its_chord() {
     assert_eq!(t.states(), 25);
 }
 
-/// A NaN, an infinity or a negative value in the chromagram, and a config out of range, are named
-/// and decode nothing.
+/// A NaN, an infinity or a negative value in the chromagram is named and decodes nothing.
 #[test]
 fn bad_input_is_refused_by_name() {
     let t = triads();
@@ -254,21 +259,6 @@ fn bad_input_is_refused_by_name() {
         decode_err(&bad, ChordConfig::default()),
         ChordError::NegativeInput
     );
-
-    for p in [0.0, 1.0] {
-        let config = ChordConfig {
-            self_transition: Normalized::new(p).unwrap(),
-            ..ChordConfig::default()
-        };
-        assert_eq!(decode_err(&ok, config), ChordError::SelfTransition(p));
-    }
-    for sharpness in [0.0, -1.0, 100.5, f64::NAN] {
-        let config = ChordConfig {
-            sharpness,
-            ..ChordConfig::default()
-        };
-        assert!(matches!(decode_err(&ok, config), ChordError::Sharpness(_)));
-    }
 }
 
 /// Tables are refused by name: none, an empty shape, too many, and a scores slice of the wrong
@@ -302,4 +292,21 @@ fn bad_tables_are_refused_by_name() {
             found: 24
         }
     );
+}
+
+/// The settings refuse what they cannot hold, and none clamps.
+#[test]
+fn the_settings_refuse_what_they_cannot_hold() {
+    check_range_contract(&RangeContract {
+        new: SelfTransition::new,
+        get: SelfTransition::get,
+        valid: &[0.001, 0.5, 0.9, 0.999],
+        invalid: &[0.0, 0.0009, 0.9991, 1.0, -0.1, f64::NAN, f64::INFINITY],
+    });
+    check_range_contract(&RangeContract {
+        new: Sharpness::new,
+        get: Sharpness::get,
+        valid: &[0.01, 8.0, 100.0],
+        invalid: &[0.0, 0.009, 100.01, -1.0, f64::NAN, f64::INFINITY],
+    });
 }

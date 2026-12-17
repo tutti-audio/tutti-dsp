@@ -8,11 +8,15 @@ Tonal analysis of audio: chroma (the harmonic pitch class profile of Gomez, 2006
 ```rust
 use tutti_dsp_tonal::{ChromaConfig, ChromaFolder};
 use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
-use tutti_units::{Cents, Hz};
+use tutti_dsp_tonal::{HarmonicCount, PositiveHz};
+use tutti_units::Cents;
 
-let mut config = ChromaConfig::default();
-config.harmonics = 1;
-let folder = ChromaFolder::new(config, ColumnCount::<Bin>::new(1024), Hz::new(10.0)).unwrap();
+let config = ChromaConfig {
+    harmonics: HarmonicCount::new(1).unwrap(),
+    ..ChromaConfig::default()
+};
+let width = PositiveHz::new(10.0).unwrap();
+let folder = ChromaFolder::new(config, ColumnCount::<Bin>::new(1024), width).unwrap();
 
 let mut magnitudes = [0.0f64; 1024];
 magnitudes[44] = 0.5; // 440 Hz

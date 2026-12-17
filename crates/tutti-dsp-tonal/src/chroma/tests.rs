@@ -1,11 +1,16 @@
 use super::*;
 use realfft::RealFftPlanner;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 const N: usize = 8192;
 const RATE: f64 = 44100.0;
 
+fn hz(frequency: f64) -> PositiveHz {
+    PositiveHz::new(frequency).unwrap()
+}
+
 fn folder(config: ChromaConfig, bins: usize, width: f64) -> ChromaFolder {
-    ChromaFolder::new(config, ColumnCount::<Bin>::new(bins), Hz::new(width)).unwrap()
+    ChromaFolder::new(config, ColumnCount::<Bin>::new(bins), hz(width)).unwrap()
 }
 
 /// The default config with `edit` applied.
@@ -15,9 +20,9 @@ fn edited(edit: impl FnOnce(&mut ChromaConfig)) -> ChromaConfig {
     c
 }
 
-fn config(harmonics: usize) -> ChromaConfig {
+fn config(harmonics: u8) -> ChromaConfig {
     ChromaConfig {
-        harmonics,
+        harmonics: HarmonicCount::new(harmonics).unwrap(),
         ..ChromaConfig::default()
     }
 }
@@ -135,7 +140,7 @@ fn subharmonics_fold_with_the_decay_to_the_order_less_one() {
 fn a_subharmonic_below_the_band_does_not_vote() {
     // The band starts above the 110 Hz of f/3.
     let c = ChromaConfig {
-        band_min: Hz::new(120.0),
+        band_min: hz(120.0),
         ..config(3)
     };
     let f = folder(c, 1024, 10.0);
@@ -241,22 +246,16 @@ fn shapes_and_configs_are_checked() {
     ));
 
     let bins = ColumnCount::<Bin>::new(1024);
-    let new = |c: ChromaConfig, w: f64| ChromaFolder::new(c, bins, Hz::new(w));
+    let new = |c: ChromaConfig, w: f64| ChromaFolder::new(c, bins, hz(w));
     let default = ChromaConfig::default();
-    assert!(matches!(new(default, 0.0), Err(ChromaError::BinWidth(_))));
     assert!(new(default, 10.0).is_ok());
     assert!(matches!(
         new(default, 3.0),
         Err(ChromaError::AboveNyquist { .. })
     ));
-    let band =
-        |min: f64, max: f64| edited(|c| (c.band_min, c.band_max) = (Hz::new(min), Hz::new(max)));
+    let band = |min: f64, max: f64| edited(|c| (c.band_min, c.band_max) = (hz(min), hz(max)));
     assert!(matches!(
         new(band(6000.0, 5000.0), 10.0),
-        Err(ChromaError::EmptyBand { .. })
-    ));
-    assert!(matches!(
-        new(band(0.0, 900.0), 10.0),
         Err(ChromaError::EmptyBand { .. })
     ));
     // Between bins 10 and 11 of a 100 Hz grid: no bin lies in the band.
@@ -264,29 +263,43 @@ fn shapes_and_configs_are_checked() {
         new(band(1010.0, 1090.0), 100.0),
         Err(ChromaError::NarrowBand)
     ));
-    assert!(matches!(
-        new(config(0), 10.0),
-        Err(ChromaError::Harmonics(0))
-    ));
-    assert!(matches!(
-        new(config(17), 10.0),
-        Err(ChromaError::Harmonics(17))
-    ));
-    let no_decay = edited(|c| c.harmonic_decay = Normalized::new(0.0).unwrap());
-    assert!(matches!(new(no_decay, 10.0), Err(ChromaError::Decay)));
-    let loud_floor = edited(|c| c.peak_floor = Db::new(3.0));
-    assert!(matches!(
-        new(loud_floor, 10.0),
-        Err(ChromaError::PeakFloor(_))
-    ));
+}
+
+/// The settings refuse what they cannot hold, and none clamps.
+#[test]
+fn the_settings_refuse_what_they_cannot_hold() {
+    check_range_contract(&RangeContract {
+        new: PositiveHz::new,
+        get: PositiveHz::get,
+        valid: &[1e-3, 1.0, 440.0, 1e12],
+        invalid: &[0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+    });
+    check_range_contract(&RangeContract {
+        new: HarmonicCount::new,
+        get: HarmonicCount::get,
+        valid: &[1, 4, 16],
+        invalid: &[0, 17, 255],
+    });
+    check_range_contract(&RangeContract {
+        new: HarmonicDecay::new,
+        get: HarmonicDecay::get,
+        valid: &[0.01, 0.6, 1.0],
+        invalid: &[0.0, 0.009, 1.001, -0.5, f64::NAN, f64::INFINITY],
+    });
+    check_range_contract(&RangeContract {
+        new: PeakFloor::new,
+        get: PeakFloor::get,
+        valid: &[-120.0, -40.0, 0.0],
+        invalid: &[-120.5, 0.5, f64::NAN, f64::NEG_INFINITY, f64::INFINITY],
+    });
 }
 
 /// A class below C wraps: a peak at 62 Hz (B1) folds to class B.
 #[test]
 fn a_class_below_c_wraps_to_b() {
     let c = ChromaConfig {
-        band_min: Hz::new(50.0),
-        band_max: Hz::new(1000.0),
+        band_min: hz(50.0),
+        band_max: hz(1000.0),
         ..config(1)
     };
     let f = folder(c, 1024, 1.0);
@@ -299,7 +312,7 @@ fn a_class_below_c_wraps_to_b() {
 #[test]
 fn a_peak_interpolated_past_the_band_edge_is_outside() {
     let c = ChromaConfig {
-        band_max: Hz::new(500.0),
+        band_max: hz(500.0),
         ..config(1)
     };
     let f = folder(c, 1024, 10.0);

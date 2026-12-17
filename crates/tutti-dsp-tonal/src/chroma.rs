@@ -32,29 +32,63 @@ use libm::{atan2, cos, exp, log, log2, sin};
 use tutti_dsp_analysis::{local_maxima, parabolic_peak};
 use tutti_music::Note;
 use tutti_spectrum::{Bin, ColumnCount, GridError, PitchClass, Spectrum, SpectrumMut};
-use tutti_units::{Amplitude, Cents, Db, Hz, Normalized, Real};
-
-/// The most partials a peak may be, itself included.
-const MAX_HARMONICS: usize = 16;
+use tutti_units::{Amplitude, Cents, Db, Hz, Real, Unit};
 
 /// The smallest positive magnitude, standing in for an empty neighbour bin before its logarithm
 /// is taken.
 const TINY: f64 = 1e-30;
 
+/// A frequency above zero and finite: the edge of a band or the width of a bin.
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(what = "finite and above zero", valid = |raw| raw > 0.0 && raw < f64::INFINITY))]
+pub struct PositiveHz(f64);
+
+impl PositiveHz {
+    /// This frequency as [`Hz`].
+    #[must_use]
+    pub fn hz(self) -> Hz {
+        Hz::new(self.0)
+    }
+}
+
+/// How many partials a peak may be, itself included: `1..=16`. 1 folds a peak to its own class
+/// only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Unit)]
+#[unit(range(min = 1, max = 16))]
+pub struct HarmonicCount(u8);
+
+/// The weight of a subharmonic per order past the first: `0.01..=1`, 0.6 by default.
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.01, max = 1.0, neutral = 0.6))]
+pub struct HarmonicDecay(f64);
+
+/// How far under a frame's strongest peak a peak is still counted, in decibels: `-120..=0`, -40
+/// by default. A peak a million times under the strongest is below any spectrum's resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = -120.0, max = 0.0, neutral = -40.0))]
+pub struct PeakFloor(f64);
+
+impl PeakFloor {
+    /// The floor as a level.
+    #[must_use]
+    pub fn db(self) -> Db {
+        Db::new(self.0)
+    }
+}
+
 /// What a [`ChromaFolder`] folds with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChromaConfig {
     /// The lower edge of the band a peak may sit in; also the lowest subharmonic that votes.
-    pub band_min: Hz,
+    pub band_min: PositiveHz,
     /// The upper edge of the band a peak may sit in.
-    pub band_max: Hz,
-    /// How many partials a peak may be, itself included: `1..=16`. 1 folds a peak to its own
-    /// class only.
-    pub harmonics: usize,
-    /// The weight of a subharmonic per order past the first: above 0.
-    pub harmonic_decay: Normalized,
-    /// Peaks this far under the frame's strongest are ignored: at most 0 dB.
-    pub peak_floor: Db,
+    pub band_max: PositiveHz,
+    /// How many partials a peak may be, itself included.
+    pub harmonics: HarmonicCount,
+    /// The weight of a subharmonic per order past the first.
+    pub harmonic_decay: HarmonicDecay,
+    /// Peaks this far under the frame's strongest are ignored.
+    pub peak_floor: PeakFloor,
     /// The strongest in-band magnitude below which a frame has no pitch, in the units of the
     /// magnitudes read. The floor is absolute because a relative one would call the rounding
     /// noise of a silent buffer a signal.
@@ -67,11 +101,11 @@ impl Default for ChromaConfig {
     /// full-scale sine peaks at 1.
     fn default() -> Self {
         Self {
-            band_min: Hz::new(100.0),
-            band_max: Hz::new(5000.0),
-            harmonics: 4,
-            harmonic_decay: Normalized::new(0.6).unwrap(),
-            peak_floor: Db::new(-40.0),
+            band_min: PositiveHz::new(100.0).unwrap(),
+            band_max: PositiveHz::new(5000.0).unwrap(),
+            harmonics: HarmonicCount::new(4).unwrap(),
+            harmonic_decay: HarmonicDecay::NEUTRAL,
+            peak_floor: PeakFloor::NEUTRAL,
             silence: Db::new(-90.0).to_amplitude(),
         }
     }
@@ -81,10 +115,7 @@ impl Default for ChromaConfig {
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChromaError {
-    /// The bin width is not a positive finite frequency.
-    #[error("bin width {0} is not positive and finite")]
-    BinWidth(Hz),
-    /// The band is not a positive range with `band_min` below `band_max`.
+    /// `band_min` is not below `band_max`.
     #[error("empty band: {min} to {max}")]
     EmptyBand {
         /// The lower edge.
@@ -103,15 +134,6 @@ pub enum ChromaError {
     /// The band holds fewer than three bins, so no bin has both neighbours to interpolate with.
     #[error("the band holds no peak that has both neighbours inside the spectrum")]
     NarrowBand,
-    /// The partial count is not in `1..=16`.
-    #[error("{0} partials; one to sixteen are allowed")]
-    Harmonics(usize),
-    /// The decay is zero, so a subharmonic would never vote.
-    #[error("the harmonic decay is zero")]
-    Decay,
-    /// The peak floor is above 0 dB or NaN.
-    #[error("the peak floor {0} is not at most 0 dB")]
-    PeakFloor(Db),
 }
 
 /// The circular mean of the distances of peaks from the equal-tempered grid, kept as its two
@@ -188,11 +210,15 @@ enum Scan {
 /// ```
 /// use tutti_dsp_tonal::{ChromaConfig, ChromaFolder};
 /// use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
-/// use tutti_units::{Cents, Hz};
+/// use tutti_dsp_tonal::{HarmonicCount, PositiveHz};
+/// use tutti_units::Cents;
 ///
-/// let mut config = ChromaConfig::default();
-/// config.harmonics = 3;
-/// let folder = ChromaFolder::new(config, ColumnCount::<Bin>::new(1024), Hz::new(10.0))?;
+/// let config = ChromaConfig {
+///     harmonics: HarmonicCount::new(3).unwrap(),
+///     ..ChromaConfig::default()
+/// };
+/// let width = PositiveHz::new(10.0).unwrap();
+/// let folder = ChromaFolder::new(config, ColumnCount::<Bin>::new(1024), width)?;
 ///
 /// let mut magnitudes = [0.0f64; 1024];
 /// magnitudes[33] = 0.5; // 330 Hz
@@ -221,35 +247,22 @@ impl ChromaFolder {
     ///
     /// # Errors
     ///
-    /// [`ChromaError::BinWidth`], [`ChromaError::EmptyBand`], [`ChromaError::AboveNyquist`] when
-    /// the band's top is above the last bin, [`ChromaError::NarrowBand`] when no bin of the band
-    /// has both neighbours, [`ChromaError::Harmonics`], [`ChromaError::Decay`] and
-    /// [`ChromaError::PeakFloor`].
+    /// [`ChromaError::EmptyBand`] when `band_min` is not below `band_max`,
+    /// [`ChromaError::AboveNyquist`] when the band's top is above the last bin, and
+    /// [`ChromaError::NarrowBand`] when no bin of the band has both neighbours.
     pub fn new(
         config: ChromaConfig,
         bins: ColumnCount<Bin>,
-        bin_width: Hz,
+        bin_width: PositiveHz,
     ) -> Result<Self, ChromaError> {
         let width = bin_width.get();
-        if !(width.is_finite() && width > 0.0) {
-            return Err(ChromaError::BinWidth(bin_width));
-        }
-        let (min, max) = (config.band_min, config.band_max);
-        if !(min.get().is_finite() && max.get().is_finite() && min.get() > 0.0 && min < max) {
+        let (min, max) = (config.band_min.hz(), config.band_max.hz());
+        if min >= max {
             return Err(ChromaError::EmptyBand { min, max });
         }
         let nyquist = Hz::new(width * bins.get().saturating_sub(1) as f64);
         if max > nyquist {
             return Err(ChromaError::AboveNyquist { max, nyquist });
-        }
-        if !(1..=MAX_HARMONICS).contains(&config.harmonics) {
-            return Err(ChromaError::Harmonics(config.harmonics));
-        }
-        if config.harmonic_decay.get() <= 0.0 {
-            return Err(ChromaError::Decay);
-        }
-        if config.peak_floor.get().is_nan() || config.peak_floor.get() > 0.0 {
-            return Err(ChromaError::PeakFloor(config.peak_floor));
         }
         let lo = (libm::ceil(min.get() / width) as usize).max(1);
         let hi = (libm::floor(max.get() / width) as usize).min(bins.get().saturating_sub(2));
@@ -259,7 +272,7 @@ impl ChromaFolder {
         Ok(Self {
             config,
             bins,
-            bin_width,
+            bin_width: bin_width.hz(),
             lo,
             hi,
         })
@@ -298,7 +311,7 @@ impl ChromaFolder {
         if top < self.config.silence.get() || top <= 0.0 {
             return Scan::Silent;
         }
-        let floor = top * self.config.peak_floor.to_amplitude().get();
+        let floor = top * self.config.peak_floor.db().to_amplitude().get();
         let (min, max) = (self.config.band_min.get(), self.config.band_max.get());
         for i in local_maxima(m, self.lo..self.hi + 1).filter(|&i| at(i) >= floor) {
             let ln = |v: f64| log(v.max(TINY));
@@ -350,7 +363,7 @@ impl ChromaFolder {
         let (min, decay) = (self.config.band_min.get(), self.config.harmonic_decay.get());
         let found = self.scan(magnitudes, |frequency, energy| {
             let mut weight = energy;
-            for order in 1..=self.config.harmonics {
+            for order in 1..=usize::from(self.config.harmonics.get()) {
                 let sub = frequency / order as f64;
                 if sub < min {
                     break;

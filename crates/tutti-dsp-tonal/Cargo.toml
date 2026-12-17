@@ -29,6 +29,8 @@ libm.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# `check_range_contract`, which the range-checked settings are tested with.
+tutti-test-support.workspace = true
 # The real FFT of the sine spectra the chroma tests read.
 realfft.workspace = true
 # The allocation gate of the per-frame readings: the test binary installs `AllocDisabler`.
