@@ -7,7 +7,8 @@ use tutti_units::{Hz, SampleRate, Samples};
 
 use super::*;
 use crate::denoise::{
-    NoiseAverager, OverSubtraction, Smoothing, SpectralFloor, SpectralSubtraction, Wiener,
+    MinimumStatistics, NoiseAverager, NoiseSource, OverSubtraction, SearchWindow, Smoothing,
+    SpectralFloor, SpectralSubtraction, Wiener,
 };
 
 const WINDOW: usize = 512;
@@ -44,7 +45,7 @@ fn profile_of(signal: &[f64]) -> NoiseProfile<f64> {
 }
 
 fn denoiser<R: GainRule>(rule: R, profile: &NoiseProfile<f64>) -> Denoiser<f64, R> {
-    Denoiser::new(ChannelCount::MONO, geometry(), rule, profile).unwrap()
+    Denoiser::new(ChannelCount::MONO, geometry(), rule, profile.clone()).unwrap()
 }
 
 fn silent() -> NoiseProfile<f64> {
@@ -53,7 +54,11 @@ fn silent() -> NoiseProfile<f64> {
 
 /// Runs `input` through `denoiser` in blocks of `block` frames, every block giving as many frames
 /// as it took.
-fn run<R: GainRule>(denoiser: &mut Denoiser<f64, R>, input: &[f64], block: usize) -> Vec<f64> {
+fn run<R: GainRule, N: NoiseSource<f64>>(
+    denoiser: &mut Denoiser<f64, R, N>,
+    input: &[f64],
+    block: usize,
+) -> Vec<f64> {
     let mut output = vec![0.0; input.len()];
     let mut at = 0;
     while at < input.len() {
@@ -191,7 +196,7 @@ fn identical_channels_stay_identical() {
         ChannelCount::STEREO,
         geometry(),
         subtraction(2.0, 0.1),
-        &profile,
+        profile.clone(),
     )
     .unwrap();
     let mut out = vec![0.0; both.len()];
@@ -219,7 +224,7 @@ fn a_wrong_shape_is_refused() {
             ChannelCount::MONO,
             geometry(),
             subtraction(1.0, 0.0),
-            &wrong
+            wrong.clone()
         ),
         Err(MaskError::Shape(GridError::Width { found: 10, .. }))
     ));
@@ -515,4 +520,133 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
         .map(|n| (dropped[n] - kept[n]).abs())
         .fold(0.0, f64::max);
     assert!(short > 1e-3, "the overlap-add was whole");
+}
+
+fn wiener_rule() -> Wiener {
+    Wiener::new(
+        stft_geometry().bins(),
+        Smoothing::new(0.0).unwrap(),
+        SpectralFloor::new(0.0).unwrap(),
+    )
+}
+
+fn tracking() -> Denoiser<f64, Wiener, MinimumStatistics<f64>> {
+    Denoiser::new(
+        ChannelCount::MONO,
+        geometry(),
+        wiener_rule(),
+        MinimumStatistics::new(stft_geometry().bins(), SearchWindow::default()),
+    )
+    .unwrap()
+}
+
+/// The power ratio of the output to the input of white noise under the Wiener gain of the
+/// plain power subtraction, `max(gamma - 1, 0) / gamma` with `gamma` exponential of mean 1 (a
+/// bin of Gaussian noise), against the exact noise power: `E[(gamma - 1)^2 / gamma ; gamma > 1] =
+/// E1(1)` = 0.2194 (Abramowitz and Stegun 5.1, table 5.1), so an amplitude ratio of 0.468.
+const WIENER_POWER_RATIO_OF_NOISE: f64 = 0.219_383_934_395_520_27;
+
+/// A denoiser that tracks the noise takes white noise down with no profile: the output has under
+/// 0.65 of the input's amplitude. A profile of the exact noise power gives 0.42 through the same
+/// transform (the closed form of a bin by itself is 0.468, the amplitude of `E1(1)` in power:
+/// A. and S. table 5.1); the tracker's estimate wanders from bin to bin, which leaves more of the
+/// noise, but never as much as the input.
+#[test]
+fn a_tracking_denoiser_removes_stationary_noise_without_a_profile() {
+    let hiss: Vec<f64> = noise(48_000, 41).iter().map(|x| x * 0.1).collect();
+    let out = run(&mut tracking(), &hiss, 1_000);
+    let tail = 24_000..hiss.len();
+    let ratio = rms(&out[tail.clone()]) / rms(&hiss[tail]);
+    assert!((0.3..0.65).contains(&ratio), "{ratio}");
+}
+
+/// The noise rises to four times the amplitude: the tracker follows it and takes it down by as
+/// much as the quiet, where a profile of the quiet noise lets the loud through.
+#[test]
+fn a_tracking_denoiser_follows_a_noise_that_rises_where_a_profile_does_not() {
+    let quiet: Vec<f64> = noise(24_000, 51).iter().map(|x| x * 0.05).collect();
+    let loud: Vec<f64> = noise(48_000, 52).iter().map(|x| x * 0.2).collect();
+    let input: Vec<f64> = quiet.iter().chain(&loud).copied().collect();
+    let tail = 60_000..input.len();
+    let ratio_of = |out: &[f64]| rms(&out[tail.clone()]) / rms(&input[tail.clone()]);
+
+    let followed = ratio_of(&run(&mut tracking(), &input, 1_000));
+    let fixed = ratio_of(&run(
+        &mut denoiser(wiener_rule(), &profile_of(&quiet)),
+        &input,
+        1_000,
+    ));
+    assert!((0.3..0.65).contains(&followed), "{followed}");
+    assert!(
+        fixed > 0.9,
+        "a profile of the quiet noise passes the loud: {fixed}"
+    );
+}
+
+/// A tone that comes and goes over noise is kept while it sounds: it is off for longer than the
+/// search window, so the minimum is the noise's. (A tone that never stops is not noise to a
+/// minimum and is removed: the limit the tracker's docs state.)
+#[test]
+fn a_tracking_denoiser_keeps_a_tone_that_comes_and_goes() {
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let len = 120_000;
+    let hiss: Vec<f64> = noise(len, 77).iter().map(|x| x * 0.01).collect();
+    let tone = sine(len, Hz::new(2_000.0), rate);
+    // On for 6000 samples of every 20000, the search window being 96 hops of 128 = 12288.
+    let gate = |i: usize| i % 20_000 < 6_000;
+    let input: Vec<f64> = (0..len)
+        .map(|i| hiss[i] + if gate(i) { tone[i] } else { 0.0 })
+        .collect();
+    let out = run(&mut tracking(), &input, 1_000);
+    // Inside the last two bursts, clear of the transform's window at both ends.
+    for burst in [80_000, 100_000] {
+        let on = burst + 2 * WINDOW + WINDOW..burst + 6_000 - WINDOW;
+        let kept = rms(&out[on.clone()]) / rms(&input[on.clone()]);
+        assert!(kept > 0.8 && kept < 1.1, "burst at {burst}: {kept}");
+    }
+}
+
+/// A non-finite input sample resets the tracker with the rule: the output is finite once the
+/// window that contains it has passed, and the tracker follows the noise again.
+#[test]
+fn a_non_finite_sample_resets_the_tracker_and_nothing_latches() {
+    let mut input: Vec<f64> = noise(48_000, 61).iter().map(|x| x * 0.1).collect();
+    input[10_000] = f64::NAN;
+    let mut tracked = tracking();
+    let out = run(&mut tracked, &input, 1_000);
+    assert!(out[10_000 + 2 * WINDOW..].iter().all(|x| x.is_finite()));
+    let tail = 30_000..input.len();
+    let ratio = rms(&out[tail.clone()]) / rms(&input[tail]);
+    let want = WIENER_POWER_RATIO_OF_NOISE.sqrt();
+    assert!((ratio / want - 1.0).abs() < 0.2, "{ratio} against {want}");
+}
+
+/// `reset` clears the tracker with the stream: a reset denoiser is a fresh one, bit for bit.
+#[test]
+fn a_reset_tracking_denoiser_is_a_fresh_one() {
+    let input: Vec<f64> = noise(8_000, 71).iter().map(|x| x * 0.1).collect();
+    let mut fresh = tracking();
+    let want = run(&mut fresh, &input, 500);
+    let mut used = tracking();
+    run(&mut used, &noise(6_000, 72), 500);
+    used.reset();
+    assert!(
+        used.noise()
+            .profile()
+            .as_spectrum()
+            .iter()
+            .all(|&m| m == 0.0)
+    );
+    assert_eq!(run(&mut used, &input, 500), want);
+}
+
+/// A source of the wrong width is refused by name.
+#[test]
+fn a_source_of_the_wrong_width_is_refused() {
+    let wrong = MinimumStatistics::<f64>::new(ColumnCount::new(7), SearchWindow::default());
+    let result = Denoiser::<f64, _, _>::new(ChannelCount::MONO, geometry(), wiener_rule(), wrong);
+    assert!(matches!(
+        result,
+        Err(MaskError::Shape(GridError::Width { found: 7, .. }))
+    ));
 }

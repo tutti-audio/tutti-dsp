@@ -6,15 +6,17 @@ use core::fmt;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft, StreamCounts};
-use tutti_spectrum::{Bin, Complex, GridViewMut, Spectrum, SpectrumMut};
+use tutti_spectrum::{Bin, Complex, GridError, GridViewMut, Spectrum, SpectrumMut};
 use tutti_units::{Latency, Samples};
 
-use super::{GainRule, NoiseProfile};
+use super::{GainRule, NoiseProfile, NoiseSource};
 use crate::hpss::MaskError;
 
-/// A spectral denoiser of `width` channels in the float `F`, by the gain rule `R`: each analysis
-/// frame's bins are scaled by the gain the rule gives from the frame's magnitude and a
-/// [`NoiseProfile`].
+/// A spectral denoiser of `width` channels in the float `F`, by the gain rule `R` against the noise
+/// of the [`NoiseSource`] `N`: each analysis frame's bins are scaled by the gain the rule gives
+/// from the frame's magnitude and the source's [`NoiseProfile`]. `N` is a fixed profile (the
+/// default) or a tracker such as [`MinimumStatistics`](super::MinimumStatistics), which sees every
+/// frame's magnitudes before the rule does.
 ///
 /// It runs in the hook of an [`Stft`], as [`PhaseVocoder`](tutti_dsp_stft::PhaseVocoder) does.
 /// The magnitude a rule reads is the mean over the channels, so one gain serves them all and a
@@ -30,7 +32,7 @@ use crate::hpss::MaskError;
 /// nothing after allocates.
 ///
 /// A non-finite input sample reaches the output for the frames whose windows hold it, and the
-/// rule's state is cleared after the frame that read it: nothing latches and no reset is needed.
+/// rule's and the noise source's state is cleared after the frame that read it: nothing latches and no reset is needed.
 ///
 /// # Examples
 ///
@@ -50,7 +52,7 @@ use crate::hpss::MaskError;
 ///     ChannelCount::MONO,
 ///     ColaGeometry::try_from(geometry).unwrap(),
 ///     SpectralSubtraction::default(),
-///     &profile,
+///     profile,
 /// )
 /// .unwrap();
 /// let input = vec![0.25f32; 2_048];
@@ -59,12 +61,12 @@ use crate::hpss::MaskError;
 /// assert_eq!(counts.produced.get(), 2_048);
 /// ```
 #[derive(Clone)]
-pub struct Denoiser<F: Float + FftFloat, R: GainRule> {
+pub struct Denoiser<F: Float + FftFloat, R: GainRule, N: NoiseSource<F> = NoiseProfile<F>> {
     stft: Stft<F>,
-    state: State<F, R>,
+    state: State<F, R, N>,
 }
 
-impl<F: Float + FftFloat, R: GainRule> fmt::Debug for Denoiser<F, R> {
+impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> fmt::Debug for Denoiser<F, R, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Denoiser")
             .field("stft", &self.stft)
@@ -72,26 +74,32 @@ impl<F: Float + FftFloat, R: GainRule> fmt::Debug for Denoiser<F, R> {
     }
 }
 
-impl<F: Float + FftFloat, R: GainRule> Denoiser<F, R> {
-    /// A denoiser of `width` channels on `geometry`, by `rule`, against `profile`.
+impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
+    /// A denoiser of `width` channels on `geometry`, by `rule`, against the noise of `noise`.
     ///
     /// # Errors
     ///
-    /// [`MaskError::Shape`] when `profile` is not the bins of `geometry`.
+    /// [`MaskError::Shape`] when `noise` is not the bins of `geometry`.
     pub fn new(
         width: ChannelCount,
         geometry: ColaGeometry,
         rule: R,
-        profile: &NoiseProfile<F>,
+        noise: N,
     ) -> Result<Self, MaskError> {
         let bins = geometry.geometry().bins();
-        let mut own = NoiseProfile::silent(bins);
-        own.copy_from(profile)?;
+        if noise.bins() != bins {
+            return Err(GridError::Width {
+                axis: "bin",
+                expected: bins.get(),
+                found: noise.bins().get(),
+            }
+            .into());
+        }
         Ok(Self {
             stft: Stft::new(width, geometry),
             state: State {
                 rule,
-                profile: own,
+                noise,
                 magnitudes: vec![F::ZERO; bins.get()],
                 gains: vec![F::ZERO; bins.get()],
                 channels: width.count(),
@@ -118,20 +126,18 @@ impl<F: Float + FftFloat, R: GainRule> Denoiser<F, R> {
         self.stft.latency()
     }
 
-    /// Takes `profile` as the noise from the next analysis frame on. No allocation.
-    ///
-    /// # Errors
-    ///
-    /// [`MaskError::Shape`] when `profile` is not the bins of the geometry. Nothing changes then.
-    pub fn set_profile(&mut self, profile: &NoiseProfile<F>) -> Result<(), MaskError> {
-        self.state.profile.copy_from(profile)
+    /// The noise source, with the state it keeps.
+    #[must_use]
+    pub fn noise(&self) -> &N {
+        &self.state.noise
     }
 
     /// Back to silence: the stream starts again, with [`latency`](Self::latency) frames of
-    /// silence ahead of it, and the rule forgets the frames before.
+    /// silence ahead of it, and the rule and the noise source forget the frames before.
     pub fn reset(&mut self) {
         self.stft.reset();
         self.state.rule.reset();
+        self.state.noise.reset();
     }
 
     /// The input frames the next `output` frames take, beyond the input already given. No
@@ -218,11 +224,11 @@ impl<F: Float + FftFloat, R: GainRule> Denoiser<F, R> {
     }
 }
 
-/// The rule, the profile and the scratch of the denoiser: everything but the transform.
+/// The rule, the noise source and the scratch of the denoiser: everything but the transform.
 #[derive(Clone)]
-struct State<F, R> {
+struct State<F, R, N> {
     rule: R,
-    profile: NoiseProfile<F>,
+    noise: N,
     /// The mean magnitude of the frame over the channels.
     magnitudes: Vec<F>,
     /// The gain of each bin.
@@ -231,7 +237,7 @@ struct State<F, R> {
     bins: usize,
 }
 
-impl<F: Float + FftFloat, R: GainRule> State<F, R> {
+impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> State<F, R, N> {
     /// One analysis frame: scale every channel's bins by the rule's gains.
     fn step(&mut self, mut spectra: GridViewMut<'_, Complex<F>, Bin>) {
         let (channels, bins) = (self.channels, self.bins);
@@ -249,17 +255,19 @@ impl<F: Float + FftFloat, R: GainRule> State<F, R> {
             }
         }
         let ruled = finite
+            && self.noise.observe(Spectrum::new(&self.magnitudes)).is_ok()
             && self
                 .rule
                 .gains(
                     Spectrum::new(&self.magnitudes),
-                    self.profile.as_spectrum(),
+                    self.noise.profile().as_spectrum(),
                     SpectrumMut::new(&mut self.gains),
                 )
                 .is_ok();
         if !ruled {
             // The frame passes on as it is, and nothing after it leans on it.
             self.rule.reset();
+            self.noise.reset();
             return;
         }
         for c in 0..channels {
@@ -267,6 +275,17 @@ impl<F: Float + FftFloat, R: GainRule> State<F, R> {
                 *value = Complex::new(value.re * gain, value.im * gain);
             }
         }
+    }
+}
+
+impl<F: Float + FftFloat, R: GainRule> Denoiser<F, R, NoiseProfile<F>> {
+    /// Takes `profile` as the noise from the next analysis frame on. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`MaskError::Shape`] when `profile` is not the bins of the geometry. Nothing changes then.
+    pub fn set_profile(&mut self, profile: &NoiseProfile<F>) -> Result<(), MaskError> {
+        self.state.noise.copy_from(profile)
     }
 }
 

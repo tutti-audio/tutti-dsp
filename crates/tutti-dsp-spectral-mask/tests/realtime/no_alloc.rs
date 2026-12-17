@@ -176,7 +176,8 @@ mod denoiser {
     use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
     use tutti_dsp_fixtures::noise;
     use tutti_dsp_spectral_mask::{
-        Denoiser, GainRule, NoiseProfile, Smoothing, SpectralFloor, SpectralSubtraction, Wiener,
+        Denoiser, GainRule, MinimumStatistics, NoiseProfile, NoiseSource, SearchWindow, Smoothing,
+        SpectralFloor, SpectralSubtraction, Wiener,
     };
     use tutti_dsp_stft::{ColaGeometry, FftFloat, HopSize, StftGeometry, WindowLength};
     use tutti_dsp_window::CosineWindow;
@@ -196,14 +197,32 @@ mod denoiser {
     }
 
     fn run<F: Float + FftFloat, R: GainRule>(width: ChannelCount, rule: R, convert: fn(f64) -> F) {
-        let (channels, frames) = (width.count(), 512);
         let bins = geometry().geometry().bins();
         let magnitudes: Vec<F> = (0..bins.get())
             .map(|k| convert(0.5 / (1.0 + k as f64)))
             .collect();
         let profile = NoiseProfile::from_magnitudes(Spectrum::new(&magnitudes)).unwrap();
-        let silent = NoiseProfile::<F>::silent(bins);
-        let mut denoiser = Denoiser::new(width, geometry(), rule, &profile).unwrap();
+        stream(width, rule, profile, convert);
+    }
+
+    /// The same with a tracker for the noise.
+    fn run_tracking<F: Float + FftFloat, R: GainRule>(
+        width: ChannelCount,
+        rule: R,
+        convert: fn(f64) -> F,
+    ) {
+        let tracker = MinimumStatistics::new(geometry().geometry().bins(), SearchWindow::default());
+        stream(width, rule, tracker, convert);
+    }
+
+    fn stream<F: Float + FftFloat, R: GainRule, N: NoiseSource<F> + Clone>(
+        width: ChannelCount,
+        rule: R,
+        source: N,
+        convert: fn(f64) -> F,
+    ) {
+        let (channels, frames) = (width.count(), 512);
+        let mut denoiser = Denoiser::new(width, geometry(), rule, source).unwrap();
         let mut input: Vec<F> = (0..channels)
             .flat_map(|c| noise(frames, 80 + c as u64))
             .map(convert)
@@ -225,9 +244,6 @@ mod denoiser {
                     )
                     .unwrap();
                 total += counts.produced.get();
-                if round == 8 {
-                    denoiser.set_profile(&silent).unwrap();
-                }
                 if round == 16 {
                     denoiser.reset();
                 }
@@ -269,5 +285,28 @@ mod denoiser {
     fn the_wiener_rule_allocates_nothing() {
         run::<f32, _>(ChannelCount::STEREO, wiener(), |x| x as f32);
         run::<f64, _>(ChannelCount::MONO, wiener(), |x| x);
+    }
+
+    #[test]
+    fn a_tracking_denoiser_allocates_nothing() {
+        run_tracking::<f32, _>(ChannelCount::STEREO, wiener(), |x| x as f32);
+        run_tracking::<f64, _>(ChannelCount::MONO, wiener(), |x| x);
+        run_tracking::<f64, _>(ChannelCount::MONO, SpectralSubtraction::default(), |x| x);
+    }
+
+    #[test]
+    fn a_new_profile_allocates_nothing() {
+        let bins = geometry().geometry().bins();
+        let silent = NoiseProfile::<f32>::silent(bins);
+        let mut denoiser = Denoiser::new(
+            ChannelCount::MONO,
+            geometry(),
+            SpectralSubtraction::default(),
+            NoiseProfile::<f32>::silent(bins),
+        )
+        .unwrap();
+        assert_no_alloc(|| {
+            denoiser.set_profile(&silent).unwrap();
+        });
     }
 }

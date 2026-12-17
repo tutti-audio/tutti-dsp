@@ -11,8 +11,9 @@
 //!   two; or a soft (Wiener) mask `H^p / (H^p + P^p)` of a [`Power`], whose two masks sum to 1.
 //!   [`hpss_masks`] does the whole separation of a [`Grid`](tutti_spectrum::Grid) and
 //!   [`mask_frame`] is the mask of one frame, which allocates nothing.
-//! - **Spectral denoising**: a [`NoiseProfile`], the average magnitude of each bin over frames of
-//!   noise a caller captures with a [`NoiseAverager`], and a [`GainRule`] that gives each bin of a
+//! - **Spectral denoising**: a [`NoiseSource`], either a [`NoiseProfile`] (the average magnitude of
+//!   each bin over frames of noise a caller captures with a [`NoiseAverager`]) or the tracker
+//!   [`MinimumStatistics`] (Martin, 2001), which follows the noise, and a [`GainRule`] that gives each bin of a
 //!   noisy frame a gain from its magnitude and the profile's. [`SpectralSubtraction`] (Boll, 1979)
 //!   is the first rule, with an [`OverSubtraction`] factor and a [`SpectralFloor`]; [`Wiener`] is the
 //!   second, the gain `xi / (1 + xi)` of the a-priori SNR with its [`Smoothing`] (Ephraim and Malah, 1984).
@@ -55,8 +56,8 @@ mod hpss;
 #[cfg(feature = "stft")]
 pub use denoise::Denoiser;
 pub use denoise::{
-    GainRule, NoiseAverager, NoiseProfile, OverSubtraction, Smoothing, SpectralFloor,
-    SpectralSubtraction, Wiener,
+    GainRule, MinimumStatistics, NoiseAverager, NoiseProfile, NoiseSource, OverSubtraction,
+    SearchWindow, Smoothing, SpectralFloor, SpectralSubtraction, Wiener,
 };
 #[cfg(feature = "stft")]
 pub use hpss::{Hpss, Part};

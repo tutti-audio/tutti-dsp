@@ -1,17 +1,21 @@
-//! Spectral denoising: a noise profile the caller captures, and a gain rule that turns a noisy
-//! magnitude and the profile into a gain per bin.
+//! Spectral denoising: a noise source (a profile the caller captures, or a tracker that follows
+//! the noise), and a gain rule that turns a noisy magnitude and the noise into a gain per bin.
 //!
 //! A [`GainRule`] is a kind of denoiser, so it is a type, as `GainCurve` is in `tutti-dsp-dynamics`:
 //! [`SpectralSubtraction`] (Boll, 1979) is the first and [`Wiener`] (with the decision-directed
 //! estimate of Ephraim and Malah, 1984) the second. The profile is a [`NoiseProfile`], the average
-//! magnitude per bin of frames of noise that a [`NoiseAverager`] collects.
+//! magnitude per bin of frames of noise that a [`NoiseAverager`] collects. The profile is a
+//! [`NoiseSource`] that never changes; [`MinimumStatistics`] (Martin, 2001) is one that follows the
+//! noise.
 
 mod profile;
 #[cfg(feature = "stft")]
 mod runner;
+mod source;
 mod subtraction;
 #[cfg(test)]
 mod tests;
+mod tracker;
 mod wiener;
 
 use tutti_spectrum::{Bin, GridError, Spectrum, SpectrumMut};
@@ -21,7 +25,9 @@ use crate::hpss::{MaskError, is_magnitude};
 pub use profile::{NoiseAverager, NoiseProfile};
 #[cfg(feature = "stft")]
 pub use runner::Denoiser;
+pub use source::NoiseSource;
 pub use subtraction::{OverSubtraction, SpectralFloor, SpectralSubtraction};
+pub use tracker::{MinimumStatistics, SearchWindow};
 pub use wiener::{Smoothing, Wiener};
 
 /// A rule that gives the gain of each bin of a noisy frame from its magnitude and the noise's.

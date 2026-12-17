@@ -54,6 +54,11 @@ impl<F: Real> NoiseProfile<F> {
         ColumnCount::new(self.magnitudes.len())
     }
 
+    /// The magnitudes, for a source that writes them each frame.
+    pub(super) fn magnitudes_mut(&mut self) -> &mut [F] {
+        &mut self.magnitudes
+    }
+
     /// Copies `other` over this profile; it has the same bins. No allocation.
     ///
     /// # Errors
