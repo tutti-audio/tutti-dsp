@@ -127,6 +127,13 @@ const RING_GRAINS: usize = 4;
 /// a grain's half for each half grain of output: the ring of input is `4 N + 2 T` frames, which holds
 /// the span the search and the template read at either end of that range.
 ///
+/// At a stretch other than one a transient is repeated once for each grain that covers it, at most
+/// `ceil(2 * stretch) + 1` times, each copy one frame wide and weighted by the grain's window; a
+/// stretch under one can attenuate a click that falls between two windows. This is WSOLA's own
+/// behaviour (Verhelst and Roelands 1993, from memory), pinned by the transient test. Stretching a
+/// transient once is harmonic/percussive separation (Driedger, Mueller and Ewert 2014, from memory:
+/// the paper was not read), which this type does not do.
+///
 /// A non-finite input frame reaches the output for the grains whose cut holds it, scores no candidate
 /// that reads it, and leaves no state behind: the ring and the overlap are not recursive, so the
 /// frame is overwritten or added out within a grain and nothing latches.

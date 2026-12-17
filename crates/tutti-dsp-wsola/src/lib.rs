@@ -11,6 +11,18 @@
 //! time-domain stretcher keeps a click a click where a phase vocoder smears it, and costs
 //! `(2 tolerance + 1) * grain` multiplications a grain whatever the signal, fixed when it is built.
 //!
+//! # Transients
+//!
+//! At a stretch other than one, a transient is repeated once for each grain that covers it: a click
+//! in the overlap of several grains sounds several times, each copy sharp and in the window's weight,
+//! at most `ceil(2 * stretch) + 1` copies (the bound the crate's transient test pins), and a stretch
+//! under one can instead attenuate a click that falls in the gap between two grains' windows. This is
+//! the algorithm's own behaviour (Verhelst and Roelands 1993, from memory), not a defect of this
+//! implementation. A stretch that keeps each transient once is built from a harmonic/percussive
+//! separation, stretching the two parts differently (Driedger, Mueller and Ewert, "Improving
+//! time-scale modification of music signals using harmonic-percussive separation", *IEEE Signal
+//! Processing Letters* 2014, from memory: the paper was not read); this crate does not separate.
+//!
 //! The stretcher is built on the control side, where it allocates; [`process`](Wsola::process) and
 //! everything after allocates nothing. It has no `unsafe`, needs no FFT, and is `no_std` with `alloc`.
 //!
