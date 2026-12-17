@@ -65,7 +65,8 @@ mod testing;
 
 #[cfg(feature = "fft")]
 pub use convolver::{
-    Convolver, ConvolverError, MAX_PARTITION, PartitionedResponse, ResponseMismatch, SwapRefused,
+    Convolver, MAX_PARTITION, PartitionedResponse, PartitionedResponseError, ResponseMismatch,
+    SwapRefused,
 };
 pub use design::{FirDesign, FirResponse};
 pub use error::FirError;

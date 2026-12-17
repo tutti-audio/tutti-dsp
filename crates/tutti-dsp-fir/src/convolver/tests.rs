@@ -208,15 +208,15 @@ fn a_response_that_cannot_be_transformed_is_refused() {
             Samples::new(4)
         )
         .unwrap_err(),
-        ConvolverError::NotMono(ChannelCount::STEREO)
+        PartitionedResponseError::NotMono(ChannelCount::STEREO)
     );
     assert_eq!(
         PartitionedResponse::<f32>::new(&Planes::<f32>::mono(&[]), Samples::new(4)).unwrap_err(),
-        ConvolverError::EmptyResponse
+        PartitionedResponseError::EmptyResponse
     );
     assert_eq!(
         PartitionedResponse::<f32>::new(&Planes::mono(&h), Samples::new(0)).unwrap_err(),
-        ConvolverError::EmptyPartition
+        PartitionedResponseError::EmptyPartition
     );
 }
 
@@ -235,7 +235,7 @@ fn a_partition_past_the_cap_is_refused() {
             };
             assert_eq!(
                 got.unwrap_err(),
-                ConvolverError::PartitionTooLong {
+                PartitionedResponseError::PartitionTooLong {
                     partition: Samples::new(partition),
                     max: Samples::new(MAX_PARTITION)
                 }

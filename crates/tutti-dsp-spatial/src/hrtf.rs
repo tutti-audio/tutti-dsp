@@ -15,7 +15,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut, Sample};
-use tutti_dsp_fir::{Convolver, ConvolverError, FftFloat, PartitionedResponse};
+use tutti_dsp_fir::{Convolver, FftFloat, PartitionedResponse, PartitionedResponseError};
 use tutti_dsp_interpolation::{Ramp, WindowedSinc, lerp};
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{Direction, Latency, Real, SampleRate, Samples, Tail};
@@ -80,7 +80,7 @@ pub enum HrtfError {
     },
     /// The convolution of a response could not be set up.
     #[error("the responses cannot be convolved: {0}")]
-    Convolver(#[from] ConvolverError),
+    Convolver(#[from] PartitionedResponseError),
 }
 
 /// A response `ir` measured at `from` read at `to`: the band-limited interpolation `y(t) = Σ x[m]

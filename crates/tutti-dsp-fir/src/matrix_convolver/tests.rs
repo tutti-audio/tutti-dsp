@@ -226,7 +226,7 @@ fn a_bad_matrix_is_refused_by_name() {
     ];
     assert_eq!(
         MatrixConvolver::new(ChannelCount::STEREO, ChannelCount::STEREO, &mixed).unwrap_err(),
-        MatrixConvolverError::Latency { path: 1 }
+        MatrixConvolverError::PathLatency { path: 1 }
     );
     let mut matrix =
         MatrixConvolver::new(ChannelCount::STEREO, ChannelCount::STEREO, &shared).unwrap();

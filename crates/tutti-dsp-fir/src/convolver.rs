@@ -16,7 +16,7 @@ use crate::FftFloat;
 /// The error returned when an impulse response cannot be turned into a [`PartitionedResponse`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum ConvolverError {
+pub enum PartitionedResponseError {
     /// An impulse response that is not one channel.
     #[error("an impulse response is one channel, not {0:?}")]
     NotMono(ChannelCount),
@@ -147,11 +147,14 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     ///
     /// # Errors
     ///
-    /// [`ConvolverError::NotMono`] for a response of more than one channel,
-    /// [`ConvolverError::EmptyResponse`] for one of no frames and
-    /// [`ConvolverError::EmptyPartition`] for a `partition` of zero and
-    /// [`ConvolverError::PartitionTooLong`] for one past [`MAX_PARTITION`].
-    pub fn new<S: Sample>(ir: &Planes<'_, S>, partition: Samples) -> Result<Self, ConvolverError> {
+    /// [`PartitionedResponseError::NotMono`] for a response of more than one channel,
+    /// [`PartitionedResponseError::EmptyResponse`] for one of no frames and
+    /// [`PartitionedResponseError::EmptyPartition`] for a `partition` of zero and
+    /// [`PartitionedResponseError::PartitionTooLong`] for one past [`MAX_PARTITION`].
+    pub fn new<S: Sample>(
+        ir: &Planes<'_, S>,
+        partition: Samples,
+    ) -> Result<Self, PartitionedResponseError> {
         Self::split(ir, partition, false)
     }
 
@@ -165,7 +168,7 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     pub fn zero_latency<S: Sample>(
         ir: &Planes<'_, S>,
         partition: Samples,
-    ) -> Result<Self, ConvolverError> {
+    ) -> Result<Self, PartitionedResponseError> {
         Self::split(ir, partition, true)
     }
 
@@ -173,18 +176,18 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
         ir: &Planes<'_, S>,
         partition: Samples,
         zero_latency: bool,
-    ) -> Result<Self, ConvolverError> {
+    ) -> Result<Self, PartitionedResponseError> {
         if ir.channels() != ChannelCount::MONO {
-            return Err(ConvolverError::NotMono(ir.channels()));
+            return Err(PartitionedResponseError::NotMono(ir.channels()));
         }
         if ir.frames().is_zero() {
-            return Err(ConvolverError::EmptyResponse);
+            return Err(PartitionedResponseError::EmptyResponse);
         }
         if partition.is_zero() {
-            return Err(ConvolverError::EmptyPartition);
+            return Err(PartitionedResponseError::EmptyPartition);
         }
         if partition.get() > MAX_PARTITION {
-            return Err(ConvolverError::PartitionTooLong {
+            return Err(PartitionedResponseError::PartitionTooLong {
                 partition,
                 max: Samples::new(MAX_PARTITION),
             });

@@ -44,7 +44,7 @@ pub enum MatrixConvolverError {
     /// A path whose latency differs from the first's, so its output would not line up with the
     /// others' in the sum.
     #[error("the response of path {path} has another latency than the first")]
-    Latency {
+    PathLatency {
         /// The path, input-major.
         path: usize,
     },
@@ -114,7 +114,7 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
     ///
     /// [`MatrixConvolverError::NoChannels`] for no input or no output,
     /// [`MatrixConvolverError::PathCount`] when the responses are not `inputs * outputs` many, and
-    /// [`MatrixConvolverError::Latency`] for a path whose latency is not the first's.
+    /// [`MatrixConvolverError::PathLatency`] for a path whose latency is not the first's.
     pub fn new(
         inputs: ChannelCount,
         outputs: ChannelCount,
@@ -142,7 +142,7 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
                 if aligned {
                     Ok(Convolver::new(ChannelCount::MONO, response))
                 } else {
-                    Err(MatrixConvolverError::Latency { path })
+                    Err(MatrixConvolverError::PathLatency { path })
                 }
             })
             .collect::<Result<_, _>>()?;
