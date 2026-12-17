@@ -3,11 +3,16 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use num_complex::Complex;
+use alloc::boxed::Box;
+use num_complex::{Complex, Complex64};
 use realfft::RealFftPlanner;
+use tutti_buffers::ChannelIndex;
 use tutti_dsp_analysis::{Cepstrum, CepstrumSize};
+use tutti_dsp_lti::{Lti, ResponseError};
 use tutti_spectrum::{Coefficient, SpectrumMut};
+use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
+use crate::fir::dtft;
 use crate::{Fir, FirError};
 
 /// The transform is this many times the filter's length, rounded up to a power of two: the cepstrum
@@ -35,8 +40,7 @@ impl Fir {
     /// The transform has at least 256 points per tap, so the magnitude agrees with the original to
     /// a small fraction of the peak, except next to a zero on the unit circle, where the
     /// logarithm is floored at `1e-12` of the peak and the cepstrum wraps around. The result has
-    /// [`delay`](Fir::delay) and latency 0 and is not linear phase ([`is_linear_phase`](Fir::is_linear_phase)
-    /// is `false`). This allocates the transform's buffers: call it while setting up, not from the
+    /// latency 0 and is a [`MinimumPhaseFir`], not a [`Fir`], because it is not symmetric. This allocates the transform's buffers: call it while setting up, not from the
     /// audio callback.
     ///
     /// # Examples
@@ -45,14 +49,15 @@ impl Fir {
     ///
     /// ```
     /// use tutti_dsp_fir::{FirDesign, FirResponse};
-    /// use tutti_units::{Hz, SampleRate, Samples};
+    /// use tutti_dsp_lti::Lti;
+    /// use tutti_units::{Hz, SampleRate};
     ///
     /// let linear = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(2_000.0))
     ///     .design(SampleRate::HZ_48000)
     ///     .unwrap();
     /// let minimum = linear.minimum_phase().unwrap();
     /// assert_eq!(minimum.len(), linear.len());
-    /// assert_eq!(minimum.delay(), Samples::ZERO);
+    /// assert!(minimum.latency().is_zero());
     /// // Most of the energy is in the first half of the taps.
     /// let energy = |taps: &[f64]| taps.iter().map(|h| h * h).sum::<f64>();
     /// let half = minimum.taps().len() / 2;
@@ -63,7 +68,7 @@ impl Fir {
     ///
     /// - [`FirError::NoResponse`] when every tap is zero, which has no logarithm.
     /// - [`FirError::TooLong`] when the transform would exceed `2^22` points.
-    pub fn minimum_phase(&self) -> Result<Fir, FirError> {
+    pub fn minimum_phase(&self) -> Result<MinimumPhaseFir, FirError> {
         let len = self.taps().len();
         if len > MAX_MINIMUM_PHASE_LEN {
             return Err(FirError::TooLong {
@@ -112,10 +117,101 @@ impl Fir {
         let mut taps = inverse.make_output_vec();
         let _ = inverse.process(&mut spectrum, &mut taps);
         let scale = 1.0 / size as f64;
-        Ok(Fir::new_minimum_phase(
-            taps[..len].iter().map(|h| h * scale).collect(),
-            self.rate(),
-        ))
+        Ok(MinimumPhaseFir {
+            taps: taps[..len].iter().map(|h| h * scale).collect(),
+            rate: self.rate(),
+        })
+    }
+}
+
+/// The taps of a minimum-phase FIR filter: the filter [`Fir::minimum_phase`] returns, whose
+/// magnitude response is that of a linear-phase [`Fir`] and whose energy is at the front of the
+/// taps.
+///
+/// Unlike a [`Fir`] it is not symmetric, and its group delay varies with frequency, so it has no
+/// centre: its [`latency`](Lti::latency) is 0, the response beginning at the first tap, and its
+/// [`tail`](Lti::tail) is every tap after the first. The taps are `f64`; `FirFilter` runs it, as
+/// it runs a [`Fir`], narrowed to the format of the signal.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_fir::{FirDesign, FirResponse};
+/// use tutti_dsp_lti::Lti;
+/// use tutti_units::{Db, Hz, SampleRate, Samples, Tail};
+///
+/// let minimum = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(2_000.0))
+///     .design(SampleRate::HZ_48000)
+///     .unwrap()
+///     .minimum_phase()
+///     .unwrap();
+/// assert!(minimum.latency().is_zero());
+/// assert_eq!(minimum.tail(Db::new(-60.0)), Tail::Finite(Samples::new(minimum.taps().len() - 1)));
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinimumPhaseFir {
+    taps: Box<[f64]>,
+    rate: SampleRate,
+}
+
+impl MinimumPhaseFir {
+    /// The taps, in order from the first to reach the output.
+    #[must_use]
+    pub fn taps(&self) -> &[f64] {
+        &self.taps
+    }
+
+    /// The number of taps; the length of the [`Fir`] it was made from, which is odd.
+    #[must_use]
+    pub fn len(&self) -> Samples {
+        Samples::new(self.taps.len())
+    }
+
+    /// The sample rate the filter was designed at.
+    #[must_use]
+    pub fn rate(&self) -> SampleRate {
+        self.rate
+    }
+}
+
+impl AsRef<[f64]> for MinimumPhaseFir {
+    fn as_ref(&self) -> &[f64] {
+        &self.taps
+    }
+}
+
+impl Lti for MinimumPhaseFir {
+    /// 0: the response begins at the first tap.
+    fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    /// The taps after the first, whatever `floor` is.
+    fn tail(&self, _floor: Db) -> Tail {
+        match self.taps.len() - 1 {
+            0 => Tail::None,
+            n => Tail::Finite(Samples::new(n)),
+        }
+    }
+
+    fn frequency_response(
+        &self,
+        output: ChannelIndex,
+        freqs: &[Hz],
+        gain: &mut [Complex64],
+    ) -> Result<(), ResponseError> {
+        self.check_response(output, freqs, gain)?;
+        dtft(&self.taps, self.rate, freqs, gain);
+        Ok(())
+    }
+
+    /// A FIR has no poles.
+    fn spectral_radius(&self) -> f64 {
+        0.0
+    }
+
+    fn l1_norm(&self) -> f64 {
+        self.taps.iter().map(|h| h.abs()).sum()
     }
 }
 

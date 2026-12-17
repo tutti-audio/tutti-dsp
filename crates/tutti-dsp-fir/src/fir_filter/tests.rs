@@ -5,6 +5,7 @@ use tutti_dsp_fixtures::{noise, sine};
 use tutti_units::{Hz, Real, SampleRate};
 
 use super::*;
+use crate::Fir;
 use crate::{FirDesign, FirResponse};
 
 fn low_pass() -> Fir {

@@ -1,5 +1,4 @@
-//! [`Fir`]: the taps of a FIR filter, linear-phase or minimum-phase, and the queries of it as a
-//! system.
+//! [`Fir`]: the taps of a linear-phase FIR filter, and the queries of it as a system.
 
 use alloc::boxed::Box;
 use num_complex::Complex64;
@@ -7,15 +6,9 @@ use tutti_buffers::ChannelIndex;
 use tutti_dsp_lti::{Lti, ResponseError};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
-/// The designed taps of a FIR filter, of odd length, in one of two phases.
-///
-/// A **linear-phase** filter (Julius O. Smith, *Introduction to Digital Filters*, "Linear Phase
-/// Filters") is a type I filter, symmetric about its centre, so its phase is exactly linear and its
-/// group delay is `(N - 1) / 2` frames at every frequency. Every design returns one.
-/// A **minimum-phase** filter, which `minimum_phase` (with the `fft` feature) returns, has the same
-/// magnitude response with its energy at the front of the taps: it is not symmetric, its group delay
-/// varies with frequency, and its [`delay`](Self::delay) and latency are 0, the response beginning at
-/// the first tap.
+/// The designed taps of a linear-phase FIR filter (Julius O. Smith, *Introduction to Digital
+/// Filters*, "Linear Phase Filters"): a type I filter, of odd length and symmetric about its centre,
+/// so its phase is exactly linear and its group delay is `(N - 1) / 2` frames at every frequency.
 ///
 /// A design ([`FirDesign`](crate::FirDesign), `LinearPhaseDesign`) returns one, together with the
 /// rate it was designed at. The taps are `f64`; a caller narrows them to the format its signal runs
@@ -42,17 +35,6 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 pub struct Fir {
     taps: Box<[f64]>,
     rate: SampleRate,
-    phase: Phase,
-}
-
-/// How a [`Fir`]'s taps are arranged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    /// Odd length and symmetric about the centre tap.
-    Linear,
-    /// The taps of a filter with every zero inside or on the unit circle.
-    #[cfg_attr(not(feature = "fft"), expect(dead_code))]
-    Minimum,
 }
 
 impl Fir {
@@ -60,29 +42,7 @@ impl Fir {
     pub(crate) fn new(taps: Box<[f64]>, rate: SampleRate) -> Self {
         debug_assert!(taps.len() % 2 == 1);
         debug_assert!(taps.iter().eq(taps.iter().rev()));
-        Self {
-            taps,
-            rate,
-            phase: Phase::Linear,
-        }
-    }
-
-    /// The filter of the minimum-phase `taps`, of odd length, designed at `rate`.
-    #[cfg(feature = "fft")]
-    pub(crate) fn new_minimum_phase(taps: Box<[f64]>, rate: SampleRate) -> Self {
-        debug_assert!(taps.len() % 2 == 1);
-        Self {
-            taps,
-            rate,
-            phase: Phase::Minimum,
-        }
-    }
-
-    /// Whether the taps are symmetric, so the phase is exactly linear; `false` for a
-    /// minimum-phase filter.
-    #[must_use]
-    pub fn is_linear_phase(&self) -> bool {
-        self.phase == Phase::Linear
+        Self { taps, rate }
     }
 
     /// The taps, in order from the first to reach the output: filter coefficients, designed in
@@ -98,14 +58,10 @@ impl Fir {
         Samples::new(self.taps.len())
     }
 
-    /// The frames from the input to where the response peaks: the group delay, `(len - 1) / 2`
-    /// frames at every frequency, of a linear-phase filter and 0 for a minimum-phase one.
+    /// The group delay, `(len - 1) / 2` frames at every frequency.
     #[must_use]
     pub fn delay(&self) -> Samples {
-        match self.phase {
-            Phase::Linear => Samples::new((self.taps.len() - 1) / 2),
-            Phase::Minimum => Samples::ZERO,
-        }
+        Samples::new((self.taps.len() - 1) / 2)
     }
 
     /// The sample rate the filter was designed at.
@@ -116,18 +72,16 @@ impl Fir {
 }
 
 impl Lti for Fir {
-    /// The frames from the input to the centre tap of a linear-phase filter, where the response
-    /// peaks; 0 for a minimum-phase filter.
+    /// The group delay: the frames from the input to the centre tap, where the response peaks.
     fn latency(&self) -> Latency {
         Latency::new(self.delay())
     }
 
-    /// The frames after the latency: the taps past the centre of a linear-phase filter, all the
-    /// taps after the first of a minimum-phase one, whatever `floor` is.
+    /// The frames after the centre tap: the taps past it, whatever `floor` is.
     fn tail(&self, _floor: Db) -> Tail {
-        match self.taps.len() - 1 - self.delay().get() {
-            0 => Tail::None,
-            n => Tail::Finite(Samples::new(n)),
+        match self.delay() {
+            n if n.get() == 0 => Tail::None,
+            n => Tail::Finite(n),
         }
     }
 
@@ -138,16 +92,7 @@ impl Lti for Fir {
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
         self.check_response(output, freqs, gain)?;
-        for (g, f) in gain.iter_mut().zip(freqs) {
-            let w = f.to_radians_per_frame(self.rate).get();
-            let (mut re, mut im) = (0.0, 0.0);
-            for (n, &h) in self.taps.iter().enumerate() {
-                let a = w * n as f64;
-                re += h * Real::cos(a);
-                im -= h * Real::sin(a);
-            }
-            *g = Complex64::new(re, im);
-        }
+        dtft(&self.taps, self.rate, freqs, gain);
         Ok(())
     }
 
@@ -158,6 +103,27 @@ impl Lti for Fir {
 
     fn l1_norm(&self) -> f64 {
         self.taps.iter().map(|h| h.abs()).sum()
+    }
+}
+
+impl AsRef<[f64]> for Fir {
+    fn as_ref(&self) -> &[f64] {
+        &self.taps
+    }
+}
+
+/// Writes the DTFT of `taps`, `sum h[n] e^(-jwn)`, at each of `freqs` into `gain`, which is as
+/// long as `freqs`.
+pub(crate) fn dtft(taps: &[f64], rate: SampleRate, freqs: &[Hz], gain: &mut [Complex64]) {
+    for (g, f) in gain.iter_mut().zip(freqs) {
+        let w = f.to_radians_per_frame(rate).get();
+        let (mut re, mut im) = (0.0, 0.0);
+        for (n, &h) in taps.iter().enumerate() {
+            let a = w * n as f64;
+            re += h * Real::cos(a);
+            im -= h * Real::sin(a);
+        }
+        *g = Complex64::new(re, im);
     }
 }
 

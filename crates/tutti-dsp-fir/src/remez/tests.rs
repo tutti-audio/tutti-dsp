@@ -205,7 +205,6 @@ fn the_taps_are_symmetric_bit_for_bit_and_the_filter_linear_phase() {
     .design(rate())
     .unwrap();
     let fir = result.into_fir();
-    assert!(fir.is_linear_phase());
     assert!(fir.taps().iter().eq(fir.taps().iter().rev()));
     assert_eq!(fir.len().get(), 45);
     // The pass band of the band-pass is where the filter is 1.

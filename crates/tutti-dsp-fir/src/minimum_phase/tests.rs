@@ -1,8 +1,10 @@
 use core::f64::consts::PI;
 
 use num_complex::Complex64;
+use tutti_dsp_analysis::{Cepstrum, CepstrumSize};
 use tutti_dsp_fixtures::dtft_magnitude;
 use tutti_dsp_lti::Lti;
+use tutti_spectrum::{Coefficient, SpectrumMut};
 use tutti_units::{Db, Hz, SampleRate, Samples, Tail};
 
 use super::*;
@@ -118,11 +120,8 @@ fn the_energy_is_in_front_of_the_linear_phase_filters() {
 fn the_result_is_a_minimum_phase_filter_with_no_delay() {
     let fir = low_pass(60.0, 2_000.0);
     let min = fir.minimum_phase().unwrap();
-    assert!(fir.is_linear_phase());
-    assert!(!min.is_linear_phase());
     assert_eq!(min.len(), fir.len());
     assert_eq!(min.rate(), fir.rate());
-    assert_eq!(min.delay(), Samples::ZERO);
     assert!(min.latency().is_zero());
     assert_eq!(
         min.tail(Db::new(-60.0)),
@@ -132,14 +131,58 @@ fn the_result_is_a_minimum_phase_filter_with_no_delay() {
     assert!(min.taps().iter().any(|&h| h.abs() > 0.1));
 }
 
-/// Converting a minimum-phase filter again gives it back: its cepstrum is already causal.
+/// A frequency response is minimum phase exactly when its complex cepstrum is causal (Julius O.
+/// Smith, *Spectral Audio Signal Processing*, "Minimum-Phase and Causal Cepstra"): the result's
+/// cepstrum has next to nothing at negative quefrency, which wraps to the end, while the
+/// linear-phase original's has terms there and the delay of its centre.
 #[test]
-fn converting_twice_changes_nothing() {
-    let once = low_pass(60.0, 2_000.0).minimum_phase().unwrap();
-    let twice = once.minimum_phase().unwrap();
-    for (a, b) in once.taps().iter().zip(twice.taps()) {
-        assert!((a - b).abs() < 1e-3, "{a} {b}");
+fn the_result_has_a_causal_complex_cepstrum() {
+    // Zeros on the unit circle, as a designed filter's stopband has, make the phase of the
+    // spectrum jump, which a cepstrum cannot unwrap: this filter has zeros at 2 and 1/2 only.
+    let fir = Fir::new([1.0, -5.0, 8.25, -5.0, 1.0].into(), rate());
+    let min = fir.minimum_phase().unwrap();
+    let size = 1 << 10;
+    let mut cepstrum = Cepstrum::<f64>::new(CepstrumSize::new(size).unwrap());
+    let mut out = vec![0.0; size];
+    cepstrum
+        .complex(min.taps(), SpectrumMut::<f64, Coefficient>::new(&mut out))
+        .unwrap();
+    let causal: f64 = out[..size / 2].iter().map(|c| c.abs()).sum();
+    let anticausal: f64 = out[size / 2..].iter().map(|c| c.abs()).sum();
+    assert!(anticausal < 1e-6 * causal, "{anticausal} vs {causal}");
+    // The linear-phase original is not minimum phase: its cepstrum has anticausal terms.
+    let delay = cepstrum
+        .complex(fir.taps(), SpectrumMut::<f64, Coefficient>::new(&mut out))
+        .unwrap();
+    let anticausal: f64 = out[size / 2..].iter().map(|c| c.abs()).sum();
+    assert_eq!(delay, 2);
+    assert!(anticausal > 0.1 * causal, "{anticausal} vs {causal}");
+}
+
+/// The system the result answers is the original's magnitude at every frequency, read through
+/// `Lti`, with a latency of 0.
+#[test]
+fn the_lti_response_has_the_magnitude_of_the_original() {
+    use tutti_buffers::ChannelIndex;
+    let fir = low_pass(60.0, 2_000.0);
+    let min = fir.minimum_phase().unwrap();
+    let freqs: Vec<Hz> = (0..=200).map(|i| Hz::new(120.0 * f64::from(i))).collect();
+    let mut a = vec![Complex64::new(0.0, 0.0); freqs.len()];
+    let mut b = a.clone();
+    let output = ChannelIndex::new(0).unwrap();
+    fir.frequency_response(output, &freqs, &mut a).unwrap();
+    min.frequency_response(output, &freqs, &mut b).unwrap();
+    for (x, y) in a.iter().zip(&b) {
+        assert!(
+            (x.norm() - y.norm()).abs() < 1e-3,
+            "{} {}",
+            x.norm(),
+            y.norm()
+        );
     }
+    assert!((min.l1_norm() - min.taps().iter().map(|h| h.abs()).sum::<f64>()).abs() < 1e-15);
+    assert_eq!(min.spectral_radius(), 0.0);
+    assert!(min.is_stable());
 }
 
 #[test]

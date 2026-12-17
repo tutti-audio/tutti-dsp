@@ -1,4 +1,4 @@
-//! [`FirFilter`]: a [`Fir`] run over the channels of a block in direct form.
+//! [`FirFilter`]: a [`Fir`](crate::Fir) run over the channels of a block in direct form.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -7,13 +7,11 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_lti::{Lti, TAIL_FLOOR};
 use tutti_units::{Latency, Tail};
 
-use crate::Fir;
-
-/// The direct-form runner of a [`Fir`]: every channel of a block through the same taps,
+/// The direct-form runner of a [`Fir`](crate::Fir) or a `MinimumPhaseFir`: every channel of a block through the same taps,
 /// `y[n] = sum_k h[k] x[n - k]` (Julius O. Smith, *Introduction to Digital Filters*, "Finite Impulse
 /// Response Filters"), one multiply-add per tap and frame.
 ///
-/// A [`Fir`] is the taps and the queries of them as a system; this type is the state that applies
+/// A [`Fir`](crate::Fir) is the taps and the queries of them as a system; this type is the state that applies
 /// them to a signal, as `Convolver` (with the `fft` feature) is for a long response. It is the choice for a
 /// short filter, a design's few hundred taps, where it costs less than the transforms and has no
 /// latency of its own: the output at frame `n` is the filtered input at frame `n`, whose delay is
@@ -56,11 +54,12 @@ pub struct FirFilter<F: Float> {
 }
 
 impl<F: Float> FirFilter<F> {
-    /// A silent filter of `fir`'s taps over `width` channels. This allocates the taps and the
+    /// A silent filter of the taps of `fir`, a [`Fir`](crate::Fir) or, with the `fft` feature, a
+    /// `MinimumPhaseFir`, over `width` channels. This allocates the taps and the
     /// history; build it while setting up, not in the audio callback.
     #[must_use]
-    pub fn new(width: ChannelCount, fir: &Fir) -> Self {
-        let taps: Box<[F]> = fir.taps().iter().map(|&h| F::from_design(h)).collect();
+    pub fn new<T: Lti + AsRef<[f64]>>(width: ChannelCount, fir: &T) -> Self {
+        let taps: Box<[F]> = fir.as_ref().iter().map(|&h| F::from_design(h)).collect();
         let history = vec![F::ZERO; (taps.len() - 1) * width.count()].into_boxed_slice();
         Self {
             width,
@@ -82,13 +81,13 @@ impl<F: Float> FirFilter<F> {
         self.history.fill(F::ZERO);
     }
 
-    /// The filter's group delay, [`Fir::latency`]: the frames from the input to the centre tap.
+    /// The filter's group delay, the latency of the filter it runs: for a [`Fir`](crate::Fir), the frames from the input to the centre tap.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.latency
     }
 
-    /// The frames the output rings after the centre tap, [`Fir::tail`].
+    /// The frames the output rings after the centre tap, the tail of the filter it runs.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.tail
