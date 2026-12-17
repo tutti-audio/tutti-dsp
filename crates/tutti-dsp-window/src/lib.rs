@@ -21,6 +21,9 @@
 //! - [`TukeyWindow`] is the cosine-tapered window: flat between two half cosines, a rectangle at a
 //!   taper fraction of 0 and the Hann window at 1.
 //! - [`GaussianWindow`] is the Gaussian bell of a width [`GaussianSigma`], truncated at the ends.
+//! - [`Dpss`] is a set of Slepian (discrete prolate spheroidal) tapers, the tapers of the multitaper
+//!   spectrum estimate. It is not a [`Window`]: a taper is a vector of `N` samples with a
+//!   concentration, and exists nowhere between them.
 //!
 //! A window is built once on the control side, where the tables allocate, and read on the audio
 //! thread through [`at`](Window::at) (a loop fixed by the window, no allocation). The crate holds no
@@ -45,12 +48,14 @@
 extern crate alloc;
 
 mod cosine;
+mod dpss;
 mod gaussian;
 mod kaiser;
 mod tukey;
 mod window;
 
 pub use cosine::CosineWindow;
+pub use dpss::{Dpss, DpssError, TimeHalfBandwidth};
 pub use gaussian::{GaussianSigma, GaussianWindow};
 pub use kaiser::{KaiserBeta, KaiserWindow, kaiser_beta};
 pub use tukey::TukeyWindow;
