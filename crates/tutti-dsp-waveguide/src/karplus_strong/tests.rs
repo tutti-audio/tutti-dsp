@@ -1,4 +1,5 @@
 use super::*;
+use crate::dynamics::DynamicsBandwidth;
 use crate::testing::{cents, peak, ring_frames};
 use crate::tuning::{AVERAGE_DELAY, two_point_average};
 use core::f64::consts::TAU;
@@ -490,6 +491,7 @@ fn the_stretch_sets_the_fundamentals_gain_a_period_to_the_closed_form() {
                 frequency: Hz::new(f0),
                 decay: Seconds::new(0.5),
                 stretch: DecayStretch::new(weight).unwrap(),
+                ..KarplusStrongControls::DEFAULT
             });
             let rho = s.loop_gain().get();
             let w0 = TAU * f0 / rate;
@@ -523,6 +525,7 @@ fn the_stretch_multiplies_the_low_frequency_decay_time_by_the_closed_form() {
             frequency: Hz::new(f0),
             decay: Seconds::new(20.0),
             stretch: DecayStretch::new(weight).unwrap(),
+            ..KarplusStrongControls::DEFAULT
         });
         let rho = s.loop_gain().get();
         let w0 = TAU * f0 / rate;
@@ -555,6 +558,7 @@ fn a_stretched_string_keeps_its_pitch() {
             frequency: Hz::new(f0),
             decay: Seconds::new(0.5),
             stretch: DecayStretch::new(weight).unwrap(),
+            ..KarplusStrongControls::DEFAULT
         });
         let rho = s.loop_gain().get();
         let h = impulse_response(&mut s, ring_frames(rho, rate / f0));
@@ -566,4 +570,86 @@ fn a_stretched_string_keeps_its_pitch() {
             cents(got, w0)
         );
     }
+}
+
+/// Before the first echo (a frame under the loop's whole delay) the output is the excitation
+/// through the dynamics low-pass: an impulse gives `(1 - R) R^n` with `R = exp(-pi L / fs)`, which
+/// sums to `1 - R^m` and has the gain `(1 - R) / sqrt(1 - 2 R cos w + R^2)` at `w`.
+#[test]
+fn the_dynamics_low_pass_shapes_the_excitation_as_the_one_pole_of_the_closed_form() {
+    let (f0, rate) = (110.0, 48_000.0);
+    for bandwidth in [1_500.0, 3_000.0, 9_000.0] {
+        let mut s = string(f0, 2.0, rate);
+        s.retarget(&KarplusStrongControls {
+            frequency: Hz::new(f0),
+            dynamics: DynamicsBandwidth::new(Hz::new(bandwidth)).unwrap(),
+            ..KarplusStrongControls::DEFAULT
+        });
+        let n = s.tuning().whole().get();
+        let h = impulse_response(&mut s, n);
+        let r = (-core::f64::consts::PI * bandwidth / rate).exp();
+        for (i, &y) in h.iter().enumerate() {
+            let want = (1.0 - r) * r.powi(i as i32);
+            assert!(
+                (y - want).abs() < 1e-14,
+                "L {bandwidth}, frame {i}: {y} against {want}"
+            );
+        }
+        for f in [50.0, 700.0, 4_000.0, 12_000.0] {
+            let w = TAU * f / rate;
+            let want = (1.0 - r) / (1.0 - 2.0 * r * w.cos() + r * r).sqrt();
+            // The tail past the line's length is `R^n` small, so the truncated sum is the gain.
+            let got = dtft_magnitude(&h, w);
+            assert!(
+                (got - want).abs() < 1e-9,
+                "L {bandwidth} at {f} Hz: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// The low-pass is in front of the loop, so a string with a bandwidth is the string without one
+/// fed the low-passed excitation: its impulse response is the unlimited string's, filtered by
+/// `y[n] = (1 - R) x[n] + R y[n - 1]`, to rounding.
+#[test]
+fn the_dynamics_low_pass_leaves_the_pitch_and_the_decay_of_the_loop_alone() {
+    let (f0, rate, bandwidth) = (330.0, 48_000.0, 1_500.0);
+    let mut plain = string(f0, 1.0, rate);
+    let h = impulse_response(&mut plain, 6_000);
+    let mut soft = string(f0, 1.0, rate);
+    soft.retarget(&KarplusStrongControls {
+        frequency: Hz::new(f0),
+        decay: Seconds::new(1.0),
+        dynamics: DynamicsBandwidth::new(Hz::new(bandwidth)).unwrap(),
+        ..KarplusStrongControls::DEFAULT
+    });
+    let got = impulse_response(&mut soft, 6_000);
+    let r = (-core::f64::consts::PI * bandwidth / rate).exp();
+    let mut y = 0.0;
+    for (n, (&x, &g)) in h.iter().zip(&got).enumerate() {
+        y = (1.0 - r) * x + r * y;
+        assert!((g - y).abs() < 1e-12, "frame {n}: {g} against {y}");
+    }
+}
+
+/// A non-finite excitation through the low-pass is found by `is_finite` and reset away like one in
+/// the loop: the next block renders as from silence.
+#[test]
+fn a_non_finite_excitation_through_the_dynamics_low_pass_does_not_latch() {
+    let controls = KarplusStrongControls {
+        dynamics: DynamicsBandwidth::new(Hz::new(800.0)).unwrap(),
+        ..KarplusStrongControls::DEFAULT
+    };
+    let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    s.retarget(&controls);
+    let mut fresh = s.clone();
+    let mut bad = impulse(300);
+    bad[7] = f64::NAN;
+    s.process(&mut bad);
+    assert!(s.is_finite());
+    let mut a = impulse(2_000);
+    let mut b = a.clone();
+    s.process(&mut a);
+    fresh.process(&mut b);
+    assert_eq!(a, b);
 }

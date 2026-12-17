@@ -11,6 +11,7 @@ use tutti_units::{
     AllPassCoefficient, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples, Seconds, Tail,
 };
 
+use crate::dynamics::DynamicsBandwidth;
 use crate::stretch::DecayStretch;
 use crate::tuning::{LowestPitch, StringTuning, period};
 
@@ -27,6 +28,9 @@ pub struct KarplusStrongControls {
     /// The weight of the loss filter, which sets how fast the upper partials die against the
     /// fundamental ([`DecayStretch`]).
     pub stretch: DecayStretch,
+    /// The bandwidth of the low-pass the excitation passes before it enters the loop, which sets how
+    /// bright the pluck is ([`DynamicsBandwidth`]).
+    pub dynamics: DynamicsBandwidth,
 }
 
 impl KarplusStrongControls {
@@ -35,6 +39,7 @@ impl KarplusStrongControls {
         frequency: Hz::new(220.0),
         decay: Seconds::new(2.0),
         stretch: DecayStretch::AVERAGE,
+        dynamics: DynamicsBandwidth::UNLIMITED,
     };
 }
 
@@ -50,7 +55,8 @@ impl Default for KarplusStrongControls {
 /// Plucked-String Algorithm", 1983; Julius O. Smith, *Physical Audio Signal Processing*,
 /// "The Karplus-Strong Algorithm").
 ///
-/// `x` is the excitation, summed into the loop (a burst of noise is the plucked string of the
+/// `x` is the excitation, passed through the dynamics low-pass ([`DynamicsBandwidth`]) and summed
+/// into the loop (a burst of noise is the plucked string of the
 /// original, which filled the delay with it), and `y` is the output. The loop is a delay line of
 /// `N` whole frames, the loss filter `L(z) = (1 - S) + S z^-1` ([`DecayStretch`]; at the default
 /// `S = 1/2` the two-point average `(1 + z^-1) / 2`, magnitude `cos(w / 2)` and a delay of half a
@@ -96,6 +102,8 @@ pub struct KarplusStrong<F> {
     line: DelayLine<F>,
     loss: FirstOrder<F>,
     stretch: DecayStretch,
+    dynamics: FirstOrder<F>,
+    dynamics_state: FirstOrderState<F>,
     loss_state: FirstOrderState<F>,
     allpass: AllPassFilter<F>,
     tuning: StringTuning,
@@ -125,6 +133,8 @@ impl<F: Real> KarplusStrong<F> {
             line: DelayLine::new(Samples::new(capacity.get())),
             loss: DecayStretch::AVERAGE.filter(),
             stretch: DecayStretch::AVERAGE,
+            dynamics: FirstOrder::IDENTITY,
+            dynamics_state: FirstOrderState::default(),
             loss_state: FirstOrderState::default(),
             allpass: AllPassFilter::new(
                 AllPassForm::Lattice,
@@ -171,6 +181,7 @@ impl<F: Real> KarplusStrong<F> {
     pub fn retarget(&mut self, controls: &KarplusStrongControls) {
         let (period, rho) = self.loop_of(controls);
         self.period = period;
+        self.dynamics = controls.dynamics.filter(self.rate);
         self.stretch = controls.stretch;
         self.loss = self.stretch.filter();
         self.tuning = StringTuning::design(
@@ -202,6 +213,7 @@ impl<F: Real> KarplusStrong<F> {
     pub fn reset(&mut self) {
         self.line.reset();
         self.loss_state = FirstOrderState::default();
+        self.dynamics_state = FirstOrderState::default();
         self.allpass.reset();
     }
 
@@ -209,13 +221,14 @@ impl<F: Real> KarplusStrong<F> {
     /// answered by [`reset`](Self::reset).
     #[must_use]
     pub fn is_finite(&self) -> bool {
-        self.line.is_finite()
+        self.line.is_finite() && self.dynamics_state.get().is_finite()
     }
 
-    /// Processes one frame: `x` is the excitation added into the loop, and the return value is the
-    /// string's output.
+    /// Processes one frame: `x` is the excitation, which passes the dynamics low-pass and is added
+    /// into the loop, and the return value is the string's output.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
+        let x = self.dynamics.tick(&mut self.dynamics_state, x);
         // The frame `N` steps before the one pushed now.
         let old = self.line.loop_tap(self.tap, InterpolationMode::Nearest);
         let average = self.loss.tick(&mut self.loss_state, old);
