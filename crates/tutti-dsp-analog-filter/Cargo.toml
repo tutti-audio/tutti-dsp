@@ -27,7 +27,7 @@ tutti-dsp-interpolation.workspace = true
 # prewarped gain; `tail_at` and `ring_out`, the tail of a design.
 tutti-dsp-section.workspace = true
 # `Curve::Tanh`, the saturator, and `newton` and `NEWTON_CAP`, the capped solve of a filter's
-# implicit loop (the ladders' per-stage loop, the scalar equation of the Sallen-Key and SEM filters).
+# implicit loop (the ladders' per-stage loop, the scalar equation of the Sallen-Key and saturated state-variable filters).
 tutti-dsp-nonlinear.workspace = true
 # `Complex64`, the value of a frequency response and of a pole: it is in the public signature.
 num-complex.workspace = true

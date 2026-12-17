@@ -1,4 +1,4 @@
-//! [`SemCoefficients`]: a state-variable filter with an antisaturator in its damping and a multimode
+//! [`SaturatedSvfCoefficients`]: a state-variable filter with an antisaturator in its damping and a multimode
 //! morph (Zavalishin, *The Art of VA Filter Design*, chapter 4 and section 6.11, "Antisaturation in SVF").
 
 use num_complex::Complex64;
@@ -14,7 +14,7 @@ const NEWTON_STEPS: usize = 6;
 /// Which output of the state-variable filter is taken.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
-pub enum SemOutput {
+pub enum SaturatedSvfOutput {
     /// The morph from low-pass through notch to high-pass: `0` is the low-pass `1 / D`, `1/2` the notch
     /// `(s^2 + 1) / D` (the low-pass and the high-pass added: the input less the band-pass) and `1` the
     /// high-pass `s^2 / D`, with `D = s^2 + 2 R s + 1`; between them the low-pass fades out as the
@@ -28,7 +28,7 @@ pub enum SemOutput {
 /// Where the state-variable filter saturates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum SemSaturation {
+pub enum SaturatedSvfDamping {
     /// No antisaturator: the loop is solved in closed form. At a resonance of 1 the poles are on the unit
     /// circle.
     Linear,
@@ -45,22 +45,22 @@ pub enum SemSaturation {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_analog_filter::{SemControls, SemOutput, SemSaturation};
+/// use tutti_dsp_analog_filter::{SaturatedSvfControls, SaturatedSvfOutput, SaturatedSvfDamping};
 /// use tutti_units::{Drive, Hz, Mix, Resonance};
 ///
-/// let controls = SemControls {
-///     output: SemOutput::Morph(Mix::new(0.5).unwrap()),
+/// let controls = SaturatedSvfControls {
+///     output: SaturatedSvfOutput::Morph(Mix::new(0.5).unwrap()),
 ///     cutoff: Hz::new(800.0),
 ///     resonance: Resonance::new(0.7).unwrap(),
 ///     drive: Drive::UNITY,
-///     saturation: SemSaturation::Sinh,
+///     saturation: SaturatedSvfDamping::Sinh,
 /// };
-/// assert_eq!(controls.saturation, SemSaturation::Sinh);
+/// assert_eq!(controls.saturation, SaturatedSvfDamping::Sinh);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SemControls {
+pub struct SaturatedSvfControls {
     /// Which output is taken.
-    pub output: SemOutput,
+    pub output: SaturatedSvfOutput,
     /// The cutoff of the two integrators. It must be above 0 Hz and below the Nyquist frequency.
     pub cutoff: Hz,
     /// How far the damping is taken from its neutral value: `R = 1 - resonance`, so `R = 1` (the damping of
@@ -70,7 +70,7 @@ pub struct SemControls {
     /// The gain into the filter, a multiplier of the input.
     pub drive: Drive,
     /// Where the filter saturates.
-    pub saturation: SemSaturation,
+    pub saturation: SaturatedSvfDamping,
 }
 
 /// The two integrator states of the filter for one channel. `Default` is the zero state.
@@ -78,15 +78,15 @@ pub struct SemControls {
 /// Value `n` is the stored value `s` of the trapezoidal integrator `n + 1`: its output is `y = s + g f` for
 /// its input `f`, and the value moves to `2 y - s`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SemState<F>([F; 2]);
+pub struct SaturatedSvfState<F>([F; 2]);
 
-impl<F: Real> Default for SemState<F> {
+impl<F: Real> Default for SaturatedSvfState<F> {
     fn default() -> Self {
         Self([F::ZERO; 2])
     }
 }
 
-impl<F: Real> SemState<F> {
+impl<F: Real> SaturatedSvfState<F> {
     /// Returns the two stored values: the band-pass integrator's, then the low-pass's.
     #[must_use]
     pub fn get(&self) -> [F; 2] {
@@ -105,7 +105,7 @@ impl<F: Real> SemState<F> {
 /// (or without the `sinh`, a closed form), whose slope is at least `1 + g (2 R + g) > 0`. `y_HP + y_BP1 + y_LP = x`
 /// holds for the damping signal `y_BP1 = 2 ((R - 1) y + sinh y)`, the normalized band-pass, in both
 /// models, so the notch `y_LP + y_HP` is the input less the band-pass. The morph and the band-pass output are this
-/// crate's; the book does not name the Oberheim SEM, and an association with it is not in the book.
+/// crate's. `tutti_dsp_section::Svf` is the linear state-variable filter; this one adds the antisaturator.
 ///
 /// The fields are public: a set with no relation between them still runs. A blend of two sets
 /// ([`Lerp`]) blends the numbers linearly and takes the output and the saturation of the target.
@@ -113,24 +113,24 @@ impl<F: Real> SemState<F> {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_analog_filter::{SemCoefficients, SemControls, SemOutput, SemSaturation};
+/// use tutti_dsp_analog_filter::{SaturatedSvfCoefficients, SaturatedSvfControls, SaturatedSvfOutput, SaturatedSvfDamping};
 /// use tutti_units::{Drive, Hz, Mix, Resonance, SampleRate};
 ///
-/// let controls = SemControls {
-///     output: SemOutput::Morph(Mix::DRY),
+/// let controls = SaturatedSvfControls {
+///     output: SaturatedSvfOutput::Morph(Mix::DRY),
 ///     cutoff: Hz::new(1_000.0),
 ///     resonance: Resonance::MIN,
 ///     drive: Drive::UNITY,
-///     saturation: SemSaturation::Linear,
+///     saturation: SaturatedSvfDamping::Linear,
 /// };
-/// let filter = SemCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
+/// let filter = SaturatedSvfCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
 /// let mut state = Default::default();
 /// // The low-pass converges to the DC gain, 1.
 /// let last = (0..4_000).map(|_| filter.tick(&mut state, 1.0)).last().unwrap();
 /// assert!((last - 1.0).abs() < 1e-9);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SemCoefficients<F> {
+pub struct SaturatedSvfCoefficients<F> {
     /// The prewarped integrator gain `g = tan(pi fc / fs)`.
     pub g: F,
     /// The damping `R`: 1 is critical damping and 0 the analog filter's self-oscillation.
@@ -144,10 +144,10 @@ pub struct SemCoefficients<F> {
     /// The weight of the normalized band-pass in the output.
     pub band: F,
     /// Whether the damping path has the antisaturator.
-    pub saturation: SemSaturation,
+    pub saturation: SaturatedSvfDamping,
 }
 
-impl<F: Real> SemCoefficients<F> {
+impl<F: Real> SaturatedSvfCoefficients<F> {
     /// The set that passes its input unchanged: an integrator gain of zero, which no design makes (a
     /// cutoff of 0 Hz is refused), read by [`tick`](Self::tick) as a wire. It fills the unused places of
     /// a [`Series`](tutti_dsp_section::Series).
@@ -158,7 +158,7 @@ impl<F: Real> SemCoefficients<F> {
         low: F::ONE,
         high: F::ZERO,
         band: F::ZERO,
-        saturation: SemSaturation::Linear,
+        saturation: SaturatedSvfDamping::Linear,
     };
 
     /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once.
@@ -167,13 +167,13 @@ impl<F: Real> SemCoefficients<F> {
     ///
     /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
     /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
-    pub fn new(controls: &SemControls, rate: SampleRate) -> Result<Self, DesignError> {
+    pub fn new(controls: &SaturatedSvfControls, rate: SampleRate) -> Result<Self, DesignError> {
         let (low, high, band) = match controls.output {
-            SemOutput::Morph(m) => {
+            SaturatedSvfOutput::Morph(m) => {
                 let m = m.get();
                 ((2.0 * (1.0 - m)).min(1.0), (2.0 * m).min(1.0), 0.0)
             }
-            SemOutput::BandPass => (0.0, 0.0, 1.0),
+            SaturatedSvfOutput::BandPass => (0.0, 0.0, 1.0),
         };
         Ok(Self {
             g: F::from_design(prewarp(controls.cutoff, rate)?),
@@ -197,8 +197,8 @@ impl<F: Real> SemCoefficients<F> {
         let rhs = g * (x - s[1]) + s[0];
         let linear = rhs / (slope + two * g);
         match self.saturation {
-            SemSaturation::Linear => linear,
-            SemSaturation::Sinh => newton::<F, STEPS>(
+            SaturatedSvfDamping::Linear => linear,
+            SaturatedSvfDamping::Sinh => newton::<F, STEPS>(
                 |y| {
                     let (sinh, cosh) = sinh_cosh(y);
                     (y * slope + two * g * sinh - rhs, slope + two * g * cosh)
@@ -211,7 +211,7 @@ impl<F: Real> SemCoefficients<F> {
     /// Runs one frame in the saturation the set names. The input is multiplied by the drive first. The set
     /// of [`IDENTITY`](Self::IDENTITY) returns the input.
     #[inline]
-    pub fn tick(&self, state: &mut SemState<F>, x: F) -> F {
+    pub fn tick(&self, state: &mut SaturatedSvfState<F>, x: F) -> F {
         if self.g == F::ZERO {
             return x;
         }
@@ -219,8 +219,8 @@ impl<F: Real> SemCoefficients<F> {
         let y_bp = self.band_pass::<NEWTON_STEPS>(&state.0, x);
         let y_lp = self.g * y_bp + state.0[1];
         let damp = match self.saturation {
-            SemSaturation::Linear => F::lit(2.0) * self.damping * y_bp,
-            SemSaturation::Sinh => {
+            SaturatedSvfDamping::Linear => F::lit(2.0) * self.damping * y_bp,
+            SaturatedSvfDamping::Sinh => {
                 F::lit(2.0) * ((self.damping - F::ONE) * y_bp + sinh_cosh(y_bp).0)
             }
         };
@@ -265,7 +265,7 @@ fn sinh_cosh<F: Real>(y: F) -> (F, F) {
     (F::lit(0.5) * (e - inverse), F::lit(0.5) * (e + inverse))
 }
 
-impl<F: Real + Lerp> Lerp for SemCoefficients<F> {
+impl<F: Real + Lerp> Lerp for SaturatedSvfCoefficients<F> {
     /// The numbers blended linearly; the saturation is the target's.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
@@ -292,14 +292,14 @@ impl<F: Real + Lerp> Lerp for SemCoefficients<F> {
     }
 }
 
-impl<F: Real + Lerp> Section for SemCoefficients<F> {
+impl<F: Real + Lerp> Section for SaturatedSvfCoefficients<F> {
     type Sample = F;
-    type State = SemState<F>;
+    type State = SaturatedSvfState<F>;
     const IDENTITY: Self = Self::IDENTITY;
 
     #[inline]
     fn tick(&self, state: &mut Self::State, x: F) -> F {
-        SemCoefficients::tick(self, state, x)
+        SaturatedSvfCoefficients::tick(self, state, x)
     }
 
     fn is_finite(state: &Self::State) -> bool {

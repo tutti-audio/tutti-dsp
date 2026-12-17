@@ -1,11 +1,12 @@
-//! The Sallen-Key and SEM filters process, retarget, reset and report their tails without allocating, through a
+//! The Sallen-Key and saturated state-variable filters process, retarget, reset and report their tails without allocating, through a
 //! NaN too; a voice's `tick` and its design allocate nothing.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_analog_filter::{
     SallenKeyCoefficients, SallenKeyControls, SallenKeyMode, SallenKeySaturation, SallenKeyState,
-    SemCoefficients, SemControls, SemOutput, SemSaturation, SemState,
+    SaturatedSvfCoefficients, SaturatedSvfControls, SaturatedSvfDamping, SaturatedSvfOutput,
+    SaturatedSvfState,
 };
 use tutti_dsp_section::Filter;
 use tutti_units::{Drive, Hz, Mix, Normalized, Resonance, SampleRate, Samples};
@@ -63,11 +64,11 @@ fn a_sallen_key_filter_runs_without_allocating() {
 
 #[test]
 fn a_sem_filter_runs_without_allocating() {
-    for saturation in [SemSaturation::Linear, SemSaturation::Sinh] {
+    for saturation in [SaturatedSvfDamping::Linear, SaturatedSvfDamping::Sinh] {
         let design = |cutoff: f64| {
-            SemCoefficients::<f32>::new(
-                &SemControls {
-                    output: SemOutput::Morph(Mix::new(0.3).unwrap()),
+            SaturatedSvfCoefficients::<f32>::new(
+                &SaturatedSvfControls {
+                    output: SaturatedSvfOutput::Morph(Mix::new(0.3).unwrap()),
                     cutoff: Hz::new(cutoff),
                     resonance: Resonance::new(0.8).unwrap(),
                     drive: Drive::new(2.0),
@@ -80,7 +81,7 @@ fn a_sem_filter_runs_without_allocating() {
         let mut filter = Filter::new(ChannelCount::STEREO, design(500.0), Samples::new(32));
         let mut input = [0.25f32; 2 * FRAMES];
         let mut output = [0.0f32; 2 * FRAMES];
-        let mut state = SemState::default();
+        let mut state = SaturatedSvfState::default();
         assert_no_alloc(|| {
             for round in 0..100 {
                 filter.retarget(design(200.0 + 90.0 * f64::from(round)));

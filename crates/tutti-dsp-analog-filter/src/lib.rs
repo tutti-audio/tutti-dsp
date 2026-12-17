@@ -9,7 +9,7 @@
 //! | Moog ladder | chapter 5, "Ladder filter"; the nonlinear loop of sections 6.4 and 6.5 | [`Ladder`], [`LadderCoefficients`], [`LadderControls`] |
 //! | Diode ladder | section 5.10, "Diode ladder"; its `tanh` model of sections 6.9 and 6.10 | [`DiodeLadderCoefficients`], [`DiodeLadderControls`] |
 //! | Sallen-Key filter | section 5.8, "Sallen-Key filters"; the saturator of section 6.3 | [`SallenKeyCoefficients`], [`SallenKeyControls`] |
-//! | State-variable filter | chapter 4; the antisaturator of section 6.11 | [`SemCoefficients`], [`SemControls`] |
+//! | State-variable filter | chapter 4; the antisaturator of section 6.11 | [`SaturatedSvfCoefficients`], [`SaturatedSvfControls`] |
 //!
 //! # The Moog ladder
 //!
@@ -50,10 +50,10 @@
 //!
 //! # The state-variable filter
 //!
-//! [`SemCoefficients`] is a state-variable filter (chapter 4) with the antisaturator of section 6.11
+//! [`SaturatedSvfCoefficients`] is a state-variable filter (chapter 4) with the antisaturator of section 6.11
 //! (Fig. 6.52) in its damping path and a morph from low-pass through notch to high-pass, or a
-//! band-pass ([`SemOutput`]). The morph is this crate's; the book does not name the Oberheim SEM, and an
-//! association of this filter with it is not in the book.
+//! band-pass ([`SaturatedSvfOutput`]). The morph is this crate's. `tutti_dsp_section::Svf` is the linear state-variable filter
+//! (a design with no saturator); [`SaturatedSvfCoefficients`] is the one with the `sinh` antisaturator in its damping.
 //!
 //! # What they share
 //!
@@ -99,7 +99,7 @@ mod controls;
 mod diode;
 mod ladder;
 mod sallen_key;
-mod sem;
+mod saturated_svf;
 #[cfg(test)]
 mod testing;
 
@@ -110,7 +110,10 @@ pub use ladder::Ladder;
 pub use sallen_key::{
     SallenKeyCoefficients, SallenKeyControls, SallenKeyMode, SallenKeySaturation, SallenKeyState,
 };
-pub use sem::{SemCoefficients, SemControls, SemOutput, SemSaturation, SemState};
+pub use saturated_svf::{
+    SaturatedSvfCoefficients, SaturatedSvfControls, SaturatedSvfDamping, SaturatedSvfOutput,
+    SaturatedSvfState,
+};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

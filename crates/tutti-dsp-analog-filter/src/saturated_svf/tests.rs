@@ -8,12 +8,12 @@ use super::*;
 use crate::testing::{RATE, analog_s, crossing_frequency, impulse_response, magnitude};
 
 fn controls(
-    output: SemOutput,
+    output: SaturatedSvfOutput,
     cutoff: f64,
     resonance: f64,
-    saturation: SemSaturation,
-) -> SemControls {
-    SemControls {
+    saturation: SaturatedSvfDamping,
+) -> SaturatedSvfControls {
+    SaturatedSvfControls {
         output,
         cutoff: Hz::new(cutoff),
         resonance: Resonance::new(resonance).unwrap(),
@@ -23,31 +23,37 @@ fn controls(
 }
 
 fn set(
-    output: SemOutput,
+    output: SaturatedSvfOutput,
     cutoff: f64,
     resonance: f64,
-    saturation: SemSaturation,
-) -> SemCoefficients<f64> {
-    SemCoefficients::new(&controls(output, cutoff, resonance, saturation), RATE).unwrap()
+    saturation: SaturatedSvfDamping,
+) -> SaturatedSvfCoefficients<f64> {
+    SaturatedSvfCoefficients::new(&controls(output, cutoff, resonance, saturation), RATE).unwrap()
 }
 
-fn morph(m: f64) -> SemOutput {
-    SemOutput::Morph(Mix::new(m).unwrap())
+fn morph(m: f64) -> SaturatedSvfOutput {
+    SaturatedSvfOutput::Morph(Mix::new(m).unwrap())
 }
 
 /// The analog response of an output (section 4.1 for the low-pass `1 / D` and the high-pass `s^2 / D`, `D =
 /// s^2 + 2 R s + 1`, `R = 1 - resonance`; the normalized band-pass `2 R s / D`; the morph's weights
 /// `min(1, 2 (1 - m))` of the low-pass and `min(1, 2 m)` of the high-pass), times `drive`.
-fn analog(output: SemOutput, cutoff: f64, resonance: f64, drive: f64, f: f64) -> Complex64 {
+fn analog(
+    output: SaturatedSvfOutput,
+    cutoff: f64,
+    resonance: f64,
+    drive: f64,
+    f: f64,
+) -> Complex64 {
     let s = analog_s(cutoff, f);
     let r = 1.0 - resonance;
     let den = s * s + 2.0 * r * s + 1.0;
     let h = match output {
-        SemOutput::Morph(m) => {
+        SaturatedSvfOutput::Morph(m) => {
             let m = m.get();
             ((2.0 * (1.0 - m)).min(1.0) + (2.0 * m).min(1.0) * s * s) / den
         }
-        SemOutput::BandPass => 2.0 * r * s / den,
+        SaturatedSvfOutput::BandPass => 2.0 * r * s / den,
     };
     h * drive
 }
@@ -63,12 +69,12 @@ fn the_linear_response_is_the_analog_transfer_function() {
         morph(0.25),
         morph(0.5),
         morph(1.0),
-        SemOutput::BandPass,
+        SaturatedSvfOutput::BandPass,
     ];
     for output in outputs {
         for cutoff in [500.0, 3_000.0, 12_000.0] {
             for resonance in [0.0, 0.4, 0.9] {
-                let mut c = set(output, cutoff, resonance, SemSaturation::Linear);
+                let mut c = set(output, cutoff, resonance, SaturatedSvfDamping::Linear);
                 c.drive = 1.7;
                 let h = impulse_response(c, 80_000);
                 for f in [37.0, 400.0, 1_800.0, 6_000.0, 15_000.0, 23_000.0] {
@@ -91,7 +97,7 @@ fn the_linear_response_is_the_analog_transfer_function() {
 fn the_notch_is_a_zero_at_the_cutoff() {
     for resonance in [0.0, 0.5, 0.9] {
         let h = impulse_response(
-            set(morph(0.5), 2_000.0, resonance, SemSaturation::Linear),
+            set(morph(0.5), 2_000.0, resonance, SaturatedSvfDamping::Linear),
             80_000,
         );
         let (re, im) = dtft(&h, std::f64::consts::TAU * 2_000.0 / RATE.get());
@@ -105,10 +111,10 @@ fn the_notch_is_a_zero_at_the_cutoff() {
 #[test]
 fn the_three_outputs_add_to_the_input() {
     let x: Vec<f64> = noise(4_000, 3).iter().map(|v| 5.0 * v).collect();
-    for saturation in [SemSaturation::Linear, SemSaturation::Sinh] {
+    for saturation in [SaturatedSvfDamping::Linear, SaturatedSvfDamping::Sinh] {
         let mut c = set(morph(0.0), 1_500.0, 0.8, saturation);
         (c.low, c.high, c.band) = (1.0, 1.0, 1.0);
-        let mut state = SemState::default();
+        let mut state = SaturatedSvfState::default();
         for &v in &x {
             let y = c.tick(&mut state, v);
             assert!(
@@ -125,7 +131,7 @@ fn the_three_outputs_add_to_the_input() {
 #[test]
 fn it_self_oscillates_at_a_resonance_of_one() {
     let cutoff = 1_000.0;
-    let c = set(morph(0.0), cutoff, 1.0, SemSaturation::Linear);
+    let c = set(morph(0.0), cutoff, 1.0, SaturatedSvfDamping::Linear);
     for p in c.poles() {
         assert!((magnitude(p) - 1.0).abs() < 1e-12, "{p}");
     }
@@ -134,7 +140,7 @@ fn it_self_oscillates_at_a_resonance_of_one() {
     assert!((energy(144_000) / energy(96_000) - 1.0).abs() < 1e-3);
     let f = crossing_frequency(&h[96_000..]);
     assert!((f / cutoff - 1.0).abs() < 1e-4, "{f} Hz");
-    assert!(set(morph(0.0), cutoff, 0.99, SemSaturation::Linear).spectral_radius() < 1.0);
+    assert!(set(morph(0.0), cutoff, 0.99, SaturatedSvfDamping::Linear).spectral_radius() < 1.0);
 }
 
 /// **The antisaturator keeps the filter bounded where the linear one explodes.** With a damping of -0.3
@@ -146,7 +152,7 @@ fn the_antisaturator_bounds_a_filter_past_self_oscillation() {
     let run = |saturation| {
         let mut c = set(morph(0.0), 1_000.0, 1.0, saturation);
         c.damping = -0.3;
-        let mut state = SemState::default();
+        let mut state = SaturatedSvfState::default();
         let mut peak = 0.0f64;
         for n in 0..20_000 {
             let y = c.tick(&mut state, if n == 0 { 1.0 } else { 0.0 });
@@ -154,8 +160,8 @@ fn the_antisaturator_bounds_a_filter_past_self_oscillation() {
         }
         peak
     };
-    assert!(run(SemSaturation::Linear) > 1e6);
-    let bounded = run(SemSaturation::Sinh);
+    assert!(run(SaturatedSvfDamping::Linear) > 1e6);
+    let bounded = run(SaturatedSvfDamping::Sinh);
     assert!(bounded < 50.0 && bounded > 0.5, "{bounded}");
 }
 
@@ -167,11 +173,16 @@ fn the_saturated_model_is_linear_for_a_small_signal() {
         .iter()
         .map(|v| 1e-4 * v)
         .collect();
-    for output in [morph(0.0), morph(0.5), morph(1.0), SemOutput::BandPass] {
+    for output in [
+        morph(0.0),
+        morph(0.5),
+        morph(1.0),
+        SaturatedSvfOutput::BandPass,
+    ] {
         for resonance in [0.0, 0.6, 0.95] {
-            let linear = set(output, 800.0, resonance, SemSaturation::Linear);
-            let hot = set(output, 800.0, resonance, SemSaturation::Sinh);
-            let (mut a, mut b) = (SemState::default(), SemState::default());
+            let linear = set(output, 800.0, resonance, SaturatedSvfDamping::Linear);
+            let hot = set(output, 800.0, resonance, SaturatedSvfDamping::Sinh);
+            let (mut a, mut b) = (SaturatedSvfState::default(), SaturatedSvfState::default());
             for &v in &x {
                 let (ya, yb) = (linear.tick(&mut a, v), hot.tick(&mut b, v));
                 assert!(
@@ -202,9 +213,9 @@ fn a_hot_sine_matches_the_continuous_ode() {
         let d = 2.0 * ((r - 1.0) + z[0].cosh());
         [[-w * d, -w], [w, 0.0]]
     };
-    let c = set(morph(0.0), fc, resonance, SemSaturation::Sinh);
+    let c = set(morph(0.0), fc, resonance, SaturatedSvfDamping::Sinh);
     let (n, h, substeps) = (480usize, 1.0 / RATE.get(), 64);
-    let mut state = SemState::default();
+    let mut state = SaturatedSvfState::default();
     let got: Vec<f64> = (0..n)
         .map(|i| c.tick(&mut state, x(i as f64 * h)))
         .collect();
@@ -229,9 +240,9 @@ fn a_hot_sine_matches_the_continuous_ode() {
 /// twenty to 1e-9.
 #[test]
 fn six_newton_steps_converge() {
-    let c = set(morph(0.0), 3_000.0, 0.95, SemSaturation::Sinh);
+    let c = set(morph(0.0), 3_000.0, 0.95, SaturatedSvfDamping::Sinh);
     let x: Vec<f64> = noise(4_000, 21).iter().map(|v| 4.0 * v).collect();
-    let (mut a, mut b) = (SemState::default(), SemState::default());
+    let (mut a, mut b) = (SaturatedSvfState::default(), SaturatedSvfState::default());
     for &v in &x {
         let ya = c.tick(&mut a, v);
         let y_bp = c.band_pass::<20>(&b.0, v);
@@ -245,10 +256,10 @@ fn six_newton_steps_converge() {
 /// The identity set returns its input.
 #[test]
 fn the_identity_passes_its_input() {
-    let mut state = SemState::<f64>::default();
+    let mut state = SaturatedSvfState::<f64>::default();
     for x in noise(64, 4) {
         assert_eq!(
-            <SemCoefficients<f64> as Section>::IDENTITY.tick(&mut state, x),
+            <SaturatedSvfCoefficients<f64> as Section>::IDENTITY.tick(&mut state, x),
             x
         );
     }
@@ -258,10 +269,15 @@ fn the_identity_passes_its_input() {
 /// outside (0, Nyquist) is refused by name.
 #[test]
 fn the_tail_covers_the_ring_out_and_a_bad_cutoff_is_refused() {
-    let unbounded = set(morph(0.0), 800.0, 1.0, SemSaturation::Linear);
+    let unbounded = set(morph(0.0), 800.0, 1.0, SaturatedSvfDamping::Linear);
     assert_eq!(Section::tail(&unbounded, Db::new(-60.0)), Tail::Unbounded);
-    let c = SemCoefficients::<f32>::new(
-        &controls(SemOutput::BandPass, 900.0, 0.6, SemSaturation::Linear),
+    let c = SaturatedSvfCoefficients::<f32>::new(
+        &controls(
+            SaturatedSvfOutput::BandPass,
+            900.0,
+            0.6,
+            SaturatedSvfDamping::Linear,
+        ),
         RATE,
     )
     .unwrap();
@@ -280,8 +296,8 @@ fn the_tail_covers_the_ring_out_and_a_bad_cutoff_is_refused() {
     assert_tail_covers("sem", 1, frames.get(), tutti_dsp_lti::TAIL_FLOOR, &[&out]);
     for cutoff in [0.0, -1.0, 24_000.0, f64::NAN] {
         assert!(
-            SemCoefficients::<f64>::new(
-                &controls(morph(0.0), cutoff, 0.5, SemSaturation::Linear),
+            SaturatedSvfCoefficients::<f64>::new(
+                &controls(morph(0.0), cutoff, 0.5, SaturatedSvfDamping::Linear),
                 RATE
             )
             .is_err()
@@ -293,10 +309,13 @@ fn the_tail_covers_the_ring_out_and_a_bad_cutoff_is_refused() {
 /// block: the next block is the response of a fresh filter.
 #[test]
 fn a_non_finite_input_is_reset_after_its_block() {
-    for saturation in [SemSaturation::Linear, SemSaturation::Sinh] {
-        let c = SemCoefficients::<f64>::new(&controls(morph(0.3), 700.0, 0.5, saturation), RATE)
-            .unwrap();
-        let run = |filter: &mut Filter<SemCoefficients<f64>>, x: &[f64]| {
+    for saturation in [SaturatedSvfDamping::Linear, SaturatedSvfDamping::Sinh] {
+        let c = SaturatedSvfCoefficients::<f64>::new(
+            &controls(morph(0.3), 700.0, 0.5, saturation),
+            RATE,
+        )
+        .unwrap();
+        let run = |filter: &mut Filter<SaturatedSvfCoefficients<f64>>, x: &[f64]| {
             render(ChannelCount::MONO, ChannelCount::MONO, x, 512, |_, b| {
                 filter.process(b).unwrap();
             })
