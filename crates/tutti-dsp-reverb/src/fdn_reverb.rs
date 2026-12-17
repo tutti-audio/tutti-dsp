@@ -391,6 +391,10 @@ pub struct FdnReverb<F> {
     depth: Ramp<F>,
     /// The controls last taken, clamped to their ranges.
     taken: Design,
+    /// Whether the reverb is frozen: the loop at gain one and the input muted.
+    frozen: bool,
+    /// The gain of the input, one, or zero while frozen, stepped once a chunk.
+    gate: Ramp<F>,
     /// The length of each line in frames, moving toward the size's.
     base: Box<[f64]>,
     /// Where each line is read at the start and at the end of the chunk, in frames: the length and
@@ -471,6 +475,8 @@ impl<F: Float + Lerp> FdnReverb<F> {
             decay: [(); 3].map(|()| Ramp::new(F::ZERO).steps(steps)),
             diffusion: Ramp::new(F::ONE).steps(steps),
             depth: Ramp::new(F::ZERO).steps(steps),
+            frozen: false,
+            gate: Ramp::new(F::ONE).steps(steps),
             taken: Design {
                 rates: [0.0; 3],
                 scale: 1.0,
@@ -544,18 +550,54 @@ impl<F: Float + Lerp> FdnReverb<F> {
     /// falling order (`low >= mid >= high`) and for a modulation rate that is not finite; the reverb is
     /// left as it was.
     pub fn retarget(&mut self, controls: &FdnControls) -> Result<(), FdnControlError> {
-        let taken = self.clamp_controls(controls)?;
-        self.taken = taken;
-        for (ramp, to) in self.decay.iter_mut().zip(taken.rates) {
+        self.taken = self.clamp_controls(controls)?;
+        self.aim();
+        Ok(())
+    }
+
+    /// Freezes the reverb or thaws it: a frozen reverb has the loop at gain one (every band's decay
+    /// infinite, as [`FdnControls::LOSSLESS`]) and the input muted, so what is in the lines goes round
+    /// for ever (the freeze mode of Jezar's Freeverb: room size 1, damping 0 and the input gain 0;
+    /// from memory, its source was not read). The
+    /// controls [`retarget`](Self::retarget) takes while frozen are kept and apply when it thaws.
+    /// The decay rates and the input's gain move on 20 ms ramps; [`jump_to_target`](Self::jump_to_target)
+    /// rests them now. A frozen reverb's [`tail`](Self::tail) is [`Tail::Unbounded`].
+    ///
+    /// The loop keeps its energy exactly when the modulation depth is zero: a modulated read
+    /// interpolates and loses a little (see [`FdnControls::depth`]).
+    pub fn set_frozen(&mut self, frozen: bool) {
+        self.frozen = frozen;
+        self.aim();
+    }
+
+    /// Whether the reverb is frozen: what [`set_frozen`](Self::set_frozen) was given.
+    #[must_use]
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+
+    /// The decay rates in force: the controls', or zero (the loop of gain one) while frozen.
+    fn rates(&self) -> [f64; 3] {
+        if self.frozen {
+            [0.0; 3]
+        } else {
+            self.taken.rates
+        }
+    }
+
+    /// Aims every ramp at the controls last taken, or at the frozen loop and the muted input.
+    fn aim(&mut self) {
+        let rates = self.rates();
+        for (ramp, to) in self.decay.iter_mut().zip(rates) {
             ramp.retarget(F::from_design(to));
         }
         for (ramp, to) in [
-            (&mut self.diffusion, taken.diffusion),
-            (&mut self.depth, taken.depth),
+            (&mut self.diffusion, self.taken.diffusion),
+            (&mut self.depth, self.taken.depth),
+            (&mut self.gate, if self.frozen { 0.0 } else { 1.0 }),
         ] {
             ramp.retarget(F::from_design(to));
         }
-        Ok(())
     }
 
     /// Rests the ramps on their targets and the lines on the size's lengths now, so a first design
@@ -566,6 +608,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
         }
         self.diffusion.jump_to_target();
         self.depth.jump_to_target();
+        self.gate.jump_to_target();
         self.begin_chunk(true);
     }
 
@@ -767,6 +810,9 @@ impl<F: Float + Lerp> FdnReverb<F> {
         let Ok(d) = self.clamp_controls(controls) else {
             return self.tail_ceiling();
         };
+        if self.frozen {
+            return Tail::Unbounded;
+        }
         // The figure the reverb gives after the ramps settle: the values as the ramps hold them.
         let through = |x: f64| -> f64 { F::from_design(x).into() };
         let rates = d.rates.map(through);
@@ -842,7 +888,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
         let lines = (0..self.lines.len())
             .map(|i| {
                 let l = self.length_at(i, self.taken.scale);
-                let per_trip = self.taken.rates.map(|r| r * l as f64 / self.rate.get());
+                let per_trip = self.rates().map(|r| r * l as f64 / self.rate.get());
                 let absorption = Absorption::from_band_decades(per_trip, self.crossover, self.rate)
                     .unwrap_or(Absorption::LOSSLESS);
                 Line::new(
@@ -907,12 +953,17 @@ impl<F: Float + Lerp> FdnReverb<F> {
                 }
                 self.diffusion.advance(Samples::new(1));
                 self.depth.advance(Samples::new(1));
+                self.gate.advance(Samples::new(1));
                 self.begin_chunk(false);
             }
             let frames = part.frames().get();
             let (input, mut output) = part.split();
             let mut x = [F::ZERO; CHUNK];
             mix_down(&input, scale, &mut x[..frames]);
+            let gate = self.gate.now();
+            for v in &mut x[..frames] {
+                *v *= gate;
+            }
             let diffusion: f64 = self.diffusion.now().into();
             for (k, &x) in x[..frames].iter().enumerate() {
                 let place = into + k;

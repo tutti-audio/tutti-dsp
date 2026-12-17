@@ -664,3 +664,71 @@ fn the_bandwidth_filter_adds_its_ring_out_to_the_tail() {
     assert!(ring_of(10.0) > 1_000);
     assert_eq!(closed - open, ring_of(10.0) - ring_of(20_000.0));
 }
+
+/// A frozen plate keeps the energy of what was in its tank: a burst goes in at a 0.3 s decay, the plate is
+/// frozen with the input muted, and the tank's energy per window of 16384 frames (a lossless loop of
+/// all-passes: the loop `c^4` is one) stays within 5% of the mean's over 60 windows (the render's own spread is 3.4%: the taps see the tank's
+/// state through seven reads, which do not sum to its energy window by window); unfrozen, the same
+/// plate loses 60 dB in the first window or two.
+#[test]
+fn a_frozen_tank_keeps_its_energy() {
+    let mut plate = build::<f64>(RATE, &controls(0.3, 0.4, 8_000.0));
+    run(&mut plate, &noise(2_000, 5), 500);
+    plate.set_frozen(true);
+    plate.jump_to_target();
+    assert!(plate.is_frozen());
+    let window = 16_384;
+    let (l, r) = run(&mut plate, &vec![0.0; 60 * window], 4_096);
+    let energy = |k: usize| -> f64 {
+        l[k * window..(k + 1) * window]
+            .iter()
+            .chain(&r[k * window..(k + 1) * window])
+            .map(|y| y * y)
+            .sum()
+    };
+    let mean = (0..60).map(energy).sum::<f64>() / 60.0;
+    assert!(mean > 0.1, "the frozen tank sounds: {mean}");
+    for k in 0..60 {
+        assert!(
+            (energy(k) / mean - 1.0).abs() < 0.05,
+            "window {k}: {}",
+            energy(k) / mean
+        );
+    }
+}
+
+/// While frozen the input is muted (noise fed in changes no bit), the tail is unbounded in `tail` and
+/// `tail_at`, and a thaw returns the tail of the controls kept and lets the tank fall.
+#[test]
+fn a_frozen_plate_mutes_its_input_and_a_thaw_restores_it() {
+    let prepare = || {
+        let mut p = build::<f64>(RATE, &controls(0.4, 0.2, 12_000.0));
+        run(&mut p, &noise(1_000, 2), 500);
+        p.set_frozen(true);
+        p.jump_to_target();
+        p
+    };
+    let more = noise(6_000, 3);
+    assert_eq!(
+        run(&mut prepare(), &more, 500),
+        run(&mut prepare(), &vec![0.0; more.len()], 500)
+    );
+    let mut p = prepare();
+    assert_eq!(p.tail(), Tail::Unbounded);
+    assert_eq!(p.tail_at(&controls(0.4, 0.2, 12_000.0)), Tail::Unbounded);
+    p.retarget(&controls(0.3, 0.2, 12_000.0)).unwrap();
+    p.set_frozen(false);
+    p.jump_to_target();
+    assert_eq!(
+        p.tail(),
+        build::<f64>(RATE, &controls(0.3, 0.2, 12_000.0)).tail()
+    );
+    let (l, r) = run(&mut p, &vec![0.0; 3 * 48_000], 4_800);
+    let energy = |from: usize, to: usize| -> f64 {
+        l[from..to].iter().chain(&r[from..to]).map(|y| y * y).sum()
+    };
+    assert!(energy(120_000, 132_000) < 1e-3 * energy(0, 12_000));
+    p.reset();
+    let (l, _) = run(&mut p, &impulse(4_000), 500);
+    assert!(l.iter().any(|&y| y != 0.0), "the input is heard again");
+}

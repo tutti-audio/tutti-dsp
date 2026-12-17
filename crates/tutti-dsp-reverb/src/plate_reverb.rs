@@ -341,6 +341,10 @@ pub struct PlateReverb<F> {
     depth: Ramp<F>,
     /// The controls last taken, in `f64`.
     taken: Clamped,
+    /// Whether the plate is frozen: the decay gain one, no damping and the input muted.
+    frozen: bool,
+    /// The gain of the input, one, or zero while frozen, stepped once a chunk.
+    gate: Ramp<F>,
     /// Where each half's modulated lattice reads at the start and at the end of the chunk, in frames.
     start: [f64; 2],
     end: [f64; 2],
@@ -408,6 +412,8 @@ impl<F: Float + Lerp> PlateReverb<F> {
             band: Ramp::new(F::ZERO).steps(steps),
             diffusion: Ramp::new(F::ZERO).steps(steps),
             depth: Ramp::new(F::ZERO).steps(steps),
+            frozen: false,
+            gate: Ramp::new(F::ONE).steps(steps),
             taken: Clamped {
                 gain: 0.0,
                 damping: 0.0,
@@ -478,18 +484,51 @@ impl<F: Float + Lerp> PlateReverb<F> {
     /// [`PlateError`] for a decay that is not above zero or is NaN, and a bandwidth or a modulation
     /// rate that is not finite; the plate is left as it was.
     pub fn retarget(&mut self, controls: &PlateControls) -> Result<(), PlateError> {
-        let clamped = self.clamp_controls(controls)?;
-        self.taken = clamped;
+        self.taken = self.clamp_controls(controls)?;
+        self.aim();
+        Ok(())
+    }
+
+    /// Freezes the plate or thaws it: a frozen plate has the decay gain `c` at one and no damping,
+    /// so the tank is a lossless loop of all-passes and delays, and the input is muted: what is in the
+    /// tank goes round for ever (the freeze mode of Jezar's Freeverb: room size 1, damping 0 and the
+    /// input gain 0; from memory, its source was not read, and Dattorro's paper has no freeze). The
+    /// controls [`retarget`](Self::retarget) takes while frozen are kept and apply when it thaws.
+    /// The gain, the damping and the input's gain move on 20 ms ramps;
+    /// [`jump_to_target`](Self::jump_to_target) rests them now. A frozen plate's
+    /// [`tail`](Self::tail) is [`Tail::Unbounded`], and its [`network`](Self::network) is that of the
+    /// controls taken, which cannot say a loop gain of one.
+    ///
+    /// The tank keeps its energy exactly when the modulation depth is zero: a modulated read
+    /// interpolates and loses a little.
+    pub fn set_frozen(&mut self, frozen: bool) {
+        self.frozen = frozen;
+        self.aim();
+    }
+
+    /// Whether the plate is frozen: what [`set_frozen`](Self::set_frozen) was given.
+    #[must_use]
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+
+    /// Aims the ramps at the controls last taken, or at the frozen loop and the muted input.
+    fn aim(&mut self) {
+        let (gain, damping) = if self.frozen {
+            (1.0, 0.0)
+        } else {
+            (self.taken.gain, self.taken.damping)
+        };
         for (ramp, to) in [
-            (&mut self.decay, clamped.gain),
-            (&mut self.damping, clamped.damping),
-            (&mut self.band, clamped.band),
-            (&mut self.diffusion, clamped.diffusion),
-            (&mut self.depth, clamped.depth),
+            (&mut self.decay, gain),
+            (&mut self.damping, damping),
+            (&mut self.band, self.taken.band),
+            (&mut self.diffusion, self.taken.diffusion),
+            (&mut self.depth, self.taken.depth),
+            (&mut self.gate, if self.frozen { 0.0 } else { 1.0 }),
         ] {
             ramp.retarget(F::from_design(to));
         }
-        Ok(())
     }
 
     /// Rests the controls on their targets now, so a first design starts at its settings.
@@ -500,6 +539,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
             &mut self.band,
             &mut self.diffusion,
             &mut self.depth,
+            &mut self.gate,
         ] {
             ramp.jump_to_target();
         }
@@ -656,6 +696,9 @@ impl<F: Float + Lerp> PlateReverb<F> {
         let Ok(clamped) = self.clamp_controls(controls) else {
             return self.tail_ceiling();
         };
+        if self.frozen {
+            return Tail::Unbounded;
+        }
         let through = |x: f64| -> f64 { F::from_design(x).into() };
         self.ring(
             through(clamped.gain),
@@ -676,6 +719,9 @@ impl<F: Float + Lerp> PlateReverb<F> {
     }
 
     fn ring(&self, c: f64, band: f64, diffusion: f64, depth: f64) -> Tail {
+        if c >= 1.0 {
+            return Tail::Unbounded;
+        }
         // The tank's loop of `T` frames and `c^4` a trip, and the input diffusers before it.
         let chain = self
             .input
@@ -707,6 +753,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
                     &mut self.band,
                     &mut self.diffusion,
                     &mut self.depth,
+                    &mut self.gate,
                 ] {
                     ramp.advance(Samples::new(1));
                 }
@@ -717,6 +764,10 @@ impl<F: Float + Lerp> PlateReverb<F> {
             let (input, mut output) = part.split();
             let mut x = [F::ZERO; CHUNK];
             mix_down(&input, scale, &mut x[..frames]);
+            let gate = self.gate.now();
+            for v in &mut x[..frames] {
+                *v *= gate;
+            }
             for (k, &x) in x[..frames].iter().enumerate() {
                 let across = (into + k + 1) as f64 / CHUNK as f64;
                 let (left, right) = self.frame(x, c, damping, band, across);

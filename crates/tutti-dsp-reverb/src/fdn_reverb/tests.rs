@@ -1053,3 +1053,151 @@ fn the_modulation_lengthens_the_tail_by_its_excursion() {
         assert!(deep >= flat + 9, "size {size}: {deep} against {flat}");
     }
 }
+
+/// A frozen reverb keeps the energy of what was in its lines: a burst of noise goes in, the reverb is
+/// frozen with the input muted at once, and the energy of each of 100 windows of 16384 frames is within 2%
+/// of the mean window's (the same bound as the lossless loop of unequal lines, whose loop it is), whatever
+/// the decays asked for before: a 0.3 s decay would have lost 60 dB in the first window.
+#[test]
+fn a_frozen_loop_keeps_its_energy_whatever_the_decays_were() {
+    let l = tuned(RATE, Matrix::Householder).with_width(ChannelCount::clamped(8));
+    let mut reverb = build::<f64>(&l, &bands(0.5, 0.4, 0.3));
+    let burst = noise(2_000, 5);
+    run(&mut reverb, &burst, 500);
+    reverb.set_frozen(true);
+    reverb.jump_to_target();
+    assert!(reverb.is_frozen());
+    let window = 16_384;
+    let out = run(&mut reverb, &vec![0.0; 100 * window], 4_096);
+    let energy = |k: usize| -> f64 {
+        out.iter()
+            .flat_map(|c| &c[k * window..(k + 1) * window])
+            .map(|y| y * y)
+            .sum()
+    };
+    let mean = (0..100).map(energy).sum::<f64>() / 100.0;
+    assert!(mean > 0.1, "the frozen loop sounds: {mean}");
+    for k in 0..100 {
+        assert!(
+            (energy(k) / mean - 1.0).abs() < 0.02,
+            "window {k}: {}",
+            energy(k) / mean
+        );
+    }
+}
+
+/// While frozen the input is muted: noise fed in after the freeze leaves the output as it was without it,
+/// bit for bit; and a thaw restores the controls kept (the decays taken while
+/// frozen apply, and the input is heard again).
+#[test]
+fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_it() {
+    let l = tuned(RATE, Matrix::Householder).with_width(ChannelCount::clamped(2));
+    let burst = noise(1_000, 2);
+    let more = noise(8_000, 3);
+    let prepare = || {
+        let mut r = build::<f64>(&l, &bands(2.0, 1.5, 1.0));
+        run(&mut r, &burst, 500);
+        r.set_frozen(true);
+        r.jump_to_target();
+        r
+    };
+    let with = run(&mut prepare(), &more, 500);
+    let without = run(&mut prepare(), &vec![0.0; more.len()], 500);
+    assert_eq!(with, without);
+    // Thawing: the decays given while frozen are the ones in force afterwards, and the input is heard.
+    let mut r = prepare();
+    r.retarget(&bands(0.4, 0.3, 0.2)).unwrap();
+    assert_eq!(r.tail(), Tail::Unbounded, "still frozen");
+    r.set_frozen(false);
+    assert!(!r.is_frozen());
+    r.jump_to_target();
+    let thawed = build::<f64>(&l, &bands(0.4, 0.3, 0.2));
+    assert_eq!(r.tail(), thawed.tail());
+    // The decays taken while frozen are in force: the loop's energy falls 60 dB in the 0.4 s asked.
+    let silent = run(&mut r, &vec![0.0; 2 * 48_000], 4_800);
+    let energy = |from: usize, to: usize| -> f64 {
+        silent
+            .iter()
+            .flat_map(|c| &c[from..to])
+            .map(|y| y * y)
+            .sum()
+    };
+    assert!(energy(84_000, 96_000) < 1e-3 * energy(0, 12_000));
+    // The input is heard again: an impulse into the emptied reverb sounds.
+    r.reset();
+    let heard = run(&mut r, &impulse(2_000), 500);
+    assert!(heard[0].iter().any(|&y| y != 0.0));
+}
+
+/// A frozen reverb's tail is unbounded in `tail`, `tail_at` and the network it states, and an unfrozen
+/// one answers its decays again.
+#[test]
+fn a_frozen_reverb_has_an_unbounded_tail() {
+    let l = tuned(RATE, Matrix::Householder);
+    let mut r = build::<f32>(&l, &bands(1.0, 0.8, 0.5));
+    let finite = r.tail();
+    assert!(matches!(finite, Tail::Finite(_)));
+    r.set_frozen(true);
+    assert_eq!(r.tail(), Tail::Unbounded, "while the ramps move");
+    r.jump_to_target();
+    assert_eq!(r.tail(), Tail::Unbounded);
+    assert_eq!(r.tail_at(&bands(1.0, 0.8, 0.5)), Tail::Unbounded);
+    assert!(r.network().is_lossless());
+    r.set_frozen(false);
+    r.jump_to_target();
+    assert_eq!(r.tail(), finite);
+}
+
+/// The echo density of a diagonal network scales with the size as the lengths do: its lines return every
+/// `round(M (0.5 + size))` frames, so the output has `sum floor((W - 1) / M')` echoes in the first `W` frames,
+/// exactly, and the shortest size has three times the density of the longest.
+#[test]
+fn the_size_scales_the_echo_density() {
+    let lengths = [101usize, 149, 211, 251];
+    let l = layout(&lengths, Matrix::Identity, 4);
+    let window = 3_000;
+    let mut counts = Vec::new();
+    for size in [0.0, 0.5, 1.0] {
+        let c = FdnControls {
+            size: Mix::new(size).unwrap(),
+            ..FdnControls::LOSSLESS
+        };
+        let out = run(&mut build::<f64>(&l, &c), &impulse(window), 1_000);
+        let count: usize = out
+            .iter()
+            .map(|ch| ch.iter().filter(|&&y| y != 0.0).count())
+            .sum();
+        let want: usize = lengths
+            .iter()
+            .map(|&m| (window - 1) / (m as f64 * (0.5 + size)).round() as usize)
+            .sum();
+        assert_eq!(count, want, "size {size}");
+        counts.push(count as f64);
+    }
+    let ratio = counts[0] / counts[2];
+    assert!((ratio - 3.0).abs() < 0.2, "{ratio}");
+}
+
+/// The size leaves the reverberation time where the decays put it: every line's absorption is designed for
+/// its own length, so the energy decay curve's T30 is the asked-for 1.5 s (within 5%) at the shortest and
+/// the longest size alike.
+#[test]
+fn the_size_leaves_the_reverberation_time() {
+    let l = tuned(RATE, Matrix::Householder).with_width(ChannelCount::clamped(1));
+    for size in [0.0, 1.0] {
+        let c = FdnControls {
+            size: Mix::new(size).unwrap(),
+            ..bands(1.5, 1.5, 1.5)
+        };
+        let h = run(&mut build::<f64>(&l, &c), &impulse(3 * 48_000), 4_800).remove(0);
+        let curve = tutti_dsp_fixtures::schroeder_curve(&h);
+        let t = tutti_dsp_fixtures::decay_time(
+            &curve,
+            RATE,
+            tutti_units::Db::new(-5.0),
+            tutti_units::Db::new(-35.0),
+        )
+        .unwrap();
+        assert!((t / 1.5 - 1.0).abs() < 0.05, "size {size}: {t} s");
+    }
+}

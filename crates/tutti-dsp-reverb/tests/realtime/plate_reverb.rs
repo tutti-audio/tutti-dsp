@@ -1,5 +1,5 @@
-//! The plate processes a block (a NaN in it among them), retargets, resets and answers its tails without allocating, with the lattices modulated and
-//! the diffusion moving.
+//! The plate processes a block (a NaN in it among them), retargets, resets and answers its tails without allocating, with the lattices modulated,
+//! the diffusion moving and the freeze switching on and off.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -26,6 +26,7 @@ fn the_plate_processes_and_retargets_without_allocating() {
                 rate: Hz::new(2.0),
             };
             plate.retarget(&controls).unwrap();
+            plate.set_frozen(round % 5 == 4);
             let mut block = Block::new(
                 Planes::mono(&input),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
@@ -37,6 +38,7 @@ fn the_plate_processes_and_retargets_without_allocating() {
                 plate.tail_at(&controls),
                 plate.tail_ceiling(),
                 plate.latency(),
+                plate.is_frozen(),
             );
         }
         plate.jump_to_target();
