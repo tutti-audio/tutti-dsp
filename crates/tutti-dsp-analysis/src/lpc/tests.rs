@@ -1,5 +1,10 @@
 use super::*;
 use tutti_dsp_fixtures::noise;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+
+fn order(n: usize) -> LpcOrder {
+    LpcOrder::new(n).unwrap()
+}
 
 /// The biased autocorrelation of `x` at lags `0..=p`, written out.
 fn autocorrelation(x: &[f64], p: usize) -> Vec<f64> {
@@ -64,7 +69,7 @@ fn solve_normal_equations(r: &[f64], p: usize) -> Vec<f64> {
 #[test]
 fn an_ar1_process_is_fitted_exactly() {
     for (a, s2) in [(0.9, 1.0), (-0.5, 4.0), (0.2, 0.25)] {
-        let fit = Lpc::from_autocorrelation(&ar1(a, s2, 5), 4).unwrap();
+        let fit = Lpc::from_autocorrelation(&ar1(a, s2, 5), order(4)).unwrap();
         let want = [1.0, -a, 0.0, 0.0, 0.0];
         for (c, w) in fit.coefficients().iter().zip(want) {
             assert!((c - w).abs() < 1e-12, "a = {a}: {:?}", fit.coefficients());
@@ -80,7 +85,7 @@ fn an_ar1_process_is_fitted_exactly() {
 #[test]
 fn an_ar2_process_is_fitted_exactly() {
     for (f1, f2, s2) in [(1.2, -0.72, 1.0), (0.5, 0.3, 2.0), (-0.9, -0.4, 0.5)] {
-        let fit = Lpc::from_autocorrelation(&ar2(f1, f2, s2, 4), 3).unwrap();
+        let fit = Lpc::from_autocorrelation(&ar2(f1, f2, s2, 4), order(3)).unwrap();
         let want = [1.0, -f1, -f2, 0.0];
         for (c, w) in fit.coefficients().iter().zip(want) {
             assert!((c - w).abs() < 1e-10, "{f1} {f2}: {:?}", fit.coefficients());
@@ -104,7 +109,7 @@ fn the_recursion_agrees_with_an_independent_solve() {
         .collect();
     for (x, p) in [(noise(300, 1), 8usize), (noise(700, 2), 20), (tone, 12)] {
         let r = autocorrelation(&x, p);
-        let fit = Lpc::from_autocorrelation(&r, p).unwrap();
+        let fit = Lpc::from_autocorrelation(&r, order(p)).unwrap();
         let want = solve_normal_equations(&r, p);
         for (k, (got, want)) in fit.coefficients()[1..].iter().zip(&want).enumerate() {
             assert!(
@@ -125,7 +130,7 @@ fn the_reflection_coefficients_are_stable_and_give_the_error() {
     for seed in 0..6 {
         let x = noise(200, seed);
         let r = autocorrelation(&x, 16);
-        let fit = Lpc::from_autocorrelation(&r, 16).unwrap();
+        let fit = Lpc::from_autocorrelation(&r, order(16)).unwrap();
         assert!(
             fit.reflection().iter().all(|k| k.abs() < 1.0),
             "seed {seed}"
@@ -156,7 +161,7 @@ fn the_error_filter_whitens_an_ar2_process() {
         );
         x[i] = f1 * p1 + f2 * p2 + drive[i];
     }
-    let fit = Lpc::from_frame(&x, 2).unwrap();
+    let fit = Lpc::from_frame(&x, order(2)).unwrap();
     assert!(
         (fit.coefficients()[1] + f1).abs() < 0.02,
         "{:?}",
@@ -192,7 +197,7 @@ fn the_error_filter_whitens_an_ar2_process() {
 #[test]
 fn an_ar1_envelope_is_its_closed_form() {
     let (a, s2) = (0.7, 2.0);
-    let fit = Lpc::from_autocorrelation(&ar1(a, s2, 3), 2).unwrap();
+    let fit = Lpc::from_autocorrelation(&ar1(a, s2, 3), order(2)).unwrap();
     let mut out = vec![0.0; 65];
     fit.envelope(SpectrumMut::new(&mut out)).unwrap();
     for (k, &m) in out.iter().enumerate() {
@@ -209,7 +214,7 @@ fn an_ar1_envelope_is_its_closed_form() {
 fn the_envelope_peaks_at_the_pole_angle() {
     for (radius, theta) in [(0.98f64, 0.6f64), (0.95, 1.4), (0.9, 2.2)] {
         let (f1, f2) = (2.0 * radius * theta.cos(), -radius * radius);
-        let fit = Lpc::from_autocorrelation(&ar2(f1, f2, 1.0, 3), 2).unwrap();
+        let fit = Lpc::from_autocorrelation(&ar2(f1, f2, 1.0, 3), order(2)).unwrap();
         let bins = 4097;
         let mut out = vec![0.0; bins];
         fit.envelope(SpectrumMut::new(&mut out)).unwrap();
@@ -230,7 +235,7 @@ fn the_envelope_peaks_at_the_pole_angle() {
 fn a_sinusoid_is_predicted_perfectly_by_order_two() {
     let w: f64 = 0.7;
     let r: Vec<f64> = (0..6).map(|k| (w * k as f64).cos()).collect();
-    let fit = Lpc::from_autocorrelation(&r, 5).unwrap();
+    let fit = Lpc::from_autocorrelation(&r, order(5)).unwrap();
     let want = [1.0, -2.0 * w.cos(), 1.0, 0.0, 0.0, 0.0];
     for (c, w) in fit.coefficients().iter().zip(want) {
         assert!((c - w).abs() < 1e-9, "{:?}", fit.coefficients());
@@ -255,51 +260,43 @@ fn a_bad_frame_reads_neutral() {
         fit.envelope(SpectrumMut::new(&mut out)).unwrap();
         assert!(out.iter().all(|&m| m == 0.0));
     };
-    neutral(&Lpc::from_frame(&[0.0; 32], 3).unwrap());
+    neutral(&Lpc::from_frame(&[0.0; 32], order(3)).unwrap());
     let mut x = noise(32, 5);
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         x[7] = bad;
-        neutral(&Lpc::from_frame(&x, 3).unwrap());
+        neutral(&Lpc::from_frame(&x, order(3)).unwrap());
         let mut r = autocorrelation(&noise(32, 5), 3);
         r[2] = bad;
-        neutral(&Lpc::from_autocorrelation(&r, 3).unwrap());
+        neutral(&Lpc::from_autocorrelation(&r, order(3)).unwrap());
     }
     let clean = noise(32, 5);
-    assert_eq!(Lpc::from_frame(&clean, 3), Lpc::from_frame(&clean, 3));
-    assert!(Lpc::from_frame(&clean, 3).unwrap().error() > 0.0);
+    assert_eq!(
+        Lpc::from_frame(&clean, order(3)),
+        Lpc::from_frame(&clean, order(3))
+    );
+    assert!(Lpc::from_frame(&clean, order(3)).unwrap().error() > 0.0);
 }
 
 #[test]
 fn a_wrong_shape_is_refused_by_name() {
     let r = [1.0, 0.5, 0.2];
     assert_eq!(
-        Lpc::from_autocorrelation(&r, 0).unwrap_err(),
-        LpcError::NoOrder
-    );
-    assert_eq!(
-        Lpc::from_autocorrelation(&[1.0; 100], 65).unwrap_err(),
-        LpcError::OrderTooHigh {
-            order: 65,
-            max: MAX_LPC_ORDER
-        }
-    );
-    assert_eq!(
-        Lpc::from_autocorrelation(&r, 3).unwrap_err(),
+        Lpc::from_autocorrelation(&r, order(3)).unwrap_err(),
         LpcError::TooFewLags { lags: 3, order: 3 }
     );
     assert_eq!(
-        Lpc::from_frame(&[1.0, 2.0, 3.0], 3).unwrap_err(),
+        Lpc::from_frame(&[1.0, 2.0, 3.0], order(3)).unwrap_err(),
         LpcError::FrameTooShort { len: 3, order: 3 }
     );
     assert_eq!(
-        Lpc::from_autocorrelation(&[1.0, 2.0], 1).unwrap_err(),
+        Lpc::from_autocorrelation(&[1.0, 2.0], order(1)).unwrap_err(),
         LpcError::NotPositiveDefinite { order: 1 }
     );
     assert_eq!(
-        Lpc::from_autocorrelation(&[-1.0, 0.0], 1).unwrap_err(),
+        Lpc::from_autocorrelation(&[-1.0, 0.0], order(1)).unwrap_err(),
         LpcError::NotPositiveDefinite { order: 0 }
     );
-    let fit = Lpc::from_autocorrelation(&r, 2).unwrap();
+    let fit = Lpc::from_autocorrelation(&r, order(2)).unwrap();
     assert_eq!(
         fit.envelope(SpectrumMut::new(&mut [0.0])).unwrap_err(),
         LpcError::TooFewBins(1)
@@ -311,10 +308,21 @@ fn a_wrong_shape_is_refused_by_name() {
 fn the_largest_order_fits_at_f32() {
     let x = noise(1024, 3);
     let y: Vec<f32> = x.iter().map(|&v| v as f32).collect();
-    let wide = Lpc::from_frame(&x, MAX_LPC_ORDER).unwrap();
-    let narrow = Lpc::from_frame(&y, MAX_LPC_ORDER).unwrap();
-    assert_eq!(narrow.order(), MAX_LPC_ORDER);
+    let wide = Lpc::from_frame(&x, order(LpcOrder::MAX)).unwrap();
+    let narrow = Lpc::from_frame(&y, order(LpcOrder::MAX)).unwrap();
+    assert_eq!(narrow.order().get(), LpcOrder::MAX);
     for (a, b) in wide.coefficients().iter().zip(narrow.coefficients()) {
         assert!((a - f64::from(*b)).abs() < 1e-4);
     }
+}
+
+/// An order is a count from 1 to the largest; none clamps.
+#[test]
+fn an_order_is_one_to_the_largest() {
+    check_range_contract(&RangeContract {
+        new: LpcOrder::new,
+        get: LpcOrder::get,
+        valid: &[1, 2, 16, LpcOrder::MAX],
+        invalid: &[0, LpcOrder::MAX + 1, usize::MAX],
+    });
 }

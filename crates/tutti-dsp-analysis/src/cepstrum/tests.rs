@@ -1,4 +1,9 @@
 use super::*;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+
+fn cepstrum<F: FftFloat>(size: usize) -> Cepstrum<F> {
+    Cepstrum::new(CepstrumSize::new(size).unwrap())
+}
 
 /// `x[n] + a x[n - d]` on `len` points, with `x` a unit impulse delayed by `delay`.
 fn echo(len: usize, delay: usize, d: usize, a: f64) -> Vec<f64> {
@@ -10,8 +15,7 @@ fn echo(len: usize, delay: usize, d: usize, a: f64) -> Vec<f64> {
 
 fn real(size: usize, signal: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; size];
-    Cepstrum::<f64>::new(size)
-        .unwrap()
+    cepstrum::<f64>(size)
         .real(signal, SpectrumMut::new(&mut out))
         .unwrap();
     out
@@ -19,8 +23,7 @@ fn real(size: usize, signal: &[f64]) -> Vec<f64> {
 
 fn complex(size: usize, signal: &[f64]) -> (Vec<f64>, isize) {
     let mut out = vec![0.0; size];
-    let delay = Cepstrum::<f64>::new(size)
-        .unwrap()
+    let delay = cepstrum::<f64>(size)
         .complex(signal, SpectrumMut::new(&mut out))
         .unwrap();
     (out, delay)
@@ -159,7 +162,7 @@ fn an_impulse_has_the_zero_cepstrum() {
 fn a_bad_frame_reads_zero_and_leaves_nothing_behind() {
     let size = 128;
     let clean = echo(size, 3, 8, 0.5);
-    let mut used = Cepstrum::<f64>::new(size).unwrap();
+    let mut used = cepstrum::<f64>(size);
     let mut out = vec![1.0; size];
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut x = clean.clone();
@@ -193,8 +196,7 @@ fn the_cepstrum_runs_at_f32() {
     x[0] = 1.0;
     x[d] = a;
     let mut out = vec![0.0f32; size];
-    let delay = Cepstrum::<f32>::new(size)
-        .unwrap()
+    let delay = cepstrum::<f32>(size)
         .complex(&x, SpectrumMut::new(&mut out))
         .unwrap();
     assert_eq!(delay, 0);
@@ -206,15 +208,7 @@ fn the_cepstrum_runs_at_f32() {
 
 #[test]
 fn a_wrong_shape_is_refused_by_name() {
-    assert_eq!(
-        Cepstrum::<f64>::new(1).unwrap_err(),
-        CepstrumError::TooShort(1)
-    );
-    assert_eq!(
-        Cepstrum::<f64>::new(9).unwrap_err(),
-        CepstrumError::OddSize(9)
-    );
-    let mut cepstrum = Cepstrum::<f64>::new(8).unwrap();
+    let mut cepstrum = cepstrum::<f64>(8);
     let mut out = [0.0; 8];
     assert_eq!(
         cepstrum
@@ -228,4 +222,15 @@ fn a_wrong_shape_is_refused_by_name() {
             .unwrap_err(),
         CepstrumError::OutputLength { len: 7, size: 8 }
     );
+}
+
+/// A size is even and at least 2; none clamps.
+#[test]
+fn a_size_is_even_and_at_least_two() {
+    check_range_contract(&RangeContract {
+        new: CepstrumSize::new,
+        get: CepstrumSize::get,
+        valid: &[2, 4, 64, 4_096],
+        invalid: &[0, 1, 3, 4_095],
+    });
 }

@@ -52,14 +52,36 @@
 //! nothing carries into the next frame.
 
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 
 use tutti_dsp_window::Window;
 use tutti_spectrum::{Band, Bin, ColumnCount, Complex, GridError, Spectrum, SpectrumMut};
-use tutti_units::{Hz, Normalized, Real};
+use tutti_units::{Hz, Normalized, Real, Unit};
 
 /// The slack in `Q rate / f_k` before its ceiling, so an atom that is exactly the frame's length
 /// is not made one sample too long by rounding.
 const LENGTH_SLACK: f64 = 1e-9;
+
+/// A frequency above zero: the lowest bin of a [`Cqt`] and the spacing of the spectrum it reads.
+///
+/// ```
+/// use tutti_dsp_analysis::PositiveHz;
+///
+/// assert_eq!(PositiveHz::new(440.0).map(PositiveHz::get), Some(440.0));
+/// assert_eq!(PositiveHz::new(0.0), None);
+/// assert_eq!(PositiveHz::new(-1.0), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = f64::MIN_POSITIVE, max = f64::MAX))]
+pub struct PositiveHz(f64);
+
+impl PositiveHz {
+    /// The frequency as a [`Hz`].
+    #[must_use]
+    pub fn hz(self) -> Hz {
+        Hz::new(self.get())
+    }
+}
 
 /// What a [`Cqt`] refuses at construction.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
@@ -68,15 +90,6 @@ pub enum CqtError {
     /// No bins.
     #[error("a constant-Q transform needs at least one bin")]
     NoBands,
-    /// No bins to the octave.
-    #[error("a constant-Q transform needs at least one bin to the octave")]
-    NoBinsPerOctave,
-    /// The lowest frequency is not positive and finite.
-    #[error("lowest frequency {0} is not positive and finite")]
-    NonPositiveLowest(Hz),
-    /// The spectrum's bin width is not positive and finite.
-    #[error("bin width {0} is not positive and finite")]
-    NonPositiveBinWidth(Hz),
     /// A spectrum of fewer than two bins, which is no frame.
     #[error("a spectrum of {0} bins has no frame behind it")]
     TooFewSpectrumBins(usize),
@@ -106,17 +119,17 @@ pub enum CqtError {
 /// public and assigned to change it. `Cqt::new(config, &window)` designs the kernel.
 ///
 /// ```
-/// use tutti_dsp_analysis::CqtConfig;
+/// use std::num::NonZeroUsize;
+/// use tutti_dsp_analysis::{CqtConfig, PositiveHz};
 /// use tutti_spectrum::{Band, Bin, ColumnCount};
-/// use tutti_units::Hz;
 ///
 /// // Seven octaves from 55 Hz at 12 to the octave, over 8192-point frames at 44.1 kHz.
 /// let config = CqtConfig::new(
 ///     ColumnCount::<Band>::new(84),
-///     12,
-///     Hz::new(55.0),
+///     NonZeroUsize::new(12).unwrap(),
+///     PositiveHz::new(55.0).unwrap(),
 ///     ColumnCount::<Bin>::new(4097),
-///     Hz::new(44_100.0 / 8192.0),
+///     PositiveHz::new(44_100.0 / 8192.0).unwrap(),
 /// );
 /// // The frame is too short for anything under about 91 Hz.
 /// assert!((config.lowest_usable().get() - 90.6).abs() < 0.1);
@@ -126,14 +139,14 @@ pub struct CqtConfig {
     /// How many bins.
     pub bands: ColumnCount<Band>,
     /// The bins to the octave, `B`.
-    pub bins_per_octave: usize,
+    pub bins_per_octave: NonZeroUsize,
     /// The centre frequency of the first bin.
-    pub lowest: Hz,
+    pub lowest: PositiveHz,
     /// The width of the spectrum the transform reads, in bins: `frame / 2 + 1` for a real FFT of
     /// a frame of `frame` samples.
     pub bins: ColumnCount<Bin>,
     /// The spacing of the spectrum's bins (`sample_rate / frame`).
-    pub bin_width: Hz,
+    pub bin_width: PositiveHz,
     /// The magnitude, as a fraction of an atom's peak, under which a bin of its spectrum is left
     /// out of the kernel: smaller is more exact and has more terms.
     pub threshold: Normalized,
@@ -145,10 +158,10 @@ impl CqtConfig {
     #[must_use]
     pub fn new(
         bands: ColumnCount<Band>,
-        bins_per_octave: usize,
-        lowest: Hz,
+        bins_per_octave: NonZeroUsize,
+        lowest: PositiveHz,
         bins: ColumnCount<Bin>,
-        bin_width: Hz,
+        bin_width: PositiveHz,
     ) -> Self {
         Self {
             bands,
@@ -161,7 +174,7 @@ impl CqtConfig {
     }
 
     /// The quality `Q = 1 / (2^(1/B) - 1)`, the centre frequency of a bin over its spacing, the
-    /// same for every bin. Zero for `bins_per_octave` of 0.
+    /// same for every bin.
     #[must_use]
     pub fn quality(&self) -> f64 {
         quality(self.bins_per_octave)
@@ -175,8 +188,8 @@ impl CqtConfig {
     }
 }
 
-fn quality(bins_per_octave: usize) -> f64 {
-    1.0 / Real::exp_m1(core::f64::consts::LN_2 / bins_per_octave as f64)
+fn quality(bins_per_octave: NonZeroUsize) -> f64 {
+    1.0 / Real::exp_m1(core::f64::consts::LN_2 / bins_per_octave.get() as f64)
 }
 
 /// The constant-Q transform of the spectrum of a frame, by the sparse kernel of Brown and Puckette
@@ -192,18 +205,18 @@ fn quality(bins_per_octave: usize) -> f64 {
 /// under a Hann window:
 ///
 /// ```
-/// use tutti_dsp_analysis::{Cqt, CqtConfig};
+/// use std::num::NonZeroUsize;
+/// use tutti_dsp_analysis::{Cqt, CqtConfig, PositiveHz};
 /// use tutti_dsp_window::CosineWindow;
 /// use tutti_spectrum::{Band, Bin, ColumnCount, Complex, Spectrum, SpectrumMut};
-/// use tutti_units::Hz;
 ///
 /// let (rate, frame) = (8000.0f64, 1024usize);
 /// let config = CqtConfig::new(
 ///     ColumnCount::<Band>::new(24),
-///     12,
-///     Hz::new(200.0),
+///     NonZeroUsize::new(12).unwrap(),
+///     PositiveHz::new(200.0).unwrap(),
 ///     ColumnCount::<Bin>::new(frame / 2 + 1),
-///     Hz::new(rate / frame as f64),
+///     PositiveHz::new(rate / frame as f64).unwrap(),
 /// );
 /// let cqt = Cqt::new(config, &CosineWindow::HANN).unwrap();
 ///
@@ -243,25 +256,15 @@ impl Cqt {
     ///
     /// # Errors
     ///
-    /// [`CqtError::NoBands`], [`CqtError::NoBinsPerOctave`], [`CqtError::NonPositiveLowest`],
-    /// [`CqtError::NonPositiveBinWidth`] and [`CqtError::TooFewSpectrumBins`] for a config that
+    /// [`CqtError::NoBands`] and [`CqtError::TooFewSpectrumBins`] for a config that
     /// names nothing; [`CqtError::LowestBinTooLow`] when the first atom is longer than the frame
     /// and [`CqtError::AboveNyquist`] when a bin's band reaches past Nyquist.
     pub fn new(config: CqtConfig, window: &impl Window) -> Result<Self, CqtError> {
         let bands = config.bands.get();
-        let octave = config.bins_per_octave;
-        let (lowest, width) = (config.lowest.get(), config.bin_width.get());
+        let octave = config.bins_per_octave.get();
+        let width = config.bin_width.get();
         if bands == 0 {
             return Err(CqtError::NoBands);
-        }
-        if octave == 0 {
-            return Err(CqtError::NoBinsPerOctave);
-        }
-        if !(lowest.is_finite() && lowest > 0.0) {
-            return Err(CqtError::NonPositiveLowest(config.lowest));
-        }
-        if !(width.is_finite() && width > 0.0) {
-            return Err(CqtError::NonPositiveBinWidth(config.bin_width));
         }
         let bins = config.bins.get();
         if bins < 2 {
@@ -294,7 +297,7 @@ impl Cqt {
             let length = Real::ceil(q * rate / centre - LENGTH_SLACK).max(1.0) as usize;
             if length > frame {
                 return Err(CqtError::LowestBinTooLow {
-                    lowest: config.lowest,
+                    lowest: config.lowest.hz(),
                     usable: config.lowest_usable(),
                 });
             }
@@ -331,7 +334,7 @@ impl Cqt {
         (band < self.lengths.len()).then(|| {
             Hz::new(
                 self.config.lowest.get()
-                    * Real::exp2(band as f64 / self.config.bins_per_octave as f64),
+                    * Real::exp2(band as f64 / self.config.bins_per_octave.get() as f64),
             )
         })
     }

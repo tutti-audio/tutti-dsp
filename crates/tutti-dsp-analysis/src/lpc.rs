@@ -39,7 +39,7 @@
 //!
 //! # Real-time
 //!
-//! The order is at most [`MAX_LPC_ORDER`] and every loop is bounded by it (and by the frame's
+//! The order is at most [`LpcOrder::MAX`] and every loop is bounded by it (and by the frame's
 //! length, for the autocorrelation); a fit holds its arrays inline and allocates nothing.
 //!
 //! # Non-finite input
@@ -51,8 +51,57 @@
 use tutti_spectrum::{Bin, SpectrumMut};
 use tutti_units::Real;
 
-/// The largest prediction order. The order bounds every loop of a fit.
-pub const MAX_LPC_ORDER: usize = 64;
+/// The prediction order `p` of a fit: a count of `1..=`[`MAX`](Self::MAX). The order bounds every
+/// loop of a fit.
+///
+/// ```
+/// use tutti_dsp_analysis::LpcOrder;
+///
+/// assert_eq!(LpcOrder::new(16).map(LpcOrder::get), Some(16));
+/// assert_eq!(LpcOrder::new(0), None);
+/// assert_eq!(LpcOrder::new(LpcOrder::MAX + 1), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LpcOrder(usize);
+
+impl LpcOrder {
+    /// The largest order, 64.
+    pub const MAX: usize = 64;
+
+    /// The order `order`, or `None` when it is 0 or above [`MAX`](Self::MAX).
+    #[must_use]
+    pub const fn new(order: usize) -> Option<Self> {
+        if matches!(order, 1..=Self::MAX) {
+            Some(Self(order))
+        } else {
+            None
+        }
+    }
+
+    /// The order as a count.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+impl TryFrom<usize> for LpcOrder {
+    type Error = usize;
+
+    /// The order `order`; the count itself when it is out of range.
+    fn try_from(order: usize) -> Result<Self, usize> {
+        Self::new(order).ok_or(order)
+    }
+}
+
+impl From<LpcOrder> for usize {
+    fn from(order: LpcOrder) -> usize {
+        order.0
+    }
+}
+
+/// The size of the fixed arrays of a fit.
+const MAX_LPC_ORDER: usize = LpcOrder::MAX;
 
 /// The error floor, relative to `r[0]`, under which the recursion stops: the frame is predicted
 /// perfectly (a sum of fewer than `order / 2` sinusoids) and a further coefficient would divide
@@ -69,17 +118,6 @@ const ENVELOPE_FLOOR: f64 = 1e-24;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum LpcError {
-    /// An order of 0.
-    #[error("a prediction order of 0 has no coefficients")]
-    NoOrder,
-    /// An order above [`MAX_LPC_ORDER`].
-    #[error("order {order} is above the maximum {max}")]
-    OrderTooHigh {
-        /// The order asked for.
-        order: usize,
-        /// The most there is, [`MAX_LPC_ORDER`].
-        max: usize,
-    },
     /// An autocorrelation with no lag `order`.
     #[error("an autocorrelation of {lags} lags has none for order {order}")]
     TooFewLags {
@@ -118,10 +156,10 @@ pub enum LpcError {
 /// `r[k] = 0.9^k / (1 - 0.81)`; its fit is `A(z) = 1 - 0.9 z^-1` with the noise's variance as error:
 ///
 /// ```
-/// use tutti_dsp_analysis::Lpc;
+/// use tutti_dsp_analysis::{Lpc, LpcOrder};
 ///
 /// let r: Vec<f64> = (0..3).map(|k| 0.9f64.powi(k) / (1.0 - 0.81)).collect();
-/// let fit = Lpc::from_autocorrelation(&r, 2).unwrap();
+/// let fit = Lpc::from_autocorrelation(&r, LpcOrder::new(2).unwrap()).unwrap();
 /// assert!((fit.coefficients()[1] + 0.9).abs() < 1e-12);
 /// assert!(fit.coefficients()[2].abs() < 1e-12);
 /// assert!((fit.error() - 1.0).abs() < 1e-12);
@@ -147,17 +185,6 @@ impl<F: Real> Lpc<F> {
         }
     }
 
-    fn check_order(order: usize) -> Result<(), LpcError> {
-        match order {
-            0 => Err(LpcError::NoOrder),
-            o if o > MAX_LPC_ORDER => Err(LpcError::OrderTooHigh {
-                order,
-                max: MAX_LPC_ORDER,
-            }),
-            _ => Ok(()),
-        }
-    }
-
     /// The fit of order `order` to the autocorrelation `r` (`r[k]` the correlation at lag `k`,
     /// `r[0]` the energy), by the Levinson-Durbin recursion. Only `r[..=order]` is read.
     ///
@@ -167,12 +194,11 @@ impl<F: Real> Lpc<F> {
     ///
     /// # Errors
     ///
-    /// [`LpcError::NoOrder`] or [`LpcError::OrderTooHigh`] for an order outside `1..=`
-    /// [`MAX_LPC_ORDER`], [`LpcError::TooFewLags`] when `r` has no lag `order`, and
+    /// [`LpcError::TooFewLags`] when `r` has no lag `order`, and
     /// [`LpcError::NotPositiveDefinite`] when `r[0]` is negative or a reflection coefficient is
     /// above 1 in magnitude (a sequence that is not the autocorrelation of any signal).
-    pub fn from_autocorrelation(r: &[F], order: usize) -> Result<Self, LpcError> {
-        Self::check_order(order)?;
+    pub fn from_autocorrelation(r: &[F], order: LpcOrder) -> Result<Self, LpcError> {
+        let order = order.get();
         if r.len() <= order {
             return Err(LpcError::TooFewLags {
                 lags: r.len(),
@@ -194,10 +220,9 @@ impl<F: Real> Lpc<F> {
     ///
     /// # Errors
     ///
-    /// [`LpcError::NoOrder`] or [`LpcError::OrderTooHigh`] for an order outside `1..=`
-    /// [`MAX_LPC_ORDER`], and [`LpcError::FrameTooShort`] when `frame` is no longer than `order`.
-    pub fn from_frame(frame: &[F], order: usize) -> Result<Self, LpcError> {
-        Self::check_order(order)?;
+    /// [`LpcError::FrameTooShort`] when `frame` is no longer than `order`.
+    pub fn from_frame(frame: &[F], order: LpcOrder) -> Result<Self, LpcError> {
+        let order = order.get();
         if frame.len() <= order {
             return Err(LpcError::FrameTooShort {
                 len: frame.len(),
@@ -267,8 +292,8 @@ impl<F: Real> Lpc<F> {
 
     /// The prediction order `p`.
     #[must_use]
-    pub fn order(&self) -> usize {
-        self.order
+    pub fn order(&self) -> LpcOrder {
+        LpcOrder(self.order)
     }
 
     /// The prediction-error filter `[1, a_1, .., a_p]`, `order() + 1` values.

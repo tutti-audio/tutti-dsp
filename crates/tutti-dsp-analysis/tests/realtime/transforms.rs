@@ -6,10 +6,10 @@ use assert_no_alloc::assert_no_alloc;
 #[cfg(feature = "fft")]
 #[test]
 fn the_cepstrum_runs_without_allocating() {
-    use tutti_dsp_analysis::Cepstrum;
+    use tutti_dsp_analysis::{Cepstrum, CepstrumSize};
     use tutti_spectrum::{Coefficient, SpectrumMut};
 
-    let mut cepstrum = Cepstrum::<f32>::new(512).unwrap();
+    let mut cepstrum = Cepstrum::<f32>::new(CepstrumSize::new(512).unwrap());
     let signal: Vec<f32> = (0..300).map(|i| 0.9f32.powi(i % 40)).collect();
     let mut out = vec![0.0f32; 512];
     let mut delay = 0;
@@ -29,15 +29,15 @@ fn the_cepstrum_runs_without_allocating() {
 
 #[test]
 fn the_linear_prediction_runs_without_allocating() {
-    use tutti_dsp_analysis::{Lpc, MAX_LPC_ORDER};
+    use tutti_dsp_analysis::{Lpc, LpcOrder};
     use tutti_spectrum::{Bin, SpectrumMut};
 
     let frame: Vec<f32> = (0..400).map(|i| ((i * 7) % 13) as f32 - 6.0).collect();
     let mut envelope = vec![0.0f32; 257];
     let mut total = 0.0f32;
     assert_no_alloc(|| {
-        for order in [2, 16, MAX_LPC_ORDER] {
-            let fit = Lpc::from_frame(&frame, order).unwrap();
+        for order in [2, 16, LpcOrder::MAX] {
+            let fit = Lpc::from_frame(&frame, LpcOrder::new(order).unwrap()).unwrap();
             fit.envelope(SpectrumMut::<f32, Bin>::new(&mut envelope))
                 .unwrap();
             total += fit.error() + envelope[3];
@@ -48,17 +48,17 @@ fn the_linear_prediction_runs_without_allocating() {
 
 #[test]
 fn the_constant_q_transform_runs_without_allocating() {
-    use tutti_dsp_analysis::{Cqt, CqtConfig};
+    use std::num::NonZeroUsize;
+    use tutti_dsp_analysis::{Cqt, CqtConfig, PositiveHz};
     use tutti_dsp_window::CosineWindow;
     use tutti_spectrum::{Band, Bin, ColumnCount, Complex, Spectrum, SpectrumMut};
-    use tutti_units::Hz;
 
     let config = CqtConfig::new(
         ColumnCount::<Band>::new(36),
-        12,
-        Hz::new(200.0),
+        NonZeroUsize::new(12).unwrap(),
+        PositiveHz::new(200.0).unwrap(),
         ColumnCount::<Bin>::new(2049),
-        Hz::new(16_000.0 / 4096.0),
+        PositiveHz::new(16_000.0 / 4096.0).unwrap(),
     );
     let cqt = Cqt::new(config, &CosineWindow::HANN).unwrap();
     let spectrum: Vec<Complex<f32>> = (0..2049)

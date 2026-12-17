@@ -826,6 +826,7 @@ dependencies = [
  "tutti-dsp-fixtures",
  "tutti-dsp-window",
  "tutti-spectrum",
+ "tutti-test-support",
  "tutti-units",
 ]
 

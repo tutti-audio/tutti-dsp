@@ -39,16 +39,56 @@ use tutti_spectrum::{Coefficient, Complex, FftFloat, SpectrumMut};
 /// The smallest magnitude, relative to the largest, that a logarithm reads.
 const RELATIVE_MAGNITUDE_FLOOR: f64 = 1e-12;
 
+/// The transform size of a [`Cepstrum`]: an even count of at least 2, so the spectrum has a Nyquist
+/// bin to read the signal's delay from.
+///
+/// ```
+/// use tutti_dsp_analysis::CepstrumSize;
+///
+/// assert_eq!(CepstrumSize::new(512).map(CepstrumSize::get), Some(512));
+/// assert_eq!(CepstrumSize::new(511), None);
+/// assert_eq!(CepstrumSize::new(0), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CepstrumSize(usize);
+
+impl CepstrumSize {
+    /// The size `size`, or `None` when it is odd or under 2.
+    #[must_use]
+    pub const fn new(size: usize) -> Option<Self> {
+        if size >= 2 && size.is_multiple_of(2) {
+            Some(Self(size))
+        } else {
+            None
+        }
+    }
+
+    /// The size as a count of points.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+impl TryFrom<usize> for CepstrumSize {
+    type Error = usize;
+
+    /// The size `size`; the count itself when it is odd or under 2.
+    fn try_from(size: usize) -> Result<Self, usize> {
+        Self::new(size).ok_or(size)
+    }
+}
+
+impl From<CepstrumSize> for usize {
+    fn from(size: CepstrumSize) -> usize {
+        size.0
+    }
+}
+
 /// What a [`Cepstrum`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CepstrumError {
-    /// A transform of fewer than two points.
-    #[error("a cepstrum needs at least two points, not {0}")]
-    TooShort(usize),
-    /// An odd transform size, which has no Nyquist bin to read the delay from.
-    #[error("a cepstrum needs an even transform size, not {0}")]
-    OddSize(usize),
     /// The signal is longer than the transform.
     #[error("a signal of {len} points does not fit a transform of {size}")]
     InputTooLong {
@@ -73,11 +113,11 @@ pub enum CepstrumError {
 /// The plans and the scratch are made in [`new`](Self::new), so a cepstrum allocates nothing.
 ///
 /// ```
-/// use tutti_dsp_analysis::Cepstrum;
+/// use tutti_dsp_analysis::{Cepstrum, CepstrumSize};
 /// use tutti_spectrum::{Coefficient, SpectrumMut};
 ///
 /// // One echo of gain 0.5 at 8 samples: the real cepstrum has a line of `a / 2` at quefrency 8.
-/// let mut cepstrum = Cepstrum::<f64>::new(64).unwrap();
+/// let mut cepstrum = Cepstrum::<f64>::new(CepstrumSize::new(64).unwrap());
 /// let mut signal = [0.0; 64];
 /// signal[0] = 1.0;
 /// signal[8] = 0.5;
@@ -105,37 +145,28 @@ impl<F: FftFloat> fmt::Debug for Cepstrum<F> {
 
 impl<F: FftFloat> Cepstrum<F> {
     /// A cepstrum of transforms of `size` points.
-    ///
-    /// # Errors
-    ///
-    /// [`CepstrumError::TooShort`] when `size` is under 2 and [`CepstrumError::OddSize`] when it is
-    /// odd.
-    pub fn new(size: usize) -> Result<Self, CepstrumError> {
-        if size < 2 {
-            return Err(CepstrumError::TooShort(size));
-        }
-        if !size.is_multiple_of(2) {
-            return Err(CepstrumError::OddSize(size));
-        }
+    #[must_use]
+    pub fn new(size: CepstrumSize) -> Self {
+        let size = size.get();
         let mut planner = RealFftPlanner::<F>::new();
         let forward = planner.plan_fft_forward(size);
         let inverse = planner.plan_fft_inverse(size);
         let zero = Complex::new(F::ZERO, F::ZERO);
         let scratch = forward.get_scratch_len().max(inverse.get_scratch_len());
-        Ok(Self {
+        Self {
             size,
             forward,
             inverse,
             padded: vec![F::ZERO; size],
             spectrum: vec![zero; size / 2 + 1],
             scratch: vec![zero; scratch],
-        })
+        }
     }
 
     /// The transform size, which is the length of an output.
     #[must_use]
-    pub fn size(&self) -> usize {
-        self.size
+    pub fn size(&self) -> CepstrumSize {
+        CepstrumSize(self.size)
     }
 
     /// Writes the real cepstrum of `signal`, zero-padded to the size, into `out`:
