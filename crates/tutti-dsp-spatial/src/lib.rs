@@ -24,6 +24,8 @@
 //!   before audio processing starts and applied to a block without allocating: the ITU-R BS.775 downmix and its
 //!   upmix, the fold of one speaker layout into another, and the conversion of one ambisonic format
 //!   into another. [`Route`]s place channels by index.
+//! - [`ShadowCanceller`] cancels the crosstalk of a binaural pair played over two loudspeakers: the
+//!   recursive canceller of Atal and Schroeder, the exact inverse of a head-shadow plant.
 //! - [`AmbisonicEncoder`], [`AmbisonicRotator`] and [`AmbisonicDecoder`] code a source into the
 //!   spherical harmonics of its direction (ACN order, SN3D or N3D scaling), turn the sound field, and
 //!   decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
@@ -77,6 +79,7 @@
 extern crate alloc;
 
 mod ambisonic;
+mod crosstalk;
 mod dbap;
 mod direction_set;
 mod distance;
@@ -95,6 +98,7 @@ pub use ambisonic::{
     AmbisonicZoom, Dominance, Harmonics, HarmonicsError, MirrorAxis, NonFiniteAngle, OrderMismatch,
     Rotation, ZoomError,
 };
+pub use crosstalk::{ShadowCanceller, ShadowDelayError, ShadowGain, ShadowSetting};
 pub use dbap::{DbapError, DbapLayout, Position, Rolloff};
 pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};

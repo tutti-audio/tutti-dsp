@@ -34,3 +34,27 @@ fn the_stereo_processors_run_without_allocating() {
         widening.jump_to_target();
     });
 }
+
+#[test]
+fn the_shadow_canceller_runs_and_recovers_from_a_nan_without_allocating() {
+    use tutti_dsp_spatial::{ShadowCanceller, ShadowGain, ShadowSetting};
+    let mut canceller = ShadowCanceller::<f32>::new(ShadowSetting {
+        delay: Samples::new(13),
+        gain: ShadowGain::new(0.8).unwrap(),
+    })
+    .unwrap();
+    let mut input = [0.25f32; 2 * FRAMES];
+    let mut output = [0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100 {
+            input[3] = if round % 10 == 0 { f32::NAN } else { 0.25 };
+            let mut block = Block::new(
+                Planes::new(&input, ChannelCount::STEREO).unwrap(),
+                PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+            )
+            .unwrap();
+            canceller.process(&mut block).unwrap();
+        }
+    });
+    assert!(output.iter().all(|v| v.is_finite()));
+}
