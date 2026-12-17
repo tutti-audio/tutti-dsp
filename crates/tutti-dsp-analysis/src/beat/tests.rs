@@ -1,4 +1,5 @@
 use super::*;
+use tutti_spectrum::Series;
 
 /// The backtrace starts at the largest cumulative score, and at the earliest of equal ones: a
 /// chain that goes on at one period a step adds nothing after the last click.
@@ -20,7 +21,12 @@ fn tables_never_outgrow_the_curve() {
     // And a period too long for any gap tracks without a beat chain.
     let mut curve = vec![0.0f64; 1000];
     curve[10] = 1.0;
-    assert!(track_beat_frames(&curve, 1e12, 100.0).unwrap().len() <= 1);
+    assert!(
+        track_beat_frames(Series::new(&curve), 1e12, 100.0)
+            .unwrap()
+            .len()
+            <= 1
+    );
 }
 
 /// A click train of period `period` frames from frame `phase`, `count` clicks, one frame each.
@@ -44,7 +50,7 @@ fn a_click_train_gives_its_tempo_and_phase() {
         .map(|k| FrameIndex::new(phase + k * period))
         .collect();
     for (given, tightness) in [(43.0, 100.0), (41.0, 100.0), (45.0, 400.0), (43.0, 1.0)] {
-        let beats = track_beat_frames(&novelty, given, tightness).unwrap();
+        let beats = track_beat_frames(Series::new(&novelty), given, tightness).unwrap();
         assert_eq!(beats, want, "period {given} tightness {tightness}");
     }
 }
@@ -65,7 +71,7 @@ fn a_click_train_with_any_silence_after_it_returns_every_click_on_its_frame() {
         for tail in 0..=3 * period + 5 {
             let mut novelty = clicks(last + 1, phase, period);
             novelty.resize(last + 1 + tail, 0.0);
-            let beats = track_beat_frames(&novelty, given, tightness).unwrap();
+            let beats = track_beat_frames(Series::new(&novelty), given, tightness).unwrap();
             assert_eq!(
                 beats, want,
                 "period {given} tightness {tightness} tail {tail}"
@@ -78,7 +84,7 @@ fn a_click_train_with_any_silence_after_it_returns_every_click_on_its_frame() {
 /// after it.
 #[test]
 fn the_last_two_clicks_of_the_padded_train_are_834_and_877() {
-    let beats = track_beat_frames(&clicks(900, 17, 43), 43.0, 100.0).unwrap();
+    let beats = track_beat_frames(Series::new(&clicks(900, 17, 43)), 43.0, 100.0).unwrap();
     let at: Vec<usize> = beats.iter().map(|b| b.get()).collect();
     assert_eq!(&at[at.len() - 2..], [834, 877]);
     assert_eq!(at.len(), 21);
@@ -93,7 +99,7 @@ fn a_click_train_in_f32_at_another_tempo() {
         .iter()
         .map(|&v| v as f32)
         .collect();
-    let beats = track_beat_frames(&novelty, 28.0, 100.0).unwrap();
+    let beats = track_beat_frames(Series::new(&novelty), 28.0, 100.0).unwrap();
     let want: Vec<usize> = (0..count).map(|k| phase + k * period).collect();
     assert_eq!(beats.iter().map(|b| b.get()).collect::<Vec<_>>(), want);
 }
@@ -102,12 +108,12 @@ fn a_click_train_in_f32_at_another_tempo() {
 #[test]
 fn no_structure_has_no_beats() {
     assert!(
-        track_beat_frames(&[0.0f64; 200], 20.0, 100.0)
+        track_beat_frames(Series::new(&[0.0f64; 200]), 20.0, 100.0)
             .unwrap()
             .is_empty()
     );
     assert!(
-        track_beat_frames::<f64>(&[], 20.0, 100.0)
+        track_beat_frames::<f64>(Series::new(&[]), 20.0, 100.0)
             .unwrap()
             .is_empty()
     );
@@ -119,12 +125,12 @@ fn no_structure_has_no_beats() {
 fn a_period_or_tightness_that_is_no_value_is_refused_by_name() {
     let curve = clicks(200, 3, 20);
     for period in [1.0, 1.99, f64::NAN, f64::INFINITY, -20.0] {
-        let got = track_beat_frames(&curve, period, 100.0);
+        let got = track_beat_frames(Series::new(&curve), period, 100.0);
         assert!(matches!(got, Err(BeatError::Period(p)) if p.to_bits() == period.to_bits()));
     }
     for tightness in [-1.0, f64::NAN, f64::INFINITY] {
-        let got = track_beat_frames(&curve, 20.0, tightness);
+        let got = track_beat_frames(Series::new(&curve), 20.0, tightness);
         assert!(matches!(got, Err(BeatError::Tightness(t)) if t.to_bits() == tightness.to_bits()));
     }
-    assert!(track_beat_frames(&curve, 2.0, 0.0).is_ok());
+    assert!(track_beat_frames(Series::new(&curve), 2.0, 0.0).is_ok());
 }

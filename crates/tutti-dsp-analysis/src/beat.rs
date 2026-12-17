@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use tutti_spectrum::FrameIndex;
+use tutti_spectrum::{FrameIndex, Series};
 use tutti_units::Real;
 
 use crate::rms;
@@ -32,7 +32,8 @@ pub enum BeatError {
     Tightness(f64),
 }
 
-/// Finds the frames at which beats fall in an onset-strength curve `novelty`, by the
+/// Finds the frames at which beats fall in an onset-strength curve `novelty` (a [`Series`]: one value per frame, so a block of audio
+/// samples is not taken for it), by the
 /// dynamic-programming method of Ellis (2007), with beats `period` frames apart.
 ///
 /// A beat sequence scores the novelty at each beat, minus a penalty on how far
@@ -54,13 +55,14 @@ pub enum BeatError {
 ///
 /// ```
 /// use tutti_dsp_analysis::track_beat_frames;
+/// use tutti_spectrum::Series;
 ///
 /// // A click every 10 frames from frame 3, ending on a click.
 /// let mut novelty = [0.0f32; 94];
 /// for at in (3..94).step_by(10) {
 ///     novelty[at] = 1.0;
 /// }
-/// let beats = track_beat_frames(&novelty, 10.0, 100.0)?;
+/// let beats = track_beat_frames(Series::new(&novelty), 10.0, 100.0)?;
 /// assert_eq!(beats.first().unwrap().get(), 3);
 /// assert!(beats.windows(2).all(|w| w[1].get() - w[0].get() == 10));
 /// # Ok::<(), tutti_dsp_analysis::BeatError>(())
@@ -72,7 +74,7 @@ pub enum BeatError {
 /// [`BeatError::Tightness`] when `tightness` is NaN, infinite or negative. Nothing is computed then;
 /// a curve with no beats is `Ok` and empty.
 pub fn track_beat_frames<F: Real>(
-    novelty: &[F],
+    novelty: Series<'_, F>,
     period: f64,
     tightness: f64,
 ) -> Result<Vec<FrameIndex>, BeatError> {

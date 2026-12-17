@@ -19,7 +19,8 @@
 //!   the filterbank, a logarithm and the DCT (Davis and Mermelstein, 1980).
 //! - **Sequences over frames**: [`viterbi()`] decodes the best state path
 //!   under a [`Transition`] ([`StickyTransition`], [`BandedTransition`]); [`track_beat_frames`]
-//!   places beats on a novelty curve by dynamic programming (Ellis, 2007).
+//!   places beats on a novelty curve, a [`Series`](tutti_spectrum::Series) with one value per
+//!   frame, by dynamic programming (Ellis, 2007).
 //! - **Correlation** (the `fft` feature):
 #![cfg_attr(
     feature = "fft",
