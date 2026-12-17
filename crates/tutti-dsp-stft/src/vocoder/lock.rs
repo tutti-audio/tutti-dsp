@@ -6,7 +6,6 @@
 
 use core::f64::consts::TAU;
 
-use tutti_rt_capped_vec::CappedVec;
 use tutti_spectrum::{Bin, Complex, GridViewMut, magnitude, phase};
 use tutti_units::Radians;
 
@@ -59,8 +58,8 @@ pub(crate) struct PhaseLock<F: Float + FftFloat> {
     synthesized: Vec<Complex<F>>,
     /// `|reference|^2` of the frame in hand.
     power: Vec<F>,
-    /// The peak bins of the frame in hand, ascending.
-    peaks: CappedVec<usize>,
+    /// The peak bins of the frame in hand, ascending. Allocated to `bins` in `new` and never grown.
+    peaks: Vec<usize>,
     /// The rotation of each bin, a unit complex number.
     rotation: Vec<Complex<F>>,
     /// Whether a frame has been solved since the last reset.
@@ -68,12 +67,12 @@ pub(crate) struct PhaseLock<F: Float + FftFloat> {
 }
 
 impl<F: Float + FftFloat> Clone for PhaseLock<F> {
-    /// A lock with the same history. The peaks of the frame in hand are rebuilt into a vector of the
-    /// same capacity.
+    /// A lock with the same history. The peaks of the frame in hand are copied into a vector of the
+    /// original's capacity (a derived `Clone` would shrink it to the length, and the next frame
+    /// would then allocate).
     fn clone(&self) -> Self {
-        let mut peaks = CappedVec::with_capacity(self.peaks.capacity());
-        // The copy has the capacity of the original, which holds every element.
-        let _ = peaks.extend_from_slice_within_capacity(self.peaks.as_slice());
+        let mut peaks = Vec::with_capacity(self.peaks.capacity());
+        peaks.extend_from_slice(&self.peaks);
         Self {
             reference: self.reference.clone(),
             previous: self.previous.clone(),
@@ -95,7 +94,7 @@ impl<F: Float + FftFloat> PhaseLock<F> {
             previous: vec![zero; bins],
             synthesized: vec![zero; bins],
             power: vec![F::ZERO; bins],
-            peaks: CappedVec::with_capacity(bins),
+            peaks: Vec::with_capacity(bins),
             rotation: vec![Complex::new(F::ONE, F::ZERO); bins],
             primed: false,
         }
@@ -207,8 +206,11 @@ impl<F: Float + FftFloat> PhaseLock<F> {
             let right = (1..=2).all(|d| k + d >= power.len() || p >= power[k + d]);
             if p > F::ZERO && left && right {
                 // At most one peak per two bins, so the cap of `bins` is never reached.
-                let pushed = self.peaks.push_within_capacity(k);
-                debug_assert!(pushed.is_ok(), "more peaks than bins");
+                let room = self.peaks.len() < self.peaks.capacity();
+                debug_assert!(room, "more peaks than bins");
+                if room {
+                    self.peaks.push(k);
+                }
             }
         }
     }
@@ -218,7 +220,7 @@ impl<F: Float + FftFloat> PhaseLock<F> {
     fn rotate_peaks(&mut self, analysis: usize, synthesis: usize, length: usize) {
         let stretch = synthesis as f64 / analysis as f64;
         let bins = self.power.len();
-        for (i, &peak) in self.peaks.as_slice().iter().enumerate() {
+        for (i, &peak) in self.peaks.iter().enumerate() {
             let current = self.reference[peak];
             let before = self.previous[peak];
             let carried = if before.norm_sqr() > F::ZERO {
@@ -242,7 +244,7 @@ impl<F: Float + FftFloat> PhaseLock<F> {
             let from = if i == 0 {
                 0
             } else {
-                (self.peaks.as_slice()[i - 1] + peak) / 2 + 1
+                (self.peaks[i - 1] + peak) / 2 + 1
             };
             let to = self
                 .peaks

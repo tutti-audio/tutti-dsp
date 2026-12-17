@@ -27,8 +27,6 @@ tutti-buffers.workspace = true
 # `ColumnCount`, `ColumnIndex`, `Bin` and `FrameCount`, the typed counts of a transform,
 # `Complex`, the value of a bin, and `FftFloat`, the float bound of the generic types.
 tutti-spectrum = { workspace = true, features = ["fft"] }
-# `CappedVec`, the peaks of a frame, whose cap is the bin count fixed when the lock is built.
-tutti-rt-capped-vec.workspace = true
 # `CosineWindow` and `Window`: the shape of the analysis and synthesis window.
 tutti-dsp-window.workspace = true
 # `cubic_hermite`, the read of the pitch shifter's finished output between its frames.
