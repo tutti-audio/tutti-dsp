@@ -31,6 +31,10 @@ jobs:
       - run: cargo doc --workspace --no-deps --all-features --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # A link to an item behind a feature must hold with the feature off.
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
       # The private items' docs link to each other too: a broken or redundant link there fails the build.
       - run: cargo doc --workspace --no-deps --all-features --document-private-items --locked
         env:

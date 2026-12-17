@@ -20,7 +20,15 @@
 //! - **Sequences over frames**: [`viterbi()`] decodes the best state path
 //!   under a [`Transition`] ([`StickyTransition`], [`BandedTransition`]); [`track_beat_frames`]
 //!   places beats on a novelty curve by dynamic programming (Ellis, 2007).
-//! - **Correlation** (the `fft` feature): [`Correlator`] is the circular cross-correlation of two
+//! - **Correlation** (the `fft` feature):
+#![cfg_attr(
+    feature = "fft",
+    doc = "  [`Correlator`] is the circular cross-correlation of two"
+)]
+#![cfg_attr(
+    not(feature = "fft"),
+    doc = "  `Correlator` is the circular cross-correlation of two"
+)]
 //!   signals through the FFT.
 //! - **Levels and bands**: [`rms`] is a block's root-mean-square level; [`log_band_edges`] and
 //!   [`octave_band_edges`] are the edges of bands on a logarithmic frequency axis.
