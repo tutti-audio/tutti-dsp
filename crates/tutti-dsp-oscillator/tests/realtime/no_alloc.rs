@@ -1,10 +1,13 @@
 //! Every method of an oscillator and an LFO runs without allocating. Every loop in them is over
 //! the frames asked for or over a fixed count of terms, so none grows with the input.
 
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_oscillator::{
-    Blit, BlitOscillator, BlitWave, Lfo, LfoWave, Oscillator, OscillatorStep, OscillatorWave,
-    PulseOscillator, SyncedOscillator,
+    Blit, BlitOscillator, BlitWave, Lfo, LfoWave, MinBlepOscillator, MinBlepSynced, MinBlepTable,
+    MinBlepWave, Oscillator, OscillatorStep, OscillatorWave, PulseOscillator, SyncedOscillator,
 };
 use tutti_units::{Hz, Normalized, Phase, SampleRate, Samples, Seconds};
 
@@ -175,4 +178,34 @@ fn a_blit_ticks_without_allocating() {
         }
     });
     assert!(peak > 0.9 && peak.is_finite(), "{peak}");
+}
+
+/// A minBLEP oscillator, free-running and synced, ticks, fills and adds jumps without allocating:
+/// the ring and the table are built before.
+#[test]
+fn a_minblep_oscillator_runs_without_allocating() {
+    let mut ramp = vec![0.0; 33];
+    for (j, v) in ramp.iter_mut().enumerate() {
+        *v = j as f64 / 32.0;
+    }
+    let table = Arc::new(MinBlepTable::new(&ramp, NonZeroUsize::new(8).unwrap()).unwrap());
+    let mut free = [MinBlepWave::Saw, MinBlepWave::Square]
+        .map(|wave| MinBlepOscillator::new(wave, Arc::clone(&table)));
+    let mut synced = MinBlepSynced::new(MinBlepWave::Saw, table);
+    let master = OscillatorStep::<f64>::new(Hz::new(1_000.0), SampleRate::HZ_48000);
+    let slave = OscillatorStep::<f64>::new(Hz::new(7_654.3), SampleRate::HZ_48000);
+    let mut block = [0.0f64; 256];
+    let mut peak = 0.0f64;
+    assert_no_alloc(|| {
+        for osc in &mut free {
+            for _ in 0..40 {
+                osc.fill(&mut block, slave);
+                peak = peak.max(block.iter().fold(0.0, |m, v| f64::max(m, v.abs())));
+            }
+        }
+        for _ in 0..10_000 {
+            peak = peak.max(synced.tick(master, slave).abs());
+        }
+    });
+    assert!(peak > 0.9 && peak < 3.0, "{peak}");
 }

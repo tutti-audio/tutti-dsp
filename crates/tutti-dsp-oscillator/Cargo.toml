@@ -3,21 +3,29 @@ name = "tutti-dsp-oscillator"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "A band-limited oscillator: sine, saw, square and triangle from an exact 64-bit phase, with PolyBLEP and PolyBLAMP at the discontinuities, a pulse with a modulated width, hard sync, band-limited impulse trains (BLIT) and the saw, square and triangle integrated from them, and a low-frequency oscillator, in f32 or f64"
+description = "A band-limited oscillator: sine, saw, square and triangle from an exact 64-bit phase, with PolyBLEP and PolyBLAMP at the discontinuities, a pulse with a modulated width, hard sync, band-limited impulse trains (BLIT) and the saw, square and triangle integrated from them, minBLEP saw and square with hard sync, and a low-frequency oscillator, in f32 or f64"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "oscillator", "polyblep", "blit", "no_std"]
+keywords = ["audio", "dsp", "oscillator", "polyblep", "minblep", "no_std"]
 categories = ["multimedia::audio", "no-std"]
 exclude.workspace = true
 
 [lints]
 workspace = true
 
+# The minBLEP table recipe: a windowed-sinc design, its minimum-phase form, integrated. `fir`'s
+# `fft` feature makes it std, and so makes this crate's `design` feature.
+[features]
+design = ["dep:tutti-dsp-fir"]
+
 [dependencies]
 # `Hz`, `SampleRate`, the exact phase types (`RunningPhase`, `PhaseStep`) and `Real`, the `f32` or
 # `f64` the wave is computed in.
 tutti-units.workspace = true
+
+# The windowed-sinc design and its minimum-phase conversion (feature `design`).
+tutti-dsp-fir = { workspace = true, optional = true, features = ["fft"] }
 
 [dev-dependencies]
 # The tick bench.

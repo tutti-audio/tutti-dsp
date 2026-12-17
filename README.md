@@ -18,7 +18,7 @@ Levels are computed from the dependencies (a crate is one above the highest crat
 |---|---|---|
 | 0 | [`tutti-dsp-window`](crates/tutti-dsp-window) | Spectrum analysis windows: the generalized cosine family and the Kaiser window, periodic. |
 | 0 | [`tutti-dsp-lti`](crates/tutti-dsp-lti) | `Lti`, the queries of a linear time-invariant system: frequency response, spectral radius, norms, stability, latency and tail. |
-| 0 | [`tutti-dsp-oscillator`](crates/tutti-dsp-oscillator) | A band-limited sine, saw, square and triangle oscillator from an exact phase, a pulse with a modulated width, hard sync, and the control-rate `Lfo` (with sample-and-hold and smooth-random waves). |
+| 0 | [`tutti-dsp-oscillator`](crates/tutti-dsp-oscillator) | A band-limited sine, saw, square and triangle oscillator from an exact phase, a pulse with a modulated width, hard sync, minBLEP saw and square waves (with hard sync) from a minimum-phase step table, and the control-rate `Lfo` (with sample-and-hold and smooth-random waves). |
 | 0 | [`tutti-dsp-noise`](crates/tutti-dsp-noise) | Seeded white, pink (Kellet), brown, blue and violet noise. |
 | 0 | [`tutti-dsp-chaos`](crates/tutti-dsp-chaos) | Chaos generators: the logistic and Henon maps iterated once per sample, the Lorenz and Rossler flows integrated by fourth-order Runge-Kutta, with range-checked parameters and an orbit that leaves its bound reset and counted. |
 | 1 | [`tutti-dsp-interpolation`](crates/tutti-dsp-interpolation) | A linear ramp that lands in a set number of steps, linear and cubic interpolation, and the windowed-sinc kernel. Depends on `tutti-dsp-window`. |

@@ -25,6 +25,14 @@
 //! Waveforms", ICMC 1996; a [`BlitOscillator`] integrates it into a saw, square or triangle
 //! ([`BlitWave`]) with no energy above Nyquist at all, where PolyBLEP only reduces it.
 //!
+//! A [`MinBlepOscillator`] is a saw or square ([`MinBlepWave`]) whose jumps are corrected with a
+//! minBLEP, the minimum-phase band-limited step of E. Brandt, "Hard Sync Without Aliasing", ICMC
+//! 2001: a [`MinBlepTable`] holds the step, a [`MinBlep`] adds it at each jump, and a
+//! [`MinBlepSynced`] corrects the reset of hard sync the same way. The correction is causal, so
+//! the wave keeps the naive wave's phase. The `design` feature builds the standard table with
+//! `MinBlepTable::design` from `tutti-dsp-fir`; without it a table is any step given to
+//! [`MinBlepTable::new`], and the crate is `no_std` and depends only on `tutti-units`.
+//!
 //! An [`Lfo`] is a low-frequency oscillator for modulating parameters: a sine, triangle, square,
 //! saw or random wave ([`LfoWave`]; sample and hold, and smooth random, take a new value a cycle from
 //! a seed with no state) at a rate in hertz, with an optional delay and fade-in. Advance it by a
@@ -34,7 +42,8 @@
 //!
 //! Nothing here allocates, locks or waits, and no loop depends on the input, so every method is
 //! safe to call on the audio thread. A frequency or rate that is NaN or infinite stops the phase.
-//! The crate is `no_std` and depends only on `tutti-units`.
+//! The crate is `no_std` (with `alloc` for a minBLEP table and ring) and depends only on
+//! `tutti-units`, bar the `design` feature.
 //!
 //! # Examples
 //!
@@ -53,17 +62,25 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
+extern crate alloc;
+
 mod blit;
 mod lfo;
+mod minblep;
+mod minblep_oscillator;
 mod oscillator;
 mod pulse;
 mod sync;
 
 pub use blit::{Blit, BlitOscillator, BlitWave};
 pub use lfo::{Lfo, LfoWave};
+pub use minblep::{MinBlep, MinBlepError, MinBlepTable};
+pub use minblep_oscillator::{MinBlepOscillator, MinBlepSynced, MinBlepWave};
 pub use oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 pub use pulse::PulseOscillator;
 pub use sync::SyncedOscillator;
+#[cfg(feature = "design")]
+pub use tutti_dsp_fir::FirError;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

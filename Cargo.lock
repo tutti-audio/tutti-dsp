@@ -980,6 +980,7 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "libm",
+ "tutti-dsp-fir",
  "tutti-units",
 ]
 
