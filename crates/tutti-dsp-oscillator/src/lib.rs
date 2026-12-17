@@ -20,6 +20,11 @@
 //! master phase resets the phase of the wave, and the reset, a jump and a change of slope, is
 //! corrected with PolyBLEP and PolyBLAMP.
 //!
+//! A [`Blit`] is a band-limited impulse train, the sum of every harmonic below Nyquist at equal
+//! amplitude, after T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic Analog
+//! Waveforms", ICMC 1996; a [`BlitOscillator`] integrates it into a saw, square or triangle
+//! ([`BlitWave`]) with no energy above Nyquist at all, where PolyBLEP only reduces it.
+//!
 //! An [`Lfo`] is a low-frequency oscillator for modulating parameters: a sine, triangle, square,
 //! saw or random wave ([`LfoWave`]; sample and hold, and smooth random, take a new value a cycle from
 //! a seed with no state) at a rate in hertz, with an optional delay and fade-in. Advance it by a
@@ -48,11 +53,13 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
+mod blit;
 mod lfo;
 mod oscillator;
 mod pulse;
 mod sync;
 
+pub use blit::{Blit, BlitOscillator, BlitWave};
 pub use lfo::{Lfo, LfoWave};
 pub use oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 pub use pulse::PulseOscillator;
