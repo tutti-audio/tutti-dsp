@@ -1,4 +1,5 @@
-//! The cepstrum, and the linear-prediction fit and its envelope, allocate nothing.
+//! The cepstrum, the linear-prediction fit and its envelope, and the constant-Q transform allocate
+//! nothing once built.
 
 use assert_no_alloc::assert_no_alloc;
 
@@ -43,4 +44,32 @@ fn the_linear_prediction_runs_without_allocating() {
         }
     });
     assert!(total.is_finite() && total > 0.0);
+}
+
+#[test]
+fn the_constant_q_transform_runs_without_allocating() {
+    use tutti_dsp_analysis::{Cqt, CqtConfig};
+    use tutti_dsp_window::CosineWindow;
+    use tutti_spectrum::{Band, Bin, ColumnCount, Complex, Spectrum, SpectrumMut};
+    use tutti_units::Hz;
+
+    let config = CqtConfig::new(
+        ColumnCount::<Band>::new(36),
+        12,
+        Hz::new(200.0),
+        ColumnCount::<Bin>::new(2049),
+        Hz::new(16_000.0 / 4096.0),
+    );
+    let cqt = Cqt::new(config, &CosineWindow::HANN).unwrap();
+    let spectrum: Vec<Complex<f32>> = (0..2049)
+        .map(|k| Complex::new(1.0 / (1.0 + k as f32), 0.5 / (1.0 + k as f32)))
+        .collect();
+    let mut out = vec![Complex::new(0.0f32, 0.0); 36];
+    assert_no_alloc(|| {
+        for _ in 0..10 {
+            cqt.process(Spectrum::new(&spectrum), SpectrumMut::new(&mut out))
+                .unwrap();
+        }
+    });
+    assert!(out.iter().all(|c| c.re.is_finite()) && out.iter().any(|c| c.re != 0.0));
 }

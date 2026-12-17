@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Features of audio: the shape of a magnitude spectrum (centroid, bandwidth, flatness, crest, slope, rolloff), onset novelty between two spectra (flux, distance, high-frequency content), the vertex of a spectral peak (parabolic interpolation), the median and local maxima of a curve, a block's RMS level, log-frequency band edges, the mel filterbank, the DCT-II and MFCC, linear prediction (Levinson-Durbin, reflection coefficients and the spectral envelope), Viterbi decoding of a state path, beat tracking over a novelty curve (a `Series` from `tutti-spectrum`, one value per frame, so a block of audio samples is not taken for it), and (with the `fft` feature) the circular cross-correlation and the real and complex cepstrum. Spectra are typed `Spectrum` frames from `tutti-spectrum`, so a pitch-class frame cannot be passed where bins are expected, and two spectra of different widths are an error, not a comparison of the shorter part.
+Features of audio: the shape of a magnitude spectrum (centroid, bandwidth, flatness, crest, slope, rolloff), onset novelty between two spectra (flux, distance, high-frequency content), the vertex of a spectral peak (parabolic interpolation), the median and local maxima of a curve, a block's RMS level, log-frequency band edges, the mel filterbank, the DCT-II and MFCC, linear prediction (Levinson-Durbin, reflection coefficients and the spectral envelope), the constant-Q transform (the sparse kernel of Brown and Puckette), Viterbi decoding of a state path, beat tracking over a novelty curve (a `Series` from `tutti-spectrum`, one value per frame, so a block of audio samples is not taken for it), and (with the `fft` feature) the circular cross-correlation and the real and complex cepstrum. Spectra are typed `Spectrum` frames from `tutti-spectrum`, so a pitch-class frame cannot be passed where bins are expected, and two spectra of different widths are an error, not a comparison of the shorter part.
 
 ```rust
 use tutti_dsp_analysis::spectral_centroid;
@@ -15,7 +15,7 @@ magnitudes[10] = 2.0;
 assert_eq!(spectral_centroid(Spectrum::new(&magnitudes), Hz::new(100.0)), Hz::new(1000.0));
 ```
 
-The crate is `no_std` (with `alloc`; the `fft` feature adds the correlator and makes it `std`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `libm`, `thiserror` and, behind `fft`, `realfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std` (with `alloc`; the `fft` feature adds the correlator and makes it `std`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window`, `libm`, `thiserror` and, behind `fft`, `realfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Minimum Rust version
 

@@ -824,6 +824,7 @@ dependencies = [
  "realfft",
  "thiserror",
  "tutti-dsp-fixtures",
+ "tutti-dsp-window",
  "tutti-spectrum",
  "tutti-units",
 ]
