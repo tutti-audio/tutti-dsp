@@ -12,7 +12,12 @@
 //!   [`hpss_masks`] does the whole separation of a [`Grid`](tutti_spectrum::Grid) and
 //!   [`mask_frame`] is the mask of one frame, which allocates nothing.
 //!
-//! The crate is `no_std` and needs only `alloc`, for the owned grids of the offline functions.
+//! The masks are `no_std` and need only `alloc`, for the owned grids of the offline functions.
+//! With the `stft` feature the crate is `std` and has
+#![cfg_attr(feature = "stft", doc = "  [`Hpss`]")]
+#![cfg_attr(not(feature = "stft"), doc = "  `Hpss`")]
+//! (the processor), which applies the separation to audio inside an `Stft` of `tutti-dsp-stft`,
+//! delayed by the median's lookahead.
 //!
 //! # Examples
 //!
@@ -36,13 +41,15 @@
 //! assert!(masks.percussive[at(16, 20)] > 0.99);
 //! ```
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "stft")), no_std)]
 #![deny(missing_docs)]
 
 extern crate alloc;
 
 mod hpss;
 
+#[cfg(feature = "stft")]
+pub use hpss::{Hpss, Part};
 pub use hpss::{
     HpssConfig, KernelLength, Margin, MaskError, MaskRule, Masks, Power, hpss_masks, mask_frame,
     median_along_frequency, median_along_time,

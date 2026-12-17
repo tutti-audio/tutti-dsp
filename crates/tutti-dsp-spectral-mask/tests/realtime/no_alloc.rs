@@ -30,3 +30,82 @@ fn the_masks_of_a_frame_run_without_allocating() {
     });
     assert!(total.is_finite() && total > 0.0);
 }
+
+/// The processor allocates nothing once built: streaming at every part and rule, a non-finite
+/// block, asking what a block needs, and resetting.
+#[cfg(feature = "stft")]
+mod hpss {
+    use assert_no_alloc::assert_no_alloc;
+    use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
+    use tutti_dsp_fixtures::noise;
+    use tutti_dsp_spectral_mask::{Hpss, HpssConfig, KernelLength, Margin, MaskRule, Part};
+    use tutti_dsp_stft::{ColaGeometry, FftFloat, HopSize, StftGeometry, WindowLength};
+    use tutti_dsp_window::CosineWindow;
+    use tutti_units::{SampleRate, Samples};
+
+    fn geometry() -> ColaGeometry {
+        ColaGeometry::try_from(
+            StftGeometry::new(
+                SampleRate::new(48_000.0).unwrap(),
+                WindowLength::new(Samples::new(1_024)).unwrap(),
+                HopSize::new(Samples::new(256)).unwrap(),
+            )
+            .with_window(CosineWindow::HANN),
+        )
+        .unwrap()
+    }
+
+    fn run<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
+        let (channels, frames) = (width.count(), 512);
+        let rules = [
+            MaskRule::default(),
+            MaskRule::Binary(Margin::new(2.0).unwrap()),
+        ];
+        let mut processors: Vec<Hpss<F>> = [Part::Harmonic, Part::Percussive, Part::Residual]
+            .into_iter()
+            .zip(rules.into_iter().cycle())
+            .map(|(part, rule)| {
+                let config = HpssConfig::new(
+                    KernelLength::new(9).unwrap(),
+                    KernelLength::new(17).unwrap(),
+                    rule,
+                );
+                Hpss::new(width, geometry(), config, part)
+            })
+            .collect();
+        let mut input: Vec<F> = (0..channels)
+            .flat_map(|c| noise(frames, 60 + c as u64))
+            .map(convert)
+            .collect();
+        // A block with a non-finite sample in it.
+        input[3] = convert(f64::NAN);
+        let mut output = vec![convert(0.0); channels * frames];
+        let mut total = 0usize;
+        assert_no_alloc(|| {
+            for processor in &mut processors {
+                for round in 0..24 {
+                    let planes = Planes::new(&input, width).unwrap();
+                    let _ = processor.input_needed(Samples::new(frames));
+                    let counts = processor
+                        .process(planes, PlanesMut::new(&mut output, width).unwrap())
+                        .unwrap();
+                    total += counts.produced.get();
+                    if round == 12 {
+                        processor.reset();
+                    }
+                }
+            }
+        });
+        assert_eq!(total, 3 * 24 * frames);
+    }
+
+    #[test]
+    fn streaming_allocates_nothing_in_f32() {
+        run::<f32>(ChannelCount::STEREO, |x| x as f32);
+    }
+
+    #[test]
+    fn streaming_allocates_nothing_in_f64() {
+        run::<f64>(ChannelCount::MONO, |x| x);
+    }
+}

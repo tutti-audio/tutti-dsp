@@ -1067,6 +1067,7 @@ dependencies = [
  "assert_no_alloc",
  "libm",
  "thiserror",
+ "tutti-buffers",
  "tutti-dsp-analysis",
  "tutti-dsp-fixtures",
  "tutti-dsp-stft",

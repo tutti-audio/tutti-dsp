@@ -1,6 +1,8 @@
 //! Harmonic/percussive separation of a magnitude spectrogram by median filtering (FitzGerald,
 //! 2010), with the separation factor of Driedger, Mueller and Ewert (2014).
 
+#[cfg(feature = "stft")]
+mod runner;
 #[cfg(test)]
 mod tests;
 
@@ -12,6 +14,9 @@ use tutti_spectrum::{
     Spectrum, SpectrumMut,
 };
 use tutti_units::{Real, Unit};
+
+#[cfg(feature = "stft")]
+pub use runner::{Hpss, Part};
 
 /// The length of a median filter's window: an odd count of values, so the window has a middle.
 ///

@@ -14,6 +14,15 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# docs.rs builds default features only: build the `stft` items too.
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The processors that run the masks on audio through `Stft`. The STFT needs `std`, so the feature
+# makes the crate `std`.
+stft = ["dep:tutti-dsp-stft", "dep:tutti-buffers"]
+
 [dependencies]
 # `Real`, the float of the masks, and `Latency` of a processor.
 tutti-units.workspace = true
@@ -26,6 +35,10 @@ tutti-dsp-analysis.workspace = true
 libm.workspace = true
 # The `Error` derive of `MaskError`, with core's `Error`.
 thiserror.workspace = true
+# `Stft` and its geometry, the transform the processor runs inside.
+tutti-dsp-stft = { workspace = true, optional = true }
+# `Float`, `ChannelCount`, `Planes` and `PlanesMut`, the blocks the processor takes.
+tutti-buffers = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The transform of the sine and the impulse the mask tests separate.
@@ -34,9 +47,14 @@ tutti-dsp-stft.workspace = true
 tutti-dsp-fixtures.workspace = true
 # The checks of the range-checked `KernelLength`, `Margin` and `Power`.
 tutti-test-support.workspace = true
-# The allocation gate of the per-frame masks: the test binary installs
+# The allocation gate of the per-frame masks and the processor: the test binary installs
 # `AllocDisabler`.
 assert_no_alloc.workspace = true
-# The Hann window of the geometry the tests transform under.
+# `Planes` and `PlanesMut`, the blocks the processor's tests run it over.
+tutti-buffers.workspace = true
+# The Hann window of the geometries the tests run under.
 tutti-dsp-window.workspace = true
 
+[[test]]
+name = "realtime"
+path = "tests/realtime/main.rs"
