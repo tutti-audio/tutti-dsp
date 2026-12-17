@@ -17,35 +17,33 @@ use tutti_units::{Bipolar, Normalized, Real};
 /// correlate alike, down to rounding.
 const FLAT: f64 = 1e-6;
 
-/// Krumhansl and Kessler's major-key probe-tone ratings: C. L. Krumhansl, *Cognitive Foundations
-/// of Musical Pitch*, Oxford University Press, 1990, whose table of the ratings follows C. L.
-/// Krumhansl and E. J. Kessler, "Tracing the dynamic changes in perceived tonal organization in a
-/// spatial representation of musical keys", *Psychological Review* 89(4), 1982, pp. 334-368.
-/// The values are the ones the standard implementations ship (music21's `KrumhanslSchmuckler`,
-/// the Humdrum `keycor`).
+/// Krumhansl and Kessler's major-key probe-tone profile: C. L. Krumhansl and E. J. Kessler,
+/// "Tracing the dynamic changes in perceived tonal organization in a spatial representation of
+/// musical keys", *Psychological Review* 89(4), 1982, pp. 334-368. The values are as tabulated in
+/// C. L. Krumhansl, *Cognitive Foundations of Musical Pitch*, Oxford University Press, 1990,
+/// p. 80, and reproduced in D. Temperley (1999), *Music Perception* 17(1), Fig. 1, p. 68.
 const KRUMHANSL_MAJOR: [f64; 12] = [
     6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
 ];
-/// Krumhansl and Kessler's minor-key probe-tone ratings, from the same table.
+/// Krumhansl and Kessler's minor-key probe-tone profile, from the same table.
 const KRUMHANSL_MINOR: [f64; 12] = [
     6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
 ];
-/// Temperley's major-key profile: D. Temperley, *The Cognition of Basic Musical Structures*, MIT
-/// Press, 2001, the key profiles of the Melisma Music Analyzer's key finder (D. Sleator and D.
-/// Temperley), which that code labels the "CBMS" profiles. They are not the Kostka-Payne
-/// corpus profiles of Temperley's later work.
+/// Temperley's major-key profile: D. Temperley, "What's key for key? The Krumhansl-Schmuckler
+/// key-finding algorithm reconsidered", *Music Perception* 17(1), 1999, pp. 65-100, Fig. 4,
+/// p. 74. They are not the Kostka-Payne corpus profiles.
 const TEMPERLEY_MAJOR: [f64; 12] = [5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0];
-/// Temperley's minor-key profile, from the same source.
+/// Temperley's minor-key profile, from the same figure.
 const TEMPERLEY_MINOR: [f64; 12] = [5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0];
 
 /// The ratings a chroma is correlated with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum KeyProfile {
-    /// The probe-tone ratings of Krumhansl and Kessler (1982; Krumhansl, 1990).
+    /// The probe-tone ratings of Krumhansl and Kessler (1982), as tabulated by Krumhansl (1990).
     #[default]
     Krumhansl,
-    /// Temperley's profiles (2001), which weigh the scale degrees more evenly and read minor keys
+    /// Temperley's profiles (1999), which weigh the scale degrees more evenly and read minor keys
     /// better.
     Temperley,
 }

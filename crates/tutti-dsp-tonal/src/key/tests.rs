@@ -183,7 +183,7 @@ fn the_krumhansl_major_ratings_follow_the_published_ordering() {
 }
 
 /// The tables read as published: the sum of each profile and its third degree, summed by hand
-/// from the source tables (Krumhansl 1990; Temperley 2001). The rotation tests above read the
+/// from the source tables (Krumhansl 1990, p. 80; Temperley 1999, Figs. 1 and 4). The rotation tests above read the
 /// same tables, so a wrong number would not show there.
 #[test]
 fn the_tables_hold_the_published_values() {
