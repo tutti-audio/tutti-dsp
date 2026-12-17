@@ -164,6 +164,58 @@ impl<F: Float + FftFloat, R: GainRule> Denoiser<F, R> {
         self.stft
             .process(input, output, |_, spectra| state.step(spectra))
     }
+
+    /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
+    /// synthesis: each frame is analysed and the rule runs on it, and nothing is
+    /// inverse-transformed, windowed, overlap-added or read out.
+    ///
+    /// After `discard` the cursors, the rule's state and the frames taken are those `process` over
+    /// the same input and the same `output` leaves, wherever in a stream it is called: the rule is
+    /// as if the frames had been synthesised. What differs is the overlap-add: the frames run here
+    /// added nothing to it, and the hops they would have finished are cleared (so nothing from
+    /// earlier frames wraps into a later hop), so the output of the next window of frames is
+    /// short of the frames that would have overlapped it, and from there on it is `process`'s.
+    /// The counts are `process`'s: `produced` is the output frames discarded. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn discard(
+        &mut self,
+        input: Planes<'_, F>,
+        output: Samples,
+    ) -> Result<StreamCounts, BlockMismatch> {
+        let state = &mut self.state;
+        self.stft
+            .discard(input, output, |_, spectra| state.step(spectra))
+    }
+
+    /// The output frames [`finish`](Self::finish) gives now: the frames a window of silence
+    /// completes. After `n` input frames since the start or a [`reset`](Self::reset) that is
+    /// `window + hop - n % hop`: at least the window, which is [`latency`](Self::latency), and a
+    /// hop at most beyond it.
+    #[must_use]
+    pub fn finish_len(&self) -> Samples {
+        self.stft.finish_len()
+    }
+
+    /// Feeds a window of silence after the last input frame and writes the output it completes
+    /// into `output`, as far as `output` reaches: the last window of the input comes out.
+    ///
+    /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has
+    /// counted every frame the caller has), with `output` of at least
+    /// [`finish_len`](Self::finish_len) frames. Returns the frames written, at most
+    /// `finish_len`; what follows them is silence. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn finish(&mut self, output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
+        let state = &mut self.state;
+        self.stft.finish(output, |_, spectra| state.step(spectra))
+    }
 }
 
 /// The rule, the profile and the scratch of the denoiser: everything but the transform.

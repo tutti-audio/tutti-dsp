@@ -167,6 +167,79 @@ impl<F: Float + FftFloat> Hpss<F> {
         self.stft
             .process(input, output, |_, spectra| state.step(spectra))
     }
+
+    /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
+    /// synthesis: each frame is analysed and stored in the ring of past frames, and nothing is
+    /// masked, inverse-transformed, windowed, overlap-added or read out.
+    ///
+    /// After `discard` the cursors, the ring and the frames taken are those `process` over the
+    /// same input and the same `output` leaves, wherever in a stream it is called: the ring is as
+    /// if the frames had been synthesised. What differs is the overlap-add: the frames run here
+    /// added nothing to it, and the hops they would have finished are cleared (so nothing from
+    /// earlier frames wraps into a later hop), so the output of the next window of frames is
+    /// short of the frames that would have overlapped it, and from there on it is `process`'s.
+    /// The counts are `process`'s: `produced` is the output frames discarded. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] when `input` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn discard(
+        &mut self,
+        input: Planes<'_, F>,
+        output: Samples,
+    ) -> Result<StreamCounts, BlockMismatch> {
+        let state = &mut self.state;
+        self.stft.discard(input, output, |_, mut spectra| {
+            state.push(spectra.as_mut_slice());
+        })
+    }
+
+    /// The output frames [`finish`](Self::finish) gives now: the frames a window of silence
+    /// completes, and the `time.half()` hops of the median's lookahead after them. After `n` input
+    /// frames since the start or a [`reset`](Self::reset) that is `window + hop - n % hop +
+    /// time.half() * hop`: at least [`latency`](Self::latency), the window and the lookahead.
+    #[must_use]
+    pub fn finish_len(&self) -> Samples {
+        let hop = self.stft.geometry().hop().get();
+        Samples::new(self.stft.finish_len().get() + self.state.config.time.half() * hop)
+    }
+
+    /// Feeds silence after the last input frame and writes the output it completes into
+    /// `output`, as far as `output` reaches: the last window of the input comes out, and the
+    /// last `time.half()` frames of the ring go through the median with the frames after them
+    /// read as silence, as the frames before the stream's start are.
+    ///
+    /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has
+    /// counted every frame the caller has), with `output` of at least
+    /// [`finish_len`](Self::finish_len) frames. Returns the frames written, at most
+    /// `finish_len`; what follows them is silence. The frames written are those of a stream fed
+    /// that much silence. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
+    /// processed then.
+    pub fn finish(&mut self, mut output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
+        let wanted = self.finish_len().get().min(output.frames().get());
+        let state = &mut self.state;
+        let mut done = 0;
+        // Each call feeds the transform a window of silence; the lookahead may need more than one.
+        while done < wanted {
+            let written = self
+                .stft
+                .finish(output.slice_mut(done..wanted), |_, spectra| {
+                    state.step(spectra);
+                })?
+                .get();
+            if written == 0 {
+                break;
+            }
+            done += written;
+        }
+        output.slice_mut(done..).silence();
+        Ok(Samples::new(done))
+    }
 }
 
 /// The history and the scratch of the separation: everything but the transform.
@@ -214,20 +287,25 @@ impl<F: Float + FftFloat> State<F> {
 
     /// One analysis frame: store it, and put the masked centre frame in its place.
     fn step(&mut self, mut spectra: GridViewMut<'_, Complex<F>, Bin>) {
-        let finite = spectra
-            .as_mut_slice()
-            .iter()
-            .all(|c| c.re.is_finite() && c.im.is_finite());
+        if self.push(spectra.as_mut_slice()) {
+            self.mask(spectra);
+        }
+    }
+
+    /// Stores one analysis frame in the ring, and whether it was stored: a frame with a non-finite
+    /// value is not, and clears the ring, so it passes on as it is and nothing after it leans on
+    /// it.
+    fn push(&mut self, spectra: &[Complex<F>]) -> bool {
+        let finite = spectra.iter().all(|c| c.re.is_finite() && c.im.is_finite());
         if !finite {
-            // The frame passes on as it is, and nothing after it leans on it.
             self.reset();
-            return;
+            return false;
         }
         let (frames, bins, channels) = (self.config.time.get(), self.bins, self.channels);
         let slot = self.head;
         self.head = (slot + 1) % frames;
         let stored = &mut self.spectra[slot * channels * bins..][..channels * bins];
-        stored.copy_from_slice(spectra.as_mut_slice());
+        stored.copy_from_slice(spectra);
         let magnitudes = &mut self.magnitudes[slot * bins..][..bins];
         for (bin, magnitude) in magnitudes.iter_mut().enumerate() {
             let sum: f64 = (0..channels)
@@ -238,7 +316,12 @@ impl<F: Float + FftFloat> State<F> {
                 .sum();
             *magnitude = F::from_design(sum);
         }
+        true
+    }
 
+    /// Replaces the frame just stored by the masked centre frame of the ring.
+    fn mask(&mut self, mut spectra: GridViewMut<'_, Complex<F>, Bin>) {
+        let (frames, bins, channels) = (self.config.time.get(), self.bins, self.channels);
         // The frame `half` hops before the newest is the middle of the ring: the oldest is at
         // `head`.
         let centre = (self.head + self.config.time.half()) % frames;

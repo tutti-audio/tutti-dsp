@@ -128,6 +128,7 @@ mod hpss {
         input[3] = convert(f64::NAN);
         let mut output = vec![convert(0.0); channels * frames];
         let mut total = 0usize;
+        let mut finished = 0usize;
         assert_no_alloc(|| {
             for processor in &mut processors {
                 for round in 0..24 {
@@ -141,9 +142,19 @@ mod hpss {
                         processor.reset();
                     }
                 }
+                let _ = processor
+                    .discard(Planes::new(&input, width).unwrap(), Samples::new(frames))
+                    .unwrap();
+                let finish = processor.finish_len().get().min(frames);
+                let written = processor
+                    .finish(PlanesMut::new(&mut output, width).unwrap())
+                    .unwrap();
+                finished += written.get().min(finish);
+                processor.reset();
             }
         });
         assert_eq!(total, 3 * 24 * frames);
+        assert!(finished > 0);
     }
 
     #[test]
@@ -202,6 +213,7 @@ mod denoiser {
         input[3] = convert(f64::NAN);
         let mut output = vec![convert(0.0); channels * frames];
         let mut total = 0usize;
+        let mut finished = 0usize;
         assert_no_alloc(|| {
             for round in 0..24 {
                 let block = if round == 1 { &input } else { &clean };
@@ -220,8 +232,17 @@ mod denoiser {
                     denoiser.reset();
                 }
             }
+            let _ = denoiser
+                .discard(Planes::new(&clean, width).unwrap(), Samples::new(frames))
+                .unwrap();
+            let finish = denoiser.finish_len().get().min(frames);
+            let written = denoiser
+                .finish(PlanesMut::new(&mut output, width).unwrap())
+                .unwrap();
+            finished = written.get().min(finish);
         });
         assert_eq!(total, 24 * frames);
+        assert!(finished > 0);
     }
 
     fn wiener() -> Wiener {

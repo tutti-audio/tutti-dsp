@@ -1,4 +1,4 @@
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength};
 use tutti_dsp_window::CosineWindow;
@@ -284,4 +284,234 @@ fn a_non_finite_sample_clears_the_history() {
     let mut fresh = runner(config(9, rule), Part::Harmonic);
     let want = run(&mut fresh, &zeros, 500);
     assert_eq!(out[tail_at + latency..], want[tail_at + latency..]);
+}
+
+/// Runs `input` through `hpss` and then `finish`: the output over the whole stream, the frames the
+/// finish wrote and the `finish_len` asked before it. The finish's block is longer than
+/// `finish_len` and filled with ones, so a frame written past it shows.
+fn run_to_the_end(hpss: &mut Hpss<f64>, input: &[f64]) -> (Vec<f64>, usize, usize) {
+    let mut output = run(hpss, input, 700);
+    let finish_len = hpss.finish_len().get();
+    let mut tail = vec![1.0; finish_len + 300];
+    let written = hpss.finish(PlanesMut::mono(&mut tail)).unwrap().get();
+    assert!(
+        tail[finish_len..].iter().all(|&x| x == 0.0),
+        "what follows the finish is silence"
+    );
+    output.extend_from_slice(&tail[..finish_len]);
+    (output, finish_len, written)
+}
+
+/// The input delayed by `by` frames and zero-extended to `len`.
+fn delayed_to(input: &[f64], by: usize, len: usize) -> Vec<f64> {
+    let mut out = vec![0.0; by];
+    out.extend_from_slice(input);
+    out.resize(len, 0.0);
+    out
+}
+
+/// `finish` gives the last `latency` frames: a click in the last window of the input comes out
+/// whole in the percussive part, and a bin-centred sine in the harmonic part, each the input delayed
+/// by `latency`, through the last sample and on to silence. The sine's frames at the end read the
+/// future side of the median as silence, and the sine still wins the median there.
+#[test]
+fn a_finish_gives_the_delayed_input_through_the_last_sample() {
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let len = 6_000;
+    // A sine that fades out over its last 2_048 frames: an abrupt end is a click, which is the
+    // percussive part's.
+    let fade = 2_048;
+    let mut tone = sine(len, Hz::new(20.0 * 48_000.0 / WINDOW as f64), rate);
+    for (n, x) in tone[len - fade..].iter_mut().enumerate() {
+        *x *= 0.5 * (1.0 + (core::f64::consts::PI * n as f64 / fade as f64).cos());
+    }
+    let mut click = vec![0.0; len];
+    click[len - 40] = 1.0;
+    for time in [9, 13, 17] {
+        let rule = MaskRule::default();
+        let cases = [(&tone, Part::Harmonic), (&click, Part::Percussive)];
+        for (signal, part) in cases {
+            let mut hpss = runner(config(time, rule), part);
+            let latency = hpss.latency().samples().get();
+            let (out, finish_len, written) = run_to_the_end(&mut hpss, signal);
+            assert_eq!(written, finish_len);
+            assert!(finish_len >= latency, "{finish_len} frames hold {latency}");
+            let want = delayed_to(signal, latency, out.len());
+            // The sine's first frames are the stream's start, where a ring of silence and the sine's
+            // onset make the median short of the sine; the oracle is the stream's steady part and
+            // the whole of the tail.
+            let from = if part == Part::Harmonic {
+                latency + time * HOP
+            } else {
+                0
+            };
+            // The click is exact; the sine's mask is short of 1 by the leakage of its fade.
+            let tolerance = if part == Part::Harmonic { 1e-3 } else { 1e-9 };
+            assert_all_within(&out, &want, from, tolerance);
+            assert_eq!(out.len(), len + finish_len);
+        }
+    }
+}
+
+/// The three parts of a finished stream sum to the input delayed by `latency`, in full: the
+/// tail included, to silence.
+#[test]
+fn the_finished_parts_sum_to_the_delayed_input() {
+    let input = noise(5_000, 31);
+    for rule in [
+        MaskRule::default(),
+        MaskRule::Binary(Margin::NONE),
+        MaskRule::Binary(Margin::new(2.0).unwrap()),
+    ] {
+        let mut sum = Vec::new();
+        let mut latency = 0;
+        for part in [Part::Harmonic, Part::Percussive, Part::Residual] {
+            let mut hpss = runner(config(9, rule), part);
+            latency = hpss.latency().samples().get();
+            let (out, ..) = run_to_the_end(&mut hpss, &input);
+            sum.resize(out.len(), 0.0);
+            for (s, x) in sum.iter_mut().zip(out) {
+                *s += x;
+            }
+        }
+        let want = delayed_to(&input, latency, sum.len());
+        assert_all_within(&sum, &want, 0, 1e-9);
+    }
+}
+
+/// `finish_len` is `window + hop - n % hop + time.half() * hop` for `n` frames taken since the
+/// start: the transform's own plus the median's lookahead of `time.half()` hops, and the frames
+/// written are that many, a stream that ended off the hop grid included.
+#[test]
+fn the_finish_len_is_the_window_and_the_lookahead() {
+    for time in [1, 3, 9, 17, 33] {
+        for len in [0, 100, 1_000, 3_333, 4_096] {
+            let mut hpss = runner(config(time, MaskRule::default()), Part::Harmonic);
+            let (_, finish_len, written) = run_to_the_end(&mut hpss, &noise(len, 3));
+            assert_eq!(
+                finish_len,
+                WINDOW + HOP - len % HOP + time / 2 * HOP,
+                "time {time}, {len} frames"
+            );
+            assert_eq!(written, finish_len, "time {time}, {len} frames");
+        }
+    }
+}
+
+/// A finish fills only as far as `output` reaches, and a block of the wrong width is refused with
+/// nothing run.
+#[test]
+fn a_finish_into_a_short_block_writes_what_fits() {
+    let input = noise(2_000, 6);
+    let mut whole = runner(config(9, MaskRule::default()), Part::Harmonic);
+    let (all, finish_len, _) = run_to_the_end(&mut whole, &input);
+    let mut short = runner(config(9, MaskRule::default()), Part::Harmonic);
+    let mut out = run(&mut short, &input, 700);
+    let mut tail = vec![1.0; 700];
+    let written = short.finish(PlanesMut::mono(&mut tail)).unwrap().get();
+    assert_eq!(written, 700);
+    assert!(finish_len > 700);
+    out.extend_from_slice(&tail);
+    assert_eq!(out[..], all[..input.len() + 700]);
+
+    let mut hpss = runner(HpssConfig::default(), Part::Harmonic);
+    let mut wide = [0.0f64; 256];
+    let result = hpss.finish(PlanesMut::new(&mut wide, ChannelCount::STEREO).unwrap());
+    assert!(matches!(result, Err(BlockMismatch::Output { .. })));
+}
+
+/// A finished processor that is reset is a fresh one, bit for bit: the finish leaves nothing the
+/// reset does not clear.
+#[test]
+fn a_reset_after_a_finish_is_a_fresh_processor() {
+    let input = noise(4_000, 12);
+    let mut used = runner(HpssConfig::default(), Part::Percussive);
+    run_to_the_end(&mut used, &noise(3_000, 77));
+    used.reset();
+    let mut fresh = runner(HpssConfig::default(), Part::Percussive);
+    assert_eq!(run(&mut used, &input, 400), run(&mut fresh, &input, 400));
+    assert_eq!(used.finish_len(), fresh.finish_len());
+}
+
+/// `discard` leaves the stream as `process` would: the same counts, and, a window on, the same
+/// bits. The ring of past frames is the one state that cannot be rebuilt from the output, so equal
+/// bits are the proof that it holds the frames as if they had been synthesised; the window right
+/// after the discard is short of the overlap-add the discarded frames would have added.
+#[test]
+fn discard_leaves_the_stream_as_process_would_a_window_on() {
+    let discarded = 2_048;
+    let input = noise(12_000, 15);
+    let total = 6_000;
+    for time in [1, 9, 17] {
+        let run_with = |discard: bool| {
+            let mut hpss = runner(config(time, MaskRule::default()), Part::Harmonic);
+            let mut out = vec![0.0; total];
+            let needed = hpss.input_needed(Samples::new(discarded)).get();
+            let first = if discard {
+                hpss.discard(Planes::mono(&input[..needed]), Samples::new(discarded))
+                    .unwrap()
+            } else {
+                hpss.process(
+                    Planes::mono(&input[..needed]),
+                    PlanesMut::mono(&mut out[..discarded]),
+                )
+                .unwrap()
+            };
+            assert_eq!(first.produced.get(), discarded);
+            let rest = total - discarded;
+            let more = hpss.input_needed(Samples::new(rest)).get();
+            let at = first.consumed.get();
+            let second = hpss
+                .process(
+                    Planes::mono(&input[at..at + more]),
+                    PlanesMut::mono(&mut out[discarded..]),
+                )
+                .unwrap();
+            assert_eq!(second.produced.get(), rest);
+            (first, second, out)
+        };
+        let (kept_first, kept_second, kept) = run_with(false);
+        let (dropped_first, dropped_second, dropped) = run_with(true);
+        assert_eq!(dropped_first, kept_first, "time {time}");
+        assert_eq!(dropped_second, kept_second, "time {time}");
+        assert_eq!(
+            &dropped[discarded + WINDOW..],
+            &kept[discarded + WINDOW..],
+            "time {time}"
+        );
+        let short = (discarded..discarded + WINDOW - HOP)
+            .map(|n| (dropped[n] - kept[n]).abs())
+            .fold(0.0, f64::max);
+        assert!(short > 1e-3, "time {time}: the overlap-add was whole");
+    }
+}
+
+/// A discarded stream that is reset is a fresh processor, bit for bit.
+#[test]
+fn a_reset_after_a_discard_is_a_fresh_processor() {
+    let input = noise(4_000, 13);
+    let mut used = runner(HpssConfig::default(), Part::Harmonic);
+    let noisy = noise(3_000, 78);
+    used.discard(Planes::mono(&noisy), Samples::new(1_500))
+        .unwrap();
+    used.reset();
+    let mut fresh = runner(HpssConfig::default(), Part::Harmonic);
+    assert_eq!(run(&mut used, &input, 400), run(&mut fresh, &input, 400));
+}
+
+/// A finish is the stream fed silence: the frames it writes are those of a stream given the input
+/// and then `finish_len` zeros, bit for bit, the lookahead's frames included.
+#[test]
+fn a_finish_is_the_stream_fed_silence() {
+    let input = noise(3_100, 41);
+    for time in [3, 9, 17] {
+        let make = || runner(config(time, MaskRule::default()), Part::Harmonic);
+        let mut ended = make();
+        let (ended_out, finish_len, _) = run_to_the_end(&mut ended, &input);
+        let mut padded = make();
+        let mut with_zeros = input.clone();
+        with_zeros.extend(std::iter::repeat_n(0.0, finish_len + 2 * WINDOW));
+        let whole = run(&mut padded, &with_zeros, 700);
+        assert_eq!(ended_out[..], whole[..ended_out.len()], "time {time}");
+    }
 }

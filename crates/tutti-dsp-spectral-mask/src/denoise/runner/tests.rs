@@ -1,4 +1,4 @@
-use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength, analyze};
 use tutti_dsp_window::CosineWindow;
@@ -343,4 +343,176 @@ fn a_reset_resets_the_rule() {
     assert_eq!(denoiser.rule().0, 0);
     denoiser.reset();
     assert_eq!(denoiser.rule().0, 1);
+}
+
+/// Runs `input` through `denoiser` and then `finish`: the output over the whole stream, the
+/// `finish_len` asked before the finish and the frames it wrote. The finish's block is longer than
+/// `finish_len` and filled with ones, so a frame written past it shows.
+fn run_to_the_end<R: GainRule>(
+    denoiser: &mut Denoiser<f64, R>,
+    input: &[f64],
+) -> (Vec<f64>, usize, usize) {
+    let mut output = run(denoiser, input, 700);
+    let finish_len = denoiser.finish_len().get();
+    let mut tail = vec![1.0; finish_len + 300];
+    let written = denoiser.finish(PlanesMut::mono(&mut tail)).unwrap().get();
+    assert!(
+        tail[finish_len..].iter().all(|&x| x == 0.0),
+        "what follows the finish is silence"
+    );
+    output.extend_from_slice(&tail[..finish_len]);
+    (output, finish_len, written)
+}
+
+/// Against a zero profile every gain is 1, so a finished stream is the input delayed by
+/// `latency`, in full: through the last sample, and on to silence.
+#[test]
+fn a_finish_against_a_zero_profile_gives_the_delayed_input_through_the_last_sample() {
+    for len in [0, 300, 2_000, 4_321] {
+        let input = noise(len, 21);
+        let mut denoiser = denoiser(subtraction(1.0, 0.0), &silent());
+        let latency = denoiser.latency().samples().get();
+        let (out, finish_len, written) = run_to_the_end(&mut denoiser, &input);
+        assert_eq!(written, finish_len);
+        assert!(finish_len >= latency, "{finish_len} frames hold {latency}");
+        assert_eq!(out.len(), len + finish_len);
+        let mut want = vec![0.0; latency];
+        want.extend_from_slice(&input);
+        want.resize(out.len(), 0.0);
+        assert_all_within(&out, &want, 0, 1e-9);
+    }
+}
+
+/// `finish_len` is the window and the frames on to the next hop of the input: `window + hop - n %
+/// hop` for `n` frames taken since the start, which is a window of silence's frames.
+#[test]
+fn the_finish_len_is_one_window_and_the_frames_to_the_next_hop() {
+    for len in [0, 100, 1_000, 3_333, 4_096] {
+        let mut denoiser = denoiser(subtraction(1.0, 0.0), &silent());
+        let (_, finish_len, written) = run_to_the_end(&mut denoiser, &noise(len, 3));
+        assert_eq!(written, finish_len);
+        assert_eq!(finish_len, WINDOW + HOP - len % HOP, "{len} frames");
+    }
+}
+
+/// A finish is the stream fed silence: the frames it writes are those of a stream given the input
+/// and then zeros, bit for bit, under a rule with state.
+#[test]
+fn a_finish_is_the_stream_fed_silence() {
+    let input = noise(2_900, 5);
+    let profile = profile_of(&noise(4_000, 6));
+    let make = || {
+        denoiser(
+            Wiener::new(
+                stft_geometry().bins(),
+                Smoothing::new(0.9).unwrap(),
+                SpectralFloor::new(0.1).unwrap(),
+            ),
+            &profile,
+        )
+    };
+    let mut ended = make();
+    let (ended_out, finish_len, _) = run_to_the_end(&mut ended, &input);
+    let mut padded = make();
+    let mut with_zeros = input.clone();
+    with_zeros.extend(std::iter::repeat_n(0.0, finish_len + WINDOW));
+    let whole = run(&mut padded, &with_zeros, 700);
+    assert_eq!(ended_out[..], whole[..ended_out.len()]);
+}
+
+/// A block of the wrong width is refused by the finish, and nothing is run.
+#[test]
+fn a_finish_into_a_block_of_the_wrong_width_is_refused() {
+    let mut denoiser = denoiser(subtraction(1.0, 0.0), &silent());
+    let mut wide = [0.0f64; 256];
+    let result = denoiser.finish(PlanesMut::new(&mut wide, ChannelCount::STEREO).unwrap());
+    assert!(matches!(result, Err(BlockMismatch::Output { .. })));
+}
+
+/// A finished or discarded denoiser that is reset is a fresh one, bit for bit: neither leaves a
+/// state the reset does not clear.
+#[test]
+fn a_reset_after_a_finish_or_a_discard_is_a_fresh_denoiser() {
+    let input = noise(4_000, 12);
+    let profile = profile_of(&noise(4_000, 6));
+    let make = || {
+        denoiser(
+            Wiener::new(
+                stft_geometry().bins(),
+                Smoothing::new(0.9).unwrap(),
+                SpectralFloor::new(0.1).unwrap(),
+            ),
+            &profile,
+        )
+    };
+    let mut fresh = make();
+    let want = run(&mut fresh, &input, 400);
+
+    let mut finished = make();
+    run_to_the_end(&mut finished, &noise(3_000, 77));
+    finished.reset();
+    assert_eq!(run(&mut finished, &input, 400), want);
+
+    let mut discarded = make();
+    let other = noise(3_000, 78);
+    discarded
+        .discard(Planes::mono(&other), Samples::new(1_500))
+        .unwrap();
+    discarded.reset();
+    assert_eq!(run(&mut discarded, &input, 400), want);
+}
+
+/// `discard` leaves the stream as `process` would: the same counts, and, a window on, the same
+/// bits. The Wiener rule's decision-directed estimate is the state that cannot be rebuilt from the
+/// output, so equal bits are the proof that it advanced as if the frames had been synthesised.
+#[test]
+fn discard_leaves_the_stream_as_process_would_a_window_on() {
+    let (discarded, total) = (2_048, 6_000);
+    let input = noise(12_000, 15);
+    let profile = profile_of(&noise(4_000, 6));
+    let run_with = |discard: bool| {
+        let mut denoiser = denoiser(
+            Wiener::new(
+                stft_geometry().bins(),
+                Smoothing::new(0.9).unwrap(),
+                SpectralFloor::new(0.1).unwrap(),
+            ),
+            &profile,
+        );
+        let mut out = vec![0.0; total];
+        let needed = denoiser.input_needed(Samples::new(discarded)).get();
+        let first = if discard {
+            denoiser
+                .discard(Planes::mono(&input[..needed]), Samples::new(discarded))
+                .unwrap()
+        } else {
+            denoiser
+                .process(
+                    Planes::mono(&input[..needed]),
+                    PlanesMut::mono(&mut out[..discarded]),
+                )
+                .unwrap()
+        };
+        assert_eq!(first.produced.get(), discarded);
+        let rest = total - discarded;
+        let more = denoiser.input_needed(Samples::new(rest)).get();
+        let at = first.consumed.get();
+        let second = denoiser
+            .process(
+                Planes::mono(&input[at..at + more]),
+                PlanesMut::mono(&mut out[discarded..]),
+            )
+            .unwrap();
+        assert_eq!(second.produced.get(), rest);
+        (first, second, out)
+    };
+    let (kept_first, kept_second, kept) = run_with(false);
+    let (dropped_first, dropped_second, dropped) = run_with(true);
+    assert_eq!(dropped_first, kept_first);
+    assert_eq!(dropped_second, kept_second);
+    assert_eq!(&dropped[discarded + WINDOW..], &kept[discarded + WINDOW..]);
+    let short = (discarded..discarded + WINDOW - HOP)
+        .map(|n| (dropped[n] - kept[n]).abs())
+        .fold(0.0, f64::max);
+    assert!(short > 1e-3, "the overlap-add was whole");
 }
