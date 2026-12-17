@@ -16,7 +16,8 @@
 //!   [`MinimumStatistics`] (Martin, 2001), which follows the noise, and a [`GainRule`] that gives each bin of a
 //!   noisy frame a gain from its magnitude and the profile's. [`SpectralSubtraction`] (Boll, 1979)
 //!   is the first rule, with an [`OverSubtraction`] factor and a [`SpectralFloor`]; [`Wiener`] is the
-//!   second, the gain `xi / (1 + xi)` of the a-priori SNR with its [`Smoothing`] (Ephraim and Malah, 1984).
+//!   second, the gain `xi / (1 + xi)` of the a-priori SNR with its [`Smoothing`] (Ephraim and Malah, 1984);
+//!   [`LogSpectralAmplitude`] is the third, the log-spectral amplitude estimator of Ephraim and Malah, 1985, over the same a-priori SNR.
 //!
 //! The masks and rules are `no_std` and need only `alloc`, for the owned grids of the offline functions.
 //! With the `stft` feature the crate is `std` and has two processors that run inside an `Stft` of
@@ -56,8 +57,8 @@ mod hpss;
 #[cfg(feature = "stft")]
 pub use denoise::Denoiser;
 pub use denoise::{
-    GainRule, MinimumStatistics, NoiseAverager, NoiseProfile, NoiseSource, OverSubtraction,
-    SearchWindow, Smoothing, SpectralFloor, SpectralSubtraction, Wiener,
+    GainRule, LogSpectralAmplitude, MinimumStatistics, NoiseAverager, NoiseProfile, NoiseSource,
+    OverSubtraction, SearchWindow, Smoothing, SpectralFloor, SpectralSubtraction, Wiener,
 };
 #[cfg(feature = "stft")]
 pub use hpss::{Hpss, Part};

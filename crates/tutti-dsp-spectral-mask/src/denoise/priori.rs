@@ -1,0 +1,97 @@
+//! The decision-directed estimate of the a-priori SNR (Ephraim and Malah, 1984), shared by the
+//! rules that gain from it: [`Wiener`](super::Wiener) and [`LogSpectralAmplitude`](super::LogSpectralAmplitude).
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use tutti_spectrum::{Bin, ColumnCount};
+use tutti_units::{Real, Unit};
+
+/// The weight `alpha` of the decision-directed estimate: how much of a bin's a-priori SNR is the
+/// last frame's clean estimate rather than this frame's own. 0 uses this frame alone (the plain
+/// Wiener gain of a power subtraction); near 1 the estimate follows the signal slowly, which
+/// removes the isolated bursts of residual noise a frame-by-frame gain leaves, and slows the
+/// attack of a sound that starts.
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.0, max = 0.999, neutral = 0.0))]
+pub struct Smoothing(f64);
+
+/// The per-bin state of the decision-directed rule: the last frame's estimate of the clean
+/// signal's power over the noise's, `G'^2 gamma'`.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DecisionDirected {
+    smoothing: Smoothing,
+    previous: Vec<f64>,
+}
+
+impl DecisionDirected {
+    pub(super) fn new(bins: ColumnCount<Bin>, smoothing: Smoothing) -> Self {
+        Self {
+            smoothing,
+            previous: vec![0.0; bins.get()],
+        }
+    }
+
+    pub(super) const fn smoothing(&self) -> Smoothing {
+        self.smoothing
+    }
+
+    pub(super) fn bins(&self) -> ColumnCount<Bin> {
+        ColumnCount::new(self.previous.len())
+    }
+
+    /// The bins' a-posteriori SNR `gamma = (X / N)^2` of the magnitudes `noisy` and `noise`, with
+    /// the a-priori SNR `xi = alpha G'^2 gamma' + (1 - alpha) max(gamma - 1, 0)`: `None` when
+    /// there is no noise to measure against (or the ratio overflows).
+    pub(super) fn priori(&self, bin: usize, noisy: f64, noise: f64) -> Option<(f64, f64)> {
+        let ratio = noisy / noise;
+        let posteriori = ratio * ratio;
+        if noise <= 0.0 || !posteriori.is_finite() {
+            return None;
+        }
+        let alpha = self.smoothing.get();
+        let priori = alpha * self.previous[bin] + (1.0 - alpha) * (posteriori - 1.0).max(0.0);
+        Some((priori, posteriori))
+    }
+
+    /// Keeps the frame's clean estimate `gain^2 gamma` for the next frame.
+    pub(super) fn remember(&mut self, bin: usize, gain: f64, posteriori: f64) {
+        self.previous[bin] = gain * gain * posteriori;
+    }
+
+    /// A bin with no noise to measure against has nothing to carry.
+    pub(super) fn forget(&mut self, bin: usize) {
+        self.previous[bin] = 0.0;
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.previous.fill(0.0);
+    }
+}
+
+/// The gains of a rule from the bins' `gamma` and `xi`, in `f64`; the frame loop is the same for
+/// every rule that estimates `xi` this way.
+pub(super) fn run_frame<F: Real>(
+    state: &mut DecisionDirected,
+    floor: f64,
+    noisy: impl Iterator<Item = F>,
+    noise: impl Iterator<Item = F>,
+    gains: &mut [F],
+    gain_of: impl Fn(f64, f64) -> f64,
+) {
+    for (bin, ((x, n), g)) in noisy.zip(noise).zip(gains).enumerate() {
+        let (x, n): (f64, f64) = (x.into(), n.into());
+        let gain = match state.priori(bin, x, n) {
+            None => {
+                state.forget(bin);
+                1.0
+            }
+            Some((priori, posteriori)) => {
+                let gain = gain_of(priori, posteriori).clamp(floor, 1.0);
+                state.remember(bin, gain, posteriori);
+                gain
+            }
+        };
+        *g = F::from_design(gain);
+    }
+}

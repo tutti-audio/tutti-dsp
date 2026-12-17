@@ -2,6 +2,7 @@ use tutti_dsp_fixtures::noise;
 use tutti_spectrum::{ColumnCount, Complex, GridError};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
+use super::log_spectral::log_spectral_gain;
 use super::*;
 
 fn rule(over: f64, floor: f64) -> SpectralSubtraction {
@@ -342,4 +343,171 @@ fn the_smoothing_refuses_what_it_cannot_hold() {
         valid: &[0.0, 0.5, 0.98, 0.999],
         invalid: &[-0.001, 0.9991, 1.0, f64::NAN, f64::INFINITY],
     });
+}
+
+fn lsa(smoothing: f64, floor: f64) -> LogSpectralAmplitude {
+    LogSpectralAmplitude::new(
+        ColumnCount::new(1),
+        Smoothing::new(smoothing).unwrap(),
+        SpectralFloor::new(floor).unwrap(),
+    )
+}
+
+fn lsa_gain_of(rule: &mut LogSpectralAmplitude, noisy: f64, noise: f64) -> f64 {
+    let mut gain = [0.0f64];
+    rule.gains(
+        Spectrum::new(&[noisy]),
+        Spectrum::new(&[noise]),
+        SpectrumMut::new(&mut gain),
+    )
+    .unwrap();
+    gain[0]
+}
+
+/// `G = xi / (1 + xi) exp(E1(v) / 2)` at chosen `(xi, gamma)`, by hand from the tabulated `E1`
+/// (A&S 5.1): `(1, 1)` has `v = 1/2`, `E1 = 0.5597735948`, `G = 0.5 exp(0.2798868) = 0.66149002`;
+/// `(1, 2)` has `v = 1`, `E1 = 0.2193839344`, `G = 0.5 exp(0.1096920) = 0.55796714`; `(3, 4)` has
+/// `v = 3`, `E1 = 0.0130483811`, `G = 0.75 exp(0.0065242) = 0.75490914`; `(4, 5)` has `v = 4`,
+/// `E1 = 0.0037793524`, `G = 0.8 exp(0.0018897) = 0.80151317`. The last two are the values of
+/// an evaluation in 40-digit arithmetic, which the hand figures agree with.
+#[test]
+fn the_log_spectral_gain_is_the_papers_at_chosen_points() {
+    for (xi, gamma, want) in [
+        (1.0, 1.0, 0.661_490_019_5),
+        (1.0, 2.0, 0.557_967_136_6),
+        (3.0, 4.0, 0.754_909_139_6),
+        (4.0, 5.0, 0.801_513_170_2),
+        (0.5, 1.0, 0.504_509_597_3),
+        (0.1, 0.5, 0.326_766_221_2),
+        (10.0, 10.0, 0.909_096_028_0),
+    ] {
+        let got = log_spectral_gain(xi, gamma);
+        assert!(
+            (got - want).abs() < 1e-9,
+            "({xi}, {gamma}): {got} against {want}"
+        );
+    }
+}
+
+/// Through the rule with no smoothing `xi = gamma - 1`: a bin at `X/N = sqrt 2` has `gamma = 2`,
+/// `xi = 1` and the gain of the point `(1, 2)`; `X/N = sqrt 5` the point `(4, 5)`.
+#[test]
+fn the_rule_reads_the_a_priori_snr_as_the_wiener_rule_does() {
+    let mut rule = lsa(0.0, 0.0);
+    for (gamma, want) in [(2.0f64, 0.557_967_136_6), (5.0, 0.801_513_170_2)] {
+        let got = lsa_gain_of(&mut rule, 3.0 * gamma.sqrt(), 3.0);
+        assert!((got - want).abs() < 1e-9, "gamma {gamma}: {got}");
+    }
+    // At or under the noise `xi = 0` and the gain is 0, with no floor.
+    assert_eq!(lsa_gain_of(&mut rule, 3.0, 3.0), 0.0);
+    assert_eq!(lsa_gain_of(&mut rule, 1.0, 3.0), 0.0);
+}
+
+/// The decision-directed memory: two frames at weight 1/2, by hand. Frame 1 has `gamma = 4`,
+/// `xi = 1.5`, `v = 2.4` and the gain 0.60859303; it leaves `G^2 gamma = 1.48152`. Frame 2 at `gamma = 1`
+/// has `xi = 0.5 * 1.48152 = 0.74077095`, `v = 0.4252`, and the gain 0.59233209 (40-digit
+/// evaluation of the formula).
+#[test]
+fn the_decision_directed_memory_carries_the_last_frames_estimate() {
+    let mut rule = lsa(0.5, 0.0);
+    let first = lsa_gain_of(&mut rule, 2.0, 1.0);
+    assert!((first - 0.608_593_030_5).abs() < 1e-9, "{first}");
+    let second = lsa_gain_of(&mut rule, 1.0, 1.0);
+    assert!((second - 0.592_332_085_0).abs() < 1e-9, "{second}");
+    // A reset forgets it: the same bin alone has xi = 0 and a gain of 0.
+    rule.reset();
+    assert_eq!(lsa_gain_of(&mut rule, 1.0, 1.0), 0.0);
+}
+
+/// As the SNR grows the gain tends to 1: `1 - G` is under `1/xi` once `v` is large (`xi / (1 + xi)`
+/// is `1 - 1/(1 + xi)` and `exp(E1(v) / 2)` is above 1 by about `e^-v / (2v)`).
+#[test]
+fn the_gain_tends_to_one_at_high_snr() {
+    for gamma_over_xi in [1.0, 2.0] {
+        let mut previous = 0.0;
+        for xi in [10.0, 100.0, 1e3, 1e4, 1e6] {
+            let g = log_spectral_gain(xi, xi * gamma_over_xi);
+            assert!((1.0 - g).abs() < 1.0 / xi, "xi {xi}: {g}");
+            assert!(g > previous);
+            previous = g;
+        }
+    }
+}
+
+/// At a fixed `gamma` the gain rises with `xi` (Ephraim and Malah 1985, fig. 2), and the weak bin's
+/// gain is above the Wiener gain `xi / (1 + xi)`, as `exp(E1 / 2) > 1` (equal once `E1` is under the float's resolution of 1).
+#[test]
+fn the_gain_is_monotone_in_the_a_priori_snr_and_above_the_wiener_gain() {
+    for gamma in [0.05, 0.5, 1.0, 4.0, 25.0, 400.0] {
+        let mut previous = 0.0;
+        let mut xi = 1e-4;
+        while xi < 1e4 {
+            let g = log_spectral_gain(xi, gamma);
+            assert!(
+                g >= previous,
+                "gamma {gamma}, xi {xi}: {g} after {previous}"
+            );
+            assert!(g >= xi / (1.0 + xi), "gamma {gamma}, xi {xi}");
+            previous = g;
+            xi *= 1.2;
+        }
+    }
+}
+
+/// The gain stays between the floor and 1 for any magnitudes, and a bin with no noise has gain 1.
+#[test]
+fn the_log_spectral_gain_stays_between_the_floor_and_1() {
+    let draws = noise(2 * 512, 13);
+    for (smoothing, floor) in [(0.0, 0.0), (0.9, 0.1), (0.99, 0.3), (0.5, 1.0)] {
+        let mut rule = lsa(smoothing, floor);
+        for pair in draws.as_chunks::<2>().0 {
+            let (x, n) = (pair[0].abs() * 4.0, pair[1].abs() + 1e-3);
+            let g = lsa_gain_of(&mut rule, x, n);
+            assert!(
+                (floor..=1.0).contains(&g),
+                "{smoothing} {floor}: {g} at {x}, {n}"
+            );
+        }
+    }
+    assert_eq!(lsa_gain_of(&mut lsa(0.5, 0.2), 3.0, 0.0), 1.0);
+}
+
+/// A refused frame leaves the rule's state alone, and a frame of another width is refused.
+#[test]
+fn a_refused_frame_leaves_the_log_spectral_state_alone() {
+    let mut rule = lsa(0.9, 0.0);
+    lsa_gain_of(&mut rule, 3.0, 1.0);
+    let before = rule.clone();
+    let mut gain = [0.0f64];
+    assert!(
+        rule.gains(
+            Spectrum::new(&[f64::NAN]),
+            Spectrum::new(&[1.0]),
+            SpectrumMut::new(&mut gain)
+        )
+        .is_err()
+    );
+    assert!(
+        rule.gains(
+            Spectrum::new(&[1.0, 2.0]),
+            Spectrum::new(&[1.0, 1.0]),
+            SpectrumMut::new(&mut [0.0, 0.0])
+        )
+        .is_err()
+    );
+    assert_eq!(rule, before);
+}
+
+/// In both floats.
+#[test]
+fn the_log_spectral_rule_runs_in_f32() {
+    let mut rule = lsa(0.0, 0.0);
+    let mut gain = [0.0f32];
+    rule.gains(
+        Spectrum::new(&[3.0f32 * 2.0f32.sqrt()]),
+        Spectrum::new(&[3.0f32]),
+        SpectrumMut::new(&mut gain),
+    )
+    .unwrap();
+    assert!((f64::from(gain[0]) - 0.557_967_136_6).abs() < 1e-6);
 }

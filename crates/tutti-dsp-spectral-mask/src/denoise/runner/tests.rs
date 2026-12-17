@@ -7,8 +7,8 @@ use tutti_units::{Hz, SampleRate, Samples};
 
 use super::*;
 use crate::denoise::{
-    MinimumStatistics, NoiseAverager, NoiseSource, OverSubtraction, SearchWindow, Smoothing,
-    SpectralFloor, SpectralSubtraction, Wiener,
+    LogSpectralAmplitude, MinimumStatistics, NoiseAverager, NoiseSource, OverSubtraction,
+    SearchWindow, Smoothing, SpectralFloor, SpectralSubtraction, Wiener,
 };
 
 const WINDOW: usize = 512;
@@ -649,4 +649,36 @@ fn a_source_of_the_wrong_width_is_refused() {
         result,
         Err(MaskError::Shape(GridError::Width { found: 7, .. }))
     ));
+}
+
+/// Under the log-spectral amplitude rule a sine over noise keeps its level and loses over half the noise (the rule leaves more residual than the Wiener gain by design),
+/// against a profile and with a tracker: the output is closer to the sine than the input is.
+#[test]
+fn the_log_spectral_rule_keeps_a_sine_and_loses_the_noise() {
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let hiss: Vec<f64> = noise(16_384, 77).iter().map(|x| x * 0.01).collect();
+    let clean = sine(16_384, Hz::new(2_000.0), rate);
+    let input: Vec<f64> = clean.iter().zip(&hiss).map(|(s, n)| s + n).collect();
+    let rule = LogSpectralAmplitude::new(
+        stft_geometry().bins(),
+        Smoothing::new(0.9).unwrap(),
+        SpectralFloor::new(0.0).unwrap(),
+    );
+    let out = run(&mut denoiser(rule, &profile_of(&hiss)), &input, 1_000);
+    let want = delayed(&clean, WINDOW);
+    let error = |got: &[f64]| {
+        let d: Vec<f64> = got
+            .iter()
+            .zip(&want)
+            .skip(4_096)
+            .map(|(g, w)| g - w)
+            .collect();
+        rms(&d)
+    };
+    let before = error(&delayed(&input, WINDOW));
+    assert!(
+        error(&out) < before / 2.0,
+        "{} against {before}",
+        error(&out)
+    );
 }

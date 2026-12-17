@@ -176,8 +176,8 @@ mod denoiser {
     use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
     use tutti_dsp_fixtures::noise;
     use tutti_dsp_spectral_mask::{
-        Denoiser, GainRule, MinimumStatistics, NoiseProfile, NoiseSource, SearchWindow, Smoothing,
-        SpectralFloor, SpectralSubtraction, Wiener,
+        Denoiser, GainRule, LogSpectralAmplitude, MinimumStatistics, NoiseProfile, NoiseSource,
+        SearchWindow, Smoothing, SpectralFloor, SpectralSubtraction, Wiener,
     };
     use tutti_dsp_stft::{ColaGeometry, FftFloat, HopSize, StftGeometry, WindowLength};
     use tutti_dsp_window::CosineWindow;
@@ -308,5 +308,18 @@ mod denoiser {
         assert_no_alloc(|| {
             denoiser.set_profile(&silent).unwrap();
         });
+    }
+
+    #[test]
+    fn the_log_spectral_rule_allocates_nothing() {
+        let rule = || {
+            LogSpectralAmplitude::new(
+                geometry().geometry().bins(),
+                Smoothing::new(0.9).unwrap(),
+                SpectralFloor::new(0.1).unwrap(),
+            )
+        };
+        run::<f32, _>(ChannelCount::STEREO, rule(), |x| x as f32);
+        run_tracking::<f64, _>(ChannelCount::MONO, rule(), |x| x);
     }
 }
