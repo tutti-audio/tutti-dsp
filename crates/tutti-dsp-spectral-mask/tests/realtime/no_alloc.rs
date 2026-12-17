@@ -31,6 +31,37 @@ fn the_masks_of_a_frame_run_without_allocating() {
     assert!(total.is_finite() && total > 0.0);
 }
 
+/// A profile is averaged and a frame is given its gains without allocating, once built.
+#[test]
+fn the_noise_profile_and_the_gains_of_a_frame_run_without_allocating() {
+    use tutti_dsp_spectral_mask::{GainRule, NoiseAverager, NoiseProfile, SpectralSubtraction};
+    use tutti_spectrum::{Bin, ColumnCount, Complex};
+
+    let bins = ColumnCount::<Bin>::new(513);
+    let noisy: Vec<f32> = (0..513).map(|k| 2.0 / (1.0 + k as f32)).collect();
+    let spectrum: Vec<Complex<f32>> = noisy.iter().map(|&m| Complex::new(m, m)).collect();
+    let mut averager = NoiseAverager::<f32>::new(bins);
+    let mut profile = NoiseProfile::<f32>::silent(bins);
+    let mut gains = vec![0.0f32; 513];
+    let mut rule = SpectralSubtraction::default();
+    let mut total = 0.0f32;
+    assert_no_alloc(|| {
+        for _ in 0..10 {
+            averager.add(Spectrum::new(&noisy)).unwrap();
+            averager.add_spectrum(Spectrum::new(&spectrum)).unwrap();
+            averager.write_profile(&mut profile).unwrap();
+            rule.gains(
+                Spectrum::new(&noisy),
+                profile.as_spectrum(),
+                SpectrumMut::new(&mut gains),
+            )
+            .unwrap();
+            total += gains.iter().sum::<f32>();
+        }
+    });
+    assert!(total.is_finite() && total > 0.0);
+}
+
 /// The processor allocates nothing once built: streaming at every part and rule, a non-finite
 /// block, asking what a block needs, and resetting.
 #[cfg(feature = "stft")]

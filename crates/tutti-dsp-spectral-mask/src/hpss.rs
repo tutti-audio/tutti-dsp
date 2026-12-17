@@ -280,7 +280,7 @@ pub fn mask_frame<F: Real>(
     Ok(())
 }
 
-fn is_magnitude<F: Real>(value: F) -> bool {
+pub(crate) fn is_magnitude<F: Real>(value: F) -> bool {
     value.is_finite() && value >= F::ZERO
 }
 

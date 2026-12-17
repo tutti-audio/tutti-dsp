@@ -11,8 +11,12 @@
 //!   two; or a soft (Wiener) mask `H^p / (H^p + P^p)` of a [`Power`], whose two masks sum to 1.
 //!   [`hpss_masks`] does the whole separation of a [`Grid`](tutti_spectrum::Grid) and
 //!   [`mask_frame`] is the mask of one frame, which allocates nothing.
+//! - **Spectral denoising**: a [`NoiseProfile`], the average magnitude of each bin over frames of
+//!   noise a caller captures with a [`NoiseAverager`], and a [`GainRule`] that gives each bin of a
+//!   noisy frame a gain from its magnitude and the profile's. [`SpectralSubtraction`] (Boll, 1979)
+//!   is the first rule, with an [`OverSubtraction`] factor and a [`SpectralFloor`].
 //!
-//! The masks are `no_std` and need only `alloc`, for the owned grids of the offline functions.
+//! The masks and rules are `no_std` and need only `alloc`, for the owned grids of the offline functions.
 //! With the `stft` feature the crate is `std` and has
 #![cfg_attr(feature = "stft", doc = "  [`Hpss`]")]
 #![cfg_attr(not(feature = "stft"), doc = "  `Hpss`")]
@@ -46,8 +50,12 @@
 
 extern crate alloc;
 
+mod denoise;
 mod hpss;
 
+pub use denoise::{
+    GainRule, NoiseAverager, NoiseProfile, OverSubtraction, SpectralFloor, SpectralSubtraction,
+};
 #[cfg(feature = "stft")]
 pub use hpss::{Hpss, Part};
 pub use hpss::{

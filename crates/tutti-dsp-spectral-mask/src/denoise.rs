@@ -1,0 +1,68 @@
+//! Spectral denoising: a noise profile the caller captures, and a gain rule that turns a noisy
+//! magnitude and the profile into a gain per bin.
+//!
+//! A [`GainRule`] is a kind of denoiser, so it is a type, as `GainCurve` is in `tutti-dsp-dynamics`:
+//! [`SpectralSubtraction`] (Boll, 1979) is the first. The profile is a [`NoiseProfile`], the average
+//! magnitude per bin of frames of noise that a [`NoiseAverager`] collects.
+
+mod profile;
+mod subtraction;
+#[cfg(test)]
+mod tests;
+
+use tutti_spectrum::{Bin, GridError, Spectrum, SpectrumMut};
+use tutti_units::Real;
+
+use crate::hpss::{MaskError, is_magnitude};
+pub use profile::{NoiseAverager, NoiseProfile};
+pub use subtraction::{OverSubtraction, SpectralFloor, SpectralSubtraction};
+
+/// A rule that gives the gain of each bin of a noisy frame from its magnitude and the noise's.
+///
+/// Every gain is from 0 to 1 and finite for a finite, non-negative input; a bin with no noise has
+/// gain 1. A rule that keeps state across frames (a smoothed estimate) owns it, sized when the rule
+/// is built, and clears it in [`reset`](Self::reset).
+pub trait GainRule {
+    /// Writes to `gains` the gain of each bin of the frame whose magnitudes are `noisy`, against
+    /// the noise magnitudes `noise` of the same bins. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`MaskError::Shape`] when the three frames, or the rule's own bins, are not the same
+    /// width, and [`MaskError::NotAMagnitude`] (frame 0) for a negative or non-finite magnitude.
+    /// Nothing is written and no state moves then.
+    fn gains<F: Real>(
+        &mut self,
+        noisy: Spectrum<'_, F, Bin>,
+        noise: Spectrum<'_, F, Bin>,
+        gains: SpectrumMut<'_, F, Bin>,
+    ) -> Result<(), MaskError>;
+
+    /// Forgets the state of earlier frames.
+    fn reset(&mut self);
+}
+
+/// The three frames of a call have `bins` bins and hold magnitudes.
+pub(crate) fn check_frames<F: Real>(
+    bins: usize,
+    noisy: &Spectrum<'_, F, Bin>,
+    noise: &Spectrum<'_, F, Bin>,
+    gains: &SpectrumMut<'_, F, Bin>,
+) -> Result<(), MaskError> {
+    for found in [noisy.len().get(), noise.len().get(), gains.len().get()] {
+        if found != bins {
+            return Err(GridError::Width {
+                axis: "bin",
+                expected: bins,
+                found,
+            }
+            .into());
+        }
+    }
+    for frame in [noisy, noise] {
+        if let Some(bin) = frame.iter().position(|&v| !is_magnitude(v)) {
+            return Err(MaskError::NotAMagnitude { frame: 0, bin });
+        }
+    }
+    Ok(())
+}
