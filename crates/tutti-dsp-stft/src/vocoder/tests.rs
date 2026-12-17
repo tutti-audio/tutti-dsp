@@ -386,7 +386,7 @@ fn a_view_of_another_width_is_refused_and_changes_nothing() {
         Err(input_mismatch)
     );
     assert_eq!(
-        vocoder.flush(PlanesMut::mono(&mut out[..2_000])),
+        vocoder.finish(PlanesMut::mono(&mut out[..2_000])),
         Err(BlockMismatch::Output {
             expected: stereo,
             found: mono
@@ -400,7 +400,7 @@ fn a_view_of_another_width_is_refused_and_changes_nothing() {
         Err(output_mismatch)
     );
     assert_eq!(
-        vocoder.flush(PlanesMut::new(&mut wide_out, stereo).unwrap()),
+        vocoder.finish(PlanesMut::new(&mut wide_out, stereo).unwrap()),
         Err(output_mismatch)
     );
 
@@ -415,7 +415,7 @@ fn a_view_of_another_width_is_refused_and_changes_nothing() {
         Err(input_mismatch)
     );
     assert_eq!(
-        shifter.flush(PlanesMut::mono(&mut out[..2_000])),
+        shifter.finish(PlanesMut::mono(&mut out[..2_000])),
         Err(BlockMismatch::Output {
             expected: stereo,
             found: mono
@@ -437,7 +437,7 @@ fn a_view_of_another_width_is_refused_and_changes_nothing() {
         Err(input_mismatch)
     );
     assert_eq!(
-        stft.flush(PlanesMut::mono(&mut out[..2_000]), |_, _| {}),
+        stft.finish(PlanesMut::mono(&mut out[..2_000]), |_, _| {}),
         Err(BlockMismatch::Output {
             expected: stereo,
             found: mono
@@ -642,7 +642,7 @@ fn a_step_past_the_window_is_held_at_the_window() {
     );
 }
 
-/// At a stretch the last window of the input comes out of a flush, and the flush is the stream fed
+/// At a stretch the last window of the input comes out of a finish, and the finish is the stream fed
 /// a window of silence: its frames are those of a stream given the input and then zeros, bit for bit.
 #[test]
 fn a_flush_at_a_stretch_is_the_stream_fed_silence() {
@@ -654,15 +654,15 @@ fn a_flush_at_a_stretch_is_the_stream_fed_silence() {
             vocoder.retarget(stretch(factor));
             vocoder
         };
-        let mut flushed = make();
+        let mut ended = make();
         let (mut head, mut taken) = (Vec::new(), 0);
         while taken < input.len() {
-            let needed = flushed
+            let needed = ended
                 .input_needed(Samples::new(100))
                 .get()
                 .min(input.len() - taken);
             let mut out = vec![0.0; 100];
-            let counts = flushed
+            let counts = ended
                 .process(
                     Planes::mono(&input[taken..taken + needed]),
                     PlanesMut::mono(&mut out),
@@ -671,18 +671,18 @@ fn a_flush_at_a_stretch_is_the_stream_fed_silence() {
             taken += counts.consumed.get();
             head.extend_from_slice(&out[..counts.produced.get()]);
         }
-        let flush_len = flushed.flush_len().get();
-        let mut tail = vec![0.0; flush_len];
+        let finish_len = ended.finish_len().get();
+        let mut tail = vec![0.0; finish_len];
         assert_eq!(
-            flushed.flush(PlanesMut::mono(&mut tail)).unwrap().get(),
-            flush_len
+            ended.finish(PlanesMut::mono(&mut tail)).unwrap().get(),
+            finish_len
         );
-        assert!(flush_len > 0);
+        assert!(finish_len > 0);
 
         let mut padded = make();
         let mut with_zeros = input.clone();
         with_zeros.extend(std::iter::repeat_n(0.0, 256));
-        let mut whole = vec![0.0; head.len() + flush_len];
+        let mut whole = vec![0.0; head.len() + finish_len];
         let counts = padded
             .process(Planes::mono(&with_zeros), PlanesMut::mono(&mut whole))
             .unwrap();
@@ -692,7 +692,7 @@ fn a_flush_at_a_stretch_is_the_stream_fed_silence() {
     }
 }
 
-/// A seated stream has no silence ahead: output frame `k` is input frame `k` from one window on,
+/// A stream started at its history has no silence ahead: output frame `k` is input frame `k` from one window on,
 /// and the first window is the ramp of frames that began before the input did.
 #[test]
 fn a_seated_stream_is_the_input_from_the_first_frame_on() {
@@ -700,7 +700,7 @@ fn a_seated_stream_is_the_input_from_the_first_frame_on() {
     let input = noise(3_000, 14);
     let mut vocoder =
         PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry(length, 64, CosineWindow::HANN));
-    vocoder.seat();
+    vocoder.start_at_history();
     let mut output = vec![0.0; 2_000];
     let needed = vocoder.input_needed(Samples::new(2_000)).get();
     let counts = vocoder
@@ -732,7 +732,7 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
                 ChannelCount::MONO,
                 geometry(length, hop, CosineWindow::HANN),
             );
-            vocoder.seat();
+            vocoder.start_at_history();
             vocoder.retarget(stretch(factor));
             vocoder
         };

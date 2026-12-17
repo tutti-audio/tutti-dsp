@@ -93,7 +93,7 @@ impl PitchShift {
 ///
 /// Both controls apply from the next output frame read, and the phase history carries on. A shift
 /// that would make a frame step through the input by more than the window is held at the lowest
-/// the stretch allows: [`pitch`](Self::pitch) is the shift in force.
+/// the stretch allows: [`shift`](Self::shift) is the shift in force.
 ///
 /// # Examples
 ///
@@ -207,7 +207,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// is the unison at the lowest stretch of 0.25, and a shift down is held there only below
     /// `hop / (window * stretch)`, which is a stretch under 1 at a quarter hop.
     #[must_use]
-    pub fn pitch(&self) -> PitchShift {
+    pub fn shift(&self) -> PitchShift {
         // The ratio is above zero (the floor of `retarget` keeps it so), the one `FrequencyRatio` takes.
         FrequencyRatio::new(self.ratio).map_or(PitchShift::UNISON, |ratio| {
             PitchShift::clamped(Cents::from_pitch_ratio(ratio).get())
@@ -319,7 +319,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     }
 
     /// Back to silence like [`reset`](Self::reset), with the stream starting at the first input
-    /// frame given: no silence leads it. A caller that holds the signal's own history seats a
+    /// frame given: no silence leads it. A caller that holds the signal's own history starts a
     /// stream on it, feeding the history from `window` frames before the place it wants to hear.
     ///
     /// Output frame `k` at no shift and unity stretch is then the input's frame `k`, and the output
@@ -327,9 +327,9 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// the history did. From frame `window` on it is steady, as a stream that had run all along.
     /// The frames whose output lies wholly inside the ramp need no synthesis
     /// ([`discard`](Self::discard)).
-    pub fn seat(&mut self) {
+    pub fn start_at_history(&mut self) {
         self.reset();
-        self.vocoder.stft.seat();
+        self.vocoder.stft.start_at_history();
     }
 
     /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
@@ -365,10 +365,10 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         })
     }
 
-    /// The output frames [`flush`](Self::flush) gives now: the frames a window of silence
+    /// The output frames [`finish`](Self::finish) gives now: the frames a window of silence
     /// completes.
     #[must_use]
-    pub fn flush_len(&self) -> Samples {
+    pub fn finish_len(&self) -> Samples {
         let stft = &self.vocoder.stft;
         // A frame whose window passes the silence ends the walk; the cap is far past it.
         let (_, emitted) = self.walk(usize::MAX, Some(stft.fed() + stft.length()));
@@ -379,14 +379,14 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// into `output`, as far as `output` reaches: the last window of the input comes out.
     ///
     /// Call it once the last input frame has been taken, with `output` of at least
-    /// [`flush_len`](Self::flush_len) frames. Returns the frames written; what follows them is
+    /// [`finish_len`](Self::finish_len) frames. Returns the frames written; what follows them is
     /// silence. No allocation.
     ///
     /// # Errors
     ///
     /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
     /// processed then.
-    pub fn flush(&mut self, mut output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
+    pub fn finish(&mut self, mut output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         self.vocoder.stft.check_output(&output)?;
         let wanted = output.frames().get();
         let mut feed = Feed::silence(self.vocoder.stft.length());

@@ -166,7 +166,7 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     /// says how far. No allocation.
     ///
     /// The stream ends at the last input frame: the last window of it comes out only after
-    /// [`flush`](Self::flush), as an offline bounce needs.
+    /// [`finish`](Self::finish), as an offline bounce needs.
     ///
     /// # Errors
     ///
@@ -186,7 +186,7 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     }
 
     /// Back to silence like [`reset`](Self::reset), with the stream starting at the first input
-    /// frame given: no silence leads it. A caller that holds the signal's own history seats a
+    /// frame given: no silence leads it. A caller that holds the signal's own history starts a
     /// stream on it, feeding the history from `window` frames before the place it wants to hear.
     ///
     /// Frame `k` of the output is then the input's frame `k` at unity (the window's lookahead is
@@ -194,9 +194,9 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     /// analysis frames that overlap it began before the history did. From frame `window` on it is
     /// steady, as a stream that had run all along. The frames whose output lies wholly inside the
     /// ramp need no synthesis ([`discard`](Self::discard)).
-    pub fn seat(&mut self) {
+    pub fn start_at_history(&mut self) {
         self.reset();
-        self.stft.seat();
+        self.stft.start_at_history();
     }
 
     /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
@@ -229,10 +229,10 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
             })
     }
 
-    /// The output frames [`flush`](Self::flush) gives now.
+    /// The output frames [`finish`](Self::finish) gives now.
     #[must_use]
-    pub fn flush_len(&self) -> Samples {
-        self.stft.flush_len()
+    pub fn finish_len(&self) -> Samples {
+        self.stft.finish_len()
     }
 
     /// Feeds a window of silence after the last input frame and writes the output it completes
@@ -240,18 +240,18 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     ///
     /// Call it once the last input frame has been taken (every frame the caller has is counted in
     /// [`consumed`](StreamCounts::consumed)), with `output` of at least
-    /// [`flush_len`](Self::flush_len) frames. Returns the frames written; what follows them is
+    /// [`finish_len`](Self::finish_len) frames. Returns the frames written; what follows them is
     /// silence. No allocation.
     ///
     /// # Errors
     ///
     /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
     /// processed then.
-    pub fn flush(&mut self, output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
+    pub fn finish(&mut self, output: PlanesMut<'_, F>) -> Result<Samples, BlockMismatch> {
         let lock = &mut self.lock;
         let (length, hop) = (self.stft.length(), self.stft.hop());
-        // The flush hands the hook the same frames the stream would.
-        self.stft.flush_with(output, &mut |frame, spectra| {
+        // The finish hands the hook the same frames the stream would.
+        self.stft.finish_with(output, &mut |frame, spectra| {
             lock.rotate(&frame, spectra, length, hop);
         })
     }

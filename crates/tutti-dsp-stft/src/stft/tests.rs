@@ -176,9 +176,9 @@ fn analyze_reads_a_sine_on_its_bin() {
     );
 }
 
-/// The last window of the input comes out of `flush`. At unity the frames that follow the last
+/// The last window of the input comes out of `finish`. At unity the frames that follow the last
 /// input are the input's own tail: the output of `process` is `n` frames and ends `latency` short
-/// of the input; the flush gives it, to the rounding of the transform, and what follows is silence.
+/// of the input; the finish gives it, to the rounding of the transform, and what follows is silence.
 #[test]
 fn flush_gives_the_last_window_of_the_input() {
     let (length, hop) = (256, 64);
@@ -196,41 +196,39 @@ fn flush_gives_the_last_window_of_the_input() {
     assert_eq!(counts.consumed.get(), input.len());
     assert_eq!(counts.produced.get(), input.len());
 
-    let flush_len = stft.flush_len().get();
+    let finish_len = stft.finish_len().get();
     assert!(
-        flush_len >= latency,
-        "{flush_len} frames cannot hold a window"
+        finish_len >= latency,
+        "{finish_len} frames cannot hold a window"
     );
-    let mut tail = vec![1.0; flush_len + 100];
-    let written = stft.flush(PlanesMut::mono(&mut tail), |_, _| {}).unwrap();
-    assert_eq!(written.get(), flush_len);
-    output.extend_from_slice(&tail[..flush_len]);
+    let mut tail = vec![1.0; finish_len + 100];
+    let written = stft.finish(PlanesMut::mono(&mut tail), |_, _| {}).unwrap();
+    assert_eq!(written.get(), finish_len);
+    output.extend_from_slice(&tail[..finish_len]);
     // Every input frame is out, the last window included.
     assert_close(&output[latency..latency + input.len()], &input, 1e-10);
     assert_close(
         &output[latency + input.len()..],
-        &vec![0.0; flush_len - latency],
+        &vec![0.0; finish_len - latency],
         1e-10,
     );
     // Past what the silence completes, the output is silence.
-    assert!(tail[flush_len..].iter().all(|&y| y == 0.0));
+    assert!(tail[finish_len..].iter().all(|&y| y == 0.0));
 }
 
-/// A flush is the stream fed a window of silence: the frames it writes are those of a stream
+/// A finish is the stream fed a window of silence: the frames it writes are those of a stream
 /// given the input and then that many zeros, bit for bit, whatever the cut.
 #[test]
 fn a_flush_is_the_stream_fed_silence() {
     let input = noise(1_500, 4);
     let make = || Stft::<f64>::new(ChannelCount::MONO, cola(256, 64, CosineWindow::HANN));
-    let mut flushed = make();
+    let mut ended = make();
     let mut head = vec![0.0; input.len()];
-    flushed
+    ended
         .process(Planes::mono(&input), PlanesMut::mono(&mut head), |_, _| {})
         .unwrap();
-    let mut tail = vec![0.0; flushed.flush_len().get()];
-    flushed
-        .flush(PlanesMut::mono(&mut tail), |_, _| {})
-        .unwrap();
+    let mut tail = vec![0.0; ended.finish_len().get()];
+    ended.finish(PlanesMut::mono(&mut tail), |_, _| {}).unwrap();
 
     let mut padded = make();
     let mut with_zeros = input.clone();
@@ -280,13 +278,13 @@ fn a_hook_sees_each_channel_in_its_own_row() {
 }
 
 /// `discard` hands the hook the frames `process` would: the same indices in order, and the same
-/// counts, with no output; a seated stream starts at the first input frame.
+/// counts, with no output; a stream started at its history starts at the first input frame.
 #[test]
 fn discard_calls_the_hook_for_the_frames_process_would_run() {
     let input = noise(4_000, 21);
     let make = || {
         let mut stft = Stft::<f64>::new(ChannelCount::MONO, cola(256, 64, CosineWindow::HANN));
-        stft.seat();
+        stft.start_at_history();
         stft
     };
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());

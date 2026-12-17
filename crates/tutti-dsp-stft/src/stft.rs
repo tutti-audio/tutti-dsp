@@ -331,7 +331,7 @@ impl<F: Float + FftFloat> Stft<F> {
     }
 
     /// Back to silence like [`reset`](Self::reset), with the stream starting at the first input
-    /// frame given: no silence leads it. A caller that holds the signal's own history seats a
+    /// frame given: no silence leads it. A caller that holds the signal's own history starts a
     /// stream on it, feeding the history from `window` frames before the place it wants to hear.
     ///
     /// Frame `k` of the output is then the input's frame `k` (the window's lookahead is the
@@ -339,7 +339,7 @@ impl<F: Float + FftFloat> Stft<F> {
     /// analysis frames that overlap it began before the history did. From frame `window` on it is
     /// steady, as a stream that had run all along. The frames whose output lies wholly inside the
     /// ramp need no synthesis: [`discard`](Self::discard) runs them without it.
-    pub fn seat(&mut self) {
+    pub fn start_at_history(&mut self) {
         self.reset();
         self.cursor.fed = 0;
     }
@@ -401,7 +401,7 @@ impl<F: Float + FftFloat> Stft<F> {
     /// The hook runs once per frame, with the frame's index counted from the last
     /// [`reset`](Self::reset), as many times as the output needs frames. The stream ends at
     /// the last input frame: the last window of it comes out only after
-    /// [`flush`](Self::flush).
+    /// [`finish`](Self::finish).
     ///
     /// # Errors
     ///
@@ -481,7 +481,7 @@ impl<F: Float + FftFloat> Stft<F> {
     /// frames run here added nothing to it, and the hops they would have finished are cleared (so
     /// nothing from earlier frames wraps into a later hop), so the output of the next
     /// [`window`](StftGeometry::length) frames is short of the frames that would have overlapped
-    /// it, and from there on it is `process`'s. A caller that [seats](Self::seat) a stream on
+    /// it, and from there on it is `process`'s. A caller that [starts](Self::start_at_history) a stream on
     /// history discards the frames whose output lies wholly inside the ramp, and a hook with
     /// a state of its own (a phase history) has been through them as if they had been synthesised.
     /// The counts are `process`'s: `produced` is the output frames discarded.
@@ -541,10 +541,10 @@ impl<F: Float + FftFloat> Stft<F> {
         self.discarding = discarding;
     }
 
-    /// The output frames [`flush`](Self::flush) gives now: the frames a window of silence
+    /// The output frames [`finish`](Self::finish) gives now: the frames a window of silence
     /// completes.
     #[must_use]
-    pub fn flush_len(&self) -> Samples {
+    pub fn finish_len(&self) -> Samples {
         let (length, hop) = (self.geometry.length().get(), self.geometry.hop().get());
         let budget = self.cursor.fed + length;
         let (mut finished, mut last_start) = (self.cursor.finished, self.cursor.last_start);
@@ -564,15 +564,15 @@ impl<F: Float + FftFloat> Stft<F> {
     /// into `output`, as far as `output` reaches: the last window of the input comes out.
     ///
     /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has
-    /// counted every frame the caller has), with `output` of at least [`flush_len`](Self::flush_len)
+    /// counted every frame the caller has), with `output` of at least [`finish_len`](Self::finish_len)
     /// frames. The hook runs for the frames the silence completes. Returns the frames written, at
-    /// most `flush_len`; what follows them is silence.
+    /// most `finish_len`; what follows them is silence.
     ///
     /// # Errors
     ///
     /// [`BlockMismatch::Output`] when `output` is not [`width`](Self::width) channels. Nothing is
     /// processed then.
-    pub fn flush<H>(
+    pub fn finish<H>(
         &mut self,
         output: PlanesMut<'_, F>,
         mut hook: H,
@@ -580,11 +580,11 @@ impl<F: Float + FftFloat> Stft<F> {
     where
         H: FnMut(FrameIndex, GridViewMut<'_, Complex<F>, Bin>),
     {
-        self.flush_with(output, &mut |frame, spectra| hook(frame.index, spectra))
+        self.finish_with(output, &mut |frame, spectra| hook(frame.index, spectra))
     }
 
-    /// [`flush`](Self::flush) with the frame's whole context.
-    pub(crate) fn flush_with<H>(
+    /// [`finish`](Self::finish) with the frame's whole context.
+    pub(crate) fn finish_with<H>(
         &mut self,
         mut output: PlanesMut<'_, F>,
         hook: &mut H,

@@ -1,6 +1,6 @@
 //! Everything a vocoder, a shifter or a transform does after `new` allocates nothing: asking what a
 //! block needs, retargeting, streaming at every stretch and shift (the frames, the phase solution, the
-//! transforms and the overlap-add), the hook of a transform, flushing and resetting.
+//! transforms and the overlap-add), the hook of a transform, finishing and resetting.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
@@ -72,7 +72,7 @@ fn streaming_allocates_nothing_in_f64() {
     run::<f64>(ChannelCount::MONO, |x| x);
 }
 
-/// A shifter at every stretch and shift, with a reset between, and its flush.
+/// A shifter at every stretch and shift, with a reset between, and its finish.
 fn shifter<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
     let channels = width.count();
     let frames = 512;
@@ -120,11 +120,11 @@ fn shifter<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
                 shifter.reset();
             }
         }
-        let flush = shifter.flush_len().get().min(frames);
+        let finish = shifter.finish_len().get().min(frames);
         shifter
-            .flush(PlanesMut::new(&mut output, width).unwrap())
+            .finish(PlanesMut::new(&mut output, width).unwrap())
             .unwrap();
-        total += flush;
+        total += finish;
     });
     assert!(total >= 6 * 4 * frames);
 }
@@ -139,7 +139,7 @@ fn shifting_allocates_nothing_in_f64() {
     shifter::<f64>(ChannelCount::MONO, |x| x);
 }
 
-/// A transform with a hook that changes bins, its flush and its reset.
+/// A transform with a hook that changes bins, its finish and its reset.
 #[test]
 fn transforming_allocates_nothing() {
     let width = ChannelCount::STEREO;
@@ -180,13 +180,13 @@ fn transforming_allocates_nothing() {
         }
         let needed = stft.input_needed(Samples::new(frames));
         assert!(needed.get() <= 4 * frames);
-        stft.flush(PlanesMut::new(&mut output, width).unwrap(), |_, _| {})
+        stft.finish(PlanesMut::new(&mut output, width).unwrap(), |_, _| {})
             .unwrap();
     });
     assert_eq!(produced, 6 * frames);
 }
 
-/// The calls a seek makes (`seat`, `discard`), the flush, a refused block and a NaN in the input
+/// The calls a seek makes (`start_at_history`, `discard`), the finish, a refused block and a NaN in the input
 /// allocate nothing, in the transform, the vocoder and the shifter.
 fn seeking<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
     let channels = width.count();
@@ -215,9 +215,9 @@ fn seeking<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
             .unwrap()
         };
         for _ in 0..2 {
-            stft.seat();
-            vocoder.seat();
-            shifter.seat();
+            stft.start_at_history();
+            vocoder.start_at_history();
+            shifter.start_at_history();
             stft.discard(planes(), Samples::new(frames), |_, _| {})
                 .unwrap();
             vocoder.discard(planes(), Samples::new(frames)).unwrap();
@@ -234,14 +234,18 @@ fn seeking<F: Float + FftFloat>(width: ChannelCount, convert: fn(f64) -> F) {
             shifter
                 .process(planes(), PlanesMut::new(&mut output, width).unwrap())
                 .unwrap();
-            let _ = (stft.flush_len(), vocoder.flush_len(), shifter.flush_len());
-            stft.flush(PlanesMut::new(&mut output, width).unwrap(), |_, _| {})
+            let _ = (
+                stft.finish_len(),
+                vocoder.finish_len(),
+                shifter.finish_len(),
+            );
+            stft.finish(PlanesMut::new(&mut output, width).unwrap(), |_, _| {})
                 .unwrap();
             vocoder
-                .flush(PlanesMut::new(&mut output, width).unwrap())
+                .finish(PlanesMut::new(&mut output, width).unwrap())
                 .unwrap();
             shifter
-                .flush(PlanesMut::new(&mut output, width).unwrap())
+                .finish(PlanesMut::new(&mut output, width).unwrap())
                 .unwrap();
             // A refused block allocates nothing either.
             assert!(

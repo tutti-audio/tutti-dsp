@@ -13,7 +13,7 @@ The short-time Fourier transform (Julius O. Smith, *Spectral Audio Signal Proces
 
 `PitchShifter` is a phase vocoder and a cubic read of its output: a `PitchShift` of up to two octaves either way, independent of the stretch, so the two combine. Its stream is led with a fixed lead of silence, so the input it asks for is enough for the output it is given at any shift, however either control moves; `latency()` is the window and that lead, and is the delay of an impulse at no shift.
 
-`flush` brings out the last window of a stream, `seat` starts a stream on a signal's own history, and `discard` runs the frames of its ramp without the synthesis.
+`finish` brings out the last window of a stream, `start_at_history` starts a stream on a signal's own history, and `discard` runs the frames of its ramp without the synthesis.
 
 ```rust
 use tutti_buffers::{ChannelCount, Planes, PlanesMut};

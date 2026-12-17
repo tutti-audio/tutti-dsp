@@ -27,7 +27,7 @@
 //! - [`FftFloat`] is the one float bound of the generic types: `f32` or `f64`, sealed.
 //!
 //! [`StreamCounts`] is what a call of a stream moved. Each stream ends at the last input frame:
-//! `flush` brings out the last window of it, and `seat` and `discard` start a stream on a signal's
+//! `finish` brings out the last window of it, and `start_at_history` and `discard` start a stream on a signal's
 //! own history without the silence that leads a fresh one.
 //!
 //! The crate needs `std`: the FFT of `realfft` does.

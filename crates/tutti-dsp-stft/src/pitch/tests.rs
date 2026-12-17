@@ -156,7 +156,7 @@ fn a_push_driven_loop_never_starves() {
 /// shift, the two combined (a stretch of 4 with two octaves up, which a vocoder at a stretch of 16
 /// makes), and the amplitude holds to 2%. The frequency is read off the output by the
 /// phase-difference estimator, `measured_frequency`; at a stretch of 0.5 a shift of two octaves
-/// down is held at one (the stretch's floor, `pitch()`), and the figure is that one's. The worst of
+/// down is held at one (the stretch's floor, `shift()`), and the figure is that one's. The worst of
 /// the grid is under 0.4 cent, at stretch 4 and two octaves down.
 #[test]
 fn the_output_pitch_of_a_sine_is_the_ratio_within_a_cent() {
@@ -172,7 +172,7 @@ fn the_output_pitch_of_a_sine_is_the_ratio_within_a_cent() {
                 cents
             };
             assert_eq!(
-                shifter.pitch().get().round(),
+                shifter.shift().get().round(),
                 in_force,
                 "stretch {factor}, {cents} cents"
             );
@@ -277,18 +277,18 @@ fn input_needed_exceeds_the_output_over_the_stretch_by_the_documented_bound() {
     );
 }
 
-/// A shift the stretch cannot take is held at the lowest it allows, and `pitch()` says so: at a
+/// A shift the stretch cannot take is held at the lowest it allows, and `shift()` says so: at a
 /// stretch of 0.25 a Hann window at a quarter hop reads every shift under none as none; at a stretch
 /// of 1 two octaves down is allowed.
 #[test]
 fn a_shift_below_what_the_stretch_allows_is_held() {
     let mut shifter = PitchShifter::<f32>::new(ChannelCount::MONO, geometry(1_024, 256));
     shifter.retarget(stretch(0.25), shift(-2_400.0));
-    assert_eq!(shifter.pitch(), PitchShift::UNISON);
+    assert_eq!(shifter.shift(), PitchShift::UNISON);
     shifter.retarget(stretch(0.25), shift(700.0));
-    assert!((shifter.pitch().get() - 700.0).abs() < 1e-9);
+    assert!((shifter.shift().get() - 700.0).abs() < 1e-9);
     shifter.retarget(stretch(1.0), shift(-2_400.0));
-    assert!((shifter.pitch().get() + 2_400.0).abs() < 1e-9);
+    assert!((shifter.shift().get() + 2_400.0).abs() < 1e-9);
     assert_eq!(shifter.stretch(), StretchFactor::UNITY);
 }
 
@@ -439,8 +439,8 @@ fn reset_restarts_the_stream() {
     assert_eq!(run(&mut fresh), first);
 }
 
-/// A flush is the stream fed a window of silence: its frames are those of a stream given the
-/// input and then zeros, bit for bit, and a flush gives the frames its silence completes.
+/// A finish is the stream fed a window of silence: its frames are those of a stream given the
+/// input and then zeros, bit for bit, and a finish gives the frames its silence completes.
 #[test]
 fn a_flush_is_the_stream_fed_silence() {
     for (factor, cents) in [(1.0, 0.0), (1.5, 700.0), (0.7, -400.0)] {
@@ -450,15 +450,15 @@ fn a_flush_is_the_stream_fed_silence() {
             shifter.retarget(stretch(factor), shift(cents));
             shifter
         };
-        let mut flushed = make();
+        let mut ended = make();
         let (mut head, mut taken) = (Vec::new(), 0);
         while taken < input.len() {
-            let needed = flushed
+            let needed = ended
                 .input_needed(Samples::new(100))
                 .get()
                 .min(input.len() - taken);
             let mut out = vec![0.0; 100];
-            let counts = flushed
+            let counts = ended
                 .process(
                     Planes::mono(&input[taken..taken + needed]),
                     PlanesMut::mono(&mut out),
@@ -467,18 +467,18 @@ fn a_flush_is_the_stream_fed_silence() {
             taken += counts.consumed.get();
             head.extend_from_slice(&out[..counts.produced.get()]);
         }
-        let flush_len = flushed.flush_len().get();
-        assert!(flush_len > 0);
-        let mut tail = vec![0.0; flush_len];
+        let finish_len = ended.finish_len().get();
+        assert!(finish_len > 0);
+        let mut tail = vec![0.0; finish_len];
         assert_eq!(
-            flushed.flush(PlanesMut::mono(&mut tail)).unwrap().get(),
-            flush_len
+            ended.finish(PlanesMut::mono(&mut tail)).unwrap().get(),
+            finish_len
         );
 
         let mut padded = make();
         let mut with_zeros = input.clone();
         with_zeros.extend(std::iter::repeat_n(0.0, 512));
-        let mut whole = vec![0.0; head.len() + flush_len];
+        let mut whole = vec![0.0; head.len() + finish_len];
         let counts = padded
             .process(Planes::mono(&with_zeros), PlanesMut::mono(&mut whole))
             .unwrap();
@@ -522,7 +522,7 @@ fn a_non_finite_input_does_not_latch() {
     }
 }
 
-/// A seated shifter has no silence ahead, and `discard` leaves the stream as `process` would: the
+/// A shifter started at its history has no silence ahead, and `discard` leaves the stream as `process` would: the
 /// same counts, and, a window on, the same bits, at a stretch and a shift. As for the vocoder, equal
 /// bits are the proof that the phase history advanced as if the frames had been synthesised.
 #[test]
@@ -532,7 +532,7 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
     for (factor, cents) in [(1.0, 0.0), (1.4, 500.0), (0.8, -700.0)] {
         let run = |discard: bool| {
             let mut shifter = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(length, hop));
-            shifter.seat();
+            shifter.start_at_history();
             shifter.retarget(stretch(factor), shift(cents));
             let total = 6_000;
             let mut out = vec![0.0; total];
