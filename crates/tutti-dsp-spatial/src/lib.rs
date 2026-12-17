@@ -31,6 +31,8 @@
 //!   decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
 //!   [`AmbisonicMirror`] reflects the field in a plane, as a sign on each channel, and
 //!   [`AmbisonicZoom`] is Gerzon's first-order dominance control, a Lorentz boost of `w y z x`.
+//!   [`NearFieldFilter`] and [`NearFieldCompensator`] are Daniel's distance coding filters: the
+//!   near-field compensation of each ambisonic degree for a source radius and a loudspeaker radius.
 //!
 //! With the `fft` feature, which makes the crate depend on `std` because the FFT library does:
 //!
@@ -97,8 +99,8 @@ mod testing;
 
 pub use ambisonic::{
     AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicMirror, AmbisonicRotator,
-    AmbisonicZoom, Dominance, Harmonics, HarmonicsError, MirrorAxis, NonFiniteAngle, OrderMismatch,
-    Rotation, ZoomError,
+    AmbisonicZoom, Dominance, Harmonics, HarmonicsError, MirrorAxis, NearFieldCompensator,
+    NearFieldFilter, NearFieldRadius, NonFiniteAngle, OrderMismatch, Rotation, ZoomError,
 };
 #[cfg(feature = "fft")]
 pub use crosstalk::{CrosstalkDesign, CrosstalkError, CrosstalkFilters, Regularisation};

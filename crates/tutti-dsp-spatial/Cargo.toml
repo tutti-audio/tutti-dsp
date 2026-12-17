@@ -21,7 +21,7 @@ all-features = true
 [features]
 # The binaural HRTF renderer. It runs on `tutti-dsp-fir`'s partitioned
 # convolver, whose FFT is std only, so the feature makes the crate std.
-fft = ["dep:tutti-dsp-fir", "dep:realfft", "dep:num-complex"]
+fft = ["dep:tutti-dsp-fir", "dep:realfft"]
 
 [dependencies]
 # `Pan`, `Amplitude`, `Direction`, `Metres`, `Speed`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail`
@@ -42,12 +42,16 @@ tutti-dsp-delay-line.workspace = true
 tutti-dsp-section.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to.
 tutti-dsp-lti.workspace = true
+# `Bessel` and `AnalogFilter`: the roots of the reverse Bessel polynomial that the near-field filters
+# scale are the poles of its analog prototype.
+tutti-dsp-recursive-design.workspace = true
 # `Convolver`, `PartitionedResponse` and `FftFloat`, the float bound of both: the HRTF renderer is built on them.
 tutti-dsp-fir = { workspace = true, optional = true, features = ["fft"] }
 # The real FFT of the regularised crosstalk design.
 realfft = { workspace = true, optional = true }
-# `Complex64`, the 2 by 2 complex matrices the design inverts at each bin.
-num-complex = { workspace = true, optional = true }
+# `Complex64`: the response and poles of a near-field filter, and the 2 by 2 complex matrices the
+# crosstalk design inverts at each bin.
+num-complex.workspace = true
 # `asin`, which `Real` lacks, and `cosh` and `sinh` of the dominance boost; the other math of the designs is `Real`'s. Pure Rust, so a result does not
 # depend on the platform's C math library.
 libm.workspace = true

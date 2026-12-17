@@ -1084,6 +1084,7 @@ dependencies = [
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
+ "tutti-dsp-recursive-design",
  "tutti-dsp-section",
  "tutti-dsp-window",
  "tutti-test-support",

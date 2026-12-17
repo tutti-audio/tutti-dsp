@@ -12,4 +12,5 @@ mod fold;
 #[cfg(feature = "fft")]
 mod hrtf;
 mod layout;
+mod near_field;
 mod stereo;

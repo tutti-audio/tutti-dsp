@@ -24,12 +24,14 @@ mod decoder;
 mod glide;
 mod harmonics;
 mod mirror;
+mod near_field;
 mod rotation;
 mod zoom;
 
 pub use decoder::AmbisonicDecoder;
 pub use harmonics::{AmbisonicEncoder, Harmonics, HarmonicsError};
 pub use mirror::{AmbisonicMirror, MirrorAxis};
+pub use near_field::{NearFieldCompensator, NearFieldFilter, NearFieldRadius};
 pub use rotation::{AmbisonicRotator, OrderMismatch, Rotation};
 pub use zoom::{AmbisonicZoom, Dominance, ZoomError};
 
