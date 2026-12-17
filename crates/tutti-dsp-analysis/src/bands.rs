@@ -36,7 +36,7 @@ pub enum BandEdgesError {
 }
 
 /// Checks that `lo` and `hi` are positive, finite and ordered.
-fn check_range(lo: Hz, hi: Hz) -> Result<(), BandEdgesError> {
+pub(crate) fn check_range(lo: Hz, hi: Hz) -> Result<(), BandEdgesError> {
     for edge in [lo, hi] {
         if !(edge.get().is_finite() && edge.get() > 0.0) {
             return Err(BandEdgesError::Edge(edge));

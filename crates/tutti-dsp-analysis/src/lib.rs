@@ -54,7 +54,9 @@
 //!   coefficients on a logarithmic frequency axis, by the sparse kernel of Brown and Puckette
 //!   (1992).
 //! - **Levels and bands**: [`rms`] is a block's root-mean-square level; [`log_band_edges`] and
-//!   [`octave_band_edges`] are the edges of bands on a logarithmic frequency axis.
+//!   [`octave_band_edges`] are the edges of bands on a logarithmic frequency axis, and
+//!   [`bark_band_edges`] and [`erb_band_edges`] on the Bark and ERB-rate axes (with [`bark`],
+//!   [`erb`] and [`erb_rate`], the conversions of Zwicker and Terhardt and of Glasberg and Moore).
 //!
 //! A shape mismatch between two spectra is a [`GridError`](tutti_spectrum::GridError), never a
 //! comparison of the shorter part.
@@ -84,6 +86,7 @@ extern crate alloc;
 
 #[cfg(feature = "fft")]
 mod align;
+mod auditory;
 mod bands;
 mod beat;
 #[cfg(feature = "fft")]
@@ -110,6 +113,9 @@ mod viterbi;
 
 #[cfg(feature = "fft")]
 pub use align::{AlignConfig, AlignError, AlignInput, Alignment, align};
+pub use auditory::{
+    BARK_MAX_HZ, bark, bark_band_edges, bark_to_hz, erb, erb_band_edges, erb_rate, erb_rate_to_hz,
+};
 pub use bands::{BandEdgesError, MAX_BANDS, log_band_edges, octave_band_edges};
 pub use beat::{BeatError, track_beat_frames};
 #[cfg(feature = "fft")]
