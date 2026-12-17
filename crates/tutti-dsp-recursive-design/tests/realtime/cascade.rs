@@ -55,8 +55,8 @@ fn a_design_remade_every_block_runs_without_allocating() {
 #[test]
 fn every_family_designs_without_allocating() {
     use tutti_dsp_recursive_design::{
-        ChebyshevI, ChebyshevII, Elliptic, EllipticTolerances, GraphicBands, LinkwitzRiley,
-        LinkwitzRileyOrder, MatchedBell, PassbandRipple, StopbandAttenuation, Tilt,
+        BellGain, ChebyshevI, ChebyshevII, Elliptic, EllipticTolerances, GraphicBands,
+        LinkwitzRiley, LinkwitzRileyOrder, MatchedBell, PassbandRipple, StopbandAttenuation, Tilt,
     };
     use tutti_units::{Db, Q};
     let order = Order::new(6).unwrap();
@@ -64,7 +64,7 @@ fn every_family_designs_without_allocating() {
     let attenuation = StopbandAttenuation::new(Db::new(60.0)).unwrap();
     let tolerances = EllipticTolerances::new(ripple, attenuation).unwrap();
     let elliptic = Elliptic::new(FilterType::LowPass, order, tolerances).unwrap();
-    let bell = MatchedBell::new(Q::BUTTERWORTH, Db::new(9.0));
+    let bell = MatchedBell::new(Q::BUTTERWORTH, BellGain::new(9.0).unwrap());
     let gains = [Db::new(3.0); 31];
     assert_no_alloc(|| {
         for round in 0..50 {

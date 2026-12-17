@@ -80,7 +80,7 @@ mod testing;
 mod tilt;
 mod tolerance;
 
-pub use bell::MatchedBell;
+pub use bell::{BellError, BellGain, MatchedBell};
 pub use butterworth::{Butterworth, LinkwitzRiley, LinkwitzRileyOrder};
 pub use chebyshev::{ChebyshevI, ChebyshevII};
 pub use crossover::{Crossover, CrossoverDesign, CrossoverError, MAX_SPLITS};

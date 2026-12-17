@@ -2,6 +2,7 @@ use super::*;
 use crate::testing::{db as gain_db, direct_response, response};
 use num_complex::Complex64;
 use tutti_dsp_lti::Lti;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::Tail;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -23,8 +24,12 @@ fn analog_bell_db(fc: f64, q: f64, db: f64, f: f64) -> f64 {
     10.0 * (num / den).log10()
 }
 
+fn gain(db: f64) -> BellGain {
+    BellGain::new(db).unwrap()
+}
+
 fn bell(fc: f64, qv: f64, db: f64) -> Sos {
-    MatchedBell::new(q(qv), Db::new(db))
+    MatchedBell::new(q(qv), gain(db))
         .design(Hz::new(fc), RATE)
         .unwrap()
 }
@@ -200,15 +205,20 @@ fn a_boost_and_the_cut_of_the_same_gain_cancel() {
     }
 }
 
-/// Every gain up to the limit of `MatchedBell::MAX_GAIN` is designed stable and has the stated
-/// decibels at the centre to 0.1%, either way, at Q 0.1 to 30 and centres from 30 Hz to 20 kHz.
+/// Every gain up to the limit of `BellGain` is designed stable and has the stated decibels at the
+/// centre to 0.1%, either way, at Q 0.1 to 30 and centres from 30 Hz to 20 kHz, wherever the poles
+/// decay by `MatchedBell::MIN_DECAY` or more.
 #[test]
 fn a_bell_up_to_the_limit_of_the_gain_is_stable_and_has_its_gain() {
-    let limit = MatchedBell::MAX_GAIN.get();
+    let limit = BellGain::MAX.get();
+    let mut designed = 0;
     for fc in [30.0, 1_000.0, 20_000.0] {
         for db in [-limit, -60.0, 60.0, limit] {
             for qv in [0.1, 1.0, 30.0] {
-                let sos = bell(fc, qv, db);
+                let Ok(sos) = MatchedBell::new(q(qv), gain(db)).design(Hz::new(fc), RATE) else {
+                    continue;
+                };
+                designed += 1;
                 assert!(sos.is_stable(), "fc {fc} gain {db} q {qv}");
                 let at = gain_db(&sos, fc);
                 assert!(
@@ -218,50 +228,104 @@ fn a_bell_up_to_the_limit_of_the_gain_is_stable_and_has_its_gain() {
             }
         }
     }
+    assert!(designed >= 30, "{designed}");
 }
 
-/// A centre at or past Nyquist, at or below 0 or not a number, and a gain past the limit or not a
-/// number are refused by name.
+/// A centre at or past Nyquist, at or below 0 or not a number is refused by name.
 #[test]
-fn the_design_refuses_what_the_rate_or_the_range_cannot_take() {
+fn the_design_refuses_a_centre_the_rate_cannot_take() {
     for centre in [24000.0f64, 30000.0, 0.0, -10.0, f64::NAN] {
-        let err = MatchedBell::new(q(1.0), Db::new(6.0)).design(Hz::new(centre), RATE);
+        let err = MatchedBell::new(q(1.0), gain(6.0)).design(Hz::new(centre), RATE);
         assert!(
-            matches!(err, Err(DesignError::Cutoff { nyquist, .. }) if nyquist == Hz::new(24000.0)),
+            matches!(
+                err,
+                Err(BellError::Design(DesignError::Cutoff { nyquist, .. })) if nyquist == Hz::new(24000.0)
+            ),
             "bell {centre}: {err:?}"
         );
     }
-    // A gain just past the limit either way, and one that is not a number, is not a bell.
-    let limit = MatchedBell::MAX_GAIN.get();
-    for gain in [
-        limit + 1e-9,
-        -limit - 1e-9,
-        200.5,
-        -250.0,
-        f64::NAN,
-        f64::INFINITY,
-    ] {
-        let refused = MatchedBell::new(q(1.0), Db::new(gain)).design(Hz::new(1_000.0), RATE);
+}
+
+/// The gain is a range-checked value: `-120..=120` dB build, the rest and NaN are refused and
+/// nothing clamps.
+#[test]
+fn a_bell_gain_keeps_the_range_checked_shape() {
+    check_range_contract(&RangeContract {
+        new: BellGain::new,
+        get: BellGain::get,
+        valid: &[-120.0, -24.0, 0.0, 3.0, 120.0],
+        invalid: &[
+            120.0 + 1e-9,
+            -120.0 - 1e-9,
+            200.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ],
+    });
+    assert_eq!(BellGain::new(6.0).unwrap().db(), Db::new(6.0));
+}
+
+/// The poles' decay per frame of a design: `w0 / (2 A Q)`.
+fn decay(fc: f64, qv: f64, db: f64) -> f64 {
+    let a = 10.0f64.powf(db.abs() / 40.0);
+    2.0 * core::f64::consts::PI * fc / RATE.get() / (2.0 * a * qv)
+}
+
+/// A centre too low for its Q and gain is refused as `Narrow`, with the decay it would have, and
+/// the same design just above the limit is made and places its centre gain to 1e-3 of the
+/// decibels: the limit is the one the doc states (`MIN_DECAY`), found where `decay` crosses it.
+#[test]
+fn a_centre_too_low_for_the_q_and_gain_is_refused_as_narrow() {
+    for (qv, db) in [(1.0, 24.0), (30.0, 60.0), (1000.0, 12.0), (0.5, -120.0)] {
+        // The centre where the decay is `factor` times the limit.
+        let at = |factor: f64| {
+            let fc = factor
+                * MatchedBell::MIN_DECAY
+                * RATE.get()
+                * (2.0 * 10.0f64.powf(db.abs() / 40.0) * qv)
+                / (2.0 * core::f64::consts::PI);
+            (
+                fc,
+                MatchedBell::new(q(qv), gain(db)).design(Hz::new(fc), RATE),
+            )
+        };
+        let (fc, below) = at(0.9);
+        match below {
+            Err(BellError::Narrow { decay: d, min }) => {
+                assert!((d - decay(fc, qv, db)).abs() < 1e-12 * d, "{d}");
+                assert_eq!(min, MatchedBell::MIN_DECAY);
+            }
+            other => panic!("q {qv} gain {db} fc {fc}: {other:?}"),
+        }
+        let (fc, above) = at(1.1);
+        let sos = above.unwrap_or_else(|e| panic!("q {qv} gain {db} fc {fc}: {e}"));
+        let centre = gain_db(&sos, fc);
         assert!(
-            matches!(refused, Err(DesignError::Gain(g)) if g.get().to_bits() == gain.to_bits()),
-            "bell {gain}: {refused:?}"
+            (centre - db).abs() < 1e-3 * db.abs(),
+            "q {qv} gain {db} fc {fc}: {centre} dB"
         );
     }
-    for gain in [limit, -limit] {
-        assert!(
-            MatchedBell::new(q(1.0), Db::new(gain))
-                .design(Hz::new(1_000.0), RATE)
-                .is_ok(),
-            "bell {gain}"
-        );
+}
+
+/// The grid of centres, Qs and gains the other tests visit is designed without a refusal.
+#[test]
+fn a_bell_designs_across_the_valid_range_unchanged() {
+    for fc in CENTRES {
+        for qv in QS {
+            for db in GAINS {
+                let result = MatchedBell::new(q(qv), gain(db)).design(Hz::new(fc), RATE);
+                assert!(result.is_ok(), "fc {fc} q {qv} gain {db}: {result:?}");
+            }
+        }
     }
 }
 
 /// The getters return what the constructor took.
 #[test]
 fn the_getters_return_the_constructors_arguments() {
-    let bell = MatchedBell::new(q(2.5), Db::new(-7.0));
-    assert_eq!((bell.q(), bell.gain()), (q(2.5), Db::new(-7.0)));
+    let bell = MatchedBell::new(q(2.5), gain(-7.0));
+    assert_eq!((bell.q(), bell.gain()), (q(2.5), gain(-7.0)));
 }
 
 /// The bell rings no longer than its tail says: the declared tail covers the last frame of an `f64`

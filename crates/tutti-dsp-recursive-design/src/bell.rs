@@ -1,5 +1,5 @@
 use tutti_dsp_section::{DesignError, SecondOrder};
-use tutti_units::{Db, Hz, Q, Real, SampleRate};
+use tutti_units::{Db, Hz, Q, Real, SampleRate, Unit};
 
 use crate::Sos;
 use crate::stage::Stage;
@@ -29,10 +29,10 @@ use tutti_dsp_section::prewarp;
 ///
 /// ```
 /// use tutti_dsp_lti::Lti;
-/// use tutti_dsp_recursive_design::MatchedBell;
-/// use tutti_units::{Db, Hz, Q, SampleRate};
+/// use tutti_dsp_recursive_design::{BellGain, MatchedBell};
+/// use tutti_units::{Hz, Q, SampleRate};
 ///
-/// let bell = MatchedBell::new(Q::BUTTERWORTH, Db::new(12.0))
+/// let bell = MatchedBell::new(Q::BUTTERWORTH, BellGain::new(12.0).unwrap())
 ///     .design(Hz::new(8_000.0), SampleRate::HZ_48000)
 ///     .unwrap();
 /// assert_eq!(bell.len(), 1);
@@ -41,20 +41,72 @@ use tutti_dsp_section::prewarp;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MatchedBell {
     q: Q,
-    gain: Db,
+    gain: BellGain,
+}
+
+/// The gain of a [`MatchedBell`] at its centre, in dB: `-120..=120`.
+///
+/// The squared amplitude gain `A^4` is 1e12 at the limit, which `f64` still places to a part in
+/// 1e3 of the stated decibels; at 200 dB and a Q of 30 the centre is 14% off. [`new`](Self::new)
+/// refuses a gain outside the range and one that is not a number, and never clamps.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_recursive_design::BellGain;
+///
+/// assert_eq!(BellGain::new(-6.0).map(BellGain::get), Some(-6.0));
+/// assert_eq!(BellGain::new(120.5), None);
+/// assert_eq!(BellGain::new(f64::NAN), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = -120.0, max = 120.0, neutral = 0.0))]
+pub struct BellGain(f64);
+
+impl BellGain {
+    /// The gain as a [`Db`].
+    #[must_use]
+    pub const fn db(self) -> Db {
+        Db::new(self.0)
+    }
+}
+
+/// What [`MatchedBell::design`] refuses.
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BellError {
+    /// The centre is not below Nyquist, or the section is not stable.
+    #[error(transparent)]
+    Design(#[from] DesignError),
+    /// The poles are closer to the unit circle than [`MatchedBell::MIN_DECAY`]: the centre is too low
+    /// for the quality factor and the gain together, and the coefficients of the section would no
+    /// longer place the centre gain to a part in 1e3.
+    #[error(
+        "the poles decay {decay:e} per frame, under the {min:e} the matched design places accurately: raise the centre, lower the Q or lower the gain"
+    )]
+    Narrow {
+        /// The poles' decay per frame, `-ln` of their radius: `w0 / (2 A Q)`.
+        decay: f64,
+        /// The least decay [`MatchedBell::design`] takes, [`MatchedBell::MIN_DECAY`].
+        min: f64,
+    },
 }
 
 impl MatchedBell {
-    /// The largest gain magnitude [`design`](Self::design) takes: 120 dB.
-    // The squared amplitude gain `A^4` is then 1e12 at the centre, which `f64` still places to a
-    // part in 1e3 of the stated decibels; at 200 dB and a Q of 30 the centre is 14% off.
-    pub const MAX_GAIN: Db = Db::new(120.0);
+    /// The least pole decay per frame [`design`](Self::design) takes: `1e-6`. The poles of the
+    /// section sit at the radius `exp(-w0 / (2 A Q))` for the centre `w0` in radians per frame, `A =
+    /// 10^(|gain| / 40)` and the quality factor; the rounding of `f64` in the coefficients grows as
+    /// the square of the inverse of the distance of that radius to 1. Measured over centres from
+    /// 1e-5 to 0.8 of Nyquist at 22.05, 48 and 192 kHz, Q 0.01 to 10 000 and gains of 3 to 120 dB
+    /// either way, the match to the analog bell at DC, the centre and Nyquist is within 1e-3 of the
+    /// decibels above this decay and loses all accuracy a decade or two below it.
+    pub const MIN_DECAY: f64 = 1e-6;
 
     /// Creates a bell of quality factor `q` and `gain` at the centre: a boost for a positive
-    /// gain, a cut for a negative one, the identity at 0 dB. The gain is checked by
-    /// [`design`](Self::design).
+    /// gain, a cut for a negative one, the identity at 0 dB. The centre is checked by
+    /// [`design`](Self::design), against the quality factor and the gain.
     #[must_use]
-    pub const fn new(q: Q, gain: Db) -> Self {
+    pub const fn new(q: Q, gain: BellGain) -> Self {
         Self { q, gain }
     }
 
@@ -66,7 +118,7 @@ impl MatchedBell {
 
     /// The gain at the centre.
     #[must_use]
-    pub const fn gain(&self) -> Db {
+    pub const fn gain(&self) -> BellGain {
         self.gain
     }
 
@@ -74,16 +126,22 @@ impl MatchedBell {
     ///
     /// # Errors
     ///
-    /// [`DesignError::Cutoff`] for a centre outside `(0, Nyquist)`, [`DesignError::Gain`] for a
-    /// gain that is not finite or is past [`MAX_GAIN`](Self::MAX_GAIN) either way (not the
-    /// `MAX_GAIN` of `tutti_dsp_section`, 200 dB), and [`DesignError::Unstable`] if the
-    /// arguments design a section that is not stable.
-    pub fn design(&self, centre: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+    /// [`DesignError::Cutoff`] (as [`BellError::Design`]) for a centre outside `(0, Nyquist)`,
+    /// [`BellError::Narrow`] for a centre so low for the quality factor and the gain that the poles
+    /// decay by less than [`MIN_DECAY`](Self::MIN_DECAY) per frame, and [`DesignError::Unstable`]
+    /// if the arguments design a section that is not stable.
+    pub fn design(&self, centre: Hz, rate: SampleRate) -> Result<Sos, BellError> {
         prewarp(centre, rate)?;
-        if !(self.gain.get().is_finite() && self.gain.get().abs() <= Self::MAX_GAIN.get()) {
-            return Err(DesignError::Gain(self.gain));
+        let magnitude = self.gain.get().abs();
+        let amplitude = Db::new(magnitude / 2.0).to_amplitude().get();
+        let decay = centre.to_radians_per_frame(rate).get() / (2.0 * amplitude * self.q.get());
+        if decay < Self::MIN_DECAY {
+            return Err(BellError::Narrow {
+                decay,
+                min: Self::MIN_DECAY,
+            });
         }
-        let boost = matched(centre, self.q, Db::new(self.gain.get().abs()), rate);
+        let boost = matched(centre, self.q, Db::new(magnitude), rate);
         let direct = if self.gain.get() < 0.0 {
             inverse(boost)
         } else {
