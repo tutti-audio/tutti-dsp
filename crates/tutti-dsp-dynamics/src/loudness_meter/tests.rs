@@ -330,3 +330,131 @@ fn a_full_store_counts_what_it_drops_and_another_width_is_refused() {
     ));
     assert_eq!(m.window.completed(), 0);
 }
+
+/// The meter after a run of stereo tones of `(seconds, dBFS)`, in phase in both channels, as the
+/// test signals of EBU Tech 3342 V4 (section 4, table 1) are built: a sine at `level` dBFS in both
+/// channels reads `level` LKFS.
+fn stereo_steps(steps: &[(f64, f64)]) -> LoudnessMeter<f64> {
+    let both = [ChannelWeight::Unity, ChannelWeight::Unity];
+    let mut m = meter::<f64>(&both, 0.0);
+    for &(seconds, level) in steps {
+        feed(
+            &mut m,
+            &tone(seconds, level, 2, &[0, 1]),
+            ChannelCount::STEREO,
+        );
+    }
+    m
+}
+
+fn range_of(steps: &[(f64, f64)]) -> f64 {
+    stereo_steps(steps).loudness_range().unwrap().get()
+}
+
+/// Tech 3342 V4, table 1, cases 1 to 3: two tones of 20 s, 10, 5 and 20 LU apart, read 10, 5 and 20
+/// LU within the standard's 1 LU; a pair 7.3 LU apart shows the bin of 0.1 LU. The tones are 997 Hz in
+/// place of 1000 Hz, which the K-weighting treats alike to 0.01 dB.
+#[test]
+fn two_tones_read_the_distance_between_them() {
+    for (soft, loud, want) in [
+        (-30.0, -20.0, 10.0),
+        (-20.0, -15.0, 5.0),
+        (-40.0, -20.0, 20.0),
+        (-27.3, -20.0, 7.3),
+    ] {
+        let got = range_of(&[(20.0, loud), (20.0, soft)]);
+        assert!((got - want).abs() < 0.11, "{soft} and {loud}: {got}");
+        let got = range_of(&[(20.0, soft), (20.0, loud)]);
+        assert!((got - want).abs() < 0.11, "{soft} then {loud}: {got}");
+    }
+}
+
+/// Table 1, case 4: five tones of 20 s at -50, -35, -20, -35 and -50 dBFS read 15 LU. The -50 tones
+/// are 26 LU under the power mean, outside the relative gate of -20 LU, so they do not widen it to
+/// 30.
+#[test]
+fn the_relative_gate_leaves_out_the_tones_twenty_lu_under_the_mean() {
+    let got = range_of(&[
+        (20.0, -50.0),
+        (20.0, -35.0),
+        (20.0, -20.0),
+        (20.0, -35.0),
+        (20.0, -50.0),
+    ]);
+    assert!((got - 15.0).abs() < 0.5, "{got}");
+}
+
+/// The relative gate is 20 LU under the mean, not 10: two tones 15 LU apart are both inside the
+/// first, and the second would drop the soft one and read 0.
+#[test]
+fn the_relative_gate_is_twenty_lu() {
+    let got = range_of(&[(20.0, -20.0), (20.0, -35.0)]);
+    assert!((got - 15.0).abs() < 0.5, "{got}");
+}
+
+/// The absolute gate is -70 LUFS: a tone at -68 and one at -78 would read 10 LU without it; with it
+/// only the loud tone and the part of the change over -70 count, a spread of about 2 LU.
+#[test]
+fn the_absolute_gate_leaves_out_what_is_under_minus_70_lufs() {
+    let got = range_of(&[(30.0, -68.0), (30.0, -78.0)]);
+    assert!(got < 3.0, "{got}");
+    // Under the gate throughout there is no range.
+    assert_eq!(stereo_steps(&[(30.0, -75.0)]).loudness_range(), None);
+}
+
+/// The 95th percentile keeps a short loud event out of the range, as section 3 of the standard
+/// says of a gunshot: a 0.5 s burst 20 dB over a 100 s bed touches 3.5 s of the 3 s windows, 3.6% of
+/// them, under the 5% the percentile leaves out. A 3 s burst touches 6 s, 6%, and widens the range
+/// to the burst's level.
+#[test]
+fn a_short_loud_event_does_not_widen_the_range() {
+    let short = range_of(&[(50.0, -40.0), (0.5, -20.0), (50.0, -40.0)]);
+    assert!(short < 0.5, "{short}");
+    let long = range_of(&[(50.0, -40.0), (3.0, -20.0), (50.0, -40.0)]);
+    assert!(long > 5.0, "{long}");
+}
+
+/// The 10th percentile keeps a short quiet ending out of the range: 100 s at -30 dBFS followed by 2 s
+/// at -42 touches 5 s of windows, 4.5% of them, under the 10% the percentile leaves out. A 14 s ending
+/// touches 17 s, 15%, and the range reaches its level.
+#[test]
+fn a_short_quiet_ending_does_not_widen_the_range() {
+    let short = range_of(&[(100.0, -30.0), (2.0, -42.0)]);
+    assert!(short < 1.0, "{short}");
+    let long = range_of(&[(100.0, -30.0), (14.0, -42.0)]);
+    assert!(long > 8.0, "{long}");
+}
+
+/// The range is a count of bins: the store does not grow with the signal, and a reset empties it.
+#[test]
+fn the_range_store_has_a_fixed_size_and_reset_empties_it() {
+    let mut m = stereo_steps(&[(20.0, -20.0), (20.0, -30.0)]);
+    assert_eq!(m.range.counts.len(), RANGE_BINS);
+    assert!(m.loudness_range().is_some());
+    m.reset();
+    assert_eq!(m.range.counts.len(), RANGE_BINS);
+    assert_eq!(m.loudness_range(), None);
+}
+
+/// Nothing is measured before the first 3 s window is full.
+#[test]
+fn there_is_no_range_before_the_first_window() {
+    assert_eq!(stereo_steps(&[(2.9, -20.0)]).loudness_range(), None);
+}
+
+/// Any cut of the stream reads the same range.
+#[test]
+fn the_range_does_not_depend_on_how_the_stream_is_cut() {
+    let mut input = tone(8.0, -20.0, 1, &[0]);
+    input.extend(tone(8.0, -32.0, 1, &[0]));
+    let whole = {
+        let mut m = meter::<f64>(&[ChannelWeight::Unity], 0.0);
+        feed(&mut m, &input, ChannelCount::MONO);
+        m.loudness_range()
+    };
+    let mut m = meter::<f64>(&[ChannelWeight::Unity], 0.0);
+    for part in input.chunks(777) {
+        feed(&mut m, part, ChannelCount::MONO);
+    }
+    assert_eq!(m.loudness_range(), whole);
+}

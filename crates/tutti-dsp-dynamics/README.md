@@ -10,7 +10,7 @@ A *key* (a side-chain) is the signal a processor measures to decide how much gai
 - The level: `Follower`, a one-pole with an attack and a release, and `Detector` over a `Peak` or a `MeanSquare` measure. `key_levels` and `expect_key` read the loudest channel of a side-chain.
 - The curves: `CompressorCurve` (after Giannoulis, Massberg and Reiss 2012) and `LimiterCurve`.
 - The processors, each linked across its channels and each with a side-chain where it makes sense: `Compressor`, `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter: no output sample is over its ceiling, and no point between samples is either with `Limiter::true_peak`, which measures a copy of the signal oversampled four times), `Brickwall`, `TransientShaper` (with the `TransientDetector`, which positions each attack to the sample), `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover, each band's threshold drivable per frame) and `EnvelopeFilter`.
-- The loudness: `KWeighting`, `ChannelWeights`, the `LoudnessMeter` (the gated integrated loudness of BS.1770-5, and the momentary and short-term windows of EBU R128) and the `TruePeakMeter` of BS.1770-5 Annex 2.
+- The loudness: `KWeighting`, `ChannelWeights`, the `LoudnessMeter` (the gated integrated loudness of BS.1770-5, the momentary and short-term windows of EBU R128, and the loudness range of EBU Tech 3342) and the `TruePeakMeter` of BS.1770-5 Annex 2.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};

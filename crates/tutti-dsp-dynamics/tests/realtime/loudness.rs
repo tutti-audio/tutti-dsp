@@ -38,8 +38,9 @@ fn a_loudness_meter_runs_without_allocating() {
     let mut meter = LoudnessMeter::<f32>::new(RATE, &weights, Seconds::new(60.0)).unwrap();
     let input = stereo_input();
     assert_no_alloc(|| {
-        // Enough calls for gating blocks to complete: 100 frames each, a hop of 4800.
-        for _ in 0..1_000 {
+        // Enough calls for the 3 s window to fill and its loudness to be counted: 100 frames each,
+        // a hop of 4800.
+        for _ in 0..3_200 {
             meter
                 .process(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                 .unwrap();
@@ -50,9 +51,11 @@ fn a_loudness_meter_runs_without_allocating() {
                 meter.momentary(),
                 meter.short_term(),
                 meter.integrated(),
+                meter.loudness_range(),
                 meter.dropped_blocks(),
             );
         }
+        assert!(meter.loudness_range().is_some());
         meter.reset();
     });
 }

@@ -31,6 +31,23 @@ const ABSOLUTE_GATE: f64 = -70.0;
 /// The relative gate, below the loudness of the blocks over the absolute gate, in LU (eq. 6).
 const RELATIVE_GATE: f64 = 10.0;
 
+/// The relative gate of the loudness range, below the power mean of the short-term loudness over
+/// the absolute gate, in LU (EBU Tech 3342 V4, section 3.1).
+const RANGE_RELATIVE_GATE: f64 = 20.0;
+
+/// The lower percentile of the loudness range, in percent (Tech 3342 V4, section 3.1).
+const RANGE_LOW_PERCENTILE: f64 = 10.0;
+
+/// The upper percentile of the loudness range, in percent (Tech 3342 V4, section 3.1).
+const RANGE_HIGH_PERCENTILE: f64 = 95.0;
+
+/// The width of a bin of the short-term loudness histogram, in LU.
+const RANGE_BIN: f64 = 0.1;
+
+/// The bins of the histogram: from the absolute gate, -70 LUFS, up to +30 LUFS; a short-term
+/// loudness over the top lands in the last bin.
+const RANGE_BINS: usize = 1000;
+
 /// A loudness meter over `K`-weighted, channel-weighted power: the measurement of ITU-R BS.1770-5
 /// (Annex 1) for the channels of a [`ChannelWeights`].
 ///
@@ -43,7 +60,9 @@ const RELATIVE_GATE: f64 = 10.0;
 ///   loudness;
 /// - [`momentary`](Self::momentary): the last gating block, 400 ms, and
 ///   [`short_term`](Self::short_term): the last 3 s. BS.1770-5 defines neither; the two windows are
-///   those of EBU R128, which this crate has not read.
+///   those of EBU R128, which this crate has not read;
+/// - [`loudness_range`](Self::loudness_range): the spread of the short-term loudness (EBU Tech 3342
+///   V4, November 2023), over a histogram of fixed size.
 ///
 /// A 997 Hz sine at 0 dBFS in one channel reads -3.01 LKFS (Annex 1), and the same sine in both
 /// channels of a stereo pair reads 3.01 LKFS more: each channel's power is summed.
@@ -85,6 +104,88 @@ pub struct LoudnessMeter<F: Float> {
     blocks: Box<[f64]>,
     recorded: usize,
     dropped: usize,
+    range: RangeHistogram,
+}
+
+/// The short-term loudness of every hop over the absolute gate, in bins of [`RANGE_BIN`] LU from
+/// -70 LUFS: the loudness range's distribution in a store whose size does not grow with the signal.
+#[derive(Clone, Debug)]
+struct RangeHistogram {
+    counts: Box<[u32]>,
+    /// The values counted, over the absolute gate.
+    total: u64,
+    /// Their summed power, for the mean the relative gate is taken from.
+    power: f64,
+}
+
+impl RangeHistogram {
+    fn new() -> Self {
+        Self {
+            counts: vec![0; RANGE_BINS].into_boxed_slice(),
+            total: 0,
+            power: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.counts.fill(0);
+        self.total = 0;
+        self.power = 0.0;
+    }
+
+    /// Counts a short-term loudness of mean power `power`; a value under the absolute gate, or
+    /// silence, counts for nothing.
+    fn record(&mut self, power: f64) {
+        let level = loudness(power).get();
+        if level.is_nan() || level < ABSOLUTE_GATE {
+            return;
+        }
+        // Truncation floors the non-negative offset; a loudness over the top saturates into the
+        // last bin.
+        let bin = (((level - ABSOLUTE_GATE) / RANGE_BIN) as usize).min(RANGE_BINS - 1);
+        let slot = &mut self.counts[bin];
+        *slot = slot.saturating_add(1);
+        self.total += 1;
+        self.power += power;
+    }
+
+    /// The loudness at the middle of `bin`.
+    fn centre(bin: usize) -> f64 {
+        ABSOLUTE_GATE + (bin as f64 + 0.5) * RANGE_BIN
+    }
+
+    /// The bin that holds the value of zero-based rank `rank` in ascending order, among the bins
+    /// from `first`.
+    fn bin_of_rank(&self, first: usize, rank: u64) -> usize {
+        let mut seen = 0u64;
+        for (bin, &count) in self.counts.iter().enumerate().skip(first) {
+            seen += u64::from(count);
+            if seen > rank {
+                return bin;
+            }
+        }
+        RANGE_BINS - 1
+    }
+
+    fn range(&self) -> Option<Db> {
+        if self.total == 0 {
+            return None;
+        }
+        let relative = loudness(self.power / self.total as f64).get() - RANGE_RELATIVE_GATE;
+        // The first bin whose middle is over the relative gate.
+        let offset = ((relative - ABSOLUTE_GATE) / RANGE_BIN - 0.5).max(0.0);
+        let floor = offset as usize;
+        let first = (floor + usize::from((floor as f64) < offset)).min(RANGE_BINS - 1);
+        let n: u64 = self.counts[first..].iter().map(|&c| u64::from(c)).sum();
+        if n == 0 {
+            return None;
+        }
+        // Tech 3342's `round((n - 1) p / 100 + 1)`, one-based, as a zero-based rank.
+        let rank = |percent: f64| ((n - 1) as f64 * percent / 100.0 + 0.5) as u64;
+        let low = self.bin_of_rank(first, rank(RANGE_LOW_PERCENTILE));
+        let high = self.bin_of_rank(first, rank(RANGE_HIGH_PERCENTILE));
+        Some(Db::new(Self::centre(high) - Self::centre(low)))
+    }
 }
 
 /// The sums of weighted power over the hops of the last [`SHORT_TERM_HOPS`], in a ring, and the hop
@@ -218,6 +319,7 @@ impl<F: Float + Lerp> LoudnessMeter<F> {
             blocks: vec![0.0; capacity].into_boxed_slice(),
             recorded: 0,
             dropped: 0,
+            range: RangeHistogram::new(),
         })
     }
 
@@ -234,6 +336,7 @@ impl<F: Float + Lerp> LoudnessMeter<F> {
         self.window.reset();
         self.recorded = 0;
         self.dropped = 0;
+        self.range.reset();
     }
 
     /// The gating blocks that did not fit the integrated store since the start (or the last
@@ -279,8 +382,14 @@ impl<F: Float + Lerp> LoudnessMeter<F> {
         Ok(())
     }
 
-    /// A hop has completed: the gating block that ends with it is stored.
+    /// A hop has completed: the gating block that ends with it is stored, and once the short-term
+    /// window is full its loudness joins the loudness range's histogram.
     fn hop_completed(&mut self) {
+        if self.window.filled >= SHORT_TERM_HOPS
+            && let Some(power) = self.window.power_over(SHORT_TERM_HOPS)
+        {
+            self.range.record(power);
+        }
         let Some(power) = self
             .window
             .power_over(BLOCK_HOPS)
@@ -344,6 +453,22 @@ impl<F: Float + Lerp> LoudnessMeter<F> {
         // Eq. 7: over both gates; the relative gate sits under the absolute one only when the
         // absolute-gated loudness is under -60 LKFS.
         mean(relative.max(ABSOLUTE_GATE)).map(loudness)
+    }
+
+    /// The loudness range (LRA) in LU of everything since the start, as EBU Tech 3342 V4 defines it
+    /// (section 3.1): the short-term loudness, a 3 s window every 100 ms (the standard asks for at
+    /// least 10 Hz), is gated at -70 LUFS and then 20 LU under the power mean of what passed, and
+    /// the range is the 95th percentile less the 10th of what is left. `None` when no short-term
+    /// loudness is over the absolute gate, which includes the first 2.9 s.
+    ///
+    /// The values are counted in bins of 0.1 LU from -70 LUFS to +30 LUFS, so the store is fixed in
+    /// size whatever the length of the signal and each percentile is read to the middle of its bin,
+    /// within 0.05 LU. The work is a pass over the 1000 bins; it allocates nothing. The standard's
+    /// own test signals end with 1.5 s of silence for the window's latency; feed it before reading
+    /// a file's range.
+    #[must_use]
+    pub fn loudness_range(&self) -> Option<Db> {
+        self.range.range()
     }
 }
 
