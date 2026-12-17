@@ -1,8 +1,8 @@
 //! pYIN: YIN with a probabilistic threshold and a decoded track.
 
-use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, viterbi};
+use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, PositiveHz, viterbi};
 use tutti_spectrum::FrameIndex;
-use tutti_units::{Cents, Hz, Normalized, Real, SampleRate, Samples};
+use tutti_units::{Cents, Hz, Normalized, Real, SampleRate, Samples, Unit};
 
 use crate::{PitchReading, Yin, YinConfig, YinError};
 
@@ -20,14 +20,62 @@ const LAYERS: u16 = 2;
 /// The most frames one track decodes, which bounds the back pointers of the decoding.
 pub const MAX_FRAMES: usize = 1 << 16;
 
-/// The smallest mean of the prior a [`PyinConfig`] takes.
-const MIN_THRESHOLD_MEAN: f64 = 0.02;
-/// The largest mean of the prior a [`PyinConfig`] takes.
-const MAX_THRESHOLD_MEAN: f64 = 0.5;
-/// The smallest transition width a [`PyinConfig`] takes, one grid step.
-const MIN_TRANSITION_CENTS: f64 = BIN_CENTS;
-/// The largest transition width a [`PyinConfig`] takes, an octave.
-const MAX_TRANSITION_CENTS: f64 = 1200.0;
+/// The mean of the Beta prior on the threshold, within `0.02..=0.5` (the paper uses 0.1, 0.15 and
+/// 0.2): lower trusts only deep dips, higher accepts shallower ones. The default is 0.1.
+///
+/// ```
+/// use tutti_dsp_pitch::ThresholdMean;
+///
+/// assert_eq!(ThresholdMean::default().get(), 0.1);
+/// assert_eq!(ThresholdMean::new(0.01), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.02, max = 0.5, neutral = 0.1))]
+pub struct ThresholdMean(f64);
+
+/// The probability of the track changing between voiced and unvoiced from one frame to the next,
+/// within `(0, 0.5]`. The default is 0.01.
+///
+/// ```
+/// use tutti_dsp_pitch::SwitchProbability;
+///
+/// assert_eq!(SwitchProbability::default().get(), 0.01);
+/// assert_eq!(SwitchProbability::new(0.0), None);
+/// assert_eq!(SwitchProbability::new(0.5).map(SwitchProbability::get), Some(0.5));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = f64::MIN_POSITIVE, max = 0.5, neutral = 0.01))]
+pub struct SwitchProbability(f64);
+
+/// The largest pitch change between frames, within 10 to 1200 cents (one grid step to an octave),
+/// taken in whole grid steps: rounded down to a multiple of 10 cents. The default is 250 cents.
+///
+/// ```
+/// use tutti_dsp_pitch::TransitionWidth;
+///
+/// assert_eq!(TransitionWidth::default().get(), 250.0);
+/// assert_eq!(TransitionWidth::new(5.0), None);
+/// assert_eq!(TransitionWidth::new(1200.0).map(TransitionWidth::get), Some(1200.0));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 10.0, max = 1200.0, neutral = 250.0))]
+pub struct TransitionWidth(f64);
+
+impl TransitionWidth {
+    /// The width as [`Cents`].
+    #[must_use]
+    pub fn cents(self) -> Cents {
+        Cents::new(self.get())
+    }
+}
+
+/// A band edge from a literal that is a frequency above zero.
+const fn edge(hz: f64) -> PositiveHz {
+    match PositiveHz::new(hz) {
+        Some(edge) => edge,
+        None => panic!("a literal band edge is finite and above zero"),
+    }
+}
 
 /// The settings of a [`Pyin`] tracker.
 ///
@@ -36,7 +84,7 @@ const MAX_TRANSITION_CENTS: f64 = 1200.0;
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let config = PyinConfig::new(SampleRate::new(16_000.0).unwrap());
-/// assert_eq!((config.lowest, config.highest), (Hz::new(55.0), Hz::new(880.0)));
+/// assert_eq!((config.lowest.get(), config.highest.get()), (55.0, 880.0));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -45,19 +93,17 @@ pub struct PyinConfig {
     pub rate: SampleRate,
     /// The lowest pitch tracked, the first bin of the grid. It sets the frame length, twice its
     /// period.
-    pub lowest: Hz,
-    /// The highest pitch tracked, at most half the sample rate. The grid runs in 10 cent steps to
-    /// the last bin within it.
-    pub highest: Hz,
-    /// The mean of the Beta prior on the threshold, within `0.02..=0.5` (the paper uses 0.1, 0.15
-    /// and 0.2): lower trusts only deep dips, higher accepts shallower ones.
-    pub threshold_mean: Normalized,
+    pub lowest: PositiveHz,
+    /// The highest pitch tracked, above `lowest` and at most half the sample rate. The grid runs
+    /// in 10 cent steps to the last bin within it.
+    pub highest: PositiveHz,
+    /// The mean of the Beta prior on the threshold.
+    pub threshold_mean: ThresholdMean,
     /// The probability of the track changing between voiced and unvoiced from one frame to the
-    /// next, within `(0, 0.5]`.
-    pub switch: Normalized,
-    /// The largest pitch change between frames, within 10 to 1200 cents, taken in whole grid steps
-    /// (rounded down to a multiple of 10 cents).
-    pub transition_width: Cents,
+    /// next.
+    pub switch: SwitchProbability,
+    /// The largest pitch change between frames.
+    pub transition_width: TransitionWidth,
 }
 
 impl PyinConfig {
@@ -67,11 +113,11 @@ impl PyinConfig {
     pub fn new(rate: SampleRate) -> Self {
         Self {
             rate,
-            lowest: Hz::new(55.0),
-            highest: Hz::new(880.0),
-            threshold_mean: Normalized::clamped(0.1),
-            switch: Normalized::clamped(0.01),
-            transition_width: Cents::new(250.0),
+            lowest: edge(55.0),
+            highest: edge(880.0),
+            threshold_mean: ThresholdMean::NEUTRAL,
+            switch: SwitchProbability::NEUTRAL,
+            transition_width: TransitionWidth::NEUTRAL,
         }
     }
 }
@@ -83,15 +129,6 @@ pub enum PyinError {
     /// The band or the rate is not one a [`Yin`] detector takes.
     #[error("the band cannot be searched: {0}")]
     Band(#[from] YinError),
-    /// The mean of the threshold prior is outside `0.02..=0.5`.
-    #[error("the threshold mean {0} is not within 0.02..=0.5")]
-    ThresholdMean(Normalized),
-    /// The switch probability is outside `(0, 0.5]`.
-    #[error("the switch probability {0} is not within (0, 0.5]")]
-    Switch(Normalized),
-    /// The transition width is outside 10 to 1200 cents.
-    #[error("the transition width {0} is not within 10 to 1200 cents")]
-    TransitionWidth(Cents),
     /// The pitch grid is not a model the decoder takes. A band that passes the checks above never
     /// reaches it.
     #[error("the pitch grid is not a decoder model: {0}")]
@@ -184,9 +221,8 @@ impl Pyin {
     /// # Errors
     ///
     /// [`PyinError::Band`] for what [`Yin::new`] refuses of the band and the rate;
-    /// [`PyinError::ThresholdMean`], [`PyinError::Switch`] and [`PyinError::TransitionWidth`] for
-    /// a setting out of its range; [`PyinError::Model`] for a grid the decoder cannot hold, which
-    /// a band that passes the other checks does not give.
+    /// [`PyinError::Model`] for a grid the decoder cannot hold, which a band that passes the
+    /// checks above does not give.
     pub fn new(config: PyinConfig) -> Result<Self, PyinError> {
         let PyinConfig {
             rate,
@@ -200,17 +236,8 @@ impl Pyin {
         (yin_config.lowest, yin_config.highest) = (lowest, highest);
         let yin = Yin::new(yin_config)?;
         let mean = threshold_mean.get();
-        if !(MIN_THRESHOLD_MEAN..=MAX_THRESHOLD_MEAN).contains(&mean) {
-            return Err(PyinError::ThresholdMean(threshold_mean));
-        }
         let switch_probability = switch.get();
-        if !(switch_probability > 0.0 && switch_probability <= 0.5) {
-            return Err(PyinError::Switch(switch));
-        }
         let width = transition_width.get();
-        if !(MIN_TRANSITION_CENTS..=MAX_TRANSITION_CENTS).contains(&width) {
-            return Err(PyinError::TransitionWidth(transition_width));
-        }
         // The band's period bound (`MAX_PERIOD`) keeps the span under 18 000 cents.
         let span = libm::log2(highest.get() / lowest.get()) * 1200.0;
         let bins = (span / BIN_CENTS) as usize + 1;

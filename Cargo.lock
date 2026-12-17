@@ -983,6 +983,7 @@ dependencies = [
  "tutti-dsp-analysis",
  "tutti-dsp-fixtures",
  "tutti-spectrum",
+ "tutti-test-support",
  "tutti-units",
 ]
 

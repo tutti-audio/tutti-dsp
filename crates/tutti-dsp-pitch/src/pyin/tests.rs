@@ -1,12 +1,17 @@
 use super::*;
 use core::f64::consts::TAU;
 use tutti_dsp_fixtures::noise;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 const RATE: f64 = 16_000.0;
 /// A 10 ms hop at 16 kHz.
 const HOP: usize = 160;
 /// The frame of the default band at 16 kHz: twice the longest period, `16000 / 55 = 290`.
 const FRAME: usize = 580;
+
+fn positive(hz: f64) -> PositiveHz {
+    PositiveHz::new(hz).unwrap()
+}
 
 fn rate() -> SampleRate {
     SampleRate::new(RATE).unwrap()
@@ -179,7 +184,7 @@ fn the_track_holds_the_fundamental_where_plain_yin_reports_the_octave() {
     let len = 16_000;
     let x = two_harmonics(220.0, |n| if n < switch_at { 1.0 } else { 0.2 }, len);
     let mut config = YinConfig::new(rate());
-    (config.lowest, config.highest) = (Hz::new(55.0), Hz::new(880.0));
+    (config.lowest, config.highest) = (positive(55.0), positive(880.0));
     let mut plain = Yin::new(config).unwrap();
     let frames = track(&x);
     let weak: Vec<usize> = frames_within(switch_at, len, frames.len()).collect();
@@ -236,8 +241,8 @@ fn a_glide_is_followed_within_the_transition_band() {
 /// frames (8^5) can be scored.
 fn small() -> Pyin {
     let mut config = PyinConfig::new(rate());
-    (config.lowest, config.highest) = (Hz::new(100.0), Hz::new(102.0));
-    config.transition_width = Cents::new(20.0);
+    (config.lowest, config.highest) = (positive(100.0), positive(102.0));
+    config.transition_width = TransitionWidth::new(20.0).unwrap();
     Pyin::new(config).unwrap()
 }
 
@@ -421,46 +426,21 @@ fn a_config_that_cannot_be_a_tracker_is_refused() {
         edit(&mut config);
         Pyin::new(config).unwrap_err()
     };
-    let normalized = |v: f64| Normalized::new(v).unwrap();
     assert!(matches!(
-        with(&|c| c.highest = Hz::new(9000.0)),
+        with(&|c| c.highest = positive(9000.0)),
         PyinError::Band(YinError::AboveNyquist { .. })
     ));
     assert!(matches!(
-        with(&|c| c.lowest = Hz::new(1e-100)),
+        with(&|c| c.lowest = positive(1e-100)),
         PyinError::Band(YinError::Period { .. })
     ));
-    assert_eq!(
-        with(&|c| c.threshold_mean = Normalized::new(0.01).unwrap()),
-        PyinError::ThresholdMean(normalized(0.01))
-    );
-    assert_eq!(
-        with(&|c| c.threshold_mean = Normalized::new(0.6).unwrap()),
-        PyinError::ThresholdMean(normalized(0.6))
-    );
-    assert_eq!(
-        with(&|c| c.switch = normalized(0.0)),
-        PyinError::Switch(normalized(0.0))
-    );
-    assert_eq!(
-        with(&|c| c.switch = normalized(0.6)),
-        PyinError::Switch(normalized(0.6))
-    );
-    assert_eq!(
-        with(&|c| c.transition_width = Cents::new(5.0)),
-        PyinError::TransitionWidth(Cents::new(5.0))
-    );
-    assert_eq!(
-        with(&|c| c.transition_width = Cents::new(1300.0)),
-        PyinError::TransitionWidth(Cents::new(1300.0))
-    );
     // The ends of the ranges are taken.
     for edit in [
-        (|c: &mut PyinConfig| c.threshold_mean = Normalized::new(0.02).unwrap()) as fn(&mut _),
-        |c| c.threshold_mean = Normalized::new(0.5).unwrap(),
-        |c| c.switch = Normalized::new(0.5).unwrap(),
-        |c| c.transition_width = Cents::new(10.0),
-        |c| c.transition_width = Cents::new(1200.0),
+        (|c: &mut PyinConfig| c.threshold_mean = ThresholdMean::new(0.02).unwrap()) as fn(&mut _),
+        |c| c.threshold_mean = ThresholdMean::new(0.5).unwrap(),
+        |c| c.switch = SwitchProbability::new(0.5).unwrap(),
+        |c| c.transition_width = TransitionWidth::new(10.0).unwrap(),
+        |c| c.transition_width = TransitionWidth::new(1200.0).unwrap(),
     ] {
         let mut config = base;
         edit(&mut config);
@@ -481,7 +461,7 @@ fn a_noisy_frame_is_voiced_with_the_mass_of_the_thresholds_above_its_deepest_dip
         .map(|n| (0.5 * (TAU * n as f64 / 40.0).sin() + 0.45 * hiss[n]) as f32)
         .collect();
     let mut config = PyinConfig::new(rate());
-    config.threshold_mean = Normalized::new(0.5).unwrap();
+    config.threshold_mean = ThresholdMean::new(0.5).unwrap();
     let mut pyin = Pyin::new(config).unwrap();
     let readings = pyin.track(x.windows(FRAME).step_by(HOP)).unwrap();
     let weights = threshold_weights(0.5);
@@ -577,4 +557,31 @@ fn a_path_never_crosses_unreached_bins_when_the_unvoiced_layer_is_cheaper() {
         "{path:?}"
     );
     assert_eq!(usize::from(path[3]), 150);
+}
+
+/// The three settings of the decoding are refused out of range, not clamped.
+#[test]
+fn the_decoding_settings_refuse_what_they_cannot_hold() {
+    check_range_contract(&RangeContract {
+        new: ThresholdMean::new,
+        get: ThresholdMean::get,
+        valid: &[0.02, 0.1, 0.5],
+        invalid: &[0.0, 0.019, 0.51, 1.0, -0.1, f64::NAN, f64::INFINITY],
+    });
+    check_range_contract(&RangeContract {
+        new: SwitchProbability::new,
+        get: SwitchProbability::get,
+        valid: &[f64::MIN_POSITIVE, 0.01, 0.5],
+        invalid: &[0.0, -0.01, 0.51, 1.0, f64::NAN, f64::INFINITY],
+    });
+    check_range_contract(&RangeContract {
+        new: TransitionWidth::new,
+        get: TransitionWidth::get,
+        valid: &[BIN_CENTS, 250.0, 1200.0],
+        invalid: &[0.0, 9.99, 1200.01, 1300.0, -10.0, f64::NAN, f64::INFINITY],
+    });
+    assert_eq!(
+        TransitionWidth::new(250.0).unwrap().cents(),
+        Cents::new(250.0)
+    );
 }

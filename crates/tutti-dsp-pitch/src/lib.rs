@@ -39,9 +39,11 @@ mod reading;
 mod yin;
 
 pub use filter::{median_filter, penalize_jumps};
-pub use pyin::{MAX_FRAMES, Pyin, PyinConfig, PyinError};
+pub use pyin::{
+    MAX_FRAMES, Pyin, PyinConfig, PyinError, SwitchProbability, ThresholdMean, TransitionWidth,
+};
 pub use reading::PitchReading;
-pub use yin::{MAX_PERIOD, Yin, YinConfig, YinError};
+pub use yin::{MAX_PERIOD, Yin, YinConfig, YinError, YinThreshold};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

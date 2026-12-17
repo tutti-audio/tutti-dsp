@@ -1,7 +1,7 @@
 //! The YIN fundamental frequency estimator.
 
-use tutti_dsp_analysis::{Correlator, CorrelatorError, parabolic_peak};
-use tutti_units::{Hz, Normalized, Real, SampleRate, Samples};
+use tutti_dsp_analysis::{Correlator, CorrelatorError, PositiveHz, parabolic_peak};
+use tutti_units::{Hz, Normalized, Real, SampleRate, Samples, Unit};
 
 use crate::PitchReading;
 
@@ -9,14 +9,35 @@ use crate::PitchReading;
 /// refused when the detector is built, so the cost of a frame has a bound fixed there.
 pub const MAX_PERIOD: usize = 1 << 16;
 
-/// The smallest threshold a [`YinConfig`] takes.
-const MIN_THRESHOLD: f64 = 0.01;
-/// The largest threshold a [`YinConfig`] takes.
-const MAX_THRESHOLD: f64 = 0.5;
+/// With no lag under the threshold the global minimum of `d'` is taken only if it is under this
+/// (the paper's step 3); a frame whose deepest dip is shallower is unvoiced.
+const GLOBAL_MINIMUM_LIMIT: f64 = 0.5;
 
 /// The cumulative mean normalized difference is not defined where the difference function sums to
 /// nothing; a sum under this share of the frame's energy is that, and `d'` reads 1 (no dip).
 const SILENCE_SHARE: f64 = 1e-10;
+
+/// The absolute threshold on the cumulative mean normalized difference, within `0.01..=0.5`. The
+/// paper's value is 0.1, the default; a lower one finds fewer pitches and fewer octave errors.
+///
+/// ```
+/// use tutti_dsp_pitch::YinThreshold;
+///
+/// assert_eq!(YinThreshold::default().get(), 0.1);
+/// assert_eq!(YinThreshold::new(0.5).map(YinThreshold::get), Some(0.5));
+/// assert_eq!(YinThreshold::new(0.6), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.01, max = 0.5, neutral = 0.1))]
+pub struct YinThreshold(f64);
+
+/// A band edge from a literal that is a frequency above zero.
+const fn edge(hz: f64) -> PositiveHz {
+    match PositiveHz::new(hz) {
+        Some(edge) => edge,
+        None => panic!("a literal band edge is finite and above zero"),
+    }
+}
 
 /// The settings of a [`Yin`] detector.
 ///
@@ -25,7 +46,7 @@ const SILENCE_SHARE: f64 = 1e-10;
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let config = YinConfig::new(SampleRate::new(44_100.0).unwrap());
-/// assert_eq!((config.lowest, config.highest), (Hz::new(50.0), Hz::new(2000.0)));
+/// assert_eq!((config.lowest.get(), config.highest.get()), (50.0, 2000.0));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -33,12 +54,11 @@ pub struct YinConfig {
     /// The sample rate of the frames.
     pub rate: SampleRate,
     /// The lowest fundamental searched. It sets the frame length, twice its period.
-    pub lowest: Hz,
-    /// The highest fundamental searched, at most half the sample rate.
-    pub highest: Hz,
-    /// The absolute threshold on the cumulative mean normalized difference, within `0.01..=0.5`.
-    /// The paper's value is 0.1; a lower one finds fewer pitches and fewer octave errors.
-    pub threshold: Normalized,
+    pub lowest: PositiveHz,
+    /// The highest fundamental searched, above `lowest` and at most half the sample rate.
+    pub highest: PositiveHz,
+    /// The absolute threshold on the cumulative mean normalized difference.
+    pub threshold: YinThreshold,
 }
 
 impl YinConfig {
@@ -47,9 +67,9 @@ impl YinConfig {
     pub fn new(rate: SampleRate) -> Self {
         Self {
             rate,
-            lowest: Hz::new(50.0),
-            highest: Hz::new(2000.0),
-            threshold: Normalized::clamped(0.1),
+            lowest: edge(50.0),
+            highest: edge(2000.0),
+            threshold: YinThreshold::NEUTRAL,
         }
     }
 }
@@ -58,8 +78,8 @@ impl YinConfig {
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum YinError {
-    /// The band is not a positive, finite, ordered pair, or it holds no whole lag.
-    #[error("the band {lowest} to {highest} is not an ordered positive pair that holds a lag")]
+    /// The band is not ordered (`lowest` below `highest`), or it holds no whole lag.
+    #[error("the band {lowest} to {highest} is not an ordered pair that holds a lag")]
     Band {
         /// The lowest frequency asked for.
         lowest: Hz,
@@ -80,9 +100,6 @@ pub enum YinError {
         /// The period of the lowest frequency, in samples (rounded down; saturated when huge).
         samples: usize,
     },
-    /// The threshold is outside `0.01..=0.5`.
-    #[error("the threshold {0} is not within 0.01..=0.5")]
-    Threshold(Normalized),
     /// The correlator refused its transform size. A band that passes the checks above never
     /// reaches it.
     #[error("the correlator refused its size: {0}")]
@@ -158,10 +175,10 @@ impl Yin {
     ///
     /// # Errors
     ///
-    /// [`YinError::Band`] for a band that is not positive, finite and ordered or holds no lag;
+    /// [`YinError::Band`] for a band that is not ordered or holds no lag;
     /// [`YinError::AboveNyquist`]; [`YinError::Period`] past [`MAX_PERIOD`];
-    /// [`YinError::Threshold`] outside `0.01..=0.5`; [`YinError::Correlator`] for a transform size
-    /// the correlator refuses, which a band that passes the other checks does not give.
+    /// [`YinError::Correlator`] for a transform size the correlator refuses, which a band that
+    /// passes the other checks does not give.
     pub fn new(config: YinConfig) -> Result<Self, YinError> {
         let YinConfig {
             rate,
@@ -169,14 +186,20 @@ impl Yin {
             highest,
             threshold,
         } = config;
-        let band = YinError::Band { lowest, highest };
         let (low, high) = (lowest.get(), highest.get());
-        if !(low.is_finite() && high.is_finite() && 0.0 < low && low < high) {
+        let band = YinError::Band {
+            lowest: lowest.hz(),
+            highest: highest.hz(),
+        };
+        if low >= high {
             return Err(band);
         }
         let nyquist = Hz::new(rate.get() / 2.0);
-        if highest > nyquist {
-            return Err(YinError::AboveNyquist { highest, nyquist });
+        if highest.hz() > nyquist {
+            return Err(YinError::AboveNyquist {
+                highest: highest.hz(),
+                nyquist,
+            });
         }
         let max_period = (rate.get() / low) as usize;
         if max_period > MAX_PERIOD {
@@ -187,9 +210,6 @@ impl Yin {
         let min_period = (rate.get() / high) as usize;
         if max_period <= min_period {
             return Err(band);
-        }
-        if !(MIN_THRESHOLD..=MAX_THRESHOLD).contains(&threshold.get()) {
-            return Err(YinError::Threshold(threshold));
         }
         // Lags `0..=max_period` of a transform of `2 * max_period` points are free of alias.
         let size = (2 * max_period).next_power_of_two();
@@ -315,7 +335,7 @@ impl Yin {
             .fold((self.min_period, d[self.min_period]), |a, b| {
                 if b.1 < a.1 { b } else { a }
             });
-        (best < MAX_THRESHOLD).then_some((lag, best))
+        (best < GLOBAL_MINIMUM_LIMIT).then_some((lag, best))
     }
 
     /// Step 4: the period of the minimum at `lag`, refined by the parabola through its neighbours.

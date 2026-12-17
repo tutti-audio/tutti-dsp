@@ -1,8 +1,13 @@
 use super::*;
 use core::f64::consts::TAU;
 use tutti_dsp_fixtures::noise;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 const RATE: f64 = 48_000.0;
+
+fn positive(hz: f64) -> PositiveHz {
+    PositiveHz::new(hz).unwrap()
+}
 
 fn rate(hz: f64) -> SampleRate {
     SampleRate::new(hz).unwrap()
@@ -116,7 +121,7 @@ fn the_normalized_difference_is_one_at_lag_zero() {
 fn a_sine_reads_its_frequency_from_the_bands_low_end_to_a_fifth_of_nyquist() {
     for sample_rate in [16_000.0, 44_100.0, 48_000.0] {
         let mut config = YinConfig::new(rate(sample_rate));
-        config.highest = Hz::new(sample_rate / 2.0);
+        config.highest = positive(sample_rate / 2.0);
         let mut yin = Yin::new(config).unwrap();
         for f0 in [55.0, 110.0, 261.6, 440.0, 1000.0, sample_rate / 10.0] {
             let frame = sine(f0, 0.5, sample_rate, yin.frame_len().get());
@@ -188,7 +193,7 @@ fn a_weak_fundamental_reads_the_octave_only_under_the_threshold_the_ratio_gives(
     assert!(cents(got, 2.0 * f0).abs() < 10.0, "{got}");
     // A threshold under the ratio passes it by and reads `f0`.
     let mut config = YinConfig::new(rate(RATE));
-    config.threshold = Normalized::new(0.05).unwrap();
+    config.threshold = YinThreshold::new(0.05).unwrap();
     let (got, _) = voiced(Yin::new(config).unwrap().process(&weak).unwrap());
     assert!((got - f0).abs() < 1.0, "{got}");
 }
@@ -324,7 +329,7 @@ fn a_frame_of_f32_reads_as_its_f64_widening() {
 fn the_frame_is_twice_the_longest_period() {
     assert_eq!(detector().frame_len(), Samples::new(2 * 960));
     let mut config = YinConfig::new(rate(44_100.0));
-    config.lowest = Hz::new(100.0);
+    config.lowest = positive(100.0);
     assert_eq!(Yin::new(config).unwrap().frame_len(), Samples::new(2 * 441));
 }
 
@@ -360,51 +365,42 @@ fn a_config_that_cannot_be_a_detector_is_refused() {
         highest: Hz::new(highest),
     };
     assert_eq!(
-        with(|c| (c.lowest, c.highest) = (Hz::new(2000.0), Hz::new(50.0))),
+        with(|c| (c.lowest, c.highest) = (positive(2000.0), positive(50.0))),
         band(2000.0, 50.0)
-    );
-    assert_eq!(with(|c| c.lowest = Hz::new(0.0)), band(0.0, 2000.0));
-    assert_eq!(with(|c| c.lowest = Hz::new(-5.0)), band(-5.0, 2000.0));
-    assert!(matches!(
-        with(|c| c.lowest = Hz::new(f64::NAN)),
-        YinError::Band { lowest, .. } if lowest.get().is_nan()
-    ));
-    assert_eq!(
-        with(|c| c.highest = Hz::new(f64::INFINITY)),
-        band(50.0, f64::INFINITY)
     );
     // Both periods are 48 samples (48.5 and 48.05, rounded down): no lag between them.
     assert_eq!(
-        with(|c| (c.lowest, c.highest) = (Hz::new(990.0), Hz::new(999.0))),
+        with(|c| (c.lowest, c.highest) = (positive(990.0), positive(999.0))),
         band(990.0, 999.0)
     );
     assert_eq!(
-        with(|c| c.highest = Hz::new(30_000.0)),
+        with(|c| c.highest = positive(30_000.0)),
         YinError::AboveNyquist {
             highest: Hz::new(30_000.0),
             nyquist: Hz::new(24_000.0)
         }
     );
     assert_eq!(
-        with(|c| c.lowest = Hz::new(0.5)),
+        with(|c| c.lowest = positive(0.5)),
         YinError::Period { samples: 96_000 }
     );
-    for threshold in [0.005, 0.6] {
-        let threshold = Normalized::new(threshold).unwrap();
-        assert_eq!(
-            with_threshold(base, threshold),
-            YinError::Threshold(threshold)
-        );
-    }
     // The ends of the thresholds are taken.
     for threshold in [0.01, 0.5] {
         let mut config = base;
-        config.threshold = Normalized::new(threshold).unwrap();
+        config.threshold = YinThreshold::new(threshold).unwrap();
         assert!(Yin::new(config).is_ok());
     }
 }
 
-fn with_threshold(mut config: YinConfig, threshold: Normalized) -> YinError {
-    config.threshold = threshold;
-    Yin::new(config).unwrap_err()
+/// A threshold is within 0.01 to 0.5, and a band edge is a finite frequency above zero; none
+/// clamps.
+#[test]
+fn the_threshold_and_the_band_edges_refuse_what_they_cannot_hold() {
+    check_range_contract(&RangeContract {
+        new: YinThreshold::new,
+        get: YinThreshold::get,
+        valid: &[0.01, 0.1, 0.5],
+        invalid: &[0.0, 0.005, 0.51, 0.6, 1.0, -0.1, f64::NAN, f64::INFINITY],
+    });
+    assert_eq!(YinThreshold::default().get(), 0.1);
 }
