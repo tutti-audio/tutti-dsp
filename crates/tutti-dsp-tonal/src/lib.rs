@@ -5,6 +5,9 @@
 //! - **Chroma**: a [`ChromaFolder`] folds the peaks of one magnitude spectrum into the twelve
 //!   pitch classes, the harmonic pitch class profile of Gomez (2006). A [`TuningEstimate`]
 //!   carries the tuning of a recording across frames.
+//! - **Key**: [`estimate_key`] correlates a chroma with the major and minor profiles of
+//!   Krumhansl and Kessler or of Temperley, rotated to each tonic; [`mean_chroma`] averages a
+//!   chromagram's frames first.
 //!
 //! A chroma frame is a [`Spectrum`](tutti_spectrum::Spectrum) on the
 //! [`PitchClass`](tutti_spectrum::PitchClass) axis, whose twelve columns the type enforces:
@@ -19,8 +22,10 @@
 extern crate alloc;
 
 mod chroma;
+mod key;
 
 pub use chroma::{ChromaConfig, ChromaError, ChromaFolder, TuningEstimate};
+pub use key::{KeyError, KeyEstimate, KeyProfile, estimate_key, mean_chroma};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

@@ -41,3 +41,22 @@ fn the_chroma_of_a_frame_runs_without_allocating() {
     assert_eq!(estimate, TuningEstimate::new());
     let _ = Cents::new(0.0);
 }
+
+#[test]
+fn the_key_of_a_chroma_runs_without_allocating() {
+    use tutti_dsp_tonal::{KeyProfile, estimate_key, mean_chroma};
+    use tutti_spectrum::{ColumnCount, Grid};
+
+    let data: Vec<f32> = (0..36).map(|i| ((i * 5) % 7) as f32).collect();
+    let grid = Grid::<f32, PitchClass>::new(data, ColumnCount::TWELVE).unwrap();
+    let mut mean = [0.0f32; 12];
+    let mut found = 0;
+    assert_no_alloc(|| {
+        for _ in 0..10 {
+            mean_chroma(grid.as_view(), SpectrumMut::of_classes(&mut mean));
+            let e = estimate_key(KeyProfile::Temperley, Spectrum::of_classes(&mean)).unwrap();
+            found += usize::from(e.confidence.get() >= 0.0);
+        }
+    });
+    assert_eq!(found, 10);
+}
