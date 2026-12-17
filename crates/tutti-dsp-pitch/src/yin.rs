@@ -331,6 +331,21 @@ impl Yin {
         );
         lag as f64 + peak.offset
     }
+
+    /// The sample rate, in hertz.
+    pub(crate) fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    /// The shortest and longest lag searched.
+    pub(crate) fn lags(&self) -> (usize, usize) {
+        (self.min_period, self.max_period)
+    }
+
+    /// `d'` for lags `0..=max_period` of the last [`compute`](Self::compute).
+    pub(crate) fn cumulative(&self) -> &[f64] {
+        &self.cumulative
+    }
 }
 
 #[cfg(test)]

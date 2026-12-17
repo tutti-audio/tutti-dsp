@@ -5,6 +5,14 @@
 //!   and parabolic interpolation. It reads one frame, which the caller cuts, and returns a
 //!   [`PitchReading`]: a frequency with a certainty, or unvoiced. It allocates nothing after
 //!   [`Yin::new`].
+//! - [`Pyin`] is the tracker of Mauch and Dixon (2014): the same difference function read under a
+//!   Beta prior on the threshold, which gives each frame pitch candidates with probabilities, and a
+//!   two-layer (voiced and unvoiced) hidden Markov model decoded over the whole track by Viterbi.
+//!   It is offline: it takes the frames of a track and returns a [`PitchReading`] for each.
+//! - [`median_filter`] and [`penalize_jumps`] clean a track of readings, a
+//!   [`Series`](tutti_spectrum::Series) with one per frame: the first removes a lone octave error
+//!   by a median over neighbouring frames, the second lowers the certainty of a frame that leaps
+//!   further than a melodic line does.
 //!
 //! There is no framing driver: the caller cuts the frames, at the hop it wants.
 //!
@@ -25,9 +33,13 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod filter;
+mod pyin;
 mod reading;
 mod yin;
 
+pub use filter::{median_filter, penalize_jumps};
+pub use pyin::{MAX_FRAMES, Pyin, PyinConfig, PyinError};
 pub use reading::PitchReading;
 pub use yin::{MAX_PERIOD, Yin, YinConfig, YinError};
 

@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Monophonic pitch tracking: the YIN detector (de Cheveigne and Kawahara, 2002), which reads one frame of audio and returns a `PitchReading`, a frequency with a certainty or unvoiced. The caller cuts the frames; the detector allocates nothing after it is built.
+Monophonic pitch tracking: the YIN detector (de Cheveigne and Kawahara, 2002), which reads one frame of audio and returns a `PitchReading`, a frequency with a certainty or unvoiced, and pYIN (Mauch and Dixon, 2014), which reads a Beta prior over YIN's threshold and decodes a voiced and unvoiced track over all the frames by Viterbi. The caller cuts the frames; the detector allocates nothing after it is built, and pYIN, which needs the whole track, allocates its decoding. A track of readings (a `Series` from `tutti-spectrum`) is cleaned by `median_filter`, which removes a lone octave error, and `penalize_jumps`, which lowers the certainty of a frame that leaps further than a melodic line does.
 
 ```rust
 use tutti_dsp_pitch::{PitchReading, Yin, YinConfig};

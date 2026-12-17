@@ -1,0 +1,385 @@
+//! pYIN: YIN with a probabilistic threshold and a decoded track.
+
+use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, viterbi};
+use tutti_spectrum::FrameIndex;
+use tutti_units::{Cents, Hz, Normalized, Real, SampleRate, Samples};
+
+use crate::{PitchReading, Yin, YinConfig, YinError};
+
+/// The step of the pitch grid, a tenth of a semitone.
+const BIN_CENTS: f64 = 10.0;
+/// The Beta prior's first shape parameter, the paper's alpha.
+const ALPHA: f64 = 2.0;
+/// The thresholds the prior is taken at: `1/100` to `100/100`.
+const THRESHOLDS: usize = 100;
+/// The emission of a state no candidate reaches, so a path crosses it at a cost (about -27.6 in
+/// the log) and never at probability zero.
+const EMISSION_FLOOR: f64 = 1e-12;
+/// The copies of the pitch grid: voiced, then unvoiced.
+const LAYERS: u16 = 2;
+/// The most frames one track decodes, which bounds the back pointers of the decoding.
+pub const MAX_FRAMES: usize = 1 << 16;
+
+/// The smallest mean of the prior a [`PyinConfig`] takes.
+const MIN_THRESHOLD_MEAN: f64 = 0.02;
+/// The largest mean of the prior a [`PyinConfig`] takes.
+const MAX_THRESHOLD_MEAN: f64 = 0.5;
+/// The smallest transition width a [`PyinConfig`] takes, one grid step.
+const MIN_TRANSITION_CENTS: f64 = BIN_CENTS;
+/// The largest transition width a [`PyinConfig`] takes, an octave.
+const MAX_TRANSITION_CENTS: f64 = 1200.0;
+
+/// The settings of a [`Pyin`] tracker.
+///
+/// ```
+/// use tutti_dsp_pitch::PyinConfig;
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let config = PyinConfig::new(SampleRate::new(16_000.0).unwrap());
+/// assert_eq!((config.lowest, config.highest), (Hz::new(55.0), Hz::new(880.0)));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PyinConfig {
+    /// The sample rate of the frames.
+    pub rate: SampleRate,
+    /// The lowest pitch tracked, the first bin of the grid. It sets the frame length, twice its
+    /// period.
+    pub lowest: Hz,
+    /// The highest pitch tracked, at most half the sample rate. The grid runs in 10 cent steps to
+    /// the last bin within it.
+    pub highest: Hz,
+    /// The mean of the Beta prior on the threshold, within `0.02..=0.5` (the paper uses 0.1, 0.15
+    /// and 0.2): lower trusts only deep dips, higher accepts shallower ones.
+    pub threshold_mean: Normalized,
+    /// The probability of the track changing between voiced and unvoiced from one frame to the
+    /// next, within `(0, 0.5]`.
+    pub switch: Normalized,
+    /// The largest pitch change between frames, within 10 to 1200 cents, taken in whole grid steps
+    /// (rounded down to a multiple of 10 cents).
+    pub transition_width: Cents,
+}
+
+impl PyinConfig {
+    /// The paper's four octaves from 55 Hz to 880 Hz, a prior mean of 0.1, a switch probability of
+    /// 0.01 and a transition width of 250 cents.
+    #[must_use]
+    pub fn new(rate: SampleRate) -> Self {
+        Self {
+            rate,
+            lowest: Hz::new(55.0),
+            highest: Hz::new(880.0),
+            threshold_mean: Normalized::clamped(0.1),
+            switch: Normalized::clamped(0.01),
+            transition_width: Cents::new(250.0),
+        }
+    }
+}
+
+/// What [`Pyin::new`] and [`Pyin::track`] refuse.
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PyinError {
+    /// The band or the rate is not one a [`Yin`] detector takes.
+    #[error("the band cannot be searched: {0}")]
+    Band(#[from] YinError),
+    /// The mean of the threshold prior is outside `0.02..=0.5`.
+    #[error("the threshold mean {0} is not within 0.02..=0.5")]
+    ThresholdMean(Normalized),
+    /// The switch probability is outside `(0, 0.5]`.
+    #[error("the switch probability {0} is not within (0, 0.5]")]
+    Switch(Normalized),
+    /// The transition width is outside 10 to 1200 cents.
+    #[error("the transition width {0} is not within 10 to 1200 cents")]
+    TransitionWidth(Cents),
+    /// The pitch grid is not a model the decoder takes. A band that passes the checks above never
+    /// reaches it.
+    #[error("the pitch grid is not a decoder model: {0}")]
+    Model(#[from] BandedTransitionError),
+    /// A track of more frames than the decoder's back pointers are bounded for.
+    #[error("{frames} frames are more than the {MAX_FRAMES} a track decodes")]
+    TooManyFrames {
+        /// The frames given.
+        frames: usize,
+    },
+    /// A frame is not [`frame_len`](Pyin::frame_len) samples.
+    #[error("frame {frame}: {error}")]
+    Frame {
+        /// The first frame with the fault.
+        frame: FrameIndex,
+        /// What is wrong with it.
+        error: YinError,
+    },
+    /// A frame has a sample that is NaN or infinite.
+    #[error("frame {frame} has a sample that is not finite, at {sample}")]
+    NonFinite {
+        /// The first frame with a non-finite sample.
+        frame: FrameIndex,
+        /// The first such sample in it.
+        sample: usize,
+    },
+}
+
+/// The pYIN tracker of Mauch and Dixon, "pYIN: A fundamental frequency estimator using
+/// probabilistic threshold distributions", *ICASSP* 2014, over the difference function of
+/// [`Yin`].
+///
+/// 1. **Candidates.** The threshold on `d'` is a random variable with a Beta prior of shape
+///    `alpha = 2` and `beta = alpha (1 - m) / m`, whose mean is `m`
+///    ([`PyinConfig::threshold_mean`]). The prior is taken at 100 thresholds, 0.01 to 1.00, each
+///    weighted by its density, the weights normalized to sum to 1. A threshold selects what YIN
+///    selects under it: the first lag where `d'` falls below it, walked down to its minimum and
+///    refined by the parabola. A frame's candidates are the pitches so selected, each with the
+///    summed weight of the thresholds that selected it; the weight of the thresholds that selected
+///    nothing (or a pitch off the grid) is the frame's probability of being unvoiced.
+/// 2. **Decoding.** A hidden Markov model over pitch states on a grid of 10 cents, in a voiced
+///    and an unvoiced copy. A candidate's weight is the emission of its nearest voiced bin; the
+///    unvoiced mass is spread evenly over the unvoiced bins. A move changes the pitch by at most
+///    [`PyinConfig::transition_width`] with a triangular weight, and the voiced or unvoiced
+///    copy with probability [`PyinConfig::switch`]. The best path is found by
+///    [`viterbi`] over a [`BandedTransition`].
+///
+/// A voiced frame reports the centre of its decoded bin, within 5 cents of the candidate that put
+/// the path there, and as its certainty the frame's own probability of being voiced under the
+/// prior (an unvoiced frame has none to report). Continuity is what the decoding adds: a frame
+/// whose candidates split between a pitch and its octave follows its neighbours, because an octave
+/// jump is farther than a transition width and costs the emissions of the bins it crosses. A bin no
+/// candidate reaches has the emission `1e-12`, so a path may cross it at a fixed cost and never at
+/// probability zero.
+///
+/// The decoding needs every frame of the track, so [`track`](Self::track) is offline: it allocates
+/// the back pointers (two bytes a state a frame) and the track it returns. The caller cuts the
+/// frames, at the hop it wants.
+///
+/// ```
+/// use tutti_dsp_pitch::{Pyin, PyinConfig};
+/// use tutti_units::SampleRate;
+///
+/// let rate = SampleRate::new(16_000.0).unwrap();
+/// let mut pyin = Pyin::new(PyinConfig::new(rate)).unwrap();
+/// let frame = pyin.frame_len().get();
+/// // Half a second of a 220 Hz sine, a frame every 10 ms.
+/// let x: Vec<f32> = (0..8_000)
+///     .map(|n| (std::f64::consts::TAU * 220.0 * n as f64 / 16_000.0).sin() as f32)
+///     .collect();
+/// let track = pyin.track(x.windows(frame).step_by(160)).unwrap();
+/// let hz = track[10].frequency().unwrap().get();
+/// assert!((hz - 220.0).abs() < 2.0);
+/// ```
+#[derive(Clone, Debug)]
+pub struct Pyin {
+    yin: Yin,
+    /// The pitch bins of one layer of the grid.
+    bins: usize,
+    /// The frequency of bin 0, in hertz.
+    lowest: f64,
+    /// The prior's weight at each threshold, summing to 1.
+    weights: [f64; THRESHOLDS],
+    transition: BandedTransition<f64>,
+}
+
+impl Pyin {
+    /// A tracker for `config`.
+    ///
+    /// # Errors
+    ///
+    /// [`PyinError::Band`] for what [`Yin::new`] refuses of the band and the rate;
+    /// [`PyinError::ThresholdMean`], [`PyinError::Switch`] and [`PyinError::TransitionWidth`] for
+    /// a setting out of its range; [`PyinError::Model`] for a grid the decoder cannot hold, which
+    /// a band that passes the other checks does not give.
+    pub fn new(config: PyinConfig) -> Result<Self, PyinError> {
+        let PyinConfig {
+            rate,
+            lowest,
+            highest,
+            threshold_mean,
+            switch,
+            transition_width,
+        } = config;
+        let mut yin_config = YinConfig::new(rate);
+        (yin_config.lowest, yin_config.highest) = (lowest, highest);
+        let yin = Yin::new(yin_config)?;
+        let mean = threshold_mean.get();
+        if !(MIN_THRESHOLD_MEAN..=MAX_THRESHOLD_MEAN).contains(&mean) {
+            return Err(PyinError::ThresholdMean(threshold_mean));
+        }
+        let switch_probability = switch.get();
+        if !(switch_probability > 0.0 && switch_probability <= 0.5) {
+            return Err(PyinError::Switch(switch));
+        }
+        let width = transition_width.get();
+        if !(MIN_TRANSITION_CENTS..=MAX_TRANSITION_CENTS).contains(&width) {
+            return Err(PyinError::TransitionWidth(transition_width));
+        }
+        // The band's period bound (`MAX_PERIOD`) keeps the span under 18 000 cents.
+        let span = libm::log2(highest.get() / lowest.get()) * 1200.0;
+        let bins = (span / BIN_CENTS) as usize + 1;
+        let transition = BandedTransition::triangular(
+            bins as u16,
+            LAYERS,
+            (width / BIN_CENTS) as u16,
+            libm::log(1.0 - switch_probability),
+            libm::log(switch_probability),
+        )?;
+        Ok(Self {
+            yin,
+            bins,
+            lowest: lowest.get(),
+            weights: threshold_weights(mean),
+            transition,
+        })
+    }
+
+    /// The length of the frames [`track`](Self::track) reads: twice the period of the lowest
+    /// pitch.
+    #[must_use]
+    pub fn frame_len(&self) -> Samples {
+        self.yin.frame_len()
+    }
+
+    /// The pitch track of `frames`, one [`PitchReading`] each, decoded over all of them.
+    ///
+    /// Each frame is [`frame_len`](Self::frame_len) samples; a frame is cut from the signal at a
+    /// hop of the caller's choosing, as `signal.windows(len).step_by(hop)` does. It allocates the
+    /// decoder's tables and the track returned, and runs off the audio thread. No frames is an
+    /// empty track.
+    ///
+    /// # Errors
+    ///
+    /// [`PyinError::TooManyFrames`] past [`MAX_FRAMES`]; [`PyinError::Frame`] for a frame of the
+    /// wrong length and [`PyinError::NonFinite`] for a NaN or an infinity in one, each naming the
+    /// first such frame. Nothing is returned then.
+    pub fn track<'a, F: Real + 'a>(
+        &mut self,
+        mut frames: impl ExactSizeIterator<Item = &'a [F]>,
+    ) -> Result<Vec<PitchReading>, PyinError> {
+        let count = frames.len();
+        if count > MAX_FRAMES {
+            return Err(PyinError::TooManyFrames { frames: count });
+        }
+        let Self {
+            yin,
+            bins,
+            lowest,
+            weights,
+            transition,
+        } = self;
+        let mut fault = None;
+        let (path, voiced) = Self::decode(transition.clone(), *bins, count, |t, into| {
+            let Some(frame) = frames.next() else {
+                return 0.0;
+            };
+            match yin.load(frame) {
+                Ok(None) => {}
+                Ok(Some(sample)) => {
+                    fault.get_or_insert(PyinError::NonFinite {
+                        frame: FrameIndex::new(t),
+                        sample,
+                    });
+                    return 0.0;
+                }
+                Err(error) => {
+                    fault.get_or_insert(PyinError::Frame {
+                        frame: FrameIndex::new(t),
+                        error,
+                    });
+                    return 0.0;
+                }
+            }
+            yin.compute();
+            candidate_weights(yin, weights, *lowest, into)
+        });
+        if let Some(fault) = fault {
+            return Err(fault);
+        }
+        Ok(path
+            .iter()
+            .zip(&voiced)
+            .map(|(&state, &mass)| {
+                let state = usize::from(state);
+                if state >= *bins {
+                    return PitchReading::Unvoiced;
+                }
+                let cents = state as f64 * BIN_CENTS;
+                PitchReading::Voiced {
+                    frequency: Hz::new(*lowest * libm::exp2(cents / 1200.0)),
+                    // The weights sum to 1 up to rounding, which may leave the sum a rounding step
+                    // above it.
+                    certainty: Normalized::clamped(mass),
+                }
+            })
+            .collect())
+    }
+
+    /// The best state path over `frames` frames, and the voiced mass of each. `observe(t, into)`
+    /// fills `into` (one slot a bin, zeroed) with frame `t`'s candidate weights and returns the
+    /// mass it placed on the grid; the rest of the frame's probability is unvoiced.
+    fn decode(
+        transition: BandedTransition<f64>,
+        bins: usize,
+        frames: usize,
+        mut observe: impl FnMut(usize, &mut [f64]) -> f64,
+    ) -> (Vec<u16>, Vec<f64>) {
+        let mut voiced = Vec::with_capacity(frames);
+        let mut candidates = vec![0.0; bins];
+        let path = viterbi(transition, frames, |t, row| {
+            candidates.fill(0.0);
+            let placed = observe(t, &mut candidates);
+            voiced.push(placed);
+            let unvoiced = (1.0 - placed).max(0.0) / bins as f64;
+            let (voiced_row, unvoiced_row) = row.split_at_mut(bins);
+            for (slot, &weight) in voiced_row.iter_mut().zip(&candidates) {
+                *slot = libm::log(weight.max(EMISSION_FLOOR));
+            }
+            unvoiced_row.fill(libm::log(unvoiced.max(EMISSION_FLOOR)));
+        });
+        (path, voiced)
+    }
+}
+
+/// The weights of the Beta prior at the thresholds `1/100..=100/100`, summing to 1: the density
+/// `s^(alpha - 1) (1 - s)^(beta - 1)` with `alpha = 2` and `beta = alpha (1 - mean) / mean`.
+fn threshold_weights(mean: f64) -> [f64; THRESHOLDS] {
+    let beta = ALPHA * (1.0 - mean) / mean;
+    let mut weights: [f64; THRESHOLDS] = core::array::from_fn(|i| {
+        let s = (i + 1) as f64 / THRESHOLDS as f64;
+        libm::pow(s, ALPHA - 1.0) * libm::pow(1.0 - s, beta - 1.0)
+    });
+    let total: f64 = weights.iter().sum();
+    for weight in &mut weights {
+        *weight /= total;
+    }
+    weights
+}
+
+/// Adds to `into` (one slot per grid bin) the weight of each threshold's candidate in the frame
+/// last computed by `yin`, and returns the total weight placed on the grid.
+fn candidate_weights(yin: &Yin, weights: &[f64; THRESHOLDS], lowest: f64, into: &mut [f64]) -> f64 {
+    let (min_lag, max_lag) = yin.lags();
+    let cumulative = yin.cumulative();
+    let mut placed = 0.0;
+    for (i, &weight) in weights.iter().enumerate() {
+        let threshold = (i + 1) as f64 / THRESHOLDS as f64;
+        let mut lag = min_lag;
+        while lag < max_lag && cumulative[lag] >= threshold {
+            lag += 1;
+        }
+        if lag >= max_lag {
+            continue;
+        }
+        // The minimum the dip leads to, as YIN selects it.
+        while lag + 1 < max_lag && cumulative[lag + 1] < cumulative[lag] {
+            lag += 1;
+        }
+        let frequency = yin.rate() / yin.refined_period(lag);
+        let bin = libm::round(libm::log2(frequency / lowest) * 1200.0 / BIN_CENTS);
+        if bin >= 0.0 && (bin as usize) < into.len() {
+            into[bin as usize] += weight;
+            placed += weight;
+        }
+    }
+    placed
+}
+
+#[cfg(test)]
+mod tests;
