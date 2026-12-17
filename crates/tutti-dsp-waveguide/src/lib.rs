@@ -32,7 +32,7 @@
 //!
 //! A string takes one channel, frame by frame ([`KarplusStrong::tick`]) or as a slice
 //! ([`KarplusStrong::process`]). Excitation is the caller's: a burst of noise, an impulse, or a
-//! signal driven through a comb for the position of a pick (a feedforward `CombFilter`).
+//! signal driven through a [`PickComb`] for the position of a pick.
 //!
 //! The crate is `no_std` and uses `alloc` for the lines.
 //!
@@ -66,6 +66,7 @@ extern crate alloc;
 
 mod dynamics;
 mod karplus_strong;
+mod pick;
 mod stiffness;
 mod stretch;
 #[cfg(test)]
@@ -75,6 +76,7 @@ mod waveguide_string;
 
 pub use dynamics::DynamicsBandwidth;
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
+pub use pick::PickComb;
 pub use stiffness::Inharmonicity;
 pub use stretch::DecayStretch;
 pub use tuning::{LowestPitch, StringTuning};
