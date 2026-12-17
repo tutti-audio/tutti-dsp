@@ -12,11 +12,15 @@
 //!   [`RECTANGULAR`](CosineWindow::RECTANGULAR), [`HANN`](CosineWindow::HANN),
 //!   [`HAMMING`](CosineWindow::HAMMING), [`BLACKMAN`](CosineWindow::BLACKMAN),
 //!   [`BLACKMAN_HARRIS`](CosineWindow::BLACKMAN_HARRIS) and
-//!   [`BLACKMAN_HARRIS_SQUARED`](CosineWindow::BLACKMAN_HARRIS_SQUARED) are one formula at
+//!   [`BLACKMAN_HARRIS_SQUARED`](CosineWindow::BLACKMAN_HARRIS_SQUARED),
+//!   [`NUTTALL`](CosineWindow::NUTTALL) and [`FLAT_TOP`](CosineWindow::FLAT_TOP) are one formula at
 //!   different coefficients. They are the periodic forms, divided by the size and not by the size
 //!   minus one, so a table of them tiles.
 //! - [`KaiserWindow`] is the Kaiser window, symmetric, of a shape [`KaiserBeta`] that
 //!   [`kaiser_beta`] gives from a stopband attenuation.
+//! - [`TukeyWindow`] is the cosine-tapered window: flat between two half cosines, a rectangle at a
+//!   taper fraction of 0 and the Hann window at 1.
+//! - [`GaussianWindow`] is the Gaussian bell of a width [`GaussianSigma`], truncated at the ends.
 //!
 //! A window is built once on the control side, where the tables allocate, and read on the audio
 //! thread through [`at`](Window::at) (a loop fixed by the window, no allocation). The crate holds no
@@ -41,11 +45,15 @@
 extern crate alloc;
 
 mod cosine;
+mod gaussian;
 mod kaiser;
+mod tukey;
 mod window;
 
 pub use cosine::CosineWindow;
+pub use gaussian::{GaussianSigma, GaussianWindow};
 pub use kaiser::{KaiserBeta, KaiserWindow, kaiser_beta};
+pub use tukey::TukeyWindow;
 pub use window::Window;
 
 // The README's examples are compiled as tests.

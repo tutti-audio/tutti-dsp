@@ -5,8 +5,8 @@ use tutti_units::Real;
 
 /// A window of the generalized cosine family, `w(t) = Σₖ (−1)ᵏ aₖ cos(2πkt)` for `t` in `[0, 1)`.
 ///
-/// The rectangular, Hann, Hamming, Blackman and Blackman-Harris windows are this one formula with
-/// different coefficients `a₀, a₁, …`; each is an associated constant ([`HANN`](Self::HANN), …),
+/// The rectangular, Hann, Hamming, Blackman, Blackman-Harris, Nuttall and flat-top windows are this one
+/// formula with different coefficients `a₀, a₁, …`; each is an associated constant ([`HANN`](Self::HANN), …),
 /// and [`new`](Self::new) builds any other member. They are the periodic forms, divided by the
 /// size and not by the size minus one.
 ///
@@ -104,6 +104,32 @@ impl CosineWindow {
     /// terms collect these by harmonic, and the sign `(−1)ᵐ` of harmonic `m` is the product of its
     /// factors' signs.
     pub const BLACKMAN_HARRIS_SQUARED: Self = Self::new(&SQUARED_BLACKMAN_HARRIS);
+
+    /// The periodic minimum four-term Nuttall window, `[0.3635819, 0.4891775, 0.1365995,
+    /// 0.0106411]` (A. H. Nuttall, "Some windows with very good sidelobe behavior", IEEE
+    /// Transactions on Acoustics, Speech, and Signal Processing 29(1), 1981, pp. 84-91; the
+    /// coefficients as scipy gives them, who call this variation "Nuttall4c" after G. Heinzel et al.,
+    /// 2002). The four-term window of the lowest sidelobes: the highest is 98 dB under the main lobe's
+    /// peak, where [`BLACKMAN_HARRIS`](Self::BLACKMAN_HARRIS) has 92 dB, and the main lobe is as
+    /// wide, eight bins from null to null. Its [`cola_overlap`](Window::cola_overlap) is 8.
+    pub const NUTTALL: Self = Self::new(&[0.363_581_9, 0.489_177_5, 0.136_599_5, 0.010_641_1]);
+
+    /// The periodic five-term flat-top window, `[0.21557895, 0.41663158, 0.277263158, 0.083578947,
+    /// 0.006947368]` (G. D'Antona and A. Ferrero, *Digital Signal Processing for Measurement
+    /// Systems*, Springer, 2006, p. 70; the coefficients as scipy gives them): the five terms are
+    /// chosen to make the main lobe flat, so the level of a sinusoid reads to within 0.01 dB wherever
+    /// it falls between two bins, a scalloping loss that Hann has 1.4 dB of. The price is a main lobe
+    /// ten bins wide from null to null (3.8 bins at -3 dB) and weights that dip below 0 (to -0.07)
+    /// beside the ends, so it suits a measurement of amplitude and not a window to overlap-add. The weight is 1 at the middle and
+    /// about `-4.2e-4` at the ends, and the [`coherent_gain`](Window::coherent_gain) is 0.2156.
+    /// Its [`cola_overlap`](Window::cola_overlap), the rule's, is 16.
+    pub const FLAT_TOP: Self = Self::new(&[
+        0.215_578_95,
+        0.416_631_58,
+        0.277_263_158,
+        0.083_578_947,
+        0.006_947_368,
+    ]);
 
     /// The rectangular window, `[1.0]`: every weight is 1, for samples that are already windowed.
     /// Its [`cola_overlap`](Window::cola_overlap) is 1.

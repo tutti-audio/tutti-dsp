@@ -1,11 +1,12 @@
 use super::*;
 use crate::window::cola_ripple;
 
-pub(crate) const ALL: [CosineWindow; 6] = [
+pub(crate) const ALL: [CosineWindow; 7] = [
     CosineWindow::HANN,
     CosineWindow::HAMMING,
     CosineWindow::BLACKMAN,
     CosineWindow::BLACKMAN_HARRIS,
+    CosineWindow::NUTTALL,
     CosineWindow::BLACKMAN_HARRIS_SQUARED,
     CosineWindow::RECTANGULAR,
 ];
@@ -31,6 +32,7 @@ fn the_cola_rule_is_tight_and_matches_the_table() {
         (CosineWindow::HAMMING, 4),
         (CosineWindow::BLACKMAN, 8),
         (CosineWindow::BLACKMAN_HARRIS, 8),
+        (CosineWindow::NUTTALL, 8),
         (CosineWindow::BLACKMAN_HARRIS_SQUARED, 16),
     ];
     for (w, expected) in table {
@@ -189,4 +191,110 @@ fn f32_hann_squares_overlap_add_to_three_halves_within_the_rounding_of_the_taps(
         worst = worst.max((sum - 1.5).abs());
     }
     assert!(worst < bound, "worst {worst:e} vs bound {bound:e}");
+}
+
+/// The magnitude of the DTFT of the periodic table of `window`, `size` taps, at `bins` bins (a
+/// frequency of `bins / size` cycles a sample), summed directly.
+fn magnitude(window: &CosineWindow, size: usize, bins: f64) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (n, w) in window.coefficients(size).into_iter().enumerate() {
+        let angle = core::f64::consts::TAU * bins * n as f64 / size as f64;
+        re += w * angle.cos();
+        im -= w * angle.sin();
+    }
+    re.hypot(im)
+}
+
+/// The level, in dB under the peak, of the highest sidelobe of the window's transform: the largest
+/// magnitude from `from` bins (past the main lobe) to `to`, over the magnitude at 0, on a grid of
+/// sixteenths of a bin.
+fn peak_sidelobe_db(window: &CosineWindow, from: f64, to: f64) -> f64 {
+    let size = 512;
+    let dc = magnitude(window, size, 0.0);
+    let mut top = 0.0f64;
+    let mut bins = from;
+    while bins <= to {
+        top = top.max(magnitude(window, size, bins));
+        bins += 1.0 / 16.0;
+    }
+    20.0 * (top / dc).log10()
+}
+
+/// **The published coefficients**: the Nuttall window is `0.3635819, 0.4891775, 0.1365995,
+/// 0.0106411` and the flat-top `0.21557895, 0.41663158, 0.277263158, 0.083578947, 0.006947368`
+/// (scipy's, from Nuttall 1981 and D'Antona and Ferrero 2006). Each peaks at 1 (their sum) at the
+/// middle, and the ends are the alternating sum: `3.628e-4` and `-4.2105e-4`.
+#[test]
+fn nuttall_and_flat_top_have_the_published_coefficients() {
+    let nuttall = CosineWindow::NUTTALL;
+    assert_eq!(nuttall.term_count(), 4);
+    assert!((nuttall.at(0.5) - 1.0).abs() < 1e-7);
+    assert!((nuttall.at(0.0) - (0.3635819 - 0.4891775 + 0.1365995 - 0.0106411)).abs() < 1e-15);
+    assert!((nuttall.at(0.0) - 3.628e-4).abs() < 1e-9);
+    assert_eq!(nuttall.coherent_gain(), 0.3635819);
+    let flat = CosineWindow::FLAT_TOP;
+    assert_eq!(flat.term_count(), 5);
+    assert!((flat.at(0.5) - 1.0).abs() < 1e-8);
+    let ends = 0.21557895 - 0.41663158 + 0.277263158 - 0.083578947 + 0.006947368;
+    assert!((flat.at(0.0) - ends).abs() < 1e-15);
+    assert!((flat.at(0.0) + 4.2105e-4).abs() < 1e-8);
+    assert_eq!(flat.coherent_gain(), 0.21557895);
+}
+
+/// **The sidelobes are the published ones.** Harris (1978) gives the four-term Blackman-Harris a
+/// highest sidelobe 92 dB under the peak; the minimum four-term Nuttall window of the same family has
+/// 98 dB (Heinzel et al. 2002 list 98.1), and both main lobes end at 4 bins. Measured on a table of
+/// 512, from 4 to 40 bins, to half a dB.
+#[test]
+fn nuttall_has_a_peak_sidelobe_of_minus_98_db_and_blackman_harris_minus_92() {
+    let bh = peak_sidelobe_db(&CosineWindow::BLACKMAN_HARRIS, 4.0, 40.0);
+    assert!((bh + 92.0).abs() < 0.5, "{bh}");
+    let nuttall = peak_sidelobe_db(&CosineWindow::NUTTALL, 4.0, 40.0);
+    assert!((nuttall + 98.0).abs() < 0.5, "{nuttall}");
+    assert!(nuttall < bh - 5.0);
+}
+
+/// **The flat-top window's scalloping loss is under 0.01 dB**: the transform's magnitude at any
+/// frequency from a bin's centre to half a bin off it stays within 0.01 dB of its peak. The
+/// loss of Hann at half a bin is 1.42 dB (Harris 1978), and of Blackman-Harris 0.83 dB, measured the
+/// same way.
+#[test]
+fn the_flat_top_window_reads_a_sinusoid_to_a_hundredth_of_a_decibel_between_bins() {
+    let size = 512;
+    let loss = |w: &CosineWindow, bins: f64| {
+        20.0 * (magnitude(w, size, bins) / magnitude(w, size, 0.0)).log10()
+    };
+    for step in 0..=50 {
+        let bins = f64::from(step) / 100.0;
+        let l = loss(&CosineWindow::FLAT_TOP, bins);
+        assert!(l.abs() < 0.01, "{bins} bins: {l} dB");
+    }
+    assert!((loss(&CosineWindow::HANN, 0.5) + 1.42).abs() < 0.01);
+    assert!((loss(&CosineWindow::BLACKMAN_HARRIS, 0.5) + 0.83).abs() < 0.01);
+}
+
+/// The flat-top window's main lobe is ten bins wide from null to null, and its highest sidelobe is 93
+/// dB under the peak: what the doc says.
+#[test]
+fn the_flat_tops_main_lobe_and_sidelobes_are_as_documented() {
+    let size = 512;
+    let w = CosineWindow::FLAT_TOP;
+    let dc = magnitude(&w, size, 0.0);
+    assert!(magnitude(&w, size, 5.0) / dc < 1e-9, "no null at 5 bins");
+    assert!(magnitude(&w, size, 3.0) / dc > 0.1);
+    let sidelobe = peak_sidelobe_db(&w, 5.0, 40.0);
+    assert!((sidelobe + 93.0).abs() < 0.5, "{sidelobe}");
+    let minus_3 = 20.0 * (magnitude(&w, size, 1.875) / dc).log10();
+    assert!((minus_3 + 3.0103).abs() < 0.1, "{minus_3}");
+}
+
+/// The flat-top window dips below zero beside its ends, to -0.0706, and is flat under overlap-add of
+/// its square at 16, the rule's overlap for five terms (the harmonics of `w^2` run to the eighth).
+#[test]
+fn the_flat_top_dips_negative_and_is_cola_at_sixteen() {
+    let table = CosineWindow::FLAT_TOP.coefficients(4096);
+    let min = table.iter().copied().fold(f64::MAX, f64::min);
+    assert!((min + 0.0706).abs() < 1e-4, "{min}");
+    assert_eq!(CosineWindow::FLAT_TOP.cola_overlap(), 16);
+    assert!(cola_ripple(&CosineWindow::FLAT_TOP, 64, 16) < 1e-12);
 }
