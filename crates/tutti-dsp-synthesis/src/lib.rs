@@ -10,6 +10,8 @@
 //! - [`FmVoice`] is frequency (phase) modulation (Chowning 1973; SASP, "Frequency Modulation (FM) Synthesis"): an
 //!   [`FmPatch`] of operators ([`OperatorSpec`]) wired by an [`Algorithm`], run at a multiple of the
 //!   rate through the half-band oversampler of `tutti-dsp-fir`.
+//! - [`FormantFilter`] is a vowel: five parallel resonant band-passes at the [`Formant`]s of
+//!   [`Formants`], whose [`csound`](Formants::csound) table has five voices and five vowels.
 //! - [`Granular`] is a cloud of windowed grains read from a [`GrainSource`], started at the onsets a
 //!   [`GrainScheduler`] draws from its [`GrainSettings`].
 //! - [`Envelope`] is the delay, attack, hold, decay, sustain and release envelope: an
@@ -77,6 +79,7 @@ extern crate alloc;
 mod additive;
 mod envelope;
 mod fm;
+mod formant;
 mod granular;
 mod modal;
 #[cfg(feature = "fft")]
@@ -91,6 +94,7 @@ pub use fm::{
     Algorithm, AlgorithmError, FmControls, FmPatch, FmVoice, MAX_OPERATORS, Operator,
     OperatorCount, OperatorFrequency, OperatorSpec, Route,
 };
+pub use formant::{FORMANTS, Formant, FormantFilter, Formants, Voice, Vowel};
 pub use granular::{GrainScheduler, GrainSettings, GrainSource, GrainStart, Granular, MaxGrains};
 pub use modal::{MAX_MODES, ModalBank, ModalControls, Mode, ModeCount, Modes};
 #[cfg(feature = "fft")]

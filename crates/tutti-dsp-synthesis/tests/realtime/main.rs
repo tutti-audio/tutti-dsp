@@ -10,6 +10,7 @@ static ALLOC: AllocDisabler = AllocDisabler;
 mod additive;
 mod envelope;
 mod fm;
+mod formant;
 mod granular;
 mod modal;
 #[cfg(feature = "fft")]
