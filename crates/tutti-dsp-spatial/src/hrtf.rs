@@ -87,7 +87,7 @@ pub enum HrtfError {
 /// w(t - m)` at the output frames' positions (Julius O. Smith, *Physical Audio Signal Processing*,
 /// "Windowed Sinc Interpolation"), with the kernel's cutoff at the lower Nyquist so a response brought
 /// to a lower rate is band-limited first. The length scales with the rates, rounded up.
-fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
+pub(crate) fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
     if from == to {
         return ir.to_vec();
     }

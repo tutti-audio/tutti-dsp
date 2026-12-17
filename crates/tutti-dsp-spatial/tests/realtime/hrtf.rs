@@ -125,3 +125,44 @@ fn a_large_set_retargets_and_renders_without_allocating() {
         renderer.reset();
     });
 }
+
+#[test]
+fn the_crosstalk_matrix_runs_without_allocating() {
+    use tutti_dsp_spatial::{CrosstalkDesign, CrosstalkFilters};
+    let (mut near, mut far) = ([0.0f32; 16], [0.0f32; 16]);
+    near[0] = 1.0;
+    far[3] = 0.7;
+    let left = HrtfMeasurement {
+        direction: at(30.0),
+        left: &near[..],
+        right: &far[..],
+    };
+    let right = HrtfMeasurement {
+        direction: at(-30.0),
+        left: &far[..],
+        right: &near[..],
+    };
+    let rate = SampleRate::HZ_48000;
+    let filters = CrosstalkFilters::design(
+        &left,
+        &right,
+        rate,
+        rate,
+        &CrosstalkDesign::new(Samples::new(256)),
+    )
+    .unwrap();
+    let mut matrix = filters.matrix::<f32>(Samples::new(64)).unwrap();
+    let mut input = [0.25f32; 2 * FRAMES];
+    input[3] = f32::NAN;
+    let mut output = [0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for _ in 0..50 {
+            let mut block = Block::new(
+                Planes::new(&input, ChannelCount::STEREO).unwrap(),
+                PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+            )
+            .unwrap();
+            matrix.process(&mut block).unwrap();
+        }
+    });
+}

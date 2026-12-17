@@ -21,7 +21,7 @@ all-features = true
 [features]
 # The binaural HRTF renderer. It runs on `tutti-dsp-fir`'s partitioned
 # convolver, whose FFT is std only, so the feature makes the crate std.
-fft = ["dep:tutti-dsp-fir"]
+fft = ["dep:tutti-dsp-fir", "dep:realfft", "dep:num-complex"]
 
 [dependencies]
 # `Pan`, `Amplitude`, `Direction`, `Metres`, `Speed`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail`
@@ -44,6 +44,10 @@ tutti-dsp-section.workspace = true
 tutti-dsp-lti.workspace = true
 # `Convolver`, `PartitionedResponse` and `FftFloat`, the float bound of both: the HRTF renderer is built on them.
 tutti-dsp-fir = { workspace = true, optional = true, features = ["fft"] }
+# The real FFT of the regularised crosstalk design.
+realfft = { workspace = true, optional = true }
+# `Complex64`, the 2 by 2 complex matrices the design inverts at each bin.
+num-complex = { workspace = true, optional = true }
 # `asin`, which `Real` lacks, and `cosh` and `sinh` of the dominance boost; the other math of the designs is `Real`'s. Pure Rust, so a result does not
 # depend on the platform's C math library.
 libm.workspace = true

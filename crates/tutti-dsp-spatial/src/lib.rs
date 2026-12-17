@@ -37,6 +37,8 @@
 //! - `HrtfSet` holds measured head-related impulse responses, brought to the rate they are played at,
 //!   and `HrtfBinaural` renders a mono source at a direction through them with the partitioned
 //!   convolver of `tutti-dsp-fir`, blending the responses of the base the direction lies in.
+//! - `CrosstalkFilters` is the regularised inverse of a measured loudspeaker-to-ear plant, as the
+//!   impulse responses of a `MatrixConvolver`.
 //!
 //! Every processor allocates when it is built and nothing after that. Direction, gains and rotations
 //! move on a glide the processor owns, read in closed form from the frame, so output does not depend
@@ -98,6 +100,8 @@ pub use ambisonic::{
     AmbisonicZoom, Dominance, Harmonics, HarmonicsError, MirrorAxis, NonFiniteAngle, OrderMismatch,
     Rotation, ZoomError,
 };
+#[cfg(feature = "fft")]
+pub use crosstalk::{CrosstalkDesign, CrosstalkError, CrosstalkFilters, Regularisation};
 pub use crosstalk::{ShadowCanceller, ShadowDelayError, ShadowGain, ShadowSetting};
 pub use dbap::{DbapError, DbapLayout, Position, Rolloff};
 pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
