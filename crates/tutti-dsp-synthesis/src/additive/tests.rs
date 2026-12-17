@@ -1,6 +1,6 @@
 use realfft::RealFftPlanner;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::{Amplitude, FrequencyRatio, Hz, SampleRate};
+use tutti_units::{Amplitude, FrequencyRatio, Hz, Phase, SampleRate};
 
 use super::*;
 use tutti_dsp_fixtures::lock_in;
@@ -248,4 +248,207 @@ fn a_bank_has_between_one_and_256_partials() {
         valid: &[1, 2, 255, 256],
         invalid: &[0, 257, u16::MAX],
     });
+}
+
+const SERIES: [HarmonicSeries; 3] = [
+    HarmonicSeries::Sawtooth,
+    HarmonicSeries::Square,
+    HarmonicSeries::Triangle,
+];
+
+/// The waveforms of peak 1 over one period `x` in `0..2 pi`, written as the functions they are and
+/// not as their series.
+fn waveform(series: HarmonicSeries, x: f64) -> f64 {
+    use core::f64::consts::PI;
+    match series {
+        HarmonicSeries::Sawtooth => (PI - x) / PI,
+        HarmonicSeries::Square => {
+            if x < PI {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        HarmonicSeries::Triangle => {
+            if x < PI / 2.0 {
+                2.0 * x / PI
+            } else if x < 3.0 * PI / 2.0 {
+                2.0 - 2.0 * x / PI
+            } else {
+                2.0 * x / PI - 4.0
+            }
+        }
+    }
+}
+
+/// The Fourier sine coefficient `b_n = (1/pi) integral_0^{2 pi} f(x) sin(n x) dx`, by the midpoint
+/// rule over `2^20` cells (each jump of `f` lies on a cell boundary, so the error is `O(h^2)`).
+fn sine_coefficient(series: HarmonicSeries, n: usize) -> f64 {
+    const CELLS: usize = 1 << 20;
+    let h = core::f64::consts::TAU / CELLS as f64;
+    let sum: f64 = (0..CELLS)
+        .map(|i| {
+            let x = (i as f64 + 0.5) * h;
+            waveform(series, x) * (n as f64 * x).sin()
+        })
+        .sum();
+    sum * h / core::f64::consts::PI
+}
+
+/// **The partials of a series are its Fourier coefficients.** The bank plays the first twelve
+/// partials at 10 Hz, so a window of 4800 frames is one period; the lock-in of each harmonic `n`
+/// reads `(0, -b_n)` for the sine coefficient `b_n` of the waveform, integrated here from the
+/// waveform's own definition. A wrong amplitude, a wrong harmonic number or a lost sign (the
+/// triangle's alternation) fails a harmonic.
+#[test]
+fn the_partials_are_the_fourier_coefficients_of_the_waveform() {
+    for series in SERIES {
+        let count = PartialCount::new(12).unwrap();
+        let out = render(
+            Partials::harmonics(series, count).as_slice(),
+            &controls(10.0, 1.0),
+        );
+        for n in 1..=12 {
+            let (re, im) = lock_in(&out, Hz::new(10.0 * n as f64), RATE);
+            let b = sine_coefficient(series, n);
+            assert!(
+                (-im - b).abs() <= 1e-9,
+                "{series:?} n={n}: {} against {b}",
+                -im
+            );
+            assert!(re.abs() <= ROUND_OFF, "{series:?} n={n}: cosine part {re}");
+        }
+    }
+}
+
+/// The harmonics of each series are the numbers the series has: all of them for the saw, the odd
+/// ones for the square and the triangle.
+#[test]
+fn a_series_holds_its_own_harmonic_numbers() {
+    let count = PartialCount::new(5).unwrap();
+    let ratios = |series| -> Vec<f64> {
+        Partials::harmonics(series, count)
+            .as_slice()
+            .iter()
+            .map(|p| p.ratio.get())
+            .collect()
+    };
+    assert_eq!(ratios(HarmonicSeries::Sawtooth), [1.0, 2.0, 3.0, 4.0, 5.0]);
+    assert_eq!(ratios(HarmonicSeries::Square), [1.0, 3.0, 5.0, 7.0, 9.0]);
+    assert_eq!(ratios(HarmonicSeries::Triangle), [1.0, 3.0, 5.0, 7.0, 9.0]);
+}
+
+/// **A series is band-limited at the rate.** A square at 1 kHz at 48 kHz has its odd harmonics up
+/// to 23 kHz and the 25 kHz one is not played: if it were it would fold onto 23 kHz and add to that
+/// line, which is exactly `4 / (pi 23)` here. The saw at 1 kHz stops at 23 kHz and not at 24 kHz,
+/// which is the Nyquist.
+#[test]
+fn a_series_stays_below_the_nyquist() {
+    use core::f64::consts::PI;
+    let all = PartialCount::new(256).unwrap();
+    let square = render(
+        Partials::harmonics(HarmonicSeries::Square, all).as_slice(),
+        &controls(1_000.0, 1.0),
+    );
+    let (_, at_23k) = lock_in(&square, Hz::new(23_000.0), RATE);
+    assert!((-at_23k - 4.0 / (PI * 23.0)).abs() <= ROUND_OFF, "{at_23k}");
+    let saw = render(
+        Partials::harmonics(HarmonicSeries::Sawtooth, all).as_slice(),
+        &controls(1_000.0, 1.0),
+    );
+    // A partial at the Nyquist of a sine at phase 0 is silent, so the line is read in the
+    // alternating sum: it is 0 as the 24 kHz partial is not played, and a played one would add
+    // `sin(pi n) = 0` too, so the 23 kHz line is the check.
+    let (_, at_23k) = lock_in(&saw, Hz::new(23_000.0), RATE);
+    assert!((-at_23k - 2.0 / (PI * 23.0)).abs() <= ROUND_OFF, "{at_23k}");
+    let fft = RealFftPlanner::<f64>::new().plan_fft_forward(WINDOW);
+    let mut input = square.clone();
+    let mut bins = fft.make_output_vec();
+    fft.process(&mut input, &mut bins).unwrap();
+    // Every bin that is not an odd multiple of 1 kHz below the Nyquist is empty.
+    for (k, bin) in bins.iter().enumerate() {
+        let hz = k * 10;
+        let odd_harmonic = hz % 2_000 == 1_000 && hz < 24_000;
+        if !odd_harmonic {
+            assert!(2.0 * bin.norm() / WINDOW as f64 <= ROUND_OFF, "{hz} Hz");
+        }
+    }
+}
+
+/// `count_below_nyquist` counts the harmonics strictly below the Nyquist: 23 of the saw's at 1 kHz
+/// (24 kHz is the Nyquist), 12 of the square's odd ones (1 to 23), the cap of 256 at 1 Hz, and
+/// nothing for a fundamental at or above the Nyquist or one that is not a frequency.
+#[test]
+fn the_count_below_the_nyquist_is_the_harmonics_strictly_below() {
+    let count = |series: HarmonicSeries, hz: f64| {
+        series
+            .count_below_nyquist(Hz::new(hz), RATE)
+            .map(PartialCount::get)
+    };
+    assert_eq!(count(HarmonicSeries::Sawtooth, 1_000.0), Some(23));
+    assert_eq!(count(HarmonicSeries::Square, 1_000.0), Some(12));
+    assert_eq!(count(HarmonicSeries::Triangle, 1_000.0), Some(12));
+    assert_eq!(count(HarmonicSeries::Sawtooth, 1.0), Some(256));
+    assert_eq!(count(HarmonicSeries::Sawtooth, 24_000.0), None);
+    for hz in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(count(HarmonicSeries::Sawtooth, hz), None, "{hz}");
+    }
+}
+
+/// **The sum converges to the waveform's mean square** (Parseval: `sum b_n^2 / 2`). A window of one
+/// period at 10 Hz has the mean square of the output equal to the sum exactly, and for `N`
+/// partials it falls short of the waveform's by the tail `sum_{n > N} b_n^2 / 2`, which for the
+/// saw is below `2 / (pi^2 N)`: 1/3 for the saw and the triangle, 1 for the square.
+#[test]
+fn the_mean_square_converges_to_the_waveforms() {
+    use core::f64::consts::PI;
+    let mean_square = |series, n: u16| {
+        let out = render(
+            Partials::harmonics(series, PartialCount::new(n).unwrap()).as_slice(),
+            &controls(10.0, 1.0),
+        );
+        out.iter().map(|y| y * y).sum::<f64>() / WINDOW as f64
+    };
+    for (series, limit) in [
+        (HarmonicSeries::Sawtooth, 1.0 / 3.0),
+        (HarmonicSeries::Square, 1.0),
+        (HarmonicSeries::Triangle, 1.0 / 3.0),
+    ] {
+        let mut last = 0.0;
+        for n in [1, 4, 16, 64, 128] {
+            let ms = mean_square(series, n);
+            assert!(ms > last && ms < limit, "{series:?} N={n}: {ms}");
+            last = ms;
+        }
+    }
+    // The tail bound of the saw: the sum of `2 / (pi^2 n^2)` over `n > N` is below `2 / (pi^2 N)`.
+    let n = 128;
+    let gap = 1.0 / 3.0 - mean_square(HarmonicSeries::Sawtooth, n);
+    assert!(gap <= 2.0 / (PI * PI * f64::from(n)), "{gap}");
+    // The triangle's tail past `n = 31` (16 partials) is `sum 32 / (pi^4 n^4)` over the odd `n >= 33`,
+    // below `32 / (pi^4 6 31^3)`, 1.9e-6.
+    let gap = 1.0 / 3.0 - mean_square(HarmonicSeries::Triangle, 16);
+    assert!(gap <= 32.0 / (PI.powi(4) * 6.0 * 31.0_f64.powi(3)), "{gap}");
+}
+
+/// A partial that starts at a quarter cycle is a cosine, and `reset` returns it there.
+#[test]
+fn a_partial_starts_at_its_phase_and_reset_returns_it_there() {
+    let quarter = Phase::new(0.25).unwrap();
+    let partials = [partial(1.0, 0.5).starting_at(quarter), partial(2.0, 0.25)];
+    let out = render(&partials, &controls(480.0, 1.0));
+    let (re, im) = lock_in(&out, Hz::new(480.0), RATE);
+    assert!(
+        (re - 0.5).abs() <= ROUND_OFF && im.abs() <= ROUND_OFF,
+        "{re} {im}"
+    );
+    let mut bank = bank(&partials);
+    bank.retarget(&controls(480.0, 1.0));
+    let mut first = vec![0.0; 100];
+    bank.process(&mut first);
+    bank.process(&mut [0.0; 13]);
+    bank.reset();
+    let mut again = vec![0.0; 100];
+    bank.process(&mut again);
+    assert_eq!(first, again);
 }

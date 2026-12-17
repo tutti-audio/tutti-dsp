@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Amplitude, FrequencyRatio, Hz, OutOfRange, Real, SampleRate, Unit};
+use tutti_units::{Amplitude, FrequencyRatio, Hz, OutOfRange, Phase, Real, SampleRate, Unit};
 
 /// The most partials a bank has.
 pub const MAX_PARTIALS: usize = 256;
@@ -17,22 +17,89 @@ pub const MAX_PARTIALS: usize = 256;
 #[unit(range(min = 1, max = 256))]
 pub struct PartialCount(u16);
 
-/// One partial: a multiple of the played frequency at an amplitude.
+/// One partial: a multiple of the played frequency at an amplitude and a starting phase.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Partial {
     /// The partial's frequency over the bank's.
     pub ratio: FrequencyRatio,
     /// The amplitude of its sine.
     pub amplitude: Amplitude,
+    /// Where its sine starts, in cycles of the partial itself: 0 is `sin`, 0.5 is `-sin`, 0.25 is
+    /// `cos`.
+    pub phase: Phase,
 }
 
 impl Partial {
-    /// A partial at `ratio` of the played frequency, at `amplitude`.
+    /// A sine at `ratio` of the played frequency, at `amplitude`, starting at phase 0.
     #[must_use]
     pub const fn new(ratio: FrequencyRatio, amplitude: Amplitude) -> Self {
-        Self { ratio, amplitude }
+        Self {
+            ratio,
+            amplitude,
+            phase: Phase::START,
+        }
+    }
+
+    /// The partial starting at `phase` (in cycles of the partial itself).
+    #[must_use]
+    pub const fn starting_at(self, phase: Phase) -> Self {
+        Self { phase, ..self }
     }
 }
+
+/// A waveform whose Fourier series [`Partials::harmonics`] builds.
+///
+/// Each series is the waveform of peak 1, so its partial amplitudes are the Fourier coefficients
+/// `b_n = (1/pi) integral_{-pi}^{pi} f(x) sin(n x) dx` of the sine series of `f`, and its mean
+/// square is the Parseval sum `sum b_n^2 / 2` that the waveform's own mean square bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HarmonicSeries {
+    /// The falling ramp `f(x) = (pi - x) / pi` on `0 < x < 2 pi`: every harmonic `n` at
+    /// `2 / (pi n)`. Its mean square is 1/3. The rising ramp is its negative.
+    Sawtooth,
+    /// The square wave `f = 1` on `0 < x < pi` and `-1` on `pi < x < 2 pi`: the odd harmonics `n`
+    /// at `4 / (pi n)`. Its mean square is 1.
+    Square,
+    /// The triangle `f(x) = 2 x / pi` on `|x| <= pi/2`, peaking at `x = pi/2`: the odd harmonics
+    /// `n = 2 k + 1` at `8 / (pi^2 n^2)`, the ones with odd `k` negative (a phase of half a
+    /// cycle). Its mean square is 1/3.
+    Triangle,
+}
+
+impl HarmonicSeries {
+    /// The harmonic number of the `k`th partial, counting from 0.
+    fn harmonic(self, k: usize) -> usize {
+        match self {
+            Self::Sawtooth => k + 1,
+            Self::Square | Self::Triangle => 2 * k + 1,
+        }
+    }
+
+    /// How many partials of the series lie below the Nyquist when its fundamental is `frequency`
+    /// at `rate`, at most [`MAX_PARTIALS`]; `None` when not even the fundamental does, or when
+    /// `frequency` is not finite and above zero.
+    #[must_use]
+    pub fn count_below_nyquist(self, frequency: Hz, rate: SampleRate) -> Option<PartialCount> {
+        let f = frequency.get();
+        if !(f.is_finite() && f > 0.0) {
+            return None;
+        }
+        // The harmonics `n` with `n f < rate / 2`; counted down from the cap so no float rounds a
+        // count.
+        let below = |n: usize| (n as f64) * f < rate.get() / 2.0;
+        let count = (0..MAX_PARTIALS)
+            .take_while(|&k| below(self.harmonic(k)))
+            .count();
+        PartialCount::new(count as u16)
+    }
+}
+
+/// A half cycle: the phase of `-sin`.
+const HALF_CYCLE: Phase = match Phase::new(0.5) {
+    Some(phase) => phase,
+    None => Phase::START,
+};
 
 /// The partials of an [`AdditiveBank`]: between 1 and [`MAX_PARTIALS`] of them.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +121,35 @@ impl TryFrom<&[Partial]> for Partials {
 }
 
 impl Partials {
+    /// The first `count` partials of `series`, at the amplitudes of its Fourier series (see
+    /// [`HarmonicSeries`]), each starting at the phase the series gives it. Allocates.
+    #[must_use]
+    pub fn harmonics(series: HarmonicSeries, count: PartialCount) -> Self {
+        use core::f64::consts::PI;
+        let partials: Box<[Partial]> = (0..usize::from(count.get()))
+            .map(|k| {
+                let n = series.harmonic(k) as f64;
+                let (amplitude, phase) = match series {
+                    HarmonicSeries::Sawtooth => (2.0 / (PI * n), Phase::START),
+                    HarmonicSeries::Square => (4.0 / (PI * n), Phase::START),
+                    HarmonicSeries::Triangle => (
+                        8.0 / (PI * PI * n * n),
+                        // `(-1)^k` is the sign of the series: a half cycle on the odd `k`.
+                        if k % 2 == 1 { HALF_CYCLE } else { Phase::START },
+                    ),
+                };
+                Partial::new(
+                    // `n` is at least 1 and at most 511, and the amplitude is positive and
+                    // finite, so both are in range.
+                    FrequencyRatio::new(n).unwrap_or(FrequencyRatio::UNISON),
+                    Amplitude::new(amplitude).unwrap_or(Amplitude::UNITY),
+                )
+                .starting_at(phase)
+            })
+            .collect();
+        Self(partials)
+    }
+
     /// How many partials there are.
     #[must_use]
     pub fn count(&self) -> PartialCount {
@@ -102,7 +198,7 @@ impl Default for AdditiveControls {
 /// Built on the control side, where it allocates (so does a `clone`); nothing it holds grows. A
 /// partial that is dropped for being at or above the Nyquist keeps its phase while it is silent,
 /// so it resumes in phase when the frequency drops, and the phases run on across a [`retarget`](Self::retarget), so a change of frequency
-/// does not click; only [`reset`](Self::reset) returns the phases to 0. A change of
+/// does not click; only [`reset`](Self::reset) returns the phases to where the partials start. A change of
 /// [`level`](AdditiveControls::level) or of the set of partials played takes effect at the start
 /// of the next block, all at once: ramp the level yourself to avoid a click.
 ///
@@ -136,18 +232,28 @@ pub struct AdditiveBank<F: Real> {
 }
 
 impl<F: Real> AdditiveBank<F> {
-    /// A bank of `partials` at `rate`, at the default controls, every phase at 0.
+    /// A bank of `partials` at `rate`, at the default controls, every partial at its starting phase.
     #[must_use]
     pub fn new(partials: Partials, rate: SampleRate) -> Self {
         let n = partials.0.len();
+        let oscillators = Self::oscillators(&partials);
         let mut bank = Self {
             partials,
             rate,
-            oscillators: vec![Oscillator::new(OscillatorWave::Sine); n].into(),
+            oscillators,
             steps: vec![(OscillatorStep::new(Hz::ZERO, rate), F::ZERO); n].into(),
         };
         bank.retarget(&AdditiveControls::DEFAULT);
         bank
+    }
+
+    /// A sine for each partial, at the phase the partial starts at.
+    fn oscillators(partials: &Partials) -> Box<[Oscillator]> {
+        partials
+            .0
+            .iter()
+            .map(|p| Oscillator::at(OscillatorWave::Sine, p.phase))
+            .collect()
     }
 
     /// The partials the bank plays.
@@ -174,10 +280,10 @@ impl<F: Real> AdditiveBank<F> {
         }
     }
 
-    /// Back to the start: every phase at 0. No allocation.
+    /// Back to the start: every partial at the phase it starts at. No allocation.
     pub fn reset(&mut self) {
-        for oscillator in &mut self.oscillators {
-            oscillator.reset();
+        for (oscillator, partial) in self.oscillators.iter_mut().zip(&*self.partials.0) {
+            *oscillator = Oscillator::at(OscillatorWave::Sine, partial.phase);
         }
     }
 

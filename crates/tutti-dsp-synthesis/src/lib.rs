@@ -3,7 +3,8 @@
 //!
 //! - [`AdditiveBank`] is additive synthesis (Julius O. Smith, *Spectral Audio Signal Processing*,
 //!   "Additive Synthesis"): [`Partial`]s, each a sine at a ratio of the played frequency and at an
-//!   amplitude, in [`Partials`]. Its spectrum holds exactly those partials, none above the Nyquist.
+//!   amplitude, in [`Partials`], which [`Partials::harmonics`] builds as the Fourier series of a
+//!   [`HarmonicSeries`] waveform. Its spectrum holds exactly those partials, none above the Nyquist.
 //! - [`ModalBank`] is modal synthesis (Julius O. Smith, *Physical Audio Signal Processing*, "Modal
 //!   Expansion"): a struck body as [`Modes`], each a damped sinusoid at a frequency, a decay and a
 //!   gain, rung by the input.
@@ -41,20 +42,14 @@
 //!
 //! ```
 //! use tutti_dsp_synthesis::{
-//!     AdditiveBank, AdditiveControls, Envelope, EnvelopeDesign, EnvelopeStages, Partial, Partials,
+//!     AdditiveBank, AdditiveControls, Envelope, EnvelopeDesign, EnvelopeStages, HarmonicSeries,
+//!     PartialCount, Partials,
 //! };
-//! use tutti_units::{Amplitude, FrequencyRatio, Hz, Normalized, SampleRate, Samples, Seconds};
+//! use tutti_units::{Hz, Normalized, SampleRate, Samples, Seconds};
 //!
 //! let rate = SampleRate::HZ_48000;
-//! let partials: Vec<Partial> = (1..=8)
-//!     .map(|h| {
-//!         Partial::new(
-//!             FrequencyRatio::new(f64::from(h)).unwrap(),
-//!             Amplitude::new(1.0 / f64::from(h)).unwrap(),
-//!         )
-//!     })
-//!     .collect();
-//! let mut bank = AdditiveBank::<f32>::new(Partials::try_from(&partials[..]).unwrap(), rate);
+//! let saw = Partials::harmonics(HarmonicSeries::Sawtooth, PartialCount::new(8).unwrap());
+//! let mut bank = AdditiveBank::<f32>::new(saw, rate);
 //! bank.retarget(&AdditiveControls { frequency: Hz::new(220.0), ..AdditiveControls::DEFAULT });
 //!
 //! let stages = EnvelopeStages::new(
@@ -86,7 +81,9 @@ mod modal;
 #[cfg(feature = "fft")]
 mod wavetable;
 
-pub use additive::{AdditiveBank, AdditiveControls, MAX_PARTIALS, Partial, PartialCount, Partials};
+pub use additive::{
+    AdditiveBank, AdditiveControls, HarmonicSeries, MAX_PARTIALS, Partial, PartialCount, Partials,
+};
 pub use envelope::{
     Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopeLeg, EnvelopePace, EnvelopeStage,
     EnvelopeStages, EnvelopeStep,
