@@ -11,6 +11,7 @@ use tutti_units::{
 };
 
 use crate::ring_out::echo_train;
+use crate::stable_pair;
 use crate::{
     ChannelTimes, DELAY_SLEW, DelayControls, DelayLayout, DelayLine, DelaySync, FeedbackRouting,
     InterpolationMode, NoteTimes,
@@ -112,22 +113,6 @@ pub struct Delay<F> {
     cross: Ramp<F>,
     /// The steps a feedback ramp takes.
     steps: Samples,
-}
-
-/// The loop's feedback and cross-feedback bounded as a pair ([`Feedback::stable_pair`]), in the
-/// state float. Both are in `0..=bound` (`Feedback::MAX_STABLE` in `F`). A pair already inside
-/// `bound` (this mirrors `Feedback::stable_pair`'s own test) is returned as it is, in `F`; one
-/// outside it is scaled by `Feedback`'s rule in `f64`.
-#[inline(always)]
-fn stable_pair<F: Float>(feedback: F, cross: F, bound: F) -> (F, F) {
-    if feedback + cross <= bound {
-        return (feedback, cross);
-    }
-    let (feedback, cross) = Feedback::stable_pair(
-        Feedback::clamped(feedback.into()),
-        Feedback::clamped(cross.into()),
-    );
-    (F::from_unit(feedback), F::from_unit(cross))
 }
 
 impl<F: Float + Lerp> Delay<F> {
@@ -308,7 +293,7 @@ impl<F: Float + Lerp> Delay<F> {
     ///
     /// A pass round the loop takes at most the longest channel's delay and scales by at most
     /// `feedback + cross_feedback` (a routing's rows sum to at most 1 in magnitude), the pair bounded
-    /// as [`Feedback::stable_pair`] bounds it where it is read. The figure is the first echo and the
+    /// as [`stable_pair`] bounds it where it is read. The figure is the first echo and the
     /// passes to fall to the floor, each as long as the delay and the spread of its read, taken at
     /// the larger of the loop gain and of the longest delay over the ramps where they are and where
     /// they go: a ramp in flight has each of its two feedbacks between its own ends, so the larger end
@@ -377,7 +362,7 @@ impl<F: Float + Lerp> Delay<F> {
         cross_to: F,
     ) -> Tail {
         let larger = |ramp: &Ramp<F>, to: F| -> f64 { f64::max(ramp.now().into(), to.into()) };
-        let (feedback, cross) = Feedback::stable_pair(
+        let (feedback, cross) = stable_pair(
             Feedback::clamped(larger(&self.feedback, feedback_to)),
             Feedback::clamped(larger(&self.cross, cross_to)),
         );
@@ -448,6 +433,15 @@ impl<F: Float + Lerp> Delay<F> {
             || cross.blended().get() > 0;
 
         let bound = F::from_unit(Feedback::MAX_STABLE);
+        // The pair in the state float: one inside `bound` is as it is, and one past it is scaled by
+        // `stable_pair`.
+        let bounded = |feedback: F, cross: F| -> (F, F) {
+            let (feedback, cross) = stable_pair(
+                Feedback::clamped(feedback.into()),
+                Feedback::clamped(cross.into()),
+            );
+            (F::from_unit(feedback), F::from_unit(cross))
+        };
         // A time signal drives the delay only while it is timed in seconds.
         let time_signal = signals.time.filter(|_| self.sync == DelaySync::Free);
         let feedback_signal = signals.feedback;
@@ -456,7 +450,7 @@ impl<F: Float + Lerp> Delay<F> {
         if time_signal.is_none() && feedback_signal.is_none() && !moving {
             // Nothing moves and nothing is driven: every control is a constant of the loop, the
             // common case and the one worth keeping tight.
-            let (fb, cf) = stable_pair(feedback.target(), cross.target(), bound);
+            let (fb, cf) = bounded(feedback.target(), cross.target());
             self.run(
                 &xs[..w],
                 &mut ys[..w],
@@ -474,7 +468,7 @@ impl<F: Float + Lerp> Delay<F> {
                     let x = if x.is_finite() { x } else { ramped };
                     x.clamp(F::ZERO, bound)
                 });
-                stable_pair(fb, cross.at(i), bound)
+                bounded(fb, cross.at(i))
             };
             let delay_at = |c: usize, i: usize| -> ReadPosition {
                 // A signal frame is seconds in the audio's own float: frames in that float, then

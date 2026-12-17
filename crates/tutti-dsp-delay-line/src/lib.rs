@@ -24,6 +24,8 @@
 //!   [`NoteTimes`], a [`FeedbackRouting`] between the channels, and [`DelaySignals`] that drive the
 //!   time and the feedback of every frame. [`DelayLayout`] is what it is built to, [`DelayTime`] the
 //!   longest delay it holds, and [`DELAY_SLEW`] the speed at which a delay time may move.
+//! - [`stable_pair`] scales a feedback and a cross-feedback that feed one loop to a sum under
+//!   [`Feedback::MAX_STABLE`](tutti_units::Feedback::MAX_STABLE).
 //! - [`loop_gain`] is the gain per trip that makes a loop fall 60 dB in a given time, and
 //!   [`echo_train`] is how long a loop of a given gain rings.
 //!
@@ -94,6 +96,7 @@ mod comb;
 mod comb_filter;
 mod delay;
 mod delay_time;
+mod feedback_pair;
 mod layout;
 mod line;
 mod loop_line;
@@ -111,6 +114,7 @@ pub use comb::Comb;
 pub use comb_filter::{CombFilter, CombForm};
 pub use delay::{Delay, DelaySignals};
 pub use delay_time::DelayTime;
+pub use feedback_pair::stable_pair;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};
 pub use notes::{NoteTimes, NoteTimesError};

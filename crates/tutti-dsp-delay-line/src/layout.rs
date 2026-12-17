@@ -49,7 +49,7 @@ pub struct DelayControls {
     /// [`Free`](DelaySync::Free) aims at it.
     pub time: Seconds,
     /// How much of a channel's own delayed tap recirculates into its line. Bounded, with the
-    /// cross-feedback, as a pair ([`Feedback::stable_pair`]), so the loop gain stays under
+    /// cross-feedback, as a pair ([`stable_pair`](crate::stable_pair)), so the loop gain stays under
     /// [`Feedback::MAX_STABLE`].
     pub feedback: Feedback,
     /// How much of the routed taps ([`FeedbackRouting`]) recirculates: a stereo ping-pong's

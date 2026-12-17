@@ -101,9 +101,8 @@ pub fn pan_gains<F: Real>(pan: Pan, law: PanLaw) -> (F, F) {
 /// `left = min(1, 1 - b)` and `right = min(1, 1 + b)`.
 ///
 /// A balance attenuates the side it moves away from and leaves the other at unity, where a pan
-/// ([`pan_gains`]) places a mono source and trades the two sides off; it is
-/// [`Balance::gains`](tutti_units::Balance::gains) evaluated at the width of the signal, over a raw
-/// float, which a [`Balance`](tutti_units::Balance) is not. A `b` outside `-1..=1` reads as the
+/// ([`pan_gains`]) places a mono source and trades the two sides off; it is evaluated at the width
+/// of the signal, over a raw float, which a [`Balance`](tutti_units::Balance) is not. A `b` outside `-1..=1` reads as the
 /// nearer end, so the far side is silent there, and a NaN as unity on both sides (the centre).
 /// The two selects are comparisons and not `clamp` and `min`, so they vectorise where the
 /// NaN-propagating forms do not.
