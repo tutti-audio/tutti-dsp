@@ -9,7 +9,7 @@
 //! | Moog ladder | chapter 5, "Ladder filter"; the nonlinear loop of sections 6.4 and 6.5 | [`Ladder`], [`LadderCoefficients`], [`LadderControls`] |
 //! | Diode ladder | section 5.10, "Diode ladder"; its `tanh` model of sections 6.9 and 6.10 | [`DiodeLadderCoefficients`], [`DiodeLadderControls`] |
 //! | Sallen-Key filter | section 5.8, "Sallen-Key filters"; the saturator of section 6.3 | [`SallenKeyCoefficients`], [`SallenKeyControls`] |
-//! | State-variable filter of the SEM | chapter 4; the antisaturator of section 6.11 | [`SemCoefficients`], [`SemControls`] |
+//! | State-variable filter | chapter 4; the antisaturator of section 6.11 | [`SemCoefficients`], [`SemControls`] |
 //!
 //! # The Moog ladder
 //!
@@ -45,19 +45,19 @@
 //! positive feedback of gain `k` that self-oscillates at `k = 2`, with the asymptotically linear
 //! saturator `a x + (1 - a) asinh x` of section 6.3 (Fig. 6.10) in the feedback path, which keeps it
 //! from exploding past `k = 2`. The input enters as a low-pass, band-pass or high-pass
-//! ([`SallenKeyMode`]). The Korg 35 filter of the MS-20 is a Sallen-Key filter (from memory: the book
-//! names neither synthesizer).
+//! ([`SallenKeyMode`]). The book does not name the Korg 35 or the MS-20; that
+//! either is a Sallen-Key filter is not in the book, and this crate claims only the book's Sallen-Key filter.
 //!
-//! # The state-variable filter of the SEM
+//! # The state-variable filter
 //!
 //! [`SemCoefficients`] is a state-variable filter (chapter 4) with the antisaturator of section 6.11
 //! (Fig. 6.52) in its damping path and a morph from low-pass through notch to high-pass, or a
-//! band-pass ([`SemOutput`]), the multimode of the Oberheim SEM (the filter's name and its morph are the
-//! synthesizer's; the book names neither: they are from memory).
+//! band-pass ([`SemOutput`]). The morph is this crate's; the book does not name the Oberheim SEM, and an
+//! association of this filter with it is not in the book.
 //!
 //! # What they share
 //!
-//! The diode ladder, the Sallen-Key filter and the SEM filter are [`Section`](tutti_dsp_section::Section)s:
+//! The diode ladder, the Sallen-Key filter and the state-variable filter are [`Section`](tutti_dsp_section::Section)s:
 //! a [`Filter`](tutti_dsp_section::Filter) applies one to a block, carrying its coefficients from one
 //! design to the next on a ramp it owns, resets a channel a NaN or an infinity reached after the
 //! block, and reports the tail. A voice calls `tick` itself. A nonlinear model is solved by a fixed

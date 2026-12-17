@@ -104,8 +104,8 @@ impl<F: Real> SemState<F> {
 /// first integrator's output `y_BP`: `y (1 + g (2 (R - 1) + g)) + 2 g sinh y = g (x - s_2) + s_1` with the antisaturator
 /// (or without the `sinh`, a closed form), whose slope is at least `1 + g (2 R + g) > 0`. `y_HP + y_BP1 + y_LP = x`
 /// holds for the damping signal `y_BP1 = 2 ((R - 1) y + sinh y)`, the normalized band-pass, in both
-/// models, so the notch `y_LP + y_HP` is the input less the band-pass. The morph and the band-pass output are the
-/// multimode of the Oberheim SEM (from memory: the book does not name the synthesizer).
+/// models, so the notch `y_LP + y_HP` is the input less the band-pass. The morph and the band-pass output are this
+/// crate's; the book does not name the Oberheim SEM, and an association with it is not in the book.
 ///
 /// The fields are public: a set with no relation between them still runs. A blend of two sets
 /// ([`Lerp`]) blends the numbers linearly and takes the output and the saturation of the target.

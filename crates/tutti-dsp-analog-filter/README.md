@@ -10,7 +10,7 @@ Zero-delay-feedback models of analog filter circuits, after Vadim Zavalishin, *T
 | Moog ladder | chapter 5, "Ladder filter"; the nonlinear loop of sections 6.4 and 6.5 | `Ladder`, `LadderCoefficients`, `LadderControls` |
 | Diode ladder | section 5.10, "Diode ladder"; its `tanh` model of sections 6.9 and 6.10 | `DiodeLadderCoefficients`, `DiodeLadderControls` |
 | Sallen-Key filter | section 5.8, "Sallen-Key filters"; the saturator of section 6.3 | `SallenKeyCoefficients`, `SallenKeyControls` |
-| State-variable filter of the SEM | chapter 4; the antisaturator of section 6.11 | `SemCoefficients`, `SemControls` |
+| State-variable filter | chapter 4; the antisaturator of section 6.11 | `SemCoefficients`, `SemControls` |
 
 The Moog ladder, in detail:
 
@@ -44,7 +44,7 @@ ladder.process(&mut block).unwrap();
 assert!((output[511] - 0.1 / 3.0).abs() < 1e-3);
 ```
 
-The diode ladder, the Sallen-Key filter and the SEM filter are `Section`s of `tutti-dsp-section`: a `Filter` applies one to a block, carrying its coefficients from one design to the next on a ramp and resetting a channel a NaN reached. The Sallen-Key filter (`k = 2`) and the state-variable filter (`R = 0`) oscillate by themselves at a resonance of 1, as the Moog ladder does. That the Korg 35 is a Sallen-Key filter and that the SEM's multimode is this state-variable filter is from memory: the book names neither synthesizer.
+The diode ladder, the Sallen-Key filter and the state-variable filter are `Section`s of `tutti-dsp-section`: a `Filter` applies one to a block, carrying its coefficients from one design to the next on a ramp and resetting a channel a NaN reached. The Sallen-Key filter (`k = 2`) and the state-variable filter (`R = 0`) oscillate by themselves at a resonance of 1, as the Moog ladder does. The book names neither the Korg 35, the MS-20 nor the Oberheim SEM: that the Korg 35 is a Sallen-Key filter, or that the SEM's multimode is this state-variable filter, is not in the book and is not claimed here.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
