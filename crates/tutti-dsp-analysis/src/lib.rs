@@ -41,6 +41,9 @@
     doc = "  `Cepstrum` is the real and the complex cepstrum of a signal, the inverse transform of"
 )]
 //!   its log spectrum (Oppenheim and Schafer).
+//! - **Linear prediction**: [`Lpc`] fits the all-pole model of a frame by the autocorrelation method
+//!   and the Levinson-Durbin recursion, with its reflection coefficients and prediction error, and
+//!   writes the spectral envelope (Makhoul, 1975).
 //! - **Levels and bands**: [`rms`] is a block's root-mean-square level; [`log_band_edges`] and
 //!   [`octave_band_edges`] are the edges of bands on a logarithmic frequency axis.
 //!
@@ -78,6 +81,7 @@ mod cepstrum;
 mod correlator;
 mod dct;
 mod level;
+mod lpc;
 mod mel;
 mod mfcc;
 mod novelty;
@@ -94,6 +98,7 @@ pub use cepstrum::{Cepstrum, CepstrumError};
 pub use correlator::{Correlator, CorrelatorError};
 pub use dct::{Dct2, Dct2Error};
 pub use level::rms;
+pub use lpc::{Lpc, LpcError, MAX_LPC_ORDER};
 pub use mel::{MelConfig, MelError, MelFilterbank, MelNorm, MelScale};
 pub use mfcc::Mfcc;
 pub use novelty::{high_frequency_content, spectral_distance, spectral_energy, spectral_flux};

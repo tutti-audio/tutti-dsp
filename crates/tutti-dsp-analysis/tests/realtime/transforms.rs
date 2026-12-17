@@ -1,9 +1,10 @@
-//! The cepstrum, once built, allocates nothing.
+//! The cepstrum, and the linear-prediction fit and its envelope, allocate nothing.
+
+use assert_no_alloc::assert_no_alloc;
 
 #[cfg(feature = "fft")]
 #[test]
 fn the_cepstrum_runs_without_allocating() {
-    use assert_no_alloc::assert_no_alloc;
     use tutti_dsp_analysis::Cepstrum;
     use tutti_spectrum::{Coefficient, SpectrumMut};
 
@@ -23,4 +24,23 @@ fn the_cepstrum_runs_without_allocating() {
     });
     assert!(out.iter().all(|c| c.is_finite()) && out.iter().any(|&c| c != 0.0));
     assert_eq!(delay, 0);
+}
+
+#[test]
+fn the_linear_prediction_runs_without_allocating() {
+    use tutti_dsp_analysis::{Lpc, MAX_LPC_ORDER};
+    use tutti_spectrum::{Bin, SpectrumMut};
+
+    let frame: Vec<f32> = (0..400).map(|i| ((i * 7) % 13) as f32 - 6.0).collect();
+    let mut envelope = vec![0.0f32; 257];
+    let mut total = 0.0f32;
+    assert_no_alloc(|| {
+        for order in [2, 16, MAX_LPC_ORDER] {
+            let fit = Lpc::from_frame(&frame, order).unwrap();
+            fit.envelope(SpectrumMut::<f32, Bin>::new(&mut envelope))
+                .unwrap();
+            total += fit.error() + envelope[3];
+        }
+    });
+    assert!(total.is_finite() && total > 0.0);
 }
