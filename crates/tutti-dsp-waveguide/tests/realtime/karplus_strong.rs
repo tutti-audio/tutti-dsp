@@ -3,7 +3,8 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_waveguide::{
-    DecayStretch, DynamicsBandwidth, KarplusStrong, KarplusStrongControls, LowestPitch,
+    DecayStretch, DynamicsBandwidth, Inharmonicity, KarplusStrong, KarplusStrongControls,
+    LowestPitch,
 };
 use tutti_units::{Hz, SampleRate, Seconds};
 
@@ -23,6 +24,13 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
                 } else {
                     6_000.0
                 }))
+                .unwrap(),
+                // Stiffness on and off, and a different strength each time it is on.
+                inharmonicity: Inharmonicity::new(match round % 4 {
+                    0 | 2 => 0.0,
+                    1 => 1e-3,
+                    _ => 0.04,
+                })
                 .unwrap(),
             };
             let _ = string.tail_at(&controls);

@@ -9,7 +9,8 @@
 //! - [`KarplusStrong`] is the plucked string of Karplus and Strong (1983): one delay loop with a
 //!   two-point-average loss filter, excited by the signal summed into it. [`DecayStretch`] weights
 //!   that filter to stretch the decay of the upper partials, and [`DynamicsBandwidth`] is the
-//!   low-pass on the excitation that makes a pluck soft or bright.
+//!   low-pass on the excitation that makes a pluck soft or bright, and [`Inharmonicity`] is the
+//!   stiffness whose dispersion all-pass stretches the partials above the harmonics.
 //! - [`WaveguideString`] is a string as two traveling waves between two reflecting ends, excited
 //!   and read at a position along it.
 //! - [`LowestPitch`] sizes the lines of either, and [`StringTuning`] is how a loop of one period is
@@ -65,6 +66,7 @@ extern crate alloc;
 
 mod dynamics;
 mod karplus_strong;
+mod stiffness;
 mod stretch;
 #[cfg(test)]
 mod testing;
@@ -73,6 +75,7 @@ mod waveguide_string;
 
 pub use dynamics::DynamicsBandwidth;
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
+pub use stiffness::Inharmonicity;
 pub use stretch::DecayStretch;
 pub use tuning::{LowestPitch, StringTuning};
 pub use waveguide_string::{StringTaps, WaveguideControls, WaveguideString};

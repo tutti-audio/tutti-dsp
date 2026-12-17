@@ -12,6 +12,7 @@ use tutti_units::{
 };
 
 use crate::dynamics::DynamicsBandwidth;
+use crate::stiffness::{self, Dispersion, Inharmonicity};
 use crate::stretch::DecayStretch;
 use crate::tuning::{LowestPitch, StringTuning, period};
 
@@ -31,6 +32,9 @@ pub struct KarplusStrongControls {
     /// The bandwidth of the low-pass the excitation passes before it enters the loop, which sets how
     /// bright the pluck is ([`DynamicsBandwidth`]).
     pub dynamics: DynamicsBandwidth,
+    /// The stiffness of the string: how far its partials stretch above the harmonics
+    /// ([`Inharmonicity`]).
+    pub inharmonicity: Inharmonicity,
 }
 
 impl KarplusStrongControls {
@@ -40,6 +44,7 @@ impl KarplusStrongControls {
         decay: Seconds::new(2.0),
         stretch: DecayStretch::AVERAGE,
         dynamics: DynamicsBandwidth::UNLIMITED,
+        inharmonicity: Inharmonicity::NONE,
     };
 }
 
@@ -61,9 +66,11 @@ impl Default for KarplusStrongControls {
 /// `N` whole frames, the loss filter `L(z) = (1 - S) + S z^-1` ([`DecayStretch`]; at the default
 /// `S = 1/2` the two-point average `(1 + z^-1) / 2`, magnitude `cos(w / 2)` and a delay of half a
 /// frame at every frequency), a first-order all-pass `A(z)` that supplies the fraction of a frame
-/// ([`StringTuning`]) and the gain `rho`. The loop is `P = N + l + d` frames long, `l` the loss
-/// filter's phase delay and `d` the all-pass's, both at the fundamental, so the string sounds
-/// `fs / P` exactly. Each period the fundamental keeps `rho |L(w0)|`, and harmonic `k` keeps
+/// ([`StringTuning`]) and the gain `rho`. A string with an [`Inharmonicity`] holds a cascade of
+/// first-order all-passes in the loop as well, whose phase delay `s` falls with frequency, so the
+/// upper partials sound sharp. The loop is `P = N + l + s + d` frames long, `l` the loss filter's
+/// phase delay, `s` the cascade's (zero with no stiffness) and `d` the all-pass's, all at the
+/// fundamental, so the string sounds `fs / P` exactly. Each period the fundamental keeps `rho |L(w0)|`, and harmonic `k` keeps
 /// `rho |L(k w0)|` (`rho cos(pi k f0 / fs)` for the average): the upper partials die sooner and
 /// the tone darkens as it rings. The resonance of harmonic `k` has the height
 /// `1 / (1 - rho |L(k w0)|)` when the loop is a whole number of periods at it, as the fundamental
@@ -105,6 +112,9 @@ pub struct KarplusStrong<F> {
     dynamics: FirstOrder<F>,
     dynamics_state: FirstOrderState<F>,
     loss_state: FirstOrderState<F>,
+    dispersion: Dispersion<F>,
+    /// The frames the dispersion adds to the ring of one trip.
+    spread: usize,
     allpass: AllPassFilter<F>,
     tuning: StringTuning,
     /// The loop's whole delay as a read position, the argument of the loop tap.
@@ -136,6 +146,8 @@ impl<F: Real> KarplusStrong<F> {
             dynamics: FirstOrder::IDENTITY,
             dynamics_state: FirstOrderState::default(),
             loss_state: FirstOrderState::default(),
+            dispersion: Dispersion::new(),
+            spread: 2,
             allpass: AllPassFilter::new(
                 AllPassForm::Lattice,
                 NonZeroUsize::MIN,
@@ -180,16 +192,14 @@ impl<F: Real> KarplusStrong<F> {
     /// `tutti_dsp_time_varying_delay::ModulatedDelay`.
     pub fn retarget(&mut self, controls: &KarplusStrongControls) {
         let (period, rho) = self.loop_of(controls);
+        let design = Self::design(period, controls);
         self.period = period;
         self.dynamics = controls.dynamics.filter(self.rate);
         self.stretch = controls.stretch;
         self.loss = self.stretch.filter();
-        self.tuning = StringTuning::design(
-            self.period,
-            self.stretch.phase_delay(TAU / self.period),
-            Self::SHORTEST_STEP,
-            0.0,
-        );
+        self.dispersion.retarget(design.fit.map(|f| f.coefficient));
+        self.spread = design.spread();
+        self.tuning = design.tuning;
         self.allpass.retarget(self.tuning.coefficient());
         self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
         self.rho = rho;
@@ -209,10 +219,29 @@ impl<F: Real> KarplusStrong<F> {
         (period, rho)
     }
 
+    /// The split of a loop of `period` frames at `controls`: the dispersion all-pass, then the
+    /// whole delay and the tuning all-pass that take up what the loss filter and the dispersion
+    /// leave.
+    fn design(period: f64, controls: &KarplusStrongControls) -> Design {
+        let w1 = TAU / period;
+        let stretch = controls.stretch;
+        let fit = stiffness::fit(controls.inharmonicity, period, Self::SHORTEST_STEP, |w| {
+            stretch.phase_delay(w)
+        });
+        let tuning = StringTuning::design(
+            period,
+            stretch.phase_delay(w1),
+            Self::SHORTEST_STEP,
+            fit.map_or(0.0, |f| f.delay),
+        );
+        Design { tuning, fit }
+    }
+
     /// Silences the loop. The tuning and the decay are kept.
     pub fn reset(&mut self) {
         self.line.reset();
         self.loss_state = FirstOrderState::default();
+        self.dispersion.reset();
         self.dynamics_state = FirstOrderState::default();
         self.allpass.reset();
     }
@@ -221,7 +250,9 @@ impl<F: Real> KarplusStrong<F> {
     /// answered by [`reset`](Self::reset).
     #[must_use]
     pub fn is_finite(&self) -> bool {
-        self.line.is_finite() && self.dynamics_state.get().is_finite()
+        self.line.is_finite()
+            && self.dynamics_state.get().is_finite()
+            && self.dispersion.is_finite()
     }
 
     /// Processes one frame: `x` is the excitation, which passes the dynamics low-pass and is added
@@ -232,7 +263,7 @@ impl<F: Real> KarplusStrong<F> {
         // The frame `N` steps before the one pushed now.
         let old = self.line.loop_tap(self.tap, InterpolationMode::Nearest);
         let average = self.loss.tick(&mut self.loss_state, old);
-        let y = x + self.gain * self.allpass.tick(average);
+        let y = x + self.gain * self.allpass.tick(self.dispersion.tick(average));
         self.line.push(y);
         y
     }
@@ -259,7 +290,7 @@ impl<F: Real> KarplusStrong<F> {
     /// the ring.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        Tail::Finite(echo_train_spread(self.period, 2, self.rho.get()))
+        Tail::Finite(echo_train_spread(self.period, self.spread, self.rho.get()))
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
@@ -280,7 +311,21 @@ impl<F: Real> KarplusStrong<F> {
     #[must_use]
     pub fn tail_at(&self, controls: &KarplusStrongControls) -> Tail {
         let (period, rho) = self.loop_of(controls);
-        Tail::Finite(echo_train_spread(period, 2, rho.get()))
+        let spread = Self::design(period, controls).spread();
+        Tail::Finite(echo_train_spread(period, spread, rho.get()))
+    }
+}
+
+/// A loop's split: the tuning, and the dispersion all-pass that went into it.
+struct Design {
+    tuning: StringTuning,
+    fit: Option<stiffness::Fit>,
+}
+
+impl Design {
+    /// The frames an echo spreads over in one trip: the tuning all-pass's two, and the dispersion's.
+    fn spread(&self) -> usize {
+        2 + self.fit.map_or(0, |f| f.spread)
     }
 }
 

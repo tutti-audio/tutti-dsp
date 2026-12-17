@@ -148,6 +148,12 @@ pub(crate) fn period(frequency: Hz, lowest: LowestPitch, rate: SampleRate, step:
         .max(shortest_period(step))
 }
 
+/// The phase delay, in frames, of the first-order all-pass `H(z) = (z^-1 - g) / (1 - g z^-1)` at
+/// the angular frequency `w` (in `(0, pi)`): `1 + (2 / w) atan2(g sin w, 1 - g cos w)`.
+pub(crate) fn allpass_phase_delay(g: f64, w: f64) -> f64 {
+    1.0 + 2.0 / w * <f64 as Real>::atan2(g * <f64 as Real>::sin(w), 1.0 - g * <f64 as Real>::cos(w))
+}
+
 /// The two-point average `(1 + z^-1) / 2`: the loss filter of Karplus and Strong, with the
 /// magnitude `cos(w / 2)` and a phase delay of exactly half a frame at every frequency.
 pub(crate) fn two_point_average<F: Real>() -> FirstOrder<F> {

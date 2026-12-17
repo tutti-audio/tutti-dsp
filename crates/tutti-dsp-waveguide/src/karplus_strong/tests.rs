@@ -1,5 +1,6 @@
 use super::*;
 use crate::dynamics::DynamicsBandwidth;
+use crate::stiffness::Inharmonicity;
 use crate::testing::{cents, peak, ring_frames};
 use crate::tuning::{AVERAGE_DELAY, two_point_average};
 use core::f64::consts::TAU;
@@ -648,6 +649,145 @@ fn a_non_finite_excitation_through_the_dynamics_low_pass_does_not_latch() {
     s.process(&mut bad);
     assert!(s.is_finite());
     let mut a = impulse(2_000);
+    let mut b = a.clone();
+    s.process(&mut a);
+    fresh.process(&mut b);
+    assert_eq!(a, b);
+}
+
+/// The first eight partials of a stiff string: the loop's impulse response has its spectral peaks
+/// at `f_n = n f0 sqrt(1 + B n^2)` (Smith, *Physical Audio Signal Processing*, "Stiff String"; `f0`
+/// the pitch with no stiffness, `frequency / sqrt(1 + B)`), each within 12 cents, and the
+/// fundamental, which the tuning fixes, within 0.05 cent. Without the dispersion all-pass the
+/// eighth partial of the stiffest case would be 196 cents off the harmonic.
+#[test]
+fn the_partials_of_a_stiff_string_are_n_f0_sqrt_1_plus_b_n_squared() {
+    let rate = 48_000.0;
+    for (frequency, b) in [(110.0, 4e-4), (220.0, 1e-3), (440.0, 1e-3), (220.0, 4e-3)] {
+        let mut s = string(frequency, 2.0, rate);
+        s.retarget(&KarplusStrongControls {
+            frequency: Hz::new(frequency),
+            decay: Seconds::new(2.0),
+            inharmonicity: Inharmonicity::new(b).unwrap(),
+            ..KarplusStrongControls::DEFAULT
+        });
+        let h = impulse_response(&mut s, 16_384);
+        let f0 = frequency / (1.0 + b).sqrt();
+        for n in 1..=8 {
+            let want = f64::from(n) * f0 * (1.0 + b * f64::from(n * n)).sqrt();
+            let w = TAU * want / rate;
+            let got = peak(&h, w * 0.97, w * 1.03);
+            let bound = if n == 1 { 0.05 } else { 12.0 };
+            assert!(
+                cents(got, w).abs() < bound,
+                "{frequency} Hz, B {b}, partial {n}: {} cents off {want} Hz",
+                cents(got, w)
+            );
+        }
+        if b == 4e-3 {
+            let harmonic = 8.0 * f0;
+            let stiff = 8.0 * f0 * (1.0 + b * 64.0f64).sqrt();
+            assert!(cents(stiff, harmonic) > 190.0);
+        }
+    }
+}
+
+/// A string too high for the dispersion all-pass to fit (the loop is a few frames) or squeezed by
+/// it (the cascade's delay leaves the tuning one whole frame) sounds the pitch the same string
+/// with no stiffness does (the pole's own shift is the same, and under a cent), and every frame is
+/// finite, at the largest stiffness.
+#[test]
+fn a_high_stiff_string_keeps_its_pitch_and_stays_finite() {
+    let rate = 48_000.0;
+    for frequency in [1_000.0, 2_000.0, 3_000.0, 4_000.0, 6_000.0] {
+        let sounded = |b: f64| {
+            let mut s = string(frequency, 0.3, rate);
+            s.retarget(&KarplusStrongControls {
+                frequency: Hz::new(frequency),
+                decay: Seconds::new(0.3),
+                inharmonicity: Inharmonicity::new(b).unwrap(),
+                ..KarplusStrongControls::DEFAULT
+            });
+            let h = impulse_response(&mut s, 8_192);
+            assert!(h.iter().all(|y| y.is_finite()), "{frequency} Hz, B {b}");
+            let w0 = TAU * frequency / rate;
+            cents(peak(&h, 0.98 * w0, 1.02 * w0), w0)
+        };
+        let (plain, stiff) = (sounded(0.0), sounded(0.05));
+        assert!(
+            (plain - stiff).abs() < 0.05,
+            "{frequency} Hz: {stiff} cents against {plain} with no stiffness"
+        );
+    }
+}
+
+/// A string with the largest stiffness, the strongest stretch and a dark pluck rings no longer
+/// than its tail, which is also not far past it, for the impulse, a burst and a step.
+#[test]
+fn the_tail_covers_a_stiff_stretched_string() {
+    let rate = 48_000.0;
+    for (f0, t60, weight, b) in [
+        (110.0, 0.3, 0.5, 4e-3),
+        (400.0, 0.3, 0.1, 1e-3),
+        (110.0, 0.3, 0.9, 0.05),
+    ] {
+        let controls = KarplusStrongControls {
+            frequency: Hz::new(f0),
+            decay: Seconds::new(t60),
+            stretch: DecayStretch::new(weight).unwrap(),
+            inharmonicity: Inharmonicity::new(b).unwrap(),
+            ..KarplusStrongControls::DEFAULT
+        };
+        let period = (rate / f0) as usize;
+        let stimuli: [(&str, Vec<f64>); 3] = [
+            ("impulse", impulse(1)),
+            ("noise burst", noise(2 * period, 5)),
+            ("step", vec![1.0; 2 * period]),
+        ];
+        for (name, input) in stimuli {
+            let mut s = string(f0, t60, rate);
+            let asked = s.tail_at(&controls);
+            s.retarget(&controls);
+            assert_eq!(s.tail(), asked);
+            let Tail::Finite(tail) = s.tail() else {
+                panic!("a finite tail")
+            };
+            let mut y = input.clone();
+            y.resize(input.len() + tail.get() + 20_000, 0.0);
+            s.process(&mut y);
+            let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+            let floor = TAIL_FLOOR.to_amplitude().get() * peak;
+            let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
+            assert!(
+                last < input.len() - 1 + tail.get(),
+                "{f0} Hz, S {weight}, B {b}, {name}: rings to {last}, tail {}",
+                tail.get()
+            );
+            assert!(
+                last > tail.get() / 20,
+                "{f0} Hz, S {weight}, B {b}, {name}: tail {} is far past {last}",
+                tail.get()
+            );
+        }
+    }
+}
+
+/// A non-finite frame through a string with the dispersion all-pass is found and reset away: the
+/// next block renders as from silence, because the cascade's states are reset too.
+#[test]
+fn a_non_finite_frame_in_the_dispersion_all_pass_does_not_latch() {
+    let controls = KarplusStrongControls {
+        inharmonicity: Inharmonicity::new(2e-3).unwrap(),
+        ..KarplusStrongControls::DEFAULT
+    };
+    let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    s.retarget(&controls);
+    let mut fresh = s.clone();
+    let mut bad = impulse(300);
+    bad[7] = f64::INFINITY;
+    s.process(&mut bad);
+    assert!(s.is_finite());
+    let mut a = impulse(3_000);
     let mut b = a.clone();
     s.process(&mut a);
     fresh.process(&mut b);
