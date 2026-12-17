@@ -17,6 +17,8 @@ workspace = true
 [dependencies]
 # `Samples`, `Normalized` and `ReadPosition`, and `Real`, the float math the ramp is generic over.
 tutti-units.workspace = true
+# `Law::Smootherstep`, the curve of a fade's gains.
+tutti-curve.workspace = true
 # `CosineWindow`, the taper of the windowed-sinc kernel.
 tutti-dsp-window.workspace = true
 

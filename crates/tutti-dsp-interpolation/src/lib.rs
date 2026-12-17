@@ -11,12 +11,15 @@
 //! [`lerp()`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
 //! at a fractional position. Where a type parameter `F` appears it is `f32` or `f64`.
 //!
+//! [`FadeLaw`] is the two gains of a crossfade, equal-amplitude or equal-power, after a smootherstep of
+//! the fade's position.
+//!
 //! [`WindowedSinc`] is the kernel of band-limited interpolation: a sinc low-pass tapered by a
 //! [`CosineWindow`](tutti_dsp_window::CosineWindow), evaluated at any fractional offset.
 //!
 //! Nothing here allocates, locks or waits: a ramp is read, retargeted and advanced on the audio
 //! thread, and each interpolation is a fixed number of operations. The crate is `no_std` and
-//! depends on `tutti-units` and `tutti-dsp-window`.
+//! depends on `tutti-units`, `tutti-curve` and `tutti-dsp-window`.
 //!
 //! # Examples
 //!
@@ -35,11 +38,13 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
+mod fade;
 mod hermite;
 mod lerp;
 mod ramp;
 mod windowed_sinc;
 
+pub use fade::FadeLaw;
 pub use hermite::cubic_hermite;
 pub use lerp::{Lerp, lerp};
 pub use ramp::{Ramp, RampBlock, Steps};
