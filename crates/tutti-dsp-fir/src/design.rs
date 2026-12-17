@@ -122,7 +122,7 @@ impl FirDesign {
     ///   Nyquist or the neighbouring edge's band.
     /// - [`FirError::TooLong`] when the filter would exceed `2^20` taps.
     pub fn design(&self, rate: SampleRate) -> Result<Fir, FirError> {
-        let nyquist_hz = rate.nyquist_scaled(1.0);
+        let nyquist_hz = Hz::new(rate.get() / 2.0);
         let nyquist = nyquist_hz.get();
         let transition = self.transition.get();
         let attenuation = self.attenuation.get().get();

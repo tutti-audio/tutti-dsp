@@ -134,7 +134,7 @@ impl CrossoverDesign {
             *gain = prewarp(frequency, rate).map_err(|_| CrossoverError::Frequency {
                 index,
                 frequency,
-                nyquist: rate.nyquist_scaled(1.0),
+                nyquist: Hz::new(rate.get() / 2.0),
             })?;
             if index > 0 && frequency <= frequencies[index - 1] {
                 return Err(CrossoverError::Order { index });

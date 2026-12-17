@@ -271,7 +271,7 @@ fn the_default_sweep_range_is_inside_the_band_at_every_supported_rate() {
         let rate = SampleRate::new(rate).unwrap();
         let (min, max) = (SweepRange::DEFAULT.min(), SweepRange::DEFAULT.max());
         assert!(
-            min.get() > 0.0 && max < rate.nyquist_scaled(1.0),
+            min.get() > 0.0 && max < Hz::new(rate.get() / 2.0),
             "{rate:?}"
         );
         let _ = Phaser::<f32>::new(

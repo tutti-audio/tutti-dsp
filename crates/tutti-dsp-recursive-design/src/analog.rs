@@ -166,7 +166,7 @@ pub(crate) fn design(
     mut pair: impl FnMut(usize) -> Prototype,
 ) -> Result<Sos, DesignError> {
     let g = prewarp(cutoff, rate)?;
-    let nyquist = rate.nyquist_scaled(1.0);
+    let nyquist = Hz::new(rate.get() / 2.0);
     let mut sos = Sos::new(rate);
     let n = usize::from(order.get());
     let mut push = |prototype: Prototype| {

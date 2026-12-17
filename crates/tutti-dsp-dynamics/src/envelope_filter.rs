@@ -11,7 +11,8 @@ use crate::common::CHUNK;
 use crate::error::{ControlsError, within};
 use crate::key::key_levels;
 
-/// The highest cutoff, as a fraction of Nyquist: 0.998.
+/// The highest cutoff, as a fraction of Nyquist: 0.998, which keeps the prewarped corner away from
+/// its pole at Nyquist.
 const NYQUIST_MARGIN: f64 = 0.998;
 
 /// The response of the filter an [`EnvelopeFilter`] sweeps.
@@ -168,7 +169,10 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
     /// The cutoff of `controls` for a level `level` (0 to 1), in Hz.
     fn cutoff_at(&self, controls: &EnvelopeFilterControls, level: F) -> Hz {
         let ratio = (controls.depth * level.into()).to_pitch_ratio();
-        (controls.base * ratio).clamp(Hz::new(1.0), self.rate.nyquist_scaled(NYQUIST_MARGIN))
+        (controls.base * ratio).clamp(
+            Hz::new(1.0),
+            Hz::new(self.rate.get() / 2.0 * NYQUIST_MARGIN),
+        )
     }
 
     /// The filter's design for `controls` at `level`.

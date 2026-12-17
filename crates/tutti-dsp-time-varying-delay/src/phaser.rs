@@ -118,7 +118,7 @@ impl SweepRange {
     /// type's docs).
     #[must_use]
     pub fn ceiling(rate: SampleRate) -> Hz {
-        rate.nyquist_scaled(Self::NYQUIST_FRACTION)
+        Hz::new(rate.get() / 2.0 * Self::NYQUIST_FRACTION)
     }
 
     /// The bottom: where the break frequency sits at the LFO's trough.

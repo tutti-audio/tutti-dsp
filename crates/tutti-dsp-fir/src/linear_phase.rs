@@ -127,7 +127,7 @@ impl LinearPhaseDesign {
         if !(resolution.is_finite() && resolution > 0.0) {
             return Err(FirError::NonPositiveResolution(self.resolution));
         }
-        let nyquist = rate.nyquist_scaled(1.0);
+        let nyquist = Hz::new(rate.get() / 2.0);
         if resolution >= nyquist.get() {
             return Err(FirError::ResolutionTooWide {
                 resolution: self.resolution,

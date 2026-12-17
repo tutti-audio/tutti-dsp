@@ -20,6 +20,12 @@ const SECOND: [f64; 4] = [
     0.995_288_479_127_8,
 ];
 
+/// The lowest edge of the quadrature band, as a fraction of Nyquist: 0.002.
+const BAND_FLOOR: f64 = 0.002;
+
+/// The highest edge of the quadrature band, as a fraction of Nyquist: 0.998.
+const BAND_CEILING: f64 = 0.998;
+
 /// The most the phase difference of the two chains is from 90 degrees anywhere in
 /// [`quadrature_band`]: 0.7032 degrees, rounded up to 0.01228 radians.
 pub const QUADRATURE_ERROR: Radians = Radians::new(0.012_28);
@@ -37,7 +43,11 @@ pub const QUADRATURE_ERROR: Radians = Radians::new(0.012_28);
 /// ```
 #[must_use]
 pub fn quadrature_band(rate: SampleRate) -> (Hz, Hz) {
-    (rate.nyquist_scaled(0.002), rate.nyquist_scaled(0.998))
+    let nyquist = rate.get() / 2.0;
+    (
+        Hz::new(nyquist * BAND_FLOOR),
+        Hz::new(nyquist * BAND_CEILING),
+    )
 }
 
 /// The in-phase chain of a [`PhaseSplitter`]: one frame of delay followed by four all-pass

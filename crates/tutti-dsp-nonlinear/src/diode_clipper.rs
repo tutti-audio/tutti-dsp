@@ -98,6 +98,9 @@ use crate::{NEWTON_CAP, NonFiniteControl, newton_warm, wright_omega};
 /// control grid of the stream, counted from the last reset, so the render does not depend on
 /// where blocks fall.
 const CHUNK: usize = 16;
+/// The highest cutoff, as a fraction of Nyquist: 0.8, which keeps the prewarped corner
+/// `tan(pi f / fs)` away from its pole at Nyquist.
+const CUTOFF_CEILING: f64 = 0.8;
 
 /// Thermal voltage `kT / q` at 300 K, volts.
 const THERMAL_VOLTAGE: f64 = 0.025_85;
@@ -198,7 +201,7 @@ impl DiodeClipperControls {
         NonFiniteControl::check("cutoff", self.cutoff.get())?;
         Ok(self
             .cutoff
-            .clamp(Self::MIN_CUTOFF, rate.nyquist_scaled(0.8)))
+            .clamp(Self::MIN_CUTOFF, Hz::new(rate.get() / 2.0 * CUTOFF_CEILING)))
     }
 }
 
@@ -345,11 +348,10 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let controls = DiodeClipperControls::DEFAULT;
         // The default cutoff is finite.
-        let cutoff = F::from_unit(
-            controls
-                .cutoff
-                .clamp(DiodeClipperControls::MIN_CUTOFF, rate.nyquist_scaled(0.8)),
-        );
+        let cutoff = F::from_unit(controls.cutoff.clamp(
+            DiodeClipperControls::MIN_CUTOFF,
+            Hz::new(rate.get() / 2.0 * CUTOFF_CEILING),
+        ));
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         let mut clipper = Self {
             rate,

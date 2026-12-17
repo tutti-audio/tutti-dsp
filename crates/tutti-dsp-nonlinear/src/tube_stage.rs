@@ -82,6 +82,9 @@ use crate::newton;
 /// oversampled stream, counted from the last reset, so the render does not depend on where
 /// blocks fall.
 const CHUNK: usize = 16;
+/// The highest coupling corner, as a fraction of Nyquist: 0.5, which keeps the blocker's prewarped
+/// corner away from its pole at Nyquist.
+const CORNER_CEILING: f64 = 0.5;
 
 /// Koren's amplification factor `mu` of the 12AX7.
 const MU: f64 = 100.0;
@@ -422,7 +425,7 @@ impl<F: Float + Lerp> TubeStage<F> {
         let drive = F::from_design(TubeStageControls::DEFAULT.drive.get().to_amplitude().get());
         // The corner is clamped inside `0..` the Nyquist frequency, the domain of the design, so the
         // blocker exists at every rate; the identity stands where it cannot.
-        let corner = COUPLING_CORNER.min(rate.nyquist_scaled(0.5));
+        let corner = COUPLING_CORNER.min(Hz::new(rate.get() / 2.0 * CORNER_CEILING));
         let coupling = FirstOrder::dc_blocker(corner, rate).unwrap_or(FirstOrder::IDENTITY);
         let mut stage = Self {
             triode: Triode::new(),

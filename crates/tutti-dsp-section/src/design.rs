@@ -92,7 +92,7 @@ pub const MAX_GAIN: Db = Db::new(200.0);
 /// `frequency` itself, or the refusal of one outside `(0, Nyquist)`: at 0 and at Nyquist the
 /// prewarping `tan(pi f / fs)` and the Cookbook's `sin w` leave the filter without a corner.
 fn checked(frequency: Hz, rate: SampleRate) -> Result<Hz, DesignError> {
-    let nyquist = rate.nyquist_scaled(1.0);
+    let nyquist = Hz::new(rate.get() / 2.0);
     if frequency.get() > 0.0 && frequency < nyquist {
         Ok(frequency)
     } else {

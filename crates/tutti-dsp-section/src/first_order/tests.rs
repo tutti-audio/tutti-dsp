@@ -12,7 +12,7 @@ const RATES: [SampleRate; 3] = [
 const CUTOFFS: [f64; 4] = [20.0, 440.0, 1_000.0, 8_000.0];
 
 fn nyquist(rate: SampleRate) -> Hz {
-    rate.nyquist_scaled(1.0)
+    Hz::new(rate.get() / 2.0)
 }
 
 /// Julius O. Smith's bilinear lowpass with the corner prewarped: gain 1 at DC, 0 at Nyquist and

@@ -17,7 +17,7 @@ fn q(raw: f64) -> Q {
 }
 
 fn nyquist(rate: SampleRate) -> Hz {
-    rate.nyquist_scaled(1.0)
+    Hz::new(rate.get() / 2.0)
 }
 
 fn grid(mut check: impl FnMut(Hz, Q, SampleRate)) {
