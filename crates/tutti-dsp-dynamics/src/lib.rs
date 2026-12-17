@@ -15,7 +15,9 @@
 //! **The curves.** [`CompressorCurve`] is the static curve of a compressor, the output level against
 //! the input for a threshold, a ratio and a knee (a straight line below the knee, the ratio's line
 //! above it, a parabola between), after Giannoulis, Massberg and Reiss (2012), "Digital Dynamic Range
-//! Compressor Design: A Tutorial and Analysis"; [`LimiterCurve`] is the limiter's, this crate's own.
+//! Compressor Design: A Tutorial and Analysis"; [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`] are
+//! its upward counterparts (the levels under the threshold lifted toward it, the levels over it lifted
+//! away), derived here; [`LimiterCurve`] is the limiter's, this crate's own.
 //!
 //! **The processors**, each over a [`Block`](tutti_buffers::Block) of any width with one gain linked
 //! across its channels:
@@ -93,7 +95,7 @@ mod weights;
 pub use brickwall::{Brickwall, BrickwallControls, BrickwallSignals};
 pub use common::GAIN_RAMP;
 pub use compressor::{Compressor, CompressorControls, CompressorSignals};
-pub use curve::{CompressorCurve, LimiterCurve};
+pub use curve::{CompressorCurve, LimiterCurve, UpwardCompressorCurve, UpwardExpanderCurve};
 pub use dynamic_eq::{DynamicEq, DynamicEqControls, DynamicMode};
 pub use envelope_filter::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
 pub use error::ControlsError;

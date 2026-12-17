@@ -222,3 +222,233 @@ fn the_held_figures_keep_the_gain_finite_and_under_the_ceiling() {
         ));
     }
 }
+
+fn upward_compressor(threshold: f64, ratio: f64, knee: f64) -> UpwardCompressorCurve {
+    UpwardCompressorCurve::new(
+        Db::new(threshold),
+        CompressionRatio::new(ratio),
+        Db::new(knee),
+    )
+    .unwrap()
+}
+
+fn upward_expander(threshold: f64, ratio: f64, knee: f64) -> UpwardExpanderCurve {
+    UpwardExpanderCurve::new(
+        Db::new(threshold),
+        CompressionRatio::new(ratio),
+        Db::new(knee),
+    )
+    .unwrap()
+}
+
+/// **The upward compressor's curve is the compressor's turned half a turn about `(T, T)`.** For a
+/// hard and a soft knee and ratios from 1.5 to infinity, the output at every input level is
+/// `2 T - y(2 T - x)` with `y` the downward curve written from its definition (`knee_curve`).
+#[test]
+fn the_upward_compressor_is_the_downward_curve_turned_about_the_threshold() {
+    for (t, r, w) in [
+        (-40.0, 2.0, 0.0),
+        (-40.0, 4.0, 10.0),
+        (-20.0, 1.5, 6.0),
+        (-30.0, 20.0, 12.0),
+        (-6.0, f64::INFINITY, 4.0),
+    ] {
+        let curve = upward_compressor(t, r, w);
+        for step in -1_000..=200 {
+            let x = f64::from(step) * 0.1;
+            let u = 2.0 * t - x;
+            let down = if w == 0.0 && u < t {
+                u
+            } else if w == 0.0 {
+                t + (u - t) / r
+            } else {
+                knee_curve(u, t, r, w)
+            };
+            let want = 2.0 * t - down;
+            let got = curve.output(Db::new(x)).get();
+            assert!(
+                (got - want).abs() < 1e-9,
+                "T {t} R {r} W {w} x {x}: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// Figures a reader can check by hand. At 2:1 under -40 dB with a hard knee, a signal 20 dB under
+/// comes out 10 dB under (lifted 10), 40 dB under comes out 20 under (lifted 20), and the threshold
+/// and everything over it are unchanged; at 4:1 the same 20 dB under is lifted 15. A 10 dB knee at
+/// 2:1: the lift at the threshold is `(1 - 1/2) (W/2)^2 / 2W = 0.625`, at the knee's lower edge,
+/// 5 dB under, it is `0.5 * 5 = 2.5`, and at its upper edge, 5 dB over, it is 0.
+#[test]
+fn the_upward_compressor_has_the_values_worked_by_hand() {
+    let hard = upward_compressor(-40.0, 2.0, 0.0);
+    assert_eq!(hard.output(Db::new(-60.0)), Db::new(-50.0));
+    assert_eq!(hard.lift(Db::new(-60.0)), Db::new(10.0));
+    assert_eq!(hard.lift(Db::new(-80.0)), Db::new(20.0));
+    assert_eq!(hard.lift(Db::new(-40.0)), Db::new(0.0));
+    assert_eq!(hard.output(Db::new(-10.0)), Db::new(-10.0));
+    assert_eq!(
+        upward_compressor(-40.0, 4.0, 0.0).lift(Db::new(-60.0)),
+        Db::new(15.0)
+    );
+    let soft = upward_compressor(-40.0, 2.0, 10.0);
+    assert!((soft.lift(Db::new(-40.0)).get() - 0.625).abs() < 1e-12);
+    assert!((soft.lift(Db::new(-45.0)).get() - 2.5).abs() < 1e-12);
+    assert_eq!(soft.lift(Db::new(-35.0)), Db::new(0.0));
+    // An infinite ratio lifts every level under the threshold to it.
+    let wall = upward_compressor(-40.0, f64::INFINITY, 0.0);
+    assert_eq!(wall.output(Db::new(-90.0)), Db::new(-40.0));
+}
+
+/// The upward compressor's lift never falls as the level falls, and its output never falls as the
+/// level rises (so it never reverses an order of levels).
+#[test]
+fn the_upward_compressor_lifts_more_the_lower_the_level_and_keeps_the_order() {
+    let curve = upward_compressor(-30.0, 3.0, 8.0);
+    let mut last_lift = 0.0;
+    let mut last_out = f64::NEG_INFINITY;
+    for step in 0..2_000 {
+        let x = 20.0 - f64::from(step) * 0.1; // falling
+        let lift = curve.lift(Db::new(x)).get();
+        assert!(lift >= last_lift - 1e-12, "{x}");
+        last_lift = lift;
+        let out = curve.output(Db::new(x)).get();
+        assert!(
+            last_out == f64::NEG_INFINITY || out <= last_out + 1e-12,
+            "{x}"
+        );
+        last_out = out;
+    }
+}
+
+/// **The upward expander's curve** is `x` under the knee, `T + R (x - T)` over it and the quadratic
+/// between, written from its definition: the quadratic leaves `y = x` at `x0 = T - W/2` with slope 1
+/// and its slope rises to `R` over the width `W`, so `y'' = (R - 1) / W` and
+/// `y = x + (R - 1) (x - x0)^2 / 2W`; at the upper edge that is `T + R W / 2`, the line there.
+#[test]
+fn the_upward_expander_is_its_defined_curve() {
+    for (t, r, w) in [
+        (-30.0, 2.0, 0.0),
+        (-30.0, 3.0, 10.0),
+        (-20.0, 1.5, 6.0),
+        (-40.0, 8.0, 12.0),
+    ] {
+        let curve = upward_expander(t, r, w);
+        for step in -1_000..=200 {
+            let x = f64::from(step) * 0.1;
+            let want = if w == 0.0 {
+                if x < t { x } else { t + r * (x - t) }
+            } else {
+                let x0 = t - w / 2.0;
+                if x < x0 {
+                    x
+                } else if x <= x0 + w {
+                    x + (r - 1.0) * (x - x0).powi(2) / (2.0 * w)
+                } else {
+                    t + r * (x - t)
+                }
+            };
+            let got = curve.output(Db::new(x)).get();
+            assert!(
+                (got - want).abs() < 1e-9,
+                "T {t} R {r} W {w} x {x}: {got} against {want}"
+            );
+        }
+    }
+}
+
+/// Figures by hand: at 2:1 over -30 dB with a hard knee a signal 10 dB over comes out 20 over
+/// (lifted 10), 20 over comes out 40 over (lifted 20), and everything under the threshold is
+/// unchanged; at 3:1 the 10 dB over is lifted 20. A 10 dB knee at 3:1: the lift at the threshold is
+/// `(3 - 1) (W/2)^2 / 2W = 2.5` and at the knee's upper edge, 5 dB over, it is `2 * 5 = 10`.
+#[test]
+fn the_upward_expander_has_the_values_worked_by_hand() {
+    let hard = upward_expander(-30.0, 2.0, 0.0);
+    assert_eq!(hard.output(Db::new(-20.0)), Db::new(-10.0));
+    assert_eq!(hard.lift(Db::new(-20.0)), Db::new(10.0));
+    assert_eq!(hard.lift(Db::new(-10.0)), Db::new(20.0));
+    assert_eq!(hard.lift(Db::new(-30.0)), Db::new(0.0));
+    assert_eq!(hard.output(Db::new(-60.0)), Db::new(-60.0));
+    assert_eq!(
+        upward_expander(-30.0, 3.0, 0.0).lift(Db::new(-20.0)),
+        Db::new(20.0)
+    );
+    let soft = upward_expander(-30.0, 3.0, 10.0);
+    assert!((soft.lift(Db::new(-30.0)).get() - 2.5).abs() < 1e-12);
+    assert!((soft.lift(Db::new(-25.0)).get() - 10.0).abs() < 1e-12);
+    assert_eq!(soft.lift(Db::new(-35.0)), Db::new(0.0));
+}
+
+/// A ratio of 1 lifts nothing in either, and a level that is not finite is left as it is.
+#[test]
+fn a_unit_ratio_lifts_nothing_and_a_level_that_is_not_finite_is_left_alone() {
+    for x in [-90.0, -40.0, -10.0, 12.0] {
+        assert_eq!(
+            upward_compressor(-30.0, 1.0, 6.0).lift(Db::new(x)),
+            Db::new(0.0)
+        );
+        assert_eq!(
+            upward_expander(-30.0, 1.0, 6.0).lift(Db::new(x)),
+            Db::new(0.0)
+        );
+    }
+    for x in [f64::NEG_INFINITY, f64::INFINITY] {
+        for out in [
+            upward_compressor(-30.0, 4.0, 0.0).output(Db::new(x)),
+            upward_expander(-30.0, 4.0, 0.0).output(Db::new(x)),
+            upward_expander(-30.0, 1.0, 0.0).output(Db::new(x)),
+        ] {
+            assert_eq!(out, Db::new(x));
+        }
+    }
+}
+
+/// The controls of the curves are refused by name where they cannot make one: a ratio under 1, a
+/// knee outside 0 to 400 dB, what is not a number, and for the expander an infinite ratio.
+#[test]
+fn the_upward_curves_refuse_what_cannot_make_a_curve() {
+    let comp = |t: f64, r: f64, w: f64| {
+        UpwardCompressorCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w)).map(|_| ())
+    };
+    let exp = |t: f64, r: f64, w: f64| {
+        UpwardExpanderCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w)).map(|_| ())
+    };
+    assert!(comp(-20.0, f64::INFINITY, 0.0).is_ok());
+    assert!(matches!(
+        exp(-20.0, f64::INFINITY, 0.0),
+        Err(ControlsError::NotFinite {
+            control: "ratio",
+            ..
+        })
+    ));
+    for make in [comp, exp] {
+        assert!(matches!(
+            make(-20.0, 0.5, 0.0),
+            Err(ControlsError::OutOfRange {
+                control: "ratio",
+                ..
+            })
+        ));
+        assert!(matches!(
+            make(-20.0, 2.0, 401.0),
+            Err(ControlsError::OutOfRange {
+                control: "knee",
+                ..
+            })
+        ));
+        assert!(matches!(
+            make(f64::NAN, 2.0, 0.0),
+            Err(ControlsError::NotFinite {
+                control: "threshold",
+                ..
+            })
+        ));
+        assert!(matches!(
+            make(-20.0, f64::NAN, 0.0),
+            Err(ControlsError::NotFinite {
+                control: "ratio",
+                ..
+            })
+        ));
+    }
+}
