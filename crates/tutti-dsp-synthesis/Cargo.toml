@@ -3,7 +3,7 @@ name = "tutti-dsp-synthesis"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Sound synthesis: additive bank, FM voices, granular engine, multi-stage envelope and, with the fft feature, a band-limited wavetable oscillator"
+description = "Sound synthesis: additive bank, modal bank, FM voices, granular engine, multi-stage envelope and, with the fft feature, a band-limited wavetable oscillator"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -36,6 +36,10 @@ tutti-dsp-noise.workspace = true
 tutti-dsp-oscillator.workspace = true
 # `Window`, the shape of a grain.
 tutti-dsp-window.workspace = true
+# `Filter`, `Parallel` and `SecondOrder`: the modal bank is a parallel sum of two-pole sections.
+tutti-dsp-section.workspace = true
+# `TAIL_FLOOR`, the level the modal bank's tail is measured to.
+tutti-dsp-lti.workspace = true
 # `cubic_hermite` and `lerp`, the reads of a wavetable and of a grain's source and window.
 tutti-dsp-interpolation.workspace = true
 # `Oversampler`, which runs the operators of an FM voice at a multiple of the rate.

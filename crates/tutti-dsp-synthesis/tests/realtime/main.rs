@@ -11,5 +11,6 @@ mod additive;
 mod envelope;
 mod fm;
 mod granular;
+mod modal;
 #[cfg(feature = "fft")]
 mod wavetable;

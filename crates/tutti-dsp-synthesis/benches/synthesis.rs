@@ -1,4 +1,5 @@
-//! The per-sample cost of each synthesizer: one block of 512 frames of a bank of 64 partials, an
+//! The per-sample cost of each synthesizer: one block of 512 frames of a bank of 64 partials, a modal
+//! bank of 8 and of 64 modes, an
 //! FM voice of three operators at each oversampling factor, a wavetable oscillator (with the `fft`
 //! feature), a cloud of 32 grains, and the envelope's per-block advance.
 
@@ -6,15 +7,15 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use tutti_buffers::{ChannelCount, MaxBlock, PlanesBuf, PlanesMut};
+use tutti_buffers::{Block, ChannelCount, MaxBlock, Planes, PlanesBuf, PlanesMut};
 use tutti_dsp_fir::{Oversampling, OversamplingFactor};
 use tutti_dsp_synthesis::{
     AdditiveBank, AdditiveControls, Algorithm, Envelope, EnvelopeDesign, EnvelopeStages,
-    FmControls, FmPatch, GrainSettings, GrainSource, Granular, MaxGrains, OperatorCount, Partial,
-    Partials,
+    FmControls, FmPatch, GrainSettings, GrainSource, Granular, MaxGrains, ModalBank, Mode, Modes,
+    OperatorCount, Partial, Partials,
 };
 use tutti_units::{
-    Amplitude, FrequencyRatio, Hz, ModulationIndex, Normalized, SampleRate, Samples, Seconds,
+    Amplitude, FrequencyRatio, Gain, Hz, ModulationIndex, Normalized, SampleRate, Samples, Seconds,
 };
 
 const FRAMES: usize = 512;
@@ -140,5 +141,32 @@ fn envelope(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, additive, fm, wavetable, granular, envelope);
+fn modal(c: &mut Criterion) {
+    let mut group = c.benchmark_group("modal_512_frames");
+    for count in [8usize, 64] {
+        let modes: Vec<Mode> = (1..=count)
+            .map(|k| Mode::new(Hz::new(110.0 * k as f64), Seconds::new(0.5), Gain::UNITY))
+            .collect();
+        let mut bank = ModalBank::<f32>::new(
+            &Modes::try_from(&modes[..]).unwrap(),
+            ChannelCount::MONO,
+            RATE,
+        );
+        let input = [0.0f32; FRAMES];
+        let mut output = [0.0f32; FRAMES];
+        group.bench_function(format!("{count}_modes_f32"), |b| {
+            b.iter(|| {
+                let mut block = Block::new(
+                    Planes::new(&input, ChannelCount::MONO).unwrap(),
+                    PlanesMut::new(black_box(&mut output), ChannelCount::MONO).unwrap(),
+                )
+                .unwrap();
+                bank.process(&mut block).unwrap();
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, additive, modal, fm, wavetable, granular, envelope);
 criterion_main!(benches);

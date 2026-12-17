@@ -1,0 +1,314 @@
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, decay_time, dtft_magnitude, impulse, noise, render, schroeder_curve,
+};
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+
+use super::*;
+
+const RATE: SampleRate = SampleRate::HZ_48000;
+
+fn mode(frequency: f64, decay: f64, gain: f64) -> Mode {
+    Mode::new(Hz::new(frequency), Seconds::new(decay), Gain::new(gain))
+}
+
+fn modes(of: &[Mode]) -> Modes {
+    Modes::try_from(of).unwrap()
+}
+
+fn bank<F: Float + Lerp>(of: &[Mode]) -> ModalBank<F> {
+    ModalBank::new(&modes(of), ChannelCount::MONO, RATE)
+}
+
+/// The response of `bank` to a unit impulse, `frames` long, in blocks of `cut`.
+fn strike<F: Float + Lerp>(bank: &mut ModalBank<F>, frames: usize, cut: usize) -> Vec<F> {
+    render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &impulse::<F>(frames),
+        cut,
+        |_, block| bank.process(block).unwrap(),
+    )
+}
+
+fn worst(got: &[f64], want: &[f64]) -> f64 {
+    got.iter()
+        .zip(want)
+        .map(|(g, w)| (g - w).abs())
+        .fold(0.0, f64::max)
+}
+
+/// The sampled damped sinusoid `g r^n sin(w n)` with `r = 10^(-3 / (T60 fs))`: the figure a mode
+/// is defined by (Smith, *Physical Audio Signal Processing*, "Modal Expansion"), here from the
+/// frequency and the T60 alone.
+fn damped_sinusoid(m: Mode, frames: usize) -> Vec<f64> {
+    let w = std::f64::consts::TAU * m.frequency.get() / RATE.get();
+    let r = 10f64.powf(-3.0 / (m.decay.get() * RATE.get()));
+    (0..frames)
+        .map(|n| m.gain.get() * r.powi(n as i32) * (w * n as f64).sin())
+        .collect()
+}
+
+/// **A mode's impulse response is the sampled damped sinusoid of its frequency and T60.** A mode
+/// at 1234 Hz with a T60 of 0.3 s and a gain of 0.7, over 20 000 frames, matches
+/// `g 10^(-3 n / (T60 fs)) sin(2 pi f n / fs)` to the round-off of the recursion. A wrong decay
+/// or a frequency off by a semitone is orders of magnitude over the tolerance.
+#[test]
+fn a_mode_rings_the_sampled_damped_sinusoid() {
+    let m = mode(1_234.0, 0.3, 0.7);
+    let got = strike(&mut bank::<f64>(&[m]), 20_000, 20_000);
+    assert!(worst(&got, &damped_sinusoid(m, 20_000)) < 1e-12);
+}
+
+/// The same figure in `f32`, to the single float's precision.
+#[test]
+fn an_f32_mode_rings_the_same_sinusoid() {
+    let m = mode(2_000.0, 0.1, 1.0);
+    let got: Vec<f64> = strike(&mut bank::<f32>(&[m]), 4_800, 4_800)
+        .iter()
+        .map(|&y| f64::from(y))
+        .collect();
+    assert!(worst(&got, &damped_sinusoid(m, 4_800)) < 1e-4);
+}
+
+/// **The decay is the T60.** The energy of the response falls by 60 dB per T60: Schroeder's
+/// backward integral of a damped sinusoid, read between -5 and -35 dB, gives back the T60 within
+/// 1% for three decays.
+#[test]
+fn the_energy_falls_sixty_db_in_the_decay() {
+    for t60 in [0.05, 0.4, 1.5] {
+        let got = strike(&mut bank::<f64>(&[mode(800.0, t60, 1.0)]), 192_000, 192_000);
+        let curve = schroeder_curve(&got);
+        let measured = decay_time(&curve, RATE, Db::new(-5.0), Db::new(-35.0)).unwrap();
+        assert!((measured / t60 - 1.0).abs() < 0.01, "{t60}: {measured}");
+    }
+}
+
+/// **The frequency is the mode's.** The magnitude of the response's transform peaks at the mode's
+/// frequency: it is above its value a tenth of a percent to either side, and ten times the value
+/// an octave away.
+#[test]
+fn the_response_peaks_at_the_frequency() {
+    let f = 3_000.0;
+    let got = strike(&mut bank::<f64>(&[mode(f, 0.5, 1.0)]), 48_000, 48_000);
+    let at = |hz: f64| dtft_magnitude(&got, std::f64::consts::TAU * hz / RATE.get());
+    let peak = at(f);
+    assert!(peak > at(f * 1.001) && peak > at(f * 0.999), "{peak}");
+    assert!(peak > 10.0 * at(f * 2.0) && peak > 10.0 * at(f * 0.5));
+}
+
+/// The bank is the sum of its modes: three modes ring the sum of the three single-mode banks, each
+/// at its own gain (a negative one inverts).
+#[test]
+fn modes_add() {
+    let all = [
+        mode(300.0, 0.4, 1.0),
+        mode(777.0, 0.2, -0.5),
+        mode(2_500.0, 0.1, 0.25),
+    ];
+    let got = strike(&mut bank::<f64>(&all), 9_600, 9_600);
+    let mut want = vec![0.0; 9_600];
+    for m in all {
+        let single = strike(&mut bank::<f64>(&[m]), 9_600, 9_600);
+        for (w, s) in want.iter_mut().zip(single) {
+            *w += s;
+        }
+    }
+    assert!(worst(&got, &want) < 1e-12);
+}
+
+/// The controls name the first mode and the others keep their ratios: asking for twice the first
+/// mode's frequency and half its decay rings what a bank built with every frequency doubled and
+/// every decay halved rings. A control that is not a positive number leaves the modes as
+/// configured.
+#[test]
+fn the_controls_move_every_mode_by_the_first_ones_ratio() {
+    let configured = [mode(300.0, 0.4, 1.0), mode(777.0, 0.2, 0.5)];
+    let mut moved = bank::<f64>(&configured);
+    moved.retarget(&ModalControls {
+        frequency: Hz::new(600.0),
+        decay: Seconds::new(0.2),
+    });
+    moved.jump_to_target();
+    let got = strike(&mut moved, 9_600, 9_600);
+    let twice = [mode(600.0, 0.2, 1.0), mode(1_554.0, 0.1, 0.5)];
+    let want = strike(&mut bank::<f64>(&twice), 9_600, 9_600);
+    assert!(worst(&got, &want) < 1e-12);
+
+    let mut same = bank::<f64>(&configured);
+    same.retarget(&ModalControls {
+        frequency: Hz::new(f64::NAN),
+        decay: Seconds::new(-1.0),
+    });
+    same.jump_to_target();
+    let got = strike(&mut same, 2_000, 2_000);
+    assert_eq!(got, strike(&mut bank::<f64>(&configured), 2_000, 2_000));
+}
+
+/// A mode that is at or above the Nyquist frequency, at 0 Hz, not finite, with no decay, or with a
+/// gain that is not finite is silent, and the others still ring.
+#[test]
+fn a_mode_that_cannot_ring_is_silent() {
+    let good = mode(1_000.0, 0.2, 1.0);
+    let alone = strike(&mut bank::<f64>(&[good]), 4_800, 4_800);
+    for bad in [
+        mode(24_000.0, 0.2, 1.0),
+        mode(30_000.0, 0.2, 1.0),
+        mode(0.0, 0.2, 1.0),
+        mode(f64::NAN, 0.2, 1.0),
+        mode(500.0, 0.0, 1.0),
+        mode(500.0, f64::NAN, 1.0),
+        mode(500.0, 0.2, f64::INFINITY),
+    ] {
+        let with = strike(&mut bank::<f64>(&[good, bad]), 4_800, 4_800);
+        assert_eq!(with, alone, "{bad:?}");
+    }
+}
+
+/// A decay so long its radius rounds to 1 stays finite and bounded, and an infinite decay too.
+#[test]
+fn a_decay_of_a_million_years_does_not_blow_up() {
+    for decay in [3.0e13, f64::INFINITY] {
+        let got = strike(&mut bank::<f64>(&[mode(500.0, decay, 1.0)]), 48_000, 48_000);
+        assert!(
+            got.iter().all(|y| y.is_finite() && y.abs() < 2.0),
+            "{decay}"
+        );
+    }
+}
+
+/// The tail covers the ring-out: after the impulse and the reported tail the response is under
+/// the tail floor of its own peak; and it is the slowest mode's, so a faster mode beside the
+/// slowest changes nothing.
+#[test]
+fn the_tail_is_the_slowest_modes_and_covers_the_ring_out() {
+    let slow = mode(700.0, 0.8, 0.6);
+    let fast = mode(1_900.0, 0.05, 0.4);
+    let mut both = bank::<f32>(&[slow, fast]);
+    assert_eq!(both.tail(), bank::<f32>(&[slow]).tail());
+    let Tail::Finite(frames) = both.tail() else {
+        panic!("finite")
+    };
+    let out = strike(&mut both, 120_000, 4_800);
+    assert_tail_covers("modal", 1, frames.get(), TAIL_FLOOR, &[&out]);
+    // It errs long (the section allows for a repeated pole), but not by more than three T60.
+    assert!(frames.get() > (0.8 * 48_000.0) as usize, "{frames:?}");
+    assert!(frames.get() < (3.0 * 0.8 * 48_000.0) as usize, "{frames:?}");
+}
+
+/// A bank whose gains sum over 1 reports a longer tail than one of unit gain: the floor is
+/// lowered by the sum.
+#[test]
+fn gains_over_one_lengthen_the_tail() {
+    let unit = bank::<f64>(&[mode(700.0, 0.5, 1.0)]).tail();
+    let loud = bank::<f64>(&[mode(700.0, 0.5, 1.0), mode(710.0, 0.1, 99.0)]).tail();
+    let (Tail::Finite(unit), Tail::Finite(loud)) = (unit, loud) else {
+        panic!("finite")
+    };
+    assert!(loud > unit, "{loud:?} {unit:?}");
+}
+
+/// Any cut of the stream into blocks renders the same bits, with a retarget in flight.
+#[test]
+fn the_output_does_not_depend_on_the_blocks() {
+    let configured = [mode(300.0, 0.4, 1.0), mode(777.0, 0.2, 0.5)];
+    let input = noise(6_000, 5);
+    let run = |cut: usize| {
+        let mut b = bank::<f64>(&configured);
+        b.retarget(&ModalControls {
+            frequency: Hz::new(450.0),
+            decay: Seconds::new(0.3),
+        });
+        render(
+            ChannelCount::MONO,
+            ChannelCount::MONO,
+            &input,
+            cut,
+            |_, block| b.process(block).unwrap(),
+        )
+    };
+    let whole = run(6_000);
+    for cut in [1, 7, 64, 1_000] {
+        assert_eq!(run(cut), whole, "cut {cut}");
+    }
+}
+
+/// A NaN in the input does not latch: after one at frame 100 in a block, the next block is a fresh
+/// bank's.
+#[test]
+fn a_non_finite_input_does_not_latch() {
+    let configured = [mode(300.0, 0.4, 1.0), mode(777.0, 0.2, 0.5)];
+    let mut b = bank::<f32>(&configured);
+    let mut input = vec![0.0f32; 256];
+    input[100] = f32::NAN;
+    let poisoned = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &input,
+        256,
+        |_, block| b.process(block).unwrap(),
+    );
+    assert!(poisoned[100..].iter().any(|y| y.is_nan()));
+    let after = strike(&mut b, 256, 256);
+    assert_eq!(after, strike(&mut bank::<f32>(&configured), 256, 256));
+}
+
+/// `reset` silences the ring and keeps the design.
+#[test]
+fn reset_silences_the_ring() {
+    let mut b = bank::<f64>(&[mode(500.0, 1.0, 1.0)]);
+    let first = strike(&mut b, 1_000, 1_000);
+    b.reset();
+    assert_eq!(strike(&mut b, 1_000, 1_000), first);
+}
+
+/// Each channel is its own bank, and a block of another width is refused.
+#[test]
+fn the_width_is_checked_and_channels_do_not_mix() {
+    let m = mode(900.0, 0.2, 1.0);
+    let mut stereo = ModalBank::<f64>::new(&modes(&[m]), ChannelCount::STEREO, RATE);
+    assert_eq!(stereo.width(), ChannelCount::STEREO);
+    let mut input = vec![0.0; 2 * 512];
+    input[0] = 1.0; // the left channel only
+    let out = render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &input,
+        512,
+        |_, block| stereo.process(block).unwrap(),
+    );
+    let alone = strike(&mut bank::<f64>(&[m]), 512, 512);
+    assert_eq!(&out[..512], &alone[..]);
+    assert!(out[512..].iter().all(|&y| y == 0.0));
+
+    let mut mono = bank::<f64>(&[m]);
+    let input = vec![0.0; 2 * 8];
+    let mut output = vec![0.0; 2 * 8];
+    let mut block = Block::new(
+        Planes::new(&input, ChannelCount::STEREO).unwrap(),
+        PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+    )
+    .unwrap();
+    assert!(mono.process(&mut block).is_err());
+}
+
+/// A table holds 1 to 64 modes: none, or 65, is refused with the count; the count is
+/// range-checked.
+#[test]
+fn the_table_holds_one_to_sixty_four_modes() {
+    let m = mode(100.0, 0.1, 1.0);
+    assert_eq!(Modes::try_from(&[][..]), Err(OutOfRange(0)));
+    assert_eq!(Modes::try_from(&[m; 65][..]), Err(OutOfRange(65)));
+    assert_eq!(
+        Modes::try_from(&[m; 64][..]).unwrap().count(),
+        ModeCount::MAX
+    );
+    assert_eq!(Modes::try_from(&[m; 3][..]).unwrap().count().get(), 3);
+    assert_eq!(MAX_MODES, 64);
+    check_range_contract(&RangeContract {
+        new: ModeCount::new,
+        get: ModeCount::get,
+        valid: &[1, 2, 63, 64],
+        invalid: &[0, 65, u8::MAX],
+    });
+}

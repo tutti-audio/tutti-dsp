@@ -4,6 +4,9 @@
 //! - [`AdditiveBank`] is additive synthesis (Julius O. Smith, *Spectral Audio Signal Processing*,
 //!   "Additive Synthesis"): [`Partial`]s, each a sine at a ratio of the played frequency and at an
 //!   amplitude, in [`Partials`]. Its spectrum holds exactly those partials, none above the Nyquist.
+//! - [`ModalBank`] is modal synthesis (Julius O. Smith, *Physical Audio Signal Processing*, "Modal
+//!   Expansion"): a struck body as [`Modes`], each a damped sinusoid at a frequency, a decay and a
+//!   gain, rung by the input.
 //! - [`FmVoice`] is frequency (phase) modulation (Chowning 1973; SASP, "Frequency Modulation (FM) Synthesis"): an
 //!   [`FmPatch`] of operators ([`OperatorSpec`]) wired by an [`Algorithm`], run at a multiple of the
 //!   rate through the half-band oversampler of `tutti-dsp-fir`.
@@ -75,6 +78,7 @@ mod additive;
 mod envelope;
 mod fm;
 mod granular;
+mod modal;
 #[cfg(feature = "fft")]
 mod wavetable;
 
@@ -88,6 +92,7 @@ pub use fm::{
     OperatorCount, OperatorFrequency, OperatorSpec, Route,
 };
 pub use granular::{GrainScheduler, GrainSettings, GrainSource, GrainStart, Granular, MaxGrains};
+pub use modal::{MAX_MODES, ModalBank, ModalControls, Mode, ModeCount, Modes};
 #[cfg(feature = "fft")]
 pub use wavetable::{TableSize, Wavetable, WavetableError, WavetableOscillator, WavetableStep};
 
