@@ -85,7 +85,7 @@ pub struct FoldLoad(f64);
 
 /// The transfer function of the Lockhart wavefolder at a load: the module's output in volts for an
 /// input in volts, `f(x) = alpha x - sgn(x) eta V_T omega(ln Delta + beta |x|)` (Esqueda, Pöntynen,
-/// Parker and Bilbao 2017; the module's [documentation](self) derives its parts).
+/// Parker and Bilbao 2017; the module documentation derives its parts).
 ///
 /// It is odd, passes small signals with the gain `alpha = 2 R_L / R` and folds the signal back from
 /// about 0.3 V.
