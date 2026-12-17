@@ -16,8 +16,8 @@ fn fft_tolerance(n: usize) -> f64 {
     16.0 * n as f64 * f64::EPSILON
 }
 
-fn table(frames: &[Vec<f64>]) -> Arc<Wavetable<f64>> {
-    let views: Vec<&[f64]> = frames.iter().map(Vec::as_slice).collect();
+fn table(waveforms: &[Vec<f64>]) -> Arc<Wavetable<f64>> {
+    let views: Vec<&[f64]> = waveforms.iter().map(Vec::as_slice).collect();
     Arc::new(Wavetable::new(&views).expect("a table"))
 }
 
@@ -25,7 +25,7 @@ fn at(position: f64) -> Normalized {
     Normalized::new(position).unwrap()
 }
 
-/// A frame of harmonics `1..=10` with random amplitudes and phases.
+/// A waveform of harmonics `1..=10` with random amplitudes and phases.
 fn few_harmonics(n: usize, seed: u64) -> Vec<f64> {
     let draws = noise(20, seed);
     let parts: Vec<(f64, f64)> = (0..10)
@@ -56,18 +56,18 @@ fn play(table: &Arc<Wavetable<f64>>, hz: f64, position: f64, len: usize) -> Vec<
     (0..len).map(|_| osc.tick(step)).collect()
 }
 
-/// **Level `j` is its frame with the DFT bins above `K_j = N / 2^(j+2)` zeroed**: those bins
-/// are zero to the FFT's round-off, and the bins up to `K_j` are the frame's own.
+/// **Level `j` is its waveform with the DFT bins above `K_j = N / 2^(j+2)` zeroed**: those bins
+/// are zero to the FFT's round-off, and the bins up to `K_j` are the waveform's own.
 #[test]
 fn each_level_has_no_energy_above_its_harmonic_limit_and_keeps_the_rest() {
     let n = 256;
-    let frame = noise(n, 7);
-    let t = table(std::slice::from_ref(&frame));
-    assert_eq!(t.levels(), 7);
-    let original = spectrum(&frame);
-    for level in 0..t.levels() {
+    let waveform = noise(n, 7);
+    let t = table(std::slice::from_ref(&waveform));
+    assert_eq!(t.mip_levels(), 7);
+    let original = spectrum(&waveform);
+    for level in 0..t.mip_levels() {
         assert_eq!(t.harmonics(level), Some(n >> (level + 2)));
-        let bins = spectrum(t.level(0, level).unwrap());
+        let bins = spectrum(t.mip(0, level).unwrap());
         for (k, (b, o)) in bins.iter().zip(&original).enumerate() {
             let want = if k <= t.harmonics(level).unwrap() {
                 *o
@@ -80,8 +80,8 @@ fn each_level_has_no_energy_above_its_harmonic_limit_and_keeps_the_rest() {
             );
         }
     }
-    assert_eq!(t.harmonics(t.levels() - 1), Some(1));
-    assert_eq!(t.harmonics(t.levels()), None);
+    assert_eq!(t.harmonics(t.mip_levels() - 1), Some(1));
+    assert_eq!(t.harmonics(t.mip_levels()), None);
 }
 
 /// **A level is alias-free where it is played**: `K_m f <= fs / 2` for the lower level `m` of
@@ -96,7 +96,7 @@ fn a_level_is_never_played_above_its_alias_free_limit() {
     let mut f = 1.0;
     while f <= RATE.get() / 2.0 {
         let step = WavetableStep::new(&t, Hz::new(f), RATE, at(0.0));
-        let (m, w) = step.level();
+        let (m, w) = step.mip();
         assert!((0.0..=1.0).contains(&w), "weight at {f} Hz");
         assert!(
             t.harmonics(m).unwrap() as f64 * f <= RATE.get() / 2.0 * (1.0 + 1e-12),
@@ -104,23 +104,23 @@ fn a_level_is_never_played_above_its_alias_free_limit() {
         );
         f *= 1.013;
     }
-    for m in 1..t.levels() - 1 {
+    for m in 1..t.mip_levels() - 1 {
         let (lo, w) = WavetableStep::new(
             &t,
             Hz::new(limit(m - 1) * core::f64::consts::SQRT_2),
             RATE,
             at(0.0),
         )
-        .level();
+        .mip();
         assert_eq!(lo, m);
         assert!((w - 0.5).abs() < 1e-12, "weight {w}");
-        let (lo, w) = WavetableStep::new(&t, Hz::new(limit(m)), RATE, at(0.0)).level();
+        let (lo, w) = WavetableStep::new(&t, Hz::new(limit(m)), RATE, at(0.0)).mip();
         assert_eq!((lo, w), (m, 1.0));
     }
-    let (lo, w) = WavetableStep::new(&t, Hz::new(limit(0) / 2.0), RATE, at(0.0)).level();
+    let (lo, w) = WavetableStep::new(&t, Hz::new(limit(0) / 2.0), RATE, at(0.0)).mip();
     assert_eq!((lo, w), (0, 0.0));
-    let top = t.levels() - 1;
-    let (lo, w) = WavetableStep::new(&t, Hz::new(RATE.get() / 2.0), RATE, at(0.0)).level();
+    let top = t.mip_levels() - 1;
+    let (lo, w) = WavetableStep::new(&t, Hz::new(RATE.get() / 2.0), RATE, at(0.0)).mip();
     assert_eq!((lo, w), (top, 0.0));
 }
 
@@ -131,10 +131,10 @@ fn a_level_is_never_played_above_its_alias_free_limit() {
 #[test]
 fn a_sine_table_played_at_f_is_a_sine_at_f_within_the_interpolation_bound() {
     let n = 2048;
-    let frame: Vec<f64> = (0..n)
+    let waveform: Vec<f64> = (0..n)
         .map(|i| Real::sin(TAU * i as f64 / n as f64))
         .collect();
-    let t = table(&[frame]);
+    let t = table(&[waveform]);
     let bound = t.interpolation_error(1) + fft_tolerance(n);
     for hz in [40.0, 997.0, 5_000.0, 17_000.0] {
         let y = play(&t, hz, 0.0, 4_800);
@@ -175,48 +175,48 @@ fn a_saw_table_near_nyquist_has_no_partial_beyond_the_interpolation_bound() {
     assert!(peak > 0.5, "the fundamental sounds: {peak}");
 }
 
-/// **The frame position at a frame's centre plays that frame**, and half way between two it
+/// **The waveform position at a waveform's centre plays that waveform**, and half way between two it
 /// plays their mean: at `fs / N` the phase steps one table sample, level 0 plays alone (a
-/// frame of harmonics up to 10 is level 0's own), and each output is the frame's sample.
+/// waveform of harmonics up to 10 is level 0's own), and each output is the waveform's sample.
 #[test]
-fn the_frame_position_at_a_frame_centre_plays_that_frame_exactly() {
+fn the_waveform_position_at_a_waveform_centre_plays_that_frame_exactly() {
     let n = 256;
-    let frames: Vec<Vec<f64>> = (0..3).map(|s| few_harmonics(n, 100 + s)).collect();
+    let waveforms: Vec<Vec<f64>> = (0..3).map(|s| few_harmonics(n, 100 + s)).collect();
     assert!(
-        frames[0]
+        waveforms[0]
             .iter()
-            .zip(&frames[1])
+            .zip(&waveforms[1])
             .any(|(a, b)| (a - b).abs() > 0.1),
-        "the frames differ"
+        "the waveforms differ"
     );
-    let t = table(&frames);
+    let t = table(&waveforms);
     let hz = RATE.get() / n as f64;
     let tolerance = fft_tolerance(n);
-    for (position, frame) in [(0.0, 0), (0.5, 1), (1.0, 2)] {
+    for (position, waveform) in [(0.0, 0), (0.5, 1), (1.0, 2)] {
         let y = play(&t, hz, position, 2 * n);
         for (i, &v) in y.iter().enumerate() {
             assert!(
-                (v - frames[frame][i % n]).abs() <= tolerance,
-                "frame {frame}, sample {i}"
+                (v - waveforms[waveform][i % n]).abs() <= tolerance,
+                "waveform {waveform}, sample {i}"
             );
         }
     }
     let y = play(&t, hz, 0.25, n);
     for (i, &v) in y.iter().enumerate() {
-        let mean = 0.5 * (frames[0][i] + frames[1][i]);
+        let mean = 0.5 * (waveforms[0][i] + waveforms[1][i]);
         assert!((v - mean).abs() <= tolerance, "sample {i}");
     }
 }
 
-/// **A table is built from frames that are one power-of-two length and finite**, and says
+/// **A table is built from waveforms that are one power-of-two length and finite**, and says
 /// which is not.
 #[test]
 fn a_table_refuses_frames_that_are_not_one_table_size_and_finite() {
-    let build = |frames: &[Vec<f64>]| {
-        let views: Vec<&[f64]> = frames.iter().map(Vec::as_slice).collect();
+    let build = |waveforms: &[Vec<f64>]| {
+        let views: Vec<&[f64]> = waveforms.iter().map(Vec::as_slice).collect();
         Wavetable::new(&views).err()
     };
-    assert_eq!(build(&[]), Some(WavetableError::NoFrames));
+    assert_eq!(build(&[]), Some(WavetableError::NoWaveforms));
     assert_eq!(
         build(&[vec![0.0; 100]]),
         Some(WavetableError::Size(tutti_units::OutOfRange(100)))
@@ -227,13 +227,13 @@ fn a_table_refuses_frames_that_are_not_one_table_size_and_finite() {
     );
     assert_eq!(
         build(&[vec![0.0; 64], vec![0.0; 32]]),
-        Some(WavetableError::Mismatch { frame: 1 })
+        Some(WavetableError::Mismatch { waveform: 1 })
     );
     let mut bad = vec![0.0; 64];
     bad[3] = f64::NAN;
     assert_eq!(
         build(&[vec![0.0; 64], bad]),
-        Some(WavetableError::NotFinite { frame: 1 })
+        Some(WavetableError::NotFinite { waveform: 1 })
     );
     assert_eq!(build(&[vec![0.0; 64]]), None);
 }
@@ -248,10 +248,13 @@ fn a_table_size_is_a_power_of_two_from_16_to_65536() {
     });
 }
 
-/// The amplitudes `2 |X_h| / N` of a frame's harmonics, `h = 0..=N/2`.
-fn harmonic_amplitudes(frame: &[f64]) -> Vec<f64> {
-    let n = frame.len() as f64;
-    spectrum(frame).iter().map(|b| 2.0 * b.norm() / n).collect()
+/// The amplitudes `2 |X_h| / N` of a waveform's harmonics, `h = 0..=N/2`.
+fn harmonic_amplitudes(waveform: &[f64]) -> Vec<f64> {
+    let n = waveform.len() as f64;
+    spectrum(waveform)
+        .iter()
+        .map(|b| 2.0 * b.norm() / n)
+        .collect()
 }
 
 /// **A band-limited table has no partial above Nyquist at any pitch in its range, measured.** A
@@ -264,7 +267,7 @@ fn harmonic_amplitudes(frame: &[f64]) -> Vec<f64> {
 /// `h <= M / (2k)` is a partial the table does not hold. Each is within twice the sum over the
 /// played level's harmonics of `a_h E(h)` (the interpolation bound of the module docs: the
 /// error is a sum of those, and a line of it is at most twice its peak), where `a_h` is the
-/// harmonic's amplitude in the frame. An unfiltered table (level 0 at every pitch) has aliased lines
+/// harmonic's amplitude in the waveform. An unfiltered table (level 0 at every pitch) has aliased lines
 /// of `a_h` itself, hundreds of times over the bound at the top of the range.
 #[test]
 fn no_partial_of_a_band_limited_table_lies_above_nyquist_at_any_pitch() {
@@ -272,9 +275,9 @@ fn no_partial_of_a_band_limited_table_lies_above_nyquist_at_any_pitch() {
     let m = 16_384;
     let saw: Vec<f64> = (0..n).map(|i| 2.0 * i as f64 / n as f64 - 1.0).collect();
     let rough = noise(n, 5);
-    for frame in [saw, rough] {
-        let amplitudes = harmonic_amplitudes(&frame);
-        let t = table(std::slice::from_ref(&frame));
+    for waveform in [saw, rough] {
+        let amplitudes = harmonic_amplitudes(&waveform);
+        let t = table(std::slice::from_ref(&waveform));
         let bound = |level: usize| -> f64 {
             2.0 * (1..=t.harmonics(level).unwrap())
                 .map(|h| amplitudes[h] * t.interpolation_error(h))
@@ -287,7 +290,7 @@ fn no_partial_of_a_band_limited_table_lies_above_nyquist_at_any_pitch() {
         ] {
             let hz = k as f64 * RATE.get() / m as f64;
             let step = WavetableStep::new(&t, Hz::new(hz), RATE, at(0.0));
-            let (level, _) = step.level();
+            let (level, _) = step.mip();
             // The level played, and the one above it, keep no harmonic past Nyquist.
             assert!(t.harmonics(level).unwrap() as f64 * hz <= RATE.get() / 2.0 + 1e-9);
             let y = play(&t, hz, 0.0, m);
@@ -323,13 +326,13 @@ fn level_zero_alone_aliases_a_saw_near_nyquist() {
     let t = table(&[saw]);
     let k = 7_167;
     let hz = k as f64 * RATE.get() / m as f64;
-    let (selected, _) = WavetableStep::new(&t, Hz::new(hz), RATE, at(0.0)).level();
+    let (selected, _) = WavetableStep::new(&t, Hz::new(hz), RATE, at(0.0)).mip();
     let selected_bound: f64 = 2.0
         * (1..=t.harmonics(selected).unwrap())
             .map(|h| amplitudes[h] * t.interpolation_error(h))
             .sum::<f64>();
     // Level 0 read at that pitch: the table's samples, `k n / m` of them a frame.
-    let level_zero = t.level(0, 0).unwrap();
+    let level_zero = t.mip(0, 0).unwrap();
     let y: Vec<f64> = (0..m).map(|i| level_zero[(i * k * n / m) % n]).collect();
     let worst = spectrum(&y)
         .iter()
@@ -356,8 +359,7 @@ fn the_output_is_continuous_across_a_level_boundary() {
         let boundary = RATE.get() * f64::from(1u32 << (m + 1)) / n as f64;
         let below = play(&t, boundary * (1.0 - 1e-9), 0.0, 400);
         let above = play(&t, boundary * (1.0 + 1e-9), 0.0, 400);
-        let (lo, w) =
-            WavetableStep::new(&t, Hz::new(boundary * (1.0 - 1e-9)), RATE, at(0.0)).level();
+        let (lo, w) = WavetableStep::new(&t, Hz::new(boundary * (1.0 - 1e-9)), RATE, at(0.0)).mip();
         assert_eq!(lo, m, "the boundary of level {m}");
         assert!(w > 0.999, "weight {w}");
         let worst = below
@@ -372,8 +374,8 @@ fn the_output_is_continuous_across_a_level_boundary() {
 /// A clone shares the table and has a phase of its own.
 #[test]
 fn a_clone_shares_the_table_and_runs_on_its_own_phase() {
-    let frame: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
-    let t = table(&[frame]);
+    let waveform: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
+    let t = table(&[waveform]);
     let step = WavetableStep::new(&t, Hz::new(1_000.0), RATE, at(0.0));
     let mut a = WavetableOscillator::new(Arc::clone(&t));
     for _ in 0..10 {
@@ -397,8 +399,8 @@ fn a_clone_shares_the_table_and_runs_on_its_own_phase() {
 /// keeps the phase: the output is continuous in the phase across the change.
 #[test]
 fn a_frequency_that_is_not_finite_stops_the_phase() {
-    let frame: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
-    let t = table(&[frame]);
+    let waveform: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
+    let t = table(&[waveform]);
     let mut osc = WavetableOscillator::new(Arc::clone(&t));
     let run = WavetableStep::new(&t, Hz::new(1_000.0), RATE, at(0.0));
     for _ in 0..5 {

@@ -1,4 +1,4 @@
-//! The wavetable oscillator: single-cycle frames, band-limited at each pitch by a mip-map of
+//! The wavetable oscillator: single-cycle waveforms, band-limited at each pitch by a mip-map of
 //! levels cut with an FFT, read by a running phase through cubic Hermite interpolation.
 //!
 //! The table and its separately generated envelope are after Julius O. Smith, *Spectral Audio
@@ -7,10 +7,10 @@
 //!
 //! # The table
 //!
-//! A [`Wavetable`] is built on the control side from one or more frames of `N` samples each
+//! A [`Wavetable`] is built on the control side from one or more waveforms of `N` samples each
 //! ([`TableSize`], a power of two), and shared in an [`Arc`] by every [`WavetableOscillator`] that
-//! plays it. Each frame is stored at `L = log2(N) - 1` levels. Level `j` keeps the DC bin and the
-//! harmonics `1..=K_j` with `K_j = N / 2^(j+2)` of the frame's DFT and zeroes the bins above, by an
+//! plays it. Each waveform is stored at `L = log2(N) - 1` levels. Level `j` keeps the DC bin and the
+//! harmonics `1..=K_j` with `K_j = N / 2^(j+2)` of the waveform's DFT and zeroes the bins above, by an
 //! inverse FFT of the cut spectrum (run in `f64`, narrowed once to `F`). Level 0 is a table with a
 //! factor two of oversampling over its harmonics; the top level is the fundamental alone.
 //!
@@ -41,11 +41,11 @@
 //! included, and twice it bounds the amplitude of any single partial in the output that the
 //! table does not hold.
 //!
-//! # The frame position
+//! # The waveform position
 //!
-//! A table of `M` frames is read at a [`Normalized`] position `p`: frame `p (M - 1)`, the two
-//! frames either side of it crossfaded linearly by the fractional part. Position `i / (M - 1)`
-//! plays frame `i` alone, exactly.
+//! A table of `M` waveforms is read at a [`Normalized`] position `p`: waveform `p (M - 1)`, the two
+//! waveforms either side of it crossfaded linearly by the fractional part. Position `i / (M - 1)`
+//! plays waveform `i` alone, exactly.
 
 use alloc::sync::Arc;
 use alloc::vec;
@@ -57,68 +57,68 @@ use tutti_units::{
     Hz, Normalized, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate, Unit,
 };
 
-/// The samples in one frame of a [`Wavetable`]: a power of two from 16 to 65536.
+/// The samples in one waveform of a [`Wavetable`]: a power of two from 16 to 65536.
 ///
 /// `new` refuses any other count and never rounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Unit)]
 #[unit(range(what = "a power of two from 16 to 65536", valid = |raw| raw.is_power_of_two() && raw >= 16 && raw <= 65_536))]
 pub struct TableSize(usize);
 
-/// Why a [`Wavetable`] cannot be built from some frames.
+/// Why a [`Wavetable`] cannot be built from some waveforms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum WavetableError {
-    /// No frames were given.
-    #[error("a wavetable has at least one frame")]
-    NoFrames,
-    /// The first frame's length is not a [`TableSize`].
-    #[error("the frame length is not a table size: {0}")]
+    /// No waveforms were given.
+    #[error("a wavetable has at least one waveform")]
+    NoWaveforms,
+    /// The first waveform's length is not a [`TableSize`].
+    #[error("the waveform length is not a table size: {0}")]
     Size(#[from] tutti_units::OutOfRange<TableSize>),
-    /// A frame is not as long as the first.
-    #[error("frame {frame} is not as long as frame 0")]
+    /// A waveform is not as long as the first.
+    #[error("waveform {waveform} is not as long as waveform 0")]
     Mismatch {
-        /// The index of the frame.
-        frame: usize,
+        /// The index of the waveform.
+        waveform: usize,
     },
-    /// A frame holds a NaN or an infinity.
-    #[error("frame {frame} holds a sample that is not finite")]
+    /// A waveform holds a NaN or an infinity.
+    #[error("waveform {waveform} holds a sample that is not finite")]
     NotFinite {
-        /// The index of the frame.
-        frame: usize,
+        /// The index of the waveform.
+        waveform: usize,
     },
 }
 
-/// A set of single-cycle waveforms (frames), stored so that each can be played at any pitch
+/// A set of single-cycle waveforms, stored so that each can be played at any pitch
 /// without aliasing.
 ///
-/// Each frame is stored at several levels, from the full harmonic content down to a plain sine; a
+/// Each waveform is stored at several levels, from the full harmonic content down to a plain sine; a
 /// [`WavetableOscillator`] picks and blends the levels for the pitch it plays (a mip-map, as in
 /// image textures). Build one with [`new`](Self::new) and share it in an [`Arc`] between
-/// oscillators. A frame is chosen by a position in `0..=1`: 0 is the first frame and 1 the last.
+/// oscillators. A waveform is chosen by a position in `0..=1`: 0 is the first waveform and 1 the last.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wavetable<F: Real> {
     size: TableSize,
-    frames: usize,
+    waveforms: usize,
     levels: usize,
-    /// `[frame][level][sample]`, each `size` samples.
+    /// `[waveform][level][sample]`, each `size` samples.
     data: Vec<F>,
 }
 
 impl<F: Real> Wavetable<F> {
-    /// The table of `frames`, each a single cycle of `N` samples. A table is shared between
+    /// The table of `waveforms`, each a single cycle of `N` samples. A table is shared between
     /// oscillators in an [`Arc`], which the caller wraps it in. This allocates and runs the
     /// transforms: call it while setting up, not from the audio callback.
     ///
     /// # Errors
     ///
-    /// [`WavetableError`] for no frames, a first frame whose length is not a [`TableSize`], a
-    /// frame of another length, or a sample that is not finite.
+    /// [`WavetableError`] for no waveforms, a first waveform whose length is not a [`TableSize`], a
+    /// waveform of another length, or a sample that is not finite.
     #[expect(
         clippy::missing_panics_doc,
-        reason = "the transforms are planned for the frame's length and run over buffers of it, which is all they refuse"
+        reason = "the transforms are planned for the waveform's length and run over buffers of it, which is all they refuse"
     )]
-    pub fn new(frames: &[&[F]]) -> Result<Self, WavetableError> {
-        let first = frames.first().ok_or(WavetableError::NoFrames)?;
+    pub fn new(waveforms: &[&[F]]) -> Result<Self, WavetableError> {
+        let first = waveforms.first().ok_or(WavetableError::NoWaveforms)?;
         let size = TableSize::try_from(first.len())?;
         let n = size.get();
         let levels = n.trailing_zeros() as usize - 1;
@@ -130,21 +130,21 @@ impl<F: Real> Wavetable<F> {
         let mut x = vec![0.0f64; n];
         let mut bins = forward.make_output_vec();
         let mut cut = inverse.make_input_vec();
-        let mut data = Vec::with_capacity(frames.len() * levels * n);
-        for (frame, samples) in frames.iter().enumerate() {
+        let mut data = Vec::with_capacity(waveforms.len() * levels * n);
+        for (waveform, samples) in waveforms.iter().enumerate() {
             if samples.len() != n {
-                return Err(WavetableError::Mismatch { frame });
+                return Err(WavetableError::Mismatch { waveform });
             }
             for (d, &s) in x.iter_mut().zip(*samples) {
                 *d = s.into();
                 if !d.is_finite() {
-                    return Err(WavetableError::NotFinite { frame });
+                    return Err(WavetableError::NotFinite { waveform });
                 }
             }
             // `x` and `bins` are the plan's own lengths, so the transform cannot refuse them.
             forward
                 .process_with_scratch(&mut x, &mut bins, &mut scratch)
-                .expect("the frame and its spectrum are the plan's lengths");
+                .expect("the waveform and its spectrum are the plan's lengths");
             for level in 0..levels {
                 let keep = harmonics(n, level);
                 for (k, (c, b)) in cut.iter_mut().zip(&bins).enumerate() {
@@ -154,33 +154,33 @@ impl<F: Real> Wavetable<F> {
                 cut[0].im = 0.0;
                 inverse
                     .process_with_scratch(&mut cut, &mut x, &mut inverse_scratch)
-                    .expect("the spectrum and its frame are the plan's lengths");
+                    .expect("the spectrum and its waveform are the plan's lengths");
                 data.extend(x.iter().map(|&v| F::from_design(v / n as f64)));
             }
         }
         Ok(Self {
             size,
-            frames: frames.len(),
+            waveforms: waveforms.len(),
             levels,
             data,
         })
     }
 
-    /// The samples in a frame.
+    /// The samples in a waveform.
     #[must_use]
     pub fn size(&self) -> TableSize {
         self.size
     }
 
-    /// The frames.
+    /// The waveforms.
     #[must_use]
-    pub fn frames(&self) -> usize {
-        self.frames
+    pub fn waveforms(&self) -> usize {
+        self.waveforms
     }
 
-    /// The mip-map levels of each frame, `log2(size) - 1`.
+    /// The number of mip-map levels of each waveform, `log2(size) - 1`.
     #[must_use]
-    pub fn levels(&self) -> usize {
+    pub fn mip_levels(&self) -> usize {
         self.levels
     }
 
@@ -191,15 +191,15 @@ impl<F: Real> Wavetable<F> {
         (level < self.levels).then(|| harmonics(self.size.get(), level))
     }
 
-    /// One level of one frame, `size` samples; `None` for a frame or a level the table does not
-    /// have.
+    /// Mip level `index` of one waveform, `size` samples; `None` for a waveform or a level the table
+    /// does not have.
     #[must_use]
-    pub fn level(&self, frame: usize, level: usize) -> Option<&[F]> {
-        if frame >= self.frames || level >= self.levels {
+    pub fn mip(&self, waveform: usize, index: usize) -> Option<&[F]> {
+        if waveform >= self.waveforms || index >= self.levels {
             return None;
         }
         let n = self.size.get();
-        let start = (frame * self.levels + level) * n;
+        let start = (waveform * self.levels + index) * n;
         Some(&self.data[start..start + n])
     }
 
@@ -211,17 +211,17 @@ impl<F: Real> Wavetable<F> {
         4.0 / 81.0 * w * w * w + w * w * w * w / 384.0
     }
 
-    /// The sample of `level` of `frame` at the running phase `phase`: cubic Hermite between the
+    /// The sample of `level` of `waveform` at the running phase `phase`: cubic Hermite between the
     /// four neighbours.
     #[inline]
-    fn read(&self, frame: usize, level: usize, phase: RunningPhase) -> F {
+    fn read(&self, waveform: usize, level: usize, phase: RunningPhase) -> F {
         let n = self.size.get();
         // The phase as `f64` cycles (53 bits, exact), times the power of two `n`: the table
         // position, whose whole part is the index and whose rest is the Hermite fraction.
         let position = f64::from_phase(phase) * n as f64;
         let i = position as usize;
         let t = F::from_design(position - i as f64);
-        let start = (frame * self.levels + level) * n;
+        let start = (waveform * self.levels + level) * n;
         let at = |k: usize| self.data[start + (i.wrapping_add(k) & (n - 1))];
         cubic_hermite(at(n - 1), at(0), at(1), at(2), t)
     }
@@ -233,21 +233,21 @@ fn harmonics(size: usize, level: usize) -> usize {
 }
 
 /// One sample's advance of a [`WavetableOscillator`]: the phase step, the pair of levels and their
-/// weight, and the pair of frames and theirs, for one frequency and position.
+/// weight, and the pair of waveforms and theirs, for one frequency and position.
 ///
-/// Built when the frequency or the position changes; the levels and the frames are chosen here, so
+/// Built when the frequency or the position changes; the levels and the waveforms are chosen here, so
 /// a block that holds both builds one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WavetableStep<F: Real> {
     step: PhaseStep,
     level: usize,
     level_weight: F,
-    frame: usize,
-    frame_weight: F,
+    waveform: usize,
+    waveform_weight: F,
 }
 
 impl<F: Real> WavetableStep<F> {
-    /// The step of `frequency` at `rate` over `table`, at `position` of its frames. The frequency
+    /// The step of `frequency` at `rate` over `table`, at `position` of its waveforms. The frequency
     /// is clamped to `0..=Nyquist` and one that is not finite stops the phase.
     #[must_use]
     pub fn new(
@@ -273,10 +273,10 @@ impl<F: Real> WavetableStep<F> {
         } else {
             (0, 0.0)
         };
-        let x = position.get() * (table.frames - 1) as f64;
-        let frame = (x as usize).min(table.frames - 1);
-        let frame_weight = if frame + 1 < table.frames {
-            x - frame as f64
+        let x = position.get() * (table.waveforms - 1) as f64;
+        let waveform = (x as usize).min(table.waveforms - 1);
+        let waveform_weight = if waveform + 1 < table.waveforms {
+            x - waveform as f64
         } else {
             0.0
         };
@@ -284,21 +284,21 @@ impl<F: Real> WavetableStep<F> {
             step: PhaseStep::from(cycles),
             level,
             level_weight: F::from_design(level_weight),
-            frame,
-            frame_weight: F::from_design(frame_weight),
+            waveform,
+            waveform_weight: F::from_design(waveform_weight),
         }
     }
 
-    /// The lower of the two levels read, and the weight of the next one above it, `0..=1`.
+    /// The lower of the two mip levels read, and the weight of the next one above it, `0..=1`.
     #[must_use]
-    pub fn level(&self) -> (usize, F) {
+    pub fn mip(&self) -> (usize, F) {
         (self.level, self.level_weight)
     }
 
-    /// The lower of the two frames read, and the weight of the next one above it, `0..=1`.
+    /// The lower of the two waveforms read, and the weight of the next one above it, `0..=1`.
     #[must_use]
-    pub fn frame(&self) -> (usize, F) {
-        (self.frame, self.frame_weight)
+    pub fn waveform(&self) -> (usize, F) {
+        (self.waveform, self.waveform_weight)
     }
 }
 
@@ -316,10 +316,10 @@ impl<F: Real> WavetableStep<F> {
 /// use tutti_dsp_synthesis::{Wavetable, WavetableOscillator, WavetableStep};
 /// use tutti_units::{Hz, Normalized, SampleRate, Unit};
 ///
-/// let frame: Vec<f64> = (0..64)
+/// let waveform: Vec<f64> = (0..64)
 ///     .map(|i| (core::f64::consts::TAU * i as f64 / 64.0).sin())
 ///     .collect();
-/// let table = Arc::new(Wavetable::new(&[&frame]).unwrap());
+/// let table = Arc::new(Wavetable::new(&[&waveform]).unwrap());
 /// let step = WavetableStep::new(&table, Hz::new(12_000.0), SampleRate::HZ_48000, Normalized::MIN);
 /// let mut osc = WavetableOscillator::new(table);
 /// assert!(osc.tick(step).abs() < 1e-9);
@@ -354,22 +354,26 @@ impl<F: Real> WavetableOscillator<F> {
     }
 
     /// The sample at the current phase, then the phase advanced by `step`. `step` is built over
-    /// this oscillator's table: one built over a table with fewer levels or frames reads the
+    /// this oscillator's table: one built over a table with fewer levels or waveforms reads the
     /// nearest it has.
     #[inline]
     pub fn tick(&mut self, step: WavetableStep<F>) -> F {
         let phase = self.phase;
         let table = &*self.table;
         let top = table.levels - 1;
-        let last = table.frames - 1;
+        let last = table.waveforms - 1;
         let on_level = |level: usize| {
             let level = level.min(top);
-            let frame = step.frame.min(last);
-            let a = table.read(frame, level, phase);
-            if step.frame_weight == F::ZERO || frame == last {
+            let waveform = step.waveform.min(last);
+            let a = table.read(waveform, level, phase);
+            if step.waveform_weight == F::ZERO || waveform == last {
                 a
             } else {
-                lerp(a, table.read(frame + 1, level, phase), step.frame_weight)
+                lerp(
+                    a,
+                    table.read(waveform + 1, level, phase),
+                    step.waveform_weight,
+                )
             }
         };
         let low = on_level(step.level);

@@ -14,8 +14,8 @@
 //!   stage is the closed form and the per-frame step a vector of voices reads.
 //!
 //! With the `fft` feature, which makes the crate `std` because the FFT is, `Wavetable` and
-//! `WavetableOscillator` play single-cycle frames band-limited at every pitch: a table is built
-//! by cutting each frame's spectrum at each octave. Without it the crate is `no_std` and uses
+//! `WavetableOscillator` play single-cycle waveforms band-limited at every pitch: a table is built
+//! by cutting each waveform's spectrum at each octave. Without it the crate is `no_std` and uses
 //! `alloc`.
 //!
 //! # Voices

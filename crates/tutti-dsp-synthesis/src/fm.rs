@@ -105,7 +105,7 @@ impl Algorithm {
 
     /// Whether `modulator` modulates `target` (the same operator is its feedback).
     #[must_use]
-    pub fn modulates(&self, modulator: Operator, target: Operator) -> bool {
+    pub fn has_route(&self, modulator: Operator, target: Operator) -> bool {
         self.modulated_by[usize::from(target.get())] >> modulator.get() & 1 == 1
     }
 

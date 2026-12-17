@@ -336,14 +336,14 @@ fn the_chain_and_the_parallel_algorithm_have_their_routes() {
     let chain = Algorithm::chain(count(4));
     for j in 0..4 {
         for k in 0..4 {
-            assert_eq!(chain.modulates(op(j), op(k)), k == j + 1, "{j} -> {k}");
+            assert_eq!(chain.has_route(op(j), op(k)), k == j + 1, "{j} -> {k}");
         }
         assert_eq!(chain.is_carrier(op(j)), j == 3);
     }
     let parallel = Algorithm::parallel(count(6));
     for j in 0..6 {
         assert!(parallel.is_carrier(op(j)));
-        assert!(!parallel.modulates(op(j), op(5)));
+        assert!(!parallel.has_route(op(j), op(5)));
     }
 }
 

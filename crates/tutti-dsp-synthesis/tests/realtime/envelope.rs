@@ -16,9 +16,9 @@ fn an_envelope_runs_its_stages_without_allocating() {
         Normalized::new(0.5).unwrap(),
         Seconds::new(0.03),
     )
-    .delay(Seconds::new(0.005))
-    .hold(Seconds::new(0.004))
-    .decay_curve(EnvelopeCurve::db_linear(Db::new(60.0)).unwrap());
+    .with_delay(Seconds::new(0.005))
+    .with_hold(Seconds::new(0.004))
+    .with_decay_curve(EnvelopeCurve::db_linear(Db::new(60.0)).unwrap());
     let design = EnvelopeDesign::new(&stages, rate);
     let mut envelope = Envelope::new(design);
     assert_no_alloc(|| {

@@ -97,35 +97,35 @@ impl EnvelopeStages {
 
     /// Silence for `delay` before the attack.
     #[must_use]
-    pub const fn delay(mut self, delay: Seconds) -> Self {
+    pub const fn with_delay(mut self, delay: Seconds) -> Self {
         self.delay = delay;
         self
     }
 
     /// Unity for `hold` between the attack and the decay.
     #[must_use]
-    pub const fn hold(mut self, hold: Seconds) -> Self {
+    pub const fn with_hold(mut self, hold: Seconds) -> Self {
         self.hold = hold;
         self
     }
 
     /// The decay's curve.
     #[must_use]
-    pub const fn decay_curve(mut self, curve: EnvelopeCurve) -> Self {
+    pub const fn with_decay_curve(mut self, curve: EnvelopeCurve) -> Self {
         self.decay_curve = curve;
         self
     }
 
     /// The release's curve.
     #[must_use]
-    pub const fn release_curve(mut self, curve: EnvelopeCurve) -> Self {
+    pub const fn with_release_curve(mut self, curve: EnvelopeCurve) -> Self {
         self.release_curve = curve;
         self
     }
 
     /// What the decay and release times measure.
     #[must_use]
-    pub const fn pace(mut self, pace: EnvelopePace) -> Self {
+    pub const fn with_pace(mut self, pace: EnvelopePace) -> Self {
         self.pace = pace;
         self
     }
@@ -170,7 +170,7 @@ impl EnvelopeStage {
 /// How a leg's level moves from one frame to the next, in `f64`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Law {
-    Hold,
+    Constant,
     /// `level += per_frame`.
     Linear {
         per_frame: f64,
@@ -185,7 +185,7 @@ enum Law {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EnvelopeStep<F> {
     /// The level stays.
-    Hold,
+    Constant,
     /// The level gains this each frame.
     Add(F),
     /// The level is multiplied by this each frame.
@@ -209,7 +209,7 @@ impl EnvelopeLeg {
             stage,
             from: level,
             to: level,
-            law: Law::Hold,
+            law: Law::Constant,
             frames,
         }
     }
@@ -245,13 +245,13 @@ impl EnvelopeLeg {
 
     /// Whether the level rises over the leg.
     #[must_use]
-    pub fn rises(&self) -> bool {
+    pub fn is_rising(&self) -> bool {
         self.to > self.from
     }
 
     /// Whether the level falls over the leg.
     #[must_use]
-    pub fn falls(&self) -> bool {
+    pub fn is_falling(&self) -> bool {
         self.to < self.from
     }
 
@@ -267,7 +267,7 @@ impl EnvelopeLeg {
             return self.to;
         }
         match self.law {
-            Law::Hold => self.from,
+            Law::Constant => self.from,
             Law::Linear { per_frame } => self.from + per_frame * elapsed,
             Law::DbLinear { ln_per_frame } => self.from * Real::exp(ln_per_frame * elapsed),
         }
@@ -277,7 +277,7 @@ impl EnvelopeLeg {
     #[must_use]
     pub fn step<F: Real>(&self) -> EnvelopeStep<F> {
         match self.law {
-            Law::Hold => EnvelopeStep::Hold,
+            Law::Constant => EnvelopeStep::Constant,
             Law::Linear { per_frame } => EnvelopeStep::Add(F::from_design(per_frame)),
             Law::DbLinear { ln_per_frame } => {
                 EnvelopeStep::Mul(F::from_design(Real::exp(ln_per_frame)))
