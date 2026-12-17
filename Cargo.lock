@@ -1132,6 +1132,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-wsola"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "thiserror",
+ "tutti-buffers",
+ "tutti-dsp-fixtures",
+ "tutti-dsp-window",
+ "tutti-test-support",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-music"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-units?rev=23a70fc5e6782afb2d6ca10ec515a5499eb306a8#23a70fc5e6782afb2d6ca10ec515a5499eb306a8"

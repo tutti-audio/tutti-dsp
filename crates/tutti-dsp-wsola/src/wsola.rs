@@ -1,0 +1,449 @@
+//! [`Wsola`]: a streaming waveform-similarity overlap-add time-stretcher.
+
+use alloc::boxed::Box;
+
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
+use tutti_dsp_window::{CosineWindow, Window};
+use tutti_units::{Latency, Real, Samples, StretchFactor, Unit};
+
+/// The length of a grain in frames: even, from 16 to 16384.
+///
+/// The grain is the segment cut from the input and windowed; the output advances half a grain per
+/// grain. `new` refuses a length outside the range or an odd one and never clamps. A grain of 20 to
+/// 30 ms (1024 to 2048 frames at 48 kHz) suits speech and music; it must be longer than the
+/// longest period to be stretched without the grain being a single period.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_wsola::GrainLength;
+///
+/// assert_eq!(GrainLength::new(1_024).map(GrainLength::get), Some(1_024));
+/// assert_eq!(GrainLength::new(1_025), None);
+/// assert_eq!(GrainLength::new(8), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(
+    what = "an even number of frames from 16 to 16384",
+    valid = |raw| raw >= 16 && raw <= 16_384 && raw.is_multiple_of(2)
+))]
+pub struct GrainLength(usize);
+
+/// Why a [`WsolaLayout`] cannot be built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum WsolaError {
+    /// The search tolerance is longer than the grain: the candidates would not overlap it.
+    #[error("the tolerance of {tolerance:?} frames is longer than the grain of {grain} frames")]
+    Tolerance {
+        /// The tolerance asked for.
+        tolerance: Samples,
+        /// The grain's length.
+        grain: usize,
+    },
+}
+
+/// What a [`Wsola`] is built to: the grain's length and how far the search for the best join reaches.
+///
+/// The tolerance is the most the cut of a grain moves from the place the stretch gives, either way, in
+/// frames. It bounds the search (`2 tolerance + 1` candidates a grain), so it is the cost, and it must
+/// reach half the longest period of the sound for the joins to be able to line up in phase: 20 ms of
+/// tolerance serves a voice down to 25 Hz. A tolerance of zero is plain overlap-add.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_wsola::{GrainLength, WsolaLayout};
+/// use tutti_units::Samples;
+///
+/// let grain = GrainLength::new(1_024).unwrap();
+/// assert!(WsolaLayout::new(grain, Samples::new(256)).is_ok());
+/// assert!(WsolaLayout::new(grain, Samples::new(2_000)).is_err());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WsolaLayout {
+    grain: GrainLength,
+    tolerance: Samples,
+}
+
+impl WsolaLayout {
+    /// A layout of `grain` with a search of `tolerance` frames either side.
+    ///
+    /// # Errors
+    ///
+    /// [`WsolaError::Tolerance`] when the tolerance is longer than the grain.
+    pub fn new(grain: GrainLength, tolerance: Samples) -> Result<Self, WsolaError> {
+        if tolerance.get() > grain.get() {
+            return Err(WsolaError::Tolerance {
+                tolerance,
+                grain: grain.get(),
+            });
+        }
+        Ok(Self { grain, tolerance })
+    }
+
+    /// The grain's length.
+    #[must_use]
+    pub const fn grain(&self) -> GrainLength {
+        self.grain
+    }
+
+    /// How far the search reaches either side of the place the stretch gives.
+    #[must_use]
+    pub const fn tolerance(&self) -> Samples {
+        self.tolerance
+    }
+}
+
+/// How many frames a call of [`Wsola::process`] read from its input and wrote to its output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamCounts {
+    /// The input frames taken: the first this many of the input view.
+    pub consumed: Samples,
+    /// The output frames written: the first this many of the output view. The rest is silence,
+    /// written when the input ran out first.
+    pub produced: Samples,
+}
+
+/// The input ring holds this many grains of history and lookahead beyond the search's own width.
+const RING_GRAINS: usize = 4;
+
+/// A time-stretcher by waveform-similarity overlap-add over `width` channels in the float `F`.
+///
+/// Verhelst and Roelands 1993 (from memory). The stream is cut into grains of `N` frames weighted by
+/// a periodic Hann window, which added `N / 2` apart sum to one. Grain `k` of the output is placed at
+/// `k N / 2`; it is cut from the input at the place `k N / (2 stretch)` the stretch gives, moved by
+/// the offset `d` within the tolerance `T` that maximises the normalized cross-correlation
+/// `sum t[n] x[c + d + n] / sqrt(sum x[c + d + n]^2)` of the candidate with the template `t`, the `N` input
+/// frames that followed the last grain's cut by `N / 2` (what the input did next). The first
+/// candidate scanned is `d = 0`, then `+1, -1, +2, ...`, and a candidate must score above the best to
+/// replace it, so the nearest of equal matches wins and an input that continues exactly (a stretch of
+/// one) is cut at `d = 0` and reproduced as it is. The correlation is of the channels' mean, so every channel is cut at
+/// one place and a stereo image survives; a channel's own samples are what is windowed and added.
+///
+/// The stream starts [`latency`](Self::latency) frames of silence ahead of the input, so at unity every
+/// call given `n` input frames can give `n` output frames. The stretch applies from the next grain,
+/// without a restart. A [`StretchFactor`] is `0.25` to `4`, so the input moves a quarter to four frames
+/// a grain's half for each half grain of output: the ring of input is `4 N + 2 T` frames, which holds
+/// the span the search and the template read at either end of that range.
+///
+/// A non-finite input frame reaches the output for the grains whose cut holds it, scores no candidate
+/// that reads it, and leaves no state behind: the ring and the overlap are not recursive, so the
+/// frame is overwritten or added out within a grain and nothing latches.
+///
+/// Everything is allocated in [`new`](Self::new); [`process`](Self::process), [`retarget`](Self::retarget)
+/// and [`reset`](Self::reset) allocate nothing, and a grain costs `(2 T + 1) N` multiplications and as
+/// many additions (twice that for the energy) whatever the signal.
+///
+/// # Examples
+///
+/// Stretching a sine to twice its length keeps its pitch:
+///
+/// ```
+/// use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
+/// use tutti_units::{Samples, StretchFactor};
+///
+/// let layout = WsolaLayout::new(GrainLength::new(512).unwrap(), Samples::new(64)).unwrap();
+/// let mut stretcher = Wsola::<f64>::new(ChannelCount::MONO, &layout);
+/// stretcher.retarget(StretchFactor::new(2.0).unwrap());
+///
+/// let input: Vec<f64> = (0..4_800).map(|n| (n as f64 * 0.1).sin()).collect();
+/// let mut output = vec![0.0; 12_000];
+/// let counts = stretcher
+///     .process(Planes::mono(&input), PlanesMut::mono(&mut output))
+///     .unwrap();
+/// // All the input was taken, and about twice as many frames came out.
+/// assert_eq!(counts.consumed.get(), 4_800);
+/// assert!(counts.produced.get() > 9_000 && counts.produced.get() < 10_500);
+/// ```
+#[derive(Clone, Debug)]
+pub struct Wsola<F: Float> {
+    width: ChannelCount,
+    grain: usize,
+    hop: usize,
+    tolerance: usize,
+    /// The input ring of every channel, `ring` frames each, and the mean of the channels, which the
+    /// search reads. Frame `u` of the stream is at `u % ring`.
+    ring: usize,
+    input: Box<[F]>,
+    mean: Box<[f64]>,
+    /// The grain's weights.
+    window: Box<[F]>,
+    /// The template of a search.
+    template: Box<[f64]>,
+    /// The overlap-add of every channel, `grain` frames each, and the finished frames of the last
+    /// grain, `hop` frames each, with how many of them are read.
+    overlap: Box<[F]>,
+    ready: Box<[F]>,
+    ready_at: usize,
+    /// The frames of the stream given so far, counting the silence that leads it.
+    fed: usize,
+    /// Where the next grain would be cut without the search, in frames of the stream.
+    position: f64,
+    /// Where the last grain was cut, if there was one.
+    last: Option<i64>,
+    stretch: StretchFactor,
+}
+
+impl<F: Float> Wsola<F> {
+    /// A stretcher of `width` channels on `layout`, at [`StretchFactor::UNITY`], silent. Allocates.
+    #[must_use]
+    pub fn new(width: ChannelCount, layout: &WsolaLayout) -> Self {
+        let grain = layout.grain().get();
+        let tolerance = layout.tolerance().get();
+        let channels = width.count();
+        let ring = RING_GRAINS * grain + 2 * tolerance;
+        let window = CosineWindow::HANN
+            .coefficients(grain)
+            .into_iter()
+            .map(F::from_design)
+            .collect();
+        let mut stretcher = Self {
+            width,
+            grain,
+            hop: grain / 2,
+            tolerance,
+            ring,
+            input: (0..channels * ring).map(|_| F::ZERO).collect(),
+            mean: (0..ring).map(|_| 0.0).collect(),
+            window,
+            template: (0..grain).map(|_| 0.0).collect(),
+            overlap: (0..channels * grain).map(|_| F::ZERO).collect(),
+            ready: (0..channels * (grain / 2)).map(|_| F::ZERO).collect(),
+            ready_at: grain / 2,
+            fed: 0,
+            position: 0.0,
+            last: None,
+            stretch: StretchFactor::UNITY,
+        };
+        stretcher.reset();
+        stretcher
+    }
+
+    /// The channels of every block the stretcher takes and writes.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        self.width
+    }
+
+    /// The frames from an input impulse to its output at unity: one grain and the tolerance, which the
+    /// first grain waits for. A stretch moves where the impulse lands, not this figure.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        Latency::new(Samples::new(self.grain + self.tolerance))
+    }
+
+    /// The stretch in force.
+    #[must_use]
+    pub fn stretch(&self) -> StretchFactor {
+        self.stretch
+    }
+
+    /// Reads `stretch` from the next grain on, with no restart. No allocation.
+    pub fn retarget(&mut self, stretch: StretchFactor) {
+        self.stretch = stretch;
+    }
+
+    /// Back to silence at the stretch in force: the stream starts again, with
+    /// [`latency`](Self::latency) frames of silence ahead of it. No allocation.
+    pub fn reset(&mut self) {
+        self.input.fill(F::ZERO);
+        self.mean.fill(0.0);
+        self.overlap.fill(F::ZERO);
+        self.ready.fill(F::ZERO);
+        self.ready_at = self.hop;
+        self.fed = self.grain + self.tolerance;
+        self.position = 0.0;
+        self.last = None;
+    }
+
+    /// The input frame `u` of channel `c`, zero before the stream.
+    #[inline]
+    fn at(&self, c: usize, u: i64) -> F {
+        if u < 0 {
+            F::ZERO
+        } else {
+            self.input[c * self.ring + u as usize % self.ring]
+        }
+    }
+
+    /// The mean of the channels at frame `u`, zero before the stream.
+    #[inline]
+    fn mean_at(&self, u: i64) -> f64 {
+        if u < 0 {
+            0.0
+        } else {
+            self.mean[u as usize % self.ring]
+        }
+    }
+
+    /// Where the next grain is cut without the search.
+    fn nominal(&self) -> i64 {
+        <f64 as Real>::round(self.position) as i64
+    }
+
+    /// The frame after the last one the next grain reads: the search's furthest candidate and the
+    /// template.
+    fn needed_to(&self) -> usize {
+        let search = self.nominal() + (self.tolerance + self.grain) as i64;
+        let template = self.last.map_or(0, |p| p + (self.hop + self.grain) as i64);
+        search.max(template).max(0) as usize
+    }
+
+    /// The first frame the next grain reads: the ring must still hold it.
+    fn needed_from(&self) -> usize {
+        let search = self.nominal() - self.tolerance as i64;
+        let template = self.last.map_or(search, |p| p + self.hop as i64);
+        search.min(template).max(0) as usize
+    }
+
+    /// The offset within the tolerance, scanned as `0, +1, -1, +2, ...`, at which the candidate best
+    /// continues the template.
+    fn best_offset(&mut self, nominal: i64, last: i64) -> i64 {
+        let start = last + self.hop as i64;
+        for n in 0..self.grain {
+            self.template[n] = self.mean_at(start + n as i64);
+        }
+        let score = |this: &Self, d: i64| -> f64 {
+            let from = nominal + d;
+            let (mut dot, mut energy) = (0.0, 0.0);
+            for (n, &t) in this.template.iter().enumerate() {
+                let x = this.mean_at(from + n as i64);
+                dot += t * x;
+                energy += x * x;
+            }
+            let value = if energy > 0.0 {
+                dot / <f64 as Real>::sqrt(energy)
+            } else {
+                0.0
+            };
+            if value.is_finite() {
+                value
+            } else {
+                f64::NEG_INFINITY
+            }
+        };
+        let (mut best_d, mut best) = (0, score(self, 0));
+        for k in 1..=self.tolerance as i64 {
+            for d in [k, -k] {
+                let s = score(self, d);
+                if s > best {
+                    (best_d, best) = (d, s);
+                }
+            }
+        }
+        best_d
+    }
+
+    /// Cuts, windows and adds the next grain, and readies the hop of output it finishes.
+    fn grain(&mut self) {
+        let nominal = self.nominal();
+        let cut = match self.last {
+            Some(last) => nominal + self.best_offset(nominal, last),
+            None => nominal,
+        };
+        let channels = self.width.count();
+        for c in 0..channels {
+            for n in 0..self.grain {
+                let x = self.at(c, cut + n as i64) * self.window[n];
+                self.overlap[c * self.grain + n] += x;
+            }
+        }
+        for c in 0..channels {
+            let lane = &mut self.overlap[c * self.grain..(c + 1) * self.grain];
+            self.ready[c * self.hop..(c + 1) * self.hop].copy_from_slice(&lane[..self.hop]);
+            lane.copy_within(self.hop.., 0);
+            lane[self.hop..].fill(F::ZERO);
+        }
+        self.ready_at = 0;
+        self.last = Some(cut);
+        self.position += self.hop as f64 / self.stretch.get();
+    }
+
+    /// Appends frame `k` of `input` to the stream.
+    fn push(&mut self, input: &Planes<'_, F>, k: usize) {
+        let slot = self.fed % self.ring;
+        let channels = self.width.count();
+        let mut sum = 0.0;
+        for c in 0..channels {
+            let x = input.plane(c)[k];
+            self.input[c * self.ring + slot] = x;
+            sum += x.into();
+        }
+        self.mean[slot] = sum / channels as f64;
+        self.fed += 1;
+    }
+
+    /// Fills `output` from `input`, as far as the input reaches.
+    ///
+    /// Input frames are taken as the grains need them, no earlier, and counted in
+    /// [`consumed`](StreamCounts::consumed): the caller drops that many frames from the front of the
+    /// input and no more. At a stretch `s` that is `1 / s` frames for each frame of output over a run.
+    /// When the input is short of what `output` needs, the output is written as far as it reaches, the
+    /// rest is silence, and [`produced`](StreamCounts::produced) says how far. The stream ends at the last
+    /// input frame given: the grains that need more wait for it. The render is the same bits however the
+    /// stream is cut into calls, at a stretch that does not change between them. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Input`] or [`BlockMismatch::Output`] when `input` or `output` is not
+    /// [`width`](Self::width) channels. Nothing is processed then.
+    pub fn process(
+        &mut self,
+        input: Planes<'_, F>,
+        mut output: PlanesMut<'_, F>,
+    ) -> Result<StreamCounts, BlockMismatch> {
+        if input.channels() != self.width {
+            return Err(BlockMismatch::Input {
+                expected: self.width,
+                found: input.channels(),
+            });
+        }
+        if output.channels() != self.width {
+            return Err(BlockMismatch::Output {
+                expected: self.width,
+                found: output.channels(),
+            });
+        }
+        let (wanted, available) = (output.frames().get(), input.frames().get());
+        let (mut produced, mut consumed) = (0, 0);
+        while produced < wanted {
+            if self.ready_at < self.hop {
+                let take = (self.hop - self.ready_at).min(wanted - produced);
+                for c in 0..self.width.count() {
+                    let from = c * self.hop + self.ready_at;
+                    output.plane_mut(c)[produced..produced + take]
+                        .copy_from_slice(&self.ready[from..from + take]);
+                }
+                self.ready_at += take;
+                produced += take;
+            } else if self.fed >= self.needed_to() {
+                self.grain();
+            } else {
+                // The ring has room to the frame the next grain still reads, a ring on.
+                let room = (self.needed_from() + self.ring).saturating_sub(self.fed);
+                let take = (self.needed_to() - self.fed)
+                    .min(room)
+                    .min(available - consumed);
+                if take == 0 {
+                    break;
+                }
+                for _ in 0..take {
+                    self.push(&input, consumed);
+                    consumed += 1;
+                }
+            }
+        }
+        for c in 0..self.width.count() {
+            output.plane_mut(c)[produced..].fill(F::ZERO);
+        }
+        Ok(StreamCounts {
+            consumed: Samples::new(consumed),
+            produced: Samples::new(produced),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

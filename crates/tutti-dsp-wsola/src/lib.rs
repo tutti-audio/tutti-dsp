@@ -1,0 +1,51 @@
+//! Time-domain time-stretch: waveform-similarity overlap-add (WSOLA), after Werner Verhelst and Marc
+//! Roelands, "An overlap-add technique based on waveform similarity (WSOLA) for high quality
+//! time-scale modification of speech", *Proc. IEEE ICASSP* 1993 (from memory: the paper was not read).
+//!
+//! [`Wsola`] stretches a stream by a [`StretchFactor`](tutti_units::StretchFactor) and keeps its pitch. Grains of a [`GrainLength`]
+//! are cut from the input, weighted by a Hann window and added to the output half a grain apart. The
+//! input advances `1 / stretch` frames for each output frame, but each grain is not cut at exactly the
+//! place that gives: the stretcher searches a tolerance of [`WsolaLayout::tolerance`] frames either
+//! side for the cut whose waveform best continues the last grain's natural continuation (the largest
+//! normalized cross-correlation), so the joins are in phase and the pitch does not waver. A
+//! time-domain stretcher keeps a click a click where a phase vocoder smears it, and costs
+//! `(2 tolerance + 1) * grain` multiplications a grain whatever the signal, fixed when it is built.
+//!
+//! The stretcher is built on the control side, where it allocates; [`process`](Wsola::process) and
+//! everything after allocates nothing. It has no `unsafe`, needs no FFT, and is `no_std` with `alloc`.
+//!
+//! # Examples
+//!
+//! At [`StretchFactor::UNITY`](tutti_units::StretchFactor::UNITY) the output is the input, [`latency`](Wsola::latency) frames late:
+//!
+//! ```
+//! use tutti_buffers::{ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_wsola::{GrainLength, Wsola, WsolaLayout};
+//! use tutti_units::Samples;
+//!
+//! let layout = WsolaLayout::new(GrainLength::new(256).unwrap(), Samples::new(32)).unwrap();
+//! let mut stretcher = Wsola::<f64>::new(ChannelCount::MONO, &layout);
+//! let latency = stretcher.latency().samples().get();
+//!
+//! let input: Vec<f64> = (0..2_048).map(|n| (n as f64 * 0.05).sin()).collect();
+//! let mut output = vec![0.0; 2_048];
+//! let counts = stretcher
+//!     .process(Planes::mono(&input), PlanesMut::mono(&mut output))
+//!     .unwrap();
+//! assert_eq!(counts.produced.get(), 2_048);
+//! assert!((output[latency + 500] - input[500]).abs() < 1e-12);
+//! ```
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), no_std)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+mod wsola;
+
+pub use wsola::{GrainLength, StreamCounts, Wsola, WsolaError, WsolaLayout};
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
