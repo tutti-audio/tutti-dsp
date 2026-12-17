@@ -68,33 +68,38 @@ fn cascades(c: &mut Criterion) {
     group.finish();
 }
 
-/// A block of one channel in and three bands out.
+/// A block of two channels in and three bands of them out.
 fn planes<'a>(input: &'a [f32], output: &'a mut [f32]) -> Block<'a, f32> {
     Block::new(
-        Planes::mono(input),
-        PlanesMut::new(output, ChannelCount::from_count(3)).unwrap(),
+        Planes::new(input, ChannelCount::STEREO).unwrap(),
+        PlanesMut::new(output, ChannelCount::from_count(6)).unwrap(),
     )
     .unwrap()
 }
 
+/// A stereo three-band crossover over 512 frames: at rest, and with both splits moving across the
+/// whole block (every block retargets to the other design, so the ramp never finishes early).
 fn crossovers(c: &mut Criterion) {
     let mut group = c.benchmark_group("crossover_512_frames");
     let design = |a: f64, b: f64| CrossoverDesign::new(&[Hz::new(a), Hz::new(b)], RATE).unwrap();
-    let input = [0.25f32; FRAMES];
-    let mut output = [0.0f32; 3 * FRAMES];
-    group.bench_function("three_bands_at_rest", |b| {
-        let mut crossover =
-            Crossover::<f32>::new(ChannelCount::MONO, design(300.0, 3_000.0), Samples::new(16))
-                .unwrap();
+    let input = [0.25f32; 2 * FRAMES];
+    let mut output = [0.0f32; 3 * 2 * FRAMES];
+    group.bench_function("stereo_three_bands_at_rest", |b| {
+        let mut crossover = Crossover::<f32>::new(
+            ChannelCount::STEREO,
+            design(300.0, 3_000.0),
+            Samples::new(16),
+        )
+        .unwrap();
         b.iter(|| {
             crossover
                 .process(black_box(&mut planes(&input, &mut output)))
                 .unwrap()
         });
     });
-    group.bench_function("three_bands_moving", |b| {
+    group.bench_function("stereo_three_bands_moving", |b| {
         let mut crossover = Crossover::<f32>::new(
-            ChannelCount::MONO,
+            ChannelCount::STEREO,
             design(300.0, 3_000.0),
             Samples::new(FRAMES),
         )

@@ -18,6 +18,12 @@ use tutti_dsp_section::prewarp;
 /// The most splits a crossover has: five, which make six bands.
 pub const MAX_SPLITS: usize = 5;
 
+/// The frames between two solutions of a moving split's coefficients: 16, a third of a millisecond
+/// at 48 kHz. The ramp's gain is read at the first frame of an interval and kept to its end; the
+/// intervals count from the ramp's start, whatever the blocks' lengths, so a stream renders the same
+/// at any cut.
+pub const CONTROL_INTERVAL: usize = 16;
+
 /// The damping `k` of every section: `1 / Q` of a Butterworth section, `Q = 1 / sqrt(2)`.
 const DAMPING: f64 = SQRT_2;
 
@@ -311,7 +317,7 @@ impl Lti for CrossoverDesign {
 }
 
 /// The three outputs of one split at one integrator gain, in the float `F`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct SplitSections<F> {
     low: SvfCoefficients<F>,
     high: SvfCoefficients<F>,
@@ -402,8 +408,12 @@ impl<F: Real> ChannelState<F> {
 /// at one [`Ramp`] of [`CrossoverDesign`]. A block of `width` channels in makes `bands * width`
 /// channels out, band-major: plane `band * width + channel` is the channel's band.
 ///
-/// A split that moves ramps its integrator gain linearly: each frame runs at the coefficients of a
-/// split at some frequency in between, so the bands are a Linkwitz-Riley set at every frame. The
+/// A split that moves ramps its integrator gain linearly, and the coefficients are solved from it
+/// once every [`CONTROL_INTERVAL`] frames, shared by every channel and kept for the frames between:
+/// each interval runs at the coefficients of a split at some frequency in between, so the bands are
+/// a Linkwitz-Riley set at every frame (the same `g` in every section of every band) and their sum
+/// is the allpass of that `g`. A ramp's gain changes by at most `CONTROL_INTERVAL` steps between two
+/// solutions, so the coefficients are within one interval of the exact ramp's. The
 /// sections are trapezoidal state-variable sections (after Zavalishin, section 3.6), whose states
 /// stay bounded for any motion of the gain. The filters are IIR: the response is not
 /// linear-phase, the sum of the bands is an allpass and not a delayed copy of the input, and there
@@ -444,6 +454,10 @@ pub struct Crossover<F: Real> {
     width: ChannelCount,
     design: Ramp<CrossoverDesign>,
     states: Box<[ChannelState<F>]>,
+    /// The coefficients of the interval in progress, solved at its first frame.
+    interval_sections: [SplitSections<F>; MAX_SPLITS],
+    /// The frames of the interval in progress that remain; 0 where the next frame starts one.
+    interval_left: usize,
 }
 
 impl<F: Real + Lerp> Crossover<F> {
@@ -470,6 +484,8 @@ impl<F: Real + Lerp> Crossover<F> {
             width,
             design: Ramp::new(initial).steps(steps),
             states: vec![ChannelState::default(); width.count()].into_boxed_slice(),
+            interval_sections: [SplitSections::at(1.0); MAX_SPLITS],
+            interval_left: 0,
         })
     }
 
@@ -508,12 +524,14 @@ impl<F: Real + Lerp> Crossover<F> {
             });
         }
         self.design.retarget(to);
+        self.interval_left = 0;
         Ok(())
     }
 
     /// Moves the splits to the target design at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
         self.design.jump_to_target();
+        self.interval_left = 0;
     }
 
     /// Returns every channel to the zero state, as if the input had always been silent; the ramp
@@ -568,9 +586,15 @@ impl<F: Real + Lerp> Crossover<F> {
         design.tail(TAIL_FLOOR)
     }
 
-    /// The sections of each split of `design`.
-    fn sections(design: &CrossoverDesign) -> [SplitSections<F>; MAX_SPLITS] {
-        core::array::from_fn(|j| SplitSections::at(design.gains[j]))
+    /// The sections of the first `splits` splits of `design`; the rest are not solved.
+    fn sections(design: &CrossoverDesign, splits: usize) -> [SplitSections<F>; MAX_SPLITS] {
+        core::array::from_fn(|j| {
+            if j < splits {
+                SplitSections::at(design.gains[j])
+            } else {
+                SplitSections::at(1.0)
+            }
+        })
     }
 }
 
@@ -590,20 +614,34 @@ impl<F: Float + Lerp> Crossover<F> {
         let (input, mut output) = block.split();
         let ramp = self.design.block(frames);
         let blended = ramp.blended().get();
-        let at_target = ramp.target();
-        let target_splits = Self::sections(&at_target);
-        for (c, state) in self.states.iter_mut().enumerate() {
-            let x = input.plane(c);
-            for (i, &x) in x.iter().enumerate() {
-                let bands_out = if i < blended {
-                    state.tick(&Self::sections(&ramp.at(i))[..bands - 1], x)
-                } else {
-                    state.tick(&target_splits[..bands - 1], x)
-                };
-                for (band, &y) in bands_out.iter().enumerate().take(bands) {
-                    output.plane_mut(band * width + c)[i] = y;
+        let splits = bands - 1;
+        let target_splits = Self::sections(&ramp.target(), splits);
+        let mut start = 0;
+        while start < frames.get() {
+            // The moving frames run in intervals at coefficients solved at the interval's first
+            // frame; the frames at the target run at the target's.
+            let (end, coefficients) = if start < blended {
+                if self.interval_left == 0 {
+                    self.interval_sections = Self::sections(&ramp.at(start), splits);
+                    self.interval_left = CONTROL_INTERVAL;
+                }
+                let end = (start + self.interval_left).min(blended);
+                self.interval_left -= end - start;
+                (end, &self.interval_sections)
+            } else {
+                (frames.get(), &target_splits)
+            };
+            for (c, state) in self.states.iter_mut().enumerate() {
+                for (i, &x) in input.plane(c)[start..end].iter().enumerate() {
+                    let bands_out = state.tick(&coefficients[..splits], x);
+                    for (band, &y) in bands_out.iter().enumerate().take(bands) {
+                        output.plane_mut(band * width + c)[start + i] = y;
+                    }
                 }
             }
+            start = end;
+        }
+        for state in &mut self.states {
             if !state.is_finite() {
                 *state = ChannelState::default();
             }
