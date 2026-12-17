@@ -518,3 +518,46 @@ fn repeated_or_refused_controls_leave_the_ramps_alone() {
     });
     assert_eq!(again, once);
 }
+
+/// A threshold signal that is constant is the threshold set in the controls: the same bits as a
+/// multiband whose bands are set to that threshold, at every cut of the stream, over noise. The
+/// driven multiband is set to 0 dB (nothing to reduce), so the signal is what decides.
+#[test]
+fn a_constant_threshold_signal_is_the_set_threshold() {
+    let d = design(&[200.0, 2_000.0]);
+    let thresholds = [-24.0, -15.0, -9.0];
+    let input = noise(5_000, 13);
+    let run = |set: [f64; 3], driven: [Option<f64>; 3], cut: usize| {
+        let mut controls = MultibandControls::new(d);
+        for (b, t) in controls.bands.iter_mut().zip(set) {
+            *b = band(t, 4.0);
+        }
+        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
+        m.retarget(&controls).unwrap();
+        m.jump_to_target();
+        let signals = driven.map(|t| t.map(|t| vec![t; input.len()]));
+        render(ChannelCount::MONO, &input, cut, |range, b| {
+            let mut s = MultibandSignals::default();
+            for (slot, d) in s.thresholds.iter_mut().zip(&signals) {
+                *slot = d.as_ref().map(|d| &d[range.clone()]);
+            }
+            m.process(s, b).unwrap()
+        })
+    };
+    let fixed = run(thresholds, [None; 3], usize::MAX);
+    // The compressors do something here: a deeper threshold changes the sound.
+    assert_ne!(fixed, run([0.0; 3], [None; 3], usize::MAX));
+    let driven = thresholds.map(Some);
+    for cut in CUTS {
+        assert_eq!(run([0.0; 3], driven, cut), fixed, "cut {cut}");
+    }
+    // One band driven, the others at their set thresholds.
+    assert_eq!(
+        run(
+            [0.0, thresholds[1], 0.0],
+            [None, Some(thresholds[1]), None],
+            usize::MAX
+        ),
+        run([0.0, thresholds[1], 0.0], [None; 3], usize::MAX)
+    );
+}
