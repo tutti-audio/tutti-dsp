@@ -21,6 +21,7 @@ fn a_waveshaper_processes_retargets_and_resets_without_allocating() {
         Curve::TriangleFold,
         Curve::Crush,
         Curve::SoftCrush,
+        Curve::TanhClip,
     ];
     let mut shapes: Vec<Waveshape> = curves
         .iter()

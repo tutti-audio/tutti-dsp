@@ -306,6 +306,60 @@ fn first_order_is_the_mean_of_the_curve_over_the_segment() {
     }
 }
 
+/// First order of `TanhClip` at chosen segments is the closed form of its antiderivative, `F1(u)
+/// = ln cosh u` for `u >= 0` and `u^2 / 2` (`|u| - 1/2` past 1) for `u < 0`, over the gap: from 0
+/// to 2 `ln cosh(2) / 2`, from 0 to -2 `-3/4`, and across 0 from -1/2 to 1/2 `ln cosh(1/2) -
+/// 1/8` (the one gap of 1). Each is the output of the second frame, the first being the segment
+/// from the rest at 0.
+#[test]
+fn first_order_tanh_clip_is_its_antiderivative_at_chosen_segments() {
+    let cosh_ln = |u: f64| u.cosh().ln();
+    let cases: [(f64, f64, f64); 5] = [
+        (0.0, 2.0, cosh_ln(2.0) / 2.0),
+        (0.0, -2.0, -0.75),
+        (-0.5, 0.5, cosh_ln(0.5) - 0.125),
+        // From -3 to 1: `(ln cosh 1 - F1n(-3)) / 4` with `F1n(-3) = 5/2`.
+        (-3.0, 1.0, (cosh_ln(1.0) - 2.5) / 4.0),
+        (1.5, -0.5, (cosh_ln(1.5) - 0.125) / 2.0),
+    ];
+    for (before, now, want) in cases {
+        let mut waveshaper = shaper::<f64>(Waveshape::new(Curve::TanhClip).first_order(), 1, 1.0);
+        let y = run(&mut waveshaper, None, &[vec![before, now]]).remove(0);
+        assert!(
+            (y[1] - want).abs() < 1e-13,
+            "{before} to {now}: {} vs {want}",
+            y[1]
+        );
+    }
+}
+
+/// The `TanhClip` mean is its curve integrated numerically, in `f64` and across 0, at gaps from
+/// under the guard to far past a knee, and at several drives (the drive scales every input).
+#[test]
+fn first_order_tanh_clip_is_the_numerical_integral_of_the_curve() {
+    for drive in [0.5, 1.0, 3.0] {
+        for (before, now) in [
+            (0.3, 0.3000001),
+            (-0.2, 0.2),
+            (-0.0000003, 0.0000004),
+            (-2.5, 1.7),
+            (1.7, -2.5),
+            (-4.0, -0.1),
+            (0.05, 6.0),
+        ] {
+            let mut waveshaper =
+                shaper::<f64>(Waveshape::new(Curve::TanhClip).first_order(), 1, drive);
+            let y = run(&mut waveshaper, None, &[vec![before, now]]).remove(0);
+            let want = mean(|t| closed(Curve::TanhClip, t, drive), before, now, 400_000);
+            assert!(
+                (y[1] - want).abs() < 1e-9,
+                "drive {drive}, {before} to {now}: {} vs {want}",
+                y[1]
+            );
+        }
+    }
+}
+
 /// `F1` of a curve at `u` by the midpoint rule from 0 over `n` cells.
 fn integral(f: &impl Fn(f64) -> f64, u: f64, n: usize) -> f64 {
     u * mean(f, 0.0, u, n)

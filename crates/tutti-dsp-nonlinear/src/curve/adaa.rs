@@ -124,6 +124,30 @@ fn triangle_fold_f1<F: Real>(u: F) -> F {
     }
 }
 
+/// `F1` of `Tanh`'s unit curve for `u >= 0`: `ln cosh u`, as `ln_1p(2 sinh^2(u / 2))` below 1 and
+/// `u - ln 2 + ln(1 + e^(-2u))` from 1, whose terms do not cancel there.
+#[inline(always)]
+fn tanh_f1<F: Real>(u: F) -> F {
+    if u < F::ONE {
+        let half = F::lit(0.5);
+        let h = ((half * u).exp_m1() - (-half * u).exp_m1()) * half;
+        (F::lit(2.0) * h * h).ln_1p()
+    } else {
+        u - F::lit(core::f64::consts::LN_2) + (-F::lit(2.0) * u).exp().ln_1p()
+    }
+}
+
+/// `F1` of `HardClip`'s unit curve for `u <= 0`: `u^2 / 2` from -1 to 0 and `|u| - 1/2` below.
+#[inline(always)]
+fn clip_f1<F: Real>(u: F) -> F {
+    let m = u.abs();
+    if m <= F::ONE {
+        F::lit(0.5) * m * m
+    } else {
+        m - F::lit(0.5)
+    }
+}
+
 /// `F1` of `SoftCrush`'s unit curve: the integral of `n + smooth9(u - n)`.
 #[inline(always)]
 fn soft_crush_f1<F: Real>(u: F) -> F {
@@ -161,6 +185,13 @@ impl Curve {
             Self::Atan => u.atan(),
             Self::Softsign => u / (F::ONE + u.abs()),
             Self::HardClip => u.clamp(-F::ONE, F::ONE),
+            Self::TanhClip => {
+                if u >= F::ZERO {
+                    u.tanh()
+                } else {
+                    u.clamp(-F::ONE, F::ONE)
+                }
+            }
             Self::TriangleFold => triangle_fold(u),
             Self::Crush => u.round(),
             Self::SoftCrush => {
@@ -213,6 +244,20 @@ impl Curve {
                 // `(ca^2 - cb^2) / 2 + ca (a - ca) - cb (b - cb)`.
                 let (ca, cb) = (a.clamp(-one, one), b.clamp(-one, one));
                 (half * (ca - cb) * (ca + cb) + ca * (a - ca) - cb * (b - cb)) / gap
+            }
+            Self::TanhClip => {
+                // `g` is `tanh` on `u >= 0` and the clip below, and both halves' `F1` vanish at 0,
+                // so a segment on one side is that half's mean, and one across 0 is the two
+                // halves' integrals (each non-negative, over a gap at least as long as either
+                // end) over the gap.
+                if a >= F::ZERO && b >= F::ZERO {
+                    Self::Tanh.first(guard, a, b)
+                } else if a <= F::ZERO && b <= F::ZERO {
+                    Self::HardClip.first(guard, a, b)
+                } else {
+                    let (hi, lo) = (a.max(b), a.min(b));
+                    (tanh_f1(hi) - clip_f1(lo)) / (hi - lo)
+                }
             }
             Self::TriangleFold => {
                 // The fold is linear between its kinks, at the odd integers. A segment under

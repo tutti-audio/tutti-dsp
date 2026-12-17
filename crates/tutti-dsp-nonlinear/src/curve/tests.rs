@@ -3,7 +3,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use super::*;
 use crate::testing::{amplitude_at, noise};
 
-pub(crate) const CURVES: [Curve; 7] = [
+pub(crate) const CURVES: [Curve; 8] = [
     Curve::Tanh,
     Curve::Atan,
     Curve::Softsign,
@@ -11,6 +11,7 @@ pub(crate) const CURVES: [Curve; 7] = [
     Curve::TriangleFold,
     Curve::Crush,
     Curve::SoftCrush,
+    Curve::TanhClip,
 ];
 
 /// The curve's closed form in `f64` at `drive` (the staircases' levels floored at 1), written from
@@ -21,6 +22,13 @@ pub(crate) fn closed(curve: Curve, x: impl Into<f64>, d: f64) -> f64 {
     let x: f64 = x.into();
     match curve {
         Curve::Tanh => (x * d).tanh(),
+        Curve::TanhClip => {
+            if x >= 0.0 {
+                (x * d).tanh()
+            } else {
+                (x * d).clamp(-1.0, 1.0)
+            }
+        }
         Curve::Atan => (x * d * FRAC_PI_2).atan() / FRAC_PI_2,
         Curve::Softsign => x * d / (1.0 + (x * d).abs()),
         Curve::HardClip => (x * d).clamp(-1.0, 1.0),
@@ -107,10 +115,10 @@ fn every_curve_is_its_closed_form_over_noise() {
     }
 }
 
-/// Every curve is odd to the bit: the negated input gives the negated output.
+/// Every curve but `TanhClip` is odd to the bit: the negated input gives the negated output.
 #[test]
-fn every_curve_is_odd() {
-    for curve in CURVES {
+fn every_symmetric_curve_is_odd() {
+    for curve in CURVES.into_iter().filter(|&c| c != Curve::TanhClip) {
         for x in noise::<f64>(5, 512, 4.0) {
             let (up, down) = (
                 curve.apply(x, Drive::new(2.2)),
@@ -252,6 +260,68 @@ fn a_biased_tanh_gives_the_second_harmonic_of_its_curvature() {
     );
     let odd = harmonics(Curve::Tanh, 1.0, a, &[2]);
     assert!(odd[0] < 1e-12, "the unbiased curve has none: {odd:?}");
+}
+
+/// `TanhClip` at chosen points: `tanh` on the positive half, the straight clip on the negative,
+/// with unit slope at 0 on both sides and `+-1` as the limits. The clip side is exact; the `tanh`
+/// side is its `f64` closed form (`tanh(0.5) = 0.46211715726000974`).
+#[test]
+fn tanh_clip_is_tanh_above_zero_and_the_clip_below() {
+    let at = |x: f64, d: f64| Curve::TanhClip.apply::<f64>(x, Drive::new(d));
+    assert_eq!(at(-0.25, 1.0), -0.25);
+    assert_eq!(at(-0.75, 2.0), -1.0);
+    assert_eq!(at(-9.0, 1.0), -1.0);
+    assert!((at(0.5, 1.0) - 0.462_117_157_260_009_74).abs() < 4.0 * f64::EPSILON);
+    assert!((at(0.25, 2.0) - 0.462_117_157_260_009_74).abs() < 4.0 * f64::EPSILON);
+    assert!((at(50.0, 1.0) - 1.0).abs() < 1e-12);
+    assert_eq!(at(0.0, 3.0), 0.0);
+    // The slope at 0 is 1 on both sides, and the curve is not odd: `g(1) != -g(-1)`.
+    let h = 1e-6;
+    assert!((at(h, 1.0) / h - 1.0).abs() < 1e-6);
+    assert!((at(-h, 1.0) / -h - 1.0).abs() < 1e-6);
+    assert!((at(1.0, 1.0) + at(-1.0, 1.0)).abs() > 0.2);
+}
+
+/// A symmetric curve gives a sine no even harmonic, and `TanhClip` gives the second one of its
+/// cubic term: for `u = A d` small the curve is `u - (u)+^3 / 3`, whose half-wave cube has the
+/// cosine coefficient `-4 / (5 pi)` at the second harmonic (`int_0^pi sin^3 t cos 2t dt = -4/5`),
+/// so the second harmonic is `4 A^3 / (15 pi)`; the next term of `tanh`, `2 u^5 / 15`, bounds the
+/// error.
+#[test]
+fn tanh_clip_gives_a_sine_the_second_harmonic_a_symmetric_curve_lacks() {
+    let a = 0.1f64;
+    let second = harmonics(Curve::TanhClip, 1.0, a, &[2])[0];
+    let want = 4.0 * a.powi(3) / (15.0 * PI);
+    assert!(
+        (second - want).abs() < 0.1 * a.powi(5),
+        "{second:e} vs {want:e}"
+    );
+    let symmetric = harmonics(Curve::Tanh, 1.0, a, &[2])[0];
+    assert!(symmetric < 1e-12, "{symmetric:e}");
+    // The drive scales the argument alone: half the amplitude at twice the drive is the same.
+    let driven = harmonics(Curve::TanhClip, 2.0, a / 2.0, &[2])[0];
+    assert!((driven - want).abs() < 0.1 * a.powi(5), "{driven:e}");
+}
+
+/// The mean of a `TanhClip` sine is the offset the curve adds: `-2 A^3 / (9 pi)` for a small
+/// amplitude `A` at drive 1 (`(1 / 2 pi) int_0^pi (-sin^3 t / 3) A^3 dt`, `int_0^pi sin^3 = 4/3`),
+/// to the `A^5` term of `tanh`, `16 A^5 / (225 pi)`; an odd curve's mean is 0.
+#[test]
+fn a_tanh_clip_sine_has_the_dc_the_docs_give() {
+    let mean_of = |curve: Curve, a: f64| {
+        let n = 8 * PERIOD;
+        (0..n)
+            .map(|i| curve.apply(a * (TAU * i as f64 / PERIOD as f64).sin(), Drive::UNITY))
+            .sum::<f64>()
+            / n as f64
+    };
+    for a in [0.05f64, 0.1, 0.2] {
+        let dc = mean_of(Curve::TanhClip, a);
+        let want = -2.0 * a.powi(3) / (9.0 * PI);
+        let next = 16.0 * a.powi(5) / (225.0 * PI);
+        assert!((dc - want).abs() < 1.5 * next, "A {a}: {dc:e} vs {want:e}");
+        assert!(mean_of(Curve::Tanh, a).abs() < 1e-14);
+    }
 }
 
 /// The triangle fold at chosen drives and inputs is the closed form: `x` times the drive

@@ -9,8 +9,11 @@ pub(crate) use adaa::{Guard, History, each_frame};
 /// A memoryless waveshaping curve: a function `y = g(x)` applied to each sample alone
 /// (Zavalishin, *The Art of VA Filter Design*, 6.1 "Waveshaping" and 6.2 "Saturators").
 ///
-/// Every curve is odd (`g(-x) = -g(x)`, the staircases too) and passes `0` to `0`, so a sine
-/// gains only odd harmonics; the saturators `Tanh`, `Atan` and `Softsign` have unit slope at the
+/// Every curve passes `0` to `0`, and every curve but [`TanhClip`](Self::TanhClip) is odd
+/// (`g(-x) = -g(x)`, the staircases too), so a sine gains only odd harmonics; `TanhClip` has
+/// different positive and negative knees, so a sine gains even harmonics as well and a mean (a DC
+/// offset), which no curve removes: follow it with a DC blocker
+/// ([`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)). The saturators `Tanh`, `Atan` and `Softsign` have unit slope at the
 /// origin, so at drive 1 a small signal passes unchanged and a larger one is bent toward `+-1`.
 /// There is no `Default`: every use picks a curve.
 ///
@@ -51,6 +54,21 @@ pub enum Curve {
     /// A smoothed staircase: each step of `Crush` joined by the ninth-order smoothstep, so every
     /// step is a smooth S rather than a jump.
     SoftCrush,
+    /// An asymmetric saturator: `tanh(d x)` for `x >= 0` and `clamp(d x, -1, 1)` below, so the
+    /// positive half bends softly toward `+1` and the negative half runs straight to a hard stop
+    /// at `-1`. The shape of the static transfer of a tube stage, which rounds off toward one
+    /// limit and stops sharply at the other, after the asymmetric static nonlinearities Pakarinen
+    /// and Yeh review ("A Review of Digital Techniques for Modeling Vacuum-Tube Guitar
+    /// Amplifiers", *Computer Music Journal* 33(2), 2009). The slope is 1 at the origin on both
+    /// sides and the curve is continuous with a continuous first derivative there, so a small
+    /// signal passes unchanged at drive 1.
+    ///
+    /// It is not odd, so a sine of amplitude `A` gains even harmonics: for `A d` small the second
+    /// is `4 A^3 d^3 / (15 pi)` and the mean (the DC offset of the output) is `-2 A^3 d^3 / (9 pi)`
+    /// (the cubic term of `tanh`, `-u^3 / 3`, acts on the positive half-cycle alone), growing with
+    /// the amplitude; the offset is part of the output and the curve does not remove it. It has
+    /// the first order of [`Antialiasing`](crate::Antialiasing) and no second.
+    TanhClip,
 }
 
 impl Curve {
@@ -106,6 +124,14 @@ impl Curve {
                     x
                 }
             }
+            Self::TanhClip => {
+                let u = x * hardness;
+                if u >= F::ZERO {
+                    u.tanh()
+                } else {
+                    u.clamp(-one, one)
+                }
+            }
         }
     }
 
@@ -122,6 +148,7 @@ impl Curve {
             Self::TriangleFold => body(Self::TriangleFold),
             Self::Crush => body(Self::Crush),
             Self::SoftCrush => body(Self::SoftCrush),
+            Self::TanhClip => body(Self::TanhClip),
         }
     }
 

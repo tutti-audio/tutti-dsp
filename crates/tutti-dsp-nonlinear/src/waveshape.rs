@@ -105,7 +105,7 @@ impl Antialiasing {
 /// The curves whose antiderivative has an elementary second antiderivative: the two a
 /// [`Waveshape`] takes at the [second order](Antialiasing::SecondOrder)
 /// ([`Waveshape::second_order`]). The others' antiderivatives are elementary to the first order
-/// only: `Tanh` (`ln cosh`), `Atan`, `Crush` and `SoftCrush` (a polynomial per step). A [`Curve`]
+/// only: `Tanh` (`ln cosh`), `Atan`, `TanhClip` (`ln cosh` and a parabola), `Crush` and `SoftCrush` (a polynomial per step). A [`Curve`]
 /// converts from one ([`From`]) and back when it has a second order ([`TryFrom`], the error is
 /// the curve that has none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

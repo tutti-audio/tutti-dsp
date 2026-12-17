@@ -4,7 +4,9 @@
 //! of the literature named at each type.
 //!
 //! - [`Curve`] is a memoryless waveshaping curve (`tanh`, `atan`, softsign, the hard clip, the
-//!   triangle fold, two staircases). [`Waveshape`] is a curve with the order of
+//!   triangle fold, two staircases, and the asymmetric `TanhClip`, whose sine has even harmonics
+//!   and a DC offset that [`FirstOrder::dc_blocker`](tutti_dsp_section::FirstOrder::dc_blocker)
+//!   removes). [`Waveshape`] is a curve with the order of
 //!   [`Antialiasing`] it is shaped with: the antiderivative antialiasing of Parker, Zavalishin and
 //!   Le Bivic (DAFx 2016) replaces the curve at a sample by its mean over the segment from the
 //!   input before, to the second order for the two curves that have an elementary second
