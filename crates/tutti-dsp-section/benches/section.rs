@@ -6,8 +6,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_section::{
-    Filter, FirstOrder, SecondOrder, SecondOrderState, Series, Svf, SvfCoefficients, SvfState,
-    prewarp,
+    Filter, FirstOrder, IntegratorGain, SecondOrder, SecondOrderState, Series, Svf,
+    SvfCoefficients, SvfState,
 };
 use tutti_units::{Db, Hz, Q, SampleRate, Samples};
 
@@ -95,15 +95,15 @@ fn per_sample_retarget(c: &mut Criterion) {
                 .sum::<f32>()
         });
     });
-    let gains: Vec<f64> = (0..64)
-        .map(|i| prewarp(Hz::new(cutoff(i)), RATE).unwrap())
+    let gains: Vec<IntegratorGain> = (0..64)
+        .map(|i| IntegratorGain::from_cutoff(Hz::new(cutoff(i)), RATE).unwrap())
         .collect();
     group.bench_function("svf_with_integrator_gain_from_table", |b| {
         let mut state = SvfState::default();
         b.iter(|| {
             (0..FRAMES)
                 .map(|i| {
-                    let design = svf.with_integrator_gain(gains[black_box(i) % 64]).unwrap();
+                    let design = svf.with_integrator_gain(gains[black_box(i) % 64]);
                     SvfCoefficients::from(design).tick(&mut state, 0.25)
                 })
                 .sum::<f32>()
@@ -114,8 +114,9 @@ fn per_sample_retarget(c: &mut Criterion) {
         b.iter(|| {
             (0..FRAMES)
                 .map(|i| {
-                    let g = prewarp(Hz::new(cutoff(black_box(i))), RATE).unwrap();
-                    let design = svf.with_integrator_gain(g).unwrap();
+                    let g =
+                        IntegratorGain::from_cutoff(Hz::new(cutoff(black_box(i))), RATE).unwrap();
+                    let design = svf.with_integrator_gain(g);
                     SvfCoefficients::from(design).tick(&mut state, 0.25)
                 })
                 .sum::<f32>()

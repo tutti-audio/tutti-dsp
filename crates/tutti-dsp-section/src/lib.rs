@@ -27,8 +27,8 @@
 //! coefficients move every few frames can still diverge.
 //!
 //! A cutoff that changes every sample skips [`Filter`] and its ramp: take the integrator gain
-//! ([`prewarp`] is a `tan`; a table or an approximation of it does as well as its accuracy),
-//! put it into the design with [`Svf::with_integrator_gain`], convert to [`SvfCoefficients`]
+//! ([`IntegratorGain::from_cutoff`] is a `tan`; a table or an approximation of it does as well as its accuracy),
+//! put it (an [`IntegratorGain`]) into the design with [`Svf::with_integrator_gain`], convert to [`SvfCoefficients`]
 //! (one division) and call [`SvfCoefficients::tick`] on a state of your own. At a constant gain
 //! this is the output of a [`Filter`] over the same design, bit for bit.
 //!
@@ -115,7 +115,7 @@ pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
-pub use svf::{Svf, SvfCoefficients, SvfParts, SvfState};
+pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfParts, SvfState};
 pub use tail::{ring_out, tail_at};
 
 // The README's examples are compiled as tests.

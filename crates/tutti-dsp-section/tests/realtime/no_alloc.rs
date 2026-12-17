@@ -190,7 +190,7 @@ mod filter {
 /// frees nothing.
 #[test]
 fn a_per_sample_svf_retarget_runs_without_allocating() {
-    use tutti_dsp_section::{Svf, SvfCoefficients, SvfState, prewarp};
+    use tutti_dsp_section::{IntegratorGain, Svf, SvfCoefficients, SvfState};
     use tutti_units::{Hz, Q};
 
     let rate = SampleRate::HZ_48000;
@@ -199,8 +199,9 @@ fn a_per_sample_svf_retarget_runs_without_allocating() {
     let mut last = 0.0f32;
     assert_no_alloc(|| {
         for n in 0..1_000 {
-            let g = prewarp(Hz::new(if n % 2 == 0 { 100.0 } else { 9_000.0 }), rate).unwrap();
-            let coefficients = SvfCoefficients::from(svf.with_integrator_gain(g).unwrap());
+            let cutoff = Hz::new(if n % 2 == 0 { 100.0 } else { 9_000.0 });
+            let g = IntegratorGain::from_cutoff(cutoff, rate).unwrap();
+            let coefficients = SvfCoefficients::from(svf.with_integrator_gain(g));
             last = coefficients.tick(&mut state, 0.5);
         }
     });

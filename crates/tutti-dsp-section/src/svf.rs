@@ -3,7 +3,7 @@
 
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
-use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
+use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail, Unit};
 
 use crate::design::{DesignError, half_gain, prewarp};
 use crate::tail::ring_out;
@@ -43,6 +43,45 @@ pub struct Svf<F> {
     m0: F,
     m1: F,
     m2: F,
+}
+
+/// The integrator gain `g` of a state-variable filter: finite and above 0, so the poles of a filter
+/// built on it are inside the unit circle. For a cutoff it is `tan(pi * cutoff / rate)`
+/// ([`from_cutoff`](Self::from_cutoff), the [`prewarp`] of Zavalishin, section 3.8). A table or an
+/// approximation of that `tan` holds `IntegratorGain` values, so a per-sample retarget checks
+/// nothing: see [`Svf::with_integrator_gain`].
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::IntegratorGain;
+/// use tutti_units::{Hz, SampleRate};
+///
+/// // A quarter of the rate is the digital frequency pi / 2: `tan(pi / 4) = 1`.
+/// let g = IntegratorGain::from_cutoff(Hz::new(12_000.0), SampleRate::HZ_48000).unwrap();
+/// assert!((g.get() - 1.0).abs() < 1e-15);
+/// assert!(IntegratorGain::new(0.0).is_none());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = f64::MIN_POSITIVE, max = f64::MAX))]
+pub struct IntegratorGain(f64);
+
+impl IntegratorGain {
+    /// `tan(pi * cutoff / rate)`, the gain of the integrator tuned at `cutoff`.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
+    /// frequency, as [`prewarp`].
+    pub fn from_cutoff(cutoff: Hz, rate: SampleRate) -> Result<Self, DesignError> {
+        let g = prewarp(cutoff, rate)?;
+        // A cutoff inside the open range puts `tan` strictly between 0 and infinity, except where
+        // rounding takes it to 0 or beyond the range: that cutoff cannot be placed either.
+        Self::new(g).ok_or(DesignError::Cutoff {
+            cutoff,
+            nyquist: Hz::new(rate.get() / 2.0),
+        })
+    }
 }
 
 /// The two integrator states of an [`SvfCoefficients`] section for one channel. `Default` is the
@@ -206,24 +245,21 @@ impl<F: Real> Svf<F> {
     /// are kept. This is the cutoff of a lowpass, highpass, bandpass, notch or allpass moved
     /// without redesigning it, and the path of a cutoff that changes every sample.
     ///
-    /// A cutoff modulated at audio rate costs, per sample, one `g` (the caller's:
-    /// [`prewarp`] is a `tan`, and a table or an approximation of it is as good as the caller's
-    /// accuracy needs), this method, the conversion to [`SvfCoefficients`] (one division) and
-    /// [`SvfCoefficients::tick`]. No [`Filter`](crate::Filter) and no ramp take part: the state
-    /// is the caller's [`SvfState`], and the recurrence stays bounded under a `g` that
-    /// moves every sample in the cases the tests measure (see [`Lerp`](tutti_dsp_interpolation::Lerp) on
-    /// [`SvfCoefficients`]). At a constant `g` the result is the filter [`Svf::lowpass`] and the
-    /// others design, bit for bit. On a shelf or a peaking filter `g` also carries the shelf's
-    /// `sqrt(A)` tuning, so `g` there is not the cutoff's prewarp.
-    ///
-    /// # Errors
-    ///
-    /// [`DesignError::Integrator`] if `g` is not finite and above 0; the filter is unchanged.
+    /// A cutoff modulated at audio rate costs, per sample, one [`IntegratorGain`] (a `tan` through
+    /// [`IntegratorGain::from_cutoff`], or a table or an approximation of it that holds
+    /// `IntegratorGain` values, which nothing checks again), this method, the conversion to
+    /// [`SvfCoefficients`] (one division) and [`SvfCoefficients::tick`]. No
+    /// [`Filter`](crate::Filter) and no ramp take part: the state is the caller's [`SvfState`], and
+    /// the recurrence stays bounded under a `g` that moves every sample in the cases the tests
+    /// measure (see [`Lerp`](tutti_dsp_interpolation::Lerp) on [`SvfCoefficients`]). At a constant
+    /// `g` the result is the filter [`Svf::lowpass`] and the others design, bit for bit. On a
+    /// shelf or a peaking filter `g` also carries the shelf's `sqrt(A)` tuning, so `g` there is
+    /// not the cutoff's prewarp.
     ///
     /// # Examples
     ///
     /// ```
-    /// use tutti_dsp_section::{prewarp, Svf, SvfCoefficients, SvfState};
+    /// use tutti_dsp_section::{IntegratorGain, Svf, SvfCoefficients, SvfState};
     /// use tutti_units::{Hz, Q, SampleRate};
     ///
     /// let rate = SampleRate::HZ_48000;
@@ -233,23 +269,17 @@ impl<F: Real> Svf<F> {
     /// for n in 0..64 {
     ///     // The cutoff alternates every sample.
     ///     let cutoff = if n % 2 == 0 { 200.0 } else { 8_000.0 };
-    ///     let g = prewarp(Hz::new(cutoff), rate).unwrap();
-    ///     let coefficients = SvfCoefficients::from(lowpass.with_integrator_gain(g).unwrap());
+    ///     let g = IntegratorGain::from_cutoff(Hz::new(cutoff), rate).unwrap();
+    ///     let coefficients = SvfCoefficients::from(lowpass.with_integrator_gain(g));
     ///     last = coefficients.tick(&mut state, 1.0);
     /// }
     /// assert!(last.is_finite());
     /// ```
-    pub fn with_integrator_gain(self, g: f64) -> Result<Self, DesignError> {
-        if g.is_finite() && g > 0.0 {
-            Ok(Self {
-                g: F::from_design(g),
-                ..self
-            })
-        } else {
-            Err(DesignError::Integrator {
-                g,
-                k: self.k.into(),
-            })
+    #[must_use]
+    pub fn with_integrator_gain(self, g: IntegratorGain) -> Self {
+        Self {
+            g: F::from_design(g.get()),
+            ..self
         }
     }
 

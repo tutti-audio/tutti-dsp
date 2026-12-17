@@ -3,6 +3,7 @@ use core::f64::consts::PI;
 use super::*;
 use crate::testing::{Polar, impulse, run};
 use tutti_dsp_fixtures::{noise, sine};
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 const RATES: [SampleRate; 3] = [
     SampleRate::HZ_44100,
@@ -406,8 +407,8 @@ fn the_per_sample_path_is_the_block_path_at_a_constant_cutoff() {
             let design = Svf::<F>::lowpass(Hz::new(cutoff), q(raw), rate).unwrap();
             // Redesigned from a different cutoff each sample, ending on `cutoff`.
             let other = Svf::<F>::lowpass(Hz::new(3_000.0), q(raw), rate).unwrap();
-            let g = prewarp(Hz::new(cutoff), rate).unwrap();
-            let per_sample = SvfCoefficients::from(other.with_integrator_gain(g).unwrap());
+            let g = IntegratorGain::from_cutoff(Hz::new(cutoff), rate).unwrap();
+            let per_sample = SvfCoefficients::from(other.with_integrator_gain(g));
             assert_eq!(per_sample, SvfCoefficients::from(design));
             let mut state = SvfState::default();
             let each: Vec<F> = input
@@ -431,17 +432,29 @@ fn the_per_sample_path_is_the_block_path_at_a_constant_cutoff() {
 }
 
 #[test]
-fn the_integrator_gain_is_refused_unless_finite_and_above_zero() {
-    let lowpass =
-        Svf::<f64>::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, SampleRate::HZ_48000).unwrap();
-    for g in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert!(
-            matches!(
-                lowpass.with_integrator_gain(g),
-                Err(DesignError::Integrator { .. })
-            ),
-            "{g}"
-        );
+fn an_integrator_gain_is_finite_and_above_zero() {
+    check_range_contract(&RangeContract {
+        new: IntegratorGain::new,
+        get: IntegratorGain::get,
+        valid: &[f64::MIN_POSITIVE, 1e-3, 1.0, 4.2, f64::MAX],
+        invalid: &[0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+    });
+}
+
+/// A cutoff is placed by `tan(pi f / rate)`, and one at or beyond Nyquist is refused with the
+/// named error.
+#[test]
+fn an_integrator_gain_from_a_cutoff_is_the_prewarp() {
+    let rate = SampleRate::HZ_48000;
+    for f in [20.0, 1_000.0, 12_000.0, 20_000.0] {
+        let g = IntegratorGain::from_cutoff(Hz::new(f), rate).unwrap();
+        assert_eq!(g.get(), prewarp(Hz::new(f), rate).unwrap());
+    }
+    for f in [0.0, -5.0, 24_000.0, f64::NAN] {
+        assert!(matches!(
+            IntegratorGain::from_cutoff(Hz::new(f), rate),
+            Err(DesignError::Cutoff { .. })
+        ));
     }
 }
 
@@ -471,8 +484,8 @@ fn an_svf_retargeted_every_sample_stays_bounded() {
                         20.0 * <f64 as Real>::powf(1_000.0, 0.5 + 0.5 * phase.sin())
                     }
                 };
-                let g = prewarp(Hz::new(cutoff), rate).unwrap();
-                let coefficients = SvfCoefficients::from(svf.with_integrator_gain(g).unwrap());
+                let g = IntegratorGain::from_cutoff(Hz::new(cutoff), rate).unwrap();
+                let coefficients = SvfCoefficients::from(svf.with_integrator_gain(g));
                 let y = coefficients.tick(&mut state, x);
                 assert!(y.is_finite(), "Q {raw}, mode {mode}, frame {n}");
                 assert!(y.abs() < bound, "Q {raw}, mode {mode}, frame {n}: {y}");
