@@ -13,6 +13,8 @@
 //!   rate through the half-band oversampler of `tutti-dsp-fir`.
 //! - [`FormantFilter`] is a vowel: five parallel resonant band-passes at the [`Formant`]s of
 //!   [`Formants`], whose [`csound`](Formants::csound) table has five voices and five vowels.
+//! - [`Vosim`] is the formant oscillator of Kaegi and Tempelaars: events of squared-sine pulses, a
+//!   [`VosimControls`] formant, repeated at the fundamental each sample is given.
 //! - [`Granular`] is a cloud of windowed grains read from a [`GrainSource`], started at the onsets a
 //!   [`GrainScheduler`] draws from its [`GrainSettings`].
 //! - [`Envelope`] is the delay, attack, hold, decay, sustain and release envelope: an
@@ -79,6 +81,7 @@ mod fm;
 mod formant;
 mod granular;
 mod modal;
+mod vosim;
 #[cfg(feature = "fft")]
 mod wavetable;
 
@@ -96,6 +99,7 @@ pub use fm::{
 pub use formant::{FORMANTS, Formant, FormantFilter, Formants, Voice, Vowel};
 pub use granular::{GrainScheduler, GrainSettings, GrainSource, GrainStart, Granular, MaxGrains};
 pub use modal::{MAX_MODES, ModalBank, ModalControls, Mode, ModeCount, Modes};
+pub use vosim::{PulseCount, Vosim, VosimControls};
 #[cfg(feature = "fft")]
 pub use wavetable::{TableSize, Wavetable, WavetableError, WavetableOscillator, WavetableStep};
 
