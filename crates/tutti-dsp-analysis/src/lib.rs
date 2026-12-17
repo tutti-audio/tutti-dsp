@@ -94,6 +94,7 @@ mod onset;
 mod peak;
 mod sequence;
 mod spectral;
+mod tempo;
 mod viterbi;
 
 pub use bands::{BandEdgesError, MAX_BANDS, log_band_edges, octave_band_edges};
@@ -116,6 +117,7 @@ pub use spectral::{
     spectral_bandwidth, spectral_centroid, spectral_crest, spectral_flatness, spectral_rolloff,
     spectral_slope,
 };
+pub use tempo::{TempoCandidate, TempoConfig, TempoError, TempoEstimate, estimate_tempo};
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
 pub use viterbi::{BandedTransition, BandedTransitionError, StickyTransition, Transition, viterbi};
