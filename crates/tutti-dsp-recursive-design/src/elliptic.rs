@@ -67,6 +67,55 @@ impl EllipticTolerances {
     }
 }
 
+/// What the poles of an elliptic filter of order `n` share: the functions of the imaginary part of
+/// their argument, from `sn(j y, k1) = j / e_ripple`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EdgePoles {
+    m: Modulus,
+    n: usize,
+    /// The complete integral `K(k)` of the selectivity.
+    pub(crate) k: f64,
+    s1: f64,
+    c1: f64,
+    d1: f64,
+}
+
+impl EdgePoles {
+    /// The shared factors of the poles of the order-`n` filter of selectivity `m`, discrimination
+    /// `k1` and ripple factor `e_ripple`.
+    pub(crate) fn new(m: Modulus, k1: Modulus, e_ripple: f64, n: usize) -> Self {
+        let k = complete_k(m);
+        // The imaginary part of the pole argument, from sn(j y, k1) = j / e_ripple.
+        let y = incomplete_k(<f64 as Real>::atan(1.0 / e_ripple), k1.complement()) * k
+            / (n as f64 * complete_k(k1));
+        // The functions of the imaginary argument are read in the complementary modulus.
+        let (s1, c1, d1) = sn_cn_dn(y, m.complement());
+        Self {
+            m,
+            n,
+            k,
+            s1,
+            c1,
+            d1,
+        }
+    }
+
+    /// The real pole of an odd order: `-s1 / c1`.
+    pub(crate) fn real(&self) -> f64 {
+        -self.s1 / self.c1
+    }
+
+    /// The pole with positive imaginary part number `i`, `1..=n / 2`: `p = j sn(x + K - j y, k)`
+    /// by the addition formula with the imaginary argument in `k'`.
+    pub(crate) fn pole(&self, i: usize) -> Complex64 {
+        let x = (2 * i - 1) as f64 / self.n as f64 * self.k;
+        let (s, c, d) = sn_cn_dn(x + self.k, self.m);
+        let (s1, c1) = (self.s1, self.c1);
+        let denominator = c1 * c1 + self.m.k() * self.m.k() * s * s * s1 * s1;
+        Complex64::new(c * d * s1 * c1, s * self.d1) / denominator
+    }
+}
+
 /// An elliptic (Cauer) filter, described without a sample rate: equiripple in the passband and in
 /// the stopband, the steepest transition of any order-`N` filter with those ripples (after
 /// Zavalishin, *The Art of VA Filter Design*, section 9.13, "Elliptic filters"). The cutoff is the
@@ -206,16 +255,7 @@ impl Elliptic {
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         let (m, k1) = (self.selectivity, self.discrimination);
         let n = usize::from(self.order.get());
-        let k = complete_k(m);
-        // The imaginary part of the pole argument, from sn(j y, k1) = j / e_ripple.
-        let k1c = k1.complement();
-        let y = incomplete_k(
-            <f64 as Real>::atan(1.0 / epsilon(self.tolerances.ripple.get())),
-            k1c,
-        ) * k
-            / (n as f64 * complete_k(k1));
-        // The functions of the imaginary argument are read in the complementary modulus.
-        let (s1, c1, d1) = sn_cn_dn(y, m.complement());
+        let edge = EdgePoles::new(m, k1, epsilon(self.tolerances.ripple.get()), n);
         let dc = dc_gain(n, self.tolerances.ripple.get());
         design(
             self.filter_type,
@@ -223,14 +263,10 @@ impl Elliptic {
             rate,
             self.order,
             1,
-            -s1 / c1,
+            edge.real(),
             |i| {
-                let x = (2 * i - 1) as f64 / n as f64 * k;
-                let zero = 1.0 / (m.k() * cd(x, m));
-                // p = j sn(x + K - j y, k), by the addition formula with the imaginary argument in k'.
-                let (s, c, d) = sn_cn_dn(x + k, m);
-                let denominator = c1 * c1 + m.k() * m.k() * s * s * s1 * s1;
-                let pole = Complex64::new(c * d * s1 * c1, s * d1) / denominator;
+                let zero = 1.0 / (m.k() * cd((2 * i - 1) as f64 / n as f64 * edge.k, m));
+                let pole = edge.pole(i);
                 Prototype {
                     poles: Poles::Pair(pole),
                     zero: Some(zero),

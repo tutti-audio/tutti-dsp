@@ -19,6 +19,8 @@
 //!   edge at the delay or at -3 dB ([`NormalizedBy`]).
 //! - [`AnalogFilter`] and [`AnalogFilter::matched_z`]: an analog filter in zero-pole-gain form,
 //!   and its digital image by the pole-zero mapping `z = e^{sT}`.
+//! - [`PolyphaseHalfBand`]: the two all-pass branches of an elliptic IIR half-band filter, for a
+//!   [`HalfBandOrder`] and a [`TransitionWidth`] or a stopband attenuation.
 //! - [`MatchedBell`], [`Tilt`] and [`GraphicBands`]: the equalizer designs the sections of
 //!   `tutti-dsp-section` do not make (its Cookbook filters, [`SecondOrder`](tutti_dsp_section::SecondOrder)
 //!   and [`Svf`](tutti_dsp_section::Svf), are not repeated here).
@@ -76,6 +78,7 @@ mod cut;
 mod elliptic;
 mod filter_type;
 mod graphic;
+mod half_band;
 mod jacobi;
 mod matched_z;
 mod order;
@@ -97,6 +100,7 @@ pub use cut::{CutAlignment, CutDesign};
 pub use elliptic::{Elliptic, EllipticTolerances};
 pub use filter_type::FilterType;
 pub use graphic::GraphicBands;
+pub use half_band::{Branch, HalfBandError, HalfBandOrder, PolyphaseHalfBand, TransitionWidth};
 pub use matched_z::{InfiniteZeros, MatchAt, MatchedZError};
 pub use order::Order;
 pub use phase_splitter::{InPhase, PhaseSplitter, QUADRATURE_ERROR, Quadrature, quadrature_band};
