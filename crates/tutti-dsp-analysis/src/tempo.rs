@@ -19,7 +19,7 @@
 use alloc::vec::Vec;
 
 use tutti_spectrum::{FrameCount, FrameIndex, Series};
-use tutti_units::{Bpm, Normalized, Real, SampleRate};
+use tutti_units::{Bpm, Normalized, Real, SampleRate, Unit};
 
 use crate::finite::first_non_finite;
 use crate::{local_maxima, parabolic_peak};
@@ -37,6 +37,21 @@ const fn bpm(value: f64) -> Bpm {
     }
 }
 
+/// The width of the tempo prior in octaves (a factor of two in tempo each): the prior's weight is
+/// `exp(-1/2)` one spread from its centre. Finite and above zero; a narrower one commits to the
+/// centre's octave, a wider one lets the autocorrelation decide.
+///
+/// ```
+/// use tutti_dsp_analysis::PriorSpread;
+///
+/// assert_eq!(PriorSpread::default().get(), 1.0);
+/// assert_eq!(PriorSpread::new(0.5).map(PriorSpread::get), Some(0.5));
+/// assert_eq!(PriorSpread::new(0.0), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = f64::MIN_POSITIVE, max = f64::MAX, neutral = 1.0))]
+pub struct PriorSpread(f64);
+
 /// What [`estimate_tempo`] searches and prefers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TempoConfig {
@@ -46,9 +61,8 @@ pub struct TempoConfig {
     pub max: Bpm,
     /// The tempo the prior weights most: its weight is 1 there.
     pub centre: Bpm,
-    /// The prior's width in octaves (a factor of two in tempo each): the weight is `exp(-1/2)` one
-    /// `spread` from the centre. Finite and above zero.
-    pub spread: f64,
+    /// The prior's width: the weight is `exp(-1/2)` one `spread` from the centre.
+    pub spread: PriorSpread,
     /// How many runner-up tempi [`TempoEstimate::alternatives`] holds, at most.
     pub alternatives: usize,
 }
@@ -61,7 +75,7 @@ impl TempoConfig {
             min: bpm(60.0),
             max: bpm(200.0),
             centre: bpm(120.0),
-            spread: 1.0,
+            spread: PriorSpread::NEUTRAL,
             alternatives: 2,
         }
     }
@@ -77,9 +91,6 @@ impl Default for TempoConfig {
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum TempoError {
-    /// The prior's spread is NaN, infinite or not above zero.
-    #[error("the prior spread {0} is not finite and above 0")]
-    Spread(f64),
     /// No whole-frame lag falls in `min..=max` at this frame rate: the range is empty, or `min` is
     /// not below `max`.
     #[error("no whole-frame lag falls between {min} and {max} at this frame rate")]
@@ -153,7 +164,7 @@ fn lag_of(tempo: Bpm, rate: SampleRate) -> f64 {
 /// weight at its `tempo`. A negative coefficient is no periodicity, and the prior would otherwise
 /// favour it for being far from the centre.
 fn score(coefficient: f64, tempo: f64, config: &TempoConfig) -> f64 {
-    coefficient.max(0.0) * prior_weight(tempo, config.centre, config.spread)
+    coefficient.max(0.0) * prior_weight(tempo, config.centre, config.spread.get())
 }
 
 /// The indices of the local maxima of `scores` (a plateau reports its first index; an edge counts
@@ -187,9 +198,6 @@ impl Periodicity {
         rate: SampleRate,
         config: &TempoConfig,
     ) -> Result<Self, TempoError> {
-        if !(config.spread.is_finite() && config.spread > 0.0) {
-            return Err(TempoError::Spread(config.spread));
-        }
         let curve = novelty.as_slice();
         if let Some(at) = first_non_finite(curve) {
             return Err(TempoError::NonFinite {
@@ -325,7 +333,6 @@ impl Periodicity {
 ///
 /// # Errors
 ///
-/// [`TempoError::Spread`] for a spread that is not finite and above zero;
 /// [`TempoError::EmptyRange`] when no whole-frame lag falls in the range at this frame rate;
 /// [`TempoError::TooShort`] when the curve holds fewer than two periods of the slowest tempo;
 /// [`TempoError::NonFinite`] naming the first NaN or infinite frame; and [`TempoError::NoSignal`]

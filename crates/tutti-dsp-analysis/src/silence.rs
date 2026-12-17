@@ -7,15 +7,35 @@
 
 use alloc::vec::Vec;
 
-use tutti_units::{Db, Real, Samples};
+use core::num::NonZeroUsize;
+
+use tutti_units::{Db, Real, Samples, Unit};
+
+/// A level in dB that is a number: finite, so a threshold is never NaN or an infinity.
+///
+/// ```
+/// use tutti_dsp_analysis::FiniteDb;
+///
+/// assert_eq!(FiniteDb::new(-20.0).map(FiniteDb::get), Some(-20.0));
+/// assert_eq!(FiniteDb::new(f64::NAN), None);
+/// assert_eq!(FiniteDb::new(f64::NEG_INFINITY), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(what = "finite", valid = |raw| raw.is_finite()))]
+pub struct FiniteDb(f64);
+
+impl FiniteDb {
+    /// The level as a [`Db`].
+    #[must_use]
+    pub fn db(self) -> Db {
+        Db::new(self.get())
+    }
+}
 
 /// A refusal from [`silence_regions`].
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SilenceError {
-    /// The threshold is NaN or infinite.
-    #[error("the threshold {0} is not a finite level")]
-    Threshold(Db),
     /// The signal holds a NaN or an infinity at this sample.
     #[error("the signal is not finite at sample {index}")]
     NonFinite {
@@ -36,11 +56,10 @@ pub struct Region {
 /// What [`silence_regions`] scans for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SilenceConfig {
-    /// The level a sample's magnitude must reach to be loud, in dB of full scale. Finite.
-    pub threshold: Db,
-    /// The shortest run of quiet samples that cuts the signal; 0 is read as 1, a cut at every quiet
-    /// sample.
-    pub min_silence: Samples,
+    /// The level a sample's magnitude must reach to be loud, in dB of full scale.
+    pub threshold: FiniteDb,
+    /// The shortest run of quiet samples that cuts the signal; 1 is a cut at every quiet sample.
+    pub min_silence: NonZeroUsize,
     /// The samples kept before the first loud sample of a region, so an attack is not clipped.
     pub pre_padding: Samples,
     /// The samples kept after the last loud sample of a region, so a tail is not clipped.
@@ -50,7 +69,7 @@ pub struct SilenceConfig {
 impl SilenceConfig {
     /// A threshold and the shortest run of quiet samples that cuts the signal, with no padding.
     #[must_use]
-    pub const fn new(threshold: Db, min_silence: Samples) -> Self {
+    pub const fn new(threshold: FiniteDb, min_silence: NonZeroUsize) -> Self {
         Self {
             threshold,
             min_silence,
@@ -70,14 +89,14 @@ impl SilenceConfig {
 /// audio thread.
 ///
 /// ```
-/// use tutti_dsp_analysis::{SilenceConfig, silence_regions};
-/// use tutti_units::{Db, Samples};
+/// use core::num::NonZeroUsize;
+/// use tutti_dsp_analysis::{FiniteDb, SilenceConfig, silence_regions};
 ///
 /// // Two bursts of sound, 100 quiet samples apart, in a signal of 160.
 /// let mut signal = [0.0f32; 160];
 /// signal[20..30].fill(0.5);
 /// signal[130..140].fill(0.5);
-/// let config = SilenceConfig::new(Db::new(-20.0), Samples::new(50));
+/// let config = SilenceConfig::new(FiniteDb::new(-20.0).unwrap(), NonZeroUsize::new(50).unwrap());
 /// let regions = silence_regions(&signal, &config)?;
 /// assert_eq!(regions.len(), 2);
 /// assert_eq!((regions[0].start.get(), regions[0].end.get()), (20, 30));
@@ -86,20 +105,16 @@ impl SilenceConfig {
 ///
 /// # Errors
 ///
-/// [`SilenceError::Threshold`] when the threshold is not finite, and [`SilenceError::NonFinite`]
-/// naming the first NaN or infinite sample.
+/// [`SilenceError::NonFinite`] naming the first NaN or infinite sample.
 pub fn silence_regions<F: Real>(
     signal: &[F],
     config: &SilenceConfig,
 ) -> Result<Vec<Region>, SilenceError> {
-    if !config.threshold.get().is_finite() {
-        return Err(SilenceError::Threshold(config.threshold));
-    }
     if let Some(index) = crate::finite::first_non_finite(signal) {
         return Err(SilenceError::NonFinite { index });
     }
-    let floor = config.threshold.to_amplitude().get();
-    let min_silence = config.min_silence.get().max(1);
+    let floor = config.threshold.db().to_amplitude().get();
+    let min_silence = config.min_silence.get();
     // The runs of loud samples, as `(first loud, one past the last loud)`: a run is cut when the
     // gap to the next loud sample, `at - last - 1` quiet samples, reaches the minimum.
     let mut runs: Vec<(usize, usize)> = Vec::new();

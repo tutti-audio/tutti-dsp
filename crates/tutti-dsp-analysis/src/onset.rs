@@ -11,18 +11,29 @@
 use alloc::vec::Vec;
 
 use tutti_spectrum::{FrameCount, FrameIndex, Series};
-use tutti_units::{Normalized, Real, Samples};
+use tutti_units::{Normalized, Real, Samples, Unit};
 
 use crate::finite::first_non_finite;
 use crate::local_maxima;
+
+/// How many standard deviations above the mean of a novelty curve a peak must rise to be an
+/// onset: finite and at least 0, where 0 keeps every peak above the mean.
+///
+/// ```
+/// use tutti_dsp_analysis::Sigmas;
+///
+/// assert_eq!(Sigmas::new(2.0).map(Sigmas::get), Some(2.0));
+/// assert_eq!(Sigmas::new(-0.5), None);
+/// assert_eq!(Sigmas::new(f64::NAN), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.0, max = f64::MAX, neutral = 0.0))]
+pub struct Sigmas(f64);
 
 /// A refusal from [`pick_onsets`].
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum OnsetError {
-    /// The threshold multiplier is NaN, infinite or negative.
-    #[error("the threshold multiplier {0} is not finite and at least 0")]
-    Multiplier(f64),
     /// The curve holds a NaN or an infinity at this frame.
     #[error("the novelty at frame {frame:?} is not finite")]
     NonFinite {
@@ -55,14 +66,14 @@ pub struct Onset {
 /// result is allocated, so it is for the control or offline side, not the audio thread.
 ///
 /// ```
-/// use tutti_dsp_analysis::pick_onsets;
+/// use tutti_dsp_analysis::{Sigmas, pick_onsets};
 /// use tutti_spectrum::Series;
 ///
 /// let mut novelty = [0.0f64; 40];
 /// novelty[5] = 4.0;
 /// novelty[25] = 1.0;
 /// // mean 0.125, sigma 0.6; the peak of 4 clears mean + 2 sigma, the peak of 1 does not.
-/// let onsets = pick_onsets(Series::new(&novelty), 2.0)?;
+/// let onsets = pick_onsets(Series::new(&novelty), Sigmas::new(2.0).unwrap())?;
 /// assert_eq!(onsets.len(), 1);
 /// assert_eq!(onsets[0].frame.get(), 5);
 /// # Ok::<(), tutti_dsp_analysis::OnsetError>(())
@@ -70,15 +81,11 @@ pub struct Onset {
 ///
 /// # Errors
 ///
-/// [`OnsetError::Multiplier`] when `multiplier` is NaN, infinite or negative, and
 /// [`OnsetError::NonFinite`] naming the first frame of the curve that is NaN or infinite.
 pub fn pick_onsets<F: Real>(
     novelty: Series<'_, F>,
-    multiplier: f64,
+    multiplier: Sigmas,
 ) -> Result<Vec<Onset>, OnsetError> {
-    if !(multiplier.is_finite() && multiplier >= 0.0) {
-        return Err(OnsetError::Multiplier(multiplier));
-    }
     let curve = novelty.as_slice();
     if let Some(at) = first_non_finite(curve) {
         return Err(OnsetError::NonFinite {
@@ -101,7 +108,7 @@ pub fn pick_onsets<F: Real>(
         })
         .sum::<f64>()
         / count;
-    let threshold = mean + multiplier * Real::sqrt(variance);
+    let threshold = mean + multiplier.get() * Real::sqrt(variance);
     Ok(local_maxima(curve, 1..curve.len() - 1)
         .filter(|&i| value(i) > threshold)
         .map(|i| Onset {

@@ -1,5 +1,6 @@
 use super::*;
 use tutti_dsp_fixtures::noise;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 fn rate(hz: f64) -> SampleRate {
     SampleRate::new(hz).unwrap()
@@ -105,7 +106,7 @@ fn the_prior_picks_the_octave() {
     assert!(near(estimate(&pulses(0.5), 50.0, &centred).tempo, 60.0));
 
     let narrow = TempoConfig {
-        spread: 0.1,
+        spread: PriorSpread::new(0.1).unwrap(),
         ..TempoConfig::new()
     };
     assert!(near(estimate(&pulses(0.1), 50.0, &narrow).tempo, 120.0));
@@ -233,13 +234,6 @@ fn bad_settings_and_curves_are_named_errors() {
         estimate_tempo(Series::new(curve), rate(hz), config)
     };
     let config = TempoConfig::new();
-    for spread in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        let bad = TempoConfig { spread, ..config };
-        assert!(
-            matches!(run(&curve, 50.0, &bad), Err(TempoError::Spread(_))),
-            "{spread}"
-        );
-    }
     // The range is not ordered, or holds no whole lag: 120..121 BPM at 1 frame a second.
     let inverted = TempoConfig {
         min: bpm(200.0),
@@ -379,4 +373,16 @@ fn an_alternative_has_a_positive_strength() {
         "{:?}",
         got.alternatives
     );
+}
+
+/// A spread is finite and above zero; none clamps, and the default is one octave.
+#[test]
+fn a_spread_is_finite_and_above_zero() {
+    check_range_contract(&RangeContract {
+        new: PriorSpread::new,
+        get: PriorSpread::get,
+        valid: &[f64::MIN_POSITIVE, 0.1, 1.0, 2.0, f64::MAX],
+        invalid: &[0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+    });
+    assert_eq!(PriorSpread::default().get(), 1.0);
 }

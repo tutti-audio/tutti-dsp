@@ -17,7 +17,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use tutti_spectrum::{Bin, Complex, FftFloat, SpectrumMut, magnitude};
-use tutti_units::{Hz, LineRange, Normalized, SampleRate, Samples, Seconds};
+use tutti_units::{Hz, LineRange, Normalized, SampleRate, Samples, Seconds, Unit};
 
 use crate::finite::first_non_finite;
 use crate::{Correlator, CorrelatorError, LagView, LagViewError, parabolic_peak};
@@ -76,6 +76,27 @@ pub enum AlignError {
     Lags(#[from] LagViewError),
 }
 
+/// A frequency from 0 up: an edge of the band [`align`] weights, where 0 is the DC bin.
+///
+/// ```
+/// use tutti_dsp_analysis::NonNegativeHz;
+///
+/// assert_eq!(NonNegativeHz::new(0.0).map(NonNegativeHz::get), Some(0.0));
+/// assert_eq!(NonNegativeHz::new(-1.0), None);
+/// assert_eq!(NonNegativeHz::new(f64::INFINITY), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.0, max = f64::MAX, neutral = 0.0))]
+pub struct NonNegativeHz(f64);
+
+impl NonNegativeHz {
+    /// The frequency as a [`Hz`].
+    #[must_use]
+    pub fn hz(self) -> Hz {
+        Hz::new(self.get())
+    }
+}
+
 /// What [`align`] searches and weights.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AlignConfig {
@@ -84,7 +105,7 @@ pub struct AlignConfig {
     /// Only bins inside the band are weighted; the rest are left out of the correlation: a band
     /// where both signals carry the same source, away from the rumble or hiss that does not. A
     /// band that starts above 0 Hz leaves the DC bin out. [`align`] refuses a band whose top exceeds half the sample rate.
-    pub band: Option<LineRange<Hz>>,
+    pub band: Option<LineRange<NonNegativeHz>>,
 }
 
 impl AlignConfig {
@@ -213,13 +234,13 @@ fn phase_transform_correlation<F: FftFloat>(
     reference: &[F],
     take: &[F],
     rate: SampleRate,
-    band: Option<LineRange<Hz>>,
+    band: Option<LineRange<NonNegativeHz>>,
 ) -> Result<Vec<F>, AlignError> {
     if let Some(band) = band {
         let nyquist = Hz::new(rate.get() / 2.0);
-        if band.end() > nyquist {
+        if band.end().hz() > nyquist {
             return Err(AlignError::AboveNyquist {
-                top: band.end(),
+                top: band.end().hz(),
                 nyquist,
             });
         }
@@ -257,7 +278,7 @@ fn phase_transform_correlation<F: FftFloat>(
 /// the source's dynamic range down to that level.
 fn phase_transform<F: FftFloat>(
     mut bins: SpectrumMut<'_, Complex<F>, Bin>,
-    band: Option<LineRange<Hz>>,
+    band: Option<LineRange<NonNegativeHz>>,
     rate: SampleRate,
 ) -> bool {
     // `bins` holds `size / 2 + 1` bins of a `size`-point transform.

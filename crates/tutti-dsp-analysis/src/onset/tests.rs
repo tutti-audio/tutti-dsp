@@ -1,12 +1,17 @@
 use super::*;
 use crate::spectral_flux;
 use tutti_spectrum::{Bin, Complex, Spectrum};
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 fn onset(frame: usize, strength: f64) -> Onset {
     Onset {
         frame: FrameIndex::new(frame),
         strength: Normalized::new(strength).unwrap(),
     }
+}
+
+fn sigmas(k: f64) -> Sigmas {
+    Sigmas::new(k).unwrap()
 }
 
 fn frames(onsets: &[Onset]) -> Vec<usize> {
@@ -30,7 +35,7 @@ fn four_peaks() -> Vec<f64> {
 #[test]
 fn the_threshold_is_the_mean_plus_k_sigma() {
     let curve = four_peaks();
-    let pick = |k| frames(&pick_onsets(Series::new(&curve), k).unwrap());
+    let pick = |k| frames(&pick_onsets(Series::new(&curve), sigmas(k)).unwrap());
     assert_eq!(pick(0.0), [5, 15, 25, 35]);
     assert_eq!(pick(0.84), [5, 15, 25, 35]);
     assert_eq!(pick(0.85), [5, 15]);
@@ -43,10 +48,10 @@ fn the_threshold_is_the_mean_plus_k_sigma() {
 #[test]
 fn the_picks_follow_the_curves_own_level_and_spread() {
     let curve = four_peaks();
-    let want = frames(&pick_onsets(Series::new(&curve), 0.85).unwrap());
+    let want = frames(&pick_onsets(Series::new(&curve), sigmas(0.85)).unwrap());
     let changed: Vec<f64> = curve.iter().map(|v| 7.0 * v + 100.0).collect();
     assert_eq!(
-        frames(&pick_onsets(Series::new(&changed), 0.85).unwrap()),
+        frames(&pick_onsets(Series::new(&changed), sigmas(0.85)).unwrap()),
         want
     );
 }
@@ -54,7 +59,7 @@ fn the_picks_follow_the_curves_own_level_and_spread() {
 /// The strength is the peak's value over the curve's largest.
 #[test]
 fn the_strength_is_the_value_over_the_largest() {
-    let onsets = pick_onsets(Series::new(&four_peaks()), 0.0).unwrap();
+    let onsets = pick_onsets(Series::new(&four_peaks()), sigmas(0.0)).unwrap();
     let strengths: Vec<f64> = onsets.iter().map(|o| o.strength.get()).collect();
     assert_eq!(strengths, [1.0, 1.0, 0.25, 0.25]);
 }
@@ -68,44 +73,54 @@ fn the_ends_a_plateau_and_a_flat_curve() {
     curve[19] = 9.0;
     curve[8] = 3.0;
     curve[9] = 3.0;
-    let onsets = pick_onsets(Series::new(&curve), 0.0).unwrap();
+    let onsets = pick_onsets(Series::new(&curve), sigmas(0.0)).unwrap();
     assert_eq!(frames(&onsets), [8]);
     assert!(
-        pick_onsets(Series::new(&[2.0f64; 30]), 0.0)
+        pick_onsets(Series::new(&[2.0f64; 30]), sigmas(0.0))
             .unwrap()
             .is_empty()
     );
     assert!(
-        pick_onsets(Series::new(&[0.0f64, 5.0]), 0.0)
+        pick_onsets(Series::new(&[0.0f64, 5.0]), sigmas(0.0))
             .unwrap()
             .is_empty()
     );
     assert!(
-        pick_onsets(Series::<f64>::new(&[]), 0.0)
+        pick_onsets(Series::<f64>::new(&[]), sigmas(0.0))
             .unwrap()
             .is_empty()
     );
 }
 
-/// An offline decode names a non-finite value and a multiplier that is no multiplier.
+/// An offline decode names a non-finite value.
 #[test]
-fn a_non_finite_curve_or_multiplier_is_a_named_error() {
+fn a_non_finite_curve_is_a_named_error() {
     let mut curve = four_peaks();
     curve[12] = f64::NAN;
     curve[20] = f64::INFINITY;
     assert_eq!(
-        pick_onsets(Series::new(&curve), 1.0),
+        pick_onsets(Series::new(&curve), sigmas(1.0)),
         Err(OnsetError::NonFinite {
             frame: FrameIndex::new(12)
         })
     );
-    for k in [f64::NAN, f64::INFINITY, -0.5] {
-        let got = pick_onsets(Series::new(&[0.0f32, 1.0, 0.0]), k);
-        assert!(
-            matches!(got, Err(OnsetError::Multiplier(_))),
-            "{k}: {got:?}"
-        );
-    }
+}
+
+/// A multiplier is finite and not negative; none clamps.
+#[test]
+fn a_multiplier_is_finite_and_not_negative() {
+    check_range_contract(&RangeContract {
+        new: Sigmas::new,
+        get: Sigmas::get,
+        valid: &[0.0, 0.85, 4.0, f64::MAX],
+        invalid: &[
+            -0.5,
+            -f64::MIN_POSITIVE,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ],
+    });
 }
 
 /// Of a close pair the stronger stays, the earlier on a tie; a pair at the gap is not close.
@@ -212,7 +227,7 @@ fn the_picked_frame_plus_the_lag_lands_on_the_click() {
             )
             .unwrap();
         }
-        let onsets = pick_onsets(Series::new(&novelty), 1.0).unwrap();
+        let onsets = pick_onsets(Series::new(&novelty), sigmas(1.0)).unwrap();
         let strongest = onsets
             .iter()
             .max_by(|a, b| a.strength.get().total_cmp(&b.strength.get()))
@@ -231,9 +246,13 @@ fn the_picked_frame_plus_the_lag_lands_on_the_click() {
 #[test]
 fn a_peak_at_the_threshold_is_not_picked() {
     let curve = [0.0f64, 2.0, 0.0, 2.0];
-    assert!(pick_onsets(Series::new(&curve), 1.0).unwrap().is_empty());
+    assert!(
+        pick_onsets(Series::new(&curve), sigmas(1.0))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
-        frames(&pick_onsets(Series::new(&curve), 0.99).unwrap()),
+        frames(&pick_onsets(Series::new(&curve), sigmas(0.99)).unwrap()),
         [1]
     );
 }

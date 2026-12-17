@@ -1,5 +1,7 @@
 use super::*;
+use core::num::NonZeroUsize;
 use tutti_dsp_fixtures::sine;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Hz, SampleRate};
 
 fn regions(signal: &[f64], config: &SilenceConfig) -> Vec<(usize, usize)> {
@@ -19,8 +21,12 @@ fn runs(len: usize, loud: &[(usize, usize)]) -> Vec<f64> {
     v
 }
 
+fn level(db: f64) -> FiniteDb {
+    FiniteDb::new(db).unwrap()
+}
+
 fn config(min_silence: usize) -> SilenceConfig {
-    SilenceConfig::new(Db::new(-20.0), Samples::new(min_silence))
+    SilenceConfig::new(level(-20.0), NonZeroUsize::new(min_silence).unwrap())
 }
 
 /// The regions of a built signal are its loud runs, where a quiet gap of at least the minimum cuts
@@ -68,7 +74,7 @@ fn padding_widens_clamps_and_joins() {
 /// 0.999 does not; a negative sample counts by its magnitude.
 #[test]
 fn a_sample_at_the_threshold_is_loud() {
-    let unity = SilenceConfig::new(Db::new(0.0), Samples::new(1));
+    let unity = SilenceConfig::new(level(0.0), NonZeroUsize::new(1).unwrap());
     assert_eq!(
         regions(&[0.0, 0.999, 0.0, 1.0, 0.0, -1.0, 0.0], &unity),
         [(3, 4), (5, 6)]
@@ -89,15 +95,14 @@ fn a_sines_zero_crossings_stay_inside_its_region() {
     assert_eq!(regions(&signal, &config(10)).len(), 20);
 }
 
-/// Silence and nothing have no regions; a signal that is always loud is one region; a minimum of 0
-/// reads as 1.
+/// Silence and nothing have no regions; a signal that is always loud is one region; a minimum of 1
+/// cuts at every quiet sample.
 #[test]
-fn silence_loudness_and_a_zero_minimum() {
+fn silence_loudness_and_a_minimum_of_one() {
     assert!(regions(&[0.0; 50], &config(10)).is_empty());
     assert!(regions(&[], &config(10)).is_empty());
     assert_eq!(regions(&[0.5; 50], &config(10)), [(0, 50)]);
     let signal = runs(20, &[(2, 4), (5, 7)]);
-    assert_eq!(regions(&signal, &config(0)), regions(&signal, &config(1)));
     assert_eq!(regions(&signal, &config(1)), [(2, 4), (5, 7)]);
 }
 
@@ -140,10 +145,9 @@ fn an_f32_signal_reads_as_the_f64_one() {
     assert_eq!(silence_regions(&narrow, &config(10)).unwrap(), want);
 }
 
-/// An offline scan names what it cannot read: the first non-finite sample, and a threshold that is
-/// not a level.
+/// An offline scan names what it cannot read: the first non-finite sample.
 #[test]
-fn a_non_finite_sample_or_threshold_is_a_named_error() {
+fn a_non_finite_sample_is_a_named_error() {
     let mut signal = runs(40, &[(5, 10)]);
     signal[12] = f64::NAN;
     signal[20] = f64::INFINITY;
@@ -151,11 +155,16 @@ fn a_non_finite_sample_or_threshold_is_a_named_error() {
         silence_regions(&signal, &config(5)),
         Err(SilenceError::NonFinite { index: 12 })
     );
-    for level in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let bad = SilenceConfig::new(Db::new(level), Samples::new(5));
-        assert!(matches!(
-            silence_regions(&[0.5; 4], &bad),
-            Err(SilenceError::Threshold(_))
-        ));
-    }
+}
+
+/// A threshold is a finite level; none clamps.
+#[test]
+fn a_threshold_is_a_finite_level() {
+    check_range_contract(&RangeContract {
+        new: FiniteDb::new,
+        get: FiniteDb::get,
+        valid: &[-120.0, -20.0, 0.0, 6.0, f64::MAX, -f64::MAX],
+        invalid: &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+    });
+    assert_eq!(level(-20.0).db(), Db::new(-20.0));
 }
