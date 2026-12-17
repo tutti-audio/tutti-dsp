@@ -7,6 +7,7 @@ use core::f64::consts::TAU;
 use tutti_dsp_delay_line::AllPassForm;
 use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse, noise};
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Samples;
 
 fn string_with(lowest: f64, frequency: f64, decay: f64, rate: f64) -> KarplusStrong<f64> {
     let mut s = KarplusStrong::new(
@@ -792,4 +793,181 @@ fn a_non_finite_frame_in_the_dispersion_all_pass_does_not_latch() {
     s.process(&mut a);
     fresh.process(&mut b);
     assert_eq!(a, b);
+}
+
+/// A string ringing from a noise burst, its excitation soft (a dynamics bandwidth of 1.5 times the
+/// pitch), so that its steps are those of its low partials.
+fn soft_controls(frequency: f64) -> KarplusStrongControls {
+    KarplusStrongControls {
+        frequency: Hz::new(frequency),
+        decay: Seconds::new(4.0),
+        dynamics: DynamicsBandwidth::new(Hz::new(1.5 * frequency)).unwrap(),
+        ..KarplusStrongControls::DEFAULT
+    }
+}
+
+fn ringing(frequency: f64) -> KarplusStrong<f64> {
+    let mut s = string(frequency, 4.0, 48_000.0);
+    s.retarget(&soft_controls(frequency));
+    let mut y = noise(400, 5);
+    y.resize(8_000, 0.0);
+    s.process(&mut y);
+    s
+}
+
+/// The largest step between two frames, against the largest frame.
+fn steepest(y: &[f64]) -> f64 {
+    let step = y
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f64::max);
+    step / y.iter().fold(0.0f64, |p, v| p.max(v.abs()))
+}
+
+/// The loop's period moves from where it is to the target in a straight line, redesigned every 16
+/// frames: at each frame it is the line's value at the last redesign, so it is within one
+/// redesign's step of the line, and never jumps by more than that step; it is the target's exactly
+/// from the last frame on. A retune that jumps puts the period at the target at the call.
+#[test]
+fn a_ramped_retune_moves_the_period_in_a_straight_line_without_a_jump() {
+    for (from, to, frames) in [
+        (220.0, 247.0, 4_800usize),
+        (1_000.0, 800.0, 600),
+        (330.0, 300.0, 100),
+    ] {
+        let mut s = ringing(from);
+        let start = s.period;
+        let target = 48_000.0 / to;
+        let step = 16.0 * (target - start).abs() / frames as f64;
+        s.retarget_in(&soft_controls(to), Samples::new(frames));
+        assert_eq!(
+            s.period, start,
+            "{from} -> {to}: the call leaves the period"
+        );
+        let mut last = s.period;
+        for k in 1..=frames + 40 {
+            s.tick(0.0);
+            let line = start + (target - start) * (k.min(frames) as f64 / frames as f64);
+            assert!(
+                (s.period - line).abs() <= step * (1.0 + 1e-9),
+                "{from} -> {to}, frame {k}: period {} against the line {line}",
+                s.period
+            );
+            assert!(
+                (s.period - last).abs() <= step * (1.0 + 1e-9),
+                "{from} -> {to}, frame {k}: a jump"
+            );
+            last = s.period;
+        }
+        assert_eq!(s.period, target, "{from} -> {to}");
+    }
+    let mut jumped = ringing(220.0);
+    jumped.retarget(&soft_controls(247.0));
+    assert_eq!(jumped.period, 48_000.0 / 247.0);
+}
+
+/// The output has no step on the way larger than the string's own: the steepest step of the
+/// glided render is within 1.2 of the steeper of the strings at its two ends, to which a string
+/// steady at either pitch is the reference. A retune that jumps puts a click of order the signal's
+/// own range into the loop (the last case, 880 to 988 Hz: 3 times the glide's).
+#[test]
+fn a_ramped_retune_has_no_step_larger_than_the_strings_own() {
+    for (from, to, frames) in [
+        (220.0, 247.0, 4_800usize),
+        (880.0, 988.0, 4_800),
+        (1_000.0, 1_122.0, 2_400),
+    ] {
+        let render = |mode: u8| {
+            let mut s = ringing(from);
+            match mode {
+                0 => {}
+                1 => s.retarget(&soft_controls(to)),
+                _ => s.retarget_in(&soft_controls(to), Samples::new(frames)),
+            }
+            let mut y = vec![0.0; frames + 2_000];
+            s.process(&mut y);
+            y
+        };
+        let mut at_target = ringing(to);
+        let mut steady_to = vec![0.0; frames + 2_000];
+        at_target.process(&mut steady_to);
+        let reference = steepest(&render(0)).max(steepest(&steady_to));
+        let ramp = steepest(&render(2));
+        assert!(
+            ramp <= 1.2 * reference,
+            "{from} -> {to}: ramp {ramp}, steady {reference}"
+        );
+        if from == 880.0 {
+            let jump = steepest(&render(1));
+            assert!(
+                jump > 2.0 * ramp,
+                "{from} -> {to}: jump {jump}, ramp {ramp}"
+            );
+        }
+    }
+}
+
+/// A glide of no frames is the retune that jumps, bit for bit, and a glide to the pitch it is at
+/// takes no steps.
+#[test]
+fn a_glide_of_no_frames_is_a_jump_and_one_to_the_same_pitch_stays_put() {
+    let mut a = ringing(300.0);
+    let mut b = a.clone();
+    a.retarget(&soft_controls(350.0));
+    b.retarget_in(&soft_controls(350.0), Samples::new(0));
+    let (mut ya, mut yb) = (vec![0.0; 3_000], vec![0.0; 3_000]);
+    a.process(&mut ya);
+    b.process(&mut yb);
+    assert_eq!(ya, yb);
+    let mut c = ringing(300.0);
+    let mut d = c.clone();
+    c.retarget_in(&soft_controls(300.0), Samples::new(5_000));
+    let (mut yc, mut yd) = (vec![0.0; 3_000], vec![0.0; 3_000]);
+    c.process(&mut yc);
+    d.process(&mut yd);
+    assert_eq!(yc, yd);
+}
+
+/// Any split of the stream renders the same bits across a glide.
+#[test]
+fn any_split_of_the_stream_renders_the_same_bits_across_a_glide() {
+    let mut whole = ringing(440.0);
+    let mut cut = whole.clone();
+    whole.retarget_in(&soft_controls(523.0), Samples::new(2_000));
+    cut.retarget_in(&soft_controls(523.0), Samples::new(2_000));
+    let mut a = noise(4_000, 9);
+    let mut b = a.clone();
+    whole.process(&mut a);
+    for part in b.chunks_mut(97) {
+        cut.process(part);
+    }
+    assert_eq!(a, b);
+}
+
+/// A glide to a lower pitch keeps ringing after the input has stopped: the tail covers it, as the
+/// tail at the target does, and the string is not silent past it.
+#[test]
+fn the_tail_covers_a_string_that_glides_to_a_lower_pitch() {
+    let mut s = string(440.0, 0.3, 48_000.0);
+    let low = KarplusStrongControls {
+        frequency: Hz::new(110.0),
+        decay: Seconds::new(0.3),
+        ..KarplusStrongControls::DEFAULT
+    };
+    s.retarget_in(&low, Samples::new(2_400));
+    let Tail::Finite(tail) = s.tail() else {
+        panic!("a finite tail")
+    };
+    let Tail::Finite(at_target) = s.tail_at(&low) else {
+        panic!("a finite tail")
+    };
+    assert!(tail.get() >= at_target.get());
+    let mut y = impulse(1);
+    y.resize(tail.get() + 20_000, 0.0);
+    s.process(&mut y);
+    let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+    let floor = TAIL_FLOOR.to_amplitude().get() * peak;
+    let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
+    assert!(last < tail.get(), "rings to {last}, tail {}", tail.get());
+    assert!(last > 2_400, "rings on past the glide: {last}");
 }

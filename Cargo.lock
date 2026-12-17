@@ -1188,6 +1188,7 @@ dependencies = [
  "num-complex",
  "tutti-dsp-delay-line",
  "tutti-dsp-fixtures",
+ "tutti-dsp-interpolation",
  "tutti-dsp-lti",
  "tutti-dsp-section",
  "tutti-test-support",

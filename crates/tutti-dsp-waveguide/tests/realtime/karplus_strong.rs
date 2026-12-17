@@ -6,7 +6,7 @@ use tutti_dsp_waveguide::{
     DecayStretch, DynamicsBandwidth, Inharmonicity, KarplusStrong, KarplusStrongControls,
     LowestPitch,
 };
-use tutti_units::{Hz, SampleRate, Seconds};
+use tutti_units::{Hz, SampleRate, Samples, Seconds};
 
 #[test]
 fn a_string_is_processed_retuned_and_replucked_without_allocating() {
@@ -34,7 +34,11 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
                 .unwrap(),
             };
             let _ = string.tail_at(&controls);
-            string.retarget(&controls);
+            if round % 2 == 0 {
+                string.retarget(&controls);
+            } else {
+                string.retarget_in(&controls, Samples::new(100));
+            }
             // A pluck: a burst on the string that is still ringing.
             for (i, x) in block.iter_mut().enumerate() {
                 *x = if i < 64 {

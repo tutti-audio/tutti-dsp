@@ -11,6 +11,7 @@ use tutti_units::{
     Seconds, Tail,
 };
 
+use crate::glide::Glide;
 use crate::tuning::{LowestPitch, StringTuning, period, two_point_average};
 
 /// The pitch, decay time and positions of a [`WaveguideString`]. Positions run along the string
@@ -59,6 +60,10 @@ pub struct StringTaps {
     /// The frames from the nut to the point the output is read at.
     pub pickup: Samples,
 }
+
+/// The frames of the rails a glide runs the ends' averages and the all-pass over again where it
+/// changes the rails' length: their memory of the waves has fallen under 1e-4 by then.
+const PRIME: usize = 96;
 
 /// The two ends' averages together hold a delay of one frame.
 const ENDS_DELAY: f64 = 1.0;
@@ -137,6 +142,12 @@ pub struct WaveguideString<F> {
     rho: PerTripDecay,
     /// One end's gain, `sqrt(rho)`.
     end: F,
+    /// The controls last taken: a glide designs for them at each period on its way.
+    controls: WaveguideControls,
+    glide: Glide,
+    /// The tail at the controls last taken; [`tail`](Self::tail) is at least this, whatever the
+    /// glide has reached.
+    target_tail: Tail,
 }
 
 impl<F: Real> WaveguideString<F> {
@@ -174,6 +185,9 @@ impl<F: Real> WaveguideString<F> {
             period: longest,
             rho: PerTripDecay::SILENT,
             end: F::ZERO,
+            controls: WaveguideControls::DEFAULT,
+            glide: Glide::new(longest),
+            target_tail: Tail::None,
         };
         string.retarget(&WaveguideControls::DEFAULT);
         string
@@ -203,12 +217,44 @@ impl<F: Real> WaveguideString<F> {
         }
     }
 
-    /// Takes `controls`; the waves are kept. The tuning jumps with the call, as for
-    /// [`KarplusStrong::retarget`](crate::KarplusStrong::retarget), whose advice on gliding holds:
-    /// ramp the frequency and call this every 16 to 64 frames. Here the rails' length changes as well
-    /// as the all-pass coefficient.
+    /// Takes `controls` at once; the waves are kept, and a glide on its way stops. The tuning jumps
+    /// with the call, as for [`KarplusStrong::retarget`](crate::KarplusStrong::retarget): the rails'
+    /// length changes as well as the all-pass coefficient, so a retune that moves the pitch by more
+    /// than a fraction of a semitone is not click-free in itself;
+    /// [`retarget_in`](Self::retarget_in) moves it in small steps.
     pub fn retarget(&mut self, controls: &WaveguideControls) {
-        let (period, rho) = self.loop_of(controls);
+        let (period, _) = self.loop_of(controls);
+        self.glide.jump(period);
+        self.take(controls, period);
+    }
+
+    /// Takes `controls`, with the pitch reaching `controls.frequency` after `frames`, as
+    /// [`KarplusStrong::retarget_in`](crate::KarplusStrong::retarget_in) does for the loop of a
+    /// plucked string: the round trip's period moves in a straight line and the rails are redesigned
+    /// every 16 frames. The decay and the positions take effect at once (and a position moves to a
+    /// neighbouring frame of the rail as the rail's length changes). [`tail`](Self::tail) covers the
+    /// longer of the period now and the target.
+    pub fn retarget_in(&mut self, controls: &WaveguideControls, frames: Samples) {
+        let (target, _) = self.loop_of(controls);
+        let from = self.period;
+        self.glide.start(from, target, frames);
+        self.take(controls, from);
+        if !self.glide.is_moving() {
+            self.take(controls, target);
+        }
+    }
+
+    /// Designs the string for `controls` at `period` frames, and remembers the controls and their
+    /// tail for the glide.
+    fn take(&mut self, controls: &WaveguideControls, period: f64) {
+        self.controls = *controls;
+        self.target_tail = self.tail_at(controls);
+        self.apply(controls, period);
+    }
+
+    /// Sets the string to `controls` at `period` frames.
+    fn apply(&mut self, controls: &WaveguideControls, period: f64) {
+        let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
         self.period = period;
         self.tuning = StringTuning::design(self.period, ENDS_DELAY, Self::RAILS, 0.0);
         self.rail = self.tuning.whole().get() / Self::RAILS;
@@ -254,6 +300,9 @@ impl<F: Real> WaveguideString<F> {
     /// return value is the string's output at the pickup.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
+        if let Some(period) = self.glide.tick() {
+            self.step_glide(period);
+        }
         let nearest = InterpolationMode::Nearest;
         // Each wave reaches the end of its rail `M` frames after it entered.
         let at_bridge = self.bridge_loss.tick(
@@ -275,6 +324,32 @@ impl<F: Real> WaveguideString<F> {
             .add(Samples::new(self.rail - self.excite_at), injected);
         self.right.read_whole(Samples::new(self.pick_at))
             + self.left.read_whole(Samples::new(self.rail - self.pick_at))
+    }
+
+    /// Redesigns the string for `period` on a glide. Where the rails' length changes, the ends'
+    /// averages and the all-pass are run again over the frames of the rails before the ones read
+    /// next, so their memory is that of the new design on the same waves and the output does not
+    /// step.
+    fn step_glide(&mut self, period: f64) {
+        let controls = self.controls;
+        let before = self.rail;
+        self.apply(&controls, period);
+        if self.rail != before {
+            self.bridge_state = FirstOrderState::default();
+            self.nut_state = FirstOrderState::default();
+            self.allpass.reset();
+            let nearest = InterpolationMode::Nearest;
+            for back in (1..=PRIME).rev() {
+                let at = ReadPosition::from_samples(Samples::new(self.rail + back));
+                let _ = self
+                    .bridge_loss
+                    .tick(&mut self.bridge_state, self.right.loop_tap(at, nearest));
+                let at_nut = self
+                    .nut_loss
+                    .tick(&mut self.nut_state, self.left.loop_tap(at, nearest));
+                let _ = self.allpass.tick(-(self.end * at_nut));
+            }
+        }
     }
 
     /// Runs `block` through the string in place, and resets the string if a NaN or an infinity
@@ -299,7 +374,7 @@ impl<F: Real> WaveguideString<F> {
     /// shorten the ring.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        Tail::Finite(echo_train_spread(self.period, 2, self.rho.get()))
+        Tail::Finite(echo_train_spread(self.period, 2, self.rho.get())).max(self.target_tail)
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with

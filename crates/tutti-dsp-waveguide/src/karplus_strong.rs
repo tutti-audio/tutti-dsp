@@ -12,6 +12,7 @@ use tutti_units::{
 };
 
 use crate::dynamics::DynamicsBandwidth;
+use crate::glide::Glide;
 use crate::stiffness::{self, Dispersion, Inharmonicity};
 use crate::stretch::DecayStretch;
 use crate::tuning::{LowestPitch, StringTuning, period};
@@ -76,8 +77,9 @@ impl Default for KarplusStrongControls {
 /// `1 / (1 - rho |L(k w0)|)` when the loop is a whole number of periods at it, as the fundamental
 /// always is.
 ///
-/// A control that moves the pitch tunes the loop at once: the line's length jumps and its content
-/// is kept, so a sweep is not click-free. A NaN or an infinity that enters the loop is carried
+/// [`retarget`](Self::retarget) tunes the loop at once: the line's length jumps and its content is
+/// kept, so a sweep made of such calls is not click-free; [`retarget_in`](Self::retarget_in) moves
+/// the period in a straight line and keeps the loop's memory across each change of the whole delay. A NaN or an infinity that enters the loop is carried
 /// round it until [`process`](Self::process) resets the string after the block that wrote it; a
 /// caller of [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block.
 ///
@@ -122,7 +124,17 @@ pub struct KarplusStrong<F> {
     period: f64,
     rho: PerTripDecay,
     gain: F,
+    /// The controls last taken: a glide designs for them at each period on its way.
+    controls: KarplusStrongControls,
+    glide: Glide,
+    /// The tail at the controls last taken; [`tail`](Self::tail) is at least this, whatever the
+    /// glide has reached.
+    target_tail: Tail,
 }
+
+/// The frames of the line a glide runs the loss filter and the all-passes over again where it
+/// changes the whole delay: their memory of the signal has fallen under 1e-4 by then.
+const PRIME: usize = 96;
 
 impl<F: Real> KarplusStrong<F> {
     /// The shortest period: a string holds at most `fs / 6`.
@@ -163,6 +175,9 @@ impl<F: Real> KarplusStrong<F> {
             period: longest,
             rho: PerTripDecay::SILENT,
             gain: F::ZERO,
+            controls: KarplusStrongControls::DEFAULT,
+            glide: Glide::new(longest),
+            target_tail: Tail::None,
         };
         string.retarget(&KarplusStrongControls::DEFAULT);
         string
@@ -181,17 +196,52 @@ impl<F: Real> KarplusStrong<F> {
         self.rho
     }
 
-    /// Takes `controls`; the loop's content is kept.
+    /// Takes `controls` at once; the loop's content is kept, and a glide on its way stops.
     ///
-    /// To glide, ramp the frequency and call this every 16 to 64 frames. The tuning jumps with each
-    /// call: the line's length changes and the all-pass coefficient steps, so a retune is not
-    /// click-free in itself, but with a small step the jumps are not heard: a bend of 0.2 semitone at
-    /// 220 Hz is as smooth as the unbent string, and one of a semitone in half a second at 1 kHz is a
-    /// few small ticks, one where the whole delay crosses a frame. Each call costs a few `sin`, `exp`
-    /// and `sqrt`. For a per-frame change of delay (vibrato), use
+    /// The tuning jumps with the call: the line's length changes and the all-pass coefficient steps,
+    /// so a retune that moves the pitch by more than a fraction of a semitone is not click-free in
+    /// itself; [`retarget_in`](Self::retarget_in) moves it in small steps. Each call costs a few
+    /// `sin`, `exp` and `sqrt` (and, with an [`Inharmonicity`], a fit of a few hundred `atan2`).
+    /// For a per-frame change of delay (vibrato), use
     /// `tutti_dsp_time_varying_delay::ModulatedDelay`.
     pub fn retarget(&mut self, controls: &KarplusStrongControls) {
-        let (period, rho) = self.loop_of(controls);
+        let (period, _) = self.loop_of(controls);
+        self.glide.jump(period);
+        self.take(controls, period);
+    }
+
+    /// Takes `controls`, with the pitch reaching `controls.frequency` after `frames`: the loop's
+    /// period moves in a straight line from where it is, and the loop is redesigned every 16 frames
+    /// for the period it has reached, so the whole delay steps by a frame only where the period has
+    /// crossed one and the all-pass coefficient follows in between. The decay, the stretch, the
+    /// dynamics and the inharmonicity take effect at once. A glide on its way is left from where it
+    /// is, and `frames` of zero is [`retarget`](Self::retarget).
+    ///
+    /// The loop's content is kept. A line that is rewritten at a whole-frame crossing reads a
+    /// neighbouring frame of the ring, so the output has no step larger than the signal's own
+    /// slope. [`tail`](Self::tail) covers the ring-out at the longer of the period now and the
+    /// target.
+    pub fn retarget_in(&mut self, controls: &KarplusStrongControls, frames: Samples) {
+        let (target, _) = self.loop_of(controls);
+        let from = self.period;
+        self.glide.start(from, target, frames);
+        self.take(controls, from);
+        if !self.glide.is_moving() {
+            self.take(controls, target);
+        }
+    }
+
+    /// Designs the loop for `controls` at `period` frames, and remembers the controls and their
+    /// tail for the glide.
+    fn take(&mut self, controls: &KarplusStrongControls, period: f64) {
+        self.controls = *controls;
+        self.target_tail = self.tail_at(controls);
+        self.apply(controls, period);
+    }
+
+    /// Sets the loop to `controls` at `period` frames.
+    fn apply(&mut self, controls: &KarplusStrongControls, period: f64) {
+        let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
         let design = Self::design(period, controls);
         self.period = period;
         self.dynamics = controls.dynamics.filter(self.rate);
@@ -259,13 +309,45 @@ impl<F: Real> KarplusStrong<F> {
     /// into the loop, and the return value is the string's output.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
+        if let Some(period) = self.glide.tick() {
+            self.step_glide(period);
+        }
         let x = self.dynamics.tick(&mut self.dynamics_state, x);
         // The frame `N` steps before the one pushed now.
         let old = self.line.loop_tap(self.tap, InterpolationMode::Nearest);
-        let average = self.loss.tick(&mut self.loss_state, old);
-        let y = x + self.gain * self.allpass.tick(self.dispersion.tick(average));
+        let y = x + self.gain * self.chain(old);
         self.line.push(y);
         y
+    }
+
+    /// One frame of the loop past the line: the loss filter, the dispersion all-pass and the
+    /// tuning all-pass.
+    #[inline]
+    fn chain(&mut self, frame: F) -> F {
+        let average = self.loss.tick(&mut self.loss_state, frame);
+        self.allpass.tick(self.dispersion.tick(average))
+    }
+
+    /// Redesigns the loop for `period` on a glide. Where the whole delay changes, the loss filter
+    /// and the all-passes are run again over the frames of the line before the one read next, so
+    /// their memory is that of the new design on the same signal and the output does not step.
+    fn step_glide(&mut self, period: f64) {
+        let controls = self.controls;
+        let before = self.tuning.whole();
+        self.apply(&controls, period);
+        let after = self.tuning.whole().get();
+        if after != before.get() {
+            self.loss_state = FirstOrderState::default();
+            self.dispersion.reset();
+            self.allpass.reset();
+            for back in (1..=PRIME).rev() {
+                let frame = self.line.loop_tap(
+                    ReadPosition::from_samples(Samples::new(after + back)),
+                    InterpolationMode::Nearest,
+                );
+                self.chain(frame);
+            }
+        }
     }
 
     /// Runs `block` through the string in place, and resets the string if a NaN or an infinity
@@ -287,10 +369,11 @@ impl<F: Real> KarplusStrong<F> {
     /// The figure is the first trip and the trips to the floor at the loop gain `rho`, each as long as
     /// the period and the two frames the all-pass spreads an echo over. The loss filter is the
     /// two-point average, an FIR of a fixed half frame inside those two frames, so it only shortens
-    /// the ring.
+    /// the ring. On a glide it is the longer of the figure at the period now and at the target.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        Tail::Finite(echo_train_spread(self.period, self.spread, self.rho.get()))
+        let now = Tail::Finite(echo_train_spread(self.period, self.spread, self.rho.get()));
+        now.max(self.target_tail)
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with

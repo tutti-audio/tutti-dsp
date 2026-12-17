@@ -4,6 +4,7 @@ use core::f64::consts::TAU;
 use num_complex::Complex64;
 use tutti_dsp_fixtures::{dtft, impulse, noise};
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Samples;
 
 fn controls(frequency: f64, decay: f64, excitation: f64, pickup: f64) -> WaveguideControls {
     WaveguideControls {
@@ -432,4 +433,148 @@ fn a_pluck_while_ringing_adds_to_the_ringing() {
     let scale = sum.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     assert!(scale > 0.1, "{scale}");
     assert!(worst <= 1e-12 * scale, "{worst} vs {scale}");
+}
+
+fn ringing(frequency: f64) -> WaveguideString<f64> {
+    let mut s = string(&controls(frequency, 4.0, 0.2, 0.33), 48_000.0);
+    // A pulse of a raised cosine, 120 frames: a pluck with little above its low partials.
+    let mut y: Vec<f64> = (0..120)
+        .map(|n| 0.5 - 0.5 * (TAU * f64::from(n) / 120.0).cos())
+        .collect();
+    y.resize(8_000, 0.0);
+    s.process(&mut y);
+    s
+}
+
+/// The largest step between two frames, against the largest frame.
+fn steepest(y: &[f64]) -> f64 {
+    let step = y
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f64::max);
+    step / y.iter().fold(0.0f64, |p, v| p.max(v.abs()))
+}
+
+/// The round trip's period moves from where it is to the target in a straight line, redesigned
+/// every 16 frames: within one redesign's step of the line at every frame, never jumping by more,
+/// and the target's exactly from the last frame on. A retune that jumps puts it at the target at
+/// the call.
+#[test]
+fn a_ramped_retune_moves_the_period_in_a_straight_line_without_a_jump() {
+    for (from, to, frames) in [(220.0, 247.0, 4_800usize), (1_000.0, 800.0, 600)] {
+        let mut s = ringing(from);
+        let start = s.period;
+        let target = 48_000.0 / to;
+        let step = 16.0 * (target - start).abs() / frames as f64;
+        s.retarget_in(&controls(to, 4.0, 0.2, 0.33), Samples::new(frames));
+        assert_eq!(
+            s.period, start,
+            "{from} -> {to}: the call leaves the period"
+        );
+        let mut last = s.period;
+        for k in 1..=frames + 40 {
+            s.tick(0.0);
+            let line = start + (target - start) * (k.min(frames) as f64 / frames as f64);
+            assert!(
+                (s.period - line).abs() <= step * (1.0 + 1e-9),
+                "{from} -> {to}, frame {k}: period {} against the line {line}",
+                s.period
+            );
+            assert!(
+                (s.period - last).abs() <= step * (1.0 + 1e-9),
+                "{from} -> {to}, frame {k}: a jump"
+            );
+            last = s.period;
+        }
+        assert_eq!(s.period, target, "{from} -> {to}");
+    }
+    let mut jumped = ringing(220.0);
+    jumped.retarget(&controls(247.0, 4.0, 0.2, 0.33));
+    assert_eq!(jumped.period, 48_000.0 / 247.0);
+}
+
+/// The output has no step on the way larger than the string's own: within 1.6 of the steeper of the
+/// strings steady at the two ends (the pickup moves a frame along the string where the rails'
+/// length changes, which is the step beyond it), where a retune that jumps goes past twice it (the
+/// first case, 220 to 247 Hz: 3.3 times).
+#[test]
+fn a_ramped_retune_has_no_step_larger_than_the_strings_own() {
+    for (from, to, frames) in [(220.0, 247.0, 4_800usize), (880.0, 988.0, 4_800)] {
+        let render = |mode: u8| {
+            let mut s = ringing(from);
+            match mode {
+                0 => {}
+                1 => s.retarget(&controls(to, 4.0, 0.2, 0.33)),
+                _ => s.retarget_in(&controls(to, 4.0, 0.2, 0.33), Samples::new(frames)),
+            }
+            let mut y = vec![0.0; frames + 2_000];
+            s.process(&mut y);
+            y
+        };
+        let mut at_target = ringing(to);
+        let mut steady_to = vec![0.0; frames + 2_000];
+        at_target.process(&mut steady_to);
+        let reference = steepest(&render(0)).max(steepest(&steady_to));
+        let ramp = steepest(&render(2));
+        let jump = steepest(&render(1));
+        assert!(
+            ramp <= 1.6 * reference,
+            "{from} -> {to}: ramp {ramp}, steady {reference}"
+        );
+        if from == 220.0 {
+            assert!(
+                jump > 2.0 * reference,
+                "{from} -> {to}: jump {jump}, steady {reference}"
+            );
+        }
+    }
+}
+
+/// A glide of no frames is the retune that jumps, bit for bit; any split of the stream renders the
+/// same bits across a glide.
+#[test]
+fn a_glide_of_no_frames_is_a_jump_and_a_split_stream_renders_the_same_bits() {
+    let mut a = ringing(300.0);
+    let mut b = a.clone();
+    a.retarget(&controls(350.0, 4.0, 0.2, 0.33));
+    b.retarget_in(&controls(350.0, 4.0, 0.2, 0.33), Samples::new(0));
+    let (mut ya, mut yb) = (vec![0.0; 3_000], vec![0.0; 3_000]);
+    a.process(&mut ya);
+    b.process(&mut yb);
+    assert_eq!(ya, yb);
+    let mut whole = ringing(440.0);
+    let mut cut = whole.clone();
+    whole.retarget_in(&controls(523.0, 4.0, 0.2, 0.33), Samples::new(2_000));
+    cut.retarget_in(&controls(523.0, 4.0, 0.2, 0.33), Samples::new(2_000));
+    let mut u = noise(4_000, 9);
+    let mut v = u.clone();
+    whole.process(&mut u);
+    for part in v.chunks_mut(97) {
+        cut.process(part);
+    }
+    assert_eq!(u, v);
+}
+
+/// A glide to a lower pitch keeps ringing after the input has stopped: the tail covers it and is
+/// at least the tail at the target.
+#[test]
+fn the_tail_covers_a_string_that_glides_to_a_lower_pitch() {
+    let mut s = string(&controls(440.0, 0.3, 0.2, 0.33), 48_000.0);
+    let low = controls(110.0, 0.3, 0.2, 0.33);
+    s.retarget_in(&low, Samples::new(2_400));
+    let Tail::Finite(tail) = s.tail() else {
+        panic!("a finite tail")
+    };
+    let Tail::Finite(at_target) = s.tail_at(&low) else {
+        panic!("a finite tail")
+    };
+    assert!(tail.get() >= at_target.get());
+    let mut y = impulse(1);
+    y.resize(tail.get() + 20_000, 0.0);
+    s.process(&mut y);
+    let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+    let floor = TAIL_FLOOR.to_amplitude().get() * peak;
+    let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
+    assert!(last < tail.get(), "rings to {last}, tail {}", tail.get());
+    assert!(last > 2_400, "rings on past the glide: {last}");
 }

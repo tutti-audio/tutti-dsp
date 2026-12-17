@@ -30,6 +30,12 @@
 //! audio callback. A string's loop decays through the `f32` subnormals, so the caller wraps the
 //! render in flush-to-zero, as the delay-line crate says of its loops.
 //!
+//! A pitch that moves does so in one of two ways. `retarget` takes the controls at once, and the
+//! loop's length jumps. `retarget_in` takes them with the pitch reaching its target after a number
+//! of frames: the loop's period moves in a straight line, and the loop is redesigned every 16
+//! frames, with its memory rebuilt from the line where the whole delay changes, so the output has
+//! no step larger than the string's own.
+//!
 //! A string takes one channel, frame by frame ([`KarplusStrong::tick`]) or as a slice
 //! ([`KarplusStrong::process`]). Excitation is the caller's: a burst of noise, an impulse, or a
 //! signal driven through a [`PickComb`] for the position of a pick.
@@ -65,6 +71,7 @@
 extern crate alloc;
 
 mod dynamics;
+mod glide;
 mod karplus_strong;
 mod pick;
 mod stiffness;

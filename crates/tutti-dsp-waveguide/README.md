@@ -3,9 +3,9 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-String models: the Karplus-Strong plucked string and a two-wave digital waveguide string, tuned to a given pitch. Based on Julius O. Smith, *Physical Audio Signal Processing*, and on Jaffe and Smith, "Extensions of the Karplus-Strong Plucked-String Algorithm".
+String models: the Karplus-Strong plucked string, with the extensions of Jaffe and Smith, and a two-wave digital waveguide string, tuned to a given pitch. Based on Julius O. Smith, *Physical Audio Signal Processing*, and on Jaffe and Smith, "Extensions of the Karplus-Strong Plucked-String Algorithm".
 
-`KarplusStrong` is the plucked string of Karplus and Strong: a delay loop with a two-point-average loss filter, excited by the signal summed into it. `WaveguideString` is a string as two traveling waves between two reflecting ends, excited and read at a position along it. Both are tuned so that the loop is `fs / f0` frames long at the fundamental: the whole delay, the half frame of the average and the phase delay of a first-order all-pass add up to it. `LowestPitch` sizes the lines, and a loop never asks for more than the longest line.
+`KarplusStrong` is the plucked string of Karplus and Strong: a delay loop with a two-point-average loss filter, excited by the signal summed into it. `WaveguideString` is a string as two traveling waves between two reflecting ends, excited and read at a position along it. `KarplusStrongControls` also sets the decay stretching (`DecayStretch`), the dynamics low-pass on the excitation (`DynamicsBandwidth`) and the stiffness of the string (`Inharmonicity`, a dispersion all-pass); `PickComb` is the comb for the position of a pick; and `retarget_in` moves a string's pitch in a straight line instead of jumping. Both strings are tuned so that the loop is `fs / f0` frames long at the fundamental: the whole delay, the half frame of the average and the phase delay of a first-order all-pass add up to it. `LowestPitch` sizes the lines, and a loop never asks for more than the longest line.
 
 ```rust
 use tutti_dsp_waveguide::{KarplusStrong, KarplusStrongControls, LowestPitch};

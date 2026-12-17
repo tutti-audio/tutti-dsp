@@ -3,7 +3,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_waveguide::{LowestPitch, WaveguideControls, WaveguideString};
-use tutti_units::{Hz, Normalized, SampleRate, Seconds};
+use tutti_units::{Hz, Normalized, SampleRate, Samples, Seconds};
 
 #[test]
 fn a_string_is_processed_retuned_and_replucked_without_allocating() {
@@ -18,7 +18,11 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
                 pickup: Normalized::new(0.9 - 0.004 * f64::from(round)).unwrap(),
             };
             let _ = string.tail_at(&controls);
-            string.retarget(&controls);
+            if round % 2 == 0 {
+                string.retarget(&controls);
+            } else {
+                string.retarget_in(&controls, Samples::new(100));
+            }
             for (i, x) in block.iter_mut().enumerate() {
                 *x = if i < 64 {
                     ((i * 37) % 17) as f32 / 17.0 - 0.5
