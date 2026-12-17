@@ -100,8 +100,13 @@ fn the_remaining_methods_run_without_allocating() {
     use tutti_units::Db;
 
     let design = |a: f64| CrossoverDesign::new(&[Hz::new(a), Hz::new(4.0 * a)], RATE).unwrap();
-    let mut crossover =
-        Crossover::<f32>::new(ChannelCount::STEREO, design(300.0), Samples::new(16)).unwrap();
+    let mut crossover = Crossover::<f32>::new(
+        ChannelCount::STEREO,
+        design(300.0),
+        Samples::new(16),
+        Samples::new(16),
+    )
+    .unwrap();
     let order = Order::new(6).unwrap();
     let ripple = PassbandRipple::new(Db::new(1.0)).unwrap();
     let attenuation = StopbandAttenuation::new(Db::new(60.0)).unwrap();

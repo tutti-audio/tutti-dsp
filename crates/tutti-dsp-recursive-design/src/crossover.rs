@@ -15,14 +15,11 @@ use crate::Sos;
 use crate::stage::{Parts, Stage};
 use tutti_dsp_section::prewarp;
 
+/// The most frames between two solutions of a moving split's coefficients: 64.
+pub const MAX_INTERVAL: usize = 64;
+
 /// The most splits a crossover has: five, which make six bands.
 pub const MAX_SPLITS: usize = 5;
-
-/// The frames between two solutions of a moving split's coefficients: 16, a third of a millisecond
-/// at 48 kHz. The ramp's gain is read at the first frame of an interval and kept to its end; the
-/// intervals count from the ramp's start, whatever the blocks' lengths, so a stream renders the same
-/// at any cut.
-pub const CONTROL_INTERVAL: usize = 16;
 
 /// The damping `k` of every section: `1 / Q` of a Butterworth section, `Q = 1 / sqrt(2)`.
 const DAMPING: f64 = SQRT_2;
@@ -67,6 +64,13 @@ pub enum CrossoverError {
     Order {
         /// Which split.
         index: usize,
+    },
+    /// An interval of 0 frames or of more than [`MAX_INTERVAL`]: the coefficients of a moving split
+    /// are solved every `interval` frames.
+    #[error("an interval of {interval:?} is not from 1 to {MAX_INTERVAL} frames")]
+    Interval {
+        /// The interval given.
+        interval: Samples,
     },
     /// A width whose bands are more channels than a block counts (65 535).
     #[error("{width:?} channels of {bands} bands make more channels than a block counts")]
@@ -409,10 +413,10 @@ impl<F: Real> ChannelState<F> {
 /// channels out, band-major: plane `band * width + channel` is the channel's band.
 ///
 /// A split that moves ramps its integrator gain linearly, and the coefficients are solved from it
-/// once every [`CONTROL_INTERVAL`] frames, shared by every channel and kept for the frames between:
+/// once every `interval` frames, shared by every channel and kept for the frames between:
 /// each interval runs at the coefficients of a split at some frequency in between, so the bands are
 /// a Linkwitz-Riley set at every frame (the same `g` in every section of every band) and their sum
-/// is the allpass of that `g`. A ramp's gain changes by at most `CONTROL_INTERVAL` steps between two
+/// is the allpass of that `g`. A ramp's gain changes by at most `interval` steps between two
 /// solutions, so the coefficients are within one interval of the exact ramp's. The
 /// sections are trapezoidal state-variable sections (after Zavalishin, section 3.6), whose states
 /// stay bounded for any motion of the gain. The filters are IIR: the response is not
@@ -439,7 +443,7 @@ impl<F: Real> ChannelState<F> {
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
 /// let design = CrossoverDesign::new(&[Hz::new(1_000.0)], SampleRate::HZ_48000).unwrap();
-/// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16)).unwrap();
+/// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16), Samples::new(16)).unwrap();
 /// let input = [0.5f32; 64];
 /// let mut output = [0.0f32; 2 * 64]; // a low and a high band
 /// let mut block = Block::new(
@@ -458,11 +462,16 @@ pub struct Crossover<F: Real> {
     interval_sections: [SplitSections<F>; MAX_SPLITS],
     /// The frames of the interval in progress that remain; 0 where the next frame starts one.
     interval_left: usize,
+    /// The frames between two solutions.
+    interval: usize,
 }
 
 impl<F: Real + Lerp> Crossover<F> {
     /// Creates a crossover for `width` channels at `initial` with a zero state, which a later
-    /// design reaches over `steps` frames.
+    /// design reaches over `steps` frames. A moving split's coefficients are solved every `interval`
+    /// frames (a smaller value follows the ramp more closely and costs more; 16 is a good figure,
+    /// and 1 solves every frame). The intervals count from the ramp's start, so a stream renders
+    /// the same at any cut.
     ///
     /// # Real-time
     ///
@@ -470,12 +479,17 @@ impl<F: Real + Lerp> Crossover<F> {
     ///
     /// # Errors
     ///
-    /// [`CrossoverError::Channels`] when `width * bands` is more channels than a block counts.
+    /// [`CrossoverError::Channels`] when `width * bands` is more channels than a block counts and
+    /// [`CrossoverError::Interval`] for an interval of 0 or over [`MAX_INTERVAL`] frames.
     pub fn new(
         width: ChannelCount,
         initial: CrossoverDesign,
         steps: Samples,
+        interval: Samples,
     ) -> Result<Self, CrossoverError> {
+        if !(1..=MAX_INTERVAL).contains(&interval.get()) {
+            return Err(CrossoverError::Interval { interval });
+        }
         let bands = initial.bands();
         if u16::try_from(width.count() * bands).is_err() {
             return Err(CrossoverError::Channels { width, bands });
@@ -486,6 +500,7 @@ impl<F: Real + Lerp> Crossover<F> {
             states: vec![ChannelState::default(); width.count()].into_boxed_slice(),
             interval_sections: [SplitSections::at(1.0); MAX_SPLITS],
             interval_left: 0,
+            interval: interval.get(),
         })
     }
 
@@ -576,7 +591,7 @@ impl<F: Real + Lerp> Crossover<F> {
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let design = |f: f64| CrossoverDesign::new(&[Hz::new(f)], rate).unwrap();
-    /// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16)).unwrap();
+    /// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16), Samples::new(16)).unwrap();
     /// let asked = crossover.tail_at(&design(200.0));
     /// crossover.retarget(design(200.0)).unwrap();
     /// assert_eq!(crossover.tail(), asked);
@@ -623,7 +638,7 @@ impl<F: Float + Lerp> Crossover<F> {
             let (end, coefficients) = if start < blended {
                 if self.interval_left == 0 {
                     self.interval_sections = Self::sections(&ramp.at(start), splits);
-                    self.interval_left = CONTROL_INTERVAL;
+                    self.interval_left = self.interval;
                 }
                 let end = (start + self.interval_left).min(blended);
                 self.interval_left -= end - start;

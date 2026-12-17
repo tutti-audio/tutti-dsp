@@ -83,7 +83,7 @@ mod tolerance;
 pub use bell::{BellError, BellGain, MatchedBell};
 pub use butterworth::{Butterworth, LinkwitzRiley, LinkwitzRileyOrder};
 pub use chebyshev::{ChebyshevI, ChebyshevII};
-pub use crossover::{CONTROL_INTERVAL, Crossover, CrossoverDesign, CrossoverError, MAX_SPLITS};
+pub use crossover::{Crossover, CrossoverDesign, CrossoverError, MAX_INTERVAL, MAX_SPLITS};
 pub use cut::{CutAlignment, CutDesign};
 pub use elliptic::{Elliptic, EllipticTolerances};
 pub use filter_type::FilterType;

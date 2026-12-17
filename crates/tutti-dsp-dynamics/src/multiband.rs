@@ -165,7 +165,7 @@ impl core::iter::FusedIterator for BandReductionsIter<'_> {}
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let design = CrossoverDesign::new(&[Hz::new(200.0), Hz::new(2_000.0)], rate).unwrap();
-/// let mut multiband = Multiband::<f32>::new(ChannelCount::STEREO, design, Samples::new(240)).unwrap();
+/// let mut multiband = Multiband::<f32>::new(ChannelCount::STEREO, design, Samples::new(240), Samples::new(16)).unwrap();
 /// multiband.retarget(&MultibandControls::new(design)).unwrap();
 ///
 /// // A constant 0.25 for 100 ms: the bands sum to an all-pass, which passes DC at unity, so the
@@ -206,23 +206,26 @@ fn flag<F: Float>(on: bool) -> F {
 
 impl<F: Float + Lerp> Multiband<F> {
     /// A multiband of `width` channels, the bands of `crossover`, every compressor doing nothing; the
-    /// splits, makeups, bypasses and solos ramp over `ramp` frames. Allocates: build it on the
+    /// splits, makeups, bypasses and solos ramp over `steps` frames, and a moving split's
+    /// coefficients are solved every `interval` frames ([`Crossover::new`]). Allocates: build it on the
     /// control side.
     ///
     /// # Errors
     ///
-    /// [`CrossoverError::Channels`] when `width` times the bands is more channels than a block counts.
+    /// [`CrossoverError::Channels`] when `width` times the bands is more channels than a block counts
+    /// and [`CrossoverError::Interval`] for an interval of 0 or over 64 frames.
     pub fn new(
         width: ChannelCount,
         crossover: CrossoverDesign,
         steps: Samples,
+        interval: Samples,
     ) -> Result<Self, CrossoverError> {
         let bands = crossover.bands();
         let rate = crossover.rate();
         let mut multiband = Self {
             width,
             bands,
-            crossover: Crossover::new(width, crossover, steps)?,
+            crossover: Crossover::new(width, crossover, steps, interval)?,
             compressors: (0..bands)
                 .map(|_| Dynamics::new(width, rate, steps, CompressorCurve::default()))
                 .collect(),
@@ -346,7 +349,7 @@ impl<F: Float + Lerp> Multiband<F> {
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let design = |f: f64| CrossoverDesign::new(&[Hz::new(f)], rate).unwrap();
-    /// let mut multiband = Multiband::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16))?;
+    /// let mut multiband = Multiband::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16), Samples::new(16))?;
     /// let low = MultibandControls::new(design(80.0));
     /// let asked = multiband.tail_at(&low);
     /// assert_ne!(asked, multiband.tail());

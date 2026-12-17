@@ -78,8 +78,13 @@ fn an_envelope_filter_runs_without_allocating() {
 #[test]
 fn a_multiband_runs_without_allocating() {
     let design = |a: f64| CrossoverDesign::new(&[Hz::new(a), Hz::new(4.0 * a)], RATE).unwrap();
-    let mut multiband =
-        Multiband::<f32>::new(ChannelCount::STEREO, design(200.0), Samples::new(240)).unwrap();
+    let mut multiband = Multiband::<f32>::new(
+        ChannelCount::STEREO,
+        design(200.0),
+        Samples::new(240),
+        Samples::new(16),
+    )
+    .unwrap();
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     // A threshold signal for band 1 that is shorter than the block and holds a NaN.

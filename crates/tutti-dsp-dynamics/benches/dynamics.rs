@@ -124,8 +124,13 @@ fn processors(c: &mut Criterion) {
     });
 
     let design = CrossoverDesign::new(&[Hz::new(200.0), Hz::new(2_000.0)], RATE).unwrap();
-    let mut multiband =
-        Multiband::<f32>::new(ChannelCount::STEREO, design, Samples::new(240)).unwrap();
+    let mut multiband = Multiband::<f32>::new(
+        ChannelCount::STEREO,
+        design,
+        Samples::new(240),
+        Samples::new(16),
+    )
+    .unwrap();
     multiband.retarget(&MultibandControls::new(design)).unwrap();
     group.bench_function("multiband_three_bands", |b| {
         b.iter(|| {

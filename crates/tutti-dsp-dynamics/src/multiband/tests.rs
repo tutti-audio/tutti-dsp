@@ -16,7 +16,7 @@ fn design(splits: &[f64]) -> CrossoverDesign {
 
 fn multiband<F: Float + Lerp>(width: ChannelCount, splits: &[f64]) -> Multiband<F> {
     let d = design(splits);
-    let mut m = Multiband::new(width, d, RAMP).unwrap();
+    let mut m = Multiband::new(width, d, RAMP, Samples::new(16)).unwrap();
     m.retarget(&MultibandControls::new(d)).unwrap();
     m.jump_to_target();
     m
@@ -106,7 +106,7 @@ fn a_band_compresses_its_own_band() {
     let d = design(&[1_000.0]);
     let mut controls = MultibandControls::new(d);
     controls.bands[0] = band(-20.0, 4.0);
-    let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
+    let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
     m.retarget(&controls).unwrap();
     m.jump_to_target();
     let a = amp(-6.0);
@@ -148,7 +148,7 @@ fn a_band_compresses_its_own_band() {
     assert_eq!(from_the_top, [from_the_bottom[1], from_the_bottom[0]]);
 
     // A tone in the high band is not reduced by the low band's compressor.
-    let mut high = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
+    let mut high = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
     high.retarget(&controls).unwrap();
     high.jump_to_target();
     let (re, im) = gain_at(&mut high, 8_000.0);
@@ -176,7 +176,7 @@ fn a_band_reads_its_own_threshold_signal() {
         })
         .collect();
     let reading = |signals: [Option<f64>; 2]| {
-        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
+        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         m.jump_to_target();
         let driven = signals.map(|s| s.map(|db| vec![db; input.len()]));
@@ -230,7 +230,7 @@ fn a_threshold_signal_renders_the_same_at_any_cut() {
         .map(|n| if (n / 37) % 2 == 0 { 0.0 } else { -30.0 })
         .collect();
     let run = |signal: &[f64], cut: usize| {
-        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
+        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         m.jump_to_target();
         render(ChannelCount::MONO, &input, cut, |range, b| {
@@ -279,7 +279,7 @@ fn bypass_returns_the_band_and_solo_hears_it_alone() {
             bypass: true,
             ..band(-60.0, 20.0)
         };
-        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
+        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         m.jump_to_target();
         gain_at(&mut m, 100.0)
@@ -288,7 +288,7 @@ fn bypass_returns_the_band_and_solo_hears_it_alone() {
 
     let mut controls = MultibandControls::new(d);
     controls.bands[1].solo = true;
-    let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
+    let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
     m.retarget(&controls).unwrap();
     m.jump_to_target();
     let w = |f: f64| (PI * f / 48_000.0).tan() / (PI * 1_000.0 / 48_000.0).tan();
@@ -315,7 +315,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         .collect();
     let make = || {
         let d = design(&[300.0, 3_000.0]);
-        let mut m = Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP).unwrap();
+        let mut m = Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP, Samples::new(16)).unwrap();
         let mut c = MultibandControls::new(d);
         c.bands[1] = BandControls {
             compressor: DynamicsControls {
@@ -415,7 +415,7 @@ fn a_non_finite_sample_does_not_latch() {
 #[test]
 fn what_cannot_run_is_refused() {
     let d = design(&[1_000.0]);
-    let mut m = Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP).unwrap();
+    let mut m = Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP, Samples::new(16)).unwrap();
     let mut c = MultibandControls::new(d);
     c.bands[0] = band(-60.0, 8.0);
     c.bands[1].compressor.makeup = Db::new(401.0);
@@ -431,7 +431,8 @@ fn what_cannot_run_is_refused() {
     ));
     // The band before the refused one was not taken either: the multiband still does nothing.
     let input: Vec<f32> = noise(2 * 600, 2).iter().map(|&x| 0.9 * x as f32).collect();
-    let mut untouched = Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP).unwrap();
+    let mut untouched =
+        Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP, Samples::new(16)).unwrap();
     let run = |m: &mut Multiband<f32>| {
         render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
             m.process(MultibandSignals::default(), b).unwrap()
@@ -463,7 +464,8 @@ fn what_cannot_run_is_refused() {
         Multiband::<f32>::new(
             ChannelCount::from_count(20_000),
             design(&[1.0e2, 2.0e2, 4.0e2, 8.0e2, 1.6e3]),
-            RAMP
+            RAMP,
+            Samples::new(16)
         ),
         Err(CrossoverError::Channels { .. })
     ));
@@ -504,13 +506,13 @@ fn repeated_or_refused_controls_leave_the_ramps_alone() {
     bad.bands[0].compressor.makeup = Db::new(f64::NAN);
     let input: Vec<f32> = noise(2_000, 7).iter().map(|&x| 0.5 * x as f32).collect();
     let once = {
-        let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP).unwrap();
+        let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         render(ChannelCount::MONO, &input, 100, |_, b| {
             m.process(MultibandSignals::default(), b).unwrap()
         })
     };
-    let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP).unwrap();
+    let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
     let again = render(ChannelCount::MONO, &input, 100, |_, b| {
         m.retarget(&controls).unwrap();
         assert!(m.retarget(&bad).is_err());
@@ -532,7 +534,7 @@ fn a_constant_threshold_signal_is_the_set_threshold() {
         for (b, t) in controls.bands.iter_mut().zip(set) {
             *b = band(t, 4.0);
         }
-        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP).unwrap();
+        let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         m.jump_to_target();
         let signals = driven.map(|t| t.map(|t| vec![t; input.len()]));

@@ -5,6 +5,7 @@ use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_section::Filter;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
+const INTERVAL: usize = 16;
 
 fn hz(values: &[f64]) -> Vec<Hz> {
     values.iter().map(|&f| Hz::new(f)).collect()
@@ -186,7 +187,9 @@ fn the_tree_runs_each_band_as_its_cascade() {
     let x = noise(6_000, 5);
     for splits in SPLITS {
         let d = design(splits);
-        let mut tree = Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1)).unwrap();
+        let mut tree =
+            Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1), Samples::new(16))
+                .unwrap();
         let got = run(&mut tree, &x, 6_000);
         for (band, got_band) in got.iter().enumerate() {
             let sos = d.band(band).unwrap();
@@ -209,7 +212,9 @@ fn the_tree_runs_each_band_as_its_cascade() {
 fn the_bands_of_a_sine_sum_to_its_amplitude() {
     let d = design(&[300.0, 3_000.0]);
     for f in [80.0, 960.0, 9_600.0] {
-        let mut tree = Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1)).unwrap();
+        let mut tree =
+            Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1), Samples::new(16))
+                .unwrap();
         let bands = run(&mut tree, &sine(30_000, Hz::new(f), RATE), 30_000);
         let sum: Vec<f64> = (0..30_000)
             .map(|i| bands.iter().map(|b| b[i]).sum())
@@ -230,6 +235,7 @@ fn any_cut_of_the_stream_renders_the_same() {
             ChannelCount::MONO,
             design(&[400.0, 4_000.0]),
             Samples::new(64),
+            Samples::new(16),
         )
         .unwrap();
         c.retarget(design(&[900.0, 2_000.0])).unwrap();
@@ -248,10 +254,13 @@ fn channels_are_independent_and_band_major() {
     let d = design(&[700.0]);
     let (a, b) = (noise(300, 1), noise(300, 2));
     let both: Vec<f64> = a.iter().chain(&b).copied().collect();
-    let mut stereo = Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1)).unwrap();
+    let mut stereo =
+        Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1), Samples::new(16)).unwrap();
     let got = run(&mut stereo, &both, 300);
     for (c, x) in [&a, &b].into_iter().enumerate() {
-        let mut mono = Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1)).unwrap();
+        let mut mono =
+            Crossover::<f64>::new(ChannelCount::MONO, d, Samples::new(1), Samples::new(16))
+                .unwrap();
         let want = run(&mut mono, x, 300);
         for band in 0..2 {
             assert_eq!(got[band * 2 + c], want[band], "band {band} channel {c}");
@@ -265,7 +274,9 @@ fn channels_are_independent_and_band_major() {
 fn a_non_finite_input_does_not_latch() {
     let d = design(&[500.0, 5_000.0]);
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let mut c = Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1)).unwrap();
+        let mut c =
+            Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1), Samples::new(16))
+                .unwrap();
         let mut x = noise(64, 3);
         x[10] = bad;
         let clean = noise(64, 4);
@@ -274,7 +285,9 @@ fn a_non_finite_input_does_not_latch() {
         let zeros = vec![0.0; 128];
         let got = run(&mut c, &zeros, 64);
         // The second channel never saw the bad frame: not reset, still ringing.
-        let mut fresh = Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1)).unwrap();
+        let mut fresh =
+            Crossover::<f64>::new(ChannelCount::STEREO, d, Samples::new(1), Samples::new(16))
+                .unwrap();
         let want = run(&mut fresh, &zeros, 64);
         for band in 0..3 {
             assert_eq!(
@@ -300,6 +313,7 @@ fn the_bands_stay_bounded_under_a_split_that_moves_every_few_frames() {
         ChannelCount::MONO,
         design(&[300.0, 3_000.0]),
         Samples::new(2),
+        Samples::new(16),
     )
     .unwrap();
     let mut worst = 0.0f64;
@@ -327,7 +341,8 @@ fn the_bands_stay_bounded_under_a_split_that_moves_every_few_frames() {
 #[test]
 fn a_crossover_refuses_what_does_not_fit() {
     let d = design(&[1_000.0]);
-    let mut c = Crossover::<f32>::new(ChannelCount::MONO, d, Samples::new(8)).unwrap();
+    let mut c =
+        Crossover::<f32>::new(ChannelCount::MONO, d, Samples::new(8), Samples::new(16)).unwrap();
     let input = [0.0f32; 8];
     let mut output = [0.0f32; 8];
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
@@ -346,7 +361,8 @@ fn a_crossover_refuses_what_does_not_fit() {
         Crossover::<f32>::new(
             ChannelCount::from_count(20_000),
             design(&[1.0, 2.0, 3.0, 4.0, 5.0]),
-            Samples::new(8)
+            Samples::new(8),
+            Samples::new(16)
         ),
         Err(CrossoverError::Channels { .. })
     ));
@@ -405,6 +421,7 @@ fn the_tail_covers_the_ring_out_of_every_band() {
                     design(splits)
                 },
                 Samples::new(8),
+                Samples::new(16),
             )
             .unwrap();
             if retargeted {
@@ -440,7 +457,8 @@ fn the_tail_covers_the_ring_out_of_every_band() {
 #[test]
 fn the_tail_at_a_design_is_the_tail_after_taking_it() {
     let (fast, slow) = (design(&[4_000.0]), design(&[200.0]));
-    let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, fast, Samples::new(8)).unwrap();
+    let mut crossover =
+        Crossover::<f32>::new(ChannelCount::MONO, fast, Samples::new(8), Samples::new(16)).unwrap();
     let asked = crossover.tail_at(&slow);
     assert_eq!(crossover.tail_at(&fast), crossover.tail());
     crossover.retarget(slow).unwrap();
@@ -459,7 +477,8 @@ fn a_design_that_is_not_finite_is_ignored() {
     let (from, to) = (design(&[300.0, 3_000.0]), design(&[400.0, 4_000.0]));
     let make = || {
         let mut crossover =
-            Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(32)).unwrap();
+            Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(32), Samples::new(16))
+                .unwrap();
         crossover.retarget(to).unwrap();
         crossover
     };
@@ -536,7 +555,7 @@ fn the_tail_is_the_longest_bands() {
 
 /// The bands of a sine still sum to its amplitude while the splits move: the sum of the bands is the
 /// allpass of the split in effect (Linkwitz-Riley, same `g` in every section), so its magnitude is 1
-/// at every frame of a ramp whose coefficients are solved once per `CONTROL_INTERVAL`. The windows
+/// at every frame of a ramp whose coefficients are solved once per `INTERVAL`. The windows
 /// are whole cycles of the tone; the measured worst deviation over a move of both splits (300 and
 /// 3 000 Hz to 900 and 6 000 Hz over 0.5 s) at 100 Hz to 9.6 kHz is 2e-3, the same as with the
 /// coefficients solved at every frame (the change of the filter in time, not the interval), and
@@ -549,6 +568,7 @@ fn the_bands_of_a_sine_sum_to_its_amplitude_while_the_splits_move() {
             ChannelCount::MONO,
             design(&[300.0, 3_000.0]),
             Samples::new(ramp),
+            Samples::new(16),
         )
         .unwrap();
         let x = sine(ramp, Hz::new(f), RATE);
@@ -568,7 +588,7 @@ fn the_bands_of_a_sine_sum_to_its_amplitude_while_the_splits_move() {
     }
 }
 
-/// A moving split runs each interval of `CONTROL_INTERVAL` frames at the coefficients of the ramp at
+/// A moving split runs each interval of `INTERVAL` frames at the coefficients of the ramp at
 /// the interval's first frame (step `frame + 1` of `n`, as `Ramp` counts), and the frames at the
 /// target at the target's: the same bits as a crossover retargeted and jumped to the blend `lerp`
 /// gives at each of those frames, whatever the cut of the stream.
@@ -579,13 +599,15 @@ fn a_moving_split_runs_each_interval_at_the_ramp_value_of_its_first_frame() {
     let (from, to) = (design(&[400.0, 4_000.0]), design(&[900.0, 2_000.0]));
     let x = noise(300, 21);
     let reference = {
-        let mut r = Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(1)).unwrap();
+        let mut r =
+            Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(1), Samples::new(16))
+                .unwrap();
         let mut out = vec![Vec::new(); 3];
         // The ramp's frames 0 to 98 are steps 1 to 99; frame 99 on is the target.
         let mut start = 0;
         while start < x.len() {
             let (end, at) = if start < STEPS - 1 {
-                let end = (start + CONTROL_INTERVAL).min(STEPS - 1);
+                let end = (start + INTERVAL).min(STEPS - 1);
                 (end, from.lerp(&to, start as u32 + 1, STEPS as u32))
             } else {
                 (x.len(), to)
@@ -600,7 +622,13 @@ fn a_moving_split_runs_each_interval_at_the_ramp_value_of_its_first_frame() {
         out
     };
     for cut in [300, 33, 7] {
-        let mut c = Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(STEPS)).unwrap();
+        let mut c = Crossover::<f64>::new(
+            ChannelCount::MONO,
+            from,
+            Samples::new(STEPS),
+            Samples::new(16),
+        )
+        .unwrap();
         c.retarget(to).unwrap();
         assert_eq!(run(&mut c, &x, cut), reference, "cut {cut}");
     }
@@ -618,7 +646,13 @@ fn a_retarget_starts_a_new_interval() {
         design(&[200.0, 800.0]),
     );
     let x = noise(400, 23);
-    let mut c = Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(100)).unwrap();
+    let mut c = Crossover::<f64>::new(
+        ChannelCount::MONO,
+        from,
+        Samples::new(100),
+        Samples::new(16),
+    )
+    .unwrap();
     c.retarget(to).unwrap();
     let _ = run(&mut c, &x[..200], 200);
     let mut reference = c.clone();
@@ -628,7 +662,7 @@ fn a_retarget_starts_a_new_interval() {
     let mut start = 0;
     while start < 200 {
         let (end, at) = if start < 99 {
-            let end = (start + CONTROL_INTERVAL).min(99);
+            let end = (start + INTERVAL).min(99);
             (end, to.lerp(&third, start as u32 + 1, 100))
         } else {
             (200, third)
@@ -644,4 +678,60 @@ fn a_retarget_starts_a_new_interval() {
         start = end;
     }
     assert_eq!(got, want);
+}
+
+/// An interval of 1 solves every frame: the bits of a crossover retargeted and jumped to the ramp's
+/// blend at each frame (step `frame + 1` of `n`), as the ramp's own per-frame value gives, whatever
+/// the cut. An interval of 0 or over `MAX_INTERVAL` is refused by name.
+#[test]
+fn an_interval_of_one_solves_every_frame() {
+    use tutti_dsp_interpolation::Lerp;
+    const STEPS: usize = 100;
+    let (from, to) = (design(&[400.0, 4_000.0]), design(&[900.0, 2_000.0]));
+    let x = noise(300, 31);
+    let mut r =
+        Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(1), Samples::new(1)).unwrap();
+    let mut want = vec![Vec::new(); 3];
+    for (frame, v) in x.iter().enumerate() {
+        let at = if frame < STEPS - 1 {
+            from.lerp(&to, frame as u32 + 1, STEPS as u32)
+        } else {
+            to
+        };
+        r.retarget(at).unwrap();
+        r.jump_to_target();
+        for (band, got) in want.iter_mut().zip(run(&mut r, &[*v], 1)) {
+            band.extend(got);
+        }
+    }
+    for cut in [300, 33, 1] {
+        let mut c = Crossover::<f64>::new(
+            ChannelCount::MONO,
+            from,
+            Samples::new(STEPS),
+            Samples::new(1),
+        )
+        .unwrap();
+        c.retarget(to).unwrap();
+        assert_eq!(run(&mut c, &x, cut), want, "cut {cut}");
+    }
+    for bad in [0, MAX_INTERVAL + 1] {
+        let refused =
+            Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(8), Samples::new(bad));
+        assert_eq!(
+            refused.err(),
+            Some(CrossoverError::Interval {
+                interval: Samples::new(bad)
+            })
+        );
+    }
+    assert!(
+        Crossover::<f64>::new(
+            ChannelCount::MONO,
+            from,
+            Samples::new(8),
+            Samples::new(MAX_INTERVAL)
+        )
+        .is_ok()
+    );
 }

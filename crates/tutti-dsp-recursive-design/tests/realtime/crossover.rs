@@ -18,6 +18,7 @@ fn a_crossover_runs_and_retargets_without_allocating() {
         ChannelCount::STEREO,
         design(300.0, 3_000.0),
         Samples::new(16),
+        Samples::new(16),
     )
     .unwrap();
     let mut input = [0.25f32; 2 * FRAMES];

@@ -89,6 +89,7 @@ fn crossovers(c: &mut Criterion) {
             ChannelCount::STEREO,
             design(300.0, 3_000.0),
             Samples::new(16),
+            Samples::new(16),
         )
         .unwrap();
         b.iter(|| {
@@ -102,6 +103,7 @@ fn crossovers(c: &mut Criterion) {
             ChannelCount::STEREO,
             design(300.0, 3_000.0),
             Samples::new(FRAMES),
+            Samples::new(16),
         )
         .unwrap();
         let mut flip = false;
