@@ -328,5 +328,7 @@ impl<F: Float + Lerp> ModalBank<F> {
     }
 }
 
+mod membrane;
+
 #[cfg(test)]
 mod tests;
