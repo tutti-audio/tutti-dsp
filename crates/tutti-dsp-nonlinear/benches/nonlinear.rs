@@ -37,6 +37,11 @@ fn waveshapers(c: &mut Criterion) {
             Waveshape::second_order(SecondOrderCurve::Softsign),
         ),
         ("triangle_fold", Waveshape::new(Curve::TriangleFold)),
+        ("tanh_clip", Waveshape::new(Curve::TanhClip)),
+        (
+            "tanh_clip_first_order",
+            Waveshape::new(Curve::TanhClip).first_order(),
+        ),
     ] {
         group.bench_function(name, |b| {
             let mut shaper = Waveshaper::<f32>::new(stereo, shape, Samples::new(240));

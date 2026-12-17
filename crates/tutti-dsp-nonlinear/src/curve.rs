@@ -54,14 +54,10 @@ pub enum Curve {
     /// A smoothed staircase: each step of `Crush` joined by the ninth-order smoothstep, so every
     /// step is a smooth S rather than a jump.
     SoftCrush,
-    /// An asymmetric saturator: `tanh(d x)` for `x >= 0` and `clamp(d x, -1, 1)` below, so the
-    /// positive half bends softly toward `+1` and the negative half runs straight to a hard stop
-    /// at `-1`. The shape of the static transfer of a tube stage, which rounds off toward one
-    /// limit and stops sharply at the other, after the asymmetric static nonlinearities Pakarinen
-    /// and Yeh review ("A Review of Digital Techniques for Modeling Vacuum-Tube Guitar
-    /// Amplifiers", *Computer Music Journal* 33(2), 2009). The slope is 1 at the origin on both
-    /// sides and the curve is continuous with a continuous first derivative there, so a small
-    /// signal passes unchanged at drive 1.
+    /// A stylised asymmetric saturator: `tanh(d x)` for `x >= 0` and `clamp(d x, -1, 1)` below, so
+    /// the positive half bends softly toward `+1` and the negative half runs straight to a hard
+    /// stop at `-1`. The slope is 1 at the origin on both sides and the curve is continuous with a
+    /// continuous first derivative there, so a small signal passes unchanged at drive 1.
     ///
     /// It is not odd, so a sine of amplitude `A` gains even harmonics: for `A d` small the second
     /// is `4 A^3 d^3 / (15 pi)` and the mean (the DC offset of the output) is `-2 A^3 d^3 / (9 pi)`
