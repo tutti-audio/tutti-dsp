@@ -116,7 +116,7 @@ pub use decorrelator::Decorrelator;
 pub use early_reflections::{EarlyReflections, EarlyReflectionsError, MAX_TAP_DELAY};
 pub use fdn_reverb::{FdnControlError, FdnControls, FdnError, FdnLayout, FdnReverb, MAX_LINES};
 pub use freeverb::{Freeverb, FreeverbControls};
-pub use matrix::{Matrix, MatrixError};
+pub use matrix::{Circulant, Dense, Matrix, MatrixError, Reflection};
 pub use max_decay::MaxDecay;
 pub use network::{AllPass, Fdn, Line, Network, Stage, Tap};
 pub use plate_reverb::{PlateControls, PlateError, PlateLayout, PlateReverb};

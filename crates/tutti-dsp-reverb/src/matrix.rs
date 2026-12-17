@@ -1,6 +1,10 @@
 //! [`Matrix`]: the feedback matrix of a feedback delay network.
 
+use alloc::boxed::Box;
+
 use tutti_units::Real;
+
+use crate::MAX_LINES;
 
 /// Why a [`Matrix`] cannot mix a given number of lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -12,6 +16,35 @@ pub enum MatrixError {
     /// A Hadamard matrix has a power of two of lines.
     #[error("a Hadamard matrix mixes a power of two of lines, not {0}")]
     NotPowerOfTwo(usize),
+    /// A matrix that holds its entries mixes the number of lines it was made for and no other.
+    #[error("a matrix of order {order} cannot mix {lines} lines")]
+    Order {
+        /// The order of the matrix.
+        order: usize,
+        /// The number of lines it was asked to mix.
+        lines: usize,
+    },
+    /// An entry is NaN or an infinity.
+    #[error("a matrix entry is not finite")]
+    NotFinite,
+    /// A reflection vector of length zero has no direction.
+    #[error("a reflection vector of length zero has no direction")]
+    ZeroVector,
+    /// A dense matrix has `order * order` entries.
+    #[error("a dense matrix of order {order} has {} entries, not {len}", order * order)]
+    NotSquare {
+        /// The order given.
+        order: usize,
+        /// The number of entries given.
+        len: usize,
+    },
+    /// A matrix that holds its entries is of at most [`MAX_LINES`] lines.
+    #[error("a matrix of order {0} is past the {MAX_LINES} lines of a network")]
+    TooLarge(usize),
+    /// `A^T A` is not the identity to [`Matrix::ORTHOGONAL_TOLERANCE`]: a loop through the matrix
+    /// would gain or lose energy.
+    #[error("the matrix is not orthogonal: A^T A is not the identity")]
+    NotOrthogonal,
 }
 
 /// The feedback matrix `A` of a feedback delay network, `N` by `N` and orthogonal (Julius O. Smith,
@@ -19,12 +52,15 @@ pub enum MatrixError {
 /// every line's absorption at gain one, a loop through an orthogonal matrix keeps its energy, and
 /// with a gain below one it loses it at the rate the absorption sets, whatever the matrix.
 ///
-/// Each variant is applied in place and without storing a matrix: [`Householder`] and
-/// [`Hadamard`] are `O(N)` and `O(N log N)` where a dense product is `O(N^2)`.
+/// [`Householder`], [`Hadamard`] and [`Identity`] are applied in place and without storing a matrix, in
+/// `O(N)`, `O(N log N)` and `O(N)` where a dense product is `O(N^2)`. [`Reflection`](Self::Reflection)
+/// is `O(N)`; [`Circulant`](Self::Circulant) and [`Dense`](Self::Dense) hold their entries, are made
+/// by a constructor that refuses a matrix that is not orthogonal, and cost `O(N^2)` a frame.
 ///
 /// [`Householder`]: Self::Householder
 /// [`Hadamard`]: Self::Hadamard
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// [`Identity`]: Self::Identity
+#[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum Matrix {
     /// The Householder reflection `I - (2 / N) 1 1^T` of the all-ones vector: every line feeds
@@ -37,32 +73,66 @@ pub enum Matrix {
     /// The identity: each line feeds only itself, so the network is `N` parallel combs, the sparse
     /// end of the choice (Freeverb's combs are this).
     Identity,
+    /// The reflection `I - 2 u u^T / |u|^2` of a vector `u` of the order of the network: a
+    /// [`Householder`](Self::Householder) matrix whose mirror is any direction. `u` along one line
+    /// couples nothing but negates it, and along the all-ones vector it is the Householder matrix; in
+    /// between the lines mix less than the Householder's.
+    Reflection(Reflection),
+    /// A circulant matrix, each row the one above rotated one place right: the lines feed each other
+    /// by their distance round a ring. Orthogonal when the DFT of its first row has magnitude one at
+    /// every bin.
+    Circulant(Circulant),
+    /// Any orthogonal matrix, from its entries: the general case, when the rows are designed (a
+    /// product of rotations, a Hadamard matrix of a size that is not a power of two).
+    Dense(Dense),
 }
 
 impl Matrix {
+    /// The largest `|A^T A - I|` entry a [`Circulant`] or a [`Dense`] matrix may have and still be
+    /// taken as orthogonal: `1e-9`. A loop through a matrix that passes gains at most that much
+    /// energy a trip, and at gain one in the loop's absorption it would rise by it without limit; the
+    /// rounding of an orthogonal matrix written in `f64` is under `1e-15`.
+    pub const ORTHOGONAL_TOLERANCE: f64 = 1e-9;
+
     /// Whether the matrix mixes `lines` lines.
     ///
     /// # Errors
     ///
-    /// [`MatrixError::Empty`] for no lines, and [`MatrixError::NotPowerOfTwo`] for a Hadamard
-    /// matrix of another size.
-    pub fn validate(self, lines: usize) -> Result<(), MatrixError> {
+    /// [`MatrixError::Empty`] for no lines, [`MatrixError::NotPowerOfTwo`] for a Hadamard matrix of
+    /// another size and [`MatrixError::Order`] for a reflection, circulant or dense matrix made for
+    /// another number of lines.
+    pub fn validate(&self, lines: usize) -> Result<(), MatrixError> {
         if lines == 0 {
             return Err(MatrixError::Empty);
         }
-        if self == Self::Hadamard && !lines.is_power_of_two() {
-            return Err(MatrixError::NotPowerOfTwo(lines));
+        let order = match self {
+            Self::Hadamard if !lines.is_power_of_two() => {
+                return Err(MatrixError::NotPowerOfTwo(lines));
+            }
+            Self::Reflection(r) => r.order(),
+            Self::Circulant(c) => c.order(),
+            Self::Dense(d) => d.order(),
+            _ => lines,
+        };
+        if order == lines {
+            Ok(())
+        } else {
+            Err(MatrixError::Order { order, lines })
         }
-        Ok(())
     }
 
     /// Replaces `v` with `A v`. `v` is as long as the lines the matrix was
     /// [validated](Self::validate) for. For a length that is not a power of two, a Hadamard matrix
-    /// mixes the largest power of two inside it and leaves the trailing elements unchanged.
+    /// mixes the largest power of two inside it and leaves the trailing elements unchanged; a
+    /// reflection, circulant or dense matrix leaves a `v` that is not of its order unchanged. Does not
+    /// allocate.
     #[inline]
-    pub fn apply<F: Real>(self, v: &mut [F]) {
+    pub fn apply<F: Real>(&self, v: &mut [F]) {
         match self {
             Self::Identity => {}
+            Self::Reflection(r) => r.apply(v),
+            Self::Circulant(c) => c.apply(v),
+            Self::Dense(d) => d.apply(v),
             Self::Householder => {
                 let n = v.len();
                 let sum = v.iter().fold(F::ZERO, |s, &x| s + x);
@@ -103,5 +173,271 @@ impl Matrix {
     }
 }
 
+/// `max |A^T A - I|` of the `n` by `n` matrix `entry(row, column)`: zero for an orthogonal matrix.
+fn orthogonality_error(n: usize, entry: impl Fn(usize, usize) -> f64) -> f64 {
+    let mut worst = 0.0f64;
+    for a in 0..n {
+        for b in a..n {
+            let dot: f64 = (0..n).map(|i| entry(i, a) * entry(i, b)).sum();
+            let want = if a == b { 1.0 } else { 0.0 };
+            worst = worst.max(<f64 as Real>::abs(dot - want));
+        }
+    }
+    worst
+}
+
+/// Whether `entries` are all finite.
+fn check_entries(entries: &[f64]) -> Result<(), MatrixError> {
+    if entries.iter().any(|x| !x.is_finite()) {
+        return Err(MatrixError::NotFinite);
+    }
+    Ok(())
+}
+
+/// Whether the matrix of `entry` is orthogonal to [`Matrix::ORTHOGONAL_TOLERANCE`].
+fn check_orthogonal(n: usize, entry: impl Fn(usize, usize) -> f64) -> Result<(), MatrixError> {
+    // A NaN fails the comparison, so it is refused as well.
+    if orthogonality_error(n, entry) <= Matrix::ORTHOGONAL_TOLERANCE {
+        Ok(())
+    } else {
+        Err(MatrixError::NotOrthogonal)
+    }
+}
+
+/// The reflection `I - 2 u u^T / |u|^2` of a vector `u`, the matrix of [`Matrix::Reflection`].
+///
+/// It is symmetric and orthogonal for any `u` that is not zero (`R^T R = R R = I`), and applied in `O(N)`
+/// without a stored matrix: `R v = v - 2 (u . v) u / |u|^2`. With `u` the all-ones vector it is
+/// [`Matrix::Householder`]; with `u` along one line it only negates that line.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_reverb::{Matrix, Reflection};
+///
+/// // The mirror of the diagonal of the first two lines swaps them and negates nothing else.
+/// let swap = Matrix::Reflection(Reflection::new(&[1.0, -1.0, 0.0]).unwrap());
+/// let mut v = [3.0f64, 5.0, 7.0];
+/// swap.apply(&mut v);
+/// assert_eq!(v, [5.0, 3.0, 7.0]);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reflection {
+    vector: Box<[f64]>,
+    /// `2 / |u|^2`.
+    scale: f64,
+}
+
+impl Reflection {
+    /// The reflection through the plane normal to `vector`, one entry a line. Allocates.
+    ///
+    /// # Errors
+    ///
+    /// [`MatrixError::Empty`] for no entries, [`MatrixError::NotFinite`] for a NaN or an infinity (or a
+    /// vector whose squared length overflows) and [`MatrixError::ZeroVector`] for a vector of length zero.
+    pub fn new(vector: &[f64]) -> Result<Self, MatrixError> {
+        if vector.is_empty() {
+            return Err(MatrixError::Empty);
+        }
+        check_entries(vector)?;
+        let norm_squared: f64 = vector.iter().map(|x| x * x).sum();
+        if !norm_squared.is_finite() {
+            return Err(MatrixError::NotFinite);
+        }
+        if norm_squared == 0.0 {
+            return Err(MatrixError::ZeroVector);
+        }
+        Ok(Self {
+            vector: vector.into(),
+            scale: 2.0 / norm_squared,
+        })
+    }
+
+    /// The number of lines it mixes.
+    #[must_use]
+    pub fn order(&self) -> usize {
+        self.vector.len()
+    }
+
+    /// The vector `u`, as given.
+    #[must_use]
+    pub fn vector(&self) -> &[f64] {
+        &self.vector
+    }
+
+    fn apply<F: Real>(&self, v: &mut [F]) {
+        if v.len() != self.vector.len() {
+            return;
+        }
+        let dot = self
+            .vector
+            .iter()
+            .zip(v.iter())
+            .fold(F::ZERO, |s, (&u, &x)| s + F::from_design(u) * x);
+        let reflect = dot * F::from_design(self.scale);
+        for (x, &u) in v.iter_mut().zip(&self.vector) {
+            *x -= reflect * F::from_design(u);
+        }
+    }
+}
+
+/// A circulant matrix from its first row `c`, the matrix of [`Matrix::Circulant`]: entry `(i, j)` is
+/// `c[(j - i) mod N]`, so `(A v)[i] = sum_k c[k] v[(i + k) mod N]`.
+///
+/// The DFT diagonalises it: `A` has the Fourier modes for eigenvectors and the conjugates of the
+/// DFT of `c` for eigenvalues (the convolution theorem), so `A` is orthogonal exactly when that DFT has
+/// magnitude one at every bin. The constructor checks `A^T A = I` to [`Matrix::ORTHOGONAL_TOLERANCE`] and refuses the rest. It is applied in `O(N^2)` and
+/// of at most [`MAX_LINES`] lines.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_reverb::{Circulant, Matrix};
+///
+/// // The first row (1, 1, 1, -1) / 2 has a flat spectrum, so the matrix is orthogonal.
+/// let a = Matrix::Circulant(Circulant::new(&[0.5, 0.5, 0.5, -0.5]).unwrap());
+/// let mut v = [1.0f64, 0.0, 0.0, 0.0];
+/// a.apply(&mut v);
+/// // The first column: `c[(0 - i) mod 4]`.
+/// assert_eq!(v, [0.5, -0.5, 0.5, 0.5]);
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Circulant {
+    row: Box<[f64]>,
+}
+
+impl Circulant {
+    /// The circulant matrix of the first row `row`. Allocates.
+    ///
+    /// # Errors
+    ///
+    /// [`MatrixError::Empty`] for no entries, [`MatrixError::TooLarge`] for more than [`MAX_LINES`],
+    /// [`MatrixError::NotFinite`] for a NaN or an infinity and [`MatrixError::NotOrthogonal`] for a row
+    /// whose matrix is not orthogonal.
+    pub fn new(row: &[f64]) -> Result<Self, MatrixError> {
+        let n = row.len();
+        if n == 0 {
+            return Err(MatrixError::Empty);
+        }
+        if n > MAX_LINES {
+            return Err(MatrixError::TooLarge(n));
+        }
+        check_entries(row)?;
+        check_orthogonal(n, |i, j| row[(j + n - i) % n])?;
+        Ok(Self { row: row.into() })
+    }
+
+    /// The number of lines it mixes.
+    #[must_use]
+    pub fn order(&self) -> usize {
+        self.row.len()
+    }
+
+    /// The first row, as given.
+    #[must_use]
+    pub fn first_row(&self) -> &[f64] {
+        &self.row
+    }
+
+    fn apply<F: Real>(&self, v: &mut [F]) {
+        let n = self.row.len();
+        if v.len() != n {
+            return;
+        }
+        let mut out = [F::ZERO; MAX_LINES];
+        for (i, y) in out[..n].iter_mut().enumerate() {
+            let (head, tail) = v.split_at(i);
+            // `v[i..]` meets `c[0..n - i]` and the wrapped `v[..i]` meets `c[n - i..]`.
+            let (near, far) = self.row.split_at(n - i);
+            *y = tail
+                .iter()
+                .zip(near)
+                .chain(head.iter().zip(far))
+                .fold(F::ZERO, |s, (&x, &c)| s + F::from_design(c) * x);
+        }
+        v.copy_from_slice(&out[..n]);
+    }
+}
+
+/// An orthogonal matrix from its entries, the matrix of [`Matrix::Dense`]: row-major, `N` by `N`.
+/// The constructor checks `A^T A = I` to [`Matrix::ORTHOGONAL_TOLERANCE`]. It is applied in `O(N^2)` and
+/// of at most [`MAX_LINES`] lines.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_reverb::{Dense, Matrix, MatrixError};
+///
+/// // A rotation of the first two lines by a quarter turn.
+/// let quarter = Matrix::Dense(Dense::new(2, &[0.0, -1.0, 1.0, 0.0]).unwrap());
+/// let mut v = [1.0f64, 0.0];
+/// quarter.apply(&mut v);
+/// assert_eq!(v, [0.0, 1.0]);
+/// assert_eq!(Dense::new(2, &[1.0, 1.0, 0.0, 1.0]), Err(MatrixError::NotOrthogonal));
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dense {
+    order: usize,
+    entries: Box<[f64]>,
+}
+
+impl Dense {
+    /// The matrix of `order` rows and columns whose entries are `entries`, row by row. Allocates.
+    ///
+    /// # Errors
+    ///
+    /// [`MatrixError::Empty`] for order zero, [`MatrixError::TooLarge`] for an order past
+    /// [`MAX_LINES`], [`MatrixError::NotSquare`] when `entries` is not `order * order` long,
+    /// [`MatrixError::NotFinite`] for a NaN or an infinity and [`MatrixError::NotOrthogonal`] for a
+    /// matrix that is not orthogonal.
+    pub fn new(order: usize, entries: &[f64]) -> Result<Self, MatrixError> {
+        if order == 0 {
+            return Err(MatrixError::Empty);
+        }
+        if order > MAX_LINES {
+            return Err(MatrixError::TooLarge(order));
+        }
+        if entries.len() != order * order {
+            return Err(MatrixError::NotSquare {
+                order,
+                len: entries.len(),
+            });
+        }
+        check_entries(entries)?;
+        check_orthogonal(order, |i, j| entries[i * order + j])?;
+        Ok(Self {
+            order,
+            entries: entries.into(),
+        })
+    }
+
+    /// The number of lines it mixes.
+    #[must_use]
+    pub fn order(&self) -> usize {
+        self.order
+    }
+
+    /// The entries, row by row, as given.
+    #[must_use]
+    pub fn entries(&self) -> &[f64] {
+        &self.entries
+    }
+
+    fn apply<F: Real>(&self, v: &mut [F]) {
+        let n = self.order;
+        if v.len() != n {
+            return;
+        }
+        let mut out = [F::ZERO; MAX_LINES];
+        for (y, row) in out[..n].iter_mut().zip(self.entries.chunks_exact(n)) {
+            *y = row
+                .iter()
+                .zip(v.iter())
+                .fold(F::ZERO, |s, (&a, &x)| s + F::from_design(a) * x);
+        }
+        v.copy_from_slice(&out[..n]);
+    }
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

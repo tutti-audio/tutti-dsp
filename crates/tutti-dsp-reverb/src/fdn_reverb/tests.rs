@@ -6,6 +6,8 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Seconds;
 
 use super::*;
+use crate::matrix::tests::{orthogonal_row, reflection, rotation};
+use crate::{Circulant, Dense};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -76,8 +78,15 @@ fn run<F: Float + Lerp>(reverb: &mut FdnReverb<F>, x: &[F], block: usize) -> Vec
 #[test]
 fn a_lossless_loop_through_an_orthogonal_matrix_keeps_its_energy() {
     let m = 64;
-    for matrix in [Matrix::Householder, Matrix::Hadamard, Matrix::Identity] {
-        let mut reverb = build::<f64>(&layout(&[m; 8], matrix, 8), &FdnControls::LOSSLESS);
+    for matrix in [
+        Matrix::Householder,
+        Matrix::Hadamard,
+        Matrix::Identity,
+        Matrix::Reflection(reflection(8)),
+        Matrix::Circulant(Circulant::new(&orthogonal_row(8)).unwrap()),
+        Matrix::Dense(Dense::new(8, &rotation(8)).unwrap()),
+    ] {
+        let mut reverb = build::<f64>(&layout(&[m; 8], matrix.clone(), 8), &FdnControls::LOSSLESS);
         let out = run(&mut reverb, &impulse(3_000 * m), 1_000);
         let energy = |k: usize| -> f64 {
             out.iter()
@@ -101,9 +110,15 @@ fn a_lossless_loop_through_an_orthogonal_matrix_keeps_its_energy() {
 /// share of a window, over 100 windows.
 #[test]
 fn a_lossless_loop_of_unequal_lines_keeps_its_energy() {
-    for matrix in [Matrix::Householder, Matrix::Hadamard] {
+    for matrix in [
+        Matrix::Householder,
+        Matrix::Hadamard,
+        Matrix::Reflection(reflection(8)),
+        Matrix::Circulant(Circulant::new(&orthogonal_row(8)).unwrap()),
+        Matrix::Dense(Dense::new(8, &rotation(8)).unwrap()),
+    ] {
         let l = FdnLayout::tuned(RATE, 8)
-            .with_matrix(matrix)
+            .with_matrix(matrix.clone())
             .with_width(ChannelCount::clamped(8));
         let mut reverb = build::<f64>(&l, &FdnControls::LOSSLESS);
         let window = 16_384;
@@ -329,9 +344,15 @@ fn the_declared_tail_covers_the_ring_out() {
         (Matrix::Householder, 8),
         (Matrix::Hadamard, 8),
         (Matrix::Identity, 4),
+        (Matrix::Reflection(reflection(8)), 8),
+        (
+            Matrix::Circulant(Circulant::new(&orthogonal_row(8)).unwrap()),
+            8,
+        ),
+        (Matrix::Dense(Dense::new(8, &rotation(8)).unwrap()), 8),
     ] {
         for c in [controls(0.4, 0.1), controls(1.5, 0.5)] {
-            let l = FdnLayout::tuned(rate, lines).with_matrix(matrix);
+            let l = FdnLayout::tuned(rate, lines).with_matrix(matrix.clone());
             let mut reverb = build::<f32>(&l, &c);
             let Tail::Finite(tail) = reverb.tail() else {
                 panic!("finite")
@@ -830,7 +851,7 @@ fn no_finite_tail_passes_the_ceiling() {
         let rate = SampleRate::new(rate).unwrap();
         for matrix in [Matrix::Householder, Matrix::Hadamard, Matrix::Identity] {
             for max_decay in [MaxDecay::DEFAULT, MaxDecay::new(MaxDecay::CAP).unwrap()] {
-                let l = tuned(rate, matrix).with_max_decay(max_decay);
+                let l = tuned(rate, matrix.clone()).with_max_decay(max_decay);
                 let reverb = FdnReverb::<f32>::new(&l, rate).unwrap();
                 let ceiling = frames_of(reverb.finite_tail_ceiling());
                 let top = max_decay.get().get();

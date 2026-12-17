@@ -5,7 +5,7 @@
 
 Artificial reverberation: Freeverb, a feedback delay network, a plate, a spring, and the early-reflection and decorrelation stages that go with them. After Julius O. Smith, *Physical Audio Signal Processing*.
 
-`Freeverb`, `FdnReverb` (a feedback delay network through a Householder, Hadamard or identity `Matrix`, each line absorbing as `Absorption` says, Jot's loop filter from the decay times of three bands, with a size, a diffusion and a modulation), `PlateReverb` (Dattorro's figure-eight tank) and `SpringReverb` (a dispersive loop) process a block, their decay controls moving on ramps they own. `Network` is a reverb as a value that says how it decays and how long it rings without running it, and each reverb gives its own. `EarlyReflections` is a tapped delay line, `ShoeboxRoom` makes its taps by the image-source method, and `Decorrelator` runs a `VelvetNoise` filter on each channel.
+`Freeverb`, `FdnReverb` (a feedback delay network through a Householder, Hadamard, identity, reflection, circulant or dense orthogonal `Matrix`, each line absorbing as `Absorption` says, Jot's loop filter from the decay times of three bands, with a size, a diffusion and a modulation), `PlateReverb` (Dattorro's figure-eight tank) and `SpringReverb` (a dispersive loop) process a block, their decay controls moving on ramps they own. `Network` is a reverb as a value that says how it decays and how long it rings without running it, and each reverb gives its own. `EarlyReflections` is a tapped delay line, `ShoeboxRoom` makes its taps by the image-source method, and `Decorrelator` runs a `VelvetNoise` filter on each channel.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};

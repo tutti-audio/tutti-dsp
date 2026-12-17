@@ -103,7 +103,7 @@ pub enum FdnControlError {
 ///     .with_matrix(Matrix::Hadamard)
 ///     .with_width(ChannelCount::MONO);
 /// assert_eq!(layout.lengths().len(), 4);
-/// assert_eq!(layout.matrix(), Matrix::Hadamard);
+/// assert_eq!(layout.matrix(), &Matrix::Hadamard);
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct FdnLayout {
@@ -189,8 +189,8 @@ impl FdnLayout {
 
     /// Returns the feedback matrix.
     #[must_use]
-    pub fn matrix(&self) -> Matrix {
-        self.matrix
+    pub fn matrix(&self) -> &Matrix {
+        &self.matrix
     }
 
     /// Returns the number of output channels.
@@ -451,7 +451,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
         let start = FdnControls::DEFAULT;
         let mut reverb = Self {
             rate,
-            matrix: layout.matrix(),
+            matrix: layout.matrix().clone(),
             width: layout.width(),
             max_decay: layout.max_decay(),
             crossover: layout.crossover(),
@@ -752,7 +752,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
 
     /// Whether the matrix mixes at this diffusion.
     fn mixes(&self, diffusion: f64) -> bool {
-        match self.matrix {
+        match &self.matrix {
             Matrix::Householder => diffusion > 0.0,
             Matrix::Identity => false,
             _ => true,
@@ -854,7 +854,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
         for step in 0..=50 {
             let scale = SIZE_OFFSET + f64::from(step) / 50.0;
             for mixing in [false, true] {
-                let possible = match self.matrix {
+                let possible = match &self.matrix {
                     Matrix::Householder => true,
                     Matrix::Identity => !mixing,
                     _ => mixing,
@@ -898,7 +898,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
             })
             .collect();
         let matrix = if self.mixes(self.taken.diffusion) {
-            self.matrix
+            self.matrix.clone()
         } else {
             Matrix::Identity
         };
@@ -991,7 +991,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
                             *f -= twice * v;
                         }
                     }
-                    matrix => matrix.apply(&mut self.mixed),
+                    _ => self.matrix.apply(&mut self.mixed),
                 }
                 feedback(place, &mut self.mixed);
                 for (i, line) in self.lines.iter_mut().enumerate() {

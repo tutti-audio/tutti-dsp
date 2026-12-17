@@ -7,8 +7,9 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_reverb::{
-    Decorrelator, EarlyReflections, FdnLayout, FdnReverb, Freeverb, Matrix, PlateLayout,
-    PlateReverb, Position, ShoeboxRoom, SpringLayout, SpringReverb, VelvetDensity, VelvetLength,
+    Circulant, Decorrelator, Dense, EarlyReflections, FdnLayout, FdnReverb, Freeverb, Matrix,
+    PlateLayout, PlateReverb, Position, Reflection, ShoeboxRoom, SpringLayout, SpringReverb,
+    VelvetDensity, VelvetLength,
 };
 use tutti_units::{Metres, Normalized, SampleRate};
 
@@ -47,10 +48,29 @@ fn reverbs(c: &mut Criterion) {
         ChannelCount::MONO,
         ChannelCount::STEREO
     );
+    let mut shift = [0.0; 8];
+    shift[1] = 1.0;
+    let identity: Vec<f64> = (0..64)
+        .map(|k| f64::from(u8::from(k / 8 == k % 8)))
+        .collect();
     for (name, matrix) in [
         ("fdn_8_householder", Matrix::Householder),
         ("fdn_8_hadamard", Matrix::Hadamard),
         ("fdn_8_identity", Matrix::Identity),
+        (
+            "fdn_8_reflection",
+            Matrix::Reflection(
+                Reflection::new(&[1.0, -2.0, 0.5, 3.0, 0.0, 1.0, -1.0, 2.0]).unwrap(),
+            ),
+        ),
+        (
+            "fdn_8_circulant",
+            Matrix::Circulant(Circulant::new(&shift).unwrap()),
+        ),
+        (
+            "fdn_8_dense",
+            Matrix::Dense(Dense::new(8, &identity).unwrap()),
+        ),
     ] {
         let layout = FdnLayout::tuned(RATE, 8).with_matrix(matrix);
         bench!(

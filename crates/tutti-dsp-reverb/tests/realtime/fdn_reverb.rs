@@ -4,7 +4,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb, Matrix};
+use tutti_dsp_reverb::{Circulant, Dense, FdnControls, FdnLayout, FdnReverb, Matrix, Reflection};
 use tutti_units::{Hz, Mix, SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 200;
@@ -13,7 +13,26 @@ const FRAMES: usize = 200;
 fn a_network_processes_and_retargets_without_allocating() {
     let rate = SampleRate::HZ_48000;
     let mut seen = 0usize;
-    for matrix in [Matrix::Householder, Matrix::Hadamard, Matrix::Identity] {
+    // A cyclic shift of the eight lines, and a turn of each pair of lines by one radian.
+    let mut shift = [0.0; 8];
+    shift[1] = 1.0;
+    let (s, c) = (1.0f64.sin(), 1.0f64.cos());
+    let mut pairs = [0.0; 64];
+    for pair in 0..4 {
+        let at = |i: usize, j: usize| (2 * pair + i) * 8 + 2 * pair + j;
+        pairs[at(0, 0)] = c;
+        pairs[at(0, 1)] = -s;
+        pairs[at(1, 0)] = s;
+        pairs[at(1, 1)] = c;
+    }
+    for matrix in [
+        Matrix::Householder,
+        Matrix::Hadamard,
+        Matrix::Identity,
+        Matrix::Reflection(Reflection::new(&[1.0, -2.0, 0.5, 3.0, 0.0, 1.0, -1.0, 2.0]).unwrap()),
+        Matrix::Circulant(Circulant::new(&shift).unwrap()),
+        Matrix::Dense(Dense::new(8, &pairs).unwrap()),
+    ] {
         let layout = FdnLayout::tuned(rate, 8).with_matrix(matrix);
         let mut reverb = FdnReverb::<f32>::new(&layout, rate).unwrap();
         let mut input = [0.25f32; FRAMES];
