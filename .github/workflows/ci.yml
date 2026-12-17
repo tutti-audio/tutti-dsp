@@ -40,7 +40,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  # The crates are `no_std` (alloc comes with them) except tutti-dsp-stft: build them for a
+  # The crates are `no_std` (alloc comes with them) except those marked std only: build them for a
   # target with no std, and for the browser.
   targets:
     runs-on: ubuntu-latest

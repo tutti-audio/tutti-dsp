@@ -1,5 +1,8 @@
 //! The geometry of a short-time Fourier transform: window length, hop size, window and rate.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use tutti_dsp_window::{CosineWindow, KaiserWindow, Window};
 use tutti_spectrum::{Bin, ColumnCount, ColumnIndex, FrameCount};
 use tutti_units::{Hz, Latency, Normalized, Real, SampleRate, Samples, Unit};
@@ -188,12 +191,11 @@ impl StftGeometry {
     /// Smith, *Spectral Audio Signal Processing*, "Overlap-Add (OLA) STFT Processing" and
     /// "Weighted Overlap Add": a window `w` applied to analyse and to synthesise adds up under the
     /// squared window, and a window that is not exactly constant-overlap-add leaves this ripple on
-    /// the gain of a spectral effect (an identity hook still returns the input, since [`Stft`]
-    /// divides each output frame by the squared window summed over the frames that cover it).
+    /// the gain of a spectral effect (an identity hook still returns the input, since the
+    /// transform divides each output frame by the squared window summed over the frames that
+    /// cover it).
     ///
     /// Allocates a hop of sums: a control-side call.
-    ///
-    /// [`Stft`]: crate::Stft
     #[must_use]
     pub fn ripple(self) -> Normalized {
         let (length, hop) = (self.length().get(), self.hop().get());
