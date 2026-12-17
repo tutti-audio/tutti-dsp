@@ -25,11 +25,13 @@ mod glide;
 mod harmonics;
 mod mirror;
 mod rotation;
+mod zoom;
 
 pub use decoder::AmbisonicDecoder;
 pub use harmonics::{AmbisonicEncoder, Harmonics, HarmonicsError};
 pub use mirror::{AmbisonicMirror, MirrorAxis};
 pub use rotation::{AmbisonicRotator, OrderMismatch, Rotation};
+pub use zoom::{AmbisonicZoom, Dominance, ZoomError};
 
 /// An azimuth, or an angle of a rotation, that is NaN or infinite. A source cannot be placed there,
 /// and a field cannot be turned by it: the glide would carry the NaN into every later direction.

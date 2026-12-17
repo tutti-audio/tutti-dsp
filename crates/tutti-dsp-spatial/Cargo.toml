@@ -44,7 +44,7 @@ tutti-dsp-section.workspace = true
 tutti-dsp-lti.workspace = true
 # `Convolver`, `PartitionedResponse` and `FftFloat`, the float bound of both: the HRTF renderer is built on them.
 tutti-dsp-fir = { workspace = true, optional = true, features = ["fft"] }
-# `asin`, which `Real` lacks; the other math of the designs is `Real`'s. Pure Rust, so a result does not
+# `asin`, which `Real` lacks, and `cosh` and `sinh` of the dominance boost; the other math of the designs is `Real`'s. Pure Rust, so a result does not
 # depend on the platform's C math library.
 libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.

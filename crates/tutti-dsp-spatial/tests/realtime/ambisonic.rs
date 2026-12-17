@@ -103,3 +103,35 @@ fn the_ambisonic_mirror_runs_without_allocating() {
         }
     });
 }
+
+#[test]
+fn the_ambisonic_zoom_runs_and_retargets_without_allocating() {
+    use tutti_dsp_spatial::{AmbisonicZoom, Dominance};
+    let order = AmbisonicOrder::new(1).unwrap();
+    let mut zoom = AmbisonicZoom::new(
+        AmbisonicFormat::ambix(order),
+        at(0.0),
+        Dominance::NEUTRAL,
+        Samples::new(32),
+    )
+    .unwrap();
+    let mut input = [0.25f32; 4 * FRAMES];
+    input[5] = f32::NAN;
+    let mut output = [0.0f32; 4 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..100usize {
+            zoom.retarget(
+                at(round as f64 * 7.0),
+                Dominance::new((round % 20) as f64 - 10.0).unwrap(),
+            )
+            .unwrap();
+            assert!(zoom.retarget(at(f64::NAN), Dominance::NEUTRAL).is_err());
+            let mut block = Block::new(
+                Planes::new(&input, order.channels()).unwrap(),
+                PlanesMut::new(&mut output, order.channels()).unwrap(),
+            )
+            .unwrap();
+            zoom.process(&mut block).unwrap();
+        }
+    });
+}

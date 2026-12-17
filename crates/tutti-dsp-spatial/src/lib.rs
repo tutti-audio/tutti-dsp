@@ -27,7 +27,8 @@
 //! - [`AmbisonicEncoder`], [`AmbisonicRotator`] and [`AmbisonicDecoder`] code a source into the
 //!   spherical harmonics of its direction (ACN order, SN3D or N3D scaling), turn the sound field, and
 //!   decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
-//!   [`AmbisonicMirror`] reflects the field in a plane, as a sign on each channel.
+//!   [`AmbisonicMirror`] reflects the field in a plane, as a sign on each channel, and
+//!   [`AmbisonicZoom`] is Gerzon's first-order dominance control, a Lorentz boost of `w y z x`.
 //!
 //! With the `fft` feature, which makes the crate depend on `std` because the FFT library does:
 //!
@@ -91,7 +92,8 @@ mod testing;
 
 pub use ambisonic::{
     AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicMirror, AmbisonicRotator,
-    Harmonics, HarmonicsError, MirrorAxis, NonFiniteAngle, OrderMismatch, Rotation,
+    AmbisonicZoom, Dominance, Harmonics, HarmonicsError, MirrorAxis, NonFiniteAngle, OrderMismatch,
+    Rotation, ZoomError,
 };
 pub use dbap::{DbapError, DbapLayout, Position, Rolloff};
 pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
