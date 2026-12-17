@@ -65,6 +65,7 @@ extern crate alloc;
 
 mod auto_pan;
 mod frequency_shifter;
+mod lfo_depth;
 mod ring_modulator;
 #[cfg(test)]
 mod testing;

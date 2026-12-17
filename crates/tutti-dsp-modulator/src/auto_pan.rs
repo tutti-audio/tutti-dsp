@@ -1,10 +1,11 @@
 //! [`AutoPan`]: a stereo pair placed between left and right by an LFO.
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_oscillator::{Lfo, LfoWave};
+use tutti_dsp_oscillator::LfoWave;
 use tutti_dsp_spatial::{PanLaw, pan_gains};
 use tutti_units::{Bipolar, Hz, Latency, Pan, SampleRate, Samples, Tail};
+
+use crate::lfo_depth::LfoDepth;
 
 /// The controls of an [`AutoPan`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,7 +41,7 @@ impl Default for AutoPanControls {
 /// at every position, so a source that is in both channels keeps its power across the sweep, and each
 /// side is `sqrt(1/2)`, -3 dB, at the centre. Position -1 is hard left, `(1, 0)`, and 1 is hard right,
 /// `(0, 1)`. The wave is any [`LfoWave`] (the square and the saws have their jumps band-limited by
-/// [`Lfo::value`]); the sine and the triangle are at the centre at the start.
+/// [`Lfo::value`](tutti_dsp_oscillator::Lfo::value)); the sine and the triangle are at the centre at the start.
 ///
 /// Channel 0 is the left and channel 1 the right; the block has two of each. The depth is ramped over
 /// the `steps` the effect was built with when [`retarget`](Self::retarget) moves it, and any cut of
@@ -73,9 +74,7 @@ impl Default for AutoPanControls {
 /// ```
 #[derive(Clone, Debug)]
 pub struct AutoPan {
-    sample_rate: SampleRate,
-    lfo: Lfo,
-    depth: Ramp<f64>,
+    swing: LfoDepth,
 }
 
 impl AutoPan {
@@ -89,14 +88,9 @@ impl AutoPan {
         controls: &AutoPanControls,
         steps: Samples,
     ) -> Self {
-        let mut this = Self {
-            sample_rate,
-            lfo: Lfo::new(wave, controls.rate.finite_or(Hz::ZERO), sample_rate),
-            depth: Ramp::new(controls.depth.get()).steps(steps),
-        };
-        this.retarget(controls);
-        this.jump_to_target();
-        this
+        Self {
+            swing: LfoDepth::new(sample_rate, wave, controls.rate, controls.depth, steps),
+        }
     }
 
     /// Sets the target to `controls`: the LFO keeps its phase and runs at the new rate from here,
@@ -104,20 +98,17 @@ impl AutoPan {
     /// target, and a rate that is not finite, leave the ramp and the rate as they are. No
     /// allocation.
     pub fn retarget(&mut self, controls: &AutoPanControls) {
-        if controls.rate.get().is_finite() {
-            self.lfo.retarget(controls.rate, self.sample_rate);
-        }
-        self.depth.retarget(controls.depth.get());
+        self.swing.retarget(controls.rate, controls.depth);
     }
 
     /// Moves the depth to its target at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
-        self.depth.jump_to_target();
+        self.swing.jump_to_target();
     }
 
     /// Puts the LFO back at the start of its wave, the centre. The depth keeps its target.
     pub fn reset(&mut self) {
-        self.lfo.reset();
+        self.swing.reset();
     }
 
     /// The processing latency: none.
@@ -142,10 +133,10 @@ impl AutoPan {
         block.check_channels(ChannelCount::STEREO, ChannelCount::STEREO)?;
         let frames = block.frames();
         let (input, mut output) = block.split();
-        let depth = self.depth.block(frames);
+        let depth = self.swing.depth.block(frames);
         for c in 0..2 {
             // Each channel walks the same frames from the same phase.
-            let mut lfo = self.lfo;
+            let mut lfo = self.swing.lfo;
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
                 let position = Pan::clamped(depth.at(i) * lfo.value().get());
@@ -154,7 +145,7 @@ impl AutoPan {
                 *y = x * F::from_design(if c == 0 { left } else { right });
             }
         }
-        self.lfo.advance(frames);
+        self.swing.lfo.advance(frames);
         Ok(())
     }
 }

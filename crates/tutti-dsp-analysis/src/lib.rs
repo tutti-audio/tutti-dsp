@@ -3,7 +3,10 @@
 //! - **Spectral shape** of one magnitude frame ([`Spectrum`](tutti_spectrum::Spectrum)):
 //!   [`spectral_centroid`], [`spectral_bandwidth`], [`spectral_flatness`], [`spectral_crest`],
 //!   [`spectral_slope`] and [`spectral_rolloff`] (Peeters, 2004, "A large set of audio features for
-//!   sound description"). A silent spectrum has no shape: every feature reads zero.
+//!   sound description"). Each is a pure function of one magnitude spectrum (`DC..=Nyquist`, one
+//!   value per bin), so it runs over a row of a magnitude STFT or any magnitudes a caller already
+//!   holds. A silent spectrum has no shape: every feature reads zero, rather than a division by
+//!   nothing.
 //! - **Onset novelty**: [`spectral_flux`], [`spectral_distance`] and [`high_frequency_content`]
 //!   compare a frame with the one before (Bello et al., 2005; the high-frequency content after P. Masri's 1996 Bristol thesis, as Bello et al. give it); [`spectral_energy`] is
 //!   a time-domain frame's L2 norm.
@@ -63,7 +66,7 @@ mod spectral;
 mod viterbi;
 
 pub use bands::{BandEdgesError, MAX_BANDS, log_band_edges, octave_band_edges};
-pub use beat::track_beat_frames;
+pub use beat::{BeatError, track_beat_frames};
 #[cfg(feature = "fft")]
 pub use correlator::{Correlator, CorrelatorError};
 pub use dct::{Dct2, Dct2Error};

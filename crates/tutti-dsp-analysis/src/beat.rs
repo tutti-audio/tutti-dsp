@@ -1,15 +1,5 @@
 //! Beat placement by dynamic programming (Ellis, "Beat Tracking by Dynamic
 //! Programming", 2007).
-//!
-//! A beat sequence scores the novelty at each beat, minus a penalty on how far
-//! each gap strays from the target period. The best sequence ending at frame
-//! `i` is `local[i]` plus the best predecessor `j` in `[i - 2P, i - P/2]`, whose
-//! score is cut by `tightness * ln(gap / P)^2`. Backtracking from the frame of
-//! the largest cumulative score (the paper's "largest value of C*", its code's
-//! `max(cumscore)`) gives the beats. The penalty is on the log ratio, so a gap of
-//! half the period costs the same as one of double.
-//!
-//! A pure function over a novelty curve: [`track_beat_frames`].
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -29,8 +19,29 @@ const TRIM_FRACTION: f64 = 0.5;
 /// A frame starts the chain once its score reaches this share of the maximum.
 const START_FRACTION: f64 = 0.01;
 
+/// A refusal from [`track_beat_frames`]: the argument that is not a usable beat period or tightness.
+/// A curve with no beats is not an error; it returns no beats.
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BeatError {
+    /// The period is NaN, infinite or under 2 frames.
+    #[error("the beat period {0} is not finite and at least 2 frames")]
+    Period(f64),
+    /// The tightness is NaN, infinite or negative.
+    #[error("the tightness {0} is not finite and at least 0")]
+    Tightness(f64),
+}
+
 /// Finds the frames at which beats fall in an onset-strength curve `novelty`, by the
 /// dynamic-programming method of Ellis (2007), with beats `period` frames apart.
+///
+/// A beat sequence scores the novelty at each beat, minus a penalty on how far
+/// each gap strays from the target period. The best sequence ending at frame
+/// `i` is `local[i]` plus the best predecessor `j` in `[i - 2P, i - P/2]`, whose
+/// score is cut by `tightness * ln(gap / P)^2`. Backtracking from the frame of
+/// the largest cumulative score (the paper's "largest value of C*", its code's
+/// `max(cumscore)`) gives the beats. The penalty is on the log ratio, so a gap of
+/// half the period costs the same as one of double.
 ///
 /// `novelty` is read as non-negative strength per frame. It is divided by its
 /// own standard deviation first, so `tightness` means the same at any level.
@@ -49,18 +60,34 @@ const START_FRACTION: f64 = 0.01;
 /// for at in (3..94).step_by(10) {
 ///     novelty[at] = 1.0;
 /// }
-/// let beats = track_beat_frames(&novelty, 10.0, 100.0);
+/// let beats = track_beat_frames(&novelty, 10.0, 100.0)?;
 /// assert_eq!(beats.first().unwrap().get(), 3);
 /// assert!(beats.windows(2).all(|w| w[1].get() - w[0].get() == 10));
+/// # Ok::<(), tutti_dsp_analysis::BeatError>(())
 /// ```
-#[must_use]
-pub fn track_beat_frames<F: Real>(novelty: &[F], period: f64, tightness: f64) -> Vec<FrameIndex> {
+///
+/// # Errors
+///
+/// [`BeatError::Period`] when `period` is NaN, infinite or under 2 frames, and
+/// [`BeatError::Tightness`] when `tightness` is NaN, infinite or negative. Nothing is computed then;
+/// a curve with no beats is `Ok` and empty.
+pub fn track_beat_frames<F: Real>(
+    novelty: &[F],
+    period: f64,
+    tightness: f64,
+) -> Result<Vec<FrameIndex>, BeatError> {
+    if !(period.is_finite() && period >= 2.0) {
+        return Err(BeatError::Period(period));
+    }
+    if !(tightness.is_finite() && tightness >= 0.0) {
+        return Err(BeatError::Tightness(tightness));
+    }
     let novelty: Vec<f64> = novelty.iter().map(|&v| v.into()).collect();
     let novelty = novelty.as_slice();
     let n = novelty.len();
     let local = local_score(novelty, period);
-    if n == 0 || local.is_empty() || period.is_nan() || period < 2.0 {
-        return Vec::new();
+    if n == 0 || local.is_empty() {
+        return Ok(Vec::new());
     }
 
     let (lo, hi) = gap_bounds(period, n);
@@ -109,7 +136,7 @@ pub fn track_beat_frames<F: Real>(novelty: &[F], period: f64, tightness: f64) ->
     }
     beats.reverse();
     trim(&mut beats, &local);
-    beats.into_iter().map(FrameIndex::new).collect()
+    Ok(beats.into_iter().map(FrameIndex::new).collect())
 }
 
 /// The shortest and longest gap tried, in frames: half and double the period,

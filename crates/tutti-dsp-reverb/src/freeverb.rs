@@ -7,7 +7,7 @@ use core::num::NonZeroUsize;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, CombFilter, CombForm, echo_train};
 use tutti_dsp_interpolation::{Lerp, Ramp};
-use tutti_dsp_section::OnePole;
+use tutti_dsp_section::{OnePole, Pole};
 use tutti_units::{
     AllPassCoefficient, Bipolar, Feedback, Gain, Latency, Mix, Normalized, PerTripDecay, Real,
     SampleRate, Samples, Tail,
@@ -232,6 +232,21 @@ impl<F: Float + Lerp> Freeverb<F> {
     /// leaving, whichever are larger: the longest comb's echo train and the all-passes' echo trains in
     /// turn. Each comb trip is the line, the two frames a read spreads an echo over and the damping's
     /// group delay at DC, rounded up.
+    ///
+    /// # Examples
+    ///
+    /// A larger room rings longer:
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::{Freeverb, FreeverbControls};
+    /// use tutti_units::{Mix, SampleRate};
+    ///
+    /// let small = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// let mut large = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// large.retarget(&FreeverbControls { room: Mix::new(0.95).unwrap(), damp: Mix::new(0.2).unwrap() });
+    /// large.jump_to_target();
+    /// assert!(large.tail().samples().unwrap() > small.tail().samples().unwrap());
+    /// ```
     #[must_use]
     pub fn tail(&self) -> Tail {
         let room = self.feedback.target().max(self.feedback.now());
@@ -292,8 +307,9 @@ impl<F: Float + Lerp> Freeverb<F> {
     #[must_use]
     pub fn network(&self) -> Network {
         let gain = PerTripDecay::clamped(self.feedback.target().into());
-        let pole: f64 = self.damp.target().into();
-        let absorption = Absorption::new(gain, pole).unwrap_or(Absorption::LOSSLESS);
+        // The damping pole is `damp * 0.4`, in `0..=0.4`.
+        let pole = Pole::new(self.damp.target().into()).unwrap_or(Pole::ZERO);
+        let absorption = Absorption::new(gain, pole);
         let lines = self.combs[1]
             .iter()
             .map(|c| Line::new(c.delay(), absorption))

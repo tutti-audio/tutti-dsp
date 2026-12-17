@@ -7,17 +7,13 @@ use core::f64::consts::PI;
 use tutti_dsp_window::{KaiserBeta, KaiserWindow, kaiser_beta};
 use tutti_units::{Db, Hz, Real, SampleRate};
 
-use crate::{Fir, FirError};
+use crate::{Fir, FirError, Stopband};
 
 /// The longest filter a design builds, in taps.
 pub(crate) const MAX_LEN: usize = 1 << 20;
 
 /// The attenuation a design has until [`FirDesign::attenuation`] sets it.
-const DEFAULT_ATTENUATION: Db = Db::new(60.0);
-
-/// The most stopband attenuation a design takes: `f64` taps resolve about 313 dB below the
-/// passband (their epsilon), so a deeper stopband is not representable.
-pub const MAX_ATTENUATION: Db = Db::new(300.0);
+const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(60.0)).unwrap();
 
 /// What a [`FirDesign`] passes. Cutoffs are the midpoints of their transition bands, in [`Hz`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,11 +72,11 @@ pub enum FirResponse {
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_fir::{FirDesign, FirResponse};
+/// use tutti_dsp_fir::{FirDesign, FirResponse, Stopband};
 /// use tutti_units::{Db, Hz, SampleRate};
 ///
 /// let fir = FirDesign::new(FirResponse::HighPass { cutoff: Hz::new(1_000.0) }, Hz::new(200.0))
-///     .attenuation(Db::new(80.0))
+///     .attenuation(Stopband::new(Db::new(80.0)).unwrap())
 ///     .design(SampleRate::HZ_48000)
 ///     .unwrap();
 /// // The taps are symmetric about the centre.
@@ -91,7 +87,7 @@ pub enum FirResponse {
 pub struct FirDesign {
     response: FirResponse,
     transition: Hz,
-    attenuation: Db,
+    attenuation: Stopband,
 }
 
 impl FirDesign {
@@ -110,7 +106,7 @@ impl FirDesign {
     /// passband ripple is about `10^(-attenuation/20)`. Kaiser's formulas are estimates, so a design
     /// can miss either by a dB or two, most with a wide transition.
     #[must_use]
-    pub const fn attenuation(mut self, attenuation: Db) -> Self {
+    pub const fn attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }
@@ -121,28 +117,17 @@ impl FirDesign {
     ///
     /// - [`FirError::CutoffOutOfRange`] for a cutoff outside `(0, Nyquist)`.
     /// - [`FirError::CutoffsUnordered`] for a band whose `low` is not below its `high`.
-    /// - [`FirError::NonPositiveTransition`] or [`FirError::NonPositiveAttenuation`] for a width or
-    ///   attenuation that is not a positive, finite number.
+    /// - [`FirError::NonPositiveTransition`] for a width that is not a positive, finite number.
     /// - [`FirError::TransitionTooWide`] when a transition band does not fit between its edge and 0,
     ///   Nyquist or the neighbouring edge's band.
-    /// - [`FirError::AttenuationTooHigh`] past [`MAX_ATTENUATION`], which `f64` taps cannot resolve.
     /// - [`FirError::TooLong`] when the filter would exceed `2^20` taps.
     pub fn design(&self, rate: SampleRate) -> Result<Fir, FirError> {
         let nyquist_hz = rate.nyquist_scaled(1.0);
         let nyquist = nyquist_hz.get();
         let transition = self.transition.get();
-        let attenuation = self.attenuation.get();
+        let attenuation = self.attenuation.get().get();
         if !(transition.is_finite() && transition > 0.0) {
             return Err(FirError::NonPositiveTransition(self.transition));
-        }
-        if !(attenuation.is_finite() && attenuation > 0.0) {
-            return Err(FirError::NonPositiveAttenuation(self.attenuation));
-        }
-        if attenuation > MAX_ATTENUATION.get() {
-            return Err(FirError::AttenuationTooHigh {
-                attenuation: self.attenuation,
-                max: MAX_ATTENUATION,
-            });
         }
 
         let inside = |f: Hz| f.get() > 0.0 && f.get() < nyquist;
@@ -204,7 +189,7 @@ impl FirDesign {
             .map(|&f| Hz::new(f).to_radians_per_frame(rate).get())
             .collect();
         Ok(Fir::new(
-            self.taps(len, &omega, kaiser_beta(self.attenuation)),
+            self.taps(len, &omega, kaiser_beta(self.attenuation.get())),
             rate,
         ))
     }

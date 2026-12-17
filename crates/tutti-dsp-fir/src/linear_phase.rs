@@ -12,10 +12,10 @@ use tutti_dsp_window::{KaiserBeta, KaiserWindow, kaiser_beta};
 use tutti_units::{Db, Hz, Real, SampleRate};
 
 use crate::design::{MAX_LEN, kaiser_order, mirrored, odd_up};
-use crate::{Fir, FirError, MAX_ATTENUATION};
+use crate::{Fir, FirError, Stopband};
 
 /// The attenuation a design has until [`LinearPhaseDesign::attenuation`] sets it.
-const DEFAULT_ATTENUATION: Db = Db::new(60.0);
+const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(60.0)).unwrap();
 
 /// The largest transform a design takes, in points: `2^21`.
 pub const MAX_GRID: usize = 1 << 21;
@@ -81,7 +81,7 @@ pub const MAX_GRID: usize = 1 << 21;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinearPhaseDesign {
     resolution: Hz,
-    attenuation: Db,
+    attenuation: Stopband,
 }
 
 impl LinearPhaseDesign {
@@ -95,10 +95,10 @@ impl LinearPhaseDesign {
         }
     }
 
-    /// The window's sidelobe attenuation, in positive dB (see
+    /// The window's sidelobe attenuation (see
     /// [`FirDesign::attenuation`](crate::FirDesign::attenuation)).
     #[must_use]
-    pub const fn attenuation(mut self, attenuation: Db) -> Self {
+    pub const fn attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }
@@ -113,10 +113,8 @@ impl LinearPhaseDesign {
     ///
     /// # Errors
     ///
-    /// - [`FirError::NonPositiveResolution`] or [`FirError::NonPositiveAttenuation`] for a
-    ///   resolution or attenuation that is not a positive, finite number.
+    /// - [`FirError::NonPositiveResolution`] for a resolution that is not a positive, finite number.
     /// - [`FirError::ResolutionTooWide`] for a resolution at or above the Nyquist frequency.
-    /// - [`FirError::AttenuationTooHigh`] past [`MAX_ATTENUATION`].
     /// - [`FirError::BandShape`] for a band that has not one input and at least one output.
     /// - [`FirError::TooLong`] when the length would exceed the supported maximum.
     /// - [`FirError::NonFiniteTarget`] when a band answers with a value that is not finite (a pole
@@ -125,7 +123,7 @@ impl LinearPhaseDesign {
     /// - [`FirError::GridTooLarge`] when the bands ring too long for [`MAX_GRID`] points to hold.
     pub fn design<L: Lti>(&self, rate: SampleRate, bands: &[L]) -> Result<Fir, FirError> {
         let resolution = self.resolution.get();
-        let attenuation = self.attenuation.get();
+        let attenuation = self.attenuation.get().get();
         if !(resolution.is_finite() && resolution > 0.0) {
             return Err(FirError::NonPositiveResolution(self.resolution));
         }
@@ -134,15 +132,6 @@ impl LinearPhaseDesign {
             return Err(FirError::ResolutionTooWide {
                 resolution: self.resolution,
                 nyquist,
-            });
-        }
-        if !(attenuation.is_finite() && attenuation > 0.0) {
-            return Err(FirError::NonPositiveAttenuation(self.attenuation));
-        }
-        if attenuation > MAX_ATTENUATION.get() {
-            return Err(FirError::AttenuationTooHigh {
-                attenuation: self.attenuation,
-                max: MAX_ATTENUATION,
             });
         }
         for band in bands {
@@ -164,7 +153,7 @@ impl LinearPhaseDesign {
         let size = grid_size(len, attenuation, bands)?;
         let target = target_magnitude(rate, bands, size)?;
         Ok(Fir::new(
-            taps(&target, len, kaiser_beta(self.attenuation)),
+            taps(&target, len, kaiser_beta(self.attenuation.get())),
             rate,
         ))
     }

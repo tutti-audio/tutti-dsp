@@ -5,6 +5,7 @@ use tutti_dsp_fixtures::{dtft, dtft_magnitude};
 use tutti_units::{Latency, Real, Tail};
 
 use super::*;
+use crate::testing::stopband;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -93,7 +94,7 @@ fn the_response_is_the_target_magnitude_within_the_window_error() {
         let target = |w: f64| bands.iter().map(|b| b.magnitude(w)).product::<f64>();
         let attenuation = 80.0;
         let fir = LinearPhaseDesign::new(Hz::new(1_500.0))
-            .attenuation(Db::new(attenuation))
+            .attenuation(stopband(attenuation))
             .design(RATE, &bands)
             .unwrap();
         let len = fir.len().get();
@@ -137,7 +138,7 @@ fn the_taps_are_symmetric_and_of_odd_length() {
 #[test]
 fn the_length_follows_the_resolution() {
     let fir = LinearPhaseDesign::new(Hz::new(1_000.0))
-        .attenuation(Db::new(65.0))
+        .attenuation(stopband(65.0))
         .design::<OnePole>(RATE, &[])
         .unwrap();
     let delta_omega = 2.0 * PI * 1_000.0 / 48_000.0;
@@ -162,20 +163,10 @@ fn a_design_that_cannot_exist_is_refused_by_name() {
         design(24_000.0).design(RATE, &one),
         Err(FirError::ResolutionTooWide { .. })
     ));
-    for a in [0.0, -1.0, f64::NAN] {
-        assert!(matches!(
-            design(1_000.0).attenuation(Db::new(a)).design(RATE, &one),
-            Err(FirError::NonPositiveAttenuation(_))
-        ));
-    }
     assert!(matches!(
-        design(1_000.0)
-            .attenuation(Db::new(301.0))
+        design(0.001)
+            .attenuation(stopband(100.0))
             .design(RATE, &one),
-        Err(FirError::AttenuationTooHigh { .. })
-    ));
-    assert!(matches!(
-        design(0.001).attenuation(Db::new(100.0)).design(RATE, &one),
         Err(FirError::TooLong { .. })
     ));
     // A pole on the unit circle has no finite response there; one outside it has, and never
@@ -311,7 +302,7 @@ impl Lti for BrickWall {
 fn a_brick_wall_target_meets_the_stopband_attenuation_of_its_window() {
     let (edge, resolution, attenuation) = (6_000.0, 1_000.0, 40.0);
     let fir = LinearPhaseDesign::new(Hz::new(resolution))
-        .attenuation(Db::new(attenuation))
+        .attenuation(stopband(attenuation))
         .design(
             RATE,
             &[BrickWall {

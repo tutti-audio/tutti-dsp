@@ -59,6 +59,7 @@ use lock::PhaseLock;
 /// assert_eq!(counts.produced.get(), 1_024);
 /// assert!((output[latency + 500] - input[500]).abs() < 1e-9);
 /// ```
+#[derive(Clone)]
 pub struct PhaseVocoder<F: Float + FftFloat> {
     pub(crate) stft: Stft<F>,
     pub(crate) lock: PhaseLock<F>,

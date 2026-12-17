@@ -11,7 +11,7 @@ const RATE: f64 = 48_000.0;
 /// is 1, to the round trip of `ln` and `exp`.
 #[test]
 fn a_flat_row_has_flatness_one() {
-    assert!((spectral_flatness(Spectrum::new(&[3.0; 100])) - 1.0).abs() < 1e-12);
+    assert!((spectral_flatness(Spectrum::new(&[3.0; 100])).get() - 1.0).abs() < 1e-12);
 }
 
 /// Two equal bins at 10 and 30 put the centroid midway, exactly.
@@ -96,15 +96,15 @@ fn flatness_is_level_independent_and_a_zero_bin_tonal_frame_is_near_zero() {
     let row: Vec<f64> = (0..1025).map(|_| uniform(&mut rng, 0.2, 1.0)).collect();
     let quiet: Vec<f64> = row.iter().map(|m| m * 1e-12).collect();
     let (loud, soft) = (
-        spectral_flatness(Spectrum::new(&row)),
-        spectral_flatness(Spectrum::new(&quiet)),
+        spectral_flatness(Spectrum::new(&row)).get(),
+        spectral_flatness(Spectrum::new(&quiet)).get(),
     );
     assert!(loud > 0.5 && (loud - soft).abs() < 1e-4, "{loud} vs {soft}");
 
     for bins in [65usize, 1025, 16_385] {
         let mut tonal = vec![0.0f64; bins];
         tonal[bins / 3] = 1.0;
-        let f = spectral_flatness(Spectrum::new(&tonal));
+        let f = spectral_flatness(Spectrum::new(&tonal)).get();
         assert!(f < 1e-9, "{bins} bins: {f}");
     }
 }
@@ -118,7 +118,7 @@ fn non_finite_magnitudes_give_no_result() {
         let width = Hz::new(10.0);
         assert_eq!(spectral_centroid(Spectrum::new(&row), width), Hz::new(0.0));
         assert_eq!(spectral_bandwidth(Spectrum::new(&row), width), Hz::new(0.0));
-        assert_eq!(spectral_flatness(Spectrum::new(&row)), 0.0);
+        assert_eq!(spectral_flatness(Spectrum::new(&row)).get(), 0.0);
         assert_eq!(spectral_crest(Spectrum::new(&row)), 0.0);
         assert_eq!(spectral_slope(Spectrum::new(&row), width), 0.0);
         assert_eq!(
@@ -136,7 +136,7 @@ fn silence_has_no_shape() {
         spectral_centroid(Spectrum::new(&zeros), Hz::new(5.0)),
         Hz::new(0.0)
     );
-    assert_eq!(spectral_flatness(Spectrum::new(&zeros)), 0.0);
+    assert_eq!(spectral_flatness(Spectrum::new(&zeros)).get(), 0.0);
     assert_eq!(
         spectral_rolloff(
             Spectrum::new(&zeros),
@@ -151,7 +151,7 @@ fn silence_has_no_shape() {
     );
     assert_eq!(spectral_crest(Spectrum::new(&zeros)), 0.0);
     assert_eq!(spectral_slope(Spectrum::new(&zeros), Hz::new(5.0)), 0.0);
-    assert_eq!(spectral_flatness::<f64>(Spectrum::new(&[])), 0.0);
+    assert_eq!(spectral_flatness::<f64>(Spectrum::new(&[])).get(), 0.0);
     assert_eq!(spectral_crest::<f64>(Spectrum::new(&[])), 0.0);
     assert_eq!(spectral_slope::<f64>(Spectrum::new(&[]), Hz::new(5.0)), 0.0);
     assert_eq!(
@@ -176,7 +176,7 @@ fn the_kernels_read_an_f32_spectrum_at_the_same_figures() {
         spectral_rolloff(Spectrum::new(&row), width, Normalized::new(1.0).unwrap()),
         Hz::new(1000.0)
     );
-    assert!(spectral_flatness(Spectrum::new(&row)) < 1e-9);
+    assert!(spectral_flatness(Spectrum::new(&row)).get() < 1e-9);
 }
 
 /// Two equal bins at 10 and 30 are `d = 20` bins apart, each `d / 2` from the centroid, so the

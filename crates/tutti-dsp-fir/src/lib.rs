@@ -33,11 +33,11 @@
 //! is 1:
 //!
 //! ```
-//! use tutti_dsp_fir::{FirDesign, FirResponse};
+//! use tutti_dsp_fir::{FirDesign, FirResponse, Stopband};
 //! use tutti_units::{Db, Hz, SampleRate};
 //!
 //! let fir = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(1_000.0))
-//!     .attenuation(Db::new(60.0))
+//!     .attenuation(Stopband::new(Db::new(60.0)).unwrap())
 //!     .design(SampleRate::HZ_48000)
 //!     .unwrap();
 //! let dc: f64 = fir.taps().iter().sum();
@@ -59,14 +59,15 @@ mod linear_phase;
 #[cfg(feature = "fft")]
 mod matrix_convolver;
 mod oversampling;
-#[cfg(all(test, feature = "fft"))]
+mod stopband;
+#[cfg(test)]
 mod testing;
 
 #[cfg(feature = "fft")]
 pub use convolver::{
     Convolver, ConvolverError, MAX_PARTITION, PartitionedResponse, ResponseMismatch, SwapRefused,
 };
-pub use design::{FirDesign, FirResponse, MAX_ATTENUATION};
+pub use design::{FirDesign, FirResponse};
 pub use error::FirError;
 pub use fir::Fir;
 #[cfg(feature = "fft")]
@@ -77,6 +78,7 @@ pub use oversampling::{
     BlockLengthMismatch, BlockTooLong, Oversampler, OversamplerError, Oversampling,
     OversamplingFactor, OversamplingPlan, Passband,
 };
+pub use stopband::Stopband;
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
 

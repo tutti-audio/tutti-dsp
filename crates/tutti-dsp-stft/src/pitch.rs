@@ -118,6 +118,7 @@ impl PitchShift {
 /// let counts = shifter.process(Planes::mono(&source), PlanesMut::mono(&mut out)).unwrap();
 /// assert_eq!(counts.produced.get(), 512);
 /// ```
+#[derive(Clone)]
 pub struct PitchShifter<F: Float + FftFloat> {
     vocoder: crate::PhaseVocoder<F>,
     stretch: StretchFactor,

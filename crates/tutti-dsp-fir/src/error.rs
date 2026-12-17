@@ -1,6 +1,6 @@
 //! [`FirError`]: what a FIR design refuses.
 
-use tutti_units::{Db, Hz};
+use tutti_units::Hz;
 
 /// What a design in this crate refuses: the window-method [`FirDesign`](crate::FirDesign), the
 /// half-band stages of an [`Oversampling`](crate::Oversampling) and, with the `fft` feature, the
@@ -27,18 +27,6 @@ pub enum FirError {
     /// A transition width that is not positive and finite.
     #[error("transition width {0:?} is not positive")]
     NonPositiveTransition(Hz),
-    /// A stopband attenuation that is not positive and finite.
-    #[error("stopband attenuation {0:?} is not positive")]
-    NonPositiveAttenuation(Db),
-    /// A stopband attenuation past [`MAX_ATTENUATION`](crate::MAX_ATTENUATION): `f64` taps
-    /// resolve about 313 dB below the passband, and past it the window's Bessel term overflows.
-    #[error("stopband attenuation {attenuation:?} is past the {max:?} f64 taps resolve")]
-    AttenuationTooHigh {
-        /// The attenuation asked for.
-        attenuation: Db,
-        /// The most a design takes.
-        max: Db,
-    },
     /// A transition band that does not fit between its edge and 0, Nyquist or the next edge.
     #[error("transition {transition:?} does not fit; the widest here is {widest:?}")]
     TransitionTooWide {

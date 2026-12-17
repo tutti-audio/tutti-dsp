@@ -1,15 +1,16 @@
 //! [`Tremolo`]: the input scaled by a gain an LFO moves.
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_oscillator::{Lfo, LfoWave};
+use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Bipolar, Hz, Latency, SampleRate, Samples, Tail};
+
+use crate::lfo_depth::LfoDepth;
 
 /// The controls of a [`Tremolo`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TremoloControls {
     /// How fast the gain swings. A negative rate runs the LFO backwards and a rate that is not
-    /// finite is not taken ([`Lfo::retarget`] holds the step under half a cycle a frame).
+    /// finite is not taken ([`Lfo::retarget`](tutti_dsp_oscillator::Lfo::retarget) holds the step under half a cycle a frame).
     pub rate: Hz,
     /// How far the gain falls below unity: 0 none, 1 down to silence at the wave's trough. A
     /// negative depth swings the other way, down to silence at the wave's peak.
@@ -39,7 +40,7 @@ impl Default for TremoloControls {
 /// where it is at its trough, so depth 0 passes the input unchanged and depth 1 swings down to
 /// silence: `g = 1 - d (1 - u) / 2`. A negative depth swings the other way, `g = 1 - |d| (1 + u) / 2`,
 /// unity at the trough. The wave is any [`LfoWave`] (the square and the saws have their jumps
-/// band-limited by [`Lfo::value`]); the sine and the triangle start at zero, so the first frame has the
+/// band-limited by [`Lfo::value`](tutti_dsp_oscillator::Lfo::value)); the sine and the triangle start at zero, so the first frame has the
 /// gain `1 - |d| / 2`. The depth is ramped over the `steps` the tremolo was built with when
 /// [`retarget`](Self::retarget) moves it; the LFO is the closed form of its wave at each frame, so
 /// any cut of the stream into blocks renders the same bits.
@@ -76,9 +77,7 @@ impl Default for TremoloControls {
 #[derive(Clone, Debug)]
 pub struct Tremolo {
     width: ChannelCount,
-    sample_rate: SampleRate,
-    lfo: Lfo,
-    depth: Ramp<f64>,
+    swing: LfoDepth,
 }
 
 impl Tremolo {
@@ -93,15 +92,10 @@ impl Tremolo {
         controls: &TremoloControls,
         steps: Samples,
     ) -> Self {
-        let mut this = Self {
+        Self {
             width,
-            sample_rate,
-            lfo: Lfo::new(wave, controls.rate.finite_or(Hz::ZERO), sample_rate),
-            depth: Ramp::new(controls.depth.get()).steps(steps),
-        };
-        this.retarget(controls);
-        this.jump_to_target();
-        this
+            swing: LfoDepth::new(sample_rate, wave, controls.rate, controls.depth, steps),
+        }
     }
 
     /// The number of channels.
@@ -115,20 +109,17 @@ impl Tremolo {
     /// target, and a rate that is not finite, leave the ramp and the rate as they are. No
     /// allocation.
     pub fn retarget(&mut self, controls: &TremoloControls) {
-        if controls.rate.get().is_finite() {
-            self.lfo.retarget(controls.rate, self.sample_rate);
-        }
-        self.depth.retarget(controls.depth.get());
+        self.swing.retarget(controls.rate, controls.depth);
     }
 
     /// Moves the depth to its target at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
-        self.depth.jump_to_target();
+        self.swing.jump_to_target();
     }
 
     /// Puts the LFO back at the start of its wave. The depth keeps its target.
     pub fn reset(&mut self) {
-        self.lfo.reset();
+        self.swing.reset();
     }
 
     /// The processing latency: none, the gain applies to the frame it is computed for.
@@ -154,10 +145,10 @@ impl Tremolo {
         block.check_channels(self.width, self.width)?;
         let frames = block.frames();
         let (input, mut output) = block.split();
-        let depth = self.depth.block(frames);
+        let depth = self.swing.depth.block(frames);
         for c in 0..self.width.count() {
             // Every channel walks the same frames from the same phase.
-            let mut lfo = self.lfo;
+            let mut lfo = self.swing.lfo;
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
                 let d = depth.at(i);
@@ -166,7 +157,7 @@ impl Tremolo {
                 *y = x * F::from_design(gain);
             }
         }
-        self.lfo.advance(frames);
+        self.swing.lfo.advance(frames);
         Ok(())
     }
 }

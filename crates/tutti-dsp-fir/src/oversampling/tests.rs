@@ -75,6 +75,34 @@ fn pass_through(os: &mut Oversampler<f32>, x: &[f32], block: usize) -> Vec<f32> 
     through(os, x, block, |high, out| out.copy_from_slice(high))
 }
 
+/// Noise through up and down, with a nonlinear step at the high rate, renders the same bits whatever
+/// the block size: the direct-form sums are in a fixed order, so a cut cannot change them.
+#[test]
+fn any_cut_of_the_stream_renders_the_same_bits() {
+    let x: Vec<f32> = noise(2_000, 9).iter().map(|&v| v as f32).collect();
+    for factor in FACTORS {
+        let plan = plan(factor);
+        let run = |block: usize| {
+            let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(block));
+            through(&mut os, &x, block, |high, out| {
+                for (o, &h) in out.iter_mut().zip(high) {
+                    *o = h * h.abs();
+                }
+            })
+        };
+        let whole = run(64);
+        assert!(whole.iter().any(|&y| y != 0.0));
+        for block in [1, 7, 33, 64] {
+            let got = run(block);
+            assert_eq!(
+                got.iter().map(|y| y.to_bits()).collect::<Vec<_>>(),
+                whole.iter().map(|y| y.to_bits()).collect::<Vec<_>>(),
+                "{factor:?} block {block}"
+            );
+        }
+    }
+}
+
 /// An impulse through up and down peaks exactly `latency()` frames later, in blocks of any size:
 /// the reported latency is the measured group delay. The response sums to the unity DC gain, and it
 /// is zero past its support, twice the latency.
@@ -467,25 +495,6 @@ fn a_block_round_trips_in_either_format() {
     }
     run::<f32>();
     run::<f64>();
-}
-
-#[test]
-fn a_bad_attenuation_is_the_designs_refusal() {
-    for a in [0.0, -3.0, f64::NAN] {
-        let got = Oversampling::new(OversamplingFactor::X2)
-            .attenuation(Db::new(a))
-            .plan(RATE);
-        assert!(
-            matches!(got, Err(FirError::NonPositiveAttenuation(_))),
-            "{a}"
-        );
-    }
-    assert!(matches!(
-        Oversampling::new(OversamplingFactor::X2)
-            .attenuation(Db::new(301.0))
-            .plan(RATE),
-        Err(FirError::AttenuationTooHigh { .. })
-    ));
 }
 
 #[test]

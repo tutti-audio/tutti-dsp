@@ -1,11 +1,5 @@
 //! Additive synthesis: a bank of sine partials, each a ratio of the played frequency at an
 //! amplitude, summed.
-//!
-//! Julius O. Smith, *Spectral Audio Signal Processing*, "Additive Synthesis": a sound is a sum of
-//! sinusoids, each with its own frequency and amplitude. Each partial here is an exact
-//! [`Oscillator`] sine, so the output holds the partials and nothing else, and the spectrum of a
-//! block of whole periods has a line at each partial's frequency of exactly its amplitude. A
-//! partial at or above the Nyquist is not played, so no partial folds back.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -98,6 +92,12 @@ impl Default for AdditiveControls {
 }
 
 /// A bank of sine partials at one rate.
+///
+/// Julius O. Smith, *Spectral Audio Signal Processing*, "Additive Synthesis": a sound is a sum of
+/// sinusoids, each with its own frequency and amplitude. Each partial here is an exact
+/// [`Oscillator`] sine, so the output holds the partials and nothing else, and the spectrum of a
+/// block of whole periods has a line at each partial's frequency of exactly its amplitude. A
+/// partial at or above the Nyquist is not played, so no partial folds back.
 ///
 /// Built on the control side, where it allocates (so does a `clone`); nothing it holds grows. A
 /// partial that is dropped for being at or above the Nyquist keeps its phase while it is silent,

@@ -1,26 +1,4 @@
 //! Phase-modulation (FM) synthesis: operators that modulate one another's phase, run oversampled.
-//!
-//! J. Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation"
-//! (1973), and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM) Synthesis". An operator
-//! is a sine at a frequency whose phase a modulation `m`, in radians, moves:
-//! `y = sin(2 pi phi + m)`, the form of the DX7's operators. A modulator `j` of an operator `k`
-//! adds `I level_j y_j` to `m_k`, for the index of modulation `I` ([`FmControls::index`]) and the
-//! modulator's `level` ([`OperatorSpec::level`]); an operator that modulates itself adds its
-//! feedback `beta (y[n-1] + y[n-2]) / 2`, the average of its last two outputs
-//! ([`FmControls::feedback`]), which damps the period-2 oscillation a one-sample feedback falls
-//! into. The output is the sum of the carriers, each at `level y`, scaled by the voice's own
-//! level.
-//!
-//! A two-operator voice with a carrier at `fc` and a sine modulator at `fm` of unit level has the
-//! line spectrum `sum_k J_k(I) sin(2 pi (fc + k fm) t)`, where `J_k` is the Bessel function of the
-//! first kind of order `k` (Chowning): the index is the modulation depth in radians and the
-//! sidebands' extent follows it. The sidebands reach well past the carrier, so the voice runs at a
-//! multiple of the rate through an [`Oversampler`] and comes back to the base rate through its
-//! half-band filters, which leave what folds back at the level of their stopband.
-//!
-//! The [`Algorithm`] fixes which operator modulates which and which are carriers. Operators are
-//! evaluated in index order and an operator is modulated only by those below it (or by itself), so
-//! a loop between operators cannot be written.
 
 use tutti_buffers::{ChannelCount, Float, MaxBlock, PlanesMut};
 use tutti_dsp_fir::FirError;
@@ -393,6 +371,28 @@ impl<F: Real> Stack<F> {
 
 /// A phase-modulation voice: an [`FmPatch`] run at a multiple of the rate through an
 /// [`Oversampler`] and brought back to the base rate.
+///
+/// J. Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation"
+/// (1973), and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM) Synthesis". An operator
+/// is a sine at a frequency whose phase a modulation `m`, in radians, moves:
+/// `y = sin(2 pi phi + m)`, the form of the DX7's operators. A modulator `j` of an operator `k`
+/// adds `I level_j y_j` to `m_k`, for the index of modulation `I` ([`FmControls::index`]) and the
+/// modulator's `level` ([`OperatorSpec::level`]); an operator that modulates itself adds its
+/// feedback `beta (y[n-1] + y[n-2]) / 2`, the average of its last two outputs
+/// ([`FmControls::feedback`]), which damps the period-2 oscillation a one-sample feedback falls
+/// into. The output is the sum of the carriers, each at `level y`, scaled by the voice's own
+/// level.
+///
+/// A two-operator voice with a carrier at `fc` and a sine modulator at `fm` of unit level has the
+/// line spectrum `sum_k J_k(I) sin(2 pi (fc + k fm) t)`, where `J_k` is the Bessel function of the
+/// first kind of order `k` (Chowning): the index is the modulation depth in radians and the
+/// sidebands' extent follows it. The sidebands reach well past the carrier, so the voice runs at a
+/// multiple of the rate through an [`Oversampler`] and comes back to the base rate through its
+/// half-band filters, which leave what folds back at the level of their stopband.
+///
+/// The [`Algorithm`] fixes which operator modulates which and which are carriers. Operators are
+/// evaluated in index order and an operator is modulated only by those below it (or by itself), so
+/// a loop between operators cannot be written.
 ///
 /// Built on the control side for one rate and block size, where it allocates (so does a
 /// `clone`); nothing it holds grows. The block it renders is delayed by

@@ -98,6 +98,48 @@ fn any_cut_renders_the_same_bits() {
     }
 }
 
+/// A clone taken mid-stream carries the stream on: the second half of the signal through the clone
+/// and through the original gives the same bits, and the two keep their own history.
+#[test]
+fn a_clone_continues_the_stream_it_was_taken_from() {
+    let (_, shared) = paths(2, 2, 8, true);
+    let x = noise(2 * 400, 6);
+    let (first, second) = (channel_halves(&x, 0), channel_halves(&x, 1));
+    let mut matrix =
+        MatrixConvolver::new(ChannelCount::STEREO, ChannelCount::STEREO, &shared).unwrap();
+    render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &first,
+        64,
+        |_, b| matrix.process(b).unwrap(),
+    );
+    let mut copy = matrix.clone();
+    let rest = |m: &mut MatrixConvolver<f64>| {
+        render(
+            ChannelCount::STEREO,
+            ChannelCount::STEREO,
+            &second,
+            50,
+            |_, b| m.process(b).unwrap(),
+        )
+    };
+    let original = rest(&mut matrix);
+    assert!(original.iter().any(|&y| y != 0.0));
+    assert_eq!(rest(&mut copy), original);
+}
+
+/// The first (`0`) or second (`1`) half of each channel of a planar stereo signal, planar again.
+fn channel_halves(signal: &[f64], half: usize) -> Vec<f64> {
+    let frames = signal.len() / 2;
+    (0..2)
+        .flat_map(|c| {
+            let plane = &signal[c * frames..(c + 1) * frames];
+            plane[half * frames / 2..(half + 1) * frames / 2].to_vec()
+        })
+        .collect()
+}
+
 /// A reset matrix renders as a new one.
 #[test]
 fn a_reset_matrix_is_a_new_one() {

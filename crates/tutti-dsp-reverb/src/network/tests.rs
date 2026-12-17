@@ -1,6 +1,7 @@
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::echo_train;
+use tutti_dsp_section::Pole;
 use tutti_units::{PerTripDecay, SampleRate, Seconds};
 
 use super::*;
@@ -46,8 +47,7 @@ fn a_loop_without_absorption_is_lossless_and_never_falls() {
     assert_eq!(n.rt60(), [Seconds::new(f64::INFINITY); 2]);
     // One line that keeps a hair less than all it carries is no longer lossless.
     let mut damped = lossless;
-    damped.lines[2].absorption =
-        Absorption::new(PerTripDecay::new(0.999_999).unwrap(), 0.0).unwrap();
+    damped.lines[2].absorption = Absorption::new(PerTripDecay::new(0.999_999).unwrap(), Pole::ZERO);
     let n = network(vec![Stage::Fdn(damped)]);
     assert!(!n.is_lossless());
     assert!(matches!(n.tail(), Tail::Finite(_)));
@@ -136,7 +136,7 @@ fn a_matrix_that_does_not_fit_its_lines_is_refused() {
 #[test]
 fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
     let gain = PerTripDecay::new(0.5).unwrap();
-    let line = Line::new(frames(1_000), Absorption::new(gain, 0.0).unwrap());
+    let line = Line::new(frames(1_000), Absorption::new(gain, Pole::ZERO));
     let comb = |line: Line, delay: usize| {
         Fdn::new(vec![line], Matrix::Identity).with_loop_delay(Samples::new(delay))
     };

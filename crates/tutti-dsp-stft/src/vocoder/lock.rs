@@ -67,6 +67,25 @@ pub(crate) struct PhaseLock<F: Float + FftFloat> {
     primed: bool,
 }
 
+impl<F: Float + FftFloat> Clone for PhaseLock<F> {
+    /// A lock with the same history. The peaks of the frame in hand are rebuilt into a vector of the
+    /// same capacity.
+    fn clone(&self) -> Self {
+        let mut peaks = CappedVec::with_capacity(self.peaks.capacity());
+        // The copy has the capacity of the original, which holds every element.
+        let _ = peaks.extend_from_slice_within_capacity(self.peaks.as_slice());
+        Self {
+            reference: self.reference.clone(),
+            previous: self.previous.clone(),
+            synthesized: self.synthesized.clone(),
+            power: self.power.clone(),
+            peaks,
+            rotation: self.rotation.clone(),
+            primed: self.primed,
+        }
+    }
+}
+
 impl<F: Float + FftFloat> PhaseLock<F> {
     /// A lock over spectra of `bins` bins, with no history.
     pub(crate) fn new(bins: usize) -> Self {

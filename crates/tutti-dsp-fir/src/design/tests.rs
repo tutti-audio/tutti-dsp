@@ -4,6 +4,7 @@ use tutti_dsp_fixtures::{dtft, dtft_magnitude};
 use tutti_units::{Real, Samples};
 
 use super::*;
+use crate::testing::stopband;
 
 const RATE: f64 = 48_000.0;
 
@@ -81,7 +82,7 @@ fn the_length_is_odd_and_follows_the_estimate() {
         },
         hz(1_000.0),
     )
-    .attenuation(Db::new(65.0))
+    .attenuation(stopband(65.0))
     .design(rate())
     .unwrap();
     let want = published_order(65.0, 2.0 * PI * 1_000.0 / RATE) | 1;
@@ -100,7 +101,7 @@ fn every_response_meets_its_ripple_and_attenuation() {
         for response in responses() {
             let transition = 1_000.0f64;
             let fir = FirDesign::new(response, hz(transition))
-                .attenuation(Db::new(a))
+                .attenuation(stopband(a))
                 .design(rate())
                 .unwrap();
             let grid = 4_096;
@@ -228,7 +229,7 @@ fn the_dc_nyquist_and_centre_gains_are_one() {
 fn the_half_band_has_exact_zeros_and_a_centre_of_one_half() {
     for transition in [500.0f64, 2_000.0, 6_000.0] {
         let fir = FirDesign::new(FirResponse::HalfBand, hz(transition))
-            .attenuation(Db::new(70.0))
+            .attenuation(stopband(70.0))
             .design(rate())
             .unwrap();
         let h = fir.taps();
@@ -333,7 +334,7 @@ fn a_transition_that_does_not_fit_is_refused_with_the_widest_that_does() {
 }
 
 #[test]
-fn a_non_positive_transition_or_attenuation_is_refused() {
+fn a_non_positive_transition_is_refused() {
     let response = FirResponse::LowPass {
         cutoff: hz(3_000.0),
     };
@@ -344,35 +345,20 @@ fn a_non_positive_transition_or_attenuation_is_refused() {
             "{t}"
         );
     }
-    for a in [0.0, -60.0, f64::NAN, f64::INFINITY] {
-        let got = FirDesign::new(response, hz(500.0))
-            .attenuation(Db::new(a))
-            .design(rate());
-        assert!(
-            matches!(got, Err(FirError::NonPositiveAttenuation(_))),
-            "{a}"
-        );
-    }
 }
 
-/// An attenuation past what `f64` taps resolve (300 dB) is refused by name; 300 dB itself designs.
+/// The deepest stopband, 300 dB, designs (a deeper one is not a [`Stopband`]).
 #[test]
-fn an_attenuation_past_the_maximum_is_refused() {
+fn the_deepest_stopband_designs() {
     let response = FirResponse::LowPass {
         cutoff: hz(6_000.0),
     };
     assert!(
         FirDesign::new(response, hz(2_000.0))
-            .attenuation(MAX_ATTENUATION)
+            .attenuation(Stopband::MAX)
             .design(rate())
             .is_ok()
     );
-    assert!(matches!(
-        FirDesign::new(response, hz(2_000.0))
-            .attenuation(Db::new(300.1))
-            .design(rate()),
-        Err(FirError::AttenuationTooHigh { .. })
-    ));
 }
 
 #[test]
@@ -384,7 +370,7 @@ fn a_filter_beyond_the_maximum_length_is_refused() {
         },
         hz(0.001),
     )
-    .attenuation(Db::new(100.0))
+    .attenuation(stopband(100.0))
     .design(rate());
     assert!(matches!(got, Err(FirError::TooLong { max, .. }) if max == MAX_LEN));
 }

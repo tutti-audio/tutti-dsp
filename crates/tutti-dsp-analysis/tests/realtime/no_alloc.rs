@@ -22,8 +22,9 @@ fn the_features_of_a_frame_run_without_allocating() {
             let frame = Spectrum::new(&magnitudes);
             total += spectral_centroid(frame, width).get();
             total += spectral_bandwidth(frame, width).get();
-            total +=
-                spectral_flatness(frame) + spectral_crest(frame) + spectral_slope(frame, width);
+            total += spectral_flatness(frame).get()
+                + spectral_crest(frame)
+                + spectral_slope(frame, width);
             total += spectral_rolloff(frame, width, Normalized::new(0.85).unwrap()).get();
             total += spectral_flux(Spectrum::new(&previous), Spectrum::new(&bins)).unwrap();
             total += spectral_distance(Spectrum::new(&previous), Spectrum::new(&bins)).unwrap();

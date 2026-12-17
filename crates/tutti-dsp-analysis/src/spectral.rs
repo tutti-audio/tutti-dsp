@@ -1,10 +1,5 @@
 //! Spectral shape of one magnitude spectrum: centroid, bandwidth, flatness, crest, slope and
 //! rolloff.
-//!
-//! Each is a pure function of one magnitude spectrum (`DC..=Nyquist`, one
-//! value per bin), so it runs over a row of a magnitude STFT or any magnitudes
-//! a caller already holds. A silent spectrum has no shape: every feature reads
-//! zero rather than a division by nothing.
 
 use tutti_spectrum::{Bin, Spectrum};
 use tutti_units::{Hz, Normalized, Real};
@@ -42,12 +37,12 @@ pub fn spectral_centroid<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: H
 /// tonal one. Bins under `1e-12` of the mean power count as that much, so the
 /// result depends on the spectrum's shape and not on its level.
 ///
-/// The ratio is dimensionless and lies in `0..=1`.
+/// The ratio is dimensionless and lies in `0..=1`, so it is a [`Normalized`].
 ///
 /// `0.0` for a silent spectrum, and for one with a NaN or infinite magnitude.
-pub fn spectral_flatness<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> f64 {
+pub fn spectral_flatness<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> Normalized {
     if magnitudes.is_empty() {
-        return 0.0;
+        return Normalized::clamped(0.0);
     }
     let power = |m: F| {
         let m = m.into();
@@ -56,7 +51,7 @@ pub fn spectral_flatness<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> f64 {
     let mean: f64 =
         magnitudes.iter().map(|&m| power(m)).sum::<f64>() / magnitudes.len().get() as f64;
     if !mean.is_finite() || mean <= 0.0 {
-        return 0.0;
+        return Normalized::clamped(0.0);
     }
     let floor = mean * RELATIVE_POWER_FLOOR;
     let mean_log: f64 = magnitudes
@@ -65,7 +60,7 @@ pub fn spectral_flatness<F: Real>(magnitudes: Spectrum<'_, F, Bin>) -> f64 {
         .sum::<f64>()
         / magnitudes.len().get() as f64;
     // Both means in the log domain: exp(mean_log) / mean.
-    Real::exp(mean_log - Real::ln(mean)).clamp(0.0, 1.0)
+    Normalized::clamped(Real::exp(mean_log - Real::ln(mean)))
 }
 
 /// The frequency below which `fraction` of the spectrum's energy lies: the
@@ -143,8 +138,8 @@ pub fn spectral_bandwidth<F: Real>(magnitudes: Spectrum<'_, F, Bin>, bin_width: 
 /// crest, taken over the whole band). `1` for a flat spectrum and the number of bins for a
 /// single bin, so it is a ratio in `1..=len`.
 ///
-/// A plain `f64`, for the reason given at [`spectral_flatness`]: no unit covers a ratio of
-/// magnitudes (`CompressionRatio` is a compressor's setting, and its range is not a measurement's).
+/// A plain `f64`: no unit covers a ratio of magnitudes above one (`CompressionRatio` is a
+/// compressor's setting, and its range is not a measurement's).
 /// It does not depend on the spectrum's level.
 ///
 /// `0.0` for a silent or empty spectrum, and for one with a NaN or infinite magnitude.

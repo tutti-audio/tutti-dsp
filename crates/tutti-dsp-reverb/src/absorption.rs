@@ -3,7 +3,7 @@
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::loop_gain;
-use tutti_dsp_section::FirstOrder;
+use tutti_dsp_section::{FirstOrder, Pole};
 use tutti_units::{Db, Hz, PerTripDecay, Real, SampleRate, SampleSpan, Seconds};
 
 /// The largest pole a design makes: `1 - 2^-24`, the largest `f32` below one.
@@ -99,7 +99,7 @@ pub struct Absorption {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     /// The gain and a one-pole low-pass of this pole.
-    OnePole { pole: f64 },
+    OnePole { pole: Pole },
     /// Jot's three bands: the gain of the mid band, a low shelf that raises it to the DC gain and a high
     /// shelf that lowers it to the Nyquist gain.
     Bands {
@@ -114,31 +114,31 @@ impl Absorption {
     /// and no damping.
     pub const LOSSLESS: Self = Self {
         gain: PerTripDecay::LONGEST,
-        kind: Kind::OnePole { pole: 0.0 },
+        kind: Kind::OnePole { pole: Pole::ZERO },
     };
 
     /// Creates the filter `gain (1 - pole) / (1 - pole z^-1)`: a gain `gain` at DC and a one-pole
-    /// damping `pole` in `0..1`. Returns `None` for a pole outside `0..1` or NaN (it does not clamp).
+    /// damping `pole`.
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_dsp_reverb::Absorption;
+    /// use tutti_dsp_section::Pole;
     /// use tutti_units::PerTripDecay;
     ///
-    /// let a = Absorption::new(PerTripDecay::new(0.9).unwrap(), 0.5).unwrap();
-    /// assert_eq!(a.pole(), 0.5);
+    /// let a = Absorption::new(PerTripDecay::new(0.9).unwrap(), Pole::new(0.5).unwrap());
+    /// assert_eq!(a.pole().get(), 0.5);
     /// // The gain at DC is `gain`, and at Nyquist `gain (1 - p) / (1 + p)`.
     /// assert!((a.magnitude(0.0) - 0.9).abs() < 1e-12);
     /// assert!((a.magnitude(core::f64::consts::PI) - 0.9 / 3.0).abs() < 1e-12);
-    /// assert_eq!(Absorption::new(PerTripDecay::new(0.9).unwrap(), 1.0), None);
     /// ```
     #[must_use]
-    pub fn new(gain: PerTripDecay, pole: f64) -> Option<Self> {
-        (0.0..1.0).contains(&pole).then_some(Self {
+    pub fn new(gain: PerTripDecay, pole: Pole) -> Self {
+        Self {
             gain,
             kind: Kind::OnePole { pole },
-        })
+        }
     }
 
     /// The absorption that gives a loop of `delay` frames the decay times `low` at DC and `high` at
@@ -196,7 +196,8 @@ impl Absorption {
         let r = gain_at(high).get() / gain.get();
         // A pole closer to one than the largest `f32` below one is no pole an `f32` holds, so a
         // Nyquist decay that short is held to this pole: some 150 dB down a trip at Nyquist.
-        let pole = ((1.0 - r) / (1.0 + r)).min(MAX_POLE);
+        // `r` is in `[0, 1]`, so the pole is in `[0, 1]` before the limit; a NaN is no damping.
+        let pole = Pole::new(((1.0 - r) / (1.0 + r)).min(MAX_POLE)).unwrap_or(Pole::ZERO);
         Self {
             gain,
             kind: Kind::OnePole { pole },
@@ -313,7 +314,7 @@ impl Absorption {
     pub fn is_lossless(&self) -> bool {
         self.gain == PerTripDecay::LONGEST
             && match self.kind {
-                Kind::OnePole { pole } => pole == 0.0,
+                Kind::OnePole { pole } => pole == Pole::ZERO,
                 // The gain is never above the DC gain, so the bands lose nothing where the mid
                 // gain and the Nyquist gain are one.
                 Kind::Bands { mid, .. } => {
@@ -330,13 +331,13 @@ impl Absorption {
         self.gain
     }
 
-    /// The pole of the low-pass, in `0..1`; 0 is none, which is also the answer for the three bands:
+    /// The pole of the low-pass; 0 is none, which is also the answer for the three bands:
     /// they have no one-pole low-pass, they are two shelves.
     #[must_use]
-    pub fn pole(&self) -> f64 {
+    pub fn pole(&self) -> Pole {
         match self.kind {
             Kind::OnePole { pole } => pole,
-            Kind::Bands { .. } => 0.0,
+            Kind::Bands { .. } => Pole::ZERO,
         }
     }
 
@@ -347,7 +348,8 @@ impl Absorption {
         // `1 - 2 p cos w + p^2` as `(1 - p)^2 + 4 p sin^2(w / 2)`: no cancellation for a pole near one.
         let half = <f64 as Real>::sin(0.5 * omega);
         match self.kind {
-            Kind::OnePole { pole: p } => {
+            Kind::OnePole { pole } => {
+                let p = pole.get();
                 let norm = <f64 as Real>::sqrt((1.0 - p) * (1.0 - p) + 4.0 * p * half * half);
                 self.gain.get() * (1.0 - p) / norm
             }
@@ -371,7 +373,7 @@ impl Absorption {
     #[must_use]
     pub fn dc_group_delay(&self) -> SampleSpan {
         SampleSpan::clamped(match self.kind {
-            Kind::OnePole { pole } => pole / (1.0 - pole),
+            Kind::OnePole { pole } => pole.get() / (1.0 - pole.get()),
             Kind::Bands { low, high, .. } => [low, high]
                 .iter()
                 .map(|s| {

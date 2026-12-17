@@ -9,6 +9,9 @@
 //! with those controls. `retarget` sets the target of a control, which is reached by a ramp, and
 //! `jump_to_target` skips the ramp.
 //!
+//! The *wet* signal is an effect's own output; mixing it with the unprocessed *dry* signal is up to
+//! the caller.
+//!
 //! - [`ModulatedDelay`] is a delay line of any width read at a delay an LFO sweeps, with
 //!   recirculation. Flanging, chorus and vibrato are one structure with different numbers, so they
 //!   are values of [`Sweep`] and not types: [`Sweep::FLANGER`], [`Sweep::CHORUS`] and

@@ -183,6 +183,7 @@ impl<'a, 'b, F: Float + FftFloat> Feed<'a, 'b, F> {
 /// ).unwrap();
 /// assert_eq!(counts.produced.get(), 512);
 /// ```
+#[derive(Clone)]
 pub struct Stft<F: Float + FftFloat> {
     cola: ColaGeometry,
     geometry: StftGeometry,

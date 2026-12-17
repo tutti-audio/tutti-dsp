@@ -1,8 +1,6 @@
 //! [`DelayTime`]: the longest delay a line is built to hold.
 
-use core::num::NonZeroUsize;
-
-use tutti_units::{SampleRate, Seconds, Unit};
+use tutti_units::{SampleRate, Samples, Seconds, Unit};
 
 use crate::MAX_CAPACITY;
 
@@ -16,11 +14,11 @@ use crate::MAX_CAPACITY;
 ///
 /// ```
 /// use tutti_dsp_delay_line::DelayTime;
-/// use tutti_units::{SampleRate, Seconds};
+/// use tutti_units::{SampleRate, Samples, Seconds};
 ///
 /// let time = DelayTime::new(Seconds::new(0.004_1)).unwrap();
 /// // 4.1 ms at 1 kHz is 4.1 frames, which a line of 5 holds.
-/// assert_eq!(time.frames(SampleRate::new(1_000.0).unwrap()).get(), 5);
+/// assert_eq!(time.frames(SampleRate::new(1_000.0).unwrap()), Samples::new(5));
 /// assert_eq!(DelayTime::new(Seconds::ZERO), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
@@ -39,7 +37,7 @@ impl DelayTime {
     pub const DEFAULT: Self = Self(Seconds::new(2.0));
 
     /// Returns the number of frames needed to hold this time at `rate`: the time times the rate,
-    /// rounded up (at least 1). Saturated at [`MAX_CAPACITY`], over 87 s at 192 kHz, so a rate no
+    /// rounded up (at least 1, since a delay time is above zero). Saturated at [`MAX_CAPACITY`], over 87 s at 192 kHz, so a rate no
     /// device has cannot make an allocation that aborts.
     ///
     /// This is a ceiling that sizes a capacity, not a tuning: a time that is a loop length (a comb's
@@ -47,9 +45,13 @@ impl DelayTime {
     /// above a whole number (0.3 s at 44.1 kHz is 13231). To get a loop length in frames, convert from
     /// the tuning in frames instead of from a time.
     #[must_use]
-    pub fn frames(self, rate: SampleRate) -> NonZeroUsize {
-        NonZeroUsize::new(self.0.to_samples_ceil(rate).get().min(MAX_CAPACITY.get()))
-            .unwrap_or(NonZeroUsize::MIN)
+    pub fn frames(self, rate: SampleRate) -> Samples {
+        Samples::new(
+            self.0
+                .to_samples_ceil(rate)
+                .get()
+                .clamp(1, MAX_CAPACITY.get()),
+        )
     }
 }
 

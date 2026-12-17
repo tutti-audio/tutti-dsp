@@ -1,47 +1,6 @@
 //! The multi-stage envelope: one design of stage timing and curves, read by a per-chunk
 //! runner ([`Envelope`]) and, as per-frame increments, by a bank of voices that keeps its own
 //! levels.
-//!
-//! The envelope is a separate generator from the table it shapes, as in Julius O. Smith, *Spectral
-//! Audio Signal Processing*, "Wavetable Synthesis"; the stages are the delay, attack, hold, decay,
-//! sustain and release of a synthesizer's envelope generator.
-//!
-//! # Stages
-//!
-//! An envelope is delay, attack, hold, decay, sustain and release ([`EnvelopeStage`]), then
-//! idle. The delay holds silence, the attack rises to unity, the hold stays at unity, the
-//! decay falls from unity to the sustain level, the sustain holds, and the release falls to
-//! silence from wherever the level is when the key goes up. A retrigger attacks from the
-//! current level.
-//!
-//! # Curves and time
-//!
-//! The attack is a straight line in amplitude. A decay and a release are a straight line in
-//! amplitude ([`EnvelopeCurve::LINEAR`]) or a straight line in decibels
-//! ([`EnvelopeCurve::db_linear`]), which falls a stated depth over the time and is the
-//! exponential of a constant rate. A dB-linear fall ends at its floor, `depth` below unity,
-//! and the level then goes to the stage's own level: silence after a release.
-//!
-//! [`EnvelopePace`] says what a decay or release time means. At
-//! [`FullScale`](EnvelopePace::FullScale) the time is what a fall over the whole scale takes
-//! (unity to silence, or `depth` dB), so a fall from a lower level, or to a sustain level,
-//! takes proportionally less. At [`Stage`](EnvelopePace::Stage) the stage takes the time,
-//! whatever level it starts from and ends at. An attack is always at the full-scale pace, so
-//! a retrigger from a high level takes less than the attack time.
-//!
-//! A time is kept exactly, as a count of frames that may be fractional: a stage ends where its
-//! time ends, between two frames if need be, and the next begins from there. A stage of zero
-//! time takes none: the level goes to the stage's end at once, whatever the curve, and the next
-//! stage begins.
-//!
-//! # One law, two readers
-//!
-//! [`EnvelopeDesign`] is designed once, in `f64`. [`EnvelopeDesign::enter`] gives the
-//! [`EnvelopeLeg`] a stage runs: its start and end levels, its length in frames, and its law.
-//! [`EnvelopeLeg::level_at`] is the closed form of the level at an elapsed frame count, and
-//! [`EnvelopeLeg::step`] is the same law as one per-frame increment in the float `F`, crossed
-//! once. [`Envelope`] advances by the closed form, so a caller that reads a chunk at a time
-//! and one that reads every frame see the same levels.
 
 use tutti_units::{Amplitude, Db, Normalized, Real, SampleRate, SampleSpan, Samples, Seconds};
 
@@ -389,6 +348,47 @@ impl Fall {
 
 /// The stages of an envelope at a sample rate, in frames and `f64` levels: the one place the
 /// timing and the curves are decided.
+///
+/// The envelope is a separate generator from the table it shapes, as in Julius O. Smith, *Spectral
+/// Audio Signal Processing*, "Wavetable Synthesis"; the stages are the delay, attack, hold, decay,
+/// sustain and release of a synthesizer's envelope generator.
+///
+/// # Stages
+///
+/// An envelope is delay, attack, hold, decay, sustain and release ([`EnvelopeStage`]), then
+/// idle. The delay holds silence, the attack rises to unity, the hold stays at unity, the
+/// decay falls from unity to the sustain level, the sustain holds, and the release falls to
+/// silence from wherever the level is when the key goes up. A retrigger attacks from the
+/// current level.
+///
+/// # Curves and time
+///
+/// The attack is a straight line in amplitude. A decay and a release are a straight line in
+/// amplitude ([`EnvelopeCurve::LINEAR`]) or a straight line in decibels
+/// ([`EnvelopeCurve::db_linear`]), which falls a stated depth over the time and is the
+/// exponential of a constant rate. A dB-linear fall ends at its floor, `depth` below unity,
+/// and the level then goes to the stage's own level: silence after a release.
+///
+/// [`EnvelopePace`] says what a decay or release time means. At
+/// [`FullScale`](EnvelopePace::FullScale) the time is what a fall over the whole scale takes
+/// (unity to silence, or `depth` dB), so a fall from a lower level, or to a sustain level,
+/// takes proportionally less. At [`Stage`](EnvelopePace::Stage) the stage takes the time,
+/// whatever level it starts from and ends at. An attack is always at the full-scale pace, so
+/// a retrigger from a high level takes less than the attack time.
+///
+/// A time is kept exactly, as a count of frames that may be fractional: a stage ends where its
+/// time ends, between two frames if need be, and the next begins from there. A stage of zero
+/// time takes none: the level goes to the stage's end at once, whatever the curve, and the next
+/// stage begins.
+///
+/// # One law, two readers
+///
+/// [`EnvelopeDesign`] is designed once, in `f64`. [`EnvelopeDesign::enter`] gives the
+/// [`EnvelopeLeg`] a stage runs: its start and end levels, its length in frames, and its law.
+/// [`EnvelopeLeg::level_at`] is the closed form of the level at an elapsed frame count, and
+/// [`EnvelopeLeg::step`] is the same law as one per-frame increment in the float `F`, crossed
+/// once. [`Envelope`] advances by the closed form, so a caller that reads a chunk at a time
+/// and one that reads every frame see the same levels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeDesign {
     rate: SampleRate,

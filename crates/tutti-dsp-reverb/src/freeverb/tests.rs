@@ -133,7 +133,7 @@ fn the_measured_decay_is_the_networks() {
             .lines
             .iter()
             .map(|l| {
-                let (g, d) = (l.absorption.gain().get(), l.absorption.pole());
+                let (g, d) = (l.absorption.gain().get(), l.absorption.pole().get());
                 let energy = |k: i32| -> f64 {
                     let spectrum = (0..512)
                         .map(|i| {

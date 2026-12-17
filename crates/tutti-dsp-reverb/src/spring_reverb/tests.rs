@@ -1,6 +1,7 @@
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_tail_covers, dtft, impulse, noise, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
 
@@ -9,8 +10,8 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 fn layout(stages: usize, length: f64, width: usize) -> SpringLayout {
     SpringLayout::DEFAULT
         .with_width(ChannelCount::clamped(width))
-        .with_stages(stages)
-        .with_length(Seconds::new(length))
+        .with_stages(StageCount::new(stages).unwrap())
+        .with_length(SpringLength::new(Seconds::new(length)).unwrap())
 }
 
 fn controls(decay: f64, tone: f64, dispersion: f64) -> SpringControls {
@@ -273,16 +274,6 @@ fn a_non_finite_value_still_in_the_line_at_the_end_of_a_block_is_reset() {
 #[test]
 fn what_cannot_be_asked_or_built_is_refused() {
     let new = |l: SpringLayout| SpringReverb::<f32>::new(&l, RATE).err();
-    assert_eq!(new(layout(0, 0.04, 2)), Some(SpringError::Stages(0)));
-    assert_eq!(new(layout(513, 0.04, 2)), Some(SpringError::Stages(513)));
-    assert_eq!(
-        new(layout(10, 0.004, 2)),
-        Some(SpringError::Length(Seconds::new(0.004)))
-    );
-    assert_eq!(
-        new(layout(10, 1.5, 2)),
-        Some(SpringError::Length(Seconds::new(1.5)))
-    );
     assert_eq!(new(layout(10, 0.04, 0)), Some(SpringError::Width));
     assert_eq!(new(layout(512, 1.0, 1)), None);
     let mut spring = build::<f32>(&layout(10, 0.04, 2), RATE, &SpringControls::DEFAULT);
@@ -401,4 +392,29 @@ fn the_tail_does_not_fall_as_the_dispersion_rises() {
             last = now;
         }
     }
+}
+
+/// The stage count is from 1 to 512, and the loop length from 5 ms to 1 s: `new` refuses the rest,
+/// and a layout holds nothing else.
+#[test]
+fn the_layout_ranges_are_range_types() {
+    check_range_contract(&RangeContract {
+        new: StageCount::new,
+        get: StageCount::get,
+        valid: &[1, 2, 40, 511, 512],
+        invalid: &[0, 513, 1_000, usize::MAX],
+    });
+    check_range_contract(&RangeContract {
+        new: SpringLength::new,
+        get: SpringLength::get,
+        valid: &[Seconds::new(0.005), Seconds::new(0.04), Seconds::new(1.0)],
+        invalid: &[
+            Seconds::new(0.0),
+            Seconds::new(0.004_999),
+            Seconds::new(1.000_1),
+            Seconds::new(-0.04),
+            Seconds::new(f64::NAN),
+            Seconds::new(f64::INFINITY),
+        ],
+    });
 }

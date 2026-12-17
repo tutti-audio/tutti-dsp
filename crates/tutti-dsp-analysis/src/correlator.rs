@@ -55,6 +55,7 @@ pub enum CorrelatorError {
 /// let peak = (0..8).max_by(|&i, &j| out[i].total_cmp(&out[j])).unwrap();
 /// assert_eq!(peak, 1);
 /// ```
+#[derive(Clone)]
 pub struct Correlator<F: FftFloat> {
     size: usize,
     forward: Arc<dyn RealToComplex<F>>,

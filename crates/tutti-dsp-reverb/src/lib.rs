@@ -122,7 +122,8 @@ pub use network::{AllPass, Fdn, Line, Network, Stage, Tap};
 pub use plate_reverb::{PlateControls, PlateError, PlateLayout, PlateReverb};
 pub use shoebox::{Axis, Position, ReflectionOrder, ShoeboxError, ShoeboxRoom, Wall};
 pub use spring_reverb::{
-    MAX_STAGES, SpringControlError, SpringControls, SpringError, SpringLayout, SpringReverb,
+    SpringControlError, SpringControls, SpringError, SpringLayout, SpringLength, SpringReverb,
+    StageCount,
 };
 pub use velvet::{VelvetDensity, VelvetLength, VelvetNoise, VelvetNoiseError, VelvetPulse};
 

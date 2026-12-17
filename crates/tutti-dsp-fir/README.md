@@ -5,7 +5,7 @@
 
 Finite impulse response filters (Julius O. Smith, *Spectral Audio Signal Processing* and *Introduction to Digital Filters*).
 
-`FirDesign` designs a low-pass, high-pass, band-pass, band-stop or half-band filter by the window method with a Kaiser window, from the width of its transition bands and the attenuation of its stopband. The result is a `Fir`: symmetric taps of odd length, so the phase is exactly linear and the group delay is `(N - 1) / 2` frames, which is also an `Lti` system. `Oversampling` plans a cascade of half-band stages that takes a block up by 2, 4 or 8 and back, with the latency of the round trip exact.
+`FirDesign` designs a low-pass, high-pass, band-pass, band-stop or half-band filter by the window method with a Kaiser window, from the width of its transition bands and the attenuation of its stopband (a `Stopband`, above 0 dB and at most 300 dB). The result is a `Fir`: symmetric taps of odd length, so the phase is exactly linear and the group delay is `(N - 1) / 2` frames, which is also an `Lti` system. `Oversampling` plans a cascade of half-band stages that takes a block up by 2, 4 or 8 and back, with the latency of the round trip exact.
 
 ```rust
 use tutti_buffers::{ChannelCount, MaxBlock, Planes, PlanesMut};

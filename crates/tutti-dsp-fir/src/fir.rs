@@ -18,12 +18,12 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_fir::{Fir, FirDesign, FirResponse};
+/// use tutti_dsp_fir::{Fir, FirDesign, FirResponse, Stopband};
 /// use tutti_dsp_lti::Lti;
 /// use tutti_units::{Db, Hz, SampleRate, Samples};
 ///
 /// let fir = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(1_000.0))
-///     .attenuation(Db::new(60.0))
+///     .attenuation(Stopband::new(Db::new(60.0)).unwrap())
 ///     .design(SampleRate::HZ_48000)
 ///     .unwrap();
 /// // An odd length, so the delay is a whole number of frames.

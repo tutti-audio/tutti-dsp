@@ -138,7 +138,7 @@ impl<F: Float + Lerp> Delay<F> {
     #[must_use]
     pub fn new(layout: &DelayLayout, rate: SampleRate, steps: Samples) -> Self {
         let width = layout.width().count();
-        let cap = Samples::new(layout.max_delay().frames(rate).get());
+        let cap = layout.max_delay().frames(rate);
         let routing = *layout.routing();
         Self {
             lines: (0..width).map(|_| DelayLine::new(cap)).collect(),

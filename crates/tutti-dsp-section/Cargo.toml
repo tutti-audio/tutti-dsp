@@ -32,6 +32,8 @@ thiserror.workspace = true
 [dev-dependencies]
 # The seeded noise, the wide signal and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (`Pole`).
+tutti-test-support.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The per-sample benches.

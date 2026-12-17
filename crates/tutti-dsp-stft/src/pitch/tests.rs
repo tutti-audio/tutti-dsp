@@ -353,6 +353,73 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
     }
 }
 
+/// A clone taken mid-stream carries the stream on: fed the same input as the shifter it came from, it
+/// renders the same bits, and the two do not share state (each takes its own input from where the
+/// clone was made).
+#[test]
+fn a_clone_continues_the_stream_it_was_taken_from() {
+    let input = noise(20_000, 5);
+    let mut shifter = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(512, 128));
+    shifter.retarget(stretch(1.3), shift(700.0));
+    let advance = |shifter: &mut PitchShifter<f64>, taken: &mut usize, frames: usize| {
+        let mut out = vec![0.0; frames];
+        let needed = shifter.input_needed(Samples::new(frames)).get();
+        let counts = shifter
+            .process(
+                Planes::mono(&input[*taken..*taken + needed]),
+                PlanesMut::mono(&mut out),
+            )
+            .unwrap();
+        *taken += counts.consumed.get();
+        out
+    };
+    let mut taken = 0;
+    for _ in 0..6 {
+        advance(&mut shifter, &mut taken, 300);
+    }
+    let mut copy = shifter.clone();
+    let mut copy_taken = taken;
+    for round in 0..8 {
+        let original = advance(&mut shifter, &mut taken, 300);
+        let cloned = advance(&mut copy, &mut copy_taken, 300);
+        assert!(original.iter().any(|&y| y != 0.0), "round {round}");
+        assert_eq!(original, cloned, "round {round}");
+    }
+}
+
+/// The cubic read of an output frame at position `p` takes the finished frames `floor(p) - 1` to
+/// `floor(p) + 2`, so the overlap-add has finished `floor(p) + 3` frames when the frame is written:
+/// after every one-frame call, at every stretch and shift, the finished count is at least that.
+#[test]
+fn the_read_only_takes_frames_the_overlap_add_has_finished() {
+    let input = noise(20_000, 11);
+    for (factor, cents) in [(1.0, 702.0), (1.0, -500.0), (0.7, 300.0), (1.8, 1_200.0)] {
+        for (length, hop) in [(512, 128), (1_024, 256)] {
+            let mut shifter = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(length, hop));
+            shifter.retarget(stretch(factor), shift(cents));
+            let mut taken = 0;
+            for n in 0..2_000 {
+                let base = shifter.read.floor() as usize;
+                let mut out = [0.0];
+                let needed = shifter.input_needed(Samples::new(1)).get();
+                let counts = shifter
+                    .process(
+                        Planes::mono(&input[taken..taken + needed]),
+                        PlanesMut::mono(&mut out),
+                    )
+                    .unwrap();
+                taken += counts.consumed.get();
+                assert_eq!(counts.produced.get(), 1);
+                let finished = shifter.vocoder.stft.finished_frames();
+                assert!(
+                    finished >= base + 3,
+                    "stretch {factor}, {cents} cents, {length}/{hop}, frame {n}: {finished} finished, read at {base}"
+                );
+            }
+        }
+    }
+}
+
 /// `reset` restarts the stream: the same input gives the bits of a new shifter.
 #[test]
 fn reset_restarts_the_stream() {

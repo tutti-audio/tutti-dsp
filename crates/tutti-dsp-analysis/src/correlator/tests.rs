@@ -10,6 +10,20 @@ fn correlate(a: &[f64], b: &[f64], n: usize) -> Vec<f64> {
     out
 }
 
+/// A clone correlates as the correlator it was made from does.
+#[test]
+fn a_clone_correlates_as_the_original_does() {
+    let (a, b) = (noise(40, 1), noise(30, 2));
+    let original = Correlator::<f64>::new(64).unwrap();
+    let mut copy = original.clone();
+    let (mut want, mut got) = (vec![0.0; 64], vec![0.0; 64]);
+    let mut original = original;
+    original.correlate(&a, &b, &mut want).unwrap();
+    copy.correlate(&a, &b, &mut got).unwrap();
+    assert!(want.iter().any(|&r| r != 0.0));
+    assert_eq!(got, want);
+}
+
 /// The circular sum, written out: `r[k] = sum_n a[(n + k) mod size] b[n]`, with both inputs
 /// zero-padded to `size`.
 fn direct(a: &[f64], b: &[f64], n: usize) -> Vec<f64> {

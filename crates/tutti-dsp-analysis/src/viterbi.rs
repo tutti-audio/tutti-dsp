@@ -1,18 +1,4 @@
 //! Viterbi decoding over a transition model.
-//!
-//! The best state path through a sequence of frames, where each frame scores
-//! every state by an emission and a [`Transition`] scores each move between
-//! frames. [`viterbi()`] owns the search (the back pointers, the per-frame
-//! shift of scores, the trace back); a model owns only how a frame's scores
-//! turn into the best way into each state. Two models ship:
-//!
-//! - [`StickyTransition`]: the path pays one cost to stay and another to switch
-//!   to any other state. Every switch costs the same, so the best predecessor
-//!   of a state is its own previous score or the best of the others, and a
-//!   frame takes time linear in the number of states.
-//! - [`BandedTransition`]: states are pitches in layers, a move changes the
-//!   pitch by at most a half width with a triangular weight and may change the
-//!   layer. A frame takes time `states * layers * (2 * half_width + 1)`.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -36,6 +22,20 @@ pub trait Transition<F: Real> {
 
 /// The best state path over `frames` frames (Viterbi, 1967), as one state per
 /// frame, under `transition`.
+///
+/// The best state path through a sequence of frames, where each frame scores
+/// every state by an emission and a [`Transition`] scores each move between
+/// frames. [`viterbi()`] owns the search (the back pointers, the per-frame
+/// shift of scores, the trace back); a model owns only how a frame's scores
+/// turn into the best way into each state. Two models ship:
+///
+/// - [`StickyTransition`]: the path pays one cost to stay and another to switch
+///   to any other state. Every switch costs the same, so the best predecessor
+///   of a state is its own previous score or the best of the others, and a
+///   frame takes time linear in the number of states.
+/// - [`BandedTransition`]: states are pitches in layers, a move changes the
+///   pitch by at most a half width with a triangular weight and may change the
+///   layer. A frame takes time `states * layers * (2 * half_width + 1)`.
 ///
 /// `emission(frame, row)` fills `row` (`transition.states()` long) with the
 /// score of each state at `frame`. Scores are log scores in the float `F` the

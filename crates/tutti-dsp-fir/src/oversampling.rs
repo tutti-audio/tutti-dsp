@@ -69,12 +69,12 @@ use alloc::vec::Vec;
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, MaxBlock, Planes, PlanesMut};
 use tutti_units::{Db, Hz, Latency, SampleRate, SampleSpan, Samples, Tail, Unit};
 
-use crate::{FirDesign, FirError, FirResponse};
+use crate::{FirDesign, FirError, FirResponse, Stopband};
 
 /// The attenuation of an [`Oversampling`] until [`attenuation`](Oversampling::attenuation) sets it:
 /// 100 dB puts the images of a tone 100 dB below it, past what a 16-bit signal resolves and a few dB
 /// under what `f32` does, for about 70 taps in the first stage.
-const DEFAULT_ATTENUATION: Db = Db::new(100.0);
+const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(100.0)).unwrap();
 
 /// The top of the band the oversampler keeps flat, as a fraction of the base rate's Nyquist
 /// frequency: above 0 and below 1.
@@ -200,7 +200,7 @@ impl OversamplingFactor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Oversampling {
     factor: OversamplingFactor,
-    attenuation: Db,
+    attenuation: Stopband,
     passband: Passband,
 }
 
@@ -217,10 +217,9 @@ impl Oversampling {
 
     /// The stopband attenuation of each half-band, in positive dB: what an image of a tone below the
     /// passband is attenuated by, and about the size of the passband's ripple
-    /// (`10^(-attenuation / 20)`). [`plan`](Self::plan) refuses one that is not positive or past what
-    /// the taps resolve.
+    /// (`10^(-attenuation / 20)`). A [`Stopband`] is above 0 dB and within what the taps resolve.
     #[must_use]
-    pub const fn attenuation(mut self, attenuation: Db) -> Self {
+    pub const fn attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }
@@ -245,8 +244,6 @@ impl Oversampling {
     ///
     /// The [`FirError`] of the half-band that cannot be designed:
     ///
-    /// - [`FirError::NonPositiveAttenuation`] or [`FirError::AttenuationTooHigh`] for an attenuation
-    ///   that is not positive and finite or is past [`MAX_ATTENUATION`](crate::MAX_ATTENUATION);
     /// - [`FirError::RateOverflow`] for a rate whose scaled rate is not a sample rate;
     /// - [`FirError::TransitionTooWide`] or [`FirError::TooLong`] when a stage's transition does not
     ///   fit, or its filter would exceed the longest a design builds (a [`Passband`] near 1 makes a

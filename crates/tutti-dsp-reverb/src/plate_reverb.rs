@@ -11,7 +11,7 @@ use tutti_dsp_delay_line::{
 };
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_section::{OnePole, OnePoleState, ring};
+use tutti_dsp_section::{OnePole, OnePoleState, Pole, ring};
 use tutti_units::{
     AllPassCoefficient, Hz, Latency, Mix, PerTripDecay, ReadPosition, Real, SampleRate, SampleSpan,
     Samples, Seconds, Tail,
@@ -612,7 +612,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
             alloc::vec![Line::new(
                 NonZeroUsize::new(self.effective_loop(c, diffusion, depth))
                     .unwrap_or(NonZeroUsize::MIN),
-                Absorption::new(loop_gain, 0.0).unwrap_or(Absorption::LOSSLESS),
+                Absorption::new(loop_gain, Pole::ZERO),
             )],
             Matrix::Identity,
         );

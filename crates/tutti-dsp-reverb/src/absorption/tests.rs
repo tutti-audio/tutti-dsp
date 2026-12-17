@@ -1,13 +1,17 @@
 use core::num::NonZeroUsize;
 
 use tutti_dsp_fixtures::dtft_magnitude;
-use tutti_dsp_section::FirstOrderState;
+use tutti_dsp_section::{FirstOrderState, Pole};
 use tutti_units::{Hz, PerTripDecay, SampleRate, Seconds};
 
 use super::*;
 
 fn frames(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
+}
+
+fn pole(p: f64) -> Pole {
+    Pole::new(p).unwrap()
 }
 
 /// The two decay times asked for are the two the filter gives, at lengths from a millisecond to
@@ -49,7 +53,7 @@ fn the_decay_times_asked_for_are_the_decay_times_given() {
 /// magnitude `magnitude` states, at every frequency.
 #[test]
 fn the_magnitude_is_that_of_the_impulse_response() {
-    let a = Absorption::new(PerTripDecay::new(0.93).unwrap(), 0.42).unwrap();
+    let a = Absorption::new(PerTripDecay::new(0.93).unwrap(), pole(0.42));
     let h: Vec<f64> = (0..400)
         .map(|n| 0.93 * (1.0 - 0.42) * 0.42f64.powi(n))
         .collect();
@@ -70,7 +74,7 @@ fn equal_decays_are_no_damping_and_an_infinite_one_never_decays() {
     let rate = SampleRate::HZ_48000;
     let a =
         Absorption::from_rt60(frames(1_000), Seconds::new(3.0), Seconds::new(3.0), rate).unwrap();
-    assert_eq!(a.pole(), 0.0);
+    assert_eq!(a.pole(), Pole::ZERO);
     let forever = Absorption::from_rt60(
         frames(1_000),
         Seconds::new(f64::INFINITY),
@@ -108,11 +112,6 @@ fn a_design_that_cannot_exist_is_refused() {
             high: Seconds::new(2.0)
         })
     );
-    let g = PerTripDecay::new(0.5).unwrap();
-    for pole in [1.0, -0.01, 1.5, f64::NAN, f64::INFINITY] {
-        assert_eq!(Absorption::new(g, pole), None, "{pole}");
-    }
-    assert!(Absorption::new(g, 0.0).is_some());
 }
 
 /// A decay at Nyquist too short for a pole an `f32` holds gets the largest pole under one, and still
@@ -122,8 +121,8 @@ fn a_pole_never_passes_the_largest_f32_below_one() {
     let rate = SampleRate::HZ_48000;
     let a = Absorption::from_rt60(frames(20_000), Seconds::new(10.0), Seconds::new(0.05), rate)
         .unwrap();
-    assert_eq!(a.pole(), 1.0 - 2.0f64.powi(-24));
-    assert_eq!(a.pole() as f32 as f64, a.pole());
+    assert_eq!(a.pole().get(), 1.0 - 2.0f64.powi(-24));
+    assert_eq!(a.pole().get() as f32 as f64, a.pole().get());
     let [dc, nyquist] = a.rt60(frames(20_000), rate);
     assert!((dc.get() / 10.0 - 1.0).abs() < 1e-9 && nyquist.get() > 0.05 && nyquist.get() < 0.5);
 }
@@ -242,7 +241,7 @@ fn the_group_delays_are_the_phase_slope_and_its_bound() {
         assert!(bound >= a.dc_group_delay().get());
     }
     // The one-pole's is its DC figure.
-    let one = Absorption::new(PerTripDecay::new(0.9).unwrap(), 0.5).unwrap();
+    let one = Absorption::new(PerTripDecay::new(0.9).unwrap(), pole(0.5));
     assert_eq!(one.peak_group_delay(), one.dc_group_delay());
 }
 
@@ -317,9 +316,7 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
     assert_eq!(lossless.rt60(frames(1_000), rate), [forever; 2]);
     assert!(
         !a.is_lossless()
-            && !Absorption::new(PerTripDecay::new(0.5).unwrap(), 0.0)
-                .unwrap()
-                .is_lossless()
+            && !Absorption::new(PerTripDecay::new(0.5).unwrap(), Pole::ZERO).is_lossless()
     );
     assert!(Absorption::LOSSLESS.is_lossless());
 }

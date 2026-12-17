@@ -97,7 +97,7 @@ pub enum MatrixConvolverError {
 /// assert!((output[0] - 1.0).abs() < 1e-6); // left out: the left impulse
 /// assert!((output[8 + 2] - 0.5).abs() < 1e-6); // right out: the echo, two frames late
 /// ```
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MatrixConvolver<F: Float + FftFloat> {
     inputs: ChannelCount,
     outputs: ChannelCount,

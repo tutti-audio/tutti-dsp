@@ -8,10 +8,10 @@ use core::num::NonZeroUsize;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, echo_train_smooth, loop_gain};
 use tutti_dsp_interpolation::{Lerp, Ramp};
-use tutti_dsp_section::{OnePole, OnePoleState};
+use tutti_dsp_section::{OnePole, OnePoleState, Pole};
 use tutti_units::{
     AllPassCoefficient, Feedback, Hz, Latency, Mix, PerTripDecay, Real, SampleRate, Samples,
-    Seconds, Tail,
+    Seconds, Tail, Unit,
 };
 
 use crate::chunk::{CHUNK, Chunks, ramp_chunks};
@@ -23,21 +23,58 @@ const STRETCH: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 const LOW_COEFFICIENT: f64 = 0.6;
 /// The all-pass coefficient of the high cascade at full dispersion.
 const HIGH_COEFFICIENT: f64 = 0.3;
-/// The most stages in a cascade.
-pub const MAX_STAGES: usize = 512;
 /// The lowest tone cutoff.
 const MIN_TONE: Hz = Hz::new(20.0);
+
+/// The number of all-passes in each cascade of a [`SpringLayout`]: from 1 to 512. The more, the longer
+/// and the more audible the chirp.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_reverb::StageCount;
+///
+/// assert_eq!(StageCount::new(60).map(StageCount::get), Some(60));
+/// assert_eq!(StageCount::new(0), None);
+/// assert_eq!(StageCount::new(513), None);
+/// assert_eq!(StageCount::MAX.get(), 512);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(
+    what = "from 1 to 512",
+    valid = |raw| raw >= 1 && raw <= 512
+))]
+pub struct StageCount(usize);
+
+impl StageCount {
+    /// The most stages in a cascade, 512.
+    pub const MAX: Self = Self(512);
+}
+
+/// The loop delay of a [`SpringLayout`], from 5 ms to 1 s: the time between a spring's echoes, before
+/// the chirp's own delay.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_reverb::SpringLength;
+/// use tutti_units::Seconds;
+///
+/// assert!(SpringLength::new(Seconds::new(0.04)).is_some());
+/// assert_eq!(SpringLength::new(Seconds::new(0.004)), None);
+/// assert_eq!(SpringLength::new(Seconds::new(1.5)), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(
+    what = "from 5 ms to 1 s",
+    valid = |raw| raw.get() >= 0.005 && raw.get() <= 1.0
+))]
+pub struct SpringLength(Seconds);
 
 /// Why a [`SpringReverb`] cannot be built.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SpringError {
-    /// A cascade has from one to [`MAX_STAGES`] all-passes.
-    #[error("a cascade has 1 to {MAX_STAGES} all-passes, not {0}")]
-    Stages(usize),
-    /// The loop delay is outside 5 ms to 1 s.
-    #[error("the spring length {0:?} is outside 5 ms to 1 s")]
-    Length(Seconds),
     /// The reverb has no channel.
     #[error("the reverb has no channel")]
     Width,
@@ -58,26 +95,25 @@ pub enum SpringControlError {
 /// What a [`SpringReverb`] is built to: fixed at construction, since it sets the lines.
 ///
 /// [`DEFAULT`](Self::DEFAULT) is the starting point and the `with_*` methods change one setting each.
-/// [`SpringReverb::new`] refuses a setting outside its range.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_buffers::ChannelCount;
-/// use tutti_dsp_reverb::SpringLayout;
+/// use tutti_dsp_reverb::{SpringLayout, SpringLength, StageCount};
 /// use tutti_units::Seconds;
 ///
 /// let layout = SpringLayout::DEFAULT
 ///     .with_width(ChannelCount::MONO)
-///     .with_stages(60)
-///     .with_length(Seconds::new(0.05));
-/// assert_eq!(layout.stages(), 60);
+///     .with_stages(StageCount::new(60).unwrap())
+///     .with_length(SpringLength::new(Seconds::new(0.05)).unwrap());
+/// assert_eq!(layout.stages().get(), 60);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringLayout {
     width: ChannelCount,
-    stages: usize,
-    length: Seconds,
+    stages: StageCount,
+    length: SpringLength,
     max_decay: MaxDecay,
 }
 
@@ -85,8 +121,8 @@ impl SpringLayout {
     /// Forty stages and a loop of 40 ms on two channels.
     pub const DEFAULT: Self = Self {
         width: ChannelCount::STEREO,
-        stages: 40,
-        length: Seconds::new(0.04),
+        stages: StageCount(40),
+        length: SpringLength(Seconds::new(0.04)),
         max_decay: MaxDecay::DEFAULT,
     };
 
@@ -97,19 +133,17 @@ impl SpringLayout {
         self
     }
 
-    /// Returns the layout with `stages` all-passes in each cascade, `1..=512`: the more, the longer
-    /// and the more audible the chirp.
+    /// Returns the layout with `stages` all-passes in each cascade.
     #[must_use]
-    pub const fn with_stages(mut self, stages: usize) -> Self {
+    pub const fn with_stages(mut self, stages: StageCount) -> Self {
         self.stages = stages;
         self
     }
 
-    /// Returns the layout with a loop delay of `length`, from 5 ms to 1 s: the time between a
-    /// spring's echoes, before the chirp's own delay. At least one chunk of 32 frames, whatever the
-    /// rate.
+    /// Returns the layout with a loop delay of `length`: the time between a spring's echoes, before
+    /// the chirp's own delay. At least one chunk of 32 frames, whatever the rate.
     #[must_use]
-    pub const fn with_length(mut self, length: Seconds) -> Self {
+    pub const fn with_length(mut self, length: SpringLength) -> Self {
         self.length = length;
         self
     }
@@ -129,13 +163,13 @@ impl SpringLayout {
 
     /// Returns the number of all-passes in each cascade.
     #[must_use]
-    pub const fn stages(&self) -> usize {
+    pub const fn stages(&self) -> StageCount {
         self.stages
     }
 
     /// Returns the loop delay.
     #[must_use]
-    pub const fn length(&self) -> Seconds {
+    pub const fn length(&self) -> SpringLength {
         self.length
     }
 
@@ -277,21 +311,15 @@ impl<F: Float + Lerp> SpringReverb<F> {
     ///
     /// # Errors
     ///
-    /// [`SpringError`] for a cascade of no stage or more than [`MAX_STAGES`], a loop outside 5 ms to
-    /// 1 s and no channel.
+    /// [`SpringError::Width`] for no channel.
     pub fn new(layout: &SpringLayout, rate: SampleRate) -> Result<Self, SpringError> {
-        if layout.stages() == 0 || layout.stages() > MAX_STAGES {
-            return Err(SpringError::Stages(layout.stages()));
-        }
-        if !(0.005..=1.0).contains(&layout.length().get()) {
-            return Err(SpringError::Length(layout.length()));
-        }
         if layout.width() == ChannelCount::EMPTY {
             return Err(SpringError::Width);
         }
-        let length = (<f64 as Real>::round(layout.length().get() * rate.get()) as usize).max(CHUNK);
+        let length =
+            (<f64 as Real>::round(layout.length().get().get() * rate.get()) as usize).max(CHUNK);
         let cascade = || -> Box<[AllPassFilter<F>]> {
-            (0..layout.stages())
+            (0..layout.stages().get())
                 .map(|_| {
                     AllPassFilter::new(AllPassForm::Lattice, STRETCH, AllPassCoefficient::NEUTRAL)
                 })
@@ -311,7 +339,7 @@ impl<F: Float + Lerp> SpringReverb<F> {
             max_decay: layout.max_decay(),
             width: layout.width(),
             length,
-            stages: layout.stages(),
+            stages: layout.stages().get(),
             springs: springs.into_boxed_slice(),
             decay: Ramp::new(F::ONE).steps(steps),
             tone: Ramp::new(F::ZERO).steps(steps),
@@ -411,7 +439,7 @@ impl<F: Float + Lerp> SpringReverb<F> {
         let gain = PerTripDecay::clamped(trip_gain(trip, decay, self.rate));
         let line = Line::new(
             NonZeroUsize::new(<f64 as Real>::ceil(trip) as usize).unwrap_or(NonZeroUsize::MIN),
-            Absorption::new(gain, 0.0).unwrap_or(Absorption::LOSSLESS),
+            Absorption::new(gain, Pole::ZERO),
         );
         Network {
             rate: self.rate,
