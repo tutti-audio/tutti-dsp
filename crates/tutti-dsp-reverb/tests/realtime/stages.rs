@@ -41,9 +41,9 @@ fn early_reflections_process_without_allocating() {
 fn the_decorrelator_processes_without_allocating() {
     let mut d = Decorrelator::<f32>::new(
         ChannelCount::STEREO,
+        SampleRate::HZ_48000,
         VelvetDensity::DEFAULT,
         VelvetLength::DEFAULT,
-        SampleRate::HZ_48000,
         4,
     )
     .unwrap();

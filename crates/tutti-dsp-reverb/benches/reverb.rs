@@ -110,9 +110,9 @@ fn reverbs(c: &mut Criterion) {
         "decorrelator_stereo_50_ms",
         Decorrelator::<f32>::new(
             ChannelCount::STEREO,
+            RATE,
             VelvetDensity::DEFAULT,
             VelvetLength::DEFAULT,
-            RATE,
             1
         )
         .unwrap(),

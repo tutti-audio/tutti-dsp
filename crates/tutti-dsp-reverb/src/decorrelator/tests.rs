@@ -8,9 +8,9 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 fn build(width: usize, seed: u64) -> Decorrelator<f64> {
     Decorrelator::new(
         ChannelCount::clamped(width),
+        RATE,
         VelvetDensity::DEFAULT,
         VelvetLength::new(tutti_units::Seconds::new(0.05)).unwrap(),
-        RATE,
         seed,
     )
     .unwrap()
@@ -182,4 +182,26 @@ fn the_tail_is_the_latest_tap_and_a_non_finite_input_leaves() {
         y.iter()
             .all(|c| c[10 + tail.get()..].iter().all(|&v| v == 0.0))
     );
+}
+
+/// The density is at most the rate: past it the constructor names the error, and at it every frame of
+/// the length holds an impulse, so the response has as many nonzero frames as the length has frames.
+#[test]
+fn a_density_past_the_rate_is_refused_and_one_at_the_rate_fills_every_frame() {
+    let rate = SampleRate::new(8_000.0).unwrap();
+    let length = VelvetLength::new(tutti_units::Seconds::new(0.05)).unwrap();
+    let density = |hz: f64| VelvetDensity::new(tutti_units::Hz::new(hz)).unwrap();
+    let make = |hz: f64| Decorrelator::<f64>::new(ChannelCount::MONO, rate, density(hz), length, 3);
+    assert_eq!(
+        make(10_000.0).unwrap_err(),
+        VelvetNoiseError::DensityPastRate {
+            density: density(10_000.0),
+            rate
+        }
+    );
+    let mut full = make(8_000.0).unwrap();
+    let x = impulse::<f64>(1_000);
+    let h = &run(&mut full, &x, 1, 1_000)[0];
+    // 0.05 s at 8 kHz: 400 frames, an impulse on each.
+    assert_eq!(h.iter().filter(|y| **y != 0.0).count(), 400);
 }

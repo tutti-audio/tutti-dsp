@@ -45,9 +45,9 @@ struct Channel<F> {
 /// let rate = SampleRate::HZ_48000;
 /// let mut decorrelator = Decorrelator::<f32>::new(
 ///     ChannelCount::STEREO,
+///     rate,
 ///     VelvetDensity::DEFAULT,
 ///     VelvetLength::DEFAULT,
-///     rate,
 ///     1,
 /// )
 /// .unwrap();
@@ -72,20 +72,28 @@ pub struct Decorrelator<F> {
 }
 
 impl<F: Float> Decorrelator<F> {
-    /// Creates a decorrelator of `width` channels.
+    /// Creates a decorrelator of `width` channels at sample rate `rate`.
     ///
-    /// Each channel gets its own velvet-noise filter of `length` at `density` impulses per second (for
-    /// sample rate `rate`); `seed` selects the random sequences, and the same seed gives the same
-    /// filters. Allocates, so call it when setting up and not from a real-time audio callback.
+    /// Each channel gets its own velvet-noise filter of `length` at `density` impulses per second;
+    /// `seed` selects the random sequences, and the same seed gives the same filters. Allocates, so call
+    /// it when setting up and not from a real-time audio callback.
+    ///
+    /// **The density is at most the rate.** A velvet sequence has one impulse in each period of
+    /// `rate / density` frames, so a density past the rate would put more than one impulse on a frame
+    /// and the constructor refuses it; a density equal to the rate puts an impulse on every frame, which
+    /// is a dense random-sign FIR and no longer sparse. [`VelvetDensity`] is at most 20 kHz, so the
+    /// limit is met at a rate under 20 kHz: at 8 kHz the densest decorrelator is 8,000 impulses a
+    /// second. A caller whose rate is not fixed keeps the density at or under the rate before it
+    /// builds the [`VelvetDensity`].
     ///
     /// # Errors
     ///
-    /// [`VelvetNoiseError::DensityPastRate`], as [`VelvetNoise::new`].
+    /// [`VelvetNoiseError::DensityPastRate`], as [`VelvetNoise::new`], when `density` is above `rate`.
     pub fn new(
         width: ChannelCount,
+        rate: SampleRate,
         density: VelvetDensity,
         length: VelvetLength,
-        rate: SampleRate,
         seed: u64,
     ) -> Result<Self, VelvetNoiseError> {
         let mut seeds = SplitMix64::seed_from_u64(seed);
