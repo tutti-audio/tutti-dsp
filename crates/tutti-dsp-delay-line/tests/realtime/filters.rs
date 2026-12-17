@@ -63,3 +63,30 @@ fn every_realization_runs_without_allocating() {
     let _ = echo_train(100, 0.5);
     assert!(sum.is_finite());
 }
+
+/// A Thiran all-pass ticks, processes a block with a NaN in it, is retargeted (the refusal too) and
+/// reset, at the longest order, without an allocation.
+#[test]
+fn a_thiran_all_pass_runs_without_allocating() {
+    use tutti_dsp_delay_line::{ThiranAllPass, ThiranOrder};
+    use tutti_units::SampleSpan;
+
+    let mut ap = ThiranAllPass::<f64>::new(
+        ThiranOrder::new(16).unwrap(),
+        SampleSpan::new(16.3).unwrap(),
+    )
+    .unwrap();
+    let mut block = [0.25f64; 64];
+    block[9] = f64::NAN;
+    let mut sum = 0.0;
+    assert_no_alloc(|| {
+        ap.process(&mut block);
+        sum += ap.tick(1.0);
+        for d in [15.0, 16.0, 17.5] {
+            let refused = ap.retarget(SampleSpan::new(d).unwrap()).is_err();
+            sum += f64::from(u8::from(refused)) + ap.coefficients()[0];
+        }
+        ap.reset();
+    });
+    assert!(ap.is_finite() && sum.is_finite());
+}

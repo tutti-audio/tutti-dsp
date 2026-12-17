@@ -15,6 +15,8 @@
 //!   fractional delay, as an [`InterpolationMode`] says (nearest, linear, cubic Hermite, or a
 //!   Lagrange polynomial of a [`LagrangeOrder`]). Delay 0 is the frame pushed last, and
 //!   its capacity is fixed when it is built.
+//! - [`ThiranAllPass`] is a fractional delay as an all-pass filter of a [`ThiranOrder`], flat in
+//!   group delay at DC; it is recursive, so it is for a delay that stays put and not a swept one.
 //! - [`CombFilter`] is a comb ([`CombForm`]) and [`AllPassFilter`] a Schroeder all-pass
 //!   ([`AllPassForm`]) on one line: the loop `v[n] = x[n] + g v[n - D]` that their outputs are read
 //!   from. Each takes its own coefficient (`retarget`), and the feedback comb's loop takes the
@@ -48,7 +50,7 @@
 //! reads its output before the push, the same frame, so its line has capacity `D - 1`. A feedback
 //! matrix or a filter in the loop is `loop_tap`, `push` and `read` composed by the caller. A
 //! waveguide's fine tuning is `AllPassFilter::new(AllPassForm::Lattice, NonZeroUsize::MIN, g)`
-//! in series with a whole delay: all-pass interpolation is stateful (it keeps the previous
+//! in series with a whole delay (or a [`ThiranAllPass`], which tunes at DC): all-pass interpolation is stateful (it keeps the previous
 //! output), so it is not a read mode of the `&self` [`DelayLine::read`], and PASP recommends it for
 //! a fixed tuning, not for modulation. [`DelayTime::frames`] is a ceiling that sizes a capacity,
 //! not a tuning. A wave injected at a point along a line is [`DelayLine::add`].
@@ -108,6 +110,7 @@ mod routing;
 mod sync;
 #[cfg(test)]
 mod testing;
+mod thiran;
 mod times;
 mod trip_gain;
 
@@ -124,6 +127,7 @@ pub use notes::{NoteTimes, NoteTimesError};
 pub use ring_out::{echo_train, echo_train_smooth, echo_train_spread};
 pub use routing::{FeedbackRouting, FeedbackRoutingError};
 pub use sync::DelaySync;
+pub use thiran::{ThiranAllPass, ThiranError, ThiranOrder};
 pub use times::{ChannelTimes, ChannelTimesError};
 pub use trip_gain::loop_gain;
 
