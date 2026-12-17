@@ -74,7 +74,7 @@ impl Default for LowestPitch {
 /// use tutti_units::{Hz, SampleRate, Seconds};
 ///
 /// let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-/// s.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Seconds::new(1.0) });
+/// s.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Seconds::new(1.0), ..KarplusStrongControls::DEFAULT });
 /// let t = s.tuning();
 /// assert_eq!(t.whole().get(), 46);
 /// assert_eq!(t.allpass_delay().get(), 1.5);
@@ -108,11 +108,12 @@ impl StringTuning {
     }
 
     /// Splits `period` frames into a whole delay that is a multiple of `step` (the rails of a
-    /// waveguide), the `fixed` delay of the loop's other parts and an all-pass of delay `d` in
-    /// `[1, 1 + step)`.
-    pub(crate) fn design(period: f64, fixed: f64, step: usize) -> Self {
+    /// waveguide), the `fixed` delay of the loop's other parts, the `taken` delay of the stages
+    /// that sit in the loop and an all-pass of delay `d` in `[1, 1 + step)`; `fixed` and `taken`
+    /// are phase delays at the fundamental `2 pi / period`.
+    pub(crate) fn design(period: f64, fixed: f64, step: usize, taken: f64) -> Self {
         let step_frames = step as f64;
-        let remaining = period - fixed;
+        let remaining = period - fixed - taken;
         let whole = step_frames * <f64 as Real>::floor((remaining - 1.0) / step_frames);
         let d = remaining - whole;
         let w = TAU / period;

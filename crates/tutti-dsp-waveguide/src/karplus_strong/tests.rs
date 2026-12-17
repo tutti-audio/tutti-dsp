@@ -1,5 +1,6 @@
 use super::*;
 use crate::testing::{cents, peak, ring_frames};
+use crate::tuning::{AVERAGE_DELAY, two_point_average};
 use core::f64::consts::TAU;
 use tutti_dsp_delay_line::AllPassForm;
 use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse, noise};
@@ -13,6 +14,7 @@ fn string_with(lowest: f64, frequency: f64, decay: f64, rate: f64) -> KarplusStr
     s.retarget(&KarplusStrongControls {
         frequency: Hz::new(frequency),
         decay: Seconds::new(decay),
+        ..KarplusStrongControls::DEFAULT
     });
     s
 }
@@ -376,6 +378,7 @@ fn a_loop_past_the_longest_line_saturates_to_it() {
     s.retarget(&KarplusStrongControls {
         frequency: Hz::new(1.0),
         decay: Seconds::new(1.0),
+        ..KarplusStrongControls::DEFAULT
     });
     let t = s.tuning();
     let total = t.whole().get() as f64 + AVERAGE_DELAY + t.allpass_delay().get();
@@ -406,6 +409,7 @@ fn the_tail_at_controls_is_the_tail_after_retargeting_to_them() {
             let c = KarplusStrongControls {
                 frequency: Hz::new(frequency),
                 decay: Seconds::new(decay),
+                ..KarplusStrongControls::DEFAULT
             };
             let other = string(330.0, 1.0, 48_000.0);
             let mut retargeted = other.clone();
@@ -434,6 +438,7 @@ fn asking_for_a_tail_at_controls_leaves_the_render_bit_identical() {
         let _ = asked.tail_at(&KarplusStrongControls {
             frequency: Hz::new(1_000.0),
             decay: Seconds::new(0.1),
+            ..KarplusStrongControls::DEFAULT
         });
         asked.process(part);
     }
@@ -469,4 +474,96 @@ fn a_pluck_while_ringing_adds_to_the_ringing() {
     let scale = sum.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     assert!(scale > 0.1, "{scale}");
     assert!(worst <= 1e-12 * scale, "{worst} vs {scale}");
+}
+
+/// The stretch moves the loop's loss: the resonance at the fundamental has the height
+/// `1 / (1 - rho |L(w0)|)` with `|L| = sqrt(1 - 2 S (1 - S) (1 - cos w0))`, to 1e-9 for every
+/// weight (the tuning absorbs the loss filter's phase delay `atan2(S sin w0, 1 - S + S cos w0) /
+/// w0`, so the loop is a whole turn at `w0`), so the fundamental falls 60 dB in
+/// `trip ln(1000) / -ln(rho |L|)` seconds.
+#[test]
+fn the_stretch_sets_the_fundamentals_gain_a_period_to_the_closed_form() {
+    for (f0, rate) in [(110.0, 48_000.0), (440.0, 48_000.0), (1_760.0, 44_100.0)] {
+        for weight in [0.5, 0.35, 0.2, 0.05, 0.0, 0.7, 0.95, 1.0] {
+            let mut s = string(f0, 0.5, rate);
+            s.retarget(&KarplusStrongControls {
+                frequency: Hz::new(f0),
+                decay: Seconds::new(0.5),
+                stretch: DecayStretch::new(weight).unwrap(),
+            });
+            let rho = s.loop_gain().get();
+            let w0 = TAU * f0 / rate;
+            let gain = (1.0 - 2.0 * weight * (1.0 - weight) * (1.0 - w0.cos())).sqrt();
+            let h = impulse_response(&mut s, ring_frames(rho * gain, rate / f0));
+            let want = 1.0 / (1.0 - rho * gain);
+            let got = dtft_magnitude(&h, w0);
+            assert!(
+                (got - want).abs() < 1e-9 * want,
+                "{f0} Hz at {rate}, S {weight}: {got} against {want}"
+            );
+            // The string still sounds the requested pitch.
+            let t = s.tuning();
+            let loss = -(weight * w0.sin()).atan2(1.0 - weight + weight * w0.cos());
+            let total = t.whole().get() as f64 - loss / w0 + t.allpass_delay().get();
+            assert!((total - rate / f0).abs() < 1e-9, "{f0} Hz, S {weight}");
+        }
+    }
+}
+
+/// Near zero frequency `1 - |L|` is `S (1 - S) w^2 / 2`, so against the average (`S = 1/2`) the
+/// fundamental's decay time beyond the loop gain's is `1 / (4 S (1 - S))` times as long: the loss
+/// `-ln |L|` of a period, read from the resonance height with `rho` taken out, falls by
+/// `4 S (1 - S)`, to the `w0^2` of the series.
+#[test]
+fn the_stretch_multiplies_the_low_frequency_decay_time_by_the_closed_form() {
+    let (f0, rate) = (55.0, 48_000.0);
+    let loss_per_period = |weight: f64| {
+        let mut s = string(f0, 20.0, rate);
+        s.retarget(&KarplusStrongControls {
+            frequency: Hz::new(f0),
+            decay: Seconds::new(20.0),
+            stretch: DecayStretch::new(weight).unwrap(),
+        });
+        let rho = s.loop_gain().get();
+        let w0 = TAU * f0 / rate;
+        let gain = (1.0 - 2.0 * weight * (1.0 - weight) * (1.0 - w0.cos())).sqrt();
+        let h = impulse_response(&mut s, ring_frames(rho * gain, rate / f0));
+        let height = dtft_magnitude(&h, w0);
+        // `-ln |L|`: the loss of the filter alone, the loop gain taken out.
+        -(1.0 - 1.0 / height).ln() + rho.ln()
+    };
+    let average = loss_per_period(0.5);
+    for weight in [0.4, 0.25, 0.1] {
+        let stretched = loss_per_period(weight);
+        let want_decay_ratio = 1.0 / (4.0 * weight * (1.0 - weight));
+        let got = average / stretched;
+        assert!(
+            (got / want_decay_ratio - 1.0).abs() < 2e-3,
+            "S {weight}: decay time x{got}, closed form x{want_decay_ratio}"
+        );
+    }
+}
+
+/// Every weight keeps the pitch: the spectral peak is where the average puts it, to the pole's
+/// shift, as `the_pitch_is_the_requested_frequency_to_the_poles_shift` bounds it.
+#[test]
+fn a_stretched_string_keeps_its_pitch() {
+    for weight in [0.5, 0.2, 0.05, 0.8] {
+        let (f0, rate) = (440.0, 48_000.0);
+        let mut s = string(f0, 0.5, rate);
+        s.retarget(&KarplusStrongControls {
+            frequency: Hz::new(f0),
+            decay: Seconds::new(0.5),
+            stretch: DecayStretch::new(weight).unwrap(),
+        });
+        let rho = s.loop_gain().get();
+        let h = impulse_response(&mut s, ring_frames(rho, rate / f0));
+        let w0 = TAU * f0 / rate;
+        let got = peak(&h, 0.98 * w0, 1.02 * w0);
+        assert!(
+            cents(got, w0).abs() < 0.2,
+            "S {weight}: {} cents",
+            cents(got, w0)
+        );
+    }
 }

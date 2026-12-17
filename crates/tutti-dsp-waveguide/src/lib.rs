@@ -7,7 +7,8 @@
 //! all-pass. *T60* is the time for a level to fall by 60 dB, and `fs` the sample rate.
 //!
 //! - [`KarplusStrong`] is the plucked string of Karplus and Strong (1983): one delay loop with a
-//!   two-point-average loss filter, excited by the signal summed into it.
+//!   two-point-average loss filter, excited by the signal summed into it. [`DecayStretch`] weights
+//!   that filter to stretch the decay of the upper partials.
 //! - [`WaveguideString`] is a string as two traveling waves between two reflecting ends, excited
 //!   and read at a position along it.
 //! - [`LowestPitch`] sizes the lines of either, and [`StringTuning`] is how a loop of one period is
@@ -46,6 +47,7 @@
 //! string.retarget(&KarplusStrongControls {
 //!     frequency: Hz::new(220.0),
 //!     decay: Seconds::new(2.0),
+//!     ..KarplusStrongControls::DEFAULT
 //! });
 //! let mut block = vec![0.0f32; 4_800];
 //! for (i, x) in block.iter_mut().take(218).enumerate() {
@@ -61,12 +63,14 @@
 extern crate alloc;
 
 mod karplus_strong;
+mod stretch;
 #[cfg(test)]
 mod testing;
 mod tuning;
 mod waveguide_string;
 
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
+pub use stretch::DecayStretch;
 pub use tuning::{LowestPitch, StringTuning};
 pub use waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 

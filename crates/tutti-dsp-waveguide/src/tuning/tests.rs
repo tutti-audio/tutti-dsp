@@ -62,7 +62,7 @@ fn the_tuning_closes_the_loop_to_the_period_at_the_fundamental() {
         let mut period = shortest;
         while period < 120_000.0 {
             for fixed in [AVERAGE_DELAY, 1.0] {
-                let tuning = StringTuning::design(period, fixed, step);
+                let tuning = StringTuning::design(period, fixed, step, 0.0);
                 let whole = tuning.whole().get();
                 let d = tuning.allpass_delay().get();
                 let g = tuning.coefficient().get();
@@ -91,7 +91,7 @@ fn the_tuning_closes_the_loop_to_the_period_at_the_fundamental() {
 #[test]
 fn the_delay_filter_all_pass_has_the_designed_phase_delay_at_the_fundamental() {
     for period in [6.0, 7.3, 11.9, 48.0, 218.18, 1_000.7] {
-        let tuning = StringTuning::design(period, AVERAGE_DELAY, 1);
+        let tuning = StringTuning::design(period, AVERAGE_DELAY, 1, 0.0);
         let mut filter = AllPassFilter::<f64>::new(
             AllPassForm::Lattice,
             NonZeroUsize::MIN,

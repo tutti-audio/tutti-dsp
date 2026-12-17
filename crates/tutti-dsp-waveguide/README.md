@@ -15,6 +15,7 @@ let mut string = KarplusStrong::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_
 string.retarget(&KarplusStrongControls {
     frequency: Hz::new(220.0),
     decay: Seconds::new(2.0),
+    ..KarplusStrongControls::DEFAULT
 });
 // A short burst plucks it; the rest of the block is its ring.
 let mut block = vec![0.0f32; 4_800];

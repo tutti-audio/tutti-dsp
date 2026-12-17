@@ -150,7 +150,7 @@ impl<F: Real> WaveguideString<F> {
     #[must_use]
     pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
         let longest = period(Hz::ZERO, lowest, rate, Self::RAILS);
-        let tuning = StringTuning::design(longest, ENDS_DELAY, Self::RAILS);
+        let tuning = StringTuning::design(longest, ENDS_DELAY, Self::RAILS, 0.0);
         let rail = tuning.whole().get() / Self::RAILS;
         let mut string = Self {
             rate,
@@ -210,7 +210,7 @@ impl<F: Real> WaveguideString<F> {
     pub fn retarget(&mut self, controls: &WaveguideControls) {
         let (period, rho) = self.loop_of(controls);
         self.period = period;
-        self.tuning = StringTuning::design(self.period, ENDS_DELAY, Self::RAILS);
+        self.tuning = StringTuning::design(self.period, ENDS_DELAY, Self::RAILS, 0.0);
         self.rail = self.tuning.whole().get() / Self::RAILS;
         self.tap = ReadPosition::from_samples(Samples::new(self.rail));
         self.allpass.retarget(self.tuning.coefficient());

@@ -1,5 +1,6 @@
 //! [`KarplusStrong`]: a plucked string as a delay loop with a two-point-average loss filter.
 
+use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{
@@ -10,7 +11,8 @@ use tutti_units::{
     AllPassCoefficient, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples, Seconds, Tail,
 };
 
-use crate::tuning::{AVERAGE_DELAY, LowestPitch, StringTuning, period, two_point_average};
+use crate::stretch::DecayStretch;
+use crate::tuning::{LowestPitch, StringTuning, period};
 
 /// The pitch and decay time of a [`KarplusStrong`] string.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +24,9 @@ pub struct KarplusStrongControls {
     /// The time for the ring to fall by 60 dB (the T60 decay time), not counting the extra damping of
     /// the loss filter. A value that is not above zero gives a string that does not ring.
     pub decay: Seconds,
+    /// The weight of the loss filter, which sets how fast the upper partials die against the
+    /// fundamental ([`DecayStretch`]).
+    pub stretch: DecayStretch,
 }
 
 impl KarplusStrongControls {
@@ -29,6 +34,7 @@ impl KarplusStrongControls {
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(220.0),
         decay: Seconds::new(2.0),
+        stretch: DecayStretch::AVERAGE,
     };
 }
 
@@ -46,14 +52,16 @@ impl Default for KarplusStrongControls {
 ///
 /// `x` is the excitation, summed into the loop (a burst of noise is the plucked string of the
 /// original, which filled the delay with it), and `y` is the output. The loop is a delay line of
-/// `N` whole frames, the loss filter `L(z) = (1 + z^-1) / 2` (the two-point average, magnitude
-/// `cos(w / 2)` and a delay of half a frame at every frequency), a first-order all-pass `A(z)`
-/// that supplies the fraction of a frame ([`StringTuning`]) and the gain `rho`. The loop is
-/// `P = N + 1/2 + d` frames long, `d` the all-pass's phase delay at the fundamental, so the string
-/// sounds `fs / P` exactly. Each period the fundamental keeps `rho cos(w0 / 2)`, and harmonic `k`
-/// keeps `rho cos(pi k f0 / fs)`: the upper partials die sooner and the tone darkens as it rings.
-/// The resonance of harmonic `k` has the height `1 / (1 - rho cos(pi k f0 / fs))` when the loop is
-/// a whole number of periods at it, as the fundamental always is.
+/// `N` whole frames, the loss filter `L(z) = (1 - S) + S z^-1` ([`DecayStretch`]; at the default
+/// `S = 1/2` the two-point average `(1 + z^-1) / 2`, magnitude `cos(w / 2)` and a delay of half a
+/// frame at every frequency), a first-order all-pass `A(z)` that supplies the fraction of a frame
+/// ([`StringTuning`]) and the gain `rho`. The loop is `P = N + l + d` frames long, `l` the loss
+/// filter's phase delay and `d` the all-pass's, both at the fundamental, so the string sounds
+/// `fs / P` exactly. Each period the fundamental keeps `rho |L(w0)|`, and harmonic `k` keeps
+/// `rho |L(k w0)|` (`rho cos(pi k f0 / fs)` for the average): the upper partials die sooner and
+/// the tone darkens as it rings. The resonance of harmonic `k` has the height
+/// `1 / (1 - rho |L(k w0)|)` when the loop is a whole number of periods at it, as the fundamental
+/// always is.
 ///
 /// A control that moves the pitch tunes the loop at once: the line's length jumps and its content
 /// is kept, so a sweep is not click-free. A NaN or an infinity that enters the loop is carried
@@ -73,7 +81,7 @@ impl Default for KarplusStrongControls {
 /// use tutti_units::{Hz, SampleRate, Seconds};
 ///
 /// let mut string = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-/// string.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Seconds::new(1.0) });
+/// string.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Seconds::new(1.0), ..KarplusStrongControls::DEFAULT });
 /// let mut y = vec![0.0; 200];
 /// y[0] = 1.0;
 /// string.process(&mut y);
@@ -87,6 +95,7 @@ pub struct KarplusStrong<F> {
     lowest: LowestPitch,
     line: DelayLine<F>,
     loss: FirstOrder<F>,
+    stretch: DecayStretch,
     loss_state: FirstOrderState<F>,
     allpass: AllPassFilter<F>,
     tuning: StringTuning,
@@ -108,19 +117,26 @@ impl<F: Real> KarplusStrong<F> {
     #[must_use]
     pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
         let longest = period(Hz::ZERO, lowest, rate, Self::SHORTEST_STEP);
-        let capacity = StringTuning::design(longest, AVERAGE_DELAY, Self::SHORTEST_STEP).whole();
+        // The longest whole delay is that of a loss filter with no delay.
+        let capacity = StringTuning::design(longest, 0.0, Self::SHORTEST_STEP, 0.0).whole();
         let mut string = Self {
             rate,
             lowest,
             line: DelayLine::new(Samples::new(capacity.get())),
-            loss: two_point_average(),
+            loss: DecayStretch::AVERAGE.filter(),
+            stretch: DecayStretch::AVERAGE,
             loss_state: FirstOrderState::default(),
             allpass: AllPassFilter::new(
                 AllPassForm::Lattice,
                 NonZeroUsize::MIN,
                 AllPassCoefficient::NEUTRAL,
             ),
-            tuning: StringTuning::design(longest, AVERAGE_DELAY, Self::SHORTEST_STEP),
+            tuning: StringTuning::design(
+                longest,
+                DecayStretch::AVERAGE.phase_delay(TAU / longest),
+                Self::SHORTEST_STEP,
+                0.0,
+            ),
             tap: ReadPosition::from_samples(Samples::new(1)),
             period: longest,
             rho: PerTripDecay::SILENT,
@@ -155,7 +171,14 @@ impl<F: Real> KarplusStrong<F> {
     pub fn retarget(&mut self, controls: &KarplusStrongControls) {
         let (period, rho) = self.loop_of(controls);
         self.period = period;
-        self.tuning = StringTuning::design(self.period, AVERAGE_DELAY, Self::SHORTEST_STEP);
+        self.stretch = controls.stretch;
+        self.loss = self.stretch.filter();
+        self.tuning = StringTuning::design(
+            self.period,
+            self.stretch.phase_delay(TAU / self.period),
+            Self::SHORTEST_STEP,
+            0.0,
+        );
         self.allpass.retarget(self.tuning.coefficient());
         self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
         self.rho = rho;
@@ -236,7 +259,7 @@ impl<F: Real> KarplusStrong<F> {
     /// use tutti_units::{Hz, SampleRate, Seconds};
     ///
     /// let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-    /// let long = KarplusStrongControls { frequency: Hz::new(220.0), decay: Seconds::new(5.0) };
+    /// let long = KarplusStrongControls { frequency: Hz::new(220.0), decay: Seconds::new(5.0), ..KarplusStrongControls::DEFAULT };
     /// let asked = s.tail_at(&long);
     /// s.retarget(&long);
     /// assert_eq!(s.tail(), asked);
