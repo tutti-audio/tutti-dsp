@@ -31,6 +31,16 @@
     doc = "  `Correlator` is the circular cross-correlation of two"
 )]
 //!   signals through the FFT.
+//! - **Cepstrum** (the `fft` feature):
+#![cfg_attr(
+    feature = "fft",
+    doc = "  [`Cepstrum`] is the real and the complex cepstrum of a signal, the inverse transform of"
+)]
+#![cfg_attr(
+    not(feature = "fft"),
+    doc = "  `Cepstrum` is the real and the complex cepstrum of a signal, the inverse transform of"
+)]
+//!   its log spectrum (Oppenheim and Schafer).
 //! - **Levels and bands**: [`rms`] is a block's root-mean-square level; [`log_band_edges`] and
 //!   [`octave_band_edges`] are the edges of bands on a logarithmic frequency axis.
 //!
@@ -63,6 +73,8 @@ extern crate alloc;
 mod bands;
 mod beat;
 #[cfg(feature = "fft")]
+mod cepstrum;
+#[cfg(feature = "fft")]
 mod correlator;
 mod dct;
 mod level;
@@ -76,6 +88,8 @@ mod viterbi;
 
 pub use bands::{BandEdgesError, MAX_BANDS, log_band_edges, octave_band_edges};
 pub use beat::{BeatError, track_beat_frames};
+#[cfg(feature = "fft")]
+pub use cepstrum::{Cepstrum, CepstrumError};
 #[cfg(feature = "fft")]
 pub use correlator::{Correlator, CorrelatorError};
 pub use dct::{Dct2, Dct2Error};
