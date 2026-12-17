@@ -1,10 +1,14 @@
-//! The early reflections and the decorrelator process, with a NaN among their input, and reset
-//! without allocating.
+//! The early reflections, the nested all-pass and the decorrelator process, with a NaN among their input,
+//! and reset without allocating.
 
 use assert_no_alloc::assert_no_alloc;
+use core::num::NonZeroUsize;
 use tutti_buffers::{Block, ChannelCount, ChannelIndex, Planes, PlanesMut};
-use tutti_dsp_reverb::{Decorrelator, EarlyReflections, Tap, VelvetDensity, VelvetLength};
-use tutti_units::{Gain, SampleRate, SampleSpan};
+
+use tutti_dsp_reverb::{
+    AllPass, Decorrelator, EarlyReflections, NestedAllPass, Tap, VelvetDensity, VelvetLength,
+};
+use tutti_units::{AllPassCoefficient, Gain, SampleRate, SampleSpan};
 
 const FRAMES: usize = 200;
 
@@ -57,5 +61,23 @@ fn the_decorrelator_processes_without_allocating() {
             let _ = (d.tail(), d.latency());
         }
         d.reset();
+    });
+}
+
+#[test]
+fn the_nested_all_pass_processes_without_allocating() {
+    let level = |delay: usize, gain: f64| AllPass {
+        delay: NonZeroUsize::new(delay).unwrap(),
+        gain: AllPassCoefficient::new(gain).unwrap(),
+    };
+    let mut nest = NestedAllPass::<f32>::new(level(113, 0.6), &[level(41, -0.5), level(7, 0.3)]);
+    let mut block = [0.25f32; FRAMES];
+    block[77] = f32::NAN;
+    assert_no_alloc(|| {
+        for _ in 0..50 {
+            nest.process(&mut block);
+            let _ = (nest.tail(), nest.is_finite());
+        }
+        nest.reset();
     });
 }

@@ -19,6 +19,8 @@
 //! - [`Freeverb`] (eight damped feedback combs and four all-passes a channel), [`FdnReverb`] (a
 //!   feedback delay network of any number of lines through a [`Matrix`]), [`PlateReverb`] (Dattorro's
 //!   figure-eight tank) and [`SpringReverb`] (a dispersive loop) process a [`Block`](tutti_buffers::Block).
+//! - [`NestedAllPass`] is a diffuser: an all-pass whose delay holds another all-pass, of unit magnitude at
+//!   every frequency.
 //! - [`EarlyReflections`] is a tapped delay line; [`ShoeboxRoom`] makes the taps of a rectangular room
 //!   by the image-source method. [`VelvetNoise`] is a sparse sequence and [`Decorrelator`] a velvet
 //!   filter on each channel.
@@ -105,6 +107,7 @@ mod fdn_reverb;
 mod freeverb;
 mod matrix;
 mod max_decay;
+mod nested_all_pass;
 mod network;
 mod plate_reverb;
 mod shoebox;
@@ -118,6 +121,7 @@ pub use fdn_reverb::{FdnControlError, FdnControls, FdnError, FdnLayout, FdnRever
 pub use freeverb::{Freeverb, FreeverbControls};
 pub use matrix::{Circulant, Dense, Matrix, MatrixError, Reflection};
 pub use max_decay::MaxDecay;
+pub use nested_all_pass::NestedAllPass;
 pub use network::{AllPass, Fdn, Line, Network, Stage, Tap};
 pub use plate_reverb::{PlateControls, PlateError, PlateLayout, PlateReverb};
 pub use shoebox::{Axis, Position, ReflectionOrder, ShoeboxError, ShoeboxRoom, Wall};
