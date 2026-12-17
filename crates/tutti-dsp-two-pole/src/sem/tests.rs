@@ -1,0 +1,314 @@
+use num_complex::Complex64;
+use tutti_buffers::ChannelCount;
+use tutti_dsp_fixtures::{assert_tail_covers, dtft, impulse, noise, radau5_step, render, sine};
+use tutti_dsp_section::Filter;
+use tutti_units::{Samples, Tail};
+
+use super::*;
+use crate::testing::{RATE, analog_s, crossing_frequency, impulse_response, magnitude};
+
+fn controls(
+    output: SemOutput,
+    cutoff: f64,
+    resonance: f64,
+    saturation: SemSaturation,
+) -> SemControls {
+    SemControls {
+        output,
+        cutoff: Hz::new(cutoff),
+        resonance: Resonance::new(resonance).unwrap(),
+        drive: Drive::UNITY,
+        saturation,
+    }
+}
+
+fn set(
+    output: SemOutput,
+    cutoff: f64,
+    resonance: f64,
+    saturation: SemSaturation,
+) -> SemCoefficients<f64> {
+    SemCoefficients::new(&controls(output, cutoff, resonance, saturation), RATE).unwrap()
+}
+
+fn morph(m: f64) -> SemOutput {
+    SemOutput::Morph(Mix::new(m).unwrap())
+}
+
+/// The analog response of an output (section 4.1 for the low-pass `1 / D` and the high-pass `s^2 / D`, `D =
+/// s^2 + 2 R s + 1`, `R = 1 - resonance`; the normalized band-pass `2 R s / D`; the morph's weights
+/// `min(1, 2 (1 - m))` of the low-pass and `min(1, 2 m)` of the high-pass), times `drive`.
+fn analog(output: SemOutput, cutoff: f64, resonance: f64, drive: f64, f: f64) -> Complex64 {
+    let s = analog_s(cutoff, f);
+    let r = 1.0 - resonance;
+    let den = s * s + 2.0 * r * s + 1.0;
+    let h = match output {
+        SemOutput::Morph(m) => {
+            let m = m.get();
+            ((2.0 * (1.0 - m)).min(1.0) + (2.0 * m).min(1.0) * s * s) / den
+        }
+        SemOutput::BandPass => 2.0 * r * s / den,
+    };
+    h * drive
+}
+
+/// **The linear render is the analog state-variable filter under the prewarped bilinear transform.** The DTFT
+/// of the rendered impulse response is the analog response to 1e-9 of its size for the low-pass (morph 0),
+/// a morph of 0.25, the notch (0.5), the high-pass (1) and the normalized band-pass, at cutoffs from 500 Hz to
+/// 12 kHz, resonances 0 to 0.9 and six frequencies from 37 Hz to 23 kHz, with a drive of 1.7.
+#[test]
+fn the_linear_response_is_the_analog_transfer_function() {
+    let outputs = [
+        morph(0.0),
+        morph(0.25),
+        morph(0.5),
+        morph(1.0),
+        SemOutput::BandPass,
+    ];
+    for output in outputs {
+        for cutoff in [500.0, 3_000.0, 12_000.0] {
+            for resonance in [0.0, 0.4, 0.9] {
+                let mut c = set(output, cutoff, resonance, SemSaturation::Linear);
+                c.drive = 1.7;
+                let h = impulse_response(c, 80_000);
+                for f in [37.0, 400.0, 1_800.0, 6_000.0, 15_000.0, 23_000.0] {
+                    let w = std::f64::consts::TAU * f / RATE.get();
+                    let (re, im) = dtft(&h, w);
+                    let want = analog(output, cutoff, resonance, 1.7, f);
+                    let err = magnitude(Complex64::new(re, im) - want);
+                    assert!(
+                        err <= 1e-9 * magnitude(want).max(1.0),
+                        "{output:?} fc {cutoff} res {resonance} at {f}: {err:e} off {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The notch of the morph at 1/2 is a zero at the cutoff: the response there is under 1e-9 at any resonance.
+#[test]
+fn the_notch_is_a_zero_at_the_cutoff() {
+    for resonance in [0.0, 0.5, 0.9] {
+        let h = impulse_response(
+            set(morph(0.5), 2_000.0, resonance, SemSaturation::Linear),
+            80_000,
+        );
+        let (re, im) = dtft(&h, std::f64::consts::TAU * 2_000.0 / RATE.get());
+        assert!(re.hypot(im) < 1e-9, "res {resonance}: {re} {im}");
+    }
+}
+
+/// The three outputs add to the input in both models: with the weights of the low-pass, the high-pass and
+/// the normalized band-pass all one the output is the input, to 1e-12, through the antisaturator too
+/// (`y_HP + y_BP1 + y_LP = x`, section 6.11).
+#[test]
+fn the_three_outputs_add_to_the_input() {
+    let x: Vec<f64> = noise(4_000, 3).iter().map(|v| 5.0 * v).collect();
+    for saturation in [SemSaturation::Linear, SemSaturation::Sinh] {
+        let mut c = set(morph(0.0), 1_500.0, 0.8, saturation);
+        (c.low, c.high, c.band) = (1.0, 1.0, 1.0);
+        let mut state = SemState::default();
+        for &v in &x {
+            let y = c.tick(&mut state, v);
+            assert!(
+                (y - v).abs() < 1e-12 * v.abs().max(1.0),
+                "{saturation:?}: {y} {v}"
+            );
+        }
+    }
+}
+
+/// **Resonance self-oscillates at `R = 0`, at the cutoff.** At a resonance of 1 the poles are on the unit
+/// circle to 1e-12 and the linear impulse response does not decay (the energy of the last second is the
+/// one before's to 1e-3) and rings at the cutoff to 1e-4; at 0.99 the poles are inside.
+#[test]
+fn it_self_oscillates_at_a_resonance_of_one() {
+    let cutoff = 1_000.0;
+    let c = set(morph(0.0), cutoff, 1.0, SemSaturation::Linear);
+    for p in c.poles() {
+        assert!((magnitude(p) - 1.0).abs() < 1e-12, "{p}");
+    }
+    let h = impulse_response(c, 192_000);
+    let energy = |from: usize| h[from..from + 48_000].iter().map(|v| v * v).sum::<f64>();
+    assert!((energy(144_000) / energy(96_000) - 1.0).abs() < 1e-3);
+    let f = crossing_frequency(&h[96_000..]);
+    assert!((f / cutoff - 1.0).abs() < 1e-4, "{f} Hz");
+    assert!(set(morph(0.0), cutoff, 0.99, SemSaturation::Linear).spectral_radius() < 1.0);
+}
+
+/// **The antisaturator keeps the filter bounded where the linear one explodes.** With a damping of -0.3
+/// (the analog filter's poles in the right half-plane, `R < 0`: past the self-oscillation point) a kick
+/// grows without bound in the linear model (over 1e6 within 20 000 frames) and stays under 50 with the
+/// `sinh` in the damping path (section 6.11: the damping grows exponentially with the band-pass state).
+#[test]
+fn the_antisaturator_bounds_a_filter_past_self_oscillation() {
+    let run = |saturation| {
+        let mut c = set(morph(0.0), 1_000.0, 1.0, saturation);
+        c.damping = -0.3;
+        let mut state = SemState::default();
+        let mut peak = 0.0f64;
+        for n in 0..20_000 {
+            let y = c.tick(&mut state, if n == 0 { 1.0 } else { 0.0 });
+            peak = peak.max(y.abs());
+        }
+        peak
+    };
+    assert!(run(SemSaturation::Linear) > 1e6);
+    let bounded = run(SemSaturation::Sinh);
+    assert!(bounded < 50.0 && bounded > 0.5, "{bounded}");
+}
+
+/// The saturated model is the linear one for a small signal: a sine of amplitude `1e-4` through the
+/// `sinh` damping (`sinh x = x + x^3 / 6`) agrees with the linear model to a relative `1e-6`.
+#[test]
+fn the_saturated_model_is_linear_for_a_small_signal() {
+    let x: Vec<f64> = sine(4_800, Hz::new(300.0), RATE)
+        .iter()
+        .map(|v| 1e-4 * v)
+        .collect();
+    for output in [morph(0.0), morph(0.5), morph(1.0), SemOutput::BandPass] {
+        for resonance in [0.0, 0.6, 0.95] {
+            let linear = set(output, 800.0, resonance, SemSaturation::Linear);
+            let hot = set(output, 800.0, resonance, SemSaturation::Sinh);
+            let (mut a, mut b) = (SemState::default(), SemState::default());
+            for &v in &x {
+                let (ya, yb) = (linear.tick(&mut a, v), hot.tick(&mut b, v));
+                assert!(
+                    (ya - yb).abs() <= 1e-6 * ya.abs().max(1e-4),
+                    "{output:?} res {resonance}: {ya} {yb}"
+                );
+            }
+        }
+    }
+}
+
+/// **A hot signal matches the continuous state-variable filter's differential equation.** The filter
+/// with the antisaturated damping, `y_B' = w y_H`, `y_L' = w y_B`, `y_H = x - 2 ((R - 1) y_B + sinh y_B) -
+/// y_L`, driven by a sine of amplitude 4 at 250 Hz, `fc = 300 Hz`, `R = 0.2`, integrated by Radau IIA
+/// at 64 times the rate, against the discrete low-pass at the audio rate: the trapezoid's error is
+/// `O((w h)^2)`, `w h = 0.039`, so the two agree to 2e-3 of the peak over 480 frames. A model without the `sinh`, with
+/// its slope or with `R` for `R - 1` is off by tenths.
+#[test]
+fn a_hot_sine_matches_the_continuous_ode() {
+    let (fc, resonance, amplitude, f) = (300.0, 0.8, 4.0, 250.0);
+    let (w, r) = (std::f64::consts::TAU * fc, 1.0 - resonance);
+    let x = |t: f64| amplitude * (std::f64::consts::TAU * f * t).sin();
+    let rhs = |t: f64, z: &[f64; 2]| -> [f64; 2] {
+        let damp = 2.0 * ((r - 1.0) * z[0] + z[0].sinh());
+        [w * (x(t) - damp - z[1]), w * z[0]]
+    };
+    let jac = |_t: f64, z: &[f64; 2]| -> [[f64; 2]; 2] {
+        let d = 2.0 * ((r - 1.0) + z[0].cosh());
+        [[-w * d, -w], [w, 0.0]]
+    };
+    let c = set(morph(0.0), fc, resonance, SemSaturation::Sinh);
+    let (n, h, substeps) = (480usize, 1.0 / RATE.get(), 64);
+    let mut state = SemState::default();
+    let got: Vec<f64> = (0..n)
+        .map(|i| c.tick(&mut state, x(i as f64 * h)))
+        .collect();
+    let mut z = [0.0f64; 2];
+    let mut want = Vec::new();
+    for i in 0..n {
+        for m in 0..substeps {
+            let t = i as f64 * h + f64::from(m) * h / f64::from(substeps);
+            z = radau5_step(&rhs, &jac, t, &z, h / f64::from(substeps));
+        }
+        want.push(z[1]);
+    }
+    let peak = want.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+    assert!(peak > 0.5, "the output sounds: {peak}");
+    let worst = (1..n)
+        .map(|i| (got[i] - want[i - 1]).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 2e-3 * peak, "worst {worst:e} of a peak {peak}");
+}
+
+/// Six Newton steps leave the antisaturated loop converged: hot noise through six steps is that through
+/// twenty to 1e-9.
+#[test]
+fn six_newton_steps_converge() {
+    let c = set(morph(0.0), 3_000.0, 0.95, SemSaturation::Sinh);
+    let x: Vec<f64> = noise(4_000, 21).iter().map(|v| 4.0 * v).collect();
+    let (mut a, mut b) = (SemState::default(), SemState::default());
+    for &v in &x {
+        let ya = c.tick(&mut a, v);
+        let y_bp = c.band_pass::<20>(&b.0, v);
+        let y_lp = c.g * y_bp + b.0[1];
+        b.0[0] = y_bp + y_bp - b.0[0];
+        b.0[1] = y_lp + y_lp - b.0[1];
+        assert!((ya - y_lp).abs() < 1e-9, "{ya} {y_lp}");
+    }
+}
+
+/// The identity set returns its input.
+#[test]
+fn the_identity_passes_its_input() {
+    let mut state = SemState::<f64>::default();
+    for x in noise(64, 4) {
+        assert_eq!(
+            <SemCoefficients<f64> as Section>::IDENTITY.tick(&mut state, x),
+            x
+        );
+    }
+}
+
+/// A resonance of 1 has an unbounded tail and a lower one a finite tail that covers the ring-out; a cutoff
+/// outside (0, Nyquist) is refused by name.
+#[test]
+fn the_tail_covers_the_ring_out_and_a_bad_cutoff_is_refused() {
+    let unbounded = set(morph(0.0), 800.0, 1.0, SemSaturation::Linear);
+    assert_eq!(Section::tail(&unbounded, Db::new(-60.0)), Tail::Unbounded);
+    let c = SemCoefficients::<f32>::new(
+        &controls(SemOutput::BandPass, 900.0, 0.6, SemSaturation::Linear),
+        RATE,
+    )
+    .unwrap();
+    let Tail::Finite(frames) = Section::tail(&c, tutti_dsp_lti::TAIL_FLOOR) else {
+        panic!("finite")
+    };
+    let mut filter = Filter::new(ChannelCount::MONO, c, Samples::new(1));
+    filter.jump_to_target();
+    let out = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &impulse::<f32>(120_000),
+        4_096,
+        |_, b| filter.process(b).unwrap(),
+    );
+    assert_tail_covers("sem", 1, frames.get(), tutti_dsp_lti::TAIL_FLOOR, &[&out]);
+    for cutoff in [0.0, -1.0, 24_000.0, f64::NAN] {
+        assert!(
+            SemCoefficients::<f64>::new(
+                &controls(morph(0.0), cutoff, 0.5, SemSaturation::Linear),
+                RATE
+            )
+            .is_err()
+        );
+    }
+}
+
+/// A NaN in the input reaches the output and the state, and a `Filter` resets the channel after the
+/// block: the next block is the response of a fresh filter.
+#[test]
+fn a_non_finite_input_is_reset_after_its_block() {
+    for saturation in [SemSaturation::Linear, SemSaturation::Sinh] {
+        let c = SemCoefficients::<f64>::new(&controls(morph(0.3), 700.0, 0.5, saturation), RATE)
+            .unwrap();
+        let run = |filter: &mut Filter<SemCoefficients<f64>>, x: &[f64]| {
+            render(ChannelCount::MONO, ChannelCount::MONO, x, 512, |_, b| {
+                filter.process(b).unwrap();
+            })
+        };
+        let mut filter = Filter::new(ChannelCount::MONO, c, Samples::new(1));
+        filter.jump_to_target();
+        let mut x = noise(512, 6);
+        x[100] = f64::NAN;
+        assert!(run(&mut filter, &x).iter().any(|v| v.is_nan()));
+        let after = noise(512, 7);
+        let mut fresh = Filter::new(ChannelCount::MONO, c, Samples::new(1));
+        fresh.jump_to_target();
+        assert_eq!(run(&mut filter, &after), run(&mut fresh, &after));
+    }
+}

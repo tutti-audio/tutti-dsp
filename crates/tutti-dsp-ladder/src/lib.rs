@@ -20,6 +20,12 @@
 //! [`PerStage`](LadderSaturation::PerStage) a `tanh` at every stage, the implicit loop solved by
 //! `tutti-dsp-nonlinear`'s capped Newton iteration.
 //!
+//! [`DiodeLadderCoefficients`] is the diode ladder (section 5.10, "Diode ladder"): four one-pole
+//! elements with interleaved feedforward and feedback connections in the same loop, a transfer function
+//! `1 / (8 (1 + s)^4 - 8 (1 + s)^2 + 1 + k)` that self-oscillates at `k = 17`, and a `tanh` model
+//! (sections 6.9 and 6.10) whose four-dimensional zero-delay equation is solved by Newton steps. It is a
+//! [`Section`](tutti_dsp_section::Section), run over a block by a [`Filter`](tutti_dsp_section::Filter).
+//!
 //! A [`Ladder`] renders the same bits however the stream is cut into blocks, resets a channel whose
 //! state a NaN or an infinity has reached, and allocates nothing after it is built. An `f32`
 //! ladder settles in a subnormal limit cycle and relies on the caller's flush-to-zero (the
@@ -54,12 +60,14 @@ extern crate alloc;
 
 mod coefficients;
 mod controls;
+mod diode;
 mod ladder;
 #[cfg(test)]
 mod testing;
 
 pub use coefficients::{LadderCoefficients, LadderState};
 pub use controls::{LadderControls, LadderSaturation, LadderType};
+pub use diode::{DiodeLadderCoefficients, DiodeLadderControls, DiodeLadderState, DiodeSaturation};
 pub use ladder::Ladder;
 
 // The README's examples are compiled as tests.

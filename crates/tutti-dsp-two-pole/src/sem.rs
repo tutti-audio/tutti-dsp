@@ -1,0 +1,322 @@
+//! [`SemCoefficients`]: a state-variable filter with an antisaturator in its damping and a multimode
+//! morph (Zavalishin, *The Art of VA Filter Design*, chapter 4 and section 6.11, "Antisaturation in SVF").
+
+use num_complex::Complex64;
+use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_nonlinear::newton;
+use tutti_dsp_section::{DesignError, Section, prewarp, ring_out};
+use tutti_units::{Db, Drive, Hz, Mix, Real, Resonance, SampleRate, Tail};
+
+/// The Newton steps of the antisaturated loop: six, from the closed-form solution of the linear loop (the
+/// `sinh` is stiff: four leave a few parts in 1e9 at a hot input).
+const NEWTON_STEPS: usize = 6;
+
+/// Which output of the state-variable filter is taken.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum SemOutput {
+    /// The morph from low-pass through notch to high-pass: `0` is the low-pass `1 / D`, `1/2` the notch
+    /// `(s^2 + 1) / D` (the low-pass and the high-pass added: the input less the band-pass) and `1` the
+    /// high-pass `s^2 / D`, with `D = s^2 + 2 R s + 1`; between them the low-pass fades out as the
+    /// notch is reached (its weight `2 (1 - m)`, at most one) and the high-pass fades in (`2 m`).
+    Morph(Mix),
+    /// The normalized band-pass `2 R s / D`, of unit gain at the cutoff whatever the resonance (the
+    /// book's `y_BP1`).
+    BandPass,
+}
+
+/// Where the state-variable filter saturates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SemSaturation {
+    /// No antisaturator: the loop is solved in closed form. At a resonance of 1 the poles are on the unit
+    /// circle.
+    Linear,
+    /// An antisaturator `sinh` in the damping path (Fig. 6.52): the damping signal is `2 ((R - 1) y +
+    /// sinh y)` for the band-pass state `y`, which is `2 R y` for a small signal and grows exponentially
+    /// for a large one, so the state cannot grow without bound at any `R >= 0`, and the filter stays
+    /// stable at a resonance of 1, where the linear one oscillates. The loop is the scalar equation of
+    /// the first integrator, solved by six Newton steps from the closed form.
+    Sinh,
+}
+
+/// What a state-variable filter of this kind is asked to be.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_two_pole::{SemControls, SemOutput, SemSaturation};
+/// use tutti_units::{Drive, Hz, Mix, Resonance};
+///
+/// let controls = SemControls {
+///     output: SemOutput::Morph(Mix::new(0.5).unwrap()),
+///     cutoff: Hz::new(800.0),
+///     resonance: Resonance::new(0.7).unwrap(),
+///     drive: Drive::UNITY,
+///     saturation: SemSaturation::Sinh,
+/// };
+/// assert_eq!(controls.saturation, SemSaturation::Sinh);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SemControls {
+    /// Which output is taken.
+    pub output: SemOutput,
+    /// The cutoff of the two integrators. It must be above 0 Hz and below the Nyquist frequency.
+    pub cutoff: Hz,
+    /// How far the damping is taken from its neutral value: `R = 1 - resonance`, so `R = 1` (the damping of
+    /// a Butterworth-less, critically damped pair) at 0 and `R = 0`, the self-oscillation point of the
+    /// analog filter, at 1. This is not a [`Q`](tutti_units::Q).
+    pub resonance: Resonance,
+    /// The gain into the filter, a multiplier of the input.
+    pub drive: Drive,
+    /// Where the filter saturates.
+    pub saturation: SemSaturation,
+}
+
+/// The two integrator states of the filter for one channel. `Default` is the zero state.
+///
+/// Value `n` is the stored value `s` of the trapezoidal integrator `n + 1`: its output is `y = s + g f` for
+/// its input `f`, and the value moves to `2 y - s`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SemState<F>([F; 2]);
+
+impl<F: Real> Default for SemState<F> {
+    fn default() -> Self {
+        Self([F::ZERO; 2])
+    }
+}
+
+impl<F: Real> SemState<F> {
+    /// Returns the two stored values: the band-pass integrator's, then the low-pass's.
+    #[must_use]
+    pub fn get(&self) -> [F; 2] {
+        self.0
+    }
+}
+
+/// The coefficients the filter runs on, for one design, as a [`Section`], so a
+/// [`Filter`](tutti_dsp_section::Filter) runs it over a block.
+///
+/// The filter is the state-variable filter of Zavalishin's chapter 4: two integrators of gain `g` in a
+/// loop, `y_HP = x - 2 R y_BP - y_LP`, `y_BP = int y_HP`, `y_LP = int y_BP`, with the transfer function `1 /
+/// (s^2 + 2 R s + 1)` to the low-pass. The trapezoidal integrator of section 3.6 is `y = g f + s` with the
+/// prewarped `g = tan(pi fc / fs)` (section 3.8), and the zero-delay loop of section 3.9 is solved for the
+/// first integrator's output `y_BP`: `y (1 + g (2 (R - 1) + g)) + 2 g sinh y = g (x - s_2) + s_1` with the antisaturator
+/// (or without the `sinh`, a closed form), whose slope is at least `1 + g (2 R + g) > 0`. `y_HP + y_BP1 + y_LP = x`
+/// holds for the damping signal `y_BP1 = 2 ((R - 1) y + sinh y)`, the normalized band-pass, in both
+/// models, so the notch `y_LP + y_HP` is the input less the band-pass. The morph and the band-pass output are the
+/// multimode of the Oberheim SEM (from memory: the book does not name the synthesizer).
+///
+/// The fields are public: a set with no relation between them still runs. A blend of two sets
+/// ([`Lerp`]) blends the numbers linearly and takes the output and the saturation of the target.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_two_pole::{SemCoefficients, SemControls, SemOutput, SemSaturation};
+/// use tutti_units::{Drive, Hz, Mix, Resonance, SampleRate};
+///
+/// let controls = SemControls {
+///     output: SemOutput::Morph(Mix::DRY),
+///     cutoff: Hz::new(1_000.0),
+///     resonance: Resonance::MIN,
+///     drive: Drive::UNITY,
+///     saturation: SemSaturation::Linear,
+/// };
+/// let filter = SemCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
+/// let mut state = Default::default();
+/// // The low-pass settles at the DC gain, 1.
+/// let last = (0..4_000).map(|_| filter.tick(&mut state, 1.0)).last().unwrap();
+/// assert!((last - 1.0).abs() < 1e-9);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SemCoefficients<F> {
+    /// The prewarped integrator gain `g = tan(pi fc / fs)`.
+    pub g: F,
+    /// The damping `R`: 1 is critical damping and 0 the analog filter's self-oscillation.
+    pub damping: F,
+    /// The gain into the filter.
+    pub drive: F,
+    /// The weight of the low-pass in the output.
+    pub low: F,
+    /// The weight of the high-pass in the output.
+    pub high: F,
+    /// The weight of the normalized band-pass in the output.
+    pub band: F,
+    /// Whether the damping path has the antisaturator.
+    pub saturation: SemSaturation,
+}
+
+impl<F: Real> SemCoefficients<F> {
+    /// The set that passes its input unchanged: an integrator gain of zero, which no design makes (a
+    /// cutoff of 0 Hz is refused), read by [`tick`](Self::tick) as a wire. It fills the unused places of
+    /// a [`Series`](tutti_dsp_section::Series).
+    pub const IDENTITY: Self = Self {
+        g: F::ZERO,
+        damping: F::ONE,
+        drive: F::ONE,
+        low: F::ONE,
+        high: F::ZERO,
+        band: F::ZERO,
+        saturation: SemSaturation::Linear,
+    };
+
+    /// The set of `controls` at `rate`, solved in `f64` and narrowed to `F` once.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
+    /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
+    pub fn new(controls: &SemControls, rate: SampleRate) -> Result<Self, DesignError> {
+        let (low, high, band) = match controls.output {
+            SemOutput::Morph(m) => {
+                let m = m.get();
+                ((2.0 * (1.0 - m)).min(1.0), (2.0 * m).min(1.0), 0.0)
+            }
+            SemOutput::BandPass => (0.0, 0.0, 1.0),
+        };
+        Ok(Self {
+            g: F::from_design(prewarp(controls.cutoff, rate)?),
+            damping: F::from_design(1.0 - controls.resonance.get()),
+            drive: F::from_unit(controls.drive),
+            low: F::from_design(low),
+            high: F::from_design(high),
+            band: F::from_design(band),
+            saturation: controls.saturation,
+        })
+    }
+
+    /// The first integrator's output `y_BP` for the input `x` (driven) and the states: closed form
+    /// for the linear model, else `STEPS` Newton steps from it.
+    #[inline(always)]
+    fn band_pass<const STEPS: usize>(&self, s: &[F; 2], x: F) -> F {
+        let (g, r) = (self.g, self.damping);
+        let one = F::ONE;
+        let two = F::lit(2.0);
+        let slope = one + g * (two * (r - one) + g);
+        let rhs = g * (x - s[1]) + s[0];
+        let linear = rhs / (slope + two * g);
+        match self.saturation {
+            SemSaturation::Linear => linear,
+            SemSaturation::Sinh => newton::<F, STEPS>(
+                |y| {
+                    let (sinh, cosh) = sinh_cosh(y);
+                    (y * slope + two * g * sinh - rhs, slope + two * g * cosh)
+                },
+                linear,
+            ),
+        }
+    }
+
+    /// Runs one frame in the saturation the set names. The input is multiplied by the drive first. The set
+    /// of [`IDENTITY`](Self::IDENTITY) returns the input.
+    #[inline]
+    pub fn tick(&self, state: &mut SemState<F>, x: F) -> F {
+        if self.g == F::ZERO {
+            return x;
+        }
+        let x = x * self.drive;
+        let y_bp = self.band_pass::<NEWTON_STEPS>(&state.0, x);
+        let y_lp = self.g * y_bp + state.0[1];
+        let damp = match self.saturation {
+            SemSaturation::Linear => F::lit(2.0) * self.damping * y_bp,
+            SemSaturation::Sinh => {
+                F::lit(2.0) * ((self.damping - F::ONE) * y_bp + sinh_cosh(y_bp).0)
+            }
+        };
+        let y_hp = x - damp - y_lp;
+        state.0[0] = y_bp + y_bp - state.0[0];
+        state.0[1] = y_lp + y_lp - state.0[1];
+        self.low * y_lp + self.high * y_hp + self.band * damp
+    }
+
+    /// The two poles of the linearised filter, the roots of `s^2 + 2 R s + 1` mapped by the bilinear
+    /// transform `z = (1 + g s) / (1 - g s)`. They are on the unit circle exactly at `R = 0`.
+    #[must_use]
+    pub fn poles(&self) -> [Complex64; 2] {
+        let g: f64 = self.g.into();
+        let r: f64 = self.damping.into();
+        let disc = r * r - 1.0;
+        let roots = if disc >= 0.0 {
+            let d = <f64 as Real>::sqrt(disc);
+            [Complex64::new(-r + d, 0.0), Complex64::new(-r - d, 0.0)]
+        } else {
+            let d = <f64 as Real>::sqrt(-disc);
+            [Complex64::new(-r, d), Complex64::new(-r, -d)]
+        };
+        roots.map(|s| (Complex64::new(1.0, 0.0) + g * s) / (Complex64::new(1.0, 0.0) - g * s))
+    }
+
+    /// The largest pole modulus of the linearised filter.
+    #[must_use]
+    pub fn spectral_radius(&self) -> f64 {
+        self.poles()
+            .iter()
+            .map(|p| <f64 as Real>::sqrt(p.re * p.re + p.im * p.im))
+            .fold(0.0, <f64 as Real>::max)
+    }
+}
+
+/// `sinh y` and `cosh y`.
+#[inline(always)]
+fn sinh_cosh<F: Real>(y: F) -> (F, F) {
+    let e = y.exp();
+    let inverse = F::ONE / e;
+    (F::lit(0.5) * (e - inverse), F::lit(0.5) * (e + inverse))
+}
+
+impl<F: Real + Lerp> Lerp for SemCoefficients<F> {
+    /// The numbers blended linearly; the saturation is the target's.
+    #[inline]
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        Self {
+            g: self.g.lerp(&to.g, k, n),
+            damping: self.damping.lerp(&to.damping, k, n),
+            drive: self.drive.lerp(&to.drive, k, n),
+            low: self.low.lerp(&to.low, k, n),
+            high: self.high.lerp(&to.high, k, n),
+            band: self.band.lerp(&to.band, k, n),
+            saturation: to.saturation,
+        }
+    }
+
+    /// The sum of the changes of the six numbers.
+    #[inline]
+    fn distance(&self, to: &Self) -> f64 {
+        self.g.distance(&to.g)
+            + self.damping.distance(&to.damping)
+            + self.drive.distance(&to.drive)
+            + self.low.distance(&to.low)
+            + self.high.distance(&to.high)
+            + self.band.distance(&to.band)
+    }
+}
+
+impl<F: Real + Lerp> Section for SemCoefficients<F> {
+    type Sample = F;
+    type State = SemState<F>;
+    const IDENTITY: Self = Self::IDENTITY;
+
+    #[inline]
+    fn tick(&self, state: &mut Self::State, x: F) -> F {
+        SemCoefficients::tick(self, state, x)
+    }
+
+    fn is_finite(state: &Self::State) -> bool {
+        state.0.iter().all(|w| w.is_finite())
+    }
+
+    /// The ring-out of the linearised filter, past which the antisaturator only adds damping: the
+    /// slowest pole, as a pole repeated twice (the poles meet at `R = 1`), erring long.
+    /// [`Tail::Unbounded`] at a damping of 0 with no antisaturator; with it the filter has no unstable
+    /// state, and the figure is the linear model's, which is unbounded there too.
+    fn tail(&self, floor: Db) -> Tail {
+        if self.damping <= F::ZERO {
+            return Tail::Unbounded;
+        }
+        ring_out(self.spectral_radius(), 2, 0, floor)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,42 @@
+[package]
+name = "tutti-dsp-two-pole"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Nonlinear two-pole analog filter models after Zavalishin: the Sallen-Key filter with an asymptotically linear saturator in its feedback, and the state-variable filter with an antisaturator in its damping and a low-pass to notch to high-pass morph, each a zero-delay feedback section"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "filter", "sallen-key", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Resonance`, `Drive`, `Normalized`, `SampleRate`, `Db`, `Tail` and `Real`: the controls and
+# answers of a filter and the float math it is generic over.
+tutti-units.workspace = true
+# `Lerp`, so the coefficient ramp of `Filter` can carry a filter's coefficients from one design to the next.
+tutti-dsp-interpolation.workspace = true
+# `Section`, which a `Filter` applies to a block with its coefficient ramp and the reset of a channel a
+# NaN reached; `DesignError`, the refusal of a cutoff; `prewarp`, the cutoff's prewarped gain; `ring_out`,
+# the tail of a design.
+tutti-dsp-section.workspace = true
+# `newton`, the capped solve of the scalar zero-delay equation.
+tutti-dsp-nonlinear.workspace = true
+# `Complex64`, the value of a pole: it is in the public signature.
+num-complex.workspace = true
+
+[dev-dependencies]
+# `ChannelCount`, the width of the `Filter` the tests run.
+tutti-buffers.workspace = true
+# `TAIL_FLOOR`, the level the tests measure a tail to.
+tutti-dsp-lti.workspace = true
+# The sine, the DTFT, the Radau reference and the tail-cover check the tests share.
+tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type.
+tutti-test-support.workspace = true
+# The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
