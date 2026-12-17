@@ -320,8 +320,9 @@ fn virtual_source(
     )
 }
 
-/// The gain of each speaker of a layout for one source direction, at unit power: `Σ g² = 1`, with at
-/// most three non-zero (the speakers of the base the source lies in).
+/// The gain of each speaker of a layout for one source, at unit power: `Σ g² = 1`. VBAP has at most
+/// three non-zero (the speakers of the base the source lies in); [`DbapLayout::gains`](crate::DbapLayout::gains)
+/// returns the same type with every speaker sounding.
 ///
 /// It interpolates ([`Lerp`]), so a [`Ramp`](tutti_dsp_interpolation::Ramp) of it glides from one
 /// direction's gains to another's. The blend of two power-normalised gains is not itself of unit power
@@ -333,6 +334,16 @@ pub struct VbapGains {
 }
 
 impl VbapGains {
+    /// The gains `gains`, one per speaker of a layout of at most [`MAX_CHANNELS`].
+    pub(crate) fn from_slice(gains: &[f64]) -> Self {
+        let mut all = [0.0; MAX_CHANNELS];
+        all[..gains.len()].copy_from_slice(gains);
+        Self {
+            gains: all,
+            len: gains.len(),
+        }
+    }
+
     /// The gain of each speaker, in the layout's order.
     #[must_use]
     pub fn as_slice(&self) -> &[f64] {

@@ -16,6 +16,9 @@
 //!   direction (vector base amplitude panning), or, with a [`SpreadAngle`],
 //!   [`mdap_gains`](SpeakerLayout::mdap_gains) spread over virtual sources round it (multiple-direction
 //!   amplitude panning).
+//! - [`DbapLayout`] pans a source at a [`Position`] to speakers at positions by their distances
+//!   (distance-based amplitude panning), with a [`Rolloff`] in decibels per doubling of distance and
+//!   a spatial blur: no hull, every speaker sounding.
 //! - [`Fold`] converts a signal of one [`ChannelMap`](tutti_buffers::ChannelMap) into another's, built
 //!   before audio processing starts and applied to a block without allocating: the ITU-R BS.775 downmix and its
 //!   upmix, the fold of one speaker layout into another, and the conversion of one ambisonic format
@@ -71,6 +74,7 @@
 extern crate alloc;
 
 mod ambisonic;
+mod dbap;
 mod direction_set;
 mod distance;
 mod fold;
@@ -87,6 +91,7 @@ pub use ambisonic::{
     AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicRotator, Harmonics,
     HarmonicsError, NonFiniteAngle, OrderMismatch, Rotation,
 };
+pub use dbap::{DbapError, DbapLayout, Position, Rolloff};
 pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};
 pub use fold::{Fold, FoldEnd, FoldError, FoldLevels, Route};

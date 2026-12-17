@@ -49,3 +49,23 @@ fn a_spread_is_panned_without_allocating() {
         }
     });
 }
+
+#[test]
+fn dbap_gains_are_found_without_allocating() {
+    use tutti_dsp_spatial::{DbapLayout, Position, Rolloff};
+    use tutti_units::Metres;
+
+    let at = |x: f64, y: f64| Position::new(x, y, 0.0).unwrap();
+    let layout =
+        DbapLayout::new(&[at(-2.0, 2.0), at(2.0, 2.0), at(2.0, -2.0), at(-2.0, -2.0)]).unwrap();
+    assert_no_alloc(|| {
+        for k in 0..360 {
+            let t = f64::from(k).to_radians();
+            let _ = layout.gains(
+                at(3.0 * t.cos(), 3.0 * t.sin()),
+                Rolloff::new(f64::from(k % 25)).unwrap(),
+                Metres::new(f64::from(k % 3)).unwrap(),
+            );
+        }
+    });
+}
