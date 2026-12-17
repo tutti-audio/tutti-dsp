@@ -1,6 +1,7 @@
 //! Onset novelty functions: how much one spectrum (or time-domain frame) differs from the one
-//! before (Bello et al., "A Tutorial on Onset Detection in Music Signals", 2005; Masri, 1996, for
-//! the high-frequency content).
+//! before (Bello et al., "A Tutorial on Onset Detection in Music Signals", 2005; the high-frequency
+//! content after P. Masri, *Computer Modeling of Sound for Transformation and Synthesis of Musical
+//! Signals*, PhD thesis, University of Bristol, 1996, as Bello et al. give it).
 //!
 //! Each is a pure function of the current frame and, where it compares, the previous frame's
 //! magnitudes; the caller owns the framing and the transform. A previous frame that does not have
@@ -70,8 +71,9 @@ fn power<F: Real>(bin: Complex<F>) -> f64 {
 /// The square root of the sum over bins of `(k + 1) |X_k|^2`: each bin's squared magnitude
 /// weighted by one more than its index, so DC has weight 1.
 ///
-/// It follows the high-frequency content of Masri (1996) in weighting the energy by the bin
-/// index; the offset of one and the square root are this function's. Bright transients
+/// It follows the high-frequency content of Masri (1996), which Bello et al. describe as
+/// weighting each bin's contribution linearly in proportion to its frequency, in weighting the
+/// energy by the bin index; the offset of one and the square root are this function's. Bright transients
 /// concentrate energy at high frequencies, so the weight favours them over low-frequency rumble.
 ///
 /// # Examples

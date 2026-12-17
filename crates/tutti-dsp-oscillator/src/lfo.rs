@@ -32,7 +32,8 @@ pub enum LfoWave {
     Sine,
     /// Zero at the start of a cycle, rising linearly to 1 at a quarter, falling to -1 at three
     /// quarters, and rising to zero at the end (after the SoundFont 2.04 specification, section
-    /// 8.1.2, generators 21 to 24, which set the shape of its modulation and vibrato LFOs).
+    /// 9.1.6, "Low Frequency Oscillators": a triangular waveshape ramping linearly to positive one,
+    /// then down to negative one, from zero value, as in the delay generators of section 8.1.2).
     Triangle,
     /// 1 for the first half of the cycle and -1 for the second: jumps at the start of a cycle and
     /// at the half.

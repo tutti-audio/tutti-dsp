@@ -21,7 +21,7 @@ fn run(mut lfo: Lfo, n: usize) -> f64 {
 }
 
 /// The sine is `sin(2 pi p)` and the triangle `0, 1/2, 1, 1/2, 0, -1/2, -1, -1/2` at the
-/// eighths of a cycle (SF2 2.04 section 8.1.2: it starts at zero and rises). Both are exact
+/// eighths of a cycle (SF2 2.04 section 9.1.6: it starts at zero and rises). Both are exact
 /// at an eighth, to the sine's rounding.
 #[test]
 fn the_waves_are_their_closed_forms_at_the_eighths_of_a_cycle() {

@@ -11,7 +11,8 @@
 //! PolyBLEP, the polynomial band-limited step (after V. Välimäki and A. Huovilainen,
 //! "Antialiasing Oscillators in Subtractive Synthesis", IEEE Signal Processing Magazine, 2007),
 //! corrects a jump of the signal (the saw's wrap, the square's two edges); PolyBLAMP, the
-//! polynomial band-limited ramp, its integral, corrects a jump of the slope (the triangle's two
+//! polynomial band-limited ramp (after Esqueda, Välimäki and Bilbao, "Rounding Corners with BLAMP",
+//! DAFx-16, 2016), its integral, corrects a jump of the slope (the triangle's two
 //! corners). The correction is the difference between the signal band-limited by a two-sample
 //! polynomial kernel and the plain one, so it removes the energy that the plain form folds back
 //! below Nyquist.

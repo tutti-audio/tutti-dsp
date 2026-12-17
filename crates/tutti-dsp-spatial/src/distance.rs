@@ -137,8 +137,7 @@ fn air_cutoff(absorption: Option<Hz>, reference: f64, rate: SampleRate, r: f64) 
 ///
 /// **Absorption** is a one-pole low-pass (DC gain 1) whose cutoff at distance `r` is
 /// `fc_ref r_ref / max(r, r_ref)`: the cutoff `fc_ref` at the reference, and falling with the level.
-/// That law is this crate's design; it is not taken from a standard (the absorption of air by ISO
-/// 9613-1 has another shape).
+/// That law is this crate's design; it is not taken from a standard.
 ///
 /// **Doppler is the delay's own motion** (Julius O. Smith, *Physical Audio Signal Processing*,
 /// "Doppler Effect"). The distance is the length of the path of the sound that arrives now, and the

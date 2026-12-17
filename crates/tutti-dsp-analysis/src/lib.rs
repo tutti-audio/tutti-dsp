@@ -5,7 +5,7 @@
 //!   [`spectral_slope`] and [`spectral_rolloff`] (Peeters, 2004, "A large set of audio features for
 //!   sound description"). A silent spectrum has no shape: every feature reads zero.
 //! - **Onset novelty**: [`spectral_flux`], [`spectral_distance`] and [`high_frequency_content`]
-//!   compare a frame with the one before (Bello et al., 2005; Masri, 1996); [`spectral_energy`] is
+//!   compare a frame with the one before (Bello et al., 2005; the high-frequency content after P. Masri's 1996 Bristol thesis, as Bello et al. give it); [`spectral_energy`] is
 //!   a time-domain frame's L2 norm.
 //! - **Peaks and order statistics**: [`parabolic_peak`] refines a spectral peak by parabolic
 //!   interpolation (after Julius O. Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak

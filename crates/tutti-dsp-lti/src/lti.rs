@@ -77,8 +77,8 @@ pub const TAIL_FLOOR: Db = Db::new(-60.0);
 ///
 /// [`spectral_radius`](Self::spectral_radius), [`l1_norm`](Self::l1_norm) and
 /// [`hinf_norm`](Self::hinf_norm) are sufficient bounds: they never fall under the true figure, so
-/// no measurement of the system exceeds them. The l1 and H-infinity norms are those of Doyle,
-/// Francis and Tannenbaum, *Feedback Control Theory* (1992).
+/// no measurement of the system exceeds them. The l1 and H-infinity norms are the usual ones
+/// (after Doyle, Francis and Tannenbaum, *Feedback Control Theory*, 1992).
 ///
 /// # Examples
 ///

@@ -1,6 +1,7 @@
 //! Coloured noise: [`Noise`], a seeded white, pink or brown source. White follows Julius O.
 //! Smith, *Spectral Audio Signal Processing*, "White Noise"; the pink filter is one published by
-//! Paul Kellet.
+//! Paul Kellet (the six-pole "instrumentation-grade" form and the three-pole "economy" form,
+//! reproduced at <https://www.firstpr.com.au/dsp/pink-noise/>).
 //!
 //! Pink is white through a six-pole filter with a delayed direct term, at the coefficients
 //! 0.99886, 0.99332, 0.969, 0.8665, 0.55 and -0.7616. It is chosen over the Voss-McCartney sum of

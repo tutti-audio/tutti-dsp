@@ -5,7 +5,8 @@
 //! band-limited step, after V. Välimäki and A. Huovilainen, "Antialiasing Oscillators in
 //! Subtractive Synthesis", IEEE Signal Processing Magazine, 2007; the triangle's corners, where
 //! the slope jumps, take the same polynomial approach one integral up, PolyBLAMP (the polynomial
-//! band-limited ramp). The correction removes most of the aliasing that a plain waveform has.
+//! band-limited ramp, after F. Esqueda, V. Välimäki and S. Bilbao, "Rounding Corners with BLAMP",
+//! DAFx-16, 2016). The correction removes most of the aliasing that a plain waveform has.
 //!
 //! An [`Oscillator`] produces one sample at a time with [`Oscillator::tick`], in `-1..=1` (a
 //! corrected wave leaves it by a little near a jump). Each call takes an [`OscillatorStep`], how
