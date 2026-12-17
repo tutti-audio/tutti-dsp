@@ -26,6 +26,12 @@
 //! is stable as a frozen filter, but a direct-form [`FirstOrder`] or [`SecondOrder`] whose
 //! coefficients move every few frames can still diverge.
 //!
+//! A cutoff that changes every sample skips [`Filter`] and its ramp: take the integrator gain
+//! ([`prewarp`] is a `tan`; a table or an approximation of it does as well as its accuracy),
+//! put it into the design with [`Svf::with_integrator_gain`], convert to [`SvfCoefficients`]
+//! (one division) and call [`SvfCoefficients::tick`] on a state of your own. At a constant gain
+//! this is the output of a [`Filter`] over the same design, bit for bit.
+//!
 //! [`Section`] is the one trait that generic code needs. [`Filter`] applies a section to the
 //! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
 //! next on a [`Ramp`](tutti_dsp_interpolation::Ramp) it owns, and resets a channel whose state a

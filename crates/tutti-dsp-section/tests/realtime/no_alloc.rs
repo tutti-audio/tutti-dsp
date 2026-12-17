@@ -185,3 +185,24 @@ mod filter {
         assert!(checksum.is_finite());
     }
 }
+
+/// A cutoff moved every sample (the gain, the redesign, the conversion and the tick) allocates and
+/// frees nothing.
+#[test]
+fn a_per_sample_svf_retarget_runs_without_allocating() {
+    use tutti_dsp_section::{Svf, SvfCoefficients, SvfState, prewarp};
+    use tutti_units::{Hz, Q};
+
+    let rate = SampleRate::HZ_48000;
+    let svf = Svf::<f32>::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, rate).unwrap();
+    let mut state = SvfState::default();
+    let mut last = 0.0f32;
+    assert_no_alloc(|| {
+        for n in 0..1_000 {
+            let g = prewarp(Hz::new(if n % 2 == 0 { 100.0 } else { 9_000.0 }), rate).unwrap();
+            let coefficients = SvfCoefficients::from(svf.with_integrator_gain(g).unwrap());
+            last = coefficients.tick(&mut state, 0.5);
+        }
+    });
+    assert!(last.is_finite());
+}

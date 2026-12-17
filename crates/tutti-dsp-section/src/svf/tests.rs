@@ -390,3 +390,93 @@ fn the_distance_is_the_sum_of_the_coefficient_changes() {
         );
     }
 }
+
+/// One sample at a time with the cutoff moved by `with_integrator_gain` is the block path of a
+/// filter at a constant cutoff, bit for bit: the same `g`, the same `k` and mix, the same
+/// recurrence.
+#[test]
+fn the_per_sample_path_is_the_block_path_at_a_constant_cutoff() {
+    use crate::Filter;
+    use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    use tutti_units::Samples;
+
+    fn check<F: Real + Lerp + tutti_buffers::Float>(input: &[F]) {
+        let rate = SampleRate::HZ_48000;
+        for (cutoff, raw) in [(80.0, 0.7), (1_000.0, 5.0), (15_000.0, 30.0)] {
+            let design = Svf::<F>::lowpass(Hz::new(cutoff), q(raw), rate).unwrap();
+            // Redesigned from a different cutoff each sample, ending on `cutoff`.
+            let other = Svf::<F>::lowpass(Hz::new(3_000.0), q(raw), rate).unwrap();
+            let g = prewarp(Hz::new(cutoff), rate).unwrap();
+            let per_sample = SvfCoefficients::from(other.with_integrator_gain(g).unwrap());
+            assert_eq!(per_sample, SvfCoefficients::from(design));
+            let mut state = SvfState::default();
+            let each: Vec<F> = input
+                .iter()
+                .map(|&x| per_sample.tick(&mut state, x))
+                .collect();
+            let mut filter = Filter::new(ChannelCount::MONO, per_sample, Samples::new(16));
+            let mut block_out = vec![F::ZERO; input.len()];
+            let mut block = Block::new(
+                Planes::new(input, ChannelCount::MONO).unwrap(),
+                PlanesMut::new(&mut block_out, ChannelCount::MONO).unwrap(),
+            )
+            .unwrap();
+            filter.process(&mut block).unwrap();
+            assert!(each == block_out, "{cutoff} Hz, Q {raw}");
+        }
+    }
+    check::<f64>(&noise(2_000, 5));
+    let narrow: Vec<f32> = noise(2_000, 5).into_iter().map(|x| x as f32).collect();
+    check::<f32>(&narrow);
+}
+
+#[test]
+fn the_integrator_gain_is_refused_unless_finite_and_above_zero() {
+    let lowpass =
+        Svf::<f64>::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, SampleRate::HZ_48000).unwrap();
+    for g in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            matches!(
+                lowpass.with_integrator_gain(g),
+                Err(DesignError::Integrator { .. })
+            ),
+            "{g}"
+        );
+    }
+}
+
+/// A cutoff that changes every sample between the extremes (20 Hz and 20 kHz at 48 kHz, `g` from
+/// 0.0013 to 4.2), or sweeps through them as a sine of 1 kHz or 7 kHz, on noise in `-1..1`, keeps
+/// a lowpass finite with the output under `3 + 6 sqrt(Q)`. The gain of a resonance grows with `Q`,
+/// so the bound does. Measured over 100,000 frames the largest outputs (alternating every sample,
+/// the worst of the three) are 2.3 at `Q` 0.5, 5.7 at 2, 15.1 at 10 and 46.4 at 100, against
+/// bounds of 7.2, 11.5, 22.0 and 63: at least 1.3 times the measurement. The recurrence is
+/// time-varying, so the bound is a measurement over these cases and not a proof.
+#[test]
+fn an_svf_retargeted_every_sample_stays_bounded() {
+    let rate = SampleRate::HZ_48000;
+    let input = noise(100_000, 9);
+    for raw in [0.5, 2.0, 10.0, 100.0] {
+        let bound = 3.0 + 6.0 * <f64 as Real>::sqrt(raw);
+        let svf = Svf::<f64>::lowpass(Hz::new(1_000.0), q(raw), rate).unwrap();
+        for mode in 0..3 {
+            let mut state = SvfState::default();
+            for (n, &x) in input.iter().enumerate() {
+                let cutoff = match mode {
+                    0 => [20.0, 20_000.0][n % 2],
+                    _ => {
+                        let modulator_hz = if mode == 1 { 1_000.0 } else { 7_000.0 };
+                        let phase = 2.0 * PI * modulator_hz * n as f64 / 48_000.0;
+                        // Geometric sweep from 20 Hz to 20 kHz.
+                        20.0 * <f64 as Real>::powf(1_000.0, 0.5 + 0.5 * phase.sin())
+                    }
+                };
+                let g = prewarp(Hz::new(cutoff), rate).unwrap();
+                let coefficients = SvfCoefficients::from(svf.with_integrator_gain(g).unwrap());
+                let y = coefficients.tick(&mut state, x);
+                assert!(y.is_finite(), "Q {raw}, mode {mode}, frame {n}");
+                assert!(y.abs() < bound, "Q {raw}, mode {mode}, frame {n}: {y}");
+            }
+        }
+    }
+}

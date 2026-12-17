@@ -202,6 +202,57 @@ impl<F: Real> Svf<F> {
         }))
     }
 
+    /// The same filter with the integrator gain `g` in place of its own: the damping and the mix
+    /// are kept. This is the cutoff of a lowpass, highpass, bandpass, notch or allpass moved
+    /// without redesigning it, and the path of a cutoff that changes every sample.
+    ///
+    /// A cutoff modulated at audio rate costs, per sample, one `g` (the caller's:
+    /// [`prewarp`] is a `tan`, and a table or an approximation of it is as good as the caller's
+    /// accuracy needs), this method, the conversion to [`SvfCoefficients`] (one division) and
+    /// [`SvfCoefficients::tick`]. No [`Filter`](crate::Filter) and no ramp take part: the state
+    /// is the caller's [`SvfState`], and the recurrence stays bounded under a `g` that
+    /// moves every sample in the cases the tests measure (see [`Lerp`](tutti_dsp_interpolation::Lerp) on
+    /// [`SvfCoefficients`]). At a constant `g` the result is the filter [`Svf::lowpass`] and the
+    /// others design, bit for bit. On a shelf or a peaking filter `g` also carries the shelf's
+    /// `sqrt(A)` tuning, so `g` there is not the cutoff's prewarp.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Integrator`] if `g` is not finite and above 0; the filter is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{prewarp, Svf, SvfCoefficients, SvfState};
+    /// use tutti_units::{Hz, Q, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let lowpass = Svf::<f32>::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, rate).unwrap();
+    /// let mut state = SvfState::default();
+    /// let mut last = 0.0;
+    /// for n in 0..64 {
+    ///     // The cutoff alternates every sample.
+    ///     let cutoff = if n % 2 == 0 { 200.0 } else { 8_000.0 };
+    ///     let g = prewarp(Hz::new(cutoff), rate).unwrap();
+    ///     let coefficients = SvfCoefficients::from(lowpass.with_integrator_gain(g).unwrap());
+    ///     last = coefficients.tick(&mut state, 1.0);
+    /// }
+    /// assert!(last.is_finite());
+    /// ```
+    pub fn with_integrator_gain(self, g: f64) -> Result<Self, DesignError> {
+        if g.is_finite() && g > 0.0 {
+            Ok(Self {
+                g: F::from_design(g),
+                ..self
+            })
+        } else {
+            Err(DesignError::Integrator {
+                g,
+                k: self.k.into(),
+            })
+        }
+    }
+
     /// The prototype tuned at `cutoff` with the damping `1 / q` and `mix`.
     fn tuned(
         cutoff: Hz,
