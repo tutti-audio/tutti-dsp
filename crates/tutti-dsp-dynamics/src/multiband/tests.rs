@@ -83,11 +83,16 @@ fn the_bands_sum_to_an_allpass_at_unity_gain() {
 
 fn band(threshold: f64, ratio: f64) -> BandControls {
     BandControls {
-        compressor: CompressorControls {
-            threshold: Db::new(threshold),
-            ratio: CompressionRatio::new(ratio),
+        compressor: DynamicsControls {
             times: Ballistics::new(Seconds::ZERO, Seconds::new(f64::MAX)).unwrap(),
-            ..CompressorControls::default()
+            ..DynamicsControls::new(
+                CompressorCurve::new(
+                    Db::new(threshold),
+                    CompressionRatio::new(ratio),
+                    Db::new(0.0),
+                )
+                .unwrap(),
+            )
         },
         ..BandControls::default()
     }
@@ -313,12 +318,13 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         let mut m = Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP).unwrap();
         let mut c = MultibandControls::new(d);
         c.bands[1] = BandControls {
-            compressor: CompressorControls {
-                threshold: Db::new(-30.0),
-                ratio: CompressionRatio::new(6.0),
+            compressor: DynamicsControls {
                 makeup: Db::new(3.0),
                 times: Ballistics::new(Seconds::new(0.002), Seconds::new(0.05)).unwrap(),
-                ..CompressorControls::default()
+                ..DynamicsControls::new(
+                    CompressorCurve::new(Db::new(-30.0), CompressionRatio::new(6.0), Db::new(0.0))
+                        .unwrap(),
+                )
             },
             ..BandControls::default()
         };
@@ -403,7 +409,8 @@ fn a_non_finite_sample_does_not_latch() {
     }
 }
 
-/// Controls that cannot run are refused by name, the band named, and change nothing; splits of
+/// Controls that cannot run are refused by name, the band named, and change nothing (a curve that
+/// cannot be built never reaches the band: `CompressorCurve::new` refuses it); splits of
 /// another band count are a rebuild; another width is refused.
 #[test]
 fn what_cannot_run_is_refused() {
@@ -411,13 +418,13 @@ fn what_cannot_run_is_refused() {
     let mut m = Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP).unwrap();
     let mut c = MultibandControls::new(d);
     c.bands[0] = band(-60.0, 8.0);
-    c.bands[1].compressor.ratio = CompressionRatio::new(0.5);
+    c.bands[1].compressor.makeup = Db::new(401.0);
     assert!(matches!(
         m.retarget(&c),
         Err(MultibandError::Band {
             band: 1,
             error: ControlsError::OutOfRange {
-                control: "ratio",
+                control: "makeup",
                 ..
             }
         })
@@ -494,7 +501,7 @@ fn repeated_or_refused_controls_leave_the_ramps_alone() {
     controls.bands[0] = band(-40.0, 4.0);
     controls.bands[1].solo = true;
     let mut bad = controls;
-    bad.bands[0].compressor.threshold = Db::new(f64::NAN);
+    bad.bands[0].compressor.makeup = Db::new(f64::NAN);
     let input: Vec<f32> = noise(2_000, 7).iter().map(|&x| 0.5 * x as f32).collect();
     let once = {
         let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP).unwrap();

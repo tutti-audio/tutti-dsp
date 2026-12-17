@@ -11,15 +11,10 @@ use tutti_dsp_section::DesignError;
 /// # Examples
 ///
 /// ```
-/// use tutti_dsp_dynamics::{Compressor, CompressorControls, ControlsError, GAIN_RAMP};
-/// use tutti_buffers::ChannelCount;
-/// use tutti_units::{Db, SampleRate};
+/// use tutti_dsp_dynamics::{CompressorCurve, ControlsError};
+/// use tutti_units::{CompressionRatio, Db};
 ///
-/// let rate = SampleRate::HZ_48000;
-/// let mut compressor =
-///     Compressor::<f32>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate));
-/// let error = compressor
-///     .retarget(&CompressorControls { threshold: Db::new(f64::NAN), ..CompressorControls::default() })
+/// let error = CompressorCurve::new(Db::new(f64::NAN), CompressionRatio::new(4.0), Db::new(0.0))
 ///     .unwrap_err();
 /// assert!(matches!(error, ControlsError::NotFinite { control: "threshold", .. }));
 /// assert_eq!(error.to_string(), "the control `threshold` is NaN, which is not a finite number");

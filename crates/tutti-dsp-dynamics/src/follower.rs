@@ -73,6 +73,21 @@ impl<F: Real> Follower<F> {
     }
 }
 
+impl<F: Real> Follower<F> {
+    /// As [`step`](Self::step) for a value that moves from 0 either way (a gain change in dB, a cut or a
+    /// lift): the attack pole is used when `target` is farther from 0 than the value, the release
+    /// pole otherwise. For a value that is at most 0 this is `step` of its negation.
+    #[inline]
+    pub(crate) fn step_by_depth(&self, state: &mut OnePoleState<F>, target: F) -> F {
+        let pole = if target.abs() > state.get().abs() {
+            self.attack
+        } else {
+            self.release
+        };
+        pole.step(state, target)
+    }
+}
+
 /// A function from a sample to the quantity a [`Detector`] smooths.
 ///
 /// A trait because [`Detector`] is generic over it; the two measures are the unit types [`Peak`]

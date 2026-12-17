@@ -1,0 +1,306 @@
+//! [`Dynamics`], the feed-forward dynamics processor of any width, generic over its gain curve.
+
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
+use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_section::OnePoleState;
+use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
+
+use crate::Follower;
+use crate::common::{db_gain, driven, for_chunks, level_db, scale_by_gains};
+use crate::curve::GainCurve;
+use crate::error::{ControlsError, within};
+use crate::key::expect_key;
+use crate::key_filter::{KeyFilter, KeyPath};
+
+/// The most makeup, in dB either way, a processor applies: 10^(400/20) is 1e20, so the gain of a
+/// makeup and a gain change stays finite whatever either is.
+const MAX_MAKEUP: f64 = 400.0;
+
+/// The controls of a [`Dynamics`] processor: what its curve is, and how the gain it asks for is
+/// smoothed, made up and keyed.
+///
+/// The threshold, the ratio, the knee and, for an upward curve, the range are the curve's own
+/// ([`GainCurve`]): a curve is checked when it is built, so these controls only check what is theirs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynamicsControls<C> {
+    /// The static curve: the level in dB against the gain change in dB.
+    pub curve: C,
+    /// The attack and release time constants of the gain change: the attack while the processing
+    /// deepens (the gain moves farther from 0 dB), the release while it eases.
+    pub times: Ballistics,
+    /// Gain added after the gain change, within 400 dB either way. It ramps to a new value.
+    pub makeup: Db,
+    /// The filter the detector reads the key through.
+    pub key_filter: KeyFilter,
+}
+
+/// Times of zero: the gain follows its curve at once.
+fn instant() -> Ballistics {
+    Ballistics::new(Seconds::ZERO, Seconds::ZERO).expect("zero times are finite and not negative")
+}
+
+impl<C> DynamicsControls<C> {
+    /// The controls of `curve` with instant times, no makeup and no key filter.
+    #[must_use]
+    pub fn new(curve: C) -> Self {
+        Self {
+            curve,
+            times: instant(),
+            makeup: Db::UNITY,
+            key_filter: KeyFilter::Off,
+        }
+    }
+}
+
+impl<C: Default> Default for DynamicsControls<C> {
+    /// The controls of the curve's default (a compressor's does nothing), with instant times, no
+    /// makeup and no key filter.
+    fn default() -> Self {
+        Self::new(C::default())
+    }
+}
+
+/// The per-frame control signal a processor reads beside its audio, `None` where nothing drives
+/// it. A signal is as long as the frames a call renders; a frame past its end, or one that is not
+/// finite, is not driven and reads the set control.
+#[derive(Clone, Copy, Debug)]
+pub struct DynamicsSignals<'a, F: Float> {
+    /// A threshold in dB for each frame of the block. A frame that is missing or not finite uses
+    /// the curve's own threshold.
+    pub threshold: Option<&'a [F]>,
+}
+
+impl<F: Float> Default for DynamicsSignals<'_, F> {
+    fn default() -> Self {
+        Self { threshold: None }
+    }
+}
+
+/// The controls of a processor, checked and in its float.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Design<F, C> {
+    curve: C,
+    threshold: F,
+    follower: Follower<F>,
+    makeup: F,
+}
+
+/// A dynamics processor of any width, generic over its gain computer: the stages of a feed-forward
+/// compressor (Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic Range Compressor Design: A
+/// Tutorial and Analysis", from memory: the paper was not read) with the static curve left to the type `C`.
+///
+/// 1. **The detector.** The level of the key (the loudest channel at each frame, after the key
+///    filter) becomes decibels.
+/// 2. **The static gain computer.** The curve ([`GainCurve`]) turns that level into the gain change
+///    it asks for, in dB: a cut from a [`CompressorCurve`](crate::CompressorCurve), a lift from an
+///    [`UpwardCompressorCurve`](crate::UpwardCompressorCurve) or an
+///    [`UpwardExpanderCurve`](crate::UpwardExpanderCurve).
+/// 3. **The gain smoothing.** A [`Follower`] smooths the gain change, in dB, with the attack while the
+///    processing deepens (the change moves farther from 0 dB) and the release while it eases.
+///
+/// The gain `makeup + change` multiplies **every** channel, so the stereo image does not move when
+/// one side is louder. The kind of processor is the curve's type: `Dynamics<F, CompressorCurve>` is
+/// a compressor and `Dynamics<F, UpwardCompressorCurve>` an upward compressor. The gate keeps its own
+/// type ([`Gate`](crate::Gate)): it smooths a fraction of the way open, not a gain in dB, and holds.
+///
+/// The key is the side-chain, or the input itself for a processor on its own signal: pass
+/// `block.input()`. A key with no channels is not connected and reads as silence (the level floor,
+/// [`Db::FLOOR`]), which a downward curve leaves alone and an upward curve lifts as far as its
+/// range. The threshold may be driven per frame ([`DynamicsSignals`]); every other control is
+/// block-rate, and the follower smooths what they move. The makeup multiplies the output directly,
+/// so a step in it would click: it ramps over the `steps` the processor was built with
+/// ([`GAIN_RAMP`](crate::GAIN_RAMP) is the default length).
+///
+/// A processor has no latency (the detector is on the signal and the key, never ahead of them) and
+/// no tail (the gain only scales, so a silent signal is a silent output whatever the follower is
+/// doing). A key sample that is not finite reads as quiet, so one bad sample cannot hold the gain
+/// change, and one in the signal reaches the output only as itself, scaled. Nothing allocates after
+/// construction. A release of any length keeps its time constant at every float, `f32` included.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals, GAIN_RAMP};
+/// use tutti_units::{CompressionRatio, Db, SampleRate};
+///
+/// let rate = SampleRate::HZ_48000;
+/// let curve =
+///     CompressorCurve::new(Db::new(-20.0), CompressionRatio::new(4.0), Db::new(0.0)).unwrap();
+/// let mut compressor = Dynamics::<f32, _>::new(
+///     ChannelCount::MONO,
+///     rate,
+///     GAIN_RAMP.to_samples_ceil(rate),
+///     curve,
+/// );
+///
+/// let input = [1.0f32; 64]; // 0 dB, 20 dB over the threshold
+/// let mut output = [0.0f32; 64];
+/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+/// // The processor listens to its own input.
+/// compressor.process(DynamicsSignals::default(), block.input(), &mut block).unwrap();
+/// // An instant attack reduces by (1 - 1/4) * 20 = 15 dB at once.
+/// let want = 10f32.powf(-15.0 / 20.0);
+/// assert!((output[0] - want).abs() < 1e-5);
+/// ```
+#[derive(Clone, Debug)]
+pub struct Dynamics<F: Float, C> {
+    width: ChannelCount,
+    rate: SampleRate,
+    design: Design<F, C>,
+    /// The makeup in dB, ramping over `steps`.
+    makeup: Ramp<F>,
+    /// The smoothed gain change, in dB.
+    change: OnePoleState<F>,
+    /// The farthest the smoothed gain change has been from 0 dB since the last
+    /// [`take_deepest`](Self::take_deepest), as a magnitude.
+    deepest: F,
+    key: KeyPath<F>,
+}
+
+impl<F: Float + Lerp, C: GainCurve> Dynamics<F, C> {
+    /// A processor of `width` channels at `rate` on `curve`, with instant times, no makeup and no key
+    /// filter until [`retarget`](Self::retarget), whose makeup ramps over `steps` frames and whose
+    /// key filter covers `width` key channels (key channels past `width` are not read through it).
+    /// Allocates. Do not call it from the audio thread.
+    #[must_use]
+    pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples, curve: C) -> Self {
+        let mut processor = Self {
+            width,
+            rate,
+            design: Design {
+                curve,
+                threshold: F::ZERO,
+                follower: Follower::HOLD,
+                makeup: F::ZERO,
+            },
+            makeup: Ramp::new(F::ZERO).steps(steps),
+            change: OnePoleState::ZERO,
+            deepest: F::ZERO,
+            key: KeyPath::new(width, rate),
+        };
+        // The defaults are valid: nothing here can be refused.
+        let default = processor.retarget(&DynamicsControls::new(curve));
+        debug_assert!(default.is_ok());
+        processor
+    }
+
+    /// The number of channels.
+    #[must_use]
+    pub fn width(&self) -> ChannelCount {
+        self.width
+    }
+
+    /// Back to silence: no gain change, nothing metered, and the makeup at rest on its target. No
+    /// allocation.
+    pub fn reset(&mut self) {
+        self.change = OnePoleState::ZERO;
+        self.deepest = F::ZERO;
+        self.makeup.jump_to_target();
+        self.key.reset();
+    }
+
+    /// Sets the makeup to its target at once, without a ramp, so the first block uses the new value
+    /// and not a ramp from the default.
+    pub fn jump_to_target(&mut self) {
+        self.makeup.jump_to_target();
+    }
+
+    /// Aims at `controls`. The curve and the times take effect at once (the follower smooths the
+    /// result); the makeup changes over the ramp length. No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a makeup that is not within
+    /// 400 dB either way, and [`ControlsError::Design`] for a key filter the rate cannot design.
+    /// Nothing changes when a control is refused.
+    pub fn retarget(&mut self, controls: &DynamicsControls<C>) -> Result<(), ControlsError> {
+        let makeup = self.check(controls)?;
+        self.key.retarget(controls.key_filter)?;
+        self.design = Design {
+            curve: controls.curve,
+            threshold: F::from_unit(controls.curve.threshold()),
+            follower: Follower::new(controls.times, self.rate),
+            makeup: F::from_design(makeup),
+        };
+        self.makeup.retarget(self.design.makeup);
+        Ok(())
+    }
+
+    /// Checks `controls` as [`retarget`](Self::retarget) does, changing nothing: the makeup in dB when
+    /// they can run.
+    pub(crate) fn check(&self, controls: &DynamicsControls<C>) -> Result<f64, ControlsError> {
+        let makeup = within(
+            "makeup",
+            controls.makeup.get(),
+            -MAX_MAKEUP,
+            MAX_MAKEUP,
+            "within 400 dB either way",
+        )?;
+        self.key.check(controls.key_filter)?;
+        Ok(makeup)
+    }
+
+    /// The farthest the smoothed gain change reached from 0 dB at any frame since the last call (or
+    /// since [`reset`](Self::reset)), in dB and as a magnitude (a cut of 6 dB and a lift of 6 dB
+    /// are both 6 dB); 0 dB is none. Reading it clears it, so call it once per display refresh to
+    /// drive a gain meter. No allocation.
+    pub fn take_deepest(&mut self) -> Db {
+        Db::new(core::mem::replace(&mut self.deepest, F::ZERO).into())
+    }
+
+    /// No latency: the detector is never ahead of the signal.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        Latency::ZERO
+    }
+
+    /// No tail: the gain only scales its input.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        Tail::None
+    }
+
+    /// Runs the block's input into its output, scaled by one gain from the loudest channel of
+    /// `key`, through the key filter while it is on (the signal it gains is never filtered).
+    /// Channel `c` of the input feeds channel `c` of the output. The makeup moves along its ramp,
+    /// one step a frame.
+    ///
+    /// `signals` can drive the threshold per frame. `key` is the signal the level is measured on:
+    /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
+    /// (silence). No allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] when the block's channels are not the processor's width or the key has
+    /// channels at another frame count than the block. Nothing is processed then.
+    pub fn process(
+        &mut self,
+        signals: DynamicsSignals<'_, F>,
+        key: Planes<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
+        block.check_channels(self.width, self.width)?;
+        expect_key(block, &key)?;
+        let frames = block.frames();
+        let (input, mut output) = block.split();
+        let d = self.design;
+        let makeup = self.makeup.block(frames);
+        for_chunks(frames.get(), |chunk, gains| {
+            self.key.levels(&key, chunk.clone(), gains);
+            for (k, g) in gains.iter_mut().enumerate() {
+                let i = chunk.start + k;
+                let threshold = driven(signals.threshold, i).unwrap_or(d.threshold);
+                let target = d.curve.gain_change(level_db(*g), threshold);
+                let change = d.follower.step_by_depth(&mut self.change, target);
+                self.deepest = self.deepest.max(change.abs());
+                *g = db_gain(makeup.at(i) + change);
+            }
+            scale_by_gains(&input, &mut output, chunk, gains);
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

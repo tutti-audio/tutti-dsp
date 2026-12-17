@@ -5,8 +5,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{
-    ChannelWeight, ChannelWeights, Compressor, CompressorControls, CompressorSignals, DynamicEq,
-    DynamicEqControls, EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Gate, GateControls,
+    ChannelWeight, ChannelWeights, CompressorCurve, DynamicEq, DynamicEqControls, Dynamics,
+    DynamicsSignals, EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Gate, GateControls,
     GateSignals, Limiter, LimiterControls, LimiterSignals, Lookahead, LoudnessMeter, Multiband,
     MultibandControls, MultibandSignals, TruePeakMeter,
 };
@@ -33,21 +33,17 @@ fn processors(c: &mut Criterion) {
         .collect();
     let mut output = vec![0.0f32; 2 * FRAMES];
 
-    let mut compressor = Compressor::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(240));
-    compressor
-        .retarget(&CompressorControls {
-            threshold: Db::new(-24.0),
-            ratio: CompressionRatio::new(4.0),
-            ..CompressorControls::default()
-        })
-        .unwrap();
+    let curve =
+        CompressorCurve::new(Db::new(-24.0), CompressionRatio::new(4.0), Db::new(0.0)).unwrap();
+    let mut compressor =
+        Dynamics::<f32, _>::new(ChannelCount::STEREO, RATE, Samples::new(240), curve);
     group.bench_function("compressor", |b| {
         b.iter(|| {
             run(
                 |block| {
                     let key = block.input();
                     compressor
-                        .process(CompressorSignals::default(), key, block)
+                        .process(DynamicsSignals::default(), key, block)
                         .unwrap();
                 },
                 &input,

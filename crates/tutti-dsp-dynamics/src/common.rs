@@ -26,6 +26,10 @@ pub const GAIN_RAMP: Seconds = Seconds::new(0.005);
 /// stays finite in `f32` up to this.
 pub(crate) const MAX_KNEE: Db = Db::new(400.0);
 
+/// The most an upward curve lifts, in dB: 10^(400/20) is 1e20, so the lift and a makeup stay finite
+/// together.
+pub(crate) const MAX_RANGE: Db = Db::new(400.0);
+
 /// Frame `i` of a control `signal`, or `None` where nothing drives it: no signal, a frame past its
 /// end, or a value that is not finite.
 #[inline]

@@ -4,8 +4,9 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
 use tutti_dsp_dynamics::{
-    BandControls, CompressorControls, DynamicEq, DynamicEqControls, DynamicMode, EnvelopeFilter,
-    EnvelopeFilterControls, FilterResponse, Multiband, MultibandControls, MultibandSignals,
+    BandControls, CompressorCurve, DynamicEq, DynamicEqControls, DynamicMode, DynamicsControls,
+    EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Multiband, MultibandControls,
+    MultibandSignals,
 };
 use tutti_dsp_recursive_design::CrossoverDesign;
 use tutti_units::{CompressionRatio, Db, Hz, Q, SampleRate, Samples, Semitones};
@@ -88,11 +89,14 @@ fn a_multiband_runs_without_allocating() {
         for round in 0..100 {
             let mut controls = MultibandControls::new(design(150.0 + f64::from(round) * 5.0));
             controls.bands[1] = BandControls {
-                compressor: CompressorControls {
-                    threshold: Db::new(-30.0 + f64::from(round % 9)),
-                    ratio: CompressionRatio::new(3.0),
-                    ..CompressorControls::default()
-                },
+                compressor: DynamicsControls::new(
+                    CompressorCurve::new(
+                        Db::new(-30.0 + f64::from(round % 9)),
+                        CompressionRatio::new(3.0),
+                        Db::new(0.0),
+                    )
+                    .unwrap(),
+                ),
                 bypass: round % 7 == 0,
                 solo: round % 11 == 0,
             };

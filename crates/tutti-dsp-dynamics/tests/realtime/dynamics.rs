@@ -4,10 +4,11 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
 use tutti_dsp_dynamics::{
-    Brickwall, BrickwallControls, BrickwallSignals, ChannelWeight, ChannelWeights, Compressor,
-    CompressorControls, CompressorSignals, Gate, GateControls, GateSignals, KeyFilter, Leveller,
-    LevellerControls, Limiter, LimiterControls, LimiterSignals, Lookahead, TransientControls,
-    TransientDetector, TransientDetectorDesign, TransientShaper, TransientTime, TransientTimes,
+    Brickwall, BrickwallControls, BrickwallSignals, ChannelWeight, ChannelWeights, CompressorCurve,
+    Dynamics, DynamicsControls, DynamicsSignals, Gate, GateControls, GateSignals, KeyFilter,
+    Leveller, LevellerControls, Limiter, LimiterControls, LimiterSignals, Lookahead,
+    TransientControls, TransientDetector, TransientDetectorDesign, TransientShaper, TransientTime,
+    TransientTimes,
 };
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
 
@@ -25,34 +26,44 @@ fn driven_db(db: f32) -> Vec<f32> {
 
 #[test]
 fn a_compressor_runs_without_allocating() {
-    let mut compressor = Compressor::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(240));
+    let mut compressor = Dynamics::<f32, CompressorCurve>::new(
+        ChannelCount::STEREO,
+        RATE,
+        Samples::new(240),
+        CompressorCurve::default(),
+    );
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-25.0);
     assert_no_alloc(|| {
         for round in 0..100 {
             compressor
-                .retarget(&CompressorControls {
-                    threshold: Db::new(-30.0 + f64::from(round % 7)),
-                    ratio: CompressionRatio::new(2.0 + f64::from(round % 5)),
+                .retarget(&DynamicsControls {
                     makeup: Db::new(f64::from(round % 3)),
                     key_filter: if round % 2 == 0 {
                         KeyFilter::high_pass(Hz::new(100.0 + f64::from(round)))
                     } else {
                         KeyFilter::Off
                     },
-                    ..CompressorControls::default()
+                    ..DynamicsControls::new(
+                        CompressorCurve::new(
+                            Db::new(-30.0 + f64::from(round % 7)),
+                            CompressionRatio::new(2.0 + f64::from(round % 5)),
+                            Db::new(0.0),
+                        )
+                        .unwrap(),
+                    )
                 })
                 .unwrap();
             let mut block = block(&input, &mut output);
             let key = block.input();
             compressor
-                .process(CompressorSignals::default(), key, &mut block)
+                .process(DynamicsSignals::default(), key, &mut block)
                 .unwrap();
             // A threshold driven per frame, with a NaN and a frame short of the block's.
             compressor
                 .process(
-                    CompressorSignals {
+                    DynamicsSignals {
                         threshold: Some(&driven[..FRAMES - 3]),
                     },
                     block.input(),

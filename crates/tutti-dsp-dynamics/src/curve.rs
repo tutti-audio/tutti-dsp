@@ -1,12 +1,57 @@
-//! The static curves of the gain computers: [`CompressorCurve`], the compressor's,
-//! [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`], their upward counterparts, and
-//! [`LimiterCurve`], the limiter's.
+//! The static curves of the gain computers: [`GainCurve`], the trait a [`Dynamics`](crate::Dynamics)
+//! processor is generic over, [`CompressorCurve`], the compressor's, [`UpwardCompressorCurve`] and
+//! [`UpwardExpanderCurve`], their upward counterparts, and [`LimiterCurve`], the limiter's.
 
 use tutti_buffers::Float;
 use tutti_units::{Amplitude, CompressionRatio, Db};
 
-use crate::common::MAX_KNEE;
+use crate::common::{MAX_KNEE, MAX_RANGE};
 use crate::error::{ControlsError, finite, within};
+
+/// The static gain computer of a [`Dynamics`](crate::Dynamics) processor: a level in dB maps to a gain
+/// change in dB, the middle of the three stages of a feed-forward dynamics processor, between the
+/// level detector and the gain smoothing (Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic
+/// Range Compressor Design: A Tutorial and Analysis", the structure of its Figure 1; Zoelzer, *DAFX*,
+/// the chapter on dynamics processing; both from memory: neither was read).
+///
+/// The gain change is at most 0 dB for a curve that cuts ([`CompressorCurve`]) and at least 0 dB for
+/// one that lifts ([`UpwardCompressorCurve`], [`UpwardExpanderCurve`]); the processor smooths it with
+/// the attack while it moves away from 0 dB and the release while it moves back. The curve is a
+/// value, checked when it is built, and has a threshold that a processor can drive per frame.
+///
+/// # Examples
+///
+/// A curve of one's own, a fixed cut of 6 dB over a threshold:
+///
+/// ```
+/// use tutti_buffers::Float;
+/// use tutti_dsp_dynamics::GainCurve;
+/// use tutti_units::Db;
+///
+/// #[derive(Clone, Copy, Debug)]
+/// struct Duck(Db);
+///
+/// impl GainCurve for Duck {
+///     fn threshold(&self) -> Db {
+///         self.0
+///     }
+///     fn gain_change<F: Float>(&self, level: F, threshold: F) -> F {
+///         if level > threshold { F::lit(-6.0) } else { F::ZERO }
+///     }
+/// }
+///
+/// assert_eq!(Duck(Db::new(-20.0)).gain_change(-10.0f64, -20.0), -6.0);
+/// ```
+pub trait GainCurve: Copy {
+    /// The level, in dB, at which the curve starts to act: the one a processor's per-frame threshold
+    /// signal stands in for.
+    fn threshold(&self) -> Db;
+
+    /// The gain change in dB the curve asks for at the level `level` dB when its threshold is
+    /// `threshold` dB (the curve's own, or the frame's from a signal): at most 0 for a cut, at least
+    /// 0 for a lift. `level` is finite and at least [`Db::FLOOR`].
+    fn gain_change<F: Float>(&self, level: F, threshold: F) -> F;
+}
 
 /// The gain reduction, in dB and at least 0, of the compressor's static curve at `input_db`, in
 /// `F`: the static curve of a compressor, written as the reduction `x - y` of the output level
@@ -151,6 +196,34 @@ impl CompressorCurve {
     }
 }
 
+impl Default for CompressorCurve {
+    /// The curve that does nothing: threshold 0 dB, ratio 1 and a hard knee.
+    fn default() -> Self {
+        Self {
+            threshold: Db::UNITY,
+            ratio: CompressionRatio::UNITY,
+            knee: Db::UNITY,
+        }
+    }
+}
+
+impl GainCurve for CompressorCurve {
+    fn threshold(&self) -> Db {
+        self.threshold
+    }
+
+    /// The negative of the [`reduction`](CompressorCurve::reduction).
+    #[inline]
+    fn gain_change<F: Float>(&self, level: F, threshold: F) -> F {
+        -gain_reduction(
+            level,
+            threshold,
+            F::from_unit(self.ratio),
+            F::from_unit(self.knee),
+        )
+    }
+}
+
 /// The static curve of an upward compressor: it lifts the levels under a threshold toward it and
 /// leaves the levels over it as they are. The ratio acts below the threshold.
 ///
@@ -169,8 +242,9 @@ impl CompressorCurve {
 ///
 /// The lift `y - x` is 0 over the knee, rises along the quadratic and then by `1 - 1/R` dB for each dB
 /// the input falls under the threshold, with no bound: a level far under the threshold is lifted
-/// far, so a processor limits it with a range or a floor of its own. A ratio of 1 lifts nothing.
-/// An input that is not finite is left as it is.
+/// far, so the curve has a `range`, the most it lifts, 0 to 400 dB: the lift is the line's or the
+/// range, whichever is less. A ratio of 1 lifts nothing. An input that is not finite is left as it
+/// is.
 ///
 /// # Examples
 ///
@@ -178,10 +252,18 @@ impl CompressorCurve {
 /// use tutti_dsp_dynamics::UpwardCompressorCurve;
 /// use tutti_units::{CompressionRatio, Db};
 ///
-/// // 2:1 under -40 dB, a hard knee: a signal 20 dB under the threshold comes out 10 dB under it.
-/// let curve = UpwardCompressorCurve::new(Db::new(-40.0), CompressionRatio::new(2.0), Db::new(0.0)).unwrap();
+/// // 2:1 under -40 dB, a hard knee, lifting at most 12 dB: a signal 20 dB under the threshold comes
+/// // out 10 dB under it, and one 60 dB under it is lifted by the range and no more.
+/// let curve = UpwardCompressorCurve::new(
+///     Db::new(-40.0),
+///     CompressionRatio::new(2.0),
+///     Db::new(0.0),
+///     Db::new(12.0),
+/// )
+/// .unwrap();
 /// assert_eq!(curve.output(Db::new(-60.0)), Db::new(-50.0));
 /// assert_eq!(curve.lift(Db::new(-60.0)), Db::new(10.0));
+/// assert_eq!(curve.lift(Db::new(-100.0)), Db::new(12.0));
 /// assert_eq!(curve.output(Db::new(-20.0)), Db::new(-20.0));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,24 +271,39 @@ pub struct UpwardCompressorCurve {
     threshold: Db,
     ratio: CompressionRatio,
     knee: Db,
+    range: Db,
 }
 
 impl UpwardCompressorCurve {
     /// The curve under `threshold` at `ratio`, with a soft knee `knee` wide centred on the
-    /// threshold (0 dB is a hard knee).
+    /// threshold (0 dB is a hard knee), lifting by at most `range`.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold or a knee that is not finite or a ratio that is
-    /// NaN (an infinite ratio lifts every level under the threshold to it) and
-    /// [`ControlsError::OutOfRange`] for a ratio under 1 or a knee outside 0 to 400 dB.
-    pub fn new(threshold: Db, ratio: CompressionRatio, knee: Db) -> Result<Self, ControlsError> {
+    /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite or a ratio
+    /// that is NaN (an infinite ratio lifts every level under the threshold to it) and
+    /// [`ControlsError::OutOfRange`] for a ratio under 1, a knee outside 0 to 400 dB or a range
+    /// outside 0 to 400 dB.
+    pub fn new(
+        threshold: Db,
+        ratio: CompressionRatio,
+        knee: Db,
+        range: Db,
+    ) -> Result<Self, ControlsError> {
         CompressorCurve::new(threshold, ratio, knee)?;
+        check_range(range)?;
         Ok(Self {
             threshold,
             ratio,
             knee,
+            range,
         })
+    }
+
+    /// The most the curve lifts a level, in dB.
+    #[must_use]
+    pub fn range(&self) -> Db {
+        self.range
     }
 
     /// The gain lift at the input level `input`: how many dB over `input` the output is, 0 or more.
@@ -215,18 +312,31 @@ impl UpwardCompressorCurve {
         if !input.get().is_finite() {
             return Db::UNITY;
         }
-        Db::new(upward_gain_lift(
-            input.get(),
-            self.threshold.get(),
-            self.ratio.get(),
-            self.knee.get(),
-        ))
+        Db::new(self.gain_change(input.get(), self.threshold.get()))
     }
 
     /// The output level for the input level `input`.
     #[must_use]
     pub fn output(&self, input: Db) -> Db {
         input + self.lift(input)
+    }
+}
+
+impl GainCurve for UpwardCompressorCurve {
+    fn threshold(&self) -> Db {
+        self.threshold
+    }
+
+    /// The lift, capped at the range.
+    #[inline]
+    fn gain_change<F: Float>(&self, level: F, threshold: F) -> F {
+        upward_gain_lift(
+            level,
+            threshold,
+            F::from_unit(self.ratio),
+            F::from_unit(self.knee),
+        )
+        .min(F::from_unit(self.range))
     }
 }
 
@@ -247,9 +357,9 @@ impl UpwardCompressorCurve {
 ///
 /// The middle piece is the quadratic that leaves the first line at `T - W/2` with slope 1 and reaches
 /// the last at `T + W/2` with slope `R`, so the curve and its slope are continuous. The lift `y - x`
-/// is 0 under the knee and `(R - 1)` dB for each dB over the threshold, with no bound: a processor
-/// limits it with a ceiling of its own. A ratio of 1 lifts nothing. An input that is not finite is
-/// left as it is.
+/// is 0 under the knee and `(R - 1)` dB for each dB over the threshold, with no bound: the curve has a
+/// `range`, the most it lifts, 0 to 400 dB, which holds a loud level from being lifted without limit.
+/// A ratio of 1 lifts nothing. An input that is not finite is left as it is.
 ///
 /// # Examples
 ///
@@ -257,10 +367,18 @@ impl UpwardCompressorCurve {
 /// use tutti_dsp_dynamics::UpwardExpanderCurve;
 /// use tutti_units::{CompressionRatio, Db};
 ///
-/// // 2:1 over -30 dB, a hard knee: a signal 10 dB over the threshold comes out 20 dB over it.
-/// let curve = UpwardExpanderCurve::new(Db::new(-30.0), CompressionRatio::new(2.0), Db::new(0.0)).unwrap();
+/// // 2:1 over -30 dB, a hard knee, lifting at most 12 dB: a signal 10 dB over the threshold comes
+/// // out 20 dB over it, and one 30 dB over it is lifted by the range and no more.
+/// let curve = UpwardExpanderCurve::new(
+///     Db::new(-30.0),
+///     CompressionRatio::new(2.0),
+///     Db::new(0.0),
+///     Db::new(12.0),
+/// )
+/// .unwrap();
 /// assert_eq!(curve.output(Db::new(-20.0)), Db::new(-10.0));
 /// assert_eq!(curve.lift(Db::new(-20.0)), Db::new(10.0));
+/// assert_eq!(curve.lift(Db::new(0.0)), Db::new(12.0));
 /// assert_eq!(curve.output(Db::new(-50.0)), Db::new(-50.0));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -268,25 +386,39 @@ pub struct UpwardExpanderCurve {
     threshold: Db,
     ratio: CompressionRatio,
     knee: Db,
+    range: Db,
 }
 
 impl UpwardExpanderCurve {
     /// The curve over `threshold` at `ratio`, with a soft knee `knee` wide centred on the
-    /// threshold (0 dB is a hard knee).
+    /// threshold (0 dB is a hard knee), lifting by at most `range`.
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold, a ratio or a knee that is not finite (an
-    /// infinite ratio would lift without bound) and [`ControlsError::OutOfRange`] for a ratio under
-    /// 1 or a knee outside 0 to 400 dB.
-    pub fn new(threshold: Db, ratio: CompressionRatio, knee: Db) -> Result<Self, ControlsError> {
+    /// [`ControlsError::NotFinite`] for a threshold, a ratio, a knee or a range that is not finite
+    /// (an infinite ratio would lift without bound) and [`ControlsError::OutOfRange`] for a ratio
+    /// under 1, a knee outside 0 to 400 dB or a range outside 0 to 400 dB.
+    pub fn new(
+        threshold: Db,
+        ratio: CompressionRatio,
+        knee: Db,
+        range: Db,
+    ) -> Result<Self, ControlsError> {
         CompressorCurve::new(threshold, ratio, knee)?;
         finite("ratio", ratio.get())?;
+        check_range(range)?;
         Ok(Self {
             threshold,
             ratio,
             knee,
+            range,
         })
+    }
+
+    /// The most the curve lifts a level, in dB.
+    #[must_use]
+    pub fn range(&self) -> Db {
+        self.range
     }
 
     /// The gain lift at the input level `input`: how many dB over `input` the output is, 0 or more.
@@ -295,12 +427,7 @@ impl UpwardExpanderCurve {
         if !input.get().is_finite() {
             return Db::UNITY;
         }
-        Db::new(knee_ramp(
-            input.get(),
-            self.threshold.get(),
-            self.knee.get(),
-            self.ratio.get() - 1.0,
-        ))
+        Db::new(self.gain_change(input.get(), self.threshold.get()))
     }
 
     /// The output level for the input level `input`.
@@ -308,6 +435,36 @@ impl UpwardExpanderCurve {
     pub fn output(&self, input: Db) -> Db {
         input + self.lift(input)
     }
+}
+
+impl GainCurve for UpwardExpanderCurve {
+    fn threshold(&self) -> Db {
+        self.threshold
+    }
+
+    /// The lift, capped at the range.
+    #[inline]
+    fn gain_change<F: Float>(&self, level: F, threshold: F) -> F {
+        knee_ramp(
+            level,
+            threshold,
+            F::from_unit(self.knee),
+            F::from_unit(self.ratio) - F::ONE,
+        )
+        .min(F::from_unit(self.range))
+    }
+}
+
+/// `range` if it is finite and within 0 to 400 dB: the most an upward curve lifts.
+fn check_range(range: Db) -> Result<(), ControlsError> {
+    within(
+        "range",
+        range.get(),
+        0.0,
+        MAX_RANGE.get(),
+        "within 0 to 400 dB",
+    )
+    .map(|_| ())
 }
 
 /// The static gain of a limiter: the gain applied to a signal with a given peak, from a threshold and

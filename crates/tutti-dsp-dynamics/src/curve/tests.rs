@@ -223,11 +223,16 @@ fn the_clamped_figures_keep_the_gain_finite_and_under_the_ceiling() {
     }
 }
 
+/// The widest range a curve takes: the shape tests below are of curves that lift as far as their
+/// line goes.
+const WIDEST: Db = Db::new(400.0);
+
 fn upward_compressor(threshold: f64, ratio: f64, knee: f64) -> UpwardCompressorCurve {
     UpwardCompressorCurve::new(
         Db::new(threshold),
         CompressionRatio::new(ratio),
         Db::new(knee),
+        WIDEST,
     )
     .unwrap()
 }
@@ -237,6 +242,7 @@ fn upward_expander(threshold: f64, ratio: f64, knee: f64) -> UpwardExpanderCurve
         Db::new(threshold),
         CompressionRatio::new(ratio),
         Db::new(knee),
+        WIDEST,
     )
     .unwrap()
 }
@@ -348,6 +354,8 @@ fn the_upward_expander_is_its_defined_curve() {
                     t + r * (x - t)
                 }
             };
+            // The curve's range is the widest, 400 dB, where the line lifts further.
+            let want = x + (want - x).min(WIDEST.get());
             let got = curve.output(Db::new(x)).get();
             assert!(
                 (got - want).abs() < 1e-9,
@@ -408,10 +416,12 @@ fn a_unit_ratio_lifts_nothing_and_a_level_that_is_not_finite_is_left_alone() {
 #[test]
 fn the_upward_curves_refuse_what_cannot_make_a_curve() {
     let comp = |t: f64, r: f64, w: f64| {
-        UpwardCompressorCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w)).map(|_| ())
+        UpwardCompressorCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w), WIDEST)
+            .map(|_| ())
     };
     let exp = |t: f64, r: f64, w: f64| {
-        UpwardExpanderCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w)).map(|_| ())
+        UpwardExpanderCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w), WIDEST)
+            .map(|_| ())
     };
     assert!(comp(-20.0, f64::INFINITY, 0.0).is_ok());
     assert!(matches!(
@@ -447,6 +457,112 @@ fn the_upward_curves_refuse_what_cannot_make_a_curve() {
             make(-20.0, f64::NAN, 0.0),
             Err(ControlsError::NotFinite {
                 control: "ratio",
+                ..
+            })
+        ));
+    }
+}
+
+/// **The range caps the lift.** An upward compressor at 4:1 under -40 dB lifts `0.75 (T - x)`, and a
+/// range of 12 dB holds it there from 16 dB under the threshold; an upward expander at 3:1 over -30 dB
+/// lifts `2 (x - T)` and the same range holds it from 6 dB over. Under the range the curve is the
+/// uncapped one, bit for bit, and the output is the input plus the capped lift.
+#[test]
+fn the_range_caps_the_lift_of_an_upward_curve() {
+    let capped = |range: f64| {
+        (
+            UpwardCompressorCurve::new(
+                Db::new(-40.0),
+                CompressionRatio::new(4.0),
+                Db::new(0.0),
+                Db::new(range),
+            )
+            .unwrap(),
+            UpwardExpanderCurve::new(
+                Db::new(-30.0),
+                CompressionRatio::new(3.0),
+                Db::new(0.0),
+                Db::new(range),
+            )
+            .unwrap(),
+        )
+    };
+    let (comp, exp) = capped(12.0);
+    let (free_comp, free_exp) = capped(400.0);
+    assert_eq!(comp.range(), Db::new(12.0));
+    assert_eq!(exp.range(), Db::new(12.0));
+    for under in [0.0, 5.0, 15.0, 16.0, 20.0, 60.0, 300.0] {
+        let x = Db::new(-40.0 - under);
+        let want = (0.75 * under).min(12.0);
+        assert!((comp.lift(x).get() - want).abs() < 1e-12, "{under}");
+        assert!((comp.output(x).get() - (x.get() + want)).abs() < 1e-12);
+        if 0.75 * under <= 12.0 {
+            assert_eq!(comp.lift(x), free_comp.lift(x));
+        }
+    }
+    for over in [0.0, 3.0, 5.9, 6.0, 7.0, 30.0] {
+        let x = Db::new(-30.0 + over);
+        let want = (2.0 * over).min(12.0);
+        assert!((exp.lift(x).get() - want).abs() < 1e-12, "{over}");
+        if 2.0 * over <= 12.0 {
+            assert_eq!(exp.lift(x), free_exp.lift(x));
+        }
+    }
+    // A range of 0 dB lifts nothing, and the soft knee's lift is capped too.
+    let (none, _) = capped(0.0);
+    assert_eq!(none.lift(Db::new(-90.0)), Db::new(0.0));
+    let soft = UpwardCompressorCurve::new(
+        Db::new(-40.0),
+        CompressionRatio::new(100.0),
+        Db::new(40.0),
+        Db::new(1.0),
+    )
+    .unwrap();
+    assert_eq!(soft.lift(Db::new(-50.0)), Db::new(1.0));
+}
+
+/// The range is refused where it is not a number or is outside 0 to 400 dB, by name.
+#[test]
+fn the_upward_curves_refuse_a_range_that_cannot_cap() {
+    for bad in [-0.5, 401.0] {
+        let range = Db::new(bad);
+        let comp = UpwardCompressorCurve::new(
+            Db::new(-20.0),
+            CompressionRatio::new(2.0),
+            Db::new(0.0),
+            range,
+        );
+        let exp = UpwardExpanderCurve::new(
+            Db::new(-20.0),
+            CompressionRatio::new(2.0),
+            Db::new(0.0),
+            range,
+        );
+        for error in [comp.unwrap_err(), exp.unwrap_err()] {
+            assert!(
+                matches!(
+                    error,
+                    ControlsError::OutOfRange {
+                        control: "range",
+                        ..
+                    }
+                ),
+                "{bad}: {error:?}"
+            );
+        }
+    }
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let range = Db::new(bad);
+        let comp = UpwardCompressorCurve::new(
+            Db::new(-20.0),
+            CompressionRatio::new(2.0),
+            Db::new(0.0),
+            range,
+        );
+        assert!(matches!(
+            comp,
+            Err(ControlsError::NotFinite {
+                control: "range",
                 ..
             })
         ));

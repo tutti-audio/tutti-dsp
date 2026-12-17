@@ -11,14 +11,15 @@ use tutti_dsp_recursive_design::{Crossover, CrossoverDesign, CrossoverError};
 use tutti_units::{Db, Latency, Samples, Tail};
 
 use crate::common::CHUNK;
-use crate::compressor::{Compressor, CompressorControls, CompressorSignals};
+use crate::curve::CompressorCurve;
+use crate::dynamics::{Dynamics, DynamicsControls, DynamicsSignals};
 use crate::error::ControlsError;
 
 /// The controls of one band of a [`Multiband`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BandControls {
     /// The band's compressor.
-    pub compressor: CompressorControls,
+    pub compressor: DynamicsControls<CompressorCurve>,
     /// The band passes as it is, with no compression and no makeup. The change ramps.
     pub bypass: bool,
     /// While any band has `solo` set, only the soloed bands are in the output. The change ramps.
@@ -140,7 +141,7 @@ impl core::iter::FusedIterator for BandReductionsIter<'_> {}
 
 /// A multiband compressor of any width: the signal is split into two to six bands by a Linkwitz-Riley
 /// crossover ([`Crossover`], band-major: a band is `width` contiguous planes), each band goes through
-/// a [`Compressor`] of its own, and the bands are summed.
+/// a [`Dynamics`] compressor of its own, and the bands are summed.
 ///
 /// The bands of a crossover sum to an all-pass of the input, so with every compressor at no
 /// reduction and no makeup the output is the input with the crossover's phase and the same magnitude
@@ -185,7 +186,7 @@ pub struct Multiband<F: Float + Lerp> {
     width: ChannelCount,
     bands: usize,
     crossover: Crossover<F>,
-    compressors: Vec<Compressor<F>>,
+    compressors: Vec<Dynamics<F, CompressorCurve>>,
     /// 0 compressed, 1 bypassed.
     bypass: Vec<Ramp<F>>,
     /// 1 audible, 0 silenced by another band's solo.
@@ -223,7 +224,7 @@ impl<F: Float + Lerp> Multiband<F> {
             bands,
             crossover: Crossover::new(width, crossover, steps)?,
             compressors: (0..bands)
-                .map(|_| Compressor::new(width, rate, steps))
+                .map(|_| Dynamics::new(width, rate, steps, CompressorCurve::default()))
                 .collect(),
             bypass: (0..bands)
                 .map(|_| Ramp::new(F::ZERO).steps(steps))
@@ -424,7 +425,7 @@ impl<F: Float + Lerp> Multiband<F> {
                     let threshold = signals.thresholds[b]
                         .map(|t| &t[frames.start.min(t.len())..frames.end.min(t.len())]);
                     let squeezed = self.compressors[b].process(
-                        CompressorSignals { threshold },
+                        DynamicsSignals { threshold },
                         heard,
                         squeezing,
                     );

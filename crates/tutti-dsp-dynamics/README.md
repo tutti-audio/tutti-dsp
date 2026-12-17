@@ -8,31 +8,25 @@ Dynamics: processors that shape a signal by its level, and the loudness of ITU-R
 A *key* (a side-chain) is the signal a processor measures to decide how much gain to apply; by default it is the processor's own input.
 
 - The level: `Follower`, a one-pole with an attack and a release, and `Detector` over a `Peak` or a `MeanSquare` measure. `key_levels` and `expect_key` read the loudest channel of a side-chain.
-- The curves: `CompressorCurve` (after Giannoulis, Massberg and Reiss 2012), its upward counterparts `UpwardCompressorCurve` (lifts the levels under the threshold) and `UpwardExpanderCurve` (lifts the levels over it), and `LimiterCurve`.
-- The processors, each linked across its channels and each with a side-chain where it makes sense: `Compressor`, `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter: no output sample is over its ceiling, and no point between samples is either with `Limiter::true_peak`, which measures a copy of the signal oversampled four times), `Brickwall`, `TransientShaper` (with the `TransientDetector`, which positions each attack to the sample), `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover, each band's threshold drivable per frame) and `EnvelopeFilter`.
+- The curves: a `GainCurve` is a static gain computer, a level in dB mapped to a gain change in dB. `CompressorCurve` (after Giannoulis, Massberg and Reiss 2012), its upward counterparts `UpwardCompressorCurve` (lifts the levels under the threshold) and `UpwardExpanderCurve` (lifts the levels over it), each lifting by at most its `range`, and `LimiterCurve`.
+- The processors, each linked across its channels and each with a side-chain where it makes sense: `Dynamics` (a detector, then the curve, then the smoothing of the gain change with the attack as the processing deepens and the release as it eases; the curve's type is the kind, so `Dynamics<f32, CompressorCurve>` is a compressor), `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter: no output sample is over its ceiling, and no point between samples is either with `Limiter::true_peak`, which measures a copy of the signal oversampled four times), `Brickwall`, `TransientShaper` (with the `TransientDetector`, which positions each attack to the sample), `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover, each band's threshold drivable per frame) and `EnvelopeFilter`.
 - The loudness: `KWeighting`, `ChannelWeights`, the `LoudnessMeter` (the gated integrated loudness of BS.1770-5, the momentary and short-term windows of EBU R128, and the loudness range of EBU Tech 3342) and the `TruePeakMeter` of BS.1770-5 Annex 2.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_dynamics::{Compressor, CompressorControls, CompressorSignals, GAIN_RAMP};
+use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals, GAIN_RAMP};
 use tutti_units::{CompressionRatio, Db, SampleRate};
 
 let rate = SampleRate::HZ_48000;
+let curve = CompressorCurve::new(Db::new(-20.0), CompressionRatio::new(4.0), Db::new(0.0)).unwrap();
 let mut compressor =
-    Compressor::<f32>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate));
-compressor
-    .retarget(&CompressorControls {
-        threshold: Db::new(-20.0),
-        ratio: CompressionRatio::new(4.0),
-        ..CompressorControls::default()
-    })
-    .unwrap();
+    Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
 
 let input = [1.0f32; 64]; // 20 dB over the threshold
 let mut output = [0.0f32; 64];
 let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 // A compressor on its own signal listens to its input.
-compressor.process(CompressorSignals::default(), block.input(), &mut block).unwrap();
+compressor.process(DynamicsSignals::default(), block.input(), &mut block).unwrap();
 // 4:1 over -20 dB takes 20 dB over to 5 dB over: a reduction of 15 dB.
 assert!((output[0] - 10f32.powf(-15.0 / 20.0)).abs() < 1e-5);
 ```

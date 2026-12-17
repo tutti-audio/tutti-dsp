@@ -204,7 +204,7 @@ fn a_detector_follows_the_loudest_channel_of_a_key() {
     assert_eq!(out, [2.0, 0.25, 0.75]);
 }
 
-/// A release of any length keeps its time constant in `f32` (the claim `Compressor` makes): after
+/// A release of any length keeps its time constant in `f32` (the claim `Dynamics` makes): after
 /// one time constant of frames a level of 1 has fallen to `1/e`, for 10 s at 48 kHz and 192 kHz and
 /// for 60 s at 48 kHz, where a one-pole coefficient of `1 - e^(-1/n)` would round to 0 in a
 /// careless `f32` form.

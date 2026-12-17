@@ -1,8 +1,9 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
-use tutti_units::{Hz, Q};
+use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
+use crate::curve::{CompressorCurve, UpwardCompressorCurve, UpwardExpanderCurve};
 use crate::testing::{CUTS, amp, db, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -12,30 +13,39 @@ fn times(attack: f64, release: f64) -> Ballistics {
     Ballistics::new(Seconds::new(attack), Seconds::new(release)).unwrap()
 }
 
-fn controls(threshold: f64, ratio: f64, attack: f64, release: f64) -> CompressorControls {
-    CompressorControls {
-        threshold: Db::new(threshold),
-        ratio: CompressionRatio::new(ratio),
+type Controls = DynamicsControls<CompressorCurve>;
+
+fn curve(threshold: f64, ratio: f64, knee: f64) -> CompressorCurve {
+    CompressorCurve::new(
+        Db::new(threshold),
+        CompressionRatio::new(ratio),
+        Db::new(knee),
+    )
+    .unwrap()
+}
+
+fn controls(threshold: f64, ratio: f64, attack: f64, release: f64) -> Controls {
+    DynamicsControls {
         times: times(attack, release),
-        ..CompressorControls::default()
+        ..DynamicsControls::new(curve(threshold, ratio, 0.0))
     }
 }
 
 fn compressor<F: Float + Lerp>(
     width: ChannelCount,
-    controls: &CompressorControls,
-) -> Compressor<F> {
-    let mut c = Compressor::new(width, RATE, STEPS);
+    controls: &Controls,
+) -> Dynamics<F, CompressorCurve> {
+    let mut c = Dynamics::new(width, RATE, STEPS, controls.curve);
     c.retarget(controls).unwrap();
     c.jump_to_target();
     c
 }
 
 /// The gain, in dB, a mono compressor gives a constant input `x` by its own key over `frames`.
-fn gains_db(c: &mut Compressor<f64>, x: f64, frames: usize) -> Vec<f64> {
+fn gains_db(c: &mut Dynamics<f64, CompressorCurve>, x: f64, frames: usize) -> Vec<f64> {
     let input = vec![x; frames];
     render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        c.process(CompressorSignals::default(), block.input(), block)
+        c.process(DynamicsSignals::default(), block.input(), block)
             .unwrap();
     })
     .iter()
@@ -55,13 +65,8 @@ fn a_steady_level_comes_out_at_the_static_curve() {
         (-10.0, 20.0, 0.0),
     ] {
         for x_db in [-60.0, -34.0, -26.0, -20.0, -16.0, -6.0, 0.0] {
-            let mut c = compressor::<f64>(
-                ChannelCount::MONO,
-                &CompressorControls {
-                    knee: Db::new(w),
-                    ..controls(t, r, 0.0, 0.0)
-                },
-            );
+            let mut c =
+                compressor::<f64>(ChannelCount::MONO, &DynamicsControls::new(curve(t, r, w)));
             let x = amp(x_db);
             let out_db = *gains_db(&mut c, x, 8).last().unwrap() + x_db;
             let want = if 2.0 * (x_db - t) < -w || (w == 0.0 && x_db <= t) {
@@ -104,12 +109,8 @@ fn the_attack_and_release_cover_one_minus_inverse_e_in_one_time_constant() {
     let mut key = vec![1.0f64; 6_000];
     key[5_000..].fill(0.0);
     let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        c.process(
-            CompressorSignals::default(),
-            Planes::mono(&key[range]),
-            block,
-        )
-        .unwrap();
+        c.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
     });
     let reduction = |i: usize| -db(out[i] / 0.5);
     assert!((reduction(4_999) - 15.0).abs() < 1e-9);
@@ -125,7 +126,7 @@ fn the_gain_is_linked_across_channels() {
     let mut input = vec![1.0f32; 64];
     input.extend(vec![0.01f32; 64]);
     let out = render(ChannelCount::STEREO, &input, usize::MAX, |_, block| {
-        c.process(CompressorSignals::default(), block.input(), block)
+        c.process(DynamicsSignals::default(), block.input(), block)
             .unwrap();
     });
     let want = amp(-15.0) as f32;
@@ -143,7 +144,7 @@ fn a_sidechain_key_drives_the_reduction_and_none_means_none() {
     let mut c = compressor::<f32>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
     let input = vec![0.5f32; 64];
     let none = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        c.process(CompressorSignals::default(), Planes::default(), block)
+        c.process(DynamicsSignals::default(), Planes::default(), block)
             .unwrap();
     });
     assert!(
@@ -152,7 +153,7 @@ fn a_sidechain_key_drives_the_reduction_and_none_means_none() {
     );
     let key = vec![1.0f32; 64];
     let keyed = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        c.process(CompressorSignals::default(), Planes::mono(&key), block)
+        c.process(DynamicsSignals::default(), Planes::mono(&key), block)
             .unwrap();
     });
     assert!((keyed[63] - 0.5 * amp(-15.0) as f32).abs() < 1e-6);
@@ -166,7 +167,7 @@ fn a_driven_threshold_is_read_per_frame() {
     let input = vec![1.0f64; 64];
     let mut set = compressor::<f64>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
     let want = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        set.process(CompressorSignals::default(), block.input(), block)
+        set.process(DynamicsSignals::default(), block.input(), block)
             .unwrap();
     });
     let mut driven = compressor::<f64>(ChannelCount::MONO, &controls(0.0, 4.0, 0.0, 0.0));
@@ -174,7 +175,7 @@ fn a_driven_threshold_is_read_per_frame() {
     threshold[10] = f64::NAN;
     threshold[20..].fill(-20.0);
     let got = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        let signals = CompressorSignals {
+        let signals = DynamicsSignals {
             threshold: Some(&threshold[..40]),
         };
         driven.process(signals, block.input(), block).unwrap();
@@ -191,7 +192,7 @@ fn a_driven_threshold_is_read_per_frame() {
 #[test]
 fn the_makeup_ramps_in_a_line_over_the_ramp() {
     let mut c = compressor::<f64>(ChannelCount::MONO, &controls(0.0, 1.0, 0.0, 0.0));
-    c.retarget(&CompressorControls {
+    c.retarget(&DynamicsControls {
         makeup: Db::new(6.0),
         ..controls(0.0, 1.0, 0.0, 0.0)
     })
@@ -216,19 +217,15 @@ fn a_high_pass_key_filter_takes_the_bass_out_of_what_the_detector_hears() {
     let reduction = |filter: KeyFilter| {
         let mut c = compressor::<f64>(
             ChannelCount::MONO,
-            &CompressorControls {
+            &DynamicsControls {
                 key_filter: filter,
                 ..controls(-40.0, 8.0, 0.0, 5.0)
             },
         );
         let input = vec![1.0f64; key.len()];
         let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-            c.process(
-                CompressorSignals::default(),
-                Planes::mono(&key[range]),
-                block,
-            )
-            .unwrap();
+            c.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+                .unwrap();
         });
         -db(out[out.len() - 1])
     };
@@ -252,21 +249,21 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     let render_cut = |cut: usize| {
         let mut c = compressor::<f32>(
             ChannelCount::STEREO,
-            &CompressorControls {
+            &DynamicsControls {
                 key_filter: KeyFilter::high_pass(Hz::new(120.0)),
-                knee: Db::new(6.0),
+                curve: curve(-24.0, 6.0, 6.0),
                 ..controls(-24.0, 6.0, 0.003, 0.05)
             },
         );
-        c.retarget(&CompressorControls {
+        c.retarget(&DynamicsControls {
             makeup: Db::new(4.0),
             key_filter: KeyFilter::high_pass(Hz::new(120.0)),
-            knee: Db::new(6.0),
+            curve: curve(-24.0, 6.0, 6.0),
             ..controls(-24.0, 6.0, 0.003, 0.05)
         })
         .unwrap();
         render(ChannelCount::STEREO, &input, cut, |_, block| {
-            c.process(CompressorSignals::default(), block.input(), block)
+            c.process(DynamicsSignals::default(), block.input(), block)
                 .unwrap();
         })
     };
@@ -288,7 +285,7 @@ fn a_non_finite_key_sample_does_not_latch() {
     key[4] = f32::INFINITY;
     key[5] = f32::NEG_INFINITY;
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        c.process(CompressorSignals::default(), Planes::mono(&key), block)
+        c.process(DynamicsSignals::default(), Planes::mono(&key), block)
             .unwrap();
     });
     assert!(out.iter().all(|y| y.is_finite()));
@@ -318,7 +315,7 @@ fn an_infinite_key_sample_does_not_hold_the_detector() {
         let mut key = vec![0.1f32; 4_000]; // -20 dB: at the threshold
         key[1_000] = bad;
         let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-            c.process(CompressorSignals::default(), Planes::mono(&key), block)
+            c.process(DynamicsSignals::default(), Planes::mono(&key), block)
                 .unwrap();
         });
         for (i, y) in out.iter().enumerate() {
@@ -337,47 +334,54 @@ fn a_block_of_another_shape_is_refused() {
     let mut output = [7.0f32; 16];
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
     assert!(matches!(
-        c.process(CompressorSignals::default(), Planes::default(), &mut block),
+        c.process(DynamicsSignals::default(), Planes::default(), &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     let mut c = compressor::<f32>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
     let key = [0.0f32; 9];
     assert!(matches!(
-        c.process(CompressorSignals::default(), Planes::mono(&key), &mut block),
+        c.process(DynamicsSignals::default(), Planes::mono(&key), &mut block),
         Err(BlockMismatch::Frames { .. })
     ));
     assert!(output.iter().all(|&y| y == 7.0));
 }
 
 /// Controls that cannot run are refused by name and change nothing; the key filter's cutoff is
-/// refused where the rate cannot place it.
+/// refused where the rate cannot place it. A threshold, ratio or knee that cannot run never gets as
+/// far: the curve that carries them refuses them when it is built.
 #[test]
 fn controls_that_cannot_run_are_refused_and_leave_the_compressor_as_it_was() {
     let mut c = compressor::<f32>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
     let before = c.design;
     let bad = [
-        CompressorControls {
-            ratio: CompressionRatio::new(0.5),
-            ..CompressorControls::default()
-        },
-        CompressorControls {
+        Controls {
             makeup: Db::new(401.0),
-            ..CompressorControls::default()
+            ..Controls::default()
         },
-        CompressorControls {
-            threshold: Db::new(f64::NAN),
-            ..CompressorControls::default()
+        Controls {
+            makeup: Db::new(f64::NAN),
+            ..Controls::default()
         },
-        CompressorControls {
+        Controls {
             key_filter: KeyFilter::high_pass(Hz::new(30_000.0)),
-            ..CompressorControls::default()
+            ..Controls::default()
         },
     ];
     for controls in &bad {
         assert!(c.retarget(controls).is_err(), "{controls:?}");
         assert_eq!(c.design, before);
     }
-    assert!(matches!(c.retarget(&bad[3]), Err(ControlsError::Design(_))));
+    assert!(matches!(c.retarget(&bad[2]), Err(ControlsError::Design(_))));
+    for (threshold, ratio) in [(-20.0, 0.5), (f64::NAN, 4.0)] {
+        assert!(
+            CompressorCurve::new(
+                Db::new(threshold),
+                CompressionRatio::new(ratio),
+                Db::new(0.0)
+            )
+            .is_err()
+        );
+    }
 }
 
 /// The reduction meter reads the deepest reduction and clears.
@@ -396,30 +400,230 @@ fn the_meter_reads_the_deepest_reduction_and_clears() {
 /// retarget.
 #[test]
 fn a_repeated_or_nan_makeup_leaves_the_ramp_alone() {
-    let makeup = |db| CompressorControls {
+    let makeup = |db| Controls {
         makeup: Db::new(db),
-        ..CompressorControls::default()
+        ..Controls::default()
     };
     let input = vec![1.0f32; 600];
     let once = {
-        let mut c = Compressor::<f32>::new(ChannelCount::MONO, RATE, STEPS);
+        let mut c =
+            Dynamics::<f32, _>::new(ChannelCount::MONO, RATE, STEPS, CompressorCurve::default());
         c.retarget(&makeup(12.0)).unwrap();
         render(ChannelCount::MONO, &input, 100, |_, block| {
-            c.process(CompressorSignals::default(), Planes::default(), block)
+            c.process(DynamicsSignals::default(), Planes::default(), block)
                 .unwrap();
         })
     };
-    let mut c = Compressor::<f32>::new(ChannelCount::MONO, RATE, STEPS);
+    let mut c =
+        Dynamics::<f32, _>::new(ChannelCount::MONO, RATE, STEPS, CompressorCurve::default());
     let again = render(ChannelCount::MONO, &input, 100, |range, block| {
         c.retarget(&makeup(12.0)).unwrap();
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(c.retarget(&makeup(bad)).is_err(), "frame {}", range.start);
         }
-        c.process(CompressorSignals::default(), Planes::default(), block)
+        c.process(DynamicsSignals::default(), Planes::default(), block)
             .unwrap();
     });
     assert_eq!(again, once);
     // The ramp is a line over `STEPS` frames from 0 dB to 12 dB: a quarter of the way at 60 frames.
     assert!((db(f64::from(once[59])) - 12.0 * 60.0 / 240.0).abs() < 1e-4);
     assert!((db(f64::from(once[599])) - 12.0).abs() < 1e-4);
+}
+
+// The upward curves in the processor: the gain they ask for, and the follower that smooths it.
+
+/// An upward compressor under `threshold` at `ratio` with a hard knee, lifting at most `range`.
+fn upward_compressor(threshold: f64, ratio: f64, range: f64) -> UpwardCompressorCurve {
+    UpwardCompressorCurve::new(
+        Db::new(threshold),
+        CompressionRatio::new(ratio),
+        Db::new(0.0),
+        Db::new(range),
+    )
+    .unwrap()
+}
+
+/// An upward expander over `threshold` at `ratio` with a hard knee, lifting at most `range`.
+fn upward_expander(threshold: f64, ratio: f64, range: f64) -> UpwardExpanderCurve {
+    UpwardExpanderCurve::new(
+        Db::new(threshold),
+        CompressionRatio::new(ratio),
+        Db::new(0.0),
+        Db::new(range),
+    )
+    .unwrap()
+}
+
+fn dynamics<C: GainCurve>(curve: C, attack: f64, release: f64) -> Dynamics<f64, C> {
+    let mut d = Dynamics::new(ChannelCount::MONO, RATE, STEPS, curve);
+    d.retarget(&DynamicsControls {
+        times: times(attack, release),
+        ..DynamicsControls::new(curve)
+    })
+    .unwrap();
+    d.jump_to_target();
+    d
+}
+
+/// The gain in dB each frame of a constant input of 0.5 gets from `d` keyed by a signal of the
+/// levels `key_db`, one a frame.
+fn gains_keyed<C: GainCurve>(d: &mut Dynamics<f64, C>, key_db: &[f64]) -> Vec<f64> {
+    let key: Vec<f64> = key_db.iter().map(|&l| amp(l)).collect();
+    let input = vec![0.5f64; key.len()];
+    render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
+        d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
+    })
+    .iter()
+    .map(|&y| db(y / 0.5))
+    .collect()
+}
+
+/// The gain in dB a steady 1 kHz tone of amplitude 0.1 gets from `d` keyed at the constant level
+/// `key_db`: the RMS of the last 50 whole cycles of the output over the input's.
+fn tone_gain_db<C: GainCurve>(d: &mut Dynamics<f64, C>, key_db: f64) -> f64 {
+    let frames = 4_800;
+    let tone: Vec<f64> = sine(frames, Hz::new(1_000.0), RATE)
+        .iter()
+        .map(|x| 0.1 * x)
+        .collect();
+    let key = vec![amp(key_db); frames];
+    let out = render(ChannelCount::MONO, &tone, usize::MAX, |range, block| {
+        d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
+    });
+    let rms = |x: &[f64]| (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
+    let last = frames - 2_400..frames;
+    db(rms(&out[last.clone()]) / rms(&tone[last]))
+}
+
+/// **A steady tone under an upward compressor's threshold is lifted by the curve's amount.** At 2:1
+/// under -40 dB with a hard knee the lift is `(1 - 1/2)` dB for each dB under the threshold, worked by
+/// hand: a key at -50 dB lifts the tone by 5 dB, at -60 dB by 10 dB, at -80 dB by 20 dB; a key over the
+/// threshold lifts nothing. With a 4:1 ratio and a 6 dB soft knee, a key at the threshold is in the
+/// knee, where the lift is `(1 - 1/R) (T + W/2 - x)^2 / 2W = 0.75 * 3^2 / 12 = 0.5625` dB.
+#[test]
+fn an_upward_compressor_lifts_a_steady_tone_by_the_curves_amount() {
+    let mut d = dynamics(upward_compressor(-40.0, 2.0, 60.0), 0.0, 0.0);
+    for (key, lift) in [
+        (-30.0, 0.0),
+        (-40.0, 0.0),
+        (-50.0, 5.0),
+        (-60.0, 10.0),
+        (-80.0, 20.0),
+    ] {
+        let got = tone_gain_db(&mut d, key);
+        assert!((got - lift).abs() < 1e-6, "key {key}: {got} against {lift}");
+    }
+    let soft = UpwardCompressorCurve::new(
+        Db::new(-40.0),
+        CompressionRatio::new(4.0),
+        Db::new(6.0),
+        Db::new(60.0),
+    )
+    .unwrap();
+    let got = tone_gain_db(&mut dynamics(soft, 0.0, 0.0), -40.0);
+    assert!((got - 0.5625).abs() < 1e-6, "{got}");
+}
+
+/// **A steady tone over an upward expander's threshold is lifted by the curve's amount.** At 2:1 over
+/// -30 dB with a hard knee the lift is 1 dB for each dB over the threshold: a key at -20 dB lifts the
+/// tone by 10 dB, at -10 dB by 20 dB; a key under the threshold lifts nothing.
+#[test]
+fn an_upward_expander_lifts_a_steady_tone_by_the_curves_amount() {
+    let mut d = dynamics(upward_expander(-30.0, 2.0, 60.0), 0.0, 0.0);
+    for (key, lift) in [
+        (-60.0, 0.0),
+        (-30.0, 0.0),
+        (-20.0, 10.0),
+        (-10.0, 20.0),
+        (0.0, 30.0),
+    ] {
+        let got = tone_gain_db(&mut d, key);
+        assert!((got - lift).abs() < 1e-6, "key {key}: {got} against {lift}");
+    }
+}
+
+/// **The boost cap holds.** The line of a 4:1 upward compressor under -40 dB asks 45 dB of a key at
+/// -100 dB; a range of 12 dB holds the lift there, at that key and at every key under it, and an
+/// unconnected key (silence) is lifted by the range too. The line of a 3:1 upward expander over
+/// -30 dB asks 60 dB of a key at 0 dB; a range of 12 dB holds it there. Inside the range the lift is
+/// the line's: 6 dB at 8 dB under the compressor's threshold, 6 dB at 3 dB over the expander's.
+#[test]
+fn the_boost_cap_of_an_upward_curve_holds_in_the_processor() {
+    let mut compressor = dynamics(upward_compressor(-40.0, 4.0, 12.0), 0.0, 0.0);
+    for (key, lift) in [(-48.0, 6.0), (-56.0, 12.0), (-100.0, 12.0), (-300.0, 12.0)] {
+        let got = tone_gain_db(&mut compressor, key);
+        assert!((got - lift).abs() < 1e-6, "key {key}: {got} against {lift}");
+    }
+    let input = vec![0.5f64; 64];
+    let unkeyed = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
+        compressor
+            .process(DynamicsSignals::default(), Planes::default(), block)
+            .unwrap();
+    });
+    assert!((db(unkeyed[63] / 0.5) - 12.0).abs() < 1e-6);
+
+    let mut expander = dynamics(upward_expander(-30.0, 3.0, 12.0), 0.0, 0.0);
+    for (key, lift) in [(-27.0, 6.0), (-24.0, 12.0), (0.0, 12.0)] {
+        let got = tone_gain_db(&mut expander, key);
+        assert!((got - lift).abs() < 1e-6, "key {key}: {got} against {lift}");
+    }
+}
+
+/// **The attack holds while the lift deepens and the release while it eases.** An upward compressor
+/// (2:1 under -40 dB, 10 ms attack, 100 ms release): the key falls from -30 dB (no lift) to -60 dB
+/// (10 dB of lift), and the lift covers `1 - 1/e` of its 10 dB in one attack time constant of frames
+/// (and `1 - exp(-1/480)` after the first); the key rises back and the lift is `1/e` of its 10 dB one
+/// release time constant of frames after.
+#[test]
+fn an_upward_compressor_attacks_as_the_lift_deepens_and_releases_as_it_eases() {
+    let (attack, release) = (480, 4_800);
+    let mut d = dynamics(upward_compressor(-40.0, 2.0, 60.0), 0.010, 0.100);
+    let hold = 40_000;
+    let mut key = vec![-60.0; hold];
+    key.extend(vec![-30.0; 2 * release]);
+    let gain = gains_keyed(&mut d, &key);
+    assert!((gain[0] - 10.0 * (1.0 - (-1.0f64 / 480.0).exp())).abs() < 1e-9);
+    assert!((gain[attack - 1] - 10.0 * (1.0 - (-1.0f64).exp())).abs() < 1e-9);
+    assert!((gain[hold - 1] - 10.0).abs() < 1e-6);
+    assert!((gain[hold + release - 1] - 10.0 * (-1.0f64).exp()).abs() < 1e-9);
+    assert!((d.take_deepest().get() - 10.0).abs() < 1e-6);
+}
+
+/// The same for an upward expander (2:1 over -30 dB, 5 ms attack, 50 ms release): the key rises from
+/// -40 dB (no lift) to -20 dB (10 dB of lift), and the lift covers `1 - 1/e` of its 10 dB in one attack
+/// time constant of frames; the key falls back and the lift is `1/e` of it one release time constant
+/// after.
+#[test]
+fn an_upward_expander_attacks_as_the_lift_deepens_and_releases_as_it_eases() {
+    let (attack, release) = (240, 2_400);
+    let mut d = dynamics(upward_expander(-30.0, 2.0, 60.0), 0.005, 0.050);
+    let hold = 20_000;
+    let mut key = vec![-20.0; hold];
+    key.extend(vec![-40.0; 2 * release]);
+    let gain = gains_keyed(&mut d, &key);
+    assert!((gain[attack - 1] - 10.0 * (1.0 - (-1.0f64).exp())).abs() < 1e-9);
+    assert!((gain[hold - 1] - 10.0).abs() < 1e-6);
+    assert!((gain[hold + release - 1] - 10.0 * (-1.0f64).exp()).abs() < 1e-9);
+}
+
+/// The smoothing is the same for a cut and a lift: a compressor (4:1 over -20 dB) and an upward
+/// compressor (4:1 under -20 dB) given keys mirrored about the threshold ask equal and opposite
+/// changes (11.25 dB either way for a key 15 dB over or under), and their gains, at 3 ms attack and 40 ms
+/// release, are equal and opposite at every frame.
+#[test]
+fn a_cut_and_a_lift_of_the_same_size_are_smoothed_alike() {
+    let mut cut = dynamics(curve(-20.0, 4.0, 0.0), 0.003, 0.04);
+    let mut lift = dynamics(upward_compressor(-20.0, 4.0, 60.0), 0.003, 0.04);
+    let over: Vec<f64> = (0..6_000)
+        .map(|n| if n % 3_000 < 1_500 { -5.0 } else { -40.0 })
+        .collect();
+    let under: Vec<f64> = over.iter().map(|&l| -40.0 - l).collect();
+    let cuts = gains_keyed(&mut cut, &over);
+    let lifts = gains_keyed(&mut lift, &under);
+    assert!((cuts[1_499] + 11.25).abs() < 1e-3, "{}", cuts[1_499]);
+    for (n, (c, l)) in cuts.iter().zip(&lifts).enumerate() {
+        assert!((c + l).abs() < 1e-9, "frame {n}: {c} and {l}");
+    }
 }

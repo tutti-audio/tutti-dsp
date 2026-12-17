@@ -12,17 +12,21 @@
 //! check a keyed processor makes of it, and a key with no channels is not connected and reads as
 //! silence. A key sample that is not finite reads as silence too.
 //!
-//! **The curves.** [`CompressorCurve`] is the static curve of a compressor, the output level against
-//! the input for a threshold, a ratio and a knee (a straight line below the knee, the ratio's line
-//! above it, a parabola between), after Giannoulis, Massberg and Reiss (2012), "Digital Dynamic Range
-//! Compressor Design: A Tutorial and Analysis"; [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`] are
-//! its upward counterparts (the levels under the threshold lifted toward it, the levels over it lifted
-//! away), derived here; [`LimiterCurve`] is the limiter's, this crate's own.
+//! **The curves.** A [`GainCurve`] is a static gain computer: a level in dB maps to a gain change in
+//! dB. [`CompressorCurve`] is the static curve of a compressor, the output level against the input for
+//! a threshold, a ratio and a knee (a straight line below the knee, the ratio's line above it, a
+//! parabola between), after Giannoulis, Massberg and Reiss (2012), "Digital Dynamic Range Compressor
+//! Design: A Tutorial and Analysis"; [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`] are its
+//! upward counterparts (the levels under the threshold lifted toward it, the levels over it lifted
+//! away, each by at most a range), derived here; [`LimiterCurve`] is the limiter's, this crate's own.
 //!
 //! **The processors**, each over a [`Block`](tutti_buffers::Block) of any width with one gain linked
 //! across its channels:
 //!
-//! - [`Compressor`], feed-forward, with a [`KeyFilter`] on the detector's side;
+//! - [`Dynamics`], feed-forward, in three stages (a detector, the static curve, the smoothing of the
+//!   gain change) and generic over its curve: a [`CompressorCurve`] makes a compressor, an
+//!   [`UpwardCompressorCurve`] an upward compressor and an [`UpwardExpanderCurve`] an upward expander,
+//!   with a [`KeyFilter`] on the detector's side;
 //! - [`Gate`], a noise gate with a hold, and with a finite ratio a downward expander;
 //! - [`Limiter`], a lookahead peak limiter: no output sample is over its ceiling, and with
 //!   [`Limiter::true_peak`] no point between samples is either, measured on a copy of the signal
@@ -32,7 +36,7 @@
 //!   [`TransientDetector`], the position of each attack in them to the sample;
 //! - [`Leveller`], a gain to a target short-term loudness;
 //! - [`DynamicEq`], a bell filter whose gain follows the level of its own band;
-//! - [`Multiband`], a [`Compressor`] per band of a Linkwitz-Riley crossover;
+//! - [`Multiband`], a compressor per band of a Linkwitz-Riley crossover;
 //! - [`EnvelopeFilter`], a state-variable filter whose cutoff follows the level.
 //!
 //! **Loudness.** [`KWeighting`] is the pre-filter of ITU-R BS.1770-5 (Annex 1), a shelf and a
@@ -70,9 +74,9 @@ extern crate alloc;
 
 mod brickwall;
 mod common;
-mod compressor;
 mod curve;
 mod dynamic_eq;
+mod dynamics;
 mod envelope_filter;
 mod error;
 mod follower;
@@ -94,9 +98,11 @@ mod weights;
 
 pub use brickwall::{Brickwall, BrickwallControls, BrickwallSignals};
 pub use common::GAIN_RAMP;
-pub use compressor::{Compressor, CompressorControls, CompressorSignals};
-pub use curve::{CompressorCurve, LimiterCurve, UpwardCompressorCurve, UpwardExpanderCurve};
+pub use curve::{
+    CompressorCurve, GainCurve, LimiterCurve, UpwardCompressorCurve, UpwardExpanderCurve,
+};
 pub use dynamic_eq::{DynamicEq, DynamicEqControls, DynamicMode};
+pub use dynamics::{Dynamics, DynamicsControls, DynamicsSignals};
 pub use envelope_filter::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
 pub use error::ControlsError;
 pub use follower::{
