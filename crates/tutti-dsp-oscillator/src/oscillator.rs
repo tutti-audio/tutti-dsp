@@ -56,7 +56,7 @@ pub(crate) fn blep<F: Real>(x: F) -> F {
 /// naive corner `x` samples from it (`x` in `[-1, 1)`): PolyBLAMP, the integral
 /// of [`blep`], `(1 + x)^3 / 6` before the corner and `(1 - x)^3 / 6` after.
 #[inline]
-fn blamp<F: Real>(x: F) -> F {
+pub(crate) fn blamp<F: Real>(x: F) -> F {
     let u = if x < F::ZERO { F::ONE + x } else { F::ONE - x };
     u * u * u / F::lit(6.0)
 }
@@ -91,6 +91,12 @@ pub(crate) fn sine<F: Real>(phase: RunningPhase) -> F {
     }
 }
 
+/// The running phase at `count` times `2^-64` cycles.
+#[inline]
+pub(crate) fn at_count(count: u64) -> RunningPhase {
+    RunningPhase::ZERO.wrapping_add(PhaseStep::new(count))
+}
+
 /// The phase count of the half cycle.
 pub(crate) const HALF: u64 = 1 << 63;
 
@@ -101,8 +107,8 @@ pub(crate) const HALF: u64 = 1 << 63;
 /// being modulated, with [`new`](Self::new).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OscillatorStep<F: Real> {
-    step: PhaseStep,
-    cycles: F,
+    pub(crate) step: PhaseStep,
+    pub(crate) cycles: F,
 }
 
 impl<F: Real> OscillatorStep<F> {
@@ -201,44 +207,106 @@ impl Oscillator {
     #[inline]
     pub fn tick<F: Real>(&mut self, step: OscillatorStep<F>) -> F {
         let phase = self.phase;
-        let (half, one) = (F::lit(0.5), F::ONE);
-        let y = match self.wave {
-            OscillatorWave::Sine => sine(phase),
-            OscillatorWave::Saw => {
-                let mut y = F::lit(2.0) * F::from_phase(phase) - one;
-                if let Some(x) = near(phase, 0, step.step) {
-                    y -= F::lit(2.0) * blep(x);
-                }
-                y
-            }
-            OscillatorWave::Square => {
-                let mut y = if phase.get() < HALF { one } else { -one };
-                if let Some(x) = near(phase, 0, step.step) {
-                    y += F::lit(2.0) * blep(x);
-                }
-                if let Some(x) = near(phase, HALF, step.step) {
-                    y -= F::lit(2.0) * blep(x);
-                }
-                y
-            }
-            OscillatorWave::Triangle => {
-                let mut y = one - F::lit(4.0) * (F::from_phase(phase) - half).abs();
-                // The slope per cycle is -4 before the wrap and +4 after it,
-                // +4 before the half and -4 after it: a change of +8 at the
-                // wrap and -8 at the half, each `8 * dt` of a sample's rise.
-                let rise = F::lit(8.0) * step.cycles;
-                if let Some(x) = near(phase, 0, step.step) {
-                    y += rise * blamp(x);
-                }
-                if let Some(x) = near(phase, HALF, step.step) {
-                    y -= rise * blamp(x);
-                }
-                y
-            }
-        };
+        let y = corrected(self.wave, phase, step);
         self.phase = phase.wrapping_add(step.step);
         y
     }
+}
+
+/// The naive value of `wave` at `phase`, with no correction: the closed forms of the module docs.
+#[inline]
+pub(crate) fn naive<F: Real>(wave: OscillatorWave, phase: RunningPhase) -> F {
+    let (half, one) = (F::lit(0.5), F::ONE);
+    match wave {
+        OscillatorWave::Sine => sine(phase),
+        OscillatorWave::Saw => F::lit(2.0) * F::from_phase(phase) - one,
+        OscillatorWave::Square => {
+            if phase.get() < HALF {
+                one
+            } else {
+                -one
+            }
+        }
+        OscillatorWave::Triangle => one - F::lit(4.0) * (F::from_phase(phase) - half).abs(),
+    }
+}
+
+/// The slope of [`naive`] `wave` at `phase`, per cycle of phase.
+#[inline]
+pub(crate) fn slope<F: Real>(wave: OscillatorWave, phase: RunningPhase) -> F {
+    match wave {
+        // The derivative of `sin(2 pi p)`: `2 pi cos(2 pi p)`, the cosine from the sine a quarter
+        // cycle on.
+        OscillatorWave::Sine => {
+            F::from_design(core::f64::consts::TAU)
+                * sine::<F>(phase.wrapping_add(PhaseStep::new(1 << 62)))
+        }
+        OscillatorWave::Saw => F::lit(2.0),
+        OscillatorWave::Square => F::ZERO,
+        OscillatorWave::Triangle => {
+            if phase.get() < HALF {
+                F::lit(4.0)
+            } else {
+                F::lit(-4.0)
+            }
+        }
+    }
+}
+
+/// The value of `wave` at `phase` with the correction of each of its own edges within a step.
+#[inline]
+pub(crate) fn corrected<F: Real>(
+    wave: OscillatorWave,
+    phase: RunningPhase,
+    step: OscillatorStep<F>,
+) -> F {
+    corrected_edges(wave, phase, step, true)
+}
+
+/// [`corrected`], with the edge at phase 0 corrected only when `origin` is true: a phase that a
+/// reset has just set to 0 is not a wrap, and the reset's own correction stands for it.
+#[inline]
+pub(crate) fn corrected_edges<F: Real>(
+    wave: OscillatorWave,
+    phase: RunningPhase,
+    step: OscillatorStep<F>,
+    origin: bool,
+) -> F {
+    let mut y = naive(wave, phase);
+    let at_origin = if origin {
+        near::<F>(phase, 0, step.step)
+    } else {
+        None
+    };
+    match wave {
+        OscillatorWave::Sine => {}
+        OscillatorWave::Saw => {
+            if let Some(x) = at_origin {
+                y -= F::lit(2.0) * blep(x);
+            }
+        }
+        OscillatorWave::Square => {
+            if let Some(x) = at_origin {
+                y += F::lit(2.0) * blep(x);
+            }
+            if let Some(x) = near(phase, HALF, step.step) {
+                y -= F::lit(2.0) * blep(x);
+            }
+        }
+        OscillatorWave::Triangle => {
+            // The slope per cycle is -4 before the wrap and +4 after it,
+            // +4 before the half and -4 after it: a change of +8 at the
+            // wrap and -8 at the half, each `8 * dt` of a sample's rise.
+            let rise = F::lit(8.0) * step.cycles;
+            if let Some(x) = at_origin {
+                y += rise * blamp(x);
+            }
+            if let Some(x) = near(phase, HALF, step.step) {
+                y -= rise * blamp(x);
+            }
+        }
+    }
+    y
 }
 
 #[cfg(test)]

@@ -1,10 +1,13 @@
-//! The oscillator's per-sample cost: one block of `tick` for each waveform, at `f32` and `f64`.
+//! The oscillator's per-sample cost: one block of `tick` for each waveform, at `f32` and `f64`, and
+//! of the pulse and the synced oscillator.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use tutti_dsp_oscillator::{Lfo, LfoWave, Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Hz, SampleRate, Samples};
+use tutti_dsp_oscillator::{
+    Lfo, LfoWave, Oscillator, OscillatorStep, OscillatorWave, PulseOscillator, SyncedOscillator,
+};
+use tutti_units::{Hz, Normalized, SampleRate, Samples};
 
 const FRAMES: usize = 512;
 
@@ -36,6 +39,25 @@ fn ticks(c: &mut Criterion) {
             });
         });
     }
+    let width = Normalized::new(0.3).unwrap();
+    let step32 = OscillatorStep::<f32>::new(Hz::new(1_234.5), rate);
+    group.bench_function("pulse_f32", |b| {
+        let mut osc = PulseOscillator::new();
+        b.iter(|| {
+            (0..FRAMES)
+                .map(|_| osc.tick(black_box(step32), width))
+                .sum::<f32>()
+        });
+    });
+    let master = OscillatorStep::<f32>::new(Hz::new(310.0), rate);
+    group.bench_function("synced_saw_f32", |b| {
+        let mut osc = SyncedOscillator::new(OscillatorWave::Saw);
+        b.iter(|| {
+            (0..FRAMES)
+                .map(|_| osc.tick(black_box(master), black_box(step32)))
+                .sum::<f32>()
+        });
+    });
     group.finish();
     let mut group = c.benchmark_group("lfo");
     for (name, wave) in [("sine", LfoWave::Sine), ("triangle", LfoWave::Triangle)] {

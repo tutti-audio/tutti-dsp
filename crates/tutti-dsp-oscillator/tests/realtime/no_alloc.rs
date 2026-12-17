@@ -2,8 +2,10 @@
 //! the frames asked for or over a fixed count of terms, so none grows with the input.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_dsp_oscillator::{Lfo, LfoWave, Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Hz, Phase, SampleRate, Samples, Seconds};
+use tutti_dsp_oscillator::{
+    Lfo, LfoWave, Oscillator, OscillatorStep, OscillatorWave, PulseOscillator, SyncedOscillator,
+};
+use tutti_units::{Hz, Normalized, Phase, SampleRate, Samples, Seconds};
 
 const WAVES: [OscillatorWave; 4] = [
     OscillatorWave::Sine,
@@ -91,4 +93,32 @@ fn building_and_steering_an_lfo_runs_without_allocating() {
         }
     });
     assert!(sum.is_finite());
+}
+
+/// A pulse with a width and a synced oscillator with both frequencies changing on every sample, in
+/// both floats, run without allocating.
+#[test]
+fn a_pulse_and_a_synced_oscillator_tick_without_allocating() {
+    let rate = SampleRate::HZ_48000;
+    let mut pulse = PulseOscillator::new();
+    let mut synced = WAVES.map(SyncedOscillator::new);
+    let (mut peak32, mut peak64) = (0.0f32, 0.0f64);
+    assert_no_alloc(|| {
+        for n in 0..4_800u32 {
+            let width = Normalized::new(f64::from(n % 100) / 99.0).unwrap();
+            let step = OscillatorStep::<f32>::new(Hz::new(300.0 + f64::from(n % 89) * 40.0), rate);
+            peak32 = peak32.max(pulse.tick(step, width).abs());
+            for osc in &mut synced {
+                let master =
+                    OscillatorStep::<f64>::new(Hz::new(100.0 + f64::from(n % 31) * 20.0), rate);
+                let slave =
+                    OscillatorStep::<f64>::new(Hz::new(500.0 + f64::from(n % 97) * 30.0), rate);
+                peak64 = peak64.max(osc.tick(master, slave).abs());
+            }
+        }
+        pulse.reset();
+        synced[0].reset();
+    });
+    assert!(peak32 > 0.9 && peak32 < 1.1, "{peak32}");
+    assert!(peak64 > 0.9 && peak64 < 1.5, "{peak64}");
 }

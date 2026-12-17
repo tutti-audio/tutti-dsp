@@ -15,6 +15,11 @@
 //! floating-point drift however long the oscillator runs. Where a type parameter `F` appears it is
 //! `f32` or `f64`, the type of the samples.
 //!
+//! A [`PulseOscillator`] is a pulse wave whose width, the duty cycle, is an argument of each
+//! sample and whose two edges are corrected the same way. A [`SyncedOscillator`] is hard sync: a
+//! master phase resets the phase of the wave, and the reset, a jump and a change of slope, is
+//! corrected with PolyBLEP and PolyBLAMP.
+//!
 //! An [`Lfo`] is a low-frequency oscillator for modulating parameters: a sine, triangle, square
 //! or saw ([`LfoWave`]) at a rate in hertz, with an optional delay and fade-in. Advance it by a
 //! block of frames with [`advance`](Lfo::advance) and read it with [`value`](Lfo::value), in
@@ -44,9 +49,13 @@
 
 mod lfo;
 mod oscillator;
+mod pulse;
+mod sync;
 
 pub use lfo::{Lfo, LfoWave};
 pub use oscillator::{Oscillator, OscillatorStep, OscillatorWave};
+pub use pulse::PulseOscillator;
+pub use sync::SyncedOscillator;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
