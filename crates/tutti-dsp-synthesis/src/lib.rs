@@ -15,6 +15,9 @@
 //!   [`Formants`], whose [`csound`](Formants::csound) table has five voices and five vowels.
 //! - [`Vosim`] is the formant oscillator of Kaegi and Tempelaars: events of squared-sine pulses, a
 //!   [`VosimControls`] formant, repeated at the fundamental each sample is given.
+//! - [`Fof`] is the formant-wave-function oscillator of Rodet: a grain per period, a damped sinusoid
+//!   under a raised-cosine onset ([`FofControls`]), the overlapping grains summed in a bounded set of
+//!   slots.
 //! - [`Granular`] is a cloud of windowed grains read from a [`GrainSource`], started at the onsets a
 //!   [`GrainScheduler`] draws from its [`GrainSettings`].
 //! - [`Envelope`] is the delay, attack, hold, decay, sustain and release envelope: an
@@ -78,6 +81,7 @@ extern crate alloc;
 mod additive;
 mod envelope;
 mod fm;
+mod fof;
 mod formant;
 mod granular;
 mod modal;
@@ -96,6 +100,7 @@ pub use fm::{
     Algorithm, AlgorithmError, FmControls, FmPatch, FmVoice, MAX_OPERATORS, Operator,
     OperatorCount, OperatorFrequency, OperatorSpec, Route,
 };
+pub use fof::{Fof, FofControls};
 pub use formant::{FORMANTS, Formant, FormantFilter, Formants, Voice, Vowel};
 pub use granular::{GrainScheduler, GrainSettings, GrainSource, GrainStart, Granular, MaxGrains};
 pub use modal::{MAX_MODES, ModalBank, ModalControls, Mode, ModeCount, Modes};
