@@ -15,6 +15,8 @@
 //! - [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`], [`Elliptic`] and [`LinkwitzRiley`]: lowpass
 //!   and highpass filters ([`FilterType`]) of an [`Order`] (a [`LinkwitzRiley`] one of a
 //!   [`LinkwitzRileyOrder`], LR4 being 4).
+//! - [`AnalogFilter`] and [`AnalogFilter::matched_z`]: an analog filter in zero-pole-gain form,
+//!   and its digital image by the pole-zero mapping `z = e^{sT}`.
 //! - [`MatchedBell`], [`Tilt`] and [`GraphicBands`]: the equalizer designs the sections of
 //!   `tutti-dsp-section` do not make (its Cookbook filters, [`SecondOrder`](tutti_dsp_section::SecondOrder)
 //!   and [`Svf`](tutti_dsp_section::Svf), are not repeated here).
@@ -62,6 +64,7 @@
 extern crate alloc;
 
 mod analog;
+mod analog_filter;
 mod bell;
 mod butterworth;
 mod chebyshev;
@@ -71,6 +74,7 @@ mod elliptic;
 mod filter_type;
 mod graphic;
 mod jacobi;
+mod matched_z;
 mod order;
 mod phase_splitter;
 mod sos;
@@ -80,6 +84,7 @@ mod testing;
 mod tilt;
 mod tolerance;
 
+pub use analog_filter::{AnalogFilter, AnalogFilterError, MAX_POLES};
 pub use bell::{BellError, BellGain, MatchedBell};
 pub use butterworth::{Butterworth, LinkwitzRiley, LinkwitzRileyOrder};
 pub use chebyshev::{ChebyshevI, ChebyshevII};
@@ -88,6 +93,7 @@ pub use cut::{CutAlignment, CutDesign};
 pub use elliptic::{Elliptic, EllipticTolerances};
 pub use filter_type::FilterType;
 pub use graphic::GraphicBands;
+pub use matched_z::{InfiniteZeros, MatchAt, MatchedZError};
 pub use order::Order;
 pub use phase_splitter::{InPhase, PhaseSplitter, QUADRATURE_ERROR, Quadrature, quadrature_band};
 pub use sos::{MAX_SECTIONS, Sos};

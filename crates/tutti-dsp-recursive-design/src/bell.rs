@@ -25,6 +25,9 @@ use tutti_dsp_section::prewarp;
 /// Equalizer Design With Prescribed Nyquist-Frequency Gain" (JAES, 1997), which was not checked
 /// against this numerator.
 ///
+/// For the general mapping of an analog filter's poles and zeros by `z = e^{sT}`, see
+/// [`AnalogFilter::matched_z`](crate::AnalogFilter::matched_z).
+///
 /// # Examples
 ///
 /// ```
