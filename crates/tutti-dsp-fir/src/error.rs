@@ -4,7 +4,7 @@ use tutti_units::Hz;
 
 /// What a design in this crate refuses: the window-method [`FirDesign`](crate::FirDesign), the
 /// half-band stages of an [`Oversampling`](crate::Oversampling) and, with the `fft` feature, the
-/// linear-phase design and the minimum-phase conversion.
+/// linear-phase design, the minimum-phase conversion and the equiripple design.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FirError {
@@ -86,4 +86,26 @@ pub enum FirError {
     /// A filter whose taps are all zero, which has no logarithm and so no minimum-phase form.
     #[error("a filter of all zero taps has no minimum-phase form")]
     NoResponse,
+    /// A design with no bands (the equiripple design).
+    #[error("the design has no bands")]
+    NoBands,
+    /// Bands that cover fewer points of the frequency grid than the filter has free
+    /// coefficients, plus 2 (the equiripple design).
+    #[error("the bands cover {points} grid points; the filter needs {needed}")]
+    BandsTooNarrow {
+        /// The points the bands cover.
+        points: usize,
+        /// The points the length needs.
+        needed: usize,
+    },
+    /// The Remez exchange did not converge within its iterations (the equiripple design).
+    #[error(
+        "the exchange did not converge in {iterations} iterations; the error reached is {error}"
+    )]
+    NotConverged {
+        /// The largest weighted error of the last response.
+        error: f64,
+        /// The exchanges run.
+        iterations: usize,
+    },
 }

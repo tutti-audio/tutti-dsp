@@ -7,6 +7,9 @@
 //!   of its stopband ([`FirResponse`]). The result is a [`Fir`]: odd-length symmetric taps, so the
 //!   phase is exactly linear, which is also an [`Lti`](tutti_dsp_lti::Lti) system. A design that
 //!   cannot exist is a [`FirError`].
+//! - [`RemezDesign`] designs the filter of a given odd length whose weighted error over any bands
+//!   is smallest (Parks and McClellan's equiripple design), as an [`Equiripple`]: the [`Fir`] and
+//!   the ripple reached in each band.
 //! - [`FirFilter`] runs a [`Fir`] over the channels of a block in direct form, with no latency of
 //!   its own beyond the filter's group delay and no allocation after [`FirFilter::new`].
 //! - [`Oversampling`] describes a cascade of half-band stages that takes a block up by 2, 4 or 8 and
@@ -67,6 +70,7 @@ mod matrix_convolver;
 #[cfg(feature = "fft")]
 mod minimum_phase;
 mod oversampling;
+mod remez;
 mod stopband;
 #[cfg(test)]
 mod testing;
@@ -88,6 +92,7 @@ pub use oversampling::{
     BlockLengthMismatch, BlockTooLong, Oversampler, OversamplerError, Oversampling,
     OversamplingFactor, OversamplingPlan, Passband,
 };
+pub use remez::{Equiripple, MAX_ITERATIONS, RemezBand, RemezDesign, RemezLength, RemezWeight};
 pub use stopband::Stopband;
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
