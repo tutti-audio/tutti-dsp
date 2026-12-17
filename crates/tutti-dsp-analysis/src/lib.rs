@@ -10,6 +10,12 @@
 //! - **Onset novelty**: [`spectral_flux`], [`spectral_distance`] and [`high_frequency_content`]
 //!   compare a frame with the one before (Bello et al., 2005; the high-frequency content after P. Masri's 1996 Bristol thesis, as Bello et al. give it); [`spectral_energy`] is
 //!   a time-domain frame's L2 norm.
+//! - **Onsets and tempo** from a novelty curve: [`pick_onsets`] keeps the peaks above
+//!   `mean + k * sigma`, [`suppress_close_onsets`] keeps the stronger of a close pair,
+//!   [`onset_lag`] is where a flux peak's instant lies in its frame, and [`estimate_tempo`] reads
+//!   the tempo from the autocorrelation of the curve under a log-Gaussian prior.
+//! - **Block readings**: [`stereo_reading`] is the correlation, balance and mid and side levels of
+//!   a stereo block, and [`silence_regions`] the stretches of a signal above a threshold.
 //! - **Peaks and order statistics**: [`parabolic_peak`] refines a spectral peak by parabolic
 //!   interpolation (after Julius O. Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak
 //!   Interpolation"); [`median`] and
@@ -24,13 +30,13 @@
 //! - **Correlation** (the `fft` feature):
 #![cfg_attr(
     feature = "fft",
-    doc = "  [`Correlator`] is the circular cross-correlation of two"
+    doc = "  [`Correlator`] is the circular cross-correlation of two signals through the FFT, and [`align()`] finds a take's delay against a reference by GCC-PHAT (Knapp and Carter, 1976)."
 )]
 #![cfg_attr(
     not(feature = "fft"),
-    doc = "  `Correlator` is the circular cross-correlation of two"
+    doc = "  `Correlator` is the circular cross-correlation of two signals through the FFT, and `align` finds a take's delay against a reference by GCC-PHAT (Knapp and Carter, 1976)."
 )]
-//!   signals through the FFT.
+//!   A [`LagView`] reads a circular result as signed lags.
 //! - **Cepstrum** (the `fft` feature):
 #![cfg_attr(
     feature = "fft",
