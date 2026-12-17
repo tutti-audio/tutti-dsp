@@ -1,9 +1,9 @@
 # Releasing
 
-The crates of this repository depend on `tutti-units`, `tutti-buffers` (with `tutti-spectrum`)
-and `tutti-rt-capped-vec`, which are git dependencies pinned by revision until they are published,
-and crates.io refuses a crate with a git dependency. The order is fixed: `tutti-rt` and
-`tutti-units` are published first, then `tutti-buffers`, then the crates here.
+The crates of this repository depend on `tutti-units`, `tutti-buffers` (with `tutti-spectrum`),
+which are git dependencies pinned by revision until they are published,
+and crates.io refuses a crate with a git dependency. The order is fixed: `tutti-rt` (which
+`tutti-units` needs) and `tutti-units` are published first, then `tutti-buffers`, then the crates here.
 
 The crates here have independent versions. Each crate's `version` is in its own manifest, and a
 crate is bumped only when it, or a crate of this repository it depends on, changed; the
@@ -33,7 +33,7 @@ yet, in dependency order, once that PR has merged.
 Make these changes in one pull request, before the first release:
 
 1. In the root `Cargo.toml`, replace each `git` + `rev` entry (`tutti-units`, `tutti-test-support`,
-   `tutti-music`, `tutti-buffers`, `tutti-spectrum`, `tutti-rt-capped-vec`) by the published
+   `tutti-music`, `tutti-buffers`, `tutti-spectrum`) by the published
    version. `tutti-test-support` is `publish = false` upstream and stays a git dev-dependency
    without a `version`, so cargo strips it from a published manifest.
 2. In `deny.toml`, remove the `allow-git` list.

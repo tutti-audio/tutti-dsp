@@ -39,6 +39,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55ca83137a482d61d916ceb1eba52a684f98004f18e0cafea230fe5579c178a3"
 
 [[package]]
+name = "atomic"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a89cbf775b137e9b968e67227ef7f775587cde3fd31b0d8599dbd0f598a48340"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -55,6 +64,20 @@ name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+dependencies = [
+ "bytemuck_derive",
+]
+
+[[package]]
+name = "bytemuck_derive"
+version = "1.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "cast"
@@ -757,7 +780,7 @@ dependencies = [
 [[package]]
 name = "tutti-buffers"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-buffers?rev=38e5967613aef66b5537669eb8683108c42cb1fc#38e5967613aef66b5537669eb8683108c42cb1fc"
+source = "git+https://github.com/tutti-audio/tutti-buffers?rev=80d161f94059362d9f0b8361000cdc9da8b82985#80d161f94059362d9f0b8361000cdc9da8b82985"
 dependencies = [
  "bytemuck",
  "libm",
@@ -1040,7 +1063,6 @@ dependencies = [
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
  "tutti-dsp-window",
- "tutti-rt-capped-vec",
  "tutti-spectrum",
  "tutti-test-support",
  "tutti-units",
@@ -1110,7 +1132,7 @@ dependencies = [
 [[package]]
 name = "tutti-music"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=7e37ce1503208e84c455b1f1a9da7fba8a628a67#7e37ce1503208e84c455b1f1a9da7fba8a628a67"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=23a70fc5e6782afb2d6ca10ec515a5499eb306a8#23a70fc5e6782afb2d6ca10ec515a5499eb306a8"
 dependencies = [
  "libm",
  "thiserror",
@@ -1118,33 +1140,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-rt-atomic-cell"
+name = "tutti-rt-metrics"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=9bbe158f54e65a3e6c680288386d835326410e2d#9bbe158f54e65a3e6c680288386d835326410e2d"
+source = "git+https://github.com/tutti-audio/tutti-rt?rev=4079d9f48b48cb993ae242cce4c9f31206f17c09#4079d9f48b48cb993ae242cce4c9f31206f17c09"
 dependencies = [
+ "atomic",
+ "bytemuck",
  "loom",
- "tutti-rt-atomic-cell-derive",
 ]
-
-[[package]]
-name = "tutti-rt-atomic-cell-derive"
-version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=9bbe158f54e65a3e6c680288386d835326410e2d#9bbe158f54e65a3e6c680288386d835326410e2d"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "tutti-rt-capped-vec"
-version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-rt?rev=0164f8ce4d8d60868ce2bf14c6fa929ea682f761#0164f8ce4d8d60868ce2bf14c6fa929ea682f761"
 
 [[package]]
 name = "tutti-spectrum"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-buffers?rev=38e5967613aef66b5537669eb8683108c42cb1fc#38e5967613aef66b5537669eb8683108c42cb1fc"
+source = "git+https://github.com/tutti-audio/tutti-buffers?rev=80d161f94059362d9f0b8361000cdc9da8b82985#80d161f94059362d9f0b8361000cdc9da8b82985"
 dependencies = [
  "libm",
  "num-complex",
@@ -1156,7 +1164,7 @@ dependencies = [
 [[package]]
 name = "tutti-test-support"
 version = "0.0.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=7e37ce1503208e84c455b1f1a9da7fba8a628a67#7e37ce1503208e84c455b1f1a9da7fba8a628a67"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=23a70fc5e6782afb2d6ca10ec515a5499eb306a8#23a70fc5e6782afb2d6ca10ec515a5499eb306a8"
 dependencies = [
  "serde",
  "serde_json",
@@ -1165,18 +1173,19 @@ dependencies = [
 [[package]]
 name = "tutti-units"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=7e37ce1503208e84c455b1f1a9da7fba8a628a67#7e37ce1503208e84c455b1f1a9da7fba8a628a67"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=23a70fc5e6782afb2d6ca10ec515a5499eb306a8#23a70fc5e6782afb2d6ca10ec515a5499eb306a8"
 dependencies = [
+ "bytemuck",
  "libm",
  "thiserror",
- "tutti-rt-atomic-cell",
+ "tutti-rt-metrics",
  "tutti-units-derive",
 ]
 
 [[package]]
 name = "tutti-units-derive"
 version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=7e37ce1503208e84c455b1f1a9da7fba8a628a67#7e37ce1503208e84c455b1f1a9da7fba8a628a67"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=23a70fc5e6782afb2d6ca10ec515a5499eb306a8#23a70fc5e6782afb2d6ca10ec515a5499eb306a8"
 dependencies = [
  "proc-macro2",
  "quote",

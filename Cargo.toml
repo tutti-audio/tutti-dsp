@@ -45,13 +45,11 @@ tutti-dsp-window = { path = "crates/tutti-dsp-window", version = "0.1.0" }
 tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same `tutti-units` revision, or its types do not unify.
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.1.0", default-features = false }
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67" }
-tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "7e37ce1503208e84c455b1f1a9da7fba8a628a67", version = "0.1.0", default-features = false }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "38e5967613aef66b5537669eb8683108c42cb1fc", version = "0.1.0", default-features = false }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "38e5967613aef66b5537669eb8683108c42cb1fc", version = "0.1.0", default-features = false }
-# `CappedVec`, a `Vec` whose cap is fixed when it is built; no_std with alloc since this revision.
-tutti-rt-capped-vec = { git = "https://github.com/tutti-audio/tutti-rt", rev = "0164f8ce4d8d60868ce2bf14c6fa929ea682f761", version = "0.1.0" }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "23a70fc5e6782afb2d6ca10ec515a5499eb306a8", version = "0.1.0", default-features = false }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "23a70fc5e6782afb2d6ca10ec515a5499eb306a8" }
+tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "23a70fc5e6782afb2d6ca10ec515a5499eb306a8", version = "0.1.0", default-features = false }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "80d161f94059362d9f0b8361000cdc9da8b82985", version = "0.1.0", default-features = false }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "80d161f94059362d9f0b8361000cdc9da8b82985", version = "0.1.0", default-features = false }
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
 libm = "0.2.16"
 # The `Error` derive of the crates' error types, with core's `Error`.
