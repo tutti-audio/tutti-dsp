@@ -7,7 +7,7 @@ description = "Masks over a magnitude spectrogram: harmonic/percussive separatio
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "hpss", "spectral", "no_std"]
+keywords = ["audio", "dsp", "hpss", "denoise", "no_std"]
 categories = ["multimedia::audio", "no-std"]
 exclude.workspace = true
 
@@ -24,7 +24,7 @@ all-features = true
 stft = ["dep:tutti-dsp-stft", "dep:tutti-buffers"]
 
 [dependencies]
-# `Real`, the float of the masks, and `Latency` of a processor.
+# `Real`, the float of the masks and rules, and `Latency` of a processor.
 tutti-units.workspace = true
 # `Grid`, `GridView`, `Spectrum`, the typed views the masks read and write, and `Complex`.
 tutti-spectrum.workspace = true

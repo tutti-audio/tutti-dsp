@@ -18,11 +18,9 @@
 //!   second, the gain `xi / (1 + xi)` of the a-priori SNR with its [`Smoothing`] (Ephraim and Malah, 1984).
 //!
 //! The masks and rules are `no_std` and need only `alloc`, for the owned grids of the offline functions.
-//! With the `stft` feature the crate is `std` and has
-#![cfg_attr(feature = "stft", doc = "  [`Hpss`]")]
-#![cfg_attr(not(feature = "stft"), doc = "  `Hpss`")]
-//! (the processor), which applies the separation to audio inside an `Stft` of `tutti-dsp-stft`,
-//! delayed by the median's lookahead.
+//! With the `stft` feature the crate is `std` and has two processors that run inside an `Stft` of
+//! `tutti-dsp-stft`, `Hpss` (the separation, delayed by the median's lookahead) and `Denoiser` (a
+//! gain rule against a profile).
 //!
 //! # Examples
 //!
@@ -54,6 +52,8 @@ extern crate alloc;
 mod denoise;
 mod hpss;
 
+#[cfg(feature = "stft")]
+pub use denoise::Denoiser;
 pub use denoise::{
     GainRule, NoiseAverager, NoiseProfile, OverSubtraction, Smoothing, SpectralFloor,
     SpectralSubtraction, Wiener,

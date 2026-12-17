@@ -156,3 +156,97 @@ mod hpss {
         run::<f64>(ChannelCount::MONO, |x| x);
     }
 }
+
+/// The denoiser allocates nothing once built: streaming under each rule, a non-finite block, a new
+/// profile, asking what a block needs, and resetting.
+#[cfg(feature = "stft")]
+mod denoiser {
+    use assert_no_alloc::assert_no_alloc;
+    use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
+    use tutti_dsp_fixtures::noise;
+    use tutti_dsp_spectral_mask::{
+        Denoiser, GainRule, NoiseProfile, Smoothing, SpectralFloor, SpectralSubtraction, Wiener,
+    };
+    use tutti_dsp_stft::{ColaGeometry, FftFloat, HopSize, StftGeometry, WindowLength};
+    use tutti_dsp_window::CosineWindow;
+    use tutti_spectrum::Spectrum;
+    use tutti_units::{SampleRate, Samples};
+
+    fn geometry() -> ColaGeometry {
+        ColaGeometry::try_from(
+            StftGeometry::new(
+                SampleRate::new(48_000.0).unwrap(),
+                WindowLength::new(Samples::new(1_024)).unwrap(),
+                HopSize::new(Samples::new(256)).unwrap(),
+            )
+            .with_window(CosineWindow::HANN),
+        )
+        .unwrap()
+    }
+
+    fn run<F: Float + FftFloat, R: GainRule>(width: ChannelCount, rule: R, convert: fn(f64) -> F) {
+        let (channels, frames) = (width.count(), 512);
+        let bins = geometry().geometry().bins();
+        let magnitudes: Vec<F> = (0..bins.get())
+            .map(|k| convert(0.5 / (1.0 + k as f64)))
+            .collect();
+        let profile = NoiseProfile::from_magnitudes(Spectrum::new(&magnitudes)).unwrap();
+        let silent = NoiseProfile::<F>::silent(bins);
+        let mut denoiser = Denoiser::new(width, geometry(), rule, &profile).unwrap();
+        let mut input: Vec<F> = (0..channels)
+            .flat_map(|c| noise(frames, 80 + c as u64))
+            .map(convert)
+            .collect();
+        // A block with a non-finite sample in it, in the first round.
+        let clean = input.clone();
+        input[3] = convert(f64::NAN);
+        let mut output = vec![convert(0.0); channels * frames];
+        let mut total = 0usize;
+        assert_no_alloc(|| {
+            for round in 0..24 {
+                let block = if round == 1 { &input } else { &clean };
+                let _ = denoiser.input_needed(Samples::new(frames));
+                let counts = denoiser
+                    .process(
+                        Planes::new(block, width).unwrap(),
+                        PlanesMut::new(&mut output, width).unwrap(),
+                    )
+                    .unwrap();
+                total += counts.produced.get();
+                if round == 8 {
+                    denoiser.set_profile(&silent).unwrap();
+                }
+                if round == 16 {
+                    denoiser.reset();
+                }
+            }
+        });
+        assert_eq!(total, 24 * frames);
+    }
+
+    fn wiener() -> Wiener {
+        Wiener::new(
+            geometry().geometry().bins(),
+            Smoothing::new(0.9).unwrap(),
+            SpectralFloor::new(0.1).unwrap(),
+        )
+    }
+
+    #[test]
+    fn subtraction_allocates_nothing_in_f32() {
+        run::<f32, _>(ChannelCount::STEREO, SpectralSubtraction::default(), |x| {
+            x as f32
+        });
+    }
+
+    #[test]
+    fn subtraction_allocates_nothing_in_f64() {
+        run::<f64, _>(ChannelCount::MONO, SpectralSubtraction::default(), |x| x);
+    }
+
+    #[test]
+    fn the_wiener_rule_allocates_nothing() {
+        run::<f32, _>(ChannelCount::STEREO, wiener(), |x| x as f32);
+        run::<f64, _>(ChannelCount::MONO, wiener(), |x| x);
+    }
+}

@@ -7,6 +7,8 @@
 //! magnitude per bin of frames of noise that a [`NoiseAverager`] collects.
 
 mod profile;
+#[cfg(feature = "stft")]
+mod runner;
 mod subtraction;
 #[cfg(test)]
 mod tests;
@@ -17,6 +19,8 @@ use tutti_units::Real;
 
 use crate::hpss::{MaskError, is_magnitude};
 pub use profile::{NoiseAverager, NoiseProfile};
+#[cfg(feature = "stft")]
+pub use runner::Denoiser;
 pub use subtraction::{OverSubtraction, SpectralFloor, SpectralSubtraction};
 pub use wiener::{Smoothing, Wiener};
 
