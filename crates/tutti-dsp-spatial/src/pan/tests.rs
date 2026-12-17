@@ -1,4 +1,4 @@
-use tutti_units::Pan;
+use tutti_units::{Pan, Real};
 
 use super::*;
 
@@ -77,4 +77,49 @@ fn the_gains_follow_the_width_of_the_signal() {
     let (l, r) = pan_gains::<f32>(at(0.5), PanLaw::SquareRoot);
     assert!((f64::from(l) - 0.25f64.sqrt()).abs() < 1e-7);
     assert!((f64::from(r) - 0.75f64.sqrt()).abs() < 1e-7);
+}
+
+/// The balance law `left = min(1, 1 - b)`, `right = min(1, 1 + b)`: unity on both sides at the
+/// centre, the far side falling linearly to silence at either end, a balance past an end read as
+/// that end, and a NaN as unity on both sides. The points are dyadic, so the figures are exact at
+/// both widths.
+fn the_balance_law<F: Real>() {
+    let points = [
+        (-f64::INFINITY, (1.0, 0.0)),
+        (-2.0, (1.0, 0.0)),
+        (-1.0, (1.0, 0.0)),
+        (-0.75, (1.0, 0.25)),
+        (-0.5, (1.0, 0.5)),
+        (0.0, (1.0, 1.0)),
+        (0.25, (0.75, 1.0)),
+        (0.5, (0.5, 1.0)),
+        (1.0, (0.0, 1.0)),
+        (1.5, (0.0, 1.0)),
+        (f64::INFINITY, (0.0, 1.0)),
+        (f64::NAN, (1.0, 1.0)),
+    ];
+    for (b, (left, right)) in points {
+        let (l, r) = balance_gains_in(F::from_design(b));
+        assert_eq!((l.into(), r.into()), (left, right), "{b}");
+    }
+}
+
+#[test]
+fn the_balance_law_holds_at_f32_and_f64() {
+    the_balance_law::<f32>();
+    the_balance_law::<f64>();
+}
+
+/// The balance is not a pan: it never raises a side over unity, and leaves the near side whole
+/// where a pan law drops it, so at the centre both sides are 0 dB and not -3 or -6.
+#[test]
+fn a_balance_keeps_the_near_side_at_unity() {
+    for b in POSITIONS {
+        let (l, r) = balance_gains_in(b);
+        assert!(l <= 1.0 && r <= 1.0, "{b}");
+        assert_eq!(l.max(r), 1.0, "{b}");
+        // It mirrors about the centre.
+        let (ml, mr) = balance_gains_in(-b);
+        assert_eq!((l, r), (mr, ml), "{b}");
+    }
 }

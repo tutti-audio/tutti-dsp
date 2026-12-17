@@ -2,6 +2,7 @@
 //! *Physical Audio Signal Processing* (chapter 5, "Doppler Effect"), with the panning of Pulkki and the
 //! ambisonics of Gerzon, in the AmbiX convention.
 //!
+//! - [`balance_gains_in`] is a mixer strip's balance, the far side falling to silence.
 //! - [`PanLaw`] and [`pan_gains`] place a mono source between two speakers: constant amplitude
 //!   ([`Linear`](PanLaw::Linear)) or constant power ([`SquareRoot`](PanLaw::SquareRoot),
 //!   [`Sine`](PanLaw::Sine)).
@@ -88,7 +89,7 @@ pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};
 pub use fold::{Fold, FoldEnd, FoldError, FoldLevels, Route};
 #[cfg(feature = "fft")]
 pub use hrtf::{HrtfBinaural, HrtfError, HrtfMeasurement, HrtfSet};
-pub use pan::{PanLaw, pan_gains};
+pub use pan::{PanLaw, balance_gains_in, pan_gains};
 pub use polarity::{ChannelOutOfRange, Polarity};
 pub use speaker_layout::{LayoutError, SpeakerLayout, VbapGains};
 pub use stereo::{MidSide, StereoWidening};

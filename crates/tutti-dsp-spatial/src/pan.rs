@@ -1,4 +1,5 @@
-//! [`PanLaw`] and [`pan_gains`]: the left and right gains that place a mono source at a [`Pan`].
+//! [`PanLaw`] and [`pan_gains`]: the left and right gains that place a mono source at a [`Pan`], and
+//! [`balance_gains_in`], the gains of a mixer strip's balance.
 
 use tutti_units::{Pan, Real};
 
@@ -78,6 +79,41 @@ pub fn pan_gains<F: Real>(pan: Pan, law: PanLaw) -> (F, F) {
             }
         }
     }
+}
+
+/// The `(left, right)` gains of the balance `b` of a mixer strip, in the float `F` the signal runs in:
+/// `left = min(1, 1 - b)` and `right = min(1, 1 + b)`.
+///
+/// A balance attenuates the side it moves away from and leaves the other at unity, where a pan
+/// ([`pan_gains`]) places a mono source and trades the two sides off; it is
+/// [`Balance::gains`](tutti_units::Balance::gains) evaluated at the width of the signal, over a raw
+/// float, which a [`Balance`](tutti_units::Balance) is not. A `b` outside `-1..=1` reads as the
+/// nearer end, so the far side is silent there, and a NaN as unity on both sides (the centre).
+/// The two selects are comparisons and not `clamp` and `min`, so they vectorise where the
+/// NaN-propagating forms do not.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_spatial::balance_gains_in;
+///
+/// assert_eq!(balance_gains_in(0.0f64), (1.0, 1.0));
+/// assert_eq!(balance_gains_in(-0.5f64), (1.0, 0.5));
+/// assert_eq!(balance_gains_in(1.0f32), (0.0, 1.0));
+/// ```
+#[inline]
+#[must_use]
+pub fn balance_gains_in<F: Real>(b: F) -> (F, F) {
+    let one = F::ONE;
+    let b = if b < -one {
+        -one
+    } else if b > one {
+        one
+    } else {
+        b
+    };
+    let at_most_one = |x: F| if x < one { x } else { one };
+    (at_most_one(one - b), at_most_one(one + b))
 }
 
 #[cfg(test)]
