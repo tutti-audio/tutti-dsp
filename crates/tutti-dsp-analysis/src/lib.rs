@@ -96,6 +96,7 @@ mod novelty;
 mod onset;
 mod peak;
 mod sequence;
+mod silence;
 mod spectral;
 mod stereo;
 mod tempo;
@@ -120,6 +121,7 @@ pub use novelty::{high_frequency_content, spectral_distance, spectral_energy, sp
 pub use onset::{Onset, OnsetError, onset_lag, pick_onsets, suppress_close_onsets};
 pub use peak::{ParabolicPeak, parabolic_peak};
 pub use sequence::{local_maxima, median};
+pub use silence::{Region, SilenceConfig, SilenceError, silence_regions};
 pub use spectral::{
     spectral_bandwidth, spectral_centroid, spectral_crest, spectral_flatness, spectral_rolloff,
     spectral_slope,
