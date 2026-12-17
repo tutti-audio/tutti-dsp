@@ -18,6 +18,11 @@
 //!   is the first rule, with an [`OverSubtraction`] factor and a [`SpectralFloor`]; [`Wiener`] is the
 //!   second, the gain `xi / (1 + xi)` of the a-priori SNR with its [`Smoothing`] (Ephraim and Malah, 1984);
 //!   [`LogSpectralAmplitude`] is the third, the log-spectral amplitude estimator of Ephraim and Malah, 1985, over the same a-priori SNR.
+//! - **Spectral cross-synthesis**: `EnvelopeTransfer` gives the bins of a carrier frame the gain
+//!   that replaces the carrier's spectral envelope by a modulator's, both envelopes cepstrally
+//!   smoothed by a `Lifter` (Smith, *Spectral Audio Signal Processing*, "Cross-Synthesis" and
+//!   "Spectral Envelope by the Cepstral Windowing Method"), and `CrossSynthesizer` runs it on audio.
+//!   It needs the `stft` feature, because the envelope runs a transform.
 //!
 //! The masks and rules are `no_std` and need only `alloc`, for the owned grids of the offline functions.
 //! With the `stft` feature the crate is `std` and has two processors that run inside an `Stft` of
@@ -51,9 +56,13 @@
 
 extern crate alloc;
 
+#[cfg(feature = "stft")]
+mod cross_synthesis;
 mod denoise;
 mod hpss;
 
+#[cfg(feature = "stft")]
+pub use cross_synthesis::{CrossSynthesisError, CrossSynthesizer, EnvelopeTransfer, Lifter};
 #[cfg(feature = "stft")]
 pub use denoise::Denoiser;
 pub use denoise::{

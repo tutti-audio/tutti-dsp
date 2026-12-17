@@ -21,14 +21,15 @@ all-features = true
 [features]
 # The processors that run the masks on audio through `Stft`. The STFT needs `std`, so the feature
 # makes the crate `std`.
-stft = ["dep:tutti-dsp-stft", "dep:tutti-buffers"]
+stft = ["dep:tutti-dsp-stft", "dep:tutti-buffers", "dep:realfft", "tutti-dsp-analysis/fft"]
 
 [dependencies]
 # `Real`, the float of the masks and rules, and `Latency` of a processor.
 tutti-units.workspace = true
 # `Grid`, `GridView`, `Spectrum`, the typed views the masks read and write, and `Complex`.
 tutti-spectrum.workspace = true
-# `median`, the order statistic of both filters.
+# `median`, the order statistic of both filters, and with `stft` the `Cepstrum` of the
+# cross-synthesis envelope.
 tutti-dsp-analysis.workspace = true
 # `pow` of the soft masks' power, pure Rust so a result does not depend on the platform's C math
 # library.
@@ -39,6 +40,9 @@ thiserror.workspace = true
 tutti-dsp-stft = { workspace = true, optional = true }
 # `Float`, `ChannelCount`, `Planes` and `PlanesMut`, the blocks the processor takes.
 tutti-buffers = { workspace = true, optional = true }
+# The inverse transform of a magnitude spectrum and the transform of a liftered cepstrum, which the
+# cross-synthesis envelope runs around `Cepstrum`.
+realfft = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The transform of the sine and the impulse the mask tests separate.

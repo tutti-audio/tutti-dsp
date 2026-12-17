@@ -327,3 +327,107 @@ mod denoiser {
         run_tracking::<f64, _>(ChannelCount::MONO, rule(), |x| x);
     }
 }
+
+/// The cross-synthesizer allocates nothing once built: streaming, a non-finite block, asking what
+/// a block needs, discarding, finishing and resetting; and the transfer of one frame.
+#[cfg(feature = "stft")]
+mod cross_synthesizer {
+    use assert_no_alloc::assert_no_alloc;
+    use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
+    use tutti_dsp_fixtures::noise;
+    use tutti_dsp_spectral_mask::{CrossSynthesizer, EnvelopeTransfer, Lifter};
+    use tutti_dsp_stft::{ColaGeometry, FftFloat, HopSize, StftGeometry, WindowLength};
+    use tutti_dsp_window::CosineWindow;
+    use tutti_spectrum::{Bin, ColumnCount, Spectrum, SpectrumMut};
+    use tutti_units::{SampleRate, Samples};
+
+    fn geometry() -> ColaGeometry {
+        ColaGeometry::try_from(
+            StftGeometry::new(
+                SampleRate::new(48_000.0).unwrap(),
+                WindowLength::new(Samples::new(1_024)).unwrap(),
+                HopSize::new(Samples::new(256)).unwrap(),
+            )
+            .with_window(CosineWindow::HANN),
+        )
+        .unwrap()
+    }
+
+    fn run<F: Float + FftFloat>(convert: fn(f64) -> F) {
+        let width = ChannelCount::STEREO;
+        let frames = 512;
+        let mut synth = CrossSynthesizer::<F>::new(geometry(), Lifter::new(30).unwrap()).unwrap();
+        let mut input: Vec<F> = (0..2)
+            .flat_map(|c| noise(frames, 90 + c as u64))
+            .map(convert)
+            .collect();
+        let clean = input.clone();
+        // A block with a non-finite sample in the modulator, in the second round.
+        input[frames + 3] = convert(f64::NAN);
+        let mut output = vec![convert(0.0); 2 * frames];
+        let (mut total, mut finished) = (0usize, 0usize);
+        assert_no_alloc(|| {
+            for round in 0..24 {
+                let block = if round == 1 { &input } else { &clean };
+                let _ = synth.input_needed(Samples::new(frames));
+                let counts = synth
+                    .process(
+                        Planes::new(block, width).unwrap(),
+                        PlanesMut::new(&mut output, width).unwrap(),
+                    )
+                    .unwrap();
+                total += counts.produced.get();
+                if round == 16 {
+                    synth.reset();
+                }
+            }
+            let _ = synth
+                .discard(Planes::new(&clean, width).unwrap(), Samples::new(frames))
+                .unwrap();
+            let finish = synth.finish_len().get().min(frames);
+            let written = synth
+                .finish(PlanesMut::new(&mut output, width).unwrap())
+                .unwrap();
+            finished = written.get().min(finish);
+        });
+        assert_eq!(total, 24 * frames);
+        assert!(finished > 0);
+    }
+
+    #[test]
+    fn streaming_allocates_nothing_in_f32() {
+        run::<f32>(|x| x as f32);
+    }
+
+    #[test]
+    fn streaming_allocates_nothing_in_f64() {
+        run::<f64>(|x| x);
+    }
+
+    #[test]
+    fn the_transfer_of_a_frame_allocates_nothing() {
+        let bins = ColumnCount::<Bin>::new(513);
+        let mut transfer = EnvelopeTransfer::<f32>::new(bins, Lifter::new(40).unwrap()).unwrap();
+        let carrier: Vec<f32> = (0..513).map(|k| 1.0 + (k % 7) as f32).collect();
+        let modulator: Vec<f32> = (0..513).map(|k| 2.0 / (1.0 + k as f32)).collect();
+        let mut gains = vec![0.0f32; 513];
+        let mut total = 0.0f32;
+        assert_no_alloc(|| {
+            for _ in 0..10 {
+                transfer
+                    .gains(
+                        Spectrum::new(&carrier),
+                        Spectrum::new(&modulator),
+                        SpectrumMut::new(&mut gains),
+                    )
+                    .unwrap();
+                total += gains.iter().sum::<f32>();
+                transfer
+                    .envelope(Spectrum::new(&carrier), SpectrumMut::new(&mut gains))
+                    .unwrap();
+                total += gains.iter().sum::<f32>();
+            }
+        });
+        assert!(total.is_finite() && total > 0.0);
+    }
+}
