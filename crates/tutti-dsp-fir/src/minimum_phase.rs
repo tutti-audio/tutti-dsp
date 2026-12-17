@@ -22,8 +22,7 @@ impl Fir {
     /// The minimum-phase filter with this filter's magnitude response: the same length, every zero
     /// inside or on the unit circle, and the energy moved to the front of the taps.
     ///
-    /// The method is the cepstral one (Oppenheim and Schafer, *Discrete-Time Signal Processing*,
-    /// "Homomorphic Signal Processing"; Julius O. Smith, *Spectral Audio Signal Processing*,
+    /// The method is the cepstral one (Julius O. Smith, *Spectral Audio Signal Processing*,
     /// "Minimum-Phase and Causal Cepstra"). A frequency response is minimum phase exactly when its
     /// cepstrum is causal. The real cepstrum `c[n]` of the taps (the inverse transform of
     /// `ln |H|`, from [`Cepstrum`](tutti_dsp_analysis::Cepstrum)) is folded onto the causal side,

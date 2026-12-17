@@ -94,9 +94,9 @@ fn every_zero_is_inside_or_on_the_unit_circle() {
     assert!(outside(min.taps()) < 1.0 + 1e-3, "{}", outside(min.taps()));
 }
 
-/// The energy of the first `k` taps is at least the linear-phase filter's, for every `k` (Oppenheim
-/// and Schafer: of all filters with a magnitude response, the minimum-phase one delays its energy
-/// least), and the totals are equal (Parseval).
+/// The energy of the first `k` taps is at least the linear-phase filter's, for every `k` (of all
+/// filters with a magnitude response, the minimum-phase one has the most energy in its first taps),
+/// and the totals are equal (Parseval).
 #[test]
 fn the_energy_is_in_front_of_the_linear_phase_filters() {
     let fir = low_pass(60.0, 2_000.0);
