@@ -213,3 +213,133 @@ fn a_profile_is_copied_over_one_of_its_width() {
     let averager = NoiseAverager::<f64>::new(ColumnCount::new(2));
     assert!(averager.write_profile(&mut c).is_err());
 }
+
+fn wiener(bins: usize, smoothing: f64, floor: f64) -> Wiener {
+    Wiener::new(
+        ColumnCount::new(bins),
+        Smoothing::new(smoothing).unwrap(),
+        SpectralFloor::new(floor).unwrap(),
+    )
+}
+
+/// One frame of one bin through `rule`.
+fn gain_of(rule: &mut Wiener, noisy: f64, noise: f64) -> f64 {
+    let mut gain = [0.0f64];
+    rule.gains(
+        Spectrum::new(&[noisy]),
+        Spectrum::new(&[noise]),
+        SpectrumMut::new(&mut gain),
+    )
+    .unwrap();
+    gain[0]
+}
+
+/// With no smoothing the a-priori SNR is `gamma - 1` for `gamma = (X / N)^2`, and the gain is
+/// `xi / (1 + xi)`: X/N = 2 gives xi = 3 and 3/4, X/N = sqrt 2 gives xi = 1 and 1/2, X/N = 3
+/// gives xi = 8 and 8/9 (by hand); at or under the noise the gain is 0.
+#[test]
+fn the_plain_wiener_gain_is_snr_over_one_plus_snr() {
+    let mut rule = wiener(1, 0.0, 0.0);
+    for (ratio, gain) in [
+        (2.0, 0.75),
+        (2.0f64.sqrt(), 0.5),
+        (3.0, 8.0 / 9.0),
+        (1.0, 0.0),
+        (0.5, 0.0),
+    ] {
+        assert!(
+            (gain_of(&mut rule, ratio * 5.0, 5.0) - gain).abs() < 1e-12,
+            "ratio {ratio}"
+        );
+    }
+    // It is the gain of a power subtraction: (X^2 - N^2) / X^2.
+    for (x, n) in [(3.0f64, 1.0f64), (10.0, 4.0), (1.5, 1.0)] {
+        let want = (x * x - n * n) / (x * x);
+        assert!((gain_of(&mut rule, x, n) - want).abs() < 1e-12);
+    }
+}
+
+/// Decision-directed, by hand at alpha = 1/2. Frame 1 (nothing before it) at X/N = 2: xi =
+/// 0.5 * 3 = 1.5, gain 0.6, and the estimate it leaves is 0.6^2 * 4 = 1.44. Frame 2 at X/N = 1:
+/// xi = 0.5 * 1.44 = 0.72 and the gain is 0.72 / 1.72, where the plain gain would be 0.
+#[test]
+fn the_decision_directed_estimate_carries_the_last_frame() {
+    let mut rule = wiener(1, 0.5, 0.0);
+    assert!((gain_of(&mut rule, 2.0, 1.0) - 0.6).abs() < 1e-12);
+    assert!((gain_of(&mut rule, 1.0, 1.0) - 0.72 / 1.72).abs() < 1e-12);
+    // A reset forgets it: the same frame is the plain one again.
+    rule.reset();
+    assert_eq!(gain_of(&mut rule, 1.0, 1.0), 0.0);
+    // A bin under the noise does not count against the estimate: X/N = 1/2 gives xi = 0.5 * 1.44
+    // + 0.5 * max(1/4 - 1, 0) = 0.72.
+    let mut rule = wiener(1, 0.5, 0.0);
+    gain_of(&mut rule, 2.0, 1.0);
+    assert!((gain_of(&mut rule, 0.5, 1.0) - 0.72 / 1.72).abs() < 1e-12);
+}
+
+/// The gain stays between the floor and 1 at every SNR and smoothing, and a bin with no noise has
+/// gain 1 and leaves no estimate behind.
+#[test]
+fn the_wiener_gain_stays_between_the_floor_and_1() {
+    let draws = noise(2 * 400, 5);
+    for (alpha, floor) in [(0.0, 0.0), (0.9, 0.1), (0.999, 0.5), (0.5, 1.0)] {
+        let mut rule = wiener(1, alpha, floor);
+        for pair in draws.as_chunks::<2>().0 {
+            let gain = gain_of(&mut rule, pair[0].abs() * 6.0, pair[1].abs() + 1e-3);
+            assert!((floor..=1.0).contains(&gain), "{alpha} {floor}: {gain}");
+        }
+    }
+    let mut rule = wiener(1, 0.9, 0.2);
+    gain_of(&mut rule, 5.0, 1.0);
+    assert_eq!(gain_of(&mut rule, 5.0, 0.0), 1.0);
+    // The estimate was cleared: the next frame is as if it were the first.
+    assert_eq!(gain_of(&mut rule, 1.0, 1.0), 0.2);
+}
+
+/// A refused frame moves no state, and a frame of the wrong width is named.
+#[test]
+fn a_refused_frame_leaves_the_wiener_state_alone() {
+    let mut rule = wiener(2, 0.5, 0.0);
+    let mut gains = [0.0f64; 2];
+    rule.gains(
+        Spectrum::new(&[2.0, 2.0]),
+        Spectrum::new(&[1.0, 1.0]),
+        SpectrumMut::new(&mut gains),
+    )
+    .unwrap();
+    let before = rule.clone();
+    assert_eq!(
+        rule.gains(
+            Spectrum::new(&[1.0, f64::NAN]),
+            Spectrum::new(&[1.0, 1.0]),
+            SpectrumMut::new(&mut gains)
+        ),
+        Err(MaskError::NotAMagnitude { frame: 0, bin: 1 })
+    );
+    let mut three = [0.0f64; 3];
+    assert!(matches!(
+        rule.gains(
+            Spectrum::new(&[1.0; 3]),
+            Spectrum::new(&[1.0; 3]),
+            SpectrumMut::new(&mut three)
+        ),
+        Err(MaskError::Shape(GridError::Width {
+            expected: 2,
+            found: 3,
+            ..
+        }))
+    ));
+    assert_eq!(rule, before);
+    assert_eq!(rule.bins().get(), 2);
+}
+
+/// The smoothing is a weight below 1; it does not clamp.
+#[test]
+fn the_smoothing_refuses_what_it_cannot_hold() {
+    check_range_contract(&RangeContract {
+        new: Smoothing::new,
+        get: Smoothing::get,
+        valid: &[0.0, 0.5, 0.98, 0.999],
+        invalid: &[-0.001, 0.9991, 1.0, f64::NAN, f64::INFINITY],
+    });
+}

@@ -14,7 +14,8 @@
 //! - **Spectral denoising**: a [`NoiseProfile`], the average magnitude of each bin over frames of
 //!   noise a caller captures with a [`NoiseAverager`], and a [`GainRule`] that gives each bin of a
 //!   noisy frame a gain from its magnitude and the profile's. [`SpectralSubtraction`] (Boll, 1979)
-//!   is the first rule, with an [`OverSubtraction`] factor and a [`SpectralFloor`].
+//!   is the first rule, with an [`OverSubtraction`] factor and a [`SpectralFloor`]; [`Wiener`] is the
+//!   second, the gain `xi / (1 + xi)` of the a-priori SNR with its [`Smoothing`] (Ephraim and Malah, 1984).
 //!
 //! The masks and rules are `no_std` and need only `alloc`, for the owned grids of the offline functions.
 //! With the `stft` feature the crate is `std` and has
@@ -54,7 +55,8 @@ mod denoise;
 mod hpss;
 
 pub use denoise::{
-    GainRule, NoiseAverager, NoiseProfile, OverSubtraction, SpectralFloor, SpectralSubtraction,
+    GainRule, NoiseAverager, NoiseProfile, OverSubtraction, Smoothing, SpectralFloor,
+    SpectralSubtraction, Wiener,
 };
 #[cfg(feature = "stft")]
 pub use hpss::{Hpss, Part};

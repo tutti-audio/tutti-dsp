@@ -2,13 +2,15 @@
 //! magnitude and the profile into a gain per bin.
 //!
 //! A [`GainRule`] is a kind of denoiser, so it is a type, as `GainCurve` is in `tutti-dsp-dynamics`:
-//! [`SpectralSubtraction`] (Boll, 1979) is the first. The profile is a [`NoiseProfile`], the average
+//! [`SpectralSubtraction`] (Boll, 1979) is the first and [`Wiener`] (with the decision-directed
+//! estimate of Ephraim and Malah, 1984) the second. The profile is a [`NoiseProfile`], the average
 //! magnitude per bin of frames of noise that a [`NoiseAverager`] collects.
 
 mod profile;
 mod subtraction;
 #[cfg(test)]
 mod tests;
+mod wiener;
 
 use tutti_spectrum::{Bin, GridError, Spectrum, SpectrumMut};
 use tutti_units::Real;
@@ -16,6 +18,7 @@ use tutti_units::Real;
 use crate::hpss::{MaskError, is_magnitude};
 pub use profile::{NoiseAverager, NoiseProfile};
 pub use subtraction::{OverSubtraction, SpectralFloor, SpectralSubtraction};
+pub use wiener::{Smoothing, Wiener};
 
 /// A rule that gives the gain of each bin of a noisy frame from its magnitude and the noise's.
 ///

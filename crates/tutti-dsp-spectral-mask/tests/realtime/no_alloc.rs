@@ -34,7 +34,10 @@ fn the_masks_of_a_frame_run_without_allocating() {
 /// A profile is averaged and a frame is given its gains without allocating, once built.
 #[test]
 fn the_noise_profile_and_the_gains_of_a_frame_run_without_allocating() {
-    use tutti_dsp_spectral_mask::{GainRule, NoiseAverager, NoiseProfile, SpectralSubtraction};
+    use tutti_dsp_spectral_mask::{
+        GainRule, NoiseAverager, NoiseProfile, Smoothing, SpectralFloor, SpectralSubtraction,
+        Wiener,
+    };
     use tutti_spectrum::{Bin, ColumnCount, Complex};
 
     let bins = ColumnCount::<Bin>::new(513);
@@ -44,6 +47,11 @@ fn the_noise_profile_and_the_gains_of_a_frame_run_without_allocating() {
     let mut profile = NoiseProfile::<f32>::silent(bins);
     let mut gains = vec![0.0f32; 513];
     let mut rule = SpectralSubtraction::default();
+    let mut wiener = Wiener::new(
+        bins,
+        Smoothing::new(0.9).unwrap(),
+        SpectralFloor::new(0.1).unwrap(),
+    );
     let mut total = 0.0f32;
     assert_no_alloc(|| {
         for _ in 0..10 {
@@ -56,6 +64,14 @@ fn the_noise_profile_and_the_gains_of_a_frame_run_without_allocating() {
                 SpectrumMut::new(&mut gains),
             )
             .unwrap();
+            total += gains.iter().sum::<f32>();
+            wiener
+                .gains(
+                    Spectrum::new(&noisy),
+                    profile.as_spectrum(),
+                    SpectrumMut::new(&mut gains),
+                )
+                .unwrap();
             total += gains.iter().sum::<f32>();
         }
     });
