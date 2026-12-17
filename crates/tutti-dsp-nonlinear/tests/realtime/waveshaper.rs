@@ -67,3 +67,50 @@ fn a_waveshaper_processes_retargets_and_resets_without_allocating() {
         assert!(output[..FRAMES].iter().all(|y| y.is_finite()));
     }
 }
+
+#[test]
+fn a_wavefolder_and_a_chebyshev_shaper_run_without_allocating() {
+    use tutti_dsp_nonlinear::{
+        ChebyshevCurve, ChebyshevShaper, FoldLoad, LockhartFold, Wavefolder,
+    };
+    use tutti_units::Gain;
+    let fold = LockhartFold::new(FoldLoad::new(20_000.0).unwrap());
+    let weights = [Gain::UNITY, Gain::new(0.5), Gain::new(-0.25)];
+    let curve = ChebyshevCurve::try_from(&weights[..]).unwrap();
+    let mut folders = [
+        Wavefolder::<f32>::new(ChannelCount::STEREO, fold, Samples::new(32)),
+        Wavefolder::<f32>::new(ChannelCount::STEREO, fold, Samples::new(32)).first_order(),
+    ];
+    let mut shapers = [
+        ChebyshevShaper::<f32>::new(ChannelCount::STEREO, curve, Samples::new(32)),
+        ChebyshevShaper::<f32>::new(ChannelCount::STEREO, curve, Samples::new(32)).first_order(),
+    ];
+    let mut input = [0.4f32; 2 * FRAMES];
+    input[FRAMES + 5] = f32::NAN;
+    let mut output = [0.0f32; 2 * FRAMES];
+    assert_no_alloc(|| {
+        for round in 0..50 {
+            let controls = WaveshaperControls {
+                drive: Drive::new(if round % 2 == 0 { 3.0 } else { 0.5 }),
+            };
+            for f in &mut folders {
+                f.retarget(&controls).unwrap();
+                f.process(None, &mut stereo(&input, &mut output)).unwrap();
+                let _ = (f.width(), f.latency(), f.tail(), f.fold(), f.antialiasing());
+            }
+            for s in &mut shapers {
+                s.retarget(&controls).unwrap();
+                s.process(None, &mut stereo(&input, &mut output)).unwrap();
+                let _ = (
+                    s.width(),
+                    s.latency(),
+                    s.tail(),
+                    s.curve(),
+                    s.antialiasing(),
+                );
+            }
+        }
+        folders[1].reset();
+        shapers[1].reset();
+    });
+}

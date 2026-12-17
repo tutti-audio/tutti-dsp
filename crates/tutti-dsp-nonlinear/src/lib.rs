@@ -13,6 +13,11 @@
 //!   [`Oversampler`](tutti_dsp_fir::Oversampler) of `tutti-dsp-fir` keeps the harmonics from
 //!   folding; [`Antialiasing::latency`] and [`Antialiasing::tail`] count the delay and the
 //!   ring-out of the antialiasing at that rate.
+//! - [`ChebyshevShaper`] applies a [`ChebyshevCurve`], a weight for each harmonic over the Chebyshev
+//!   polynomials, so a full-scale sine comes out as exactly those harmonics. [`Wavefolder`] applies
+//!   the [`LockhartFold`], the Lockhart wavefolder's transfer function in closed form on
+//!   [`wright_omega`] (Esqueda, Pöntynen, Parker and Bilbao 2017). Both take the first order of
+//!   [`Antialiasing`], from the closed-form antiderivative, and the drive of a [`Waveshaper`].
 //! - [`newton`] and [`newton_warm`] find a root of `f` with a fixed number `CAP` of Newton steps,
 //!   a count you pass as a const generic ([`NEWTON_CAP`], 2, is the count that suffices when you
 //!   start from a close closed-form guess), and [`wright_omega`] is the closed form of
@@ -70,24 +75,29 @@
 
 extern crate alloc;
 
+mod chebyshev;
 mod curve;
 mod diode_clipper;
 mod error;
 mod hysteresis;
+mod shaped;
 mod solver;
 #[cfg(test)]
 mod testing;
 mod tube_stage;
+mod wavefolder;
 mod waveshape;
 mod waveshaper;
 mod wright;
 
+pub use chebyshev::{ChebyshevCurve, ChebyshevShaper, HarmonicCount, MAX_HARMONICS};
 pub use curve::Curve;
 pub use diode_clipper::{ClipperDrive, DiodeClipper, DiodeClipperControls};
 pub use error::NonFiniteControl;
 pub use hysteresis::{Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial};
 pub use solver::{NEWTON_CAP, newton, newton_warm};
 pub use tube_stage::{COUPLING_CORNER, TubeDrive, TubeStage, TubeStageControls};
+pub use wavefolder::{FoldLoad, LockhartFold, Wavefolder};
 pub use waveshape::{Antialiasing, SecondOrderCurve, Waveshape};
 pub use waveshaper::{Waveshaper, WaveshaperControls};
 pub use wright::wright_omega;

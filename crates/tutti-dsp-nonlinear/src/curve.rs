@@ -4,7 +4,7 @@ use tutti_units::{Drive, Real};
 
 mod adaa;
 
-pub(crate) use adaa::{Guard, History};
+pub(crate) use adaa::{Guard, History, each_frame};
 
 /// A memoryless waveshaping curve: a function `y = g(x)` applied to each sample alone
 /// (Zavalishin, *The Art of VA Filter Design*, 6.1 "Waveshaping" and 6.2 "Saturators").

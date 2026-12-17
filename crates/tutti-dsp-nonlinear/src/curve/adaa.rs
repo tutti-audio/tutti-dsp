@@ -37,7 +37,7 @@ impl<F: Real> Guard<F> {
     /// and their magnitudes: the antiderivatives grow with the input, so the quotient's
     /// cancellation does too, and the threshold with it.
     #[inline(always)]
-    fn close(self, p: F, q: F) -> bool {
+    pub(crate) fn close(self, p: F, q: F) -> bool {
         (p - q).abs() < self.0 * p.abs().max(q.abs()).max(F::ONE)
     }
 }
@@ -349,7 +349,7 @@ impl<F: Real> History<F> {
 /// Runs `frame` over each input with its hardness and the two inputs before it, newest first,
 /// into `output`, and leaves the last two inputs in `history` (a non-finite one as 0).
 #[inline(always)]
-fn each_frame<F: Real>(
+pub(crate) fn each_frame<F: Real>(
     hardness: &[F],
     input: &[F],
     output: &mut [F],
