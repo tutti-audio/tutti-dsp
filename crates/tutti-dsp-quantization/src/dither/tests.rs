@@ -41,6 +41,8 @@ fn the_draws_stay_in_their_density() {
         assert!((-1.0..1.0).contains(&n.tick(DitherShape::Triangular)));
         assert!((-0.5..0.5).contains(&m.tick(DitherShape::Rectangular)));
         assert!((-1.0..1.0).contains(&m.tick(DitherShape::Triangular)));
+        assert!((-1.0..1.0).contains(&n.tick(DitherShape::HighPassTriangular)));
+        assert!((-1.0..1.0).contains(&m.tick(DitherShape::HighPassTriangular)));
     }
 }
 
@@ -50,7 +52,12 @@ fn the_draws_stay_in_their_density() {
 fn the_peak_is_the_edge_of_the_density() {
     assert_eq!(DitherShape::Rectangular.peak().get(), 0.5);
     assert_eq!(DitherShape::Triangular.peak().get(), 1.0);
-    for shape in [DitherShape::Rectangular, DitherShape::Triangular] {
+    assert_eq!(DitherShape::HighPassTriangular.peak().get(), 1.0);
+    for shape in [
+        DitherShape::Rectangular,
+        DitherShape::Triangular,
+        DitherShape::HighPassTriangular,
+    ] {
         let peak = shape.peak().get();
         let mut n = DitherNoise::<f64>::new(SEED);
         let largest = (0..1_000_000)
@@ -106,6 +113,7 @@ fn the_noise_has_the_moments_of_its_density() {
         for (shape, var, kurtosis) in [
             (DitherShape::Rectangular, 1.0 / 12.0, 1.8),
             (DitherShape::Triangular, 1.0 / 6.0, 2.4),
+            (DitherShape::HighPassTriangular, 1.0 / 6.0, 2.4),
         ] {
             let mut s = vec![0.0f32; N];
             DitherNoise::new(SEED).process(shape, Amplitude::new(step).unwrap(), &mut s);
@@ -161,5 +169,63 @@ fn rpdf_error_has_zero_mean_and_a_variance_that_follows_the_signal() {
 fn tpdf_error_has_zero_mean_and_variance_a_quarter_step_squared_for_every_signal() {
     for x in [0.0, 0.1, 0.25, 0.5, 0.77, 3.0, 40.5, -12.3] {
         assert_moments(&error_in_steps(DitherShape::Triangular, x), 0.0, 0.25, 3.0);
+    }
+}
+
+/// The high-pass draw is the difference of two successive RPDF draws: the first takes the first two
+/// words, the next the third and the difference with the second. Exact in `f64`. A reset starts the
+/// stream over, with no draw carried across it.
+#[test]
+fn a_high_pass_draw_is_the_difference_of_two_successive_rpdf_draws() {
+    let mut n = DitherNoise::<f64>::new(SEED);
+    let first = n.tick(DitherShape::HighPassTriangular);
+    assert_eq!(
+        first,
+        (seeded_fraction(1) - 0.5) - (seeded_fraction(0) - 0.5)
+    );
+    let second = n.tick(DitherShape::HighPassTriangular);
+    assert_eq!(
+        second,
+        (seeded_fraction(2) - 0.5) - (seeded_fraction(1) - 0.5)
+    );
+    n.reset();
+    assert_eq!(n.tick(DitherShape::HighPassTriangular), first);
+}
+
+/// The high-pass dither is white noise of variance `1/12` through `1 - z^-1`: its power spectrum is
+/// `4 sin^2(w/2) / 12`, which is 0 at DC, and the 16 equal bands of a Welch estimate (2047
+/// half-overlapped segments) read the band mean of that to 5 %.
+#[test]
+fn the_high_pass_dither_spectrum_is_the_first_difference_of_white() {
+    const N: usize = 1 << 20;
+    let mut n = DitherNoise::<f64>::new(SEED);
+    let d: Vec<f64> = (0..N)
+        .map(|_| n.tick(DitherShape::HighPassTriangular))
+        .collect();
+    let measured = tutti_dsp_fixtures::band_means(&tutti_dsp_fixtures::welch(&d, 1024, 512), 16);
+    let per = 512 / 16;
+    for (b, got) in measured.iter().enumerate() {
+        let want = (b * per..(b + 1) * per)
+            .map(|k| {
+                let s = f64::sin(core::f64::consts::PI * k as f64 / 1024.0);
+                4.0 * s * s / 12.0
+            })
+            .sum::<f64>()
+            / per as f64;
+        assert!((got / want - 1.0).abs() < 0.05, "band {b}: {got} vs {want}");
+    }
+}
+
+/// The high-pass triangular dither has the triangular density's moments for the error at every
+/// signal value, as TPDF does: the mean 0 and the variance `Δ²/4`.
+#[test]
+fn high_pass_error_has_zero_mean_and_variance_a_quarter_step_squared_for_every_signal() {
+    for x in [0.0, 0.1, 0.25, 0.5, 0.77, 3.0, 40.5, -12.3] {
+        assert_moments(
+            &error_in_steps(DitherShape::HighPassTriangular, x),
+            0.0,
+            0.25,
+            3.0,
+        );
     }
 }

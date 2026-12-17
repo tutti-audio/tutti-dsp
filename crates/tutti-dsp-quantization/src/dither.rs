@@ -30,11 +30,18 @@ pub enum DitherShape {
     /// `(-1, 1)` steps, a variance of `Δ²/6` for the dither. The mean and the variance of the
     /// error (`Δ²/4`) do not depend on the signal.
     Triangular,
+    /// High-pass triangular: the difference of two successive RPDF draws, `r[n] - r[n-1]`, in
+    /// `(-1, 1)` steps. Each draw has the triangular density, so the mean and the variance of the
+    /// error (`Δ²/4`) do not depend on the signal, as for [`Triangular`](Self::Triangular), and
+    /// it costs one word a draw. Successive draws are correlated: the dither is white noise through
+    /// `1 - z^-1`, so its power spectrum is `4 sin²(ω/2)` times the flat `Δ²/12` of one RPDF draw
+    /// and is zero at DC.
+    HighPassTriangular,
 }
 
 impl DitherShape {
     /// Returns the largest magnitude a draw of this shape can have, in steps: half a step for
-    /// [`Rectangular`](Self::Rectangular) and one for [`Triangular`](Self::Triangular). A caller
+    /// [`Rectangular`](Self::Rectangular) and one for the two triangular shapes. A caller
     /// sizing headroom for the dither reads it here.
     ///
     /// # Examples
@@ -49,7 +56,7 @@ impl DitherShape {
     pub fn peak(self) -> Amplitude {
         match self {
             Self::Rectangular => Amplitude::clamped(0.5),
-            Self::Triangular => Amplitude::clamped(1.0),
+            Self::Triangular | Self::HighPassTriangular => Amplitude::clamped(1.0),
         }
     }
 }
@@ -79,6 +86,9 @@ impl DitherShape {
 #[derive(Clone, Debug)]
 pub struct DitherNoise<F: Real> {
     white: Noise<F>,
+    /// The last RPDF draw of a [`HighPassTriangular`](DitherShape::HighPassTriangular) tick, in
+    /// `[-1/2, 1/2)`: `None` until the first such tick draws it, and after a reset.
+    previous: Option<F>,
 }
 
 impl<F: Real> DitherNoise<F> {
@@ -87,20 +97,23 @@ impl<F: Real> DitherNoise<F> {
     pub fn new(seed: u64) -> Self {
         Self {
             white: Noise::new(NoiseColour::White, seed),
+            previous: None,
         }
     }
 
     /// Returns to the start of the stream.
     pub fn reset(&mut self) {
         self.white.reset();
+        self.previous = None;
     }
 
     /// Returns the next dither value of `shape`, as a fraction of the quantizer's step: in
-    /// `[-1/2, 1/2)` for [`Rectangular`] and in `(-1, 1)` for [`Triangular`]. Multiply it by the
+    /// `[-1/2, 1/2)` for [`Rectangular`] and in `(-1, 1)` for [`Triangular`] and [`HighPassTriangular`]. Multiply it by the
     /// step ([`quantization_step`](crate::quantization_step)) to get an amplitude.
     ///
     /// [`Rectangular`]: DitherShape::Rectangular
     /// [`Triangular`]: DitherShape::Triangular
+    /// [`HighPassTriangular`]: DitherShape::HighPassTriangular
     #[inline]
     pub fn tick(&mut self, shape: DitherShape) -> F {
         let half = F::lit(0.5);
@@ -109,6 +122,14 @@ impl<F: Real> DitherNoise<F> {
             DitherShape::Triangular => {
                 let first = self.white.tick();
                 (first + self.white.tick()) * half
+            }
+            DitherShape::HighPassTriangular => {
+                // The first tick takes two words (the draw before it and its own); each next
+                // takes one.
+                let before = self.previous.unwrap_or_else(|| self.white.tick() * half);
+                let draw = self.white.tick() * half;
+                self.previous = Some(draw);
+                draw - before
             }
         }
     }
