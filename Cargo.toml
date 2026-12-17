@@ -45,12 +45,12 @@ tutti-dsp-window = { path = "crates/tutti-dsp-window", version = "0.1.0" }
 tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same `tutti-units` revision, or its types do not unify.
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "460d78febc2253207819247bc988e725cffc4876", version = "0.1.0", default-features = false }
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "460d78febc2253207819247bc988e725cffc4876" }
-tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "460d78febc2253207819247bc988e725cffc4876", version = "0.1.0", default-features = false }
-tutti-curve = { git = "https://github.com/tutti-audio/tutti-units", rev = "460d78febc2253207819247bc988e725cffc4876", version = "0.1.0" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "91c886bd1edf1caa6db6db3ec252d13f613a6397", version = "0.1.0", default-features = false }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "91c886bd1edf1caa6db6db3ec252d13f613a6397", version = "0.1.0", default-features = false }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "acb9688a4e664484436d82c9ea66614068764de8", version = "0.1.0", default-features = false }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "acb9688a4e664484436d82c9ea66614068764de8" }
+tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "acb9688a4e664484436d82c9ea66614068764de8", version = "0.1.0", default-features = false }
+tutti-curve = { git = "https://github.com/tutti-audio/tutti-units", rev = "acb9688a4e664484436d82c9ea66614068764de8", version = "0.1.0" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "3ea0b13c8911b29b43515dc96c4c3a4ad8dddcbc", version = "0.1.0", default-features = false }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "3ea0b13c8911b29b43515dc96c4c3a4ad8dddcbc", version = "0.1.0", default-features = false }
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
 libm = "0.2.16"
 # The `Error` derive of the crates' error types, with core's `Error`.
