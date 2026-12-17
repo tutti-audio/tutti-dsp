@@ -1,0 +1,54 @@
+//! Masks over a magnitude spectrogram.
+//!
+//! - **Harmonic/percussive separation** (D. FitzGerald, "Harmonic/percussive separation using
+//!   median filtering", DAFx-10, 2010): a stationary partial is a ridge along time and a click is
+//!   a ridge along frequency, so a median filter along time keeps the harmonic part of a
+//!   magnitude spectrogram and a median filter along frequency keeps the percussive part
+//!   ([`median_along_time`], [`median_along_frequency`]). The two are turned into masks by a
+//!   [`MaskRule`]: a binary mask, with the separation factor [`Margin`] of Driedger, Mueller and
+//!   Ewert, "Improving time-scale modification of music signals using harmonic-percussive
+//!   separation", IEEE Signal Process. Lett. 21(1), 2014, which leaves a residual between the
+//!   two; or a soft (Wiener) mask `H^p / (H^p + P^p)` of a [`Power`], whose two masks sum to 1.
+//!   [`hpss_masks`] does the whole separation of a [`Grid`](tutti_spectrum::Grid) and
+//!   [`mask_frame`] is the mask of one frame, which allocates nothing.
+//!
+//! The crate is `no_std` and needs only `alloc`, for the owned grids of the offline functions.
+//!
+//! # Examples
+//!
+//! A ridge along time is harmonic, a ridge along frequency percussive:
+//!
+//! ```
+//! use tutti_dsp_spectral_mask::{HpssConfig, hpss_masks};
+//! use tutti_spectrum::{Bin, ColumnCount, ColumnIndex, FrameCount, FrameIndex, Grid};
+//!
+//! let (frames, bins) = (33, 33);
+//! let mut magnitudes = Grid::<f64, Bin>::filled(0.0, FrameCount::new(frames), ColumnCount::new(bins));
+//! for frame in 0..frames {
+//!     *magnitudes.get_mut(FrameIndex::new(frame), ColumnIndex::new(8)).unwrap() = 1.0; // a partial
+//! }
+//! for bin in 0..bins {
+//!     *magnitudes.get_mut(FrameIndex::new(16), ColumnIndex::new(bin)).unwrap() += 1.0; // a click
+//! }
+//! let masks = hpss_masks(magnitudes.as_view(), HpssConfig::default()).unwrap();
+//! let at = |frame, bin| (FrameIndex::new(frame), ColumnIndex::new(bin));
+//! assert!(masks.harmonic[at(4, 8)] > 0.99);
+//! assert!(masks.percussive[at(16, 20)] > 0.99);
+//! ```
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), no_std)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+mod hpss;
+
+pub use hpss::{
+    HpssConfig, KernelLength, Margin, MaskError, MaskRule, Masks, Power, hpss_masks, mask_frame,
+    median_along_frequency, median_along_time,
+};
+
+// The README's examples are compiled as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

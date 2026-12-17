@@ -1,0 +1,42 @@
+[package]
+name = "tutti-dsp-spectral-mask"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Masks over a magnitude spectrogram: harmonic/percussive separation by median filtering, binary and soft, and with the stft feature the processor that runs them on audio"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "hpss", "spectral", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Real`, the float of the masks, and `Latency` of a processor.
+tutti-units.workspace = true
+# `Grid`, `GridView`, `Spectrum`, the typed views the masks read and write, and `Complex`.
+tutti-spectrum.workspace = true
+# `median`, the order statistic of both filters.
+tutti-dsp-analysis.workspace = true
+# `pow` of the soft masks' power, pure Rust so a result does not depend on the platform's C math
+# library.
+libm.workspace = true
+# The `Error` derive of `MaskError`, with core's `Error`.
+thiserror.workspace = true
+
+[dev-dependencies]
+# The transform of the sine and the impulse the mask tests separate.
+tutti-dsp-stft.workspace = true
+# The sine, the impulse and the noise the tests share.
+tutti-dsp-fixtures.workspace = true
+# The checks of the range-checked `KernelLength`, `Margin` and `Power`.
+tutti-test-support.workspace = true
+# The allocation gate of the per-frame masks: the test binary installs
+# `AllocDisabler`.
+assert_no_alloc.workspace = true
+# The Hann window of the geometry the tests transform under.
+tutti-dsp-window.workspace = true
+

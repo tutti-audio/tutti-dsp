@@ -1,0 +1,30 @@
+# tutti-dsp-spectral-mask
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
+
+Masks over a magnitude spectrogram. Harmonic/percussive separation by median filtering (FitzGerald, 2010): a median along time keeps what is steady, a median along frequency keeps what is broad, and a binary mask (with the separation factor of Driedger, Mueller and Ewert, 2014, which leaves a residual) or a soft Wiener mask of a power turns the two into masks written to a `Grid`. The soft masks sum to 1.
+
+```rust
+use tutti_dsp_spectral_mask::{HpssConfig, hpss_masks};
+use tutti_spectrum::{Bin, ColumnCount, ColumnIndex, FrameCount, FrameIndex, Grid};
+
+let mut magnitudes = Grid::<f64, Bin>::filled(0.0, FrameCount::new(33), ColumnCount::new(33));
+for frame in 0..33 {
+    *magnitudes.get_mut(FrameIndex::new(frame), ColumnIndex::new(8)).unwrap() = 1.0; // a partial
+}
+let masks = hpss_masks(magnitudes.as_view(), HpssConfig::default()).unwrap();
+assert!(masks.harmonic[(FrameIndex::new(4), ColumnIndex::new(8))] > 0.99);
+```
+
+The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-analysis` (the median), `libm` and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+
+## Minimum Rust version
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
