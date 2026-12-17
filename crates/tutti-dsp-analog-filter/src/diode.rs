@@ -117,7 +117,7 @@ impl<F: Real> DiodeLadderState<F> {
 /// };
 /// let ladder = DiodeLadderCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
 /// let mut state = DiodeLadderState::default();
-/// // A constant input settles at the DC gain, 1 (equation 5.27 at s = 0).
+/// // A constant input converges to the DC gain, 1 (equation 5.27 at s = 0).
 /// let last = (0..4_000).map(|_| ladder.tick(&mut state, 1.0)).last().unwrap();
 /// assert!((last - 1.0).abs() < 1e-9);
 /// ```

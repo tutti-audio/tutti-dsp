@@ -169,7 +169,7 @@ impl core::iter::FusedIterator for BandReductionsIter<'_> {}
 /// multiband.retarget(&MultibandControls::new(design)).unwrap();
 ///
 /// // A constant 0.25 for 100 ms: the bands sum to an all-pass, which passes DC at unity, so the
-/// // output settles at the input with no compression set.
+/// // output reaches the input with no compression set.
 /// let input = vec![0.25f32; 2 * 4_800];
 /// let mut output = vec![0.0f32; 2 * 4_800];
 /// let mut block = Block::new(

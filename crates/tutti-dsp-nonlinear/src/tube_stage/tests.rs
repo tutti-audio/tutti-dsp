@@ -145,7 +145,7 @@ fn the_rest_point_is_the_self_bias_point_of_the_load_line() {
 /// with `R = exp(-2 pi f_c / f_s)` (the normalization is `1 / |A|`). The error is the
 /// plate's cubic term, `(A3 / A1) a^2 3 / 4` under `1e-8` at `a = 1e-4` V, and the Newton
 /// error, smooth in the grid voltage, at worst `SEED_ERROR / (|A| a) = 8e-8` against a plate swing
-/// of `|A| a`, the sum rounded up to `1e-7`. The sine settles for 420 periods, 27 time constants of the coupling.
+/// of `|A| a`, the sum rounded up to `1e-7`. The sine runs 420 periods before the measurement, 27 time constants of the coupling.
 #[test]
 fn a_minus_80_dbfs_sine_has_the_small_signal_gain_of_the_model() {
     let (grid, plate) = rest_point();
@@ -157,10 +157,10 @@ fn a_minus_80_dbfs_sine_has_the_small_signal_gain_of_the_model() {
     let w = core::f64::consts::TAU * f / FS;
     let r = (-core::f64::consts::TAU * COUPLING_CORNER.get() / FS).exp();
     let highpass = ((1.0 - w.cos()).hypot(w.sin())) / ((1.0 - r * w.cos()).hypot(r * w.sin()));
-    let settle = 420 * PERIOD;
+    let warmup = 420 * PERIOD;
     let mut s = stage(0.0);
-    let y = run(&mut s, &sine(f, 1e-4, settle + 16 * PERIOD));
-    let gain = amplitude_at(&y[settle..], f, FS) / 1e-4;
+    let y = run(&mut s, &sine(f, 1e-4, warmup + 16 * PERIOD));
+    let gain = amplitude_at(&y[warmup..], f, FS) / 1e-4;
     let bound = 1e-7 * highpass;
     assert!(
         (gain - highpass).abs() <= bound,
@@ -186,10 +186,10 @@ fn a_moderate_sine_has_a_second_harmonic_of_the_models_curvature() {
     let expected = a2 * amplitude * amplitude / (4.0 * first);
     let fourth = (a4 * amplitude.powi(4) / (48.0 * first)).abs();
     let f = 1_000.0;
-    let settle = 420 * PERIOD;
+    let warmup = 420 * PERIOD;
     let mut s = stage(20.0 * amplitude.log10());
-    let y = run(&mut s, &sine(f, 1.0, settle + 16 * PERIOD));
-    let (cos2, sin2) = lock_in(&y[settle..], 2.0 * f, FS);
+    let y = run(&mut s, &sine(f, 1.0, warmup + 16 * PERIOD));
+    let (cos2, sin2) = lock_in(&y[warmup..], 2.0 * f, FS);
     // The coupling high-pass `H = (1 - e^(-jw)) / (1 - R e^(-jw))` at 2f turns the `cos 2wt`
     // coefficient into `(Re H, Im H)` times itself.
     let w = core::f64::consts::TAU * 2.0 * f / FS;

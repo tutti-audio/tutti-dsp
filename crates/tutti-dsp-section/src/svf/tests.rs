@@ -176,7 +176,7 @@ fn the_svf_recurrence_agrees_with_the_biquad_on_a_signal() {
     }
 }
 
-/// A lowpass of a few hertz at 192 kHz in `f32` still settles on its DC gain of 1: the
+/// A lowpass of a few hertz at 192 kHz in `f32` still converges to its DC gain of 1: the
 /// integrators keep the small terms the direct form's coefficients lose.
 #[test]
 fn a_low_cutoff_in_f32_converges_to_the_dc_gain() {

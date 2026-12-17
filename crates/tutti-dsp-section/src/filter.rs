@@ -45,7 +45,7 @@ use crate::{Section, tail_at};
 /// )
 /// .unwrap();
 /// filter.process(&mut block).unwrap();
-/// // A step through a lowpass settles at its DC gain, 1.
+/// // A step through a lowpass converges to its DC gain, 1.
 /// assert!((output[63] - 1.0).abs() < 1e-3);
 /// ```
 ///
@@ -56,7 +56,7 @@ use crate::{Section, tail_at};
 /// can diverge under a fast retarget, so a modulated or high-`Q` filter runs
 /// [`SvfCoefficients`](crate::SvfCoefficients).
 ///
-/// An `f32` section settles in a subnormal limit cycle rather than at zero, and subnormal
+/// An `f32` section ends in a subnormal limit cycle rather than at zero, and subnormal
 /// arithmetic is slow on many CPUs. The filter relies on the caller's flush-to-zero (the
 /// `flush_denormals` crate's `with_no_denormals`, in a real-time audio callback) to keep it fast.
 /// A low cutoff at a high rate wants `f64` or an SVF, as the crate documentation says.

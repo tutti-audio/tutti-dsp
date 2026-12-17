@@ -16,9 +16,9 @@ fn shifter<F: Float + Lerp>(width: ChannelCount, shift: f64) -> FrequencyShifter
     )
 }
 
-/// The frames a render settles over before it is measured: three times the tail, which is `-60 dB`,
+/// The frames before the measurement: three times the tail, which is `-60 dB`,
 /// so what is left is far below the figures the tests check.
-fn settle() -> usize {
+fn warmup() -> usize {
     3 * shifter::<f64>(ChannelCount::MONO, 0.0)
         .tail()
         .samples()
@@ -29,13 +29,13 @@ fn settle() -> usize {
 /// A sine at `f` through a shifter by `s`, once steady, then `frames` frames (whole cycles of what is
 /// measured, which the caller chooses).
 fn shifted(f: f64, s: f64, frames: usize) -> Vec<f64> {
-    let settle = settle();
-    let x = tutti_dsp_fixtures::sine(settle + frames, Hz::new(f), RATE);
+    let warmup = warmup();
+    let x = tutti_dsp_fixtures::sine(warmup + frames, Hz::new(f), RATE);
     let mut shifter = shifter::<f64>(ChannelCount::MONO, s);
     let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 4_096, |_, b| {
         shifter.process(b).unwrap()
     });
-    y[settle..].to_vec()
+    y[warmup..].to_vec()
 }
 
 /// The wanted sideband is at least `cos(e / 2)` of the input's amplitude, and the unwanted one at most
@@ -210,10 +210,10 @@ fn reset_after_a_retarget_is_fresh_at_the_new_shift() {
 #[test]
 fn a_change_of_the_shift_does_not_jump_the_carrier() {
     let f = 2_000.0;
-    let settle = settle();
-    let x = tutti_dsp_fixtures::sine(settle + 6_000, Hz::new(f), RATE);
+    let warmup = warmup();
+    let x = tutti_dsp_fixtures::sine(warmup + 6_000, Hz::new(f), RATE);
     let mut s = shifter::<f64>(ChannelCount::MONO, 500.0);
-    let mid = settle + 3_000;
+    let mid = warmup + 3_000;
     let mut y = render(
         ChannelCount::MONO,
         ChannelCount::MONO,
@@ -233,7 +233,7 @@ fn a_change_of_the_shift_does_not_jump_the_carrier() {
     ));
     // Before the change the phase moves by 2 pi 2500 / fs a frame, after it by 2 pi 500 / fs.
     let bound = core::f64::consts::TAU * 2_500.0 / 48_000.0 * 1.03;
-    for (n, pair) in y.windows(2).enumerate().skip(settle) {
+    for (n, pair) in y.windows(2).enumerate().skip(warmup) {
         assert!((pair[1] - pair[0]).abs() <= bound, "frame {n}");
     }
     // The step across the change is the carrier's own, not a flip of the sideband's sign.

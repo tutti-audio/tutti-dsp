@@ -101,7 +101,7 @@ impl Default for EnvelopeFilterControls {
 /// .unwrap();
 /// wah.retarget(&EnvelopeFilterControls::default()).unwrap();
 /// // A constant 0.5 is the lowest frequency there is: a low-pass passes it whatever its cutoff, and
-/// // the output settles at it.
+/// // the output converges to it.
 /// let input = vec![0.5f32; 960];
 /// let mut output = vec![0.0f32; 960];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();

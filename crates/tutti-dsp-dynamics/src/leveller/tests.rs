@@ -35,7 +35,7 @@ fn run(l: &mut Leveller<f64>, input: &[f64]) -> Vec<f64> {
     })
 }
 
-/// A programme 7 dB under the target is lifted by 7 dB: the gain settles at `target - loudness`
+/// A programme 7 dB under the target is lifted by 7 dB: the gain converges to `target - loudness`
 /// (the loudness of the sine is `-3.01 + 20 log10 amplitude`, Annex 1), and a meter reading the
 /// output finds the target.
 #[test]

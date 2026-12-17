@@ -51,7 +51,7 @@ pub enum LadderType {
 /// controls.saturation = LadderSaturation::PerStage;
 /// let saturated = LadderCoefficients::<f64>::new(&controls, rate).unwrap();
 /// // A loud constant is compressed by the per-stage model and not by the linear one: the linear
-/// // loop settles at `8 / (1 + k)` and a `tanh` at every stage cannot pass more than 1.
+/// // loop converges to `8 / (1 + k)` and a `tanh` at every stage cannot pass more than 1.
 /// let (mut a, mut b) = (LadderState::default(), LadderState::default());
 /// let (mut y_linear, mut y_saturated) = (0.0, 0.0);
 /// for _ in 0..4_000 {
@@ -70,11 +70,11 @@ pub enum LadderSaturation {
     Linear,
     /// One saturator, on the loop's input: the loop is solved in closed form as for
     /// [`Linear`](Self::Linear) and its solution goes through one `tanh`, leaving the stages linear.
-    /// A constant input at resonance 0 settles to `tanh` applied once.
+    /// A constant input at resonance 0 converges to `tanh` applied once.
     Input,
     /// A saturator at each stage's input and in the loop: the implicit loop equation is solved by a
     /// capped Newton iteration ([`NEWTON_CAP`](tutti_dsp_nonlinear::NEWTON_CAP) steps from the
-    /// closed-form solution of the linear loop). A constant input at resonance 0 settles to `tanh`
+    /// closed-form solution of the linear loop). A constant input at resonance 0 converges to `tanh`
     /// applied four times. About an order of magnitude more than [`Input`](Self::Input) a frame.
     PerStage,
 }

@@ -59,13 +59,13 @@
 //! )
 //! .unwrap();
 //! eq.process(&mut block).unwrap();
-//! // The bell has gain 1 at DC, so a constant settles near its own level.
+//! // The bell has gain 1 at DC, so a constant comes to rest near its own level.
 //! assert!((output[2 * 64 - 1] - 0.5).abs() < 0.01);
 //! ```
 //!
 //! # Numerical behaviour
 //!
-//! An `f32` direct-form section does not decay to zero by itself: its recursion settles in a
+//! An `f32` direct-form section does not decay to zero by itself: its recursion ends in a
 //! subnormal limit cycle (a lowpass at 100 Hz still outputs 3.9e-44 after 20 million frames of
 //! silence; a 5 Hz DC blocker outputs -1.07e-42 after 30 million). Subnormal numbers (tiny values
 //! near zero) are slow on many CPUs, so a section relies on the caller's flush-to-zero: run the

@@ -123,23 +123,23 @@ fn the_identity_set_passes_its_input() {
     assert_eq!(state, LadderState::default());
 }
 
-/// A constant input settles at the DC gain of the loop: `1 / (1 + k)` for a low-pass tap, in the
-/// linear model; through the saturators, at resonance 0, a constant `x` settles to `tanh` applied
+/// A constant input converges to the DC gain of the loop: `1 / (1 + k)` for a low-pass tap, in the
+/// linear model; through the saturators, at resonance 0, a constant `x` converges to `tanh` applied
 /// once through the loop-input saturator and four times through the per-stage ones (each stage's
 /// input is the `tanh` of the one before). The 24 dB tap is the fourth stage.
 #[test]
 fn a_constant_input_converges_to_the_dc_gain_through_each_saturation_model() {
-    let settle = |c: &LadderCoefficients<f64>, x: f64| {
+    let warmup = |c: &LadderCoefficients<f64>, x: f64| {
         let mut state = LadderState::default();
         (0..60_000).map(|_| c.tick(&mut state, x)).last().unwrap()
     };
     let linear = set(LadderType::LP24, 3_000.0, 0.5, LadderSaturation::Linear);
-    assert!((settle(&linear, 0.7) - 0.7 / 3.0).abs() < 1e-12);
+    assert!((warmup(&linear, 0.7) - 0.7 / 3.0).abs() < 1e-12);
     let x = 2.0f64;
     let once = set(LadderType::LP24, 3_000.0, 0.0, LadderSaturation::Input);
-    assert!((settle(&once, x) - x.tanh()).abs() < 1e-12);
+    assert!((warmup(&once, x) - x.tanh()).abs() < 1e-12);
     let each = set(LadderType::LP24, 3_000.0, 0.0, LadderSaturation::PerStage);
-    assert!((settle(&each, x) - x.tanh().tanh().tanh().tanh()).abs() < 1e-12);
+    assert!((warmup(&each, x) - x.tanh().tanh().tanh().tanh()).abs() < 1e-12);
 }
 
 /// `F'' <= M`, `M = k G^4 (4 / (3 sqrt 3)) (1 + G + G^2 + G^3)`: each factor `1 - tanh^2 y_i`

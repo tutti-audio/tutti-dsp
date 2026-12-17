@@ -28,7 +28,7 @@ use crate::{LadderCoefficients, LadderControls};
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process),
 /// [`retarget`](Self::retarget), [`reset`](Self::reset) and [`tail`](Self::tail) allocate nothing.
-/// Like every `f32` filter here, a ladder settles in a subnormal limit cycle rather than at zero
+/// Like every `f32` filter here, a ladder ends in a subnormal limit cycle rather than at zero
 /// and relies on the caller's flush-to-zero (the `flush_denormals` crate's `with_no_denormals`)
 /// to keep that fast.
 ///
@@ -60,7 +60,7 @@ use crate::{LadderCoefficients, LadderControls};
 /// )
 /// .unwrap();
 /// ladder.process(&mut block).unwrap();
-/// // A constant input settles at the DC gain of the loop, 1 / (1 + k), through the saturators.
+/// // A constant input converges to the DC gain of the loop, 1 / (1 + k), through the saturators.
 /// assert!((output[511] - 0.1 / 3.0).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]

@@ -69,7 +69,7 @@ fn the_linear_response_is_the_analog_transfer_function() {
     }
 }
 
-/// The DC gain is one (equation 5.27, and the 1/2 gains' purpose): a constant input settles at its own
+/// The DC gain is one (equation 5.27, and the 1/2 gains' purpose): a constant input comes to rest at its own
 /// value at resonance 0, and at `1 / (1 + k)` with the loop closed.
 #[test]
 fn the_dc_gain_is_one_over_one_plus_k() {

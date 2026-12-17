@@ -732,20 +732,20 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
                     diffusion: Mix::new(diffusion).unwrap(),
                     ..bands(low, mid, high)
                 };
-                let mut settled32 = FdnReverb::<f32>::new(&l, rate).unwrap();
-                settled32.retarget(&c).unwrap();
-                settled32.jump_to_target();
+                let mut jumped32 = FdnReverb::<f32>::new(&l, rate).unwrap();
+                jumped32.retarget(&c).unwrap();
+                jumped32.jump_to_target();
                 assert_eq!(
                     reference32.tail_at(&c),
-                    settled32.tail(),
+                    jumped32.tail(),
                     "{rate:?} f32 {c:?}"
                 );
-                let mut settled64 = FdnReverb::<f64>::new(&l, rate).unwrap();
-                settled64.retarget(&c).unwrap();
-                settled64.jump_to_target();
+                let mut jumped64 = FdnReverb::<f64>::new(&l, rate).unwrap();
+                jumped64.retarget(&c).unwrap();
+                jumped64.jump_to_target();
                 assert_eq!(
                     reference64.tail_at(&c),
-                    settled64.tail(),
+                    jumped64.tail(),
                     "{rate:?} f64 {c:?}"
                 );
             }
@@ -904,7 +904,7 @@ fn a_value_sent_every_block_converges_as_one_sent_once() {
         };
         assert_eq!(render(true), render(false), "blocks of {block}");
     }
-    // The tail settles on the taken figure within the 20 ms ramp (960 frames at 48 kHz, 30 chunks)
+    // The tail reaches the taken figure within the 20 ms ramp (960 frames at 48 kHz, 30 chunks)
     // and the length slew, here the decay only: 2 blocks of 480.
     let mut r = build::<f32>(&FdnLayout::tuned(RATE, 8), &bands(6.0, 4.0, 2.0));
     let taken = bands(1.0, 0.5, 0.3);

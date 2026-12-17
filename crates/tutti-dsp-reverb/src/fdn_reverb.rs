@@ -812,7 +812,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
         if self.frozen {
             return Tail::Unbounded;
         }
-        // The figure the reverb gives after the ramps settle: the values as the ramps hold them.
+        // The figure the reverb gives after the ramps finish: the values as the ramps hold them.
         let through = |x: f64| -> f64 { F::from_design(x).into() };
         let rates = d.rates.map(through);
         let (diffusion, depth) = (through(d.diffusion), through(d.depth));

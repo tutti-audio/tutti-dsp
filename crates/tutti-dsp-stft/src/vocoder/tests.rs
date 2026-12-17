@@ -124,7 +124,7 @@ fn a_sine_between_bins_keeps_its_frequency_and_amplitude_when_stretched() {
         vocoder.retarget(stretch(factor));
         let frames = 12_000;
         let output = pull(&mut vocoder, &input, frames, 512);
-        // Past the window's fill and the settling of the first frames.
+        // Past the window's fill and the first frames.
         let steady = &output[4 * length..frames - 2 * length];
         let found = measured_frequency(steady, length, 64);
         let bin_width = RATE / length as f64;

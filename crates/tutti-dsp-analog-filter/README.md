@@ -40,7 +40,7 @@ let mut block = Block::new(
 )
 .unwrap();
 ladder.process(&mut block).unwrap();
-// A constant input settles at the DC gain of the loop, 1 / (1 + k), through the saturators.
+// A constant input converges to the DC gain of the loop, 1 / (1 + k), through the saturators.
 assert!((output[511] - 0.1 / 3.0).abs() < 1e-3);
 ```
 
@@ -71,7 +71,7 @@ let mut block = Block::new(
 )
 .unwrap();
 filter.process(&mut block).unwrap();
-// A constant input settles at the DC gain, 1, through the saturator.
+// A constant input converges to the DC gain, 1, through the saturator.
 assert!((output[511] - 0.1).abs() < 1e-3);
 ```
 

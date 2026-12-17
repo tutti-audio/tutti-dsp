@@ -63,7 +63,7 @@
 //! block, and reports the tail. A voice calls `tick` itself. A nonlinear model is solved by a fixed
 //! number of Newton steps, so the cost of a frame does not depend on the signal. A [`Ladder`]
 //! renders the same bits however the stream is cut into blocks, resets a channel whose state a NaN or an
-//! infinity has reached, and allocates nothing after it is built. An `f32` ladder settles in a
+//! infinity has reached, and allocates nothing after it is built. An `f32` ladder ends in a
 //! subnormal limit cycle and relies on the caller's flush-to-zero (the `flush_denormals` crate's
 //! `with_no_denormals`), as the filters of `tutti-dsp-section` do. The crate is `no_std`, and uses
 //! `alloc` for the per-channel states.

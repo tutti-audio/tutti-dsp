@@ -417,15 +417,15 @@ fn static_root(x: f64) -> f64 {
     x.signum() * 0.5 * (lo + hi)
 }
 
-/// The frames a constant input runs for to settle at `u` and cutoff: the trapezoid's pole at the
+/// The frames a constant input runs for to reach `u` at the cutoff: the trapezoid's pole at the
 /// operating point is `(1 - g') / (1 + g')` with `g' = g (1 + beta cosh u)`, `-1 + 2 / g'` for a
 /// large `g'`, which rings out as `|pole|^n`; `n = 28 / (2 / g')` takes it under `1e-12` of the step.
-fn settle(cutoff: f64, u: f64) -> usize {
+fn warmup(cutoff: f64, u: f64) -> usize {
     let g = (core::f64::consts::PI * cutoff / FS).tan() * (1.0 + BETA * u.cosh());
     (14.0 * g) as usize + 2_000
 }
 
-/// The DC transfer curve. A constant input settles to `u[n] = u[n-1]`, so the force is zero and the
+/// The DC transfer curve. A constant input converges to `u[n] = u[n-1]`, so the force is zero and the
 /// trapezoid's solution is the root of `x = u + beta sinh u` exactly, at every cutoff; and with
 /// `sinh u ~ e^u / 2` that root is `u = x - omega(x + ln(beta / 2))` (Wright omega), off by at most
 /// `beta / 2` (the dropped half of `sinh`, which the solution of the same equation
@@ -438,7 +438,7 @@ fn the_dc_transfer_curve_is_the_static_diode_equation_and_its_wright_omega_form(
             let x_u = want_u + BETA * f64::sinh(want_u);
             // 0 dB drive is one unit of signal at `SCALE` units of `u`: the input is `x_u / SCALE`.
             let mut c = clipper(cutoff, 0.0);
-            let n = settle(cutoff, want_u);
+            let n = warmup(cutoff, want_u);
             let y = run(&mut c, &vec![x_u / SCALE; n]);
             let u = y[n - 1] * SCALE;
             assert!(
@@ -628,7 +628,7 @@ fn equilibrium(volts_in: f64) -> (f64, f64) {
 }
 
 /// The doc's `beta` of about `2.4e-4`, and the equilibrium the 1N4148 fit gives: a constant input
-/// settles at the root of `u + beta sinh u = x`, at -60 dB (1 mV, a DC gain of `1 / (1 + beta)`), at
+/// converges to the root of `u + beta sinh u = x`, at -60 dB (1 mV, a DC gain of `1 / (1 + beta)`), at
 /// 0 dB, and at +12 dB (4 V in). `n`, `I_s` and `R` each move one of these: 1.9 for `n`, 5 nA for
 /// `I_s` and 3.3 kOhm for `R` all fail.
 #[test]

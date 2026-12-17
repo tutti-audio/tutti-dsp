@@ -28,7 +28,7 @@ let mut block = Block::new(
 )
 .unwrap();
 filter.process(&mut block).unwrap();
-// A lowpass passes a constant: the output settles at the input.
+// A lowpass passes a constant: the output reaches the input.
 assert!((output[2 * 64 - 1] - 0.5).abs() < 0.01);
 ```
 

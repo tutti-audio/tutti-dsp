@@ -194,18 +194,18 @@ fn a_true_peak_limiter_holds_the_inter_sample_peak_a_sample_limiter_leaves() {
     let c = controls(-20.0, 0.0, 0.001);
     let mut sample = limiter::<f64>(ChannelCount::MONO, &c);
     let out = run(&mut sample, ChannelCount::MONO, &quarter);
-    let settle = 2_000;
-    let sample_top = out[settle..].iter().fold(0.0f64, |p, &y| p.max(y.abs()));
+    let warmup = 2_000;
+    let sample_top = out[warmup..].iter().fold(0.0f64, |p, &y| p.max(y.abs()));
     assert!(sample_top <= 1.0 + 1e-12);
     assert!(
-        true_peak(&out[settle..], 64) > 1.3,
+        true_peak(&out[warmup..], 64) > 1.3,
         "the true peak is over the ceiling by 3 dB"
     );
 
     let mut exact = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.0001)).unwrap();
     exact.retarget(&c).unwrap();
     let out = run(&mut exact, ChannelCount::MONO, &quarter);
-    let top = true_peak(&out[settle..], 64);
+    let top = true_peak(&out[warmup..], 64);
     let margin = amp(1.0);
     assert!(top <= margin, "{top} over {margin}");
     assert!(top > 0.9, "and not far under the ceiling: {top}");

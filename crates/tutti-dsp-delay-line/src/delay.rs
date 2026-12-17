@@ -317,7 +317,7 @@ impl<F: Float + Lerp> Delay<F> {
     /// A [`Synced`](DelaySync::Synced) delay is the longest the line holds: the tempo moves between
     /// blocks without a control moving, so a figure taken at one would be stale at the next. A time
     /// or feedback that a [`DelaySignals`] drives is not known here, and the figure is for the times as
-    /// they settle: a time still moving is covered in length, not in level.
+    /// they are once they stop moving: a time still moving is covered in length, not in level.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.ring(

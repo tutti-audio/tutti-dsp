@@ -17,7 +17,7 @@ const FACTORS: [OversamplingFactor; 3] = [
 /// rate and completes `k` periods in it.
 const WINDOW: usize = 4096;
 /// Frames run before a window, past the round trip's response (`2 * latency`, under 200).
-const SETTLE: usize = 512;
+const WARMUP: usize = 512;
 /// The tone in the passband: bin 1500 is 0.73 of the base Nyquist, under the 0.9 edge.
 const TONE_BIN: usize = 1500;
 /// A half-band's ripple and stopband for the default 100 dB: `10^(-100/20)`.
@@ -227,14 +227,14 @@ fn a_passband_sine_round_trips_delayed_within_the_ripple() {
         let plan = plan(factor);
         let latency = plan.latency().samples().get();
         for bin in [60, TONE_BIN, 1800] {
-            let x = sine(bin, SETTLE + WINDOW);
+            let x = sine(bin, WARMUP + WINDOW);
             let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(128));
             let y = pass_through(&mut os, &x, 100);
-            let worst = (SETTLE..x.len())
+            let worst = (WARMUP..x.len())
                 .map(|n| (f64::from(y[n]) - f64::from(x[n - latency])).abs())
                 .fold(0.0, f64::max);
             assert!(worst < bound, "{factor:?} bin {bin}: {worst} vs {bound}");
-            let gain = amplitude_at(&y[SETTLE..], bin as f64 / WINDOW as f64 * BASE, BASE);
+            let gain = amplitude_at(&y[WARMUP..], bin as f64 / WINDOW as f64 * BASE, BASE);
             assert!(
                 (gain - 1.0).abs() < bound,
                 "{factor:?} bin {bin}: gain {gain}"
@@ -250,14 +250,14 @@ fn the_up_sampler_rejects_its_images() {
     for factor in FACTORS {
         let f = TONE_BIN as f64 / WINDOW as f64 * BASE;
         let f_hi = BASE * factor.get() as f64;
-        let x = sine(TONE_BIN, SETTLE + WINDOW);
+        let x = sine(TONE_BIN, WARMUP + WINDOW);
         let mut os = plan(factor).state::<f32>(ChannelCount::MONO, max_block(256));
         let mut high = Vec::new();
         through(&mut os, &x, 256, |h, out| {
             high.extend_from_slice(h);
             out.fill(0.0);
         });
-        let window = &high[SETTLE * factor.get()..];
+        let window = &high[WARMUP * factor.get()..];
         assert!(
             (amplitude_at(window, f, f_hi) - 1.0).abs() < 1e-4,
             "{factor:?}"
@@ -292,13 +292,13 @@ fn the_down_sampler_rejects_what_would_alias() {
             let g = m as f64 * BASE - f;
             let mut os = plan(factor).state::<f32>(ChannelCount::MONO, max_block(256));
             let mut n_hi = 0usize;
-            let y = through(&mut os, &vec![0.0; SETTLE + WINDOW], 256, |_, out| {
+            let y = through(&mut os, &vec![0.0; WARMUP + WINDOW], 256, |_, out| {
                 for o in out.iter_mut() {
                     *o = Real::sin(TAU * g * n_hi as f64 / f_hi) as f32;
                     n_hi += 1;
                 }
             });
-            let level = db(amplitude_at(&y[SETTLE..], f, BASE));
+            let level = db(amplitude_at(&y[WARMUP..], f, BASE));
             assert!(
                 level <= -100.0 + MARGIN_DB,
                 "{factor:?}: the tone at {g} Hz leaves {level} dB at {f} Hz"
@@ -320,7 +320,7 @@ fn the_down_delay_is_the_delay_of_a_sine_written_at_the_higher_rate() {
         let f_hi = plan.high_rate().get();
         let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(256));
         let mut n_hi = 0usize;
-        let mut y = vec![0.0f32; SETTLE + WINDOW];
+        let mut y = vec![0.0f32; WARMUP + WINDOW];
         for ys in y.chunks_mut(256) {
             let mut source = os.open(Samples::new(ys.len())).unwrap();
             for o in source.plane_mut(0) {
@@ -329,7 +329,7 @@ fn the_down_delay_is_the_delay_of_a_sine_written_at_the_higher_rate() {
             }
             os.downsample(&mut PlanesMut::mono(ys)).unwrap();
         }
-        let worst = (SETTLE..y.len())
+        let worst = (WARMUP..y.len())
             .map(|n| {
                 let want = Real::sin(TAU * f * (n as f64 - delay) / BASE);
                 (f64::from(y[n]) - want).abs()
@@ -478,7 +478,7 @@ fn a_block_round_trips_in_either_format() {
         let plan = plan(OversamplingFactor::X2);
         let latency = plan.latency().samples().get();
         let mut os = plan.state::<F>(ChannelCount::MONO, max_block(256));
-        let x: Vec<F> = (0..SETTLE + WINDOW)
+        let x: Vec<F> = (0..WARMUP + WINDOW)
             .map(|n| F::from_design(Real::sin(TAU * (60 * n) as f64 / WINDOW as f64)))
             .collect();
         let mut y = vec![F::ZERO; x.len()];
@@ -488,7 +488,7 @@ fn a_block_round_trips_in_either_format() {
             out.plane_mut(0).copy_from_slice(high.plane(0));
             os.downsample(&mut PlanesMut::mono(ys)).unwrap();
         }
-        for n in SETTLE..x.len() {
+        for n in WARMUP..x.len() {
             let err = (Into::<f64>::into(y[n]) - Into::<f64>::into(x[n - latency])).abs();
             assert!(err < 4.0 * DELTA, "{n}: {err}");
         }

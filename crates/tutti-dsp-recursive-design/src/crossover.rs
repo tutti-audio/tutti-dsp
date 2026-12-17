@@ -411,7 +411,7 @@ impl<F: Real> ChannelState<F> {
 ///
 /// A NaN or an infinity that reaches a channel's state resets that channel after the block, so
 /// every frame from the first bad one to the end of that block can be not finite. An `f32`
-/// crossover settles in a subnormal limit cycle rather than at zero and relies on the caller's
+/// crossover ends in a subnormal limit cycle rather than at zero and relies on the caller's
 /// flush-to-zero (the `flush_denormals` crate's `with_no_denormals`), as the filters of
 /// `tutti-dsp-section` do.
 ///

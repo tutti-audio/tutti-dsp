@@ -172,7 +172,7 @@ fn a_peak_detector_follows_the_magnitude() {
 }
 
 /// The mean square of a full-scale sine is 1/2, so the root of the level a mean-square detector
-/// settles at is `1/sqrt 2`: the RMS of a sine of amplitude 1.
+/// converges to is `1/sqrt 2`: the RMS of a sine of amplitude 1.
 #[test]
 fn a_mean_square_detector_converges_to_half_for_a_full_scale_sine() {
     let mut detector = MeanSquareDetector::<f64>::new(pair(0.05, 0.05), rate());

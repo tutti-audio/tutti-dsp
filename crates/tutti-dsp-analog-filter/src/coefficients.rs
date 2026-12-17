@@ -57,7 +57,7 @@ impl<F: Real> LadderState<F> {
 /// };
 /// let ladder = LadderCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
 /// let mut state = LadderState::default();
-/// // A constant input settles at the DC gain, 1.
+/// // A constant input converges to the DC gain, 1.
 /// let last = (0..2_000).map(|_| ladder.tick(&mut state, 1.0)).last().unwrap();
 /// assert!((last - 1.0).abs() < 1e-12);
 /// ```

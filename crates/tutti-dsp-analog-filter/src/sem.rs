@@ -125,7 +125,7 @@ impl<F: Real> SemState<F> {
 /// };
 /// let filter = SemCoefficients::<f64>::new(&controls, SampleRate::HZ_48000).unwrap();
 /// let mut state = Default::default();
-/// // The low-pass settles at the DC gain, 1.
+/// // The low-pass converges to the DC gain, 1.
 /// let last = (0..4_000).map(|_| filter.tick(&mut state, 1.0)).last().unwrap();
 /// assert!((last - 1.0).abs() < 1e-9);
 /// ```

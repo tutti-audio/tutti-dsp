@@ -113,7 +113,7 @@ fn a_rate_under_the_shelf_corner_is_refused() {
     ));
 }
 
-/// The sections run what the design says: a sine through the series in `f64` settles at the
+/// The sections run what the design says: a sine through the series in `f64` converges to the
 /// design's gain (its RMS over whole cycles), and in `f32` at the same gain to `f32`'s precision,
 /// 38 Hz included.
 #[test]
