@@ -50,6 +50,36 @@ fn a_modulated_f64_oscillator_runs_without_allocating() {
 }
 
 #[test]
+fn a_random_lfo_advances_locates_and_reads_without_allocating() {
+    let mut lfos = [
+        Lfo::new(
+            LfoWave::SampleAndHold { seed: 1 },
+            Hz::new(5.0),
+            SampleRate::HZ_48000,
+        ),
+        Lfo::new(
+            LfoWave::SmoothRandom { seed: 2 },
+            Hz::new(-5.0),
+            SampleRate::HZ_48000,
+        ),
+    ]
+    .map(|lfo| lfo.delay(Seconds::new(0.5)));
+    let mut peak = 0.0f64;
+    assert_no_alloc(|| {
+        for lfo in &mut lfos {
+            for k in 0..10_000 {
+                lfo.advance(Samples::new(16));
+                peak = peak.max(lfo.value().get().abs());
+                if k % 1_000 == 0 {
+                    lfo.locate(f64::from(k));
+                }
+            }
+        }
+    });
+    assert!(peak > 0.5, "{peak}");
+}
+
+#[test]
 fn an_lfo_advances_and_reads_without_allocating() {
     let mut lfo = Lfo::new(LfoWave::Triangle, Hz::new(5.0), SampleRate::HZ_48000);
     let mut peak = 0.0f64;

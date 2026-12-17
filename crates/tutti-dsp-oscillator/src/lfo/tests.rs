@@ -378,3 +378,272 @@ fn a_rate_that_is_not_finite_stops_the_phase() {
         assert!((moving.cycles() - 0.25).abs() < 1e-15, "{rate}");
     }
 }
+
+fn sample_and_hold(seed: u64) -> Lfo {
+    lfo(LfoWave::SampleAndHold { seed })
+}
+
+fn smooth_random(seed: u64) -> Lfo {
+    lfo(LfoWave::SmoothRandom { seed })
+}
+
+/// The value of a published SplitMix64 output, as the LFO maps it: the top 53 bits to `-1..1`.
+fn mapped(output: u64) -> f64 {
+    (output >> 11) as f64 / 9_007_199_254_740_992.0 * 2.0 - 1.0
+}
+
+/// **The random values are the SplitMix64 stream.** Cycle `n` under seed `s` is the `n + 1`th output
+/// of SplitMix64 started from `s`: the first outputs of the reference implementation (G. Steele, D.
+/// Lea and C. Flood 2014; Vigna's `splitmix64.c`) from the seeds 0 and 1234567, which the
+/// `rand_xoshiro` generator of `tutti-dsp-noise` also gives.
+#[test]
+fn the_random_values_are_the_splitmix64_stream() {
+    let from_zero: [u64; 5] = [
+        0xe220_a839_7b1d_cdaf,
+        0x6e78_9e6a_a1b9_65f4,
+        0x06c4_5d18_8009_454f,
+        0xf88b_b8a8_724c_81ec,
+        0x1b39_896a_51a8_749b,
+    ];
+    let from_1234567: [u64; 5] = [
+        6_457_827_717_110_365_317,
+        3_203_168_211_198_807_973,
+        9_817_491_932_198_370_423,
+        4_593_380_528_125_082_431,
+        16_408_922_859_458_223_821,
+    ];
+    for (seed, outputs) in [(0, from_zero), (1_234_567, from_1234567)] {
+        for (n, output) in outputs.into_iter().enumerate() {
+            assert_eq!(
+                random_of_cycle(n as i64, seed),
+                mapped(output),
+                "seed {seed} cycle {n}"
+            );
+        }
+    }
+}
+
+/// The values are uniform in `-1..1`: over 200 000 cycles of a fixed seed the mean is within five
+/// standard errors of 0, the variance within five of 1/3, and a cycle's value is not correlated with
+/// the next (the lag-1 coefficient within five standard errors of 0).
+#[test]
+fn the_random_values_are_uniform_and_uncorrelated() {
+    let n = 200_000usize;
+    let x: Vec<f64> = (0..n as i64).map(|k| random_of_cycle(k, 99)).collect();
+    assert!(x.iter().all(|v| (-1.0..1.0).contains(v)));
+    let mean = x.iter().sum::<f64>() / n as f64;
+    assert!(mean.abs() < 5.0 * (1.0 / 3.0 / n as f64).sqrt(), "{mean}");
+    let variance = x.iter().map(|v| v * v).sum::<f64>() / n as f64;
+    // The variance of the square of a uniform is `E[x^4] - 1/9 = 1/5 - 1/9`.
+    let bound = 5.0 * ((1.0 / 5.0 - 1.0 / 9.0) / n as f64).sqrt();
+    assert!((variance - 1.0 / 3.0).abs() < bound, "{variance}");
+    let lag = x.windows(2).map(|w| w[0] * w[1]).sum::<f64>() / (n - 1) as f64;
+    assert!(lag.abs() < 5.0 * (1.0 / 9.0 / n as f64).sqrt(), "{lag}");
+}
+
+/// **Sample and hold holds each cycle's value.** At 100 frames a cycle, the frames well inside a
+/// cycle read that cycle's value; the next cycle reads the next.
+#[test]
+fn sample_and_hold_holds_one_value_a_cycle() {
+    let start = sample_and_hold(7);
+    for cycle in 0..40usize {
+        let want = random_of_cycle(cycle as i64, 7);
+        for frame in [3, 20, 50, 80, 96] {
+            let got = run(start, cycle * 100 + frame);
+            assert!(
+                (got - want).abs() < 1e-15,
+                "cycle {cycle} frame {frame}: {got} against {want}"
+            );
+        }
+    }
+    assert_ne!(run(start, 50), run(start, 150));
+}
+
+/// A frame that falls on the jump reads halfway across it, as the square's does, and the frames
+/// either side of it lie between the two values: the jump is band-limited, not a step.
+#[test]
+fn the_jump_of_sample_and_hold_is_band_limited_between_the_two_values() {
+    let start = sample_and_hold(11);
+    for cycle in 1..30usize {
+        let (a, b) = (
+            random_of_cycle(cycle as i64 - 1, 11),
+            random_of_cycle(cycle as i64, 11),
+        );
+        let (low, high) = (a.min(b) - 1e-12, a.max(b) + 1e-12);
+        let on = run(start, cycle * 100);
+        assert!((on - 0.5 * (a + b)).abs() < 1e-12, "cycle {cycle}: {on}");
+        for frame in [cycle * 100 - 1, cycle * 100 + 1] {
+            let got = run(start, frame);
+            assert!(
+                (low..=high).contains(&got),
+                "frame {frame}: {got} outside {a} {b}"
+            );
+        }
+        assert!((run(start, cycle * 100 - 2) - a).abs() < 1e-15);
+        assert!((run(start, cycle * 100 + 2) - b).abs() < 1e-15);
+    }
+}
+
+/// **Smooth random is the straight line between the values.** Cycle `n` runs from the value of
+/// cycle `n - 1` to that of cycle `n`: the start, the middle and a quarter point of each cycle are
+/// the line's, and the wave is continuous across every cycle boundary.
+#[test]
+fn smooth_random_joins_the_values_by_straight_lines() {
+    let start = smooth_random(5);
+    for cycle in 0..30usize {
+        let (a, b) = (
+            random_of_cycle(cycle as i64 - 1, 5),
+            random_of_cycle(cycle as i64, 5),
+        );
+        for (frame, t) in [(0, 0.0), (25, 0.25), (50, 0.5), (75, 0.75)] {
+            let got = run(start, cycle * 100 + frame);
+            let want = a + (b - a) * t;
+            assert!(
+                (got - want).abs() < 1e-12,
+                "cycle {cycle} frame {frame}: {got} against {want}"
+            );
+        }
+        // Continuous: a frame is 0.01 of a cycle, the slope at most 2 a cycle.
+        for frame in (cycle * 100).saturating_sub(1)..=cycle * 100 + 1 {
+            if frame > 0 {
+                let step = (run(start, frame + 1) - run(start, frame)).abs();
+                assert!(step <= 2.0 * 0.01 + 1e-12, "frame {frame}: {step}");
+            }
+        }
+    }
+    assert_eq!(
+        LfoWave::SmoothRandom { seed: 5 }.start().get(),
+        random_of_cycle(-1, 5)
+    );
+    assert_eq!(
+        LfoWave::SampleAndHold { seed: 5 }.start().get(),
+        random_of_cycle(0, 5)
+    );
+}
+
+/// The same seed is the same sequence, another seed another; and the wave is a function of the
+/// clock: a chunk and single frames, a copy, a located position and a reset read the same.
+#[test]
+fn a_random_wave_is_a_function_of_the_clock() {
+    for wave in [
+        LfoWave::SampleAndHold { seed: 3 },
+        LfoWave::SmoothRandom { seed: 3 },
+    ] {
+        let start = lfo(wave).delay(Seconds::new(237.0 / RATE));
+        for total in [1, 237, 238, 1000, 4_801] {
+            let mut ones = start;
+            (0..total).for_each(|_| ones.advance(frames(1)));
+            assert_eq!(run(start, total), ones.value().get(), "{wave:?} {total}");
+        }
+        let mut located = lfo(wave);
+        located.locate(37.25);
+        let mut played = lfo(wave);
+        played.advance(frames(3_725));
+        // The two phases differ by the rounding of 3725 steps of 0.01, a few quanta of `2^-64`.
+        assert!(
+            (located.value().get() - played.value().get()).abs() < 1e-12,
+            "{wave:?}"
+        );
+        let mut again = played;
+        again.reset();
+        again.advance(frames(3_725));
+        assert_eq!(again.value(), played.value(), "{wave:?}");
+    }
+    let (a, b) = (
+        run(sample_and_hold(1), 1_000),
+        run(sample_and_hold(2), 1_000),
+    );
+    assert_ne!(a, b);
+}
+
+/// The first cycle begins when the delay ends: at 100 frames a cycle and a delay of 250 frames the
+/// value is the start value (cycle 0's) until frame 250, cycle 0's through frame 350 and cycle 1's
+/// after it, whatever phase the clock was at when the delay ended.
+#[test]
+fn the_cycles_are_counted_from_the_end_of_the_delay() {
+    let start = sample_and_hold(8).delay(Seconds::new(250.0 / RATE));
+    let h = |n: i64| random_of_cycle(n, 8);
+    assert_eq!(run(start, 0), h(0));
+    assert_eq!(run(start, 249), h(0));
+    for frame in [255, 300, 345] {
+        assert!((run(start, frame) - h(0)).abs() < 1e-15, "frame {frame}");
+    }
+    for frame in [355, 400, 445] {
+        assert!((run(start, frame) - h(1)).abs() < 1e-15, "frame {frame}");
+    }
+    for frame in [455, 700] {
+        assert!(
+            (run(start, frame) - h(2 + (frame as i64 - 450) / 100)).abs() < 1e-15,
+            "frame {frame}"
+        );
+    }
+}
+
+/// A clock that runs backward counts negative cycles: 50 frames back at 100 frames a cycle is half
+/// a cycle before the start, in cycle -1.
+#[test]
+fn a_backward_clock_reads_the_negative_cycles() {
+    let backward = Lfo::new(
+        LfoWave::SampleAndHold { seed: 4 },
+        Hz::new(-480.0),
+        SampleRate::new(RATE).unwrap(),
+    );
+    assert!((run(backward, 50) - random_of_cycle(-1, 4)).abs() < 1e-15);
+    assert!((run(backward, 150) - random_of_cycle(-2, 4)).abs() < 1e-15);
+}
+
+/// A fade-in and a rate that is not finite act on the random waves as on the others.
+#[test]
+fn the_fade_in_and_a_stopped_clock_apply_to_random_waves() {
+    let faded = sample_and_hold(6).fade_in(Seconds::new(200.0 / RATE));
+    let want = random_of_cycle(0, 6) * 20.0 / 200.0;
+    assert!((run(faded, 20) - want).abs() < 1e-15);
+    let mut stopped = Lfo::new(
+        LfoWave::SmoothRandom { seed: 6 },
+        Hz::new(f64::NAN),
+        SampleRate::new(RATE).unwrap(),
+    );
+    stopped.advance(frames(1_000));
+    assert_eq!(stopped.value(), LfoWave::SmoothRandom { seed: 6 }.start());
+}
+
+/// A jump that falls between two frames corrects both: with the first cycle beginning half a frame
+/// after frame 0, the jump to cycle `k` is at frame `100 k + 0.5`, so frame `100 k` is half a
+/// frame before it, `blep(-1/2) = 1/8` of the way across, and frame `100 k + 1` half a frame after,
+/// `1/8` short of the new value.
+#[test]
+fn a_jump_between_two_frames_corrects_both_sides() {
+    let start = sample_and_hold(13).delay(Seconds::new(0.5 / RATE));
+    let h = |n: i64| random_of_cycle(n, 13);
+    for k in 1..30i64 {
+        let jump = h(k) - h(k - 1);
+        let before = run(start, (k * 100) as usize);
+        let after = run(start, (k * 100 + 1) as usize);
+        assert!(
+            (before - (h(k - 1) + jump / 8.0)).abs() < 1e-12,
+            "before {k}: {before}"
+        );
+        assert!(
+            (after - (h(k) - jump / 8.0)).abs() < 1e-12,
+            "after {k}: {after}"
+        );
+    }
+}
+
+/// A delay that ends in a later cycle of the running clock than it began in, with a carry in the
+/// phase: the clock is 70 frames in (phase 0.7) with a delay of 130 frames, so it ends 60 frames on at
+/// phase 1.3 of the clock, and the first cycle runs from there: frames 131 to 229 read cycle 0.
+#[test]
+fn a_delay_that_ends_past_a_wrap_of_the_clock_counts_from_its_end() {
+    let mut start = sample_and_hold(14);
+    start.advance(frames(70));
+    let start = start.delay(Seconds::new(130.0 / RATE));
+    let h = |n: i64| random_of_cycle(n, 14);
+    for (frame, cycle) in [(135, 0), (180, 0), (225, 0), (235, 1), (335, 2), (500, 3)] {
+        let got = run(start, frame - 70);
+        assert!(
+            (got - h(cycle)).abs() < 1e-12,
+            "frame {frame}: {got} against cycle {cycle}"
+        );
+    }
+}

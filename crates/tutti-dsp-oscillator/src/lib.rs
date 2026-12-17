@@ -20,8 +20,9 @@
 //! master phase resets the phase of the wave, and the reset, a jump and a change of slope, is
 //! corrected with PolyBLEP and PolyBLAMP.
 //!
-//! An [`Lfo`] is a low-frequency oscillator for modulating parameters: a sine, triangle, square
-//! or saw ([`LfoWave`]) at a rate in hertz, with an optional delay and fade-in. Advance it by a
+//! An [`Lfo`] is a low-frequency oscillator for modulating parameters: a sine, triangle, square,
+//! saw or random wave ([`LfoWave`]; sample and hold, and smooth random, take a new value a cycle from
+//! a seed with no state) at a rate in hertz, with an optional delay and fade-in. Advance it by a
 //! block of frames with [`advance`](Lfo::advance) and read it with [`value`](Lfo::value), in
 //! `-1..=1`. The jumps of a square or a saw are smoothed with PolyBLEP when read with
 //! [`value`](Lfo::value); [`LfoWave::value_at`] gives the ideal curve.

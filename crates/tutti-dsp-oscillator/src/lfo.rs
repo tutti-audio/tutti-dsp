@@ -1,11 +1,21 @@
-//! A low-frequency oscillator: a sine, triangle, square or saw read at a rate far below hearing,
-//! to modulate a parameter, with a delay and a fade-in.
+//! A low-frequency oscillator: a sine, triangle, square, saw or random wave read at a rate far below
+//! hearing, to modulate a parameter, with a delay and a fade-in.
 //!
 //! An [`Lfo`] is a control signal, not audio, so [`LfoWave::value_at`] is the ideal curve. The
 //! jumps of the square and the saws are band-limited by PolyBLEP in [`Lfo::value`]. The phase is a
 //! [`RunningPhase`] that adds a step a frame (or a count of steps for a block of frames) with a
 //! wrapping add, so it does not drift however long the LFO runs, and the value after `n` frames is
 //! the closed form of the wave at `n` steps whether `n` came as one block or as frames of one.
+//!
+//! # Random waves
+//!
+//! [`SampleAndHold`](LfoWave::SampleAndHold) and [`SmoothRandom`](LfoWave::SmoothRandom) take a new
+//! random value in `-1..1` at the start of every cycle. The value of cycle `n` is a hash of `n`
+//! and the wave's seed: the `n + 1`th output of the SplitMix64 generator (G. Steele, D. Lea and C.
+//! Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014) started from the seed, read
+//! at that position and not stepped to it. So the wave is a function of the clock like the others, with
+//! no state: the same value after a [`locate`](Lfo::locate), in a copy, at any block size and when
+//! the phase runs backwards, and it needs no random source beyond this function.
 //!
 //! # Delay and fade-in
 //!
@@ -43,6 +53,34 @@ pub enum LfoWave {
     Sawtooth,
     /// `1 - 2 p`: [`Sawtooth`](Self::Sawtooth) reversed, a falling ramp from 1 to -1.
     SawtoothDown,
+    /// Sample and hold: a random value in `-1..1` that is held for each cycle and jumps to a new one
+    /// at the start of the next. The value of cycle `n` is a hash of `n` and `seed`, as the
+    /// [module](self) says; the same seed gives the same sequence. It starts at the value of cycle 0.
+    SampleAndHold {
+        /// Which sequence of random values: any number, 0 included.
+        seed: u64,
+    },
+    /// Smooth random: the random values of [`SampleAndHold`](Self::SampleAndHold), joined by straight
+    /// lines. Cycle `n` runs from the value of cycle `n - 1` at its start to that of cycle `n` at
+    /// its end, so the wave is continuous, and it starts at the value of cycle -1.
+    SmoothRandom {
+        /// Which sequence of random values: any number, 0 included.
+        seed: u64,
+    },
+}
+
+/// The golden-ratio increment of SplitMix64's state.
+const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// The random value in `-1..1` of cycle `cycle` under `seed`: the `cycle + 1`th output of SplitMix64
+/// started from `seed`, whose state after `k` steps is `seed + k GAMMA`, mapped by its top 53 bits.
+/// Cycles are signed so a phase that runs backwards has values too; they wrap in 64 bits.
+fn random_of_cycle(cycle: i64, seed: u64) -> f64 {
+    let mut z = seed.wrapping_add((cycle as u64).wrapping_add(1).wrapping_mul(GAMMA));
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 11) as f64 / 9_007_199_254_740_992.0 * 2.0 - 1.0
 }
 
 impl LfoWave {
@@ -53,10 +91,19 @@ impl LfoWave {
         self.value_at(RunningPhase::ZERO)
     }
 
-    /// The closed form of the wave at `phase`, in `-1..=1`: the ideal curve, with its jumps
-    /// exact. [`Lfo::value`] band-limits the jumps.
+    /// The closed form of the wave at `phase` of its first cycle, in `-1..=1`: the ideal curve, with
+    /// its jumps exact. [`Lfo::value`] band-limits the jumps. A random wave has a value for each
+    /// cycle: this is cycle 0's, and [`value_in_cycle`](Self::value_in_cycle) the others'.
     #[must_use]
     pub fn value_at(self, phase: RunningPhase) -> Bipolar {
+        self.value_in_cycle(0, phase)
+    }
+
+    /// The closed form of the wave at `phase` of cycle `cycle`, counted from the start of the first
+    /// cycle (negative before it), in `-1..=1`. Every wave but the random ones repeats, so the cycle
+    /// does not matter to them.
+    #[must_use]
+    pub fn value_in_cycle(self, cycle: i64, phase: RunningPhase) -> Bipolar {
         let p = <f64 as Real>::from_phase(phase);
         let value = match self {
             Self::Sine => sine::<f64>(phase),
@@ -78,26 +125,46 @@ impl LfoWave {
             }
             Self::Sawtooth => 2.0 * p - 1.0,
             Self::SawtoothDown => 1.0 - 2.0 * p,
+            Self::SampleAndHold { seed } => random_of_cycle(cycle, seed),
+            Self::SmoothRandom { seed } => {
+                let (from, to) = (
+                    random_of_cycle(cycle.wrapping_sub(1), seed),
+                    random_of_cycle(cycle, seed),
+                );
+                from + (to - from) * p
+            }
         };
         Bipolar::clamped(value)
     }
 
-    /// [`value_at`](Self::value_at) with each jump replaced by its PolyBLEP step when `phase` is
-    /// within one `step` of it (the distance is read exactly from the integer phase), as
+    /// [`value_in_cycle`](Self::value_in_cycle) with each jump replaced by its PolyBLEP step when
+    /// `phase` is within one `step` of it (the distance is read exactly from the integer phase), as
     /// [`Oscillator`](crate::Oscillator) does. It can leave `-1..=1` by a little; the caller clamps.
-    fn banded_at(self, phase: RunningPhase, step: PhaseStep) -> f64 {
-        let ideal = self.value_at(phase).get();
+    fn banded_at(self, cycle: i64, phase: RunningPhase, step: PhaseStep) -> f64 {
+        let ideal = self.value_in_cycle(cycle, phase).get();
         // The correction is a function of the distance to the jump in steps, so a phase that runs
         // backwards is corrected by the magnitude of its step.
         let step = PhaseStep::new((step.get() as i64).unsigned_abs());
         let jump = |edge: u64| near::<f64>(phase, edge, step).map(blep);
         match self {
-            Self::Sine | Self::Triangle => ideal,
+            Self::Sine | Self::Triangle | Self::SmoothRandom { .. } => ideal,
             // The jump at the start is +2, the one at the half -2.
             Self::Square => ideal + 2.0 * jump(0).unwrap_or(0.0) - 2.0 * jump(HALF).unwrap_or(0.0),
             // The ramp falls by 2 at the wrap.
             Self::Sawtooth => ideal - 2.0 * jump(0).unwrap_or(0.0),
             Self::SawtoothDown => ideal + 2.0 * jump(0).unwrap_or(0.0),
+            // The value jumps at the start of a cycle from the last cycle's to this one's: a phase
+            // just before the wrap (a distance under 0) is in the last cycle, about to take the next.
+            Self::SampleAndHold { seed } => {
+                let wrap = near::<f64>(phase, 0, step);
+                let jump =
+                    |from: i64, to: i64| random_of_cycle(to, seed) - random_of_cycle(from, seed);
+                match wrap {
+                    Some(x) if x < 0.0 => ideal + jump(cycle, cycle.wrapping_add(1)) * blep(x),
+                    Some(x) => ideal + jump(cycle.wrapping_sub(1), cycle) * blep(x),
+                    None => ideal,
+                }
+            }
         }
     }
 }
@@ -129,6 +196,9 @@ pub struct Lfo {
     step: PhaseIncrement,
     /// The phase the running count has at the end of the delay, taken away from it.
     zero: RunningPhase,
+    /// The whole cycles the running clock has completed at the end of the delay, taken away from
+    /// [`cycle`](Self::cycle): with `zero`, the position since the end of the delay.
+    origin: i64,
     phase: RunningPhase,
     delay: f64,
     fade_in: f64,
@@ -176,6 +246,7 @@ impl Lfo {
             sample_rate,
             step: step_of(rate, sample_rate),
             zero: RunningPhase::ZERO,
+            origin: 0,
             phase: RunningPhase::ZERO,
             delay: 0.0,
             fade_in: 0.0,
@@ -184,12 +255,23 @@ impl Lfo {
         }
     }
 
-    /// Sets `zero`, the running phase at the end of the delay: where the phase is now plus what it
-    /// adds, at the current step, over the frames of the delay still to come.
+    /// Sets `zero` and `origin`, the running phase and the whole cycles of the clock at the end of
+    /// the delay: where the clock is now plus what it adds, at the current step, over the frames of
+    /// the delay still to come.
     fn place_start_of_cycle(&mut self) {
         let to_come = (self.delay - self.elapsed as f64).max(0.0);
-        let at_end = PhaseStep::from(self.step * to_come);
-        self.zero = self.phase.wrapping_add(at_end);
+        let added = self.step * to_come;
+        // The whole cycles of the sum and the fraction `PhaseStep` keeps of it; the phase's carry
+        // out of (or borrow into) the cycle counted is the whole cycles' remainder.
+        let whole = added.get() as i64;
+        // `|fraction| < 1`, so the count fits an `i128`; a NaN is 0, as in `PhaseStep::from`.
+        let fraction = ((added.get() - whole as f64) * 18_446_744_073_709_551_616.0) as i128;
+        let total = i128::from(self.phase.get()) + fraction;
+        self.zero = RunningPhase::ZERO.wrapping_add(PhaseStep::new(total as u64));
+        self.origin = self
+            .cycle
+            .saturating_add(whole)
+            .saturating_add((total >> 64) as i64);
     }
 
     /// Returns the LFO giving the start value for `delay` before the first cycle begins. A negative
@@ -289,9 +371,17 @@ impl Lfo {
             return self.wave.start();
         }
         let behind = PhaseStep::new(0_u64.wrapping_sub(self.zero.get()));
-        let wave = self
-            .wave
-            .banded_at(self.phase.wrapping_add(behind), PhaseStep::from(self.step));
+        // The whole cycles since the end of the delay: the clock's less its count then, one fewer
+        // when the phase has not yet reached the phase the delay ended at.
+        let cycle = self
+            .cycle
+            .saturating_sub(self.origin)
+            .saturating_sub(i64::from(self.phase.get() < self.zero.get()));
+        let wave = self.wave.banded_at(
+            cycle,
+            self.phase.wrapping_add(behind),
+            PhaseStep::from(self.step),
+        );
         let gain = if self.fade_in > 0.0 {
             (past / self.fade_in).min(1.0)
         } else {

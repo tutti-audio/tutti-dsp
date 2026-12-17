@@ -1,8 +1,10 @@
-//! Coloured noise: [`Noise`] is a source of white, pink or brown noise generated from a seed. The
+//! Coloured noise: [`Noise`] is a source of white, pink, brown, blue or violet noise generated from a
+//! seed. The
 //! same seed gives the same samples, and the samples continue unbroken from one block to the next.
 //!
 //! White is uniform in `[-1, 1)`. Pink falls 3 dB an octave and is white through a filter
-//! published by Paul Kellet; brown falls 6 dB an octave and is white through a leaky integrator.
+//! published by Paul Kellet; brown falls 6 dB an octave and is white through a leaky integrator; blue and violet rise 3 and 6 dB
+//! an octave and are the first difference of pink and of white.
 //! See [`NoiseColour`], whose frequencies are for a sample rate of 48 kHz and scale with it. Where
 //! a type parameter `F` appears it is `f32` or `f64`, the type of the samples.
 //!

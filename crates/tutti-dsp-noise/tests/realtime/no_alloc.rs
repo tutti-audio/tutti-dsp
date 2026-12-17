@@ -5,7 +5,13 @@ use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_noise::{Noise, NoiseColour};
 use tutti_units::Real;
 
-const COLOURS: [NoiseColour; 3] = [NoiseColour::White, NoiseColour::Pink, NoiseColour::Brown];
+const COLOURS: [NoiseColour; 5] = [
+    NoiseColour::White,
+    NoiseColour::Pink,
+    NoiseColour::Brown,
+    NoiseColour::Blue,
+    NoiseColour::Violet,
+];
 
 fn every_method_without_allocating<F: Real>() {
     let mut block = [F::ZERO; 256];

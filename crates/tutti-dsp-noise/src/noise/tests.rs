@@ -89,6 +89,22 @@ fn brown_power(w: f64) -> f64 {
     0.02 * 0.02 * (re * re + im * im)
 }
 
+/// The squared magnitude of the first difference `1 - z^-1` at `w`: `4 sin^2(w/2)`.
+fn difference_power(w: f64) -> f64 {
+    let s = (w / 2.0).sin();
+    4.0 * s * s
+}
+
+/// Blue is the first difference of pink: the pink filter's power times the difference's.
+fn blue_power(w: f64) -> f64 {
+    pink_power(w) * difference_power(w)
+}
+
+/// Violet is half the first difference of white: a quarter of the difference's power.
+fn violet_power(w: f64) -> f64 {
+    0.25 * difference_power(w)
+}
+
 /// Asserts that the power of `psd` in each octave band between the bin `edges` is `SIGMAS`
 /// statistical deviations of the band's expected power, which is the white variance times the
 /// filter's `power` at the bin frequencies.
@@ -228,7 +244,7 @@ fn brown_is_bounded_and_does_not_drift() {
 /// another stream.
 #[test]
 fn the_same_seed_gives_the_same_samples() {
-    for colour in [NoiseColour::White, NoiseColour::Pink, NoiseColour::Brown] {
+    for colour in COLOURS {
         let take = |noise: &mut Noise<f32>| (0..256).map(|_| noise.tick()).collect::<Vec<_>>();
         let mut a = Noise::<f32>::new(colour, 77);
         let first = take(&mut a);
@@ -310,7 +326,13 @@ fn brown_has_the_variance_of_the_leaky_integrator() {
     );
 }
 
-const COLOURS: [NoiseColour; 3] = [NoiseColour::White, NoiseColour::Pink, NoiseColour::Brown];
+const COLOURS: [NoiseColour; 5] = [
+    NoiseColour::White,
+    NoiseColour::Pink,
+    NoiseColour::Brown,
+    NoiseColour::Blue,
+    NoiseColour::Violet,
+];
 
 /// The stream is the same stream however it is cut into blocks, and `process` is `tick` in order,
 /// bit for bit: pink and brown carry filter state across a cut. In both widths.
@@ -398,4 +420,149 @@ fn the_output_is_always_finite_and_bounded() {
             }
         }
     }
+}
+
+/// Blue noise's power per bin rises by `10 log10(2)` = 3.01 dB each octave from bin 32 (94 Hz at 48
+/// kHz) to bin 512 (1.5 kHz). Beside the statistical bound the run allows, the response departs from
+/// the slope by the pink filter's bend (0.1 dB at the worst there, as for pink) and by the
+/// difference's, a relative `w^2 / 12` of `4 sin^2(w / 2)` against `w^2`, at the highest edge
+/// (`w = 2 pi 512 / 16384`).
+#[test]
+fn blue_power_rises_three_db_an_octave() {
+    let (slopes, tolerance) = octave_slopes(&mut Noise::new(NoiseColour::Blue, 12), 32, 512);
+    assert_eq!(slopes.len(), 3);
+    let w = |bin: f64| core::f64::consts::TAU * bin / SEGMENT as f64;
+    let bend = db(1.0 + w(512.0).powi(2) / 12.0);
+    for (k, s) in slopes.iter().enumerate() {
+        assert!(
+            (s - db(2.0)).abs() < tolerance + 0.1 + bend,
+            "octave {k}: {s} dB, tolerance {tolerance} + 0.1 + {bend}"
+        );
+    }
+}
+
+/// Violet noise's power per bin rises by `10 log10(4)` = 6.02 dB each octave from bin 64 (188 Hz) to
+/// bin 1024 (3 kHz), within the run's statistical bound and the difference's bend, a relative
+/// `w^2 / 12` of `4 sin^2(w / 2)` against `w^2` at the highest edge.
+#[test]
+fn violet_power_rises_six_db_an_octave() {
+    let (slopes, tolerance) = octave_slopes(&mut Noise::new(NoiseColour::Violet, 13), 64, 1024);
+    assert_eq!(slopes.len(), 3);
+    let w = |bin: f64| core::f64::consts::TAU * bin / SEGMENT as f64;
+    let bend = db(1.0 + w(1024.0).powi(2) / 12.0);
+    for (k, s) in slopes.iter().enumerate() {
+        assert!(
+            (s - db(4.0)).abs() < tolerance + bend,
+            "octave {k}: {s} dB, tolerance {tolerance} + {bend}"
+        );
+    }
+}
+
+/// The level and the shape to the Nyquist rate, not only the slope: blue and violet power in every
+/// octave from bin 32 and 64 is the white variance times the response of the construction (the
+/// pink filter's, the difference's and the half), within the run's statistical bound.
+#[test]
+fn blue_and_violet_power_are_their_constructions_level_in_every_octave() {
+    let psd = spectrum(&mut Noise::new(NoiseColour::Blue, 12));
+    assert_levels(
+        &psd,
+        &[32, 64, 128, 256, 512, 1024, 2048, 4096, 8192],
+        blue_power,
+    );
+    let psd = spectrum(&mut Noise::new(NoiseColour::Violet, 13));
+    assert_levels(
+        &psd,
+        &[32, 64, 128, 256, 512, 1024, 2048, 4096, 8192],
+        violet_power,
+    );
+}
+
+/// The responses are the slopes of the docs: blue's falls within 0.2 dB of a straight line rising
+/// 3.01 dB an octave from 94 Hz to 1.5 kHz at 48 kHz, and violet's is within 0.1 dB of one rising
+/// 6.02 dB an octave from 94 Hz to 1.5 kHz (the difference's bend).
+#[test]
+fn the_responses_have_the_slopes_the_docs_state() {
+    let w = |hz: f64| core::f64::consts::TAU * hz / 48_000.0;
+    let worst = |power: fn(f64) -> f64, slope: f64| {
+        let line: Vec<f64> = (0..=200)
+            .map(|i| {
+                let octaves = i as f64 / 200.0 * (1_500.0f64 / 94.0).log2();
+                db(power(w(94.0 * 2.0f64.powf(octaves)))) - slope * octaves
+            })
+            .collect();
+        let mean = line.iter().sum::<f64>() / line.len() as f64;
+        line.iter().map(|y| (y - mean).abs()).fold(0.0, f64::max)
+    };
+    assert!(
+        worst(blue_power, 3.0103) < 0.2,
+        "{}",
+        worst(blue_power, 3.0103)
+    );
+    assert!(
+        worst(violet_power, 6.0206) < 0.1,
+        "{}",
+        worst(violet_power, 6.0206)
+    );
+}
+
+/// Violet is half the first difference of the white stream of the same seed and blue is the first
+/// difference of the pink one, from the first sample (the sample before it is 0).
+#[test]
+fn violet_and_blue_are_the_differences_of_white_and_pink() {
+    let take = |colour| {
+        let mut noise = Noise::<f64>::new(colour, 21);
+        (0..2_000).map(|_| noise.tick()).collect::<Vec<_>>()
+    };
+    let (white, pink) = (take(NoiseColour::White), take(NoiseColour::Pink));
+    let (violet, blue) = (take(NoiseColour::Violet), take(NoiseColour::Blue));
+    for n in 0..2_000 {
+        let (w0, p0) = if n == 0 {
+            (0.0, 0.0)
+        } else {
+            (white[n - 1], pink[n - 1])
+        };
+        assert!(
+            (violet[n] - 0.5 * (white[n] - w0)).abs() < 1e-15,
+            "violet {n}"
+        );
+        assert!((blue[n] - (pink[n] - p0)).abs() < 1e-15, "blue {n}");
+    }
+}
+
+/// The figures of the docs: violet has variance `(1/3) (2/4)` = 1/6 and stays under 1, and blue,
+/// whose variance is the white variance times the mean over the band of its response, has a
+/// standard deviation of 0.06 and stays under 1.
+#[test]
+fn blue_and_violet_have_the_documented_levels() {
+    let n = 1 << 22;
+    let a = 1.0 / 6.0;
+    let mut violet = Noise::<f64>::new(NoiseColour::Violet, 31);
+    let x: Vec<f64> = (0..n).map(|_| violet.tick()).collect();
+    let (_, variance) = moments(&x);
+    // The samples are correlated over 2, so the variance's relative deviation is that of white's
+    // with a factor of at most 2 in its variance.
+    let bound = SIGMAS * (2.0 * 1.6 / n as f64).sqrt();
+    assert!((variance / a - 1.0).abs() < bound, "{variance}");
+    assert!(x.iter().all(|y| y.abs() < 1.0));
+
+    let mut blue = Noise::<f64>::new(NoiseColour::Blue, 32);
+    let y: Vec<f64> = (0..n).map(|_| blue.tick()).collect();
+    let (_, variance) = moments(&y);
+    // The mean of the response over `0..pi`, by the midpoint rule.
+    let mean_power = (0..20_000)
+        .map(|k| blue_power(core::f64::consts::PI * (k as f64 + 0.5) / 20_000.0))
+        .sum::<f64>()
+        / 20_000.0;
+    let want = WHITE_VARIANCE * mean_power;
+    assert!(
+        (want.sqrt() - 0.06).abs() < 0.005,
+        "the doc's 0.06: {}",
+        want.sqrt()
+    );
+    // Blue's correlation is short (the pink filter's poles near 1 cancel under the difference).
+    assert!(
+        (variance / want - 1.0).abs() < 0.05,
+        "{variance} against {want}"
+    );
+    assert!(y.iter().all(|y| y.abs() < 1.0));
 }
