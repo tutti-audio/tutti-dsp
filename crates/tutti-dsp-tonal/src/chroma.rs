@@ -29,10 +29,10 @@
 //! in partials is a few cents off, which only matters near the quarter-tone ambiguity.
 
 use libm::{atan2, cos, exp, log, log2, sin};
-use tutti_dsp_analysis::{PositiveHz, local_maxima, parabolic_peak};
+use tutti_dsp_analysis::{local_maxima, parabolic_peak};
 use tutti_music::Note;
 use tutti_spectrum::{Bin, ColumnCount, GridError, PitchClass, Spectrum, SpectrumMut};
-use tutti_units::{Amplitude, Cents, Db, Hz, Real, Unit};
+use tutti_units::{Amplitude, Cents, Db, Hz, PositiveHz, Real, Unit};
 
 /// The smallest positive magnitude, standing in for an empty neighbour bin before its logarithm
 /// is taken.
@@ -197,8 +197,8 @@ enum Scan {
 /// ```
 /// use tutti_dsp_tonal::{ChromaConfig, ChromaFolder};
 /// use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
-/// use tutti_dsp_tonal::{HarmonicCount, PositiveHz};
-/// use tutti_units::Cents;
+/// use tutti_dsp_tonal::HarmonicCount;
+/// use tutti_units::{Cents, PositiveHz};
 ///
 /// let config = ChromaConfig {
 ///     harmonics: HarmonicCount::new(3).unwrap(),

@@ -1,7 +1,6 @@
 use super::*;
 use core::num::NonZeroUsize;
 use tutti_dsp_fixtures::sine;
-use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Hz, SampleRate};
 
 fn regions(signal: &[f64], config: &SilenceConfig) -> Vec<(usize, usize)> {
@@ -155,16 +154,4 @@ fn a_non_finite_sample_is_a_named_error() {
         silence_regions(&signal, &config(5)),
         Err(SilenceError::NonFinite { index: 12 })
     );
-}
-
-/// A threshold is a finite level; none clamps.
-#[test]
-fn a_threshold_is_a_finite_level() {
-    check_range_contract(&RangeContract {
-        new: FiniteDb::new,
-        get: FiniteDb::get,
-        valid: &[-120.0, -20.0, 0.0, 6.0, f64::MAX, -f64::MAX],
-        invalid: &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
-    });
-    assert_eq!(level(-20.0).db(), Db::new(-20.0));
 }

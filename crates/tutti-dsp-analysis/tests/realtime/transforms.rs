@@ -49,9 +49,10 @@ fn the_linear_prediction_runs_without_allocating() {
 #[test]
 fn the_constant_q_transform_runs_without_allocating() {
     use std::num::NonZeroUsize;
-    use tutti_dsp_analysis::{Cqt, CqtConfig, PositiveHz};
+    use tutti_dsp_analysis::{Cqt, CqtConfig};
     use tutti_dsp_window::CosineWindow;
     use tutti_spectrum::{Band, Bin, ColumnCount, Complex, Spectrum, SpectrumMut};
+    use tutti_units::PositiveHz;
 
     let config = CqtConfig::new(
         ColumnCount::<Band>::new(36),

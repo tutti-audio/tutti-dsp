@@ -9,28 +9,7 @@ use alloc::vec::Vec;
 
 use core::num::NonZeroUsize;
 
-use tutti_units::{Db, Real, Samples, Unit};
-
-/// A level in dB that is a number: finite, so a threshold is never NaN or an infinity.
-///
-/// ```
-/// use tutti_dsp_analysis::FiniteDb;
-///
-/// assert_eq!(FiniteDb::new(-20.0).map(FiniteDb::get), Some(-20.0));
-/// assert_eq!(FiniteDb::new(f64::NAN), None);
-/// assert_eq!(FiniteDb::new(f64::NEG_INFINITY), None);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Unit)]
-#[unit(range(what = "finite", valid = |raw| raw.is_finite()))]
-pub struct FiniteDb(f64);
-
-impl FiniteDb {
-    /// The level as a [`Db`].
-    #[must_use]
-    pub fn db(self) -> Db {
-        Db::new(self.get())
-    }
-}
+use tutti_units::{FiniteDb, Real, Samples};
 
 /// A refusal from [`silence_regions`].
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
@@ -90,7 +69,8 @@ impl SilenceConfig {
 ///
 /// ```
 /// use core::num::NonZeroUsize;
-/// use tutti_dsp_analysis::{FiniteDb, SilenceConfig, silence_regions};
+/// use tutti_dsp_analysis::{SilenceConfig, silence_regions};
+/// use tutti_units::FiniteDb;
 ///
 /// // Two bursts of sound, 100 quiet samples apart, in a signal of 160.
 /// let mut signal = [0.0f32; 160];

@@ -45,7 +45,7 @@ tutti-dsp-fixtures.workspace = true
 # The generator of that test's fixed-seed noise.
 rand_xoshiro.workspace = true
 rand_core.workspace = true
-# The checks of the range-checked `PositiveHz`, `LpcOrder` and `CepstrumSize`.
+# The checks of the range-checked `LpcOrder` and `CepstrumSize`.
 tutti-test-support.workspace = true
 # The allocation gate of the per-frame features: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true

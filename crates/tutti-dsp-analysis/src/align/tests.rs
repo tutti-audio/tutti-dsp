@@ -1,7 +1,6 @@
 use super::*;
 use realfft::RealFftPlanner;
 use tutti_dsp_fixtures::noise;
-use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 /// `x` delayed by `delay` samples (negative: advanced), same length.
 fn shifted(x: &[f64], delay: isize) -> Vec<f64> {
@@ -550,22 +549,4 @@ fn bad_inputs_are_named_errors() {
         align(&x, &x, SampleRate::new(1.0).unwrap(), &none),
         Err(AlignError::NoSignal)
     );
-}
-
-/// A band edge is a frequency from 0 up that is finite; none clamps.
-#[test]
-fn a_band_edge_is_finite_and_not_negative() {
-    check_range_contract(&RangeContract {
-        new: NonNegativeHz::new,
-        get: NonNegativeHz::get,
-        valid: &[0.0, 0.5, 24_000.0, f64::MAX],
-        invalid: &[
-            -1.0,
-            -f64::MIN_POSITIVE,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ],
-    });
-    assert_eq!(NonNegativeHz::new(440.0).unwrap().hz(), Hz::new(440.0));
 }

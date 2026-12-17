@@ -109,14 +109,14 @@ mod tempo;
 mod viterbi;
 
 #[cfg(feature = "fft")]
-pub use align::{AlignConfig, AlignError, AlignInput, Alignment, NonNegativeHz, align};
+pub use align::{AlignConfig, AlignError, AlignInput, Alignment, align};
 pub use bands::{BandEdgesError, MAX_BANDS, log_band_edges, octave_band_edges};
 pub use beat::{BeatError, track_beat_frames};
 #[cfg(feature = "fft")]
 pub use cepstrum::{Cepstrum, CepstrumError, CepstrumSize};
 #[cfg(feature = "fft")]
 pub use correlator::{Correlator, CorrelatorError};
-pub use cqt::{Cqt, CqtConfig, CqtError, PositiveHz};
+pub use cqt::{Cqt, CqtConfig, CqtError};
 pub use dct::{Dct2, Dct2Error};
 pub use lag::{LagPeak, LagView, LagViewError};
 pub use level::rms;
@@ -127,7 +127,7 @@ pub use novelty::{high_frequency_content, spectral_distance, spectral_energy, sp
 pub use onset::{Onset, OnsetError, Sigmas, onset_lag, pick_onsets, suppress_close_onsets};
 pub use peak::{ParabolicPeak, parabolic_peak};
 pub use sequence::{local_maxima, median};
-pub use silence::{FiniteDb, Region, SilenceConfig, SilenceError, silence_regions};
+pub use silence::{Region, SilenceConfig, SilenceError, silence_regions};
 pub use spectral::{
     spectral_bandwidth, spectral_centroid, spectral_crest, spectral_flatness, spectral_rolloff,
     spectral_slope,

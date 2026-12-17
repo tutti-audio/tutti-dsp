@@ -1,7 +1,7 @@
 //! The YIN fundamental frequency estimator.
 
-use tutti_dsp_analysis::{Correlator, CorrelatorError, PositiveHz, parabolic_peak};
-use tutti_units::{Hz, Normalized, Real, SampleRate, Samples, Unit};
+use tutti_dsp_analysis::{Correlator, CorrelatorError, parabolic_peak};
+use tutti_units::{Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit};
 
 use crate::PitchReading;
 

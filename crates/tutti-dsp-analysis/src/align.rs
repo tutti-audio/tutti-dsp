@@ -17,7 +17,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use tutti_spectrum::{Bin, Complex, FftFloat, SpectrumMut, magnitude};
-use tutti_units::{Hz, LineRange, Normalized, SampleRate, Samples, Seconds, Unit};
+use tutti_units::{Hz, LineRange, NonNegativeHz, Normalized, SampleRate, Samples, Seconds};
 
 use crate::finite::first_non_finite;
 use crate::{Correlator, CorrelatorError, LagView, LagViewError, parabolic_peak};
@@ -74,27 +74,6 @@ pub enum AlignError {
     /// The lags did not fit the correlation.
     #[error(transparent)]
     Lags(#[from] LagViewError),
-}
-
-/// A frequency from 0 up: an edge of the band [`align`] weights, where 0 is the DC bin.
-///
-/// ```
-/// use tutti_dsp_analysis::NonNegativeHz;
-///
-/// assert_eq!(NonNegativeHz::new(0.0).map(NonNegativeHz::get), Some(0.0));
-/// assert_eq!(NonNegativeHz::new(-1.0), None);
-/// assert_eq!(NonNegativeHz::new(f64::INFINITY), None);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Unit)]
-#[unit(range(min = 0.0, max = f64::MAX, neutral = 0.0))]
-pub struct NonNegativeHz(f64);
-
-impl NonNegativeHz {
-    /// The frequency as a [`Hz`].
-    #[must_use]
-    pub fn hz(self) -> Hz {
-        Hz::new(self.get())
-    }
 }
 
 /// What [`align`] searches and weights.

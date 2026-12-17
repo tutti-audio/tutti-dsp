@@ -56,32 +56,11 @@ use core::num::NonZeroUsize;
 
 use tutti_dsp_window::Window;
 use tutti_spectrum::{Band, Bin, ColumnCount, Complex, GridError, Spectrum, SpectrumMut};
-use tutti_units::{Hz, Normalized, Real, Unit};
+use tutti_units::{Hz, Normalized, PositiveHz, Real};
 
 /// The slack in `Q rate / f_k` before its ceiling, so an atom that is exactly the frame's length
 /// is not made one sample too long by rounding.
 const LENGTH_SLACK: f64 = 1e-9;
-
-/// A frequency above zero: the lowest bin of a [`Cqt`] and the spacing of the spectrum it reads.
-///
-/// ```
-/// use tutti_dsp_analysis::PositiveHz;
-///
-/// assert_eq!(PositiveHz::new(440.0).map(PositiveHz::get), Some(440.0));
-/// assert_eq!(PositiveHz::new(0.0), None);
-/// assert_eq!(PositiveHz::new(-1.0), None);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Unit)]
-#[unit(range(min = f64::MIN_POSITIVE, max = f64::MAX))]
-pub struct PositiveHz(f64);
-
-impl PositiveHz {
-    /// The frequency as a [`Hz`].
-    #[must_use]
-    pub fn hz(self) -> Hz {
-        Hz::new(self.get())
-    }
-}
 
 /// What a [`Cqt`] refuses at construction.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
@@ -120,7 +99,8 @@ pub enum CqtError {
 ///
 /// ```
 /// use std::num::NonZeroUsize;
-/// use tutti_dsp_analysis::{CqtConfig, PositiveHz};
+/// use tutti_dsp_analysis::CqtConfig;
+/// use tutti_units::PositiveHz;
 /// use tutti_spectrum::{Band, Bin, ColumnCount};
 ///
 /// // Seven octaves from 55 Hz at 12 to the octave, over 8192-point frames at 44.1 kHz.
@@ -206,7 +186,8 @@ fn quality(bins_per_octave: NonZeroUsize) -> f64 {
 ///
 /// ```
 /// use std::num::NonZeroUsize;
-/// use tutti_dsp_analysis::{Cqt, CqtConfig, PositiveHz};
+/// use tutti_dsp_analysis::{Cqt, CqtConfig};
+/// use tutti_units::PositiveHz;
 /// use tutti_dsp_window::CosineWindow;
 /// use tutti_spectrum::{Band, Bin, ColumnCount, Complex, Spectrum, SpectrumMut};
 ///

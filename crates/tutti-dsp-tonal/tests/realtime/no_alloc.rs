@@ -1,9 +1,9 @@
 //! The chroma of a frame allocates nothing once the folder is built.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_dsp_tonal::{ChromaConfig, ChromaFolder, PositiveHz, TuningEstimate};
+use tutti_dsp_tonal::{ChromaConfig, ChromaFolder, TuningEstimate};
 use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
-use tutti_units::Cents;
+use tutti_units::{Cents, PositiveHz};
 
 #[test]
 fn the_chroma_of_a_frame_runs_without_allocating() {

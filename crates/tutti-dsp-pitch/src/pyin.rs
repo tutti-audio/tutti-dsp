@@ -1,8 +1,8 @@
 //! pYIN: YIN with a probabilistic threshold and a decoded track.
 
-use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, PositiveHz, viterbi};
+use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, viterbi};
 use tutti_spectrum::FrameIndex;
-use tutti_units::{Cents, Hz, Normalized, Real, SampleRate, Samples, Unit};
+use tutti_units::{Cents, Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit};
 
 use crate::{PitchReading, Yin, YinConfig, YinError};
 

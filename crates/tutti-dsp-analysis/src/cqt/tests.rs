@@ -2,7 +2,6 @@ use super::*;
 use realfft::RealFftPlanner;
 use tutti_dsp_fixtures::{dtft_magnitude, noise};
 use tutti_dsp_window::CosineWindow;
-use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 const RATE: f64 = 16_000.0;
 const FRAME: usize = 4096;
@@ -403,15 +402,4 @@ fn an_asymmetric_window_is_read_the_right_way_round() {
             mags[k]
         );
     }
-}
-
-/// A frequency is above zero and finite; none clamps.
-#[test]
-fn a_positive_frequency_is_above_zero() {
-    check_range_contract(&RangeContract {
-        new: PositiveHz::new,
-        get: PositiveHz::get,
-        valid: &[f64::MIN_POSITIVE, 0.5, 440.0, f64::MAX],
-        invalid: &[0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
-    });
 }
