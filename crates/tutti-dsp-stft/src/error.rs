@@ -1,7 +1,7 @@
 //! [`StftError`]: what a geometry refuses to be an inverse transform's.
 
 use tutti_dsp_window::CosineWindow;
-use tutti_units::Samples;
+use tutti_units::{Normalized, Samples};
 
 /// Why a [`StftGeometry`](crate::StftGeometry) is not a [`ColaGeometry`](crate::ColaGeometry).
 ///
@@ -36,5 +36,30 @@ pub enum StftError {
         window: CosineWindow,
         /// The overlap `window` needs: [`cola_overlap`](tutti_dsp_window::Window::cola_overlap).
         overlap: usize,
+    },
+    /// The hop does not divide the window length, which the synthesis needs.
+    #[error("hop {hop} does not divide window length {length}")]
+    HopDoesNotDivideWindow {
+        /// The window length, in [`Samples`].
+        length: Samples,
+        /// The hop, in [`Samples`].
+        hop: Samples,
+    },
+    /// The squared window leaves a ripple above the bound at this hop: the window is not
+    /// constant-overlap-add to the precision asked for. A narrower hop lowers it.
+    #[error(
+        "window length {length} / hop {hop} leaves a ripple of {} against a bound of {}",
+        .ripple.get(),
+        .bound.get()
+    )]
+    RippleAboveBound {
+        /// The window length, in [`Samples`].
+        length: Samples,
+        /// The hop, in [`Samples`].
+        hop: Samples,
+        /// The ripple the squared window leaves at this hop.
+        ripple: Normalized,
+        /// The bound that was asked for.
+        bound: Normalized,
     },
 }

@@ -5,7 +5,7 @@
 
 The short-time Fourier transform (Julius O. Smith, *Spectral Audio Signal Processing*, chapters 8 to 11).
 
-`StftGeometry` is the window length, the hop size, the window and the sample rate of a transform, with the arithmetic of its frames and bins: the bin a frequency falls on, the frames over a signal, the gain the window leaves on a sinusoid. `ColaGeometry` is a geometry whose squared window is constant-overlap-add, which an overlap-add synthesis needs to return its input; the conversion refuses the others with a named `StftError`.
+`StftGeometry` is the window length, the hop size, the window and the sample rate of a transform, with the arithmetic of its frames and bins: the bin a frequency falls on, the frames over a signal, the gain the window leaves on a sinusoid. `ColaGeometry` is a geometry whose squared window is constant-overlap-add, which an overlap-add synthesis needs to return its input; the conversion refuses the others with a named `StftError`. A Kaiser window is not exactly constant-overlap-add at any hop: `StftGeometry::hop_within` finds the widest hop whose overlap-add ripple is under a bound, and `ColaGeometry::within` converts under it.
 
 `Stft` is the streaming transform of "Overlap-Add (OLA) STFT Processing": the analysis, a hook over the bins of each frame (a `GridViewMut` whose rows are the channels' `SpectrumMut`), and the synthesis, over any number of channels, pulled by its output. A hook that leaves the bins alone returns the input one window late; one that changes them is a spectral effect. `analyze` is its one-shot form, a `Grid` of the transform of every frame of a signal.
 

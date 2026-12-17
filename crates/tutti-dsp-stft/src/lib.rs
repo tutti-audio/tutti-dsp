@@ -7,7 +7,9 @@
 //!   bin a frequency falls on, the frames over a signal, the gain a window leaves on a sinusoid.
 //! - [`ColaGeometry`] is a geometry whose squared window is constant-overlap-add, which an
 //!   overlap-add synthesis needs to return its input. The conversion refuses the others with a
-//!   [`StftError`].
+//!   [`StftError`]. A Kaiser window ([`StftWindow`]) is not exactly constant-overlap-add at any hop:
+//!   [`StftGeometry::hop_within`] finds the widest hop whose [`ripple`](StftGeometry::ripple) is under
+//!   a bound, and [`ColaGeometry::within`] converts under it.
 //! - [`Stft`] is the streaming transform: analysis, a hook over the bins of each frame, and
 //!   synthesis, over any number of channels, which takes the input it needs for the output asked of it
 //!   ([`Stft::input_needed`] gives the count). A hook that leaves the bins alone
@@ -69,7 +71,7 @@ mod testing;
 mod vocoder;
 
 pub use error::StftError;
-pub use geometry::{ColaGeometry, HopSize, StftGeometry, WindowLength};
+pub use geometry::{ColaGeometry, HopSize, StftGeometry, StftWindow, WindowLength};
 pub use pitch::{PitchShift, PitchShifter};
 pub use stft::{Stft, StreamCounts, analyze};
 pub use tutti_spectrum::FftFloat;

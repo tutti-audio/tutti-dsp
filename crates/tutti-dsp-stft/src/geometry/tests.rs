@@ -1,9 +1,9 @@
 use realfft::RealFftPlanner;
 use tutti_dsp_fixtures::sine;
-use tutti_dsp_window::{CosineWindow, Window};
+use tutti_dsp_window::{CosineWindow, KaiserBeta, KaiserWindow, Window};
 use tutti_spectrum::{ColumnCount, ColumnIndex, FrameCount};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::{Hz, SampleRate, Samples};
+use tutti_units::{Hz, Normalized, SampleRate, Samples};
 
 use super::*;
 
@@ -219,4 +219,204 @@ fn the_latency_is_one_window() {
         Samples::new(1_024)
     );
     assert_eq!(geometry(3, 1).latency().samples(), Samples::new(3));
+}
+
+fn kaiser(beta: f64) -> KaiserWindow {
+    KaiserWindow::new(KaiserBeta::new(beta).unwrap())
+}
+
+fn bound(x: f64) -> Normalized {
+    Normalized::new(x).unwrap()
+}
+
+/// The ripple `(max - min) / max` of the squared window added at `overlap` frames per window,
+/// measured by laying the frames end to end over a buffer and reading the steady interior: the
+/// overlap-add itself, not the residue sum `ripple` takes.
+fn simulated_ripple(window: &impl Window, length: usize, overlap: usize) -> f64 {
+    let hop = length / overlap;
+    let w = window.coefficients(length);
+    let frames = 4 * overlap;
+    let mut sum = vec![0.0f64; frames * hop + length];
+    for f in 0..frames {
+        for (i, &v) in w.iter().enumerate() {
+            sum[f * hop + i] += v * v;
+        }
+    }
+    let interior = &sum[length..frames * hop];
+    let (lo, hi) = interior
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    (hi - lo) / hi
+}
+
+/// Smith's squared-window sum has a closed form for a cosine window: `w^2` of Hann is
+/// `3/8 - cos(t)/2 + cos(2t)/8`, whose sum over `N` equally spaced frames keeps the `cos(2t)`
+/// term only at `N = 2` (twice `cos(2t)`, so `3/4 + cos(2t)/4`: from 1/2 to 1, a ripple of 1/2) and
+/// none of the terms from `N = 3` up; at `N = 1` the sum is `w^2` itself, which reaches 0 and 1.
+/// Hamming (`a0 = 0.54`, `a1 = 0.46`) at `N = 2` has the ripple `a1^2 / (a0^2 + a1^2)` by the same
+/// sum. The ripple of the geometry is those figures.
+#[test]
+fn the_ripple_of_a_cosine_geometry_is_the_closed_form_of_its_squared_window() {
+    let length = 252;
+    let ripple = |window: CosineWindow, overlap: usize| {
+        geometry(length, length / overlap)
+            .with_window(window)
+            .ripple()
+            .get()
+    };
+    assert_eq!(ripple(CosineWindow::HANN, 1), 1.0);
+    assert!((ripple(CosineWindow::HANN, 2) - 0.5).abs() < 1e-12);
+    for overlap in [3, 4, 6, 7, 9, 12] {
+        assert!(
+            ripple(CosineWindow::HANN, overlap) < 1e-12,
+            "Hann at overlap {overlap}"
+        );
+    }
+    let (a0, a1) = (0.54f64, 0.46f64);
+    let hamming = a1 * a1 / (a0 * a0 + a1 * a1);
+    assert!((ripple(CosineWindow::HAMMING, 2) - hamming).abs() < 1e-12);
+    assert!(ripple(CosineWindow::HAMMING, 4) < 1e-12);
+    // Rectangular is flat at every hop that divides the length.
+    assert!(ripple(CosineWindow::RECTANGULAR, 1) < 1e-15);
+    // A hop wider than the window leaves gaps between the frames.
+    assert_eq!(geometry(64, 128).ripple().get(), 1.0);
+}
+
+/// For a cosine window the search lands on the window's own overlap: the widest hop of the
+/// ladder (1, 2, 4, 8, 16) that is flat to rounding is `length / cola_overlap`, which is what
+/// `is_cola` accepts.
+#[test]
+fn the_hop_search_agrees_with_the_cosine_windows_own_overlap() {
+    let length = 256;
+    for window in WINDOWS {
+        let g = geometry(length, length).with_window(window);
+        let found = g.hop_within(bound(1e-9)).unwrap();
+        assert_eq!(
+            found.get().get(),
+            length / window.cola_overlap(),
+            "{window:?}"
+        );
+        assert!(
+            geometry(length, found.get().get())
+                .with_window(window)
+                .is_cola()
+        );
+    }
+}
+
+/// The hop a Kaiser window is given for a ripple bound keeps the bound and is the widest of the
+/// ladder that does: the expected overlap is the first whose overlap-add, simulated frame by
+/// frame, is under the bound, and a bound no overlap to 16 reaches finds none.
+#[test]
+fn a_kaiser_hop_leaves_a_ripple_under_the_bound_and_no_wider_hop_does() {
+    let length = 1_024;
+    let mut found_overlaps = Vec::new();
+    for beta in [2.0, 5.0, 8.0, 12.0] {
+        let window = kaiser(beta);
+        for limit in [5e-1, 1e-1, 1e-2, 1e-3, 1e-5, 1e-12] {
+            let expected = [1usize, 2, 4, 8, 16]
+                .into_iter()
+                .find(|&overlap| simulated_ripple(&window, length, overlap) <= limit);
+            let g = geometry(length, length).with_window(window);
+            let got = g
+                .hop_within(bound(limit))
+                .map(|hop| length / hop.get().get());
+            assert_eq!(got, expected, "beta {beta}, bound {limit}");
+            if let Some(overlap) = got {
+                let hop = length / overlap;
+                assert!(simulated_ripple(&window, length, overlap) <= limit);
+                // The geometry's own figure is the simulation's.
+                let at_hop = geometry(length, hop).with_window(window);
+                assert!(
+                    (at_hop.ripple().get() - simulated_ripple(&window, length, overlap)).abs()
+                        < 1e-9
+                );
+                found_overlaps.push(overlap);
+            }
+        }
+    }
+    // The cases are not all one answer, and some bound is out of reach.
+    for overlap in [2, 4, 8] {
+        assert!(
+            found_overlaps.contains(&overlap),
+            "no case found overlap {overlap}"
+        );
+    }
+    assert!(
+        geometry(length, length)
+            .with_window(kaiser(12.0))
+            .hop_within(bound(1e-12))
+            .is_none()
+    );
+}
+
+/// A Kaiser geometry converts under a ripple bound and is refused above it, by name; the
+/// conversion with no bound accepts a Kaiser window only where it is flat to rounding.
+#[test]
+fn a_kaiser_geometry_converts_within_its_ripple_and_not_past_it() {
+    let length = 1_024;
+    let window = kaiser(8.0);
+    let flat = bound(1e-3);
+    let hop = geometry(length, length)
+        .with_window(window)
+        .hop_within(flat)
+        .unwrap();
+    assert_eq!(hop.get(), Samples::new(128));
+    let at = |hop: usize| geometry(length, hop).with_window(window);
+    let cola = ColaGeometry::within(at(128), flat).unwrap();
+    assert_eq!(cola.hop(), Samples::new(128));
+    assert_eq!(cola.geometry().window(), StftWindow::Kaiser(window));
+
+    // Overlap 4 leaves 1.1e-2: over the bound, and the error carries both figures.
+    let refused = ColaGeometry::within(at(256), flat).unwrap_err();
+    assert_eq!(
+        refused,
+        StftError::RippleAboveBound {
+            length: Samples::new(length),
+            hop: Samples::new(256),
+            ripple: at(256).ripple(),
+            bound: flat,
+        }
+    );
+    assert!(refused.to_string().contains("bound of 0.001"));
+    // The bound is the ripple's own: 1.13e-2 is refused at 1.0e-2 and taken at 1.2e-2.
+    assert!(at(256).ripple().get() > 1.1e-2 && at(256).ripple().get() < 1.2e-2);
+    assert!(ColaGeometry::within(at(256), bound(1.0e-2)).is_err());
+    assert!(ColaGeometry::within(at(256), bound(1.2e-2)).is_ok());
+    assert_eq!(
+        ColaGeometry::within(at(100), flat),
+        Err(StftError::HopDoesNotDivideWindow {
+            length: Samples::new(length),
+            hop: Samples::new(100)
+        })
+    );
+    assert_eq!(
+        ColaGeometry::within(at(2_048), flat),
+        Err(StftError::HopExceedsWindow {
+            length: Samples::new(length),
+            hop: Samples::new(2_048)
+        })
+    );
+
+    // Exact conversion: not at beta 8 (2e-6 at overlap 8), yes where the window is flat.
+    assert!(matches!(
+        ColaGeometry::try_from(at(128)),
+        Err(StftError::RippleAboveBound { .. })
+    ));
+    assert!(!at(128).is_cola());
+    let rectangular = geometry(length, length).with_window(kaiser(0.0));
+    assert!(rectangular.is_cola());
+    assert!(ColaGeometry::try_from(rectangular).is_ok());
+}
+
+/// The window setter takes either family, and the window comes back as it went in.
+#[test]
+fn a_window_is_a_cosine_or_a_kaiser_window() {
+    let g = geometry(64, 16);
+    assert_eq!(g.window(), StftWindow::Cosine(CosineWindow::HANN));
+    let k = g.with_window(kaiser(5.0));
+    assert_eq!(k.window(), StftWindow::Kaiser(kaiser(5.0)));
+    let table = k.window_coefficients::<f64>();
+    assert_eq!(table, kaiser(5.0).coefficients(64));
+    assert_ne!(g, k);
 }

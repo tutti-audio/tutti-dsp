@@ -90,6 +90,38 @@ fn the_identity_hook_returns_the_input_after_the_latency() {
     }
 }
 
+/// A Kaiser geometry that is not exactly constant-overlap-add still returns its input under the
+/// identity hook: each output frame is divided by the squared window summed over the frames that
+/// cover it, so the ripple of that sum does not reach the output. The flatness is the bound's, not
+/// the reconstruction's: the geometry at overlap 4 (ripple 1.1e-2) and at overlap 8 (2e-6) both
+/// return the input to `1e-10`.
+#[test]
+fn a_kaiser_geometry_returns_the_input_under_the_identity_hook() {
+    let length = 256;
+    let input = noise(3_000, 5);
+    let window =
+        tutti_dsp_window::KaiserWindow::new(tutti_dsp_window::KaiserBeta::new(8.0).unwrap());
+    for (overlap, ripple) in [(4, 1.2e-2), (8, 3e-6)] {
+        let geometry = StftGeometry::new(
+            SampleRate::new(RATE).unwrap(),
+            WindowLength::new(Samples::new(length)).unwrap(),
+            HopSize::new(Samples::new(length / overlap)).unwrap(),
+        )
+        .with_window(window);
+        assert!(geometry.ripple().get() < ripple);
+        let geometry =
+            ColaGeometry::within(geometry, tutti_units::Normalized::new(ripple).unwrap()).unwrap();
+        let mut stft = Stft::<f64>::new(ChannelCount::MONO, geometry);
+        let latency = stft.latency().samples().get();
+        let output = run(&mut stft, &input, input.len(), 100, |_, _| {});
+        assert_close(
+            &output[latency + length..],
+            &input[length..input.len() - latency],
+            1e-10,
+        );
+    }
+}
+
 /// A hook that zeroes one bin removes that frequency to a stated attenuation. A Hann window at a
 /// quarter hop spreads a bin-centre sine over three bins: `A / 2` on the centre and `-A / 4` on
 /// each side (the window's transform at 0 and +-1). Zeroing the centre keeps the sides, which the
