@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use thiserror::Error;
-use tutti_units::{Amplitude, Real, SampleRate};
+use tutti_units::{Amplitude, Hz, Real, SampleRate};
 
 /// Below this frequency the weighting stays at its value at this frequency, in Hz.
 const WEIGHTING_FLOOR: f64 = 100.0;
@@ -28,6 +28,10 @@ pub enum NoiseShapingError {
         /// The index `k - 1` of the tap `c_k`.
         index: usize,
     },
+    /// The corner frequency of [`NoiseShaping::highpass`] is not above 0 Hz and below half the
+    /// sample rate (or is NaN).
+    #[error("the corner frequency must be above 0 Hz and below half the sample rate")]
+    Corner,
 }
 
 /// The magnitude `|NTF|` the psychoacoustic design follows, as the natural log of an amplitude, at
@@ -123,6 +127,43 @@ impl NoiseShaping {
             return Err(NoiseShapingError::NotFinite { index });
         }
         Ok(Self { taps: taps.into() })
+    }
+
+    /// Builds the first-order high-pass error filter `NTF(z) = 1 - a z^-1` whose zero sits at the
+    /// matched-z image of the analog zero `s = -ω_c` of `s + ω_c`, `ω_c = 2π corner`: `a =
+    /// e^(-2π corner / rate)`, so the same `corner` in Hz gives the same shape at every `rate`.
+    ///
+    /// The matched z transformation replaces each first-order factor `s + a` by `1 - e^(-a T) z^-1`
+    /// (Smith, *Physical Audio Signal Processing*, "Matched Z Transformation"). The noise power at DC
+    /// is `(1 - a)²`, and for frequencies far below the rate the response follows the analog
+    /// `|jω + ω_c|² / ω_c²`, which is twice the DC power at `corner`. The single tap is `-a`, which is
+    /// within `(-1, 0)`, so the zero is inside the unit circle and `∫ ln |NTF| dω` is zero.
+    ///
+    /// # Errors
+    ///
+    /// [`NoiseShapingError::Corner`] unless `0 < corner < rate / 2`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_quantization::NoiseShaping;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let shaping = NoiseShaping::highpass(Hz::new(1000.0), SampleRate::HZ_48000).unwrap();
+    /// let a = (-2.0 * std::f64::consts::PI * 1000.0 / 48_000.0_f64).exp();
+    /// assert!((shaping.taps()[0] + a).abs() < 1e-15);
+    /// ```
+    ///
+    /// # Real-time
+    ///
+    /// Allocates the tap: call it on the control side.
+    pub fn highpass(corner: Hz, rate: SampleRate) -> Result<Self, NoiseShapingError> {
+        // `0 < corner < rate / 2` also refuses NaN, since every comparison with it is false.
+        if !(corner > Hz::ZERO && corner.get() < rate.get() / 2.0) {
+            return Err(NoiseShapingError::Corner);
+        }
+        let a = <f64 as Real>::exp(-corner.to_radians_per_frame(rate).get());
+        Self::from_taps(&[-a])
     }
 
     /// Designs the minimum-phase filter whose magnitude follows the absolute threshold of hearing

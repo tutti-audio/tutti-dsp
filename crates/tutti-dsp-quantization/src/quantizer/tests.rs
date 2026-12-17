@@ -300,6 +300,14 @@ fn the_error_spectrum_follows_the_noise_transfer_function() {
         (None, 44_100.0),
         (Some(first_order), 44_100.0),
         (
+            Some(NoiseShaping::highpass(Hz::new(5000.0), SampleRate::HZ_44100).unwrap()),
+            44_100.0,
+        ),
+        (
+            Some(NoiseShaping::highpass(Hz::new(5000.0), SampleRate::HZ_96000).unwrap()),
+            96_000.0,
+        ),
+        (
             Some(NoiseShaping::psychoacoustic(
                 SampleRate::new(44_100.0).unwrap(),
             )),

@@ -1,5 +1,6 @@
 use super::*;
 use crate::testing::ntf_power;
+use tutti_units::Hz;
 
 fn rate(hz: f64) -> SampleRate {
     SampleRate::new(hz).unwrap()
@@ -113,4 +114,67 @@ fn a_slice_converts_like_from_taps() {
         NoiseShaping::try_from(&[0.5, f64::INFINITY][..]),
         Err(NoiseShapingError::NotFinite { index: 1 })
     );
+}
+
+fn hz(v: f64) -> Hz {
+    Hz::new(v)
+}
+
+/// The tap is `-e^(-2π corner / rate)`, the matched-z image of the analog zero at `s = -2π corner`
+/// (Smith, *Physical Audio Signal Processing*, "Matched Z Transformation": `s + a` becomes
+/// `1 - e^(-a T) z^-1`), so the zero of `1 + c_1 z^-1` is at `z = e^(-2π corner / rate)`.
+#[test]
+fn the_highpass_zero_is_the_matched_z_image_of_the_analog_zero() {
+    for (corner, sample_rate) in [
+        (1000.0, 48_000.0),
+        (1000.0, 96_000.0),
+        (50.0, 44_100.0),
+        (10_000.0, 44_100.0),
+    ] {
+        let shaping = NoiseShaping::highpass(hz(corner), rate(sample_rate)).unwrap();
+        assert_eq!(shaping.order(), 1);
+        let zero = -shaping.taps()[0];
+        let want = f64::exp(-core::f64::consts::TAU * corner / sample_rate);
+        assert!((zero - want).abs() < 1e-15, "{corner} Hz at {sample_rate}");
+        // The root of `1 + c_1 z^-1` at `z = zero` gives no output.
+        assert!((1.0 + shaping.taps()[0] / zero).abs() < 1e-15);
+    }
+}
+
+/// At `corner` the power is twice the DC power, as the analog `(s + ω_c)` has it, at every rate:
+/// the corner is in Hz, not in a fraction of the rate. The digital response departs from the analog
+/// one by `O(corner / rate)`, so the ratio is within 1 % of 2 for a corner under a hundredth of the
+/// rate and the tolerance is measured at 200 Hz.
+#[test]
+fn the_highpass_power_doubles_at_the_corner_at_every_rate() {
+    for sample_rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        let shaping = NoiseShaping::highpass(hz(200.0), rate(sample_rate)).unwrap();
+        let ratio = ntf_power(shaping.taps(), 200.0, sample_rate)
+            / ntf_power(shaping.taps(), 0.0, sample_rate);
+        assert!((ratio - 2.0).abs() < 0.02, "{sample_rate} Hz: {ratio}");
+    }
+}
+
+/// The filter is a first-order monic one with its zero inside the unit circle, so `∫ ln |NTF| dω`
+/// is zero (Gerzon and Craven 1989).
+#[test]
+fn the_highpass_ntf_log_magnitude_integrates_to_zero() {
+    for corner in [20.0, 1000.0, 10_000.0, 22_000.0] {
+        let shaping = NoiseShaping::highpass(hz(corner), rate(48_000.0)).unwrap();
+        assert!(mean_ln_ntf(shaping.taps()).abs() < 1e-9, "{corner} Hz");
+    }
+}
+
+/// A corner at or below 0, at or above Nyquist, or NaN is refused by name.
+#[test]
+fn the_highpass_corner_is_in_zero_to_nyquist() {
+    let r = rate(48_000.0);
+    for corner in [0.0, -1.0, 24_000.0, 30_000.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            NoiseShaping::highpass(hz(corner), r),
+            Err(NoiseShapingError::Corner),
+            "{corner}"
+        );
+    }
+    assert!(NoiseShaping::highpass(hz(23_999.0), r).is_ok());
 }
