@@ -1009,6 +1009,7 @@ dependencies = [
  "tutti-buffers",
  "tutti-dsp-fixtures",
  "tutti-dsp-noise",
+ "tutti-test-support",
  "tutti-units",
 ]
 

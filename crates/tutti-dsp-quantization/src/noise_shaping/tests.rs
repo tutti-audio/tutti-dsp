@@ -178,3 +178,119 @@ fn the_highpass_corner_is_in_zero_to_nyquist() {
     }
     assert!(NoiseShaping::highpass(hz(23_999.0), r).is_ok());
 }
+
+fn order(l: u8) -> SigmaDeltaOrder {
+    SigmaDeltaOrder::new(l).unwrap()
+}
+
+/// The order is `1..=4` and a range-checked type.
+#[test]
+fn the_sigma_delta_order_is_one_to_four() {
+    tutti_test_support::range_contract::check_range_contract(
+        &tutti_test_support::range_contract::RangeContract {
+            new: SigmaDeltaOrder::new,
+            get: SigmaDeltaOrder::get,
+            valid: &[1, 2, 3, 4],
+            invalid: &[0, 5, u8::MAX],
+        },
+    );
+}
+
+/// The taps are those of `(1 - z^-1)^L`, the polynomial multiplied out one factor at a time (not the
+/// binomial table): 1; 2, -1; 3, -3, 1; 4, -6, 4, -1 with the sign of this crate's `1 + sum c_k z^-k`.
+#[test]
+fn the_sigma_delta_taps_are_the_coefficients_of_one_minus_z_inverse_to_the_l() {
+    let mut poly = vec![1.0];
+    for l in 1..=4u8 {
+        let mut next = vec![0.0; poly.len() + 1];
+        for (k, c) in poly.iter().enumerate() {
+            next[k] += c;
+            next[k + 1] -= c;
+        }
+        poly = next;
+        let shaping = NoiseShaping::sigma_delta(order(l));
+        assert_eq!(shaping.taps(), &poly[1..], "order {l}");
+        assert_eq!(shaping.order(), usize::from(l));
+    }
+    assert_eq!(poly, [1.0, -4.0, 6.0, -4.0, 1.0]);
+    assert_eq!(
+        NoiseShaping::sigma_delta(order(4)).feedback_gain().get(),
+        15.0
+    );
+}
+
+/// `|NTF(w)| = |2 sin(w/2)|^L`.
+#[test]
+fn the_sigma_delta_magnitude_is_two_sine_of_half_the_angle_to_the_l() {
+    for l in 1..=4u8 {
+        let taps = NoiseShaping::sigma_delta(order(l)).taps().to_vec();
+        for hz in [0.01, 0.1, 0.25, 0.4, 0.5] {
+            let got = ntf_power(&taps, hz, 1.0);
+            let want = f64::powi(2.0 * f64::sin(core::f64::consts::PI * hz), 2 * i32::from(l));
+            assert!(
+                (got / want - 1.0).abs() < 1e-9,
+                "order {l} at {hz}: {got} vs {want}"
+            );
+        }
+    }
+}
+
+/// `∫ ln |NTF| dw` over `[0, pi]` is zero: the zeros are on the unit circle, so the filter is the
+/// edge case of the Gerzon-Craven theorem and the integral is `L` times that of `ln |2 sin(w/2)|`,
+/// which is 0. The midpoint rule on 2^16 points steps over the logarithmic singularity at DC; its
+/// error is about `ln(M) / M`, under `1e-3` here.
+#[test]
+fn the_sigma_delta_ntf_log_magnitude_integrates_to_zero() {
+    const M: usize = 1 << 16;
+    for l in 1..=4u8 {
+        let taps = NoiseShaping::sigma_delta(order(l)).taps().to_vec();
+        let mean: f64 = (0..M)
+            .map(|i| 0.5 * f64::ln(ntf_power(&taps, (i as f64 + 0.5) / M as f64 * 0.5, 1.0)))
+            .sum::<f64>()
+            / M as f64;
+        assert!(mean.abs() < 1e-3, "order {l}: {mean}");
+    }
+}
+
+/// The in-band power of `|NTF|^2`, as a fraction of its white input's, over `0..pi/OSR`: the
+/// integral `(1/pi) ∫ |NTF|^2 dw` by Simpson's rule on 2000 intervals.
+fn in_band_power(taps: &[f64], osr: f64) -> f64 {
+    const INTERVALS: usize = 2000;
+    let top = 0.5 / osr;
+    let f = |i: usize| ntf_power(taps, top * i as f64 / INTERVALS as f64, 1.0);
+    let mut sum = f(0) + f(INTERVALS);
+    for i in 1..INTERVALS {
+        sum += f(i) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    // The integral over `w` in `[0, pi/OSR]`, divided by `pi`, is the one over `hz` in `[0, top]`
+    // times 2.
+    sum * top / (3.0 * INTERVALS as f64) * 2.0
+}
+
+/// The in-band noise power is `pi^(2L) / ((2L+1) OSR^(2L+1))` of the white error's (Schreier and
+/// Temes; Schreier, MEAD 2008): the exact integral is within 1 % of it at an oversampling ratio of
+/// 64 and falls by `2^(2L+1)` for each doubling, within 0.5 %.
+#[test]
+fn the_sigma_delta_in_band_noise_follows_the_two_l_plus_one_power_law() {
+    for l in 1..=4u8 {
+        let taps = NoiseShaping::sigma_delta(order(l)).taps().to_vec();
+        let p = i32::from(l);
+        for osr in [64.0, 256.0] {
+            let closed = f64::powi(core::f64::consts::PI, 2 * p)
+                / (f64::from(2 * p + 1) * f64::powi(osr, 2 * p + 1));
+            let got = in_band_power(&taps, osr);
+            assert!(
+                (got / closed - 1.0).abs() < 0.01,
+                "order {l}, OSR {osr}: {got} vs {closed}"
+            );
+        }
+        for osr in [32.0, 64.0, 128.0] {
+            let ratio = in_band_power(&taps, osr) / in_band_power(&taps, 2.0 * osr);
+            let want = f64::powi(2.0, 2 * p + 1);
+            assert!(
+                (ratio / want - 1.0).abs() < 0.005,
+                "order {l}, OSR {osr}: {ratio} vs {want}"
+            );
+        }
+    }
+}

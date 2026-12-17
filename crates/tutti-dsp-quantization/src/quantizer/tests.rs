@@ -287,6 +287,10 @@ fn rpdf_error_has_zero_mean() {
     }
 }
 
+fn sigma_delta(l: u8) -> NoiseShaping {
+    NoiseShaping::sigma_delta(crate::SigmaDeltaOrder::new(l).unwrap())
+}
+
 /// The error spectrum is `|NTF|²` times the unshaped error's variance `1/4` (in steps squared): the
 /// error `e` the loop records is white at that variance and `y - x = e * NTF` exactly. Each of 16
 /// equal bands of a Welch estimate (2047 half-overlapped segments, 32 bins a band: the relative
@@ -303,6 +307,10 @@ fn the_error_spectrum_follows_the_noise_transfer_function() {
             Some(NoiseShaping::highpass(Hz::new(5000.0), SampleRate::HZ_44100).unwrap()),
             44_100.0,
         ),
+        (Some(sigma_delta(1)), 44_100.0),
+        (Some(sigma_delta(2)), 44_100.0),
+        (Some(sigma_delta(3)), 44_100.0),
+        (Some(sigma_delta(4)), 44_100.0),
         (
             Some(NoiseShaping::highpass(Hz::new(5000.0), SampleRate::HZ_96000).unwrap()),
             96_000.0,
@@ -579,4 +587,43 @@ fn an_f32_quantizer_has_the_tpdf_error_moments() {
         .collect();
     // In steps: mean 0, variance 1/4, and the error of a TPDF-dithered round has kurtosis under 3.
     assert_moments(&error, 0.0, 0.25, 3.0);
+}
+
+/// Every sigma-delta order is stable within its stated input range, `|x| <= 1 - (1 + gain) * 1.5 *
+/// step` (TPDF dither of one step and half a step of rounding make the loop's error at most 1.5
+/// steps): over a seeded uniform input of that amplitude and 2^17 frames, in `u8` (the coarsest
+/// step, `2^-7`) and `i16`, nothing clips, the output stays within `(1 + gain) * 1.5` steps of the
+/// input, and the shaping is used (the error gets past the unshaped 1.5 steps).
+#[test]
+fn every_sigma_delta_order_is_stable_within_its_input_range() {
+    use rand_core::{Rng, SeedableRng};
+    const N: usize = 1 << 17;
+    fn check<I: Sample>(l: u8) {
+        let shaping = sigma_delta(l);
+        let gain = shaping.feedback_gain().get();
+        let step = step_of::<I>();
+        let range = 1.0 - (1.0 + gain) * 1.5 * step - step;
+        let mut rng = rand_xoshiro::SplitMix64::seed_from_u64(SEED);
+        let x: Vec<f64> = (0..N)
+            .map(|_| ((rng.next_u64() >> 11) as f64 / (1u64 << 52) as f64 - 1.0) * range)
+            .collect();
+        let mut quantizer = Quantizer::new(ChannelCount::MONO, Some(DitherShape::Triangular), SEED)
+            .with_noise_shaping(&shaping);
+        let mut out = vec![I::SILENCE; N];
+        let clipped = quantizer
+            .process(mono(&x), InterleavedMut::mono(&mut out))
+            .unwrap();
+        assert_eq!(clipped.get(), 0, "order {l}");
+        let worst = out
+            .iter()
+            .zip(&x)
+            .map(|(&y, &x)| ((y.to_f64() - x) / step).abs())
+            .fold(0.0, f64::max);
+        assert!(worst <= (1.0 + gain) * 1.5, "order {l}: {worst}");
+        assert!(worst > 1.5, "order {l}: {worst}");
+    }
+    for l in 1..=4 {
+        check::<u8>(l);
+        check::<i16>(l);
+    }
 }

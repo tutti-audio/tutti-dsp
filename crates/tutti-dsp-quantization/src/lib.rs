@@ -8,7 +8,8 @@
 //! - [`DitherNoise`] draws the noise added before quantizing, of one [`DitherShape`]: RPDF
 //!   (rectangular probability density, width `Δ`: the mean of the error is zero) or TPDF
 //!   (triangular probability density, width `2Δ`: the mean of the error is zero and its variance
-//!   is `Δ²/4` whatever the signal is).
+//!   is `Δ²/4` whatever the signal is), or high-pass TPDF (the difference of two successive RPDF
+//!   draws: the same moments, with the dither's own spectrum raised at high frequencies).
 //! - [`Quantizer`] turns floats into an integer [`Sample`](tutti_buffers::Sample) format: dither,
 //!   then the conversion, optionally through the error feedback of a [`NoiseShaping`], which
 //!   shapes the spectrum of the quantization error.
@@ -60,7 +61,7 @@ mod uniform;
 
 pub use bit_crusher::{BitCrusher, BitCrusherControls, hold_frames};
 pub use dither::{DitherNoise, DitherShape};
-pub use noise_shaping::{NoiseShaping, NoiseShapingError};
+pub use noise_shaping::{NoiseShaping, NoiseShapingError, SigmaDeltaOrder};
 pub use quantizer::Quantizer;
 pub use uniform::{quantization_step, quantize};
 

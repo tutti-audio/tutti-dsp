@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use thiserror::Error;
-use tutti_units::{Amplitude, Hz, Real, SampleRate};
+use tutti_units::{Amplitude, Hz, Real, SampleRate, Unit};
 
 /// Below this frequency the weighting stays at its value at this frequency, in Hz.
 const WEIGHTING_FLOOR: f64 = 100.0;
@@ -14,6 +14,29 @@ const WEIGHTING_CEILING: f64 = 12_000.0;
 /// The frame length of the cepstral design, a power of two far longer than the weighting's
 /// features need.
 const DESIGN_SIZE: usize = 4096;
+
+/// The order `L` of a [`NoiseShaping::sigma_delta`] preset: `1..=4`.
+///
+/// `new` refuses an order outside the range and never clamps.
+///
+/// ```
+/// use tutti_dsp_quantization::SigmaDeltaOrder;
+///
+/// assert_eq!(SigmaDeltaOrder::new(2).unwrap().get(), 2);
+/// assert!(SigmaDeltaOrder::new(0).is_none() && SigmaDeltaOrder::new(5).is_none());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(min = 1, max = 4))]
+pub struct SigmaDeltaOrder(u8);
+
+/// The taps `c_1..=c_L` of `(1 - z^-1)^L` for `L = 1..=4`, row `L - 1`, padded with zeros: the
+/// binomial coefficients `(-1)^k C(L, k)`.
+const SIGMA_DELTA_TAPS: [[f64; 4]; 4] = [
+    [-1.0, 0.0, 0.0, 0.0],
+    [-2.0, 1.0, 0.0, 0.0],
+    [-3.0, 3.0, -1.0, 0.0],
+    [-4.0, 6.0, -4.0, 1.0],
+];
 
 /// A noise transfer function that cannot be an error-feedback filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -164,6 +187,50 @@ impl NoiseShaping {
         }
         let a = <f64 as Real>::exp(-corner.to_radians_per_frame(rate).get());
         Self::from_taps(&[-a])
+    }
+
+    /// Builds the sigma-delta noise transfer function of order `L`, `NTF(z) = (1 - z^-1)^L`: its
+    /// taps are the binomial coefficients with alternating sign, `(-1)^k C(L, k)` for `k = 1..=L`
+    /// (`-1`; `-2, 1`; `-3, 3, -1`; `-4, 6, -4, 1`), and `|NTF(ω)| = |2 sin(ω/2)|^L`. All `L` zeros
+    /// are at DC, on the unit circle, so `∫ ln |NTF| dω` over `[0, π]` is zero.
+    ///
+    /// Run by a [`Quantizer`](crate::Quantizer), the filter is the error-feedback form of a
+    /// multi-bit sigma-delta modulator whose word length is the target format's (there is no 1-bit
+    /// modulator). With the error white at variance `σ²`, the noise in the band `0..π/OSR` of an
+    /// oversampling ratio `OSR ≫ 1` is `σ² π^(2L) / ((2L + 1) OSR^(2L+1))` (Schreier and Temes,
+    /// *Understanding Delta-Sigma Data Converters*, as given in Schreier, "Second and Higher-Order
+    /// Delta-Sigma Modulators", MEAD 2008, and in the tutorial chapter "Higher-order Delta-Sigma
+    /// Modulators and ABCD Matrix Modeling", Eq. 1.8): the in-band noise falls by `2^(2L+1)` for each
+    /// doubling of the oversampling ratio. The white-noise model is an approximation of the
+    /// quantizer's error.
+    ///
+    /// # Stability
+    ///
+    /// The loop cannot run away: the quantizer clamps each recorded error to two steps. While the
+    /// value stays inside the format's range nothing clamps, and the error is at most
+    /// `0.5` step plus the dither's [`peak`](crate::DitherShape::peak), so the output differs from the
+    /// input by at most `(1 + feedback_gain()) ·` that. The input range for which the loop does not
+    /// clip is therefore `|x| <= 1 - (1 + feedback_gain()) · (0.5 + peak) · step`, with the gain
+    /// 1, 3, 7 and 15 for orders 1 to 4: a gain of 15 costs 24 steps of headroom with TPDF dither.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_quantization::{NoiseShaping, SigmaDeltaOrder};
+    ///
+    /// let third = NoiseShaping::sigma_delta(SigmaDeltaOrder::new(3).unwrap());
+    /// assert_eq!(third.taps(), &[-3.0, 3.0, -1.0]);
+    /// ```
+    ///
+    /// # Real-time
+    ///
+    /// Allocates the taps: call it on the control side.
+    #[must_use]
+    pub fn sigma_delta(order: SigmaDeltaOrder) -> Self {
+        let l = usize::from(order.get());
+        Self {
+            taps: SIGMA_DELTA_TAPS[l - 1][..l].into(),
+        }
     }
 
     /// Designs the minimum-phase filter whose magnitude follows the absolute threshold of hearing

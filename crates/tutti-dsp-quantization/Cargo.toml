@@ -31,6 +31,8 @@ thiserror.workspace = true
 [dev-dependencies]
 # The wide signal, the sine and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
+# `check_range_contract`, the check of a range-checked type (the sigma-delta order).
+tutti-test-support.workspace = true
 # The generator the dither's stream is checked against.
 rand_xoshiro.workspace = true
 rand_core.workspace = true
