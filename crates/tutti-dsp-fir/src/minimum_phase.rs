@@ -1,0 +1,124 @@
+//! The minimum-phase form of a [`Fir`]: the cepstral fold.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use num_complex::Complex;
+use realfft::RealFftPlanner;
+use tutti_dsp_analysis::{Cepstrum, CepstrumSize};
+use tutti_spectrum::{Coefficient, SpectrumMut};
+
+use crate::{Fir, FirError};
+
+/// The transform is this many times the filter's length, rounded up to a power of two: the cepstrum
+/// of a magnitude response with cusps decays like `1/n`, and the transform's wrap-around of it
+/// leaves an error in the magnitude of the order of `1 / factor` of the cusp's width.
+const OVERSAMPLING: usize = 256;
+
+/// The longest filter [`Fir::minimum_phase`] takes: its transform stays within `2^22` points.
+pub(crate) const MAX_MINIMUM_PHASE_LEN: usize = (1 << 22) / OVERSAMPLING;
+
+impl Fir {
+    /// The minimum-phase filter with this filter's magnitude response: the same length, every zero
+    /// inside or on the unit circle, and the energy moved to the front of the taps.
+    ///
+    /// The method is the cepstral one (Oppenheim and Schafer, *Discrete-Time Signal Processing*,
+    /// "Homomorphic Signal Processing"; Julius O. Smith, *Spectral Audio Signal Processing*,
+    /// "Minimum-Phase and Causal Cepstra"). A frequency response is minimum phase exactly when its
+    /// cepstrum is causal. The real cepstrum `c[n]` of the taps (the inverse transform of
+    /// `ln |H|`, from [`Cepstrum`](tutti_dsp_analysis::Cepstrum)) is folded onto the causal side,
+    /// `c[0]`, `2 c[n]` for `0 < n < M/2`, `c[M/2]` and 0 beyond, for a transform of `M` points, so
+    /// every zero outside the unit circle is reflected to its reciprocal and the magnitude stays.
+    /// The folded cepstrum is transformed, exponentiated bin by bin and transformed back, and the
+    /// first `len` taps are the result. A linear-phase filter of length `len` has `len - 1` zeros, so
+    /// the result has no more taps than that and the rest is the transform's rounding.
+    ///
+    /// The transform has at least 256 points per tap, so the magnitude agrees with the original to
+    /// a small fraction of the peak, except next to a zero on the unit circle, where the
+    /// logarithm is floored at `1e-12` of the peak and the cepstrum wraps around. The result has
+    /// [`delay`](Fir::delay) and latency 0 and is not linear phase ([`is_linear_phase`](Fir::is_linear_phase)
+    /// is `false`). This allocates the transform's buffers: call it while setting up, not from the
+    /// audio callback.
+    ///
+    /// # Examples
+    ///
+    /// A low-pass whose energy moves to the front, with the delay gone:
+    ///
+    /// ```
+    /// use tutti_dsp_fir::{FirDesign, FirResponse};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let linear = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(2_000.0))
+    ///     .design(SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// let minimum = linear.minimum_phase().unwrap();
+    /// assert_eq!(minimum.len(), linear.len());
+    /// assert_eq!(minimum.delay(), Samples::ZERO);
+    /// // Most of the energy is in the first half of the taps.
+    /// let energy = |taps: &[f64]| taps.iter().map(|h| h * h).sum::<f64>();
+    /// let half = minimum.taps().len() / 2;
+    /// assert!(energy(&minimum.taps()[..half]) > 0.95 * energy(minimum.taps()));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [`FirError::NoResponse`] when every tap is zero, which has no logarithm.
+    /// - [`FirError::TooLong`] when the transform would exceed `2^22` points.
+    pub fn minimum_phase(&self) -> Result<Fir, FirError> {
+        let len = self.taps().len();
+        if len > MAX_MINIMUM_PHASE_LEN {
+            return Err(FirError::TooLong {
+                len,
+                max: MAX_MINIMUM_PHASE_LEN,
+            });
+        }
+        if self.taps().iter().all(|&h| h == 0.0) {
+            return Err(FirError::NoResponse);
+        }
+        let size = (len * OVERSAMPLING).next_power_of_two();
+        let half = size / 2;
+
+        let mut folded = vec![0.0f64; size];
+        // `size` is a power of two of at least 256, so it is even and `CepstrumSize` takes it.
+        let Some(transform) = CepstrumSize::new(size) else {
+            return Err(FirError::TooLong {
+                len,
+                max: MAX_MINIMUM_PHASE_LEN,
+            });
+        };
+        let mut cepstrum = Cepstrum::<f64>::new(transform);
+        // The signal is shorter than the transform and the output is its size, so the cepstrum
+        // cannot refuse them.
+        let _ = cepstrum.real(
+            self.taps(),
+            SpectrumMut::<f64, Coefficient>::new(&mut folded),
+        );
+        for c in &mut folded[1..half] {
+            *c *= 2.0;
+        }
+        folded[half + 1..].fill(0.0);
+
+        let mut planner = RealFftPlanner::<f64>::new();
+        let forward = planner.plan_fft_forward(size);
+        let inverse = planner.plan_fft_inverse(size);
+        let mut spectrum: Vec<Complex<f64>> = forward.make_output_vec();
+        // The buffers are the planned sizes, so the transforms cannot refuse them.
+        let _ = forward.process(&mut folded, &mut spectrum);
+        for bin in &mut spectrum {
+            *bin = Complex::from_polar(bin.re.exp(), bin.im);
+        }
+        // The inverse of a real signal's spectrum has no imaginary part at DC or Nyquist.
+        spectrum[0].im = 0.0;
+        spectrum[half].im = 0.0;
+        let mut taps = inverse.make_output_vec();
+        let _ = inverse.process(&mut spectrum, &mut taps);
+        let scale = 1.0 / size as f64;
+        Ok(Fir::new_minimum_phase(
+            taps[..len].iter().map(|h| h * scale).collect(),
+            self.rate(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;

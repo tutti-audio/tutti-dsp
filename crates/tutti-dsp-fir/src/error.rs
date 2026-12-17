@@ -4,7 +4,7 @@ use tutti_units::Hz;
 
 /// What a design in this crate refuses: the window-method [`FirDesign`](crate::FirDesign), the
 /// half-band stages of an [`Oversampling`](crate::Oversampling) and, with the `fft` feature, the
-/// linear-phase design.
+/// linear-phase design and the minimum-phase conversion.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FirError {
@@ -83,4 +83,7 @@ pub enum FirError {
         /// The longest length built.
         max: usize,
     },
+    /// A filter whose taps are all zero, which has no logarithm and so no minimum-phase form.
+    #[error("a filter of all zero taps has no minimum-phase form")]
+    NoResponse,
 }

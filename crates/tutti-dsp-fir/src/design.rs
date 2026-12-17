@@ -122,55 +122,8 @@ impl FirDesign {
     ///   Nyquist or the neighbouring edge's band.
     /// - [`FirError::TooLong`] when the filter would exceed `2^20` taps.
     pub fn design(&self, rate: SampleRate) -> Result<Fir, FirError> {
-        let nyquist_hz = Hz::new(rate.get() / 2.0);
-        let nyquist = nyquist_hz.get();
-        let transition = self.transition.get();
         let attenuation = self.attenuation.get().get();
-        if !(transition.is_finite() && transition > 0.0) {
-            return Err(FirError::NonPositiveTransition(self.transition));
-        }
-
-        let inside = |f: Hz| f.get() > 0.0 && f.get() < nyquist;
-        let out_of_range = |cutoff: Hz| FirError::CutoffOutOfRange {
-            cutoff,
-            nyquist: nyquist_hz,
-        };
-        let edges: Vec<f64> = match self.response {
-            FirResponse::LowPass { cutoff } | FirResponse::HighPass { cutoff } => {
-                if !inside(cutoff) {
-                    return Err(out_of_range(cutoff));
-                }
-                alloc::vec![cutoff.get()]
-            }
-            FirResponse::BandPass { low, high } | FirResponse::BandStop { low, high } => {
-                for cutoff in [low, high] {
-                    if !inside(cutoff) {
-                        return Err(out_of_range(cutoff));
-                    }
-                }
-                if low >= high {
-                    return Err(FirError::CutoffsUnordered { low, high });
-                }
-                alloc::vec![low.get(), high.get()]
-            }
-            FirResponse::HalfBand => alloc::vec![nyquist / 2.0],
-        };
-
-        // The widest transition each neighbour allows: twice the distance to 0 or Nyquist, and the
-        // gap between two edges.
-        let mut widest = f64::INFINITY;
-        for (i, &edge) in edges.iter().enumerate() {
-            widest = widest.min(2.0 * edge).min(2.0 * (nyquist - edge));
-            if let Some(&next) = edges.get(i + 1) {
-                widest = widest.min(next - edge);
-            }
-        }
-        if transition > widest {
-            return Err(FirError::TransitionTooWide {
-                transition: self.transition,
-                widest: Hz::new(widest),
-            });
-        }
+        let edges = response_edges(self.response, self.transition, rate)?;
 
         let delta_omega = self.transition.to_radians_per_frame(rate).get();
         let mut len = odd_up(kaiser_order(attenuation, delta_omega));
@@ -256,6 +209,68 @@ impl FirDesign {
         }
         mirrored(&right)
     }
+}
+
+/// The cutoff edges of `response` in Hz, after checking them and the `transition` against `rate`.
+///
+/// # Errors
+///
+/// The cutoff and transition errors of [`FirDesign::design`].
+pub(crate) fn response_edges(
+    response: FirResponse,
+    transition: Hz,
+    rate: SampleRate,
+) -> Result<Vec<f64>, FirError> {
+    let nyquist_hz = Hz::new(rate.get() / 2.0);
+    let nyquist = nyquist_hz.get();
+    let width = transition.get();
+    if !(width.is_finite() && width > 0.0) {
+        return Err(FirError::NonPositiveTransition(transition));
+    }
+
+    let inside = |f: Hz| f.get() > 0.0 && f.get() < nyquist;
+    let out_of_range = |cutoff: Hz| FirError::CutoffOutOfRange {
+        cutoff,
+        nyquist: nyquist_hz,
+    };
+    let edges: Vec<f64> = match response {
+        FirResponse::LowPass { cutoff } | FirResponse::HighPass { cutoff } => {
+            if !inside(cutoff) {
+                return Err(out_of_range(cutoff));
+            }
+            alloc::vec![cutoff.get()]
+        }
+        FirResponse::BandPass { low, high } | FirResponse::BandStop { low, high } => {
+            for cutoff in [low, high] {
+                if !inside(cutoff) {
+                    return Err(out_of_range(cutoff));
+                }
+            }
+            if low >= high {
+                return Err(FirError::CutoffsUnordered { low, high });
+            }
+            alloc::vec![low.get(), high.get()]
+        }
+        FirResponse::HalfBand => alloc::vec![nyquist / 2.0],
+    };
+
+    // The widest transition each neighbour allows: twice the distance to 0 or Nyquist, and the
+    // gap between two edges.
+    let mut widest = f64::INFINITY;
+    for (i, &edge) in edges.iter().enumerate() {
+        widest = widest.min(2.0 * edge).min(2.0 * (nyquist - edge));
+        if let Some(&next) = edges.get(i + 1) {
+            widest = widest.min(next - edge);
+        }
+    }
+    if width > widest {
+        return Err(FirError::TransitionTooWide {
+            transition,
+            widest: Hz::new(widest),
+        });
+    }
+
+    Ok(edges)
 }
 
 /// The taps whose half from the centre out is `right`: the left half is its mirror.

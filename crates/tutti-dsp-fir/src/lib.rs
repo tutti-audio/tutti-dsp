@@ -18,6 +18,9 @@
 //!
 //! - `LinearPhaseDesign` designs the taps from the magnitude of any set of
 //!   [`Lti`](tutti_dsp_lti::Lti) bands, an equalizer's sections among them.
+//! - `Fir::minimum_phase` converts a filter to the minimum-phase one of the same magnitude
+//!   response (the cepstral fold, through `tutti_dsp_analysis::Cepstrum`), whose energy is at the
+//!   front of the taps and whose delay is 0.
 //! - `Convolver` is the fast convolution of a signal with a long impulse response (SASP,
 //!   "Convolving with Long Signals"): uniformly partitioned overlap-add, with the transformed
 //!   response shared between channels in its `PartitionedResponse`. `zero_latency` splits the first
@@ -61,6 +64,8 @@ mod fir_filter;
 mod linear_phase;
 #[cfg(feature = "fft")]
 mod matrix_convolver;
+#[cfg(feature = "fft")]
+mod minimum_phase;
 mod oversampling;
 mod stopband;
 #[cfg(test)]

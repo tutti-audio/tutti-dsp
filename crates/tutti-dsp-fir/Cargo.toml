@@ -21,7 +21,7 @@ all-features = true
 [features]
 # The linear-phase design and the convolver. rustfft is std only, so the feature makes the crate
 # std.
-fft = ["dep:realfft", "dep:tutti-spectrum"]
+fft = ["dep:realfft", "dep:tutti-spectrum", "dep:tutti-dsp-analysis", "tutti-dsp-analysis/fft"]
 
 [dependencies]
 # `Db`, `Hz`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the arguments and answers of a
@@ -42,6 +42,8 @@ thiserror.workspace = true
 realfft = { workspace = true, optional = true }
 # `FftFloat`, the float bound of a transform, which the convolvers' signatures name.
 tutti-spectrum = { workspace = true, optional = true, features = ["fft"] }
+# `Cepstrum`, the real cepstrum the minimum-phase conversion folds.
+tutti-dsp-analysis = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The noise, the sine, the impulse and the DTFT the tests share.
