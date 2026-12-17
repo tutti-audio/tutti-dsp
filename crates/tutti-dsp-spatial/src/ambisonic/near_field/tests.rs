@@ -33,8 +33,9 @@ fn magnitude(z: Complex64) -> f64 {
 
 /// `x |h_m(x)|`, the modulus of the spherical Hankel function of order `m` times its argument, by the
 /// upward recurrence `f_{n+1} = (2n + 1) / x f_n - f_{n-1}` of the spherical Bessel functions `j` and
-/// `y` (Abramowitz and Stegun 10.1.19), from their closed forms of order 0 and 1 (10.1.11, 10.1.12):
-/// `|h|^2 = j^2 + y^2`.
+/// `y` (DLMF 10.51.1, for `n >= 1`), from their closed forms of order 0 and 1 (DLMF 10.49.3 and
+/// 10.49.5: `j_0 = sin x / x`, `j_1 = sin x / x^2 - cos x / x`, `y_0 = -cos x / x`,
+/// `y_1 = -cos x / x^2 - sin x / x`): `|h|^2 = j^2 + y^2`.
 fn hankel_scaled(m: usize, x: f64) -> f64 {
     let (sin, cos) = (libm::sin(x), libm::cos(x));
     let mut j = [sin / x, sin / (x * x) - cos / x];

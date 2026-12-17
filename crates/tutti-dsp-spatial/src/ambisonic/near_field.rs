@@ -45,7 +45,8 @@ pub struct NearFieldRadius(f64);
 /// (*Spatial sound encoding including near field effect*, AES 23rd International Conference, 2003,
 /// equation 5, as Adriaensen prints it in *Near Field filters for Higher Order Ambisonics*,
 /// equations 1 to 3) writes that function's `x e^{jx} / j^(m+1)` (`x = k r`) as the polynomial in
-/// `X = c / (s r)`
+/// `X = c / (s r)` (the same polynomial is the sum of DLMF 10.49.7 for `h_m^(2)`, whose coefficients
+/// are DLMF 10.49.1)
 ///
 /// `F_m(s) = sum over i in 0..=m of (m + i)! / ((m - i)! i! 2^i) X^i`,
 ///
