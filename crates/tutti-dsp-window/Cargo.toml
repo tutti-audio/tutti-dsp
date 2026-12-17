@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-window"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Spectrum analysis windows: the generalized cosine family (rectangular, Hann, Hamming, Blackman, Blackman-Harris) and the Kaiser window, periodic, with their coherent gain and overlap-add factor"

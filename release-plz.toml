@@ -1,12 +1,21 @@
-# release-plz opens a release PR that bumps the versions and changelogs of the
-# crates that changed, checks each bump with cargo-semver-checks, and publishes
-# the crates in dependency order once that PR merges.
+# release-plz opens a release PR that bumps the version and changelog of each crate that changed,
+# checks each bump with cargo-semver-checks, and publishes the crates in dependency order once that
+# PR merges. The versions are independent: a crate is bumped only when it (or a crate it depends on)
+# changed, and each crate has its own changelog and its own tag.
 #
 # Order: every crate here depends on `tutti-units`, a git dependency until it is published, and
 # crates.io refuses a crate with a git dependency. tutti-units (and tutti-rt, which it needs) is
 # published first; only then can these be. release-plz publishes the crates in dependency order:
 # a crate is published after the crates of this repository that it names.
 [workspace]
+# The changelog of each crate is `crates/<crate>/CHANGELOG.md` (the default `changelog_path` is the
+# `CHANGELOG.md` next to the package's Cargo.toml); there is no root changelog.
 changelog_update = true
+# cargo-semver-checks grades each crate against its own last release.
 semver_check = true
+# One GitHub release per crate, tagged by the default `<crate>-v<version>` of a workspace with more
+# than one public package (written out so a change of the default cannot rename the tags).
 git_release_enable = true
+git_tag_name = "{{ package }}-v{{ version }}"
+git_release_name = "{{ package }}-v{{ version }}"
+# No `version_group`: the crates do not share a version.

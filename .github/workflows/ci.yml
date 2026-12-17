@@ -63,6 +63,19 @@ jobs:
       - run: cargo update -Zdirect-minimal-versions
       - run: cargo check --workspace --all-features --all-targets
 
+  # The `rust-version` of Cargo.toml builds: install exactly that toolchain and check everything.
+  # Lower the number only after this job passes at the lower one (the upstream crates, tutti-units
+  # and tutti-buffers, name their own minimum, which bounds this one).
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          msrv=$(cargo metadata --no-deps --format-version 1 | jq -r '[.packages[].rust_version] | unique | .[0]')
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+          rustup toolchain install "$msrv" --profile minimal
+      - run: cargo check --workspace --all-features --all-targets --locked
+
   # What each published crate holds: the files it names exist, and nothing of the development
   # tree (tests, benches, workflows, the CI configuration) goes with it.
   package:
@@ -114,12 +127,13 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [check, targets, min-versions, package, deny]
+    needs: [check, targets, min-versions, msrv, package, deny]
     runs-on: ubuntu-latest
     steps:
       - run: |
           test "${{ needs.check.result }}" = success
           test "${{ needs.targets.result }}" = success
           test "${{ needs.min-versions.result }}" = success
+          test "${{ needs.msrv.result }}" = success
           test "${{ needs.package.result }}" = success
           test "${{ needs.deny.result }}" = success

@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-lti"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "The queries of a linear time-invariant system: its frequency response, its spectral radius and norms, its stability, its latency and its tail"

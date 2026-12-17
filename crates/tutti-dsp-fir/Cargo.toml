@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-fir"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Finite impulse response filters: windowed-sinc design, the half-band oversampler and, with the fft feature, linear-phase design and partitioned convolution"

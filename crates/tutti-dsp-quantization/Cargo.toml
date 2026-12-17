@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-quantization"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Quantization of audio: the uniform quantizer, RPDF and TPDF dither, error-feedback noise shaping into an integer sample format, and the bit crusher"

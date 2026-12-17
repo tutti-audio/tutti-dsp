@@ -3,9 +3,9 @@ resolver = "3"
 members = ["crates/*", "testing/*"]
 
 [workspace.package]
-version = "0.1.0"
 edition = "2024"
-# The development toolchain pinned in `rust-toolchain.toml`; not a measured minimum.
+# The minimum the `msrv` job of CI checks (`cargo check` at exactly this version); today it equals the
+# development toolchain pinned in `rust-toolchain.toml`.
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tutti-audio/tutti-dsp"

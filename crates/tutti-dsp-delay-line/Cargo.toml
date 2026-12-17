@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-delay-line"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Delay lines and what is built on them: the interpolating delay line, the comb and the Schroeder all-pass, and the feedback delay of any width with its tempo-synced times and cross-feedback routing"

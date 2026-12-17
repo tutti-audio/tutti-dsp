@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-waveguide"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Plucked and struck strings as digital waveguides: the Karplus-Strong string with its all-pass tuning, and the two-rail waveguide string with an excitation and a pickup position"

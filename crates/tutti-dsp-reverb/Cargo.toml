@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-reverb"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Artificial reverberation: Freeverb, feedback delay network, Dattorro plate, spring, early reflections and a velvet-noise decorrelator"

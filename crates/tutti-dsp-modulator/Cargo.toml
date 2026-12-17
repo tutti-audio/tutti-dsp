@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-modulator"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Modulators: tremolo and auto-pan from an LFO, the ring modulator, and the single-sideband frequency shifter, in f32 or f64"

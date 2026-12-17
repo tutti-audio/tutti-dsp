@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-recursive-design"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Recursive (IIR) filter design: Butterworth, Chebyshev, elliptic and Linkwitz-Riley sections, matched equalizers, crossover and phase splitter"

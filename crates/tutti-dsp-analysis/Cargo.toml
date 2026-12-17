@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-analysis"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Audio analysis: spectral shape and onset features, mel filterbank, MFCC, Viterbi decoding, beat tracking and, with the fft feature, a correlator"

@@ -1,6 +1,6 @@
 [package]
 name = "tutti-dsp-noise"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Seeded white, pink (after Kellet) and brown noise, in f32 or f64"
