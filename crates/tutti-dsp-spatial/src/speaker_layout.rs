@@ -83,6 +83,27 @@ pub struct SpeakerLayout {
     set: DirectionSet,
 }
 
+impl TryFrom<SoundSystem> for SpeakerLayout {
+    type Error = LayoutError;
+
+    /// The layout of a standard speaker system's loudspeakers at the angles BS.2051 gives, in the
+    /// system's channel order **without the LFE**, which has no direction: speaker `i` of the layout is
+    /// the `i`-th channel that is not the LFE.
+    ///
+    /// # Errors
+    ///
+    /// [`LayoutError`] as [`new`](Self::new).
+    fn try_from(system: SoundSystem) -> Result<Self, LayoutError> {
+        let directions: Vec<Direction> = system
+            .arrangement()
+            .as_slice()
+            .iter()
+            .filter_map(|&speaker| system.direction(speaker))
+            .collect();
+        Self::new(&directions)
+    }
+}
+
 impl SpeakerLayout {
     /// A layout of speakers at `directions`.
     ///
@@ -93,23 +114,6 @@ impl SpeakerLayout {
         Ok(Self {
             set: DirectionSet::with_limit(directions, MAX_CHANNELS)?,
         })
-    }
-
-    /// The layout of a standard speaker system's loudspeakers at the angles BS.2051 gives, in the
-    /// system's channel order **without the LFE**, which has no direction: speaker `i` of the layout is
-    /// the `i`-th channel that is not the LFE.
-    ///
-    /// # Errors
-    ///
-    /// [`LayoutError`] as [`new`](Self::new).
-    pub fn of_system(system: SoundSystem) -> Result<Self, LayoutError> {
-        let directions: Vec<Direction> = system
-            .arrangement()
-            .as_slice()
-            .iter()
-            .filter_map(|&speaker| system.direction(speaker))
-            .collect();
-        Self::new(&directions)
     }
 
     /// The two axes of the plane of a layout on one plane through the listener, `None` for a layout on

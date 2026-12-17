@@ -8,8 +8,8 @@ use tutti_units::{Azimuth, Direction, Elevation};
 #[test]
 fn the_gains_of_a_direction_are_found_without_allocating() {
     let layouts = [
-        SpeakerLayout::of_system(SoundSystem::Surround51).unwrap(),
-        SpeakerLayout::of_system(SoundSystem::Surround714).unwrap(),
+        SpeakerLayout::try_from(SoundSystem::Surround51).unwrap(),
+        SpeakerLayout::try_from(SoundSystem::Surround714).unwrap(),
     ];
     assert_no_alloc(|| {
         for layout in &layouts {

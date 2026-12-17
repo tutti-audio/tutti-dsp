@@ -168,8 +168,8 @@ impl AmbisonicDecoder {
 
     /// The number of speakers.
     #[must_use]
-    pub fn speakers(&self) -> usize {
-        self.rows.len()
+    pub fn speakers(&self) -> ChannelCount {
+        ChannelCount::clamped(self.rows.len())
     }
 
     /// Speaker `speaker`'s gain on ambisonic channel `channel` (ACN), or zero outside the matrix.

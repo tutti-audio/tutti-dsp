@@ -15,7 +15,7 @@
 //! - [`Fold`] converts a signal of one [`ChannelMap`](tutti_buffers::ChannelMap) into another's, built
 //!   before audio processing starts and applied to a block without allocating: the ITU-R BS.775 downmix and its
 //!   upmix, the fold of one speaker layout into another, and the conversion of one ambisonic format
-//!   into another. [`Edge`]s place channels by index.
+//!   into another. [`Route`]s place channels by index.
 //! - [`AmbisonicEncoder`], [`AmbisonicRotator`] and [`AmbisonicDecoder`] code a source into the
 //!   spherical harmonics of its direction (ACN order, SN3D or N3D scaling), turn the sound field, and
 //!   decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
@@ -85,7 +85,7 @@ pub use ambisonic::{
 };
 pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
 pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};
-pub use fold::{Edge, Fold, FoldEnd, FoldError, FoldLevels};
+pub use fold::{Fold, FoldEnd, FoldError, FoldLevels, Route};
 #[cfg(feature = "fft")]
 pub use hrtf::{HrtfBinaural, HrtfError, HrtfMeasurement, HrtfSet};
 pub use pan::{PanLaw, pan_gains};

@@ -1,6 +1,6 @@
 use tutti_buffers::{
-    AmbisonicFormat, AmbisonicNormalization, AmbisonicOrder, AmbisonicOrdering, SoundSystem,
-    SpeakerArrangement,
+    AmbisonicFormat, AmbisonicNormalization, AmbisonicOrder, AmbisonicOrdering, ChannelIndex,
+    SoundSystem, SpeakerArrangement,
 };
 use tutti_dsp_fixtures::noise;
 use tutti_units::{Azimuth, Direction, Elevation};
@@ -25,26 +25,33 @@ fn fold(src: &ChannelMap, dst: &ChannelMap) -> Fold<f64> {
     Fold::between(src, dst).expect("a fold")
 }
 
+fn ch(n: usize) -> ChannelIndex {
+    ChannelIndex::new(n).unwrap()
+}
+
 /// The coefficients of output `o`: `(source, gain)` pairs.
 fn row(f: &Fold<f64>, o: usize) -> Vec<(usize, f64)> {
-    f.contributions(o).unwrap().collect()
+    f.contributions(ch(o))
+        .unwrap()
+        .map(|(c, g)| (c.get(), g))
+        .collect()
 }
 
 /// One frame folded by the definition: output `o` is the sum of its row's gains times the source
 /// samples, from the row's first term on, a row of no term being silence.
 fn fold_frame<F: Float>(fold: &Fold<F>, src: &[F], dst: &mut [F]) {
     for (o, out) in dst.iter_mut().enumerate() {
-        let mut terms = fold.contributions(o).unwrap();
+        let mut terms = fold.contributions(ch(o)).unwrap();
         *out = match terms.next() {
             None => F::ZERO,
-            Some((c, g)) => terms.fold(g * src[c], |acc, (c, g)| acc + g * src[c]),
+            Some((c, g)) => terms.fold(g * src[c.get()], |acc, (c, g)| acc + g * src[c.get()]),
         };
     }
 }
 
 /// The response of output `o` to a unit impulse on each source channel: one gain a source channel.
 fn response(f: &Fold<f64>, o: usize) -> Vec<f64> {
-    let (s, d) = (f.src().count(), f.dst().count());
+    let (s, d) = (f.from().count(), f.to().count());
     (0..s)
         .map(|k| {
             let mut frame = vec![0.0; s];
@@ -372,8 +379,8 @@ fn unassigned_channels_relabel_at_equal_width_and_are_refused_otherwise() {
         assert_eq!(
             Fold::<f64>::between(&src, &dst),
             Err(FoldError::Unassigned {
-                src: src.channels(),
-                dst: dst.channels()
+                from: src.channels(),
+                to: dst.channels()
             })
         );
     }
@@ -382,8 +389,8 @@ fn unassigned_channels_relabel_at_equal_width_and_are_refused_otherwise() {
     assert_eq!(
         Fold::<f64>::between(&partly, &ChannelMap::STEREO),
         Err(FoldError::Unassigned {
-            src: ChannelCount::from_count(3),
-            dst: ChannelCount::STEREO
+            from: ChannelCount::from_count(3),
+            to: ChannelCount::STEREO
         })
     );
 }
@@ -398,37 +405,33 @@ fn what_cannot_be_placed_is_an_error() {
     assert_eq!(
         Fold::<f64>::between(&no_front, &speakers(&[FrontCenter, FrontRight])),
         Err(FoldError::Unplaced {
-            channel: 0,
+            channel: ch(0),
             speaker: SideLeft
         })
     );
     let unknown = speakers(&[FrontLeft, Unknown(7), FrontRight]);
     assert_eq!(
         Fold::<f64>::between(&unknown, &ChannelMap::STEREO),
-        Err(FoldError::Unnamed {
-            end: FoldEnd::Source,
-            channel: 1
+        Err(FoldError::UnknownSpeaker {
+            end: FoldEnd::From,
+            channel: ch(1)
         })
     );
     assert_eq!(
         Fold::<f64>::between(&ChannelMap::STEREO, &unknown),
-        Err(FoldError::Unnamed {
-            end: FoldEnd::Destination,
-            channel: 1
+        Err(FoldError::UnknownSpeaker {
+            end: FoldEnd::To,
+            channel: ch(1)
         })
     );
     assert!(fold(&unknown, &unknown).is_identity());
     assert_eq!(
         Fold::<f64>::between(&ChannelMap::EMPTY, &ChannelMap::STEREO),
-        Err(FoldError::NoChannels {
-            end: FoldEnd::Source
-        })
+        Err(FoldError::NoChannels { end: FoldEnd::From })
     );
     assert_eq!(
         Fold::<f64>::between(&ChannelMap::STEREO, &ChannelMap::EMPTY),
-        Err(FoldError::NoChannels {
-            end: FoldEnd::Destination
-        })
+        Err(FoldError::NoChannels { end: FoldEnd::To })
     );
     let ambix = ChannelMap::Ambisonic(AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap()));
     for (src, dst) in [
@@ -454,7 +457,7 @@ fn no_source_channel_is_silently_dropped() {
                 continue;
             };
             folds += 1;
-            let fed: Vec<usize> = (0..f.dst().count())
+            let fed: Vec<usize> = (0..f.to().count())
                 .flat_map(|o| row(&f, o).into_iter().map(|(c, _)| c))
                 .collect();
             for (c, speaker) in src.arrangement().as_slice().iter().enumerate() {
@@ -525,7 +528,7 @@ fn a_block_is_the_frame_fold_on_any_cut_and_a_wrong_width_is_refused() {
 fn the_gains_are_rounded_once_to_the_float_of_the_fold() {
     let f = Fold::<f32>::between(&system(SoundSystem::Surround51), &ChannelMap::STEREO).unwrap();
     let want = core::f32::consts::FRAC_1_SQRT_2;
-    assert_eq!(f.contributions(0).unwrap().nth(1), Some((2, want)));
+    assert_eq!(f.contributions(ch(0)).unwrap().nth(1), Some((ch(2), want)));
     let mut out = [0.0f32; 2];
     fold_frame(&f, &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0], &mut out);
     assert_eq!(out, [want; 2]);
@@ -581,25 +584,25 @@ fn then_is_the_matrix_product() {
     );
     let b = fold(&system(SoundSystem::Surround51), &ChannelMap::STEREO);
     let both = a.then(&b).unwrap();
-    assert_eq!(both.src(), a.src());
-    assert_eq!(both.dst(), ChannelCount::STEREO);
+    assert_eq!(both.from(), a.from());
+    assert_eq!(both.to(), ChannelCount::STEREO);
     for o in 0..2 {
         for i in 0..12 {
             let want: f64 = (0..6)
                 .map(|m| {
                     let get = |f: &Fold<f64>, o: usize, i: usize| {
-                        f.contributions(o)
+                        f.contributions(ch(o))
                             .unwrap()
-                            .find(|&(s, _)| s == i)
+                            .find(|&(s, _)| s == ch(i))
                             .map_or(0.0, |(_, g)| g)
                     };
                     get(&b, o, m) * get(&a, m, i)
                 })
                 .sum();
             let got = both
-                .contributions(o)
+                .contributions(ch(o))
                 .unwrap()
-                .find(|&(s, _)| s == i)
+                .find(|&(s, _)| s == ch(i))
                 .map_or(0.0, |(_, g)| g);
             near(got, want, &format!("[{o}][{i}]"));
         }
@@ -620,80 +623,88 @@ fn then_is_the_matrix_product() {
     );
 }
 
-/// An edge list is the matrix: a selection, a routing, a sum and a zero-filling widening, each a few
-/// edges; an edge past an end, a gain that is not a number and an end of no channel are refused.
+/// A route list is the matrix: a selection, a routing, a sum and a zero-filling widening, each a few
+/// routes; a route past an end, a gain that is not a number and an end of no channel are refused.
 #[test]
-fn an_edge_list_is_the_matrix_it_names() {
+fn a_route_list_is_the_matrix_it_names() {
     let count = ChannelCount::from_count;
-    let edge = |from, to, gain| Edge { from, to, gain };
+    let route = |from, to, gain| Route {
+        from: ch(from),
+        to: ch(to),
+        gain,
+    };
     // The pair out of the middle of an eight-channel run.
     let select =
-        Fold::<f64>::from_edges(count(8), count(2), &[edge(3, 0, 1.0), edge(4, 1, 1.0)]).unwrap();
+        Fold::<f64>::from_routes(count(8), count(2), &[route(3, 0, 1.0), route(4, 1, 1.0)])
+            .unwrap();
     let mut out = [0.0; 2];
     fold_frame(&select, &[0., 1., 2., 3., 4., 5., 6., 7.], &mut out);
     assert_eq!(out, [3.0, 4.0]);
     // Two sources to one destination sum, in ascending source.
-    let sum = Fold::<f64>::from_edges(
+    let sum = Fold::<f64>::from_routes(
         count(3),
         count(2),
-        &[edge(2, 0, 0.5), edge(0, 0, 2.0), edge(1, 1, -1.0)],
+        &[route(2, 0, 0.5), route(0, 0, 2.0), route(1, 1, -1.0)],
     )
     .unwrap();
     assert_eq!(row(&sum, 0), [(0, 2.0), (2, 0.5)]);
     assert_eq!(row(&sum, 1), [(1, -1.0)]);
     // The same pair twice adds.
     let twice =
-        Fold::<f64>::from_edges(count(1), count(1), &[edge(0, 0, 0.25), edge(0, 0, 0.5)]).unwrap();
+        Fold::<f64>::from_routes(count(1), count(1), &[route(0, 0, 0.25), route(0, 0, 0.5)])
+            .unwrap();
     assert_eq!(row(&twice, 0), [(0, 0.75)]);
-    // A widening by index zero-fills what no edge reaches.
-    let widen = Fold::<f64>::from_edges(
+    // A widening by index zero-fills what no route reaches.
+    let widen = Fold::<f64>::from_routes(
         count(3),
         count(5),
-        &[edge(0, 0, 1.0), edge(1, 1, 1.0), edge(2, 2, 1.0)],
+        &[route(0, 0, 1.0), route(1, 1, 1.0), route(2, 2, 1.0)],
     )
     .unwrap();
     let mut out = [9.0; 5];
     fold_frame(&widen, &[1.0, 2.0, 3.0], &mut out);
     assert_eq!(out, [1.0, 2.0, 3.0, 0.0, 0.0]);
     assert!(
-        Fold::<f64>::from_edges(count(2), count(2), &[edge(0, 0, 1.0), edge(1, 1, 1.0)])
+        Fold::<f64>::from_routes(count(2), count(2), &[route(0, 0, 1.0), route(1, 1, 1.0)])
             .unwrap()
             .is_identity()
     );
 
     assert_eq!(
-        Fold::<f64>::from_edges(count(2), count(2), &[edge(2, 0, 1.0)]),
+        Fold::<f64>::from_routes(count(2), count(2), &[route(2, 0, 1.0)]),
         Err(FoldError::NoSuchChannel {
-            channel: 2,
+            channel: ch(2),
             width: count(2),
-            end: FoldEnd::Source
+            end: FoldEnd::From
         })
     );
     assert_eq!(
-        Fold::<f64>::from_edges(count(2), count(2), &[edge(0, 5, 1.0)]),
+        Fold::<f64>::from_routes(count(2), count(2), &[route(0, 5, 1.0)]),
         Err(FoldError::NoSuchChannel {
-            channel: 5,
+            channel: ch(5),
             width: count(2),
-            end: FoldEnd::Destination
+            end: FoldEnd::To
         })
     );
     assert_eq!(
-        Fold::<f64>::from_edges(count(2), count(2), &[edge(0, 0, 1.0), edge(1, 1, f64::NAN)]),
-        Err(FoldError::NotFinite { edge: 1 })
+        Fold::<f64>::from_routes(
+            count(2),
+            count(2),
+            &[route(0, 0, 1.0), route(1, 1, f64::NAN)]
+        ),
+        Err(FoldError::NotFinite { route: 1 })
     );
     assert_eq!(
-        Fold::<f64>::from_edges(ChannelCount::EMPTY, count(2), &[]),
-        Err(FoldError::NoChannels {
-            end: FoldEnd::Source
-        })
+        Fold::<f64>::from_routes(ChannelCount::EMPTY, count(2), &[]),
+        Err(FoldError::NoChannels { end: FoldEnd::From })
     );
     // A channel of the widest a count holds is an index, not a panic.
     let wide = ChannelCount::from_count(u16::MAX);
-    let far = Fold::<f32>::from_edges(wide, count(1), &[edge(usize::from(u16::MAX) - 1, 0, 1.0)])
+    let far = Fold::<f32>::from_routes(wide, count(1), &[route(usize::from(u16::MAX) - 1, 0, 1.0)])
         .unwrap();
     assert_eq!(
-        far.contributions(0).unwrap().next(),
-        Some((usize::from(u16::MAX) - 1, 1.0))
+        far.contributions(ch(0)).unwrap().next(),
+        Some((ch(usize::from(u16::MAX) - 1), 1.0))
     );
 }
 
@@ -836,7 +847,7 @@ fn fuma_channels_are_the_acn_harmonics_of_their_names() {
 fn ambisonic_orders_narrow_widen_and_the_2d_scales_convert_only_to_themselves() {
     use AmbisonicNormalization::*;
     let narrow = fold(&acn(3, Sn3d), &acn(1, Sn3d));
-    assert_eq!(narrow.dst(), ChannelCount::QUAD);
+    assert_eq!(narrow.to(), ChannelCount::QUAD);
     for j in 0..4 {
         assert_eq!(row(&narrow, j), [(j, 1.0)]);
     }
@@ -851,7 +862,7 @@ fn ambisonic_orders_narrow_widen_and_the_2d_scales_convert_only_to_themselves() 
     for (a, b) in [(Sn2d, Sn3d), (Sn3d, N2d), (Sn2d, N2d), (N2d, MaxN)] {
         assert_eq!(
             Fold::<f64>::between(&acn(1, a), &acn(1, b)),
-            Err(FoldError::PlanarNormalization { src: a, dst: b }),
+            Err(FoldError::PlanarNormalization { from: a, to: b }),
             "{a:?} to {b:?}"
         );
     }

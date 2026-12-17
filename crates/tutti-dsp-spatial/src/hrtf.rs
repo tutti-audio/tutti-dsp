@@ -273,7 +273,7 @@ struct Voice<F: Float + FftFloat> {
 /// ];
 /// let rate = SampleRate::HZ_48000;
 /// let set = Arc::new(HrtfSet::<f32>::new(&measurements, rate, rate, Samples::new(8)).unwrap());
-/// let mut renderer = HrtfBinaural::new(&set, at(30.0), Samples::new(16)).unwrap();
+/// let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(30.0), Samples::new(16)).unwrap();
 ///
 /// let mut input = [0.0f32; 16];
 /// input[0] = 1.0;
@@ -308,13 +308,12 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// [`UncoveredDirection`] when no base of the set contains `direction` or its azimuth is NaN or
     /// infinite.
     pub fn new(
-        set: &Arc<HrtfSet<F>>,
+        set: Arc<HrtfSet<F>>,
         direction: Direction,
         steps: Samples,
     ) -> Result<Self, UncoveredDirection> {
         let count = set.ears.len();
         let mut renderer = Self {
-            set: Arc::clone(set),
             voices: set
                 .ears
                 .iter()
@@ -333,11 +332,12 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             next: vec![0.0; count].into_boxed_slice(),
             blend: Ramp::new(1.0).steps(steps),
             steps,
+            set,
         };
         renderer.weigh(direction)?;
         renderer.to.copy_from_slice(&renderer.next);
         renderer.from.copy_from_slice(&renderer.next);
-        renderer.seat();
+        renderer.assign_voices();
         Ok(renderer)
     }
 
@@ -345,7 +345,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// voice with no weight, pointed at them. When every voice has weight (moves made faster than the
     /// glide pile up fading vertices), the fading vertex with the least weight loses it, at once, and
     /// its voice is taken.
-    fn seat(&mut self) {
+    fn assign_voices(&mut self) {
         for measurement in 0..self.to.len() {
             if self.to[measurement] == 0.0
                 || self.voices.iter().any(|v| v.measurement == measurement)
@@ -411,7 +411,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         self.to.copy_from_slice(&self.next);
         self.blend = Ramp::new(0.0).steps(self.steps);
         self.blend.retarget(1.0);
-        self.seat();
+        self.assign_voices();
         Ok(())
     }
 

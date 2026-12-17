@@ -69,7 +69,7 @@ fn the_weighted_vectors_point_at_the_source_with_unit_power() {
     let layouts = [
         (
             "ring of five",
-            SpeakerLayout::of_system(SoundSystem::Surround50).unwrap(),
+            SpeakerLayout::try_from(SoundSystem::Surround50).unwrap(),
         ),
         (
             "eight on a ring",
@@ -78,7 +78,7 @@ fn the_weighted_vectors_point_at_the_source_with_unit_power() {
         ("cube", cube()),
         (
             "7.1.4",
-            SpeakerLayout::of_system(SoundSystem::Surround714).unwrap(),
+            SpeakerLayout::try_from(SoundSystem::Surround714).unwrap(),
         ),
     ];
     for (name, layout) in layouts {
@@ -116,7 +116,7 @@ fn the_weighted_vectors_point_at_the_source_with_unit_power() {
 fn a_source_at_a_speaker_is_that_speaker() {
     for layout in [
         cube(),
-        SpeakerLayout::of_system(SoundSystem::Surround714).unwrap(),
+        SpeakerLayout::try_from(SoundSystem::Surround714).unwrap(),
     ] {
         for (i, &direction) in layout.directions().iter().enumerate() {
             let gains = layout.gains(direction).unwrap();
@@ -142,7 +142,7 @@ fn a_direction_outside_the_speakers_is_refused() {
         }
     );
     assert!(stereo.gains(at(90.0, 0.0)).is_err());
-    let surround = SpeakerLayout::of_system(SoundSystem::Surround714).unwrap();
+    let surround = SpeakerLayout::try_from(SoundSystem::Surround714).unwrap();
     assert!(
         surround.gains(at(0.0, 90.0)).is_ok(),
         "above is inside the tops"
@@ -161,7 +161,7 @@ fn a_direction_outside_the_speakers_is_refused() {
 /// A ring pans by bearing alone: raising the source does not change the gains.
 #[test]
 fn a_ring_ignores_the_elevation_of_the_source() {
-    let layout = SpeakerLayout::of_system(SoundSystem::Surround50).unwrap();
+    let layout = SpeakerLayout::try_from(SoundSystem::Surround50).unwrap();
     let flat = layout.gains(at(70.0, 0.0)).unwrap();
     let raised = layout.gains(at(70.0, 40.0)).unwrap();
     for (a, b) in flat.as_slice().iter().zip(raised.as_slice()) {
@@ -202,19 +202,19 @@ fn a_single_speaker_takes_the_whole_source() {
 #[test]
 fn a_system_layout_has_its_loudspeakers_without_the_lfe() {
     assert_eq!(
-        SpeakerLayout::of_system(SoundSystem::Surround51)
+        SpeakerLayout::try_from(SoundSystem::Surround51)
             .unwrap()
             .len(),
         5
     );
     assert_eq!(
-        SpeakerLayout::of_system(SoundSystem::Surround714)
+        SpeakerLayout::try_from(SoundSystem::Surround714)
             .unwrap()
             .len(),
         11
     );
     assert_eq!(
-        SpeakerLayout::of_system(SoundSystem::Stereo).unwrap().len(),
+        SpeakerLayout::try_from(SoundSystem::Stereo).unwrap().len(),
         2
     );
 }

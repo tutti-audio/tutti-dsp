@@ -8,7 +8,8 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use tutti_buffers::{
-    AmbisonicNormalization, Block, BlockMismatch, ChannelCount, ChannelMap, Float, Speaker,
+    AmbisonicNormalization, Block, BlockMismatch, ChannelCount, ChannelIndex, ChannelMap, Float,
+    Speaker,
 };
 use tutti_units::Amplitude;
 
@@ -20,10 +21,10 @@ pub use levels::FoldLevels;
 /// Which end of a fold a [`FoldError`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FoldEnd {
-    /// The map being read.
-    Source,
-    /// The map being written.
-    Destination,
+    /// The map being read: the fold's `from`.
+    From,
+    /// The map being written: the fold's `to`.
+    To,
 }
 
 /// Why two channel maps cannot be folded.
@@ -38,21 +39,21 @@ pub enum FoldError {
     },
     /// Source channel `channel` (speaker `speaker`) has no place in the destination and no rule folds
     /// it elsewhere.
-    #[error("source channel {channel} ({speaker:?}) has no place in the destination")]
+    #[error("source channel {} ({speaker:?}) has no place in the destination", channel.get())]
     Unplaced {
         /// The source channel index.
-        channel: usize,
+        channel: ChannelIndex,
         /// The speaker it feeds.
         speaker: Speaker,
     },
     /// A channel is [`Unknown`](Speaker::Unknown) and the maps differ, so nothing can be said about
     /// where it goes.
-    #[error("{end:?} channel {channel} has an unknown position")]
-    Unnamed {
+    #[error("{end:?} channel {} has an unknown position", channel.get())]
+    UnknownSpeaker {
         /// Which map holds it.
         end: FoldEnd,
         /// Its channel index.
-        channel: usize,
+        channel: ChannelIndex,
     },
     /// Speakers meet an ambisonic set. An ambisonic signal is not speaker feeds: going either way needs
     /// an ambisonic encoder or decoder, which a fold is not.
@@ -65,37 +66,37 @@ pub enum FoldError {
     /// differs. A 2D scale is defined for the horizontal harmonics alone, while the set holds every
     /// channel of its order, so 2D to 3D (or 3D to 2D) has no coefficient for the rest. 2D to the other
     /// 2D scale is not converted either.
-    #[error("no conversion between the {src:?} and {dst:?} normalizations is defined")]
+    #[error("no conversion between the {from:?} and {to:?} normalizations is defined")]
     PlanarNormalization {
         /// The source normalization.
-        src: AmbisonicNormalization,
+        from: AmbisonicNormalization,
         /// The destination normalization.
-        dst: AmbisonicNormalization,
+        to: AmbisonicNormalization,
     },
     /// An unassigned side meets another at a different width. The only rule is a one to one relabelling
-    /// of equal widths; a caller that wants channels by index says so with [`Fold::from_edges`].
-    #[error("cannot fold {src:?} into {dst:?}: unassigned channels only relabel at equal width")]
+    /// of equal widths; a caller that wants channels by index says so with [`Fold::from_routes`].
+    #[error("cannot fold {from:?} into {to:?}: unassigned channels only relabel at equal width")]
     Unassigned {
         /// The source width.
-        src: ChannelCount,
+        from: ChannelCount,
         /// The destination width.
-        dst: ChannelCount,
+        to: ChannelCount,
     },
-    /// An edge names a channel its end does not have.
-    #[error("channel {channel} is not in a {width:?} {end:?}")]
+    /// A route names a channel its end does not have.
+    #[error("channel {} is not in a {width:?} {end:?}", channel.get())]
     NoSuchChannel {
         /// The channel named.
-        channel: usize,
+        channel: ChannelIndex,
         /// The width of the end it was named in.
         width: ChannelCount,
         /// Which end.
         end: FoldEnd,
     },
-    /// An edge's gain is NaN or infinite.
-    #[error("the gain of edge {edge} is not finite")]
+    /// A route's gain is NaN or infinite.
+    #[error("the gain of route {route} is not finite")]
     NotFinite {
-        /// The index of the edge in the list given.
-        edge: usize,
+        /// The index of the route in the list given.
+        route: usize,
     },
     /// [`Fold::then`] where the first fold writes another width than the second reads.
     #[error("a fold of {written:?} channels out cannot be followed by one of {read:?} in")]
@@ -110,11 +111,11 @@ pub enum FoldError {
 /// One connection of a [`Fold`]: destination channel `to` receives source channel `from` times
 /// `gain`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Edge {
+pub struct Route {
     /// The source channel.
-    pub from: usize,
+    pub from: ChannelIndex,
     /// The destination channel.
-    pub to: usize,
+    pub to: ChannelIndex,
     /// The gain: the destination channel gets `gain` times the source channel.
     pub gain: f64,
 }
@@ -161,7 +162,7 @@ type Rows = Vec<Vec<(usize, f64)>>;
 ///   dropped by a guess. An unassigned side against any other at the same width is a relabelling,
 ///   channel `i` to channel `i`; at another width it is [`FoldError::Unassigned`], since a channel that
 ///   names no speaker says nothing about where it goes. A caller that wants channels by index says so
-///   with [`from_edges`](Self::from_edges).
+///   with [`from_routes`](Self::from_routes).
 /// - **Ambisonic** sets are not speaker feeds. One converts into another by harmonic, by the AmbiX and
 ///   Furse-Malham conventions: FuMa channels are reordered to ACN; SN3D, N3D, MaxN and FuMa scales are
 ///   rescaled (N3D is SN3D times `√(2l+1)` for degree `l`; MaxN peaks at one per harmonic; FuMa is MaxN
@@ -171,7 +172,7 @@ type Rows = Vec<Vec<(usize, f64)>>;
 ///   [`FoldError::PlanarNormalization`]. Speakers to ambisonic or back is
 ///   [`FoldError::AmbisonicMismatch`].
 /// - **Not silent.** A source channel the destination has no place for is [`FoldError::Unplaced`]; an
-///   [`Unknown`](Speaker::Unknown) speaker is [`FoldError::Unnamed`] (unless the two maps are
+///   [`Unknown`](Speaker::Unknown) speaker is [`FoldError::UnknownSpeaker`] (unless the two maps are
 ///   identical, which is an identity).
 ///
 /// The matrix is **not normalised**: full scale on every 5.1 channel gives `1 + 2/√2 = 2.414` per
@@ -191,8 +192,8 @@ type Rows = Vec<Vec<(usize, f64)>>;
 /// let input = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]; // one frame of six channels
 /// let mut out = [0.0; 2];
 /// let mut block = Block::new(
-///     Planes::new(&input, fold.src()).unwrap(),
-///     PlanesMut::new(&mut out, fold.dst()).unwrap(),
+///     Planes::new(&input, fold.from()).unwrap(),
+///     PlanesMut::new(&mut out, fold.to()).unwrap(),
 /// )
 /// .unwrap();
 /// fold.process(&mut block).unwrap();
@@ -299,6 +300,11 @@ fn index(of: &[Speaker], speaker: Speaker) -> Option<usize> {
     of.iter().position(|&x| x == speaker)
 }
 
+/// The index of channel `i` of a map, whose width a [`ChannelCount`] bounds.
+fn channel_index(i: usize) -> ChannelIndex {
+    ChannelIndex::new(i).expect("below a ChannelCount, in a ChannelIndex's range")
+}
+
 /// Adds `gain` from `src` to a row, merged with what the row has from `src`.
 fn add(row: &mut Vec<(usize, f64)>, src: usize, gain: f64) {
     match row.iter_mut().find(|(s, _)| *s == src) {
@@ -314,7 +320,7 @@ fn placed(src: &[Speaker], dst: &[Speaker], gains: &Gains) -> Result<Rows, FoldE
     let lone_mono = src == [Speaker::FrontCenter];
     for (i, &speaker) in src.iter().enumerate() {
         let unplaced = FoldError::Unplaced {
-            channel: i,
+            channel: channel_index(i),
             speaker,
         };
         let front = || index(dst, Speaker::FrontLeft).zip(index(dst, Speaker::FrontRight));
@@ -424,7 +430,7 @@ impl<F: Float> Fold<F> {
         dst: &ChannelMap,
         levels: FoldLevels,
     ) -> Result<Self, FoldError> {
-        for (end, map) in [(FoldEnd::Source, src), (FoldEnd::Destination, dst)] {
+        for (end, map) in [(FoldEnd::From, src), (FoldEnd::To, dst)] {
             if map.channels() == ChannelCount::EMPTY {
                 return Err(FoldError::NoChannels { end });
             }
@@ -444,8 +450,8 @@ impl<F: Float> Fold<F> {
                     // An unassigned side relabels at equal width and is refused at any other.
                     if src.channels() != dst.channels() {
                         return Err(FoldError::Unassigned {
-                            src: src.channels(),
-                            dst: dst.channels(),
+                            from: src.channels(),
+                            to: dst.channels(),
                         });
                     }
                     (0..src.channels().count())
@@ -453,13 +459,16 @@ impl<F: Float> Fold<F> {
                         .collect()
                 }
                 (ChannelMap::Speakers(s), ChannelMap::Speakers(d)) => {
-                    for (end, side) in [(FoldEnd::Source, s), (FoldEnd::Destination, d)] {
+                    for (end, side) in [(FoldEnd::From, s), (FoldEnd::To, d)] {
                         let unknown = side
                             .as_slice()
                             .iter()
                             .position(|p| matches!(p, Speaker::Unknown(_)));
                         if let Some(channel) = unknown {
-                            return Err(FoldError::Unnamed { end, channel });
+                            return Err(FoldError::UnknownSpeaker {
+                                end,
+                                channel: channel_index(channel),
+                            });
                         }
                     }
                     if let [_] = d.as_slice() {
@@ -475,16 +484,16 @@ impl<F: Float> Fold<F> {
         Ok(Self::from_rows(src.channels(), rows))
     }
 
-    /// The fold of a list of edges, the one way to place channels by index: destination channel `to`
-    /// is the sum over the edges into it of `gain` times source channel `from`, and a destination
-    /// channel no edge reaches is silent. A destination wider than the source with an edge `(i, i,
-    /// 1)` for each source channel is a zero-filling widening; a list of edges with distinct `from`
-    /// that all have gain 1 is a selection or a routing. Edges into one destination channel from one
+    /// The fold of a list of routes, the one way to place channels by index: destination channel `to`
+    /// is the sum over the routes into it of `gain` times source channel `from`, and a destination
+    /// channel no route reaches is silent. A destination wider than the source with a route `(i, i,
+    /// 1)` for each source channel is a zero-filling widening; a list of routes with distinct `from`
+    /// that all have gain 1 is a selection or a routing. Routes into one destination channel from one
     /// source channel add. Allocates, so build it ahead of real-time use.
     ///
     /// # Errors
     ///
-    /// [`FoldError::NoChannels`] for an end of no channel, [`FoldError::NoSuchChannel`] for an edge at
+    /// [`FoldError::NoChannels`] for an end of no channel, [`FoldError::NoSuchChannel`] for a route at
     /// or past an end's width and [`FoldError::NotFinite`] for a gain that is NaN or infinite.
     ///
     /// # Examples
@@ -492,11 +501,15 @@ impl<F: Float> Fold<F> {
     /// The right channel of a stereo pair, to both sides of a stereo pair:
     ///
     /// ```
-    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-    /// use tutti_dsp_spatial::{Edge, Fold};
+    /// use tutti_buffers::{Block, ChannelCount, ChannelIndex, Planes, PlanesMut};
+    /// use tutti_dsp_spatial::{Route, Fold};
     ///
-    /// let edge = |to| Edge { from: 1, to, gain: 1.0 };
-    /// let fold = Fold::<f32>::from_edges(ChannelCount::STEREO, ChannelCount::STEREO, &[edge(0), edge(1)])
+    /// let route = |to| Route {
+    ///     from: ChannelIndex::new(1).unwrap(),
+    ///     to: ChannelIndex::new(to).unwrap(),
+    ///     gain: 1.0,
+    /// };
+    /// let fold = Fold::<f32>::from_routes(ChannelCount::STEREO, ChannelCount::STEREO, &[route(0), route(1)])
     ///     .unwrap();
     /// let input = [0.25, 0.75]; // one frame of two channels
     /// let mut out = [0.0; 2];
@@ -508,36 +521,37 @@ impl<F: Float> Fold<F> {
     /// fold.process(&mut block).unwrap();
     /// assert_eq!(out, [0.75, 0.75]);
     /// ```
-    pub fn from_edges(
+    pub fn from_routes(
         src: ChannelCount,
         dst: ChannelCount,
-        edges: &[Edge],
+        routes: &[Route],
     ) -> Result<Self, FoldError> {
-        for (end, width) in [(FoldEnd::Source, src), (FoldEnd::Destination, dst)] {
+        for (end, width) in [(FoldEnd::From, src), (FoldEnd::To, dst)] {
             if width == ChannelCount::EMPTY {
                 return Err(FoldError::NoChannels { end });
             }
         }
         let mut rows: Rows = alloc::vec![Vec::new(); dst.count()];
-        for (n, edge) in edges.iter().enumerate() {
-            if edge.from >= src.count() {
+        for (n, route) in routes.iter().enumerate() {
+            let (from, to) = (route.from.get(), route.to.get());
+            if from >= src.count() {
                 return Err(FoldError::NoSuchChannel {
-                    channel: edge.from,
+                    channel: route.from,
                     width: src,
-                    end: FoldEnd::Source,
+                    end: FoldEnd::From,
                 });
             }
-            if edge.to >= dst.count() {
+            if to >= dst.count() {
                 return Err(FoldError::NoSuchChannel {
-                    channel: edge.to,
+                    channel: route.to,
                     width: dst,
-                    end: FoldEnd::Destination,
+                    end: FoldEnd::To,
                 });
             }
-            if !edge.gain.is_finite() {
-                return Err(FoldError::NotFinite { edge: n });
+            if !route.gain.is_finite() {
+                return Err(FoldError::NotFinite { route: n });
             }
-            add(&mut rows[edge.to], edge.from, edge.gain);
+            add(&mut rows[to], from, route.gain);
         }
         Ok(Self::from_rows(src, rows))
     }
@@ -562,13 +576,13 @@ impl<F: Float> Fold<F> {
 
     /// The source width this fold reads.
     #[must_use]
-    pub fn src(&self) -> ChannelCount {
+    pub fn from(&self) -> ChannelCount {
         self.src
     }
 
     /// The destination width this fold writes.
     #[must_use]
-    pub fn dst(&self) -> ChannelCount {
+    pub fn to(&self) -> ChannelCount {
         ChannelCount::clamped(self.rows.len())
     }
 
@@ -587,7 +601,7 @@ impl<F: Float> Fold<F> {
     /// The `(source channel, gain)` pairs destination channel `dst` is the weighted sum of:
     /// `out[dst] = Σ gain · src[channel]`, in ascending source channel, one pair per source channel (a
     /// channel the fold reaches by two paths has them added). A source channel that does not feed `dst`
-    /// (the LFE a stereo destination drops, a channel an edge list left out) is absent, and a silent
+    /// (the LFE a stereo destination drops, a channel a route list left out) is absent, and a silent
     /// destination channel has no pairs. `None` for a channel past the destination's width.
     ///
     /// The fold as a matrix, for a caller that wants each coefficient. It is the same fold exactly:
@@ -596,7 +610,7 @@ impl<F: Float> Fold<F> {
     /// # Examples
     ///
     /// ```
-    /// use tutti_buffers::{ChannelMap, SoundSystem};
+    /// use tutti_buffers::{ChannelIndex, ChannelMap, SoundSystem};
     /// use tutti_dsp_spatial::Fold;
     ///
     /// let fold = Fold::<f64>::between(&ChannelMap::from(SoundSystem::Surround51), &ChannelMap::STEREO)
@@ -604,15 +618,19 @@ impl<F: Float> Fold<F> {
     /// // Left: the front left, the centre at -3 dB, the left surround at -3 dB; the LFE (channel 3) is
     /// // dropped.
     /// let m = core::f64::consts::FRAC_1_SQRT_2;
+    /// let ch = |n| ChannelIndex::new(n).unwrap();
     /// assert_eq!(
-    ///     fold.contributions(0).unwrap().collect::<Vec<_>>(),
-    ///     [(0, 1.0), (2, m), (4, m)]
+    ///     fold.contributions(ch(0)).unwrap().collect::<Vec<_>>(),
+    ///     [(ch(0), 1.0), (ch(2), m), (ch(4), m)]
     /// );
     /// ```
-    pub fn contributions(&self, dst: usize) -> Option<impl Iterator<Item = (usize, F)> + '_> {
+    pub fn contributions(
+        &self,
+        dst: ChannelIndex,
+    ) -> Option<impl Iterator<Item = (ChannelIndex, F)> + '_> {
         self.rows
-            .get(dst)
-            .map(|row| row.iter().map(|&(s, g)| (usize::from(s), g)))
+            .get(dst.get())
+            .map(|row| row.iter().map(|&(s, g)| (channel_index(usize::from(s)), g)))
     }
 
     /// The fold that does `self` and then `next`: its coefficients are the matrix product,
@@ -628,9 +646,9 @@ impl<F: Float> Fold<F> {
     ///
     /// [`FoldError::NotChained`] when `next` does not read as many channels as `self` writes.
     pub fn then(&self, next: &Self) -> Result<Self, FoldError> {
-        if self.dst() != next.src {
+        if self.to() != next.src {
             return Err(FoldError::NotChained {
-                written: self.dst(),
+                written: self.to(),
                 read: next.src,
             });
         }
@@ -669,10 +687,10 @@ impl<F: Float> Fold<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not [`src`](Self::src) wide or its output not
-    /// [`dst`](Self::dst) wide. Nothing is written then.
+    /// [`BlockMismatch`] when the block's input is not [`from`](Self::from) wide or its output not
+    /// [`to`](Self::to) wide. Nothing is written then.
     pub fn process(&self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
-        block.check_channels(self.src, self.dst())?;
+        block.check_channels(self.src, self.to())?;
         let (input, mut output) = block.split();
         for (j, row) in self.rows.iter().enumerate() {
             let out = output.plane_mut(j);

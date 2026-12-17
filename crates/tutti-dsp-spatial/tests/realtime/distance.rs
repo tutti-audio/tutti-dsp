@@ -10,7 +10,7 @@ const FRAMES: usize = 64;
 #[test]
 fn a_distance_runs_without_allocating() {
     let design = DistanceDesign {
-        absorption: Some(Hz::new(8_000.0)),
+        air_cutoff: Some(Hz::new(8_000.0)),
         ..DistanceDesign::new(Metres::new(100.0).unwrap())
     };
     let mut distance =

@@ -14,7 +14,7 @@ use tutti_units::Amplitude;
 /// # Examples
 ///
 /// ```
-/// use tutti_buffers::{ChannelMap, SoundSystem};
+/// use tutti_buffers::{ChannelIndex, ChannelMap, SoundSystem};
 /// use tutti_dsp_spatial::{Fold, FoldLevels};
 /// use tutti_units::Amplitude;
 ///
@@ -29,7 +29,8 @@ use tutti_units::Amplitude;
 /// )
 /// .unwrap();
 /// // The left output takes the centre (channel 2) at 0.5.
-/// assert_eq!(fold.contributions(0).unwrap().nth(1), Some((2, 0.5)));
+/// let ch = |n| ChannelIndex::new(n).unwrap();
+/// assert_eq!(fold.contributions(ch(0)).unwrap().nth(1), Some((ch(2), 0.5)));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FoldLevels {

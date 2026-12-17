@@ -19,7 +19,7 @@ fn at(azimuth: f64) -> Direction {
 fn the_ambisonic_coders_run_without_allocating() {
     let order = AmbisonicOrder::new(3).unwrap();
     let format = AmbisonicFormat::ambix(order);
-    let layout = SpeakerLayout::of_system(SoundSystem::Surround714).unwrap();
+    let layout = SpeakerLayout::try_from(SoundSystem::Surround714).unwrap();
     let mut encoder = AmbisonicEncoder::new(format, at(0.0), Samples::new(32)).unwrap();
     let mut rotator = AmbisonicRotator::new(
         Rotation::new(order, at(0.0), ArcDegrees::new(0.0)).unwrap(),

@@ -182,7 +182,7 @@ fn the_default_slew_holds_the_pitch_bend_to_one_plus_the_slew() {
 #[test]
 fn a_moving_distance_renders_the_same_bits_for_any_cut() {
     let design = DistanceDesign {
-        absorption: Some(Hz::new(8000.0)),
+        air_cutoff: Some(Hz::new(8000.0)),
         ..DistanceDesign::new(metres(100.0))
     };
     let input = noise(6000, 11);
@@ -205,7 +205,7 @@ fn air_absorption_is_a_one_pole_whose_cutoff_falls_with_the_distance() {
     for reference in [1.0, 2.0] {
         let design = DistanceDesign {
             reference: ReferenceDistance::new(reference).unwrap(),
-            absorption: Some(Hz::new(8575.0)),
+            air_cutoff: Some(Hz::new(8575.0)),
             ..DistanceDesign::new(metres(100.0))
         };
         // 1200 whole frames of delay, so the read is exact and the figures are the one-pole's alone.
@@ -234,7 +234,7 @@ fn air_absorption_is_a_one_pole_whose_cutoff_falls_with_the_distance() {
 #[test]
 fn the_air_leaves_dc_at_the_inverse_distance_level() {
     let design = DistanceDesign {
-        absorption: Some(Hz::new(4000.0)),
+        air_cutoff: Some(Hz::new(4000.0)),
         ..DistanceDesign::new(metres(100.0))
     };
     let mut distance = at_rest(&design, 12.0);
@@ -246,7 +246,7 @@ fn the_air_leaves_dc_at_the_inverse_distance_level() {
 #[test]
 fn the_tail_covers_the_ring_out() {
     let design = DistanceDesign {
-        absorption: Some(Hz::new(3000.0)),
+        air_cutoff: Some(Hz::new(3000.0)),
         ..DistanceDesign::new(metres(100.0))
     };
     for (what, input) in tail_stimuli(500) {
@@ -284,7 +284,7 @@ fn the_tail_grows_with_the_distance() {
     let design = DistanceDesign::new(metres(100.0));
     let distance = build(&design);
     let tail = |r| distance.tail_at(metres(r)).samples().unwrap().get();
-    // No absorption: the delay and the two frames of a linear read.
+    // No air_cutoff: the delay and the two frames of a linear read.
     assert_eq!(tail(whole(480)), 480 + SPREAD);
     assert!(tail(40.0) > tail(3.0));
 }
@@ -293,9 +293,9 @@ fn the_tail_grows_with_the_distance() {
 /// fresh source does. Without the air it is passed on; the air's one-pole keeps its last finite value.
 #[test]
 fn a_nan_is_dropped_with_the_block_that_wrote_it() {
-    for absorption in [None, Some(Hz::new(5000.0))] {
+    for air_cutoff in [None, Some(Hz::new(5000.0))] {
         let design = DistanceDesign {
-            absorption,
+            air_cutoff,
             ..DistanceDesign::new(metres(50.0))
         };
         let mut distance = at_rest(&design, 0.5);
@@ -303,7 +303,7 @@ fn a_nan_is_dropped_with_the_block_that_wrote_it() {
         let mut bad = vec![0.25; 256];
         bad[10] = f64::NAN;
         let out = run(&mut distance, &bad, 256);
-        assert_eq!(out.iter().any(|y| y.is_nan()), absorption.is_none());
+        assert_eq!(out.iter().any(|y| y.is_nan()), air_cutoff.is_none());
         let silence = vec![0.0; 512];
         assert_eq!(
             run(&mut distance, &silence, 512),
@@ -407,7 +407,7 @@ fn a_farthest_distance_longer_than_the_longest_line_is_refused() {
 #[test]
 fn the_tail_while_moving_is_the_one_of_the_distance_it_moves_from() {
     let design = DistanceDesign {
-        absorption: Some(Hz::new(3000.0)),
+        air_cutoff: Some(Hz::new(3000.0)),
         ..DistanceDesign::new(metres(100.0))
     };
     let mut distance = at_rest(&design, 40.0);

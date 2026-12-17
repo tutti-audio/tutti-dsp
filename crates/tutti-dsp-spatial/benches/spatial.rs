@@ -74,12 +74,12 @@ fn stereo(c: &mut Criterion) {
             );
         });
     });
-    for (name, absorption) in [
+    for (name, air_cutoff) in [
         ("distance", None),
         ("distance_with_air", Some(Hz::new(8_000.0))),
     ] {
         let design = DistanceDesign {
-            absorption,
+            air_cutoff,
             ..DistanceDesign::new(Metres::new(100.0).unwrap())
         };
         let mut distance = Distance::<f32>::new(stereo, RATE, &design).unwrap();
@@ -142,7 +142,7 @@ fn ambisonic(c: &mut Criterion) {
             );
         });
     });
-    let layout = SpeakerLayout::of_system(SoundSystem::Surround714).unwrap();
+    let layout = SpeakerLayout::try_from(SoundSystem::Surround714).unwrap();
     let speakers = ChannelCount::clamped(layout.len());
     let decoder = AmbisonicDecoder::sampling(format, &layout).unwrap();
     group.bench_function("decoder_to_7_1_4", |b| {
@@ -186,7 +186,7 @@ fn binaural(c: &mut Criterion) {
         })
         .collect();
     let set = Arc::new(HrtfSet::<f32>::new(&measurements, RATE, RATE, Samples::new(64)).unwrap());
-    let mut renderer = HrtfBinaural::new(&set, at(10.0), Samples::new(240)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(10.0), Samples::new(240)).unwrap();
     let (input, mut output) = (signal(1), vec![0.0f32; 2 * FRAMES]);
     let mut azimuth = 0.0;
     c.bench_function("hrtf_binaural_512_frames_256_taps_moving", |b| {

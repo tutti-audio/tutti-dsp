@@ -119,7 +119,7 @@ pub(super) fn rows(src: AmbisonicFormat, dst: AmbisonicFormat) -> Result<Rows, F
     } else {
         match (Scale::of(from), Scale::of(to)) {
             (Some(f), Some(t)) => Some((f, t)),
-            _ => return Err(FoldError::PlanarNormalization { src: from, dst: to }),
+            _ => return Err(FoldError::PlanarNormalization { from, to }),
         }
     };
     let src_width = src.channels().count();

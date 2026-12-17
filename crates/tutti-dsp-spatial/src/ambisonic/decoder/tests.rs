@@ -89,14 +89,12 @@ fn feeds(decoder: &AmbisonicDecoder, source: Direction) -> Vec<f64> {
     let encoded = render(ChannelCount::MONO, f.channels(), &[1.0; 4], 4, |_, b| {
         encoder.process(b).unwrap()
     });
-    let decoded = render(
-        f.channels(),
-        ChannelCount::clamped(decoder.speakers()),
-        &encoded,
-        4,
-        |_, b| decoder.process(b).unwrap(),
-    );
-    (0..decoder.speakers()).map(|s| decoded[s * 4]).collect()
+    let decoded = render(f.channels(), decoder.speakers(), &encoded, 4, |_, b| {
+        decoder.process(b).unwrap()
+    });
+    (0..decoder.speakers().count())
+        .map(|s| decoded[s * 4])
+        .collect()
 }
 
 /// A plane wave decodes to `g_s = (1 / L) Σ (2n + 1) P_n(cos γ_s)`, the Legendre sum of the angle
@@ -265,7 +263,7 @@ fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
     }
 
     // A standard layout with height and nothing below: closed by one speaker, under the listener.
-    let surround = SpeakerLayout::of_system(SoundSystem::Surround514).unwrap();
+    let surround = SpeakerLayout::try_from(SoundSystem::Surround514).unwrap();
     let added = imaginary(&surround, &probes);
     assert_eq!(added.len(), 1);
     assert!(unit_vector(added[0])[2] < -0.99, "{added:?}");
@@ -355,7 +353,7 @@ fn the_rows_of_an_open_layout_are_the_virtual_decode_panned_with_the_imaginary_g
     let all: Vec<Direction> = real.directions().iter().copied().chain([nadir]).collect();
     let augmented = SpeakerLayout::new(&all).unwrap();
     let decoder = AmbisonicDecoder::allrad(format(3), &real).unwrap();
-    assert_eq!(decoder.speakers(), real.len());
+    assert_eq!(decoder.speakers(), ChannelCount::clamped(real.len()));
     for (s, _) in real.directions().iter().enumerate() {
         for c in 0..16 {
             let n = f64::from(degree_of(c));
@@ -428,7 +426,7 @@ fn an_open_layout_decodes_a_covered_source_in_place_and_drops_what_has_no_speake
 fn a_stereo_pair_decodes_symmetrically_with_the_imaginary_speakers_dropped() {
     let stereo = SpeakerLayout::new(&[at(30.0, 0.0), at(-30.0, 0.0)]).unwrap();
     let decoder = AmbisonicDecoder::allrad(format(1), &stereo).unwrap();
-    assert_eq!(decoder.speakers(), 2);
+    assert_eq!(decoder.speakers(), ChannelCount::STEREO);
     // ACN order 1: W, Y, Z, X. Mirroring across the front axis flips Y.
     for (c, sign) in [(0, 1.0), (1, -1.0), (2, 1.0), (3, 1.0)] {
         assert!(

@@ -58,7 +58,7 @@ pub enum DistanceError {
     #[error("the slew must be finite and above zero, not {0}")]
     Slew(f64),
     /// A farthest distance whose delay does not fit the longest line: the line holds `capacity`
-    /// frames and `max` is `frames` frames of delay at the speed and rate given.
+    /// frames and `max_distance` is `frames` frames of delay at the speed and rate given.
     #[error(
         "a farthest distance of {frames} frames of delay is more than the {capacity} a line holds"
     )]
@@ -79,7 +79,7 @@ pub enum DistanceError {
 /// use tutti_units::{Hz, Metres};
 ///
 /// let design = DistanceDesign {
-///     absorption: Some(Hz::new(16_000.0)),
+///     air_cutoff: Some(Hz::new(16_000.0)),
 ///     ..DistanceDesign::new(Metres::new(100.0).unwrap())
 /// };
 /// assert_eq!(design.reference.get(), 1.0);
@@ -87,14 +87,14 @@ pub enum DistanceError {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DistanceDesign {
     /// The farthest distance; it sizes the delay line, and a farther source is heard at this one.
-    pub max: Metres,
+    pub max_distance: Metres,
     /// The distance at which the level is 1. A nearer source is not louder than the reference.
     pub reference: ReferenceDistance,
     /// The speed of the wave: its delay is the distance over this.
     pub speed: Speed,
     /// The cutoff of the air's low-pass at the reference distance, which falls in proportion as the
-    /// level does, or `None` for no absorption.
-    pub absorption: Option<Hz>,
+    /// level does, or `None` for no air absorption.
+    pub air_cutoff: Option<Hz>,
     /// The fewest frames a new distance takes to be reached. A distance sent once a block moves in a
     /// straight line when this is the block's length or more.
     pub glide: Samples,
@@ -106,25 +106,25 @@ pub struct DistanceDesign {
 }
 
 impl DistanceDesign {
-    /// A distance of up to `max`, a reference of 1 m, the speed of sound in air at 20 degrees
-    /// Celsius, no absorption, a glide of 64 frames and the slew [`DELAY_SLEW`].
+    /// A distance of up to `max_distance`, a reference of 1 m, the speed of sound in air at 20 degrees
+    /// Celsius, no air cutoff, a glide of 64 frames and the slew [`DELAY_SLEW`].
     #[must_use]
-    pub fn new(max: Metres) -> Self {
+    pub fn new(max_distance: Metres) -> Self {
         Self {
-            max,
+            max_distance,
             reference: ReferenceDistance::DEFAULT,
             speed: Speed::SOUND_IN_AIR_20C,
-            absorption: None,
+            air_cutoff: None,
             glide: Samples::new(64),
             slew: DELAY_SLEW,
         }
     }
 }
 
-/// The cutoff of the air at distance `r` metres for the cutoff `absorption` at `reference` metres:
+/// The cutoff of the air at distance `r` metres for the cutoff `air_cutoff` at `reference` metres:
 /// `fc_ref r_ref / max(r, r_ref)`, limited to Nyquist.
-fn air_cutoff(absorption: Option<Hz>, reference: f64, rate: SampleRate, r: f64) -> Option<Hz> {
-    absorption.map(|at_reference| {
+fn air_cutoff_at(air_cutoff: Option<Hz>, reference: f64, rate: SampleRate, r: f64) -> Option<Hz> {
+    air_cutoff.map(|at_reference| {
         let near = r.max(reference);
         Hz::new((at_reference.get() * reference / near).min(rate.get() / 2.0))
     })
@@ -198,10 +198,10 @@ pub struct Distance<F> {
     rate: SampleRate,
     speed: f64,
     reference: f64,
-    absorption: Option<Hz>,
+    air_cutoff: Option<Hz>,
     glide: Samples,
     slew: f64,
-    max: f64,
+    max_distance: f64,
     lines: Box<[DelayLine<F>]>,
     air: Box<[OnePoleState<F>]>,
     /// The distance in metres.
@@ -209,7 +209,7 @@ pub struct Distance<F> {
 }
 
 impl<F: Float> Distance<F> {
-    /// A silent source of `width` channels at the reference distance, at `rate`. Allocates.
+    /// A silent source of `width` channels at the reference distance, at `sample_rate`. Allocates.
     ///
     /// # Errors
     ///
@@ -218,14 +218,15 @@ impl<F: Float> Distance<F> {
     /// delay line ([`MAX_CAPACITY`]: about 120 km of sound in air at 48 kHz).
     pub fn new(
         width: ChannelCount,
-        rate: SampleRate,
+        sample_rate: SampleRate,
         design: &DistanceDesign,
     ) -> Result<Self, DistanceError> {
         if !(design.slew.is_finite() && design.slew > 0.0) {
             return Err(DistanceError::Slew(design.slew));
         }
         let speed = design.speed.get();
-        let frames = <f64 as Real>::ceil(design.max.get() / speed * rate.get()) as usize;
+        let frames =
+            <f64 as Real>::ceil(design.max_distance.get() / speed * sample_rate.get()) as usize;
         let needed = frames.saturating_add(1);
         if needed > MAX_CAPACITY.get() {
             return Err(DistanceError::TooLong {
@@ -235,16 +236,16 @@ impl<F: Float> Distance<F> {
         }
         let line = DelayLine::new(Samples::new(needed));
         Ok(Self {
-            rate,
+            rate: sample_rate,
             speed,
             reference: design.reference.get(),
-            absorption: design.absorption,
+            air_cutoff: design.air_cutoff,
             glide: design.glide,
             slew: design.slew,
-            max: design.max.get(),
+            max_distance: design.max_distance.get(),
             lines: (0..width.count()).map(|_| line.clone()).collect(),
             air: (0..width.count()).map(|_| OnePoleState::ZERO).collect(),
-            distance: Ramp::new(design.reference.get().min(design.max.get())),
+            distance: Ramp::new(design.reference.get().min(design.max_distance.get())),
         })
     }
 
@@ -258,7 +259,7 @@ impl<F: Float> Distance<F> {
     /// the design's glide or in the frames that keep the delay at its slew, whichever is longer; a
     /// target equal to the one already set leaves the ramp as it is. No allocation.
     pub fn retarget(&mut self, distance: Metres) {
-        let to = distance.get().min(self.max);
+        let to = distance.get().min(self.max_distance);
         let frames = (to - self.distance.now()).abs() / self.speed * self.rate.get();
         // `as` saturates, so a distance that cannot be reached in a `usize` of frames is the longest.
         let by_slew = <f64 as Real>::ceil(frames / self.slew) as usize;
@@ -298,7 +299,7 @@ impl<F: Float> Distance<F> {
     /// answers for it.
     #[must_use]
     pub fn tail_at(&self, distance: Metres) -> Tail {
-        let r = distance.get().min(self.max);
+        let r = distance.get().min(self.max_distance);
         let delay = <f64 as Real>::ceil(r / self.speed * self.rate.get()) as usize;
         let air = self.cutoff(r).map_or(0, |cutoff| {
             let pole = OnePole::<f64>::from_cutoff(cutoff, self.rate);
@@ -312,7 +313,7 @@ impl<F: Float> Distance<F> {
     /// The cutoff of the air at distance `r` metres, if there is absorption: `fc_ref r_ref / max(r,
     /// r_ref)`, held to Nyquist.
     fn cutoff(&self, r: f64) -> Option<Hz> {
-        air_cutoff(self.absorption, self.reference, self.rate, r)
+        air_cutoff_at(self.air_cutoff, self.reference, self.rate, r)
     }
 
     /// Runs channel `c` of the block's input through its line into channel `c` of its output: frame
@@ -327,8 +328,8 @@ impl<F: Float> Distance<F> {
         let width = self.width();
         block.check_channels(width, width)?;
         let ramp = self.distance.block(block.frames());
-        let (absorption, reference, rate, speed) =
-            (self.absorption, self.reference, self.rate, self.speed);
+        let (air_cutoff, reference, rate, speed) =
+            (self.air_cutoff, self.reference, self.rate, self.speed);
         let (input, mut output) = block.split();
         for (c, (line, air)) in self.lines.iter_mut().zip(&mut self.air).enumerate() {
             let (x, y) = (input.plane(c), output.plane_mut(c));
@@ -339,7 +340,7 @@ impl<F: Float> Distance<F> {
                 let near = r.max(reference);
                 let mut out =
                     line.read(delay, InterpolationMode::Linear) * F::from_design(reference / near);
-                if let Some(cutoff) = air_cutoff(absorption, reference, rate, r) {
+                if let Some(cutoff) = air_cutoff_at(air_cutoff, reference, rate, r) {
                     out = OnePole::<F>::from_cutoff(cutoff, rate).step(air, out);
                 }
                 *y = out;
