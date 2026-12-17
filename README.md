@@ -2,7 +2,13 @@
 
 Signal-processing building blocks for audio in Rust, in small crates that each do one thing. They work over the views of [tutti-buffers](https://github.com/tutti-audio/tutti-buffers) (time) and `tutti-spectrum` (frequency, in the same repository) and the units of [tutti-units](https://github.com/tutti-audio/tutti-units), and are `no_std` (with `alloc`) unless a crate says otherwise.
 
-This repository holds algorithms only. The views of audio data, in time and in frequency, are in the tutti-buffers repository.
+## Scope
+
+This repository holds pure DSP algorithms over buffer views, organised by textbook chapter: windows, filters, delay lines, dynamics, reverb, spatial audio, synthesis and the rest. Its lowest crates depend only on tutti-units. A helper shared beyond one family (a ramp, an interpolation kernel) is its own small crate, and any crate takes just that one.
+
+It does not hold the views or the units. Buffers, channel layouts and spectra are in [tutti-buffers](https://github.com/tutti-audio/tutti-buffers); quantities, ranges and conversions are in [tutti-units](https://github.com/tutti-audio/tutti-units); real-time primitives are in [tutti-rt](https://github.com/tutti-audio/tutti-rt). It has no graph, node, session or MIDI code: those sit above it.
+
+In the stack, these crates depend on tutti-units (with `tutti-music` and `tutti-curve`) and tutti-buffers (with `tutti-spectrum`); the graph and the application are built on them.
 
 ## Crates
 
