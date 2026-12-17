@@ -1,0 +1,35 @@
+[package]
+name = "tutti-dsp-tonal"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Tonal analysis: chroma (the harmonic pitch class profile), the key of a chroma and the chords of a chromagram, as tutti-music keys and chords"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "chroma", "key", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `Cents`, `Db`, `Amplitude`, `Normalized` and `Real`, the quantities and the float of the readings.
+tutti-units.workspace = true
+# `Key`, `Mode`, `Chord`, `PitchClass` and `PitchClassSet`, the vocabulary the readings are given in.
+tutti-music.workspace = true
+# `Spectrum`, `Grid` and the `PitchClass` axis: the typed frames chroma is written to and read from.
+tutti-spectrum.workspace = true
+# `parabolic_peak` and `local_maxima` of the chroma, and `viterbi` of the chord smoothing.
+tutti-dsp-analysis.workspace = true
+# `log2`, `atan2`, `exp` and `ln`, pure Rust so a result does not depend on the platform's C math library.
+libm.workspace = true
+# The `Error` derive of the error types, with core's `Error`.
+thiserror.workspace = true
+
+[dev-dependencies]
+# The real FFT of the sine spectra the chroma tests read.
+realfft.workspace = true
+# The allocation gate of the per-frame readings: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true

@@ -1,0 +1,40 @@
+# tutti-dsp-tonal
+
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
+
+Tonal analysis of audio: chroma (the harmonic pitch class profile of Gomez, 2006: the spectral peaks of a magnitude frame folded into the twelve pitch classes, with their subharmonics and an estimate of the tuning). The readings are `tutti-music` values (`PitchClass`, `Key`, `Chord`), and a chroma frame is a `tutti-spectrum` `Spectrum` on the pitch-class axis, whose twelve columns the type enforces.
+
+```rust
+use tutti_dsp_tonal::{ChromaConfig, ChromaFolder};
+use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
+use tutti_units::{Cents, Hz};
+
+let mut config = ChromaConfig::default();
+config.harmonics = 1;
+let folder = ChromaFolder::new(config, ColumnCount::<Bin>::new(1024), Hz::new(10.0)).unwrap();
+
+let mut magnitudes = [0.0f64; 1024];
+magnitudes[44] = 0.5; // 440 Hz
+let mut chroma = [0.0f64; 12];
+folder
+    .fold(
+        Spectrum::new(&magnitudes),
+        Cents::new(0.0),
+        SpectrumMut::<f64, PitchClass>::of_classes(&mut chroma),
+    )
+    .unwrap();
+assert_eq!(chroma[9], 1.0); // A
+```
+
+The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-dsp-analysis`](https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-analysis), [`tutti-units`](https://github.com/tutti-audio/tutti-units) (with `tutti-music`), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `libm` and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+
+## Minimum Rust version
+
+Requires Rust 1.100 or later. The minimum is raised only in a minor release.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this crate by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

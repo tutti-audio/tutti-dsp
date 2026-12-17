@@ -1136,6 +1136,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-tonal"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "libm",
+ "realfft",
+ "thiserror",
+ "tutti-dsp-analysis",
+ "tutti-music",
+ "tutti-spectrum",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-waveguide"
 version = "0.1.0"
 dependencies = [
