@@ -215,7 +215,7 @@ fn section<F: Real>(mode: &Mode, f_ratio: f64, t_ratio: f64, rate: SampleRate) -
         return silent;
     }
     // 60 dB is an amplitude of 1/1000: the time constant is T60 / ln 1000. A mode so slow that the
-    // radius rounds to 1 is held just under it.
+    // radius rounds to 1 is kept just under it.
     let radius = <f64 as Real>::exp(-<f64 as Real>::ln(1_000.0) / (t60 * rate.get()))
         .min(1.0 - f64::EPSILON);
     // A frequency that is not above 0 Hz and below the Nyquist frequency has no design.

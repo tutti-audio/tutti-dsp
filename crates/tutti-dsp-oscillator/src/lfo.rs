@@ -53,7 +53,7 @@ pub enum LfoWave {
     Sawtooth,
     /// `1 - 2 p`: [`Sawtooth`](Self::Sawtooth) reversed, a falling ramp from 1 to -1.
     SawtoothDown,
-    /// Sample and hold: a random value in `-1..1` that is held for each cycle and jumps to a new one
+    /// Sample and hold: a random value in `-1..1` that stays constant for each cycle and jumps to a new one
     /// at the start of the next. The value of cycle `n` is a hash of `n` and `seed`, as the
     /// module docs say; the same seed gives the same sequence. It starts at the value of cycle 0.
     SampleAndHold {
