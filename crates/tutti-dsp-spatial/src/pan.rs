@@ -13,10 +13,13 @@ use tutti_units::{Pan, Real};
 /// | [`Linear`](Self::Linear) | `(1 - p) / 2` | `(1 + p) / 2` | amplitude: `left + right = 1` |
 /// | [`SquareRoot`](Self::SquareRoot) | `sqrt((1 - p) / 2)` | `sqrt((1 + p) / 2)` | power: `left² + right² = 1` |
 /// | [`Sine`](Self::Sine) | `cos(π (1 + p) / 4)` | `sin(π (1 + p) / 4)` | power: `left² + right² = 1` |
+/// | [`Compromise`](Self::Compromise) | `sqrt(cos(π (1 + p) / 4) (1 - p) / 2)` | `sqrt(sin(π (1 + p) / 4) (1 + p) / 2)` | neither: the geometric mean of the two above |
 ///
 /// A law that holds the amplitude constant puts the centre 6 dB down on each side, which is the level
-/// of two coherent signals summing in the air; a law that holds the power constant puts it 3 dB down,
-/// which is the level of two uncorrelated ones. The hard ends are `(1, 0)` and `(0, 1)` in every law.
+/// of two coherent signals summing in the air (`Linear` is the "-6 dB" pan law of a mixer); a law that
+/// holds the power constant puts it 3 dB down, which is the level of two uncorrelated ones. A mixer's
+/// "-4.5 dB" law is the compromise between the two. The hard ends are `(1, 0)` and `(0, 1)` in every
+/// law.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PanLaw {
@@ -28,15 +31,22 @@ pub enum PanLaw {
     /// Constant power by a quarter turn of sine and cosine, the MIDI Default Pan Formula (RP-036, the
     /// MIDI Recommended Practice for the default pan law): the centre is `cos(π/4)` on each side.
     Sine,
+    /// The compromise between constant power and constant amplitude that mixers call the "-4.5 dB"
+    /// law: each gain is the geometric mean of [`Sine`](Self::Sine)'s and [`Linear`](Self::Linear)'s,
+    /// so the centre is `2^(-3/4)` on each side, 4.515 dB down: half way in decibels between the -3.01
+    /// dB of the power laws and the -6.02 dB of `Linear`. It holds neither the power nor the
+    /// amplitude constant: at the centre the squares of the gains sum to 0.71, 1.5 dB under the power
+    /// laws, and the gains themselves to 1.19.
+    Compromise,
 }
 
 impl PanLaw {
-    /// Whether the squares of the two gains sum to 1 at every position (constant power), as opposed
-    /// to their sum (constant amplitude).
+    /// Whether the squares of the two gains sum to 1 at every position (constant power). `Linear`
+    /// holds their sum constant instead, and [`Compromise`](Self::Compromise) neither.
     #[must_use]
     pub const fn is_constant_power(self) -> bool {
         match self {
-            Self::Linear => false,
+            Self::Linear | Self::Compromise => false,
             Self::SquareRoot | Self::Sine => true,
         }
     }
@@ -65,18 +75,24 @@ pub fn pan_gains<F: Real>(pan: Pan, law: PanLaw) -> (F, F) {
     let p = F::from_unit(pan);
     let half = F::lit(0.5);
     let (left, right) = ((F::ONE - p) * half, (F::ONE + p) * half);
+    // The quarter turn, with the hard ends exact: `cos` of a quarter turn is not quite 0.
+    let quarter_turn = || {
+        if pan == Pan::LEFT {
+            (F::ONE, F::ZERO)
+        } else if pan == Pan::RIGHT {
+            (F::ZERO, F::ONE)
+        } else {
+            let angle = F::PI * F::lit(0.5) * right;
+            (angle.cos(), angle.sin())
+        }
+    };
     match law {
         PanLaw::Linear => (left, right),
         PanLaw::SquareRoot => (left.sqrt(), right.sqrt()),
-        PanLaw::Sine => {
-            if pan == Pan::LEFT {
-                (F::ONE, F::ZERO)
-            } else if pan == Pan::RIGHT {
-                (F::ZERO, F::ONE)
-            } else {
-                let angle = F::PI * F::lit(0.5) * right;
-                (angle.cos(), angle.sin())
-            }
+        PanLaw::Sine => quarter_turn(),
+        PanLaw::Compromise => {
+            let (cos, sin) = quarter_turn();
+            ((cos * left).sqrt(), (sin * right).sqrt())
         }
     }
 }

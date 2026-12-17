@@ -5,7 +5,8 @@
 //! - [`balance_gains_in`] is a mixer strip's balance, the far side falling to silence.
 //! - [`PanLaw`] and [`pan_gains`] place a mono source between two speakers: constant amplitude
 //!   ([`Linear`](PanLaw::Linear)) or constant power ([`SquareRoot`](PanLaw::SquareRoot),
-//!   [`Sine`](PanLaw::Sine)).
+//!   [`Sine`](PanLaw::Sine)), or the compromise between them ([`Compromise`](PanLaw::Compromise), the
+//!   "-4.5 dB" law).
 //! - [`MidSide`] codes a left/right pair as mid and side, and [`StereoWidening`] scales the side.
 //!   [`Polarity`] inverts channels.
 //! - [`Distance`] simulates a source at a changing distance: it delays the input by the travel time,

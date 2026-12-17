@@ -57,7 +57,12 @@ fn the_centre_is_six_decibels_down_under_the_amplitude_law_and_three_under_the_p
 /// Every law puts the whole source on the speaker at an end, exactly, and mirrors about the centre.
 #[test]
 fn the_ends_are_exact_and_the_laws_mirror() {
-    for law in [PanLaw::Linear, PanLaw::SquareRoot, PanLaw::Sine] {
+    for law in [
+        PanLaw::Linear,
+        PanLaw::SquareRoot,
+        PanLaw::Sine,
+        PanLaw::Compromise,
+    ] {
         assert_eq!(pan_gains::<f64>(Pan::LEFT, law), (1.0, 0.0), "{law:?}");
         assert_eq!(pan_gains::<f64>(Pan::RIGHT, law), (0.0, 1.0), "{law:?}");
         for p in POSITIONS {
@@ -122,4 +127,48 @@ fn a_balance_keeps_the_near_side_at_unity() {
         let (ml, mr) = balance_gains_in(-b);
         assert_eq!((l, r), (mr, ml), "{b}");
     }
+}
+
+/// The compromise law is the geometric mean of the sine and linear laws, `sqrt(sine * linear)` on
+/// each side, and it holds neither the power nor the amplitude constant.
+#[test]
+fn the_compromise_law_is_the_geometric_mean_of_sine_and_linear() {
+    for p in POSITIONS {
+        let (l, r) = pan_gains::<f64>(at(p), PanLaw::Compromise);
+        let angle = core::f64::consts::PI * (1.0 + p) / 4.0;
+        assert!(
+            (l - (angle.cos() * (1.0 - p) / 2.0).sqrt()).abs() < 1e-15,
+            "{p}"
+        );
+        assert!(
+            (r - (angle.sin() * (1.0 + p) / 2.0).sqrt()).abs() < 1e-15,
+            "{p}"
+        );
+    }
+    assert!(!PanLaw::Compromise.is_constant_power());
+    // Inside the ends the power is under 1 and over the linear law's, and the sum of the gains is
+    // over the linear law's and under the sine law's.
+    for p in &POSITIONS[1..8] {
+        let (l, r) = pan_gains::<f64>(at(*p), PanLaw::Compromise);
+        let (sl, sr) = pan_gains::<f64>(at(*p), PanLaw::Sine);
+        let (ll, lr) = pan_gains::<f64>(at(*p), PanLaw::Linear);
+        let power = l * l + r * r;
+        assert!(power < 1.0 && power > ll * ll + lr * lr, "power at {p}");
+        assert!(l + r > ll + lr && l + r < sl + sr, "sum at {p}");
+    }
+}
+
+/// The centre is 4.5 dB down on each side (`2^(-3/4)`, 4.515 dB: half way in decibels between the
+/// power laws' 3.01 and the linear law's 6.02), and the ends are exact.
+#[test]
+fn the_compromise_law_puts_the_centre_four_and_a_half_decibels_down() {
+    let (l, r) = pan_gains::<f64>(Pan::default(), PanLaw::Compromise);
+    assert!((l - 2f64.powf(-0.75)).abs() < 1e-15 && l == r);
+    let db = 20.0 * l.log10();
+    assert!((db + 4.5).abs() < 0.02, "{db}");
+    // Half way between the two others, in decibels.
+    let level = |law| 20.0 * pan_gains::<f64>(Pan::default(), law).0.log10();
+    assert!((db - (level(PanLaw::Sine) + level(PanLaw::Linear)) / 2.0).abs() < 1e-12);
+    assert_eq!(pan_gains::<f64>(Pan::LEFT, PanLaw::Compromise), (1.0, 0.0));
+    assert_eq!(pan_gains::<f64>(Pan::RIGHT, PanLaw::Compromise), (0.0, 1.0));
 }
