@@ -4,8 +4,11 @@
 use alloc::boxed::Box;
 use alloc::vec;
 
+use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Amplitude, FrequencyRatio, Hz, OutOfRange, Phase, Real, SampleRate, Unit};
+use tutti_units::{
+    Amplitude, FrequencyRatio, Hz, OutOfRange, Phase, Real, SampleRate, Samples, Unit,
+};
 
 /// The most partials a bank has.
 pub const MAX_PARTIALS: usize = 256;
@@ -169,7 +172,7 @@ impl Partials {
 pub struct AdditiveControls {
     /// The frequency each partial's ratio multiplies; one that is not finite plays nothing.
     pub frequency: Hz,
-    /// The output's gain.
+    /// The output's gain: the bank moves to a new one in a line over its `steps`.
     pub level: Amplitude,
 }
 
@@ -197,16 +200,21 @@ impl Default for AdditiveControls {
 ///
 /// Built on the control side, where it allocates (so does a `clone`); nothing it holds grows. A
 /// partial that is dropped for being at or above the Nyquist keeps its phase while it is silent,
-/// so it resumes in phase when the frequency drops, and the phases run on across a [`retarget`](Self::retarget), so a change of frequency
-/// does not click; only [`reset`](Self::reset) returns the phases to where the partials start. A change of
-/// [`level`](AdditiveControls::level) or of the set of partials played takes effect at the start
-/// of the next block, all at once: ramp the level yourself to avoid a click.
+/// so it resumes in phase when the frequency drops, and the phases run on across a
+/// [`retarget`](Self::retarget), so a change of frequency does not click; only
+/// [`reset`](Self::reset) returns the phases to where the partials start.
+///
+/// The bank owns the ramp of its [`level`](AdditiveControls::level), which moves in a line over
+/// the `steps` frames the bank was built with and reaches the new level on the last of them,
+/// whatever the blocks' cuts; do not smooth the level again outside. A change of the set of
+/// partials played (a partial crossing the Nyquist) takes effect at the start of the next block,
+/// all at once.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_synthesis::{AdditiveBank, AdditiveControls, Partial, Partials};
-/// use tutti_units::{Amplitude, FrequencyRatio, Hz, SampleRate};
+/// use tutti_units::{Amplitude, FrequencyRatio, Hz, SampleRate, Samples};
 ///
 /// // A square wave's first two partials: odd harmonics at 1/n.
 /// let partials = [
@@ -216,6 +224,7 @@ impl Default for AdditiveControls {
 /// let mut bank = AdditiveBank::<f32>::new(
 ///     Partials::try_from(&partials[..]).unwrap(),
 ///     SampleRate::HZ_48000,
+///     Samples::new(480),
 /// );
 /// bank.retarget(&AdditiveControls { frequency: Hz::new(1_000.0), ..AdditiveControls::DEFAULT });
 /// let mut block = [0.0f32; 48];
@@ -227,14 +236,18 @@ pub struct AdditiveBank<F: Real> {
     partials: Partials,
     rate: SampleRate,
     oscillators: Box<[Oscillator]>,
-    /// Each partial's phase step and gain; a gain of 0 is a partial that is not played.
+    /// Each partial's phase step and amplitude; an amplitude of 0 is a partial that is not played.
     steps: Box<[(OscillatorStep<F>, F)]>,
+    /// The output gain, which moves toward the level of the controls.
+    level: Ramp<F>,
 }
 
-impl<F: Real> AdditiveBank<F> {
-    /// A bank of `partials` at `rate`, at the default controls, every partial at its starting phase.
+impl<F: Real + Lerp> AdditiveBank<F> {
+    /// A bank of `partials` at `rate`, at the default controls, every partial at its starting
+    /// phase. A new [`level`](AdditiveControls::level) takes `steps` frames to arrive; 0 steps is
+    /// at once. Allocates, so call it when setting up and not from a real-time audio callback.
     #[must_use]
-    pub fn new(partials: Partials, rate: SampleRate) -> Self {
+    pub fn new(partials: Partials, rate: SampleRate, steps: Samples) -> Self {
         let n = partials.0.len();
         let oscillators = Self::oscillators(&partials);
         let mut bank = Self {
@@ -242,6 +255,7 @@ impl<F: Real> AdditiveBank<F> {
             rate,
             oscillators,
             steps: vec![(OscillatorStep::new(Hz::ZERO, rate), F::ZERO); n].into(),
+            level: Ramp::new(F::from_unit(AdditiveControls::DEFAULT.level)).steps(steps),
         };
         bank.retarget(&AdditiveControls::DEFAULT);
         bank
@@ -262,9 +276,11 @@ impl<F: Real> AdditiveBank<F> {
         &self.partials
     }
 
-    /// Sets the controls the next block renders from: a partial at or above the Nyquist, or at a
-    /// frequency that is not finite, gets a gain of 0. No allocation.
+    /// Sets the controls the next block renders from: the level moves from where it is to the new
+    /// one over the bank's steps, and a partial at or above the Nyquist, or at a frequency that
+    /// is not finite, gets an amplitude of 0. No allocation.
     pub fn retarget(&mut self, controls: &AdditiveControls) {
+        self.level.retarget(F::from_unit(controls.level));
         let nyquist = self.rate.get() / 2.0;
         for (slot, partial) in self.steps.iter_mut().zip(&*self.partials.0) {
             let frequency = controls.frequency * partial.ratio;
@@ -272,12 +288,18 @@ impl<F: Real> AdditiveBank<F> {
             *slot = (
                 OscillatorStep::new(frequency, self.rate),
                 if played {
-                    F::from_unit(partial.amplitude * controls.level)
+                    F::from_unit(partial.amplitude)
                 } else {
                     F::ZERO
                 },
             );
         }
+    }
+
+    /// Moves the level to its target immediately, skipping the transition. Call it after the first
+    /// `retarget` so the bank starts at its settings and does not fade in.
+    pub fn jump_to_target(&mut self) {
+        self.level.jump_to_target();
     }
 
     /// Back to the start: every partial at the phase it starts at. No allocation.
@@ -287,15 +309,27 @@ impl<F: Real> AdditiveBank<F> {
         }
     }
 
-    /// Renders `output.len()` frames, overwriting `output`. No allocation.
+    /// Renders `output.len()` frames, overwriting `output`: the partials' sum, at the level's
+    /// ramp. The samples do not depend on how a stream is cut into blocks. No allocation.
     pub fn process(&mut self, output: &mut [F]) {
+        let level = self.level.block(Samples::new(output.len()));
         output.fill(F::ZERO);
-        for (oscillator, &(step, gain)) in self.oscillators.iter_mut().zip(&*self.steps) {
-            if gain == F::ZERO {
+        for (oscillator, &(step, amplitude)) in self.oscillators.iter_mut().zip(&*self.steps) {
+            if amplitude == F::ZERO {
                 continue;
             }
             for y in output.iter_mut() {
-                *y += gain * oscillator.tick(step);
+                *y += amplitude * oscillator.tick(step);
+            }
+        }
+        if level.blended() == Samples::ZERO {
+            let gain = level.target();
+            for y in output.iter_mut() {
+                *y *= gain;
+            }
+        } else {
+            for (i, y) in output.iter_mut().enumerate() {
+                *y *= level.at(i);
             }
         }
     }

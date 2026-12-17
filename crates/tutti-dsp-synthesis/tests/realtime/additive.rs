@@ -3,7 +3,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_synthesis::{AdditiveBank, AdditiveControls, Partial, Partials};
-use tutti_units::{Amplitude, FrequencyRatio, Hz, SampleRate};
+use tutti_units::{Amplitude, FrequencyRatio, Hz, SampleRate, Samples};
 
 #[test]
 fn a_bank_runs_its_blocks_without_allocating() {
@@ -18,13 +18,14 @@ fn a_bank_runs_its_blocks_without_allocating() {
     let mut bank = AdditiveBank::<f32>::new(
         Partials::try_from(&partials[..]).unwrap(),
         SampleRate::HZ_48000,
+        Samples::new(480),
     );
     let mut block = [0.0f32; 256];
     assert_no_alloc(|| {
         for k in 0..50 {
             bank.retarget(&AdditiveControls {
                 frequency: Hz::new(100.0 + 90.0 * f64::from(k)),
-                ..AdditiveControls::DEFAULT
+                level: Amplitude::new(1.0 / (1.0 + f64::from(k % 3))).unwrap(),
             });
             bank.process(&mut block);
         }

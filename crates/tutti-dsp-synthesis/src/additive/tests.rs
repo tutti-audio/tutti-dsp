@@ -1,6 +1,6 @@
 use realfft::RealFftPlanner;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::{Amplitude, FrequencyRatio, Hz, Phase, SampleRate};
+use tutti_units::{Amplitude, FrequencyRatio, Hz, Phase, SampleRate, Samples};
 
 use super::*;
 use tutti_dsp_fixtures::lock_in;
@@ -26,7 +26,7 @@ fn controls(frequency: f64, level: f64) -> AdditiveControls {
 }
 
 fn bank(partials: &[Partial]) -> AdditiveBank<f64> {
-    AdditiveBank::new(Partials::try_from(partials).unwrap(), RATE)
+    AdditiveBank::new(Partials::try_from(partials).unwrap(), RATE, Samples::ZERO)
 }
 
 fn render(partials: &[Partial], controls: &AdditiveControls) -> Vec<f64> {
@@ -451,4 +451,89 @@ fn a_partial_starts_at_its_phase_and_reset_returns_it_there() {
     let mut again = vec![0.0; 100];
     bank.process(&mut again);
     assert_eq!(first, again);
+}
+
+fn smoothed(partials: &[Partial], steps: usize) -> AdditiveBank<f64> {
+    AdditiveBank::new(
+        Partials::try_from(partials).unwrap(),
+        RATE,
+        Samples::new(steps),
+    )
+}
+
+/// A cosine partial at 0 Hz is the constant 1, so the bank's output is its level ramp itself.
+fn dc(amplitude: f64) -> Partial {
+    partial(1.0, amplitude).starting_at(Phase::new(0.25).unwrap())
+}
+
+/// **A level step reaches its target on the ramp's last frame, with no jump.** The level goes from 1
+/// to 0.5 over 100 frames: the output is `1 - 0.5 (i + 1) / 100`, so the first frame is 0.995 and
+/// not 0.5, frame 99 is 0.5 and every frame after it is.
+#[test]
+fn a_level_step_is_a_line_that_lands_on_its_last_frame() {
+    let mut bank = smoothed(&[dc(1.0)], 100);
+    bank.retarget(&controls(0.0, 1.0));
+    bank.retarget(&controls(0.0, 0.5));
+    let mut out = vec![0.0; 300];
+    bank.process(&mut out);
+    for (i, &y) in out.iter().enumerate() {
+        let want = 1.0 - 0.5 * ((i + 1).min(100) as f64 / 100.0);
+        assert!(
+            (y - want).abs() <= ROUND_OFF,
+            "frame {i}: {y} against {want}"
+        );
+    }
+    assert!((out[0] - 0.995).abs() <= ROUND_OFF);
+    assert!(out[98] > 0.5 + 1e-3 && (out[99] - 0.5).abs() <= ROUND_OFF);
+}
+
+/// A retarget while the level moves continues from where it is: 1 to 0 over 100 frames, then at
+/// frame 40 back to 1, goes on from 0.6 in a step of 1/100 of the way to the new target.
+#[test]
+fn a_retarget_in_flight_continues_from_the_level_it_has() {
+    let mut bank = smoothed(&[dc(1.0)], 100);
+    bank.retarget(&controls(0.0, 0.0));
+    let mut first = vec![0.0; 40];
+    bank.process(&mut first);
+    assert!((first[39] - 0.6).abs() <= ROUND_OFF);
+    bank.retarget(&controls(0.0, 1.0));
+    let mut second = vec![0.0; 120];
+    bank.process(&mut second);
+    for (i, &y) in second.iter().enumerate() {
+        let want = 0.6 + 0.4 * ((i + 1).min(100) as f64 / 100.0);
+        assert!((y - want).abs() <= ROUND_OFF, "frame {i}");
+    }
+}
+
+/// The level's ramp does not depend on the cut: a moving level over blocks of 1, 7 and 64 is one
+/// stream, bit for bit.
+#[test]
+fn a_moving_level_renders_the_same_samples_in_any_cut() {
+    let partials = [partial(1.0, 1.0), partial(2.5, 0.5)];
+    let render = |size: usize| {
+        let mut bank = smoothed(&partials, 300);
+        bank.retarget(&controls(480.0, 1.0));
+        bank.retarget(&controls(480.0, 0.2));
+        let mut out = vec![0.0; 1_000];
+        for chunk in out.chunks_mut(size) {
+            bank.process(chunk);
+        }
+        out
+    };
+    let whole = render(1_000);
+    for size in [1, 7, 64] {
+        assert_eq!(render(size), whole, "blocks of {size}");
+    }
+}
+
+/// `jump_to_target` lands the level at once: the bank renders what a bank with no steps does.
+#[test]
+fn jump_to_target_skips_the_level_transition() {
+    let partials = [partial(1.0, 1.0), partial(2.5, 0.5)];
+    let mut jumped = smoothed(&partials, 300);
+    jumped.retarget(&controls(480.0, 0.25));
+    jumped.jump_to_target();
+    let mut a = vec![0.0; 200];
+    jumped.process(&mut a);
+    assert_eq!(a, render(&partials, &controls(480.0, 0.25))[..200]);
 }

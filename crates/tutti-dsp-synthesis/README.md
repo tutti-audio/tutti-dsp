@@ -7,21 +7,21 @@ Sound synthesis. `AdditiveBank` sums sine partials at ratios of the played frequ
 
 ```rust
 use tutti_dsp_synthesis::{AdditiveBank, AdditiveControls, Partial, Partials};
-use tutti_units::{Amplitude, FrequencyRatio, Hz, SampleRate};
+use tutti_units::{Amplitude, FrequencyRatio, Hz, SampleRate, Samples};
 
 // A square wave's first two partials: odd harmonics at 1/n.
 let partials = [
     Partial::new(FrequencyRatio::new(1.0).unwrap(), Amplitude::new(1.0).unwrap()),
     Partial::new(FrequencyRatio::new(3.0).unwrap(), Amplitude::new(1.0 / 3.0).unwrap()),
 ];
-let mut bank = AdditiveBank::<f32>::new(Partials::try_from(&partials[..]).unwrap(), SampleRate::HZ_48000);
+let mut bank = AdditiveBank::<f32>::new(Partials::try_from(&partials[..]).unwrap(), SampleRate::HZ_48000, Samples::new(480));
 bank.retarget(&AdditiveControls { frequency: Hz::new(1_000.0), ..AdditiveControls::DEFAULT });
 let mut block = [0.0f32; 48];
 bank.process(&mut block);
 assert_eq!(block[0], 0.0); // every sine starts at phase 0
 ```
 
-Each synthesizer is built once, on the control side, where it allocates; processing, retargeting and resetting allocate nothing. A voice is `Clone`, and its phases run on across a retarget, so a change of frequency does not click.
+Each synthesizer is built once, on the control side, where it allocates; processing, retargeting and resetting allocate nothing. A voice is `Clone`, and its phases run on across a retarget, so a change of frequency does not click; the additive bank and the FM voice own the ramps of their level (and the FM voice's index and feedback), which take the number of frames the voice is built with.
 
 Without the `fft` feature the crate is `no_std` (with `alloc`), has no `unsafe`, and builds for `wasm32-unknown-unknown`; the feature adds `realfft` and makes the crate `std`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-oscillator`, `tutti-dsp-window`, `tutti-dsp-interpolation`, `tutti-dsp-fir` (the oversampler), `tutti-dsp-noise`, `libm` and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 

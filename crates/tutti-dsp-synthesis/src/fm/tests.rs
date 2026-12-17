@@ -49,10 +49,20 @@ fn voice(patch: FmPatch, factor: OversamplingFactor, c: &FmControls) -> FmVoice<
         Oversampling::new(factor),
         RATE,
         MaxBlock::new(Samples::new(BLOCK)).unwrap(),
+        Samples::ZERO,
     )
     .unwrap();
     v.retarget(c);
     v
+}
+
+/// The stack's next sample at the controls its ramps are at.
+fn tick(stack: &mut Stack<f64>) -> f64 {
+    let one = Samples::new(1);
+    let level = stack.level.block(one).at(0);
+    let index = stack.index.block(one).at(0);
+    let feedback = stack.feedback.block(one).at(0);
+    stack.tick(level, index, feedback)
 }
 
 /// `J_n(x)` from its series `sum (-1)^m / (m! (m + n)!) (x / 2)^(2m + n)`, for an integer `n`.
@@ -169,11 +179,11 @@ fn at_index_zero_the_carrier_is_a_unit_sine() {
 fn without_feedback_an_operator_is_the_sine_of_its_phase() {
     let patch =
         FmPatch::new(Algorithm::parallel(count(1))).operators(&[OperatorSpec::new(ratio(1.0))]);
-    let mut stack = Stack::<f64>::new(patch);
+    let mut stack = Stack::<f64>::new(patch, Samples::ZERO);
     stack.retarget(&controls(1_234.5, 0.0, 0.0), RATE);
     for n in 0..4_000 {
         let want = (TAU * 1_234.5 * f64::from(n) / RATE.get()).sin();
-        assert!((stack.tick() - want).abs() < 1e-10, "sample {n}");
+        assert!((tick(&mut stack) - want).abs() < 1e-10, "sample {n}");
     }
 }
 
@@ -188,12 +198,12 @@ fn self_feedback_is_the_average_of_the_last_two_outputs() {
     let algorithm = Algorithm::try_from((count(1), &[route][..], &[op(0)][..])).unwrap();
     let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
     let beta = 1.0;
-    let mut stack = Stack::<f64>::new(patch);
+    let mut stack = Stack::<f64>::new(patch, Samples::ZERO);
     stack.retarget(&controls(1_000.0, 0.0, beta), RATE);
     let (mut y1, mut y2) = (0.0_f64, 0.0_f64);
     for n in 0..200 {
         let want = (TAU * 1_000.0 * f64::from(n) / RATE.get() + beta * (y1 + y2) / 2.0).sin();
-        let got = stack.tick();
+        let got = tick(&mut stack);
         assert!((got - want).abs() < 1e-9, "sample {n}");
         (y2, y1) = (y1, want);
     }
@@ -210,10 +220,10 @@ fn the_fed_back_operator_stays_within_unit_amplitude_for_every_feedback() {
     let algorithm = Algorithm::try_from((count(1), &[route][..], &[op(0)][..])).unwrap();
     let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
     for beta in [0.0, 0.25, 1.0, 2.0, 4.0, 16.0, 1_000.0, 1e9] {
-        let mut stack = Stack::<f64>::new(patch);
+        let mut stack = Stack::<f64>::new(patch, Samples::ZERO);
         stack.retarget(&controls(997.0, 0.0, beta), RATE);
         for n in 0..20_000 {
-            let y = stack.tick();
+            let y = tick(&mut stack);
             assert!(y.abs() <= 1.0, "beta {beta} sample {n}: {y}");
         }
     }
@@ -431,6 +441,7 @@ fn a_nan_in_the_recursion_is_gone_after_the_block_that_wrote_it() {
             Oversampling::new(OversamplingFactor::X2),
             RATE,
             MaxBlock::new(Samples::new(BLOCK)).unwrap(),
+            Samples::ZERO,
         )
         .unwrap();
     let mut block = vec![0.0f32; 256];
@@ -468,4 +479,227 @@ fn a_clone_renders_what_the_original_does_and_not_in_step() {
     let mut c = voice(patch, OversamplingFactor::X2, &controls(500.0, 2.0, 0.0));
     render(&mut c, 500);
     assert_eq!(render(&mut a, 100), render(&mut c, 100));
+}
+
+/// The value of a ramp from `from` to `to` over `steps` frames at frame `i` after the retarget:
+/// frame 0 is step 1, and from step `steps` on it is `to`.
+fn ramped(from: f64, to: f64, steps: usize, i: usize) -> f64 {
+    from + (to - from) * ((i + 1).min(steps) as f64 / steps as f64)
+}
+
+fn smoothed(
+    patch: FmPatch,
+    factor: OversamplingFactor,
+    c: &FmControls,
+    steps: usize,
+) -> FmVoice<f64> {
+    let mut v = FmVoice::<f64>::new(
+        patch,
+        Oversampling::new(factor),
+        RATE,
+        MaxBlock::new(Samples::new(BLOCK)).unwrap(),
+        Samples::new(steps),
+    )
+    .unwrap();
+    v.retarget(c);
+    v
+}
+
+/// **A level step reaches its target on the ramp's last frame, with no jump.** The sine of one
+/// carrier at 1 kHz, whose level goes from 1 to 1/4 over 200 frames, is the sine times the line
+/// `1 - 0.75 (i + 1) / 200` from the first frame (a step of at most 0.00375 from 1, not 0.75) and
+/// is exactly `sin / 4` from frame 199 on.
+#[test]
+fn a_level_step_is_a_line_that_lands_on_its_last_frame() {
+    let patch =
+        FmPatch::new(Algorithm::parallel(count(1))).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let mut stack = Stack::<f64>::new(patch, Samples::new(200));
+    stack.retarget(&controls(1_000.0, 0.0, 0.0), RATE);
+    stack.retarget(
+        &FmControls {
+            level: Amplitude::new(0.25).unwrap(),
+            ..controls(1_000.0, 0.0, 0.0)
+        },
+        RATE,
+    );
+    for i in 0..400 {
+        let sine = (TAU * 1_000.0 * i as f64 / RATE.get()).sin();
+        let want = sine * ramped(1.0, 0.25, 200, i);
+        assert!((tick(&mut stack) - want).abs() <= 1e-12, "frame {i}");
+    }
+}
+
+/// The index is the same line: `y = sin(2 pi fc t + I(i) sin(2 pi fm t))` with `I` going from 0 to
+/// 2 over 200 frames, in a chain whose modulator is at 1 kHz and carrier at 3 kHz.
+#[test]
+fn an_index_step_is_a_line_that_lands_on_its_last_frame() {
+    let patch = FmPatch::new(Algorithm::chain(count(2)))
+        .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(3.0))]);
+    let mut stack = Stack::<f64>::new(patch, Samples::new(200));
+    stack.retarget(&controls(1_000.0, 0.0, 0.0), RATE);
+    stack.retarget(&controls(1_000.0, 2.0, 0.0), RATE);
+    for i in 0..400 {
+        let t = i as f64 / RATE.get();
+        let want = (TAU * 3_000.0 * t + ramped(0.0, 2.0, 200, i) * (TAU * 1_000.0 * t).sin()).sin();
+        assert!((tick(&mut stack) - want).abs() <= 1e-9, "frame {i}");
+    }
+}
+
+/// The feedback is the same line, in the recursion
+/// `y[n] = sin(2 pi f n / fs + beta(n) (y[n-1] + y[n-2]) / 2)`, `beta` going from 0 to 3 over 100
+/// frames.
+#[test]
+fn a_feedback_step_is_a_line_that_lands_on_its_last_frame() {
+    let route = Route {
+        modulator: op(0),
+        target: op(0),
+    };
+    let algorithm = Algorithm::try_from((count(1), &[route][..], &[op(0)][..])).unwrap();
+    let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let mut stack = Stack::<f64>::new(patch, Samples::new(100));
+    stack.retarget(&controls(1_000.0, 0.0, 0.0), RATE);
+    stack.retarget(&controls(1_000.0, 0.0, 3.0), RATE);
+    let (mut y1, mut y2) = (0.0_f64, 0.0_f64);
+    for i in 0..300 {
+        let beta = ramped(0.0, 3.0, 100, i);
+        let want = (TAU * 1_000.0 * i as f64 / RATE.get() + beta * (y1 + y2) / 2.0).sin();
+        assert!((tick(&mut stack) - want).abs() <= 1e-9, "frame {i}");
+        (y2, y1) = (y1, want);
+    }
+}
+
+/// A voice's `steps` are base-rate frames: at 4x oversampling the ramps run 4 steps per base frame
+/// so that the level of a 1 kHz carrier, 1 to 0 over 480 frames, is the closed form read at the
+/// voice's delay. A ramp of 480 oversampled frames would end four times early and differ by up to
+/// 0.75 at frame 200. The bound is the half-bands' ripple plus the lowpass's smoothing of the
+/// ramp's two corners.
+#[test]
+fn a_voice_counts_its_steps_in_base_frames() {
+    let patch =
+        FmPatch::new(Algorithm::parallel(count(1))).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let mut v = smoothed(
+        patch,
+        OversamplingFactor::X4,
+        &controls(1_000.0, 0.0, 0.0),
+        480,
+    );
+    v.retarget(&FmControls {
+        level: Amplitude::new(0.0).unwrap(),
+        ..controls(1_000.0, 0.0, 0.0)
+    });
+    let out = render(&mut v, 1_000);
+    let delay = v.delay().get();
+    for (n, &y) in out.iter().enumerate().skip(100) {
+        let t = n as f64 - delay;
+        let level = ramped(1.0, 0.0, 480, t.floor() as usize);
+        let want = (TAU * 1_000.0 * t / RATE.get()).sin() * level;
+        assert!((y - want).abs() <= 5e-3, "frame {n}: {y} against {want}");
+    }
+    assert!(out[900..].iter().all(|y| y.abs() <= 1e-4));
+}
+
+/// The ramps are closed forms: the stream cut into blocks of 1, 7, 37 or 500 frames while the level,
+/// index and feedback move is the stream in one, bit for bit.
+#[test]
+fn a_moving_ramp_renders_the_same_samples_in_any_cut() {
+    let route = |modulator, target| Route {
+        modulator: op(modulator),
+        target: op(target),
+    };
+    let algorithm =
+        Algorithm::try_from((count(2), &[route(0, 1), route(1, 1)][..], &[op(1)][..])).unwrap();
+    let patch = FmPatch::new(algorithm)
+        .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
+    let moving = FmControls {
+        level: Amplitude::new(0.3).unwrap(),
+        ..controls(777.0, 1.5, 0.8)
+    };
+    let mut whole = smoothed(
+        patch,
+        OversamplingFactor::X2,
+        &controls(777.0, 0.0, 0.0),
+        700,
+    );
+    whole.retarget(&moving);
+    let reference = render(&mut whole, 1_500);
+    for size in [1, 7, 37, 500] {
+        let mut v = smoothed(
+            patch,
+            OversamplingFactor::X2,
+            &controls(777.0, 0.0, 0.0),
+            700,
+        );
+        v.retarget(&moving);
+        let mut out = vec![0.0; 1_500];
+        for chunk in out.chunks_mut(size) {
+            v.process(chunk).unwrap();
+        }
+        assert_eq!(out, reference, "blocks of {size}");
+    }
+}
+
+/// `jump_to_target` takes the ramps to their targets: the voice then renders what a voice that
+/// was built at those controls with no steps renders.
+#[test]
+fn jump_to_target_skips_the_transition() {
+    let patch = FmPatch::new(Algorithm::chain(count(2)))
+        .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
+    let target = FmControls {
+        level: Amplitude::new(0.5).unwrap(),
+        ..controls(600.0, 1.0, 0.0)
+    };
+    let mut jumped = smoothed(
+        patch,
+        OversamplingFactor::X2,
+        &controls(600.0, 0.0, 0.0),
+        480,
+    );
+    jumped.retarget(&target);
+    jumped.jump_to_target();
+    let mut direct = voice(patch, OversamplingFactor::X2, &target);
+    assert_eq!(render(&mut jumped, 800), render(&mut direct, 800));
+}
+
+/// A voice feeds the oversampler the stack's ramped samples: its output is the stack, ticked one
+/// frame at a time through the ramps at the oversampled rate (whose closed forms the three tests
+/// above pin), taken down by the same half-bands. A chain with a self-feedback, its level, index
+/// and feedback all moving over 50 base frames, makes each of the three ramps change the samples.
+#[test]
+fn a_voice_runs_the_stacks_ramps_through_the_oversampler() {
+    let route = |modulator, target| Route {
+        modulator: op(modulator),
+        target: op(target),
+    };
+    let algorithm =
+        Algorithm::try_from((count(2), &[route(0, 1), route(1, 1)][..], &[op(1)][..])).unwrap();
+    let patch = FmPatch::new(algorithm)
+        .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
+    let start = controls(900.0, 0.5, 0.2);
+    let target = FmControls {
+        level: Amplitude::new(0.4).unwrap(),
+        ..controls(900.0, 2.5, 1.5)
+    };
+    let mut v = smoothed(patch, OversamplingFactor::X2, &start, 50);
+    v.retarget(&target);
+    let out = render(&mut v, 200);
+
+    let plan = Oversampling::new(OversamplingFactor::X2)
+        .plan(RATE)
+        .unwrap();
+    let mut oversampler = plan.state::<f64>(
+        ChannelCount::MONO,
+        MaxBlock::new(Samples::new(BLOCK)).unwrap(),
+    );
+    let mut stack = Stack::<f64>::new(patch, Samples::new(100));
+    stack.retarget(&start, plan.high_rate());
+    stack.retarget(&target, plan.high_rate());
+    let mut high = oversampler.open(Samples::new(200)).unwrap();
+    for y in high.plane_mut(0) {
+        *y = tick(&mut stack);
+    }
+    let mut want = vec![0.0; 200];
+    oversampler
+        .downsample(&mut PlanesMut::mono(&mut want))
+        .unwrap();
+    assert_eq!(out, want);
 }

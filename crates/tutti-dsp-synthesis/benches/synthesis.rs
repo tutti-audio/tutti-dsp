@@ -34,7 +34,7 @@ fn additive(c: &mut Criterion) {
         .collect();
     let partials = Partials::try_from(&partials[..]).unwrap();
     let mut group = c.benchmark_group("additive_64_partials_512_frames");
-    let mut bank32 = AdditiveBank::<f32>::new(partials.clone(), RATE);
+    let mut bank32 = AdditiveBank::<f32>::new(partials.clone(), RATE, Samples::new(480));
     bank32.retarget(&AdditiveControls {
         frequency: Hz::new(200.0),
         ..AdditiveControls::DEFAULT
@@ -43,7 +43,7 @@ fn additive(c: &mut Criterion) {
         let mut out = [0.0f32; FRAMES];
         b.iter(|| bank32.process(black_box(&mut out)));
     });
-    let mut bank64 = AdditiveBank::<f64>::new(partials, RATE);
+    let mut bank64 = AdditiveBank::<f64>::new(partials, RATE, Samples::new(480));
     bank64.retarget(&AdditiveControls {
         frequency: Hz::new(200.0),
         ..AdditiveControls::DEFAULT
@@ -68,6 +68,7 @@ fn fm(c: &mut Criterion) {
                 Oversampling::new(factor),
                 RATE,
                 MaxBlock::new(Samples::new(FRAMES)).unwrap(),
+                Samples::new(480),
             )
             .unwrap();
         voice.retarget(&FmControls {

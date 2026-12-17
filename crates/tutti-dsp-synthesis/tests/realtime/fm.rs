@@ -7,7 +7,7 @@ use tutti_dsp_fir::{Oversampling, OversamplingFactor};
 use tutti_dsp_synthesis::{
     Algorithm, FmControls, FmPatch, OperatorCount, OperatorFrequency, OperatorSpec,
 };
-use tutti_units::{FrequencyRatio, Hz, ModulationIndex, SampleRate, Samples};
+use tutti_units::{Amplitude, FrequencyRatio, Hz, ModulationIndex, SampleRate, Samples};
 
 #[test]
 fn a_voice_runs_its_blocks_without_allocating() {
@@ -27,6 +27,7 @@ fn a_voice_runs_its_blocks_without_allocating() {
                 Oversampling::new(factor),
                 SampleRate::HZ_48000,
                 MaxBlock::new(Samples::new(64)).unwrap(),
+                Samples::new(480),
             )
             .unwrap();
         let mut block = [0.0f32; 64];
@@ -35,9 +36,9 @@ fn a_voice_runs_its_blocks_without_allocating() {
             for k in 0..50 {
                 voice.retarget(&FmControls {
                     frequency: Hz::new(200.0 + 37.0 * f64::from(k)),
+                    level: Amplitude::new(1.0 / (1.0 + f64::from(k % 3))).unwrap(),
                     index: ModulationIndex::new(0.1 * f64::from(k)).unwrap(),
                     feedback: ModulationIndex::new(0.05 * f64::from(k)).unwrap(),
-                    ..FmControls::DEFAULT
                 });
                 voice.process(&mut block).unwrap();
             }

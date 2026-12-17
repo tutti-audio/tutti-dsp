@@ -3,6 +3,7 @@
 use tutti_buffers::{ChannelCount, Float, MaxBlock, PlanesMut};
 use tutti_dsp_fir::FirError;
 use tutti_dsp_fir::{BlockTooLong, Oversampler, OversamplerError, Oversampling, OversamplingPlan};
+use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_units::{
     Amplitude, FrequencyRatio, Hz, ModulationIndex, PhaseIncrement, PhaseStep, Real, RunningPhase,
     SampleRate, SampleSpan, Samples, Unit,
@@ -228,18 +229,22 @@ impl FmPatch {
     }
 
     /// A voice of this patch at `rate`, oversampled as `oversampling` says, for blocks of at most
-    /// `max_block` frames, at the default controls with every phase at 0.
+    /// `max_block` frames, at the default controls with every phase at 0. A new
+    /// [`level`](FmControls::level), [`index`](FmControls::index) or
+    /// [`feedback`](FmControls::feedback) takes `steps` base-rate frames to arrive; 0 steps is at
+    /// once.
     ///
     /// # Errors
     ///
     /// When no half-band filter fits the rate ([`Oversampling::plan`]).
-    pub fn voice<F: Float>(
+    pub fn voice<F: Float + Lerp>(
         &self,
         oversampling: Oversampling,
         rate: SampleRate,
         max_block: MaxBlock,
+        steps: Samples,
     ) -> Result<FmVoice<F>, FirError> {
-        FmVoice::new(*self, oversampling, rate, max_block)
+        FmVoice::new(*self, oversampling, rate, max_block, steps)
     }
 }
 
@@ -250,11 +255,13 @@ pub struct FmControls {
     /// One that is not finite plays at 0 Hz; one past the oversampled Nyquist runs the phase at
     /// the Nyquist.
     pub frequency: Hz,
-    /// The output's gain.
+    /// The output's gain; the voice moves to a new one in a line over its `steps`.
     pub level: Amplitude,
-    /// The index of modulation `I`, in radians, of a modulator at unity level.
+    /// The index of modulation `I`, in radians, of a modulator at unity level; it moves like
+    /// [`level`](Self::level).
     pub index: ModulationIndex,
-    /// The feedback `beta`, in radians, of every operator the algorithm routes to itself.
+    /// The feedback `beta`, in radians, of every operator the algorithm routes to itself; it moves
+    /// like [`level`](Self::level).
     pub feedback: ModulationIndex,
 }
 
@@ -274,7 +281,8 @@ impl Default for FmControls {
     }
 }
 
-/// The operators at the oversampled rate, one sample at a time.
+/// The operators at the oversampled rate, one sample at a time, and the ramps of the controls that
+/// move.
 #[derive(Clone, Debug)]
 struct Stack<F: Real> {
     patch: FmPatch,
@@ -283,23 +291,29 @@ struct Stack<F: Real> {
     phases: [RunningPhase; MAX_OPERATORS],
     /// Each operator's last two outputs, newest first.
     history: [[F; 2]; MAX_OPERATORS],
-    /// What an operator's output adds to the phase of those it modulates, in radians.
-    swing: [F; MAX_OPERATORS],
-    /// The gain of each carrier's output; 0 for a modulator.
+    /// An operator's level, the share of the index its output swings the phases by.
+    share: [F; MAX_OPERATORS],
+    /// The level of each carrier's output; 0 for a modulator.
     gain: [F; MAX_OPERATORS],
-    feedback: F,
+    /// The voice's level, the index and the feedback, each over `steps` oversampled frames.
+    level: Ramp<F>,
+    index: Ramp<F>,
+    feedback: Ramp<F>,
 }
 
-impl<F: Real> Stack<F> {
-    fn new(patch: FmPatch) -> Self {
+impl<F: Real + Lerp> Stack<F> {
+    /// The stack of `patch`, whose ramps take `steps` oversampled frames.
+    fn new(patch: FmPatch, steps: Samples) -> Self {
         Self {
             patch,
             steps: [PhaseStep::ZERO; MAX_OPERATORS],
             phases: [RunningPhase::ZERO; MAX_OPERATORS],
             history: [[F::ZERO; 2]; MAX_OPERATORS],
-            swing: [F::ZERO; MAX_OPERATORS],
+            share: [F::ZERO; MAX_OPERATORS],
             gain: [F::ZERO; MAX_OPERATORS],
-            feedback: F::ZERO,
+            level: Ramp::new(F::from_unit(FmControls::DEFAULT.level)).steps(steps),
+            index: Ramp::new(F::from_unit(FmControls::DEFAULT.index)).steps(steps),
+            feedback: Ramp::new(F::from_unit(FmControls::DEFAULT.feedback)).steps(steps),
         }
     }
 
@@ -315,14 +329,22 @@ impl<F: Real> Stack<F> {
                 .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
             self.steps[k] = PhaseStep::from(cycles);
             let level = F::from_unit(spec.level);
-            self.swing[k] = level * F::from_unit(controls.index);
+            self.share[k] = level;
             self.gain[k] = if algorithm.carriers >> k & 1 == 1 {
-                level * F::from_unit(controls.level)
+                level
             } else {
                 F::ZERO
             };
         }
-        self.feedback = F::from_unit(controls.feedback);
+        self.level.retarget(F::from_unit(controls.level));
+        self.index.retarget(F::from_unit(controls.index));
+        self.feedback.retarget(F::from_unit(controls.feedback));
+    }
+
+    fn jump_to_target(&mut self) {
+        self.level.jump_to_target();
+        self.index.jump_to_target();
+        self.feedback.jump_to_target();
     }
 
     /// Silences the recursion: every operator's output history. The phases run on.
@@ -340,9 +362,10 @@ impl<F: Real> Stack<F> {
         self.history.iter().flatten().all(|y| y.is_finite())
     }
 
-    /// The next output sample.
+    /// The next output sample at the voice's `level`, the `index` of modulation and the
+    /// `feedback`.
     #[inline]
-    fn tick(&mut self) -> F {
+    fn tick(&mut self, level: F, index: F, feedback: F) -> F {
         let algorithm = self.patch.algorithm;
         let half = F::lit(0.5);
         let mut out = F::ZERO;
@@ -352,12 +375,12 @@ impl<F: Real> Stack<F> {
             let mut modulation = F::ZERO;
             for (j, &yj) in y.iter().enumerate().take(k) {
                 if routed >> j & 1 == 1 {
-                    modulation += self.swing[j] * yj;
+                    modulation += self.share[j] * index * yj;
                 }
             }
             if routed >> k & 1 == 1 {
                 let [y1, y2] = self.history[k];
-                modulation += self.feedback * half * (y1 + y2);
+                modulation += feedback * half * (y1 + y2);
             }
             let angle = F::TAU * F::from_phase(self.phases[k]) + modulation;
             y[k] = angle.sin();
@@ -365,7 +388,7 @@ impl<F: Real> Stack<F> {
             self.phases[k] = self.phases[k].wrapping_add(self.steps[k]);
             out += self.gain[k] * y[k];
         }
-        out
+        level * out
     }
 }
 
@@ -397,9 +420,11 @@ impl<F: Real> Stack<F> {
 /// Built on the control side for one rate and block size, where it allocates (so does a
 /// `clone`); nothing it holds grows. The block it renders is delayed by
 /// [`delay`](Self::delay) base frames, the half-band filters' linear-phase delay. The phases run on
-/// across a [`retarget`](Self::retarget), so a change of frequency, index or feedback does not
-/// click on the phase; a change of level or index steps at the next block, whole, and the owner of
-/// the control ramps it.
+/// across a [`retarget`](Self::retarget), so a change of frequency does not click on the phase.
+/// The voice owns the ramps of its [`level`](FmControls::level), [`index`](FmControls::index) and
+/// [`feedback`](FmControls::feedback): each moves in a line, one step per oversampled frame, and
+/// reaches a new value on the last of the `steps` base-rate frames the voice was built with,
+/// whatever the blocks' cuts; do not smooth them again outside.
 ///
 /// # Examples
 ///
@@ -419,6 +444,7 @@ impl<F: Real> Stack<F> {
 ///         Oversampling::new(OversamplingFactor::X2),
 ///         SampleRate::HZ_48000,
 ///         MaxBlock::new(Samples::new(64)).unwrap(),
+///         Samples::new(480),
 ///     )
 ///     .unwrap();
 /// voice.retarget(&FmControls {
@@ -430,22 +456,25 @@ impl<F: Real> Stack<F> {
 /// voice.process(&mut block).unwrap();
 /// ```
 #[derive(Clone, Debug)]
-pub struct FmVoice<F: Float> {
+pub struct FmVoice<F: Float + Lerp> {
     stack: Stack<F>,
     oversampler: Oversampler<F>,
     high_rate: SampleRate,
 }
 
-impl<F: Float> FmVoice<F> {
+impl<F: Float + Lerp> FmVoice<F> {
     fn new(
         patch: FmPatch,
         oversampling: Oversampling,
         rate: SampleRate,
         max_block: MaxBlock,
+        steps: Samples,
     ) -> Result<Self, FirError> {
         let plan: OversamplingPlan = oversampling.plan(rate)?;
+        // A ramp steps once per oversampled frame, so it takes the factor's multiple of the steps.
+        let high_steps = Samples::new(steps.get().saturating_mul(plan.factor().get()));
         let mut voice = Self {
-            stack: Stack::new(patch),
+            stack: Stack::new(patch, high_steps),
             high_rate: plan.high_rate(),
             oversampler: plan.state(ChannelCount::MONO, max_block),
         };
@@ -460,9 +489,17 @@ impl<F: Float> FmVoice<F> {
         self.oversampler.plan().down_delay()
     }
 
-    /// Sets the controls the next block renders from. No allocation.
+    /// Sets the controls the next block renders from: the level, the index and the feedback move
+    /// from where they are to the new ones over the voice's steps. No allocation.
     pub fn retarget(&mut self, controls: &FmControls) {
         self.stack.retarget(controls, self.high_rate);
+    }
+
+    /// Moves the level, the index and the feedback to their targets immediately, skipping the
+    /// transition. Call it after the first `retarget` so the voice starts at its settings and does
+    /// not fade in.
+    pub fn jump_to_target(&mut self) {
+        self.stack.jump_to_target();
     }
 
     /// Back to the start: every phase at 0 and every history silent. No allocation.
@@ -483,8 +520,15 @@ impl<F: Float> FmVoice<F> {
     pub fn process(&mut self, output: &mut [F]) -> Result<(), BlockTooLong> {
         let frames = Samples::new(output.len());
         let mut high = self.oversampler.open(frames)?;
-        for y in high.plane_mut(0) {
-            *y = self.stack.tick();
+        let plane = high.plane_mut(0);
+        let n = Samples::new(plane.len());
+        let (level, index, feedback) = (
+            self.stack.level.block(n),
+            self.stack.index.block(n),
+            self.stack.feedback.block(n),
+        );
+        for (i, y) in plane.iter_mut().enumerate() {
+            *y = self.stack.tick(level.at(i), index.at(i), feedback.at(i));
         }
         // The block is `frames` long and the oversampler is mono: the only refusal is a length
         // past the maximum, which `open` already refused.

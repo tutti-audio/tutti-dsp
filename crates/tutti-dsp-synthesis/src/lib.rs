@@ -30,7 +30,8 @@
 //! Every synthesizer is built on the control side for one rate, where it allocates (so does a
 //! `clone`), and nothing it holds grows afterwards: a polyphonic instrument builds one per voice,
 //! or clones a built one. The phases run on across a `retarget`, so a change of frequency does not
-//! click; a level that changes steps at the next block, whole, and the owner of the level ramps it.
+//! click, and the additive bank and the FM voice own the ramps of their level (the FM voice's index and
+//! feedback too), which take the `steps` frames they are built with.
 //! A retrigger on a sounding voice does not reset its phases: the envelope attacks from its
 //! current level ([`Envelope::retrigger`], or [`EnvelopeDesign::enter`] at the attack for a bank
 //! that keeps the levels itself).
@@ -49,7 +50,7 @@
 //!
 //! let rate = SampleRate::HZ_48000;
 //! let saw = Partials::harmonics(HarmonicSeries::Sawtooth, PartialCount::new(8).unwrap());
-//! let mut bank = AdditiveBank::<f32>::new(saw, rate);
+//! let mut bank = AdditiveBank::<f32>::new(saw, rate, Samples::new(480));
 //! bank.retarget(&AdditiveControls { frequency: Hz::new(220.0), ..AdditiveControls::DEFAULT });
 //!
 //! let stages = EnvelopeStages::new(
