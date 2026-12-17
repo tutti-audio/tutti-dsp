@@ -94,9 +94,9 @@ jobs:
           test -z "$bad" || { echo "too many or too long keywords: $bad"; exit 1; }
       # Every crate of an upstream repository takes one revision, or its types do not unify.
       - run: |
-          units=$(grep -E '^tutti-(units|music|test-support) = ' Cargo.toml | grep -o 'rev = "[0-9a-f]*"' | sort -u | wc -l)
+          units=$(grep -E '^tutti-(units|music|curve|test-support) = ' Cargo.toml | grep -o 'rev = "[0-9a-f]*"' | sort -u | wc -l)
           buffers=$(grep -E '^tutti-(buffers|spectrum) = ' Cargo.toml | grep -o 'rev = "[0-9a-f]*"' | sort -u | wc -l)
-          test "$units" = 1 || { echo "tutti-units, tutti-music and tutti-test-support need one rev"; exit 1; }
+          test "$units" = 1 || { echo "tutti-units, tutti-music, tutti-curve and tutti-test-support need one rev"; exit 1; }
           test "$buffers" = 1 || { echo "tutti-buffers and tutti-spectrum need one rev"; exit 1; }
       - run: |
           for dir in crates/*; do

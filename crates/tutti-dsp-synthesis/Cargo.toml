@@ -30,6 +30,8 @@ tutti-units.workspace = true
 # `Float`, the width the oversampler and the grain mixer are generic over; `PlanesMut` and `PlanesBuf`,
 # the views the granular engine reads and writes; `MaxBlock` and `ChannelCount`.
 tutti-buffers.workspace = true
+# `Law`, the shape of a curved envelope stage.
+tutti-curve.workspace = true
 # `Noise`, the seeded white stream of a grain scheduler's jitter.
 tutti-dsp-noise.workspace = true
 # `Oscillator`, the exact sine of each additive partial.

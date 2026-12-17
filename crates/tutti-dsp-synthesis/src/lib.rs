@@ -15,8 +15,9 @@
 //! - [`Granular`] is a cloud of windowed grains read from a [`GrainSource`], started at the onsets a
 //!   [`GrainScheduler`] draws from its [`GrainSettings`].
 //! - [`Envelope`] is the delay, attack, hold, decay, sustain and release envelope: an
-//!   [`EnvelopeDesign`] of [`EnvelopeStages`] and [`EnvelopeCurve`]s, whose [`EnvelopeLeg`] of a
-//!   stage is the closed form and the per-frame step a vector of voices reads.
+//!   [`EnvelopeDesign`] of [`EnvelopeStages`] and [`EnvelopeCurve`]s (a straight line, a dB line or a
+//!   [`tutti_curve::Law`]), whose [`EnvelopeLeg`] of a stage is the closed form and the per-frame step a
+//!   vector of voices reads.
 //!
 //! With the `fft` feature, which makes the crate `std` because the FFT is, `Wavetable` and
 //! `WavetableOscillator` play single-cycle waveforms band-limited at every pitch: a table is built

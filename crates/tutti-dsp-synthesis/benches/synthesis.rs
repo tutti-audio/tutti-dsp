@@ -1,18 +1,20 @@
 //! The per-sample cost of each synthesizer: one block of 512 frames of a bank of 64 partials, a modal
 //! bank of 8 and of 64 modes, an
 //! FM voice of three operators at each oversampling factor, a wavetable oscillator (with the `fft`
-//! feature), a cloud of 32 grains, and the envelope's per-block advance.
+//! feature), a cloud of 32 grains, the envelope's per-block advance, and 512 frames of a bank's per-frame
+//! stage step for each kind of motion.
 
 use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, MaxBlock, Planes, PlanesBuf, PlanesMut};
+use tutti_curve::{Curvature, Exponent, Law};
 use tutti_dsp_fir::{Oversampling, OversamplingFactor};
 use tutti_dsp_synthesis::{
-    AdditiveBank, AdditiveControls, Algorithm, Envelope, EnvelopeDesign, EnvelopeStages,
-    FmControls, FmPatch, GrainSettings, GrainSource, Granular, MaxGrains, ModalBank, Mode, Modes,
-    OperatorCount, Partial, Partials,
+    AdditiveBank, AdditiveControls, Algorithm, Envelope, EnvelopeCurve, EnvelopeDesign,
+    EnvelopeStage, EnvelopeStages, EnvelopeStep, FmControls, FmPatch, GrainSettings, GrainSource,
+    Granular, MaxGrains, ModalBank, Mode, Modes, OperatorCount, Partial, Partials,
 };
 use tutti_units::{
     Amplitude, FrequencyRatio, Gain, Hz, ModulationIndex, Normalized, SampleRate, Samples, Seconds,
@@ -141,6 +143,74 @@ fn envelope(c: &mut Criterion) {
     });
 }
 
+/// A bank's per-frame step of one stage in `f32`, 512 frames: an add for a line, a multiply for a dB
+/// line, and a law read at a progress for a curve.
+fn envelope_step(c: &mut Criterion) {
+    let power = |p| Exponent::new(p).unwrap();
+    let curves: [(&str, EnvelopeCurve); 6] = [
+        ("line", EnvelopeCurve::LINEAR),
+        (
+            "db_line",
+            EnvelopeCurve::db_linear(tutti_units::Db::new(60.0)).unwrap(),
+        ),
+        (
+            "power_in_2",
+            EnvelopeCurve::shaped(Law::PowerIn(power(2.0))),
+        ),
+        (
+            "power_out_3",
+            EnvelopeCurve::shaped(Law::PowerOut(power(3.0))),
+        ),
+        (
+            "power_in_out_2_5",
+            EnvelopeCurve::shaped(Law::PowerInOut(power(2.5))),
+        ),
+        (
+            "exp_4",
+            EnvelopeCurve::shaped(Law::Exp(Curvature::new(4.0).unwrap())),
+        ),
+    ];
+    let mut group = c.benchmark_group("envelope_step_512_frames");
+    for (name, curve) in curves {
+        let stages = EnvelopeStages::new(
+            Seconds::new(0.01),
+            Seconds::new(1.0),
+            Normalized::new(0.1).unwrap(),
+            Seconds::new(0.2),
+        )
+        .with_decay_curve(curve);
+        let design = EnvelopeDesign::new(&stages, RATE);
+        let leg = design.enter(EnvelopeStage::Decay, Amplitude::UNITY);
+        let step = leg.step::<f32>();
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut level = 1.0_f32;
+                let mut progress = 0.0_f32;
+                let mut sum = 0.0_f32;
+                for _ in 0..FRAMES {
+                    level = match black_box(step) {
+                        EnvelopeStep::Constant => level,
+                        EnvelopeStep::Add(a) => level + a,
+                        EnvelopeStep::Mul(m) => level * m,
+                        EnvelopeStep::Curve {
+                            law,
+                            from,
+                            to,
+                            per_frame,
+                        } => {
+                            progress += per_frame;
+                            from + (to - from) * law.eval_in(progress)
+                        }
+                    };
+                    sum += level;
+                }
+                sum
+            });
+        });
+    }
+    group.finish();
+}
+
 fn modal(c: &mut Criterion) {
     let mut group = c.benchmark_group("modal_512_frames");
     for count in [8usize, 64] {
@@ -168,5 +238,14 @@ fn modal(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, additive, modal, fm, wavetable, granular, envelope);
+criterion_group!(
+    benches,
+    additive,
+    modal,
+    fm,
+    wavetable,
+    granular,
+    envelope,
+    envelope_step
+);
 criterion_main!(benches);

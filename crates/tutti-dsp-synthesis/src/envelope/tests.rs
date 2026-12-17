@@ -3,6 +3,7 @@
 //! closed form written out here from the stage's authored time.
 
 use super::*;
+use tutti_curve::{Curvature, Exponent};
 use tutti_units::Real;
 use tutti_units::{Amplitude, Db, Normalized, SampleRate, Samples, Seconds};
 
@@ -172,6 +173,7 @@ fn recurrence_matches<F: Real>(epsilon: f64) {
                     0.0
                 }
                 EnvelopeStep::Constant => 1.0,
+                EnvelopeStep::Curve { .. } => panic!("no curved stage is designed here"),
             };
             let want = leg.level_at(frames(k)).get();
             let got: f64 = level.into();
@@ -448,4 +450,285 @@ fn a_clone_is_an_envelope_of_its_own() {
     c.advance(frames(900));
     assert_eq!(b.level(), c.level());
     assert_eq!(b.stage(), c.stage());
+}
+
+fn exponent(p: f64) -> Law {
+    Law::PowerIn(Exponent::new(p).unwrap())
+}
+
+/// Every shape the curved stages are run with: the power laws at a power with a closed form and
+/// one with none, the exponentials either way round and at the extremes, the smooth S-curve and
+/// the hold.
+fn laws() -> Vec<Law> {
+    let e = |p| Exponent::new(p).unwrap();
+    let k = |x| Curvature::new(x).unwrap();
+    vec![
+        Law::Linear,
+        Law::Hold,
+        Law::PowerIn(e(2.0)),
+        Law::PowerIn(e(0.37)),
+        Law::PowerOut(e(3.0)),
+        Law::PowerOut(e(1e-3)),
+        Law::PowerInOut(e(2.5)),
+        Law::PowerInOut(e(40.0)),
+        Law::Exp(k(4.0)),
+        Law::Exp(k(-4.0)),
+        Law::Exp(k(0.0)),
+        Law::Exp(k(64.0)),
+        Law::Exp(k(-64.0)),
+        Law::Smootherstep,
+    ]
+}
+
+fn design_of(stages: &EnvelopeStages) -> EnvelopeDesign {
+    EnvelopeDesign::new(stages, rate())
+}
+
+/// A curved attack of 480 frames reads the law's own value at its progress: the level `n` frames
+/// in is `g(n / 480)`, each `g` written out here from its definition.
+#[test]
+fn a_curved_attack_hits_the_laws_analytic_value_at_chosen_progress() {
+    let cases: [(Law, fn(f64) -> f64); 4] = [
+        (exponent(2.0), |p| p * p),
+        (Law::PowerOut(Exponent::new(3.0).unwrap()), |p| {
+            1.0 - (1.0 - p).powi(3)
+        }),
+        (Law::PowerInOut(Exponent::new(3.0).unwrap()), |p| {
+            if p < 0.5 {
+                (2.0 * p).powi(3) / 2.0
+            } else {
+                1.0 - (2.0 - 2.0 * p).powi(3) / 2.0
+            }
+        }),
+        (Law::Exp(Curvature::new(3.0).unwrap()), |p| {
+            ((3.0 * p).exp() - 1.0) / (3.0_f64.exp() - 1.0)
+        }),
+    ];
+    for (law, g) in cases {
+        let design = design_of(&stages().with_attack_curve(law));
+        let leg = design.enter(EnvelopeStage::Attack, Amplitude::SILENT);
+        for n in [0, 48, 120, 239, 240, 241, 360, 432, 479] {
+            let want = g(n as f64 / 480.0);
+            let got = leg.level_at(frames(n)).get();
+            assert!(
+                (got - want).abs() < 1e-12,
+                "{law:?} at {n}: {got}, want {want}"
+            );
+        }
+        assert_eq!(leg.level_at(frames(480)), Amplitude::UNITY);
+    }
+}
+
+/// A curved decay and release fall from their start to their end along `from - (from - to) g(p)`.
+#[test]
+fn a_curved_decay_and_release_fall_along_the_law() {
+    let law = Law::PowerOut(Exponent::new(2.0).unwrap());
+    let stages = stages()
+        .with_decay_curve(EnvelopeCurve::shaped(law))
+        .with_release_curve(EnvelopeCurve::shaped(law));
+    let design = design_of(&stages);
+    // Decay: unity to 0.5 in 0.5 * 960 = 480 frames.
+    let decay = design.enter(EnvelopeStage::Decay, Amplitude::UNITY);
+    for n in [1, 100, 240, 400, 479] {
+        let p = n as f64 / 480.0;
+        let want = 1.0 - 0.5 * (1.0 - (1.0 - p) * (1.0 - p));
+        assert!(
+            (decay.level_at(frames(n)).get() - want).abs() < 1e-12,
+            "{n}"
+        );
+    }
+    // Release from 0.8: 0.8 * 1440 = 1152 frames.
+    let release = design.enter(EnvelopeStage::Release, amp(0.8));
+    for n in [1, 288, 576, 1000] {
+        let p = n as f64 / 1152.0;
+        let want = 0.8 - 0.8 * (1.0 - (1.0 - p) * (1.0 - p));
+        assert!(
+            (release.level_at(frames(n)).get() - want).abs() < 1e-12,
+            "{n}"
+        );
+    }
+}
+
+/// `Law::Linear` is today's straight line, to the bit: the same design, the same level at every
+/// frame as the unit step a frame, and the same `Add` step.
+#[test]
+fn the_linear_law_is_the_straight_line_to_the_bit() {
+    let plain = design_of(&stages());
+    let shaped = design_of(
+        &stages()
+            .with_attack_curve(Law::Linear)
+            .with_decay_curve(EnvelopeCurve::shaped(Law::Linear))
+            .with_release_curve(EnvelopeCurve::shaped(Law::Linear)),
+    );
+    assert_eq!(plain, shaped);
+    assert_eq!(EnvelopeCurve::shaped(Law::Linear), EnvelopeCurve::LINEAR);
+    for (stage, start) in [
+        (EnvelopeStage::Attack, 0.0),
+        (EnvelopeStage::Decay, 1.0),
+        (EnvelopeStage::Release, 0.75),
+    ] {
+        let a = plain.enter(stage, amp(start));
+        let b = shaped.enter(stage, amp(start));
+        assert!(matches!(b.step::<f64>(), EnvelopeStep::Add(_)), "{stage:?}");
+        assert_eq!(a.step::<f64>(), b.step::<f64>());
+        for n in 0..1500 {
+            assert_eq!(
+                a.level_at(frames(n)).get().to_bits(),
+                b.level_at(frames(n)).get().to_bits(),
+                "{stage:?} at {n}"
+            );
+        }
+    }
+    // The attack's value is the recurrence the closed form writes: `n / 480`, with no extra term.
+    let attack = shaped.enter(EnvelopeStage::Attack, Amplitude::SILENT);
+    for n in 0..480 {
+        assert_eq!(
+            attack.level_at(frames(n)).get().to_bits(),
+            (0.0 + (1.0 / 480.0) * n as f64).to_bits()
+        );
+    }
+}
+
+/// A curve changes neither a stage's frames nor its end levels: the legs of every law last the
+/// frames of the straight line and meet the same levels, at both paces, and the envelope enters
+/// each stage on the same frame.
+#[test]
+fn a_curve_leaves_stage_times_and_end_levels_unchanged() {
+    for pace in [EnvelopePace::FullScale, EnvelopePace::Stage] {
+        let base = stages().with_pace(pace);
+        let line = design_of(&base);
+        for law in laws() {
+            let curved = base
+                .with_attack_curve(law)
+                .with_decay_curve(EnvelopeCurve::shaped(law))
+                .with_release_curve(EnvelopeCurve::shaped(law));
+            let design = design_of(&curved);
+            for (stage, start) in [
+                (EnvelopeStage::Attack, 0.0),
+                (EnvelopeStage::Attack, 0.4),
+                (EnvelopeStage::Decay, 1.0),
+                (EnvelopeStage::Release, 0.75),
+            ] {
+                let a = line.enter(stage, amp(start));
+                let b = design.enter(stage, amp(start));
+                assert_eq!(a.duration(rate()), b.duration(rate()), "{law:?} {stage:?}");
+                assert_eq!(a.from(), b.from());
+                assert_eq!(a.to(), b.to());
+            }
+            let mut a = runner(&base);
+            let mut b = runner(&curved);
+            for stage in [
+                EnvelopeStage::Attack,
+                EnvelopeStage::Hold,
+                EnvelopeStage::Decay,
+                EnvelopeStage::Sustain,
+            ] {
+                assert_eq!(frame_of(&mut a, stage), frame_of(&mut b, stage), "{law:?}");
+            }
+            assert_eq!(a.level(), b.level());
+            a.release();
+            b.release();
+            assert_eq!(
+                frame_of(&mut a, EnvelopeStage::Idle),
+                frame_of(&mut b, EnvelopeStage::Idle),
+                "{law:?}"
+            );
+            assert_eq!(b.level(), Amplitude::SILENT);
+        }
+    }
+}
+
+/// The per-frame `Curve` step is the closed form: a progress that gains `per_frame` each frame
+/// reads `from + (to - from) g(progress)`, the closed form's level within the progress's own
+/// rounding (`n` adds of half an epsilon at most).
+#[test]
+fn the_curve_step_reads_the_closed_form() {
+    let law = Law::Exp(Curvature::new(-3.0).unwrap());
+    let curved = stages()
+        .with_attack_curve(law)
+        .with_decay_curve(EnvelopeCurve::shaped(law));
+    let design = design_of(&curved);
+    for (stage, start) in [(EnvelopeStage::Attack, 0.0), (EnvelopeStage::Decay, 1.0)] {
+        let leg = design.enter(stage, amp(start));
+        let EnvelopeStep::Curve {
+            law,
+            from,
+            to,
+            per_frame,
+        } = leg.step::<f64>()
+        else {
+            panic!("{stage:?} is a curve");
+        };
+        let n = (leg.duration(rate()).get() * RATE).floor() as usize;
+        let mut progress = 0.0;
+        for k in 1..=n {
+            progress += per_frame;
+            let got = from + (to - from) * law.eval_in(progress);
+            let want = leg.level_at(frames(k)).get();
+            assert!(
+                (got - want).abs() < (k as f64 + 1.0) * 1e-15 * 8.0,
+                "{stage:?} {k}"
+            );
+        }
+    }
+}
+
+/// Every law, at every stage, from any start level and at any elapsed frame (to far past the
+/// end), reads a finite level within 0 to 1; chunked advances do too.
+#[test]
+fn a_sweep_of_curved_stages_stays_finite_and_in_range() {
+    for law in laws() {
+        for pace in [EnvelopePace::FullScale, EnvelopePace::Stage] {
+            let stages = stages()
+                .with_pace(pace)
+                .with_attack_curve(law)
+                .with_decay_curve(EnvelopeCurve::shaped(law))
+                .with_release_curve(EnvelopeCurve::shaped(law));
+            let design = design_of(&stages);
+            for stage in [
+                EnvelopeStage::Attack,
+                EnvelopeStage::Decay,
+                EnvelopeStage::Release,
+            ] {
+                for start in [0.0, 1e-300, 0.3, 0.9999999, 1.0] {
+                    let leg = design.enter(stage, amp(start));
+                    for n in (0..4000).step_by(7).chain([usize::MAX / 4]) {
+                        let level = leg.level_at(frames(n)).get();
+                        assert!(
+                            level.is_finite() && (0.0..=1.0).contains(&level),
+                            "{law:?} {stage:?} {start} {n}: {level}"
+                        );
+                    }
+                }
+            }
+            for chunk in [1, 7, 64, 513] {
+                let mut envelope = runner(&stages);
+                for i in 0..400 {
+                    envelope.advance(frames(chunk));
+                    if i == 150 {
+                        envelope.release();
+                    }
+                    if i == 250 {
+                        envelope.retrigger();
+                    }
+                    let level = envelope.level().get();
+                    assert!(level.is_finite() && (0.0..=1.0).contains(&level), "{law:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A curved attack begun from `0.4` (a retrigger) rises to unity along the law in the share of
+/// the attack the rest of the scale is: `0.6 * 480 = 288` frames, level `0.4 + 0.6 g(n / 288)`.
+#[test]
+fn a_curved_attack_from_a_level_spans_the_rest_of_the_scale() {
+    let design = design_of(&stages().with_attack_curve(exponent(2.0)));
+    let leg = design.enter(EnvelopeStage::Attack, amp(0.4));
+    assert_eq!(leg.duration(rate()), secs(288.0));
+    for n in [1, 72, 144, 287] {
+        let p = n as f64 / 288.0;
+        let want = 0.4 + 0.6 * p * p;
+        assert!((leg.level_at(frames(n)).get() - want).abs() < 1e-12, "{n}");
+    }
 }

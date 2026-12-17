@@ -48,6 +48,7 @@ tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }
 tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "23a70fc5e6782afb2d6ca10ec515a5499eb306a8", version = "0.1.0", default-features = false }
 tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "23a70fc5e6782afb2d6ca10ec515a5499eb306a8" }
 tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "23a70fc5e6782afb2d6ca10ec515a5499eb306a8", version = "0.1.0", default-features = false }
+tutti-curve = { git = "https://github.com/tutti-audio/tutti-units", rev = "23a70fc5e6782afb2d6ca10ec515a5499eb306a8", version = "0.1.0" }
 tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "80d161f94059362d9f0b8361000cdc9da8b82985", version = "0.1.0", default-features = false }
 tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "80d161f94059362d9f0b8361000cdc9da8b82985", version = "0.1.0", default-features = false }
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.

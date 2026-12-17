@@ -2,6 +2,7 @@
 //! runner ([`Envelope`]) and, as per-frame increments, by a bank of voices that keeps its own
 //! levels.
 
+use tutti_curve::Law;
 use tutti_units::{Amplitude, Db, Normalized, Real, SampleRate, SampleSpan, Samples, Seconds};
 
 /// The frames under which a time is none: one that short has no frame to reach its end in, and a
@@ -21,23 +22,44 @@ const END_TOLERANCE: f64 = 1e-12;
 /// The nepers in a decibel of amplitude: `ln 10 / 20`.
 const NEPERS_PER_DB: f64 = core::f64::consts::LN_10 / 20.0;
 
-/// The shape of a decay or a release: a straight line in amplitude, or in decibels.
+/// The shape of a decay or a release: a [`Law`] in amplitude (a straight line, or a curve), or a
+/// straight line in decibels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeCurve {
-    /// The fall over the whole scale, in decibels; `None` is a straight line in amplitude.
-    depth: Option<Db>,
+    shape: Shape,
+}
+
+/// What an [`EnvelopeCurve`] holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// The level moves from its start to its end along the law, in amplitude.
+    Amplitude(Law),
+    /// The level falls this many decibels over the whole scale, in a straight line in decibels.
+    Db(Db),
 }
 
 impl EnvelopeCurve {
     /// A straight line in amplitude.
-    pub const LINEAR: Self = Self { depth: None };
+    pub const LINEAR: Self = Self::shaped(Law::Linear);
+
+    /// The level moves from the stage's start to its end along `law` in amplitude, over the same
+    /// frames a straight line takes: the law shapes the way, never the time or the end level.
+    /// [`Law::Linear`] is [`LINEAR`](Self::LINEAR).
+    #[must_use]
+    pub const fn shaped(law: Law) -> Self {
+        Self {
+            shape: Shape::Amplitude(law),
+        }
+    }
 
     /// A straight line in decibels: the level falls `depth` over the stage time. `None` for a
     /// depth that is not finite and above zero, which is no fall.
     #[must_use]
     pub const fn db_linear(depth: Db) -> Option<Self> {
         if depth.get().is_finite() && depth.get() > 0.0 {
-            Some(Self { depth: Some(depth) })
+            Some(Self {
+                shape: Shape::Db(depth),
+            })
         } else {
             None
         }
@@ -63,6 +85,7 @@ pub struct EnvelopeStages {
     decay: Seconds,
     sustain: Normalized,
     release: Seconds,
+    attack_curve: Law,
     decay_curve: EnvelopeCurve,
     release_curve: EnvelopeCurve,
     pace: EnvelopePace,
@@ -72,7 +95,7 @@ impl EnvelopeStages {
     /// Creates the stages of an ADSR envelope: the `attack` and `decay` times, the `sustain` level
     /// (a fraction of the peak, 0 to 1) and the `release` time.
     ///
-    /// There is no delay and no hold, both curves are straight lines in amplitude, and decay and
+    /// There is no delay and no hold, the attack, decay and release are straight lines in amplitude, and decay and
     /// release times measure a fall across the whole scale ([`EnvelopePace::FullScale`]). The
     /// other methods change those.
     #[must_use]
@@ -89,6 +112,7 @@ impl EnvelopeStages {
             decay,
             sustain,
             release,
+            attack_curve: Law::Linear,
             decay_curve: EnvelopeCurve::LINEAR,
             release_curve: EnvelopeCurve::LINEAR,
             pace: EnvelopePace::FullScale,
@@ -106,6 +130,14 @@ impl EnvelopeStages {
     #[must_use]
     pub const fn with_hold(mut self, hold: Seconds) -> Self {
         self.hold = hold;
+        self
+    }
+
+    /// The attack's [`Law`]: the level rises from where it starts to unity along it, in the
+    /// attack's time. A decibel line cannot rise from silence, so an attack takes a law only.
+    #[must_use]
+    pub const fn with_attack_curve(mut self, law: Law) -> Self {
+        self.attack_curve = law;
         self
     }
 
@@ -169,7 +201,7 @@ impl EnvelopeStage {
 
 /// How a leg's level moves from one frame to the next, in `f64`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Law {
+enum Motion {
     Constant,
     /// `level += per_frame`.
     Linear {
@@ -178,6 +210,12 @@ enum Law {
     /// `level *= exp(ln_per_frame)`.
     DbLinear {
         ln_per_frame: f64,
+    },
+    /// `level = from + (to - from) * law(elapsed / frames)`: the law is read at a progress, so a
+    /// frame costs one evaluation of it.
+    Curved {
+        law: Law,
+        per_frame: f64,
     },
 }
 
@@ -190,16 +228,29 @@ pub enum EnvelopeStep<F> {
     Add(F),
     /// The level is multiplied by this each frame.
     Mul(F),
+    /// The level is read from a progress that starts at 0 and gains `per_frame` each frame (a
+    /// leg ends at 1): `from + (to - from) * law.eval_in(progress)`. A bank keeps the progress
+    /// where the other steps keep the level.
+    Curve {
+        /// The shape between the two levels.
+        law: Law,
+        /// The level at progress 0.
+        from: F,
+        /// The level at progress 1.
+        to: F,
+        /// The progress one frame adds.
+        per_frame: F,
+    },
 }
 
 /// What one stage does from its start: the level it starts at and ends at, how many frames it
-/// lasts, and the law between.
+/// lasts, and the motion between.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeLeg {
     stage: EnvelopeStage,
     from: f64,
     to: f64,
-    law: Law,
+    motion: Motion,
     frames: f64,
 }
 
@@ -209,7 +260,7 @@ impl EnvelopeLeg {
             stage,
             from: level,
             to: level,
-            law: Law::Constant,
+            motion: Motion::Constant,
             frames,
         }
     }
@@ -266,22 +317,31 @@ impl EnvelopeLeg {
         if self.ended_by(elapsed) {
             return self.to;
         }
-        match self.law {
-            Law::Constant => self.from,
-            Law::Linear { per_frame } => self.from + per_frame * elapsed,
-            Law::DbLinear { ln_per_frame } => self.from * Real::exp(ln_per_frame * elapsed),
+        match self.motion {
+            Motion::Constant => self.from,
+            Motion::Linear { per_frame } => self.from + per_frame * elapsed,
+            Motion::DbLinear { ln_per_frame } => self.from * Real::exp(ln_per_frame * elapsed),
+            Motion::Curved { law, per_frame } => {
+                self.from + (self.to - self.from) * law.eval_in(elapsed * per_frame)
+            }
         }
     }
 
     /// The law as one per-frame move in the float `F`, designed in `f64` and crossed once.
     #[must_use]
     pub fn step<F: Real>(&self) -> EnvelopeStep<F> {
-        match self.law {
-            Law::Constant => EnvelopeStep::Constant,
-            Law::Linear { per_frame } => EnvelopeStep::Add(F::from_design(per_frame)),
-            Law::DbLinear { ln_per_frame } => {
+        match self.motion {
+            Motion::Constant => EnvelopeStep::Constant,
+            Motion::Linear { per_frame } => EnvelopeStep::Add(F::from_design(per_frame)),
+            Motion::DbLinear { ln_per_frame } => {
                 EnvelopeStep::Mul(F::from_design(Real::exp(ln_per_frame)))
             }
+            Motion::Curved { law, per_frame } => EnvelopeStep::Curve {
+                law,
+                from: F::from_design(self.from),
+                to: F::from_design(self.to),
+                per_frame: F::from_design(per_frame),
+            },
         }
     }
 }
@@ -291,15 +351,22 @@ impl EnvelopeLeg {
 struct Fall {
     /// Frames of a fall over the whole scale.
     frames: f64,
-    /// The decibels of the whole scale, or `None` for a straight line in amplitude.
+    /// The decibels of the whole scale, or `None` for a law in amplitude.
     depth: Option<f64>,
+    /// The law of an amplitude fall; unused with a `depth`.
+    law: Law,
 }
 
 impl Fall {
     fn new(time: Seconds, curve: EnvelopeCurve, rate: SampleRate) -> Self {
+        let (depth, law) = match curve.shape {
+            Shape::Amplitude(law) => (None, law),
+            Shape::Db(depth) => (Some(depth.get()), Law::Linear),
+        };
         Self {
             frames: exact_frames(time, rate),
-            depth: curve.depth.map(Db::get),
+            depth,
+            law,
         }
     }
 
@@ -328,11 +395,15 @@ impl Fall {
             EnvelopePace::FullScale => (span / whole * self.frames, whole / self.frames),
             EnvelopePace::Stage => (self.frames, span / self.frames),
         };
-        let law = match self.depth {
-            None => Law::Linear {
+        let motion = match (self.depth, self.law) {
+            (None, Law::Linear) => Motion::Linear {
                 per_frame: -per_frame,
             },
-            Some(_) => Law::DbLinear {
+            (None, law) => Motion::Curved {
+                law,
+                per_frame: 1.0 / frames,
+            },
+            (Some(_), _) => Motion::DbLinear {
                 ln_per_frame: -per_frame,
             },
         };
@@ -340,7 +411,7 @@ impl Fall {
             stage,
             from,
             to,
-            law,
+            motion,
             frames,
         }
     }
@@ -363,10 +434,12 @@ impl Fall {
 ///
 /// # Curves and time
 ///
-/// The attack is a straight line in amplitude. A decay and a release are a straight line in
-/// amplitude ([`EnvelopeCurve::LINEAR`]) or a straight line in decibels
+/// The attack is a straight line in amplitude, or any [`Law`]
+/// ([`EnvelopeStages::with_attack_curve`]). A decay and a release are a [`Law`] in amplitude
+/// ([`EnvelopeCurve::LINEAR`], [`EnvelopeCurve::shaped`]) or a straight line in decibels
 /// ([`EnvelopeCurve::db_linear`]), which falls a stated depth over the time and is the
-/// exponential of a constant rate. A dB-linear fall ends at its floor, `depth` below unity,
+/// exponential of a constant rate. A law changes the way between a stage's levels, never its
+/// frames or its end levels: those are a straight line's. A dB-linear fall ends at its floor, `depth` below unity,
 /// and the level then goes to the stage's own level: silence after a release.
 ///
 /// [`EnvelopePace`] says what a decay or release time means. At
@@ -384,16 +457,18 @@ impl Fall {
 /// # One law, two readers
 ///
 /// [`EnvelopeDesign`] is designed once, in `f64`. [`EnvelopeDesign::enter`] gives the
-/// [`EnvelopeLeg`] a stage runs: its start and end levels, its length in frames, and its law.
+/// [`EnvelopeLeg`] a stage runs: its start and end levels, its length in frames, and its motion.
 /// [`EnvelopeLeg::level_at`] is the closed form of the level at an elapsed frame count, and
-/// [`EnvelopeLeg::step`] is the same law as one per-frame increment in the float `F`, crossed
-/// once. [`Envelope`] advances by the closed form, so a caller that reads a chunk at a time
+/// [`EnvelopeLeg::step`] is the same motion as one per-frame increment in the float `F`, crossed
+/// once; a straight line and a dB line keep their exact recurrences (an add, a multiply) and a
+/// curved [`Law`] is read at a progress that gains a step a frame. [`Envelope`] advances by the closed form, so a caller that reads a chunk at a time
 /// and one that reads every frame see the same levels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeDesign {
     rate: SampleRate,
     delay: f64,
     attack: f64,
+    attack_law: Law,
     hold: f64,
     decay: Fall,
     release: Fall,
@@ -409,6 +484,7 @@ impl EnvelopeDesign {
             rate,
             delay: exact_frames(stages.delay, rate),
             attack: exact_frames(stages.attack, rate),
+            attack_law: stages.attack_curve,
             hold: exact_frames(stages.hold, rate),
             decay: Fall::new(stages.decay, stages.decay_curve, rate),
             release: Fall::new(stages.release, stages.release_curve, rate),
@@ -458,8 +534,14 @@ impl EnvelopeDesign {
             stage: EnvelopeStage::Attack,
             from,
             to: 1.0,
-            law: Law::Linear {
-                per_frame: 1.0 / self.attack,
+            motion: match self.attack_law {
+                Law::Linear => Motion::Linear {
+                    per_frame: 1.0 / self.attack,
+                },
+                law => Motion::Curved {
+                    law,
+                    per_frame: 1.0 / (span * self.attack),
+                },
             },
             frames: span * self.attack,
         }

@@ -789,6 +789,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-curve"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=23a70fc5e6782afb2d6ca10ec515a5499eb306a8#23a70fc5e6782afb2d6ca10ec515a5499eb306a8"
+dependencies = [
+ "libm",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-analog-filter"
 version = "0.1.0"
 dependencies = [
@@ -1079,6 +1088,7 @@ dependencies = [
  "realfft",
  "thiserror",
  "tutti-buffers",
+ "tutti-curve",
  "tutti-dsp-fir",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",

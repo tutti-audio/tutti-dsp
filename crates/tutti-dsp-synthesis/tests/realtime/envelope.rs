@@ -2,6 +2,7 @@
 //! allocating, and so is the leg of a stage.
 
 use assert_no_alloc::assert_no_alloc;
+use tutti_curve::{Curvature, Exponent, Law};
 use tutti_dsp_synthesis::{
     Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopeStage, EnvelopeStages, EnvelopeStep,
 };
@@ -18,7 +19,11 @@ fn an_envelope_runs_its_stages_without_allocating() {
     )
     .with_delay(Seconds::new(0.005))
     .with_hold(Seconds::new(0.004))
-    .with_decay_curve(EnvelopeCurve::db_linear(Db::new(60.0)).unwrap());
+    .with_attack_curve(Law::Exp(Curvature::new(3.0).unwrap()))
+    .with_decay_curve(EnvelopeCurve::db_linear(Db::new(60.0)).unwrap())
+    .with_release_curve(EnvelopeCurve::shaped(Law::PowerOut(
+        Exponent::new(2.0).unwrap(),
+    )));
     let design = EnvelopeDesign::new(&stages, rate);
     let mut envelope = Envelope::new(design);
     assert_no_alloc(|| {
@@ -36,7 +41,10 @@ fn an_envelope_runs_its_stages_without_allocating() {
         }
         // The leg a polyphonic bank enters a stage by.
         let leg = design.enter(EnvelopeStage::Release, Amplitude::UNITY);
-        assert!(matches!(leg.step::<f32>(), EnvelopeStep::Add(_)));
+        assert!(matches!(leg.step::<f32>(), EnvelopeStep::Curve { .. }));
+        let attack = design.enter(EnvelopeStage::Attack, Amplitude::SILENT);
+        assert!(matches!(attack.step::<f32>(), EnvelopeStep::Curve { .. }));
+        std::hint::black_box(attack.level_at(Samples::new(100)));
         std::hint::black_box(leg.level_at(Samples::new(100)));
     });
 }
