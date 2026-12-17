@@ -4,7 +4,7 @@ use tutti_buffers::{ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{impulse, noise, sine};
 use tutti_dsp_window::CosineWindow;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::{Hz, SampleRate, Samples, StretchFactor};
+use tutti_units::{Hz, SampleRate, Samples, StretchFactor, Tail};
 
 use super::*;
 use crate::testing::{RATE, measured_frequency};
@@ -584,5 +584,110 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
             short > 1e-3,
             "stretch {factor}, {cents} cents: the overlap-add stayed whole"
         );
+    }
+}
+
+/// The response of a unit impulse at input frame `at` through a shifter at `factor` and `cents`:
+/// the output, the output frame the clock reaches the impulse on (`factor * (latency + at)`
+/// rounded up) and the shifter.
+fn shifter_response(
+    geometry: ColaGeometry,
+    factor: f64,
+    cents: f64,
+    at: usize,
+) -> (Vec<f64>, usize, PitchShifter<f64>) {
+    let mut shifter = PitchShifter::<f64>::new(ChannelCount::MONO, geometry);
+    shifter.retarget(stretch(factor), shift(cents));
+    let length = geometry.length().get();
+    let landing = (factor * (shifter.latency().samples().get() + at) as f64).ceil() as usize;
+    let frames = landing + 8 * length;
+    let mut input = vec![0.0; (frames as f64 / factor) as usize + 8 * length];
+    input[at] = 1.0;
+    let mut output = vec![0.0; frames];
+    let mut taken = 0;
+    for chunk in output.chunks_mut(29) {
+        let needed = shifter.input_needed(Samples::new(chunk.len())).get();
+        let end = (taken + needed).min(input.len());
+        let counts = shifter
+            .process(Planes::mono(&input[taken..end]), PlanesMut::mono(chunk))
+            .unwrap();
+        taken += counts.consumed.get();
+    }
+    (output, landing, shifter)
+}
+
+/// The ring-out is a ceiling that holds: an impulse's response is exactly zero past `tail` frames
+/// beyond the output frame the clock reaches it on, at every stretch, every shift (down lengthens
+/// the response, up shortens it) and every position against the hop grid; the figure is
+/// `ceil(stretch / 2 + (window + 1) / ratio) - 1`, and it is not slack: the response comes within
+/// eight frames of it at each, but at no shift and unity stretch, where the read is on whole frames
+/// and the impulse comes out alone.
+#[test]
+fn a_shifters_impulse_response_is_exactly_zero_past_the_tail() {
+    let (length, hop) = (64, 16);
+    for (window, factor, cents) in [CosineWindow::HANN, CosineWindow::RECTANGULAR]
+        .into_iter()
+        .flat_map(|window| {
+            [
+                (1.0, 0.0),
+                (1.0, 1_200.0),
+                (1.0, -1_200.0),
+                (1.0, 700.0),
+                (2.0, 0.0),
+                (0.5, 700.0),
+                (4.0, -1_200.0),
+                (0.25, 1_200.0),
+                (1.5, 700.0),
+                (3.0, 700.0),
+                (4.0, 700.0),
+                (3.0, -700.0),
+                (4.0, 300.0),
+                (2.0, 500.0),
+                (3.0, 100.0),
+                (4.0, 100.0),
+            ]
+            .map(|(factor, cents)| (window, factor, cents))
+        })
+    {
+        let geometry = ColaGeometry::try_from(
+            StftGeometry::new(
+                SampleRate::new(RATE).unwrap(),
+                WindowLength::new(Samples::new(length)).unwrap(),
+                HopSize::new(Samples::new(hop)).unwrap(),
+            )
+            .with_window(window),
+        )
+        .unwrap();
+        let mut furthest = 0;
+        let mut tail_seen = Tail::Unknown;
+        for at in 0..3 * hop {
+            let (out, landing, shifter) = shifter_response(geometry, factor, cents, at);
+            tail_seen = shifter.tail();
+            let Tail::Finite(tail) = shifter.tail() else {
+                panic!("a finite tail");
+            };
+            let tail = tail.get();
+            assert!(
+                out[landing + tail + 1..].iter().all(|&y| y == 0.0),
+                "{window:?}, stretch {factor}, {cents} cents, impulse at {at}: output past the tail"
+            );
+            // A Hann window gives an impulse on a frame's first sample no weight: no response.
+            if let Some(last) = out.iter().rposition(|&y| y.abs() > 1e-12) {
+                furthest = furthest.max(last.saturating_sub(landing));
+            }
+        }
+        // At no shift and unity stretch the read is on whole frames and the impulse comes out
+        // alone; elsewhere the response comes within a few frames of the ceiling.
+        let Tail::Finite(ceiling) = tail_seen else {
+            unreachable!()
+        };
+        if (factor, cents) == (1.0, 0.0) {
+            assert_eq!(furthest, 0);
+        } else {
+            assert!(
+                furthest + 8 >= ceiling.get(),
+                "stretch {factor}, {cents} cents: the response ends {furthest} frames past the landing"
+            );
+        }
     }
 }

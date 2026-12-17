@@ -1,7 +1,7 @@
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_close, impulse, noise, sine};
 use tutti_dsp_window::{CosineWindow, Window};
-use tutti_units::{Hz, SampleRate, Samples, StretchFactor};
+use tutti_units::{Hz, SampleRate, Samples, StretchFactor, Tail};
 
 use super::*;
 use crate::testing::{RATE, measured_frequency};
@@ -783,4 +783,78 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
             "stretch {factor}: the discarded frames left the overlap-add whole"
         );
     }
+}
+
+/// The response of a unit impulse at input frame `at` through a vocoder at `factor`: the output,
+/// and the output frame the clock reaches the impulse on, `factor * (latency + at)` rounded up.
+fn vocoder_response(
+    geometry: ColaGeometry,
+    factor: f64,
+    at: usize,
+) -> (Vec<f64>, usize, PhaseVocoder<f64>) {
+    let mut vocoder = PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry);
+    vocoder.retarget(stretch(factor));
+    let length = geometry.length().get();
+    let landing = (factor * (vocoder.latency().samples().get() + at) as f64).ceil() as usize;
+    let frames = landing + 4 * length;
+    let mut input = vec![0.0; (frames as f64 / factor) as usize + 4 * length];
+    input[at] = 1.0;
+    (pull(&mut vocoder, &input, frames, 29), landing, vocoder)
+}
+
+/// The ring-out is a ceiling that holds: an impulse's response is exactly zero past `tail` frames
+/// beyond the output frame the clock reaches it on (`stretch * (latency + at)`, rounded up), at
+/// every stretch of the range and every position against the hop grid; `tail` is a window less one
+/// to a stretch of 2 and a frame more beyond, which is the clock's rounding. It is not slack: from
+/// a stretch of 0.5 up (other than unity, where the vocoder returns the impulse alone) the response
+/// comes within six frames of it.
+#[test]
+fn a_vocoders_impulse_response_is_exactly_zero_past_the_tail() {
+    let (length, hop) = (64, 16);
+    for (window, factor) in [CosineWindow::HANN, CosineWindow::RECTANGULAR]
+        .into_iter()
+        .flat_map(|window| [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0].map(|factor| (window, factor)))
+    {
+        let geometry = geometry(length, hop, window);
+        let mut furthest = 0;
+        let mut ceiling = 0;
+        for at in 0..3 * hop {
+            let (out, landing, vocoder) = vocoder_response(geometry, factor, at);
+            let Tail::Finite(tail) = vocoder.tail() else {
+                panic!("a finite tail");
+            };
+            let tail = tail.get();
+            ceiling = tail;
+            assert!(
+                out[landing + tail + 1..].iter().all(|&y| y == 0.0),
+                "{window:?}, stretch {factor}, impulse at {at}: output past the tail"
+            );
+            // A Hann window gives an impulse on a frame's first sample no weight: no response.
+            if let Some(last) = out.iter().rposition(|&y| y.abs() > 1e-12) {
+                furthest = furthest.max(last.saturating_sub(landing));
+            }
+        }
+        // At unity the rotation is the identity and the impulse comes out alone; at a stretch of
+        // 0.25 each frame steps a whole window and the response stays within it. Elsewhere the
+        // response comes within a few frames of the ceiling.
+        if factor == 1.0 {
+            assert_eq!(furthest, 0);
+        } else if factor > 0.25 {
+            assert!(
+                furthest + 6 >= ceiling,
+                "stretch {factor}: the response ends {furthest} frames past the landing"
+            );
+        }
+    }
+}
+
+/// At unity the vocoder's ring-out is the transform's.
+#[test]
+fn at_unity_the_vocoders_tail_is_the_transforms() {
+    let geometry = geometry(64, 16, CosineWindow::HANN);
+    let vocoder = PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry);
+    assert_eq!(
+        vocoder.tail(),
+        crate::Stft::<f64>::new(ChannelCount::MONO, geometry).tail()
+    );
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_spectrum::{Bin, Complex, FrameCount, FrameIndex, Grid, GridViewMut};
-use tutti_units::{Latency, Real, Samples};
+use tutti_units::{Latency, Real, Samples, Tail};
 
 use crate::{ColaGeometry, FftFloat, StftGeometry};
 
@@ -304,6 +304,27 @@ impl<F: Float + FftFloat> Stft<F> {
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(self.geometry.length().get() + self.lead))
+    }
+
+    /// The frames the response to an input impulse reaches past the frame it lands on, beyond
+    /// [`latency`](Self::latency): a window less one, then silence.
+    ///
+    /// An impulse at stream position `p` (the input frame plus the latency) is in the frames
+    /// that start at or before `p` and a window before it, on the hop grid. The last of them
+    /// writes its output up to `p + window - 1`, and a hook that moves what it finds in a frame
+    /// to the frame's end (a delay of `window - 1`) reaches it. From the next frame on every
+    /// frame it sees is zero, and a zero spectrum gives zero output, exactly. A hook that
+    /// leaves the bins or scales them returns the impulse at `p` alone; the figure is the
+    /// ceiling over every hook, the response a hook with no memory of its own can give.
+    ///
+    /// A hook with a state of its own (a smoothing, a frozen spectrum) rings as that state does, which
+    /// this figure does not cover. A single-sample window has no tail.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        match self.geometry.length().get() - 1 {
+            0 => Tail::None,
+            frames => Tail::Finite(Samples::new(frames)),
+        }
     }
 
     /// Back to silence: the stream starts again, with [`latency`](Self::latency) frames of

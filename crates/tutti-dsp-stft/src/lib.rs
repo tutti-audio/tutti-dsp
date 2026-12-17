@@ -32,6 +32,12 @@
 //! `finish` brings out the last window of it, and `start_at_history` and `discard` start a stream on a signal's
 //! own history without the silence that leads a fresh one.
 //!
+//! [`Stft`], [`PhaseVocoder`] and [`PitchShifter`] report their ring-out as a [`Tail`](tutti_units::Tail)
+//! (`tail`), beside the `latency` of the window: after an input impulse has come out at its
+//! latency, the response a hook can give lasts a window less one frame (exactly, for [`Stft`]; a
+//! ceiling that follows the stretch and the shift for the other two), then the output is exactly
+//! silent.
+//!
 //! The crate needs `std`: the FFT of `realfft` does.
 //!
 //! # Examples

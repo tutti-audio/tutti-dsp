@@ -2,7 +2,7 @@ use tutti_buffers::{ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_close, noise};
 use tutti_dsp_window::{CosineWindow, Window};
 use tutti_spectrum::{ColumnIndex, FrameCount};
-use tutti_units::{Hz, SampleRate, Samples};
+use tutti_units::{Hz, SampleRate, Samples, Tail};
 
 use super::*;
 use crate::testing::RATE;
@@ -341,4 +341,151 @@ fn discard_calls_the_hook_for_the_frames_process_would_run() {
     assert_eq!(kept, dropped);
     assert_eq!(kept, (0..kept.len()).collect::<Vec<_>>());
     assert!(!kept.is_empty());
+}
+
+/// A hook that delays the frame by `shift` samples, circularly: bin `k` is turned by
+/// `exp(-2 pi i k shift / length)`, so a sample at position `d` of the frame moves to
+/// `(d + shift) mod length`. The delays `length - 1` and `length - 2` carry the frame's first and
+/// second sample to its last, the responses that reach furthest.
+fn delay_frame(
+    length: usize,
+    shift: usize,
+) -> impl FnMut(FrameIndex, GridViewMut<'_, Complex<f64>, Bin>) {
+    move |_, mut spectra| {
+        for mut row in spectra.rows_mut() {
+            for (k, bin) in row.as_mut_slice().iter_mut().enumerate() {
+                let turn = -std::f64::consts::TAU * (k * shift) as f64 / length as f64;
+                *bin *= Complex::new(turn.cos(), turn.sin());
+            }
+        }
+    }
+}
+
+/// The output of a unit impulse at input frame `at` through `stft` and `hook`, over enough frames
+/// to hold the whole response, and the stream position the impulse lands on.
+fn impulse_response(
+    stft: &mut Stft<f64>,
+    at: usize,
+    hook: impl FnMut(FrameIndex, GridViewMut<'_, Complex<f64>, Bin>),
+) -> (Vec<f64>, usize) {
+    let frames = at + 4 * stft.length();
+    let mut input = vec![0.0; frames];
+    input[at] = 1.0;
+    let landing = stft.latency().samples().get() + at;
+    (run(stft, &input, frames, 37, hook), landing)
+}
+
+/// The ring-out is exact: an impulse's response is exactly zero past `tail` frames beyond the frame
+/// it lands on, for every position of the impulse against the hop grid, every window and the hooks
+/// that carry the frame's first and second sample to its last. It reaches the tail: a rectangular
+/// or Hamming window (non-zero at its first sample) reaches `window - 1` frames past the landing,
+/// and Hann and Blackman, which are zero there, one frame short of it. On the grid, one frame holds a
+/// rectangular window's impulse and writes `1` at the tail over the squared window summed on
+/// that frame, the overlap's worth of frames. The identity hook returns the impulse at its landing
+/// and nothing else.
+#[test]
+fn an_impulses_response_is_exactly_zero_past_the_tail() {
+    let length = 64;
+    for (window, overlap, reaches) in [
+        (CosineWindow::RECTANGULAR, 1, 0),
+        (CosineWindow::RECTANGULAR, 4, 0),
+        (CosineWindow::HAMMING, 4, 0),
+        (CosineWindow::HANN, 4, 1),
+        (CosineWindow::BLACKMAN, 8, 1),
+    ] {
+        let geometry = cola(length, length / overlap, window);
+        let mut stft = Stft::<f64>::new(ChannelCount::MONO, geometry);
+        let Tail::Finite(tail) = stft.tail() else {
+            panic!("a window of {length} has a finite tail");
+        };
+        let tail = tail.get();
+        assert_eq!(tail, length - 1);
+        let mut furthest = 0;
+        for at in 0..2 * length {
+            for shift in [length - 1, length - 2] {
+                stft.reset();
+                let (out, landing) = impulse_response(&mut stft, at, delay_frame(length, shift));
+                assert!(
+                    out[landing + tail + 1..].iter().all(|&y| y == 0.0),
+                    "{window:?} at {at}, delay {shift}: output past the tail"
+                );
+                let last = out.iter().rposition(|&y| y.abs() > 1e-12).unwrap();
+                furthest = furthest.max(last.saturating_sub(landing));
+                if window == CosineWindow::RECTANGULAR && at == 0 && shift == length - 1 {
+                    assert!(
+                        (out[landing + tail] - 1.0 / overlap as f64).abs() < 1e-12,
+                        "{}",
+                        out[landing + tail]
+                    );
+                }
+            }
+
+            stft.reset();
+            let (out, landing) = impulse_response(&mut stft, at, |_, _| {});
+            assert!((out[landing] - 1.0).abs() < 1e-12);
+            assert!(
+                out.iter()
+                    .enumerate()
+                    .all(|(n, &y)| n == landing || y.abs() < 1e-12)
+            );
+        }
+        assert_eq!(furthest, tail - reaches, "{window:?} at overlap {overlap}");
+    }
+}
+
+/// A window of one sample has no ring-out: the frame is the sample.
+#[test]
+fn a_one_sample_window_has_no_tail() {
+    let stft = Stft::<f64>::new(ChannelCount::MONO, cola(1, 1, CosineWindow::RECTANGULAR));
+    assert_eq!(stft.tail(), Tail::None);
+}
+
+/// The frames of a stream at a stretch reach as far as the vocoder's ring-out says: a rectangular
+/// window, whose frames hold an impulse at every sample, and the hook that carries a frame's
+/// first sample to its last, over every position of the impulse, reach exactly `tail` frames past
+/// the output frame the clock reaches the impulse on (`stretch * (latency + at)`, rounded up):
+/// a window less one up to a stretch of 2, and a frame more where the clock's rounding of a
+/// frame's start can put the frame a frame beyond (stretch 3 at a hop of 16; stretch 4 needs a hop
+/// that is not a multiple of 4, as 15 of a window of 60, for the rounding to fall as the ceiling
+/// has it).
+#[test]
+fn the_frames_of_a_stretched_stream_reach_the_vocoders_tail() {
+    for (length, hop, factors) in [
+        (64, 16, [0.5, 1.0, 1.5, 2.0, 3.0].as_slice()),
+        (60, 15, [4.0].as_slice()),
+    ] {
+        let geometry = cola(length, hop, CosineWindow::RECTANGULAR);
+        for &factor in factors {
+            let mut vocoder = crate::PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry);
+            vocoder.retarget(tutti_units::StretchFactor::new(factor).unwrap());
+            let Tail::Finite(tail) = vocoder.tail() else {
+                panic!("a finite tail");
+            };
+            let mut furthest = 0;
+            for at in 0..4 * hop {
+                let mut stft = Stft::<f64>::new(ChannelCount::MONO, geometry);
+                stft.set_rate(1.0 / factor);
+                let frames = ((factor * (at + 4 * length) as f64) as usize).max(at + 4 * length);
+                let mut input = vec![0.0; (frames as f64 / factor) as usize + 4 * length];
+                input[at] = 1.0;
+                let landing =
+                    (factor * (stft.latency().samples().get() + at) as f64).ceil() as usize;
+                let out = run(
+                    &mut stft,
+                    &input,
+                    frames,
+                    37,
+                    delay_frame(length, length - 1),
+                );
+                let last = out.iter().rposition(|&y| y.abs() > 1e-12).unwrap();
+                assert!(
+                    last <= landing + tail.get(),
+                    "stretch {factor}, impulse at {at}: the frames reach {} past the clock",
+                    last.saturating_sub(landing)
+                );
+                furthest = furthest.max(last.saturating_sub(landing));
+            }
+            assert_eq!(furthest, tail.get(), "window {length}, stretch {factor}");
+        }
+    }
 }

@@ -8,7 +8,7 @@ mod tests;
 use std::fmt;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_units::{Latency, Samples, StretchFactor};
+use tutti_units::{Latency, Samples, StretchFactor, Tail};
 
 use crate::stft::StreamCounts;
 use crate::{ColaGeometry, FftFloat, Stft};
@@ -113,6 +113,29 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     #[must_use]
     pub fn stretch(&self) -> StretchFactor {
         self.stretch
+    }
+
+    /// The frames the response to an input impulse reaches past the output frame the stream's
+    /// clock reaches it on: a window, then silence. A ceiling, never short of the response.
+    ///
+    /// An impulse at stream position `p` (the input frame plus the [`latency`](Self::latency))
+    /// is reached by the clock at output frame `stretch * p`, rounded up. The clock moves
+    /// `1 / stretch` input frames per output frame and a frame starts at that position rounded
+    /// to a whole sample, so the last frame that holds the impulse starts under `stretch / 2`
+    /// output frames past that one, and writes a window less one frame beyond its start. The
+    /// figure is `window - 2 + ceil(stretch / 2)`: a window less one up to a stretch of 2, a frame
+    /// more up to 4. Nothing follows it but silence, exactly: a frame that holds none of the
+    /// impulse has a zero spectrum, which the phase rotation leaves zero.
+    ///
+    /// The figure is for the stretch in force; read it again after [`retarget`](Self::retarget).
+    /// At unity it is [`Stft::tail`]'s.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        let rounding = (0.5 * self.stretch.get()).ceil() as usize;
+        match (self.stft.length() + rounding).saturating_sub(2) {
+            0 => Tail::None,
+            frames => Tail::Finite(Samples::new(frames)),
+        }
     }
 
     /// Reads `stretch` from the next output frame on; the phase history carries on. No

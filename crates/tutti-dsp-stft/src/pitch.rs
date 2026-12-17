@@ -8,7 +8,7 @@ use std::fmt;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::cubic_hermite;
-use tutti_units::{Cents, FrequencyRatio, Latency, Real, Samples, StretchFactor, Unit};
+use tutti_units::{Cents, FrequencyRatio, Latency, Real, Samples, StretchFactor, Tail, Unit};
 
 use crate::stft::{Feed, StreamCounts};
 use crate::{ColaGeometry, FftFloat, Stft};
@@ -197,6 +197,30 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     #[must_use]
     pub fn stretch(&self) -> StretchFactor {
         self.stretch
+    }
+
+    /// The frames the response to an input impulse reaches past the output frame the stream's
+    /// clock reaches it on, then silence. A ceiling, never short of the response.
+    ///
+    /// An impulse at stream position `p` (the input frame plus the [`latency`](Self::latency)) is
+    /// reached at output frame `stretch * p`, rounded up. The vocoder's frames that hold it finish
+    /// output up to `window - 1` frames past a start that is under half a clock step beyond that
+    /// frame, and the cubic read, which moves `ratio` finished frames per output frame and looks
+    /// two ahead, writes output until its position passes the last of them by two. That is
+    /// `ceil(stretch / 2 + (window + 1) / ratio) - 1` frames, with the `ratio` the shift in force
+    /// gives (a shift down lengthens it, a shift up shortens it). Nothing follows but silence,
+    /// exactly.
+    ///
+    /// The figure is for the controls in force; read it again after
+    /// [`retarget`](Self::retarget).
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        let window = self.vocoder.stft.length() as f64;
+        let reach = 0.5 * self.stretch.get() + (window + 1.0) / self.ratio;
+        match reach.ceil() as usize - 1 {
+            0 => Tail::None,
+            frames => Tail::Finite(Samples::new(frames)),
+        }
     }
 
     /// The shift in force: the one last given, or the lowest the stretch allows if that is higher.
