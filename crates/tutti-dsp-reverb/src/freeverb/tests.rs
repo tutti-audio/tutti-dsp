@@ -387,7 +387,7 @@ fn a_non_finite_input_does_not_latch_and_the_block_shape_is_checked() {
 /// grid and in both floats; it does not fall as either control rises; and asking it changes no
 /// state: the render after the asks is the render without them.
 #[test]
-fn tail_at_is_the_tail_after_the_controls_settle() {
+fn tail_at_is_the_tail_after_the_controls_converge() {
     let grid = [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0];
     for room in grid {
         for damp in grid {

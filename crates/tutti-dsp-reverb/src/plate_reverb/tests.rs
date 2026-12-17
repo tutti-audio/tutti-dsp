@@ -398,7 +398,7 @@ fn tone_bursts_across_the_band_ring_inside_the_tail() {
 /// bandwidth falls; a control that `retarget` refuses answers the ceiling; no controls pass the
 /// ceiling; and asking changes nothing that is rendered.
 #[test]
-fn tail_at_is_the_tail_after_the_controls_settle() {
+fn tail_at_is_the_tail_after_the_controls_converge() {
     let make = |decay: f64, bandwidth: f64, diffusion: f64, depth: f64| PlateControls {
         diffusion: Mix::new(diffusion).unwrap(),
         depth: Mix::new(depth).unwrap(),
@@ -616,7 +616,7 @@ fn the_modulation_stays_inside_its_excursion_and_leaves_the_decay() {
 /// A value sent every block does not stretch the ramps: the render with the same controls retargeted at
 /// every block is the render of one retarget, bit for bit.
 #[test]
-fn a_value_sent_every_block_settles_as_one_sent_once() {
+fn a_value_sent_every_block_converges_as_one_sent_once() {
     let x: Vec<f32> = noise(6_000, 15).iter().map(|&v| v as f32).collect();
     let to = PlateControls {
         diffusion: Mix::new(0.4).unwrap(),

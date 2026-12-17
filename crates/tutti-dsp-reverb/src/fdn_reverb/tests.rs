@@ -707,7 +707,7 @@ fn a_modulated_lossless_loop_keeps_a_tone() {
 /// `tail_at(c)` is the `tail()` of a reverb that took `c` and reached steady state, in both floats, at four rates, over a
 /// grid of the decays, the size, the depth and the diffusion.
 #[test]
-fn tail_at_is_the_tail_after_the_controls_settle() {
+fn tail_at_is_the_tail_after_the_controls_converge() {
     for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
         let rate = SampleRate::new(rate).unwrap();
         let l = tuned(rate, Matrix::Householder);
@@ -876,7 +876,7 @@ fn no_finite_tail_passes_the_ceiling() {
 /// at every block is the render of one retarget, bit for bit, whatever the block, and the tail has
 /// reached the taken figure after the 20 ms ramp, not after as many as the blocks are.
 #[test]
-fn a_value_sent_every_block_settles_as_one_sent_once() {
+fn a_value_sent_every_block_converges_as_one_sent_once() {
     let x: Vec<f32> = noise(9_600, 12).iter().map(|&v| v as f32).collect();
     let from = bands(6.0, 4.0, 2.0);
     let to = FdnControls {

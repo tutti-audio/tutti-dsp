@@ -632,7 +632,7 @@ fn equilibrium(volts_in: f64) -> (f64, f64) {
 /// 0 dB, and at +12 dB (4 V in). `n`, `I_s` and `R` each move one of these: 1.9 for `n`, 5 nA for
 /// `I_s` and 3.3 kOhm for `R` all fail.
 #[test]
-fn a_constant_input_settles_at_the_1n4148_equilibrium() {
+fn a_constant_input_converges_to_the_1n4148_equilibrium() {
     let (_, beta) = equilibrium(1.0);
     assert!((beta - 2.4e-4).abs() < 0.1e-4, "the doc's beta: {beta}");
     for (drive, volts_in) in [(-60.0, 1.0e-3), (0.0, 1.0), (12.0, 3.981_071_705_534_972_5)] {

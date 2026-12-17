@@ -116,7 +116,7 @@ fn the_delay_filter_all_pass_has_the_designed_phase_delay_at_the_fundamental() {
 /// the shortest the tuning designs; a frequency that is not finite and above zero reads as the
 /// lowest.
 #[test]
-fn the_period_is_held_and_a_bad_frequency_reads_as_the_lowest() {
+fn the_period_is_clamped_and_a_bad_frequency_reads_as_the_lowest() {
     let lowest = LowestPitch::new(Hz::new(50.0)).unwrap();
     let rate = SampleRate::HZ_48000;
     assert_eq!(period(Hz::new(480.0), lowest, rate, 1), 100.0);

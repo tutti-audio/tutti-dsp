@@ -166,7 +166,7 @@ fn the_upward_lift_mirrors_the_reduction_about_the_threshold() {
 /// A limiter's curve: a peak over the threshold is brought to the ceiling and one under it is moved
 /// by the drive `ceiling - threshold`, so the curve is continuous at the threshold.
 #[test]
-fn a_limiter_curve_settles_a_peak_at_the_ceiling() {
+fn a_limiter_curve_brings_a_peak_to_the_ceiling() {
     let curve = LimiterCurve::new(Db::new(-6.0), Db::new(-1.0)).unwrap();
     let ceiling = Db::new(-1.0).to_amplitude().get();
     for peak in [0.6, 1.0, 4.0, 1.0e6] {
@@ -187,7 +187,7 @@ fn a_limiter_curve_settles_a_peak_at_the_ceiling() {
 /// The clamped figures keep every gain finite in `f32`, even for a threshold far under the floor, and
 /// the output of a peak under the threshold is never raised past the ceiling.
 #[test]
-fn the_held_figures_keep_the_gain_finite_and_under_the_ceiling() {
+fn the_clamped_figures_keep_the_gain_finite_and_under_the_ceiling() {
     for threshold in [-1.0e300, -1.0e9, -800.0, -144.0] {
         let curve = LimiterCurve::new(Db::new(threshold), Db::new(0.0))
             .unwrap()

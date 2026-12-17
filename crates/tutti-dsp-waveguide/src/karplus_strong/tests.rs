@@ -198,7 +198,7 @@ fn the_textbook_loop_is_binomial_and_each_harmonic_keeps_cos_pi_k_f0_over_fs_a_p
 /// is not finite and above zero reads as the lowest: the string answers as the one built at the clamped
 /// value, bit for bit.
 #[test]
-fn a_frequency_past_a_sixth_of_the_rate_is_held_and_a_bad_one_reads_as_the_lowest() {
+fn a_frequency_past_a_sixth_of_the_rate_is_clamped_and_a_bad_one_reads_as_the_lowest() {
     let rate = 48_000.0;
     let response = |f: f64| {
         let mut s = string_with(50.0, f, 1.0, rate);

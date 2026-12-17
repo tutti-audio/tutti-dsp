@@ -138,7 +138,7 @@ fn the_clock_position_counts_whole_cycles_forward_and_backward() {
 /// A rate of half a cycle a frame or more is kept under half a cycle: it never reads as a
 /// step back, so the position keeps moving forward.
 #[test]
-fn a_rate_past_the_nyquist_is_held_under_half_a_cycle_a_frame() {
+fn a_rate_past_the_nyquist_is_limited_to_under_half_a_cycle_a_frame() {
     let mut lfo = Lfo::new(
         LfoWave::Sine,
         Hz::new(90.0),
@@ -263,7 +263,7 @@ fn the_jumps_of_the_square_and_the_saws_are_polyblep_steps() {
 /// A rate of zero holds the phase, so a phase on a jump has no step to correct over and reads the
 /// ideal value.
 #[test]
-fn a_held_phase_reads_the_ideal_curve_on_a_jump() {
+fn a_zero_rate_phase_reads_the_ideal_curve_on_a_jump() {
     let mut lfo = Lfo::new(LfoWave::Sawtooth, Hz::ZERO, SampleRate::new(RATE).unwrap());
     lfo.locate(0.0);
     assert_eq!(lfo.value().get(), -1.0);

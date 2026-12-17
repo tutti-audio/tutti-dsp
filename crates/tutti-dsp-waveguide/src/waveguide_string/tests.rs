@@ -167,7 +167,7 @@ fn the_pitch_is_the_requested_frequency_to_the_poles_shift() {
 /// frequency that is not finite and above zero reads as the lowest, and the excitation and the
 /// pickup are rounded to a whole frame of the rail and clamped inside it (`1..M`).
 #[test]
-fn the_pitch_and_the_positions_are_held() {
+fn the_pitch_and_the_positions_are_clamped() {
     let rate = 48_000.0;
     let render = |c: &WaveguideControls| {
         let mut s = string_with(50.0, c, rate);

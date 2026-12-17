@@ -147,7 +147,7 @@ fn the_sign_of_the_shift_picks_the_direction() {
 /// A shift past half the sample rate in magnitude is half the sample rate, and one that is not finite
 /// is none.
 #[test]
-fn a_shift_is_held_to_the_nyquist_frequency_and_a_non_finite_one_is_none() {
+fn a_shift_is_clamped_to_the_nyquist_frequency_and_a_non_finite_one_is_none() {
     let x = tutti_dsp_fixtures::noise(2_000, 5);
     let run = |shift: f64| {
         let mut s = shifter::<f64>(ChannelCount::MONO, shift);

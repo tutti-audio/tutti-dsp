@@ -411,7 +411,7 @@ fn the_tail_covers_the_ring_out() {
 /// The coupling high-pass has a zero at DC: a constant input leaves the output at its decay, `R^n`
 /// of the step, so after the tail it is under the floor of the step's size.
 #[test]
-fn a_held_grid_voltage_decays_to_the_rest_output() {
+fn a_constant_grid_voltage_decays_to_the_rest_output() {
     let mut s = stage(0.0);
     let n = 12 * (FS / (core::f64::consts::TAU * COUPLING_CORNER.get())) as usize;
     let y = run(&mut s, &vec![0.01; n]);

@@ -500,7 +500,7 @@ fn a_walk_over_more_measurements_than_voices_is_the_blend_of_their_convolutions(
 /// finite, and once the last glide is over the output is the convolution with the blend of the last
 /// direction's responses, whatever was dropped on the way.
 #[test]
-fn moves_faster_than_the_glide_settle_on_the_last_direction() {
+fn moves_faster_than_the_glide_converge_on_the_last_direction() {
     let set = sphere(16);
     let steps = 100;
     let x = noise(1200, 41);

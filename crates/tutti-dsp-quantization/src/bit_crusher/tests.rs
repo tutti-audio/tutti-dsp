@@ -66,7 +66,7 @@ fn with_no_hold_the_output_is_the_quantized_input() {
 /// A sample-rate reducer by `N` holds each captured value for `N` frames: frame `k` of the output
 /// is the quantized input frame `floor(k / N) N`.
 #[test]
-fn each_value_is_held_for_its_factor() {
+fn each_value_is_kept_for_its_factor() {
     let x = noise(500, 4);
     let bits = BitDepth::new(6.0).unwrap();
     for n in [1usize, 2, 3, 7, 16] {
@@ -141,7 +141,7 @@ fn the_hold_factor_is_read_rounded() {
 /// The depth is applied to the captured value every frame, so a depth that moves in a hold is heard at
 /// once; a hold that grows waits for the new count, and one that shrinks captures at once.
 #[test]
-fn a_retarget_lands_whole_and_keeps_the_held_value() {
+fn a_retarget_lands_whole_and_keeps_the_current_value() {
     let mut c = crusher(ChannelCount::MONO, 16.0, 8.0);
     let x = mono(vec![
         0.3, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9,

@@ -301,7 +301,7 @@ fn what_cannot_be_asked_or_built_is_refused() {
 /// more dispersion); a control `retarget` refuses answers the ceiling; and asking it changes no
 /// state: the render with the asks is the render without them.
 #[test]
-fn tail_at_is_the_tail_after_the_controls_settle() {
+fn tail_at_is_the_tail_after_the_controls_converge() {
     let l = layout(20, 0.02, 2);
     let decays = [0.05, 0.3, 1.0, 4.0, 8.0, 100.0];
     let tones = [100_000.0, 8_000.0, 1_000.0, 100.0, 20.0, 1.0];

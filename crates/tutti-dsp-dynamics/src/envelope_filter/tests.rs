@@ -120,7 +120,7 @@ fn the_level_rises_and_falls_with_the_time_constants() {
 
 /// A level over full scale is full scale: the cutoff stops at `base * 2^(depth / 12)`.
 #[test]
-fn a_level_over_full_scale_is_held_to_it() {
+fn a_level_over_full_scale_is_clamped_to_it() {
     let c = controls(12.0, 0.0, f64::MAX);
     let loud = tone(8.0, 4_800);
     let mut w = wah::<f64>(FilterResponse::LowPass, &c);

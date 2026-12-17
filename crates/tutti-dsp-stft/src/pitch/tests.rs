@@ -281,7 +281,7 @@ fn input_needed_exceeds_the_output_over_the_stretch_by_the_documented_bound() {
 /// stretch of 0.25 a Hann window at a quarter hop reads every shift under none as none; at a stretch
 /// of 1 two octaves down is allowed.
 #[test]
-fn a_shift_below_what_the_stretch_allows_is_held() {
+fn a_shift_below_what_the_stretch_allows_is_refused() {
     let mut shifter = PitchShifter::<f32>::new(ChannelCount::MONO, geometry(1_024, 256));
     shifter.retarget(stretch(0.25), shift(-2_400.0));
     assert_eq!(shifter.shift(), PitchShift::UNISON);

@@ -128,7 +128,7 @@ fn the_identity_set_passes_its_input() {
 /// once through the loop-input saturator and four times through the per-stage ones (each stage's
 /// input is the `tanh` of the one before). The 24 dB tap is the fourth stage.
 #[test]
-fn a_held_input_settles_at_the_dc_gain_through_each_saturation_model() {
+fn a_constant_input_converges_to_the_dc_gain_through_each_saturation_model() {
     let settle = |c: &LadderCoefficients<f64>, x: f64| {
         let mut state = LadderState::default();
         (0..60_000).map(|_| c.tick(&mut state, x)).last().unwrap()

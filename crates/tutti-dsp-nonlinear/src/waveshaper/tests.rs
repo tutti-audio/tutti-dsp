@@ -49,7 +49,7 @@ fn run<F: Float + Lerp>(
 /// A block through an at-rest waveshaper is the curve of each sample at the drive: the loop for
 /// each curve picks the curve it names and reads its own channel at its own frame.
 #[test]
-fn a_held_block_is_the_curve_of_each_sample() {
+fn a_block_is_the_curve_of_each_sample() {
     for curve in CURVES {
         let mut waveshaper = shaper(Waveshape::new(curve), 3, 2.5);
         let ins: Vec<Vec<f32>> = (0..3).map(|c| noise(c + 7, 64, 1.0)).collect();
@@ -144,7 +144,7 @@ fn channels_are_independent() {
 
 /// `jump_to_target` lands the drive on its target at once: the block after is the curve in force.
 #[test]
-fn settle_lands_on_the_target() {
+fn jump_to_target_lands_on_the_target() {
     let mut waveshaper = at_rest(Curve::Softsign, 1.0);
     waveshaper
         .retarget(&WaveshaperControls {

@@ -36,9 +36,9 @@ fn rms(x: &[f64]) -> f64 {
     (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
 }
 
-/// A tone through the band at `frequency` and `level` dBFS for a second, and the gain it settles at
+/// A tone through the band at `frequency` and `level` dBFS for a second, and the gain it converges to
 /// (the RMS of the last 100 ms against the input's), in dB.
-fn settled_gain(c: &DynamicEqControls, frequency: f64, level: f64) -> f64 {
+fn steady_gain(c: &DynamicEqControls, frequency: f64, level: f64) -> f64 {
     let mut e = eq::<f64>(c);
     let input: Vec<f64> = sine(48_000, Hz::new(frequency), RATE)
         .iter()
@@ -70,16 +70,16 @@ fn a_band_that_never_acts_is_the_identity() {
 /// gives for its level (hard knee: `(1 - 1/R)(x - T)`), the bell's
 /// gain at its centre being its design gain; and clamped to the range when the curve asks for more.
 #[test]
-fn a_tone_at_the_centre_is_turned_down_by_the_curve_and_held_to_the_range() {
+fn a_tone_at_the_centre_is_turned_down_by_the_curve_and_limited_to_the_range() {
     let c = controls(DynamicMode::Downward, -20.0, 4.0);
     let want = -0.75 * (-6.0206 + 20.0);
-    let got = settled_gain(&c, 1_000.0, -6.0206);
+    let got = steady_gain(&c, 1_000.0, -6.0206);
     assert!((got - want).abs() < 0.1, "{got} against {want}");
     // 0 dBFS asks for 15 dB, the range is 12.
-    let got = settled_gain(&c, 1_000.0, 0.0);
+    let got = steady_gain(&c, 1_000.0, 0.0);
     assert!((got + 12.0).abs() < 0.1, "{got}");
     // Under the threshold nothing is done.
-    let got = settled_gain(&c, 1_000.0, -30.0);
+    let got = steady_gain(&c, 1_000.0, -30.0);
     assert!(got.abs() < 0.01, "{got}");
 }
 
@@ -88,10 +88,10 @@ fn a_tone_at_the_centre_is_turned_down_by_the_curve_and_held_to_the_range() {
 #[test]
 fn the_upward_band_lifts_what_is_under_the_threshold() {
     let c = controls(DynamicMode::Upward, -20.0, 4.0);
-    let got = settled_gain(&c, 1_000.0, -35.0);
+    let got = steady_gain(&c, 1_000.0, -35.0);
     assert!((got - 0.75 * 15.0).abs() < 0.1, "{got}");
     assert!(
-        settled_gain(&c, 1_000.0, -10.0).abs() < 0.01,
+        steady_gain(&c, 1_000.0, -10.0).abs() < 0.01,
         "a loud tone is left alone"
     );
 }

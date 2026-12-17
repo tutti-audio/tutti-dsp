@@ -610,7 +610,7 @@ fn input_needed_exceeds_the_output_over_the_stretch_by_at_most_a_window_and_a_fr
 /// 1, so a stream takes as much input as it gives; a Hann window at a quarter hop never reaches the
 /// hold and takes `output / stretch`.
 #[test]
-fn a_step_past_the_window_is_held_at_the_window() {
+fn a_step_past_the_window_is_clamped_to_the_window() {
     let run = |window: CosineWindow, hop: usize, factor: f64| {
         let mut vocoder = PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry(256, hop, window));
         vocoder.retarget(stretch(factor));

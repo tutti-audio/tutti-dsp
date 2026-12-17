@@ -16,7 +16,7 @@ fn wall<F: Float>(width: ChannelCount, ceiling: f64) -> Brickwall<F> {
 /// A sample under the ceiling passes untouched and one over it is clamped to it, either sign, at every
 /// ceiling from -24 to +6 dB (the amplitude of a ceiling over full scale is over 1).
 #[test]
-fn samples_over_the_ceiling_are_held_and_the_rest_pass() {
+fn samples_over_the_ceiling_are_clamped_and_the_rest_pass() {
     for ceiling in [-24.0, -6.0, -0.3, 0.0, 6.0] {
         let w = wall::<f64>(ChannelCount::STEREO, ceiling);
         let input: Vec<f64> = noise(2 * 1_000, 9).iter().map(|&x| 3.0 * x).collect();

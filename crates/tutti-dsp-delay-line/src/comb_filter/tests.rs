@@ -324,7 +324,7 @@ fn a_freeverb_chain_returns_the_fixed_gain_times_the_input_at_each_comb_length()
 /// feedback comb's inside `0..=MAX_STABLE`, bounds included; a coefficient inside is unchanged. A
 /// cell holds any float, so the hostile values arrive through `Bipolar::clamped`.
 #[test]
-fn a_driven_coefficient_is_held_to_the_range_of_what_the_filter_realizes() {
+fn a_driven_coefficient_is_clamped_to_the_range_of_what_the_filter_realizes() {
     let clamped = |form: CombForm, g: f64| form.clamp(Bipolar::clamped(g)).get();
     for form in [CombForm::Feedforward, CombForm::Feedback] {
         assert_eq!(clamped(form, f64::NAN), 0.0);
