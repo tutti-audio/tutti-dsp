@@ -15,6 +15,8 @@
 //! - [`Butterworth`], [`ChebyshevI`], [`ChebyshevII`], [`Elliptic`] and [`LinkwitzRiley`]: lowpass
 //!   and highpass filters ([`FilterType`]) of an [`Order`] (a [`LinkwitzRiley`] one of a
 //!   [`LinkwitzRileyOrder`], LR4 being 4).
+//! - [`Bessel`]: lowpass and highpass filters of a [`BesselOrder`] with the flattest delay, the
+//!   edge at the delay or at -3 dB ([`NormalizedBy`]).
 //! - [`AnalogFilter`] and [`AnalogFilter::matched_z`]: an analog filter in zero-pole-gain form,
 //!   and its digital image by the pole-zero mapping `z = e^{sT}`.
 //! - [`MatchedBell`], [`Tilt`] and [`GraphicBands`]: the equalizer designs the sections of
@@ -66,6 +68,7 @@ extern crate alloc;
 mod analog;
 mod analog_filter;
 mod bell;
+mod bessel;
 mod butterworth;
 mod chebyshev;
 mod crossover;
@@ -86,6 +89,7 @@ mod tolerance;
 
 pub use analog_filter::{AnalogFilter, AnalogFilterError, MAX_POLES};
 pub use bell::{BellError, BellGain, MatchedBell};
+pub use bessel::{Bessel, BesselOrder, NormalizedBy};
 pub use butterworth::{Butterworth, LinkwitzRiley, LinkwitzRileyOrder};
 pub use chebyshev::{ChebyshevI, ChebyshevII};
 pub use crossover::{Crossover, CrossoverDesign, CrossoverError, MAX_INTERVAL, MAX_SPLITS};

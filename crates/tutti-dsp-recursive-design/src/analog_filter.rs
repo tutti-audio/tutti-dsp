@@ -61,6 +61,21 @@ impl Roots {
         Some(out)
     }
 
+    /// Roots from the real ones and the pair representatives, each with a positive imaginary
+    /// part.
+    pub(crate) fn from_parts(real: &[f64], pairs: &[Complex64]) -> Self {
+        let mut out = Self::NONE;
+        for &r in real.iter().take(MAX_POLES) {
+            out.real[out.reals] = r;
+            out.reals += 1;
+        }
+        for &p in pairs.iter().take(MAX_POLES / 2) {
+            out.pairs[out.pair_count] = p;
+            out.pair_count += 1;
+        }
+        out
+    }
+
     pub(crate) fn count(&self) -> usize {
         self.reals + 2 * self.pair_count
     }
