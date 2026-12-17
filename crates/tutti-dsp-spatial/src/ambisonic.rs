@@ -23,10 +23,12 @@ use tutti_units::Real;
 mod decoder;
 mod glide;
 mod harmonics;
+mod mirror;
 mod rotation;
 
 pub use decoder::AmbisonicDecoder;
 pub use harmonics::{AmbisonicEncoder, Harmonics, HarmonicsError};
+pub use mirror::{AmbisonicMirror, MirrorAxis};
 pub use rotation::{AmbisonicRotator, OrderMismatch, Rotation};
 
 /// An azimuth, or an angle of a rotation, that is NaN or infinite. A source cannot be placed there,

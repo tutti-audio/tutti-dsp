@@ -27,6 +27,7 @@
 //! - [`AmbisonicEncoder`], [`AmbisonicRotator`] and [`AmbisonicDecoder`] code a source into the
 //!   spherical harmonics of its direction (ACN order, SN3D or N3D scaling), turn the sound field, and
 //!   decode it to a layout. [`Harmonics`] and [`Rotation`] are the coefficients they apply.
+//!   [`AmbisonicMirror`] reflects the field in a plane, as a sign on each channel.
 //!
 //! With the `fft` feature, which makes the crate depend on `std` because the FFT library does:
 //!
@@ -89,8 +90,8 @@ mod stereo;
 mod testing;
 
 pub use ambisonic::{
-    AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicRotator, Harmonics,
-    HarmonicsError, NonFiniteAngle, OrderMismatch, Rotation,
+    AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicMirror, AmbisonicRotator,
+    Harmonics, HarmonicsError, MirrorAxis, NonFiniteAngle, OrderMismatch, Rotation,
 };
 pub use dbap::{DbapError, DbapLayout, Position, Rolloff};
 pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};

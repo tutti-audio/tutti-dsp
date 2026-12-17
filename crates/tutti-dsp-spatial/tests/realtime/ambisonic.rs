@@ -82,3 +82,24 @@ fn the_ambisonic_coders_run_without_allocating() {
         rotator.jump_to_target();
     });
 }
+
+#[test]
+fn the_ambisonic_mirror_runs_without_allocating() {
+    use tutti_dsp_spatial::{AmbisonicMirror, MirrorAxis};
+    let order = AmbisonicOrder::new(3).unwrap();
+    let mirrors =
+        [MirrorAxis::X, MirrorAxis::Y, MirrorAxis::Z].map(|axis| AmbisonicMirror::new(order, axis));
+    let mut input = [0.25f32; 16 * FRAMES];
+    input[7] = f32::NAN;
+    let mut output = [0.0f32; 16 * FRAMES];
+    assert_no_alloc(|| {
+        for mirror in &mirrors {
+            let mut block = Block::new(
+                Planes::new(&input, order.channels()).unwrap(),
+                PlanesMut::new(&mut output, order.channels()).unwrap(),
+            )
+            .unwrap();
+            mirror.process(&mut block).unwrap();
+        }
+    });
+}
