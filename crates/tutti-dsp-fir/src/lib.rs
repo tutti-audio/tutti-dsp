@@ -7,6 +7,8 @@
 //!   of its stopband ([`FirResponse`]). The result is a [`Fir`]: odd-length symmetric taps, so the
 //!   phase is exactly linear, which is also an [`Lti`](tutti_dsp_lti::Lti) system. A design that
 //!   cannot exist is a [`FirError`].
+//! - [`FirFilter`] runs a [`Fir`] over the channels of a block in direct form, with no latency of
+//!   its own beyond the filter's group delay and no allocation after [`FirFilter::new`].
 //! - [`Oversampling`] describes a cascade of half-band stages that takes a block up by 2, 4 or 8 and
 //!   back; [`Oversampling::plan`] designs it at a rate into an [`OversamplingPlan`] (its latency is
 //!   exact) and [`OversamplingPlan::state`] makes the [`Oversampler`] that runs it, allocating
@@ -54,6 +56,7 @@ mod convolver;
 mod design;
 mod error;
 mod fir;
+mod fir_filter;
 #[cfg(feature = "fft")]
 mod linear_phase;
 #[cfg(feature = "fft")]
@@ -71,6 +74,7 @@ pub use convolver::{
 pub use design::{FirDesign, FirResponse};
 pub use error::FirError;
 pub use fir::Fir;
+pub use fir_filter::FirFilter;
 #[cfg(feature = "fft")]
 pub use linear_phase::{LinearPhaseDesign, MAX_GRID};
 #[cfg(feature = "fft")]

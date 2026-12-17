@@ -8,6 +8,7 @@ static ALLOC: AllocDisabler = AllocDisabler;
 
 #[cfg(feature = "fft")]
 mod convolver;
+mod fir_filter;
 #[cfg(feature = "fft")]
 mod matrix_convolver;
 mod oversampler;
