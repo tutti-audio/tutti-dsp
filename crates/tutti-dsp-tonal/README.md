@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Tonal analysis of audio: chroma (the harmonic pitch class profile of Gomez, 2006: the spectral peaks of a magnitude frame folded into the twelve pitch classes, with their subharmonics and an estimate of the tuning) and the key of a chroma (Pearson correlation with the Krumhansl-Kessler or Temperley profiles rotated to each of the 24 keys). The readings are `tutti-music` values (`PitchClass`, `Key`, `Chord`), and a chroma frame is a `tutti-spectrum` `Spectrum` on the pitch-class axis, whose twelve columns the type enforces.
+Tonal analysis of audio: chroma (the harmonic pitch class profile of Gomez, 2006: the spectral peaks of a magnitude frame folded into the twelve pitch classes, with their subharmonics and an estimate of the tuning) and the key of a chroma (Pearson correlation with the Krumhansl-Kessler or Temperley profiles rotated to each of the 24 keys) and the chords of a chromagram (cosine similarity with a data table of chord shapes, the major and minor triads by default, smoothed by Viterbi decoding). The readings are `tutti-music` values (`PitchClass`, `Key`, `Chord`), and a chroma frame is a `tutti-spectrum` `Spectrum` on the pitch-class axis, whose twelve columns the type enforces.
 
 ```rust
 use tutti_dsp_tonal::{ChromaConfig, ChromaFolder};

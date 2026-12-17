@@ -8,22 +8,26 @@
 //! - **Key**: [`estimate_key`] correlates a chroma with the major and minor profiles of
 //!   Krumhansl and Kessler or of Temperley, rotated to each tonic; [`mean_chroma`] averages a
 //!   chromagram's frames first.
+//! - **Chord**: a [`ChordTemplates`] table of chord shapes scores each frame by cosine
+//!   similarity, and [`decode_chords`] smooths the readings with a Viterbi search.
 //!
 //! A chroma frame is a [`Spectrum`](tutti_spectrum::Spectrum) on the
 //! [`PitchClass`](tutti_spectrum::PitchClass) axis, whose twelve columns the type enforces:
 //! column `k` is [`tutti_music::PitchClass::ALL`]`[k]`, so column 0 is C. The axis marker and the
 //! enum share a name; this crate writes the enum as `tutti_music::PitchClass`.
 //!
-//! The crate is `no_std`.
+//! The crate is `no_std` and needs only `alloc`, for the chord table and the decoder's path.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
 
 extern crate alloc;
 
+mod chord;
 mod chroma;
 mod key;
 
+pub use chord::{ChordConfig, ChordError, ChordTemplates, decode_chords};
 pub use chroma::{ChromaConfig, ChromaError, ChromaFolder, TuningEstimate};
 pub use key::{KeyError, KeyEstimate, KeyProfile, estimate_key, mean_chroma};
 

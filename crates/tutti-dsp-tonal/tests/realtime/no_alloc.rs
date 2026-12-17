@@ -60,3 +60,30 @@ fn the_key_of_a_chroma_runs_without_allocating() {
     });
     assert_eq!(found, 10);
 }
+
+/// The scores of a frame against the triad table allocate nothing once the table is built.
+#[test]
+fn the_chord_scores_of_a_frame_run_without_allocating() {
+    use tutti_dsp_tonal::ChordTemplates;
+
+    let templates = ChordTemplates::triads();
+    let mut frame = [0.0f32; 12];
+    [0, 4, 7].iter().for_each(|&t| frame[t] = 1.0);
+    let mut poisoned = frame;
+    poisoned[1] = f32::NAN;
+    let mut scores = [0.0f64; 25];
+    let mut total = 0.0;
+    assert_no_alloc(|| {
+        for _ in 0..10 {
+            templates
+                .scores(Spectrum::of_classes(&frame), &mut scores)
+                .unwrap();
+            total += scores[0];
+            templates
+                .scores(Spectrum::of_classes(&poisoned), &mut scores)
+                .unwrap();
+            total += scores[24];
+        }
+    });
+    assert!((total - 20.0).abs() < 1e-9);
+}
