@@ -973,6 +973,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tutti-dsp-pitch"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "libm",
+ "thiserror",
+ "tutti-dsp-analysis",
+ "tutti-dsp-fixtures",
+ "tutti-spectrum",
+ "tutti-units",
+]
+
+[[package]]
 name = "tutti-dsp-quantization"
 version = "0.1.0"
 dependencies = [

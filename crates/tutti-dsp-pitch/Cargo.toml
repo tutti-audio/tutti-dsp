@@ -1,0 +1,40 @@
+[package]
+name = "tutti-dsp-pitch"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Monophonic pitch tracking: the YIN detector, pYIN's probabilistic threshold and Viterbi decoding, and the median and jump filters of a pitch track"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "pitch", "yin", "pyin"]
+categories = ["multimedia::audio"]
+exclude.workspace = true
+
+# CI builds every crate for a target with no std except those that mark themselves std only.
+[package.metadata.tutti]
+std-only = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Hz`, `SampleRate`, `Samples`, `Normalized` and `Real`: the quantities of a reading and the
+# float a frame is read in.
+tutti-units.workspace = true
+# `Series`, the view of a pitch track, and `FrameIndex`, the position a refusal names.
+tutti-spectrum.workspace = true
+# `Correlator` (the difference function by FFT), `parabolic_peak`, `median`, and `viterbi` with
+# `BandedTransition`.
+tutti-dsp-analysis = { workspace = true, features = ["fft"] }
+# `log2`, `exp2`, `ln` and `exp`, pure Rust so a result does not depend on the platform's C math
+# library.
+libm.workspace = true
+# The `Error` derive of the error types.
+thiserror.workspace = true
+
+[dev-dependencies]
+# The seeded noise the tests share.
+tutti-dsp-fixtures.workspace = true
+# The allocation gate of the per-frame detector: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
