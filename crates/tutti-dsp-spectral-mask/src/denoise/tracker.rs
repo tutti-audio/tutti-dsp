@@ -1,35 +1,43 @@
 //! A noise tracker by minimum statistics (Martin, 2001).
+//!
+//! R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum
+//! statistics", IEEE Trans. Speech and Audio Processing 9(5), 504-512, July 2001. Equation, table
+//! and figure numbers below are that paper's.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use tutti_spectrum::{Bin, ColumnCount, FrameCount, GridError, Spectrum};
-use tutti_units::Real;
+use tutti_units::{Real, Seconds};
 
 use super::{NoiseProfile, NoiseSource};
 use crate::hpss::{MaskError, is_magnitude};
 
-/// The upper limit of the smoothing parameter (Martin 2001, eq. 9).
+/// `alpha_max`, "e.g., alpha_max = 0.96" (Sec. III-B, after eq. 7).
 const ALPHA_MAX: f64 = 0.96;
-/// The lower limit of the smoothing parameter (see the type's docs).
-const ALPHA_MIN: f64 = 0.05;
-/// The weight of the previous frame in the correction factor's smoothing (eq. 11).
+/// The ceiling of `alpha_min` (eq. 12).
+const ALPHA_MIN_CEILING: f64 = 0.3;
+/// The time `alpha_min` lets a speech peak decay in: "about 64 ms" (Sec. III-B, before eq. 12).
+const DECAY_SECONDS: f64 = 0.064;
+/// The weight of the previous frame in the correction factor's smoothing (eq. 10).
 const CORRECTION_MEMORY: f64 = 0.7;
-/// The least value of the correction factor's raw reading (eq. 11).
+/// The least value of the correction factor's raw reading (eq. 10).
 const CORRECTION_FLOOR: f64 = 0.7;
-/// The ceiling of the variance's own smoothing weight `beta = min(alpha^2, .)`.
+/// The ceiling of `beta = min(alpha^2, .)`: "limiting beta to values less or equal to 0.8"
+/// (Sec. V, after eq. 22).
 const BETA_MAX: f64 = 0.8;
-/// `a_v` of the overall bias factor `B_c = 1 + a_v sqrt(mean Q_eq^-1)` (eq. 23).
+/// `a_v` of `B_c = 1 + a_v sqrt(mean 1/Q_eq)`: "typically set to a_v = 2.12" (Sec. V).
 const BIAS_GAIN: f64 = 2.12;
-/// The ceiling of `1/Q_eq`: a periodogram that is not smoothed (chi-square with 2 degrees of
-/// freedom) has `Q_eq = 2`.
+/// The ceiling of `1/Q_eq`, "limited to a maximum of 0.5 corresponding to Q_eq = 2" (Sec. V,
+/// after eq. 23).
 const INVERSE_DEGREES_MAX: f64 = 0.5;
-/// The floor of `1/Q_eq`; it keeps the bias factor above 1 and the divisions finite.
+/// The floor of `1/Q_eq`. The paper states none: it is this tracker's, which keeps the bias
+/// factors finite and at least 1.
 const INVERSE_DEGREES_MIN: f64 = 1e-3;
 
 /// The length of the minimum search of [`MinimumStatistics`]: `D = U V` frames, in `U` sub-windows
-/// of `V` frames each. The estimate keeps the smallest smoothed power of the last `D` frames, at
-/// most `D - 1` and at least `(U - 1) V`: a rise in the noise is followed within `D` frames.
+/// of `V` frames each. The estimate keeps the smallest smoothed power of the last `U` sub-windows
+/// and the current one: a rise in the noise is followed with a delay of `D + V` frames (Sec. VI).
 /// A longer window rides over the pauses of a speaker longer; a shorter one follows a changing
 /// noise sooner.
 ///
@@ -114,15 +122,29 @@ fn table_m(frames: f64) -> f64 {
     previous.1
 }
 
-/// The bias of the minimum of `D` smoothed periodograms, from their `1/Q_eq`: `1 + 2 (D - 1)
-/// / Q~` with `Q~ = (Q_eq - 2 M(D)) / (1 - M(D))` (Martin 2001, eqs. 16 and 17). At `Q_eq = 2`,
+/// The bias of the minimum of `frames` smoothed periodograms, from their `1/Q_eq`: the simplified
+/// eq. 17, `1 + 2 (D - 1) / Q~`, with `Q~ = (Q_eq - 2 M(D)) / (1 - M(D))` (eq. 16). At `Q_eq = 2`,
 /// the unsmoothed periodogram, `Q~ = 2` and the bias is `D`, the exact mean of the minimum of `D`
-/// independent exponentials.
-fn minimum_bias(window: SearchWindow, inverse_degrees: f64) -> f64 {
-    let frames = window.frames().get() as f64;
+/// independent exponentials (Appendix I).
+fn minimum_bias(frames: usize, inverse_degrees: f64) -> f64 {
+    let frames = frames as f64;
     let m = table_m(frames);
     let degrees = (1.0 / inverse_degrees - 2.0 * m) / (1.0 - m);
     1.0 + 2.0 * (frames - 1.0) / degrees
+}
+
+/// `noise_slope_max` of Fig. 5, from the mean `1/Q_eq` of the frame: the search range for a local
+/// minimum, 8 (a steady frame) down to 1.2 (a frame whose short-term estimate varies much).
+fn noise_slope_max(mean_inverse_degrees: f64) -> f64 {
+    if mean_inverse_degrees < 0.03 {
+        8.0
+    } else if mean_inverse_degrees < 0.05 {
+        4.0
+    } else if mean_inverse_degrees < 0.06 {
+        2.0
+    } else {
+        1.2
+    }
 }
 
 /// A noise tracker by minimum statistics: the noise power in each bin follows from the smallest
@@ -132,37 +154,43 @@ fn minimum_bias(window: SearchWindow, inverse_degrees: f64) -> f64 {
 /// statistics", IEEE Trans. Speech and Audio Processing 9(5), 2001. A bin of speech or music
 /// falls to the noise between its sounds, so the minimum of its smoothed power over a window
 /// longer than a sound is the noise's, below the noise's mean by a bias the tracker corrects.
-/// Per frame and per bin:
+/// The tracker is the algorithm of the paper's Fig. 5, per frame and per bin:
 ///
-/// 1. The periodogram `|Y|^2` is smoothed by `P = alpha P + (1 - alpha) |Y|^2` with the
-///    time-varying `alpha = alpha_max alpha_c alpha_opt` (eqs. 9 to 11). `alpha_opt = 1 / (1 +
-///    (P / sigma^2 - 1)^2)` is the smoothing for the noise estimate `sigma^2` of the frame
-///    before, and `alpha_c` slows `alpha` when the frame's power departs from the smoothed power
-///    summed over the bins. `alpha_max` is 0.96.
-/// 2. The variance of `P` is tracked by recursive means of `P` and `P^2` with the weight `beta =
-///    min(alpha^2, 0.8)` (eqs. 14 and 15), which gives `1/Q_eq = var(P) / (2 sigma^4)`, limited
-///    to 0.001 to 0.5.
-/// 3. The minimum of `P` is searched over the [`SearchWindow`]: the running minimum of the
-///    current sub-window and the minima of the `U - 1` sub-windows before it.
-/// 4. The estimate is the minimum times the bias compensation `B_min B_c`. `B_min = 1 + 2 (D - 1)
-///    / Q~` with `Q~ = (Q_eq - 2 M(D)) / (1 - M(D))` (eqs. 16 and 17) is the bias of the minimum
-///    of `D` frames, and `B_c = 1 + 2.12 sqrt(mean over the bins of 1/Q_eq)` (eq. 23) is the
-///    factor for the variance of the estimate when `alpha` varies.
+/// 1. The periodogram `|Y|^2` is smoothed by `P = alpha P + (1 - alpha) |Y|^2` (eq. 4) with the
+///    time-varying `alpha = max(alpha_hat, alpha_min)`. `alpha_hat = alpha_max alpha_c / (1 + (P /
+///    sigma^2 - 1)^2)` (eqs. 7 and 11) is the optimal smoothing for the noise estimate `sigma^2` of
+///    the frame before, with `alpha_max = 0.96`, times the correction `alpha_c` (eqs. 9 and 10),
+///    which slows `alpha` when the frame's power, summed over the bins, departs from the smoothed
+///    power summed over the bins. `alpha_min = min(0.3, SNR^(-R / (0.064 f_s)))` (eq. 12) limits
+///    how fast `P` rises and falls; `R / f_s` is the frame period and the SNR is read from the
+///    tracker's own state, the smoothed power summed over the bins over the noise estimate
+///    summed over the bins.
+/// 2. The variance of `P` is the recursive means of `P` and `P^2` with `beta = min(alpha^2, 0.8)`
+///    (eqs. 20 to 22), which gives `1/Q_eq = var(P) / (2 sigma^4)` (eq. 23), limited to 0.5.
+/// 3. The bias of a minimum of `D` frames is `B_min = 1 + 2 (D - 1) / Q~` with `Q~ = (Q_eq - 2
+///    M(D)) / (1 - M(D))` (eqs. 17 and 16, the simplified form of eq. 15), `M(D)` from Table III
+///    (Appendix II) by linear interpolation. `B_min_sub` is the same for the `V` frames of a
+///    sub-window. `B_c = 1 + 2.12 sqrt(mean over the bins of 1/Q_eq)` (Sec. V) is the factor for
+///    the variance of the bias.
+/// 4. Each frame `P B_min B_c` goes to the running minimum of the current sub-window (and `P
+///    B_min_sub B_c` to the sub-window's own). Every `V` frames the sub-window's minimum is
+///    stored, the overall minimum is the minimum of the last `U` stored ones, and a local minimum
+///    of the sub-window (one not reached at its first or last frame) that is above the overall
+///    minimum but under `noise_slope_max` times it replaces the stored minima: `noise_slope_max`
+///    is 8, 4, 2 or 1.2 as the mean `1/Q_eq` is under 0.03, 0.05, 0.06 or above (Sec. VI, Fig. 5).
+///    The estimate is the smaller of the overall minimum and the sub-window's.
 ///
-/// It differs from the paper in these:
+/// A rise in the noise is followed with a delay of `D + V` frames (Sec. VI), sooner where a
+/// local minimum is found. The window `D = U V` is the [`SearchWindow`].
 ///
-/// - A lower limit `alpha >= 0.05` that the paper does not state. Without it `alpha_opt` goes to
-///   0 when `sigma^2` is far below `P`, the variance estimate collapses and the estimate of a
-///   steady noise sits 1 dB low (measured over 3000 frames of exponential periodograms; at
-///   0.05 it is 0.1 dB high and a tenfold rise in the noise is followed within 100 frames).
-/// - `M(D)` is read from the table of the paper's eq. 17 by linear interpolation in `D`, and the
-///   last row's value is used beyond `D = 160`.
-/// - There is no local-minimum shortcut (the paper's `noise_slope_max`), which lets an estimate
-///   rise before the window has passed. A rise is followed when the window has passed.
-/// - The equation numbers, the table of `M(D)` and the constants `alpha_max`, `beta`, `a_v` and
-///   the limits of `1/Q_eq` are as the author remembers them; the paper's text was not at hand.
-///   The steady-state bias of the white noise test (about 0.1 dB, and 0.2 dB low through a real
-///   transform) corroborates the table and `B_min`, `B_c`.
+/// Choices of this tracker, where the paper is silent or one value is needed:
+///
+/// - `1/Q_eq` is limited below by 0.001 (the paper limits it above only).
+/// - `M(D)` past the table's last row, `D = 160`, is that row's value.
+/// - The first frame is the estimate itself: the paper does not say how the smoothed state starts.
+/// - `B_min` takes `Q_eq` of the frame in hand, which Fig. 5 computes per frame, so the
+///   minimum is of bias-corrected values.
+/// - The estimate of the frame that starts a sub-window is the one before it, as Fig. 5 has it.
 ///
 /// It reads magnitudes and squares them, so it is on the scale of the frames it is given; the
 /// [`profile`](NoiseSource::profile) it writes is the square root of the power estimate, a
@@ -172,13 +200,18 @@ fn minimum_bias(window: SearchWindow, inverse_degrees: f64) -> f64 {
 ///
 /// A stationary tone in a bin is not noise and raises that bin's estimate toward the tone's
 /// power: the minimum of a steady power is that power. The estimate does not exceed the power the
-/// bin shows.
+/// bin shows by more than the bias factors.
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::{MinimumStatistics, NoiseSource, SearchWindow};
 /// use tutti_spectrum::{Bin, ColumnCount, Spectrum};
+/// use tutti_units::Seconds;
 ///
-/// let mut tracker = MinimumStatistics::<f64>::new(ColumnCount::<Bin>::new(2), SearchWindow::default());
+/// let mut tracker = MinimumStatistics::<f64>::new(
+///     ColumnCount::<Bin>::new(2),
+///     SearchWindow::default(),
+///     Seconds::new(0.016),
+/// );
 /// tracker.observe(Spectrum::new(&[3.0, 0.5])).unwrap();
 /// // The first frame is all the tracker knows: its magnitude is the estimate.
 /// assert_eq!(tracker.profile().as_spectrum().as_slice(), [3.0, 0.5]);
@@ -186,6 +219,8 @@ fn minimum_bias(window: SearchWindow, inverse_degrees: f64) -> f64 {
 #[derive(Clone, Debug)]
 pub struct MinimumStatistics<F> {
     window: SearchWindow,
+    /// `R / (0.064 f_s)`, the exponent of eq. 12.
+    decay_exponent: f64,
     /// The periodogram `|Y|^2` of the frame in hand.
     power: Vec<f64>,
     /// The smoothed periodogram `P`.
@@ -193,17 +228,26 @@ pub struct MinimumStatistics<F> {
     /// The recursive mean of `P` and of `P^2`.
     mean: Vec<f64>,
     mean_square: Vec<f64>,
-    /// The noise power estimate of the frame before, `sigma^2`.
+    /// The noise power estimate `sigma^2`, of the frame before until this frame's is made.
     noise_power: Vec<f64>,
-    /// The bias factor `B_min` of each bin, for the frame in hand.
+    /// `B_min` and `B_min_sub` of each bin, for the frame in hand.
     bias: Vec<f64>,
-    /// The minimum of `P` over the frames of the current sub-window.
-    running_minimum: Vec<f64>,
-    /// The minima of the last `U - 1` sub-windows, one row of bins each, a ring.
-    sub_minima: Vec<f64>,
-    /// The ring's next row to overwrite, and the frames of the current sub-window so far.
+    bias_sub: Vec<f64>,
+    /// `actmin` and `actmin_sub`: the minimum over the current sub-window of `P B_min B_c` and of
+    /// `P B_min_sub B_c`.
+    actmin: Vec<f64>,
+    actmin_sub: Vec<f64>,
+    /// `P_min_u`, the overall minimum.
+    overall: Vec<f64>,
+    /// The last `U` stored `actmin` of each bin, one row of bins each, a ring.
+    stored: Vec<f64>,
+    /// `k_mod`: this frame took the running minimum. `lmin_flag`: the sub-window's minimum is a
+    /// local minimum candidate.
+    took_minimum: Vec<bool>,
+    local_minimum: Vec<bool>,
     next_row: usize,
-    frames_in_sub_window: usize,
+    /// `subwc`, the frame's place in its sub-window, 1 to `V`.
+    sub_window_count: usize,
     /// `alpha_c` of the frame before.
     correction: f64,
     started: bool,
@@ -211,22 +255,29 @@ pub struct MinimumStatistics<F> {
 }
 
 impl<F: Real> MinimumStatistics<F> {
-    /// A tracker of frames of `bins` bins over `window`. It allocates.
+    /// A tracker of frames of `bins` bins over `window`, whose frames are `frame_period` apart
+    /// (the hop of the transform, which sets the `alpha_min` of eq. 12). It allocates.
     #[must_use]
-    pub fn new(bins: ColumnCount<Bin>, window: SearchWindow) -> Self {
+    pub fn new(bins: ColumnCount<Bin>, window: SearchWindow, frame_period: Seconds) -> Self {
         let n = bins.get();
         Self {
             window,
+            decay_exponent: frame_period.get() / DECAY_SECONDS,
             power: vec![0.0; n],
             smoothed: vec![0.0; n],
             mean: vec![0.0; n],
             mean_square: vec![0.0; n],
             noise_power: vec![0.0; n],
             bias: vec![1.0; n],
-            running_minimum: vec![f64::INFINITY; n],
-            sub_minima: vec![f64::INFINITY; (window.sub_windows - 1) * n],
+            bias_sub: vec![1.0; n],
+            actmin: vec![f64::MAX; n],
+            actmin_sub: vec![f64::MAX; n],
+            overall: vec![f64::MAX; n],
+            stored: vec![f64::MAX; window.sub_windows * n],
+            took_minimum: vec![false; n],
+            local_minimum: vec![false; n],
             next_row: 0,
-            frames_in_sub_window: 0,
+            sub_window_count: window.sub_window_frames,
             correction: 1.0,
             started: false,
             profile: NoiseProfile::silent(bins),
@@ -243,10 +294,13 @@ impl<F: Real> MinimumStatistics<F> {
     fn clear(&mut self) {
         self.started = false;
         self.next_row = 0;
-        self.frames_in_sub_window = 0;
+        self.sub_window_count = self.window.sub_window_frames;
         self.correction = 1.0;
-        self.sub_minima.fill(f64::INFINITY);
-        self.running_minimum.fill(f64::INFINITY);
+        self.stored.fill(f64::MAX);
+        self.actmin.fill(f64::MAX);
+        self.actmin_sub.fill(f64::MAX);
+        self.overall.fill(f64::MAX);
+        self.local_minimum.fill(false);
         self.profile.magnitudes_mut().fill(F::ZERO);
     }
 
@@ -257,17 +311,19 @@ impl<F: Real> MinimumStatistics<F> {
             self.mean[k] = p;
             self.mean_square[k] = p * p;
             self.noise_power[k] = p;
-            self.running_minimum[k] = p;
+            self.overall[k] = p;
         }
-        self.frames_in_sub_window = 1;
         self.started = true;
     }
 
-    /// A frame after the first, by the steps of the type's docs.
+    /// A frame after the first: Fig. 5.
     fn track(&mut self) {
         let (bins, power) = (self.power.len(), &self.power);
-        // The correction factor: the smoothed power of the frame before against this frame's.
+        let (depth, sub_frames) = (self.window.frames().get(), self.window.sub_window_frames);
+        // The correction factor (eqs. 9 and 10): the smoothed power of the frame before against
+        // this frame's, summed over the bins.
         let smoothed_sum: f64 = self.smoothed.iter().sum();
+        let noise_sum: f64 = self.noise_power.iter().sum();
         let power_sum: f64 = power.iter().sum();
         let raw = if power_sum > 0.0 {
             let departure = smoothed_sum / power_sum - 1.0;
@@ -279,6 +335,15 @@ impl<F: Real> MinimumStatistics<F> {
         };
         self.correction = CORRECTION_MEMORY * self.correction
             + (1.0 - CORRECTION_MEMORY) * raw.max(CORRECTION_FLOOR);
+        // The lower limit of the smoothing parameter (eq. 12), from the SNR of the frame before.
+        let snr = if noise_sum > 0.0 {
+            smoothed_sum / noise_sum
+        } else if smoothed_sum > 0.0 {
+            f64::INFINITY
+        } else {
+            1.0
+        };
+        let alpha_min = ALPHA_MIN_CEILING.min(libm::pow(snr, -self.decay_exponent));
 
         let mut inverse_sum = 0.0;
         for k in 0..bins {
@@ -291,7 +356,7 @@ impl<F: Real> MinimumStatistics<F> {
             } else {
                 1.0
             };
-            let alpha = (ALPHA_MAX * self.correction * optimal).clamp(ALPHA_MIN, ALPHA_MAX);
+            let alpha = (ALPHA_MAX * self.correction * optimal).clamp(alpha_min, ALPHA_MAX);
             let smoothed = alpha * self.smoothed[k] + (1.0 - alpha) * power[k];
             self.smoothed[k] = smoothed;
 
@@ -305,27 +370,67 @@ impl<F: Real> MinimumStatistics<F> {
                 INVERSE_DEGREES_MIN
             };
             inverse_sum += inverse_degrees;
-            self.bias[k] = minimum_bias(self.window, inverse_degrees);
-            if smoothed < self.running_minimum[k] {
-                self.running_minimum[k] = smoothed;
-            }
+            self.bias[k] = minimum_bias(depth, inverse_degrees);
+            self.bias_sub[k] = minimum_bias(sub_frames, inverse_degrees);
         }
-        self.frames_in_sub_window += 1;
-        if self.frames_in_sub_window == self.window.sub_window_frames {
-            let row = &mut self.sub_minima[self.next_row * bins..][..bins];
-            row.copy_from_slice(&self.running_minimum);
-            self.next_row = (self.next_row + 1) % (self.window.sub_windows - 1);
-            self.running_minimum.fill(f64::INFINITY);
-            self.frames_in_sub_window = 0;
+        let mean_inverse = inverse_sum / bins as f64;
+        let overall_bias = 1.0 + BIAS_GAIN * libm::sqrt(mean_inverse);
+
+        // The running minima of the sub-window.
+        for k in 0..bins {
+            self.took_minimum[k] = false;
+            let candidate = self.smoothed[k] * self.bias[k] * overall_bias;
+            if candidate < self.actmin[k] {
+                self.actmin[k] = candidate;
+                self.actmin_sub[k] = self.smoothed[k] * self.bias_sub[k] * overall_bias;
+                self.took_minimum[k] = true;
+            }
         }
 
-        let overall = 1.0 + BIAS_GAIN * libm::sqrt(inverse_sum / bins as f64);
-        for k in 0..bins {
-            let mut minimum = self.running_minimum[k];
-            for row in self.sub_minima.chunks_exact(bins) {
-                minimum = minimum.min(row[k]);
+        if self.sub_window_count == sub_frames {
+            // The sub-window ends: store its minimum, take the overall minimum and look for a
+            // local minimum.
+            let slope = noise_slope_max(mean_inverse);
+            let row = self.next_row * bins;
+            for k in 0..bins {
+                if self.took_minimum[k] {
+                    self.local_minimum[k] = false;
+                }
+                self.stored[row + k] = self.actmin[k];
             }
-            self.noise_power[k] = self.bias[k] * overall * minimum;
+            self.next_row = (self.next_row + 1) % self.window.sub_windows;
+            for k in 0..bins {
+                let mut overall = f64::MAX;
+                for stored in self.stored.chunks_exact(bins) {
+                    overall = overall.min(stored[k]);
+                }
+                if self.local_minimum[k]
+                    && self.actmin_sub[k] < slope * overall
+                    && self.actmin_sub[k] > overall
+                {
+                    overall = self.actmin_sub[k];
+                    for stored in self.stored.chunks_exact_mut(bins) {
+                        stored[k] = overall;
+                    }
+                    self.local_minimum[k] = false;
+                }
+                self.overall[k] = overall;
+                self.actmin[k] = f64::MAX;
+                self.actmin_sub[k] = f64::MAX;
+            }
+            self.sub_window_count = 1;
+        } else {
+            if self.sub_window_count > 1 {
+                for k in 0..bins {
+                    if self.took_minimum[k] {
+                        self.local_minimum[k] = true;
+                    }
+                    let estimate = self.actmin_sub[k].min(self.overall[k]);
+                    self.noise_power[k] = estimate;
+                    self.overall[k] = estimate;
+                }
+            }
+            self.sub_window_count += 1;
         }
     }
 }

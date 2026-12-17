@@ -182,7 +182,7 @@ mod denoiser {
     use tutti_dsp_stft::{ColaGeometry, FftFloat, HopSize, StftGeometry, WindowLength};
     use tutti_dsp_window::CosineWindow;
     use tutti_spectrum::Spectrum;
-    use tutti_units::{SampleRate, Samples};
+    use tutti_units::{SampleRate, Samples, Seconds};
 
     fn geometry() -> ColaGeometry {
         ColaGeometry::try_from(
@@ -211,7 +211,11 @@ mod denoiser {
         rule: R,
         convert: fn(f64) -> F,
     ) {
-        let tracker = MinimumStatistics::new(geometry().geometry().bins(), SearchWindow::default());
+        let tracker = MinimumStatistics::new(
+            geometry().geometry().bins(),
+            SearchWindow::default(),
+            Seconds::new(256.0 / 48_000.0),
+        );
         stream(width, rule, tracker, convert);
     }
 

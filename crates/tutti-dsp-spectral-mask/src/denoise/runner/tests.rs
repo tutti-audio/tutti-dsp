@@ -3,7 +3,7 @@ use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_stft::{HopSize, StftGeometry, WindowLength, analyze};
 use tutti_dsp_window::CosineWindow;
 use tutti_spectrum::{Bin, ColumnCount, GridError};
-use tutti_units::{Hz, SampleRate, Samples};
+use tutti_units::{Hz, SampleRate, Samples, Seconds};
 
 use super::*;
 use crate::denoise::{
@@ -535,7 +535,11 @@ fn tracking() -> Denoiser<f64, Wiener, MinimumStatistics<f64>> {
         ChannelCount::MONO,
         geometry(),
         wiener_rule(),
-        MinimumStatistics::new(stft_geometry().bins(), SearchWindow::default()),
+        MinimumStatistics::new(
+            stft_geometry().bins(),
+            SearchWindow::default(),
+            Seconds::new(HOP as f64 / 48_000.0),
+        ),
     )
     .unwrap()
 }
@@ -547,7 +551,7 @@ fn tracking() -> Denoiser<f64, Wiener, MinimumStatistics<f64>> {
 const WIENER_POWER_RATIO_OF_NOISE: f64 = 0.219_383_934_395_520_27;
 
 /// A denoiser that tracks the noise takes white noise down with no profile: the output has under
-/// 0.65 of the input's amplitude. A profile of the exact noise power gives 0.42 through the same
+/// 0.5 of the input's amplitude (0.44 measured). A profile of the exact noise power gives 0.42 through the same
 /// transform (the closed form of a bin by itself is 0.468, the amplitude of `E1(1)` in power:
 /// A. and S. table 5.1); the tracker's estimate wanders from bin to bin, which leaves more of the
 /// noise, but never as much as the input.
@@ -557,7 +561,7 @@ fn a_tracking_denoiser_removes_stationary_noise_without_a_profile() {
     let out = run(&mut tracking(), &hiss, 1_000);
     let tail = 24_000..hiss.len();
     let ratio = rms(&out[tail.clone()]) / rms(&hiss[tail]);
-    assert!((0.3..0.65).contains(&ratio), "{ratio}");
+    assert!((0.38..0.5).contains(&ratio), "{ratio}");
 }
 
 /// The noise rises to four times the amplitude: the tracker follows it and takes it down by as
@@ -576,7 +580,7 @@ fn a_tracking_denoiser_follows_a_noise_that_rises_where_a_profile_does_not() {
         &input,
         1_000,
     ));
-    assert!((0.3..0.65).contains(&followed), "{followed}");
+    assert!((0.38..0.5).contains(&followed), "{followed}");
     assert!(
         fixed > 0.9,
         "a profile of the quiet noise passes the loud: {fixed}"
@@ -602,7 +606,7 @@ fn a_tracking_denoiser_keeps_a_tone_that_comes_and_goes() {
     for burst in [80_000, 100_000] {
         let on = burst + 2 * WINDOW + WINDOW..burst + 6_000 - WINDOW;
         let kept = rms(&out[on.clone()]) / rms(&input[on.clone()]);
-        assert!(kept > 0.8 && kept < 1.1, "burst at {burst}: {kept}");
+        assert!(kept > 0.95 && kept < 1.05, "burst at {burst}: {kept}");
     }
 }
 
@@ -643,7 +647,11 @@ fn a_reset_tracking_denoiser_is_a_fresh_one() {
 /// A source of the wrong width is refused by name.
 #[test]
 fn a_source_of_the_wrong_width_is_refused() {
-    let wrong = MinimumStatistics::<f64>::new(ColumnCount::new(7), SearchWindow::default());
+    let wrong = MinimumStatistics::<f64>::new(
+        ColumnCount::new(7),
+        SearchWindow::default(),
+        Seconds::new(0.01),
+    );
     let result = Denoiser::<f64, _, _>::new(ChannelCount::MONO, geometry(), wiener_rule(), wrong);
     assert!(matches!(
         result,
