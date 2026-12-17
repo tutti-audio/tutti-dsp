@@ -105,7 +105,7 @@ pub enum MelError {
     NoBands,
     /// The bin width is not a positive finite frequency.
     #[error("bin width {0} is not positive and finite")]
-    BinWidth(Hz),
+    NonPositiveBinWidth(Hz),
     /// `low` is negative or `high` is not above it.
     #[error("empty mel range: {low} to {high}")]
     EmptyRange {
@@ -232,7 +232,7 @@ impl TryFrom<MelConfig> for MelFilterbank {
         }
         let width = bin_width.get();
         if !(width.is_finite() && width > 0.0) {
-            return Err(MelError::BinWidth(bin_width));
+            return Err(MelError::NonPositiveBinWidth(bin_width));
         }
         let nyquist = Hz::new(bins.get().saturating_sub(1) as f64 * width);
         if !(low.get() >= 0.0 && high.get() > low.get()) {

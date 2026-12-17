@@ -301,7 +301,7 @@ fn bad_ranges_and_grids_are_refused() {
     assert!(matches!(with(0.0, 16_001.0), MelError::AboveNyquist { .. }));
     assert!(matches!(
         MelFilterbank::try_from(config(8, BINS, 0.0)).unwrap_err(),
-        MelError::BinWidth(_)
+        MelError::NonPositiveBinWidth(_)
     ));
     assert_eq!(
         MelFilterbank::try_from(config(0, BINS, WIDTH)).unwrap_err(),
