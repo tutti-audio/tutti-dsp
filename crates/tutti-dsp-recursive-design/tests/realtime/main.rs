@@ -9,3 +9,4 @@ static ALLOC: AllocDisabler = AllocDisabler;
 
 mod cascade;
 mod crossover;
+mod oversampler;

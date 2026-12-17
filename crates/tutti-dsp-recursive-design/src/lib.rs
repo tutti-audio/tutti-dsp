@@ -21,6 +21,8 @@
 //!   and its digital image by the pole-zero mapping `z = e^{sT}`.
 //! - [`PolyphaseHalfBand`]: the two all-pass branches of an elliptic IIR half-band filter, for a
 //!   [`HalfBandOrder`] and a [`TransitionWidth`] or a stopband attenuation.
+//! - [`IirOversampling`] and [`IirOversampler`]: the runner of a [`PolyphaseHalfBand`], a cascade of
+//!   2x stages that oversamples by 2, 4 or 8.
 //! - [`MatchedBell`], [`Tilt`] and [`GraphicBands`]: the equalizer designs the sections of
 //!   `tutti-dsp-section` do not make (its Cookbook filters, [`SecondOrder`](tutti_dsp_section::SecondOrder)
 //!   and [`Svf`](tutti_dsp_section::Svf), are not repeated here).
@@ -82,6 +84,7 @@ mod half_band;
 mod jacobi;
 mod matched_z;
 mod order;
+mod oversampler;
 mod phase_splitter;
 mod sos;
 mod stage;
@@ -103,6 +106,10 @@ pub use graphic::GraphicBands;
 pub use half_band::{Branch, HalfBandError, HalfBandOrder, PolyphaseHalfBand, TransitionWidth};
 pub use matched_z::{InfiniteZeros, MatchAt, MatchedZError};
 pub use order::Order;
+pub use oversampler::{
+    IirBlockLengthMismatch, IirBlockTooLong, IirOversampler, IirOversamplerError, IirOversampling,
+    IirOversamplingFactor, IirOversamplingPlan, IirPassband,
+};
 pub use phase_splitter::{InPhase, PhaseSplitter, QUADRATURE_ERROR, Quadrature, quadrature_band};
 pub use sos::{MAX_SECTIONS, Sos};
 pub use tilt::Tilt;
