@@ -16,7 +16,7 @@ use crate::{Section, SectionStates};
 ///
 /// A section past the series' length keeps no state: a frame of a shorter series silences the
 /// states of the places it does not run, so a series that grows again brings its new sections in
-/// from silence and not from what they last held.
+/// from silence and not from what they last stored.
 ///
 /// [`Ramp`]: tutti_dsp_interpolation::Ramp
 ///

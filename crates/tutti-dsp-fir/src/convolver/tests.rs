@@ -293,8 +293,8 @@ fn piecewise(x: &[f64], responses: &[(usize, &[f64])], latency: usize) -> Vec<f6
     let direct: Vec<Vec<f64>> = responses.iter().map(|(_, h)| direct(x, h)).collect();
     (0..x.len())
         .map(|n| {
-            let held = responses.iter().rposition(|(from, _)| *from <= n).unwrap();
-            n.checked_sub(latency).map_or(0.0, |m| direct[held][m])
+            let active = responses.iter().rposition(|(from, _)| *from <= n).unwrap();
+            n.checked_sub(latency).map_or(0.0, |m| direct[active][m])
         })
         .collect()
 }

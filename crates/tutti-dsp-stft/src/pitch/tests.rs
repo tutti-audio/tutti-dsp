@@ -56,11 +56,11 @@ fn push(
             result.short += 1;
             result.worst = result.worst.max(needed - fifo.len());
         }
-        let held = needed.min(fifo.len());
+        let given = needed.min(fifo.len());
         let mut out = vec![0.0f32; wanted];
         let counts = shifter
             .process(
-                Planes::mono(&fifo.make_contiguous()[..held]),
+                Planes::mono(&fifo.make_contiguous()[..given]),
                 PlanesMut::mono(&mut out),
             )
             .unwrap();
@@ -89,7 +89,7 @@ fn shift(cents: f64) -> PitchShift {
 
 /// The controls the review measured, per block, over 1000 blocks: the stretch constant, redrawn
 /// every block across its range, redrawn every 8 blocks, moved by up to 25% a block, and swept slowly
-/// from 0.5 to 2; the shift held at no shift, two octaves either way, and redrawn every block.
+/// from 0.5 to 2; the shift fixed at no shift, two octaves either way, and redrawn every block.
 /// The draws are an inline generator at a fixed seed.
 /// The blocks of a schedule.
 const BLOCKS: usize = 1_000;
@@ -156,7 +156,7 @@ fn a_push_driven_loop_never_starves() {
 /// shift, the two combined (a stretch of 4 with two octaves up, which a vocoder at a stretch of 16
 /// makes), and the amplitude holds to 2%. The frequency is read off the output by the
 /// phase-difference estimator, `measured_frequency`; at a stretch of 0.5 a shift of two octaves
-/// down is held at one (the stretch's floor, `shift()`), and the figure is that one's. The worst of
+/// down is clamped to one (the stretch's floor, `shift()`), and the figure is that one's. The worst of
 /// the grid is under 0.4 cent, at stretch 4 and two octaves down.
 #[test]
 fn the_output_pitch_of_a_sine_is_the_ratio_within_a_cent() {
@@ -277,7 +277,7 @@ fn input_needed_exceeds_the_output_over_the_stretch_by_the_documented_bound() {
     );
 }
 
-/// A shift the stretch cannot take is held at the lowest it allows, and `shift()` says so: at a
+/// A shift the stretch cannot take is clamped to the lowest it allows, and `shift()` says so: at a
 /// stretch of 0.25 a Hann window at a quarter hop reads every shift under none as none; at a stretch
 /// of 1 two octaves down is allowed.
 #[test]
@@ -571,10 +571,10 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
         );
         // The window of voc frames after the discard is short; at the lowest ratio it spans the
         // window over the ratio of output frames.
-        let settled = discarded + 4 * length;
+        let steady_from = discarded + 4 * length;
         assert_eq!(
-            &dropped[settled..],
-            &kept[settled..],
+            &dropped[steady_from..],
+            &kept[steady_from..],
             "stretch {factor}, {cents} cents"
         );
         let short = (discarded..discarded + length / 2)

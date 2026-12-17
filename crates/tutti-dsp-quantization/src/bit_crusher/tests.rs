@@ -138,7 +138,7 @@ fn the_hold_factor_is_read_rounded() {
     }
 }
 
-/// The depth is applied to the held value every frame, so a depth that moves in a hold is heard at
+/// The depth is applied to the captured value every frame, so a depth that moves in a hold is heard at
 /// once; a hold that grows waits for the new count, and one that shrinks captures at once.
 #[test]
 fn a_retarget_lands_whole_and_keeps_the_held_value() {
@@ -173,7 +173,7 @@ fn an_f64_crusher_at_thirty_two_bits_passes_a_wide_signal_exactly() {
     assert_eq!(y[0], x);
 }
 
-/// A NaN is captured and passed on, and an infinity is held as the end level; the block that wrote
+/// A NaN is captured and passed on, and an infinity is clamped to the end level; the block that wrote
 /// one is the last that holds it: the next block, at a hold far longer than the block, holds
 /// nothing until it captures, so it is equal to a fresh crusher's on a block of zeros.
 #[test]
@@ -192,7 +192,7 @@ fn a_non_finite_input_does_not_latch() {
         );
         let zeros = vec![vec![0.0; 16]; 2];
         let after = run(&mut c, &zeros, 16);
-        // The finite channel keeps its held value; the one that took the non-finite one is cleared.
+        // The finite channel keeps its captured value; the one that took the non-finite one is cleared.
         assert!(after[0].iter().all(|&y| y == 0.0), "{bad}");
         assert!(
             after[1]
@@ -205,7 +205,7 @@ fn a_non_finite_input_does_not_latch() {
     }
 }
 
-/// After `reset` the next frame captures: the held value of before is gone.
+/// After `reset` the next frame captures: the captured value of before is gone.
 #[test]
 fn reset_captures_at_once() {
     let mut c = crusher(ChannelCount::MONO, 32.0, 100.0);
@@ -214,7 +214,7 @@ fn reset_captures_at_once() {
     assert_eq!(run(&mut c, &mono(vec![0.25; 3]), 3)[0], vec![0.25; 3]);
 }
 
-/// After the input stops (a run of zeros), the held value rings for at most `tail` frames: the
+/// After the input stops (a run of zeros), the captured value rings for at most `tail` frames: the
 /// output is silent from there on, and the tail is reached by a value captured on the last frame.
 #[test]
 fn the_tail_covers_the_ring_out() {
@@ -277,7 +277,7 @@ fn the_hold_factor_is_read_rounded_ties_to_even() {
     }
 }
 
-/// An `f32` crusher is `quantize` of the held input in `f32`, frame by frame: with a hold of 3 the
+/// An `f32` crusher is `quantize` of the captured input in `f32`, frame by frame: with a hold of 3 the
 /// output of frame `k` is `quantize(x[3 floor(k / 3)])`.
 #[test]
 fn an_f32_crusher_is_quantize_of_the_captured_input() {

@@ -28,7 +28,7 @@ use crate::PhaserLayout;
 /// delays by `1 / tan(pi f / fs)` frames at DC when `f` is under a quarter of the rate and by
 /// `tan(pi f / fs)` at Nyquist above it, and the tail of a chain of `N` stages in a loop of feedback
 /// `g` is the loop's `ln(floor) / ln(g)` trips of `1 + N` times the larger of the two (the
-/// [`Phaser::tail`] figure). The top is held at 90 percent of Nyquist by [`ceiling`](Self::ceiling),
+/// [`Phaser::tail`] figure). The top is clamped to 90 percent of Nyquist by [`ceiling`](Self::ceiling),
 /// where the delay is `tan(0.45 pi) = 6.31` frames a stage; at 99.9 percent it would be 637 frames a
 /// stage, and as the top nears Nyquist it has no bound (a tail of 4.6 thousand frames at 21.6 kHz, 914
 /// thousand at 23.999 kHz and 91 million at 23.99999 kHz, for four stages at feedback 0.5, 48 kHz and
@@ -194,7 +194,7 @@ impl Default for PhaserControls {
 /// its state obeys `s' = (1 - c^2) x - c s`, which is bounded without feedback but is not lossless, and
 /// in a loop at feedback 0.99 under an LFO of 1 to 24 kHz it overflows. A modulated
 /// second-order filter is a state-variable filter instead
-/// ([`SvfCoefficients`](tutti_dsp_section::SvfCoefficients)). The break frequency is held between the
+/// ([`SvfCoefficients`](tutti_dsp_section::SvfCoefficients)). The break frequency is clamped between the
 /// range's ends, and the range's top is below Nyquist, so `|c| < 1`.
 ///
 /// The channels' LFOs are the layout's `spread` of a cycle apart. The depth and the feedback are ramped

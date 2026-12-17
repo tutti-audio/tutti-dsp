@@ -112,7 +112,7 @@ fn the_delay_filter_all_pass_has_the_designed_phase_delay_at_the_fundamental() {
     }
 }
 
-/// The period is the rate over the frequency, held between the longest the lowest pitch allows and
+/// The period is the rate over the frequency, clamped between the longest the lowest pitch allows and
 /// the shortest the tuning designs; a frequency that is not finite and above zero reads as the
 /// lowest.
 #[test]

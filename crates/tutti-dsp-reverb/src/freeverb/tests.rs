@@ -37,7 +37,7 @@ fn run<F: Float + Lerp>(reverb: &mut Freeverb<F>, x: &[F], block: usize) -> (Vec
     out
 }
 
-fn settled<F: Float + Lerp>(rate: SampleRate, c: &FreeverbControls) -> Freeverb<F> {
+fn at_target<F: Float + Lerp>(rate: SampleRate, c: &FreeverbControls) -> Freeverb<F> {
     let mut reverb = Freeverb::new(rate);
     reverb.retarget(c);
     reverb.jump_to_target();
@@ -81,7 +81,7 @@ fn the_reverb_is_freeverbs_structure_with_its_tunings() {
     for hz in [44_100.0, 48_000.0] {
         let rate = SampleRate::new(hz).unwrap();
         let scale = |t: usize| (hz / 44_100.0 * t as f64).round() as usize;
-        let mut reverb = settled::<f64>(rate, &gm);
+        let mut reverb = at_target::<f64>(rate, &gm);
         let (l, r) = run(&mut reverb, &x, 500);
         for (got, spread) in [(l, 0), (r, STEREO_SPREAD)] {
             let combs: Vec<usize> = COMBS.iter().map(|&t| scale(t + spread)).collect();
@@ -98,7 +98,7 @@ fn the_reverb_is_freeverbs_structure_with_its_tunings() {
 /// exactly `0.015` and nothing sounds between.
 #[test]
 fn the_right_channel_sounds_23_frames_after_the_left_scaled_by_the_fixed_gain() {
-    let mut reverb = settled::<f64>(RATE, &FreeverbControls::DEFAULT);
+    let mut reverb = at_target::<f64>(RATE, &FreeverbControls::DEFAULT);
     let (l, r) = run(&mut reverb, &impulse(1_300), 64);
     assert!(l[..1116].iter().all(|&s| s == 0.0));
     assert!(r[..1139].iter().all(|&s| s == 0.0));
@@ -120,7 +120,7 @@ fn the_right_channel_sounds_23_frames_after_the_left_scaled_by_the_fixed_gain() 
 fn the_measured_decay_is_the_networks() {
     for (room, damp) in [(0.5, 0.0), (0.9, 0.0), (0.5, 0.5), (0.9, 1.0)] {
         let c = controls(room, damp);
-        let mut reverb = settled::<f64>(RATE, &c);
+        let mut reverb = at_target::<f64>(RATE, &c);
         let network = reverb.network();
         let [dc, _] = network.rt60();
         let len = (dc.get() * 3.0 * RATE.get()) as usize;
@@ -185,7 +185,7 @@ fn the_measured_decay_is_the_networks() {
 /// half, and a tail of the slowest comb's echo train and the chain's, which the reverb reports.
 #[test]
 fn the_reverb_is_an_instance_of_the_network_model() {
-    let reverb = settled::<f32>(RATE, &FreeverbControls::DEFAULT);
+    let reverb = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
     let network = reverb.network();
     let [Stage::Fdn(fdn), Stage::AllPass(chain)] = &network.stages[..] else {
         panic!("a feedback stage and a chain")
@@ -205,14 +205,14 @@ fn the_reverb_is_an_instance_of_the_network_model() {
 /// trip), and the ceiling is the room at its largest and the damping at its own.
 #[test]
 fn the_tail_is_the_comb_echo_train_plus_the_chain() {
-    let mut reverb = settled::<f32>(RATE, &FreeverbControls::DEFAULT);
+    let mut reverb = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
     let trips = (3.0 / 0.84f64.log10().abs()).ceil() as usize;
     let comb = (1 + trips) * 1_643;
     let chain: usize = [579, 464, 364, 248].iter().map(|d| 11 * (d + 2)).sum();
     assert_eq!(reverb.tail(), Tail::Finite(Samples::new(comb + chain)));
     let tail = |reverb: &Freeverb<f32>| reverb.tail().samples().unwrap().get();
     let at = |room: f64, damp: f64| {
-        let r = settled::<f32>(RATE, &controls(room, damp));
+        let r = at_target::<f32>(RATE, &controls(room, damp));
         tail(&r)
     };
     assert!(at(0.9, 0.5) > at(0.5, 0.5) && at(0.5, 0.5) > at(0.1, 0.5));
@@ -243,7 +243,7 @@ fn the_declared_tail_covers_the_ring_out() {
     for (rate, (room, damp)) in runs {
         let period = (1640.0f64 * rate.get() / 44_100.0).ceil() as usize;
         let c = controls(room, damp);
-        let mut reverb = settled::<f32>(rate, &c);
+        let mut reverb = at_target::<f32>(rate, &c);
         let tail = reverb.tail().samples().unwrap().get();
         for (name, input) in tail_stimuli(4 * period) {
             reverb.reset();
@@ -265,10 +265,10 @@ fn a_moving_room_lands_in_twenty_milliseconds() {
     let (from, to) = (controls(0.1, 0.1), controls(0.9, 0.7));
     let x = impulse(9_000);
     let target = {
-        let mut r = settled::<f32>(RATE, &to);
+        let mut r = at_target::<f32>(RATE, &to);
         run(&mut r, &x, 512)
     };
-    let mut moving = settled::<f32>(RATE, &from);
+    let mut moving = at_target::<f32>(RATE, &from);
     moving.retarget(&to);
     assert_eq!(run(&mut moving, &x, 512), target);
 
@@ -279,10 +279,10 @@ fn a_moving_room_lands_in_twenty_milliseconds() {
             .sum::<f64>()
     };
     let early = {
-        let mut r = settled::<f32>(RATE, &from);
+        let mut r = at_target::<f32>(RATE, &from);
         run(&mut r, &x, 512)
     };
-    let mut mid = settled::<f32>(RATE, &from);
+    let mut mid = at_target::<f32>(RATE, &from);
     let mut y = run(&mut mid, &x[..300], 300).0;
     mid.retarget(&to);
     y.extend(run(&mut mid, &x[300..], 512).0);
@@ -295,7 +295,7 @@ fn a_moving_room_lands_in_twenty_milliseconds() {
         energy(&target.0)
     );
 
-    let mut once = settled::<f32>(RATE, &from);
+    let mut once = at_target::<f32>(RATE, &from);
     let mut every = once.clone();
     once.retarget(&to);
     let a = run(&mut once, &x[..4_096], 64);
@@ -315,7 +315,7 @@ fn a_moving_room_lands_in_twenty_milliseconds() {
 fn any_block_size_gives_the_same_bits() {
     let x: Vec<f32> = noise(3_000, 9).iter().map(|&v| v as f32).collect();
     let render = |block: usize| {
-        let mut r = settled::<f32>(RATE, &controls(0.2, 0.1));
+        let mut r = at_target::<f32>(RATE, &controls(0.2, 0.1));
         r.retarget(&controls(0.9, 0.7));
         run(&mut r, &x, block)
     };
@@ -332,7 +332,7 @@ fn any_block_size_gives_the_same_bits() {
 /// silence. A reset after each slice would have dropped the NaN within 32 frames of its entering.
 #[test]
 fn a_non_finite_input_is_passed_on_to_the_end_of_the_block_and_reset_after_it() {
-    let mut reverb = settled::<f32>(RATE, &FreeverbControls::DEFAULT);
+    let mut reverb = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
     let mut x = vec![0.0f32; 3_000];
     x[333] = f32::NAN;
     let (left, _) = run(&mut reverb, &x, 3_000);
@@ -340,7 +340,7 @@ fn a_non_finite_input_is_passed_on_to_the_end_of_the_block_and_reset_after_it() 
     assert!(left[1_449].is_nan());
     let probe = impulse::<f32>(3_000);
     let after = run(&mut reverb, &probe, 3_000);
-    let mut fresh = settled::<f32>(RATE, &FreeverbControls::DEFAULT);
+    let mut fresh = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
     assert_eq!(after, run(&mut fresh, &probe, 3_000));
 }
 
@@ -350,16 +350,16 @@ fn a_non_finite_input_is_passed_on_to_the_end_of_the_block_and_reset_after_it() 
 #[test]
 fn a_non_finite_input_does_not_latch_and_the_block_shape_is_checked() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let mut reverb = settled::<f32>(RATE, &FreeverbControls::DEFAULT);
+        let mut reverb = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
         let mut x = vec![0.0f32; 700];
         x[333] = bad;
         run(&mut reverb, &x, 700);
         let probe = impulse::<f32>(3_000);
         let after = run(&mut reverb, &probe, 700);
-        let mut fresh = settled::<f32>(RATE, &FreeverbControls::DEFAULT);
+        let mut fresh = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
         assert_eq!(after, run(&mut fresh, &probe, 700), "{bad}");
     }
-    let mut reverb = settled::<f64>(RATE, &FreeverbControls::DEFAULT);
+    let mut reverb = at_target::<f64>(RATE, &FreeverbControls::DEFAULT);
     let (a, b) = (noise(500, 1), noise(500, 2));
     let both: Vec<f64> = a.iter().chain(&b).copied().collect();
     let mean: Vec<f64> = a.iter().zip(&b).map(|(a, b)| (a + b) / 2.0).collect();
@@ -373,7 +373,7 @@ fn a_non_finite_input_does_not_latch_and_the_block_shape_is_checked() {
             .unwrap(),
         )
         .unwrap();
-    let mut mono = settled::<f64>(RATE, &FreeverbControls::DEFAULT);
+    let mut mono = at_target::<f64>(RATE, &FreeverbControls::DEFAULT);
     let want = run(&mut mono, &mean, 500);
     tutti_dsp_fixtures::assert_close(&out[..500], &want.0, 1e-12);
     let mut one = [0.0f64; 8];
@@ -383,7 +383,7 @@ fn a_non_finite_input_does_not_latch_and_the_block_shape_is_checked() {
     assert!(matches!(err, BlockMismatch::Output { .. }));
 }
 
-/// `tail_at(c)` is the `tail()` of a reverb that took `c` and settled, for every room and damping on a
+/// `tail_at(c)` is the `tail()` of a reverb that took `c` and jumped to its target, for every room and damping on a
 /// grid and in both floats; it does not fall as either control rises; and asking it changes no
 /// state: the render after the asks is the render without them.
 #[test]
@@ -393,9 +393,9 @@ fn tail_at_is_the_tail_after_the_controls_settle() {
         for damp in grid {
             let c = controls(room, damp);
             let a = Freeverb::<f32>::new(RATE).tail_at(&c);
-            assert_eq!(a, settled::<f32>(RATE, &c).tail(), "f32 {room} {damp}");
+            assert_eq!(a, at_target::<f32>(RATE, &c).tail(), "f32 {room} {damp}");
             let a = Freeverb::<f64>::new(RATE).tail_at(&c);
-            assert_eq!(a, settled::<f64>(RATE, &c).tail(), "f64 {room} {damp}");
+            assert_eq!(a, at_target::<f64>(RATE, &c).tail(), "f64 {room} {damp}");
         }
     }
     let reverb = Freeverb::<f32>::new(RATE);
@@ -414,7 +414,7 @@ fn tail_at_is_the_tail_after_the_controls_settle() {
 fn asking_tail_at_leaves_the_render_unchanged() {
     let x: Vec<f32> = noise(4_000, 9).iter().map(|&v| v as f32).collect();
     let moving = |ask: bool| {
-        let mut r = settled::<f32>(RATE, &controls(0.3, 0.2));
+        let mut r = at_target::<f32>(RATE, &controls(0.3, 0.2));
         let mut out = (Vec::new(), Vec::new());
         for (i, chunk) in x.chunks(100).enumerate() {
             if i == 5 {

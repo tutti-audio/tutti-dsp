@@ -46,7 +46,7 @@ pub enum BeatError {
 /// `novelty` is read as non-negative strength per frame. It is divided by its
 /// own standard deviation first, so `tightness` means the same at any level.
 /// `period` is in frames and may be fractional; `tightness` is the weight of
-/// the gap penalty against the novelty score: the larger it is, the closer the beats are held to
+/// the gap penalty against the novelty score: the larger it is, the closer the beats are kept to
 /// `period`, and 0 turns the period off (the example uses 100).
 /// The curve is read at `f64` whatever its float. Returns ascending [`FrameIndex`]es;
 /// empty for a flat or too short curve. It allocates its tables, so it is for
@@ -140,14 +140,14 @@ pub fn track_beat_frames<F: Real>(
 }
 
 /// The shortest and longest gap tried, in frames: half and double the period,
-/// the longest held to the curve's length so a huge period cannot size a table.
+/// the longest clamped to the curve's length so a huge period cannot size a table.
 fn gap_bounds(period: f64, len: usize) -> (usize, usize) {
     let lo = ((period / 2.0).round() as usize).max(1);
     let hi = ((period * 2.0).round() as usize).min(len);
     (lo, hi)
 }
 
-/// The smoothing kernel's half-width, three sigma, held to the curve's length.
+/// The smoothing kernel's half-width, three sigma, clamped to the curve's length.
 fn kernel_half(sigma: f64, len: usize) -> isize {
     ((3.0 * sigma).ceil() as usize).min(len) as isize
 }

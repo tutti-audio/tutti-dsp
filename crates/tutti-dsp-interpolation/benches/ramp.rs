@@ -25,12 +25,12 @@ fn width_loops(c: &mut Criterion) {
     let mut group = c.benchmark_group("stereo_width_512_frames");
     group.bench_function("open_coded", |b| {
         b.iter(|| {
-            let held = ramp.target();
+            let target = ramp.target();
             for i in 0..FRAMES {
                 let w = if i < blended {
                     ramp.at(Samples::new(1 + i))
                 } else {
-                    held
+                    target
                 };
                 let (mid, side) = ((l[i] + r[i]) * half, (l[i] - r[i]) * half);
                 out_l[i] = mid + w * side;
@@ -68,11 +68,11 @@ fn width_loops(c: &mut Criterion) {
     let rest = Ramp::new(0.8f32);
     group.bench_function("at_rest_open_coded", |b| {
         b.iter(|| {
-            let held = rest.target();
+            let target = rest.target();
             for i in 0..FRAMES {
                 let (mid, side) = ((l[i] + r[i]) * half, (l[i] - r[i]) * half);
-                out_l[i] = mid + held * side;
-                out_r[i] = mid - held * side;
+                out_l[i] = mid + target * side;
+                out_r[i] = mid - target * side;
             }
             black_box((&out_l, &out_r));
         });

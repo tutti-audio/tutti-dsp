@@ -102,7 +102,7 @@ fn a_non_finite_signal_frame_reads_the_drive_in_force() {
     assert_eq!(out[0], [0.5, 1.0, 0.5, 0.5]);
 }
 
-/// A drive set past the held one ramps over its `STEPS`: frame `i` of a hard clip of a
+/// A drive set past the one in force ramps over its `STEPS`: frame `i` of a hard clip of a
 /// constant is the line `1 + (3 - 1) * (i + 1) / n`, in whole blocks or in pieces, and the
 /// block after it is on the target.
 #[test]
@@ -142,7 +142,7 @@ fn channels_are_independent() {
     assert_eq!((out[0][0], out[1][0]), (1.0, 0.5));
 }
 
-/// `jump_to_target` lands the drive on its target at once: the block after is the held curve.
+/// `jump_to_target` lands the drive on its target at once: the block after is the curve in force.
 #[test]
 fn settle_lands_on_the_target() {
     let mut waveshaper = at_rest(Curve::Softsign, 1.0);
@@ -975,7 +975,7 @@ fn the_history_is_per_channel_and_a_reset_clears_it() {
 }
 
 /// A NaN input is heard at its own frame and no later: the history takes 0 for it. An infinity
-/// is held to the argument bound, so it is the curve's end value, finite, and the frames after it
+/// is clamped to the argument bound, so it is the curve's end value, finite, and the frames after it
 /// are the NaN's (the history takes 0 for both).
 #[test]
 fn a_non_finite_input_is_heard_at_its_own_frame_only() {
@@ -1079,9 +1079,9 @@ fn an_f64_first_order_adaa_is_the_divided_difference_of_the_antiderivative() {
     }
 }
 
-/// A huge input at `f32` is held to the argument bound, so the antiderivatives' squares are
+/// A huge input at `f32` is clamped to the argument bound, so the antiderivatives' squares are
 /// finite: an input of `1e30` (whose square overflows `f32`) at every order and curve gives a
-/// finite output, the curve's end value to within the first-order mean of the held segment.
+/// finite output, the curve's end value to within the first-order mean of the clamped segment.
 #[test]
 fn an_f32_input_of_1e30_gives_a_finite_output_at_every_order() {
     for curve in CURVES {

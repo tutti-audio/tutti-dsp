@@ -78,7 +78,7 @@ fn ties_round_to_even() {
     assert_eq!(quantize(-0.375f64, b), -0.5);
 }
 
-/// A value past full scale is held at the end level; an infinity is an end level; a NaN stays a NaN.
+/// A value past full scale is clamped to the end level; an infinity is an end level; a NaN stays a NaN.
 #[test]
 fn the_ends_clamp_and_a_nan_stays_a_nan() {
     let b = bits(5.0);

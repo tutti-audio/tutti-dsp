@@ -134,11 +134,11 @@ fn the_band_limited_saw_leaves_the_aliased_lines_quiet() {
 fn a_frequency_that_is_not_finite_holds_the_phase() {
     let mut osc = Oscillator::new(OscillatorWave::Saw);
     osc.tick(OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE));
-    let held = osc;
+    let copy = osc;
     osc.tick(OscillatorStep::<f32>::new(Hz::new(f64::NAN), RATE));
-    assert_eq!(osc, held);
+    assert_eq!(osc, copy);
     osc.tick(OscillatorStep::<f32>::new(Hz::new(-5.0), RATE));
-    assert_eq!(osc, held);
+    assert_eq!(osc, copy);
 }
 
 #[test]

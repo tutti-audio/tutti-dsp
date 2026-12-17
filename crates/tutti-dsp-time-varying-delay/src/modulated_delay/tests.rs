@@ -61,7 +61,7 @@ fn sweep(centre: f64, depth: f64, rate: f64, feedback: f64) -> Sweep {
 }
 
 /// The delay of channel `c` at frame `n` that the book's law gives: `centre + depth sin(2 pi (rate
-/// n / fs + c spread))`, in frames, held between none and the line.
+/// n / fs + c spread))`, in frames, clamped between none and the line.
 fn law(sweep: &Sweep, spread: f64, capacity: f64, c: usize, n: usize) -> f64 {
     let (centre, depth) = (
         sweep.centre.get() * RATE.get(),
@@ -89,7 +89,7 @@ fn the_delay_follows_the_sine_of_each_channel() {
             {
                 let d = n as f64 - y;
                 let want = law(&s, 0.25, capacity, c, n);
-                // The position is held to 2^-32 of a frame.
+                // The position is kept to a resolution of 2^-32 of a frame.
                 assert!(
                     (d - want).abs() < 1e-8,
                     "{mode:?} channel {c} frame {n}: {d} against {want}"
@@ -255,7 +255,7 @@ fn the_loop_period_is_the_delay() {
 }
 
 /// A sweep that reaches past the line reads the line's length and no further, and a centre
-/// retargeted far past it is held to it: the delay read off a ramp never exceeds the capacity or
+/// retargeted far past it is clamped to it: the delay read off a ramp never exceeds the capacity or
 /// goes below none.
 #[test]
 fn the_delay_never_reads_past_the_capacity() {
@@ -468,8 +468,8 @@ fn the_tail_covers_the_ring_out_with_the_depth_in_flight() {
         Tail::Finite(t) => t.get(),
         other => panic!("{other:?}"),
     };
-    let settled = |s: &Sweep| tail_of(&build(ChannelCount::MONO, 0.02, Phase::START, s));
-    let (short, long) = (settled(&small), settled(&large));
+    let tail_after_ramp = |s: &Sweep| tail_of(&build(ChannelCount::MONO, 0.02, Phase::START, s));
+    let (short, long) = (tail_after_ramp(&small), tail_after_ramp(&large));
     assert!(short < long);
     // Up: the target's figure at once.
     let mut up = build(ChannelCount::STEREO, 0.02, quarter(), &small);
@@ -613,7 +613,7 @@ fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
         Tail::Finite(Samples::new(240 + 3))
     );
     // A centre that is not finite is not taken.
-    let held = build(
+    let fixed = build(
         ChannelCount::MONO,
         0.02,
         Phase::START,
@@ -621,5 +621,5 @@ fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
     );
     let mut bad = sweep(0.0, 0.001, 1.0, 0.0);
     bad.centre = Seconds::new(f64::NAN);
-    assert_eq!(held.tail_at(&bad), held.tail());
+    assert_eq!(fixed.tail_at(&bad), fixed.tail());
 }

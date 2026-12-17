@@ -67,7 +67,7 @@ fn the_psychoacoustic_ntf_log_magnitude_integrates_to_zero() {
     assert!((mean_ln_ntf(&[2.0]) - core::f64::consts::LN_2).abs() < 1e-9);
 }
 
-/// Terhardt's threshold in dB at `hz`, held at its 100 Hz and 12 kHz values outside them.
+/// Terhardt's threshold in dB at `hz`, clamped to its 100 Hz and 12 kHz values outside them.
 fn terhardt_db(hz: f64) -> f64 {
     let k = hz.clamp(100.0, 12_000.0) / 1000.0;
     3.64 * f64::powf(k, -0.8) - 6.5 * f64::exp(-0.6 * (k - 3.3) * (k - 3.3))

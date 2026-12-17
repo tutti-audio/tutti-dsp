@@ -106,10 +106,10 @@ impl Rig {
         self.run_in(audio, [None, None], 64)
     }
 
-    /// The delay in frames each channel would settle on if every ramp rested on its target now: a
+    /// The delay in frames each channel would reach if every ramp rested on its target now: a
     /// clone is jumped there and an impulse read off it. The linear read of an impulse is `1 - f` at
     /// the whole frame and `f` after it, which give the fraction `f`.
-    fn settled(&self) -> Vec<f64> {
+    fn at_target(&self) -> Vec<f64> {
         let mut copy = Rig {
             delay: self.delay.clone(),
         };
@@ -312,7 +312,7 @@ fn a_time_ramp_is_bounded_by_the_slew_and_lands_exactly() {
         "arrived on the time: {}",
         at(2399)
     );
-    assert!((at(3999) - 400.0).abs() < 2e-3, "and held: {}", at(3999));
+    assert!((at(3999) - 400.0).abs() < 2e-3, "and fixed: {}", at(3999));
 }
 
 /// A time signal, in seconds, is the delay of **every frame**: a ramp through a delay swept by a sine
@@ -358,7 +358,7 @@ fn a_time_signal_is_the_delay_of_each_frame() {
     assert_eq!(y.iter().position(|&s| s != 0.0), Some(1024));
 }
 
-/// A feedback signal is the feedback of every frame: held at `g` it is the echo train of a cell at
+/// A feedback signal is the feedback of every frame: fixed at `g` it is the echo train of a cell at
 /// `g`; a frame that is not finite is the ramped cell's (here 0.5); and a value past the stable
 /// range is the range's last (0.99).
 #[test]
@@ -687,7 +687,7 @@ fn a_synced_time_is_the_notes_beats_over_the_tempo_in_frames() {
         for (note, beats) in notes {
             let rig = synced_at(&synced(note), bpm(tempo));
             let want = beats * 60.0 / tempo * binary_rate().get();
-            let got = rig.settled()[0];
+            let got = rig.at_target()[0];
             assert!(
                 (got - want).abs() < 1e-4,
                 "{note:?} at {tempo} bpm: {got} frames, wanted {want}"
@@ -705,8 +705,8 @@ fn a_tempo_change_ramps_the_time_at_the_slew() {
     let mut rig = synced_at(&synced(NoteDuration::QUARTER), bpm(120.0));
     let ramp =
         |from: usize, to: usize| -> Vec<f32> { (from..to).map(|g| g as f32 + 1.0).collect() };
-    let settled = rig.run(&[ramp(0, 1024)]).remove(0);
-    for (g, &y) in settled.iter().enumerate().skip(512) {
+    let steady = rig.run(&[ramp(0, 1024)]).remove(0);
+    for (g, &y) in steady.iter().enumerate().skip(512) {
         assert!((y - (g as f32 + 1.0 - 512.0)).abs() < 1e-3, "frame {g}");
     }
     rig.delay
@@ -732,15 +732,15 @@ fn the_time_while_synced_and_the_tempo_while_free_move_nothing_and_are_kept() {
     let mut rig = synced_at(&layout, bpm(120.0));
     let tempo = Some(bpm(120.0));
     rig.delay.retarget(&timed(DelaySync::Synced, 0.25), tempo);
-    assert_eq!(rig.settled(), [512.0]);
+    assert_eq!(rig.at_target(), [512.0]);
     rig.delay.retarget(&timed(DelaySync::Free, 0.25), tempo);
-    assert_eq!(rig.settled(), [256.0]);
+    assert_eq!(rig.at_target(), [256.0]);
 
     let tempo = Some(bpm(30.0));
     rig.delay.retarget(&timed(DelaySync::Free, 0.25), tempo);
-    assert_eq!(rig.settled(), [256.0]);
+    assert_eq!(rig.at_target(), [256.0]);
     rig.delay.retarget(&timed(DelaySync::Synced, 0.25), tempo);
-    assert_eq!(rig.settled(), [2048.0]);
+    assert_eq!(rig.at_target(), [2048.0]);
 }
 
 /// A synced delay with no tempo yet holds: its times stay aimed where they were (256 frames), and the
@@ -753,17 +753,17 @@ fn a_synced_delay_with_no_tempo_yet_holds_its_times() {
         binary_rate(),
     );
     rig.delay.retarget(&timed(DelaySync::Synced, 0.25), None);
-    assert_eq!(rig.settled(), [256.0]);
+    assert_eq!(rig.at_target(), [256.0]);
     rig.delay
         .retarget(&timed(DelaySync::Synced, 0.25), Some(bpm(120.0)));
-    assert_eq!(rig.settled(), [512.0]);
+    assert_eq!(rig.at_target(), [512.0]);
 }
 
 /// A tempo too slow for a finite count of frames a beat reads as the longest delay the line holds.
 #[test]
 fn a_tempo_too_slow_for_a_frame_count_reads_as_the_longest_delay() {
     let rig = synced_at(&synced(NoteDuration::QUARTER), bpm(f64::MIN_POSITIVE));
-    assert_eq!(rig.settled(), [4096.0]);
+    assert_eq!(rig.at_target(), [4096.0]);
 }
 
 /// A switch on a running delay keeps what the lines hold and moves each channel's time from where it
@@ -807,13 +807,13 @@ fn a_switch_on_a_running_delay_keeps_the_lines_and_slews_every_channel_from_wher
             g += len;
             (first, rig.run(&[x.clone(), x]))
         };
-        // Settled, free: each channel reads its own seconds.
+        // At target, free: each channel reads its own seconds.
         let (first, y) = run(&mut rig, 2048);
         for c in 0..2 {
             let want = (first + 2047) as f64 + 1.0 - free_frames[c];
             assert!(
                 (f64::from(y[c][2047]) - want).abs() < 1e-2,
-                "{name}, channel {c}, settled"
+                "{name}, channel {c}, at target"
             );
         }
         let switches = [
@@ -1150,7 +1150,7 @@ fn a_note_longer_than_the_line_reads_as_the_longest() {
         .unwrap();
     // A whole note at 60 bpm is 4 s on a 1 s line.
     let rig = synced_at(&layout, bpm(60.0));
-    assert_eq!(rig.settled(), [1024.0]);
+    assert_eq!(rig.at_target(), [1024.0]);
 }
 
 /// A time or a feedback signal shorter than the block is refused, naming both lengths, and nothing is

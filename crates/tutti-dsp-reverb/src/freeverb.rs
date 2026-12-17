@@ -255,7 +255,7 @@ impl<F: Float + Lerp> Freeverb<F> {
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
-    /// `controls` and the ramps had settled, without changing the reverb. It does not fall as the
+    /// `controls` and the ramps had reached steady state, without changing the reverb. It does not fall as the
     /// room or the damping rises. While the ramps move, [`tail`](Self::tail) is the longer of
     /// `tail_at` of the controls they leave and of those they go to.
     ///

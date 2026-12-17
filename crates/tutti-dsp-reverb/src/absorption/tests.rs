@@ -245,7 +245,7 @@ fn the_group_delays_are_the_phase_slope_and_its_bound() {
     assert_eq!(one.peak_group_delay(), one.dc_group_delay());
 }
 
-/// What cannot be designed is named; a step of more than 40 dB a trip between bands is held to it; the
+/// What cannot be designed is named; a step of more than 40 dB a trip between bands is clamped to it; the
 /// loop with every band infinite is lossless.
 #[test]
 fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
@@ -293,7 +293,7 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
         Err(AbsorptionError::Crossover { .. })
     ));
     // 8 s, then 50 ms: on 8000 frames at 48 kHz a trip is 167 ms, which asks 220 dB of the mid band and
-    // again of the high one; each is held 40 dB (two decades) below the band under it.
+    // again of the high one; each is kept 40 dB (two decades) below the band under it.
     let a = Absorption::from_band_rt60(
         frames(8_000),
         [8.0, 0.05, 0.05].map(Seconds::new),

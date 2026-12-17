@@ -68,7 +68,7 @@ fn a_band_that_never_acts_is_the_identity() {
 
 /// A tone at the band's centre over the threshold is turned down by what the compressor's curve
 /// gives for its level (hard knee: `(1 - 1/R)(x - T)`), the bell's
-/// gain at its centre being its design gain; and held to the range when the curve asks for more.
+/// gain at its centre being its design gain; and clamped to the range when the curve asks for more.
 #[test]
 fn a_tone_at_the_centre_is_turned_down_by_the_curve_and_held_to_the_range() {
     let c = controls(DynamicMode::Downward, -20.0, 4.0);
@@ -187,7 +187,7 @@ fn a_non_finite_sample_does_not_latch() {
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()), "the bell recovers");
 
-    // The block after a block that held one reads as a fresh band does, bit for bit.
+    // The block after a block that contained one reads as a fresh band does, bit for bit.
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let run = |e: &mut DynamicEq<f32>, input: &[f32]| {
             render(ChannelCount::MONO, input, usize::MAX, |_, b| {

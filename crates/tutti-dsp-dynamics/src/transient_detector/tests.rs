@@ -202,7 +202,7 @@ fn a_ripple_over_the_threshold_is_an_attack_a_hump() {
 }
 
 /// A ramp is not an attack. A ramp of slope `g` a frame keeps the difference at
-/// `g (tau_slow - tau_fast) rate` once settled (0.0145 for `g` = 0.5 / 48000) and moves the fast
+/// `g (tau_slow - tau_fast) rate` once steady (0.0145 for `g` = 0.5 / 48000) and moves the fast
 /// envelope by `g L` in the lookback of `L` = 242 frames. The steeper ramp (`g` = 2 / 48000) has its
 /// difference, 0.058, over the threshold, and is left alone only by the second condition, its rise
 /// in the lookback being 0.0101.

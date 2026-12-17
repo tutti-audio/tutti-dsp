@@ -14,7 +14,7 @@ use tutti_units::{
 use crate::tuning::{LowestPitch, StringTuning, period, two_point_average};
 
 /// The pitch, decay time and positions of a [`WaveguideString`]. Positions run along the string
-/// from the nut (0), the end where the string is held, to the bridge (1), the end that carries its
+/// from the nut (0), the end where the string is fixed, to the bridge (1), the end that carries its
 /// vibration to the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaveguideControls {

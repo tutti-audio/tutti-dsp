@@ -31,7 +31,7 @@ type Matrix = [[f64; MAX_CHANNELS]; MAX_CHANNELS];
 /// # Examples
 ///
 /// A quarter turn to the left carries a source at the front to the left: channel `y` (ACN 1) takes
-/// what channel `x` (ACN 3) held.
+/// what channel `x` (ACN 3) carried.
 ///
 /// ```
 /// use tutti_buffers::AmbisonicOrder;

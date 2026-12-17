@@ -10,7 +10,7 @@
 ///
 /// # Panics
 ///
-/// When `N` is over 21 (the Newton update of the `3N` unknowns is held in 64 words).
+/// When `N` is over 21 (the Newton update of the `3N` unknowns is kept in 64 words).
 pub fn radau5_step<const N: usize>(
     rhs: &impl Fn(f64, &[f64; N]) -> [f64; N],
     jac: &impl Fn(f64, &[f64; N]) -> [[f64; N]; N],

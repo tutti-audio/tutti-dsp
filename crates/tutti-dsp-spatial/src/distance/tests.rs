@@ -169,7 +169,7 @@ fn a_faster_source_needs_its_own_slew() {
     assert!((ratio / (C / (C - v)) - 1.0).abs() < 3e-3, "{ratio}");
 }
 
-/// With the default slew a faster source is followed at the slew: the pitch is held to `1 + slew`.
+/// With the default slew a faster source is followed at the slew: the pitch is clamped to `1 + slew`.
 #[test]
 fn the_default_slew_holds_the_pitch_bend_to_one_plus_the_slew() {
     let v = 150.0;

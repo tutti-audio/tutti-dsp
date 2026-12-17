@@ -311,7 +311,7 @@ impl<F: Float> Distance<F> {
     }
 
     /// The cutoff of the air at distance `r` metres, if there is absorption: `fc_ref r_ref / max(r,
-    /// r_ref)`, held to Nyquist.
+    /// r_ref)`, clamped to Nyquist.
     fn cutoff(&self, r: f64) -> Option<Hz> {
         air_cutoff_at(self.air_cutoff, self.reference, self.rate, r)
     }

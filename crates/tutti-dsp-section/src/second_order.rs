@@ -24,7 +24,7 @@ use crate::{FirstOrder, Section};
 /// rate): in `f32` the coefficients cannot place it. [`Svf`](crate::Svf) is the section for that
 /// range.
 ///
-/// Interpolating two designs ([`Lerp`]) gives sets that are each stable when held: the stable
+/// Interpolating two designs ([`Lerp`]) gives sets that are each stable when fixed: the stable
 /// `(a1, a2)` pairs are the points of a triangle, which is convex. That says nothing about a
 /// recurrence whose coefficients change every few frames: a direct-form section retargeted every
 /// 2 to 8 frames between far-apart designs can diverge (an `f64` lowpass at 500 and 2000 Hz, `Q`

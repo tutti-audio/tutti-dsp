@@ -163,9 +163,9 @@ fn the_pitch_is_the_requested_frequency_to_the_poles_shift() {
     }
 }
 
-/// A frequency above an eighth of the rate is held at it (a loop of 8 frames: rails of 3), a
+/// A frequency above an eighth of the rate is clamped to it (a loop of 8 frames: rails of 3), a
 /// frequency that is not finite and above zero reads as the lowest, and the excitation and the
-/// pickup are rounded to a whole frame of the rail and held inside it (`1..M`).
+/// pickup are rounded to a whole frame of the rail and clamped inside it (`1..M`).
 #[test]
 fn the_pitch_and_the_positions_are_held() {
     let rate = 48_000.0;

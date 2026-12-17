@@ -300,7 +300,7 @@ fn the_output_never_exceeds_the_inputs_peak_when_the_prewarp_is_at_most_one() {
 }
 
 /// The output decays to the tail floor within `tail` frames of the input stopping: a
-/// signal that has settled at DC decays as `c^n`, `c = (1 - g') / (1 + g')`, from
+/// signal that has reached steady state at DC decays as `c^n`, `c = (1 - g') / (1 + g')`, from
 /// `u / (1 + g')`, and `tail` is `ceil(ln floor / ln c) + 1`.
 #[test]
 fn the_tail_is_the_frames_the_linear_decay_takes_to_reach_the_floor() {

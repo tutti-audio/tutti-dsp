@@ -184,7 +184,7 @@ fn a_limiter_curve_settles_a_peak_at_the_ceiling() {
     assert!((just_over - drive).abs() < 1e-6);
 }
 
-/// The held figures keep every gain finite in `f32`, even for a threshold far under the floor, and
+/// The clamped figures keep every gain finite in `f32`, even for a threshold far under the floor, and
 /// the output of a peak under the threshold is never raised past the ceiling.
 #[test]
 fn the_held_figures_keep_the_gain_finite_and_under_the_ceiling() {

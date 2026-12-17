@@ -326,7 +326,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
 
     /// The inverse transform of `sum` into `time`, normalised: `2 * partition` frames.
     fn invert(&mut self, response: &PartitionedResponse<F>) {
-        // A spectrum of a real signal has no imaginary part at DC and Nyquist; one that held a NaN
+        // A spectrum of a real signal has no imaginary part at DC and Nyquist; one that contained a NaN
         // or an infinity may, and the transform ignores it and completes.
         if let Err(e) =
             response
@@ -578,15 +578,15 @@ impl<F: Float + FftFloat> Convolver<F> {
         &mut self,
         response: Arc<PartitionedResponse<F>>,
     ) -> Result<Arc<PartitionedResponse<F>>, SwapRefused<F>> {
-        let held = &self.response;
-        if (held.partition, held.count, held.head.len())
+        let current = &self.response;
+        if (current.partition, current.count, current.head.len())
             != (response.partition, response.count, response.head.len())
         {
             return Err(SwapRefused {
                 mismatch: ResponseMismatch {
-                    partition: held.partition(),
-                    partitions: held.count,
-                    head: held.head.len(),
+                    partition: current.partition(),
+                    partitions: current.count,
+                    head: current.head.len(),
                     found_partition: response.partition(),
                     found_partitions: response.count,
                     found_head: response.head.len(),
@@ -594,7 +594,7 @@ impl<F: Float + FftFloat> Convolver<F> {
                 response,
             });
         }
-        if Arc::ptr_eq(held, &response) {
+        if Arc::ptr_eq(current, &response) {
             return Ok(response);
         }
         let old = core::mem::replace(&mut self.response, response);

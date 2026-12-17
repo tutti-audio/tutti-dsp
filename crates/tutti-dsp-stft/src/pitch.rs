@@ -92,7 +92,7 @@ impl PitchShift {
 /// no stretch.
 ///
 /// Both controls apply from the next output frame read, and the phase history carries on. A shift
-/// that would make a frame step through the input by more than the window is held at the lowest
+/// that would make a frame step through the input by more than the window is clamped to the lowest
 /// the stretch allows: [`shift`](Self::shift) is the shift in force.
 ///
 /// # Examples
@@ -202,9 +202,9 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// The shift in force: the one last given, or the lowest the stretch allows if that is higher.
     ///
     /// A frame cannot step through the input by more than the window, or the phase advance of a
-    /// bin is no longer measurable: the frequency ratio is held at `hop / (window * stretch)` or
+    /// bin is no longer measurable: the frequency ratio is clamped to `hop / (window * stretch)` or
     /// above. At a Hann, Hamming or Blackman geometry (a hop of a quarter of the window or less) it
-    /// is the unison at the lowest stretch of 0.25, and a shift down is held there only below
+    /// is the unison at the lowest stretch of 0.25, and a shift down is clamped there only below
     /// `hop / (window * stretch)`, which is a stretch under 1 at a quarter hop.
     #[must_use]
     pub fn shift(&self) -> PitchShift {
@@ -235,13 +235,13 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         self.steps.fill(self.ratio);
     }
 
-    /// The input frames the next `output` frames take, beyond the input already held. No
+    /// The input frames the next `output` frames take, beyond the input already given. No
     /// allocation.
     ///
     /// A source asks, reads exactly that many frames from wherever its cursor is, and calls
     /// [`process`](Self::process). The figure is at most `output / stretch` plus a window, twice
     /// the window over the hop, and three frames: `window + 2 * window / hop + 3`. The frames
-    /// already held cover the frame in flight, which can sit up to a window behind the position
+    /// already given cover the frame in flight, which can sit up to a window behind the position
     /// the output has reached; a frame is placed up to twice the window over the hop ahead of it,
     /// where the read will want it; and the position is rounded to a whole sample. Over a long run
     /// it is `output / stretch`.

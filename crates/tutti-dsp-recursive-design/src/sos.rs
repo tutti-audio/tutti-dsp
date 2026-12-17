@@ -225,7 +225,7 @@ impl Sos {
         }
     }
 
-    /// [`tail`](Lti::tail) with the run held to `limit` frames: longer is [`Tail::Unbounded`]. The
+    /// [`tail`](Lti::tail) with the run clamped to `limit` frames: longer is [`Tail::Unbounded`]. The
     /// run is a measure of the response, so its length is the ring-out; a cascade that cannot fit
     /// is refused before it starts, and the frame count is checked at every frame, so the work is
     /// at most `limit` frames through the sections.
@@ -239,11 +239,11 @@ impl Sos {
             return Tail::Unbounded;
         }
         let (tau, period) = self.slowest();
-        let settled = (2.0 * self.len as f64 * tau) as u64;
+        let steady_from = (2.0 * self.len as f64 * tau) as u64;
         let window = <f64 as Real>::max(<f64 as Real>::ceil(3.0 * tau + period), 16.0) as u64;
-        // The run ends after a whole window past `settled`, so one that is longer than `limit`
+        // The run ends after a whole window past `steady_from`, so one that is longer than `limit`
         // does not fit, whatever the response does.
-        if settled.max(window) > limit {
+        if steady_from.max(window) > limit {
             return Tail::Unbounded;
         }
         let mut states = [SvfState::<f64>::default(); MAX_SECTIONS];
@@ -269,7 +269,7 @@ impl Sos {
             if !peak.is_finite() {
                 return Tail::Unbounded;
             }
-            if n >= settled && lull < 0.1 * eps * peak {
+            if n >= steady_from && lull < 0.1 * eps * peak {
                 break;
             }
         }

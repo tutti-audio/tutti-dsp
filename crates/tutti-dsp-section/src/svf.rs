@@ -63,7 +63,7 @@ impl<F: Real> Default for SvfState<F> {
 }
 
 impl<F: Real> SvfState<F> {
-    /// Returns the values held by the two integrators, `[ic1eq, ic2eq]`: the band-pass and the
+    /// Returns the values stored in the two integrators, `[ic1eq, ic2eq]`: the band-pass and the
     /// low-pass integrator (the names Andrew Simper's derivation of the trapezoidal state-variable
     /// filter uses).
     #[must_use]

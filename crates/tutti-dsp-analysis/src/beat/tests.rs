@@ -34,7 +34,7 @@ fn clicks(len: usize, phase: usize, period: usize) -> Vec<f64> {
 
 /// A click train at a known tempo, ending on its last click, is tracked to its tempo and phase:
 /// the beats are the clicks, frame for frame, whether the period given is the true one, a few
-/// frames off or held tightly.
+/// frames off or kept tight.
 #[test]
 fn a_click_train_gives_its_tempo_and_phase() {
     let (phase, period, count) = (17usize, 43usize, 20usize);

@@ -142,7 +142,7 @@ fn a_sine_between_bins_keeps_its_frequency_and_amplitude_when_stretched() {
 }
 
 /// Over a long run the stream takes `output / stretch` input frames, to within one window (the
-/// frames held and the frame in flight); the pitch does not enter.
+/// frames given and the frame in flight); the pitch does not enter.
 #[test]
 fn the_input_a_stream_takes_is_the_output_over_the_stretch() {
     let length = 512;
@@ -517,7 +517,7 @@ fn a_non_finite_input_does_not_latch() {
                 last_poisoned < bound,
                 "{name}: poison out to {last_poisoned}, past {bound}"
             );
-            // Past the windows that held it (and the stretch of the output) the output is the
+            // Past the windows that contained it (and the stretch of the output) the output is the
             // silence a new vocoder gives.
             let clean = &output[4_000..];
             let mut fresh = PhaseVocoder::<f64>::new(ChannelCount::MONO, g);
@@ -630,10 +630,10 @@ fn a_step_past_the_window_is_held_at_the_window() {
         }
         taken as f64 / 10_000.0
     };
-    let held = run(CosineWindow::RECTANGULAR, 256, 0.5);
+    let ratio = run(CosineWindow::RECTANGULAR, 256, 0.5);
     assert!(
-        (held - 1.0).abs() < 0.1,
-        "held to {held} input frames per output frame"
+        (ratio - 1.0).abs() < 0.1,
+        "at {ratio} input frames per output frame"
     );
     let free = run(CosineWindow::HANN, 64, 0.25);
     assert!(

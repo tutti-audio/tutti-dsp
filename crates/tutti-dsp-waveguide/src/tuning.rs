@@ -133,7 +133,7 @@ pub(crate) fn shortest_period(step: usize) -> f64 {
     2.0 * (2.0 + step as f64)
 }
 
-/// The loop's period in frames at `frequency`, held between the longest the lowest pitch allows
+/// The loop's period in frames at `frequency`, clamped between the longest the lowest pitch allows
 /// and the shortest the tuning designs. A frequency that is not finite and above zero reads as
 /// `lowest`.
 pub(crate) fn period(frequency: Hz, lowest: LowestPitch, rate: SampleRate, step: usize) -> f64 {

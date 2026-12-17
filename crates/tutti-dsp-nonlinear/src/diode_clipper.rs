@@ -329,7 +329,7 @@ pub struct DiodeClipper<F: Float> {
     /// The drive's amplitude.
     drive: Ramp<F>,
     steps: Samples,
-    /// The step equation's coefficients, held for the frames of the current chunk.
+    /// The step equation's coefficients, kept for the frames of the current chunk.
     step: Step<F>,
     /// The frames into the current chunk, `0..CHUNK`.
     into: usize,

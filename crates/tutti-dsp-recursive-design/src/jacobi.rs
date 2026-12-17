@@ -14,7 +14,7 @@ const STEPS: usize = 32;
 /// Terms the theta series stops at: for a nome up to 1/2, `q^(n^2)` is below `f64` by n = 8.
 const THETA_TERMS: u32 = 64;
 
-/// An elliptic modulus `k` with its complement `k' = sqrt(1 - k^2)`, both held so that
+/// An elliptic modulus `k` with its complement `k' = sqrt(1 - k^2)`, both kept so that
 /// neither is found by cancelling the other when it is near 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Modulus {

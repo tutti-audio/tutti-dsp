@@ -393,7 +393,7 @@ fn tone_bursts_across_the_band_ring_inside_the_tail() {
     }
 }
 
-/// `tail_at(c)` is the `tail()` of a plate that took `c` and settled, in both floats, over the decay,
+/// `tail_at(c)` is the `tail()` of a plate that took `c` and reached steady state, in both floats, over the decay,
 /// bandwidth, diffusion and depth; it does not fall as the decay, the diffusion or the depth rises or the
 /// bandwidth falls; a control that `retarget` refuses answers the ceiling; no controls pass the
 /// ceiling; and asking changes nothing that is rendered.

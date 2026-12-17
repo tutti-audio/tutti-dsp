@@ -299,7 +299,7 @@ fn the_triangle_fold_is_the_reflection_of_the_driven_input_at_chosen_points() {
     }
 }
 
-/// An input of `f32::MAX` is held inside the float's range: a finite input never makes a
+/// An input of `f32::MAX` is clamped inside the float's range: a finite input never makes a
 /// non-finite fold or curve.
 #[test]
 fn a_huge_finite_input_gives_a_finite_curve() {

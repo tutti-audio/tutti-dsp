@@ -296,7 +296,7 @@ fn what_cannot_be_asked_or_built_is_refused() {
     assert!(matches!(err, BlockMismatch::Input { .. }));
 }
 
-/// `tail_at(c)` is the `tail()` of a spring that took `c` and settled, over a grid of the three
+/// `tail_at(c)` is the `tail()` of a spring that took `c` and reached steady state, over a grid of the three
 /// controls; it does not fall as any control moves toward its longest (a longer decay, a darker tone,
 /// more dispersion); a control `retarget` refuses answers the ceiling; and asking it changes no
 /// state: the render with the asks is the render without them.

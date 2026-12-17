@@ -167,7 +167,7 @@ fn loop_residual(c: &LadderCoefficients<f64>, s: &[f64; 4], x: f64, u: f64) -> (
 /// After the cap the loop equation's residual is the derived bound: with `F' >= 1` a start
 /// within `|F(start)|` of the root, and Newton's recurrence `e' <= (M / 2) e^2`, two steps leave
 /// `|F(u)| <= (1 + k G^4) (M / 2)^3 F(start)^4`, plus the rounding of the terms of `F` (`8 eps` of
-/// their sum of magnitudes). Held at every frame of a loud noise through the corners of the
+/// their sum of magnitudes). Fixed at every frame of a loud noise through the corners of the
 /// controls: drive 0.1 to 8, resonance 0 to 1, cutoff 100 Hz to 12 kHz (`G` up to 1/2, the range
 /// `M` is derived for), the start the linear loop's solution. One step leaves `(1 + k G^4) (M / 2)
 /// F(start)^2`, which is over the bound where `F(start)` is not small; the test counts the frames
@@ -222,7 +222,7 @@ fn the_loop_residual_after_the_cap_is_the_derived_bound() {
 /// G`, has an impulse response of l1 norm 1 for `G <= 1/2` (a cutoff up to a quarter of the
 /// rate), so a stage output is at most the peak of its input: the first stage's input `tanh u`
 /// is under 1, so `|y2| <= tanh 1` (after the second stage's saturator) and `|y4| <= tanh tanh
-/// tanh 1 = 0.5655`. At drive 1000 and resonance 1 a held input gives the loop input `tanh u = 1`
+/// tanh 1 = 0.5655`. At drive 1000 and resonance 1 a constant input gives the loop input `tanh u = 1`
 /// and each tap its bound at rest (to 1%), and a loud noise after it stays under them (a stage
 /// without its `tanh` would pass the 24 dB bound: 1 against 0.5655).
 #[test]

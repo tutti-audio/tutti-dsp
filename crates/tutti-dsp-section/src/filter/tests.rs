@@ -359,7 +359,7 @@ fn an_svf_retargeted_every_few_frames_stays_finite_and_bounded() {
 }
 
 /// The biquad of the same designs does not: a direct-form section whose coefficients move every
-/// few frames diverges, though every blend of the two sets is stable when held. At these
+/// few frames diverges, though every blend of the two sets is stable when fixed. At these
 /// periods the output is non-finite or past 1e6 (measured: infinity at `Q` 5 every 8 frames and
 /// at `Q` 2 every 2, 1.7e133 at `Q` 5 every 4). The signal is a fixed-seed noise and the
 /// arithmetic is `f64`, so the figures are the same on every run; the margin is many orders of

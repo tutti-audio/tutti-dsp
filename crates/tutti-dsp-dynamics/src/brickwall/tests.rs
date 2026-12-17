@@ -13,7 +13,7 @@ fn wall<F: Float>(width: ChannelCount, ceiling: f64) -> Brickwall<F> {
     w
 }
 
-/// A sample under the ceiling passes untouched and one over it is held to it, either sign, at every
+/// A sample under the ceiling passes untouched and one over it is clamped to it, either sign, at every
 /// ceiling from -24 to +6 dB (the amplitude of a ceiling over full scale is over 1).
 #[test]
 fn samples_over_the_ceiling_are_held_and_the_rest_pass() {
@@ -62,7 +62,7 @@ fn a_driven_ceiling_is_read_per_frame() {
     }
 }
 
-/// A NaN passes as NaN, an infinity is held to the ceiling, a ceiling past the float passes everything,
+/// A NaN passes as NaN, an infinity is clamped to the ceiling, a ceiling past the float passes everything,
 /// and a ceiling that is not finite is refused.
 #[test]
 fn the_edges() {

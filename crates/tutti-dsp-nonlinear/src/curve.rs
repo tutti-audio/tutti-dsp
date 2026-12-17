@@ -82,7 +82,7 @@ impl Curve {
             // Rescaled to saturate at ±1 while keeping unit slope at the origin.
             Self::Atan => (x * (hardness * F::PI * half)).atan() * (F::lit(2.0) / F::PI),
             Self::Softsign => {
-                // Held to the float's range: a product that overflows reads as its end.
+                // Clamped to the float's range: a product that overflows reads as its end.
                 let y = (x * hardness).clamp(-F::MAX, F::MAX);
                 y / (one + y.abs())
             }

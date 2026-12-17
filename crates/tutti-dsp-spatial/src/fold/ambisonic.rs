@@ -14,7 +14,7 @@ use tutti_units::Real;
 use super::{FoldError, Rows};
 use crate::ambisonic::{degree_of, n3d_over_sn3d};
 
-/// The ACN index held by FuMa channel `i` (`W X Y Z R S T U V K L M N O P Q`).
+/// The ACN index carried by FuMa channel `i` (`W X Y Z R S T U V K L M N O P Q`).
 ///
 /// Furse-Malham exists to third order, the highest an
 /// [`AmbisonicOrder`](tutti_buffers::AmbisonicOrder) holds, so no format asks for a FuMa channel past

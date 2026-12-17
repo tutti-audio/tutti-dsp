@@ -16,7 +16,7 @@
 //! Both strings are [`DelayLine`](tutti_dsp_delay_line::DelayLine)s and an
 //! [`AllPassFilter`](tutti_dsp_delay_line::AllPassFilter) in a loop, whose period is
 //! `fs / f0` to the precision of the tuning: the whole delay, the phase delay of the loss filter
-//! at the fundamental and the phase delay of the all-pass add up to it. A pitch is held between
+//! at the fundamental and the phase delay of the all-pass add up to it. A pitch is clamped between
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
 //! `fs / 8` for a [`WaveguideString`]).
 //!

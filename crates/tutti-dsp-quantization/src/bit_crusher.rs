@@ -110,7 +110,7 @@ pub struct BitCrusher<F: Float> {
     /// Frames since the last capture: the next frame captures when it is 0 or has reached the hold.
     since: usize,
     /// The captured input of each channel.
-    held: Box<[F]>,
+    captured: Box<[F]>,
 }
 
 impl<F: Float> BitCrusher<F> {
@@ -124,14 +124,14 @@ impl<F: Float> BitCrusher<F> {
         Self {
             controls,
             since: 0,
-            held: vec![F::ZERO; width.count()].into(),
+            captured: vec![F::ZERO; width.count()].into(),
         }
     }
 
     /// Returns the number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
-        ChannelCount::clamped(self.held.len())
+        ChannelCount::clamped(self.captured.len())
     }
 
     /// Replaces the controls from the next frame on. The captured values are kept.
@@ -141,7 +141,7 @@ impl<F: Float> BitCrusher<F> {
 
     /// Clears the captured values; the next frame captures.
     pub fn reset(&mut self) {
-        self.held.fill(F::ZERO);
+        self.captured.fill(F::ZERO);
         self.since = 0;
     }
 
@@ -175,25 +175,25 @@ impl<F: Float> BitCrusher<F> {
         let (input, mut output) = block.split();
         let start = self.since;
         let mut end = start;
-        for (c, held) in self.held.iter_mut().enumerate() {
+        for (c, captured) in self.captured.iter_mut().enumerate() {
             let mut since = start;
             for (y, &x) in output.plane_mut(c).iter_mut().zip(input.plane(c)) {
                 if since >= hold {
                     since = 0;
                 }
                 if since == 0 {
-                    *held = x;
+                    *captured = x;
                 }
                 since += 1;
-                *y = crush(*held, q);
+                *y = crush(*captured, q);
             }
             end = since;
             // The block that wrote a NaN or an infinity is passed on; it is not carried into the next.
-            if !held.is_finite() {
-                *held = F::ZERO;
+            if !captured.is_finite() {
+                *captured = F::ZERO;
             }
         }
-        if !self.held.is_empty() {
+        if !self.captured.is_empty() {
             self.since = end;
         }
         Ok(())

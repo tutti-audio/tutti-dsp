@@ -648,7 +648,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
-    /// `controls` and the ramps had settled, without changing the plate. The controls are clamped as
+    /// `controls` and the ramps had reached steady state, without changing the plate. The controls are clamped as
     /// `retarget` clamps them, and ones it would refuse answer the [ceiling](Self::tail_ceiling). It
     /// does not fall as the decay, the diffusion or the depth rises or the bandwidth falls.
     #[must_use]

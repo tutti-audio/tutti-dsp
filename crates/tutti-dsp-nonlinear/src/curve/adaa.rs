@@ -253,7 +253,7 @@ impl Curve {
 
     /// The three arguments of the unit curve for the input `x` and the two before it
     /// (`history`, newest first), at `hardness`: the drive scales all three, so the history
-    /// stays undriven. The argument is held to `±sqrt(MAX) / 4` so a square of it is finite.
+    /// stays undriven. The argument is clamped to `±sqrt(MAX) / 4` so a square of it is finite.
     #[inline(always)]
     fn arguments<F: Real>(self, hardness: F, x: F, history: [F; 2]) -> [F; 3] {
         let k = hardness * self.pre::<F>();

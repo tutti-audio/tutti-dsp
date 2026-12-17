@@ -187,7 +187,7 @@ impl Default for TransientDetectorDesign {
 /// not an attack: a ramp of slope `g` per frame keeps `f - s` near `g (tau_slow - tau_fast) rate` and
 /// moves the fast envelope by `g L` in the lookback.
 ///
-/// **The position** is not the frame at which the conditions held, which is some frames after the
+/// **The position** is not the frame at which the conditions were met, which is some frames after the
 /// attack began: it is the frame of the steepest rise of the fast envelope in the lookback, the frame
 /// at which `f` gained most (a step to a level has its largest rise at its first frame). The earliest
 /// of equal rises wins.

@@ -344,11 +344,11 @@ impl<F: Float + FftFloat> Stft<F> {
         self.cursor.fed = 0;
     }
 
-    /// The input frames the next `output` frames take, beyond the input already held. No
+    /// The input frames the next `output` frames take, beyond the input already given. No
     /// allocation.
     ///
     /// The analysis hop is the synthesis hop, so over a long run the figure is `output`; over a
-    /// short one it differs by up to a window, since frames already held and a frame in flight
+    /// short one it differs by up to a window, since frames already given and a frame in flight
     /// count.
     #[must_use]
     pub fn input_needed(&self, output: Samples) -> Samples {
@@ -618,7 +618,7 @@ impl<F: Float + FftFloat> Stft<F> {
     ///
     /// The input position of the clock rounded, and past the last start (a step under one sample
     /// steps one sample). A frame steps through the input by at most its window, or the phase
-    /// advance of a bin is no longer measurable: a position further on is held at the window
+    /// advance of a bin is no longer measurable: a position further on is clamped to the window
     /// from the last start, and `slip` takes up the difference, so the positions that follow
     /// continue from where the frame landed.
     pub(crate) fn place(
@@ -636,9 +636,9 @@ impl<F: Float + FftFloat> Stft<F> {
         .next_start(position);
         match last_start {
             Some(last) if start > last + self.length() => {
-                let held = last + self.length();
-                *slip += position - held as f64;
-                held
+                let limit = last + self.length();
+                *slip += position - limit as f64;
+                limit
             }
             _ => start,
         }

@@ -148,15 +148,18 @@ fn the_channels_share_the_carrier_and_any_cut_renders_the_same_bits() {
 fn a_frequency_that_is_negative_or_not_finite_holds_the_phase_and_a_high_one_is_nyquist() {
     let w = ChannelCount::MONO;
     // A quarter cycle a frame, so one frame leaves the phase at a quarter cycle, the sine's peak; a
-    // held phase reads 1 from then on, and one that ran on would read 0, -1, 0, 1.
-    for held in [-100.0, f64::NAN, f64::INFINITY] {
+    // frozen phase reads 1 from then on, and one that ran on would read 0, -1, 0, 1.
+    for frequency in [-100.0, f64::NAN, f64::INFINITY] {
         let mut r = ring(w, 12_000.0);
         let _ = render(w, w, &[1.0f64; 1], 1, |_, b| r.process(b).unwrap());
         r.retarget(&RingModulatorControls {
-            frequency: Hz::new(held),
+            frequency: Hz::new(frequency),
         });
         let y = render(w, w, &[1.0f64; 8], 8, |_, b| r.process(b).unwrap());
-        assert!(y.iter().all(|&y| (y - 1.0).abs() < 1e-12), "{held}: {y:?}");
+        assert!(
+            y.iter().all(|&y| (y - 1.0).abs() < 1e-12),
+            "{frequency}: {y:?}"
+        );
     }
     let x = [1.0f64; 8];
     let run = |f: f64| {

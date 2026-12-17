@@ -400,7 +400,7 @@ pub struct TubeStage<F: Float> {
     /// The drive's amplitude.
     drive: Ramp<F>,
     steps: Samples,
-    /// The grid volts per unit of signal, held for the frames of the current chunk.
+    /// The grid volts per unit of signal, kept for the frames of the current chunk.
     gain: F,
     /// The frames into the current chunk, `0..CHUNK`.
     into: usize,
@@ -420,7 +420,7 @@ impl<F: Float + Lerp> TubeStage<F> {
             F::from_design(operating.plate),
         );
         let drive = F::from_design(TubeStageControls::DEFAULT.drive.get().to_amplitude().get());
-        // The corner is held inside `0..` the Nyquist frequency, the domain of the design, so the
+        // The corner is clamped inside `0..` the Nyquist frequency, the domain of the design, so the
         // blocker exists at every rate; the identity stands where it cannot.
         let corner = COUPLING_CORNER.min(rate.nyquist_scaled(0.5));
         let coupling = FirstOrder::dc_blocker(corner, rate).unwrap_or(FirstOrder::IDENTITY);

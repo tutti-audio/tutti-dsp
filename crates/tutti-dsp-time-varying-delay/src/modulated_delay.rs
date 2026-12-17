@@ -270,7 +270,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     /// Returns the longest [`tail`](Self::tail) any sweep of this effect can have with feedback at
     /// most `feedback_max`: use it to report a worst case before the controls are known.
     ///
-    /// The centre and the depth are at the line (no sweep reaches further, the delay is held to it)
+    /// The centre and the depth are at the line (no sweep reaches further, the delay is clamped to it)
     /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`: with no
     /// feedback, the line and three frames. A caller narrows it per block with
     /// [`tail`](Self::tail) as the controls move.

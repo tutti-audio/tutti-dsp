@@ -82,7 +82,7 @@ const TAPS: usize = 12;
 /// dB for that tone and at most 0.69 dB for a component at half the rate.
 ///
 /// The standard's 12.04 dB of attenuation is for integer arithmetic and is not needed in floating
-/// point. The standard's coefficients assume 48 kHz, and it says a meter at 96 kHz would be served by
+/// point. The standard's coefficients assume 48 kHz, and it says a meter at 96 kHz would be met by
 /// two times oversampling and one at 192 kHz or more by an oversampled rate of at least 192 kHz; this
 /// crate's reading is that four times is on the safe side at every rate, so the meter takes no rate.
 ///

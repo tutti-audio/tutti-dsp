@@ -56,7 +56,7 @@ fn a_convolver_processes_blocks_without_allocating() {
 }
 
 /// A swap of the response between blocks allocates nothing and frees nothing: the old response is
-/// held by another handle, and a NaN in the history passes through the rebuild.
+/// shared with another handle, and a NaN in the history passes through the rebuild.
 #[test]
 fn a_swap_of_the_response_runs_without_allocating() {
     for zero_latency in [false, true] {

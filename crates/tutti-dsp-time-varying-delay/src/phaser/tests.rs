@@ -312,7 +312,7 @@ fn a_sweep_range_refuses_what_it_cannot_sweep() {
 }
 
 /// A top above the ceiling (90 percent of Nyquist, 21.6 kHz at 48 kHz) is refused with the ceiling it
-/// was held to, and the ceiling itself is taken.
+/// was clamped to, and the ceiling itself is taken.
 #[test]
 fn a_range_with_its_top_above_the_ceiling_is_refused() {
     let layout = |top: f64| {

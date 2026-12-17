@@ -137,7 +137,7 @@ fn the_linear_ladder_oscillates_at_the_cutoff_at_a_resonance_of_one() {
 
 /// The saturated ladder at a resonance of 1 (`k = 4`, where the linear loop is marginal) rings at
 /// the cutoff and does not grow: the saturator only lowers the loop gain, so the oscillation is
-/// held for a small kick (peak over the last 960 frames of two seconds within `1e-6` above and
+/// sustained for a small kick (peak over the last 960 frames of two seconds within `1e-6` above and
 /// not below half of the peak at 5 000 frames) and falls for a large one, and the zero
 /// crossings of the last second are 2000 within 1% (a memoryless saturator in the loop leaves
 /// the phase condition, and so the frequency, where the linear loop has it).

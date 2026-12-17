@@ -419,7 +419,7 @@ pub struct Hysteresis<F: Float> {
     /// The field's gain.
     drive: Ramp<F>,
     steps: Samples,
-    /// The gain held for the frames of the current chunk.
+    /// The gain kept for the frames of the current chunk.
     gain: F,
     /// The frames into the current chunk, `0..CHUNK`.
     into: usize,

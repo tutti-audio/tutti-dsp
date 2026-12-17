@@ -197,12 +197,12 @@ fn the_tail_covers_the_impulse_response_to_the_floor() {
         let floor = peak * 1e-3;
         assert!(h[frames..].iter().all(|v| v.abs() <= floor), "{fc} Hz");
     }
-    let held = FirstOrder::<f64> {
+    let fixed = FirstOrder::<f64> {
         b0: 1.0,
         b1: 0.0,
         a1: -1.0,
     };
-    assert_eq!(held.tail(Db::new(-60.0)), Tail::Unbounded);
+    assert_eq!(fixed.tail(Db::new(-60.0)), Tail::Unbounded);
 }
 
 /// The word a state reads is the one the transposed form stores: after one frame `x` from

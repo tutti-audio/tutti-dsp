@@ -38,7 +38,7 @@ fn tone(a: f64, frames: usize) -> Vec<f64> {
         .collect()
 }
 
-/// The gain of the settled filter on the tone, against the response of the section designed at the
+/// The gain of the steady filter on the tone, against the response of the section designed at the
 /// cutoff the controls give for that level: `base * 2^(depth * level / 12)`.
 #[test]
 fn a_steady_level_sets_the_cutoff_the_controls_give_it() {
@@ -211,7 +211,7 @@ fn a_non_finite_sample_does_not_latch() {
     assert!(tail.iter().all(|y| y.is_finite()));
     assert!(w.level.get().is_finite());
 
-    // The block after a block that held one reads as a fresh filter does, bit for bit.
+    // The block after a block that contained one reads as a fresh filter does, bit for bit.
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let run = |w: &mut EnvelopeFilter<f32>, input: &[f32]| {
             render(ChannelCount::MONO, input, usize::MAX, |_, b| {

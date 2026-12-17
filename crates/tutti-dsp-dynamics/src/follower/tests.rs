@@ -62,12 +62,12 @@ fn an_f64_release_step_to_zero_keeps_one_minus_the_coefficient() {
 /// The holding follower closes none of the gap, so a wide state stays exactly where it is.
 #[test]
 fn an_f64_holding_follower_keeps_a_wide_state_exactly() {
-    let held = wide_signal(16);
-    let got: Vec<f64> = held
+    let signal = wide_signal(16);
+    let got: Vec<f64> = signal
         .iter()
         .map(|&s| Follower::<f64>::HOLD.step(&mut OnePoleState::at(s), 0.0))
         .collect();
-    assert_close(&got, &held, 0.0);
+    assert_close(&got, &signal, 0.0);
 }
 
 /// The attack's pole is the one taken while the target is above the value, and the release's

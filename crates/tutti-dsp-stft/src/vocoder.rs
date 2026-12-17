@@ -121,7 +121,7 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     /// The input position moves `1 / stretch` frames per output frame read, so a stretch that
     /// changes between calls moves it by the integral of what was in force, whatever the blocks.
     /// A frame cannot step through the input by more than its own length, or the phase advance of
-    /// a bin is no longer measurable: the rate is held at `window / hop` input frames per output
+    /// a bin is no longer measurable: the rate is clamped to `window / hop` input frames per output
     /// frame or below, which is the stretch's own floor of `hop / window`. A Hann, Hamming or
     /// Blackman geometry has `hop / window` of a quarter or less and so never reaches the hold; a
     /// rectangular window at a hop above a quarter of its length does, and a stretch under
@@ -141,11 +141,11 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     }
 
     /// The input frames the next `output` frames take under the stretch in force, beyond the input
-    /// already held. No allocation.
+    /// already given. No allocation.
     ///
     /// A source whose stretch varies asks, reads exactly that many frames from wherever its
     /// cursor is, and calls [`process`](Self::process). The figure is at most `output / stretch`
-    /// plus `min(4 * hop, window) + 1` frames: the frames already held cover the frame in flight,
+    /// plus `min(4 * hop, window) + 1` frames: the frames already given cover the frame in flight,
     /// which sits up to a hop of output behind the position the output has reached (a hop of
     /// output is at most `4 * hop` frames of input, at the stretch of 0.25, and a window at most),
     /// and the position is rounded to a whole sample. The bound is stated in frames and holds at

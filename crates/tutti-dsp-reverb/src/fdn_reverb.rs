@@ -744,7 +744,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
-    /// `controls` and everything had settled, without changing the reverb. The controls are clamped as
+    /// `controls` and everything had reached steady state, without changing the reverb. The controls are clamped as
     /// `retarget` clamps them, and ones it would refuse answer the [ceiling](Self::tail_ceiling). It
     /// does not fall as `low`, `mid` or `high` rises.
     ///

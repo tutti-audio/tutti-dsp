@@ -147,9 +147,9 @@ fn the_pair_shifts_a_sine_up_with_cosine_and_down_with_minus_sine() {
     let (f, shift) = (2_000.0, 500.0);
     let x = sine(48_000, Hz::new(f), RATE);
     let (i, q) = (run(&mut a, &x), run(&mut b, &x));
-    let settled = 24_000..48_000;
+    let steady = 24_000..48_000;
     for (sign, wanted, image) in [(1.0, f + shift, f - shift), (-1.0, f - shift, f + shift)] {
-        let shifted: Vec<f64> = settled
+        let shifted: Vec<f64> = steady
             .clone()
             .map(|n| {
                 let w = 2.0 * PI * shift * n as f64 / RATE.get();

@@ -256,7 +256,7 @@ fn the_tail_is_finite_where_the_run_can_follow_it_and_otherwise_unbounded() {
     }
 }
 
-/// The run is held to the frames it is given: the same design is `Unbounded` under a limit its
+/// The run is clamped to the frames it is given: the same design is `Unbounded` under a limit its
 /// ring-out does not fit and the exact figure at one it fits, and a ring-out far past the limit
 /// (a cutoff of a ten-thousandth of a hertz, whose window alone is hundreds of millions of frames)
 /// is answered at once, as `Unbounded`, instead of after the run.

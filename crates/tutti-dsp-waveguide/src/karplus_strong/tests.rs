@@ -194,8 +194,8 @@ fn the_textbook_loop_is_binomial_and_each_harmonic_keeps_cos_pi_k_f0_over_fs_a_p
     }
 }
 
-/// A frequency above a sixth of the rate is held at it (a loop of six frames: `N = 4`), and one that
-/// is not finite and above zero reads as the lowest: the string answers as the one built at the held
+/// A frequency above a sixth of the rate is clamped to it (a loop of six frames: `N = 4`), and one that
+/// is not finite and above zero reads as the lowest: the string answers as the one built at the clamped
 /// value, bit for bit.
 #[test]
 fn a_frequency_past_a_sixth_of_the_rate_is_held_and_a_bad_one_reads_as_the_lowest() {

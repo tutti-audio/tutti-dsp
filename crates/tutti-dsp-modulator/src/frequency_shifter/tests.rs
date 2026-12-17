@@ -26,7 +26,7 @@ fn settle() -> usize {
         .get()
 }
 
-/// A sine at `f` through a shifter by `s`, settled, then `frames` frames (whole cycles of what is
+/// A sine at `f` through a shifter by `s`, once steady, then `frames` frames (whole cycles of what is
 /// measured, which the caller chooses).
 fn shifted(f: f64, s: f64, frames: usize) -> Vec<f64> {
     let settle = settle();
@@ -47,7 +47,7 @@ fn bounds() -> (f64, f64) {
 }
 
 /// A sine moves by exactly the shift: up or down, at the frequency `f + s` (or its fold below zero)
-/// with the unwanted sideband at `|f - s|` held under the quadrature error's figure, and nothing at
+/// with the unwanted sideband at `|f - s|` kept under the quadrature error's figure, and nothing at
 /// the input's or the shift's frequency. 4800 frames hold whole cycles of every multiple of 10 Hz.
 #[test]
 fn a_sine_moves_by_the_shift_in_both_directions_with_the_other_sideband_suppressed() {

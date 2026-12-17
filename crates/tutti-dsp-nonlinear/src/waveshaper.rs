@@ -11,7 +11,7 @@ use crate::Waveshape;
 use crate::curve::{Guard, History};
 use crate::waveshape::{Antialiasing, Form};
 
-/// The frames a pass over a block takes at a time: the hardness of a stretch is held in a stack
+/// The frames a pass over a block takes at a time: the hardness of a stretch is kept in a stack
 /// array.
 const CHUNK: usize = 64;
 
@@ -48,7 +48,7 @@ impl Default for WaveshaperControls {
 /// argument of [`process`](Self::process) instead. The history is the input before the drive and
 /// the drive of the frame scales all of it, so a change of drive does not cause a click.
 ///
-/// A channel whose block held a NaN or an infinity has its history cleared after that block. A NaN
+/// A channel whose block contained a NaN or an infinity has its history cleared after that block. A NaN
 /// or an infinity in the input appears in the output at its own frame; the one or two frames after
 /// it are computed as if the input before it had been 0. The next block starts from rest.
 ///

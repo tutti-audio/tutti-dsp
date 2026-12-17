@@ -384,7 +384,7 @@ fn a_non_finite_sample_does_not_latch() {
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()));
 
-    // The block after a block that held one reads as a fresh multiband does, bit for bit.
+    // The block after a block that contained one reads as a fresh multiband does, bit for bit.
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let run = |m: &mut Multiband<f32>, input: &[f32]| {
             render(ChannelCount::MONO, input, usize::MAX, |_, b| {

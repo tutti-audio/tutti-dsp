@@ -195,7 +195,7 @@ impl Absorption {
         // `r` is in `[0, 1]`.
         let r = gain_at(high).get() / gain.get();
         // A pole closer to one than the largest `f32` below one is no pole an `f32` holds, so a
-        // Nyquist decay that short is held to this pole: some 150 dB down a trip at Nyquist.
+        // Nyquist decay that short is clamped to this pole: some 150 dB down a trip at Nyquist.
         // `r` is in `[0, 1]`, so the pole is in `[0, 1]` before the limit; a NaN is no damping.
         let pole = Pole::new(((1.0 - r) / (1.0 + r)).min(MAX_POLE)).unwrap_or(Pole::ZERO);
         Self {

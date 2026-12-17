@@ -135,7 +135,7 @@ fn the_clock_position_counts_whole_cycles_forward_and_backward() {
     }
 }
 
-/// A rate of half a cycle a frame or more is held under half a cycle: it never reads as a
+/// A rate of half a cycle a frame or more is kept under half a cycle: it never reads as a
 /// step back, so the position keeps moving forward.
 #[test]
 fn a_rate_past_the_nyquist_is_held_under_half_a_cycle_a_frame() {

@@ -4,7 +4,7 @@ use super::*;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
-/// The peak level the path reports for a sine at `frequency` after the filter has settled.
+/// The peak level the path reports for a sine at `frequency` after the filter has reached steady state.
 fn heard(filter: KeyFilter, frequency: f64) -> f64 {
     let mut path = KeyPath::<f64>::new(ChannelCount::MONO, RATE);
     path.retarget(filter).unwrap();

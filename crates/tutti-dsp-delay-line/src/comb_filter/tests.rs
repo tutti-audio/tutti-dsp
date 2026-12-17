@@ -320,32 +320,32 @@ fn a_freeverb_chain_returns_the_fixed_gain_times_the_input_at_each_comb_length()
     assert_close(&out, &want, 0.0);
 }
 
-/// A driven coefficient is held by the comb's form: a feedforward comb's inside `-1..=1`, a
+/// A driven coefficient is clamped by the comb's form: a feedforward comb's inside `-1..=1`, a
 /// feedback comb's inside `0..=MAX_STABLE`, bounds included; a coefficient inside is unchanged. A
 /// cell holds any float, so the hostile values arrive through `Bipolar::clamped`.
 #[test]
 fn a_driven_coefficient_is_held_to_the_range_of_what_the_filter_realizes() {
-    let held = |form: CombForm, g: f64| form.clamp(Bipolar::clamped(g)).get();
+    let clamped = |form: CombForm, g: f64| form.clamp(Bipolar::clamped(g)).get();
     for form in [CombForm::Feedforward, CombForm::Feedback] {
-        assert_eq!(held(form, f64::NAN), 0.0);
-        assert_eq!(held(form, 0.0), 0.0);
-        assert_eq!(held(form, 0.5), 0.5);
-        assert_eq!(held(form, 0.99), 0.99);
+        assert_eq!(clamped(form, f64::NAN), 0.0);
+        assert_eq!(clamped(form, 0.0), 0.0);
+        assert_eq!(clamped(form, 0.5), 0.5);
+        assert_eq!(clamped(form, 0.99), 0.99);
     }
-    assert_eq!(held(CombForm::Feedforward, f64::INFINITY), 1.0);
-    assert_eq!(held(CombForm::Feedforward, f64::NEG_INFINITY), -1.0);
+    assert_eq!(clamped(CombForm::Feedforward, f64::INFINITY), 1.0);
+    assert_eq!(clamped(CombForm::Feedforward, f64::NEG_INFINITY), -1.0);
     assert_eq!(
-        held(CombForm::Feedback, f64::INFINITY),
+        clamped(CombForm::Feedback, f64::INFINITY),
         Feedback::MAX_STABLE.get()
     );
-    assert_eq!(held(CombForm::Feedback, f64::NEG_INFINITY), 0.0);
+    assert_eq!(clamped(CombForm::Feedback, f64::NEG_INFINITY), 0.0);
     for (g, ff) in [(-0.5, -0.5), (-1.0, -1.0), (-3.0, -1.0), (3.0, 1.0)] {
-        assert_eq!(held(CombForm::Feedforward, g), ff, "feedforward {g}");
+        assert_eq!(clamped(CombForm::Feedforward, g), ff, "feedforward {g}");
     }
-    assert_eq!(held(CombForm::Feedback, -0.5), 0.0);
-    assert_eq!(held(CombForm::Feedback, 3.0), Feedback::MAX_STABLE.get());
+    assert_eq!(clamped(CombForm::Feedback, -0.5), 0.0);
+    assert_eq!(clamped(CombForm::Feedback, 3.0), Feedback::MAX_STABLE.get());
 
-    // Retargeted live, the held coefficient is what recirculates.
+    // Retargeted live, the clamped coefficient is what recirculates.
     let mut fb = CombFilter::<f64>::new(CombForm::Feedback, nz(2), bipolar(0.5));
     fb.retarget(Bipolar::MAX);
     assert_eq!(fb.tick(1.0), 0.0);
