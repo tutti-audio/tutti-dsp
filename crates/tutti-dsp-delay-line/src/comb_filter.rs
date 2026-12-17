@@ -1,0 +1,258 @@
+//! [`CombFilter`]: a comb on one delay line.
+
+use core::num::NonZeroUsize;
+
+use tutti_dsp_section::{OnePole, OnePoleState};
+use tutti_units::{Bipolar, Feedback, ReadPosition, Real, Samples, Tail};
+
+use crate::InterpolationMode;
+use crate::loop_line::LoopLine;
+use crate::ring_out::echo_train;
+
+/// Which way a comb sums its delayed signal in (Julius O. Smith, *Physical Audio Signal
+/// Processing*, "Comb Filters").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CombForm {
+    /// The feedforward comb `y[n] = x[n] + g x[n - D]`, `H(z) = 1 + g z^-D`: a response `D`
+    /// frames long, with notches at the odd multiples of `fs / 2D` where the two terms cancel to
+    /// `1 - g`, and peaks of `1 + g` at the multiples of `fs / D`.
+    Feedforward,
+    /// The feedback comb `H(z) = z^-D / (1 - g z^-D)`: the delayed signal recirculates through
+    /// the gain, an echo every `D` frames falling by `g`, with peaks of `1 / (1 - g)` at the
+    /// multiples of `fs / D` and `1 / (1 + g)` halfway between. Its output is the delayed read
+    /// of the loop, so it has no direct term and its first echo is at `D`. It takes a loop filter
+    /// ([damping](CombFilter::retarget_damping)).
+    Feedback,
+}
+
+impl CombForm {
+    /// Returns the coefficient of a comb of this form that a driven `gain` is clamped to: a feedforward
+    /// comb's is inside `-1..=1` (`1 + g z^-D` is a filter of either sign, and a negative gain
+    /// moves the notches to where the peaks were) and a feedback comb's inside
+    /// `0..=`[`Feedback::MAX_STABLE`] (the loop must decay).
+    #[must_use]
+    pub fn clamp(self, gain: Bipolar) -> Bipolar {
+        match self {
+            Self::Feedforward => gain,
+            Self::Feedback => gain.clamp(
+                Bipolar::NEUTRAL,
+                Bipolar::clamped(Feedback::MAX_STABLE.get()),
+            ),
+        }
+    }
+}
+
+/// A comb of `D` frames on one delay line: the loop `v[n] = x[n] + g v[n - D]` that the forms of
+/// [`CombForm`] read their output from (Julius O. Smith, *Physical Audio Signal Processing*,
+/// "Comb Filters").
+///
+/// A feedback comb filters what it recirculates: the loop reads its delayed output through a
+/// [`OnePole`], `s[n] = (1 - d) y[n] + d s[n - 1]`, so each trip loses highs, as in Freeverb's
+/// lowpass-feedback comb. Without a [damping](Self::retarget_damping) it passes everything and the
+/// comb is the plain one. A feedforward comb has no loop to filter, so its damping is ignored.
+///
+/// A feedback comb carries a NaN or an infinity round its loop until it is reset.
+/// [`process`](Self::process) resets after a slice that wrote one; a caller of
+/// [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block. A feedforward
+/// comb is not recursive and passes the poisoned frames on until they leave its `D` frames.
+///
+/// Only the constructor allocates; every other method is allocation-free.
+///
+/// # Examples
+///
+/// A feedback comb of 4 frames and gain 0.5 echoes an impulse at 4, 8 and 12 frames, each half
+/// the last:
+///
+/// ```
+/// use core::num::NonZeroUsize;
+/// use tutti_dsp_delay_line::{CombFilter, CombForm};
+/// use tutti_units::Bipolar;
+///
+/// let mut comb = CombFilter::<f32>::new(
+///     CombForm::Feedback,
+///     NonZeroUsize::new(4).unwrap(),
+///     Bipolar::new(0.5).unwrap(),
+/// );
+/// let mut y = [0.0f32; 13];
+/// y[0] = 1.0;
+/// comb.process(&mut y);
+/// assert_eq!((y[4], y[8], y[12]), (1.0, 0.5, 0.25));
+/// ```
+#[derive(Clone, Debug)]
+pub struct CombFilter<F> {
+    form: CombForm,
+    core: LoopLine<F>,
+    damping: OnePole<F>,
+    store: OnePoleState<F>,
+}
+
+impl<F: Real> CombFilter<F> {
+    /// Creates a silent comb of `form`, its delay `delay` frames and its coefficient `gain` clamped
+    /// to the form's range ([`CombForm::clamp`]), with no damping. Allocates, so call it when
+    /// setting up and not from a real-time audio callback.
+    #[must_use]
+    pub fn new(form: CombForm, delay: NonZeroUsize, gain: Bipolar) -> Self {
+        Self {
+            form,
+            core: LoopLine::new(delay, form.clamp(gain).get()),
+            damping: OnePole::INSTANT,
+            store: OnePoleState::ZERO,
+        }
+    }
+
+    /// Returns the loop length in frames, as passed to the constructor. A length over
+    /// [`MAX_CAPACITY`](crate::MAX_CAPACITY)` + 1` is shortened to that.
+    #[must_use]
+    pub fn delay(&self) -> NonZeroUsize {
+        self.core.delay()
+    }
+
+    /// Takes the coefficient `gain`, clamped to the range of the comb's form
+    /// ([`CombForm::clamp`]). The line and its contents are kept.
+    pub fn retarget(&mut self, gain: Bipolar) {
+        self.core.gain = F::from_design(self.form.clamp(gain).get());
+    }
+
+    /// Takes the one-pole `damping` of the loop of a feedback comb ([`OnePole::INSTANT`] is
+    /// none). A feedforward comb has no loop filter, so it changes nothing for it.
+    pub fn retarget_damping(&mut self, damping: OnePole<F>) {
+        self.damping = damping;
+    }
+
+    /// Silences the comb: the line, and the loop filter's state. The coefficient and the damping
+    /// are kept.
+    pub fn reset(&mut self) {
+        self.core.reset();
+        self.store = OnePoleState::ZERO;
+    }
+
+    /// Whether the loop holds only finite frames; a feedforward comb has no loop, so it always
+    /// does. Asked at the end of a block, a `false` is answered by [`reset`](Self::reset).
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.form == CombForm::Feedforward || self.core.is_finite()
+    }
+
+    /// One frame in, one out, at the comb's coefficient.
+    #[inline]
+    pub fn tick(&mut self, x: F) -> F {
+        self.tick_with(self.core.gain, x)
+    }
+
+    /// One frame in, one out, at `gain` in place of the comb's own coefficient: for a caller that
+    /// moves the coefficient every frame.
+    #[inline]
+    pub(crate) fn tick_with(&mut self, gain: F, x: F) -> F {
+        let old = self.core.old();
+        self.step(gain, x, old)
+    }
+
+    /// One frame in, one out with the loop read at `delay` frames in place of
+    /// [`delay`](Self::delay): a delay that moves, as a flanger's comb. `delay` is the loop's
+    /// period in frames and a fraction is filled as `mode` says, so a line built for `D + E`
+    /// frames takes a delay of `D` frames moved by up to `E` either way. A `delay` past the one the
+    /// comb was built with is that delay, the longest the line holds, and one under a frame reads
+    /// the frame pushed last. With the whole delay the comb was built with it is
+    /// [`tick`](Self::tick), bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// A feedback comb built for 9 frames and run at 4 is a comb of 4:
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{CombFilter, CombForm, InterpolationMode};
+    /// use tutti_units::{Bipolar, ReadPosition, Samples};
+    ///
+    /// let g = Bipolar::new(0.5).unwrap();
+    /// let mut roomy = CombFilter::<f64>::new(CombForm::Feedback, NonZeroUsize::new(9).unwrap(), g);
+    /// let mut exact = CombFilter::<f64>::new(CombForm::Feedback, NonZeroUsize::new(4).unwrap(), g);
+    /// let four = ReadPosition::from_samples(Samples::new(4));
+    /// for n in 0..20 {
+    ///     let x = if n == 0 { 1.0 } else { 0.0 };
+    ///     assert_eq!(roomy.tick_at(x, four, InterpolationMode::Nearest), exact.tick(x));
+    /// }
+    /// ```
+    #[inline]
+    pub fn tick_at(&mut self, x: F, delay: ReadPosition, mode: InterpolationMode) -> F {
+        let old = self.core.old_at(delay, mode);
+        self.step(self.core.gain, x, old)
+    }
+
+    /// The frame of the recurrence, given the loop's `old` output `D` frames back.
+    #[inline]
+    fn step(&mut self, gain: F, x: F, old: F) -> F {
+        match self.form {
+            CombForm::Feedforward => {
+                self.core.push(x);
+                x + gain * old
+            }
+            CombForm::Feedback => {
+                let loop_out = self.damping.step(&mut self.store, old);
+                self.core.push(x + gain * loop_out);
+                old
+            }
+        }
+    }
+
+    /// A read tap inside the line: the loop signal `v` (`v[n] = x[n] + g v[n - D]`) `delay` frames
+    /// back from the last [`tick`](Self::tick), filling a fraction of a frame as `mode` says. A
+    /// `delay` past the line's capacity, one frame under [`delay`](Self::delay), reads the
+    /// capacity.
+    #[inline]
+    #[must_use]
+    pub fn read(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
+        self.core.read(delay, mode)
+    }
+
+    /// Runs `block` through the comb in place, and resets it if a NaN or an infinity reached its
+    /// loop: the block that wrote it is passed on, and the next one starts from silence.
+    pub fn process(&mut self, block: &mut [F]) {
+        for x in &mut *block {
+            *x = self.tick(*x);
+        }
+        if !self.is_finite() {
+            self.reset();
+        }
+    }
+
+    /// Returns how long the comb rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down. The result may be longer than the true
+    /// ring-out but never shorter.
+    ///
+    /// A feedforward comb rings for its delay. A feedback comb rings for its first echo and the
+    /// trips to the floor at the coefficient it is aimed at, each as long as the loop (the delay
+    /// plus the group delay of its damping at DC, `ceil(p / (1 - p))` frames for a pole `p`) and
+    /// the two frames a read spreads an echo over. The damping lowers the level of every trip but
+    /// smears it in time, so it lengthens the ring-out where its pole is close to one.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        match self.form {
+            CombForm::Feedforward => Tail::Finite(Samples::new(self.delay().get())),
+            CombForm::Feedback => {
+                Tail::Finite(echo_train(self.loop_frames(), self.core.gain.into()))
+            }
+        }
+    }
+
+    /// The frames of one trip round the loop: the delay and, for a feedback comb, the group delay
+    /// of the damping at DC.
+    pub(crate) fn loop_frames(&self) -> usize {
+        let damping = match self.form {
+            CombForm::Feedback => damping_delay(self.damping.decay().into()),
+            CombForm::Feedforward => 0,
+        };
+        self.delay().get().saturating_add(damping)
+    }
+}
+
+/// The frames the one-pole of pole `p` delays DC by, rounded up: `ceil(p / (1 - p))`, saturating at
+/// the longest count for a pole at or past one.
+fn damping_delay(p: f64) -> usize {
+    // `as` saturates, and a NaN is no delay.
+    <f64 as Real>::ceil(p / (1.0 - p)) as usize
+}
+
+#[cfg(test)]
+mod tests;

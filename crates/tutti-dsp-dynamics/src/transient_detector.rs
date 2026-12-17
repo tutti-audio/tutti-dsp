@@ -40,6 +40,12 @@ pub struct TransientThreshold(Amplitude);
 
 /// The time constant of one of the two envelopes of a [`TransientDetector`]: from 0.1 ms to 1 s.
 ///
+/// The floor is 0.1 ms, a deliberate limit and not an accident of the range: it is the period of a
+/// 10 kHz tone and under five frames at 48 kHz, so an envelope with a shorter time follows the
+/// waveform of the signal and not its level, and its coefficient approaches the one of a follower
+/// that takes the input as it is. A caller that passes a configuration on from another
+/// implementation must clamp a shorter time to the floor first; [`new`](Self::new) refuses it.
+///
 /// # Examples
 ///
 /// ```

@@ -4,7 +4,7 @@ use core::num::NonZeroUsize;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_delay_line::{
-    AllPassForm, CombForm, DelayFilter, InterpolationMode, echo_train, loop_gain,
+    AllPassFilter, AllPassForm, CombFilter, CombForm, InterpolationMode, echo_train, loop_gain,
 };
 use tutti_dsp_section::OnePole;
 use tutti_units::{AllPassCoefficient, Bipolar, ReadPosition, Samples, Seconds};
@@ -16,29 +16,41 @@ fn every_realization_runs_without_allocating() {
     let delay = NonZeroUsize::new(37).unwrap();
     let g = Bipolar::new(0.6).unwrap();
     let a = AllPassCoefficient::new(0.5).unwrap();
-    let mut filters = [
-        DelayFilter::<f32>::comb(CombForm::Feedforward, delay, g),
-        DelayFilter::comb(CombForm::Feedback, delay, g),
-        DelayFilter::allpass(AllPassForm::Lattice, delay, a),
-        DelayFilter::allpass(AllPassForm::Freeverb, delay, a),
+    let mut combs = [
+        CombFilter::<f32>::new(CombForm::Feedforward, delay, g),
+        CombFilter::new(CombForm::Feedback, delay, g),
+    ];
+    let mut all_passes = [
+        AllPassFilter::<f32>::new(AllPassForm::Lattice, delay, a),
+        AllPassFilter::new(AllPassForm::Freeverb, delay, a),
     ];
     let mut block = [0.25f32; 64];
     block[9] = f32::NAN;
     let mut sum = 0.0f32;
+    let at = ReadPosition::from_samples(Samples::new(5));
     assert_no_alloc(|| {
         for round in 0..100 {
-            for filter in &mut filters {
-                let g = 0.1 + f64::from(round % 8) * 0.1;
-                filter.retarget_comb(Bipolar::new(g).unwrap());
-                filter.retarget_allpass(AllPassCoefficient::new(g).unwrap());
+            let g = 0.1 + f64::from(round % 8) * 0.1;
+            for filter in &mut combs {
+                filter.retarget(Bipolar::new(g).unwrap());
                 filter.retarget_damping(OnePole::from_coefficient(0.3));
                 sum += filter.tick(0.5);
                 filter.process(&mut block);
                 let _ = filter.tail();
-                let at = ReadPosition::from_samples(Samples::new(5));
                 sum += filter.tick_at(0.1, at, InterpolationMode::Linear);
                 sum += filter.read(at, InterpolationMode::Nearest);
                 let _ = (filter.delay(), filter.is_finite());
+                filter.reset();
+            }
+            for filter in &mut all_passes {
+                filter.retarget(AllPassCoefficient::new(g).unwrap());
+                sum += filter.tick(0.5);
+                filter.process(&mut block);
+                let _ = filter.tail();
+                sum += filter.tick_at(0.1, at, InterpolationMode::Linear);
+                sum += filter.read(at, InterpolationMode::Nearest);
+                let _ = (filter.delay(), filter.is_finite());
+                filter.reset();
             }
             block = [0.25; 64];
             if round % 10 == 0 {

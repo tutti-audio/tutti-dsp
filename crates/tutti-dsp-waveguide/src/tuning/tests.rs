@@ -1,6 +1,6 @@
 use super::*;
 use core::f64::consts::TAU;
-use tutti_dsp_delay_line::{AllPassForm, DelayFilter};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm};
 use tutti_dsp_fixtures::dtft;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
@@ -85,14 +85,14 @@ fn the_tuning_closes_the_loop_to_the_period_at_the_fundamental() {
     }
 }
 
-/// The all-pass the strings run, `DelayFilter::allpass(Lattice, 1, g)`, has the phase delay `d` at
+/// The all-pass the strings run, `AllPassFilter::new(Lattice, 1, g)`, has the phase delay `d` at
 /// the fundamental: its impulse response's DTFT has the angle `-w0 d`. The strings' tuning is
 /// right only if this filter is the `H(z)` the closed form is of.
 #[test]
 fn the_delay_filter_all_pass_has_the_designed_phase_delay_at_the_fundamental() {
     for period in [6.0, 7.3, 11.9, 48.0, 218.18, 1_000.7] {
         let tuning = StringTuning::design(period, AVERAGE_DELAY, 1);
-        let mut filter = DelayFilter::<f64>::allpass(
+        let mut filter = AllPassFilter::<f64>::new(
             AllPassForm::Lattice,
             NonZeroUsize::MIN,
             tuning.coefficient(),

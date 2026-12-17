@@ -9,5 +9,5 @@ static ALLOC: AllocDisabler = AllocDisabler;
 
 mod comb;
 mod delay;
-mod delay_filter;
+mod filters;
 mod line;

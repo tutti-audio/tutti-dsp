@@ -24,7 +24,7 @@ tutti-buffers.workspace = true
 tutti-dsp-interpolation.workspace = true
 # `OnePole`, the damping of a loop, and `ring`, the frames a decay takes to fall.
 tutti-dsp-section.workspace = true
-# `DelayLine` and `DelayFilter`: the lines, combs and all-passes every reverb here is built of.
+# `DelayLine`, `CombFilter` and `AllPassFilter`: the lines, combs and all-passes every reverb here is built of.
 tutti-dsp-delay-line.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to.
 tutti-dsp-lti.workspace = true

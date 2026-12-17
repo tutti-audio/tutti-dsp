@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{AllPassForm, DelayFilter, DelayLine, echo_train_smooth, loop_gain};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, echo_train_smooth, loop_gain};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::{OnePole, OnePoleState};
 use tutti_units::{
@@ -185,8 +185,8 @@ impl Default for SpringControls {
 #[derive(Clone, Debug)]
 struct Spring<F> {
     line: DelayLine<F>,
-    low: Box<[DelayFilter<F>]>,
-    high: Box<[DelayFilter<F>]>,
+    low: Box<[AllPassFilter<F>]>,
+    high: Box<[AllPassFilter<F>]>,
     tone: OnePoleState<F>,
 }
 
@@ -290,10 +290,10 @@ impl<F: Float + Lerp> SpringReverb<F> {
             return Err(SpringError::Width);
         }
         let length = (<f64 as Real>::round(layout.length().get() * rate.get()) as usize).max(CHUNK);
-        let cascade = || -> Box<[DelayFilter<F>]> {
+        let cascade = || -> Box<[AllPassFilter<F>]> {
             (0..layout.stages())
                 .map(|_| {
-                    DelayFilter::allpass(AllPassForm::Lattice, STRETCH, AllPassCoefficient::NEUTRAL)
+                    AllPassFilter::new(AllPassForm::Lattice, STRETCH, AllPassCoefficient::NEUTRAL)
                 })
                 .collect()
         };
@@ -501,7 +501,7 @@ impl<F: Float + Lerp> SpringReverb<F> {
             for (c, spring) in self.springs.iter_mut().enumerate() {
                 for (filters, g) in [(&mut spring.low, g_low), (&mut spring.high, g_high)] {
                     for f in filters.iter_mut() {
-                        f.retarget_allpass(AllPassCoefficient::clamped(g));
+                        f.retarget(AllPassCoefficient::clamped(g));
                     }
                 }
                 // The loop delay reaches back at least a chunk, so the chunk's echoes are all in the line

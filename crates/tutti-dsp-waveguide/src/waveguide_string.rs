@@ -3,7 +3,7 @@
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{
-    AllPassForm, DelayFilter, DelayLine, InterpolationMode, echo_train_spread, loop_gain,
+    AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train_spread, loop_gain,
 };
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
@@ -125,7 +125,7 @@ pub struct WaveguideString<F> {
     bridge_state: FirstOrderState<F>,
     nut_loss: FirstOrder<F>,
     nut_state: FirstOrderState<F>,
-    allpass: DelayFilter<F>,
+    allpass: AllPassFilter<F>,
     tuning: StringTuning,
     rail: usize,
     /// The rail's length as a read position, the argument of the loop tap.
@@ -161,7 +161,7 @@ impl<F: Real> WaveguideString<F> {
             bridge_state: FirstOrderState::default(),
             nut_loss: two_point_average(),
             nut_state: FirstOrderState::default(),
-            allpass: DelayFilter::allpass(
+            allpass: AllPassFilter::new(
                 AllPassForm::Lattice,
                 NonZeroUsize::MIN,
                 AllPassCoefficient::NEUTRAL,
@@ -213,7 +213,7 @@ impl<F: Real> WaveguideString<F> {
         self.tuning = StringTuning::design(self.period, ENDS_DELAY, Self::RAILS);
         self.rail = self.tuning.whole().get() / Self::RAILS;
         self.tap = ReadPosition::from_samples(Samples::new(self.rail));
-        self.allpass.retarget_allpass(self.tuning.coefficient());
+        self.allpass.retarget(self.tuning.coefficient());
         let rail = self.rail;
         let at = |x: Normalized| {
             // `x` is in 0..=1, so the product is below `rail`'s range and the cast cannot wrap.

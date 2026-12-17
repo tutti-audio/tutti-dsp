@@ -47,7 +47,7 @@ const CASES: [(f64, f64); 12] = [
 
 /// The loop is `P = N + 1/2 + d` frames at the fundamental: the line's `N` whole frames, the
 /// average's half a frame (`FirstOrder::response` of the loss filter) and the phase delay of the
-/// tuning all-pass (the impulse response of the `DelayFilter` that runs it, at `w0`), added up,
+/// tuning all-pass (the impulse response of the `AllPassFilter` that runs it, at `w0`), added up,
 /// are `fs / f0` to 1e-9 of a frame, for the whole range. A frame off in `P` is `1200 / P` cents.
 #[test]
 fn the_loop_delay_plus_the_loss_and_all_pass_phase_delays_is_the_period() {
@@ -56,7 +56,7 @@ fn the_loop_delay_plus_the_loss_and_all_pass_phase_delays_is_the_period() {
         let w0 = TAU * f0 / rate;
         let loss = two_point_average::<f64>().response(Hz::new(f0), SampleRate::new(rate).unwrap());
         let loss_delay = -loss.im.atan2(loss.re) / w0;
-        let mut allpass = DelayFilter::<f64>::allpass(
+        let mut allpass = AllPassFilter::<f64>::new(
             AllPassForm::Lattice,
             NonZeroUsize::MIN,
             s.tuning().coefficient(),

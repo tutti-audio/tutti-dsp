@@ -185,7 +185,7 @@ fn the_tail_covers_the_ring_out() {
     let Tail::Finite(tail) = comb.tail() else {
         panic!("finite");
     };
-    let mut ring = DelayFilter::<f64>::comb(CombForm::Feedback, nz(d), bipolar(g));
+    let mut ring = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(g));
     let mut h = vec![0.0; tail.get() + d];
     h[0] = 1.0;
     ring.process(&mut h);

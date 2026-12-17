@@ -7,7 +7,7 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{
-    AllPassForm, DelayFilter, DelayLine, InterpolationMode, echo_train, loop_gain,
+    AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train, loop_gain,
 };
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_lti::TAIL_FLOOR;
@@ -255,9 +255,9 @@ struct Clamped {
 #[derive(Clone, Debug)]
 struct TankHalf<F> {
     /// The modulated lattice, with room for the excursion.
-    lattice1: DelayFilter<F>,
+    lattice1: AllPassFilter<F>,
     delay1: DelayLine<F>,
-    lattice2: DelayFilter<F>,
+    lattice2: AllPassFilter<F>,
     delay2: DelayLine<F>,
     damped: OnePoleState<F>,
     /// The four lengths in frames.
@@ -285,10 +285,11 @@ struct TankHalf<F> {
 /// coefficient (the four input diffusers' and the tank's) and the **modulation** moves the two
 /// decay-diffusion-1 lattices' delays by a sine of the depth and rate, a quarter of a turn
 /// apart between the halves, linearly across each chunk, read with linear interpolation. A NaN or an
-/// infinity in the input is replaced by the last finite value of the bandwidth filter and never
-/// enters the tank (a silent substitution, unlike [`FdnReverb`](crate::FdnReverb), which passes it
-/// on). A finite input large enough to overflow the tank to infinity resets everything after the
-/// block that wrote it. A pre-delay, a width and a wet level are not here.
+/// infinity in the input is passed on, as [`FdnReverb`](crate::FdnReverb) does: it goes round the
+/// diffusers and the tank in the block that wrote it, and everything (the bandwidth filter included)
+/// is reset after that block, so the next block starts from silence. A finite input large enough to
+/// overflow the tank to infinity is treated the same way. A pre-delay, a width and a wet level are
+/// not here.
 ///
 /// The plate's decay and tail are those of a [`Network`] ([`network`](Self::network)): the input
 /// diffusers as an all-pass stage and the tank as one loop at the gain `c^4` whose length is the
@@ -327,7 +328,7 @@ pub struct PlateReverb<F> {
     rate: SampleRate,
     max_decay: MaxDecay,
     bandwidth: OnePoleState<F>,
-    input: Vec<DelayFilter<F>>,
+    input: Vec<AllPassFilter<F>>,
     halves: [TankHalf<F>; 2],
     /// The output taps at the rate, `(half, point, delay, sign)`.
     taps: [[(usize, Point, ReadPosition, F); 7]; 2],
@@ -360,7 +361,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
         let input = INPUT_DIFFUSERS
             .iter()
             .map(|&(n, g)| {
-                DelayFilter::allpass(
+                AllPassFilter::new(
                     AllPassForm::Lattice,
                     scaled(n, rate),
                     AllPassCoefficient::clamped(g),
@@ -371,7 +372,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
             let lengths = [h.lattice1, h.delay1, h.lattice2, h.delay2].map(|n| scaled(n, rate));
             let line = |m: NonZeroUsize| DelayLine::new(Samples::new(m.get()));
             let lattice = |m: NonZeroUsize, g: f64| {
-                DelayFilter::allpass(AllPassForm::Lattice, m, AllPassCoefficient::clamped(g))
+                AllPassFilter::new(AllPassForm::Lattice, m, AllPassCoefficient::clamped(g))
             };
             TankHalf {
                 lattice1: lattice(lengths[0].saturating_add(room), DECAY_DIFFUSION_1),
@@ -516,13 +517,12 @@ impl<F: Float + Lerp> PlateReverb<F> {
         // The second lattice of each half is `c + 0.15` clamped to `0.25..=0.5`.
         let g2 = diffusion * (c + 0.15).clamp(0.25, 0.5);
         for (f, (_, g)) in self.input.iter_mut().zip(INPUT_DIFFUSERS) {
-            f.retarget_allpass(AllPassCoefficient::clamped(diffusion * g));
+            f.retarget(AllPassCoefficient::clamped(diffusion * g));
         }
         for half in &mut self.halves {
             half.lattice1
-                .retarget_allpass(AllPassCoefficient::clamped(diffusion * DECAY_DIFFUSION_1));
-            half.lattice2
-                .retarget_allpass(AllPassCoefficient::clamped(g2));
+                .retarget(AllPassCoefficient::clamped(diffusion * DECAY_DIFFUSION_1));
+            half.lattice2.retarget(AllPassCoefficient::clamped(g2));
         }
         if !jump {
             self.phase += self.taken.rate * CHUNK as f64 / self.rate.get();
@@ -730,7 +730,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
                 && h.delay1.is_finite()
                 && h.lattice2.is_finite()
                 && h.delay2.is_finite()
-        }) && self.input.iter().all(DelayFilter::is_finite);
+        }) && self.input.iter().all(AllPassFilter::is_finite);
         if !finite {
             self.reset();
         }
@@ -741,7 +741,12 @@ impl<F: Float + Lerp> PlateReverb<F> {
     /// taps. `across` is how far through the chunk the frame is, `(0, 1]`.
     #[inline]
     fn frame(&mut self, x: F, c: F, damping: F, band: F, across: f64) -> (F, F) {
-        let smoothed = OnePole::Decay(band).step(&mut self.bandwidth, x);
+        // The bandwidth filter ignores a value that is not finite, so one is passed on around it.
+        let smoothed = if x.is_finite() {
+            OnePole::Decay(band).step(&mut self.bandwidth, x)
+        } else {
+            x
+        };
         let u = self.input.iter_mut().fold(smoothed, |u, f| f.tick(u));
         // Each half reads the other's last delay before either writes this frame.
         let ends = [0, 1].map(|h| {

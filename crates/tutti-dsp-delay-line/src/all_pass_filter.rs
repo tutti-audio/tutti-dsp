@@ -1,0 +1,205 @@
+//! [`AllPassFilter`]: a Schroeder all-pass on one delay line.
+
+use core::num::NonZeroUsize;
+
+use tutti_units::{AllPassCoefficient, ReadPosition, Real, Tail};
+
+use crate::InterpolationMode;
+use crate::loop_line::LoopLine;
+use crate::ring_out::echo_train;
+
+/// Which output a Schroeder all-pass takes from its loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AllPassForm {
+    /// Schroeder's all-pass `H(z) = (z^-D - g) / (1 - g z^-D)`: unit magnitude at every
+    /// frequency, with the impulse response `-g` at frame 0 and `(1 - g^2) g^(k-1)` at `k D`, and
+    /// a group delay of `D (1 + g) / (1 - g)` frames at DC.
+    Lattice,
+    /// The all-pass used in Freeverb (Jezar's public-domain reverb): the lattice's loop with the output `v[n - D] - x[n]`,
+    /// `H(z) = ((1 + g) z^-D - 1) / (1 - g z^-D)`. It is not of unit magnitude: the response is
+    /// `-1` at frame 0 and `g^(k-1)` at `k D`.
+    Freeverb,
+}
+
+/// A Schroeder all-pass of `D` frames on one delay line: the loop `v[n] = x[n] + g v[n - D]` that
+/// the forms of [`AllPassForm`] read their output from (Julius O. Smith, *Physical Audio Signal
+/// Processing*, "Allpass Filters").
+///
+/// The loop recirculates, so a NaN or an infinity stays round it until the filter is reset.
+/// [`process`](Self::process) resets after a slice that wrote one; a caller of
+/// [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block.
+///
+/// Only the constructor allocates; every other method is allocation-free.
+///
+/// # Examples
+///
+/// A lattice of 4 frames and coefficient 0.5 passes an impulse as `-0.5` at once and `0.75` four
+/// frames later:
+///
+/// ```
+/// use core::num::NonZeroUsize;
+/// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm};
+/// use tutti_units::AllPassCoefficient;
+///
+/// let mut ap = AllPassFilter::<f32>::new(
+///     AllPassForm::Lattice,
+///     NonZeroUsize::new(4).unwrap(),
+///     AllPassCoefficient::new(0.5).unwrap(),
+/// );
+/// let mut y = [0.0f32; 5];
+/// y[0] = 1.0;
+/// ap.process(&mut y);
+/// assert_eq!((y[0], y[4]), (-0.5, 0.75));
+/// ```
+#[derive(Clone, Debug)]
+pub struct AllPassFilter<F> {
+    form: AllPassForm,
+    core: LoopLine<F>,
+}
+
+impl<F: Real> AllPassFilter<F> {
+    /// Creates a silent all-pass of `form`, its delay `delay` frames and its coefficient `gain`,
+    /// which is inside `-1..1` so the loop decays. Allocates, so call it when setting up and not
+    /// from a real-time audio callback.
+    #[must_use]
+    pub fn new(form: AllPassForm, delay: NonZeroUsize, gain: AllPassCoefficient) -> Self {
+        Self {
+            form,
+            core: LoopLine::new(delay, gain.get()),
+        }
+    }
+
+    /// Returns the loop length in frames, as passed to the constructor. A length over
+    /// [`MAX_CAPACITY`](crate::MAX_CAPACITY)` + 1` is shortened to that.
+    #[must_use]
+    pub fn delay(&self) -> NonZeroUsize {
+        self.core.delay()
+    }
+
+    /// Takes the coefficient `gain`. The line and its contents are kept.
+    pub fn retarget(&mut self, gain: AllPassCoefficient) {
+        self.core.gain = F::from_design(gain.get());
+    }
+
+    /// Silences the all-pass: the line. The coefficient is kept.
+    pub fn reset(&mut self) {
+        self.core.reset();
+    }
+
+    /// Whether the loop holds only finite frames. Asked at the end of a block, a `false` is
+    /// answered by [`reset`](Self::reset).
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.core.is_finite()
+    }
+
+    /// One frame in, one out, at the all-pass's coefficient.
+    #[inline]
+    pub fn tick(&mut self, x: F) -> F {
+        let old = self.core.old();
+        self.step(x, old)
+    }
+
+    /// One frame in, one out with the loop read at `delay` frames in place of
+    /// [`delay`](Self::delay): a delay that moves, as the modulated all-pass of Dattorro's plate
+    /// ("Effect Design, Part 1", 1997). `delay` is the loop's period in frames and a fraction is
+    /// filled as `mode` says, so a line built for `D + E` frames takes a delay of `D` frames moved
+    /// by up to `E` either way. A `delay` past the one the all-pass was built with is that delay,
+    /// the longest the line holds, and one under a frame reads the frame pushed last. With the
+    /// whole delay it was built with it is [`tick`](Self::tick), bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// A lattice built for 9 frames and run at 4 is a lattice of 4:
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, InterpolationMode};
+    /// use tutti_units::{AllPassCoefficient, ReadPosition, Samples};
+    ///
+    /// let g = AllPassCoefficient::clamped(0.5);
+    /// let mut roomy = AllPassFilter::<f64>::new(AllPassForm::Lattice, NonZeroUsize::new(9).unwrap(), g);
+    /// let mut exact = AllPassFilter::<f64>::new(AllPassForm::Lattice, NonZeroUsize::new(4).unwrap(), g);
+    /// let four = ReadPosition::from_samples(Samples::new(4));
+    /// for n in 0..20 {
+    ///     let x = if n == 0 { 1.0 } else { 0.0 };
+    ///     assert_eq!(roomy.tick_at(x, four, InterpolationMode::Nearest), exact.tick(x));
+    /// }
+    /// ```
+    #[inline]
+    pub fn tick_at(&mut self, x: F, delay: ReadPosition, mode: InterpolationMode) -> F {
+        let old = self.core.old_at(delay, mode);
+        self.step(x, old)
+    }
+
+    /// The frame of the recurrence, given the loop's `old` output `D` frames back.
+    #[inline]
+    fn step(&mut self, x: F, old: F) -> F {
+        let gain = self.core.gain;
+        let v = x + gain * old;
+        self.core.push(v);
+        match self.form {
+            AllPassForm::Lattice => old - gain * v,
+            AllPassForm::Freeverb => old - x,
+        }
+    }
+
+    /// A read tap inside the line: the loop signal `v` (`v[n] = x[n] + g v[n - D]`, which every
+    /// form reads its output from) `delay` frames back from the last [`tick`](Self::tick),
+    /// filling a fraction of a frame as `mode` says. The tank of a reverb reads its output taps
+    /// from inside its lattices this way (Dattorro's table 2). A `delay` past the line's
+    /// capacity, one frame under [`delay`](Self::delay), reads the capacity.
+    ///
+    /// # Examples
+    ///
+    /// A lattice of 4 frames passes an impulse as `-g` at once and holds `v = 1` in its line, which
+    /// the tap sees at the frame the impulse was pushed and 3 frames later at the end of the line:
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, InterpolationMode};
+    /// use tutti_units::{AllPassCoefficient, ReadPosition, Samples};
+    ///
+    /// let mut lattice = AllPassFilter::<f64>::new(
+    ///     AllPassForm::Lattice,
+    ///     NonZeroUsize::new(4).unwrap(),
+    ///     AllPassCoefficient::clamped(0.5),
+    /// );
+    /// let at = |frames| ReadPosition::from_samples(Samples::new(frames));
+    /// assert_eq!(lattice.tick(1.0), -0.5);
+    /// assert_eq!(lattice.read(at(0), InterpolationMode::Nearest), 1.0);
+    /// for _ in 0..3 {
+    ///     lattice.tick(0.0);
+    /// }
+    /// assert_eq!(lattice.read(at(3), InterpolationMode::Nearest), 1.0);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn read(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
+        self.core.read(delay, mode)
+    }
+
+    /// Runs `block` through the all-pass in place, and resets it if a NaN or an infinity reached
+    /// its loop: the block that wrote it is passed on, and the next one starts from silence.
+    pub fn process(&mut self, block: &mut [F]) {
+        for x in &mut *block {
+            *x = self.tick(*x);
+        }
+        if !self.is_finite() {
+            self.reset();
+        }
+    }
+
+    /// Returns how long the all-pass rings after its input stops, until it is
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down. The result may be longer than the true
+    /// ring-out but never shorter: its first echo and the trips to the floor at the coefficient it
+    /// is aimed at, each as long as the loop and the two frames a read spreads an echo over.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        Tail::Finite(echo_train(self.delay().get(), self.core.gain.into()))
+    }
+}
+
+#[cfg(test)]
+mod tests;

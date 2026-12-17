@@ -1,5 +1,5 @@
 //! The per-sample cost of the filters and the delay: one block of 512 frames at `f32`, for each
-//! realization of a `DelayFilter` ticked, for a `Comb` and for a `Delay` (mono, and stereo with the
+//! realization of a `CombFilter` or `AllPassFilter` ticked, for a `Comb` and for a `Delay` (mono, and stereo with the
 //! cross-feedback) at rest and with a time in flight.
 
 use core::num::NonZeroUsize;
@@ -8,8 +8,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::{
-    AllPassForm, Comb, CombForm, Delay, DelayControls, DelayFilter, DelayLayout, DelaySignals,
-    DelayTime,
+    AllPassFilter, AllPassForm, Comb, CombFilter, CombForm, Delay, DelayControls, DelayLayout,
+    DelaySignals, DelayTime,
 };
 use tutti_dsp_section::OnePole;
 use tutti_units::{AllPassCoefficient, Bipolar, Feedback, SampleRate, Samples, Seconds};
@@ -22,21 +22,22 @@ fn filters(c: &mut Criterion) {
     let delay = NonZeroUsize::new(1_116).unwrap();
     let g = Bipolar::new(0.84).unwrap();
     let a = AllPassCoefficient::new(0.5).unwrap();
-    let mut feedforward = DelayFilter::<f32>::comb(CombForm::Feedforward, delay, g);
-    let mut feedback = DelayFilter::<f32>::comb(CombForm::Feedback, delay, g);
+    let mut feedforward = CombFilter::<f32>::new(CombForm::Feedforward, delay, g);
+    let mut feedback = CombFilter::<f32>::new(CombForm::Feedback, delay, g);
     feedback.retarget_damping(OnePole::from_coefficient(0.8));
-    let mut lattice = DelayFilter::<f32>::allpass(AllPassForm::Lattice, delay, a);
-    let mut freeverb = DelayFilter::<f32>::allpass(AllPassForm::Freeverb, delay, a);
-    for (name, filter) in [
-        ("feedforward_comb", &mut feedforward),
-        ("damped_feedback_comb", &mut feedback),
-        ("lattice_all_pass", &mut lattice),
-        ("freeverb_all_pass", &mut freeverb),
-    ] {
-        group.bench_function(name, |b| {
+    let mut lattice = AllPassFilter::<f32>::new(AllPassForm::Lattice, delay, a);
+    let mut freeverb = AllPassFilter::<f32>::new(AllPassForm::Freeverb, delay, a);
+    let mut ticks: [(&str, Box<dyn FnMut(f32) -> f32>); 4] = [
+        ("feedforward_comb", Box::new(|x| feedforward.tick(x))),
+        ("damped_feedback_comb", Box::new(|x| feedback.tick(x))),
+        ("lattice_all_pass", Box::new(|x| lattice.tick(x))),
+        ("freeverb_all_pass", Box::new(|x| freeverb.tick(x))),
+    ];
+    for (name, tick) in &mut ticks {
+        group.bench_function(*name, |b| {
             b.iter(|| {
                 (0..FRAMES)
-                    .map(|i| filter.tick(black_box((i % 64) as f32 * 0.015)))
+                    .map(|i| tick(black_box((i % 64) as f32 * 0.015)))
                     .sum::<f32>()
             });
         });

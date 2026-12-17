@@ -5,7 +5,7 @@
 
 Delay lines and the effects built from them: an interpolating delay line, comb and all-pass filters, and a multi-channel feedback delay. Based on Julius O. Smith, *Physical Audio Signal Processing*.
 
-`DelayLine` stores a fixed number of frames and reads any earlier one back, at a whole or a fractional delay, with nearest, linear or cubic Hermite interpolation. `DelayFilter` is a comb (feedforward or feedback, the feedback comb's loop damped by a one-pole) or a Schroeder all-pass on one line, and `Comb` runs a comb on every channel of a block with its coefficient on a ramp it owns. `Delay` is a feedback delay of any width: its time ramps at no more than `DELAY_SLEW`, follows a tempo through `NoteTimes`, recirculates through a `FeedbackRouting`, and can be driven frame by frame by a time and a feedback signal. A NaN or an infinity that reaches a loop is dropped with the loop after the block that wrote it.
+`DelayLine` stores a fixed number of frames and reads any earlier one back, at a whole or a fractional delay, with nearest, linear or cubic Hermite interpolation. `CombFilter` is a comb (feedforward or feedback, the feedback comb's loop damped by a one-pole) and `AllPassFilter` a Schroeder all-pass, each on one line, and `Comb` runs a comb on every channel of a block with its coefficient on a ramp it owns. `Delay` is a feedback delay of any width: its time ramps at no more than `DELAY_SLEW`, follows a tempo through `NoteTimes`, recirculates through a `FeedbackRouting`, and can be driven frame by frame by a time and a feedback signal. A NaN or an infinity that reaches a loop is dropped with the loop after the block that wrote it.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};

@@ -12,8 +12,8 @@ use tutti_units::{Real, Samples};
 /// first echo alone, and a gain of 1 or more never falls: the count saturates to a very large
 /// number.
 ///
-/// It is the figure [`DelayFilter::tail`](crate::DelayFilter::tail) gives for a loop of one
-/// line, and what a network of loops sums for its own tail.
+/// It is the figure [`CombFilter::tail`](crate::CombFilter::tail) and
+/// [`AllPassFilter::tail`](crate::AllPassFilter::tail) give for a loop of one line, and what a network of loops sums for its own tail.
 ///
 /// # Examples
 ///

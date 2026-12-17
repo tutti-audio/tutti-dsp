@@ -14,10 +14,11 @@
 //! - [`DelayLine`] stores the last frames of a signal and reads any of them back, at a whole or
 //!   fractional delay, as an [`InterpolationMode`] says. Delay 0 is the frame pushed last, and
 //!   its capacity is fixed when it is built.
-//! - [`DelayFilter`] is a comb ([`CombForm`]) or a Schroeder all-pass ([`AllPassForm`]) on one line:
-//!   the loop `v[n] = x[n] + g v[n - D]` that their outputs are read from. The feedback comb's loop
-//!   takes the damping of a [`OnePole`](tutti_dsp_section::OnePole). [`Comb`] runs a comb on every
-//!   channel of a block with its coefficient on a ramp it owns.
+//! - [`CombFilter`] is a comb ([`CombForm`]) and [`AllPassFilter`] a Schroeder all-pass
+//!   ([`AllPassForm`]) on one line: the loop `v[n] = x[n] + g v[n - D]` that their outputs are read
+//!   from. Each takes its own coefficient (`retarget`), and the feedback comb's loop takes the
+//!   damping of a [`OnePole`](tutti_dsp_section::OnePole). [`Comb`] runs a comb on every channel of
+//!   a block with its coefficient on a ramp it owns.
 //! - [`Delay`] is a feedback delay of any width over a block, with the times, feedbacks and
 //!   cross-feedback of its [`DelayControls`] on ramps it owns, a time that follows a tempo through
 //!   [`NoteTimes`], a [`FeedbackRouting`] between the channels, and [`DelaySignals`] that drive the
@@ -33,17 +34,17 @@
 //!
 //! **Lengths.** A span of frames is [`Samples`](tutti_units::Samples), and zero is valid: a
 //! [`DelayLine::new`] capacity of 0 holds delay 0 only. A loop of `D >= 1` frames, where zero is
-//! wrong, is a `NonZeroUsize`: [`DelayFilter::comb`], [`DelayFilter::allpass`] and [`Comb::new`]
-//! take one, and [`DelayFilter::delay`] and [`Comb::delay`] return one. A capacity is at most
+//! wrong, is a `NonZeroUsize`: [`CombFilter::new`], [`AllPassFilter::new`] and [`Comb::new`]
+//! take one, and [`CombFilter::delay`], [`AllPassFilter::delay`] and [`Comb::delay`] return one. A capacity is at most
 //! [`MAX_CAPACITY`] frames: [`DelayLine::new`] saturates to it and
 //! [`capacity`](DelayLine::capacity) reports what was built.
 //!
 //! **A loop of `D` frames.** The feedback tap is read at `D - 1` before the push
 //! ([`DelayLine::loop_tap`]) and the output at `D` after it, so the period is `D`. A line of
-//! capacity `D` runs [`DelayLine::tick`], which is that for one feedback gain. A [`DelayFilter`]
+//! capacity `D` runs [`DelayLine::tick`], which is that for one feedback gain. A [`CombFilter`] or an [`AllPassFilter`]
 //! reads its output before the push, the same frame, so its line has capacity `D - 1`. A feedback
 //! matrix or a filter in the loop is `loop_tap`, `push` and `read` composed by the caller. A
-//! waveguide's fine tuning is `DelayFilter::allpass(AllPassForm::Lattice, NonZeroUsize::MIN, g)`
+//! waveguide's fine tuning is `AllPassFilter::new(AllPassForm::Lattice, NonZeroUsize::MIN, g)`
 //! in series with a whole delay: all-pass interpolation is stateful (it keeps the previous
 //! output), so it is not a read mode of the `&self` [`DelayLine::read`], and PASP recommends it for
 //! a fixed tuning, not for modulation. [`DelayTime::frames`] is a ceiling that sizes a capacity,
@@ -65,11 +66,11 @@
 //!
 //! ```
 //! use core::num::NonZeroUsize;
-//! use tutti_dsp_delay_line::{CombForm, DelayFilter};
+//! use tutti_dsp_delay_line::{CombFilter, CombForm};
 //! use tutti_dsp_section::OnePole;
 //! use tutti_units::Bipolar;
 //!
-//! let mut comb = DelayFilter::<f32>::comb(
+//! let mut comb = CombFilter::<f32>::new(
 //!     CombForm::Feedback,
 //!     NonZeroUsize::new(1116).unwrap(),
 //!     Bipolar::new(0.84).unwrap(),
@@ -88,12 +89,14 @@
 
 extern crate alloc;
 
+mod all_pass_filter;
 mod comb;
+mod comb_filter;
 mod delay;
-mod delay_filter;
 mod delay_time;
 mod layout;
 mod line;
+mod loop_line;
 mod notes;
 mod ring_out;
 mod routing;
@@ -103,9 +106,10 @@ mod testing;
 mod times;
 mod trip_gain;
 
+pub use all_pass_filter::{AllPassFilter, AllPassForm};
 pub use comb::Comb;
+pub use comb_filter::{CombFilter, CombForm};
 pub use delay::{Delay, DelaySignals};
-pub use delay_filter::{AllPassForm, CombForm, DelayFilter};
 pub use delay_time::DelayTime;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};

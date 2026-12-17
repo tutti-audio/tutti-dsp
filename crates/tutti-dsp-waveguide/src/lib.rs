@@ -13,8 +13,8 @@
 //! - [`LowestPitch`] sizes the lines of either, and [`StringTuning`] is how a loop of one period is
 //!   split into whole frames of delay and a first-order all-pass.
 //!
-//! Both strings are [`DelayLine`](tutti_dsp_delay_line::DelayLine)s and a
-//! [`DelayFilter`](tutti_dsp_delay_line::DelayFilter) all-pass in a loop, whose period is
+//! Both strings are [`DelayLine`](tutti_dsp_delay_line::DelayLine)s and an
+//! [`AllPassFilter`](tutti_dsp_delay_line::AllPassFilter) in a loop, whose period is
 //! `fs / f0` to the precision of the tuning: the whole delay, the phase delay of the loss filter
 //! at the fundamental and the phase delay of the all-pass add up to it. A pitch is held between
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
@@ -29,7 +29,7 @@
 //!
 //! A string takes one channel, frame by frame ([`KarplusStrong::tick`]) or as a slice
 //! ([`KarplusStrong::process`]). Excitation is the caller's: a burst of noise, an impulse, or a
-//! signal driven through a comb for the position of a pick (a feedforward `DelayFilter`).
+//! signal driven through a comb for the position of a pick (a feedforward `CombFilter`).
 //!
 //! The crate is `no_std` and uses `alloc` for the lines.
 //!

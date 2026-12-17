@@ -9,10 +9,10 @@ use tutti_dsp_section::OnePole;
 use tutti_units::{Bipolar, Latency, Samples, Tail};
 
 use crate::ring_out::echo_train;
-use crate::{CombForm, DelayFilter};
+use crate::{CombFilter, CombForm};
 
 /// A comb of one form and delay on every channel of a [`Block`], at one coefficient: a
-/// [`DelayFilter`] per channel, and the [`Ramp`] that carries the coefficient from one value to the
+/// [`CombFilter`] per channel, and the [`Ramp`] that carries the coefficient from one value to the
 /// next (Julius O. Smith, *Physical Audio Signal Processing*, "Comb Filters").
 ///
 /// The comb owns the ramp, so the caller never smooths a value the comb smooths. [`retarget`] sets
@@ -66,7 +66,7 @@ pub struct Comb<F> {
     form: CombForm,
     delay: NonZeroUsize,
     gain: Ramp<F>,
-    filters: Box<[DelayFilter<F>]>,
+    filters: Box<[CombFilter<F>]>,
 }
 
 impl<F: Float + Lerp> Comb<F> {
@@ -81,7 +81,7 @@ impl<F: Float + Lerp> Comb<F> {
         gain: Bipolar,
         steps: Samples,
     ) -> Self {
-        let filter = DelayFilter::comb(form, delay, gain);
+        let filter = CombFilter::new(form, delay, gain);
         Self {
             form,
             delay: filter.delay(),
@@ -96,7 +96,7 @@ impl<F: Float + Lerp> Comb<F> {
         ChannelCount::clamped(self.filters.len())
     }
 
-    /// The delay in frames, as [`DelayFilter::delay`] answers it.
+    /// The delay in frames, as [`CombFilter::delay`] answers it.
     #[must_use]
     pub fn delay(&self) -> NonZeroUsize {
         self.delay
@@ -110,7 +110,7 @@ impl<F: Float + Lerp> Comb<F> {
     }
 
     /// Takes the one-pole `damping` of every channel's loop, from the next frame on: see
-    /// [`DelayFilter::retarget_damping`]. A feedforward comb has no loop, so it changes nothing
+    /// [`CombFilter::retarget_damping`]. A feedforward comb has no loop, so it changes nothing
     /// there.
     pub fn retarget_damping(&mut self, damping: OnePole<F>) {
         for filter in &mut self.filters {
@@ -139,7 +139,7 @@ impl<F: Float + Lerp> Comb<F> {
 
     /// Returns how long the comb rings after its input stops, until it is
     /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the coefficient it is aimed at. The
-    /// result may be longer than the true ring-out but never shorter. See [`DelayFilter::tail`].
+    /// result may be longer than the true ring-out but never shorter. See [`CombFilter::tail`].
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.form {
@@ -148,7 +148,7 @@ impl<F: Float + Lerp> Comb<F> {
                 let frames = self
                     .filters
                     .first()
-                    .map_or(self.delay.get(), DelayFilter::loop_frames);
+                    .map_or(self.delay.get(), CombFilter::loop_frames);
                 Tail::Finite(echo_train(frames, self.gain.target().into()))
             }
         }

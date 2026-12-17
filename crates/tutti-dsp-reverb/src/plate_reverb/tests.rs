@@ -191,9 +191,13 @@ fn blocks_nan_and_refusals() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let c = controls(2.0, 0.2, 10_000.0);
         let mut plate = build::<f32>(RATE, &c);
-        let mut y = vec![0.0f32; 900];
+        let mut y = vec![0.0f32; 4_000];
         y[400] = bad;
-        run(&mut plate, &y, 900);
+        let (left, _) = run(&mut plate, &y, 4_000);
+        assert!(
+            left.iter().any(|s| !s.is_finite()),
+            "{bad} is passed on in the block that wrote it"
+        );
         let probe = impulse::<f32>(4_000);
         let mut fresh = build::<f32>(RATE, &c);
         assert_eq!(
@@ -202,10 +206,8 @@ fn blocks_nan_and_refusals() {
             "{bad}"
         );
     }
-    // A NaN or an infinity in the input is replaced by the bandwidth filter's last finite value and never
-    // reaches the tank (the loop above would pass with or without the reset). A finite input large enough
-    // to overflow the tank to infinity does reach it: the block that wrote it is passed on and the next
-    // starts from silence.
+    // A finite input large enough to overflow the tank to infinity is passed on like a non-finite one:
+    // the block that wrote it is passed on and the next starts from silence.
     let c = controls(8.0, 0.0, 20_000.0);
     let mut plate = build::<f32>(RATE, &c);
     let loud: Vec<f32> = (0..4_000)
@@ -485,7 +487,7 @@ fn the_diffusion_is_the_coefficient_of_every_lattice() {
             },
         );
         let g2 = diffusion * (plate.taken.gain + 0.15).clamp(0.25, 0.5);
-        let mut lattices: Vec<(DelayFilter<f64>, usize, f64)> = Vec::new();
+        let mut lattices: Vec<(AllPassFilter<f64>, usize, f64)> = Vec::new();
         for (f, (_, g)) in plate.input.iter().zip(INPUT_DIFFUSERS) {
             lattices.push((f.clone(), f.delay().get(), diffusion * g));
         }

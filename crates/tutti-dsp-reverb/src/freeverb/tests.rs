@@ -230,7 +230,7 @@ fn the_tail_is_the_comb_echo_train_plus_the_chain() {
 
 /// The declared tail covers the ring-out of the worst inputs (an impulse, a full-scale noise burst
 /// and a full-scale step, over a loop longer than every comb) at the corners of both controls at
-/// 8 kHz and at the General MIDI room at 44.1 and 48 kHz: past it no frame of either channel is above
+/// 8 kHz and at the middle of both controls at 44.1 and 48 kHz: past it no frame of either channel is above
 /// the floor of the render's own peak.
 #[test]
 fn the_declared_tail_covers_the_ring_out() {

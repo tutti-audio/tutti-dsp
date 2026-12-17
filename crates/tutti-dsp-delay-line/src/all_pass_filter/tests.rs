@@ -1,0 +1,253 @@
+use super::*;
+use core::f64::consts::{PI, TAU};
+use tutti_dsp_fixtures::{assert_close, dtft, dtft_magnitude, impulse, wide_signal};
+use tutti_units::Samples;
+
+fn nz(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).unwrap()
+}
+
+fn coefficient(g: f64) -> AllPassCoefficient {
+    AllPassCoefficient::new(g).unwrap()
+}
+
+/// The impulse response of `filter`, `len` frames long.
+fn response(mut filter: AllPassFilter<f64>, len: usize) -> Vec<f64> {
+    let mut h = impulse::<f64>(len);
+    filter.process(&mut h);
+    h
+}
+
+fn lattice(delay: usize, gain: f64, len: usize) -> Vec<f64> {
+    response(
+        AllPassFilter::new(AllPassForm::Lattice, nz(delay), coefficient(gain)),
+        len,
+    )
+}
+
+fn freeverb(delay: usize, gain: f64, len: usize) -> Vec<f64> {
+    response(
+        AllPassFilter::new(AllPassForm::Freeverb, nz(delay), coefficient(gain)),
+        len,
+    )
+}
+
+/// The lattice all-pass has `|H| = 1` at every frequency, for any coefficient inside `-1..1`.
+#[test]
+fn the_lattice_all_pass_has_unit_magnitude_at_every_frequency() {
+    for (d, g) in [(7usize, 0.7), (3, -0.4), (11, 0.95)] {
+        let h = lattice(d, g, 4_000 * d);
+        for w in [0.0, 0.013, 0.4, TAU / 7.0, 1.0, 2.0, 3.0, PI] {
+            let m = dtft_magnitude(&h, w);
+            assert!((m - 1.0).abs() < 1e-9, "D {d}, g {g}, w = {w}: {m}");
+        }
+    }
+}
+
+/// The lattice impulse response is `-g` at frame 0 and `(1 - g^2) g^(k-1)` at `k D`, from
+/// `H(z) = (z^-D - g) / (1 - g z^-D)`, and zero elsewhere.
+#[test]
+fn the_lattice_impulse_response_is_minus_g_then_one_minus_g_squared_times_powers() {
+    let (d, g) = (6usize, 0.6);
+    let h = lattice(d, g, 8 * d + 1);
+    assert_eq!(h[0], -g);
+    for k in 1..=8usize {
+        let want = (1.0 - g * g) * g.powi(k as i32 - 1);
+        assert!((h[k * d] - want).abs() < 1e-15, "frame {}", k * d);
+    }
+    assert!((0..h.len()).filter(|n| n % d != 0).all(|n| h[n] == 0.0));
+}
+
+/// At DC the group delay of the lattice is `D (1 + g) / (1 - g)` frames: the response's phase
+/// slope `-d arg H / d w`, by a symmetric difference of the DTFT's phase about 0.
+#[test]
+fn the_lattice_group_delay_at_dc_is_d_times_one_plus_g_over_one_minus_g() {
+    let (d, g) = (5usize, 0.5);
+    let h = lattice(d, g, 200 * d);
+    let phase = |w: f64| {
+        let (re, im) = dtft(&h, w);
+        im.atan2(re)
+    };
+    let eps = 1e-4;
+    let delay = -(phase(eps) - phase(-eps)) / (2.0 * eps);
+    let want = d as f64 * (1.0 + g) / (1.0 - g);
+    // The central difference errs by `tau'' eps^2 / 6`, 3e-6 here.
+    assert!((delay - want).abs() < 1e-5, "{delay} vs {want}");
+}
+
+/// Freeverb's all-pass is `H(z) = ((1 + g) z^-D - 1) / (1 - g z^-D)`: `-1` at frame 0 and
+/// `g^(k-1)` at `k D`, with the magnitude `|(1 + g) e^{-jDw} - 1| / |1 - g e^{-jDw}|` that is 1
+/// at DC for `g = 1/2` and `(2 + g) / (1 + g)` where `D w = pi`.
+#[test]
+fn freeverbs_all_pass_is_its_transfer_function() {
+    let (d, g) = (8usize, 0.5);
+    let h = freeverb(d, g, 80 * d + 1);
+    assert_eq!(h[0], -1.0);
+    for k in 1..=80usize {
+        assert!(
+            (h[k * d] - g.powi(k as i32 - 1)).abs() < 1e-15,
+            "frame {}",
+            k * d
+        );
+    }
+    assert!((0..h.len()).filter(|n| n % d != 0).all(|n| h[n] == 0.0));
+    assert!((dtft_magnitude(&h, 0.0) - 1.0).abs() < 1e-12);
+    assert!((dtft_magnitude(&h, PI / d as f64) - (2.0 + g) / (1.0 + g)).abs() < 1e-12);
+    for w in [0.3, 1.1, 2.9] {
+        let a = d as f64 * w;
+        let num = ((1.0 + g) * a.cos() - 1.0).hypot(-(1.0 + g) * a.sin());
+        let den = (1.0 - g * a.cos()).hypot(g * a.sin());
+        assert!((dtft_magnitude(&h, w) - num / den).abs() < 1e-12, "w = {w}");
+    }
+}
+
+/// An `f64` Freeverb all-pass is its difference equation on the wide signal, `y[n] = b[n - D] -
+/// x[n]`, `b[n] = x[n] + a b[n - D]`, with an `a` an `f32` cannot hold, to `2^-45`; and the lattice is
+/// `y[n] = b[n - D] - a b[n]`.
+#[test]
+fn an_f64_all_pass_is_its_difference_equation() {
+    let (d, len) = (5usize, 300usize);
+    let a = 0.618_033_988_749_894_9_f64;
+    let x = wide_signal(len);
+    let (mut b, mut free, mut lat) = (vec![0.0f64; len], vec![0.0f64; len], vec![0.0f64; len]);
+    for n in 0..len {
+        let old = n.checked_sub(d).map_or(0.0, |k| b[k]);
+        b[n] = x[n] + a * old;
+        free[n] = old - x[n];
+        lat[n] = old - a * b[n];
+    }
+    for (form, want) in [(AllPassForm::Freeverb, &free), (AllPassForm::Lattice, &lat)] {
+        let mut ap = AllPassFilter::<f64>::new(form, nz(d), coefficient(a));
+        let mut got = x.clone();
+        ap.process(&mut got);
+        assert_close(&got, want, 2.0f64.powi(-45));
+    }
+}
+
+/// The read tap sees the loop signal `v[n] = x[n] + g v[n - D]` that the all-pass forms read their
+/// output from: after frame `n`, `read(k)` is `v[n - k]` for `k` below `D`, and a fractional
+/// position is the line between the two frames around it.
+#[test]
+fn the_read_tap_is_the_loop_signal_k_frames_back() {
+    let (d, g) = (7usize, 0.6);
+    let x = wide_signal(200);
+    let mut v = vec![0.0f64; x.len()];
+    for n in 0..x.len() {
+        let old = if n >= d { v[n - d] } else { 0.0 };
+        v[n] = x[n] + g * old;
+    }
+    for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+        let mut filter = AllPassFilter::<f64>::new(form, nz(d), coefficient(g));
+        for (n, &x) in x.iter().enumerate() {
+            filter.tick(x);
+            for k in 0..d.min(n + 1) {
+                let at = ReadPosition::from_samples(Samples::new(k));
+                let got = filter.read(at, InterpolationMode::Nearest);
+                assert_eq!(got, v[n - k], "frame {n}, tap {k}");
+            }
+            if n >= d {
+                let half = ReadPosition::from_samples(Samples::new(2)).saturating_add_frames(0.25);
+                let want = 0.75 * v[n - 2] + 0.25 * v[n - 3];
+                let got = filter.read(half, InterpolationMode::Linear);
+                assert!(
+                    (got - want).abs() < 1e-12,
+                    "frame {n}: {got} against {want}"
+                );
+            }
+        }
+    }
+}
+
+/// The lattice all-pass of one frame at `g = 1/2` is `-1/2, 3/4, 3/8, 3/16`.
+#[test]
+fn a_one_frame_loop_has_its_closed_form() {
+    let g = 0.5;
+    let h = lattice(1, g, 4);
+    for (n, (got, want)) in h.iter().zip([-0.5, 0.75, 0.375, 0.1875]).enumerate() {
+        assert!((got - want).abs() < 1e-15, "h[{n}] = {got}, want {want}");
+    }
+}
+
+/// An all-pass at the end of the coefficient's range still decays: its tail is finite, and covers
+/// the lattice's ring-out: its echoes `(1 - g^2) g^(k-1)` are under 1e-3 of its peak by the tail.
+#[test]
+fn the_tail_covers_the_ring_out_to_the_floor() {
+    let (d, g) = (100usize, 0.9);
+    let ap = AllPassFilter::<f64>::new(AllPassForm::Lattice, nz(d), coefficient(g));
+    let Tail::Finite(tail) = ap.tail() else {
+        panic!("finite");
+    };
+    let h = response(ap, tail.get() + d);
+    let peak = h.iter().fold(0.0f64, |p, y| p.max(y.abs()));
+    let last = h.iter().rposition(|&y| y.abs() >= 1e-3 * peak).unwrap();
+    assert!(last < tail.get(), "{last} vs {}", tail.get());
+    let mut edge = AllPassFilter::<f64>::new(AllPassForm::Lattice, nz(3), coefficient(0.5));
+    edge.retarget(AllPassCoefficient::MAX);
+    assert!(matches!(edge.tail(), Tail::Finite(_)));
+}
+
+/// Retargeting the coefficient moves the response.
+#[test]
+fn retargeting_the_coefficient_moves_the_response() {
+    let ap = AllPassFilter::<f64>::new(AllPassForm::Lattice, nz(3), coefficient(0.5));
+    let mut moved = ap.clone();
+    moved.retarget(coefficient(0.9));
+    assert_ne!(response(moved, 20), response(ap, 20));
+}
+
+/// A NaN or an infinity does not latch in a loop: one at frame `k` of a block, then a block of
+/// zeros, gives the second block a fresh all-pass's output bit for bit, for the lattice and
+/// Freeverb forms. The block that wrote it is passed on.
+#[test]
+fn a_non_finite_input_does_not_latch_in_a_loop() {
+    for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+        let new = || AllPassFilter::<f32>::new(form, nz(5), coefficient(0.6));
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut filter = new();
+            let mut first = vec![0.25f32; 24];
+            first[7] = bad;
+            filter.process(&mut first);
+            assert!(
+                !first[7..].iter().all(|y| y.is_finite()),
+                "{form:?}: the block is passed on as written"
+            );
+            let mut second = vec![0.0f32; 40];
+            filter.process(&mut second);
+            let mut fresh = new();
+            let mut want = vec![0.0f32; 40];
+            fresh.process(&mut want);
+            assert_eq!(
+                second.iter().map(|y| y.to_bits()).collect::<Vec<_>>(),
+                want.iter().map(|y| y.to_bits()).collect::<Vec<_>>(),
+                "{form:?}, {bad}"
+            );
+        }
+    }
+}
+
+/// An all-pass read at the whole delay it was built with is `tick`, bit for bit, in both forms; one
+/// built for more frames and read at fewer is the all-pass of fewer frames.
+#[test]
+fn tick_at_is_the_filter_of_the_delay_it_reads() {
+    let x = wide_signal(300);
+    let at =
+        |frames: f64| ReadPosition::from_samples(Samples::new(0)).saturating_add_frames(frames);
+    for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+        let make = |d| AllPassFilter::<f64>::new(form, nz(d), coefficient(0.6));
+        let (mut plain, mut ticked) = (make(11), make(11));
+        let (mut roomy, mut exact) = (make(30), make(11));
+        for (n, &x) in x.iter().enumerate() {
+            let want = plain.tick(x);
+            assert_eq!(
+                ticked.tick_at(x, at(11.0), InterpolationMode::Nearest),
+                want,
+                "{form:?} {n}"
+            );
+            assert_eq!(
+                roomy.tick_at(x, at(11.0), InterpolationMode::Nearest),
+                exact.tick(x),
+                "{form:?} {n}, roomy"
+            );
+        }
+    }
+}

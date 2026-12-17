@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{AllPassForm, CombForm, DelayFilter, echo_train};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, CombFilter, CombForm, echo_train};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::OnePole;
 use tutti_units::{
@@ -122,8 +122,8 @@ impl Default for FreeverbControls {
 #[derive(Clone, Debug)]
 pub struct Freeverb<F> {
     rate: SampleRate,
-    combs: [Vec<DelayFilter<F>>; 2],
-    all_passes: [Vec<DelayFilter<F>>; 2],
+    combs: [Vec<CombFilter<F>>; 2],
+    all_passes: [Vec<AllPassFilter<F>>; 2],
     /// The comb loop gain and the damping pole, stepped once a chunk.
     feedback: Ramp<F>,
     damp: Ramp<F>,
@@ -140,14 +140,14 @@ impl<F: Float + Lerp> Freeverb<F> {
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         let comb = |tuning: usize| {
-            DelayFilter::comb(
+            CombFilter::new(
                 CombForm::Feedback,
                 scale_tuning(rate, tuning),
                 Bipolar::NEUTRAL,
             )
         };
         let all_pass = |tuning: usize| {
-            DelayFilter::allpass(
+            AllPassFilter::new(
                 AllPassForm::Freeverb,
                 scale_tuning(rate, tuning),
                 AllPassCoefficient::clamped(ALLPASS_GAIN),
@@ -198,8 +198,11 @@ impl<F: Float + Lerp> Freeverb<F> {
     /// Silences the lines, and counts the chunks from here. The controls keep their targets. No
     /// allocation.
     pub fn reset(&mut self) {
-        for filter in self.combs.iter_mut().chain(&mut self.all_passes).flatten() {
-            filter.reset();
+        for comb in self.combs.iter_mut().flatten() {
+            comb.reset();
+        }
+        for all_pass in self.all_passes.iter_mut().flatten() {
+            all_pass.reset();
         }
         self.chunks.reset();
     }
@@ -210,7 +213,7 @@ impl<F: Float + Lerp> Freeverb<F> {
         // Freeverb's pole is a decay: `s = old + d (s - old)`, so the designed `d` rounds once.
         let damping = OnePole::Decay(self.damp.now());
         for comb in self.combs.iter_mut().flatten() {
-            comb.retarget_comb(gain);
+            comb.retarget(gain);
             comb.retarget_damping(damping);
         }
     }
@@ -352,9 +355,14 @@ impl<F: Float + Lerp> Freeverb<F> {
         self.chunks = chunks;
         // A line that a NaN or an infinity reached is reset once, after the whole block: the block that
         // wrote it is passed on, and the render does not depend on where the stream is cut.
-        for filter in self.combs.iter_mut().chain(&mut self.all_passes).flatten() {
-            if !filter.is_finite() {
-                filter.reset();
+        for comb in self.combs.iter_mut().flatten() {
+            if !comb.is_finite() {
+                comb.reset();
+            }
+        }
+        for all_pass in self.all_passes.iter_mut().flatten() {
+            if !all_pass.is_finite() {
+                all_pass.reset();
             }
         }
         Ok(())

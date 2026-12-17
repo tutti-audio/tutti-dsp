@@ -3,7 +3,7 @@
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{
-    AllPassForm, DelayFilter, DelayLine, InterpolationMode, echo_train_spread, loop_gain,
+    AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train_spread, loop_gain,
 };
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
@@ -88,7 +88,7 @@ pub struct KarplusStrong<F> {
     line: DelayLine<F>,
     loss: FirstOrder<F>,
     loss_state: FirstOrderState<F>,
-    allpass: DelayFilter<F>,
+    allpass: AllPassFilter<F>,
     tuning: StringTuning,
     /// The loop's whole delay as a read position, the argument of the loop tap.
     tap: ReadPosition,
@@ -115,7 +115,7 @@ impl<F: Real> KarplusStrong<F> {
             line: DelayLine::new(Samples::new(capacity.get())),
             loss: two_point_average(),
             loss_state: FirstOrderState::default(),
-            allpass: DelayFilter::allpass(
+            allpass: AllPassFilter::new(
                 AllPassForm::Lattice,
                 NonZeroUsize::MIN,
                 AllPassCoefficient::NEUTRAL,
@@ -156,7 +156,7 @@ impl<F: Real> KarplusStrong<F> {
         let (period, rho) = self.loop_of(controls);
         self.period = period;
         self.tuning = StringTuning::design(self.period, AVERAGE_DELAY, Self::SHORTEST_STEP);
-        self.allpass.retarget_allpass(self.tuning.coefficient());
+        self.allpass.retarget(self.tuning.coefficient());
         self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
         self.rho = rho;
         self.gain = F::from_design(rho.get());
