@@ -2,7 +2,8 @@ use tutti_dsp_fixtures::sine as unit_sine;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
-use crate::testing::{self, amplitude_at, lock_in};
+use crate::testing;
+use tutti_dsp_fixtures::{amplitude_at, lock_in};
 
 /// The rate the stage runs at under the default oversampling: 4 times 48 kHz.
 const FS: f64 = 192_000.0;
@@ -160,7 +161,7 @@ fn a_minus_80_dbfs_sine_has_the_small_signal_gain_of_the_model() {
     let warmup = 420 * PERIOD;
     let mut s = stage(0.0);
     let y = run(&mut s, &sine(f, 1e-4, warmup + 16 * PERIOD));
-    let gain = amplitude_at(&y[warmup..], f, FS) / 1e-4;
+    let gain = amplitude_at(&y[warmup..], Hz::new(f), SampleRate::new(FS).unwrap()) / 1e-4;
     let bound = 1e-7 * highpass;
     assert!(
         (gain - highpass).abs() <= bound,
@@ -189,7 +190,7 @@ fn a_moderate_sine_has_a_second_harmonic_of_the_models_curvature() {
     let warmup = 420 * PERIOD;
     let mut s = stage(20.0 * amplitude.log10());
     let y = run(&mut s, &sine(f, 1.0, warmup + 16 * PERIOD));
-    let (cos2, sin2) = lock_in(&y[warmup..], 2.0 * f, FS);
+    let (cos2, sin2) = lock_in(&y[warmup..], Hz::new(2.0 * f), SampleRate::new(FS).unwrap());
     // The coupling high-pass `H = (1 - e^(-jw)) / (1 - R e^(-jw))` at 2f turns the `cos 2wt`
     // coefficient into `(Re H, Im H)` times itself.
     let w = core::f64::consts::TAU * 2.0 * f / FS;
@@ -437,7 +438,11 @@ fn the_coupling_corner_is_ten_hertz() {
         let out = run(&mut s, &sine(frequency, 0.001, n));
         let whole = ((3.0 * FS / 10.0) as usize / PERIOD) * PERIOD;
         let from = out.len() - whole;
-        amplitude_at(&out[from..], frequency, FS)
+        amplitude_at(
+            &out[from..],
+            Hz::new(frequency),
+            SampleRate::new(FS).unwrap(),
+        )
     };
     let ratio = level(10.0) / level(1_000.0);
     assert!(

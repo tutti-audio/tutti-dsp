@@ -43,6 +43,8 @@ serde_json.workspace = true
 criterion.workspace = true
 # The reference sine of the tests, pure Rust.
 libm.workspace = true
+# The amplitude of a sinusoid the tests read.
+tutti-dsp-fixtures.workspace = true
 # The allocation gate of `tick`: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 

@@ -73,8 +73,6 @@ mod lfo_depth;
 mod ring_modulator;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
-#[cfg(test)]
-mod testing;
 mod tremolo;
 
 pub use auto_pan::{AutoPan, AutoPanControls};

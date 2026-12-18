@@ -104,8 +104,6 @@ mod polarity;
 mod serde_tests;
 mod speaker_layout;
 mod stereo;
-#[cfg(all(test, feature = "fft"))]
-mod testing;
 
 pub use ambisonic::{
     AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicMirror, AmbisonicRotator,

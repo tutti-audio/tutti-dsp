@@ -2,7 +2,7 @@ use tutti_buffers::PlanesMut;
 use tutti_dsp_fixtures::noise;
 
 use super::*;
-use crate::testing::direct;
+use tutti_dsp_fixtures::convolve;
 
 fn ir(len: usize) -> Vec<f64> {
     noise(len, 11)
@@ -50,7 +50,7 @@ fn fft_convolution_equals_direct_summation_in_f64() {
     for partition in [1, 4, 5, 64] {
         for len in [1, 3, partition, partition + 1, 3 * partition + 5, 300] {
             let h = ir(len);
-            let want = direct(&x, &h);
+            let want = convolve(&x, &h);
             let mut c = Convolver::<f64>::new(ChannelCount::MONO, &spectra(&h, partition, false));
             let got = run(&mut c, &x, 97);
             // Latency: the output at frame n is the convolution at frame n - partition.
@@ -68,7 +68,7 @@ fn zero_latency_convolution_equals_direct_summation() {
             let h = ir(len);
             let mut c = Convolver::<f64>::new(ChannelCount::MONO, &spectra(&h, partition, true));
             assert_eq!(c.latency(), Latency::ZERO);
-            assert_within(&run(&mut c, &x, 41), &direct(&x, &h), 1e-12);
+            assert_within(&run(&mut c, &x, 41), &convolve(&x, &h), 1e-12);
         }
     }
 }
@@ -79,7 +79,7 @@ fn zero_latency_convolution_equals_direct_summation() {
 fn fft_convolution_equals_direct_summation_in_f32() {
     let x = noise(900, 7);
     let h = ir(300);
-    let want = direct(&x, &h);
+    let want = convolve(&x, &h);
     for zero_latency in [false, true] {
         let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
         let mut c = Convolver::<f32>::new(ChannelCount::MONO, &spectra(&h, 64, zero_latency));
@@ -290,7 +290,7 @@ fn run_swapping(
 /// The output of a convolver whose response was swapped at frame `T`: frame `n` is the convolution of
 /// the whole input with the response in force at `n` (by the direct sum), at frame `n - latency`.
 fn piecewise(x: &[f64], responses: &[(usize, &[f64])], latency: usize) -> Vec<f64> {
-    let direct: Vec<Vec<f64>> = responses.iter().map(|(_, h)| direct(x, h)).collect();
+    let direct: Vec<Vec<f64>> = responses.iter().map(|(_, h)| convolve(x, h)).collect();
     (0..x.len())
         .map(|n| {
             let active = responses.iter().rposition(|(from, _)| *from <= n).unwrap();

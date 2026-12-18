@@ -1,8 +1,7 @@
 use super::*;
-use crate::testing::amplitude_at;
 use core::f64::consts::TAU;
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{channel, render};
+use tutti_dsp_fixtures::{amplitude_at, channel, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -35,7 +34,7 @@ fn a_sine_gives_only_the_sum_and_the_difference() {
             4_800,
             |_, b| r.process(b).unwrap(),
         );
-        let at = |hz: f64| amplitude_at(&y, 0, hz, RATE);
+        let at = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
         assert!((at(f + fc) - 0.5).abs() < 1e-9, "sum, {f} and {fc}");
         assert!(
             (at((f - fc).abs()) - 0.5).abs() < 1e-9,
@@ -61,7 +60,7 @@ fn a_sine_at_the_carrier_gives_a_half_of_dc() {
     );
     let mean = y.iter().sum::<f64>() / y.len() as f64;
     assert!((mean - 0.5).abs() < 1e-9);
-    assert!((amplitude_at(&y, 0, 4_000.0, RATE) - 0.5).abs() < 1e-9);
+    assert!((amplitude_at(&y, Hz::new(4_000.0), RATE) - 0.5).abs() < 1e-9);
 }
 
 /// With a constant input of 1 the output is the carrier: `sin(2 pi fc n / fs)`.

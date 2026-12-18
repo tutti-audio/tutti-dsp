@@ -1,12 +1,13 @@
 use tutti_buffers::{Block, ChannelCount, MaxBlock, Planes, PlanesMut};
 use tutti_dsp_fir::{Oversampling, OversamplingFactor};
 use tutti_dsp_fixtures::{assert_close, wide_signal};
-use tutti_units::{Latency, SampleRate, Samples, Tail};
+use tutti_units::{Hz, Latency, SampleRate, Samples, Tail};
 
 use super::*;
 use crate::curve::tests::{CURVES, closed};
-use crate::testing::{self, amplitude_at, noise};
+use crate::testing;
 use crate::{Antialiasing, Curve, SecondOrderCurve};
+use tutti_dsp_fixtures::{amplitude_at, scaled_noise};
 
 /// The most an `f32` render may differ from the `f64` closed form: the soft staircase's
 /// degree-nine polynomial loses a few `f32` ulps of its range.
@@ -52,7 +53,7 @@ fn run<F: Float + Lerp>(
 fn a_block_is_the_curve_of_each_sample() {
     for curve in CURVES {
         let mut waveshaper = shaper(Waveshape::new(curve), 3, 2.5);
-        let ins: Vec<Vec<f32>> = (0..3).map(|c| noise(c + 7, 64, 1.0)).collect();
+        let ins: Vec<Vec<f32>> = (0..3).map(|c| scaled_noise(64, c + 7, 1.0)).collect();
         for (c, (y, x)) in run(&mut waveshaper, None, &ins)
             .iter()
             .zip(&ins)
@@ -76,7 +77,7 @@ fn a_signal_is_read_per_frame_on_every_channel() {
     let signal: Vec<f32> = (0..150).map(|i| 1.0 + 0.125 * i as f32).collect();
     for curve in CURVES {
         let mut waveshaper = shaper(Waveshape::new(curve), 3, 1.0);
-        let ins: Vec<Vec<f32>> = (0..3).map(|c| noise(c + 11, 150, 1.0)).collect();
+        let ins: Vec<Vec<f32>> = (0..3).map(|c| scaled_noise(150, c + 11, 1.0)).collect();
         for (c, (y, x)) in run(&mut waveshaper, Some(&signal), &ins)
             .iter()
             .zip(&ins)
@@ -292,7 +293,7 @@ fn first_order_is_the_mean_of_the_curve_over_the_segment() {
     let drive = 2.5;
     for curve in CURVES {
         let mut waveshaper = antialiased(curve, drive, Antialiasing::FirstOrder);
-        let x = noise(21, 64, 1.0);
+        let x = scaled_noise(64, 21, 1.0);
         let y = run(&mut waveshaper, None, std::slice::from_ref(&x)).remove(0);
         let mut before = 0.0;
         for (i, (&y, &x)) in y.iter().zip(&x).enumerate() {
@@ -407,7 +408,7 @@ fn quadrature_f1(curve: Curve, drive: f64) -> impl Fn(f64) -> f64 {
 #[test]
 fn second_order_is_the_divided_difference_of_the_mean_antiderivative() {
     for curve in [Curve::Softsign, Curve::HardClip] {
-        let x = noise(22, 48, 1.0);
+        let x = scaled_noise(48, 22, 1.0);
         assert_second_order_is_quadrature(curve, 2.5, &x, quadrature_f1(curve, 2.5), 1e-5);
     }
 }
@@ -691,7 +692,13 @@ fn harmonics(curve: Curve, drive: f64, order: Antialiasing, ks: &[usize]) -> Vec
         .collect();
     let y = run(&mut antialiased(curve, drive, order), None, &[x]).remove(0);
     ks.iter()
-        .map(|&k| amplitude_at(&y[PERIOD..], 750.0 * k as f64, RATE))
+        .map(|&k| {
+            amplitude_at(
+                &y[PERIOD..],
+                Hz::new(750.0 * k as f64),
+                SampleRate::new(RATE).unwrap(),
+            )
+        })
         .collect()
 }
 
@@ -763,7 +770,7 @@ fn alias_energy(curve: Curve, drive: f64, order: Antialiasing) -> f64 {
     let y = run(&mut antialiased(curve, drive, order), None, &[x]).remove(0);
     [19_100.0, 9_100.0, 900.0, 10_900.0, 20_900.0, 13_200.0]
         .iter()
-        .map(|&hz| amplitude_at(&y[441..], hz, rate).powi(2))
+        .map(|&hz| amplitude_at(&y[441..], Hz::new(hz), SampleRate::new(rate).unwrap()).powi(2))
         .sum::<f64>()
         .sqrt()
 }
@@ -851,7 +858,7 @@ fn a_drive_step_makes_no_step_beyond_the_curve() {
 /// where `x = x''` and the second-order limit `(2 m + x') / 3` takes over.
 #[test]
 fn inside_the_clip_the_orders_are_the_two_and_three_point_means() {
-    let x = noise(23, 48, 0.9);
+    let x = scaled_noise(48, 23, 0.9);
     let first = run(
         &mut antialiased(Curve::HardClip, 1.0, Antialiasing::FirstOrder),
         None,
@@ -1247,7 +1254,7 @@ fn cut_render(shape: Waveshape, cuts: usize, x: &[Vec<f32>]) -> Vec<Vec<f32>> {
 /// second order).
 #[test]
 fn any_cut_of_the_stream_renders_the_same_bits() {
-    let x: Vec<Vec<f32>> = (0..2).map(|c| noise(40 + c, 700, 0.8)).collect();
+    let x: Vec<Vec<f32>> = (0..2).map(|c| scaled_noise(700, 40 + c, 0.8)).collect();
     for shape in [
         Waveshape::new(Curve::Tanh),
         Waveshape::new(Curve::SoftCrush).first_order(),
@@ -1279,7 +1286,7 @@ fn a_non_finite_input_does_not_latch() {
     ] {
         for poison in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let mut shaper = shaper::<f32>(shape, 1, 2.0);
-            let mut x = noise::<f32>(8, 32, 0.9);
+            let mut x = scaled_noise::<f32>(32, 8, 0.9);
             x[9] = poison;
             let heard = run(&mut shaper, None, &[x]).remove(0);
             assert!(heard[9].is_nan() || heard[9].abs() <= 1.0, "{shape:?}");
@@ -1339,7 +1346,7 @@ const ALIAS_FRAMES: usize = 441 * 9;
 fn folded_energy(y: &[f32]) -> f64 {
     [19_100.0, 9_100.0, 900.0, 10_900.0, 20_900.0, 13_200.0]
         .iter()
-        .map(|&hz| amplitude_at(&y[441..], hz, 44_100.0).powi(2))
+        .map(|&hz| amplitude_at(&y[441..], Hz::new(hz), SampleRate::new(44_100.0).unwrap()).powi(2))
         .sum::<f64>()
         .sqrt()
 }

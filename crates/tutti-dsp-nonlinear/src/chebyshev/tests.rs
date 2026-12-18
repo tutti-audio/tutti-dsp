@@ -1,9 +1,10 @@
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::SampleRate;
+use tutti_units::{Hz, SampleRate};
 
 use super::*;
-use crate::testing::{self, amplitude_at, lock_in};
+use crate::testing;
+use tutti_dsp_fixtures::{amplitude_at, lock_in};
 
 const RATE: f64 = 48_000.0;
 /// Whole periods of 1 kHz at 48 kHz: 100 periods of 48 samples.
@@ -57,12 +58,20 @@ fn a_sine_through_t_n_is_the_nth_harmonic_alone() {
         let c = only(n);
         let y: Vec<f64> = x.iter().map(|&v| c.apply(v)).collect();
         for line in 1..24 {
-            let got = amplitude_at(&y, 1_000.0 * line as f64, RATE);
+            let got = amplitude_at(
+                &y,
+                Hz::new(1_000.0 * line as f64),
+                SampleRate::new(RATE).unwrap(),
+            );
             let want = if line == n { 1.0 } else { 0.0 };
             assert!((got - want).abs() < 1e-11, "T_{n}, line {line}: {got}");
         }
         // The phase: `cos(n t - n pi / 2)`, whose lock-in is `(cos(n pi / 2), -sin(n pi / 2))`.
-        let (re, im) = lock_in(&y, 1_000.0 * n as f64, RATE);
+        let (re, im) = lock_in(
+            &y,
+            Hz::new(1_000.0 * n as f64),
+            SampleRate::new(RATE).unwrap(),
+        );
         let phase = -(n as f64) * core::f64::consts::FRAC_PI_2;
         assert!(
             (re - phase.cos()).abs() < 1e-11 && (im - phase.sin()).abs() < 1e-11,
@@ -78,11 +87,15 @@ fn the_weights_are_the_harmonic_amplitudes() {
     let c = curve(&[0.5, -0.3, 0.0, 0.2]);
     let y: Vec<f64> = sine(1_000.0, 1.0).iter().map(|&v| c.apply(v)).collect();
     for (line, want) in [(1, 0.5), (2, 0.3), (3, 0.0), (4, 0.2), (5, 0.0), (9, 0.0)] {
-        let got = amplitude_at(&y, 1_000.0 * f64::from(line), RATE);
+        let got = amplitude_at(
+            &y,
+            Hz::new(1_000.0 * f64::from(line)),
+            SampleRate::new(RATE).unwrap(),
+        );
         assert!((got - want).abs() < 1e-11, "line {line}: {got}");
     }
     // The second harmonic's sign: `T_2(sin t) = -cos 2t`, so weight -0.3 reads `+0.3 cos 2t`.
-    let (re, im) = lock_in(&y, 2_000.0, RATE);
+    let (re, im) = lock_in(&y, Hz::new(2_000.0), SampleRate::new(RATE).unwrap());
     assert!((re - 0.3).abs() < 1e-11 && im.abs() < 1e-11, "{re} {im}");
 }
 
@@ -92,7 +105,9 @@ fn the_weights_are_the_harmonic_amplitudes() {
 fn a_smaller_signal_gets_the_harmonics_of_its_own_amplitude() {
     let c = only(2);
     let y: Vec<f64> = sine(1_000.0, 0.5).iter().map(|&v| c.apply(v)).collect();
-    assert!((amplitude_at(&y, 2_000.0, RATE) - 0.25).abs() < 1e-11);
+    assert!(
+        (amplitude_at(&y, Hz::new(2_000.0), SampleRate::new(RATE).unwrap()) - 0.25).abs() < 1e-11
+    );
     let mean = y.iter().sum::<f64>() / y.len() as f64;
     assert!((mean + 0.75).abs() < 1e-11, "{mean}");
 }

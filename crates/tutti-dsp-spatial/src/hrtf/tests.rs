@@ -3,7 +3,7 @@ use tutti_dsp_fixtures::{assert_close, assert_tail_covers, noise, sine};
 use tutti_units::{Azimuth, Elevation, Hz};
 
 use super::*;
-use crate::testing::direct;
+use tutti_dsp_fixtures::convolve;
 use tutti_dsp_fixtures::{channel, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -74,7 +74,7 @@ fn at_a_measured_direction_the_output_is_the_direct_convolution_with_its_respons
             HrtfBinaural::new(Arc::clone(&set), at(azimuth, 0.0), Samples::new(50)).unwrap();
         let out = render_binaural(&mut renderer, &x, 100);
         for (ear, ir) in responses(k).iter().enumerate() {
-            assert_close(heard(&out, ear), &direct(&x, ir), 1e-10);
+            assert_close(heard(&out, ear), &convolve(&x, ir), 1e-10);
         }
     }
 }
@@ -93,7 +93,7 @@ fn between_measurements_the_output_is_the_convolution_with_the_blended_responses
             HrtfBinaural::new(Arc::clone(&set), at(azimuth, 0.0), Samples::new(50)).unwrap();
         let out = render_binaural(&mut renderer, &x, 64);
         for (ear, ir) in blended(weights).iter().enumerate() {
-            assert_close(heard(&out, ear), &direct(&x, ir), 1e-10);
+            assert_close(heard(&out, ear), &convolve(&x, ir), 1e-10);
         }
     }
 }
@@ -139,7 +139,7 @@ fn a_move_glides_between_the_two_filters_and_the_new_vertex_hears_the_whole_sign
     let (first, second) = out.split_at(2 * 300);
     let rest = &second[..2 * 600];
     for (ear, (ia, ib)) in responses(0).iter().zip(responses(1).iter()).enumerate() {
-        let (ya, yb) = (direct(&x, ia), direct(&x, ib));
+        let (ya, yb) = (convolve(&x, ia), convolve(&x, ib));
         let before = &first[ear * 300..(ear + 1) * 300];
         assert_close(before, &ya[..300], 1e-10);
         let after = &rest[ear * 600..(ear + 1) * 600];
@@ -453,7 +453,7 @@ fn a_walk_over_more_measurements_than_voices_is_the_blend_of_their_convolutions(
     let convolved: Vec<[Vec<f64>; 2]> = (0..SPHERE)
         .map(|k| {
             let [left, right] = responses(k);
-            [direct(&x, &left), direct(&x, &right)]
+            [convolve(&x, &left), convolve(&x, &right)]
         })
         .collect();
     let mut out = [Vec::new(), Vec::new()];
@@ -542,7 +542,7 @@ fn moves_faster_than_the_glide_converge_on_the_last_direction() {
     let weights = weights_at(&set, last);
     for ear in 0..2 {
         let convolved: Vec<Vec<f64>> = (0..SPHERE)
-            .map(|k| direct(&x, &responses(k)[ear]))
+            .map(|k| convolve(&x, &responses(k)[ear]))
             .collect();
         let want: Vec<f64> = (0..x.len())
             .map(|n| (0..SPHERE).map(|k| weights[k] * convolved[k][n]).sum())
@@ -610,7 +610,7 @@ fn a_large_set_at_a_measured_direction_is_the_direct_convolution_with_its_respon
             HrtfBinaural::new(Arc::clone(&set), large_direction(k), Samples::new(50)).unwrap();
         let out = render_binaural(&mut renderer, &x, 100);
         for (ear, ir) in noisy(k).iter().enumerate() {
-            assert_close(heard(&out, ear), &direct(&x, ir), 1e-10);
+            assert_close(heard(&out, ear), &convolve(&x, ir), 1e-10);
         }
     }
 }
@@ -645,7 +645,7 @@ fn a_large_set_between_measurements_is_the_direct_convolution_with_the_blended_r
         renderer.reset();
         let out = render_binaural(&mut renderer, &x, 100);
         for (ear, ir) in blend.iter().enumerate() {
-            assert_close(heard(&out, ear), &direct(&x, ir), 1e-10);
+            assert_close(heard(&out, ear), &convolve(&x, ir), 1e-10);
         }
     }
 }
@@ -742,7 +742,7 @@ fn a_direction_that_is_not_finite_is_refused_and_does_not_latch() {
         let out = render_binaural(&mut renderer, &x, 64);
         assert!(out.iter().all(|v| v.is_finite()), "azimuth {azimuth}");
         for (ear, ir) in responses(1).iter().enumerate() {
-            let want = direct(&x, ir);
+            let want = convolve(&x, ir);
             assert_close(&heard(&out, ear)[100..], &want[100..], 1e-9);
         }
     }
@@ -773,7 +773,7 @@ fn the_f32_renderer_matches_the_direct_convolution_of_its_responses() {
     let x64: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
     for (ear, ir) in irs[1].iter().enumerate() {
         let ir64: Vec<f64> = ir.iter().map(|&v| f64::from(v)).collect();
-        let want: Vec<f32> = direct(&x64, &ir64).iter().map(|&v| v as f32).collect();
+        let want: Vec<f32> = convolve(&x64, &ir64).iter().map(|&v| v as f32).collect();
         assert_close(
             channel(&out, ChannelCount::STEREO, ear),
             &want,

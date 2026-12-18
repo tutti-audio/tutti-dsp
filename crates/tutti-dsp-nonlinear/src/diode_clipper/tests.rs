@@ -43,7 +43,7 @@ fn sine(frequency: f64, amplitude: f64, n: usize) -> Vec<f64> {
 /// The magnitude of the Fourier coefficient `2 / N sum y e^(-j w n)` of `y` at `f`, for a window of
 /// whole periods of `f`.
 fn magnitude(y: &[f64], f: f64) -> f64 {
-    testing::amplitude_at(y, f, FS)
+    tutti_dsp_fixtures::amplitude_at(y, Hz::new(f), rate())
 }
 
 /// `sinh` and `cosh` of the oracle, independent of the clipper's own.

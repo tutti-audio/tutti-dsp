@@ -1,7 +1,8 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use super::*;
-use crate::testing::{amplitude_at, noise};
+use tutti_dsp_fixtures::{amplitude_at, scaled_noise};
+use tutti_units::{Hz, SampleRate};
 
 pub(crate) const CURVES: [Curve; 8] = [
     Curve::Tanh,
@@ -97,7 +98,7 @@ fn the_curves_are_their_definitions_at_chosen_points() {
 fn every_curve_is_its_closed_form_over_noise() {
     for curve in CURVES {
         for drive in [0.0, 0.3, 1.0, 2.5, 7.0] {
-            for (i, x) in noise::<f64>(3, 256, 1.5).into_iter().enumerate() {
+            for (i, x) in scaled_noise::<f64>(256, 3, 1.5).into_iter().enumerate() {
                 let got = curve.apply(x, Drive::new(drive));
                 let want = closed(curve, x, drive);
                 assert!(
@@ -119,7 +120,7 @@ fn every_curve_is_its_closed_form_over_noise() {
 #[test]
 fn every_symmetric_curve_is_odd() {
     for curve in CURVES.into_iter().filter(|&c| c != Curve::TanhClip) {
-        for x in noise::<f64>(5, 512, 4.0) {
+        for x in scaled_noise::<f64>(512, 5, 4.0) {
             let (up, down) = (
                 curve.apply(x, Drive::new(2.2)),
                 curve.apply(-x, Drive::new(2.2)),
@@ -175,7 +176,13 @@ fn harmonics(curve: Curve, drive: f64, a: f64, ks: &[usize]) -> Vec<f64> {
         })
         .collect();
     ks.iter()
-        .map(|&k| amplitude_at(&y, k as f64, PERIOD as f64))
+        .map(|&k| {
+            amplitude_at(
+                &y,
+                Hz::new(k as f64),
+                SampleRate::new(PERIOD as f64).unwrap(),
+            )
+        })
         .collect()
 }
 
@@ -252,7 +259,7 @@ fn a_biased_tanh_gives_the_second_harmonic_of_its_curvature() {
     let y: Vec<f64> = (0..8 * PERIOD)
         .map(|i| (bias + a * (TAU * i as f64 / PERIOD as f64).sin()).tanh())
         .collect();
-    let second = amplitude_at(&y, 2.0, PERIOD as f64);
+    let second = amplitude_at(&y, Hz::new(2.0), SampleRate::new(PERIOD as f64).unwrap());
     let t = bias.tanh();
     assert!(
         (second - t * (1.0 - t * t) * a * a / 2.0).abs() < 5.0 * a.powi(4),
@@ -363,7 +370,7 @@ fn the_triangle_fold_is_the_reflection_of_the_driven_input_at_chosen_points() {
     }
     // Every drive and input stays in -1..=1.
     for drive in [0.5, 1.0, 7.3, 100.0] {
-        for x in noise::<f32>(5, 256, 5.0) {
+        for x in scaled_noise::<f32>(256, 5, 5.0) {
             assert!(Curve::TriangleFold.apply(x, Drive::new(drive)).abs() <= 1.0);
         }
     }

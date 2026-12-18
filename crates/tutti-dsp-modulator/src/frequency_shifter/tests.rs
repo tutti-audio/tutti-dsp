@@ -1,7 +1,6 @@
 use super::*;
-use crate::testing::amplitude_at;
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{channel, render};
+use tutti_dsp_fixtures::{amplitude_at, channel, render};
 use tutti_dsp_recursive_design::QUADRATURE_ERROR;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -64,7 +63,7 @@ fn a_sine_moves_by_the_shift_in_both_directions_with_the_other_sideband_suppress
         (12_000.0, -7_000.0),
     ] {
         let y = shifted(f, s, 4_800);
-        let at = |hz: f64| amplitude_at(&y, 0, hz, RATE);
+        let at = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
         let wanted = at((f + s).abs());
         let image = at((f - s).abs());
         assert!(
@@ -97,8 +96,8 @@ fn the_suppression_is_the_figure_the_quadrature_error_implies() {
     assert!((-44.5..-44.0).contains(&db), "{db} dB");
     let y = shifted(3_000.0, 1_000.0, 4_800);
     let (wanted, image) = (
-        amplitude_at(&y, 0, 4_000.0, RATE),
-        amplitude_at(&y, 0, 2_000.0, RATE),
+        amplitude_at(&y, Hz::new(4_000.0), RATE),
+        amplitude_at(&y, Hz::new(2_000.0), RATE),
     );
     assert!(20.0 * (image / wanted).log10() < -40.0);
 }
@@ -111,7 +110,7 @@ fn the_output_is_at_exactly_the_input_plus_the_shift() {
     for s in [1_234.5, -1_234.5] {
         let f = 3_000.0;
         let y = shifted(f, s, frames);
-        let at = |hz: f64| amplitude_at(&y, 0, hz, RATE);
+        let at = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
         assert!(at(f + s) > 0.99, "shift {s}: {}", at(f + s));
         assert!(
             at(f + s + 0.5) < 1e-3 && at(f + s - 0.5) < 1e-3,
@@ -125,7 +124,10 @@ fn the_output_is_at_exactly_the_input_plus_the_shift() {
 fn no_shift_is_unit_gain() {
     for f in [100.0, 3_000.0, 20_000.0] {
         let y = shifted(f, 0.0, 4_800);
-        assert!((amplitude_at(&y, 0, f, RATE) - 1.0).abs() < 1e-9, "{f} Hz");
+        assert!(
+            (amplitude_at(&y, Hz::new(f), RATE) - 1.0).abs() < 1e-9,
+            "{f} Hz"
+        );
     }
 }
 
@@ -136,11 +138,12 @@ fn the_sign_of_the_shift_picks_the_direction() {
     let up = shifted(5_000.0, 1_500.0, 4_800);
     let down = shifted(5_000.0, -1_500.0, 4_800);
     assert!(
-        amplitude_at(&up, 0, 6_500.0, RATE) > 0.99 && amplitude_at(&up, 0, 3_500.0, RATE) < 0.01
+        amplitude_at(&up, Hz::new(6_500.0), RATE) > 0.99
+            && amplitude_at(&up, Hz::new(3_500.0), RATE) < 0.01
     );
     assert!(
-        amplitude_at(&down, 0, 3_500.0, RATE) > 0.99
-            && amplitude_at(&down, 0, 6_500.0, RATE) < 0.01
+        amplitude_at(&down, Hz::new(3_500.0), RATE) > 0.99
+            && amplitude_at(&down, Hz::new(6_500.0), RATE) < 0.01
     );
 }
 

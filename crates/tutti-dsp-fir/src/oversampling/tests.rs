@@ -1,8 +1,8 @@
 use core::f64::consts::TAU;
 
-use tutti_dsp_fixtures::{dtft, noise};
+use tutti_dsp_fixtures::{amplitude_at, noise};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::Real;
+use tutti_units::{Hz, Real, SampleRate};
 
 use super::*;
 
@@ -39,14 +39,6 @@ fn sine(bin: usize, frames: usize) -> Vec<f32> {
     (0..frames)
         .map(|n| Real::sin(TAU * (bin * n) as f64 / WINDOW as f64) as f32)
         .collect()
-}
-
-/// The amplitude of the component of `x` at `frequency`, by one DFT bin over whole periods: `2 / N`
-/// times the magnitude of `sum x[n] e^(-jwn)`.
-fn amplitude_at(x: &[f32], frequency: f64, rate: f64) -> f64 {
-    let x: Vec<f64> = x.iter().copied().map(f64::from).collect();
-    let (re, im) = dtft(&x, TAU * frequency / rate);
-    2.0 / x.len() as f64 * Real::sqrt(re * re + im * im)
 }
 
 fn db(amplitude: f64) -> f64 {
@@ -234,7 +226,11 @@ fn a_passband_sine_round_trips_delayed_within_the_ripple() {
                 .map(|n| (f64::from(y[n]) - f64::from(x[n - latency])).abs())
                 .fold(0.0, f64::max);
             assert!(worst < bound, "{factor:?} bin {bin}: {worst} vs {bound}");
-            let gain = amplitude_at(&y[WARMUP..], bin as f64 / WINDOW as f64 * BASE, BASE);
+            let gain = amplitude_at(
+                &y[WARMUP..],
+                Hz::new(bin as f64 / WINDOW as f64 * BASE),
+                RATE,
+            );
             assert!(
                 (gain - 1.0).abs() < bound,
                 "{factor:?} bin {bin}: gain {gain}"
@@ -259,7 +255,7 @@ fn the_up_sampler_rejects_its_images() {
         });
         let window = &high[WARMUP * factor.get()..];
         assert!(
-            (amplitude_at(window, f, f_hi) - 1.0).abs() < 1e-4,
+            (amplitude_at(window, Hz::new(f), SampleRate::new(f_hi).unwrap()) - 1.0).abs() < 1e-4,
             "{factor:?}"
         );
         let mut checked = 0;
@@ -269,7 +265,11 @@ fn the_up_sampler_rejects_its_images() {
                     continue;
                 }
                 checked += 1;
-                let level = db(amplitude_at(window, image, f_hi));
+                let level = db(amplitude_at(
+                    window,
+                    Hz::new(image),
+                    SampleRate::new(f_hi).unwrap(),
+                ));
                 assert!(
                     level <= -100.0 + MARGIN_DB,
                     "{factor:?}: image at {image} Hz is {level} dB"
@@ -298,7 +298,7 @@ fn the_down_sampler_rejects_what_would_alias() {
                     n_hi += 1;
                 }
             });
-            let level = db(amplitude_at(&y[WARMUP..], f, BASE));
+            let level = db(amplitude_at(&y[WARMUP..], Hz::new(f), RATE));
             assert!(
                 level <= -100.0 + MARGIN_DB,
                 "{factor:?}: the tone at {g} Hz leaves {level} dB at {f} Hz"

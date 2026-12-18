@@ -1,9 +1,10 @@
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
-use tutti_units::Drive;
+use tutti_units::{Drive, Hz, SampleRate};
 
 use super::*;
-use crate::testing::{self, amplitude_at};
+use crate::testing;
+use tutti_dsp_fixtures::amplitude_at;
 
 const RATE: f64 = 48_000.0;
 
@@ -246,8 +247,16 @@ fn the_antialiased_fold_keeps_the_fundamental() {
     let x: Vec<f64> = (0..4_800)
         .map(|n| (core::f64::consts::TAU * 1_000.0 * n as f64 / RATE).sin())
         .collect();
-    let plain = amplitude_at(&run(&mut folder::<f64>(10_000.0, false), &x), 1_000.0, RATE);
-    let smooth = amplitude_at(&run(&mut folder::<f64>(10_000.0, true), &x), 1_000.0, RATE);
+    let plain = amplitude_at(
+        &run(&mut folder::<f64>(10_000.0, false), &x),
+        Hz::new(1_000.0),
+        SampleRate::new(RATE).unwrap(),
+    );
+    let smooth = amplitude_at(
+        &run(&mut folder::<f64>(10_000.0, true), &x),
+        Hz::new(1_000.0),
+        SampleRate::new(RATE).unwrap(),
+    );
     assert!(
         (smooth / plain - 1.0).abs() < 0.1,
         "{smooth} against {plain}"

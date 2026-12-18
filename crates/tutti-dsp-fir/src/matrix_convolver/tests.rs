@@ -2,7 +2,7 @@ use tutti_dsp_fixtures::{assert_close, channel, noise, render};
 use tutti_units::Samples;
 
 use super::*;
-use crate::testing::direct;
+use tutti_dsp_fixtures::convolve;
 
 fn partitions(ir: &[f64], partition: usize, zero_latency: bool) -> Arc<PartitionedResponse<f64>> {
     let ir = Planes::mono(ir);
@@ -50,7 +50,7 @@ fn each_output_is_the_sum_of_its_paths_by_definition() {
         for o in 0..outputs {
             let mut want = vec![0.0; 300];
             for i in 0..inputs {
-                let conv = direct(channel(&x, counts(inputs), i), &irs[i * outputs + o]);
+                let conv = convolve(channel(&x, counts(inputs), i), &irs[i * outputs + o]);
                 for n in delay..300 {
                     want[n] += conv[n - delay];
                 }

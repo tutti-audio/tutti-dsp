@@ -1,5 +1,6 @@
 use super::*;
 use core::f64::consts::{PI, TAU};
+use tutti_dsp_fixtures::amplitude_at;
 use tutti_units::SampleRate;
 use tutti_units::{Hz, Phase};
 use tutti_units::{PhaseIncrement, PhaseStep, RunningPhase};
@@ -249,20 +250,6 @@ fn an_f32_saw_and_square_at_0_01_hz_hold_the_edge_correction_of_the_closed_form(
             }
         }
     }
-}
-
-/// The amplitude of the `hz` component of `x`: `2/N |sum x[n] e^(-j w n)|`, exact (no leakage)
-/// when `x` spans a whole number of periods of `hz`.
-fn amplitude_at(x: &[f32], hz: Hz, rate: SampleRate) -> f64 {
-    let w = core::f64::consts::TAU * hz.get() / rate.get();
-    let (mut re, mut im) = (0.0, 0.0);
-    for (n, &v) in x.iter().enumerate() {
-        let a = w * n as f64;
-        re += f64::from(v) * libm::cos(a);
-        im -= f64::from(v) * libm::sin(a);
-    }
-    let k = 2.0 / x.len() as f64;
-    (re * k).hypot(im * k)
 }
 
 /// A sine started a quarter cycle in is the cosine of the one started at 0, and `wave` gives back

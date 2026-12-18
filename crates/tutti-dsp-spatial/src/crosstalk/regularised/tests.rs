@@ -3,7 +3,7 @@ use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Azimuth, Direction, Elevation};
 
 use super::*;
-use crate::testing::direct;
+use tutti_dsp_fixtures::convolve;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -323,7 +323,7 @@ fn the_matrix_followed_by_the_plant_returns_the_delayed_input() {
     for ear in 0..2 {
         let mut heard = vec![0.0; frames];
         for speaker in 0..2 {
-            let through = direct(
+            let through = convolve(
                 &v[speaker * frames..(speaker + 1) * frames],
                 &plant[ear][speaker],
             );

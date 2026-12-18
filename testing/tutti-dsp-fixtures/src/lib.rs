@@ -57,11 +57,35 @@ pub fn channel<F>(signal: &[F], width: ChannelCount, c: usize) -> &[F] {
 /// over whole periods reads `(0, -A)` and a cosine `A cos(w n)` reads `(A, 0)`. A window of whole
 /// periods of every line reads each without leakage.
 #[must_use]
-pub fn lock_in(x: &[f64], frequency: Hz, rate: SampleRate) -> (f64, f64) {
+pub fn lock_in<F: Real>(x: &[F], frequency: Hz, rate: SampleRate) -> (f64, f64) {
     let w = frequency.to_radians_per_frame(rate).get();
-    let (re, im) = dtft(x, w);
+    let x: Vec<f64> = x.iter().map(|&v| v.into()).collect();
+    let (re, im) = dtft(&x, w);
     let scale = 2.0 / x.len() as f64;
     (re * scale, im * scale)
+}
+
+/// The amplitude `2 / N |sum x[n] e^{-j w n}|` of the sinusoid at `frequency` in `x`: exact over
+/// whole periods of it, where every other line of the window sums to nothing.
+#[must_use]
+pub fn amplitude_at<F: Real>(x: &[F], frequency: Hz, rate: SampleRate) -> f64 {
+    let (re, im) = lock_in(x, frequency, rate);
+    <f64 as Real>::sqrt(re * re + im * im)
+}
+
+/// The convolution of `x` with `h` by its definition, `y[n] = sum_k h[k] x[n - k]`, as many frames
+/// as `x`.
+#[must_use]
+pub fn convolve(x: &[f64], h: &[f64]) -> Vec<f64> {
+    (0..x.len())
+        .map(|n| {
+            h.iter()
+                .enumerate()
+                .filter(|&(k, _)| k <= n)
+                .map(|(k, &h)| h * x[n - k])
+                .sum()
+        })
+        .collect()
 }
 
 /// The mean and the variance (about the mean) of `x`.
@@ -156,6 +180,15 @@ pub fn noise(frames: usize, seed: u64) -> Vec<f64> {
             z ^= z >> 31;
             (z >> 11) as f64 / (1u64 << 52) as f64 - 1.0
         })
+        .collect()
+}
+
+/// `frames` of [`noise`] with `seed`, scaled to `-level..level`, in the float `F`.
+#[must_use]
+pub fn scaled_noise<F: Real>(frames: usize, seed: u64, level: f64) -> Vec<F> {
+    noise(frames, seed)
+        .into_iter()
+        .map(|v| F::from_design(v * level))
         .collect()
 }
 
@@ -328,6 +361,27 @@ mod tests {
         assert!(re.abs() < 1e-12 && (im + 1.0).abs() < 1e-12, "{re} {im}");
         let (re, im) = lock_in(&x, Hz::new(2_000.0), rate);
         assert!(re.abs() < 1e-12 && im.abs() < 1e-12, "{re} {im}");
+    }
+
+    /// A sine of amplitude 0.25 over whole periods reads 0.25 at its own frequency in either float
+    /// and 0 at another.
+    #[test]
+    fn the_amplitude_of_a_sine_is_its_own() {
+        let rate = SampleRate::HZ_48000;
+        let x: Vec<f64> = sine(480, Hz::new(1_000.0), rate)
+            .iter()
+            .map(|v| 0.25 * v)
+            .collect();
+        let narrow: Vec<f32> = x.iter().map(|&v| v as f32).collect();
+        assert!((amplitude_at(&x, Hz::new(1_000.0), rate) - 0.25).abs() < 1e-12);
+        assert!((amplitude_at(&narrow, Hz::new(1_000.0), rate) - 0.25).abs() < 1e-6);
+        assert!(amplitude_at(&x, Hz::new(2_000.0), rate) < 1e-12);
+    }
+
+    /// `[1, 2, 3]` convolved with `[1, 1]` is `[1, 3, 5]`, cut to the length of the input.
+    #[test]
+    fn the_convolution_is_the_definitions() {
+        assert_eq!(convolve(&[1.0, 2.0, 3.0], &[1.0, 1.0]), [1.0, 3.0, 5.0]);
     }
 
     /// The moments of a ramp `0, 1, ..., 9` are its mean 4.5 and variance `(10^2 - 1) / 12`.
