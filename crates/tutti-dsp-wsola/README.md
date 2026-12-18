@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Time-domain time-stretch by waveform-similarity overlap-add (WSOLA; Verhelst and Roelands, ICASSP 1993, cited from memory).
+Time-domain time-stretch by waveform-similarity overlap-add (WSOLA; Verhelst and Roelands, ICASSP 1993, as presented by Roelands and Verhelst, Eurospeech 1993).
 
 `Wsola` stretches a stream by a `StretchFactor` and keeps its pitch. Hann-windowed grains are cut from the input and added to the output half a grain apart; each grain is cut within a tolerance of the place the stretch gives, at the offset whose waveform has the largest normalized cross-correlation with what the input did after the last grain, so the joins are in phase. The search's width is fixed when the stretcher is built, and nothing allocates after that. At a stretch of one the output is the input, `latency` frames late. The crate is `no_std` (with `alloc`), has no `unsafe`, needs no FFT, and builds for `wasm32-unknown-unknown`.
 
@@ -25,7 +25,7 @@ assert_eq!(counts.consumed.get(), 4_800);
 assert!(counts.produced.get() > 9_000 && counts.produced.get() < 10_500);
 ```
 
-At a stretch other than one a transient is repeated once for each grain that covers it (at most `ceil(2 * stretch) + 1` copies, which a test pins); that is WSOLA's own behaviour (Verhelst and Roelands 1993, cited from memory). A stretch that keeps each transient once separates the harmonic from the percussive part first (Driedger, Mueller and Ewert, IEEE Signal Processing Letters 2014, cited from memory); this crate does not.
+At a stretch other than one a transient is repeated once for each grain that covers it (at most `ceil(2 * stretch) + 1` copies, which a test pins); Driedger, Mueller and Ewert (IEEE Signal Processing Letters 2014, Sec. III) name the stuttering of transients as the mark of time-domain stretchers like WSOLA, and keep each transient once by separating the harmonic from the percussive part first; this crate does not.
 
 The crate depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) and `tutti-dsp-window` (the Hann grain) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 

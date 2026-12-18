@@ -1,6 +1,10 @@
 //! Time-domain time-stretch: waveform-similarity overlap-add (WSOLA), after Werner Verhelst and Marc
 //! Roelands, "An overlap-add technique based on waveform similarity (WSOLA) for high quality
-//! time-scale modification of speech", *Proc. IEEE ICASSP* 1993 (from memory: the paper was not read).
+//! time-scale modification of speech", *Proc. IEEE ICASSP* 1993, as presented in S. Roelands and
+//! W. Verhelst, "Waveform similarity based overlap-add (WSOLA) for time-scale modification of
+//! speech: structures and evaluation", *Proc. Eurospeech* 1993, Sec. 4 and Fig. 3: a Hann-windowed
+//! segment is added at a fixed place in the output and cut from the input within a tolerance of
+//! the place the stretch gives, at the offset that best matches the continuation of the last segment.
 //!
 //! [`Wsola`] stretches a stream by a [`StretchFactor`](tutti_units::StretchFactor) and keeps its pitch. Grains of a [`GrainLength`]
 //! are cut from the input, weighted by a Hann window and added to the output half a grain apart. The
@@ -17,11 +21,12 @@
 //! in the overlap of several grains sounds several times, each copy sharp and in the window's weight,
 //! at most `ceil(2 * stretch) + 1` copies (the bound the crate's transient test pins), and a stretch
 //! under one can instead attenuate a click that falls in the gap between two grains' windows. This is
-//! the algorithm's own behaviour (Verhelst and Roelands 1993, from memory), not a defect of this
-//! implementation. A stretch that keeps each transient once is built from a harmonic/percussive
-//! separation, stretching the two parts differently (Driedger, Mueller and Ewert, "Improving
-//! time-scale modification of music signals using harmonic-percussive separation", *IEEE Signal
-//! Processing Letters* 2014, from memory: the paper was not read); this crate does not separate.
+//! how a time-domain stretcher with grains this long behaves, not a defect of this implementation:
+//! Driedger, Mueller and Ewert, "Improving time-scale modification of music signals using
+//! harmonic-percussive separation", *IEEE Signal Processing Letters* 21(1), 2014, Sec. III, name
+//! stuttering artifacts at transients as the mark of time-domain algorithms like WSOLA that rely on
+//! larger frames, and handle transients by a harmonic/percussive separation, stretching the two
+//! parts differently (their abstract); this crate does not separate.
 //!
 //! The stretcher is built on the control side, where it allocates; [`process`](Wsola::process) and
 //! everything after allocates nothing. It has no `unsafe`, needs no FFT, and is `no_std` with `alloc`.

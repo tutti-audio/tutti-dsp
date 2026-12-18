@@ -144,7 +144,7 @@ const RING_GRAINS: usize = 4;
 
 /// A time-stretcher by waveform-similarity overlap-add over `width` channels in the float `F`.
 ///
-/// Verhelst and Roelands 1993 (from memory). The stream is cut into grains of `N` frames weighted by
+/// After Verhelst and Roelands 1993 (see the crate documentation for the paper read). The stream is cut into grains of `N` frames weighted by
 /// a periodic Hann window, which added `N / 2` apart sum to one. Grain `k` of the output is placed at
 /// `k N / 2`; it is cut from the input at the place `k N / (2 stretch)` the stretch gives, moved by
 /// the offset `d` within the tolerance `T` that maximises the normalized cross-correlation
@@ -163,10 +163,10 @@ const RING_GRAINS: usize = 4;
 ///
 /// At a stretch other than one a transient is repeated once for each grain that covers it, at most
 /// `ceil(2 * stretch) + 1` times, each copy one frame wide and weighted by the grain's window; a
-/// stretch under one can attenuate a click that falls between two windows. This is WSOLA's own
-/// behaviour (Verhelst and Roelands 1993, from memory), pinned by the transient test. Stretching a
-/// transient once is harmonic/percussive separation (Driedger, Mueller and Ewert 2014, from memory:
-/// the paper was not read), which this type does not do.
+/// stretch under one can attenuate a click that falls between two windows. The bound and the
+/// attenuation are pinned by the transient test. Stretching a transient once is a
+/// harmonic/percussive separation (Driedger, Mueller and Ewert 2014, Sec. III), which this type
+/// does not do.
 ///
 /// A non-finite input frame reaches the output for the grains whose cut holds it, scores no candidate
 /// that reads it, and leaves no state behind: the ring and the overlap are not recursive, so the
