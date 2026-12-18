@@ -36,6 +36,7 @@ use crate::oscillator::{HALF, blep, near, sine};
 /// A wave is a function of the phase `p` in cycles. The sine and the triangle start at zero and
 /// rise; the square and the saws start at the end of a jump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum LfoWave {
     /// `sin(2 pi p)`: zero at the start of a cycle, rising.

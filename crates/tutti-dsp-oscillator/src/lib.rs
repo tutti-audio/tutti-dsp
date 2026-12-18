@@ -82,6 +82,9 @@ pub use sync::SyncedOscillator;
 #[cfg(feature = "design")]
 pub use tutti_dsp_fir::FirError;
 
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
+
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

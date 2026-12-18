@@ -16,6 +16,7 @@ const CYCLE: u128 = 1 << 64;
 ///
 /// More waves may be added, so a `match` on it needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MinBlepWave {
     /// `2p - 1`: a rising ramp from -1 that jumps down by 2 at phase 0.

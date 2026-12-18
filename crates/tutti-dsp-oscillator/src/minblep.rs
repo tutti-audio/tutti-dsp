@@ -68,6 +68,13 @@ impl core::error::Error for MinBlepError {
 /// The table starts at 0 and ends at 1, which [`new`](Self::new) checks. It is shared by
 /// [`Arc`] among every runner that uses it; a table is built once, at control time, and its
 /// build allocates.
+///
+/// # Serde
+///
+/// With the `serde` feature a table saves as its `step` and `oversampling`, a design worth keeping
+/// because `design` (feature `design`) takes seconds. It is read back through [`new`](Self::new), so a
+/// table that starts away from 0, ends away from 1, has a non-finite entry or is too short is
+/// refused with that error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinBlepTable {
     step: Box<[f64]>,
@@ -138,6 +145,35 @@ impl MinBlepTable {
         }
         let fraction = place - index as f64;
         self.step[index] + fraction * (self.step[index + 1] - self.step[index])
+    }
+}
+
+/// The saved form of a [`MinBlepTable`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "MinBlepTable")]
+struct MinBlepTableForm {
+    step: Box<[f64]>,
+    oversampling: NonZeroUsize,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for MinBlepTable {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // The form owns its entries, so the clone is the price of a private owned shape.
+        MinBlepTableForm {
+            step: self.step.clone(),
+            oversampling: self.oversampling,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MinBlepTable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let MinBlepTableForm { step, oversampling } = MinBlepTableForm::deserialize(deserializer)?;
+        Self::new(&step, oversampling).map_err(serde::de::Error::custom)
     }
 }
 

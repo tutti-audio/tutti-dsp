@@ -23,6 +23,7 @@ use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, Samp
 ///
 /// More waves may be added, so a `match` on it needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum OscillatorWave {
     /// `sin(2πp)`: starts at 0, rising.

@@ -123,6 +123,7 @@ impl Blit {
 ///
 /// More waves may be added, so a `match` on it needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum BlitWave {
     /// A rising ramp from -1 that jumps down at phase 0: the train integrated once.
