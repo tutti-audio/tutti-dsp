@@ -14,8 +14,8 @@ fn steps(c: &mut Criterion) {
     let rate = SampleRate::HZ_48000;
     let mut group = c.benchmark_group("step_512_frames");
     for (name, tau) in [("coefficient", 0.01), ("decay", 0.000_01)] {
-        let pole32 = OnePole::<f32>::from_time_constant(Seconds::new(tau), rate);
-        let pole64 = OnePole::<f64>::from_time_constant(Seconds::new(tau), rate);
+        let pole32 = OnePole::<f32>::from_time_constant(Some(Seconds::new(tau)), rate);
+        let pole64 = OnePole::<f64>::from_time_constant(Some(Seconds::new(tau)), rate);
         group.bench_function(format!("pole_{name}_f32"), |b| {
             let mut state = OnePoleState::ZERO;
             b.iter(|| {

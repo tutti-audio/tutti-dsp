@@ -337,7 +337,7 @@ impl<F: Float + Lerp> Limiter<F> {
             curve: curve.in_float(),
             threshold: F::from_unit(controls.threshold),
             ceiling: F::from_unit(controls.ceiling),
-            release: OnePole::from_time_constant(controls.release, self.rate),
+            release: OnePole::from_time_constant(Some(controls.release), self.rate),
         };
         Ok(())
     }

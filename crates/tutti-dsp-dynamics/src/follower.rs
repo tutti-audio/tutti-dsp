@@ -54,8 +54,8 @@ impl<F: Real> Follower<F> {
     #[must_use]
     pub fn new(times: Ballistics, rate: SampleRate) -> Self {
         Self {
-            attack: OnePole::from_time_constant(times.attack(), rate),
-            release: OnePole::from_time_constant(times.release(), rate),
+            attack: OnePole::from_time_constant(Some(times.attack()), rate),
+            release: OnePole::from_time_constant(Some(times.release()), rate),
         }
     }
 

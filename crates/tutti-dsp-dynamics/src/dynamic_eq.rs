@@ -290,7 +290,7 @@ impl<F: Float + Lerp> DynamicEq<F> {
             ratio: ratio_in(controls.ratio),
             range: F::from_design(range),
             follower: Follower::new(controls.times, self.rate),
-            mean: OnePole::from_time_constant(tau, self.rate),
+            mean: OnePole::from_time_constant(Some(tau), self.rate),
         };
         Ok(())
     }

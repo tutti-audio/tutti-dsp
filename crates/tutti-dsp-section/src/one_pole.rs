@@ -72,7 +72,7 @@ impl<F: Real> Default for OnePoleState<F> {
 ///
 /// // A time constant of 0.1 s at 100 Hz is ten frames.
 /// let rate = SampleRate::new(100.0).unwrap();
-/// let pole = OnePole::<f64>::from_time_constant(Seconds::new(0.1), rate);
+/// let pole = OnePole::<f64>::from_time_constant(Some(Seconds::new(0.1)), rate);
 /// let mut state = OnePoleState::ZERO;
 /// let mut y = 0.0;
 /// for _ in 0..10 {
@@ -96,8 +96,8 @@ pub enum OnePole<F> {
 }
 
 impl<F: Real> OnePole<F> {
-    /// A pole that never moves the value: every step leaves it where it is (`c = 0`). An infinite
-    /// time constant gives this pole.
+    /// A pole that never moves the value: every step leaves it where it is (`c = 0`). A time
+    /// constant of `None`, no limit, gives this pole.
     pub const HOLD: Self = Self::Coefficient(F::ZERO);
 
     /// A pole that moves the value to the target in one step (`c = 1`). A time constant of zero
@@ -108,23 +108,27 @@ impl<F: Real> OnePole<F> {
     /// After `tau` seconds the value has covered `1 - 1/e` (about 63%) of the distance to a
     /// constant target.
     ///
-    /// A `tau` that is zero, negative or NaN gives [`INSTANT`](Self::INSTANT); an infinite `tau`
-    /// gives [`HOLD`](Self::HOLD).
+    /// A `tau` that is zero, negative or NaN gives [`INSTANT`](Self::INSTANT); a `tau` of `None`, a
+    /// time constant with no limit, gives [`HOLD`](Self::HOLD).
     ///
     /// The coefficient is computed as `-expm1(-1 / (tau * rate))`, so a time constant of minutes
     /// keeps its relative precision where `1 - exp(..)` would lose it.
     #[must_use]
-    pub fn from_time_constant(tau: Seconds, rate: SampleRate) -> Self {
-        Self::from_frames(tau.get() * rate.get())
+    pub fn from_time_constant(tau: Option<Seconds>, rate: SampleRate) -> Self {
+        tau.map_or(Self::HOLD, |tau| Self::from_frames(tau.get() * rate.get()))
     }
 
     /// Returns the pole of a smoother with time constant `tau` that is stepped every `step`
     /// seconds, rather than once per frame: a meter that updates once per video frame, say.
     ///
-    /// A `tau` that is zero, negative or NaN gives [`INSTANT`](Self::INSTANT). A `step` that is
-    /// zero, negative or NaN, with a positive `tau`, gives [`HOLD`](Self::HOLD).
+    /// A `tau` that is zero, negative or NaN gives [`INSTANT`](Self::INSTANT); a `tau` of `None`, no
+    /// limit, gives [`HOLD`](Self::HOLD). A `step` that is zero, negative or NaN, with a positive
+    /// `tau`, gives [`HOLD`](Self::HOLD).
     #[must_use]
-    pub fn from_time_constant_over(tau: Seconds, step: Seconds) -> Self {
+    pub fn from_time_constant_over(tau: Option<Seconds>, step: Seconds) -> Self {
+        let Some(tau) = tau else {
+            return Self::HOLD;
+        };
         if tau.get() > 0.0 {
             if step.get() > 0.0 {
                 Self::from_frames(tau.get() / step.get())
@@ -168,7 +172,7 @@ impl<F: Real> OnePole<F> {
     }
 
     /// The pole of a decay over `n` frames, `exp(-1 / n)` a frame: zero for an `n` that is not
-    /// above zero (or NaN), and a hold for an infinite one.
+    /// above zero (or NaN). An `n` that is infinite is a hold, the limit of the exponent.
     fn from_frames(n: f64) -> Self {
         if n > 0.0 {
             Self::from_exponent(1.0 / n)

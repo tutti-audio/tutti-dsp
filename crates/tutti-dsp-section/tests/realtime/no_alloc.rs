@@ -6,7 +6,7 @@ use tutti_units::{SampleRate, Seconds};
 
 #[test]
 fn smoothing_steps_without_allocating() {
-    let pole = OnePole::<f32>::from_time_constant(Seconds::new(0.01), SampleRate::HZ_48000);
+    let pole = OnePole::<f32>::from_time_constant(Some(Seconds::new(0.01)), SampleRate::HZ_48000);
     let mut smoothed = OnePoleState::ZERO;
     assert_no_alloc(|| {
         for i in 0..10_000 {
@@ -179,7 +179,7 @@ mod filter {
                 let _ = ring_out(0.9, 2, 2, Db::new(-60.0));
                 let step = OnePole::<f32>::from_cutoff(f, rate);
                 let _ = (step.coefficient(), step.decay());
-                let _ = OnePole::<f32>::from_time_constant(Seconds::new(0.01), rate);
+                let _ = OnePole::<f32>::from_time_constant(Some(Seconds::new(0.01)), rate);
             }
         });
         assert!(checksum.is_finite());
