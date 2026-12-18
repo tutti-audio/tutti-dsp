@@ -6,11 +6,11 @@ mod tests;
 
 use std::fmt;
 
-use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_interpolation::cubic_hermite;
 use tutti_units::{Cents, FrequencyRatio, Latency, Real, Samples, StretchFactor, Tail, Unit};
 
-use crate::stft::{Feed, StreamCounts};
+use crate::stft::Feed;
 use crate::{ColaGeometry, FftFloat, Stft};
 
 /// The finished output frames the cubic read looks ahead of its position: the frame after the

@@ -7,22 +7,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
-use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_spectrum::{Bin, Complex, FrameCount, FrameIndex, Grid, GridViewMut};
 use tutti_units::{Latency, Real, Samples, Tail};
 
 use crate::{ColaGeometry, FftFloat, StftGeometry};
-
-/// How many frames a call of [`process`](Stft::process) (or `discard`) read from its input and
-/// wrote to its output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StreamCounts {
-    /// The input frames taken: the first this many of the input view.
-    pub consumed: Samples,
-    /// The output frames written: the first this many of the output view. The rest is silence,
-    /// written when the input ran out first.
-    pub produced: Samples,
-}
 
 /// What the engine tells a hook about the frame in hand, beyond its index.
 #[derive(Clone, Copy, Debug)]

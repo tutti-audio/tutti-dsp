@@ -45,7 +45,7 @@
 //!
 #![cfg_attr(
     feature = "fft",
-    doc = " [`StreamCounts`] is what a call of a stream moved. Each stream ends at the last input frame:\n `finish` brings out the last window of it, and `start_at_history` and `discard` start a stream on a signal's\n own history without the silence that leads a fresh one."
+    doc = " [`StreamCounts`](tutti_buffers::StreamCounts) is what a call of a stream moved. Each stream ends at the last input frame:\n `finish` brings out the last window of it, and `start_at_history` and `discard` start a stream on a signal's\n own history without the silence that leads a fresh one."
 )]
 #![cfg_attr(
     not(feature = "fft"),
@@ -119,7 +119,7 @@ pub use geometry::{ColaGeometry, HopSize, StftGeometry, StftWindow, WindowLength
 #[cfg(feature = "fft")]
 pub use pitch::{PitchShift, PitchShifter};
 #[cfg(feature = "fft")]
-pub use stft::{Stft, StreamCounts, analyze};
+pub use stft::{Stft, analyze};
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
 #[cfg(feature = "fft")]

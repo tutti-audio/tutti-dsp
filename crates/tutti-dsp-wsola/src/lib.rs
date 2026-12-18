@@ -65,7 +65,7 @@ extern crate alloc;
 
 mod wsola;
 
-pub use wsola::{GrainLength, StreamCounts, Wsola, WsolaError, WsolaLayout};
+pub use wsola::{GrainLength, Wsola, WsolaError, WsolaLayout};
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

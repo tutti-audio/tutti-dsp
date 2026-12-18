@@ -2,7 +2,7 @@
 
 use alloc::boxed::Box;
 
-use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_window::{CosineWindow, Window};
 use tutti_units::{Latency, Real, Samples, StretchFactor, Unit};
 
@@ -127,16 +127,6 @@ impl<'de> serde::Deserialize<'de> for WsolaLayout {
         let WsolaLayoutForm { grain, tolerance } = WsolaLayoutForm::deserialize(deserializer)?;
         Self::new(grain, tolerance).map_err(serde::de::Error::custom)
     }
-}
-
-/// How many frames a call of [`Wsola::process`] read from its input and wrote to its output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StreamCounts {
-    /// The input frames taken: the first this many of the input view.
-    pub consumed: Samples,
-    /// The output frames written: the first this many of the output view. The rest is silence,
-    /// written when the input ran out first.
-    pub produced: Samples,
 }
 
 /// The input ring holds this many grains of history and lookahead beyond the search's own width.

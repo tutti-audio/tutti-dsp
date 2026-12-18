@@ -4,8 +4,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft, StreamCounts};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
+use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft};
 use tutti_spectrum::{Bin, Complex, GridError, GridViewMut, Spectrum, SpectrumMut};
 use tutti_units::{Latency, Samples};
 

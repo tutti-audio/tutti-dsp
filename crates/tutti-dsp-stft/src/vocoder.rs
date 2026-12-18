@@ -7,10 +7,9 @@ mod tests;
 
 use std::fmt;
 
-use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_units::{Latency, Samples, StretchFactor, Tail};
 
-use crate::stft::StreamCounts;
 use crate::{ColaGeometry, FftFloat, Stft};
 use lock::PhaseLock;
 
