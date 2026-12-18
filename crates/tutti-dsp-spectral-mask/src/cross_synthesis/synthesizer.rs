@@ -95,6 +95,7 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
                 modulator: vec![F::ZERO; bins.get()],
                 gains: vec![F::ZERO; bins.get()],
                 bins: bins.get(),
+                passed: 0,
             },
         })
     }
@@ -103,6 +104,15 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
     #[must_use]
     pub fn width(&self) -> ChannelCount {
         self.stft.width()
+    }
+
+    /// The analysis frames whose carrier was passed on unscaled because a sample in the frame was
+    /// not finite or the transfer refused its magnitudes (the modulator's channel is cleared
+    /// either way). A cumulative count that saturates; neither [`reset`](Self::reset) nor
+    /// [`process`](Self::process) clears it.
+    #[must_use]
+    pub fn passed(&self) -> u64 {
+        self.state.passed
     }
 
     /// The envelope transfer.
@@ -201,6 +211,8 @@ struct State<F: FftFloat> {
     modulator: Vec<F>,
     gains: Vec<F>,
     bins: usize,
+    /// The frames whose carrier was passed on unprocessed: a cumulative count, saturating.
+    passed: u64,
 }
 
 impl<F: Float + FftFloat> State<F> {
@@ -232,6 +244,9 @@ impl<F: Float + FftFloat> State<F> {
                 .is_ok()
             && self.gains.iter().all(|g| g.is_finite());
         modulator.fill(silent);
+        if !ruled {
+            self.passed = self.passed.saturating_add(1);
+        }
         if ruled {
             for (value, &gain) in carrier.iter_mut().zip(&self.gains) {
                 *value = Complex::new(value.re * gain, value.im * gain);

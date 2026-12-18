@@ -104,6 +104,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
                 gains: vec![F::ZERO; bins.get()],
                 channels: width.count(),
                 bins: bins.get(),
+                passed: 0,
             },
         })
     }
@@ -124,6 +125,15 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.stft.latency()
+    }
+
+    /// The analysis frames passed on unprocessed because the frame or the rule was refused: a
+    /// sample that is not finite in the frame's window, or a magnitude the rule or the noise source
+    /// cannot take. A cumulative count that saturates; neither [`reset`](Self::reset) nor
+    /// [`process`](Self::process) clears it.
+    #[must_use]
+    pub fn passed(&self) -> u64 {
+        self.state.passed
     }
 
     /// The noise source, with the state it keeps.
@@ -235,6 +245,8 @@ struct State<F, R, N> {
     gains: Vec<F>,
     channels: usize,
     bins: usize,
+    /// The frames passed on as they were: a cumulative count, saturating.
+    passed: u64,
 }
 
 impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> State<F, R, N> {
@@ -268,6 +280,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> State<F, R, N> {
             // The frame passes on as it is, and nothing after it leans on it.
             self.rule.reset();
             self.noise.reset();
+            self.passed = self.passed.saturating_add(1);
             return;
         }
         for c in 0..channels {

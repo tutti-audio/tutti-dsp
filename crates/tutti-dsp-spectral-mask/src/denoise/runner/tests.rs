@@ -690,3 +690,25 @@ fn the_log_spectral_rule_keeps_a_sine_and_loses_the_noise() {
         error(&out)
     );
 }
+
+/// A frame with a sample that is not finite is passed on and counted, once for each frame whose
+/// window holds the sample: with a window of `WINDOW` and a hop of `HOP`, that is `WINDOW / HOP`
+/// frames. A clean stream counts none; the count is cumulative, a reset keeps it, and a second
+/// sample adds its frames.
+#[test]
+fn a_refused_frame_is_counted_once_for_each_window_that_holds_it() {
+    let len = 8_192;
+    let nan_at = 4_096;
+    let mut d = denoiser(subtraction(1.0, 0.1), &silent());
+    run(&mut d, &noise(len, 7), 500);
+    assert_eq!(d.passed(), 0);
+
+    let mut poisoned = noise(len, 7);
+    poisoned[nan_at] = f64::NAN;
+    run(&mut d, &poisoned, 500);
+    assert_eq!(d.passed(), (WINDOW / HOP) as u64);
+    d.reset();
+    assert_eq!(d.passed(), (WINDOW / HOP) as u64);
+    run(&mut d, &poisoned, 500);
+    assert_eq!(d.passed(), 2 * (WINDOW / HOP) as u64);
+}

@@ -542,3 +542,23 @@ fn the_envelope_follows_the_level_at_any_float_scale() {
         }
     }
 }
+
+/// A frame with a sample that is not finite in either channel is counted, once for each frame whose
+/// window holds it (`WINDOW / HOP`); a clean stream counts none and a reset keeps the count.
+#[test]
+fn a_refused_frame_is_counted_once_for_each_window_that_holds_it() {
+    let len = 8_192;
+    let nan_at = 4_096;
+    let clean = noise(len, 3);
+    let mut synth = synthesizer(24);
+    run(&mut synth, &clean, &clean, 500);
+    assert_eq!(synth.passed(), 0);
+
+    let mut poisoned = clean.clone();
+    poisoned[nan_at] = f64::NAN;
+    run(&mut synth, &clean, &poisoned, 500);
+    assert_eq!(synth.passed(), (WINDOW / HOP) as u64);
+    synth.reset();
+    run(&mut synth, &poisoned, &clean, 500);
+    assert_eq!(synth.passed(), 2 * (WINDOW / HOP) as u64);
+}
