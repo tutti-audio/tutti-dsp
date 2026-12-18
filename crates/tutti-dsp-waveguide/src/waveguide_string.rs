@@ -300,6 +300,14 @@ impl<F: Real> WaveguideString<F> {
     /// return value is the string's output at the pickup.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
+        self.tick_with(|_| x)
+    }
+
+    /// Processes one frame whose excitation is a function of the string: `drive` takes the sum of
+    /// the two waves that reach the excitation position this frame (the string's velocity there
+    /// before the excitation acts) and returns the excitation, injected as in [`tick`](Self::tick).
+    #[inline]
+    pub(crate) fn tick_with(&mut self, drive: impl FnOnce(F) -> F) -> F {
         if let Some(period) = self.glide.tick() {
             self.step_glide(period);
         }
@@ -318,7 +326,11 @@ impl<F: Real> WaveguideString<F> {
         self.left.push(into_left);
         // The frame just pushed is position 0 of its rail: the nut's on the right rail, the
         // bridge's (position `M`) on the left.
-        let injected = x * F::lit(0.5);
+        let arriving = self.right.read_whole(Samples::new(self.excite_at))
+            + self
+                .left
+                .read_whole(Samples::new(self.rail - self.excite_at));
+        let injected = drive(arriving) * F::lit(0.5);
         self.right.add(Samples::new(self.excite_at), injected);
         self.left
             .add(Samples::new(self.rail - self.excite_at), injected);

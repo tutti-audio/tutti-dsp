@@ -1,0 +1,315 @@
+use super::*;
+use crate::testing::{cents, peak};
+use core::f64::consts::TAU;
+use tutti_dsp_fixtures::noise;
+use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+
+fn n(x: f64) -> Normalized {
+    Normalized::new(x).unwrap()
+}
+
+fn controls(frequency: f64, bow: f64, capture: f64) -> BowedControls {
+    BowedControls {
+        frequency: Hz::new(frequency),
+        bow: n(bow),
+        capture: CaptureVelocity::new(capture).unwrap(),
+        ..BowedControls::DEFAULT
+    }
+}
+
+fn string(c: &BowedControls) -> BowedString<f64> {
+    let mut s = BowedString::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    s.retarget(c);
+    s
+}
+
+/// One second of a steady bow, `velocity` at `force`; the last 16 384 frames are the steady state.
+fn steady(c: &BowedControls, velocity: f64, force: f64) -> Vec<f64> {
+    let mut x = vec![velocity; 48_000];
+    string(c).process(&mut x, n(force));
+    x[24_000..40_384].to_vec()
+}
+
+#[test]
+fn the_capture_velocity_keeps_the_range_checked_shape() {
+    check_range_contract(&RangeContract {
+        new: CaptureVelocity::new,
+        get: CaptureVelocity::get,
+        valid: &[0.0, 0.1, 0.5, 1000.0],
+        invalid: &[-0.001, 1000.001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+    });
+}
+
+/// The table is `s` for `|v| <= vc` and `s (vc / |v|)^2` beyond, here at `s = 1/2`, `vc = 1/10`:
+/// 0.5 up to the corner, `0.5 (0.1 / 0.2)^2 = 0.125` at 0.2, `0.5 / 25 = 0.02` at 0.5, even in `v`.
+#[test]
+fn the_bow_table_is_the_closed_form() {
+    let table = BowTable::new(n(0.5), CaptureVelocity::new(0.1).unwrap());
+    for (v, want) in [
+        (0.0, 0.5),
+        (0.05, 0.5),
+        (0.1, 0.5),
+        (0.2, 0.125),
+        (0.5, 0.02),
+        (1.0, 0.005),
+        (-0.05, 0.5),
+        (-0.2, 0.125),
+        (-1.0, 0.005),
+    ] {
+        assert!((table.reflection(v) - want).abs() < 1e-15, "v {v}");
+        assert!(
+            (table.reflection(v as f32) - want as f32).abs() < 1e-6,
+            "v {v} in f32"
+        );
+    }
+}
+
+/// The table lies in `[0, 1]`, and its force `rho(v) v` is flat-topped: it rises to `s vc` at the
+/// corner and falls beyond (the negative resistance the bow feeds a string with), never above
+/// `s vc` in size.
+#[test]
+fn the_bow_force_peaks_at_the_corner_and_falls_beyond_it() {
+    for (s, vc) in [(0.9, 0.45), (0.3, 0.05), (1.0, 2.0)] {
+        let table = BowTable::new(n(s), CaptureVelocity::new(vc).unwrap());
+        let mut previous = f64::INFINITY;
+        for i in 1..=2_000 {
+            let v = f64::from(i) * 0.005;
+            let r = table.reflection(v);
+            assert!((0.0..=1.0).contains(&r));
+            let force = r * v;
+            assert!(force <= s * vc + 1e-12, "s {s}, v {v}");
+            if v > vc {
+                assert!(force < previous, "s {s}, v {v}: falling beyond the corner");
+            }
+            previous = force;
+        }
+        assert!((table.reflection(vc) * vc - s * vc).abs() < 1e-12);
+    }
+}
+
+/// No force, no sound: whatever the bow velocity (noise, a step, an offset), the output is exactly
+/// zero, since the table is zero and nothing reaches the string.
+#[test]
+fn zero_force_is_silent() {
+    for velocity in [noise(20_000, 5), vec![0.7; 20_000]] {
+        for f0 in [55.0, 220.0, 1_760.0] {
+            let mut x = velocity.clone();
+            string(&controls(f0, 0.9, 0.5)).process(&mut x, n(0.0));
+            assert!(x.iter().all(|&y| y == 0.0), "{f0} Hz");
+        }
+    }
+    // The same string, with the force on, sounds.
+    let mut x = vec![0.2; 20_000];
+    string(&controls(220.0, 0.9, 0.5)).process(&mut x, n(0.9));
+    assert!(x.iter().any(|&y| y.abs() > 0.1));
+}
+
+/// With the bow still on the string (velocity zero) the string is only loaded, not driven: it rings
+/// down faster than the free string, whose bow is off.
+#[test]
+fn a_resting_bow_damps_the_string() {
+    let mut bowed = string(&controls(220.0, 0.9, 0.5));
+    let mut x = vec![0.2; 24_000];
+    bowed.process(&mut x, n(0.9));
+    let mut free = bowed.clone();
+    let rms = |y: &[f64]| (y.iter().map(|v| v * v).sum::<f64>() / y.len() as f64).sqrt();
+    let (mut resting, mut off) = (vec![0.0; 9_600], vec![0.0; 9_600]);
+    bowed.process(&mut resting, n(0.9));
+    free.process(&mut off, n(0.0));
+    assert!(rms(&resting[4_800..]) < 0.5 * rms(&off[4_800..]));
+}
+
+/// A bowed string sounds its tuned pitch, to 5 cents, measured as the Hann-windowed spectrum peak
+/// of 16 384 steady frames (the worst of these is 3.4 cents at 880 Hz). Higher up the all-pass's
+/// dispersion, which delays the upper harmonics of the stick-slip corner differently, moves the
+/// pitch further: 17 cents at 1.76 kHz.
+#[test]
+fn a_bowed_string_sounds_its_tuned_pitch() {
+    for f0 in [55.0, 110.0, 220.0, 440.0, 880.0] {
+        let tail = steady(&controls(f0, 0.9, 0.5), 0.2, 0.9);
+        let w0 = TAU * f0 / 48_000.0;
+        let got = peak(&tail, 0.97 * w0, 1.03 * w0) / TAU * 48_000.0;
+        assert!(cents(got, f0).abs() < 5.0, "{f0} Hz: {got} Hz");
+    }
+}
+
+/// Helmholtz motion: the string sticks to the bow for the fraction `1 - beta` of the period, `beta`
+/// the bow's distance from the bridge as a fraction of the string. The fraction of frames in
+/// which the differential velocity is inside the table's flat centre is that, to 0.03.
+#[test]
+fn the_string_sticks_for_one_minus_beta_of_the_period() {
+    for (f0, bow) in [(100.0, 0.9), (220.0, 0.9), (220.0, 0.8)] {
+        let c = controls(f0, bow, 0.5);
+        let mut s = string(&c);
+        let table = BowTable::new(n(0.9), CaptureVelocity::new(0.45).unwrap());
+        let (mut stuck, mut frames) = (0usize, 0usize);
+        for i in 0..48_000 {
+            let mut slipping = false;
+            s.string.tick_with(|arriving| {
+                slipping = (0.2 - arriving).abs() > 0.45;
+                BowedString::<f64>::injection(&table, 0.2, arriving)
+            });
+            if i >= 24_000 {
+                frames += 1;
+                stuck += usize::from(!slipping);
+            }
+        }
+        let fraction = stuck as f64 / frames as f64;
+        let beta = 1.0 - s.taps().excitation.get() as f64 / (s.tuning().whole().get() / 2) as f64;
+        assert!(
+            (fraction - (1.0 - beta)).abs() < 0.03,
+            "{f0} Hz at {bow}: {fraction}"
+        );
+    }
+}
+
+/// The first frame: a bow of velocity `vb` on a silent string, in the table's flat centre, injects
+/// `rho vb` into each of the two waves, and the pickup at the bow's own position reads both: `2 s vb`.
+#[test]
+fn the_first_frame_injects_rho_times_the_bow_velocity() {
+    let c = BowedControls {
+        pickup: n(0.9),
+        bow: n(0.9),
+        ..controls(220.0, 0.9, 1000.0)
+    };
+    let mut s = string(&c);
+    let y = s.tick(0.1, n(0.5));
+    assert!((y - 2.0 * 0.5 * 0.1).abs() < 1e-15, "{y}");
+}
+
+/// Over seeded sweeps of the pitch, the decay, the two positions, the capture velocity, the force
+/// and a noisy, offset bow velocity (and the Helmholtz case among them), the output stays finite and
+/// within 100 times the largest bow velocity.
+#[test]
+fn the_bowed_string_stays_finite_and_bounded_over_seeded_sweeps() {
+    let draws = noise(80 * 7, 91);
+    for i in 0..80 {
+        let u = |j: usize| draws[i * 7 + j] * 0.5 + 0.5;
+        let c = if i == 0 {
+            BowedControls::DEFAULT
+        } else {
+            BowedControls {
+                frequency: Hz::new(40.0 * 200.0f64.powf(u(0))),
+                decay: Seconds::new(0.05 + 5.0 * u(1)),
+                bow: n(u(2)),
+                pickup: n(u(3)),
+                capture: CaptureVelocity::new(5.0 * u(4)).unwrap(),
+            }
+        };
+        let mut x: Vec<f64> = noise(20_000, i as u64 + 1)
+            .iter()
+            .map(|v| 2.0 * (u(6) - 0.5) + 2.0 * u(5) * v)
+            .collect();
+        if i == 0 {
+            x.fill(0.2);
+        }
+        let big = x.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        string(&c).process(&mut x, n(if i == 0 { 0.9 } else { u(5) }));
+        assert!(x.iter().all(|y| y.is_finite()), "sweep {i}");
+        assert!(
+            x.iter().all(|y| y.abs() <= 100.0 * big),
+            "sweep {i}: bound {big}"
+        );
+    }
+}
+
+/// A block cut anywhere renders the same bits, in `f32`, whole against pieces of each length, at
+/// a force that changes between blocks as it does for a host.
+#[test]
+fn a_cut_stream_renders_the_same_bits() {
+    let velocity: Vec<f32> = noise(5_000, 3)
+        .iter()
+        .map(|&v| 0.2 + 0.1 * v as f32)
+        .collect();
+    let make = || {
+        let mut s = BowedString::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+        s.retarget(&BowedControls::DEFAULT);
+        s
+    };
+    let mut whole = velocity.clone();
+    make().process(&mut whole, n(0.9));
+    assert!(whole.iter().any(|&y| y != 0.0));
+    for cut in [1, 7, 64, 333, 4_999] {
+        let mut s = make();
+        let mut pieces = velocity.clone();
+        for chunk in pieces.chunks_mut(cut) {
+            s.process(chunk, n(0.9));
+        }
+        assert!(
+            pieces
+                .iter()
+                .zip(&whole)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "cut {cut}"
+        );
+    }
+}
+
+/// A NaN or an infinity in the bow velocity is passed on in the block that carries it, and the
+/// string is reset after it: the next block sounds as a fresh string's does, bit for bit.
+#[test]
+fn a_non_finite_bow_velocity_does_not_latch() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let c = BowedControls::DEFAULT;
+        let mut s = string(&c);
+        let mut first = vec![0.2; 400];
+        first[9] = bad;
+        s.process(&mut first, n(0.9));
+        assert!(first.iter().any(|y| !y.is_finite()), "{bad}: passed on");
+        assert!(s.is_finite(), "{bad}: reset after the block");
+        let (mut again, mut fresh) = (vec![0.2; 2_000], vec![0.2; 2_000]);
+        s.process(&mut again, n(0.9));
+        string(&c).process(&mut fresh, n(0.9));
+        assert!(
+            again
+                .iter()
+                .zip(&fresh)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{bad}: the next block is a fresh string's"
+        );
+    }
+}
+
+/// The bow sits on a whole frame of the rails, `round(bow * rail)` clamped inside them.
+#[test]
+fn the_bow_sits_on_a_frame_of_the_rails() {
+    for (f0, bow) in [(220.0, 0.9), (220.0, 0.0), (220.0, 1.0), (1_000.0, 0.37)] {
+        let s = string(&controls(f0, bow, 0.5));
+        let rail = (s.tuning().whole().get() / 2) as f64;
+        let want = (bow * rail).round().clamp(1.0, rail - 1.0) as usize;
+        assert_eq!(s.taps().excitation.get(), want, "{f0} Hz at {bow}");
+    }
+}
+
+/// The tail covers the ring after the bow lifts: bowed to the steady state, then the force goes to
+/// zero and the string rings to the floor within the tail.
+#[test]
+fn the_tail_covers_the_ring_out_after_the_bow_lifts() {
+    for (f0, decay) in [(110.0, 1.0), (440.0, 0.5), (220.0, 2.0)] {
+        let mut s = string(&BowedControls {
+            decay: Seconds::new(decay),
+            ..controls(f0, 0.9, 0.5)
+        });
+        let Tail::Finite(tail) = s.tail() else {
+            panic!("a finite tail")
+        };
+        let mut bowed = vec![0.2; 24_000];
+        s.process(&mut bowed, n(0.9));
+        let sounding = bowed.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+        let mut y = vec![0.0; tail.get() + 20_000];
+        s.process(&mut y, n(0.0));
+        let floor = TAIL_FLOOR.to_amplitude().get() * sounding;
+        let last = y.iter().rposition(|v| v.abs() > floor).unwrap_or(0);
+        assert!(
+            last < tail.get(),
+            "{f0} Hz: rings to {last}, tail {}",
+            tail.get()
+        );
+        assert!(
+            last > tail.get() / 20,
+            "{f0} Hz: tail {} is far past {last}",
+            tail.get()
+        );
+    }
+}

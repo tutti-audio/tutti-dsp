@@ -1,0 +1,277 @@
+//! [`BowedString`]: a string driven by a bow, the waveguide string with a nonlinear friction junction.
+
+use tutti_units::{Hz, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
+
+use crate::tuning::{LowestPitch, StringTuning};
+use crate::waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
+
+/// The differential velocity at which a bow stuck to the string breaks away, at full bow force, in
+/// the units of the bow velocity signal: finite, from 0 to 1000.
+///
+/// A bow of force `f` breaks away at `f` times this: more force holds the string longer (PASP,
+/// "The Bow-String Scattering Junction", Fig. 9.53: "increasing the bow force increases" the
+/// capture velocity).
+///
+/// ```
+/// use tutti_dsp_waveguide::CaptureVelocity;
+///
+/// assert_eq!(CaptureVelocity::new(0.2).map(CaptureVelocity::get), Some(0.2));
+/// assert_eq!(CaptureVelocity::new(-0.1), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.0, max = 1000.0, neutral = 0.5))]
+pub struct CaptureVelocity(f64);
+
+/// The bow table `rho(v)` of a bowed string: the reflection coefficient the bow gives a traveling
+/// wave, as a function of the differential velocity `v` of the bow over the string.
+///
+/// PASP ("The Bow-String Scattering Junction") gives the junction exactly: with `v = vb - (in_l +
+/// in_r)` the bow velocity less the two waves arriving at the bow, each wave leaves as the wave
+/// that arrived from the other side plus `rho(v) v`, where `rho = r / (1 + r)` and `r = 0.25
+/// Rb / Rs` is the friction coefficient `Rb` of the bow over the string's wave impedance `Rs`. The
+/// page gives the shape of the friction coefficient only in words ("constant for `|v| <= vc`",
+/// then "falls quickly" toward zero) and the table of its Fig. 9.54 as a figure with no formula, so
+/// the closed form here is this crate's:
+///
+/// ```text
+/// rho(v) = s                    for |v| <= vc
+/// rho(v) = s (vc / |v|)^2       for |v| >  vc
+/// ```
+///
+/// `s` is the static reflection (the table's flat centre: the bow stuck to the string) and `vc`
+/// the capture velocity (its corner). The outer branches fall faster than `1 / |v|`, so the force
+/// `rho(v) v` (and with it the friction the string feels) decreases with the slip beyond `vc`, which
+/// is what the bow needs to feed a string energy. The table lies in `[0, 1]` and is even in `v`.
+/// The injected `rho(v) v` is at most `s vc` in size, whatever the bow velocity.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_waveguide::{BowTable, CaptureVelocity};
+/// use tutti_units::Normalized;
+///
+/// let table = BowTable::new(Normalized::new(0.5).unwrap(), CaptureVelocity::new(0.1).unwrap());
+/// assert_eq!(table.reflection(0.05f64), 0.5);
+/// assert_eq!(table.reflection(-0.2f64), 0.125);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BowTable {
+    reflection: Normalized,
+    capture: CaptureVelocity,
+}
+
+impl BowTable {
+    /// The table with the static reflection `reflection` and the corner `capture`.
+    #[must_use]
+    pub const fn new(reflection: Normalized, capture: CaptureVelocity) -> Self {
+        Self {
+            reflection,
+            capture,
+        }
+    }
+
+    /// Returns the reflection coefficient at the differential velocity `v`.
+    #[inline]
+    #[must_use]
+    pub fn reflection<F: Real>(&self, v: F) -> F {
+        let s = F::from_design(self.reflection.get());
+        let vc = F::from_design(self.capture.get());
+        let slip = v.abs();
+        if slip <= vc {
+            s
+        } else {
+            let ratio = vc / slip;
+            s * ratio * ratio
+        }
+    }
+}
+
+/// The controls of a [`BowedString`], taken once per block: the pitch, the decay of the string's
+/// own losses, where the bow sits, where the output is read and the capture velocity at full bow
+/// force.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BowedControls {
+    /// The pitch, limited as [`WaveguideControls::frequency`] is.
+    pub frequency: Hz,
+    /// The T60 decay time of the string without the bow, as [`WaveguideControls::decay`].
+    pub decay: Seconds,
+    /// Where the bow touches the string, a fraction of its length from the nut (0) to the bridge
+    /// (1), rounded to a whole frame of the rails and clamped inside them.
+    pub bow: Normalized,
+    /// Where the output is read, a fraction of the string from the nut.
+    pub pickup: Normalized,
+    /// The capture velocity at full bow force.
+    pub capture: CaptureVelocity,
+}
+
+impl BowedControls {
+    /// A string at 220 Hz with a T60 of 1 s, bowed a tenth of the way along from the bridge end
+    /// (at 0.9 from the nut) and read near the bridge, with a capture velocity of 0.5 at full
+    /// force.
+    pub const DEFAULT: Self = Self {
+        frequency: Hz::new(220.0),
+        decay: Seconds::new(1.0),
+        bow: Normalized::new(0.1).unwrap(),
+        pickup: Normalized::new(0.9).unwrap(),
+        capture: CaptureVelocity::new(0.5).unwrap(),
+    };
+}
+
+impl Default for BowedControls {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// A bowed string over the float `F`: a [`WaveguideString`] whose excitation position is a bow, the
+/// scattering junction of Julius O. Smith, *Physical Audio Signal Processing*, "Bowed Strings"
+/// ("The Bow-String Scattering Junction").
+///
+/// The two rails of the string are the delay lines either side of the bow: the wave travelling
+/// from the nut to the bridge and the one travelling back each pass the bow point once, so the
+/// nut side of the string is the first `b` frames of both rails and the bridge side the rest. The
+/// waves are velocity waves, and the ends reflect with an inversion, as the waveguide string does.
+/// Each frame the bow reads the two waves that reach it and sets the string's velocity there
+/// to bring it toward the bow's: the outgoing wave on each side is the wave arrived from the other
+/// side plus `rho(v) v`, `v` the bow velocity less the string's, and [`BowTable`] holds `rho`.
+///
+/// Per frame the caller gives the bow velocity (the signal) and the bow force; the force sets the
+/// static reflection of the table and, with the [`capture`](BowedControls::capture) velocity, its
+/// corner, so with no force the bow does not touch the string and the output is silent. The
+/// table lies in `[0, 1]`, so the junction is passive (its scattering matrix has the eigenvalues
+/// `1 - 2 rho` and `-1`), the ends only lose energy, and the bow is the string's one source: it adds
+/// at most `s vc` to each wave per frame, so a bounded bow velocity gives a bounded string.
+///
+/// With the bow near the bridge, the force high enough and the capture velocity a few times the bow
+/// velocity, the string takes Helmholtz motion: it sticks to the bow for the fraction `1 - beta` of
+/// the period (`beta` the bow's distance from the bridge as a fraction of the string) and slips for
+/// the rest. The pitch is the tuned one to a few cents up to about 1 kHz; above it the all-pass's
+/// dispersion moves the corner's upper harmonics and the pitch with them (17 cents at 1.76 kHz).
+///
+/// A NaN or an infinity in the bow velocity enters the rails and is carried round the string until
+/// [`process`](Self::process) resets it after the block that wrote it; a caller of
+/// [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block. Only
+/// [`new`](Self::new) allocates.
+///
+/// # Examples
+///
+/// A string at 110 Hz bowed at a steady velocity sounds at 110 Hz:
+///
+/// ```
+/// use tutti_dsp_waveguide::{BowedControls, BowedString, LowestPitch};
+/// use tutti_units::{Hz, Normalized, SampleRate};
+///
+/// let mut string = BowedString::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+/// string.retarget(&BowedControls { frequency: Hz::new(110.0), ..BowedControls::DEFAULT });
+/// let mut block = vec![0.2f32; 4_800];
+/// string.process(&mut block, Normalized::new(0.9).unwrap());
+/// assert!(block.iter().all(|y| y.is_finite()) && block[4_000..].iter().any(|&y| y != 0.0));
+/// ```
+#[derive(Clone, Debug)]
+pub struct BowedString<F> {
+    string: WaveguideString<F>,
+    capture: CaptureVelocity,
+}
+
+impl<F: Real> BowedString<F> {
+    /// Creates a silent string at [`BowedControls::DEFAULT`] whose pitch goes down to `lowest` at
+    /// `rate`. Allocates, as [`WaveguideString::new`] does.
+    #[must_use]
+    pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
+        let mut bowed = Self {
+            string: WaveguideString::new(lowest, rate),
+            capture: BowedControls::DEFAULT.capture,
+        };
+        bowed.retarget(&BowedControls::DEFAULT);
+        bowed
+    }
+
+    fn waveguide(controls: &BowedControls) -> WaveguideControls {
+        WaveguideControls {
+            frequency: controls.frequency,
+            decay: controls.decay,
+            excitation: controls.bow,
+            pickup: controls.pickup,
+        }
+    }
+
+    /// Takes `controls` at once; the waves are kept. See [`WaveguideString::retarget`].
+    pub fn retarget(&mut self, controls: &BowedControls) {
+        self.capture = controls.capture;
+        self.string.retarget(&Self::waveguide(controls));
+    }
+
+    /// Takes `controls` with the pitch reaching its target after `frames`. See
+    /// [`WaveguideString::retarget_in`].
+    pub fn retarget_in(&mut self, controls: &BowedControls, frames: Samples) {
+        self.capture = controls.capture;
+        self.string.retarget_in(&Self::waveguide(controls), frames);
+    }
+
+    /// Returns the loop's split at the controls last taken: see [`WaveguideString::tuning`].
+    #[must_use]
+    pub fn tuning(&self) -> StringTuning {
+        self.string.tuning()
+    }
+
+    /// Returns where the bow touches the string (`excitation`) and where the output is read, in
+    /// whole frames from the nut, at the controls last taken.
+    #[must_use]
+    pub fn taps(&self) -> StringTaps {
+        self.string.taps()
+    }
+
+    /// Silences the string. The tuning, the decay and the positions are kept.
+    pub fn reset(&mut self) {
+        self.string.reset();
+    }
+
+    /// Returns whether the rails hold only finite frames; asked at the end of a block, a `false` is
+    /// answered by [`reset`](Self::reset).
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.string.is_finite()
+    }
+
+    /// Processes one frame: `velocity` is the bow's velocity and `force` its force on the string.
+    /// Returns the string's velocity at the pickup.
+    #[inline]
+    pub fn tick(&mut self, velocity: F, force: Normalized) -> F {
+        let table = BowTable::new(
+            force,
+            CaptureVelocity::new(self.capture.get() * force.get()).unwrap_or(self.capture),
+        );
+        self.string
+            .tick_with(|arriving| Self::injection(&table, velocity, arriving))
+    }
+
+    /// The excitation of the junction: the bow injects `rho(v) v` into each of the two waves, `v` the
+    /// bow velocity less the string's `arriving`, and the string splits what it is given in half.
+    #[inline]
+    fn injection(table: &BowTable, velocity: F, arriving: F) -> F {
+        let slip = velocity - arriving;
+        F::lit(2.0) * table.reflection(slip) * slip
+    }
+
+    /// Runs the bow velocities in `block` through the string in place at the bow force `force`, and
+    /// resets the string if a NaN or an infinity reached its rails: the block that wrote it is
+    /// passed on, and the next one starts from silence.
+    pub fn process(&mut self, block: &mut [F], force: Normalized) {
+        for v in &mut *block {
+            *v = self.tick(*v, force);
+        }
+        if !self.is_finite() {
+            self.reset();
+        }
+    }
+
+    /// Returns how long the string rings after the bow leaves it, for the controls last taken,
+    /// as [`WaveguideString::tail`] does.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        self.string.tail()
+    }
+}
+
+#[cfg(test)]
+mod tests;

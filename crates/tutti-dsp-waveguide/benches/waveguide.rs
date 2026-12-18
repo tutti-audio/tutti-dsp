@@ -1,13 +1,15 @@
-//! The per-sample cost of the two strings: one block of 512 frames at `f32` and `f64`, a
-//! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst.
+//! The per-sample cost of the strings: one block of 512 frames at `f32` and `f64`, a
+//! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst, a
+//! bowed string at a steady bow.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_dsp_waveguide::{
-    KarplusStrong, KarplusStrongControls, LowestPitch, WaveguideControls, WaveguideString,
+    BowedControls, BowedString, KarplusStrong, KarplusStrongControls, LowestPitch,
+    WaveguideControls, WaveguideString,
 };
-use tutti_units::{Real, SampleRate};
+use tutti_units::{Normalized, Real, SampleRate};
 
 const FRAMES: usize = 512;
 
@@ -34,6 +36,18 @@ fn bench_strings<F: Real>(c: &mut Criterion, name: &str) {
             for i in 0..FRAMES {
                 let x = F::from_design(f64::from((i % 64) as u32) * 0.015 - 0.5);
                 sum += waveguide.tick(black_box(x));
+            }
+            sum
+        });
+    });
+    let mut bowed = BowedString::<F>::new(LowestPitch::DEFAULT, rate);
+    bowed.retarget(&BowedControls::DEFAULT);
+    let force = Normalized::new(0.9).unwrap();
+    group.bench_function("bowed_string", |b| {
+        b.iter(|| {
+            let mut sum = F::ZERO;
+            for _ in 0..FRAMES {
+                sum += bowed.tick(black_box(F::from_design(0.2)), force);
             }
             sum
         });
