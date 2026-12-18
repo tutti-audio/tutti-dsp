@@ -2,7 +2,7 @@
 //! first-order channels.
 
 use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, BlockMismatch, Float};
-use tutti_units::{Direction, Latency, Samples, Tail, Unit};
+use tutti_units::{Db, Direction, Latency, Samples, Tail, Unit};
 
 use super::glide::Glide;
 use super::harmonics::sn3d;
@@ -38,7 +38,7 @@ impl Dominance {
 
     /// The rapidity of the boost, `ln λ` for the gain `λ = 10^(dB / 20)`.
     fn rapidity(self) -> f64 {
-        self.0 * core::f64::consts::LN_10 / 20.0
+        Db::new(self.0).nepers()
     }
 }
 

@@ -179,7 +179,7 @@ fn grid_size<L: Lti>(len: usize, attenuation: f64, bands: &[L]) -> Result<usize,
         0.0
     } else {
         // Frames for `radius^n` to reach `10^(-A/20)`: infinite at and past 1.
-        Real::ceil(-attenuation / 20.0 * core::f64::consts::LN_10 / Real::ln(radius))
+        Real::ceil(-Db::new(attenuation).nepers() / Real::ln(radius))
     };
     if radius >= 1.0 || !decay.is_finite() {
         return Err(FirError::UnstableBand);

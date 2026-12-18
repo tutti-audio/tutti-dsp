@@ -1,8 +1,6 @@
 //! [`loop_gain`]: the gain per trip of a loop that falls 60 dB in a given time.
 
-use core::f64::consts::LN_10;
-
-use tutti_units::{PerTripDecay, Real, Seconds};
+use tutti_units::{Db, PerTripDecay, Real, Seconds};
 
 /// Returns the gain per trip of a loop of `trip` seconds whose signal falls 60 dB in `t60`
 /// seconds (the T60 decay time): `exp(-3 ln(10) trip / t60)`, so that after `t60 / trip` trips the
@@ -40,8 +38,10 @@ pub fn loop_gain(trip: Seconds, t60: Option<Seconds>) -> PerTripDecay {
         };
     };
     if t60.get() > 0.0 && t60.get().is_finite() && trip.get() >= 0.0 {
-        // ln(1000) = 3 ln(10): the natural-log span of 60 dB of amplitude.
-        PerTripDecay::clamped(<f64 as Real>::exp(-3.0 * LN_10 * (trip.get() / t60.get())))
+        // The decay is 60 dB of amplitude over `t60`, as nepers.
+        PerTripDecay::clamped(<f64 as Real>::exp(
+            -Db::new(60.0).nepers() * (trip.get() / t60.get()),
+        ))
     } else {
         PerTripDecay::SILENT
     }

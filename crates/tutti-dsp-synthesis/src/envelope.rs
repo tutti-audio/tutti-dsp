@@ -19,9 +19,6 @@ fn exact_frames(time: Seconds, rate: SampleRate) -> f64 {
 /// length has ended, so a rounding error in a product never costs a frame.
 const END_TOLERANCE: f64 = 1e-12;
 
-/// The nepers in a decibel of amplitude: `ln 10 / 20`.
-const NEPERS_PER_DB: f64 = core::f64::consts::LN_10 / 20.0;
-
 /// The shape of a decay or a release: a [`Law`] in amplitude (a straight line, or a curve), or a
 /// straight line in decibels.
 ///
@@ -398,7 +395,7 @@ struct Fall {
     /// Frames of a fall over the whole scale.
     frames: f64,
     /// The decibels of the whole scale, or `None` for a law in amplitude.
-    depth: Option<f64>,
+    depth: Option<Db>,
     /// The law of an amplitude fall; unused with a `depth`.
     law: Law,
 }
@@ -407,7 +404,7 @@ impl Fall {
     fn new(time: Seconds, curve: EnvelopeCurve, rate: SampleRate) -> Self {
         let (depth, law) = match curve.shape {
             Shape::Amplitude(law) => (None, law),
-            Shape::Db(depth) => (Some(depth.get()), Law::Linear),
+            Shape::Db(depth) => (Some(depth), Law::Linear),
         };
         Self {
             frames: exact_frames(time, rate),
@@ -419,7 +416,7 @@ impl Fall {
     /// The lowest level the fall reaches: silence, or `depth` below unity.
     fn floor(&self) -> f64 {
         self.depth
-            .map_or(0.0, |depth| Db::new(-depth).to_amplitude().get())
+            .map_or(0.0, |depth| Db::new(-depth.get()).to_amplitude().get())
     }
 
     /// The leg of `stage` from `from` down to `to`, where `to` is at or above the floor.
@@ -428,10 +425,10 @@ impl Fall {
         let (span, whole) = match self.depth {
             None => (from - to, 1.0),
             Some(depth) => {
-                if depth == 0.0 || to <= 0.0 {
+                if depth.get() == 0.0 || to <= 0.0 {
                     return hold(to);
                 }
-                (Real::ln(from / to), depth * NEPERS_PER_DB)
+                (Real::ln(from / to), depth.nepers())
             }
         };
         if span <= 0.0 || self.frames < NO_FRAME {

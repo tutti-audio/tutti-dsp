@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use thiserror::Error;
-use tutti_units::{Amplitude, Hz, Real, SampleRate, Unit};
+use tutti_units::{Amplitude, Db, Hz, Real, SampleRate, Unit};
 
 /// Below this frequency the weighting stays at its value at this frequency, in Hz.
 const WEIGHTING_FLOOR: f64 = 100.0;
@@ -67,8 +67,8 @@ fn weighting_ln(hz: f64) -> f64 {
     let db = 3.64 * <f64 as Real>::powf(khz, -0.8)
         - 6.5 * <f64 as Real>::exp(-0.6 * (khz - 3.3) * (khz - 3.3))
         + 1e-3 * <f64 as Real>::powf(khz, 4.0);
-    // `10^(db / 20)` as a natural log: `db ln(10) / 20`.
-    db * core::f64::consts::LN_10 / 20.0
+    // `10^(db / 20)` as a natural log.
+    Db::new(db).nepers()
 }
 
 /// The number of taps at `rate`: 32 at 44.1 kHz, and in proportion to the rate, so the filter
