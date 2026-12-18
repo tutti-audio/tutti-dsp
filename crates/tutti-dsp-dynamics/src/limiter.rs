@@ -1,5 +1,3 @@
-//! [`Limiter`], the lookahead peak limiter of any width, and [`Lookahead`], how far it looks.
-
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;

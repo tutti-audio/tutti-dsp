@@ -1,5 +1,3 @@
-//! What a processor refuses when it is given controls.
-
 use tutti_dsp_section::DesignError;
 
 /// A control value that a processor refuses: one that is not finite, one outside the range the

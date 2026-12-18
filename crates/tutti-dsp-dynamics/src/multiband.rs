@@ -1,5 +1,3 @@
-//! [`Multiband`], a compressor per band of a Linkwitz-Riley crossover.
-
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;

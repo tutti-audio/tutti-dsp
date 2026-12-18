@@ -1,6 +1,3 @@
-//! [`LoudnessMeter`], the gated loudness of ITU-R BS.1770 and the momentary and short-term windows of
-//! EBU Tech 3341.
-
 use alloc::boxed::Box;
 use alloc::vec;
 

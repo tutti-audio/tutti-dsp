@@ -1,5 +1,3 @@
-//! [`DynamicEq`], one band of equalization whose gain follows the level of its own band.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::TAIL_FLOOR;

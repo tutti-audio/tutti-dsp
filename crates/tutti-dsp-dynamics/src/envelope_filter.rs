@@ -1,5 +1,3 @@
-//! [`EnvelopeFilter`], a filter whose cutoff follows the level of its input (an auto-wah).
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::TAIL_FLOOR;

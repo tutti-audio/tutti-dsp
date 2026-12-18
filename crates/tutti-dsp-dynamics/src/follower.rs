@@ -1,6 +1,3 @@
-//! [`Follower`], a one-pole smoother with separate attack and release times, and [`Detector`], the
-//! level detector built on it.
-
 use core::marker::PhantomData;
 use core::ops::Range;
 
@@ -119,10 +116,11 @@ impl Measure for MeanSquare {
     }
 }
 
-/// Follows the level of a signal: each sample is passed through the [`Measure`] `M` ([`Peak`]: `|x|`;
-/// [`MeanSquare`]: `x * x`) and smoothed with an attack and a release, as the rectifier and the
-/// smoother of a meter or a compressor's detector do. A sample whose measure is not finite or
-/// overflows leaves the level where it was, as the follower ignores a target that is not finite.
+/// Follows the level of a signal with a [`Follower`]: each sample is passed through the
+/// [`Measure`] `M` ([`Peak`]: `|x|`; [`MeanSquare`]: `x * x`) and smoothed with an attack and a
+/// release, as the rectifier and the smoother of a meter or a compressor's detector do. A sample
+/// whose measure is not finite or overflows leaves the level where it was, as the follower ignores
+/// a target that is not finite.
 ///
 /// # Examples
 ///

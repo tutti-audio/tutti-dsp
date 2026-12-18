@@ -1,5 +1,3 @@
-//! [`Dynamics`], the feed-forward dynamics processor of any width, generic over its gain curve.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::OnePoleState;

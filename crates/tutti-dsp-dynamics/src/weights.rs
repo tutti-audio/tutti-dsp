@@ -1,7 +1,3 @@
-//! The channel weights of ITU-R BS.1770-5 loudness: [`ChannelWeight`], what a speaker counts for in
-//! the summed mean square, and [`channel_weights`], the weight of every channel of a
-//! [`ChannelMap`].
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{ChannelCount, ChannelMap, SoundSystem};

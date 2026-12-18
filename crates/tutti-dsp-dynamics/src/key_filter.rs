@@ -1,5 +1,3 @@
-//! [`KeyFilter`], the filter a detector reads its key through, and the path that runs it.
-
 use alloc::boxed::Box;
 use alloc::vec;
 use core::ops::Range;

@@ -1,5 +1,3 @@
-//! [`Gate`], the noise gate and downward expander of any width.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::OnePoleState;

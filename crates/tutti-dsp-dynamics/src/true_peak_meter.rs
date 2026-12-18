@@ -1,5 +1,3 @@
-//! [`TruePeakMeter`], the true-peak level of ITU-R BS.1770 Annex 2.
-
 use alloc::boxed::Box;
 use alloc::vec;
 

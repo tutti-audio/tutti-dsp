@@ -1,5 +1,3 @@
-//! [`KWeighting`], the pre-filter of ITU-R BS.1770 loudness.
-
 use num_complex::Complex64;
 use tutti_buffers::Float;
 use tutti_dsp_interpolation::Lerp;

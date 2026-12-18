@@ -1,5 +1,3 @@
-//! [`Leveller`], which moves a programme to a target loudness.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, OnePoleState};

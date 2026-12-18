@@ -1,10 +1,10 @@
-//! What the processors share: the chunk a pass over a block takes, the decibel conversions in
-//! the graph's float, and the scaling of a block by a gain a frame.
-
 use core::ops::Range;
 
 use tutti_buffers::{Float, Planes, PlanesMut};
 use tutti_units::{Db, Seconds};
+
+// What the processors share: the chunk a pass over a block takes, the decibel conversions in
+// the graph's float, and the scaling of a block by a gain a frame.
 
 /// The frames a pass over a block takes at a time: the levels of a stretch become its gains in a
 /// stack array.

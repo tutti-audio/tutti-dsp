@@ -1,5 +1,3 @@
-//! [`TransientDetector`], which reports the position of each attack in a signal to the sample.
-
 use alloc::boxed::Box;
 use alloc::vec;
 

@@ -1,7 +1,3 @@
-//! The static curves of the gain computers: [`GainCurve`], the trait a [`Dynamics`](crate::Dynamics)
-//! processor is generic over, [`CompressorCurve`], the compressor's, [`UpwardCompressorCurve`] and
-//! [`UpwardExpanderCurve`], their upward counterparts, and [`LimiterCurve`], the limiter's.
-
 use tutti_buffers::Float;
 use tutti_units::{Amplitude, CompressionRatio, Db};
 
@@ -16,6 +12,9 @@ use crate::error::{ControlsError, finite, within};
 /// one that lifts ([`UpwardCompressorCurve`], [`UpwardExpanderCurve`]); the processor smooths it with
 /// the attack while it moves away from 0 dB and the release while it moves back. The curve is a
 /// value, checked when it is built, and has a threshold that a processor can drive per frame.
+///
+/// The curves are [`CompressorCurve`], the compressor's, [`UpwardCompressorCurve`] and
+/// [`UpwardExpanderCurve`], their upward counterparts, and [`LimiterCurve`], the limiter's.
 ///
 /// # Examples
 ///

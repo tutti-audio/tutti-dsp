@@ -1,5 +1,3 @@
-//! [`SlidingMinimum`], the minimum over the last `window` values in constant time per value.
-
 use alloc::boxed::Box;
 use alloc::vec;
 

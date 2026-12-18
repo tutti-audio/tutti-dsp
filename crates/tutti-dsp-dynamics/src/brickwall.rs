@@ -1,5 +1,3 @@
-//! [`Brickwall`], the hard ceiling.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_units::{Db, Latency, Tail};
 

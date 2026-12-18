@@ -1,5 +1,3 @@
-//! [`TransientShaper`], which turns the attack of a note up or down, and its sustain.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_section::OnePoleState;

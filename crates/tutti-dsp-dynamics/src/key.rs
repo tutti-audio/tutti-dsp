@@ -1,6 +1,3 @@
-//! The level of a sidechain key: [`key_levels`], the loudest channel's magnitude at each frame,
-//! and [`expect_key`], the check a keyed processor makes of the key beside its block.
-
 use core::ops::Range;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
