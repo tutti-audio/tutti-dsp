@@ -1,5 +1,3 @@
-//! [`DitherNoise`] and [`DitherShape`]: the noise added to a signal before it is quantized.
-
 use tutti_dsp_noise::{Noise, NoiseColour};
 use tutti_units::{Amplitude, Real};
 
@@ -62,7 +60,8 @@ impl DitherShape {
     }
 }
 
-/// A source of dither noise, generated from a seed.
+/// A source of dither noise, generated from a seed: the noise added to a signal before it is
+/// quantized, of the density of a [`DitherShape`].
 ///
 /// Each RPDF draw takes one word of the white stream of [`Noise`], in the order the draws are
 /// asked for, so the stream is continuous across blocks and the same seed gives the same draws; a

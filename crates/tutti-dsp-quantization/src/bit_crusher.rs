@@ -1,5 +1,3 @@
-//! [`BitCrusher`]: a sample-rate reducer followed by a requantizer.
-
 use alloc::boxed::Box;
 use alloc::vec;
 
@@ -52,8 +50,8 @@ pub fn hold_frames(hold: HoldFactor) -> Samples {
     Samples::new(<f64 as Real>::round_ties_even(hold.get()) as usize)
 }
 
-/// A bit crusher of any width in the float `F`: the sample-rate reducer and the word-length reducer
-/// of a lo-fi effect (after Zölzer (ed.), *DAFX*).
+/// A bit crusher of any width in the float `F`: a sample-rate reducer followed by a requantizer, the
+/// sample-rate reducer and the word-length reducer of a lo-fi effect (after Zölzer (ed.), *DAFX*).
 ///
 /// Each frame is two steps, in this order:
 ///

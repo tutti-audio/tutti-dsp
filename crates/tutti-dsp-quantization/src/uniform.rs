@@ -1,5 +1,3 @@
-//! [`quantize`], the uniform quantizer of a word length, and its step.
-
 use tutti_units::{Amplitude, BitDepth, Real};
 
 /// The levels per unit of amplitude of `bits`, `q = 2^(b-1)`. A whole depth is an exact power of

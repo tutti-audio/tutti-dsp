@@ -1,5 +1,3 @@
-//! [`Quantizer`]: floats into an integer sample format, with dither and noise shaping.
-
 use alloc::boxed::Box;
 use alloc::vec;
 

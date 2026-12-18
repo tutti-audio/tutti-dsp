@@ -1,6 +1,3 @@
-//! [`NoiseShaping`]: an error-feedback filter that gives the quantization error the spectrum of a
-//! chosen noise transfer function.
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -79,8 +76,9 @@ fn tap_count(rate: SampleRate) -> usize {
     taps.clamp(1, DESIGN_SIZE / 2 - 1)
 }
 
-/// A filter that moves the quantization noise of a [`Quantizer`](crate::Quantizer) from the
-/// frequencies where it is audible to those where it is not.
+/// An error-feedback filter that moves the quantization noise of a [`Quantizer`](crate::Quantizer)
+/// from the frequencies where it is audible to those where it is not, by giving the quantization
+/// error the spectrum of a chosen noise transfer function.
 ///
 /// The filter is the noise transfer function `NTF(z) = 1 + Σ c_k z^-k`, `k = 1..=n`, described by
 /// its taps `c_1..=c_n`. The [`Quantizer`](crate::Quantizer) runs it as error feedback: it
