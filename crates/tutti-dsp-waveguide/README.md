@@ -14,7 +14,7 @@ use tutti_units::{Hz, SampleRate, Seconds};
 let mut string = KarplusStrong::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
 string.retarget(&KarplusStrongControls {
     frequency: Hz::new(220.0),
-    decay: Seconds::new(2.0),
+    decay: Some(Seconds::new(2.0)),
     ..KarplusStrongControls::DEFAULT
 });
 // A short burst plucks it; the rest of the block is its ring.

@@ -26,8 +26,14 @@ pub struct KarplusStrongControls {
     /// is taken as the lowest.
     pub frequency: Hz,
     /// The time for the ring to fall by 60 dB (the T60 decay time), not counting the extra damping of
-    /// the loss filter. A value that is not above zero gives a string that does not ring.
-    pub decay: Seconds,
+    /// the loss filter, or `None` for no limit: the ring never falls. A value that is not finite and
+    /// above zero gives a string that does not ring. With the `serde` feature a `None` saves as
+    /// `null`; a missing field is an error, not `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub decay: Option<Seconds>,
     /// The weight of the loss filter, which sets how fast the upper partials die against the
     /// fundamental ([`DecayStretch`]).
     pub stretch: DecayStretch,
@@ -49,7 +55,7 @@ impl KarplusStrongControls {
     /// A string at 220 Hz that rings for 2 s.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(220.0),
-        decay: Seconds::new(2.0),
+        decay: Some(Seconds::new(2.0)),
         stretch: DecayStretch::AVERAGE,
         dynamics: None,
         inharmonicity: Inharmonicity::NONE,
@@ -103,7 +109,7 @@ impl Default for KarplusStrongControls {
 /// use tutti_units::{Hz, SampleRate, Seconds};
 ///
 /// let mut string = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-/// string.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Seconds::new(1.0), ..KarplusStrongControls::DEFAULT });
+/// string.retarget(&KarplusStrongControls { frequency: Hz::new(1_000.0), decay: Some(Seconds::new(1.0)), ..KarplusStrongControls::DEFAULT });
 /// let mut y = vec![0.0; 200];
 /// y[0] = 1.0;
 /// string.process(&mut y);
@@ -393,7 +399,7 @@ impl<F: Real> KarplusStrong<F> {
     /// use tutti_units::{Hz, SampleRate, Seconds};
     ///
     /// let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
-    /// let long = KarplusStrongControls { frequency: Hz::new(220.0), decay: Seconds::new(5.0), ..KarplusStrongControls::DEFAULT };
+    /// let long = KarplusStrongControls { frequency: Hz::new(220.0), decay: Some(Seconds::new(5.0)), ..KarplusStrongControls::DEFAULT };
     /// let asked = s.tail_at(&long);
     /// s.retarget(&long);
     /// assert_eq!(s.tail(), asked);

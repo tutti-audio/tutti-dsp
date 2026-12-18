@@ -16,7 +16,7 @@ fn string_with(lowest: f64, frequency: f64, decay: f64, rate: f64) -> KarplusStr
     );
     s.retarget(&KarplusStrongControls {
         frequency: Hz::new(frequency),
-        decay: Seconds::new(decay),
+        decay: Some(Seconds::new(decay)),
         ..KarplusStrongControls::DEFAULT
     });
     s
@@ -241,17 +241,23 @@ fn a_frequency_past_a_sixth_of_the_rate_is_clamped_and_a_bad_one_reads_as_the_lo
 }
 
 /// A decay that is not above zero, or NaN, is a loop that does not ring: the response is the input.
-/// An infinite one is the slowest decay, the loop gain just under one, and the string still rings.
+/// A decay of `None` has no limit: the loop gain is the longest, just under one, and the string still
+/// rings. A decay of infinity is no time and does not ring.
 #[test]
-fn a_decay_of_no_time_does_not_ring_and_an_infinite_one_rings() {
-    for decay in [0.0, -1.0, f64::NAN] {
+fn a_decay_of_no_time_does_not_ring_and_none_rings() {
+    for decay in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let mut s = string(1_000.0, decay, 48_000.0);
         assert_eq!(s.loop_gain(), PerTripDecay::SILENT);
         let h = impulse_response(&mut s, 300);
         assert_eq!(h[0], 1.0);
         assert!(h[1..].iter().all(|&y| y == 0.0), "{decay}");
     }
-    let mut s = string(1_000.0, f64::INFINITY, 48_000.0);
+    let mut s = string(1_000.0, 1.0, 48_000.0);
+    s.retarget(&KarplusStrongControls {
+        frequency: Hz::new(1_000.0),
+        decay: None,
+        ..KarplusStrongControls::DEFAULT
+    });
     assert_eq!(s.loop_gain(), PerTripDecay::LONGEST);
     let h = impulse_response(&mut s, 300);
     assert!(h[46..50].iter().any(|&y| y > 0.1));
@@ -380,7 +386,7 @@ fn a_loop_past_the_longest_line_saturates_to_it() {
     let mut s = KarplusStrong::<f32>::new(LowestPitch::new(Hz::new(1.0)).unwrap(), rate);
     s.retarget(&KarplusStrongControls {
         frequency: Hz::new(1.0),
-        decay: Seconds::new(1.0),
+        decay: Some(Seconds::new(1.0)),
         ..KarplusStrongControls::DEFAULT
     });
     let t = s.tuning();
@@ -404,14 +410,14 @@ fn a_new_string_has_a_220_hz_loop_that_falls_60_db_in_two_seconds() {
 }
 
 /// `tail_at(c)` on a string at other controls is the `tail()` of a string after `retarget(c)`, for
-/// pitches from the lowest to the highest and decays from none to infinite.
+/// pitches from the lowest to the highest and decays from none to no limit (`None`).
 #[test]
 fn the_tail_at_controls_is_the_tail_after_retargeting_to_them() {
     for frequency in [0.0, 20.0, 110.0, 440.0, 4_000.0, 9_000.0] {
-        for decay in [0.0, 0.05, 2.0, f64::INFINITY] {
+        for decay in [Some(0.0), Some(0.05), Some(2.0), None] {
             let c = KarplusStrongControls {
                 frequency: Hz::new(frequency),
-                decay: Seconds::new(decay),
+                decay: decay.map(Seconds::new),
                 ..KarplusStrongControls::DEFAULT
             };
             let other = string(330.0, 1.0, 48_000.0);
@@ -420,7 +426,7 @@ fn the_tail_at_controls_is_the_tail_after_retargeting_to_them() {
             assert_eq!(
                 other.tail_at(&c),
                 retargeted.tail(),
-                "{frequency} Hz {decay} s"
+                "{frequency} Hz {decay:?} s"
             );
         }
     }
@@ -440,7 +446,7 @@ fn asking_for_a_tail_at_controls_leaves_the_render_bit_identical() {
     for part in got.chunks_mut(500) {
         let _ = asked.tail_at(&KarplusStrongControls {
             frequency: Hz::new(1_000.0),
-            decay: Seconds::new(0.1),
+            decay: Some(Seconds::new(0.1)),
             ..KarplusStrongControls::DEFAULT
         });
         asked.process(part);
@@ -491,7 +497,7 @@ fn the_stretch_sets_the_fundamentals_gain_a_period_to_the_closed_form() {
             let mut s = string(f0, 0.5, rate);
             s.retarget(&KarplusStrongControls {
                 frequency: Hz::new(f0),
-                decay: Seconds::new(0.5),
+                decay: Some(Seconds::new(0.5)),
                 stretch: DecayStretch::new(weight).unwrap(),
                 ..KarplusStrongControls::DEFAULT
             });
@@ -525,7 +531,7 @@ fn the_stretch_multiplies_the_low_frequency_decay_time_by_the_closed_form() {
         let mut s = string(f0, 20.0, rate);
         s.retarget(&KarplusStrongControls {
             frequency: Hz::new(f0),
-            decay: Seconds::new(20.0),
+            decay: Some(Seconds::new(20.0)),
             stretch: DecayStretch::new(weight).unwrap(),
             ..KarplusStrongControls::DEFAULT
         });
@@ -558,7 +564,7 @@ fn a_stretched_string_keeps_its_pitch() {
         let mut s = string(f0, 0.5, rate);
         s.retarget(&KarplusStrongControls {
             frequency: Hz::new(f0),
-            decay: Seconds::new(0.5),
+            decay: Some(Seconds::new(0.5)),
             stretch: DecayStretch::new(weight).unwrap(),
             ..KarplusStrongControls::DEFAULT
         });
@@ -621,7 +627,7 @@ fn the_dynamics_low_pass_leaves_the_pitch_and_the_decay_of_the_loop_alone() {
     let mut soft = string(f0, 1.0, rate);
     soft.retarget(&KarplusStrongControls {
         frequency: Hz::new(f0),
-        decay: Seconds::new(1.0),
+        decay: Some(Seconds::new(1.0)),
         dynamics: Some(DynamicsBandwidth::new(Hz::new(bandwidth)).unwrap()),
         ..KarplusStrongControls::DEFAULT
     });
@@ -644,7 +650,7 @@ fn no_bandwidth_passes_the_excitation_unfiltered() {
         let mut s = string(f0, 1.0, rate);
         s.retarget(&KarplusStrongControls {
             frequency: Hz::new(f0),
-            decay: Seconds::new(1.0),
+            decay: Some(Seconds::new(1.0)),
             dynamics,
             ..KarplusStrongControls::DEFAULT
         });
@@ -696,7 +702,7 @@ fn the_partials_of_a_stiff_string_are_n_f0_sqrt_1_plus_b_n_squared() {
         let mut s = string(frequency, 2.0, rate);
         s.retarget(&KarplusStrongControls {
             frequency: Hz::new(frequency),
-            decay: Seconds::new(2.0),
+            decay: Some(Seconds::new(2.0)),
             inharmonicity: Inharmonicity::new(b).unwrap(),
             ..KarplusStrongControls::DEFAULT
         });
@@ -733,7 +739,7 @@ fn a_high_stiff_string_keeps_its_pitch_and_stays_finite() {
             let mut s = string(frequency, 0.3, rate);
             s.retarget(&KarplusStrongControls {
                 frequency: Hz::new(frequency),
-                decay: Seconds::new(0.3),
+                decay: Some(Seconds::new(0.3)),
                 inharmonicity: Inharmonicity::new(b).unwrap(),
                 ..KarplusStrongControls::DEFAULT
             });
@@ -762,7 +768,7 @@ fn the_tail_covers_a_stiff_stretched_string() {
     ] {
         let controls = KarplusStrongControls {
             frequency: Hz::new(f0),
-            decay: Seconds::new(t60),
+            decay: Some(Seconds::new(t60)),
             stretch: DecayStretch::new(weight).unwrap(),
             inharmonicity: Inharmonicity::new(b).unwrap(),
             ..KarplusStrongControls::DEFAULT
@@ -828,7 +834,7 @@ fn a_non_finite_frame_in_the_dispersion_all_pass_does_not_latch() {
 fn soft_controls(frequency: f64) -> KarplusStrongControls {
     KarplusStrongControls {
         frequency: Hz::new(frequency),
-        decay: Seconds::new(4.0),
+        decay: Some(Seconds::new(4.0)),
         dynamics: Some(DynamicsBandwidth::new(Hz::new(1.5 * frequency)).unwrap()),
         ..KarplusStrongControls::DEFAULT
     }
@@ -979,7 +985,7 @@ fn the_tail_covers_a_string_that_glides_to_a_lower_pitch() {
     let mut s = string(440.0, 0.3, 48_000.0);
     let low = KarplusStrongControls {
         frequency: Hz::new(110.0),
-        decay: Seconds::new(0.3),
+        decay: Some(Seconds::new(0.3)),
         ..KarplusStrongControls::DEFAULT
     };
     s.retarget_in(&low, Samples::new(2_400));

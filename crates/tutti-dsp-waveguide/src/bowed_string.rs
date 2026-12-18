@@ -96,8 +96,13 @@ impl BowTable {
 pub struct BowedControls {
     /// The pitch, limited as [`WaveguideControls::frequency`] is.
     pub frequency: Hz,
-    /// The T60 decay time of the string without the bow, as [`WaveguideControls::decay`].
-    pub decay: Seconds,
+    /// The T60 decay time of the string without the bow, as [`WaveguideControls::decay`]: `None` for
+    /// no limit.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub decay: Option<Seconds>,
     /// Where the bow touches the string, a fraction of its length from the nut (0) to the bridge
     /// (1), rounded to a whole frame of the rails and clamped inside them.
     pub bow: Normalized,
@@ -113,7 +118,7 @@ impl BowedControls {
     /// force.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(220.0),
-        decay: Seconds::new(1.0),
+        decay: Some(Seconds::new(1.0)),
         bow: Normalized::new(0.1).unwrap(),
         pickup: Normalized::new(0.9).unwrap(),
         capture: CaptureVelocity::new(0.5).unwrap(),

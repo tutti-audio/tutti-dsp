@@ -215,7 +215,7 @@ fn the_bowed_string_stays_finite_and_bounded_over_seeded_sweeps() {
         } else {
             BowedControls {
                 frequency: Hz::new(40.0 * 200.0f64.powf(u(0))),
-                decay: Seconds::new(0.05 + 5.0 * u(1)),
+                decay: Some(Seconds::new(0.05 + 5.0 * u(1))),
                 bow: n(u(2)),
                 pickup: n(u(3)),
                 capture: CaptureVelocity::new(5.0 * u(4)).unwrap(),
@@ -312,7 +312,7 @@ fn the_bow_sits_on_a_frame_of_the_rails() {
 fn the_tail_covers_the_ring_out_after_the_bow_lifts() {
     for (f0, decay) in [(110.0, 1.0), (440.0, 0.5), (220.0, 2.0)] {
         let mut s = string(&BowedControls {
-            decay: Seconds::new(decay),
+            decay: Some(Seconds::new(decay)),
             ..controls(f0, 0.9, 0.5)
         });
         let Tail::Finite(tail) = s.tail() else {

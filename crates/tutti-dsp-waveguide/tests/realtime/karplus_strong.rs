@@ -16,7 +16,7 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
         for round in 0..200 {
             let controls = KarplusStrongControls {
                 frequency: Hz::new(if round % 2 == 0 { 110.0 } else { 7_000.0 }),
-                decay: Seconds::new(1.0),
+                decay: Some(Seconds::new(1.0)),
                 // A weight that changes with the round, so the retune designs the loss too.
                 stretch: DecayStretch::new(if round % 3 == 0 { 0.5 } else { 0.2 }).unwrap(),
                 dynamics: Some(

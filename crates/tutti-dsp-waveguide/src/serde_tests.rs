@@ -74,7 +74,7 @@ fn a_dynamics_bandwidth_round_trips_and_refuses_what_is_not_finite_and_above_zer
 fn the_string_and_clarinet_controls_round_trip() {
     let plucked = KarplusStrongControls {
         frequency: Hz::new(110.0),
-        decay: Seconds::new(3.5),
+        decay: Some(Seconds::new(3.5)),
         stretch: DecayStretch::new(0.75).unwrap(),
         dynamics: Some(DynamicsBandwidth::new(Hz::new(1_500.0)).unwrap()),
         inharmonicity: Inharmonicity::new(0.002).unwrap(),
@@ -84,27 +84,49 @@ fn the_string_and_clarinet_controls_round_trip() {
         round_trip(&KarplusStrongControls::DEFAULT),
         KarplusStrongControls::DEFAULT
     );
-    // No bandwidth limit is `None`, saved as `null`; a missing field is not `None`.
+    // No decay limit is `None`, saved as `null`, and is read back as `None`.
+    let forever = KarplusStrongControls {
+        decay: None,
+        ..plucked
+    };
+    assert_eq!(round_trip(&forever), forever);
+    assert!(serde_json::to_value(forever).unwrap()["decay"].is_null());
+    for missing in ["decay", "dynamics"] {
+        let mut value = serde_json::to_value(plucked).unwrap();
+        value.as_object_mut().unwrap().remove(missing);
+        assert!(
+            serde_json::from_value::<KarplusStrongControls>(value).is_err(),
+            "{missing}"
+        );
+    }
+    // No bandwidth limit is `None`, saved as `null`.
     assert_eq!(KarplusStrongControls::DEFAULT.dynamics, None);
     assert!(serde_json::to_value(KarplusStrongControls::DEFAULT).unwrap()["dynamics"].is_null());
-    let mut missing = serde_json::to_value(KarplusStrongControls::DEFAULT).unwrap();
-    missing.as_object_mut().unwrap().remove("dynamics");
-    assert!(serde_json::from_value::<KarplusStrongControls>(missing).is_err());
     let two_rails = WaveguideControls {
         frequency: Hz::new(330.0),
-        decay: Seconds::new(1.25),
+        decay: Some(Seconds::new(1.25)),
         excitation: Normalized::new(0.4).unwrap(),
         pickup: Normalized::new(0.6).unwrap(),
     };
     assert_eq!(round_trip(&two_rails), two_rails);
+    let two_rails_forever = WaveguideControls {
+        decay: None,
+        ..two_rails
+    };
+    assert_eq!(round_trip(&two_rails_forever), two_rails_forever);
     let bowed = BowedControls {
         frequency: Hz::new(196.0),
-        decay: Seconds::new(0.5),
+        decay: Some(Seconds::new(0.5)),
         bow: Normalized::new(0.15).unwrap(),
         pickup: Normalized::new(0.8).unwrap(),
         capture: CaptureVelocity::new(2.0).unwrap(),
     };
     assert_eq!(round_trip(&bowed), bowed);
+    let bowed_forever = BowedControls {
+        decay: None,
+        ..bowed
+    };
+    assert_eq!(round_trip(&bowed_forever), bowed_forever);
     let blown = ClarinetControls {
         frequency: Hz::new(147.0),
         reed: ReedTable::from_closure(ReedClosure::new(0.25).unwrap()),

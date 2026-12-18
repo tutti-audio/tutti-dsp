@@ -25,8 +25,14 @@ pub struct WaveguideControls {
     /// is taken as the lowest.
     pub frequency: Hz,
     /// The time for the ring to fall by 60 dB (the T60 decay time), not counting the extra damping of
-    /// the end filters. A value that is not above zero gives a string that does not ring.
-    pub decay: Seconds,
+    /// the end filters, or `None` for no limit: the ring never falls. A value that is not finite and
+    /// above zero gives a string that does not ring. With the `serde` feature a `None` saves as
+    /// `null`; a missing field is an error, not `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub decay: Option<Seconds>,
     /// Where the input enters, a fraction of the string from the nut (0 is the nut, 1 the bridge),
     /// rounded to a whole frame of the rail and clamped inside it.
     pub excitation: Normalized,
@@ -40,7 +46,7 @@ impl WaveguideControls {
     /// the way along.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(220.0),
-        decay: Seconds::new(2.0),
+        decay: Some(Seconds::new(2.0)),
         excitation: Normalized::new(0.2).unwrap(),
         pickup: Normalized::new(0.33).unwrap(),
     };
@@ -109,7 +115,7 @@ const ENDS_DELAY: f64 = 1.0;
 /// let mut string = WaveguideString::<f64>::new(LowestPitch::DEFAULT, rate);
 /// string.retarget(&WaveguideControls {
 ///     frequency: Hz::new(500.0),
-///     decay: Seconds::new(0.5),
+///     decay: Some(Seconds::new(0.5)),
 ///     ..WaveguideControls::DEFAULT
 /// });
 /// let mut h = vec![0.0; 400];

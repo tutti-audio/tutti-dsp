@@ -9,7 +9,7 @@ use tutti_units::Samples;
 fn controls(frequency: f64, decay: f64, excitation: f64, pickup: f64) -> WaveguideControls {
     WaveguideControls {
         frequency: Hz::new(frequency),
-        decay: Seconds::new(decay),
+        decay: Some(Seconds::new(decay)),
         excitation: Normalized::new(excitation).unwrap(),
         pickup: Normalized::new(pickup).unwrap(),
     }
@@ -361,21 +361,24 @@ fn a_new_string_has_a_220_hz_loop_that_falls_60_db_in_two_seconds() {
 }
 
 /// `tail_at(c)` on a string at other controls is the `tail()` of a string after `retarget(c)`, for
-/// pitches from the lowest to the highest and decays from none to infinite; the positions do not
+/// pitches from the lowest to the highest and decays from none to no limit (`None`); the positions do not
 /// enter it.
 #[test]
 fn the_tail_at_controls_is_the_tail_after_retargeting_to_them() {
     for frequency in [0.0, 20.0, 110.0, 440.0, 3_000.0, 7_000.0] {
-        for decay in [0.0, 0.05, 2.0, f64::INFINITY] {
+        for decay in [Some(0.0), Some(0.05), Some(2.0), None] {
             for (excitation, pickup) in [(0.2, 0.33), (0.7, 0.9)] {
-                let c = controls(frequency, decay, excitation, pickup);
+                let c = WaveguideControls {
+                    decay: decay.map(Seconds::new),
+                    ..controls(frequency, 1.0, excitation, pickup)
+                };
                 let other = string(&controls(330.0, 1.0, 0.2, 0.33), 48_000.0);
                 let mut retargeted = other.clone();
                 retargeted.retarget(&c);
                 assert_eq!(
                     other.tail_at(&c),
                     retargeted.tail(),
-                    "{frequency} Hz {decay} s"
+                    "{frequency} Hz {decay:?} s"
                 );
             }
         }
@@ -577,4 +580,26 @@ fn the_tail_covers_a_string_that_glides_to_a_lower_pitch() {
     let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
     assert!(last < tail.get(), "rings to {last}, tail {}", tail.get());
     assert!(last > 2_400, "rings on past the glide: {last}");
+}
+
+/// A decay of `None` has no limit, as the infinity it replaces: the loop gain is the longest, just
+/// under one; a decay of infinity is no time and gives a string that does not ring.
+#[test]
+fn a_decay_of_none_is_the_longest_loop_gain() {
+    let with = |decay: Option<Seconds>| {
+        string(
+            &WaveguideControls {
+                decay,
+                ..controls(220.0, 1.0, 0.2, 0.33)
+            },
+            48_000.0,
+        )
+        .loop_gain()
+    };
+    assert_eq!(with(None), tutti_units::PerTripDecay::LONGEST);
+    assert_eq!(
+        with(Some(Seconds::new(f64::INFINITY))),
+        tutti_units::PerTripDecay::SILENT
+    );
+    assert!(with(Some(Seconds::new(1.0))) < with(None));
 }

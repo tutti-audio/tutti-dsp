@@ -70,7 +70,7 @@ fn a_string_plucked_through_the_comb_lacks_the_harmonics_k_over_beta() {
     let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::new(rate).unwrap());
     s.retarget(&KarplusStrongControls {
         frequency: Hz::new(f0),
-        decay: Seconds::new(0.1),
+        decay: Some(Seconds::new(0.1)),
         ..KarplusStrongControls::DEFAULT
     });
     let mut y = impulse(24_000);

@@ -12,7 +12,7 @@ fn a_string_is_bowed_retuned_and_reset_without_allocating() {
         for round in 0..200 {
             let controls = BowedControls {
                 frequency: Hz::new(if round % 2 == 0 { 110.0 } else { 5_000.0 }),
-                decay: Seconds::new(1.0),
+                decay: Some(Seconds::new(1.0)),
                 bow: Normalized::new(0.1 + 0.004 * f64::from(round)).unwrap(),
                 pickup: Normalized::new(0.9 - 0.004 * f64::from(round)).unwrap(),
                 capture: CaptureVelocity::new(0.5).unwrap(),

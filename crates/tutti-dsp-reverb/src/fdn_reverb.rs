@@ -14,7 +14,7 @@ use tutti_units::{
     Hz, Latency, Mix, ReadPosition, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
 
-use crate::absorption::{MAX_STEP, check_decay, decay_rate};
+use crate::absorption::{MAX_STEP, check_decay, decay_rate, decay_time};
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
 use crate::network::feedback_tail;
 use crate::{
@@ -765,7 +765,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
             .map_or(0.0, |a| a.peak_group_delay().get());
             let trip =
                 length(i) + excursion + self.loop_delay.get() + <f64 as Real>::ceil(delay) as usize;
-            let gain = loop_gain(Seconds::new(per_trip), Seconds::new(3.0 / rates[0]));
+            let gain = loop_gain(Seconds::new(per_trip), decay_time(rates[0]));
             (trip, gain.get())
         });
         feedback_tail(mixing, true, lines)

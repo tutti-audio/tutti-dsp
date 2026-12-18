@@ -67,6 +67,12 @@ pub(crate) fn check_decay(time: Option<Seconds>) -> Result<(), AbsorptionError> 
     }
 }
 
+/// The decay time of a rate in decades a second, `3 / rate`; `None` for a rate of zero, a loop that
+/// never decays.
+pub(crate) fn decay_time(rate: f64) -> Option<Seconds> {
+    (rate != 0.0).then(|| Seconds::new(3.0 / rate))
+}
+
 /// The longer of two decay times, where `None` (no limit) is longer than any time.
 pub(crate) fn longer(a: Option<Seconds>, b: Option<Seconds>) -> Option<Seconds> {
     match (a, b) {
@@ -207,8 +213,8 @@ impl Absorption {
     ) -> Self {
         let trip = Seconds::new(delay.get() as f64 / rate.get());
         // A rate of `d` decades a second is the decay time `3 / d`; a rate of zero (`None` in the
-        // public times) is the time infinity, which `loop_gain` takes as the longest gain.
-        let gain_at = |decades_a_second: f64| loop_gain(trip, Seconds::new(3.0 / decades_a_second));
+        // public times) is no decay time, which `loop_gain` takes as the longest gain.
+        let gain_at = |decades_a_second: f64| loop_gain(trip, decay_time(decades_a_second));
         let gain = gain_at(low);
         // `high` falls at least as fast as `low`, so the gain at Nyquist is at most the gain at DC and
         // `r` is in `[0, 1]`.

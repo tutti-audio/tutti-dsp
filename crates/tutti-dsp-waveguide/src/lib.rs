@@ -69,7 +69,7 @@
 //! let mut string = KarplusStrong::<f32>::new(LowestPitch::DEFAULT, rate);
 //! string.retarget(&KarplusStrongControls {
 //!     frequency: Hz::new(220.0),
-//!     decay: Seconds::new(2.0),
+//!     decay: Some(Seconds::new(2.0)),
 //!     ..KarplusStrongControls::DEFAULT
 //! });
 //! let mut block = vec![0.0f32; 4_800];

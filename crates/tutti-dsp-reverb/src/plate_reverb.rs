@@ -451,7 +451,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
     /// pass is the per-trip gain of a quarter of the loop.
     fn gain_for(&self, decay: f64) -> f64 {
         let quarter = Seconds::new(self.loop_frames as f64 / 4.0 / self.rate.get());
-        loop_gain(quarter, Seconds::new(decay)).get()
+        loop_gain(quarter, Some(Seconds::new(decay))).get()
     }
 
     /// The controls clamped to their ranges: the decay from 50 ms to [`MaxDecay`], the bandwidth from 10 Hz

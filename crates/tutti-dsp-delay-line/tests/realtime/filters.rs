@@ -59,7 +59,7 @@ fn every_realization_runs_without_allocating() {
         }
     });
     // The figures a node reads while it runs.
-    let _ = loop_gain(Seconds::new(0.01), Seconds::new(2.0));
+    let _ = loop_gain(Seconds::new(0.01), Some(Seconds::new(2.0)));
     let _ = echo_train(100, 0.5);
     assert!(sum.is_finite());
 }

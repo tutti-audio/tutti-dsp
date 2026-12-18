@@ -313,7 +313,7 @@ fn trip_frames(length: usize, stages: usize, g_low: f64, tone_pole: f64) -> f64 
 /// The loop gain that makes a trip of `trip` frames fall 60 dB in `decay` seconds, clamped to
 /// [`Feedback::MAX_STABLE`].
 fn trip_gain(trip: f64, decay: f64, rate: SampleRate) -> f64 {
-    loop_gain(Seconds::new(trip / rate.get()), Seconds::new(decay))
+    loop_gain(Seconds::new(trip / rate.get()), Some(Seconds::new(decay)))
         .get()
         .min(Feedback::MAX_STABLE.get())
 }
