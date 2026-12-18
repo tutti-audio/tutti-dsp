@@ -1,14 +1,3 @@
-//! The key of a chroma by correlation with key profiles (the Krumhansl-Schmuckler method).
-//!
-//! The mean chroma of a piece is correlated (Pearson) with a major and a minor key profile
-//! rotated to each of the twelve tonics: 24 correlations, the highest of which names the key.
-//! Pearson correlation ignores the level and the offset of the chroma, so loudness and a noise
-//! floor do not move the result. It is undefined for a chroma with no spread, which is why
-//! silence and a flat chroma are an error and not an arbitrary key.
-//!
-//! The profiles are probe-tone ratings, one value per pitch class from the tonic, so the profile
-//! of a key is the rating of the tonic, the semitone above it, and so on up the octave.
-
 use tutti_music::{Key, Mode, PitchClass};
 use tutti_spectrum::{GridView, PitchClass as Class, Spectrum, SpectrumMut};
 use tutti_units::{Bipolar, Normalized, Real};
@@ -39,6 +28,9 @@ const TEMPERLEY_MAJOR: [f64; 12] = [5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0,
 const TEMPERLEY_MINOR: [f64; 12] = [5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0];
 
 /// The ratings a chroma is correlated with.
+///
+/// The profiles are probe-tone ratings, one value per pitch class from the tonic, so the profile of
+/// a key is the rating of the tonic, the semitone above it, and so on up the octave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -111,7 +103,14 @@ fn key_at(index: usize) -> Key {
 }
 
 /// The key of a chroma, usually the mean of a chromagram ([`mean_chroma`]): the best of the 24
-/// keys by Pearson correlation with `profile`, with the runner-up and a confidence.
+/// keys by Pearson correlation with `profile`, with the runner-up and a confidence (the
+/// Krumhansl-Schmuckler method).
+///
+/// The mean chroma of a piece is correlated (Pearson) with a major and a minor key profile rotated
+/// to each of the twelve tonics: 24 correlations, the highest of which names the key. Pearson
+/// correlation ignores the level and the offset of the chroma, so loudness and a noise floor do not
+/// move the result. It is undefined for a chroma with no spread, which is why silence and a flat
+/// chroma are an error and not an arbitrary key.
 ///
 /// The correlation is read at `f64` whatever the float, and a tie goes to major before minor,
 /// then to the lower tonic. It allocates nothing.

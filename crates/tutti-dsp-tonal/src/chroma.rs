@@ -1,37 +1,3 @@
-//! Chroma: the energy of a magnitude spectrum folded into the twelve pitch classes.
-//!
-//! This follows the harmonic pitch class profile of E. Gomez and P. Herrera, "Estimating the
-//! tonality of polyphonic audio files: cognitive versus machine learning modelling strategies",
-//! *ISMIR* 2004, Sec. 3: the magnitudes of the spectral peaks within a frequency band are summed
-//! into the twelve pitch classes, a tuning is taken into account, and the vector is normalized in
-//! each frame. The rest of this description is this crate's own choice, not the paper's: the
-//! pitch class of a peak is not weighted over neighbouring classes, the peak positions and the
-//! subharmonic votes below are this crate's. The local maxima of the magnitude spectrum inside a band are placed to a fraction of a bin by parabolic
-//! interpolation of the log magnitude, and each peak's energy (its squared amplitude) is added to
-//! the pitch class of its frequency and of its subharmonics `f/2 .. f/n`, each weighted by the
-//! decay to the power of its order less one. A peak thereby also votes for the notes it may be a
-//! partial of. A subharmonic below the band's lower edge is not a candidate fundamental and does
-//! not vote.
-//!
-//! A frame is divided by its largest column, so each column reads `0..=1` with a maximum of
-//! exactly 1. A frame whose strongest in-band peak is under the [`silence`](ChromaConfig::silence)
-//! floor, or that holds a NaN or an infinity, has no pitch and reads all zero, never NaN. Within
-//! a frame, a peak under [`peak_floor`](ChromaConfig::peak_floor) of the strongest is ignored,
-//! which keeps window sidelobes out of the profile.
-//!
-//! # Tuning
-//!
-//! A peak `f` is `s = 12 log2(f / 440)` semitones from A4; its distance from the nearest
-//! equal-tempered pitch is `s - round(s)`. The tuning is the energy-weighted circular mean of
-//! that distance (a full turn per semitone), in [`Cents`] within `-50..=50`: a recording that
-//! sits 30 cents sharp reads +30, and folding subtracts it, so its notes land on their own
-//! classes. A [`TuningEstimate`] accumulates it over frames. A peak is folded to the nearest
-//! class: a signal tuned near a quarter tone is ambiguous, whatever the estimate.
-//!
-//! The partials of a harmonic tone are not all on the grid: the third sits 2 cents sharp of an
-//! equal-tempered fifth, the fifth 14 cents flat of a major third, so the estimate of a tone rich
-//! in partials is a few cents off, which only matters near the quarter-tone ambiguity.
-
 use tutti_dsp_analysis::{local_maxima, parabolic_peak};
 use tutti_music::Note;
 use tutti_spectrum::{Bin, ColumnCount, GridError, PitchClass, Spectrum, SpectrumMut};
@@ -140,6 +106,17 @@ pub enum ChromaError {
 ///
 /// A frame with a NaN or an infinity resets the estimate, and the next frame starts it again. The
 /// default is an estimate with no evidence: it reads 0 cents.
+///
+/// A peak `f` is `s = 12 log2(f / 440)` semitones from A4; its distance from the nearest
+/// equal-tempered pitch is `s - round(s)`. The tuning is the energy-weighted circular mean of
+/// that distance (a full turn per semitone), in [`Cents`] within `-50..=50`: a recording that
+/// sits 30 cents sharp reads +30, and folding subtracts it, so its notes land on their own
+/// classes. A `TuningEstimate` accumulates it over frames. A peak is folded to the nearest
+/// class: a signal tuned near a quarter tone is ambiguous, whatever the estimate.
+///
+/// The partials of a harmonic tone are not all on the grid: the third sits 2 cents sharp of an
+/// equal-tempered fifth, the fifth 14 cents flat of a major third, so the estimate of a tone rich
+/// in partials is a few cents off, which only matters near the quarter-tone ambiguity.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TuningEstimate {
     cos: f64,
@@ -195,6 +172,28 @@ enum Scan {
 
 /// Folds one magnitude spectrum into the twelve pitch classes: the [`ChromaConfig`] checked
 /// against the spectrum's width and the width of a bin, once.
+///
+/// The chroma is the energy of a magnitude spectrum folded into the twelve pitch classes. This
+/// follows the harmonic pitch class profile of E. Gomez and P. Herrera, "Estimating the
+/// tonality of polyphonic audio files: cognitive versus machine learning modelling strategies",
+/// *ISMIR* 2004, Sec. 3: the magnitudes of the spectral peaks within a frequency band are summed
+/// into the twelve pitch classes, a tuning is taken into account, and the vector is normalized in
+/// each frame. The rest of this description is this crate's own choice, not the paper's: the
+/// pitch class of a peak is not weighted over neighbouring classes, the peak positions and the
+/// subharmonic votes below are this crate's. The local maxima of the magnitude spectrum inside a
+/// band are placed to a fraction of a bin by parabolic
+/// interpolation of the log magnitude, and each peak's energy (its squared amplitude) is added to
+/// the pitch class of its frequency and of its subharmonics `f/2 .. f/n`, each weighted by the
+/// decay to the power of its order less one. A peak thereby also votes for the notes it may be a
+/// partial of. A subharmonic below the band's lower edge is not a candidate fundamental and does
+/// not vote.
+///
+/// A frame is divided by its largest column, so each column reads `0..=1` with a maximum of
+/// exactly 1. A frame whose strongest in-band peak is under the [`silence`](ChromaConfig::silence)
+/// floor, or that holds a NaN or an infinity, has no pitch and reads all zero, never NaN. Within
+/// a frame, a peak under [`peak_floor`](ChromaConfig::peak_floor) of the strongest is ignored,
+/// which keeps window sidelobes out of the profile. The tuning a peak is folded by is that of a
+/// [`TuningEstimate`].
 ///
 /// It owns no buffer: [`fold`](Self::fold) and [`observe`](Self::observe) read a frame and write
 /// into the caller's, so they allocate nothing and run on the audio thread.

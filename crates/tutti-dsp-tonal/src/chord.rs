@@ -1,36 +1,3 @@
-//! Chord recognition: the chord of each frame of a chromagram, from a table of chord shapes.
-//!
-//! A frame is read in two steps.
-//!
-//! 1. **Templates.** A [`ChordTemplates`] table holds chord shapes as sets of pitch classes above
-//!    a root (a [`PitchClassSet`], as in [`tutti_music::Chord::intervals`]). Each shape on each of
-//!    the twelve roots is a binary template, and its score is the cosine similarity of the
-//!    frame's chroma with it. Matching a pitch class profile numerically against chord shapes to
-//!    find the root and the chord type is the approach of Fujishima, "Realtime chord recognition
-//!    of musical sound: a system using Common Lisp Music", *ICMC* 1999 (its abstract); the
-//!    cosine score is this crate's choice. The table is data: [`ChordTemplates::triads`] holds
-//!    the major and minor triads, and a seventh or suspended chord is one more row, not another
-//!    algorithm.
-//! 2. **No chord.** A fixed score stands for "no chord" in a frame that has pitch, and 1 in a
-//!    frame that has none. A frame must therefore match a template better than that score to read
-//!    as a chord. With the triads and 0.85, a single pitch class, which every triad containing
-//!    it matches at `1/sqrt(3) = 0.577`, and a bare fifth or third, which the triads that contain
-//!    it match at `sqrt(2/3) = 0.816`, are under it: they have no root or mode to name. A triad
-//!    with a third at 0.15 of its root and fifth still reads, at 0.87.
-//!
-//! The states (every template on every root, and "no chord") are then smoothed by a Viterbi
-//! search (Mauch and Dixon, "Simultaneous estimation of chords and musical context from
-//! audio", *IEEE Transactions on Audio, Speech, and Language Processing* 18(6), 2010, infer their
-//! chord sequences by Viterbi over a far richer network, Sec. IV; the model here is this crate's
-//! own): an emission of `sharpness * score` per frame, a probability
-//! [`self_transition`](ChordConfig::self_transition) of staying in a state and the rest shared
-//! evenly among the others. A short flicker costs two switches and a short chord pays for them,
-//! so the prior sets how many frames a chord must last, which depends on the hop.
-//!
-//! No floor is taken off the chroma first: a chord standing over a diffuse floor reads lower,
-//! by the share of the frame's norm the floor holds, and the "no chord" score is the bar it has
-//! to clear.
-
 use alloc::vec::Vec;
 
 use tutti_dsp_analysis::{StickyTransition, ViterbiError, viterbi};
@@ -85,6 +52,25 @@ pub enum ChordError {
 }
 
 /// A table of chord shapes and the score of "no chord": the templates a chroma is matched with.
+///
+/// Chord recognition reads the chord of each frame of a chromagram from the table, in two steps
+/// ([`decode_chords`] then smooths the frames).
+///
+/// 1. **Templates.** A [`ChordTemplates`] table holds chord shapes as sets of pitch classes above
+///    a root (a [`PitchClassSet`], as in [`tutti_music::Chord::intervals`]). Each shape on each of
+///    the twelve roots is a binary template, and its score is the cosine similarity of the
+///    frame's chroma with it. Matching a pitch class profile numerically against chord shapes to
+///    find the root and the chord type is the approach of Fujishima, "Realtime chord recognition
+///    of musical sound: a system using Common Lisp Music", *ICMC* 1999 (its abstract); the
+///    cosine score is this crate's choice. The table is data: [`ChordTemplates::triads`] holds
+///    the major and minor triads, and a seventh or suspended chord is one more row, not another
+///    algorithm.
+/// 2. **No chord.** A fixed score stands for "no chord" in a frame that has pitch, and 1 in a
+///    frame that has none. A frame must therefore match a template better than that score to read
+///    as a chord. With the triads and 0.85, a single pitch class, which every triad containing
+///    it matches at `1/sqrt(3) = 0.577`, and a bare fifth or third, which the triads that contain
+///    it match at `sqrt(2/3) = 0.816`, are under it: they have no root or mode to name. A triad
+///    with a third at 0.15 of its root and fifth still reads, at 0.87.
 ///
 /// The states are numbered shape by shape: state `12 * shape + root` is the shape on root `root`
 /// (a [`PitchClass`] counted from C), and the last state is "no chord".
@@ -295,6 +281,19 @@ impl Default for ChordConfig {
 
 /// The chord of each frame of `chromagram`, smoothed by a Viterbi search: one entry per frame,
 /// `None` where the best reading is "no chord".
+///
+/// The states (every template of the [`ChordTemplates`] on every root, and "no chord") are smoothed
+/// by a Viterbi search (Mauch and Dixon, "Simultaneous estimation of chords and musical context from
+/// audio", *IEEE Transactions on Audio, Speech, and Language Processing* 18(6), 2010, infer their
+/// chord sequences by Viterbi over a far richer network, Sec. IV; the model here is this crate's
+/// own): an emission of `sharpness * score` per frame, a probability
+/// [`self_transition`](ChordConfig::self_transition) of staying in a state and the rest shared
+/// evenly among the others. A short flicker costs two switches and a short chord pays for them,
+/// so the prior sets how many frames a chord must last, which depends on the hop.
+///
+/// No floor is taken off the chroma first: a chord standing over a diffuse floor reads lower,
+/// by the share of the frame's norm the floor holds, and the "no chord" score is the bar it has
+/// to clear.
 ///
 /// The search is `O(frames * states)`: with an even switch probability the best way into a state
 /// is a stay or a switch from the best other state ([`StickyTransition`]), and the back pointers
