@@ -59,6 +59,38 @@
 //! # Features
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the sweep and phaser controls, the sweep range and the two layouts. It enables no `std`.
+//!
+//! # Examples
+//!
+//! A stereo flanger over a block; its wet signal starts silent:
+//!
+//! ```
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_delay_line::DelayTime;
+//! use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+//! use tutti_units::{Phase, SampleRate, Samples, Seconds};
+//!
+//! // A stereo flanger, the channels half a cycle apart.
+//! let layout = ModulatedDelayLayout::new(
+//!     ChannelCount::STEREO,
+//!     SampleRate::HZ_48000,
+//!     DelayTime::new(Seconds::new(0.02)).unwrap(),
+//!     Samples::new(240),
+//! )
+//! .with_spread(Phase::new(0.5).unwrap());
+//! let mut flanger = ModulatedDelay::<f32>::new(&layout, &Sweep::FLANGER);
+//!
+//! let input = [0.25f32; 2 * 64];
+//! let mut output = [0.0f32; 2 * 64];
+//! let mut block = Block::new(
+//!     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+//!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+//! )
+//! .unwrap();
+//! flanger.process(&mut block).unwrap();
+//! // The wet signal starts silent: it is the input delayed by about a millisecond.
+//! assert_eq!(output[0], 0.0);
+//! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

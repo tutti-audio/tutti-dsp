@@ -70,6 +70,29 @@
 //! # Features
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the controls and curves of the compressor, gate, limiter, leveller and the other processors, the multiband and dynamic equalizer designs, the K-weighting and the channel weights. It enables no `std`.
+//!
+//! # Examples
+//!
+//! A compressor takes a signal 20 dB over its threshold down by 15 dB:
+//!
+//! ```
+//! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals, GAIN_RAMP};
+//! use tutti_units::{CompressionRatio, Db, SampleRate};
+//!
+//! let rate = SampleRate::HZ_48000;
+//! let curve = CompressorCurve::new(Db::new(-20.0), CompressionRatio::new(4.0), Db::new(0.0)).unwrap();
+//! let mut compressor =
+//!     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
+//!
+//! let input = [1.0f32; 64]; // 20 dB over the threshold
+//! let mut output = [0.0f32; 64];
+//! let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+//! // A compressor on its own signal listens to its input.
+//! compressor.process(DynamicsSignals::default(), block.input(), &mut block).unwrap();
+//! // 4:1 over -20 dB takes 20 dB over to 5 dB over: a reduction of 15 dB.
+//! assert!((output[0] - 10f32.powf(-15.0 / 20.0)).abs() < 1e-5);
+//! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]
