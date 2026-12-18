@@ -1,13 +1,13 @@
-//! The per-sample cost of the strings: one block of 512 frames at `f32` and `f64`, a
+//! The per-sample cost of the strings and the clarinet: one block of 512 frames at `f32` and `f64`, a
 //! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst, a
-//! bowed string at a steady bow.
+//! bowed string at a steady bow and a clarinet at a steady blow.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_dsp_waveguide::{
-    BowedControls, BowedString, KarplusStrong, KarplusStrongControls, LowestPitch,
-    WaveguideControls, WaveguideString,
+    BowedControls, BowedString, Clarinet, ClarinetControls, KarplusStrong, KarplusStrongControls,
+    LowestPitch, WaveguideControls, WaveguideString,
 };
 use tutti_units::{Normalized, Real, SampleRate};
 
@@ -48,6 +48,17 @@ fn bench_strings<F: Real>(c: &mut Criterion, name: &str) {
             let mut sum = F::ZERO;
             for _ in 0..FRAMES {
                 sum += bowed.tick(black_box(F::from_design(0.2)), force);
+            }
+            sum
+        });
+    });
+    let mut clarinet = Clarinet::<F>::new(LowestPitch::DEFAULT, rate);
+    clarinet.retarget(&ClarinetControls::DEFAULT);
+    group.bench_function("clarinet", |b| {
+        b.iter(|| {
+            let mut sum = F::ZERO;
+            for _ in 0..FRAMES {
+                sum += clarinet.tick(black_box(F::from_design(0.7)));
             }
             sum
         });

@@ -8,6 +8,7 @@ use assert_no_alloc::AllocDisabler;
 static ALLOC: AllocDisabler = AllocDisabler;
 
 mod bowed_string;
+mod clarinet;
 mod karplus_strong;
 mod pick;
 mod waveguide_string;

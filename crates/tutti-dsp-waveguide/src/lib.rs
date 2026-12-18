@@ -1,5 +1,5 @@
-//! String models: the Karplus-Strong plucked string, a two-wave digital waveguide string,
-//! a bowed string, tuned to a given pitch.
+//! String and wind models: the Karplus-Strong plucked string, a two-wave digital waveguide string,
+//! a bowed string and a clarinet, tuned to a given pitch.
 //!
 //! Based on Julius O. Smith, *Physical Audio Signal Processing* ("Digital Waveguide Models"),
 //! cited as *PASP* and found at <https://ccrma.stanford.edu/~jos/pasp/>, and on Jaffe and Smith,
@@ -15,8 +15,10 @@
 //!   and read at a position along it.
 //! - [`BowedString`] is the waveguide string with a bow: a nonlinear friction junction ([`BowTable`])
 //!   at the bow point, driven by the bow's velocity and force (PASP, "Bowed Strings").
-//!   PASP gives the bow table only as a figure, so [`BowTable`] documents the closed form this
-//!   crate uses.
+//! - [`Clarinet`] is a cylindrical bore as one delay loop with an inverting low-pass reflection at
+//!   the open end and a single reed ([`ReedTable`]) at the mouthpiece, driven by the mouth
+//!   pressure (PASP, "Single-Reed Instruments"). PASP gives its reed table in closed form; its
+//!   bow table only as a figure, so [`BowTable`] documents the closed form this crate uses.
 //! - [`LowestPitch`] sizes the lines of all of them, and [`StringTuning`] is how a loop of one period is
 //!   split into whole frames of delay and a first-order all-pass.
 //!
@@ -25,7 +27,10 @@
 //! `fs / f0` to the precision of the tuning: the whole delay, the phase delay of the loss filter
 //! at the fundamental and the phase delay of the all-pass add up to it. A pitch is clamped between
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
-//! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]).
+//! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
+//! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
+//! fundamental) and its highest pitch is `fs / 6`; a blown instrument has no `tail`, which the
+//! blow's loudness changes.
 //!
 //! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
 //! gone silent; a `tail` here may be longer than the true ring-out but never shorter, and
@@ -75,6 +80,7 @@
 extern crate alloc;
 
 mod bowed_string;
+mod clarinet;
 mod dynamics;
 mod glide;
 mod karplus_strong;
@@ -87,6 +93,7 @@ mod tuning;
 mod waveguide_string;
 
 pub use bowed_string::{BowTable, BowedControls, BowedString, CaptureVelocity};
+pub use clarinet::{Clarinet, ClarinetControls, ReedClosure, ReedSlope, ReedTable, ReflectionPole};
 pub use dynamics::DynamicsBandwidth;
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
 pub use pick::PickComb;

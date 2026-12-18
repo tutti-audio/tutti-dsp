@@ -112,11 +112,17 @@ impl StringTuning {
     /// that sit in the loop and an all-pass of delay `d` in `[1, 1 + step)`; `fixed` and `taken`
     /// are phase delays at the fundamental `2 pi / period`.
     pub(crate) fn design(period: f64, fixed: f64, step: usize, taken: f64) -> Self {
+        Self::design_at(period, TAU / period, fixed, step, taken)
+    }
+
+    /// As [`design`](Self::design) for a loop of `frames` of delay at the angular frequency `w`,
+    /// where the loop is `frames` long at `w` and not one period of it: a loop that inverts its
+    /// signal once per trip sounds at half the rate of a trip and has `w = pi / frames`.
+    pub(crate) fn design_at(frames: f64, w: f64, fixed: f64, step: usize, taken: f64) -> Self {
         let step_frames = step as f64;
-        let remaining = period - fixed - taken;
+        let remaining = frames - fixed - taken;
         let whole = step_frames * <f64 as Real>::floor((remaining - 1.0) / step_frames);
         let d = remaining - whole;
-        let w = TAU / period;
         let eta = <f64 as Real>::sin((1.0 - d) * w / 2.0) / <f64 as Real>::sin((1.0 + d) * w / 2.0);
         Self {
             // `whole` is at least 4 (Karplus-Strong) or 6 (waveguide), since `period` is at least

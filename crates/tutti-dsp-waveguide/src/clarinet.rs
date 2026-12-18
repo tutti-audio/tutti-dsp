@@ -1,0 +1,345 @@
+//! [`Clarinet`]: a cylindrical bore closed by a single reed, as a delay loop with a reed table.
+
+use core::num::NonZeroUsize;
+
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode};
+use tutti_dsp_section::{FirstOrder, FirstOrderState};
+use tutti_units::{AllPassCoefficient, Hz, ReadPosition, Real, SampleRate, Samples, Unit};
+
+use crate::tuning::{LowestPitch, StringTuning, period};
+
+/// The corner `hc` of a [`ReedTable`]: the smallest pressure difference at which the reed is shut,
+/// from -0.99 to 1.
+///
+/// ```
+/// use tutti_dsp_waveguide::ReedClosure;
+///
+/// assert_eq!(ReedClosure::new(0.2).map(ReedClosure::get), Some(0.2));
+/// assert_eq!(ReedClosure::new(-1.0), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = -0.99, max = 1.0, neutral = 0.0))]
+pub struct ReedClosure(f64);
+
+/// The slope `m` of a [`ReedTable`] below its corner: from 0 to 1000.
+///
+/// ```
+/// use tutti_dsp_waveguide::ReedSlope;
+///
+/// assert_eq!(ReedSlope::new(1.0).map(ReedSlope::get), Some(1.0));
+/// assert_eq!(ReedSlope::new(-1.0), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = 0.0, max = 1000.0, neutral = 1.0))]
+pub struct ReedSlope(f64);
+
+/// The pole `a` of the bore's reflection filter `H(z) = (1 + a) / (1 + a z^-1)`: from -0.99 (a dark
+/// bore that loses its upper harmonics) to 0 (a bore that loses nothing).
+///
+/// The filter has a gain of 1 at DC and falls with frequency, so a pole nearer -1 gives the bore a
+/// duller, shorter ring. PASP ("Clarinet Synthesis Implementation Details") uses `a = -0.642` in the
+/// SynthBuilder clarinet.
+///
+/// ```
+/// use tutti_dsp_waveguide::ReflectionPole;
+///
+/// assert_eq!(ReflectionPole::new(-0.642).map(ReflectionPole::get), Some(-0.642));
+/// assert_eq!(ReflectionPole::new(0.1), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[unit(range(min = -0.99, max = 0.0, neutral = -0.642))]
+pub struct ReflectionPole(f64);
+
+/// The reed table `rho(h)` of a clarinet: the reflection coefficient the reed gives the wave
+/// returning down the bore, as a function of `h = Pm / 2 - Pb+`, half the mouth pressure less the
+/// pressure wave arriving at the mouthpiece.
+///
+/// It is the piecewise-linear table of PASP ("Computational Methods", Fig. 9.42, "qualitatively
+/// chosen"):
+///
+/// ```text
+/// rho(h) = 1 - m (hc - h)       for h < hc  (and 0 where that is negative)
+/// rho(h) = 1                    for h >= hc
+/// ```
+///
+/// `hc` is the [`ReedClosure`] and `m` the [`ReedSlope`]. The page draws it with `m = 1 / (hc + 1)`,
+/// which [`from_closure`](Self::from_closure) takes: the table then falls to 0 at `h = -1`. The
+/// reed shuts for `h >= hc` and the mouthpiece reflects like a closed end; as it opens the
+/// reflection falls. The table lies in `[0, 1]`. A larger `hc` is a stiffer reed or a harder bite
+/// (the embouchure of the page: an offset in the table's address).
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_waveguide::{ReedClosure, ReedSlope, ReedTable};
+///
+/// let table = ReedTable::new(ReedClosure::new(0.5).unwrap(), ReedSlope::new(0.5).unwrap());
+/// assert_eq!(table.reflection(0.75f64), 1.0);
+/// assert_eq!(table.reflection(-0.5f64), 0.5);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReedTable {
+    closure: ReedClosure,
+    slope: ReedSlope,
+}
+
+impl ReedTable {
+    /// The table of the page's figure at the corner 0.5: `hc = 0.5`, `m = 2/3`.
+    pub const DEFAULT: Self = Self::new(
+        ReedClosure::new(0.5).unwrap(),
+        ReedSlope::new(1.0 / 1.5).unwrap(),
+    );
+
+    /// The table with the corner `closure` and the slope `slope` below it.
+    #[must_use]
+    pub const fn new(closure: ReedClosure, slope: ReedSlope) -> Self {
+        Self { closure, slope }
+    }
+
+    /// The table with the corner `closure` and the slope `1 / (closure + 1)` of the page's figure.
+    #[must_use]
+    pub fn from_closure(closure: ReedClosure) -> Self {
+        let slope = ReedSlope::new(1.0 / (closure.get() + 1.0)).unwrap_or(ReedSlope::NEUTRAL);
+        Self { closure, slope }
+    }
+
+    /// Returns the reflection coefficient at `h`.
+    #[inline]
+    #[must_use]
+    pub fn reflection<F: Real>(&self, h: F) -> F {
+        let hc = F::from_design(self.closure.get());
+        if h >= hc {
+            F::ONE
+        } else {
+            (F::ONE - F::from_design(self.slope.get()) * (hc - h)).max(F::ZERO)
+        }
+    }
+}
+
+impl Default for ReedTable {
+    /// The table of the page's figure at the corner 0.5: `hc = 0.5`, `m = 2/3`, which a steady
+    /// mouth pressure from about 0.5 to 1 sets sounding.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The controls of a [`Clarinet`], taken once per block: the pitch, the reed and the bore's loss.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClarinetControls {
+    /// The pitch: the loop's round trip is half a period, since the open end inverts the wave. A
+    /// pitch outside the bore's lowest and `fs / 6` moves to the nearest limit, and one that is not
+    /// finite and above zero is taken as the lowest.
+    pub frequency: Hz,
+    /// The reed table: the embouchure.
+    pub reed: ReedTable,
+    /// The pole of the bore's reflection filter.
+    pub reflection: ReflectionPole,
+}
+
+impl ClarinetControls {
+    /// A clarinet at 220 Hz with the default reed and the reflection pole of the page.
+    pub const DEFAULT: Self = Self {
+        frequency: Hz::new(220.0),
+        reed: ReedTable::DEFAULT,
+        reflection: ReflectionPole::NEUTRAL,
+    };
+}
+
+impl Default for ClarinetControls {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The phase delay, in frames, of the reflection filter `(1 + a) / (1 + a z^-1)` at the angular
+/// frequency `w` in `(0, pi)`: `atan2(-a sin w, 1 + a cos w) / w`.
+pub(crate) fn pole_phase_delay(a: f64, w: f64) -> f64 {
+    <f64 as Real>::atan2(-a * <f64 as Real>::sin(w), 1.0 + a * <f64 as Real>::cos(w)) / w
+}
+
+/// The gain of the reflection filter at `w`: `(1 + a) / sqrt(1 + 2 a cos w + a^2)`.
+pub(crate) fn pole_gain(a: f64, w: f64) -> f64 {
+    (1.0 + a) / <f64 as Real>::sqrt(1.0 + 2.0 * a * <f64 as Real>::cos(w) + a * a)
+}
+
+/// A clarinet over the float `F`: a cylindrical bore with a single reed (Julius O. Smith, *Physical
+/// Audio Signal Processing*, "Single-Reed Instruments").
+///
+/// The bore is one delay line (the page's two lines, commuted into one) of the loop's trip down and
+/// back, a first-order all-pass for the fraction of a frame of the tuning ([`StringTuning`]) and
+/// the reflection filter `(1 + a) / (1 + a z^-1)` of the open end, which also inverts the wave.
+/// The wave `Pb-` the reed sends into the bore returns as `Pb+ = -Hr Pb-` after `D` frames, and at
+/// the mouthpiece the reed table gives
+///
+/// ```text
+/// h   = Pm / 2 - Pb+
+/// Pb- = Pm / 2 - rho(h) h
+/// ```
+///
+/// (PASP, "Computational Methods"). The table of [`ReedTable`] lies in `[0, 1]`, so the reed
+/// is passive: `Pb-` is a blend of `Pb+` and `Pm / 2` with weights `rho` and `1 - rho`. The
+/// reflection filter and the all-pass never gain in energy, so the mouth is the bore's one source.
+/// The output is the pressure at the open end, the wave arriving there plus the one it reflects: the
+/// complement of the reflection filter, `1 - Hr`, a highpass, as the page's transmission filter is.
+///
+/// The loop inverts, so the trip is half a period: the bore of `D` frames sounds `fs / (2 D)` and
+/// only the odd harmonics resonate (a bore closed at the reed and open at the end). `D` is the whole
+/// delay, the delay of the all-pass and the phase delay of the reflection filter, all at the
+/// fundamental. The mouth pressure is in the units of the table, whose useful range of
+/// `h = Pm / 2 - Pb+` is `[-1, 1]`.
+///
+/// A blown clarinet has no `tail`: how long the bore rings after the blow stops depends on how loud
+/// it was, since the reed reflects all of a loud ring (it shuts) and less of a quiet one.
+///
+/// A NaN or an infinity in the pressure enters the bore and is carried round it until
+/// [`process`](Self::process) resets it after the block that wrote it; a caller of
+/// [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block. Only
+/// [`new`](Self::new) allocates.
+///
+/// # Examples
+///
+/// A clarinet at 220 Hz blown at a steady pressure:
+///
+/// ```
+/// use tutti_dsp_waveguide::{Clarinet, ClarinetControls, LowestPitch};
+/// use tutti_units::SampleRate;
+///
+/// let mut clarinet = Clarinet::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+/// clarinet.retarget(&ClarinetControls::DEFAULT);
+/// let mut block = vec![0.7f32; 4_800];
+/// clarinet.process(&mut block);
+/// assert!(block.iter().all(|y| y.is_finite()) && block[4_000..].iter().any(|&y| y != 0.0));
+/// ```
+#[derive(Clone, Debug)]
+pub struct Clarinet<F> {
+    rate: SampleRate,
+    lowest: LowestPitch,
+    line: DelayLine<F>,
+    allpass: AllPassFilter<F>,
+    reflect: FirstOrder<F>,
+    reflect_state: FirstOrderState<F>,
+    tuning: StringTuning,
+    tap: ReadPosition,
+    /// The loop's trip in frames at the fundamental, half the period.
+    trip: f64,
+    reed: ReedTable,
+    /// The bore's gain per trip at the fundamental, `|Hr|`.
+    trip_gain: f64,
+}
+
+impl<F: Real> Clarinet<F> {
+    /// Creates a silent clarinet at [`ClarinetControls::DEFAULT`] whose pitch goes down to `lowest`
+    /// at `rate`. Allocates the bore, a line of half the loop of the lowest pitch, so call it when
+    /// setting up and not from a real-time audio callback.
+    #[must_use]
+    pub fn new(lowest: LowestPitch, rate: SampleRate) -> Self {
+        let longest = lowest.longest_period(rate).get();
+        // `longest` is at most `MAX_CAPACITY`, so the cast cannot wrap.
+        // The trip is half the period; the whole delay is under it, and two frames cover the all-pass.
+        let capacity = <f64 as Real>::ceil(longest / 2.0) as usize + 2;
+        let mut clarinet = Self {
+            rate,
+            lowest,
+            line: DelayLine::new(Samples::new(capacity)),
+            allpass: AllPassFilter::new(
+                AllPassForm::Lattice,
+                NonZeroUsize::MIN,
+                AllPassCoefficient::NEUTRAL,
+            ),
+            reflect: FirstOrder::IDENTITY,
+            reflect_state: FirstOrderState::default(),
+            tuning: StringTuning::design_at(3.0, core::f64::consts::PI / 3.0, 0.0, 1, 0.0),
+            tap: ReadPosition::from_samples(Samples::new(1)),
+            trip: 3.0,
+            reed: ReedTable::default(),
+            trip_gain: 0.0,
+        };
+        clarinet.retarget(&ClarinetControls::DEFAULT);
+        clarinet
+    }
+
+    /// Returns the loop's split at the controls last taken: the whole delay of the bore and the
+    /// all-pass. The reflection filter's delay is the rest of the trip.
+    #[must_use]
+    pub fn tuning(&self) -> StringTuning {
+        self.tuning
+    }
+
+    /// Returns the bore's gain per trip at the fundamental, the magnitude of the reflection filter
+    /// there: the fraction of the fundamental that comes back each trip when the reed is shut.
+    #[must_use]
+    pub fn trip_gain(&self) -> f64 {
+        self.trip_gain
+    }
+
+    /// Takes `controls` at once; the bore's contents are kept, so a retune that moves the pitch by
+    /// more than a fraction of a semitone is not click-free.
+    pub fn retarget(&mut self, controls: &ClarinetControls) {
+        let a = controls.reflection.get();
+        let period = period(controls.frequency, self.lowest, self.rate, 1);
+        let w = core::f64::consts::TAU / period;
+        self.trip = period / 2.0;
+        self.tuning = StringTuning::design_at(self.trip, w, pole_phase_delay(a, w), 1, 0.0);
+        self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
+        self.allpass.retarget(self.tuning.coefficient());
+        self.reflect = FirstOrder {
+            b0: F::from_design(1.0 + a),
+            b1: F::ZERO,
+            a1: F::from_design(a),
+        };
+        self.reed = controls.reed;
+        self.trip_gain = pole_gain(a, w);
+    }
+
+    /// Silences the bore. The tuning, the reed and the reflection are kept.
+    pub fn reset(&mut self) {
+        self.line.reset();
+        self.allpass.reset();
+        self.reflect_state = FirstOrderState::default();
+    }
+
+    /// Returns whether the bore holds only finite frames; asked at the end of a block, a `false` is
+    /// answered by [`reset`](Self::reset).
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.line.is_finite()
+    }
+
+    /// Runs the wave back from the open end: returns the wave `a` that arrives there and the wave
+    /// `Pb+` that comes back to the reed.
+    #[inline]
+    fn arrive(&mut self) -> (F, F) {
+        let a = self
+            .allpass
+            .tick(self.line.loop_tap(self.tap, InterpolationMode::Nearest));
+        let back = -self.reflect.tick(&mut self.reflect_state, a);
+        (a, back)
+    }
+
+    /// Processes one frame: `pressure` is the mouth pressure, and the return value is the pressure
+    /// at the open end.
+    #[inline]
+    pub fn tick(&mut self, pressure: F) -> F {
+        let (arriving, back) = self.arrive();
+        let half = pressure * F::lit(0.5);
+        let h = half - back;
+        self.line.push(half - self.reed.reflection(h) * h);
+        arriving + back
+    }
+
+    /// Runs the mouth pressures in `block` through the clarinet in place, and resets it if a NaN or
+    /// an infinity reached the bore: the block that wrote it is passed on, and the next one starts
+    /// from silence.
+    pub fn process(&mut self, block: &mut [F]) {
+        for p in &mut *block {
+            *p = self.tick(*p);
+        }
+        if !self.is_finite() {
+            self.reset();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
