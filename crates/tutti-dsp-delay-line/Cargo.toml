@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the delay controls, the layout and its routing and times, and the
+# range-checked values and vocabularies they hold. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-music/serde", "tutti-buffers/serde"]
+
 [dependencies]
 # `Samples`, `ReadPosition`, `Seconds`, `Bpm`, `Feedback`, `Gain`, `Latency`, `Tail` and `Real`:
 # the arguments and answers of a delay and the float math it is generic over.
@@ -33,8 +38,12 @@ tutti-dsp-lti.workspace = true
 
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The wide signal, the seeded noise and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of a range-checked type (`DelayTime`).

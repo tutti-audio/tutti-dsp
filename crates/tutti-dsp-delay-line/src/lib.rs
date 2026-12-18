@@ -107,6 +107,8 @@ mod loop_line;
 mod notes;
 mod ring_out;
 mod routing;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod sync;
 #[cfg(test)]
 mod testing;

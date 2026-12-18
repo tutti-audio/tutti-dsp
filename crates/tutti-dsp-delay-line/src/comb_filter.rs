@@ -12,6 +12,7 @@ use crate::ring_out::echo_train;
 /// Which way a comb sums its delayed signal in (Julius O. Smith, *Physical Audio Signal
 /// Processing*, "Comb Filters").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum CombForm {
     /// The feedforward comb `y[n] = x[n] + g x[n - D]`, `H(z) = 1 + g z^-D`: a response `D`

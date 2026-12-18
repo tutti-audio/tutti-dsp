@@ -784,6 +784,7 @@ source = "git+https://github.com/tutti-audio/tutti-buffers?rev=d48a5403a4e13c122
 dependencies = [
  "bytemuck",
  "libm",
+ "serde",
  "thiserror",
  "tutti-units",
 ]
@@ -850,6 +851,8 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-fixtures",

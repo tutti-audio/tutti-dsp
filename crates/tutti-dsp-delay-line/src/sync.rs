@@ -6,6 +6,7 @@
 /// other source's at no more than [`DELAY_SLEW`](crate::DELAY_SLEW), and the lines keep what they
 /// hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum DelaySync {
     /// The time is the seconds of [`DelayControls::time`](crate::DelayControls::time) (and, for

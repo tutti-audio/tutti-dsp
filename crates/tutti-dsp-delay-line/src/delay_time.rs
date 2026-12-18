@@ -26,6 +26,7 @@ use crate::MAX_CAPACITY;
     what = "finite, above zero and at most 10 seconds",
     valid = |raw| raw.get().is_finite() && raw.get() > 0.0 && raw.get() <= DelayTime::CAP.get()
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct DelayTime(Seconds);
 
 impl DelayTime {

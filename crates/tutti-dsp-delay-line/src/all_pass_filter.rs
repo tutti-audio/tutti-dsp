@@ -10,6 +10,7 @@ use crate::ring_out::echo_train;
 
 /// Which output a Schroeder all-pass takes from its loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum AllPassForm {
     /// Schroeder's all-pass `H(z) = (z^-D - g) / (1 - g z^-D)`: unit magnitude at every

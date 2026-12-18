@@ -22,6 +22,7 @@ const HALF: ReadPosition = ReadPosition::new(1 << (ReadPosition::FRACTION_BITS -
 /// that is swept lands between frames, and how the gap is filled sets how clean a chorus sounds.
 /// At a whole delay every mode returns the same frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum InterpolationMode {
     /// The nearest whole frame (nearest-neighbour interpolation; a half rounds to the older

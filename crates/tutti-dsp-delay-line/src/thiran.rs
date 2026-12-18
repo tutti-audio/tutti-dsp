@@ -23,6 +23,7 @@ const MAX_ORDER: usize = 16;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 16))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ThiranOrder(u8);
 
 /// Why a [`ThiranAllPass`] refused a delay.

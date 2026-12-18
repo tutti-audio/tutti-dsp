@@ -37,7 +37,11 @@ use crate::{
 pub const DELAY_SLEW: f64 = 0.125;
 
 /// The settings a [`Delay`](crate::Delay) is told while it runs: time, feedback and cross-feedback.
+///
+/// With the `serde` feature the controls save as their four fields. Each field is checked when the
+/// controls are applied, so a read refuses only what a field's own type refuses.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DelayControls {
     /// Whether the times are the seconds below or the layout's notes at the tempo. A switch moves
     /// each channel's time to the other source's at no more than [`DELAY_SLEW`], and the lines keep
@@ -135,7 +139,17 @@ pub enum DelayLayoutError {
 ///     .unwrap();
 /// assert_eq!(layout.width(), ChannelCount::STEREO);
 /// ```
+///
+/// With the `serde` feature a layout saves as its six values and is read back through the builder:
+/// [`new`](Self::new), then [`with_routing`](Self::with_routing), [`with_times`](Self::with_times)
+/// and [`with_notes`](Self::with_notes), so a routing of another width, a time past the longest
+/// delay and a list of notes of the wrong length are refused with the builder's error.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "DelayLayoutForm", try_from = "DelayLayoutForm")
+)]
 pub struct DelayLayout {
     width: ChannelCount,
     max_delay: DelayTime,
@@ -285,6 +299,46 @@ impl DelayLayout {
             frames + self.interpolation.spread(),
             Feedback::MAX_STABLE.get(),
         ))
+    }
+}
+
+/// The saved form of [`DelayLayout`]: its six values.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "DelayLayout")]
+struct DelayLayoutForm {
+    width: ChannelCount,
+    max_delay: DelayTime,
+    interpolation: InterpolationMode,
+    routing: FeedbackRouting,
+    times: ChannelTimes,
+    notes: NoteTimes,
+}
+
+#[cfg(feature = "serde")]
+impl From<DelayLayout> for DelayLayoutForm {
+    fn from(layout: DelayLayout) -> Self {
+        Self {
+            width: layout.width,
+            max_delay: layout.max_delay,
+            interpolation: layout.interpolation,
+            routing: layout.routing,
+            times: layout.times,
+            notes: layout.notes,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<DelayLayoutForm> for DelayLayout {
+    type Error = DelayLayoutError;
+
+    fn try_from(form: DelayLayoutForm) -> Result<Self, DelayLayoutError> {
+        Self::new(form.width, form.max_delay)
+            .with_interpolation(form.interpolation)
+            .with_routing(form.routing)?
+            .with_times(form.times)?
+            .with_notes(form.notes)
     }
 }
 

@@ -20,7 +20,16 @@ use tutti_music::NoteDuration;
 /// assert_eq!(notes.notes().len(), 2);
 /// assert!(NoteTimes::linked(NoteDuration::QUARTER).is_linked());
 /// ```
+///
+/// With the `serde` feature the notes save as `Linked` with the note or as `Each` with the note of
+/// each channel, and are read back through [`TryFrom`], which refuses an empty list and more notes
+/// than there are channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "NoteTimesForm", try_from = "NoteTimesForm")
+)]
 pub struct NoteTimes(Notes);
 
 /// What [`NoteTimes`] holds: one note for every channel, or a note for each.
@@ -106,5 +115,36 @@ impl TryFrom<&[NoteDuration]> for NoteTimes {
             count: notes.len(),
             notes: all,
         }))
+    }
+}
+
+/// The saved form of [`NoteTimes`]: the notes as a list, not the fixed array.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "NoteTimes")]
+enum NoteTimesForm {
+    Linked(NoteDuration),
+    Each(alloc::vec::Vec<NoteDuration>),
+}
+
+#[cfg(feature = "serde")]
+impl From<NoteTimes> for NoteTimesForm {
+    fn from(notes: NoteTimes) -> Self {
+        match notes.0 {
+            Notes::Linked(note) => Self::Linked(note),
+            Notes::Each { .. } => Self::Each(notes.notes().to_vec()),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<NoteTimesForm> for NoteTimes {
+    type Error = NoteTimesError;
+
+    fn try_from(form: NoteTimesForm) -> Result<Self, NoteTimesError> {
+        match form {
+            NoteTimesForm::Linked(note) => Ok(Self::linked(note)),
+            NoteTimesForm::Each(notes) => Self::try_from(notes.as_slice()),
+        }
     }
 }

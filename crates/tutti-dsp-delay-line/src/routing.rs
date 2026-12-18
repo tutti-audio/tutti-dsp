@@ -23,7 +23,16 @@ use tutti_units::{Amplitude, Gain};
 /// assert_eq!(swap.weight(0, 0), Gain::SILENT);
 /// assert!(FeedbackRouting::none(ChannelCount::STEREO).is_none());
 /// ```
+///
+/// With the `serde` feature a routing saves as its width and its weights row by row, and is read
+/// back through the check of [`new`](Self::new): a matrix of the wrong size, a weight that is not
+/// finite and a row that sums past 1 (by more than the rounding of a normalized row) are refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "FeedbackRoutingForm", try_from = "FeedbackRoutingForm")
+)]
 pub struct FeedbackRouting {
     width: ChannelCount,
     weights: [[Gain; MAX_CHANNELS]; MAX_CHANNELS],
@@ -113,7 +122,7 @@ impl FeedbackRouting {
     /// [`FeedbackRoutingError::NotFinite`] for a weight that is NaN or infinite, and
     /// [`FeedbackRoutingError::Row`] for a row whose weights sum past 1 in magnitude.
     pub fn new(width: ChannelCount, matrix: &[Gain]) -> Result<Self, FeedbackRoutingError> {
-        Self::build(width, matrix, false)
+        Self::build(width, matrix, false, 1.0)
     }
 
     /// Like [`new`](Self::new), but a row that sums past 1 in magnitude is scaled down to 1 in place
@@ -124,13 +133,14 @@ impl FeedbackRouting {
     /// [`FeedbackRoutingError::Length`] and [`FeedbackRoutingError::NotFinite`], as for
     /// [`new`](Self::new).
     pub fn normalized(width: ChannelCount, matrix: &[Gain]) -> Result<Self, FeedbackRoutingError> {
-        Self::build(width, matrix, true)
+        Self::build(width, matrix, true, 1.0)
     }
 
     fn build(
         width: ChannelCount,
         matrix: &[Gain],
         normalize: bool,
+        limit: f64,
     ) -> Result<Self, FeedbackRoutingError> {
         let n = width.count();
         if matrix.len() != n * n {
@@ -150,13 +160,17 @@ impl FeedbackRouting {
         let mut routing = Self::none(width);
         for (to, row) in matrix.chunks(n.max(1)).enumerate() {
             let sum: f64 = row.iter().map(|w| w.magnitude().get()).sum();
-            if sum > 1.0 && !normalize {
+            if sum > limit && !normalize {
                 return Err(FeedbackRoutingError::Row {
                     row: to,
                     sum: Amplitude::new(sum).unwrap_or(Amplitude::MAX),
                 });
             }
-            let scale = if sum > 1.0 { 1.0 / sum } else { 1.0 };
+            let scale = if normalize && sum > 1.0 {
+                1.0 / sum
+            } else {
+                1.0
+            };
             for (from, &w) in row.iter().enumerate() {
                 routing.weights[to][from] = Gain::new(w.get() * scale);
             }
@@ -185,5 +199,44 @@ impl FeedbackRouting {
     #[must_use]
     pub fn is_none(&self) -> bool {
         self.weights.iter().flatten().all(|&w| w == Gain::SILENT)
+    }
+}
+
+/// How far past 1 a saved row may sum: the rounding of [`FeedbackRouting::normalized`], which scales
+/// a row to a sum that can land a few units in the last place above 1, and which a read must accept
+/// for a routing it wrote.
+#[cfg(feature = "serde")]
+const ROW_SLACK: f64 = 1e-12;
+
+/// The saved form of [`FeedbackRouting`]: the weights of the first `width` rows and columns.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "FeedbackRouting")]
+struct FeedbackRoutingForm {
+    width: ChannelCount,
+    weights: alloc::vec::Vec<Gain>,
+}
+
+#[cfg(feature = "serde")]
+impl From<FeedbackRouting> for FeedbackRoutingForm {
+    fn from(routing: FeedbackRouting) -> Self {
+        let n = routing.width.count();
+        let weights = (0..n)
+            .flat_map(|to| (0..n).map(move |from| (to, from)))
+            .map(|(to, from)| routing.weights[to][from])
+            .collect();
+        Self {
+            width: routing.width,
+            weights,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<FeedbackRoutingForm> for FeedbackRouting {
+    type Error = FeedbackRoutingError;
+
+    fn try_from(form: FeedbackRoutingForm) -> Result<Self, FeedbackRoutingError> {
+        Self::build(form.width, &form.weights, false, 1.0 + ROW_SLACK)
     }
 }

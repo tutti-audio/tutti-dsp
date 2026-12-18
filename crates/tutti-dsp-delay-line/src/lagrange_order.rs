@@ -19,6 +19,7 @@ use tutti_units::Unit;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 7))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct LagrangeOrder(u8);
 
 impl LagrangeOrder {
