@@ -60,7 +60,7 @@ impl Wiener {
         }
     }
 
-    /// The decision-directed weight.
+    /// The weight `alpha` of the decision-directed estimate (see [`Smoothing`]).
     #[must_use]
     pub const fn smoothing(&self) -> Smoothing {
         self.state.smoothing()

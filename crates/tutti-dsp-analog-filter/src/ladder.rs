@@ -111,7 +111,7 @@ impl<F: Real + Lerp> Ladder<F> {
     }
 
     /// Moves the coefficients to the target design at once, skipping the ramp. Call it after
-    /// building a ladder whose first design should be heard from the first frame.
+    /// building a ladder whose first design should apply from the first frame.
     pub fn jump_to_target(&mut self) {
         self.filter.jump_to_target();
     }

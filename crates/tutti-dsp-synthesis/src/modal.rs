@@ -334,7 +334,7 @@ impl<F: Float + Lerp> ModalBank<F> {
 
     /// How long the bank rings after its input stops, until the response is
     /// [`TAIL_FLOOR`] down, for the controls it is aimed at: the ring-out of the slowest mode,
-    /// with the floor lowered by the sum of the gains when that is over 1, so the figure errs long.
+    /// with the floor lowered by the sum of the gains when that is over 1, so the figure may be longer than the true ring-out, never shorter.
     #[must_use]
     pub fn tail(&self) -> Tail {
         let floor = if self.total_gain > 1.0 {

@@ -490,8 +490,8 @@ impl<F: Float + Lerp> SpringReverb<F> {
         self.ring(self.max_decay.get().get(), pole, 1.0)
     }
 
-    /// The frames the echoes ring at these controls, erring long, and not falling as a control
-    /// rises. The echoes of a loop of `trip` frames at gain `g` fall to the floor in `x = ln floor
+    /// The frames the echoes ring at these controls, which may be longer than the true
+    /// ring-out, never shorter, and not falling as a control rises. The echoes of a loop of `trip` frames at gain `g` fall to the floor in `x = ln floor
     /// / ln g` trips, each `trip + 2` frames with the frames a read spreads an echo over, so `(1 + x)
     /// (trip + 2)`. Here `g` follows the trip (it is the gain that makes the trip fall 60 dB in
     /// `decay`), so `x` is `decay fs / trip` and the figure is `decay fs + trip + 2 + 2 decay fs /

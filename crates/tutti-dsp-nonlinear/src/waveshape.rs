@@ -14,7 +14,7 @@ use crate::Curve;
 /// input and the previous one (first order) or the last two (second order). A higher order aliases
 /// less and delays and rings a little more. See Parker, Zavalishin and Le Bivic, "Reducing the
 /// aliasing of nonlinear waveshaping using continuous-time convolution", DAFx 2016; Zavalishin 6.13
-/// "Antialiasing of waveshaping" is the book's section on the aliasing of a waveshaper, and this
+/// "Antialiasing of waveshaping" is the section of Zavalishin, *The Art of VA Filter Design*, on the aliasing of a waveshaper, and this
 /// crate has not checked that it gives the antiderivative form.
 ///
 /// With `F1` the antiderivative of the curve `g` and `F2` that of `F1`, **first-order** ADAA

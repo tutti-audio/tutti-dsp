@@ -33,7 +33,9 @@
 //!
 //! A [`Sos`] holds each section in direct form and in state-variable form, and hands a filter the
 //! [`Series`](tutti_dsp_section::Series) it runs ([`Sos::second_order`], [`Sos::svf`]); it is an
-//! [`Lti`](tutti_dsp_lti::Lti), so its response, poles, norms and tail are asked of the design. A
+//! [`Lti`](tutti_dsp_lti::Lti), so its response, poles, norms and tail are asked of the design. The
+//! [`Tail`](tutti_units::Tail) is how long the filter keeps producing output after its input has
+//! gone silent; it may be longer than the true ring-out but never shorter. A
 //! cascade is not a type of its own: it is `Filter<Series<..>>` of `tutti-dsp-section`.
 //!
 //! The crate is `no_std`; a design allocates nothing.

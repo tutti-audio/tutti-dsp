@@ -35,7 +35,7 @@ let mut block = Block::new(
 )
 .unwrap();
 delay.process(DelaySignals::default(), &mut block).unwrap();
-// The impulse is heard 20 frames later, and each echo is half the last.
+// The impulse appears 20 frames later, and each echo is half the last.
 assert_eq!((output[20], output[40], output[60]), (1.0, 0.5, 0.25));
 ```
 

@@ -40,7 +40,7 @@ pub fn tail_at<S: Section>(design: &S) -> Tail {
 /// `n^(multiplicity - 1) radius^n`; `delays` is how many frames the numerator reaches back (1 for
 /// a first-order section, 2 for a second-order one) and is added to the result. One time
 /// constant of the pole (`1 / -ln radius`) is added too, because the response of a section peaks
-/// some frames in and not at the first one. The figure errs long.
+/// some frames in and not at the first one. The figure may be longer than the true ring-out, never shorter.
 ///
 /// A `radius` that is NaN or at least 1 gives [`Tail::Unbounded`]; a `radius` of 0 or less leaves
 /// only the `delays`.

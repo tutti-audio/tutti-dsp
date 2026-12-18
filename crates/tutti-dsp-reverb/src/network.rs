@@ -120,7 +120,7 @@ impl Fdn {
     ///
     /// Through the identity the lines are independent combs and the network falls as its slowest one does.
     /// Through a mixing matrix a mode is carried by every line in turn, so it falls at a rate between
-    /// the fastest line's and the slowest's; the slowest is the figure that errs long. For lines
+    /// the fastest line's and the slowest's; the slowest gives the longer figure, which is the one reported. For lines
     /// designed to one decay time ([`Absorption::from_rt60`]) they are one figure and it is exact.
     #[must_use]
     pub fn rt60(&self, rate: SampleRate) -> [Seconds; 2] {
@@ -143,8 +143,8 @@ impl Fdn {
         !self.lines.is_empty() && self.lines.iter().all(|l| l.absorption.is_lossless())
     }
 
-    /// The frames the network rings after its input stops, until it is [`TAIL_FLOOR`] down, erring
-    /// long. A loop of the identity is a set of combs, each an echo train; a mixing matrix falls at
+    /// The frames the network rings after its input stops, until it is [`TAIL_FLOOR`] down; it
+    /// may be longer than the true ring-out, never shorter. A loop of the identity is a set of combs, each an echo train; a mixing matrix falls at
     /// the slowest line's decay, from a peak that the input has built within the longest line.
     /// Each trip is as long as the line, its [excursion](Line::excursion), the network's
     /// [loop delay](Self::loop_delay), the two frames a read spreads an echo over and the
@@ -299,8 +299,8 @@ impl Network {
             })
     }
 
-    /// How long the network rings after its input stops, until it is [`TAIL_FLOOR`] down, erring
-    /// long: the tails of its stages, which run in series, added. [`Tail::Unbounded`] for a lossless
+    /// How long the network rings after its input stops, until it is [`TAIL_FLOOR`] down, which
+    /// may be longer than the true ring-out, never shorter: the tails of its stages, which run in series, added. [`Tail::Unbounded`] for a lossless
     /// loop.
     #[must_use]
     pub fn tail(&self) -> Tail {

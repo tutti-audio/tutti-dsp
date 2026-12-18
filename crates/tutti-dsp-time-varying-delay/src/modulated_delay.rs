@@ -11,7 +11,7 @@ use tutti_units::{Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail
 use crate::{ModulatedDelayLayout, Sweep};
 
 /// The frames an echo spreads over beyond its delay: the two taps of a linear read and the fourth of
-/// a cubic one, taken for every mode so that a tail errs long.
+/// a cubic one, taken for every mode so that a tail is never shorter than the true ring-out.
 const SPREAD: usize = 3;
 
 /// A delay line per channel, each read at `delay(t) = centre + depth * sin(2 pi (rate t + offset))`

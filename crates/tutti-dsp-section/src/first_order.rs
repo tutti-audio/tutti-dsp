@@ -16,7 +16,7 @@ use crate::tail::ring_out;
 /// this type. A design is solved in `f64` and narrowed to `F` once. The lowpass, the highpass,
 /// the allpass and the shelves are the bilinear transform of the analog prototype with its
 /// corner prewarped to the cutoff (after Zavalishin, *The Art of VA Filter Design*, sections 3.6 to
-/// 3.8), so the response passes through the book's figure at the cutoff exactly. The pole of a
+/// 3.8), so the response passes through the analog prototype's gain at the cutoff exactly. The pole of a
 /// design is `-a1` and is inside the unit circle for every design here, so every blend of two
 /// designs ([`Lerp`]) is stable as a frozen filter. A section whose coefficients move every few
 /// frames is not guaranteed stable in the direct form: a modulated filter uses

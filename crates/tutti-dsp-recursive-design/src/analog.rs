@@ -17,7 +17,7 @@ pub(crate) enum Poles {
     Pair(Complex64),
 }
 
-/// One stage of an analog lowpass prototype in zero-pole-gain form, normalized to the edge 1 rad/s
+/// One stage of an analog lowpass prototype in zero-pole-gain form, normalized to the cutoff 1 rad/s
 /// (Smith, *Introduction to Digital Filters*, "Recursive Digital Filter Design"): its poles, the
 /// frequency of its zero pair on the imaginary axis (`None` for zeros at infinity) and its gain at
 /// DC.

@@ -8,7 +8,7 @@ use crate::{
 
 /// The kind of low-pass or high-pass filter a [`CutDesign`] designs: a Butterworth, Linkwitz-Riley,
 /// Chebyshev or elliptic family, with its order and, where the family has them, its ripple and
-/// attenuation. "Alignment" is the books' name for the choice of a filter's response family. The
+/// attenuation. "Alignment" is the filter-design textbooks' name for the choice of a filter's response family. The
 /// value can be stored in a preset.
 ///
 /// The cutoff is `-3.01 dB` for a Butterworth filter, `-6.02 dB` for a Linkwitz-Riley one, the

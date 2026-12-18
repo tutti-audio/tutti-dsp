@@ -60,7 +60,8 @@
 //! The diode ladder, the Sallen-Key filter and the state-variable filter are [`Section`](tutti_dsp_section::Section)s:
 //! a [`Filter`](tutti_dsp_section::Filter) applies one to a block, carrying its coefficients from one
 //! design to the next on a ramp it owns, resets a channel a NaN or an infinity reached after the
-//! block, and reports the tail. A voice calls `tick` itself. A nonlinear model is solved by a fixed
+//! block, and reports the [`Tail`](tutti_units::Tail): how long the filter keeps producing output after
+//! its input has gone silent, which may be longer than the true ring-out but never shorter. A voice calls `tick` itself. A nonlinear model is solved by a fixed
 //! number of Newton steps, so the cost of a frame does not depend on the signal. A [`Ladder`]
 //! renders the same bits however the stream is cut into blocks, resets a channel whose state a NaN or an
 //! infinity has reached, and allocates nothing after it is built. An `f32` ladder ends in a

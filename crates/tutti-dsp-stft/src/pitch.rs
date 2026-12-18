@@ -87,7 +87,7 @@ impl PitchShift {
 /// whatever the shift and however the controls change between calls, so the input
 /// [`input_needed`](Self::input_needed) asks for never runs more than `lead` ahead of that
 /// integral. A source whose input arrives as the integral of `1 / stretch` over the output it has
-/// asked for (a node that is given `n` input frames and asks for `n * stretch` output frames, at
+/// asked for (a processor that is given `n` input frames and asks for `n * stretch` output frames, at
 /// unity stretch `n`) is never starved, at any shift, however either control moves.
 /// [`latency`](Self::latency) is the window and the lead: the delay of an impulse at no shift and
 /// no stretch.

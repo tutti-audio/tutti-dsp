@@ -39,12 +39,12 @@ impl BesselOrder {
     }
 }
 
-/// The frequency a [`Bessel`] filter's edge `1` is placed at.
+/// The frequency a [`Bessel`] filter's cutoff of `1` rad/s is placed at.
 ///
 /// The analog prototype is `H(s) = theta_n(0) / theta_n(s)` with `theta_n` the reverse Bessel
 /// polynomial, scaled in frequency: `Delay` leaves it as it is, so the group delay at DC is
-/// exactly 1 and the edge is the frequency `1 / delay`; `Magnitude3Db` scales it so that
-/// `|H(j)|^2 = 1/2`, the edge is the -3 dB point. The two differ by the factor of the -3 dB
+/// exactly 1 and the cutoff is the frequency `1 / delay`; `Magnitude3Db` scales it so that
+/// `|H(j)|^2 = 1/2`, the cutoff is the -3 dB point. The two differ by the factor of the -3 dB
 /// frequency of the delay-normalised filter (1.756 for order 3, growing with the order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -72,8 +72,8 @@ pub enum NormalizedBy {
 /// cutoff, like the [`Butterworth`](crate::Butterworth) design. The bilinear map does not keep the
 /// flat delay: the analog group delay is flat, the digital one is flat only well below the cutoff
 /// and below about a tenth of the sampling rate, so the digital filter is Bessel-like. The gain at
-/// the cutoff is exact: the prewarp puts the prototype's edge on the cutoff. A highpass is the
-/// prototype under `s -> 1 / s`, so its gain at the cutoff is the lowpass's at the edge, and its
+/// the cutoff is exact: the prewarp puts the prototype's cutoff on the cutoff. A highpass is the
+/// prototype under `s -> 1 / s`, so its gain at the cutoff is the lowpass's at the cutoff, and its
 /// group delay is not flat.
 ///
 /// # Examples

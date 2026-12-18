@@ -72,7 +72,7 @@ impl Butterworth {
     }
 }
 
-/// The order of a Linkwitz-Riley filter as the books and the crossover controls name it: LR4 is 4,
+/// The order of a Linkwitz-Riley filter as the filter-design textbooks and the crossover controls name it: LR4 is 4,
 /// the total number of poles, even and `2..=32`. [`new`](Self::new) refuses an odd order, 0 and
 /// anything past 32 and never clamps.
 ///

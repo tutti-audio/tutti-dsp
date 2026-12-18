@@ -339,8 +339,8 @@ impl<F: Real + Lerp> Section for SallenKeyCoefficients<F> {
     }
 
     /// The ring-out of the linearised filter, past which the saturator only lowers the loop gain: the
-    /// slowest pole, as a pole repeated twice (the poles meet at `k = 0`), erring long.
-    /// [`Tail::Unbounded`] from a resonance of 1.
+    /// slowest pole, as a pole repeated twice (the poles meet at `k = 0`), which may be longer than the
+    /// true ring-out, never shorter. [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         if self.k >= F::lit(SELF_OSCILLATION) {
             return Tail::Unbounded;

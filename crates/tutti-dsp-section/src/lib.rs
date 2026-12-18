@@ -21,6 +21,11 @@
 //! - [`ring()`] returns how many frames a one-pole decay takes to fall to a given level, for
 //!   sizing a smoothing time.
 //!
+//! A [`Filter`] reports its [`Tail`](tutti_units::Tail), how long a processor keeps producing output
+//! after its input has gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever and
+//! `Tail::None` is none. A tail may be longer than the true ring-out but never shorter;
+//! [`ring_out`] is the tail of a pole of a given modulus.
+//!
 //! A filter whose coefficients are modulated (a retarget every few frames) or whose `Q` is high
 //! uses [`SvfCoefficients`]: every blend of two stable sets ([`Lerp`](tutti_dsp_interpolation::Lerp))
 //! is stable as a frozen filter, but a direct-form [`FirstOrder`] or [`SecondOrder`] whose

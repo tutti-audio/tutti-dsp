@@ -44,7 +44,7 @@ ladder.process(&mut block).unwrap();
 assert!((output[511] - 0.1 / 3.0).abs() < 1e-3);
 ```
 
-The diode ladder, the Sallen-Key filter and the state-variable filter are `Section`s of `tutti-dsp-section`: a `Filter` applies one to a block, carrying its coefficients from one design to the next on a ramp and resetting a channel a NaN reached. The Sallen-Key filter (`k = 2`) and the state-variable filter (`R = 0`) oscillate by themselves at a resonance of 1, as the Moog ladder does. The book names neither the Korg 35 nor the MS-20: that the Korg 35 is a Sallen-Key filter is not in the book and is not claimed here. `tutti_dsp_section::Svf` is the linear state-variable filter; `SaturatedSvfCoefficients` is the one with the antisaturator in its damping.
+The diode ladder, the Sallen-Key filter and the state-variable filter are `Section`s of `tutti-dsp-section`: a `Filter` applies one to a block, carrying its coefficients from one design to the next on a ramp and resetting a channel a NaN reached. The Sallen-Key filter (`k = 2`) and the state-variable filter (`R = 0`) oscillate by themselves at a resonance of 1, as the Moog ladder does. The Sallen-Key filter is that of Zavalishin, *The Art of VA Filter Design*; the crate makes no claim about the Korg 35 or the MS-20. `tutti_dsp_section::Svf` is the linear state-variable filter; `SaturatedSvfCoefficients` is the one with the antisaturator in its damping.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};

@@ -15,7 +15,7 @@
 //! - [`Oversampling`] describes a cascade of half-band stages that takes a block up by 2, 4 or 8 and
 //!   back; [`Oversampling::plan`] designs it at a rate into an [`OversamplingPlan`] (its latency is
 //!   exact) and [`OversamplingPlan::state`] makes the [`Oversampler`] that runs it, allocating
-//!   nothing after that. [`Passband`] is the edge of the band it keeps flat.
+//!   nothing after that. [`Passband`] is the upper limit of the band it keeps flat.
 //!
 //! With the `fft` feature, which makes the crate `std` because the FFT is:
 //!

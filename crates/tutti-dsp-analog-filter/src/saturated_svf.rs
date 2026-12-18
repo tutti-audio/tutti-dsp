@@ -310,8 +310,8 @@ impl<F: Real + Lerp> Section for SaturatedSvfCoefficients<F> {
     }
 
     /// The ring-out of the linearised filter, past which the antisaturator only adds damping: the
-    /// slowest pole, as a pole repeated twice (the poles meet at `R = 1`), erring long.
-    /// [`Tail::Unbounded`] at a damping of 0 with no antisaturator; with it the filter has no unstable
+    /// slowest pole, as a pole repeated twice (the poles meet at `R = 1`), which may be longer than the
+    /// true ring-out, never shorter. [`Tail::Unbounded`] at a damping of 0 with no antisaturator; with it the filter has no unstable
     /// state, and the figure is the linear model's, which is unbounded there too.
     fn tail(&self, floor: Db) -> Tail {
         if self.damping <= F::ZERO {

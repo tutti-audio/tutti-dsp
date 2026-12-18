@@ -326,8 +326,8 @@ impl<F: Real + Lerp> Section for LadderCoefficients<F> {
 
     /// The ring-out of the linearised loop, past which the saturators only lower the loop gain: the
     /// slowest of the four poles (at resonance 0 they are the stage pole `1 - 2 G` four times),
-    /// as a pole repeated four times (so the envelope is `n^3 r^n`), erring long. [`Tail::Unbounded`]
-    /// from a resonance of 1.
+    /// as a pole repeated four times (so the envelope is `n^3 r^n`), which may be longer than the true
+    /// ring-out, never shorter. [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         // The poles are on the unit circle exactly at `k = 4`; their computed modulus is one ulp
         // either side of 1 there.

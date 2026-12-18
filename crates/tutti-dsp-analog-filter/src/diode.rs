@@ -391,8 +391,8 @@ impl<F: Real + Lerp> Section for DiodeLadderCoefficients<F> {
     }
 
     /// The ring-out of the linearised loop, past which the saturators only lower the loop gain: the
-    /// slowest of the four poles, erring long with a pole repeated twice (the poles meet at `k = 1`).
-    /// [`Tail::Unbounded`] from a resonance of 1.
+    /// slowest of the four poles, as a pole repeated twice (the poles meet at `k = 1`), which
+    /// may be longer than the true ring-out, never shorter. [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         if self.k >= F::lit(SELF_OSCILLATION) {
             return Tail::Unbounded;

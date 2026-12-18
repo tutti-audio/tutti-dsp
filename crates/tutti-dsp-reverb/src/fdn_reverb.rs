@@ -717,7 +717,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
     }
 
     /// The frames the reverb rings at the controls of the low band `rates`, with lines of `length(i)`
-    /// frames, modulated by up to `depth` and mixed (`mixing`) or not: erring long.
+    /// frames, modulated by up to `depth` and mixed (`mixing`) or not; it may be longer than the true ring-out, never shorter.
     ///
     /// The band that falls slowest is the low one (the loop's gain at no frequency passes its DC gain), so
     /// the mid and high decays are no part of it. A trip of line `i` is its length, the

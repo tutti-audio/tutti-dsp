@@ -117,7 +117,7 @@ impl<S: Section> Filter<S> {
     }
 
     /// Moves the coefficients to the target design at once, skipping the ramp. Call it after
-    /// building a filter whose first design should be heard from the first frame.
+    /// building a filter whose first design should apply from the first frame.
     pub fn jump_to_target(&mut self) {
         self.coefficients.jump_to_target();
     }

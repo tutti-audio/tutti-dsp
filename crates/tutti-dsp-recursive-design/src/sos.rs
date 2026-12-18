@@ -359,11 +359,12 @@ impl Lti for Sos {
     /// The frames until the impulse response of the whole cascade is `floor` under its peak, found
     /// on the response itself in `f64` through the state-variable sections: the last frame at or
     /// above `floor` of the peak, plus a quarter period of the slowest pole's oscillation (the most
-    /// a sample can fall short of the envelope's crossing), so the figure errs long.
+    /// a sample can fall short of the envelope's crossing), so the figure may be longer than the
+    /// true ring-out, never shorter.
     ///
     /// This is not the longest of the sections' tails, and not their sum (the tail a
-    /// [`Filter`](tutti_dsp_section::Filter) of the sections reports, which needs no run and errs
-    /// long by about the number of sections): a pole repeated `m` times (a Linkwitz-Riley section
+    /// [`Filter`](tutti_dsp_section::Filter) of the sections reports, which needs no run and may be longer
+    /// than the true ring-out by about the number of sections): a pole repeated `m` times (a Linkwitz-Riley section
     /// is a Butterworth one twice) rings as `n^(m-1) r^n`, which peaks `(m - 1)` time constants
     /// in, so a cascade whose peak is its slow response (a lowpass) falls to the floor sooner than
     /// its sections' tails add up to.

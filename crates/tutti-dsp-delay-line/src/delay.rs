@@ -64,7 +64,7 @@ pub struct DelaySignals<'a, F> {
 ///
 /// # Examples
 ///
-/// A mono delay of 20 frames at a rate of 1 kHz, with the impulse heard 20 frames later:
+/// A mono delay of 20 frames at a rate of 1 kHz, with the impulse appearing 20 frames later:
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};

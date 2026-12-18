@@ -385,7 +385,7 @@ const CHUNK: usize = 16;
 /// evaluations. A sine that moves the field 0.1 `a` a sample takes one solve; uniform noise at the
 /// default drive takes a few (about 6 times a sine's time, measured); and a signal that jumps full
 /// scale back and forth at the highest drive takes the whole 128 (about 70 times a sine's). Budget
-/// a node for its worst case, not for a sine.
+/// the real-time cost for the worst case, not for a sine.
 ///
 /// # Examples
 ///
