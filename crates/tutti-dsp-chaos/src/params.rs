@@ -11,6 +11,7 @@ use tutti_units::Unit;
 /// assert_eq!(LogisticRate::new(4.1), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(min = 0.0, max = 4.0, neutral = 3.9))]
 pub struct LogisticRate(f64);
 
@@ -23,6 +24,7 @@ pub struct LogisticRate(f64);
 /// assert_eq!(HenonA::new(-0.1), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(min = 0.0, max = 2.0, neutral = 1.4))]
 pub struct HenonA(f64);
 
@@ -36,6 +38,7 @@ pub struct HenonA(f64);
 /// assert_eq!(HenonB::new(1.1), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(min = 0.0, max = 1.0, neutral = 0.3))]
 pub struct HenonB(f64);
 
@@ -49,6 +52,7 @@ pub struct HenonB(f64);
 /// assert_eq!(Coefficient::new(0.0), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(min = f64::MIN_POSITIVE, max = 1000.0, neutral = 1.0))]
 pub struct Coefficient(f64);
 
@@ -62,5 +66,6 @@ pub struct Coefficient(f64);
 /// assert_eq!(StepSize::new(0.5), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(min = f64::MIN_POSITIVE, max = 0.1, neutral = 0.01))]
 pub struct StepSize(f64);

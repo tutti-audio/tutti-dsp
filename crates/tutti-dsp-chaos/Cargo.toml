@@ -14,11 +14,19 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the range-checked parameters and of the maps and flows built from them. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde"]
+
 [dependencies]
 # `Real`, the `f32` or `f64` the generators run in, and the `Unit` derive of the range-checked parameters.
 tutti-units.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # `check_range_contract`, the edge test of every range-checked parameter.
 tutti-test-support.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.

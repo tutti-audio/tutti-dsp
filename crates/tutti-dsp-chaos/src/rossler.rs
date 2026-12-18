@@ -26,6 +26,7 @@ const EXTENT: f64 = 15.0;
 /// assert_eq!(rossler.derivative([0.0f64, 0.0, 0.0]), [0.0, 0.0, 0.2]);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rossler {
     a: Coefficient,
     b: Coefficient,

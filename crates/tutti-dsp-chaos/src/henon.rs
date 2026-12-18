@@ -29,6 +29,7 @@ const EXTENT: f64 = 1.5;
 /// assert_eq!(map.apply([0.0f64, 0.0]), [1.0, 0.0]);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Henon {
     a: HenonA,
     b: HenonB,

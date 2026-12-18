@@ -22,6 +22,7 @@ use crate::{ChaosMap, LogisticRate};
 /// assert_eq!(map.apply([0.5f64]), [0.5]);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Logistic {
     rate: LogisticRate,
 }

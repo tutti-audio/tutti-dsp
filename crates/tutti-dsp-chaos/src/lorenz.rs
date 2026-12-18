@@ -32,6 +32,7 @@ const EXTENT: f64 = 25.0;
 /// assert_eq!(lorenz.derivative([0.0f64; 3]), [0.0; 3]);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Lorenz {
     sigma: Coefficient,
     rho: Coefficient,
