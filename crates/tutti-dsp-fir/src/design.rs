@@ -17,6 +17,7 @@ const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(60.0)).unwrap();
 
 /// What a [`FirDesign`] passes. Cutoffs are the midpoints of their transition bands, in [`Hz`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum FirResponse {
     /// Passes below `cutoff`.
@@ -84,6 +85,7 @@ pub enum FirResponse {
 /// assert_eq!(taps[0], taps[taps.len() - 1]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FirDesign {
     response: FirResponse,
     transition: Hz,

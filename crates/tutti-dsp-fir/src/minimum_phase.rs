@@ -148,6 +148,11 @@ impl Fir {
 /// assert!(minimum.latency().is_zero());
 /// assert_eq!(minimum.tail(Db::new(-60.0)), Tail::Finite(Samples::new(minimum.taps().len() - 1)));
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a filter saves as its `taps` and `rate`, and is read back refusing taps
+/// that are not finite or are of even length (or none), which no conversion returns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinimumPhaseFir {
     taps: Box<[f64]>,
@@ -171,6 +176,41 @@ impl MinimumPhaseFir {
     #[must_use]
     pub fn rate(&self) -> SampleRate {
         self.rate
+    }
+}
+
+/// The saved form of a [`MinimumPhaseFir`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "MinimumPhaseFir")]
+struct MinimumPhaseFirForm {
+    taps: Vec<f64>,
+    rate: SampleRate,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for MinimumPhaseFir {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // The form owns its taps, so the copy is the price of a private owned shape.
+        MinimumPhaseFirForm {
+            taps: self.taps.to_vec(),
+            rate: self.rate,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for MinimumPhaseFir {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let MinimumPhaseFirForm { taps, rate } = MinimumPhaseFirForm::deserialize(deserializer)?;
+        match crate::fir::taps_refusal(&taps, false) {
+            Some(rule) => Err(serde::de::Error::custom(rule)),
+            None => Ok(Self {
+                taps: taps.into(),
+                rate,
+            }),
+        }
     }
 }
 

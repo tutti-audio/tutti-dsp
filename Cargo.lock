@@ -888,6 +888,8 @@ dependencies = [
  "criterion",
  "num-complex",
  "realfft",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-analysis",

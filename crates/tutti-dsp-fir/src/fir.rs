@@ -31,6 +31,12 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 /// assert_eq!(fir.delay(), Samples::new((fir.len().get() - 1) / 2));
 /// assert_eq!(fir.latency().samples(), fir.delay());
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a filter saves as its `taps` and `rate`, and is read back refusing taps
+/// that are not finite, are of even length (or none) or are not symmetric about their centre: a
+/// filter that no design returns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fir {
     taps: Box<[f64]>,
@@ -68,6 +74,53 @@ impl Fir {
     #[must_use]
     pub fn rate(&self) -> SampleRate {
         self.rate
+    }
+}
+
+/// Why saved taps are not those of a filter: the text names the broken rule.
+#[cfg(feature = "serde")]
+pub(crate) fn taps_refusal(taps: &[f64], symmetric: bool) -> Option<&'static str> {
+    if taps.len().is_multiple_of(2) {
+        return Some("the taps are of odd length");
+    }
+    if !taps.iter().all(|h| h.is_finite()) {
+        return Some("every tap is finite");
+    }
+    if symmetric && !taps.iter().eq(taps.iter().rev()) {
+        return Some("the taps are symmetric about their centre");
+    }
+    None
+}
+
+/// The saved form of a [`Fir`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Fir")]
+struct FirForm {
+    taps: alloc::vec::Vec<f64>,
+    rate: SampleRate,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Fir {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // The form owns its taps, so the copy is the price of a private owned shape.
+        FirForm {
+            taps: self.taps.to_vec(),
+            rate: self.rate,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Fir {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let FirForm { taps, rate } = FirForm::deserialize(deserializer)?;
+        match taps_refusal(&taps, true) {
+            Some(rule) => Err(serde::de::Error::custom(rule)),
+            None => Ok(Self::new(taps.into(), rate)),
+        }
     }
 }
 

@@ -25,6 +25,7 @@ use tutti_units::{Db, Unit};
     what = "a stopband attenuation above 0 dB and at most 300 dB",
     valid = |raw| raw.get().is_finite() && raw.get() > 0.0 && raw.get() <= 300.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Stopband(Db);
 
 impl Stopband {

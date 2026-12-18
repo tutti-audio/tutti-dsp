@@ -95,6 +95,7 @@ const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(100.0)).unwrap();
     what = "a passband edge above 0 and below 1 of the base Nyquist",
     valid = |raw| raw.is_finite() && raw > 0.0 && raw < 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Passband(f64);
 
 impl Passband {
@@ -146,6 +147,7 @@ pub enum OversamplerError {
 
 /// How many times the base rate an [`Oversampler`] runs at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum OversamplingFactor {
     /// Twice the base rate: one stage.
@@ -198,6 +200,7 @@ impl OversamplingFactor {
 /// os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Oversampling {
     factor: OversamplingFactor,
     attenuation: Stopband,

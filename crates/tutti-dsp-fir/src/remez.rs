@@ -39,6 +39,7 @@ const TOLERANCE: f64 = 1e-9;
     what = "an odd number of taps from 3 to 8191",
     valid = |raw| raw % 2 == 1 && raw >= 3 && raw <= 8191
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct RemezLength(usize);
 
 /// How much a [`RemezBand`]'s error counts against the other bands': finite and above 0.
@@ -60,6 +61,7 @@ pub struct RemezLength(usize);
     what = "a weight above 0 and finite",
     valid = |raw| raw.is_finite() && raw > 0.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct RemezWeight(f64);
 
 impl RemezWeight {
@@ -83,6 +85,7 @@ impl RemezWeight {
 /// assert_eq!(stop.weight_of().get(), 10.0);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RemezBand {
     low: Hz,
     high: Hz,
@@ -159,6 +162,13 @@ impl RemezBand {
 /// let [pass, stop] = [filter.ripple()[0].get(), filter.ripple()[1].get()];
 /// assert!((pass / stop - 10.0).abs() < 1e-3);
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a recipe saves as its `len`, `bands` and `iterations`. The count of
+/// exchanges is read back under the rule of [`iterations`](Self::iterations): a count of 0 or above
+/// [`MAX_ITERATIONS`] is refused. The bands are checked by [`design`](Self::design), as for a recipe
+/// built in code.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemezDesign {
     len: RemezLength,
@@ -262,6 +272,50 @@ impl RemezDesign {
             ripple,
             error: solution.error,
             iterations: solution.iterations,
+        })
+    }
+}
+
+/// The saved form of a [`RemezDesign`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "RemezDesign")]
+struct RemezDesignForm {
+    len: RemezLength,
+    bands: Vec<RemezBand>,
+    iterations: usize,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for RemezDesign {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // The form owns its bands, so the clone is the price of a private owned shape.
+        RemezDesignForm {
+            len: self.len,
+            bands: self.bands.clone(),
+            iterations: self.iterations,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for RemezDesign {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let RemezDesignForm {
+            len,
+            bands,
+            iterations,
+        } = RemezDesignForm::deserialize(deserializer)?;
+        if !(1..=MAX_ITERATIONS).contains(&iterations) {
+            return Err(serde::de::Error::custom(format_args!(
+                "{iterations} exchanges is not from 1 to {MAX_ITERATIONS}"
+            )));
+        }
+        Ok(Self {
+            len,
+            bands,
+            iterations,
         })
     }
 }

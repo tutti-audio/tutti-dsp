@@ -79,6 +79,7 @@ pub const MAX_GRID: usize = 1 << 21;
 /// assert!(taps.iter().eq(taps.iter().rev()));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinearPhaseDesign {
     resolution: Hz,
     attenuation: Stopband,
