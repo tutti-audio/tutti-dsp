@@ -2,7 +2,7 @@ use super::*;
 use crate::testing::{RATES, log_grid};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
-use tutti_dsp_section::Filter;
+use tutti_dsp_section::{DesignError, Filter};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const INTERVAL: usize = 16;
@@ -143,10 +143,20 @@ fn a_design_refuses_what_a_crossover_cannot_be() {
         CrossoverError::Bands { bands: 7, .. }
     ));
     for f in [0.0, -5.0, 24_000.0, 30_000.0, f64::NAN, f64::INFINITY] {
+        // The cause is the design's own refusal of that frequency, kept and reachable as the
+        // error's source.
+        let error = bad(&[100.0, f]);
+        let CrossoverError::Frequency {
+            index: 1, cause, ..
+        } = error
+        else {
+            panic!("{f}: {error:?}");
+        };
         assert!(
-            matches!(bad(&[100.0, f]), CrossoverError::Frequency { index: 1, .. }),
-            "{f}"
+            matches!(cause, DesignError::Cutoff { .. }),
+            "{f}: {cause:?}"
         );
+        assert!(std::error::Error::source(&error).is_some(), "{f}");
     }
     assert_eq!(bad(&[500.0, 500.0]), CrossoverError::Order { index: 1 });
     assert_eq!(bad(&[500.0, 100.0]), CrossoverError::Order { index: 1 });

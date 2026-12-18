@@ -177,18 +177,21 @@ impl Sos {
     pub fn second_order<F: Real + Lerp, const N: usize>(
         &self,
     ) -> Result<Series<SecondOrder<F>, N>, DesignError> {
+        if self.len > N {
+            return Err(self.too_many(N));
+        }
         let mut series = Series::new();
         for stage in self.stages() {
             let b = stage.direct;
-            series
-                .push(SecondOrder {
-                    b0: narrow(b.b0),
-                    b1: narrow(b.b1),
-                    b2: narrow(b.b2),
-                    a1: narrow(b.a1),
-                    a2: narrow(b.a2),
-                })
-                .map_err(|_| self.too_many(N))?;
+            // The room was checked above: one section for each stage.
+            let pushed = series.push(SecondOrder {
+                b0: narrow(b.b0),
+                b1: narrow(b.b1),
+                b2: narrow(b.b2),
+                a1: narrow(b.a1),
+                a2: narrow(b.a2),
+            });
+            debug_assert!(pushed.is_ok(), "the room was checked above");
         }
         Ok(series)
     }
@@ -217,19 +220,22 @@ impl Sos {
     pub fn svf<F: Real + Lerp, const N: usize>(
         &self,
     ) -> Result<Series<SvfCoefficients<F>, N>, DesignError> {
+        if self.len > N {
+            return Err(self.too_many(N));
+        }
         let mut series = Series::new();
         for stage in self.stages() {
             let c = stage.state_variable;
-            series
-                .push(SvfCoefficients {
-                    d: narrow(c.d),
-                    a2: narrow(c.a2),
-                    a3: narrow(c.a3),
-                    m0: narrow(c.m0),
-                    m1: narrow(c.m1),
-                    m2: narrow(c.m2),
-                })
-                .map_err(|_| self.too_many(N))?;
+            // The room was checked above: one section for each stage.
+            let pushed = series.push(SvfCoefficients {
+                d: narrow(c.d),
+                a2: narrow(c.a2),
+                a3: narrow(c.a3),
+                m0: narrow(c.m0),
+                m1: narrow(c.m1),
+                m2: narrow(c.m2),
+            });
+            debug_assert!(pushed.is_ok(), "the room was checked above");
         }
         Ok(series)
     }

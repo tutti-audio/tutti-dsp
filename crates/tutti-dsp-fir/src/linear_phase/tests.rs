@@ -332,3 +332,42 @@ fn a_brick_wall_target_meets_the_stopband_attenuation_of_its_window() {
     let at_edge = dtft_magnitude(fir.taps(), 2.0 * PI * edge / rate);
     assert!((at_edge - 0.5).abs() < 0.15, "{at_edge}");
 }
+
+/// A band that refuses the query of its response is refused with its reason, not as a target that
+/// is not finite.
+#[test]
+fn a_band_that_refuses_its_response_query_keeps_its_reason() {
+    struct Refuses;
+    impl Lti for Refuses {
+        fn latency(&self) -> Latency {
+            Latency::ZERO
+        }
+        fn tail(&self, _: Db) -> Tail {
+            Tail::None
+        }
+        fn frequency_response(
+            &self,
+            _: tutti_buffers::ChannelIndex,
+            _: &[Hz],
+            _: &mut [Complex64],
+        ) -> Result<(), tutti_dsp_lti::ResponseError> {
+            Err(tutti_dsp_lti::ResponseError::Length { freqs: 0, gain: 1 })
+        }
+        fn spectral_radius(&self) -> f64 {
+            0.0
+        }
+        fn l1_norm(&self) -> f64 {
+            0.0
+        }
+    }
+    let error = LinearPhaseDesign::new(Hz::new(1_000.0))
+        .design(RATE, &[Refuses])
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            FirError::Response(tutti_dsp_lti::ResponseError::Length { .. })
+        ),
+        "{error:?}"
+    );
+}

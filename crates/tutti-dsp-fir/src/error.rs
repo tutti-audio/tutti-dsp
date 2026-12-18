@@ -58,10 +58,13 @@ pub enum FirError {
         /// The band's outputs.
         outputs: usize,
     },
-    /// A target magnitude with a value that is not finite, or a band with no response (the
-    /// linear-phase design).
+    /// A target magnitude with a value that is not finite (the linear-phase design).
     #[error("the target magnitude has a value that is not finite")]
     NonFiniteTarget,
+    /// A band refused the query of its frequency response, for a reason it names (the
+    /// linear-phase design).
+    #[error("a band refused its frequency response: {0}")]
+    Response(#[from] tutti_dsp_lti::ResponseError),
     /// A band has a pole on or outside the unit circle, so its impulse response never dies away and
     /// no grid samples it without wrapping (the linear-phase design).
     #[error("a band has a pole on or outside the unit circle and never decays")]

@@ -120,6 +120,7 @@ impl LinearPhaseDesign {
     /// - [`FirError::TooLong`] when the length would exceed the supported maximum.
     /// - [`FirError::NonFiniteTarget`] when a band answers with a value that is not finite (a pole
     ///   on the unit circle at a probed frequency).
+    /// - [`FirError::Response`] when a band refuses the query of its response, with its reason.
     /// - [`FirError::UnstableBand`] when a band has a pole on or outside the unit circle.
     /// - [`FirError::GridTooLarge`] when the bands ring too long for [`MAX_GRID`] points to hold.
     pub fn design<L: Lti>(&self, rate: SampleRate, bands: &[L]) -> Result<Fir, FirError> {
@@ -206,8 +207,7 @@ fn target_magnitude<L: Lti>(
     let first = ChannelIndex::new(0).expect("channel 0 exists");
     for band in bands {
         // The band has an output, checked before the grid.
-        band.frequency_response(first, &freqs, &mut gain)
-            .map_err(|_| FirError::NonFiniteTarget)?;
+        band.frequency_response(first, &freqs, &mut gain)?;
         for (t, g) in target.iter_mut().zip(&gain) {
             *t *= g.norm();
         }

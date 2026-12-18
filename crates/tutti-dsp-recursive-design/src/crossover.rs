@@ -8,7 +8,7 @@ use num_complex::Complex64;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_dsp_lti::{Lti, OutputOutOfRange, ResponseError, TAIL_FLOOR};
-use tutti_dsp_section::{SecondOrder, Svf, SvfCoefficients, SvfParts, SvfState};
+use tutti_dsp_section::{DesignError, SecondOrder, Svf, SvfCoefficients, SvfParts, SvfState};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::Sos;
@@ -58,6 +58,9 @@ pub enum CrossoverError {
         frequency: Hz,
         /// Nyquist at the rate given.
         nyquist: Hz,
+        /// The design's refusal of the frequency.
+        #[source]
+        cause: DesignError,
     },
     /// A frequency that is not above the one before it.
     #[error("split {index} is not above split {}: they must strictly increase", index.saturating_sub(1))]
@@ -153,10 +156,11 @@ impl CrossoverDesign {
         }
         let mut gains = [1.0; MAX_SPLITS];
         for (index, (gain, &frequency)) in gains.iter_mut().zip(frequencies).enumerate() {
-            *gain = prewarp(frequency, rate).map_err(|_| CrossoverError::Frequency {
+            *gain = prewarp(frequency, rate).map_err(|cause| CrossoverError::Frequency {
                 index,
                 frequency,
                 nyquist: Hz::new(rate.get() / 2.0),
+                cause,
             })?;
             if index > 0 && frequency <= frequencies[index - 1] {
                 return Err(CrossoverError::Order { index });
