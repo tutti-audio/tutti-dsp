@@ -19,8 +19,13 @@ fn fdn(matrix: Matrix, low: f64, high: f64) -> Fdn {
             .map(|m| {
                 Line::new(
                     frames(m),
-                    Absorption::from_rt60(frames(m), Seconds::new(low), Seconds::new(high), RATE)
-                        .unwrap(),
+                    Absorption::from_rt60(
+                        frames(m),
+                        Some(Seconds::new(low)),
+                        Some(Seconds::new(high)),
+                        RATE,
+                    )
+                    .unwrap(),
                 )
             })
             .to_vec(),
@@ -44,7 +49,7 @@ fn a_loop_without_absorption_is_lossless_and_never_falls() {
     let n = network(vec![Stage::Fdn(lossless.clone())]);
     assert!(n.is_lossless());
     assert_eq!(n.tail(), Tail::Unbounded);
-    assert_eq!(n.rt60(), [Seconds::new(f64::INFINITY); 2]);
+    assert_eq!(n.rt60(), [None; 2]);
     // One line that keeps a hair less than all it carries is no longer lossless.
     let mut damped = lossless;
     damped.lines[2].absorption = Absorption::new(PerTripDecay::new(0.999_999).unwrap(), Pole::ZERO);
@@ -54,7 +59,7 @@ fn a_loop_without_absorption_is_lossless_and_never_falls() {
     // A network with no loop is not lossless, and a network of no stage has no tail.
     assert!(!network(vec![]).is_lossless());
     assert_eq!(network(vec![]).tail(), Tail::None);
-    assert_eq!(network(vec![]).rt60(), [Seconds::ZERO; 2]);
+    assert_eq!(network(vec![]).rt60(), [Some(Seconds::ZERO); 2]);
 }
 
 /// Lines designed to one decay time fall in that time, at DC and at Nyquist, whichever matrix mixes
@@ -62,17 +67,17 @@ fn a_loop_without_absorption_is_lossless_and_never_falls() {
 #[test]
 fn the_network_decays_as_its_slowest_line_does() {
     let designed = network(vec![Stage::Fdn(fdn(Matrix::Householder, 2.0, 0.4))]);
-    let [dc, nyquist] = designed.rt60();
+    let [dc, nyquist] = designed.rt60().map(Option::unwrap);
     assert!((dc.get() / 2.0 - 1.0).abs() < 1e-9 && (nyquist.get() / 0.4 - 1.0).abs() < 1e-8);
     let mut mixed = fdn(Matrix::Hadamard, 2.0, 2.0);
     mixed.lines[1].absorption = Absorption::from_rt60(
         frames(LENGTHS[1]),
-        Seconds::new(5.0),
-        Seconds::new(5.0),
+        Some(Seconds::new(5.0)),
+        Some(Seconds::new(5.0)),
         RATE,
     )
     .unwrap();
-    let [dc, _] = mixed.rt60(RATE);
+    let [dc, _] = mixed.rt60(RATE).map(Option::unwrap);
     assert!((dc.get() / 5.0 - 1.0).abs() < 1e-9, "{dc:?}");
 }
 
@@ -111,10 +116,15 @@ fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
         panic!("finite")
     };
     // The slowest comb is the longest line (the same decay time on every line falls fewest trips there).
-    let g = Absorption::from_rt60(frames(1_801), Seconds::new(2.0), Seconds::new(2.0), RATE)
-        .unwrap()
-        .gain()
-        .get();
+    let g = Absorption::from_rt60(
+        frames(1_801),
+        Some(Seconds::new(2.0)),
+        Some(Seconds::new(2.0)),
+        RATE,
+    )
+    .unwrap()
+    .gain()
+    .get();
     let trips = (-60.0f64 / (20.0 * g.log10())).ceil() as usize;
     assert_eq!(ring, Samples::new((1 + trips) * (1_801 + 2)));
     let all = network(vec![taps, chain, combs]).tail();
@@ -152,8 +162,8 @@ fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
         train(1_230)
     );
     // The decay time is that of the longer trip, at any frequency.
-    let [dc, nyquist] = comb(line, 0).rt60(RATE);
-    let [dc_late, nyquist_late] = comb(line, 250).rt60(RATE);
+    let [dc, nyquist] = comb(line, 0).rt60(RATE).map(Option::unwrap);
+    let [dc_late, nyquist_late] = comb(line, 250).rt60(RATE).map(Option::unwrap);
     assert!((dc_late.get() / dc.get() - 1.25).abs() < 1e-12);
     assert!((nyquist_late.get() / nyquist.get() - 1.25).abs() < 1e-12);
     // Through a mixing matrix too, and a delay does not make a lossless loop finite.

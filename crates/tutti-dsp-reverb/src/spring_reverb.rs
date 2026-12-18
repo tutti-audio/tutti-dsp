@@ -14,6 +14,7 @@ use tutti_units::{
     Seconds, Tail, Unit,
 };
 
+use crate::absorption::check_decay;
 use crate::chunk::{CHUNK, Chunks, ramp_chunks};
 use crate::{Absorption, AbsorptionError, Fdn, Line, Matrix, MaxDecay, Network, Stage};
 
@@ -191,17 +192,20 @@ impl Default for SpringLayout {
 
 /// What a [`SpringReverb`] is told.
 ///
-/// With the `serde` feature the controls save as their fields, and a decay time that is infinite
-/// saves as `null`, since a text format has no infinity. A read keeps each field as written: the
+/// With the `serde` feature the controls save as their fields, a `decay` of `None` as `null`; a
+/// field that is missing is an error, not `None`. A read keeps each field as written: the
 /// reverb's `retarget` refuses a value it cannot take.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpringControls {
     /// The reverberation time of the slowest trip (the loop delay, the chirp's delay at DC and the
-    /// tone's): from 50 ms to the layout's [`MaxDecay`], clamped to them. A loop that cannot hold it (its
+    /// tone's): from 50 ms to the layout's [`MaxDecay`], clamped to them; `None` for no limit, which is the layout's [`MaxDecay`]. A loop that cannot hold it (its
     /// gain is clamped at the [`Feedback`] ceiling) rings at that ceiling.
-    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
-    pub decay: Seconds,
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub decay: Option<Seconds>,
     /// The cutoff of the loop's one-pole low-pass, clamped to 20 Hz; at or above Nyquist it is no filter.
     pub tone: Hz,
     /// How far the chirp is dispersed: 0 is a plain delay and 1 the coefficients of 0.6 for the low
@@ -212,7 +216,7 @@ pub struct SpringControls {
 impl SpringControls {
     /// A decay of 2 s, a 4 kHz tone and full dispersion.
     pub const DEFAULT: Self = Self {
-        decay: Seconds::new(2.0),
+        decay: Some(Seconds::new(2.0)),
         tone: Hz::new(4_000.0),
         dispersion: Mix::WET,
     };
@@ -367,7 +371,7 @@ impl<F: Float + Lerp> SpringReverb<F> {
     ///
     /// # Errors
     ///
-    /// [`SpringControlError`] for a decay that is not above zero or is NaN, and a tone that is not
+    /// [`SpringControlError`] for a decay that is not finite and above zero, and a tone that is not
     /// finite; the reverb is left as it was.
     pub fn retarget(&mut self, controls: &SpringControls) -> Result<(), SpringControlError> {
         let taken = self.clamp_controls(controls)?;
@@ -389,16 +393,15 @@ impl<F: Float + Lerp> SpringReverb<F> {
         &self,
         controls: &SpringControls,
     ) -> Result<(f64, f64, f64), SpringControlError> {
-        let t = controls.decay;
-        if t.get().is_nan() || t.get() <= 0.0 {
-            return Err(AbsorptionError::Decay(t).into());
-        }
+        check_decay(controls.decay)?;
         if !controls.tone.get().is_finite() {
             return Err(SpringControlError::Tone(controls.tone));
         }
-        let decay = t
-            .get()
-            .clamp(MaxDecay::MIN.get(), self.max_decay.get().get());
+        // `None` is the longest decay the layout takes.
+        let decay = controls.decay.map_or(self.max_decay.get().get(), |t| {
+            t.get()
+                .clamp(MaxDecay::MIN.get(), self.max_decay.get().get())
+        });
         // At or above Nyquist the low-pass is no filter: a pole of 0 moves the value in one step.
         let cutoff = controls.tone.get().max(MIN_TONE.get());
         let pole = if cutoff >= 0.5 * self.rate.get() {

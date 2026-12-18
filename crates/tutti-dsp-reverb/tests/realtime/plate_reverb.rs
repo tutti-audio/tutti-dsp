@@ -18,7 +18,7 @@ fn the_plate_processes_and_retargets_without_allocating() {
         for round in 0..100 {
             let decay = if round % 2 == 0 { 6.0 } else { 0.5 };
             let controls = PlateControls {
-                decay: Seconds::new(decay),
+                decay: Some(Seconds::new(decay)),
                 damping: Mix::new(0.3).unwrap(),
                 bandwidth: Hz::new(8_000.0),
                 diffusion: Mix::clamped(f64::from(round % 3) / 2.0),

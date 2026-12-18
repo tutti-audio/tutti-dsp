@@ -42,9 +42,9 @@ fn a_network_processes_and_retargets_without_allocating() {
             for round in 0..100 {
                 let low = if round % 2 == 0 { 6.0 } else { 0.5 };
                 let controls = FdnControls {
-                    low: Seconds::new(low),
-                    mid: Seconds::new(low / 2.0),
-                    high: Seconds::new(low / 4.0),
+                    low: Some(Seconds::new(low)),
+                    mid: Some(Seconds::new(low / 2.0)),
+                    high: Some(Seconds::new(low / 4.0)),
                     size: Mix::clamped(f64::from(round % 3) / 2.0),
                     diffusion: Mix::clamped(f64::from(round % 4) / 3.0),
                     depth: Mix::clamped(f64::from(round % 2)),

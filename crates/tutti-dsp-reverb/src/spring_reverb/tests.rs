@@ -16,7 +16,7 @@ fn layout(stages: usize, length: f64, width: usize) -> SpringLayout {
 
 fn controls(decay: f64, tone: f64, dispersion: f64) -> SpringControls {
     SpringControls {
-        decay: Seconds::new(decay),
+        decay: Some(Seconds::new(decay)),
         tone: Hz::new(tone),
         dispersion: Mix::new(dispersion).unwrap(),
     }
@@ -77,7 +77,7 @@ fn at_zero_dispersion_the_echoes_fall_sixty_decibels_in_the_decay_time() {
             panic!("a loop")
         };
         assert_eq!(fdn.lines[0].length.get(), trip);
-        assert!((network.rt60()[0].get() / decay - 1.0).abs() < 1e-9);
+        assert!((network.rt60()[0].unwrap().get() / decay - 1.0).abs() < 1e-9);
         let g = fdn.lines[0].absorption.gain().get();
         let frames = (decay * 1.2 * RATE.get()) as usize;
         let h = run(&mut spring, &impulse(frames), 480).remove(0);
@@ -268,6 +268,35 @@ fn a_non_finite_value_still_in_the_line_at_the_end_of_a_block_is_reset() {
         assert!(after[0].iter().all(|y| y.is_finite()), "{bad}");
         assert_eq!(after, reference, "{bad}");
     }
+}
+
+/// A decay of `None` is the longest decay the layout takes, as the infinity it replaces was clamped
+/// to: the same network and the same tail as `Some(max_decay)`.
+#[test]
+fn a_decay_of_none_is_the_layouts_longest() {
+    let with = |decay: Option<Seconds>| {
+        build::<f64>(
+            &layout(10, 0.04, 2),
+            RATE,
+            &SpringControls {
+                decay,
+                ..SpringControls::DEFAULT
+            },
+        )
+    };
+    let none = with(None);
+    let longest = with(Some(MaxDecay::DEFAULT.get()));
+    assert_eq!(none.network(), longest.network());
+    assert_eq!(none.tail(), longest.tail());
+    assert_ne!(none.network(), with(Some(Seconds::new(1.0))).network());
+    let mut spring = with(None);
+    assert!(matches!(
+        spring.retarget(&SpringControls {
+            decay: Some(Seconds::new(f64::INFINITY)),
+            ..SpringControls::DEFAULT
+        }),
+        Err(SpringControlError::Decay(AbsorptionError::Decay(_)))
+    ));
 }
 
 /// What cannot be built or asked is refused by name, and a block of another width is refused whole.

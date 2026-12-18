@@ -18,7 +18,7 @@ fn the_spring_processes_and_retargets_without_allocating() {
         for round in 0..100 {
             let decay = if round % 2 == 0 { 6.0 } else { 0.5 };
             let controls = SpringControls {
-                decay: Seconds::new(decay),
+                decay: Some(Seconds::new(decay)),
                 tone: Hz::new(3_000.0),
                 dispersion: Mix::new(0.7).unwrap(),
             };

@@ -11,7 +11,7 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 
 fn controls(decay: f64, damping: f64, bandwidth: f64) -> PlateControls {
     PlateControls {
-        decay: Seconds::new(decay),
+        decay: Some(Seconds::new(decay)),
         damping: Mix::new(damping).unwrap(),
         bandwidth: Hz::new(bandwidth),
         ..PlateControls::DEFAULT
@@ -79,7 +79,7 @@ fn the_tank_is_the_papers_loop_and_the_decay_is_its_figure() {
     };
     let lengths: Vec<usize> = diffusers.iter().map(|a| a.delay.get()).collect();
     assert_eq!(lengths, [142, 107, 379, 277]);
-    let [dc, _] = network.rt60();
+    let [dc, _] = network.rt60().map(Option::unwrap);
     // The paper's lattices stretch the trip to 1.75 of the loop of eight delays: `(15553 + 5.667 *
     // 1580 + 3 * 4456) / 21589` at the decay gain that makes decay diffusion 2 its largest, 0.5.
     let stretch = tank.lines[0].length.get() as f64 / 21_589.0;
@@ -91,6 +91,35 @@ fn the_tank_is_the_papers_loop_and_the_decay_is_its_figure() {
     assert!((half.taken.gain - 0.5).abs() < 1e-12, "{}", half.taken.gain);
 }
 
+/// A decay of `None` is the longest decay the layout takes, as the infinity it replaces was clamped
+/// to: the same taken gain, the same network and the same tail as `Some(max_decay)`.
+#[test]
+fn a_decay_of_none_is_the_layouts_longest() {
+    let with = |decay: Option<Seconds>| {
+        build::<f64>(
+            RATE,
+            &PlateControls {
+                decay,
+                ..PlateControls::DEFAULT
+            },
+        )
+    };
+    let none = with(None);
+    let longest = with(Some(MaxDecay::DEFAULT.get()));
+    assert_eq!(none.taken.gain, longest.taken.gain);
+    assert_eq!(none.network(), longest.network());
+    assert_eq!(none.tail(), longest.tail());
+    assert!(none.taken.gain > with(Some(Seconds::new(1.0))).taken.gain);
+    let mut plate = with(None);
+    assert!(matches!(
+        plate.retarget(&PlateControls {
+            decay: Some(Seconds::new(f64::INFINITY)),
+            ..PlateControls::DEFAULT
+        }),
+        Err(PlateError::Decay(_))
+    ));
+}
+
 /// The reverb is the network of its loop: with no damping, the Schroeder curve of the impulse
 /// response falls at a rate between the asked-for loop's and the network's slowest frequency's: the
 /// time between 5 and 35 dB down is at least 0.97 of the asked decay and at most 1.03 of the network's.
@@ -98,7 +127,7 @@ fn the_tank_is_the_papers_loop_and_the_decay_is_its_figure() {
 fn the_measured_decay_is_the_networks() {
     for decay in [1.0, 2.5] {
         let mut plate = build::<f64>(RATE, &controls(decay, 0.0, 20_000.0));
-        let [dc, _] = plate.network().rt60();
+        let [dc, _] = plate.network().rt60().map(Option::unwrap);
         let len = (3.0 * dc.get() * RATE.get()) as usize;
         let (l, _) = run(&mut plate, &impulse(len), 480);
         let curve = schroeder_curve(&l);
@@ -244,7 +273,7 @@ fn blocks_nan_and_refusals() {
         panic!("the tank")
     };
     let stretch = tank.lines[0].length.get() as f64 / plate.loop_frames as f64;
-    assert!((clamped.rt60()[0].get() / (8.0 * stretch) - 1.0).abs() < 1e-3);
+    assert!((clamped.rt60()[0].unwrap().get() / (8.0 * stretch) - 1.0).abs() < 1e-3);
     let mut out = [0.0f32; 4];
     let err = plate
         .process(&mut Block::new(Planes::mono(&[0.0; 4]), PlanesMut::mono(&mut out)).unwrap())
@@ -525,7 +554,7 @@ fn the_diffusion_is_the_coefficient_of_every_lattice() {
                 panic!("the tank")
             };
             assert_eq!(tank.lines[0].length.get(), plate.loop_frames);
-            assert!((network.rt60()[0].get() / 1.8 - 1.0).abs() < 1e-9);
+            assert!((network.rt60()[0].unwrap().get() / 1.8 - 1.0).abs() < 1e-9);
         }
     }
 }
@@ -604,7 +633,7 @@ fn the_modulation_stays_inside_its_excursion_and_leaves_the_decay() {
             ..controls(1.0, 0.0, 20_000.0)
         },
     );
-    let [dc, _] = moving.network().rt60();
+    let [dc, _] = moving.network().rt60().map(Option::unwrap);
     let (l, _) = run(&mut moving, &impulse(3 * 48_000), 480);
     let t = decay_time(&schroeder_curve(&l), RATE, Db::new(-5.0), Db::new(-35.0)).unwrap();
     assert!(

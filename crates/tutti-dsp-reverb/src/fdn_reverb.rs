@@ -14,7 +14,7 @@ use tutti_units::{
     Hz, Latency, Mix, ReadPosition, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
 
-use crate::absorption::MAX_STEP;
+use crate::absorption::{MAX_STEP, check_decay, decay_rate};
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
 use crate::network::feedback_tail;
 use crate::{
@@ -77,7 +77,7 @@ pub enum FdnError {
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum FdnControlError {
-    /// A decay time is not above zero, or the bands are not in falling order.
+    /// A decay time is not finite and above zero, or the bands are not in falling order.
     #[error(transparent)]
     Decay(#[from] AbsorptionError),
     /// The modulation rate is not finite.
@@ -232,22 +232,32 @@ impl FdnLayout {
 /// splits at 300 Hz and 4 kHz), and a long decay cannot take that. If you expose the three decays as
 /// independent controls, sort them before calling `retarget`.
 ///
-/// With the `serde` feature the controls save as their fields, and a decay time that is infinite
-/// saves as `null`, since a text format has no infinity. A read keeps each field as written: the
+/// A decay time of `None` has no limit: the band never decays, and `None` is longer than any time in
+/// the order above. With the `serde` feature the controls save as their fields, a `None` as `null`;
+/// a field that is missing is an error, not `None`. A read keeps each field as written: the
 /// reverb's `retarget` refuses a value it cannot take.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FdnControls {
     /// The time to fall 60 dB at DC and in the low band: from 50 ms to the layout's [`MaxDecay`],
-    /// clamped to that range, or infinite for a loop that never decays.
-    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
-    pub low: Seconds,
-    /// The time in the mid band, no longer than `low`.
-    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
-    pub mid: Seconds,
-    /// The time at Nyquist and in the high band, no longer than `mid`.
-    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
-    pub high: Seconds,
+    /// clamped to that range, or `None` for a loop that never decays.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub low: Option<Seconds>,
+    /// The time in the mid band, no longer than `low`; `None` for no limit.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub mid: Option<Seconds>,
+    /// The time at Nyquist and in the high band, no longer than `mid`; `None` for no limit.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub high: Option<Seconds>,
     /// The size: `0` to `1` scales every line from half to one and a half times the layout's
     /// lengths (rounded to whole frames). **A move lands over seconds, by design**: a line's length
     /// moves half a frame a chunk, a pitch bend of 27 cents, so the longest line going from one end to the
@@ -271,21 +281,21 @@ impl FdnControls {
     /// half; full diffusion; and no modulation (`depth` is zero, so the rate of 0.5 Hz has no effect
     /// until a depth is set; at depth 1 it would move each line by 8 frames at 44.1 kHz).
     pub const DEFAULT: Self = Self {
-        low: Seconds::new(2.4),
-        mid: Seconds::new(2.0),
-        high: Seconds::new(1.2),
+        low: Some(Seconds::new(2.4)),
+        mid: Some(Seconds::new(2.0)),
+        high: Some(Seconds::new(1.2)),
         size: Mix::new(0.5).unwrap(),
         diffusion: Mix::WET,
         depth: Mix::DRY,
         rate: Hz::new(0.5),
     };
 
-    /// A loop that never decays: the lossless prototype, with the size, diffusion and modulation of
-    /// [`DEFAULT`](Self::DEFAULT).
+    /// A loop that never decays: every decay `None`, the lossless prototype, with the size,
+    /// diffusion and modulation of [`DEFAULT`](Self::DEFAULT).
     pub const LOSSLESS: Self = Self {
-        low: Seconds::new(f64::INFINITY),
-        mid: Seconds::new(f64::INFINITY),
-        high: Seconds::new(f64::INFINITY),
+        low: None,
+        mid: None,
+        high: None,
         ..Self::DEFAULT
     };
 }
@@ -300,7 +310,7 @@ impl Default for FdnControls {
 #[derive(Clone, Copy, Debug)]
 struct Design {
     /// The decay rates of the bands in decades (60 dB over three) a second: `3 / T60`, zero for a
-    /// time that is infinite.
+    /// time of `None`.
     rates: [f64; 3],
     /// The scale of the lengths, `0.5 + size`.
     scale: f64,
@@ -516,28 +526,26 @@ impl<F: Float + Lerp> FdnReverb<F> {
     }
 
     /// The controls clamped to their ranges: the decays from 50 ms to the layout's [`MaxDecay`] unless
-    /// infinite, the rate from 0.05 Hz to 5 Hz.
+    /// `None`, the rate from 0.05 Hz to 5 Hz.
     fn clamp_controls(&self, controls: &FdnControls) -> Result<Design, FdnControlError> {
         let [low, mid, high] = [controls.low, controls.mid, controls.high];
         for t in [low, mid, high] {
-            if t.get().is_nan() || t.get() <= 0.0 {
-                return Err(AbsorptionError::Decay(t).into());
-            }
+            check_decay(t)?;
         }
-        if mid > low || high > mid {
+        let [low_rate, mid_rate, high_rate] = [low, mid, high].map(decay_rate);
+        if mid_rate < low_rate || high_rate < mid_rate {
             return Err(AbsorptionError::Bands { low, mid, high }.into());
         }
         if !controls.rate.get().is_finite() {
             return Err(FdnControlError::Rate(controls.rate));
         }
-        let rate_of = |t: Seconds| {
-            if t.get().is_infinite() {
-                0.0
-            } else {
+        // A time of `None` is the rate zero, a loop of gain one; a time is clamped as the layout says.
+        let rate_of = |t: Option<Seconds>| {
+            t.map_or(0.0, |t| {
                 3.0 / t
                     .get()
                     .clamp(MaxDecay::MIN.get(), self.max_decay.get().get())
-            }
+            })
         };
         Ok(Design {
             rates: [low, mid, high].map(rate_of),
@@ -552,14 +560,14 @@ impl<F: Float + Lerp> FdnReverb<F> {
     }
 
     /// Sets the targets of the decay times, size, diffusion and modulation from `controls`. The decays
-    /// are clamped to 50 ms to [`MaxDecay`] unless infinite, and the rate to 0.05 Hz to 5 Hz. The decay
+    /// are clamped to 50 ms to [`MaxDecay`] unless `None`, and the rate to 0.05 Hz to 5 Hz. The decay
     /// rates, the diffusion and the depth each move in a line from where they are over 20 ms, and one
     /// that is already at its target is left as it is (a value sent every block does not stretch its
     /// ramp); a line's length moves half a frame a chunk.
     ///
     /// # Errors
     ///
-    /// [`FdnControlError`] for a time that is not above zero or is NaN, for bands that are not in
+    /// [`FdnControlError`] for a time that is not finite and above zero, for bands that are not in
     /// falling order (`low >= mid >= high`) and for a modulation rate that is not finite; the reverb is
     /// left as it was.
     pub fn retarget(&mut self, controls: &FdnControls) -> Result<(), FdnControlError> {
@@ -569,7 +577,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
     }
 
     /// Freezes the reverb or thaws it: a frozen reverb has the loop at gain one (every band's decay
-    /// infinite, as [`FdnControls::LOSSLESS`]) and the input muted, so what is in the lines goes round
+    /// `None`, as [`FdnControls::LOSSLESS`]) and the input muted, so what is in the lines goes round
     /// for ever (the freeze mode of Jezar's Freeverb: room size 1, damping 0 and the input gain 0, as its
     /// `revmodel.cpp` sets them). The controls [`retarget`](Self::retarget) takes while frozen are kept and apply when it thaws.
     /// The decay rates and the input's gain move on 20 ms ramps; [`jump_to_target`](Self::jump_to_target)
@@ -727,7 +735,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
     /// as the mid or the high decays do, and it does not fall as the low decay lengthens.
     /// A mixing loop rings its slowest line's trips to the floor and an unmixed one is a set of
     /// combs, each one's echoes `x = ln floor / ln g` trips of `trip + 2` frames. All the bands
-    /// infinite is the loop that never decays.
+    /// `None` is the loop that never decays.
     fn figure(
         &self,
         rates: [f64; 3],
@@ -811,7 +819,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
-    /// let long = FdnControls { low: Seconds::new(6.0), mid: Seconds::new(4.0), ..FdnControls::DEFAULT };
+    /// let long = FdnControls { low: Some(Seconds::new(6.0)), mid: Some(Seconds::new(4.0)), ..FdnControls::DEFAULT };
     /// let asked = reverb.tail_at(&long);
     /// reverb.retarget(&long).unwrap();
     /// reverb.jump_to_target();
@@ -838,7 +846,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
     }
 
     /// Returns the longest [`tail`](Self::tail) any controls make, which is [`Tail::Unbounded`]:
-    /// [`retarget`](Self::retarget) takes infinite decays, [`FdnControls::LOSSLESS`] is the loop that
+    /// [`retarget`](Self::retarget) takes decays of `None`, [`FdnControls::LOSSLESS`] is the loop that
     /// never decays, and a loop one bit short of it rings past any frame count a host can report. If
     /// your decays are clamped to [`MaxDecay`], use
     /// [`finite_tail_ceiling`](Self::finite_tail_ceiling).
@@ -850,7 +858,7 @@ impl<F: Float + Lerp> FdnReverb<F> {
     /// Returns the longest [`tail`](Self::tail) any finite controls make: the layout's [`MaxDecay`] in
     /// the low band, the longest size and the deepest modulation, with the longest group delay the
     /// shelves have, mixed or not. Use it to report a worst case if your decays are clamped to
-    /// [`MaxDecay`] and never infinite.
+    /// [`MaxDecay`] and never `None`.
     #[must_use]
     pub fn finite_tail_ceiling(&self) -> Tail {
         self.ceiling

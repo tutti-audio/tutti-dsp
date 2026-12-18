@@ -17,6 +17,7 @@ use tutti_units::{
     Samples, Seconds, Tail,
 };
 
+use crate::absorption::check_decay;
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
 use crate::{Absorption, AbsorptionError, AllPass, Fdn, Line, Matrix, MaxDecay, Network, Stage};
 
@@ -194,19 +195,24 @@ impl Default for PlateLayout {
 
 /// What a [`PlateReverb`] is told.
 ///
-/// With the `serde` feature the controls save as their fields, and a decay time that is infinite
-/// saves as `null`, since a text format has no infinity. A read keeps each field as written: the
+/// With the `serde` feature the controls save as their fields, a `decay` of `None` as `null`; a
+/// field that is missing is an error, not `None`. A read keeps each field as written: the
 /// reverb's `retarget` refuses a value it cannot take.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlateControls {
     /// The reverberation time of the tank's loop of the eight delays, `T` frames, at the gain the decay
-    /// asks for: from 50 ms to the reverb's [`MaxDecay`], clamped to them. The lattices lengthen each
+    /// asks for: from 50 ms to the reverb's [`MaxDecay`], clamped to them; `None` for no limit,
+    /// which is the reverb's [`MaxDecay`] (the plate's loop is bounded by its layout; freeze it for a
+    /// loop that never decays). The lattices lengthen each
     /// trip at some frequencies, so the slowest frequency can take up to the
     /// stretch [`PlateReverb`] states (1.75 at the paper's coefficients) times as long, and the network says
     /// by how much; the damping shortens it.
-    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
-    pub decay: Seconds,
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub decay: Option<Seconds>,
     /// The damping: the pole of the one-pole low-pass in each half, `damping * 0.999`.
     pub damping: Mix,
     /// The input bandwidth: the cutoff of the one-pole low-pass the input goes through, clamped to
@@ -230,7 +236,7 @@ impl PlateControls {
     /// transparent), its diffusion, and no modulation (`depth` is zero, so the rate of 1 Hz has no
     /// effect until a depth is set; at depth 1 it would move the lattices by 16 frames at 29761 Hz).
     pub const DEFAULT: Self = Self {
-        decay: Seconds::new(1.8),
+        decay: Some(Seconds::new(1.8)),
         damping: Mix::new(0.0005).unwrap(),
         bandwidth: Hz::new(20_000.0),
         diffusion: Mix::WET,
@@ -451,19 +457,18 @@ impl<F: Float + Lerp> PlateReverb<F> {
     /// The controls clamped to their ranges: the decay from 50 ms to [`MaxDecay`], the bandwidth from 10 Hz
     /// to 0.9 of Nyquist and the modulation rate from 0.05 Hz to 5 Hz.
     fn clamp_controls(&self, controls: &PlateControls) -> Result<Clamped, PlateError> {
-        let t = controls.decay;
-        if t.get().is_nan() || t.get() <= 0.0 {
-            return Err(AbsorptionError::Decay(t).into());
-        }
+        check_decay(controls.decay)?;
         if !controls.bandwidth.get().is_finite() {
             return Err(PlateError::Bandwidth(controls.bandwidth));
         }
         if !controls.rate.get().is_finite() {
             return Err(PlateError::Rate(controls.rate));
         }
-        let decay = t
-            .get()
-            .clamp(MaxDecay::MIN.get(), self.max_decay.get().get());
+        // `None` is the longest decay the layout takes.
+        let decay = controls.decay.map_or(self.max_decay.get().get(), |t| {
+            t.get()
+                .clamp(MaxDecay::MIN.get(), self.max_decay.get().get())
+        });
         let cutoff = controls
             .bandwidth
             .get()
@@ -488,7 +493,7 @@ impl<F: Float + Lerp> PlateReverb<F> {
     ///
     /// # Errors
     ///
-    /// [`PlateError`] for a decay that is not above zero or is NaN, and a bandwidth or a modulation
+    /// [`PlateError`] for a decay that is not finite and above zero, and a bandwidth or a modulation
     /// rate that is not finite; the plate is left as it was.
     pub fn retarget(&mut self, controls: &PlateControls) -> Result<(), PlateError> {
         self.taken = self.clamp_controls(controls)?;

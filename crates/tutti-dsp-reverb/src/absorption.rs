@@ -13,30 +13,30 @@ const MAX_POLE: f64 = 1.0 - 1.0 / 16_777_216.0;
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AbsorptionError {
-    /// A decay time is zero, negative or NaN: a reverberation time is above zero (infinite is
-    /// the loop that never decays).
+    /// A decay time is zero, negative, NaN or infinite: a reverberation time is finite and above
+    /// zero (`None` is the loop that never decays).
     #[error("a decay time must be above zero, not {0:?}")]
     Decay(Seconds),
     /// The decay time at Nyquist is longer than at DC: the loop filter is a low-pass, so the highs
     /// die first.
     #[error("the decay at Nyquist ({high:?}) is longer than at DC ({low:?})")]
     HighLongerThanLow {
-        /// The decay time at DC.
-        low: Seconds,
-        /// The decay time at Nyquist.
-        high: Seconds,
+        /// The decay time at DC, `None` for no limit.
+        low: Option<Seconds>,
+        /// The decay time at Nyquist, `None` for no limit.
+        high: Option<Seconds>,
     },
     /// The decay times of the three bands are not in falling order: each band falls at least as
     /// fast as the one below it (`low >= mid >= high`), which is what keeps the loop's gain at
     /// its DC gain at most.
     #[error("the decays ({low:?}, {mid:?}, {high:?}) are not in falling order: low >= mid >= high")]
     Bands {
-        /// The decay time of the low band.
-        low: Seconds,
-        /// The decay time of the mid band.
-        mid: Seconds,
-        /// The decay time of the high band.
-        high: Seconds,
+        /// The decay time of the low band, `None` for no limit.
+        low: Option<Seconds>,
+        /// The decay time of the mid band, `None` for no limit.
+        mid: Option<Seconds>,
+        /// The decay time of the high band, `None` for no limit.
+        high: Option<Seconds>,
     },
     /// The crossover frequencies are not two frequencies between 0 Hz and Nyquist, the first below
     /// the second.
@@ -49,6 +49,30 @@ pub enum AbsorptionError {
         /// The crossover of the mid and high bands.
         high: Hz,
     },
+}
+
+/// The decay rate of a decay time, in decades (60 dB over three) a second: `3 / T60`, and zero for
+/// `None`, a loop that never decays. A longer time is a smaller rate, so the bands' order is the rates'
+/// reverse.
+pub(crate) fn decay_rate(time: Option<Seconds>) -> f64 {
+    time.map_or(0.0, |t| 3.0 / t.get())
+}
+
+/// Refuses a decay time a design cannot take: `None` is taken, and a time is finite and above zero
+/// (a NaN is not).
+pub(crate) fn check_decay(time: Option<Seconds>) -> Result<(), AbsorptionError> {
+    match time {
+        Some(t) if !(t.get().is_finite() && t.get() > 0.0) => Err(AbsorptionError::Decay(t)),
+        _ => Ok(()),
+    }
+}
+
+/// The longer of two decay times, where `None` (no limit) is longer than any time.
+pub(crate) fn longer(a: Option<Seconds>, b: Option<Seconds>) -> Option<Seconds> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b > a { b } else { a }),
+        _ => None,
+    }
 }
 
 /// The most decades (20 dB each) a band's gain is clamped below the one under it, per trip: 40 dB. A
@@ -84,8 +108,8 @@ pub(crate) const MAX_STEP: f64 = 2.0;
 /// let rate = SampleRate::HZ_48000;
 /// let line = NonZeroUsize::new(1_000).unwrap();
 /// let absorption =
-///     Absorption::from_rt60(line, Seconds::new(2.0), Seconds::new(0.5), rate).unwrap();
-/// let [dc, nyquist] = absorption.rt60(line, rate);
+///     Absorption::from_rt60(line, Some(Seconds::new(2.0)), Some(Seconds::new(0.5)), rate).unwrap();
+/// let [dc, nyquist] = absorption.rt60(line, rate).map(Option::unwrap);
 /// assert!((dc.get() - 2.0).abs() < 1e-9 && (nyquist.get() - 0.5).abs() < 1e-9);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,8 +167,9 @@ impl Absorption {
 
     /// The absorption that gives a loop of `delay` frames the decay times `low` at DC and `high` at
     /// Nyquist (the time to fall 60 dB): `g = 10^(-3 M / (T_low fs))` and the pole `p = (1 - r) / (1 +
-    /// r)` of `r = 10^(-3 M / fs (1 / T_high - 1 / T_low))`. A `low` of infinity is the loop that
-    /// never decays ([`LOSSLESS`](Self::LOSSLESS)'s gain).
+    /// r)` of `r = 10^(-3 M / fs (1 / T_high - 1 / T_low))`. A time of `None` has no limit: a `low`
+    /// of `None` is the loop that never decays ([`LOSSLESS`](Self::LOSSLESS)'s gain), and so is a
+    /// `high` of `None`, which `low` must then match.
     ///
     /// If the decay at Nyquist is so much shorter than at DC that the pole would exceed `1 - 2^-24`,
     /// the pole is limited to that value (the loop then loses about 150 dB per trip at Nyquist), which
@@ -152,29 +177,22 @@ impl Absorption {
     ///
     /// # Errors
     ///
-    /// [`AbsorptionError::Decay`] for a time that is not above zero, and
-    /// [`AbsorptionError::HighLongerThanLow`] for `high > low`.
+    /// [`AbsorptionError::Decay`] for a time that is not finite and above zero, and
+    /// [`AbsorptionError::HighLongerThanLow`] for `high` longer than `low`.
     pub fn from_rt60(
         delay: NonZeroUsize,
-        low: Seconds,
-        high: Seconds,
+        low: Option<Seconds>,
+        high: Option<Seconds>,
         rate: SampleRate,
     ) -> Result<Self, AbsorptionError> {
         for t in [low, high] {
-            // `!(t > 0)` is also true for a NaN.
-            if t.get().is_nan() || t.get() <= 0.0 {
-                return Err(AbsorptionError::Decay(t));
-            }
+            check_decay(t)?;
         }
-        if high > low {
+        let (low_rate, high_rate) = (decay_rate(low), decay_rate(high));
+        if high_rate < low_rate {
             return Err(AbsorptionError::HighLongerThanLow { low, high });
         }
-        Ok(Self::from_decade_rates(
-            delay,
-            3.0 / low.get(),
-            3.0 / high.get(),
-            rate,
-        ))
+        Ok(Self::from_decade_rates(delay, low_rate, high_rate, rate))
     }
 
     /// The absorption of a loop of `delay` frames that falls `low` decades (60 dB each) a second at DC
@@ -188,7 +206,8 @@ impl Absorption {
         rate: SampleRate,
     ) -> Self {
         let trip = Seconds::new(delay.get() as f64 / rate.get());
-        // A rate of `d` decades a second is the decay time `3 / d`; none is a time of infinity.
+        // A rate of `d` decades a second is the decay time `3 / d`; a rate of zero (`None` in the
+        // public times) is the time infinity, which `loop_gain` takes as the longest gain.
         let gain_at = |decades_a_second: f64| loop_gain(trip, Seconds::new(3.0 / decades_a_second));
         let gain = gain_at(low);
         // `high` falls at least as fast as `low`, so the gain at Nyquist is at most the gain at DC and
@@ -224,8 +243,8 @@ impl Absorption {
     ///
     /// # Errors
     ///
-    /// [`AbsorptionError::Decay`] for a time that is not above zero or is NaN,
-    /// [`AbsorptionError::Bands`] unless `low >= mid >= high`, and [`AbsorptionError::Crossover`]
+    /// [`AbsorptionError::Decay`] for a time that is not finite and above zero,
+    /// [`AbsorptionError::Bands`] unless `low >= mid >= high` (`None` is the longest), and [`AbsorptionError::Crossover`]
     /// unless `0 < crossover[0] < crossover[1] < nyquist`.
     ///
     /// # Examples
@@ -237,28 +256,27 @@ impl Absorption {
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let line = NonZeroUsize::new(1_000).unwrap();
-    /// let times = [3.0, 2.0, 0.5].map(Seconds::new);
+    /// let times = [3.0, 2.0, 0.5].map(|t| Some(Seconds::new(t)));
     /// let a = Absorption::from_band_rt60(line, times, [Hz::new(300.0), Hz::new(4_000.0)], rate)
     ///     .unwrap();
-    /// let [dc, nyquist] = a.rt60(line, rate);
+    /// let [dc, nyquist] = a.rt60(line, rate).map(Option::unwrap);
     /// assert!((dc.get() - 3.0).abs() < 1e-9 && (nyquist.get() - 0.5).abs() < 1e-9);
     /// ```
     pub fn from_band_rt60(
         delay: NonZeroUsize,
-        rt60: [Seconds; 3],
+        rt60: [Option<Seconds>; 3],
         crossover: [Hz; 2],
         rate: SampleRate,
     ) -> Result<Self, AbsorptionError> {
         for t in rt60 {
-            if t.get().is_nan() || t.get() <= 0.0 {
-                return Err(AbsorptionError::Decay(t));
-            }
+            check_decay(t)?;
         }
         let [low, mid, high] = rt60;
-        if mid > low || high > mid {
+        let [low_rate, mid_rate, high_rate] = rt60.map(decay_rate);
+        if mid_rate < low_rate || high_rate < mid_rate {
             return Err(AbsorptionError::Bands { low, mid, high });
         }
-        let per_trip = rt60.map(|t| 3.0 * delay.get() as f64 / (t.get() * rate.get()));
+        let per_trip = rt60.map(|t| decay_rate(t) * delay.get() as f64 / rate.get());
         Self::from_band_decades(per_trip, crossover, rate).ok_or(AbsorptionError::Crossover {
             low: crossover[0],
             high: crossover[1],
@@ -407,35 +425,36 @@ impl Absorption {
 
     /// The decay times a loop of `delay` frames has with this absorption, at DC and at Nyquist:
     /// `-3 M / (fs log10 |H|)`. A frequency where the loop keeps all it carries never decays,
-    /// which is infinity.
+    /// which is `None`.
     #[must_use]
-    pub fn rt60(&self, delay: NonZeroUsize, rate: SampleRate) -> [Seconds; 2] {
+    pub fn rt60(&self, delay: NonZeroUsize, rate: SampleRate) -> [Option<Seconds>; 2] {
         [0.0, core::f64::consts::PI].map(|omega| self.rt60_at(omega, delay, rate))
     }
 
     /// The decay time of a loop of `delay` frames at `omega` radians a frame:
-    /// `-3 M / (fs log10 |H(omega)|)`.
+    /// `-3 M / (fs log10 |H(omega)|)`, or `None` where the loop never decays.
     #[must_use]
-    pub fn rt60_at(&self, omega: f64, delay: NonZeroUsize, rate: SampleRate) -> Seconds {
+    pub fn rt60_at(&self, omega: f64, delay: NonZeroUsize, rate: SampleRate) -> Option<Seconds> {
         rt60_from_magnitude(self.magnitude(omega), delay, rate)
     }
 }
 
-/// The decay time of a loop of `delay` frames that keeps `magnitude` of what it carries each trip.
+/// The decay time of a loop of `delay` frames that keeps `magnitude` of what it carries each trip,
+/// `None` for a loop that never falls.
 pub(crate) fn rt60_from_magnitude(
     magnitude: f64,
     delay: NonZeroUsize,
     rate: SampleRate,
-) -> Seconds {
+) -> Option<Seconds> {
     // The loop that keeps all it carries, as far as a `PerTripDecay` can say, never falls.
     let decades = <f64 as Real>::log10(magnitude);
-    Seconds::new(
-        if magnitude >= PerTripDecay::LONGEST.get() || decades.is_nan() {
-            f64::INFINITY
-        } else {
-            -3.0 * delay.get() as f64 / (rate.get() * decades)
-        },
-    )
+    if magnitude >= PerTripDecay::LONGEST.get() || decades.is_nan() {
+        None
+    } else {
+        Some(Seconds::new(
+            -3.0 * delay.get() as f64 / (rate.get() * decades),
+        ))
+    }
 }
 
 #[cfg(test)]

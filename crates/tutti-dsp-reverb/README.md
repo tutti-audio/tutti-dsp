@@ -17,9 +17,9 @@ let rate = SampleRate::HZ_48000;
 let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
 reverb
     .retarget(&FdnControls {
-        low: Seconds::new(3.0),
-        mid: Seconds::new(1.5),
-        high: Seconds::new(0.6),
+        low: Some(Seconds::new(3.0)),
+        mid: Some(Seconds::new(1.5)),
+        high: Some(Seconds::new(0.6)),
         ..FdnControls::DEFAULT
     })
     .unwrap();
@@ -36,7 +36,7 @@ let mut block = Block::new(
 reverb.process(&mut block).unwrap();
 
 // The network says the decay asked for, and the tail it declares covers the ring-out.
-let [dc, nyquist] = reverb.network().rt60();
+let [dc, nyquist] = reverb.network().rt60().map(Option::unwrap);
 assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
 assert!(reverb.tail().samples().is_some());
 ```

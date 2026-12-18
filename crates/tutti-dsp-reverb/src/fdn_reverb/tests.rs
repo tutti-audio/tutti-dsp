@@ -25,9 +25,9 @@ fn layout(lengths: &[usize], matrix: Matrix, width: usize) -> FdnLayout {
 /// modulation.
 fn controls(low: f64, high: f64) -> FdnControls {
     FdnControls {
-        low: Seconds::new(low),
-        mid: Seconds::new(libm::sqrt(low * high)),
-        high: Seconds::new(high),
+        low: Some(Seconds::new(low)),
+        mid: Some(Seconds::new(libm::sqrt(low * high))),
+        high: Some(Seconds::new(high)),
         ..FdnControls::DEFAULT
     }
 }
@@ -35,9 +35,9 @@ fn controls(low: f64, high: f64) -> FdnControls {
 /// The three bands as asked.
 fn bands(low: f64, mid: f64, high: f64) -> FdnControls {
     FdnControls {
-        low: Seconds::new(low),
-        mid: Seconds::new(mid),
-        high: Seconds::new(high),
+        low: Some(Seconds::new(low)),
+        mid: Some(Seconds::new(mid)),
+        high: Some(Seconds::new(high)),
         ..FdnControls::DEFAULT
     }
 }
@@ -105,6 +105,65 @@ fn a_lossless_loop_through_an_orthogonal_matrix_keeps_its_energy() {
     }
 }
 
+/// A decay of `None` is the loop that never decays: three `None` bands are `LOSSLESS` and keep the
+/// energy of the impulse every trip, as a loop of gain one does; a time of infinity is no time, and
+/// is refused.
+#[test]
+fn a_decay_of_none_is_the_lossless_loop() {
+    let none = FdnControls {
+        low: None,
+        mid: None,
+        high: None,
+        ..FdnControls::DEFAULT
+    };
+    assert_eq!(
+        none,
+        FdnControls {
+            ..FdnControls::LOSSLESS
+        }
+    );
+    let m = 64;
+    let mut reverb = build::<f64>(&layout(&[m; 8], Matrix::Householder, 8), &none);
+    let out = run(&mut reverb, &impulse(500 * m), 1_000);
+    for k in 1..500 {
+        let energy: f64 = out
+            .iter()
+            .flat_map(|c| &c[k * m..(k + 1) * m])
+            .map(|y| y * y)
+            .sum();
+        assert!((energy - 1.0).abs() < 1e-9, "trip {k}: {energy}");
+    }
+    assert_eq!(reverb.tail(), Tail::Unbounded);
+    // A band that is `None` is longer than any time: `low` of `None` over finite bands is in order,
+    // and a finite `low` over a `None` band is not.
+    let mut reverb = build::<f64>(
+        &layout(&[m; 8], Matrix::Householder, 8),
+        &FdnControls::DEFAULT,
+    );
+    assert!(
+        reverb
+            .retarget(&FdnControls {
+                low: None,
+                ..FdnControls::DEFAULT
+            })
+            .is_ok()
+    );
+    assert!(matches!(
+        reverb.retarget(&FdnControls {
+            high: None,
+            ..FdnControls::DEFAULT
+        }),
+        Err(FdnControlError::Decay(AbsorptionError::Bands { .. }))
+    ));
+    assert!(matches!(
+        reverb.retarget(&FdnControls {
+            low: Some(Seconds::new(f64::INFINITY)),
+            ..FdnControls::DEFAULT
+        }),
+        Err(FdnControlError::Decay(AbsorptionError::Decay(_)))
+    ));
+}
+
 /// Lines of different lengths keep the energy too, though not every `M` frames: the energy of the
 /// outputs over long windows (16384 frames, past the longest line) stays within 2% of the input's
 /// share of a window, over 100 windows.
@@ -164,7 +223,7 @@ fn each_band_decays_in_its_own_reverberation_time() {
         let Stage::Fdn(fdn) = &network.stages[0] else {
             panic!("one stage")
         };
-        let [dc, nyquist] = network.rt60();
+        let [dc, nyquist] = network.rt60().map(Option::unwrap);
         assert!((dc.get() / asked[0] - 1.0).abs() < 1e-9, "{dc:?}");
         assert!((nyquist.get() / asked[1] - 1.0).abs() < 1e-8, "{nyquist:?}");
 
@@ -204,7 +263,7 @@ fn each_band_decays_in_its_own_reverberation_time() {
                         line.length,
                         RATE,
                     );
-                    1.0 / t.get()
+                    1.0 / t.unwrap().get()
                 })
                 .sum::<f64>()
                 / fdn.lines.len() as f64;
@@ -235,12 +294,12 @@ fn the_reverb_is_an_instance_of_the_network_model() {
         declared.get() as f64 / (model.get() as f64) < 1.15,
         "{model:?} {declared:?}"
     );
-    let [dc, nyq] = n.rt60();
+    let [dc, nyq] = n.rt60().map(Option::unwrap);
     assert!((dc.get() / 3.0 - 1.0).abs() < 1e-9 && (nyq.get() / 0.6 - 1.0).abs() < 1e-8);
     assert!(!n.is_lossless());
     reverb.retarget(&controls(100.0, 100.0)).unwrap();
     reverb.jump_to_target();
-    assert!((reverb.network().rt60()[0].get() / 8.0 - 1.0).abs() < 1e-9);
+    assert!((reverb.network().rt60()[0].unwrap().get() / 8.0 - 1.0).abs() < 1e-9);
     // Clamped to the longest decay, the low band falls in 8 s and the tail is the longest a decay makes.
     assert_eq!(reverb.tail(), reverb.tail_at(&controls(8.0, 8.0)));
     assert_eq!(reverb.tail_ceiling(), Tail::Unbounded);
@@ -492,7 +551,7 @@ fn the_loop_filter_of_a_line_is_the_three_band_design() {
     }
     // The ends are the decays asked for, exactly.
     assert!((expected(0.0) / gl - 1.0).abs() < 1e-15 && (expected(PI) / gh - 1.0).abs() < 1e-15);
-    let [dc, nyquist] = reverb.network().rt60();
+    let [dc, nyquist] = reverb.network().rt60().map(Option::unwrap);
     assert!(
         (dc.get() / times[0] - 1.0).abs() < 1e-9 && (nyquist.get() / times[2] - 1.0).abs() < 1e-8
     );
@@ -648,9 +707,9 @@ fn the_modulation_stays_inside_its_excursion() {
     let x: Vec<f64> = noise(2_000, 8);
     let render = |c: &FdnControls| run(&mut build::<f64>(&l, c), &x, 700);
     let still = FdnControls {
-        low: Seconds::new(2.0),
-        mid: Seconds::new(1.0),
-        high: Seconds::new(0.5),
+        low: Some(Seconds::new(2.0)),
+        mid: Some(Seconds::new(1.0)),
+        high: Some(Seconds::new(0.5)),
         ..FdnControls::DEFAULT
     };
     assert_eq!(
@@ -1027,15 +1086,15 @@ fn the_loop_delay_is_stated_in_the_network_and_the_tail() {
     };
     assert_eq!(fdn.loop_delay, delay);
     // The network's decay at DC is the slowest line's trip, `M + 2048` frames for the shortest, scaled.
-    let [dc_before, _] = before.2.rt60();
-    let [dc, _] = network.rt60();
+    let [dc_before, _] = before.2.rt60().map(Option::unwrap);
+    let [dc, _] = network.rt60().map(Option::unwrap);
     assert!(dc > dc_before);
     let slowest = fdn
         .lines
         .iter()
         .map(|l| {
             let trip = NonZeroUsize::new(l.length.get() + delay.get()).unwrap();
-            l.absorption.rt60(trip, RATE)[0]
+            l.absorption.rt60(trip, RATE)[0].unwrap()
         })
         .fold(0.0, |m, t| f64::max(m, t.get()));
     assert_eq!(dc.get(), slowest);

@@ -140,7 +140,7 @@ fn an_fdn_layout_round_trips() {
 }
 
 #[test]
-fn the_fdn_controls_round_trip_with_an_infinite_decay_saved_as_null() {
+fn the_fdn_controls_round_trip_with_a_decay_of_none_saved_as_null() {
     assert_eq!(round_trip(&FdnControls::DEFAULT), FdnControls::DEFAULT);
     let lossless = round_trip(&FdnControls::LOSSLESS);
     assert_eq!(lossless, FdnControls::LOSSLESS);
@@ -150,9 +150,9 @@ fn the_fdn_controls_round_trip_with_an_infinite_decay_saved_as_null() {
     }
     assert!(json["size"].is_number());
     let controls = FdnControls {
-        low: Seconds::new(3.5),
-        mid: Seconds::new(2.5),
-        high: Seconds::new(0.75),
+        low: Some(Seconds::new(3.5)),
+        mid: Some(Seconds::new(2.5)),
+        high: Some(Seconds::new(0.75)),
         size: Mix::new(0.25).unwrap(),
         diffusion: Mix::new(0.75).unwrap(),
         depth: Mix::new(0.125).unwrap(),
@@ -167,6 +167,9 @@ fn the_fdn_controls_round_trip_with_an_infinite_decay_saved_as_null() {
     };
     assert!(with("size", serde_json::json!(1.5)).is_err());
     assert!(with("low", serde_json::json!("long")).is_err());
+    // A decay of `null` is `None`, no limit; a time that is not finite and above zero is the
+    // reverb's refusal at `retarget`, not the read's.
+    assert_eq!(with("low", serde_json::Value::Null).unwrap().low, None);
     let mut value = serde_json::to_value(FdnControls::DEFAULT).unwrap();
     value.as_object_mut().unwrap().remove("low");
     assert!(serde_json::from_value::<FdnControls>(value).is_err());
@@ -178,7 +181,7 @@ fn the_plate_spring_and_freeverb_settings_round_trip() {
     assert_eq!(round_trip(&layout), layout);
     assert_eq!(round_trip(&PlateLayout::DEFAULT), PlateLayout::DEFAULT);
     let plate = PlateControls {
-        decay: Seconds::new(4.5),
+        decay: Some(Seconds::new(4.5)),
         damping: Mix::new(0.25).unwrap(),
         bandwidth: Hz::new(9_000.0),
         diffusion: Mix::new(0.5).unwrap(),
@@ -187,7 +190,7 @@ fn the_plate_spring_and_freeverb_settings_round_trip() {
     };
     assert_eq!(round_trip(&plate), plate);
     let forever = PlateControls {
-        decay: Seconds::new(f64::INFINITY),
+        decay: None,
         ..plate
     };
     assert_eq!(round_trip(&forever), forever);
@@ -206,13 +209,13 @@ fn the_plate_spring_and_freeverb_settings_round_trip() {
         r#"{"width":2,"stages":0,"length":0.04,"max_decay":8.0}"#
     ));
     let spring = SpringControls {
-        decay: Seconds::new(3.0),
+        decay: Some(Seconds::new(3.0)),
         tone: Hz::new(2_500.0),
         dispersion: Mix::new(0.75).unwrap(),
     };
     assert_eq!(round_trip(&spring), spring);
     let forever = SpringControls {
-        decay: Seconds::new(f64::INFINITY),
+        decay: None,
         ..spring
     };
     assert_eq!(round_trip(&forever), forever);

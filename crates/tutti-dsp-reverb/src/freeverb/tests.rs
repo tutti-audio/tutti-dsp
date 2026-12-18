@@ -122,7 +122,7 @@ fn the_measured_decay_is_the_networks() {
         let c = controls(room, damp);
         let mut reverb = at_target::<f64>(RATE, &c);
         let network = reverb.network();
-        let [dc, _] = network.rt60();
+        let [dc, _] = network.rt60().map(Option::unwrap);
         let len = (dc.get() * 3.0 * RATE.get()) as usize;
         let Stage::Fdn(fdn) = &network.stages[0] else {
             panic!("the combs")

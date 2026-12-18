@@ -9,6 +9,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring;
 use tutti_units::{AllPassCoefficient, Gain, Real, SampleRate, SampleSpan, Samples, Seconds, Tail};
 
+use crate::absorption::longer;
 use crate::{Absorption, Matrix, MatrixError};
 
 /// One tap of a tapped delay line: a delayed, scaled copy of the input on an output channel. A
@@ -116,14 +117,15 @@ impl Fdn {
     }
 
     /// The decay times of the network at DC and at Nyquist: those of its slowest line, with
-    /// each line's `-3 (M + loop_delay) / (fs log10 |H|)` ([`Absorption::rt60`]).
+    /// each line's `-3 (M + loop_delay) / (fs log10 |H|)` ([`Absorption::rt60`]). A time of `None`
+    /// is a loop that never decays at that frequency; a network of no line has times of zero.
     ///
     /// Through the identity the lines are independent combs and the network falls as its slowest one does.
     /// Through a mixing matrix a mode is carried by every line in turn, so it falls at a rate between
     /// the fastest line's and the slowest's; the slowest gives the longer figure, which is the one reported. For lines
     /// designed to one decay time ([`Absorption::from_rt60`]) they are one figure and it is exact.
     #[must_use]
-    pub fn rt60(&self, rate: SampleRate) -> [Seconds; 2] {
+    pub fn rt60(&self, rate: SampleRate) -> [Option<Seconds>; 2] {
         self.lines
             .iter()
             .map(|l| {
@@ -131,8 +133,8 @@ impl Fdn {
                     .unwrap_or(NonZeroUsize::MIN);
                 l.absorption.rt60(trip, rate)
             })
-            .fold([Seconds::ZERO; 2], |slowest, t| {
-                [0, 1].map(|i| if t[i] > slowest[i] { t[i] } else { slowest[i] })
+            .fold([Some(Seconds::ZERO); 2], |slowest, t| {
+                [0, 1].map(|i| longer(slowest[i], t[i]))
             })
     }
 
@@ -288,14 +290,14 @@ impl Network {
         loops.peek().is_some() && loops.all(Fdn::is_lossless)
     }
 
-    /// The decay times at DC and at Nyquist of the slowest feedback stage ([`Fdn::rt60`]); zero for a
-    /// network with none.
+    /// The decay times at DC and at Nyquist of the slowest feedback stage ([`Fdn::rt60`]), `None`
+    /// for a loop that never decays; zero for a network with no feedback stage.
     #[must_use]
-    pub fn rt60(&self) -> [Seconds; 2] {
+    pub fn rt60(&self) -> [Option<Seconds>; 2] {
         self.fdns()
             .map(|f| f.rt60(self.rate))
-            .fold([Seconds::ZERO; 2], |slowest, t| {
-                [0, 1].map(|i| if t[i] > slowest[i] { t[i] } else { slowest[i] })
+            .fold([Some(Seconds::ZERO); 2], |slowest, t| {
+                [0, 1].map(|i| longer(slowest[i], t[i]))
             })
     }
 

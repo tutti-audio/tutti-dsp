@@ -37,7 +37,7 @@
 //! shorter. `tail_at(&controls)` returns the tail the reverb would have at those controls without
 //! changing it; it never gets shorter when a decay is made longer, so the largest value of a control
 //! that you might later use gives the longest tail. `tail_ceiling` is the longest tail any controls
-//! make. A lossless loop is [`Tail::Unbounded`], so an [`FdnReverb`], which takes infinite decays,
+//! make. A lossless loop is [`Tail::Unbounded`], so an [`FdnReverb`], which takes decays of `None` (no limit),
 //! has [`Tail::Unbounded`] for a ceiling and [`finite_tail_ceiling`](FdnReverb::finite_tail_ceiling)
 //! for the decays it holds to [`MaxDecay`].
 //!
@@ -72,9 +72,9 @@
 //! let mut reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(rate, 8), rate).unwrap();
 //! reverb
 //!     .retarget(&FdnControls {
-//!         low: Seconds::new(3.0),
-//!         mid: Seconds::new(1.5),
-//!         high: Seconds::new(0.6),
+//!         low: Some(Seconds::new(3.0)),
+//!         mid: Some(Seconds::new(1.5)),
+//!         high: Some(Seconds::new(0.6)),
 //!         ..FdnControls::DEFAULT
 //!     })
 //!     .unwrap();
@@ -91,7 +91,7 @@
 //! reverb.process(&mut block).unwrap();
 //!
 //! // The network says the decay asked for, and the tail covers the ring-out.
-//! let [dc, nyquist] = reverb.network().rt60();
+//! let [dc, nyquist] = reverb.network().rt60().map(Option::unwrap);
 //! assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
 //! assert!(reverb.tail().samples().is_some());
 //! ```
@@ -118,8 +118,6 @@ mod plate_reverb;
 mod serde_tests;
 mod shoebox;
 mod spring_reverb;
-#[cfg(feature = "serde")]
-mod unbounded;
 mod velvet;
 
 pub use absorption::{Absorption, AbsorptionError};

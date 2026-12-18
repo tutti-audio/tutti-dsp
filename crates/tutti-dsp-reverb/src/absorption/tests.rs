@@ -29,12 +29,12 @@ fn the_decay_times_asked_for_are_the_decay_times_given() {
         for (low, ratio) in [(0.3, 1.0), (2.0, 0.5), (2.0, 0.1), (8.0, 0.1), (60.0, 0.3)] {
             let a = Absorption::from_rt60(
                 frames(m),
-                Seconds::new(low),
-                Seconds::new(low * ratio),
+                Some(Seconds::new(low)),
+                Some(Seconds::new(low * ratio)),
                 rate,
             )
             .unwrap();
-            let [dc, nyquist] = a.rt60(frames(m), rate);
+            let [dc, nyquist] = a.rt60(frames(m), rate).map(Option::unwrap);
             // The gain of a loop that falls 60 dB in 8 s over 17 frames at 8 kHz is within 1e-5 of
             // one: `PerTripDecay` and `f64` carry it to better than 1e-9 of the time.
             assert!(
@@ -72,30 +72,26 @@ fn the_magnitude_is_that_of_the_impulse_response() {
 #[test]
 fn equal_decays_are_no_damping_and_an_infinite_one_never_decays() {
     let rate = SampleRate::HZ_48000;
-    let a =
-        Absorption::from_rt60(frames(1_000), Seconds::new(3.0), Seconds::new(3.0), rate).unwrap();
-    assert_eq!(a.pole(), Pole::ZERO);
-    let forever = Absorption::from_rt60(
+    let a = Absorption::from_rt60(
         frames(1_000),
-        Seconds::new(f64::INFINITY),
-        Seconds::new(f64::INFINITY),
+        Some(Seconds::new(3.0)),
+        Some(Seconds::new(3.0)),
         rate,
     )
     .unwrap();
+    assert_eq!(a.pole(), Pole::ZERO);
+    let forever = Absorption::from_rt60(frames(1_000), None, None, rate).unwrap();
     assert_eq!(forever, Absorption::LOSSLESS);
-    assert_eq!(
-        forever.rt60(frames(1_000), rate),
-        [Seconds::new(f64::INFINITY); 2]
-    );
+    assert_eq!(forever.rt60(frames(1_000), rate), [None; 2]);
 }
 
 /// The refusals are named and nothing is clamped.
 #[test]
 fn a_design_that_cannot_exist_is_refused() {
     let rate = SampleRate::HZ_48000;
-    let ok = Seconds::new(1.0);
-    for bad in [0.0, -1.0, f64::NAN] {
-        let bad = Seconds::new(bad);
+    let ok = Some(Seconds::new(1.0));
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let bad = Some(Seconds::new(bad));
         assert!(matches!(
             Absorption::from_rt60(frames(10), bad, ok, rate),
             Err(AbsorptionError::Decay(_))
@@ -106,10 +102,23 @@ fn a_design_that_cannot_exist_is_refused() {
         ));
     }
     assert_eq!(
-        Absorption::from_rt60(frames(10), Seconds::new(1.0), Seconds::new(2.0), rate),
+        Absorption::from_rt60(
+            frames(10),
+            Some(Seconds::new(1.0)),
+            Some(Seconds::new(2.0)),
+            rate
+        ),
         Err(AbsorptionError::HighLongerThanLow {
-            low: Seconds::new(1.0),
-            high: Seconds::new(2.0)
+            low: Some(Seconds::new(1.0)),
+            high: Some(Seconds::new(2.0))
+        })
+    );
+    // No limit is longer than any time: a high of `None` is longer than a low that is a time.
+    assert_eq!(
+        Absorption::from_rt60(frames(10), Some(Seconds::new(1.0)), None, rate),
+        Err(AbsorptionError::HighLongerThanLow {
+            low: Some(Seconds::new(1.0)),
+            high: None
         })
     );
 }
@@ -119,18 +128,29 @@ fn a_design_that_cannot_exist_is_refused() {
 #[test]
 fn a_pole_never_passes_the_largest_f32_below_one() {
     let rate = SampleRate::HZ_48000;
-    let a = Absorption::from_rt60(frames(20_000), Seconds::new(10.0), Seconds::new(0.05), rate)
-        .unwrap();
+    let a = Absorption::from_rt60(
+        frames(20_000),
+        Some(Seconds::new(10.0)),
+        Some(Seconds::new(0.05)),
+        rate,
+    )
+    .unwrap();
     assert_eq!(a.pole().get(), 1.0 - 2.0f64.powi(-24));
     assert_eq!(a.pole().get() as f32 as f64, a.pole().get());
-    let [dc, nyquist] = a.rt60(frames(20_000), rate);
+    let [dc, nyquist] = a.rt60(frames(20_000), rate).map(Option::unwrap);
     assert!((dc.get() / 10.0 - 1.0).abs() < 1e-9 && nyquist.get() > 0.05 && nyquist.get() < 0.5);
 }
 
 const CROSSOVER: [Hz; 2] = [Hz::new(300.0), Hz::new(3_000.0)];
 
 fn three_bands(m: usize, times: [f64; 3], rate: SampleRate) -> Absorption {
-    Absorption::from_band_rt60(frames(m), times.map(Seconds::new), CROSSOVER, rate).unwrap()
+    Absorption::from_band_rt60(
+        frames(m),
+        times.map(|t| Some(Seconds::new(t))),
+        CROSSOVER,
+        rate,
+    )
+    .unwrap()
 }
 
 /// The three-band absorption has the decays asked for at DC and at Nyquist exactly, at lengths from a
@@ -150,7 +170,7 @@ fn the_three_bands_decay_as_asked_and_follow_the_shelves() {
         let rate = SampleRate::new(hz).unwrap();
         let times = [8.0, 2.0, 0.3];
         let a = three_bands(m, times, rate);
-        let [dc, nyquist] = a.rt60(frames(m), rate);
+        let [dc, nyquist] = a.rt60(frames(m), rate).map(Option::unwrap);
         assert!((dc.get() / times[0] - 1.0).abs() < 1e-9, "{hz} Hz: {dc:?}");
         assert!(
             (nyquist.get() / times[2] - 1.0).abs() < 1e-8,
@@ -246,16 +266,17 @@ fn the_group_delays_are_the_phase_slope_and_its_bound() {
 }
 
 /// What cannot be designed is named; a step of more than 40 dB a trip between bands is clamped to it; the
-/// loop with every band infinite is lossless.
+/// loop with every band `None` is lossless.
 #[test]
 fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
     let rate = SampleRate::HZ_48000;
-    let ok = [2.0, 1.0, 0.5].map(Seconds::new);
-    let build = |t: [Seconds; 3], c: [Hz; 2]| Absorption::from_band_rt60(frames(1_000), t, c, rate);
-    for bad in [0.0, -1.0, f64::NAN] {
+    let ok = [2.0, 1.0, 0.5].map(|t| Some(Seconds::new(t)));
+    let build =
+        |t: [Option<Seconds>; 3], c: [Hz; 2]| Absorption::from_band_rt60(frames(1_000), t, c, rate);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         for band in 0..3 {
             let mut t = ok;
-            t[band] = Seconds::new(bad);
+            t[band] = Some(Seconds::new(bad));
             assert!(matches!(
                 build(t, CROSSOVER),
                 Err(AbsorptionError::Decay(_))
@@ -263,7 +284,7 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
         }
     }
     for t in [[1.0, 2.0, 0.5], [2.0, 1.0, 1.5], [1.0, 2.0, 3.0]] {
-        let t = t.map(Seconds::new);
+        let t = t.map(|t| Some(Seconds::new(t)));
         assert_eq!(
             build(t, CROSSOVER),
             Err(AbsorptionError::Bands {
@@ -296,7 +317,7 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
     // again of the high one; each is kept 40 dB (two decades) below the band under it.
     let a = Absorption::from_band_rt60(
         frames(8_000),
-        [8.0, 0.05, 0.05].map(Seconds::new),
+        [8.0, 0.05, 0.05].map(|t| Some(Seconds::new(t))),
         CROSSOVER,
         rate,
     )
@@ -308,12 +329,11 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
         mid / a.gain().get()
     );
     assert!((a.magnitude(libm::acos(-1.0)) / mid - 0.01).abs() < 1e-12);
-    let [dc, _] = a.rt60(frames(8_000), rate);
+    let [dc, _] = a.rt60(frames(8_000), rate).map(Option::unwrap);
     assert!((dc.get() / 8.0 - 1.0).abs() < 1e-9);
-    let forever = Seconds::new(f64::INFINITY);
-    let lossless = build([forever; 3], CROSSOVER).unwrap();
+    let lossless = build([None; 3], CROSSOVER).unwrap();
     assert!(lossless.is_lossless());
-    assert_eq!(lossless.rt60(frames(1_000), rate), [forever; 2]);
+    assert_eq!(lossless.rt60(frames(1_000), rate), [None; 2]);
     assert!(
         !a.is_lossless()
             && !Absorption::new(PerTripDecay::new(0.5).unwrap(), Pole::ZERO).is_lossless()
