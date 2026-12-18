@@ -120,8 +120,7 @@ pub use leveller::{Leveller, LevellerControls};
 pub use limiter::{Limiter, LimiterControls, LimiterSignals, Lookahead};
 pub use loudness_meter::LoudnessMeter;
 pub use multiband::{
-    BandControls, BandReductions, BandReductionsIter, Multiband, MultibandControls, MultibandError,
-    MultibandSignals,
+    BandControls, BandReductions, Multiband, MultibandControls, MultibandError, MultibandSignals,
 };
 pub use transient::{TransientControls, TransientShaper};
 pub use transient_detector::{

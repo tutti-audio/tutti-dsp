@@ -3,7 +3,9 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::iter::Copied;
 use core::ops::Range;
+use core::slice;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Lerp, Ramp};
@@ -101,45 +103,19 @@ impl BandReductions {
     }
 
     /// The bands' reductions, lowest first.
-    pub fn iter(&self) -> BandReductionsIter<'_> {
+    pub fn iter(&self) -> Copied<slice::Iter<'_, Db>> {
         self.into_iter()
     }
 }
 
 impl<'a> IntoIterator for &'a BandReductions {
     type Item = Db;
-    type IntoIter = BandReductionsIter<'a>;
+    type IntoIter = Copied<slice::Iter<'a, Db>>;
 
-    fn into_iter(self) -> BandReductionsIter<'a> {
-        BandReductionsIter(self.deepest[..self.bands].iter())
+    fn into_iter(self) -> Self::IntoIter {
+        self.deepest[..self.bands].iter().copied()
     }
 }
-
-/// The iterator of [`BandReductions::iter`]: each band's reduction in dB, lowest band first.
-#[derive(Clone, Debug)]
-pub struct BandReductionsIter<'a>(core::slice::Iter<'a, Db>);
-
-impl Iterator for BandReductionsIter<'_> {
-    type Item = Db;
-
-    fn next(&mut self) -> Option<Db> {
-        self.0.next().copied()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
-    }
-}
-
-impl DoubleEndedIterator for BandReductionsIter<'_> {
-    fn next_back(&mut self) -> Option<Db> {
-        self.0.next_back().copied()
-    }
-}
-
-impl ExactSizeIterator for BandReductionsIter<'_> {}
-
-impl core::iter::FusedIterator for BandReductionsIter<'_> {}
 
 /// A multiband compressor of any width: the signal is split into two to six bands by a Linkwitz-Riley
 /// crossover ([`Crossover`], band-major: a band is `width` contiguous planes), each band goes through
