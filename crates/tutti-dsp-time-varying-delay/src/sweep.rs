@@ -1,6 +1,3 @@
-//! [`Sweep`]: the setting that makes a [`ModulatedDelay`](crate::ModulatedDelay) a chorus, a flanger
-//! or a vibrato.
-
 use tutti_units::{Cents, Feedback, Hz, Seconds};
 
 /// Why a [`Sweep::vibrato`] cannot be made.

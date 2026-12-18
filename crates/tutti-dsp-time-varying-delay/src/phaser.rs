@@ -1,6 +1,3 @@
-//! [`Phaser`]: a chain of first-order all-pass sections swept by an LFO, and the values it is built
-//! to and told ([`SweepRange`], [`PhaserControls`]).
-
 use alloc::boxed::Box;
 use alloc::vec;
 use core::num::NonZeroUsize;
@@ -210,7 +207,8 @@ impl Default for PhaserControls {
 /// A phaser of any width: on each channel a chain of `stages` first-order all-pass sections
 /// `(c + z^-1) / (1 + c z^-1)`, all at one break frequency that an LFO sweeps across a
 /// [`SweepRange`], with the chain's output fed back into its input (after Julius O. Smith,
-/// *Physical Audio Signal Processing*, on the phaser).
+/// *Physical Audio Signal Processing*, on the phaser). It is built to a [`PhaserLayout`] and told
+/// [`PhaserControls`] while it runs.
 ///
 /// **The output is the chain's, the wet signal.** One all-pass has gain 1 at every frequency and its
 /// phase falls from 0 at DC to a half turn at Nyquist (a quarter turn at its break frequency), so a

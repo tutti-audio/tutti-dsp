@@ -1,6 +1,3 @@
-//! [`ModulatedDelayLayout`] and [`PhaserLayout`]: what an effect is built to, as the delay line's
-//! `DelayLayout` is, so a build parameter added later is a method and not a new argument.
-
 use core::num::NonZeroUsize;
 
 use tutti_buffers::ChannelCount;
@@ -30,6 +27,10 @@ pub enum PhaserLayoutError {
 ///
 /// These are construction constants, not controls: the longest delay sizes the lines, and the rest
 /// is a build-time choice. A control is a [`Sweep`](crate::Sweep).
+///
+/// A layout is a struct of build values, as the delay line's
+/// [`DelayLayout`](tutti_dsp_delay_line::DelayLayout) is, so a build parameter added later is a
+/// method and not a new argument.
 ///
 /// # Examples
 ///
@@ -144,6 +145,10 @@ impl ModulatedDelayLayout {
 /// What a [`Phaser`](crate::Phaser) is built to: `width` channels at `sample_rate`, a chain of
 /// `stages` all-passes on each, the [`SweepRange`] the break frequency crosses, the frames a depth or
 /// feedback takes to reach a new value, and optionally the `spread` of the channels' LFOs.
+///
+/// A layout is a struct of build values, as [`ModulatedDelayLayout`]
+/// and the delay line's [`DelayLayout`](tutti_dsp_delay_line::DelayLayout) are, so a build parameter
+/// added later is a method and not a new argument.
 ///
 /// A layout is checked once, when it is made: a range whose top is above
 /// [`SweepRange::ceiling`] for the rate is refused, so a phaser built from a layout cannot have a tail

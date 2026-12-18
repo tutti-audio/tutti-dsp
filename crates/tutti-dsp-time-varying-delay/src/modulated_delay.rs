@@ -1,5 +1,3 @@
-//! [`ModulatedDelay`]: a delay line of any width read at a delay an LFO sweeps.
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
