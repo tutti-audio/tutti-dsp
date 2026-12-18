@@ -6,6 +6,7 @@ use tutti_units::{Hz, Latency, SampleRate, Tail};
 
 /// The controls of a [`RingModulator`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RingModulatorControls {
     /// The carrier's frequency. Below 0 Hz, or not finite, the carrier's phase holds; above half the
     /// sample rate it runs at half the sample rate ([`OscillatorStep::new`]).

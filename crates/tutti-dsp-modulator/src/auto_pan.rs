@@ -9,6 +9,7 @@ use crate::lfo_depth::LfoDepth;
 
 /// The controls of an [`AutoPan`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AutoPanControls {
     /// How fast the position sweeps. Read as [`TremoloControls::rate`](crate::TremoloControls::rate)
     /// is.

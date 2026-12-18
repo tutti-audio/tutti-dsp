@@ -949,6 +949,8 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "serde",
+ "serde_json",
  "tutti-buffers",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",

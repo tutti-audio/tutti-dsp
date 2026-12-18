@@ -13,6 +13,7 @@ use tutti_units::{Hz, Latency, SampleRate, Samples, Tail};
 
 /// The controls of a [`FrequencyShifter`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FrequencyShifterControls {
     /// How far every frequency moves: up when positive, down when negative. At most half the
     /// sample rate in magnitude (a larger shift is that one); one that is not finite is no shift.

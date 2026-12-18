@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the controls of the tremolo, auto-pan, ring modulator and frequency
+# shifter. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde"]
+
 [dependencies]
 # `Hz`, `Bipolar`, `SampleRate`, `Samples`, `Latency` and `Tail`: the controls and answers of a
 # modulator.
@@ -33,8 +38,12 @@ tutti-dsp-spatial.workspace = true
 tutti-dsp-recursive-design.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to.
 tutti-dsp-lti.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The sine and the DTFT the tests share, and the tail-cover check.
 tutti-dsp-fixtures.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.

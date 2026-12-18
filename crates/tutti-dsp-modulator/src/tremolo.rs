@@ -8,6 +8,7 @@ use crate::lfo_depth::LfoDepth;
 
 /// The controls of a [`Tremolo`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TremoloControls {
     /// How fast the gain swings. A negative rate runs the LFO backwards and a rate that is not
     /// finite is not taken ([`Lfo::retarget`](tutti_dsp_oscillator::Lfo::retarget) holds the step under half a cycle a frame).
