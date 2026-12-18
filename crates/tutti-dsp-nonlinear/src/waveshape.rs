@@ -12,10 +12,9 @@ use crate::Curve;
 /// A curve that bends a signal makes harmonics above half the sample rate that fold back as
 /// aliasing. ADAA replaces the curve at a sample with its average over the stretch between this
 /// input and the previous one (first order) or the last two (second order). A higher order aliases
-/// less and delays and rings a little more. See Parker, Zavalishin and Le Bivic, "Reducing the
-/// aliasing of nonlinear waveshaping using continuous-time convolution", DAFx 2016; Zavalishin 6.13
-/// "Antialiasing of waveshaping" is the section of Zavalishin, *The Art of VA Filter Design*, on the aliasing of a waveshaper, and this
-/// crate has not checked that it gives the antiderivative form.
+/// less and delays and rings a little more. For related work on the aliasing of waveshaping see
+/// Parker, Zavalishin and Le Bivic, "Reducing the aliasing of nonlinear waveshaping using
+/// continuous-time convolution", DAFx 2016.
 ///
 /// With `F1` the antiderivative of the curve `g` and `F2` that of `F1`, **first-order** ADAA
 /// outputs, from the input `x` and the one before it `x'`, `(F1(x) - F1(x')) / (x - x')`: the mean

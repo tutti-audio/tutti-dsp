@@ -4,9 +4,7 @@
 //! The Chebyshev polynomial of the first kind `T_n` has `T_n(cos t) = cos(n t)`, so a sine of
 //! amplitude 1 through `T_n` comes out as the `n`th harmonic alone, and through a weighted sum
 //! `sum w_n T_n` as the harmonics with exactly those amplitudes. Waveshaping with these polynomials
-//! is a standard synthesis technique (named in DAFX, "Nonlinear Processing", and in Zavalishin, *The
-//! Art of VA Filter Design*, 6.1 "Waveshaping"; this crate has not read either for it, and the figure
-//! `T_n(cos t) = cos(n t)` is the polynomial's definition). The input is cut to `-1..=1`, where the
+//! is a standard synthesis technique; `T_n(cos t) = cos(n t)` is the polynomial's definition. The input is cut to `-1..=1`, where the
 //! polynomials are bounded by 1 and the identity holds; a smaller signal gets the harmonics of its
 //! own amplitude, which are not the weights.
 

@@ -36,9 +36,7 @@
 //! **Static limit.** At `w_c` far above the signal `du/dt` is small and `x = u + beta sinh u`.
 //! With `sinh u ~ e^u / 2` (an error of `beta e^-u / 2` in the equation, at most `beta / 2`
 //! in `u` for `u >= 0`) the solution is `u = x - omega(x + ln(beta / 2))`, with `omega` the
-//! Wright omega function (`omega + ln omega = x`). The Lambert W form of a diode is after Paiva,
-//! D'Angelo, Pakarinen and Valimaki (2012); that paper was not read in full here, and the
-//! derivation above is this module's own.
+//! Wright omega function (`omega + ln omega = x`). The derivation above is this module's own.
 //!
 //! # The discretization
 //!
