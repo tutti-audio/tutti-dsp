@@ -14,6 +14,7 @@ use tutti_units::{Real, Unit};
 /// attack of a sound that starts.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 0.999, neutral = 0.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Smoothing(f64);
 
 /// The per-bin state of the decision-directed rule: the last frame's estimate of the clean
@@ -94,4 +95,56 @@ pub(super) fn run_frame<F: Real>(
         };
         *g = F::from_design(gain);
     }
+}
+
+/// The most bins a saved rule has: 2^20, a transform of two million points, the state of which is
+/// 8 MiB. A read allocates the rule's state, so a count past this is refused before it does.
+#[cfg(feature = "serde")]
+const MAX_SAVED_BINS: usize = 1 << 20;
+
+/// The saved form of a rule that follows the decision-directed estimate ([`Wiener`](super::Wiener)
+/// and [`LogSpectralAmplitude`](super::LogSpectralAmplitude)): its bins, weight and floor. The
+/// previous frame's estimate is state, not a setting: a rule that is read starts with none, as
+/// after [`reset`](super::GainRule::reset).
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct SavedRule {
+    bins: ColumnCount<Bin>,
+    smoothing: Smoothing,
+    floor: super::SpectralFloor,
+}
+
+#[cfg(feature = "serde")]
+impl SavedRule {
+    pub(super) fn new(
+        bins: ColumnCount<Bin>,
+        smoothing: Smoothing,
+        floor: super::SpectralFloor,
+    ) -> Self {
+        Self {
+            bins,
+            smoothing,
+            floor,
+        }
+    }
+
+    /// The bins, weight and floor, once the bins are within [`MAX_SAVED_BINS`].
+    pub(super) fn checked(
+        self,
+    ) -> Result<(ColumnCount<Bin>, Smoothing, super::SpectralFloor), SavedRuleError> {
+        if self.bins.get() > MAX_SAVED_BINS {
+            return Err(SavedRuleError {
+                bins: self.bins.get(),
+            });
+        }
+        Ok((self.bins, self.smoothing, self.floor))
+    }
+}
+
+/// A saved rule with more bins than a rule is read with.
+#[cfg(feature = "serde")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{bins} bins is past the most a saved rule has, {MAX_SAVED_BINS}")]
+pub(super) struct SavedRuleError {
+    bins: usize,
 }

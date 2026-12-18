@@ -5,6 +5,8 @@ use tutti_units::Real;
 
 use super::exponential_integral::exponential_integral;
 use super::priori::{DecisionDirected, Smoothing, run_frame};
+#[cfg(feature = "serde")]
+use super::priori::{SavedRule, SavedRuleError};
 use super::{GainRule, SpectralFloor, check_frames};
 use crate::hpss::MaskError;
 
@@ -39,7 +41,16 @@ use crate::hpss::MaskError;
 /// rule.gains(Spectrum::new(&[2.0f64.sqrt()]), Spectrum::new(&[1.0]), SpectrumMut::new(&mut gain)).unwrap();
 /// assert!((gain[0] - 0.557_967_136_6).abs() < 1e-9);
 /// ```
+///
+/// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
+/// frame's estimate: a rule that is read starts as after [`reset`](GainRule::reset). A count of
+/// bins past 2^20 is refused.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "SavedRule", try_from = "SavedRule")
+)]
 pub struct LogSpectralAmplitude {
     state: DecisionDirected,
     floor: SpectralFloor,
@@ -71,6 +82,23 @@ impl LogSpectralAmplitude {
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {
         self.state.bins()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<LogSpectralAmplitude> for SavedRule {
+    fn from(rule: LogSpectralAmplitude) -> Self {
+        Self::new(rule.bins(), rule.smoothing(), rule.floor)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SavedRule> for LogSpectralAmplitude {
+    type Error = SavedRuleError;
+
+    fn try_from(saved: SavedRule) -> Result<Self, SavedRuleError> {
+        let (bins, smoothing, floor) = saved.checked()?;
+        Ok(Self::new(bins, smoothing, floor))
     }
 }
 

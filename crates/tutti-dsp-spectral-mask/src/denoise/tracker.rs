@@ -42,7 +42,16 @@ const INVERSE_DEGREES_MIN: f64 = 1e-3;
 /// noise sooner.
 ///
 /// The default is Martin's, `U = 8` and `V = 12` (`D = 96`).
+///
+/// With the `serde` feature a window saves as its two counts and is read back through
+/// [`new`](Self::new), which refuses fewer than 2 sub-windows and an empty one; a pair whose product
+/// does not fit a `usize` is refused too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "SearchWindowForm", into = "SearchWindowForm")
+)]
 pub struct SearchWindow {
     sub_windows: usize,
     sub_window_frames: usize,
@@ -78,6 +87,42 @@ impl SearchWindow {
     #[must_use]
     pub const fn frames(self) -> FrameCount {
         FrameCount::new(self.sub_windows * self.sub_window_frames)
+    }
+}
+
+/// The saved form of [`SearchWindow`]: its two counts.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "SearchWindow")]
+struct SearchWindowForm {
+    sub_windows: usize,
+    sub_window_frames: usize,
+}
+
+#[cfg(feature = "serde")]
+impl From<SearchWindow> for SearchWindowForm {
+    fn from(window: SearchWindow) -> Self {
+        Self {
+            sub_windows: window.sub_windows,
+            sub_window_frames: window.sub_window_frames,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SearchWindowForm> for SearchWindow {
+    type Error = &'static str;
+
+    fn try_from(form: SearchWindowForm) -> Result<Self, Self::Error> {
+        if form
+            .sub_windows
+            .checked_mul(form.sub_window_frames)
+            .is_none()
+        {
+            return Err("a search window of this many frames does not fit a count");
+        }
+        Self::new(form.sub_windows, form.sub_window_frames)
+            .ok_or("a search window has at least 2 sub-windows of at least 1 frame")
     }
 }
 

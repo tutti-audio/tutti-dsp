@@ -28,6 +28,9 @@ pub use runner::{Hpss, Part};
 /// assert_eq!(KernelLength::new(0), None);
 /// assert_eq!(KernelLength::new(17).unwrap().half(), 8);
 /// ```
+///
+/// With the `serde` feature it saves as the number and is read back through [`new`](Self::new),
+/// which refuses an even one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KernelLength(usize);
 
@@ -73,12 +76,30 @@ impl From<KernelLength> for usize {
     }
 }
 
+#[cfg(feature = "serde")]
+impl serde::Serialize for KernelLength {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for KernelLength {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let length = usize::deserialize(deserializer)?;
+        Self::new(length).ok_or_else(|| {
+            serde::de::Error::custom(format_args!("a kernel length is odd: {length} is even"))
+        })
+    }
+}
+
 /// The separation factor `beta` of Driedger, Mueller and Ewert (2014) for a binary mask: a bin is
 /// harmonic when its harmonic-enhanced magnitude exceeds `beta` times the percussive one, and
 /// percussive when its percussive magnitude is at least `beta` times the harmonic one. At 1 every
 /// bin is one or the other; above 1 a bin that is neither is the residual.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 1.0, max = 1000.0, neutral = 1.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Margin(f64);
 
 impl Margin {
@@ -90,6 +111,7 @@ impl Margin {
 /// magnitudes, 1 the ratio of the magnitudes, and a larger power pushes a mask toward 0 or 1.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.1, max = 16.0, neutral = 2.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Power(f64);
 
 impl Power {
@@ -99,6 +121,7 @@ impl Power {
 
 /// How the harmonic-enhanced and percussive-enhanced magnitudes become masks.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MaskRule {
     /// Each mask is 0 or 1 (FitzGerald, 2010; with a margin above 1, Driedger et al., 2014).
     Binary(Margin),
@@ -117,7 +140,11 @@ impl Default for MaskRule {
 /// The settings of a separation: the two median windows and the mask rule.
 ///
 /// The default is FitzGerald's: 17 frames along time, 17 bins along frequency, the Wiener mask.
+///
+/// With the `serde` feature the settings save as their three fields, each read back through its own
+/// check: a window that is even and a margin or power outside its range are refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HpssConfig {
     /// The window of the median along time, which keeps the harmonic part. The longer it is, the
     /// steadier a sound must be to count as harmonic, and the more lookahead and latency a

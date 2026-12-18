@@ -27,6 +27,10 @@ use crate::hpss::MaskError;
 /// assert_eq!(Lifter::new(40).map(Lifter::get), Some(40));
 /// assert_eq!(Lifter::new(0), None);
 /// ```
+///
+/// With the `serde` feature it saves as the number and is read back through [`new`](Self::new),
+/// which refuses 0. A cutoff that is too long for a transform is refused later, by
+/// [`EnvelopeTransfer::new`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Lifter(usize);
 
@@ -60,6 +64,22 @@ impl TryFrom<usize> for Lifter {
 impl From<Lifter> for usize {
     fn from(lifter: Lifter) -> usize {
         lifter.0
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Lifter {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Lifter {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let cutoff = usize::deserialize(deserializer)?;
+        Self::new(cutoff)
+            .ok_or_else(|| serde::de::Error::custom("a lifter cutoff is at least 1: got 0"))
     }
 }
 

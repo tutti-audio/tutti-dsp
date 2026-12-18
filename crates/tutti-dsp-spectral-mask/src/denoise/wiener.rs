@@ -4,6 +4,8 @@ use tutti_spectrum::{Bin, ColumnCount, Spectrum, SpectrumMut};
 use tutti_units::Real;
 
 use super::priori::{DecisionDirected, Smoothing, run_frame};
+#[cfg(feature = "serde")]
+use super::priori::{SavedRule, SavedRuleError};
 use super::{GainRule, SpectralFloor, check_frames};
 use crate::hpss::MaskError;
 
@@ -33,7 +35,16 @@ use crate::hpss::MaskError;
 /// rule.gains(Spectrum::new(&[2.0]), Spectrum::new(&[1.0]), SpectrumMut::new(&mut gain)).unwrap();
 /// assert_eq!(gain, [0.75]);
 /// ```
+///
+/// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
+/// frame's estimate: a rule that is read starts as after [`reset`](GainRule::reset). A count of
+/// bins past 2^20 is refused.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "SavedRule", try_from = "SavedRule")
+)]
 pub struct Wiener {
     state: DecisionDirected,
     floor: SpectralFloor,
@@ -65,6 +76,23 @@ impl Wiener {
     #[must_use]
     pub fn bins(&self) -> ColumnCount<Bin> {
         self.state.bins()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<Wiener> for SavedRule {
+    fn from(rule: Wiener) -> Self {
+        Self::new(rule.bins(), rule.smoothing(), rule.floor)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SavedRule> for Wiener {
+    type Error = SavedRuleError;
+
+    fn try_from(saved: SavedRule) -> Result<Self, SavedRuleError> {
+        let (bins, smoothing, floor) = saved.checked()?;
+        Ok(Self::new(bins, smoothing, floor))
     }
 }
 

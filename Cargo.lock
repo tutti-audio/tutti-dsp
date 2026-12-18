@@ -1122,6 +1122,8 @@ dependencies = [
  "assert_no_alloc",
  "libm",
  "realfft",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-analysis",

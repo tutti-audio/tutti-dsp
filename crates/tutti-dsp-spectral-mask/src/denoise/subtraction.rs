@@ -11,6 +11,7 @@ use crate::hpss::MaskError;
 /// signal with it.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 1.0, max = 20.0, neutral = 1.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct OverSubtraction(f64);
 
 /// The spectral floor `beta` of spectral subtraction: the least gain a bin gets, from 0 (a bin
@@ -18,6 +19,7 @@ pub struct OverSubtraction(f64);
 /// in every bin, which hides the isolated peaks the subtraction would leave.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 1.0, neutral = 0.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SpectralFloor(f64);
 
 /// Spectral subtraction (S. F. Boll, "Suppression of acoustic noise in speech using spectral
@@ -37,7 +39,10 @@ pub struct SpectralFloor(f64);
 /// rule.gains(Spectrum::new(&[4.0, 1.0]), Spectrum::new(&[1.0, 1.0]), SpectrumMut::new(&mut gains)).unwrap();
 /// assert_eq!(gains, [0.5, 0.1]);
 /// ```
+///
+/// With the `serde` feature the rule saves as its two fields, each read back through its own range.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpectralSubtraction {
     over_subtraction: OverSubtraction,
     floor: SpectralFloor,

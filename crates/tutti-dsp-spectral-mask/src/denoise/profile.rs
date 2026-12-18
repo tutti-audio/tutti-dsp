@@ -14,6 +14,9 @@ use crate::hpss::{MaskError, is_magnitude};
 /// It is on the scale of the frames it is compared with: the magnitude of the bins of the same
 /// transform (the same window and length), so a profile captured with one geometry is not for
 /// another. A profile of zeros is no noise, and every gain is 1.
+///
+/// With the `serde` feature a profile saves as the list of its magnitudes and is read back through
+/// [`from_magnitudes`](Self::from_magnitudes), which refuses a negative or non-finite one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoiseProfile<F> {
     magnitudes: Vec<F>,
@@ -75,6 +78,21 @@ impl<F: Real> NoiseProfile<F> {
         }
         self.magnitudes.copy_from_slice(&other.magnitudes);
         Ok(())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<F: Real + serde::Serialize> serde::Serialize for NoiseProfile<F> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.magnitudes.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, F: Real + serde::Deserialize<'de>> serde::Deserialize<'de> for NoiseProfile<F> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let magnitudes = Vec::<F>::deserialize(deserializer)?;
+        Self::from_magnitudes(Spectrum::new(&magnitudes)).map_err(serde::de::Error::custom)
     }
 }
 

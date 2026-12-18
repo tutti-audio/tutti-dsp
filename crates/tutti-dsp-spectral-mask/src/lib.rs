@@ -60,6 +60,8 @@ extern crate alloc;
 mod cross_synthesis;
 mod denoise;
 mod hpss;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 
 #[cfg(feature = "stft")]
 pub use cross_synthesis::{CrossSynthesisError, CrossSynthesizer, EnvelopeTransfer, Lifter};
