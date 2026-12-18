@@ -1,8 +1,3 @@
-//! [`Lti`], a linear time-invariant system, and [`TAIL_FLOOR`], the level a tail is measured to.
-//! The frequency response is a query after Julius O. Smith, *Introduction to Digital Filters*, and
-//! the norms are after Doyle, Francis and Tannenbaum, *Feedback Control Theory*; the latency and the
-//! tail are what a processor reports of itself and are not properties of `H(z)`.
-
 use num_complex::Complex64;
 use tutti_buffers::{ChannelCount, ChannelIndex};
 use tutti_units::{Db, Hz, Latency, Tail};
@@ -79,6 +74,9 @@ pub const TAIL_FLOOR: Db = Db::new(-60.0);
 /// [`hinf_norm`](Self::hinf_norm) are sufficient bounds: they never fall under the true figure, so
 /// no measurement of the system exceeds them. The l1 and H-infinity norms are the usual ones
 /// (after Doyle, Francis and Tannenbaum, *Feedback Control Theory*, 1992).
+///
+/// The frequency response is a query after Julius O. Smith, *Introduction to Digital Filters*. The
+/// latency and the tail are what a processor reports of itself and are not properties of `H(z)`.
 ///
 /// # Examples
 ///
