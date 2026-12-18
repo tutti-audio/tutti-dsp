@@ -25,7 +25,15 @@ use tutti_dsp_section::prewarp;
 /// let shallow = StopbandAttenuation::new(Db::new(0.5)).unwrap();
 /// assert!(EllipticTolerances::new(ripple, shallow).is_err());
 /// ```
+///
+/// With the `serde` feature the tolerances save as their two fields and are read back through
+/// [`new`](Self::new), which refuses an attenuation that is not above the ripple.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "EllipticTolerancesForm", try_from = "EllipticTolerancesForm")
+)]
 pub struct EllipticTolerances {
     ripple: PassbandRipple,
     attenuation: StopbandAttenuation,
@@ -146,7 +154,16 @@ impl EdgePoles {
 /// assert!(filter.stopband_edge(Hz::new(1_000.0), rate).unwrap() > Hz::new(1_000.0));
 /// assert_eq!(filter.design(Hz::new(1_000.0), rate).unwrap().len(), 3);
 /// ```
+///
+/// With the `serde` feature the filter saves as its type, order and tolerances, and is read back
+/// through [`new`](Self::new): the selectivity and discrimination are derived again, and a
+/// combination `new` refuses is refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "EllipticForm", try_from = "EllipticForm")
+)]
 pub struct Elliptic {
     filter_type: FilterType,
     order: Order,
@@ -274,6 +291,64 @@ impl Elliptic {
                 }
             },
         )
+    }
+}
+
+/// The saved form of [`EllipticTolerances`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "EllipticTolerances")]
+struct EllipticTolerancesForm {
+    ripple: PassbandRipple,
+    attenuation: StopbandAttenuation,
+}
+
+#[cfg(feature = "serde")]
+impl From<EllipticTolerances> for EllipticTolerancesForm {
+    fn from(tolerances: EllipticTolerances) -> Self {
+        Self {
+            ripple: tolerances.ripple,
+            attenuation: tolerances.attenuation,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<EllipticTolerancesForm> for EllipticTolerances {
+    type Error = DesignError;
+
+    fn try_from(form: EllipticTolerancesForm) -> Result<Self, DesignError> {
+        Self::new(form.ripple, form.attenuation)
+    }
+}
+
+/// The saved form of [`Elliptic`]: the arguments of [`Elliptic::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Elliptic")]
+struct EllipticForm {
+    filter_type: FilterType,
+    order: Order,
+    tolerances: EllipticTolerances,
+}
+
+#[cfg(feature = "serde")]
+impl From<Elliptic> for EllipticForm {
+    fn from(filter: Elliptic) -> Self {
+        Self {
+            filter_type: filter.filter_type,
+            order: filter.order,
+            tolerances: filter.tolerances,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<EllipticForm> for Elliptic {
+    type Error = DesignError;
+
+    fn try_from(form: EllipticForm) -> Result<Self, DesignError> {
+        Self::new(form.filter_type, form.order, form.tolerances)
     }
 }
 

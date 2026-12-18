@@ -33,6 +33,7 @@ use crate::{FilterType, Order, PassbandRipple, Sos, StopbandAttenuation};
 /// assert!(filter.is_stable());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChebyshevI {
     filter_type: FilterType,
     order: Order,
@@ -116,6 +117,7 @@ impl ChebyshevI {
 /// assert_eq!(filter.len(), 3);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChebyshevII {
     filter_type: FilterType,
     order: Order,

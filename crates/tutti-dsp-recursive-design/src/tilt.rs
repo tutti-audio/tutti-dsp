@@ -27,6 +27,7 @@ use tutti_dsp_section::prewarp;
 /// assert_eq!(tilt.len(), 1);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Tilt {
     gain: Db,
 }

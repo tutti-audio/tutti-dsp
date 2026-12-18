@@ -108,7 +108,19 @@ pub enum CrossoverError {
 ///     .unwrap();
 /// assert_eq!(design.bands(), 3);
 /// ```
+///
+/// With the `serde` feature the design saves as its sample rate and the frequencies of its splits,
+/// and is read back through [`new`](Self::new), which refuses a count of bands outside
+/// `MIN_BANDS..=MAX_BANDS`, a frequency outside `(0, Nyquist)` and splits that do not strictly
+/// increase. The prewarped gains are derived again from the frequencies, so a design read back
+/// has the frequencies of the one saved to within the rounding of `atan` and `tan`, and a second
+/// round trip changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "CrossoverDesignForm", try_from = "CrossoverDesignForm")
+)]
 pub struct CrossoverDesign {
     rate: SampleRate,
     bands: usize,
@@ -662,6 +674,36 @@ impl<F: Float + Lerp> Crossover<F> {
             }
         }
         Ok(())
+    }
+}
+
+/// The saved form of [`CrossoverDesign`]: the arguments of [`CrossoverDesign::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "CrossoverDesign")]
+struct CrossoverDesignForm {
+    rate: SampleRate,
+    frequencies: alloc::vec::Vec<Hz>,
+}
+
+#[cfg(feature = "serde")]
+impl From<CrossoverDesign> for CrossoverDesignForm {
+    fn from(design: CrossoverDesign) -> Self {
+        Self {
+            rate: design.rate,
+            frequencies: (0..design.splits())
+                .filter_map(|index| design.frequency(index))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<CrossoverDesignForm> for CrossoverDesign {
+    type Error = CrossoverError;
+
+    fn try_from(form: CrossoverDesignForm) -> Result<Self, CrossoverError> {
+        Self::new(&form.frequencies, form.rate)
     }
 }
 

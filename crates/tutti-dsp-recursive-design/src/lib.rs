@@ -86,6 +86,8 @@ mod matched_z;
 mod order;
 mod oversampler;
 mod phase_splitter;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod sos;
 mod stage;
 #[cfg(test)]

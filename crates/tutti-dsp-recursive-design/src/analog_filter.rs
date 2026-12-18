@@ -138,7 +138,18 @@ pub enum AnalogFilterError {
 /// let filter = AnalogFilter::new(&[Complex64::new(-2.0, 0.0)], &[], 1.0).unwrap();
 /// assert_eq!(filter.response(0.0), Complex64::new(0.5, 0.0));
 /// ```
+///
+/// With the `serde` feature the filter saves as its poles and zeros, each as a pair `[re, im]`
+/// (the real ones, then the upper half plane's, then their conjugates), and its gain, and is read
+/// back through [`new`](Self::new), which refuses more than [`MAX_POLES`] roots, a root that is not
+/// finite or has no conjugate, a pole outside the left half plane, more zeros than poles and a gain
+/// that is not finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "AnalogFilterForm", try_from = "AnalogFilterForm")
+)]
 pub struct AnalogFilter {
     poles: Roots,
     zeros: Roots,
@@ -226,6 +237,44 @@ impl AnalogFilter {
             .zeros()
             .fold(Complex64::new(self.gain, 0.0), |h, z| h * (s - z));
         self.poles().fold(numerator, |h, p| h / (s - p))
+    }
+}
+
+/// The saved form of [`AnalogFilter`]: the arguments of [`AnalogFilter::new`], the roots as
+/// `[re, im]`.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "AnalogFilter")]
+pub(crate) struct AnalogFilterForm {
+    pub(crate) poles: alloc::vec::Vec<[f64; 2]>,
+    pub(crate) zeros: alloc::vec::Vec<[f64; 2]>,
+    pub(crate) gain: f64,
+}
+
+#[cfg(feature = "serde")]
+impl From<AnalogFilter> for AnalogFilterForm {
+    fn from(filter: AnalogFilter) -> Self {
+        let pairs = |roots: &Roots| roots.iter().map(|r| [r.re, r.im]).collect();
+        Self {
+            poles: pairs(&filter.poles),
+            zeros: pairs(&filter.zeros),
+            gain: filter.gain,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<AnalogFilterForm> for AnalogFilter {
+    type Error = AnalogFilterError;
+
+    fn try_from(form: AnalogFilterForm) -> Result<Self, AnalogFilterError> {
+        let roots = |pairs: &[[f64; 2]]| -> alloc::vec::Vec<Complex64> {
+            pairs
+                .iter()
+                .map(|&[re, im]| Complex64::new(re, im))
+                .collect()
+        };
+        Self::new(&roots(&form.poles), &roots(&form.zeros), form.gain)
     }
 }
 

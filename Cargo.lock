@@ -1044,6 +1044,8 @@ dependencies = [
  "criterion",
  "libm",
  "num-complex",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-fixtures",

@@ -17,6 +17,7 @@ use tutti_units::{Db, Real, Unit};
     what = "a ripple above 0 dB and at most 20 dB",
     valid = |raw| raw.get() > 0.0 && raw.get() <= 20.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PassbandRipple(Db);
 
 /// The stopband attenuation of a Chebyshev II or an elliptic filter: above 0 dB and at most 150
@@ -36,6 +37,7 @@ pub struct PassbandRipple(Db);
     what = "an attenuation above 0 dB and at most 150 dB",
     valid = |raw| raw.get() > 0.0 && raw.get() <= 150.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct StopbandAttenuation(Db);
 
 /// The ripple factor `e = sqrt(10^(db / 10) - 1)` of a ripple or an attenuation of `db` decibels.

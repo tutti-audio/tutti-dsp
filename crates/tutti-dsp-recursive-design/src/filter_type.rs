@@ -19,6 +19,7 @@
 /// assert!(high.design(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap().is_stable());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum FilterType {
     /// Passes frequencies below the cutoff.

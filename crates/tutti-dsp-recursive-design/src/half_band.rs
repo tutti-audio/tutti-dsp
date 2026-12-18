@@ -26,6 +26,7 @@ const MAX_COEFFICIENTS: usize = 7;
     what = "an odd order from 1 to 15",
     valid = |raw| raw >= 1 && raw <= 15 && raw % 2 == 1
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HalfBandOrder(u8);
 
 impl HalfBandOrder {
@@ -56,6 +57,7 @@ impl HalfBandOrder {
     what = "a width above 0 and under 1/2 of the sampling rate",
     valid = |raw| raw > 0.0 && raw < 0.5
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TransitionWidth(f64);
 
 /// Why a [`PolyphaseHalfBand`] could not be designed.
@@ -130,7 +132,16 @@ pub enum Branch {
 /// assert_eq!(filter.branch(tutti_dsp_recursive_design::Branch::A0).count(), 1);
 /// assert!(filter.stopband_attenuation().get() > 36.0);
 /// ```
+///
+/// With the `serde` feature the filter saves as its order and transition width and is read back
+/// through [`new`](Self::new): the coefficients are designed again, and a width too narrow for the
+/// design is refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "PolyphaseHalfBandForm", try_from = "PolyphaseHalfBandForm")
+)]
 pub struct PolyphaseHalfBand {
     order: HalfBandOrder,
     width: TransitionWidth,
@@ -300,6 +311,34 @@ impl PolyphaseHalfBand {
 fn delay(frequency: Hz, rate: SampleRate, k: f64) -> Complex64 {
     let angle = -2.0 * PI * k * frequency.get() / rate.get();
     Complex64::new(<f64 as Real>::cos(angle), <f64 as Real>::sin(angle))
+}
+
+/// The saved form of [`PolyphaseHalfBand`]: the arguments of [`PolyphaseHalfBand::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "PolyphaseHalfBand")]
+struct PolyphaseHalfBandForm {
+    order: HalfBandOrder,
+    width: TransitionWidth,
+}
+
+#[cfg(feature = "serde")]
+impl From<PolyphaseHalfBand> for PolyphaseHalfBandForm {
+    fn from(filter: PolyphaseHalfBand) -> Self {
+        Self {
+            order: filter.order,
+            width: filter.width,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<PolyphaseHalfBandForm> for PolyphaseHalfBand {
+    type Error = HalfBandError;
+
+    fn try_from(form: PolyphaseHalfBandForm) -> Result<Self, HalfBandError> {
+        Self::new(form.order, form.width)
+    }
 }
 
 #[cfg(test)]

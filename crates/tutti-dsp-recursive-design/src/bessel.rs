@@ -27,6 +27,7 @@ const ROOT_ITERATIONS: usize = 500;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 12))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct BesselOrder(u8);
 
 impl BesselOrder {
@@ -46,6 +47,7 @@ impl BesselOrder {
 /// `|H(j)|^2 = 1/2`, the edge is the -3 dB point. The two differ by the factor of the -3 dB
 /// frequency of the delay-normalised filter (1.756 for order 3, growing with the order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum NormalizedBy {
     /// The group delay at DC is `1 / cutoff`; the gain at the cutoff is `|theta_n(0) /
@@ -86,6 +88,7 @@ pub enum NormalizedBy {
 /// assert_eq!(filter.design(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap().len(), 2);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Bessel {
     filter_type: FilterType,
     order: BesselOrder,

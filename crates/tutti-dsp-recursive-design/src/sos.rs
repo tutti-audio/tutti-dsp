@@ -4,9 +4,13 @@ use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::{Lti, ResponseError};
+#[cfg(feature = "serde")]
+use tutti_dsp_section::SvfParts;
 use tutti_dsp_section::{DesignError, SecondOrder, Series, SvfCoefficients, SvfState};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
+#[cfg(feature = "serde")]
+use crate::stage::Parts;
 use crate::stage::{Stage, narrow};
 
 /// The most second-order sections a [`Sos`] holds: 32, enough for a 31-band third-octave graphic
@@ -46,7 +50,20 @@ const MAX_TAIL_FRAMES: u64 = 1 << 24;
 /// assert_eq!(sos.len(), 2);
 /// assert!(sos.is_stable());
 /// ```
+///
+/// With the `serde` feature a cascade saves as its sample rate and, for each section, the
+/// direct-form coefficients and the state-variable parameters it keeps beside them (the two are
+/// designed apart, so neither is derived from the other on read). A read refuses more than
+/// [`MAX_SECTIONS`] sections, a coefficient that is not finite, state-variable parameters that
+/// [`Svf::from_parts`](tutti_dsp_section::Svf::from_parts) refuses, and a section whose two forms disagree: their responses at five
+/// frequencies from 1/64 to 3/8 of the rate must be equal to within 1e-4, relative to the larger
+/// of 1 and the response.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "SosForm", try_from = "SosForm")
+)]
 pub struct Sos {
     stages: [Stage; MAX_SECTIONS],
     len: usize,
@@ -391,6 +408,104 @@ impl Lti for Sos {
             .iter()
             .map(|stage| section_l1(&stage.direct))
             .product()
+    }
+}
+
+/// The frequencies, as fractions of the rate, at which a read compares a section's two forms.
+#[cfg(feature = "serde")]
+const CHECKED_AT: [f64; 5] = [1.0 / 64.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 3.0 / 8.0];
+
+/// How far apart the responses of a section's two forms may be on a read, relative to the larger
+/// of 1 and the response.
+#[cfg(feature = "serde")]
+const FORMS_AGREE: f64 = 1e-4;
+
+/// The saved form of [`Sos`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Sos")]
+pub(crate) struct SosForm {
+    pub(crate) rate: SampleRate,
+    pub(crate) sections: alloc::vec::Vec<SectionForm>,
+}
+
+/// The saved form of one section of a [`Sos`]: its two forms.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SectionForm {
+    pub(crate) direct: SecondOrder<f64>,
+    pub(crate) state_variable: SvfParts,
+}
+
+/// Why a saved [`Sos`] was refused.
+#[cfg(feature = "serde")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SosFormError {
+    #[error("{len} sections: at most {MAX_SECTIONS} are supported")]
+    TooMany { len: usize },
+    #[error(
+        "section {index} has a coefficient that is not finite or state-variable parameters that are not valid"
+    )]
+    Section { index: usize },
+    #[error("the two forms of section {index} have different responses")]
+    Disagree { index: usize },
+}
+
+#[cfg(feature = "serde")]
+impl From<Sos> for SosForm {
+    fn from(sos: Sos) -> Self {
+        Self {
+            rate: sos.rate,
+            sections: sos
+                .stages()
+                .iter()
+                .map(|stage| SectionForm {
+                    direct: stage.direct,
+                    state_variable: SvfParts {
+                        g: stage.parts.g,
+                        k: stage.parts.k,
+                        m0: stage.parts.mix[0],
+                        m1: stage.parts.mix[1],
+                        m2: stage.parts.mix[2],
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SosForm> for Sos {
+    type Error = SosFormError;
+
+    fn try_from(form: SosForm) -> Result<Self, SosFormError> {
+        if form.sections.len() > MAX_SECTIONS {
+            return Err(SosFormError::TooMany {
+                len: form.sections.len(),
+            });
+        }
+        let mut sos = Self::new(form.rate);
+        for (index, section) in form.sections.iter().enumerate() {
+            let SvfParts { g, k, m0, m1, m2 } = section.state_variable;
+            let parts = Parts {
+                g,
+                k,
+                mix: [m0, m1, m2],
+            };
+            let stage = Stage::new(section.direct, parts).ok_or(SosFormError::Section { index })?;
+            let agree = CHECKED_AT.iter().all(|&fraction| {
+                let frequency = Hz::new(form.rate.get() * fraction);
+                let direct = stage.direct.response(frequency, form.rate);
+                let state_variable = stage.response(frequency, form.rate);
+                (direct - state_variable).norm_sqr()
+                    <= FORMS_AGREE * FORMS_AGREE * state_variable.norm_sqr().max(1.0)
+            });
+            if !agree {
+                return Err(SosFormError::Disagree { index });
+            }
+            sos.push(stage);
+        }
+        Ok(sos)
     }
 }
 

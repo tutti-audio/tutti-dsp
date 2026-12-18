@@ -42,6 +42,7 @@ use tutti_dsp_section::prewarp;
 /// assert!(bell.is_stable());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MatchedBell {
     q: Q,
     gain: BellGain,
@@ -64,6 +65,7 @@ pub struct MatchedBell {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = -120.0, max = 120.0, neutral = 0.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct BellGain(f64);
 
 impl BellGain {

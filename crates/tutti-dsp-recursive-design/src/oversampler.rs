@@ -70,6 +70,7 @@ const DEFAULT_ATTENUATION: StopbandAttenuation = StopbandAttenuation::new(Db::ne
     what = "a passband edge above 0 and below 1 of the base Nyquist",
     valid = |raw| raw.is_finite() && raw > 0.0 && raw < 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct IirPassband(f64);
 
 impl IirPassband {
@@ -120,6 +121,7 @@ pub enum IirOversamplerError {
 
 /// How many times the base rate an [`IirOversampler`] runs at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum IirOversamplingFactor {
     /// Twice the base rate: one stage.
@@ -175,6 +177,7 @@ impl IirOversamplingFactor {
 /// os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IirOversampling {
     factor: IirOversamplingFactor,
     attenuation: StopbandAttenuation,

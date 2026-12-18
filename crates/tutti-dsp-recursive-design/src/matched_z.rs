@@ -12,6 +12,7 @@ use crate::stage::Stage;
 /// fewer finite zeros than poles, and the missing ones are at `s = infinity`, which `z = e^{sT}`
 /// does not map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum InfiniteZeros {
     /// At `z = -1`, the Nyquist frequency, where the analog response has already fallen to zero:
@@ -26,6 +27,7 @@ pub enum InfiniteZeros {
 
 /// The frequency at which the digital gain is made equal to the analog gain.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MatchAt {
     /// DC: `s = 0` and `z = 1`. Not for a filter with a zero at DC.

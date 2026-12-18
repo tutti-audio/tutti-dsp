@@ -14,6 +14,12 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the filter designs (as the arguments that make them, remade on
+# read), of a `Sos` (its coefficients, checked on read), and of the range-checked values and
+# vocabularies. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-section/serde"]
+
 [dependencies]
 # `Hz`, `Db`, `Q`, `SampleRate`, `Tail` and `Real`: the arguments of a design and the float math a
 # section is generic over.
@@ -34,8 +40,12 @@ num-complex.workspace = true
 libm.workspace = true
 # The `Error` derive of `CrossoverError`, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The seeded noise, the sine, the impulse and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of a range-checked type (`Order`).

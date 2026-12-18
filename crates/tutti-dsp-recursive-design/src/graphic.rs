@@ -76,6 +76,7 @@ const OCTAVE: [Hz; 10] = [
 /// assert!(GraphicBands::Octave.design(&gains[..9], SampleRate::HZ_48000).is_err());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum GraphicBands {
     /// Ten bands, 31.5 Hz to 16 kHz, an octave apart.

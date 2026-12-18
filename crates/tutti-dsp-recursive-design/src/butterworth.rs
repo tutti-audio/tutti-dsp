@@ -36,6 +36,7 @@ use crate::{FilterType, Order, Sos};
 /// assert!((gain[0].norm_sqr() - 0.5).abs() < 1e-12);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Butterworth {
     filter_type: FilterType,
     order: Order,
@@ -94,6 +95,7 @@ impl Butterworth {
     what = "an even order from 2 to 32",
     valid = |raw| raw >= 2 && raw <= 32 && raw.is_multiple_of(2)
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct LinkwitzRileyOrder(u8);
 
 impl LinkwitzRileyOrder {
@@ -136,6 +138,7 @@ impl LinkwitzRileyOrder {
 /// assert_eq!(lr4.len(), 2);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinkwitzRiley {
     filter_type: FilterType,
     order: LinkwitzRileyOrder,

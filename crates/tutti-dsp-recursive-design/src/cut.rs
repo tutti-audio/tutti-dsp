@@ -14,6 +14,7 @@ use crate::{
 /// The cutoff is `-3.01 dB` for a Butterworth filter, `-6.02 dB` for a Linkwitz-Riley one, the
 /// passband edge of a Chebyshev I or an elliptic one and the stopband edge of a Chebyshev II one.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum CutAlignment {
     /// A [`Butterworth`] filter of this order: `20 N` dB a decade, `-3.01 dB` at the cutoff.
@@ -60,7 +61,15 @@ pub enum CutAlignment {
 /// assert_eq!(cut.alignment(), alignment);
 /// assert_eq!(cut.design(Hz::new(80.0), SampleRate::HZ_48000).unwrap().len(), 2);
 /// ```
+///
+/// With the `serde` feature the design saves as its type and alignment and is read back through
+/// [`new`](Self::new), which refuses an elliptic alignment that cannot be placed.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "CutDesignForm", try_from = "CutDesignForm")
+)]
 pub struct CutDesign {
     filter_type: FilterType,
     alignment: CutAlignment,
@@ -134,6 +143,34 @@ impl CutDesign {
             Family::ChebyshevII(design) => design.design(cutoff, rate),
             Family::Elliptic(design) => design.design(cutoff, rate),
         }
+    }
+}
+
+/// The saved form of [`CutDesign`]: the arguments of [`CutDesign::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "CutDesign")]
+struct CutDesignForm {
+    filter_type: FilterType,
+    alignment: CutAlignment,
+}
+
+#[cfg(feature = "serde")]
+impl From<CutDesign> for CutDesignForm {
+    fn from(design: CutDesign) -> Self {
+        Self {
+            filter_type: design.filter_type,
+            alignment: design.alignment,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<CutDesignForm> for CutDesign {
+    type Error = DesignError;
+
+    fn try_from(form: CutDesignForm) -> Result<Self, DesignError> {
+        Self::new(form.filter_type, form.alignment)
     }
 }
 
