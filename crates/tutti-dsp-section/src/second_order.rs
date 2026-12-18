@@ -45,6 +45,7 @@ use crate::{FirstOrder, Section};
 /// let h = lowpass.response(Hz::new(1_000.0), rate);
 /// assert!((h.re.hypot(h.im) - 4.0).abs() < 1e-9);
 /// ```
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SecondOrder<F> {
     /// The numerator at `z^0`.

@@ -81,6 +81,12 @@ impl<F: Real> Default for OnePoleState<F> {
 /// // After one time constant the value has covered `1 - 1/e` of the way.
 /// assert!((y - (1.0 - (-1.0f64).exp())).abs() < 1e-12);
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a pole saves as its variant and value, and is read back refusing a value
+/// that is not finite or is outside the variant's range (`0..=1/2` for a coefficient, and for a
+/// decay): a smoother that no constructor returns.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OnePole<F> {
     /// `c`, the fraction of the remaining distance one step covers, at most one half.
@@ -222,6 +228,45 @@ impl<F: Real> OnePole<F> {
             Self::Decay(r) => *state = OnePoleState::at(target + r * (state.value - target)),
         }
         state.value
+    }
+}
+
+/// The saved form of a [`OnePole`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "OnePole")]
+enum OnePoleForm<F> {
+    Coefficient(F),
+    Decay(F),
+}
+
+#[cfg(feature = "serde")]
+impl<F: Real + serde::Serialize> serde::Serialize for OnePole<F> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Coefficient(c) => OnePoleForm::Coefficient(c),
+            Self::Decay(r) => OnePoleForm::Decay(r),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, F: Real + serde::Deserialize<'de>> serde::Deserialize<'de> for OnePole<F> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Both stored values are in `0..=1/2`: a step that stays between the value and the target.
+        let (pole, value) = match OnePoleForm::<F>::deserialize(deserializer)? {
+            OnePoleForm::Coefficient(c) => (Self::Coefficient(c), c),
+            OnePoleForm::Decay(r) => (Self::Decay(r), r),
+        };
+        let value: f64 = value.into();
+        if (0.0..=0.5).contains(&value) {
+            Ok(pole)
+        } else {
+            Err(serde::de::Error::custom(
+                "a one-pole coefficient or decay is finite and from 0 to 1/2",
+            ))
+        }
     }
 }
 

@@ -22,6 +22,7 @@ use tutti_units::Unit;
     what = "a pole from 0 up to but not including 1",
     valid = |raw| raw.is_finite() && raw >= 0.0 && raw < 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Pole(f64);
 
 impl Pole {

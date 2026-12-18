@@ -46,6 +46,12 @@ use crate::{FirstOrder, Section};
 /// }
 /// assert!((energy - 1.0).abs() < 1e-12);
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a stage saves as its `c` and `r`, and is read back refusing a pair that
+/// is not finite, has a negative `r` or is off the unit circle (`c^2 + r^2` more
+/// than `1e-6` from 1, the width that holds an `f32` pair): a stage that no design returns.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrthogonalAllPass<F> {
     c: F,
@@ -109,6 +115,42 @@ impl<F: Real> OrthogonalAllPass<F> {
     pub fn spectral_radius(&self) -> f64 {
         let c: f64 = self.c.into();
         c.abs()
+    }
+}
+
+/// The saved form of an [`OrthogonalAllPass`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "OrthogonalAllPass")]
+struct OrthogonalAllPassForm<F> {
+    c: F,
+    r: F,
+}
+
+#[cfg(feature = "serde")]
+impl<F: Real + serde::Serialize> serde::Serialize for OrthogonalAllPass<F> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        OrthogonalAllPassForm {
+            c: self.c,
+            r: self.r,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, F: Real + serde::Deserialize<'de>> serde::Deserialize<'de> for OrthogonalAllPass<F> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let OrthogonalAllPassForm { c, r } = OrthogonalAllPassForm::<F>::deserialize(deserializer)?;
+        let (cf, rf): (f64, f64) = (c.into(), r.into());
+        let on_circle = (cf * cf + rf * rf - 1.0).abs() <= 1e-6;
+        if rf >= 0.0 && on_circle {
+            Ok(Self { c, r })
+        } else {
+            Err(serde::de::Error::custom(
+                "an orthogonal all-pass has finite c and r on the unit circle, with r from 0 up",
+            ))
+        }
     }
 }
 

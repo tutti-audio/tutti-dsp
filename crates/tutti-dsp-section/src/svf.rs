@@ -36,6 +36,12 @@ use crate::{SecondOrder, Section};
 /// let design = Svf::<f32>::lowpass(Hz::new(80.0), Q::BUTTERWORTH, rate).unwrap();
 /// let _runner = Filter::new(ChannelCount::STEREO, SvfCoefficients::from(design), Samples::new(16));
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a filter saves as its [`SvfParts`] and is read back through
+/// [`from_parts`](Self::from_parts), so a gain or damping that is not finite and above 0, or a
+/// weight that is not finite, is refused with its error.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Svf<F> {
     g: F,
@@ -64,6 +70,7 @@ pub struct Svf<F> {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = f64::MIN_POSITIVE, max = f64::MAX))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct IntegratorGain(f64);
 
 impl IntegratorGain {
@@ -119,6 +126,7 @@ impl<F: Real> SvfState<F> {
 /// The fields are public: a set with no relation between them still runs, and an app that gives
 /// each of its voices a cutoff of its own builds the sets by hand. A set built by [`Svf`] is
 /// stable; a set made of positive `d`, `a2` and `a3` of a stable one stays stable.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvfCoefficients<F> {
     /// `1 - a1`, computed without the cancellation.
@@ -140,6 +148,7 @@ pub struct SvfCoefficients<F> {
 ///
 /// The fields are named so that the three weights cannot be transposed. They are in `f64`, the
 /// precision a design is solved in; [`Svf::from_parts`] narrows them to the filter's `F`.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SvfParts {
     /// The integrator gain `g = tan(pi * cutoff / rate)`, as [`prewarp`] returns it.
@@ -152,6 +161,28 @@ pub struct SvfParts {
     pub m1: f64,
     /// The weight of the low-pass state in the output.
     pub m2: f64,
+}
+
+#[cfg(feature = "serde")]
+impl<F: Real> serde::Serialize for Svf<F> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SvfParts {
+            g: self.g.into(),
+            k: self.k.into(),
+            m0: self.m0.into(),
+            m1: self.m1.into(),
+            m2: self.m2.into(),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, F: Real> serde::Deserialize<'de> for Svf<F> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let parts = <SvfParts as serde::Deserialize>::deserialize(deserializer)?;
+        Self::from_parts(parts).map_err(serde::de::Error::custom)
+    }
 }
 
 /// The design of one response: the prewarped gain `g`, the damping `k` and the mix, in `f64`.

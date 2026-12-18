@@ -40,6 +40,7 @@ use crate::tail::ring_out;
 /// assert!((at_dc - 1.0).abs() < 1e-12);
 /// assert!((at_cutoff - 0.5f64.sqrt()).abs() < 1e-12);
 /// ```
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FirstOrder<F> {
     /// The numerator at `z^0`.

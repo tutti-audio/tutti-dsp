@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the section designs, the integrator gain and the pole, and of a
+# `Series` and a `Parallel` of them. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde"]
+
 [dependencies]
 # `Hz`, `Db`, `SampleRate`, `Tail` and `Real`, the arguments of a design and the float math a section is generic over.
 tutti-units.workspace = true
@@ -28,8 +33,12 @@ tutti-dsp-lti.workspace = true
 num-complex.workspace = true
 # The `Error` derive of `DesignError`, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The seeded noise, the wide signal and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of a range-checked type (`Pole`).

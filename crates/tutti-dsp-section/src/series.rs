@@ -36,6 +36,11 @@ use crate::{Section, SectionStates};
 /// // A third section does not fit; it comes back.
 /// assert!(band.push(FirstOrder::IDENTITY).is_err());
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a series saves as the sequence of its sections, first to last, and is read
+/// back refusing a sequence longer than `MAX`. Each section is read through its own checks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Series<S, const MAX: usize> {
     sections: [S; MAX],
@@ -192,6 +197,11 @@ impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
 /// modes.push(SecondOrder::resonator(Hz::new(331.0), 0.998, rate).unwrap()).unwrap();
 /// assert_eq!(modes.len(), 2);
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a parallel saves as the sequence of its sections, first to last, and is read
+/// back refusing a sequence longer than `MAX`. Each section is read through its own checks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Parallel<S, const MAX: usize> {
     sections: [S; MAX],
@@ -327,6 +337,67 @@ impl<S: Section, const MAX: usize> Section for Parallel<S, MAX> {
         self.as_slice()
             .iter()
             .fold(Tail::None, |tail, section| tail.max(section.tail(floor)))
+    }
+}
+
+/// Reads the saved sections: at most `MAX`, each already checked by its own `Deserialize`.
+#[cfg(feature = "serde")]
+fn read_sections<'de, S, D, const MAX: usize>(
+    deserializer: D,
+) -> Result<alloc::vec::Vec<S>, D::Error>
+where
+    S: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    let sections = <alloc::vec::Vec<S> as serde::Deserialize>::deserialize(deserializer)?;
+    if sections.len() > MAX {
+        return Err(serde::de::Error::invalid_length(
+            sections.len(),
+            &"at most `MAX` sections",
+        ));
+    }
+    Ok(sections)
+}
+
+#[cfg(feature = "serde")]
+impl<S: Section + serde::Serialize, const MAX: usize> serde::Serialize for Series<S, MAX> {
+    fn serialize<Z: serde::Serializer>(&self, serializer: Z) -> Result<Z::Ok, Z::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, S: Section + serde::Deserialize<'de>, const MAX: usize> serde::Deserialize<'de>
+    for Series<S, MAX>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut series = Self::new();
+        for section in read_sections::<S, D, MAX>(deserializer)? {
+            // The length was checked against `MAX`, so every push fits.
+            let _ = series.push(section);
+        }
+        Ok(series)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<S: Section + serde::Serialize, const MAX: usize> serde::Serialize for Parallel<S, MAX> {
+    fn serialize<Z: serde::Serializer>(&self, serializer: Z) -> Result<Z::Ok, Z::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, S: Section + serde::Deserialize<'de>, const MAX: usize> serde::Deserialize<'de>
+    for Parallel<S, MAX>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut parallel = Self::new();
+        for section in read_sections::<S, D, MAX>(deserializer)? {
+            // The length was checked against `MAX`, so every push fits.
+            let _ = parallel.push(section);
+        }
+        Ok(parallel)
     }
 }
 

@@ -97,6 +97,8 @@ mod pole;
 mod ring;
 mod second_order;
 mod section;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod series;
 mod states;
 mod svf;
