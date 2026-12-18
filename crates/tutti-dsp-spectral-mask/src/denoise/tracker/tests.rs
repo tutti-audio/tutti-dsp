@@ -106,8 +106,14 @@ fn the_table_of_m_is_read_by_linear_interpolation() {
 
 #[test]
 fn the_search_window_refuses_what_it_cannot_search() {
-    assert_eq!(SearchWindow::new(1, 12), None);
-    assert_eq!(SearchWindow::new(8, 0), None);
+    assert_eq!(
+        SearchWindow::new(1, 12),
+        Err(SearchWindowError::TooFewSubWindows(1))
+    );
+    assert_eq!(
+        SearchWindow::new(8, 0),
+        Err(SearchWindowError::EmptySubWindow)
+    );
     let w = SearchWindow::default();
     assert_eq!(
         (w.sub_windows(), w.sub_window_frames(), w.frames().get()),
@@ -448,5 +454,37 @@ fn a_minimum_at_the_last_frame_of_a_sub_window_is_not_a_local_minimum() {
     for _ in 0..10 {
         t.observe(Spectrum::new(&constant(2.5))).unwrap();
         assert!(first_bin_power(&t) < 1.2, "{}", first_bin_power(&t));
+    }
+}
+
+/// The longest search is `MAX_FRAMES` and one frame more is refused, however the product splits,
+/// and a pair whose product overflows a `usize` is refused instead of wrapping.
+#[test]
+fn the_search_window_is_bounded_and_its_frames_never_overflow() {
+    const MAX: usize = SearchWindow::MAX_FRAMES;
+    for (u, v) in [(2, MAX / 2), (MAX, 1), (256, 256), (MAX / 2, 2)] {
+        let w = SearchWindow::new(u, v).unwrap();
+        assert_eq!(w.frames().get(), MAX, "{u} x {v}");
+    }
+    for (u, v) in [(2, MAX / 2 + 1), (MAX + 1, 1), (257, 256), (3, MAX / 3 + 1)] {
+        assert_eq!(
+            SearchWindow::new(u, v),
+            Err(SearchWindowError::TooLong {
+                sub_windows: u,
+                sub_window_frames: v
+            }),
+            "{u} x {v}"
+        );
+    }
+    for (u, v) in [
+        (usize::MAX, 2),
+        (2, usize::MAX),
+        (1 << 40, 1 << 40),
+        (usize::MAX, usize::MAX),
+    ] {
+        assert!(matches!(
+            SearchWindow::new(u, v),
+            Err(SearchWindowError::TooLong { .. })
+        ));
     }
 }

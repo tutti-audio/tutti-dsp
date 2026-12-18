@@ -43,9 +43,12 @@ const INVERSE_DEGREES_MIN: f64 = 1e-3;
 ///
 /// The default is Martin's, `U = 8` and `V = 12` (`D = 96`).
 ///
+/// The search is at most [`MAX_FRAMES`](Self::MAX_FRAMES) frames, so the tracker's memory,
+/// `U` rows of a frame's bins, is bounded by what the caller asks of it and the product `U V`
+/// never overflows.
+///
 /// With the `serde` feature a window saves as its two counts and is read back through
-/// [`new`](Self::new), which refuses fewer than 2 sub-windows and an empty one; a pair whose product
-/// does not fit a `usize` is refused too.
+/// [`new`](Self::new), so a saved window is refused for the same reasons as a built one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
@@ -57,18 +60,57 @@ pub struct SearchWindow {
     sub_window_frames: usize,
 }
 
+/// What [`SearchWindow::new`] refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SearchWindowError {
+    /// Fewer than 2 sub-windows: the search needs the current one and a past one.
+    #[error("a search window has at least 2 sub-windows, not {0}")]
+    TooFewSubWindows(usize),
+    /// A sub-window of no frames.
+    #[error("a sub-window has at least 1 frame")]
+    EmptySubWindow,
+    /// A search longer than [`SearchWindow::MAX_FRAMES`], or one whose length does not fit a
+    /// count.
+    #[error("{sub_windows} sub-windows of {sub_window_frames} frames is past the most a search has, {max} frames", max = SearchWindow::MAX_FRAMES)]
+    TooLong {
+        /// The sub-windows asked for.
+        sub_windows: usize,
+        /// The frames of each.
+        sub_window_frames: usize,
+    },
+}
+
 impl SearchWindow {
-    /// `sub_windows` (`U`) of `sub_window_frames` (`V`) frames each; `None` unless `U` is at
-    /// least 2 and `V` at least 1.
-    #[must_use]
-    pub const fn new(sub_windows: usize, sub_window_frames: usize) -> Option<Self> {
-        if sub_windows < 2 || sub_window_frames == 0 {
-            return None;
+    /// The longest search, `D = U V`, a window has: 65536 frames, over 5 minutes at a 5 ms hop
+    /// and 400 times Martin's longest table entry (`D = 160`).
+    pub const MAX_FRAMES: usize = 1 << 16;
+
+    /// `sub_windows` (`U`) of `sub_window_frames` (`V`) frames each.
+    ///
+    /// # Errors
+    ///
+    /// [`SearchWindowError`] unless `U` is at least 2, `V` at least 1 and `U V` at most
+    /// [`MAX_FRAMES`](Self::MAX_FRAMES).
+    pub const fn new(
+        sub_windows: usize,
+        sub_window_frames: usize,
+    ) -> Result<Self, SearchWindowError> {
+        if sub_windows < 2 {
+            return Err(SearchWindowError::TooFewSubWindows(sub_windows));
         }
-        Some(Self {
-            sub_windows,
-            sub_window_frames,
-        })
+        if sub_window_frames == 0 {
+            return Err(SearchWindowError::EmptySubWindow);
+        }
+        match sub_windows.checked_mul(sub_window_frames) {
+            Some(frames) if frames <= Self::MAX_FRAMES => Ok(Self {
+                sub_windows,
+                sub_window_frames,
+            }),
+            _ => Err(SearchWindowError::TooLong {
+                sub_windows,
+                sub_window_frames,
+            }),
+        }
     }
 
     /// The number of sub-windows, `U`.
@@ -83,7 +125,7 @@ impl SearchWindow {
         self.sub_window_frames
     }
 
-    /// The frames of the whole search, `D = U V`.
+    /// The frames of the whole search, `D = U V`, at most [`MAX_FRAMES`](Self::MAX_FRAMES).
     #[must_use]
     pub const fn frames(self) -> FrameCount {
         FrameCount::new(self.sub_windows * self.sub_window_frames)
@@ -111,18 +153,10 @@ impl From<SearchWindow> for SearchWindowForm {
 
 #[cfg(feature = "serde")]
 impl TryFrom<SearchWindowForm> for SearchWindow {
-    type Error = &'static str;
+    type Error = SearchWindowError;
 
     fn try_from(form: SearchWindowForm) -> Result<Self, Self::Error> {
-        if form
-            .sub_windows
-            .checked_mul(form.sub_window_frames)
-            .is_none()
-        {
-            return Err("a search window of this many frames does not fit a count");
-        }
         Self::new(form.sub_windows, form.sub_window_frames)
-            .ok_or("a search window has at least 2 sub-windows of at least 1 frame")
     }
 }
 

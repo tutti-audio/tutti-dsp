@@ -33,7 +33,7 @@ pub use profile::{NoiseAverager, NoiseProfile};
 pub use runner::Denoiser;
 pub use source::NoiseSource;
 pub use subtraction::{OverSubtraction, SpectralFloor, SpectralSubtraction};
-pub use tracker::{MinimumStatistics, SearchWindow};
+pub use tracker::{MinimumStatistics, SearchWindow, SearchWindowError};
 pub use wiener::Wiener;
 
 /// A rule that gives the gain of each bin of a noisy frame from its magnitude and the noise's.

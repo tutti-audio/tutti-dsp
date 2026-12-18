@@ -195,7 +195,10 @@ fn a_search_window_round_trips_and_refuses_what_its_constructor_refuses() {
     assert!(refused::<SearchWindow>(
         r#"{"sub_windows":8,"sub_window_frames":0}"#
     ));
-    // The product of the two counts does not fit a `usize`.
+    // The product of the two counts does not fit a `usize`, or passes the longest search.
+    assert!(refused::<SearchWindow>(
+        r#"{"sub_windows":2,"sub_window_frames":32769}"#
+    ));
     assert!(refused::<SearchWindow>(
         r#"{"sub_windows":4294967296,"sub_window_frames":4294967296}"#
     ));
