@@ -31,65 +31,19 @@ pub use runner::{Hpss, Part};
 ///
 /// With the `serde` feature it saves as the number and is read back through [`new`](Self::new),
 /// which refuses an even one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(what = "an odd number of values", valid = |raw| raw % 2 == 1))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct KernelLength(usize);
 
 impl KernelLength {
     /// A window of one value: the median filter is the identity.
     pub const ONE: Self = Self(1);
 
-    /// The window of `length` values, or `None` when `length` is even (zero included).
-    #[must_use]
-    pub const fn new(length: usize) -> Option<Self> {
-        if length % 2 == 1 {
-            Some(Self(length))
-        } else {
-            None
-        }
-    }
-
-    /// The values in the window.
-    #[must_use]
-    pub const fn get(self) -> usize {
-        self.0
-    }
-
     /// The values either side of the middle one.
     #[must_use]
     pub const fn half(self) -> usize {
         self.0 / 2
-    }
-}
-
-impl TryFrom<usize> for KernelLength {
-    type Error = usize;
-
-    /// The window of `length` values; the length itself when it is even.
-    fn try_from(length: usize) -> Result<Self, usize> {
-        Self::new(length).ok_or(length)
-    }
-}
-
-impl From<KernelLength> for usize {
-    fn from(length: KernelLength) -> usize {
-        length.0
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for KernelLength {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for KernelLength {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let length = usize::deserialize(deserializer)?;
-        Self::new(length).ok_or_else(|| {
-            serde::de::Error::custom(format_args!("a kernel length is odd: {length} is even"))
-        })
     }
 }
 

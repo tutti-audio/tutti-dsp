@@ -36,7 +36,7 @@ fn the_linear_prediction_runs_without_allocating() {
     let mut envelope = vec![0.0f32; 257];
     let mut total = 0.0f32;
     assert_no_alloc(|| {
-        for order in [2, 16, LpcOrder::MAX] {
+        for order in [2, 16, LpcOrder::MAX.get()] {
             let fit = Lpc::from_frame(&frame, LpcOrder::new(order).unwrap()).unwrap();
             fit.envelope(SpectrumMut::<f32, Bin>::new(&mut envelope))
                 .unwrap();

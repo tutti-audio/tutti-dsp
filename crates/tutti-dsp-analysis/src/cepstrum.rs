@@ -35,6 +35,7 @@ use core::fmt;
 
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use tutti_spectrum::{Coefficient, Complex, FftFloat, SpectrumMut};
+use tutti_units::Unit;
 
 /// The smallest magnitude, relative to the largest, that a logarithm reads.
 const RELATIVE_MAGNITUDE_FLOOR: f64 = 1e-12;
@@ -49,61 +50,10 @@ const RELATIVE_MAGNITUDE_FLOOR: f64 = 1e-12;
 /// assert_eq!(CepstrumSize::new(511), None);
 /// assert_eq!(CepstrumSize::new(0), None);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(what = "an even count of at least 2", valid = |raw| raw >= 2 && raw.is_multiple_of(2)))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct CepstrumSize(usize);
-
-impl CepstrumSize {
-    /// The size `size`, or `None` when it is odd or under 2.
-    #[must_use]
-    pub const fn new(size: usize) -> Option<Self> {
-        if size >= 2 && size.is_multiple_of(2) {
-            Some(Self(size))
-        } else {
-            None
-        }
-    }
-
-    /// The size as a count of points.
-    #[must_use]
-    pub const fn get(self) -> usize {
-        self.0
-    }
-}
-
-impl TryFrom<usize> for CepstrumSize {
-    type Error = usize;
-
-    /// The size `size`; the count itself when it is odd or under 2.
-    fn try_from(size: usize) -> Result<Self, usize> {
-        Self::new(size).ok_or(size)
-    }
-}
-
-impl From<CepstrumSize> for usize {
-    fn from(size: CepstrumSize) -> usize {
-        size.0
-    }
-}
-
-/// Saves as the count, and reads it back through [`new`](Self::new): an odd size or one under 2 is refused.
-#[cfg(feature = "serde")]
-impl serde::Serialize for CepstrumSize {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for CepstrumSize {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = usize::deserialize(deserializer)?;
-        Self::new(raw).ok_or_else(|| {
-            serde::de::Error::custom(format_args!(
-                "{raw} is not a cepstrum size, an even count of at least 2"
-            ))
-        })
-    }
-}
 
 /// What a [`Cepstrum`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

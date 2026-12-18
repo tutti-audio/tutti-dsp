@@ -5,6 +5,7 @@ use tutti_dsp_fixtures::noise;
 use tutti_dsp_stft::{ColaGeometry, HopSize, StftGeometry, WindowLength, analyze};
 use tutti_dsp_window::CosineWindow;
 use tutti_spectrum::{Bin, ColumnCount, Spectrum, SpectrumMut};
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{SampleRate, Samples};
 
 use super::*;
@@ -561,4 +562,15 @@ fn a_refused_frame_is_counted_once_for_each_window_that_holds_it() {
     synth.reset();
     run(&mut synth, &poisoned, &clean, 500);
     assert_eq!(synth.passed(), 2 * (WINDOW / HOP) as u64);
+}
+
+/// A cutoff is at least 1; none clamps.
+#[test]
+fn a_lifter_is_at_least_one() {
+    check_range_contract(&RangeContract {
+        new: Lifter::new,
+        get: Lifter::get,
+        valid: &[1, 2, 40, usize::MAX],
+        invalid: &[0],
+    });
 }

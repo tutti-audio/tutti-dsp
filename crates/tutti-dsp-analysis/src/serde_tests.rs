@@ -24,7 +24,7 @@ where
 
 #[test]
 fn the_range_types_round_trip() {
-    for order in [1, 16, LpcOrder::MAX] {
+    for order in [1, 16, LpcOrder::MAX.get()] {
         let order = LpcOrder::new(order).unwrap();
         assert_eq!(round_trip(&order), order);
     }

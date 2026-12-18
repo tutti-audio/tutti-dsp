@@ -9,6 +9,7 @@ use core::fmt;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use tutti_dsp_analysis::{Cepstrum, CepstrumSize};
 use tutti_spectrum::{Bin, Coefficient, ColumnCount, Complex, FftFloat, Spectrum, SpectrumMut};
+use tutti_units::Unit;
 
 use crate::denoise::check_frames;
 use crate::hpss::MaskError;
@@ -31,57 +32,10 @@ use crate::hpss::MaskError;
 /// With the `serde` feature it saves as the number and is read back through [`new`](Self::new),
 /// which refuses 0. A cutoff that is too long for a transform is refused later, by
 /// [`EnvelopeTransfer::new`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(what = "a cutoff of at least 1", valid = |raw| raw >= 1))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Lifter(usize);
-
-impl Lifter {
-    /// The cutoff `cutoff`, or `None` for 0.
-    #[must_use]
-    pub const fn new(cutoff: usize) -> Option<Self> {
-        if cutoff >= 1 {
-            Some(Self(cutoff))
-        } else {
-            None
-        }
-    }
-
-    /// The cutoff in samples.
-    #[must_use]
-    pub const fn get(self) -> usize {
-        self.0
-    }
-}
-
-impl TryFrom<usize> for Lifter {
-    type Error = usize;
-
-    /// The cutoff `cutoff`; the count itself when it is 0.
-    fn try_from(cutoff: usize) -> Result<Self, usize> {
-        Self::new(cutoff).ok_or(cutoff)
-    }
-}
-
-impl From<Lifter> for usize {
-    fn from(lifter: Lifter) -> usize {
-        lifter.0
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for Lifter {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for Lifter {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let cutoff = usize::deserialize(deserializer)?;
-        Self::new(cutoff)
-            .ok_or_else(|| serde::de::Error::custom("a lifter cutoff is at least 1: got 0"))
-    }
-}
 
 /// What building a cross-synthesis refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

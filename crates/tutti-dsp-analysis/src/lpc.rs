@@ -39,7 +39,7 @@
 //!
 //! # Real-time
 //!
-//! The order is at most [`LpcOrder::MAX`] and every loop is bounded by it (and by the frame's
+//! The order is at most [`LpcOrder::MAX`] (64) and every loop is bounded by it (and by the frame's
 //! length, for the autocorrelation); a fit holds its arrays inline and allocates nothing.
 //!
 //! # Non-finite input
@@ -49,7 +49,7 @@
 //! has no state, so nothing carries into the next frame.
 
 use tutti_spectrum::{Bin, SpectrumMut};
-use tutti_units::Real;
+use tutti_units::{Real, Unit};
 
 /// The prediction order `p` of a fit: a count of `1..=`[`MAX`](Self::MAX). The order bounds every
 /// loop of a fit.
@@ -59,70 +59,15 @@ use tutti_units::Real;
 ///
 /// assert_eq!(LpcOrder::new(16).map(LpcOrder::get), Some(16));
 /// assert_eq!(LpcOrder::new(0), None);
-/// assert_eq!(LpcOrder::new(LpcOrder::MAX + 1), None);
+/// assert_eq!(LpcOrder::new(LpcOrder::MAX.get() + 1), None);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
+#[unit(range(min = 1, max = 64))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct LpcOrder(usize);
 
-impl LpcOrder {
-    /// The largest order, 64.
-    pub const MAX: usize = 64;
-
-    /// The order `order`, or `None` when it is 0 or above [`MAX`](Self::MAX).
-    #[must_use]
-    pub const fn new(order: usize) -> Option<Self> {
-        if matches!(order, 1..=Self::MAX) {
-            Some(Self(order))
-        } else {
-            None
-        }
-    }
-
-    /// The order as a count.
-    #[must_use]
-    pub const fn get(self) -> usize {
-        self.0
-    }
-}
-
-impl TryFrom<usize> for LpcOrder {
-    type Error = usize;
-
-    /// The order `order`; the count itself when it is out of range.
-    fn try_from(order: usize) -> Result<Self, usize> {
-        Self::new(order).ok_or(order)
-    }
-}
-
-impl From<LpcOrder> for usize {
-    fn from(order: LpcOrder) -> usize {
-        order.0
-    }
-}
-
-/// Saves as the count, and reads it back through [`new`](Self::new): an order of 0 or above [`MAX`](Self::MAX) is refused.
-#[cfg(feature = "serde")]
-impl serde::Serialize for LpcOrder {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for LpcOrder {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = usize::deserialize(deserializer)?;
-        Self::new(raw).ok_or_else(|| {
-            serde::de::Error::custom(format_args!(
-                "{raw} is not an LPC order, a count from 1 to {}",
-                Self::MAX
-            ))
-        })
-    }
-}
-
 /// The size of the fixed arrays of a fit.
-const MAX_LPC_ORDER: usize = LpcOrder::MAX;
+const MAX_LPC_ORDER: usize = LpcOrder::MAX.get();
 
 /// The error floor, relative to `r[0]`, under which the recursion stops: the frame is predicted
 /// perfectly (a sum of fewer than `order / 2` sinusoids) and a further coefficient would divide

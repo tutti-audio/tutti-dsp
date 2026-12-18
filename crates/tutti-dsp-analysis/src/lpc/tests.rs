@@ -308,9 +308,9 @@ fn a_wrong_shape_is_refused_by_name() {
 fn the_largest_order_fits_at_f32() {
     let x = noise(1024, 3);
     let y: Vec<f32> = x.iter().map(|&v| v as f32).collect();
-    let wide = Lpc::from_frame(&x, order(LpcOrder::MAX)).unwrap();
-    let narrow = Lpc::from_frame(&y, order(LpcOrder::MAX)).unwrap();
-    assert_eq!(narrow.order().get(), LpcOrder::MAX);
+    let wide = Lpc::from_frame(&x, order(LpcOrder::MAX.get())).unwrap();
+    let narrow = Lpc::from_frame(&y, order(LpcOrder::MAX.get())).unwrap();
+    assert_eq!(narrow.order().get(), LpcOrder::MAX.get());
     for (a, b) in wide.coefficients().iter().zip(narrow.coefficients()) {
         assert!((a - f64::from(*b)).abs() < 1e-4);
     }
@@ -322,7 +322,7 @@ fn an_order_is_one_to_the_largest() {
     check_range_contract(&RangeContract {
         new: LpcOrder::new,
         get: LpcOrder::get,
-        valid: &[1, 2, 16, LpcOrder::MAX],
-        invalid: &[0, LpcOrder::MAX + 1, usize::MAX],
+        valid: &[1, 2, 16, LpcOrder::MAX.get()],
+        invalid: &[0, LpcOrder::MAX.get() + 1, usize::MAX],
     });
 }
