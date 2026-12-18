@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the key profile, the chord table and the two configs, with their
+# range-checked values. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-music/serde"]
+
 [dependencies]
 # `Hz`, `Cents`, `Db`, `Amplitude`, `Normalized` and `Real`, the quantities and the float of the readings.
 tutti-units.workspace = true
@@ -27,8 +32,12 @@ tutti-dsp-analysis.workspace = true
 libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # `check_range_contract`, which the range-checked settings are tested with.
 tutti-test-support.workspace = true
 # The real FFT of the sine spectra the chroma tests read.

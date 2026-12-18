@@ -38,6 +38,7 @@ const TEMPERLEY_MINOR: [f64; 12] = [5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5,
 
 /// The ratings a chroma is correlated with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum KeyProfile {
     /// The probe-tone ratings of Krumhansl and Kessler (1982), as tabulated by Krumhansl (1990).

@@ -76,6 +76,12 @@ pub enum ChordError {
 ///
 /// The states are numbered shape by shape: state `12 * shape + root` is the shape on root `root`
 /// (a [`PitchClass`] counted from C), and the last state is "no chord".
+///
+/// # Serde
+///
+/// With the `serde` feature a table saves as its `shapes` and `no_chord` score, and is read back
+/// through [`new`](Self::new), so an empty table, a shape with no pitch class or more shapes than a
+/// `u16` counts states for is refused with its [`ChordError`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChordTemplates {
     shapes: Vec<PitchClassSet>,
@@ -202,6 +208,36 @@ impl ChordTemplates {
     }
 }
 
+/// The saved form of a [`ChordTemplates`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "ChordTemplates")]
+struct ChordTemplatesForm {
+    shapes: Vec<PitchClassSet>,
+    no_chord: Normalized,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for ChordTemplates {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // The form owns its shapes, so the copy is the price of a private owned shape.
+        ChordTemplatesForm {
+            shapes: self.shapes.clone(),
+            no_chord: self.no_chord,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ChordTemplates {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ChordTemplatesForm { shapes, no_chord } =
+            ChordTemplatesForm::deserialize(deserializer)?;
+        Self::new(&shapes, no_chord).map_err(serde::de::Error::custom)
+    }
+}
+
 impl Default for ChordTemplates {
     /// [`ChordTemplates::triads`].
     fn default() -> Self {
@@ -213,6 +249,7 @@ impl Default for ChordTemplates {
 /// default. The even share `1 / states` leaves each frame to its own best state.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.001, max = 0.999, neutral = 0.9))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SelfTransition(f64);
 
 /// How strongly a frame's similarity weighs against the transition prior: `0.01..=100`, 8 by
@@ -220,10 +257,12 @@ pub struct SelfTransition(f64);
 /// within what `f64` resolves.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.01, max = 100.0, neutral = 8.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Sharpness(f64);
 
 /// What [`decode_chords`] smooths with.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChordConfig {
     /// The probability of staying in a state from one frame to the next.
     pub self_transition: SelfTransition,

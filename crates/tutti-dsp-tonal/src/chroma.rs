@@ -42,17 +42,20 @@ const TINY: f64 = 1e-30;
 /// only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Unit)]
 #[unit(range(min = 1, max = 16))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HarmonicCount(u8);
 
 /// The weight of a subharmonic per order past the first: `0.01..=1`, 0.6 by default.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.01, max = 1.0, neutral = 0.6))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HarmonicDecay(f64);
 
 /// How far under a frame's strongest peak a peak is still counted, in decibels: `-120..=0`, -40
 /// by default. A peak a million times under the strongest is below any spectrum's resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = -120.0, max = 0.0, neutral = -40.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PeakFloor(f64);
 
 impl PeakFloor {
@@ -64,7 +67,13 @@ impl PeakFloor {
 }
 
 /// What a [`ChromaFolder`] folds with.
+///
+/// # Serde
+///
+/// With the `serde` feature a config saves as its fields, each read back through its own type. The
+/// order of the band is checked by [`ChromaFolder::new`], as for a config built by hand.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChromaConfig {
     /// The lower edge of the band a peak may sit in; also the lowest subharmonic that votes.
     pub band_min: PositiveHz,

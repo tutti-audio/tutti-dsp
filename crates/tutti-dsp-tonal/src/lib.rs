@@ -26,6 +26,8 @@ extern crate alloc;
 mod chord;
 mod chroma;
 mod key;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 
 pub use chord::{
     ChordConfig, ChordError, ChordTemplates, SelfTransition, Sharpness, decode_chords,

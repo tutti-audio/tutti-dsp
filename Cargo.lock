@@ -1194,6 +1194,8 @@ dependencies = [
  "assert_no_alloc",
  "libm",
  "realfft",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-dsp-analysis",
  "tutti-music",
@@ -1250,6 +1252,7 @@ version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-units?rev=827cffdd878384d4702541dc9bbba03861964d9a#827cffdd878384d4702541dc9bbba03861964d9a"
 dependencies = [
  "libm",
+ "serde",
  "thiserror",
  "tutti-units",
 ]
