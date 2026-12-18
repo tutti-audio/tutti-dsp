@@ -198,7 +198,7 @@ pub enum CrosstalkError {
 /// ```
 ///
 /// With the `serde` feature the filters save as their four impulse responses and their modelling
-/// delay, so a design made from a measurement is kept without it: the measured plant is not held, and
+/// delay, so a design made from a measurement is kept without it: the measured plant is not kept, and
 /// the design cannot be made again from the filters. A read refuses what no [`design`](Self::design)
 /// gives: responses of unequal lengths or of a length outside `2` to `65536`, a sample that is not
 /// finite, and a delay not inside the filter.
