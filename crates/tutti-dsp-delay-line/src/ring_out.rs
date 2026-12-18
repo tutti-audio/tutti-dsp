@@ -8,9 +8,9 @@ use tutti_units::{Real, Samples};
 /// each trip round a loop of `delay` frames keeps `gain` of what it carried.
 ///
 /// The figure is the first echo and then `ceil(ln floor / ln gain)` trips, each as long as the
-/// delay and the two frames that a read spreads an echo over,, so it errs long. A gain of 0 is the
-/// first echo alone, and a gain of 1 or more never falls: the count saturates to a very large
-/// number.
+/// delay and the two extra frames that an interpolated read spreads an echo over; the count may be
+/// longer than the real ring-out, never shorter. A gain of 0 is the first echo alone, and a gain
+/// of 1 or more never falls: the count saturates to a very large number.
 ///
 /// It is the figure [`CombFilter::tail`](crate::CombFilter::tail) and
 /// [`AllPassFilter::tail`](crate::AllPassFilter::tail) give for a loop of one line, and what a network of loops sums for its own tail.

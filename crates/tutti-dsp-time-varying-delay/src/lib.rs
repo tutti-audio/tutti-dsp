@@ -20,9 +20,6 @@
 //!   a [`SweepRange`], with recirculation. Added to the direct signal it has a notch for every two
 //!   stages, where a flanger has a comb of them.
 //!
-//! Both output the **wet** signal, the effect's own output; mixing it with the unprocessed **dry**
-//! signal, which is what makes the notches, is up to the caller.
-//!
 //! A delay or an all-pass that moves is a time-varying system. The delay's own moves are the effect
 //! and are read in closed form from an LFO, so any cut of the stream into blocks renders the same bits;
 //! a move the caller asks for ([`ModulatedDelay::retarget`]) is limited to

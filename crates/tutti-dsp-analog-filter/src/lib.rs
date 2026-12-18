@@ -45,8 +45,8 @@
 //! positive feedback of gain `k` that self-oscillates at `k = 2`, with the asymptotically linear
 //! saturator `a x + (1 - a) asinh x` of section 6.3 (Fig. 6.10) in the feedback path, which keeps it
 //! from exploding past `k = 2`. The input enters as a low-pass, band-pass or high-pass
-//! ([`SallenKeyMode`]). The book does not name the Korg 35 or the MS-20; that
-//! either is a Sallen-Key filter is not in the book, and this crate claims only the book's Sallen-Key filter.
+//! ([`SallenKeyMode`]). This is the Sallen-Key filter of Zavalishin, *The Art of VA Filter Design*;
+//! it makes no claim about the Korg 35 or the MS-20.
 //!
 //! # The state-variable filter
 //!

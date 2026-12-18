@@ -37,7 +37,7 @@ use crate::hpss::MaskError;
 /// ```
 ///
 /// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
-/// frame's estimate: a rule that is read starts as after [`reset`](GainRule::reset). A count of
+/// frame's estimate: a rule that is deserialized starts as if it had just been [`reset`](GainRule::reset). A count of
 /// bins past 2^20 is refused.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
