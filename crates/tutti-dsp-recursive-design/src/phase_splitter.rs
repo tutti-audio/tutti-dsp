@@ -1,5 +1,3 @@
-//! The phase splitter: a pair of allpass chains whose outputs are in quadrature.
-
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{SecondOrder, Series};
 use tutti_units::{Hz, Radians, Real, SampleRate};

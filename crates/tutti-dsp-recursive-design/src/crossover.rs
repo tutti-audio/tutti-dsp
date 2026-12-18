@@ -1,5 +1,3 @@
-//! A Linkwitz-Riley crossover: a band tree of up to six bands.
-
 use alloc::boxed::Box;
 use alloc::vec;
 use core::f64::consts::{PI, SQRT_2};
@@ -85,9 +83,10 @@ pub enum CrossoverError {
     },
 }
 
-/// The design of a Linkwitz-Riley crossover: the integrator gain of each split at a rate, a value
-/// without state (after Linkwitz and Riley, "Active Crossover Networks for Noncoincident
-/// Drivers", JAES, 1976; Zavalishin, *The Art of VA Filter Design*, section 10.8, "Crossovers").
+/// The design of a Linkwitz-Riley crossover, a band tree of up to six bands: the integrator gain of
+/// each split at a rate, a value without state (after Linkwitz and Riley, "Active Crossover
+/// Networks for Noncoincident Drivers", JAES, 1976; Zavalishin, *The Art of VA Filter Design*,
+/// section 10.8, "Crossovers").
 ///
 /// Each split is a lowpass and a highpass of two cascaded second-order Butterworth sections
 /// (`k = sqrt 2`) at the split frequency, `-6.02 dB` and in phase at it, so they sum to unit

@@ -1,5 +1,3 @@
-//! [`Sos`], a cascade of second-order sections at a sample rate.
-
 use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
 use tutti_dsp_interpolation::Lerp;

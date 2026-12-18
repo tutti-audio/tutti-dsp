@@ -1,5 +1,3 @@
-//! [`AnalogFilter`], a real analog filter in zero-pole-gain form.
-
 use num_complex::Complex64;
 use tutti_units::Real;
 

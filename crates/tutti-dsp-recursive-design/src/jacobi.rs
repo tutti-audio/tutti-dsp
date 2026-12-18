@@ -1,8 +1,8 @@
-//! The Jacobi elliptic functions an elliptic filter design needs, in `f64`: the complete integral
-//! `K`, the functions `sn`, `cn`, `dn` and the incomplete integral `F` (the inverse of `sn`), all by
-//! the descending Landen transformation (the arithmetic-geometric mean scale), and the modulus of a
-//! nome by the theta series (Abramowitz and Stegun, chapters 16 and 17; Orfanidis, "Lecture Notes
-//! on Elliptic Filter Design").
+// The Jacobi elliptic functions an elliptic filter design needs, in `f64`: the complete integral
+// `K`, the functions `sn`, `cn`, `dn` and the incomplete integral `F` (the inverse of `sn`), all by
+// the descending Landen transformation (the arithmetic-geometric mean scale), and the modulus of a
+// nome by the theta series (Abramowitz and Stegun, chapters 16 and 17; Orfanidis, "Lecture Notes
+// on Elliptic Filter Design").
 
 use core::f64::consts::PI;
 

@@ -1,4 +1,4 @@
-//! One second-order stage of a cascade, in the two forms a filter runs.
+// One second-order stage of a cascade, in the two forms a filter runs.
 
 use num_complex::Complex64;
 use tutti_dsp_section::{SecondOrder, Svf, SvfCoefficients, SvfParts};

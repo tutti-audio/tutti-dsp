@@ -1,4 +1,4 @@
-//! An analog lowpass prototype, stage by stage, and its bilinear image.
+// An analog lowpass prototype, stage by stage, and its bilinear image.
 
 use num_complex::Complex64;
 use tutti_dsp_section::{DesignError, SecondOrder};

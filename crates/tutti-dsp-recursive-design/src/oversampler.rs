@@ -1,43 +1,3 @@
-//! The polyphase IIR oversampler: a cascade of 2x stages of [`PolyphaseHalfBand`] filters that
-//! takes a block up by 2, 4 or 8, lets the caller process it at the higher rate, and brings it
-//! back down. It has the shape of `tutti-dsp-fir`'s half-band `Oversampler` (a planner, a plan, a
-//! state of a width, `upsample`, `oversampled`, `downsample`, `open` and `reset`), with all-pass
-//! branches in place of linear-phase taps: far fewer multiplications for the same stopband, at the
-//! price of a phase that is not linear.
-//!
-//! # The stages
-//!
-//! A 2x stage is the half-band `H(z) = (A0(z^2) + z^-1 A1(z^2)) / 2` of its [`PolyphaseHalfBand`]
-//! run in its polyphase form. Up, zero-stuffing the input and filtering by `2H` reduces to feeding each input frame `x[n]` to both
-//! branches at the lower rate: `y[2n] = A0{x}[n]` and `y[2n + 1] = A1{x}[n]`. Down, keeping every
-//! second frame of `H v` reduces to `w[n] = (A0{v[2m]}[n] + A1{v[2m - 1]}[n]) / 2`: the branch `A0`
-//! sees the even frames and `A1` the odd frames one frame earlier. Each section of a branch is the
-//! first-order all-pass `(a + z^-1) / (1 + a z^-1)`, one multiplication and one state, so a stage
-//! costs `(order - 1) / 2` multiplications per output frame pair.
-//!
-//! Stage `j` (counted from the base rate) runs at `base * 2^(j + 1)`. Its transition is centred on
-//! the previous stage's Nyquist frequency, from the passband edge `p * base / 2` to its mirror, so
-//! it is `(2^j - p) / 2^(j + 1)` of the stage's rate wide, and the filter is the lowest order whose
-//! stopband attenuation reaches the one asked for ([`PolyphaseHalfBand::for_attenuation`]). Every
-//! stage has unity gain at DC.
-//!
-//! # Latency
-//!
-//! A half-band has no exact delay: its group delay varies across the band. The DC group delay of
-//! stage `j`, `g_j` frames of the stage's rate ([`PolyphaseHalfBand::group_delay_at_dc`]), is how
-//! far the centre of mass of its impulse response lies, and the round trip's centre of mass lies
-//!
-//! ```text
-//! T = sum over j of g_j / 2^j        base frames
-//! ```
-//!
-//! after the input's. [`IirOversamplingPlan::latency`] is `T` rounded up to a whole number of
-//! frames. It is nominal: the phase is not linear and the delay is larger near the passband edge.
-//!
-//! # Non-finite input
-//!
-//! A recursive state keeps a NaN or an infinity for ever, so a block that puts a non-finite value
-//! into a stage, or takes one out of it, is passed on and the channel's state is cleared after it.
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;
@@ -149,11 +109,53 @@ impl IirOversamplingFactor {
     }
 }
 
-/// A polyphase IIR oversampler, described without a sample rate.
+/// A polyphase IIR oversampler, described without a sample rate: a cascade of 2x stages of
+/// [`PolyphaseHalfBand`] filters that takes a block up by 2, 4 or 8, lets the caller process it at
+/// the higher rate, and brings it back down.
+///
+/// It has the shape of `tutti-dsp-fir`'s half-band `Oversampler` (a planner, a plan, a state of a
+/// width, `upsample`, `oversampled`, `downsample`, `open` and `reset`), with all-pass branches in
+/// place of linear-phase taps: far fewer multiplications for the same stopband, at the price of a
+/// phase that is not linear.
 ///
 /// Built as `IirOversampling::new(factor)` and the options
 /// [`attenuation`](Self::attenuation) and [`passband`](Self::passband);
 /// [`plan`](Self::plan) binds the rate.
+///
+/// # The stages
+///
+/// A 2x stage is the half-band `H(z) = (A0(z^2) + z^-1 A1(z^2)) / 2` of its [`PolyphaseHalfBand`]
+/// run in its polyphase form. Up, zero-stuffing the input and filtering by `2H` reduces to feeding
+/// each input frame `x[n]` to both branches at the lower rate: `y[2n] = A0{x}[n]` and
+/// `y[2n + 1] = A1{x}[n]`. Down, keeping every second frame of `H v` reduces to
+/// `w[n] = (A0{v[2m]}[n] + A1{v[2m - 1]}[n]) / 2`: the branch `A0` sees the even frames and `A1`
+/// the odd frames one frame earlier. Each section of a branch is the first-order all-pass
+/// `(a + z^-1) / (1 + a z^-1)`, one multiplication and one state, so a stage costs
+/// `(order - 1) / 2` multiplications per output frame pair.
+///
+/// Stage `j` (counted from the base rate) runs at `base * 2^(j + 1)`. Its transition is centred on
+/// the previous stage's Nyquist frequency, from the passband edge `p * base / 2` to its mirror, so
+/// it is `(2^j - p) / 2^(j + 1)` of the stage's rate wide, and the filter is the lowest order whose
+/// stopband attenuation reaches the one asked for ([`PolyphaseHalfBand::for_attenuation`]). Every
+/// stage has unity gain at DC.
+///
+/// # Latency
+///
+/// A half-band has no exact delay: its group delay varies across the band. The DC group delay of
+/// stage `j`, `g_j` frames of the stage's rate ([`PolyphaseHalfBand::group_delay_at_dc`]), is how
+/// far the centre of mass of its impulse response lies, and the round trip's centre of mass lies
+///
+/// ```text
+/// T = sum over j of g_j / 2^j        base frames
+/// ```
+///
+/// after the input's. [`IirOversamplingPlan::latency`] is `T` rounded up to a whole number of
+/// frames. It is nominal: the phase is not linear and the delay is larger near the passband edge.
+///
+/// # Non-finite input
+///
+/// A recursive state keeps a NaN or an infinity for ever, so a block that puts a non-finite value
+/// into a stage, or takes one out of it, is passed on and the channel's state is cleared after it.
 ///
 /// # Examples
 ///
