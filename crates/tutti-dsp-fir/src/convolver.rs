@@ -1,5 +1,3 @@
-//! [`Convolver`]: fast convolution with a long impulse response.
-
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;

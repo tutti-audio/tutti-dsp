@@ -1,5 +1,3 @@
-//! [`FirError`]: what a FIR design refuses.
-
 use tutti_units::Hz;
 
 /// What a design in this crate refuses: the window-method [`FirDesign`](crate::FirDesign), the

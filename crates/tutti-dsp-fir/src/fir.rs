@@ -1,5 +1,3 @@
-//! [`Fir`]: the taps of a linear-phase FIR filter, and the queries of it as a system.
-
 use alloc::boxed::Box;
 use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;

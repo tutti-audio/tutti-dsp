@@ -1,5 +1,3 @@
-//! [`Stopband`]: the attenuation a FIR design reaches in its stopband.
-
 use tutti_units::{Db, Unit};
 
 /// How far below the passband a design's stopband sits: above 0 dB and at most 300 dB.

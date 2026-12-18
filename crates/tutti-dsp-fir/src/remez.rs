@@ -1,5 +1,3 @@
-//! [`RemezDesign`]: the equiripple linear-phase design of Parks and McClellan.
-
 use alloc::vec;
 use alloc::vec::Vec;
 use core::f64::consts::PI;

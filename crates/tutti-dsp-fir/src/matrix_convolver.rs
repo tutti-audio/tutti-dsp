@@ -1,5 +1,3 @@
-//! [`MatrixConvolver`]: a matrix of convolutions.
-
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;

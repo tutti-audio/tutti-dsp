@@ -1,66 +1,3 @@
-//! The half-band oversampler: a cascade of 2x stages that takes a block up by 2, 4 or 8, lets the
-//! caller process it at the higher rate, and brings it back down.
-//!
-//! # Planner and state
-//!
-//! [`Oversampling`] describes the oversampler (its [`OversamplingFactor`], the stopband attenuation
-//! and the [`Passband`]) with no rate; [`plan`](Oversampling::plan) binds a rate and designs the
-//! filters into an [`OversamplingPlan`], immutable and cheap to clone (the taps sit behind an `Arc`).
-//! [`OversamplingPlan::state`] allocates the [`Oversampler`] of a width, with its delay lines and the
-//! buffers of the oversampled signal. Both run on the control side; [`Oversampler::upsample`] and
-//! [`Oversampler::downsample`] allocate nothing.
-//!
-//! # The cascade
-//!
-//! Upsampling by 2 is zero-stuffing followed by a low-pass that removes the image, and downsampling
-//! by 2 is a low-pass that removes what would alias followed by keeping every second frame (Julius
-//! O. Smith, *Spectral Audio Signal Processing*, "Upsampling and Downsampling"). The low-pass of
-//! each stage is a half-band filter, whose every other tap is zero, so only half the taps multiply.
-//!
-//! Stage `j` (counted from the base rate) runs at `base * 2^(j+1)` and is a Kaiser half-band
-//! ([`FirResponse::HalfBand`]) cut at a quarter of its rate. Its transition is centred on the
-//! previous stage's Nyquist, between the passband edge `p * base / 2` and its mirror: it is
-//! `base * (2^j - p)` wide, so the first stage has the narrowest transition and the later ones, which
-//! only reject images already far from the signal, are shorter. A transition wider than a quarter of
-//! the stage's rate, `base * 2^(j-1)`, is cut to it: Kaiser's length estimate misses its attenuation
-//! by several dB for a filter that short, and a narrower transition still clears the same passband
-//! and stopband.
-//!
-//! A half-band of `N = 4m + 3` taps has a centre tap of 1/2 at offset `D = 2m + 1` and zeros at every
-//! other even offset from it, so only the `2m + 2` outer taps multiply. Up, the input is
-//! zero-stuffed: an output at an odd index is the centre tap alone (a pure delay by `D`, times the 2
-//! that undoes the zero-stuffing) and an output at an even index is `2 * sum(c[j] * x[i - j])` over
-//! the outer taps. Down, an output is the same outer taps over every second input frame plus the
-//! centre tap over the frame `D` back, and the filter is evaluated only at the frames that survive
-//! decimation. Every stage has unity gain in its passband.
-//!
-//! # Latency
-//!
-//! A stage's delay is `D_j = (N_j - 1) / 2` frames of its own rate, and `D_j` is odd. The round trip,
-//! at the oversampled rate `F = 2^s` for `s` stages, delays by
-//!
-//! ```text
-//! T = 2 * sum over j < s of D_j * 2^(s - 1 - j)
-//! ```
-//!
-//! frames, which is a whole number of base frames only when `F` divides it. The first stage's delay
-//! is odd, so for `s >= 2` it does not. The last up stage therefore reads its input `q / 2` frames
-//! late, a pure delay of `q = (-T) mod F` frames at the oversampled rate (`q` is even, because `T`
-//! and `F` are, so the delay is whole frames of the last stage's input), and
-//!
-//! ```text
-//! latency = (T + q) / F        base frames
-//! ```
-//!
-//! is a whole number: [`OversamplingPlan::latency`]. A two-times oversampler needs no padding, and
-//! its latency is the first stage's delay.
-//!
-//! # Gain and precision
-//!
-//! The filters and the oversampled signal run in the `F` of [`Oversampler`]. `f32` resolves about
-//! -144 dB, past the default attenuation. The ripple of a passband the cascade crosses twice is the
-//! sum of its stages' ripples, each about `10^(-attenuation / 20)`.
-
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;
@@ -175,10 +112,71 @@ impl OversamplingFactor {
     }
 }
 
-/// A half-band oversampler, described without a sample rate.
+/// A half-band oversampler, described without a sample rate: a cascade of 2x stages that takes a
+/// block up by 2, 4 or 8, lets the caller process it at the higher rate, and brings it back down.
 ///
 /// Built as `Oversampling::new(factor)` and the options [`attenuation`](Self::attenuation) and
 /// [`passband`](Self::passband); [`plan`](Self::plan) binds the rate.
+///
+/// # Planner and state
+///
+/// An [`Oversampling`] describes the oversampler (its [`OversamplingFactor`], the stopband
+/// attenuation and the [`Passband`]) with no rate; [`plan`](Oversampling::plan) binds a rate and
+/// designs the filters into an [`OversamplingPlan`], immutable and cheap to clone (the taps sit
+/// behind an `Arc`). [`OversamplingPlan::state`] allocates the [`Oversampler`] of a width, with its
+/// delay lines and the buffers of the oversampled signal. Both run on the control side;
+/// [`Oversampler::upsample`] and [`Oversampler::downsample`] allocate nothing.
+///
+/// # The cascade
+///
+/// Upsampling by 2 is zero-stuffing followed by a low-pass that removes the image, and downsampling
+/// by 2 is a low-pass that removes what would alias followed by keeping every second frame (Julius
+/// O. Smith, *Spectral Audio Signal Processing*, "Upsampling and Downsampling"). The low-pass of
+/// each stage is a half-band filter, whose every other tap is zero, so only half the taps multiply.
+///
+/// Stage `j` (counted from the base rate) runs at `base * 2^(j+1)` and is a Kaiser half-band
+/// ([`FirResponse::HalfBand`]) cut at a quarter of its rate. Its transition is centred on the
+/// previous stage's Nyquist, between the passband edge `p * base / 2` and its mirror: it is
+/// `base * (2^j - p)` wide, so the first stage has the narrowest transition and the later ones, which
+/// only reject images already far from the signal, are shorter. A transition wider than a quarter of
+/// the stage's rate, `base * 2^(j-1)`, is cut to it: Kaiser's length estimate misses its attenuation
+/// by several dB for a filter that short, and a narrower transition still clears the same passband
+/// and stopband.
+///
+/// A half-band of `N = 4m + 3` taps has a centre tap of 1/2 at offset `D = 2m + 1` and zeros at every
+/// other even offset from it, so only the `2m + 2` outer taps multiply. Up, the input is
+/// zero-stuffed: an output at an odd index is the centre tap alone (a pure delay by `D`, times the 2
+/// that undoes the zero-stuffing) and an output at an even index is `2 * sum(c[j] * x[i - j])` over
+/// the outer taps. Down, an output is the same outer taps over every second input frame plus the
+/// centre tap over the frame `D` back, and the filter is evaluated only at the frames that survive
+/// decimation. Every stage has unity gain in its passband.
+///
+/// # Latency
+///
+/// A stage's delay is `D_j = (N_j - 1) / 2` frames of its own rate, and `D_j` is odd. The round trip,
+/// at the oversampled rate `F = 2^s` for `s` stages, delays by
+///
+/// ```text
+/// T = 2 * sum over j < s of D_j * 2^(s - 1 - j)
+/// ```
+///
+/// frames, which is a whole number of base frames only when `F` divides it. The first stage's delay
+/// is odd, so for `s >= 2` it does not. The last up stage therefore reads its input `q / 2` frames
+/// late, a pure delay of `q = (-T) mod F` frames at the oversampled rate (`q` is even, because `T`
+/// and `F` are, so the delay is whole frames of the last stage's input), and
+///
+/// ```text
+/// latency = (T + q) / F        base frames
+/// ```
+///
+/// is a whole number: [`OversamplingPlan::latency`]. A two-times oversampler needs no padding, and
+/// its latency is the first stage's delay.
+///
+/// # Gain and precision
+///
+/// The filters and the oversampled signal run in the `F` of [`Oversampler`]. `f32` resolves about
+/// -144 dB, past the default attenuation. The ripple of a passband the cascade crosses twice is the
+/// sum of its stages' ripples, each about `10^(-attenuation / 20)`.
 ///
 /// # Examples
 ///

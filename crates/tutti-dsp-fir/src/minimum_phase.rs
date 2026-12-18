@@ -1,5 +1,3 @@
-//! The minimum-phase form of a [`Fir`]: the cepstral fold.
-
 use alloc::vec;
 use alloc::vec::Vec;
 

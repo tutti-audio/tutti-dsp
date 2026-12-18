@@ -1,5 +1,3 @@
-//! [`FirDesign`]: the window method of FIR design.
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::f64::consts::PI;

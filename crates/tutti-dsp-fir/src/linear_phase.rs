@@ -1,5 +1,3 @@
-//! [`LinearPhaseDesign`]: a linear-phase FIR from a target magnitude.
-
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;

@@ -1,5 +1,3 @@
-//! [`FirFilter`]: a [`Fir`](crate::Fir) run over the channels of a block in direct form.
-
 use alloc::boxed::Box;
 use alloc::vec;
 
