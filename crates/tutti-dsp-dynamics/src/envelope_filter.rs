@@ -18,6 +18,7 @@ const NYQUIST_MARGIN: f64 = 0.998;
 /// The response of the filter an [`EnvelopeFilter`] sweeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FilterResponse {
     /// A second-order low-pass: the wah's usual sweep.
     #[default]
@@ -41,6 +42,7 @@ impl FilterResponse {
 
 /// The controls of an [`EnvelopeFilter`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EnvelopeFilterControls {
     /// The cutoff of a silent input, above 0 Hz and below Nyquist.
     pub base: Hz,

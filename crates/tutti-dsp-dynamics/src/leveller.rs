@@ -13,6 +13,7 @@ use crate::weights::ChannelWeights;
 
 /// The controls of a [`Leveller`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LevellerControls {
     /// The short-term loudness, in LKFS, the output is moved to. The default is -23 LKFS, the
     /// programme loudness of EBU R128 (not checked here).

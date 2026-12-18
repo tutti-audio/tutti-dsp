@@ -8,6 +8,7 @@ use crate::error::{ControlsError, finite};
 
 /// The controls of a [`Brickwall`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BrickwallControls {
     /// The level no sample passes: a ceiling of 0 dB is full scale.
     pub ceiling: Db,

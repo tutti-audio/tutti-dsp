@@ -36,6 +36,7 @@ const REARM: f64 = 0.5;
     what = "finite and above 0",
     valid = |raw| raw.get().is_finite() && raw.get() > 0.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TransientThreshold(Amplitude);
 
 /// The time constant of one of the two envelopes of a [`TransientDetector`]: from 0.1 ms to 1 s.
@@ -60,6 +61,7 @@ pub struct TransientThreshold(Amplitude);
     what = "from 0.1 ms to 1 s",
     valid = |raw| raw.get() >= 1e-4 && raw.get() <= 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TransientTime(Seconds);
 
 /// The error from [`TransientTimes::new`] when the fast time is not shorter than the slow time.
@@ -85,7 +87,15 @@ pub struct TransientTimesError {
 /// assert!(TransientTimes::new(time(0.001), time(0.03)).is_ok());
 /// assert!(TransientTimes::new(time(0.03), time(0.03)).is_err());
 /// ```
+///
+/// With the `serde` feature the times save as their `fast` and `slow` and are read back through
+/// [`new`](Self::new), which refuses a fast time that is not below the slow one.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "TransientTimesForm", try_from = "TransientTimesForm")
+)]
 pub struct TransientTimes {
     fast: TransientTime,
     slow: TransientTime,
@@ -144,6 +154,7 @@ pub(crate) fn envelope_follower<F: Real>(time: TransientTime, rate: SampleRate) 
 /// The controls of a [`TransientDetector`]. They are fixed when it is built: the fast time sets the
 /// length of the ring the detector looks back through.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransientDetectorDesign {
     /// How far the fast envelope must stand above the slow one, and rise within the lookback.
     pub threshold: TransientThreshold,
@@ -357,6 +368,34 @@ impl<F: Float> TransientDetector<F> {
             }
         }
         best
+    }
+}
+
+/// The saved form of [`TransientTimes`]: the arguments of [`TransientTimes::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "TransientTimes")]
+struct TransientTimesForm {
+    fast: TransientTime,
+    slow: TransientTime,
+}
+
+#[cfg(feature = "serde")]
+impl From<TransientTimes> for TransientTimesForm {
+    fn from(times: TransientTimes) -> Self {
+        Self {
+            fast: times.fast,
+            slow: times.slow,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<TransientTimesForm> for TransientTimes {
+    type Error = TransientTimesError;
+
+    fn try_from(form: TransientTimesForm) -> Result<Self, TransientTimesError> {
+        Self::new(form.fast, form.slow)
     }
 }
 

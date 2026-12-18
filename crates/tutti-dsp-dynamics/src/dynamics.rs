@@ -22,6 +22,7 @@ const MAX_MAKEUP: f64 = 400.0;
 /// The threshold, the ratio, the knee and, for an upward curve, the range are the curve's own
 /// ([`GainCurve`]): a curve is checked when it is built, so these controls only check what is theirs.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DynamicsControls<C> {
     /// The static curve: the level in dB against the gain change in dB.
     pub curve: C,

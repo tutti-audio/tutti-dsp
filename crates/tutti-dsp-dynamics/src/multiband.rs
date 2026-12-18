@@ -17,6 +17,7 @@ use crate::error::ControlsError;
 
 /// The controls of one band of a [`Multiband`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BandControls {
     /// The band's compressor.
     pub compressor: DynamicsControls<CompressorCurve>,
@@ -28,6 +29,7 @@ pub struct BandControls {
 
 /// The controls of a [`Multiband`]: where the bands split and what each does.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MultibandControls {
     /// The splits. Its band count is the multiband's, fixed when it is built.
     pub crossover: CrossoverDesign,

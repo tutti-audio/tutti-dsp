@@ -13,6 +13,7 @@ use crate::transient_detector::{TransientTimes, envelope_follower};
 
 /// The controls of a [`TransientShaper`]: the dB the two branches of the gain reach.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransientControls {
     /// The most the gain adds while the fast envelope is above the slow one, the start of a note.
     /// Within [`MAX_AMOUNT`](TransientControls::MAX_AMOUNT) either way.

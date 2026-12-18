@@ -30,6 +30,7 @@ const MAX_RANGE: f64 = 100.0;
 /// Whether a [`DynamicEq`] turns its band down (when loud) or up (when quiet).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DynamicMode {
     /// The band is turned down while its level is over the threshold, as a compressor does (a
     /// de-esser, a resonance tamer).
@@ -41,6 +42,7 @@ pub enum DynamicMode {
 
 /// The controls of a [`DynamicEq`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DynamicEqControls {
     /// The centre of the band, above 0 Hz and below Nyquist.
     pub centre: Hz,
@@ -54,6 +56,7 @@ pub struct DynamicEqControls {
     /// The soft knee's width, 0 to 400 dB.
     pub knee: Db,
     /// The ratio of the compressor's curve, at least 1.
+    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
     pub ratio: CompressionRatio,
     /// How fast the band's gain moves toward more movement (attack) and less (release).
     pub times: Ballistics,

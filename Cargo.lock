@@ -873,6 +873,8 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "num-complex",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-delay-line",

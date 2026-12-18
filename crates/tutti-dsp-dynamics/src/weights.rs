@@ -14,6 +14,7 @@ use tutti_units::Direction;
 /// side) weighs 1.41, about +1.5 dB, every other speaker 1.0, and the low-frequency effects (LFE)
 /// channel adds no loudness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ChannelWeight {
     /// Counts for nothing: the LFE.
     Silent,
@@ -59,7 +60,15 @@ impl ChannelWeight {
 
 /// The weights of a set of channels, at least one: what a loudness measurement over them is built
 /// from.
+///
+/// With the `serde` feature the weights save as the list of weights and are read back through
+/// [`new`](Self::new), which refuses an empty list.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "ChannelWeightsForm", try_from = "ChannelWeightsForm")
+)]
 pub struct ChannelWeights(Box<[ChannelWeight]>);
 
 impl ChannelWeights {
@@ -159,6 +168,34 @@ pub fn channel_weights(map: &ChannelMap) -> Result<ChannelWeights, ChannelWeight
         .collect::<Result<Box<[_]>, _>>()?;
     // A sound system has speakers, so the set is not empty.
     Ok(ChannelWeights(weights))
+}
+
+/// The saved form of [`ChannelWeights`]: the list of weights.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "ChannelWeights")]
+struct ChannelWeightsForm(alloc::vec::Vec<ChannelWeight>);
+
+#[cfg(feature = "serde")]
+impl From<ChannelWeights> for ChannelWeightsForm {
+    fn from(weights: ChannelWeights) -> Self {
+        Self(weights.0.into_vec())
+    }
+}
+
+/// A list of no weights was saved: a set of weights has at least one.
+#[cfg(feature = "serde")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a set of channel weights has at least one weight")]
+struct EmptyWeights;
+
+#[cfg(feature = "serde")]
+impl TryFrom<ChannelWeightsForm> for ChannelWeights {
+    type Error = EmptyWeights;
+
+    fn try_from(form: ChannelWeightsForm) -> Result<Self, EmptyWeights> {
+        Self::new(form.0).ok_or(EmptyWeights)
+    }
 }
 
 #[cfg(test)]

@@ -126,7 +126,16 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
 /// assert_eq!(curve.reduction(Db::new(-8.0)), Db::new(9.0));
 /// assert_eq!(curve.output(Db::new(-30.0)), Db::new(-30.0));
 /// ```
+///
+/// With the `serde` feature a curve saves as its threshold, ratio and knee (an infinite ratio as
+/// `null`) and is read back through [`new`](Self::new), which refuses a threshold that is not
+/// finite, a ratio under 1 or NaN, and a knee outside 0 to 400 dB.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "CompressorCurveForm", try_from = "CompressorCurveForm")
+)]
 pub struct CompressorCurve {
     threshold: Db,
     ratio: CompressionRatio,
@@ -266,7 +275,16 @@ impl GainCurve for CompressorCurve {
 /// assert_eq!(curve.lift(Db::new(-100.0)), Db::new(12.0));
 /// assert_eq!(curve.output(Db::new(-20.0)), Db::new(-20.0));
 /// ```
+///
+/// With the `serde` feature a curve saves as its threshold, ratio, knee and range (an infinite ratio
+/// as `null`) and is read back through [`new`](Self::new), which refuses what the curve's checks
+/// refuse.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "UpwardCurveForm", try_from = "UpwardCurveForm")
+)]
 pub struct UpwardCompressorCurve {
     threshold: Db,
     ratio: CompressionRatio,
@@ -381,7 +399,16 @@ impl GainCurve for UpwardCompressorCurve {
 /// assert_eq!(curve.lift(Db::new(0.0)), Db::new(12.0));
 /// assert_eq!(curve.output(Db::new(-50.0)), Db::new(-50.0));
 /// ```
+///
+/// With the `serde` feature a curve saves as its threshold, ratio, knee and range, and is read back
+/// through [`new`](Self::new), which refuses what the curve's checks refuse, a ratio that is not
+/// finite among them.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "UpwardCurveForm", try_from = "UpwardExpanderCurveForm")
+)]
 pub struct UpwardExpanderCurve {
     threshold: Db,
     ratio: CompressionRatio,
@@ -500,7 +527,19 @@ fn check_range(range: Db) -> Result<(), ControlsError> {
 /// assert!(LimiterCurve::new(Db::new(f64::NAN), Db::new(0.0)).is_err());
 /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
 /// ```
+///
+/// With the `serde` feature a curve saves as the three amplitudes it holds and is read back through a
+/// check of what [`new`](Self::new) guarantees of them: a threshold of at least the smallest normal
+/// `f32` and finite, a level over it that is not negative and at most `1e37` and `f32::MAX` times
+/// the threshold, and a gain below it that is not negative and at most the level over the threshold
+/// (each bound to within a relative `1e-9`, which a text format's rounding can move them by). A
+/// curve read back therefore gives a finite gain for any peak, in `f32` or `f64`.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "LimiterCurveForm", try_from = "LimiterCurveForm")
+)]
 pub struct LimiterCurve {
     /// The threshold as an amplitude.
     threshold: f64,
@@ -574,6 +613,163 @@ impl<F: Float> FloatCurve<F> {
         } else {
             self.below
         }
+    }
+}
+
+/// The saved form of [`CompressorCurve`]: the arguments of [`CompressorCurve::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "CompressorCurve")]
+struct CompressorCurveForm {
+    threshold: Db,
+    #[serde(with = "crate::unbounded")]
+    ratio: CompressionRatio,
+    knee: Db,
+}
+
+#[cfg(feature = "serde")]
+impl From<CompressorCurve> for CompressorCurveForm {
+    fn from(curve: CompressorCurve) -> Self {
+        Self {
+            threshold: curve.threshold,
+            ratio: curve.ratio,
+            knee: curve.knee,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<CompressorCurveForm> for CompressorCurve {
+    type Error = ControlsError;
+
+    fn try_from(form: CompressorCurveForm) -> Result<Self, ControlsError> {
+        Self::new(form.threshold, form.ratio, form.knee)
+    }
+}
+
+/// The saved form of [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`]: the arguments of their
+/// `new`.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "UpwardCurve")]
+struct UpwardCurveForm {
+    threshold: Db,
+    #[serde(with = "crate::unbounded")]
+    ratio: CompressionRatio,
+    knee: Db,
+    range: Db,
+}
+
+#[cfg(feature = "serde")]
+impl From<UpwardCompressorCurve> for UpwardCurveForm {
+    fn from(curve: UpwardCompressorCurve) -> Self {
+        Self {
+            threshold: curve.threshold,
+            ratio: curve.ratio,
+            knee: curve.knee,
+            range: curve.range,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<UpwardExpanderCurve> for UpwardCurveForm {
+    fn from(curve: UpwardExpanderCurve) -> Self {
+        Self {
+            threshold: curve.threshold,
+            ratio: curve.ratio,
+            knee: curve.knee,
+            range: curve.range,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<UpwardCurveForm> for UpwardCompressorCurve {
+    type Error = ControlsError;
+
+    fn try_from(form: UpwardCurveForm) -> Result<Self, ControlsError> {
+        Self::new(form.threshold, form.ratio, form.knee, form.range)
+    }
+}
+
+/// The saved form of [`UpwardExpanderCurve`]: the arguments of [`UpwardExpanderCurve::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "UpwardExpanderCurve")]
+struct UpwardExpanderCurveForm {
+    threshold: Db,
+    #[serde(with = "crate::unbounded")]
+    ratio: CompressionRatio,
+    knee: Db,
+    range: Db,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<UpwardExpanderCurveForm> for UpwardExpanderCurve {
+    type Error = ControlsError;
+
+    fn try_from(form: UpwardExpanderCurveForm) -> Result<Self, ControlsError> {
+        Self::new(form.threshold, form.ratio, form.knee, form.range)
+    }
+}
+
+/// The saved form of [`LimiterCurve`]: its three amplitudes.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "LimiterCurve")]
+struct LimiterCurveForm {
+    threshold: f64,
+    over: f64,
+    below: f64,
+}
+
+#[cfg(feature = "serde")]
+impl From<LimiterCurve> for LimiterCurveForm {
+    fn from(curve: LimiterCurve) -> Self {
+        Self {
+            threshold: curve.threshold,
+            over: curve.over,
+            below: curve.below,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<LimiterCurveForm> for LimiterCurve {
+    type Error = ControlsError;
+
+    fn try_from(form: LimiterCurveForm) -> Result<Self, ControlsError> {
+        // The relative room a text format's rounding may move a bound by.
+        const SLACK: f64 = 1.0 + 1.0e-9;
+        let smallest = f64::from(f32::MIN_POSITIVE);
+        let threshold = within(
+            "threshold",
+            form.threshold,
+            smallest,
+            f64::MAX,
+            "at least the smallest normal f32 and finite",
+        )?;
+        let most_over = (Self::MAX_OVER).min(threshold * f64::from(f32::MAX)) * SLACK;
+        let over = within(
+            "over",
+            form.over,
+            0.0,
+            most_over,
+            "from 0 to 1e37 and f32::MAX times the threshold",
+        )?;
+        let below = within(
+            "below",
+            form.below,
+            0.0,
+            over / threshold * SLACK,
+            "from 0 to the level over the threshold",
+        )?;
+        Ok(Self {
+            threshold,
+            over,
+            below,
+        })
     }
 }
 

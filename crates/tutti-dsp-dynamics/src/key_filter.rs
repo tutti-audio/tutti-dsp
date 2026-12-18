@@ -31,6 +31,7 @@ use crate::key::{key_level, key_levels, largest_level};
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum KeyFilter {
     /// No filtering: the processor measures its key unchanged.
     #[default]

@@ -38,6 +38,7 @@ use crate::sliding_min::SlidingMinimum;
     what = "above 0 seconds and at most 1 second",
     valid = |raw| raw.get().is_finite() && raw.get() > 0.0 && raw.get() <= 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Lookahead(Seconds);
 
 impl Lookahead {
@@ -53,6 +54,7 @@ impl Default for Lookahead {
 
 /// The controls of a [`Limiter`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LimiterControls {
     /// The level above which the gain falls. A signal under it is moved by the drive,
     /// `ceiling - threshold` (see [`LimiterCurve`]).

@@ -48,7 +48,15 @@ use tutti_units::{Db, Hz, Q, Real, SampleRate};
 /// // The weighting's gain at 997 Hz is the 0.691 dB the standard's constant takes out.
 /// assert!((k.gain(Hz::new(997.0)).get() - 0.691).abs() < 1e-3);
 /// ```
+///
+/// With the `serde` feature the filter saves as its sample rate, which is all its design takes, and is
+/// read back through [`new`](Self::new), so a rate at which the filter cannot be designed is refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "KWeightingForm", try_from = "KWeightingForm")
+)]
 pub struct KWeighting {
     rate: SampleRate,
     shelf: SvfParts,
@@ -151,6 +159,32 @@ impl KWeighting {
     pub fn gain(&self, frequency: Hz) -> Db {
         let z = self.response(frequency);
         Db::from_power(z.norm_sqr())
+    }
+}
+
+/// The saved form of [`KWeighting`]: the argument of [`KWeighting::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "KWeighting")]
+struct KWeightingForm {
+    rate: SampleRate,
+}
+
+#[cfg(feature = "serde")]
+impl From<KWeighting> for KWeightingForm {
+    fn from(weighting: KWeighting) -> Self {
+        Self {
+            rate: weighting.rate,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<KWeightingForm> for KWeighting {
+    type Error = DesignError;
+
+    fn try_from(form: KWeightingForm) -> Result<Self, DesignError> {
+        Self::new(form.rate)
     }
 }
 

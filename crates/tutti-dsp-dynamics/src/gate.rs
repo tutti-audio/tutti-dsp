@@ -17,6 +17,7 @@ const MAX_RANGE: f64 = 400.0;
 
 /// The controls of a [`Gate`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GateControls {
     /// The key level at or above which the gate opens.
     pub threshold: Db,
@@ -32,6 +33,7 @@ pub struct GateControls {
     /// The expander's ratio: a closed gate's gain falls `ratio - 1` dB for each dB the key is under
     /// the threshold, down to the range. 1 or more; infinity (the default) is a full gate: the
     /// closed gain is `range` at every level under the threshold.
+    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
     pub ratio: CompressionRatio,
     /// The filter the detector reads the key through.
     pub key_filter: KeyFilter,

@@ -14,6 +14,12 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the controls and curves of the compressor, gate, limiter, leveller
+# and the other processors, the multiband and dynamic equalizer designs, the K-weighting and the
+# channel weights. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-recursive-design/serde"]
+
 [dependencies]
 # `Db`, `Amplitude`, `Ballistics`, `CompressionRatio`, `Hz`, `Q`, `Seconds`, `SampleRate`,
 # `Samples`, `Latency`, `Tail` and `Real`: the arguments and answers of a processor and the
@@ -41,8 +47,12 @@ tutti-dsp-lti.workspace = true
 thiserror.workspace = true
 # `Complex64`, the value of the K-weighting's frequency response.
 num-complex.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The seeded noise, the sine, the impulse and the DTFT the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of a range-checked type (`Lookahead`).

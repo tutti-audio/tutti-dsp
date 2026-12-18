@@ -88,12 +88,16 @@ mod leveller;
 mod limiter;
 mod loudness_meter;
 mod multiband;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod sliding_min;
 #[cfg(test)]
 mod testing;
 mod transient;
 mod transient_detector;
 mod true_peak_meter;
+#[cfg(feature = "serde")]
+mod unbounded;
 mod weights;
 
 pub use brickwall::{Brickwall, BrickwallControls, BrickwallSignals};
