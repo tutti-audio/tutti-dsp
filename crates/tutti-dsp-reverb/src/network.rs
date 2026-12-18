@@ -14,6 +14,7 @@ use crate::{Absorption, Matrix, MatrixError};
 /// One tap of a tapped delay line: a delayed, scaled copy of the input on an output channel. A
 /// reflection is a tap.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Tap {
     /// The delay in frames; a fraction is read between two frames. A tap under a frame is the
     /// direct path.
@@ -28,6 +29,7 @@ pub struct Tap {
 /// `g` every `D` frames after the first, whichever of its [forms](tutti_dsp_delay_line::AllPassForm)
 /// it is run in, which is all a decay question asks.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AllPass {
     /// The delay in frames.
     pub delay: NonZeroUsize,

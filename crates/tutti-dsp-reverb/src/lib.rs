@@ -110,8 +110,12 @@ mod max_decay;
 mod nested_all_pass;
 mod network;
 mod plate_reverb;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod shoebox;
 mod spring_reverb;
+#[cfg(feature = "serde")]
+mod unbounded;
 mod velvet;
 
 pub use absorption::{Absorption, AbsorptionError};

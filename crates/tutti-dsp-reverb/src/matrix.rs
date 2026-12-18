@@ -1,6 +1,8 @@
 //! [`Matrix`]: the feedback matrix of a feedback delay network.
 
 use alloc::boxed::Box;
+#[cfg(feature = "serde")]
+use alloc::vec::Vec;
 
 use tutti_units::Real;
 
@@ -62,6 +64,7 @@ pub enum MatrixError {
 /// [`Identity`]: Self::Identity
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Matrix {
     /// The Householder reflection `I - (2 / N) 1 1^T` of the all-ones vector: every line feeds
     /// every other, and it is the smooth end of the choice. It works for any `N`.
@@ -221,7 +224,16 @@ fn check_orthogonal(n: usize, entry: impl Fn(usize, usize) -> f64) -> Result<(),
 /// swap.apply(&mut v);
 /// assert_eq!(v, [5.0, 3.0, 7.0]);
 /// ```
+///
+/// With the `serde` feature a reflection saves as its `vector` and is read back through
+/// [`new`](Self::new), which refuses an empty vector, a vector with an entry that is not finite and
+/// one of length zero.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "ReflectionForm", try_from = "ReflectionForm")
+)]
 pub struct Reflection {
     vector: Box<[f64]>,
     /// `2 / |u|^2`.
@@ -301,7 +313,15 @@ impl Reflection {
 /// // The first column: `c[(0 - i) mod 4]`.
 /// assert_eq!(v, [0.5, -0.5, 0.5, 0.5]);
 /// ```
+///
+/// With the `serde` feature a matrix saves as its first row and is read back through
+/// [`new`](Self::new), which checks that the matrix is orthogonal.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "CirculantForm", try_from = "CirculantForm")
+)]
 pub struct Circulant {
     row: Box<[f64]>,
 }
@@ -375,7 +395,15 @@ impl Circulant {
 /// assert_eq!(v, [0.0, 1.0]);
 /// assert_eq!(Dense::new(2, &[1.0, 1.0, 0.0, 1.0]), Err(MatrixError::NotOrthogonal));
 /// ```
+///
+/// With the `serde` feature a matrix saves as its order and entries and is read back through
+/// [`new`](Self::new), which checks the count of entries and that the matrix is orthogonal.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "DenseForm", try_from = "DenseForm")
+)]
 pub struct Dense {
     order: usize,
     entries: Box<[f64]>,
@@ -436,6 +464,86 @@ impl Dense {
                 .fold(F::ZERO, |s, (&a, &x)| s + F::from_design(a) * x);
         }
         v.copy_from_slice(&out[..n]);
+    }
+}
+
+/// The saved form of [`Reflection`]: the argument of [`Reflection::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Reflection")]
+struct ReflectionForm {
+    vector: Vec<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl From<Reflection> for ReflectionForm {
+    fn from(reflection: Reflection) -> Self {
+        Self {
+            vector: reflection.vector.into_vec(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<ReflectionForm> for Reflection {
+    type Error = MatrixError;
+
+    fn try_from(form: ReflectionForm) -> Result<Self, MatrixError> {
+        Self::new(&form.vector)
+    }
+}
+
+/// The saved form of [`Circulant`]: the argument of [`Circulant::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Circulant")]
+struct CirculantForm {
+    row: Vec<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl From<Circulant> for CirculantForm {
+    fn from(circulant: Circulant) -> Self {
+        Self {
+            row: circulant.row.into_vec(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<CirculantForm> for Circulant {
+    type Error = MatrixError;
+
+    fn try_from(form: CirculantForm) -> Result<Self, MatrixError> {
+        Self::new(&form.row)
+    }
+}
+
+/// The saved form of [`Dense`]: the arguments of [`Dense::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Dense")]
+struct DenseForm {
+    order: usize,
+    entries: Vec<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl From<Dense> for DenseForm {
+    fn from(dense: Dense) -> Self {
+        Self {
+            order: dense.order,
+            entries: dense.entries.into_vec(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<DenseForm> for Dense {
+    type Error = MatrixError;
+
+    fn try_from(form: DenseForm) -> Result<Self, MatrixError> {
+        Self::new(form.order, &form.entries)
     }
 }
 

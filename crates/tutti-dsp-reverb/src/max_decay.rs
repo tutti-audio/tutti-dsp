@@ -22,6 +22,7 @@ use tutti_units::{Seconds, Unit};
     what = "finite, at least 50 milliseconds and at most 60 seconds",
     valid = |raw| raw.get().is_finite() && raw.get() >= MaxDecay::MIN.get() && raw.get() <= MaxDecay::CAP.get()
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct MaxDecay(Seconds);
 
 impl MaxDecay {

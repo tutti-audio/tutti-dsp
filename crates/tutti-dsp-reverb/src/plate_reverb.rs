@@ -162,6 +162,7 @@ pub enum PlateError {
 /// assert_eq!(layout.max_decay(), MaxDecay::DEFAULT);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlateLayout {
     max_decay: MaxDecay,
 }
@@ -192,13 +193,19 @@ impl Default for PlateLayout {
 }
 
 /// What a [`PlateReverb`] is told.
+///
+/// With the `serde` feature the controls save as their fields, and a decay time that is infinite
+/// saves as `null`, since a text format has no infinity. A read keeps each field as written: the
+/// reverb's `retarget` refuses a value it cannot take.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlateControls {
     /// The reverberation time of the tank's loop of the eight delays, `T` frames, at the gain the decay
     /// asks for: from 50 ms to the reverb's [`MaxDecay`], clamped to them. The lattices lengthen each
     /// trip at some frequencies, so the slowest frequency can take up to the
     /// stretch [`PlateReverb`] states (1.75 at the paper's coefficients) times as long, and the network says
     /// by how much; the damping shortens it.
+    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
     pub decay: Seconds,
     /// The damping: the pole of the one-pole low-pass in each half, `damping * 0.999`.
     pub damping: Mix,

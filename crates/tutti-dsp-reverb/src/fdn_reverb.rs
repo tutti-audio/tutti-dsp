@@ -105,7 +105,12 @@ pub enum FdnControlError {
 /// assert_eq!(layout.lengths().len(), 4);
 /// assert_eq!(layout.matrix(), &Matrix::Hadamard);
 /// ```
+///
+/// With the `serde` feature a layout saves as its fields. Its constraints (one to [`MAX_LINES`]
+/// lengths, a width above zero, a matrix of the order of the lines, crossovers below Nyquist) are
+/// checked by [`FdnReverb::new`] as they are for a layout made by the builder.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FdnLayout {
     lengths: Vec<NonZeroUsize>,
     matrix: Matrix,
@@ -226,14 +231,22 @@ impl FdnLayout {
 /// gain is a sum of three, which peaks up to 5% over its largest gain (measured for first-order
 /// splits at 300 Hz and 4 kHz), and a long decay cannot take that. If you expose the three decays as
 /// independent controls, sort them before calling `retarget`.
+///
+/// With the `serde` feature the controls save as their fields, and a decay time that is infinite
+/// saves as `null`, since a text format has no infinity. A read keeps each field as written: the
+/// reverb's `retarget` refuses a value it cannot take.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FdnControls {
     /// The time to fall 60 dB at DC and in the low band: from 50 ms to the layout's [`MaxDecay`],
     /// clamped to that range, or infinite for a loop that never decays.
+    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
     pub low: Seconds,
     /// The time in the mid band, no longer than `low`.
+    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
     pub mid: Seconds,
     /// The time at Nyquist and in the high band, no longer than `mid`.
+    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
     pub high: Seconds,
     /// The size: `0` to `1` scales every line from half to one and a half times the layout's
     /// lengths (rounded to whole frames). **A move lands over seconds, by design**: a line's length

@@ -44,6 +44,7 @@ const MIN_TONE: Hz = Hz::new(20.0);
     what = "from 1 to 512",
     valid = |raw| raw >= 1 && raw <= 512
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct StageCount(usize);
 
 impl StageCount {
@@ -69,6 +70,7 @@ impl StageCount {
     what = "from 5 ms to 1 s",
     valid = |raw| raw.get() >= 0.005 && raw.get() <= 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SpringLength(Seconds);
 
 /// Why a [`SpringReverb`] cannot be built.
@@ -110,6 +112,7 @@ pub enum SpringControlError {
 /// assert_eq!(layout.stages().get(), 60);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpringLayout {
     width: ChannelCount,
     stages: StageCount,
@@ -187,11 +190,17 @@ impl Default for SpringLayout {
 }
 
 /// What a [`SpringReverb`] is told.
+///
+/// With the `serde` feature the controls save as their fields, and a decay time that is infinite
+/// saves as `null`, since a text format has no infinity. A read keeps each field as written: the
+/// reverb's `retarget` refuses a value it cannot take.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpringControls {
     /// The reverberation time of the slowest trip (the loop delay, the chirp's delay at DC and the
     /// tone's): from 50 ms to the layout's [`MaxDecay`], clamped to them. A loop that cannot hold it (its
     /// gain is clamped at the [`Feedback`] ceiling) rings at that ceiling.
+    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
     pub decay: Seconds,
     /// The cutoff of the loop's one-pole low-pass, clamped to 20 Hz; at or above Nyquist it is no filter.
     pub tone: Hz,

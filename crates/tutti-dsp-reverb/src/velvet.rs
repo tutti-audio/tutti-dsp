@@ -23,6 +23,7 @@ use tutti_units::{Gain, Hz, Real, SampleRate, Samples, Seconds, Unit};
     what = "from 1 to 20000 impulses a second",
     valid = |raw| raw.get() >= 1.0 && raw.get() <= 20_000.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct VelvetDensity(Hz);
 
 impl VelvetDensity {
@@ -53,6 +54,7 @@ impl Default for VelvetDensity {
     what = "above 0 and at most 1 second",
     valid = |raw| raw.get() > 0.0 && raw.get() <= 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct VelvetLength(Seconds);
 
 impl VelvetLength {

@@ -14,6 +14,12 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the feedback matrices, the layouts and controls of the reverbs, the
+# shoebox room, the taps and all-passes, and the range-checked values. Off by default, and it enables
+# no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde"]
+
 [dependencies]
 # `Seconds`, `SampleRate`, `Samples`, `PerTripDecay`, `Mix`, `Metres`, `Speed`, `Tail`, `Latency` and
 # `Real`: the arguments and answers of a reverb and the float math it is generic over.
@@ -33,8 +39,12 @@ rand_xoshiro.workspace = true
 rand_core.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # `tan`, `atan2` and `acos` of the oracles in the tests, which `Real` does not have.
 libm.workspace = true
 # The seeded noise, the impulse, the DTFT and the comparison the tests share.

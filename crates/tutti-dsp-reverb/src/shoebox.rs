@@ -12,6 +12,7 @@ const REFERENCE: f64 = 1.0;
 
 /// A wall of the room: the low or high end of an axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Wall {
     /// The wall at `x = 0`.
     LowX,
@@ -30,6 +31,7 @@ pub enum Wall {
 /// How many reflections an image has at most.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReflectionOrder {
     /// One reflection: the six images in the walls.
     #[default]
@@ -50,6 +52,7 @@ impl ReflectionOrder {
 
 /// An axis of a room: the length (`X`), the width (`Y`) or the height (`Z`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Axis {
     /// The axis between the walls [`LowX`](Wall::LowX) and [`HighX`](Wall::HighX).
     X,
@@ -66,6 +69,7 @@ impl Axis {
 
 /// A point in a room: its distance from the `x = 0`, `y = 0` and `z = 0` walls.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Position {
     /// The distance from the wall at `x = 0`.
     pub x: Metres,
@@ -151,7 +155,17 @@ pub enum ShoeboxError {
 /// // The nearest wall is the floor, 2 m away: its image is 4 m away and 0.9 / 4 loud.
 /// assert!((taps[0].gain.get() - 0.9 / 4.0).abs() < 1e-12);
 /// ```
+///
+/// With the `serde` feature a room saves as its size, the two positions, the absorption of each wall
+/// (in the order of [`Wall`]), the order, the speed of sound and whether the direct sound is a tap.
+/// It is read back through [`new`](Self::new), which refuses a room with no extent and a source or
+/// listener outside it, then the `with_*` methods, so a room read is one the constructor makes.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "ShoeboxRoomForm", try_from = "ShoeboxRoomForm")
+)]
 pub struct ShoeboxRoom {
     size: [Metres; 3],
     source: Position,
@@ -306,6 +320,60 @@ fn axis_images(order: u32) -> impl Iterator<Item = AxisImage> {
     (-1..=1)
         .flat_map(|n| [false, true].map(move |mirrored| AxisImage { n, mirrored }))
         .filter(move |image| image.reflections() <= order)
+}
+
+/// The saved form of [`ShoeboxRoom`]: its seven values, the walls' absorption in the order of
+/// [`Wall`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "ShoeboxRoom")]
+struct ShoeboxRoomForm {
+    size: [Metres; 3],
+    source: Position,
+    listener: Position,
+    absorption: [Normalized; 6],
+    order: ReflectionOrder,
+    speed: Speed,
+    direct: bool,
+}
+
+#[cfg(feature = "serde")]
+impl From<ShoeboxRoom> for ShoeboxRoomForm {
+    fn from(room: ShoeboxRoom) -> Self {
+        Self {
+            size: room.size,
+            source: room.source,
+            listener: room.listener,
+            absorption: room.absorption,
+            order: room.order,
+            speed: room.speed,
+            direct: room.direct,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<ShoeboxRoomForm> for ShoeboxRoom {
+    type Error = ShoeboxError;
+
+    fn try_from(form: ShoeboxRoomForm) -> Result<Self, ShoeboxError> {
+        const WALLS: [Wall; 6] = [
+            Wall::LowX,
+            Wall::HighX,
+            Wall::LowY,
+            Wall::HighY,
+            Wall::LowZ,
+            Wall::HighZ,
+        ];
+        let mut room = Self::new(form.size, form.source, form.listener, form.absorption[0])?
+            .with_order(form.order)
+            .with_speed(form.speed)
+            .with_direct(form.direct);
+        for (wall, absorption) in WALLS.into_iter().zip(form.absorption) {
+            room = room.with_wall(wall, absorption);
+        }
+        Ok(room)
+    }
 }
 
 #[cfg(test)]

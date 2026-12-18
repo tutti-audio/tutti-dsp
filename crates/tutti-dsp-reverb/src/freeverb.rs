@@ -40,6 +40,7 @@ fn scale_tuning(rate: SampleRate, tuning: usize) -> NonZeroUsize {
 /// 0.28 + 0.7`, and the damping pole, `damp * 0.4`. A [`Mix`] is finite and in `0..=1`, so every
 /// control gives a stable loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FreeverbControls {
     /// The room size: the comb loop gain is `room * 0.28 + 0.7`, from 0.7 to 0.98.
     pub room: Mix,
