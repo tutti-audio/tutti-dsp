@@ -3,7 +3,7 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_tonal::{ChromaConfig, ChromaFolder, TuningEstimate};
 use tutti_spectrum::{Bin, ColumnCount, PitchClass, Spectrum, SpectrumMut};
-use tutti_units::{Cents, PositiveHz};
+use tutti_units::PositiveHz;
 
 #[test]
 fn the_chroma_of_a_frame_runs_without_allocating() {
@@ -39,26 +39,38 @@ fn the_chroma_of_a_frame_runs_without_allocating() {
         }
     });
     assert_eq!(estimate, TuningEstimate::new());
-    let _ = Cents::new(0.0);
 }
 
 #[test]
 fn the_key_of_a_chroma_runs_without_allocating() {
     use tutti_dsp_tonal::{KeyProfile, estimate_key, mean_chroma};
+    use tutti_music::{Key, Mode};
     use tutti_spectrum::{ColumnCount, Grid};
 
-    let data: Vec<f32> = (0..36).map(|i| ((i * 5) % 7) as f32).collect();
-    let grid = Grid::<f32, PitchClass>::new(data, ColumnCount::TWELVE).unwrap();
+    // Three frames of Temperley's major profile on the tonic G (7 semitones above C): the
+    // chroma is the profile, so its key is G major and its confidence is 1.
+    let ratings = KeyProfile::Temperley.ratings(Mode::Major);
+    let frame: [f32; 12] = core::array::from_fn(|i| ratings[(i + 12 - 7) % 12] as f32);
+    let grid = Grid::<f32, PitchClass>::new(frame.repeat(3), ColumnCount::TWELVE).unwrap();
     let mut mean = [0.0f32; 12];
-    let mut found = 0;
+    let mut found = Vec::with_capacity(10);
     assert_no_alloc(|| {
         for _ in 0..10 {
             mean_chroma(grid.as_view(), SpectrumMut::of_classes(&mut mean));
             let e = estimate_key(KeyProfile::Temperley, Spectrum::of_classes(&mean)).unwrap();
-            found += usize::from(e.confidence.get() >= 0.0);
+            // Within the capacity reserved before the gate, so it does not allocate.
+            found.push((e.key, e.confidence.get()));
         }
     });
-    assert_eq!(found, 10);
+    let want = Key {
+        tonic: tutti_music::PitchClass::G,
+        mode: Mode::Major,
+    };
+    assert_eq!(found.len(), 10);
+    for (key, confidence) in found {
+        assert_eq!(key, want);
+        assert!((confidence - 1.0).abs() < 1e-5, "{confidence}");
+    }
 }
 
 /// The scores of a frame against the triad table allocate nothing once the table is built.
