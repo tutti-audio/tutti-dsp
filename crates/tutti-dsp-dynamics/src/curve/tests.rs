@@ -3,7 +3,9 @@ use super::*;
 /// The ratio of an oracle's table row: the row's ratio of infinity is the curve with no limit,
 /// `None`.
 fn limit(ratio: f64) -> Option<CompressionRatio> {
-    ratio.is_finite().then(|| CompressionRatio::new(ratio))
+    ratio
+        .is_finite()
+        .then(|| CompressionRatio::new(ratio).unwrap())
 }
 
 fn compressor(threshold: f64, ratio: f64, knee: f64) -> CompressorCurve {
@@ -105,17 +107,14 @@ fn the_edges_of_the_ratio_and_the_knee() {
 
 /// Controls that cannot make a curve are refused by name.
 #[test]
-fn a_curve_refuses_a_ratio_under_one_a_wide_knee_and_what_is_not_a_number() {
+fn a_curve_refuses_a_wide_knee_and_what_is_not_a_number() {
     let make = |t: f64, r: f64, w: f64| {
-        CompressorCurve::new(Db::new(t), Some(CompressionRatio::new(r)), Db::new(w))
+        CompressorCurve::new(
+            Db::new(t),
+            Some(CompressionRatio::new(r).unwrap()),
+            Db::new(w),
+        )
     };
-    assert!(matches!(
-        make(-20.0, 0.5, 0.0),
-        Err(ControlsError::OutOfRange {
-            control: "ratio",
-            ..
-        })
-    ));
     assert!(matches!(
         make(-20.0, 2.0, -1.0),
         Err(ControlsError::OutOfRange {
@@ -134,21 +133,6 @@ fn a_curve_refuses_a_ratio_under_one_a_wide_knee_and_what_is_not_a_number() {
         make(f64::NAN, 2.0, 0.0),
         Err(ControlsError::NotFinite {
             control: "threshold",
-            ..
-        })
-    ));
-    assert!(matches!(
-        make(-20.0, f64::NAN, 0.0),
-        Err(ControlsError::NotFinite {
-            control: "ratio",
-            ..
-        })
-    ));
-    // No limit is `None`; a ratio of infinity is refused.
-    assert!(matches!(
-        make(-20.0, f64::INFINITY, 0.0),
-        Err(ControlsError::NotFinite {
-            control: "ratio",
             ..
         })
     ));
@@ -243,7 +227,7 @@ fn upward_compressor(threshold: f64, ratio: f64, knee: f64) -> UpwardCompressorC
 fn upward_expander(threshold: f64, ratio: f64, knee: f64) -> UpwardExpanderCurve {
     UpwardExpanderCurve::new(
         Db::new(threshold),
-        CompressionRatio::new(ratio),
+        CompressionRatio::new(ratio).unwrap(),
         Db::new(knee),
         WIDEST,
     )
@@ -414,46 +398,31 @@ fn a_unit_ratio_lifts_nothing_and_a_level_that_is_not_finite_is_left_alone() {
     }
 }
 
-/// The controls of the curves are refused by name where they cannot make one: a ratio under 1, a
-/// knee outside 0 to 400 dB, what is not a number, a ratio of infinity (`None` is no limit), and for the expander a ratio of none.
+/// The controls of the curves are refused by name where they cannot make one: a knee outside 0 to
+/// 400 dB and what is not a number. A ratio under 1, NaN or infinite is unwritable: a
+/// `CompressionRatio` is finite from 1, which `tutti-units`' range contract for it covers.
 #[test]
 fn the_upward_curves_refuse_what_cannot_make_a_curve() {
     let comp = |t: f64, r: f64, w: f64| {
         UpwardCompressorCurve::new(
             Db::new(t),
-            Some(CompressionRatio::new(r)),
+            Some(CompressionRatio::new(r).unwrap()),
             Db::new(w),
             WIDEST,
         )
         .map(|_| ())
     };
     let exp = |t: f64, r: f64, w: f64| {
-        UpwardExpanderCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w), WIDEST)
-            .map(|_| ())
+        UpwardExpanderCurve::new(
+            Db::new(t),
+            CompressionRatio::new(r).unwrap(),
+            Db::new(w),
+            WIDEST,
+        )
+        .map(|_| ())
     };
     assert!(UpwardCompressorCurve::new(Db::new(-20.0), None, Db::new(0.0), WIDEST).is_ok());
-    assert!(matches!(
-        comp(-20.0, f64::INFINITY, 0.0),
-        Err(ControlsError::NotFinite {
-            control: "ratio",
-            ..
-        })
-    ));
-    assert!(matches!(
-        exp(-20.0, f64::INFINITY, 0.0),
-        Err(ControlsError::NotFinite {
-            control: "ratio",
-            ..
-        })
-    ));
     for make in [comp, exp] {
-        assert!(matches!(
-            make(-20.0, 0.5, 0.0),
-            Err(ControlsError::OutOfRange {
-                control: "ratio",
-                ..
-            })
-        ));
         assert!(matches!(
             make(-20.0, 2.0, 401.0),
             Err(ControlsError::OutOfRange {
@@ -465,13 +434,6 @@ fn the_upward_curves_refuse_what_cannot_make_a_curve() {
             make(f64::NAN, 2.0, 0.0),
             Err(ControlsError::NotFinite {
                 control: "threshold",
-                ..
-            })
-        ));
-        assert!(matches!(
-            make(-20.0, f64::NAN, 0.0),
-            Err(ControlsError::NotFinite {
-                control: "ratio",
                 ..
             })
         ));
@@ -488,14 +450,14 @@ fn the_range_caps_the_lift_of_an_upward_curve() {
         (
             UpwardCompressorCurve::new(
                 Db::new(-40.0),
-                Some(CompressionRatio::new(4.0)),
+                Some(CompressionRatio::new(4.0).unwrap()),
                 Db::new(0.0),
                 Db::new(range),
             )
             .unwrap(),
             UpwardExpanderCurve::new(
                 Db::new(-30.0),
-                CompressionRatio::new(3.0),
+                CompressionRatio::new(3.0).unwrap(),
                 Db::new(0.0),
                 Db::new(range),
             )
@@ -528,7 +490,7 @@ fn the_range_caps_the_lift_of_an_upward_curve() {
     assert_eq!(none.lift(Db::new(-90.0)), Db::new(0.0));
     let soft = UpwardCompressorCurve::new(
         Db::new(-40.0),
-        Some(CompressionRatio::new(100.0)),
+        Some(CompressionRatio::new(100.0).unwrap()),
         Db::new(40.0),
         Db::new(1.0),
     )
@@ -543,13 +505,13 @@ fn the_upward_curves_refuse_a_range_that_cannot_cap() {
         let range = Db::new(bad);
         let comp = UpwardCompressorCurve::new(
             Db::new(-20.0),
-            Some(CompressionRatio::new(2.0)),
+            Some(CompressionRatio::new(2.0).unwrap()),
             Db::new(0.0),
             range,
         );
         let exp = UpwardExpanderCurve::new(
             Db::new(-20.0),
-            CompressionRatio::new(2.0),
+            CompressionRatio::new(2.0).unwrap(),
             Db::new(0.0),
             range,
         );
@@ -570,7 +532,7 @@ fn the_upward_curves_refuse_a_range_that_cannot_cap() {
         let range = Db::new(bad);
         let comp = UpwardCompressorCurve::new(
             Db::new(-20.0),
-            Some(CompressionRatio::new(2.0)),
+            Some(CompressionRatio::new(2.0).unwrap()),
             Db::new(0.0),
             range,
         );

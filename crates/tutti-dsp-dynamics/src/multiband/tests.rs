@@ -88,7 +88,7 @@ fn band(threshold: f64, ratio: f64) -> BandControls {
             ..DynamicsControls::new(
                 CompressorCurve::new(
                     Db::new(threshold),
-                    Some(CompressionRatio::new(ratio)),
+                    Some(CompressionRatio::new(ratio).unwrap()),
                     Db::new(0.0),
                 )
                 .unwrap(),
@@ -324,7 +324,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
                 ..DynamicsControls::new(
                     CompressorCurve::new(
                         Db::new(-30.0),
-                        Some(CompressionRatio::new(6.0)),
+                        Some(CompressionRatio::new(6.0).unwrap()),
                         Db::new(0.0),
                     )
                     .unwrap(),

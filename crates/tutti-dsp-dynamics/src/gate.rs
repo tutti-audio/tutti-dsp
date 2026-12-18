@@ -7,7 +7,6 @@ use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples
 
 use crate::Follower;
 use crate::common::{db_gain, driven, for_chunks, level_db, scale_by_gains};
-use crate::curve::CompressorCurve;
 use crate::error::{ControlsError, finite, within};
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
@@ -210,12 +209,10 @@ impl<F: Float + Lerp> Gate<F> {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold, range or hold that is not finite (an infinite
-    /// hold included) or a ratio that is NaN or infinite (`None` is no limit), [`ControlsError::OutOfRange`] for a ratio under 1, a
-    /// hold under 0, or a range above 0 dB or under -400 dB, and [`ControlsError::Design`] for a
+    /// hold included), [`ControlsError::OutOfRange`] for a hold under 0, or a range above 0 dB or under -400 dB, and [`ControlsError::Design`] for a
     /// key filter the rate cannot design. Nothing changes when a control is refused.
     pub fn retarget(&mut self, controls: &GateControls) -> Result<(), ControlsError> {
         let threshold = finite("threshold", controls.threshold.get())?;
-        CompressorCurve::check_ratio(controls.ratio)?;
         let range = within(
             "range",
             controls.range.get(),

@@ -14,7 +14,7 @@ use tutti_dsp_section::DesignError;
 /// use tutti_dsp_dynamics::{CompressorCurve, ControlsError};
 /// use tutti_units::{CompressionRatio, Db};
 ///
-/// let error = CompressorCurve::new(Db::new(f64::NAN), Some(CompressionRatio::new(4.0)), Db::new(0.0))
+/// let error = CompressorCurve::new(Db::new(f64::NAN), Some(CompressionRatio::new(4.0).unwrap()), Db::new(0.0))
 ///     .unwrap_err();
 /// assert!(matches!(error, ControlsError::NotFinite { control: "threshold", .. }));
 /// assert_eq!(error.to_string(), "the control `threshold` is NaN, which is not a finite number");

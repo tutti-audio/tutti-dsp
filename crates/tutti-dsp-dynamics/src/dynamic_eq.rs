@@ -129,7 +129,7 @@ struct Design<F> {
 /// let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16)).unwrap();
 /// eq.retarget(&DynamicEqControls {
 ///     threshold: Db::new(-20.0),
-///     ratio: Some(CompressionRatio::new(4.0)),
+///     ratio: Some(CompressionRatio::new(4.0).unwrap()),
 ///     ..DynamicEqControls::default()
 /// })
 /// .unwrap();
@@ -257,9 +257,9 @@ impl<F: Float + Lerp> DynamicEq<F> {
     /// # Errors
     ///
     /// [`ControlsError::Design`] for a centre that is not above 0 Hz and below Nyquist,
-    /// [`ControlsError::NotFinite`] for a threshold, knee or range that is not finite or a ratio that
-    /// is NaN or infinite, and [`ControlsError::OutOfRange`] for a ratio under 1, a knee outside 0 to 400 dB or a
-    /// range outside 0 to 100 dB. Nothing changes then.
+    /// [`ControlsError::NotFinite`] for a threshold, knee or range that is not finite, and
+    /// [`ControlsError::OutOfRange`] for a knee outside 0 to 400 dB or a range outside 0 to 100 dB.
+    /// Nothing changes then.
     pub fn retarget(&mut self, controls: &DynamicEqControls) -> Result<(), ControlsError> {
         // The curve checks the threshold, ratio and knee.
         CompressorCurve::new(controls.threshold, controls.ratio, controls.knee)?;

@@ -26,7 +26,7 @@ fn refused<T: for<'de> Deserialize<'de>>(json: &str) -> bool {
 }
 
 fn ratio(x: f64) -> CompressionRatio {
-    CompressionRatio::new(x)
+    CompressionRatio::new(x).unwrap()
 }
 
 fn times(attack: f64, release: f64) -> Ballistics {

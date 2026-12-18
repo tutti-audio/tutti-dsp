@@ -12,7 +12,7 @@ fn controls(mode: DynamicMode, threshold: f64, ratio: f64) -> DynamicEqControls 
         q: Q::new(2.0).unwrap(),
         mode,
         threshold: Db::new(threshold),
-        ratio: Some(CompressionRatio::new(ratio)),
+        ratio: Some(CompressionRatio::new(ratio).unwrap()),
         times: Ballistics::new(Seconds::new(0.005), Seconds::new(0.005)).unwrap(),
         range: Db::new(12.0),
         ..DynamicEqControls::default()
@@ -233,10 +233,6 @@ fn what_cannot_run_is_refused() {
             ..DynamicEqControls::default()
         },
         DynamicEqControls {
-            ratio: Some(CompressionRatio::new(0.5)),
-            ..DynamicEqControls::default()
-        },
-        DynamicEqControls {
             threshold: Db::new(f64::NAN),
             ..DynamicEqControls::default()
         },
@@ -337,7 +333,7 @@ fn the_detector_averages_over_eight_periods_of_the_centre() {
 
 /// A ratio of `None` has no limit, as the infinity it replaces: the band cuts the whole excess of
 /// its level over the threshold (slope 1, a tone 2 dB over is cut 2 dB), where a ratio of 4 cuts
-/// 3/4 of it; and a ratio of infinity is refused.
+/// 3/4 of it.
 #[test]
 fn a_ratio_of_none_cuts_the_whole_excess() {
     let none = DynamicEqControls {
@@ -358,19 +354,8 @@ fn a_ratio_of_none_cuts_the_whole_excess() {
     let cut = tone(&none);
     assert!((cut - -2.0).abs() < 0.02, "{cut}");
     let four = DynamicEqControls {
-        ratio: Some(CompressionRatio::new(4.0)),
+        ratio: Some(CompressionRatio::new(4.0).unwrap()),
         ..none
     };
     assert!((tone(&four) - 0.75 * cut).abs() < 1e-6, "{}", tone(&four));
-    let mut e = eq::<f64>(&none);
-    assert!(matches!(
-        e.retarget(&DynamicEqControls {
-            ratio: Some(CompressionRatio::new(f64::INFINITY)),
-            ..none
-        }),
-        Err(ControlsError::NotFinite {
-            control: "ratio",
-            ..
-        })
-    ));
 }

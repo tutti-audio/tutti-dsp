@@ -35,7 +35,7 @@ fn processors(c: &mut Criterion) {
 
     let curve = CompressorCurve::new(
         Db::new(-24.0),
-        Some(CompressionRatio::new(4.0)),
+        Some(CompressionRatio::new(4.0).unwrap()),
         Db::new(0.0),
     )
     .unwrap();
@@ -98,7 +98,7 @@ fn processors(c: &mut Criterion) {
     let mut eq = DynamicEq::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(16)).unwrap();
     eq.retarget(&DynamicEqControls {
         threshold: Db::new(-30.0),
-        ratio: Some(CompressionRatio::new(4.0)),
+        ratio: Some(CompressionRatio::new(4.0).unwrap()),
         ..DynamicEqControls::default()
     })
     .unwrap();

@@ -18,7 +18,7 @@ type Controls = DynamicsControls<CompressorCurve>;
 fn curve(threshold: f64, ratio: f64, knee: f64) -> CompressorCurve {
     CompressorCurve::new(
         Db::new(threshold),
-        Some(CompressionRatio::new(ratio)),
+        Some(CompressionRatio::new(ratio).unwrap()),
         Db::new(knee),
     )
     .unwrap()
@@ -372,16 +372,14 @@ fn controls_that_cannot_run_are_refused_and_leave_the_compressor_as_it_was() {
         assert_eq!(c.design, before);
     }
     assert!(matches!(c.retarget(&bad[2]), Err(ControlsError::Design(_))));
-    for (threshold, ratio) in [(-20.0, 0.5), (f64::NAN, 4.0)] {
-        assert!(
-            CompressorCurve::new(
-                Db::new(threshold),
-                Some(CompressionRatio::new(ratio)),
-                Db::new(0.0)
-            )
-            .is_err()
-        );
-    }
+    assert!(
+        CompressorCurve::new(
+            Db::new(f64::NAN),
+            Some(CompressionRatio::new(4.0).unwrap()),
+            Db::new(0.0)
+        )
+        .is_err()
+    );
 }
 
 /// The reduction meter reads the deepest reduction and clears.
@@ -436,7 +434,7 @@ fn a_repeated_or_nan_makeup_leaves_the_ramp_alone() {
 fn upward_compressor(threshold: f64, ratio: f64, range: f64) -> UpwardCompressorCurve {
     UpwardCompressorCurve::new(
         Db::new(threshold),
-        Some(CompressionRatio::new(ratio)),
+        Some(CompressionRatio::new(ratio).unwrap()),
         Db::new(0.0),
         Db::new(range),
     )
@@ -447,7 +445,7 @@ fn upward_compressor(threshold: f64, ratio: f64, range: f64) -> UpwardCompressor
 fn upward_expander(threshold: f64, ratio: f64, range: f64) -> UpwardExpanderCurve {
     UpwardExpanderCurve::new(
         Db::new(threshold),
-        CompressionRatio::new(ratio),
+        CompressionRatio::new(ratio).unwrap(),
         Db::new(0.0),
         Db::new(range),
     )
@@ -517,7 +515,7 @@ fn an_upward_compressor_lifts_a_steady_tone_by_the_curves_amount() {
     }
     let soft = UpwardCompressorCurve::new(
         Db::new(-40.0),
-        Some(CompressionRatio::new(4.0)),
+        Some(CompressionRatio::new(4.0).unwrap()),
         Db::new(6.0),
         Db::new(60.0),
     )

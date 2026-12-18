@@ -81,7 +81,7 @@
 //! use tutti_units::{CompressionRatio, Db, SampleRate};
 //!
 //! let rate = SampleRate::HZ_48000;
-//! let curve = CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0)), Db::new(0.0)).unwrap();
+//! let curve = CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0).unwrap()), Db::new(0.0)).unwrap();
 //! let mut compressor =
 //!     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
 //!

@@ -119,7 +119,7 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
 /// use tutti_units::{CompressionRatio, Db};
 ///
 /// // 4:1 over -20 dB, a hard knee: 12 dB over the threshold comes out 3 dB over it.
-/// let curve = CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0)), Db::new(0.0)).unwrap();
+/// let curve = CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0).unwrap()), Db::new(0.0)).unwrap();
 /// assert_eq!(curve.output(Db::new(-8.0)), Db::new(-17.0));
 /// assert_eq!(curve.reduction(Db::new(-8.0)), Db::new(9.0));
 /// assert_eq!(curve.output(Db::new(-30.0)), Db::new(-30.0));
@@ -127,7 +127,8 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
 ///
 /// With the `serde` feature a curve saves as its threshold, ratio and knee (a ratio of `None` as
 /// `null`) and is read back through [`new`](Self::new), which refuses a threshold that is not
-/// finite, a ratio under 1, NaN or infinite, and a knee outside 0 to 400 dB.
+/// finite and a knee outside 0 to 400 dB; the ratio is a [`CompressionRatio`], so a ratio under 1,
+/// NaN or infinite is refused as it is read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -147,16 +148,15 @@ impl CompressorCurve {
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold or a knee that is not finite or a ratio that is
-    /// NaN or infinite (`None` is the limiter's) and [`ControlsError::OutOfRange`] for a ratio under
-    /// 1 (a compressor does not expand) or a knee outside 0 to 400 dB.
+    /// [`ControlsError::NotFinite`] for a threshold or a knee that is not finite and
+    /// [`ControlsError::OutOfRange`] for a knee outside 0 to 400 dB. A ratio needs no check: a
+    /// [`CompressionRatio`] is finite and at least 1.
     pub fn new(
         threshold: Db,
         ratio: Option<CompressionRatio>,
         knee: Db,
     ) -> Result<Self, ControlsError> {
         finite("threshold", threshold.get())?;
-        Self::check_ratio(ratio)?;
         within(
             "knee",
             knee.get(),
@@ -169,33 +169,6 @@ impl CompressorCurve {
             ratio,
             knee,
         })
-    }
-
-    pub(crate) fn check_ratio(ratio: Option<CompressionRatio>) -> Result<(), ControlsError> {
-        let Some(ratio) = ratio else {
-            return Ok(());
-        };
-        let r = ratio.get();
-        if !r.is_nan() && r.is_infinite() {
-            return Err(ControlsError::NotFinite {
-                control: "ratio",
-                value: r,
-            });
-        }
-        if r.is_nan() {
-            return Err(ControlsError::NotFinite {
-                control: "ratio",
-                value: r,
-            });
-        }
-        if r < 1.0 {
-            return Err(ControlsError::OutOfRange {
-                control: "ratio",
-                value: r,
-                must: "at least 1",
-            });
-        }
-        Ok(())
     }
 
     /// The gain reduction at the input level `input`: how many dB under `input` the output is, 0
@@ -275,7 +248,7 @@ impl GainCurve for CompressorCurve {
 /// // out 10 dB under it, and one 60 dB under it is lifted by the range and no more.
 /// let curve = UpwardCompressorCurve::new(
 ///     Db::new(-40.0),
-///     Some(CompressionRatio::new(2.0)),
+///     Some(CompressionRatio::new(2.0).unwrap()),
 ///     Db::new(0.0),
 ///     Db::new(12.0),
 /// )
@@ -309,10 +282,10 @@ impl UpwardCompressorCurve {
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite or a ratio
-    /// that is NaN or infinite (`None` lifts every level under the threshold to it) and
-    /// [`ControlsError::OutOfRange`] for a ratio under 1, a knee outside 0 to 400 dB or a range
-    /// outside 0 to 400 dB.
+    /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite and
+    /// [`ControlsError::OutOfRange`] for a knee outside 0 to 400 dB or a range outside 0 to 400 dB.
+    /// A ratio needs no check: a [`CompressionRatio`] is finite and at least 1, and `None` lifts
+    /// every level under the threshold to it.
     pub fn new(
         threshold: Db,
         ratio: Option<CompressionRatio>,
@@ -399,7 +372,7 @@ impl GainCurve for UpwardCompressorCurve {
 /// // out 20 dB over it, and one 30 dB over it is lifted by the range and no more.
 /// let curve = UpwardExpanderCurve::new(
 ///     Db::new(-30.0),
-///     CompressionRatio::new(2.0),
+///     CompressionRatio::new(2.0).unwrap(),
 ///     Db::new(0.0),
 ///     Db::new(12.0),
 /// )
@@ -411,8 +384,8 @@ impl GainCurve for UpwardCompressorCurve {
 /// ```
 ///
 /// With the `serde` feature a curve saves as its threshold, ratio, knee and range, and is read back
-/// through [`new`](Self::new), which refuses what the curve's checks refuse, a ratio that is not
-/// finite among them.
+/// through [`new`](Self::new), which refuses what the curve's checks refuse; the ratio is a
+/// [`CompressionRatio`], so a ratio that is not finite or is under 1 is refused as it is read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -432,9 +405,9 @@ impl UpwardExpanderCurve {
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold, a ratio, a knee or a range that is not finite
-    /// (a ratio with no limit would lift without bound, so the ratio is not an `Option`) and [`ControlsError::OutOfRange`] for a ratio
-    /// under 1, a knee outside 0 to 400 dB or a range outside 0 to 400 dB.
+    /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite and
+    /// [`ControlsError::OutOfRange`] for a knee outside 0 to 400 dB or a range outside 0 to 400 dB.
+    /// A ratio with no limit would lift without bound, so the ratio is not an `Option`.
     pub fn new(
         threshold: Db,
         ratio: CompressionRatio,
