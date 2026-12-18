@@ -66,15 +66,22 @@ pub enum ViterbiError<E> {
 ///
 /// `emission(frame, row)` fills `row` (`transition.states()` long) with the
 /// score of each state at `frame`, or fails; the decode stops at the first
-/// failure, asks for no later frame and returns [`ViterbiError::Emission`]. Scores are log scores in the float `F` the
-/// search runs in, so a larger sum is a likelier path. Each frame's scores
+/// failure, asks for no later frame and returns [`ViterbiError::Emission`]. Scores are log scores in the float `F` the search runs in, so a larger sum is a likelier path. Each frame's scores
 /// are shifted so the best is zero, which keeps them exact over any number of
 /// frames.
 ///
 /// Fewer than two states have nothing to choose between and decode to state 0
 /// throughout. No frames decode to an empty path. It allocates the table of
 /// back pointers (`frames * states` of them, two bytes each) and the path, so
-/// it is for the control or offline side, not the audio thread.
+/// it is for the control or offline side, not the audio thread. The table is
+/// at most [`MAX_BACK_POINTERS`] long; a decode over that is refused with
+/// [`ViterbiError::TooLarge`] before anything is allocated or asked for.
+///
+/// # Errors
+///
+/// [`ViterbiError::TooLarge`] when `frames * states` (at least `frames`) passes
+/// [`MAX_BACK_POINTERS`], and [`ViterbiError::Emission`] with the first
+/// emission that fails.
 ///
 /// # Examples
 ///

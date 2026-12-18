@@ -442,8 +442,8 @@ fn a_track_whose_back_pointers_pass_the_cap_is_refused_before_reading() {
     assert_eq!(frames, MAX_FRAMES);
     assert!(frames * states > tutti_dsp_analysis::MAX_BACK_POINTERS);
     assert_eq!(read.get(), 0);
-    // The default band's 962 states are within it at the same count.
-    assert!(962 * MAX_FRAMES <= tutti_dsp_analysis::MAX_BACK_POINTERS);
+    // The default band's states are within it at the same count.
+    assert!(2 * tracker().bins * MAX_FRAMES <= tutti_dsp_analysis::MAX_BACK_POINTERS);
 }
 
 /// A bad frame ends the track at it: no frame after it is read, however many were asked for.
