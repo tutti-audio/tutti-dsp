@@ -22,6 +22,7 @@ const NEWTON_STEPS: usize = 4;
 /// prewarped at the cutoff; they differ for a loud signal and in what a frame costs. There is no default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DiodeSaturation {
     /// No saturator: the nested zero-delay equations of section 5.10 are solved in closed form. At a
     /// resonance of 1 the poles are on the unit circle.
@@ -52,6 +53,7 @@ pub enum DiodeSaturation {
 /// assert_eq!(controls.saturation, DiodeSaturation::Tanh);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiodeLadderControls {
     /// The cutoff of the four one-pole elements. It must be above 0 Hz and below the Nyquist
     /// frequency.

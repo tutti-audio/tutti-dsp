@@ -100,6 +100,8 @@ mod diode;
 mod ladder;
 mod sallen_key;
 mod saturated_svf;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 #[cfg(test)]
 mod testing;
 

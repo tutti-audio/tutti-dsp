@@ -23,6 +23,7 @@ const NEWTON_STEPS: usize = 4;
 /// 5.30), whose one-pole low-pass becomes a high-pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SallenKeyMode {
     /// `1 / (s^2 + (2 - k) s + 1)`: a low-pass at 12 dB an octave.
     LowPass,
@@ -35,6 +36,7 @@ pub enum SallenKeyMode {
 /// Where the Sallen-Key filter saturates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SallenKeySaturation {
     /// No saturator: the loop is solved in closed form. At a resonance of 1 the poles are on the unit
     /// circle.
@@ -67,6 +69,7 @@ pub enum SallenKeySaturation {
 /// assert_eq!(controls.mode, SallenKeyMode::BandPass);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SallenKeyControls {
     /// Where the input enters, which is the response.
     pub mode: SallenKeyMode,

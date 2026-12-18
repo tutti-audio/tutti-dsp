@@ -14,6 +14,7 @@ use tutti_units::{Drive, Hz, Resonance};
 /// y3 + y4` of the stage outputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LadderType {
     /// The second stage's output: a low-pass at 12 dB per octave.
     LP12,
@@ -63,6 +64,7 @@ pub enum LadderType {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LadderSaturation {
     /// No saturator: the loop is solved in closed form and the four stages are linear. At resonance
     /// 1 the poles are on the unit circle and the output does not decay; the filter is the exact
@@ -98,6 +100,7 @@ pub enum LadderSaturation {
 /// assert_eq!(controls.ty, LadderType::LP24);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LadderControls {
     /// The tap taken as the output.
     pub ty: LadderType,

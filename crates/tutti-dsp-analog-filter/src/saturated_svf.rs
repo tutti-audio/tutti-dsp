@@ -14,6 +14,7 @@ const NEWTON_STEPS: usize = 6;
 /// Which output of the state-variable filter is taken.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SaturatedSvfOutput {
     /// The morph from low-pass through notch to high-pass: `0` is the low-pass `1 / D`, `1/2` the notch
     /// `(s^2 + 1) / D` (the low-pass and the high-pass added: the input less the band-pass) and `1` the
@@ -28,6 +29,7 @@ pub enum SaturatedSvfOutput {
 /// Where the state-variable filter saturates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SaturatedSvfDamping {
     /// No antisaturator: the loop is solved in closed form. At a resonance of 1 the poles are on the unit
     /// circle.
@@ -58,6 +60,7 @@ pub enum SaturatedSvfDamping {
 /// assert_eq!(controls.saturation, SaturatedSvfDamping::Sinh);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SaturatedSvfControls {
     /// Which output is taken.
     pub output: SaturatedSvfOutput,

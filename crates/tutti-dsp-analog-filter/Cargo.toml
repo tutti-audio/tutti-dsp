@@ -14,6 +14,12 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the controls of the ladders, the Sallen-Key filter and the
+# saturated state-variable filter, and the vocabularies they name. Off by default, and it enables no
+# `std`.
+serde = ["dep:serde", "tutti-units/serde"]
+
 [dependencies]
 # `Hz`, `Resonance`, `Drive`, `Normalized`, `Mix`, `SampleRate`, `Samples`, `Db`, `Tail` and `Real`: the
 # controls and answers of a filter and the float math it is generic over.
@@ -31,8 +37,12 @@ tutti-dsp-section.workspace = true
 tutti-dsp-nonlinear.workspace = true
 # `Complex64`, the value of a frequency response and of a pole: it is in the public signature.
 num-complex.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # `TAIL_FLOOR`, the level the tests measure a tail to.
 tutti-dsp-lti.workspace = true
 # The sine, the DTFT, the Radau reference and the tail-cover check the tests share.
