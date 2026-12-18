@@ -1,52 +1,3 @@
-//! The wavetable oscillator: single-cycle waveforms, band-limited at each pitch by a mip-map of
-//! levels cut with an FFT, read by a running phase through cubic Hermite interpolation.
-//!
-//! The table and its separately generated envelope are after Julius O. Smith, *Spectral Audio
-//! Signal Processing*, "Wavetable Synthesis"; the band-limiting mip-map cut by FFT, the level
-//! crossfade in `log2 f` and the interpolation bound are this crate's.
-//!
-//! # The table
-//!
-//! A [`Wavetable`] is built on the control side from one or more waveforms of `N` samples each
-//! ([`TableSize`], a power of two), and shared in an [`Arc`] by every [`WavetableOscillator`] that
-//! plays it. Each waveform is stored at `L = log2(N) - 1` levels. Level `j` keeps the DC bin and the
-//! harmonics `1..=K_j` with `K_j = N / 2^(j+2)` of the waveform's DFT and zeroes the bins above, by an
-//! inverse FFT of the cut spectrum (run in `f64`, narrowed once to `F`). Level 0 is a table with a
-//! factor two of oversampling over its harmonics; the top level is the fundamental alone.
-//!
-//! # Level selection
-//!
-//! Level `j` played at `f` puts its top harmonic at `K_j f`, so it has no partial above the
-//! Nyquist while `f <= f_j = fs / (2 K_j)`, which is `fs 2^(j+1) / N`. A frequency `f` is read from
-//! two adjacent levels `m` and `m + 1`, crossfaded linearly in `log2 f`, where `m` is the least
-//! level with `f <= f_m` and the weight of level `m + 1` is `log2(f / f_{m-1})` clamped to `0..=1`:
-//! the fade runs over the octave below `f_m`, so level `m + 1` plays alone from `f_m` up, and level
-//! `m` is never played above its own limit. Below `f_0 / 2` level 0 plays alone, and the top level
-//! has no partial above the Nyquist up to the Nyquist itself. A frequency outside `0..=Nyquist` is
-//! clamped for the step.
-//!
-//! The crossfade moves no phase, so a sweep through a level boundary is continuous: the output is
-//! a convex blend of two band-limited tables read at one phase.
-//!
-//! # Interpolation and its bound
-//!
-//! A table is read by Catmull-Rom cubic Hermite interpolation ([`cubic_hermite`]) at the phase,
-//! taken exactly from the running phase's count. For a harmonic `h` of amplitude `a`, sampled at
-//! `N` points per cycle with `w = 2 pi h / N`, the interpolation error is at most `a E(h)` with
-//! `E(h) = (4/81) w^3 + w^4 / 384`: the Hermite basis maxima `4/27` twice, times the
-//! central-difference tangent error `w^3 / 6`, plus the Hermite remainder `w^4 / 384`. Level
-//! selection puts no kept harmonic above Nyquist, so this error
-//! ([`interpolation_error`](Wavetable::interpolation_error)), summed over a level's harmonics, is
-//! the whole deviation of the output from the band-limited table's exact value, aliasing
-//! included, and twice it bounds the amplitude of any single partial in the output that the
-//! table does not hold.
-//!
-//! # The waveform position
-//!
-//! A table of `M` waveforms is read at a [`Normalized`] position `p`: waveform `p (M - 1)`, the two
-//! waveforms either side of it crossfaded linearly by the fractional part. Position `i / (M - 1)`
-//! plays waveform `i` alone, exactly.
-
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -89,13 +40,25 @@ pub enum WavetableError {
     },
 }
 
-/// A set of single-cycle waveforms, stored so that each can be played at any pitch
-/// without aliasing.
+/// A set of single-cycle waveforms, band-limited at each pitch by a mip-map of levels cut with an
+/// FFT, so that each can be played at any pitch without aliasing.
 ///
-/// Each waveform is stored at several levels, from the full harmonic content down to a plain sine; a
-/// [`WavetableOscillator`] picks and blends the levels for the pitch it plays (a mip-map, as in
-/// image textures). Build one with [`new`](Self::new) and share it in an [`Arc`] between
-/// oscillators. A waveform is chosen by a position in `0..=1`: 0 is the first waveform and 1 the last.
+/// The table and its separately generated envelope are after Julius O. Smith, *Spectral Audio
+/// Signal Processing*, "Wavetable Synthesis"; the band-limiting mip-map cut by FFT, the level
+/// crossfade in `log2 f` and the interpolation bound are this crate's.
+///
+/// A table is built on the control side ([`new`](Self::new)) from one or more waveforms of `N`
+/// samples each ([`TableSize`], a power of two), and shared in an [`Arc`] by every
+/// [`WavetableOscillator`] that plays it. Each waveform is stored at `L = log2(N) - 1` levels, from
+/// the full harmonic content down to a plain sine; a [`WavetableOscillator`] picks and blends the
+/// levels for the pitch it plays (a mip-map, as in image textures). Level `j` keeps the DC bin and
+/// the harmonics `1..=K_j` with `K_j = N / 2^(j+2)` of the waveform's DFT and zeroes the bins
+/// above, by an inverse FFT of the cut spectrum (run in `f64`, narrowed once to `F`). Level 0 is a
+/// table with a factor two of oversampling over its harmonics; the top level is the fundamental
+/// alone.
+///
+/// A waveform is chosen by a position in `0..=1`: 0 is the first waveform and 1 the last (see
+/// [`WavetableStep`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wavetable<F: Real> {
     size: TableSize,
@@ -238,6 +201,26 @@ fn harmonics(size: usize, level: usize) -> usize {
 ///
 /// Built when the frequency or the position changes; the levels and the waveforms are chosen here, so
 /// a block that holds both builds one.
+///
+/// # Level selection
+///
+/// Level `j` played at `f` puts its top harmonic at `K_j f`, so it has no partial above the
+/// Nyquist while `f <= f_j = fs / (2 K_j)`, which is `fs 2^(j+1) / N`. A frequency `f` is read from
+/// two adjacent levels `m` and `m + 1`, crossfaded linearly in `log2 f`, where `m` is the least
+/// level with `f <= f_m` and the weight of level `m + 1` is `log2(f / f_{m-1})` clamped to `0..=1`:
+/// the fade runs over the octave below `f_m`, so level `m + 1` plays alone from `f_m` up, and level
+/// `m` is never played above its own limit. Below `f_0 / 2` level 0 plays alone, and the top level
+/// has no partial above the Nyquist up to the Nyquist itself. A frequency outside `0..=Nyquist` is
+/// clamped for the step.
+///
+/// The crossfade moves no phase, so a sweep through a level boundary is continuous: the output is
+/// a convex blend of two band-limited tables read at one phase.
+///
+/// # The waveform position
+///
+/// A table of `M` waveforms is read at a [`Normalized`] position `p`: waveform `p (M - 1)`, the two
+/// waveforms either side of it crossfaded linearly by the fractional part. Position `i / (M - 1)`
+/// plays waveform `i` alone, exactly.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WavetableStep<F: Real> {
     step: PhaseStep,
@@ -309,6 +292,19 @@ impl<F: Real> WavetableStep<F> {
 /// `Clone` shares the table and copies the phase, so a voice is built per note from one table.
 /// The phase runs on across steps of different frequency and position, so a change of either does
 /// not click; only [`reset`](Self::reset) returns the phase to 0.
+///
+/// # Interpolation and its bound
+///
+/// A table is read by Catmull-Rom cubic Hermite interpolation ([`cubic_hermite`]) at the phase,
+/// taken exactly from the running phase's count. For a harmonic `h` of amplitude `a`, sampled at
+/// `N` points per cycle with `w = 2 pi h / N`, the interpolation error is at most `a E(h)` with
+/// `E(h) = (4/81) w^3 + w^4 / 384`: the Hermite basis maxima `4/27` twice, times the
+/// central-difference tangent error `w^3 / 6`, plus the Hermite remainder `w^4 / 384`. Level
+/// selection puts no kept harmonic above Nyquist, so this error
+/// ([`interpolation_error`](Wavetable::interpolation_error)), summed over a level's harmonics, is
+/// the whole deviation of the output from the band-limited table's exact value, aliasing
+/// included, and twice it bounds the amplitude of any single partial in the output that the
+/// table does not hold.
 ///
 /// # Examples
 ///

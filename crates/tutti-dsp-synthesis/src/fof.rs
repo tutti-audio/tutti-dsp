@@ -1,5 +1,3 @@
-//! FOF: a formant as a train of overlapping sinusoidal grains (Rodet).
-
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -65,7 +63,8 @@ impl Grain {
     }
 }
 
-/// A formant-wave-function oscillator: the grains of Rodet's FOF synthesis, a sample at a time.
+/// A formant-wave-function (FOF) oscillator: a formant as a train of overlapping sinusoidal grains
+/// (Rodet), a sample at a time.
 ///
 /// A grain starts every period `rate / fundamental` frames and is the formant's impulse response,
 /// a damped sinusoid with a raised-cosine onset (Xavier Rodet, "Time-domain formant-wave-function

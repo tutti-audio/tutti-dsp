@@ -1,7 +1,3 @@
-//! The multi-stage envelope: one design of stage timing and curves, read by a per-chunk
-//! runner ([`Envelope`]) and, as per-frame increments, by a bank of voices that keeps its own
-//! levels.
-
 use tutti_curve::Law;
 use tutti_units::{Amplitude, Db, Normalized, Real, SampleRate, SampleSpan, Samples, Seconds};
 
@@ -462,6 +458,9 @@ impl Fall {
 
 /// The stages of an envelope at a sample rate, in frames and `f64` levels: the one place the
 /// timing and the curves are decided.
+///
+/// One design of stage timing and curves is read by a per-chunk runner ([`Envelope`]) and, as
+/// per-frame increments, by a bank of voices that keeps its own levels.
 ///
 /// The envelope is a separate generator from the table it shapes, as in Julius O. Smith, *Spectral
 /// Audio Signal Processing*, "Wavetable Synthesis"; the stages are the delay, attack, hold, decay,

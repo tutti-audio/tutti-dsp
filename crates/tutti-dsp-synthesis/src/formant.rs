@@ -1,5 +1,3 @@
-//! Formant filtering: a vowel as a parallel bank of five resonant band-passes.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, lerp};
 use tutti_dsp_section::{Filter, Parallel, SecondOrder, Section};
@@ -392,11 +390,12 @@ fn section<F: Real>(formant: &Formant, rate: SampleRate) -> SecondOrder<F> {
 /// A vowel filter: [`FORMANTS`] resonant band-passes in parallel, on every channel, each at a
 /// [`Formant`]'s frequency, bandwidth and level.
 ///
-/// The parallel formant filter of speech and singing synthesis: the vocal tract's resonances are a parallel sum of two-pole band-passes,
-/// each of constant 0 dB peak gain (`SecondOrder::bandpass`) with `Q = frequency / bandwidth`,
-/// scaled by the formant's level, so the sum is the vowel's spectral envelope; the input is the
-/// source (a pulse train, a sawtooth or noise). The peaks of the sum are near the formants but not
-/// at them exactly, since the skirts of one band-pass add to its neighbours'.
+/// The parallel formant filter of speech and singing synthesis: the vocal tract's resonances are a
+/// parallel sum of two-pole band-passes, each of constant 0 dB peak gain
+/// (`SecondOrder::bandpass`) with `Q = frequency / bandwidth`, scaled by the formant's level, so
+/// the sum is the vowel's spectral envelope; the input is the source (a pulse train, a sawtooth or
+/// noise). The peaks of the sum are near the formants but not at them exactly, since the skirts of
+/// one band-pass add to its neighbours'.
 ///
 /// The filter is a [`Filter`] over the parallel sum, so a [`retarget`](Self::retarget) moves the
 /// coefficients in a straight line over 5 ms and the state is kept. A direct-form section can

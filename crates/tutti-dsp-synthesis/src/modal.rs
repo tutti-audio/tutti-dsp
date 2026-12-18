@@ -1,5 +1,3 @@
-//! Modal synthesis: a bank of damped two-pole resonators, one per mode of a struck body.
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
@@ -49,6 +47,10 @@ impl Mode {
 
 /// The modes of a [`ModalBank`]: between 1 and [`MAX_MODES`] of them, the first the one the live
 /// controls name.
+///
+/// [`circular_membrane`](Self::circular_membrane) and
+/// [`rectangular_membrane`](Self::rectangular_membrane) design the modes of a drum head from the
+/// physics of a membrane.
 ///
 /// # Serde
 ///
@@ -148,8 +150,8 @@ const RETARGET_SECONDS: Seconds = Seconds::new(0.005);
 /// The modes of a bank as the sections of a parallel sum.
 type Sections<F> = Parallel<SecondOrder<F>, MAX_MODES>;
 
-/// A bank of damped resonators, one per mode, on every channel: the modal expansion of a struck
-/// body.
+/// Modal synthesis: a bank of damped two-pole resonators, one per mode, on every channel: the modal
+/// expansion of a struck body.
 ///
 /// Julius O. Smith, *Physical Audio Signal Processing*, "Modal Expansion": the response of a
 /// body is a sum of modes, each a damped sinusoid, so its transfer function is a sum of

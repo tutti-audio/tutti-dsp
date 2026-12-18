@@ -1,5 +1,3 @@
-//! Phase-modulation (FM) synthesis: operators that modulate one another's phase, run oversampled.
-
 use tutti_buffers::{ChannelCount, Float, MaxBlock, PlanesMut};
 use tutti_dsp_fir::FirError;
 use tutti_dsp_fir::{BlockTooLong, Oversampler, OversamplerError, Oversampling, OversamplingPlan};
@@ -495,12 +493,12 @@ impl<F: Real + Lerp> Stack<F> {
     }
 }
 
-/// A phase-modulation voice: an [`FmPatch`] run at a multiple of the rate through an
-/// [`Oversampler`] and brought back to the base rate.
+/// A phase-modulation (FM) voice: operators that modulate one another's phase, an [`FmPatch`] run
+/// at a multiple of the rate through an [`Oversampler`] and brought back to the base rate.
 ///
 /// J. Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation"
-/// (1973), and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM) Synthesis". An operator
-/// is a sine at a frequency whose phase a modulation `m`, in radians, moves:
+/// (1973), and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM)
+/// Synthesis". An operator is a sine at a frequency whose phase a modulation `m`, in radians, moves:
 /// `y = sin(2 pi phi + m)`, the form of the DX7's operators. A modulator `j` of an operator `k`
 /// adds `I level_j y_j` to `m_k`, for the index of modulation `I` ([`FmControls::index`]) and the
 /// modulator's `level` ([`OperatorSpec::level`]); an operator that modulates itself adds its

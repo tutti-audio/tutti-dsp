@@ -1,5 +1,3 @@
-//! The modes of a drum head: designs of [`Modes`] from the physics of a membrane.
-
 use alloc::vec::Vec;
 
 use tutti_units::{FrequencyRatio, Gain, Hz, Normalized, Real, Seconds};

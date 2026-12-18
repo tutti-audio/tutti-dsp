@@ -1,6 +1,3 @@
-//! Additive synthesis: a bank of sine partials, each a ratio of the played frequency at an
-//! amplitude, summed.
-
 use alloc::boxed::Box;
 use alloc::vec;
 
@@ -220,7 +217,8 @@ impl Default for AdditiveControls {
     }
 }
 
-/// A bank of sine partials at one rate.
+/// Additive synthesis: a bank of sine partials at one rate, each a ratio of the played frequency at
+/// an amplitude, summed.
 ///
 /// Julius O. Smith, *Spectral Audio Signal Processing*, "Additive Synthesis": a sound is a sum of
 /// sinusoids, each with its own frequency and amplitude. Each partial here is an exact

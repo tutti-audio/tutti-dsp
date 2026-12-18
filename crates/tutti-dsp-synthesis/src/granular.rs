@@ -1,10 +1,3 @@
-//! Granular synthesis: [`Granular`], a cloud of windowed grains read from a shared source at
-//! fractional positions, started by a [`GrainScheduler`].
-//!
-//! The construction here is this crate's own; it follows no textbook. A grain
-//! is a short piece of the source under a window: its envelope is the window, sampled over the
-//! grain's length. The window is any [`Window`]; [`Granular::new`] takes Hann.
-
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -280,7 +273,12 @@ impl Grain {
     }
 }
 
-/// A granular engine over a shared [`GrainSource`].
+/// Granular synthesis: a cloud of windowed grains read from a shared [`GrainSource`] at fractional
+/// positions, started by a [`GrainScheduler`].
+///
+/// The construction is this crate's own; it follows no textbook. A grain is a short piece of the
+/// source under a window: its envelope is the window, sampled over the grain's length. The window
+/// is any [`Window`] ([`with_window`](Self::with_window)); [`new`](Self::new) takes Hann.
 ///
 /// A grain plays `length` of the source from a start position, at a pitch ratio `2^(cents /
 /// 1200)` against the source's own rate (within [`PlaybackRate`]'s `0.25..=4`, so `+-2400`
