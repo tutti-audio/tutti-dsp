@@ -106,7 +106,7 @@ pub(crate) fn sn_cn_dn(u: f64, m: Modulus) -> (f64, f64, f64) {
     let mut phi = libm::ldexp(a[n] * u, n as i32);
     for i in (1..=n).rev() {
         // sin(2 phi' - phi) = (c / a) sin phi with c < a: the principal arcsine is the branch.
-        phi = 0.5 * (phi + libm::asin(c[i] / a[i] * <f64 as Real>::sin(phi)));
+        phi = 0.5 * (phi + Real::asin(c[i] / a[i] * <f64 as Real>::sin(phi)));
     }
     let (sn, cn) = (<f64 as Real>::sin(phi), <f64 as Real>::cos(phi));
     // dn^2 = 1 - k^2 sn^2 = k'^2 + k^2 cn^2, with no cancellation near sn = 1.

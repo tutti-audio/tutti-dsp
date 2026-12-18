@@ -1,6 +1,6 @@
 use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
-use tutti_units::{Hz, SampleRate};
+use tutti_units::{Hz, Real, SampleRate};
 
 use crate::analog::{Poles, Prototype, design};
 use crate::analog_filter::{AnalogFilter, MAX_POLES, Roots};
@@ -173,7 +173,7 @@ impl Bessel {
 
 /// `prod |p|` over the poles: the gain `K` of `K / prod (s - p)` that is 1 at DC.
 fn product_modulus(roots: &Roots) -> f64 {
-    roots.iter().fold(1.0, |g, p| g * libm::hypot(p.re, p.im))
+    roots.iter().fold(1.0, |g, p| g * Real::hypot(p.re, p.im))
 }
 
 /// `theta_n(s)` and its derivative by the recurrence, which needs no coefficient.
@@ -207,7 +207,7 @@ fn delay_roots(n: usize) -> [Complex64; MAX_POLES] {
     for (k, root) in z.iter_mut().take(n).enumerate() {
         let angle =
             core::f64::consts::FRAC_PI_2 + core::f64::consts::PI * (k as f64 + 0.37) / n as f64;
-        *root = Complex64::new(radius * libm::cos(angle), radius * libm::sin(angle));
+        *root = Complex64::new(radius * Real::cos(angle), radius * Real::sin(angle));
     }
     for _ in 0..ROOT_ITERATIONS {
         let mut largest = 0.0_f64;
@@ -220,7 +220,7 @@ fn delay_roots(n: usize) -> [Complex64; MAX_POLES] {
             }
             let step = ratio / (Complex64::new(1.0, 0.0) - ratio * repulsion);
             z[i] -= step;
-            largest = largest.max(libm::hypot(step.re, step.im) / libm::hypot(z[i].re, z[i].im));
+            largest = largest.max(Real::hypot(step.re, step.im) / Real::hypot(z[i].re, z[i].im));
         }
         if largest < 1e-15 {
             break;

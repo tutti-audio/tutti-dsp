@@ -145,7 +145,7 @@ impl LockhartFold {
         FoldIn {
             alpha: F::from_design(alpha),
             beta: F::from_design((1.0 + alpha) / SLOPE_VOLTAGE),
-            ln_delta: F::from_design(libm::log(delta)),
+            ln_delta: F::from_design(Real::ln(delta)),
             slope: F::from_design(SLOPE_VOLTAGE),
         }
     }

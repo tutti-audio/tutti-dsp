@@ -44,7 +44,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, MaxBlock, Planes, PlanesMut};
-use tutti_units::{Db, Latency, SampleRate, SampleSpan, Samples, Unit};
+use tutti_units::{Db, Latency, Real, SampleRate, SampleSpan, Samples, Unit};
 
 use crate::{HalfBandError, PolyphaseHalfBand, StopbandAttenuation, TransitionWidth};
 
@@ -302,7 +302,7 @@ impl IirOversamplingPlan {
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(
-            libm::ceil(self.shared.nominal - ROUNDING_SLACK) as usize,
+            Real::ceil(self.shared.nominal - ROUNDING_SLACK) as usize,
         ))
     }
 

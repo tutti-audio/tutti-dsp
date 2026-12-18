@@ -85,7 +85,7 @@ impl ChebyshevI {
             rate,
             self.order,
             1,
-            -libm::sinh(a),
+            -Real::sinh(a),
             |k| Prototype {
                 poles: Poles::Pair(type_one_pole(a, k, n).1),
                 zero: None,
@@ -167,7 +167,7 @@ impl ChebyshevII {
         // The inverse of the type I poles with e = sqrt(10^(A/10) - 1) in place of 1 / e.
         let n = usize::from(self.order.get());
         let a = libm::asinh(epsilon(self.attenuation.get())) / n as f64;
-        let real = -1.0 / libm::sinh(a);
+        let real = -1.0 / Real::sinh(a);
         design(self.filter_type, cutoff, rate, self.order, 1, real, |k| {
             let (theta, type_one) = type_one_pole(a, k, n);
             Prototype {
@@ -184,8 +184,8 @@ impl ChebyshevII {
 fn type_one_pole(a: f64, k: usize, n: usize) -> (f64, Complex64) {
     let theta = PI * (2 * k - 1) as f64 / (2 * n) as f64;
     let pole = Complex64::new(
-        -libm::sinh(a) * <f64 as Real>::sin(theta),
-        libm::cosh(a) * <f64 as Real>::cos(theta),
+        -Real::sinh(a) * <f64 as Real>::sin(theta),
+        Real::cosh(a) * <f64 as Real>::cos(theta),
     );
     (theta, pole)
 }

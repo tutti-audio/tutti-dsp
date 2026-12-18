@@ -1,7 +1,7 @@
 use core::f64::consts::LN_2;
 
 use tutti_dsp_section::{DesignError, SecondOrder};
-use tutti_units::{Db, Hz, Q, SampleRate};
+use tutti_units::{Db, Hz, Q, Real, SampleRate};
 
 use crate::Sos;
 use crate::stage::Stage;
@@ -110,7 +110,7 @@ impl GraphicBands {
             Self::Octave => 1.0,
             Self::ThirdOctave => 1.0 / 3.0,
         };
-        Q::clamped(1.0 / (2.0 * libm::sinh(LN_2 / 2.0 * octaves)))
+        Q::clamped(1.0 / (2.0 * Real::sinh(LN_2 / 2.0 * octaves)))
     }
 
     /// Designs the bank at `rate`: one peaking bell per band, band `i` with `gains[i]`, lowest

@@ -1,6 +1,7 @@
 //! [`AnalogFilter`], a real analog filter in zero-pole-gain form.
 
 use num_complex::Complex64;
+use tutti_units::Real;
 
 /// The most poles an [`AnalogFilter`] holds: 16, the largest [`Order`](crate::Order).
 pub const MAX_POLES: usize = 16;
@@ -43,7 +44,7 @@ impl Roots {
                 continue;
             }
             used[i] = true;
-            let size = libm::hypot(root.re, root.im);
+            let size = Real::hypot(root.re, root.im);
             if root.im.abs() <= CONJUGATE_TOLERANCE * size {
                 out.real[out.reals] = root.re;
                 out.reals += 1;

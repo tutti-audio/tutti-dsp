@@ -192,7 +192,7 @@ fn matched(fc: Hz, q: Q, db: Db, rate: SampleRate) -> SecondOrder<f64> {
     let shape = if zeta < 1.0 {
         <f64 as Real>::cos(w0 * <f64 as Real>::sqrt(1.0 - zeta * zeta))
     } else {
-        libm::cosh(w0 * <f64 as Real>::sqrt(zeta * zeta - 1.0))
+        Real::cosh(w0 * <f64 as Real>::sqrt(zeta * zeta - 1.0))
     };
     let (a1, a2) = (-2.0 * decay * shape, decay * decay);
     // The squared magnitudes `B` of the denominator and the analog ones to match.

@@ -2,7 +2,7 @@ use core::f64::consts::PI;
 
 use num_complex::Complex64;
 use tutti_dsp_section::{DesignError, SecondOrder};
-use tutti_units::{Hz, SampleRate};
+use tutti_units::{Hz, Real, SampleRate};
 
 use crate::Sos;
 use crate::analog_filter::{AnalogFilter, MAX_POLES};
@@ -121,8 +121,8 @@ impl AnalogFilter {
             h * d.response(frequency, rate)
         });
         let analog = self.response(2.0 * PI * frequency.get());
-        let target = libm::hypot(analog.re, analog.im);
-        let reached = libm::hypot(digital.re, digital.im);
+        let target = Real::hypot(analog.re, analog.im);
+        let reached = Real::hypot(digital.re, digital.im);
         if !(target > 0.0 && reached > 0.0 && target.is_finite() && reached.is_finite()) {
             return Err(MatchedZError::NoGain(frequency));
         }
@@ -164,13 +164,13 @@ fn map(real: &[f64], pairs: &[Complex64], period: f64) -> Mapped {
         pair_count: 0,
     };
     for &r in real {
-        out.push_real(libm::exp(r * period));
+        out.push_real(Real::exp(r * period));
     }
     for p in pairs {
-        let radius = libm::exp(p.re * period);
+        let radius = Real::exp(p.re * period);
         out.pairs[out.pair_count] = Complex64::new(
-            radius * libm::cos(p.im * period),
-            radius * libm::sin(p.im * period),
+            radius * Real::cos(p.im * period),
+            radius * Real::sin(p.im * period),
         );
         out.pair_count += 1;
     }
