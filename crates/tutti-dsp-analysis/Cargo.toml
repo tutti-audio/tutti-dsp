@@ -21,6 +21,10 @@ all-features = true
 [features]
 # The correlator. realfft is std only, so the feature makes the crate std.
 fft = ["dep:realfft", "tutti-spectrum/fft"]
+# `Serialize` and `Deserialize` of the settings: the configs of the tempo, silence, mel, constant-Q and
+# alignment analyses, the mel scale and norm, and the range-checked orders and sizes. Off by default,
+# and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-spectrum/serde"]
 
 [dependencies]
 # `Hz`, `Normalized`, `Amplitude` and `Real`, the quantities and the float of the features.
@@ -32,12 +36,16 @@ tutti-spectrum.workspace = true
 libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 # The window the constant-Q atoms are shaped by: `Window`.
 tutti-dsp-window.workspace = true
 # The real-input FFT of the correlator, with the normal planner.
 realfft = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The reference sine and the real FFT of the band-limited noise test.
 realfft.workspace = true
 # The seeded noise, the sine and the closeness check the tests share.

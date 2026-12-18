@@ -115,6 +115,7 @@ pub enum CqtError {
 /// assert!((config.lowest_usable().get() - 90.6).abs() < 0.1);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CqtConfig {
     /// How many bins.
     pub bands: ColumnCount<Band>,

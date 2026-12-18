@@ -822,6 +822,8 @@ dependencies = [
  "rand_core",
  "rand_xoshiro",
  "realfft",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-dsp-fixtures",
  "tutti-dsp-window",
@@ -1262,6 +1264,7 @@ dependencies = [
  "libm",
  "num-complex",
  "rustfft",
+ "serde",
  "thiserror",
  "tutti-units",
 ]

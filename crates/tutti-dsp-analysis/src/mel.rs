@@ -30,6 +30,7 @@ use tutti_units::{Hz, Real};
 /// A mel scale is a perceptual pitch coordinate, in which equal steps sound equally far apart; a
 /// mel value is a plain `f64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MelScale {
     /// `2595 log10(1 + f / 700)`, the HTK toolkit's.
@@ -83,6 +84,7 @@ impl MelScale {
 
 /// How a mel filter's triangle is scaled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MelNorm {
     /// Unit height at the centre frequency: HTK's triangles.
@@ -151,6 +153,7 @@ pub enum MelError {
 /// assert_eq!(bank.bands().get(), 26);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MelConfig {
     /// How many filters.
     pub bands: ColumnCount<Band>,

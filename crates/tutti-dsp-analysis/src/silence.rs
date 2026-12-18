@@ -34,6 +34,7 @@ pub struct Region {
 
 /// What [`silence_regions`] scans for.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SilenceConfig {
     /// The level a sample's magnitude must reach to be loud, in dB of full scale.
     pub threshold: FiniteDb,

@@ -78,6 +78,7 @@ pub enum AlignError {
 
 /// What [`align`] searches and weights.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlignConfig {
     /// Lags `-max_lag..=max_lag` are searched, clamped to the overlap of the two signals.
     pub max_lag: Samples,

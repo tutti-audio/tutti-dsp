@@ -85,6 +85,26 @@ impl From<CepstrumSize> for usize {
     }
 }
 
+/// Saves as the count, and reads it back through [`new`](Self::new): an odd size or one under 2 is refused.
+#[cfg(feature = "serde")]
+impl serde::Serialize for CepstrumSize {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for CepstrumSize {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = usize::deserialize(deserializer)?;
+        Self::new(raw).ok_or_else(|| {
+            serde::de::Error::custom(format_args!(
+                "{raw} is not a cepstrum size, an even count of at least 2"
+            ))
+        })
+    }
+}
+
 /// What a [`Cepstrum`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]

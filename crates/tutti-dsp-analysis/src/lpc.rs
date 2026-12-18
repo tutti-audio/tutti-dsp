@@ -100,6 +100,27 @@ impl From<LpcOrder> for usize {
     }
 }
 
+/// Saves as the count, and reads it back through [`new`](Self::new): an order of 0 or above [`MAX`](Self::MAX) is refused.
+#[cfg(feature = "serde")]
+impl serde::Serialize for LpcOrder {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for LpcOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = usize::deserialize(deserializer)?;
+        Self::new(raw).ok_or_else(|| {
+            serde::de::Error::custom(format_args!(
+                "{raw} is not an LPC order, a count from 1 to {}",
+                Self::MAX
+            ))
+        })
+    }
+}
+
 /// The size of the fixed arrays of a fit.
 const MAX_LPC_ORDER: usize = LpcOrder::MAX;
 

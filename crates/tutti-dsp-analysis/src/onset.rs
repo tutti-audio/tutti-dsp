@@ -28,6 +28,7 @@ use crate::local_maxima;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = f64::MAX, neutral = 0.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Sigmas(f64);
 
 /// A refusal from [`pick_onsets`].

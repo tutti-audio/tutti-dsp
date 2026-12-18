@@ -50,10 +50,12 @@ const fn bpm(value: f64) -> Bpm {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = f64::MIN_POSITIVE, max = f64::MAX, neutral = 1.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PriorSpread(f64);
 
 /// What [`estimate_tempo`] searches and prefers.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TempoConfig {
     /// The slowest tempo searched. The estimate never leaves `min..=max`.
     pub min: Bpm,
