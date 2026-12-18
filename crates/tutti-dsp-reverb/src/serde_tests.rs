@@ -111,7 +111,7 @@ fn a_matrix_refuses_what_its_constructor_refuses() {
     assert!(refused::<Matrix>(
         r#"{"Dense":{"order":2,"entries":[2.0,0.0,0.0,2.0]}}"#
     ));
-    // The orthogonality is held to the matrix's tolerance, 1e-9.
+    // The orthogonality is checked against the matrix's tolerance, 1e-9.
     assert!(refused::<Dense>(
         r#"{"order":2,"entries":[1.000001,0.0,0.0,1.0]}"#
     ));
