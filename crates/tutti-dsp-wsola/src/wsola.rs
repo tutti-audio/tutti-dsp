@@ -281,13 +281,13 @@ impl<F: Float> Wsola<F> {
         self.stretch
     }
 
-    /// Reads `stretch` from the next grain on, with no restart. No allocation.
+    /// Reads `stretch` from the next grain on, with no restart. Allocates nothing.
     pub fn retarget(&mut self, stretch: StretchFactor) {
         self.stretch = stretch;
     }
 
     /// Back to silence at the stretch in force: the stream starts again, with
-    /// [`latency`](Self::latency) frames of silence ahead of it. No allocation.
+    /// [`latency`](Self::latency) frames of silence ahead of it. Allocates nothing.
     pub fn reset(&mut self) {
         self.input.fill(F::ZERO);
         self.mean.fill(0.0);
@@ -424,7 +424,7 @@ impl<F: Float> Wsola<F> {
     /// When the input is short of what `output` needs, the output is written as far as it reaches, the
     /// rest is silence, and [`produced`](StreamCounts::produced) says how far. The stream ends at the last
     /// input frame given: the grains that need more wait for it. The render is the same bits however the
-    /// stream is cut into calls, at a stretch that does not change between them. No allocation.
+    /// stream is cut into calls, at a stretch that does not change between them. Allocates nothing.
     ///
     /// # Errors
     ///

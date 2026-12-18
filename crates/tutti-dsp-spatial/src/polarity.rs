@@ -105,7 +105,7 @@ impl Polarity {
     }
 
     /// Runs channel `c` of the block's input into channel `c` of its output, negated where
-    /// [`inverts`](Self::inverts) and copied elsewhere. No allocation.
+    /// [`inverts`](Self::inverts) and copied elsewhere. Allocates nothing.
     ///
     /// # Errors
     ///

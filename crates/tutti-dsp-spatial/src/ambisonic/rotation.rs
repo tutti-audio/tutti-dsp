@@ -291,7 +291,7 @@ impl AmbisonicRotator {
         }
     }
 
-    /// Glides to `rotation` from where the glide is now. No allocation.
+    /// Glides to `rotation` from where the glide is now. Allocates nothing.
     ///
     /// # Errors
     ///

@@ -387,7 +387,7 @@ impl<F: Real> WavetableOscillator<F> {
         y
     }
 
-    /// Renders `output.len()` frames at one `step`, overwriting `output`. No allocation.
+    /// Renders `output.len()` frames at one `step`, overwriting `output`. Allocates nothing.
     pub fn process(&mut self, step: WavetableStep<F>, output: &mut [F]) {
         for y in output {
             *y = self.tick(step);

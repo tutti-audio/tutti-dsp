@@ -17,7 +17,7 @@ pub trait NoiseSource<F: Real> {
     fn bins(&self) -> ColumnCount<Bin>;
 
     /// Takes the magnitudes of the next noisy frame, which moves a tracking source's
-    /// [`profile`](Self::profile) to this frame. No allocation.
+    /// [`profile`](Self::profile) to this frame. Allocates nothing.
     ///
     /// # Errors
     ///

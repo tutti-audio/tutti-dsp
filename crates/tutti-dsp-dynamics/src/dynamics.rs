@@ -208,7 +208,7 @@ impl<F: Float + Lerp, C: GainCurve> Dynamics<F, C> {
     }
 
     /// Aims at `controls`. The curve and the times take effect at once (the follower smooths the
-    /// result); the makeup changes over the ramp length. No allocation.
+    /// result); the makeup changes over the ramp length. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -245,7 +245,7 @@ impl<F: Float + Lerp, C: GainCurve> Dynamics<F, C> {
     /// The farthest the smoothed gain change reached from 0 dB at any frame since the last call (or
     /// since [`reset`](Self::reset)), in dB and as a magnitude (a cut of 6 dB and a lift of 6 dB
     /// are both 6 dB); 0 dB is none. Reading it clears it, so call it once per display refresh to
-    /// drive a gain meter. No allocation.
+    /// drive a gain meter. Allocates nothing.
     pub fn take_deepest(&mut self) -> Db {
         Db::new(core::mem::replace(&mut self.deepest, F::ZERO).into())
     }
@@ -269,7 +269,7 @@ impl<F: Float + Lerp, C: GainCurve> Dynamics<F, C> {
     ///
     /// `signals` can drive the threshold per frame. `key` is the signal the level is measured on:
     /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
-    /// (silence). No allocation.
+    /// (silence). Allocates nothing.
     ///
     /// # Errors
     ///

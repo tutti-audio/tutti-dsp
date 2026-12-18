@@ -286,7 +286,7 @@ impl<F: Float + Lerp> ChebyshevShaper<F> {
         self.core.antialiasing()
     }
 
-    /// Aims the drive at `controls`: it moves in a line over the shaper's `steps`. No allocation.
+    /// Aims the drive at `controls`: it moves in a line over the shaper's `steps`. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -319,7 +319,7 @@ impl<F: Float + Lerp> ChebyshevShaper<F> {
 
     /// Runs channel `c` of the block's input through the curve into channel `c` of its output;
     /// `drive` is the drive per frame where a signal drives it, as [`Waveshaper::process`] has it.
-    /// No allocation.
+    /// Allocates nothing.
     ///
     /// # Errors
     ///

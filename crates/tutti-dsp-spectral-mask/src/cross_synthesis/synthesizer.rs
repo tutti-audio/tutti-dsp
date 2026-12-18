@@ -150,7 +150,7 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
     /// of the input and no more. When the input is short of what `output` needs, the output is
     /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
     /// says how far. The last [`latency`](Self::latency) frames of the signal come out only as the
-    /// caller goes on feeding silence. No allocation.
+    /// caller goes on feeding silence. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -168,7 +168,7 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
 
     /// Runs the stream `output` frames on as [`process`](Self::process) would, without the
     /// synthesis. There is no state to keep, so it moves the cursors and the frames taken as
-    /// [`Stft::discard`] does, and the overlap-add is short as there. No allocation.
+    /// [`Stft::discard`] does, and the overlap-add is short as there. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -192,7 +192,7 @@ impl<F: Float + FftFloat> CrossSynthesizer<F> {
 
     /// Feeds a window of silence after the last input frame and writes the output it completes
     /// into `output`, as far as `output` reaches. Returns the frames written, at most
-    /// [`finish_len`](Self::finish_len); what follows them is silence. No allocation.
+    /// [`finish_len`](Self::finish_len); what follows them is silence. Allocates nothing.
     ///
     /// # Errors
     ///

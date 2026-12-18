@@ -131,7 +131,7 @@ impl<F: Float> TruePeakMeter<F> {
         self.width
     }
 
-    /// Forgets the peak and the filters' state. No allocation.
+    /// Forgets the peak and the filters' state. Allocates nothing.
     pub fn reset(&mut self) {
         self.peak = F::ZERO;
         self.history.fill([F::ZERO; TAPS - 1]);
@@ -144,7 +144,7 @@ impl<F: Float> TruePeakMeter<F> {
         Db::from_amplitude(tutti_units::Amplitude::clamped(self.peak.into()))
     }
 
-    /// Oversamples `input` four times and takes the largest magnitude. No allocation.
+    /// Oversamples `input` four times and takes the largest magnitude. Allocates nothing.
     ///
     /// # Errors
     ///

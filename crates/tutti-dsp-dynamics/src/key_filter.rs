@@ -124,7 +124,7 @@ impl<F: Float + Lerp> KeyPath<F> {
     /// channel of the filtered key. Key channels past the path's width are not read through the
     /// filter. A frame where the filter's output is not finite reads the unfiltered key's level
     /// there (quiet for a key sample that is not finite), and the filter's state of the channel
-    /// resets after the call, so a non-finite key affects at most one call. No allocation.
+    /// resets after the call, so a non-finite key affects at most one call. Allocates nothing.
     pub(crate) fn levels(&mut self, key: &Planes<'_, F>, frames: Range<usize>, out: &mut [F]) {
         let Some(coefficients) = self.coefficients else {
             key_levels(key, frames, out);

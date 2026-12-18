@@ -308,7 +308,7 @@ impl<F: Real + Lerp> AdditiveBank<F> {
 
     /// Sets the controls the next block renders from: the level moves from where it is to the new
     /// one over the bank's steps, and a partial at or above the Nyquist, or at a frequency that
-    /// is not finite, gets an amplitude of 0. No allocation.
+    /// is not finite, gets an amplitude of 0. Allocates nothing.
     pub fn retarget(&mut self, controls: &AdditiveControls) {
         self.level.retarget(F::from_unit(controls.level));
         let nyquist = self.rate.get() / 2.0;
@@ -332,7 +332,7 @@ impl<F: Real + Lerp> AdditiveBank<F> {
         self.level.jump_to_target();
     }
 
-    /// Back to the start: every partial at the phase it starts at. No allocation.
+    /// Back to the start: every partial at the phase it starts at. Allocates nothing.
     pub fn reset(&mut self) {
         for (oscillator, partial) in self.oscillators.iter_mut().zip(&*self.partials.0) {
             *oscillator = Oscillator::at(OscillatorWave::Sine, partial.phase);
@@ -340,7 +340,7 @@ impl<F: Real + Lerp> AdditiveBank<F> {
     }
 
     /// Renders `output.len()` frames, overwriting `output`: the partials' sum, at the level's
-    /// ramp. The samples do not depend on how a stream is cut into blocks. No allocation.
+    /// ramp. The samples do not depend on how a stream is cut into blocks. Allocates nothing.
     pub fn process(&mut self, output: &mut [F]) {
         let level = self.level.block(Samples::new(output.len()));
         output.fill(F::ZERO);

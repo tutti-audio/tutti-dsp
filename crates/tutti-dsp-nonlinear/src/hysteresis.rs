@@ -454,7 +454,7 @@ impl<F: Float + Lerp> Hysteresis<F> {
     }
 
     /// Aims the drive at `controls`: it moves in a line from where it is over the stage's
-    /// `steps`. A drive that is already the target leaves the ramp as it is. No allocation.
+    /// `steps`. A drive that is already the target leaves the ramp as it is. Allocates nothing.
     pub fn retarget(&mut self, controls: &HysteresisControls) {
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         self.drive.retarget_by(drive, Steps::Fixed(self.steps));
@@ -488,7 +488,7 @@ impl<F: Float + Lerp> Hysteresis<F> {
     }
 
     /// Runs channel `c` of the block's input through the material into channel `c` of its output.
-    /// No allocation; at most 128 solves a sample (see the type's cost note).
+    /// Allocates nothing, and takes at most 128 solves a sample (see the type's cost note).
     ///
     /// The gain is recomputed every 16 frames, counted from the first frame after a reset, so the
     /// output is the same however the signal is split into blocks. An input past magnitude 2 at the

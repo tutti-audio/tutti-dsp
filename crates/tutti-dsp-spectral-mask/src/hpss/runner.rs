@@ -152,7 +152,7 @@ impl<F: Float + FftFloat> Hpss<F> {
     /// of the input and no more. When the input is short of what `output` needs, the output is
     /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
     /// says how far. The last [`latency`](Self::latency) frames of the signal come out only as the
-    /// caller goes on feeding silence. No allocation.
+    /// caller goes on feeding silence. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -178,7 +178,7 @@ impl<F: Float + FftFloat> Hpss<F> {
     /// added nothing to it, and the hops they would have finished are cleared (so nothing from
     /// earlier frames wraps into a later hop), so the output of the next window of frames is
     /// short of the frames that would have overlapped it, and from there on it is `process`'s.
-    /// The counts are `process`'s: `produced` is the output frames discarded. No allocation.
+    /// The counts are `process`'s: `produced` is the output frames discarded. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -214,7 +214,7 @@ impl<F: Float + FftFloat> Hpss<F> {
     /// counted every frame the caller has), with `output` of at least
     /// [`finish_len`](Self::finish_len) frames. Returns the frames written, at most
     /// `finish_len`; what follows them is silence. The frames written are those of a stream fed
-    /// that much silence. No allocation.
+    /// that much silence. Allocates nothing.
     ///
     /// # Errors
     ///

@@ -197,7 +197,7 @@ impl AmbisonicZoom {
     }
 
     /// Glides to the zoom toward `direction` at `dominance` from where the glide is now over its
-    /// `steps`. No allocation.
+    /// `steps`. Allocates nothing.
     ///
     /// # Errors
     ///

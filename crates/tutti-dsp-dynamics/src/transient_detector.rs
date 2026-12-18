@@ -294,7 +294,7 @@ impl<F: Float> TransientDetector<F> {
     }
 
     /// Back to silence: both envelopes at 0, armed, no position kept, and the next sample is frame
-    /// 0 again. No allocation.
+    /// 0 again. Allocates nothing.
     pub fn reset(&mut self) {
         self.fast_level = OnePoleState::ZERO;
         self.slow_level = OnePoleState::ZERO;
@@ -308,7 +308,7 @@ impl<F: Float> TransientDetector<F> {
 
     /// Takes the next sample; returns the position, counted in frames from the first sample pushed
     /// since the build or the last [`reset`](Self::reset), of the attack this sample confirmed. The
-    /// position is at or before this sample. No allocation.
+    /// position is at or before this sample. Allocates nothing.
     pub fn push(&mut self, x: F) -> Option<Samples> {
         let key = level(x);
         let fast = self.fast.step(&mut self.fast_level, key);

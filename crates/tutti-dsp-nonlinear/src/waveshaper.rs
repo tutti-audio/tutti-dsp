@@ -123,7 +123,7 @@ impl<F: Float + Lerp> Waveshaper<F> {
 
     /// Aims the drive at `controls`: it moves in a line from where it is over the waveshaper's
     /// `steps`. A drive that is already the target leaves the ramp as it is, so a value sent
-    /// again every block does not stretch it. No allocation.
+    /// again every block does not stretch it. Allocates nothing.
     ///
     /// # Errors
     ///

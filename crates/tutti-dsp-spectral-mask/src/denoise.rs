@@ -43,7 +43,7 @@ pub use wiener::Wiener;
 /// is built, and clears it in [`reset`](Self::reset).
 pub trait GainRule {
     /// Writes to `gains` the gain of each bin of the frame whose magnitudes are `noisy`, against
-    /// the noise magnitudes `noise` of the same bins. No allocation.
+    /// the noise magnitudes `noise` of the same bins. Allocates nothing.
     ///
     /// # Errors
     ///

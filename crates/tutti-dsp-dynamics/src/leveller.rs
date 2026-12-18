@@ -158,7 +158,7 @@ impl<F: Float + Lerp> Leveller<F> {
     }
 
     /// Back to the start: the weighting's state and the window empty, the gain at 0 dB, no reading.
-    /// No allocation.
+    /// Allocates nothing.
     pub fn reset(&mut self) {
         self.meter.reset();
         self.gain = OnePoleState::ZERO;
@@ -169,7 +169,7 @@ impl<F: Float + Lerp> Leveller<F> {
     }
 
     /// Aims at `controls`: a target or a range that moves takes effect at the next frame, and the
-    /// gain follows it at the new times. No allocation.
+    /// gain follows it at the new times. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -272,7 +272,7 @@ impl<F: Float + Lerp> Leveller<F> {
 
     /// Runs the block's input into its output, scaled by the gain; the meter reads the input, and
     /// the gain is aimed at each hop of 100 ms, so the output is the same however the signal is
-    /// split into blocks. No allocation.
+    /// split into blocks. Allocates nothing.
     ///
     /// # Errors
     ///

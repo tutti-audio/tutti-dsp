@@ -492,7 +492,7 @@ impl<F: Float> NearFieldCompensator<F> {
     }
 
     /// Runs each channel of the block's input through the filter of its degree into the same
-    /// channel of its output. No allocation.
+    /// channel of its output. Allocates nothing.
     ///
     /// # Errors
     ///

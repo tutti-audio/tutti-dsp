@@ -393,7 +393,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     }
 
     /// Sets the target to `direction`: the weights glide there from where they are. A direction equal
-    /// to the one already set leaves the glide as it is. No allocation.
+    /// to the one already set leaves the glide as it is. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -443,7 +443,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     }
 
     /// Renders the block's mono input into its two output channels (left, right) at the direction in
-    /// force. No allocation.
+    /// force. Allocates nothing.
     ///
     /// # Errors
     ///

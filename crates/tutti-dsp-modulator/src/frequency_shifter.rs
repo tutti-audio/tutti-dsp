@@ -174,7 +174,7 @@ impl<F: Float + Lerp> FrequencyShifter<F> {
         self.width
     }
 
-    /// Takes `controls`; the carrier's phase is kept. No allocation.
+    /// Takes `controls`; the carrier's phase is kept. Allocates nothing.
     pub fn retarget(&mut self, controls: &FrequencyShifterControls) {
         self.carrier
             .retarget(controls.shift.finite_or(Hz::ZERO), self.sample_rate);
@@ -204,7 +204,7 @@ impl<F: Float + Lerp> FrequencyShifter<F> {
     }
 
     /// Shifts channel `c` of the block's input into channel `c` of its output, every channel on the
-    /// one carrier. No allocation.
+    /// one carrier. Allocates nothing.
     ///
     /// # Errors
     ///

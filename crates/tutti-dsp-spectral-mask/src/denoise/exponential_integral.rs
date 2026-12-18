@@ -19,7 +19,7 @@ const FRACTION_DEPTH: u32 = 48;
 ///   (A&S 5.1.22), evaluated from a fixed depth up; it is the asymptotic expansion's convergent
 ///   form, and for large `x` it tends to `e^-x / x`.
 ///
-/// No allocation, and a bounded number of steps.
+/// Allocates nothing, and takes a bounded number of steps.
 pub(super) fn exponential_integral(x: f64) -> f64 {
     if x.is_nan() || x <= 0.0 {
         return f64::INFINITY;

@@ -631,7 +631,7 @@ impl<F: Real + Lerp> Crossover<F> {
 
 impl<F: Float + Lerp> Crossover<F> {
     /// Splits each input channel into bands: plane `band * width + c` of the output holds band
-    /// `band` of input channel `c`. No allocation.
+    /// `band` of input channel `c`. Allocates nothing.
     ///
     /// # Errors
     ///

@@ -314,7 +314,7 @@ impl<F: Float + Lerp> Wavefolder<F> {
 
     /// Runs channel `c` of the block's input through the fold into channel `c` of its output;
     /// `drive` is the drive per frame where a signal drives it, as [`Waveshaper::process`] has it.
-    /// No allocation.
+    /// Allocates nothing.
     ///
     /// # Errors
     ///

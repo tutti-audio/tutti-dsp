@@ -211,7 +211,7 @@ pub(crate) fn mask_pair(h: f64, p: f64, rule: MaskRule) -> (f64, f64) {
     }
 }
 
-/// The masks of one frame, written to `harmonic_mask` and `percussive_mask`. No allocation.
+/// The masks of one frame, written to `harmonic_mask` and `percussive_mask`. Allocates nothing.
 ///
 /// `harmonic` and `percussive` are the harmonic-enhanced and percussive-enhanced magnitudes of
 /// the frame ([`median_along_time`] and [`median_along_frequency`]).
@@ -345,7 +345,7 @@ pub fn median_along_time<F: Real>(
 
 /// The median of one frame's bins within `length.half()` of each bin, written to `out`. Near the
 /// first and last bin the window is the bins there are. `scratch` holds the window and is at
-/// least `length.get()` values. No allocation.
+/// least `length.get()` values. Allocates nothing.
 pub(crate) fn median_across_bins<F: Real>(
     magnitudes: &[F],
     length: KernelLength,

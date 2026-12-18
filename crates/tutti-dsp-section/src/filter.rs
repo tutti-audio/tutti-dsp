@@ -93,7 +93,7 @@ impl<S: Section> Filter<S> {
     /// Moves the filter smoothly to the design `to`: the coefficients change in a straight line
     /// over the filter's `steps` frames, and the state is kept. A `to` that is already the target
     /// leaves the ramp as it is, so a design sent again every block does not stretch it, and a
-    /// `to` whose coefficients are not finite is ignored. No allocation.
+    /// `to` whose coefficients are not finite is ignored. Allocates nothing.
     ///
     /// # Examples
     ///
@@ -150,7 +150,7 @@ impl<S: Section> Filter<S> {
     /// Returns the tail [`tail`](Self::tail) would report if the filter were retargeted to
     /// `design`, without changing the filter: [`tail_at`] of it. It reads only its argument, never
     /// the filter's state or ramp, so a caller can learn the longest ring-out a range of designs
-    /// can have before it switches the filter to any of them. No allocation.
+    /// can have before it switches the filter to any of them. Allocates nothing.
     ///
     /// # Examples
     ///
@@ -179,7 +179,7 @@ where
 {
     /// Filters one block: channel `c` of the input goes through the section into channel `c` of the
     /// output. While a retarget is in progress the coefficients advance one step per frame, so the
-    /// output does not depend on how the stream is cut into blocks. No allocation.
+    /// output does not depend on how the stream is cut into blocks. Allocates nothing.
     ///
     /// See the example on [`Filter`].
     ///

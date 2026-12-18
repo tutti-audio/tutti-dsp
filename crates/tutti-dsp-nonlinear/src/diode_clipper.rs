@@ -377,7 +377,7 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     /// Aims the cutoff and the drive at `controls`: they move in a line from where they are over
     /// the clipper's `steps`. A value that is already the target leaves its ramp as it is. A
     /// cutoff outside [`MIN_CUTOFF`](DiodeClipperControls::MIN_CUTOFF) up to 0.4 of the rate is
-    /// limited to it. No allocation.
+    /// limited to it. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -475,7 +475,7 @@ impl<F: Float + Lerp> DiodeClipper<F> {
     }
 
     /// Runs channel `c` of the block's input through the circuit into channel `c` of its output;
-    /// the output is the capacitor voltage in volts, 1 V a unit of signal. No allocation.
+    /// the output is the capacitor voltage in volts, 1 V a unit of signal. Allocates nothing.
     ///
     /// The coefficients are recomputed every 16 frames, counted from the first frame after a reset,
     /// so the output is the same however the signal is split into blocks.

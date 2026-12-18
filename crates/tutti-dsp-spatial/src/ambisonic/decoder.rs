@@ -183,7 +183,7 @@ impl AmbisonicDecoder {
     }
 
     /// Decodes the block's input (the channels of the format) into its output (one channel per
-    /// speaker). No allocation.
+    /// speaker). Allocates nothing.
     ///
     /// # Errors
     ///

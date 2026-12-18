@@ -125,7 +125,7 @@ impl AutoPan {
     }
 
     /// Scales the left channel of the block's input into the left of its output by the left gain of
-    /// each frame, and the right likewise. No allocation.
+    /// each frame, and the right likewise. Allocates nothing.
     ///
     /// # Errors
     ///

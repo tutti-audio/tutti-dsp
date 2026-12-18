@@ -142,7 +142,7 @@ impl<F: Float + Lerp> TransientShaper<F> {
         self.width
     }
 
-    /// Back to silence: both envelopes at 0 and the amounts at rest. No allocation.
+    /// Back to silence: both envelopes at 0 and the amounts at rest. Allocates nothing.
     pub fn reset(&mut self) {
         self.fast_level = OnePoleState::ZERO;
         self.slow_level = OnePoleState::ZERO;
@@ -155,7 +155,7 @@ impl<F: Float + Lerp> TransientShaper<F> {
         self.sustain.jump_to_target();
     }
 
-    /// Aims at `controls`: the amounts ramp. No allocation.
+    /// Aims at `controls`: the amounts ramp. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -196,7 +196,7 @@ impl<F: Float + Lerp> TransientShaper<F> {
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel's
-    /// envelopes. No allocation.
+    /// envelopes. Allocates nothing.
     ///
     /// # Errors
     ///

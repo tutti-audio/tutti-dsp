@@ -99,7 +99,7 @@ impl<F: Real + Lerp> Ladder<F> {
     }
 
     /// Moves the filter smoothly to the design of `controls`: the coefficients change in a straight
-    /// line over the ladder's `steps` frames, and the filter's state is kept. No allocation.
+    /// line over the ladder's `steps` frames, and the filter's state is kept. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -173,7 +173,7 @@ impl<F: Real + Lerp> Ladder<F> {
 impl<F: Float + Lerp> Ladder<F> {
     /// Filters one block: channel `c` of the input goes through the ladder into channel `c` of the
     /// output. While a retarget is in progress the coefficients advance one step per frame, so the
-    /// output does not depend on how the stream is cut into blocks. No allocation.
+    /// output does not depend on how the stream is cut into blocks. Allocates nothing.
     ///
     /// # Errors
     ///

@@ -305,7 +305,7 @@ impl<F: Float + Lerp> Limiter<F> {
         Tail::None
     }
 
-    /// Back to silence: the gain unset, the delay lines and the window empty. No allocation.
+    /// Back to silence: the gain unset, the delay lines and the window empty. Allocates nothing.
     pub fn reset(&mut self) {
         self.envelope = OnePoleState::at(F::INFINITY);
         self.window.clear();
@@ -317,7 +317,7 @@ impl<F: Float + Lerp> Limiter<F> {
         }
     }
 
-    /// Takes `controls`: the curve and the release take effect at once. No allocation.
+    /// Takes `controls`: the curve and the release take effect at once. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -363,7 +363,7 @@ impl<F: Float + Lerp> Limiter<F> {
     }
 
     /// Runs the block's input into its output, delayed by the lookahead and scaled by one gain.
-    /// No allocation.
+    /// Allocates nothing.
     ///
     /// # Errors
     ///

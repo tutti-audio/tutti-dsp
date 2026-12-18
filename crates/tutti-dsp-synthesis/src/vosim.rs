@@ -113,7 +113,7 @@ impl Vosim {
     }
 
     /// Moves the formant to `controls`, from the next sample. Controls whose formant is refused (see
-    /// [`VosimControls::formant`]) leave the oscillator as it was. No allocation.
+    /// [`VosimControls::formant`]) leave the oscillator as it was. Allocates nothing.
     pub fn retarget(&mut self, controls: &VosimControls) {
         let formant = controls.formant.get();
         if formant.is_finite() && formant > 0.0 && formant < self.rate.get() / 2.0 {
@@ -125,7 +125,7 @@ impl Vosim {
         }
     }
 
-    /// Back to the start of an event. No allocation.
+    /// Back to the start of an event. Allocates nothing.
     pub fn reset(&mut self) {
         self.clock = 0.0;
         self.pulse = 0;
@@ -133,7 +133,7 @@ impl Vosim {
         self.amplitude = 1.0;
     }
 
-    /// The next sample, with events `rate / fundamental` frames long. No allocation.
+    /// The next sample, with events `rate / fundamental` frames long. Allocates nothing.
     #[inline]
     pub fn tick<F: Real>(&mut self, fundamental: Hz) -> F {
         F::from_design(self.next(fundamental.get()))

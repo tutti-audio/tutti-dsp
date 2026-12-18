@@ -691,7 +691,7 @@ impl<F: Float> Fold<F> {
     }
 
     /// Folds the block's input into its output: output channel `j` is the sum of its row's gains times
-    /// the input channels, each frame. Every sample of the output is written. No allocation.
+    /// the input channels, each frame. Every sample of the output is written. Allocates nothing.
     ///
     /// # Errors
     ///

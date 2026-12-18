@@ -49,7 +49,7 @@ impl MidSide {
         Tail::None
     }
 
-    /// Converts the two channels of the block's input into the two of its output. No allocation.
+    /// Converts the two channels of the block's input into the two of its output. Allocates nothing.
     ///
     /// Decoding what encoding wrote returns each channel exactly where the sum, the difference and
     /// their halves are exact (the halving is always exact), and otherwise within one rounding of the
@@ -127,7 +127,7 @@ impl<F: Float + Lerp> StereoWidening<F> {
     }
 
     /// Sets the target to `width`, reached from the current width over the widening's `steps`. A
-    /// target equal to the one already set leaves the ramp as it is. No allocation.
+    /// target equal to the one already set leaves the ramp as it is. Allocates nothing.
     pub fn retarget(&mut self, width: StereoWidth) {
         self.width.retarget(F::from_unit(width));
     }
@@ -151,7 +151,7 @@ impl<F: Float + Lerp> StereoWidening<F> {
 
     /// Runs the two channels of the block's input into the two of its output at the width in force:
     /// frame `i` of the block is at the ramp's step `taken + 1 + i`, so the first frame after a
-    /// retarget is one step along it. No allocation.
+    /// retarget is one step along it. Allocates nothing.
     ///
     /// # Errors
     ///

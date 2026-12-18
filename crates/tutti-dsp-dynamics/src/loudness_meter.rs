@@ -347,7 +347,7 @@ impl<F: Float + Lerp> LoudnessMeter<F> {
         self.dropped
     }
 
-    /// Measures `input`: its frames advance the windows. No allocation.
+    /// Measures `input`: its frames advance the windows. Allocates nothing.
     ///
     /// # Errors
     ///

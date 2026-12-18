@@ -62,7 +62,7 @@ impl<F: Real> NoiseProfile<F> {
         &mut self.magnitudes
     }
 
-    /// Copies `other` over this profile; it has the same bins. No allocation.
+    /// Copies `other` over this profile; it has the same bins. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -139,7 +139,7 @@ impl<F: Real> NoiseAverager<F> {
         self.frames = 0;
     }
 
-    /// Adds a frame of noise magnitudes. No allocation.
+    /// Adds a frame of noise magnitudes. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -165,7 +165,7 @@ impl<F: Real> NoiseAverager<F> {
         Ok(())
     }
 
-    /// Adds the magnitudes of a frame of a transform. No allocation.
+    /// Adds the magnitudes of a frame of a transform. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -194,7 +194,7 @@ impl<F: Real> NoiseAverager<F> {
     }
 
     /// Writes the average to `profile`, which has the same bins; a profile of no frames is
-    /// silent. No allocation.
+    /// silent. Allocates nothing.
     ///
     /// # Errors
     ///

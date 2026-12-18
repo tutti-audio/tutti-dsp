@@ -134,7 +134,7 @@ impl<F: Float + FftFloat> PhaseLock<F> {
     /// `hops` is `(analysis, synthesis)`, the frame's measured step through the input and the step
     /// the output takes, for every frame after the first; `length` is the window length. A frame
     /// with a bin that is not finite is not solved: the lock forgets its history, so the NaN or
-    /// infinity does not latch. No allocation.
+    /// infinity does not latch. Allocates nothing.
     fn solve(
         &mut self,
         spectra: &[Complex<F>],

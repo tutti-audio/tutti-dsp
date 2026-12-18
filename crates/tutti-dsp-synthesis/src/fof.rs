@@ -185,7 +185,7 @@ impl Fof {
         self.dropped = 0;
     }
 
-    /// The next sample, with a grain every `rate / fundamental` frames. No allocation.
+    /// The next sample, with a grain every `rate / fundamental` frames. Allocates nothing.
     #[inline]
     pub fn tick<F: Real>(&mut self, fundamental: Hz) -> F {
         F::from_design(self.next(fundamental.get()))

@@ -184,7 +184,7 @@ impl<F: Float> ShadowCanceller<F> {
         ))
     }
 
-    /// Cancels the crosstalk of the stereo block's input into its output. No allocation.
+    /// Cancels the crosstalk of the stereo block's input into its output. Allocates nothing.
     ///
     /// # Errors
     ///

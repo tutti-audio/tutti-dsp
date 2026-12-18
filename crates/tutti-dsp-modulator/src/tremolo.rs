@@ -136,7 +136,7 @@ impl Tremolo {
     }
 
     /// Scales channel `c` of the block's input into channel `c` of its output by the gain of each
-    /// frame. No allocation.
+    /// frame. Allocates nothing.
     ///
     /// # Errors
     ///

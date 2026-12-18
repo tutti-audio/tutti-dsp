@@ -208,7 +208,7 @@ impl DbapLayout {
 
     /// The gain of each speaker for a source at `source`: `v_i = k w_i / d_i^a` of unit power
     /// (`sum v_i^2 = 1`), with the `rolloff` and a spatial `blur` `r_s` (metres) added to each distance
-    /// as `d_i^2 = |x_i - x_s|^2 + r_s^2`. No allocation.
+    /// as `d_i^2 = |x_i - x_s|^2 + r_s^2`. Allocates nothing.
     ///
     /// With no blur, a source exactly on a speaker gives that speaker the whole gain (the paper's
     /// limit, equation 7; speakers at one position share it by their weights). The gains are computed

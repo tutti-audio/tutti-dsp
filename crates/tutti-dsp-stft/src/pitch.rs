@@ -240,7 +240,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     }
 
     /// Reads the stretch and the shift from the next output frame on; the phase history carries
-    /// on. No allocation.
+    /// on. Allocates nothing.
     pub fn retarget(&mut self, stretch: StretchFactor, shift: PitchShift) {
         let (length, hop) = (
             self.vocoder.stft.length() as f64,
@@ -318,7 +318,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front of
     /// the input and no more. When the input is short of what `output` needs, the output is
     /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
-    /// says how far. No allocation.
+    /// says how far. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -366,7 +366,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// synthesised. What differs is the overlap-add: the frames run here added nothing to it, so
     /// the output of the next window of frames is short of the frames that would have overlapped
     /// it, and from there on it is `process`'s. The counts are `process`'s: `produced` is the
-    /// output frames discarded. No allocation.
+    /// output frames discarded. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -405,7 +405,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     ///
     /// Call it once the last input frame has been taken, with `output` of at least
     /// [`finish_len`](Self::finish_len) frames. Returns the frames written; what follows them is
-    /// silence. No allocation.
+    /// silence. Allocates nothing.
     ///
     /// # Errors
     ///

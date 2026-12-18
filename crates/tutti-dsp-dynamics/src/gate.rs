@@ -186,7 +186,7 @@ impl<F: Float + Lerp> Gate<F> {
         self.width
     }
 
-    /// Back to closed: the follower and the hold empty and the range at rest. No allocation.
+    /// Back to closed: the follower and the hold empty and the range at rest. Allocates nothing.
     pub fn reset(&mut self) {
         self.open = OnePoleState::ZERO;
         self.hold_left = 0;
@@ -201,7 +201,7 @@ impl<F: Float + Lerp> Gate<F> {
     }
 
     /// Aims at `controls`: the times, hold, ratio and threshold take effect at once and the range
-    /// ramps. No allocation.
+    /// ramps. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -259,7 +259,7 @@ impl<F: Float + Lerp> Gate<F> {
     ///
     /// `signals` can drive the threshold per frame. `key` is the signal the level is measured on:
     /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
-    /// (which keeps the gate closed). No allocation.
+    /// (which keeps the gate closed). Allocates nothing.
     ///
     /// # Errors
     ///

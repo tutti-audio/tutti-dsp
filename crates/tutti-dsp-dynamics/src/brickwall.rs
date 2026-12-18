@@ -93,7 +93,7 @@ impl<F: Float> Brickwall<F> {
         self.width
     }
 
-    /// Takes the ceiling of `controls`. No allocation.
+    /// Takes the ceiling of `controls`. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -122,7 +122,7 @@ impl<F: Float> Brickwall<F> {
         Tail::None
     }
 
-    /// Runs the block's input into its output, each sample limited to the ceiling. No allocation.
+    /// Runs the block's input into its output, each sample limited to the ceiling. Allocates nothing.
     ///
     /// # Errors
     ///

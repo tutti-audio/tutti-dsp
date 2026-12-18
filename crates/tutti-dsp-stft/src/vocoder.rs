@@ -164,7 +164,7 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     }
 
     /// The input frames the next `output` frames take under the stretch in force, beyond the input
-    /// already given. No allocation.
+    /// already given. Allocates nothing.
     ///
     /// A source whose stretch varies asks, reads exactly that many frames from wherever its
     /// cursor is, and calls [`process`](Self::process). The figure is at most `output / stretch`
@@ -186,7 +186,7 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     /// [`consumed`](StreamCounts::consumed), so the caller drops that many frames from the front of
     /// the input and no more. When the input is short of what `output` needs, the output is
     /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
-    /// says how far. No allocation.
+    /// says how far. Allocates nothing.
     ///
     /// The stream ends at the last input frame: the last window of it comes out only after
     /// [`finish`](Self::finish), as an offline bounce needs.
@@ -264,7 +264,7 @@ impl<F: Float + FftFloat> PhaseVocoder<F> {
     /// Call it once the last input frame has been taken (every frame the caller has is counted in
     /// [`consumed`](StreamCounts::consumed)), with `output` of at least
     /// [`finish_len`](Self::finish_len) frames. Returns the frames written; what follows them is
-    /// silence. No allocation.
+    /// silence. Allocates nothing.
     ///
     /// # Errors
     ///

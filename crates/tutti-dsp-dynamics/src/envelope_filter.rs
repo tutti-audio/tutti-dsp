@@ -211,7 +211,7 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
         Ok(())
     }
 
-    /// Back to silence: the level at 0, the state empty, the filter at the base cutoff. No allocation.
+    /// Back to silence: the level at 0, the state empty, the filter at the base cutoff. Allocates nothing.
     pub fn reset(&mut self) {
         self.level = OnePoleState::ZERO;
         self.phase = 0;
@@ -226,7 +226,7 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
         self.filter.jump_to_target();
     }
 
-    /// Aims at `controls`: the times and the sweep land at the next design. No allocation.
+    /// Aims at `controls`: the times and the sweep land at the next design. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -294,7 +294,7 @@ impl<F: Float + Lerp> EnvelopeFilter<F> {
     }
 
     /// Runs the block's input into its output through the filter, the cutoff following the level of
-    /// the input. No allocation.
+    /// the input. Allocates nothing.
     ///
     /// # Errors
     ///

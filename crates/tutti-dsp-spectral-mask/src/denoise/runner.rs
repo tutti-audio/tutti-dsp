@@ -165,7 +165,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
     /// of the input and no more. When the input is short of what `output` needs, the output is
     /// written as far as it reaches, the rest is silence, and [`produced`](StreamCounts::produced)
     /// says how far. The last [`latency`](Self::latency) frames of the signal come out only as the
-    /// caller goes on feeding silence. No allocation.
+    /// caller goes on feeding silence. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -191,7 +191,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
     /// added nothing to it, and the hops they would have finished are cleared (so nothing from
     /// earlier frames wraps into a later hop), so the output of the next window of frames is
     /// short of the frames that would have overlapped it, and from there on it is `process`'s.
-    /// The counts are `process`'s: `produced` is the output frames discarded. No allocation.
+    /// The counts are `process`'s: `produced` is the output frames discarded. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -222,7 +222,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
     /// Call it once the last input frame has been taken ([`consumed`](StreamCounts::consumed) has
     /// counted every frame the caller has), with `output` of at least
     /// [`finish_len`](Self::finish_len) frames. Returns the frames written, at most
-    /// `finish_len`; what follows them is silence. No allocation.
+    /// `finish_len`; what follows them is silence. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -292,7 +292,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> State<F, R, N> {
 }
 
 impl<F: Float + FftFloat, R: GainRule> Denoiser<F, R, NoiseProfile<F>> {
-    /// Takes `profile` as the noise from the next analysis frame on. No allocation.
+    /// Takes `profile` as the noise from the next analysis frame on. Allocates nothing.
     ///
     /// # Errors
     ///

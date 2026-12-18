@@ -122,7 +122,7 @@ impl AmbisonicMirror {
         Tail::None
     }
 
-    /// Copies the block's input to its output with the flipped channels negated. No allocation.
+    /// Copies the block's input to its output with the flipped channels negated. Allocates nothing.
     ///
     /// # Errors
     ///

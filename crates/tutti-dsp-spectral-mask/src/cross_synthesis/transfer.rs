@@ -212,7 +212,7 @@ impl<F: FftFloat> EnvelopeTransfer<F> {
     }
 
     /// Writes to `envelope` the spectral envelope of the frame whose magnitudes are `magnitudes`:
-    /// `exp` of the liftered log magnitude. A silent frame gives zeros. No allocation.
+    /// `exp` of the liftered log magnitude. A silent frame gives zeros. Allocates nothing.
     ///
     /// # Errors
     ///

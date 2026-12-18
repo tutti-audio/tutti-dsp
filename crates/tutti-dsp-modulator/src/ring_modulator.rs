@@ -90,7 +90,7 @@ impl RingModulator {
         self.width
     }
 
-    /// Takes `controls`; the carrier's phase is kept. No allocation.
+    /// Takes `controls`; the carrier's phase is kept. Allocates nothing.
     pub fn retarget(&mut self, controls: &RingModulatorControls) {
         self.frequency = controls.frequency;
     }
@@ -113,7 +113,7 @@ impl RingModulator {
     }
 
     /// Multiplies channel `c` of the block's input by the carrier into channel `c` of its output,
-    /// every channel on the one carrier. No allocation.
+    /// every channel on the one carrier. Allocates nothing.
     ///
     /// # Errors
     ///

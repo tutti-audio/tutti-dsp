@@ -593,7 +593,7 @@ impl<F: Float + Lerp> FmVoice<F> {
     }
 
     /// Sets the controls the next block renders from: the level, the index and the feedback move
-    /// from where they are to the new ones over the voice's steps. No allocation.
+    /// from where they are to the new ones over the voice's steps. Allocates nothing.
     pub fn retarget(&mut self, controls: &FmControls) {
         self.stack.retarget(controls, self.high_rate);
     }
@@ -605,7 +605,7 @@ impl<F: Float + Lerp> FmVoice<F> {
         self.stack.jump_to_target();
     }
 
-    /// Back to the start: every phase at 0 and every history silent. No allocation.
+    /// Back to the start: every phase at 0 and every history silent. Allocates nothing.
     pub fn reset(&mut self) {
         self.stack.reset();
         self.oversampler.reset();

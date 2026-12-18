@@ -233,7 +233,7 @@ impl<F: Float + Lerp> Multiband<F> {
     }
 
     /// Back to silence: the crossover's and every compressor's state empty, the ramps at rest, the
-    /// meter cleared. No allocation.
+    /// meter cleared. Allocates nothing.
     pub fn reset(&mut self) {
         self.crossover.reset();
         for compressor in &mut self.compressors {
@@ -254,7 +254,7 @@ impl<F: Float + Lerp> Multiband<F> {
         }
     }
 
-    /// Aims at `controls`: the splits and the bands' compressors, bypasses and solos. No allocation.
+    /// Aims at `controls`: the splits and the bands' compressors, bypasses and solos. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -292,7 +292,7 @@ impl<F: Float + Lerp> Multiband<F> {
     }
 
     /// The deepest reduction of each band since the last reading (or the reset), then clears it. A
-    /// band that is bypassed throughout is not counted. No allocation.
+    /// band that is bypassed throughout is not counted. Allocates nothing.
     pub fn take_deepest(&mut self) -> BandReductions {
         BandReductions {
             deepest: core::mem::replace(&mut self.deepest, [Db::UNITY; CrossoverDesign::MAX_BANDS]),
@@ -341,7 +341,7 @@ impl<F: Float + Lerp> Multiband<F> {
     }
 
     /// Runs the block's input into its output through the crossover, the compressors and the sum,
-    /// each band's threshold read per frame from `signals` where it is driven. No allocation.
+    /// each band's threshold read per frame from `signals` where it is driven. Allocates nothing.
     ///
     /// # Errors
     ///

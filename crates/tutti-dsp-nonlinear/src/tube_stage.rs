@@ -453,7 +453,7 @@ impl<F: Float + Lerp> TubeStage<F> {
     }
 
     /// Aims the drive at `controls`: it moves in a line from where it is over the stage's
-    /// `steps`. A drive that is already the target leaves the ramp as it is. No allocation.
+    /// `steps`. A drive that is already the target leaves the ramp as it is. Allocates nothing.
     pub fn retarget(&mut self, controls: &TubeStageControls) {
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         self.drive.retarget_by(drive, Steps::Fixed(self.steps));
@@ -493,7 +493,7 @@ impl<F: Float + Lerp> TubeStage<F> {
     }
 
     /// Runs channel `c` of the block's input through the stage into channel `c` of its output; at
-    /// rest the output is 0 and a small signal at drive 0 dB has gain 1. No allocation.
+    /// rest the output is 0 and a small signal at drive 0 dB has gain 1. Allocates nothing.
     ///
     /// The drive's gain is recomputed every 16 frames, counted from the first frame after a reset,
     /// so the output is the same however the signal is split into blocks.

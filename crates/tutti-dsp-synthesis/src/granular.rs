@@ -437,7 +437,7 @@ impl<F: Float> Granular<F> {
 
     /// Renders the next frames of the cloud into `out`, overwriting it.
     ///
-    /// Grains start at the frames of their onsets whatever the block's size. No allocation.
+    /// Grains start at the frames of their onsets whatever the block's size. Allocates nothing.
     pub fn process(&mut self, settings: &GrainSettings, out: &mut PlanesMut<'_, F>) {
         out.silence();
         let frames = out.frames().get();

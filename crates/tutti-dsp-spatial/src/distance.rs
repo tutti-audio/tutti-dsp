@@ -260,7 +260,7 @@ impl<F: Float> Distance<F> {
 
     /// Sets the target to `distance`, limited to the design's farthest. The distance moves there in
     /// the design's glide or in the frames that keep the delay at its slew, whichever is longer; a
-    /// target equal to the one already set leaves the ramp as it is. No allocation.
+    /// target equal to the one already set leaves the ramp as it is. Allocates nothing.
     pub fn retarget(&mut self, distance: Metres) {
         let to = distance.get().min(self.max_distance);
         let frames = (to - self.distance.now()).abs() / self.speed * self.rate.get();
@@ -321,7 +321,7 @@ impl<F: Float> Distance<F> {
 
     /// Runs channel `c` of the block's input through its line into channel `c` of its output: frame
     /// `i` is read at the delay of the distance `r` the ramp has at that frame, times
-    /// `r_ref / max(r, r_ref)`, through the air. No allocation.
+    /// `r_ref / max(r, r_ref)`, through the air. Allocates nothing.
     ///
     /// # Errors
     ///

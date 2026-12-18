@@ -464,12 +464,12 @@ impl<F: Float + Lerp> FormantFilter<F> {
     }
 
     /// Aims the filter at `formants`: the coefficients move there over 5 ms and the state is kept.
-    /// No allocation.
+    /// Allocates nothing.
     pub fn retarget(&mut self, formants: &Formants) {
         self.filter.retarget(Self::design(formants, self.rate));
     }
 
-    /// Moves the coefficients to the target at once, skipping the ramp. No allocation.
+    /// Moves the coefficients to the target at once, skipping the ramp. Allocates nothing.
     pub fn jump_to_target(&mut self) {
         self.filter.jump_to_target();
     }
@@ -496,7 +496,7 @@ impl<F: Float + Lerp> FormantFilter<F> {
 
     /// Runs the block's input through the formants into its output, channel by channel; the output
     /// replaces what was in it. A channel whose state is not finite after the block is reset after it
-    /// (the block that wrote the NaN is passed on). No allocation.
+    /// (the block that wrote the NaN is passed on). Allocates nothing.
     ///
     /// # Errors
     ///

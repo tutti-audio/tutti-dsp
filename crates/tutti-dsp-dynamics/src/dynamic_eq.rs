@@ -231,7 +231,7 @@ impl<F: Float + Lerp> DynamicEq<F> {
     }
 
     /// Back to silence: the detector and the bell's state empty, no movement, the bell at its
-    /// centre's identity. No allocation.
+    /// centre's identity. Allocates nothing.
     pub fn reset(&mut self) {
         self.mean_square = OnePoleState::ZERO;
         self.moved = OnePoleState::ZERO;
@@ -247,7 +247,7 @@ impl<F: Float + Lerp> DynamicEq<F> {
         self.bell.jump_to_target();
     }
 
-    /// Aims at `controls`. No allocation.
+    /// Aims at `controls`. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -373,7 +373,7 @@ impl<F: Float + Lerp> DynamicEq<F> {
     }
 
     /// Runs the block's input into its output through the bell, the detector listening to `key`
-    /// (`block.input()` for the band's own signal). No allocation.
+    /// (`block.input()` for the band's own signal). Allocates nothing.
     ///
     /// # Errors
     ///

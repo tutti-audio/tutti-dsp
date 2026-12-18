@@ -46,7 +46,7 @@ const FRITSCH: usize = 2;
 /// (measured 1.5 eps at `f64` and 1.3 at `f32`). `wright_omega(1) = 1`, `wright_omega(0) =
 /// 0.567143290409783873...`, `omega(x) ~ e^x` as `x` goes to minus infinity and `omega(x) ~ x - ln
 /// x` as it goes to infinity. NaN gives NaN, minus infinity 0 and infinity infinity. The method is
-/// after Lawrence, Corless and Jeffrey (2012), restricted to the real line. No allocation.
+/// after Lawrence, Corless and Jeffrey (2012), restricted to the real line. Allocates nothing.
 ///
 /// # Examples
 ///

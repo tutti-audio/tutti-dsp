@@ -215,7 +215,7 @@ impl AmbisonicEncoder {
     }
 
     /// Sets the direction to `direction`, which the encoder glides to from where the glide is now over
-    /// its `steps`. No allocation.
+    /// its `steps`. Allocates nothing.
     ///
     /// # Errors
     ///
@@ -245,7 +245,7 @@ impl AmbisonicEncoder {
     }
 
     /// Plays the block's mono input into the channels of its output: channel `c` is the frame times
-    /// the gain of harmonic `c`, blended along the glide. No allocation.
+    /// the gain of harmonic `c`, blended along the glide. Allocates nothing.
     ///
     /// # Errors
     ///
