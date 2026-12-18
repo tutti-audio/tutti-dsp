@@ -12,9 +12,9 @@ use crate::Window;
 /// rectangular window, 1 is the periodic Hann window, and between them the window keeps its middle
 /// whole and rolls the ends off smoothly, with the value and the slope continuous where the taper
 /// meets the flat. It is the window of a frame that wants most of its samples at full weight but
-/// no jump at its edges. The window is the one F. J. Harris, "On the Use of Windows for Harmonic
-/// Analysis with the Discrete Fourier Transform", Proceedings of the IEEE 66(1), 1978, pp. 51-83,
-/// is cited for by scipy, whose form this is; this crate has not read the paper.
+/// no jump at its edges. It is the Tukey (tapered cosine) window; for windows in general see F. J. Harris, "On the Use
+/// of Windows for Harmonic Analysis with the Discrete Fourier Transform", Proceedings of the IEEE
+/// 66(1), 1978.
 ///
 /// The window is the periodic form, symmetric about the middle of `[0, 1)` with weight 0 at 0 (for
 /// `α > 0`) and so, like [`CosineWindow`](crate::CosineWindow), tiles by overlap. Its
