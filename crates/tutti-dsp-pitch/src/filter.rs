@@ -47,6 +47,11 @@ fn median_key(reading: PitchReading) -> f64 {
 pub fn median_filter(window: FrameCount, readings: Series<'_, PitchReading>) -> Vec<PitchReading> {
     let track = readings.as_slice();
     let half = window.get() / 2;
+    // A frame has a full window only when `2 * half < len`; past that the track is returned,
+    // before the window buffer is sized.
+    if half >= track.len() - track.len() / 2 {
+        return track.to_vec();
+    }
     let mut keys = Vec::with_capacity(2 * half + 1);
     (0..track.len())
         .map(|i| {

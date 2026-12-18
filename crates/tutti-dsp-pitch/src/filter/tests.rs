@@ -108,7 +108,7 @@ fn a_rising_track_is_unchanged() {
 #[test]
 fn a_window_that_does_nothing_returns_the_track() {
     let track = track_of(&[220.0, 440.0, 220.0, 440.0]);
-    for window in [0, 1, 5, 100] {
+    for window in [0, 1, 5, 100, 1 << 40, usize::MAX - 1, usize::MAX] {
         assert_eq!(filtered(window, &track), track, "window {window}");
     }
     assert_eq!(filtered(3, &[]), []);
