@@ -34,7 +34,7 @@ pub enum SaturatedSvfDamping {
     /// No antisaturator: the loop is solved in closed form. At a resonance of 1 the poles are on the unit
     /// circle.
     Linear,
-    /// An antisaturator `sinh` in the damping path (Fig. 6.52): the damping signal is `2 ((R - 1) y +
+    /// An antisaturator `sinh` in the damping path (Zavalishin, section 6.11): the damping signal is `2 ((R - 1) y +
     /// sinh y)` for the band-pass state `y`, which is `2 R y` for a small signal and grows exponentially
     /// for a large one, so the state cannot grow without bound at any `R >= 0`, and the filter stays
     /// stable at a resonance of 1, where the linear one oscillates. The loop is the scalar equation of

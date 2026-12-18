@@ -186,7 +186,7 @@ fn the_tanh_model_is_linear_for_a_small_signal() {
 }
 
 /// **A hot signal matches the continuous diode ladder's differential equation.** The nonlinear ladder of
-/// Zavalishin's Fig. 6.34 (equation set of section 6.9), driven by a sine of amplitude 6 at 200 Hz with
+/// Zavalishin's equation set of section 6.9, driven by a sine of amplitude 6 at 200 Hz with
 /// `fc = 300 Hz` and `k = 6` (resonance 0.35), integrated by Radau IIA at 64 times the rate
 /// (a step `w h < 1e-3`: exact to its tolerance), against the discrete `tanh` model at the audio rate:
 /// the trapezoidal rule's error is `O((w h)^2)` with `w h = 0.039`, so the two agree to 2e-3 of the output's

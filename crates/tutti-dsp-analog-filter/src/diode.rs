@@ -26,8 +26,7 @@ pub enum DiodeSaturation {
     /// No saturator: the nested zero-delay equations of section 5.10 are solved in closed form. At a
     /// resonance of 1 the poles are on the unit circle.
     Linear,
-    /// A `tanh` in each of the four one-pole elements and in the loop (Zavalishin, section 6.9, Fig.
-    /// 6.34): `y1' = w (tanh(x - k y4) - tanh(y1 - y2))`, `y2' = w/2 (tanh(y1 - y2) - tanh(y2 - y3))`,
+    /// A `tanh` in each of the four one-pole elements and in the loop (Zavalishin, section 6.9): `y1' = w (tanh(x - k y4) - tanh(y1 - y2))`, `y2' = w/2 (tanh(y1 - y2) - tanh(y2 - y3))`,
     /// `y3' = w/2 (tanh(y2 - y3) - tanh(y3 - y4))`, `y4' = w/2 (tanh(y3 - y4) - tanh y4)`, discretized
     /// by the trapezoidal rule. The four-dimensional implicit equation of section 6.10 is solved by
     /// four Newton steps on the four stage outputs from the linear model's solution. About

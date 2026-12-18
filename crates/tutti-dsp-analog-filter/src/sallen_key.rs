@@ -19,8 +19,7 @@ const NEWTON_STEPS: usize = 4;
 /// `{1, s, s^2} / (s^2 + (2 - k) s + 1)`.
 ///
 /// The lowpass SKF has two inputs (section 5.8, "MIMO Sallen-Key filters": `x_LP` gives a low-pass and `x_BP`
-/// a band-pass at its one output); the high-pass is the filter under the low-pass to high-pass substitution `s <- 1 / s` (Fig.
-/// 5.30), whose one-pole low-pass becomes a high-pass.
+/// a band-pass at its one output); the high-pass is the filter under the low-pass to high-pass substitution `s <- 1 / s` (Zavalishin, section 5.8), whose one-pole low-pass becomes a high-pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -41,8 +40,8 @@ pub enum SallenKeySaturation {
     /// No saturator: the loop is solved in closed form. At a resonance of 1 the poles are on the unit
     /// circle.
     Linear,
-    /// The asymptotically linear saturator `a x + (1 - a) asinh x` of section 6.3 in the feedback path
-    /// (Fig. 6.10), after the output and before the gain `k`: `a` is the `linear_part`, from 1 (no
+    /// The asymptotically linear saturator `a x + (1 - a) asinh x` of Zavalishin's section 6.3 in the feedback path,
+    /// after the output and before the gain `k`: `a` is the `linear_part`, from 1 (no
     /// saturation) to 0 (pure `asinh`), and the loop is solved by four Newton steps. The saturator is
     /// unbounded, so it weakens the feedback at high levels and does not clip the output.
     Asinh {
@@ -106,11 +105,11 @@ impl<F: Real> SallenKeyState<F> {
     }
 }
 
-/// The coefficients a Sallen-Key filter runs on, for one design: the lowpass SKF of Zavalishin's Fig.
-/// 5.29 as a [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over a block.
+/// The coefficients a Sallen-Key filter runs on, for one design: the lowpass SKF of Zavalishin's section 5.8
+/// as a [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over a block.
 ///
 /// The filter is two 1-pole low-passes and a feedback `k y` that comes back to the input of the first
-/// as its high-pass part: with `w = x_BP + k y`, `y = LP1(LP1(x_LP - w) + w)` (section 5.8 and Fig. 5.31;
+/// as its high-pass part: with `w = x_BP + k y`, `y = LP1(LP1(x_LP - w) + w)` (Zavalishin, section 5.8;
 /// `LP1 = 1 / (1 + s)`). Its transfer functions are `{1, s} / (s^2 + (2 - k) s + 1)` for the inputs `x_LP` and
 /// `x_BP`, so the damping is `2 - k` and the poles are on the imaginary axis at `k = 2`. Each 1-pole is
 /// the trapezoidal integrator of section 3.6 with the prewarped gain `G = g / (1 + g)`, `g = tan(pi fc /

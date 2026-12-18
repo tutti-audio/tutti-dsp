@@ -41,17 +41,17 @@
 //!
 //! # The Sallen-Key filter
 //!
-//! [`SallenKeyCoefficients`] is the lowpass SKF of Fig. 5.29: a two-pole ladder whose resonance is a
+//! [`SallenKeyCoefficients`] is the lowpass SKF of section 5.8 of Zavalishin's book: a two-pole ladder whose resonance is a
 //! positive feedback of gain `k` that self-oscillates at `k = 2`, with the asymptotically linear
-//! saturator `a x + (1 - a) asinh x` of section 6.3 (Fig. 6.10) in the feedback path, which keeps it
+//! saturator `a x + (1 - a) asinh x` of its section 6.3 in the feedback path, which keeps it
 //! from exploding past `k = 2`. The input enters as a low-pass, band-pass or high-pass
 //! ([`SallenKeyMode`]). This is the Sallen-Key filter of Zavalishin, *The Art of VA Filter Design*;
 //! it makes no claim about the Korg 35 or the MS-20.
 //!
 //! # The state-variable filter
 //!
-//! [`SaturatedSvfCoefficients`] is a state-variable filter (chapter 4) with the antisaturator of section 6.11
-//! (Fig. 6.52) in its damping path and a morph from low-pass through notch to high-pass, or a
+//! [`SaturatedSvfCoefficients`] is a state-variable filter (chapter 4) with the antisaturator of its section 6.11
+//! in its damping path and a morph from low-pass through notch to high-pass, or a
 //! band-pass ([`SaturatedSvfOutput`]). The morph is this crate's. `tutti_dsp_section::Svf` is the linear state-variable filter
 //! (a design with no saturator); [`SaturatedSvfCoefficients`] is the one with the `sinh` antisaturator in its damping.
 //!
