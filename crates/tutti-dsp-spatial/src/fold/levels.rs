@@ -33,6 +33,7 @@ use tutti_units::Amplitude;
 /// assert_eq!(fold.contributions(ch(0)).unwrap().nth(1), Some((ch(2), 0.5)));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FoldLevels {
     /// The front centre (and the centre pair) folded into the front pair, or a missing front speaker
     /// into its neighbour.

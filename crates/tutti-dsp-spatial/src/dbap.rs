@@ -31,7 +31,15 @@ use crate::VbapGains;
 /// assert!(Position::new(1.0, -2.0, 0.5).is_some());
 /// assert_eq!(Position::new(f64::NAN, 0.0, 0.0), None);
 /// ```
+///
+/// With the `serde` feature a position saves as its three coordinates and is read back through
+/// [`new`](Self::new), which refuses a coordinate that is not finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "PositionForm", try_from = "PositionForm")
+)]
 pub struct Position {
     x: f64,
     y: f64,
@@ -74,6 +82,7 @@ impl Position {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 24.0, neutral = 6.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Rolloff(f64);
 
 impl Rolloff {
@@ -127,7 +136,17 @@ pub enum DbapError {
 /// let power: f64 = gains.as_slice().iter().map(|g| g * g).sum();
 /// assert!((power - 1.0).abs() < 1e-12);
 /// ```
+///
+/// With the `serde` feature a layout saves as its positions and weights and is read back through
+/// [`new`](Self::new) and [`with_weights`](Self::with_weights), so a count of speakers outside `1` to
+/// the most channels, a weight for each speaker missing or extra, a weight that is not an amplitude
+/// and weights that are all zero are refused.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "DbapLayoutForm", try_from = "DbapLayoutForm")
+)]
 pub struct DbapLayout {
     positions: Box<[Position]>,
     weights: Box<[f64]>,
@@ -238,5 +257,71 @@ impl DbapLayout {
     }
 }
 
+/// A coordinate that is not finite was saved.
+#[cfg(feature = "serde")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a position has finite coordinates")]
+struct NotFinite;
+
+/// The saved form of [`Position`]: the arguments of [`Position::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Position")]
+struct PositionForm {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[cfg(feature = "serde")]
+impl From<Position> for PositionForm {
+    fn from(position: Position) -> Self {
+        let [x, y, z] = position.get();
+        Self { x, y, z }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<PositionForm> for Position {
+    type Error = NotFinite;
+
+    fn try_from(form: PositionForm) -> Result<Self, NotFinite> {
+        Self::new(form.x, form.y, form.z).ok_or(NotFinite)
+    }
+}
+
+/// The saved form of [`DbapLayout`]: the arguments of [`DbapLayout::new`] and
+/// [`DbapLayout::with_weights`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "DbapLayout")]
+struct DbapLayoutForm {
+    positions: alloc::vec::Vec<Position>,
+    weights: alloc::vec::Vec<Amplitude>,
+}
+
+#[cfg(feature = "serde")]
+impl From<DbapLayout> for DbapLayoutForm {
+    fn from(layout: DbapLayout) -> Self {
+        Self {
+            positions: layout.positions.into_vec(),
+            // Each weight was an amplitude when it was set.
+            weights: layout
+                .weights
+                .iter()
+                .map(|&w| Amplitude::clamped(w))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<DbapLayoutForm> for DbapLayout {
+    type Error = DbapError;
+
+    fn try_from(form: DbapLayoutForm) -> Result<Self, DbapError> {
+        Self::new(&form.positions)?.with_weights(&form.weights)
+    }
+}
 #[cfg(test)]
 mod tests;

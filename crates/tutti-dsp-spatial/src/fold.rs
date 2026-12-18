@@ -20,6 +20,7 @@ pub use levels::FoldLevels;
 
 /// Which end of a fold a [`FoldError`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FoldEnd {
     /// The map being read: the fold's `from`.
     From,
@@ -111,6 +112,7 @@ pub enum FoldError {
 /// One connection of a [`Fold`]: destination channel `to` receives source channel `from` times
 /// `gain`.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Route {
     /// The source channel.
     pub from: ChannelIndex,
@@ -202,6 +204,12 @@ type Rows = Vec<Vec<(usize, f64)>>;
 ///
 /// [`between`]: Self::between
 /// [`process`]: Self::process
+///
+/// With the `serde` feature a fold saves as its source and destination widths and its routes (every
+/// non-empty entry of its matrix, as `f64`), and is read back through
+/// [`from_routes`](Self::from_routes), so a route to a channel that is not in a width, a gain that is
+/// not finite and a width of no channels are refused. A fold read has at most as many rows as the
+/// widest [`ChannelCount`] has channels, whatever the routes say.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fold<F: Float> {
     src: ChannelCount,
@@ -713,5 +721,46 @@ impl<F: Float> Fold<F> {
     }
 }
 
+/// The saved form of [`Fold`]: the arguments of [`Fold::from_routes`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Fold")]
+struct FoldForm {
+    from: ChannelCount,
+    to: ChannelCount,
+    routes: Vec<Route>,
+}
+
+#[cfg(feature = "serde")]
+impl<F: Float> serde::Serialize for Fold<F> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let routes = self
+            .rows
+            .iter()
+            .enumerate()
+            .flat_map(|(to, row)| {
+                row.iter().map(move |&(from, gain)| Route {
+                    from: channel_index(usize::from(from)),
+                    to: channel_index(to),
+                    gain: gain.to_f64(),
+                })
+            })
+            .collect();
+        FoldForm {
+            from: self.from(),
+            to: self.to(),
+            routes,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, F: Float> serde::Deserialize<'de> for Fold<F> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let form = FoldForm::deserialize(deserializer)?;
+        Self::from_routes(form.from, form.to, &form.routes).map_err(serde::de::Error::custom)
+    }
+}
 #[cfg(test)]
 mod tests;

@@ -29,6 +29,7 @@ const CHANNELS: usize = 4;
     what = "a finite dominance of at most 40 dB either way, in decibels",
     valid = |raw| raw.is_finite() && raw.abs() <= 40.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Dominance(f64);
 
 impl Dominance {

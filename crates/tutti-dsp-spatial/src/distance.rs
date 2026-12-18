@@ -30,6 +30,7 @@ const SPREAD: usize = 2;
     what = "a finite distance of at least 1 mm, in metres",
     valid = |raw| raw.is_finite() && raw >= 0.001
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ReferenceDistance(f64);
 
 impl ReferenceDistance {
@@ -85,6 +86,7 @@ pub enum DistanceError {
 /// assert_eq!(design.reference.get(), 1.0);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DistanceDesign {
     /// The farthest distance; it sizes the delay line, and a farther source is heard at this one.
     pub max_distance: Metres,

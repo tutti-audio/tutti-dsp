@@ -19,6 +19,10 @@ workspace = true
 all-features = true
 
 [features]
+# `Serialize` and `Deserialize` of the pan laws, the speaker and direction layouts, the folds and their
+# routes, the distance, ambisonic and crosstalk settings, and the range-checked values. Off by
+# default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde"]
 # The binaural HRTF renderer. It runs on `tutti-dsp-fir`'s partitioned
 # convolver, whose FFT is std only, so the feature makes the crate std.
 fft = ["dep:tutti-dsp-fir", "dep:realfft"]
@@ -57,8 +61,12 @@ num-complex.workspace = true
 libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The seeded noise, the sine, the impulse and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of a range-checked type (`ReferenceDistance`).

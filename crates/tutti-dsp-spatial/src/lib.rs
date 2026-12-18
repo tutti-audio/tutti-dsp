@@ -92,6 +92,8 @@ mod fold;
 mod hrtf;
 mod pan;
 mod polarity;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod speaker_layout;
 mod stereo;
 #[cfg(all(test, feature = "fft"))]

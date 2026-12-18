@@ -31,7 +31,15 @@ pub struct ChannelOutOfRange {
 /// assert!(flip_right.inverts(ChannelIndex::new(1).unwrap()));
 /// assert!(Polarity::new(ChannelCount::STEREO, [ChannelIndex::new(2).unwrap()]).is_err());
 /// ```
+///
+/// With the `serde` feature a polarity saves as its width and the list of the channels it inverts,
+/// and is read back through [`new`](Self::new), which refuses a channel outside the width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "PolarityForm", try_from = "PolarityForm")
+)]
 pub struct Polarity {
     width: ChannelCount,
     /// Bit `c` is set when channel `c` is inverted; a width holds at most [`MAX_CHANNELS`] = 16.
@@ -119,5 +127,35 @@ impl Polarity {
     }
 }
 
+/// The saved form of [`Polarity`]: the arguments of [`Polarity::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Polarity")]
+struct PolarityForm {
+    width: ChannelCount,
+    inverted: alloc::vec::Vec<ChannelIndex>,
+}
+
+#[cfg(feature = "serde")]
+impl From<Polarity> for PolarityForm {
+    fn from(polarity: Polarity) -> Self {
+        Self {
+            width: polarity.width,
+            inverted: (0..MAX_CHANNELS)
+                .filter(|&c| polarity.inverted >> c & 1 == 1)
+                .filter_map(ChannelIndex::new)
+                .collect(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<PolarityForm> for Polarity {
+    type Error = ChannelOutOfRange;
+
+    fn try_from(form: PolarityForm) -> Result<Self, ChannelOutOfRange> {
+        Self::new(form.width, form.inverted)
+    }
+}
 #[cfg(test)]
 mod tests;

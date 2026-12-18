@@ -10,6 +10,7 @@ const _: () = assert!(MAX_CHANNELS == u16::BITS as usize);
 /// The axis a reflection negates: the plane it mirrors in is the one the axis is normal to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MirrorAxis {
     /// `x -> -x`: front and back swap.
     X,
@@ -57,7 +58,15 @@ pub enum MirrorAxis {
 /// mirror.process(&mut block).unwrap();
 /// assert_eq!(output, [1.0, -1.0, 0.0, 0.0]);
 /// ```
+///
+/// With the `serde` feature a mirror saves as its `order` and `axis`, and the channels it flips are
+/// derived again on read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "AmbisonicMirrorForm", from = "AmbisonicMirrorForm")
+)]
 pub struct AmbisonicMirror {
     order: AmbisonicOrder,
     axis: MirrorAxis,
@@ -149,5 +158,30 @@ fn flips(axis: MirrorAxis, acn: usize) -> bool {
     }
 }
 
+/// The saved form of [`AmbisonicMirror`]: the arguments of [`AmbisonicMirror::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "AmbisonicMirror")]
+struct AmbisonicMirrorForm {
+    order: AmbisonicOrder,
+    axis: MirrorAxis,
+}
+
+#[cfg(feature = "serde")]
+impl From<AmbisonicMirror> for AmbisonicMirrorForm {
+    fn from(mirror: AmbisonicMirror) -> Self {
+        Self {
+            order: mirror.order,
+            axis: mirror.axis,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<AmbisonicMirrorForm> for AmbisonicMirror {
+    fn from(form: AmbisonicMirrorForm) -> Self {
+        Self::new(form.order, form.axis)
+    }
+}
 #[cfg(test)]
 mod tests;

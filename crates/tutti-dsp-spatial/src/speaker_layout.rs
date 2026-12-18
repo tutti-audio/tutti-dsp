@@ -85,7 +85,16 @@ impl From<DirectionSetError> for LayoutError {
 /// // Behind the pair is no base.
 /// assert!(stereo.gains(at(180.0)).is_err());
 /// ```
+///
+/// With the `serde` feature a layout saves as its list of directions and is read back through
+/// [`new`](Self::new): the triangulation is made again, and a list of no direction, of more than the
+/// most channels, with two that are one or all on one line is refused with the [`LayoutError`].
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "SpeakerLayoutForm", try_from = "SpeakerLayoutForm")
+)]
 pub struct SpeakerLayout {
     set: DirectionSet,
     /// The layout closed by imaginary speakers over the whole sphere, when the speakers do not
@@ -438,6 +447,7 @@ pub const RING: usize = 8;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 180.0, neutral = 0.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SpreadAngle(f64);
 
 impl SpreadAngle {
@@ -554,5 +564,30 @@ impl Lerp for VbapGains {
     }
 }
 
+/// The saved form of [`SpeakerLayout`]: the argument of [`SpeakerLayout::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "SpeakerLayout")]
+struct SpeakerLayoutForm {
+    directions: Vec<Direction>,
+}
+
+#[cfg(feature = "serde")]
+impl From<SpeakerLayout> for SpeakerLayoutForm {
+    fn from(layout: SpeakerLayout) -> Self {
+        Self {
+            directions: layout.directions().to_vec(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SpeakerLayoutForm> for SpeakerLayout {
+    type Error = LayoutError;
+
+    fn try_from(form: SpeakerLayoutForm) -> Result<Self, LayoutError> {
+        Self::new(&form.directions)
+    }
+}
 #[cfg(test)]
 mod tests;

@@ -26,6 +26,7 @@ use tutti_units::{Latency, Samples, Tail, Unit};
     what = "a finite gain of at least 0 and under 1",
     valid = |raw| raw.is_finite() && raw >= 0.0 && raw < 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ShadowGain(f64);
 
 /// The longest delay of a [`ShadowCanceller`], in frames: a quarter second at 192 kHz, far above the
@@ -42,6 +43,7 @@ pub struct ShadowDelayError {
 
 /// The two parameters of the plant a [`ShadowCanceller`] inverts.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShadowSetting {
     /// The extra path of the far ear, in frames: the path difference over the speed of sound, times
     /// the rate, rounded.

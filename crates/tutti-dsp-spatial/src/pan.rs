@@ -22,6 +22,7 @@ use tutti_units::{Pan, Real};
 /// law.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum PanLaw {
     /// Constant amplitude: the gains sum to 1, so the centre is 0.5 on each side.
     Linear,

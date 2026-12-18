@@ -28,6 +28,7 @@ use tutti_units::{Latency, Samples, StereoWidth, Tail};
 /// assert_eq!(mid_side, [0.5, 0.5, 0.25, 0.0]);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MidSide {
     /// Left/right in, mid/side out: channel 0 is `(L + R) / 2`, channel 1 is `(L - R) / 2`.
     Encode,

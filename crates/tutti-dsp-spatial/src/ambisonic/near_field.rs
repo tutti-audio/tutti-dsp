@@ -35,6 +35,7 @@ const MAX_POLES: usize = 3;
     what = "a finite radius from 1 cm to 1 km, in metres",
     valid = |raw| raw.is_finite() && raw >= 0.01 && raw <= 1000.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct NearFieldRadius(f64);
 
 /// The distance coding filter of one ambisonic degree, `F_m(c / (r s)) / F_m(c / (R s))` for a source
@@ -93,7 +94,16 @@ pub struct NearFieldRadius(f64);
 /// assert!((filter.response(Hz::new(0.0)).re - 2.0).abs() < 1e-12);
 /// assert!((filter.response(Hz::new(24_000.0)).re - 1.0).abs() < 1e-9);
 /// ```
+///
+/// With the `serde` feature a filter saves as the arguments of [`new`](Self::new): its degree, the two
+/// radii, the speed of sound and the sample rate. Its sections are designed again on read, so a
+/// filter read back is the one `new` makes of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "NearFieldFilterForm", from = "NearFieldFilterForm")
+)]
 pub struct NearFieldFilter {
     degree: AmbisonicOrder,
     source: NearFieldRadius,
@@ -515,5 +525,42 @@ impl<F: Float> NearFieldCompensator<F> {
     }
 }
 
+/// The saved form of [`NearFieldFilter`]: the arguments of [`NearFieldFilter::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "NearFieldFilter")]
+struct NearFieldFilterForm {
+    degree: AmbisonicOrder,
+    source: NearFieldRadius,
+    speaker: NearFieldRadius,
+    speed: Speed,
+    rate: SampleRate,
+}
+
+#[cfg(feature = "serde")]
+impl From<NearFieldFilter> for NearFieldFilterForm {
+    fn from(filter: NearFieldFilter) -> Self {
+        Self {
+            degree: filter.degree,
+            source: filter.source,
+            speaker: filter.speaker,
+            speed: filter.speed,
+            rate: filter.rate,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<NearFieldFilterForm> for NearFieldFilter {
+    fn from(form: NearFieldFilterForm) -> Self {
+        Self::new(
+            form.degree,
+            form.source,
+            form.speaker,
+            form.speed,
+            form.rate,
+        )
+    }
+}
 #[cfg(test)]
 mod tests;

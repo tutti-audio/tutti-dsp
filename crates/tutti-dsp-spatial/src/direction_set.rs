@@ -192,7 +192,16 @@ pub(crate) struct Solution {
 /// .unwrap();
 /// assert_eq!(set.len(), 8);
 /// ```
+///
+/// With the `serde` feature a set saves as its list of directions and is read back through
+/// [`new`](Self::new), which refuses what it refuses: none, more than [`MAX`](Self::MAX), two that
+/// are one, or all on one line.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "DirectionSetForm", try_from = "DirectionSetForm")
+)]
 pub struct DirectionSet {
     directions: Box<[Direction]>,
     /// The two axes of a planar set's plane; `None` for a set on the sphere.
@@ -469,5 +478,30 @@ impl DirectionSet {
     }
 }
 
+/// The saved form of [`DirectionSet`]: the argument of [`DirectionSet::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "DirectionSet")]
+struct DirectionSetForm {
+    directions: Vec<Direction>,
+}
+
+#[cfg(feature = "serde")]
+impl From<DirectionSet> for DirectionSetForm {
+    fn from(set: DirectionSet) -> Self {
+        Self {
+            directions: set.directions().to_vec(),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<DirectionSetForm> for DirectionSet {
+    type Error = DirectionSetError;
+
+    fn try_from(form: DirectionSetForm) -> Result<Self, DirectionSetError> {
+        Self::new(&form.directions)
+    }
+}
 #[cfg(test)]
 mod tests;

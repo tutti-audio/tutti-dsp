@@ -35,6 +35,7 @@ const MAX_LENGTH: usize = 1 << 16;
     what = "a finite regularisation above 0",
     valid = |raw| raw.is_finite() && raw > 0.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Regularisation(f64);
 
 impl Regularisation {
@@ -50,6 +51,7 @@ impl Default for Regularisation {
 
 /// The size of a [`CrosstalkFilters`] design.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CrosstalkDesign {
     /// The taps of each filter, which is also the size of the transform the inverse is taken at. At
     /// least as long as the plant and a few times the delay of the far path; the longer the filter,
@@ -194,7 +196,18 @@ pub enum CrosstalkError {
 /// assert!(left_to_left[128] > 0.9);
 /// assert!(left_to_right[128 + 3] < -0.5);
 /// ```
+///
+/// With the `serde` feature the filters save as their four impulse responses and their modelling
+/// delay, so a design made from a measurement is kept without it: the measured plant is not held, and
+/// the design cannot be made again from the filters. A read refuses what no [`design`](Self::design)
+/// gives: responses of unequal lengths or of a length outside `2` to `65536`, a sample that is not
+/// finite, and a delay not inside the filter.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "CrosstalkFiltersForm", try_from = "CrosstalkFiltersForm")
+)]
 pub struct CrosstalkFilters {
     /// Input-major, as a `MatrixConvolver` takes them: path `(i, o)` is `paths[2 * i + o]`.
     paths: [Vec<f64>; 4],
@@ -386,5 +399,69 @@ impl CrosstalkFilters {
     }
 }
 
+/// The saved form of [`CrosstalkFilters`]: the four responses, in the order of
+/// [`taps`](CrosstalkFilters::taps) with `2 * input + output`, and the delay.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "CrosstalkFilters")]
+struct CrosstalkFiltersForm {
+    paths: [Vec<f64>; 4],
+    delay: usize,
+}
+
+/// Why saved crosstalk filters are refused.
+#[cfg(feature = "serde")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+enum SavedFiltersError {
+    #[error("a response of {found} taps, but the first has {expected}")]
+    Length { expected: usize, found: usize },
+    #[error("a filter of {length} taps is not between 2 and {MAX_LENGTH}")]
+    Size { length: usize },
+    #[error("a response holds a sample that is not finite")]
+    NotFinite,
+    #[error("a modelling delay of {delay} frames is not inside a filter of {length} taps")]
+    Delay { delay: usize, length: usize },
+}
+
+#[cfg(feature = "serde")]
+impl From<CrosstalkFilters> for CrosstalkFiltersForm {
+    fn from(filters: CrosstalkFilters) -> Self {
+        Self {
+            paths: filters.paths,
+            delay: filters.delay,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<CrosstalkFiltersForm> for CrosstalkFilters {
+    type Error = SavedFiltersError;
+
+    fn try_from(form: CrosstalkFiltersForm) -> Result<Self, SavedFiltersError> {
+        let length = form.paths[0].len();
+        if let Some(other) = form.paths.iter().find(|path| path.len() != length) {
+            return Err(SavedFiltersError::Length {
+                expected: length,
+                found: other.len(),
+            });
+        }
+        if !(2..=MAX_LENGTH).contains(&length) {
+            return Err(SavedFiltersError::Size { length });
+        }
+        if form.paths.iter().flatten().any(|tap| !tap.is_finite()) {
+            return Err(SavedFiltersError::NotFinite);
+        }
+        if form.delay >= length {
+            return Err(SavedFiltersError::Delay {
+                delay: form.delay,
+                length,
+            });
+        }
+        Ok(Self {
+            paths: form.paths,
+            delay: form.delay,
+        })
+    }
+}
 #[cfg(test)]
 mod tests;
