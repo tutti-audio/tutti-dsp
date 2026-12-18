@@ -57,8 +57,8 @@ struct Design {
 ///
 /// This is a description of the algorithm from its parts as the Csound manual's `vosim` opcode
 /// documents them (a burst of squared sine pulses, then silence; the pulse length is the inverse of
-/// the formant). The paper itself was not read, and the pulse-to-pulse factor here is geometric,
-/// where Csound subtracts a decay from the amplitude.
+/// the formant). The pulse-to-pulse factor here is geometric, where Csound subtracts a decay from the
+/// amplitude.
 ///
 /// Nothing allocates. A fundamental that is not finite, not above 0 Hz or above the sample rate
 /// gives silence and restarts the event, and no state keeps a non-finite value.

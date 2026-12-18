@@ -74,8 +74,7 @@ impl Formant {
 /// [`csound`](Self::csound) is the table of the Csound manual, Appendix D, "Formant Values": for
 /// each of five voices and five vowels the frequency, the amplitude in decibels (the first formant
 /// at 0 dB) and the bandwidth of five formants. The page gives no source for the values. It was
-/// fetched and every number copied from it by a program; the figures of Peterson and Barney 1952
-/// were not read. [`between`](Self::between) is the vowel part of the way from one table to
+/// fetched and every number copied from it by a program. [`between`](Self::between) is the vowel part of the way from one table to
 /// another, which is how a vowel morphs.
 ///
 /// # Examples
@@ -393,9 +392,7 @@ fn section<F: Real>(formant: &Formant, rate: SampleRate) -> SecondOrder<F> {
 /// A vowel filter: [`FORMANTS`] resonant band-passes in parallel, on every channel, each at a
 /// [`Formant`]'s frequency, bandwidth and level.
 ///
-/// The parallel formant filter of speech and singing synthesis (the parallel branch of Klatt's
-/// synthesizer, Dennis H. Klatt, *Journal of the Acoustical Society of America* 67(3), 1980: from
-/// memory, not read): the vocal tract's resonances are a parallel sum of two-pole band-passes,
+/// The parallel formant filter of speech and singing synthesis: the vocal tract's resonances are a parallel sum of two-pole band-passes,
 /// each of constant 0 dB peak gain (`SecondOrder::bandpass`) with `Q = frequency / bandwidth`,
 /// scaled by the formant's level, so the sum is the vowel's spectral envelope; the input is the
 /// source (a pulse train, a sawtooth or noise). The peaks of the sum are near the formants but not

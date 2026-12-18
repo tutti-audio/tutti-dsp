@@ -112,7 +112,7 @@ impl Modes {
     /// the Nyquist frequency of the bank's rate is silent, as for any mode.
     ///
     /// The zeros were checked against the four-decimal table of the first five zeros of `J_0` to
-    /// `J_3` that MathWorld prints; the table of Abramowitz and Stegun 9.5 was not read.
+    /// `J_3` that MathWorld prints.
     ///
     /// # Examples
     ///
