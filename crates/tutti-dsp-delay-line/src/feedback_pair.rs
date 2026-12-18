@@ -1,5 +1,3 @@
-//! The pair of feedback paths that feed one loop, bounded together.
-
 use tutti_units::Feedback;
 
 /// Returns the pair `(direct, cross)`, scaled down together if needed, keeping their

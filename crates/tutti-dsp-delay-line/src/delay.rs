@@ -1,6 +1,3 @@
-//! [`Delay`]: one feedback delay line per channel, over a block, with its times and feedbacks on
-//! ramps it owns.
-
 use alloc::boxed::Box;
 use alloc::vec;
 

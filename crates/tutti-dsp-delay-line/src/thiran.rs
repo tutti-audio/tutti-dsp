@@ -1,5 +1,3 @@
-//! [`ThiranAllPass`]: the all-pass fractional delay of maximally flat group delay.
-
 use tutti_units::{Real, SampleSpan, Unit};
 
 /// The longest order, as a count of coefficients: the arrays of a [`ThiranAllPass`] hold this many.

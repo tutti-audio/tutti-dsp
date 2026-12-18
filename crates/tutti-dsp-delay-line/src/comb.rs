@@ -1,5 +1,3 @@
-//! [`Comb`]: a comb on every channel of a block.
-
 use alloc::boxed::Box;
 use core::num::NonZeroUsize;
 

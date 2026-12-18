@@ -1,5 +1,3 @@
-//! [`DelayLayout`]: what a delay is built to, and [`DelayControls`], what it is told.
-
 use tutti_buffers::ChannelCount;
 use tutti_music::NoteDuration;
 use tutti_units::{Feedback, SampleRate, Seconds, Tail};

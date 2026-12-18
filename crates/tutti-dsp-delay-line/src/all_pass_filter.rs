@@ -1,5 +1,3 @@
-//! [`AllPassFilter`]: a Schroeder all-pass on one delay line.
-
 use core::num::NonZeroUsize;
 
 use tutti_units::{AllPassCoefficient, ReadPosition, Real, Tail};

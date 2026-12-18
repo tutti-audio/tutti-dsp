@@ -1,5 +1,3 @@
-//! How long an echo train takes to fall to the tail floor.
-
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring;
 use tutti_units::{Real, Samples};

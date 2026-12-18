@@ -1,5 +1,3 @@
-//! [`DelaySync`]: which source a delay's time is read from.
-
 /// Whether a [`Delay`](crate::Delay) is timed in seconds or in notes at the tempo.
 ///
 /// A running delay switches between the two: each channel's time moves from where it is to the

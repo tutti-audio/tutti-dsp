@@ -1,5 +1,3 @@
-//! [`loop_gain`]: the gain per trip of a loop that falls 60 dB in a given time.
-
 use tutti_units::{Db, PerTripDecay, Real, Seconds};
 
 /// Returns the gain per trip of a loop of `trip` seconds whose signal falls 60 dB in `t60`

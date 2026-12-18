@@ -1,5 +1,3 @@
-//! [`CombFilter`]: a comb on one delay line.
-
 use core::num::NonZeroUsize;
 
 use tutti_dsp_section::{OnePole, OnePoleState};

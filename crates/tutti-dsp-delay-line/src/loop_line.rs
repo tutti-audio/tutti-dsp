@@ -1,14 +1,12 @@
-//! `LoopLine`: the line and coefficient of the loop `v[n] = x[n] + g v[n - D]` that a comb and an
-//! all-pass share.
-
 use core::num::NonZeroUsize;
 
 use tutti_units::{ReadPosition, Real, Samples};
 
 use crate::{DelayLine, InterpolationMode};
 
-/// A [`DelayLine`] of `D - 1` frames and the coefficient `g` of a loop of `D` frames; the filters
-/// that realize the loop own the recurrence.
+/// A [`DelayLine`] of `D - 1` frames and the coefficient `g` of the loop `v[n] = x[n] + g v[n - D]`
+/// of `D` frames that a comb and an all-pass share; the filters that realize the loop own the
+/// recurrence.
 #[derive(Clone, Debug)]
 pub(crate) struct LoopLine<F> {
     line: DelayLine<F>,

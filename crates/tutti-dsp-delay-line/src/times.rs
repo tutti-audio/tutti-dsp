@@ -1,5 +1,3 @@
-//! [`ChannelTimes`]: the delay times of the channels past the first.
-
 use tutti_buffers::MAX_CHANNELS;
 use tutti_units::Seconds;
 

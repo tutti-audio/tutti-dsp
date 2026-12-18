@@ -1,5 +1,3 @@
-//! [`FeedbackRouting`]: which channel's delayed tap recirculates into which channel's line.
-
 use tutti_buffers::{ChannelCount, MAX_CHANNELS};
 use tutti_units::{Amplitude, Gain};
 

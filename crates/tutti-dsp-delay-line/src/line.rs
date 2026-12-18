@@ -1,5 +1,3 @@
-//! [`DelayLine`], the tapped delay line, and [`InterpolationMode`], how it reads between frames.
-
 use alloc::boxed::Box;
 use alloc::vec;
 use tutti_dsp_interpolation::{cubic_hermite, lagrange, lerp};

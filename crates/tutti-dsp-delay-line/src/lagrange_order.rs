@@ -1,5 +1,3 @@
-//! [`LagrangeOrder`]: the order of a Lagrange read.
-
 use tutti_units::Unit;
 
 /// The order of a Lagrange read, `1..=7`: the degree of the polynomial through the order plus one

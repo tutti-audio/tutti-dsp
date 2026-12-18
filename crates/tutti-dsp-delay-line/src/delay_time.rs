@@ -1,5 +1,3 @@
-//! [`DelayTime`]: the longest delay a line is built to hold.
-
 use tutti_units::{SampleRate, Samples, Seconds, Unit};
 
 use crate::MAX_CAPACITY;

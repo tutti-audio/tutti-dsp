@@ -1,5 +1,3 @@
-//! [`NoteTimes`]: the delay times of a tempo-synced delay, as note values.
-
 use tutti_buffers::MAX_CHANNELS;
 use tutti_music::NoteDuration;
 
