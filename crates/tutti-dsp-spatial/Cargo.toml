@@ -57,9 +57,6 @@ realfft = { workspace = true, optional = true }
 # `Complex64`: the response and poles of a near-field filter, and the 2 by 2 complex matrices the
 # crosstalk design inverts at each bin.
 num-complex.workspace = true
-# `asin`, which `Real` lacks, and `cosh` and `sinh` of the dominance boost; the other math of the designs is `Real`'s. Pure Rust, so a result does not
-# depend on the platform's C math library.
-libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.

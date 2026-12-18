@@ -84,7 +84,7 @@ pub(crate) fn direction_of(v: [f64; 3]) -> Direction {
 
 /// The elevation whose sine is `z`, which a rounding past 1 is clamped to.
 pub(crate) fn elevation_of(z: f64) -> Elevation {
-    Elevation::clamped(libm::asin(z.clamp(-1.0, 1.0)).to_degrees())
+    Elevation::clamped(Real::asin(z.clamp(-1.0, 1.0)).to_degrees())
 }
 
 pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

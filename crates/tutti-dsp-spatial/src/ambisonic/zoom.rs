@@ -2,7 +2,7 @@
 //! first-order channels.
 
 use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, BlockMismatch, Float};
-use tutti_units::{Db, Direction, Latency, Samples, Tail, Unit};
+use tutti_units::{Db, Direction, Latency, Real, Samples, Tail, Unit};
 
 use super::glide::Glide;
 use super::harmonics::sn3d;
@@ -148,7 +148,7 @@ fn axis(direction: Direction) -> Result<[f64; 3], NonFiniteAngle> {
 /// The boost of rapidity `p` along `u` as a matrix over `w y z x`, for directional channels
 /// `directional` times SN3D: `M = D B D⁻¹` for the SN3D boost `B` and `D = diag(1, k, k, k)`.
 fn boost(directional: f64, p: f64, u: [f64; 3]) -> [f64; CHANNELS * CHANNELS] {
-    let (cosh, sinh) = (libm::cosh(p), libm::sinh(p));
+    let (cosh, sinh) = (Real::cosh(p), Real::sinh(p));
     let mut m = [0.0; CHANNELS * CHANNELS];
     m[0] = cosh;
     for i in 0..3 {

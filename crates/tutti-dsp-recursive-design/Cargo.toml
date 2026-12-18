@@ -40,8 +40,8 @@ tutti-dsp-section.workspace = true
 tutti-dsp-lti.workspace = true
 # `Complex64`, the value of a frequency response: it is in the public signature of `Lti`.
 num-complex.workspace = true
-# The hyperbolic functions, `asin` and `ldexp` the analog prototypes need and `Real` lacks, the
-# same on every platform (the other functions go through `Real`).
+# `asinh` and `ldexp`, which the analog prototypes need and `Real` lacks, the same on every
+# platform (the other functions go through `Real`).
 libm.workspace = true
 # The `Error` derive of `CrossoverError`, with core's `Error`.
 thiserror.workspace = true

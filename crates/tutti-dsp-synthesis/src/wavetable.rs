@@ -264,7 +264,7 @@ impl<F: Real> WavetableStep<F> {
         // `log2(f / f_0) + 1`, with `f_j = fs 2^(j + 1) / n`: level `m` is the least with
         // `f <= f_m`, and `log2(f / f_{m-1}) = log2 r - m`.
         let (level, level_weight) = if cycles.get() > 0.0 {
-            let r = libm::log2(cycles.get() * n);
+            let r = Real::log2(cycles.get() * n);
             let m = Real::ceil(r - 1.0).max(0.0) as usize;
             if m >= top {
                 (top, 0.0)

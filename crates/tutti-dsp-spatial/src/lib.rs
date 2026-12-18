@@ -60,7 +60,7 @@
 //! Without the feature the crate is `no_std` and uses `alloc`. The crate has no `unsafe`, builds for
 //! `wasm32-unknown-unknown`, and depends on `tutti-units`, `tutti-buffers`, `tutti-dsp-delay-line`,
 //! `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-window`, `tutti-dsp-recursive-design`,
-//! `tutti-dsp-lti`, `num-complex`, `libm` and `thiserror`; the feature adds `tutti-dsp-fir` and `realfft`.
+//! `tutti-dsp-lti`, `num-complex` and `thiserror`; the feature adds `tutti-dsp-fir` and `realfft`.
 //!
 //! # Features
 //!

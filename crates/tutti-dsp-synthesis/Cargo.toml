@@ -53,15 +53,14 @@ tutti-dsp-interpolation.workspace = true
 tutti-dsp-fir.workspace = true
 # The real-input FFT that cuts a frame's spectrum at each level of a table.
 realfft = { workspace = true, optional = true }
-# `exp`, `log` and `log2` of the envelope and the level of a table, pure Rust so a result does not depend
-# on the platform's C math library.
-libm.workspace = true
 # The `Error` derive of the error types.
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `sincos` of the wavetable oracle, which `Real` lacks.
+libm.workspace = true
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # The sine, the noise and the transform the tests share.

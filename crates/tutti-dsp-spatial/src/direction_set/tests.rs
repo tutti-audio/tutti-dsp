@@ -16,7 +16,7 @@ fn spiral(n: usize) -> Vec<Direction> {
             let azimuth = (k as f64 * golden).to_degrees();
             at(
                 (azimuth + 180.0).rem_euclid(360.0) - 180.0,
-                libm::asin(z).to_degrees(),
+                Real::asin(z).to_degrees(),
             )
         })
         .collect()
@@ -48,7 +48,7 @@ fn probes(n: usize) -> Vec<Direction> {
     (0..n)
         .map(|_| {
             let z = 2.0 * next() - 1.0;
-            at(360.0 * next() - 180.0, libm::asin(z).to_degrees())
+            at(360.0 * next() - 180.0, Real::asin(z).to_degrees())
         })
         .collect()
 }
@@ -85,7 +85,7 @@ fn assert_tiles(set: &DirectionSet, probes: &[Direction]) {
 /// ring as many pairs as speakers, and a stereo pair one.
 #[test]
 fn the_bases_are_the_facets_of_the_hull() {
-    let elevation = libm::asin(1.0 / 3.0f64.sqrt()).to_degrees();
+    let elevation = Real::asin(1.0 / 3.0f64.sqrt()).to_degrees();
     let cube: Vec<Direction> = [45.0, 135.0, -135.0, -45.0]
         .iter()
         .flat_map(|&a| [at(a, elevation), at(a, -elevation)])

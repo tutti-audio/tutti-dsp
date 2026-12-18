@@ -253,7 +253,7 @@ impl NearFieldFilter {
     #[must_use]
     pub fn response(&self, frequency: Hz) -> Complex64 {
         let omega = 2.0 * core::f64::consts::PI * frequency.get() / self.rate.get();
-        let zinv = Complex64::new(libm::cos(omega), -libm::sin(omega));
+        let zinv = Complex64::new(Real::cos(omega), -Real::sin(omega));
         self.sections[..self.len]
             .iter()
             .fold(Complex64::new(1.0, 0.0), |h, section| {
@@ -311,7 +311,7 @@ impl NearFieldFilter {
     /// The largest modulus of a pole.
     fn pole_radius(&self) -> f64 {
         self.poles()
-            .map(|p| libm::hypot(p.re, p.im))
+            .map(|p| Real::hypot(p.re, p.im))
             .fold(0.0, f64::max)
     }
 }

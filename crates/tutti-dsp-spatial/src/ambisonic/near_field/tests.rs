@@ -28,7 +28,7 @@ fn filter(degree: u8, source: f64, speaker: f64) -> NearFieldFilter {
 }
 
 fn magnitude(z: Complex64) -> f64 {
-    libm::hypot(z.re, z.im)
+    Real::hypot(z.re, z.im)
 }
 
 /// `x |h_m(x)|`, the modulus of the spherical Hankel function of order `m` times its argument, by the
@@ -37,7 +37,7 @@ fn magnitude(z: Complex64) -> f64 {
 /// 10.49.5: `j_0 = sin x / x`, `j_1 = sin x / x^2 - cos x / x`, `y_0 = -cos x / x`,
 /// `y_1 = -cos x / x^2 - sin x / x`): `|h|^2 = j^2 + y^2`.
 fn hankel_scaled(m: usize, x: f64) -> f64 {
-    let (sin, cos) = (libm::sin(x), libm::cos(x));
+    let (sin, cos) = (Real::sin(x), Real::cos(x));
     let mut j = [sin / x, sin / (x * x) - cos / x];
     let mut y = [-cos / x, -cos / (x * x) - sin / x];
     for n in 1..m {
@@ -45,7 +45,7 @@ fn hankel_scaled(m: usize, x: f64) -> f64 {
         j = [j[1], k * j[1] - j[0]];
         y = [y[1], k * y[1] - y[0]];
     }
-    x * libm::hypot(j[m.min(1)], y[m.min(1)])
+    x * Real::hypot(j[m.min(1)], y[m.min(1)])
 }
 
 /// The ratio of the near field of a source at `r` to the one at `R`, `|F_m| (r) / |F_m| (R)`, at `omega`.
@@ -58,9 +58,9 @@ fn the_hankel_oracle_is_the_closed_form_of_the_first_orders() {
     // `x |h_1(x)| = sqrt(1 + 1 / x^2)` and `x |h_2(x)| = sqrt(1 + 3 / x^2 + 9 / x^4)`.
     for x in [0.3, 1.0, 4.0, 25.0] {
         assert!((hankel_scaled(0, x) - 1.0).abs() < 1e-12);
-        let one = libm::sqrt(1.0 + 1.0 / (x * x));
+        let one = Real::sqrt(1.0 + 1.0 / (x * x));
         assert!((hankel_scaled(1, x) - one).abs() < 1e-12 * one);
-        let two = libm::sqrt(1.0 + 3.0 / (x * x) + 9.0 / (x * x * x * x));
+        let two = Real::sqrt(1.0 + 3.0 / (x * x) + 9.0 / (x * x * x * x));
         assert!((hankel_scaled(2, x) - two).abs() < 1e-12 * two);
     }
 }
@@ -153,7 +153,7 @@ fn the_digital_response_is_the_analog_one_at_the_warped_frequency() {
             let f = filter(m, r, big_r);
             let analog = f.analog();
             for hz in [1.0, 30.0, 300.0, 3_000.0, 12_000.0, 20_000.0] {
-                let warped = 2.0 * RATE.get() * libm::tan(PI * hz / RATE.get());
+                let warped = 2.0 * RATE.get() * Real::tan(PI * hz / RATE.get());
                 let want = analog.response(warped);
                 let got = f.response(Hz::new(hz));
                 assert!(
@@ -258,8 +258,8 @@ fn at_low_frequency_the_gain_grows_as_c_over_omega_r_to_the_degree() {
                 "m {m}, {hz} Hz: {got} against {want}"
             );
             if let Some(lower) = previous {
-                let octave_db = 20.0 * libm::log10(lower / got);
-                let want_db = 20.0 * libm::log10(2.0) * f64::from(m);
+                let octave_db = 20.0 * Real::log10(lower / got);
+                let want_db = 20.0 * Real::log10(2.0) * f64::from(m);
                 assert!(
                     (octave_db - want_db).abs() < 0.25,
                     "m {m}, {hz} Hz: {octave_db} dB an octave against {want_db}"
