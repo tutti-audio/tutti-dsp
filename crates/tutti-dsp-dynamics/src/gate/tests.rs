@@ -104,12 +104,12 @@ fn the_gate_stays_open_for_the_hold_then_closes() {
     );
 }
 
-/// A finite ratio is an expander: a key `u` dB under the threshold has the gain `-(ratio - 1) u`
+/// A ratio is an expander: a key `u` dB under the threshold has the gain `-(ratio - 1) u`
 /// dB, floored at the range, with instant times.
 #[test]
 fn a_finite_ratio_expands_down_to_the_range() {
     let mut g = gate::<f64>(&GateControls {
-        ratio: CompressionRatio::new(3.0),
+        ratio: Some(CompressionRatio::new(3.0)),
         ..hard(-30.0, -24.0)
     });
     for under in [1.0, 4.0, 8.0, 12.0, 30.0] {
@@ -222,7 +222,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         let controls = GateControls {
             times: times(0.002, 0.01),
             hold: Seconds::new(0.004),
-            ratio: CompressionRatio::new(2.5),
+            ratio: Some(CompressionRatio::new(2.5)),
             key_filter: KeyFilter::high_pass(Hz::new(300.0)),
             ..hard(-18.0, -30.0)
         };
@@ -315,7 +315,7 @@ fn what_cannot_run_is_refused() {
             ..GateControls::default()
         },
         GateControls {
-            ratio: CompressionRatio::new(0.5),
+            ratio: Some(CompressionRatio::new(0.5)),
             ..GateControls::default()
         },
         GateControls {
@@ -384,4 +384,33 @@ fn a_hold_of_half_a_frame_more_rounds_down() {
         let want = if (5..=15).contains(&i) { 1.0 } else { closed };
         assert!((y - want).abs() < 1e-12, "frame {i}: {y} against {want}");
     }
+}
+
+/// A ratio of `None` has no limit, as the infinity it replaces: the gate closes fully, to the range,
+/// at a key that is 0.01 dB under the threshold, where a ratio of 3 has hardly moved from open; and
+/// a ratio of infinity is no ratio and is refused, leaving the gate as it was.
+#[test]
+fn a_ratio_of_none_closes_fully_under_the_threshold() {
+    let controls = hard(-30.0, -24.0);
+    assert_eq!(controls.ratio, None);
+    let mut full = gate::<f64>(&controls);
+    let mut expander = gate::<f64>(&GateControls {
+        ratio: Some(CompressionRatio::new(3.0)),
+        ..controls
+    });
+    let key = vec![amp(-30.01); 8];
+    assert!((db(gains(&mut full, 1.0, &key)[7]) - -24.0).abs() < 1e-9);
+    assert!(db(gains(&mut expander, 1.0, &key)[7]) > -0.1);
+    let before = full.clone();
+    assert!(matches!(
+        full.retarget(&GateControls {
+            ratio: Some(CompressionRatio::new(f64::INFINITY)),
+            ..controls
+        }),
+        Err(ControlsError::NotFinite {
+            control: "ratio",
+            ..
+        })
+    ));
+    assert_eq!(full.design, before.design);
 }

@@ -127,7 +127,7 @@ struct Design<F, C> {
 ///
 /// let rate = SampleRate::HZ_48000;
 /// let curve =
-///     CompressorCurve::new(Db::new(-20.0), CompressionRatio::new(4.0), Db::new(0.0)).unwrap();
+///     CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0)), Db::new(0.0)).unwrap();
 /// let mut compressor = Dynamics::<f32, _>::new(
 ///     ChannelCount::MONO,
 ///     rate,

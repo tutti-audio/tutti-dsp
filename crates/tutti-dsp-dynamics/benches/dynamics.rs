@@ -33,8 +33,12 @@ fn processors(c: &mut Criterion) {
         .collect();
     let mut output = vec![0.0f32; 2 * FRAMES];
 
-    let curve =
-        CompressorCurve::new(Db::new(-24.0), CompressionRatio::new(4.0), Db::new(0.0)).unwrap();
+    let curve = CompressorCurve::new(
+        Db::new(-24.0),
+        Some(CompressionRatio::new(4.0)),
+        Db::new(0.0),
+    )
+    .unwrap();
     let mut compressor =
         Dynamics::<f32, _>::new(ChannelCount::STEREO, RATE, Samples::new(240), curve);
     group.bench_function("compressor", |b| {
@@ -94,7 +98,7 @@ fn processors(c: &mut Criterion) {
     let mut eq = DynamicEq::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(16)).unwrap();
     eq.retarget(&DynamicEqControls {
         threshold: Db::new(-30.0),
-        ratio: CompressionRatio::new(4.0),
+        ratio: Some(CompressionRatio::new(4.0)),
         ..DynamicEqControls::default()
     })
     .unwrap();

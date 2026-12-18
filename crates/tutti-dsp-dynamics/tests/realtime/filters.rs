@@ -31,7 +31,7 @@ fn a_dynamic_eq_runs_without_allocating() {
                     DynamicMode::Upward
                 },
                 threshold: Db::new(-40.0 + f64::from(round % 10)),
-                ratio: CompressionRatio::new(2.0 + f64::from(round % 3)),
+                ratio: Some(CompressionRatio::new(2.0 + f64::from(round % 3))),
                 ..DynamicEqControls::default()
             };
             let _ = eq.tail_at(&controls);
@@ -97,7 +97,7 @@ fn a_multiband_runs_without_allocating() {
                 compressor: DynamicsControls::new(
                     CompressorCurve::new(
                         Db::new(-30.0 + f64::from(round % 9)),
-                        CompressionRatio::new(3.0),
+                        Some(CompressionRatio::new(3.0)),
                         Db::new(0.0),
                     )
                     .unwrap(),

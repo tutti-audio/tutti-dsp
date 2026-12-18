@@ -119,15 +119,15 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
 /// use tutti_units::{CompressionRatio, Db};
 ///
 /// // 4:1 over -20 dB, a hard knee: 12 dB over the threshold comes out 3 dB over it.
-/// let curve = CompressorCurve::new(Db::new(-20.0), CompressionRatio::new(4.0), Db::new(0.0)).unwrap();
+/// let curve = CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0)), Db::new(0.0)).unwrap();
 /// assert_eq!(curve.output(Db::new(-8.0)), Db::new(-17.0));
 /// assert_eq!(curve.reduction(Db::new(-8.0)), Db::new(9.0));
 /// assert_eq!(curve.output(Db::new(-30.0)), Db::new(-30.0));
 /// ```
 ///
-/// With the `serde` feature a curve saves as its threshold, ratio and knee (an infinite ratio as
+/// With the `serde` feature a curve saves as its threshold, ratio and knee (a ratio of `None` as
 /// `null`) and is read back through [`new`](Self::new), which refuses a threshold that is not
-/// finite, a ratio under 1 or NaN, and a knee outside 0 to 400 dB.
+/// finite, a ratio under 1, NaN or infinite, and a knee outside 0 to 400 dB.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -136,20 +136,25 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
 )]
 pub struct CompressorCurve {
     threshold: Db,
-    ratio: CompressionRatio,
+    ratio: Option<CompressionRatio>,
     knee: Db,
 }
 
 impl CompressorCurve {
     /// The curve over `threshold` at `ratio`, with a soft knee `knee` wide centred on the
-    /// threshold (0 dB is a hard knee).
+    /// threshold (0 dB is a hard knee). A `ratio` of `None` has no limit: every dB over the
+    /// threshold is cut, so the output stays at the threshold (a limiter's).
     ///
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold or a knee that is not finite or a ratio that is
-    /// NaN (an infinite ratio is a limiter's) and [`ControlsError::OutOfRange`] for a ratio under 1
-    /// (a compressor does not expand) or a knee outside 0 to 400 dB.
-    pub fn new(threshold: Db, ratio: CompressionRatio, knee: Db) -> Result<Self, ControlsError> {
+    /// NaN or infinite (`None` is the limiter's) and [`ControlsError::OutOfRange`] for a ratio under
+    /// 1 (a compressor does not expand) or a knee outside 0 to 400 dB.
+    pub fn new(
+        threshold: Db,
+        ratio: Option<CompressionRatio>,
+        knee: Db,
+    ) -> Result<Self, ControlsError> {
         finite("threshold", threshold.get())?;
         Self::check_ratio(ratio)?;
         within(
@@ -166,8 +171,17 @@ impl CompressorCurve {
         })
     }
 
-    pub(crate) fn check_ratio(ratio: CompressionRatio) -> Result<(), ControlsError> {
+    pub(crate) fn check_ratio(ratio: Option<CompressionRatio>) -> Result<(), ControlsError> {
+        let Some(ratio) = ratio else {
+            return Ok(());
+        };
         let r = ratio.get();
+        if !r.is_nan() && r.is_infinite() {
+            return Err(ControlsError::NotFinite {
+                control: "ratio",
+                value: r,
+            });
+        }
         if r.is_nan() {
             return Err(ControlsError::NotFinite {
                 control: "ratio",
@@ -191,7 +205,7 @@ impl CompressorCurve {
         Db::new(gain_reduction(
             input.get(),
             self.threshold.get(),
-            self.ratio.get(),
+            ratio_in(self.ratio),
             self.knee.get(),
         ))
     }
@@ -208,7 +222,7 @@ impl Default for CompressorCurve {
     fn default() -> Self {
         Self {
             threshold: Db::UNITY,
-            ratio: CompressionRatio::UNITY,
+            ratio: Some(CompressionRatio::UNITY),
             knee: Db::UNITY,
         }
     }
@@ -225,7 +239,7 @@ impl GainCurve for CompressorCurve {
         -gain_reduction(
             level,
             threshold,
-            F::from_unit(self.ratio),
+            ratio_in(self.ratio),
             F::from_unit(self.knee),
         )
     }
@@ -261,7 +275,7 @@ impl GainCurve for CompressorCurve {
 /// // out 10 dB under it, and one 60 dB under it is lifted by the range and no more.
 /// let curve = UpwardCompressorCurve::new(
 ///     Db::new(-40.0),
-///     CompressionRatio::new(2.0),
+///     Some(CompressionRatio::new(2.0)),
 ///     Db::new(0.0),
 ///     Db::new(12.0),
 /// )
@@ -272,7 +286,7 @@ impl GainCurve for CompressorCurve {
 /// assert_eq!(curve.output(Db::new(-20.0)), Db::new(-20.0));
 /// ```
 ///
-/// With the `serde` feature a curve saves as its threshold, ratio, knee and range (an infinite ratio
+/// With the `serde` feature a curve saves as its threshold, ratio, knee and range (a ratio of `None`
 /// as `null`) and is read back through [`new`](Self::new), which refuses what the curve's checks
 /// refuse.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -283,24 +297,25 @@ impl GainCurve for CompressorCurve {
 )]
 pub struct UpwardCompressorCurve {
     threshold: Db,
-    ratio: CompressionRatio,
+    ratio: Option<CompressionRatio>,
     knee: Db,
     range: Db,
 }
 
 impl UpwardCompressorCurve {
     /// The curve under `threshold` at `ratio`, with a soft knee `knee` wide centred on the
-    /// threshold (0 dB is a hard knee), lifting by at most `range`.
+    /// threshold (0 dB is a hard knee), lifting by at most `range`. A `ratio` of `None` has no
+    /// limit: every level under the threshold is lifted to it, up to the range.
     ///
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite or a ratio
-    /// that is NaN (an infinite ratio lifts every level under the threshold to it) and
+    /// that is NaN or infinite (`None` lifts every level under the threshold to it) and
     /// [`ControlsError::OutOfRange`] for a ratio under 1, a knee outside 0 to 400 dB or a range
     /// outside 0 to 400 dB.
     pub fn new(
         threshold: Db,
-        ratio: CompressionRatio,
+        ratio: Option<CompressionRatio>,
         knee: Db,
         range: Db,
     ) -> Result<Self, ControlsError> {
@@ -347,7 +362,7 @@ impl GainCurve for UpwardCompressorCurve {
         upward_gain_lift(
             level,
             threshold,
-            F::from_unit(self.ratio),
+            ratio_in(self.ratio),
             F::from_unit(self.knee),
         )
         .min(F::from_unit(self.range))
@@ -418,7 +433,7 @@ impl UpwardExpanderCurve {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold, a ratio, a knee or a range that is not finite
-    /// (an infinite ratio would lift without bound) and [`ControlsError::OutOfRange`] for a ratio
+    /// (a ratio with no limit would lift without bound, so the ratio is not an `Option`) and [`ControlsError::OutOfRange`] for a ratio
     /// under 1, a knee outside 0 to 400 dB or a range outside 0 to 400 dB.
     pub fn new(
         threshold: Db,
@@ -426,8 +441,8 @@ impl UpwardExpanderCurve {
         knee: Db,
         range: Db,
     ) -> Result<Self, ControlsError> {
-        CompressorCurve::new(threshold, ratio, knee)?;
-        finite("ratio", ratio.get())?;
+        // A ratio with no limit would lift without bound, so only a ratio is taken.
+        CompressorCurve::new(threshold, Some(ratio), knee)?;
         check_range(range)?;
         Ok(Self {
             threshold,
@@ -611,14 +626,22 @@ impl<F: Float> FloatCurve<F> {
     }
 }
 
+/// The ratio of a curve in the float `F`: a ratio of `None` is infinity, whose slope `1 - 1/R` is
+/// exactly 1, the hard limit. A ratio the curve took is finite or `None`, so this is the one place
+/// an infinity is a number.
+#[inline]
+pub(crate) fn ratio_in<F: Float>(ratio: Option<CompressionRatio>) -> F {
+    ratio.map_or(F::INFINITY, F::from_unit)
+}
+
 /// The saved form of [`CompressorCurve`]: the arguments of [`CompressorCurve::new`].
 #[cfg(feature = "serde")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename = "CompressorCurve")]
 struct CompressorCurveForm {
     threshold: Db,
-    #[serde(with = "crate::unbounded")]
-    ratio: CompressionRatio,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    ratio: Option<CompressionRatio>,
     knee: Db,
 }
 
@@ -649,8 +672,8 @@ impl TryFrom<CompressorCurveForm> for CompressorCurve {
 #[serde(rename = "UpwardCurve")]
 struct UpwardCurveForm {
     threshold: Db,
-    #[serde(with = "crate::unbounded")]
-    ratio: CompressionRatio,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    ratio: Option<CompressionRatio>,
     knee: Db,
     range: Db,
 }
@@ -672,7 +695,7 @@ impl From<UpwardExpanderCurve> for UpwardCurveForm {
     fn from(curve: UpwardExpanderCurve) -> Self {
         Self {
             threshold: curve.threshold,
-            ratio: curve.ratio,
+            ratio: Some(curve.ratio),
             knee: curve.knee,
             range: curve.range,
         }
@@ -694,7 +717,6 @@ impl TryFrom<UpwardCurveForm> for UpwardCompressorCurve {
 #[serde(rename = "UpwardExpanderCurve")]
 struct UpwardExpanderCurveForm {
     threshold: Db,
-    #[serde(with = "crate::unbounded")]
     ratio: CompressionRatio,
     knee: Db,
     range: Db,

@@ -1,12 +1,13 @@
 use super::*;
 
+/// The ratio of an oracle's table row: the row's ratio of infinity is the curve with no limit,
+/// `None`.
+fn limit(ratio: f64) -> Option<CompressionRatio> {
+    ratio.is_finite().then(|| CompressionRatio::new(ratio))
+}
+
 fn compressor(threshold: f64, ratio: f64, knee: f64) -> CompressorCurve {
-    CompressorCurve::new(
-        Db::new(threshold),
-        CompressionRatio::new(ratio),
-        Db::new(knee),
-    )
-    .unwrap()
+    CompressorCurve::new(Db::new(threshold), limit(ratio), Db::new(knee)).unwrap()
 }
 
 /// The output level of a compressor's static curve for the input level `x` (dB), threshold `t`,
@@ -32,7 +33,7 @@ fn knee_curve(x: f64, t: f64, r: f64, w: f64) -> f64 {
 }
 
 /// The output level of the curve is the defined piecewise function at every input level, for hard
-/// and soft knees and ratios from 1.5 to infinity.
+/// and soft knees and ratios from 1.5 to no limit (`None`).
 #[test]
 fn the_output_level_is_the_static_curve() {
     for (t, r, w) in [
@@ -92,7 +93,7 @@ fn the_reduction_rises_continuously_with_the_level() {
     }
 }
 
-/// A ratio of 1 compresses nothing, a knee of 0 is hard, and an infinite ratio is a limiter: the
+/// A ratio of 1 compresses nothing, a knee of 0 is hard, and a ratio of `None` is a limiter: the
 /// output stops at the threshold.
 #[test]
 fn the_edges_of_the_ratio_and_the_knee() {
@@ -106,7 +107,7 @@ fn the_edges_of_the_ratio_and_the_knee() {
 #[test]
 fn a_curve_refuses_a_ratio_under_one_a_wide_knee_and_what_is_not_a_number() {
     let make = |t: f64, r: f64, w: f64| {
-        CompressorCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w))
+        CompressorCurve::new(Db::new(t), Some(CompressionRatio::new(r)), Db::new(w))
     };
     assert!(matches!(
         make(-20.0, 0.5, 0.0),
@@ -138,6 +139,14 @@ fn a_curve_refuses_a_ratio_under_one_a_wide_knee_and_what_is_not_a_number() {
     ));
     assert!(matches!(
         make(-20.0, f64::NAN, 0.0),
+        Err(ControlsError::NotFinite {
+            control: "ratio",
+            ..
+        })
+    ));
+    // No limit is `None`; a ratio of infinity is refused.
+    assert!(matches!(
+        make(-20.0, f64::INFINITY, 0.0),
         Err(ControlsError::NotFinite {
             control: "ratio",
             ..
@@ -228,13 +237,7 @@ fn the_clamped_figures_keep_the_gain_finite_and_under_the_ceiling() {
 const WIDEST: Db = Db::new(400.0);
 
 fn upward_compressor(threshold: f64, ratio: f64, knee: f64) -> UpwardCompressorCurve {
-    UpwardCompressorCurve::new(
-        Db::new(threshold),
-        CompressionRatio::new(ratio),
-        Db::new(knee),
-        WIDEST,
-    )
-    .unwrap()
+    UpwardCompressorCurve::new(Db::new(threshold), limit(ratio), Db::new(knee), WIDEST).unwrap()
 }
 
 fn upward_expander(threshold: f64, ratio: f64, knee: f64) -> UpwardExpanderCurve {
@@ -301,7 +304,7 @@ fn the_upward_compressor_has_the_values_worked_by_hand() {
     assert!((soft.lift(Db::new(-40.0)).get() - 0.625).abs() < 1e-12);
     assert!((soft.lift(Db::new(-45.0)).get() - 2.5).abs() < 1e-12);
     assert_eq!(soft.lift(Db::new(-35.0)), Db::new(0.0));
-    // An infinite ratio lifts every level under the threshold to it.
+    // A ratio of `None` lifts every level under the threshold to it.
     let wall = upward_compressor(-40.0, f64::INFINITY, 0.0);
     assert_eq!(wall.output(Db::new(-90.0)), Db::new(-40.0));
 }
@@ -412,18 +415,30 @@ fn a_unit_ratio_lifts_nothing_and_a_level_that_is_not_finite_is_left_alone() {
 }
 
 /// The controls of the curves are refused by name where they cannot make one: a ratio under 1, a
-/// knee outside 0 to 400 dB, what is not a number, and for the expander an infinite ratio.
+/// knee outside 0 to 400 dB, what is not a number, a ratio of infinity (`None` is no limit), and for the expander a ratio of none.
 #[test]
 fn the_upward_curves_refuse_what_cannot_make_a_curve() {
     let comp = |t: f64, r: f64, w: f64| {
-        UpwardCompressorCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w), WIDEST)
-            .map(|_| ())
+        UpwardCompressorCurve::new(
+            Db::new(t),
+            Some(CompressionRatio::new(r)),
+            Db::new(w),
+            WIDEST,
+        )
+        .map(|_| ())
     };
     let exp = |t: f64, r: f64, w: f64| {
         UpwardExpanderCurve::new(Db::new(t), CompressionRatio::new(r), Db::new(w), WIDEST)
             .map(|_| ())
     };
-    assert!(comp(-20.0, f64::INFINITY, 0.0).is_ok());
+    assert!(UpwardCompressorCurve::new(Db::new(-20.0), None, Db::new(0.0), WIDEST).is_ok());
+    assert!(matches!(
+        comp(-20.0, f64::INFINITY, 0.0),
+        Err(ControlsError::NotFinite {
+            control: "ratio",
+            ..
+        })
+    ));
     assert!(matches!(
         exp(-20.0, f64::INFINITY, 0.0),
         Err(ControlsError::NotFinite {
@@ -473,7 +488,7 @@ fn the_range_caps_the_lift_of_an_upward_curve() {
         (
             UpwardCompressorCurve::new(
                 Db::new(-40.0),
-                CompressionRatio::new(4.0),
+                Some(CompressionRatio::new(4.0)),
                 Db::new(0.0),
                 Db::new(range),
             )
@@ -513,7 +528,7 @@ fn the_range_caps_the_lift_of_an_upward_curve() {
     assert_eq!(none.lift(Db::new(-90.0)), Db::new(0.0));
     let soft = UpwardCompressorCurve::new(
         Db::new(-40.0),
-        CompressionRatio::new(100.0),
+        Some(CompressionRatio::new(100.0)),
         Db::new(40.0),
         Db::new(1.0),
     )
@@ -528,7 +543,7 @@ fn the_upward_curves_refuse_a_range_that_cannot_cap() {
         let range = Db::new(bad);
         let comp = UpwardCompressorCurve::new(
             Db::new(-20.0),
-            CompressionRatio::new(2.0),
+            Some(CompressionRatio::new(2.0)),
             Db::new(0.0),
             range,
         );
@@ -555,7 +570,7 @@ fn the_upward_curves_refuse_a_range_that_cannot_cap() {
         let range = Db::new(bad);
         let comp = UpwardCompressorCurve::new(
             Db::new(-20.0),
-            CompressionRatio::new(2.0),
+            Some(CompressionRatio::new(2.0)),
             Db::new(0.0),
             range,
         );

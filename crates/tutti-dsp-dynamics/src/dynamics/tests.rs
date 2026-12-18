@@ -18,7 +18,7 @@ type Controls = DynamicsControls<CompressorCurve>;
 fn curve(threshold: f64, ratio: f64, knee: f64) -> CompressorCurve {
     CompressorCurve::new(
         Db::new(threshold),
-        CompressionRatio::new(ratio),
+        Some(CompressionRatio::new(ratio)),
         Db::new(knee),
     )
     .unwrap()
@@ -376,7 +376,7 @@ fn controls_that_cannot_run_are_refused_and_leave_the_compressor_as_it_was() {
         assert!(
             CompressorCurve::new(
                 Db::new(threshold),
-                CompressionRatio::new(ratio),
+                Some(CompressionRatio::new(ratio)),
                 Db::new(0.0)
             )
             .is_err()
@@ -436,7 +436,7 @@ fn a_repeated_or_nan_makeup_leaves_the_ramp_alone() {
 fn upward_compressor(threshold: f64, ratio: f64, range: f64) -> UpwardCompressorCurve {
     UpwardCompressorCurve::new(
         Db::new(threshold),
-        CompressionRatio::new(ratio),
+        Some(CompressionRatio::new(ratio)),
         Db::new(0.0),
         Db::new(range),
     )
@@ -517,7 +517,7 @@ fn an_upward_compressor_lifts_a_steady_tone_by_the_curves_amount() {
     }
     let soft = UpwardCompressorCurve::new(
         Db::new(-40.0),
-        CompressionRatio::new(4.0),
+        Some(CompressionRatio::new(4.0)),
         Db::new(6.0),
         Db::new(60.0),
     )

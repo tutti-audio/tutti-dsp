@@ -12,7 +12,7 @@ fn controls(mode: DynamicMode, threshold: f64, ratio: f64) -> DynamicEqControls 
         q: Q::new(2.0).unwrap(),
         mode,
         threshold: Db::new(threshold),
-        ratio: CompressionRatio::new(ratio),
+        ratio: Some(CompressionRatio::new(ratio)),
         times: Ballistics::new(Seconds::new(0.005), Seconds::new(0.005)).unwrap(),
         range: Db::new(12.0),
         ..DynamicEqControls::default()
@@ -233,7 +233,7 @@ fn what_cannot_run_is_refused() {
             ..DynamicEqControls::default()
         },
         DynamicEqControls {
-            ratio: CompressionRatio::new(0.5),
+            ratio: Some(CompressionRatio::new(0.5)),
             ..DynamicEqControls::default()
         },
         DynamicEqControls {
@@ -313,13 +313,13 @@ fn probe_f64() -> DynamicEq<f64> {
 /// The detector's mean square is smoothed over eight periods of the centre: a sine at the centre
 /// that starts at frame 0 reads `A sqrt(1 - e^(-t / tau))` after `t`, `tau` eight periods, so after
 /// one `tau` (384 frames at 1 kHz and 48 kHz) the level is 1.99 dB under the sine's. A window of
-/// four periods reads 0.63 dB under there. With an infinite ratio, a floor of -100 dB and a range of
+/// four periods reads 0.63 dB under there. With a ratio of `None`, a floor of -100 dB and a range of
 /// 100 dB the band's gain is minus the level over the floor, instantly.
 #[test]
 fn the_detector_averages_over_eight_periods_of_the_centre() {
     let mut e = eq::<f64>(&DynamicEqControls {
         threshold: Db::new(-100.0),
-        ratio: CompressionRatio::new(f64::INFINITY),
+        ratio: None,
         times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
         range: Db::new(100.0),
         ..controls(DynamicMode::Downward, -100.0, 4.0)
@@ -333,4 +333,44 @@ fn the_detector_averages_over_eight_periods_of_the_centre() {
     let level = -e.gain().get() - 100.0;
     let want = -20.0 + 10.0 * (1.0 - (-1.0f64).exp()).log10();
     assert!((level - want).abs() < 0.35, "{level} dB against {want} dB");
+}
+
+/// A ratio of `None` has no limit, as the infinity it replaces: the band cuts the whole excess of
+/// its level over the threshold (slope 1, a tone 2 dB over is cut 2 dB), where a ratio of 4 cuts
+/// 3/4 of it; and a ratio of infinity is refused.
+#[test]
+fn a_ratio_of_none_cuts_the_whole_excess() {
+    let none = DynamicEqControls {
+        ratio: None,
+        times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
+        ..controls(DynamicMode::Downward, -20.0, 4.0)
+    };
+    let tone = |c: &DynamicEqControls| {
+        let mut e = eq::<f64>(c);
+        let a = amp(-18.0);
+        let input: Vec<f64> = sine(4_800, Hz::new(1_000.0), RATE)
+            .iter()
+            .map(|&x| a * x)
+            .collect();
+        run(&mut e, &input);
+        e.gain().get()
+    };
+    let cut = tone(&none);
+    assert!((cut - -2.0).abs() < 0.02, "{cut}");
+    let four = DynamicEqControls {
+        ratio: Some(CompressionRatio::new(4.0)),
+        ..none
+    };
+    assert!((tone(&four) - 0.75 * cut).abs() < 1e-6, "{}", tone(&four));
+    let mut e = eq::<f64>(&none);
+    assert!(matches!(
+        e.retarget(&DynamicEqControls {
+            ratio: Some(CompressionRatio::new(f64::INFINITY)),
+            ..none
+        }),
+        Err(ControlsError::NotFinite {
+            control: "ratio",
+            ..
+        })
+    ));
 }

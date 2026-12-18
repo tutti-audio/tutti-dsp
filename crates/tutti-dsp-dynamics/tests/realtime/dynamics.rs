@@ -48,7 +48,7 @@ fn a_compressor_runs_without_allocating() {
                     ..DynamicsControls::new(
                         CompressorCurve::new(
                             Db::new(-30.0 + f64::from(round % 7)),
-                            CompressionRatio::new(2.0 + f64::from(round % 5)),
+                            Some(CompressionRatio::new(2.0 + f64::from(round % 5))),
                             Db::new(0.0),
                         )
                         .unwrap(),
@@ -94,7 +94,7 @@ fn a_gate_runs_without_allocating() {
                 threshold: Db::new(-20.0 - f64::from(round % 9)),
                 range: Db::new(-f64::from(round % 40)),
                 hold: Seconds::new(0.001 * f64::from(round % 4)),
-                ratio: CompressionRatio::new(1.0 + f64::from(round % 3)),
+                ratio: Some(CompressionRatio::new(1.0 + f64::from(round % 3))),
                 ..GateControls::default()
             })
             .unwrap();

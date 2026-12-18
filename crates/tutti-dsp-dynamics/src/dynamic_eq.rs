@@ -10,7 +10,7 @@ use tutti_units::{
 
 use crate::Follower;
 use crate::common::{CHUNK, level_db};
-use crate::curve::{CompressorCurve, gain_reduction, upward_gain_lift};
+use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
@@ -55,9 +55,14 @@ pub struct DynamicEqControls {
     pub threshold: Db,
     /// The soft knee's width, 0 to 400 dB.
     pub knee: Db,
-    /// The ratio of the compressor's curve, at least 1.
-    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
-    pub ratio: CompressionRatio,
+    /// The ratio of the compressor's curve, at least 1, or `None` for no limit: the band moves by
+    /// the whole `range` as soon as the level is past the threshold. With the `serde` feature a
+    /// `None` saves as `null`; a missing field is an error, not `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub ratio: Option<CompressionRatio>,
     /// How fast the band's gain moves toward more movement (attack) and less (release).
     pub times: Ballistics,
     /// The most the band moves, from 0 to 100 dB.
@@ -73,7 +78,7 @@ impl Default for DynamicEqControls {
             mode: DynamicMode::Downward,
             threshold: Db::UNITY,
             knee: Db::UNITY,
-            ratio: CompressionRatio::UNITY,
+            ratio: Some(CompressionRatio::UNITY),
             times: Ballistics::new(Seconds::ZERO, Seconds::ZERO)
                 .expect("zero times are finite and not negative"),
             range: Db::new(12.0),
@@ -124,7 +129,7 @@ struct Design<F> {
 /// let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16)).unwrap();
 /// eq.retarget(&DynamicEqControls {
 ///     threshold: Db::new(-20.0),
-///     ratio: CompressionRatio::new(4.0),
+///     ratio: Some(CompressionRatio::new(4.0)),
 ///     ..DynamicEqControls::default()
 /// })
 /// .unwrap();
@@ -253,7 +258,7 @@ impl<F: Float + Lerp> DynamicEq<F> {
     ///
     /// [`ControlsError::Design`] for a centre that is not above 0 Hz and below Nyquist,
     /// [`ControlsError::NotFinite`] for a threshold, knee or range that is not finite or a ratio that
-    /// is NaN, and [`ControlsError::OutOfRange`] for a ratio under 1, a knee outside 0 to 400 dB or a
+    /// is NaN or infinite, and [`ControlsError::OutOfRange`] for a ratio under 1, a knee outside 0 to 400 dB or a
     /// range outside 0 to 100 dB. Nothing changes then.
     pub fn retarget(&mut self, controls: &DynamicEqControls) -> Result<(), ControlsError> {
         // The curve checks the threshold, ratio and knee.
@@ -282,7 +287,7 @@ impl<F: Float + Lerp> DynamicEq<F> {
             q: controls.q,
             threshold: F::from_unit(controls.threshold),
             knee: F::from_unit(controls.knee),
-            ratio: F::from_unit(controls.ratio),
+            ratio: ratio_in(controls.ratio),
             range: F::from_design(range),
             follower: Follower::new(controls.times, self.rate),
             mean: OnePole::from_time_constant(tau, self.rate),

@@ -55,19 +55,23 @@ fn the_range_checked_values_round_trip_and_refuse_a_value_outside_their_range() 
 
 #[test]
 fn the_compressor_curves_round_trip_through_their_constructors() {
-    let compressor = CompressorCurve::new(Db::new(-18.0), ratio(4.0), Db::new(6.0)).unwrap();
+    let compressor = CompressorCurve::new(Db::new(-18.0), Some(ratio(4.0)), Db::new(6.0)).unwrap();
     assert_eq!(round_trip(&compressor), compressor);
     assert_eq!(
         round_trip(&CompressorCurve::default()),
         CompressorCurve::default()
     );
-    // An infinite ratio is a hard limit, and is saved as `null`.
-    let hard = CompressorCurve::new(Db::new(-6.0), ratio(f64::INFINITY), Db::new(0.0)).unwrap();
+    // A ratio of `None` is a hard limit, and is saved as `null`.
+    let hard = CompressorCurve::new(Db::new(-6.0), None, Db::new(0.0)).unwrap();
     assert_eq!(round_trip(&hard), hard);
     assert!(serde_json::to_value(hard).unwrap()["ratio"].is_null());
-    let upward =
-        UpwardCompressorCurve::new(Db::new(-50.0), ratio(3.0), Db::new(4.0), Db::new(12.0))
-            .unwrap();
+    let upward = UpwardCompressorCurve::new(
+        Db::new(-50.0),
+        Some(ratio(3.0)),
+        Db::new(4.0),
+        Db::new(12.0),
+    )
+    .unwrap();
     assert_eq!(round_trip(&upward), upward);
     let expander =
         UpwardExpanderCurve::new(Db::new(-30.0), ratio(2.0), Db::new(0.0), Db::new(18.0)).unwrap();
@@ -103,7 +107,7 @@ fn the_compressor_curves_refuse_what_their_constructors_refuse() {
     assert!(refused::<UpwardCompressorCurve>(&upward("500.0")));
     assert!(!refused::<UpwardCompressorCurve>(&upward("12.0")));
     assert!(refused::<UpwardExpanderCurve>(&upward("500.0")));
-    // An expander's ratio is finite: `null` is an infinite one.
+    // An expander has a ratio, not an `Option`: `null` (no limit) is refused.
     let infinite = r#"{"threshold":-6.0,"ratio":null,"knee":0.0,"range":12.0}"#;
     assert!(refused::<UpwardExpanderCurve>(infinite));
     assert!(!refused::<UpwardCompressorCurve>(infinite));
@@ -158,14 +162,14 @@ fn the_processor_controls_round_trip() {
         times: times(0.005, 0.25),
         hold: Seconds::new(0.05),
         range: Db::new(40.0),
-        ratio: ratio(3.0),
+        ratio: Some(ratio(3.0)),
         key_filter: KeyFilter::HighPass {
             cutoff: Hz::new(120.0),
             q: Q::new(0.75).unwrap(),
         },
     };
     assert_eq!(round_trip(&gate), gate);
-    // The default gate's ratio is infinite.
+    // The default gate's ratio is `None`, saved as `null`.
     assert_eq!(
         round_trip(&GateControls::default()),
         GateControls::default()
@@ -252,7 +256,7 @@ fn the_key_filter_and_the_curve_generic_controls_round_trip() {
     assert!(refused::<KeyFilter>(
         r#"{"LowPass":{"cutoff":80.0,"q":0.7}}"#
     ));
-    let curve = CompressorCurve::new(Db::new(-12.0), ratio(2.5), Db::new(3.0)).unwrap();
+    let curve = CompressorCurve::new(Db::new(-12.0), Some(ratio(2.5)), Db::new(3.0)).unwrap();
     let controls = DynamicsControls {
         curve,
         times: times(0.01, 0.125),
@@ -279,7 +283,7 @@ fn the_dynamic_equalizer_and_multiband_designs_round_trip() {
         mode: DynamicMode::Upward,
         threshold: Db::new(-30.0),
         knee: Db::new(6.0),
-        ratio: ratio(3.0),
+        ratio: Some(ratio(3.0)),
         times: times(0.002, 0.125),
         range: Db::new(9.0),
     };
@@ -295,7 +299,7 @@ fn the_dynamic_equalizer_and_multiband_designs_round_trip() {
     let mut multiband = MultibandControls::new(crossover);
     multiband.bands[1] = BandControls {
         compressor: DynamicsControls::new(
-            CompressorCurve::new(Db::new(-20.0), ratio(3.0), Db::new(2.0)).unwrap(),
+            CompressorCurve::new(Db::new(-20.0), Some(ratio(3.0)), Db::new(2.0)).unwrap(),
         ),
         bypass: true,
         solo: false,

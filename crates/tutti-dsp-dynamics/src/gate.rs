@@ -31,17 +31,21 @@ pub struct GateControls {
     /// ramps to a new value.
     pub range: Db,
     /// The expander's ratio: a closed gate's gain falls `ratio - 1` dB for each dB the key is under
-    /// the threshold, down to the range. 1 or more; infinity (the default) is a full gate: the
-    /// closed gain is `range` at every level under the threshold.
-    #[cfg_attr(feature = "serde", serde(with = "crate::unbounded"))]
-    pub ratio: CompressionRatio,
+    /// the threshold, down to the range. 1 or more, or `None` (the default) for no limit: a full
+    /// gate, whose closed gain is `range` at every level under the threshold. With the `serde`
+    /// feature a `None` saves as `null`; a missing field is an error, not `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub ratio: Option<CompressionRatio>,
     /// The filter the detector reads the key through.
     pub key_filter: KeyFilter,
 }
 
 impl Default for GateControls {
-    /// A gate that passes everything: threshold -40 dB, instant times, no hold, a range of 0 dB, the
-    /// infinite ratio and no key filter.
+    /// A gate that passes everything: threshold -40 dB, instant times, no hold, a range of 0 dB, no
+    /// ratio limit (`None`, a full gate) and no key filter.
     fn default() -> Self {
         Self {
             threshold: Db::new(-40.0),
@@ -49,7 +53,7 @@ impl Default for GateControls {
                 .expect("zero times are finite and not negative"),
             hold: Seconds::ZERO,
             range: Db::UNITY,
-            ratio: CompressionRatio::new(f64::INFINITY),
+            ratio: None,
             key_filter: KeyFilter::Off,
         }
     }
@@ -82,7 +86,7 @@ struct Design<F> {
     follower: Follower<F>,
     hold: usize,
     range: F,
-    /// The ratio less 1, or `None` for the infinite ratio.
+    /// The ratio less 1, or `None` for a ratio with no limit.
     slope: Option<F>,
 }
 
@@ -206,7 +210,7 @@ impl<F: Float + Lerp> Gate<F> {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold, range or hold that is not finite (an infinite
-    /// hold included) or a ratio that is NaN, [`ControlsError::OutOfRange`] for a ratio under 1, a
+    /// hold included) or a ratio that is NaN or infinite (`None` is no limit), [`ControlsError::OutOfRange`] for a ratio under 1, a
     /// hold under 0, or a range above 0 dB or under -400 dB, and [`ControlsError::Design`] for a
     /// key filter the rate cannot design. Nothing changes when a control is refused.
     pub fn retarget(&mut self, controls: &GateControls) -> Result<(), ControlsError> {
@@ -228,7 +232,6 @@ impl<F: Float + Lerp> Gate<F> {
         )?;
         self.key.check(controls.key_filter)?;
         self.key.retarget(controls.key_filter)?;
-        let ratio = controls.ratio.get();
         self.design = Design {
             threshold_db: F::from_design(threshold),
             threshold: F::from_unit(controls.threshold.to_amplitude()),
@@ -236,7 +239,10 @@ impl<F: Float + Lerp> Gate<F> {
             follower: Follower::new(controls.times, self.rate),
             hold: Seconds::new(hold).to_samples_floor(self.rate).get(),
             range: F::from_design(range),
-            slope: ratio.is_finite().then(|| F::from_design(ratio - 1.0)),
+            // `None` is the full gate: no slope, the closed gain at every level under the threshold.
+            slope: controls
+                .ratio
+                .map(|ratio| F::from_design(ratio.get() - 1.0)),
         };
         self.range.retarget(self.design.range);
         Ok(())

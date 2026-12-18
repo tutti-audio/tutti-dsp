@@ -27,7 +27,7 @@
 //!   gain change) and generic over its curve: a [`CompressorCurve`] makes a compressor, an
 //!   [`UpwardCompressorCurve`] an upward compressor and an [`UpwardExpanderCurve`] an upward expander,
 //!   with a [`KeyFilter`] on the detector's side;
-//! - [`Gate`], a noise gate with a hold, and with a finite ratio a downward expander;
+//! - [`Gate`], a noise gate with a hold, and with a ratio (not `None`) a downward expander;
 //! - [`Limiter`], a lookahead peak limiter: no output sample is over its ceiling, and with
 //!   [`Limiter::true_peak`] no point between samples is either, measured on a copy of the signal
 //!   oversampled four times by [`tutti_dsp_fir::Oversampler`];
@@ -81,7 +81,7 @@
 //! use tutti_units::{CompressionRatio, Db, SampleRate};
 //!
 //! let rate = SampleRate::HZ_48000;
-//! let curve = CompressorCurve::new(Db::new(-20.0), CompressionRatio::new(4.0), Db::new(0.0)).unwrap();
+//! let curve = CompressorCurve::new(Db::new(-20.0), Some(CompressionRatio::new(4.0)), Db::new(0.0)).unwrap();
 //! let mut compressor =
 //!     Dynamics::<f32, _>::new(ChannelCount::MONO, rate, GAIN_RAMP.to_samples_ceil(rate), curve);
 //!
@@ -123,8 +123,6 @@ mod testing;
 mod transient;
 mod transient_detector;
 mod true_peak_meter;
-#[cfg(feature = "serde")]
-mod unbounded;
 mod weights;
 
 pub use brickwall::{Brickwall, BrickwallControls, BrickwallSignals};
