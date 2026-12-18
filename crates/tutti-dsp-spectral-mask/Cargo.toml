@@ -21,7 +21,7 @@ all-features = true
 [features]
 # The processors that run the masks on audio through `Stft`. The STFT needs `std`, so the feature
 # makes the crate `std`.
-stft = ["dep:tutti-dsp-stft", "dep:tutti-buffers", "dep:realfft", "tutti-dsp-analysis/fft"]
+stft = ["dep:tutti-dsp-stft", "tutti-dsp-stft/fft", "dep:tutti-buffers", "dep:realfft", "tutti-dsp-analysis/fft"]
 
 # `Serialize` and `Deserialize` of the mask and gain-rule settings, the noise profile, the search
 # window and the range-checked values. Off by default, and it enables no `std` and no `stft`.
@@ -54,7 +54,7 @@ realfft = { workspace = true, optional = true }
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # The transform of the sine and the impulse the mask tests separate.
-tutti-dsp-stft.workspace = true
+tutti-dsp-stft = { workspace = true, features = ["fft"] }
 # The sine, the impulse and the noise the tests share.
 tutti-dsp-fixtures.workspace = true
 # The checks of the range-checked `KernelLength`, `Margin` and `Power`.
