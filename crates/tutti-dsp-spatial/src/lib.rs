@@ -57,7 +57,10 @@
 //! lock and no wait, in work bounded by a size fixed when they were built. A float processor does not
 //! flush subnormal numbers: the caller runs it under `flush_denormals::with_no_denormals`.
 //!
-//! Without the feature the crate is `no_std` and uses `alloc`.
+//! Without the feature the crate is `no_std` and uses `alloc`. The crate has no `unsafe`, builds for
+//! `wasm32-unknown-unknown`, and depends on `tutti-units`, `tutti-buffers`, `tutti-dsp-delay-line`,
+//! `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-window`, `tutti-dsp-recursive-design`,
+//! `tutti-dsp-lti`, `num-complex`, `libm` and `thiserror`; the feature adds `tutti-dsp-fir` and `realfft`.
 //!
 //! # Features
 //!

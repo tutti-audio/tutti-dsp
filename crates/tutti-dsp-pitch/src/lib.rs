@@ -17,7 +17,8 @@
 //! There is no framing driver: the caller cuts the frames, at the hop it wants.
 //!
 //! The crate needs `std`: the difference function is taken through the FFT of
-//! `tutti-dsp-analysis`'s `fft` feature.
+//! `tutti-dsp-analysis`'s `fft` feature. It has no `unsafe`, builds for `wasm32-unknown-unknown`, and
+//! depends on `tutti-units`, `tutti-spectrum`, `tutti-dsp-analysis`, `libm` and `thiserror`.
 //!
 //! # Features
 //!

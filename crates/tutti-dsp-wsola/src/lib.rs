@@ -25,6 +25,7 @@
 //!
 //! The stretcher is built on the control side, where it allocates; [`process`](Wsola::process) and
 //! everything after allocates nothing. It has no `unsafe`, needs no FFT, and is `no_std` with `alloc`.
+//! It depends on `tutti-units`, `tutti-buffers`, `tutti-dsp-window` (the Hann grain) and `thiserror`.
 //!
 //! # Features
 //!

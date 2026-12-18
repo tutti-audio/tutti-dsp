@@ -49,7 +49,9 @@
 //! ([`KarplusStrong::process`]). Excitation is the caller's: a burst of noise, an impulse, or a
 //! signal driven through a [`PickComb`] for the position of a pick.
 //!
-//! The crate is `no_std` and uses `alloc` for the lines.
+//! The crate is `no_std` and uses `alloc` for the lines. It depends on `tutti-units`,
+//! `tutti-dsp-delay-line` (the lines and the all-pass), `tutti-dsp-interpolation`,
+//! `tutti-dsp-section` (the loss filter) and `tutti-dsp-lti` (the tail floor).
 //!
 //! # Features
 //!

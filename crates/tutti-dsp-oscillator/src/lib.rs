@@ -43,7 +43,7 @@
 //! Nothing here allocates, locks or waits, and no loop depends on the input, so every method is
 //! safe to call on the audio thread. A frequency or rate that is NaN or infinite stops the phase.
 //! The crate is `no_std` (with `alloc` for a minBLEP table and ring) and depends only on
-//! `tutti-units`, bar the `design` feature.
+//! `tutti-units`; with the `design` feature it also depends on `tutti-dsp-fir`.
 //!
 //! # Features
 //!

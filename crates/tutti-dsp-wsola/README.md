@@ -27,7 +27,7 @@ assert!(counts.produced.get() > 9_000 && counts.produced.get() < 10_500);
 
 At a stretch other than one a transient is repeated once for each grain that covers it (at most `ceil(2 * stretch) + 1` copies, which a test pins); that is WSOLA's own behaviour (Verhelst and Roelands 1993, cited from memory). A stretch that keeps each transient once separates the harmonic from the percussive part first (Driedger, Mueller and Ewert, IEEE Signal Processing Letters 2014, cited from memory); this crate does not.
 
-The crate depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) and `tutti-dsp-window` (the Hann grain). The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+The crate depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) and `tutti-dsp-window` (the Hann grain) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
