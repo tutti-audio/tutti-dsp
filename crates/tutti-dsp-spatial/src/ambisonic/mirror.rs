@@ -1,5 +1,3 @@
-//! [`AmbisonicMirror`]: the reflection of an ambisonic sound field in a plane through the listener.
-
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, ChannelIndex, Float, MAX_CHANNELS};
 use tutti_units::{Latency, Tail};
 

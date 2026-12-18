@@ -1,6 +1,3 @@
-//! [`Rotation`], the matrix that turns an ambisonic sound field, and [`AmbisonicRotator`], which
-//! applies one that glides.
-
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, Float, MAX_CHANNELS};
 use tutti_units::{ArcDegrees, Direction, Latency, Real, Samples, Tail};
 

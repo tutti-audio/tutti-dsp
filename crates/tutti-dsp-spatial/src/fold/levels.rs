@@ -1,5 +1,3 @@
-//! [`FoldLevels`]: the gains a fold applies where a speaker the destination lacks folds elsewhere.
-
 use tutti_units::Amplitude;
 
 /// The gains a fold applies where a speaker the destination lacks folds into the nearest ones.

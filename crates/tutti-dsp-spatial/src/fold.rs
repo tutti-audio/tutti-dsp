@@ -1,9 +1,3 @@
-//! [`Fold`]: the one way a signal of one channel map becomes another's.
-//!
-//! The channel up- and down-mix of a graph edge whose [`ChannelMap`] is not the port's: ITU-R BS.775's
-//! downmix of a speaker layout and its upmix, the fold of one speaker layout into another, and the
-//! conversion of one ambisonic format into another.
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -125,7 +119,11 @@ pub struct Route {
 /// The rows of a fold in `f64`: row `j` is destination channel `j`'s `(source channel, gain)` pairs.
 type Rows = Vec<Vec<(usize, f64)>>;
 
-/// How a signal of one [`ChannelMap`] becomes another's.
+/// The one way a signal of one [`ChannelMap`] becomes another's.
+///
+/// It is the channel up- and down-mix of a graph edge whose [`ChannelMap`] is not the port's: ITU-R
+/// BS.775's downmix of a speaker layout and its upmix, the fold of one speaker layout into another,
+/// and the conversion of one ambisonic format into another.
 ///
 /// A fold is a matrix: destination channel `j` is `Σ gain_i · source_i` over the `(i, gain_i)` pairs
 /// of its row, summed in ascending source channel, each product rounded as it is formed. [`between`]
@@ -166,7 +164,12 @@ type Rows = Vec<Vec<(usize, f64)>>;
 ///   names no speaker says nothing about where it goes. A caller that wants channels by index says so
 ///   with [`from_routes`](Self::from_routes).
 /// - **Ambisonic** sets are not speaker feeds. One converts into another by harmonic, by the AmbiX and
-///   Furse-Malham conventions: FuMa channels are reordered to ACN; SN3D, N3D, MaxN and FuMa scales are
+///   Furse-Malham conventions. A channel is one real spherical harmonic, named by its ACN index
+///   `n = l² + l + m` (degree `l`, `m` in `-l..=l`). A format stores the harmonics in an order
+///   ([`AmbisonicOrdering`](tutti_buffers::AmbisonicOrdering)) and scales each by a normalization
+///   ([`AmbisonicNormalization`]); a conversion reads every destination harmonic from the source
+///   channel that holds it, times the ratio of the two scales, or silence where the source has no
+///   such harmonic. FuMa channels are reordered to ACN; SN3D, N3D, MaxN and FuMa scales are
 ///   rescaled (N3D is SN3D times `√(2l+1)` for degree `l`; MaxN peaks at one per harmonic; FuMa is MaxN
 ///   with W at -3 dB); orders above the destination's are dropped and orders it has beyond the
 ///   source's are zero-filled. A 2D normalization ([`Sn2d`](AmbisonicNormalization::Sn2d),

@@ -1,22 +1,3 @@
-//! Ambisonics (Gerzon, "Periphony: With-Height Sound Reproduction", JAES 21(1), 1973): a sound field
-//! stored as the coefficients of its spherical harmonics, encoded from a direction, rotated, and
-//! decoded to speakers.
-//!
-//! **The convention is AmbiX** (Nachbar, Zotter, Deleflie and Sontacchi, "AmbiX - A Suggested
-//! Ambisonics Format", Ambisonics Symposium 2011): channels in **ACN** order,
-//! `acn = n² + n + m` for the degree `n` and index `m` in `-n..=n`, with the real spherical
-//! harmonics without the Condon-Shortley phase, scaled **SN3D** (Schmidt semi-normalised), in which a
-//! plane wave's degree-`n` channels have squared sum 1. N3D is SN3D times `sqrt(2n + 1)` in degree `n`.
-//! The first four channels are `1, y, z, x`, with `x` ahead, `y` to the left and `z` up: a source at
-//! azimuth `φ` (counter-clockwise from the front) and elevation `θ` has
-//! `y = sin φ cos θ`, `z = sin θ`, `x = cos φ cos θ`. The coders (encoder, decoders and
-//! [`Harmonics`]) take only this order and these two scalings: Furse-Malham order, MaxN and the 2-D
-//! scalings are refused by name ([`AmbisonicFormatError`]); [`Fold`](crate::Fold) converts a signal
-//! between all of these formats.
-//!
-//! The harmonics of order up to 3 are exact in their closed form (the AmbiX paper's table); the code
-//! builds them by the upward recurrence of the associated Legendre functions.
-
 use tutti_buffers::{AmbisonicFormat, AmbisonicNormalization, AmbisonicOrdering};
 use tutti_units::Real;
 

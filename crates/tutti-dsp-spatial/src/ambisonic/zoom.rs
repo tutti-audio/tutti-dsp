@@ -1,6 +1,3 @@
-//! [`AmbisonicZoom`]: the dominance control of first-order ambisonics, a Lorentz boost of the four
-//! first-order channels.
-
 use tutti_buffers::{AmbisonicFormat, AmbisonicOrder, Block, BlockMismatch, Float};
 use tutti_units::{Db, Direction, Latency, Real, Samples, Tail, Unit};
 

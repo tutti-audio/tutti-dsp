@@ -1,5 +1,3 @@
-//! [`Polarity`]: which channels of a block are inverted.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float, MAX_CHANNELS};
 use tutti_units::{Latency, Tail};
 

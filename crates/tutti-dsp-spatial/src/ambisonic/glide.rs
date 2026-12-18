@@ -1,5 +1,3 @@
-//! [`Glide`]: a vector of coefficients that moves to a new one by a linear blend the glide owns.
-
 use tutti_dsp_interpolation::{Ramp, lerp};
 use tutti_units::Samples;
 

@@ -1,6 +1,3 @@
-//! [`Harmonics`], the spherical harmonics of a direction, and [`AmbisonicEncoder`], which plays a mono
-//! source through them.
-
 use tutti_buffers::{AmbisonicFormat, Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
 use tutti_units::{Direction, Latency, Real, Samples, Tail};
 

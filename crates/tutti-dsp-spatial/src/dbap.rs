@@ -1,16 +1,3 @@
-//! [`DbapLayout`]: distance-based amplitude panning (Trond Lossius, Pascal Baltazar and Théo de la
-//! Hogue, "DBAP - Distance-Based Amplitude Panning", ICMC 2009, the revised version of 2011-04-14).
-//!
-//! A source at a position is panned to every speaker of a layout by how far each is: the gain of speaker
-//! `i` is `v_i = k w_i / d_i^a`, with `d_i` the distance from the source to the speaker, `w_i` the
-//! speaker's weight, `a = R / (20 log10 2)` the exponent of a rolloff of `R` decibels per doubling of
-//! distance, and `k = 1 / sqrt(sum w_i^2 / d_i^(2a))` the coefficient that keeps the power constant
-//! (`sum v_i^2 = 1`). There is no hull and no triangulation: any set of positions pans, and every
-//! speaker is active at once. A spatial blur `r_s` is added to each distance as
-//! `d_i = sqrt(|x_i - x_s|^2 + r_s^2)`, which keeps a source on a speaker from using that speaker alone.
-//! The paper's treatment of a source outside the hull of the speakers (the source projected onto the
-//! hull) is not part of this type; the gains are those of equations 1 to 10 for the position given.
-
 use alloc::boxed::Box;
 
 use tutti_buffers::MAX_CHANNELS;
@@ -116,7 +103,20 @@ pub enum DbapError {
 }
 
 /// The speakers of a DBAP layout: positions, each with a weight, from which a source position
-/// is panned to a gain per speaker.
+/// is panned to a gain per speaker: distance-based amplitude panning (Trond Lossius, Pascal Baltazar
+/// and Théo de la Hogue, "DBAP - Distance-Based Amplitude Panning", ICMC 2009, the revised version of
+/// 2011-04-14).
+///
+/// A source at a position is panned to every speaker of a layout by how far each is: the gain of
+/// speaker `i` is `v_i = k w_i / d_i^a`, with `d_i` the distance from the source to the speaker,
+/// `w_i` the speaker's weight, `a = R / (20 log10 2)` the exponent of a rolloff of `R` decibels per
+/// doubling of distance, and `k = 1 / sqrt(sum w_i^2 / d_i^(2a))` the coefficient that keeps the
+/// power constant (`sum v_i^2 = 1`). There is no hull and no triangulation: any set of positions
+/// pans, and every speaker is active at once. A spatial blur `r_s` is added to each distance as
+/// `d_i = sqrt(|x_i - x_s|^2 + r_s^2)`, which keeps a source on a speaker from using that speaker
+/// alone. The paper's treatment of a source outside the hull of the speakers (the source projected
+/// onto the hull) is not part of this type; the gains are those of equations 1 to 10 for the
+/// position given.
 ///
 /// A weight `w_i` (the paper's extension, equations 9 and 10) scales one speaker's share: `0` takes a speaker out
 /// of the panning, `1` is the plain method. The weights are in [`Amplitude`], so they are never

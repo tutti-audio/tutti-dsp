@@ -1,6 +1,3 @@
-//! [`Distance`]: a source at a distance, simulated by the time its sound takes, the level it loses
-//! and, if asked, the highs the air takes.
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};

@@ -1,6 +1,3 @@
-//! [`NearFieldFilter`] and [`NearFieldCompensator`]: the distance coding filters of near-field
-//! compensated higher-order ambisonics.
-
 use num_complex::Complex64;
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, Float, MAX_CHANNELS};
 use tutti_dsp_lti::TAIL_FLOOR;

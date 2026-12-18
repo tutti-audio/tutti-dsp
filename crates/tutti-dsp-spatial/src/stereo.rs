@@ -1,6 +1,3 @@
-//! [`MidSide`] and [`StereoWidening`]: the mid/side coding of a left/right pair and the width of its
-//! image.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp};
 use tutti_units::{Latency, Samples, StereoWidth, Tail};

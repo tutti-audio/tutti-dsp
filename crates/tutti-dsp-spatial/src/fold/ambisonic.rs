@@ -1,11 +1,3 @@
-//! The ambisonic fold: reorder, rescale, drop or zero-fill, by harmonic.
-//!
-//! A channel is one real spherical harmonic, named by its ACN index `n = l² + l + m` (degree `l`,
-//! `m` in `-l..=l`). A format stores the harmonics in an order ([`AmbisonicOrdering`]) and scales each
-//! by a normalization ([`AmbisonicNormalization`]); a conversion reads every destination harmonic from
-//! the source channel that holds it, times the ratio of the two scales, or silence where the source has
-//! no such harmonic.
-
 use alloc::vec::Vec;
 
 use tutti_buffers::{AmbisonicFormat, AmbisonicNormalization, AmbisonicOrdering};

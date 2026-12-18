@@ -1,6 +1,3 @@
-//! [`PanLaw`] and [`pan_gains`]: the left and right gains that place a mono source at a [`Pan`], and
-//! [`balance_gains_in`], the gains of a mixer strip's balance.
-
 use tutti_units::{Pan, Real};
 
 /// How a [`Pan`] position splits one source over a left and a right speaker: how the two gains trade

@@ -1,16 +1,3 @@
-//! [`DirectionSet`]: distinct directions around a listener and the pairs or triplets of them a source
-//! between them lies in.
-//!
-//! A source in direction `p` is the sum of the unit vectors of the directions of a *base* (a pair on a
-//! plane, a triplet on a sphere) weighted by coordinates, `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is
-//! `g = L⁻¹ p` with the vectors as the columns of `L` (the vector base amplitude panning of Pulkki,
-//! "Virtual Sound Source Positioning Using Vector Base Amplitude Panning", JAES 45(6), 1997). The base
-//! the source lies inside is the one whose coordinates are all non-negative. Which bases a set is cut
-//! into is this crate's choice: a set with height is cut into non-overlapping triplets, the facets of
-//! the convex hull of the vectors seen from the listener at the origin, found by inserting the vectors one
-//! at a time (`hull`), so the cost of building is quadratic in the set and nothing is searched at a
-//! source's direction but the bases themselves.
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -183,6 +170,18 @@ pub(crate) struct Solution {
 ///
 /// A *base* is the pair (in a plane) or triplet (on a sphere) of directions that a source direction
 /// lies between.
+///
+/// # Bases
+///
+/// A source in direction `p` is the sum of the unit vectors of the directions of a base, weighted by
+/// coordinates, `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is `g = L⁻¹ p` with the vectors as the
+/// columns of `L` (the vector base amplitude panning of Pulkki, "Virtual Sound Source Positioning
+/// Using Vector Base Amplitude Panning", JAES 45(6), 1997). The base the source lies inside is the
+/// one whose coordinates are all non-negative. Which bases a set is cut into is this crate's choice:
+/// a set with height is cut into non-overlapping triplets, the facets of the convex hull of the
+/// vectors seen from the listener at the origin, found by inserting the vectors one at a time
+/// (`hull`), so the cost of building is quadratic in the set and nothing is searched at a source's
+/// direction but the bases themselves.
 ///
 /// A set holds up to [`MAX`](Self::MAX) directions, enough for the largest published HRTF measurement
 /// sets (440 to 2818 directions, as tabulated in "HRTF Field: Unifying Measured HRTF Magnitude

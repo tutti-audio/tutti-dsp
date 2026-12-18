@@ -1,5 +1,3 @@
-//! [`AmbisonicDecoder`]: an ambisonic signal to the feeds of a speaker array.
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
