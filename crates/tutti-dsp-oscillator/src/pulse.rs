@@ -1,5 +1,3 @@
-//! [`PulseOscillator`], a band-limited pulse wave whose width changes on every sample.
-
 use tutti_units::{Normalized, Real, RunningPhase};
 
 use crate::oscillator::{OscillatorStep, blep, near};

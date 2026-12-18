@@ -1,30 +1,3 @@
-//! A low-frequency oscillator: a sine, triangle, square, saw or random wave read at a rate far below
-//! hearing, to modulate a parameter, with a delay and a fade-in.
-//!
-//! An [`Lfo`] is a control signal, not audio, so [`LfoWave::value_at`] is the ideal curve. The
-//! jumps of the square and the saws are band-limited by PolyBLEP in [`Lfo::value`]. The phase is a
-//! [`RunningPhase`] that adds a step a frame (or a count of steps for a block of frames) with a
-//! wrapping add, so it does not drift however long the LFO runs, and the value after `n` frames is
-//! the closed form of the wave at `n` steps whether `n` came as one block or as frames of one.
-//!
-//! # Random waves
-//!
-//! [`SampleAndHold`](LfoWave::SampleAndHold) and [`SmoothRandom`](LfoWave::SmoothRandom) take a new
-//! random value in `-1..1` at the start of every cycle. The value of cycle `n` is a hash of `n`
-//! and the wave's seed: the `n + 1`th output of the SplitMix64 generator (G. Steele, D. Lea and C.
-//! Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014) started from the seed, read
-//! at that position and not stepped to it. So the wave is a function of the clock like the others, with
-//! no state: the same value after a [`locate`](Lfo::locate), in a copy, at any block size and when
-//! the phase runs backwards, and it needs no random source beyond this function.
-//!
-//! # Delay and fade-in
-//!
-//! During the delay the LFO gives [`LfoWave::start`], the wave's value at the start of a cycle
-//! (zero for the sine and the triangle). The cycle starts when the delay ends, which may fall
-//! between two frames: the phase is then the exact fraction of a frame past it. A fade-in scales
-//! the wave by a gain that rises linearly from zero to one over its time, from the end of the
-//! delay.
-
 use tutti_units::{
     Bipolar, Hz, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate, Samples, Seconds,
 };
@@ -35,6 +8,16 @@ use crate::oscillator::{HALF, blep, near, sine};
 ///
 /// A wave is a function of the phase `p` in cycles. The sine and the triangle start at zero and
 /// rise; the square and the saws start at the end of a jump.
+///
+/// # Random waves
+///
+/// [`SampleAndHold`](LfoWave::SampleAndHold) and [`SmoothRandom`](LfoWave::SmoothRandom) take a new
+/// random value in `-1..1` at the start of every cycle. The value of cycle `n` is a hash of `n`
+/// and the wave's seed: the `n + 1`th output of the SplitMix64 generator (G. Steele, D. Lea and C.
+/// Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014) started from the seed, read
+/// at that position and not stepped to it. So the wave is a function of the clock like the others,
+/// with no state: the same value after a [`locate`](Lfo::locate), in a copy, at any block size and
+/// when the phase runs backwards, and it needs no random source beyond this function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -56,7 +39,8 @@ pub enum LfoWave {
     SawtoothDown,
     /// Sample and hold: a random value in `-1..1` that stays constant for each cycle and jumps to a new one
     /// at the start of the next. The value of cycle `n` is a hash of `n` and `seed`, as the
-    /// module docs say; the same seed gives the same sequence. It starts at the value of cycle 0.
+    /// "Random waves" section says; the same seed gives the same sequence. It starts at the value
+    /// of cycle 0.
     SampleAndHold {
         /// Which sequence of random values: any number, 0 included.
         seed: u64,
@@ -170,12 +154,27 @@ impl LfoWave {
     }
 }
 
-/// A low-frequency oscillator: a wave at a rate in hertz, with an optional delay and fade-in,
-/// moved on by a block of frames and read once per block or frame.
+/// A low-frequency oscillator: a sine, triangle, square, saw or random wave read at a rate far below
+/// hearing, to modulate a parameter, with an optional delay and fade-in, moved on by a block of
+/// frames and read once per block or frame.
+///
+/// An `Lfo` is a control signal, not audio, so [`LfoWave::value_at`] is the ideal curve. The jumps
+/// of the square and the saws are band-limited by PolyBLEP in [`Lfo::value`]. The phase is a
+/// [`RunningPhase`] that adds a step a frame (or a count of steps for a block of frames) with a
+/// wrapping add, so it does not drift however long the LFO runs, and the value after `n` frames is
+/// the closed form of the wave at `n` steps whether `n` came as one block or as frames of one.
 ///
 /// Move it forward with [`advance`](Self::advance) and read it with [`value`](Self::value).
 /// `Lfo` is `Copy` and holds no allocation, so every method is safe to call on the audio thread.
 /// It flushes no denormals: its value is a wave of an exact phase and a gain between 0 and 1.
+///
+/// # Delay and fade-in
+///
+/// During the delay the LFO gives [`LfoWave::start`], the wave's value at the start of a cycle
+/// (zero for the sine and the triangle). The cycle starts when the delay ends, which may fall
+/// between two frames: the phase is then the exact fraction of a frame past it. A fade-in scales
+/// the wave by a gain that rises linearly from zero to one over its time, from the end of the
+/// delay.
 ///
 /// # Examples
 ///

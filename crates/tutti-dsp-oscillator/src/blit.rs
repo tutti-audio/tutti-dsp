@@ -1,7 +1,3 @@
-//! A band-limited impulse train ([`Blit`]) and the saw, square and triangle integrated from it
-//! ([`BlitOscillator`]), after T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic
-//! Analog Waveforms", ICMC 1996.
-
 use tutti_units::{PhaseStep, Real, RunningPhase};
 
 use crate::oscillator::{HALF, OscillatorStep, at_count, sine};
@@ -63,7 +59,8 @@ fn train(phase: RunningPhase, step: PhaseStep) -> f64 {
 /// Nyquist, a harmonic the paper's own text excludes ("provided no harmonic is allowed at exactly
 /// `Fs/2`"). Here `m` is the number of harmonics `k` with `k f < 1/2`, counted from the integer
 /// phase step (taken as larger than it is by `2^-50` of itself, for the rounding of the step from
-/// a frequency in `f64`), so a harmonic at Nyquist is never added and `M` is the largest odd integer below `P` that keeps it out. A step of 0 has no period and gives 0.
+/// a frequency in `f64`), so a harmonic at Nyquist is never added and `M` is the largest odd
+/// integer below `P` that keeps it out. A step of 0 has no period and gives 0.
 ///
 /// The numerator and the denominator are evaluated from the exact 64-bit phase: `M x` is a
 /// 128-bit product reduced modulo 2 cycles-of-`pi`, so the argument of the numerator carries no
@@ -136,7 +133,8 @@ pub enum BlitWave {
 }
 
 /// A saw, square or triangle wave made by integrating a band-limited impulse train ([`Blit`]),
-/// with no harmonic above Nyquist.
+/// after T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic Analog Waveforms", ICMC
+/// 1996, with no harmonic above Nyquist.
 ///
 /// # Integration
 ///
@@ -160,8 +158,9 @@ pub enum BlitWave {
 /// high-pass at about `(1 - a) * rate / (2 pi)`, 0.76 Hz at 48 kHz: a harmonic of frequency `w`
 /// is scaled by `1 / |1 - a e^{-jw}|`, which is the pure integrator's figure times about
 /// `1 + (1 - a) / 2` (0.0004 dB) when `w` is well above the leak, delayed by `(1 - a) / w`
-/// radians more (0.8% of a radian at 100 Hz and 48 kHz for each integration). The integrator starts in the state the ideal wave has
-/// at phase 0, so the first cycles have only a transient of the size of one sample's step.
+/// radians more (0.8% of a radian at 100 Hz and 48 kHz for each integration). The integrator starts
+/// in the state the ideal wave has at phase 0, so the first cycles have only a transient of the
+/// size of one sample's step.
 ///
 /// **The harmonic amplitudes.** The integrator is the discrete one of figure 12, `z / (z - 1)`
 /// with the leak, not the continuous one, so harmonic `k` of the saw is `2 f / sin(pi k f)`

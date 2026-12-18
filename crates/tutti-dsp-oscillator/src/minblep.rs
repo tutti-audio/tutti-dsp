@@ -1,9 +1,3 @@
-//! [`MinBlepTable`], a minimum-phase band-limited step, and [`MinBlep`], the runner that adds it
-//! at each discontinuity of a waveform. The method is E. Brandt, "Hard Sync Without Aliasing",
-//! ICMC 2001, section 6. The windowed-sinc table it integrates is T. Stilson and J. Smith,
-//! "Alias-Free Digital Synthesis of Classic Analog Waveforms", ICMC 1996, section 3.8 (the sum of
-//! windowed sincs), reapplied by Brandt to the step (his sections 4.2 and 6.1).
-
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::fmt;
@@ -57,6 +51,12 @@ impl core::error::Error for MinBlepError {
 
 /// A minimum-phase band-limited step, sampled `oversampling` times a sample: entry `j` is the
 /// step `j / oversampling` samples after the discontinuity.
+///
+/// A [`MinBlep`] is the runner that adds this step at each discontinuity of a waveform. The method
+/// is E. Brandt, "Hard Sync Without Aliasing", ICMC 2001, section 6. The windowed-sinc table it
+/// integrates is T. Stilson and J. Smith, "Alias-Free Digital Synthesis of Classic Analog
+/// Waveforms", ICMC 1996, section 3.8 (the sum of windowed sincs), reapplied by Brandt to the step
+/// (his sections 4.2 and 6.1).
 ///
 /// Brandt's minBLEP (section 6.3) is the integral of a minimum-phase band-limited impulse. A
 /// waveform's jump of height `h` is replaced by `h` times this step, so the sample that holds the
@@ -252,7 +252,7 @@ impl MinBlepTable {
 }
 
 /// The runner of a [`MinBlepTable`]: it adds the table's correction at each step of a waveform
-/// to the samples that follow it.
+/// to the samples that follow it (the method is described at [`MinBlepTable`]).
 ///
 /// A waveform that jumps by `h` between two samples is computed naively, with the jump at the
 /// sample it falls on, and `add_step(age, h)` records it; [`tick`](Self::tick) returns the

@@ -1,5 +1,3 @@
-//! [`SyncedOscillator`], an oscillator whose phase a master resets, with the reset antialiased.
-
 use tutti_units::{PhaseStep, Real, RunningPhase};
 
 use crate::oscillator::{
@@ -9,7 +7,8 @@ use crate::oscillator::{
 /// The phase count of a full cycle, `2^64`.
 const CYCLE: u128 = 1 << 64;
 
-/// An [`OscillatorWave`] that a master oscillator resets: hard sync, as of analogue oscillators.
+/// An [`OscillatorWave`] that a master oscillator resets: hard sync, as of analogue oscillators,
+/// with the reset antialiased.
 ///
 /// A master phase runs at its own [`OscillatorStep`]; each time it wraps, the phase of the wave (the
 /// slave) is set back to 0, at the fraction of a sample where the master wrapped. The output is

@@ -1,22 +1,3 @@
-//! A band-limited oscillator.
-//!
-//! The phase is a [`RunningPhase`], a 64-bit integer count of `2^-64` cycles, so it does not
-//! accumulate floating-point drift however long the oscillator runs. In the formulas below `p` is
-//! the phase in cycles, `0 <= p < 1`, taken from its top bits as far as the float the wave is
-//! computed in has digits.
-//!
-//! A sine is `sin(2πp)`, with its argument reduced from the exact count to the nearest quarter
-//! cycle. The saw, square and triangle are the plain closed forms (`2p - 1`; `+1` then `-1`;
-//! `1 - 4|p - 1/2|`) with a polynomial correction added within one sample of each discontinuity.
-//! PolyBLEP, the polynomial band-limited step (after V. Välimäki and A. Huovilainen,
-//! "Antialiasing Oscillators in Subtractive Synthesis", IEEE Signal Processing Magazine, 2007),
-//! corrects a jump of the signal (the saw's wrap, the square's two edges); PolyBLAMP, the
-//! polynomial band-limited ramp (after Esqueda, Välimäki and Bilbao, "Rounding Corners with BLAMP",
-//! DAFx-16, 2016), its integral, corrects a jump of the slope (the triangle's two
-//! corners). The correction is the difference between the signal band-limited by a two-sample
-//! polynomial kernel and the plain one, so it removes the energy that the plain form folds back
-//! below Nyquist.
-
 use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate};
 
 /// The waveform an [`Oscillator`] produces, as a function of the phase `p` in cycles.
@@ -142,8 +123,26 @@ impl<F: Real> OscillatorStep<F> {
     }
 }
 
-/// Generates one waveform a sample at a time, in about `-1..=1`. The frequency may change on every
-/// call, because each call to [`tick`](Self::tick) takes its own [`OscillatorStep`].
+/// A band-limited oscillator: it generates one waveform a sample at a time, in about `-1..=1`. The
+/// frequency may change on every call, because each call to [`tick`](Self::tick) takes its own
+/// [`OscillatorStep`].
+///
+/// The phase is a [`RunningPhase`], a 64-bit integer count of `2^-64` cycles, so it does not
+/// accumulate floating-point drift however long the oscillator runs. In the formulas below `p` is
+/// the phase in cycles, `0 <= p < 1`, taken from its top bits as far as the float the wave is
+/// computed in has digits.
+///
+/// A sine is `sin(2πp)`, with its argument reduced from the exact count to the nearest quarter
+/// cycle. The saw, square and triangle are the plain closed forms (`2p - 1`; `+1` then `-1`;
+/// `1 - 4|p - 1/2|`) with a polynomial correction added within one sample of each discontinuity.
+/// PolyBLEP, the polynomial band-limited step (after V. Välimäki and A. Huovilainen,
+/// "Antialiasing Oscillators in Subtractive Synthesis", IEEE Signal Processing Magazine, 2007),
+/// corrects a jump of the signal (the saw's wrap, the square's two edges); PolyBLAMP, the
+/// polynomial band-limited ramp (after Esqueda, Välimäki and Bilbao, "Rounding Corners with BLAMP",
+/// DAFx-16, 2016), its integral, corrects a jump of the slope (the triangle's two
+/// corners). The correction is the difference between the signal band-limited by a two-sample
+/// polynomial kernel and the plain one, so it removes the energy that the plain form folds back
+/// below Nyquist.
 ///
 /// A saw, square or triangle can leave `[-1, 1]` by a little near a jump, where the polynomial
 /// correction is added. The oscillator is `Copy`, so a copy continues the same wave from the same
@@ -214,7 +213,7 @@ impl Oscillator {
     }
 }
 
-/// The naive value of `wave` at `phase`, with no correction: the closed forms of the module docs.
+/// The naive value of `wave` at `phase`, with no correction: the closed forms of [`Oscillator`].
 #[inline]
 pub(crate) fn naive<F: Real>(wave: OscillatorWave, phase: RunningPhase) -> F {
     let (half, one) = (F::lit(0.5), F::ONE);

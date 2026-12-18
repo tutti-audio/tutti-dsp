@@ -1,6 +1,3 @@
-//! [`MinBlepOscillator`] and [`MinBlepSynced`]: a saw and a square whose jumps carry a
-//! [`MinBlep`] correction (E. Brandt, "Hard Sync Without Aliasing", ICMC 2001, section 6.3).
-
 use alloc::sync::Arc;
 
 use tutti_units::{Normalized, Real, RunningPhase};
