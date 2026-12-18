@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# `Serialize` and `Deserialize` of the grain length and the layout. Off by default, and it enables no
+# `std`.
+[features]
+serde = ["dep:serde", "tutti-units/serde"]
+
 [dependencies]
 # `StretchFactor`, `Samples`, `Latency`, `Real` and the `Unit` derive of `GrainLength`: the arguments and
 # answers of a stretcher and the float math it is generic over.
@@ -25,8 +30,12 @@ tutti-buffers.workspace = true
 tutti-dsp-window.workspace = true
 # The `Error` derive of `WsolaError`, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The sine, the impulse, the seeded noise and the lock-in the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of a range-checked type (`GrainLength`).

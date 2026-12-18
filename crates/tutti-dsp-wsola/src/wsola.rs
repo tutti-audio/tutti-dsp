@@ -27,6 +27,7 @@ use tutti_units::{Latency, Real, Samples, StretchFactor, Unit};
     what = "an even number of frames from 16 to 16384",
     valid = |raw| raw >= 16 && raw <= 16_384 && raw.is_multiple_of(2)
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct GrainLength(usize);
 
 /// Why a [`WsolaLayout`] cannot be built.
@@ -60,6 +61,11 @@ pub enum WsolaError {
 /// assert!(WsolaLayout::new(grain, Samples::new(256)).is_ok());
 /// assert!(WsolaLayout::new(grain, Samples::new(2_000)).is_err());
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a layout saves as its `grain` and `tolerance` and is read back through
+/// [`new`](Self::new), so a tolerance longer than the grain is refused with its error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WsolaLayout {
     grain: GrainLength,
@@ -92,6 +98,34 @@ impl WsolaLayout {
     #[must_use]
     pub const fn tolerance(&self) -> Samples {
         self.tolerance
+    }
+}
+
+/// The saved form of a [`WsolaLayout`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "WsolaLayout")]
+struct WsolaLayoutForm {
+    grain: GrainLength,
+    tolerance: Samples,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for WsolaLayout {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WsolaLayoutForm {
+            grain: self.grain,
+            tolerance: self.tolerance,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for WsolaLayout {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let WsolaLayoutForm { grain, tolerance } = WsolaLayoutForm::deserialize(deserializer)?;
+        Self::new(grain, tolerance).map_err(serde::de::Error::custom)
     }
 }
 
