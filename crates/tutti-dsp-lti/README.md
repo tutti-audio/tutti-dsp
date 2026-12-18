@@ -21,8 +21,8 @@ impl Lti for Half {
         gain.fill(Complex64::new(0.5, 0.0));
         Ok(())
     }
-    fn spectral_radius(&self) -> f64 { 0.0 }
-    fn l1_norm(&self) -> f64 { 0.5 }
+    fn spectral_radius(&self) -> Option<f64> { Some(0.0) }
+    fn l1_norm(&self) -> Option<f64> { Some(0.5) }
 }
 
 assert!(Half.is_stable());

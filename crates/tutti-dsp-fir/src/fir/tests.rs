@@ -40,7 +40,7 @@ fn a_fir_is_a_stable_system_with_its_delay_as_latency() {
     let d = fir.delay();
     assert_eq!(fir.latency().samples(), d);
     assert_eq!(fir.tail(Db::new(-60.0)), Tail::Finite(d));
-    assert_eq!(fir.spectral_radius(), 0.0);
+    assert_eq!(fir.spectral_radius().unwrap(), 0.0);
     assert!(fir.is_stable());
     // The peak of the response never exceeds the l1 norm.
     let peak = (0..=256)
@@ -51,7 +51,7 @@ fn a_fir_is_a_stable_system_with_its_delay_as_latency() {
             )
         })
         .fold(0.0, f64::max);
-    assert!(peak <= fir.hinf_norm());
+    assert!(peak <= fir.hinf_norm().unwrap());
     assert_eq!(fir.rate(), SampleRate::HZ_48000);
 }
 
@@ -77,12 +77,12 @@ fn an_output_the_filter_does_not_have_is_refused() {
 #[test]
 fn the_norm_and_tail_of_a_filter_written_by_hand() {
     let fir = Fir::new([0.25, -0.5, 1.0, -0.5, 0.25].into(), SampleRate::HZ_48000);
-    assert_eq!(fir.l1_norm(), 2.5);
+    assert_eq!(fir.l1_norm().unwrap(), 2.5);
     assert_eq!(fir.tail(Db::new(-60.0)), Tail::Finite(Samples::new(2)));
     assert_eq!(fir.latency().samples(), Samples::new(2));
     let one = Fir::new([1.0].into(), SampleRate::HZ_48000);
     assert_eq!(one.tail(Db::new(-60.0)), Tail::None);
-    assert_eq!(one.l1_norm(), 1.0);
+    assert_eq!(one.l1_norm().unwrap(), 1.0);
 }
 
 /// Frequencies and places for the gains that differ in number are refused by name and write

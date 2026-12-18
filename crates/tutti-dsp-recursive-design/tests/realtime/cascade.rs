@@ -130,10 +130,12 @@ fn the_remaining_methods_run_without_allocating() {
             let _ = (crossover.width(), crossover.outputs(), crossover.latency());
             let _ = crossover.tail_at(&d);
             crossover.reset();
-            checksum += d.frequency(1).unwrap().get() + d.spectral_radius() + d.l1_norm();
+            checksum +=
+                d.frequency(1).unwrap().get() + d.spectral_radius().unwrap() + d.l1_norm().unwrap();
             checksum += f64::from(u8::from(d.band(2).is_some()));
             let _ = (d.bands(), d.rate(), d.latency(), d.outputs());
-            checksum += sos.spectral_radius() + sos.l1_norm() + sos.hinf_norm();
+            checksum +=
+                sos.spectral_radius().unwrap() + sos.l1_norm().unwrap() + sos.hinf_norm().unwrap();
             let _ = (
                 sos.len(),
                 sos.rate(),

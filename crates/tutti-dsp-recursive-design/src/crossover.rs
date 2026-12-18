@@ -313,26 +313,30 @@ impl Lti for CrossoverDesign {
         }
     }
 
-    fn spectral_radius(&self) -> f64 {
+    fn spectral_radius(&self) -> Option<f64> {
         (0..self.bands)
             .filter_map(|band| self.band(band))
             .map(|band| band.spectral_radius())
-            .fold(0.0, <f64 as Real>::max)
+            .try_fold(0.0, |largest, radius| {
+                radius.map(|radius| <f64 as Real>::max(largest, radius))
+            })
     }
 
-    /// The largest band's bound.
-    fn l1_norm(&self) -> f64 {
+    /// The largest band's bound; `None` when a band has none.
+    fn l1_norm(&self) -> Option<f64> {
         (0..self.bands)
             .filter_map(|band| self.band(band))
             .map(|band| band.l1_norm())
-            .fold(0.0, <f64 as Real>::max)
+            .try_fold(0.0, |largest, bound| {
+                bound.map(|bound| <f64 as Real>::max(largest, bound))
+            })
     }
 
     /// 1: every band is a product of Butterworth lowpasses and highpasses (each under 1 everywhere,
     /// so each squared too) and allpasses (exactly 1), and the band that holds DC (or Nyquist)
     /// reaches it.
-    fn hinf_norm(&self) -> f64 {
-        1.0
+    fn hinf_norm(&self) -> Option<f64> {
+        Some(1.0)
     }
 }
 

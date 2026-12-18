@@ -4,8 +4,8 @@ use super::*;
 /// arguments first, then writes a marker the test can find.
 struct Wide {
     outputs: ChannelCount,
-    radius: f64,
-    l1: f64,
+    radius: Option<f64>,
+    l1: Option<f64>,
 }
 
 impl Lti for Wide {
@@ -28,10 +28,10 @@ impl Lti for Wide {
         gain.fill(Complex64::new(1.0, 0.0));
         Ok(())
     }
-    fn spectral_radius(&self) -> f64 {
+    fn spectral_radius(&self) -> Option<f64> {
         self.radius
     }
-    fn l1_norm(&self) -> f64 {
+    fn l1_norm(&self) -> Option<f64> {
         self.l1
     }
 }
@@ -39,8 +39,8 @@ impl Lti for Wide {
 fn system(radius: f64) -> Wide {
     Wide {
         outputs: ChannelCount::MONO,
-        radius,
-        l1: 0.25,
+        radius: Some(radius),
+        l1: Some(0.25),
     }
 }
 
@@ -54,6 +54,21 @@ fn the_defaults_are_mono_and_the_l1_norm() {
         (ChannelCount::MONO, ChannelCount::MONO)
     );
     assert_eq!(s.hinf_norm(), s.l1_norm());
+    assert_eq!(s.hinf_norm(), Some(0.25));
+}
+
+/// A system with no bound known answers `None`, not an infinity: it is not stable, and its
+/// H-infinity bound, which defaults to the l1 norm, is `None` too.
+#[test]
+fn no_bound_known_is_none_and_not_stable() {
+    let unbounded = Wide {
+        outputs: ChannelCount::MONO,
+        radius: None,
+        l1: None,
+    };
+    assert!(!unbounded.is_stable());
+    assert_eq!(unbounded.l1_norm(), None);
+    assert_eq!(unbounded.hinf_norm(), None);
 }
 
 /// Stable means a spectral radius under 1: 0.99 is, 1.0 (a lossless loop) and 1.01 are not, and a
@@ -73,8 +88,8 @@ fn a_system_is_stable_below_a_radius_of_one() {
 fn an_output_is_accepted_below_the_count_and_refused_at_it() {
     let two = Wide {
         outputs: ChannelCount::STEREO,
-        radius: 0.0,
-        l1: 1.0,
+        radius: Some(0.0),
+        l1: Some(1.0),
     };
     for output in 0..2 {
         assert_eq!(two.check_output(ChannelIndex::new(output).unwrap()), Ok(()));

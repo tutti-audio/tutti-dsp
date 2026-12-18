@@ -105,8 +105,8 @@ pub const TAIL_FLOOR: Db = Db::new(-60.0);
 ///         gain.fill(Complex64::new(0.5, 0.0));
 ///         Ok(())
 ///     }
-///     fn spectral_radius(&self) -> f64 { 0.0 }
-///     fn l1_norm(&self) -> f64 { 0.5 }
+///     fn spectral_radius(&self) -> Option<f64> { Some(0.0) }
+///     fn l1_norm(&self) -> Option<f64> { Some(0.5) }
 /// }
 ///
 /// let mut gain = [Complex64::new(0.0, 0.0); 2];
@@ -118,7 +118,7 @@ pub const TAIL_FLOOR: Db = Db::new(-60.0);
 /// assert!(Half.frequency_response(ChannelIndex::new(1).unwrap(), &freqs, &mut gain).is_err());
 /// assert!(Half.frequency_response(first, &[Hz::new(1.0); 3], &mut gain).is_err());
 /// assert!(Half.is_stable());
-/// assert_eq!(Half.hinf_norm(), 0.5);
+/// assert_eq!(Half.hinf_norm(), Some(0.5));
 /// # Ok::<(), ResponseError>(())
 /// ```
 ///
@@ -213,18 +213,18 @@ pub trait Lti {
 
     /// Returns an upper bound on the largest magnitude of the system's poles, the spectral radius
     /// of its state-transition matrix. A value below 1 means every mode decays; the closer to 1,
-    /// the slower the slowest one.
-    fn spectral_radius(&self) -> f64;
+    /// the slower the slowest one. `None` when no bound is known.
+    fn spectral_radius(&self) -> Option<f64>;
 
     /// Returns an upper bound on `||h||_1`, the l1 norm of the impulse response: the gain from a
     /// bounded input to a bounded output (BIBO), so that `|x| <= 1` gives `|y| <= l1_norm`, the
-    /// guarantee against overs. Infinity when no bound is known.
-    fn l1_norm(&self) -> f64;
+    /// guarantee against overs. `None` when no bound is known.
+    fn l1_norm(&self) -> Option<f64>;
 
     /// Returns an upper bound on `||H||_inf`, the peak of `|H(e^jω)|`: what a response display
     /// scales to. A system with nothing tighter returns [`l1_norm`](Self::l1_norm), which is never
-    /// below it.
-    fn hinf_norm(&self) -> f64 {
+    /// below it. `None` when no bound is known.
+    fn hinf_norm(&self) -> Option<f64> {
         self.l1_norm()
     }
 
@@ -234,7 +234,7 @@ pub trait Lti {
     /// reverb network accepts a loop of gain 1, whose radius is 1, and refuses figures that the
     /// radius does not look at.
     fn is_stable(&self) -> bool {
-        self.spectral_radius() < 1.0
+        self.spectral_radius().is_some_and(|radius| radius < 1.0)
     }
 }
 

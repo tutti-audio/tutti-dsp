@@ -35,7 +35,10 @@ fn elliptic_edges_are_the_ripple_and_the_attenuation() {
                 let design = elliptic(response, n, r, a);
                 let sos = design.design(Hz::new(FC), RATE).unwrap();
                 assert_eq!(sos.len(), order(n).sections());
-                assert!(sos.spectral_radius() < 1.0, "{response:?} {n} {r} {a}");
+                assert!(
+                    sos.spectral_radius().unwrap() < 1.0,
+                    "{response:?} {n} {r} {a}"
+                );
                 let passband = db(&sos, FC);
                 assert!((passband + r).abs() < 1e-8, "{response:?} {n}: {passband}");
                 let edge = design.stopband_edge(Hz::new(FC), RATE).unwrap();
@@ -269,7 +272,7 @@ fn every_pole_is_inside_the_unit_circle() {
                         };
                         let sos = design.design(Hz::new(fc), rate).unwrap();
                         assert_eq!(sos.len(), order(n).sections());
-                        let radius = sos.spectral_radius();
+                        let radius = sos.spectral_radius().unwrap();
                         assert!(
                             radius < 1.0,
                             "{response:?} {n} at {fc} Hz, {rate:?}, ({r}, {a}): radius {radius}"
@@ -360,7 +363,7 @@ fn a_transition_too_narrow_to_place_is_refused() {
                     (db(&sos, edge.get()) + a).abs() < 1e-4,
                     "{n} {r} {a}: stopband edge"
                 );
-                assert!(sos.spectral_radius() < 1.0, "{n} {r} {a}");
+                assert!(sos.spectral_radius().unwrap() < 1.0, "{n} {r} {a}");
             }
         }
     }

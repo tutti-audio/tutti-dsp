@@ -180,8 +180,10 @@ fn the_lti_response_has_the_magnitude_of_the_original() {
             y.norm()
         );
     }
-    assert!((min.l1_norm() - min.taps().iter().map(|h| h.abs()).sum::<f64>()).abs() < 1e-15);
-    assert_eq!(min.spectral_radius(), 0.0);
+    assert!(
+        (min.l1_norm().unwrap() - min.taps().iter().map(|h| h.abs()).sum::<f64>()).abs() < 1e-15
+    );
+    assert_eq!(min.spectral_radius().unwrap(), 0.0);
     assert!(min.is_stable());
 }
 

@@ -42,11 +42,11 @@ impl Lti for OnePole {
         }
         Ok(())
     }
-    fn spectral_radius(&self) -> f64 {
-        self.a.abs()
+    fn spectral_radius(&self) -> Option<f64> {
+        Some(self.a.abs())
     }
-    fn l1_norm(&self) -> f64 {
-        1.0 / (1.0 - self.a.abs())
+    fn l1_norm(&self) -> Option<f64> {
+        Some(1.0 / (1.0 - self.a.abs()))
     }
 }
 
@@ -210,11 +210,11 @@ fn a_band_that_is_not_one_input_and_an_output_is_refused() {
             gain.fill(Complex64::new(1.0, 0.0));
             Ok(())
         }
-        fn spectral_radius(&self) -> f64 {
-            0.0
+        fn spectral_radius(&self) -> Option<f64> {
+            Some(0.0)
         }
-        fn l1_norm(&self) -> f64 {
-            1.0
+        fn l1_norm(&self) -> Option<f64> {
+            Some(1.0)
         }
     }
     let design = LinearPhaseDesign::new(Hz::new(1_000.0));
@@ -251,11 +251,11 @@ fn a_band_with_no_finite_response_is_refused() {
             gain.fill(Complex64::new(f64::INFINITY, 0.0));
             Ok(())
         }
-        fn spectral_radius(&self) -> f64 {
-            0.0
+        fn spectral_radius(&self) -> Option<f64> {
+            Some(0.0)
         }
-        fn l1_norm(&self) -> f64 {
-            f64::INFINITY
+        fn l1_norm(&self) -> Option<f64> {
+            None
         }
     }
     assert_eq!(
@@ -290,11 +290,11 @@ impl Lti for BrickWall {
         }
         Ok(())
     }
-    fn spectral_radius(&self) -> f64 {
-        0.0
+    fn spectral_radius(&self) -> Option<f64> {
+        Some(0.0)
     }
-    fn l1_norm(&self) -> f64 {
-        f64::INFINITY
+    fn l1_norm(&self) -> Option<f64> {
+        None
     }
 }
 
@@ -353,11 +353,11 @@ fn a_band_that_refuses_its_response_query_keeps_its_reason() {
         ) -> Result<(), tutti_dsp_lti::ResponseError> {
             Err(tutti_dsp_lti::ResponseError::Length { freqs: 0, gain: 1 })
         }
-        fn spectral_radius(&self) -> f64 {
-            0.0
+        fn spectral_radius(&self) -> Option<f64> {
+            Some(0.0)
         }
-        fn l1_norm(&self) -> f64 {
-            0.0
+        fn l1_norm(&self) -> Option<f64> {
+            Some(0.0)
         }
     }
     let error = LinearPhaseDesign::new(Hz::new(1_000.0))

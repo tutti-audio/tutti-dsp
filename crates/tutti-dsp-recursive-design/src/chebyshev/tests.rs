@@ -30,7 +30,7 @@ fn chebyshev_i_gain_at_the_passband_edge_is_exactly_the_ripple() {
                     .design(Hz::new(FC), RATE)
                     .unwrap();
                 assert_eq!(sos.len(), order(n).sections());
-                assert!(sos.spectral_radius() < 1.0, "{response:?} {n} {r}");
+                assert!(sos.spectral_radius().unwrap() < 1.0, "{response:?} {n} {r}");
                 let got = db(&sos, FC);
                 assert!((got + r).abs() < 1e-9, "{response:?} {n} {r}: {got}");
             }
@@ -147,7 +147,7 @@ fn chebyshev_ii_gain_at_the_stopband_edge_is_exactly_the_attenuation() {
                     .design(Hz::new(FC), RATE)
                     .unwrap();
                 assert_eq!(sos.len(), order(n).sections());
-                assert!(sos.spectral_radius() < 1.0, "{response:?} {n} {a}");
+                assert!(sos.spectral_radius().unwrap() < 1.0, "{response:?} {n} {a}");
                 // A gain of 150 dB down is a magnitude of 3e-8 found from terms of order 1: the
                 // decibel figure is good to a part in 1e9 of the depth, not of 1 dB.
                 let got = db(&sos, FC);
@@ -230,7 +230,7 @@ fn every_pole_is_inside_the_unit_circle() {
                     for design in designs {
                         let sos = design.unwrap();
                         assert_eq!(sos.len(), order(n).sections());
-                        let radius = sos.spectral_radius();
+                        let radius = sos.spectral_radius().unwrap();
                         assert!(
                             radius < 1.0,
                             "{response:?} {n} at {fc} Hz, {rate:?}: radius {radius}"

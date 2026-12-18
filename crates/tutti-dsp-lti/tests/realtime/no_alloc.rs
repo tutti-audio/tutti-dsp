@@ -27,11 +27,11 @@ impl Lti for Gain {
         gain.fill(Complex64::new(self.0, 0.0));
         Ok(())
     }
-    fn spectral_radius(&self) -> f64 {
-        0.5
+    fn spectral_radius(&self) -> Option<f64> {
+        Some(0.5)
     }
-    fn l1_norm(&self) -> f64 {
-        self.0.abs()
+    fn l1_norm(&self) -> Option<f64> {
+        Some(self.0.abs())
     }
 }
 
@@ -50,7 +50,7 @@ fn the_provided_methods_allocate_nothing() {
             refused += usize::from(system.check_response(first, &freqs, &gain).is_err());
             assert_eq!(system.inputs(), system.outputs());
             assert!(system.is_stable());
-            assert_eq!(system.hinf_norm(), 0.5);
+            assert_eq!(system.hinf_norm().unwrap(), 0.5);
         }
     });
     assert_eq!(refused, 2000);

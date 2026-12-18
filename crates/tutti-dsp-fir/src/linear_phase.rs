@@ -167,13 +167,14 @@ impl LinearPhaseDesign {
 /// circle than every pole (a deep, narrow cut) decays more slowly in `|H|`, so such a cut wraps a
 /// small residue the grid does not bound.
 fn grid_size<L: Lti>(len: usize, attenuation: f64, bands: &[L]) -> Result<usize, FirError> {
+    // A band with no bound on its radius, or a NaN, is unstable here, as a radius of one is.
     let radius = bands
         .iter()
         .map(Lti::spectral_radius)
-        .fold(
-            0.0,
-            |a: f64, r| if r.is_nan() { f64::INFINITY } else { a.max(r) },
-        );
+        .try_fold(0.0, |a: f64, r| r.filter(|r| !r.is_nan()).map(|r| a.max(r)));
+    let Some(radius) = radius else {
+        return Err(FirError::UnstableBand);
+    };
     let decay = if radius <= 0.0 {
         0.0
     } else {

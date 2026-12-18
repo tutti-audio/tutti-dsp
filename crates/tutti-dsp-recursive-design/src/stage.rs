@@ -116,12 +116,10 @@ impl Stage {
             })
     }
 
-    /// The larger pole modulus, from the state-variable form; infinite for parts that are not
+    /// The larger pole modulus, from the state-variable form; `None` for parts that are not
     /// stable.
-    pub(crate) fn spectral_radius(&self) -> f64 {
-        self.parts
-            .svf()
-            .map_or(f64::INFINITY, |svf| svf.spectral_radius())
+    pub(crate) fn spectral_radius(&self) -> Option<f64> {
+        self.parts.svf().map(|svf| svf.spectral_radius())
     }
 }
 

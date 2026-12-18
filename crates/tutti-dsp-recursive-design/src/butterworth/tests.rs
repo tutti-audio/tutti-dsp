@@ -287,7 +287,7 @@ fn every_pole_is_inside_the_unit_circle() {
                             Butterworth::new(response_kind, order(n)).design(Hz::new(fc), rate)
                         };
                         let sos = design.unwrap();
-                        let radius = sos.spectral_radius();
+                        let radius = sos.spectral_radius().unwrap();
                         assert!(
                             radius < 1.0,
                             "{response_kind:?} {n} at {fc} Hz, {rate:?}: radius {radius}"

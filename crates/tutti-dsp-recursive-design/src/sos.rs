@@ -257,8 +257,8 @@ impl Sos {
             return Tail::None;
         }
         let eps = floor.to_amplitude().get();
-        let radius = self.spectral_radius();
-        if !floor.get().is_finite() || radius.is_nan() || radius >= 1.0 {
+        let stable = self.spectral_radius().is_some_and(|radius| radius < 1.0);
+        if !floor.get().is_finite() || !stable {
             return Tail::Unbounded;
         }
         let (tau, period) = self.slowest();
@@ -329,17 +329,19 @@ impl Sos {
 /// An upper bound on the l1 norm of the impulse response of one section: `(|b0| + |b1| + |b2|)`
 /// times the l1 bound of the all-pole part, which is `min((1 - r)^-2, K / (1 - r))` for `r` its
 /// slowest pole and `K = 2r / |p1 - p2|` (the all-pole response is at most `min(n + 1, K) r^n`).
-fn section_l1(c: &SecondOrder<f64>) -> f64 {
+/// `None` for a pole on or outside the unit circle, or a NaN, which has no bound.
+fn section_l1(c: &SecondOrder<f64>) -> Option<f64> {
     let [p, q] = c.poles();
     let r = <f64 as Real>::max(
         <f64 as Real>::sqrt(p.norm_sqr()),
         <f64 as Real>::sqrt(q.norm_sqr()),
     );
     if r.is_nan() || r >= 1.0 {
-        return f64::INFINITY;
+        return None;
     }
     let diff = p - q;
     let gap = <f64 as Real>::sqrt(diff.norm_sqr());
+    // Two equal poles have no `K` bound: the other term of the minimum alone applies.
     let k = if gap > 0.0 {
         2.0 * r / gap
     } else {
@@ -347,7 +349,7 @@ fn section_l1(c: &SecondOrder<f64>) -> f64 {
     };
     let slack = 1.0 - r;
     let all_pole = <f64 as Real>::min(1.0 / (slack * slack), k / slack);
-    (c.b0.abs() + c.b1.abs() + c.b2.abs()) * all_pole
+    Some((c.b0.abs() + c.b1.abs() + c.b2.abs()) * all_pole)
 }
 
 impl Lti for Sos {
@@ -400,21 +402,24 @@ impl Lti for Sos {
         Ok(())
     }
 
-    /// The slowest section's pole modulus: the cascade's poles are the sections'.
-    fn spectral_radius(&self) -> f64 {
+    /// The slowest section's pole modulus: the cascade's poles are the sections'. `None` when a
+    /// section has no stable state-variable form.
+    fn spectral_radius(&self) -> Option<f64> {
         self.stages()
             .iter()
             .map(Stage::spectral_radius)
-            .fold(0.0, <f64 as Real>::max)
+            .try_fold(0.0, |slowest, radius| {
+                radius.map(|radius| <f64 as Real>::max(slowest, radius))
+            })
     }
 
     /// The product of the sections' bounds: the l1 norm of a convolution is at most the product of
-    /// its factors'.
-    fn l1_norm(&self) -> f64 {
-        self.stages()
-            .iter()
-            .map(|stage| section_l1(&stage.direct))
-            .product()
+    /// its factors'. `None` when a section has a pole on or outside the unit circle, which has no
+    /// bound.
+    fn l1_norm(&self) -> Option<f64> {
+        self.stages().iter().try_fold(1.0, |product, stage| {
+            Some(product * section_l1(&stage.direct)?)
+        })
     }
 }
 

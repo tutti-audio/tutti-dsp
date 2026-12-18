@@ -67,7 +67,7 @@ fn every_analog_pole_maps_to_its_exponential() {
             expected.remove(at);
         }
         assert!(expected.is_empty(), "{poles:?}: unused {expected:?}");
-        assert!(sos.spectral_radius() < 1.0);
+        assert!(sos.spectral_radius().unwrap() < 1.0);
     }
 }
 
@@ -188,7 +188,7 @@ fn a_stable_analog_filter_gives_a_stable_digital_one() {
                 MatchAt::Frequency(Hz::new(100.0)),
             );
             if let Ok(sos) = sos {
-                assert!(sos.spectral_radius() < 1.0, "{re} {im}");
+                assert!(sos.spectral_radius().unwrap() < 1.0, "{re} {im}");
             }
         }
     }

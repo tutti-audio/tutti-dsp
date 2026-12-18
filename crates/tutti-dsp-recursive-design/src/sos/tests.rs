@@ -301,14 +301,14 @@ fn the_norms_bound_the_response() {
         let h = impulse(&sos, 200_000);
         let l1: f64 = h.iter().map(|v| v.abs()).sum();
         assert!(
-            sos.l1_norm() >= l1,
+            sos.l1_norm().unwrap() >= l1,
             "order {n}: bound {} under the measured {l1}",
-            sos.l1_norm()
+            sos.l1_norm().unwrap()
         );
         let peak = log_grid(5.0, 23_500.0, 400)
             .map(|f| response(&sos, f).norm_sqr().sqrt())
             .fold(0.0, f64::max);
-        assert!(sos.hinf_norm() >= peak);
+        assert!(sos.hinf_norm().unwrap() >= peak);
     }
 }
 
@@ -400,4 +400,24 @@ fn a_mismatched_response_request_is_refused_and_writes_nothing() {
     sos.frequency_response(first, &freqs[..2], &mut gain)
         .unwrap();
     assert_ne!(gain[0], Complex64::new(7.0, 7.0));
+}
+
+/// A section with a pole on or outside the unit circle has no l1 bound: `None`, not an infinity,
+/// and a stable one has the bound `(|b0| + |b1| + |b2|) / (1 - r)^2` for a double pole `r`.
+#[test]
+fn a_section_with_an_unstable_pole_has_no_l1_bound() {
+    use tutti_dsp_section::SecondOrder;
+    let section = |a1: f64, a2: f64| SecondOrder {
+        b0: 1.0,
+        b1: 0.0,
+        b2: 0.0,
+        a1,
+        a2,
+    };
+    // `1 - 2 r z^-1 + r^2 z^-2` is a double pole at `r`.
+    assert_eq!(section_l1(&section(-2.0, 1.0)), None);
+    assert_eq!(section_l1(&section(-2.2, 1.21)), None);
+    assert_eq!(section_l1(&section(f64::NAN, 0.25)), None);
+    let bound = section_l1(&section(-1.0, 0.25)).unwrap();
+    assert!((bound - 4.0).abs() < 1e-9, "{bound}");
 }

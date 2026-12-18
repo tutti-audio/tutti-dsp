@@ -249,12 +249,12 @@ impl Lti for MinimumPhaseFir {
     }
 
     /// A FIR has no poles.
-    fn spectral_radius(&self) -> f64 {
-        0.0
+    fn spectral_radius(&self) -> Option<f64> {
+        Some(0.0)
     }
 
-    fn l1_norm(&self) -> f64 {
-        self.taps.iter().map(|h| h.abs()).sum()
+    fn l1_norm(&self) -> Option<f64> {
+        Some(self.taps.iter().map(|h| h.abs()).sum())
     }
 }
 

@@ -214,12 +214,12 @@ fn the_design_is_stable_with_the_gains_of_its_type() {
                 .design(Hz::new(1_000.0), rate)
                 .unwrap();
             assert_eq!(low.len(), order(n).sections());
-            assert!(low.spectral_radius() < 1.0, "n {n}");
+            assert!(low.spectral_radius().unwrap() < 1.0, "n {n}");
             assert!((response(&low, 0.0).re - 1.0).abs() < 1e-9, "n {n}");
             let high = bessel(FilterType::HighPass, n, NormalizedBy::Magnitude3Db)
                 .design(Hz::new(1_000.0), rate)
                 .unwrap();
-            assert!(high.spectral_radius() < 1.0, "n {n}");
+            assert!(high.spectral_radius().unwrap() < 1.0, "n {n}");
             assert!(response(&high, 0.0).norm_sqr() < 1e-18, "n {n}");
             assert!(
                 (response(&high, rate.get() / 2.0).norm_sqr() - 1.0).abs() < 1e-9,

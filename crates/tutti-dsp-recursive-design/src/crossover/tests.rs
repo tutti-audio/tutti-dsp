@@ -119,9 +119,9 @@ fn every_pole_is_inside_the_unit_circle() {
             nyquist * (1.0 - 1e-6),
         ] {
             let d = CrossoverDesign::new(&hz(&[split]), rate).unwrap();
-            assert!(d.spectral_radius() < 1.0, "{split} Hz at {rate:?}");
+            assert!(d.spectral_radius().unwrap() < 1.0, "{split} Hz at {rate:?}");
             assert!(d.is_stable());
-            assert!(d.l1_norm() >= 1.0 - 1e-9);
+            assert!(d.l1_norm().unwrap() >= 1.0 - 1e-9);
             // Stable poles ring for a finite time the run can follow, even at 1 Hz and 192 kHz.
             assert!(
                 matches!(d.tail(Db::new(-60.0)), Tail::Finite(_)),
