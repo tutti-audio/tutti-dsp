@@ -23,6 +23,7 @@ use tutti_units::{
 /// `new` refuses a count outside the range and never clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 1024))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct MaxGrains(u16);
 
 /// The points of the window a grain reads: a power of two, so the read wraps with a mask.
@@ -47,6 +48,7 @@ const WINDOW_POINTS: usize = 4096;
 /// };
 /// # let _ = settings;
 /// ```
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GrainSettings {
     /// Grains started a second; one that is not above zero or not finite starts none, and one

@@ -8,6 +8,7 @@ use tutti_units::{Hz, Real, SampleRate, Seconds};
 use crate::granular::MaxGrains;
 
 /// The formant of a [`Fof`]: the grain each period starts.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FofControls {
     /// The formant's centre frequency, the grain's sinusoid. One that is not finite, not above 0 Hz

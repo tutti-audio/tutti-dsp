@@ -793,6 +793,7 @@ name = "tutti-curve"
 version = "0.1.0"
 source = "git+https://github.com/tutti-audio/tutti-units?rev=827cffdd878384d4702541dc9bbba03861964d9a#827cffdd878384d4702541dc9bbba03861964d9a"
 dependencies = [
+ "serde",
  "tutti-units",
 ]
 
@@ -1155,6 +1156,8 @@ dependencies = [
  "criterion",
  "libm",
  "realfft",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-curve",

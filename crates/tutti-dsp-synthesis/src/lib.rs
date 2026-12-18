@@ -87,6 +87,8 @@ mod fof;
 mod formant;
 mod granular;
 mod modal;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod vosim;
 #[cfg(feature = "fft")]
 mod wavetable;

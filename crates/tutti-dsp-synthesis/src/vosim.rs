@@ -7,10 +7,12 @@ use tutti_units::{Hz, Normalized, Real, SampleRate, Unit};
 /// `new` refuses a count outside the range and never clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 64))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PulseCount(u8);
 
 /// The formant of a [`Vosim`]: where its spectral envelope peaks, how many pulses an event holds
 /// and how fast they fall.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VosimControls {
     /// The formant frequency, the inverse of the pulse width `T`. One that is not finite, not above

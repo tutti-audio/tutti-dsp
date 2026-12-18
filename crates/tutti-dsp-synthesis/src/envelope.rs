@@ -24,6 +24,12 @@ const NEPERS_PER_DB: f64 = core::f64::consts::LN_10 / 20.0;
 
 /// The shape of a decay or a release: a [`Law`] in amplitude (a straight line, or a curve), or a
 /// straight line in decibels.
+///
+/// # Serde
+///
+/// With the `serde` feature a curve saves as `{"Amplitude": law}` or `{"Db": depth}` and is read
+/// back through [`shaped`](Self::shaped) and [`db_linear`](Self::db_linear), so a depth that is not
+/// finite and above zero is refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeCurve {
     shape: Shape,
@@ -66,7 +72,40 @@ impl EnvelopeCurve {
     }
 }
 
+/// The saved form of an [`EnvelopeCurve`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "EnvelopeCurve")]
+enum EnvelopeCurveForm {
+    Amplitude(Law),
+    Db(Db),
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for EnvelopeCurve {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.shape {
+            Shape::Amplitude(law) => EnvelopeCurveForm::Amplitude(law),
+            Shape::Db(depth) => EnvelopeCurveForm::Db(depth),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for EnvelopeCurve {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match EnvelopeCurveForm::deserialize(deserializer)? {
+            EnvelopeCurveForm::Amplitude(law) => Ok(Self::shaped(law)),
+            EnvelopeCurveForm::Db(depth) => Self::db_linear(depth).ok_or_else(|| {
+                serde::de::Error::custom("a decibel fall has a depth that is finite and above zero")
+            }),
+        }
+    }
+}
+
 /// What a decay or release time measures.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EnvelopePace {
     /// The time of a fall over the whole scale; a shorter fall takes proportionally less.
@@ -77,6 +116,13 @@ pub enum EnvelopePace {
 
 /// The stages of an envelope, in units: the control-side description
 /// [`EnvelopeDesign::new`] turns into frames.
+///
+/// # Serde
+///
+/// With the `serde` feature the stages save as their times, sustain, curves and pace. The
+/// [`EnvelopeDesign`] they turn into at a rate is not saved: it is made again with
+/// [`EnvelopeDesign::new`].
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeStages {
     delay: Seconds,

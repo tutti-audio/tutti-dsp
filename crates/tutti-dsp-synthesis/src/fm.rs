@@ -15,15 +15,18 @@ pub const MAX_OPERATORS: usize = 6;
 /// How many operators an [`Algorithm`] has: `1..=6`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 6))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct OperatorCount(u8);
 
 /// An operator's place in an [`Algorithm`]: `0..=5`. Operators are evaluated in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 0, max = 5))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Operator(u8);
 
 /// One operator modulating another: the output of `modulator` moves the phase of `target`. A
 /// route from an operator to itself is its feedback.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Route {
     /// The operator whose output modulates.
@@ -59,6 +62,13 @@ pub enum AlgorithmError {
 ///
 /// A modulator reaches only operators at its own index or above (the same index is feedback), so
 /// evaluating the operators in index order evaluates every modulator before its target.
+///
+/// # Serde
+///
+/// With the `serde` feature an algorithm saves as its `count`, its `routes` (by target, then
+/// modulator) and its `carriers`, and is read back through the [`TryFrom`] of those, so a route or
+/// carrier past the count, a route running backwards and an algorithm with no carrier are refused
+/// with their [`AlgorithmError`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Algorithm {
     count: OperatorCount,
@@ -163,7 +173,55 @@ impl TryFrom<(OperatorCount, &[Route], &[Operator])> for Algorithm {
     }
 }
 
+/// The saved form of an [`Algorithm`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Algorithm")]
+struct AlgorithmForm {
+    count: OperatorCount,
+    routes: alloc::vec::Vec<Route>,
+    carriers: alloc::vec::Vec<Operator>,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Algorithm {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let operators = (0..self.count.get()).filter_map(Operator::new);
+        let routes = operators
+            .clone()
+            .flat_map(|target| {
+                operators
+                    .clone()
+                    .map(move |modulator| Route { modulator, target })
+            })
+            .filter(|route| self.has_route(route.modulator, route.target))
+            .collect();
+        AlgorithmForm {
+            count: self.count,
+            routes,
+            carriers: operators
+                .filter(|&operator| self.is_carrier(operator))
+                .collect(),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Algorithm {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let AlgorithmForm {
+            count,
+            routes,
+            carriers,
+        } = AlgorithmForm::deserialize(deserializer)?;
+        Self::try_from((count, routes.as_slice(), carriers.as_slice()))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// How an operator's frequency follows the voice's.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OperatorFrequency {
     /// A multiple of the voice's frequency.
@@ -173,6 +231,7 @@ pub enum OperatorFrequency {
 }
 
 /// One operator's frequency and level.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OperatorSpec {
     /// How the operator's frequency follows the voice's.
@@ -193,10 +252,53 @@ impl OperatorSpec {
 }
 
 /// An [`Algorithm`] and each of its operators' [`OperatorSpec`]: what a voice is made from.
+///
+/// # Serde
+///
+/// With the `serde` feature a patch saves as its `algorithm` and the specs of its operators, one
+/// for each the algorithm has, and is read back refusing any other number of specs: the specs past
+/// the count are not part of the patch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FmPatch {
     algorithm: Algorithm,
     operators: [OperatorSpec; MAX_OPERATORS],
+}
+
+/// The saved form of an [`FmPatch`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "FmPatch")]
+struct FmPatchForm {
+    algorithm: Algorithm,
+    operators: alloc::vec::Vec<OperatorSpec>,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for FmPatch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        FmPatchForm {
+            algorithm: self.algorithm,
+            operators: self.operators[..usize::from(self.algorithm.count.get())].to_vec(),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for FmPatch {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let FmPatchForm {
+            algorithm,
+            operators,
+        } = FmPatchForm::deserialize(deserializer)?;
+        if operators.len() != usize::from(algorithm.count.get()) {
+            return Err(serde::de::Error::invalid_length(
+                operators.len(),
+                &"one spec for each operator of the algorithm",
+            ));
+        }
+        Ok(Self::new(algorithm).operators(&operators))
+    }
 }
 
 impl FmPatch {
@@ -249,6 +351,7 @@ impl FmPatch {
 }
 
 /// The live controls of an [`FmVoice`].
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FmControls {
     /// The voice's frequency, which an operator's [`Ratio`](OperatorFrequency::Ratio) multiplies.

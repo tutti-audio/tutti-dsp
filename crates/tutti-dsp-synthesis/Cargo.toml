@@ -19,6 +19,10 @@ workspace = true
 all-features = true
 
 [features]
+# `Serialize` and `Deserialize` of the synthesizers' designs and controls (the partials, the operator
+# algorithm and patch, the modes, the envelope stages, the formants and the grain, Vosim and FOF
+# settings) with their range-checked values. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-curve/serde"]
 # The wavetable: building a table runs a real FFT per frame. rustfft is std only, so the feature makes
 # the crate std.
 fft = ["dep:realfft"]
@@ -53,8 +57,12 @@ realfft = { workspace = true, optional = true }
 libm.workspace = true
 # The `Error` derive of the error types.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The sine, the noise and the transform the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of the range-checked counts.

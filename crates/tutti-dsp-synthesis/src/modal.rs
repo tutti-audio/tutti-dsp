@@ -18,9 +18,11 @@ pub const MAX_MODES: usize = 64;
 /// `new` refuses a count outside the range and never clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 64))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ModeCount(u8);
 
 /// One mode of a body.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mode {
     /// The frequency it rings at. One that is not above 0 Hz, is not finite or is at or above the
@@ -47,6 +49,11 @@ impl Mode {
 
 /// The modes of a [`ModalBank`]: between 1 and [`MAX_MODES`] of them, the first the one the live
 /// controls name.
+///
+/// # Serde
+///
+/// With the `serde` feature the modes save as a sequence and are read back through [`TryFrom`], so
+/// an empty sequence or one longer than [`MAX_MODES`] is refused.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Modes(Box<[Mode]>);
 
@@ -62,6 +69,21 @@ impl TryFrom<&[Mode]> for Modes {
     fn try_from(modes: &[Mode]) -> Result<Self, Self::Error> {
         ModeCount::try_from(u8::try_from(modes.len()).unwrap_or(u8::MAX))?;
         Ok(Self(modes.into()))
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Modes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Modes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let modes = <alloc::vec::Vec<Mode> as serde::Deserialize>::deserialize(deserializer)?;
+        Self::try_from(modes.as_slice()).map_err(serde::de::Error::custom)
     }
 }
 
@@ -91,6 +113,7 @@ impl Modes {
 ///
 /// Every other mode keeps its configured ratio to the first one's frequency and to its decay, so
 /// the controls move the whole body: a pitch, and a damping.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModalControls {
     /// The first mode's frequency now. One that is not finite and above 0 Hz leaves the frequencies

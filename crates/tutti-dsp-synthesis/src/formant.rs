@@ -10,6 +10,7 @@ pub const FORMANTS: usize = 5;
 
 /// The kind of voice a vowel table is for, the five of the Csound manual's formant values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Voice {
     /// A bass voice.
@@ -26,6 +27,7 @@ pub enum Voice {
 
 /// The five vowels of the Csound manual's formant values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Vowel {
     /// "a" as in father.
@@ -41,6 +43,7 @@ pub enum Vowel {
 }
 
 /// One formant: a resonance of the vocal tract.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Formant {
     /// The centre frequency. One that is not above 0 Hz, is not finite or is at or above the Nyquist
@@ -85,6 +88,7 @@ impl Formant {
 /// assert_eq!(a.as_slice()[0].frequency.get(), 650.0);
 /// assert_eq!(a.as_slice()[1].frequency.get(), 1_080.0);
 /// ```
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Formants([Formant; FORMANTS]);
 

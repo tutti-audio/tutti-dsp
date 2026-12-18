@@ -62,6 +62,7 @@ use tutti_units::{
 /// `new` refuses any other count and never rounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Unit)]
 #[unit(range(what = "a power of two from 16 to 65536", valid = |raw| raw.is_power_of_two() && raw >= 16 && raw <= 65_536))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TableSize(usize);
 
 /// Why a [`Wavetable`] cannot be built from some waveforms.

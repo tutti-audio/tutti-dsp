@@ -18,9 +18,11 @@ pub const MAX_PARTIALS: usize = 256;
 /// `new` refuses a count outside the range and never clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 256))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PartialCount(u16);
 
 /// One partial: a multiple of the played frequency at an amplitude and a starting phase.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Partial {
     /// The partial's frequency over the bank's.
@@ -56,6 +58,7 @@ impl Partial {
 /// `b_n = (1/pi) integral_{-pi}^{pi} f(x) sin(n x) dx` of the sine series of `f`, and its mean
 /// square is the Parseval sum `sum b_n^2 / 2` that the waveform's own mean square bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum HarmonicSeries {
     /// The falling ramp `f(x) = (pi - x) / pi` on `0 < x < 2 pi`: every harmonic `n` at
@@ -105,6 +108,11 @@ const HALF_CYCLE: Phase = match Phase::new(0.5) {
 };
 
 /// The partials of an [`AdditiveBank`]: between 1 and [`MAX_PARTIALS`] of them.
+///
+/// # Serde
+///
+/// With the `serde` feature the partials save as a sequence and are read back through
+/// [`TryFrom`], so an empty sequence or one longer than [`MAX_PARTIALS`] is refused.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Partials(Box<[Partial]>);
 
@@ -120,6 +128,21 @@ impl TryFrom<&[Partial]> for Partials {
     fn try_from(partials: &[Partial]) -> Result<Self, Self::Error> {
         PartialCount::try_from(u16::try_from(partials.len()).unwrap_or(u16::MAX))?;
         Ok(Self(partials.into()))
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Partials {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_slice().serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Partials {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let partials = <alloc::vec::Vec<Partial> as serde::Deserialize>::deserialize(deserializer)?;
+        Self::try_from(partials.as_slice()).map_err(serde::de::Error::custom)
     }
 }
 
@@ -168,6 +191,7 @@ impl Partials {
 }
 
 /// The live controls of an [`AdditiveBank`].
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AdditiveControls {
     /// The frequency each partial's ratio multiplies; one that is not finite plays nothing.
