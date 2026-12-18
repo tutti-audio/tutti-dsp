@@ -127,6 +127,23 @@ fn the_analog_gain_at_the_edge_is_the_stated_one() {
     }
 }
 
+/// Delay-normalised, order 1 is `1 / (1 + s)`, whose gain at `s = j` is `|H|^2 = 1 / 2`, the -3 dB
+/// point to rounding (-3.0103 dB); every higher order has its edge above half power.
+#[test]
+fn the_delay_normalised_edge_is_exactly_minus_three_db_at_order_one_and_above_it_after() {
+    let edge = |n| {
+        bessel(FilterType::LowPass, n, NormalizedBy::Delay)
+            .analog()
+            .response(1.0)
+            .norm_sqr()
+    };
+    assert!((edge(1) - 0.5).abs() < 1e-12, "{}", edge(1));
+    assert!((10.0 * edge(1).log10() + 3.0103).abs() < 1e-4);
+    for n in 2..=12 {
+        assert!(edge(n) > 0.5 + 1e-3, "order {n}: {}", edge(n));
+    }
+}
+
 /// The group delay at DC is exactly 1 and flat to order `2n`: `tau(w) - 1` falls as `w^(2n)`, so
 /// doubling `w` multiplies it by `4^n`; for order 3 it is `-w^6 / 225 + w^8 / 1125` (printed,
 /// Wikipedia, "Bessel filter").

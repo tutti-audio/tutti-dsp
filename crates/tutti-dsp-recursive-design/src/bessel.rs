@@ -51,7 +51,8 @@ impl BesselOrder {
 #[non_exhaustive]
 pub enum NormalizedBy {
     /// The group delay at DC is `1 / cutoff`; the gain at the cutoff is `|theta_n(0) /
-    /// theta_n(j)|`, above -3 dB for every order.
+    /// theta_n(j)|`: exactly -3.0103 dB at order 1 (`1 / (1 + s)` at `s = j` has `|H|^2 = 1/2`)
+    /// and above -3 dB from order 2.
     Delay,
     /// The gain at the cutoff is -3.0103 dB.
     Magnitude3Db,
