@@ -1,16 +1,15 @@
-//! The windowed-sinc kernel: a low-pass impulse response, evaluated at any fractional offset
-//! (after Julius O. Smith, *Physical Audio Signal Processing*, "Windowed Sinc Interpolation").
-//!
-//! This is the kernel of band-limited interpolation, which reads a signal between its samples:
-//! `x(t) = sum_m x[m] kernel(t - m)`. A caller that needs a response evaluated at arbitrary
-//! offsets (a rate change where each output tap sits at its own fractional input position) owns
-//! the loop and the batching and asks this for the weights.
-
 use tutti_dsp_window::CosineWindow;
 use tutti_units::Real;
 
-/// A sinc low-pass cut at a fraction of the Nyquist rate, tapered by a [`CosineWindow`] over a
-/// fixed number of zero crossings each side.
+/// The windowed-sinc kernel: a sinc low-pass cut at a fraction of the Nyquist rate, tapered by a
+/// [`CosineWindow`] over a fixed number of zero crossings each side, evaluated at any fractional
+/// offset (after Julius O. Smith, *Physical Audio Signal Processing*, "Windowed Sinc
+/// Interpolation").
+///
+/// This is the kernel of band-limited interpolation, which reads a signal between its samples:
+/// `x(t) = sum_m x[m] kernel(t - m)`. A caller that needs a response evaluated at arbitrary
+/// offsets (a rate change where each output tap sits at its own fractional input position) owns
+/// the loop and the batching and asks this for the weights.
 ///
 /// Offsets are in input samples. The kernel is centred (`weight(0)` is the peak and
 /// `weight(-t) == weight(t)`), so it delays nothing. It is scaled so that the weights at the

@@ -1,9 +1,8 @@
-//! The two gains of a crossfade.
-
 use tutti_curve::Law;
 use tutti_units::{Real, Samples};
 
-/// How the gains of an outgoing and an incoming signal change during a crossfade.
+/// The two gains of a crossfade: how the gains of an outgoing and an incoming signal change
+/// during it.
 ///
 /// [`EqualAmplitude`](Self::EqualAmplitude) gains sum to 1: use it when the two signals are the
 /// same sound (in phase). [`EqualPower`](Self::EqualPower) gains have squares that sum to 1: use

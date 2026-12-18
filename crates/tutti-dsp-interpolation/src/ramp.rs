@@ -1,6 +1,3 @@
-//! [`Ramp`], a value moving linearly toward a target; [`Steps`], how long that takes; and
-//! [`RampBlock`], a ramp's values over one block of frames.
-
 use core::iter::FusedIterator;
 
 use tutti_units::{Real, Samples};
@@ -60,6 +57,9 @@ fn step_count(frames: Samples) -> u32 {
 /// Setting the target a ramp already has leaves it as it is, so a value sent again every block does
 /// not stretch the ramp, and a target that is not finite (a NaN or an infinity) is ignored, so a bad
 /// value never reaches the output. The first value of [`new`](Self::new) is taken as given.
+///
+/// [`Steps`] says how long a retarget takes, and [`RampBlock`] is a ramp's values over one block of
+/// frames.
 ///
 /// Nothing a ramp does allocates, locks or loops over more than the frames asked for. A ramp flushes
 /// no denormals: its values lie between its two ends, so one is denormal only if an end is.

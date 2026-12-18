@@ -1,8 +1,7 @@
-//! [`FrameProgress`], the share of a move of a set number of frames that is done.
-
 use tutti_units::{Normalized, Real, SampleSpan, Samples};
 
-/// Counts how far through a move of a set number of frames you are.
+/// Counts how far through a move of a set number of frames you are: the share of the move that is
+/// done.
 ///
 /// [`advance`](Self::advance) takes frames; [`get`](Self::get) returns the progress from 0 to 1.
 /// The length may be fractional: a move of 1.5 frames arrives on the second frame. The move has

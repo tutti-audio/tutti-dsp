@@ -1,8 +1,6 @@
-//! Lagrange interpolation: the weights of the polynomial through `M` consecutive samples.
-
 use tutti_units::Real;
 
-/// Returns the weights `l_k(x)` of the Lagrange polynomial through `M` consecutive samples, which
+/// Lagrange interpolation: returns the weights `l_k(x)` of the Lagrange polynomial through `M` consecutive samples, which
 /// sit at the nodes `0, 1, ..., M - 1`, evaluated at `x` (after Julius O. Smith, *Physical Audio
 /// Signal Processing*, "Lagrange Interpolation"):
 ///

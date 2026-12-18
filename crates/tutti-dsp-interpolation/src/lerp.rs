@@ -1,6 +1,3 @@
-//! Linear interpolation: [`lerp()`] of two floats, and [`Lerp`], the trait of a value that a
-//! [`Ramp`](crate::Ramp) can interpolate.
-
 use tutti_units::{Normalized, ReadPosition, Real, Samples};
 
 /// Linearly interpolates from `a` to `b`: returns `a` at `t = 0` and `b` at `t = 1`.
@@ -23,7 +20,8 @@ pub fn lerp<F: Real>(a: F, b: F, t: F) -> F {
 
 /// A value that a [`Ramp`](crate::Ramp) can move in a straight line: a float, a read position, or
 /// a set of coefficients, for any two of which every point on the line between them is also a
-/// valid value. A type for which that is false does not implement it.
+/// valid value. A type for which that is false does not implement it. [`lerp()`] is the same
+/// interpolation of two floats.
 ///
 /// The step form (`k` of `n`) rather than a fraction lets an implementation interpolate in exact
 /// arithmetic: [`ReadPosition`] interpolates integer counts, so step `n` is `to` exactly and no
