@@ -43,6 +43,7 @@ fn bessel_i0(x: f64) -> f64 {
 /// assert_eq!(KaiserBeta::new(f64::NAN), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(min = 0.0, max = 700.0))]
 pub struct KaiserBeta(f64);
 
@@ -78,6 +79,11 @@ pub struct KaiserBeta(f64);
 ///
 /// [`at`](Window::at) and [`centred`](Self::centred) do not allocate and sum at most 1024 terms of
 /// a series. The default methods that sample the window allocate, as the trait says.
+///
+/// # Serde
+///
+/// With the `serde` feature it saves as its `beta` alone; the normalisation `I₀(β)` is not saved
+/// and is computed on read, so a saved window cannot disagree with its shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KaiserWindow {
     beta: KaiserBeta,
@@ -133,6 +139,29 @@ impl Window for KaiserWindow {
     #[inline]
     fn at(&self, t: f64) -> f64 {
         self.centred(t - 0.5)
+    }
+}
+
+/// The saved form of a [`KaiserWindow`]: its shape.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "KaiserWindow")]
+struct KaiserWindowForm {
+    beta: KaiserBeta,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for KaiserWindow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        KaiserWindowForm { beta: self.beta }.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for KaiserWindow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let KaiserWindowForm { beta } = KaiserWindowForm::deserialize(deserializer)?;
+        Ok(Self::new(beta))
     }
 }
 

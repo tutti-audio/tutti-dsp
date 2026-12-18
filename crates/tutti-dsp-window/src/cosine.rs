@@ -170,6 +170,75 @@ impl CosineWindow {
     }
 }
 
+/// The name a [`CosineWindow`] is saved under: one per associated constant.
+#[cfg(feature = "serde")]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "CosineWindow")]
+enum CosineName {
+    Rectangular,
+    Hann,
+    Hamming,
+    Blackman,
+    BlackmanHarris,
+    BlackmanHarrisSquared,
+    Nuttall,
+    FlatTop,
+}
+
+#[cfg(feature = "serde")]
+impl CosineName {
+    const fn window(self) -> CosineWindow {
+        match self {
+            Self::Rectangular => CosineWindow::RECTANGULAR,
+            Self::Hann => CosineWindow::HANN,
+            Self::Hamming => CosineWindow::HAMMING,
+            Self::Blackman => CosineWindow::BLACKMAN,
+            Self::BlackmanHarris => CosineWindow::BLACKMAN_HARRIS,
+            Self::BlackmanHarrisSquared => CosineWindow::BLACKMAN_HARRIS_SQUARED,
+            Self::Nuttall => CosineWindow::NUTTALL,
+            Self::FlatTop => CosineWindow::FLAT_TOP,
+        }
+    }
+
+    /// The name of `window`, when its coefficients are those of a named window.
+    fn of(window: &CosineWindow) -> Option<Self> {
+        [
+            Self::Rectangular,
+            Self::Hann,
+            Self::Hamming,
+            Self::Blackman,
+            Self::BlackmanHarris,
+            Self::BlackmanHarrisSquared,
+            Self::Nuttall,
+            Self::FlatTop,
+        ]
+        .into_iter()
+        .find(|name| name.window() == *window)
+    }
+}
+
+/// A window saves by its name (`"Hann"`, `"FlatTop"`, …), one of the associated constants. The
+/// coefficients are `&'static`, so a window built by [`new`](CosineWindow::new) from other terms
+/// has no name and refuses to serialize with an error; it has no saved form to read back.
+#[cfg(feature = "serde")]
+impl serde::Serialize for CosineWindow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        CosineName::of(self)
+            .ok_or_else(|| {
+                serde::ser::Error::custom("a cosine window with no name cannot be saved")
+            })?
+            .serialize(serializer)
+    }
+}
+
+/// Reads a name and gives the window it names; an unknown name is an error.
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for CosineWindow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(CosineName::deserialize(deserializer)?.window())
+    }
+}
+
 impl Default for CosineWindow {
     /// [`HANN`](Self::HANN).
     fn default() -> Self {

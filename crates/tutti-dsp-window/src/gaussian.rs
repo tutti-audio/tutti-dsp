@@ -18,6 +18,7 @@ use crate::Window;
 /// assert_eq!(GaussianSigma::new(f64::NAN), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(
     what = "a finite width above 0, in window lengths",
     valid = |raw| raw.is_finite() && raw > 0.0
@@ -51,7 +52,10 @@ pub struct GaussianSigma(f64);
 /// // One sigma from the middle the weight is `exp(-1/2)`.
 /// assert!((gaussian.at(0.6) - (-0.5f64).exp()).abs() < 1e-12);
 /// ```
+///
+/// With the `serde` feature it saves as its `sigma`, which refuses a value outside the range on read.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GaussianWindow {
     sigma: GaussianSigma,
 }

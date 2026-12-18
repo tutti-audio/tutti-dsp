@@ -34,7 +34,10 @@ use crate::Window;
 /// assert!((tukey.at(0.125) - 0.5).abs() < 1e-15);
 /// assert_eq!(tukey.coherent_gain(), 0.75);
 /// ```
+///
+/// With the `serde` feature it saves as its `alpha`, which refuses a value outside `[0, 1]` on read.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TukeyWindow {
     alpha: Normalized,
 }

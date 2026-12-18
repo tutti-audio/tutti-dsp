@@ -14,13 +14,22 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# `Serialize` and `Deserialize` of the settings and designs: the range-checked shapes, the
+# Gaussian, Kaiser and Tukey windows and the named cosine windows. Off by default, and it enables no `std`.
+[features]
+serde = ["dep:serde", "tutti-units/serde"]
+
 [dependencies]
 # `Db`, the attenuation of the Kaiser parameter, `Unit` for `KaiserBeta`, and `Real`: its `cos`, `sqrt`
 # and `powf` are pure Rust, so a result does not depend on the platform's C math library.
 tutti-units.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The range contract of `KaiserBeta`.
 tutti-test-support.workspace = true
 # The allocation gate of the audio-thread methods: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
+# The `serde` feature's round trip.
+serde_json.workspace = true

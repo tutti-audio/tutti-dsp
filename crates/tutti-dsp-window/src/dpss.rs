@@ -24,6 +24,7 @@ use tutti_units::{Real, Unit};
 /// assert_eq!(TimeHalfBandwidth::new(f64::NAN), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[cfg_attr(feature = "serde", unit(Serde))]
 #[unit(range(
     what = "a finite time-half-bandwidth product above 0",
     valid = |raw| raw.is_finite() && raw > 0.0

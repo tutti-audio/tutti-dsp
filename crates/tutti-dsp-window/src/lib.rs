@@ -61,6 +61,9 @@ pub use kaiser::{KaiserBeta, KaiserWindow, kaiser_beta};
 pub use tukey::TukeyWindow;
 pub use window::Window;
 
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
+
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
