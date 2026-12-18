@@ -9,8 +9,10 @@ const ESCAPE: f64 = 1000.0;
 /// attractor keeps `|x|` below it.
 const EXTENT: f64 = 15.0;
 
-/// The Rossler system `dx/dt = -y - z`, `dy/dt = x + a y`, `dz/dt = b + z (x - c)`. The classical
-/// values are `a = 0.2`, `b = 0.2`, `c = 5.7`.
+/// The Rossler system `dx/dt = -y - z`, `dy/dt = x + a y`, `dz/dt = b + z (x - c)` of O. E.
+/// Rossler, "An equation for continuous chaos", Phys. Lett. A 57, 1976. The equations and the
+/// classical values `a = 0.2`, `b = 0.2`, `c = 5.7` are those the Wikipedia article "Rossler
+/// attractor" gives as Rossler's original values.
 ///
 /// The fixed points are `x = (c +- sqrt(c^2 - 4 a b)) / 2`, `y = -x / a`, `z = x / a`, and the
 /// divergence at `(x, y, z)` is `a + x - c`.

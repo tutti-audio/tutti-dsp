@@ -7,12 +7,14 @@ use crate::{Coefficient, Flow};
 const EXTENT: f64 = 25.0;
 
 /// The Lorenz system `dx/dt = sigma (y - x)`, `dy/dt = x (rho - z) - y`, `dz/dt = x y - beta z`
-/// (E. N. Lorenz, "Deterministic nonperiodic flow", J. Atmos. Sci. 20, 1963). The classical
-/// values are `sigma = 10`, `rho = 28`, `beta = 8/3`.
+/// (E. N. Lorenz, "Deterministic nonperiodic flow", J. Atmos. Sci. 20, 1963, Eqs. 25 to 27, with
+/// `r = rho`, `b = beta`, `sigma` the Prandtl number). The classical values are `sigma = 10`,
+/// `rho = 28`, `beta = 8/3`, the values Lorenz chooses for his numerical integration (Sec. 7,
+/// p. 136).
 ///
 /// For `rho > 1` the fixed points are the origin and
-/// `(+-sqrt(beta (rho - 1)), +-sqrt(beta (rho - 1)), rho - 1)`. The divergence is
-/// `-(sigma + 1 + beta)` at every point, so a volume of states shrinks at `exp(-(sigma + 1 + beta))`
+/// `(+-sqrt(beta (rho - 1)), +-sqrt(beta (rho - 1)), rho - 1)` (Lorenz, p. 135). The divergence is
+/// `-(sigma + 1 + beta)` at every point (his Eq. 31), so a volume of states shrinks at `exp(-(sigma + 1 + beta))`
 /// a unit of time.
 ///
 /// With `V = x^2 + y^2 + (z - sigma - rho)^2` the rate is

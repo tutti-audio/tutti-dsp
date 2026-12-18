@@ -3,12 +3,13 @@ use tutti_units::Real;
 use crate::{ChaosMap, LogisticRate};
 
 /// The logistic map `x' = r x (1 - x)` (R. M. May, "Simple mathematical models with very
-/// complicated dynamics", Nature 261, 1976), on the open interval `(0, 1)`.
+/// complicated dynamics", Nature 261, 1976, Eq. 3, p. 460), on the open interval `(0, 1)`.
 ///
-/// Below `r = 3` an orbit converges to the fixed point `1 - 1/r` (to 0 for `r <= 1`); from 3 it
-/// falls into a two-cycle `(r + 1 +- sqrt((r + 1)(r - 3))) / (2 r)`, and it is chaotic from about
-/// 3.57. At `r = 4` the invariant density is `1 / (pi sqrt(x (1 - x)))` and the Lyapunov
-/// exponent is `ln 2`.
+/// Below `r = 3` an orbit converges to the fixed point `1 - 1/r` (to 0 for `r <= 1`), which is
+/// stable for `1 < r < 3` (p. 460); from 3 it falls into a two-cycle, and the cascade of period
+/// doublings accumulates at `r = 3.5700...`, beyond which the map is chaotic (p. 461). The
+/// two-cycle `(r + 1 +- sqrt((r + 1)(r - 3))) / (2 r)`, and at `r = 4` the invariant density
+/// `1 / (pi sqrt(x (1 - x)))` and the Lyapunov exponent `ln 2`, follow from the equation.
 ///
 /// The orbit is [contained](ChaosMap::contains) while it is strictly between 0 and 1, so the
 /// start `0.5` at `r = 4` (which maps to 1, then to 0) resets every second step, as does any orbit

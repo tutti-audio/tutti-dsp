@@ -5,9 +5,11 @@
 //! a differential equation `dx/dt = f(x)`, a [`Flow`] value: [`Lorenz`]
 //! (`dx/dt = sigma (y - x)`, `dy/dt = x (rho - z) - y`, `dz/dt = x y - beta z`) and [`Rossler`]
 //! (`dx/dt = -y - z`, `dy/dt = x + a y`, `dz/dt = b + z (x - c)`). The equations and the
-//! classical parameters are those of the Wikipedia articles on each system; the closed forms the
-//! tests pin (fixed points, the period-2 orbit, the Jacobian determinant, the divergence) follow
-//! from the equations.
+//! classical parameters of each system are those of its original paper, as the type's own docs
+//! cite (Lorenz 1963, Henon 1976, May 1976), except [`Rossler`], whose equations and values are
+//! those of the Wikipedia article "Rossler attractor"; the closed forms the tests pin (fixed
+//! points, the period-2 orbit, the Jacobian determinant, the divergence) follow from the
+//! equations.
 //!
 //! [`Iterated`] runs a map one step a sample. [`Integrated`] runs a flow one step of the
 //! classical fourth-order Runge-Kutta method ([`rk4()`], local error of order `h^5`, global of

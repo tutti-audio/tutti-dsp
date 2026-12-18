@@ -11,11 +11,13 @@ const ESCAPE: f64 = 100.0;
 const EXTENT: f64 = 1.5;
 
 /// The Henon map `x' = 1 - a x^2 + y`, `y' = b x` (M. Henon, "A two-dimensional mapping with a
-/// strange attractor", Commun. Math. Phys. 50, 1976).
+/// strange attractor", Commun. Math. Phys. 50, 1976, Eq. 4, Sec. 2; its Jacobian is the
+/// constant `-b`, Eq. 5).
 ///
 /// Its fixed points are `x = (-(1 - b) +- sqrt((1 - b)^2 + 4 a)) / (2 a)`, `y = b x`, and its
 /// Jacobian determinant is `-b` everywhere, so every step shrinks an area by exactly the
-/// factor `b`. The classical values are `a = 1.4`, `b = 0.3`.
+/// factor `b`. The classical values are `a = 1.4`, `b = 0.3`, the ones the paper adopts for its
+/// numerical study (Sec. 3, Eq. 11).
 ///
 /// The orbit is contained while both coordinates are finite and below 100 in magnitude. The
 /// output is `x / 1.5` clamped to `[-1, 1]`: the classical attractor's `x` stays inside `+-1.5`
