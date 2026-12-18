@@ -37,7 +37,8 @@ const INVERSE_DEGREES_MIN: f64 = 1e-3;
 
 /// The length of the minimum search of [`MinimumStatistics`]: `D = U V` frames, in `U` sub-windows
 /// of `V` frames each. The estimate keeps the smallest smoothed power of the last `U` sub-windows
-/// and the current one: a rise in the noise is followed with a delay of `D + V` frames (Sec. VI).
+/// and the current one: a rise in the noise is followed with a delay of `D + V` frames (Sec. VI, "Efficient
+/// implementation of the minimum search").
 /// A longer window rides over the pauses of a speaker longer; a shorter one follows a changing
 /// noise sooner.
 ///
@@ -256,10 +257,10 @@ fn noise_slope_max(mean_inverse_degrees: f64) -> f64 {
 ///    stored, the overall minimum is the minimum of the last `U` stored ones, and a local minimum
 ///    of the sub-window (one not reached at its first or last frame) that is above the overall
 ///    minimum but under `noise_slope_max` times it replaces the stored minima: `noise_slope_max`
-///    is 8, 4, 2 or 1.2 as the mean `1/Q_eq` is under 0.03, 0.05, 0.06 or above (Sec. VI, Fig. 5).
+///    is 8, 4, 2 or 1.2 as the mean `1/Q_eq` is under 0.03, 0.05, 0.06 or above (Fig. 5).
 ///    The estimate is the smaller of the overall minimum and the sub-window's.
 ///
-/// A rise in the noise is followed with a delay of `D + V` frames (Sec. VI), sooner where a
+/// A rise in the noise is followed with a delay of `D + V` frames (Sec. VI, the minimum search), sooner where a
 /// local minimum is found. The window `D = U V` is the [`SearchWindow`].
 ///
 /// Choices of this tracker, where the paper is silent or one value is needed:
@@ -335,7 +336,8 @@ pub struct MinimumStatistics<F> {
 
 impl<F: Real> MinimumStatistics<F> {
     /// A tracker of frames of `bins` bins over `window`, whose frames are `frame_period` apart
-    /// (the hop of the transform, which sets the `alpha_min` of eq. 12). It allocates.
+    /// (the hop of the transform, which sets how fast the smoothed power may fall: the `alpha_min` of
+    /// eq. 12, Sec. III-B). It allocates.
     #[must_use]
     pub fn new(bins: ColumnCount<Bin>, window: SearchWindow, frame_period: Seconds) -> Self {
         let n = bins.get();

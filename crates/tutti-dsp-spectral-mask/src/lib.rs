@@ -5,10 +5,9 @@
 //!   a ridge along frequency, so a median filter along time keeps the harmonic part of a
 //!   magnitude spectrogram and a median filter along frequency keeps the percussive part
 //!   ([`median_along_time`], [`median_along_frequency`]). The two are turned into masks by a
-//!   [`MaskRule`]: a binary mask, with the separation factor [`Margin`] of Driedger, Mueller and
-//!   Ewert, "Improving time-scale modification of music signals using harmonic-percussive
-//!   separation", IEEE Signal Process. Lett. 21(1), 2014, which leaves a residual between the
-//!   two; or a soft (Wiener) mask `H^p / (H^p + P^p)` of a [`Power`], whose two masks sum to 1.
+//!   [`MaskRule`]: a binary mask (FitzGerald, Sec. 3, Eqs. 8 and 9), with the separation factor
+//!   [`Margin`] of Driedger, Mueller and Disch, "Extending harmonic-percussive separation of audio
+//!   signals", *ISMIR* 2014, Sec. 2, which leaves a residual between the two (Sec. 3.1); or a soft (Wiener) mask `H^p / (H^p + P^p)` of a [`Power`], whose two masks sum to 1.
 //!   [`hpss_masks`] does the whole separation of a [`Grid`](tutti_spectrum::Grid) and
 //!   [`mask_frame`] is the mask of one frame, which allocates nothing.
 //! - **Spectral denoising**: a [`NoiseSource`], either a [`NoiseProfile`] (the average magnitude of

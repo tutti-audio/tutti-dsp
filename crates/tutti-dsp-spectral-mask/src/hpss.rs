@@ -1,5 +1,5 @@
 //! Harmonic/percussive separation of a magnitude spectrogram by median filtering (FitzGerald,
-//! 2010), with the separation factor of Driedger, Mueller and Ewert (2014).
+//! 2010), with the separation factor of Driedger, Mueller and Disch (2014).
 
 #[cfg(feature = "stft")]
 mod runner;
@@ -47,7 +47,8 @@ impl KernelLength {
     }
 }
 
-/// The separation factor `beta` of Driedger, Mueller and Ewert (2014) for a binary mask: a bin is
+/// The separation factor `beta` of Driedger, Mueller and Disch, "Extending harmonic-percussive
+/// separation of audio signals", *ISMIR* 2014, Sec. 2, for a binary mask: a bin is
 /// harmonic when its harmonic-enhanced magnitude exceeds `beta` times the percussive one, and
 /// percussive when its percussive magnitude is at least `beta` times the harmonic one. At 1 every
 /// bin is one or the other; above 1 a bin that is neither is the residual.
@@ -77,7 +78,7 @@ impl Power {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MaskRule {
-    /// Each mask is 0 or 1 (FitzGerald, 2010; with a margin above 1, Driedger et al., 2014).
+    /// Each mask is 0 or 1 (FitzGerald, 2010; with a margin above 1, Driedger et al., 2014, Sec. 2).
     Binary(Margin),
     /// The masks are `H^p / (H^p + P^p)` and `P^p / (H^p + P^p)`: they sum to 1 at every bin. A
     /// bin with no magnitude in either is split in half.
@@ -93,7 +94,8 @@ impl Default for MaskRule {
 
 /// The settings of a separation: the two median windows and the mask rule.
 ///
-/// The default is FitzGerald's: 17 frames along time, 17 bins along frequency, the Wiener mask.
+/// The default is the setting of FitzGerald's examples (Sec. 3): 17 frames along time, 17 bins along
+/// frequency, the Wiener mask with the power 2.
 ///
 /// With the `serde` feature the settings save as their three fields, each read back through its own
 /// check: a window that is even and a margin or power outside its range are refused.

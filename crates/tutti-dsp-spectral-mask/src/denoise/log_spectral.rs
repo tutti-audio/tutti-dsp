@@ -5,7 +5,7 @@ use super::rule::{DecisionRule, GainLaw};
 
 /// The gain of each bin that minimises the mean-square error of the log of the spectral
 /// amplitude, Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square error
-/// log-spectral amplitude estimator", IEEE Trans. ASSP 33(2), 1985:
+/// log-spectral amplitude estimator", IEEE Trans. ASSP 33(2), 1985, Eqs. 12, 20 and 21:
 ///
 /// `G = xi / (1 + xi) exp(1/2 E1(v))`, `v = xi gamma / (1 + xi)`
 ///
@@ -14,9 +14,10 @@ use super::rule::{DecisionRule, GainLaw};
 /// the a-priori SNR `xi` is the decision-directed estimate [`Wiener`](super::Wiener) takes, with
 /// the same [`Smoothing`](crate::Smoothing). The gain is the Wiener gain `xi / (1 + xi)` times a factor of at least
 /// 1 that is largest at a low `v`, where the Wiener gain would cut deepest, so less of a weak
-/// bin is removed than by the Wiener or the power-subtraction gains: the residual noise is a
-/// steadier, less tonal hiss, which is how the estimator treats the musical noise. The gain is
-/// limited to 1 and to the floor, and it tends to 1 as `xi` grows.
+/// bin is removed than by the Wiener or the power-subtraction gains. The paper shows the gain is
+/// always below that of the MMSE amplitude estimator of the 1984 paper (Eq. 22), with a
+/// lower residual noise level (Sec. III). The gain is limited to 1 and to the floor, and it
+/// tends to 1 as `xi` grows.
 ///
 /// With [`Smoothing`](crate::Smoothing) near 1 the a-priori SNR follows the signal's own history and the isolated
 /// bursts of a frame-by-frame gain are removed as well.

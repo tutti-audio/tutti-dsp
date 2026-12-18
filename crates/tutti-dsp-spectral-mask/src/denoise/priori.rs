@@ -1,4 +1,4 @@
-//! The decision-directed estimate of the a-priori SNR (Ephraim and Malah, 1984), shared by the
+//! The decision-directed estimate of the a-priori SNR (Ephraim and Malah, 1984, Sec. V, Eqs. 51 and 53), shared by the
 //! rules that gain from it: [`Wiener`](super::Wiener) and [`LogSpectralAmplitude`](super::LogSpectralAmplitude).
 
 use alloc::vec;

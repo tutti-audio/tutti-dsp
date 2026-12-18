@@ -6,7 +6,7 @@ use super::rule::{DecisionRule, GainLaw};
 /// signal's power to the noise's, which is estimated from the noisy magnitude `X` and the
 /// noise's `N` by the decision-directed rule of Y. Ephraim and D. Malah, "Speech enhancement
 /// using a minimum mean-square error short-time spectral amplitude estimator", IEEE Trans. ASSP
-/// 32(6), 1984:
+/// 32(6), 1984, Sec. V, Eq. 53:
 ///
 /// `xi = alpha G'^2 gamma' + (1 - alpha) max(gamma - 1, 0)`
 ///

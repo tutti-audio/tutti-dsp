@@ -44,11 +44,10 @@ pub(super) fn exponential_integral(x: f64) -> f64 {
 mod tests {
     use super::*;
 
-    /// `E1(x)` at abscissae of the A&S section 5.1 tables, to ten significant figures. The values
-    /// are the handbook's as recalled, and each was reproduced by the series of A&S 5.1.11 summed
-    /// in 40-digit decimal arithmetic.
+    /// `E1(x)` at ten abscissae, to ten significant figures: reference values computed by the
+    /// series of Abramowitz and Stegun 5.1.11 summed in 40-digit decimal arithmetic.
     #[test]
-    fn matches_the_tabulated_values() {
+    fn matches_the_reference_values() {
         let table = [
             (0.01, 4.037_929_576_5),
             (0.05, 2.467_898_488_5),
@@ -65,7 +64,7 @@ mod tests {
             let got = exponential_integral(x);
             assert!(
                 (got - want).abs() <= 1e-10 * want,
-                "E1({x}) = {got}, table {want}"
+                "E1({x}) = {got}, reference {want}"
             );
         }
     }

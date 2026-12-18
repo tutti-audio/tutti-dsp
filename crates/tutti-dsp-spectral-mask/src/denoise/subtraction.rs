@@ -7,8 +7,9 @@ use super::{GainRule, check_frames};
 use crate::hpss::MaskError;
 
 /// The over-subtraction factor `alpha` of spectral subtraction: how many times the noise
-/// magnitude is taken off. 1 is Boll's plain subtraction; more removes more noise and more of the
-/// signal with it.
+/// magnitude is taken off. 1 is Boll's plain subtraction of the average noise magnitude (Boll,
+/// Sec. III-F); more removes more noise and more of the signal with it, and is this crate's
+/// generalisation of it.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 1.0, max = 20.0, neutral = 1.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
@@ -25,7 +26,9 @@ pub struct SpectralFloor(f64);
 /// Spectral subtraction (S. F. Boll, "Suppression of acoustic noise in speech using spectral
 /// subtraction", IEEE Trans. ASSP 27(2), 1979), as a gain: with the noisy magnitude `X` and the
 /// noise's `N`, the gain is `1 - alpha N / X`, limited to the range from the floor `beta` and 1. A bin with no
-/// noise has gain 1, and a bin with no signal has gain `beta`.
+/// noise has gain 1, and a bin with no signal has gain `beta`. With `alpha = 1` and the floor 0 it
+/// is Boll's estimate `|S| = |X| - mu` with the negative values set to zero (half-wave
+/// rectification, Sec. III-F); the floor `beta` is this crate's, not Boll's.
 ///
 /// It keeps no state: the gain of a frame depends on that frame and the profile alone.
 ///
