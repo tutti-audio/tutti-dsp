@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # `Serialize` and `Deserialize` of the controls of the tremolo, auto-pan, ring modulator and frequency
 # shifter. Off by default, and it enables no `std`.

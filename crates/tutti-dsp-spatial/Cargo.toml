@@ -14,9 +14,10 @@ exclude.workspace = true
 [lints]
 workspace = true
 
-# docs.rs builds default features only: build the `fft` items too.
+# docs.rs builds every feature, so the gated items are documented.
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 # `Serialize` and `Deserialize` of the pan laws, the speaker and direction layouts, the folds and their

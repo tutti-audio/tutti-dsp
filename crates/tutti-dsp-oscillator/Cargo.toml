@@ -16,6 +16,11 @@ workspace = true
 
 # The minBLEP table recipe: a windowed-sinc design, its minimum-phase form, integrated. `fir`'s
 # `fft` feature makes it std, and so makes this crate's `design` feature.
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 design = ["dep:tutti-dsp-fir"]
 # `Serialize` and `Deserialize` of the wave choices and of the minBLEP table. Off by default, and it enables no `std`.

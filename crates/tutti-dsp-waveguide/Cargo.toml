@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # `Serialize` and `Deserialize` of the string and clarinet controls, the bow and reed tables, and the
 # range-checked values they hold. Off by default, and it enables no `std`.

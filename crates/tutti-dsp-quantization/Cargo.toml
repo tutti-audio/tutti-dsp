@@ -16,6 +16,11 @@ workspace = true
 
 # `Serialize` and `Deserialize` of the bit crusher's controls, the dither shape, the sigma-delta order
 # and the noise-shaping filter. Off by default, and it enables no `std`.
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 serde = ["dep:serde", "tutti-units/serde"]
 

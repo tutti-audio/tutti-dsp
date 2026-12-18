@@ -18,6 +18,11 @@ std-only = true
 [lints]
 workspace = true
 
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # `Serialize` and `Deserialize` of the two detectors' settings and their range-checked values. Off by
 # default.

@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # `Serialize` and `Deserialize` of the section designs, the integrator gain and the pole, and of a
 # `Series` and a `Parallel` of them. Off by default, and it enables no `std`.

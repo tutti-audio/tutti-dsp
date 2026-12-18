@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # `Serialize` and `Deserialize` of the controls and curves of the compressor, gate, limiter, leveller
 # and the other processors, the multiband and dynamic equalizer designs, the K-weighting and the

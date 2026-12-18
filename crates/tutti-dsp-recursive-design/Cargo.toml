@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# docs.rs builds every feature, so the gated items are documented.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 # `Serialize` and `Deserialize` of the filter designs (as the arguments that make them, remade on
 # read), of a `Sos` (its coefficients, checked on read), and of the range-checked values and

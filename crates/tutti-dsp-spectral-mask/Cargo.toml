@@ -14,9 +14,10 @@ exclude.workspace = true
 [lints]
 workspace = true
 
-# docs.rs builds default features only: build the `stft` items too.
+# docs.rs builds every feature, so the gated items are documented.
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 # The processors that run the masks on audio through `Stft`. The STFT needs `std`, so the feature
