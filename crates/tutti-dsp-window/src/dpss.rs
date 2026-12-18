@@ -1,6 +1,3 @@
-//! [`Dpss`], the discrete prolate spheroidal (Slepian) tapers, and their bandwidth
-//! [`TimeHalfBandwidth`].
-
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -75,7 +72,8 @@ impl fmt::Display for DpssError {
 impl core::error::Error for DpssError {}
 
 /// The first `count` discrete prolate spheroidal sequences (Slepian tapers) of a length and a
-/// time-half-bandwidth product `NW`, with the concentration of each.
+/// time-half-bandwidth product `NW`, with the concentration of each. The product is a
+/// [`TimeHalfBandwidth`].
 ///
 /// Among the sequences of `N` samples, the `k`-th taper `v_k` is the one of largest spectral
 /// concentration `λ_k`, the fraction of its energy in the band `|f| < W` (cycles per sample,

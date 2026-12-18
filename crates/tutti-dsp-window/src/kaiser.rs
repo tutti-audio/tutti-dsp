@@ -1,5 +1,3 @@
-//! [`KaiserWindow`], its shape [`KaiserBeta`] and the design formula [`kaiser_beta`].
-
 use crate::Window;
 use tutti_units::{Db, Real, Unit};
 
@@ -53,7 +51,7 @@ pub struct KaiserBeta(f64);
 ///
 /// The peak is 1 at the middle and `1 / I₀(β)` at the ends. `β = 0` gives the rectangular window,
 /// and a larger `β` lowers the sidelobes and widens the main lobe. Choose `β` for a stopband
-/// attenuation with [`kaiser_beta`].
+/// attenuation with [`kaiser_beta`], the design formula. The shape `β` is a [`KaiserBeta`].
 ///
 /// The window is symmetric. As a [`Window`] its [`at`](Window::at) is that curve over `[0, 1)`;
 /// [`centred`](Self::centred) is the same curve over `[−0.5, 0.5]`, which a filter design takes.

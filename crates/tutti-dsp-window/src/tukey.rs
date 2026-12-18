@@ -1,5 +1,3 @@
-//! [`TukeyWindow`], the cosine-tapered window.
-
 use tutti_units::{Normalized, Real};
 
 use crate::Window;

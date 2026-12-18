@@ -1,5 +1,3 @@
-//! [`CosineWindow`], the generalized cosine family.
-
 use crate::Window;
 use tutti_units::Real;
 

@@ -1,10 +1,8 @@
-//! [`Window`], a function of position over one period, and the overlap-add test its default
-//! methods share.
-
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// A window function, a weight for each position `t` in `[0, 1)`.
+/// A window function, a function of position over one period: a weight for each position `t` in
+/// `[0, 1)`.
 ///
 /// Only [`at`](Self::at) is required. Sampling it gives the coefficients of a table, and two
 /// facts a transform needs are derived from it: the [`coherent_gain`](Self::coherent_gain) (the

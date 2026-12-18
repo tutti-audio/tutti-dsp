@@ -1,5 +1,3 @@
-//! [`GaussianWindow`] and its width [`GaussianSigma`].
-
 use tutti_units::{Real, Unit};
 
 use crate::Window;
@@ -26,7 +24,8 @@ use crate::Window;
 pub struct GaussianSigma(f64);
 
 /// The Gaussian window `w(t) = exp(-((t - 1/2) / σ)² / 2)` for `t` in `[0, 1)`, truncated at the ends of
-/// the window: a bell of standard deviation `σ` window lengths about the middle.
+/// the window: a bell of standard deviation `σ` window lengths about the middle. The width `σ` is a
+/// [`GaussianSigma`].
 ///
 /// Julius O. Smith, *Spectral Audio Signal Processing*, "Gaussian Window and Transform": the Gaussian
 /// is the one smooth function, known in closed form, that transforms to a function of its own shape:
