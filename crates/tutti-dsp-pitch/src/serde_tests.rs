@@ -4,7 +4,7 @@ use serde::Deserialize;
 use tutti_units::{PositiveHz, SampleRate};
 
 use crate::{
-    Pyin, PyinConfig, SwitchProbability, ThresholdMean, TransitionWidth, Yin, YinConfig,
+    PitchTransitionWidth, Pyin, PyinConfig, SwitchProbability, ThresholdMean, Yin, YinConfig,
     YinThreshold,
 };
 
@@ -30,7 +30,7 @@ fn the_range_types_round_trip_at_their_ends() {
         assert_eq!(round_trip(&switch), switch);
     }
     for x in [10.0, 250.0, 1_200.0] {
-        let width = TransitionWidth::new(x).unwrap();
+        let width = PitchTransitionWidth::new(x).unwrap();
         assert_eq!(round_trip(&width), width);
     }
 }
@@ -57,7 +57,7 @@ fn the_range_types_refuse_a_value_outside_their_range() {
     }
     for json in ["0.0", "9.9", "1200.5", "-250.0"] {
         assert!(
-            serde_json::from_str::<TransitionWidth>(json).is_err(),
+            serde_json::from_str::<PitchTransitionWidth>(json).is_err(),
             "{json}"
         );
     }
@@ -78,7 +78,7 @@ fn the_configs_round_trip_and_build_the_same_detector() {
     pyin.lowest = PositiveHz::new(80.0).unwrap();
     pyin.threshold_mean = ThresholdMean::new(0.2).unwrap();
     pyin.switch = SwitchProbability::new(0.05).unwrap();
-    pyin.transition_width = TransitionWidth::new(400.0).unwrap();
+    pyin.transition_width = PitchTransitionWidth::new(400.0).unwrap();
     let back = round_trip(&pyin);
     assert_eq!(back, pyin);
     assert_eq!(

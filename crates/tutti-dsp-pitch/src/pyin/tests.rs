@@ -242,7 +242,7 @@ fn a_glide_is_followed_within_the_transition_band() {
 fn small() -> Pyin {
     let mut config = PyinConfig::new(rate());
     (config.lowest, config.highest) = (positive(100.0), positive(102.0));
-    config.transition_width = TransitionWidth::new(20.0).unwrap();
+    config.transition_width = PitchTransitionWidth::new(20.0).unwrap();
     Pyin::new(config).unwrap()
 }
 
@@ -492,8 +492,8 @@ fn a_config_that_cannot_be_a_tracker_is_refused() {
         (|c: &mut PyinConfig| c.threshold_mean = ThresholdMean::new(0.02).unwrap()) as fn(&mut _),
         |c| c.threshold_mean = ThresholdMean::new(0.5).unwrap(),
         |c| c.switch = SwitchProbability::new(0.5).unwrap(),
-        |c| c.transition_width = TransitionWidth::new(10.0).unwrap(),
-        |c| c.transition_width = TransitionWidth::new(1200.0).unwrap(),
+        |c| c.transition_width = PitchTransitionWidth::new(10.0).unwrap(),
+        |c| c.transition_width = PitchTransitionWidth::new(1200.0).unwrap(),
     ] {
         let mut config = base;
         edit(&mut config);
@@ -630,13 +630,13 @@ fn the_decoding_settings_refuse_what_they_cannot_hold() {
         invalid: &[0.0, -0.01, 0.51, 1.0, f64::NAN, f64::INFINITY],
     });
     check_range_contract(&RangeContract {
-        new: TransitionWidth::new,
-        get: TransitionWidth::get,
+        new: PitchTransitionWidth::new,
+        get: PitchTransitionWidth::get,
         valid: &[BIN_CENTS, 250.0, 1200.0],
         invalid: &[0.0, 9.99, 1200.01, 1300.0, -10.0, f64::NAN, f64::INFINITY],
     });
     assert_eq!(
-        TransitionWidth::new(250.0).unwrap().cents(),
+        PitchTransitionWidth::new(250.0).unwrap().cents(),
         Cents::new(250.0)
     );
 }

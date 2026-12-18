@@ -48,7 +48,7 @@ mod serde_tests;
 
 pub use filter::{median_filter, penalize_jumps};
 pub use pyin::{
-    MAX_FRAMES, Pyin, PyinConfig, PyinError, SwitchProbability, ThresholdMean, TransitionWidth,
+    MAX_FRAMES, PitchTransitionWidth, Pyin, PyinConfig, PyinError, SwitchProbability, ThresholdMean,
 };
 pub use reading::PitchReading;
 pub use yin::{MAX_PERIOD, Yin, YinConfig, YinError, YinThreshold};

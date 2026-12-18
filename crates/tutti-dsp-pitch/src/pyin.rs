@@ -56,18 +56,18 @@ pub struct SwitchProbability(f64);
 /// taken in whole grid steps: rounded down to a multiple of 10 cents. The default is 250 cents.
 ///
 /// ```
-/// use tutti_dsp_pitch::TransitionWidth;
+/// use tutti_dsp_pitch::PitchTransitionWidth;
 ///
-/// assert_eq!(TransitionWidth::default().get(), 250.0);
-/// assert_eq!(TransitionWidth::new(5.0), None);
-/// assert_eq!(TransitionWidth::new(1200.0).map(TransitionWidth::get), Some(1200.0));
+/// assert_eq!(PitchTransitionWidth::default().get(), 250.0);
+/// assert_eq!(PitchTransitionWidth::new(5.0), None);
+/// assert_eq!(PitchTransitionWidth::new(1200.0).map(PitchTransitionWidth::get), Some(1200.0));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 10.0, max = 1200.0, neutral = 250.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
-pub struct TransitionWidth(f64);
+pub struct PitchTransitionWidth(f64);
 
-impl TransitionWidth {
+impl PitchTransitionWidth {
     /// The width as [`Cents`].
     #[must_use]
     pub fn cents(self) -> Cents {
@@ -108,7 +108,7 @@ pub struct PyinConfig {
     /// next.
     pub switch: SwitchProbability,
     /// The largest pitch change between frames.
-    pub transition_width: TransitionWidth,
+    pub transition_width: PitchTransitionWidth,
 }
 
 impl PyinConfig {
@@ -123,7 +123,7 @@ impl PyinConfig {
             highest: DEFAULT_HIGHEST,
             threshold_mean: ThresholdMean::NEUTRAL,
             switch: SwitchProbability::NEUTRAL,
-            transition_width: TransitionWidth::NEUTRAL,
+            transition_width: PitchTransitionWidth::NEUTRAL,
         }
     }
 }
