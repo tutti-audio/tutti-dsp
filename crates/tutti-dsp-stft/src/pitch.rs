@@ -1,6 +1,3 @@
-//! [`PitchShifter`]: a phase vocoder and a cubic read of its output: the caller asks for output
-//! frames and the shifter takes the input it needs.
-
 #[cfg(test)]
 mod tests;
 
@@ -70,8 +67,8 @@ impl PitchShift {
 }
 
 /// A pitch shifter over `width` channels in the float `F`: a [`PhaseVocoder`](crate::PhaseVocoder)
-/// whose output is read at the frequency ratio by a cubic interpolator; the caller asks for output frames and it takes the input
-/// it needs.
+/// whose output is read at the frequency ratio by a cubic interpolator. The caller asks for output
+/// frames and the shifter takes the input it needs.
 ///
 /// After Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale Modification", which
 /// notes that its Fourier dual, frequency scaling, can be done as time-scale modification preceded

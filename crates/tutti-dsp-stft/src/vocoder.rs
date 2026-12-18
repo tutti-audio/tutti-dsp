@@ -1,6 +1,3 @@
-//! [`PhaseVocoder`]: time-scale modification of a stream: the caller asks for output frames and the
-//! vocoder takes the input it needs.
-
 pub(crate) mod lock;
 #[cfg(test)]
 mod tests;
@@ -14,7 +11,8 @@ use crate::{ColaGeometry, FftFloat, Stft};
 use lock::PhaseLock;
 
 /// A phase vocoder over `width` channels in the float `F`: time-scale modification by overlap-add
-/// of frames whose phases are carried forward from bin to bin.
+/// of frames whose phases are carried forward from bin to bin. The caller asks for output frames
+/// and the vocoder takes the input it needs.
 ///
 /// Julius O. Smith, *Spectral Audio Signal Processing*, "Time Scale Modification" and "Overlap-Add
 /// (OLA) STFT Processing". Frames of the input are windowed and transformed at a position that

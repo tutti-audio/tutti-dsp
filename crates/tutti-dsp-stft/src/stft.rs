@@ -1,5 +1,3 @@
-//! [`Stft`]: analysis, a hook over the bins of each frame, and synthesis, as a stream.
-
 #[cfg(test)]
 mod tests;
 

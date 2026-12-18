@@ -1,9 +1,8 @@
-//! [`StftError`]: what a geometry refuses to be an inverse transform's.
-
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{Normalized, Samples};
 
-/// Why a [`StftGeometry`](crate::StftGeometry) is not a [`ColaGeometry`](crate::ColaGeometry).
+/// Why a [`StftGeometry`](crate::StftGeometry) is not a [`ColaGeometry`](crate::ColaGeometry):
+/// what a geometry refuses to be an inverse transform's.
 ///
 /// The conversion returns it, so a caller who passes a hop wider than its window, or one that does
 /// not divide it, learns which condition broke.

@@ -1,5 +1,3 @@
-//! The geometry of a short-time Fourier transform: window length, hop size, window and rate.
-
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -83,7 +81,8 @@ impl Window for StftWindow {
     }
 }
 
-/// Window length, hop size, window and sample rate of an STFT, valid together by construction.
+/// The geometry of a short-time Fourier transform: window length, hop size, window and sample rate,
+/// valid together by construction.
 ///
 /// Julius O. Smith, *Spectral Audio Signal Processing*, "Short-Time Fourier Transform" (the window
 /// length `M`, the hop size `R`) and "Overlap-Add (OLA) STFT Processing". Whether a transform

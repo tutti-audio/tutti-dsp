@@ -1,9 +1,3 @@
-//! The one phase solution every channel of a [`PhaseVocoder`](super::PhaseVocoder) shares.
-//!
-//! The solution is solved on a reference spectrum (the channel sum) and applied to every channel
-//! as a per-bin rotation, so each channel keeps the phase it had relative to the reference and the
-//! inter-channel phase differences survive the stretch.
-
 use core::f64::consts::TAU;
 
 use tutti_spectrum::{Bin, Complex, GridViewMut, magnitude, phase};
@@ -39,7 +33,12 @@ fn wrapped(angle: f64) -> f64 {
     Radians::new(angle).wrapped_signed().get()
 }
 
-/// The reference spectrum, its history, and the per-bin rotation solved from them.
+/// The one phase solution every channel of a [`PhaseVocoder`](super::PhaseVocoder) shares: the
+/// reference spectrum, its history, and the per-bin rotation solved from them.
+///
+/// The solution is solved on a reference spectrum (the channel sum) and applied to every channel
+/// as a per-bin rotation, so each channel keeps the phase it had relative to the reference and the
+/// inter-channel phase differences survive the stretch.
 ///
 /// Identity phase locking (Laroche and Dolson, "Improved phase vocoder time-scale modification of
 /// audio", IEEE Trans. Speech and Audio Processing 7(3), 1999): the reference's spectral peaks
