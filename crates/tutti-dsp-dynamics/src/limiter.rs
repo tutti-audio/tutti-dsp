@@ -280,6 +280,7 @@ impl<F: Float + Lerp> Limiter<F> {
             window: SlidingMinimum::new(window),
             detector,
         };
+        // The default controls are inside every range `retarget` checks, so it cannot refuse them.
         let default = limiter.retarget(&LimiterControls::DEFAULT);
         debug_assert!(default.is_ok());
         limiter

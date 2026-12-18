@@ -211,6 +211,7 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
             buffer[..part.len()].copy_from_slice(part);
             buffer[part.len()..].fill(F::ZERO);
             let done = forward.process_with_scratch(&mut buffer, spectrum, &mut scratch);
+            // The buffer, spectrum and scratch have the lengths the plan made, so it cannot refuse.
             debug_assert!(done.is_ok());
         }
         Ok(Self {
@@ -354,6 +355,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
         let done = response
             .forward
             .process_with_scratch(&mut self.input, slot, &mut self.scratch);
+        // The input, slot and scratch were sized from this response's plan, so it cannot refuse.
         debug_assert!(done.is_ok());
 
         self.product(response, 0);

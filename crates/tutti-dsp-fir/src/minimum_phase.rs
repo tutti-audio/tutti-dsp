@@ -93,10 +93,11 @@ impl Fir {
         let mut cepstrum = Cepstrum::<f64>::new(transform);
         // The signal is shorter than the transform and the output is its size, so the cepstrum
         // cannot refuse them.
-        let _ = cepstrum.real(
+        let done = cepstrum.real(
             self.taps(),
             SpectrumMut::<f64, Coefficient>::new(&mut folded),
         );
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         for c in &mut folded[1..half] {
             *c *= 2.0;
         }
@@ -107,7 +108,8 @@ impl Fir {
         let inverse = planner.plan_fft_inverse(size);
         let mut spectrum: Vec<Complex<f64>> = forward.make_output_vec();
         // The buffers are the planned sizes, so the transforms cannot refuse them.
-        let _ = forward.process(&mut folded, &mut spectrum);
+        let done = forward.process(&mut folded, &mut spectrum);
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         for bin in &mut spectrum {
             *bin = Complex::from_polar(bin.re.exp(), bin.im);
         }
@@ -115,7 +117,8 @@ impl Fir {
         spectrum[0].im = 0.0;
         spectrum[half].im = 0.0;
         let mut taps = inverse.make_output_vec();
-        let _ = inverse.process(&mut spectrum, &mut taps);
+        let done = inverse.process(&mut spectrum, &mut taps);
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         let scale = 1.0 / size as f64;
         Ok(MinimumPhaseFir {
             taps: taps[..len].iter().map(|h| h * scale).collect(),

@@ -145,6 +145,7 @@ impl<F: Float + Lerp> Leveller<F> {
             loudness: None,
             hops: 0,
         };
+        // The default controls are inside every range `retarget` checks, so it cannot refuse them.
         let default = leveller.retarget(&LevellerControls::default());
         debug_assert!(default.is_ok());
         Ok(leveller)

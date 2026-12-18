@@ -174,6 +174,7 @@ impl<F: Float + Lerp> Gate<F> {
             hold_left: 0,
             key: KeyPath::new(width, rate),
         };
+        // The default controls are inside every range `retarget` checks, so it cannot refuse them.
         let default = gate.retarget(&GateControls::default());
         debug_assert!(default.is_ok());
         gate

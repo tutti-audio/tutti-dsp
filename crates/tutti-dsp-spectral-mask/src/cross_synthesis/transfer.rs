@@ -300,27 +300,30 @@ impl<F: FftFloat> EnvelopeTransfer<F> {
         self.spectrum[self.bins - 1].im = F::ZERO;
         let scale = F::from_design(1.0 / self.size as f64);
         // Sizes and scratch are fixed by `new`, so the transforms cannot refuse them.
-        let _ = self.inverse.process_with_scratch(
+        let done = self.inverse.process_with_scratch(
             &mut self.spectrum,
             &mut self.signal,
             &mut self.scratch,
         );
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         for v in &mut self.signal {
             *v *= scale;
         }
-        let _ = self.cepstrum.real(
+        let done = self.cepstrum.real(
             &self.signal,
             SpectrumMut::<F, Coefficient>::new(&mut self.quefrency),
         );
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         // The cepstrum is even: quefrencies `0..=n_c` and `size - n_c..size` stay.
         let log_peak = F::ln(peak);
         let cutoff = self.lifter.get();
         self.quefrency[cutoff + 1..self.size - cutoff].fill(F::ZERO);
-        let _ = self.forward.process_with_scratch(
+        let done = self.forward.process_with_scratch(
             &mut self.quefrency,
             &mut self.spectrum,
             &mut self.scratch,
         );
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         for (out, bin) in out.iter_mut().zip(&self.spectrum) {
             *out = bin.re + log_peak;
         }

@@ -177,9 +177,10 @@ impl<F: FftFloat> Correlator<F> {
             self.spectrum_a[size / 2].im = zero;
         }
         // Sizes and scratch are fixed by `new`, so the transform cannot refuse them.
-        let _ = self
+        let done = self
             .inverse
             .process_with_scratch(&mut self.spectrum_a, out, &mut self.scratch);
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         let scale = F::from_design(1.0 / size as f64);
         for v in out.iter_mut() {
             *v *= scale;
@@ -199,7 +200,8 @@ impl<F: FftFloat> Correlator<F> {
         head.copy_from_slice(signal);
         tail.fill(F::ZERO);
         // Sizes and scratch are fixed by `new`, so the transform cannot refuse them.
-        let _ = plan.process_with_scratch(padded, spectrum, scratch);
+        let done = plan.process_with_scratch(padded, spectrum, scratch);
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
     }
 }
 

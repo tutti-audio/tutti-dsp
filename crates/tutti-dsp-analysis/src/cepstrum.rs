@@ -287,11 +287,12 @@ impl<F: FftFloat> Cepstrum<F> {
         head.copy_from_slice(signal);
         tail.fill(F::ZERO);
         // Sizes and scratch are fixed by `new`, so the transform cannot refuse them.
-        let _ = self.forward.process_with_scratch(
+        let done = self.forward.process_with_scratch(
             &mut self.padded,
             &mut self.spectrum,
             &mut self.scratch,
         );
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         let peak = self
             .spectrum
             .iter()
@@ -307,9 +308,10 @@ impl<F: FftFloat> Cepstrum<F> {
         self.spectrum[0].im = F::ZERO;
         self.spectrum[self.size / 2].im = F::ZERO;
         // Sizes and scratch are fixed by `new`, so the transform cannot refuse them.
-        let _ = self
+        let done = self
             .inverse
             .process_with_scratch(&mut self.spectrum, out, &mut self.scratch);
+        debug_assert!(done.is_ok(), "the sizes are the plan's");
         let scale = F::from_design(1.0 / self.size as f64);
         for v in out.iter_mut() {
             *v *= scale;

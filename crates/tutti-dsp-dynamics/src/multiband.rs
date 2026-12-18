@@ -302,7 +302,7 @@ impl<F: Float + Lerp> Multiband<F> {
         self.crossover.retarget(controls.crossover)?;
         let any_solo = bands.iter().any(|b| b.solo);
         for (b, settings) in bands.iter().enumerate() {
-            // Checked above.
+            // Every band's settings passed `check` above, which is what `retarget` refuses on.
             let applied = self.compressors[b].retarget(&settings.compressor);
             debug_assert!(applied.is_ok());
             for (ramp, to) in [
