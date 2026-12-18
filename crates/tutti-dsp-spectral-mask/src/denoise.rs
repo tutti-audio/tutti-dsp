@@ -27,16 +27,15 @@ use tutti_spectrum::{Bin, GridError, Spectrum, SpectrumMut};
 use tutti_units::Real;
 
 use crate::hpss::{MaskError, is_magnitude};
-pub use log_spectral::{LogSpectralAmplitude, LogSpectralLaw};
+pub use log_spectral::LogSpectralAmplitude;
 pub use priori::Smoothing;
 pub use profile::{NoiseAverager, NoiseProfile};
-pub use rule::{DecisionRule, GainLaw};
 #[cfg(feature = "stft")]
 pub use runner::Denoiser;
 pub use source::NoiseSource;
 pub use subtraction::{OverSubtraction, SpectralFloor, SpectralSubtraction};
 pub use tracker::{MinimumStatistics, SearchWindow, SearchWindowError};
-pub use wiener::{Wiener, WienerLaw};
+pub use wiener::Wiener;
 
 /// A rule that gives the gain of each bin of a noisy frame from its magnitude and the noise's.
 ///

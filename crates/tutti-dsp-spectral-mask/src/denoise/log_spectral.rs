@@ -1,7 +1,15 @@
 //! The log-spectral amplitude gain of Ephraim and Malah (1985).
 
+use tutti_spectrum::{Bin, ColumnCount, Spectrum, SpectrumMut};
+use tutti_units::Real;
+
 use super::exponential_integral::exponential_integral;
+use super::priori::Smoothing;
+#[cfg(feature = "serde")]
+use super::priori::{SavedRule, SavedRuleError};
 use super::rule::{DecisionRule, GainLaw};
+use super::{GainRule, SpectralFloor};
+use crate::hpss::MaskError;
 
 /// The gain of each bin that minimises the mean-square error of the log of the spectral
 /// amplitude, Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square error
@@ -12,14 +20,14 @@ use super::rule::{DecisionRule, GainLaw};
 /// where `E1` is the exponential integral (`E1(v)` is the integral of `e^-t / t` from `v` on),
 /// `gamma = X^2 / N^2` is the a-posteriori SNR of the noisy magnitude `X` and the noise's `N`, and
 /// the a-priori SNR `xi` is the decision-directed estimate [`Wiener`](super::Wiener) takes, with
-/// the same [`Smoothing`](crate::Smoothing). The gain is the Wiener gain `xi / (1 + xi)` times a factor of at least
+/// the same [`Smoothing`]. The gain is the Wiener gain `xi / (1 + xi)` times a factor of at least
 /// 1 that is largest at a low `v`, where the Wiener gain would cut deepest, so less of a weak
 /// bin is removed than by the Wiener or the power-subtraction gains. The paper shows the gain is
 /// always below that of the MMSE amplitude estimator of the 1984 paper (Eq. 22), with a
 /// lower residual noise level (Sec. III). The gain is limited to 1 and to the floor, and it
 /// tends to 1 as `xi` grows.
 ///
-/// With [`Smoothing`](crate::Smoothing) near 1 the a-priori SNR follows the signal's own history and the isolated
+/// With [`Smoothing`] near 1 the a-priori SNR follows the signal's own history and the isolated
 /// bursts of a frame-by-frame gain are removed as well.
 ///
 /// The rule keeps the previous frame's estimate per bin, as [`Wiener`](super::Wiener) does. A
@@ -36,14 +44,81 @@ use super::rule::{DecisionRule, GainLaw};
 /// assert!((gain[0] - 0.557_967_136_6).abs() < 1e-9);
 /// ```
 ///
-/// With the `serde` feature the rule saves as its bins, [`Smoothing`](crate::Smoothing) and floor, not the previous
+/// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
 /// frame's estimate: a rule that is deserialized starts as if it had just been [`reset`](crate::GainRule::reset). A count of
 /// bins past 2^20 is refused.
-pub type LogSpectralAmplitude = DecisionRule<LogSpectralLaw>;
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "SavedRule", try_from = "SavedRule")
+)]
+pub struct LogSpectralAmplitude {
+    rule: DecisionRule<LogSpectralLaw>,
+}
 
-/// The gain law of [`LogSpectralAmplitude`].
+impl LogSpectralAmplitude {
+    /// The rule for frames of `bins` bins. It allocates its state.
+    #[must_use]
+    pub fn new(bins: ColumnCount<Bin>, smoothing: Smoothing, floor: SpectralFloor) -> Self {
+        Self {
+            rule: DecisionRule::new(bins, smoothing, floor),
+        }
+    }
+
+    /// The weight `alpha` of the decision-directed estimate (see [`Smoothing`]).
+    #[must_use]
+    pub const fn smoothing(&self) -> Smoothing {
+        self.rule.smoothing()
+    }
+
+    /// The spectral floor.
+    #[must_use]
+    pub const fn floor(&self) -> SpectralFloor {
+        self.rule.floor()
+    }
+
+    /// The bins the rule is for.
+    #[must_use]
+    pub fn bins(&self) -> ColumnCount<Bin> {
+        self.rule.bins()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<LogSpectralAmplitude> for SavedRule {
+    fn from(rule: LogSpectralAmplitude) -> Self {
+        Self::from(rule.rule)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SavedRule> for LogSpectralAmplitude {
+    type Error = SavedRuleError;
+
+    fn try_from(saved: SavedRule) -> Result<Self, SavedRuleError> {
+        DecisionRule::try_from(saved).map(|rule| Self { rule })
+    }
+}
+
+impl GainRule for LogSpectralAmplitude {
+    fn gains<F: Real>(
+        &mut self,
+        noisy: Spectrum<'_, F, Bin>,
+        noise: Spectrum<'_, F, Bin>,
+        gains: SpectrumMut<'_, F, Bin>,
+    ) -> Result<(), MaskError> {
+        self.rule.gains(noisy, noise, gains)
+    }
+
+    fn reset(&mut self) {
+        self.rule.reset();
+    }
+}
+
+// The gain law of `LogSpectralAmplitude`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LogSpectralLaw;
+pub(crate) struct LogSpectralLaw;
 
 impl GainLaw for LogSpectralLaw {
     fn gain(priori: f64, posteriori: f64) -> f64 {
