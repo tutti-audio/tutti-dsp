@@ -50,7 +50,11 @@ pub enum PhaserLayoutError {
 /// .with_interpolation(InterpolationMode::CubicHermite);
 /// assert_eq!(layout.width(), ChannelCount::STEREO);
 /// ```
+///
+/// With the `serde` feature a layout saves as its six values. Each is checked by its own type on
+/// read, and the layout has no constraint between them.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ModulatedDelayLayout {
     width: ChannelCount,
     sample_rate: SampleRate,
@@ -164,7 +168,16 @@ impl ModulatedDelayLayout {
 /// .with_spread(Phase::new(0.25).unwrap());
 /// assert_eq!(layout.stages().get(), 4);
 /// ```
+///
+/// With the `serde` feature a layout saves as its six values and is read back through
+/// [`new`](Self::new) and [`with_spread`](Self::with_spread), so a sweep top above the ceiling of
+/// the rate is refused with [`PhaserLayoutError::TooHigh`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "PhaserLayoutForm", try_from = "PhaserLayoutForm")
+)]
 pub struct PhaserLayout {
     width: ChannelCount,
     sample_rate: SampleRate,
@@ -247,5 +260,48 @@ impl PhaserLayout {
     #[must_use]
     pub const fn spread(&self) -> Phase {
         self.spread
+    }
+}
+
+/// The saved form of [`PhaserLayout`]: its six values.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "PhaserLayout")]
+struct PhaserLayoutForm {
+    width: ChannelCount,
+    sample_rate: SampleRate,
+    stages: NonZeroUsize,
+    range: SweepRange,
+    steps: Samples,
+    spread: Phase,
+}
+
+#[cfg(feature = "serde")]
+impl From<PhaserLayout> for PhaserLayoutForm {
+    fn from(layout: PhaserLayout) -> Self {
+        Self {
+            width: layout.width,
+            sample_rate: layout.sample_rate,
+            stages: layout.stages,
+            range: layout.range,
+            steps: layout.steps,
+            spread: layout.spread,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<PhaserLayoutForm> for PhaserLayout {
+    type Error = PhaserLayoutError;
+
+    fn try_from(form: PhaserLayoutForm) -> Result<Self, PhaserLayoutError> {
+        Ok(Self::new(
+            form.width,
+            form.sample_rate,
+            form.stages,
+            form.range,
+            form.steps,
+        )?
+        .with_spread(form.spread))
     }
 }

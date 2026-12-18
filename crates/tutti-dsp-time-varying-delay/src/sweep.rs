@@ -73,7 +73,12 @@ pub enum VibratoError {
 /// assert!(gain(500.0) < 1e-9 && gain(1_500.0) < 1e-9);
 /// assert!((gain(1_000.0) - 2.0).abs() < 1e-9);
 /// ```
+///
+/// With the `serde` feature a sweep saves as its four fields, each checked by its own type on read.
+/// A sweep has no other invariant: a value the effect cannot take is clamped or ignored when it is
+/// applied.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Sweep {
     /// The delay the LFO sweeps around. Clamped into the line the effect is built with; a value that
     /// is not finite is not taken, and the delay keeps its last.

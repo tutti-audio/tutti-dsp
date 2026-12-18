@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the sweep and phaser controls, the sweep range and the two layouts.
+# Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde", "tutti-dsp-delay-line/serde"]
+
 [dependencies]
 # `Hz`, `Seconds`, `Feedback`, `Phase`, `ReadPosition`, `Samples`, `Latency` and `Tail`: the
 # arguments and answers of a sweep.
@@ -33,8 +38,12 @@ tutti-dsp-oscillator.workspace = true
 tutti-dsp-lti.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The seeded noise, the sine, the impulse and the DTFT the tests share.
 tutti-dsp-fixtures.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.

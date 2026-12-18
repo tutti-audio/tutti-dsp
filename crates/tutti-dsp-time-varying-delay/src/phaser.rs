@@ -50,7 +50,16 @@ use crate::PhaserLayout;
 /// );
 /// assert_eq!(SweepRange::ceiling(SampleRate::HZ_48000), Hz::new(21_600.0));
 /// ```
+///
+/// With the `serde` feature a range saves as its `min` and `max` and is read back through
+/// [`new`](Self::new), so a bound that is not finite, a `min` that is not above zero and a `min`
+/// above the `max` are refused.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "SweepRangeForm", try_from = "SweepRangeForm")
+)]
 pub struct SweepRange {
     min: Hz,
     max: Hz,
@@ -140,8 +149,37 @@ impl Default for SweepRange {
     }
 }
 
+/// The saved form of [`SweepRange`]: the arguments of [`SweepRange::new`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "SweepRange")]
+struct SweepRangeForm {
+    min: Hz,
+    max: Hz,
+}
+
+#[cfg(feature = "serde")]
+impl From<SweepRange> for SweepRangeForm {
+    fn from(range: SweepRange) -> Self {
+        Self {
+            min: range.min,
+            max: range.max,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SweepRangeForm> for SweepRange {
+    type Error = SweepRangeError;
+
+    fn try_from(form: SweepRangeForm) -> Result<Self, SweepRangeError> {
+        Self::new(form.min, form.max)
+    }
+}
+
 /// The settings of a [`Phaser`] that can change while it runs: sweep rate, depth and feedback.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PhaserControls {
     /// How fast the notches sweep. Phaser rates are slow, typically 0.1 to 2 Hz. A negative rate
     /// runs the LFO backwards, and a rate that is not finite is not taken.

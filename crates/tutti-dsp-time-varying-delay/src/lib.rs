@@ -67,6 +67,8 @@ extern crate alloc;
 mod layout;
 mod modulated_delay;
 mod phaser;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod sweep;
 
 pub use layout::{ModulatedDelayLayout, PhaserLayout, PhaserLayoutError};
