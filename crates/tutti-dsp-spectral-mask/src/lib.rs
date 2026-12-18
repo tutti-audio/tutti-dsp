@@ -73,9 +73,9 @@ pub use cross_synthesis::{CrossSynthesisError, CrossSynthesizer, EnvelopeTransfe
 #[cfg(feature = "stft")]
 pub use denoise::Denoiser;
 pub use denoise::{
-    GainRule, LogSpectralAmplitude, MinimumStatistics, NoiseAverager, NoiseProfile, NoiseSource,
-    OverSubtraction, SearchWindow, SearchWindowError, Smoothing, SpectralFloor,
-    SpectralSubtraction, Wiener,
+    DecisionRule, GainLaw, GainRule, LogSpectralAmplitude, LogSpectralLaw, MinimumStatistics,
+    NoiseAverager, NoiseProfile, NoiseSource, OverSubtraction, SearchWindow, SearchWindowError,
+    Smoothing, SpectralFloor, SpectralSubtraction, Wiener, WienerLaw,
 };
 #[cfg(feature = "stft")]
 pub use hpss::{Hpss, Part};

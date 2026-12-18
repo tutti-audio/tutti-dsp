@@ -1,14 +1,7 @@
 //! The log-spectral amplitude gain of Ephraim and Malah (1985).
 
-use tutti_spectrum::{Bin, ColumnCount, Spectrum, SpectrumMut};
-use tutti_units::Real;
-
 use super::exponential_integral::exponential_integral;
-use super::priori::{DecisionDirected, Smoothing, run_frame};
-#[cfg(feature = "serde")]
-use super::priori::{SavedRule, SavedRuleError};
-use super::{GainRule, SpectralFloor, check_frames};
-use crate::hpss::MaskError;
+use super::rule::{DecisionRule, GainLaw};
 
 /// The gain of each bin that minimises the mean-square error of the log of the spectral
 /// amplitude, Y. Ephraim and D. Malah, "Speech enhancement using a minimum mean-square error
@@ -45,60 +38,15 @@ use crate::hpss::MaskError;
 /// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
 /// frame's estimate: a rule that is deserialized starts as if it had just been [`reset`](GainRule::reset). A count of
 /// bins past 2^20 is refused.
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(into = "SavedRule", try_from = "SavedRule")
-)]
-pub struct LogSpectralAmplitude {
-    state: DecisionDirected,
-    floor: SpectralFloor,
-}
+pub type LogSpectralAmplitude = DecisionRule<LogSpectralLaw>;
 
-impl LogSpectralAmplitude {
-    /// The rule for frames of `bins` bins. It allocates its state.
-    #[must_use]
-    pub fn new(bins: ColumnCount<Bin>, smoothing: Smoothing, floor: SpectralFloor) -> Self {
-        Self {
-            state: DecisionDirected::new(bins, smoothing),
-            floor,
-        }
-    }
+/// The gain law of [`LogSpectralAmplitude`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogSpectralLaw;
 
-    /// The weight `alpha` of the decision-directed estimate (see [`Smoothing`]).
-    #[must_use]
-    pub const fn smoothing(&self) -> Smoothing {
-        self.state.smoothing()
-    }
-
-    /// The spectral floor.
-    #[must_use]
-    pub const fn floor(&self) -> SpectralFloor {
-        self.floor
-    }
-
-    /// The bins the rule is for.
-    #[must_use]
-    pub fn bins(&self) -> ColumnCount<Bin> {
-        self.state.bins()
-    }
-}
-
-#[cfg(feature = "serde")]
-impl From<LogSpectralAmplitude> for SavedRule {
-    fn from(rule: LogSpectralAmplitude) -> Self {
-        Self::new(rule.bins(), rule.smoothing(), rule.floor)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl TryFrom<SavedRule> for LogSpectralAmplitude {
-    type Error = SavedRuleError;
-
-    fn try_from(saved: SavedRule) -> Result<Self, SavedRuleError> {
-        let (bins, smoothing, floor) = saved.checked()?;
-        Ok(Self::new(bins, smoothing, floor))
+impl GainLaw for LogSpectralLaw {
+    fn gain(priori: f64, posteriori: f64) -> f64 {
+        log_spectral_gain(priori, posteriori)
     }
 }
 
@@ -110,28 +58,4 @@ pub(super) fn log_spectral_gain(priori: f64, posteriori: f64) -> f64 {
         return 0.0;
     }
     priori / (1.0 + priori) * libm::exp(0.5 * exponential_integral(v))
-}
-
-impl GainRule for LogSpectralAmplitude {
-    fn gains<F: Real>(
-        &mut self,
-        noisy: Spectrum<'_, F, Bin>,
-        noise: Spectrum<'_, F, Bin>,
-        mut gains: SpectrumMut<'_, F, Bin>,
-    ) -> Result<(), MaskError> {
-        check_frames(self.state.bins().get(), &noisy, &noise, &gains)?;
-        run_frame(
-            &mut self.state,
-            self.floor.get(),
-            noisy.iter().copied(),
-            noise.iter().copied(),
-            gains.as_mut_slice(),
-            log_spectral_gain,
-        );
-        Ok(())
-    }
-
-    fn reset(&mut self) {
-        self.state.reset();
-    }
 }
