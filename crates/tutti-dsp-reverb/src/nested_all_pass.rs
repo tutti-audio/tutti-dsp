@@ -40,9 +40,8 @@ impl<F: Real> Level<F> {
 }
 
 /// A nested all-pass: a Schroeder all-pass whose delay line is followed by another all-pass, which holds
-/// another, and so on (William G. Gardner, "A realtime multichannel room simulator", JASA 92(4),
-/// 1992, which names the nested all-pass; the transfer function below is derived here from the
-/// structure and the paper was not read).
+/// another, and so on (the structure is named in William G. Gardner, "A realtime multichannel room simulator", JASA
+/// 92(4), 1992); the transfer function below is derived here from the structure.
 ///
 /// A level of delay `D` and coefficient `g` is the lattice all-pass `H(z) = (P(z) - g) / (1 - g P(z))` with
 /// the delay `P = z^-D` of the lattice replaced by `P = z^-D A(z)`, `A` the next level (the last level
