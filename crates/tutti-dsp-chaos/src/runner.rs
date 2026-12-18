@@ -105,7 +105,7 @@ impl<F: Real, M: ChaosMap<F, K>, const K: usize> Iterated<F, M, K> {
     }
 }
 
-/// A [`Flow`] integrated one [`rk4`] step of a fixed [`StepSize`] a sample.
+/// A [`Flow`] integrated one [`rk4()`] step of a fixed [`StepSize`] a sample.
 ///
 /// A step that leaves the flow's bound puts the state back at the start and adds one to
 /// [`resets`](Self::resets); the returned state is then the start.

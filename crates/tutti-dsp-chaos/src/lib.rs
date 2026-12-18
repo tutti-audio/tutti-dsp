@@ -10,7 +10,7 @@
 //! from the equations.
 //!
 //! [`Iterated`] runs a map one step a sample. [`Integrated`] runs a flow one step of the
-//! classical fourth-order Runge-Kutta method ([`rk4`], local error of order `h^5`, global of
+//! classical fourth-order Runge-Kutta method ([`rk4()`], local error of order `h^5`, global of
 //! order `h^4`) a sample, with the step `h` a [`StepSize`] in the flow's own time. Both are
 //! read with `step` (the raw state), `tick` (the first coordinate scaled to `[-1, 1]`) or
 //! `process` (a block of `tick`s). The same parameters and start give the same samples bit for

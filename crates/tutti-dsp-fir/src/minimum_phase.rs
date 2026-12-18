@@ -30,7 +30,7 @@ impl Fir {
     /// The method is the cepstral one (Julius O. Smith, *Spectral Audio Signal Processing*,
     /// "Minimum-Phase and Causal Cepstra"). A frequency response is minimum phase exactly when its
     /// cepstrum is causal. The real cepstrum `c[n]` of the taps (the inverse transform of
-    /// `ln |H|`, from [`Cepstrum`](tutti_dsp_analysis::Cepstrum)) is folded onto the causal side,
+    /// `ln |H|`, from [`Cepstrum`]) is folded onto the causal side,
     /// `c[0]`, `2 c[n]` for `0 < n < M/2`, `c[M/2]` and 0 beyond, for a transform of `M` points, so
     /// every zero outside the unit circle is reflected to its reciprocal and the magnitude stays.
     /// The folded cepstrum is transformed, exponentiated bin by bin and transformed back, and the

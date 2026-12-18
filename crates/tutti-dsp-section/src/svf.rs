@@ -251,7 +251,7 @@ impl<F: Real> Svf<F> {
     /// [`SvfCoefficients`] (one division) and [`SvfCoefficients::tick`]. No
     /// [`Filter`](crate::Filter) and no ramp take part: the state is the caller's [`SvfState`], and
     /// the recurrence stays bounded under a `g` that moves every sample in the cases the tests
-    /// measure (see [`Lerp`](tutti_dsp_interpolation::Lerp) on [`SvfCoefficients`]). At a constant
+    /// measure (see [`Lerp`] on [`SvfCoefficients`]). At a constant
     /// `g` the result is the filter [`Svf::lowpass`] and the others design, bit for bit. On a
     /// shelf or a peaking filter `g` also carries the shelf's `sqrt(A)` tuning, so `g` there is
     /// not the cutoff's prewarp.

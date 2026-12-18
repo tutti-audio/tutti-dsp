@@ -7,7 +7,7 @@ description = "A band-limited oscillator: sine, saw, square and triangle from an
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["audio", "dsp", "oscillator", "polyblep", "minblep", "no_std"]
+keywords = ["audio", "dsp", "oscillator", "bandlimited", "no_std"]
 categories = ["multimedia::audio", "no-std"]
 exclude.workspace = true
 
