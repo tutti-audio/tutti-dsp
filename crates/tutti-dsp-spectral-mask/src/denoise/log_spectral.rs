@@ -12,13 +12,13 @@ use super::rule::{DecisionRule, GainLaw};
 /// where `E1` is the exponential integral (`E1(v)` is the integral of `e^-t / t` from `v` on),
 /// `gamma = X^2 / N^2` is the a-posteriori SNR of the noisy magnitude `X` and the noise's `N`, and
 /// the a-priori SNR `xi` is the decision-directed estimate [`Wiener`](super::Wiener) takes, with
-/// the same [`Smoothing`]. The gain is the Wiener gain `xi / (1 + xi)` times a factor of at least
+/// the same [`Smoothing`](crate::Smoothing). The gain is the Wiener gain `xi / (1 + xi)` times a factor of at least
 /// 1 that is largest at a low `v`, where the Wiener gain would cut deepest, so less of a weak
 /// bin is removed than by the Wiener or the power-subtraction gains: the residual noise is a
 /// steadier, less tonal hiss, which is how the estimator treats the musical noise. The gain is
 /// limited to 1 and to the floor, and it tends to 1 as `xi` grows.
 ///
-/// With [`Smoothing`] near 1 the a-priori SNR follows the signal's own history and the isolated
+/// With [`Smoothing`](crate::Smoothing) near 1 the a-priori SNR follows the signal's own history and the isolated
 /// bursts of a frame-by-frame gain are removed as well.
 ///
 /// The rule keeps the previous frame's estimate per bin, as [`Wiener`](super::Wiener) does. A
@@ -35,8 +35,8 @@ use super::rule::{DecisionRule, GainLaw};
 /// assert!((gain[0] - 0.557_967_136_6).abs() < 1e-9);
 /// ```
 ///
-/// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
-/// frame's estimate: a rule that is deserialized starts as if it had just been [`reset`](GainRule::reset). A count of
+/// With the `serde` feature the rule saves as its bins, [`Smoothing`](crate::Smoothing) and floor, not the previous
+/// frame's estimate: a rule that is deserialized starts as if it had just been [`reset`](crate::GainRule::reset). A count of
 /// bins past 2^20 is refused.
 pub type LogSpectralAmplitude = DecisionRule<LogSpectralLaw>;
 

@@ -11,12 +11,12 @@ use super::rule::{DecisionRule, GainLaw};
 /// `xi = alpha G'^2 gamma' + (1 - alpha) max(gamma - 1, 0)`
 ///
 /// where `gamma = X^2 / N^2` is the a-posteriori SNR, and `G'^2 gamma'` is the clean-signal
-/// estimate of the frame before (its gain squared times its `gamma`). At [`Smoothing`] 0 the gain
+/// estimate of the frame before (its gain squared times its `gamma`). At [`Smoothing`](crate::Smoothing) 0 the gain
 /// is that of the power subtraction `max(X^2 - N^2, 0) / X^2`: the Wiener gain of the ML SNR
 /// estimate. The gain is at least the floor and at most 1; a bin with no noise has gain 1.
 ///
 /// The rule keeps the previous frame's estimate per bin: it is sized in [`new`](DecisionRule::new), and
-/// [`reset`](GainRule::reset) clears it. A frame that is refused moves nothing.
+/// [`reset`](crate::GainRule::reset) clears it. A frame that is refused moves nothing.
 ///
 /// ```
 /// use tutti_dsp_spectral_mask::{GainRule, Smoothing, SpectralFloor, Wiener};
@@ -29,8 +29,8 @@ use super::rule::{DecisionRule, GainLaw};
 /// assert_eq!(gain, [0.75]);
 /// ```
 ///
-/// With the `serde` feature the rule saves as its bins, [`Smoothing`] and floor, not the previous
-/// frame's estimate: a rule that is deserialized starts as if it had just been [`reset`](GainRule::reset). A count of
+/// With the `serde` feature the rule saves as its bins, [`Smoothing`](crate::Smoothing) and floor, not the previous
+/// frame's estimate: a rule that is deserialized starts as if it had just been [`reset`](crate::GainRule::reset). A count of
 /// bins past 2^20 is refused.
 pub type Wiener = DecisionRule<WienerLaw>;
 
