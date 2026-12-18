@@ -65,6 +65,17 @@ fn the_bow_table_is_the_closed_form() {
     }
 }
 
+/// A table with no static reflection reflects nothing, at any differential velocity and corner.
+#[test]
+fn a_table_of_zero_reflection_is_zero_everywhere() {
+    for vc in [0.0, 0.1, 5.0] {
+        let table = BowTable::new(n(0.0), CaptureVelocity::new(vc).unwrap());
+        for v in [-3.0, -0.1, 0.0, 0.05, 2.0] {
+            assert_eq!(table.reflection(v), 0.0, "vc {vc}, v {v}");
+        }
+    }
+}
+
 /// The table lies in `[0, 1]`, and its force `rho(v) v` is flat-topped: it rises to `s vc` at the
 /// corner and falls beyond (the negative resistance the bow feeds a string with), never above
 /// `s vc` in size.
@@ -176,6 +187,19 @@ fn the_first_frame_injects_rho_times_the_bow_velocity() {
     let mut s = string(&c);
     let y = s.tick(0.1, n(0.5));
     assert!((y - 2.0 * 0.5 * 0.1).abs() < 1e-15, "{y}");
+}
+
+/// The force sets the corner too: at force 1/2 and a capture velocity of 0.1 at full force the corner
+/// is 0.05, so a bow velocity of 0.1 is beyond it and the first frame injects
+/// `2 s (vc / v)^2 v = 2 * 0.5 * 0.25 * 0.1 = 0.025`.
+#[test]
+fn the_force_scales_the_capture_velocity() {
+    let mut s = string(&BowedControls {
+        pickup: n(0.9),
+        ..controls(220.0, 0.9, 0.1)
+    });
+    let y = s.tick(0.1, n(0.5));
+    assert!((y - 0.025).abs() < 1e-15, "{y}");
 }
 
 /// Over seeded sweeps of the pitch, the decay, the two positions, the capture velocity, the force
