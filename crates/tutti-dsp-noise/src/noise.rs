@@ -35,6 +35,7 @@ use tutti_units::Real;
 ///
 /// More colours may be added, so a `match` on it needs a wildcard arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum NoiseColour {
     /// A flat spectrum: samples uniform in `[-1, 1)`, a variance of 1/3.

@@ -952,6 +952,8 @@ dependencies = [
  "criterion",
  "rand_core",
  "rand_xoshiro",
+ "serde",
+ "serde_json",
  "tutti-dsp-fixtures",
  "tutti-units",
 ]

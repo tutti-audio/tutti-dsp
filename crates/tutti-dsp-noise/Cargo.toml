@@ -14,15 +14,23 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of `NoiseColour`. Off by default, and it enables no `std`.
+serde = ["dep:serde"]
+
 [dependencies]
 # `Real`, the `f32` or `f64` the noise is made in, and its `from_fraction_bits`.
 tutti-units.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 # `SplitMix64`, the one pseudo-random generator.
 rand_xoshiro.workspace = true
 # `Rng` for its `next_u64` and `SeedableRng` for `seed_from_u64`.
 rand_core.workspace = true
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # `welch`, `moments` and the other checks the tests share.
 tutti-dsp-fixtures.workspace = true
 # The allocation gate of `process`: the test binary installs `AllocDisabler`.

@@ -29,6 +29,9 @@ mod noise;
 
 pub use noise::{Noise, NoiseColour};
 
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
+
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
