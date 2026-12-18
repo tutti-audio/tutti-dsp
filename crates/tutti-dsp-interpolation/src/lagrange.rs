@@ -1,8 +1,8 @@
 use tutti_units::Real;
 
-/// Lagrange interpolation: returns the weights `l_k(x)` of the Lagrange polynomial through `M` consecutive samples, which
-/// sit at the nodes `0, 1, ..., M - 1`, evaluated at `x` (after Julius O. Smith, *Physical Audio
-/// Signal Processing*, "Lagrange Interpolation"):
+/// Lagrange interpolation: returns the weights `l_k(x)` of the Lagrange polynomial through `M`
+/// consecutive samples, which sit at the nodes `0, 1, ..., M - 1`, evaluated at `x` (after Julius
+/// O. Smith, *Physical Audio Signal Processing*, "Lagrange Interpolation"):
 ///
 /// ```text
 /// l_k(x) = prod_{j != k} (x - j) / (k - j)

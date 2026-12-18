@@ -173,13 +173,13 @@ pub(crate) struct Solution {
 ///
 /// # Bases
 ///
-/// A source in direction `p` is the sum of the unit vectors of the directions of a base, weighted by
-/// coordinates, `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is `g = L⁻¹ p` with the vectors as the
+/// A source in direction `p` is the sum of the unit vectors of the directions of a base, weighted
+/// by coordinates, `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is `g = L⁻¹ p` with the vectors as the
 /// columns of `L` (the vector base amplitude panning of Pulkki, "Virtual Sound Source Positioning
 /// Using Vector Base Amplitude Panning", JAES 45(6), 1997). The base the source lies inside is the
-/// one whose coordinates are all non-negative. Which bases a set is cut into is this crate's choice:
-/// a set with height is cut into non-overlapping triplets, the facets of the convex hull of the
-/// vectors seen from the listener at the origin, found by inserting the vectors one at a time
+/// one whose coordinates are all non-negative. Which bases a set is cut into is this crate's
+/// choice: a set with height is cut into non-overlapping triplets, the facets of the convex hull of
+/// the vectors seen from the listener at the origin, found by inserting the vectors one at a time
 /// (`hull`), so the cost of building is quadratic in the set and nothing is searched at a source's
 /// direction but the bases themselves.
 ///

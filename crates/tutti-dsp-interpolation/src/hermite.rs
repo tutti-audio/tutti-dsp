@@ -2,7 +2,8 @@ use tutti_units::Real;
 
 /// Cubic Hermite interpolation with Catmull-Rom tangents: returns the value at `t` of the
 /// Catmull-Rom cubic through four consecutive samples, the cubic Hermite spline whose tangents at
-/// the inner samples are half the difference of their neighbours (after E. Catmull and R. Rom, "A class of local interpolating splines", 1974).
+/// the inner samples are half the difference of their neighbours (after E. Catmull and R. Rom, "A
+/// class of local interpolating splines", 1974).
 ///
 /// The curve passes through `y1` at `t = 0` and through `y2` at `t = 1`; `y0` and `y3` are the
 /// samples before and after them, and set the slopes. `t` is the fractional offset from `y1`, from

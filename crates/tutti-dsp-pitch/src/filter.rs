@@ -71,9 +71,9 @@ pub fn median_filter(window: FrameCount, readings: Series<'_, PitchReading>) -> 
         .collect()
 }
 
-/// A post-filter of a pitch track, the penalty on implausible jumps: it lowers the certainty of each
-/// frame that jumps further from the one before it than a melodic line plausibly does, and returns
-/// the track. [`median_filter`] is the other post-filter.
+/// A post-filter of a pitch track, the penalty on implausible jumps: it lowers the certainty of
+/// each frame that jumps further from the one before it than a melodic line plausibly does, and
+/// returns the track. [`median_filter`] is the other post-filter.
 ///
 /// A line seldom leaps more than a major third between two frames, so a larger jump is usually an
 /// octave error. The reading is kept and its certainty is multiplied by `exp(-penalty * cost)`,

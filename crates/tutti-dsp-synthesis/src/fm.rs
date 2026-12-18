@@ -496,16 +496,15 @@ impl<F: Real + Lerp> Stack<F> {
 /// A phase-modulation (FM) voice: operators that modulate one another's phase, an [`FmPatch`] run
 /// at a multiple of the rate through an [`Oversampler`] and brought back to the base rate.
 ///
-/// J. Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation"
-/// (1973), and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM)
-/// Synthesis". An operator is a sine at a frequency whose phase a modulation `m`, in radians, moves:
+/// J. Chowning, "The Synthesis of Complex Audio Spectra by Means of Frequency Modulation" (1973),
+/// and Julius O. Smith, *Spectral Audio Signal Processing*, "Frequency Modulation (FM) Synthesis".
+/// An operator is a sine at a frequency whose phase a modulation `m`, in radians, moves:
 /// `y = sin(2 pi phi + m)`, the form of the DX7's operators. A modulator `j` of an operator `k`
 /// adds `I level_j y_j` to `m_k`, for the index of modulation `I` ([`FmControls::index`]) and the
 /// modulator's `level` ([`OperatorSpec::level`]); an operator that modulates itself adds its
 /// feedback `beta (y[n-1] + y[n-2]) / 2`, the average of its last two outputs
 /// ([`FmControls::feedback`]), which damps the period-2 oscillation a one-sample feedback falls
-/// into. The output is the sum of the carriers, each at `level y`, scaled by the voice's own
-/// level.
+/// into. The output is the sum of the carriers, each at `level y`, scaled by the voice's own level.
 ///
 /// A two-operator voice with a carrier at `fc` and a sine modulator at `fm` of unit level has the
 /// line spectrum `sum_k J_k(I) sin(2 pi (fc + k fm) t)`, where `J_k` is the Bessel function of the

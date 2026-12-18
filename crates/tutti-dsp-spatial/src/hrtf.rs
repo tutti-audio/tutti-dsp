@@ -109,8 +109,8 @@ pub(crate) fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64>
 /// set holds the pair measured at each of a number of directions. A source between them is rendered
 /// through a blend of the responses at the vertices of the pair or triplet it lies in, with the
 /// coordinates of the direction in that base scaled to sum to 1 (the base of [`DirectionSet`]: the
-/// facets of the convex hull of the measured directions). Convolution is linear, so the blend of the
-/// responses is the blend of the convolutions: `x * (Σ w_k h_k) = Σ w_k (x * h_k)`.
+/// facets of the convex hull of the measured directions). Convolution is linear, so the blend of
+/// the responses is the blend of the convolutions: `x * (Σ w_k h_k) = Σ w_k (x * h_k)`.
 ///
 /// A set allocates when it is built, before audio processing starts: it holds the partitioned spectra of every response
 /// (`PartitionedResponse` of `tutti-dsp-fir`, zero latency), and the [`DirectionSet`] of the measured
@@ -243,11 +243,11 @@ struct Voice<F: Float + FftFloat> {
 /// nine have weight, the fading vertex with the least loses it at once (its weight steps to zero) and
 /// its place is the new vertex's.
 ///
-/// The output is the exact convolution of the input with the blended responses (see [`HrtfSet`]): `y = Σ_k
-/// w_k (x * h_k)` per ear. It has no latency, and rings for the response's length. Any cut of the
-/// stream into blocks, with the same [`retarget`](Self::retarget)s at the same frames, renders the same
-/// bits. A NaN or an infinity in the input passes through the convolvers and leaves them
-/// `ir_len + 2 * partition` frames after the last one.
+/// The output is the exact convolution of the input with the blended responses (see [`HrtfSet`]):
+/// `y = Σ_k w_k (x * h_k)` per ear. It has no latency, and rings for the response's length. Any cut
+/// of the stream into blocks, with the same [`retarget`](Self::retarget)s at the same frames,
+/// renders the same bits. A NaN or an infinity in the input passes through the convolvers and
+/// leaves them `ir_len + 2 * partition` frames after the last one.
 ///
 /// Everything is allocated in [`new`](Self::new); nothing after that is.
 ///

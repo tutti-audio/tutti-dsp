@@ -283,13 +283,13 @@ impl Default for ChordConfig {
 /// `None` where the best reading is "no chord".
 ///
 /// The states (every template of the [`ChordTemplates`] on every root, and "no chord") are smoothed
-/// by a Viterbi search (Mauch and Dixon, "Simultaneous estimation of chords and musical context from
-/// audio", *IEEE Transactions on Audio, Speech, and Language Processing* 18(6), 2010, infer their
-/// chord sequences by Viterbi over a far richer network, Sec. IV; the model here is this crate's
-/// own): an emission of `sharpness * score` per frame, a probability
+/// by a Viterbi search (Mauch and Dixon, "Simultaneous estimation of chords and musical context
+/// from audio", *IEEE Transactions on Audio, Speech, and Language Processing* 18(6), 2010, infer
+/// their chord sequences by Viterbi over a far richer network, Sec. IV; the model here is this
+/// crate's own): an emission of `sharpness * score` per frame, a probability
 /// [`self_transition`](ChordConfig::self_transition) of staying in a state and the rest shared
-/// evenly among the others. A short flicker costs two switches and a short chord pays for them,
-/// so the prior sets how many frames a chord must last, which depends on the hop.
+/// evenly among the others. A short flicker costs two switches and a short chord pays for them, so
+/// the prior sets how many frames a chord must last, which depends on the hop.
 ///
 /// No floor is taken off the chroma first: a chord standing over a diffuse floor reads lower,
 /// by the share of the frame's norm the floor holds, and the "no chord" score is the bar it has

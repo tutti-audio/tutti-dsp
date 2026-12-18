@@ -18,7 +18,7 @@ fn quarter() -> Phase {
     Phase::new(0.25).unwrap()
 }
 
-/// A modulated delay in `f64`, whose figures are the book's up to the position's quantum.
+/// A modulated delay in `f64`, whose figures are PASP's up to the position's quantum.
 fn build(width: ChannelCount, longest_s: f64, spread: Phase, sweep: &Sweep) -> ModulatedDelay<f64> {
     build_reading(width, longest_s, spread, InterpolationMode::Linear, sweep)
 }
@@ -60,7 +60,7 @@ fn sweep(centre: f64, depth: f64, rate: f64, feedback: f64) -> Sweep {
     }
 }
 
-/// The delay of channel `c` at frame `n` that the book's law gives: `centre + depth sin(2 pi (rate
+/// The delay of channel `c` at frame `n` that PASP's law gives: `centre + depth sin(2 pi (rate
 /// n / fs + c spread))`, in frames, clamped between none and the line.
 fn law(sweep: &Sweep, spread: f64, capacity: f64, c: usize, n: usize) -> f64 {
     let (centre, depth) = (

@@ -23,11 +23,11 @@ pub struct HarmonicCount(u8);
 /// The Chebyshev polynomial of the first kind `T_n` has `T_n(cos t) = cos(n t)`, so a sine of
 /// amplitude 1 through `T_n` comes out as the `n`th harmonic alone, and through a weighted sum
 /// `sum w_n T_n` as the harmonics with exactly those amplitudes: the `n`th harmonic is at the
-/// amplitude `|w_n|` (a negative weight shifts it by half a cycle) and no other line is. Waveshaping
-/// with these polynomials is a standard synthesis technique; that identity is the polynomial's
-/// definition. The input is cut to `-1..=1`, where the polynomials are bounded by 1 and
-/// the identity holds; a smaller signal gets the harmonics of its own amplitude, which are not the
-/// weights. Built from a slice of [`Gain`]s, between 1 and [`MAX_HARMONICS`] of them.
+/// amplitude `|w_n|` (a negative weight shifts it by half a cycle) and no other line is.
+/// Waveshaping with these polynomials is a standard synthesis technique; that identity is the
+/// polynomial's definition. The input is cut to `-1..=1`, where the polynomials are bounded by 1
+/// and the identity holds; a smaller signal gets the harmonics of its own amplitude, which are not
+/// the weights. Built from a slice of [`Gain`]s, between 1 and [`MAX_HARMONICS`] of them.
 ///
 /// # Examples
 ///

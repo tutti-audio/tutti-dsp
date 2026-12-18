@@ -3,9 +3,9 @@ use tutti_units::{Hz, Normalized, Real, SampleRate, Samples};
 
 use crate::tuning::{LowestPitch, period};
 
-/// The feedforward pick-position comb `H(z) = 1 - z^-m`, `m = floor(beta N + 1/2)` frames (Julius O.
-/// Smith, *Physical Audio Signal Processing*, "Extended Karplus-Strong Algorithm"), where `N` is the
-/// string's period in frames and `beta` the pick position as a fraction of the string.
+/// The feedforward pick-position comb `H(z) = 1 - z^-m`, `m = floor(beta N + 1/2)` frames (Julius
+/// O. Smith, *Physical Audio Signal Processing*, "Extended Karplus-Strong Algorithm"), where `N` is
+/// the string's period in frames and `beta` the pick position as a fraction of the string.
 ///
 /// A string plucked at `beta` of its length has no energy in the modes that have a node there. The
 /// comb removes them from the excitation: `|H(w)| = 2 |sin(m w / 2)|`, which is zero at every

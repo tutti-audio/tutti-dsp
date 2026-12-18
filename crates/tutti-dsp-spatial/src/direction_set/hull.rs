@@ -1,7 +1,7 @@
-// The convex hull of unit vectors, by insertion one point at a time (the visible-faces-and-horizon step of the
-// quickhull of Barber, Dobkin and Huhdanpaa, ACM Transactions on Mathematical Software 22(4), 1996; the
-// points here are inserted in order, and every point of a sphere is a vertex of the hull, so no point
-// is ever inside).
+// The convex hull of unit vectors, by insertion one point at a time (the visible-faces-and-horizon
+// step of the quickhull of Barber, Dobkin and Huhdanpaa, ACM Transactions on Mathematical Software
+// 22(4), 1996; the points here are inserted in order, and every point of a sphere is a vertex of
+// the hull, so no point is ever inside).
 //
 // A point sees a face when it lies more than [`VISIBLE`] beyond the face's plane; the visible faces
 // are found from the face the point sees most by walking the faces' neighbours, so a point on the

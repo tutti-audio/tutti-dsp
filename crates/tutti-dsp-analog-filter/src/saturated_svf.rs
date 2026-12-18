@@ -19,7 +19,7 @@ pub enum SaturatedSvfOutput {
     /// notch is reached (its weight `2 (1 - m)`, at most one) and the high-pass fades in (`2 m`).
     Morph(Mix),
     /// The normalized band-pass `2 R s / D`, of unit gain at the cutoff whatever the resonance (the
-    /// book's `y_BP1`).
+    /// Zavalishin's `y_BP1`).
     BandPass,
 }
 
@@ -98,15 +98,18 @@ impl<F: Real> SaturatedSvfState<F> {
 /// [`Filter`](tutti_dsp_section::Filter) runs it over a block.
 ///
 /// The filter is a state-variable filter with an antisaturator in its damping and a multimode morph
-/// (Zavalishin, *The Art of VA Filter Design*, chapter 4 and section 6.11, "Antisaturation in SVF"):
-/// two integrators of gain `g` in a loop, `y_HP = x - 2 R y_BP - y_LP`, `y_BP = int y_HP`, `y_LP = int y_BP`, with the transfer function `1 /
-/// (s^2 + 2 R s + 1)` to the low-pass. The trapezoidal integrator of section 3.6 is `y = g f + s` with the
-/// prewarped `g = tan(pi fc / fs)` (section 3.8), and the zero-delay loop of section 3.9 is solved for the
-/// first integrator's output `y_BP`: `y (1 + g (2 (R - 1) + g)) + 2 g sinh y = g (x - s_2) + s_1` with the antisaturator
-/// (or without the `sinh`, a closed form), whose slope is at least `1 + g (2 R + g) > 0`. `y_HP + y_BP1 + y_LP = x`
-/// holds for the damping signal `y_BP1 = 2 ((R - 1) y + sinh y)`, the normalized band-pass, in both
-/// models, so the notch `y_LP + y_HP` is the input less the band-pass. The morph and the band-pass output are this
-/// crate's. `tutti_dsp_section::Svf` is the linear state-variable filter; this one adds the antisaturator.
+/// (Zavalishin, *The Art of VA Filter Design*, chapter 4 and section 6.11, "Antisaturation in
+/// SVF"): two integrators of gain `g` in a loop, `y_HP = x - 2 R y_BP - y_LP`, `y_BP = int y_HP`,
+/// `y_LP = int y_BP`, with the transfer function `1 / (s^2 + 2 R s + 1)` to the low-pass. The
+/// trapezoidal integrator of section 3.6 is `y = g f + s` with the prewarped `g = tan(pi fc / fs)`
+/// (section 3.8), and the zero-delay loop of section 3.9 is solved for the first integrator's
+/// output `y_BP`: `y (1 + g (2 (R - 1) + g)) + 2 g sinh y = g (x - s_2) + s_1` with the
+/// antisaturator (or without the `sinh`, a closed form), whose slope is at least
+/// `1 + g (2 R + g) > 0`. `y_HP + y_BP1 + y_LP = x` holds for the damping signal
+/// `y_BP1 = 2 ((R - 1) y + sinh y)`, the normalized band-pass, in both models, so the notch
+/// `y_LP + y_HP` is the input less the band-pass. The morph and the band-pass output are this
+/// crate's. `tutti_dsp_section::Svf` is the linear state-variable filter; this one adds the
+/// antisaturator.
 ///
 /// The fields are public: a set with no relation between them still runs. A blend of two sets
 /// ([`Lerp`]) blends the numbers linearly and takes the output and the saturation of the target.

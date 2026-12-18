@@ -77,8 +77,8 @@ type Pair<F> = (
 );
 
 /// A frequency shifter of any width: every frequency of the input moved by a shift in hertz, up or
-/// down, by single-sideband modulation of the quadrature pair of a phase splitter (as in the "Frequency shifter" of Vadim Zavalishin, *The Art
-/// of VA Filter Design*).
+/// down, by single-sideband modulation of the quadrature pair of a phase splitter (as in the
+/// "Frequency shifter" of Vadim Zavalishin, *The Art of VA Filter Design*).
 ///
 /// A [`PhaseSplitter`] turns each channel into the analytic signal `I - jQ`, the pair of all-pass
 /// chains whose outputs are 90 degrees apart. With the carrier phase `theta[n] = 2 pi s n / fs` for the

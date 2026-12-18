@@ -27,7 +27,7 @@ const FRITSCH: usize = 2;
 /// # Initial approximation
 ///
 /// - `x >= 1`: the first terms of the large-`x` series `omega = x - ln x + ln x / x + ...`;
-///   its relative error is at most 8% at `x = 1.5` (largest on `1..=3`) and falls as `(ln x / x)^2`.
+/// its relative error is at most 8% at `x = 1.5` (largest on `1..=3`) and falls as `(ln x / x)^2`.
 ///   At `x = 1` it is exactly 1.
 /// - `x < 1`: the approximation `W(t) ~ L (1 - ln(1 + L) / (2 + L))`, `L = ln(1 + t)`, at
 ///   `t = e^x`, within 2% relative error for `t` in `0..=e`.

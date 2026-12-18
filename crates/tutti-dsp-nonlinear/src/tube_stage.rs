@@ -306,10 +306,10 @@ impl Operating {
 /// ```
 ///
 /// The parameters are the 12AX7 set of Koren's paper (`mu` 100, `Ex` 1.4, `KG1` 1060, `Kp` 600,
-/// `KVB` 300); the supply 250 V, the plate load 100 kOhm and the cathode resistor 1.5 kOhm are
-/// the usual values of a 12AX7 gain stage and named constants of the implementation (`tutti_units` has no volt
-/// or ohm unit, and the user sets a drive in decibels, not a circuit). The plate voltage is the
-/// root of the load line
+/// `KVB` 300); the supply 250 V, the plate load 100 kOhm and the cathode resistor 1.5 kOhm are the
+/// usual values of a 12AX7 gain stage and named constants of the implementation (`tutti_units` has
+/// no volt or ohm unit, and the user sets a drive in decibels, not a circuit). The plate voltage is
+/// the root of the load line
 ///
 /// ```text
 /// f(V_pk) = V_pk - B+ + R_p I_p(V_pk, V_gk) = 0

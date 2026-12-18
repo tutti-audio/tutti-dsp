@@ -123,8 +123,8 @@ pub enum CrosstalkError {
 /// The 2 by 2 matrix of filters that cancels the crosstalk of a measured pair of loudspeakers: the
 /// regularised least-squares inverse of the plant, as impulse responses.
 ///
-/// The plant `C` and the canceller `K` are those of [`ShadowCanceller`](crate::ShadowCanceller), which is the recursive
-/// form for a symmetric head-shadow plant.
+/// The plant `C` and the canceller `K` are those of [`ShadowCanceller`](crate::ShadowCanceller),
+/// which is the recursive form for a symmetric head-shadow plant.
 ///
 /// **The plant.** `C(ω)` has row `i` for ear `i` (left, right) and column `j` for loudspeaker `j`
 /// (left, right): the Fourier transform of the response of loudspeaker `j` at ear `i`. A

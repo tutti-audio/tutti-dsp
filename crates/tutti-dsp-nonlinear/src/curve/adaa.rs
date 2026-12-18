@@ -307,11 +307,10 @@ impl Curve {
         [arg(x), arg(history[0]), arg(history[1])]
     }
 
-    /// `input` through the first-order antialiased curve at a hardness per frame, into
-    /// `output`; `history` is the channel's two previous inputs, newest first, and holds the
-    /// last two of this block's after. A non-finite sample is shaped as it is and enters the
-    /// history as 0: it is heard at its own frame only, and the next frame reads its segment
-    /// from 0.
+    /// `input` through the first-order antialiased curve at a hardness per frame, into `output`;
+    /// `history` is the channel's two previous inputs, newest first, and holds the last two of this
+    /// block's after. A non-finite sample is shaped as it is and enters the history as 0: it
+    /// reaches the output at its own frame only, and the next frame reads its segment from 0.
     #[inline(always)]
     pub(crate) fn first_each<F: Real>(
         self,

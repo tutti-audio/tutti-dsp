@@ -33,8 +33,8 @@ struct Design {
     decay: f64,
 }
 
-/// A VOSIM oscillator: a formant as a burst of squared-sine pulses, repeated at the fundamental, the
-/// formant synthesis of Kaegi and Tempelaars (1978), run a sample at a time.
+/// A VOSIM oscillator: a formant as a burst of squared-sine pulses, repeated at the fundamental,
+/// the formant synthesis of Kaegi and Tempelaars (1978), run a sample at a time.
 ///
 /// Each event is `N` pulses of width `T` frames followed by silence until the event's period
 /// `rate / fundamental` ends. Pulse `k` (counted from 0) is

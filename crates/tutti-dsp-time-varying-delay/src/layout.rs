@@ -146,9 +146,9 @@ impl ModulatedDelayLayout {
 /// `stages` all-passes on each, the [`SweepRange`] the break frequency crosses, the frames a depth or
 /// feedback takes to reach a new value, and optionally the `spread` of the channels' LFOs.
 ///
-/// A layout is a struct of build values, as [`ModulatedDelayLayout`]
-/// and the delay line's [`DelayLayout`](tutti_dsp_delay_line::DelayLayout) are, so a build parameter
-/// added later is a method and not a new argument.
+/// A layout is a struct of build values, as [`ModulatedDelayLayout`] and the delay line's
+/// [`DelayLayout`](tutti_dsp_delay_line::DelayLayout) are, so a build parameter added later is a
+/// method and not a new argument.
 ///
 /// A layout is checked once, when it is made: a range whose top is above
 /// [`SweepRange::ceiling`] for the rate is refused, so a phaser built from a layout cannot have a tail

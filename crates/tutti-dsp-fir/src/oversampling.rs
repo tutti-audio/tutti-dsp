@@ -137,24 +137,24 @@ impl OversamplingFactor {
 /// Stage `j` (counted from the base rate) runs at `base * 2^(j+1)` and is a Kaiser half-band
 /// ([`FirResponse::HalfBand`]) cut at a quarter of its rate. Its transition is centred on the
 /// previous stage's Nyquist, between the passband edge `p * base / 2` and its mirror: it is
-/// `base * (2^j - p)` wide, so the first stage has the narrowest transition and the later ones, which
-/// only reject images already far from the signal, are shorter. A transition wider than a quarter of
-/// the stage's rate, `base * 2^(j-1)`, is cut to it: Kaiser's length estimate misses its attenuation
-/// by several dB for a filter that short, and a narrower transition still clears the same passband
-/// and stopband.
+/// `base * (2^j - p)` wide, so the first stage has the narrowest transition and the later ones,
+/// which only reject images already far from the signal, are shorter. A transition wider than a
+/// quarter of the stage's rate, `base * 2^(j-1)`, is cut to it: Kaiser's length estimate misses its
+/// attenuation by several dB for a filter that short, and a narrower transition still clears the
+/// same passband and stopband.
 ///
-/// A half-band of `N = 4m + 3` taps has a centre tap of 1/2 at offset `D = 2m + 1` and zeros at every
-/// other even offset from it, so only the `2m + 2` outer taps multiply. Up, the input is
-/// zero-stuffed: an output at an odd index is the centre tap alone (a pure delay by `D`, times the 2
-/// that undoes the zero-stuffing) and an output at an even index is `2 * sum(c[j] * x[i - j])` over
-/// the outer taps. Down, an output is the same outer taps over every second input frame plus the
-/// centre tap over the frame `D` back, and the filter is evaluated only at the frames that survive
-/// decimation. Every stage has unity gain in its passband.
+/// A half-band of `N = 4m + 3` taps has a centre tap of 1/2 at offset `D = 2m + 1` and zeros at
+/// every other even offset from it, so only the `2m + 2` outer taps multiply. Up, the input is
+/// zero-stuffed: an output at an odd index is the centre tap alone (a pure delay by `D`, times the
+/// 2 that undoes the zero-stuffing) and an output at an even index is `2 * sum(c[j] * x[i - j])`
+/// over the outer taps. Down, an output is the same outer taps over every second input frame plus
+/// the centre tap over the frame `D` back, and the filter is evaluated only at the frames that
+/// survive decimation. Every stage has unity gain in its passband.
 ///
 /// # Latency
 ///
-/// A stage's delay is `D_j = (N_j - 1) / 2` frames of its own rate, and `D_j` is odd. The round trip,
-/// at the oversampled rate `F = 2^s` for `s` stages, delays by
+/// A stage's delay is `D_j = (N_j - 1) / 2` frames of its own rate, and `D_j` is odd. The round
+/// trip, at the oversampled rate `F = 2^s` for `s` stages, delays by
 ///
 /// ```text
 /// T = 2 * sum over j < s of D_j * 2^(s - 1 - j)

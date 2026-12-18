@@ -102,10 +102,10 @@ pub enum DbapError {
     Silent,
 }
 
-/// The speakers of a DBAP layout: positions, each with a weight, from which a source position
-/// is panned to a gain per speaker: distance-based amplitude panning (Trond Lossius, Pascal Baltazar
-/// and Théo de la Hogue, "DBAP - Distance-Based Amplitude Panning", ICMC 2009, the revised version of
-/// 2011-04-14).
+/// The speakers of a DBAP layout: positions, each with a weight, from which a source position is
+/// panned to a gain per speaker: distance-based amplitude panning (Trond Lossius, Pascal Baltazar
+/// and Théo de la Hogue, "DBAP - Distance-Based Amplitude Panning", ICMC 2009, the revised version
+/// of 2011-04-14).
 ///
 /// A source at a position is panned to every speaker of a layout by how far each is: the gain of
 /// speaker `i` is `v_i = k w_i / d_i^a`, with `d_i` the distance from the source to the speaker,

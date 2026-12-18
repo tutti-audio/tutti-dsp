@@ -12,12 +12,12 @@ use crate::oscillator::{HALF, blep, near, sine};
 /// # Random waves
 ///
 /// [`SampleAndHold`](LfoWave::SampleAndHold) and [`SmoothRandom`](LfoWave::SmoothRandom) take a new
-/// random value in `-1..1` at the start of every cycle. The value of cycle `n` is a hash of `n`
-/// and the wave's seed: the `n + 1`th output of the SplitMix64 generator (G. Steele, D. Lea and C.
-/// Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014) started from the seed, read
-/// at that position and not stepped to it. So the wave is a function of the clock like the others,
-/// with no state: the same value after a [`locate`](Lfo::locate), in a copy, at any block size and
-/// when the phase runs backwards, and it needs no random source beyond this function.
+/// random value in `-1..1` at the start of every cycle. The value of cycle `n` is a hash of `n` and
+/// the wave's seed: the `n + 1`th output of the SplitMix64 generator (G. Steele, D. Lea and C.
+/// Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014) started from the seed,
+/// read at that position and not stepped to it. So the wave is a function of the clock like the
+/// others, with no state: the same value after a [`locate`](Lfo::locate), in a copy, at any block
+/// size and when the phase runs backwards, and it needs no random source beyond this function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -154,9 +154,9 @@ impl LfoWave {
     }
 }
 
-/// A low-frequency oscillator: a sine, triangle, square, saw or random wave read at a rate far below
-/// hearing, to modulate a parameter, with an optional delay and fade-in, moved on by a block of
-/// frames and read once per block or frame.
+/// A low-frequency oscillator: a sine, triangle, square, saw or random wave read at a rate far
+/// below hearing, to modulate a parameter, with an optional delay and fade-in, moved on by a block
+/// of frames and read once per block or frame.
 ///
 /// An `Lfo` is a control signal, not audio, so [`LfoWave::value_at`] is the ideal curve. The jumps
 /// of the square and the saws are band-limited by PolyBLEP in [`Lfo::value`]. The phase is a

@@ -87,16 +87,18 @@ impl<F: Real> DiodeLadderState<F> {
 /// [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over a block with a ramp to the next
 /// design, resets a channel a NaN reached and reports its tail.
 ///
-/// The filter is the diode ladder filter, after Zavalishin, *The Art of VA Filter Design*, section 5.10
-/// ("Diode ladder") with the nonlinear model of sections 6.9 and 6.10. The ladder is four trapezoidal one-pole low-passes with the interleaved feedforward and feedback
-/// connections of the diode ladder, `y1' = w (x + y2) - w y1`, `y2' = w/2 (y1 + y3) - w y2`,
-/// `y3' = w/2 (y2 + y4) - w y3`, `y4' = w/2 y3 - w y4` (equation 5.18), closed in a loop of negative
-/// feedback `x - k y4` with no unit delay. Its transfer function is `T4(1 + s)^-1` with the Chebyshev
-/// polynomial `T4(x) = 8 x^4 - 8 x^2 + 1`; the filter's is `1 / (8 (1 + s)^4 - 8 (1 + s)^2 + 1 + k)`
-/// (equation 5.29), a low-pass of 24 dB an octave whose poles have a negative real part up to `k = 17`
-/// (self-oscillation, at `1 / sqrt(2)` of the cutoff). The discrete filter is the bilinear image of that,
-/// the cutoff prewarped (section 3.8). The linear model solves the nested zero-delay equations of the
-/// section in closed form; the other model is [`DiodeSaturation::Tanh`].
+/// The filter is the diode ladder filter, after Zavalishin, *The Art of VA Filter Design*, section
+/// 5.10 ("Diode ladder") with the nonlinear model of sections 6.9 and 6.10. The ladder is four
+/// trapezoidal one-pole low-passes with the interleaved feedforward and feedback connections of the
+/// diode ladder, `y1' = w (x + y2) - w y1`, `y2' = w/2 (y1 + y3) - w y2`,
+/// `y3' = w/2 (y2 + y4) - w y3`, `y4' = w/2 y3 - w y4` (equation 5.18), closed in a loop of
+/// negative feedback `x - k y4` with no unit delay. Its transfer function is `T4(1 + s)^-1` with
+/// the Chebyshev polynomial `T4(x) = 8 x^4 - 8 x^2 + 1`; the filter's is
+/// `1 / (8 (1 + s)^4 - 8 (1 + s)^2 + 1 + k)` (equation 5.29), a low-pass of 24 dB an octave whose
+/// poles have a negative real part up to `k = 17` (self-oscillation, at `1 / sqrt(2)` of the
+/// cutoff). The discrete filter is the bilinear image of that, the cutoff prewarped (section 3.8).
+/// The linear model solves the nested zero-delay equations of the section in closed form; the other
+/// model is [`DiodeSaturation::Tanh`].
 ///
 /// The fields are public: a set with no relation between them still runs. A blend of two sets
 /// ([`Lerp`]) blends the three numbers linearly and takes the saturation of the target.

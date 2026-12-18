@@ -85,7 +85,8 @@ impl HysteresisDrive {
 
 /// The material of a [`Hysteresis`]: the two numbers that set its loop, fixed when it is built.
 ///
-/// [`Default`] is the steel of the [`Hysteresis`] figures: a saturation of 0.2 and a coercivity of 0.5.
+/// [`Default`] is the steel of the [`Hysteresis`] figures: a saturation of 0.2 and a coercivity of
+/// 0.5.
 ///
 /// # Examples
 ///

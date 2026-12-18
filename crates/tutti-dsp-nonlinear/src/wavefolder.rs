@@ -66,11 +66,11 @@ pub struct FoldLoad(f64);
 /// alpha = 2 R_L / R,   beta = (1 + alpha) / (eta V_T),   Delta = R_L I_s / (eta V_T).
 /// ```
 ///
-/// Small inputs pass with the gain `alpha` (the exponential is of the order `Delta`, about `1e-11`),
-/// until the input is large enough for the diode to conduct, near `|x| = (alpha + ln alpha - ln
-/// Delta) / beta` volts, where `f` peaks at `alpha (x - eta V_T)`; past it the slope falls through 0
-/// to the asymptote `-1`: the signal is folded back, the more sharply for a larger `R_L`. The model
-/// was checked in the paper against SPICE to within 1 mV.
+/// Small inputs pass with the gain `alpha` (the exponential is of the order `Delta`, about
+/// `1e-11`), until the input is large enough for the diode to conduct, near
+/// `|x| = (alpha + ln alpha - ln Delta) / beta` volts, where `f` peaks at `alpha (x - eta V_T)`;
+/// past it the slope falls through 0 to the asymptote `-1`: the signal is folded back, the more
+/// sharply for a larger `R_L`. The model was checked in the paper against SPICE to within 1 mV.
 ///
 ///
 /// # Units
@@ -188,18 +188,18 @@ impl<F: Float> Shape<F> for FoldIn<F> {
 ///
 /// A signal of 1 at unity drive is 1 V into the circuit, so it folds (the fold begins near 0.3 V);
 /// a drive below 0.3 passes the signal at the gain of the circuit. Memoryless unless
-/// [`first_order`](Self::first_order) is on, when each channel keeps its last input. A channel whose
-/// block that contained a NaN or an infinity has its history cleared after the block; the NaN is heard at its
-/// own frame and the frame after it reads its segment from 0. Everything is allocated in
-/// [`new`](Self::new).
+/// [`first_order`](Self::first_order) is on, when each channel keeps its last input. A channel
+/// whose block that contained a NaN or an infinity has its history cleared after the block; the NaN
+/// reaches the output at its own frame and the frame after it reads its segment from 0. Everything
+/// is allocated in [`new`](Self::new).
 ///
 /// # Antialiasing
 ///
-/// The first-order antiderivative of `f` is also closed in `omega` (their equation 46): with `w =
-/// omega(ln Delta + beta |x|)`, `F(x) = alpha x^2 / 2 - eta V_T w (w + 2) / (2 beta)`, because
+/// The first-order antiderivative of `f` is also closed in `omega` (their equation 46): with
+/// `w = omega(ln Delta + beta |x|)`, `F(x) = alpha x^2 / 2 - eta V_T w (w + 2) / (2 beta)`, because
 /// `d omega / dx = beta omega / (1 + omega)`. The first order of [`Antialiasing`] replaces `f` at a
-/// sample by the mean of `f` between this input and the one before, `(F(x) - F(x')) / (x - x')`, and
-/// by `f` at their midpoint where they are closer than the [guard](crate::Waveshaper) (their
+/// sample by the mean of `f` between this input and the one before, `(F(x) - F(x')) / (x - x')`,
+/// and by `f` at their midpoint where they are closer than the [guard](crate::Waveshaper) (their
 /// equation 50). The second order is not offered: the second antiderivative has no form here.
 ///
 /// # Examples

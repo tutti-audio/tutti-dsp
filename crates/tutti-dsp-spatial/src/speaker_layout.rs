@@ -61,17 +61,17 @@ impl From<DirectionSetError> for LayoutError {
 /// The panning is that of Pulkki, "Virtual Sound Source Positioning Using Vector Base Amplitude
 /// Panning", JAES 45(6), 1997. A source in direction `p` is the sum of the unit vectors of the
 /// speakers of a *base* (a pair on a plane, a triplet on a sphere) weighted by gains,
-/// `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is `g = L⁻¹ p` with the speakers' vectors as the columns
-/// of `L`. The base the source lies inside is the one whose gains are all non-negative, and the gains
-/// are scaled to unit power (`Σ g² = 1`) so a source keeps its loudness wherever it sits. Which bases
-/// a layout is cut into is this crate's choice: a layout with height is cut into non-overlapping
-/// triplets, the facets of the convex hull of the speakers' vectors, seen from the listener at the
-/// origin.
+/// `p = g_1 l_1 + g_2 l_2 + g_3 l_3`, which is `g = L⁻¹ p` with the speakers' vectors as the
+/// columns of `L`. The base the source lies inside is the one whose gains are all non-negative, and
+/// the gains are scaled to unit power (`Σ g² = 1`) so a source keeps its loudness wherever it sits.
+/// Which bases a layout is cut into is this crate's choice: a layout with height is cut into
+/// non-overlapping triplets, the facets of the convex hull of the speakers' vectors, seen from the
+/// listener at the origin.
 ///
-/// [`mdap_gains`](Self::mdap_gains) spreads a source over several directions around its own (Pulkki,
-/// "Uniform spreading of amplitude panned virtual sources", 1999); a virtual source outside the
-/// speakers' bases is panned over imaginary speakers whose gains are dropped, as in all-round
-/// ambisonic decoding.
+/// [`mdap_gains`](Self::mdap_gains) spreads a source over several directions around its own
+/// (Pulkki, "Uniform spreading of amplitude panned virtual sources", 1999); a virtual source
+/// outside the speakers' bases is panned over imaginary speakers whose gains are dropped, as in
+/// all-round ambisonic decoding.
 ///
 /// # Examples
 ///

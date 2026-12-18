@@ -5,9 +5,9 @@ use tutti_units::Samples;
 const STEP: usize = 16;
 
 /// The period of a string loop in frames, moving in a straight line to a target in a set number of
-/// frames. The loop is redesigned for the period every [`STEP`] frames and on the last, so the whole
-/// delay and the tuning all-pass follow a path of small steps; a period that holds still is never
-/// redesigned.
+/// frames. The loop is redesigned for the period every [`STEP`] frames and on the last, so the
+/// whole delay and the tuning all-pass follow a path of small steps; a period that holds still is
+/// never redesigned.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Glide {
     ramp: Ramp<f64>,

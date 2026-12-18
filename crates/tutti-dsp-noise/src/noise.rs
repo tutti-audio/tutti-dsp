@@ -72,10 +72,10 @@ pub enum NoiseColour {
 /// Violet and blue are the first difference of white and of pink, `y[n] = x[n] - x[n-1]`: a
 /// difference has the power `|1 - z^-1|^2 = 4 sin^2(w/2)` of its input, which rises 6 dB an octave
 /// (`w^2`) below a quarter of the sample rate and falls toward 0 at DC. Differencing white (flat)
-/// gives a power that rises 6 dB an octave, violet; differencing pink (falling 3 dB an octave) gives
-/// one that rises 3 dB an octave, blue. The colour names are the literature's (the names of noise
-/// colours are by analogy with light and have no standard text; the slopes are the definition used
-/// here).
+/// gives a power that rises 6 dB an octave, violet; differencing pink (falling 3 dB an octave)
+/// gives one that rises 3 dB an octave, blue. The colour names are the literature's (the names of
+/// noise colours are by analogy with light and have no standard text; the slopes are the definition
+/// used here).
 ///
 /// # Examples
 ///

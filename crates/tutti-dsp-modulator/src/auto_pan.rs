@@ -31,9 +31,9 @@ impl Default for AutoPanControls {
     }
 }
 
-/// An auto-pan: a stereo pair placed between left and right by an LFO. The left channel scaled by `cos(theta)` and the right by
-/// `sin(theta)`, for `theta = pi/4 (1 + p)` at the position `p = depth u` of the LFO's wave `u` in
-/// `-1..=1` at each frame.
+/// An auto-pan: a stereo pair placed between left and right by an LFO. The left channel scaled by
+/// `cos(theta)` and the right by `sin(theta)`, for `theta = pi/4 (1 + p)` at the position
+/// `p = depth u` of the LFO's wave `u` in `-1..=1` at each frame.
 ///
 /// The gains are [`pan_gains`] under [`PanLaw::Sine`], the equal-power law of `tutti-dsp-spatial`:
 /// the MIDI Default Pan Formula (RP-036), `cos` and `sin` of a quarter turn. The two gains' squares sum to 1

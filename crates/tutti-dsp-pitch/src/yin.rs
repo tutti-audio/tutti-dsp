@@ -119,8 +119,8 @@ pub enum YinError {
 }
 
 /// The YIN fundamental frequency estimator of de Cheveigné and Kawahara, "YIN, a fundamental
-/// frequency estimator for speech and music", *J. Acoust. Soc. Am.* 111(4), 2002, whose method has six steps (Sec. II A to
-/// F). This type does the second to the fifth:
+/// frequency estimator for speech and music", *J. Acoust. Soc. Am.* 111(4), 2002, whose method has
+/// six steps (Sec. II A to F). This type does the second to the fifth:
 ///
 /// 1. the difference function (step 2) `d(tau) = sum_j (x[j] - x[j + tau])^2`, over a window of one
 ///    longest period, taken through the FFT ([`Correlator`]) as

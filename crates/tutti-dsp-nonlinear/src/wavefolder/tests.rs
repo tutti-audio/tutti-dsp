@@ -314,9 +314,9 @@ fn f32_follows_f64() {
     }
 }
 
-/// A NaN is heard at its own frame; the next block starts from rest; a width mismatch and a drive
-/// that is not finite are refused; the latency and tail are the antialiasing's; `reset` empties the
-/// history.
+/// A NaN reaches the output at its own frame; the next block starts from rest; a width mismatch and
+/// a drive that is not finite are refused; the latency and tail are the antialiasing's; `reset`
+/// empties the history.
 #[test]
 fn nan_refusals_and_figures() {
     let mut f = folder::<f64>(10_000.0, true);
