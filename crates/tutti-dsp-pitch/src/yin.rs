@@ -29,6 +29,7 @@ const SILENCE_SHARE: f64 = 1e-10;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.01, max = 0.5, neutral = 0.1))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct YinThreshold(f64);
 
 /// A band edge from a literal that is a frequency above zero.
@@ -48,7 +49,14 @@ const fn edge(hz: f64) -> PositiveHz {
 /// let config = YinConfig::new(SampleRate::new(44_100.0).unwrap());
 /// assert_eq!((config.lowest.get(), config.highest.get()), (50.0, 2000.0));
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a config saves as its fields, each read back through its own type. The
+/// order of the band and its fit to the rate are checked by [`Yin::new`], as for a config built by
+/// hand.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct YinConfig {
     /// The sample rate of the frames.

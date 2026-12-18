@@ -31,6 +31,7 @@ pub const MAX_FRAMES: usize = 1 << 16;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.02, max = 0.5, neutral = 0.1))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ThresholdMean(f64);
 
 /// The probability of the track changing between voiced and unvoiced from one frame to the next,
@@ -45,6 +46,7 @@ pub struct ThresholdMean(f64);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = f64::MIN_POSITIVE, max = 0.5, neutral = 0.01))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SwitchProbability(f64);
 
 /// The largest pitch change between frames, within 10 to 1200 cents (one grid step to an octave),
@@ -59,6 +61,7 @@ pub struct SwitchProbability(f64);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 10.0, max = 1200.0, neutral = 250.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TransitionWidth(f64);
 
 impl TransitionWidth {
@@ -86,7 +89,14 @@ const fn edge(hz: f64) -> PositiveHz {
 /// let config = PyinConfig::new(SampleRate::new(16_000.0).unwrap());
 /// assert_eq!((config.lowest.get(), config.highest.get()), (55.0, 880.0));
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a config saves as its fields, each read back through its own type. The
+/// order of the band and its fit to the rate are checked by [`Pyin::new`], as for a config built by
+/// hand.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct PyinConfig {
     /// The sample rate of the frames.

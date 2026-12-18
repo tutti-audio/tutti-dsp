@@ -38,6 +38,9 @@ mod pyin;
 mod reading;
 mod yin;
 
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
+
 pub use filter::{median_filter, penalize_jumps};
 pub use pyin::{
     MAX_FRAMES, Pyin, PyinConfig, PyinError, SwitchProbability, ThresholdMean, TransitionWidth,

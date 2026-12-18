@@ -18,6 +18,11 @@ std-only = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the two detectors' settings and their range-checked values. Off by
+# default.
+serde = ["dep:serde", "tutti-units/serde"]
+
 [dependencies]
 # `Hz`, `SampleRate`, `Samples`, `Normalized` and `Real`: the quantities of a reading and the
 # float a frame is read in.
@@ -32,8 +37,12 @@ tutti-dsp-analysis = { workspace = true, features = ["fft"] }
 libm.workspace = true
 # The `Error` derive of the error types.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The seeded noise the tests share.
 tutti-dsp-fixtures.workspace = true
 # The checks of the range-checked settings.
