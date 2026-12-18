@@ -13,7 +13,9 @@ const BIN_CENTS: f64 = 10.0;
 /// The default band: A1 to A5.
 const DEFAULT_LOWEST: PositiveHz = PositiveHz::new(55.0).unwrap();
 const DEFAULT_HIGHEST: PositiveHz = PositiveHz::new(880.0).unwrap();
-/// The Beta prior's first shape parameter, the paper's alpha.
+/// The Beta prior's first shape parameter. The paper's second shape parameters 18, 11 1/3 and 8 give
+/// its means 0.1, 0.15 and 0.2 at this value (Sec. 2.1, Fig. 2); its text prints alpha = 1, which
+/// gives 0.053, 0.081 and 0.111 for them.
 const ALPHA: f64 = 2.0;
 /// The thresholds the prior is taken at: `1/100` to `100/100`.
 const THRESHOLDS: usize = 100;
@@ -26,7 +28,7 @@ const LAYERS: u16 = 2;
 pub const MAX_FRAMES: usize = 1 << 16;
 
 /// The mean of the Beta prior on the threshold, within `0.02..=0.5` (the paper uses 0.1, 0.15 and
-/// 0.2): lower trusts only deep dips, higher accepts shallower ones. The default is 0.1.
+/// 0.2, Sec. 2.1): lower trusts only deep dips, higher accepts shallower ones. The default is 0.1.
 ///
 /// ```
 /// use tutti_dsp_pitch::ThresholdMean;
@@ -114,8 +116,9 @@ pub struct PyinConfig {
 }
 
 impl PyinConfig {
-    /// The paper's four octaves from 55 Hz to 880 Hz, a prior mean of 0.1, a switch probability of
-    /// 0.01 and a transition width of 250 cents.
+    /// The paper's four octaves from 55 Hz to 880 Hz, its switch probability of 0.01 and its
+    /// transition width of 25 bins, 250 cents (Sec. 2.2), and a prior mean of 0.1, the least of its
+    /// three means (Sec. 2.1).
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
@@ -184,7 +187,10 @@ pub enum PyinError {
 ///    selects under it: the first lag where `d'` falls below it, walked down to its minimum and
 ///    refined by the parabola. A frame's candidates are the pitches so selected, each with the
 ///    summed weight of the thresholds that selected it; the weight of the thresholds that selected
-///    nothing (or a pitch off the grid) is the frame's probability of being unvoiced.
+///    nothing (or a pitch off the grid) is the frame's probability of being unvoiced. The paper
+///    gives a threshold with no lag under it the global minimum of `d'` at the small weight
+///    `p_a = 0.01` (Sec. 2.1, Eqs. 4 and 5); this type gives it none, so the whole of that
+///    weight is the unvoiced probability.
 /// 2. **Decoding.** A hidden Markov model over pitch states on a grid of 10 cents, in a voiced
 ///    and an unvoiced copy. A candidate's weight is the emission of its nearest voiced bin; the
 ///    unvoiced mass is spread evenly over the unvoiced bins. A move changes the pitch by at most

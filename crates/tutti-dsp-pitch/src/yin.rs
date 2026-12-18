@@ -9,8 +9,11 @@ use crate::PitchReading;
 /// refused when the detector is built, so the cost of a frame has a bound fixed there.
 pub const MAX_PERIOD: usize = 1 << 16;
 
-/// With no lag under the threshold the global minimum of `d'` is taken only if it is under this
-/// (the paper's step 3); a frame whose deepest dip is shallower is unvoiced.
+/// With no lag under the threshold the global minimum of `d'` is taken only if it is under this;
+/// a frame whose deepest dip is shallower is unvoiced. The paper takes the global minimum
+/// whatever its depth (Sec. II D); this limit is the crate's own, because `d'` at the period is
+/// proportional to the aperiodic share of the frame's power (Sec. II D, Eq. 10 and the text after
+/// it), so a minimum of 0.5 or more means about half the power does not repeat.
 const GLOBAL_MINIMUM_LIMIT: f64 = 0.5;
 
 /// The cumulative mean normalized difference is not defined where the difference function sums to
@@ -18,7 +21,7 @@ const GLOBAL_MINIMUM_LIMIT: f64 = 0.5;
 const SILENCE_SHARE: f64 = 1e-10;
 
 /// The absolute threshold on the cumulative mean normalized difference, within `0.01..=0.5`. The
-/// paper's value is 0.1, the default; a lower one finds fewer pitches and fewer octave errors.
+/// default is 0.1, the value the paper uses for its error rates (Sec. II D); a lower one finds fewer pitches and fewer octave errors.
 ///
 /// ```
 /// use tutti_dsp_pitch::YinThreshold;
@@ -65,7 +68,7 @@ pub struct YinConfig {
 }
 
 impl YinConfig {
-    /// The vocal and instrument band of 50 Hz to 2 kHz and the paper's threshold of 0.1.
+    /// The vocal and instrument band of 50 Hz to 2 kHz and the threshold 0.1 (Sec. II D of the paper).
     #[must_use]
     pub fn new(rate: SampleRate) -> Self {
         Self {
@@ -118,18 +121,20 @@ pub enum YinError {
 }
 
 /// The YIN detector of de Cheveigné and Kawahara, "YIN, a fundamental frequency estimator for
-/// speech and music", *J. Acoust. Soc. Am.* 111(4), 2002, steps 1 to 5:
+/// speech and music", *J. Acoust. Soc. Am.* 111(4), 2002, whose method has six steps (Sec. II A to
+/// F). This type does the second to the fifth:
 ///
-/// 1. the difference function `d(tau) = sum_j (x[j] - x[j + tau])^2`, over a window of one longest
-///    period, taken through the FFT ([`Correlator`]) as
-///    `d(tau) = r(0) + e(tau) - 2 r(tau)`;
-/// 2. the cumulative mean normalized difference `d'(tau) = d(tau) / ((1 / tau) sum_{j <= tau} d(j))`,
-///    with `d'(0) = 1`;
-/// 3. the absolute threshold: the first lag whose `d'` is under the threshold, walked down to the
-///    local minimum, which keeps a deeper dip at a multiple of the period from being taken (the
-///    octave error of the global minimum); with no lag under the threshold the global minimum is
-///    taken if its `d'` is under 0.5, and the frame is unvoiced otherwise;
-/// 4. parabolic interpolation of the minimum ([`parabolic_peak`] of the negated `d'`).
+/// 1. the difference function (step 2) `d(tau) = sum_j (x[j] - x[j + tau])^2`, over a window of one
+///    longest period, taken through the FFT ([`Correlator`]) as
+///    `d(tau) = r(0) + e(tau) - 2 r(tau)`, which replaces the autocorrelation of step 1;
+/// 2. the cumulative mean normalized difference (step 3)
+///    `d'(tau) = d(tau) / ((1 / tau) sum_{j <= tau} d(j))`, with `d'(0) = 1`;
+/// 3. the absolute threshold (step 4): the first lag whose `d'` is under the threshold, walked down
+///    to the local minimum, which keeps a deeper dip at a multiple of the period from being taken
+///    (the octave error of the global minimum); with no lag under the threshold the paper takes
+///    the global minimum, and this type takes it only if its `d'` is under 0.5 (this crate's
+///    own limit), and the frame is unvoiced otherwise;
+/// 4. parabolic interpolation of the minimum (step 5, [`parabolic_peak`] of the negated `d'`).
 ///
 /// The paper's step 6, the best local estimate over neighbouring frames, is not done.
 ///
@@ -281,7 +286,7 @@ impl Yin {
         Ok(None)
     }
 
-    /// Steps 1 and 2 over the loaded frame: fills `d` and `d'`. Energies that overflow `f64` make
+    /// Steps 2 and 3 of the paper over the loaded frame: fills `d` and `d'`. Energies that overflow `f64` make
     /// `d'` NaN or 1, so no lag is under any threshold and the frame is unvoiced.
     pub(crate) fn compute(&mut self) {
         let window = self.max_period;
@@ -319,8 +324,8 @@ impl Yin {
         }
     }
 
-    /// Step 3: the lag and its `d'`. The first lag under the threshold, walked down to its local
-    /// minimum; failing that the global minimum if it is under 0.5.
+    /// Step 4 of the paper: the lag and its `d'`. The first lag under the threshold, walked down to
+    /// its local minimum; failing that the global minimum if it is under 0.5.
     pub(crate) fn best_lag(&self) -> Option<(usize, f64)> {
         let d = &self.cumulative;
         let mut lag = self.min_period;
@@ -341,7 +346,7 @@ impl Yin {
         (best < GLOBAL_MINIMUM_LIMIT).then_some((lag, best))
     }
 
-    /// Step 4: the period of the minimum at `lag`, refined by the parabola through its neighbours.
+    /// Step 5 of the paper: the period of the minimum at `lag`, refined by the parabola through its neighbours.
     pub(crate) fn refined_period(&self, lag: usize) -> f64 {
         if lag < 1 || lag >= self.max_period {
             return lag as f64;
