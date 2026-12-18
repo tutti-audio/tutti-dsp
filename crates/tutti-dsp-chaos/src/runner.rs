@@ -38,23 +38,20 @@ pub(crate) fn scaled<F: Real>(x: F, extent: F) -> F {
     }
 }
 
-/// How a system takes one step: the state after a step, whether a state is inside the bound,
-/// and the sample a state stands for. [`MapStep`] steps a [`ChaosMap`] and [`Rk4Step`] steps a
-/// [`Flow`]; [`Run`] runs either.
-pub trait Stepper<F: Real, const N: usize> {
-    /// The state one step after `x`.
+// How a system takes one step: the state after a step, whether a state is inside the bound,
+// and the sample a state stands for. `MapStep` steps a `ChaosMap` and `Rk4Step` steps a
+// `Flow`; `Run` runs either.
+pub(crate) trait Stepper<F: Real, const N: usize> {
     fn advance(&self, x: [F; N]) -> [F; N];
 
-    /// Whether `x` is inside the bound. A non-finite state is never inside.
     fn contains(&self, x: [F; N]) -> bool;
 
-    /// The sample a state stands for, within `[-1, 1]`.
     fn output(&self, x: [F; N]) -> F;
 }
 
-/// A [`ChaosMap`] stepped by one application of the map.
+// A `ChaosMap` stepped by one application of the map.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MapStep<M> {
+pub(crate) struct MapStep<M> {
     map: M,
 }
 
@@ -72,9 +69,9 @@ impl<F: Real, M: ChaosMap<F, K>, const K: usize> Stepper<F, K> for MapStep<M> {
     }
 }
 
-/// A [`Flow`] stepped by one [`rk4()`] step of a fixed size.
+// A `Flow` stepped by one `rk4` step of a fixed size.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Rk4Step<F, S> {
+pub(crate) struct Rk4Step<F, S> {
     system: S,
     step: F,
 }
@@ -93,46 +90,15 @@ impl<F: Real, S: Flow<F, N>, const N: usize> Stepper<F, N> for Rk4Step<F, S> {
     }
 }
 
-/// A [`Stepper`] run one step a sample from a start state.
-///
-/// A step that leaves the bound puts the state back at the start and adds one to
-/// [`resets`](Self::resets); the returned state is then the start. [`Iterated`] and
-/// [`Integrated`] name the two ways to build one.
+// A `Stepper` run one step a sample from a start state. A step that leaves the bound puts the
+// state back at the start and adds one to the reset count; the returned state is then the
+// start. `Iterated` and `Integrated` wrap it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Run<F: Real, T, const N: usize> {
+pub(crate) struct Run<F: Real, T, const N: usize> {
     stepper: T,
     start: [F; N],
     state: [F; N],
     resets: u64,
-}
-
-/// A [`ChaosMap`] iterated once a step from a start state.
-pub type Iterated<F, M, const K: usize> = Run<F, MapStep<M>, K>;
-
-/// A [`Flow`] integrated one [`rk4()`] step of a fixed [`StepSize`] a sample.
-pub type Integrated<F, S, const N: usize> = Run<F, Rk4Step<F, S>, N>;
-
-impl<F: Real, M: ChaosMap<F, K>, const K: usize> Run<F, MapStep<M>, K> {
-    /// The map started at `start`, or `None` when `start` is outside the map's bound.
-    #[must_use]
-    pub fn new(map: M, start: [F; K]) -> Option<Self> {
-        Self::starting(MapStep { map }, start)
-    }
-}
-
-impl<F: Real, S: Flow<F, N>, const N: usize> Run<F, Rk4Step<F, S>, N> {
-    /// The flow started at `start` with the integration step `h`, or `None` when `start` is
-    /// outside the flow's bound.
-    #[must_use]
-    pub fn new(system: S, h: StepSize, start: [F; N]) -> Option<Self> {
-        Self::starting(
-            Rk4Step {
-                system,
-                step: F::from_unit(h),
-            },
-            start,
-        )
-    }
 }
 
 impl<F: Real, T: Stepper<F, N>, const N: usize> Run<F, T, N> {
@@ -145,8 +111,7 @@ impl<F: Real, T: Stepper<F, N>, const N: usize> Run<F, T, N> {
         })
     }
 
-    /// Advances one step and returns the new state.
-    pub fn step(&mut self) -> [F; N] {
+    fn step(&mut self) -> [F; N] {
         let next = self.stepper.advance(self.state);
         if self.stepper.contains(next) {
             self.state = next;
@@ -157,33 +122,121 @@ impl<F: Real, T: Stepper<F, N>, const N: usize> Run<F, T, N> {
         self.state
     }
 
-    /// Advances one step and returns the output sample, within `[-1, 1]`.
-    pub fn tick(&mut self) -> F {
+    fn tick(&mut self) -> F {
         let state = self.step();
         self.stepper.output(state)
     }
 
-    /// Fills `out` with the next `out.len()` samples of [`tick`](Self::tick).
-    pub fn process(&mut self, out: &mut [F]) {
+    fn process(&mut self, out: &mut [F]) {
         for y in out {
             *y = self.tick();
         }
     }
 
+    fn reset(&mut self) {
+        self.state = self.start;
+    }
+}
+
+/// A [`ChaosMap`] iterated once a step from a start state.
+///
+/// A step that leaves the map's bound puts the state back at the start and adds one to
+/// [`resets`](Self::resets); the returned state is then the start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Iterated<F: Real, M, const K: usize> {
+    run: Run<F, MapStep<M>, K>,
+}
+
+impl<F: Real, M: ChaosMap<F, K>, const K: usize> Iterated<F, M, K> {
+    /// The map started at `start`, or `None` when `start` is outside the map's bound.
+    #[must_use]
+    pub fn new(map: M, start: [F; K]) -> Option<Self> {
+        Run::starting(MapStep { map }, start).map(|run| Self { run })
+    }
+
+    /// Advances one step and returns the new state.
+    pub fn step(&mut self) -> [F; K] {
+        self.run.step()
+    }
+
+    /// Advances one step and returns the output sample, within `[-1, 1]`.
+    pub fn tick(&mut self) -> F {
+        self.run.tick()
+    }
+
+    /// Fills `out` with the next `out.len()` samples of [`tick`](Self::tick).
+    pub fn process(&mut self, out: &mut [F]) {
+        self.run.process(out);
+    }
+
     /// The current state.
     #[must_use]
-    pub fn state(&self) -> [F; N] {
-        self.state
+    pub fn state(&self) -> [F; K] {
+        self.run.state
     }
 
     /// How many times the orbit left the bound and was put back at the start. Cumulative.
     #[must_use]
     pub fn resets(&self) -> u64 {
-        self.resets
+        self.run.resets
     }
 
     /// Puts the state back at the start. The count of resets keeps its value.
     pub fn reset(&mut self) {
-        self.state = self.start;
+        self.run.reset();
+    }
+}
+
+/// A [`Flow`] integrated one [`rk4()`] step of a fixed [`StepSize`] a sample.
+///
+/// A step that leaves the flow's bound puts the state back at the start and adds one to
+/// [`resets`](Self::resets); the returned state is then the start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Integrated<F: Real, S, const N: usize> {
+    run: Run<F, Rk4Step<F, S>, N>,
+}
+
+impl<F: Real, S: Flow<F, N>, const N: usize> Integrated<F, S, N> {
+    /// The flow started at `start` with the integration step `h`, or `None` when `start` is
+    /// outside the flow's bound.
+    #[must_use]
+    pub fn new(system: S, h: StepSize, start: [F; N]) -> Option<Self> {
+        let stepper = Rk4Step {
+            system,
+            step: F::from_unit(h),
+        };
+        Run::starting(stepper, start).map(|run| Self { run })
+    }
+
+    /// Advances one integration step and returns the new state.
+    pub fn step(&mut self) -> [F; N] {
+        self.run.step()
+    }
+
+    /// Advances one step and returns the output sample, within `[-1, 1]`.
+    pub fn tick(&mut self) -> F {
+        self.run.tick()
+    }
+
+    /// Fills `out` with the next `out.len()` samples of [`tick`](Self::tick).
+    pub fn process(&mut self, out: &mut [F]) {
+        self.run.process(out);
+    }
+
+    /// The current state.
+    #[must_use]
+    pub fn state(&self) -> [F; N] {
+        self.run.state
+    }
+
+    /// How many times the orbit left the bound and was put back at the start. Cumulative.
+    #[must_use]
+    pub fn resets(&self) -> u64 {
+        self.run.resets
+    }
+
+    /// Puts the state back at the start. The count of resets keeps its value.
+    pub fn reset(&mut self) {
+        self.run.reset();
     }
 }

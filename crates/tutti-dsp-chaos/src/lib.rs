@@ -62,7 +62,7 @@ pub use lorenz::Lorenz;
 pub use params::{Coefficient, HenonA, HenonB, LogisticRate, StepSize};
 pub use rk4::rk4;
 pub use rossler::Rossler;
-pub use runner::{ChaosMap, Flow, Integrated, Iterated, MapStep, Rk4Step, Run, Stepper};
+pub use runner::{ChaosMap, Flow, Integrated, Iterated};
 
 #[cfg(test)]
 mod tests;
