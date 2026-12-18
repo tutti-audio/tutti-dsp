@@ -20,6 +20,7 @@ use tutti_units::{Amplitude, Real};
 /// New shapes may be added, so match with a wildcard arm; [`peak`](Self::peak) gives what a caller
 /// needs of a shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum DitherShape {
     /// Rectangular probability density function (RPDF): every value in `[-1/2, 1/2)` steps is

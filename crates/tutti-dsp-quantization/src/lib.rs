@@ -65,6 +65,9 @@ pub use noise_shaping::{NoiseShaping, NoiseShapingError, SigmaDeltaOrder};
 pub use quantizer::Quantizer;
 pub use uniform::{quantization_step, quantize};
 
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
+
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

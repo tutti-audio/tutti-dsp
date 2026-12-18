@@ -1014,6 +1014,8 @@ dependencies = [
  "criterion",
  "rand_core",
  "rand_xoshiro",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-fixtures",

@@ -10,6 +10,7 @@ use crate::uniform::{crush, levels};
 
 /// The word length and the sample-rate reduction of a [`BitCrusher`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BitCrusherControls {
     /// The word length of the quantizer.
     pub bits: BitDepth,

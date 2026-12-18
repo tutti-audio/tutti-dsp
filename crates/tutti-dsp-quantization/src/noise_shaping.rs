@@ -27,6 +27,7 @@ const DESIGN_SIZE: usize = 4096;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 4))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SigmaDeltaOrder(u8);
 
 /// The taps `c_1..=c_L` of `(1 - z^-1)^L` for `L = 1..=4`, row `L - 1`, padded with zeros: the
@@ -108,6 +109,12 @@ fn tap_count(rate: SampleRate) -> usize {
 /// let highpass = NoiseShaping::from_taps(&[-1.0]).unwrap();
 /// assert_eq!(highpass.taps(), &[-1.0]);
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a filter saves as its `taps` and is read back through
+/// [`from_taps`](Self::from_taps), so an empty list or a NaN or infinite tap is refused with that
+/// error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoiseShaping {
     taps: Box<[f64]>,
@@ -333,6 +340,33 @@ impl TryFrom<&[f64]> for NoiseShaping {
     /// The filter of [`from_taps`](Self::from_taps).
     fn try_from(taps: &[f64]) -> Result<Self, NoiseShapingError> {
         Self::from_taps(taps)
+    }
+}
+
+/// The saved form of a [`NoiseShaping`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "NoiseShaping")]
+struct NoiseShapingForm {
+    taps: Vec<f64>,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for NoiseShaping {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // The form owns its taps, so the copy is the price of a private owned shape.
+        NoiseShapingForm {
+            taps: self.taps.to_vec(),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for NoiseShaping {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let NoiseShapingForm { taps } = NoiseShapingForm::deserialize(deserializer)?;
+        Self::from_taps(&taps).map_err(serde::de::Error::custom)
     }
 }
 
