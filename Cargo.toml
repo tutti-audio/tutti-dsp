@@ -51,8 +51,12 @@ tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "827cf
 tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "827cffdd878384d4702541dc9bbba03861964d9a" }
 tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "827cffdd878384d4702541dc9bbba03861964d9a", version = "0.1.0", default-features = false }
 tutti-curve = { git = "https://github.com/tutti-audio/tutti-units", rev = "827cffdd878384d4702541dc9bbba03861964d9a", version = "0.1.0" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "6b82dc3e7c85d5ad4ab8ac2126ae75f01df2fef9", version = "0.1.0", default-features = false }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "6b82dc3e7c85d5ad4ab8ac2126ae75f01df2fef9", version = "0.1.0", default-features = false }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "d48a5403a4e13c1220a8fd8ecd3f1d4af412f0be", version = "0.1.0", default-features = false }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "d48a5403a4e13c1220a8fd8ecd3f1d4af412f0be", version = "0.1.0", default-features = false }
+# `Serialize` and `Deserialize` behind each crate's opt-in `serde` feature; `alloc` keeps the `no_std` crates `no_std`.
+serde = { version = "1.0.200", default-features = false, features = ["derive", "alloc"] }
+# The round trip of the `serde` feature's tests; a dev-dependency only.
+serde_json = "1.0.100"
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.
 libm = "0.2.16"
 # The `Error` derive of the crates' error types, with core's `Error`.

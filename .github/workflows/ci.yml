@@ -54,6 +54,12 @@ jobs:
           for crate in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | select(.metadata.tutti["std-only"] != true) | .name'); do
             cargo build -p "$crate" --target x86_64-unknown-none --locked
           done
+      # With `serde` on, a no_std crate stays no_std: serde must not pull in std. A crate is picked up
+      # as soon as its manifest names a `serde` feature.
+      - run: |
+          for crate in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.publish != []) | select(.metadata.tutti["std-only"] != true) | select(.features | has("serde")) | .name'); do
+            cargo build -p "$crate" --features serde --target x86_64-unknown-none --locked
+          done
 
   # Each dependency's declared lower bound is a version that builds: resolve every direct
   # dependency to its minimum and check all targets.
