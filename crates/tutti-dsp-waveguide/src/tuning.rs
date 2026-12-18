@@ -30,6 +30,7 @@ use tutti_units::{AllPassCoefficient, Hz, Real, SampleRate, SampleSpan, Unit};
     what = "finite and at least 1 Hz",
     valid = |raw| raw.get().is_finite() && raw.get() >= 1.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct LowestPitch(Hz);
 
 impl LowestPitch {

@@ -19,6 +19,7 @@ use crate::tuning::{LowestPitch, StringTuning, period};
 
 /// The pitch and decay time of a [`KarplusStrong`] string.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KarplusStrongControls {
     /// The pitch, limited to between the string's lowest and `fs / 6` (`fs` is the sample rate); a
     /// frequency outside that moves to the nearest limit, and one that is not finite and above zero

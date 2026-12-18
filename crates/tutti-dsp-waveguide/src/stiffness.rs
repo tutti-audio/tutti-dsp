@@ -44,6 +44,7 @@ const FITTED: usize = 8;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 0.05, neutral = 0.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Inharmonicity(f64);
 
 impl Inharmonicity {

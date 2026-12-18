@@ -34,6 +34,7 @@ use crate::tuning::AVERAGE_DELAY;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 1.0, neutral = 0.5))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct DecayStretch(f64);
 
 impl DecayStretch {

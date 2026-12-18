@@ -1223,6 +1223,8 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "num-complex",
+ "serde",
+ "serde_json",
  "tutti-dsp-delay-line",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",

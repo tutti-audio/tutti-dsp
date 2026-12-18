@@ -85,6 +85,8 @@ mod dynamics;
 mod glide;
 mod karplus_strong;
 mod pick;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod stiffness;
 mod stretch;
 #[cfg(test)]

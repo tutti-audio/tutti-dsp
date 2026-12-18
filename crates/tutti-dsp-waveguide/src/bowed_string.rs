@@ -20,6 +20,7 @@ use crate::waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 1000.0, neutral = 0.5))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct CaptureVelocity(f64);
 
 /// The bow table `rho(v)` of a bowed string: the reflection coefficient the bow gives a traveling
@@ -55,6 +56,7 @@ pub struct CaptureVelocity(f64);
 /// assert_eq!(table.reflection(-0.2f64), 0.125);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BowTable {
     reflection: Normalized,
     capture: CaptureVelocity,
@@ -90,6 +92,7 @@ impl BowTable {
 /// own losses, where the bow sits, where the output is read and the capture velocity at full bow
 /// force.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BowedControls {
     /// The pitch, limited as [`WaveguideControls::frequency`] is.
     pub frequency: Hz,

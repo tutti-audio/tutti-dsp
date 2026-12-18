@@ -19,6 +19,7 @@ use crate::tuning::{LowestPitch, StringTuning, period};
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = -0.99, max = 1.0, neutral = 0.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ReedClosure(f64);
 
 /// The slope `m` of a [`ReedTable`] below its corner: from 0 to 1000.
@@ -31,6 +32,7 @@ pub struct ReedClosure(f64);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 0.0, max = 1000.0, neutral = 1.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ReedSlope(f64);
 
 /// The pole `a` of the bore's reflection filter `H(z) = (1 + a) / (1 + a z^-1)`: from -0.99 (a dark
@@ -48,6 +50,7 @@ pub struct ReedSlope(f64);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = -0.99, max = 0.0, neutral = -0.642))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ReflectionPole(f64);
 
 /// The reed table `rho(h)` of a clarinet: the reflection coefficient the reed gives the wave
@@ -78,6 +81,7 @@ pub struct ReflectionPole(f64);
 /// assert_eq!(table.reflection(-0.5f64), 0.5);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ReedTable {
     closure: ReedClosure,
     slope: ReedSlope,
@@ -126,6 +130,7 @@ impl Default for ReedTable {
 
 /// The controls of a [`Clarinet`], taken once per block: the pitch, the reed and the bore's loss.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ClarinetControls {
     /// The pitch: the loop's round trip is half a period, since the open end inverts the wave. A
     /// pitch outside the bore's lowest and `fs / 6` moves to the nearest limit, and one that is not

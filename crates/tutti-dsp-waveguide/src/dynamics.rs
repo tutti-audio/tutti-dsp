@@ -29,6 +29,10 @@ use tutti_units::{Hz, Real, SampleRate, Unit};
 /// assert_eq!(DynamicsBandwidth::new(Hz::ZERO), None);
 /// assert_eq!(DynamicsBandwidth::UNLIMITED.get(), Hz::new(f64::INFINITY));
 /// ```
+///
+/// With the `serde` feature a bandwidth saves as its frequency, or as `None` for
+/// [`UNLIMITED`](Self::UNLIMITED), since a text format has no infinity. It is read back through
+/// [`new`](Self::new), which refuses a frequency that is not above zero.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(
     what = "above zero (infinity included)",
@@ -59,6 +63,28 @@ impl DynamicsBandwidth {
 impl Default for DynamicsBandwidth {
     fn default() -> Self {
         Self::UNLIMITED
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for DynamicsBandwidth {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let finite = self.0.get().is_finite().then_some(self.0);
+        finite.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for DynamicsBandwidth {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match <Option<Hz> as serde::Deserialize>::deserialize(deserializer)? {
+            None => Ok(Self::UNLIMITED),
+            Some(hz) => Self::new(hz)
+                .filter(|bandwidth| bandwidth.0.get().is_finite())
+                .ok_or_else(|| {
+                    serde::de::Error::custom("a bandwidth is above zero and finite, or null")
+                }),
+        }
     }
 }
 

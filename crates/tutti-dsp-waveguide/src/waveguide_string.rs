@@ -18,6 +18,7 @@ use crate::tuning::{LowestPitch, StringTuning, period, two_point_average};
 /// from the nut (0), the end where the string is fixed, to the bridge (1), the end that carries its
 /// vibration to the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WaveguideControls {
     /// The pitch, limited to between the string's lowest and `fs / 8` (`fs` is the sample rate); a
     /// frequency outside that moves to the nearest limit, and one that is not finite and above zero
