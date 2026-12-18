@@ -25,6 +25,11 @@ Each synthesizer is built once, on the control side, where it allocates; process
 
 Without the `fft` feature the crate is `no_std` (with `alloc`), has no `unsafe`, and builds for `wasm32-unknown-unknown`; the feature adds `realfft` and makes the crate `std`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-oscillator`, `tutti-dsp-window`, `tutti-dsp-interpolation`, `tutti-dsp-fir` (the oversampler), `tutti-dsp-noise`, `libm` and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `fft` (off by default): `Wavetable` and `WavetableOscillator`: building a table runs a real FFT per frame. The FFT needs `std`, so the feature makes the crate `std`.
+- `serde` (off by default): `Serialize` and `Deserialize` of the designs and controls of the synthesizers (the partials, the operator algorithm and patch, the modes, the envelope stages, the formants and the grain, Vosim and FOF settings) with their range-checked values. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

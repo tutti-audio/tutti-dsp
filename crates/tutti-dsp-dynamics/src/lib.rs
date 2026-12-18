@@ -66,6 +66,10 @@
 //! `tutti-dsp-section` ask.
 //!
 //! The crate is `no_std` and uses `alloc` for the delay lines and per-channel states.
+//!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the controls and curves of the compressor, gate, limiter, leveller and the other processors, the multiband and dynamic equalizer designs, the K-weighting and the channel weights. It enables no `std`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

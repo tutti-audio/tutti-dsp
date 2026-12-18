@@ -68,6 +68,10 @@
 //! `with_no_denormals`), as the filters of `tutti-dsp-section` do. The crate is `no_std`, and uses
 //! `alloc` for the per-channel states.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the controls of the ladders, the Sallen-Key filter and the saturated state-variable filter, and the vocabularies they name. It enables no `std`.
+//!
 //! # Examples
 //!
 //! At resonance 0 the 24 dB low-pass is `1 / (1 + j)^4 = -1/4` at the cutoff, 12 dB down:

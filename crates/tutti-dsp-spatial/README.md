@@ -34,6 +34,11 @@ Without the `fft` feature the crate is `no_std` (with `alloc`), has no `unsafe`,
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
+## Features
+
+- `fft` (off by default): `HrtfBinaural`, the binaural renderer. It runs on the partitioned convolver of `tutti-dsp-fir`, whose FFT needs `std`, so the feature makes the crate `std`.
+- `serde` (off by default): `Serialize` and `Deserialize` of the pan laws, the speaker and direction layouts, the folds and their routes, the distance, ambisonic and crosstalk settings, and the range-checked values. It enables no `std`.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.

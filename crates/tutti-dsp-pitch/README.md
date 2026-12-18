@@ -17,6 +17,10 @@ assert_eq!(yin.process(&silence).unwrap(), PitchReading::Unvoiced);
 
 The crate needs `std` (the difference function is taken through the FFT of `tutti-dsp-analysis`), has no `unsafe`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-analysis`, `libm` and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the settings of the two detectors and their range-checked values. The crate needs `std` with or without it.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

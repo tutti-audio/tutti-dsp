@@ -17,6 +17,11 @@ assert!((osc.tick(step) - 1.0).abs() < 1e-6); // 12 kHz at 48 kHz is a quarter c
 
 The crate is `no_std` (with `alloc`; the `design` feature excepted), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) only, a git dependency pinned by revision until it is on crates.io.
 
+## Features
+
+- `design` (off by default): `MinBlepTable::design`, which builds the minBLEP step table from a windowed sinc with `tutti-dsp-fir`, the `Design` case of `MinBlepError` and the `FirError` re-export. The design needs `std`, so the feature makes the crate need `std`.
+- `serde` (off by default): `Serialize` and `Deserialize` of the wave choices and of the minBLEP table. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

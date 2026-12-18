@@ -38,6 +38,11 @@ assert_eq!((counts.consumed.get(), counts.produced.get()), (needed, 512));
 
 The geometry (`StftGeometry`, `ColaGeometry`, `StftWindow`, the two range-checked sizes and `StftError`) is `no_std` with `alloc`. The `fft` feature, off by default, adds `Stft`, `analyze`, `PhaseVocoder` and `PitchShifter` and makes the crate `std`, because the FFT of [`realfft`](https://crates.io/crates/realfft) and [`rustfft`](https://crates.io/crates/rustfft) does; the example above needs it. The crate has no `unsafe` and builds for `wasm32-unknown-unknown`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), `tutti-spectrum` (in the [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) repository, with its `fft` feature for `FftFloat`), `tutti-dsp-window` and `thiserror`, and with `fft` on `tutti-buffers`, `tutti-dsp-interpolation`, `libm` and `realfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder` and `PitchShifter`. The real FFT needs `std`, so the feature makes the crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`) and its error.
+- `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window and the pitch shift. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

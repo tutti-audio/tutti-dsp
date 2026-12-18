@@ -16,6 +16,10 @@ assert!(block.iter().all(|y| y.is_finite()));
 
 The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), `rand_xoshiro` and `rand_core`. `tutti-units` is a git dependency pinned by revision until it is on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of `NoiseColour`. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

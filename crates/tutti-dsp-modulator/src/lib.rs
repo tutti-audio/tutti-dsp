@@ -28,6 +28,10 @@
 //!
 //! The crate is `no_std` and uses `alloc` for the per-channel states.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the controls of the tremolo, auto-pan, ring modulator and frequency shifter. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A tremolo at half depth scales a block of 0.5 by a gain that starts at three quarters:

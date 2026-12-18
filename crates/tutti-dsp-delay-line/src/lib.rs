@@ -64,6 +64,10 @@
 //!
 //! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the delay controls, the layout and its routing and times, and the range-checked values and vocabularies they hold. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A damped feedback comb, as Freeverb runs one: 1116 frames, a loop gain of 0.84 and a one-pole

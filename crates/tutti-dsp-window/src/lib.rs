@@ -31,6 +31,10 @@
 //! the tables of [`coefficients`](Window::coefficients) and of the default methods that sample the
 //! window.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the Gaussian, Tukey and Kaiser windows and their range-checked values. It enables no `std`.
+//!
 //! # Examples
 //!
 //! ```

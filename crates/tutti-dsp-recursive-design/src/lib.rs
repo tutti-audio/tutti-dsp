@@ -38,6 +38,10 @@
 //!
 //! The crate is `no_std`; a design allocates nothing.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the filter designs (as the arguments that make them, remade on read), of a `Sos` (its coefficients, checked on read), and of the range-checked values and vocabularies. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A fourth-order Butterworth lowpass over a stereo block, run as state-variable sections:

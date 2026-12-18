@@ -24,6 +24,10 @@
 //! [`StepSize`]): each `new` returns `None` outside its range. Nothing allocates, locks or waits,
 //! and every step takes the same work. The crate is `no_std` and depends on `tutti-units`.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the range-checked parameters and of the maps and flows built from them. It enables no `std`.
+//!
 //! # Examples
 //!
 //! The logistic map at `r = 2.5` converges to its fixed point `1 - 1/r = 0.6`:

@@ -41,6 +41,10 @@ assert_eq!((output[20], output[40], output[60]), (1.0, 0.5, 0.25));
 
 The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units) and `tutti-music` (the note values of a tempo-synced delay), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp and the reads), `tutti-dsp-section` (the loop's one-pole), `tutti-dsp-lti` (the tail floor) and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the delay controls, the layout and its routing and times, and the range-checked values and vocabularies they hold. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

@@ -26,6 +26,10 @@
 //! The stretcher is built on the control side, where it allocates; [`process`](Wsola::process) and
 //! everything after allocates nothing. It has no `unsafe`, needs no FFT, and is `no_std` with `alloc`.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the stretcher's layout and the range-checked `GrainLength`. It enables no `std`.
+//!
 //! # Examples
 //!
 //! At [`StretchFactor::UNITY`](tutti_units::StretchFactor::UNITY) the output is the input, [`latency`](Wsola::latency) frames late:

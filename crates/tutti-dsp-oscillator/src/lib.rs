@@ -45,6 +45,11 @@
 //! The crate is `no_std` (with `alloc` for a minBLEP table and ring) and depends only on
 //! `tutti-units`, bar the `design` feature.
 //!
+//! # Features
+//!
+//! - `design` (off by default): `MinBlepTable::design`, which builds the minBLEP step table from a windowed sinc with `tutti-dsp-fir`, the `Design` case of `MinBlepError` and the `FirError` re-export. The design needs `std`, so the feature makes the crate need `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the wave choices and of the minBLEP table. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A sine at 12 kHz and 48 kHz advances a quarter cycle per sample, so it is 0 and then 1:

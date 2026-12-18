@@ -43,6 +43,10 @@
 //! 400 000 frames), so a caller that cannot afford the cost wraps the render in
 //! `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the curves and shapes, the controls, the material and the range-checked values. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A step from 0 to 1 through the hard clip at drive 1: the curve at each sample jumps to 1 at the

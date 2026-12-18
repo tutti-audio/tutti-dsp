@@ -41,6 +41,10 @@
 //!
 //! The crate is `no_std` and uses `alloc` for the per-channel states of a [`Filter`].
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the section designs, the integrator gain and the pole, and of a `Series` and a `Parallel` of them. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A peaking equalizer over a stereo block, moving to a new gain without a click:

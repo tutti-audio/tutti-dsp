@@ -24,6 +24,10 @@
 //! errors or a captured sample: a NaN or an infinity in the input does not stay in it, and a
 //! denormal in it can come only from a denormal in the input, so denormal control is the caller's.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of `DitherShape`, `SigmaDeltaOrder`, the noise shaper's settings and the controls of the bit crusher. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A signal with TPDF dither, quantized to `i16`:

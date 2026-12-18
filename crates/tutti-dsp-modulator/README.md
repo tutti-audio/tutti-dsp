@@ -37,6 +37,10 @@ The crate is `no_std` (with `alloc` for the per-channel states), has no `unsafe`
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the controls of the tremolo, auto-pan, ring modulator and frequency shifter. It enables no `std`.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.

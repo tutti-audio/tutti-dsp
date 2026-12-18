@@ -11,6 +11,10 @@
 //! No method allocates, locks or waits. The crate is `no_std` and depends on `tutti-units`,
 //! `rand_xoshiro` and `rand_core`.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of `NoiseColour`. It enables no `std`.
+//!
 //! # Examples
 //!
 //! ```

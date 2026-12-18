@@ -43,6 +43,11 @@
 //! current level ([`Envelope::retrigger`], or [`EnvelopeDesign::enter`] at the attack for a bank
 //! that keeps the levels itself).
 //!
+//! # Features
+//!
+//! - `fft` (off by default): `Wavetable` and `WavetableOscillator`: building a table runs a real FFT per frame. The FFT needs `std`, so the feature makes the crate `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the designs and controls of the synthesizers (the partials, the operator algorithm and patch, the modes, the envelope stages, the formants and the grain, Vosim and FOF settings) with their range-checked values. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A saw's first eight harmonics as additive partials, under an envelope that has reached its

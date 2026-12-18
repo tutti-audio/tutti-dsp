@@ -19,6 +19,10 @@
 //! The crate needs `std`: the difference function is taken through the FFT of
 //! `tutti-dsp-analysis`'s `fft` feature.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the settings of the two detectors and their range-checked values. The crate needs `std` with or without it.
+//!
 //! # Examples
 //!
 //! ```

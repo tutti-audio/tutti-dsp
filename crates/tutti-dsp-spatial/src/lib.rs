@@ -59,6 +59,11 @@
 //!
 //! Without the feature the crate is `no_std` and uses `alloc`.
 //!
+//! # Features
+//!
+//! - `fft` (off by default): `HrtfBinaural`, the binaural renderer. It runs on the partitioned convolver of `tutti-dsp-fir`, whose FFT needs `std`, so the feature makes the crate `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the pan laws, the speaker and direction layouts, the folds and their routes, the distance, ambisonic and crosstalk settings, and the range-checked values. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A constant-power pan, and a source between a stereo pair at plus and minus 30 degrees:

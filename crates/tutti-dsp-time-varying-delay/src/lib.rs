@@ -58,6 +58,10 @@
 //! CPUs: run the render under `flush_denormals::with_no_denormals`.
 //!
 //! The crate is `no_std` and uses `alloc` for the lines and the per-channel states.
+//!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the sweep and phaser controls, the sweep range and the two layouts. It enables no `std`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

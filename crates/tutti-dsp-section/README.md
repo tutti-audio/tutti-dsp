@@ -33,6 +33,10 @@ eq.process(&mut block).unwrap();
 
 The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-lti` (the tail floor), `num-complex` and `thiserror`. Both tutti crates are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the section designs, the integrator gain and the pole, and of a `Series` and a `Parallel` of them. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

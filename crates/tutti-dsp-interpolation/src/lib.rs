@@ -25,6 +25,10 @@
 //! thread, and each interpolation is a fixed number of operations. The crate is `no_std` and
 //! depends on `tutti-units`, `tutti-curve` and `tutti-dsp-window`.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of `FadeLaw`, the range-checked `Steps` and the settings of the windowed-sinc kernel. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A gain that rises from 0 to 1 over four frames and then stays at 1:

@@ -32,6 +32,11 @@ With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude 
 
 The crate has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window` (the Kaiser window), `tutti-dsp-lti`, `num-complex` and `thiserror`, and with `fft` on `realfft`, `tutti-spectrum` (for `FftFloat`) and `tutti-dsp-analysis` (for `Cepstrum`). The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `fft` (off by default): the linear-phase design from a target magnitude, the minimum-phase conversion, the partitioned FFT convolver (`Convolver`) and the `MatrixConvolver`. It turns on the `fft` feature of `tutti-dsp-analysis`. The real FFT needs `std`, so the feature makes the crate `std`.
+- `serde` (off by default): `Serialize` and `Deserialize` of the designs (the window-method, linear-phase, Remez and oversampling settings), the range-checked values and the designed taps. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

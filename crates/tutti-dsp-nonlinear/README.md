@@ -35,6 +35,10 @@ A control that is not a finite number is refused when it is given (`NonFiniteCon
 
 The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-interpolation` (the ramps), `tutti-dsp-section` (the coupling DC blocker and the decay of a pole), `tutti-dsp-fir` (the oversampling factor an antialiasing order is counted at) `tutti-dsp-lti` (the tail floor) and `libm` (`cbrt`). `tutti-units` and `tutti-buffers` are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the curves and shapes, the controls, the material and the range-checked values. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

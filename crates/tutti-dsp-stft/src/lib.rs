@@ -65,6 +65,11 @@
 //! feature adds the transform, the phase vocoder and the pitch shifter and makes the crate `std`,
 //! because the FFT is.
 //!
+//! # Features
+//!
+//! - `fft` (off by default): `Stft`, `analyze`, `PhaseVocoder` and `PitchShifter`. The real FFT needs `std`, so the feature makes the crate `std`; without it the crate is the `no_std` geometry (`StftGeometry`, `ColaGeometry`) and its error.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the geometry, its window and the pitch shift. It enables no `std`.
+//!
 //! # Examples
 //!
 //! The overlap of a Kaiser window, which no hop makes exactly constant-overlap-add, found by the

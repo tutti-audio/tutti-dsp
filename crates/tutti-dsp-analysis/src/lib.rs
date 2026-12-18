@@ -65,6 +65,11 @@
 //! decoders' paths. The `fft` feature adds the correlator and makes the crate `std`, because the FFT
 //! is.
 //!
+//! # Features
+//!
+//! - `fft` (off by default): the cross-correlator (`Correlator`) and the cepstrum (`Cepstrum`). The real FFT needs `std`, so the feature makes the crate `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the settings: the configs of the tempo, silence, mel, constant-Q and alignment analyses, the mel scale and norm, and the range-checked orders and sizes. It enables no `std`.
+//!
 //! # Examples
 //!
 //! The centroid of a spectrum with all its energy in bin 10, at 100 Hz a bin:

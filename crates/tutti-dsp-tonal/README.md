@@ -33,6 +33,10 @@ assert_eq!(chroma[9], 1.0); // A
 
 The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-dsp-analysis`](https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-analysis), [`tutti-units`](https://github.com/tutti-audio/tutti-units) (with `tutti-music`), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `libm` and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the key profile, the chord table and the two configs, with their range-checked values. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

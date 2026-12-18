@@ -51,6 +51,10 @@
 //!
 //! The crate is `no_std` and uses `alloc` for the lines.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the string and clarinet controls, the bow and reed tables, and the range-checked values they hold. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A string at 220 Hz that rings for two seconds, plucked by a short noise burst:

@@ -17,6 +17,10 @@
 //! enum share a name; this crate writes the enum as `tutti_music::PitchClass`.
 //!
 //! The crate is `no_std` and needs only `alloc`, for the chord table and the decoder's path.
+//!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the key profile, the chord table and the two configs, with their range-checked values. It enables no `std`.
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 #![deny(missing_docs)]

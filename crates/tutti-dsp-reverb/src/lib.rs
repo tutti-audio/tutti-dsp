@@ -54,6 +54,10 @@
 //!
 //! The crate is `no_std` and uses `alloc` for the lines.
 //!
+//! # Features
+//!
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the feedback matrices, the layouts and controls of the reverbs, the shoebox room, the taps and all-passes, and the range-checked values. It enables no `std`.
+//!
 //! # Examples
 //!
 //! Eight lines through a Householder matrix at 48 kHz, with 3 s of decay at DC, 1.5 s in the mid band

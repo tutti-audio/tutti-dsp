@@ -35,6 +35,11 @@
 //!
 //! Without the feature the crate is `no_std` and uses `alloc` for the taps and the states.
 //!
+//! # Features
+//!
+//! - `fft` (off by default): the linear-phase design from a target magnitude, the minimum-phase conversion, the partitioned FFT convolver (`Convolver`) and the `MatrixConvolver`. It turns on the `fft` feature of `tutti-dsp-analysis`. The real FFT needs `std`, so the feature makes the crate `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the designs (the window-method, linear-phase, Remez and oversampling settings), the range-checked values and the designed taps. It enables no `std`.
+//!
 //! # Examples
 //!
 //! A low-pass at 4 kHz with a 1 kHz transition and 60 dB of stopband, at 48 kHz, whose gain at DC

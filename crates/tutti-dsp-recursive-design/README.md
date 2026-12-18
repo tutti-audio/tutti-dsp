@@ -34,6 +34,10 @@ assert!((output[2 * 64 - 1] - 0.5).abs() < 0.01);
 
 The crate is `no_std` (with `alloc` for a `Crossover`'s states), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-section` (the sections), `tutti-dsp-lti`, `num-complex`, `libm` and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the filter designs (as the arguments that make them, remade on read), of a `Sos` (its coefficients, checked on read), and of the range-checked values and vocabularies. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

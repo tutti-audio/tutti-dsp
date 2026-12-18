@@ -29,6 +29,10 @@ assert_eq!(clipped.get(), 0);
 
 The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) `tutti-dsp-noise` and `thiserror`. `tutti-units` and `tutti-buffers` are git dependencies pinned by revision until they are on crates.io.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of `DitherShape`, `SigmaDeltaOrder`, the noise shaper's settings and the controls of the bit crusher. It enables no `std`.
+
 ## Minimum Rust version
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.

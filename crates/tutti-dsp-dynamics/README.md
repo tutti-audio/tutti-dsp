@@ -35,6 +35,10 @@ Every processor takes a block of `tutti-buffers`, allocates when it is built and
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
+## Features
+
+- `serde` (off by default): `Serialize` and `Deserialize` of the controls and curves of the compressor, gate, limiter, leveller and the other processors, the multiband and dynamic equalizer designs, the K-weighting and the channel weights. It enables no `std`.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-APACHE) or [MIT license](https://github.com/tutti-audio/tutti-dsp/blob/main/LICENSE-MIT) at your option.

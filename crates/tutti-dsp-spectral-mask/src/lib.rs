@@ -29,6 +29,11 @@
 //! `tutti-dsp-stft`, `Hpss` (the separation, delayed by the median's lookahead) and `Denoiser` (a
 //! gain rule against a profile).
 //!
+//! # Features
+//!
+//! - `stft` (off by default): `Hpss`, `Denoiser` and `CrossSynthesizer`, which run the masks, the gain rules and the cross-synthesis on audio inside an `Stft` of `tutti-dsp-stft`. It turns on the `fft` feature of `tutti-dsp-stft` and of `tutti-dsp-analysis`. The STFT needs `std`, so the feature makes the crate `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the mask and gain-rule settings, the noise profile, the search window and the range-checked values. It enables no `std` and no `stft`..
+//!
 //! # Examples
 //!
 //! A ridge along time is harmonic, a ridge along frequency percussive:
