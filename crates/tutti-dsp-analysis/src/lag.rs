@@ -1,5 +1,3 @@
-//! A circular correlation read as signed lags.
-
 use tutti_units::{Real, Samples};
 
 /// A refusal from [`LagView::new`]: the lags asked do not fit the correlation without one

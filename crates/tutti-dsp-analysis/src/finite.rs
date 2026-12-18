@@ -1,5 +1,3 @@
-//! The first value of a slice that is not finite.
-
 use tutti_units::Real;
 
 /// The index of the first NaN or infinity in `values`, or `None` when every value is finite.

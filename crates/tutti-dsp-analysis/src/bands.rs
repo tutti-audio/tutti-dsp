@@ -1,5 +1,3 @@
-//! Band edges on a logarithmic frequency axis: equal ratios between neighbours.
-
 use alloc::vec::Vec;
 
 use tutti_units::{Hz, Real};
@@ -49,8 +47,8 @@ pub(crate) fn check_range(lo: Hz, hi: Hz) -> Result<(), BandEdgesError> {
 }
 
 /// The `count + 1` edges of `count` bands of equal width on a log axis from
-/// `lo` to `hi`: edge `j` is `lo * (hi / lo)^(j / count)`, so the first is `lo`
-/// and the last `hi`, up to the rounding of the power.
+/// `lo` to `hi`, with equal ratios between neighbours: edge `j` is `lo * (hi / lo)^(j / count)`,
+/// so the first is `lo` and the last `hi`, up to the rounding of the power.
 ///
 /// # Errors
 ///

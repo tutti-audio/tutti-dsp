@@ -1,24 +1,3 @@
-//! The mel scale and the triangular mel filterbank over the bins of a magnitude spectrum.
-//!
-//! # The scale
-//!
-//! [`MelScale::Htk`] is the convention of the HTK toolkit, `m = 2595 log10(1 + f / 700)`.
-//! [`MelScale::Slaney`] is the scale of Slaney's *Auditory Toolbox*: linear, `f / (200/3)`, below
-//! 1 kHz (15 mel) and logarithmic above, with a factor of `6.4` every 27 mel. Both pass through
-//! zero and both are strictly increasing, so each has an inverse.
-//!
-//! # The bank
-//!
-//! A [`MelFilterbank`] is `bands` triangular filters over the bins of one magnitude spectrum
-//! (`DC..=Nyquist`, bin `k` at `k * bin_width`). The `bands + 2` edge frequencies are the inverse
-//! mel of equally spaced mels from `low` to `high`; filter `i` rises from edge `i` to edge `i + 1`
-//! (its centre) and falls to edge `i + 2`, so adjacent filters cross at half height over the span
-//! they share and a [`Peak`](MelNorm::Peak) bank sums to one across it. A band's weights are
-//! [`MelNorm`] scaled.
-//!
-//! A band that holds no bin's weight is refused: its log energy would be the floor whatever the
-//! signal. A longer window (narrower bins), fewer bands or a narrower range cure it.
-
 use alloc::vec::Vec;
 
 use tutti_spectrum::{Band, Bin, ColumnCount, ColumnIndex, GridError, Spectrum, SpectrumMut};
@@ -29,6 +8,11 @@ use tutti_units::{Hz, Real};
 ///
 /// A mel scale is a perceptual pitch coordinate, in which equal steps sound equally far apart; a
 /// mel value is a plain `f64`.
+///
+/// [`MelScale::Htk`] is the convention of the HTK toolkit, `m = 2595 log10(1 + f / 700)`.
+/// [`MelScale::Slaney`] is the scale of Slaney's *Auditory Toolbox*: linear, `f / (200/3)`, below
+/// 1 kHz (15 mel) and logarithmic above, with a factor of `6.4` every 27 mel. Both pass through
+/// zero and both are strictly increasing, so each has an inverse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]

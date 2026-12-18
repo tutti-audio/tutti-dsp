@@ -1,5 +1,3 @@
-//! Viterbi decoding over a transition model.
-
 use alloc::vec;
 use alloc::vec::Vec;
 

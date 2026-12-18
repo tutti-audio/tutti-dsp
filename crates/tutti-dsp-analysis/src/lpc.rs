@@ -1,53 +1,3 @@
-//! Linear prediction of one frame by the autocorrelation method, and the all-pole spectral
-//! envelope it gives.
-//!
-//! A frame is modelled as the output of the all-pole filter `1 / A(z)`, with
-//! `A(z) = 1 + a_1 z^-1 + ... + a_p z^-p`, driven by white noise: the predictor of the next
-//! sample is `-(a_1 x[n-1] + ... + a_p x[n-p])` and `A(z)` is the prediction-error filter, which
-//! whitens a signal the model fits (Makhoul, "Linear prediction: a tutorial review", *Proc. IEEE*
-//! 63(4), 1975). The coefficients minimise the energy of the error over the frame and solve the
-//! normal equations, a Toeplitz system of the frame's autocorrelation `r[0..=p]`, which the
-//! Levinson-Durbin recursion solves in `O(p^2)` and which, as a by-product, gives the
-//! **reflection coefficients** `k_1..k_p` and the **prediction error** `E_p` (Rabiner and Schafer,
-//! *Digital Processing of Speech Signals*, chapter 8).
-//!
-//! # Conventions
-//!
-//! - `coefficients()` is `[1, a_1, .., a_p]`. An AR(1) process `x[n] = a x[n-1] + e[n]` has
-//!   coefficients `[1, -a]`.
-//! - `k_i` is the last coefficient of the order-`i` solution, `k_i = a_i^(i)`, as Makhoul writes
-//!   it. The filter `1 / A(z)` is stable exactly when every `|k_i| < 1`, which an autocorrelation
-//!   of a real signal gives.
-//! - The prediction error is the energy of the error, in the units of `r[0]`: for an AR process
-//!   whose autocorrelation is the sequence given, the variance of its driving noise, and
-//!   `E_p = r[0] * prod (1 - k_i^2)`.
-//!
-//! # The autocorrelation method
-//!
-//! [`Lpc::from_frame`] uses the biased autocorrelation of the frame as it is, so a frame is
-//! windowed first (a Hann window, say) to keep its edges from counting as a discontinuity. An
-//! autocorrelation that a caller builds some other way goes through
-//! [`Lpc::from_autocorrelation`].
-//!
-//! # The envelope
-//!
-//! The model's spectrum is `E_p / |A(e^{jw})|^2` (the power spectral density of the AR process
-//! when `r` is its own autocorrelation); [`Lpc::envelope`] writes its square root, a magnitude
-//! per bin, comparable with a magnitude spectrum. It fits the peaks of a spectrum more closely
-//! than its valleys, so its order sets how many resonances it follows (about two per formant or
-//! partial).
-//!
-//! # Real-time
-//!
-//! The order is at most [`LpcOrder::MAX`] (64) and every loop is bounded by it (and by the frame's
-//! length, for the autocorrelation); a fit holds its arrays inline and allocates nothing.
-//!
-//! # Non-finite input
-//!
-//! A silent frame, or one with a NaN or an infinity, has no model: it reads the neutral fit,
-//! `A(z) = 1` with zero reflection coefficients and zero error, whose envelope is zero. The fit
-//! has no state, so nothing carries into the next frame.
-
 use tutti_spectrum::{Bin, SpectrumMut};
 use tutti_units::{Real, Unit};
 
@@ -114,7 +64,54 @@ pub enum LpcError {
 
 /// A linear-prediction fit of one frame: the prediction-error filter, the reflection
 /// coefficients and the prediction error, from the autocorrelation by the Levinson-Durbin
-/// recursion (Makhoul, 1975).
+/// recursion (Makhoul, 1975), and the all-pole spectral envelope it gives.
+///
+/// A frame is modelled as the output of the all-pole filter `1 / A(z)`, with
+/// `A(z) = 1 + a_1 z^-1 + ... + a_p z^-p`, driven by white noise: the predictor of the next
+/// sample is `-(a_1 x[n-1] + ... + a_p x[n-p])` and `A(z)` is the prediction-error filter, which
+/// whitens a signal the model fits (Makhoul, "Linear prediction: a tutorial review", *Proc. IEEE*
+/// 63(4), 1975). The coefficients minimise the energy of the error over the frame and solve the
+/// normal equations, a Toeplitz system of the frame's autocorrelation `r[0..=p]`, which the
+/// Levinson-Durbin recursion solves in `O(p^2)` and which, as a by-product, gives the
+/// **reflection coefficients** `k_1..k_p` and the **prediction error** `E_p` (Rabiner and Schafer,
+/// *Digital Processing of Speech Signals*, chapter 8).
+///
+/// # Conventions
+///
+/// - `coefficients()` is `[1, a_1, .., a_p]`. An AR(1) process `x[n] = a x[n-1] + e[n]` has
+///   coefficients `[1, -a]`.
+/// - `k_i` is the last coefficient of the order-`i` solution, `k_i = a_i^(i)`, as Makhoul writes
+///   it. The filter `1 / A(z)` is stable exactly when every `|k_i| < 1`, which an autocorrelation
+///   of a real signal gives.
+/// - The prediction error is the energy of the error, in the units of `r[0]`: for an AR process
+///   whose autocorrelation is the sequence given, the variance of its driving noise, and
+///   `E_p = r[0] * prod (1 - k_i^2)`.
+///
+/// # The autocorrelation method
+///
+/// [`from_frame`](Self::from_frame) uses the biased autocorrelation of the frame as it is, so a
+/// window is applied to the frame first (a Hann window, say) to keep its edges from counting as a
+/// discontinuity. An autocorrelation that a caller builds some other way goes through
+/// [`from_autocorrelation`](Self::from_autocorrelation).
+///
+/// # The envelope
+///
+/// The model's spectrum is `E_p / |A(e^{jw})|^2` (the power spectral density of the AR process
+/// when `r` is its own autocorrelation); [`envelope`](Self::envelope) writes its square root, a
+/// magnitude per bin, comparable with a magnitude spectrum. It fits the peaks of a spectrum more
+/// closely than its valleys, so its order sets how many resonances it follows (about two per
+/// formant or partial).
+///
+/// # Real-time
+///
+/// The order is at most [`LpcOrder::MAX`] (64) and every loop is bounded by it (and by the
+/// frame's length, for the autocorrelation); a fit holds its arrays inline and allocates nothing.
+///
+/// # Non-finite input
+///
+/// A silent frame, or one with a NaN or an infinity, has no model: it reads the neutral fit,
+/// `A(z) = 1` with zero reflection coefficients and zero error, whose envelope is zero. The fit
+/// has no state, so nothing carries into the next frame.
 ///
 /// # Examples
 ///

@@ -1,11 +1,3 @@
-//! The stereo reading of a block: correlation, balance and mid and side levels in one pass.
-//!
-//! The correlation is the un-centred coefficient `sum(l r) / sqrt(sum(l l) * sum(r r))`: `+1` for
-//! identical channels, `0` for uncorrelated ones and `-1` for inverted ones, which cancel in a mono
-//! fold. It is the measurement a mastering engineer reads for mono compatibility. The reading is
-//! instantaneous; a meter that smooths it (an attack and a release) runs it through a
-//! `tutti-dsp-dynamics` follower.
-
 use tutti_units::{Amplitude, Bipolar, Real};
 
 /// A refusal from [`stereo_reading`]: the two channels have different lengths.
@@ -50,8 +42,15 @@ impl Default for StereoReading {
     }
 }
 
-/// Reads one block of stereo audio, `left` and `right` of the same length, in one pass. It keeps
-/// no state and allocates nothing, so it is safe on the audio thread.
+/// Reads one block of stereo audio, `left` and `right` of the same length, in one pass: the
+/// correlation, the balance and the mid and side levels of a [`StereoReading`]. It keeps no state
+/// and allocates nothing, so it is safe on the audio thread.
+///
+/// The correlation is the un-centred coefficient `sum(l r) / sqrt(sum(l l) * sum(r r))`: `+1` for
+/// identical channels, `0` for uncorrelated ones and `-1` for inverted ones, which cancel in a mono
+/// fold. It is the measurement a mastering engineer reads for mono compatibility. The reading is
+/// instantaneous; a meter that smooths it (an attack and a release) runs it through a
+/// `tutti-dsp-dynamics` follower.
 ///
 /// The sums run in `f64` whatever the float, so a long block does not lose its low bits to the
 /// running total. An empty block, a silent one and one that holds a NaN or an infinity read

@@ -1,19 +1,3 @@
-//! The Bark and ERB-rate frequency scales and the band edges equally spaced on them.
-//!
-//! # Bark
-//!
-//! [`bark`] is the critical-band rate of Zwicker and Terhardt (1980), *J. Acoust. Soc. Am.* 68(5),
-//! pp. 1523-1525, in the analytic form
-//! `z = 13 arctan(0.76 f) + 3.5 arctan((f / 7.5)^2)` with `f` in kHz. It fits the tabulated
-//! critical bands to 0.2 Bark. It is not invertible in closed form: [`bark_to_hz`] bisects it,
-//! which is exact to the float because the function is strictly increasing.
-//!
-//! # ERB
-//!
-//! [`erb`] is the equivalent rectangular bandwidth of Glasberg and Moore (1990), *Hearing
-//! Research* 47, pp. 103-138, `ERB = 24.7 (4.37 f + 1)` with `f` in kHz, and [`erb_rate`] is the
-//! number of ERBs below `f`, `21.4 log10(4.37 f + 1)`, which has a closed-form inverse.
-
 use alloc::vec::Vec;
 
 use tutti_units::{Hz, Real};
@@ -26,6 +10,15 @@ pub const BARK_MAX_HZ: f64 = 1.0e7;
 
 /// The critical-band rate of `frequency` in Bark (Zwicker and Terhardt, 1980); `0.0` at 0 Hz and
 /// strictly increasing.
+///
+/// It is the critical-band rate of Zwicker and Terhardt (1980), *J. Acoust. Soc. Am.* 68(5),
+/// pp. 1523-1525, in the analytic form
+/// `z = 13 arctan(0.76 f) + 3.5 arctan((f / 7.5)^2)` with `f` in kHz. It fits the tabulated
+/// critical bands to 0.2 Bark. It is not invertible in closed form: [`bark_to_hz`] bisects it,
+/// which is exact to the float because the function is strictly increasing.
+///
+/// The Bark and ERB-rate scales also give band edges equally spaced on them:
+/// [`bark_band_edges`] and [`erb_band_edges`].
 ///
 /// ```
 /// use tutti_dsp_analysis::bark;
@@ -42,6 +35,8 @@ pub fn bark(frequency: Hz) -> f64 {
 
 /// The frequency of `z` Bark, the inverse of [`bark`], or `None` for a `z` that is not finite,
 /// negative or above the rate of [`BARK_MAX_HZ`].
+///
+/// It bisects [`bark`], which is exact to the float because that function is strictly increasing.
 ///
 /// ```
 /// use tutti_dsp_analysis::{bark, bark_to_hz};
@@ -70,6 +65,11 @@ pub fn bark_to_hz(z: f64) -> Option<Hz> {
 
 /// The equivalent rectangular bandwidth at `frequency` (Glasberg and Moore, 1990),
 /// `24.7 (4.37 f / 1000 + 1)`.
+///
+/// It is the equivalent rectangular bandwidth of Glasberg and Moore (1990), *Hearing
+/// Research* 47, pp. 103-138, `ERB = 24.7 (4.37 f + 1)` with `f` in kHz. [`erb_rate`] is the
+/// number of ERBs below `f`, `21.4 log10(4.37 f + 1)`, which has a closed-form inverse,
+/// [`erb_rate_to_hz`].
 ///
 /// ```
 /// use tutti_dsp_analysis::erb;

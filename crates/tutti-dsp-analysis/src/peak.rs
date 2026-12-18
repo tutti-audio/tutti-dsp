@@ -1,5 +1,3 @@
-//! Parabolic interpolation of a spectral peak.
-
 use tutti_units::Real;
 
 /// The vertex of a parabola through three equally spaced samples around a maximum: where

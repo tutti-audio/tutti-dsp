@@ -1,6 +1,3 @@
-//! Spectral shape of one magnitude spectrum: centroid, bandwidth, flatness, crest, slope and
-//! rolloff.
-
 use tutti_spectrum::{Bin, Spectrum};
 use tutti_units::{Hz, Normalized, Real};
 

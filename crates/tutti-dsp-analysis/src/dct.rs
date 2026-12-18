@@ -1,12 +1,3 @@
-//! The orthonormal DCT-II over a short vector, the transform that turns log mel energies into
-//! cepstral coefficients.
-//!
-//! `c_k = s_k * sum over n of x_n cos(pi k (2n + 1) / 2N)` for `n` in `0..N`, with
-//! `s_0 = sqrt(1 / N)` and `s_k = sqrt(2 / N)` (Ahmed, Natarajan and Rao, 1974). The scaling makes
-//! the `N x N` matrix orthogonal, so the transform preserves the vector's norm and its inverse is
-//! its transpose. It is applied directly in `O(N * K)` from a cosine table built once, which suits
-//! the 20 to 128 bands of a mel bank.
-
 use alloc::vec::Vec;
 
 use tutti_spectrum::{Band, Coefficient, ColumnCount, GridError, Spectrum, SpectrumMut};
@@ -33,13 +24,13 @@ pub enum Dct2Error {
 }
 
 /// The type-II discrete cosine transform, orthonormal, of `inputs` band values, keeping the first
-/// `outputs` coefficients: `c_k = s_k * sum_n x_n cos(pi k (2n + 1) / 2N)` with `s_0 = sqrt(1 / N)`
-/// and `s_k = sqrt(2 / N)` (Ahmed, Natarajan and Rao, 1974).
+/// `outputs` coefficients: `c_k = s_k * sum_n x_n cos(pi k (2n + 1) / 2N)` for `n` in `0..N`,
+/// with `s_0 = sqrt(1 / N)` and `s_k = sqrt(2 / N)` (Ahmed, Natarajan and Rao, 1974).
 ///
-/// The scaling makes the transform preserve the vector's norm, so its inverse is its transpose. It
-/// is computed directly in `O(N * K)` from a cosine table built once, which suits the 20 to 128
-/// bands of a mel filterbank.
-///
+/// It is the transform that turns log mel energies into cepstral coefficients. The scaling makes
+/// the `N x N` matrix orthogonal, so the transform preserves the vector's norm and its inverse is
+/// its transpose. It is applied directly in `O(N * K)` from a cosine table built once, which
+/// suits the 20 to 128 bands of a mel filterbank.
 ///
 /// # Examples
 ///

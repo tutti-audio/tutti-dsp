@@ -1,6 +1,3 @@
-//! Beat placement by dynamic programming (Ellis, "Beat Tracking by Dynamic
-//! Programming", 2007).
-
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -34,7 +31,8 @@ pub enum BeatError {
 
 /// Finds the frames at which beats fall in an onset-strength curve `novelty` (a [`Series`]: one value per frame, so a block of audio
 /// samples is not taken for it), by the
-/// dynamic-programming method of Ellis (2007), with beats `period` frames apart.
+/// dynamic-programming method of Ellis, "Beat Tracking by Dynamic Programming" (2007), with beats
+/// `period` frames apart.
 ///
 /// A beat sequence scores the novelty at each beat, minus a penalty on how far
 /// each gap strays from the target period. The best sequence ending at frame

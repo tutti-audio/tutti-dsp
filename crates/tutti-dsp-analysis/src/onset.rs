@@ -1,13 +1,3 @@
-//! Onset peak picking over a novelty curve: the peaks above an adaptive threshold, and the
-//! suppression of onsets too close together.
-//!
-//! A novelty curve ([`spectral_flux`](crate::spectral_flux) and its relatives) rises where a note
-//! begins. [`pick_onsets`] keeps the local maxima that stand out from the curve's own level: above
-//! `mean + k * sigma` of the whole curve, the adaptive threshold of Bello et al., "A Tutorial on
-//! Onset Detection in Music Signals", *IEEE Trans. Speech Audio Process.* 13(5), 2005.
-//! [`suppress_close_onsets`] then keeps the stronger of two onsets closer than a gap, and
-//! [`onset_lag`] is how far after a frame's start the instant a flux peak marks lies.
-
 use alloc::vec::Vec;
 
 use tutti_spectrum::{FrameCount, FrameIndex, Series};
@@ -54,6 +44,13 @@ pub struct Onset {
 
 /// The onsets of a novelty curve: its local maxima above `mean + multiplier * sigma`, in
 /// ascending frame order.
+///
+/// A novelty curve ([`spectral_flux`](crate::spectral_flux) and its relatives) rises where a note
+/// begins. This keeps the local maxima that stand out from the curve's own level: above
+/// `mean + k * sigma` of the whole curve, the adaptive threshold of Bello et al., "A Tutorial on
+/// Onset Detection in Music Signals", *IEEE Trans. Speech Audio Process.* 13(5), 2005.
+/// [`suppress_close_onsets`] then keeps the stronger of two onsets closer than a gap, and
+/// [`onset_lag`] is how far after a frame's start the instant a flux peak marks lies.
 ///
 /// `mean` and `sigma` are the mean and the (population) standard deviation of the whole curve, so
 /// the threshold follows the curve's own level and spread: a larger `multiplier` rejects more

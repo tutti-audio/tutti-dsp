@@ -1,24 +1,3 @@
-//! Mel-frequency cepstral coefficients of one magnitude spectrum.
-//!
-//! The mel energies of the spectrum ([`MelFilterbank::process`]), their natural logarithm, then the
-//! orthonormal [`Dct2`], keeping the first coefficients (Davis and Mermelstein, 1980).
-//!
-//! # The log floor
-//!
-//! An energy under `1e-12` of the mean band energy counts as that much (-120 dB, the relative
-//! floor of [`spectral_flatness`](crate::spectral_flatness)), so an empty band does not send the
-//! logarithm to minus infinity, and the floor follows the level: a quiet frame reads the same as a
-//! loud one. A silent spectrum, or one with a NaN or infinite magnitude, has no shape and reads
-//! all zero.
-//!
-//! # Properties
-//!
-//! Scaling the magnitudes by `g` adds `ln(g^2)` to every log energy, which the DCT puts in
-//! coefficient 0 alone (`sqrt(N) ln(g^2)` for `N` bands) and leaves the others unchanged, so
-//! coefficients 1.. do not depend on level. A bank whose weights are
-//! [`Sum`](crate::MelNorm::Sum)-normalised turns a flat spectrum of magnitude `a` into `N` equal
-//! energies `a^2`, so its coefficients 1.. are exactly zero.
-
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -33,8 +12,24 @@ use crate::{Dct2, Dct2Error, MelFilterbank};
 ///
 /// For each magnitude spectrum it applies a [`MelFilterbank`], takes the natural logarithm of each
 /// band's energy and applies the orthonormal [`Dct2`], keeping the first coefficients (after Davis
-/// and Mermelstein, 1980). Coefficient 0 follows the overall level and the others do not, as the
-/// module text says; a silent spectrum gives all zeros.
+/// and Mermelstein, 1980). Coefficient 0 follows the overall level and the others do not, as
+/// below; a silent spectrum gives all zeros.
+///
+/// # The log floor
+///
+/// An energy under `1e-12` of the mean band energy counts as that much (-120 dB, the relative
+/// floor of [`spectral_flatness`](crate::spectral_flatness)), so an empty band does not send the
+/// logarithm to minus infinity, and the floor follows the level: a quiet frame reads the same as a
+/// loud one. A silent spectrum, or one with a NaN or infinite magnitude, has no shape and reads
+/// all zero.
+///
+/// # Properties
+///
+/// Scaling the magnitudes by `g` adds `ln(g^2)` to every log energy, which the DCT puts in
+/// coefficient 0 alone (`sqrt(N) ln(g^2)` for `N` bands) and leaves the others unchanged, so
+/// coefficients 1.. do not depend on level. A bank whose weights are
+/// [`Sum`](crate::MelNorm::Sum)-normalised turns a flat spectrum of magnitude `a` into `N` equal
+/// energies `a^2`, so its coefficients 1.. are exactly zero.
 ///
 /// # Examples
 ///

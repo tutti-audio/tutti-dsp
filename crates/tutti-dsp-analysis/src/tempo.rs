@@ -1,21 +1,3 @@
-//! Tempo estimation from the periodicity of a novelty curve.
-//!
-//! The tempo is the strongest peak of the curve's autocorrelation, weighted by a log-Gaussian
-//! prior over tempo and refined to a fraction of a frame by a parabola through the peak. The
-//! autocorrelation of an onset-strength curve as a tempo cue is the method of Ellis, "Beat
-//! Tracking by Dynamic Programming", *J. New Music Res.* 36(1), 2007, and of M. Mueller,
-//! *Fundamentals of Music Processing*, Springer 2015, chapter 6 (tempo and beat tracking). The
-//! log-Gaussian weighting of the lags is the prior of librosa's `beat_track`, not of Ellis's
-//! paper.
-//!
-//! # Octaves
-//!
-//! A pulse at `T` also repeats at `2T`, so the autocorrelation peaks at every multiple of the beat
-//! period. The prior picks among them: it is centred on a tempo and one `spread` octaves wide, so
-//! a train that repeats only at 60 BPM reads 60, while one with a half-strength pulse between its
-//! beats reads 120 and lists 60 among the [`TempoEstimate::alternatives`]. Move the centre or
-//! narrow the spread to decide it for a known genre.
-
 use alloc::vec::Vec;
 
 use tutti_spectrum::{FrameCount, FrameIndex, Series};
@@ -302,6 +284,22 @@ impl Periodicity {
 
 /// Estimates the tempo of a novelty curve `novelty`, one value per frame, `frame_rate` frames per
 /// second (the sample rate over the hop of the frames the curve was made from).
+///
+/// The tempo is the strongest peak of the curve's autocorrelation, weighted by a log-Gaussian
+/// prior over tempo and refined to a fraction of a frame by a parabola through the peak. The
+/// autocorrelation of an onset-strength curve as a tempo cue is the method of Ellis, "Beat
+/// Tracking by Dynamic Programming", *J. New Music Res.* 36(1), 2007, and of M. Mueller,
+/// *Fundamentals of Music Processing*, Springer 2015, chapter 6 (tempo and beat tracking). The
+/// log-Gaussian weighting of the lags is the prior of librosa's `beat_track`, not of Ellis's
+/// paper.
+///
+/// # Octaves
+///
+/// A pulse at `T` also repeats at `2T`, so the autocorrelation peaks at every multiple of the beat
+/// period. The prior picks among them: it is centred on a tempo and one `spread` octaves wide, so
+/// a train that repeats only at 60 BPM reads 60, while one with a half-strength pulse between its
+/// beats reads 120 and lists 60 among the [`TempoEstimate::alternatives`]. Move the centre or
+/// narrow the spread to decide it for a known genre.
 ///
 /// The curve is read as strength per frame, and only its shape matters: any positive gain gives
 /// the same result. Its level is not judged: only a flat curve (flat to rounding) is

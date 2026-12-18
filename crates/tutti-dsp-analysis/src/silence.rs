@@ -1,10 +1,3 @@
-//! Silence regions: the stretches of a signal that hold sound, found by a threshold scan.
-//!
-//! A sample is *loud* when its magnitude reaches the threshold. A run of quiet samples at least
-//! `min_silence` long cuts the signal in two; a shorter run (a sine's zero crossings, a drum's
-//! decay dipping under the line) stays inside its region. Each region is then widened by the
-//! padding, and regions that touch after widening are joined.
-
 use alloc::vec::Vec;
 
 use core::num::NonZeroUsize;
@@ -67,6 +60,11 @@ impl SilenceConfig {
 /// The signal is one channel: fold a multichannel one first, or take the union of the channels'
 /// results. It allocates the list of regions, so it is for the control or offline side, not the
 /// audio thread.
+///
+/// A sample is *loud* when its magnitude reaches the threshold. A run of quiet samples at least
+/// `min_silence` long cuts the signal in two; a shorter run (a sine's zero crossings, a drum's
+/// decay dipping under the line) stays inside its region. Each region is then widened by the
+/// padding, and regions that touch after widening are joined.
 ///
 /// ```
 /// use core::num::NonZeroUsize;

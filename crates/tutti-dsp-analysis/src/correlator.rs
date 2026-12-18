@@ -1,5 +1,3 @@
-//! Cross-correlation through the FFT.
-
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;

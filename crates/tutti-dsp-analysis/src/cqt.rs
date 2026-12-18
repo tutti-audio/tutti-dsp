@@ -1,56 +1,3 @@
-//! The constant-Q transform by the sparse spectral kernel of Brown and Puckette.
-//!
-//! # The transform
-//!
-//! A constant-Q transform has bins on a logarithmic frequency axis, `B` to the octave, centred at
-//! `f_k = f_min 2^(k / B)`, each as narrow, in proportion to its frequency, as its neighbours are
-//! far: its quality `Q = f_k / (f_{k+1} - f_k) = 1 / (2^(1/B) - 1)` is the same for every bin
-//! (Brown, "Calculation of a constant Q spectral transform", *J. Acoust. Soc. Am.* 89(1), 1991).
-//! Bin `k` is the inner product of the signal with an atom: a window of
-//! `N_k = ceil(Q rate / f_k)` samples times the exponential at `f_k`,
-//! `a_k[n] = w[n] e^{j 2 pi f_k n / rate} / N_k`, so a low bin averages over a long span and a
-//! high one over a short span, and every atom holds the same number of cycles.
-//!
-//! # The sparse kernel
-//!
-//! Brown and Puckette ("An efficient algorithm for the calculation of a constant Q transform",
-//! *J. Acoust. Soc. Am.* 92(5), 1992) read the inner product in the frequency domain. By
-//! Parseval's relation `sum_n x[n] conj(a_k[n]) = (1/N) sum_m X[m] conj(A_k[m])`, where `X` is the
-//! transform of the frame and `A_k` that of the atom; an atom is a short window times a
-//! sinusoid, so `A_k` is concentrated on the few bins around `f_k` and the sum over `m` has only
-//! those terms. [`Cqt::new`] computes each atom's spectrum once, keeps the bins whose
-//! magnitude is above [`threshold`](CqtConfig::threshold) of the peak, and a frame is then the
-//! sparse product of its spectrum with that kernel: `O(nonzeros)` per frame, with no further FFT.
-//!
-//! The atoms are centred in the frame, with their phase referred to the frame's centre sample,
-//! so a bin's argument is the phase of the signal's component at that sample. The kernel reads
-//! the half spectrum of a real signal, `DC..=Nyquist`, as a real FFT gives it: a frame of
-//! `N = 2 (bins - 1)` samples, transformed **without a window** (the atoms carry theirs).
-//!
-//! # The lowest usable bin
-//!
-//! An atom cannot be longer than the frame, `N_k <= N`, which holds when
-//! `f_k >= Q rate / N = Q * bin_width`: **the lowest usable frequency is `Q` bins of the
-//! spectrum**, and [`CqtConfig::lowest_usable`] is that frequency. At 12 bins to the octave
-//! `Q` is 16.8, so a frame of 16384 samples at 44.1 kHz (`bin_width` 2.69 Hz) reads from 45 Hz up;
-//! at 24 bins to the octave `Q` is 34.1 and the figure is 92 Hz. [`Cqt::new`] refuses a lowest
-//! bin below it. The top of the highest bin's band, `f_k 2^(1/B)`, must be at most Nyquist.
-//!
-//! # Scale
-//!
-//! A sinusoid of amplitude `A` at a bin's centre reads `A * mean(w) / 2` in magnitude, where
-//! `mean(w) = sum(w) / N_k` is the window's coherent gain (a half for Hann): the factor of two is
-//! the real signal's other half, at the negative frequency. The same tone an octave up reads the
-//! same magnitude `B` bins higher.
-//!
-//! A bin more than a few atom bandwidths above the others of a loud one is affected by the
-//! window's sidelobes, whose figure is the window's (see `tutti-dsp-window`).
-//!
-//! # Non-finite input
-//!
-//! A spectrum with a NaN or an infinity reads zero in every bin. The transform has no state, so
-//! nothing carries into the next frame.
-
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
@@ -173,12 +120,63 @@ fn quality(bins_per_octave: NonZeroUsize) -> f64 {
     1.0 / Real::exp_m1(core::f64::consts::LN_2 / bins_per_octave.get() as f64)
 }
 
-/// The constant-Q transform of the spectrum of a frame, by the sparse kernel of Brown and Puckette
-/// (1992).
+/// The constant-Q transform of the spectrum of a frame, by the sparse spectral kernel of Brown and
+/// Puckette (1992).
 ///
 /// The kernel is built in [`new`](Self::new), which allocates; [`process`](Self::process) is a
-/// sparse product that allocates nothing. See the module text above for the transform, the
-/// scale and [the lowest usable bin](CqtConfig::lowest_usable).
+/// sparse product that allocates nothing.
+///
+/// # The transform
+///
+/// A constant-Q transform has bins on a logarithmic frequency axis, `B` to the octave, centred at
+/// `f_k = f_min 2^(k / B)`, each as narrow, in proportion to its frequency, as its neighbours are
+/// far: its quality `Q = f_k / (f_{k+1} - f_k) = 1 / (2^(1/B) - 1)` is the same for every bin
+/// (Brown, "Calculation of a constant Q spectral transform", *J. Acoust. Soc. Am.* 89(1), 1991).
+/// Bin `k` is the inner product of the signal with an atom: a window of
+/// `N_k = ceil(Q rate / f_k)` samples times the exponential at `f_k`,
+/// `a_k[n] = w[n] e^{j 2 pi f_k n / rate} / N_k`, so a low bin averages over a long span and a
+/// high one over a short span, and every atom holds the same number of cycles.
+///
+/// # The sparse kernel
+///
+/// Brown and Puckette ("An efficient algorithm for the calculation of a constant Q transform",
+/// *J. Acoust. Soc. Am.* 92(5), 1992) read the inner product in the frequency domain. By
+/// Parseval's relation `sum_n x[n] conj(a_k[n]) = (1/N) sum_m X[m] conj(A_k[m])`, where `X` is the
+/// transform of the frame and `A_k` that of the atom; an atom is a short window times a
+/// sinusoid, so `A_k` is concentrated on the few bins around `f_k` and the sum over `m` has only
+/// those terms. [`new`](Self::new) computes each atom's spectrum once, keeps the bins whose
+/// magnitude is above [`threshold`](CqtConfig::threshold) of the peak, and a frame is then the
+/// sparse product of its spectrum with that kernel: `O(nonzeros)` per frame, with no further FFT.
+///
+/// The atoms are centred in the frame, with their phase referred to the frame's centre sample,
+/// so a bin's argument is the phase of the signal's component at that sample. The kernel reads
+/// the half spectrum of a real signal, `DC..=Nyquist`, as a real FFT gives it: a frame of
+/// `N = 2 (bins - 1)` samples, transformed **without a window** (the atoms carry theirs).
+///
+/// # The lowest usable bin
+///
+/// An atom cannot be longer than the frame, `N_k <= N`, which holds when
+/// `f_k >= Q rate / N = Q * bin_width`: **the lowest usable frequency is `Q` bins of the
+/// spectrum**, and [`CqtConfig::lowest_usable`] is that frequency. At 12 bins to the octave
+/// `Q` is 16.8, so a frame of 16384 samples at 44.1 kHz (`bin_width` 2.69 Hz) reads from 45 Hz up;
+/// at 24 bins to the octave `Q` is 34.1 and the figure is 92 Hz. [`new`](Self::new) refuses a
+/// lowest bin below it. The top of the highest bin's band, `f_k 2^(1/B)`, must be at most
+/// Nyquist.
+///
+/// # Scale
+///
+/// A sinusoid of amplitude `A` at a bin's centre reads `A * mean(w) / 2` in magnitude, where
+/// `mean(w) = sum(w) / N_k` is the window's coherent gain (a half for Hann): the factor of two is
+/// the real signal's other half, at the negative frequency. The same tone an octave up reads the
+/// same magnitude `B` bins higher.
+///
+/// A bin more than a few atom bandwidths above the others of a loud one is affected by the
+/// window's sidelobes, whose figure is the window's (see `tutti-dsp-window`).
+///
+/// # Non-finite input
+///
+/// A spectrum with a NaN or an infinity reads zero in every bin. The transform has no state, so
+/// nothing carries into the next frame.
 ///
 /// # Examples
 ///

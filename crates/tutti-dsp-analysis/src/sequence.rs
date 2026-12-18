@@ -1,6 +1,3 @@
-//! Order statistics and peak picking over a sequence of values: the median of a set, and the
-//! local maxima of a curve.
-
 use core::ops::Range;
 
 /// The median of `values`, reordering them: the middle value for an odd count and the mean of the

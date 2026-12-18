@@ -1,5 +1,3 @@
-//! The root-mean-square level of a block.
-
 use tutti_units::{Amplitude, Real};
 
 /// The root-mean-square (RMS) level of `x`, one channel: the square root of the mean of the

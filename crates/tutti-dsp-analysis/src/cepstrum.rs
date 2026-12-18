@@ -1,33 +1,3 @@
-//! The real and the complex cepstrum of a real signal, through the FFT.
-//!
-//! The **complex cepstrum** of `x` is the inverse transform of the complex logarithm of its
-//! spectrum, `x^[n] = IDFT(ln X(w))`, with the phase of `X` unwrapped, and the **real cepstrum**
-//! is the inverse transform of the log magnitude alone, `c[n] = IDFT(ln |X(w)|)` (Oppenheim and
-//! Schafer, *Discrete-Time Signal Processing*, "Homomorphic Signal Processing"). The real cepstrum
-//! is the even part of the complex one, `c[n] = (x^[n] + x^[-n]) / 2`. The independent variable is
-//! the quefrency, in samples; the negative quefrencies of a result wrap to the end of the output.
-//!
-//! # Echoes
-//!
-//! A signal with one echo, `x[n] + a x[n - d]` for `|a| < 1`, has `ln X = ln X0 + ln(1 + a e^{-jwd})`
-//! and the series of `ln(1 + z)` puts a line at every multiple of `d` in the complex cepstrum,
-//! `x^[kd] = (-1)^(k+1) a^k / k`, and half of it in the real one. The lines are exact when the
-//! transform size is a multiple of `d` and the echo's later lines have died away (the transform's
-//! circular wrap aliases the rest). A pulse train of period `P` whose pulses decay by `a` has
-//! `x^[kP] = a^k / k`, so the period shows as the first peak.
-//!
-//! # The floor and the delay
-//!
-//! A magnitude under `1e-12` of the spectrum's largest counts as that much, so a zero of the
-//! spectrum does not send the logarithm to minus infinity. A silent signal, or one with a NaN or an
-//! infinite sample, has no cepstrum and reads all zero (and a delay of zero), so a bad frame
-//! leaves nothing behind in the next.
-//!
-//! The complex cepstrum removes the linear phase of the signal's delay before the transform, as
-//! the unwrapped phase at Nyquist gives it, and reports that delay in samples: a signal delayed
-//! by `m` has the cepstrum of the undelayed signal and delay `m`. A signal whose DC gain is
-//! negative loses that sign, because a real cepstrum cannot carry it.
-
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -81,6 +51,34 @@ pub enum CepstrumError {
 /// built (Oppenheim and Schafer, *Discrete-Time Signal Processing*).
 ///
 /// The plans and the scratch are made in [`new`](Self::new), so a cepstrum allocates nothing.
+///
+/// The **complex cepstrum** of `x` is the inverse transform of the complex logarithm of its
+/// spectrum, `x^[n] = IDFT(ln X(w))`, with the phase of `X` unwrapped, and the **real cepstrum**
+/// is the inverse transform of the log magnitude alone, `c[n] = IDFT(ln |X(w)|)` (Oppenheim and
+/// Schafer, *Discrete-Time Signal Processing*, "Homomorphic Signal Processing"). The real cepstrum
+/// is the even part of the complex one, `c[n] = (x^[n] + x^[-n]) / 2`. The independent variable is
+/// the quefrency, in samples; the negative quefrencies of a result wrap to the end of the output.
+///
+/// # Echoes
+///
+/// A signal with one echo, `x[n] + a x[n - d]` for `|a| < 1`, has
+/// `ln X = ln X0 + ln(1 + a e^{-jwd})` and the series of `ln(1 + z)` puts a line at every
+/// multiple of `d` in the complex cepstrum, `x^[kd] = (-1)^(k+1) a^k / k`, and half of it in the
+/// real one. The lines are exact when the transform size is a multiple of `d` and the echo's later
+/// lines have died away (the transform's circular wrap aliases the rest). A pulse train of period
+/// `P` whose pulses decay by `a` has `x^[kP] = a^k / k`, so the period shows as the first peak.
+///
+/// # The floor and the delay
+///
+/// A magnitude under `1e-12` of the spectrum's largest counts as that much, so a zero of the
+/// spectrum does not send the logarithm to minus infinity. A silent signal, or one with a NaN or an
+/// infinite sample, has no cepstrum and reads all zero (and a delay of zero), so a bad frame
+/// leaves nothing behind in the next.
+///
+/// The complex cepstrum removes the linear phase of the signal's delay before the transform, as
+/// the unwrapped phase at Nyquist gives it, and reports that delay in samples: a signal delayed
+/// by `m` has the cepstrum of the undelayed signal and delay `m`. A signal whose DC gain is
+/// negative loses that sign, because a real cepstrum cannot carry it.
 ///
 /// ```
 /// use tutti_dsp_analysis::{Cepstrum, CepstrumSize};

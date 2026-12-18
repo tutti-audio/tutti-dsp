@@ -1,12 +1,3 @@
-//! Onset novelty functions: how much one spectrum (or time-domain frame) differs from the one
-//! before (Bello et al., "A Tutorial on Onset Detection in Music Signals", 2005; the high-frequency
-//! content after P. Masri, *Computer Modeling of Sound for Transformation and Synthesis of Musical
-//! Signals*, PhD thesis, University of Bristol, 1996, as Bello et al. give it).
-//!
-//! Each is a pure function of the current frame and, where it compares, the previous frame's
-//! magnitudes; the caller owns the framing and the transform. A previous frame that does not have
-//! the current frame's bins is a [`GridError`], never a comparison of the shorter part.
-
 use tutti_spectrum::{Bin, Complex, GridError, Spectrum, magnitude};
 use tutti_units::Real;
 
@@ -33,6 +24,15 @@ fn same_bins<A, B>(
 /// Only *growth* counts: a bin that quietens contributes nothing, which is what makes this an
 /// onset detector rather than a change detector. A large value marks an onset. `previous` holds
 /// the previous frame's magnitudes.
+///
+/// # The onset novelty functions
+///
+/// This and [`spectral_distance`], [`high_frequency_content`] and [`spectral_energy`] are onset
+/// novelty functions: how much one spectrum (or time-domain frame) differs from the one before
+/// (Bello et al., "A Tutorial on Onset Detection in Music Signals", 2005). Each is a pure function
+/// of the current frame and, where it compares, the previous frame's magnitudes; the caller owns
+/// the framing and the transform. A previous frame that does not have the current frame's bins is
+/// a [`GridError`], never a comparison of the shorter part.
 ///
 /// # Examples
 ///
@@ -69,12 +69,15 @@ fn power<F: Real>(bin: Complex<F>) -> f64 {
 }
 
 /// The square root of the sum over bins of `(k + 1) |X_k|^2`: each bin's squared magnitude
-/// weighted by one more than its index, so DC has weight 1.
+/// weighted by one more than its index, so DC has weight 1. One of the novelty functions
+/// described at [`spectral_flux`].
 ///
-/// It follows the high-frequency content of Masri (1996), which Bello et al. describe as
-/// weighting each bin's contribution linearly in proportion to its frequency, in weighting the
-/// energy by the bin index; the offset of one and the square root are this function's. Bright transients
-/// concentrate energy at high frequencies, so the weight favours them over low-frequency rumble.
+/// It follows the high-frequency content of Masri (P. Masri, *Computer Modeling of Sound for
+/// Transformation and Synthesis of Musical Signals*, PhD thesis, University of Bristol, 1996), as
+/// Bello et al. give it, which they describe as weighting each bin's contribution linearly in
+/// proportion to its frequency, in weighting the energy by the bin index; the offset of one and the
+/// square root are this function's. Bright transients concentrate energy at high frequencies, so
+/// the weight favours them over low-frequency rumble.
 ///
 /// # Examples
 ///
@@ -98,6 +101,7 @@ pub fn high_frequency_content<F: Real>(current: Spectrum<'_, Complex<F>, Bin>) -
 }
 
 /// Broadband level of a time-domain frame: its L2 norm, the square root of the summed squares.
+/// One of the novelty functions described at [`spectral_flux`].
 ///
 /// Not an RMS: the sum is not divided by the frame's length, so the value grows with the window
 /// (by `sqrt(len)` for a steady signal). Onset detection compares frames of one length, where the
@@ -115,6 +119,7 @@ pub fn spectral_energy<F: Real>(frame: &[F]) -> f64 {
 }
 
 /// Euclidean distance between successive magnitude spectra: `sqrt(sum((|X_k| - previous_k)^2))`.
+/// One of the novelty functions described at [`spectral_flux`].
 ///
 /// Unlike [`spectral_flux`] this counts decreases too, which is what makes it sensitive to tonal
 /// onsets where energy moves between bins rather than simply arriving. It compares magnitudes only

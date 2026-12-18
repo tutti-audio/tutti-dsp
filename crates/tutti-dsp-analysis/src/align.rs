@@ -1,18 +1,3 @@
-//! Delay finding and take alignment by GCC-PHAT.
-//!
-//! The generalized cross-correlation with the phase transform (C. H. Knapp and G. C. Carter, "The
-//! generalized correlation method for estimation of time delay", *IEEE Trans. Acoust. Speech
-//! Signal Process.* 24(4), 320-327, 1976): the cross-spectrum `A * conj(B)` of the two signals is
-//! divided by its own magnitude before the inverse transform, so every frequency counts equally
-//! and only the phase, which carries the delay, is left. The phase of a pure delay `d` is
-//! `e^{-j w d}`, so the result is a unit impulse at `d`. Plain cross-correlation weights bins by
-//! their energy, so a loud hum or a strongly coloured source smears or displaces the peak; the
-//! phase transform leaves a sharp one.
-//!
-//! The weighting whitens across about 40 dB of per-input dynamic range below the strongest
-//! in-band bin; bins under that are damped, not boosted. A hum stronger than that over the rest of
-//! the spectrum belongs outside a band.
-
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -135,6 +120,19 @@ impl Alignment {
 
 /// Finds how late `take` is against `reference`, by GCC-PHAT (Knapp and Carter, 1976), with signals
 /// sampled at `rate`.
+///
+/// The method is the generalized cross-correlation with the phase transform (C. H. Knapp and
+/// G. C. Carter, "The generalized correlation method for estimation of time delay", *IEEE Trans.
+/// Acoust. Speech Signal Process.* 24(4), 320-327, 1976): the cross-spectrum `A * conj(B)` of the
+/// two signals is divided by its own magnitude before the inverse transform, so every frequency
+/// counts equally and only the phase, which carries the delay, is left. The phase of a pure delay
+/// `d` is `e^{-j w d}`, so the result is a unit impulse at `d`. Plain cross-correlation weights
+/// bins by their energy, so a loud hum or a strongly coloured source smears or displaces the
+/// peak; the phase transform leaves a sharp one.
+///
+/// The weighting whitens across about 40 dB of per-input dynamic range below the strongest
+/// in-band bin; bins under that are damped, not boosted. A hum stronger than that over the rest of
+/// the spectrum belongs outside a band.
 ///
 /// Both signals are zero-padded to a power of two that holds the whole linear correlation, and
 /// the lags `-max_lag..=max_lag` of `config` are searched, clamped to the overlap. The sub-sample
