@@ -4,10 +4,11 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use tutti_buffers::{AmbisonicFormat, Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
-use tutti_units::{Azimuth, Direction, Elevation, Latency, Real, Tail};
+use tutti_units::{Azimuth, Direction, Latency, Real, Tail};
 
 use super::harmonics::sn3d;
 use super::{AmbisonicFormatError, degree_of, scale};
+use crate::direction_set::elevation_of;
 use crate::speaker_layout::SpeakerLayout;
 
 /// Latitudes of the virtual speakers of [`AmbisonicDecoder::allrad`]: the 4-point Gauss-Legendre rule,
@@ -223,7 +224,7 @@ fn quadrature() -> Vec<(Direction, f64)> {
     ];
     let mut points = Vec::with_capacity(LATITUDES * BEARINGS);
     for (z, rule) in latitudes {
-        let elevation = Elevation::clamped(libm::asin(z).to_degrees());
+        let elevation = elevation_of(z);
         // Gauss-Legendre weights sum to 2 over `z` in -1..=1, the sphere's measure.
         let weight = rule / 2.0 / BEARINGS as f64;
         for k in 0..BEARINGS {

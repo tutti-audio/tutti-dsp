@@ -3,6 +3,7 @@ use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Azimuth, Elevation};
 
 use super::*;
+use crate::direction_set::direction_of;
 
 fn order(n: u8) -> AmbisonicOrder {
     AmbisonicOrder::new(n).unwrap()
@@ -26,13 +27,6 @@ fn harmonics(format: AmbisonicFormat, d: Direction) -> Vec<f64> {
         .unwrap()
         .as_slice()
         .to_vec()
-}
-
-fn direction_of(v: [f64; 3]) -> Direction {
-    at(
-        v[1].atan2(v[0]).to_degrees(),
-        v[2].clamp(-1.0, 1.0).asin().to_degrees(),
-    )
 }
 
 /// The cartesian `(x, y, z)` of `d`.

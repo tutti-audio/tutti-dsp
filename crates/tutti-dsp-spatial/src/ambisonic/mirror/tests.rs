@@ -4,6 +4,7 @@ use tutti_units::{ArcDegrees, Azimuth, Direction, Elevation};
 
 use super::*;
 use crate::ambisonic::{Harmonics, Rotation};
+use crate::direction_set::direction_of;
 
 fn order(n: u8) -> AmbisonicOrder {
     AmbisonicOrder::new(n).unwrap()
@@ -144,10 +145,7 @@ fn mirroring_a_rotated_field_reflects_the_rotated_source() {
                 .map(|i| (0..16).map(|j| rotation.get(i, j) * h[j]).sum())
                 .collect();
             let (y, z, x) = (rotated[1], rotated[2], rotated[3]);
-            let carried = at(
-                y.atan2(x).to_degrees(),
-                z.clamp(-1.0, 1.0).asin().to_degrees(),
-            );
+            let carried = direction_of([x, y, z]);
             let got: Vec<f64> = rotated.iter().zip(&s).map(|(r, s)| r * s).collect();
             assert_close(&got, &harmonics(o, reflected(axis, carried)), 1e-11);
         }

@@ -14,7 +14,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use tutti_units::{Direction, Real};
+use tutti_units::{Azimuth, Direction, Elevation, Real};
 
 mod hull;
 
@@ -72,6 +72,19 @@ pub(crate) fn unit_vector(direction: Direction) -> [f64; 3] {
     let (sin, cos) = (<f64 as Real>::sin, <f64 as Real>::cos);
     let flat = cos(elevation);
     [flat * cos(azimuth), flat * sin(azimuth), sin(elevation)]
+}
+
+/// The direction of the vector `v`, the inverse of [`unit_vector`] up to the length of `v`.
+pub(crate) fn direction_of(v: [f64; 3]) -> Direction {
+    Direction::new(
+        Azimuth::new(<f64 as Real>::atan2(v[1], v[0]).to_degrees()),
+        elevation_of(v[2]),
+    )
+}
+
+/// The elevation whose sine is `z`, which a rounding past 1 is clamped to.
+pub(crate) fn elevation_of(z: f64) -> Elevation {
+    Elevation::clamped(libm::asin(z.clamp(-1.0, 1.0)).to_degrees())
 }
 
 pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

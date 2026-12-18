@@ -21,7 +21,9 @@ use tutti_buffers::{MAX_CHANNELS, SoundSystem};
 use tutti_dsp_interpolation::{Lerp, lerp};
 use tutti_units::{Azimuth, Direction, Elevation, Real, Unit};
 
-use crate::direction_set::{DirectionSet, DirectionSetError, UncoveredDirection, dot, unit_vector};
+use crate::direction_set::{
+    DirectionSet, DirectionSetError, UncoveredDirection, direction_of, dot, unit_vector,
+};
 
 /// A layout that cannot be panned to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -325,14 +327,6 @@ impl AsRef<[Direction]> for SpeakerLayout {
 /// layout needs.
 const MAX_IMAGINARY: usize = 4;
 
-/// The direction of a vector.
-fn direction_of(v: [f64; 3]) -> Direction {
-    Direction::new(
-        Azimuth::new(<f64 as Real>::atan2(v[1], v[0]).to_degrees()),
-        Elevation::clamped(libm::asin(v[2].clamp(-1.0, 1.0)).to_degrees()),
-    )
-}
-
 /// The directions an imaginary speaker may take: the six axes (zenith, nadir, then the horizon's
 /// four) and the eight diagonals of a cube; for a layout on one plane, twelve directions of the plane
 /// 30 degrees apart.
@@ -500,10 +494,7 @@ fn virtual_source(
         v[i] = cos(angle) * p[i] + sin(angle) * (cos(phi) * left[i] + sin(phi) * up[i]);
     }
     debug_assert!((dot(v, v) - 1.0).abs() < 1e-9);
-    Direction::new(
-        Azimuth::new(<f64 as Real>::atan2(v[1], v[0]).to_degrees()),
-        Elevation::clamped(libm::asin(v[2].clamp(-1.0, 1.0)).to_degrees()),
-    )
+    direction_of(v)
 }
 
 /// The gain of each speaker of a layout for one source, at unit power: `Σ g² = 1`. VBAP has at most

@@ -3,9 +3,10 @@ use tutti_dsp_fixtures::noise;
 
 use super::*;
 use crate::ambisonic::{AmbisonicEncoder, Harmonics};
-use crate::direction_set::unit_vector;
+use crate::direction_set::{direction_of, unit_vector};
 use crate::speaker_layout::imaginary;
 use tutti_dsp_fixtures::render;
+use tutti_units::Elevation;
 use tutti_units::Samples;
 
 fn format(order: u8) -> AmbisonicFormat {
@@ -14,13 +15,6 @@ fn format(order: u8) -> AmbisonicFormat {
 
 fn at(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
-}
-
-fn direction_of(v: [f64; 3]) -> Direction {
-    at(
-        v[1].atan2(v[0]).to_degrees(),
-        v[2].clamp(-1.0, 1.0).asin().to_degrees(),
-    )
 }
 
 /// The vertices of a cube, a spherical 3-design.

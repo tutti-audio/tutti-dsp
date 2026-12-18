@@ -4,7 +4,7 @@ use tutti_units::{Azimuth, Elevation};
 
 use super::*;
 use crate::ambisonic::{Harmonics, degree_of};
-use crate::direction_set::unit_vector;
+use crate::direction_set::{direction_of, unit_vector};
 use tutti_dsp_fixtures::render;
 
 fn order(n: u8) -> AmbisonicOrder {
@@ -20,14 +20,6 @@ fn harmonics(order: AmbisonicOrder, d: Direction) -> Vec<f64> {
         .unwrap()
         .as_slice()
         .to_vec()
-}
-
-/// The direction of the unit vector `v`.
-fn direction_of(v: [f64; 3]) -> Direction {
-    at(
-        v[1].atan2(v[0]).to_degrees(),
-        v[2].clamp(-1.0, 1.0).asin().to_degrees(),
-    )
 }
 
 /// The rotations the tests use: a front and a roll, spread over the sphere.
