@@ -2,9 +2,7 @@
 
 use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, ViterbiError, viterbi};
 use tutti_spectrum::FrameIndex;
-use tutti_units::{
-    Cents, FrequencyRatio, Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit,
-};
+use tutti_units::{Cents, Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit};
 
 use crate::{PitchReading, Yin, YinConfig, YinError};
 
@@ -230,8 +228,8 @@ pub struct Pyin {
     yin: Yin,
     /// The pitch bins of one layer of the grid.
     bins: usize,
-    /// The frequency of bin 0, in hertz.
-    lowest: f64,
+    /// The frequency of bin 0.
+    lowest: Hz,
     /// The prior's weight at each threshold, summing to 1.
     weights: [f64; THRESHOLDS],
     transition: BandedTransition<f64>,
@@ -263,7 +261,9 @@ impl Pyin {
         // The band's period bound (`MAX_PERIOD`) keeps the span under 18 000 cents.
         // `highest / lowest` is above zero and finite for a band `Yin::new` took; the guard reads
         // a width of one bin otherwise.
-        let span = FrequencyRatio::new(highest.get() / lowest.get())
+        let span = highest
+            .hz()
+            .ratio_to(lowest.hz())
             .map_or(0.0, |ratio| Cents::from_pitch_ratio(ratio).get());
         let bins = (span / BIN_CENTS) as usize + 1;
         let transition = BandedTransition::triangular(
@@ -276,7 +276,7 @@ impl Pyin {
         Ok(Self {
             yin,
             bins,
-            lowest: lowest.get(),
+            lowest: lowest.hz(),
             weights: threshold_weights(mean),
             transition,
         })
@@ -351,7 +351,7 @@ impl Pyin {
                 }
                 let cents = Cents::new(state as f64 * BIN_CENTS);
                 PitchReading::Voiced {
-                    frequency: Hz::new(*lowest * cents.to_pitch_ratio()),
+                    frequency: Hz::new(lowest.get() * cents.to_pitch_ratio()),
                     // The weights sum to 1 up to rounding, which may leave the sum a rounding step
                     // above it.
                     certainty: Normalized::clamped(mass),
@@ -409,7 +409,7 @@ fn threshold_weights(mean: f64) -> [f64; THRESHOLDS] {
 
 /// Adds to `into` (one slot per grid bin) the weight of each threshold's candidate in the frame
 /// last computed by `yin`, and returns the total weight placed on the grid.
-fn candidate_weights(yin: &Yin, weights: &[f64; THRESHOLDS], lowest: f64, into: &mut [f64]) -> f64 {
+fn candidate_weights(yin: &Yin, weights: &[f64; THRESHOLDS], lowest: Hz, into: &mut [f64]) -> f64 {
     let (min_lag, max_lag) = yin.lags();
     let cumulative = yin.cumulative();
     let mut placed = 0.0;
@@ -427,7 +427,7 @@ fn candidate_weights(yin: &Yin, weights: &[f64; THRESHOLDS], lowest: f64, into: 
             lag += 1;
         }
         let frequency = yin.rate() / yin.refined_period(lag);
-        let Some(ratio) = FrequencyRatio::new(frequency / lowest) else {
+        let Some(ratio) = Hz::new(frequency).ratio_to(lowest) else {
             continue;
         };
         let bin = libm::round(Cents::from_pitch_ratio(ratio).get() / BIN_CENTS);

@@ -36,7 +36,7 @@ use libm::{atan2, cos, exp, log, sin};
 use tutti_dsp_analysis::{local_maxima, parabolic_peak};
 use tutti_music::Note;
 use tutti_spectrum::{Bin, ColumnCount, GridError, PitchClass, Spectrum, SpectrumMut};
-use tutti_units::{Amplitude, Cents, Db, FrequencyRatio, Hz, PositiveHz, Real, Semitones, Unit};
+use tutti_units::{Amplitude, Cents, Db, Hz, PositiveHz, Real, Semitones, Unit};
 
 /// The smallest positive magnitude, standing in for an empty neighbour bin before its logarithm
 /// is taken.
@@ -171,7 +171,8 @@ impl TuningEstimate {
 
 /// `frequency`'s distance from A4 in semitones, `None` when it is not above zero.
 fn semitones_from_a4(frequency: f64) -> Option<f64> {
-    FrequencyRatio::new(frequency / Note::A4_HZ.get())
+    Hz::new(frequency)
+        .ratio_to(Note::A4_HZ)
         .map(|ratio| Semitones::from_pitch_ratio(ratio).get())
 }
 
