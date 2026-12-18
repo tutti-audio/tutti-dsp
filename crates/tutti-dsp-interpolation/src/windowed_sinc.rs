@@ -29,6 +29,12 @@ use tutti_units::Real;
 /// assert!((kernel.weight(0.0) - 1.0).abs() < 1e-7);
 /// assert!(kernel.weight(3.0).abs() < 1e-7);
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a kernel saves as its `cutoff`, `half` (the half-width) and `window`,
+/// and is read back under the rule of [`new`](Self::new): a `cutoff` or `half` that is not finite
+/// and positive is refused, so a saved kernel reads back bit for bit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowedSinc {
     /// The cutoff as a fraction of Nyquist, in `(0, ∞)`. A plain ratio:
@@ -50,8 +56,7 @@ impl WindowedSinc {
     /// Returns `None` if `cutoff` or `crossings` is not finite and positive.
     #[must_use]
     pub fn new(cutoff: f64, crossings: f64, window: CosineWindow) -> Option<Self> {
-        let ok = |v: f64| v.is_finite() && v > 0.0;
-        (ok(cutoff) && ok(crossings)).then(|| Self {
+        (finite_positive(cutoff) && finite_positive(crossings)).then(|| Self {
             cutoff,
             half: crossings / cutoff,
             window,
@@ -81,6 +86,58 @@ impl WindowedSinc {
             <f64 as Real>::sin(x) / x
         };
         self.cutoff * sinc * self.window.centred(t / (2.0 * self.half))
+    }
+}
+
+fn finite_positive(v: f64) -> bool {
+    v.is_finite() && v > 0.0
+}
+
+/// The saved form of a [`WindowedSinc`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "WindowedSinc")]
+struct WindowedSincForm {
+    cutoff: f64,
+    half: f64,
+    window: CosineWindow,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for WindowedSinc {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WindowedSincForm {
+            cutoff: self.cutoff,
+            half: self.half,
+            window: self.window,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for WindowedSinc {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let WindowedSincForm {
+            cutoff,
+            half,
+            window,
+        } = WindowedSincForm::deserialize(deserializer)?;
+        if !finite_positive(cutoff) {
+            return Err(serde::de::Error::custom(
+                "the cutoff of a windowed sinc is finite and positive",
+            ));
+        }
+        if !finite_positive(half) {
+            return Err(serde::de::Error::custom(
+                "the half-width of a windowed sinc is finite and positive",
+            ));
+        }
+        Ok(Self {
+            cutoff,
+            half,
+            window,
+        })
     }
 }
 

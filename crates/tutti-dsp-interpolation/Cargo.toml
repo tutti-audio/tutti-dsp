@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+# `Serialize` and `Deserialize` of the fade law, the ramp's step counts and the windowed-sinc kernel.
+# Off by default, and it enables no `std`.
+[features]
+serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde"]
+
 [dependencies]
 # `Samples`, `Normalized` and `ReadPosition`, and `Real`, the float math the ramp is generic over.
 tutti-units.workspace = true
@@ -21,8 +26,12 @@ tutti-units.workspace = true
 tutti-curve.workspace = true
 # `CosineWindow`, the taper of the windowed-sinc kernel.
 tutti-dsp-window.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The ramp read bench.

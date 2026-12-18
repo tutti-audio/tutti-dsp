@@ -23,6 +23,7 @@ use crate::Lerp;
 /// assert_eq!(ramp.block(Samples::new(4)).collect::<Vec<_>>(), [1.0, 2.0, 3.0, 3.0]);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Steps {
     /// Takes exactly this many steps. Zero reaches the target immediately.

@@ -14,6 +14,7 @@ use tutti_units::{Real, Samples};
 /// 1: no frame of the fade is wholly the old signal or wholly the new one, and the outgoing and
 /// incoming gains mirror each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FadeLaw {
     /// The gains are `(1 - s, s)`, where `s` is the smootherstep of the position, so they sum to
     /// one. Right for signals in phase (the same source before and after a change), which add

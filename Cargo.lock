@@ -913,6 +913,8 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "criterion",
+ "serde",
+ "serde_json",
  "tutti-curve",
  "tutti-dsp-window",
  "tutti-units",
