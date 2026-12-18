@@ -1,5 +1,3 @@
-//! [`RingModulator`]: the input multiplied by a sine carrier.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 use tutti_units::{Hz, Latency, SampleRate, Tail};

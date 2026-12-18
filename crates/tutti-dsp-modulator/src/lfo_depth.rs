@@ -1,5 +1,5 @@
-//! `LfoDepth`: the LFO and the depth ramp that [`Tremolo`](crate::Tremolo) and
-//! [`AutoPan`](crate::AutoPan) swing a gain or a position with.
+// `LfoDepth`: the LFO and the depth ramp that [`Tremolo`](crate::Tremolo) and
+// [`AutoPan`](crate::AutoPan) swing a gain or a position with.
 
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_oscillator::{Lfo, LfoWave};

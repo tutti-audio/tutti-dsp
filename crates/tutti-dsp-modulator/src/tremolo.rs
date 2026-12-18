@@ -1,5 +1,3 @@
-//! [`Tremolo`]: the input scaled by a gain an LFO moves.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Bipolar, Hz, Latency, SampleRate, Samples, Tail};

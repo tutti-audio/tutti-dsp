@@ -1,5 +1,3 @@
-//! [`FrequencyShifter`]: single-sideband modulation of the quadrature pair of a phase splitter.
-
 use alloc::boxed::Box;
 use alloc::vec;
 
@@ -79,7 +77,7 @@ type Pair<F> = (
 );
 
 /// A frequency shifter of any width: every frequency of the input moved by a shift in hertz, up or
-/// down, by single-sideband modulation (as in the "Frequency shifter" of Vadim Zavalishin, *The Art
+/// down, by single-sideband modulation of the quadrature pair of a phase splitter (as in the "Frequency shifter" of Vadim Zavalishin, *The Art
 /// of VA Filter Design*).
 ///
 /// A [`PhaseSplitter`] turns each channel into the analytic signal `I - jQ`, the pair of all-pass

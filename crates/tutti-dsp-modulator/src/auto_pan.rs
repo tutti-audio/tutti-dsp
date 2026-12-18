@@ -1,5 +1,3 @@
-//! [`AutoPan`]: a stereo pair placed between left and right by an LFO.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_oscillator::LfoWave;
 use tutti_dsp_spatial::{PanLaw, pan_gains};
@@ -33,7 +31,7 @@ impl Default for AutoPanControls {
     }
 }
 
-/// An auto-pan of a left/right pair: the left channel scaled by `cos(theta)` and the right by
+/// An auto-pan: a stereo pair placed between left and right by an LFO. The left channel scaled by `cos(theta)` and the right by
 /// `sin(theta)`, for `theta = pi/4 (1 + p)` at the position `p = depth u` of the LFO's wave `u` in
 /// `-1..=1` at each frame.
 ///
