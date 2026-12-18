@@ -1,5 +1,3 @@
-//! [`Inharmonicity`] and the dispersion all-pass it designs: the stiffness of a string.
-
 use core::f64::consts::TAU;
 
 use tutti_dsp_section::{FirstOrder, FirstOrderState};

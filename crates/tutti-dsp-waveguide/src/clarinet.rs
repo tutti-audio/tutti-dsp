@@ -1,5 +1,3 @@
-//! [`Clarinet`]: a cylindrical bore closed by a single reed, as a delay loop with a reed table.
-
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode};

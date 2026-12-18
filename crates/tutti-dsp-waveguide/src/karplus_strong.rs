@@ -1,5 +1,3 @@
-//! [`KarplusStrong`]: a plucked string as a delay loop with a two-point-average loss filter.
-
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 

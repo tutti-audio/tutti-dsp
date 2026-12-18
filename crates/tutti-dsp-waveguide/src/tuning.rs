@@ -1,12 +1,12 @@
-//! What the two strings share: the lowest pitch that sizes them and the tuning of a loop to its
-//! period.
-
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::MAX_CAPACITY;
 use tutti_dsp_section::FirstOrder;
 use tutti_units::{AllPassCoefficient, Hz, Real, SampleRate, SampleSpan, Unit};
+
+// What the two strings share: the lowest pitch that sizes them and the tuning of a loop to its
+// period.
 
 /// The lowest pitch a string plays: finite and at least 1 Hz.
 ///

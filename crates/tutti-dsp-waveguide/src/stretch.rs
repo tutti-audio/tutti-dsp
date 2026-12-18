@@ -1,6 +1,3 @@
-//! [`DecayStretch`]: the weight of the loss filter that stretches the decay of the upper
-//! partials.
-
 use tutti_dsp_section::FirstOrder;
 use tutti_units::{Real, Unit};
 

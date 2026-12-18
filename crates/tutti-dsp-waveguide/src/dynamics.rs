@@ -1,5 +1,3 @@
-//! [`DynamicsBandwidth`]: the corner of the low-pass that sets how bright a pluck is.
-
 use core::f64::consts::PI;
 
 use tutti_dsp_section::FirstOrder;

@@ -1,5 +1,3 @@
-//! [`BowedString`]: a string driven by a bow, the waveguide string with a nonlinear friction junction.
-
 use tutti_units::{Hz, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
 
 use crate::tuning::{LowestPitch, StringTuning};
@@ -131,9 +129,9 @@ impl Default for BowedControls {
     }
 }
 
-/// A bowed string over the float `F`: a [`WaveguideString`] whose excitation position is a bow, the
-/// scattering junction of Julius O. Smith, *Physical Audio Signal Processing*, "Bowed Strings"
-/// ("The Bow-String Scattering Junction").
+/// A bowed string over the float `F`: a [`WaveguideString`] whose excitation position is a bow
+/// with a nonlinear friction junction, the scattering junction of Julius O. Smith, *Physical Audio
+/// Signal Processing*, "Bowed Strings" ("The Bow-String Scattering Junction").
 ///
 /// The two rails of the string are the delay lines either side of the bow: the wave travelling
 /// from the nut to the bridge and the one travelling back each pass the bow point once, so the

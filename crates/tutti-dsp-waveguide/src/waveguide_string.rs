@@ -1,5 +1,3 @@
-//! [`WaveguideString`]: a string as two traveling waves between two reflecting ends.
-
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{

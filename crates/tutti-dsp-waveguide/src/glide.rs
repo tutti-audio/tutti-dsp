@@ -1,14 +1,13 @@
-//! [`Glide`]: a loop's period moving in a straight line to a target, redesigned every few frames.
-
 use tutti_dsp_interpolation::Ramp;
 use tutti_units::Samples;
 
 /// The frames between two redesigns of the loop on a glide.
 const STEP: usize = 16;
 
-/// The period of a string loop in frames, moving to a target in a set number of frames. The loop is
-/// redesigned for the period every [`STEP`] frames and on the last, so the whole delay and the
-/// tuning all-pass follow a path of small steps; a period that holds still is never redesigned.
+/// The period of a string loop in frames, moving in a straight line to a target in a set number of
+/// frames. The loop is redesigned for the period every [`STEP`] frames and on the last, so the whole
+/// delay and the tuning all-pass follow a path of small steps; a period that holds still is never
+/// redesigned.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Glide {
     ramp: Ramp<f64>,
