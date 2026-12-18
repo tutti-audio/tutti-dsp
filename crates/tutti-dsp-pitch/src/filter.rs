@@ -2,7 +2,7 @@
 
 use tutti_dsp_analysis::median;
 use tutti_spectrum::{FrameCount, Series};
-use tutti_units::{Hz, Normalized};
+use tutti_units::{Hz, Normalized, Real};
 
 use crate::PitchReading;
 
@@ -115,8 +115,8 @@ pub fn penalize_jumps(
         else {
             continue;
         };
-        let cost = (libm::log(frequency / before).abs() / MAJOR_THIRD_LN - 1.0).max(0.0);
-        let attenuation = libm::exp(-penalty.get() * cost);
+        let cost = (Real::ln(frequency / before).abs() / MAJOR_THIRD_LN - 1.0).max(0.0);
+        let attenuation = Real::exp(-penalty.get() * cost);
         track[i] = PitchReading::Voiced {
             frequency,
             certainty: Normalized::clamped(certainty.get() * attenuation),

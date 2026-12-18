@@ -116,7 +116,7 @@ pub fn octave_band_edges(lo: Hz, hi: Hz, per_octave: usize) -> Result<Vec<Hz>, B
     }
     let n = per_octave as f64;
     // The count is checked as a float first: a range of `2^1000` octaves saturates a cast.
-    let bands = Real::floor(n * libm::log2(hi.get() / lo.get()) + 1e-9);
+    let bands = Real::floor(n * Real::log2(hi.get() / lo.get()) + 1e-9);
     if bands > MAX_BANDS as f64 {
         return Err(BandEdgesError::TooManyBands {
             bands: if bands < usize::MAX as f64 {

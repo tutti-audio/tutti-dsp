@@ -15,7 +15,7 @@ magnitudes[10] = 2.0;
 assert_eq!(spectral_centroid(Spectrum::new(&magnitudes), Hz::new(100.0)), Hz::new(1000.0));
 ```
 
-The crate is `no_std` (with `alloc`; the `fft` feature adds the correlator and makes it `std`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window`, `libm`, `thiserror` and, behind `fft`, `realfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std` (with `alloc`; the `fft` feature adds the correlator and makes it `std`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window`, `thiserror` and, behind `fft`, `realfft`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Features
 

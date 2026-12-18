@@ -37,7 +37,7 @@ pub const BARK_MAX_HZ: f64 = 1.0e7;
 pub fn bark(frequency: Hz) -> f64 {
     let khz = frequency.get() / 1000.0;
     let x = khz / 7.5;
-    13.0 * libm::atan(0.76 * khz) + 3.5 * libm::atan(x * x)
+    13.0 * Real::atan(0.76 * khz) + 3.5 * Real::atan(x * x)
 }
 
 /// The frequency of `z` Bark, the inverse of [`bark`], or `None` for a `z` that is not finite,

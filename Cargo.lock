@@ -822,7 +822,6 @@ name = "tutti-dsp-analysis"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
- "libm",
  "rand_core",
  "rand_xoshiro",
  "realfft",
@@ -1014,7 +1013,6 @@ name = "tutti-dsp-pitch"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
- "libm",
  "serde",
  "serde_json",
  "thiserror",
@@ -1217,7 +1215,6 @@ name = "tutti-dsp-tonal"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
- "libm",
  "realfft",
  "serde",
  "serde_json",

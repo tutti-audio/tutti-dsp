@@ -33,8 +33,6 @@ tutti-music.workspace = true
 tutti-spectrum.workspace = true
 # `parabolic_peak` and `local_maxima` of the chroma, and `viterbi` of the chord smoothing.
 tutti-dsp-analysis.workspace = true
-# `log2`, `atan2`, `exp` and `ln`, pure Rust so a result does not depend on the platform's C math library.
-libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.

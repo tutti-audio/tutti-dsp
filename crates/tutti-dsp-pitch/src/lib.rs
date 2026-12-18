@@ -18,7 +18,7 @@
 //!
 //! The crate needs `std`: it computes the difference function with the FFT of `tutti-dsp-analysis`
 //! (its `fft` feature). It has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on
-//! `tutti-units`, `tutti-spectrum`, `tutti-dsp-analysis`, `libm` and `thiserror`.
+//! `tutti-units`, `tutti-spectrum`, `tutti-dsp-analysis` and `thiserror`.
 //!
 //! # Features
 //!

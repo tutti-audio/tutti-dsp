@@ -32,9 +32,6 @@ serde = ["dep:serde", "tutti-units/serde", "tutti-spectrum/serde"]
 tutti-units.workspace = true
 # `Spectrum` and `Bin`, the typed frame every spectral feature reads, `Complex`, and `magnitude`.
 tutti-spectrum.workspace = true
-# `log2` of the octave band edges, which `Real` has no function for, pure Rust so a result does
-# not depend on the platform's C math library.
-libm.workspace = true
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.

@@ -37,9 +37,6 @@ tutti-spectrum.workspace = true
 # `Correlator` (the difference function by FFT), `parabolic_peak`, `median`, and `viterbi` with
 # `BandedTransition`.
 tutti-dsp-analysis = { workspace = true, features = ["fft"] }
-# `log2`, `exp2`, `ln` and `exp`, pure Rust so a result does not depend on the platform's C math
-# library.
-libm.workspace = true
 # The `Error` derive of the error types.
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.

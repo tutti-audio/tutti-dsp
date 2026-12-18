@@ -347,8 +347,8 @@ pub fn decode_chords<F: Real>(
         return Err(ChordError::NegativeInput);
     }
     let states = templates.states();
-    let stay = libm::log(p);
-    let switch = libm::log((1.0 - p) / f64::from(states - 1));
+    let stay = Real::ln(p);
+    let switch = Real::ln((1.0 - p) / f64::from(states - 1));
     let path = viterbi(
         StickyTransition::new(states, stay, switch),
         chromagram.frames().get(),

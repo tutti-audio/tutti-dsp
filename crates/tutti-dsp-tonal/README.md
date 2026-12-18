@@ -31,7 +31,7 @@ folder
 assert_eq!(chroma[9], 1.0); // A
 ```
 
-The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-dsp-analysis`](https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-analysis), [`tutti-units`](https://github.com/tutti-audio/tutti-units) (with `tutti-music`), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `libm` and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-dsp-analysis`](https://github.com/tutti-audio/tutti-dsp/tree/main/crates/tutti-dsp-analysis), [`tutti-units`](https://github.com/tutti-audio/tutti-units) (with `tutti-music`), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers) and `thiserror`. The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Features
 

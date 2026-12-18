@@ -270,8 +270,8 @@ impl Pyin {
             bins as u16,
             LAYERS,
             (width / BIN_CENTS) as u16,
-            libm::log(1.0 - switch_probability),
-            libm::log(switch_probability),
+            Real::ln(1.0 - switch_probability),
+            Real::ln(switch_probability),
         )?;
         Ok(Self {
             yin,
@@ -379,9 +379,9 @@ impl Pyin {
             let unvoiced = (1.0 - placed).max(0.0) / bins as f64;
             let (voiced_row, unvoiced_row) = row.split_at_mut(bins);
             for (slot, &weight) in voiced_row.iter_mut().zip(&candidates) {
-                *slot = libm::log(weight.max(EMISSION_FLOOR));
+                *slot = Real::ln(weight.max(EMISSION_FLOOR));
             }
-            unvoiced_row.fill(libm::log(unvoiced.max(EMISSION_FLOOR)));
+            unvoiced_row.fill(Real::ln(unvoiced.max(EMISSION_FLOOR)));
             Ok(())
         })
         .map_err(|error| match error {
@@ -398,7 +398,7 @@ fn threshold_weights(mean: f64) -> [f64; THRESHOLDS] {
     let beta = ALPHA * (1.0 - mean) / mean;
     let mut weights: [f64; THRESHOLDS] = core::array::from_fn(|i| {
         let s = (i + 1) as f64 / THRESHOLDS as f64;
-        libm::pow(s, ALPHA - 1.0) * libm::pow(1.0 - s, beta - 1.0)
+        Real::powf(s, ALPHA - 1.0) * Real::powf(1.0 - s, beta - 1.0)
     });
     let total: f64 = weights.iter().sum();
     for weight in &mut weights {
@@ -430,7 +430,7 @@ fn candidate_weights(yin: &Yin, weights: &[f64; THRESHOLDS], lowest: Hz, into: &
         let Some(ratio) = Hz::new(frequency).ratio_to(lowest) else {
             continue;
         };
-        let bin = libm::round(Cents::from_pitch_ratio(ratio).get() / BIN_CENTS);
+        let bin = Real::round(Cents::from_pitch_ratio(ratio).get() / BIN_CENTS);
         if bin >= 0.0 && (bin as usize) < into.len() {
             into[bin as usize] += weight;
             placed += weight;

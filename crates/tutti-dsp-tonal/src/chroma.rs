@@ -32,7 +32,6 @@
 //! equal-tempered fifth, the fifth 14 cents flat of a major third, so the estimate of a tone rich
 //! in partials is a few cents off, which only matters near the quarter-tone ambiguity.
 
-use libm::{atan2, cos, exp, log, sin};
 use tutti_dsp_analysis::{local_maxima, parabolic_peak};
 use tutti_music::Note;
 use tutti_spectrum::{Bin, ColumnCount, GridError, PitchClass, Spectrum, SpectrumMut};
@@ -156,16 +155,16 @@ impl TuningEstimate {
     /// The tuning, within `-50..=50` cents; 0 with no peak seen.
     #[must_use]
     pub fn cents(&self) -> Cents {
-        Cents::new(atan2(self.sin, self.cos) / core::f64::consts::TAU * 100.0)
+        Cents::new(Real::atan2(self.sin, self.cos) / core::f64::consts::TAU * 100.0)
     }
 
     fn add(&mut self, frequency: f64, energy: f64) {
         let Some(s) = semitones_from_a4(frequency) else {
             return;
         };
-        let turn = (s - libm::round(s)) * core::f64::consts::TAU;
-        self.cos += energy * cos(turn);
-        self.sin += energy * sin(turn);
+        let turn = (s - Real::round(s)) * core::f64::consts::TAU;
+        self.cos += energy * Real::cos(turn);
+        self.sin += energy * Real::sin(turn);
     }
 }
 
@@ -179,7 +178,7 @@ fn semitones_from_a4(frequency: f64) -> Option<f64> {
 /// The class of `frequency` once `tuning` semitones are taken out, as a column from C.
 fn class_of(frequency: f64, tuning: f64) -> Option<usize> {
     let a = f64::from(tutti_music::PitchClass::A.semitones_above_c());
-    let position = libm::round(a + semitones_from_a4(frequency)? - tuning);
+    let position = Real::round(a + semitones_from_a4(frequency)? - tuning);
     // `rem_euclid` keeps a position below C in `0..12`.
     Some((position as i64).rem_euclid(12) as usize)
 }
@@ -261,8 +260,8 @@ impl ChromaFolder {
         if max > nyquist {
             return Err(ChromaError::AboveNyquist { max, nyquist });
         }
-        let lo = (libm::ceil(min.get() / width) as usize).max(1);
-        let hi = (libm::floor(max.get() / width) as usize).min(bins.get().saturating_sub(2));
+        let lo = (Real::ceil(min.get() / width) as usize).max(1);
+        let hi = (Real::floor(max.get() / width) as usize).min(bins.get().saturating_sub(2));
         if hi < lo || bins.get() < 3 {
             return Err(ChromaError::NarrowBand);
         }
@@ -311,9 +310,9 @@ impl ChromaFolder {
         let floor = top * self.config.peak_floor.db().to_amplitude().get();
         let (min, max) = (self.config.band_min.get(), self.config.band_max.get());
         for i in local_maxima(m, self.lo..self.hi + 1).filter(|&i| at(i) >= floor) {
-            let ln = |v: f64| log(v.max(TINY));
+            let ln = |v: f64| Real::ln(v.max(TINY));
             let peak = parabolic_peak(ln(at(i - 1)), ln(at(i)), ln(at(i + 1)));
-            let amplitude = exp(peak.value);
+            let amplitude = Real::exp(peak.value);
             let frequency = (i as f64 + peak.offset) * self.bin_width.get();
             if frequency >= min && frequency <= max {
                 visit(frequency, amplitude * amplitude);

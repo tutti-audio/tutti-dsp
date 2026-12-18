@@ -149,8 +149,8 @@ pub struct TempoEstimate {
 /// The prior's weight at `tempo`: `exp(-1/2 * (log2(tempo / centre) / spread)^2)`, 1 at the
 /// centre.
 fn prior_weight(tempo: f64, centre: Bpm, spread: f64) -> f64 {
-    let octaves = libm::log2(tempo / centre.get()) / spread;
-    libm::exp(-0.5 * octaves * octaves)
+    let octaves = Real::log2(tempo / centre.get()) / spread;
+    Real::exp(-0.5 * octaves * octaves)
 }
 
 /// The lag in frames of one beat at `tempo` on a curve at `rate`: `60 * rate / tempo`, fractional.
