@@ -1,6 +1,3 @@
-//! [`SaturatedSvfCoefficients`]: a state-variable filter with an antisaturator in its damping and a multimode
-//! morph (Zavalishin, *The Art of VA Filter Design*, chapter 4 and section 6.11, "Antisaturation in SVF").
-
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_nonlinear::newton;
@@ -100,8 +97,9 @@ impl<F: Real> SaturatedSvfState<F> {
 /// The coefficients the filter runs on, for one design, as a [`Section`], so a
 /// [`Filter`](tutti_dsp_section::Filter) runs it over a block.
 ///
-/// The filter is the state-variable filter of Zavalishin's chapter 4: two integrators of gain `g` in a
-/// loop, `y_HP = x - 2 R y_BP - y_LP`, `y_BP = int y_HP`, `y_LP = int y_BP`, with the transfer function `1 /
+/// The filter is a state-variable filter with an antisaturator in its damping and a multimode morph
+/// (Zavalishin, *The Art of VA Filter Design*, chapter 4 and section 6.11, "Antisaturation in SVF"):
+/// two integrators of gain `g` in a loop, `y_HP = x - 2 R y_BP - y_LP`, `y_BP = int y_HP`, `y_LP = int y_BP`, with the transfer function `1 /
 /// (s^2 + 2 R s + 1)` to the low-pass. The trapezoidal integrator of section 3.6 is `y = g f + s` with the
 /// prewarped `g = tan(pi fc / fs)` (section 3.8), and the zero-delay loop of section 3.9 is solved for the
 /// first integrator's output `y_BP`: `y (1 + g (2 (R - 1) + g)) + 2 g sinh y = g (x - s_2) + s_1` with the antisaturator

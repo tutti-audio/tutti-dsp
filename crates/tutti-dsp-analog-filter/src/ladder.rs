@@ -1,5 +1,3 @@
-//! [`Ladder`], the ladder applied to a block, channel by channel.
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, Filter, tail_at};
@@ -10,7 +8,7 @@ use crate::{LadderCoefficients, LadderControls};
 /// A Moog-style ladder filter that processes whole blocks of audio, with a cutoff and resonance
 /// that can change smoothly between blocks.
 ///
-/// It is a [`Filter`] of [`LadderCoefficients`] that designs from [`LadderControls`] at the rate it
+/// It applies the ladder to a block, channel by channel. It is a [`Filter`] of [`LadderCoefficients`] that designs from [`LadderControls`] at the rate it
 /// was built for: one set of coefficients, four stored integrator values per channel, and the ramp
 /// that carries the coefficients from one design to the next. The filter owns the ramp, so the
 /// caller must not smooth the same coefficients a second time; step `k` of `n` is read in closed

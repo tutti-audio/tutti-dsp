@@ -1,6 +1,3 @@
-//! [`SallenKeyCoefficients`]: the Sallen-Key filter of Zavalishin, *The Art of VA Filter Design*,
-//! section 5.8, with the saturator of section 6.3.
-
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_nonlinear::newton;
@@ -105,8 +102,8 @@ impl<F: Real> SallenKeyState<F> {
     }
 }
 
-/// The coefficients a Sallen-Key filter runs on, for one design: the lowpass SKF of Zavalishin's section 5.8
-/// as a [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over a block.
+/// The coefficients a Sallen-Key filter runs on, for one design: the Sallen-Key filter of Zavalishin,
+/// *The Art of VA Filter Design*, section 5.8, with the saturator of section 6.3, as a [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over a block.
 ///
 /// The filter is two 1-pole low-passes and a feedback `k y` that comes back to the input of the first
 /// as its high-pass part: with `w = x_BP + k y`, `y = LP1(LP1(x_LP - w) + w)` (Zavalishin, section 5.8;

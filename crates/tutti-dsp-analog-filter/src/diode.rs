@@ -1,6 +1,3 @@
-//! [`DiodeLadderCoefficients`]: the diode ladder filter, after Zavalishin, *The Art of VA Filter
-//! Design*, section 5.10 ("Diode ladder") with the nonlinear model of sections 6.9 and 6.10.
-
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, Section, prewarp, ring_out};
@@ -90,7 +87,8 @@ impl<F: Real> DiodeLadderState<F> {
 /// [`Section`], so a [`Filter`](tutti_dsp_section::Filter) runs it over a block with a ramp to the next
 /// design, resets a channel a NaN reached and reports its tail.
 ///
-/// The ladder is four trapezoidal one-pole low-passes with the interleaved feedforward and feedback
+/// The filter is the diode ladder filter, after Zavalishin, *The Art of VA Filter Design*, section 5.10
+/// ("Diode ladder") with the nonlinear model of sections 6.9 and 6.10. The ladder is four trapezoidal one-pole low-passes with the interleaved feedforward and feedback
 /// connections of the diode ladder, `y1' = w (x + y2) - w y1`, `y2' = w/2 (y1 + y3) - w y2`,
 /// `y3' = w/2 (y2 + y4) - w y3`, `y4' = w/2 y3 - w y4` (equation 5.18), closed in a loop of negative
 /// feedback `x - k y4` with no unit delay. Its transfer function is `T4(1 + s)^-1` with the Chebyshev

@@ -1,6 +1,3 @@
-//! [`LadderCoefficients`], the set a ladder's recurrence runs on, and [`LadderState`], its four
-//! stored integrator values.
-
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_nonlinear::{NEWTON_CAP, newton};
@@ -31,7 +28,8 @@ impl<F: Real> LadderState<F> {
     }
 }
 
-/// The coefficients that [`Ladder`](crate::Ladder) runs on, for one design. Build one with
+/// The set a ladder's recurrence runs on, the coefficients that [`Ladder`](crate::Ladder) runs on,
+/// for one design. Build one with
 /// [`new`](Self::new) and filter one sample at a time with [`tick`](Self::tick), for example in a
 /// polyphonic synthesizer with one ladder per voice.
 ///

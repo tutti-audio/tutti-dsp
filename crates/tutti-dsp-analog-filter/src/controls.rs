@@ -1,5 +1,3 @@
-//! [`LadderType`], [`LadderSaturation`] and [`LadderControls`]: what a ladder is asked to be.
-
 use tutti_units::{Drive, Hz, Resonance};
 
 /// Which output of the four-stage ladder is used, which sets the response (low-pass or high-pass)
@@ -81,8 +79,10 @@ pub enum LadderSaturation {
     PerStage,
 }
 
-/// What a ladder is asked to do: its tap, cutoff, resonance, the gain into the loop and where it
-/// saturates.
+/// What a ladder is asked to be and to do: its tap, cutoff, resonance, the gain into the loop and
+/// where it saturates.
+///
+/// The tap is a [`LadderType`] and the saturation a [`LadderSaturation`].
 ///
 /// # Examples
 ///
