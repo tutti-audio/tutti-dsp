@@ -1,8 +1,12 @@
 //! Chroma: the energy of a magnitude spectrum folded into the twelve pitch classes.
 //!
-//! This is the harmonic pitch class profile of Gomez (E. Gomez, "Tonal description of polyphonic
-//! audio for music content processing", *INFORMS Journal on Computing* 18(3), 2006). The local
-//! maxima of the magnitude spectrum inside a band are placed to a fraction of a bin by parabolic
+//! This follows the harmonic pitch class profile of E. Gomez and P. Herrera, "Estimating the
+//! tonality of polyphonic audio files: cognitive versus machine learning modelling strategies",
+//! *ISMIR* 2004, Sec. 3: the magnitudes of the spectral peaks within a frequency band are summed
+//! into the twelve pitch classes, a tuning is taken into account, and the vector is normalized in
+//! each frame. The rest of this description is this crate's own choice, not the paper's: the
+//! pitch class of a peak is not weighted over neighbouring classes, the peak positions and the
+//! subharmonic votes below are this crate's. The local maxima of the magnitude spectrum inside a band are placed to a fraction of a bin by parabolic
 //! interpolation of the log magnitude, and each peak's energy (its squared amplitude) is added to
 //! the pitch class of its frequency and of its subharmonics `f/2 .. f/n`, each weighted by the
 //! decay to the power of its order less one. A peak thereby also votes for the notes it may be a

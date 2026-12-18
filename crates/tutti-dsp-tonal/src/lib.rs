@@ -3,7 +3,7 @@
 //! [`Chord`](tutti_music::Chord)), so no type of their own stands beside them.
 //!
 //! - **Chroma**: a [`ChromaFolder`] folds the peaks of one magnitude spectrum into the twelve
-//!   pitch classes, the harmonic pitch class profile of Gomez (2006). A [`TuningEstimate`]
+//!   pitch classes, a harmonic pitch class profile after Gomez and Herrera (2004). A [`TuningEstimate`]
 //!   carries the tuning of a recording across frames.
 //! - **Key**: [`estimate_key`] correlates a chroma with the major and minor profiles of
 //!   Krumhansl and Kessler or of Temperley, rotated to each tonic; [`mean_chroma`] averages a

@@ -19,9 +19,11 @@ const FLAT: f64 = 1e-6;
 
 /// Krumhansl and Kessler's major-key probe-tone profile: C. L. Krumhansl and E. J. Kessler,
 /// "Tracing the dynamic changes in perceived tonal organization in a spatial representation of
-/// musical keys", *Psychological Review* 89(4), 1982, pp. 334-368. The values are as tabulated in
-/// C. L. Krumhansl, *Cognitive Foundations of Musical Pitch*, Oxford University Press, 1990,
-/// p. 80, and reproduced in D. Temperley (1999), *Music Perception* 17(1), Fig. 1, p. 68.
+/// musical keys", *Psychological Review* 89(4), 1982, pp. 334-368. The values are those printed
+/// under the bars of Fig. 1, p. 68, of D. Temperley, "What's key for key? The Krumhansl-Schmuckler
+/// key-finding algorithm reconsidered", *Music Perception* 17(1), 1999, whose caption credits
+/// "Data from Krumhansl, 1990, p. 80" (C. L. Krumhansl, *Cognitive Foundations of Musical
+/// Pitch*, Oxford University Press).
 const KRUMHANSL_MAJOR: [f64; 12] = [
     6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
 ];
@@ -41,7 +43,7 @@ const TEMPERLEY_MINOR: [f64; 12] = [5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5,
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum KeyProfile {
-    /// The probe-tone ratings of Krumhansl and Kessler (1982), as tabulated by Krumhansl (1990).
+    /// The probe-tone ratings of Krumhansl and Kessler (1982), as printed in Temperley (1999), Fig. 1.
     #[default]
     Krumhansl,
     /// Temperley's profiles (1999), which weigh the scale degrees more evenly and read minor keys

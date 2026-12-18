@@ -5,8 +5,10 @@
 //! 1. **Templates.** A [`ChordTemplates`] table holds chord shapes as sets of pitch classes above
 //!    a root (a [`PitchClassSet`], as in [`tutti_music::Chord::intervals`]). Each shape on each of
 //!    the twelve roots is a binary template, and its score is the cosine similarity of the
-//!    frame's chroma with it (Fujishima, "Realtime chord recognition of musical sound: a system
-//!    using Common Lisp Music", *ICMC* 1999). The table is data: [`ChordTemplates::triads`] holds
+//!    frame's chroma with it. Matching a pitch class profile numerically against chord shapes to
+//!    find the root and the chord type is the approach of Fujishima, "Realtime chord recognition
+//!    of musical sound: a system using Common Lisp Music", *ICMC* 1999 (its abstract); the
+//!    cosine score is this crate's choice. The table is data: [`ChordTemplates::triads`] holds
 //!    the major and minor triads, and a seventh or suspended chord is one more row, not another
 //!    algorithm.
 //! 2. **No chord.** A fixed score stands for "no chord" in a frame that has pitch, and 1 in a
@@ -17,9 +19,10 @@
 //!    with a third at 0.15 of its root and fifth still reads, at 0.87.
 //!
 //! The states (every template on every root, and "no chord") are then smoothed by a Viterbi
-//! search in the manner of Mauch and Dixon ("Simultaneous estimation of chords and musical
-//! context from audio", *IEEE Transactions on Audio, Speech, and Language Processing* 18(6),
-//! 2010): an emission of `sharpness * score` per frame, a probability
+//! search (Mauch and Dixon, "Simultaneous estimation of chords and musical context from
+//! audio", *IEEE Transactions on Audio, Speech, and Language Processing* 18(6), 2010, infer their
+//! chord sequences by Viterbi over a far richer network, Sec. IV; the model here is this crate's
+//! own): an emission of `sharpness * score` per frame, a probability
 //! [`self_transition`](ChordConfig::self_transition) of staying in a state and the rest shared
 //! evenly among the others. A short flicker costs two switches and a short chord pays for them,
 //! so the prior sets how many frames a chord must last, which depends on the hop.
