@@ -22,8 +22,7 @@ use tutti_dsp_section::prewarp;
 /// numerator by unity gain at DC, the analog gain at the centre and a stationary point of the
 /// magnitude there. This design instead matches the analog gain at DC, at the centre and at
 /// Nyquist; the idea of matching the Nyquist gain is after Orfanidis, "Digital Parametric
-/// Equalizer Design With Prescribed Nyquist-Frequency Gain" (JAES, 1997), which was not checked
-/// against this numerator.
+/// Equalizer Design With Prescribed Nyquist-Frequency Gain" (JAES, 1997).
 ///
 /// For the general mapping of an analog filter's poles and zeros by `z = e^{sT}`, see
 /// [`AnalogFilter::matched_z`](crate::AnalogFilter::matched_z).

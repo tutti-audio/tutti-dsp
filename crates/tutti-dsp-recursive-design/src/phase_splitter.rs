@@ -64,9 +64,10 @@ pub type Quadrature<F> = Series<SecondOrder<F>, 4>;
 /// is within [`QUADRATURE_ERROR`] of a quarter turn. Together they produce the analytic signal of
 /// the input (a signal and its Hilbert transform), which is what a frequency shifter or a
 /// single-sideband modulator needs. Each chain is first-order all-pass sections in `z^-2`,
-/// `H(z) = (z^-2 - a^2) / (1 - a^2 z^-2)`. The design is Olli Niemitalo's polyphase IIR Hilbert
-/// transformer (after Niemitalo, 2003; the page was not checked), whose coefficients are used
-/// here and not rederived; the concept is after Zavalishin, *The Art of VA Filter Design*,
+/// `H(z) = (z^-2 - a^2) / (1 - a^2 z^-2)`. The design is a polyphase IIR Hilbert
+/// transformer, the structure of Olli Niemitalo's 2003 note "90 degree phase difference IIR allpass
+/// pair"; the coefficients are a fixed table, and the tests pin the unit gain and the phase
+/// difference above. The concept is after Zavalishin, *The Art of VA Filter Design*,
 /// section 10.11, "Phase splitter", which builds a different one.
 ///
 /// # Sign
