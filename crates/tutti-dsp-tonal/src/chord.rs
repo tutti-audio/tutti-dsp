@@ -30,7 +30,7 @@
 
 use alloc::vec::Vec;
 
-use tutti_dsp_analysis::{StickyTransition, viterbi};
+use tutti_dsp_analysis::{StickyTransition, ViterbiError, viterbi};
 use tutti_music::{Chord, PitchClass, PitchClassSet};
 use tutti_spectrum::{GridView, PitchClass as Class, Spectrum};
 use tutti_units::{Normalized, Real, Unit};
@@ -63,6 +63,15 @@ pub enum ChordError {
         states: usize,
         /// The length given.
         found: usize,
+    },
+    /// The decode needs more back pointers (`frames * states`, two bytes each) than
+    /// [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS).
+    #[error("{frames} frames of {states} chord states need more back pointers than a decode keeps")]
+    TooLarge {
+        /// The frames of the chromagram.
+        frames: usize,
+        /// The states of the table: twelve per shape and one for no chord.
+        states: usize,
     },
     /// A chroma value is NaN or infinite.
     #[error("the chromagram holds a NaN or an infinity")]
@@ -286,7 +295,9 @@ impl Default for ChordConfig {
 ///
 /// The search is `O(frames * states)`: with an even switch probability the best way into a state
 /// is a stay or a switch from the best other state ([`StickyTransition`]), and the back pointers
-/// are two bytes per frame and state. Scores are `f64`, and each frame's are shifted so the best
+/// are two bytes per frame and state, so at most
+/// [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) (2^27, 256 MiB) frames times states:
+/// about 5 million frames of the triads' 25 states, or 2000 frames of the largest table. Scores are `f64`, and each frame's are shifted so the best
 /// is 0, so a long input costs no precision. The chroma is scaled by its own norm, so the result
 /// does not depend on its level.
 ///
@@ -316,8 +327,9 @@ impl Default for ChordConfig {
 ///
 /// # Errors
 ///
-/// [`ChordError::NonFiniteInput`] for a NaN or an infinity in the chromagram, and
-/// [`ChordError::NegativeInput`] for a negative value. Nothing is decoded then.
+/// [`ChordError::NonFiniteInput`] for a NaN or an infinity in the chromagram,
+/// [`ChordError::NegativeInput`] for a negative value, and [`ChordError::TooLarge`] when frames
+/// times states pass the bound above, before anything is allocated. Nothing is decoded then.
 pub fn decode_chords<F: Real>(
     templates: &ChordTemplates,
     chromagram: GridView<'_, F, Class>,
@@ -339,11 +351,15 @@ pub fn decode_chords<F: Real>(
         chromagram.frames().get(),
         |t, row: &mut [f64]| {
             let frame = chromagram.row(tutti_spectrum::FrameIndex::new(t));
-            // The row is `states` long, so the scores cannot be refused.
-            let _ = templates.scores(frame, row);
+            templates.scores(frame, row)?;
             row.iter_mut().for_each(|s| *s *= sharpness);
+            Ok(())
         },
-    );
+    )
+    .map_err(|error| match error {
+        ViterbiError::TooLarge { frames, states } => ChordError::TooLarge { frames, states },
+        ViterbiError::Emission { error, .. } => error,
+    })?;
     Ok(path
         .into_iter()
         .map(|state| templates.chord(state))

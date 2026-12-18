@@ -20,6 +20,33 @@ pub trait Transition<F: Real> {
     fn advance(&mut self, score: &[F], via: &mut [F], from: &mut [u16]);
 }
 
+/// The most back pointers (`frames * states`, two bytes each) a [`viterbi()`] decode keeps:
+/// 2^27, which is 256 MiB. A decode over more is refused before it allocates.
+pub const MAX_BACK_POINTERS: usize = 1 << 27;
+
+/// What a [`viterbi()`] decode stops with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ViterbiError<E> {
+    /// The decode needs more back pointers than [`MAX_BACK_POINTERS`].
+    #[error(
+        "{frames} frames of {states} states need more than the {MAX_BACK_POINTERS} back pointers a decode keeps"
+    )]
+    TooLarge {
+        /// The frames asked for.
+        frames: usize,
+        /// The states of the model.
+        states: usize,
+    },
+    /// The emission failed at `frame`; no later frame was asked for.
+    #[error("the emission failed at frame {frame}: {error}")]
+    Emission {
+        /// The frame whose emission failed.
+        frame: usize,
+        /// Why.
+        error: E,
+    },
+}
+
 /// The best state path over `frames` frames (Viterbi, 1967), as one state per
 /// frame, under `transition`.
 ///
@@ -38,7 +65,8 @@ pub trait Transition<F: Real> {
 ///   layer. A frame takes time `states * layers * (2 * half_width + 1)`.
 ///
 /// `emission(frame, row)` fills `row` (`transition.states()` long) with the
-/// score of each state at `frame`. Scores are log scores in the float `F` the
+/// score of each state at `frame`, or fails; the decode stops at the first
+/// failure, asks for no later frame and returns [`ViterbiError::Emission`]. Scores are log scores in the float `F` the
 /// search runs in, so a larger sum is a likelier path. Each frame's scores
 /// are shifted so the best is zero, which keeps them exact over any number of
 /// frames.
@@ -58,30 +86,33 @@ pub trait Transition<F: Real> {
 /// let rows = [[0.0, -1.0], [-0.5, 0.0], [0.0, -1.0]];
 /// let path = viterbi(StickyTransition::new(2, 0.0, -2.0), 3, |t, row| {
 ///     row.copy_from_slice(&rows[t]);
-/// });
+///     Ok::<(), std::convert::Infallible>(())
+/// })?;
 /// assert_eq!(path, [0, 0, 0]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[must_use]
-pub fn viterbi<F: Real, T: Transition<F>>(
+pub fn viterbi<F: Real, T: Transition<F>, E>(
     mut transition: T,
     frames: usize,
-    mut emission: impl FnMut(usize, &mut [F]),
-) -> Vec<u16> {
+    mut emission: impl FnMut(usize, &mut [F]) -> Result<(), E>,
+) -> Result<Vec<u16>, ViterbiError<E>> {
     let states = usize::from(transition.states());
+    fits(frames, states)?;
     if frames == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if states < 2 {
-        return vec![0; frames];
+        return Ok(vec![0; frames]);
     }
+    let fail = |frame, error| ViterbiError::Emission { frame, error };
     let mut score = vec![F::ZERO; states];
     let mut via = vec![F::ZERO; states];
     let mut row = vec![F::ZERO; states];
-    emission(0, &mut score);
+    emission(0, &mut score).map_err(|error| fail(0, error))?;
     let mut back = vec![0u16; frames * states];
     for t in 1..frames {
         transition.advance(&score, &mut via, &mut back[t * states..(t + 1) * states]);
-        emission(t, &mut row);
+        emission(t, &mut row).map_err(|error| fail(t, error))?;
         let mut best = -F::MAX;
         for s in 0..states {
             score[s] = via[s] + row[s];
@@ -98,7 +129,15 @@ pub fn viterbi<F: Real, T: Transition<F>>(
         path[t] = state as u16;
         state = usize::from(back[t * states + state]);
     }
-    path
+    Ok(path)
+}
+
+/// `Ok` when `frames * states` (at least `frames`) back pointers are within the cap.
+fn fits<E>(frames: usize, states: usize) -> Result<(), ViterbiError<E>> {
+    match frames.checked_mul(states.max(1)) {
+        Some(cells) if cells <= MAX_BACK_POINTERS => Ok(()),
+        _ => Err(ViterbiError::TooLarge { frames, states }),
+    }
 }
 
 /// Staying costs one log score and moving to any other state another.

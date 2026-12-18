@@ -8,6 +8,16 @@ fn scores(count: usize, seed: u64) -> Vec<f64> {
 
 const STATES: usize = 25;
 
+/// An emission that cannot fail, from one that fills the row.
+fn infallible(
+    mut fill: impl FnMut(usize, &mut [f64]),
+) -> impl FnMut(usize, &mut [f64]) -> Result<(), core::convert::Infallible> {
+    move |t, row| {
+        fill(t, row);
+        Ok(())
+    }
+}
+
 /// The search under a sticky model.
 fn sticky(
     states: u16,
@@ -19,8 +29,9 @@ fn sticky(
     viterbi(
         StickyTransition::new(states, stay, switch),
         frames,
-        emission,
+        infallible(emission),
     )
+    .unwrap()
 }
 
 /// The linear-time search finds the same best path as trying every path:
@@ -154,14 +165,19 @@ fn the_band_is_triangular_and_closed_beyond_the_half_width() {
 fn a_banded_path_moves_at_most_the_half_width_a_frame() {
     let half_width = 3u16;
     let frames = 6;
-    let path = viterbi(banded(16, 2, half_width, 0.9), frames, |t, row| {
-        row.fill(0.0);
-        let want = if t == 0 { 0 } else { 15 };
-        // Frame 0 outweighs every later frame together.
-        let reward = if t == 0 { 1000.0 } else { 50.0 };
-        row[want] = reward;
-        row[16 + want] = reward;
-    });
+    let path = viterbi(
+        banded(16, 2, half_width, 0.9),
+        frames,
+        infallible(|t, row| {
+            row.fill(0.0);
+            let want = if t == 0 { 0 } else { 15 };
+            // Frame 0 outweighs every later frame together.
+            let reward = if t == 0 { 1000.0 } else { 50.0 };
+            row[want] = reward;
+            row[16 + want] = reward;
+        }),
+    )
+    .unwrap();
     assert_eq!(path[0] % 16, 0);
     for w in path.windows(2) {
         assert!((w[0] % 16).abs_diff(w[1] % 16) <= half_width, "{path:?}");
@@ -196,7 +212,12 @@ fn the_banded_search_is_the_best_path() {
                 best = (score, path);
             }
         }
-        let found = viterbi(model.clone(), 4, |t, row| row.copy_from_slice(&emit[t]));
+        let found = viterbi(
+            model.clone(),
+            4,
+            infallible(|t, row| row.copy_from_slice(&emit[t])),
+        )
+        .unwrap();
         let found: Vec<usize> = found.iter().map(|&s| usize::from(s)).collect();
         assert_eq!(found, best.1);
     }
@@ -225,4 +246,66 @@ fn a_banded_model_of_nothing_is_refused() {
         BandedTransition::<f64>::triangular(3, 0, 1, -0.1, -2.0).unwrap_err(),
         BandedTransitionError::NoLayers
     );
+}
+
+/// A decode over more back pointers than the cap is refused before it allocates or asks for a
+/// frame, and one at the cap is not (the cap's frame count with two states, and a count whose
+/// product overflows a `usize`).
+#[test]
+fn a_decode_past_the_back_pointer_cap_is_refused_before_it_starts() {
+    let asked = core::cell::Cell::new(0);
+    let count = |_: usize, _: &mut [f64]| {
+        asked.set(asked.get() + 1);
+        Ok::<(), core::convert::Infallible>(())
+    };
+    let sticky = |states| StickyTransition::new(states, -0.1, -2.0);
+    for (states, frames) in [
+        (2, MAX_BACK_POINTERS / 2 + 1),
+        (3, MAX_BACK_POINTERS),
+        (65535, usize::MAX),
+        (2, usize::MAX),
+        (1, MAX_BACK_POINTERS + 1),
+    ] {
+        assert_eq!(
+            viterbi(sticky(states), frames, count),
+            Err(ViterbiError::TooLarge {
+                frames,
+                states: usize::from(states)
+            }),
+            "{states} states, {frames} frames"
+        );
+    }
+    assert_eq!(asked.get(), 0);
+    // The cap itself is allowed (checked without allocating the 256 MiB table).
+    for (frames, states) in [
+        (MAX_BACK_POINTERS / 2, 2),
+        (MAX_BACK_POINTERS, 1),
+        (0, 65535),
+    ] {
+        assert_eq!(fits::<()>(frames, states), Ok(()), "{frames} x {states}");
+    }
+}
+
+/// The first failing emission ends the decode: no later frame is asked for and the error names
+/// the frame and carries the cause.
+#[test]
+fn a_failing_emission_stops_the_decode_at_its_frame() {
+    let mut asked = Vec::new();
+    let found = viterbi(
+        StickyTransition::new(3, -0.1, -2.0),
+        100,
+        |t, row: &mut [f64]| {
+            asked.push(t);
+            row.fill(0.0);
+            if t == 4 { Err("bad frame") } else { Ok(()) }
+        },
+    );
+    assert_eq!(
+        found,
+        Err(ViterbiError::Emission {
+            frame: 4,
+            error: "bad frame"
+        })
+    );
+    assert_eq!(asked, [0, 1, 2, 3, 4]);
 }

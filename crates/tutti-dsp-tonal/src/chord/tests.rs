@@ -310,3 +310,24 @@ fn the_settings_refuse_what_they_cannot_hold() {
         invalid: &[0.0, 0.009, 100.01, -1.0, f64::NAN, f64::INFINITY],
     });
 }
+
+/// A decode whose back pointers pass the bound is refused by name before it allocates them. The
+/// largest table has `5461 * 12 + 1 = 65533` states, so the 2^27 bound is passed at 2049 frames
+/// (`2048 * 65533` is under it, `2049 * 65533` over); the 2049 frames are 200 KB of chroma.
+#[test]
+fn a_decode_past_the_back_pointer_bound_is_refused_by_name() {
+    let shapes = vec![Chord::major(PitchClass::C).intervals; 5461];
+    let big = ChordTemplates::new(&shapes, Normalized::clamped(0.85)).unwrap();
+    assert_eq!(big.states(), 65_533);
+    let frames = 2049;
+    assert!(frames * usize::from(big.states()) > tutti_dsp_analysis::MAX_BACK_POINTERS);
+    assert!(2048 * usize::from(big.states()) <= tutti_dsp_analysis::MAX_BACK_POINTERS);
+    let chroma = vec![[0.5f64; 12]; frames];
+    assert_eq!(
+        decode_chords(&big, grid(&chroma).as_view(), ChordConfig::default()).unwrap_err(),
+        ChordError::TooLarge {
+            frames,
+            states: 65_533
+        }
+    );
+}

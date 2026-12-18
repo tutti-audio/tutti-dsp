@@ -144,7 +144,10 @@ pub use tempo::{
 };
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
-pub use viterbi::{BandedTransition, BandedTransitionError, StickyTransition, Transition, viterbi};
+pub use viterbi::{
+    BandedTransition, BandedTransitionError, MAX_BACK_POINTERS, StickyTransition, Transition,
+    ViterbiError, viterbi,
+};
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

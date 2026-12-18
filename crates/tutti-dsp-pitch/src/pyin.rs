@@ -1,6 +1,6 @@
 //! pYIN: YIN with a probabilistic threshold and a decoded track.
 
-use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, viterbi};
+use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, ViterbiError, viterbi};
 use tutti_spectrum::FrameIndex;
 use tutti_units::{Cents, Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit};
 
@@ -149,6 +149,15 @@ pub enum PyinError {
         /// The frames given.
         frames: usize,
     },
+    /// A track whose decoding needs more back pointers (two bytes each, a frame and a state, and
+    /// the states are two layers of the band's bins) than [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) allows.
+    #[error("{frames} frames of {states} states need more back pointers than a decode keeps")]
+    TooLarge {
+        /// The frames given.
+        frames: usize,
+        /// The states of the decoder: two layers of the band's bins.
+        states: usize,
+    },
     /// A frame is not [`frame_len`](Pyin::frame_len) samples.
     #[error("frame {frame}: {error}")]
     Frame {
@@ -283,9 +292,12 @@ impl Pyin {
     ///
     /// # Errors
     ///
-    /// [`PyinError::TooManyFrames`] past [`MAX_FRAMES`]; [`PyinError::Frame`] for a frame of the
+    /// [`PyinError::TooManyFrames`] past [`MAX_FRAMES`]; [`PyinError::TooLarge`] when the frames
+    /// and the band's bins need more than [`MAX_BACK_POINTERS`](tutti_dsp_analysis::MAX_BACK_POINTERS) back pointers (about 256 MiB),
+    /// before any frame is read; [`PyinError::Frame`] for a frame of the
     /// wrong length and [`PyinError::NonFinite`] for a NaN or an infinity in one, each naming the
-    /// first such frame. Nothing is returned then.
+    /// first such frame, at which the track stops: no later frame is read. Nothing is returned
+    /// then.
     pub fn track<'a, F: Real + 'a>(
         &mut self,
         mut frames: impl ExactSizeIterator<Item = &'a [F]>,
@@ -301,34 +313,28 @@ impl Pyin {
             weights,
             transition,
         } = self;
-        let mut fault = None;
         let (path, voiced) = Self::decode(transition.clone(), *bins, count, |t, into| {
             let Some(frame) = frames.next() else {
-                return 0.0;
+                return Ok(0.0);
             };
             match yin.load(frame) {
                 Ok(None) => {}
                 Ok(Some(sample)) => {
-                    fault.get_or_insert(PyinError::NonFinite {
+                    return Err(PyinError::NonFinite {
                         frame: FrameIndex::new(t),
                         sample,
                     });
-                    return 0.0;
                 }
                 Err(error) => {
-                    fault.get_or_insert(PyinError::Frame {
+                    return Err(PyinError::Frame {
                         frame: FrameIndex::new(t),
                         error,
                     });
-                    return 0.0;
                 }
             }
             yin.compute();
-            candidate_weights(yin, weights, *lowest, into)
-        });
-        if let Some(fault) = fault {
-            return Err(fault);
-        }
+            Ok(candidate_weights(yin, weights, *lowest, into))
+        })?;
         Ok(path
             .iter()
             .zip(&voiced)
@@ -350,18 +356,19 @@ impl Pyin {
 
     /// The best state path over `frames` frames, and the voiced mass of each. `observe(t, into)`
     /// fills `into` (one slot a bin, zeroed) with frame `t`'s candidate weights and returns the
-    /// mass it placed on the grid; the rest of the frame's probability is unvoiced.
+    /// mass it placed on the grid; the rest of the frame's probability is unvoiced. The first
+    /// error of `observe` ends the decode.
     fn decode(
         transition: BandedTransition<f64>,
         bins: usize,
         frames: usize,
-        mut observe: impl FnMut(usize, &mut [f64]) -> f64,
-    ) -> (Vec<u16>, Vec<f64>) {
+        mut observe: impl FnMut(usize, &mut [f64]) -> Result<f64, PyinError>,
+    ) -> Result<(Vec<u16>, Vec<f64>), PyinError> {
         let mut voiced = Vec::with_capacity(frames);
         let mut candidates = vec![0.0; bins];
         let path = viterbi(transition, frames, |t, row| {
             candidates.fill(0.0);
-            let placed = observe(t, &mut candidates);
+            let placed = observe(t, &mut candidates)?;
             voiced.push(placed);
             let unvoiced = (1.0 - placed).max(0.0) / bins as f64;
             let (voiced_row, unvoiced_row) = row.split_at_mut(bins);
@@ -369,8 +376,13 @@ impl Pyin {
                 *slot = libm::log(weight.max(EMISSION_FLOOR));
             }
             unvoiced_row.fill(libm::log(unvoiced.max(EMISSION_FLOOR)));
-        });
-        (path, voiced)
+            Ok(())
+        })
+        .map_err(|error| match error {
+            ViterbiError::TooLarge { frames, states } => PyinError::TooLarge { frames, states },
+            ViterbiError::Emission { error, .. } => error,
+        })?;
+        Ok((path, voiced))
     }
 }
 

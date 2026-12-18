@@ -263,9 +263,9 @@ fn the_decoded_path_is_the_best_of_all_paths() {
     ];
     let observe = |t: usize, into: &mut [f64]| {
         into.copy_from_slice(&observed[t]);
-        observed[t].iter().sum()
+        Ok(observed[t].iter().sum())
     };
-    let (path, _) = Pyin::decode(pyin.transition.clone(), pyin.bins, frames, observe);
+    let (path, _) = Pyin::decode(pyin.transition.clone(), pyin.bins, frames, observe).unwrap();
     let emission = |t: usize, state: u16| {
         let (layer, bin) = (usize::from(state) / 4, usize::from(state) % 4);
         let placed: f64 = observed[t].iter().sum();
@@ -316,8 +316,9 @@ fn a_frame_that_favours_the_octave_follows_its_neighbours() {
         } else {
             into[bin_at(t)] = 1.0;
         }
-        1.0
-    });
+        Ok(1.0)
+    })
+    .unwrap();
     for (t, &state) in path.iter().enumerate() {
         assert_eq!(usize::from(state), bin_at(t), "frame {t}");
     }
@@ -342,12 +343,13 @@ fn an_unvoiced_run_must_pay_for_its_two_switches() {
         let (path, _) = Pyin::decode(pyin.transition.clone(), pyin.bins, frames, |t, into| {
             if (10..10 + run).contains(&t) {
                 into[240] = w;
-                w
+                Ok(w)
             } else {
                 into[240] = 1.0;
-                1.0
+                Ok(1.0)
             }
-        });
+        })
+        .unwrap();
         let unvoiced_frames = path
             .iter()
             .filter(|&&s| usize::from(s) >= pyin.bins)
@@ -416,6 +418,57 @@ fn no_frames_is_an_empty_track_and_too_many_are_refused() {
             frames: MAX_FRAMES + 1
         })
     );
+}
+
+/// A band of 20 Hz to 8 kHz at 16 kHz has `1037` bins and so `2074` states, which over the most
+/// frames a track takes is more than the `2^27` back pointers a decode keeps; it is refused
+/// before a frame is read. The default band at the same frame count is within the cap.
+#[test]
+fn a_track_whose_back_pointers_pass_the_cap_is_refused_before_reading() {
+    let mut config = PyinConfig::new(rate());
+    config.lowest = positive(20.0);
+    config.highest = positive(8000.0);
+    let mut wide = Pyin::new(config).unwrap();
+    let read = core::cell::Cell::new(0usize);
+    let frame = vec![0.0f32; wide.frame_len().get()];
+    let frames = (0..MAX_FRAMES).map(|_| {
+        read.set(read.get() + 1);
+        frame.as_slice()
+    });
+    let error = wide.track(frames).unwrap_err();
+    let PyinError::TooLarge { frames, states } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(frames, MAX_FRAMES);
+    assert!(frames * states > tutti_dsp_analysis::MAX_BACK_POINTERS);
+    assert_eq!(read.get(), 0);
+    // The default band's 962 states are within it at the same count.
+    assert!(962 * MAX_FRAMES <= tutti_dsp_analysis::MAX_BACK_POINTERS);
+}
+
+/// A bad frame ends the track at it: no frame after it is read, however many were asked for.
+#[test]
+fn a_bad_frame_stops_the_track_without_reading_the_rest() {
+    let read = core::cell::Cell::new(0usize);
+    let good = vec![0.0f32; FRAME];
+    let mut bad = good.clone();
+    bad[7] = f32::NAN;
+    let frames = (0..1000).map(|i| {
+        read.set(read.get() + 1);
+        if i == 2 {
+            bad.as_slice()
+        } else {
+            good.as_slice()
+        }
+    });
+    assert_eq!(
+        tracker().track(frames),
+        Err(PyinError::NonFinite {
+            frame: FrameIndex::new(2),
+            sample: 7
+        })
+    );
+    assert_eq!(read.get(), 3);
 }
 
 #[test]
@@ -516,8 +569,9 @@ fn a_rise_within_the_transition_width_is_followed_and_one_beyond_it_is_not() {
     let follow = |step: usize| {
         let (path, _) = Pyin::decode(pyin.transition.clone(), pyin.bins, frames, |t, into| {
             into[20 + step * t] = 1.0;
-            1.0
-        });
+            Ok(1.0)
+        })
+        .unwrap();
         path
     };
     for (t, &state) in follow(20).iter().enumerate() {
@@ -542,14 +596,15 @@ fn a_path_never_crosses_unreached_bins_when_the_unvoiced_layer_is_cheaper() {
     let (path, voiced) = Pyin::decode(pyin.transition.clone(), pyin.bins, 4, |t, into| match t {
         0 => {
             into[100] = 1.0;
-            1.0
+            Ok(1.0)
         }
         3 => {
             into[150] = 1.0;
-            1.0
+            Ok(1.0)
         }
-        _ => 0.0,
-    });
+        _ => Ok(0.0),
+    })
+    .unwrap();
     assert_eq!(voiced, [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(usize::from(path[0]), 100);
     assert!(
