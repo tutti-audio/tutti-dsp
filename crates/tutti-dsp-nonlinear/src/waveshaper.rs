@@ -1,5 +1,3 @@
-//! [`Waveshaper`]: a [`Waveshape`] applied to every channel of a block, at a drive it ramps.
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};

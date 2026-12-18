@@ -1,13 +1,13 @@
-//! The antiderivative forms of the curves: each kind's unit curve `g` and the two orders of the
-//! quotient of its antiderivatives that replaces the curve at one sample.
-//!
-//! A quotient `(F(a) - F(b)) / (a - b)` of two antiderivatives cancels when the ends are close,
-//! so each curve's quotient is written as a difference that does not: the mean of `g` over the
-//! segment from `b` to `a` is formed from the ends' differences (`a - b`, `|a| - |b|`,
-//! `clamp(a) - clamp(b)`, `ln_1p` of a ratio of differences), each exact or to the relative
-//! precision of the float, so the result is within a few `epsilon` of the closed form at any
-//! gap and no guard is needed. What remains is the curves with no such form, which take a
-//! [`Guard`].
+// The antiderivative forms of the curves: each kind's unit curve `g` and the two orders of the
+// quotient of its antiderivatives that replaces the curve at one sample.
+//
+// A quotient `(F(a) - F(b)) / (a - b)` of two antiderivatives cancels when the ends are close,
+// so each curve's quotient is written as a difference that does not: the mean of `g` over the
+// segment from `b` to `a` is formed from the ends' differences (`a - b`, `|a| - |b|`,
+// `clamp(a) - clamp(b)`, `ln_1p` of a ratio of differences), each exact or to the relative
+// precision of the float, so the result is within a few `epsilon` of the closed form at any
+// gap and no guard is needed. What remains is the curves with no such form, which take a
+// [`Guard`].
 
 use tutti_units::Real;
 

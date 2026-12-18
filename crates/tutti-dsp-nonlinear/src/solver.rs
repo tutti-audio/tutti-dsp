@@ -1,12 +1,3 @@
-//! The capped Newton-Raphson solve a nonlinear stage runs per sample.
-//!
-//! [`newton`] and [`newton_warm`] solve `f(u) = 0` from a start with exactly `CAP` Newton steps
-//! (Zavalishin, *The Art of VA Filter Design*, 6.5 "Iterative methods"): no tolerance is tested and
-//! nothing exits early, so the cost per sample is fixed and the output is a function of the inputs
-//! alone, which keeps a parallel render bit-identical to a serial one. A stage states the residual
-//! its cap leaves from the convergence of its own equation: a seed's distance from the root, and
-//! the Newton recurrence `e' <= (M / 2m) e^2` for `|f''| <= M` and `|f'| >= m`.
-
 use core::ops::{Div, Sub};
 
 use tutti_units::Real;
@@ -22,14 +13,20 @@ use tutti_units::Real;
 /// prewarped `g` ([`DiodeClipper`](crate::DiodeClipper) states it), below the rounding of `f64`.
 pub const NEWTON_CAP: usize = 2;
 
-/// Finds a root of `f` with exactly `CAP` Newton steps from `start`.
+/// Finds a root of `f` with exactly `CAP` Newton steps from `start`: the capped solve a nonlinear
+/// stage runs per sample.
 ///
-/// The count is fixed: no tolerance is tested and the loop never exits early, so the cost per call
-/// is constant and the result depends only on the arguments. `f` returns the value and the slope at
-/// a point, and the slope must not be zero on the path (a zero slope gives an infinite or NaN
-/// result, which is not checked). `f` is called `CAP` times: the first step takes the value and the
-/// slope of the start, not a second evaluation of them. `F` is any type that can subtract and
-/// divide.
+/// The steps are Newton-Raphson's (Zavalishin, *The Art of VA Filter Design*, 6.5 "Iterative
+/// methods"). The count is fixed: no tolerance is tested and the loop never exits early, so the
+/// cost per call is constant and the result depends only on the arguments, which keeps a parallel
+/// render bit-identical to a serial one. `f` returns the value and the slope at a point, and the
+/// slope must not be zero on the path (a zero slope gives an infinite or NaN result, which is not
+/// checked). `f` is called `CAP` times: the first step takes the value and the slope of the start,
+/// not a second evaluation of them. `F` is any type that can subtract and divide.
+///
+/// A stage states the residual its cap leaves from the convergence of its own equation: a seed's
+/// distance from the root, and the Newton recurrence `e' <= (M / 2m) e^2` for `|f''| <= M` and
+/// `|f'| >= m`. [`newton_warm`] is the same solve from the better of two starts.
 ///
 /// # Examples
 ///

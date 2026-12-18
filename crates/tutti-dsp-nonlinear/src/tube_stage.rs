@@ -1,73 +1,3 @@
-//! [`TubeStage`]: a triode common-cathode gain stage, solved per sample by a capped Newton
-//! iteration from a closed-form seed.
-//!
-//! # The circuit
-//!
-//! A triode with its grid driven, a plate load `R_p` to a supply `B+`, and a coupling
-//! capacitor at the output. The plate current follows Koren's model (Koren 1996, "Improved
-//! vacuum tube models for SPICE simulations"), with `V_gk` the grid-to-cathode and `V_pk` the
-//! plate-to-cathode voltage:
-//!
-//! ```text
-//! E1 = (V_pk / Kp) ln(1 + exp(Kp (1 / mu + V_gk / sqrt(KVB + V_pk^2))))
-//! I_p = (E1^Ex / KG1) (1 + sgn E1)
-//! ```
-//!
-//! The parameters are the 12AX7 set of Koren's paper (`mu` 100, `Ex` 1.4, `KG1` 1060, `Kp` 600,
-//! `KVB` 300); the supply 250 V, the plate load 100 kOhm and the cathode resistor 1.5 kOhm are
-//! the usual values of a 12AX7 gain stage and named constants here (`tutti_units` has no volt
-//! or ohm unit, and the user sets a drive in decibels, not a circuit). The plate voltage is the
-//! root of the load line
-//!
-//! ```text
-//! f(V_pk) = V_pk - B+ + R_p I_p(V_pk, V_gk) = 0
-//! ```
-//!
-//! # The stage
-//!
-//! The cathode resistor is bypassed by a capacitor large enough that it carries the DC current
-//! alone: the cathode sits at the rest voltage `V_k = I_p0 R_k` and the grid sees
-//! `V_gk = -V_k + g x`, with `x` the input and `g` the drive's gain in volts per unit of
-//! signal. The plate is memoryless in `V_gk` (the tube's capacitances are far above the audio
-//! band), and a coupling capacitor of corner [`COUPLING_CORNER`] takes it to the output: the
-//! first-order high-pass of [`FirstOrder::dc_blocker`]. The rest point `(V_gk, V_pk)` is
-//! solved when the stage is built, by bisection on the self-bias condition `I_p R_k = -V_gk`
-//! and on the load line.
-//!
-//! **Normalization.** The output is `(V_p0 - V_pk) / (|A| 1 V)`, with `A = -g_m (r_p || R_p)`
-//! the small-signal gain at the rest point: a small signal at drive 0 dB has gain 1 (the
-//! stage's inversion is undone), `A = -R_p I_g / (1 + R_p I_v)` for `I_g = dI_p / dV_gk` and
-//! `I_v = dI_p / dV_pk`.
-//!
-//! # The solve
-//!
-//! `I_p` rises with `V_pk` (`dI_p / dV_pk >= 0`; the module's tests sweep it), so `f` is
-//! increasing with slope `f' = 1 + R_p I_v >= 1` and has one root, in `0 < V_pk <= B+`, and a
-//! Newton iterate's distance from it is at most `|f|`. Newton from `V_pk = 0` or below, where the
-//! tube is cut off and `f' = 1`, overshoots to `B+` and oscillates, so the start is the
-//! closed-form **seed** of the saturated tube: positive where the tube conducts, and `B+` where it
-//! does not.
-//!
-//! With `z0 = Kp (1 / mu + V_gk / sqrt KVB)` (the exponent at `V_pk` small against `sqrt KVB`),
-//! `a = softplus(z0) / Kp` and `c = R_p (2 / KG1) a^Ex`, the load line reads
-//! `V + c V^Ex = B+`. With `c^(-1 / Ex) = kappa / a`, `kappa = (R_p 2 / KG1)^(-1 / Ex)` a
-//! constant, its first approximation is `V = (B+ / c)^(1 / Ex) = B+^(1 / Ex) kappa / a` (the term
-//! `c V^Ex` carries the load), refined by two steps of
-//! `V <- ((B+ - V) / c)^(1 / Ex) = (B+ - V)^(1 / Ex) kappa / a`, a contraction of ratio
-//! `V / (Ex (B+ - V))`. A seed past `B+` (the tube cut off) is `B+`.
-//!
-//! The solver takes [`TUBE_NEWTON_CAP`] steps from the seed alone: the grid voltage fixes the
-//! plate voltage, and a warm start from the previous sample is no better (the step from the
-//! seed is the same whatever the signal did before, so the render is a function of each
-//! sample alone). The cap is 4. The error is measured by the module's tests, sweeping `V_gk`
-//! from -35 V to +35 V in 0.05 V steps: at worst `0.5` V after two steps, `4e-4` V after three
-//! and `2.8e-10` V after four. The error in the solution bounds the residual `f` by `f'` times
-//! it, and `f' >= 1` bounds the error by the residual.
-//!
-//! The grid voltage is not bounded by a grid current (the tube's grid diode is not
-//! modelled): a drive's peak reaches `V_gk` of `+/- 32` V, over which the Koren expression
-//! stays smooth, and the plate current at the saturated seed's `V_pk` is the model's.
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
@@ -106,7 +36,7 @@ const CATHODE_RESISTOR: f64 = 1_500.0;
 const FULL_SCALE: f64 = 1.0;
 
 /// The Newton steps of every solve, 4: the iteration from the seed leaves `2.8e-10` V at this
-/// cap, against `4e-4` V at three (the module's measured sweep).
+/// cap, against `4e-4` V at three (the measured sweep of the tests).
 pub(crate) const TUBE_NEWTON_CAP: usize = 4;
 
 /// The corner of the output coupling capacitor, 10 Hz: below the audible range, with a time constant
@@ -264,7 +194,7 @@ impl<F: Float> Triode<F> {
         self.scale * self.ex * e1.powf(self.ex - F::ONE) * v * logistic / s
     }
 
-    /// The saturated-tube seed for the grid voltage `vg`: module docs, "The solve". At most
+    /// The saturated-tube seed for the grid voltage `vg`: see [`TubeStage`], "The solve". At most
     /// `B+`.
     #[inline]
     fn seed(&self, vg: F) -> F {
@@ -282,7 +212,7 @@ impl<F: Float> Triode<F> {
         }
     }
 
-    /// The plate voltage at grid voltage `vg`: [`TUBE_NEWTON_CAP`] Newton steps from the seed.
+    /// The plate voltage at grid voltage `vg`: `TUBE_NEWTON_CAP` Newton steps from the seed.
     #[inline]
     fn solve(&self, vg: F) -> F {
         newton::<F, TUBE_NEWTON_CAP>(|v| self.residual(vg, v), self.seed(vg))
@@ -362,6 +292,73 @@ impl Operating {
 /// capacitor.
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+///
+/// # The circuit
+///
+/// A triode with its grid driven, a plate load `R_p` to a supply `B+`, and a coupling
+/// capacitor at the output. The plate current follows Koren's model (Koren 1996, "Improved
+/// vacuum tube models for SPICE simulations"), with `V_gk` the grid-to-cathode and `V_pk` the
+/// plate-to-cathode voltage:
+///
+/// ```text
+/// E1 = (V_pk / Kp) ln(1 + exp(Kp (1 / mu + V_gk / sqrt(KVB + V_pk^2))))
+/// I_p = (E1^Ex / KG1) (1 + sgn E1)
+/// ```
+///
+/// The parameters are the 12AX7 set of Koren's paper (`mu` 100, `Ex` 1.4, `KG1` 1060, `Kp` 600,
+/// `KVB` 300); the supply 250 V, the plate load 100 kOhm and the cathode resistor 1.5 kOhm are
+/// the usual values of a 12AX7 gain stage and named constants of the implementation (`tutti_units` has no volt
+/// or ohm unit, and the user sets a drive in decibels, not a circuit). The plate voltage is the
+/// root of the load line
+///
+/// ```text
+/// f(V_pk) = V_pk - B+ + R_p I_p(V_pk, V_gk) = 0
+/// ```
+///
+/// # The stage
+///
+/// The cathode resistor is bypassed by a capacitor large enough that it carries the DC current
+/// alone: the cathode sits at the rest voltage `V_k = I_p0 R_k` and the grid sees
+/// `V_gk = -V_k + g x`, with `x` the input and `g` the drive's gain in volts per unit of
+/// signal. The plate is memoryless in `V_gk` (the tube's capacitances are far above the audio
+/// band), and a coupling capacitor of corner [`COUPLING_CORNER`] takes it to the output: the
+/// first-order high-pass of [`FirstOrder::dc_blocker`]. The rest point `(V_gk, V_pk)` is
+/// solved when the stage is built, by bisection on the self-bias condition `I_p R_k = -V_gk`
+/// and on the load line.
+///
+/// **Normalization.** The output is `(V_p0 - V_pk) / (|A| 1 V)`, with `A = -g_m (r_p || R_p)`
+/// the small-signal gain at the rest point: a small signal at drive 0 dB has gain 1 (the
+/// stage's inversion is undone), `A = -R_p I_g / (1 + R_p I_v)` for `I_g = dI_p / dV_gk` and
+/// `I_v = dI_p / dV_pk`.
+///
+/// # The solve
+///
+/// `I_p` rises with `V_pk` (`dI_p / dV_pk >= 0`; the tests sweep it), so `f` is
+/// increasing with slope `f' = 1 + R_p I_v >= 1` and has one root, in `0 < V_pk <= B+`, and a
+/// Newton iterate's distance from it is at most `|f|`. Newton from `V_pk = 0` or below, where the
+/// tube is cut off and `f' = 1`, overshoots to `B+` and oscillates, so the start is the
+/// closed-form **seed** of the saturated tube: positive where the tube conducts, and `B+` where it
+/// does not.
+///
+/// With `z0 = Kp (1 / mu + V_gk / sqrt KVB)` (the exponent at `V_pk` small against `sqrt KVB`),
+/// `a = softplus(z0) / Kp` and `c = R_p (2 / KG1) a^Ex`, the load line reads
+/// `V + c V^Ex = B+`. With `c^(-1 / Ex) = kappa / a`, `kappa = (R_p 2 / KG1)^(-1 / Ex)` a
+/// constant, its first approximation is `V = (B+ / c)^(1 / Ex) = B+^(1 / Ex) kappa / a` (the term
+/// `c V^Ex` carries the load), refined by two steps of
+/// `V <- ((B+ - V) / c)^(1 / Ex) = (B+ - V)^(1 / Ex) kappa / a`, a contraction of ratio
+/// `V / (Ex (B+ - V))`. A seed past `B+` (the tube cut off) is `B+`.
+///
+/// The solver takes `TUBE_NEWTON_CAP` steps from the seed alone: the grid voltage fixes the
+/// plate voltage, and a warm start from the previous sample is no better (the step from the
+/// seed is the same whatever the signal did before, so the render is a function of each
+/// sample alone). The cap is 4. The error is measured by the tests, sweeping `V_gk`
+/// from -35 V to +35 V in 0.05 V steps: at worst `0.5` V after two steps, `4e-4` V after three
+/// and `2.8e-10` V after four. The error in the solution bounds the residual `f` by `f'` times
+/// it, and `f' >= 1` bounds the error by the residual.
+///
+/// The grid voltage is not bounded by a grid current (the tube's grid diode is not
+/// modelled): a drive's peak reaches `V_gk` of `+/- 32` V, over which the Koren expression
+/// stays smooth, and the plate current at the saturated seed's `V_pk` is the model's.
 ///
 /// # Examples
 ///

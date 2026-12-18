@@ -1,5 +1,3 @@
-//! What a stage refuses to take as a control.
-
 use core::fmt;
 
 /// A control that must be a number is NaN or infinite.

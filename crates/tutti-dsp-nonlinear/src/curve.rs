@@ -1,5 +1,3 @@
-//! [`Curve`]: the memoryless waveshaping curves, each a few lines of arithmetic.
-
 use tutti_units::{Drive, Real};
 
 mod adaa;

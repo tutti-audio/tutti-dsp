@@ -1,4 +1,4 @@
-//! Helpers the unit tests share.
+// Helpers the unit tests share.
 
 use tutti_buffers::{Block, ChannelCount, Float, Planes, PlanesMut};
 

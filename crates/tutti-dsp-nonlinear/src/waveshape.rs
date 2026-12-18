@@ -1,6 +1,3 @@
-//! [`Waveshape`]: a curve with the order of antiderivative antialiasing it is shaped with, and
-//! [`Antialiasing`], the orders.
-
 use tutti_dsp_fir::OversamplingFactor;
 use tutti_units::{Latency, Samples, Tail};
 

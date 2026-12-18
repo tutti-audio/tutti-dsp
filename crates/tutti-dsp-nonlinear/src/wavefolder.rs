@@ -1,52 +1,3 @@
-//! [`Wavefolder`]: the Lockhart wavefolder, a transistor pair whose collector diodes fold the
-//! signal back, in closed form on the Wright omega function.
-//!
-//! # The circuit
-//!
-//! F. Esqueda, H. Pöntynen, J. D. Parker and S. Bilbao, "Virtual Analog Models of the Lockhart and
-//! Serge Wavefolders", Applied Sciences 7(12), 1328, 2017 (read in full, open access): an NPN and a
-//! PNP transistor joined at their bases and collectors, each emitter through a resistor `R` to its
-//! supply, the collector node loaded by `R_L`. With the base-emitter drops constant, the collector
-//! diodes antiparallel and one conducting at a time, Kirchhoff's laws give (their equation 21) the
-//! implicit relation of the input `v_in` and the collector voltage `v`
-//!
-//! ```text
-//! v = -(2 R_L / R) v_in + sgn(v_in) R_L I_s exp(sgn(v_in) (v_in - v) / (eta V_T)),
-//! ```
-//!
-//! with `I_s` the saturation current, `eta` the ideality factor and `V_T` the thermal voltage. The
-//! output of the module is the inverted collector voltage, `-v`, and with the Lambert W function
-//! (the principal branch `W`, which `wright_omega` evaluates as `omega(y) = W(e^y)`) it is
-//! (their equations 26 and 28)
-//!
-//! ```text
-//! f(x) = alpha x - sgn(x) eta V_T W(Delta exp(beta |x|))
-//!      = alpha x - sgn(x) eta V_T omega(ln Delta + beta |x|),
-//! alpha = 2 R_L / R,   beta = (1 + alpha) / (eta V_T),   Delta = R_L I_s / (eta V_T).
-//! ```
-//!
-//! Small inputs pass with the gain `alpha` (the exponential is of the order `Delta`, about `1e-11`),
-//! until the input is large enough for the diode to conduct, near `|x| = (alpha + ln alpha - ln
-//! Delta) / beta` volts, where `f` peaks at `alpha (x - eta V_T)`; past it the slope falls through 0
-//! to the asymptote `-1`: the signal is folded back, the more sharply for a larger `R_L`. The model
-//! was checked in the paper against SPICE to within 1 mV.
-//!
-//! # Antialiasing
-//!
-//! The first-order antiderivative of `f` is also closed in `omega` (their equation 46): with `w =
-//! omega(ln Delta + beta |x|)`, `F(x) = alpha x^2 / 2 - eta V_T w (w + 2) / (2 beta)`, because
-//! `d omega / dx = beta omega / (1 + omega)`. The first order of [`Antialiasing`] replaces `f` at a
-//! sample by the mean of `f` between this input and the one before, `(F(x) - F(x')) / (x - x')`, and
-//! by `f` at their midpoint where they are closer than the [guard](crate::Waveshaper) (their
-//! equation 50). The second order is not offered: the second antiderivative has no form here.
-//!
-//! # Units
-//!
-//! As [`DiodeClipper`](crate::DiodeClipper), no electrical quantity is a unit type: one unit of
-//! signal at unity drive is one volt into the circuit, and the output is in volts. The series
-//! resistor `R` is 15 kOhm, `I_s` 1e-17 A, `eta` 1 and `V_T` 25.864 mV (the paper's table 2); the
-//! load `R_L` is the parameter ([`FoldLoad`]).
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Latency, Real, Samples, Tail, Unit};
@@ -84,12 +35,50 @@ const SLOPE_VOLTAGE: f64 = IDEALITY * THERMAL_VOLTAGE;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct FoldLoad(f64);
 
-/// The transfer function of the Lockhart wavefolder at a load: the module's output in volts for an
+/// The transfer function of the Lockhart wavefolder at a load: its output in volts for an
 /// input in volts, `f(x) = alpha x - sgn(x) eta V_T omega(ln Delta + beta |x|)` (Esqueda, Pöntynen,
-/// Parker and Bilbao 2017; the module documentation derives its parts).
+/// Parker and Bilbao 2017; the circuit below derives its parts).
 ///
 /// It is odd, passes small signals with the gain `alpha = 2 R_L / R` and folds the signal back from
 /// about 0.3 V.
+///
+/// # The circuit
+///
+/// F. Esqueda, H. Pöntynen, J. D. Parker and S. Bilbao, "Virtual Analog Models of the Lockhart and
+/// Serge Wavefolders", Applied Sciences 7(12), 1328, 2017 (read in full, open access): an NPN and a
+/// PNP transistor joined at their bases and collectors, each emitter through a resistor `R` to its
+/// supply, the collector node loaded by `R_L`. With the base-emitter drops constant, the collector
+/// diodes antiparallel and one conducting at a time, Kirchhoff's laws give (their equation 21) the
+/// implicit relation of the input `v_in` and the collector voltage `v`
+///
+/// ```text
+/// v = -(2 R_L / R) v_in + sgn(v_in) R_L I_s exp(sgn(v_in) (v_in - v) / (eta V_T)),
+/// ```
+///
+/// with `I_s` the saturation current, `eta` the ideality factor and `V_T` the thermal voltage. The
+/// output is the inverted collector voltage, `-v`, and with the Lambert W function
+/// (the principal branch `W`, which `wright_omega` evaluates as `omega(y) = W(e^y)`) it is
+/// (their equations 26 and 28)
+///
+/// ```text
+/// f(x) = alpha x - sgn(x) eta V_T W(Delta exp(beta |x|))
+///      = alpha x - sgn(x) eta V_T omega(ln Delta + beta |x|),
+/// alpha = 2 R_L / R,   beta = (1 + alpha) / (eta V_T),   Delta = R_L I_s / (eta V_T).
+/// ```
+///
+/// Small inputs pass with the gain `alpha` (the exponential is of the order `Delta`, about `1e-11`),
+/// until the input is large enough for the diode to conduct, near `|x| = (alpha + ln alpha - ln
+/// Delta) / beta` volts, where `f` peaks at `alpha (x - eta V_T)`; past it the slope falls through 0
+/// to the asymptote `-1`: the signal is folded back, the more sharply for a larger `R_L`. The model
+/// was checked in the paper against SPICE to within 1 mV.
+///
+///
+/// # Units
+///
+/// As [`DiodeClipper`](crate::DiodeClipper), no electrical quantity is a unit type: one unit of
+/// signal at unity drive is one volt into the circuit, and the output is in volts. The series
+/// resistor `R` is 15 kOhm, `I_s` 1e-17 A, `eta` 1 and `V_T` 25.864 mV (the paper's table 2); the
+/// load `R_L` is the parameter ([`FoldLoad`]).
 ///
 /// # Examples
 ///
@@ -203,6 +192,15 @@ impl<F: Float> Shape<F> for FoldIn<F> {
 /// block that contained a NaN or an infinity has its history cleared after the block; the NaN is heard at its
 /// own frame and the frame after it reads its segment from 0. Everything is allocated in
 /// [`new`](Self::new).
+///
+/// # Antialiasing
+///
+/// The first-order antiderivative of `f` is also closed in `omega` (their equation 46): with `w =
+/// omega(ln Delta + beta |x|)`, `F(x) = alpha x^2 / 2 - eta V_T w (w + 2) / (2 beta)`, because
+/// `d omega / dx = beta omega / (1 + omega)`. The first order of [`Antialiasing`] replaces `f` at a
+/// sample by the mean of `f` between this input and the one before, `(F(x) - F(x')) / (x - x')`, and
+/// by `f` at their midpoint where they are closer than the [guard](crate::Waveshaper) (their
+/// equation 50). The second order is not offered: the second antiderivative has no form here.
 ///
 /// # Examples
 ///

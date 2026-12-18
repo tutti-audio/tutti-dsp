@@ -1,4 +1,4 @@
-//! The `serde` feature: each saved type comes back equal, and each invalid value is refused.
+// The `serde` feature: each saved type comes back equal, and each invalid value is refused.
 
 use serde::Deserialize;
 use serde::de::value::{Error as ValueError, SeqDeserializer};

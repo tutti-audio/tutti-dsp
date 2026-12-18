@@ -1,87 +1,3 @@
-//! [`DiodeClipper`]: the RC-loaded antiparallel diode pair, solved by the trapezoidal rule
-//! with a capped Newton iteration seeded by a Wright omega closed form.
-//!
-//! # The circuit
-//!
-//! A source `v_in` drives a resistor `R` into a capacitor `C` in parallel with two diodes
-//! of opposite polarity (Yeh, Abel and Smith 2007, "Simplified, physically-informed models of
-//! distortion and overdrive guitar effects pedals"). With the Shockley diode current
-//! `I_s (exp(v / n V_T) - 1)` the pair carries `2 I_s sinh(v / n V_T)`, and the voltage `v`
-//! across the capacitor obeys
-//!
-//! ```text
-//! C dv/dt = (v_in - v) / R - 2 I_s sinh(v / (n V_T))
-//! ```
-//!
-//! # The dimensionless form
-//!
-//! With `u = v / (n V_T)`, `x = v_in / (n V_T)`, `w_c = 1 / (R C)` and
-//! `beta = 2 R I_s / (n V_T)` the equation is
-//!
-//! ```text
-//! du/dt = w_c (x - u - beta sinh u)
-//! ```
-//!
-//! so the circuit is one dimensionless number, `beta`, and a rate. The parameters are the
-//! 1N4148 fit of the paper (`I_s` 2.52 nA, `n` 1.752), the thermal voltage at 300 K
-//! (25.85 mV) and `R` 2.2 kOhm, which give `beta` about `2.4e-4`. The user sets the RC
-//! corner `f_c = w_c / 2 pi` ([`DiodeClipperControls::cutoff`]) and a drive
-//! ([`ClipperDrive`]) that scales the signal before the circuit: one unit of
-//! signal at 0 dB is 1 V, and the output is the capacitor voltage in the same
-//! unit (volts). No electrical quantity is a unit type here, so these are named constants.
-//!
-//! **Small signal.** `sinh u` is `u` for small `u`, so the equation is a one-pole low-pass of
-//! corner `(1 + beta) f_c`: the diodes add a conductance of `beta` times the resistor's.
-//!
-//! **Static limit.** At `w_c` far above the signal `du/dt` is small and `x = u + beta sinh u`.
-//! With `sinh u ~ e^u / 2` (an error of `beta e^-u / 2` in the equation, at most `beta / 2`
-//! in `u` for `u >= 0`) the solution is `u = x - omega(x + ln(beta / 2))`, with `omega` the
-//! Wright omega function (`omega + ln omega = x`). The derivation above is this module's own.
-//!
-//! # The discretization
-//!
-//! The trapezoidal rule with the step prewarped to the corner, `g = tan(pi f_c / f_s)`
-//! (`f_s` the rate the clipper runs at), so the linear circuit's corner is `f_c` exactly in the
-//! analog-to-digital map `s = (2 f_s) (z - 1) / (z + 1)`. With `F(u) = x - u - beta sinh u`
-//!
-//! ```text
-//! u[n] = u[n-1] + g (F[n-1] + F[n])        i.e.   a u + g beta sinh u = p + g x[n],
-//! a = 1 + g,   p = u[n-1] + g F[n-1]
-//! ```
-//!
-//! and the state is `p`, recomputed from each solution as `p = u + g F(u)`, so rounding
-//! does not accumulate in it. The linear case is the
-//! one-pole low-pass of `g`, whose gain is `1 / sqrt(1 + (tan(pi f / f_s) / g)^2)` and whose
-//! impulse response is positive and sums to 1 for `g <= 1`.
-//!
-//! # The closed-form seed
-//!
-//! The step equation is `a u + g beta sinh u = q` with `q = p + g x`; with `b = g beta / 2` and
-//! `sinh u ~ e^u / 2` it is `a u + b e^u = q`. Put `z = (b / a) e^u`: then `u = q / a - z` and
-//! `z e^z = (b / a) e^(q / a)`, so
-//!
-//! ```text
-//! z = omega(q / a + ln(b / a)),     u_seed = q / a - z
-//! ```
-//!
-//! (for `z > 1` the form `u_seed = ln z + ln(a / b)` avoids the cancellation of `q / a - z`).
-//! The step is odd in `q`, and the seed is taken for `|q|` (where the root is at least 0, so
-//! a seed below 0 reads 0) with the sign restored. The static
-//! limit above is the step with `g -> infinity`.
-//!
-//! The seed leaves a residual of `b e^-u` (the dropped half of `sinh`), so its error in `u` is
-//! at most `e_0 = (b / a) e^-u / (1 + (b / a) e^u)`, under `beta / 2` for every `g`. Newton's
-//! recurrence `e' <= (M / 2m) e^2` has `M / m = (b/a) e^u / (1 + (b/a) e^u) < 1`, so one step
-//! leaves at most `(b / a)^3 / 2 < 1e-12` (at `u` near 0) and the [`NEWTON_CAP`] of two steps
-//! leaves under `1e-24`: below the rounding of `f64`. The residual of the discretized equation
-//! after the cap is that rounding, at every `g` and every drive in
-//! [`ClipperDrive::MIN`]`..=`[`ClipperDrive::MAX`].
-//!
-//! The solver starts from the better of the seed and the previous sample's solution (the one
-//! with the smaller residual): where the signal is slow the solution it follows is the closer.
-//!
-//! [`NEWTON_CAP`]: crate::NEWTON_CAP
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
@@ -239,7 +155,7 @@ impl<F: Float> Step<F> {
         }
     }
 
-    /// The closed-form seed for `q`: the module's `u_seed`, odd in `q`.
+    /// The closed-form seed for `q`: the `u_seed` of [`DiodeClipper`], odd in `q`.
     #[inline]
     fn seed(&self, q: F) -> F {
         let qa = q.abs() * self.inv_a;
@@ -298,6 +214,87 @@ impl<F: Float> Step<F> {
 /// block that wrote it is passed on and the next one starts from the discharged capacitor.
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+///
+/// # The circuit
+///
+/// A source `v_in` drives a resistor `R` into a capacitor `C` in parallel with two diodes
+/// of opposite polarity (Yeh, Abel and Smith 2007, "Simplified, physically-informed models of
+/// distortion and overdrive guitar effects pedals"). With the Shockley diode current
+/// `I_s (exp(v / n V_T) - 1)` the pair carries `2 I_s sinh(v / n V_T)`, and the voltage `v`
+/// across the capacitor obeys
+///
+/// ```text
+/// C dv/dt = (v_in - v) / R - 2 I_s sinh(v / (n V_T))
+/// ```
+///
+/// # The dimensionless form
+///
+/// With `u = v / (n V_T)`, `x = v_in / (n V_T)`, `w_c = 1 / (R C)` and
+/// `beta = 2 R I_s / (n V_T)` the equation is
+///
+/// ```text
+/// du/dt = w_c (x - u - beta sinh u)
+/// ```
+///
+/// so the circuit is one dimensionless number, `beta`, and a rate. The parameters are the
+/// 1N4148 fit of the paper (`I_s` 2.52 nA, `n` 1.752), the thermal voltage at 300 K
+/// (25.85 mV) and `R` 2.2 kOhm, which give `beta` about `2.4e-4`. The user sets the RC
+/// corner `f_c = w_c / 2 pi` ([`DiodeClipperControls::cutoff`]) and a drive
+/// ([`ClipperDrive`]) that scales the signal before the circuit: one unit of
+/// signal at 0 dB is 1 V, and the output is the capacitor voltage in the same
+/// unit (volts). No electrical quantity is a unit type here, so these are named constants.
+///
+/// **Small signal.** `sinh u` is `u` for small `u`, so the equation is a one-pole low-pass of
+/// corner `(1 + beta) f_c`: the diodes add a conductance of `beta` times the resistor's.
+///
+/// **Static limit.** At `w_c` far above the signal `du/dt` is small and `x = u + beta sinh u`.
+/// With `sinh u ~ e^u / 2` (an error of `beta e^-u / 2` in the equation, at most `beta / 2`
+/// in `u` for `u >= 0`) the solution is `u = x - omega(x + ln(beta / 2))`, with `omega` the
+/// Wright omega function (`omega + ln omega = x`). The derivation above is the clipper's own.
+///
+/// # The discretization
+///
+/// The trapezoidal rule with the step prewarped to the corner, `g = tan(pi f_c / f_s)`
+/// (`f_s` the rate the clipper runs at), so the linear circuit's corner is `f_c` exactly in the
+/// analog-to-digital map `s = (2 f_s) (z - 1) / (z + 1)`. With `F(u) = x - u - beta sinh u`
+///
+/// ```text
+/// u[n] = u[n-1] + g (F[n-1] + F[n])        i.e.   a u + g beta sinh u = p + g x[n],
+/// a = 1 + g,   p = u[n-1] + g F[n-1]
+/// ```
+///
+/// and the state is `p`, recomputed from each solution as `p = u + g F(u)`, so rounding
+/// does not accumulate in it. The linear case is the
+/// one-pole low-pass of `g`, whose gain is `1 / sqrt(1 + (tan(pi f / f_s) / g)^2)` and whose
+/// impulse response is positive and sums to 1 for `g <= 1`.
+///
+/// # The closed-form seed
+///
+/// The step equation is `a u + g beta sinh u = q` with `q = p + g x`; with `b = g beta / 2` and
+/// `sinh u ~ e^u / 2` it is `a u + b e^u = q`. Put `z = (b / a) e^u`: then `u = q / a - z` and
+/// `z e^z = (b / a) e^(q / a)`, so
+///
+/// ```text
+/// z = omega(q / a + ln(b / a)),     u_seed = q / a - z
+/// ```
+///
+/// (for `z > 1` the form `u_seed = ln z + ln(a / b)` avoids the cancellation of `q / a - z`).
+/// The step is odd in `q`, and the seed is taken for `|q|` (where the root is at least 0, so
+/// a seed below 0 reads 0) with the sign restored. The static
+/// limit above is the step with `g -> infinity`.
+///
+/// The seed leaves a residual of `b e^-u` (the dropped half of `sinh`), so its error in `u` is
+/// at most `e_0 = (b / a) e^-u / (1 + (b / a) e^u)`, under `beta / 2` for every `g`. Newton's
+/// recurrence `e' <= (M / 2m) e^2` has `M / m = (b/a) e^u / (1 + (b/a) e^u) < 1`, so one step
+/// leaves at most `(b / a)^3 / 2 < 1e-12` (at `u` near 0) and the [`NEWTON_CAP`] of two steps
+/// leaves under `1e-24`: below the rounding of `f64`. The residual of the discretized equation
+/// after the cap is that rounding, at every `g` and every drive in
+/// [`ClipperDrive::MIN`]`..=`[`ClipperDrive::MAX`].
+///
+/// The solver starts from the better of the seed and the previous sample's solution (the one
+/// with the smaller residual): where the signal is slow the solution it follows is the closer.
+///
+/// [`NEWTON_CAP`]: crate::NEWTON_CAP
 ///
 /// # Examples
 ///

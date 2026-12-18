@@ -1,76 +1,3 @@
-//! [`Hysteresis`]: the Jiles-Atherton model of magnetic hysteresis, discretized by the
-//! trapezoidal rule with a capped Newton solve per sample.
-//!
-//! # The model
-//!
-//! A ferromagnet's magnetization `M` follows the applied field `H` along a loop that depends
-//! on where it has been (Jiles and Atherton 1986, "Theory of ferromagnetic hysteresis"). The
-//! effective field is `H_e = H + alpha M`, the field without loss is Langevin's
-//! `M_an = M_s L(H_e / a)` with `L(x) = coth x - 1 / x`, and `M` is pulled toward `M_an` by
-//! pinning of strength `k`, `c` of the pull being reversible. The slope integrated here is the
-//! effective-field form with the total magnetization in the irreversible term (in place of
-//! the irreversible part alone), which keeps the denominator away from the pole of the
-//! textbook irreversible slope; the trapezoidal discretization follows Holters and Zoelzer
-//! (2016, "Circuit simulation with inductors and transformers based on the Jiles-Atherton
-//! model of magnetization"), not their exact slope:
-//!
-//! ```text
-//! dM/dH_e = (1 - c) max(0, delta (M_an - M)) / k + c dM_an/dH_e,    dM/dH = (dM/dH_e) / (1 - alpha dM/dH_e)
-//! ```
-//!
-//! with `delta = sign(dH)`. The `max(0, ..)` is the model's `delta_M`: magnetization never
-//! moves away from the curve it is pulled toward.
-//!
-//! # The dimensionless form
-//!
-//! With `h = H / a`, `m = M / M_s`, `kappa = k / a` and `alpha' = alpha M_s / a` the model is
-//! `x_e = h + alpha' m`, `m_an = L(x_e)`,
-//!
-//! ```text
-//! chi = (1 - c) max(0, delta (L(x_e) - m)) / kappa + c L'(x_e),     dm/dh = chi / (1 - alpha' chi)
-//! ```
-//!
-//! so the model is three numbers, `alpha'`, `kappa` and `c`; `M_s` is the unit of the output
-//! (`m` reaches 1 at saturation) and `a` the unit of the input. The physical set is the one
-//! of the Jiles-Atherton literature for a steel (`M_s` 1.6e6 A/m, `a` 1100 A/m, `k` 400 A/m,
-//! `alpha` 1.6e-3, `c` 0.2); the figures are the named constants below. The set is not
-//! checked against the 1986 paper's tables: tests compare the discretization with this
-//! equation, not the set's published loop.
-//!
-//! The user's controls map onto the set as follows. The signal is the field in units of
-//! `a`: `h = amplitude(drive) x`, so a sample of 1 at 0 dB drive is `H = a`. Saturation is
-//! `c` itself, the share of the magnetization that is reversible: 0 is the widest loop the
-//! pinning allows and 1 a memoryless saturating curve. The coercivity position `w` in
-//! `0..=1` sets `kappa = kappa_ref 16^(2 w - 1)`: `w = 0.5` is the set's `k = 400 A/m`, and
-//! each half of the scale is a factor of 16. `alpha'` stays the set's (2.327): `alpha' / 3 < 1`,
-//! so the material has no spontaneous magnetization, and along every solution tested
-//! `alpha' chi <= alpha' / 3`, so the slope's denominator stays above 0.22.
-//!
-//! # The discretization
-//!
-//! The model is rate independent: the loop depends on the path of `h`, not on how fast it is
-//! walked. One step takes `h` from `h_p` to `h` and `m` from `m_p` to the root of
-//!
-//! ```text
-//! f(m) = m - m_p - (dh / 2) (S(h_p, m_p) + S(h, m)) = 0,        S = dm/dh at delta = sign(dh)
-//! ```
-//!
-//! (the trapezoidal rule), solved by `HYSTERESIS_CAP` Newton steps from the better of the
-//! explicit Euler step `m_p + dh S(h_p, m_p)` and `m_p`. No closed form exists for the root,
-//! so the seed is the predictor, whose distance from the root is `e_0 <= (dh^2 / 2) |m''|`.
-//! A step covers at most `STEP` in `h`: a larger move is split into equal substeps (at most
-//! `MAX_SUBSTEPS`, the most a sample of magnitude 2 at the highest drive makes), so the
-//! Newton recurrence `e' <= (K / 2) e^2`, `K = sup|f''| / inf|f'|`, starts from a seed within
-//! `STEP^2 / 2 * |m''|` for every input in range. `f' = 1 - (dh / 2) S_m >= 1` where the pull
-//! is active, and `S_m` is small where it is not. `f''` is not bounded in closed form to a
-//! useful figure (the slope's denominator and the pull's corner both enter it), so the cap is
-//! the measured one: see `HYSTERESIS_CAP`.
-//!
-//! The Langevin function and its derivatives below `SERIES_BELOW` are evaluated from the
-//! series `x / 3 - x^3 / 45 + 2 x^5 / 945 - ..` (eight terms, truncation under `1e-19` at the
-//! threshold): the closed forms lose `eps / x`, `eps / x^2` and `eps / x^3` there to
-//! cancellation between terms of size `1 / x^n`.
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
@@ -158,7 +85,7 @@ impl HysteresisDrive {
 
 /// The material of a [`Hysteresis`]: the two numbers that set its loop, fixed when it is built.
 ///
-/// [`Default`] is the steel of the module's figures: a saturation of 0.2 and a coercivity of 0.5.
+/// [`Default`] is the steel of the [`Hysteresis`] figures: a saturation of 0.2 and a coercivity of 0.5.
 ///
 /// # Examples
 ///
@@ -269,7 +196,7 @@ pub(crate) struct Model<F: Real> {
 }
 
 impl<F: Real> Model<F> {
-    /// The model at saturation `c` and coercivity position `w` (see the module).
+    /// The model at saturation `c` and coercivity position `w` (see [`Hysteresis`]).
     pub(crate) fn new(saturation: Normalized, coercivity: Normalized) -> Self {
         let c = saturation.get();
         let kappa = KAPPA_REF * <f64 as Real>::powf(KAPPA_SPAN, 2.0 * coercivity.get() - 1.0);
@@ -308,8 +235,8 @@ impl<F: Real> Model<F> {
         (chi / den, dchi / (den * den))
     }
 
-    /// The trapezoidal step of `m` from `(h_p, m_p)` to the field `h`, the root of the module's
-    /// `f` after `HYSTERESIS_CAP` Newton steps.
+    /// The trapezoidal step of `m` from `(h_p, m_p)` to the field `h`, the root of the
+    /// `f` of [`Hysteresis`] after `HYSTERESIS_CAP` Newton steps.
     #[inline]
     pub(crate) fn step(&self, h_p: F, m_p: F, h: F) -> F {
         self.step_capped::<HYSTERESIS_CAP>(h_p, m_p, h)
@@ -386,6 +313,76 @@ const CHUNK: usize = 16;
 /// default drive takes a few (about 6 times a sine's time, measured); and a signal that jumps full
 /// scale back and forth at the highest drive takes the whole 128 (about 70 times a sine's). Budget
 /// the real-time cost for the worst case, not for a sine.
+///
+/// # The model
+///
+/// A ferromagnet's magnetization `M` follows the applied field `H` along a loop that depends
+/// on where it has been (Jiles and Atherton 1986, "Theory of ferromagnetic hysteresis"). The
+/// effective field is `H_e = H + alpha M`, the field without loss is Langevin's
+/// `M_an = M_s L(H_e / a)` with `L(x) = coth x - 1 / x`, and `M` is pulled toward `M_an` by
+/// pinning of strength `k`, `c` of the pull being reversible. The slope integrated here is the
+/// effective-field form with the total magnetization in the irreversible term (in place of
+/// the irreversible part alone), which keeps the denominator away from the pole of the
+/// textbook irreversible slope; the trapezoidal discretization follows Holters and Zoelzer
+/// (2016, "Circuit simulation with inductors and transformers based on the Jiles-Atherton
+/// model of magnetization"), not their exact slope:
+///
+/// ```text
+/// dM/dH_e = (1 - c) max(0, delta (M_an - M)) / k + c dM_an/dH_e,    dM/dH = (dM/dH_e) / (1 - alpha dM/dH_e)
+/// ```
+///
+/// with `delta = sign(dH)`. The `max(0, ..)` is the model's `delta_M`: magnetization never
+/// moves away from the curve it is pulled toward.
+///
+/// # The dimensionless form
+///
+/// With `h = H / a`, `m = M / M_s`, `kappa = k / a` and `alpha' = alpha M_s / a` the model is
+/// `x_e = h + alpha' m`, `m_an = L(x_e)`,
+///
+/// ```text
+/// chi = (1 - c) max(0, delta (L(x_e) - m)) / kappa + c L'(x_e),     dm/dh = chi / (1 - alpha' chi)
+/// ```
+///
+/// so the model is three numbers, `alpha'`, `kappa` and `c`; `M_s` is the unit of the output
+/// (`m` reaches 1 at saturation) and `a` the unit of the input. The physical set is the one
+/// of the Jiles-Atherton literature for a steel (`M_s` 1.6e6 A/m, `a` 1100 A/m, `k` 400 A/m,
+/// `alpha` 1.6e-3, `c` 0.2); the figures are constants of the implementation. The set is not
+/// checked against the 1986 paper's tables: tests compare the discretization with this
+/// equation, not the set's published loop.
+///
+/// The user's controls map onto the set as follows. The signal is the field in units of
+/// `a`: `h = amplitude(drive) x`, so a sample of 1 at 0 dB drive is `H = a`. Saturation is
+/// `c` itself, the share of the magnetization that is reversible: 0 is the widest loop the
+/// pinning allows and 1 a memoryless saturating curve. The coercivity position `w` in
+/// `0..=1` sets `kappa = kappa_ref 16^(2 w - 1)`: `w = 0.5` is the set's `k = 400 A/m`, and
+/// each half of the scale is a factor of 16. `alpha'` stays the set's (2.327): `alpha' / 3 < 1`,
+/// so the material has no spontaneous magnetization, and along every solution tested
+/// `alpha' chi <= alpha' / 3`, so the slope's denominator stays above 0.22.
+///
+/// # The discretization
+///
+/// The model is rate independent: the loop depends on the path of `h`, not on how fast it is
+/// walked. One step takes `h` from `h_p` to `h` and `m` from `m_p` to the root of
+///
+/// ```text
+/// f(m) = m - m_p - (dh / 2) (S(h_p, m_p) + S(h, m)) = 0,        S = dm/dh at delta = sign(dh)
+/// ```
+///
+/// (the trapezoidal rule), solved by `HYSTERESIS_CAP` Newton steps from the better of the
+/// explicit Euler step `m_p + dh S(h_p, m_p)` and `m_p`. No closed form exists for the root,
+/// so the seed is the predictor, whose distance from the root is `e_0 <= (dh^2 / 2) |m''|`.
+/// A step covers at most `STEP` in `h`: a larger move is split into equal substeps (at most
+/// `MAX_SUBSTEPS`, the most a sample of magnitude 2 at the highest drive makes), so the
+/// Newton recurrence `e' <= (K / 2) e^2`, `K = sup|f''| / inf|f'|`, starts from a seed within
+/// `STEP^2 / 2 * |m''|` for every input in range. `f' = 1 - (dh / 2) S_m >= 1` where the pull
+/// is active, and `S_m` is small where it is not. `f''` is not bounded in closed form to a
+/// useful figure (the slope's denominator and the pull's corner both enter it), so the cap is
+/// the measured one: see `HYSTERESIS_CAP`.
+///
+/// The Langevin function and its derivatives below `SERIES_BELOW` are evaluated from the
+/// series `x / 3 - x^3 / 45 + 2 x^5 / 945 - ..` (eight terms, truncation under `1e-19` at the
+/// threshold): the closed forms lose `eps / x`, `eps / x^2` and `eps / x^3` there to
+/// cancellation between terms of size `1 / x^n`.
 ///
 /// # Examples
 ///

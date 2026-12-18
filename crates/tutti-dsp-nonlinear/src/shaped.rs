@@ -1,6 +1,6 @@
-//! The processor shared by the shapers with a closed-form antiderivative that are not a
-//! [`Curve`](crate::Curve): a memoryless function `g` with the antiderivative `G` that first-order
-//! antiderivative antialiasing (ADAA) needs, at a drive the processor ramps.
+// The processor shared by the shapers with a closed-form antiderivative that are not a
+// [`Curve`](crate::Curve): a memoryless function `g` with the antiderivative `G` that first-order
+// antiderivative antialiasing (ADAA) needs, at a drive the processor ramps.
 
 use alloc::boxed::Box;
 
