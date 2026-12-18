@@ -29,6 +29,10 @@ fft = [
     "tutti-spectrum/fft",
 ]
 
+# `Serialize` and `Deserialize` of the geometry, its window and the pitch shift. Off by default, and it
+# enables no `std`.
+serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde"]
+
 [dependencies]
 # `Samples`, `SampleRate`, `Hz`, `Latency`, `Radians` and `Real`: the quantities of
 # a geometry and the float the vocoder is generic over.
@@ -49,8 +53,12 @@ realfft = { workspace = true, optional = true }
 libm = { workspace = true, optional = true }
 # The `Error` derive of `StftError`.
 thiserror.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The reference transform of the geometry's sine test.
 realfft.workspace = true
 # The sine and the comparison the tests share.

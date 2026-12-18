@@ -1133,6 +1133,8 @@ dependencies = [
  "criterion",
  "libm",
  "realfft",
+ "serde",
+ "serde_json",
  "thiserror",
  "tutti-buffers",
  "tutti-dsp-fixtures",

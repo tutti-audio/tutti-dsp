@@ -100,6 +100,8 @@ mod error;
 mod geometry;
 #[cfg(feature = "fft")]
 mod pitch;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 #[cfg(feature = "fft")]
 mod stft;
 #[cfg(all(test, feature = "fft"))]

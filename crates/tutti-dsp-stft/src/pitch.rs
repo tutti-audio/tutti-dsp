@@ -43,6 +43,7 @@ const ROUNDING: usize = 16;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = -2400.0, max = 2400.0, neutral = 0.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PitchShift(f64);
 
 impl PitchShift {

@@ -15,6 +15,7 @@ use crate::StftError;
 /// zero-padding), so this is also the FFT size.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(what = "a window of at least one sample", valid = |raw| raw.get() > 0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct WindowLength(Samples);
 
 /// The hop size `R` of an STFT, the frames' advance: at least one sample.
@@ -22,6 +23,7 @@ pub struct WindowLength(Samples);
 /// [`new`](Self::new) refuses zero, which would never advance, and never clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(what = "a hop of at least one sample", valid = |raw| raw.get() > 0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HopSize(Samples);
 
 /// The overlaps a hop search tries, as [`Window::cola_overlap`] does: powers of two from 1 to 16.
@@ -37,6 +39,7 @@ const EXACT_RIPPLE: f64 = 1e-9;
 /// [`cola_overlap`](Window::cola_overlap); a Kaiser window is not exact at any hop, so its overlap
 /// is chosen by the ripple it leaves ([`StftGeometry::ripple`], [`StftGeometry::hop_within`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum StftWindow {
     /// A generalized cosine window (Hann, Hamming, Blackman, ...).
@@ -105,7 +108,14 @@ impl Window for StftWindow {
 /// assert_eq!(geometry.bin_of(Hz::new(1_500.0)), 32.0);
 /// assert!(geometry.is_cola());
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a geometry saves as its length, hop, rate and window. Every field is
+/// checked by its own type and any combination is a geometry ([`new`](Self::new) refuses none), so
+/// the geometry derives. A window that is a [`CosineWindow`] of no name cannot be saved.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StftGeometry {
     length: WindowLength,
     hop: HopSize,
@@ -349,6 +359,14 @@ impl StftGeometry {
 /// // A Hann window needs an overlap of 4: a hop of 512 ripples.
 /// assert!(ColaGeometry::try_from(geometry(512)).is_err());
 /// ```
+///
+/// # Serde
+///
+/// With the `serde` feature a geometry saves as the [`StftGeometry`] and the ripple bound it keeps:
+/// its [`ripple`](StftGeometry::ripple), not below `1e-9`, the width of an exact overlap. It is read
+/// back through [`within`](Self::within) with that bound, so a hop that does not divide the length
+/// or exceeds it, or a ripple above the bound, is refused with the error of `within`. Saving
+/// allocates a hop of sums, as the ripple does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColaGeometry(StftGeometry);
 
@@ -451,6 +469,38 @@ impl ColaGeometry {
     #[must_use]
     pub const fn hop(self) -> Samples {
         self.0.hop()
+    }
+}
+
+/// The saved form of a [`ColaGeometry`].
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename = "ColaGeometry")]
+struct ColaGeometryForm {
+    geometry: StftGeometry,
+    ripple_bound: Normalized,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for ColaGeometry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let ripple = self.0.ripple().get().max(EXACT_RIPPLE);
+        ColaGeometryForm {
+            geometry: self.0,
+            ripple_bound: Normalized::clamped(ripple),
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ColaGeometry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ColaGeometryForm {
+            geometry,
+            ripple_bound,
+        } = ColaGeometryForm::deserialize(deserializer)?;
+        Self::within(geometry, ripple_bound).map_err(serde::de::Error::custom)
     }
 }
 
