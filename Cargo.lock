@@ -977,6 +977,8 @@ dependencies = [
  "assert_no_alloc",
  "criterion",
  "libm",
+ "serde",
+ "serde_json",
  "tutti-buffers",
  "tutti-dsp-fir",
  "tutti-dsp-fixtures",

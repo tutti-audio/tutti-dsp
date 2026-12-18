@@ -81,6 +81,7 @@ const SLOPE_VOLTAGE: f64 = IDEALITY * THERMAL_VOLTAGE;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
 #[unit(range(min = 1_000.0, max = 50_000.0))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct FoldLoad(f64);
 
 /// The transfer function of the Lockhart wavefolder at a load: the module's output in volts for an
@@ -102,6 +103,11 @@ pub struct FoldLoad(f64);
 /// assert!(fold.apply(0.6f64) < fold.apply(0.31f64));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(transparent)
+)]
 pub struct LockhartFold {
     load: FoldLoad,
 }

@@ -25,6 +25,7 @@ pub const MAX_HARMONICS: usize = 16;
 /// `new` refuses a count outside the range and never clamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 16))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HarmonicCount(u8);
 
 /// The curve `y = sum over n of w_n T_n(x)` for `x` in `-1..=1`, from the weights `w_1, w_2, ...` of
@@ -49,7 +50,16 @@ pub struct HarmonicCount(u8);
 /// // The input is cut to -1..=1.
 /// assert_eq!(cubic.apply(7.0f64), cubic.apply(1.0));
 /// ```
+///
+/// With the `serde` feature a curve saves as the list of its weights, from the fundamental, and is
+/// read back through the [`TryFrom`] above, which refuses an empty list, a list past
+/// [`MAX_HARMONICS`] and a weight that is not finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "alloc::vec::Vec<Gain>", try_from = "alloc::vec::Vec<Gain>")
+)]
 pub struct ChebyshevCurve {
     weights: [f64; MAX_HARMONICS],
     count: HarmonicCount,
@@ -77,6 +87,25 @@ impl TryFrom<&[Gain]> for ChebyshevCurve {
             weights: table,
             count,
         })
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<ChebyshevCurve> for alloc::vec::Vec<Gain> {
+    fn from(curve: ChebyshevCurve) -> Self {
+        curve.weights[..usize::from(curve.count.get())]
+            .iter()
+            .map(|&w| Gain::new(w))
+            .collect()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<alloc::vec::Vec<Gain>> for ChebyshevCurve {
+    type Error = OutOfRange<HarmonicCount>;
+
+    fn try_from(weights: alloc::vec::Vec<Gain>) -> Result<Self, Self::Error> {
+        Self::try_from(weights.as_slice())
     }
 }
 

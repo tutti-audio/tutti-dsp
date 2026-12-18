@@ -17,6 +17,7 @@ const CHUNK: usize = 64;
 
 /// The settings that can change while a [`Waveshaper`] runs: currently only the drive.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WaveshaperControls {
     /// Input gain into the curve, or the levels per unit of a staircase; the waveshaper floors it
     /// as [`Curve::apply`](crate::Curve::apply) does. A finite value of any size is taken (a drive

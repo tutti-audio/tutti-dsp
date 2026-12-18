@@ -14,6 +14,11 @@ exclude.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `Serialize` and `Deserialize` of the curves and shapes, the controls, the material and the
+# range-checked values. Off by default, and it enables no `std`.
+serde = ["dep:serde", "tutti-units/serde"]
+
 [dependencies]
 # `Drive`, `Db`, `Hz`, `Normalized`, `SampleRate`, `Samples`, `Latency`, `Tail` and `Real`: the
 # arguments and answers of a nonlinear stage and the float math it runs in.
@@ -32,8 +37,12 @@ tutti-dsp-lti.workspace = true
 # `cbrt` of the antialiasing guard, which `Real` has no form of; pure Rust so a result does not
 # depend on the platform's C math library.
 libm.workspace = true
+# `Serialize` and `Deserialize`, behind the `serde` feature.
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The `serde` feature's round trip.
+serde_json.workspace = true
 # The wide signal, the sine and the comparison the tests share.
 tutti-dsp-fixtures.workspace = true
 # `check_range_contract`, the check of a range-checked type (the drives).

@@ -29,6 +29,7 @@ use crate::Curve;
 /// rings that many frames after the input stops ([`tail`](Self::tail)). Every [`Curve`] has the
 /// first order and [`SecondOrderCurve`] the second ([`Waveshape`]); `Off` is the memoryless curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Antialiasing {
     /// The curve at each sample: no delay, no ring-out, and the most aliasing.
@@ -109,6 +110,7 @@ impl Antialiasing {
 /// converts from one ([`From`]) and back when it has a second order ([`TryFrom`], the error is
 /// the curve that has none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SecondOrderCurve {
     /// [`Curve::HardClip`].
     HardClip,
@@ -141,6 +143,7 @@ impl TryFrom<Curve> for SecondOrderCurve {
 /// The curve and order of a [`Waveshaper`](crate::Waveshaper): the second order holds only a
 /// curve that has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum Form {
     Memoryless(Curve),
     FirstOrder(Curve),
@@ -169,7 +172,17 @@ pub(crate) enum Form {
 /// let clip = Waveshape::second_order(SecondOrderCurve::HardClip);
 /// assert_eq!((clip.curve(), clip.antialiasing()), (Curve::HardClip, Antialiasing::SecondOrder));
 /// ```
+///
+/// With the `serde` feature a shape saves as its form: `Memoryless`, `FirstOrder` or `SecondOrder`
+/// with the curve. Every pair the form can name exists, so a read cannot make one that does not: a
+/// second order of a curve that has none is not a variant of [`SecondOrderCurve`], and the read
+/// refuses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(transparent)
+)]
 pub struct Waveshape {
     form: Form,
 }

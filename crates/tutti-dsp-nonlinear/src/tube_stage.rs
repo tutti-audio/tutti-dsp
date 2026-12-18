@@ -124,6 +124,7 @@ pub const COUPLING_CORNER: Hz = Hz::new(10.0);
     what = "a drive from -60 dB to +30 dB",
     valid = |raw| raw.get() >= -60.0 && raw.get() <= 30.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct TubeDrive(Db);
 
 impl TubeDrive {
@@ -150,6 +151,7 @@ impl TubeDrive {
 
 /// The controls of a [`TubeStage`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TubeStageControls {
     /// The gain into the tube; in range by its type.
     pub drive: TubeDrive,

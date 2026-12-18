@@ -32,6 +32,7 @@ pub(crate) use adaa::{Guard, History, each_frame};
 /// assert_eq!(Curve::HardClip.apply(0.75f64, Drive::new(2.0)), 1.0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Curve {
     /// `tanh(d x)`: smooth, tube-like saturation.

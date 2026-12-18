@@ -132,6 +132,7 @@ const LANGEVIN_SERIES: [f64; 8] = [
     what = "a drive from -24 dB to +18 dB",
     valid = |raw| raw.get() >= -24.0 && raw.get() <= 18.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HysteresisDrive(Db);
 
 impl HysteresisDrive {
@@ -170,6 +171,7 @@ impl HysteresisDrive {
 /// assert_ne!(hard, HysteresisMaterial::default());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HysteresisMaterial {
     /// The share of the magnetization that is reversible, from 0 (the widest loop the pinning
     /// allows) to 1 (no loop: a memoryless saturating curve).
@@ -190,6 +192,7 @@ impl Default for HysteresisMaterial {
 
 /// The live controls of a [`Hysteresis`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HysteresisControls {
     /// The field into the material; in range by its type.
     pub drive: HysteresisDrive,

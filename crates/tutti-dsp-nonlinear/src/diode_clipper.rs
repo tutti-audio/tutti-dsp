@@ -141,6 +141,7 @@ const SCALE: f64 = FULL_SCALE / SLOPE_VOLTAGE;
     what = "a drive from -60 dB to +60 dB",
     valid = |raw| raw.get() >= -60.0 && raw.get() <= 60.0
 ))]
+#[cfg_attr(feature = "serde", unit(Serde))]
 pub struct ClipperDrive(Db);
 
 impl ClipperDrive {
@@ -167,6 +168,7 @@ impl ClipperDrive {
 
 /// The controls of a [`DiodeClipper`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiodeClipperControls {
     /// The corner frequency of the resistor-capacitor low-pass, `1 / (2 pi R C)`: the circuit
     /// behaves as this low-pass for signals too small to switch the diodes on.

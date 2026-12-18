@@ -82,6 +82,8 @@ mod curve;
 mod diode_clipper;
 mod error;
 mod hysteresis;
+#[cfg(all(test, feature = "serde"))]
+mod serde_tests;
 mod shaped;
 mod solver;
 #[cfg(test)]
