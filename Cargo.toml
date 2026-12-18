@@ -9,8 +9,8 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tutti-audio/tutti-dsp"
-# Tests, benches and their helpers stay out of a published package.
-exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/"]
+# Tests, benches, the serde round trips and their helpers stay out of a published package.
+exclude = ["tests/", "benches/", "**/tests.rs", "**/tests/", "**/serde_tests.rs", "**/testing.rs"]
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
