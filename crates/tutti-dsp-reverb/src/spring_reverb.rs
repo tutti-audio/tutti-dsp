@@ -1,6 +1,3 @@
-//! [`SpringReverb`]: a spring's dispersive echoes, after Valimaki, Parker and Abel, "Parametric
-//! spring reverberation effect", *Journal of the Audio Engineering Society* 58(7/8), 2010.
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
@@ -239,8 +236,9 @@ struct Spring<F> {
 
 /// A spring reverb: echoes that arrive as a chirp, the highs before the lows, as in a real spring.
 ///
-/// After Valimaki, Parker and Abel (2010): a signal goes round a loop of a delay of `N` frames, a pair of
-/// cascades of `M` first-order all-passes whose unit delay is stretched to `K = 4` frames,
+/// After Valimaki, Parker and Abel, "Parametric spring reverberation effect", *Journal of the
+/// Audio Engineering Society* 58(7/8), 2010: a signal goes round a loop of a delay of `N` frames, a
+/// pair of cascades of `M` first-order all-passes whose unit delay is stretched to `K = 4` frames,
 /// `A(z) = (z^-K - g) / (1 - g z^-K)`, and a one-pole low-pass (the tone). A spring carries a pulse as
 /// a chirp, its high frequencies faster than its low ones: each all-pass has the group delay
 /// `K (1 - g^2) / (1 + g^2 - 2 g cos(w K))` frames at `w`, for `g > 0` greatest at DC,

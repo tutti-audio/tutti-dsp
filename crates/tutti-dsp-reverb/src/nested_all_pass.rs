@@ -1,5 +1,3 @@
-//! [`NestedAllPass`]: an all-pass whose delay holds another all-pass (a Gardner diffuser).
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 

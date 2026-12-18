@@ -1,5 +1,3 @@
-//! [`ShoeboxRoom`]: the early reflections of a rectangular room, by the image-source method.
-
 use alloc::vec::Vec;
 
 use tutti_buffers::ChannelIndex;

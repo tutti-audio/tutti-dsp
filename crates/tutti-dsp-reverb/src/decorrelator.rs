@@ -1,5 +1,3 @@
-//! [`Decorrelator`]: each channel through its own sparse velvet-noise filter.
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 

@@ -1,5 +1,3 @@
-//! [`Matrix`]: the feedback matrix of a feedback delay network.
-
 use alloc::boxed::Box;
 #[cfg(feature = "serde")]
 use alloc::vec::Vec;

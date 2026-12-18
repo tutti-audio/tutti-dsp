@@ -1,6 +1,3 @@
-//! [`Freeverb`]: the public-domain reverb by Jezar at Dreampoint, as Julius O. Smith, *Physical
-//! Audio Signal Processing*, describes it ("Freeverb").
-
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
@@ -77,6 +74,9 @@ impl Default for FreeverbControls {
 /// Freeverb: a mono input (the mean of the input's channels) through eight parallel damped feedback
 /// combs and four all-passes in series on each of two channels, whose lines the right channel
 /// lengthens by 23 frames (at 44.1 kHz) so that the two are decorrelated.
+///
+/// It is the public-domain reverb by Jezar at Dreampoint, as Julius O. Smith, *Physical Audio
+/// Signal Processing*, describes it ("Freeverb").
 ///
 /// A comb of `L` frames, gain `g` and damping pole `d` is the loop `v[n] = x[n] + g s[n]` with
 /// `s[n] = (1 - d) y[n] + d s[n - 1]` of its output `y[n] = v[n - L]` (PASP, "Freeverb"): an impulse

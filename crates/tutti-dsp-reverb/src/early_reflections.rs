@@ -1,6 +1,3 @@
-//! [`EarlyReflections`]: a tapped delay line (Julius O. Smith, *Physical Audio Signal Processing*,
-//! "Tapped Delay Line" and "Early Reflections").
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
@@ -52,6 +49,9 @@ struct Reflection<F> {
 }
 
 /// A set of delayed, scaled copies of the input (echoes), each sent to an output channel.
+///
+/// It is a tapped delay line (Julius O. Smith, *Physical Audio Signal Processing*,
+/// "Tapped Delay Line" and "Early Reflections").
 ///
 /// Each tap is `g z^-d` on an output channel: `y_c[n] = sum over the taps t of channel c of g_t x[n -
 /// d_t]`, where `x` is the mean of the input's channels. There is no feedback and no direct term unless a tap sits at delay zero, so the

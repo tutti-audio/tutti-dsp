@@ -1,6 +1,3 @@
-//! [`VelvetNoise`]: a sparse sequence of signed impulses, and the range-checked density and length it
-//! is made from.
-
 use alloc::vec::Vec;
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
@@ -98,7 +95,8 @@ pub struct VelvetPulse {
 /// Karjalainen and Jarvelainen, "Reducing Artifacts in Digital Reverberation by Velvet Noise"
 /// (2007): one impulse in each period
 /// `Td = fs / density` frames, at the position `round(k Td + r_k (Td - 1))` of the period `k` for a
-/// uniform `r_k` in `[0, 1)`, with the sign of a fair coin.
+/// uniform `r_k` in `[0, 1)`, with the sign of a fair coin. It is made from a range-checked
+/// [`VelvetDensity`] and a range-checked [`VelvetLength`].
 ///
 /// The positions fall in `[round(k Td), round((k + 1) Td) - 1]`, so they are distinct and rise with
 /// `k`. A sequence of `length` seconds holds `floor(length * density)` impulses (at least one), so its

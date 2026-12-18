@@ -1,5 +1,3 @@
-//! [`MaxDecay`]: the longest decay a reverb is told to hold.
-
 use tutti_units::{Seconds, Unit};
 
 /// The longest reverberation time (the time to fall 60 dB) that a reverb's control may ask for: finite,

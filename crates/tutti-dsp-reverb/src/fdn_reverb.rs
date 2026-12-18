@@ -1,6 +1,3 @@
-//! [`FdnReverb`]: a feedback delay network reverberator (Julius O. Smith, *Physical Audio Signal
-//! Processing*, "Feedback Delay Networks"; Jot and Chaigne 1991).
-
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::f64::consts::TAU;
@@ -329,6 +326,9 @@ struct Coefficients<F> {
 
 /// A reverb made of several delay lines whose outputs are mixed by a matrix and fed back into their
 /// inputs, each line losing level so that the whole decays in the time you ask for.
+///
+/// It is a feedback delay network reverberator (Julius O. Smith, *Physical Audio Signal
+/// Processing*, "Feedback Delay Networks"; Jot and Chaigne 1991).
 ///
 /// The network of `N` lines is `s[n + M_i] = A G(s[n]) + b x[n]`, the output the sum of the lines' own
 /// outputs (before their absorption, so nothing sounds before the shortest line has gone round and

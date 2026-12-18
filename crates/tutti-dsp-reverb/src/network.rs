@@ -1,5 +1,3 @@
-//! [`Network`]: a reverb as a value, and what can be said of it without running it.
-
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 

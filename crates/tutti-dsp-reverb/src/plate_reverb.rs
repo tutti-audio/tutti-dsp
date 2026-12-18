@@ -1,6 +1,3 @@
-//! [`PlateReverb`]: Dattorro's plate (Jon Dattorro, "Effect Design, Part 1: Reverberator and Other
-//! Filters", *Journal of the Audio Engineering Society* 45(9), 1997).
-
 use alloc::vec::Vec;
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
@@ -279,6 +276,9 @@ struct TankHalf<F> {
 
 /// A plate reverb after Dattorro (1997): the input is mixed to mono, diffused, and fed into a
 /// figure-eight tank of two coupled loops, from which a stereo output is tapped.
+///
+/// The plate is Dattorro's (Jon Dattorro, "Effect Design, Part 1: Reverberator and Other
+/// Filters", *Journal of the Audio Engineering Society* 45(9), 1997).
 ///
 /// In detail: the mean of the input's channels goes through a one-pole low-pass (the bandwidth) and four
 /// lattice all-passes in series (the input diffusers) into a tank of two halves wired in a figure

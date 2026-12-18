@@ -1,5 +1,3 @@
-//! [`Absorption`]: what a delay line of a feedback loop absorbs on each trip round it.
-
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::loop_gain;

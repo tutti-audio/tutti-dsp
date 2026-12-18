@@ -1,7 +1,7 @@
-//! What the reverbs share in how they cut a block.
-
 use tutti_buffers::{Block, Float, Planes};
 use tutti_units::{Real, SampleRate};
+
+// What the reverbs share in how they cut a block.
 
 /// The frames between steps of the control ramps: a reverb works once at the start of each chunk
 /// (it takes a step of each ramp and sets its coefficients from them) and then runs the chunk's
