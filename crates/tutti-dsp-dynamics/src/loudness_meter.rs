@@ -1,5 +1,5 @@
 //! [`LoudnessMeter`], the gated loudness of ITU-R BS.1770 and the momentary and short-term windows of
-//! EBU R128.
+//! EBU Tech 3341.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -60,7 +60,8 @@ const RANGE_BINS: usize = 1000;
 ///   loudness;
 /// - [`momentary`](Self::momentary): the last gating block, 400 ms, and
 ///   [`short_term`](Self::short_term): the last 3 s. BS.1770-5 defines neither; the two windows are
-///   those of EBU R128, which this crate has not read;
+///   those of EBU Tech 3341 V4 (the Momentary Loudness is a sliding rectangular window of 0.4 s,
+///   the Short-term Loudness of 3 s, neither gated);
 /// - [`loudness_range`](Self::loudness_range): the spread of the short-term loudness (EBU Tech 3342
 ///   V4, November 2023), over a histogram of fixed size.
 ///

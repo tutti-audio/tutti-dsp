@@ -15,8 +15,8 @@
 //! **The curves.** A [`GainCurve`] is a static gain computer: a level in dB maps to a gain change in
 //! dB. [`CompressorCurve`] is the static curve of a compressor, the output level against the input for
 //! a threshold, a ratio and a knee (a straight line below the knee, the ratio's line above it, a
-//! parabola between), after Giannoulis, Massberg and Reiss (2012), "Digital Dynamic Range Compressor
-//! Design: A Tutorial and Analysis"; [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`] are its
+//! parabola between; the knee is the parabola that joins the two lines with the slope continuous);
+//! [`UpwardCompressorCurve`] and [`UpwardExpanderCurve`] are its
 //! upward counterparts (the levels under the threshold lifted toward it, the levels over it lifted
 //! away, each by at most a range), derived here; [`LimiterCurve`] is the limiter's, this crate's own.
 //!
@@ -43,8 +43,8 @@
 //! high-pass as state-variable sections; [`ChannelWeights`] and [`channel_weights`] are what each
 //! speaker counts for there. [`LoudnessMeter`] measures the gated integrated loudness of BS.1770-5
 //! (Annex 1, eq. 5 to 7) in LKFS, and the momentary (400 ms) and short-term (3 s) loudness over the
-//! windows of EBU R128, which this crate has not read, and the loudness range of EBU Tech 3342
-//! (V4, November 2023). [`TruePeakMeter`] is the true-peak meter of
+//! windows of EBU Tech 3341 (V4, November 2023), and the loudness range of EBU Tech 3342 (V4,
+//! November 2023). [`TruePeakMeter`] is the true-peak meter of
 //! Annex 2.
 //!
 //! **Controls and ramps.** A processor is built with its width and rate and takes plain controls

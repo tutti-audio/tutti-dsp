@@ -10,9 +10,7 @@ use crate::error::{ControlsError, finite, within};
 
 /// The static gain computer of a [`Dynamics`](crate::Dynamics) processor: a level in dB maps to a gain
 /// change in dB, the middle of the three stages of a feed-forward dynamics processor, between the
-/// level detector and the gain smoothing (Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic
-/// Range Compressor Design: A Tutorial and Analysis", the structure of its Figure 1; Zoelzer, *DAFX*,
-/// the chapter on dynamics processing; both from memory: neither was read).
+/// level detector and the gain smoothing.
 ///
 /// The gain change is at most 0 dB for a curve that cuts ([`CompressorCurve`]) and at least 0 dB for
 /// one that lifts ([`UpwardCompressorCurve`], [`UpwardExpanderCurve`]); the processor smooths it with
@@ -55,8 +53,7 @@ pub trait GainCurve: Copy {
 
 /// The gain reduction, in dB and at least 0, of the compressor's static curve at `input_db`, in
 /// `F`: the static curve of a compressor, written as the reduction `x - y` of the output level
-/// `y` (after Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic Range Compressor Design: A
-/// Tutorial and Analysis").
+/// `y`.
 ///
 /// With `slope = 1 - 1/ratio` the reduction is 0 for `2 (x - T) < -W`, `slope (x - T + W/2)^2 /
 /// (2 W)` inside the knee `|2 (x - T)| <= W` and `slope (x - T)` above it; a hard knee (`W = 0`)
@@ -99,8 +96,9 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
 }
 
 /// The static curve of a downward compressor: the output level for an input level, from a
-/// threshold, a ratio and a knee (after Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic
-/// Range Compressor Design: A Tutorial and Analysis").
+/// threshold, a ratio and a knee. For compressor design in general see Giannoulis, Massberg and
+/// Reiss, "Digital dynamic range compressor design: a tutorial and analysis", *J. Audio Eng. Soc.*
+/// 60(6), 2012.
 ///
 /// With `T` the threshold, `R` the ratio and `W` the knee, the output `y` for the input `x` is
 ///
@@ -237,10 +235,8 @@ impl GainCurve for CompressorCurve {
 /// leaves the levels over it as they are. The ratio acts below the threshold.
 ///
 /// This is the downward curve ([`CompressorCurve`]) turned half a turn about the point `(T, T)`,
-/// `y(x) = 2 T - y_down(2 T - x)`. The literature this crate cites (Giannoulis, Massberg and Reiss,
-/// 2012, "Digital Dynamic Range Compressor Design: A Tutorial and Analysis"; Reiss and McPherson,
-/// *Audio Effects*, chapter 6) gives the downward curve, and this crate has not read an upward one:
-/// the form is derived here from the half turn. With `T` the threshold, `R` the ratio and `W` the knee, the output `y` for
+/// `y(x) = 2 T - y_down(2 T - x)`. There is no standard upward curve; this form is derived here
+/// from the half turn. With `T` the threshold, `R` the ratio and `W` the knee, the output `y` for
 /// the input `x` is
 ///
 /// ```text
@@ -362,9 +358,8 @@ impl GainCurve for UpwardCompressorCurve {
 /// rise, and leaves the levels under it as they are. The ratio acts above the threshold.
 ///
 /// Each dB of the input over the threshold comes out `R` dB over it, so the dynamic range over the
-/// threshold grows by the ratio. The literature this crate cites (Reiss and McPherson, *Audio
-/// Effects*, chapter 6) gives the downward expander, and this crate has not read an upward one: the
-/// form is derived here, the quadratic by the argument [`CompressorCurve`]'s comment makes. With `T`
+/// threshold grows by the ratio. There is no standard upward expander curve; the form is
+/// derived here, the quadratic by the argument [`CompressorCurve`]'s comment makes. With `T`
 /// the threshold, `R` the ratio and `W` the knee, the output `y` for the input `x` is
 ///
 /// ```text

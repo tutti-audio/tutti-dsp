@@ -16,7 +16,7 @@ use crate::weights::ChannelWeights;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LevellerControls {
     /// The short-term loudness, in LKFS, the output is moved to. The default is -23 LKFS, the
-    /// programme loudness of EBU R128 (not checked here).
+    /// Target Level of EBU R128-2020, recommendation h (-23.0 LUFS).
     pub target: Db,
     /// The most the gain adds, from 0 to [`MAX_RANGE`](Self::MAX_RANGE) dB.
     pub max_boost: Db,

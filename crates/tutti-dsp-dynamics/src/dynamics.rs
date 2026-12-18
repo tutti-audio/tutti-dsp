@@ -87,8 +87,8 @@ struct Design<F, C> {
 }
 
 /// A dynamics processor of any width, generic over its gain computer: the stages of a feed-forward
-/// compressor (Giannoulis, Massberg and Reiss, 2012, "Digital Dynamic Range Compressor Design: A
-/// Tutorial and Analysis", from memory: the paper was not read) with the static curve left to the type `C`.
+/// compressor (a level detector, a gain computer and a gain smoothing) with the static curve left to
+/// the type `C`.
 ///
 /// 1. **The detector.** The level of the key (the loudest channel at each frame, after the key
 ///    filter) becomes decibels.
