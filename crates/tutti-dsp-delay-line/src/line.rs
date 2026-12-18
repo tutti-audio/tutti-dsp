@@ -40,8 +40,10 @@ pub enum InterpolationMode {
     /// The Lagrange polynomial of the order given, through the order plus one frames around the
     /// delay ([`lagrange`]): a delay-centred read for an odd order, which reproduces every
     /// polynomial of that degree exactly (Julius O. Smith, *Physical Audio Signal Processing*,
-    /// "Lagrange Interpolation"). Its magnitude is 1 at DC and falls with frequency, less so the
-    /// higher the order.
+    /// "Lagrange Interpolation"). Its magnitude is 1 at DC. A delay-centred read (an odd order, the
+    /// delay between the middle two nodes) never exceeds 1 and so only loses high frequencies.
+    /// An off-centre read can boost them: half a frame from the newest frame, the order 5 read
+    /// has magnitude 2.5 at the Nyquist frequency.
     ///
     /// The nodes are the `order + 1` frames from `floor(delay) - (order - 1) / 2` (an integer
     /// division), so an odd order has the delay between the middle two nodes and an even order

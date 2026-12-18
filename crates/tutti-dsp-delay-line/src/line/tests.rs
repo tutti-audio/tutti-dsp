@@ -590,3 +590,70 @@ fn an_even_order_read_starts_its_nodes_at_the_whole_frame() {
         assert_eq!(got != 0.0, moves, "spike {spike} back: {got}");
     }
 }
+
+/// The magnitude `|sum_m h[m] e^{-j w m}|` of the impulse response `h`, at `steps + 1` frequencies
+/// from DC to the Nyquist frequency, as `(peak, at Nyquist)`.
+fn magnitude_peak(h: &[f64], steps: usize) -> (f64, f64) {
+    let at = |w: f64| {
+        let (re, im) = h.iter().enumerate().fold((0.0, 0.0), |(re, im), (m, &v)| {
+            let (s, c) = (w * m as f64).sin_cos();
+            (re + v * c, im - v * s)
+        });
+        re.hypot(im)
+    };
+    let peak = (0..=steps)
+        .map(|i| at(core::f64::consts::PI * i as f64 / steps as f64))
+        .fold(0.0, f64::max);
+    (peak, at(core::f64::consts::PI))
+}
+
+/// The impulse response of the read at delay `d`: an impulse is pushed, then zeros, and the read
+/// is taken after each push.
+fn read_impulse_response(order: u8, d: f64) -> Vec<f64> {
+    let mut line = DelayLine::<f64>::new(Samples::new(16));
+    let mode = lagrange_mode(order);
+    let mut h = Vec::new();
+    for n in 0..=12 {
+        line.push(f64::from(u8::from(n == 0)));
+        h.push(line.read(pos(d), mode));
+    }
+    h
+}
+
+/// A delay-centred Lagrange read (an odd order, the delay between the middle two nodes) has
+/// magnitude 1 at DC and never above 1 anywhere: a lowpass.
+#[test]
+fn a_centred_lagrange_read_has_unit_dc_gain_and_never_boosts() {
+    for order in [1u8, 3, 5, 7] {
+        for step in 0..=20 {
+            let d = f64::from(order + 1) / 2.0 + f64::from(step) / 20.0;
+            let h = read_impulse_response(order, d);
+            let (peak, _) = magnitude_peak(&h, 2000);
+            let dc: f64 = h.iter().sum();
+            assert!((dc - 1.0).abs() < 1e-9, "order {order}, delay {d}: DC {dc}");
+            assert!(peak < 1.0 + 1e-9, "order {order}, delay {d}: peak {peak}");
+        }
+    }
+}
+
+/// An off-centre read near the newest frame can boost. The order 5 read half a frame from the
+/// newest frame has the nodes `0..=5` and `x = 0.5`; its response at the Nyquist frequency is the
+/// interpolant of the alternating sequence `(-1)^k` at `x`, which Newton's forward-difference form
+/// gives as `sum_j C(x, j) (-2)^j` over `j < 6`, here `-2.5`. The order 3 read at 0.3 frames
+/// peaks above 1 inside the band.
+#[test]
+fn an_off_centre_lagrange_read_near_the_newest_frame_boosts() {
+    let h = read_impulse_response(5, 0.5);
+    let (_, nyquist) = magnitude_peak(&h, 2000);
+    let mut binomial = 1.0;
+    let mut series = 0.0;
+    for j in 0..6 {
+        series += binomial * (-2.0f64).powi(j);
+        binomial *= (0.5 - f64::from(j)) / f64::from(j + 1);
+    }
+    assert!((series + 2.5).abs() < 1e-12, "series {series}");
+    assert!((nyquist - series.abs()).abs() < 1e-9, "{nyquist}");
+
+    let (peak, _) = magnitude_peak(&read_impulse_response(3, 0.3), 2000);
+    assert!(peak > 1.03, "peak {peak}");
+}
