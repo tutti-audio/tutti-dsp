@@ -201,7 +201,7 @@ pub(crate) fn mask_pair(h: f64, p: f64, rule: MaskRule) -> (f64, f64) {
             let weight = if power == 2.0 {
                 ratio * ratio
             } else {
-                libm::pow(ratio, power)
+                Real::powf(ratio, power)
             };
             let (big_share, small_share) = (1.0 / (1.0 + weight), weight / (1.0 + weight));
             if h >= p {

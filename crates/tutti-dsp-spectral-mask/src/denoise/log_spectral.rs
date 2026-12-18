@@ -133,5 +133,5 @@ pub(super) fn log_spectral_gain(priori: f64, posteriori: f64) -> f64 {
     if v <= 0.0 {
         return 0.0;
     }
-    priori / (1.0 + priori) * libm::exp(0.5 * exponential_integral(v))
+    priori / (1.0 + priori) * Real::exp(0.5 * exponential_integral(v))
 }

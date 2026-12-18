@@ -424,7 +424,7 @@ impl<F: Real> MinimumStatistics<F> {
         } else {
             1.0
         };
-        let alpha_min = ALPHA_MIN_CEILING.min(libm::pow(snr, -self.decay_exponent));
+        let alpha_min = ALPHA_MIN_CEILING.min(Real::powf(snr, -self.decay_exponent));
 
         let mut inverse_sum = 0.0;
         for k in 0..bins {
@@ -455,7 +455,7 @@ impl<F: Real> MinimumStatistics<F> {
             self.bias_sub[k] = minimum_bias(sub_frames, inverse_degrees);
         }
         let mean_inverse = inverse_sum / bins as f64;
-        let overall_bias = 1.0 + BIAS_GAIN * libm::sqrt(mean_inverse);
+        let overall_bias = 1.0 + BIAS_GAIN * Real::sqrt(mean_inverse);
 
         // The running minima of the sub-window.
         for k in 0..bins {
@@ -556,7 +556,7 @@ impl<F: Real> NoiseSource<F> for MinimumStatistics<F> {
             .iter_mut()
             .zip(&self.noise_power)
         {
-            *m = F::from_design(libm::sqrt(power));
+            *m = F::from_design(Real::sqrt(power));
         }
         Ok(())
     }

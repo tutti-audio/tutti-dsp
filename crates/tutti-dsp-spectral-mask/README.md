@@ -17,7 +17,7 @@ let masks = hpss_masks(magnitudes.as_view(), HpssConfig::default()).unwrap();
 assert!(masks.harmonic[(FrameIndex::new(4), ColumnIndex::new(8))] > 0.99);
 ```
 
-The masks are `no_std` (with `alloc`); the `stft` feature makes the crate `std`, because the transform is. The crate has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-analysis` (the median, and with `stft` the cepstrum), `libm`, `thiserror` and, behind `stft`, `tutti-dsp-stft`, `realfft` and [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers). The tutti crates are git dependencies pinned by revision until they are on crates.io.
+The masks are `no_std` (with `alloc`); the `stft` feature makes the crate `std`, because the transform is. The crate has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-spectrum`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-analysis` (the median, and with `stft` the cepstrum), `thiserror` and, behind `stft`, `tutti-dsp-stft`, `realfft` and [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers). The tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Features
 

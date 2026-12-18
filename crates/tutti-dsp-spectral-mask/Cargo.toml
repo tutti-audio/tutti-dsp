@@ -36,9 +36,6 @@ tutti-spectrum.workspace = true
 # `median`, the order statistic of both filters, and with `stft` the `Cepstrum` of the
 # cross-synthesis envelope.
 tutti-dsp-analysis.workspace = true
-# `pow` of the soft masks' power, pure Rust so a result does not depend on the platform's C math
-# library.
-libm.workspace = true
 # The `Error` derive of `MaskError`, with core's `Error`.
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
@@ -52,6 +49,8 @@ tutti-buffers = { workspace = true, optional = true }
 realfft = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The oracles of the tests: `log`, `exp`, `sqrt` and `hypot` of plain `f64`, independent of `Real`.
+libm.workspace = true
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # The transform of the sine and the impulse the mask tests separate.
