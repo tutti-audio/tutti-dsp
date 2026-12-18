@@ -62,18 +62,10 @@ fn the_range_checked_values_round_trip_and_refuse_a_value_outside_their_range() 
 }
 
 #[test]
-fn a_dynamics_bandwidth_round_trips_with_infinity_saved_as_null() {
+fn a_dynamics_bandwidth_round_trips_and_refuses_what_is_not_finite_and_above_zero() {
     let bandwidth = DynamicsBandwidth::new(Hz::new(2_000.0)).unwrap();
     assert_eq!(round_trip(&bandwidth), bandwidth);
-    assert_eq!(
-        serde_json::to_string(&DynamicsBandwidth::UNLIMITED).unwrap(),
-        "null"
-    );
-    assert_eq!(
-        round_trip(&DynamicsBandwidth::UNLIMITED),
-        DynamicsBandwidth::UNLIMITED
-    );
-    for json in ["0.0", "-5.0", "\"2000\""] {
+    for json in ["0.0", "-5.0", "null", "\"2000\""] {
         assert!(refused::<DynamicsBandwidth>(json), "{json}");
     }
 }
@@ -84,7 +76,7 @@ fn the_string_and_clarinet_controls_round_trip() {
         frequency: Hz::new(110.0),
         decay: Seconds::new(3.5),
         stretch: DecayStretch::new(0.75).unwrap(),
-        dynamics: DynamicsBandwidth::new(Hz::new(1_500.0)).unwrap(),
+        dynamics: Some(DynamicsBandwidth::new(Hz::new(1_500.0)).unwrap()),
         inharmonicity: Inharmonicity::new(0.002).unwrap(),
     };
     assert_eq!(round_trip(&plucked), plucked);
@@ -92,6 +84,12 @@ fn the_string_and_clarinet_controls_round_trip() {
         round_trip(&KarplusStrongControls::DEFAULT),
         KarplusStrongControls::DEFAULT
     );
+    // No bandwidth limit is `None`, saved as `null`; a missing field is not `None`.
+    assert_eq!(KarplusStrongControls::DEFAULT.dynamics, None);
+    assert!(serde_json::to_value(KarplusStrongControls::DEFAULT).unwrap()["dynamics"].is_null());
+    let mut missing = serde_json::to_value(KarplusStrongControls::DEFAULT).unwrap();
+    missing.as_object_mut().unwrap().remove("dynamics");
+    assert!(serde_json::from_value::<KarplusStrongControls>(missing).is_err());
     let two_rails = WaveguideControls {
         frequency: Hz::new(330.0),
         decay: Seconds::new(1.25),

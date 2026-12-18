@@ -32,8 +32,14 @@ pub struct KarplusStrongControls {
     /// fundamental ([`DecayStretch`]).
     pub stretch: DecayStretch,
     /// The bandwidth of the low-pass the excitation passes before it enters the loop, which sets how
-    /// bright the pluck is ([`DynamicsBandwidth`]).
-    pub dynamics: DynamicsBandwidth,
+    /// bright the pluck is ([`DynamicsBandwidth`]), or `None` for no limit: the excitation enters
+    /// the loop unfiltered. With the `serde` feature a `None` saves as `null`; a missing field is
+    /// an error, not `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "serde::Deserialize::deserialize")
+    )]
+    pub dynamics: Option<DynamicsBandwidth>,
     /// The stiffness of the string: how far its partials stretch above the harmonics
     /// ([`Inharmonicity`]).
     pub inharmonicity: Inharmonicity,
@@ -45,7 +51,7 @@ impl KarplusStrongControls {
         frequency: Hz::new(220.0),
         decay: Seconds::new(2.0),
         stretch: DecayStretch::AVERAGE,
-        dynamics: DynamicsBandwidth::UNLIMITED,
+        dynamics: None,
         inharmonicity: Inharmonicity::NONE,
     };
 }
@@ -245,7 +251,7 @@ impl<F: Real> KarplusStrong<F> {
         let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
         let design = Self::design(period, controls);
         self.period = period;
-        self.dynamics = controls.dynamics.filter(self.rate);
+        self.dynamics = DynamicsBandwidth::filter(controls.dynamics, self.rate);
         self.stretch = controls.stretch;
         self.loss = self.stretch.filter();
         self.dispersion.retarget(design.fit.map(|f| f.coefficient));

@@ -19,12 +19,10 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
                 decay: Seconds::new(1.0),
                 // A weight that changes with the round, so the retune designs the loss too.
                 stretch: DecayStretch::new(if round % 3 == 0 { 0.5 } else { 0.2 }).unwrap(),
-                dynamics: DynamicsBandwidth::new(Hz::new(if round % 2 == 0 {
-                    900.0
-                } else {
-                    6_000.0
-                }))
-                .unwrap(),
+                dynamics: Some(
+                    DynamicsBandwidth::new(Hz::new(if round % 2 == 0 { 900.0 } else { 6_000.0 }))
+                        .unwrap(),
+                ),
                 // Stiffness on and off, and a different strength each time it is on.
                 inharmonicity: Inharmonicity::new(match round % 4 {
                     0 | 2 => 0.0,

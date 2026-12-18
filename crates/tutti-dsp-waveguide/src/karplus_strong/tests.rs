@@ -584,7 +584,7 @@ fn the_dynamics_low_pass_shapes_the_excitation_as_the_one_pole_of_the_closed_for
         let mut s = string(f0, 2.0, rate);
         s.retarget(&KarplusStrongControls {
             frequency: Hz::new(f0),
-            dynamics: DynamicsBandwidth::new(Hz::new(bandwidth)).unwrap(),
+            dynamics: Some(DynamicsBandwidth::new(Hz::new(bandwidth)).unwrap()),
             ..KarplusStrongControls::DEFAULT
         });
         let n = s.tuning().whole().get();
@@ -622,7 +622,7 @@ fn the_dynamics_low_pass_leaves_the_pitch_and_the_decay_of_the_loop_alone() {
     soft.retarget(&KarplusStrongControls {
         frequency: Hz::new(f0),
         decay: Seconds::new(1.0),
-        dynamics: DynamicsBandwidth::new(Hz::new(bandwidth)).unwrap(),
+        dynamics: Some(DynamicsBandwidth::new(Hz::new(bandwidth)).unwrap()),
         ..KarplusStrongControls::DEFAULT
     });
     let got = impulse_response(&mut soft, 6_000);
@@ -634,12 +634,40 @@ fn the_dynamics_low_pass_leaves_the_pitch_and_the_decay_of_the_loop_alone() {
     }
 }
 
+/// A bandwidth of `None` has no limit, as the infinity it replaces: the excitation enters the loop
+/// as it is, bit for bit the same as through a low-pass of the widest finite bandwidth (whose pole
+/// is exactly zero), and unlike one of 1.5 kHz.
+#[test]
+fn no_bandwidth_passes_the_excitation_unfiltered() {
+    let (f0, rate) = (330.0, 48_000.0);
+    let render = |dynamics: Option<DynamicsBandwidth>| {
+        let mut s = string(f0, 1.0, rate);
+        s.retarget(&KarplusStrongControls {
+            frequency: Hz::new(f0),
+            decay: Seconds::new(1.0),
+            dynamics,
+            ..KarplusStrongControls::DEFAULT
+        });
+        impulse_response(&mut s, 2_000)
+    };
+    let none = render(None);
+    let widest = render(Some(DynamicsBandwidth::new(Hz::new(f64::MAX)).unwrap()));
+    assert_eq!(none, widest);
+    assert_ne!(
+        none,
+        render(Some(DynamicsBandwidth::new(Hz::new(1_500.0)).unwrap()))
+    );
+    // The first frame of the impulse enters whole.
+    assert!(none[0] > 0.0);
+    assert_eq!(none[0], 1.0);
+}
+
 /// A non-finite excitation through the low-pass is found by `is_finite` and reset away like one in
 /// the loop: the next block renders as from silence.
 #[test]
 fn a_non_finite_excitation_through_the_dynamics_low_pass_does_not_latch() {
     let controls = KarplusStrongControls {
-        dynamics: DynamicsBandwidth::new(Hz::new(800.0)).unwrap(),
+        dynamics: Some(DynamicsBandwidth::new(Hz::new(800.0)).unwrap()),
         ..KarplusStrongControls::DEFAULT
     };
     let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
@@ -801,7 +829,7 @@ fn soft_controls(frequency: f64) -> KarplusStrongControls {
     KarplusStrongControls {
         frequency: Hz::new(frequency),
         decay: Seconds::new(4.0),
-        dynamics: DynamicsBandwidth::new(Hz::new(1.5 * frequency)).unwrap(),
+        dynamics: Some(DynamicsBandwidth::new(Hz::new(1.5 * frequency)).unwrap()),
         ..KarplusStrongControls::DEFAULT
     }
 }
