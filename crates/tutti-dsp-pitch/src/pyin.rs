@@ -1,5 +1,3 @@
-//! pYIN: YIN with a probabilistic threshold and a decoded track.
-
 use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, ViterbiError, viterbi};
 use tutti_spectrum::FrameIndex;
 use tutti_units::{Cents, Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit};
@@ -174,9 +172,9 @@ pub enum PyinError {
     },
 }
 
-/// The pYIN tracker of Mauch and Dixon, "pYIN: A fundamental frequency estimator using
-/// probabilistic threshold distributions", *ICASSP* 2014, over the difference function of
-/// [`Yin`].
+/// pYIN: [`Yin`] with a probabilistic threshold and a decoded track, the tracker of Mauch and
+/// Dixon, "pYIN: A fundamental frequency estimator using probabilistic threshold distributions",
+/// *ICASSP* 2014, over the difference function of [`Yin`].
 ///
 /// 1. **Candidates.** The threshold on `d'` is a random variable with a Beta prior of shape
 ///    `alpha = 2` and `beta = alpha (1 - m) / m`, whose mean is `m`

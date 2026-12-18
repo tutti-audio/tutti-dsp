@@ -1,8 +1,7 @@
-//! What a detector reports for one frame.
-
 use tutti_units::{Hz, Normalized};
 
-/// The pitch of one frame: a frequency and how sure the detector is of it, or no pitch.
+/// What a detector reports for one frame: the pitch of the frame, a frequency and how sure the
+/// detector is of it, or no pitch.
 ///
 /// A track is a [`Series`](tutti_spectrum::Series) of readings, one per frame, so the frequency and
 /// the certainty of a frame cannot fall out of step as two parallel series would.

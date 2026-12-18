@@ -1,5 +1,3 @@
-//! The post-filters of a pitch track: the median filter and the penalty on implausible jumps.
-
 use tutti_dsp_analysis::median;
 use tutti_spectrum::{FrameCount, Series};
 use tutti_units::{Hz, Normalized, Real};
@@ -16,15 +14,17 @@ fn median_key(reading: PitchReading) -> f64 {
     reading.frequency().map_or(0.0, Hz::get)
 }
 
-/// A median filter of a pitch track over `window` frames: each frame takes the reading, of the
-/// `2 * (window / 2) + 1` around it, whose frequency is the median of theirs.
+/// A post-filter of a pitch track, a median filter over `window` frames: each frame takes the
+/// reading, of the `2 * (window / 2) + 1` around it, whose frequency is the median of theirs.
+/// [`penalize_jumps`] is the other post-filter, the penalty on implausible jumps.
 ///
 /// The reading that has the median frequency is taken whole, so its certainty goes with it; an
 /// unvoiced frame counts as 0 Hz. A one-frame octave error in a steady track is a lone outlier of
 /// any window of 3 or more and is replaced by its neighbour, and a window of `w` removes an
 /// outlier run shorter than `w / 2 + 1` frames. The first and last `window / 2` frames have no full
 /// window and are kept. A window of 0 or 1 frame, or one longer than the track, returns the track
-/// unchanged (it has no frame with a full window). An even window is one frame wider than it says, to have a middle.
+/// unchanged (it has no frame with a full window). An even window is one frame wider than it
+/// says, to have a middle.
 ///
 /// The count is in frames, not samples. It allocates the track it returns and one buffer for the
 /// window, so it is for the control or offline side, not the audio thread.
@@ -71,8 +71,9 @@ pub fn median_filter(window: FrameCount, readings: Series<'_, PitchReading>) -> 
         .collect()
 }
 
-/// Lowers the certainty of each frame that jumps further from the one before it than a melodic line
-/// plausibly does, and returns the track.
+/// A post-filter of a pitch track, the penalty on implausible jumps: it lowers the certainty of each
+/// frame that jumps further from the one before it than a melodic line plausibly does, and returns
+/// the track. [`median_filter`] is the other post-filter.
 ///
 /// A line seldom leaps more than a major third between two frames, so a larger jump is usually an
 /// octave error. The reading is kept and its certainty is multiplied by `exp(-penalty * cost)`,
