@@ -1,28 +1,3 @@
-//! Coloured noise: [`Noise`], a seeded white, pink, brown, blue or violet source. White follows Julius O.
-//! Smith, *Spectral Audio Signal Processing*, "White Noise"; the pink filter is one published by
-//! Paul Kellet (the six-pole "instrumentation-grade" form and the three-pole "economy" form,
-//! reproduced at <https://www.firstpr.com.au/dsp/pink-noise/>).
-//!
-//! Pink is white through a six-pole filter with a delayed direct term, at the coefficients
-//! 0.99886, 0.99332, 0.969, 0.8665, 0.55 and -0.7616. It is chosen over the Voss-McCartney sum of
-//! random rows that update at fixed intervals because its output is a filter of the white
-//! stream, so one random word a sample drives it and the slope has no octave steps; and over
-//! Kellet's three-pole economy form because that one is within about 0.5 dB of the slope, where
-//! this one is within 0.16 dB of it from 47 Hz to 1.5 kHz at 48 kHz.
-//!
-//! Brown is white through a leaky integrator, `y[n] = (1 - 2^-9) y[n-1] + 0.02 w[n]`. The leak
-//! moves the pole off the unit circle, so the output is bounded (`|y| < 0.02 / 2^-9 = 10.24`,
-//! with a standard deviation of about 0.18) where a pure integrator is a random walk that drifts
-//! without bound.
-//!
-//! Violet and blue are the first difference of white and of pink, `y[n] = x[n] - x[n-1]`: a
-//! difference has the power `|1 - z^-1|^2 = 4 sin^2(w/2)` of its input, which rises 6 dB an octave
-//! (`w^2`) below a quarter of the sample rate and falls toward 0 at DC. Differencing white (flat)
-//! gives a power that rises 6 dB an octave, violet; differencing pink (falling 3 dB an octave) gives
-//! one that rises 3 dB an octave, blue. The colour names are the literature's (the names of noise
-//! colours are by analogy with light and have no standard text; the slopes are the definition used
-//! here).
-
 use rand_core::{Rng, SeedableRng};
 use rand_xoshiro::SplitMix64;
 use tutti_units::Real;
@@ -59,8 +34,8 @@ pub enum NoiseColour {
     Violet,
 }
 
-/// A source of white, pink, brown, blue or violet noise of one [`NoiseColour`], in the float `F` (`f32` or
-/// `f64`), generated from a seed.
+/// Coloured noise: a seeded source of white, pink, brown, blue or violet noise of one
+/// [`NoiseColour`], in the float `F` (`f32` or `f64`).
 ///
 /// The same seed gives the same samples, and the samples continue unbroken from one block to the
 /// next: any way of cutting the stream into blocks gives the same samples. White is one word of the
@@ -71,6 +46,36 @@ pub enum NoiseColour {
 /// No method allocates, locks or waits, and each sample takes the same work. The filters flush no
 /// denormals: a full-scale random word drives them every sample, so their state does not decay to
 /// one.
+///
+/// White follows Julius O. Smith, *Spectral Audio Signal Processing*, "White Noise"; the pink
+/// filter is one published by Paul Kellet (the six-pole "instrumentation-grade" form and the
+/// three-pole "economy" form, reproduced at <https://www.firstpr.com.au/dsp/pink-noise/>).
+///
+/// # Pink
+///
+/// Pink is white through a six-pole filter with a delayed direct term, at the coefficients
+/// 0.99886, 0.99332, 0.969, 0.8665, 0.55 and -0.7616. It is chosen over the Voss-McCartney sum of
+/// random rows that update at fixed intervals because its output is a filter of the white
+/// stream, so one random word a sample drives it and the slope has no octave steps; and over
+/// Kellet's three-pole economy form because that one is within about 0.5 dB of the slope, where
+/// this one is within 0.16 dB of it from 47 Hz to 1.5 kHz at 48 kHz.
+///
+/// # Brown
+///
+/// Brown is white through a leaky integrator, `y[n] = (1 - 2^-9) y[n-1] + 0.02 w[n]`. The leak
+/// moves the pole off the unit circle, so the output is bounded (`|y| < 0.02 / 2^-9 = 10.24`,
+/// with a standard deviation of about 0.18) where a pure integrator is a random walk that drifts
+/// without bound.
+///
+/// # Violet and blue
+///
+/// Violet and blue are the first difference of white and of pink, `y[n] = x[n] - x[n-1]`: a
+/// difference has the power `|1 - z^-1|^2 = 4 sin^2(w/2)` of its input, which rises 6 dB an octave
+/// (`w^2`) below a quarter of the sample rate and falls toward 0 at DC. Differencing white (flat)
+/// gives a power that rises 6 dB an octave, violet; differencing pink (falling 3 dB an octave) gives
+/// one that rises 3 dB an octave, blue. The colour names are the literature's (the names of noise
+/// colours are by analogy with light and have no standard text; the slopes are the definition used
+/// here).
 ///
 /// # Examples
 ///
