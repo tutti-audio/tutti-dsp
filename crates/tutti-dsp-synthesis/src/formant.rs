@@ -1,7 +1,7 @@
 //! Formant filtering: a vowel as a parallel bank of five resonant band-passes.
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp};
 use tutti_dsp_section::{Filter, Parallel, SecondOrder, Section};
 use tutti_units::{Db, Hz, Latency, Mix, Q, Real, SampleRate, Samples, Seconds, Tail};
 
@@ -338,7 +338,7 @@ impl Formants {
     #[must_use]
     pub fn between(&self, to: &Self, mix: Mix) -> Self {
         let t = mix.get();
-        let line = |a: f64, b: f64| a + (b - a) * t;
+        let line = |a: f64, b: f64| lerp(a, b, t);
         let mut out = self.0;
         for (o, (a, b)) in out.iter_mut().zip(self.0.iter().zip(&to.0)) {
             *o = Formant::new(

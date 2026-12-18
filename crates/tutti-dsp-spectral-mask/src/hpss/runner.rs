@@ -311,7 +311,7 @@ impl<F: Float + FftFloat> State<F> {
             let sum: f64 = (0..channels)
                 .map(|c| {
                     let value = stored[c * bins + bin];
-                    f64::hypot(value.re.into(), value.im.into())
+                    tutti_spectrum::magnitude(value)
                 })
                 .sum();
             *magnitude = F::from_design(sum);

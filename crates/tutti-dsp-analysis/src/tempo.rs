@@ -29,13 +29,9 @@ use crate::{local_maxima, parabolic_peak};
 /// constant up to last-bit rounding reads flat.
 const FLAT: f64 = f64::EPSILON;
 
-/// A tempo from a literal that is one.
-const fn bpm(value: f64) -> Bpm {
-    match Bpm::new(value) {
-        Some(tempo) => tempo,
-        None => panic!("a literal tempo is finite and above zero"),
-    }
-}
+const DEFAULT_MIN: Bpm = Bpm::new(60.0).unwrap();
+const DEFAULT_MAX: Bpm = Bpm::new(200.0).unwrap();
+const DEFAULT_CENTRE: Bpm = Bpm::new(120.0).unwrap();
 
 /// The width of the tempo prior in octaves (a factor of two in tempo each): the prior's weight is
 /// `exp(-1/2)` one spread from its centre. Finite and above zero; a narrower one commits to the
@@ -74,9 +70,9 @@ impl TempoConfig {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            min: bpm(60.0),
-            max: bpm(200.0),
-            centre: bpm(120.0),
+            min: DEFAULT_MIN,
+            max: DEFAULT_MAX,
+            centre: DEFAULT_CENTRE,
             spread: PriorSpread::NEUTRAL,
             alternatives: 2,
         }

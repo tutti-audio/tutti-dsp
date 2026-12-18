@@ -325,8 +325,7 @@ impl<F: Float + Lerp> SpringReverb<F> {
         if layout.width() == ChannelCount::EMPTY {
             return Err(SpringError::Width);
         }
-        let length =
-            (<f64 as Real>::round(layout.length().get().get() * rate.get()) as usize).max(CHUNK);
+        let length = layout.length().get().to_samples(rate).get().max(CHUNK);
         let cascade = || -> Box<[AllPassFilter<F>]> {
             (0..layout.stages().get())
                 .map(|_| {

@@ -3,9 +3,9 @@
 
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
-use tutti_dsp_nonlinear::{Curve, NEWTON_CAP, newton};
+use tutti_dsp_nonlinear::{NEWTON_CAP, newton};
 use tutti_dsp_section::{DesignError, Section, prewarp};
-use tutti_units::{Db, Drive, Hz, Real, SampleRate, Tail};
+use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
 use crate::{LadderControls, LadderSaturation, LadderType};
 
@@ -88,12 +88,6 @@ pub struct LadderCoefficients<F> {
     pub ty: LadderType,
     /// Where the saturators sit.
     pub saturation: LadderSaturation,
-}
-
-/// The saturator of the ladder: `tanh`, which is [`Curve::Tanh`] at unity drive.
-#[inline(always)]
-fn tanh<F: Real>(x: F) -> F {
-    Curve::Tanh.apply(x, Drive::UNITY)
 }
 
 /// The stages from the first stage's input `a0` (before any saturator): the saturated stage inputs
@@ -200,7 +194,7 @@ impl<F: Real> LadderCoefficients<F> {
     /// input.
     #[inline]
     pub fn tick_input(&self, state: &mut LadderState<F>, x: F) -> F {
-        let u = tanh(self.linear_loop(&state.0, x * self.drive));
+        let u = self.linear_loop(&state.0, x * self.drive).tanh();
         Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ty)
     }
 
@@ -217,7 +211,7 @@ impl<F: Real> LadderCoefficients<F> {
     pub fn tick_per_stage(&self, state: &mut LadderState<F>, x: F) -> F {
         let x = x * self.drive;
         let u = self.per_stage_loop(&state.0, x);
-        Chain::at(self.g1, &state.0, u, tanh).finish(&mut state.0, self.ty)
+        Chain::at(self.g1, &state.0, u, F::tanh).finish(&mut state.0, self.ty)
     }
 
     /// The loop variable of a [`PerStage`](LadderSaturation::PerStage) frame: [`NEWTON_CAP`] Newton
@@ -228,7 +222,7 @@ impl<F: Real> LadderCoefficients<F> {
         let g2 = g1 * g1;
         let g4 = g2 * g2;
         let residual = |u: F| {
-            let chain = Chain::at(g1, s, u, tanh);
+            let chain = Chain::at(g1, s, u, F::tanh);
             let mut gain = g4;
             for a in chain.a {
                 gain *= F::ONE - a * a;

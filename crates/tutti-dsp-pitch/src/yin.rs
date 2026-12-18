@@ -32,13 +32,8 @@ const SILENCE_SHARE: f64 = 1e-10;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct YinThreshold(f64);
 
-/// A band edge from a literal that is a frequency above zero.
-const fn edge(hz: f64) -> PositiveHz {
-    match PositiveHz::new(hz) {
-        Some(edge) => edge,
-        None => panic!("a literal band edge is finite and above zero"),
-    }
-}
+const DEFAULT_LOWEST: PositiveHz = PositiveHz::new(50.0).unwrap();
+const DEFAULT_HIGHEST: PositiveHz = PositiveHz::new(2000.0).unwrap();
 
 /// The settings of a [`Yin`] detector.
 ///
@@ -75,8 +70,8 @@ impl YinConfig {
     pub fn new(rate: SampleRate) -> Self {
         Self {
             rate,
-            lowest: edge(50.0),
-            highest: edge(2000.0),
+            lowest: DEFAULT_LOWEST,
+            highest: DEFAULT_HIGHEST,
             threshold: YinThreshold::NEUTRAL,
         }
     }

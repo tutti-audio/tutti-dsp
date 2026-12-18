@@ -2,12 +2,17 @@
 
 use tutti_dsp_analysis::{BandedTransition, BandedTransitionError, ViterbiError, viterbi};
 use tutti_spectrum::FrameIndex;
-use tutti_units::{Cents, Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit};
+use tutti_units::{
+    Cents, FrequencyRatio, Hz, Normalized, PositiveHz, Real, SampleRate, Samples, Unit,
+};
 
 use crate::{PitchReading, Yin, YinConfig, YinError};
 
 /// The step of the pitch grid, a tenth of a semitone.
 const BIN_CENTS: f64 = 10.0;
+/// The default band: A1 to A5.
+const DEFAULT_LOWEST: PositiveHz = PositiveHz::new(55.0).unwrap();
+const DEFAULT_HIGHEST: PositiveHz = PositiveHz::new(880.0).unwrap();
 /// The Beta prior's first shape parameter, the paper's alpha.
 const ALPHA: f64 = 2.0;
 /// The thresholds the prior is taken at: `1/100` to `100/100`.
@@ -72,14 +77,6 @@ impl TransitionWidth {
     }
 }
 
-/// A band edge from a literal that is a frequency above zero.
-const fn edge(hz: f64) -> PositiveHz {
-    match PositiveHz::new(hz) {
-        Some(edge) => edge,
-        None => panic!("a literal band edge is finite and above zero"),
-    }
-}
-
 /// The settings of a [`Pyin`] tracker.
 ///
 /// ```
@@ -123,8 +120,8 @@ impl PyinConfig {
     pub fn new(rate: SampleRate) -> Self {
         Self {
             rate,
-            lowest: edge(55.0),
-            highest: edge(880.0),
+            lowest: DEFAULT_LOWEST,
+            highest: DEFAULT_HIGHEST,
             threshold_mean: ThresholdMean::NEUTRAL,
             switch: SwitchProbability::NEUTRAL,
             transition_width: TransitionWidth::NEUTRAL,
@@ -258,7 +255,10 @@ impl Pyin {
         let switch_probability = switch.get();
         let width = transition_width.get();
         // The band's period bound (`MAX_PERIOD`) keeps the span under 18 000 cents.
-        let span = libm::log2(highest.get() / lowest.get()) * 1200.0;
+        // `highest / lowest` is above zero and finite for a band `Yin::new` took; the guard reads
+        // a width of one bin otherwise.
+        let span = FrequencyRatio::new(highest.get() / lowest.get())
+            .map_or(0.0, |ratio| Cents::from_pitch_ratio(ratio).get());
         let bins = (span / BIN_CENTS) as usize + 1;
         let transition = BandedTransition::triangular(
             bins as u16,
@@ -343,9 +343,9 @@ impl Pyin {
                 if state >= *bins {
                     return PitchReading::Unvoiced;
                 }
-                let cents = state as f64 * BIN_CENTS;
+                let cents = Cents::new(state as f64 * BIN_CENTS);
                 PitchReading::Voiced {
-                    frequency: Hz::new(*lowest * libm::exp2(cents / 1200.0)),
+                    frequency: Hz::new(*lowest * cents.to_pitch_ratio()),
                     // The weights sum to 1 up to rounding, which may leave the sum a rounding step
                     // above it.
                     certainty: Normalized::clamped(mass),
@@ -421,7 +421,10 @@ fn candidate_weights(yin: &Yin, weights: &[f64; THRESHOLDS], lowest: f64, into: 
             lag += 1;
         }
         let frequency = yin.rate() / yin.refined_period(lag);
-        let bin = libm::round(libm::log2(frequency / lowest) * 1200.0 / BIN_CENTS);
+        let Some(ratio) = FrequencyRatio::new(frequency / lowest) else {
+            continue;
+        };
+        let bin = libm::round(Cents::from_pitch_ratio(ratio).get() / BIN_CENTS);
         if bin >= 0.0 && (bin as usize) < into.len() {
             into[bin as usize] += weight;
             placed += weight;

@@ -3,7 +3,6 @@
 
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
-use tutti_dsp_nonlinear::Curve;
 use tutti_dsp_section::{DesignError, Section, prewarp, ring_out};
 use tutti_units::{Db, Drive, Hz, Real, Resonance, SampleRate, Tail};
 
@@ -135,12 +134,6 @@ pub struct DiodeLadderCoefficients<F> {
     pub saturation: DiodeSaturation,
 }
 
-/// The saturator: `tanh`, which is [`Curve::Tanh`] at unity drive.
-#[inline(always)]
-fn tanh<F: Real>(x: F) -> F {
-    Curve::Tanh.apply(x, Drive::UNITY)
-}
-
 /// `1 - tanh^2`, the slope of the saturator at a point whose `tanh` is `t`.
 #[inline(always)]
 fn slope<F: Real>(t: F) -> F {
@@ -247,11 +240,11 @@ impl<F: Real> DiodeLadderCoefficients<F> {
         let (g, k, half) = (self.g, self.k, F::lit(0.5));
         let mut y = start;
         for _ in 0..STEPS {
-            let tu = tanh(x - k * y[3]);
-            let t12 = tanh(y[0] - y[1]);
-            let t23 = tanh(y[1] - y[2]);
-            let t34 = tanh(y[2] - y[3]);
-            let t4 = tanh(y[3]);
+            let tu = (x - k * y[3]).tanh();
+            let t12 = (y[0] - y[1]).tanh();
+            let t23 = (y[1] - y[2]).tanh();
+            let t34 = (y[2] - y[3]).tanh();
+            let t4 = y[3].tanh();
             let rate = [
                 tu - t12,
                 (t12 - t23) * half,

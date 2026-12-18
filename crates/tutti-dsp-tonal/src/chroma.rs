@@ -28,11 +28,11 @@
 //! equal-tempered fifth, the fifth 14 cents flat of a major third, so the estimate of a tone rich
 //! in partials is a few cents off, which only matters near the quarter-tone ambiguity.
 
-use libm::{atan2, cos, exp, log, log2, sin};
+use libm::{atan2, cos, exp, log, sin};
 use tutti_dsp_analysis::{local_maxima, parabolic_peak};
 use tutti_music::Note;
 use tutti_spectrum::{Bin, ColumnCount, GridError, PitchClass, Spectrum, SpectrumMut};
-use tutti_units::{Amplitude, Cents, Db, Hz, PositiveHz, Real, Unit};
+use tutti_units::{Amplitude, Cents, Db, FrequencyRatio, Hz, PositiveHz, Real, Semitones, Unit};
 
 /// The smallest positive magnitude, standing in for an empty neighbour bin before its logarithm
 /// is taken.
@@ -172,7 +172,8 @@ impl TuningEstimate {
 
 /// `frequency`'s distance from A4 in semitones, `None` when it is not above zero.
 fn semitones_from_a4(frequency: f64) -> Option<f64> {
-    (frequency > 0.0 && frequency.is_finite()).then(|| 12.0 * log2(frequency / Note::A4_HZ.get()))
+    FrequencyRatio::new(frequency / Note::A4_HZ.get())
+        .map(|ratio| Semitones::from_pitch_ratio(ratio).get())
 }
 
 /// The class of `frequency` once `tuning` semitones are taken out, as a column from C.

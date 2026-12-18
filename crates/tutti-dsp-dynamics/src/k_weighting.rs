@@ -73,19 +73,13 @@ impl KWeighting {
     /// The shelf's corner: 1681.974450955533 Hz.
     pub const SHELF_CORNER: Hz = Hz::new(1_681.974_450_955_533);
     /// The shelf's quality: 0.7071752369554196.
-    pub const SHELF_Q: Q = match Q::new(0.707_175_236_955_419_6) {
-        Some(q) => q,
-        None => panic!("the shelf's quality is a quality"),
-    };
+    pub const SHELF_Q: Q = Q::new(0.707_175_236_955_419_6).unwrap();
     /// The shelf's gain above its corner: 3.999843853973347 dB.
     pub const SHELF_GAIN: Db = Db::new(3.999_843_853_973_347);
     /// The high-pass's corner: 38.13547087602444 Hz.
     pub const HIGH_PASS_CORNER: Hz = Hz::new(38.135_470_876_024_44);
     /// The high-pass's quality: 0.5003270373238773.
-    pub const HIGH_PASS_Q: Q = match Q::new(0.500_327_037_323_877_3) {
-        Some(q) => q,
-        None => panic!("the high-pass's quality is a quality"),
-    };
+    pub const HIGH_PASS_Q: Q = Q::new(0.500_327_037_323_877_3).unwrap();
 
     /// The exponent of `Vh` that gives the shelf's `Vb`.
     const SHELF_SLOPE: f64 = 0.499_666_774_154_541_6;

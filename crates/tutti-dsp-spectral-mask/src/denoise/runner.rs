@@ -260,7 +260,7 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> State<F, R, N> {
                 let sum: f64 = (0..channels)
                     .map(|c| {
                         let value = bins_of[c * bins + bin];
-                        f64::hypot(value.re.into(), value.im.into())
+                        tutti_spectrum::magnitude(value)
                     })
                     .sum();
                 *magnitude = F::from_design(sum / channels as f64);

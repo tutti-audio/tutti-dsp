@@ -227,8 +227,9 @@ impl<F: Float> Distance<F> {
             return Err(DistanceError::Slew(design.slew));
         }
         let speed = design.speed.get();
-        let frames =
-            <f64 as Real>::ceil(design.max_distance.get() / speed * sample_rate.get()) as usize;
+        let frames = (design.max_distance / design.speed)
+            .to_samples_ceil(sample_rate)
+            .get();
         let needed = frames.saturating_add(1);
         if needed > MAX_CAPACITY.get() {
             return Err(DistanceError::TooLong {

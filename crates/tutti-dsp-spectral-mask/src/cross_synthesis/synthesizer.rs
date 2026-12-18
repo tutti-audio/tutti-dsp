@@ -227,10 +227,10 @@ impl<F: Float + FftFloat> State<F> {
         let silent = Complex::new(F::ZERO, F::ZERO);
         if finite {
             for (magnitude, value) in self.carrier.iter_mut().zip(carrier.iter()) {
-                *magnitude = F::from_design(f64::hypot(value.re.into(), value.im.into()));
+                *magnitude = F::from_design(tutti_spectrum::magnitude(*value));
             }
             for (magnitude, value) in self.modulator.iter_mut().zip(modulator.iter()) {
-                *magnitude = F::from_design(f64::hypot(value.re.into(), value.im.into()));
+                *magnitude = F::from_design(tutti_spectrum::magnitude(*value));
             }
         }
         let ruled = finite

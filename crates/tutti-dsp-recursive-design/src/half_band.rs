@@ -249,7 +249,7 @@ impl PolyphaseHalfBand {
     /// peak of the equiripple stopband.
     #[must_use]
     pub fn stopband_attenuation(&self) -> Db {
-        Db::new(10.0 * <f64 as Real>::log10(1.0 + 1.0 / self.discrimination))
+        Db::from_power(1.0 + 1.0 / self.discrimination)
     }
 
     /// The passband ripple: the gain over the passband stays above `-ripple` dB, `10 log10(1 +
@@ -257,7 +257,7 @@ impl PolyphaseHalfBand {
     /// delta_s^2 = 1`, and far smaller.
     #[must_use]
     pub fn passband_ripple(&self) -> Db {
-        Db::new(10.0 * <f64 as Real>::log10(1.0 + self.discrimination))
+        Db::from_power(1.0 + self.discrimination)
     }
 
     /// The passband edge as a fraction of the sampling rate, `1/4 - width / 2`.

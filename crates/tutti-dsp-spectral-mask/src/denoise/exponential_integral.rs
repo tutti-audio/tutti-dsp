@@ -1,8 +1,6 @@
 //! The exponential integral `E1(x)` for `x > 0`, by the series and the continued fraction of
 //! Abramowitz and Stegun, "Handbook of Mathematical Functions", section 5.1.
 
-/// The Euler-Mascheroni constant (A&S 6.1.3).
-const EULER_GAMMA: f64 = core::f64::consts::EULER_GAMMA;
 /// Terms of the series for `x <= 2`: the terms fall as `x^k / (k k!)`, below `1e-17` of the sum by
 /// `k = 24`.
 const SERIES_TERMS: u32 = 30;
@@ -32,7 +30,7 @@ pub(super) fn exponential_integral(x: f64) -> f64 {
             term *= -x / f64::from(k);
             sum += term / f64::from(k);
         }
-        return -EULER_GAMMA - libm::log(x) - sum;
+        return -core::f64::consts::EULER_GAMMA - libm::log(x) - sum;
     }
     let mut tail = 0.0;
     for n in (1..=FRACTION_DEPTH).rev() {
