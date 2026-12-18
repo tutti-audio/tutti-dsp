@@ -6,7 +6,7 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 /// The frames of a measurement window: every tone is a whole number of periods in it.
 const WINDOW: usize = 4096;
 /// The frames the state is run for before a window is read.
-const SETTLE: usize = 8192;
+const WARMUP: usize = 8192;
 const FACTORS: [IirOversamplingFactor; 3] = [
     IirOversamplingFactor::X2,
     IirOversamplingFactor::X4,
@@ -75,9 +75,9 @@ fn the_round_trip_is_flat_to_the_designed_ripple() {
         let mut lowest = 0.0f64;
         for k in (1..=top).step_by(37).chain([top]) {
             os.reset();
-            let (f, x) = tone(k, WINDOW, SETTLE + WINDOW, os_rate);
+            let (f, x) = tone(k, WINDOW, WARMUP + WINDOW, os_rate);
             let y = round_trip(&mut os, &x, 512);
-            let gain = db(amplitude(&y[SETTLE..], f, os_rate));
+            let gain = db(amplitude(&y[WARMUP..], f, os_rate));
             assert!(gain <= 1e-6, "{factor:?} k={k}: {gain} dB");
             assert!(
                 gain >= -worst - 1e-6,
@@ -103,13 +103,13 @@ fn up_sampling_attenuates_every_image() {
             let top = (IirPassband::DEFAULT.get() * WINDOW as f64 / 2.0) as usize;
             for k in (top / 2..=top).step_by(11) {
                 os.reset();
-                let (f, x) = tone(k, WINDOW, SETTLE + WINDOW, RATE);
+                let (f, x) = tone(k, WINDOW, WARMUP + WINDOW, RATE);
                 let mut up = Vec::new();
                 for chunk in x.chunks(512) {
                     os.upsample(&Planes::mono(chunk)).unwrap();
                     up.extend_from_slice(os.oversampled().0.plane(0));
                 }
-                let window = &up[(SETTLE + WINDOW - WINDOW) * ratio..];
+                let window = &up[(WARMUP + WINDOW - WINDOW) * ratio..];
                 assert!((amplitude(window, f, high) - 1.0).abs() < 1e-3);
                 let mut m = 1.0f64;
                 while m * RATE.get() - f.get() < high.get() / 2.0 {
@@ -149,7 +149,7 @@ fn down_sampling_attenuates_every_alias() {
                 let g = Hz::new(k as f64 * base / WINDOW as f64);
                 let high = plan.high_rate();
                 let ratio = factor.get();
-                let x = sine((SETTLE + WINDOW) * ratio, g, high);
+                let x = sine((WARMUP + WINDOW) * ratio, g, high);
                 let mut y = Vec::new();
                 for chunk in x.chunks(512 * ratio) {
                     let n = chunk.len() / ratio;
@@ -163,7 +163,7 @@ fn down_sampling_attenuates_every_alias() {
                 }
                 let folded = g.get() % base;
                 let alias = Hz::new(folded.min(base - folded));
-                let a = db(amplitude(&y[SETTLE..], alias, RATE).max(1e-300));
+                let a = db(amplitude(&y[WARMUP..], alias, RATE).max(1e-300));
                 assert!(a <= -wanted + 1e-6, "{factor:?} stage {j} k={k}: {a} dB");
             }
         }
@@ -391,7 +391,7 @@ fn the_passband_is_a_range_checked_value() {
 fn f32_holds_the_gain() {
     let plan = plan(IirOversamplingFactor::X4, 80.0);
     let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(256));
-    let (f, x) = tone(100, WINDOW, SETTLE + WINDOW, RATE);
+    let (f, x) = tone(100, WINDOW, WARMUP + WINDOW, RATE);
     let mut y = Vec::new();
     for chunk in x.chunks(256) {
         let c: Vec<f32> = chunk.iter().map(|&v| v as f32).collect();
@@ -402,5 +402,5 @@ fn f32_holds_the_gain() {
         os.downsample(&mut PlanesMut::mono(&mut out)).unwrap();
         y.extend(out.iter().map(|&v| f64::from(v)));
     }
-    assert!((amplitude(&y[SETTLE..], f, RATE) - 1.0).abs() < 1e-3);
+    assert!((amplitude(&y[WARMUP..], f, RATE) - 1.0).abs() < 1e-3);
 }

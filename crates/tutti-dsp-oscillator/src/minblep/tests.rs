@@ -163,7 +163,7 @@ mod design {
         assert!(centred < 0.05, "{centred}");
     }
 
-    /// The step settles: past the span it is 1, and a jump's correction has died by then.
+    /// The step ends at 1: past the span it is 1, and a jump's correction has died by then.
     #[test]
     fn the_correction_has_died_by_the_end_of_the_span() {
         let table = Arc::new(table());
