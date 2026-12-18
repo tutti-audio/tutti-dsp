@@ -142,7 +142,7 @@ pub enum CrosstalkError {
 /// Calculation of Dynamic Crosstalk Cancellation Filters", IEEE/ACM Trans. Audio Speech Lang.
 /// Process. 2014, eqs. (9)-(11), who credit it to Kirkeby, Nelson, Hamada and Orduna-Bustamante,
 /// "Fast deconvolution of multichannel systems using regularization", IEEE Trans. Speech Audio
-/// Process. 6(2), 1998; the second paper itself was not read). It is inverted at each bin of an FFT of
+/// Process. 6(2), 1998). It is inverted at each bin of an FFT of
 /// `length` points and brought back by the inverse FFT, a 2 by 2 complex inversion a bin.
 ///
 /// **The error.** `C (Cᴴ C + β I)⁻¹ Cᴴ = I - β (C Cᴴ + β I)⁻¹`, so at every bin of the transform

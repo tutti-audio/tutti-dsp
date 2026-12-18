@@ -81,8 +81,8 @@ pub enum ZoomError {
 /// of the metric `w² - |v|²`, with `p = ln λ` for the dominance gain `λ = 10^(dB/20)`. The patent of
 /// Gerzon and Barton (US 5,757,927, "Surround sound apparatus") calls the forward dominance
 /// transformation a Lorentz transformation that raises the front gain by `λ` and alters the rear
-/// gain by `1/λ`; the matrix above is that boost written out. (Its own equations were not read; the
-/// tests pin the formulas, not the patent.)
+/// gain by `1/λ` (its Summary of the Invention); the matrix above is that boost written out. The
+/// tests pin the formulas, not the patent.
 ///
 /// A plane wave from the direction `d` has `(w, v) = (1, d)`, a null vector `w² - |v|² = 0`, and the
 /// boost keeps it null, so the result is a plane wave too: of the gain `cosh p + sinh p c` with
