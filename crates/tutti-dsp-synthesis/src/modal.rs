@@ -109,6 +109,12 @@ impl Modes {
     }
 }
 
+impl AsRef<[Mode]> for Modes {
+    fn as_ref(&self) -> &[Mode] {
+        &self.0
+    }
+}
+
 /// The live controls of a [`ModalBank`]: the first mode now.
 ///
 /// Every other mode keeps its configured ratio to the first one's frequency and to its decay, so

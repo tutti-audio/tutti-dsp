@@ -20,7 +20,7 @@ fn the_chroma_of_a_frame_runs_without_allocating() {
     let mut poisoned = magnitudes.clone();
     poisoned[7] = f32::NAN;
     let mut chroma = [0.0f32; 12];
-    let mut estimate = TuningEstimate::new();
+    let mut estimate = TuningEstimate::default();
     assert_no_alloc(|| {
         for _ in 0..10 {
             folder
@@ -38,7 +38,7 @@ fn the_chroma_of_a_frame_runs_without_allocating() {
                 .unwrap();
         }
     });
-    assert_eq!(estimate, TuningEstimate::new());
+    assert_eq!(estimate, TuningEstimate::default());
 }
 
 #[test]

@@ -190,6 +190,12 @@ impl Partials {
     }
 }
 
+impl AsRef<[Partial]> for Partials {
+    fn as_ref(&self) -> &[Partial] {
+        &self.0
+    }
+}
+
 /// The live controls of an [`AdditiveBank`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]

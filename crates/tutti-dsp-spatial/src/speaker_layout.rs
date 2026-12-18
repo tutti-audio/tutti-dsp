@@ -315,6 +315,12 @@ impl SpeakerLayout {
     }
 }
 
+impl AsRef<[Direction]> for SpeakerLayout {
+    fn as_ref(&self) -> &[Direction] {
+        self.directions()
+    }
+}
+
 /// The most imaginary speakers that close a layout: a zenith, a nadir and two more is more than any
 /// layout needs.
 const MAX_IMAGINARY: usize = 4;
@@ -534,6 +540,12 @@ impl VbapGains {
     #[must_use]
     pub fn get(&self, speaker: usize) -> Option<f64> {
         self.as_slice().get(speaker).copied()
+    }
+}
+
+impl AsRef<[f64]> for VbapGains {
+    fn as_ref(&self) -> &[f64] {
+        self.as_slice()
     }
 }
 

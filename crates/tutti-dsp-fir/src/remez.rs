@@ -34,7 +34,7 @@ const TOLERANCE: f64 = 1e-9;
 /// assert_eq!(RemezLength::new(30), None);
 /// assert_eq!(RemezLength::new(1), None);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Unit)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(
     what = "an odd number of taps from 3 to 8191",
     valid = |raw| raw % 2 == 1 && raw >= 3 && raw <= 8191

@@ -145,6 +145,12 @@ impl Harmonics {
     }
 }
 
+impl AsRef<[f64]> for Harmonics {
+    fn as_ref(&self) -> &[f64] {
+        self.as_slice()
+    }
+}
+
 /// The encoder of a mono source at a direction into the channels of an ambisonic format: the source
 /// times the [`Harmonics`] of its direction, which glide to a new direction over the `steps` the
 /// encoder was built with.

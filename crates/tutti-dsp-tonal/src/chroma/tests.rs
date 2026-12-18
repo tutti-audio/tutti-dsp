@@ -87,7 +87,7 @@ fn a_440_hz_sine_is_class_a_with_a_maximum_of_one() {
 #[test]
 fn a_sine_thirty_cents_sharp_reads_that_tuning() {
     let f = folder(config(1), N / 2 + 1, bin_width());
-    let mut estimate = TuningEstimate::new();
+    let mut estimate = TuningEstimate::default();
     let sine = sine_magnitudes(440.0 * 2f64.powf(30.0 / 1200.0));
     f.observe(Spectrum::new(&sine), &mut estimate).unwrap();
     let cents = estimate.cents().get();
@@ -99,7 +99,7 @@ fn a_sine_thirty_cents_sharp_reads_that_tuning() {
 fn the_tuning_has_the_sign_of_the_offset() {
     let f = folder(config(1), N / 2 + 1, bin_width());
     for cents in [0.0, -30.0, 45.0] {
-        let mut estimate = TuningEstimate::new();
+        let mut estimate = TuningEstimate::default();
         let sine = sine_magnitudes(440.0 * 2f64.powf(cents / 1200.0));
         f.observe(Spectrum::new(&sine), &mut estimate).unwrap();
         assert!((estimate.cents().get() - cents).abs() < 1.0, "{cents}");
@@ -178,7 +178,7 @@ fn a_silent_frame_reads_zero_never_nan() {
 fn a_non_finite_frame_reads_zero_and_resets_the_estimate() {
     let f = folder(config(1), N / 2 + 1, bin_width());
     let sharp = sine_magnitudes(440.0 * 2f64.powf(30.0 / 1200.0));
-    let mut estimate = TuningEstimate::new();
+    let mut estimate = TuningEstimate::default();
     f.observe(Spectrum::new(&sharp), &mut estimate).unwrap();
     assert!(estimate.cents().get() > 20.0);
 
@@ -187,7 +187,7 @@ fn a_non_finite_frame_reads_zero_and_resets_the_estimate() {
         m[100] = bad;
         assert_eq!(fold(&f, &m, 0.0), [0.0; 12]);
         f.observe(Spectrum::new(&m), &mut estimate).unwrap();
-        assert_eq!(estimate, TuningEstimate::new());
+        assert_eq!(estimate, TuningEstimate::default());
         f.observe(Spectrum::new(&sharp), &mut estimate).unwrap();
     }
     // After the reset the estimate carries only the frame since.
@@ -205,7 +205,7 @@ fn a_non_finite_frame_reads_zero_and_resets_the_estimate() {
 fn the_estimate_weights_a_peak_by_its_energy() {
     let f = folder(config(1), 1024, 10.0);
     // Bins are 10 Hz: 440 Hz is exactly in tune, so use two estimates over exact peaks.
-    let mut estimate = TuningEstimate::new();
+    let mut estimate = TuningEstimate::default();
     let loud = single_peak(1024, 44, 1.0);
     f.observe(Spectrum::new(&loud), &mut estimate).unwrap();
     assert!(estimate.cents().get().abs() < 1e-9);

@@ -103,6 +103,12 @@ impl<S: Section, const MAX: usize> Series<S, MAX> {
     }
 }
 
+impl<S, const MAX: usize> AsRef<[S]> for Series<S, MAX> {
+    fn as_ref(&self) -> &[S] {
+        &self.sections[..self.len]
+    }
+}
+
 impl<S: Section, const MAX: usize> Default for Series<S, MAX> {
     fn default() -> Self {
         Self::new()
@@ -262,6 +268,12 @@ impl<S: Section, const MAX: usize> Parallel<S, MAX> {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
+    }
+}
+
+impl<S, const MAX: usize> AsRef<[S]> for Parallel<S, MAX> {
+    fn as_ref(&self) -> &[S] {
+        &self.sections[..self.len]
     }
 }
 

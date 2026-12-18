@@ -40,7 +40,7 @@ const TINY: f64 = 1e-30;
 
 /// How many partials a peak may be, itself included: `1..=16`. 1 folds a peak to its own class
 /// only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Unit)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Unit)]
 #[unit(range(min = 1, max = 16))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HarmonicCount(u8);
@@ -135,7 +135,8 @@ pub enum ChromaError {
 /// The circular mean of the distances of peaks from the equal-tempered grid, kept as its two
 /// components, so a recording's tuning accumulates over frames.
 ///
-/// A frame with a NaN or an infinity resets the estimate, and the next frame starts it again.
+/// A frame with a NaN or an infinity resets the estimate, and the next frame starts it again. The
+/// default is an estimate with no evidence: it reads 0 cents.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TuningEstimate {
     cos: f64,
@@ -143,15 +144,9 @@ pub struct TuningEstimate {
 }
 
 impl TuningEstimate {
-    /// An estimate with no evidence: it reads 0 cents.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { cos: 0.0, sin: 0.0 }
-    }
-
     /// Forgets the peaks seen.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self::default();
     }
 
     /// The tuning, within `-50..=50` cents; 0 with no peak seen.

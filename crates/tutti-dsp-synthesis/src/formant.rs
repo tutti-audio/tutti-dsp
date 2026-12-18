@@ -351,6 +351,12 @@ impl Formants {
     }
 }
 
+impl AsRef<[Formant]> for Formants {
+    fn as_ref(&self) -> &[Formant] {
+        &self.0
+    }
+}
+
 /// The frames over which the coefficients move to a new vowel.
 const RETARGET_SECONDS: Seconds = Seconds::new(0.005);
 
