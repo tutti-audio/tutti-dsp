@@ -1,5 +1,3 @@
-//! [`Denoiser`]: a gain rule applied to audio inside an [`Stft`].
-
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;

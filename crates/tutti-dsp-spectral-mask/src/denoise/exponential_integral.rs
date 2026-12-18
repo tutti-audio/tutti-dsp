@@ -1,5 +1,5 @@
-//! The exponential integral `E1(x)` for `x > 0`, by the series and the continued fraction of
-//! Abramowitz and Stegun, "Handbook of Mathematical Functions", section 5.1.
+// The exponential integral `E1(x)` for `x > 0`, by the series and the continued fraction of
+// Abramowitz and Stegun, "Handbook of Mathematical Functions", section 5.1.
 
 use tutti_units::Real;
 

@@ -1,5 +1,3 @@
-//! Where a denoiser takes its noise from: a fixed profile, or a tracker that follows the noise.
-
 use tutti_spectrum::{Bin, ColumnCount, Spectrum};
 use tutti_units::Real;
 

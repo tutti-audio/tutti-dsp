@@ -1,5 +1,3 @@
-//! Spectral subtraction (Boll, 1979).
-
 use tutti_spectrum::{Bin, Spectrum, SpectrumMut};
 use tutti_units::{Real, Unit};
 

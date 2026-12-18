@@ -1,5 +1,3 @@
-//! The noise profile: the average magnitude of each bin over frames of noise.
-
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -8,8 +6,8 @@ use tutti_units::Real;
 
 use crate::hpss::{MaskError, is_magnitude};
 
-/// The magnitude of the noise in each bin: what a [`GainRule`](super::GainRule) takes the noisy
-/// frame's magnitude against.
+/// The magnitude of the noise in each bin, the average over frames of noise: what a
+/// [`GainRule`](super::GainRule) takes the noisy frame's magnitude against.
 ///
 /// It is on the scale of the frames it is compared with: the magnitude of the bins of the same
 /// transform (the same window and length), so a profile captured with one geometry is not for

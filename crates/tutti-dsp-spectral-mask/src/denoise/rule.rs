@@ -1,5 +1,5 @@
-//! The decision-directed gain rule that `Wiener` and `LogSpectralAmplitude` wrap, whose gain
-//! function is a `GainLaw`.
+// The decision-directed gain rule that `Wiener` and `LogSpectralAmplitude` wrap, whose gain
+// function is a `GainLaw`.
 
 use core::marker::PhantomData;
 

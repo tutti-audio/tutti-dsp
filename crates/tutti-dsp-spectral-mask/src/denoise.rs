@@ -1,14 +1,3 @@
-//! Spectral denoising: a noise source (a profile the caller captures, or a tracker that follows
-//! the noise), and a gain rule that turns a noisy magnitude and the noise into a gain per bin.
-//!
-//! A [`GainRule`] is a kind of denoiser, so it is a type, as `GainCurve` is in `tutti-dsp-dynamics`:
-//! [`SpectralSubtraction`] (Boll, 1979) is the first and [`Wiener`] (with the decision-directed
-//! estimate of Ephraim and Malah, 1984) the second, and [`LogSpectralAmplitude`] (Ephraim and Malah, 1985)
-//! the third, which shares the decision-directed estimate. The profile is a [`NoiseProfile`], the average
-//! magnitude per bin of frames of noise that a [`NoiseAverager`] collects. The profile is a
-//! [`NoiseSource`] that never changes; [`MinimumStatistics`] (Martin, 2001) is one that follows the
-//! noise.
-
 mod exponential_integral;
 mod log_spectral;
 mod priori;
@@ -38,6 +27,16 @@ pub use tracker::{MinimumStatistics, SearchWindow, SearchWindowError};
 pub use wiener::Wiener;
 
 /// A rule that gives the gain of each bin of a noisy frame from its magnitude and the noise's.
+///
+/// Spectral denoising is a noise source (a profile the caller captures, or a tracker that follows
+/// the noise), and a gain rule that turns a noisy magnitude and the noise into a gain per bin. A
+/// gain rule is a kind of denoiser, so it is a type, as `GainCurve` is in `tutti-dsp-dynamics`:
+/// [`SpectralSubtraction`] (Boll, 1979) is the first and [`Wiener`] (with the decision-directed
+/// estimate of Ephraim and Malah, 1984) the second, and [`LogSpectralAmplitude`] (Ephraim and
+/// Malah, 1985) the third, which shares the decision-directed estimate. The profile is a
+/// [`NoiseProfile`], the average magnitude per bin of frames of noise that a [`NoiseAverager`]
+/// collects. The profile is a [`NoiseSource`] that never changes; [`MinimumStatistics`] (Martin,
+/// 2001) is one that follows the noise.
 ///
 /// Every gain is from 0 to 1 and finite for a finite, non-negative input; a bin with no noise has
 /// gain 1. A rule that keeps state across frames (a smoothed estimate) owns it, sized when the rule

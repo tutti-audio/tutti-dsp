@@ -1,5 +1,3 @@
-//! [`CrossSynthesizer`]: an [`EnvelopeTransfer`] applied to audio inside an [`Stft`].
-
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;

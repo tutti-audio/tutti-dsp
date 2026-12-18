@@ -1,5 +1,3 @@
-//! The Wiener gain from the a-priori SNR, which the decision-directed estimate gives.
-
 use tutti_spectrum::{Bin, ColumnCount, Spectrum, SpectrumMut};
 use tutti_units::Real;
 

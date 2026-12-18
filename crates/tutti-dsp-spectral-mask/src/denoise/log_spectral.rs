@@ -1,5 +1,3 @@
-//! The log-spectral amplitude gain of Ephraim and Malah (1985).
-
 use tutti_spectrum::{Bin, ColumnCount, Spectrum, SpectrumMut};
 use tutti_units::Real;
 

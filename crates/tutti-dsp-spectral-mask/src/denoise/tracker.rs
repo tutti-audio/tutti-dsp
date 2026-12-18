@@ -1,9 +1,3 @@
-//! A noise tracker by minimum statistics (Martin, 2001).
-//!
-//! R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum
-//! statistics", IEEE Trans. Speech and Audio Processing 9(5), 504-512, July 2001. Equation, table
-//! and figure numbers below are that paper's.
-
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -12,6 +6,8 @@ use tutti_units::{Real, Seconds};
 
 use super::{NoiseProfile, NoiseSource};
 use crate::hpss::{MaskError, is_magnitude};
+
+// Equation, table and figure numbers below are those of Martin's paper (see `MinimumStatistics`).
 
 /// `alpha_max`, "e.g., alpha_max = 0.96" (Sec. III-B, after eq. 7).
 const ALPHA_MAX: f64 = 0.96;
@@ -231,10 +227,11 @@ fn noise_slope_max(mean_inverse_degrees: f64) -> f64 {
 /// smoothed power the bin shows within a window of frames, with no frame marked as noise.
 ///
 /// R. Martin, "Noise power spectral density estimation based on optimal smoothing and minimum
-/// statistics", IEEE Trans. Speech and Audio Processing 9(5), 2001. A bin of speech or music
-/// falls to the noise between its sounds, so the minimum of its smoothed power over a window
-/// longer than a sound is the noise's, below the noise's mean by a bias the tracker corrects.
-/// The tracker is the algorithm of the paper's Fig. 5, per frame and per bin:
+/// statistics", IEEE Trans. Speech and Audio Processing 9(5), 504-512, July 2001. Equation, table
+/// and figure numbers here are that paper's. A bin of speech or music falls to the noise between
+/// its sounds, so the minimum of its smoothed power over a window longer than a sound is the
+/// noise's, below the noise's mean by a bias the tracker corrects. The tracker is the algorithm of
+/// the paper's Fig. 5, per frame and per bin:
 ///
 /// 1. The periodogram `|Y|^2` is smoothed by `P = alpha P + (1 - alpha) |Y|^2` (eq. 4) with the
 ///    time-varying `alpha = max(alpha_hat, alpha_min)`. `alpha_hat = alpha_max alpha_c / (1 + (P /

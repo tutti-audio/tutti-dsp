@@ -1,6 +1,3 @@
-//! [`EnvelopeTransfer`]: the gain of each bin that exchanges a carrier's envelope for a
-//! modulator's.
-
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -68,11 +65,21 @@ pub enum CrossSynthesisError {
 /// The gain of each bin of a carrier frame that replaces the carrier's spectral envelope by a
 /// modulator's: `E_m / E_c`, where `E` is the cepstrally smoothed magnitude of the frame.
 ///
+/// The method is the one J. O. Smith, *Spectral Audio Signal Processing* ("Cross-Synthesis")
+/// prints. Take the STFT of the carrier and the modulator, find the spectral envelope of each
+/// frame, divide the carrier's frame by its own envelope (which flattens it) and multiply the
+/// flattened frame by the modulator's envelope. A frame's bins are scaled by `E_m[k] / E_c[k]`,
+/// the ratio of the two envelopes, which this type computes;
+/// [`CrossSynthesizer`](crate::CrossSynthesizer) runs it on audio inside an
+/// [`Stft`](tutti_dsp_stft::Stft).
+///
 /// The envelope of a magnitude spectrum is `exp` of the low-quefrency part of its log: the real
 /// cepstrum `IDFT(ln |X|)` (a [`Cepstrum`]) with the quefrencies past the [`Lifter`] set to zero,
 /// transformed back (Smith, *Spectral Audio Signal Processing*, "Spectral Envelope by the
 /// Cepstral Windowing Method"). It is the geometric mean of the magnitude over the quefrency's
-/// resolution, so the output level is the modulator's own.
+/// resolution, so the output level is the modulator's own. The envelope of the output frame is the
+/// modulator's: the liftering is linear and keeps what it kept, so the log envelope of
+/// `C E_m / E_c` is `ln E_m`.
 ///
 /// A frame whose magnitudes are all zero has no envelope: it reads as silence, and a gain with
 /// a silent carrier or a silent modulator is 0 in every bin. Every magnitude under `1e-12` of the

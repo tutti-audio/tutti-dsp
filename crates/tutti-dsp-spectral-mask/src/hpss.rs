@@ -1,6 +1,3 @@
-//! Harmonic/percussive separation of a magnitude spectrogram by median filtering (FitzGerald,
-//! 2010), with the separation factor of Driedger, Mueller and Disch (2014).
-
 #[cfg(feature = "stft")]
 mod runner;
 #[cfg(test)]
@@ -387,9 +384,10 @@ pub fn median_along_frequency<F: Real>(
     Ok(())
 }
 
-/// The harmonic and percussive masks of a magnitude spectrogram: the median along time and along
-/// frequency, then `config.rule`. Harmonic plus percussive is the whole of a bin under a soft rule
-/// (see [`Masks::residual`] for a binary one with a margin).
+/// The harmonic and percussive masks of a magnitude spectrogram, by median filtering (FitzGerald,
+/// 2010), with the separation factor of Driedger, Mueller and Disch (2014): the median along time
+/// and along frequency, then `config.rule`. Harmonic plus percussive is the whole of a bin under a
+/// soft rule (see [`Masks::residual`] for a binary one with a margin).
 ///
 /// A caller applies a mask by multiplying a complex spectrogram of the same shape by it.
 ///

@@ -1,14 +1,15 @@
-//! The decision-directed estimate of the a-priori SNR (Ephraim and Malah, 1984, Sec. V, Eqs. 51 and 53), shared by the
-//! rules that gain from it: [`Wiener`](super::Wiener) and [`LogSpectralAmplitude`](super::LogSpectralAmplitude).
-
 use alloc::vec;
 use alloc::vec::Vec;
 
 use tutti_spectrum::{Bin, ColumnCount};
 use tutti_units::{Real, Unit};
 
-/// The weight `alpha` of the decision-directed estimate: how much of a bin's a-priori SNR is the
-/// last frame's clean estimate rather than this frame's own. 0 uses this frame alone (the plain
+/// The weight `alpha` of the decision-directed estimate of the a-priori SNR (Ephraim and Malah,
+/// 1984, Sec. V, Eqs. 51 and 53), shared by the rules that gain from it: [`Wiener`](crate::Wiener)
+/// and [`LogSpectralAmplitude`](crate::LogSpectralAmplitude).
+///
+/// It is how much of a bin's a-priori SNR is the last frame's clean estimate rather than this
+/// frame's own. 0 uses this frame alone (the plain
 /// Wiener gain of a power subtraction); near 1 the estimate follows the signal slowly, which
 /// removes the isolated bursts of residual noise a frame-by-frame gain leaves, and slows the
 /// attack of a sound that starts.
