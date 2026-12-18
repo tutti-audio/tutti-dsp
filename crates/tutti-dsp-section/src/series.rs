@@ -1,5 +1,3 @@
-//! [`Series`], sections one after another, and [`Parallel`], sections side by side.
-
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Tail};
 

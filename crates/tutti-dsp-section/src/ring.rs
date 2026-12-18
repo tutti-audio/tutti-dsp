@@ -1,5 +1,3 @@
-//! How long a one-pole decay rings.
-
 use tutti_units::{Db, Real, SampleSpan};
 
 /// Returns how many frames the decay `pole^n` takes to fall to `floor`, as a fractional

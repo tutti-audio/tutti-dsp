@@ -1,5 +1,3 @@
-//! How long a section rings: the tail of a pole radius.
-
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Db, Real, Samples, Tail};
 

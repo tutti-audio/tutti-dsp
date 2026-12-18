@@ -1,5 +1,3 @@
-//! [`FirstOrder`], the first-order section, and [`FirstOrderState`], its one stored value.
-
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};

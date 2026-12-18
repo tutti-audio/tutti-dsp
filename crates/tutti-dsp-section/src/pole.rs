@@ -1,5 +1,3 @@
-//! [`Pole`]: the pole of a one-pole low-pass.
-
 use tutti_units::Unit;
 
 /// The pole `p` of a one-pole low-pass `(1 - p) / (1 - p z^-1)`: from 0 up to but not including 1.

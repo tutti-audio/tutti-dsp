@@ -1,8 +1,8 @@
-//! What every design function shares: the refusal of an argument that cannot design a section,
-//! the prewarped frequency, and the evaluation of a response on the unit circle.
-
 use num_complex::Complex64;
 use tutti_units::{Db, Hz, Real, SampleRate};
+
+// What every design function shares: the refusal of an argument that cannot design a section,
+// the prewarped frequency, and the evaluation of a response on the unit circle.
 
 /// A design that cannot be made from its arguments.
 ///

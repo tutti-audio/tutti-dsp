@@ -1,5 +1,3 @@
-//! [`Section`], the one trait generic code over the filter sections needs.
-
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Real, Tail};
 

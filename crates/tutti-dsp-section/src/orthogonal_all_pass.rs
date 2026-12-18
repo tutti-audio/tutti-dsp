@@ -1,6 +1,3 @@
-//! [`OrthogonalAllPass`], the first-order all-pass as a rotation, and [`OrthogonalAllPassState`], its
-//! one stored value.
-
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 

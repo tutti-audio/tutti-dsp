@@ -1,6 +1,3 @@
-//! [`Svf`], the state-variable filter as a design; [`SvfCoefficients`], the set its recurrence
-//! runs on; and [`SvfState`], the two integrators it moves.
-
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail, Unit};

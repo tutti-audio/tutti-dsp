@@ -1,5 +1,3 @@
-//! [`Filter`], a section applied to a block, channel by channel.
-
 use alloc::boxed::Box;
 use alloc::vec;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};

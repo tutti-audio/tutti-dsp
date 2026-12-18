@@ -1,5 +1,3 @@
-//! [`OnePole`], the coefficient of a one-pole step, and [`OnePoleState`], the value it moves.
-
 use tutti_units::{Hz, Real, SampleRate, Seconds};
 
 /// A value being smoothed by a [`OnePole`], together with the rounding error left over from earlier

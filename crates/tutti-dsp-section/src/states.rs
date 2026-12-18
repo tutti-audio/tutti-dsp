@@ -1,6 +1,3 @@
-//! [`SectionStates`], the stored values of every section of a [`Series`](crate::Series) or a
-//! [`Parallel`](crate::Parallel) on one channel.
-
 /// The state of `MAX` sections for one channel: one state of the section type per section. You do
 /// not create one; `Default` is the zero state, as for every section's `State`. A
 /// [`Series`](crate::Series) or a [`Parallel`](crate::Parallel) with fewer than `MAX` sections

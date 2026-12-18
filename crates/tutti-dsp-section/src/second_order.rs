@@ -1,6 +1,3 @@
-//! [`SecondOrder`], the second-order section (the biquad), and [`SecondOrderState`], its two
-//! stored values.
-
 use num_complex::Complex64;
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
