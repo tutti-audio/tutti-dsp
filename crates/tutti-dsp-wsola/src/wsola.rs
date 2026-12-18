@@ -1,5 +1,3 @@
-//! [`Wsola`]: a streaming waveform-similarity overlap-add time-stretcher.
-
 use alloc::boxed::Box;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
@@ -132,14 +130,15 @@ impl<'de> serde::Deserialize<'de> for WsolaLayout {
 /// The input ring holds this many grains of history and lookahead beyond the search's own width.
 const RING_GRAINS: usize = 4;
 
-/// A time-stretcher by waveform-similarity overlap-add over `width` channels in the float `F`.
+/// A streaming time-stretcher by waveform-similarity overlap-add (WSOLA) over `width` channels in
+/// the float `F`.
 ///
-/// After Verhelst and Roelands 1993 (see the crate documentation for the paper read). The stream is cut into grains of `N` frames weighted by
-/// a periodic Hann window, which added `N / 2` apart sum to one. Grain `k` of the output is placed at
-/// `k N / 2`; it is cut from the input at the place `k N / (2 stretch)` the stretch gives, moved by
-/// the offset `d` within the tolerance `T` that maximises the normalized cross-correlation
-/// `sum t[n] x[c + d + n] / sqrt(sum x[c + d + n]^2)` of the candidate with the template `t`, the `N` input
-/// frames that followed the last grain's cut by `N / 2` (what the input did next). The first
+/// After Verhelst and Roelands 1993 (see the crate documentation for the paper read). The stream is
+/// cut into grains of `N` frames weighted by a periodic Hann window, which added `N / 2` apart sum
+/// to one. Grain `k` of the output is placed at `k N / 2`; it is cut from the input at the place
+/// `k N / (2 stretch)` the stretch gives, moved by the offset `d` within the tolerance `T` that maximises the normalized cross-correlation
+/// `sum t[n] x[c + d + n] / sqrt(sum x[c + d + n]^2)` of the candidate with the template `t`, the
+/// `N` input frames that followed the last grain's cut by `N / 2` (what the input did next). The first
 /// candidate scanned is `d = 0`, then `+1, -1, +2, ...`, and a candidate must score above the best to
 /// replace it, so the nearest of equal matches wins and an input that continues exactly (a stretch of
 /// one) is cut at `d = 0` and reproduced as it is. The correlation is of the channels' mean, so every channel is cut at
