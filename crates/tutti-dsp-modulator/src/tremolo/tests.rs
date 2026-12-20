@@ -1,7 +1,7 @@
 use super::*;
 use core::f64::consts::TAU;
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{channel, render};
+use tutti_dsp_fixtures::{channel, noise, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -423,4 +423,54 @@ fn a_square_and_the_saws_are_read_as_their_waves() {
         1.0 - 2.0 * 100.0 / 480.0,
         1.0 - 2.0 * 300.0 / 480.0,
     );
+}
+
+/// `advance(n)` leaves the LFO and the depth ramp where `n` frames of processing would, bit for bit,
+/// whatever the input of those frames: `advance(n)` then a block renders the same bits as a block of
+/// `n` frames then the block, at every `n` before, inside and after the depth's flight, on both waves
+/// and with the depth ramp still moving (4800 steps).
+#[test]
+fn advance_is_the_frames_it_stands_for() {
+    let heard = noise(100, 1);
+    let next = noise(2_000, 2);
+    for wave in [LfoWave::Sine, LfoWave::Triangle] {
+        for n in [0usize, 1, 97, 1_000, 4_800, 48_000, 1_000_003] {
+            let make = || {
+                let mut t = Tremolo::new(
+                    ChannelCount::MONO,
+                    RATE,
+                    wave,
+                    &controls(7.3, 0.2),
+                    Samples::new(4_800),
+                );
+                t.retarget(&controls(11.0, 0.9));
+                t
+            };
+            let play = |t: &mut Tremolo, x: &[f64]| {
+                render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    x,
+                    x.len().max(1),
+                    |_, b| t.process(b).unwrap(),
+                )
+            };
+            let mut skipped = make();
+            play(&mut skipped, &heard);
+            skipped.advance(Samples::new(n));
+            let got = play(&mut skipped, &next);
+
+            let mut run = make();
+            play(&mut run, &heard);
+            play(&mut run, &vec![1.0; n]);
+            let want = play(&mut run, &next);
+
+            assert!(
+                got.iter()
+                    .zip(&want)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{wave:?} advance({n})"
+            );
+        }
+    }
 }

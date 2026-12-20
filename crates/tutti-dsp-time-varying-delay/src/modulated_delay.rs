@@ -198,6 +198,25 @@ impl<F: Float> ModulatedDelay<F> {
         }
     }
 
+    /// Moves the effect on by `frames` frames of silence without running them, in constant time:
+    /// each LFO and each control ramp is where `frames` frames of [`process`](Self::process) would
+    /// leave it, and every line is silenced.
+    ///
+    /// For an effect whose lines are silent (new or [`reset`](Self::reset)), `advance(n)` then
+    /// `process` gives the same output, bit for bit, as `process` of `n` frames of silence then
+    /// `process`: the LFO phases are integer arithmetic and identical, and a silent line stays
+    /// silent through silent input. For one that is ringing, the output is as if the ring-out had
+    /// finished. A node that skips its blocks while it is idle calls this with the frames it skipped.
+    pub fn advance(&mut self, frames: Samples) {
+        for lfo in &mut self.lfos {
+            lfo.advance(frames);
+        }
+        self.centre.advance(frames);
+        self.depth.advance(frames);
+        self.feedback.advance(frames);
+        self.reset();
+    }
+
     /// The processing latency: none, the sweep is the effect.
     #[must_use]
     pub fn latency(&self) -> Latency {

@@ -3,7 +3,7 @@ use tutti_units::Phase;
 
 use super::*;
 use tutti_dsp_fixtures::{
-    assert_tail_covers, channel, dtft_magnitude, impulse, render, tail_stimuli,
+    assert_tail_covers, channel, dtft_magnitude, impulse, noise, render, tail_stimuli,
 };
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Cents, Feedback, Hz, Seconds};
@@ -622,4 +622,77 @@ fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
     let mut bad = sweep(0.0, 0.001, 1.0, 0.0);
     bad.centre = Seconds::new(f64::NAN);
     assert_eq!(fixed.tail_at(&bad), fixed.tail());
+}
+
+/// A stereo modulated delay whose feedback ramps over 4800 frames, so the ramp is in flight when an echo
+/// returns.
+fn slow(sweep: &Sweep) -> ModulatedDelay<f64> {
+    ModulatedDelay::new(
+        &ModulatedDelayLayout::new(
+            ChannelCount::STEREO,
+            RATE,
+            longest(0.02),
+            Samples::new(4_800),
+        )
+        .with_spread(quarter()),
+        sweep,
+    )
+}
+
+/// `advance(n)` leaves the effect where `n` frames of silence would, as far as its LFOs, its ramps and its
+/// lines go: after noise that leaves the lines ringing and a sweep still in flight, `advance(n)` then
+/// a block renders the same bits as `n` silent frames then the block, on both channels (whose LFOs sit
+/// a quarter turn apart), for `n` before, inside and after the ramps' flight. The feedback ramps over
+/// 4800 frames and the depth over 1152, long enough that the echoes (a delay of 96 frames or more
+/// after the block starts) read them.
+#[test]
+fn advance_is_the_silent_frames_it_stands_for() {
+    let from = sweep(0.002, 0.001, 7.0, 0.5);
+    let to = sweep(0.004, 0.004, 11.0, 0.4);
+    let heard = noise(2 * 100, 1);
+    let next = noise(2 * 2_000, 2);
+    for n in [0usize, 1, 97, 150, 1_000, 48_000, 1_000_003] {
+        let mut skipped = slow(&from);
+        skipped.jump_to_target();
+        skipped.retarget(&to);
+        run(&mut skipped, &heard, 100);
+        skipped.advance(Samples::new(n));
+        let got = run(&mut skipped, &next, 2_000);
+
+        let mut silent = slow(&from);
+        silent.jump_to_target();
+        silent.retarget(&to);
+        run(&mut silent, &heard, 100);
+        silent.reset();
+        run(&mut silent, &vec![0.0; 2 * n], 4_096);
+        let want = run(&mut silent, &next, 2_000);
+
+        assert!(
+            got.iter()
+                .zip(&want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "advance({n})"
+        );
+        assert!(got.iter().any(|&v| v != 0.0));
+    }
+}
+
+/// `advance` silences the lines even for no frames, and moves the LFOs: the same noise gives a
+/// different output after a different advance.
+#[test]
+fn advance_silences_the_lines_and_moves_the_sweep() {
+    let s = sweep(0.002, 0.001, 7.0, 0.5);
+    let heard = noise(2 * 300, 3);
+    let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+    run(&mut delay, &heard, 100);
+    delay.advance(Samples::ZERO);
+    let silence = run(&mut delay, &vec![0.0; 2 * 500], 500);
+    assert!(silence.iter().all(|&v| v == 0.0));
+
+    let probe = noise(2 * 1_000, 4);
+    let mut a = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+    let mut b = a.clone();
+    a.advance(Samples::new(1_000));
+    b.advance(Samples::new(2_000));
+    assert_ne!(run(&mut a, &probe, 1_000), run(&mut b, &probe, 1_000));
 }

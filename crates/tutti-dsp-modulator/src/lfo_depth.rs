@@ -47,6 +47,13 @@ impl LfoDepth {
         self.depth.jump_to_target();
     }
 
+    /// Moves the LFO and the depth ramp on by `frames` frames, as `frames` frames of processing
+    /// would, in constant time.
+    pub(crate) fn advance(&mut self, frames: Samples) {
+        self.lfo.advance(frames);
+        self.depth.advance(frames);
+    }
+
     /// Puts the LFO back at the start of its wave; the depth keeps its target.
     pub(crate) fn reset(&mut self) {
         self.lfo.reset();

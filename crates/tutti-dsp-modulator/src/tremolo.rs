@@ -121,6 +121,14 @@ impl Tremolo {
         self.swing.reset();
     }
 
+    /// Moves the tremolo on by `frames` frames without running them, in constant time: the LFO and
+    /// the depth ramp are where `frames` frames of [`process`](Self::process) would leave them,
+    /// bit for bit, whatever the input. A node that skips its blocks while it is idle calls this
+    /// with the frames it skipped.
+    pub fn advance(&mut self, frames: Samples) {
+        self.swing.advance(frames);
+    }
+
     /// The processing latency: none, the gain applies to the frame it is computed for.
     #[must_use]
     pub fn latency(&self) -> Latency {

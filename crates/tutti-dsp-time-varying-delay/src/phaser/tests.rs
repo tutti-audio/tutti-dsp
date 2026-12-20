@@ -600,3 +600,57 @@ fn the_tail_without_feedback_is_the_chain_delay_and_the_stage_ring_out() {
         assert!(ring.get() > 0);
     }
 }
+
+/// `advance(n)` leaves the phaser where `n` frames of silence would, as far as its LFOs, its ramps and its
+/// chains go: after noise that leaves the chains ringing and a depth still in flight, `advance(n)`
+/// then a block renders the same bits as `n` silent frames then the block, on both channels (whose
+/// LFOs sit a quarter turn apart), for `n` before, inside and after the ramps' flight.
+#[test]
+fn advance_is_the_silent_frames_it_stands_for() {
+    let from = controls(0.7, 1.0, 0.5);
+    let to = controls(1.3, 0.3, 0.2);
+    let heard = noise(2 * 100, 1);
+    let next = noise(2 * 2_000, 2);
+    for n in [0usize, 1, 97, 150, 1_000, 48_000, 1_000_003] {
+        let mut skipped = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &from);
+        skipped.retarget(&to);
+        run(&mut skipped, &heard, 100);
+        skipped.advance(Samples::new(n));
+        let got = run(&mut skipped, &next, 2_000);
+
+        let mut silent = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &from);
+        silent.retarget(&to);
+        run(&mut silent, &heard, 100);
+        silent.reset();
+        run(&mut silent, &vec![0.0; 2 * n], 4_096);
+        let want = run(&mut silent, &next, 2_000);
+
+        assert!(
+            got.iter()
+                .zip(&want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "advance({n})"
+        );
+        assert!(got.iter().any(|&v| v != 0.0));
+    }
+}
+
+/// `advance` silences the chains even for no frames, and moves the LFOs: the same noise gives a
+/// different output after a different advance.
+#[test]
+fn advance_silences_the_chains_and_moves_the_sweep() {
+    let c = controls(0.7, 1.0, 0.5);
+    let heard = noise(2 * 300, 3);
+    let mut phaser = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &c);
+    run(&mut phaser, &heard, 100);
+    phaser.advance(Samples::ZERO);
+    let silence = run(&mut phaser, &vec![0.0; 2 * 500], 500);
+    assert!(silence.iter().all(|&v| v == 0.0));
+
+    let probe = noise(2 * 1_000, 4);
+    let mut a = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &c);
+    let mut b = a.clone();
+    a.advance(Samples::new(10_000));
+    b.advance(Samples::new(20_000));
+    assert_ne!(run(&mut a, &probe, 1_000), run(&mut b, &probe, 1_000));
+}

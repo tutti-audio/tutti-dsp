@@ -1,7 +1,7 @@
 use super::*;
 use core::f64::consts::{FRAC_PI_4, TAU};
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{channel, render};
+use tutti_dsp_fixtures::{channel, noise, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const STEREO: ChannelCount = ChannelCount::STEREO;
@@ -240,4 +240,44 @@ fn a_saw_sweeps_the_position_with_the_phase() {
     let (l, r) = gains(&mut pan(LfoWave::Sawtooth, &controls(100.0, 1.0)), 481);
     let theta = FRAC_PI_4 * 0.5;
     assert!((l[120] - theta.cos()).abs() < 1e-12 && (r[120] - theta.sin()).abs() < 1e-12);
+}
+
+/// `advance(n)` leaves the LFO and the depth ramp where `n` frames of processing would, bit for bit,
+/// whatever the input of those frames: `advance(n)` then a block renders the same bits as a block of
+/// `n` frames then the block, at every `n` before, inside and after the depth's flight, on both waves
+/// and with the depth ramp still moving (4800 steps).
+#[test]
+fn advance_is_the_frames_it_stands_for() {
+    let heard = noise(2 * 100, 1);
+    let next = noise(2 * 2_000, 2);
+    for wave in [LfoWave::Sine, LfoWave::Triangle] {
+        for n in [0usize, 1, 97, 1_000, 4_800, 48_000, 1_000_003] {
+            let make = || {
+                let mut p = AutoPan::new(RATE, wave, &controls(0.7, 0.2), Samples::new(4_800));
+                p.retarget(&controls(1.9, 0.9));
+                p
+            };
+            let play = |p: &mut AutoPan, x: &[f64]| {
+                render(STEREO, STEREO, x, (x.len() / 2).max(1), |_, b| {
+                    p.process(b).unwrap()
+                })
+            };
+            let mut skipped = make();
+            play(&mut skipped, &heard);
+            skipped.advance(Samples::new(n));
+            let got = play(&mut skipped, &next);
+
+            let mut run = make();
+            play(&mut run, &heard);
+            play(&mut run, &vec![1.0; 2 * n]);
+            let want = play(&mut run, &next);
+
+            assert!(
+                got.iter()
+                    .zip(&want)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{wave:?} advance({n})"
+            );
+        }
+    }
 }
