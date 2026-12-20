@@ -1,4 +1,4 @@
-use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate};
+use tutti_units::{Hz, Phase, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate, Samples};
 
 /// The waveform an [`Oscillator`] produces, as a function of the phase `p` in cycles.
 ///
@@ -210,6 +210,16 @@ impl Oscillator {
         let y = corrected(self.wave, phase, step);
         self.phase = phase.wrapping_add(step.step);
         y
+    }
+
+    /// Advances the phase by `frames` frames at `step` without computing a sample, in constant
+    /// time. The phase is where `frames` calls of [`tick`](Self::tick) with `step` leave it,
+    /// bit for bit: it adds `frames` steps in one wrapping product.
+    pub fn advance<F: Real>(&mut self, step: OscillatorStep<F>, frames: Samples) {
+        let count = frames.get() as u64;
+        self.phase = self
+            .phase
+            .wrapping_add(PhaseStep::new(step.step.get().wrapping_mul(count)));
     }
 }
 

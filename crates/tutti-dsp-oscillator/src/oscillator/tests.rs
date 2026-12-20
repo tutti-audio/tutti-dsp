@@ -317,3 +317,35 @@ fn the_frequency_may_change_on_every_call() {
         assert!((corner(hz) - (-1.0 + 8.0 * dt / 6.0)).abs() < 1e-12, "{hz}");
     }
 }
+
+/// `advance(step, n)` leaves the phase where `n` ticks do, bit for bit: the next samples are equal
+/// at every wave, every `n` (a count past a whole number of cycles included) and a step that moves.
+#[test]
+fn advance_is_the_ticks_it_stands_for() {
+    use tutti_units::Samples;
+    for wave in [
+        OscillatorWave::Sine,
+        OscillatorWave::Saw,
+        OscillatorWave::Square,
+        OscillatorWave::Triangle,
+    ] {
+        let step = OscillatorStep::<f64>::new(Hz::new(441.3), SampleRate::HZ_48000);
+        let next = OscillatorStep::<f64>::new(Hz::new(1_234.5), SampleRate::HZ_48000);
+        for n in [0usize, 1, 97, 4_800, 1_000_003] {
+            let mut ticked = Oscillator::new(wave);
+            for _ in 0..n {
+                ticked.tick(step);
+            }
+            let mut skipped = Oscillator::new(wave);
+            skipped.advance(step, Samples::new(n));
+            assert_eq!(ticked, skipped, "{wave:?} advance({n})");
+            for _ in 0..8 {
+                assert_eq!(
+                    ticked.tick(next).to_bits(),
+                    skipped.tick(next).to_bits(),
+                    "{wave:?} advance({n})"
+                );
+            }
+        }
+    }
+}

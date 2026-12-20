@@ -61,11 +61,11 @@ impl Carrier {
         )
     }
 
-    /// One frame on.
+    /// `frames` frames on, in constant time.
     #[inline]
-    fn advance(&mut self) {
-        self.sine.advance(Samples::new(1));
-        self.cosine.advance(Samples::new(1));
+    fn advance(&mut self, frames: Samples) {
+        self.sine.advance(frames);
+        self.cosine.advance(frames);
     }
 }
 
@@ -185,6 +185,21 @@ impl<F: Float> FrequencyShifter<F> {
         self.carrier.cosine.locate(0.25);
     }
 
+    /// Moves the shifter on by `frames` frames of silence without running them, in constant time:
+    /// the carrier is where `frames` frames of [`process`](Self::process) would leave it, bit for
+    /// bit, and the two networks are silenced.
+    ///
+    /// For a shifter whose networks are silent (new or [`reset`](Self::reset), then retargeted),
+    /// `advance(n)` then `process` gives the same output, bit for bit, as `process` of `n` frames of
+    /// silence then `process`: the carrier's phase is integer arithmetic and identical, and a silent
+    /// network stays silent through silent input. For one that is ringing, the output is as if the
+    /// ring-out had finished. A node that skips its blocks while it is idle calls this with the
+    /// frames it skipped.
+    pub fn advance(&mut self, frames: Samples) {
+        self.carrier.advance(frames);
+        self.states.fill(Pair::<F>::default());
+    }
+
     /// The processing latency: none, the network is a phase network and not a delay.
     #[must_use]
     pub fn latency(&self) -> Latency {
@@ -217,7 +232,7 @@ impl<F: Float> FrequencyShifter<F> {
         let mut end = start;
         if self.width.count() == 0 {
             for _ in 0..frames.get() {
-                end.advance();
+                end.advance(Samples::new(1));
             }
         }
         for (c, (i_state, q_state)) in self.states.iter_mut().enumerate() {
@@ -226,7 +241,7 @@ impl<F: Float> FrequencyShifter<F> {
                 let i = self.in_phase.tick(i_state, x);
                 let q = self.quadrature.tick(q_state, x);
                 let (cos, sin) = carrier.read::<F>();
-                carrier.advance();
+                carrier.advance(Samples::new(1));
                 *y = i * cos + q * sin;
             }
             if !InPhase::<F>::is_finite(i_state) || !Quadrature::<F>::is_finite(q_state) {

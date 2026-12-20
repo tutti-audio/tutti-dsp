@@ -1,6 +1,6 @@
 use super::*;
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{amplitude_at, channel, render};
+use tutti_dsp_fixtures::{amplitude_at, channel, noise, render};
 use tutti_dsp_recursive_design::QUADRATURE_ERROR;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -347,4 +347,65 @@ fn it_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<FrequencyShifter<f32>>();
     assert_send_sync::<FrequencyShifter<f64>>();
+}
+
+/// For a shifter whose networks are silent, `advance(n)` then a block renders the same bits as `n`
+/// frames of silence then the block: the carrier is integer arithmetic and identical, and a silent
+/// network stays silent. After input, `advance` also clears the networks: silent input then gives
+/// silence.
+#[test]
+fn advance_is_the_silent_frames_it_stands_for() {
+    let next = noise(2_000, 2);
+    for n in [0usize, 1, 97, 1_000, 48_000, 1_000_003] {
+        let make = || {
+            let mut s = shifter::<f64>(ChannelCount::MONO, 300.0);
+            s.retarget(&FrequencyShifterControls {
+                shift: Hz::new(-1_234.5),
+            });
+            s
+        };
+        let play = |s: &mut FrequencyShifter<f64>, x: &[f64]| {
+            render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                x,
+                x.len().max(1),
+                |_, b| s.process(b).unwrap(),
+            )
+        };
+        let mut skipped = make();
+        skipped.advance(Samples::new(n));
+        let got = play(&mut skipped, &next);
+
+        let mut run = make();
+        play(&mut run, &vec![0.0; n]);
+        let want = play(&mut run, &next);
+
+        assert!(
+            got.iter()
+                .zip(&want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "advance({n})"
+        );
+    }
+
+    let mut ringing = shifter::<f64>(ChannelCount::MONO, 300.0);
+    let mut sound = noise(500, 3);
+    render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &sound,
+        500,
+        |_, b| ringing.process(b).unwrap(),
+    );
+    ringing.advance(Samples::new(10));
+    sound.fill(0.0);
+    let quiet = render(
+        ChannelCount::MONO,
+        ChannelCount::MONO,
+        &sound,
+        500,
+        |_, b| ringing.process(b).unwrap(),
+    );
+    assert!(quiet.iter().all(|&y| y == 0.0));
 }

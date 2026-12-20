@@ -1,7 +1,7 @@
 use super::*;
 use core::f64::consts::TAU;
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{amplitude_at, channel, render};
+use tutti_dsp_fixtures::{amplitude_at, channel, noise, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -237,4 +237,47 @@ fn a_block_of_another_width_is_refused() {
 fn it_has_no_latency_and_no_tail() {
     let r = ring(ChannelCount::MONO, 440.0);
     assert_eq!((r.latency(), r.tail()), (Latency::ZERO, Tail::None));
+}
+
+/// `advance(n)` leaves the carrier where `n` frames of processing would, bit for bit, whatever the
+/// input of those frames: `advance(n)` then a block renders the same bits as a block of `n` frames
+/// then the block, at every `n`, after a retarget, and on every channel.
+#[test]
+fn advance_is_the_frames_it_stands_for() {
+    let heard = noise(100, 1);
+    let next = noise(2_000, 2);
+    for n in [0usize, 1, 97, 1_000, 48_000, 1_000_003] {
+        let make = || {
+            let mut r = ring(ChannelCount::MONO, 440.0);
+            r.retarget(&RingModulatorControls {
+                frequency: Hz::new(1_234.5),
+            });
+            r
+        };
+        let play = |r: &mut RingModulator, x: &[f64]| {
+            render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                x,
+                x.len().max(1),
+                |_, b| r.process(b).unwrap(),
+            )
+        };
+        let mut skipped = make();
+        play(&mut skipped, &heard);
+        skipped.advance(Samples::new(n));
+        let got = play(&mut skipped, &next);
+
+        let mut run = make();
+        play(&mut run, &heard);
+        play(&mut run, &vec![1.0; n]);
+        let want = play(&mut run, &next);
+
+        assert!(
+            got.iter()
+                .zip(&want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "advance({n})"
+        );
+    }
 }

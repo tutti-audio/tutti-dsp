@@ -1,6 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Hz, Latency, SampleRate, Tail};
+use tutti_units::{Hz, Latency, SampleRate, Samples, Tail};
 
 /// The controls of a [`RingModulator`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +96,15 @@ impl RingModulator {
     /// Puts the carrier back at phase 0. The frequency keeps its target.
     pub fn reset(&mut self) {
         self.carrier.reset();
+    }
+
+    /// Moves the carrier on by `frames` frames without running them, in constant time: its phase is
+    /// where `frames` frames of [`process`](Self::process) at the current frequency would leave it,
+    /// bit for bit, whatever the input. A node that skips its blocks while it is idle calls this with
+    /// the frames it skipped.
+    pub fn advance(&mut self, frames: Samples) {
+        let step = OscillatorStep::<f64>::new(self.frequency, self.sample_rate);
+        self.carrier.advance(step, frames);
     }
 
     /// The processing latency: none.
