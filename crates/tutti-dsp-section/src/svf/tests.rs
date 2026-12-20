@@ -642,3 +642,136 @@ fn the_cutoff_range_lies_inside_what_the_fallible_designs_accept() {
         Svf::<f64>::MAX_CUTOFF_OF_RATE * 48_000.0
     );
 }
+
+type GainDesign<F> = (
+    fn(Hz, Q, Db, SampleRate) -> Result<Svf<F>, DesignError>,
+    fn(Hz, Q, Db, SampleRate) -> Svf<F>,
+);
+
+fn gain_designs<F: Real>() -> [GainDesign<F>; 3] {
+    [
+        (Svf::peaking, Svf::peaking_clamped),
+        (Svf::low_shelf, Svf::low_shelf_clamped),
+        (Svf::high_shelf, Svf::high_shelf_clamped),
+    ]
+}
+
+const GAINS: [f64; 6] = [-24.0, -6.0, 0.0, 3.0, 12.0, 24.0];
+
+/// Inside the ranges, where the damping needs no move, a clamped gain design is the fallible one.
+#[test]
+fn a_clamped_gain_design_inside_the_ranges_is_the_fallible_design() {
+    for (design, clamped) in gain_designs::<f64>() {
+        for gain in GAINS {
+            grid(|fc, q, rate| {
+                let gain = Db::new(gain);
+                assert_eq!(
+                    clamped(fc, q, gain, rate),
+                    design(fc, q, gain, rate).unwrap()
+                );
+            });
+        }
+    }
+    for (design, clamped) in gain_designs::<f32>() {
+        for gain in GAINS {
+            grid(|fc, q, rate| {
+                let gain = Db::new(gain);
+                assert_eq!(
+                    clamped(fc, q, gain, rate),
+                    design(fc, q, gain, rate).unwrap()
+                );
+            });
+        }
+    }
+}
+
+/// A gain past MAX_GAIN, or not finite, is refused by the fallible design and moved to the edge by the
+/// clamped one; a NaN gain reads as 0 dB, a cutoff and a Q move as for the other designs. At the edge
+/// a shelf is the fallible design; a peaking filter's damping `1 / (Q A)` has left its range there,
+/// so it is moved back (see `a_clamped_peaking_filter_keeps_its_damping_in_range`).
+#[test]
+fn a_clamped_gain_design_outside_the_ranges_is_the_design_at_the_nearest_edge() {
+    let rate = SampleRate::HZ_48000;
+    let high = *Svf::<f64>::cutoff_range(rate).end();
+    for (design, clamped) in gain_designs::<f64>() {
+        let at = |gain: f64| design(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate);
+        let asked = |gain: f64| clamped(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate);
+        for (gain, edge) in [
+            (201.0, MAX_GAIN.get()),
+            (1e300, MAX_GAIN.get()),
+            (f64::INFINITY, MAX_GAIN.get()),
+            (-201.0, -MAX_GAIN.get()),
+            (f64::NEG_INFINITY, -MAX_GAIN.get()),
+            (f64::NAN, 0.0),
+        ] {
+            assert!(at(gain).is_err(), "{gain}");
+            assert_eq!(asked(gain), asked(edge), "{gain}");
+        }
+        assert_eq!(
+            clamped(Hz::new(1e9), Q::BUTTERWORTH, Db::new(6.0), rate),
+            design(high, Q::BUTTERWORTH, Db::new(6.0), rate).unwrap()
+        );
+        assert_eq!(
+            clamped(Hz::new(1_000.0), Q::MAX, Db::new(6.0), rate),
+            clamped(Hz::new(1_000.0), Svf::<f64>::MAX_Q, Db::new(6.0), rate)
+        );
+    }
+}
+
+/// At every corner of the cutoff, Q and gain ranges a clamped gain design is stable and finite in both
+/// floats.
+#[test]
+fn a_clamped_gain_design_at_every_corner_is_stable_and_finite_in_both_floats() {
+    fn corners<F: Real>() {
+        for (_, clamped) in gain_designs::<F>() {
+            for rate in extreme_rates() {
+                let band = Svf::<F>::cutoff_range(rate);
+                for cutoff in [*band.start(), *band.end(), Hz::new(f64::NAN)] {
+                    for resonance in [Svf::<F>::MIN_Q, Q::BUTTERWORTH, Svf::<F>::MAX_Q] {
+                        for gain in [-MAX_GAIN.get(), 0.0, MAX_GAIN.get(), f64::NAN] {
+                            let svf = clamped(cutoff, resonance, Db::new(gain), rate);
+                            assert!(
+                                svf.spectral_radius() < 1.0,
+                                "radius {} at {cutoff:?}, {resonance:?}, {gain}, {rate:?}",
+                                svf.spectral_radius()
+                            );
+                            let set = SvfCoefficients::from(svf);
+                            let mut state = SvfState::default();
+                            for x in noise(7, 512) {
+                                let y = set.tick(&mut state, F::from_design(x));
+                                assert!(
+                                    y.is_finite(),
+                                    "{cutoff:?}, {resonance:?}, {gain}, {rate:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    corners::<f32>();
+    corners::<f64>();
+}
+
+/// A deep boost with a high Q has a damping `1 / (Q A)` under `1 / MAX_Q`; the clamped design holds it
+/// there, and a deep cut with a low Q has one over `1 / MIN_Q`, held there too.
+#[test]
+fn a_clamped_peaking_filter_keeps_its_damping_in_range() {
+    let rate = SampleRate::HZ_48000;
+    let peaking =
+        |q: Q, gain: f64| Svf::<f64>::peaking_clamped(Hz::new(1_000.0), q, Db::new(gain), rate);
+    let (low, high) = (1.0 / Svf::<f64>::MAX_Q.get(), 1.0 / Svf::<f64>::MIN_Q.get());
+    assert_eq!(peaking(Q::BUTTERWORTH, MAX_GAIN.get()).k, low);
+    assert_eq!(peaking(Svf::<f64>::MIN_Q, -MAX_GAIN.get()).k, high);
+    // Where the damping needs no move the gain at the centre is `A^2`, here 100 dB.
+    let centre = peaking(Q::BUTTERWORTH, 100.0)
+        .response(Hz::new(1_000.0), rate)
+        .modulus();
+    assert!((centre / 1e5 - 1.0).abs() < 1e-6, "{centre}");
+    let shelf = Svf::<f64>::low_shelf_clamped(Hz::new(1_000.0), Q::BUTTERWORTH, MAX_GAIN, rate);
+    assert_eq!(
+        shelf,
+        Svf::<f64>::low_shelf(Hz::new(1_000.0), Q::BUTTERWORTH, MAX_GAIN, rate).unwrap()
+    );
+}

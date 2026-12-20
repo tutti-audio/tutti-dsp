@@ -2,7 +2,7 @@ use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail, Unit};
 
-use crate::design::{DesignError, half_gain, prewarp};
+use crate::design::{DesignError, MAX_GAIN, half_gain, prewarp};
 use crate::tail::ring_out;
 use crate::{SecondOrder, Section};
 
@@ -394,6 +394,28 @@ impl<F: Real> Svf<F> {
         )
     }
 
+    /// `q` moved into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q).
+    fn clamped_q(q: Q) -> f64 {
+        <f64 as Real>::min(
+            <f64 as Real>::max(q.get(), Self::MIN_Q.get()),
+            Self::MAX_Q.get(),
+        )
+    }
+
+    /// The amplitude `A = 10^(gain / 40)` of `gain` moved into [`MAX_GAIN`] either way (NaN reads as
+    /// 0 dB).
+    fn clamped_half_gain(gain: Db) -> f64 {
+        let gain = if gain.get().is_nan() {
+            0.0
+        } else {
+            <f64 as Real>::min(
+                <f64 as Real>::max(gain.get(), -MAX_GAIN.get()),
+                MAX_GAIN.get(),
+            )
+        };
+        Db::new(0.5 * gain).to_amplitude().get()
+    }
+
     /// The prototype tuned at the clamped `cutoff` with the clamped `q` and `mix`.
     fn tuned_clamped(
         cutoff: Hz,
@@ -463,6 +485,66 @@ impl<F: Real> Svf<F> {
     #[must_use]
     pub fn allpass_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
         Self::tuned_clamped(centre, q, rate, |k| [1.0, -2.0 * k, 0.0])
+    }
+
+    /// As [`peaking`](Self::peaking) with `centre` moved into [`cutoff_range`](Self::cutoff_range),
+    /// `q` into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q), `gain` into
+    /// [`MAX_GAIN`](crate::MAX_GAIN) either way and the damping `1 / (Q A)` into `1 / MAX_Q` up to
+    /// `1 / MIN_Q` (a deep boost with a high `Q` would otherwise leave `f32`), so no value is
+    /// refused. A centre that is NaN reads as the lower edge of the band and a gain that is NaN as
+    /// 0 dB. Where the damping needs no move it is the filter `peaking` designs, bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{MAX_GAIN, Svf};
+    /// use tutti_units::{Db, Hz, Q, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let (centre, q) = (Hz::new(1_000.0), Q::new(2.0).unwrap());
+    /// let boost = Svf::<f64>::peaking_clamped(centre, q, Db::new(1e9), rate);
+    /// // A gain past MAX_GAIN, which `peaking` refuses, reads as MAX_GAIN.
+    /// assert!(Svf::<f64>::peaking(centre, q, Db::new(1e9), rate).is_err());
+    /// assert_eq!(boost, Svf::<f64>::peaking_clamped(centre, q, MAX_GAIN, rate));
+    /// ```
+    #[must_use]
+    pub fn peaking_clamped(centre: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
+        let a = Self::clamped_half_gain(gain);
+        let k = <f64 as Real>::min(
+            <f64 as Real>::max(1.0 / (Self::clamped_q(q) * a), 1.0 / Self::MAX_Q.get()),
+            1.0 / Self::MIN_Q.get(),
+        );
+        Self::new(Solved {
+            g: Self::clamped_gain(centre, rate),
+            k,
+            mix: [1.0, k * (a * a - 1.0), 0.0],
+        })
+    }
+
+    /// As [`low_shelf`](Self::low_shelf), clamped as [`peaking_clamped`](Self::peaking_clamped)
+    /// (the damping `1 / Q` is in its range once `q` is). Inside the ranges it is the filter
+    /// `low_shelf` designs, bit for bit.
+    #[must_use]
+    pub fn low_shelf_clamped(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
+        let a = Self::clamped_half_gain(gain);
+        let k = Self::clamped_damping(q);
+        Self::new(Solved {
+            g: Self::clamped_gain(cutoff, rate) / <f64 as Real>::sqrt(a),
+            k,
+            mix: [1.0, k * (a - 1.0), a * a - 1.0],
+        })
+    }
+
+    /// As [`high_shelf`](Self::high_shelf), clamped as [`low_shelf_clamped`](Self::low_shelf_clamped).
+    #[must_use]
+    pub fn high_shelf_clamped(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
+        let a = Self::clamped_half_gain(gain);
+        let k = Self::clamped_damping(q);
+        Self::new(Solved {
+            g: Self::clamped_gain(cutoff, rate) * <f64 as Real>::sqrt(a),
+            k,
+            mix: [a * a, k * (1.0 - a) * a, 1.0 - a * a],
+        })
     }
 
     /// The lowpass `1 / (s^2 + k s + 1)`, `k = 1 / Q`: the low-pass state. Its gain is 1 at DC,
