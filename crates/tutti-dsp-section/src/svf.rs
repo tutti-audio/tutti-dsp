@@ -380,7 +380,7 @@ impl<F: Real> Svf<F> {
         )
     }
 
-    /// The amplitude `A = 10^(gain / 40)` of `gain` moved into [`MAX_GAIN`] either way (NaN reads as
+    /// The amplitude `A = 10^(gain / 40)` of `gain` moved into [`MAX_GAIN`](crate::MAX_GAIN) either way (NaN reads as
     /// 0 dB).
     fn clamped_half_gain(gain: Db) -> f64 {
         Db::new(0.5 * clamp_gain(gain).get()).to_amplitude().get()
@@ -459,7 +459,7 @@ impl<F: Real> Svf<F> {
 
     /// As [`peaking`](Self::peaking) with `centre` moved into [`cutoff_range`](Self::cutoff_range),
     /// `q` into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q), `gain` into
-    /// [`MAX_GAIN`] either way and the damping `1 / (Q A)` into `1 / MAX_Q` up to
+    /// [`MAX_GAIN`](crate::MAX_GAIN) either way and the damping `1 / (Q A)` into `1 / MAX_Q` up to
     /// `1 / MIN_Q` (a deep boost with a high `Q` would otherwise leave `f32`), so no value is
     /// refused. A centre that is NaN reads as the lower edge of the band and a gain that is NaN as
     /// 0 dB. Where the damping needs no move it is the filter `peaking` designs, bit for bit.
@@ -586,7 +586,7 @@ impl<F: Real> Svf<F> {
     /// # Errors
     ///
     /// [`DesignError::Cutoff`] as for [`lowpass`](Self::lowpass), and [`DesignError::Gain`] for a
-    /// gain that is not finite or is beyond [`MAX_GAIN`] either way.
+    /// gain that is not finite or is beyond [`MAX_GAIN`](crate::MAX_GAIN) either way.
     pub fn peaking(centre: Hz, q: Q, gain: Db, rate: SampleRate) -> Result<Self, DesignError> {
         let g = prewarp(centre, rate)?;
         let a = half_gain(gain)?;
