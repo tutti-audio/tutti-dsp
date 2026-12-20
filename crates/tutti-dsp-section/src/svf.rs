@@ -2,7 +2,7 @@ use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail, Unit};
 
-use crate::design::{DesignError, MAX_GAIN, half_gain, prewarp};
+use crate::design::{DesignError, clamp_gain, half_gain, prewarp, prewarp_clamped};
 use crate::tail::ring_out;
 use crate::{SecondOrder, Section};
 
@@ -214,32 +214,18 @@ fn modulus(z: Complex64) -> f64 {
 }
 
 impl<F: Real> Svf<F> {
-    /// The lowest cutoff the clamped designs reach: 1 Hz, below the 20 Hz of hearing and low enough
-    /// that a sub-audio filter (a DC blocker, a rumble filter) stays inside. An engineering choice:
-    /// the trapezoidal form keeps its precision there (`g = tan(pi / rate)` is about 1.6e-5 at 192
-    /// kHz, far above the `f32` step of the coefficients it forms).
-    pub const MIN_CUTOFF: Hz = Hz::new(1.0);
+    /// The lowest cutoff the clamped designs reach: [`MIN_CUTOFF`](crate::MIN_CUTOFF), 1 Hz.
+    pub const MIN_CUTOFF: Hz = crate::MIN_CUTOFF;
 
-    /// The highest cutoff the clamped designs reach, as a fraction of the sample rate: 0.499, just
-    /// under Nyquist (0.5), where `g = tan(pi f / rate)` is about 318 and every response is still
-    /// finite. An engineering choice.
-    pub const MAX_CUTOFF_OF_RATE: f64 = 0.499;
+    /// The highest cutoff the clamped designs reach, as a fraction of the sample rate:
+    /// [`MAX_CUTOFF_OF_RATE`](crate::MAX_CUTOFF_OF_RATE), 0.499.
+    pub const MAX_CUTOFF_OF_RATE: f64 = crate::MAX_CUTOFF_OF_RATE;
 
-    /// The lowest `Q` the clamped designs reach: 0.01, a damping `k = 1 / Q` of 100, a response
-    /// flat past anything a section is asked for. An engineering choice: below it `k` grows
-    /// without bound and leaves `f32`.
-    pub const MIN_Q: Q = match Q::new(0.01) {
-        Some(q) => q,
-        None => unreachable!(),
-    };
+    /// The lowest `Q` the clamped designs reach: [`MIN_Q`](crate::MIN_Q), 0.01.
+    pub const MIN_Q: Q = crate::MIN_Q;
 
-    /// The highest `Q` the clamped designs reach: 1000, a damping of 0.001, whose poles stay inside
-    /// the unit circle in `f32` over the whole cutoff band (a test measures the radius at the
-    /// corners). An engineering choice.
-    pub const MAX_Q: Q = match Q::new(1000.0) {
-        Some(q) => q,
-        None => unreachable!(),
-    };
+    /// The highest `Q` the clamped designs reach: [`MAX_Q`](crate::MAX_Q), 1000.
+    pub const MAX_Q: Q = crate::MAX_Q;
 
     fn new(solved: Solved) -> Self {
         let [m0, m1, m2] = solved.mix;
@@ -368,21 +354,13 @@ impl<F: Real> Svf<F> {
     /// ```
     #[must_use]
     pub fn cutoff_range(rate: SampleRate) -> core::ops::RangeInclusive<Hz> {
-        let upper = Self::MAX_CUTOFF_OF_RATE * rate.get();
-        Hz::new(<f64 as Real>::min(Self::MIN_CUTOFF.get(), upper))..=Hz::new(upper)
+        crate::cutoff_range(rate)
     }
 
     /// `cutoff` moved into [`cutoff_range`](Self::cutoff_range) (NaN gives the lower edge) and the
     /// prewarped gain of it.
     fn clamped_gain(cutoff: Hz, rate: SampleRate) -> f64 {
-        let band = Self::cutoff_range(rate);
-        let (low, high) = (band.start().get(), band.end().get());
-        let cutoff = if cutoff.get().is_nan() {
-            low
-        } else {
-            <f64 as Real>::min(<f64 as Real>::max(cutoff.get(), low), high)
-        };
-        <f64 as Real>::tan(core::f64::consts::PI * cutoff / rate.get())
+        prewarp_clamped(cutoff, rate)
     }
 
     /// `q` moved into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q), and the damping `1 / Q`
@@ -405,15 +383,7 @@ impl<F: Real> Svf<F> {
     /// The amplitude `A = 10^(gain / 40)` of `gain` moved into [`MAX_GAIN`] either way (NaN reads as
     /// 0 dB).
     fn clamped_half_gain(gain: Db) -> f64 {
-        let gain = if gain.get().is_nan() {
-            0.0
-        } else {
-            <f64 as Real>::min(
-                <f64 as Real>::max(gain.get(), -MAX_GAIN.get()),
-                MAX_GAIN.get(),
-            )
-        };
-        Db::new(0.5 * gain).to_amplitude().get()
+        Db::new(0.5 * clamp_gain(gain).get()).to_amplitude().get()
     }
 
     /// The prototype tuned at the clamped `cutoff` with the clamped `q` and `mix`.

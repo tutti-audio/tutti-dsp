@@ -118,7 +118,10 @@ mod tail;
 #[cfg(test)]
 mod testing;
 
-pub use design::{DesignError, MAX_GAIN, prewarp};
+pub use design::{
+    DesignError, MAX_CUTOFF_OF_RATE, MAX_GAIN, MAX_Q, MIN_CUTOFF, MIN_Q, clamp_cutoff, clamp_gain,
+    cutoff_range, prewarp, prewarp_clamped,
+};
 pub use filter::Filter;
 pub use first_order::{FirstOrder, FirstOrderState};
 pub use one_pole::{OnePole, OnePoleState};

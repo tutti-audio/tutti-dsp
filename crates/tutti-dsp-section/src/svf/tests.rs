@@ -1,6 +1,7 @@
 use core::f64::consts::PI;
 
 use super::*;
+use crate::MAX_GAIN;
 use crate::testing::{Polar, impulse, run};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};

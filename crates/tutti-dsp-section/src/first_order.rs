@@ -3,7 +3,7 @@ use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
 use crate::Section;
-use crate::design::{DesignError, half_gain, prewarp, unit_delay};
+use crate::design::{DesignError, clamp_cutoff, half_gain, prewarp, unit_delay};
 use crate::tail::ring_out;
 
 /// The first-order section `H(z) = (b0 + b1 z^-1) / (1 + a1 z^-1)`, in transposed direct form II
@@ -148,6 +148,30 @@ impl<F: Real> FirstOrder<F> {
         prewarp(corner, rate)?;
         let pole = <f64 as Real>::exp(-corner.to_radians_per_frame(rate).get());
         Ok(Self::solved(1.0, -1.0, -pole))
+    }
+
+    /// As [`dc_blocker`](Self::dc_blocker) with `corner` moved into [`cutoff_range`](crate::cutoff_range) (NaN gives the
+    /// lower edge), so no corner is refused. Inside the range it is the filter `dc_blocker`
+    /// designs, bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::{FirstOrder, cutoff_range};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let top = *cutoff_range(rate).end();
+    /// assert_eq!(
+    ///     FirstOrder::<f64>::dc_blocker_clamped(Hz::new(1e9), rate),
+    ///     FirstOrder::<f64>::dc_blocker(top, rate).unwrap(),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn dc_blocker_clamped(corner: Hz, rate: SampleRate) -> Self {
+        let corner = clamp_cutoff(corner, rate);
+        let pole = <f64 as Real>::exp(-corner.to_radians_per_frame(rate).get());
+        Self::solved(1.0, -1.0, -pole)
     }
 
     /// Creates a first-order low shelf: it boosts or cuts the frequencies below `cutoff` by `gain`

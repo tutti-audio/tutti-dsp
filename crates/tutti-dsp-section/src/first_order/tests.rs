@@ -1,6 +1,7 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 
 use super::*;
+use crate::cutoff_range;
 use crate::testing::{Polar, impulse, run};
 use tutti_dsp_fixtures::noise;
 
@@ -241,5 +242,33 @@ fn the_distance_is_the_sum_of_the_coefficient_changes() {
     assert_eq!(from.distance(&from), 0.0);
     for bad in [f64::NAN, f64::INFINITY] {
         assert!(!from.distance(&FirstOrder { a1: bad, ..to }).is_finite());
+    }
+}
+
+/// Inside the band the clamped DC blocker is the fallible one, bit for bit; outside it is the
+/// design at the nearest edge, which the fallible one refuses.
+#[test]
+fn the_clamped_dc_blocker_is_the_dc_blocker_at_the_nearest_edge() {
+    for rate in RATES {
+        let band = cutoff_range(rate);
+        for f in [*band.start(), Hz::new(20.0), Hz::new(440.0), *band.end()] {
+            assert_eq!(
+                FirstOrder::<f64>::dc_blocker_clamped(f, rate),
+                FirstOrder::<f64>::dc_blocker(f, rate).unwrap()
+            );
+        }
+        for (asked, edge) in [
+            (Hz::new(0.0), *band.start()),
+            (Hz::new(-3.0), *band.start()),
+            (Hz::new(f64::NAN), *band.start()),
+            (Hz::new(rate.get()), *band.end()),
+            (Hz::new(f64::INFINITY), *band.end()),
+        ] {
+            assert_eq!(
+                FirstOrder::<f64>::dc_blocker_clamped(asked, rate),
+                FirstOrder::<f64>::dc_blocker(edge, rate).unwrap()
+            );
+            assert!(FirstOrder::<f64>::dc_blocker(asked, rate).is_err());
+        }
     }
 }

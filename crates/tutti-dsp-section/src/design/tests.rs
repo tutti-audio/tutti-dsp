@@ -82,3 +82,60 @@ fn a_frequency_the_rate_cannot_take_is_refused_by_name() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The band holds only cutoffs the fallible designs accept, at every rate, and the clamps move a
+/// frequency to its nearest edge (a NaN to the lower one).
+#[test]
+fn a_clamped_cutoff_is_inside_the_band_and_prewarps() {
+    for rate in RATES {
+        let band = cutoff_range(rate);
+        for f in [
+            -5.0,
+            0.0,
+            0.5,
+            1.0,
+            440.0,
+            rate.get() * 0.3,
+            rate.get() * 0.499,
+            rate.get() * 0.5,
+            1e12,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            let clamped = clamp_cutoff(Hz::new(f), rate);
+            assert!(band.contains(&clamped), "{f} at {rate:?}");
+            assert_eq!(
+                prewarp_clamped(Hz::new(f), rate),
+                prewarp(clamped, rate).unwrap()
+            );
+            if band.contains(&Hz::new(f)) {
+                assert_eq!(clamped, Hz::new(f));
+            }
+        }
+        assert_eq!(clamp_cutoff(Hz::new(-1.0), rate), *band.start());
+        assert_eq!(clamp_cutoff(Hz::new(1e12), rate), *band.end());
+        assert_eq!(clamp_cutoff(Hz::new(f64::NAN), rate), *band.start());
+    }
+}
+
+/// A rate under 2 / 0.499 Hz has no 1 Hz inside Nyquist: the band is the upper edge alone.
+#[test]
+fn the_band_of_a_tiny_rate_is_its_upper_edge() {
+    let rate = SampleRate::new(1.0).unwrap();
+    let band = cutoff_range(rate);
+    assert_eq!(*band.start(), *band.end());
+    assert_eq!(band.end().get(), 0.499);
+}
+
+#[test]
+fn a_clamped_gain_is_inside_the_range_and_nan_is_zero() {
+    assert_eq!(clamp_gain(Db::new(1e9)), MAX_GAIN);
+    assert_eq!(clamp_gain(Db::new(f64::INFINITY)), MAX_GAIN);
+    assert_eq!(clamp_gain(Db::new(-1e9)), Db::new(-MAX_GAIN.get()));
+    assert_eq!(clamp_gain(Db::new(f64::NAN)), Db::new(0.0));
+    for g in [-200.0, -6.0, 0.0, 12.5, 200.0] {
+        assert_eq!(clamp_gain(Db::new(g)), Db::new(g));
+        assert!(half_gain(clamp_gain(Db::new(g))).is_ok());
+    }
+}

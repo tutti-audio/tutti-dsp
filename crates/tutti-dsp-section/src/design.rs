@@ -1,5 +1,6 @@
+use core::ops::RangeInclusive;
 use num_complex::Complex64;
-use tutti_units::{Db, Hz, Real, SampleRate};
+use tutti_units::{Db, Hz, Q, Real, SampleRate};
 
 // What every design function shares: the refusal of an argument that cannot design a section,
 // the prewarped frequency, and the evaluation of a response on the unit circle.
@@ -88,6 +89,111 @@ pub enum DesignError {
 /// factor of `10^10` in amplitude, past anything audible, and keeps every coefficient finite in
 /// `f32`.
 pub const MAX_GAIN: Db = Db::new(200.0);
+
+/// The lowest cutoff the clamped designs reach: 1 Hz, below the 20 Hz of hearing and low enough
+/// that a sub-audio filter (a DC blocker, a rumble filter) stays inside. An engineering choice:
+/// the trapezoidal form keeps its precision there (`g = tan(pi / rate)` is about 1.6e-5 at 192
+/// kHz, far above the `f32` step of the coefficients it forms).
+pub const MIN_CUTOFF: Hz = Hz::new(1.0);
+
+/// The highest cutoff the clamped designs reach, as a fraction of the sample rate: 0.499, just
+/// under Nyquist (0.5), where `g = tan(pi f / rate)` is about 318 and every response is still
+/// finite. An engineering choice.
+pub const MAX_CUTOFF_OF_RATE: f64 = 0.499;
+
+/// The lowest `Q` the clamped designs reach: 0.01, a damping `k = 1 / Q` of 100, a response flat
+/// past anything a section is asked for. An engineering choice: below it `k` grows without bound
+/// and leaves `f32`.
+pub const MIN_Q: Q = match Q::new(0.01) {
+    Some(q) => q,
+    None => unreachable!(),
+};
+
+/// The highest `Q` the clamped designs reach: 1000, a damping of 0.001, whose poles stay inside the
+/// unit circle in `f32` over the whole cutoff band. An engineering choice.
+pub const MAX_Q: Q = match Q::new(1000.0) {
+    Some(q) => q,
+    None => unreachable!(),
+};
+
+/// The cutoffs the clamped designs reach at `rate`: from [`MIN_CUTOFF`] up to
+/// [`MAX_CUTOFF_OF_RATE`] of the rate, or from that upper edge alone where the rate is so low that
+/// 1 Hz is above it. Every cutoff in the band is above 0 Hz and below the Nyquist frequency, so
+/// the fallible designs accept it too.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::cutoff_range;
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let band = cutoff_range(SampleRate::HZ_48000);
+/// assert_eq!(*band.start(), Hz::new(1.0));
+/// assert_eq!(*band.end(), Hz::new(0.499 * 48_000.0));
+/// ```
+#[must_use]
+pub fn cutoff_range(rate: SampleRate) -> RangeInclusive<Hz> {
+    let upper = MAX_CUTOFF_OF_RATE * rate.get();
+    Hz::new(<f64 as Real>::min(MIN_CUTOFF.get(), upper))..=Hz::new(upper)
+}
+
+/// `frequency` moved into [`cutoff_range`] at `rate`; NaN gives the lower edge.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::{clamp_cutoff, cutoff_range};
+/// use tutti_units::{Hz, SampleRate};
+///
+/// let rate = SampleRate::HZ_48000;
+/// assert_eq!(clamp_cutoff(Hz::new(1e9), rate), *cutoff_range(rate).end());
+/// assert_eq!(clamp_cutoff(Hz::new(f64::NAN), rate), *cutoff_range(rate).start());
+/// assert_eq!(clamp_cutoff(Hz::new(440.0), rate), Hz::new(440.0));
+/// ```
+#[must_use]
+pub fn clamp_cutoff(frequency: Hz, rate: SampleRate) -> Hz {
+    let band = cutoff_range(rate);
+    let (low, high) = (band.start().get(), band.end().get());
+    if frequency.get().is_nan() {
+        Hz::new(low)
+    } else {
+        Hz::new(<f64 as Real>::min(
+            <f64 as Real>::max(frequency.get(), low),
+            high,
+        ))
+    }
+}
+
+/// [`prewarp`] of `frequency` moved into [`cutoff_range`] at `rate`: the gain of a clamped design,
+/// which no frequency refuses.
+#[must_use]
+pub fn prewarp_clamped(frequency: Hz, rate: SampleRate) -> f64 {
+    <f64 as Real>::tan(core::f64::consts::PI * clamp_cutoff(frequency, rate).get() / rate.get())
+}
+
+/// `gain` moved into [`MAX_GAIN`] either way; NaN reads as 0 dB.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_section::{MAX_GAIN, clamp_gain};
+/// use tutti_units::Db;
+///
+/// assert_eq!(clamp_gain(Db::new(1e6)), MAX_GAIN);
+/// assert_eq!(clamp_gain(Db::new(f64::NAN)), Db::new(0.0));
+/// assert_eq!(clamp_gain(Db::new(-6.0)), Db::new(-6.0));
+/// ```
+#[must_use]
+pub fn clamp_gain(gain: Db) -> Db {
+    if gain.get().is_nan() {
+        Db::new(0.0)
+    } else {
+        Db::new(<f64 as Real>::min(
+            <f64 as Real>::max(gain.get(), -MAX_GAIN.get()),
+            MAX_GAIN.get(),
+        ))
+    }
+}
 
 /// `frequency` itself, or the refusal of one outside `(0, Nyquist)`: at 0 and at Nyquist the
 /// prewarping `tan(pi f / fs)` and the Cookbook's `sin w` leave the filter without a corner.
