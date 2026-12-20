@@ -6,7 +6,7 @@ use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
 use crate::curve::{CompressorCurve, UpwardCompressorCurve, UpwardExpanderCurve};
-use crate::testing::{CUTS, amp, db, render};
+use crate::testing::{CUTS, amp, db, exact_floor, flush_frames, render, silence_frames};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const STEPS: Samples = Samples::new(240);
@@ -849,4 +849,228 @@ fn the_makeup_ramp_counts_in_the_tail_until_it_has_arrived() {
     assert_eq!(c.tail(TAIL_FLOOR), Tail::Finite(STEPS));
     c.jump_to_target();
     assert_eq!(c.tail(TAIL_FLOOR), Tail::None);
+}
+
+// The rest: where the gain goes while the key is silent.
+
+/// A loud key for `lead` frames: the processor's state at the moment the key goes silent.
+fn after_loud_key<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>, lead: usize) {
+    let key = vec![F::ONE; lead];
+    let input = vec![F::ONE; lead];
+    render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
+        d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
+    });
+}
+
+/// `frames` frames of a silent key on a constant input.
+fn silence<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>, frames: usize) {
+    let key = vec![F::ZERO; frames];
+    let input = vec![F::ONE; frames];
+    render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
+        d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
+    });
+}
+
+/// The output of `d` on a tone that is its own key, once the sound is back.
+fn sound_back<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>) -> Vec<F> {
+    let tone: Vec<F> = sine(2_048, Hz::new(1_000.0), RATE)
+        .iter()
+        .map(|&x| F::from_design(0.5 * x))
+        .collect();
+    render(ChannelCount::MONO, &tone, usize::MAX, |_, block| {
+        d.process(DynamicsSignals::default(), block.input(), block)
+            .unwrap();
+    })
+}
+
+/// A processor built on `curve` with the times and the key filter, after a loud key.
+fn after_lead<F: Float, C: GainCurve>(
+    curve: C,
+    attack: f64,
+    release: f64,
+    key_filter: KeyFilter,
+) -> Dynamics<F, C> {
+    let mut d = Dynamics::<F, C>::new(ChannelCount::MONO, RATE, STEPS, curve);
+    d.retarget(&DynamicsControls {
+        times: times(attack, release),
+        key_filter,
+        ..DynamicsControls::new(curve)
+    })
+    .unwrap();
+    d.jump_to_target();
+    after_loud_key(&mut d, 4_800);
+    d
+}
+
+/// The frames of silence, in steps of 64, until `d` is at rest, or `None` past `limit`.
+fn frames_to_rest<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>, limit: usize) -> Option<usize> {
+    (0..=limit / 64).find_map(|n| {
+        if d.is_at_rest() {
+            return Some(n * 64);
+        }
+        silence(d, 64);
+        None
+    })
+}
+
+/// The frames of `tail` at twice the float's precision, or where the rest is 0 dB the 745 time
+/// constants the change takes to fall to the smallest floats: where a run of silence is at rest by.
+fn cap<F: Float, C: GainCurve>(d: &Dynamics<F, C>, attack: f64, release: f64) -> usize {
+    (silence_frames(d.tail(exact_floor::<F>())) + 64).max(if d.rest() == Db::UNITY {
+        flush_frames(attack, release)
+    } else {
+        0
+    })
+}
+
+/// A processor that has run silence until `is_at_rest`, and then is skipped, gives the bits of
+/// one that ran the silence on, once the sound is back: for an upward compressor (which lifts silence),
+/// a compressor whose threshold is under the level of silence (which cuts it), an upward expander
+/// (which leaves it alone) and one with a key filter, with times of 0 and real ones, in both floats,
+/// run under the flush-to-zero the nodes run in. A skipped call is the processor itself: nothing moves
+/// it, as nothing moves a processor at rest.
+#[test]
+fn a_processor_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+    fn check<F: Float, C: GainCurve>(curve: C, key_filter: KeyFilter) {
+        for (attack, release) in [(0.0, 0.0), (0.02, 0.001), (0.001, 0.02), (0.005, 0.005)] {
+            flush_denormals::with_no_denormals(|| {
+                let mut ran = after_lead::<F, C>(curve, attack, release, key_filter);
+                // The key filter's ring (a 100 Hz high-pass) is not in the tail.
+                let cap = cap(&ran, attack, release)
+                    + if key_filter == KeyFilter::Off {
+                        0
+                    } else {
+                        100_000
+                    };
+                assert!(!ran.is_at_rest() || cap == 64, "{attack} {release}");
+                let rest = frames_to_rest(&mut ran, cap + 64).expect("it comes to rest");
+                assert!(rest <= cap + 64, "{attack} {release}: {rest} > {cap}");
+                let mut skipped = ran.clone();
+                silence(&mut ran, 5_003);
+                assert!(ran.is_at_rest() && skipped.is_at_rest());
+                assert!(
+                    sound_back(&mut ran) == sound_back(&mut skipped),
+                    "{attack} {release}"
+                );
+            });
+        }
+    }
+    let high = KeyFilter::HighPass {
+        cutoff: Hz::new(100.0),
+        q: Q::BUTTERWORTH,
+    };
+    check::<f64, _>(upward_compressor(-40.0, 2.0, 12.0), KeyFilter::Off);
+    check::<f32, _>(upward_compressor(-40.0, 2.0, 12.0), KeyFilter::Off);
+    check::<f64, _>(curve(-200.0, 2.0, 0.0), KeyFilter::Off);
+    check::<f32, _>(curve(-200.0, 2.0, 0.0), KeyFilter::Off);
+    check::<f64, _>(upward_expander(-60.0, 2.0, 9.0), KeyFilter::Off);
+    check::<f32, _>(upward_expander(-60.0, 2.0, 9.0), high);
+}
+
+/// When `is_at_rest` is true one more frame of silence changes no bit of the processor's state, which the
+/// whole of its `Debug` shows (the meter of `take_deepest` apart).
+#[test]
+fn a_silent_frame_changes_nothing_of_a_processor_at_rest() {
+    flush_denormals::with_no_denormals(|| {
+        let lift = upward_compressor(-40.0, 2.0, 12.0);
+        let mut d = after_lead::<f32, _>(lift, 0.02, 0.001, KeyFilter::Off);
+        assert!(!d.is_at_rest());
+        let rest = frames_to_rest(&mut d, 400_000);
+        assert!(rest.is_some());
+        d.take_deepest();
+        let before = std::format!("{d:?}");
+        silence(&mut d, 1);
+        d.take_deepest();
+        assert_eq!(std::format!("{d:?}"), before);
+    });
+}
+
+/// The gain change lands exactly on a rest that is not 0 dB (the pole keeps the remainder of each
+/// step, so it does not stop short), but not at `tail`: a processor that has run for the tail at
+/// -120 dB is within a millionth of the distance of it and not on it, and the exact landing, where
+/// `is_at_rest` turns true, is later, inside twice the float's precision. A rest of 0 dB lands
+/// too, under the flush-to-zero the nodes run in.
+#[test]
+fn the_landing_is_after_the_tail_for_a_slow_pole_and_inside_the_cap() {
+    fn lands<F: Float, C: GainCurve>(curve: C, attack: f64, release: f64) -> (usize, usize, usize) {
+        flush_denormals::with_no_denormals(|| {
+            let mut d = after_lead::<F, C>(curve, attack, release, KeyFilter::Off);
+            let tail = d.tail(Db::new(-120.0)).samples().map_or(0, |s| s.get());
+            let cap = cap(&d, attack, release);
+            let landed = frames_to_rest(&mut d, cap + 64).expect("the processor comes to rest");
+            (tail, landed, cap)
+        })
+    }
+    for (attack, release) in [(0.02, 0.001), (0.001, 0.02), (0.005, 0.005)] {
+        for (tail, landed, cap) in [
+            lands::<f64, _>(upward_compressor(-40.0, 2.0, 12.0), attack, release),
+            lands::<f32, _>(upward_compressor(-40.0, 2.0, 12.0), attack, release),
+            lands::<f64, _>(curve(-200.0, 2.0, 0.0), attack, release),
+            lands::<f32, _>(curve(-200.0, 2.0, 0.0), attack, release),
+            lands::<f64, _>(upward_expander(-60.0, 2.0, 9.0), attack, release),
+            lands::<f32, _>(upward_expander(-60.0, 2.0, 9.0), attack, release),
+        ] {
+            assert!(
+                landed <= cap + 64,
+                "{attack} {release}: {landed} > {cap} ({tail})"
+            );
+        }
+    }
+    // The slow pole's direction is the one that lands after the tail: a lift on a slow attack and a
+    // cut on a slow release.
+    let (tail, landed, _) = lands::<f64, _>(upward_compressor(-40.0, 2.0, 12.0), 0.02, 0.001);
+    assert!(tail < landed, "{tail} {landed}");
+    let (tail, landed, _) = lands::<f32, _>(curve(-200.0, 2.0, 0.0), 0.001, 0.02);
+    assert!(tail < landed, "{tail} {landed}");
+}
+
+/// The tail counts the gain's travel to its rest, 12 dB up and not to 0 dB, and a processor that
+/// has come to rest has no tail left to run.
+#[test]
+fn the_tail_is_to_the_rest_and_not_to_0_db() {
+    let lift = upward_compressor(-40.0, 2.0, 12.0);
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let mut d = dynamics(lift, 0.02, 0.001);
+        let tail = d.tail(floor).samples().expect("a finite tail").get();
+        after_loud_key(&mut d, 4_800);
+        let key = vec![0.0; tail + 64];
+        let input = vec![1.0; tail + 64];
+        let gain: Vec<f64> = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
+            d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+                .unwrap();
+        })
+        .iter()
+        .map(|&y| db(y))
+        .collect();
+        let measured = steps_to_come_within(&gain, 12.0, 0.0, floor);
+        assert!(measured <= tail, "{floor:?}: {measured} > {tail}");
+        assert!(gain[0] < 12.0 - 0.1, "the gain started away from its rest");
+    }
+}
+
+/// A curve that leaves silence alone has the rest 0 dB; one that lifts it has the lift.
+#[test]
+fn the_rest_is_the_curve_at_the_level_of_silence() {
+    assert_eq!(
+        dynamics(curve(-20.0, 4.0, 6.0), 0.01, 0.1).rest(),
+        Db::UNITY
+    );
+    assert_eq!(
+        dynamics(upward_compressor(-40.0, 2.0, 12.0), 0.01, 0.1).rest(),
+        Db::new(12.0)
+    );
+    assert_eq!(
+        dynamics(curve(-200.0, 2.0, 0.0), 0.01, 0.1).rest(),
+        Db::new(-28.0)
+    );
+}
+
+/// The floor the landing is measured to is twice the float's precision at 6.02 dB a bit: -277 dB for `f32`
+/// (23 bits) and -626 dB for `f64` (52).
+#[test]
+fn the_exact_floor_is_twice_the_floats_precision() {
+    assert!((exact_floor::<f32>().get() + 276.9).abs() < 0.1);
+    assert!((exact_floor::<f64>().get() + 626.1).abs() < 0.1);
 }

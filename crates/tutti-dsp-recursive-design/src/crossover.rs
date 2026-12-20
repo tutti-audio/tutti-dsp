@@ -455,6 +455,20 @@ impl<F: Real> Default for ChannelState<F> {
 }
 
 impl<F: Real> ChannelState<F> {
+    /// Whether every state value is under the bound of a negligible one: 1e-19 in `f32`, 1e-150 in
+    /// `f64`.
+    fn is_negligible(&self) -> bool {
+        let bound = F::from_design(if core::mem::size_of::<F>() <= 4 {
+            1e-19
+        } else {
+            1e-150
+        });
+        let small = |s: &SvfState<F>| s.get().iter().all(|w| w.abs() < bound);
+        self.low.iter().flatten().all(small)
+            && self.high.iter().flatten().all(small)
+            && self.all.iter().flatten().all(small)
+    }
+
     fn is_finite(&self) -> bool {
         let finite = |s: &SvfState<F>| s.get().iter().all(|w| w.is_finite());
         self.low.iter().flatten().all(finite)
@@ -631,6 +645,34 @@ impl<F: Real> Crossover<F> {
     /// keeps its target.
     pub fn reset(&mut self) {
         self.states.fill(ChannelState::default());
+    }
+
+    /// Whether the crossover has come to rest on silence: the splits are not moving and every
+    /// section's state is under the bound of a negligible value, so that a stretch of silence
+    /// changes nothing a signal can show. The ring of a state-variable section under the renderer's
+    /// flush-to-zero does not end at exactly 0: it falls to a limit cycle of two values near the
+    /// smallest normal float, which no frame of silence leaves, so a test of equality with the
+    /// next frame is never true; this one is true once the cycle is all that is left (every
+    /// state under 1e-19 in `f32`, 1e-150 in `f64`, which is below what any sample over 1e-3 can
+    /// round to). Costs a pass over the states and allocates nothing. The intervals of a moving
+    /// split count only while it moves, which it does not here, so there is no phase to move on by
+    /// a stretch of silence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_recursive_design::{Crossover, CrossoverDesign};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let design = CrossoverDesign::new(&[Hz::new(1_000.0)], SampleRate::HZ_48000).unwrap();
+    /// let crossover = Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16), Samples::new(16)).unwrap();
+    /// // A crossover that has seen only silence, at its design, is at rest.
+    /// assert!(crossover.is_at_rest());
+    /// ```
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        !self.design.is_moving() && self.states.iter().all(ChannelState::is_negligible)
     }
 
     /// Returns the processing delay, which is zero: the crossover is a recursive (IIR) filter.

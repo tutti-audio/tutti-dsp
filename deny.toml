@@ -37,4 +37,5 @@ allow-git = [
     "https://github.com/tutti-audio/tutti-units",
     "https://github.com/tutti-audio/tutti-buffers",
     "https://github.com/tutti-audio/tutti-rt",
+    "https://github.com/tutti-audio/flush-denormals",
 ]

@@ -6,7 +6,7 @@ use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 
 use super::*;
 use crate::Follower;
-use crate::testing::{CUTS, amp, db, render};
+use crate::testing::{CUTS, amp, db, render, without_the_cycle};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const RAMP: Samples = Samples::new(240);
@@ -652,4 +652,105 @@ fn the_tail_is_the_crossover_then_the_compressors_and_counts_a_moving_ramp() {
     assert_eq!(asked, ring.then(Tail::Finite(RAMP)));
     quiet.retarget(&bypassed).unwrap();
     assert_eq!(quiet.tail(floor), asked);
+}
+
+// The rest: where the bands' gains come to while the input is silent.
+
+/// A two-band multiband at 1 kHz whose bands cut a loud 100 Hz tone, with real times.
+fn resting<F: Float>() -> Multiband<F> {
+    let d = design(&[1_000.0]);
+    let mut m = Multiband::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
+    let mut controls = MultibandControls::new(d);
+    for (b, threshold) in [-30.0, -30.0].into_iter().enumerate() {
+        controls.bands[b] = band(threshold, 2.0);
+        controls.bands[b].compressor.times =
+            Ballistics::new(Seconds::new(0.005), Seconds::new(0.02)).unwrap();
+    }
+    m.retarget(&controls).unwrap();
+    m.jump_to_target();
+    m
+}
+
+fn loud<F: Float>(m: &mut Multiband<F>) {
+    let tone: Vec<F> = (0..9_600)
+        .map(|n| F::from_design(0.8 * (TAU * 100.0 * n as f64 / 48_000.0).sin()))
+        .collect();
+    render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
+        m.process(MultibandSignals::default(), b).unwrap();
+    });
+}
+
+fn silence<F: Float>(m: &mut Multiband<F>, frames: usize) {
+    render(
+        ChannelCount::MONO,
+        &vec![F::ZERO; frames],
+        usize::MAX,
+        |_, b| {
+            m.process(MultibandSignals::default(), b).unwrap();
+        },
+    );
+}
+
+fn sound_back<F: Float>(m: &mut Multiband<F>) -> Vec<F> {
+    let tone: Vec<F> = (0..2_048)
+        .map(|n| F::from_design(0.1 * (TAU * 300.0 * n as f64 / 48_000.0).sin()))
+        .collect();
+    render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
+        m.process(MultibandSignals::default(), b).unwrap();
+    })
+}
+
+/// A multiband that has run silence until `is_at_rest`, and is then skipped, gives the bits of one that
+/// ran the silence on, once the sound is back, in both floats, under the flush-to-zero the nodes run
+/// in. There is nothing to move on by the silence: the crossover's intervals count only while a split
+/// moves.
+#[test]
+fn a_multiband_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+    fn check<F: Float>() {
+        flush_denormals::with_no_denormals(|| {
+            let mut ran = resting::<F>();
+            loud(&mut ran);
+            assert!(!ran.is_at_rest());
+            // The crossover's ring is a second or so; the gains fall to the flush in 745 release
+            // time constants of 20 ms (715 000 frames).
+            let steps = 800_000 / 256;
+            let rest = (0..steps).find(|_| {
+                if ran.is_at_rest() {
+                    return true;
+                }
+                silence(&mut ran, 256);
+                false
+            });
+            assert!(rest.is_some(), "not at rest in 800000 frames");
+            let mut skipped = ran.clone();
+            silence(&mut ran, 5_003);
+            assert!(ran.is_at_rest());
+            assert!(
+                without_the_cycle(sound_back(&mut ran))
+                    == without_the_cycle(sound_back(&mut skipped))
+            );
+        });
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+/// A multiband whose crossover is moving, whose ramp is moving, or whose band has not come back is not
+/// at rest; `rest` names a band's rest, and a band it does not have has none.
+#[test]
+fn a_moving_split_or_ramp_or_gain_is_not_at_rest() {
+    let mut m = resting::<f64>();
+    assert!(m.is_at_rest(), "a fresh multiband is at rest");
+    let mut controls = MultibandControls::new(design(&[1_000.0]));
+    controls.bands[0] = band(-30.0, 2.0);
+    controls.bands[0].bypass = true;
+    m.retarget(&controls).unwrap();
+    assert!(!m.is_at_rest(), "the bypass ramps");
+    m.jump_to_target();
+    assert!(m.is_at_rest());
+    controls.crossover = design(&[2_000.0]);
+    m.retarget(&controls).unwrap();
+    assert!(!m.is_at_rest(), "the split moves");
+    assert_eq!(m.rest(0), Some(Db::UNITY));
+    assert_eq!(m.rest(2), None);
 }

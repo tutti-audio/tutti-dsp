@@ -55,6 +55,60 @@ pub struct EnvelopeFilterControls {
 impl EnvelopeFilterControls {
     /// The largest depth either way: ten octaves.
     pub const MAX_DEPTH: Semitones = Semitones::new(120.0);
+
+    /// The controls with every value moved into what [`EnvelopeFilter::retarget`] accepts at `rate`,
+    /// so none is refused: the base into [`Svf::cutoff_range`] (a NaN is its lower edge), the depth
+    /// into [`MAX_DEPTH`](Self::MAX_DEPTH) either way (a NaN is 0) and the `Q` into
+    /// [`Svf::MIN_Q`] up to [`Svf::MAX_Q`] (a NaN is [`Q::BUTTERWORTH`]). The times are valid by
+    /// their type. Controls that `retarget` accepts come back unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::EnvelopeFilterControls;
+    /// use tutti_dsp_section::Svf;
+    /// use tutti_units::{Hz, Q, SampleRate, Semitones};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let wild = EnvelopeFilterControls {
+    ///     base: Hz::new(1e9),
+    ///     depth: Semitones::new(f64::NAN),
+    ///     q: Q::BUTTERWORTH,
+    ///     ..EnvelopeFilterControls::default()
+    /// };
+    /// let tame = wild.clamped(rate);
+    /// assert_eq!(tame.base, *Svf::<f64>::cutoff_range(rate).end());
+    /// assert_eq!(tame.depth, Semitones::new(0.0));
+    /// ```
+    #[must_use]
+    pub fn clamped(&self, rate: SampleRate) -> Self {
+        let band = Svf::<f64>::cutoff_range(rate);
+        let base = self.base.get();
+        let base = if base.is_nan() {
+            *band.start()
+        } else {
+            Hz::new(base.clamp(band.start().get(), band.end().get()))
+        };
+        let max = Self::MAX_DEPTH.get();
+        let depth = self.depth.get();
+        let depth = Semitones::new(if depth.is_nan() {
+            0.0
+        } else {
+            depth.clamp(-max, max)
+        });
+        let q = self.q.get();
+        let q = if q.is_nan() {
+            Q::BUTTERWORTH
+        } else {
+            Q::clamped(q.clamp(Svf::<f64>::MIN_Q.get(), Svf::<f64>::MAX_Q.get()))
+        };
+        Self {
+            base,
+            depth,
+            q,
+            times: self.times,
+        }
+    }
 }
 
 impl Default for EnvelopeFilterControls {
@@ -229,11 +283,25 @@ impl<F: Float> EnvelopeFilter<F> {
     /// [`ControlsError::Design`] for a base that is not above 0 Hz and below Nyquist,
     /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a depth that is not finite or
     /// is past 120 semitones either way. Nothing changes then.
+    /// [`retarget_clamped`](Self::retarget_clamped) moves the controls into range instead of
+    /// refusing them.
     pub fn retarget(&mut self, controls: &EnvelopeFilterControls) -> Result<(), ControlsError> {
         self.check(controls)?;
+        self.adopt(controls);
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with the controls moved into range first
+    /// ([`EnvelopeFilterControls::clamped`]), so none are refused. Controls that `retarget` accepts
+    /// take effect as they do there. Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &EnvelopeFilterControls) {
+        self.adopt(&controls.clamped(self.rate));
+    }
+
+    /// Takes `controls` that are already in range.
+    fn adopt(&mut self, controls: &EnvelopeFilterControls) {
         self.controls = *controls;
         self.follower = Follower::new(controls.times, self.rate);
-        Ok(())
     }
 
     /// No latency.

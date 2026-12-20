@@ -3,7 +3,7 @@ use tutti_dsp_fixtures::{assert_tail_covers, noise, sine, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
 
 use super::*;
-use crate::testing::{CUTS, amp, db, render};
+use crate::testing::{CUTS, amp, db, exact_floor, render, silence_frames, without_the_cycle};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -551,4 +551,214 @@ fn a_lower_floor_is_a_longer_tail_and_a_band_that_does_not_move_rings_alone() {
     )
     .tail(TAIL_FLOOR);
     assert_eq!(still.tail(TAIL_FLOOR), bell);
+}
+
+// The rest: where the band comes to while the signal and the key are silent.
+
+/// A loud 1 kHz sine that is its own key, for `frames` frames.
+fn lead<F: Float>(e: &mut DynamicEq<F>, frames: usize) {
+    let tone: Vec<F> = sine(frames, Hz::new(1_000.0), RATE)
+        .iter()
+        .map(|&x| F::from_design(0.7 * x))
+        .collect();
+    render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
+        e.process(b.input(), b).unwrap();
+    });
+}
+
+fn silence<F: Float>(e: &mut DynamicEq<F>, frames: usize) {
+    render(
+        ChannelCount::MONO,
+        &vec![F::ZERO; frames],
+        usize::MAX,
+        |_, b| {
+            e.process(b.input(), b).unwrap();
+        },
+    );
+}
+
+/// The output on a 1 kHz tone at -3 dB that is its own key, once the sound is back.
+fn sound_back<F: Float>(e: &mut DynamicEq<F>) -> Vec<F> {
+    let input: Vec<F> = sine(2_048, Hz::new(1_000.0), RATE)
+        .iter()
+        .map(|&x| F::from_design(0.7 * x))
+        .collect();
+    render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+        e.process(b.input(), b).unwrap();
+    })
+}
+
+/// A band of `interval` frames' design interval at `c`, after a loud tone.
+fn after_lead<F: Float>(c: &DynamicEqControls, interval: usize) -> DynamicEq<F> {
+    let mut e = DynamicEq::<F>::new(ChannelCount::MONO, RATE, Samples::new(interval)).unwrap();
+    e.retarget(c).unwrap();
+    e.jump_to_target();
+    lead(&mut e, 4_800);
+    e
+}
+
+/// The frames of silence, in steps of 64, until `e` is at rest, or `None` past `limit`.
+fn frames_to_rest<F: Float>(e: &mut DynamicEq<F>, limit: usize) -> Option<usize> {
+    (0..=limit / 64).find_map(|n| {
+        if e.is_at_rest() {
+            return Some(n * 64);
+        }
+        silence(e, 64);
+        None
+    })
+}
+
+/// The frames to count on before the band is at rest: the tail at twice the float's precision, and
+/// 745 time constants of the detector's mean square and of the key's band-pass, which fall to the
+/// smallest floats.
+fn cap<F: Float>(e: &DynamicEq<F>) -> usize {
+    let key = Svf::<f64>::bandpass_clamped(e.design.centre, e.design.q, e.rate);
+    let radius: f64 = key.spectral_radius();
+    let ring: f64 = (745.0 / -tutti_units::Real::ln(radius)).ceil();
+    let decay: f64 = e.design.mean.decay().into();
+    let mean: f64 = (745.0 / -tutti_units::Real::ln(decay)).ceil();
+    silence_frames(e.tail(exact_floor::<F>()))
+        .max(ring as usize)
+        .max(mean as usize)
+        + 64
+}
+
+/// A band that has run silence until `is_at_rest`, and is then skipped with `advance`, gives the
+/// bits of one that ran the silence on, once the sound is back: for an upward band that lifts silence
+/// and a downward one, with times of 0 and real ones, a design interval of 7 frames that the silence
+/// does not divide, in both floats, under the flush-to-zero the nodes run in.
+#[test]
+fn a_band_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+    fn check<F: Float>(c: &DynamicEqControls) {
+        flush_denormals::with_no_denormals(|| {
+            let mut ran = after_lead::<F>(c, 7);
+            assert!(!ran.is_at_rest());
+            let cap = cap(&ran);
+            let rest = frames_to_rest(&mut ran, cap + 64);
+            assert!(rest.is_some(), "{c:?}: not at rest in {cap}");
+            let mut skipped = ran.clone();
+            silence(&mut ran, 5_003);
+            skipped.advance(Samples::new(5_003));
+            assert!(ran.is_at_rest() && skipped.is_at_rest());
+            assert!(
+                without_the_cycle(sound_back(&mut ran))
+                    == without_the_cycle(sound_back(&mut skipped)),
+                "{c:?}"
+            );
+        });
+    }
+    for mode in [DynamicMode::Upward, DynamicMode::Downward] {
+        for (attack, release) in [(0.0, 0.0), (0.01, 0.002)] {
+            let c = DynamicEqControls {
+                times: Ballistics::new(Seconds::new(attack), Seconds::new(release)).unwrap(),
+                ..controls(mode, -10.0, 4.0)
+            };
+            check::<f64>(&c);
+            check::<f32>(&c);
+        }
+    }
+}
+
+/// When `is_at_rest` is true one more frame of silence changes no bit of the band's state but the
+/// design interval, which `advance` moves, and the filters' states, which are negligible and in
+/// their limit cycle: the detector, the movement, the bell's design and the interval agree after it.
+#[test]
+fn a_silent_frame_changes_nothing_of_a_band_at_rest_but_the_interval() {
+    flush_denormals::with_no_denormals(|| {
+        let c = DynamicEqControls {
+            times: Ballistics::new(Seconds::new(0.01), Seconds::new(0.002)).unwrap(),
+            ..controls(DynamicMode::Upward, -10.0, 4.0)
+        };
+        let mut e = after_lead::<f32>(&c, 16);
+        let cap = cap(&e);
+        assert!(frames_to_rest(&mut e, cap + 64).is_some());
+        let view = |e: &DynamicEq<f32>| {
+            std::format!(
+                "{:?} {:?} {:?} {:?}",
+                e.mean_square,
+                e.moved,
+                e.designed,
+                e.bell.coefficients
+            )
+        };
+        let before = view(&e);
+        let phase = e.phase;
+        silence(&mut e, 1);
+        assert_eq!(view(&e), before);
+        let mut moved = e.clone();
+        moved.phase = phase;
+        moved.advance(Samples::new(1));
+        assert_eq!(moved.phase, e.phase);
+    });
+}
+
+/// A band that has not come to its lift, or whose bell has not been designed for its movement, is
+/// not at rest; one that has seen only silence and rests at 0 dB is.
+#[test]
+fn a_band_that_is_still_moving_is_not_at_rest() {
+    let up = controls(DynamicMode::Upward, -10.0, 4.0);
+    assert!(!eq::<f64>(&up).is_at_rest(), "it is to move to its lift");
+    let down = controls(DynamicMode::Downward, -10.0, 4.0);
+    let mut e = eq::<f64>(&down);
+    assert!(e.is_at_rest(), "it rests at 0 dB");
+    lead(&mut e, 4_800);
+    assert!(!e.is_at_rest());
+}
+
+/// The exact landing, where `is_at_rest` turns true, is inside the cap and, for an upward band, later
+/// than the tail at -120 dB: the tail is to a millionth of the distance, the landing is on the lift.
+#[test]
+fn the_landing_is_inside_the_cap() {
+    let c = DynamicEqControls {
+        times: Ballistics::new(Seconds::new(0.01), Seconds::new(0.02)).unwrap(),
+        ..controls(DynamicMode::Upward, -10.0, 4.0)
+    };
+    let mut e = after_lead::<f64>(&c, 16);
+    let tail = e
+        .tail(Db::new(-120.0))
+        .samples()
+        .expect("a finite tail")
+        .get();
+    let cap = cap(&e);
+    let landed = flush_denormals::with_no_denormals(|| frames_to_rest(&mut e, cap + 64));
+    let landed = landed.expect("the band comes to rest");
+    assert!(landed <= cap + 64 && landed > tail, "{tail} {landed} {cap}");
+    assert_eq!(e.gain(), Db::new(12.0));
+}
+
+/// A band at rest stops being at rest when its bell is not the design of its movement, is ramping, or
+/// is ringing, each with the rest of the band untouched.
+#[test]
+fn a_band_at_rest_with_a_stale_or_moving_or_ringing_bell_is_not_at_rest() {
+    flush_denormals::with_no_denormals(|| {
+        let c = DynamicEqControls {
+            times: Ballistics::new(Seconds::new(0.0), Seconds::new(0.0)).unwrap(),
+            ..controls(DynamicMode::Upward, -10.0, 4.0)
+        };
+        let mut rested = after_lead::<f64>(&c, 16);
+        let cap = cap(&rested);
+        assert!(frames_to_rest(&mut rested, cap + 64).is_some());
+
+        let mut stale = rested.clone();
+        stale.designed = None;
+        assert!(
+            !stale.is_at_rest(),
+            "the bell is not designed for the movement"
+        );
+
+        let mut ramping = rested.clone();
+        let other =
+            Svf::<f64>::peaking_clamped(Hz::new(2_000.0), Q::new(2.0).unwrap(), Db::new(6.0), RATE);
+        ramping.bell.retarget(other.into());
+        assert!(!ramping.is_at_rest(), "the bell is ramping");
+
+        let mut ringing = rested.clone();
+        let input = [1.0f64; 1];
+        let mut output = [0.0f64; 1];
+        let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+        ringing.bell.process(&mut block).unwrap();
+        assert!(!ringing.is_at_rest(), "the bell rings");
+
+        assert!(rested.is_at_rest());
+    });
 }

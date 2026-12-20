@@ -1,10 +1,10 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
-use tutti_dsp_fixtures::noise;
+use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Hz;
 
 use super::*;
-use crate::testing::{CUTS, amp, db, render};
+use crate::testing::{CUTS, amp, db, exact_floor, flush_frames, render, silence_frames};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const STEPS: Samples = Samples::new(240);
@@ -580,4 +580,182 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
             "{asked:?}"
         );
     }
+}
+
+// The rest: where the gate comes to while the key is silent.
+
+/// `frames` frames of a silent key on a constant input.
+fn silence<F: Float>(g: &mut Gate<F>, frames: usize) {
+    let key = vec![F::ZERO; frames];
+    let input = vec![F::ONE; frames];
+    render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
+        g.process(GateSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
+    });
+}
+
+/// `frames` frames of a loud key.
+fn loud<F: Float>(g: &mut Gate<F>, frames: usize) {
+    let key = vec![F::ONE; frames];
+    let input = vec![F::ONE; frames];
+    render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
+        g.process(GateSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
+    });
+}
+
+/// The output of `g` on a tone at -20 dB that is its own key, once the sound is back.
+fn sound_back<F: Float>(g: &mut Gate<F>) -> Vec<F> {
+    let tone: Vec<F> = sine(2_048, Hz::new(1_000.0), RATE)
+        .iter()
+        .map(|&x| F::from_design(0.1 * x))
+        .collect();
+    render(ChannelCount::MONO, &tone, usize::MAX, |_, block| {
+        g.process(GateSignals::default(), block.input(), block)
+            .unwrap();
+    })
+}
+
+/// The frames of silence, in steps of 64, until `g` is at rest, or `None` past `limit`.
+fn frames_to_rest<F: Float>(g: &mut Gate<F>, limit: usize) -> Option<usize> {
+    (0..=limit / 64).find_map(|n| {
+        if g.is_at_rest() {
+            return Some(n * 64);
+        }
+        silence(g, 64);
+        None
+    })
+}
+
+/// The gates the rest tests run: one that opens on silence, an expander and a gate proper, each with a
+/// hold, with times of 0 and real ones.
+fn rest_gates() -> Vec<GateControls> {
+    let mut all = Vec::new();
+    for (attack, release) in [(0.0, 0.0), (0.002, 0.05), (0.05, 0.002)] {
+        for (threshold, ratio) in [(-400.0, None), (-100.0, Some(2.0)), (-30.0, None)] {
+            all.push(GateControls {
+                times: times(attack, release),
+                hold: Seconds::new(0.01),
+                ratio: ratio.map(|r| CompressionRatio::new(r).unwrap()),
+                ..hard(threshold, -40.0)
+            });
+        }
+    }
+    all
+}
+
+/// A gate that has run silence until `is_at_rest`, and is then skipped, gives the bits of one that ran
+/// the silence on, once the sound is back: for a gate open on silence, an expander and a gate proper,
+/// in both floats, under the flush-to-zero the nodes run in.
+#[test]
+fn a_gate_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+    fn check<F: Float>(controls: &GateControls) {
+        flush_denormals::with_no_denormals(|| {
+            let mut ran = gate::<F>(controls);
+            loud(&mut ran, 4_800);
+            let cap = silence_frames(ran.tail(exact_floor::<F>())).max(flush_frames(
+                controls.times.attack().get(),
+                controls.times.release().get(),
+            ));
+            let rest = frames_to_rest(&mut ran, cap + 64);
+            assert!(rest.is_some(), "{controls:?}: not at rest in {cap}");
+            let mut skipped = ran.clone();
+            silence(&mut ran, 5_003);
+            assert!(ran.is_at_rest());
+            // Where it came to is its rest: 1 exactly, or within 1e-30 of 0 (the fixed point the pole stops at near the smallest floats).
+            let open: f64 = skipped.open.get().into();
+            assert!(
+                (open - skipped.rest()).abs() < 1e-30,
+                "{controls:?}: {open}"
+            );
+            assert!(
+                sound_back(&mut ran) == sound_back(&mut skipped),
+                "{controls:?}"
+            );
+        });
+    }
+    for controls in rest_gates() {
+        check::<f64>(&controls);
+        check::<f32>(&controls);
+    }
+}
+
+/// When `is_at_rest` is true one more frame of silence changes no bit of the gate's state, which its
+/// `Debug` shows whole.
+#[test]
+fn a_silent_frame_changes_nothing_of_a_gate_at_rest() {
+    flush_denormals::with_no_denormals(|| {
+        for controls in rest_gates() {
+            let mut g = gate::<f32>(&controls);
+            loud(&mut g, 4_800);
+            let cap = silence_frames(g.tail(exact_floor::<f32>())).max(flush_frames(
+                controls.times.attack().get(),
+                controls.times.release().get(),
+            ));
+            assert!(frames_to_rest(&mut g, cap + 64).is_some());
+            let before = std::format!("{g:?}");
+            silence(&mut g, 1);
+            assert_eq!(std::format!("{g:?}"), before, "{controls:?}");
+        }
+    });
+}
+
+/// A gate with a hold left is not at rest, though its fraction is: the hold is state a silent frame
+/// moves; and one whose range is still ramping is not.
+#[test]
+fn a_hold_or_a_moving_range_is_not_at_rest() {
+    let controls = GateControls {
+        hold: Seconds::new(0.01),
+        ..hard(-30.0, -40.0)
+    };
+    let mut g = gate::<f64>(&controls);
+    assert!(g.is_at_rest());
+    loud(&mut g, 100);
+    silence(&mut g, 10);
+    assert!(!g.is_at_rest(), "the hold runs");
+    silence(&mut g, 500);
+    assert!(g.is_at_rest());
+    g.retarget(&GateControls {
+        range: Db::new(-20.0),
+        ..controls
+    })
+    .unwrap();
+    assert!(!g.is_at_rest(), "the range ramps");
+}
+
+/// The tail counts the hold and the open fraction's travel to its rest, a gate open on silence
+/// included (1 is its rest), and the exact landing is after the tail at -120 dB for a slow attack
+/// and inside twice the float's precision.
+#[test]
+fn the_landing_is_after_the_tail_and_inside_the_cap() {
+    let controls = GateControls {
+        times: times(0.05, 0.002),
+        ..hard(-400.0, -40.0)
+    };
+    let mut g = gate::<f64>(&controls);
+    let tail = g
+        .tail(Db::new(-120.0))
+        .samples()
+        .expect("a finite tail")
+        .get();
+    let cap = silence_frames(g.tail(exact_floor::<f64>())) + 64;
+    let landed = flush_denormals::with_no_denormals(|| frames_to_rest(&mut g, cap + 64));
+    let landed = landed.expect("the gate comes to rest");
+    assert!(tail < landed && landed <= cap + 64, "{tail} {landed} {cap}");
+}
+
+/// `reset` puts the range on its target at once, as it empties the follower: a gate whose range was
+/// ramping is not at rest before it and is after, and closes to the new range from the first frame.
+#[test]
+fn reset_rests_a_ramping_range_on_its_target() {
+    let mut g = gate::<f64>(&hard(-30.0, -40.0));
+    g.retarget(&hard(-30.0, -20.0)).unwrap();
+    assert!(!g.is_at_rest(), "the range ramps");
+    g.reset();
+    assert!(g.is_at_rest());
+    let closed = gains(&mut g, 1.0, &[0.0; 4]);
+    assert!(
+        closed.iter().all(|&x| (x - amp(-20.0)).abs() < 1e-12),
+        "{closed:?}"
+    );
 }

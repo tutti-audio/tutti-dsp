@@ -115,3 +115,15 @@ pub(crate) fn for_chunks<F: Float>(frames: usize, mut pass: impl FnMut(Range<usi
         start += n;
     }
 }
+
+/// The bound under which a filter state is negligible: 1e-19 in `f32`, 1e-150 in `f64`. A
+/// state-variable section's ring under flush-to-zero ends in a limit cycle of two values near the
+/// smallest normal float and never at 0, so the end of a ring is a state under this bound; below it no
+/// sample over 1e-3 can round differently.
+pub(crate) fn negligible<F: Float>() -> F {
+    F::from_design(if core::mem::size_of::<F>() <= 4 {
+        1e-19
+    } else {
+        1e-150
+    })
+}

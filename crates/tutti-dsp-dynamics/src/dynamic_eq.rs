@@ -1,11 +1,15 @@
+use alloc::boxed::Box;
+use alloc::vec;
+
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_section::{Filter, OnePole, OnePoleState, Section, Svf, SvfCoefficients};
+use tutti_dsp_interpolation::Ramp;
+use tutti_dsp_section::{OnePole, OnePoleState, Section, Svf, SvfCoefficients, SvfState};
 use tutti_units::{
     Ballistics, CompressionRatio, Db, Hz, Latency, Q, SampleRate, Samples, Seconds, Tail,
 };
 
 use crate::Follower;
-use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, clamp_db, level_db, ramp_tail};
+use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, clamp_db, level_db, negligible, ramp_tail};
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
@@ -98,6 +102,75 @@ struct Design<F> {
     mean: OnePole<F>,
 }
 
+/// The bell: a peaking [`Svf`] section for each channel whose coefficients ramp between designs, as a
+/// [`Filter`](tutti_dsp_section::Filter) of it runs, with its states in the band's view for the test
+/// of rest.
+#[derive(Clone, Debug)]
+struct Bell<F: Float> {
+    width: ChannelCount,
+    coefficients: Ramp<SvfCoefficients<F>>,
+    states: Box<[SvfState<F>]>,
+}
+
+impl<F: Float> Bell<F> {
+    fn new(width: ChannelCount, initial: SvfCoefficients<F>, steps: Samples) -> Self {
+        Self {
+            width,
+            coefficients: Ramp::new(initial).steps(steps),
+            states: vec![SvfState::default(); width.count()].into_boxed_slice(),
+        }
+    }
+
+    fn retarget(&mut self, to: SvfCoefficients<F>) {
+        self.coefficients.retarget(to);
+    }
+
+    fn jump_to_target(&mut self) {
+        self.coefficients.jump_to_target();
+    }
+
+    fn reset(&mut self) {
+        self.states.fill(SvfState::default());
+    }
+
+    /// Whether the ramp is still and every state is negligible.
+    fn is_at_rest(&self) -> bool {
+        !self.coefficients.is_moving()
+            && self
+                .states
+                .iter()
+                .all(|state| state.get().iter().all(|v| v.abs() < negligible::<F>()))
+    }
+
+    /// One block through the bell: the coefficients advance a step a frame while they ramp, so the
+    /// output does not depend on how the stream is cut, and a channel whose state is not finite
+    /// resets after the block.
+    fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        block.check_channels(self.width, self.width)?;
+        let frames = block.frames();
+        let (input, mut output) = block.split();
+        let ramp = self.coefficients.block(frames);
+        let blended = ramp.blended().get();
+        let target = ramp.target();
+        for (c, state) in self.states.iter_mut().enumerate() {
+            let x = input.plane(c);
+            let y = output.plane_mut(c);
+            let (x_blended, x_rest) = x.split_at(blended);
+            let (y_blended, y_rest) = y.split_at_mut(blended);
+            for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
+                *y = ramp.at(i).tick(state, x);
+            }
+            for (y, &x) in y_rest.iter_mut().zip(x_rest) {
+                *y = target.tick(state, x);
+            }
+            if !SvfCoefficients::<F>::is_finite(state) {
+                *state = SvfState::default();
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One band of dynamic equalization: a peaking filter (a bell) at a centre whose gain moves with the
 /// level of the signal in its own band.
 ///
@@ -151,7 +224,7 @@ pub struct DynamicEq<F: Float> {
     mean_square: OnePoleState<F>,
     /// The movement in dB, positive.
     moved: OnePoleState<F>,
-    bell: Filter<SvfCoefficients<F>>,
+    bell: Bell<F>,
     /// The bell's gain the filter is aimed at, in dB, or `None` before the first design.
     designed: Option<F>,
     /// The frames since the last design.
@@ -204,7 +277,7 @@ impl<F: Float> DynamicEq<F> {
             key: KeyPath::new(width, rate),
             mean_square: OnePoleState::ZERO,
             moved: OnePoleState::ZERO,
-            bell: Filter::new(width, identity, interval),
+            bell: Bell::new(width, identity, interval),
             designed: None,
             phase: 0,
         };
@@ -216,7 +289,7 @@ impl<F: Float> DynamicEq<F> {
     /// The number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
-        self.bell.width()
+        self.bell.width
     }
 
     /// The gain of the bell now, in dB: minus the movement for [`Downward`](DynamicMode::Downward),
@@ -242,6 +315,70 @@ impl<F: Float> DynamicEq<F> {
         self.bell.reset();
         self.key.reset();
         self.jump_to_target();
+    }
+
+    /// Whether the band has come to rest on a silent signal and key: one more frame of them changes
+    /// no state but the design interval ([`advance`](Self::advance) moves that), so that a stretch of
+    /// silence leaves the band as it is, bit for bit, and a node that has run silence until this is
+    /// true can report idle and skip, calling `advance` with the frames it skipped. The detector's
+    /// mean square and the movement (with the remainder its pole keeps) are fixed points of a
+    /// silent frame, the bell is designed for the movement and not ramping, and the ring of the key's
+    /// band-pass and of the bell has ended (every state is negligible: the ring of a state-variable
+    /// section ends in a limit cycle near the smallest float and not at 0). A movement toward a
+    /// rest that is not 0 lands on it exactly, later than [`tail`](Self::tail) at -120 dB says;
+    /// the mean square falls to the smallest floats and is at rest only once the renderer's
+    /// flush-to-zero has taken it to 0. Costs a step of the detector and the follower and a pass
+    /// over the states, and allocates nothing.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        if !self.key.is_at_rest() || !self.bell.is_at_rest() || self.designed != Some(self.signed())
+        {
+            return false;
+        }
+        let mut mean = self.mean_square;
+        let mut moved = self.moved;
+        self.step_movement(&mut mean, &mut moved, F::ZERO);
+        mean == self.mean_square && moved == self.moved
+    }
+
+    /// Moves the design interval on as `frames` frames of silence would, for a band that is
+    /// [`at rest`](Self::is_at_rest): the detector, the movement and the bell stay, and the frames
+    /// since the last design move, so that the design the sound that comes back makes falls where
+    /// a run of that silence puts it. A band that skips a stretch of silence calls it with the
+    /// frames it skipped. Allocates nothing.
+    pub fn advance(&mut self, frames: Samples) {
+        self.phase = (self.phase + frames.get() % self.interval) % self.interval;
+    }
+
+    /// The gain of the bell, in dB, it comes to rest at while the key is silent: 0 dB for a
+    /// [`Downward`](DynamicMode::Downward) band whose curve leaves silence alone, minus the
+    /// movement the curve asks of silence for one that does not, and plus it for an
+    /// [`Upward`](DynamicMode::Upward) band, within the range.
+    #[must_use]
+    pub fn rest(&self) -> Db {
+        let moved = self.rest_movement();
+        Db::new(
+            match self.design.mode {
+                DynamicMode::Downward => -moved,
+                DynamicMode::Upward => moved,
+            }
+            .into(),
+        )
+    }
+
+    /// The movement in dB, positive, the curve asks for at the level of a silent key, within the range.
+    fn rest_movement(&self) -> F {
+        self.asked(F::from_unit(Db::FLOOR)).min(self.design.range)
+    }
+
+    /// The movement, in dB and before the range, the curve asks for at the level `db`.
+    #[inline]
+    fn asked(&self, db: F) -> F {
+        let d = &self.design;
+        match d.mode {
+            DynamicMode::Downward => gain_reduction(db, d.threshold, d.ratio, d.knee),
+            DynamicMode::Upward => upward_gain_lift(db, d.threshold, d.ratio, d.knee),
+        }
     }
 
     /// Rests the bell on the design of the current movement now.
@@ -475,15 +612,26 @@ impl<F: Float> DynamicEq<F> {
     /// One frame of the detector: the key's `level` becomes the band's movement.
     #[inline]
     fn frame(&mut self, level: F) {
+        let (mut mean, mut moved) = (self.mean_square, self.moved);
+        self.step_movement(&mut mean, &mut moved, level);
+        self.mean_square = mean;
+        self.moved = moved;
+    }
+
+    /// The detector's mean square and the movement after one frame at the key's `level`.
+    #[inline]
+    fn step_movement(
+        &self,
+        mean_square: &mut OnePoleState<F>,
+        moved: &mut OnePoleState<F>,
+        level: F,
+    ) {
         let d = &self.design;
         let x = level.min(F::from_design(MAX_KEY));
-        let mean = d.mean.step(&mut self.mean_square, x * x);
+        let mean = d.mean.step(mean_square, x * x);
         let db = level_db((F::lit(2.0) * mean).sqrt());
-        let curve = match d.mode {
-            DynamicMode::Downward => gain_reduction(db, d.threshold, d.ratio, d.knee),
-            DynamicMode::Upward => upward_gain_lift(db, d.threshold, d.ratio, d.knee),
-        };
-        d.follower.step(&mut self.moved, curve.min(d.range));
+        let curve = self.asked(db);
+        d.follower.step(moved, curve.min(d.range));
     }
 
     /// Runs the block's input into its output through the bell, the detector listening to `key`
@@ -498,7 +646,7 @@ impl<F: Float> DynamicEq<F> {
         key: Planes<'_, F>,
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
-        let width = self.bell.width();
+        let width = self.bell.width;
         block.check_channels(width, width)?;
         expect_key(block, &key)?;
         let frames = block.frames().get();

@@ -4,7 +4,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Hz;
 
 use super::*;
-use crate::testing::{CUTS, amp, render};
+use crate::testing::{CUTS, amp, exact_floor, render, silence_frames, without_the_cycle};
 use crate::weights::ChannelWeight;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -370,4 +370,127 @@ fn the_tail_is_the_window_or_the_attack_pole_whichever_is_longer() {
     assert!(slow > 31 * 4_800);
     assert!(tail(4.0, 0.0) > slow);
     assert_eq!(tail(2.0, 10.0), slow);
+}
+
+// The rest: where the gain comes to while the input is silent.
+
+/// The output on a tone at -30 LKFS once the sound is back.
+fn sound_back(l: &mut Leveller<f64>) -> Vec<f64> {
+    run(l, &tone(1.0, -30.0))
+}
+
+/// The frames of silence, in steps of 4800, until `l` is at rest, or `None` past `limit`.
+fn frames_until_rest(l: &mut Leveller<f64>, limit: usize) -> Option<usize> {
+    (0..=limit / 4_800).find_map(|n| {
+        if l.is_at_rest() {
+            return Some(n * 4_800);
+        }
+        run(l, &vec![0.0; 4_800]);
+        None
+    })
+}
+
+/// The cases: a cut that recovers while the window empties, a cut the gate keeps, a boost, a boost the
+/// controls now cap, a programme that stops mid-cycle and times of 0.
+fn rest_cases() -> Vec<(&'static str, LevellerControls, LevellerControls, Vec<f64>)> {
+    let cut_30 = LevellerControls {
+        max_cut: Db::new(30.0),
+        ..controls(-23.0, 0.3, 0.5)
+    };
+    let gated = LevellerControls {
+        gate: Db::new(-20.0),
+        ..cut_30
+    };
+    let boost = controls(-23.0, 0.3, 0.5);
+    let capped = LevellerControls {
+        max_boost: Db::new(3.0),
+        ..boost
+    };
+    let instant = LevellerControls {
+        max_cut: Db::new(30.0),
+        ..controls(-23.0, 0.0, 0.0)
+    };
+    vec![
+        ("recovering cut", cut_30, cut_30, tone(6.0, -10.0)),
+        ("gated cut", gated, gated, tone(6.0, -10.0)),
+        ("boost", boost, boost, tone(6.0, -40.0)),
+        ("capped boost", boost, capped, tone(6.0, -40.0)),
+        ("stopped mid-cycle", cut_30, cut_30, tone(5.013, -10.0)),
+        ("instant", instant, instant, tone(5.0, -10.0)),
+    ]
+}
+
+/// A leveller that has run silence until `is_at_rest`, and is then skipped with `advance`, gives the
+/// bits of one that ran the silence on, once the sound is back, under the flush-to-zero the nodes
+/// run in. The silence does not end on a hop.
+#[test]
+fn a_leveller_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+    for (name, first, then, lead) in rest_cases() {
+        flush_denormals::with_no_denormals(|| {
+            let mut ran = leveller::<f64>(&first);
+            run(&mut ran, &lead);
+            ran.retarget(&then).unwrap();
+            assert!(!ran.is_at_rest(), "{name}");
+            let cap = 31 * 4_800 + silence_frames(ran.tail(exact_floor::<f64>())) + 4_800;
+            let rest = frames_until_rest(&mut ran, cap);
+            assert!(rest.is_some(), "{name}: not at rest in {cap}");
+            let mut skipped = ran.clone();
+            run(&mut ran, &vec![0.0; 5_003 * 3 + 37]);
+            skipped.advance(Samples::new(5_003 * 3 + 37));
+            assert!(ran.is_at_rest() && skipped.is_at_rest(), "{name}");
+            let (a, b) = (
+                without_the_cycle(sound_back(&mut ran)),
+                without_the_cycle(sound_back(&mut skipped)),
+            );
+            assert!(
+                a == b,
+                "{name}: {} against {}",
+                ran.gain().get(),
+                skipped.gain().get()
+            );
+        });
+    }
+}
+
+/// When `is_at_rest` is true one more frame of silence changes no bit of the leveller's state but the
+/// hop's position and the counts of hops, which `advance` moves and nothing reads (the head of
+/// the ring, a slot no reading shows, apart): the gain, the aim, the loudness and the window agree after it.
+#[test]
+fn a_silent_frame_changes_nothing_of_a_leveller_at_rest() {
+    flush_denormals::with_no_denormals(|| {
+        for (name, first, then, lead) in rest_cases() {
+            let mut l = leveller::<f64>(&first);
+            run(&mut l, &lead);
+            l.retarget(&then).unwrap();
+            let cap = 31 * 4_800 + silence_frames(l.tail(exact_floor::<f64>())) + 4_800;
+            assert!(frames_until_rest(&mut l, cap).is_some(), "{name}");
+            while l.meter.window().frames_to_hop() == 1 {
+                run(&mut l, &[0.0]);
+            }
+            let view = |l: &Leveller<f64>| {
+                std::format!("{:?} {:?} {:?} {:?}", l.gain, l.aim, l.loudness, l.applied)
+            };
+            let before = view(&l);
+            let sums = l.meter.window().power_over(30);
+            run(&mut l, &[0.0]);
+            assert_eq!(view(&l), before, "{name}");
+            assert_eq!(l.meter.window().power_over(30), sums, "{name}");
+            assert!(l.is_at_rest(), "{name}");
+        }
+    });
+}
+
+/// A leveller that still has a programme in its window, or whose gain is still falling to its aim, is
+/// not at rest; a fresh one that has seen only silence and has no programme is not either, until its
+/// window has filled with the silence.
+#[test]
+fn a_programme_in_the_window_or_a_gain_in_motion_is_not_at_rest() {
+    let mut l = leveller::<f64>(&controls(-23.0, 0.3, 0.5));
+    assert!(!l.is_at_rest(), "the window is not full of silence yet");
+    flush_denormals::with_no_denormals(|| {
+        run(&mut l, &vec![0.0; 31 * 4_800]);
+        assert!(l.is_at_rest());
+        run(&mut l, &tone(0.5, -30.0));
+        assert!(!l.is_at_rest());
+    });
 }

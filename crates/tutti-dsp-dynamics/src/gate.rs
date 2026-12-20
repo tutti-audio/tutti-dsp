@@ -98,6 +98,49 @@ fn expander_fraction<F: Float>(slope: F, under: F, range: F) -> F {
     ((db_gain(-(slope * under)) - range) / (F::ONE - range)).max(F::ZERO)
 }
 
+/// One frame of the gate's decision and smoothing: `level` is the key's amplitude and `driven` the
+/// frame's threshold in dB where a signal drives it, `closed` the closed gain as an amplitude.
+#[inline]
+fn gate_frame<F: Float>(
+    d: &Design<F>,
+    open: &mut OnePoleState<F>,
+    hold_left: &mut usize,
+    level: F,
+    driven: Option<F>,
+    closed: F,
+) {
+    let (is_open, threshold_db) = match driven {
+        Some(t) => (level_db(level) >= t, t),
+        None => (
+            level >= d.threshold || (level <= F::ZERO && d.silence_opens),
+            d.threshold_db,
+        ),
+    };
+    if is_open {
+        *hold_left = d.hold;
+        d.follower.step(open, F::ONE);
+    } else if *hold_left > 0 {
+        *hold_left -= 1;
+    } else {
+        let target = match d.slope {
+            Some(slope) => expander_fraction(slope, threshold_db - level_db(level), closed),
+            None => F::ZERO,
+        };
+        d.follower.step(open, target);
+    }
+}
+
+/// One frame of a silent key (level 0, no threshold signal).
+#[inline]
+fn silent_frame<F: Float>(
+    d: &Design<F>,
+    open: &mut OnePoleState<F>,
+    hold_left: &mut usize,
+    closed: F,
+) {
+    gate_frame(d, open, hold_left, F::ZERO, None, closed);
+}
+
 /// A noise gate of any width: one open or closed decision from the loudest key channel, one gain
 /// applied to every channel.
 ///
@@ -191,11 +234,54 @@ impl<F: Float> Gate<F> {
     }
 
     /// Back to closed: the follower and the hold empty and the range at rest. Allocates nothing.
+    /// A gate that opens on silence (see [`rest`](Self::rest)) starts closed here.
     pub fn reset(&mut self) {
         self.open = OnePoleState::ZERO;
         self.hold_left = 0;
         self.range.jump_to_target();
         self.key.reset();
+    }
+
+    /// Whether the gate has come to rest on a silent key: one more frame of it changes no state, so
+    /// that a stretch of silence leaves the gate as it is, bit for bit, and a node that has run silence
+    /// until this is true can report idle and skip. The range is not moving, the key filter's ring has
+    /// ended (see [`Dynamics::is_at_rest`](crate::Dynamics::is_at_rest)), the hold is at the value
+    /// silence keeps it at (full for a gate that opens on silence, empty otherwise) and the open
+    /// fraction, with the remainder its pole keeps, is a fixed point of a step toward
+    /// [`rest`](Self::rest). The pole lands exactly on a rest of 1; toward a rest of 0 it falls
+    /// to the smallest floats and is at rest only once the renderer's flush-to-zero has taken it to
+    /// 0. Costs one step of the follower and a pass over the key filter's states, and allocates
+    /// nothing.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        if self.range.is_moving() || !self.key.is_at_rest() {
+            return false;
+        }
+        let mut open = self.open;
+        let mut hold_left = self.hold_left;
+        let closed = db_gain(self.range.target());
+        silent_frame(&self.design, &mut open, &mut hold_left, closed);
+        open == self.open && hold_left == self.hold_left
+    }
+
+    /// The fraction of the way open, 0 to 1, the gate comes to rest at while the key is silent: 1 for
+    /// a threshold at or under [`Db::FLOOR`], which opens on silence, else the expander's fraction
+    /// at silence (0 for a ratio with no limit, the gate proper).
+    #[must_use]
+    pub fn rest(&self) -> f64 {
+        self.rest_fraction().into()
+    }
+
+    fn rest_fraction(&self) -> F {
+        let d = &self.design;
+        if d.silence_opens {
+            F::ONE
+        } else {
+            d.slope.map_or(F::ZERO, |slope| {
+                let under = d.threshold_db - F::from_unit(Db::FLOOR);
+                expander_fraction(slope, under, db_gain(d.range))
+            })
+        }
     }
 
     /// Sets the range to its target at once, without a ramp, so the first block uses the new value
@@ -303,14 +389,7 @@ impl<F: Float> Gate<F> {
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let d = &self.design;
-        let rest = if d.silence_opens {
-            F::ONE
-        } else {
-            d.slope.map_or(F::ZERO, |slope| {
-                let under = d.threshold_db - F::from_unit(Db::FLOOR);
-                expander_fraction(slope, under, db_gain(d.range))
-            })
-        };
+        let rest = self.rest_fraction();
         let follow = if d.silence_opens {
             d.follower.attack_tail(floor)
         } else {
@@ -358,33 +437,19 @@ impl<F: Float> Gate<F> {
             self.key.levels(&key, chunk.clone(), gains);
             for (k, g) in gains.iter_mut().enumerate() {
                 let i = chunk.start + k;
-                let level = *g;
-                let (open, threshold_db) = match driven(signals.threshold, i) {
-                    Some(t) => (level_db(level) >= t, t),
-                    None => (
-                        level >= d.threshold || (level <= F::ZERO && d.silence_opens),
-                        d.threshold_db,
-                    ),
-                };
                 let closed = if i < range.blended().get() {
                     db_gain(range.at(i))
                 } else {
                     at_rest
                 };
-                if open {
-                    self.hold_left = d.hold;
-                    d.follower.step(&mut self.open, F::ONE);
-                } else if self.hold_left > 0 {
-                    self.hold_left -= 1;
-                } else {
-                    let target = match d.slope {
-                        Some(slope) => {
-                            expander_fraction(slope, threshold_db - level_db(level), closed)
-                        }
-                        None => F::ZERO,
-                    };
-                    d.follower.step(&mut self.open, target);
-                }
+                gate_frame(
+                    &d,
+                    &mut self.open,
+                    &mut self.hold_left,
+                    *g,
+                    driven(signals.threshold, i),
+                    closed,
+                );
                 *g = closed + self.open.get() * (F::ONE - closed);
             }
             scale_by_gains(&input, &mut output, chunk, gains);

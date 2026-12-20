@@ -165,6 +165,45 @@ impl<F: Float> Leveller<F> {
         self.aim = self.aimed();
     }
 
+    /// Whether the leveller has come to rest on silence: one more frame of it changes no state but the
+    /// position in the hop of 100 ms ([`advance`](Self::advance) moves that; the head of the window's
+    /// ring is a slot no reading shows), so that a stretch of silence leaves the leveller as it is, bit
+    /// for bit, and a node that has run silence until this is true can report idle and skip, calling
+    /// `advance` with the frames it skipped. The window holds only silence, the weighting's ring has
+    /// ended (every state is negligible: the ring of a state-variable section ends in a limit cycle
+    /// near the smallest float and not at 0), the loudness read and the aim are those of the empty
+    /// window, and the gain, with the remainder its pole keeps, is a fixed point of a step toward the
+    /// aim (or does not step: a gain under an aim it may not rise to stays). A gain over its aim
+    /// falls to it for as long as the pole takes ([`tail`](Self::tail)), and is at rest on landing.
+    /// The count of hops the window has completed and the blocks its meter drops move on, and nothing
+    /// reads them here. Costs a pass over the states and the window's 30 hops, and allocates
+    /// nothing.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        let window = self.meter.window();
+        if !self.meter.is_at_rest() || self.loudness != window.loudness_over(SHORT_TERM_HOPS) {
+            return false;
+        }
+        if self.aim != self.aimed() || self.applied.0 != self.gain.get() {
+            return false;
+        }
+        let value = self.gain.get();
+        let mut next = self.gain;
+        if (self.aim.to > value && self.aim.may_rise) || self.aim.to < value {
+            self.settings.follower.step(&mut next, self.aim.to);
+        }
+        next == self.gain
+    }
+
+    /// Moves the hop grid on as `frames` frames of silence would, for a leveller that is
+    /// [`at rest`](Self::is_at_rest): the gain, the window and the weighting stay, and the position in
+    /// the hop of 100 ms moves, so that the hops of the sound that comes back fall where a run of that
+    /// silence puts them. A leveller that skips a stretch of silence calls it with the frames it
+    /// skipped. Allocates nothing.
+    pub fn advance(&mut self, frames: Samples) {
+        self.meter.window_mut().advance(frames.get());
+    }
+
     /// Aims at `controls`: a target or a range that moves takes effect at the next frame, and the
     /// gain follows it at the new times. Allocates nothing.
     ///

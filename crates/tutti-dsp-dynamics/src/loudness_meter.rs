@@ -2,9 +2,10 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_section::{DesignError, Section, SectionStates, Series, SvfCoefficients, SvfState};
+use tutti_dsp_section::{DesignError, Section, Series, SvfCoefficients, SvfState};
 use tutti_units::{Db, SampleRate, Seconds};
 
+use crate::common::negligible;
 use crate::k_weighting::KWeighting;
 use crate::weights::ChannelWeights;
 
@@ -95,7 +96,8 @@ const RANGE_BINS: usize = 1000;
 pub struct LoudnessMeter<F: Float> {
     weights: Box<[f64]>,
     weighting: Series<SvfCoefficients<F>, 2>,
-    states: Box<[SectionStates<SvfState<F>, 2>]>,
+    /// The weighting's two sections' states, for each channel.
+    states: Box<[[SvfState<F>; 2]]>,
     window: HopWindow,
     /// The power of each gating block, in order.
     blocks: Box<[f64]>,
@@ -226,6 +228,20 @@ impl HopWindow {
         self.completed = 0;
     }
 
+    /// Moves the hop in progress on by `frames` of silence: its position. The ring holds only silence,
+    /// and the sum over it runs from the oldest hop to the newest whichever slot is the head, so
+    /// neither the head's slot nor the count of hops completed (which only the leveller's own count of
+    /// them is compared with) is a bit a reading shows.
+    pub(crate) fn advance(&mut self, frames: usize) {
+        self.frames = (self.frames + frames % self.hop) % self.hop;
+    }
+
+    /// Whether the ring holds only silence and a silent hop leaves it as it is: the ring is full of
+    /// hops of no power and the hop in progress has none.
+    pub(crate) fn is_silent(&self) -> bool {
+        self.filled == SHORT_TERM_HOPS && self.power == 0.0 && self.sums.iter().all(|&s| s == 0.0)
+    }
+
     /// The frames a hop spans.
     pub(crate) fn hop(&self) -> usize {
         self.hop
@@ -314,7 +330,7 @@ impl<F: Float> LoudnessMeter<F> {
         let hop_seconds = window.hop as f64 / rate.get();
         let capacity = (history.get().clamp(0.0, MAX_HISTORY.get()) / hop_seconds) as usize;
         Ok(Self {
-            states: vec![SectionStates::default(); weights.len()].into_boxed_slice(),
+            states: vec![[SvfState::default(); 2]; weights.len()].into_boxed_slice(),
             weights,
             weighting,
             window,
@@ -334,7 +350,7 @@ impl<F: Float> LoudnessMeter<F> {
     /// Back to the start: the weighting's state, the windows and the integrated store empty. No
     /// allocation.
     pub fn reset(&mut self) {
-        self.states.fill(SectionStates::default());
+        self.states.fill([SvfState::default(); 2]);
         self.window.reset();
         self.recorded = 0;
         self.dropped = 0;
@@ -365,7 +381,7 @@ impl<F: Float> LoudnessMeter<F> {
         for i in 0..input.frames().get() {
             let mut power = 0.0;
             for (c, (state, &weight)) in self.states.iter_mut().zip(&self.weights).enumerate() {
-                let y = self.weighting.tick(state, input.plane(c)[i]);
+                let y = Self::weigh(&self.weighting, state, input.plane(c)[i]);
                 // A value that is not finite counts for nothing; its channel resets below.
                 if y.is_finite() {
                     let y: f64 = y.into();
@@ -377,11 +393,21 @@ impl<F: Float> LoudnessMeter<F> {
             }
         }
         for state in self.states.iter_mut() {
-            if !Series::<SvfCoefficients<F>, 2>::is_finite(state) {
-                *state = SectionStates::default();
+            if !state.iter().all(SvfCoefficients::<F>::is_finite) {
+                *state = [SvfState::default(); 2];
             }
         }
         Ok(())
+    }
+
+    /// One frame `x` through the weighting's two sections, whose states are `state`.
+    #[inline]
+    fn weigh(weighting: &Series<SvfCoefficients<F>, 2>, state: &mut [SvfState<F>; 2], x: F) -> F {
+        let [shelf, high_pass] = weighting.as_slice() else {
+            return x;
+        };
+        let y = shelf.tick(&mut state[0], x);
+        high_pass.tick(&mut state[1], y)
     }
 
     /// A hop has completed: the gating block that ends with it is stored, and once the short-term
@@ -411,6 +437,23 @@ impl<F: Float> LoudnessMeter<F> {
     /// The hops completed since the start; the [`Leveller`](crate::Leveller) follows them.
     pub(crate) fn window(&self) -> &HopWindow {
         &self.window
+    }
+
+    pub(crate) fn window_mut(&mut self) -> &mut HopWindow {
+        &mut self.window
+    }
+
+    /// Whether the meter has come to rest on silence: the window holds only silence and every state
+    /// of the weighting is negligible, so that a silent frame measures no power and changes no
+    /// state a reading shows. The count of hops completed and the blocks dropped for want of a store
+    /// move on, and nothing reads them here.
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.window.is_silent()
+            && self.states.iter().all(|state| {
+                state
+                    .iter()
+                    .all(|s| s.get().iter().all(|v| v.abs() < negligible::<F>()))
+            })
     }
 
     /// The momentary loudness in LKFS: the last gating block of 400 ms; `None` before one has

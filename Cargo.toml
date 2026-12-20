@@ -54,6 +54,8 @@ tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "1
 tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "15c0ffcab3153b03d690ac690188686a3bff6e8d", version = "0.1.0", default-features = false }
 # `Serialize` and `Deserialize` behind each crate's opt-in `serde` feature; `alloc` keeps the `no_std` crates `no_std`.
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
+# The renderer's flush-to-zero, which the tests of what comes to rest run under; a dev-dependency only.
+flush-denormals = { git = "https://github.com/tutti-audio/flush-denormals", rev = "b438703814f8e762ef4a953408e132473f42f267", version = "0.1.0" }
 # The round trip of the `serde` feature's tests; a dev-dependency only.
 serde_json = "1.0.100"
 # Pure-Rust `exp`, `ln`, `tan` and kin, so a result does not depend on the platform's C math library.

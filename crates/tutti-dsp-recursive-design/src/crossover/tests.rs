@@ -858,3 +858,99 @@ fn a_clamped_crossover_design_is_always_a_valid_one() {
         }
     }
 }
+
+/// The frames of silence, in steps of 256, a crossover needs to be at rest, or `None` past `limit`.
+fn frames_to_rest(crossover: &mut Crossover<f64>, limit: usize) -> Option<usize> {
+    let silence = vec![0.0; 256 * crossover.width().count()];
+    (0..=limit / 256).find_map(|n| {
+        if crossover.is_at_rest() {
+            return Some(n * 256);
+        }
+        run(crossover, &silence, usize::MAX);
+        None
+    })
+}
+
+/// A crossover is at rest once its splits are still and every state is negligible: a fresh one is, one
+/// that has seen sound is not, and under the renderer's flush-to-zero it comes to rest in both floats
+/// (the ring ends in a limit cycle of two values near the smallest normal float, which equality with
+/// the next frame never sees). A retarget in progress is not at rest. After it, a stretch of silence
+/// changes no band by more than the cycle's size.
+#[test]
+fn at_rest_is_the_end_of_the_ring_and_a_still_split() {
+    for splits in SPLITS {
+        let mut crossover = Crossover::<f64>::new(
+            ChannelCount::STEREO,
+            design(splits),
+            Samples::new(32),
+            Samples::new(INTERVAL),
+        )
+        .unwrap();
+        assert!(crossover.is_at_rest(), "{splits:?}");
+        let sound: Vec<f64> = noise(960, 3).iter().map(|x| 0.5 * x).collect();
+        let stereo: Vec<f64> = sound.iter().chain(&sound).copied().collect();
+        run(&mut crossover, &stereo, usize::MAX);
+        assert!(!crossover.is_at_rest(), "{splits:?}");
+        let rest = flush_denormals::with_no_denormals(|| frames_to_rest(&mut crossover, 3_000_000));
+        assert!(rest.is_some(), "{splits:?}: not at rest in 3000000 frames");
+        let after = flush_denormals::with_no_denormals(|| {
+            run(&mut crossover, &vec![0.0; 2_000], usize::MAX)
+        });
+        assert!(
+            after.iter().flatten().all(|y| y.abs() < 1e-150),
+            "{splits:?}"
+        );
+        // A split that moves is not at rest, even with silent states.
+        let mut moving = Crossover::<f64>::new(
+            ChannelCount::MONO,
+            design(splits),
+            Samples::new(32),
+            Samples::new(INTERVAL),
+        )
+        .unwrap();
+        let mut other = splits.to_vec();
+        other[0] *= 1.5;
+        moving.retarget(design(&other)).unwrap();
+        assert!(!moving.is_at_rest(), "{splits:?}");
+        moving.jump_to_target();
+        assert!(moving.is_at_rest(), "{splits:?}");
+    }
+}
+
+/// The same in `f32`, whose bound is 1e-19.
+#[test]
+fn at_rest_comes_in_f32_too() {
+    let mut crossover = Crossover::<f32>::new(
+        ChannelCount::MONO,
+        design(&[1_000.0]),
+        Samples::new(32),
+        Samples::new(INTERVAL),
+    )
+    .unwrap();
+    let sound: Vec<f32> = noise(960, 3).iter().map(|&x| 0.5 * x as f32).collect();
+    let mut out = vec![0.0f32; sound.len() * 2];
+    let mut block = Block::new(
+        Planes::new(&sound, ChannelCount::MONO).unwrap(),
+        PlanesMut::new(&mut out, crossover.outputs()).unwrap(),
+    )
+    .unwrap();
+    crossover.process(&mut block).unwrap();
+    assert!(!crossover.is_at_rest());
+    let silence = vec![0.0f32; 256];
+    let mut out = vec![0.0f32; 512];
+    let rest = flush_denormals::with_no_denormals(|| {
+        (0..12_000).find(|_| {
+            if crossover.is_at_rest() {
+                return true;
+            }
+            let mut block = Block::new(
+                Planes::new(&silence, ChannelCount::MONO).unwrap(),
+                PlanesMut::new(&mut out, crossover.outputs()).unwrap(),
+            )
+            .unwrap();
+            crossover.process(&mut block).unwrap();
+            false
+        })
+    });
+    assert!(rest.is_some());
+}

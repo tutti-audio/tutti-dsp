@@ -248,6 +248,37 @@ impl<F: Float> Multiband<F> {
         self.deepest = [Db::UNITY; CrossoverDesign::MAX_BANDS];
     }
 
+    /// Whether the multiband has come to rest on silence: the crossover is at rest
+    /// ([`Crossover::is_at_rest`]), no bypass or solo ramp is moving and every band's compressor is
+    /// at rest on a silent key ([`Dynamics::is_at_rest`]). One more frame of silence then changes no
+    /// state, so that a stretch of silence leaves the multiband as it is, bit for bit, and a node that
+    /// has run silence until this is true can report idle and skip. There is nothing to move on by
+    /// the silence skipped: the crossover's intervals count only while a split moves. The bands' keys
+    /// are the crossover's bands, which read as silence once its ring has ended in the limit cycle
+    /// near the smallest float that a state-variable section leaves; a band whose threshold is
+    /// under [`Db::FLOOR`] asks a cut of a key at exactly that level and the cycle's is a hair above
+    /// it, so for such a band the test is for the rest at silence and the run's key is not
+    /// exactly it. The readings of [`take_deepest`](Self::take_deepest) are not state in this
+    /// sense. Costs a pass over the states and a step for each band, and allocates nothing.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.crossover.is_at_rest()
+            && !self
+                .bypass
+                .iter()
+                .chain(&self.audible)
+                .any(|ramp| ramp.is_moving())
+            && self.compressors.iter().all(Dynamics::is_at_rest)
+    }
+
+    /// The gain change, in dB, band `band`'s compressor comes to while its band is silent (its
+    /// curve's value at the level of silence, [`Dynamics::rest`]), or `None` for a band the
+    /// multiband does not have.
+    #[must_use]
+    pub fn rest(&self, band: usize) -> Option<Db> {
+        self.compressors.get(band).map(Dynamics::rest)
+    }
+
     /// Rests every ramp on its target now.
     pub fn jump_to_target(&mut self) {
         self.crossover.jump_to_target();

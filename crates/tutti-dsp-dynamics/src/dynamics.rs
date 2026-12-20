@@ -73,6 +73,11 @@ impl<F: Float> Default for DynamicsSignals<'_, F> {
     }
 }
 
+/// The gain change `curve` asks for at `threshold` while the key is silent.
+fn rest_change<F: Float, C: GainCurve>(curve: &C, threshold: F) -> F {
+    curve.gain_change(F::from_unit(Db::FLOOR), threshold)
+}
+
 /// The controls of a processor, checked and in its float.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Design<F, C> {
@@ -189,13 +194,51 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         self.width
     }
 
-    /// Back to silence: no gain change, nothing metered, and the makeup at rest on its target. No
-    /// allocation.
+    /// Back to silence: no gain change (0 dB, which is not where a curve that acts on silence rests:
+    /// see [`rest`](Self::rest) and [`is_at_rest`](Self::is_at_rest)), nothing metered, and the makeup at rest on its
+    /// target. No allocation.
     pub fn reset(&mut self) {
         self.change = OnePoleState::ZERO;
         self.deepest = F::ZERO;
         self.makeup.jump_to_target();
         self.key.reset();
+    }
+
+    /// Whether the processor has come to rest on a silent key: one more frame of it changes no
+    /// state, so that a stretch of silence leaves the processor as it is, bit for bit, and a node
+    /// that has run silence until this is true can report idle and skip. The makeup is not moving,
+    /// the key filter's ring has ended (it is off, or every state is negligible: the ring of a
+    /// state-variable section ends in a limit cycle near the smallest float and not at 0) and the
+    /// gain change, with the remainder its pole keeps, is a fixed point of a step toward
+    /// [`rest`](Self::rest). The pole lands exactly on a rest that is not 0 dB (later than
+    /// [`tail`](Self::tail) at -120 dB says); toward a rest of 0 dB it falls to the smallest floats
+    /// and is at rest only once the renderer's flush-to-zero has taken it to 0. The reading of
+    /// [`take_deepest`](Self::take_deepest) is not state in this sense. Costs one step of the follower
+    /// and a pass over the key filter's states, and allocates nothing.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        if self.makeup.is_moving() || !self.key.is_at_rest() {
+            return false;
+        }
+        let mut next = self.change;
+        self.design
+            .follower
+            .step_by_depth(&mut next, self.rest_change());
+        next == self.change
+    }
+
+    /// The gain change, in dB, the curve asks for while the key is silent (at the level
+    /// [`Db::FLOOR`], which a key with no channels and a signal of zeros both read as), at the
+    /// curve's own threshold: where the gain change comes to rest once the key stays silent. A
+    /// downward curve whose threshold is over the floor gives 0 dB; an upward curve that lifts silence
+    /// gives its lift.
+    #[must_use]
+    pub fn rest(&self) -> Db {
+        Db::new(self.rest_change().into())
+    }
+
+    fn rest_change(&self) -> F {
+        rest_change(&self.design.curve, self.design.threshold)
     }
 
     /// Sets the makeup to its target at once, without a ramp, so the first block uses the new value
@@ -328,9 +371,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         moves: bool,
         floor: Db,
     ) -> Tail {
-        let silence = F::from_unit(Db::FLOOR);
-        let rest = curve.gain_change(silence, threshold);
-        let follow = if rest == F::ZERO {
+        let follow = if rest_change(curve, threshold) == F::ZERO {
             follower.release_tail(floor)
         } else {
             follower

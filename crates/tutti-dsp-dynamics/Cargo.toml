@@ -55,6 +55,8 @@ num-complex.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The flush-to-zero the tests of what comes to rest run under, as the renderer does.
+flush-denormals.workspace = true
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # The seeded noise, the sine, the impulse and the DTFT the tests share.

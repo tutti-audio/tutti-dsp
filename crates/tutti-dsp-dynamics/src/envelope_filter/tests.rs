@@ -384,3 +384,69 @@ fn a_longer_release_gives_a_longer_tail() {
     assert!(tail(0.04) > tail(0.02));
     assert!(tail(0.02) > tail(0.01));
 }
+
+/// `retarget_clamped` takes controls `retarget` accepts exactly as it does, and any others at the
+/// nearest edge of their ranges, with nothing refused and a NaN at its stated value.
+#[test]
+fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside() {
+    let render_with = |apply: &dyn Fn(&mut EnvelopeFilter<f64>)| {
+        let mut w = EnvelopeFilter::<f64>::new(
+            ChannelCount::MONO,
+            RATE,
+            FilterResponse::BandPass,
+            Samples::new(16),
+        )
+        .unwrap();
+        apply(&mut w);
+        w.jump_to_target();
+        render(ChannelCount::MONO, &tone(0.7, 2_048), usize::MAX, |_, b| {
+            w.process(b).unwrap()
+        })
+    };
+    let edge = *Svf::<f64>::cutoff_range(RATE).end();
+    let with = |base: f64, depth: f64, q: f64| EnvelopeFilterControls {
+        base: Hz::new(base),
+        depth: Semitones::new(depth),
+        q: Q::new(q).unwrap(),
+        times: times(0.002, 0.05),
+    };
+    for inside in [
+        with(500.0, 12.0, 2.0),
+        with(1.0, -120.0, 0.01),
+        with(edge.get(), 120.0, 1_000.0),
+    ] {
+        assert_eq!(
+            render_with(&|w| w.retarget(&inside).unwrap()),
+            render_with(&|w| w.retarget_clamped(&inside)),
+            "{inside:?}",
+        );
+    }
+    let pairs = [
+        (with(30_000.0, 0.0, 2.0), with(edge.get(), 0.0, 2.0)),
+        (with(0.0, 0.0, 2.0), with(1.0, 0.0, 2.0)),
+        (with(-5.0, 0.0, 2.0), with(1.0, 0.0, 2.0)),
+        (with(500.0, 500.0, 2.0), with(500.0, 120.0, 2.0)),
+        (with(500.0, -500.0, 2.0), with(500.0, -120.0, 2.0)),
+        (with(500.0, f64::INFINITY, 2.0), with(500.0, 120.0, 2.0)),
+        (with(500.0, f64::NAN, 2.0), with(500.0, 0.0, 2.0)),
+        (with(f64::NAN, 12.0, 2.0), with(1.0, 12.0, 2.0)),
+        (with(500.0, 12.0, 1e9), with(500.0, 12.0, 1_000.0)),
+    ];
+    for (asked, nearest) in pairs {
+        let mut probe = wah::<f64>(FilterResponse::BandPass, &controls(0.0, 0.0, 0.0));
+        let before = probe.controls;
+        let refused = probe.retarget(&asked).is_err();
+        // A `Q` past the range is not refused, only limited when clamped.
+        assert!(refused || asked.q.get() > 1_000.0, "{asked:?}");
+        if refused {
+            assert_eq!(probe.controls, before);
+        }
+        assert_eq!(asked.clamped(RATE), nearest, "{asked:?}");
+        assert!(probe.retarget(&asked.clamped(RATE)).is_ok());
+        assert_eq!(
+            render_with(&|w| w.retarget_clamped(&asked)),
+            render_with(&|w| w.retarget(&nearest).unwrap()),
+            "{asked:?}",
+        );
+    }
+}

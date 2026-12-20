@@ -66,3 +66,46 @@ pub(crate) fn true_peak(x: &[f64], skip: usize) -> f64 {
     }
     peak
 }
+
+/// The floor, in dB under a distance, at which a one-pole's approach has left nothing a float of `F`
+/// can show: twice its mantissa's bits at 6.02 dB a bit (-277 dB in `f32`, -626 dB in `f64`).
+pub(crate) fn exact_floor<F: Float>() -> Db {
+    let half = F::lit(0.5);
+    let mut step = F::ONE;
+    let mut bits = 0u32;
+    while F::ONE + step * half > F::ONE {
+        step *= half;
+        bits += 1;
+    }
+    Db::new(-12.04 * f64::from(bits))
+}
+
+/// The frames of a `tail` to count on: 0 for a tail that is none, never or not known.
+pub(crate) fn silence_frames(tail: tutti_units::Tail) -> usize {
+    match tail {
+        tutti_units::Tail::Finite(frames) => frames.get(),
+        _ => 0,
+    }
+}
+
+/// The frames a one-pole of the slower of `attack` and `release` seconds at 48 kHz takes to fall from
+/// a value of 1 to the smallest floats, where the renderer's flush-to-zero takes it to 0: 745 time
+/// constants.
+pub(crate) fn flush_frames(attack: f64, release: f64) -> usize {
+    (745.0 * 48_000.0 * attack.max(release)).ceil() as usize + 64
+}
+
+/// `x` with every sample under 1e-19 in magnitude taken to 0: the output of a state-variable
+/// section that has rung out ends in a limit cycle of values near the smallest normal float, which a
+/// run of silence of another length leaves in another phase and a skipped call leaves as it was.
+pub(crate) fn without_the_cycle<F: Float>(x: Vec<F>) -> Vec<F> {
+    x.into_iter()
+        .map(|v| {
+            if v.abs() < F::from_design(1e-19) {
+                F::ZERO
+            } else {
+                v
+            }
+        })
+        .collect()
+}
