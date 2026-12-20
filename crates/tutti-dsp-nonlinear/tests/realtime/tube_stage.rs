@@ -2,6 +2,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_nonlinear::{TubeDrive, TubeStage, TubeStageControls};
 use tutti_units::{Db, SampleRate, Samples};
 
@@ -25,7 +26,7 @@ fn a_tube_stage_processes_and_retargets_without_allocating() {
                 drive: TubeDrive::new(Db::new(if round % 2 == 0 { 24.0 } else { -12.0 })).unwrap(),
             });
             stage.process(&mut stereo(&input, &mut output)).unwrap();
-            let _ = (stage.width(), stage.tail(), stage.latency());
+            let _ = (stage.width(), stage.tail(TAIL_FLOOR), stage.latency());
         }
         stage.jump_to_target();
         stage.reset();

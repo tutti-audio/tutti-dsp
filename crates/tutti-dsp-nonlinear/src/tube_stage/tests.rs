@@ -128,7 +128,8 @@ fn the_rest_point_is_the_self_bias_point_of_the_load_line() {
         "{} vs {grid}",
         found.grid
     );
-    assert!((found.plate - plate).abs() <= 1e-9);
+    let s = stage(0.0);
+    assert!((s.rest.1 - plate).abs() <= SEED_ERROR);
     assert!(
         (koren(plate, grid) * CATHODE_RESISTOR + grid).abs() <= 1e-9,
         "the cathode voltage is the bias"
@@ -136,7 +137,7 @@ fn the_rest_point_is_the_self_bias_point_of_the_load_line() {
     assert!(grid < -0.5 && grid > -3.0, "a bias of a few volts: {grid}");
     let mut s = stage(0.0);
     let y = run(&mut s, &vec![0.0; 2_000]);
-    assert!(y.iter().all(|v| v.abs() <= SEED_ERROR * s.per_volt));
+    assert!(y.iter().all(|v| v.to_bits() == 0));
 }
 
 /// The stage's gain for a -80 dBFS sine is the small-signal `A = -g_m (r_p || R_p)` at the rest
@@ -383,30 +384,102 @@ fn a_non_finite_input_does_not_latch() {
 }
 
 /// The declared tail covers the ring-out of an impulse, a burst of noise and a step, at a quiet
-/// and a hot drive: what rings after the input stops is the coupling high-pass, whose pole is
-/// `exp(-2 pi 10 Hz / fs)`.
+/// and a hot drive and at two floors: what rings after the input stops is the coupling high-pass,
+/// whose pole is `exp(-2 pi 10 Hz / fs)`. A deeper floor asks for a longer tail.
 #[test]
 fn the_tail_covers_the_ring_out() {
     use tutti_dsp_fixtures::{assert_tail_covers, tail_stimuli};
     use tutti_dsp_lti::TAIL_FLOOR;
-    for drive in [-20.0, 6.0, 24.0] {
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        for drive in [-20.0, 6.0, 24.0] {
+            let mut s = TubeStage::<f32>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
+            s.retarget(&TubeStageControls {
+                drive: TubeDrive::new(Db::new(drive)).unwrap(),
+            });
+            s.jump_to_target();
+            let Tail::Finite(tail) = s.tail(floor) else {
+                panic!("a finite tail");
+            };
+            for (what, x) in tail_stimuli(2_000) {
+                let mut padded = x.clone();
+                padded.resize(x.len() + tail.get() + 400, 0.0);
+                s.reset();
+                let (out, result) = testing::run(&[padded], |block| s.process(block));
+                result.unwrap();
+                assert_tail_covers(what, x.len(), tail.get(), floor, &[&out[0]]);
+            }
+        }
+    }
+    let s = stage(0.0);
+    assert!(s.tail(Db::new(-120.0)).samples().unwrap() > s.tail(Db::new(-60.0)).samples().unwrap());
+}
+
+/// **The stage rests at exactly +0.0.** The plate voltage at the rest grid voltage is the solve's
+/// own, so a stage at rest gives +0.0 to the bit for every frame of silence, whatever the width of
+/// the float: a call on silence and a skipped call agree, and once the coupling capacitor has rung
+/// out nothing but its subnormal remainder is left. The removed residual (the solve's distance from the
+/// bisected rest plate, about `1e-12` V) moves a signal's output by no more than itself.
+#[test]
+fn the_stage_rests_at_exactly_zero() {
+    let silent = |s: &mut TubeStage<f32>, n: usize| {
+        let (out, result) = testing::run(&[vec![0.0f32; n]], |block| s.process(block));
+        result.unwrap();
+        out.into_iter().next().unwrap()
+    };
+    for drive in [-60.0, 6.0, 30.0] {
         let mut s = TubeStage::<f32>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
         s.retarget(&TubeStageControls {
             drive: TubeDrive::new(Db::new(drive)).unwrap(),
         });
         s.jump_to_target();
-        let Tail::Finite(tail) = s.tail() else {
-            panic!("a finite tail");
-        };
-        for (what, x) in tail_stimuli(2_000) {
-            let mut padded = x.clone();
-            padded.resize(x.len() + tail.get() + 400, 0.0);
-            s.reset();
-            let (out, result) = testing::run(&[padded], |block| s.process(block));
-            result.unwrap();
-            assert_tail_covers(what, x.len(), tail.get(), TAIL_FLOOR, &[&out[0]]);
-        }
+        // A fresh stage: +0.0, not a small number and not -0.0.
+        assert!(
+            silent(&mut s, 256).iter().all(|y| y.to_bits() == 0),
+            "{drive} dB"
+        );
+        // After a signal and a ring-out far below the floor, silence leaves only what the
+        // capacitor still holds, which has fallen to the subnormals (the flush-to-zero of the
+        // caller's render takes it to 0): no constant offset is left under it.
+        let burst: Vec<f32> = sine(300.0, 0.5, 4_096).iter().map(|&v| v as f32).collect();
+        let (_, result) = testing::run(&[burst], |block| s.process(block));
+        result.unwrap();
+        silent(&mut s, 700_000);
+        assert!(
+            silent(&mut s, 512)
+                .iter()
+                .all(|y| y.abs() < f32::MIN_POSITIVE),
+            "{drive} dB"
+        );
     }
+}
+
+/// The residual the rest removes is the solve's distance from the bisected plate, in output
+/// units; the output for a signal differs from the output with the bisected plate by at most that.
+#[test]
+fn removing_the_rest_residual_moves_a_signal_by_no_more_than_the_residual() {
+    let mut s = stage(6.0);
+    let (grid, plate) = (s.rest.0, rest_point().1);
+    let residual = ((plate - s.rest.1) * s.per_volt).abs();
+    assert!(residual < 1e-9, "{residual}");
+    let x = sine(1_000.0, 0.5, 4_800);
+    let got = run(&mut s, &x);
+    // The output as it was with the bisected plate as the rest.
+    let old = stage(6.0);
+    let coupling = old.coupling;
+    let mut state = FirstOrderState::default();
+    let gain = old.gain;
+    let want: Vec<f64> = x
+        .iter()
+        .map(|&x| {
+            let v = old.triode.solve(grid + gain * x);
+            coupling.tick(&mut state, (plate - v) * old.per_volt)
+        })
+        .collect();
+    let worst = got
+        .iter()
+        .zip(&want)
+        .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(worst <= residual, "{worst} against {residual}");
 }
 
 /// The coupling high-pass has a zero at DC: a constant input leaves the output at its decay, `R^n`

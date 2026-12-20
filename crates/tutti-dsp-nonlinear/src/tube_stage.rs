@@ -2,7 +2,6 @@ use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::{Ramp, Steps};
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{FirstOrder, FirstOrderState, Section};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail, Unit};
 
@@ -224,8 +223,6 @@ impl<F: Float> Triode<F> {
 struct Operating {
     /// `V_gk` at rest, volts: `-I_p0 R_k`.
     grid: f64,
-    /// `V_pk` at rest, volts.
-    plate: f64,
     /// `1 / (|A| FULL_SCALE)`: the output per plate volt.
     per_volt: f64,
 }
@@ -265,7 +262,6 @@ impl Operating {
         let gain = triode.load * triode.transconductance(plate, grid) / (1.0 + triode.load * di);
         Self {
             grid,
-            plate,
             per_volt: 1.0 / (gain * FULL_SCALE),
         }
     }
@@ -393,7 +389,8 @@ impl Operating {
 #[derive(Clone, Debug)]
 pub struct TubeStage<F: Float> {
     triode: Triode<F>,
-    /// The rest grid voltage and plate voltage.
+    /// The rest grid voltage and the plate voltage the solve gives at it, in `F`: the solve's own
+    /// residual is in the rest, so silence gives exactly 0.
     rest: (F, F),
     /// The output per plate volt.
     per_volt: F,
@@ -417,17 +414,16 @@ impl<F: Float> TubeStage<F> {
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, steps: Samples) -> Self {
         let operating = Operating::solve();
-        let rest = (
-            F::from_design(operating.grid),
-            F::from_design(operating.plate),
-        );
+        let triode = Triode::<F>::new();
+        let grid = F::from_design(operating.grid);
+        let rest = (grid, triode.solve(grid));
         let drive = F::from_design(TubeStageControls::DEFAULT.drive.get().to_amplitude().get());
         // The corner is clamped inside `0..` the Nyquist frequency, the domain of the design, so the
         // blocker exists at every rate; the identity stands where it cannot.
         let corner = COUPLING_CORNER.min(Hz::new(rate.get() / 2.0 * CORNER_CEILING));
         let coupling = FirstOrder::dc_blocker(corner, rate).unwrap_or(FirstOrder::IDENTITY);
         let mut stage = Self {
-            triode: Triode::new(),
+            triode,
             rest,
             per_volt: F::from_design(operating.per_volt),
             coupling,
@@ -477,11 +473,12 @@ impl<F: Float> TubeStage<F> {
         Latency::ZERO
     }
 
-    /// How long the stage rings after its input stops: until the coupling high-pass has decayed to
-    /// [`TAIL_FLOOR`]. Only that high-pass has memory, so the drive does not change it.
+    /// How long the stage rings after its input stops: until the coupling high-pass has decayed
+    /// `floor` below the level it had ([`FirstOrder::tail`]). Only that high-pass has memory, so
+    /// the drive does not change it.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.coupling.tail(TAIL_FLOOR)
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.coupling.tail(floor)
     }
 
     /// The grid volts per unit of signal at a drive amplitude.
