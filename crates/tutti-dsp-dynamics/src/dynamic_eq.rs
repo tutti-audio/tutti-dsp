@@ -401,7 +401,8 @@ impl<F: Float> DynamicEq<F> {
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_dynamics::{DynamicEq, DynamicEqControls};
-    ///     /// use tutti_units::{Hz, SampleRate, Samples};
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::{Hz, SampleRate, Samples};
     ///
     /// let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16))?;
     /// let low = DynamicEqControls { centre: Hz::new(80.0), ..DynamicEqControls::default() };

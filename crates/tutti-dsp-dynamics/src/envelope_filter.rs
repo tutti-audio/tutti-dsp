@@ -268,7 +268,8 @@ impl<F: Float> EnvelopeFilter<F> {
     /// ```
     /// use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
     /// use tutti_buffers::ChannelCount;
-    ///     /// use tutti_units::{Hz, SampleRate, Samples};
+    /// use tutti_dsp_lti::TAIL_FLOOR;
+    /// use tutti_units::{Hz, SampleRate, Samples};
     ///
     /// let mut wah = EnvelopeFilter::<f32>::new(
     ///     ChannelCount::MONO,
