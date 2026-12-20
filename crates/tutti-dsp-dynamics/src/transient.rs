@@ -4,7 +4,7 @@ use tutti_dsp_section::OnePoleState;
 use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::Follower;
-use crate::common::{clamp_db, db_gain, for_chunks, scale_by_gains};
+use crate::common::{clamp_db, db_gain, for_chunks, ramp_tail, scale_by_gains};
 use crate::error::{ControlsError, within};
 use crate::key::key_levels;
 use crate::transient_detector::{TransientTimes, envelope_follower};
@@ -70,8 +70,9 @@ fn gain_db<F: Float>(fast: F, slow: F, attack: F, sustain: F) -> F {
 /// body. The gain law is this crate's own design: transient shapers are common but not
 /// standardised. The amounts ramp over the `steps` the shaper was built with.
 ///
-/// It has no latency (the detector is on the signal, never ahead of it) and no tail (the gain only
-/// scales). A NaN or an infinite sample reads as quiet.
+/// It has no latency (the detector is on the signal, never ahead of it). Its output is silent as soon as
+/// its signal is, but its envelopes keep falling after, and [`tail`](Self::tail) says for how long. A NaN or an
+/// infinite sample reads as quiet.
 ///
 /// # Examples
 ///
@@ -105,6 +106,8 @@ pub struct TransientShaper<F: Float> {
     slow: Follower<F>,
     fast_level: OnePoleState<F>,
     slow_level: OnePoleState<F>,
+    /// The frames the amounts ramp over.
+    steps: Samples,
     attack: Ramp<F>,
     sustain: Ramp<F>,
 }
@@ -129,6 +132,7 @@ impl<F: Float> TransientShaper<F> {
             slow: envelope_follower(times.slow(), rate),
             fast_level: OnePoleState::ZERO,
             slow_level: OnePoleState::ZERO,
+            steps,
             attack: Ramp::new(F::ZERO).steps(steps),
             sustain: Ramp::new(F::ZERO).steps(steps),
         }
@@ -206,10 +210,32 @@ impl<F: Float> TransientShaper<F> {
         Latency::ZERO
     }
 
-    /// No tail: the gain only scales its input.
+    /// How long after the signal goes silent the two envelopes take to fall to `floor` of the
+    /// level they had, or the amounts' ramp, whichever is longer. [`TAIL_FLOOR`] is the usual
+    /// `floor`.
+    ///
+    /// The gain is a function of the two envelopes' ratio, so it moves for as long as they are
+    /// above the float's floor; the figure is when each is within `floor` of where it was, which
+    /// the slower pole sets: `ceil(ln(floor) / ln(decay))` frames of the longer time constant and
+    /// one frame more (see [`Dynamics::tail`](crate::Dynamics::tail)). The amounts count the ramp's
+    /// full length while one is moving and nothing once both have arrived (or
+    /// [`jump_to_target`](Self::jump_to_target) took them there).
+    ///
+    /// The tail is of the gain and not of the output, which is silent as soon as its input is.
+    ///
+    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        Tail::None
+    pub fn tail(&self, floor: Db) -> Tail {
+        let envelopes = self
+            .fast
+            .release_tail(floor)
+            .max(self.slow.release_tail(floor));
+        let ramp = if self.attack.is_moving() || self.sustain.is_moving() {
+            ramp_tail(self.steps)
+        } else {
+            Tail::None
+        };
+        envelopes.max(ramp)
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel's

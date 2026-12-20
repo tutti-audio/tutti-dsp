@@ -1,5 +1,6 @@
 use tutti_buffers::{BlockMismatch, Planes, PlanesMut};
 use tutti_dsp_fixtures::noise;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Seconds;
 
 use super::*;
@@ -215,7 +216,7 @@ fn what_cannot_run_is_refused() {
         s.process(&mut block),
         Err(BlockMismatch::Input { .. })
     ));
-    assert_eq!((s.latency(), s.tail()), (Latency::ZERO, Tail::None));
+    assert_eq!(s.latency(), Latency::ZERO);
 }
 
 /// The amounts' ramps are the ramp's own business: an amount sent again every block does not restart
@@ -289,4 +290,69 @@ fn retarget_clamped_is_retarget_inside_the_range_and_the_nearest_edge_outside() 
             "{asked:?}"
         );
     }
+}
+
+fn shaper_with_times(fast: f64, slow: f64, steps: usize) -> TransientShaper<f64> {
+    let time = |t| TransientTime::new(Seconds::new(t)).unwrap();
+    let times = TransientTimes::new(time(fast), time(slow)).unwrap();
+    let mut s = TransientShaper::new(ChannelCount::MONO, RATE, times, Samples::new(steps));
+    s.retarget(&TransientControls {
+        attack: Db::new(6.0),
+        sustain: Db::new(-6.0),
+    })
+    .unwrap();
+    s.jump_to_target();
+    s
+}
+
+/// A constant input of 1 settles both envelopes at 1; after it stops, the frames until both are within
+/// `floor` of their level are no more than the tail, and the tail is no more than 3 frames longer (the
+/// frame the pole's ceiling adds, and the rounding of the logarithm).
+#[test]
+fn the_tail_covers_the_fall_of_the_envelopes_and_is_close_to_it() {
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let mut s = shaper_with_times(FAST, SLOW, 240);
+        let tail = s.tail(floor).samples().expect("a finite tail").get();
+        let lead = vec![1.0; 20_000];
+        render(ChannelCount::MONO, &lead, usize::MAX, |_, b| {
+            s.process(b).unwrap();
+        });
+        let (fast_at, slow_at) = (s.fast_level.get(), s.slow_level.get());
+        assert!((fast_at - 1.0).abs() < 1e-9 && (slow_at - 1.0).abs() < 1e-9);
+        let bound = floor.to_amplitude().get();
+        let mut measured = None;
+        for n in 1..=tail + 16 {
+            render(ChannelCount::MONO, &[0.0], usize::MAX, |_, b| {
+                s.process(b).unwrap();
+            });
+            let level = s.fast_level.get().max(s.slow_level.get());
+            if measured.is_none() && level <= bound {
+                measured = Some(n);
+            }
+        }
+        let measured =
+            measured.expect("the envelopes fall within the floor in the frames rendered");
+        assert!(measured <= tail, "{floor:?}: {measured} > {tail}");
+        assert!(tail <= measured + 3, "{floor:?}: {tail} vs {measured}");
+    }
+}
+
+/// A longer time constant gives a longer tail, the slower of the two counts, and an amount's ramp that is
+/// still moving counts its length.
+#[test]
+fn a_longer_time_gives_a_longer_tail_and_a_moving_ramp_counts() {
+    let tail = |s: &TransientShaper<f64>| s.tail(TAIL_FLOOR).samples().unwrap().get();
+    let base = tail(&shaper_with_times(FAST, SLOW, 240));
+    assert!(tail(&shaper_with_times(FAST, 2.0 * SLOW, 240)) > base);
+    // The fast time is the shorter and does not set the figure.
+    assert_eq!(tail(&shaper_with_times(2.0 * FAST, SLOW, 240)), base);
+    let mut moving = shaper_with_times(FAST, SLOW, 100_000);
+    assert_eq!(tail(&moving), base);
+    moving
+        .retarget(&TransientControls {
+            attack: Db::new(-6.0),
+            sustain: Db::new(6.0),
+        })
+        .unwrap();
+    assert_eq!(tail(&moving), 100_000);
 }
