@@ -1,6 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec;
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
 use tutti_units::{Db, Latency, Samples, Tail};
 
@@ -15,6 +15,8 @@ use crate::Section;
 /// blocks, because step `k` of `n` is read in closed form from the two ends.
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process) allocates nothing.
+/// A buffer that is both input and output goes through [`process_in_place`](Self::process_in_place);
+/// a part of a block goes through `block.slice_mut(range)` into either.
 /// A channel whose state is not finite after a block (a NaN or an infinity in its input reached
 /// the recursion) is reset after that block: the block that wrote it is passed on, so every frame
 /// from the first bad one to the end of that block can be not finite, and the next block starts
@@ -177,6 +179,11 @@ where
     /// output. While a retarget is in progress the coefficients advance one step per frame, so the
     /// output does not depend on how the stream is cut into blocks. Allocates nothing.
     ///
+    /// Part of a block is filtered by narrowing it first: a filter retargeted every 16 frames runs
+    /// `process` over `block.slice_mut(start..end)` for each 16-frame range, and the frames outside
+    /// the range are left alone. A buffer that is both input and output goes through
+    /// [`process_in_place`](Self::process_in_place), which takes no second buffer.
+    ///
     /// See the example on [`Filter`].
     ///
     /// # Errors
@@ -201,6 +208,63 @@ where
             }
             for (y, &x) in y_rest.iter_mut().zip(x_rest) {
                 *y = target.tick(state, x);
+            }
+            if !S::is_finite(state) {
+                *state = S::State::default();
+            }
+        }
+        Ok(())
+    }
+    /// Filters a buffer in place: channel `c` goes through the section and back into channel `c`.
+    /// It is [`process`](Self::process) for a port that is both input and output, with the same
+    /// ramp, the same reset of a channel a NaN or an infinity reached and the same values, bit for
+    /// bit, without a copy. Allocates nothing.
+    ///
+    /// A part of a buffer is filtered by narrowing it first: `filter.process_in_place(&mut
+    /// planes.slice_mut(start..end))` leaves the frames outside the range alone, and a filter
+    /// retargeted every 16 frames runs it over each 16-frame range in turn.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch::Output`] when the buffer is not the filter's width. Nothing is processed
+    /// then.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{ChannelCount, PlanesMut};
+    /// use tutti_dsp_section::{Filter, FirstOrder};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let lowpass = FirstOrder::<f32>::lowpass(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap();
+    /// let mut filter = Filter::new(ChannelCount::MONO, lowpass, Samples::new(16));
+    /// let mut buffer = [1.0f32; 64];
+    /// let mut planes = PlanesMut::new(&mut buffer, ChannelCount::MONO).unwrap();
+    /// filter.process_in_place(&mut planes).unwrap();
+    /// // A step through a lowpass converges to its DC gain, 1.
+    /// assert!((buffer[63] - 1.0).abs() < 1e-3);
+    /// ```
+    pub fn process_in_place(
+        &mut self,
+        signal: &mut PlanesMut<'_, S::Sample>,
+    ) -> Result<(), BlockMismatch> {
+        let width = self.width();
+        if signal.channels() != width {
+            return Err(BlockMismatch::Output {
+                expected: width,
+                found: signal.channels(),
+            });
+        }
+        let ramp = self.coefficients.block(signal.frames());
+        let blended = ramp.blended().get();
+        let target = ramp.target();
+        for (c, state) in self.states.iter_mut().enumerate() {
+            let (y_blended, y_rest) = signal.plane_mut(c).split_at_mut(blended);
+            for (i, y) in y_blended.iter_mut().enumerate() {
+                *y = ramp.at(i).tick(state, *y);
+            }
+            for y in y_rest {
+                *y = target.tick(state, *y);
             }
             if !S::is_finite(state) {
                 *state = S::State::default();

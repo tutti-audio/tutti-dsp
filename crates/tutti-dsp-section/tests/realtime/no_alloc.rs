@@ -53,6 +53,28 @@ mod filter {
         assert!(output[..FRAMES].iter().all(|y| y.is_finite()));
     }
 
+    /// A filter processes a buffer in place, over a slice of it, retargeting every few frames,
+    /// without allocating.
+    #[test]
+    fn a_runner_processes_in_place_without_allocating() {
+        let low = SecondOrder::<f32>::lowpass(Hz::new(300.0), Q::BUTTERWORTH, RATE).unwrap();
+        let high = SecondOrder::<f32>::highpass(Hz::new(6_000.0), Q::BUTTERWORTH, RATE).unwrap();
+        let mut filter = Filter::new(ChannelCount::STEREO, low, Samples::new(16));
+        let mut buffer = [0.25f32; 2 * FRAMES];
+        buffer[FRAMES + 3] = f32::NAN;
+        assert_no_alloc(|| {
+            for round in 0..200 {
+                let mut planes = PlanesMut::new(&mut buffer, ChannelCount::STEREO).unwrap();
+                for start in (0..FRAMES).step_by(16) {
+                    filter.retarget(if (round + start) % 2 == 0 { high } else { low });
+                    filter
+                        .process_in_place(&mut planes.slice_mut(start..start + 16))
+                        .unwrap();
+                }
+            }
+        });
+    }
+
     /// The sections of a series and of a parallel run inside a filter without allocating.
     #[test]
     fn composed_sections_run_without_allocating() {

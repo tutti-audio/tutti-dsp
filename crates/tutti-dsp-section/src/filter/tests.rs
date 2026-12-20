@@ -441,3 +441,91 @@ fn a_deeper_floor_rings_longer_and_the_tail_is_the_targets() {
     assert!(fast.samples() < slow.samples());
     assert!(fast_deep.samples() < slow_deep.samples());
 }
+
+fn bits(signal: &[f64]) -> Vec<u64> {
+    signal.iter().map(|x| x.to_bits()).collect()
+}
+
+/// Filtering a buffer in place is `process` over a copy of it, bit for bit: across a retarget
+/// that ramps over the blocks, through a block with a NaN in one channel (the channel resets
+/// after it, the other is untouched) and a block after it.
+#[test]
+fn in_place_is_process_over_a_copy_at_a_ramp_and_after_a_nan() {
+    let stereo = ChannelCount::STEREO;
+    let make = || {
+        let svf = crate::Svf::<f64>::lowpass(Hz::new(300.0), Q::BUTTERWORTH, RATE).unwrap();
+        Filter::new(stereo, crate::SvfCoefficients::from(svf), RAMP)
+    };
+    let (mut copied, mut in_place) = (make(), make());
+    let targets = [300.0, 4_000.0, 4_000.0, 90.0];
+    for (block, &cutoff) in targets.iter().enumerate() {
+        let svf = crate::Svf::<f64>::lowpass(Hz::new(cutoff), Q::new(4.0).unwrap(), RATE).unwrap();
+        let design = crate::SvfCoefficients::from(svf);
+        copied.retarget(design);
+        in_place.retarget(design);
+        let mut x = noise(2 * 40, 11 + block as u64);
+        if block == 2 {
+            x[10] = f64::NAN;
+            x[40 + 20] = f64::INFINITY;
+        }
+        let mut expected = vec![0.0; x.len()];
+        let mut run = Block::new(
+            Planes::new(&x, stereo).unwrap(),
+            PlanesMut::new(&mut expected, stereo).unwrap(),
+        )
+        .unwrap();
+        copied.process(&mut run).unwrap();
+        let mut got = x.clone();
+        in_place
+            .process_in_place(&mut PlanesMut::new(&mut got, stereo).unwrap())
+            .unwrap();
+        assert_eq!(bits(&got), bits(&expected), "block {block}");
+    }
+}
+
+/// A buffer narrowed with `slice_mut` is filtered over that range alone, and a filter retargeted
+/// at the start of every range gives what `process` over `Block::slice_mut` gives.
+#[test]
+fn in_place_over_a_slice_leaves_the_rest_and_matches_process_over_a_block_slice() {
+    let mono = ChannelCount::MONO;
+    let x = noise(64, 5);
+    let (mut a, mut b) = (
+        Filter::new(mono, lowpass(200.0), RAMP),
+        Filter::new(mono, lowpass(200.0), RAMP),
+    );
+    let mut in_place = x.clone();
+    let mut copied = vec![0.0; x.len()];
+    let mut block = Block::new(
+        Planes::new(&x, mono).unwrap(),
+        PlanesMut::new(&mut copied, mono).unwrap(),
+    )
+    .unwrap();
+    let mut planes = PlanesMut::new(&mut in_place, mono).unwrap();
+    for (start, cutoff) in [(8, 500.0), (24, 3_000.0), (40, 100.0)] {
+        a.retarget(lowpass(cutoff));
+        b.retarget(lowpass(cutoff));
+        a.process_in_place(&mut planes.slice_mut(start..start + 16))
+            .unwrap();
+        b.process(&mut block.slice_mut(start..start + 16)).unwrap();
+    }
+    assert_eq!(bits(&in_place[8..56]), bits(&copied[8..56]));
+    assert_eq!(bits(&in_place[..8]), bits(&x[..8]));
+    assert_eq!(bits(&in_place[56..]), bits(&x[56..]));
+}
+
+#[test]
+fn in_place_refuses_a_buffer_of_another_width_and_leaves_it() {
+    let mut filter = Filter::new(ChannelCount::STEREO, lowpass(300.0), RAMP);
+    let x = noise(32, 2);
+    let mut got = x.clone();
+    let result =
+        filter.process_in_place(&mut PlanesMut::new(&mut got, ChannelCount::MONO).unwrap());
+    assert_eq!(
+        result,
+        Err(BlockMismatch::Output {
+            expected: ChannelCount::STEREO,
+            found: ChannelCount::MONO,
+        })
+    );
+    assert_eq!(bits(&got), bits(&x));
+}
