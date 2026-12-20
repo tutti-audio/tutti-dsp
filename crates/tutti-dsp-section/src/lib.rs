@@ -43,6 +43,9 @@
 //! NaN or an infinity has reached. [`Series`] and [`Parallel`] are sections made of sections. A
 //! design that cannot exist (a cutoff at or above Nyquist, a gain that is not finite) is a
 //! [`DesignError`].
+//! The state-variable designs also have a clamped form ([`Svf::lowpass_clamped`] and the others) that
+//! moves a cutoff into [`Svf::cutoff_range`] and a `Q` into [`Svf::MIN_Q`] up to [`Svf::MAX_Q`] and
+//! returns the filter with no error, for a caller that has already limited its controls.
 //!
 //! The crate is `no_std` and uses `alloc` for the per-channel states of a [`Filter`].
 //!

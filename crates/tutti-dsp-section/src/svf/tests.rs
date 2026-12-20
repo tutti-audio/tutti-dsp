@@ -522,3 +522,123 @@ fn a_ramp_of_coefficients_is_the_linear_blend_of_each_coefficient() {
     check::<f32>();
     check::<f64>();
 }
+
+type Design<F> = (
+    fn(Hz, Q, SampleRate) -> Result<Svf<F>, DesignError>,
+    fn(Hz, Q, SampleRate) -> Svf<F>,
+);
+
+fn designs<F: Real>() -> [Design<F>; 6] {
+    [
+        (Svf::lowpass, Svf::lowpass_clamped),
+        (Svf::highpass, Svf::highpass_clamped),
+        (Svf::bandpass, Svf::bandpass_clamped),
+        (
+            Svf::bandpass_constant_skirt_gain,
+            Svf::bandpass_constant_skirt_gain_clamped,
+        ),
+        (Svf::notch, Svf::notch_clamped),
+        (Svf::allpass, Svf::allpass_clamped),
+    ]
+}
+
+const EXTREME_RATES: [f64; 5] = [8_000.0, 44_100.0, 192_000.0, 768_000.0, 3.0];
+
+fn extreme_rates() -> impl Iterator<Item = SampleRate> {
+    EXTREME_RATES
+        .into_iter()
+        .map(|r| SampleRate::new(r).unwrap())
+}
+
+#[test]
+fn a_clamped_design_inside_the_ranges_is_the_fallible_design() {
+    for (design, clamped) in designs::<f64>() {
+        grid(|fc, q, rate| {
+            assert_eq!(clamped(fc, q, rate), design(fc, q, rate).unwrap());
+        });
+    }
+    for (design, clamped) in designs::<f32>() {
+        grid(|fc, q, rate| {
+            assert_eq!(clamped(fc, q, rate), design(fc, q, rate).unwrap());
+        });
+    }
+}
+
+#[test]
+fn a_clamped_design_outside_the_ranges_is_the_design_at_the_nearest_edge() {
+    for (design, clamped) in designs::<f64>() {
+        for rate in extreme_rates() {
+            let band = Svf::<f64>::cutoff_range(rate);
+            let (low, high) = (*band.start(), *band.end());
+            let (min_q, max_q) = (Svf::<f64>::MIN_Q, Svf::<f64>::MAX_Q);
+            let cases = [
+                (Hz::new(0.0), q(1.0), low, q(1.0)),
+                (Hz::new(-50.0), q(1.0), low, q(1.0)),
+                (Hz::new(f64::NEG_INFINITY), q(1.0), low, q(1.0)),
+                (Hz::new(f64::NAN), q(1.0), low, q(1.0)),
+                (Hz::new(rate.get()), q(1.0), high, q(1.0)),
+                (Hz::new(f64::INFINITY), q(1.0), high, q(1.0)),
+                (high, Q::MIN, high, min_q),
+                (low, Q::new(1e-3).unwrap(), low, min_q),
+                (low, Q::MAX, low, max_q),
+                (low, Q::new(1e6).unwrap(), low, max_q),
+            ];
+            for (cutoff, resonance, edge, edge_q) in cases {
+                assert_eq!(
+                    clamped(cutoff, resonance, rate),
+                    design(edge, edge_q, rate).unwrap(),
+                    "cutoff {cutoff:?}, q {resonance:?}, rate {rate:?}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_clamped_design_at_every_corner_is_stable_and_finite_in_both_floats() {
+    fn corners<F: Real>() {
+        for (_, clamped) in designs::<F>() {
+            for rate in extreme_rates() {
+                let band = Svf::<F>::cutoff_range(rate);
+                for cutoff in [*band.start(), *band.end(), Hz::new(f64::NAN)] {
+                    for resonance in [Svf::<F>::MIN_Q, Q::BUTTERWORTH, Svf::<F>::MAX_Q] {
+                        let svf = clamped(cutoff, resonance, rate);
+                        assert!(
+                            svf.spectral_radius() < 1.0,
+                            "radius {} at {cutoff:?}, {resonance:?}, {rate:?}",
+                            svf.spectral_radius()
+                        );
+                        let set = SvfCoefficients::from(svf);
+                        let mut state = SvfState::default();
+                        for x in noise(7, 512) {
+                            let y = set.tick(&mut state, F::from_design(f64::from(x)));
+                            assert!(y.is_finite(), "{cutoff:?}, {resonance:?}, {rate:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    corners::<f32>();
+    corners::<f64>();
+}
+
+#[test]
+fn the_cutoff_range_lies_inside_what_the_fallible_designs_accept() {
+    for rate in extreme_rates() {
+        let band = Svf::<f64>::cutoff_range(rate);
+        assert!(band.start() <= band.end());
+        for edge in [*band.start(), *band.end()] {
+            assert!(Svf::<f64>::lowpass(edge, Q::BUTTERWORTH, rate).is_ok());
+        }
+    }
+    let rate = SampleRate::HZ_48000;
+    assert_eq!(
+        *Svf::<f64>::cutoff_range(rate).start(),
+        Svf::<f64>::MIN_CUTOFF
+    );
+    assert_eq!(
+        Svf::<f64>::cutoff_range(rate).end().get(),
+        Svf::<f64>::MAX_CUTOFF_OF_RATE * 48_000.0
+    );
+}

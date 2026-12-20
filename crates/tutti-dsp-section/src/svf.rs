@@ -214,6 +214,33 @@ fn modulus(z: Complex64) -> f64 {
 }
 
 impl<F: Real> Svf<F> {
+    /// The lowest cutoff the clamped designs reach: 1 Hz, below the 20 Hz of hearing and low enough
+    /// that a sub-audio filter (a DC blocker, a rumble filter) stays inside. An engineering choice:
+    /// the trapezoidal form keeps its precision there (`g = tan(pi / rate)` is about 1.6e-5 at 192
+    /// kHz, far above the `f32` step of the coefficients it forms).
+    pub const MIN_CUTOFF: Hz = Hz::new(1.0);
+
+    /// The highest cutoff the clamped designs reach, as a fraction of the sample rate: 0.499, just
+    /// under Nyquist (0.5), where `g = tan(pi f / rate)` is about 318 and every response is still
+    /// finite. An engineering choice.
+    pub const MAX_CUTOFF_OF_RATE: f64 = 0.499;
+
+    /// The lowest `Q` the clamped designs reach: 0.01, a damping `k = 1 / Q` of 100, a response
+    /// flat past anything a section is asked for. An engineering choice: below it `k` grows
+    /// without bound and leaves `f32`.
+    pub const MIN_Q: Q = match Q::new(0.01) {
+        Some(q) => q,
+        None => unreachable!(),
+    };
+
+    /// The highest `Q` the clamped designs reach: 1000, a damping of 0.001, whose poles stay inside
+    /// the unit circle in `f32` over the whole cutoff band (a test measures the radius at the
+    /// corners). An engineering choice.
+    pub const MAX_Q: Q = match Q::new(1000.0) {
+        Some(q) => q,
+        None => unreachable!(),
+    };
+
     fn new(solved: Solved) -> Self {
         let [m0, m1, m2] = solved.mix;
         Self {
@@ -321,6 +348,121 @@ impl<F: Real> Svf<F> {
         let g = prewarp(cutoff, rate)?;
         let k = 1.0 / q.get();
         Ok(Self::new(Solved { g, k, mix: mix(k) }))
+    }
+
+    /// The cutoffs the clamped designs ([`lowpass_clamped`](Self::lowpass_clamped) and the others)
+    /// reach at `rate`: from [`MIN_CUTOFF`](Self::MIN_CUTOFF) up to
+    /// [`MAX_CUTOFF_OF_RATE`](Self::MAX_CUTOFF_OF_RATE) of the rate, or from that upper edge alone
+    /// where the rate is so low that 1 Hz is above it. Every cutoff in the band is above 0 Hz and
+    /// below the Nyquist frequency, so the fallible designs accept it too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::Svf;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let band = Svf::<f32>::cutoff_range(SampleRate::HZ_48000);
+    /// assert_eq!(*band.start(), Hz::new(1.0));
+    /// assert_eq!(*band.end(), Hz::new(0.499 * 48_000.0));
+    /// ```
+    #[must_use]
+    pub fn cutoff_range(rate: SampleRate) -> core::ops::RangeInclusive<Hz> {
+        let upper = Self::MAX_CUTOFF_OF_RATE * rate.get();
+        Hz::new(<f64 as Real>::min(Self::MIN_CUTOFF.get(), upper))..=Hz::new(upper)
+    }
+
+    /// `cutoff` moved into [`cutoff_range`](Self::cutoff_range) (NaN gives the lower edge) and the
+    /// prewarped gain of it.
+    fn clamped_gain(cutoff: Hz, rate: SampleRate) -> f64 {
+        let band = Self::cutoff_range(rate);
+        let (low, high) = (band.start().get(), band.end().get());
+        let cutoff = if cutoff.get().is_nan() {
+            low
+        } else {
+            <f64 as Real>::min(<f64 as Real>::max(cutoff.get(), low), high)
+        };
+        <f64 as Real>::tan(core::f64::consts::PI * cutoff / rate.get())
+    }
+
+    /// `q` moved into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q), and the damping `1 / Q`
+    /// of it.
+    fn clamped_damping(q: Q) -> f64 {
+        1.0 / <f64 as Real>::min(
+            <f64 as Real>::max(q.get(), Self::MIN_Q.get()),
+            Self::MAX_Q.get(),
+        )
+    }
+
+    /// The prototype tuned at the clamped `cutoff` with the clamped `q` and `mix`.
+    fn tuned_clamped(
+        cutoff: Hz,
+        q: Q,
+        rate: SampleRate,
+        mix: impl FnOnce(f64) -> [f64; 3],
+    ) -> Self {
+        let k = Self::clamped_damping(q);
+        Self::new(Solved {
+            g: Self::clamped_gain(cutoff, rate),
+            k,
+            mix: mix(k),
+        })
+    }
+
+    /// As [`lowpass`](Self::lowpass) with `cutoff` moved into [`cutoff_range`](Self::cutoff_range)
+    /// and `q` into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q), so no value is refused. A
+    /// cutoff that is NaN reads as the lower edge of the band. Inside the ranges it is the filter
+    /// `lowpass` designs, bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_section::Svf;
+    /// use tutti_units::{Hz, Q, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// // A cutoff above Nyquist reads as the top of the band.
+    /// let top = *Svf::<f64>::cutoff_range(rate).end();
+    /// assert_eq!(
+    ///     Svf::<f64>::lowpass_clamped(Hz::new(1e9), Q::BUTTERWORTH, rate),
+    ///     Svf::<f64>::lowpass(top, Q::BUTTERWORTH, rate).unwrap(),
+    /// );
+    /// assert!(Svf::<f64>::lowpass(Hz::new(1e9), Q::BUTTERWORTH, rate).is_err());
+    /// ```
+    #[must_use]
+    pub fn lowpass_clamped(cutoff: Hz, q: Q, rate: SampleRate) -> Self {
+        Self::tuned_clamped(cutoff, q, rate, |_| [0.0, 0.0, 1.0])
+    }
+
+    /// As [`highpass`](Self::highpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
+    #[must_use]
+    pub fn highpass_clamped(cutoff: Hz, q: Q, rate: SampleRate) -> Self {
+        Self::tuned_clamped(cutoff, q, rate, |k| [1.0, -k, -1.0])
+    }
+
+    /// As [`bandpass`](Self::bandpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
+    #[must_use]
+    pub fn bandpass_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
+        Self::tuned_clamped(centre, q, rate, |k| [0.0, k, 0.0])
+    }
+
+    /// As [`bandpass_constant_skirt_gain`](Self::bandpass_constant_skirt_gain), clamped as
+    /// [`lowpass_clamped`](Self::lowpass_clamped).
+    #[must_use]
+    pub fn bandpass_constant_skirt_gain_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
+        Self::tuned_clamped(centre, q, rate, |_| [0.0, 1.0, 0.0])
+    }
+
+    /// As [`notch`](Self::notch), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
+    #[must_use]
+    pub fn notch_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
+        Self::tuned_clamped(centre, q, rate, |k| [1.0, -k, 0.0])
+    }
+
+    /// As [`allpass`](Self::allpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
+    #[must_use]
+    pub fn allpass_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
+        Self::tuned_clamped(centre, q, rate, |k| [1.0, -2.0 * k, 0.0])
     }
 
     /// The lowpass `1 / (s^2 + k s + 1)`, `k = 1 / Q`: the low-pass state. Its gain is 1 at DC,
