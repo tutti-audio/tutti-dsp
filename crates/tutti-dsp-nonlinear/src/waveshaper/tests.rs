@@ -232,6 +232,81 @@ fn the_drive_floors_hold_on_the_signal_and_the_ramp() {
     assert_eq!(out[n + 9], 1.0);
 }
 
+/// **The drive's range is `MIN_DRIVE..=MAX_DRIVE`.** Every curve at the bound, and at drives far
+/// past it (a finite `f64` that is infinite in `f32`) on the ramp, on the signal and through
+/// `Curve::apply`, gives a finite output for the samples 0, tiny and large; the bound is the
+/// largest where the `f32` products stay finite (the atan curve's `drive * pi / 2` at a quarter
+/// of `f32::MAX`), and the constructors read a NaN as unity and an infinity as the bound.
+#[test]
+fn the_drive_range_keeps_every_curve_finite_in_f32() {
+    let (min, max) = (WaveshaperControls::MIN_DRIVE, WaveshaperControls::MAX_DRIVE);
+    assert_eq!(min.get(), 0.0);
+    assert_eq!(max.get(), f64::from(f32::MAX) / 4.0);
+    // Past the bound the atan curve's product overflows `f32` at a sample of 0: the bound is
+    // the largest that holds.
+    assert!(f64::from(f32::MAX) < max.get() * 4.0 * core::f64::consts::FRAC_PI_2);
+    assert!((max.get() * core::f64::consts::FRAC_PI_2) < f64::from(f32::MAX));
+    let input = vec![0.0f32, 1e-30, 1e-3, -0.5, 1.0, -3.0e10];
+    for curve in CURVES {
+        for drive in [max.get(), 1e39, 1e300, f64::MAX, -1e300] {
+            let mut ramped = at_rest(curve, 1.0);
+            ramped
+                .retarget(&WaveshaperControls {
+                    drive: Drive::new(drive),
+                })
+                .unwrap();
+            let out = run(&mut ramped, None, std::slice::from_ref(&input));
+            assert!(
+                out[0].iter().all(|y| y.is_finite()),
+                "{curve:?} at {drive:e}: {:?}",
+                out[0]
+            );
+            let mut still = at_rest(curve, drive);
+            let out = run(&mut still, None, std::slice::from_ref(&input));
+            assert!(out[0].iter().all(|y| y.is_finite()), "{curve:?} {drive:e}");
+            for &x in &input {
+                assert!(curve.apply(x, Drive::new(drive)).is_finite());
+            }
+        }
+    }
+    let clamped = |d: f64| WaveshaperControls::clamped(Drive::new(d)).drive.get();
+    assert_eq!(clamped(2.5), 2.5);
+    assert_eq!(clamped(-2.0), 0.0);
+    assert_eq!(clamped(f64::NEG_INFINITY), 0.0);
+    assert_eq!(clamped(1e300), max.get());
+    assert_eq!(clamped(f64::INFINITY), max.get());
+    assert_eq!(clamped(f64::NAN), 1.0);
+    // `retarget_clamped` takes what `retarget` takes the same way, and reads the rest.
+    let mut a = at_rest(Curve::Atan, 1.0);
+    let mut b = at_rest(Curve::Atan, 1.0);
+    a.retarget(&WaveshaperControls {
+        drive: Drive::new(7.0),
+    })
+    .unwrap();
+    b.retarget_clamped(&WaveshaperControls {
+        drive: Drive::new(7.0),
+    });
+    assert_eq!(
+        run(&mut a, None, std::slice::from_ref(&input)),
+        run(&mut b, None, std::slice::from_ref(&input))
+    );
+    assert!(
+        a.retarget(&WaveshaperControls {
+            drive: Drive::new(f64::NAN)
+        })
+        .is_err()
+    );
+    b.retarget_clamped(&WaveshaperControls {
+        drive: Drive::new(f64::NAN),
+    });
+    b.jump_to_target();
+    let mut unity = at_rest(Curve::Atan, 1.0);
+    assert_eq!(
+        run(&mut b, None, std::slice::from_ref(&input)),
+        run(&mut unity, None, std::slice::from_ref(&input))
+    );
+}
+
 // Antiderivative antialiasing.
 
 /// The antialiasing orders `curve` has, first order up: the second is the elementary second

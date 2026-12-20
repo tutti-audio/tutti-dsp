@@ -17,17 +17,41 @@ const CHUNK: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WaveshaperControls {
-    /// Input gain into the curve, or the levels per unit of a staircase; the waveshaper floors it
-    /// as [`Curve::apply`](crate::Curve::apply) does. A finite value of any size is taken (a drive
-    /// under 0 reads as 0); one that is not finite is refused by [`Waveshaper::retarget`].
+    /// Input gain into the curve, or the levels per unit of a staircase; read from
+    /// [`MIN_DRIVE`](WaveshaperControls::MIN_DRIVE) to
+    /// [`MAX_DRIVE`](WaveshaperControls::MAX_DRIVE) (and a staircase's from 1), as
+    /// [`Curve::apply`](crate::Curve::apply) does: a finite value outside it is read as the
+    /// nearest bound. A value that is not finite is refused by [`Waveshaper::retarget`];
+    /// [`retarget_clamped`](Waveshaper::retarget_clamped) reads a NaN as unity and an infinity as
+    /// the bound on its side, and [`WaveshaperControls::clamped`] limits a drive to the range.
     pub drive: Drive,
 }
 
 impl WaveshaperControls {
+    /// The lowest drive: 0, which shapes everything to the curve's value at 0.
+    pub const MIN_DRIVE: Drive = Drive::new(0.0);
+    /// The highest drive: a quarter of the largest `f32`, about `8.5e37`. The atan curve scales
+    /// the drive by `pi / 2` and a drive past the bound makes that product infinite in `f32`, so
+    /// a sample of 0 would read NaN: the bound is where the curve's products stop being finite.
+    pub const MAX_DRIVE: Drive = Drive::new(f32::MAX as f64 / 4.0);
     /// The drive a new waveshaper starts at: unity.
     pub const DEFAULT: Self = Self {
         drive: Drive::UNITY,
     };
+
+    /// Controls of `drive` limited to `MIN_DRIVE..=MAX_DRIVE`, and unity for a NaN: use it for a
+    /// drive that arrives every frame, where there is nobody to return an error to. An infinity
+    /// is the bound on its side.
+    #[must_use]
+    pub fn clamped(drive: Drive) -> Self {
+        let raw = drive.get();
+        if raw.is_nan() {
+            return Self::DEFAULT;
+        }
+        Self {
+            drive: Drive::new(raw.clamp(Self::MIN_DRIVE.get(), Self::MAX_DRIVE.get())),
+        }
+    }
 }
 
 impl Default for WaveshaperControls {
@@ -126,13 +150,29 @@ impl<F: Float> Waveshaper<F> {
     /// # Errors
     ///
     /// [`NonFiniteControl`] for a drive that is NaN or infinite; nothing changes then. A finite
-    /// drive is taken as it is: [`Curve::apply`](crate::Curve::apply) floors a drive under 0 at 0
-    /// itself.
+    /// drive is taken: one under [`MIN_DRIVE`](WaveshaperControls::MIN_DRIVE) is read as
+    /// `MIN_DRIVE` but the ramp still runs its line toward it, and one of magnitude past
+    /// [`MAX_DRIVE`](WaveshaperControls::MAX_DRIVE) is limited to that magnitude, so the ramp stays
+    /// finite in `f32`.
     pub fn retarget(&mut self, controls: &WaveshaperControls) -> Result<(), NonFiniteControl> {
         NonFiniteControl::check("drive", controls.drive.get())?;
-        self.drive
-            .retarget_by(F::from_unit(controls.drive), Steps::Fixed(self.steps));
+        self.retarget_clamped(controls);
         Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with a drive that is not finite read as unity for a NaN
+    /// and as the bound on its side for an infinity, so no controls are refused. A drive that
+    /// [`retarget`](Self::retarget) accepts takes effect as it does there. Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &WaveshaperControls) {
+        let max = WaveshaperControls::MAX_DRIVE.get();
+        let raw = controls.drive.get();
+        let drive = if raw.is_nan() {
+            WaveshaperControls::DEFAULT.drive
+        } else {
+            Drive::new(raw.clamp(-max, max))
+        };
+        self.drive
+            .retarget_by(F::from_unit(drive), Steps::Fixed(self.steps));
     }
 
     /// Sets the drive to its target at once, without ramping. Call it after the first

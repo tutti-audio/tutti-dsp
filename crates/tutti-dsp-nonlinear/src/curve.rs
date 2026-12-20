@@ -1,5 +1,7 @@
 use tutti_units::{Drive, Real};
 
+use crate::WaveshaperControls;
+
 mod adaa;
 
 pub(crate) use adaa::{Guard, History, each_frame};
@@ -69,7 +71,9 @@ pub enum Curve {
 impl Curve {
     /// Shapes one sample: `x` through this curve at `drive`, in the float `F`.
     ///
-    /// Gives a finite result for every finite `x` and any drive.
+    /// Gives a finite result for every finite `x` and any drive: a drive is read from
+    /// [`MIN_DRIVE`](crate::WaveshaperControls::MIN_DRIVE) to
+    /// [`MAX_DRIVE`](crate::WaveshaperControls::MAX_DRIVE), a NaN as the lower bound.
     #[inline]
     #[must_use]
     pub fn apply<F: Real>(self, x: F, drive: Drive) -> F {
@@ -79,7 +83,9 @@ impl Curve {
     /// The hardness the curve runs at for `drive`, floored the way the curve needs.
     #[inline(always)]
     pub(crate) fn hardness<F: Real>(self, drive: F) -> F {
-        let drive = drive.max(F::ZERO);
+        let drive = drive
+            .max(F::from_unit(WaveshaperControls::MIN_DRIVE))
+            .min(F::from_unit(WaveshaperControls::MAX_DRIVE));
         match self {
             Self::Crush | Self::SoftCrush => drive.max(F::ONE),
             _ => drive,
