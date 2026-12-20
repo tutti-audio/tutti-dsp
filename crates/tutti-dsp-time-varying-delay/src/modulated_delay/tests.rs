@@ -135,6 +135,27 @@ fn any_cut_of_the_blocks_renders_the_same_bits() {
     }
 }
 
+/// A vibrato of zero swing, and one of zero rate, is a plain delay of the centre: the input comes
+/// out 48 frames late (1 ms at 48 kHz), bit for bit, and the pitch does not bend.
+#[test]
+fn a_vibrato_of_zero_swing_or_rate_is_a_plain_delay() {
+    let x = noise(2_000, 7);
+    for (swing, hz) in [(0.0, 5.0), (50.0, 0.0), (0.0, 0.0)] {
+        for s in [
+            Sweep::vibrato(Seconds::new(0.001), Cents::new(swing), Hz::new(hz)).unwrap(),
+            Sweep::vibrato_clamped(Seconds::new(0.001), Cents::new(swing), Hz::new(hz)),
+        ] {
+            let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+            let y = run(&mut delay, &x, 256);
+            assert!(
+                y[..48].iter().all(|&v| v == 0.0),
+                "{swing} cents at {hz} Hz"
+            );
+            assert_eq!(&y[48..], &x[..x.len() - 48], "{swing} cents at {hz} Hz");
+        }
+    }
+}
+
 /// The instantaneous pitch of a vibrato is `1 - d(delay)/dt` times the input's (the Doppler
 /// relation), for a sine delay. The pitch is read off the output of a tone by the one-coefficient
 /// estimator of a sinusoid, `cos w = sum y[n] (y[n-1] + y[n+1]) / (2 sum y[n]^2)` over a window of

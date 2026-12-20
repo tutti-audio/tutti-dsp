@@ -4,11 +4,11 @@ use tutti_units::{Cents, Feedback, Hz, Seconds};
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum VibratoError {
-    /// The rate is not finite and above zero.
-    #[error("the vibrato rate {0:?} is not finite and above zero")]
+    /// The rate is not finite, or is below zero.
+    #[error("the vibrato rate {0:?} is not finite and at least zero")]
     Rate(Hz),
-    /// The pitch swing is not finite and above zero.
-    #[error("the vibrato swing {0:?} is not finite and above zero")]
+    /// The pitch swing is not finite, or is below zero.
+    #[error("the vibrato swing {0:?} is not finite and at least zero")]
     Swing(Cents),
 }
 
@@ -137,14 +137,20 @@ impl Sweep {
     /// line when it is read, and a depth past the centre flattens the bottom of the delay, which is a
     /// distorted pitch at its peak.
     ///
+    /// A swing of zero or a rate of zero is a vibrato that does not bend the pitch: its depth is
+    /// zero and the sweep is a plain delay at `centre`. A swing so large, or a rate so small, that
+    /// the depth is past the float's range has the largest depth, which the line clamps.
+    ///
     /// # Errors
     ///
-    /// [`VibratoError::Rate`] for a `rate` that is not finite and above zero, and
-    /// [`VibratoError::Swing`] for a `swing` that is not finite and above zero.
+    /// [`VibratoError::Rate`] for a `rate` that is not finite or is below zero, and
+    /// [`VibratoError::Swing`] for a `swing` that is not finite or is below zero.
+    /// [`vibrato_clamped`](Self::vibrato_clamped) takes those values instead of refusing them.
     ///
     /// # Examples
     ///
-    /// The depth is `(2^(swing / 1200) - 1) / (2 pi rate)` seconds:
+    /// The depth is `(2^(swing / 1200) - 1) / (2 pi rate)` seconds, and none for a zero swing or
+    /// rate:
     ///
     /// ```
     /// use tutti_dsp_time_varying_delay::{Sweep, VibratoError};
@@ -153,26 +159,67 @@ impl Sweep {
     /// let sweep = Sweep::vibrato(Seconds::new(0.002), Cents::new(50.0), Hz::new(5.0)).unwrap();
     /// let depth = (2f64.powf(50.0 / 1200.0) - 1.0) / (core::f64::consts::TAU * 5.0);
     /// assert!((sweep.depth.get() - depth).abs() < 1e-15);
+    /// let still = Sweep::vibrato(Seconds::new(0.002), Cents::new(50.0), Hz::ZERO).unwrap();
+    /// assert_eq!(still.depth, Seconds::ZERO);
     /// assert_eq!(
-    ///     Sweep::vibrato(Seconds::new(0.002), Cents::new(50.0), Hz::ZERO),
-    ///     Err(VibratoError::Rate(Hz::ZERO))
+    ///     Sweep::vibrato(Seconds::new(0.002), Cents::new(50.0), Hz::new(-1.0)),
+    ///     Err(VibratoError::Rate(Hz::new(-1.0)))
     /// );
     /// ```
     pub fn vibrato(centre: Seconds, swing: Cents, rate: Hz) -> Result<Self, VibratoError> {
         let (r, s) = (rate.get(), swing.get());
-        if !(r.is_finite() && r > 0.0) {
+        if !(r.is_finite() && r >= 0.0) {
             return Err(VibratoError::Rate(rate));
         }
-        if !(s.is_finite() && s > 0.0) {
+        if !(s.is_finite() && s >= 0.0) {
             return Err(VibratoError::Swing(swing));
         }
+        Ok(Self::pitch_swing(centre, swing, rate))
+    }
+
+    /// As [`vibrato`](Self::vibrato) for every `swing` and `rate`, so none is refused: a swing
+    /// that is NaN or below zero reads as zero, a rate that is NaN or below zero reads as zero
+    /// (a plain delay), an infinite swing as the largest depth and an infinite rate as
+    /// `f64::MAX` hertz (a depth of nothing). A pair that [`vibrato`](Self::vibrato) accepts
+    /// gives the same sweep.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_time_varying_delay::Sweep;
+    /// use tutti_units::{Cents, Hz, Seconds};
+    ///
+    /// let centre = Seconds::new(0.002);
+    /// let swing = Cents::new(50.0);
+    /// let sweep = Sweep::vibrato_clamped(centre, swing, Hz::new(5.0));
+    /// assert_eq!(Ok(sweep), Sweep::vibrato(centre, swing, Hz::new(5.0)));
+    /// assert_eq!(Sweep::vibrato_clamped(centre, swing, Hz::new(f64::NAN)).depth, Seconds::ZERO);
+    /// assert_eq!(Sweep::vibrato_clamped(centre, Cents::new(-3.0), Hz::new(5.0)).depth, Seconds::ZERO);
+    /// ```
+    #[must_use]
+    pub fn vibrato_clamped(centre: Seconds, swing: Cents, rate: Hz) -> Self {
+        let (r, s) = (rate.get(), swing.get());
+        let rate = Hz::new(if r > 0.0 { r.min(f64::MAX) } else { 0.0 });
+        let swing = Cents::new(if s > 0.0 { s } else { 0.0 });
+        Self::pitch_swing(centre, swing, rate)
+    }
+
+    /// The vibrato of a `swing` at least zero and a `rate` at least zero, neither a NaN.
+    fn pitch_swing(centre: Seconds, swing: Cents, rate: Hz) -> Self {
+        let r = rate.get();
         let rise = swing.to_pitch_ratio() - 1.0;
-        Ok(Self {
+        let depth = if r > 0.0 {
+            // A rise or a rate that takes the quotient past the float's range reads as its end.
+            (rise / (core::f64::consts::TAU * r)).min(f64::MAX)
+        } else {
+            0.0
+        };
+        Self {
             centre,
-            depth: Seconds::new(rise / (core::f64::consts::TAU * r)),
+            depth: Seconds::new(depth),
             rate,
             feedback: Feedback::NEUTRAL,
-        })
+        }
     }
 }
 

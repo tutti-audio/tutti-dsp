@@ -18,12 +18,22 @@ fn a_vibrato_depth_is_the_closed_form_of_its_swing() {
     }
 }
 
+/// A vibrato of zero swing or zero rate is a plain delay (no depth), valid and the same under the
+/// clamped form; a rate or a swing below zero or not finite is refused by name by the checked
+/// form.
 #[test]
-fn a_vibrato_needs_a_rate_and_a_swing_above_zero() {
-    let at =
-        |cents: f64, hz: f64| Sweep::vibrato(Seconds::new(0.01), Cents::new(cents), Hz::new(hz));
+fn a_vibrato_of_zero_swing_or_rate_is_a_plain_delay_and_the_rest_is_refused() {
+    let centre = Seconds::new(0.01);
+    let at = |cents: f64, hz: f64| Sweep::vibrato(centre, Cents::new(cents), Hz::new(hz));
     assert!(at(50.0, 5.0).is_ok());
-    for hz in [0.0, -1.0, f64::INFINITY] {
+    for (cents, hz) in [(0.0, 5.0), (50.0, 0.0), (0.0, 0.0)] {
+        let sweep = at(cents, hz).unwrap();
+        assert_eq!(sweep.depth, Seconds::ZERO, "{cents} cents at {hz} Hz");
+        assert_eq!(sweep.centre, centre);
+        assert_eq!(sweep.rate, Hz::new(hz));
+        assert_eq!(sweep.feedback, Feedback::NEUTRAL);
+    }
+    for hz in [-1.0, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
             at(50.0, hz),
             Err(VibratoError::Rate(Hz::new(hz))),
@@ -32,7 +42,7 @@ fn a_vibrato_needs_a_rate_and_a_swing_above_zero() {
     }
     // A NaN is not equal to itself: the variant says what was refused.
     assert!(matches!(at(50.0, f64::NAN), Err(VibratoError::Rate(r)) if r.get().is_nan()));
-    for cents in [0.0, -10.0, f64::INFINITY] {
+    for cents in [-10.0, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
             at(cents, 5.0),
             Err(VibratoError::Swing(Cents::new(cents))),
@@ -41,7 +51,57 @@ fn a_vibrato_needs_a_rate_and_a_swing_above_zero() {
     }
     assert!(matches!(at(f64::NAN, 5.0), Err(VibratoError::Swing(s)) if s.get().is_nan()));
     // The rate is the first refusal when both are wrong.
-    assert!(matches!(at(0.0, 0.0), Err(VibratoError::Rate(_))));
+    assert!(matches!(at(-1.0, -1.0), Err(VibratoError::Rate(_))));
+}
+
+/// The clamped vibrato takes every swing and rate, gives the checked form's sweep where that is
+/// taken, and a depth that is finite whatever the pair.
+#[test]
+fn the_clamped_vibrato_takes_every_swing_and_rate() {
+    let centre = Seconds::new(0.01);
+    let clamped =
+        |cents: f64, hz: f64| Sweep::vibrato_clamped(centre, Cents::new(cents), Hz::new(hz));
+    for (cents, hz) in [
+        (10.0, 0.5),
+        (50.0, 5.0),
+        (0.0, 5.0),
+        (50.0, 0.0),
+        (1.0e6, 1.0e-300),
+    ] {
+        assert_eq!(
+            Ok(clamped(cents, hz)),
+            Sweep::vibrato(centre, Cents::new(cents), Hz::new(hz)),
+            "{cents} cents at {hz} Hz"
+        );
+    }
+    for (cents, hz) in [
+        (f64::NAN, 5.0),
+        (-3.0, 5.0),
+        (f64::NEG_INFINITY, 5.0),
+        (50.0, f64::NAN),
+        (50.0, -5.0),
+        (50.0, f64::NEG_INFINITY),
+    ] {
+        let sweep = clamped(cents, hz);
+        assert_eq!(sweep.depth, Seconds::ZERO, "{cents} cents at {hz} Hz");
+        assert!(sweep.rate.get() >= 0.0);
+    }
+    for (cents, hz) in [
+        (f64::INFINITY, 5.0),
+        (1.0e9, 5.0),
+        (50.0, f64::INFINITY),
+        (50.0, 1.0e-320),
+        (f64::MAX, 1.0e-320),
+    ] {
+        let sweep = clamped(cents, hz);
+        assert!(
+            sweep.depth.get().is_finite() && sweep.rate.get().is_finite(),
+            "{cents} cents at {hz} Hz: {sweep:?}"
+        );
+    }
+    assert_eq!(clamped(f64::INFINITY, 5.0).depth.get(), f64::MAX);
+    assert_eq!(clamped(50.0, 1.0e-320).depth.get(), f64::MAX);
+    assert!(clamped(50.0, f64::INFINITY).depth.get() < 1e-300);
 }
 
 #[test]
