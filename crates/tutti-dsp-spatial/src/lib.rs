@@ -49,9 +49,10 @@
 //! A NaN or an infinity in the input of the memoryless processors (pan, mid/side, polarity, the
 //! decoders) is the frame it is in the output and nothing more. If one enters the state of
 //! [`Distance`], its line is cleared at the end of that block. A direction, a rotation or a width
-//! that is NaN or infinite never enters a glide: it is refused with a named error where it is given
-//! ([`NonFiniteAngle`], [`UncoveredDirection`]) or by the range of its type. The glides are not
-//! reset; a finite target given after a refusal is reached from where the glide was.
+//! that is NaN or infinite never enters a glide: a retarget of a direction, a rotation or a gain
+//! reads it as the front (an angle of 0), and the constructors that start from one refuse it with a
+//! named error ([`NonFiniteAngle`]) or by the range of its type. A direction that no pair or triplet
+//! of a layout or measurement set contains is the nearest speaker or measurement by angle.
 //!
 //! The processors are real-time safe unless their documentation says otherwise: no allocation, no
 //! lock and no wait, in work bounded by a size fixed when they were built. A float processor does not
@@ -101,7 +102,7 @@
 //!
 //! let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
 //! let stereo = SpeakerLayout::new(&[at(30.0), at(-30.0)]).unwrap();
-//! let gains = stereo.gains(at(10.0)).unwrap();
+//! let gains = stereo.gains(at(10.0));
 //! assert!(gains.as_slice()[0] > gains.as_slice()[1]); // nearer the left speaker
 //! ```
 #![forbid(unsafe_code)]
@@ -128,13 +129,13 @@ mod stereo;
 pub use ambisonic::{
     AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicMirror, AmbisonicRotator,
     AmbisonicZoom, Dominance, Harmonics, HarmonicsError, MirrorAxis, NearFieldCompensator,
-    NearFieldFilter, NearFieldRadius, NonFiniteAngle, OrderMismatch, Rotation, ZoomError,
+    NearFieldFilter, NearFieldRadius, NonFiniteAngle, Rotation, ZoomError,
 };
 #[cfg(feature = "fft")]
 pub use crosstalk::{CrosstalkDesign, CrosstalkError, CrosstalkFilters, Regularisation};
 pub use crosstalk::{ShadowCanceller, ShadowDelayError, ShadowGain, ShadowSetting};
 pub use dbap::{DbapError, DbapLayout, Position, Rolloff};
-pub use direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
+pub use direction_set::{DirectionSet, DirectionSetError};
 pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};
 pub use fold::{Fold, FoldEnd, FoldError, FoldLevels, Route};
 #[cfg(feature = "fft")]

@@ -3,6 +3,8 @@ use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
 use tutti_dsp_fixtures::render;
+use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Db;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const C: f64 = 343.0;
@@ -254,7 +256,7 @@ fn the_tail_covers_the_ring_out() {
             let mut distance = Distance::<f32>::new(ChannelCount::MONO, RATE, &design).unwrap();
             distance.retarget(metres(r));
             distance.jump_to_target();
-            let Tail::Finite(tail) = distance.tail() else {
+            let Tail::Finite(tail) = distance.tail(TAIL_FLOOR) else {
                 panic!("a finite tail")
             };
             let frames = input.len() + tail.get() + 2000;
@@ -278,12 +280,118 @@ fn the_tail_covers_the_ring_out() {
     }
 }
 
+/// The tail to a floor covers the ring-out down to that floor: at -120 dB, as the nodes ask, as at -60,
+/// and a lower floor never gives a shorter tail.
+#[test]
+fn the_tail_covers_the_ring_out_to_the_floor_asked() {
+    let design = DistanceDesign {
+        air_cutoff: Some(Hz::new(3000.0)),
+        ..DistanceDesign::new(metres(100.0))
+    };
+    for floor in [Db::new(-40.0), TAIL_FLOOR, Db::new(-120.0)] {
+        for (what, input) in tail_stimuli(500) {
+            for r in [0.5, 40.0] {
+                let mut distance = Distance::<f32>::new(ChannelCount::MONO, RATE, &design).unwrap();
+                distance.retarget(metres(r));
+                distance.jump_to_target();
+                let Tail::Finite(tail) = distance.tail(floor) else {
+                    panic!("a finite tail")
+                };
+                let mut padded = input.clone();
+                padded.resize(input.len() + tail.get() + 2000, 0.0);
+                let out = render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    &padded,
+                    256,
+                    |_, b| distance.process(b).unwrap(),
+                );
+                assert_tail_covers(
+                    &format!("{what} at {r} m, {} dB", floor.get()),
+                    input.len(),
+                    tail.get(),
+                    floor,
+                    &[&out],
+                );
+            }
+        }
+    }
+    let distance = at_rest(&design, 10.0);
+    let tail = |floor| distance.tail(floor).samples().unwrap().get();
+    assert!(tail(Db::new(-120.0)) > tail(TAIL_FLOOR));
+    assert!(tail(TAIL_FLOOR) > tail(Db::new(-40.0)));
+    // Without air the tail is the delay and the read, exact in frames, whatever the floor.
+    let dry = at_rest(&DistanceDesign::new(metres(100.0)), whole(480));
+    for floor in [Db::new(-40.0), Db::new(-120.0)] {
+        assert_eq!(dry.tail(floor), Tail::Finite(Samples::new(480 + SPREAD)));
+    }
+}
+
+/// The distance has arrived at rest, after a jump and after a retarget to the target it has; a move
+/// takes the longer of the glide and the frames the slew allows, and the distance has arrived on
+/// the frame the move ends, not before and not after, whatever the cut of the stream.
+#[test]
+fn the_distance_says_when_it_has_arrived() {
+    let design = DistanceDesign {
+        glide: Samples::new(64),
+        slew: 0.5,
+        ..DistanceDesign::new(metres(300.0))
+    };
+    let mut distance = build(&design);
+    assert!(distance.is_arrived());
+    distance.retarget(metres(1.0));
+    assert!(distance.is_arrived(), "a retarget to where it is");
+    let mut distance = at_rest(&design, 1.0);
+    assert!(distance.is_arrived());
+    // Glide-bound: 1 m to 2 m needs 140 frames of delay, 280 at a slew of 0.5, more than the 64.
+    // Slew-bound and glide-bound moves, each as many frames as the delay needs at the slew or the glide.
+    for (to, expected) in [
+        (1.1, 64),
+        (2.0, (((2.0 - 1.0) / C * 48_000.0) / 0.5f64).ceil() as usize),
+        (
+            100.0,
+            (((100.0 - 1.0) / C * 48_000.0) / 0.5f64).ceil() as usize,
+        ),
+    ] {
+        for cut in [1, 7, 64, 500] {
+            let mut distance = at_rest(&design, 1.0);
+            distance.retarget(metres(to));
+            assert!(!distance.is_arrived(), "to {to}");
+            let input = vec![0.0; expected + 200];
+            let mut frames = 0;
+            while frames < expected {
+                let n = cut.min(expected - frames);
+                run(&mut distance, &input[..n], n);
+                frames += n;
+                assert_eq!(
+                    distance.is_arrived(),
+                    frames >= expected,
+                    "to {to} after {frames}"
+                );
+            }
+            // Retargeting to the same target again leaves it arrived.
+            distance.retarget(metres(to));
+            assert!(distance.is_arrived());
+        }
+    }
+    distance.retarget(metres(50.0));
+    assert!(!distance.is_arrived());
+    distance.jump_to_target();
+    assert!(distance.is_arrived());
+}
+
 /// The tail is the delay and the air's ring for the distance asked, so a farther source rings longer.
 #[test]
 fn the_tail_grows_with_the_distance() {
     let design = DistanceDesign::new(metres(100.0));
     let distance = build(&design);
-    let tail = |r| distance.tail_at(metres(r)).samples().unwrap().get();
+    let tail = |r| {
+        distance
+            .tail_at(metres(r), TAIL_FLOOR)
+            .samples()
+            .unwrap()
+            .get()
+    };
     // No air_cutoff: the delay and the two frames of a linear read.
     assert_eq!(tail(whole(480)), 480 + SPREAD);
     assert!(tail(40.0) > tail(3.0));
@@ -318,7 +426,7 @@ fn a_wrong_block_is_refused_before_anything_moves() {
     let design = DistanceDesign::new(metres(100.0));
     let mut distance = at_rest(&design, 1.0);
     distance.retarget(metres(50.0));
-    let before = distance.tail();
+    let before = distance.tail(TAIL_FLOOR);
     let mut stereo = vec![0.0; 2 * 64];
     let mut block = Block::new(
         tutti_buffers::Planes::new(&[0.0; 2 * 64], ChannelCount::STEREO).unwrap(),
@@ -326,7 +434,7 @@ fn a_wrong_block_is_refused_before_anything_moves() {
     )
     .unwrap();
     assert!(distance.process(&mut block).is_err());
-    assert_eq!(distance.tail(), before);
+    assert_eq!(distance.tail(TAIL_FLOOR), before);
 }
 
 /// A slew that cannot move a delay is refused at construction by name.
@@ -412,12 +520,21 @@ fn the_tail_while_moving_is_the_one_of_the_distance_it_moves_from() {
     };
     let mut distance = at_rest(&design, 40.0);
     distance.retarget(metres(0.5));
-    assert_eq!(distance.tail(), distance.tail_at(metres(40.0)));
-    assert_ne!(distance.tail(), distance.tail_at(metres(0.5)));
+    assert_eq!(
+        distance.tail(TAIL_FLOOR),
+        distance.tail_at(metres(40.0), TAIL_FLOOR)
+    );
+    assert_ne!(
+        distance.tail(TAIL_FLOOR),
+        distance.tail_at(metres(0.5), TAIL_FLOOR)
+    );
     // The other way: moving out, the tail is the target's.
     let mut distance = at_rest(&design, 0.5);
     distance.retarget(metres(40.0));
-    assert_eq!(distance.tail(), distance.tail_at(metres(40.0)));
+    assert_eq!(
+        distance.tail(TAIL_FLOOR),
+        distance.tail_at(metres(40.0), TAIL_FLOOR)
+    );
 }
 
 /// A distance sent again before every block is the target already set: the glide keeps going and

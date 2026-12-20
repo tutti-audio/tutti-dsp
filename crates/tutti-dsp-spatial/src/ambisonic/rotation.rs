@@ -1,8 +1,8 @@
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, Float, MAX_CHANNELS};
 use tutti_units::{ArcDegrees, Direction, Latency, Real, Samples, Tail};
 
-use super::NonFiniteAngle;
 use super::glide::{CHUNK, Glide};
+use crate::direction_set::finite_direction;
 
 /// The highest degree: the order cap.
 const MAX_DEGREE: usize = 3;
@@ -37,13 +37,16 @@ type Matrix = [[f64; MAX_CHANNELS]; MAX_CHANNELS];
 ///
 /// let order = AmbisonicOrder::new(1).unwrap();
 /// let left = Direction::new(Azimuth::new(90.0), Elevation::default());
-/// let quarter_turn = Rotation::new(order, left, ArcDegrees::new(0.0)).unwrap();
+/// let quarter_turn = Rotation::new(order, left, ArcDegrees::new(0.0));
 /// assert!((quarter_turn.get(1, 3) - 1.0).abs() < 1e-12);
 /// assert!(quarter_turn.get(3, 3).abs() < 1e-12);
 ///
-/// // A direction that is not finite is refused.
+/// // An angle that is not finite is 0: the same rotation as the front with no roll.
 /// let bad = Direction::new(Azimuth::new(f64::NAN), Elevation::default());
-/// assert!(Rotation::new(order, bad, ArcDegrees::new(0.0)).is_err());
+/// assert_eq!(
+///     Rotation::new(order, bad, ArcDegrees::new(f64::INFINITY)),
+///     Rotation::new(order, Direction::new(Azimuth::new(0.0), Elevation::default()), ArcDegrees::new(0.0)),
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rotation {
@@ -52,19 +55,16 @@ pub struct Rotation {
 }
 
 impl Rotation {
-    /// The rotation that carries the front to `front`, after a `roll` about the front.
-    ///
-    /// # Errors
-    ///
-    /// [`NonFiniteAngle`] when the azimuth of `front` or the `roll` is NaN or infinite.
-    pub fn new(
-        order: AmbisonicOrder,
-        front: Direction,
-        roll: ArcDegrees,
-    ) -> Result<Self, NonFiniteAngle> {
-        if !(front.azimuth.get().is_finite() && roll.get().is_finite()) {
-            return Err(NonFiniteAngle);
-        }
+    /// The rotation that carries the front to `front`, after a `roll` about the front. An azimuth or
+    /// a roll that is NaN or infinite is 0.
+    #[must_use]
+    pub fn new(order: AmbisonicOrder, front: Direction, roll: ArcDegrees) -> Self {
+        let front = finite_direction(front);
+        let roll = if roll.get().is_finite() {
+            roll
+        } else {
+            ArcDegrees::new(0.0)
+        };
         let r = cartesian(
             front.azimuth.to_radians().get(),
             -front.elevation.to_radians().get(),
@@ -92,7 +92,7 @@ impl Rotation {
                 }
             }
         }
-        Ok(Self { order, matrix })
+        Self { order, matrix }
     }
 
     /// The inverse rotation: the transpose, as the matrix is orthogonal.
@@ -228,16 +228,6 @@ fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut Degre
     }
 }
 
-/// A [`Rotation`] of another order than the rotator's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("a rotation of order {} cannot aim a rotator of order {}", found.get(), expected.get())]
-pub struct OrderMismatch {
-    /// The order of the rotator.
-    pub expected: AmbisonicOrder,
-    /// The order of the rotation given.
-    pub found: AmbisonicOrder,
-}
-
 /// The rotator of an ambisonic signal: a [`Rotation`] that glides to a new one over the `steps` it was
 /// built with.
 ///
@@ -259,7 +249,7 @@ pub struct OrderMismatch {
 ///
 /// let order = AmbisonicOrder::new(1).unwrap();
 /// let quarter_turn = Direction::new(Azimuth::new(90.0), Elevation::default());
-/// let mut rotator = AmbisonicRotator::new(Rotation::new(order, quarter_turn, ArcDegrees::new(0.0)).unwrap(), Samples::new(64));
+/// let mut rotator = AmbisonicRotator::new(Rotation::new(order, quarter_turn, ArcDegrees::new(0.0)), Samples::new(64));
 ///
 /// // A source straight ahead (channels `w y z x`) is carried to the left (`y`).
 /// let input = [1.0f32, 0.0, 0.0, 1.0];
@@ -288,20 +278,12 @@ impl AmbisonicRotator {
         }
     }
 
-    /// Glides to `rotation` from where the glide is now. Allocates nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`OrderMismatch`] for a rotation of another order than the rotator's.
-    pub fn retarget(&mut self, rotation: &Rotation) -> Result<(), OrderMismatch> {
-        if rotation.order != self.order {
-            return Err(OrderMismatch {
-                expected: self.order,
-                found: rotation.order,
-            });
-        }
-        self.glide.retarget(rotation.flat());
-        Ok(())
+    /// Glides to the rotation that carries the front to `front`, after a `roll` about it
+    /// ([`Rotation::new`], of the rotator's order), from where the glide is now. An azimuth or a roll
+    /// that is NaN or infinite is 0. Allocates nothing.
+    pub fn retarget(&mut self, front: Direction, roll: ArcDegrees) {
+        self.glide
+            .retarget(Rotation::new(self.order, front, roll).flat());
     }
 
     /// Moves to the rotation it glides to now, skipping the rest of the glide.

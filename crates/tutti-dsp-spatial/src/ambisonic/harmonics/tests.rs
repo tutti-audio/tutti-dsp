@@ -163,7 +163,7 @@ fn a_plane_wave_encodes_to_its_signal_times_the_harmonics() {
 fn the_gains_glide_linearly_and_land_on_the_new_harmonics() {
     let (a, b) = (at(0.0, 0.0), at(90.0, 30.0));
     let mut encoder = AmbisonicEncoder::new(format(1), a, Samples::new(10)).unwrap();
-    encoder.retarget(b).unwrap();
+    encoder.retarget(b);
     let out = encode(&mut encoder, &[1.0; 20], 20);
     let (from, to) = (
         Harmonics::new(format(1), a).unwrap(),
@@ -189,7 +189,7 @@ fn any_cut_renders_the_same_bits() {
     let run = |cut| {
         let mut encoder =
             AmbisonicEncoder::new(format(3), at(10.0, 5.0), Samples::new(200)).unwrap();
-        encoder.retarget(at(-120.0, 50.0)).unwrap();
+        encoder.retarget(at(-120.0, 50.0));
         encode(&mut encoder, &signal, cut)
     };
     let whole = run(500);
@@ -202,7 +202,7 @@ fn any_cut_renders_the_same_bits() {
 #[test]
 fn a_wrong_block_is_refused() {
     let mut encoder = AmbisonicEncoder::new(format(1), at(0.0, 0.0), Samples::new(8)).unwrap();
-    encoder.retarget(at(90.0, 0.0)).unwrap();
+    encoder.retarget(at(90.0, 0.0));
     let input = [1.0f64; 8];
     let mut output = [0.0f64; 8 * 3];
     let mut block = Block::new(
@@ -214,11 +214,11 @@ fn a_wrong_block_is_refused() {
     assert_eq!(output, [0.0; 24]);
 }
 
-/// A direction whose azimuth is NaN or infinite is refused, by `new`, by the harmonics and by the
-/// encoder's retarget, and what was refused leaves no NaN behind: a later finite direction renders
-/// finite, at the harmonics of that direction.
+/// A direction whose azimuth is NaN or infinite is refused by `new` and by the harmonics, and is the
+/// front for the encoder's retarget: nothing is a NaN, and a later finite direction renders finite, at
+/// the harmonics of that direction.
 #[test]
-fn a_direction_that_is_not_finite_is_refused_and_does_not_latch() {
+fn a_direction_that_is_not_finite_is_refused_by_new_and_the_front_for_retarget() {
     let bad = |azimuth: f64| Direction::new(Azimuth::new(azimuth), Elevation::default());
     let f = format(3);
     for azimuth in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -231,8 +231,15 @@ fn a_direction_that_is_not_finite_is_refused_and_does_not_latch() {
             Err(HarmonicsError::NonFinite(_))
         ));
         let mut encoder = AmbisonicEncoder::new(f, at(10.0, 5.0), Samples::new(8)).unwrap();
-        assert_eq!(encoder.retarget(bad(azimuth)), Err(NonFiniteAngle));
-        encoder.retarget(at(40.0, 0.0)).unwrap();
+        let mut front = encoder.clone();
+        encoder.retarget(bad(azimuth));
+        front.retarget(at(0.0, 0.0));
+        let input = [1.0; 64];
+        assert_eq!(
+            encode(&mut encoder.clone(), &input, 16),
+            encode(&mut front, &input, 16)
+        );
+        encoder.retarget(at(40.0, 0.0));
         let out = encode(&mut encoder, &[1.0; 64], 16);
         assert!(out.iter().all(|v| v.is_finite()), "azimuth {azimuth}");
         // The glide lands on the finite direction, from the one the encoder was at.
@@ -255,7 +262,7 @@ fn a_direction_sent_again_every_block_lands_in_the_steps() {
         &[1.0f64; 160],
         16,
         |_, b| {
-            encoder.retarget(target).unwrap();
+            encoder.retarget(target);
             encoder.process(b).unwrap();
         },
     );

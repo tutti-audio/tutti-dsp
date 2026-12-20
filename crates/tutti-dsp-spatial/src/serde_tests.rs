@@ -209,8 +209,8 @@ fn a_speaker_layout_round_trips_through_its_constructor() {
     // The same gains come out of the layout read back.
     let source = at(10.0, 0.0);
     assert_eq!(
-        back.gains(source).unwrap().as_slice(),
-        layout.gains(source).unwrap().as_slice()
+        back.gains(source).as_slice(),
+        layout.gains(source).as_slice()
     );
 
     // Refused as the constructor refuses it: none, two that are one, all on a line, too many.

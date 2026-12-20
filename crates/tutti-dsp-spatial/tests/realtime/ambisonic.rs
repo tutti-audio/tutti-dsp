@@ -22,25 +22,9 @@ fn the_ambisonic_coders_run_without_allocating() {
     let layout = SpeakerLayout::try_from(SoundSystem::Surround714).unwrap();
     let mut encoder = AmbisonicEncoder::new(format, at(0.0), Samples::new(32)).unwrap();
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)).unwrap(),
+        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)),
         Samples::new(32),
     );
-    let rotations: Vec<Rotation> = (0..8)
-        .map(|k| {
-            Rotation::new(
-                order,
-                at(f64::from(k) * 40.0),
-                ArcDegrees::new(f64::from(k)),
-            )
-            .unwrap()
-        })
-        .collect();
-    let other_order = Rotation::new(
-        AmbisonicOrder::new(2).unwrap(),
-        at(0.0),
-        ArcDegrees::new(0.0),
-    )
-    .unwrap();
     let decoders = [
         AmbisonicDecoder::sampling(format, &layout).unwrap(),
         AmbisonicDecoder::allrad(format, &layout).unwrap(),
@@ -52,17 +36,16 @@ fn the_ambisonic_coders_run_without_allocating() {
     let mut feeds = [0.0f32; 11 * FRAMES];
     assert_no_alloc(|| {
         for round in 0..100usize {
-            encoder.retarget(at(round as f64 * 7.0)).unwrap();
-            assert!(encoder.retarget(at(f64::NAN)).is_err());
+            encoder.retarget(at(round as f64 * 7.0));
+            encoder.retarget(at(f64::NAN));
             let mut block = Block::new(
                 Planes::mono(&input),
                 PlanesMut::new(&mut field, format.channels()).unwrap(),
             )
             .unwrap();
             encoder.process(&mut block).unwrap();
-            rotator.retarget(&rotations[round % 8]).unwrap();
-            assert!(rotator.retarget(&other_order).is_err());
-            assert!(Rotation::new(order, at(f64::INFINITY), ArcDegrees::new(0.0)).is_err());
+            rotator.retarget(at(round as f64 * 40.0), ArcDegrees::new((round % 8) as f64));
+            rotator.retarget(at(f64::INFINITY), ArcDegrees::new(f64::NAN));
             let mut block = Block::new(
                 Planes::new(&field, format.channels()).unwrap(),
                 PlanesMut::new(&mut rotated, format.channels()).unwrap(),

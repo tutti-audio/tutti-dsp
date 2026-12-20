@@ -40,14 +40,14 @@ fn a_binaural_render_runs_without_allocating() {
         )
         .unwrap(),
     );
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(10.0), Samples::new(64)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(10.0), Samples::new(64));
     let mut input = [0.25f32; FRAMES];
     input[2] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {
         for round in 0..200 {
-            renderer.retarget(at(f64::from(round) * 23.0)).unwrap();
-            assert!(renderer.retarget(at(f64::NAN)).is_err());
+            renderer.retarget(at(f64::from(round) * 23.0));
+            renderer.retarget(at(f64::NAN));
             let mut block = Block::new(
                 Planes::mono(&input),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
@@ -100,7 +100,7 @@ fn a_large_set_retargets_and_renders_without_allocating() {
         .unwrap(),
     );
     assert_eq!(set.len(), COUNT);
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(3), Samples::new(64)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(3), Samples::new(64));
     let input = [0.25f32; FRAMES];
     let mut output = [0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {
@@ -113,7 +113,7 @@ fn a_large_set_retargets_and_renders_without_allocating() {
                     Elevation::new(f64::from(round as u32) * 13.0 % 170.0 - 85.0).unwrap(),
                 )
             };
-            renderer.retarget(target).unwrap();
+            renderer.retarget(target);
             let mut block = Block::new(
                 Planes::mono(&input),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),

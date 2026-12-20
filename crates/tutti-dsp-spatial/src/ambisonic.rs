@@ -13,7 +13,7 @@ pub use decoder::AmbisonicDecoder;
 pub use harmonics::{AmbisonicEncoder, Harmonics, HarmonicsError};
 pub use mirror::{AmbisonicMirror, MirrorAxis};
 pub use near_field::{NearFieldCompensator, NearFieldFilter, NearFieldRadius};
-pub use rotation::{AmbisonicRotator, OrderMismatch, Rotation};
+pub use rotation::{AmbisonicRotator, Rotation};
 pub use zoom::{AmbisonicZoom, Dominance, ZoomError};
 
 /// An azimuth, or an angle of a rotation, that is NaN or infinite. A source cannot be placed there,

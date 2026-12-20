@@ -43,13 +43,14 @@ pub enum DirectionSetError {
     Degenerate,
 }
 
-/// A direction no base of the set contains: the source is outside the directions (behind a stereo pair,
-/// below a set with nothing under the listener), or its azimuth is NaN or infinite.
-#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
-#[error("no pair or triplet contains the direction, or its azimuth is not finite")]
-pub struct UncoveredDirection {
-    /// The direction asked for.
-    pub direction: Direction,
+/// `direction` with a NaN or infinite azimuth made 0 (the elevation is range-checked and always
+/// finite). A finite direction is returned as it is.
+pub(crate) fn finite_direction(direction: Direction) -> Direction {
+    if direction.azimuth.get().is_finite() {
+        direction
+    } else {
+        Direction::new(Azimuth::new(0.0), direction.elevation)
+    }
 }
 
 /// The unit vector of `direction`: `x` ahead, `y` to the left, `z` up.
@@ -437,16 +438,15 @@ impl DirectionSet {
     }
 
     /// The base the direction lies inside and its coordinates, each at least zero and not scaled; the
-    /// base of the most inside (the largest smallest coordinate) when several contain it. Allocates
-    /// nothing; the cost is one dot product for each base and a matrix product for each base the
-    /// direction is near.
-    pub(crate) fn solve(&self, direction: Direction) -> Result<Solution, UncoveredDirection> {
-        let uncovered = UncoveredDirection { direction };
+    /// base of the most inside (the largest smallest coordinate) when several contain it. `None` when
+    /// no base contains it, or its azimuth is NaN or infinite. Allocates nothing; the cost is one dot
+    /// product for each base and a matrix product for each base the direction is near.
+    pub(crate) fn covered(&self, direction: Direction) -> Option<Solution> {
         if !direction.azimuth.get().is_finite() {
-            return Err(uncovered);
+            return None;
         }
         if self.directions.len() == 1 {
-            return Ok(Solution {
+            return Some(Solution {
                 vertices: [0; 3],
                 arity: 1,
                 weights: [1.0, 0.0, 0.0],
@@ -470,9 +470,9 @@ impl DirectionSet {
                 best = Some((smallest, base, g));
             }
         }
-        let (smallest, base, mut g) = best.ok_or(uncovered)?;
+        let (smallest, base, mut g) = best?;
         if smallest < -MEMBERSHIP {
-            return Err(uncovered);
+            return None;
         }
         let arity = usize::from(base.arity);
         for w in &mut g[..arity] {
@@ -480,12 +480,35 @@ impl DirectionSet {
         }
         if norm(g) < 1e-12 {
             // A source on the axis of a planar set has no direction in its plane.
-            return Err(uncovered);
+            return None;
         }
-        Ok(Solution {
+        Some(Solution {
             vertices: base.vertices.map(|v| v as usize),
             arity,
             weights: g,
+        })
+    }
+
+    /// The base for every direction: [`covered`](Self::covered) where a base contains it, otherwise
+    /// the one direction of the set nearest to it by angle (the lowest index when two are as near),
+    /// at full weight. A direction that is NaN or infinite is the front (see [`finite_direction`]).
+    /// Allocates nothing.
+    pub(crate) fn solve(&self, direction: Direction) -> Solution {
+        let direction = finite_direction(direction);
+        self.covered(direction).unwrap_or_else(|| {
+            let p = unit_vector(direction);
+            let mut nearest = (f64::NEG_INFINITY, 0);
+            for (k, &d) in self.directions.iter().enumerate() {
+                let cosine = dot(p, unit_vector(d));
+                if cosine > nearest.0 {
+                    nearest = (cosine, k);
+                }
+            }
+            Solution {
+                vertices: [nearest.1; 3],
+                arity: 1,
+                weights: [1.0, 0.0, 0.0],
+            }
         })
     }
 }

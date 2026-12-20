@@ -3,10 +3,9 @@ use alloc::boxed::Box;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, MAX_CAPACITY};
 use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{OnePole, OnePoleState, ring};
 use tutti_units::{
-    Hz, Latency, Metres, ReadPosition, Real, SampleRate, Samples, Seconds, Speed, Tail, Unit,
+    Db, Hz, Latency, Metres, ReadPosition, Real, SampleRate, Samples, Seconds, Speed, Tail, Unit,
 };
 
 /// The frames a delay's two-tap linear read spreads an echo over, taken beyond the delay itself.
@@ -286,24 +285,35 @@ impl<F: Float> Distance<F> {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops, until it is
-    /// [`TAIL_FLOOR`] down, for the distance it moves to or from, whichever is farther:
-    /// the delay, the frames of a read and the air's ring-out at that distance.
+    /// Whether the distance has reached its target: no frame of the glide or of the slew's longer
+    /// move is left. It is true for a source at rest, after [`jump_to_target`](Self::jump_to_target)
+    /// and after a [`retarget`](Self::retarget) to the target already set; it turns false at a
+    /// retarget that moves the distance and true once as many frames as that move takes have been
+    /// processed. The output still rings after it by the [`tail`](Self::tail).
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        let farther = self.distance.now().max(self.distance.target());
-        self.tail_at(Metres::clamped(farther))
+    pub fn is_arrived(&self) -> bool {
+        !self.distance.is_moving()
     }
 
-    /// The tail of a source at `distance` (limited to the design's farthest), as [`tail`](Self::tail)
-    /// answers for it.
+    /// How long the output rings after the input stops, until it is `floor` below the input's peak,
+    /// for the distance it moves to or from, whichever is farther: the delay, the frames of a read
+    /// and the air's ring-out at that distance. Without air the figure is the delay and the read,
+    /// exact in frames whatever the floor.
     #[must_use]
-    pub fn tail_at(&self, distance: Metres) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
+        let farther = self.distance.now().max(self.distance.target());
+        self.tail_at(Metres::clamped(farther), floor)
+    }
+
+    /// The tail to `floor` of a source at `distance` (limited to the design's farthest), as
+    /// [`tail`](Self::tail) answers for it.
+    #[must_use]
+    pub fn tail_at(&self, distance: Metres, floor: Db) -> Tail {
         let r = distance.get().min(self.max_distance);
         let delay = <f64 as Real>::ceil(r / self.speed * self.rate.get()) as usize;
         let air = self.cutoff(r).map_or(0, |cutoff| {
             let pole = OnePole::<f64>::from_cutoff(cutoff, self.rate);
-            ring(pole.decay(), TAIL_FLOOR).to_samples_ceil().get()
+            ring(pole.decay(), floor).to_samples_ceil().get()
         });
         Tail::Finite(Samples::new(
             delay.saturating_add(SPREAD).saturating_add(air),

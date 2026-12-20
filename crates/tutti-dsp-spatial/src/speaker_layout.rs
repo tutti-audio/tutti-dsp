@@ -6,7 +6,7 @@ use tutti_dsp_interpolation::{Lerp, lerp};
 use tutti_units::{Azimuth, Direction, Elevation, Real, Unit};
 
 use crate::direction_set::{
-    DirectionSet, DirectionSetError, UncoveredDirection, direction_of, dot, unit_vector,
+    DirectionSet, DirectionSetError, Solution, direction_of, dot, finite_direction, unit_vector,
 };
 
 /// A layout that cannot be panned to.
@@ -83,10 +83,10 @@ impl From<DirectionSetError> for LayoutError {
 /// let stereo = SpeakerLayout::new(&[at(30.0), at(-30.0)]).unwrap();
 ///
 /// // Straight ahead is between the two, equally.
-/// let gains = stereo.gains(at(0.0)).unwrap();
+/// let gains = stereo.gains(at(0.0));
 /// assert!((gains.as_slice()[0] - gains.as_slice()[1]).abs() < 1e-12);
-/// // Behind the pair is no base.
-/// assert!(stereo.gains(at(180.0)).is_err());
+/// // Behind the pair is no base: the nearest speaker takes it.
+/// assert_eq!(stereo.gains(at(180.0)).as_slice(), &[1.0, 0.0]);
 /// ```
 ///
 /// With the `serde` feature a layout saves as its list of directions and is read back through
@@ -183,21 +183,38 @@ impl SpeakerLayout {
         self.set.is_planar()
     }
 
-    /// The gains that pan a source to `direction`, scaled to unit power.
+    /// The gains that pan a source to `direction`, scaled to unit power. Every direction has an
+    /// answer.
     ///
-    /// # Errors
-    ///
-    /// [`UncoveredDirection`] when no pair or triplet contains the direction.
-    pub fn gains(&self, direction: Direction) -> Result<VbapGains, UncoveredDirection> {
-        Ok(VbapGains {
-            gains: self.unit_gains(direction)?,
+    /// A direction a pair or triplet contains is panned between its speakers. One no pair or triplet
+    /// contains (behind a stereo pair, below a layout with nothing under the listener, on the axis of a
+    /// ring) is panned to the speaker nearest it by angle, at gain 1, the lowest index of two that are
+    /// as near. A direction whose azimuth is NaN or infinite is the front.
+    #[must_use]
+    pub fn gains(&self, direction: Direction) -> VbapGains {
+        VbapGains {
+            gains: self.unit_gains(direction),
             len: self.set.len(),
-        })
+        }
     }
 
     /// The gains of the base `direction` lies in, scaled to unit power, in the layout's order.
-    fn unit_gains(&self, direction: Direction) -> Result<[f64; MAX_CHANNELS], UncoveredDirection> {
-        let solution = self.set.solve(direction)?;
+    fn unit_gains(&self, direction: Direction) -> [f64; MAX_CHANNELS] {
+        Self::normalised(self.set.solve(direction))
+    }
+
+    /// The gains of the base `direction` lies in, or `None` when no pair or triplet contains it.
+    pub(crate) fn covered_gains(&self, direction: Direction) -> Option<[f64; MAX_CHANNELS]> {
+        self.set.covered(direction).map(Self::normalised)
+    }
+
+    /// Whether a pair or triplet of the layout contains `direction`.
+    pub(crate) fn covers(&self, direction: Direction) -> bool {
+        self.set.covered(direction).is_some()
+    }
+
+    /// The gains of a base's speakers, scaled to unit power.
+    fn normalised(solution: Solution) -> [f64; MAX_CHANNELS] {
         let power = <f64 as Real>::sqrt(
             solution.weights[..solution.arity]
                 .iter()
@@ -213,7 +230,7 @@ impl SpeakerLayout {
         {
             gains[speaker] = g / power;
         }
-        Ok(gains)
+        gains
     }
 
     /// The gains that pan a source to `direction` spread over the virtual sources that lie
@@ -245,10 +262,9 @@ impl SpeakerLayout {
     /// it, so a spread of 0 is always `gains`. A layout of the most speakers has no room for an
     /// imaginary one, and a virtual source outside it is dropped likewise.
     ///
-    /// # Errors
-    ///
-    /// [`UncoveredDirection`] naming `direction` when no pair or triplet of the layout contains the
-    /// source itself, whatever the spread, or when it has no direction.
+    /// A source no pair or triplet of the layout contains is panned by [`gains`](Self::gains) when the
+    /// spread is 0 and, at any other spread, when none of its virtual sources is in the layout or the
+    /// layout closed by imaginary speakers.
     ///
     /// # Examples
     ///
@@ -260,21 +276,19 @@ impl SpeakerLayout {
     /// let quad = SpeakerLayout::new(&[at(45.0), at(135.0), at(-135.0), at(-45.0)]).unwrap();
     ///
     /// // A point source ahead is shared by the two front speakers; spread, it reaches the back too.
-    /// let point = quad.mdap_gains(at(0.0), SpreadAngle::POINT).unwrap();
-    /// let wide = quad.mdap_gains(at(0.0), SpreadAngle::new(60.0).unwrap()).unwrap();
+    /// let point = quad.mdap_gains(at(0.0), SpreadAngle::POINT);
+    /// let wide = quad.mdap_gains(at(0.0), SpreadAngle::new(60.0).unwrap());
     /// assert_eq!(point.as_slice()[1], 0.0);
     /// assert!(wide.as_slice()[1] > 0.0);
     /// // Both are at unit power.
     /// let power = |g: &tutti_dsp_spatial::VbapGains| g.as_slice().iter().map(|g| g * g).sum::<f64>();
     /// assert!((power(&point) - 1.0).abs() < 1e-12 && (power(&wide) - 1.0).abs() < 1e-12);
     /// ```
-    pub fn mdap_gains(
-        &self,
-        direction: Direction,
-        spread: SpreadAngle,
-    ) -> Result<VbapGains, UncoveredDirection> {
-        // The direction asked for must be in the layout: the spread never hides a source that is out.
-        self.unit_gains(direction)?;
+    pub fn mdap_gains(&self, direction: Direction, spread: SpreadAngle) -> VbapGains {
+        let direction = finite_direction(direction);
+        if spread == SpreadAngle::POINT {
+            return self.gains(direction);
+        }
         let sources = if self.set.is_planar() { 2 } else { RING };
         let mut power = [0.0; MAX_CHANNELS];
         for k in 0..sources {
@@ -282,10 +296,10 @@ impl SpeakerLayout {
             // A virtual source the speakers' own bases hold is panned by `gains`; one outside them is
             // panned over the layout closed by imaginary speakers, whose gains are dropped as AllRAD
             // drops them. One that not even the closed layout holds adds nothing.
-            let gains = self.unit_gains(v).ok().or_else(|| {
+            let gains = self.covered_gains(v).or_else(|| {
                 self.closed
                     .as_ref()
-                    .and_then(|closed| closed.unit_gains(v).ok())
+                    .and_then(|closed| closed.covered_gains(v))
             });
             let Some(gains) = gains else {
                 continue;
@@ -294,14 +308,18 @@ impl SpeakerLayout {
                 *sum += g * g;
             }
         }
+        if power.iter().all(|&p| p == 0.0) {
+            // No virtual source is in the layout: the source itself is panned.
+            return self.gains(direction);
+        }
         let mut gains = [0.0; MAX_CHANNELS];
         for (g, sum) in gains.iter_mut().zip(power) {
             *g = <f64 as Real>::sqrt(sum / sources as f64);
         }
-        Ok(VbapGains {
+        VbapGains {
             gains,
             len: self.set.len(),
-        })
+        }
     }
 
     /// The layout closed over `probes`: this layout's speakers, then the imaginary speakers
@@ -386,11 +404,7 @@ fn coverage() -> Vec<Direction> {
 /// from the speakers so far (the least cosine to the nearest), until all are covered, [`MAX_IMAGINARY`]
 /// are in, or the layout is as wide as [`MAX_CHANNELS`].
 pub(crate) fn imaginary(layout: &SpeakerLayout, probes: &[Direction]) -> Vec<Direction> {
-    let covered = |layout: &SpeakerLayout| {
-        probes
-            .iter()
-            .all(|&direction| layout.gains(direction).is_ok())
-    };
+    let covered = |layout: &SpeakerLayout| probes.iter().all(|&direction| layout.covers(direction));
     let candidates = candidates(layout);
     let mut closed = layout.clone();
     let mut added = Vec::new();

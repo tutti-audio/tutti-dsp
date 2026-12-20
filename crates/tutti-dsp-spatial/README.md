@@ -24,11 +24,11 @@ assert!((left * left + right * right - 1.0).abs() < 1e-12);
 // A source at 10 degrees between a stereo pair at plus and minus 30.
 let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
 let stereo = SpeakerLayout::new(&[at(30.0), at(-30.0)]).unwrap();
-let gains = stereo.gains(at(10.0)).unwrap();
+let gains = stereo.gains(at(10.0));
 assert!(gains.as_slice()[0] > gains.as_slice()[1]); // nearer the left speaker
 ```
 
-Every processor allocates when it is built and nothing after that. Output does not depend on how the input is split into blocks. A direction, a gain or a rotation moves on a glide the processor owns, read in closed form from the frame, so any cut of the stream into blocks renders the same bits. A direction or an angle that is NaN or infinite is refused with a named error where it is given.
+Every processor allocates when it is built and nothing after that. Output does not depend on how the input is split into blocks. A direction, a gain or a rotation moves on a glide the processor owns, read in closed form from the frame, so any cut of the stream into blocks renders the same bits. A direction or an angle that is NaN or infinite is the front (0) when a processor is retargeted and is refused with a named error where a processor is built from it. A direction no speaker pair or triplet (or measurement base) contains is the nearest speaker (or measurement) by angle.
 
 Without the `fft` feature the crate is `no_std` (with `alloc`), has no `unsafe`, and builds for `wasm32-unknown-unknown`; the feature adds `tutti-dsp-fir` and `realfft` and makes the crate `std`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line`, `tutti-dsp-section`, `tutti-dsp-interpolation`, `tutti-dsp-window`, `tutti-dsp-recursive-design`, `tutti-dsp-lti`, `num-complex` and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 

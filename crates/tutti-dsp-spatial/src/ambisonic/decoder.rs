@@ -133,10 +133,10 @@ impl AmbisonicDecoder {
         for (direction, weight) in virtual_speakers {
             let row = virtual_row(format, direction, weight)?;
             // The imaginary speakers come after the real ones: their gains are the ones `zip` leaves.
-            let Ok(gains) = closed.gains(direction) else {
+            let Some(gains) = closed.covered_gains(direction) else {
                 continue;
             };
-            for (out, &g) in rows.iter_mut().zip(gains.as_slice()) {
+            for (out, &g) in rows.iter_mut().zip(&gains) {
                 for (o, v) in out.iter_mut().zip(&row) {
                     *o += g * v;
                 }

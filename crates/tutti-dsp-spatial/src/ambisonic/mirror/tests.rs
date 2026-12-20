@@ -136,7 +136,7 @@ fn mirroring_twice_is_the_identity_and_the_energy_is_kept() {
 #[test]
 fn mirroring_a_rotated_field_reflects_the_rotated_source() {
     let o = order(3);
-    let rotation = Rotation::new(o, at(-130.0, 25.0), ArcDegrees::new(62.0)).unwrap();
+    let rotation = Rotation::new(o, at(-130.0, 25.0), ArcDegrees::new(62.0));
     for axis in [MirrorAxis::X, MirrorAxis::Y, MirrorAxis::Z] {
         let s = signs(&AmbisonicMirror::new(o, axis));
         for d in directions() {

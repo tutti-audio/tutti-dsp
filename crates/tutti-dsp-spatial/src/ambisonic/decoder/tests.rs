@@ -272,7 +272,7 @@ fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
     assert!(added.iter().all(|d| unit_vector(*d)[2].abs() < 1e-12));
     let all: Vec<Direction> = stereo.directions().iter().chain(&added).copied().collect();
     let closed = SpeakerLayout::new(&all).unwrap();
-    assert!(probes.iter().all(|&d| closed.gains(d).is_ok()));
+    assert!(probes.iter().all(|&d| closed.covers(d)));
 }
 
 /// The 4 x 16 product rule of the decoder, derived here and not read from it: the Gauss-Legendre
@@ -359,10 +359,7 @@ fn the_rows_of_an_open_layout_are_the_virtual_decode_panned_with_the_imaginary_g
                 .into_iter()
                 .map(|(q, w)| {
                     let y = Harmonics::new(format(3), q).unwrap();
-                    augmented.gains(q).unwrap().as_slice()[s]
-                        * w
-                        * (2.0 * n + 1.0)
-                        * y.as_slice()[c]
+                    augmented.gains(q).as_slice()[s] * w * (2.0 * n + 1.0) * y.as_slice()[c]
                 })
                 .sum();
             assert!(

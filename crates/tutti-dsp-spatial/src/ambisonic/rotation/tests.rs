@@ -64,7 +64,7 @@ fn the_front_is_carried_to_the_front() {
 fn the_matrix_rotates_the_encoded_direction() {
     for n in 1..=3u8 {
         for (front, roll) in rotations() {
-            let rotation = Rotation::new(order(n), front, ArcDegrees::new(roll)).unwrap();
+            let rotation = Rotation::new(order(n), front, ArcDegrees::new(roll));
             let r = cartesian(
                 front.azimuth.to_radians().get(),
                 -front.elevation.to_radians().get(),
@@ -99,7 +99,7 @@ fn the_matrix_rotates_the_encoded_direction() {
 /// docs state.
 #[test]
 fn a_turn_along_the_horizon_adds_to_the_bearing() {
-    let rotation = Rotation::new(order(3), at(70.0, 0.0), ArcDegrees::new(0.0)).unwrap();
+    let rotation = Rotation::new(order(3), at(70.0, 0.0), ArcDegrees::new(0.0));
     let before = harmonics(order(3), at(20.0, 0.0));
     let after = harmonics(order(3), at(90.0, 0.0));
     for (i, want) in after.iter().enumerate() {
@@ -117,7 +117,7 @@ fn a_turn_along_the_horizon_adds_to_the_bearing() {
 #[test]
 fn the_matrix_is_orthogonal_and_keeps_each_degrees_energy() {
     for (front, roll) in rotations() {
-        let rotation = Rotation::new(order(3), front, ArcDegrees::new(roll)).unwrap();
+        let rotation = Rotation::new(order(3), front, ArcDegrees::new(roll));
         let inverse = rotation.inverse();
         for i in 0..16 {
             for j in 0..16 {
@@ -182,7 +182,7 @@ fn a_rotated_plane_wave_is_the_wave_from_the_rotated_direction() {
                 .collect::<Vec<f64>>()
         };
         let mut rotator = AmbisonicRotator::new(
-            Rotation::new(order(3), front, ArcDegrees::new(roll)).unwrap(),
+            Rotation::new(order(3), front, ArcDegrees::new(roll)),
             Samples::new(32),
         );
         let out = rotate(&mut rotator, &wave(d), 37);
@@ -195,13 +195,13 @@ fn a_rotated_plane_wave_is_the_wave_from_the_rotated_direction() {
 #[test]
 fn the_glide_is_linear_and_any_cut_renders_the_same_bits() {
     let (a, b) = (
-        Rotation::new(order(2), at(0.0, 0.0), ArcDegrees::new(0.0)).unwrap(),
-        Rotation::new(order(2), at(80.0, 20.0), ArcDegrees::new(15.0)).unwrap(),
+        Rotation::new(order(2), at(0.0, 0.0), ArcDegrees::new(0.0)),
+        Rotation::new(order(2), at(80.0, 20.0), ArcDegrees::new(15.0)),
     );
     let field = noise(9 * 300, 31);
     let run = |cut| {
         let mut rotator = AmbisonicRotator::new(a, Samples::new(100));
-        rotator.retarget(&b).unwrap();
+        rotator.retarget(at(80.0, 20.0), ArcDegrees::new(15.0));
         rotate(&mut rotator, &field, cut)
     };
     let whole = run(300);
@@ -223,20 +223,12 @@ fn the_glide_is_linear_and_any_cut_renders_the_same_bits() {
     }
 }
 
-/// A rotation of another order cannot aim the rotator, and a block of another width is refused.
+/// A block of another width than the rotator's order is refused.
 #[test]
-fn another_order_or_width_is_refused() {
+fn another_width_is_refused() {
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order(1), at(0.0, 0.0), ArcDegrees::new(0.0)).unwrap(),
+        Rotation::new(order(1), at(0.0, 0.0), ArcDegrees::new(0.0)),
         Samples::new(8),
-    );
-    let wrong = Rotation::new(order(2), at(0.0, 0.0), ArcDegrees::new(0.0)).unwrap();
-    assert_eq!(
-        rotator.retarget(&wrong),
-        Err(OrderMismatch {
-            expected: order(1),
-            found: order(2)
-        })
     );
     let input = [0.0f64; 9];
     let mut output = [0.0f64; 9];
@@ -248,22 +240,33 @@ fn another_order_or_width_is_refused() {
     assert!(rotator.process(&mut block).is_err());
 }
 
-/// A rotation of a front or a roll that is NaN or infinite is refused, so a rotator never holds
-/// one: it keeps rotating by the rotation it had, and a later finite one lands finite.
+/// An azimuth or a roll that is NaN or infinite is 0, in the rotation and in the
+/// rotator's retarget, so a rotator never holds one and every matrix is finite.
 #[test]
-fn a_rotation_that_is_not_finite_is_refused() {
-    let bad = |azimuth: f64| Direction::new(Azimuth::new(azimuth), Elevation::default());
-    for azimuth in [f64::NAN, f64::INFINITY] {
+fn an_angle_that_is_not_finite_is_zero() {
+    let bad = |azimuth: f64, elevation: f64| {
+        Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
+    };
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
-            Rotation::new(order(3), bad(azimuth), ArcDegrees::new(0.0)),
-            Err(NonFiniteAngle)
+            Rotation::new(order(3), bad(value, 0.0), ArcDegrees::new(0.0)),
+            Rotation::new(order(3), at(0.0, 0.0), ArcDegrees::new(0.0))
         );
-    }
-    for roll in [f64::NAN, f64::NEG_INFINITY] {
         assert_eq!(
-            Rotation::new(order(3), at(0.0, 0.0), ArcDegrees::new(roll)),
-            Err(NonFiniteAngle)
+            Rotation::new(order(3), at(40.0, 10.0), ArcDegrees::new(value)),
+            Rotation::new(order(3), at(40.0, 10.0), ArcDegrees::new(0.0))
         );
+        let mut nan = AmbisonicRotator::new(
+            Rotation::new(order(3), at(10.0, 5.0), ArcDegrees::new(3.0)),
+            Samples::new(16),
+        );
+        let mut zero = nan.clone();
+        nan.retarget(bad(value, 0.0), ArcDegrees::new(value));
+        zero.retarget(at(0.0, 0.0), ArcDegrees::new(0.0));
+        let field = noise(16 * 100, 8);
+        let out = rotate(&mut nan, &field, 64);
+        assert!(out.iter().all(|v| v.is_finite()), "{value}");
+        assert_eq!(out, rotate(&mut zero, &field, 64), "{value}");
     }
 }
 
@@ -273,12 +276,11 @@ fn a_rotation_that_is_not_finite_is_refused() {
 #[test]
 fn a_glide_does_not_preserve_energy_until_it_lands() {
     let n = 100;
-    let half_turn = Rotation::new(order(1), at(180.0, 0.0), ArcDegrees::new(0.0)).unwrap();
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order(1), at(0.0, 0.0), ArcDegrees::new(0.0)).unwrap(),
+        Rotation::new(order(1), at(0.0, 0.0), ArcDegrees::new(0.0)),
         Samples::new(n),
     );
-    rotator.retarget(&half_turn).unwrap();
+    rotator.retarget(at(180.0, 0.0), ArcDegrees::new(0.0));
     // A source at the left, `w = y = 1`, for every frame (channels `w y z x`).
     let frames = n + 20;
     let mut field = vec![0.0; 4 * frames];

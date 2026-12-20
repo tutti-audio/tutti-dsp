@@ -70,8 +70,7 @@ fn at_a_measured_direction_the_output_is_the_direct_convolution_with_its_respons
     let set = set(32);
     let x = noise(1000, 1);
     for (k, &azimuth) in AZIMUTHS.iter().enumerate() {
-        let mut renderer =
-            HrtfBinaural::new(Arc::clone(&set), at(azimuth, 0.0), Samples::new(50)).unwrap();
+        let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(azimuth, 0.0), Samples::new(50));
         let out = render_binaural(&mut renderer, &x, 100);
         for (ear, ir) in responses(k).iter().enumerate() {
             assert_close(heard(&out, ear), &convolve(&x, ir), 1e-10);
@@ -89,8 +88,7 @@ fn between_measurements_the_output_is_the_convolution_with_the_blended_responses
     for azimuth in [10.0f64, 30.0, 45.0, 80.0] {
         let (g1, g2) = (azimuth.to_radians().cos(), azimuth.to_radians().sin());
         let weights = [g1 / (g1 + g2), g2 / (g1 + g2), 0.0, 0.0];
-        let mut renderer =
-            HrtfBinaural::new(Arc::clone(&set), at(azimuth, 0.0), Samples::new(50)).unwrap();
+        let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(azimuth, 0.0), Samples::new(50));
         let out = render_binaural(&mut renderer, &x, 64);
         for (ear, ir) in blended(weights).iter().enumerate() {
             assert_close(heard(&out, ear), &convolve(&x, ir), 1e-10);
@@ -105,7 +103,7 @@ fn a_ring_of_measurements_hears_a_raised_source_at_its_bearing() {
     let x = noise(400, 3);
     let run = |elevation| {
         let mut renderer =
-            HrtfBinaural::new(Arc::clone(&set), at(30.0, elevation), Samples::new(50)).unwrap();
+            HrtfBinaural::new(Arc::clone(&set), at(30.0, elevation), Samples::new(50));
         render_binaural(&mut renderer, &x, 400)
     };
     assert_eq!(run(0.0), run(45.0));
@@ -120,10 +118,9 @@ fn a_move_glides_between_the_two_filters_and_the_new_vertex_hears_the_whole_sign
     let set = set(32);
     let x = noise(900, 4);
     let steps = 100;
-    let mut renderer =
-        HrtfBinaural::new(Arc::clone(&set), at(0.0, 0.0), Samples::new(steps)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(0.0, 0.0), Samples::new(steps));
     let mut out = render_binaural(&mut renderer, &x[..300], 64);
-    renderer.retarget(at(90.0, 0.0)).unwrap();
+    renderer.retarget(at(90.0, 0.0));
     // The rest of the signal, from frame 300: the render of the whole stream is `out` then this.
     out.extend(
         render(
@@ -161,8 +158,7 @@ fn any_cut_renders_the_same_bits() {
     let set = set(16);
     let x = noise(700, 5);
     let run = |cut| {
-        let mut renderer =
-            HrtfBinaural::new(Arc::clone(&set), at(120.0, 0.0), Samples::new(40)).unwrap();
+        let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(120.0, 0.0), Samples::new(40));
         render_binaural(&mut renderer, &x, cut)
     };
     let whole = run(700);
@@ -171,31 +167,54 @@ fn any_cut_renders_the_same_bits() {
     }
 }
 
-/// A direction in the vertical axis of a ring has no bearing and is refused by name; the renderer keeps
-/// its target.
+/// Two measurements at plus and minus 30 degrees: nothing behind them or above them is in a base.
+fn pair(partition: usize) -> Arc<HrtfSet<f64>> {
+    let irs: Vec<[Vec<f64>; 2]> = (0..2).map(responses).collect();
+    let measurements: Vec<HrtfMeasurement<'_, f64>> = [30.0, -30.0]
+        .iter()
+        .zip(&irs)
+        .map(|(&a, [left, right])| HrtfMeasurement {
+            direction: at(a, 0.0),
+            left,
+            right,
+        })
+        .collect();
+    Arc::new(HrtfSet::new(&measurements, RATE, RATE, Samples::new(partition)).unwrap())
+}
+
+/// A direction no base contains is the nearest measurement by angle, whether the renderer is built at
+/// it or moved to it, and a second move to it changes nothing.
 #[test]
-fn a_direction_no_base_contains_is_refused_and_the_target_kept() {
-    let set = set(32);
-    assert!(HrtfBinaural::new(Arc::clone(&set), at(0.0, 90.0), Samples::new(8)).is_err());
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(30.0, 0.0), Samples::new(8)).unwrap();
-    let x = noise(300, 6);
-    let before = render_binaural(&mut renderer, &x, 300);
-    assert_eq!(
-        renderer.retarget(at(0.0, 90.0)).unwrap_err().direction,
-        at(0.0, 90.0)
-    );
-    let mut fresh = HrtfBinaural::new(Arc::clone(&set), at(30.0, 0.0), Samples::new(8)).unwrap();
-    render_binaural(&mut fresh, &x, 300);
-    let again = render_binaural(&mut renderer, &x, 300);
-    assert_eq!(again, render_binaural(&mut fresh, &x, 300));
-    assert_eq!(before.len(), again.len());
+fn a_direction_no_base_contains_is_the_nearest_measurement() {
+    let set = pair(32);
+    let x = noise(400, 6);
+    // Behind the pair, 100 degrees from the first and 130 from the second, and the mirror image.
+    for (azimuth, nearest) in [(100.0, 0), (-100.0, 1), (170.0, 0), (-170.0, 1)] {
+        assert!(set.directions().covered(at(azimuth, 0.0)).is_none());
+        let mut built = HrtfBinaural::new(Arc::clone(&set), at(azimuth, 0.0), Samples::new(8));
+        let out = render_binaural(&mut built, &x, 400);
+        let mut moved = HrtfBinaural::new(Arc::clone(&set), at(0.0, 0.0), Samples::new(8));
+        moved.retarget(at(azimuth, 0.0));
+        let steps = 8;
+        let moved_out = render_binaural(&mut moved, &x, 400);
+        let mut twice = HrtfBinaural::new(Arc::clone(&set), at(0.0, 0.0), Samples::new(8));
+        twice.retarget(at(azimuth, 0.0));
+        twice.retarget(at(azimuth, 0.0));
+        assert_eq!(render_binaural(&mut twice, &x, 400), moved_out);
+        for (ear, ir) in responses(nearest).iter().enumerate() {
+            let want = convolve(&x, ir);
+            assert_close(heard(&out, ear), &want, 1e-10);
+            // The glide has landed after its steps; from then the output is the measurement's.
+            assert_close(&heard(&moved_out, ear)[steps..], &want[steps..], 1e-10);
+        }
+    }
 }
 
 /// The output rings for the response's length and is silent after it; there is no latency.
 #[test]
 fn the_tail_is_the_response_and_there_is_no_latency() {
     let set = set(32);
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(45.0, 0.0), Samples::new(8)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(45.0, 0.0), Samples::new(8));
     assert_eq!(renderer.latency(), Latency::ZERO);
     let Tail::Finite(tail) = renderer.tail() else {
         panic!("a finite tail")
@@ -236,10 +255,10 @@ fn the_tail_is_the_response_and_there_is_no_latency() {
 fn a_reset_renderer_is_a_new_one() {
     let set = set(32);
     let x = noise(500, 7);
-    let mut used = HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(8)).unwrap();
+    let mut used = HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(8));
     render_binaural(&mut used, &noise(300, 8), 128);
     used.reset();
-    let mut fresh = HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(8)).unwrap();
+    let mut fresh = HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(8));
     assert_eq!(
         render_binaural(&mut used, &x, 77),
         render_binaural(&mut fresh, &x, 77)
@@ -250,7 +269,7 @@ fn a_reset_renderer_is_a_new_one() {
 #[test]
 fn a_wrong_block_is_refused() {
     let set = set(32);
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(0.0, 0.0), Samples::new(8)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(0.0, 0.0), Samples::new(8));
     let input = [0.0f64; 16];
     let mut output = [0.0f64; 16];
     let mut block = Block::new(
@@ -408,7 +427,7 @@ fn sphere(partition: usize) -> Arc<HrtfSet<f64>> {
 /// The weights of the measurements of `set` at `direction`: the coordinates in its base scaled to sum
 /// to 1.
 fn weights_at(set: &HrtfSet<f64>, direction: Direction) -> Vec<f64> {
-    let solution = set.directions().solve(direction).unwrap();
+    let solution = set.directions().solve(direction);
     let sum: f64 = solution.weights[..solution.arity].iter().sum();
     let mut weights = vec![0.0; set.len()];
     for (&vertex, &w) in solution
@@ -443,8 +462,7 @@ fn a_walk_over_more_measurements_than_voices_is_the_blend_of_their_convolutions(
         (1000, at(15.0, 5.0)),
         (1040, at(255.0, 70.0)),
     ];
-    let mut renderer =
-        HrtfBinaural::new(Arc::clone(&set), moves[0].1, Samples::new(steps)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), moves[0].1, Samples::new(steps));
     // The weights the test follows: the glide from `from` to `to`, `since` frames after it began.
     let mut from = weights_at(&set, moves[0].1);
     let mut to = from.clone();
@@ -467,7 +485,7 @@ fn a_walk_over_more_measurements_than_voices_is_the_blend_of_their_convolutions(
             }
             to = weights_at(&set, moves[next_move].1);
             since = 0;
-            renderer.retarget(moves[next_move].1).unwrap();
+            renderer.retarget(moves[next_move].1);
             next_move += 1;
         }
         let stop = moves.get(next_move).map_or(x.len(), |m| m.0);
@@ -504,8 +522,7 @@ fn moves_faster_than_the_glide_converge_on_the_last_direction() {
     let set = sphere(16);
     let steps = 100;
     let x = noise(1200, 41);
-    let mut renderer =
-        HrtfBinaural::new(Arc::clone(&set), at(15.0, 40.0), Samples::new(steps)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(15.0, 40.0), Samples::new(steps));
     let last = at(255.0, -30.0);
     let walk = [
         at(195.0, -40.0),
@@ -519,7 +536,7 @@ fn moves_faster_than_the_glide_converge_on_the_last_direction() {
     ];
     let mut out = Vec::new();
     for (i, &direction) in walk.iter().enumerate() {
-        renderer.retarget(direction).unwrap();
+        renderer.retarget(direction);
         let part = &x[i * 40..(i + 1) * 40];
         out.extend(render(
             ChannelCount::MONO,
@@ -607,7 +624,7 @@ fn a_large_set_at_a_measured_direction_is_the_direct_convolution_with_its_respon
     let x = noise(500, 7);
     for k in (0..LARGE).step_by(37) {
         let mut renderer =
-            HrtfBinaural::new(Arc::clone(&set), large_direction(k), Samples::new(50)).unwrap();
+            HrtfBinaural::new(Arc::clone(&set), large_direction(k), Samples::new(50));
         let out = render_binaural(&mut renderer, &x, 100);
         for (ear, ir) in noisy(k).iter().enumerate() {
             assert_close(heard(&out, ear), &convolve(&x, ir), 1e-10);
@@ -622,10 +639,9 @@ fn a_large_set_at_a_measured_direction_is_the_direct_convolution_with_its_respon
 fn a_large_set_between_measurements_is_the_direct_convolution_with_the_blended_responses() {
     let set = large(noisy);
     let x = noise(500, 8);
-    let mut renderer =
-        HrtfBinaural::new(Arc::clone(&set), large_direction(0), Samples::new(30)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), large_direction(0), Samples::new(30));
     for direction in probes(12) {
-        let solution = set.directions().solve(direction).unwrap();
+        let solution = set.directions().solve(direction);
         let sum: f64 = solution.weights[..solution.arity].iter().sum();
         let mut blend = [vec![0.0; 40], vec![0.0; 40]];
         for (&vertex, &w) in solution
@@ -640,7 +656,7 @@ fn a_large_set_between_measurements_is_the_direct_convolution_with_the_blended_r
                 }
             }
         }
-        renderer.retarget(direction).unwrap();
+        renderer.retarget(direction);
         renderer.jump_to_target();
         renderer.reset();
         let out = render_binaural(&mut renderer, &x, 100);
@@ -665,10 +681,9 @@ fn a_large_sets_blend_of_the_unit_vectors_points_at_the_source() {
     });
     let mut impulse = vec![0.0; 64];
     impulse[0] = 1.0;
-    let mut renderer =
-        HrtfBinaural::new(Arc::clone(&set), large_direction(0), Samples::new(30)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), large_direction(0), Samples::new(30));
     for direction in probes(300) {
-        renderer.retarget(direction).unwrap();
+        renderer.retarget(direction);
         renderer.jump_to_target();
         renderer.reset();
         let out = render_binaural(&mut renderer, &impulse, 64);
@@ -702,8 +717,7 @@ fn a_nan_in_the_input_leaves_the_renderer_within_the_documented_frames() {
     for poison in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut x = noise(600, 12);
         x[hit] = poison;
-        let mut renderer =
-            HrtfBinaural::new(Arc::clone(&set), at(30.0, 0.0), Samples::new(50)).unwrap();
+        let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(30.0, 0.0), Samples::new(50));
         let out = render_binaural(&mut renderer, &x, 64);
         let bound = hit + LEN + 2 * partition;
         for ear in 0..2 {
@@ -720,25 +734,36 @@ fn a_nan_in_the_input_leaves_the_renderer_within_the_documented_frames() {
         renderer.reset();
         let y = noise(300, 13);
         let after = render_binaural(&mut renderer, &y, 64);
-        let mut fresh =
-            HrtfBinaural::new(Arc::clone(&set), at(30.0, 0.0), Samples::new(50)).unwrap();
+        let mut fresh = HrtfBinaural::new(Arc::clone(&set), at(30.0, 0.0), Samples::new(50));
         assert_eq!(after, render_binaural(&mut fresh, &y, 64));
     }
 }
 
-/// A direction whose azimuth is NaN or infinite is no direction: building at it and retargeting to
-/// it are refused, the renderer keeps its target, and a finite retarget after it renders finite
-/// and ends on the new filter.
+/// A direction whose azimuth is NaN or infinite is the front, in `new` and in `retarget`, and nothing
+/// latches: a later finite direction renders finite and ends on its filter.
 #[test]
-fn a_direction_that_is_not_finite_is_refused_and_does_not_latch() {
+fn a_direction_that_is_not_finite_is_the_front() {
     let set = set(32);
+    let x = noise(400, 14);
     for azimuth in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(HrtfBinaural::new(Arc::clone(&set), at(azimuth, 0.0), Samples::new(50)).is_err());
-        let mut renderer =
-            HrtfBinaural::new(Arc::clone(&set), at(0.0, 0.0), Samples::new(50)).unwrap();
-        assert!(renderer.retarget(at(azimuth, 0.0)).is_err());
-        renderer.retarget(at(90.0, 0.0)).unwrap();
-        let x = noise(400, 14);
+        let run = |first: Direction| {
+            let mut built = HrtfBinaural::new(Arc::clone(&set), first, Samples::new(50));
+            let mut renderer =
+                HrtfBinaural::new(Arc::clone(&set), at(180.0, 0.0), Samples::new(50));
+            renderer.retarget(first);
+            (
+                render_binaural(&mut built, &x, 64),
+                render_binaural(&mut renderer, &x, 64),
+            )
+        };
+        assert_eq!(
+            run(at(azimuth, 0.0)),
+            run(at(0.0, 0.0)),
+            "azimuth {azimuth}"
+        );
+        let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(0.0, 0.0), Samples::new(50));
+        renderer.retarget(at(azimuth, 0.0));
+        renderer.retarget(at(90.0, 0.0));
         let out = render_binaural(&mut renderer, &x, 64);
         assert!(out.iter().all(|v| v.is_finite()), "azimuth {azimuth}");
         for (ear, ir) in responses(1).iter().enumerate() {
@@ -765,8 +790,7 @@ fn the_f32_renderer_matches_the_direct_convolution_of_its_responses() {
         .collect();
     let set = Arc::new(HrtfSet::<f32>::new(&measurements, RATE, RATE, Samples::new(32)).unwrap());
     let x: Vec<f32> = noise(700, 21).iter().map(|&v| v as f32).collect();
-    let mut renderer =
-        HrtfBinaural::new(Arc::clone(&set), at(90.0, 0.0), Samples::new(50)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(90.0, 0.0), Samples::new(50));
     let out = render(ChannelCount::MONO, ChannelCount::STEREO, &x, 64, |_, b| {
         renderer.process(b).unwrap()
     });

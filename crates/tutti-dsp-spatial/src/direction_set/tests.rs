@@ -59,7 +59,7 @@ fn probes(n: usize) -> Vec<Direction> {
 fn assert_tiles(set: &DirectionSet, probes: &[Direction]) {
     assert_eq!(set.bases.len(), 2 * set.len() - 4);
     for &direction in probes {
-        let solution = set.solve(direction).unwrap();
+        let solution = set.solve(direction);
         let p = unit_vector(direction);
         let mut sum = [0.0; 3];
         for (&vertex, &w) in solution
@@ -130,7 +130,7 @@ fn a_grid_of_rings_with_planar_quadrilaterals_tiles_the_sphere() {
     assert_tiles(&set, &probes(3000));
     // Each measured direction is its own base's only vertex with weight.
     for (k, &direction) in set.directions().iter().enumerate() {
-        let solution = set.solve(direction).unwrap();
+        let solution = set.solve(direction);
         let heavy: Vec<usize> = solution
             .vertices
             .iter()
@@ -143,20 +143,20 @@ fn a_grid_of_rings_with_planar_quadrilaterals_tiles_the_sphere() {
     }
 }
 
-/// A set with nothing below the horizon covers the directions above it and refuses the ones below.
+/// A set with nothing below the horizon covers the directions above it and not the ones below.
 #[test]
-fn a_dome_covers_what_is_above_it_and_refuses_what_is_below() {
+fn a_dome_covers_what_is_above_it_and_not_what_is_below() {
     let elevations: Vec<f64> = (0..6).map(|k| f64::from(k) * 15.0).collect();
     let mut dome = rings(24, &elevations);
     dome.remove(1);
     let set = DirectionSet::new(&dome).unwrap();
     for direction in probes(2000) {
         let above = direction.elevation.get() > 0.0;
-        let found = set.solve(direction);
+        let found = set.covered(direction);
         if above {
-            assert!(found.is_ok(), "{direction:?}");
+            assert!(found.is_some(), "{direction:?}");
         } else if direction.elevation.get() < -1.0 {
-            assert!(found.is_err(), "{direction:?}");
+            assert!(found.is_none(), "{direction:?}");
         }
     }
 }
@@ -174,9 +174,9 @@ fn a_raised_ring_is_one_polygon() {
         at(100.0, 60.0),
         at(-170.0, 50.0),
     ] {
-        assert!(set.solve(direction).is_ok(), "{direction:?}");
+        assert!(set.covered(direction).is_some(), "{direction:?}");
     }
-    assert!(set.solve(at(0.0, 0.0)).is_err());
+    assert!(set.covered(at(0.0, 0.0)).is_none());
 }
 
 /// The set holds [`DirectionSet::MAX`] directions and refuses one more, by name.
@@ -212,4 +212,82 @@ fn a_bad_set_is_refused_by_name() {
         DirectionSet::new(&[at(0.0, 0.0), at(180.0, 0.0)]),
         Err(DirectionSetError::Degenerate)
     );
+}
+
+/// The nearest direction of `set` to `direction` by angle, the lowest index of two as near.
+fn nearest(set: &DirectionSet, direction: Direction) -> usize {
+    let p = unit_vector(direction);
+    let mut best = (f64::NEG_INFINITY, 0);
+    for (k, &d) in set.directions().iter().enumerate() {
+        let cosine = dot(p, unit_vector(d));
+        if cosine > best.0 {
+            best = (cosine, k);
+        }
+    }
+    best.1
+}
+
+/// **Every direction has a base.** On a 3 degree grid including the poles, a set of every shape (a
+/// stereo pair, a ring, a raised ring, a dome, a closed sphere, one direction) answers: where a base
+/// contains the direction the answer is `covered`'s, unchanged; where none does it is the one
+/// nearest direction at full weight, the lowest index of two as near.
+#[test]
+fn every_direction_has_a_base_and_a_covered_one_keeps_its_own() {
+    let elevations: Vec<f64> = (0..6).map(|k| f64::from(k) * 15.0).collect();
+    let mut dome = rings(24, &elevations);
+    dome.remove(1);
+    let sets = [
+        DirectionSet::new(&[at(30.0, 0.0), at(-30.0, 0.0)]).unwrap(),
+        DirectionSet::new(&[at(0.0, 0.0), at(90.0, 0.0), at(180.0, 0.0), at(-90.0, 0.0)]).unwrap(),
+        DirectionSet::new(
+            &(0..8)
+                .map(|k| at(f64::from(k) * 45.0, 40.0))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
+        DirectionSet::new(&dome).unwrap(),
+        DirectionSet::new(&spiral(60)).unwrap(),
+        DirectionSet::new(&[at(20.0, 10.0)]).unwrap(),
+    ];
+    for (k, set) in sets.iter().enumerate() {
+        let mut uncovered = 0;
+        for azimuth in (-180..180).step_by(3) {
+            for elevation in (-90..=90).step_by(3) {
+                let direction = at(f64::from(azimuth), f64::from(elevation));
+                let solution = set.solve(direction);
+                let heavy = &solution.weights[..solution.arity];
+                assert!(heavy.iter().all(|w| w.is_finite() && *w >= 0.0));
+                assert!(solution.vertices.iter().all(|&v| v < set.len()));
+                if let Some(covered) = set.covered(direction) {
+                    assert_eq!(solution.vertices, covered.vertices, "{k} {direction:?}");
+                    assert_eq!(solution.weights, covered.weights, "{k} {direction:?}");
+                    assert_eq!(solution.arity, covered.arity);
+                } else {
+                    uncovered += 1;
+                    assert_eq!(solution.arity, 1);
+                    assert_eq!(solution.weights, [1.0, 0.0, 0.0]);
+                    assert_eq!(
+                        solution.vertices[0],
+                        nearest(set, direction),
+                        "{k} {direction:?}"
+                    );
+                }
+            }
+        }
+        // A pair has nothing behind it, a ring nothing on its axis, a raised ring nothing below it and a
+        // dome nothing under it; a closed sphere and one direction are covered everywhere.
+        assert_eq!(uncovered > 0, k < 4, "set {k}");
+    }
+}
+
+/// A direction whose azimuth is NaN or infinite is the front.
+#[test]
+fn a_direction_that_is_not_finite_is_the_front() {
+    let set = DirectionSet::new(&spiral(40)).unwrap();
+    for azimuth in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (got, front) = (set.solve(at(azimuth, 25.0)), set.solve(at(0.0, 25.0)));
+        assert_eq!(got.vertices, front.vertices);
+        assert_eq!(got.weights, front.weights);
+        assert!(set.covered(at(azimuth, 25.0)).is_none());
+    }
 }

@@ -9,7 +9,7 @@ use tutti_dsp_interpolation::{Ramp, WindowedSinc, lerp};
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{Direction, Latency, Real, SampleRate, Samples, Tail};
 
-use crate::direction_set::{DirectionSet, DirectionSetError, UncoveredDirection};
+use crate::direction_set::{DirectionSet, DirectionSetError};
 
 /// The frames a block is cut into: the size of the scratch, fixed.
 const CHUNK: usize = 64;
@@ -271,7 +271,7 @@ struct Voice<F: Float + FftFloat> {
 /// ];
 /// let rate = SampleRate::HZ_48000;
 /// let set = Arc::new(HrtfSet::<f32>::new(&measurements, rate, rate, Samples::new(8)).unwrap());
-/// let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(30.0), Samples::new(16)).unwrap();
+/// let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(30.0), Samples::new(16));
 ///
 /// let mut input = [0.0f32; 16];
 /// input[0] = 1.0;
@@ -301,15 +301,9 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// A silent renderer of `set` placed at `direction`, whose weights glide to another direction's
     /// in `steps` frames. Allocates.
     ///
-    /// # Errors
-    ///
-    /// [`UncoveredDirection`] when no base of the set contains `direction` or its azimuth is NaN or
-    /// infinite.
-    pub fn new(
-        set: Arc<HrtfSet<F>>,
-        direction: Direction,
-        steps: Samples,
-    ) -> Result<Self, UncoveredDirection> {
+    /// A `direction` no base of the set contains is placed as [`retarget`](Self::retarget) places it.
+    #[must_use]
+    pub fn new(set: Arc<HrtfSet<F>>, direction: Direction, steps: Samples) -> Self {
         let count = set.ears.len();
         let mut renderer = Self {
             voices: set
@@ -332,11 +326,11 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             steps,
             set,
         };
-        renderer.weigh(direction)?;
+        renderer.weigh(direction);
         renderer.to.copy_from_slice(&renderer.next);
         renderer.from.copy_from_slice(&renderer.next);
         renderer.assign_voices();
-        Ok(renderer)
+        renderer
     }
 
     /// Gives every measurement that has weight in `to` a voice: one that holds its responses, or a
@@ -379,28 +373,27 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
 
     /// The weights of the measurements at `direction`, into `next`: the coordinates in the base,
     /// scaled to sum to 1.
-    fn weigh(&mut self, direction: Direction) -> Result<(), UncoveredDirection> {
-        let solution = self.set.directions.solve(direction)?;
+    fn weigh(&mut self, direction: Direction) {
+        let solution = self.set.directions.solve(direction);
         let weights = &solution.weights[..solution.arity];
         let sum: f64 = weights.iter().sum();
         self.next.fill(0.0);
         for (&vertex, &w) in solution.vertices.iter().zip(weights) {
             self.next[vertex] = w / sum;
         }
-        Ok(())
     }
 
     /// Sets the target to `direction`: the weights glide there from where they are. A direction equal
     /// to the one already set leaves the glide as it is. Allocates nothing.
     ///
-    /// # Errors
-    ///
-    /// [`UncoveredDirection`] when no base of the set contains the direction or its azimuth is NaN or
-    /// infinite; the renderer keeps its target.
-    pub fn retarget(&mut self, direction: Direction) -> Result<(), UncoveredDirection> {
-        self.weigh(direction)?;
+    /// Every direction has a target. A direction a base of the set contains is the blend of that base's
+    /// measurements; one no base contains (above a set with nothing overhead, say) is the measurement
+    /// nearest to it by angle, the lowest index of two that are as near; one whose azimuth
+    /// is NaN or infinite is the front.
+    pub fn retarget(&mut self, direction: Direction) {
+        self.weigh(direction);
         if self.next == self.to {
-            return Ok(());
+            return;
         }
         let t = self.blend.now();
         for (from, &to) in self.from.iter_mut().zip(&self.to) {
@@ -410,7 +403,6 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         self.blend = Ramp::new(0.0).steps(self.steps);
         self.blend.retarget(1.0);
         self.assign_voices();
-        Ok(())
     }
 
     /// Moves to the direction it glides to now, skipping the rest of the glide.

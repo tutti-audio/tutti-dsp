@@ -3,7 +3,7 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_spatial::{Distance, DistanceDesign};
-use tutti_units::{Hz, Metres, SampleRate};
+use tutti_units::{Db, Hz, Metres, SampleRate};
 
 const FRAMES: usize = 64;
 
@@ -27,7 +27,7 @@ fn a_distance_runs_without_allocating() {
             )
             .unwrap();
             distance.process(&mut block).unwrap();
-            let _ = (distance.tail(), distance.latency());
+            let _ = (distance.tail(Db::new(-120.0)), distance.latency());
         }
         distance.jump_to_target();
         distance.reset();

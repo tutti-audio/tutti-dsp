@@ -112,7 +112,7 @@ fn ambisonic(c: &mut Criterion) {
     group.bench_function("encoder_moving", |b| {
         b.iter(|| {
             k += 7.0;
-            encoder.retarget(at(k)).unwrap();
+            encoder.retarget(at(k));
             run(
                 |block| encoder.process(block).unwrap(),
                 &mono,
@@ -123,16 +123,14 @@ fn ambisonic(c: &mut Criterion) {
         });
     });
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)).unwrap(),
+        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)),
         Samples::new(240),
     );
     let mut turn = 0.0;
     group.bench_function("rotator_moving", |b| {
         b.iter(|| {
             turn += 5.0;
-            rotator
-                .retarget(&Rotation::new(order, at(turn), ArcDegrees::new(0.0)).unwrap())
-                .unwrap();
+            rotator.retarget(at(turn), ArcDegrees::new(0.0));
             run(
                 |block| rotator.process(block).unwrap(),
                 &wide,
@@ -161,7 +159,7 @@ fn ambisonic(c: &mut Criterion) {
         let mut azimuth = 0.0;
         b.iter(|| {
             azimuth += 3.0;
-            black_box(layout.gains(at(azimuth)).ok())
+            black_box(layout.gains(at(azimuth)))
         });
     });
 }
@@ -186,13 +184,13 @@ fn binaural(c: &mut Criterion) {
         })
         .collect();
     let set = Arc::new(HrtfSet::<f32>::new(&measurements, RATE, RATE, Samples::new(64)).unwrap());
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(10.0), Samples::new(240)).unwrap();
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(10.0), Samples::new(240));
     let (input, mut output) = (signal(1), vec![0.0f32; 2 * FRAMES]);
     let mut azimuth = 0.0;
     c.bench_function("hrtf_binaural_512_frames_256_taps_moving", |b| {
         b.iter(|| {
             azimuth += 11.0;
-            renderer.retarget(at(azimuth)).unwrap();
+            renderer.retarget(at(azimuth));
             run(
                 |block| renderer.process(block).unwrap(),
                 &input,
