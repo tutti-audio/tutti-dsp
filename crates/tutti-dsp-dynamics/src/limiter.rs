@@ -222,7 +222,7 @@ impl<F: Float + Lerp> Limiter<F> {
     /// let plain = Limiter::<f32>::new(ChannelCount::MONO, rate, Lookahead::DEFAULT);
     /// let exact = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, Lookahead::DEFAULT)?;
     /// // The oversampler adds delay, so the latency is the lookahead asked for or longer.
-    /// assert!(exact.latency().samples() >= plain.latency().samples());
+    /// assert!(exact.latency().get() >= plain.latency().get());
     /// # Ok::<(), tutti_dsp_fir::FirError>(())
     /// ```
     pub fn true_peak(
@@ -240,7 +240,7 @@ impl<F: Float + Lerp> Limiter<F> {
         let first = up_delay.to_samples_floor().get().saturating_sub(1);
         let frames = lookahead_frames(lookahead, rate).max(need);
         let detector = TruePeak {
-            oversampler: plan.state(width, MaxBlock::of(Samples::new(CHUNK))),
+            oversampler: plan.state(width, CHUNK_BLOCK),
             clean: vec![F::ZERO; width.count() * CHUNK].into_boxed_slice(),
         };
         Ok(Self::build(
@@ -291,9 +291,16 @@ impl<F: Float + Lerp> Limiter<F> {
     }
 
     /// The delay of the signal: the lookahead, whole frames.
+    ///
+    /// # Panics
+    ///
+    /// Never: the lookahead is at most one second, or the oversampler's delay, far under
+    /// `2^32 - 1` frames.
     #[must_use]
     pub fn latency(&self) -> Latency {
-        Latency::new(Samples::new(self.lookahead))
+        Latency::new(Samples::new(self.lookahead)).expect(
+            "a lookahead is at most one second, or the oversampler's delay, far under 2^32 frames",
+        )
     }
 
     /// No tail: the gain only scales the delayed signal, whose delay is the
@@ -429,6 +436,12 @@ impl<F: Float + Lerp> Limiter<F> {
         Ok(())
     }
 }
+
+/// The block the true-peak oversampler is prepared for: one chunk.
+const CHUNK_BLOCK: MaxBlock = match MaxBlock::new(Samples::new(CHUNK)) {
+    Some(block) => block,
+    None => panic!("a chunk is a block"),
+};
 
 /// The delay of `lookahead` at `rate`, in whole frames: at least 1, at most one second.
 fn lookahead_frames(lookahead: Lookahead, rate: SampleRate) -> usize {

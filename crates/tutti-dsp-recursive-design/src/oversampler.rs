@@ -301,11 +301,17 @@ impl IirOversamplingPlan {
     ///
     /// The figure is nominal. The phase is not linear, so the delay of a frequency differs from it
     /// and is larger near the passband edge; [`delay`](Self::delay) is the figure before rounding.
+    ///
+    /// # Panics
+    ///
+    /// If the delay is longer than a [`Latency`] holds, `2^32 - 1` frames, which no half-band
+    /// design reaches.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(
             Real::ceil(self.shared.nominal - ROUNDING_SLACK) as usize,
         ))
+        .expect("the delay of at most three half-band IIR stages is far under 2^32 frames")
     }
 
     /// The round trip's group delay at DC in base frames, before [`latency`](Self::latency) rounds

@@ -38,7 +38,7 @@ fn the_frequency_response_is_the_dtft_of_the_taps() {
 fn a_fir_is_a_stable_system_with_its_delay_as_latency() {
     let fir = low_pass();
     let d = fir.delay();
-    assert_eq!(fir.latency().samples(), d);
+    assert_eq!(fir.latency().get(), d);
     assert_eq!(fir.tail(Db::new(-60.0)), Tail::Finite(d));
     assert_eq!(fir.spectral_radius().unwrap(), 0.0);
     assert!(fir.is_stable());
@@ -79,7 +79,7 @@ fn the_norm_and_tail_of_a_filter_written_by_hand() {
     let fir = Fir::new([0.25, -0.5, 1.0, -0.5, 0.25].into(), SampleRate::HZ_48000);
     assert_eq!(fir.l1_norm().unwrap(), 2.5);
     assert_eq!(fir.tail(Db::new(-60.0)), Tail::Finite(Samples::new(2)));
-    assert_eq!(fir.latency().samples(), Samples::new(2));
+    assert_eq!(fir.latency().get(), Samples::new(2));
     let one = Fir::new([1.0].into(), SampleRate::HZ_48000);
     assert_eq!(one.tail(Db::new(-60.0)), Tail::None);
     assert_eq!(one.l1_norm().unwrap(), 1.0);

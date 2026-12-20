@@ -25,7 +25,7 @@ processed.plane_mut(0).copy_from_slice(high.plane(0));
 let mut output = [0.0f32; 64];
 os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
 // The block comes out `plan.latency()` frames late.
-assert!(plan.latency().samples().get() > 0);
+assert!(plan.latency().get().get() > 0);
 ```
 
 With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude of any set of `Lti` bands, and `Convolver` is the fast convolution of every channel with a long impulse response, partitioned and overlap-added, with the transformed response shared between channels (`PartitionedResponse`) and an optional zero-latency head (`swap_response` points a convolver at another response of the same shape with no replay of the input), and `MatrixConvolver` is a matrix of such convolutions (true stereo, or ambisonics to the ears), and `Fir::minimum_phase` converts a filter to a `MinimumPhaseFir`, the minimum-phase one of the same magnitude response, by the cepstral fold (its energy at the front of the taps and a latency of 0; `FirFilter` runs either). The feature makes the crate `std`, because the FFT is; without it the crate is `no_std`.

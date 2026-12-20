@@ -713,11 +713,9 @@ fn format(
     ordering: AmbisonicOrdering,
     normalization: AmbisonicNormalization,
 ) -> ChannelMap {
-    ChannelMap::Ambisonic(AmbisonicFormat::new(
-        AmbisonicOrder::new(order).unwrap(),
-        ordering,
-        normalization,
-    ))
+    ChannelMap::Ambisonic(
+        AmbisonicFormat::new(AmbisonicOrder::new(order).unwrap(), ordering, normalization).unwrap(),
+    )
 }
 
 fn acn(order: u8, normalization: AmbisonicNormalization) -> ChannelMap {

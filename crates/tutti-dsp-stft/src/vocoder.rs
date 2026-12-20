@@ -48,7 +48,7 @@ use lock::PhaseLock;
 /// );
 /// let mut vocoder =
 ///     PhaseVocoder::<f64>::new(ChannelCount::MONO, ColaGeometry::try_from(geometry).unwrap());
-/// let latency = vocoder.latency().samples().get();
+/// let latency = vocoder.latency().get().get();
 ///
 /// let input: Vec<f64> = (0..1_024).map(|n| (n as f64 * 0.05).sin()).collect();
 /// let mut output = vec![0.0; 1_024];

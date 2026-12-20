@@ -94,7 +94,7 @@ fn a_quiet_signal_is_moved_by_the_drive_only() {
     let mut l = limiter::<f64>(ChannelCount::MONO, &controls(-6.0, -1.0, 0.1));
     let input = vec![amp(-20.0); 2_000];
     let out = run(&mut l, ChannelCount::MONO, &input);
-    let latency = l.latency().samples().get();
+    let latency = l.latency().get().get();
     assert!(
         out[..latency].iter().all(|&y| y == 0.0),
         "silent for the lookahead"
@@ -115,7 +115,7 @@ fn the_signal_is_delayed_by_the_lookahead() {
         input[3] = 0.5;
         let out = run(&mut l, ChannelCount::MONO, &input);
         let frames = Seconds::new(ms).to_samples_ceil(RATE).get();
-        assert_eq!(l.latency().samples().get(), frames);
+        assert_eq!(l.latency().get().get(), frames);
         assert_eq!(out[3 + frames], 0.5);
         assert_eq!(out.iter().filter(|&&y| y != 0.0).count(), 1);
     }
@@ -131,7 +131,7 @@ fn the_gain_recovers_with_the_release_time_constant() {
     let mut input = vec![0.1; 3_000];
     input[0] = 4.0;
     let out = run(&mut l, ChannelCount::MONO, &input);
-    let latency = l.latency().samples().get();
+    let latency = l.latency().get().get();
     let g0 = 1.0 / 4.0;
     for k in [1usize, 100, 480, 1_000] {
         let want = 1.0 - (1.0 - g0) * (-(k as f64) / 480.0).exp();
@@ -220,7 +220,7 @@ fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
         let mut l = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.0001)).unwrap();
         l.retarget(&controls(-12.0, -3.0, release)).unwrap();
         // The 100 us request is under what the oversampler needs: the latency is longer.
-        assert!(l.latency().samples().get() > 5);
+        assert!(l.latency().get().get() > 5);
         let out = run(&mut l, ChannelCount::MONO, &loud(8_000));
         let top = true_peak(&out[1_000..7_000], 64);
         assert!(top <= limit, "release {release}: {top} over {limit}");
@@ -260,14 +260,14 @@ fn the_true_peak_lookahead_is_the_up_delay_plus_one_frame() {
             "the oversampler delays by tens of frames: {least}"
         );
         let short = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, lookahead(0.0001)).unwrap();
-        assert_eq!(short.latency().samples().get(), least, "{rate:?}");
+        assert_eq!(short.latency().get().get(), least, "{rate:?}");
         // A lookahead past what the oversampler needs is what is asked for, whole frames.
         let long = Limiter::<f32>::true_peak(ChannelCount::MONO, rate, lookahead(0.01)).unwrap();
         assert_eq!(
-            long.latency().samples().get(),
+            long.latency().get().get(),
             (0.01 * rate.get()).ceil() as usize
         );
-        assert!(long.latency().samples().get() >= least);
+        assert!(long.latency().get().get() >= least);
     }
 }
 
@@ -287,7 +287,7 @@ fn a_non_finite_sample_does_not_latch() {
         input[200] = f32::INFINITY;
         input[300] = f32::NEG_INFINITY;
         let out = run(&mut l, ChannelCount::MONO, &input);
-        let latency = l.latency().samples().get();
+        let latency = l.latency().get().get();
         assert!(out[100 + latency].is_nan());
         assert!(out[200 + latency].is_finite() && out[300 + latency].is_finite());
         assert!(out[200 + latency] >= 0.0 && out[300 + latency] <= 0.0);
@@ -319,10 +319,10 @@ fn a_gain_ducked_by_an_infinity_recovers_in_a_few_release_constants() {
         let out = run(&mut l, ChannelCount::MONO, &input);
         let steady = 0.1 * amp(5.0) as f32;
         // The window that holds the minimum is at most the lookahead plus the oversampler's reach.
-        let window = l.latency().samples().get() + 16;
-        let at = 200 + l.latency().samples().get() + window + 5 * 480;
+        let window = l.latency().get().get() + 16;
+        let at = 200 + l.latency().get().get() + window + 5 * 480;
         assert!(
-            out[200 + l.latency().samples().get() + 3] < 0.01 * steady,
+            out[200 + l.latency().get().get() + 3] < 0.01 * steady,
             "the infinity ducks the gain"
         );
         assert!(
@@ -365,7 +365,7 @@ fn there_is_no_tail_past_the_latency() {
         let mut padded = input.clone();
         padded.resize(input.len() + 1_000, 0.0);
         let out = run(&mut l, ChannelCount::MONO, &padded);
-        let latency = l.latency().samples().get();
+        let latency = l.latency().get().get();
         let n = input.len();
         assert!(out[latency + n..].iter().all(|&y| y == 0.0), "{name}");
         assert_eq!(out[latency + n - 1], input[n - 1], "{name}");

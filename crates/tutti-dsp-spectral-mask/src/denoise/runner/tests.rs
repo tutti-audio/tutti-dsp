@@ -100,7 +100,7 @@ fn a_sine_against_a_zero_profile_is_passed_unchanged_one_latency_late() {
     let input = sine(8_192, Hz::new(1_234.5), rate);
     for rule_floor in [0.0, 0.5] {
         let mut subtracting = denoiser(subtraction(8.0, rule_floor), &silent());
-        assert_eq!(subtracting.latency().samples().get(), WINDOW);
+        assert_eq!(subtracting.latency().get().get(), WINDOW);
         let out = run(&mut subtracting, &input, 700);
         assert_all_within(&out, &delayed(&input, WINDOW), 0, 1e-9);
     }
@@ -376,7 +376,7 @@ fn a_finish_against_a_zero_profile_gives_the_delayed_input_through_the_last_samp
     for len in [0, 300, 2_000, 4_321] {
         let input = noise(len, 21);
         let mut denoiser = denoiser(subtraction(1.0, 0.0), &silent());
-        let latency = denoiser.latency().samples().get();
+        let latency = denoiser.latency().get().get();
         let (out, finish_len, written) = run_to_the_end(&mut denoiser, &input);
         assert_eq!(written, finish_len);
         assert!(finish_len >= latency, "{finish_len} frames hold {latency}");

@@ -213,7 +213,7 @@ fn the_output_pitch_of_a_sine_is_the_ratio_within_a_cent() {
 fn the_reported_latency_is_the_delay_of_an_impulse() {
     for (length, hop) in [(2_048, 512), (512, 128), (1_024, 256)] {
         let mut shifter = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(length, hop));
-        let latency = shifter.latency().samples().get();
+        let latency = shifter.latency().get().get();
         assert_eq!(latency, length + shifter.lead().get());
         let mut input = impulse::<f64>(8_192);
         input[300] = 0.5;
@@ -599,7 +599,7 @@ fn shifter_response(
     let mut shifter = PitchShifter::<f64>::new(ChannelCount::MONO, geometry);
     shifter.retarget(stretch(factor), shift(cents));
     let length = geometry.length().get();
-    let landing = (factor * (shifter.latency().samples().get() + at) as f64).ceil() as usize;
+    let landing = (factor * (shifter.latency().get().get() + at) as f64).ceil() as usize;
     let frames = landing + 8 * length;
     let mut input = vec![0.0; (frames as f64 / factor) as usize + 8 * length];
     input[at] = 1.0;

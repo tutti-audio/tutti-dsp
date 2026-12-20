@@ -65,17 +65,22 @@ impl Antialiasing {
     /// use tutti_units::{Latency, Samples};
     ///
     /// assert_eq!(Antialiasing::Off.latency(None), Latency::ZERO);
-    /// assert_eq!(Antialiasing::FirstOrder.latency(None), Latency::new(Samples::new(1)));
+    /// assert_eq!(Antialiasing::FirstOrder.latency(None), Latency::new(Samples::new(1)).unwrap());
     /// // At 4 times the rate the half frame is an eighth of a frame of the signal: none.
     /// assert_eq!(
     ///     Antialiasing::FirstOrder.latency(Some(OversamplingFactor::X4)),
     ///     Latency::ZERO,
     /// );
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Never: the figure is at most one frame.
     #[must_use]
     pub fn latency(self, factor: Option<OversamplingFactor>) -> Latency {
         let factor = factor.map_or(1, OversamplingFactor::get);
         Latency::new(Samples::new((self.depth() + factor) / (2 * factor)))
+            .expect("the depth of an antialiasing filter is at most 2 frames")
     }
 
     /// The frames of the signal the output rings after the input stops, at `factor` times the

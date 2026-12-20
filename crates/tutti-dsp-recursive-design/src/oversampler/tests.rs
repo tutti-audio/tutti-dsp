@@ -192,7 +192,7 @@ fn the_latency_is_the_centre_of_mass_rounded_up() {
                 .sum::<f64>()
                 / mass;
             assert!((mass - 1.0).abs() < 1e-3, "{factor:?}: DC gain {mass}");
-            let latency = plan.latency().samples().get() as f64;
+            let latency = plan.latency().get().get() as f64;
             assert!(
                 (centre - plan.delay().get()).abs() < 0.02,
                 "{factor:?} {centre} {}",

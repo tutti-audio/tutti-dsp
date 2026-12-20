@@ -106,7 +106,8 @@ fn the_sampling_decoder_gives_the_legendre_sum_of_the_angle() {
             AmbisonicOrder::new(order).unwrap(),
             AmbisonicOrdering::Acn,
             normalization,
-        );
+        )
+        .unwrap();
         let decoder = AmbisonicDecoder::sampling(f, &layout).unwrap();
         for source in sources() {
             let p = unit_vector(source);
@@ -138,7 +139,8 @@ fn on_a_regular_layout_the_energy_vector_points_at_the_source() {
                 AmbisonicOrder::new(order).unwrap(),
                 AmbisonicOrdering::Acn,
                 normalization,
-            );
+            )
+            .unwrap();
             let decoder = AmbisonicDecoder::sampling(f, &layout).unwrap();
             for source in sources() {
                 let g = feeds(&decoder, source);
@@ -440,8 +442,8 @@ fn a_stereo_pair_decodes_symmetrically_with_the_imaginary_speakers_dropped() {
 #[test]
 fn another_format_or_block_is_refused() {
     let order = AmbisonicOrder::new(1).unwrap();
-    assert!(AmbisonicDecoder::sampling(AmbisonicFormat::fuma(order), &cube()).is_err());
-    assert!(AmbisonicDecoder::allrad(AmbisonicFormat::fuma(order), &cube()).is_err());
+    assert!(AmbisonicDecoder::sampling(AmbisonicFormat::fuma(order).unwrap(), &cube()).is_err());
+    assert!(AmbisonicDecoder::allrad(AmbisonicFormat::fuma(order).unwrap(), &cube()).is_err());
     let decoder = AmbisonicDecoder::sampling(format(1), &cube()).unwrap();
     let input = [0.0f64; 4];
     let mut output = [0.0f64; 4];

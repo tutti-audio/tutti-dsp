@@ -56,7 +56,7 @@ fn a_stretch_of_one_is_the_input_after_the_latency() {
     for x in &signals {
         for block in [4_800, 1_000, 77] {
             let mut s = Wsola::<f64>::new(ChannelCount::MONO, &layout(512, 100));
-            let latency = s.latency().samples().get();
+            let latency = s.latency().get().get();
             assert_eq!(latency, 612);
             let y = run(&mut s, x, block);
             assert!(y.len() > x.len() - 2_000, "{}", y.len());
@@ -70,7 +70,7 @@ fn a_stretch_of_one_is_the_input_after_the_latency() {
         }
         let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
         let mut s = Wsola::<f32>::new(ChannelCount::MONO, &layout(512, 100));
-        let latency = s.latency().samples().get();
+        let latency = s.latency().get().get();
         let y = run(&mut s, &x32, 999);
         for n in 0..y.len() - latency {
             assert!((y[latency + n] - x32[n]).abs() < 1e-5);
@@ -339,7 +339,7 @@ fn a_grain_length_keeps_the_range_checked_shape() {
 #[test]
 fn an_impulse_comes_out_at_the_latency() {
     let mut s = Wsola::<f64>::new(ChannelCount::MONO, &layout(128, 16));
-    let latency = s.latency().samples().get();
+    let latency = s.latency().get().get();
     let y = run(&mut s, &impulse::<f64>(2_000), 500);
     assert_eq!(y.iter().position(|&v| v.abs() > 1e-9), Some(latency));
 }

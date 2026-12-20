@@ -145,7 +145,7 @@ fn a_sine_is_delayed_by_the_group_delay() {
     assert_eq!(
         FirFilter::<f64>::new(ChannelCount::MONO, &fir)
             .latency()
-            .samples()
+            .get()
             .get(),
         delay
     );

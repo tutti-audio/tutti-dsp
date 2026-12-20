@@ -47,7 +47,7 @@
 //!
 //! let layout = WsolaLayout::new(GrainLength::new(256).unwrap(), Samples::new(32)).unwrap();
 //! let mut stretcher = Wsola::<f64>::new(ChannelCount::MONO, &layout);
-//! let latency = stretcher.latency().samples().get();
+//! let latency = stretcher.latency().get().get();
 //!
 //! let input: Vec<f64> = (0..2_048).map(|n| (n as f64 * 0.05).sin()).collect();
 //! let mut output = vec![0.0; 2_048];

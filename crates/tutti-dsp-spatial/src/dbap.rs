@@ -86,7 +86,7 @@ impl Rolloff {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DbapError {
-    /// No speaker, or more than [`MAX_CHANNELS`] (16).
+    /// No speaker, or more than [`MAX_CHANNELS`] (64).
     #[error("a layout has 1 to {MAX_CHANNELS} speakers, not {0}")]
     Speakers(usize),
     /// The weights are not one per speaker.

@@ -40,11 +40,11 @@ pub struct ChannelOutOfRange {
 )]
 pub struct Polarity {
     width: ChannelCount,
-    /// Bit `c` is set when channel `c` is inverted; a width holds at most [`MAX_CHANNELS`] = 16.
-    inverted: u16,
+    /// Bit `c` is set when channel `c` is inverted; a width holds at most [`MAX_CHANNELS`] = 64.
+    inverted: u64,
 }
 
-const _: () = assert!(MAX_CHANNELS == u16::BITS as usize);
+const _: () = assert!(MAX_CHANNELS == u64::BITS as usize);
 
 impl Polarity {
     /// Every channel of `width` inverted.
@@ -52,9 +52,9 @@ impl Polarity {
     pub fn all(width: ChannelCount) -> Self {
         let count = width.count();
         let inverted = if count >= MAX_CHANNELS {
-            u16::MAX
+            u64::MAX
         } else {
-            (1u16 << count) - 1
+            (1u64 << count) - 1
         };
         Self { width, inverted }
     }
@@ -68,12 +68,12 @@ impl Polarity {
         width: ChannelCount,
         channels: impl IntoIterator<Item = ChannelIndex>,
     ) -> Result<Self, ChannelOutOfRange> {
-        let mut inverted = 0u16;
+        let mut inverted = 0u64;
         for channel in channels {
             if width.index(channel.get()).is_none() {
                 return Err(ChannelOutOfRange { channel, width });
             }
-            inverted |= 1 << channel.get();
+            inverted |= 1u64 << channel.get();
         }
         Ok(Self { width, inverted })
     }

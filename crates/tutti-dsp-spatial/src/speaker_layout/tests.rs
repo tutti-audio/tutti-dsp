@@ -1,6 +1,8 @@
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Azimuth, Elevation};
 
+use tutti_buffers::MAX_CHANNELS;
+
 use super::*;
 use crate::direction_set::{dot, norm, unit_vector};
 
@@ -174,10 +176,14 @@ fn a_ring_ignores_the_elevation_of_the_source() {
 #[test]
 fn a_bad_layout_is_refused_by_name() {
     assert_eq!(SpeakerLayout::new(&[]).unwrap_err(), LayoutError::Empty);
-    let many: Vec<Direction> = (0..17).map(|i| at(f64::from(i) * 20.0, 0.0)).collect();
+    let many: Vec<Direction> = (0..=MAX_CHANNELS)
+        .map(|i| at(i as f64 * 20.0, 0.0))
+        .collect();
     assert_eq!(
         SpeakerLayout::new(&many).unwrap_err(),
-        LayoutError::TooMany { count: 17 }
+        LayoutError::TooMany {
+            count: MAX_CHANNELS + 1
+        }
     );
     assert_eq!(
         SpeakerLayout::new(&[at(10.0, 0.0), at(50.0, 0.0), at(10.0, 0.0)]).unwrap_err(),

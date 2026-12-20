@@ -614,12 +614,17 @@ impl<F: Float + FftFloat> Convolver<F> {
 
     /// The processing latency: the partition, or none for a
     /// [zero-latency](PartitionedResponse::zero_latency) response.
+    ///
+    /// # Panics
+    ///
+    /// Never: a partition is at most [`MAX_PARTITION`] frames, which a [`Latency`] holds.
     #[must_use]
     pub fn latency(&self) -> Latency {
         if self.response.is_zero_latency() {
             Latency::ZERO
         } else {
             Latency::new(self.response.partition())
+                .expect("a partition is at most MAX_PARTITION, 2^20 frames")
         }
     }
 

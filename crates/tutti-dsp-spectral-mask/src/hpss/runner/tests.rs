@@ -77,7 +77,7 @@ fn a_click_lands_one_latency_late_in_the_percussive_part() {
     let rule = MaskRule::default();
     for time in [9, 13, 17] {
         let mut percussive = runner(config(time, rule), Part::Percussive);
-        let latency = percussive.latency().samples().get();
+        let latency = percussive.latency().get().get();
         assert_eq!(latency, WINDOW + time / 2 * HOP);
         let out = run(&mut percussive, &input, 700);
         let peak = (0..out.len())
@@ -105,7 +105,7 @@ fn a_stationary_sinusoid_is_the_harmonic_part() {
     let input = sine(16_384, Hz::new(20.0 * 48_000.0 / WINDOW as f64), rate);
     let rule = MaskRule::default();
     let mut harmonic = runner(config(9, rule), Part::Harmonic);
-    let latency = harmonic.latency().samples().get();
+    let latency = harmonic.latency().get().get();
     let filled = latency + 9 * HOP;
     let out = run(&mut harmonic, &input, 1_000);
     assert_all_within(&out, &delayed(&input, latency), filled, 1e-6);
@@ -130,7 +130,7 @@ fn the_parts_sum_to_the_delayed_input() {
         let mut latency = 0;
         for part in [Part::Harmonic, Part::Percussive, Part::Residual] {
             let mut hpss = runner(config(7, rule), part);
-            latency = hpss.latency().samples().get();
+            latency = hpss.latency().get().get();
             for (s, x) in sum.iter_mut().zip(run(&mut hpss, &input, 512)) {
                 *s += x;
             }
@@ -264,7 +264,7 @@ fn a_non_finite_sample_clears_the_history() {
 
     let rule = MaskRule::default();
     let mut hpss = runner(config(9, rule), Part::Harmonic);
-    let latency = hpss.latency().samples().get();
+    let latency = hpss.latency().get().get();
     let out = run(&mut hpss, &input, 500);
     let last_nan = out
         .iter()
@@ -332,7 +332,7 @@ fn a_finish_gives_the_delayed_input_through_the_last_sample() {
         let cases = [(&tone, Part::Harmonic), (&click, Part::Percussive)];
         for (signal, part) in cases {
             let mut hpss = runner(config(time, rule), part);
-            let latency = hpss.latency().samples().get();
+            let latency = hpss.latency().get().get();
             let (out, finish_len, written) = run_to_the_end(&mut hpss, signal);
             assert_eq!(written, finish_len);
             assert!(finish_len >= latency, "{finish_len} frames hold {latency}");
@@ -367,7 +367,7 @@ fn the_finished_parts_sum_to_the_delayed_input() {
         let mut latency = 0;
         for part in [Part::Harmonic, Part::Percussive, Part::Residual] {
             let mut hpss = runner(config(9, rule), part);
-            latency = hpss.latency().samples().get();
+            latency = hpss.latency().get().get();
             let (out, ..) = run_to_the_end(&mut hpss, &input);
             sum.resize(out.len(), 0.0);
             for (s, x) in sum.iter_mut().zip(out) {

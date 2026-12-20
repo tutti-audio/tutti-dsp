@@ -414,10 +414,11 @@ impl<F: Float + Lerp> Delay<F> {
         let (input, mut output) = block.split();
         let xs: [&[F]; MAX_CHANNELS] =
             core::array::from_fn(|c| if c < w { &input.plane(c)[..n] } else { &[] });
-        let mut ys: [&mut [F]; MAX_CHANNELS] = Default::default();
-        for (y, plane) in ys.iter_mut().zip(output.iter_mut()) {
-            *y = &mut plane[..n];
-        }
+        let mut planes = output.iter_mut();
+        let mut ys: [&mut [F]; MAX_CHANNELS] = core::array::from_fn(|_| match planes.next() {
+            Some(plane) => &mut plane[..n],
+            None => &mut [],
+        });
 
         let coupled = !self.routing.is_none()
             && (self.cross.now() != F::ZERO || self.cross.target() != F::ZERO);

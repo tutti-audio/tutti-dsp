@@ -260,9 +260,14 @@ impl<F: Float> Wsola<F> {
 
     /// The frames from an input impulse to its output at unity: one grain and the tolerance, which the
     /// first grain waits for. A stretch moves where the impulse lands, not this figure.
+    ///
+    /// # Panics
+    ///
+    /// Never: a grain is at most 16384 frames and the tolerance at most the grain.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(self.grain + self.tolerance))
+            .expect("a grain is at most 16384 frames and the tolerance at most the grain")
     }
 
     /// The stretch in force.

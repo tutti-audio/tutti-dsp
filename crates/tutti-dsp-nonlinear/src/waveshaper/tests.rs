@@ -941,7 +941,7 @@ fn the_delay_is_the_centroid_of_the_impulse_response() {
         );
         assert_eq!(
             order.latency(None),
-            Latency::new(Samples::new(1)),
+            Latency::new(Samples::new(1)).unwrap(),
             "{order:?}"
         );
     }
@@ -955,7 +955,7 @@ fn the_delay_is_the_centroid_of_the_impulse_response() {
     );
     assert_eq!(
         Antialiasing::SecondOrder.latency(Some(OversamplingFactor::X2)),
-        Latency::new(Samples::new(1))
+        Latency::new(Samples::new(1)).unwrap()
     );
     assert_eq!(
         Antialiasing::SecondOrder.latency(Some(OversamplingFactor::X4)),

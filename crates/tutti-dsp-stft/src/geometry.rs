@@ -293,9 +293,15 @@ impl StftGeometry {
 
     /// The delay of an analysis followed by a synthesis: one whole window, since a frame cannot
     /// be analysed before its window has arrived.
+    ///
+    /// # Panics
+    ///
+    /// If the window is longer than a [`Latency`] holds, `2^32 - 1` frames, a length whose
+    /// transform no memory fits.
     #[must_use]
     pub fn latency(self) -> Latency {
         Latency::new(self.length())
+            .expect("a window is far under 2^32 frames, as its FFT must fit in memory")
     }
 
     /// The window's `length` coefficients, each crossed once into `F`.

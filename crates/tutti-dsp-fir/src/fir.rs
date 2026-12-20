@@ -27,7 +27,7 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 /// // An odd length, so the delay is a whole number of frames.
 /// assert_eq!(fir.len().get() % 2, 1);
 /// assert_eq!(fir.delay(), Samples::new((fir.len().get() - 1) / 2));
-/// assert_eq!(fir.latency().samples(), fir.delay());
+/// assert_eq!(fir.latency().get(), fir.delay());
 /// ```
 ///
 /// # Serde
@@ -126,6 +126,7 @@ impl Lti for Fir {
     /// The group delay: the frames from the input to the centre tap, where the response peaks.
     fn latency(&self) -> Latency {
         Latency::new(self.delay())
+            .expect("a filter has far under 2^33 taps, so its group delay is far under 2^32 frames")
     }
 
     /// The frames after the centre tap: the taps past it, whatever `floor` is.

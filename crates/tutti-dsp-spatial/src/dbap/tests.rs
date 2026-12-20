@@ -1,6 +1,8 @@
 use tutti_dsp_fixtures::noise;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
+use tutti_buffers::MAX_CHANNELS;
+
 use super::*;
 
 fn at(x: f64, y: f64, z: f64) -> Position {
@@ -178,8 +180,11 @@ fn speakers_at_one_position_share_the_gain() {
 #[test]
 fn what_cannot_be_built_is_refused_by_name() {
     assert_eq!(DbapLayout::new(&[]).unwrap_err(), DbapError::Speakers(0));
-    let many = vec![at(0.0, 0.0, 0.0); 17];
-    assert_eq!(DbapLayout::new(&many).unwrap_err(), DbapError::Speakers(17));
+    let many = vec![at(0.0, 0.0, 0.0); MAX_CHANNELS + 1];
+    assert_eq!(
+        DbapLayout::new(&many).unwrap_err(),
+        DbapError::Speakers(MAX_CHANNELS + 1)
+    );
     let one = DbapLayout::new(&[at(0.0, 0.0, 0.0)]).unwrap();
     assert_eq!(
         one.clone().with_weights(&[]).unwrap_err(),

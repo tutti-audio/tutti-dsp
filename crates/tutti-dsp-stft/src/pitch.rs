@@ -180,7 +180,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
     /// source that supplies that integral to within the lead is never starved.
     #[must_use]
     pub fn lead(&self) -> Samples {
-        Samples::new(self.vocoder.stft.latency().samples().get() - self.vocoder.stft.length())
+        Samples::new(self.vocoder.stft.latency().get().get() - self.vocoder.stft.length())
     }
 
     /// The frames from an input impulse to its output at no shift and unity stretch: the window

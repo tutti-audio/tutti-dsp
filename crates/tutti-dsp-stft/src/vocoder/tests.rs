@@ -69,7 +69,7 @@ fn at_unity_the_output_is_the_input_after_the_latency() {
             }
             let mut vocoder =
                 PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry(length, hop, window));
-            let latency = vocoder.latency().samples().get();
+            let latency = vocoder.latency().get().get();
             assert_eq!(latency, length);
             let output = pull(&mut vocoder, &input, input.len(), 100);
             assert_close(&output[latency..], &input[..input.len() - latency], 1e-10);
@@ -90,7 +90,7 @@ fn at_unity_the_output_is_the_input_after_the_latency() {
 fn an_impulse_is_out_after_the_reported_latency() {
     let geometry = geometry(512, 128, CosineWindow::HANN);
     let mut vocoder = PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry);
-    let latency = vocoder.latency().samples().get();
+    let latency = vocoder.latency().get().get();
     let mut input = impulse::<f64>(2_048);
     input[300] = 0.5;
     let output = pull(&mut vocoder, &input, 2_048, 2_048);
@@ -795,7 +795,7 @@ fn vocoder_response(
     let mut vocoder = PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry);
     vocoder.retarget(stretch(factor));
     let length = geometry.length().get();
-    let landing = (factor * (vocoder.latency().samples().get() + at) as f64).ceil() as usize;
+    let landing = (factor * (vocoder.latency().get().get() + at) as f64).ceil() as usize;
     let frames = landing + 4 * length;
     let mut input = vec![0.0; (frames as f64 / factor) as usize + 4 * length];
     input[at] = 1.0;

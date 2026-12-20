@@ -92,7 +92,8 @@ fn a_plane_wave_moves_to_the_aberrated_direction_at_the_stated_gain() {
             order(1),
             tutti_buffers::AmbisonicOrdering::Acn,
             tutti_buffers::AmbisonicNormalization::N3d,
-        ),
+        )
+        .unwrap(),
     ] {
         for axis in directions() {
             for db in [-12.0, 3.0, 9.5] {
@@ -131,7 +132,8 @@ fn the_lorentz_invariant_is_conserved() {
                 order(1),
                 tutti_buffers::AmbisonicOrdering::Acn,
                 tutti_buffers::AmbisonicNormalization::N3d,
-            ),
+            )
+            .unwrap(),
             3.0,
         ),
     ] {
@@ -256,7 +258,7 @@ fn what_cannot_zoom_is_refused() {
     );
     assert!(matches!(
         AmbisonicZoom::new(
-            AmbisonicFormat::fuma(order(1)),
+            AmbisonicFormat::fuma(order(1)).unwrap(),
             front,
             Dominance::NEUTRAL,
             steps

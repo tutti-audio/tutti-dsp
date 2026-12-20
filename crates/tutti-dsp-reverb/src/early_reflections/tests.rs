@@ -1,4 +1,4 @@
-use tutti_buffers::{ChannelIndex, Planes, PlanesMut};
+use tutti_buffers::{ChannelIndex, MAX_CHANNELS, Planes, PlanesMut};
 use tutti_dsp_fixtures::impulse;
 use tutti_units::Gain;
 
@@ -120,10 +120,10 @@ fn a_tap_that_cannot_run_is_refused_with_its_index() {
         Some(EarlyReflectionsError::Gain { index: 1 })
     );
     assert_eq!(
-        e(&[tap(1.0, 1.0, 16)]),
+        e(&[tap(1.0, 1.0, MAX_CHANNELS)]),
         Some(EarlyReflectionsError::Channel {
             index: 0,
-            channel: 16
+            channel: MAX_CHANNELS
         })
     );
     assert!(matches!(

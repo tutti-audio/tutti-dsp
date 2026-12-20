@@ -103,7 +103,7 @@ fn the_latency_is_the_measured_delay_of_the_response() {
         let mut x = vec![0.0; 300];
         x[0] = 1.0;
         let y = run(&mut c, &x, 300);
-        let latency = c.latency().samples().get();
+        let latency = c.latency().get().get();
         assert_eq!(latency, if zero_latency { 0 } else { partition });
         assert!(y[..latency].iter().all(|&v| v == 0.0));
         assert_within(&y[latency..latency + 100], &h, 1e-13);

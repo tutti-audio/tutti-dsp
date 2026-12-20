@@ -16,7 +16,7 @@ pub enum LayoutError {
     /// No speaker.
     #[error("a layout has at least one speaker")]
     Empty,
-    /// More speakers than [`MAX_CHANNELS`] (16).
+    /// More speakers than [`MAX_CHANNELS`] (64).
     #[error("{count} speakers is more than the {MAX_CHANNELS} a layout holds")]
     TooMany {
         /// The speakers given.
@@ -47,7 +47,7 @@ impl From<DirectionSetError> for LayoutError {
     }
 }
 
-/// The speakers of a layout, at most [`MAX_CHANNELS`] (16), and the pairs or triplets (*bases*) a
+/// The speakers of a layout, at most [`MAX_CHANNELS`] (64), and the pairs or triplets (*bases*) a
 /// source is panned between. Built before audio processing starts, which also closes a layout that
 /// does not surround the listener with imaginary speakers for [`mdap_gains`](Self::mdap_gains);
 /// [`gains`](Self::gains) and `mdap_gains` allocate nothing.

@@ -258,7 +258,7 @@ fn delayed(input: &[f64], by: usize) -> Vec<f64> {
 fn a_modulator_equal_to_the_carrier_returns_the_carrier() {
     let input = noise(8_192, 11);
     let mut synth = synthesizer(30);
-    assert_eq!(synth.latency().samples().get(), WINDOW);
+    assert_eq!(synth.latency().get().get(), WINDOW);
     let out = run(&mut synth, &input, &input, 700);
     for (n, (g, w)) in out.iter().zip(delayed(&input, WINDOW)).enumerate() {
         assert!((g - w).abs() <= 1e-9, "frame {n}: {g} against {w}");

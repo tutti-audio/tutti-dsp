@@ -47,12 +47,12 @@ tutti-dsp-window = { path = "crates/tutti-dsp-window", version = "0.1.0" }
 tutti-dsp-fixtures = { path = "testing/tutti-dsp-fixtures" }
 # Pinned by full revision of their repositories until they are on crates.io. Every repository of
 # the build takes the same `tutti-units` revision, or its types do not unify.
-tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "922d3013ee0089cf4882a7e9a64a5822cf750a7a", version = "0.1.0", default-features = false }
-tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "922d3013ee0089cf4882a7e9a64a5822cf750a7a" }
-tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "922d3013ee0089cf4882a7e9a64a5822cf750a7a", version = "0.1.0", default-features = false }
-tutti-curve = { git = "https://github.com/tutti-audio/tutti-units", rev = "922d3013ee0089cf4882a7e9a64a5822cf750a7a", version = "0.1.0" }
-tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "e4a9ccb179673f02b805ec7ca923de71691bb3dd", version = "0.1.0", default-features = false }
-tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "e4a9ccb179673f02b805ec7ca923de71691bb3dd", version = "0.1.0", default-features = false }
+tutti-units = { git = "https://github.com/tutti-audio/tutti-units", rev = "f915eb9bddb4deac51422e20021c9a5181badb6f", version = "0.1.0", default-features = false }
+tutti-test-support = { git = "https://github.com/tutti-audio/tutti-units", rev = "f915eb9bddb4deac51422e20021c9a5181badb6f" }
+tutti-music = { git = "https://github.com/tutti-audio/tutti-units", rev = "f915eb9bddb4deac51422e20021c9a5181badb6f", version = "0.1.0", default-features = false }
+tutti-curve = { git = "https://github.com/tutti-audio/tutti-units", rev = "f915eb9bddb4deac51422e20021c9a5181badb6f", version = "0.1.0" }
+tutti-buffers = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "ecd581c2c84948449579933bd557053db5d13d6f", version = "0.1.0", default-features = false }
+tutti-spectrum = { git = "https://github.com/tutti-audio/tutti-buffers", rev = "ecd581c2c84948449579933bd557053db5d13d6f", version = "0.1.0", default-features = false }
 # `Serialize` and `Deserialize` behind each crate's opt-in `serde` feature; `alloc` keeps the `no_std` crates `no_std`.
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
 # The round trip of the `serde` feature's tests; a dev-dependency only.

@@ -344,9 +344,15 @@ impl OversamplingPlan {
     /// base-rate frames. The stages' own delay is a whole number only for a factor of 2, so for a
     /// larger factor the last up stage reads its input a few higher-rate frames late to pad it;
     /// [`up_delay`](Self::up_delay) and [`down_delay`](Self::down_delay) split the figure.
+    ///
+    /// # Panics
+    ///
+    /// Never: a stage has at most 2^20 taps, so the round trip is far under `2^32 - 1` frames.
     #[must_use]
     pub fn latency(&self) -> Latency {
-        Latency::new(self.shared.latency)
+        Latency::new(self.shared.latency).expect(
+            "each stage is at most 2^20 taps, so the round trip is under 2^25 base-rate frames",
+        )
     }
 
     /// The group delay of the down-sampling half alone, in base frames: how far a generator that

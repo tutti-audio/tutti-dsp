@@ -82,7 +82,8 @@ fn n3d_is_sn3d_scaled_by_the_root_of_the_degree() {
         AmbisonicOrder::new(3).unwrap(),
         AmbisonicOrdering::Acn,
         AmbisonicNormalization::N3d,
-    );
+    )
+    .unwrap();
     for d in directions() {
         let sn3d = Harmonics::new(format(3), d).unwrap();
         let scaled = Harmonics::new(n3d, d).unwrap();
@@ -117,9 +118,9 @@ fn a_degrees_squares_sum_to_one_in_sn3d() {
 fn a_format_that_is_not_acn_with_sn3d_or_n3d_is_refused() {
     let order = AmbisonicOrder::new(1).unwrap();
     for format in [
-        AmbisonicFormat::fuma(order),
-        AmbisonicFormat::new(order, AmbisonicOrdering::Acn, AmbisonicNormalization::MaxN),
-        AmbisonicFormat::new(order, AmbisonicOrdering::FuMa, AmbisonicNormalization::Sn3d),
+        AmbisonicFormat::fuma(order).unwrap(),
+        AmbisonicFormat::new(order, AmbisonicOrdering::Acn, AmbisonicNormalization::MaxN).unwrap(),
+        AmbisonicFormat::new(order, AmbisonicOrdering::FuMa, AmbisonicNormalization::Sn3d).unwrap(),
     ] {
         let err = Harmonics::new(format, at(0.0, 0.0)).unwrap_err();
         let HarmonicsError::Format(err) = err else {

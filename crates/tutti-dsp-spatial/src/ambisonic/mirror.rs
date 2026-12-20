@@ -3,7 +3,7 @@ use tutti_units::{Latency, Tail};
 
 use super::degree_of;
 
-const _: () = assert!(MAX_CHANNELS == u16::BITS as usize);
+const _: () = assert!(MAX_CHANNELS == u64::BITS as usize);
 
 /// The axis a reflection negates: the plane it mirrors in is the one the axis is normal to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,18 +68,18 @@ pub enum MirrorAxis {
 pub struct AmbisonicMirror {
     order: AmbisonicOrder,
     axis: MirrorAxis,
-    /// Bit `c` is set when ACN channel `c` changes sign; an order holds at most 16 channels.
-    flipped: u16,
+    /// Bit `c` is set when ACN channel `c` changes sign; an order holds at most 64 channels.
+    flipped: u64,
 }
 
 impl AmbisonicMirror {
     /// The reflection of a field of `order` along `axis`.
     #[must_use]
     pub fn new(order: AmbisonicOrder, axis: MirrorAxis) -> Self {
-        let mut flipped = 0u16;
+        let mut flipped = 0u64;
         for acn in 0..order.channels().count() {
             if flips(axis, acn) {
-                flipped |= 1 << acn;
+                flipped |= 1u64 << acn;
             }
         }
         Self {

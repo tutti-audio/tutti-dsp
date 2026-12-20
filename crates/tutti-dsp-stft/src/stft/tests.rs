@@ -72,7 +72,7 @@ fn the_identity_hook_returns_the_input_after_the_latency() {
         let hop = length / window.cola_overlap();
         let geometry = cola(length, hop, window);
         let mut stft = Stft::<f64>::new(ChannelCount::MONO, geometry);
-        let latency = stft.latency().samples().get();
+        let latency = stft.latency().get().get();
         assert_eq!(latency, length);
         let mut seen = 0;
         let output = run(&mut stft, &input, input.len(), 100, |index, spectra| {
@@ -112,7 +112,7 @@ fn a_kaiser_geometry_returns_the_input_under_the_identity_hook() {
         let geometry =
             ColaGeometry::within(geometry, tutti_units::Normalized::new(ripple).unwrap()).unwrap();
         let mut stft = Stft::<f64>::new(ChannelCount::MONO, geometry);
-        let latency = stft.latency().samples().get();
+        let latency = stft.latency().get().get();
         let output = run(&mut stft, &input, input.len(), 100, |_, _| {});
         assert_close(
             &output[latency + length..],
@@ -141,7 +141,7 @@ fn a_hook_that_zeroes_one_bin_attenuates_that_frequency_to_a_third() {
     let steady = 4 * length..frames - 2 * length;
     let render = |zeroed: &[usize]| {
         let mut stft = Stft::<f64>::new(ChannelCount::MONO, cola(length, hop, CosineWindow::HANN));
-        let latency = stft.latency().samples().get();
+        let latency = stft.latency().get().get();
         let output = run(&mut stft, &sum, frames, 256, |_, mut spectra| {
             for mut row in spectra.rows_mut() {
                 for &bin in zeroed {
@@ -216,7 +216,7 @@ fn flush_gives_the_last_window_of_the_input() {
     let (length, hop) = (256, 64);
     let input = noise(2_000, 9);
     let mut stft = Stft::<f64>::new(ChannelCount::MONO, cola(length, hop, CosineWindow::HANN));
-    let latency = stft.latency().samples().get();
+    let latency = stft.latency().get().get();
     let mut output = vec![0.0; input.len()];
     let counts = stft
         .process(
@@ -288,7 +288,7 @@ fn a_hook_sees_each_channel_in_its_own_row() {
     let right = noise(frames, 6);
     let planar: Vec<f64> = left.iter().chain(&right).copied().collect();
     let mut stft = Stft::<f64>::new(width, cola(length, hop, CosineWindow::HANN));
-    let latency = stft.latency().samples().get();
+    let latency = stft.latency().get().get();
     let mut out = vec![0.0; 2 * frames];
     let counts = stft
         .process(
@@ -371,7 +371,7 @@ fn impulse_response(
     let frames = at + 4 * stft.length();
     let mut input = vec![0.0; frames];
     input[at] = 1.0;
-    let landing = stft.latency().samples().get() + at;
+    let landing = stft.latency().get().get() + at;
     (run(stft, &input, frames, 37, hook), landing)
 }
 
@@ -468,8 +468,7 @@ fn the_frames_of_a_stretched_stream_reach_the_vocoders_tail() {
                 let frames = ((factor * (at + 4 * length) as f64) as usize).max(at + 4 * length);
                 let mut input = vec![0.0; (frames as f64 / factor) as usize + 4 * length];
                 input[at] = 1.0;
-                let landing =
-                    (factor * (stft.latency().samples().get() + at) as f64).ceil() as usize;
+                let landing = (factor * (stft.latency().get().get() + at) as f64).ceil() as usize;
                 let out = run(
                     &mut stft,
                     &input,

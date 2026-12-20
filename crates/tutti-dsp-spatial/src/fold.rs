@@ -266,8 +266,8 @@ const fn fallbacks(missing: Speaker) -> &'static [&'static [Speaker]] {
         TopFrontCenter => &[&[FrontCenter], &[FrontLeft, FrontRight]],
         FrontLeftOfCenter => &[&[FrontCenter], &[FrontLeft]],
         FrontRightOfCenter => &[&[FrontCenter], &[FrontRight]],
-        TopFrontLeft => &[&[FrontLeft]],
-        TopFrontRight => &[&[FrontRight]],
+        FrontLeftWide | TopFrontLeft => &[&[FrontLeft]],
+        FrontRightWide | TopFrontRight => &[&[FrontRight]],
         TopSideLeft => &[&[SideLeft], &[FrontLeft]],
         TopSideRight => &[&[SideRight], &[FrontRight]],
         TopBackLeft => &[&[BackLeft], &[SideLeft], &[FrontLeft]],
@@ -287,7 +287,7 @@ const fn fallbacks(missing: Speaker) -> &'static [&'static [Speaker]] {
             &[SideLeft, SideRight],
             &[FrontLeft, FrontRight],
         ],
-        FrontLeft | FrontRight | LowFrequency | Unknown(_) | Unassigned => &[],
+        FrontLeft | FrontRight | LowFrequency | LowFrequency2 | Unknown(_) | Unassigned => &[],
     }
 }
 

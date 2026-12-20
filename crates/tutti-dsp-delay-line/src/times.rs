@@ -28,14 +28,13 @@ use tutti_units::Seconds;
 )]
 pub struct ChannelTimes(Times);
 
-/// What [`ChannelTimes`] holds: no time of its own, or a time for each channel past the first.
+/// What [`ChannelTimes`] holds: no time of its own when `linked`, or the first `count` of `times`,
+/// the time of each channel past the first.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Times {
-    Linked,
-    Each {
-        count: usize,
-        times: [Seconds; MAX_CHANNELS - 1],
-    },
+struct Times {
+    linked: bool,
+    count: usize,
+    times: [Seconds; MAX_CHANNELS - 1],
 }
 
 /// Why a [`ChannelTimes`] could not be built.
@@ -64,22 +63,23 @@ impl ChannelTimes {
     /// Returns the times of a delay whose every channel follows the control.
     #[must_use]
     pub const fn linked() -> Self {
-        Self(Times::Linked)
+        Self(Times {
+            linked: true,
+            count: 0,
+            times: [Seconds::ZERO; MAX_CHANNELS - 1],
+        })
     }
 
     /// Returns whether every channel follows the control.
     #[must_use]
     pub const fn is_linked(&self) -> bool {
-        matches!(self.0, Times::Linked)
+        self.0.linked
     }
 
     /// Returns the times of channels 1 and up, empty when linked.
     #[must_use]
     pub fn fixed(&self) -> &[Seconds] {
-        match &self.0 {
-            Times::Linked => &[],
-            Times::Each { count, times } => &times[..*count],
-        }
+        &self.0.times[..self.0.count]
     }
 }
 
@@ -109,7 +109,8 @@ impl TryFrom<&[Seconds]> for ChannelTimes {
             }
             all[i] = t;
         }
-        Ok(Self(Times::Each {
+        Ok(Self(Times {
+            linked: false,
             count: times.len(),
             times: all,
         }))

@@ -30,14 +30,13 @@ use tutti_music::NoteDuration;
 )]
 pub struct NoteTimes(Notes);
 
-/// What [`NoteTimes`] holds: one note for every channel, or a note for each.
+/// What [`NoteTimes`] holds: the first `count` of `notes`, which are one note for every channel when
+/// `linked` and a note for each channel otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Notes {
-    Linked(NoteDuration),
-    Each {
-        count: usize,
-        notes: [NoteDuration; MAX_CHANNELS],
-    },
+struct Notes {
+    linked: bool,
+    count: usize,
+    notes: [NoteDuration; MAX_CHANNELS],
 }
 
 /// Why a [`NoteTimes`] could not be built.
@@ -61,29 +60,31 @@ impl NoteTimes {
     /// Returns the notes of a delay whose every channel plays `note`.
     #[must_use]
     pub const fn linked(note: NoteDuration) -> Self {
-        Self(Notes::Linked(note))
+        Self(Notes {
+            linked: true,
+            count: 1,
+            notes: [note; MAX_CHANNELS],
+        })
     }
 
     /// Returns the notes given: one when every channel plays the same.
     #[must_use]
     pub fn notes(&self) -> &[NoteDuration] {
-        match &self.0 {
-            Notes::Linked(note) => core::slice::from_ref(note),
-            Notes::Each { count, notes } => &notes[..*count],
-        }
+        &self.0.notes[..self.0.count]
     }
 
     /// Returns whether every channel plays one note.
     #[must_use]
     pub const fn is_linked(&self) -> bool {
-        matches!(self.0, Notes::Linked(_))
+        self.0.linked
     }
 
     /// Channel `c`'s note.
     pub(crate) fn of_channel(&self, c: usize) -> NoteDuration {
-        match &self.0 {
-            Notes::Linked(note) => *note,
-            Notes::Each { notes, .. } => notes[c],
+        if self.0.linked {
+            self.0.notes[0]
+        } else {
+            self.0.notes[c]
         }
     }
 }
@@ -109,7 +110,8 @@ impl TryFrom<&[NoteDuration]> for NoteTimes {
         }
         let mut all = [first; MAX_CHANNELS];
         all[..notes.len()].copy_from_slice(notes);
-        Ok(Self(Notes::Each {
+        Ok(Self(Notes {
+            linked: false,
             count: notes.len(),
             notes: all,
         }))
@@ -128,9 +130,10 @@ enum NoteTimesForm {
 #[cfg(feature = "serde")]
 impl From<NoteTimes> for NoteTimesForm {
     fn from(notes: NoteTimes) -> Self {
-        match notes.0 {
-            Notes::Linked(note) => Self::Linked(note),
-            Notes::Each { .. } => Self::Each(notes.notes().to_vec()),
+        if notes.is_linked() {
+            Self::Linked(notes.0.notes[0])
+        } else {
+            Self::Each(notes.notes().to_vec())
         }
     }
 }

@@ -102,7 +102,7 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
 fn an_impulse_peaks_at_the_reported_latency() {
     for factor in FACTORS {
         let plan = plan(factor);
-        let latency = plan.latency().samples().get();
+        let latency = plan.latency().get().get();
         for block in [1, 7, 64, 700] {
             let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(block));
             assert_eq!(os.latency(), plan.latency());
@@ -149,7 +149,7 @@ fn an_impulse_peaks_at_the_up_delay_at_the_higher_rate() {
         }
         assert_eq!(
             plan.up_delay().get() + plan.down_delay().get(),
-            plan.latency().samples().get() as f64,
+            plan.latency().get().get() as f64,
             "{factor:?}"
         );
     }
@@ -170,7 +170,7 @@ fn the_tail_is_the_measured_support_past_the_latency() {
         let Tail::Finite(tail) = plan.tail() else {
             panic!("{factor:?}: the tail is not finite");
         };
-        let end = plan.latency().samples().get() + tail.get();
+        let end = plan.latency().get().get() + tail.get();
         assert!(
             (end - 1..=end).contains(&last),
             "{factor:?}: {last} vs {end}"
@@ -217,7 +217,7 @@ fn a_passband_sine_round_trips_delayed_within_the_ripple() {
         let stages = factor.get().trailing_zeros() as f64;
         let bound = 2.0 * 2.0 * stages * DELTA;
         let plan = plan(factor);
-        let latency = plan.latency().samples().get();
+        let latency = plan.latency().get().get();
         for bin in [60, TONE_BIN, 1800] {
             let x = sine(bin, WARMUP + WINDOW);
             let mut os = plan.state::<f32>(ChannelCount::MONO, max_block(128));
@@ -463,7 +463,7 @@ fn a_nan_leaves_with_its_response() {
         let first = pass_through(&mut os, &x, 64);
         assert!(first.iter().any(|s| s.is_nan()));
         let rest = pass_through(&mut os, &[0.0; 64 * 8], 64);
-        let latency = plan.latency().samples().get();
+        let latency = plan.latency().get().get();
         assert!(
             rest[2 * latency + 64..].iter().all(|&s| s == 0.0),
             "{factor:?}"
@@ -476,7 +476,7 @@ fn a_nan_leaves_with_its_response() {
 fn a_block_round_trips_in_either_format() {
     fn run<F: Float>() {
         let plan = plan(OversamplingFactor::X2);
-        let latency = plan.latency().samples().get();
+        let latency = plan.latency().get().get();
         let mut os = plan.state::<F>(ChannelCount::MONO, max_block(256));
         let x: Vec<F> = (0..WARMUP + WINDOW)
             .map(|n| F::from_design(Real::sin(TAU * (60 * n) as f64 / WINDOW as f64)))
@@ -547,7 +547,7 @@ fn a_lower_passband_edge_is_a_shorter_filter() {
             .plan(RATE)
             .unwrap()
             .latency()
-            .samples()
+            .get()
             .get()
     };
     assert!(latency(0.5) < latency(0.9));

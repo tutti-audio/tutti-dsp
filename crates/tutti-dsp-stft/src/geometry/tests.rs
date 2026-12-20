@@ -214,11 +214,8 @@ fn the_frames_over_a_signal_and_the_span_of_their_synthesis_are_counted() {
 /// An analysis then a synthesis waits for one whole window.
 #[test]
 fn the_latency_is_one_window() {
-    assert_eq!(
-        geometry(1_024, 256).latency().samples(),
-        Samples::new(1_024)
-    );
-    assert_eq!(geometry(3, 1).latency().samples(), Samples::new(3));
+    assert_eq!(geometry(1_024, 256).latency().get(), Samples::new(1_024));
+    assert_eq!(geometry(3, 1).latency().get(), Samples::new(3));
 }
 
 fn kaiser(beta: f64) -> KaiserWindow {

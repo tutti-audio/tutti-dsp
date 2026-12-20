@@ -288,9 +288,15 @@ impl<F: Float + FftFloat> Stft<F> {
     }
 
     /// The frames from an input impulse to its output: one window, which a frame waits to fill.
+    ///
+    /// # Panics
+    ///
+    /// If the window and its lead are longer than a [`Latency`] holds, `2^32 - 1` frames, a length
+    /// whose transform no memory fits.
     #[must_use]
     pub fn latency(&self) -> Latency {
         Latency::new(Samples::new(self.geometry.length().get() + self.lead))
+            .expect("a window and its lead are far under 2^32 frames, as the window's FFT must fit in memory")
     }
 
     /// The frames the response to an input impulse reaches past the frame it lands on, beyond
@@ -327,7 +333,7 @@ impl<F: Float + FftFloat> Stft<F> {
         }
         self.energy.fill(F::ZERO);
         self.cursor = Cursor {
-            fed: self.latency().samples().get(),
+            fed: self.latency().get().get(),
             last_start: None,
             finished: 0,
             frames: 0,

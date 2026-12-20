@@ -119,13 +119,17 @@ impl<F: Float + FftFloat> Hpss<F> {
 
     /// The frames from an input impulse to its output: the transform's window plus the median
     /// along time's lookahead, `time.half()` hops.
+    ///
+    /// # Panics
+    ///
+    /// If the window and the lookahead are longer than a [`Latency`] holds, `2^32 - 1` frames, a
+    /// length whose transform no memory fits.
     #[must_use]
     pub fn latency(&self) -> Latency {
         let hop = self.stft.geometry().hop().get();
         let lookahead = self.state.config.time.half() * hop;
-        Latency::new(Samples::new(
-            self.stft.latency().samples().get() + lookahead,
-        ))
+        Latency::new(Samples::new(self.stft.latency().get().get() + lookahead))
+            .expect("a window and the median's lookahead are far under 2^32 frames, as the transform's memory holds them")
     }
 
     /// Back to silence: the stream starts again, with [`latency`](Self::latency) frames of
