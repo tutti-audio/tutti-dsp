@@ -226,6 +226,11 @@ impl HopWindow {
         self.completed = 0;
     }
 
+    /// The frames a hop spans.
+    pub(crate) fn hop(&self) -> usize {
+        self.hop
+    }
+
     /// The frames until the hop in progress completes.
     pub(crate) fn frames_to_hop(&self) -> usize {
         self.hop - self.frames

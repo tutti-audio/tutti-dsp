@@ -1,5 +1,6 @@
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::sine;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Hz;
 
 use super::*;
@@ -217,7 +218,7 @@ fn what_cannot_run_is_refused_and_reset_starts_over() {
     assert!(l.short_term().is_some() && l.gain() != Db::UNITY);
     l.reset();
     assert_eq!((l.short_term(), l.gain()), (None, Db::UNITY));
-    assert_eq!((l.latency(), l.tail()), (Latency::ZERO, Tail::None));
+    assert_eq!(l.latency(), Latency::ZERO);
 }
 
 /// `retarget_clamped` takes controls `retarget` accepts exactly as it does, and a control `retarget`
@@ -279,4 +280,94 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
             "{asked:?}"
         );
     }
+}
+
+/// The gain in dB before the first frame of silence that follows the programme `lead`, then after
+/// each of `frames` frames of it.
+fn gain_after_silence(l: &mut Leveller<f64>, lead: &[f64], frames: usize) -> Vec<f64> {
+    run(l, lead);
+    silence_gains(l, frames)
+}
+
+/// The gain before the first of `frames` frames of silence and after each of them.
+fn silence_gains(l: &mut Leveller<f64>, frames: usize) -> Vec<f64> {
+    let silence = [0.0];
+    let mut gain = vec![l.gain().get()];
+    for _ in 0..frames {
+        run(l, &silence);
+        gain.push(l.gain().get());
+    }
+    gain
+}
+
+/// The frames from the first silent one until the gain is within `floor` of the distance it was from
+/// `rest` when the silence began and stays there: the steps the gain takes, as the gate's test counts
+/// them.
+fn frames_to_rest(gain: &[f64], rest: f64, floor: Db) -> usize {
+    let bound = floor.to_amplitude().get() * (gain[0] - rest).abs();
+    gain.iter()
+        .rposition(|g| (g - rest).abs() > bound)
+        .map_or(0, |n| n + 1)
+}
+
+fn tail_frames(l: &Leveller<f64>, floor: Db) -> usize {
+    l.tail(floor).samples().expect("a finite tail").get()
+}
+
+/// A gain that rises toward a louder aim stops when the window empties, inside the tail; one that is
+/// over its aim falls with the attack time from where it was, and the tail is no more than 3 frames longer
+/// than the measured count.
+#[test]
+fn the_tail_covers_the_gain_after_silence_and_is_close_to_it_for_a_fall() {
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        // A -10 LKFS programme is cut to the target, then the window empties and the gain rises.
+        let rising = LevellerControls {
+            max_cut: Db::new(30.0),
+            ..controls(-23.0, 0.3, 0.5)
+        };
+        let mut l = leveller::<f64>(&rising);
+        let tail = tail_frames(&l, floor);
+        let gain = gain_after_silence(&mut l, &tone(6.0, -10.0), tail + 48_000);
+        let rest = *gain.last().expect("gains");
+        let measured = frames_to_rest(&gain, rest, floor);
+        assert!(measured <= tail, "rise {floor:?}: {measured} > {tail}");
+        assert!(measured > 140_000, "the rise runs while the window drains");
+
+        // A -40 LKFS programme is lifted by 17 dB; a cap of 5 dB on the boost then pulls the gain
+        // down by 12 dB at the attack time, with the window still full.
+        let lifted = LevellerControls {
+            max_boost: Db::new(20.0),
+            ..controls(-23.0, 0.5, 0.3)
+        };
+        let mut l = leveller::<f64>(&lifted);
+        run(&mut l, &tone(6.0, -40.0));
+        assert!((l.gain().get() - 17.0).abs() < 0.05, "{:?}", l.gain());
+        l.retarget(&LevellerControls {
+            max_boost: Db::new(5.0),
+            ..lifted
+        })
+        .unwrap();
+        let tail = tail_frames(&l, floor);
+        let gain = silence_gains(&mut l, tail + 48_000);
+        let measured = frames_to_rest(&gain, 5.0, floor);
+        assert!(measured <= tail, "fall {floor:?}: {measured} > {tail}");
+        assert!(tail <= measured + 3, "fall {floor:?}: {tail} vs {measured}");
+    }
+}
+
+/// The window is the floor of the tail (31 hops of 100 ms at 48 kHz with instant times), and a longer
+/// attack time gives a longer tail once its pole is the longer; the release time is the rising pole's
+/// and does not count.
+#[test]
+fn the_tail_is_the_window_or_the_attack_pole_whichever_is_longer() {
+    let tail = |attack: f64, release: f64| {
+        let l = leveller::<f64>(&controls(-23.0, attack, release));
+        l.tail(TAIL_FLOOR).samples().unwrap().get()
+    };
+    assert_eq!(tail(0.0, 0.0), 31 * 4_800);
+    assert_eq!(tail(0.05, 0.0), 31 * 4_800);
+    let slow = tail(2.0, 0.0);
+    assert!(slow > 31 * 4_800);
+    assert!(tail(4.0, 0.0) > slow);
+    assert_eq!(tail(2.0, 10.0), slow);
 }

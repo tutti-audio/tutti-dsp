@@ -1,9 +1,9 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_section::{DesignError, OnePoleState};
-use tutti_units::{Ballistics, Db, Latency, SampleRate, Seconds, Tail};
+use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::{MAX_THRESHOLD, clamp_db, db_gain};
+use crate::common::{MAX_THRESHOLD, clamp_db, db_gain, ramp_tail};
 use crate::error::{ControlsError, within};
 use crate::follower::clamped_ballistics;
 use crate::loudness_meter::{LoudnessMeter, SHORT_TERM_HOPS};
@@ -80,7 +80,8 @@ struct Aim<F> {
 ///
 /// The gain in force and the loudness read are [`gain`](Self::gain) and
 /// [`short_term`](Self::short_term). There is no latency (the measurement is of the signal being
-/// shaped, so the gain lags the programme) and no tail. A frame whose K-weighted value is not finite
+/// shaped, so the gain lags the programme). Its output is silent as soon as its signal is, but its gain keeps moving
+/// after, and [`tail`](Self::tail) says for how long. A frame whose K-weighted value is not finite
 /// counts for nothing, as in the meter. Nothing allocates after construction.
 ///
 /// # Examples
@@ -259,10 +260,29 @@ impl<F: Float> Leveller<F> {
         Latency::ZERO
     }
 
-    /// No tail: the gain only scales its input.
+    /// How long after the signal goes silent the gain keeps moving, to `floor`: the 3 s window the
+    /// loudness is read over takes to empty, or the frames the gain takes to cover all but `floor`
+    /// of its distance to its aim, whichever is longer. [`TAIL_FLOOR`] is the usual `floor`.
+    ///
+    /// The aim changes at each hop of 100 ms while a hop of the programme is in the window, and
+    /// only upward (the loudness it is read from only falls), until the window is empty: 31 hops,
+    /// the 30 it holds and the one the signal stopped in. A gain that is under its aim rises while
+    /// the loudness is over the gate and stops when the window is empty, whose silence is under any
+    /// gate. A gain that is over its aim (the cut a louder programme asked for, or a boost the
+    /// controls now cap) falls with the follower's release pole, the time of
+    /// [`LevellerControls::times`]' `attack`, whatever the window holds: `ceil(ln(floor) /
+    /// ln(decay))` frames and one more (see [`Dynamics::tail`](crate::Dynamics::tail)), from the
+    /// distance at the moment the signal stops; a gain that is nearer its aim takes less.
+    ///
+    /// The tail is of the gain and not of the output, which is silent as soon as its input is.
+    ///
+    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        Tail::None
+    pub fn tail(&self, floor: Db) -> Tail {
+        let window = ramp_tail(Samples::new(
+            self.meter.window().hop() * (SHORT_TERM_HOPS + 1),
+        ));
+        window.max(self.settings.follower.release_tail(floor))
     }
 
     /// Where the gain aims for the loudness read and the settings: `target - L` within the range, and
