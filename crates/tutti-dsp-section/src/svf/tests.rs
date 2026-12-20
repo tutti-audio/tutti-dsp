@@ -754,8 +754,8 @@ fn a_clamped_gain_design_at_every_corner_is_stable_and_finite_in_both_floats() {
     corners::<f64>();
 }
 
-/// A deep boost with a high Q has a damping `1 / (Q A)` under `1 / MAX_Q`; the clamped design holds it
-/// there, and a deep cut with a low Q has one over `1 / MIN_Q`, held there too.
+/// A deep boost with a high Q has a damping `1 / (Q A)` under `1 / MAX_Q`; the clamped design keeps it
+/// at that bound, and a deep cut with a low Q has one over `1 / MIN_Q`, kept at that bound too.
 #[test]
 fn a_clamped_peaking_filter_keeps_its_damping_in_range() {
     let rate = SampleRate::HZ_48000;
