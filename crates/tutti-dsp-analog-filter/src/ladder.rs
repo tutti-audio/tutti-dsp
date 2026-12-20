@@ -90,6 +90,29 @@ impl<F: Real> Ladder<F> {
         })
     }
 
+    /// As [`new`](Self::new) with the controls moved into their ranges as
+    /// [`LadderCoefficients::new_clamped`] says, so none are refused.
+    ///
+    /// # Real-time
+    ///
+    /// Allocates the states. Call it during setup, not from a real-time audio callback.
+    #[must_use]
+    pub fn new_clamped(
+        width: ChannelCount,
+        rate: SampleRate,
+        controls: &LadderControls,
+        steps: Samples,
+    ) -> Self {
+        Self {
+            rate,
+            filter: Filter::new(
+                width,
+                LadderCoefficients::new_clamped(controls, rate),
+                steps,
+            ),
+        }
+    }
+
     /// The number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
@@ -106,6 +129,13 @@ impl<F: Real> Ladder<F> {
         self.filter
             .retarget(LadderCoefficients::new(controls, self.rate)?);
         Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with the controls moved into their ranges as
+    /// [`LadderCoefficients::new_clamped`] says, so none are refused. Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &LadderControls) {
+        self.filter
+            .retarget(LadderCoefficients::new_clamped(controls, self.rate));
     }
 
     /// Moves the coefficients to the target design at once, skipping the ramp. Call it after
@@ -167,6 +197,15 @@ impl<F: Real> Ladder<F> {
     /// ```
     pub fn tail_at(&self, controls: &LadderControls, floor: Db) -> Result<Tail, DesignError> {
         Ok(LadderCoefficients::<F>::new(controls, self.rate)?.tail(floor))
+    }
+}
+
+impl<F: Real> Ladder<F> {
+    /// As [`tail_at`](Self::tail_at) with the controls moved into their ranges as
+    /// [`LadderCoefficients::new_clamped`] says, so none are refused.
+    #[must_use]
+    pub fn tail_at_clamped(&self, controls: &LadderControls, floor: Db) -> Tail {
+        LadderCoefficients::<F>::new_clamped(controls, self.rate).tail(floor)
     }
 }
 

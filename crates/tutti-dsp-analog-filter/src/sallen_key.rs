@@ -1,7 +1,8 @@
+use crate::range::clamp_drive;
 use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_nonlinear::newton;
-use tutti_dsp_section::{DesignError, Section, prewarp, ring_out};
+use tutti_dsp_section::{DesignError, Section, prewarp, prewarp_clamped, ring_out};
 use tutti_units::{Db, Drive, Hz, Normalized, Real, Resonance, SampleRate, Tail};
 
 /// The feedback gain at a resonance of one: the analog filter's poles are on the imaginary axis from
@@ -179,8 +180,28 @@ impl<F: Real> SallenKeyCoefficients<F> {
     /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
     /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
     pub fn new(controls: &SallenKeyControls, rate: SampleRate) -> Result<Self, DesignError> {
-        Ok(Self {
-            g: F::from_design(prewarp(controls.cutoff, rate)?),
+        Ok(Self::at(prewarp(controls.cutoff, rate)?, controls))
+    }
+
+    /// As [`new`](Self::new) with the cutoff moved into
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge) and the drive
+    /// into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN is unity),
+    /// so no controls are refused. Inside the ranges it is the set `new` designs, bit for bit.
+    #[must_use]
+    pub fn new_clamped(controls: &SallenKeyControls, rate: SampleRate) -> Self {
+        Self::at(
+            prewarp_clamped(controls.cutoff, rate),
+            &SallenKeyControls {
+                drive: clamp_drive(controls.drive),
+                ..*controls
+            },
+        )
+    }
+
+    /// The set of `controls` at the prewarped gain `g`.
+    fn at(g: f64, controls: &SallenKeyControls) -> Self {
+        Self {
+            g: F::from_design(g),
             k: F::from_design(SELF_OSCILLATION * controls.resonance.get()),
             drive: F::from_unit(controls.drive),
             mode: controls.mode,
@@ -188,7 +209,7 @@ impl<F: Real> SallenKeyCoefficients<F> {
                 SallenKeySaturation::Linear => F::ONE,
                 SallenKeySaturation::Asinh { linear_part } => F::from_unit(linear_part),
             },
-        })
+        }
     }
 
     /// The solved loop: `y = A + B (b + k sat(y))` for the injection `b` into the feedback node, with

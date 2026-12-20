@@ -1,7 +1,8 @@
+use crate::range::clamp_drive;
 use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_nonlinear::newton;
-use tutti_dsp_section::{DesignError, Section, prewarp, ring_out};
+use tutti_dsp_section::{DesignError, Section, prewarp, prewarp_clamped, ring_out};
 use tutti_units::{Db, Drive, Hz, Mix, Real, Resonance, SampleRate, Tail};
 
 /// The Newton steps of the antisaturated loop: six, from the closed-form solution of the linear loop (the
@@ -172,6 +173,26 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
     /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
     /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
     pub fn new(controls: &SaturatedSvfControls, rate: SampleRate) -> Result<Self, DesignError> {
+        Ok(Self::at(prewarp(controls.cutoff, rate)?, controls))
+    }
+
+    /// As [`new`](Self::new) with the cutoff moved into
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge) and the drive
+    /// into [`MIN_DRIVE`](crate::MIN_DRIVE) up to [`MAX_DRIVE`](crate::MAX_DRIVE) (a NaN is unity),
+    /// so no controls are refused. Inside the ranges it is the set `new` designs, bit for bit.
+    #[must_use]
+    pub fn new_clamped(controls: &SaturatedSvfControls, rate: SampleRate) -> Self {
+        Self::at(
+            prewarp_clamped(controls.cutoff, rate),
+            &SaturatedSvfControls {
+                drive: clamp_drive(controls.drive),
+                ..*controls
+            },
+        )
+    }
+
+    /// The set of `controls` at the prewarped gain `g`.
+    fn at(g: f64, controls: &SaturatedSvfControls) -> Self {
         let (low, high, band) = match controls.output {
             SaturatedSvfOutput::Morph(m) => {
                 let m = m.get();
@@ -179,15 +200,15 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
             }
             SaturatedSvfOutput::BandPass => (0.0, 0.0, 1.0),
         };
-        Ok(Self {
-            g: F::from_design(prewarp(controls.cutoff, rate)?),
+        Self {
+            g: F::from_design(g),
             damping: F::from_design(1.0 - controls.resonance.get()),
             drive: F::from_unit(controls.drive),
             low: F::from_design(low),
             high: F::from_design(high),
             band: F::from_design(band),
             saturation: controls.saturation,
-        })
+        }
     }
 
     /// The first integrator's output `y_BP` for the input `x` (driven) and the states: closed form

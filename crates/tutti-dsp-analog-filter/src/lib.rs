@@ -69,6 +69,11 @@
 //! `with_no_denormals`), as the filters of `tutti-dsp-section` do. The crate is `no_std`, and uses
 //! `alloc` for the per-channel states.
 //!
+//! Each coefficient set has a fallible `new`, which refuses a cutoff outside `(0, Nyquist)`, and an
+//! infallible `new_clamped`, which moves the cutoff into [`cutoff_range`](tutti_dsp_section::cutoff_range)
+//! and the drive into [`MIN_DRIVE`] up to [`MAX_DRIVE`] ([`clamp_drive`]) and is `new`'s set, bit for
+//! bit, inside those ranges.
+//!
 //! # Features
 //!
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the controls of the ladders, the Sallen-Key filter and the saturated state-variable filter, and the vocabularies they name. It enables no `std`.
@@ -99,10 +104,13 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+mod clamped_tests;
 mod coefficients;
 mod controls;
 mod diode;
 mod ladder;
+mod range;
 mod sallen_key;
 mod saturated_svf;
 #[cfg(all(test, feature = "serde"))]
@@ -114,6 +122,7 @@ pub use coefficients::{LadderCoefficients, LadderState};
 pub use controls::{LadderControls, LadderSaturation, LadderType};
 pub use diode::{DiodeLadderCoefficients, DiodeLadderControls, DiodeLadderState, DiodeSaturation};
 pub use ladder::Ladder;
+pub use range::{MAX_DRIVE, MIN_DRIVE, clamp_drive};
 pub use sallen_key::{
     SallenKeyCoefficients, SallenKeyControls, SallenKeyMode, SallenKeySaturation, SallenKeyState,
 };
