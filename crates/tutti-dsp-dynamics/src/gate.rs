@@ -4,13 +4,13 @@ use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::{db_gain, driven, for_chunks, level_db, ramp_tail, scale_by_gains};
-use crate::error::{ControlsError, finite, within};
+use crate::common::{
+    MAX_RANGE, MAX_THRESHOLD, clamp_db, db_gain, driven, for_chunks, level_db, ramp_tail,
+    scale_by_gains,
+};
+use crate::error::{ControlsError, within};
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
-
-/// The deepest closed gain, in dB: 10^(-400/20) is 1e-20, silence to every float.
-const MAX_RANGE: f64 = 400.0;
 
 /// The controls of a [`Gate`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -180,9 +180,7 @@ impl<F: Float> Gate<F> {
             hold_left: 0,
             key: KeyPath::new(width, rate),
         };
-        // The default controls are inside every range `retarget` checks, so it cannot refuse them.
-        let default = gate.retarget(&GateControls::default());
-        debug_assert!(default.is_ok());
+        gate.retarget_clamped(&GateControls::default());
         gate
     }
 
@@ -212,14 +210,23 @@ impl<F: Float> Gate<F> {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold, range or hold that is not finite (an infinite
-    /// hold included), [`ControlsError::OutOfRange`] for a hold under 0, or a range above 0 dB or under -400 dB, and [`ControlsError::Design`] for a
-    /// key filter the rate cannot design. Nothing changes when a control is refused.
+    /// hold included), [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
+    /// ([`MAX_THRESHOLD`]), a hold under 0, or a range above 0 dB or under -400 dB
+    /// ([`MAX_RANGE`]), and [`ControlsError::Design`] for a key filter the rate cannot design.
+    /// Nothing changes when a control is refused. [`retarget_clamped`](Self::retarget_clamped)
+    /// moves the controls into their ranges instead of refusing them.
     pub fn retarget(&mut self, controls: &GateControls) -> Result<(), ControlsError> {
-        let threshold = finite("threshold", controls.threshold.get())?;
+        let threshold = within(
+            "threshold",
+            controls.threshold.get(),
+            -MAX_THRESHOLD.get(),
+            MAX_THRESHOLD.get(),
+            "within 400 dB either way",
+        )?;
         let range = within(
             "range",
             controls.range.get(),
-            -MAX_RANGE,
+            -MAX_RANGE.get(),
             0.0,
             "within 0 to -400 dB",
         )?;
@@ -232,9 +239,32 @@ impl<F: Float> Gate<F> {
         )?;
         self.key.check(controls.key_filter)?;
         self.key.retarget(controls.key_filter)?;
+        self.adopt(controls, threshold, range, hold);
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with the threshold moved into 400 dB either way
+    /// ([`MAX_THRESHOLD`]), the range into 0 to -400 dB ([`MAX_RANGE`]), the hold to 0 or more
+    /// (an infinite hold reads as the longest finite one) and the key filter's cutoff and `Q`
+    /// into the ranges of [`Svf::lowpass_clamped`](tutti_dsp_section::Svf::lowpass_clamped), so no
+    /// controls are refused. A threshold, range or hold that is NaN reads as 0 dB, 0 dB and 0
+    /// seconds. Controls that [`retarget`](Self::retarget) accepts take effect as they do there.
+    /// Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &GateControls) {
+        let threshold = clamp_db(controls.threshold, -MAX_THRESHOLD, MAX_THRESHOLD).get();
+        let range = clamp_db(controls.range, -MAX_RANGE, Db::UNITY).get();
+        let hold = controls.hold.get();
+        let hold = if hold > 0.0 { hold.min(f64::MAX) } else { 0.0 };
+        self.key.retarget_clamped(controls.key_filter);
+        self.adopt(controls, threshold, range, hold);
+    }
+
+    /// Takes `controls` whose threshold (dB), range (dB), hold (seconds) and key filter are
+    /// already in range.
+    fn adopt(&mut self, controls: &GateControls, threshold: f64, range: f64, hold: f64) {
         self.design = Design {
             threshold_db: F::from_design(threshold),
-            threshold: F::from_unit(controls.threshold.to_amplitude()),
+            threshold: F::from_unit(Db::new(threshold).to_amplitude()),
             silence_opens: threshold <= Db::FLOOR.get(),
             follower: Follower::new(controls.times, self.rate),
             hold: Seconds::new(hold).to_samples_floor(self.rate).get(),
@@ -245,7 +275,6 @@ impl<F: Float> Gate<F> {
                 .map(|ratio| F::from_design(ratio.get() - 1.0)),
         };
         self.range.retarget(self.design.range);
-        Ok(())
     }
 
     /// No latency: the detector is on the key, never ahead of it.

@@ -485,3 +485,99 @@ fn a_longer_hold_or_release_gives_a_longer_tail_and_a_gate_open_on_silence_follo
     assert!(tail(opens(0.2)) > tail(opens(0.02)));
     assert_eq!(tail(opens(0.0)), 0);
 }
+
+/// `retarget_clamped` takes controls `retarget` accepts exactly as it does, and a threshold, range,
+/// hold or key filter `retarget` refuses at the nearest edge of its range, with nothing refused.
+#[test]
+fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside() {
+    use tutti_dsp_section::Svf;
+    use tutti_units::Q;
+
+    let key: Vec<f64> = (0..4_800)
+        .map(|n| amp(-70.0 + f64::from(n % 1_200) * 0.06))
+        .collect();
+    let render_with = |apply: &dyn Fn(&mut Gate<f64>)| {
+        let mut g = Gate::<f64>::new(ChannelCount::MONO, RATE, STEPS);
+        apply(&mut g);
+        g.jump_to_target();
+        (gains(&mut g, 0.5, &key), g.design)
+    };
+    let base = GateControls {
+        times: times(0.001, 0.02),
+        hold: Seconds::new(0.005),
+        ..hard(-30.0, -40.0)
+    };
+    let with = |threshold: f64, range: f64, hold: f64, key_filter: KeyFilter| GateControls {
+        threshold: Db::new(threshold),
+        range: Db::new(range),
+        hold: Seconds::new(hold),
+        key_filter,
+        ..base
+    };
+    let high = |cutoff: f64| KeyFilter::HighPass {
+        cutoff: Hz::new(cutoff),
+        q: Q::BUTTERWORTH,
+    };
+    let nyquist_edge = Svf::<f64>::cutoff_range(RATE).end().get();
+    for inside in [
+        with(-30.0, -40.0, 0.005, KeyFilter::Off),
+        with(-400.0, -400.0, 0.0, high(120.0)),
+        with(400.0, 0.0, 10.0, KeyFilter::Off),
+    ] {
+        assert_eq!(
+            render_with(&|g| g.retarget(&inside).unwrap()),
+            render_with(&|g| g.retarget_clamped(&inside)),
+        );
+    }
+    let pairs = [
+        (
+            with(401.0, -40.0, 0.005, KeyFilter::Off),
+            with(400.0, -40.0, 0.005, KeyFilter::Off),
+        ),
+        (
+            with(f64::NEG_INFINITY, -40.0, 0.005, KeyFilter::Off),
+            with(-400.0, -40.0, 0.005, KeyFilter::Off),
+        ),
+        (
+            with(f64::NAN, -40.0, 0.005, KeyFilter::Off),
+            with(0.0, -40.0, 0.005, KeyFilter::Off),
+        ),
+        (
+            with(-30.0, -500.0, 0.005, KeyFilter::Off),
+            with(-30.0, -400.0, 0.005, KeyFilter::Off),
+        ),
+        (
+            with(-30.0, 6.0, 0.005, KeyFilter::Off),
+            with(-30.0, 0.0, 0.005, KeyFilter::Off),
+        ),
+        (
+            with(-30.0, f64::NAN, 0.005, KeyFilter::Off),
+            with(-30.0, 0.0, 0.005, KeyFilter::Off),
+        ),
+        (
+            with(-30.0, -40.0, -1.0, KeyFilter::Off),
+            with(-30.0, -40.0, 0.0, KeyFilter::Off),
+        ),
+        (
+            with(-30.0, -40.0, f64::NAN, KeyFilter::Off),
+            with(-30.0, -40.0, 0.0, KeyFilter::Off),
+        ),
+        (
+            with(-30.0, -40.0, f64::INFINITY, KeyFilter::Off),
+            with(-30.0, -40.0, f64::MAX, KeyFilter::Off),
+        ),
+        (
+            with(-30.0, -40.0, 0.005, high(30_000.0)),
+            with(-30.0, -40.0, 0.005, high(nyquist_edge)),
+        ),
+    ];
+    for (asked, edge) in pairs {
+        let mut probe = Gate::<f64>::new(ChannelCount::MONO, RATE, STEPS);
+        assert!(probe.retarget(&asked).is_err(), "{asked:?}");
+        assert_eq!(
+            render_with(&|g| g.retarget_clamped(&asked)),
+            render_with(&|g| g.retarget(&edge).unwrap()),
+            "{asked:?}"
+        );
+    }
+}
