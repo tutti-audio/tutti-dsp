@@ -90,7 +90,7 @@ impl<F: Real> Follower<F> {
 /// [`Tail::None`] for a pole that jumps to its target, [`Tail::Unbounded`] for one that never
 /// moves. Unlike [`ring_out`](tutti_dsp_section::ring_out), which allows for a section's impulse
 /// response peaking some frames in, a follower's distance falls from the first step.
-fn pole_tail<F: Real>(pole: OnePole<F>, floor: Db) -> Tail {
+pub(crate) fn pole_tail<F: Real>(pole: OnePole<F>, floor: Db) -> Tail {
     let span = ring(pole.decay().into(), floor);
     if span == SampleSpan::MAX {
         return Tail::Unbounded;

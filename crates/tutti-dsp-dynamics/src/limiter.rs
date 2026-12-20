@@ -8,9 +8,10 @@ use tutti_dsp_fir::{FirError, Oversampler, Oversampling, OversamplingFactor};
 use tutti_dsp_section::{OnePole, OnePoleState};
 use tutti_units::{Db, Latency, SampleRate, Samples, Seconds, Tail, Unit};
 
-use crate::common::{CHUNK, db_gain, driven, level_db};
+use crate::common::{CHUNK, db_gain, driven, level_db, ramp_tail};
 use crate::curve::{FloatCurve, LimiterCurve};
 use crate::error::{ControlsError, within};
+use crate::follower::pole_tail;
 use crate::key::{largest_level, level};
 use crate::sliding_min::SlidingMinimum;
 
@@ -144,7 +145,8 @@ struct TruePeak<F: Float> {
 /// limiter longer than the `lookahead` you pass. The true peak of the output is then at most
 /// [`TRUE_PEAK_MARGIN`](Self::TRUE_PEAK_MARGIN) (1 dB) above the ceiling.
 ///
-/// The latency is the lookahead; there is no tail, since the gain only scales the delayed signal.
+/// The latency is the lookahead. The output is silent that long after the signal is, but the gain
+/// keeps recovering after a peak, and [`tail`](Self::tail) says for how long.
 ///
 /// A NaN input sample reads as quiet and comes out as NaN. An infinite one is limited to `f32::MAX`
 /// and comes out finite, and the gain it asks for (about `1e-38`) recovers as any limiter gain
@@ -300,11 +302,24 @@ impl<F: Float> Limiter<F> {
         )
     }
 
-    /// No tail: the gain only scales the delayed signal, whose delay is the
-    /// [`latency`](Self::latency) and not a tail (a tail does not include latency).
+    /// How long after the signal's last peak the gain takes to come within `floor` of where it
+    /// rests: the frames the sliding minimum keeps the gain down for, which are the lookahead (the
+    /// delay line's length) and one frame, then the frames the release takes to cover all but
+    /// `floor` of its distance to the gain a quiet signal gets, `ceil(ln(floor) / ln(decay))` and
+    /// one more (see [`Dynamics::tail`](crate::Dynamics::tail)). [`TAIL_FLOOR`] is the usual
+    /// `floor`. A true-peak limiter's window is shorter by the oversampler's delay and its detector
+    /// reads a peak that much later, so its figure is the same.
+    ///
+    /// The attack is instant, so a gain that has to fall takes no time. The distance is the
+    /// gain's, at the moment of the peak, from its rest; a smaller peak takes less. The figure is
+    /// for the controls' own threshold and ceiling, not for ones driven per frame
+    /// ([`LimiterSignals`]). The tail is of the gain and not of the output, which is silent
+    /// [`latency`](Self::latency) frames after the signal is.
+    ///
+    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        Tail::None
+    pub fn tail(&self, floor: Db) -> Tail {
+        ramp_tail(Samples::new(self.lookahead + 1)).then(pole_tail(self.design.release, floor))
     }
 
     /// Back to silence: the gain unset, the delay lines and the window empty. Allocates nothing.

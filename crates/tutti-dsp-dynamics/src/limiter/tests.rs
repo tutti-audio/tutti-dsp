@@ -1,5 +1,6 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::{noise, tail_stimuli};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
@@ -354,14 +355,13 @@ fn a_driven_ceiling_is_read_per_frame() {
     assert!(top > amp(-1.0) * 0.99);
 }
 
-/// The limiter has no tail: once its latency is compensated, the output ends with the input, for an
-/// impulse, a noise burst and a step, and the last input frame is still there.
+/// The signal has no tail past the latency: once it is compensated, the output ends with the input, for
+/// an impulse, a noise burst and a step, and the last input frame is still there.
 #[test]
 fn there_is_no_tail_past_the_latency() {
     for (name, input) in tail_stimuli(300) {
         let mut l = Limiter::<f32>::new(ChannelCount::MONO, RATE, lookahead(0.002));
         l.retarget(&controls(0.0, 0.0, 0.01)).unwrap();
-        assert_eq!(l.tail(), Tail::None);
         let mut padded = input.clone();
         padded.resize(input.len() + 1_000, 0.0);
         let out = run(&mut l, ChannelCount::MONO, &padded);
@@ -472,4 +472,73 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
             "{asked:?}"
         );
     }
+}
+
+fn gain_frames(l: &Limiter<f64>, floor: Db) -> usize {
+    l.tail(floor).samples().expect("a finite tail").get()
+}
+
+/// A spike of 4 (12 dB over the ceiling) then a quiet constant 0.1: the gain applied to each frame,
+/// the output over the input it delays, from the spike's exit (frame 0 of the result is the spike).
+fn gain_after_spike(l: &mut Limiter<f64>, frames: usize) -> Vec<f64> {
+    let mut input = vec![0.1; frames];
+    input[0] = 4.0;
+    let out = run(l, ChannelCount::MONO, &input);
+    let latency = l.latency().get().get();
+    out[latency..]
+        .iter()
+        .zip(&input)
+        .map(|(y, x)| y / x)
+        .collect()
+}
+
+/// After a peak the gain comes within `floor` of the distance it fell, back to its rest, inside the
+/// tail and no more than 4 frames before it, in a sample-peak and a true-peak limiter and at two
+/// releases. The frames are counted from the first frame after the peak, as the gate's are.
+#[test]
+fn the_tail_covers_the_recovery_of_the_gain_and_is_close_to_it() {
+    for true_peak in [false, true] {
+        for release in [0.005, 0.02] {
+            for floor in [Db::new(-60.0), Db::new(-120.0)] {
+                let mut l = if true_peak {
+                    Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.002)).unwrap()
+                } else {
+                    Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(0.002))
+                };
+                l.retarget(&controls(0.0, 0.0, release)).unwrap();
+                let tail = gain_frames(&l, floor);
+                let latency = l.latency().get().get();
+                let gain = gain_after_spike(&mut l, tail + latency + 2_000);
+                // The gain at the spike's exit is its lowest (a quarter, or less where the detector
+                // reads the true peak between samples); the rest is 1.
+                let fall = 1.0 - gain[0];
+                assert!(fall >= 0.75 - 1e-9, "{}", gain[0]);
+                let bound = floor.to_amplitude().get() * fall;
+                // Frame 0 is the peak itself, so the count from the first frame after it is the index.
+                let measured = gain
+                    .iter()
+                    .rposition(|g| (g - 1.0).abs() > bound)
+                    .map_or(0, |n| n + 1)
+                    + latency;
+                let what = format!("true peak {true_peak}, release {release}, {floor:?}");
+                assert!(measured <= tail, "{what}: {measured} > {tail}");
+                assert!(tail <= measured + 4, "{what}: {tail} vs {measured}");
+            }
+        }
+    }
+}
+
+/// A longer release and a longer lookahead each give a longer tail, and the tail starts at the
+/// lookahead's frames.
+#[test]
+fn a_longer_release_or_lookahead_gives_a_longer_tail() {
+    let tail = |ahead: f64, release: f64| {
+        let mut l = Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(ahead));
+        l.retarget(&controls(0.0, 0.0, release)).unwrap();
+        gain_frames(&l, TAIL_FLOOR)
+    };
+    let base = tail(0.002, 0.01);
+    assert!(tail(0.002, 0.02) > base);
+    assert!(tail(0.004, 0.01) > base);
+    assert_eq!(tail(0.004, 0.01) - base, 96);
 }
