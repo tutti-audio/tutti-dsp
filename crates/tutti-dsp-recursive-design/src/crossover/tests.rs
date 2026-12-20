@@ -782,3 +782,79 @@ fn an_interval_of_one_solves_every_frame() {
         .is_ok()
     );
 }
+
+/// Splits `new` takes that lie in the clamped band, with room for the splits above, come out as they
+/// went in, bit for bit, at every rate; a lone split outside the band is the one at its nearest edge.
+#[test]
+fn clamped_splits_inside_the_band_are_the_designs_new_makes() {
+    for rate in RATES {
+        let band = tutti_dsp_section::cutoff_range(rate);
+        for frequencies in SPLITS {
+            if frequencies[frequencies.len() - 1] > 0.45 * rate.get() {
+                continue;
+            }
+            let hz = hz(frequencies);
+            assert_eq!(
+                CrossoverDesign::clamped(hz[0], &hz[1..], rate),
+                CrossoverDesign::new(&hz, rate).unwrap()
+            );
+        }
+        for (asked, edge) in [
+            (Hz::new(1e12), *band.end()),
+            (Hz::new(f64::INFINITY), *band.end()),
+            (Hz::new(-4.0), *band.start()),
+            (Hz::new(f64::NAN), *band.start()),
+        ] {
+            assert_eq!(
+                CrossoverDesign::clamped(asked, &[], rate),
+                CrossoverDesign::new(&[edge], rate).unwrap()
+            );
+        }
+    }
+}
+
+/// Whatever splits are asked for (out of order, equal, not finite, past Nyquist, too many), a clamped
+/// design has the bands of its splits (at most six), splits strictly increasing and inside the band,
+/// every band a stable cascade, and a crossover takes it; at a rate of 3 Hz, where the band is
+/// one point, it is still finite.
+#[test]
+fn a_clamped_crossover_design_is_always_a_valid_one() {
+    let wild: [&[f64]; 7] = [
+        &[1e9, 1e9, 1e9, 1e9, 1e9],
+        &[-5.0, 0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+        &[9_000.0, 300.0, 40.0],
+        &[500.0, 500.0, 500.0],
+        &[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        &[1e12],
+        &[f64::NAN],
+    ];
+    for rate in [3.0, 4_000.0, 48_000.0, 192_000.0, 768_000.0] {
+        let rate = SampleRate::new(rate).unwrap();
+        let band = tutti_dsp_section::cutoff_range(rate);
+        for asked in wild {
+            let hz = hz(asked);
+            let d = CrossoverDesign::clamped(hz[0], &hz[1..], rate);
+            assert_eq!(d.bands(), (hz.len() + 1).min(CrossoverDesign::MAX_BANDS));
+            let splits = d.bands() - 1;
+            let at: Vec<Hz> = (0..splits).map(|i| d.frequency(i).unwrap()).collect();
+            assert!(at.iter().all(|f| f.get().is_finite()));
+            if rate.get() > 10.0 {
+                assert!(at.windows(2).all(|w| w[0] < w[1]), "{asked:?} {at:?}");
+                // `frequency` is `atan` of the gain, a rounding from the band's edges.
+                assert!(at[0].get() >= band.start().get() * (1.0 - 1e-12));
+                assert!(at[splits - 1].get() <= band.end().get() * (1.0 + 1e-12));
+                assert!(
+                    d.spectral_radius().is_some_and(|r| r < 1.0),
+                    "{asked:?} {rate:?}"
+                );
+                for i in 0..d.bands() {
+                    assert!(d.band(i).is_some());
+                }
+            }
+            assert!(
+                Crossover::<f32>::new(ChannelCount::STEREO, d, Samples::new(8), Samples::new(16))
+                    .is_ok()
+            );
+        }
+    }
+}

@@ -11,7 +11,7 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::Sos;
 use crate::stage::{Parts, Stage};
-use tutti_dsp_section::prewarp;
+use tutti_dsp_section::{cutoff_range, prewarp, prewarp_clamped};
 
 /// The most frames between two solutions of a moving split's coefficients: 64.
 pub const MAX_INTERVAL: usize = 64;
@@ -166,6 +166,63 @@ impl CrossoverDesign {
             }
         }
         Ok(Self { rate, bands, gains })
+    }
+
+    /// The least ratio between a split and the one below it that [`clamped`](Self::clamped) keeps:
+    /// 1.001, about 1.7 cents, so the splits it makes are always strictly increasing.
+    pub const MIN_SPLIT_RATIO: f64 = 1.001;
+
+    /// The crossover with a split at `first` and at each of `rest`, at `rate`, whatever they are:
+    /// no design is refused. Splits past [`MAX_SPLITS`] are not read. Each split is moved into
+    /// [`cutoff_range`] (a NaN gives the lowest it may be) and above
+    /// the one before it by at least [`MIN_SPLIT_RATIO`](Self::MIN_SPLIT_RATIO), and under the top of
+    /// the band by that ratio for each split above it; at a rate so low that the band is narrower
+    /// than five of those ratios the ratio is the narrower band's. Splits that [`new`](Self::new)
+    /// takes and that are that far apart come out as they went in, bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::CrossoverDesign;
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// // Three splits, out of order and one past Nyquist: still three splits, increasing.
+    /// let design = CrossoverDesign::clamped(Hz::new(9_000.0), &[Hz::new(300.0), Hz::new(1e9)], rate);
+    /// assert_eq!(design.bands(), 4);
+    /// assert!(design.frequency(0).unwrap() < design.frequency(1).unwrap());
+    /// assert!(design.frequency(1).unwrap() < design.frequency(2).unwrap());
+    /// assert!(CrossoverDesign::new(&[Hz::new(9_000.0), Hz::new(300.0), Hz::new(1e9)], rate).is_err());
+    /// ```
+    #[must_use]
+    pub fn clamped(first: Hz, rest: &[Hz], rate: SampleRate) -> Self {
+        let splits = (1 + rest.len()).min(MAX_SPLITS);
+        let band = cutoff_range(rate);
+        let (low, high) = (band.start().get(), band.end().get());
+        let ratio = <f64 as Real>::min(
+            Self::MIN_SPLIT_RATIO,
+            <f64 as Real>::powf(high / low, 1.0 / (MAX_SPLITS - 1) as f64),
+        );
+        let mut gains = [1.0; MAX_SPLITS];
+        // The lowest the next split may be, and the highest this one may be with room for the
+        // splits above it.
+        let mut floor = low;
+        for (i, gain) in gains.iter_mut().enumerate().take(splits) {
+            let asked = if i == 0 { first } else { rest[i - 1] }.get();
+            let ceiling = high / <f64 as Real>::powf(ratio, (splits - 1 - i) as f64);
+            let split = if asked.is_nan() {
+                floor
+            } else {
+                <f64 as Real>::min(<f64 as Real>::max(asked, floor), ceiling)
+            };
+            *gain = prewarp_clamped(Hz::new(split), rate);
+            floor = split * ratio;
+        }
+        Self {
+            rate,
+            bands: splits + 1,
+            gains,
+        }
     }
 
     /// The number of bands.
