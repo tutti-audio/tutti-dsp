@@ -3,7 +3,7 @@ use tutti_buffers::ChannelIndex;
 use tutti_dsp_lti::{Lti, ResponseError};
 #[cfg(feature = "serde")]
 use tutti_dsp_section::SvfParts;
-use tutti_dsp_section::{DesignError, SecondOrder, Series, SvfCoefficients, SvfState};
+use tutti_dsp_section::{DesignError, SecondOrder, Series, SvfCoefficients, SvfState, ring_out};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
 #[cfg(feature = "serde")]
@@ -68,6 +68,39 @@ pub struct Sos {
 }
 
 impl Sos {
+    /// The ring-out of the cascade from its poles alone, to `floor`, with no run of the filter: the
+    /// slowest section's decay, a multiplicity of the sections whose own decay is within twice the
+    /// slowest one's (their poles are close enough to ring as one multiple pole over the tail) and a
+    /// numerator delay of two frames a section. It is [`Tail::Unbounded`] for a section that is
+    /// not stable and costs a few operations a section.
+    pub(crate) fn ring_tail(&self, floor: Db) -> Tail {
+        if self.is_empty() {
+            return Tail::None;
+        }
+        if !floor.get().is_finite() {
+            return Tail::Unbounded;
+        }
+        let radii = self.stages().iter().map(Stage::spectral_radius);
+        let Some(slowest) = radii
+            .clone()
+            .try_fold(0.0, |slowest, r| r.map(|r| <f64 as Real>::max(slowest, r)))
+        else {
+            return Tail::Unbounded;
+        };
+        // A pole at the origin has no decay to compare: it counts as fast.
+        let slow_decay = -<f64 as Real>::ln(slowest);
+        let near = radii
+            .filter(|r| r.is_some_and(|r| -<f64 as Real>::ln(r) <= 2.0 * slow_decay))
+            .count();
+        let sections = u32::try_from(self.len).unwrap_or(u32::MAX);
+        ring_out(
+            slowest,
+            u32::try_from(near).unwrap_or(u32::MAX).max(1),
+            sections.saturating_mul(2),
+            floor,
+        )
+    }
+
     /// A cascade of no sections at `rate`: the identity.
     pub(crate) fn new(rate: SampleRate) -> Self {
         Self {

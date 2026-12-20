@@ -285,11 +285,13 @@ impl Lti for CrossoverDesign {
         Latency::ZERO
     }
 
-    /// The longest tail of a band.
+    /// The longest tail of a band, read from the band's slowest pole, its section count and the
+    /// `floor`: it runs no filter, so it is cheap enough to call on the audio
+    /// thread, and it errs long where the poles of a band's sections are close.
     fn tail(&self, floor: Db) -> Tail {
         (0..self.bands)
             .filter_map(|band| self.band(band))
-            .fold(Tail::None, |tail, band| tail.max(band.tail(floor)))
+            .fold(Tail::None, |tail, band| tail.max(band.ring_tail(floor)))
     }
 
     /// Band `output`: the highpass of every split before it twice, the lowpass of its own twice and
@@ -585,9 +587,8 @@ impl<F: Real> Crossover<F> {
     ///
     /// # Real-time
     ///
-    /// Does not allocate, but runs the filter over the ring-out of every band: the work is at most
-    /// `2^24` frames through every section of each band, which takes up to a second a band. Call
-    /// it when the design changes, not for every block.
+    /// Does not allocate and runs no filter: the tail is read from the poles of each band's
+    /// sections ([`CrossoverDesign`]'s [`Lti::tail`]), a few operations a section.
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.tail_at(&self.design.target())

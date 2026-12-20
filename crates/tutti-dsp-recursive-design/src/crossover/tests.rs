@@ -550,7 +550,7 @@ fn a_mismatched_response_request_is_refused_and_writes_nothing() {
 
 /// A crossover rings as long as its longest band, not its lowest: with splits at 20 and 21 Hz the
 /// middle band, the high-pass of one and the low-pass of the other, rings longer than the lowest,
-/// and the design's tail is that band's.
+/// and the design's tail is at least that band's.
 #[test]
 fn the_tail_is_the_longest_bands() {
     let d = design(&[20.0, 21.0]);
@@ -559,8 +559,45 @@ fn the_tail_is_the_longest_bands() {
         panic!("{:?} {:?}", band(0), band(1))
     };
     assert!(middle > lowest);
-    assert_eq!(d.tail(TAIL_FLOOR), band(1).max(band(0)).max(band(2)));
-    assert_eq!(d.tail(TAIL_FLOOR), Tail::Finite(middle));
+    let Tail::Finite(tail) = d.tail(TAIL_FLOOR) else {
+        panic!("{:?}", d.tail(TAIL_FLOOR))
+    };
+    assert!(tail >= Samples::new(middle.get()));
+}
+
+/// The tail is read from the poles and is never shorter than the ring-out the run of the filter
+/// measures in the longest band, nor more than three times it and a hundred frames, for one to five
+/// splits from 20 Hz to the top of the band at every rate; it is the same for every call and
+/// unbounded where the floor is not a number.
+#[test]
+fn the_tail_from_the_poles_covers_the_measured_ring_out_and_is_near_it() {
+    let splits: [&[f64]; 5] = [
+        &[20.0],
+        &[20.0, 21.0],
+        &[100.0, 1_000.0],
+        &[50.0, 500.0, 5_000.0],
+        &[200.0, 400.0, 800.0, 1_600.0, 3_200.0],
+    ];
+    for rate in RATES {
+        for frequencies in splits {
+            let d = CrossoverDesign::new(&hz(frequencies), rate).unwrap();
+            let measured = (0..d.bands())
+                .map(|i| d.band(i).unwrap().tail(TAIL_FLOOR))
+                .fold(Tail::None, Tail::max);
+            let (Tail::Finite(measured), Tail::Finite(tail)) = (measured, d.tail(TAIL_FLOOR))
+            else {
+                panic!("{measured:?} {:?}", d.tail(TAIL_FLOOR))
+            };
+            assert!(tail.get() >= measured.get(), "{frequencies:?} at {rate:?}");
+            assert!(
+                tail.get() <= 3 * measured.get() + 100,
+                "{frequencies:?} at {rate:?}: {tail:?} against {measured:?}"
+            );
+            assert_eq!(d.tail(TAIL_FLOOR), d.tail(TAIL_FLOOR));
+        }
+    }
+    let d = design(&[1_000.0]);
+    assert_eq!(d.tail(Db::new(f64::NAN)), Tail::Unbounded);
 }
 
 /// The bands of a sine still sum to its amplitude while the splits move: the sum of the bands is the
