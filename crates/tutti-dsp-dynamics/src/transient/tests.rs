@@ -248,3 +248,45 @@ fn a_repeated_or_nan_amount_leaves_the_ramps_alone() {
     });
     assert_eq!(again, once);
 }
+
+/// `retarget_clamped` takes controls `retarget` accepts exactly as it does, and an amount `retarget`
+/// refuses at the nearest edge of its range, with nothing refused.
+#[test]
+fn retarget_clamped_is_retarget_inside_the_range_and_the_nearest_edge_outside() {
+    let input = noise(4_800, 11);
+    let render_with = |apply: &dyn Fn(&mut TransientShaper<f64>)| {
+        let mut s = shaper::<f64>(ChannelCount::MONO, 0.0, 0.0);
+        apply(&mut s);
+        s.jump_to_target();
+        render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
+            s.process(block).unwrap();
+        })
+    };
+    let with = |attack: f64, sustain: f64| TransientControls {
+        attack: Db::new(attack),
+        sustain: Db::new(sustain),
+    };
+    for inside in [with(9.0, -6.0), with(24.0, -24.0), with(-24.0, 24.0)] {
+        assert_eq!(
+            render_with(&|s| s.retarget(&inside).unwrap()),
+            render_with(&|s| s.retarget_clamped(&inside)),
+        );
+    }
+    let nan = f64::NAN;
+    for (asked, edge) in [
+        (with(25.0, 0.0), with(24.0, 0.0)),
+        (with(0.0, -1e9), with(0.0, -24.0)),
+        (with(-30.0, 99.0), with(-24.0, 24.0)),
+        (with(f64::INFINITY, f64::NEG_INFINITY), with(24.0, -24.0)),
+        (with(nan, 6.0), with(0.0, 6.0)),
+        (with(6.0, nan), with(6.0, 0.0)),
+    ] {
+        let mut probe = shaper::<f64>(ChannelCount::MONO, 0.0, 0.0);
+        assert!(probe.retarget(&asked).is_err(), "{asked:?}");
+        assert_eq!(
+            render_with(&|s| s.retarget_clamped(&asked)),
+            render_with(&|s| s.retarget(&edge).unwrap()),
+            "{asked:?}"
+        );
+    }
+}

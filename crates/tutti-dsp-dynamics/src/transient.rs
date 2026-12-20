@@ -4,7 +4,7 @@ use tutti_dsp_section::OnePoleState;
 use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::Follower;
-use crate::common::{db_gain, for_chunks, scale_by_gains};
+use crate::common::{clamp_db, db_gain, for_chunks, scale_by_gains};
 use crate::error::{ControlsError, within};
 use crate::key::key_levels;
 use crate::transient_detector::{TransientTimes, envelope_follower};
@@ -158,7 +158,9 @@ impl<F: Float> TransientShaper<F> {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for an amount that is not finite
-    /// or is past 24 dB either way. Nothing changes then.
+    /// or is past 24 dB either way ([`MAX_AMOUNT`](TransientControls::MAX_AMOUNT)). Nothing changes
+    /// then. [`retarget_clamped`](Self::retarget_clamped) moves the amounts into the range instead
+    /// of refusing them.
     pub fn retarget(&mut self, controls: &TransientControls) -> Result<(), ControlsError> {
         let max = TransientControls::MAX_AMOUNT.get();
         let attack = within(
@@ -175,10 +177,27 @@ impl<F: Float> TransientShaper<F> {
             max,
             "within 24 dB either way",
         )?;
+        self.adopt(attack, sustain);
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with each amount moved into 24 dB either way
+    /// ([`MAX_AMOUNT`](TransientControls::MAX_AMOUNT)), so no controls are refused. An amount that
+    /// is NaN reads as 0 dB. Controls that [`retarget`](Self::retarget) accepts take effect as they
+    /// do there. Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &TransientControls) {
+        let max = TransientControls::MAX_AMOUNT;
+        self.adopt(
+            clamp_db(controls.attack, -max, max).get(),
+            clamp_db(controls.sustain, -max, max).get(),
+        );
+    }
+
+    /// Aims the amounts, `attack` and `sustain` dB, which are in range.
+    fn adopt(&mut self, attack: f64, sustain: f64) {
         for (ramp, to) in [(&mut self.attack, attack), (&mut self.sustain, sustain)] {
             ramp.retarget(F::from_design(to));
         }
-        Ok(())
     }
 
     /// No latency.
