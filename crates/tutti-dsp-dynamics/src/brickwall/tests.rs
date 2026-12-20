@@ -113,3 +113,26 @@ fn it_has_no_memory_and_refuses_another_width() {
     assert_eq!(out, [7.0; 4]);
     assert_eq!((w.latency(), w.tail()), (Latency::ZERO, Tail::None));
 }
+
+/// `retarget_clamped` takes a ceiling `retarget` accepts exactly as it does; a NaN reads as 0 dB, an
+/// infinite ceiling over the float passes everything and one under it clips everything to 0.
+#[test]
+fn retarget_clamped_is_retarget_for_a_finite_ceiling_and_takes_the_rest() {
+    let at = |db: f64| BrickwallControls {
+        ceiling: Db::new(db),
+    };
+    for db in [-6.0206, 0.0, 6.0, -400.0, 1_000.0, -1_000.0] {
+        let mut checked = wall::<f32>(ChannelCount::MONO, 3.0);
+        checked.retarget(&at(db)).unwrap();
+        let mut clamped = wall::<f32>(ChannelCount::MONO, 3.0);
+        clamped.retarget_clamped(&at(db));
+        assert_eq!(checked, clamped, "{db}");
+    }
+    let mut w = wall::<f32>(ChannelCount::MONO, 3.0);
+    w.retarget_clamped(&at(f64::NAN));
+    assert_eq!(w.ceiling, 1.0);
+    w.retarget_clamped(&at(f64::INFINITY));
+    assert_eq!(w.ceiling, f32::INFINITY);
+    w.retarget_clamped(&at(f64::NEG_INFINITY));
+    assert_eq!(w.ceiling, 0.0);
+}

@@ -96,16 +96,30 @@ impl<F: Float> Brickwall<F> {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a ceiling that is not finite. Nothing changes then.
+    /// [`retarget_clamped`](Self::retarget_clamped) takes such a ceiling instead of refusing it.
     pub fn retarget(&mut self, controls: &BrickwallControls) -> Result<(), ControlsError> {
-        finite("ceiling", controls.ceiling.get())?;
-        let linear = controls.ceiling.to_amplitude().get();
+        self.adopt(finite("ceiling", controls.ceiling.get())?);
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) for any ceiling, so none is refused: a NaN reads as 0 dB,
+    /// an infinite ceiling over the float's range passes everything and one under it clips
+    /// everything to 0. A finite ceiling takes effect as it does in [`retarget`](Self::retarget).
+    /// Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &BrickwallControls) {
+        let db = controls.ceiling.get();
+        self.adopt(if db.is_nan() { 0.0 } else { db });
+    }
+
+    /// Takes the ceiling `db`, which is not NaN.
+    fn adopt(&mut self, db: f64) {
+        let linear = Db::new(db).to_amplitude().get();
         // A ceiling past the float's range passes everything.
         self.ceiling = if linear > F::MAX.into() {
             F::INFINITY
         } else {
             F::from_design(linear)
         };
-        Ok(())
     }
 
     /// No latency: a clip has no memory.
