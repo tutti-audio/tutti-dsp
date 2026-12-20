@@ -1,8 +1,8 @@
 use tutti_buffers::ChannelCount;
 use tutti_music::NoteDuration;
-use tutti_units::{Feedback, SampleRate, Seconds, Tail};
+use tutti_units::{Db, Feedback, SampleRate, Seconds, Tail};
 
-use crate::ring_out::echo_train;
+use crate::ring_out::echo_train_to;
 use crate::{
     ChannelTimes, DelaySync, DelayTime, FeedbackRouting, FeedbackRoutingError, InterpolationMode,
     NoteTimes,
@@ -288,14 +288,16 @@ impl DelayLayout {
 
     /// Returns the longest ring-out this delay can have at `rate`, whatever the controls: feedback
     /// at its highest stable value ([`Feedback::MAX_STABLE`]) through the longest line.
-    /// [`Delay::tail`](crate::Delay::tail) is never longer. Use it to size a buffer or to report a
+    /// [`Delay::tail`](crate::Delay::tail) to the same `floor` is never longer. Use it to size a buffer or to report a
     /// worst case before the controls are known.
     #[must_use]
-    pub fn tail(&self, rate: SampleRate) -> Tail {
+    pub fn tail(&self, rate: SampleRate, floor: Db) -> Tail {
         let frames = self.max_delay.frames(rate).get();
-        Tail::Finite(echo_train(
-            frames + self.interpolation.spread(),
+        Tail::Finite(echo_train_to(
+            (frames + self.interpolation.spread()) as f64,
+            2,
             Feedback::MAX_STABLE.get(),
+            floor,
         ))
     }
 }

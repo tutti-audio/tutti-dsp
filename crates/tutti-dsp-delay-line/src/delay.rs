@@ -4,10 +4,10 @@ use alloc::vec;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
 use tutti_dsp_interpolation::{Position, Ramp, RampBlock, Steps};
 use tutti_units::{
-    Bpm, Feedback, Latency, ReadPosition, SampleRate, SampleSpan, Samples, Seconds, Tail,
+    Bpm, Db, Feedback, Latency, ReadPosition, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
 
-use crate::ring_out::echo_train;
+use crate::ring_out::echo_train_to;
 use crate::stable_pair;
 use crate::{
     ChannelTimes, DELAY_SLEW, DelayControls, DelayLayout, DelayLine, DelaySync, FeedbackRouting,
@@ -284,9 +284,10 @@ impl<F: Float> Delay<F> {
         Latency::ZERO
     }
 
-    /// How long the delay rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the controls it was last given. The result
-    /// may be longer than the true ring-out but never shorter, and is at most [`DelayLayout::tail`].
+    /// How long the delay rings after its input stops, until it is `floor` down, for the controls
+    /// it was last given. The result may be longer than the true ring-out but never shorter, and is
+    /// at most [`DelayLayout::tail`] at the same `floor`. [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR)
+    /// is the usual `floor`.
     ///
     /// A pass round the loop takes at most the longest channel's delay and scales by at most
     /// `feedback + cross_feedback` (a routing's rows sum to at most 1 in magnitude), the pair bounded
@@ -301,8 +302,9 @@ impl<F: Float> Delay<F> {
     /// or feedback that a [`DelaySignals`] drives is not known here, and the figure is for the times as
     /// they are once they stop moving: a time still moving is covered in length, not in level.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         self.ring(
+            floor,
             self.sync,
             |c| self.time[c].target().get(),
             self.feedback.target(),
@@ -310,7 +312,7 @@ impl<F: Float> Delay<F> {
         )
     }
 
-    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget) with
     /// `controls`, without changing the delay. The tempo does not matter: a
     /// [`Synced`](DelaySync::Synced) delay is the longest the line holds.
     ///
@@ -319,6 +321,7 @@ impl<F: Float> Delay<F> {
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_delay_line::{Delay, DelayControls, DelayLayout, DelayTime};
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_units::{Feedback, SampleRate, Samples, Seconds};
     ///
     /// let rate = SampleRate::new(1_000.0).unwrap();
@@ -329,18 +332,19 @@ impl<F: Float> Delay<F> {
     ///     feedback: Feedback::new(0.5).unwrap(),
     ///     ..DelayControls::DEFAULT
     /// };
-    /// let asked = delay.tail_at(&controls);
+    /// let asked = delay.tail_at(&controls, TAIL_FLOOR);
     /// delay.retarget(&controls, None);
-    /// assert_eq!(delay.tail(), asked);
+    /// assert_eq!(delay.tail(TAIL_FLOOR), asked);
     /// ```
     #[must_use]
-    pub fn tail_at(&self, controls: &DelayControls) -> Tail {
+    pub fn tail_at(&self, controls: &DelayControls, floor: Db) -> Tail {
         let cross = if self.routing.is_none() {
             F::ZERO
         } else {
             F::from_unit(controls.cross_feedback)
         };
         self.ring(
+            floor,
             controls.sync,
             |c| self.target_of(c, controls),
             F::from_unit(controls.feedback),
@@ -353,6 +357,7 @@ impl<F: Float> Delay<F> {
     /// [`tail`](Self::tail) says.
     fn ring(
         &self,
+        floor: Db,
         sync: DelaySync,
         time_to: impl Fn(usize) -> ReadPosition,
         feedback_to: F,
@@ -378,7 +383,12 @@ impl<F: Float> Delay<F> {
             whole.get()
         };
         let gain = Feedback::clamped(feedback.get() + cross.get());
-        Tail::Finite(echo_train(frames + self.interpolation.spread(), gain.get()))
+        Tail::Finite(echo_train_to(
+            (frames + self.interpolation.spread()) as f64,
+            2,
+            gain.get(),
+            floor,
+        ))
     }
 
     /// Runs the block's input through the delay into its output, frame `i` at the ramps' step

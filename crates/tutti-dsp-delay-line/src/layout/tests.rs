@@ -1,6 +1,7 @@
 use super::*;
 use crate::{ChannelTimesError, NoteTimesError};
 use tutti_buffers::MAX_CHANNELS;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_music::NoteValue;
 use tutti_units::{Amplitude, Gain};
 
@@ -298,7 +299,7 @@ fn the_layout_tail_is_the_ceiling_over_every_control() {
     let rate = SampleRate::new(8_000.0).unwrap();
     let tail = |mode| match DelayLayout::new(ChannelCount::MONO, max_delay(1.0))
         .with_interpolation(mode)
-        .tail(rate)
+        .tail(rate, TAIL_FLOOR)
     {
         Tail::Finite(n) => n.get(),
         other => panic!("{other:?}"),

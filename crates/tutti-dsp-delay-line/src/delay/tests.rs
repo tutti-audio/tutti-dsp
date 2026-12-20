@@ -5,6 +5,7 @@ use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_close, assert_tail_covers, impulse, tail_stimuli, wide_signal};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_music::{NoteDuration, NoteValue};
+use tutti_units::Db;
 
 // The tests other than the `f64` ones pin the `f32` instantiation, the session's audio format, so
 // their tolerances are `f32`'s.
@@ -909,7 +910,7 @@ fn the_tail_is_the_first_echo_and_the_trips_to_the_floor_at_the_loop_gain() {
     ];
     for (name, layout, c, g, d) in cases {
         let rig = Rig::at(&layout, &c, khz8());
-        let got = frames_of(rig.delay.tail());
+        let got = frames_of(rig.delay.tail(TAIL_FLOOR));
         let want = analytic_tail(g, d);
         assert!(
             got.abs_diff(want) <= 1,
@@ -919,7 +920,7 @@ fn the_tail_is_the_first_echo_and_the_trips_to_the_floor_at_the_loop_gain() {
     assert_eq!(analytic_tail(0.5, 800), 11 * 802, "ten trips and the echo");
     // The layout's ceiling is the loop at the greatest stable gain through the longest line.
     assert_eq!(
-        frames_of(one.tail(khz8())).abs_diff(analytic_tail(0.99, 8_000)),
+        frames_of(one.tail(khz8(), TAIL_FLOOR)).abs_diff(analytic_tail(0.99, 8_000)),
         0
     );
 }
@@ -933,25 +934,25 @@ fn a_ramp_in_flight_is_the_longer_of_its_two_ends() {
     let (long, short) = (controls(0.1, 0.9, 0.0), controls(0.01, 0.2, 0.0));
     let mut rig = Rig::at(&layout, &long, khz8());
     assert_eq!(
-        frames_of(rig.delay.tail()),
+        frames_of(rig.delay.tail(TAIL_FLOOR)),
         analytic_tail(0.9, 800),
         "at rest on the long setting"
     );
     rig.retarget(&short);
     assert_eq!(
-        frames_of(rig.delay.tail()),
+        frames_of(rig.delay.tail(TAIL_FLOOR)),
         analytic_tail(0.9, 800),
         "in flight to the short one"
     );
     rig.delay.jump_to_target();
     assert_eq!(
-        frames_of(rig.delay.tail()),
+        frames_of(rig.delay.tail(TAIL_FLOOR)),
         analytic_tail(0.2, 80),
         "landed on the short one"
     );
     rig.retarget(&long);
     assert_eq!(
-        frames_of(rig.delay.tail()),
+        frames_of(rig.delay.tail(TAIL_FLOOR)),
         analytic_tail(0.9, 800),
         "aimed at the long one again"
     );
@@ -962,7 +963,7 @@ fn a_ramp_in_flight_is_the_longer_of_its_two_ends() {
 #[test]
 fn a_cubic_read_adds_a_frame_to_every_trip_of_the_tail() {
     let c = controls(0.1, 0.5, 0.0);
-    let tail_of = |mode| frames_of(Rig::at(&mono(mode), &c, khz8()).delay.tail());
+    let tail_of = |mode| frames_of(Rig::at(&mono(mode), &c, khz8()).delay.tail(TAIL_FLOOR));
     let (linear, cubic) = (
         tail_of(InterpolationMode::Linear),
         tail_of(InterpolationMode::CubicHermite),
@@ -977,22 +978,22 @@ fn tail_at_is_the_tail_after_taking_the_controls_and_changes_nothing() {
     let layout = mono(InterpolationMode::Linear);
     let (long, short) = (controls(0.1, 0.9, 0.0), controls(0.01, 0.2, 0.0));
     let mut rig = Rig::at(&layout, &short, khz8());
-    let at_rest = rig.delay.tail();
+    let at_rest = rig.delay.tail(TAIL_FLOOR);
     assert_eq!(frames_of(at_rest), analytic_tail(0.2, 80));
     // Asked of the long setting, the tail is the long one's, whether or not it is taken.
-    let asked = rig.delay.tail_at(&long);
+    let asked = rig.delay.tail_at(&long, TAIL_FLOOR);
     assert_eq!(frames_of(asked), analytic_tail(0.9, 800));
     assert_eq!(
-        rig.delay.tail(),
+        rig.delay.tail(TAIL_FLOOR),
         at_rest,
         "asking leaves the delay as it was"
     );
     rig.retarget(&long);
-    assert_eq!(rig.delay.tail(), asked);
+    assert_eq!(rig.delay.tail(TAIL_FLOOR), asked);
     rig.delay.jump_to_target();
     // At rest on the long setting, asked of the short one, the ramp would be leaving the long end.
     assert_eq!(
-        frames_of(rig.delay.tail_at(&short)),
+        frames_of(rig.delay.tail_at(&short, TAIL_FLOOR)),
         analytic_tail(0.9, 800)
     );
     // A synced delay is the longest the line holds, at any tempo.
@@ -1001,13 +1002,13 @@ fn tail_at_is_the_tail_after_taking_the_controls_and_changes_nothing() {
         ..short
     };
     assert_eq!(
-        frames_of(rig.delay.tail_at(&synced)),
+        frames_of(rig.delay.tail_at(&synced, TAIL_FLOOR)),
         analytic_tail(0.9, 8_000)
     );
     // A routing of none leaves the cross-feedback out of the figure.
     let rig = Rig::at(&stereo_apart(0.1), &short, khz8());
     assert_eq!(
-        frames_of(rig.delay.tail_at(&controls(0.1, 0.5, 0.9))),
+        frames_of(rig.delay.tail_at(&controls(0.1, 0.5, 0.9), TAIL_FLOOR)),
         analytic_tail(0.5, 800)
     );
 }
@@ -1021,7 +1022,10 @@ fn a_synced_delay_rings_for_the_longest_line() {
         ..controls(0.0, 0.5, 0.0)
     };
     let rig = Rig::at(&synced(NoteDuration::QUARTER), &c, khz8());
-    assert_eq!(frames_of(rig.delay.tail()), analytic_tail(0.5, 32_000));
+    assert_eq!(
+        frames_of(rig.delay.tail(TAIL_FLOOR)),
+        analytic_tail(0.5, 32_000)
+    );
 }
 
 /// The reported tail covers the ring-out: for each stimulus (an impulse, a noise burst and a step,
@@ -1125,7 +1129,7 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
             if sync == DelaySync::Synced {
                 rig.delay.jump_to_target();
             }
-            let tail = frames_of(rig.delay.tail());
+            let tail = frames_of(rig.delay.tail(TAIL_FLOOR));
             let frames = input.len() + tail + period.max(tail / 5);
             let mut x = input.clone();
             x.resize(frames, 0.0);
@@ -1139,6 +1143,52 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
                 &channels,
             );
         }
+    }
+}
+
+/// The tail to a floor is the first echo and `ceil(ln(floor) / ln(g))` trips: the figure at -120 dB
+/// is the loop's twenty trips at a gain of one half where -60 dB is ten, and the measured ring-out of
+/// an impulse (the last frame above the floor of the render's peak) is covered at each floor and
+/// within two trips of it (the figure counts the first echo and the spread of each trip), so the longer floor is a longer figure and not only a looser one.
+#[test]
+fn the_tail_to_a_floor_covers_the_measured_ring_out_within_two_trips() {
+    let layout = mono(InterpolationMode::Linear);
+    let c = controls(0.04, 0.5, 0.0);
+    let trip = 320 + 2;
+    for (floor, trips) in [(Db::new(-60.0), 10), (Db::new(-120.0), 20)] {
+        let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(floor));
+        assert_eq!(tail, (1 + trips) * trip, "{floor:?}");
+        let mut rig = Rig::at(&layout, &c, khz8());
+        let mut x = vec![0.0f32; tail + 4 * trip];
+        x[0] = 1.0;
+        let y = rig.run(&[x]).remove(0);
+        let peak = y.iter().fold(0.0f64, |p, &v| p.max(f64::from(v).abs()));
+        let level = floor.to_amplitude().get() * peak;
+        let last = y.iter().rposition(|&v| f64::from(v).abs() > level).unwrap();
+        assert!(
+            last < tail,
+            "{floor:?}: ring-out {last} past the tail {tail}"
+        );
+        assert!(
+            tail - last <= 2 * trip,
+            "{floor:?}: ring-out {last}, tail {tail}"
+        );
+        assert_tail_covers("an impulse", 1, tail, floor, &[&y]);
+    }
+}
+
+/// A floor at or above 0 dB is the first echo alone at any feedback, and the layout's ceiling to a
+/// floor is never below the delay's.
+#[test]
+fn a_floor_at_full_scale_is_the_first_echo_and_the_layout_is_a_ceiling_at_each_floor() {
+    let layout = mono(InterpolationMode::Linear);
+    let rig = Rig::at(&layout, &controls(0.1, 0.9, 0.0), khz8());
+    assert_eq!(frames_of(rig.delay.tail(Db::new(0.0))), 802);
+    for floor in [Db::new(-30.0), Db::new(-60.0), Db::new(-120.0)] {
+        assert!(
+            frames_of(rig.delay.tail(floor)) <= frames_of(layout.tail(khz8(), floor)),
+            "{floor:?}"
+        );
     }
 }
 

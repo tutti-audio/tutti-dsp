@@ -6,8 +6,9 @@
 //! <https://ccrma.stanford.edu/~jos/pasp/>. A *frame* is one sample of every channel.
 //! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
 //! gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever and `Tail::None` is
-//! none. Every `tail` here may be longer than the true ring-out but never shorter, and
-//! `tail_at(&controls)` is what `tail` would return after `retarget` with those controls.
+//! none. Every `tail` here may be longer than the true ring-out but never shorter. A recursive
+//! processor's `tail(floor)` takes the level it rings down to, as a [`Db`](tutti_units::Db) below its peak, and
+//! `tail_at(&controls, floor)` is what `tail(floor)` would return after `retarget` with those controls.
 //! `retarget` sets the target of a control, which is reached by a ramp over the `steps` frames
 //! the processor was built with, and `jump_to_target` skips the ramp.
 //!
@@ -130,7 +131,7 @@ pub use lagrange_order::LagrangeOrder;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};
 pub use notes::{NoteTimes, NoteTimesError};
-pub use ring_out::{echo_train, echo_train_smooth, echo_train_spread};
+pub use ring_out::{echo_train, echo_train_smooth, echo_train_spread, echo_train_to};
 pub use routing::{FeedbackRouting, FeedbackRoutingError};
 pub use sync::DelaySync;
 pub use thiran::{ThiranAllPass, ThiranError, ThiranOrder};

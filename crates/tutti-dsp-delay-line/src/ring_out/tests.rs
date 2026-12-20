@@ -68,3 +68,26 @@ fn the_smooth_figure_rises_with_the_trip_where_the_rounded_one_is_not() {
     }
     assert!(rounded_fell);
 }
+
+/// To a floor, an echo train is `(1 + ceil(floor dB / gain dB))(trip + spread)`: the trips double with
+/// a floor twice as deep, the floor of `TAIL_FLOOR` is `echo_train_spread`, and a floor at full
+/// scale is the first echo alone.
+#[test]
+fn an_echo_train_to_a_floor_counts_the_trips_by_decibels() {
+    for (gain, floor_db) in [(0.5, -120.0), (0.9, -90.0), (0.1, -45.0), (0.99, -30.0)] {
+        let gain_db = 20.0 * gain.log10();
+        let trips = (floor_db / gain_db).ceil();
+        let want = ((1.0 + trips) * 102.0).ceil() as usize;
+        assert_eq!(
+            echo_train_to(100.0, 2, gain, Db::new(floor_db)).get(),
+            want,
+            "{gain} to {floor_db} dB"
+        );
+    }
+    assert_eq!(
+        echo_train_to(100.0, 2, 0.5, TAIL_FLOOR),
+        echo_train_spread(100.0, 2, 0.5)
+    );
+    assert_eq!(echo_train_to(100.0, 2, 0.5, Db::new(0.0)).get(), 102);
+    assert!(echo_train_to(100.0, 2, 1.0, Db::new(-120.0)).get() > 1 << 40);
+}

@@ -1,6 +1,6 @@
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring;
-use tutti_units::{Real, Samples};
+use tutti_units::{Db, Real, Samples};
 
 /// Returns how many frames a feedback loop rings before it falls to the tail floor (-60 dB), when
 /// each trip round a loop of `delay` frames keeps `gain` of what it carried.
@@ -50,7 +50,30 @@ pub fn echo_train(delay: usize, gain: f64) -> Samples {
 /// ```
 #[must_use]
 pub fn echo_train_spread(trip: f64, spread: usize, gain: f64) -> Samples {
-    let trips = ring(gain.abs(), TAIL_FLOOR).to_samples_ceil().get() as f64;
+    echo_train_to(trip, spread, gain, TAIL_FLOOR)
+}
+
+/// Like [`echo_train_spread`], to any `floor`: `ceil((1 + trips)(trip + spread))`, `trips` being
+/// `ceil(ln(floor) / ln(gain))` with the floor as an amplitude ratio.
+///
+/// The floor is a level below the first echo, a negative [`Db`] such as -60 or -120: each trip
+/// falls by the gain in decibels, so a floor twice as deep takes twice the trips. A floor of 0 dB or
+/// above, or a gain of 0, is the first echo alone, and a gain of 1 or more never falls (the count
+/// saturates).
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_delay_line::{echo_train_spread, echo_train_to};
+/// use tutti_units::Db;
+///
+/// // At -60 dB it is `echo_train_spread`; at -120 dB a gain of one half takes 20 trips.
+/// assert_eq!(echo_train_to(100.0, 2, 0.5, Db::new(-60.0)), echo_train_spread(100.0, 2, 0.5));
+/// assert_eq!(echo_train_to(100.0, 2, 0.5, Db::new(-120.0)).get(), 21 * 102);
+/// ```
+#[must_use]
+pub fn echo_train_to(trip: f64, spread: usize, gain: f64, floor: Db) -> Samples {
+    let trips = ring(gain.abs(), floor).to_samples_ceil().get() as f64;
     // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
     Samples::new(<f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize)
 }

@@ -7,6 +7,7 @@ use tutti_dsp_delay_line::{
     ChannelTimes, Delay, DelayControls, DelayLayout, DelaySignals, DelaySync, DelayTime,
     InterpolationMode,
 };
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Bpm, Feedback, SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 64;
@@ -46,7 +47,7 @@ fn a_delay_processes_and_retargets_without_allocating() {
                     feedback: Feedback::new(0.5).unwrap(),
                     cross_feedback: Feedback::new(0.3).unwrap(),
                 };
-                let _ = delay.tail_at(&controls);
+                let _ = delay.tail_at(&controls, TAIL_FLOOR);
                 delay.retarget(&controls, Some(Bpm::new(120.0).unwrap()));
                 if round % 50 == 0 {
                     delay.jump_to_target();
@@ -65,7 +66,7 @@ fn a_delay_processes_and_retargets_without_allocating() {
                 )
                 .unwrap();
                 delay.process(signals, &mut block).unwrap();
-                let _ = delay.tail();
+                let _ = delay.tail(TAIL_FLOOR);
                 let _ = (delay.latency(), delay.width(), delay.rate());
             }
             delay.reset();
