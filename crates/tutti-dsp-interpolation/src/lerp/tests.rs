@@ -16,7 +16,10 @@ fn lerp_is_exact_at_both_ends_and_linear_between() {
 
 #[test]
 fn a_ramp_step_past_the_end_reads_the_far_end_in_either_direction() {
-    let (a, b) = (ReadPosition::new(100), ReadPosition::new(900));
+    let (a, b) = (
+        Position::new(ReadPosition::new(100)),
+        Position::new(ReadPosition::new(900)),
+    );
     assert_eq!(a.lerp(&b, 50, 8), b);
     assert_eq!(b.lerp(&a, 50, 8), a);
 }
@@ -28,7 +31,10 @@ fn a_blend_over_zero_steps_is_the_start_at_step_zero_and_the_end_after() {
     assert_eq!(2.0f32.lerp(&6.0, 1, 0), 6.0);
     assert_eq!(2.0f64.lerp(&6.0, 0, 0), 2.0);
     assert_eq!(2.0f64.lerp(&6.0, 5, 0), 6.0);
-    let (a, b) = (ReadPosition::new(100), ReadPosition::new(900));
+    let (a, b) = (
+        Position::new(ReadPosition::new(100)),
+        Position::new(ReadPosition::new(900)),
+    );
     assert_eq!(a.lerp(&b, 0, 0), a);
     assert_eq!(a.lerp(&b, 1, 0), b);
 }

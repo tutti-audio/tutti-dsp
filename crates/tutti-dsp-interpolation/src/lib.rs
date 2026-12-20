@@ -5,7 +5,7 @@
 //! target exactly, and produces the same values however the steps are split into blocks. It is
 //! read a block at a time with [`Ramp::block`], which returns a [`RampBlock`], the value of each
 //! frame. The value ramped is anything that implements [`Lerp`]: a float, a
-//! [`ReadPosition`](tutti_units::ReadPosition), or a set of coefficients. [`Steps`] says how long a
+//! [`Position`] (a read position), or a set of coefficients. [`Steps`] says how long a
 //! ramp takes: a number of steps, or as many as keep its speed under a limit.
 //!
 //! [`lerp()`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
@@ -58,7 +58,7 @@ mod windowed_sinc;
 pub use fade::FadeLaw;
 pub use hermite::cubic_hermite;
 pub use lagrange::lagrange;
-pub use lerp::{Lerp, lerp, lerp_step, step_distance};
+pub use lerp::{Lerp, Position, lerp, lerp_step, step_distance};
 pub use progress::FrameProgress;
 pub use ramp::{Ramp, RampBlock, Steps};
 pub use windowed_sinc::WindowedSinc;

@@ -4,7 +4,7 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::echo_train_spread;
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_dsp_section::{FirstOrder, OrthogonalAllPass, OrthogonalAllPassState, Section};
@@ -282,7 +282,7 @@ pub struct Phaser<F> {
     feedback: Ramp<F>,
 }
 
-impl<F: Float + Lerp> Phaser<F> {
+impl<F: Float> Phaser<F> {
     /// Creates a silent phaser built to `layout`, every control at what `controls` say, with no ramp
     /// on the first frame. A new depth or feedback set by [`retarget`](Self::retarget) takes the
     /// layout's `steps` frames to arrive. Allocates, so call it when setting up and not from a

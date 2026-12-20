@@ -18,7 +18,7 @@ fn controls(decay: f64, damping: f64, bandwidth: f64) -> PlateControls {
     }
 }
 
-fn build<F: Float + Lerp>(rate: SampleRate, c: &PlateControls) -> PlateReverb<F> {
+fn build<F: Float>(rate: SampleRate, c: &PlateControls) -> PlateReverb<F> {
     let mut plate = PlateReverb::new(&PlateLayout::DEFAULT, rate);
     plate.retarget(c).unwrap();
     plate.jump_to_target();
@@ -26,7 +26,7 @@ fn build<F: Float + Lerp>(rate: SampleRate, c: &PlateControls) -> PlateReverb<F>
 }
 
 /// `x` through `plate` in blocks of `block`: `(left, right)`.
-fn run<F: Float + Lerp>(plate: &mut PlateReverb<F>, x: &[F], block: usize) -> (Vec<F>, Vec<F>) {
+fn run<F: Float>(plate: &mut PlateReverb<F>, x: &[F], block: usize) -> (Vec<F>, Vec<F>) {
     let mut out = (Vec::new(), Vec::new());
     for chunk in x.chunks(block) {
         let n = chunk.len();

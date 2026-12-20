@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
+use tutti_dsp_interpolation::{Ramp, Steps};
 use tutti_units::{Db, Latency, Normalized, Real, Samples, Tail, Unit};
 
 use crate::newton_warm;
@@ -428,7 +428,7 @@ pub struct Hysteresis<F: Float> {
     state: Box<[(F, F)]>,
 }
 
-impl<F: Float + Lerp> Hysteresis<F> {
+impl<F: Float> Hysteresis<F> {
     /// A stage of `width` channels of `material`, at [`HysteresisControls::DEFAULT`]. A new drive
     /// reached by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do not
     /// call it from the audio thread.

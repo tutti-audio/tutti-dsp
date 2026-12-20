@@ -5,7 +5,7 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{DelayLine, InterpolationMode, loop_gain};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
     Hz, Latency, Mix, ReadPosition, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
@@ -438,7 +438,7 @@ pub struct FdnReverb<F> {
     ceiling: Tail,
 }
 
-impl<F: Float + Lerp> FdnReverb<F> {
+impl<F: Float> FdnReverb<F> {
     /// A silent network of `layout` at `rate`, on the default controls and starting on them. Allocates
     /// the lines, with room for the longest size and the deepest modulation.
     ///

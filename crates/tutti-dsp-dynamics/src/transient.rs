@@ -1,5 +1,5 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
@@ -109,7 +109,7 @@ pub struct TransientShaper<F: Float> {
     sustain: Ramp<F>,
 }
 
-impl<F: Float + Lerp> TransientShaper<F> {
+impl<F: Float> TransientShaper<F> {
     /// A shaper of `width` channels at `rate` whose fast envelope has the time constant
     /// `times.fast()` and whose slow one has `times.slow()`, at no change; the amounts ramp over
     /// `steps` frames. Allocates nothing: the state is two values.

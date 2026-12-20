@@ -1,5 +1,4 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Latency, Real, Samples, Tail, Unit};
 
 use crate::shaped::{Shape, Shaped};
@@ -231,7 +230,7 @@ pub struct Wavefolder<F: Float> {
     core: Shaped<F, FoldIn<F>>,
 }
 
-impl<F: Float + Lerp> Wavefolder<F> {
+impl<F: Float> Wavefolder<F> {
     /// A wavefolder of `width` channels of `fold`, memoryless, at unity drive. A new drive reached
     /// by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do not call it
     /// from the audio thread.

@@ -10,7 +10,7 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 const FAST: f64 = 0.001; // 48 frames
 const SLOW: f64 = 0.02; // 960 frames
 
-fn shaper<F: Float + Lerp>(width: ChannelCount, attack: f64, sustain: f64) -> TransientShaper<F> {
+fn shaper<F: Float>(width: ChannelCount, attack: f64, sustain: f64) -> TransientShaper<F> {
     let time = |t| TransientTime::new(Seconds::new(t)).unwrap();
     let times = TransientTimes::new(time(FAST), time(SLOW)).unwrap();
     let mut s = TransientShaper::new(width, RATE, times, Samples::new(240));

@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 use tutti_units::{
     Amplitude, FrequencyRatio, Hz, OutOfRange, Phase, Real, SampleRate, Samples, Unit,
@@ -270,7 +270,7 @@ pub struct AdditiveBank<F: Real> {
     level: Ramp<F>,
 }
 
-impl<F: Real + Lerp> AdditiveBank<F> {
+impl<F: Real> AdditiveBank<F> {
     /// A bank of `partials` at `rate`, at the default controls, every partial at its starting
     /// phase. A new [`level`](AdditiveControls::level) takes `steps` frames to arrive; 0 steps is
     /// at once. Allocates, so call it when setting up and not from a real-time audio callback.

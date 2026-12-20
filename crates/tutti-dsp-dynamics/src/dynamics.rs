@@ -1,5 +1,5 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
@@ -157,7 +157,7 @@ pub struct Dynamics<F: Float, C> {
     key: KeyPath<F>,
 }
 
-impl<F: Float + Lerp, C: GainCurve> Dynamics<F, C> {
+impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// A processor of `width` channels at `rate` on `curve`, with instant times, no makeup and no key
     /// filter until [`retarget`](Self::retarget), whose makeup ramps over `steps` frames and whose
     /// key filter covers `width` key channels (key channels past `width` are not read through it).

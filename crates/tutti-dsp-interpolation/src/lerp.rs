@@ -18,13 +18,13 @@ pub fn lerp<F: Real>(a: F, b: F, t: F) -> F {
     a * (F::ONE - t) + b * t
 }
 
-/// A value that a [`Ramp`](crate::Ramp) can move in a straight line: a float, a read position, or
+/// A value that a [`Ramp`](crate::Ramp) can move in a straight line: a float, a [`Position`], or
 /// a set of coefficients, for any two of which every point on the line between them is also a
 /// valid value. A type for which that is false does not implement it. [`lerp()`] is the same
 /// interpolation of two floats.
 ///
 /// The step form (`k` of `n`) rather than a fraction lets an implementation interpolate in exact
-/// arithmetic: [`ReadPosition`] interpolates integer counts, so step `n` is `to` exactly and no
+/// arithmetic: [`Position`] interpolates integer counts, so step `n` is `to` exactly and no
 /// rounding enters between the steps.
 ///
 /// # Examples
@@ -114,46 +114,81 @@ pub fn step_distance<F: Real>(from: F, to: F) -> f64 {
     <f64 as Real>::abs(to - from)
 }
 
-impl Lerp for f32 {
+impl<F: Real> Lerp for F {
     #[inline]
-    fn lerp(&self, to: &f32, k: u32, n: u32) -> f32 {
+    fn lerp(&self, to: &F, k: u32, n: u32) -> F {
         lerp_step(*self, *to, k, n)
     }
 
     #[inline]
-    fn distance(&self, to: &f32) -> f64 {
+    fn distance(&self, to: &F) -> f64 {
         step_distance(*self, *to)
     }
 }
 
-impl Lerp for f64 {
+/// A [`ReadPosition`] that a [`Ramp`](crate::Ramp) moves: its integer counts are interpolated
+/// exactly, with no floating-point rounding, so step `n` is `to` and no rounding enters between
+/// the steps. A float ramps through [`Lerp`] for every `F: Real`; a position ramps through this
+/// type because a blanket impl for every `Real` leaves no room for an impl on a foreign type.
+///
+/// ```
+/// use tutti_dsp_interpolation::{Position, Ramp};
+/// use tutti_units::{ReadPosition, Samples};
+///
+/// let mut ramp = Ramp::new(Position::new(ReadPosition::new(0))).steps(Samples::new(2));
+/// ramp.retarget(Position::new(ReadPosition::new(100)));
+/// let at: Vec<u64> = ramp.block(Samples::new(2)).map(|p| p.get().get()).collect();
+/// assert_eq!(at, [50, 100]);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Position(ReadPosition);
+
+impl Position {
+    /// Wraps a read position.
     #[inline]
-    fn lerp(&self, to: &f64, k: u32, n: u32) -> f64 {
-        lerp_step(*self, *to, k, n)
+    #[must_use]
+    pub const fn new(position: ReadPosition) -> Self {
+        Self(position)
     }
 
+    /// Returns the read position.
     #[inline]
-    fn distance(&self, to: &f64) -> f64 {
-        step_distance(*self, *to)
+    #[must_use]
+    pub const fn get(self) -> ReadPosition {
+        self.0
     }
 }
 
-impl Lerp for ReadPosition {
+impl From<ReadPosition> for Position {
+    fn from(position: ReadPosition) -> Self {
+        Self(position)
+    }
+}
+
+impl From<Position> for ReadPosition {
+    fn from(position: Position) -> Self {
+        position.0
+    }
+}
+
+impl Lerp for Position {
     /// Interpolates the integer position counts exactly, with no floating-point rounding,
     /// rounding toward `from`. A `k` past `n` gives `to`.
     #[inline]
-    fn lerp(&self, to: &ReadPosition, k: u32, n: u32) -> ReadPosition {
-        let from = i128::from(self.get());
-        let end = i128::from(to.get());
+    fn lerp(&self, to: &Position, k: u32, n: u32) -> Position {
+        let from = i128::from(self.0.get());
+        let end = i128::from(to.0.get());
         let at = from + (end - from) * i128::from(k) / i128::from(n.max(1));
         // In `u64`: it is between two values that are.
-        ReadPosition::new(at.clamp(from.min(end), from.max(end)) as u64)
+        Position(ReadPosition::new(
+            at.clamp(from.min(end), from.max(end)) as u64
+        ))
     }
 
     /// The frames between the two positions.
     #[inline]
-    fn distance(&self, to: &ReadPosition) -> f64 {
-        to.get().abs_diff(self.get()) as f64 / ReadPosition::COUNTS_PER_FRAME
+    fn distance(&self, to: &Position) -> f64 {
+        to.0.get().abs_diff(self.0.get()) as f64 / ReadPosition::COUNTS_PER_FRAME
     }
 }
 

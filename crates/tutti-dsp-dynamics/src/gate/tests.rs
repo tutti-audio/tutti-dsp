@@ -12,7 +12,7 @@ fn times(attack: f64, release: f64) -> Ballistics {
     Ballistics::new(Seconds::new(attack), Seconds::new(release)).unwrap()
 }
 
-fn gate<F: Float + Lerp>(controls: &GateControls) -> Gate<F> {
+fn gate<F: Float>(controls: &GateControls) -> Gate<F> {
     let mut g = Gate::new(ChannelCount::MONO, RATE, STEPS);
     g.retarget(controls).unwrap();
     g.jump_to_target();

@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
+use tutti_dsp_interpolation::{Ramp, Steps};
 use tutti_units::{Drive, Latency, Samples, Tail};
 
 use crate::NonFiniteControl;
@@ -92,7 +92,7 @@ pub struct Waveshaper<F: Float> {
     guard: Guard<F>,
 }
 
-impl<F: Float + Lerp> Waveshaper<F> {
+impl<F: Float> Waveshaper<F> {
     /// A waveshaper of `width` channels of `shape`, at unity drive. A new drive reached by
     /// [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do not call it from
     /// the audio thread.

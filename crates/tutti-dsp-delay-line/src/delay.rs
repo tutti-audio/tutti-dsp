@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
-use tutti_dsp_interpolation::{Lerp, Ramp, RampBlock, Steps};
+use tutti_dsp_interpolation::{Position, Ramp, RampBlock, Steps};
 use tutti_units::{
     Bpm, Feedback, Latency, ReadPosition, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
@@ -105,14 +105,14 @@ pub struct Delay<F> {
     /// Where the times were last set from: a time signal drives the delay only while
     /// [`Free`](DelaySync::Free).
     sync: DelaySync,
-    time: [Ramp<ReadPosition>; MAX_CHANNELS],
+    time: [Ramp<Position>; MAX_CHANNELS],
     feedback: Ramp<F>,
     cross: Ramp<F>,
     /// The steps a feedback ramp takes.
     steps: Samples,
 }
 
-impl<F: Float + Lerp> Delay<F> {
+impl<F: Float> Delay<F> {
     /// Creates a silent delay of `layout` at `rate`: a line per channel of `ceil(max_delay * rate)`
     /// frames, starting on no delay and no feedback. The feedback and cross-feedback take `steps`
     /// frames to reach a new control. Allocates, so call it when setting up and not from a
@@ -136,7 +136,7 @@ impl<F: Float + Lerp> Delay<F> {
             end: ReadPosition::from_samples(cap),
             max: layout.max_delay().get(),
             sync: DelaySync::Free,
-            time: [Ramp::new(ReadPosition::ZERO); MAX_CHANNELS],
+            time: [Ramp::new(Position::new(ReadPosition::ZERO)); MAX_CHANNELS],
             feedback: Ramp::new(F::ZERO),
             cross: Ramp::new(F::ZERO),
             steps,
@@ -256,13 +256,13 @@ impl<F: Float + Lerp> Delay<F> {
             (DelaySync::Free, _) => {
                 for c in 0..width {
                     let to = self.target_of(c, controls);
-                    self.time[c].retarget_by(to, slew);
+                    self.time[c].retarget_by(Position::new(to), slew);
                 }
             }
             (DelaySync::Synced, Some(tempo)) => {
                 for c in 0..width {
                     let to = self.note_position(c, tempo);
-                    self.time[c].retarget_by(to, slew);
+                    self.time[c].retarget_by(Position::new(to), slew);
                 }
             }
             (DelaySync::Synced, None) => {}
@@ -304,7 +304,7 @@ impl<F: Float + Lerp> Delay<F> {
     pub fn tail(&self) -> Tail {
         self.ring(
             self.sync,
-            |c| self.time[c].target(),
+            |c| self.time[c].target().get(),
             self.feedback.target(),
             self.cross.target(),
         )
@@ -367,7 +367,7 @@ impl<F: Float + Lerp> Delay<F> {
             self.end
         } else {
             (0..self.lines.len())
-                .flat_map(|c| [self.time[c].now(), time_to(c)])
+                .flat_map(|c| [self.time[c].now().get(), time_to(c)])
                 .max()
                 .unwrap_or(ReadPosition::ZERO)
         };
@@ -422,7 +422,7 @@ impl<F: Float + Lerp> Delay<F> {
 
         let coupled = !self.routing.is_none()
             && (self.cross.now() != F::ZERO || self.cross.target() != F::ZERO);
-        let times: [RampBlock<ReadPosition>; MAX_CHANNELS] =
+        let times: [RampBlock<Position>; MAX_CHANNELS] =
             core::array::from_fn(|c| self.time[c].block(frames));
         let feedback = self.feedback.block(frames);
         let cross = self.cross.block(frames);
@@ -454,7 +454,7 @@ impl<F: Float + Lerp> Delay<F> {
                 &mut ys[..w],
                 coupled,
                 |_| (fb, cf),
-                |c, _| times[c].target(),
+                |c, _| times[c].target().get(),
             );
         } else {
             // A feedback signal is clamped, and a frame that is not finite is the ramped feedback;
@@ -476,7 +476,7 @@ impl<F: Float + Lerp> Delay<F> {
                     Some(&x) if x.is_finite() => {
                         ReadPosition::ZERO.saturating_add_frames((x * signal_rate).into())
                     }
-                    _ => times[c].at(i),
+                    _ => times[c].at(i).get(),
                 }
             };
             self.run(&xs[..w], &mut ys[..w], coupled, gain, delay_at);

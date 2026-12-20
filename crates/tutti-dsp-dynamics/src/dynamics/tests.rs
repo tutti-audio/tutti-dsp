@@ -31,10 +31,7 @@ fn controls(threshold: f64, ratio: f64, attack: f64, release: f64) -> Controls {
     }
 }
 
-fn compressor<F: Float + Lerp>(
-    width: ChannelCount,
-    controls: &Controls,
-) -> Dynamics<F, CompressorCurve> {
+fn compressor<F: Float>(width: ChannelCount, controls: &Controls) -> Dynamics<F, CompressorCurve> {
     let mut c = Dynamics::new(width, RATE, STEPS, controls.curve);
     c.retarget(controls).unwrap();
     c.jump_to_target();

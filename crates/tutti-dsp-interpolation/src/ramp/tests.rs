@@ -1,12 +1,13 @@
 use super::*;
+use crate::Position;
 use tutti_units::ReadPosition;
 
 fn samples(n: usize) -> Samples {
     Samples::new(n)
 }
 
-fn at(count: u64) -> ReadPosition {
-    ReadPosition::new(count)
+fn at(count: u64) -> Position {
+    Position::new(ReadPosition::new(count))
 }
 
 /// A ramp by a rate takes `ceil(distance / rate)` steps from where it is, lands on the
@@ -175,8 +176,8 @@ fn a_position_ramp_lands_on_the_target_and_reads_the_closed_form_between() {
     assert_eq!(ramp.at(samples(0)), from);
     assert_eq!(ramp.at(samples(8)), to);
     // 20 frames and 3 quanta over 8 steps: step 4 is the halfway point, truncated.
-    assert_eq!(ramp.at(samples(4)).get(), (20_u64 << 32) + 1);
-    assert_eq!(ramp.at(samples(2)).get(), 15_u64 << 32);
+    assert_eq!(ramp.at(samples(4)).get().get(), (20_u64 << 32) + 1);
+    assert_eq!(ramp.at(samples(2)).get().get(), 15_u64 << 32);
 }
 
 #[test]
@@ -184,13 +185,13 @@ fn a_position_ramp_retargeted_by_rate_takes_the_distance_over_the_rate_in_steps(
     let mut ramp = Ramp::new(at(100_u64 << 32));
     // 20 frames at no more than 0.5 a step: 40 steps.
     ramp.retarget_by(at(120_u64 << 32), Steps::Rate(0.5));
-    assert_eq!(ramp.at(samples(20)).get(), 110_u64 << 32);
-    assert!(ramp.at(samples(39)).get() < (120_u64 << 32));
-    assert_eq!(ramp.at(samples(40)).get(), 120_u64 << 32);
+    assert_eq!(ramp.at(samples(20)).get().get(), 110_u64 << 32);
+    assert!(ramp.at(samples(39)).get().get() < (120_u64 << 32));
+    assert_eq!(ramp.at(samples(40)).get().get(), 120_u64 << 32);
     // A ramp runs backwards too.
     let mut back = Ramp::new(at(100_u64 << 32));
     back.retarget_by(at(90_u64 << 32), Steps::Fixed(samples(10)));
-    assert_eq!(back.at(samples(5)).get(), 95_u64 << 32);
+    assert_eq!(back.at(samples(5)).get().get(), 95_u64 << 32);
 }
 
 /// `jump_to_target` skips the remaining steps: the value is the target, nothing is left to take,
@@ -278,4 +279,21 @@ fn a_block_that_ended_stays_ended() {
         (Some(0.25), Some(0.5), None)
     );
     assert_eq!(block.next(), None);
+}
+
+/// A ramp over a float `F: Real` with no `Lerp` bound lands exactly on its target, for ends where
+/// `a + (b - a) t` would miss it, and reads the start before its first step.
+#[test]
+fn a_ramp_over_any_real_lands_exactly_on_its_target() {
+    fn check<F: Real>(from: F, to: F) {
+        let mut ramp = Ramp::new(from).steps(samples(7));
+        ramp.retarget(to);
+        assert_eq!(ramp.at(samples(0)), from);
+        let last = ramp.block(samples(7)).last().unwrap();
+        assert_eq!(last, to);
+        assert_eq!(ramp.at(samples(7)), to);
+    }
+    check(1.0e8_f32, 1.0);
+    check(1.0e8_f64, 1.0e-3);
+    check(-0.3_f32, 0.7);
 }

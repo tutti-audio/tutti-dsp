@@ -42,7 +42,7 @@ fn bands(low: f64, mid: f64, high: f64) -> FdnControls {
     }
 }
 
-fn build<F: Float + Lerp>(layout: &FdnLayout, c: &FdnControls) -> FdnReverb<F> {
+fn build<F: Float>(layout: &FdnLayout, c: &FdnControls) -> FdnReverb<F> {
     let mut reverb = FdnReverb::new(layout, RATE).unwrap();
     reverb.retarget(c).unwrap();
     reverb.jump_to_target();
@@ -50,7 +50,7 @@ fn build<F: Float + Lerp>(layout: &FdnLayout, c: &FdnControls) -> FdnReverb<F> {
 }
 
 /// `x` through `reverb` in blocks of `block`, one vector per output channel.
-fn run<F: Float + Lerp>(reverb: &mut FdnReverb<F>, x: &[F], block: usize) -> Vec<Vec<F>> {
+fn run<F: Float>(reverb: &mut FdnReverb<F>, x: &[F], block: usize) -> Vec<Vec<F>> {
     let width = reverb.width;
     let mut out = vec![Vec::new(); width.count()];
     for chunk in x.chunks(block) {

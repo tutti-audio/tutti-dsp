@@ -1,5 +1,5 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_units::{Latency, Samples, StereoWidth, Tail};
 
 /// Converts a stereo pair between left/right and mid/side coding.
@@ -113,7 +113,7 @@ pub struct StereoWidening<F> {
     width: Ramp<F>,
 }
 
-impl<F: Float + Lerp> StereoWidening<F> {
+impl<F: Float> StereoWidening<F> {
     /// A widening at the natural width (the pair as it is), whose width reaches a new one in `steps`
     /// frames.
     #[must_use]

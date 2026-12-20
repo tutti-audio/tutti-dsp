@@ -22,11 +22,7 @@ fn controls(decay: f64, tone: f64, dispersion: f64) -> SpringControls {
     }
 }
 
-fn build<F: Float + Lerp>(
-    l: &SpringLayout,
-    rate: SampleRate,
-    c: &SpringControls,
-) -> SpringReverb<F> {
+fn build<F: Float>(l: &SpringLayout, rate: SampleRate, c: &SpringControls) -> SpringReverb<F> {
     let mut spring = SpringReverb::new(l, rate).unwrap();
     spring.retarget(c).unwrap();
     spring.jump_to_target();
@@ -34,7 +30,7 @@ fn build<F: Float + Lerp>(
 }
 
 /// `x` (planar) through `spring` in blocks of `block`, one vector per channel.
-fn run<F: Float + Lerp>(spring: &mut SpringReverb<F>, x: &[F], block: usize) -> Vec<Vec<F>> {
+fn run<F: Float>(spring: &mut SpringReverb<F>, x: &[F], block: usize) -> Vec<Vec<F>> {
     let width = spring.width;
     let frames = x.len() / width.count();
     let mut out = vec![Vec::new(); width.count()];

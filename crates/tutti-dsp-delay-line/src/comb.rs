@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::OnePole;
 use tutti_units::{Bipolar, Latency, Samples, Tail};
 
@@ -67,7 +67,7 @@ pub struct Comb<F> {
     filters: Box<[CombFilter<F>]>,
 }
 
-impl<F: Float + Lerp> Comb<F> {
+impl<F: Float> Comb<F> {
     /// A silent comb of `form` on `width` channels, each `delay` frames, at `gain` clamped to
     /// the form's range. A new coefficient set by [`retarget`](Self::retarget) takes `steps` frames
     /// to arrive. Allocates, so call it when setting up and not from a real-time audio callback.

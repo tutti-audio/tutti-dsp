@@ -20,7 +20,7 @@ const STEPS: usize = 240;
 const RATE: f64 = 48_000.0;
 
 /// A waveshaper of `width` channels of `shape`, at rest on `drive`.
-fn shaper<F: Float + Lerp>(shape: Waveshape, width: usize, drive: f64) -> Waveshaper<F> {
+fn shaper<F: Float>(shape: Waveshape, width: usize, drive: f64) -> Waveshaper<F> {
     let mut shaper = Waveshaper::<F>::new(ChannelCount::clamped(width), shape, Samples::new(STEPS));
     shaper
         .retarget(&WaveshaperControls {
@@ -37,7 +37,7 @@ fn at_rest(curve: Curve, drive: f64) -> Waveshaper<f32> {
 }
 
 /// `shaper` over `channels` (each a plane), one block, with `signal` the drive per frame.
-fn run<F: Float + Lerp>(
+fn run<F: Float>(
     shaper: &mut Waveshaper<F>,
     signal: Option<&[F]>,
     channels: &[Vec<F>],

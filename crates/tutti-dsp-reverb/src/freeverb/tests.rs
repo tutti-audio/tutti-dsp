@@ -17,7 +17,7 @@ fn controls(room: f64, damp: f64) -> FreeverbControls {
 }
 
 /// `x` through `reverb` in blocks of `block`: `(left, right)`.
-fn run<F: Float + Lerp>(reverb: &mut Freeverb<F>, x: &[F], block: usize) -> (Vec<F>, Vec<F>) {
+fn run<F: Float>(reverb: &mut Freeverb<F>, x: &[F], block: usize) -> (Vec<F>, Vec<F>) {
     let mut out = (vec![F::ZERO; x.len()], vec![F::ZERO; x.len()]);
     let mut at = 0;
     while at < x.len() {
@@ -37,7 +37,7 @@ fn run<F: Float + Lerp>(reverb: &mut Freeverb<F>, x: &[F], block: usize) -> (Vec
     out
 }
 
-fn at_target<F: Float + Lerp>(rate: SampleRate, c: &FreeverbControls) -> Freeverb<F> {
+fn at_target<F: Float>(rate: SampleRate, c: &FreeverbControls) -> Freeverb<F> {
     let mut reverb = Freeverb::new(rate);
     reverb.retarget(c);
     reverb.jump_to_target();

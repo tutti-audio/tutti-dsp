@@ -1,5 +1,4 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Gain, Latency, OutOfRange, Real, Samples, Tail, Unit};
 
 use crate::shaped::{Shape, Shaped};
@@ -236,7 +235,7 @@ pub struct ChebyshevShaper<F: Float> {
     core: Shaped<F, ChebyshevIn<F>>,
 }
 
-impl<F: Float + Lerp> ChebyshevShaper<F> {
+impl<F: Float> ChebyshevShaper<F> {
     /// A shaper of `width` channels of `curve`, memoryless, at unity drive. A new drive reached by
     /// [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do not call it from
     /// the audio thread.

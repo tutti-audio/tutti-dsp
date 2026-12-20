@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, echo_train_spread};
-use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
+use tutti_dsp_interpolation::{Position, Ramp, Steps};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_units::{Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail};
 
@@ -91,7 +91,7 @@ pub struct ModulatedDelay<F> {
     lines: Box<[DelayLine<F>]>,
     lfos: Box<[Lfo]>,
     /// The delay the LFO sweeps around.
-    centre: Ramp<ReadPosition>,
+    centre: Ramp<Position>,
     /// How far the delay moves either side of the centre, in frames.
     depth: Ramp<f64>,
     feedback: Ramp<F>,
@@ -99,7 +99,7 @@ pub struct ModulatedDelay<F> {
     capacity: ReadPosition,
 }
 
-impl<F: Float + Lerp> ModulatedDelay<F> {
+impl<F: Float> ModulatedDelay<F> {
     /// Creates a silent delay built to `layout`, every control at what `sweep` says, with no ramp on
     /// the first frame. A new feedback set by [`retarget`](Self::retarget) takes the layout's `steps`
     /// frames to arrive. Allocates, so call it when setting up and not from a real-time audio
@@ -122,7 +122,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
                 })
                 .collect(),
             lines: (0..width.count()).map(|_| line.clone()).collect(),
-            centre: Ramp::new(ReadPosition::ZERO),
+            centre: Ramp::new(Position::new(ReadPosition::ZERO)),
             depth: Ramp::new(0.0),
             feedback: Ramp::new(F::ZERO).steps(layout.steps()),
             capacity,
@@ -152,7 +152,8 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     /// that is already set leaves the ramp as it is, so a sweep sent every block does not stretch it.
     pub fn retarget(&mut self, sweep: &Sweep) {
         if let Some(to) = self.centre_to(sweep) {
-            self.centre.retarget_by(to, Steps::Rate(DELAY_SLEW));
+            self.centre
+                .retarget_by(Position::new(to), Steps::Rate(DELAY_SLEW));
         }
         if let Some(frames) = self.depth_to(sweep) {
             self.depth.retarget_by(frames, Steps::Rate(DELAY_SLEW));
@@ -217,7 +218,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.ring(
-            self.centre.target(),
+            self.centre.target().get(),
             self.depth.target(),
             self.feedback.target().into(),
         )
@@ -248,7 +249,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     #[must_use]
     pub fn tail_at(&self, sweep: &Sweep) -> Tail {
         self.ring(
-            self.centre_to(sweep).unwrap_or(self.centre.target()),
+            self.centre_to(sweep).unwrap_or(self.centre.target().get()),
             self.depth_to(sweep).unwrap_or(self.depth.target()),
             F::from_unit(sweep.feedback).into(),
         )
@@ -258,7 +259,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
     /// the larger of where each ramp is and where it goes.
     fn ring(&self, centre_to: ReadPosition, depth_to: f64, feedback_to: f64) -> Tail {
         let larger = |a: f64, b: f64| a.max(b);
-        let centre = larger(self.centre.now().span().get(), centre_to.span().get());
+        let centre = larger(self.centre.now().get().span().get(), centre_to.span().get());
         let depth = larger(self.depth.now(), depth_to);
         let reach = (centre + depth).min(self.capacity.span().get());
         let gain = larger(self.feedback.now().into(), feedback_to);
@@ -329,7 +330,7 @@ impl<F: Float + Lerp> ModulatedDelay<F> {
             for (i, (y, &x)) in y.iter_mut().zip(x).enumerate() {
                 let excursion = depth.at(i) * lfo.value().get();
                 lfo.advance(Samples::new(1));
-                let delay = centre.at(i).saturating_add_frames(excursion);
+                let delay = centre.at(i).get().saturating_add_frames(excursion);
                 *y = line.tick(x, delay, feedback.at(i), mode);
             }
             if !line.is_finite() {

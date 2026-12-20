@@ -3,7 +3,7 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, CombFilter, CombForm, echo_train};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{OnePole, Pole};
 use tutti_units::{
     AllPassCoefficient, Bipolar, Feedback, Gain, Latency, Mix, Normalized, PerTripDecay, Real,
@@ -140,7 +140,7 @@ pub struct Freeverb<F> {
     chunks: Chunks,
 }
 
-impl<F: Float + Lerp> Freeverb<F> {
+impl<F: Float> Freeverb<F> {
     /// The constant gain (0.015) that the input is multiplied by, as in the original.
     pub const FIXED_GAIN: Gain = Gain::new(0.015);
 

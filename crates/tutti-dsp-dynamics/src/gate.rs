@@ -1,5 +1,5 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
@@ -152,7 +152,7 @@ pub struct Gate<F: Float> {
     key: KeyPath<F>,
 }
 
-impl<F: Float + Lerp> Gate<F> {
+impl<F: Float> Gate<F> {
     /// A gate of `width` channels at `rate` that passes everything until
     /// [`retarget`](Self::retarget), whose range ramps over `steps` frames. Allocates. Do not call
     /// it from the audio thread.

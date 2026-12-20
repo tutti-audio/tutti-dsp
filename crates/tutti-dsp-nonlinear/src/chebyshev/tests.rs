@@ -173,13 +173,13 @@ fn the_first_order_value_is_the_mean_over_the_segment() {
     }
 }
 
-fn run<F: Float + Lerp>(shaper: &mut ChebyshevShaper<F>, input: &[F]) -> Vec<F> {
+fn run<F: Float>(shaper: &mut ChebyshevShaper<F>, input: &[F]) -> Vec<F> {
     let (out, result) = testing::run(&[input.to_vec()], |block| shaper.process(None, block));
     result.unwrap();
     out.into_iter().next().unwrap()
 }
 
-fn shaper<F: Float + Lerp>(c: ChebyshevCurve, aa: bool) -> ChebyshevShaper<F> {
+fn shaper<F: Float>(c: ChebyshevCurve, aa: bool) -> ChebyshevShaper<F> {
     let mut s = ChebyshevShaper::<F>::new(ChannelCount::MONO, c, Samples::new(240));
     s.retarget(&WaveshaperControls::default()).unwrap();
     s.jump_to_target();

@@ -5,7 +5,7 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
+use tutti_dsp_interpolation::{Ramp, Steps};
 use tutti_units::{Drive, Samples};
 
 use crate::curve::{Guard, History, each_frame};
@@ -36,7 +36,7 @@ pub(crate) struct Shaped<F: Float, S> {
     guard: Guard<F>,
 }
 
-impl<F: Float + Lerp, S: Shape<F>> Shaped<F, S> {
+impl<F: Float, S: Shape<F>> Shaped<F, S> {
     /// A processor of `width` channels of `shape` at unity drive; a new drive takes `steps` frames
     /// to arrive. Allocates.
     pub(crate) fn new(

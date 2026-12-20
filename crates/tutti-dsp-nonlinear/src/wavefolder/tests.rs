@@ -184,13 +184,13 @@ fn the_first_order_value_is_the_mean_over_the_segment() {
     }
 }
 
-fn run<F: Float + Lerp>(folder: &mut Wavefolder<F>, input: &[F]) -> Vec<F> {
+fn run<F: Float>(folder: &mut Wavefolder<F>, input: &[F]) -> Vec<F> {
     let (out, result) = testing::run(&[input.to_vec()], |block| folder.process(None, block));
     result.unwrap();
     out.into_iter().next().unwrap()
 }
 
-fn folder<F: Float + Lerp>(ohms: f64, aa: bool) -> Wavefolder<F> {
+fn folder<F: Float>(ohms: f64, aa: bool) -> Wavefolder<F> {
     let mut f = Wavefolder::<F>::new(ChannelCount::MONO, fold(ohms), Samples::new(240));
     f.retarget(&WaveshaperControls::default()).unwrap();
     f.jump_to_target();

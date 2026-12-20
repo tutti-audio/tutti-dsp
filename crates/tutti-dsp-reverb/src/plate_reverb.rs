@@ -6,7 +6,7 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{
     AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train, loop_gain,
 };
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{OnePole, OnePoleState, Pole, ring};
 use tutti_units::{
@@ -368,7 +368,7 @@ pub struct PlateReverb<F> {
     loop_frames: usize,
 }
 
-impl<F: Float + Lerp> PlateReverb<F> {
+impl<F: Float> PlateReverb<F> {
     /// A silent plate of `layout` at `rate` on the default controls and starting on them. Allocates
     /// the lines.
     #[must_use]

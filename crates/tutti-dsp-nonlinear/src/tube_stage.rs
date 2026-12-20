@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Lerp, Ramp, Steps};
+use tutti_dsp_interpolation::{Ramp, Steps};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{FirstOrder, FirstOrderState, Section};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail, Unit};
@@ -410,7 +410,7 @@ pub struct TubeStage<F: Float> {
     state: Box<[FirstOrderState<F>]>,
 }
 
-impl<F: Float + Lerp> TubeStage<F> {
+impl<F: Float> TubeStage<F> {
     /// A stage of `width` channels running at `rate`, at [`TubeStageControls::DEFAULT`]. A new
     /// drive reached by [`retarget`](Self::retarget) takes `steps` frames to arrive. Allocates. Do
     /// not call it from the audio thread.

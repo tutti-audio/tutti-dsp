@@ -14,7 +14,7 @@ fn design(splits: &[f64]) -> CrossoverDesign {
     CrossoverDesign::new(&splits, RATE).unwrap()
 }
 
-fn multiband<F: Float + Lerp>(width: ChannelCount, splits: &[f64]) -> Multiband<F> {
+fn multiband<F: Float>(width: ChannelCount, splits: &[f64]) -> Multiband<F> {
     let d = design(splits);
     let mut m = Multiband::new(width, d, RAMP, Samples::new(16)).unwrap();
     m.retarget(&MultibandControls::new(d)).unwrap();

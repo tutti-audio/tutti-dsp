@@ -1,7 +1,7 @@
 use tutti_buffers::{ChannelCount, Float, MaxBlock, PlanesMut};
 use tutti_dsp_fir::FirError;
 use tutti_dsp_fir::{BlockTooLong, Oversampler, OversamplerError, Oversampling, OversamplingPlan};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_units::{
     Amplitude, FrequencyRatio, Hz, ModulationIndex, PhaseIncrement, PhaseStep, Real, RunningPhase,
     SampleRate, SampleSpan, Samples, Unit,
@@ -337,7 +337,7 @@ impl FmPatch {
     /// # Errors
     ///
     /// When no half-band filter fits the rate ([`Oversampling::plan`]).
-    pub fn voice<F: Float + Lerp>(
+    pub fn voice<F: Float>(
         &self,
         oversampling: Oversampling,
         rate: SampleRate,
@@ -402,7 +402,7 @@ struct Stack<F: Real> {
     feedback: Ramp<F>,
 }
 
-impl<F: Real + Lerp> Stack<F> {
+impl<F: Real> Stack<F> {
     /// The stack of `patch`, whose ramps take `steps` oversampled frames.
     fn new(patch: FmPatch, steps: Samples) -> Self {
         Self {
@@ -556,13 +556,13 @@ impl<F: Real + Lerp> Stack<F> {
 /// voice.process(&mut block).unwrap();
 /// ```
 #[derive(Clone, Debug)]
-pub struct FmVoice<F: Float + Lerp> {
+pub struct FmVoice<F: Float> {
     stack: Stack<F>,
     oversampler: Oversampler<F>,
     high_rate: SampleRate,
 }
 
-impl<F: Float + Lerp> FmVoice<F> {
+impl<F: Float> FmVoice<F> {
     fn new(
         patch: FmPatch,
         oversampling: Oversampling,

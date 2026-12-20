@@ -6,7 +6,7 @@ use core::ops::Range;
 use core::slice;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_recursive_design::{Crossover, CrossoverDesign, CrossoverError};
 use tutti_units::{Db, Latency, Samples, Tail};
 
@@ -158,7 +158,7 @@ impl<'a> IntoIterator for &'a BandReductions {
 /// assert!((output[2 * 4_800 - 1] - 0.25).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]
-pub struct Multiband<F: Float + Lerp> {
+pub struct Multiband<F: Float> {
     width: ChannelCount,
     bands: usize,
     crossover: Crossover<F>,
@@ -180,7 +180,7 @@ fn flag<F: Float>(on: bool) -> F {
     if on { F::ONE } else { F::ZERO }
 }
 
-impl<F: Float + Lerp> Multiband<F> {
+impl<F: Float> Multiband<F> {
     /// A multiband of `width` channels, the bands of `crossover`, every compressor doing nothing; the
     /// splits, makeups, bypasses and solos ramp over `steps` frames, and a moving split's
     /// coefficients are solved every `interval` frames ([`Crossover::new`]). Allocates: build it on the

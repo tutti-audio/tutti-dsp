@@ -2,7 +2,9 @@
 //! allocating.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_dsp_interpolation::{Lerp, Ramp, Steps, WindowedSinc, cubic_hermite, lagrange, lerp};
+use tutti_dsp_interpolation::{
+    Lerp, Position, Ramp, Steps, WindowedSinc, cubic_hermite, lagrange, lerp,
+};
 use tutti_dsp_window::CosineWindow;
 use tutti_units::{ReadPosition, SampleRate, Samples, Seconds};
 
@@ -54,12 +56,12 @@ fn the_windowed_sinc_is_evaluated_without_allocating() {
 #[test]
 fn every_way_to_retarget_a_ramp_runs_without_allocating() {
     let steps = Samples::new(64);
-    let mut position = Ramp::new(ReadPosition::new(100 << 32)).steps(steps);
+    let mut position = Ramp::new(Position::new(ReadPosition::new(100 << 32))).steps(steps);
     let mut gain = Ramp::new(0.0f64).steps(steps);
     let mut sum = 0.0f64;
     assert_no_alloc(|| {
         for round in 0..100u64 {
-            let to = ReadPosition::new((100 + round % 7 * 9) << 32);
+            let to = Position::new(ReadPosition::new((100 + round % 7 * 9) << 32));
             position.retarget_by(to, Steps::Rate(0.5));
             position.retarget_in(to, steps);
             let g = [0.0, 1.0, f64::NAN, f64::INFINITY, 0.5][round as usize % 5];

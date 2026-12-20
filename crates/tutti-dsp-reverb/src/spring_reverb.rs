@@ -4,7 +4,7 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, echo_train_smooth, loop_gain};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{OnePole, OnePoleState, Pole};
 use tutti_units::{
     AllPassCoefficient, Feedback, Hz, Latency, Mix, PerTripDecay, Real, SampleRate, Samples,
@@ -316,7 +316,7 @@ fn trip_gain(trip: f64, decay: f64, rate: SampleRate) -> f64 {
         .min(Feedback::MAX_STABLE.get())
 }
 
-impl<F: Float + Lerp> SpringReverb<F> {
+impl<F: Float> SpringReverb<F> {
     /// A silent spring of `layout` at `rate`, on the default controls and starting on them. Allocates
     /// the lines.
     ///
