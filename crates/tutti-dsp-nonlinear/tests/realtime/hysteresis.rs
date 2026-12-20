@@ -2,6 +2,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_nonlinear::{Hysteresis, HysteresisControls, HysteresisDrive, HysteresisMaterial};
 use tutti_units::{Db, Samples};
 
@@ -26,7 +27,7 @@ fn a_hysteresis_stage_processes_and_retargets_without_allocating() {
                     .unwrap(),
             });
             stage.process(&mut stereo(&input, &mut output)).unwrap();
-            let _ = (stage.width(), stage.tail(), stage.latency());
+            let _ = (stage.width(), stage.tail(TAIL_FLOOR), stage.latency());
         }
         stage.jump_to_target();
         stage.reset();

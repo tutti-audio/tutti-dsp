@@ -478,10 +478,12 @@ impl<F: Float> Hysteresis<F> {
         Latency::ZERO
     }
 
-    /// How long the stage sounds after its input stops: without end, the remanence it was left at
-    /// holds for ever.
+    /// How long the stage sounds after its input stops, until its output has fallen `floor` below
+    /// the level it had: without end at every `floor`. With the input at 0 the field does not
+    /// move, so the step that follows leaves the magnetization exactly where it was: the memory is
+    /// a constant that nothing in the model decays, and `floor` does not bound it.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         Tail::Unbounded
     }
 

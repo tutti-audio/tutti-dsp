@@ -722,12 +722,30 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
     }
 }
 
-/// The tail is unbounded (the remanence holds) and the latency none.
+/// The tail is unbounded at every floor, because the remanence never decays: after a drive that
+/// leaves the material magnetized, a second of silence returns the same bits, so no floor is
+/// reached; and the latency is none.
 #[test]
-fn the_remanence_makes_the_tail_unbounded() {
-    let s = default_stage(0.0);
-    assert_eq!(s.tail(), Tail::Unbounded);
+fn the_remanence_makes_the_tail_unbounded_at_every_floor() {
+    let mut s = stage(0.3, 0.5, 6.0);
+    for floor in [-20.0, -60.0, -120.0, -300.0] {
+        assert_eq!(s.tail(Db::new(floor)), Tail::Unbounded);
+    }
     assert_eq!(s.latency(), Latency::ZERO);
+    let drive: Vec<f64> = (0..2_000)
+        .map(|n| {
+            0.9 * (core::f64::consts::TAU * 1_000.0 * f64::from(n) / 192_000.0).sin()
+                * (-f64::from(n) / 700.0).exp()
+        })
+        .collect();
+    run(&mut s, &drive);
+    let silence = run(&mut s, &vec![0.0; 192_000]);
+    let first = silence[0];
+    assert!(first.abs() > 1e-3, "the material is left magnetized: {first}");
+    assert!(
+        silence.iter().all(|y| y.to_bits() == first.to_bits()),
+        "the remanence does not move"
+    );
 }
 
 /// The `f32` stage follows the `f64` one: over a loud sine at +18 dB the two agree to `1e-6` of the
