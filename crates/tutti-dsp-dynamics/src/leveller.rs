@@ -3,8 +3,9 @@ use tutti_dsp_section::{DesignError, OnePoleState};
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::db_gain;
-use crate::error::{ControlsError, finite, within};
+use crate::common::{MAX_THRESHOLD, clamp_db, db_gain};
+use crate::error::{ControlsError, within};
+use crate::follower::clamped_ballistics;
 use crate::loudness_meter::{LoudnessMeter, SHORT_TERM_HOPS};
 use crate::weights::ChannelWeights;
 
@@ -142,9 +143,7 @@ impl<F: Float> Leveller<F> {
             loudness: None,
             hops: 0,
         };
-        // The default controls are inside every range `retarget` checks, so it cannot refuse them.
-        let default = leveller.retarget(&LevellerControls::default());
-        debug_assert!(default.is_ok());
+        leveller.retarget_clamped(&LevellerControls::default());
         Ok(leveller)
     }
 
@@ -170,11 +169,24 @@ impl<F: Float> Leveller<F> {
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a target or gate that is not finite and
-    /// [`ControlsError::OutOfRange`] for a boost or a cut outside 0 to 60 dB. Nothing changes then.
+    /// [`ControlsError::NotFinite`] for a target, gate, boost or cut that is not finite and
+    /// [`ControlsError::OutOfRange`] for a target or gate outside 400 dB either way
+    /// ([`MAX_THRESHOLD`]) or a boost or a cut outside 0 to 60 dB
+    /// ([`LevellerControls::MAX_RANGE`]). Nothing changes then.
+    /// [`retarget_clamped`](Self::retarget_clamped) moves the controls into their ranges instead
+    /// of refusing them.
     pub fn retarget(&mut self, controls: &LevellerControls) -> Result<(), ControlsError> {
-        let target = finite("target", controls.target.get())?;
-        let gate = finite("gate", controls.gate.get())?;
+        let level = |control, db: Db| {
+            within(
+                control,
+                db.get(),
+                -MAX_THRESHOLD.get(),
+                MAX_THRESHOLD.get(),
+                "within 400 dB either way",
+            )
+        };
+        let target = level("target", controls.target)?;
+        let gate = level("gate", controls.gate)?;
         let max = LevellerControls::MAX_RANGE.get();
         let max_boost = within(
             "max_boost",
@@ -190,13 +202,33 @@ impl<F: Float> Leveller<F> {
             max,
             "within 0 to 60 dB",
         )?;
+        self.adopt(controls, [target, gate, max_boost, max_cut]);
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with the target and the gate moved into 400 dB either way
+    /// ([`MAX_THRESHOLD`]) and the boost and the cut into 0 to 60 dB
+    /// ([`LevellerControls::MAX_RANGE`]), so no controls are refused. A control that is NaN reads
+    /// as 0 dB. Controls that [`retarget`](Self::retarget) accepts take effect as they do there.
+    /// Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &LevellerControls) {
+        let level = |db: Db| clamp_db(db, -MAX_THRESHOLD, MAX_THRESHOLD).get();
+        let range = |db: Db| clamp_db(db, Db::UNITY, LevellerControls::MAX_RANGE).get();
+        self.adopt(
+            controls,
+            [
+                level(controls.target),
+                level(controls.gate),
+                range(controls.max_boost),
+                range(controls.max_cut),
+            ],
+        );
+    }
+
+    /// Takes `controls` whose target, gate, boost and cut, in dB and in that order, are in range.
+    fn adopt(&mut self, controls: &LevellerControls, [target, gate, max_boost, max_cut]: [f64; 4]) {
         // The follower's rising pole is the gain recovering, the release.
-        let times = Ballistics::new(controls.times.release(), controls.times.attack()).ok_or(
-            ControlsError::NotFinite {
-                control: "times",
-                value: f64::NAN,
-            },
-        )?;
+        let times = clamped_ballistics(controls.times.release(), controls.times.attack());
         self.settings = Settings {
             target,
             max_boost,
@@ -205,7 +237,6 @@ impl<F: Float> Leveller<F> {
             follower: Follower::new(times, self.rate),
         };
         self.aim = self.aimed();
-        Ok(())
     }
 
     /// The short-term loudness of the input, in LKFS, as of the last completed hop of 100 ms (over

@@ -219,3 +219,64 @@ fn what_cannot_run_is_refused_and_reset_starts_over() {
     assert_eq!((l.short_term(), l.gain()), (None, Db::UNITY));
     assert_eq!((l.latency(), l.tail()), (Latency::ZERO, Tail::None));
 }
+
+/// `retarget_clamped` takes controls `retarget` accepts exactly as it does, and a control `retarget`
+/// refuses at the nearest edge of its range, with nothing refused.
+#[test]
+fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside() {
+    let settings = |apply: &dyn Fn(&mut Leveller<f64>)| {
+        let mut l = Leveller::<f64>::new(RATE, &ChannelWeights::new(MONO).unwrap()).unwrap();
+        apply(&mut l);
+        (l.settings, l.aim)
+    };
+    let with = |target: f64, gate: f64, boost: f64, cut: f64| LevellerControls {
+        target: Db::new(target),
+        gate: Db::new(gate),
+        max_boost: Db::new(boost),
+        max_cut: Db::new(cut),
+        ..controls(-23.0, 0.3, 1.5)
+    };
+    for inside in [
+        with(-23.0, -50.0, 12.0, 12.0),
+        with(-400.0, 400.0, 0.0, 60.0),
+        with(400.0, -400.0, 60.0, 0.0),
+    ] {
+        assert_eq!(
+            settings(&|l| l.retarget(&inside).unwrap()),
+            settings(&|l| l.retarget_clamped(&inside)),
+        );
+    }
+    let nan = f64::NAN;
+    for (asked, edge) in [
+        (
+            with(401.0, -50.0, 12.0, 12.0),
+            with(400.0, -50.0, 12.0, 12.0),
+        ),
+        (
+            with(f64::NEG_INFINITY, -50.0, 12.0, 12.0),
+            with(-400.0, -50.0, 12.0, 12.0),
+        ),
+        (with(-23.0, 1e9, 12.0, 12.0), with(-23.0, 400.0, 12.0, 12.0)),
+        (
+            with(-23.0, -50.0, 61.0, 12.0),
+            with(-23.0, -50.0, 60.0, 12.0),
+        ),
+        (
+            with(-23.0, -50.0, 12.0, -1.0),
+            with(-23.0, -50.0, 12.0, 0.0),
+        ),
+        (with(nan, nan, nan, nan), with(0.0, 0.0, 0.0, 0.0)),
+        (
+            with(-23.0, -50.0, f64::INFINITY, 12.0),
+            with(-23.0, -50.0, 60.0, 12.0),
+        ),
+    ] {
+        let mut probe = Leveller::<f64>::new(RATE, &ChannelWeights::new(MONO).unwrap()).unwrap();
+        assert!(probe.retarget(&asked).is_err(), "{asked:?}");
+        assert_eq!(
+            settings(&|l| l.retarget_clamped(&asked)),
+            settings(&|l| l.retarget(&edge).unwrap()),
+            "{asked:?}"
+        );
+    }
+}
