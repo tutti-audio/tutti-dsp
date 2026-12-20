@@ -1,5 +1,6 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::{assert_tail_covers, noise, sine, tail_stimuli};
+use tutti_dsp_lti::TAIL_FLOOR;
 
 use super::*;
 use crate::testing::{CUTS, amp, db, render};
@@ -150,7 +151,7 @@ fn the_tail_covers_the_ring_out() {
             let mut e = DynamicEq::<f32>::new(ChannelCount::MONO, RATE, Samples::new(16)).unwrap();
             e.retarget(&controls(mode, -150.0, 20.0)).unwrap();
             e.jump_to_target();
-            let Tail::Finite(tail) = e.tail() else {
+            let Tail::Finite(tail) = e.tail(TAIL_FLOOR) else {
                 panic!("a finite tail");
             };
             let mut padded = input.clone();
@@ -158,13 +159,7 @@ fn the_tail_covers_the_ring_out() {
             let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
                 e.process(b.input(), b).unwrap()
             });
-            assert_tail_covers(
-                name,
-                input.len(),
-                tail.get(),
-                tutti_dsp_lti::TAIL_FLOOR,
-                &[&out],
-            );
+            assert_tail_covers(name, input.len(), tail.get(), TAIL_FLOOR, &[&out]);
         }
     }
 }
@@ -264,10 +259,13 @@ fn tail_at_is_the_tail_after_the_controls_are_taken() {
             centre: Hz::new(centre),
             ..controls(DynamicMode::Downward, -20.0, 4.0)
         };
-        let asked = probe.tail_at(&c);
+        let asked = probe.tail_at(&c, TAIL_FLOOR);
         let mut taken = eq::<f32>(&c);
-        assert_eq!(taken.tail(), asked, "centre {centre}");
-        assert_eq!(eq::<f64>(&c).tail(), probe_f64().tail_at(&c));
+        assert_eq!(taken.tail(TAIL_FLOOR), asked, "centre {centre}");
+        assert_eq!(
+            eq::<f64>(&c).tail(TAIL_FLOOR),
+            probe_f64().tail_at(&c, TAIL_FLOOR)
+        );
         let Tail::Finite(frames) = asked else {
             panic!("a finite tail at {centre} Hz")
         };
@@ -275,15 +273,19 @@ fn tail_at_is_the_tail_after_the_controls_are_taken() {
         previous = frames.get();
         taken.reset();
     }
+    // A threshold at full scale leaves the bell's ring-out the longer of the two, so the range shows.
     let wide = DynamicEqControls {
         range: Db::new(24.0),
-        ..controls(DynamicMode::Downward, -20.0, 4.0)
+        ..controls(DynamicMode::Downward, 0.0, 4.0)
     };
     let narrow = DynamicEqControls {
         range: Db::new(6.0),
         ..wide
     };
-    assert_ne!(probe.tail_at(&wide), probe.tail_at(&narrow));
+    assert_ne!(
+        probe.tail_at(&wide, TAIL_FLOOR),
+        probe.tail_at(&narrow, TAIL_FLOOR)
+    );
     for bad in [
         DynamicEqControls {
             range: Db::new(101.0),
@@ -298,7 +300,7 @@ fn tail_at_is_the_tail_after_the_controls_are_taken() {
             ..wide
         },
     ] {
-        assert_eq!(probe.tail_at(&bad), Tail::Unknown, "{bad:?}");
+        assert_eq!(probe.tail_at(&bad, TAIL_FLOOR), Tail::Unknown, "{bad:?}");
     }
 }
 
@@ -447,4 +449,106 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
             .retarget(&with(1_000.0, 1_000.0, -20.0, 0.0, 12.0))
             .unwrap()),
     );
+}
+
+/// A full-scale tone at the centre, for a second, then `frames` frames of silence: the band's gain in
+/// dB before the first silent frame and after each of them.
+fn gain_after_silence(e: &mut DynamicEq<f64>, frames: usize) -> Vec<f64> {
+    let tone: Vec<f64> = sine(48_000, Hz::new(1_000.0), RATE);
+    run(e, &tone);
+    let silence = [0.0];
+    let mut gain = vec![e.gain().get()];
+    for _ in 0..frames {
+        run(e, &silence);
+        gain.push(e.gain().get());
+    }
+    gain
+}
+
+/// The steps from the first silent frame until the gain is within `floor` of the distance it was from
+/// `rest` when the silence began, and stays there.
+fn steps_to_rest(gain: &[f64], rest: f64, floor: Db) -> usize {
+    let bound = floor.to_amplitude().get() * (gain[0] - rest).abs();
+    gain.iter()
+        .rposition(|g| (g - rest).abs() > bound)
+        .map_or(0, |n| n + 1)
+}
+
+/// A band whose threshold is far under the tone's level, so that the movement outlasts the bell's
+/// ring-out and sets the tail.
+fn movement(mode: DynamicMode, release: f64, range: f64) -> DynamicEqControls {
+    DynamicEqControls {
+        times: Ballistics::new(Seconds::ZERO, Seconds::new(release)).unwrap(),
+        range: Db::new(range),
+        knee: Db::UNITY,
+        ..controls(mode, -80.0, 4.0)
+    }
+}
+
+/// After a full-scale tone stops the band's gain comes back to 0 dB (downward) or lifts to the range
+/// (upward) inside the tail; with an instant follower the tail is no more than the two intervals the
+/// bell takes to follow and 8 frames over what is measured.
+#[test]
+fn the_tail_covers_the_movement_and_is_close_to_it() {
+    for (mode, range, rest) in [
+        (DynamicMode::Downward, 12.0, 0.0),
+        (DynamicMode::Upward, 12.0, 12.0),
+    ] {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let mut e = eq::<f64>(&movement(mode, 0.0, range));
+            let tail = e.tail(floor).samples().expect("a finite tail").get();
+            let gain = gain_after_silence(&mut e, tail + 4_000);
+            let measured = steps_to_rest(&gain, rest, floor);
+            assert!(measured <= tail, "{mode:?} {floor:?}: {measured} > {tail}");
+            assert!(
+                tail <= measured + 2 * 16 + 8,
+                "{mode:?} {floor:?}: {tail} vs {measured}"
+            );
+        }
+    }
+}
+
+/// A follower with a release adds it: the tail covers the measured return to rest, over it by no more
+/// than the release's own tail, and a longer release gives a longer tail.
+#[test]
+fn a_release_lengthens_the_tail_by_at_most_its_own() {
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let mut e = eq::<f64>(&movement(DynamicMode::Downward, 0.02, 12.0));
+        let tail = e.tail(floor).samples().expect("a finite tail").get();
+        let release = Follower::<f64>::new(
+            Ballistics::new(Seconds::ZERO, Seconds::new(0.02)).unwrap(),
+            RATE,
+        )
+        .release_tail(floor)
+        .samples()
+        .expect("a finite tail")
+        .get();
+        let gain = gain_after_silence(&mut e, tail + 4_000);
+        let measured = steps_to_rest(&gain, 0.0, floor);
+        assert!(measured <= tail, "{floor:?}: {measured} > {tail}");
+        assert!(
+            tail <= measured + release,
+            "{floor:?}: {tail} vs {measured}"
+        );
+        let slower = eq::<f64>(&movement(DynamicMode::Downward, 0.04, 12.0));
+        assert!(slower.tail(floor).samples().unwrap().get() > tail);
+    }
+}
+
+/// The ring-out at floor: a floor farther down gives a longer tail, and a band that does not move (a
+/// range of 0, a ratio of 1) has the bell's ring-out alone.
+#[test]
+fn a_lower_floor_is_a_longer_tail_and_a_band_that_does_not_move_rings_alone() {
+    let e = eq::<f64>(&movement(DynamicMode::Downward, 0.02, 12.0));
+    let frames = |floor| e.tail(Db::new(floor)).samples().unwrap().get();
+    assert!(frames(-120.0) > frames(-60.0));
+    let still = eq::<f64>(&DynamicEqControls {
+        range: Db::UNITY,
+        ..movement(DynamicMode::Downward, 0.5, 12.0)
+    });
+    let bell = SvfCoefficients::from(
+        Svf::<f64>::peaking(Hz::new(1_000.0), Q::new(2.0).unwrap(), Db::UNITY, RATE).unwrap(),
+    )
+    .tail(TAIL_FLOOR);
+    assert_eq!(still.tail(TAIL_FLOOR), bell);
 }

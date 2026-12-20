@@ -1,12 +1,11 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{Filter, OnePole, OnePoleState, Section, Svf, SvfCoefficients};
 use tutti_units::{
     Ballistics, CompressionRatio, Db, Hz, Latency, Q, SampleRate, Samples, Seconds, Tail,
 };
 
 use crate::Follower;
-use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, clamp_db, level_db};
+use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, clamp_db, level_db, ramp_tail};
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
@@ -114,8 +113,8 @@ struct Design<F> {
 /// and ramp between the designs over the interval, so the output is the same however the signal is
 /// split into blocks. With the gain at 0 dB the bell is the identity, bit for bit.
 ///
-/// The key is the signal itself (pass `block.input()`) or a side-chain. There is no latency; the tail
-/// is the longer of the bell's at the largest boost and cut. A NaN or an infinity in the key reads as
+/// The key is the signal itself (pass `block.input()`) or a side-chain. There is no latency; the [`tail`](Self::tail)
+/// is the longer of the bell's ring-out at the largest boost and cut and the band's movement coming to rest. A NaN or an infinity in the key reads as
 /// quiet; one in the signal resets the bell's channel after the block.
 ///
 /// # Examples
@@ -323,11 +322,17 @@ impl<F: Float> DynamicEq<F> {
     /// Takes `controls` whose threshold and knee are in range, with the centre, `Q` and range (dB)
     /// checked or clamped, and the band-pass of the key already on.
     fn adopt(&mut self, controls: &DynamicEqControls, centre: Hz, q: Q, range: f64) {
+        self.design = self.design_of(controls, centre, q, range);
+    }
+
+    /// The design of `controls` whose threshold and knee are in range, with the centre, `Q` and range
+    /// (dB) checked or clamped.
+    fn design_of(&self, controls: &DynamicEqControls, centre: Hz, q: Q, range: f64) -> Design<F> {
         // A centre is inside the rate's range, so it has a period.
         let tau = centre.period().map_or(DETECTOR_MAX, |period| {
             (period * DETECTOR_PERIODS).min(DETECTOR_MAX)
         });
-        self.design = Design {
+        Design {
             mode: controls.mode,
             centre,
             q,
@@ -337,7 +342,7 @@ impl<F: Float> DynamicEq<F> {
             range: F::from_design(range),
             follower: Follower::new(controls.times, self.rate),
             mean: OnePole::from_time_constant(Some(tau), self.rate),
-        };
+        }
     }
 
     /// The bell for the current gain: a design the filter ramps to.
@@ -362,46 +367,108 @@ impl<F: Float> DynamicEq<F> {
         Latency::ZERO
     }
 
-    /// How long the bell rings after its input stops, at the largest boost or cut the range allows.
+    /// How long after the signal goes silent the band keeps moving, to `floor`: the longer of the
+    /// bell's ring-out at the largest boost or cut the range allows, and the band's movement
+    /// coming to rest. [`TAIL_FLOOR`] is the usual `floor`.
+    ///
+    /// The movement starts when the detector's level, falling from a key at full scale (0 dB),
+    /// reaches the level at which the curve stops changing: under the threshold less half the knee
+    /// for [`Downward`](DynamicMode::Downward), where the cut ends, and under the threshold less
+    /// the range over the curve's slope and half the knee for [`Upward`](DynamicMode::Upward),
+    /// where the lift reaches its greatest (no lower than [`Db::FLOOR`]). The mean square falls with
+    /// the slower of its own pole and the key's band-pass ring (twice the band-pass's
+    /// spectral radius, in power), so the level falls by `-10 log10` of that decay in dB a
+    /// frame. The follower then takes `ceil(ln(floor) / ln(decay))` frames and one more of its
+    /// release (the slower of the attack and the release for an upward band, which moves toward
+    /// more), as [`Dynamics::tail`](crate::Dynamics::tail) counts them, and the bell takes up to
+    /// two intervals more to follow the movement (the design lands at the next interval and ramps
+    /// over one). A band with a range of 0 dB or a ratio of 1 does not move. A key that is quieter than full scale
+    /// reaches the level sooner. The figure is an upper bound, which a band whose follower is
+    /// slow overstates by up to one release tail.
+    ///
+    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.tail_for(self.design.centre, self.design.q, self.design.range.into())
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.tail_of(&self.design, floor)
     }
 
     /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
-    /// band: the bell's ring-out at the largest boost or cut `controls.range` allows.
-    /// [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget) would refuse.
+    /// band. [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget) would
+    /// refuse.
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_dynamics::{DynamicEq, DynamicEqControls};
-    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
     /// let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16))?;
     /// let low = DynamicEqControls { centre: Hz::new(80.0), ..DynamicEqControls::default() };
-    /// let asked = eq.tail_at(&low);
-    /// assert_ne!(asked, eq.tail());
+    /// let asked = eq.tail_at(&low, TAIL_FLOOR);
+    /// assert_ne!(asked, eq.tail(TAIL_FLOOR));
     /// eq.retarget(&low)?;
-    /// assert_eq!(eq.tail(), asked);
+    /// assert_eq!(eq.tail(TAIL_FLOOR), asked);
     /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
     /// ```
     #[must_use]
-    pub fn tail_at(&self, controls: &DynamicEqControls) -> Tail {
-        self.tail_for(controls.centre, controls.q, controls.range.get())
-    }
-
-    fn tail_for(&self, centre: Hz, q: Q, range: f64) -> Tail {
+    pub fn tail_at(&self, controls: &DynamicEqControls, floor: Db) -> Tail {
+        let range = controls.range.get();
         if !(0.0..=DynamicEqControls::MAX_RANGE.get()).contains(&range) {
             return Tail::Unknown;
         }
-        let at = |gain: f64| {
-            Svf::<F>::peaking(centre, q, Db::new(gain), self.rate).map_or(Tail::Unknown, |bell| {
-                SvfCoefficients::from(bell).tail(TAIL_FLOOR)
-            })
+        if Svf::<f64>::peaking(controls.centre, controls.q, controls.range, self.rate).is_err() {
+            return Tail::Unknown;
+        }
+        self.tail_of(
+            &self.design_of(controls, controls.centre, controls.q, range),
+            floor,
+        )
+    }
+
+    fn tail_of(&self, design: &Design<F>, floor: Db) -> Tail {
+        let range: f64 = design.range.into();
+        let ring = {
+            let at = |gain: f64| {
+                let bell =
+                    Svf::<F>::peaking_clamped(design.centre, design.q, Db::new(gain), self.rate);
+                SvfCoefficients::from(bell).tail(floor)
+            };
+            at(range).max(at(-range))
         };
-        at(range).max(at(-range))
+        // The curve's slope: 0 for a ratio of 1, which asks for no movement.
+        let slope = F::ONE - F::ONE / design.ratio;
+        if range == 0.0 || slope <= F::ZERO {
+            return ring;
+        }
+        // The level, in dB a frame, the detector falls by once the key is silent.
+        let key = Svf::<f64>::bandpass_clamped(design.centre, design.q, self.rate);
+        let per_frame = (F::lit(-10.0) * design.mean.decay().log10())
+            .min(F::lit(-20.0) * F::from_design(key.spectral_radius()).log10());
+        let end = match design.mode {
+            DynamicMode::Downward => {
+                (design.threshold - F::lit(0.5) * design.knee).max(F::from_unit(Db::FLOOR))
+            }
+            DynamicMode::Upward => {
+                (design.threshold - design.range / slope - F::lit(0.5) * design.knee)
+                    .max(F::from_unit(Db::FLOOR))
+            }
+        };
+        let detect = if per_frame > F::ZERO {
+            let frames: f64 = (-end.min(F::ZERO) / per_frame).ceil().into();
+            Tail::Finite(Samples::new((frames as usize).saturating_add(1)))
+        } else {
+            Tail::Unbounded
+        };
+        let follow = match design.mode {
+            DynamicMode::Downward => design.follower.release_tail(floor),
+            DynamicMode::Upward => design
+                .follower
+                .release_tail(floor)
+                .max(design.follower.attack_tail(floor)),
+        };
+        let bell = ramp_tail(Samples::new(2 * self.interval));
+        detect.then(follow).then(bell).max(ring)
     }
 
     /// One frame of the detector: the key's `level` becomes the band's movement.

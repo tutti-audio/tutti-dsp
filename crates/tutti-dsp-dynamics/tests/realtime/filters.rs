@@ -8,6 +8,7 @@ use tutti_dsp_dynamics::{
     EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Multiband, MultibandControls,
     MultibandSignals,
 };
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::CrossoverDesign;
 use tutti_units::{CompressionRatio, Db, Hz, Q, SampleRate, Samples, Semitones};
 
@@ -34,12 +35,12 @@ fn a_dynamic_eq_runs_without_allocating() {
                 ratio: Some(CompressionRatio::new(2.0 + f64::from(round % 3)).unwrap()),
                 ..DynamicEqControls::default()
             };
-            let _ = eq.tail_at(&controls);
+            let _ = eq.tail_at(&controls, TAIL_FLOOR);
             eq.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
             let key = block.input();
             eq.process(key, &mut block).unwrap();
-            let _ = (eq.gain(), eq.tail(), eq.latency());
+            let _ = (eq.gain(), eq.tail(TAIL_FLOOR), eq.latency());
         }
         eq.jump_to_target();
         eq.reset();

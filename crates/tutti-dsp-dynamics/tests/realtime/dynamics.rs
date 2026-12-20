@@ -152,7 +152,7 @@ fn a_limiter_runs_in_both_modes_without_allocating() {
                         &mut block,
                     )
                     .unwrap();
-                let _ = (limiter.width(), limiter.latency(), limiter.tail());
+                let _ = (limiter.width(), limiter.latency(), limiter.tail(TAIL_FLOOR));
             }
             limiter.reset();
         }
@@ -181,7 +181,7 @@ fn a_brickwall_runs_without_allocating() {
                 &mut block,
             )
             .unwrap();
-            let _ = (wall.width(), wall.latency(), wall.tail());
+            let _ = (wall.width(), wall.latency(), wall.tail(TAIL_FLOOR));
         }
     });
 }
@@ -204,7 +204,7 @@ fn a_transient_shaper_runs_without_allocating() {
                 .unwrap();
             let mut block = block(&input, &mut output);
             shaper.process(&mut block).unwrap();
-            let _ = (shaper.width(), shaper.latency(), shaper.tail());
+            let _ = (shaper.width(), shaper.latency(), shaper.tail(TAIL_FLOOR));
         }
         shaper.jump_to_target();
         shaper.reset();
@@ -233,7 +233,7 @@ fn a_leveller_runs_without_allocating() {
                 leveller.gain(),
                 leveller.short_term(),
                 leveller.latency(),
-                leveller.tail(),
+                leveller.tail(TAIL_FLOOR),
             );
         }
         leveller.reset();
