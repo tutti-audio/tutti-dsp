@@ -324,3 +324,39 @@ fn the_sections_rise_in_q() {
         }
     }
 }
+
+/// Inside the cutoff range the clamped design is the fallible design at every order, type,
+/// normalization and rate; outside it is the design at the nearest edge.
+#[test]
+fn a_clamped_design_is_the_design_inside_the_band_and_at_the_edge_outside_it() {
+    for rate in [4_000.0, 48_000.0, 768_000.0] {
+        let rate = SampleRate::new(rate).unwrap();
+        let band = tutti_dsp_section::cutoff_range(rate);
+        for filter_type in [FilterType::LowPass, FilterType::HighPass] {
+            for by in [NormalizedBy::Delay, NormalizedBy::Magnitude3Db] {
+                for n in 1..=BesselOrder::MAX.get() {
+                    let filter = bessel(filter_type, n, by);
+                    for cutoff in [
+                        *band.start(),
+                        Hz::new(1_000.0f64.min(band.end().get())),
+                        *band.end(),
+                    ] {
+                        assert_eq!(
+                            filter.design_clamped(cutoff, rate),
+                            filter.design(cutoff, rate).unwrap()
+                        );
+                    }
+                    assert_eq!(
+                        filter.design_clamped(Hz::new(f64::NAN), rate),
+                        filter.design(*band.start(), rate).unwrap()
+                    );
+                    assert_eq!(
+                        filter.design_clamped(Hz::new(1e12), rate),
+                        filter.design(*band.end(), rate).unwrap()
+                    );
+                    assert!(filter.design(Hz::new(1e12), rate).is_err());
+                }
+            }
+        }
+    }
+}

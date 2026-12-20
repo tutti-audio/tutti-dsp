@@ -4,7 +4,7 @@ use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
 use tutti_units::{Db, Hz, Real, SampleRate};
 
-use crate::analog::{Poles, Prototype, design};
+use crate::analog::{Edge, Poles, Prototype, design, or_empty};
 use crate::tolerance::epsilon;
 use crate::{FilterType, Order, PassbandRipple, Sos, StopbandAttenuation};
 
@@ -76,11 +76,25 @@ impl ChebyshevI {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+        self.at(Edge::Checked, cutoff, rate)
+    }
+
+    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
+    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
+    /// `design` returns, bit for bit.
+    #[must_use]
+    pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
+        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+    }
+
+    /// The cascade at the cutoff `edge` takes.
+    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         let n = usize::from(self.order.get());
         let a = libm::asinh(1.0 / epsilon(self.ripple.get())) / n as f64;
         let dc = dc_gain(n, self.ripple.get());
         design(
             self.filter_type,
+            edge,
             cutoff,
             rate,
             self.order,
@@ -164,18 +178,40 @@ impl ChebyshevII {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+        self.at(Edge::Checked, cutoff, rate)
+    }
+
+    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
+    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
+    /// `design` returns, bit for bit.
+    #[must_use]
+    pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
+        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+    }
+
+    /// The cascade at the cutoff `edge` takes.
+    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         // The inverse of the type I poles with e = sqrt(10^(A/10) - 1) in place of 1 / e.
         let n = usize::from(self.order.get());
         let a = libm::asinh(epsilon(self.attenuation.get())) / n as f64;
         let real = -1.0 / Real::sinh(a);
-        design(self.filter_type, cutoff, rate, self.order, 1, real, |k| {
-            let (theta, type_one) = type_one_pole(a, k, n);
-            Prototype {
-                poles: Poles::Pair(Complex64::new(1.0, 0.0) / type_one),
-                zero: Some(1.0 / <f64 as Real>::cos(theta)),
-                dc: 1.0,
-            }
-        })
+        design(
+            self.filter_type,
+            edge,
+            cutoff,
+            rate,
+            self.order,
+            1,
+            real,
+            |k| {
+                let (theta, type_one) = type_one_pole(a, k, n);
+                Prototype {
+                    poles: Poles::Pair(Complex64::new(1.0, 0.0) / type_one),
+                    zero: Some(1.0 / <f64 as Real>::cos(theta)),
+                    dc: 1.0,
+                }
+            },
+        )
     }
 }
 

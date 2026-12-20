@@ -4,7 +4,7 @@ use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, Normalized, Real, SampleRate};
 
-use crate::analog::{Poles, Prototype, design};
+use crate::analog::{Edge, Poles, Prototype, design, or_empty};
 use crate::chebyshev::dc_gain;
 use crate::jacobi::{Modulus, cd, complete_k, incomplete_k, sn_cn_dn};
 use crate::tolerance::epsilon;
@@ -270,20 +270,34 @@ impl Elliptic {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+        self.at(Edge::Checked, cutoff, rate)
+    }
+
+    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
+    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
+    /// `design` returns, bit for bit.
+    #[must_use]
+    pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
+        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+    }
+
+    /// The cascade at the cutoff `edge` takes.
+    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         let (m, k1) = (self.selectivity, self.discrimination);
         let n = usize::from(self.order.get());
-        let edge = EdgePoles::new(m, k1, epsilon(self.tolerances.ripple.get()), n);
+        let poles = EdgePoles::new(m, k1, epsilon(self.tolerances.ripple.get()), n);
         let dc = dc_gain(n, self.tolerances.ripple.get());
         design(
             self.filter_type,
+            edge,
             cutoff,
             rate,
             self.order,
             1,
-            edge.real(),
+            poles.real(),
             |i| {
-                let zero = 1.0 / (m.k() * cd((2 * i - 1) as f64 / n as f64 * edge.k, m));
-                let pole = edge.pole(i);
+                let zero = 1.0 / (m.k() * cd((2 * i - 1) as f64 / n as f64 * poles.k, m));
+                let pole = poles.pole(i);
                 Prototype {
                     poles: Poles::Pair(pole),
                     zero: Some(zero),

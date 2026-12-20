@@ -117,3 +117,98 @@ fn the_getters_return_the_constructors_arguments() {
         );
     }
 }
+
+/// Every alignment of every order and both types: the family, ripple and attenuation extremes each
+/// family takes.
+fn every_cut_design() -> Vec<CutDesign> {
+    let ripple = |db: f64| PassbandRipple::new(Db::new(db)).unwrap();
+    let attenuation = |db: f64| StopbandAttenuation::new(Db::new(db)).unwrap();
+    let mut out = Vec::new();
+    for filter_type in [FilterType::LowPass, FilterType::HighPass] {
+        for n in 1..=16u8 {
+            let o = order(n);
+            let mut alignments = vec![CutAlignment::Butterworth(o)];
+            if n % 2 == 0 {
+                alignments.push(CutAlignment::LinkwitzRiley(
+                    LinkwitzRileyOrder::new(2 * n).unwrap(),
+                ));
+            }
+            for db in [0.01, 1.0, 20.0] {
+                alignments.push(CutAlignment::ChebyshevI {
+                    order: o,
+                    ripple: ripple(db),
+                });
+            }
+            for db in [1.0, 40.0, 150.0] {
+                alignments.push(CutAlignment::ChebyshevII {
+                    order: o,
+                    attenuation: attenuation(db),
+                });
+            }
+            for (r, a) in [(0.01, 150.0), (1.0, 60.0), (20.0, 150.0), (0.5, 1.0)] {
+                if let Ok(tolerances) = EllipticTolerances::new(ripple(r), attenuation(a)) {
+                    alignments.push(CutAlignment::Elliptic {
+                        order: o,
+                        tolerances,
+                    });
+                }
+            }
+            out.extend(
+                alignments
+                    .into_iter()
+                    .filter_map(|a| CutDesign::new(filter_type, a).ok()),
+            );
+        }
+    }
+    out
+}
+
+const SWEEP_RATES: [f64; 6] = [4_000.0, 22_050.0, 48_000.0, 192_000.0, 384_000.0, 768_000.0];
+
+/// Inside the cutoff range the clamped design is the fallible design, section for section, at every
+/// alignment, order, type and rate: a sweep of the band's edges and eight points inside it, which is
+/// also the proof that no stage of the band is dropped.
+#[test]
+fn a_clamped_cut_design_inside_the_band_is_the_fallible_design() {
+    let designs = every_cut_design();
+    assert_eq!(designs.len(), 352);
+    for rate in SWEEP_RATES {
+        let rate = SampleRate::new(rate).unwrap();
+        let band = tutti_dsp_section::cutoff_range(rate);
+        let (low, high) = (band.start().get(), band.end().get());
+        let mut cutoffs = vec![*band.start(), *band.end()];
+        cutoffs.extend((1..8).map(|i| Hz::new(low * (high / low).powf(f64::from(i) / 8.0))));
+        for design in &designs {
+            for &cutoff in &cutoffs {
+                let exact = design.design(cutoff, rate).unwrap();
+                assert!(!exact.is_empty());
+                assert_eq!(design.design_clamped(cutoff, rate), exact);
+            }
+        }
+    }
+}
+
+/// Outside the band the clamped design is the one at the nearest edge, which the fallible design
+/// refuses where the cutoff is not inside `(0, Nyquist)`.
+#[test]
+fn a_clamped_cut_design_outside_the_band_is_the_design_at_the_nearest_edge() {
+    for design in every_cut_design().iter().step_by(7) {
+        for rate in [SampleRate::HZ_44100, SampleRate::HZ_192000] {
+            let band = tutti_dsp_section::cutoff_range(rate);
+            for (asked, edge) in [
+                (Hz::new(0.0), *band.start()),
+                (Hz::new(-100.0), *band.start()),
+                (Hz::new(f64::NAN), *band.start()),
+                (Hz::new(rate.get() / 2.0), *band.end()),
+                (Hz::new(1e12), *band.end()),
+                (Hz::new(f64::INFINITY), *band.end()),
+            ] {
+                assert_eq!(
+                    design.design_clamped(asked, rate),
+                    design.design(edge, rate).unwrap()
+                );
+                assert!(design.design(asked, rate).is_err());
+            }
+        }
+    }
+}

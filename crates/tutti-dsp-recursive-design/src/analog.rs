@@ -6,7 +6,7 @@ use tutti_units::{Hz, Real, SampleRate};
 
 use crate::stage::{Parts, Stage};
 use crate::{FilterType, Order, Sos};
-use tutti_dsp_section::prewarp;
+use tutti_dsp_section::{prewarp, prewarp_clamped};
 
 /// The poles of one analog stage, in the left half plane.
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +147,30 @@ impl Prototype {
     }
 }
 
+/// How a design takes its cutoff: refused outside `(0, Nyquist)`, or moved into
+/// [`cutoff_range`](tutti_dsp_section::cutoff_range).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Edge {
+    Checked,
+    Clamped,
+}
+
+impl Edge {
+    /// The prewarped gain of `cutoff`.
+    fn gain(self, cutoff: Hz, rate: SampleRate) -> Result<f64, DesignError> {
+        match self {
+            Self::Checked => prewarp(cutoff, rate),
+            Self::Clamped => Ok(prewarp_clamped(cutoff, rate)),
+        }
+    }
+}
+
+/// The cascade of a clamped design: `design`'s, or no section where a stage is not finite, which no
+/// cutoff in the clamped band makes (a test sweeps the families, orders and rates).
+pub(crate) fn or_empty(design: Result<Sos, DesignError>, rate: SampleRate) -> Sos {
+    design.unwrap_or_else(|_| Sos::new(rate))
+}
+
 /// Designs the order-`order` prototype at `cutoff` and `rate` into a cascade: the real pole `real`
 /// first for an odd order, then `pair(k)` for `k = order / 2` down to 1, so the poles nearest the
 /// unit circle come last, each stage `repeats` times (a Linkwitz-Riley filter is the Butterworth
@@ -154,10 +178,10 @@ impl Prototype {
 ///
 /// # Errors
 ///
-/// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`, or one at which a stage is not
-/// finite.
+/// [`DesignError::Cutoff`] for a cutoff `edge` refuses, or one at which a stage is not finite.
 pub(crate) fn design(
     filter_type: FilterType,
+    edge: Edge,
     cutoff: Hz,
     rate: SampleRate,
     order: Order,
@@ -165,7 +189,7 @@ pub(crate) fn design(
     real: f64,
     mut pair: impl FnMut(usize) -> Prototype,
 ) -> Result<Sos, DesignError> {
-    let g = prewarp(cutoff, rate)?;
+    let g = edge.gain(cutoff, rate)?;
     let nyquist = Hz::new(rate.get() / 2.0);
     let mut sos = Sos::new(rate);
     let n = usize::from(order.get());

@@ -2,7 +2,7 @@ use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, Real, SampleRate};
 
-use crate::analog::{Poles, Prototype, design};
+use crate::analog::{Edge, Poles, Prototype, design, or_empty};
 use crate::analog_filter::{AnalogFilter, MAX_POLES, Roots};
 use tutti_units::Unit;
 
@@ -150,11 +150,25 @@ impl Bessel {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+        self.at(Edge::Checked, cutoff, rate)
+    }
+
+    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
+    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
+    /// `design` returns, bit for bit.
+    #[must_use]
+    pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
+        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+    }
+
+    /// The cascade at the cutoff `edge` takes.
+    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         let roots = poles(self.order.order(), self.normalized_by);
         let pairs = roots.pairs();
         let real = roots.reals().first().copied().unwrap_or(-1.0);
         design(
             self.filter_type,
+            edge,
             cutoff,
             rate,
             self.order.order(),

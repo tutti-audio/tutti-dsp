@@ -144,6 +144,20 @@ impl CutDesign {
             Family::Elliptic(design) => design.design(cutoff, rate),
         }
     }
+
+    /// As [`design`](Self::design) with `cutoff` moved into
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge), so no
+    /// cutoff is refused. Inside the range it is the cascade `design` returns, bit for bit.
+    #[must_use]
+    pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
+        match self.family {
+            Family::Butterworth(design) => design.design_clamped(cutoff, rate),
+            Family::LinkwitzRiley(design) => design.design_clamped(cutoff, rate),
+            Family::ChebyshevI(design) => design.design_clamped(cutoff, rate),
+            Family::ChebyshevII(design) => design.design_clamped(cutoff, rate),
+            Family::Elliptic(design) => design.design_clamped(cutoff, rate),
+        }
+    }
 }
 
 /// The saved form of [`CutDesign`]: the arguments of [`CutDesign::new`].

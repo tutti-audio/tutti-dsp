@@ -4,7 +4,7 @@ use num_complex::Complex64;
 use tutti_dsp_section::DesignError;
 use tutti_units::{Hz, Real, SampleRate, Unit};
 
-use crate::analog::{Poles, Prototype, design};
+use crate::analog::{Edge, Poles, Prototype, design, or_empty};
 use crate::{FilterType, Order, Sos};
 
 /// A Butterworth filter, described without a sample rate: maximally flat in the passband,
@@ -68,7 +68,20 @@ impl Butterworth {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        cascade(self.filter_type, self.order, 1, cutoff, rate)
+        self.at(Edge::Checked, cutoff, rate)
+    }
+
+    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
+    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
+    /// `design` returns, bit for bit.
+    #[must_use]
+    pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
+        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+    }
+
+    /// The cascade at the cutoff `edge` takes.
+    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+        cascade(self.filter_type, edge, self.order, 1, cutoff, rate)
     }
 }
 
@@ -170,20 +183,41 @@ impl LinkwitzRiley {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        cascade(self.filter_type, self.order.butterworth(), 2, cutoff, rate)
+        self.at(Edge::Checked, cutoff, rate)
+    }
+
+    /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
+    /// (a NaN gives the lower edge), so no cutoff is refused. Inside the range it is the cascade
+    /// `design` returns, bit for bit.
+    #[must_use]
+    pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
+        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+    }
+
+    /// The cascade at the cutoff `edge` takes.
+    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+        cascade(
+            self.filter_type,
+            edge,
+            self.order.butterworth(),
+            2,
+            cutoff,
+            rate,
+        )
     }
 }
 
 /// The sections of a Butterworth filter of `order`, each `repeats` times.
 fn cascade(
     filter_type: FilterType,
+    edge: Edge,
     order: Order,
     repeats: usize,
     cutoff: Hz,
     rate: SampleRate,
 ) -> Result<Sos, DesignError> {
     let n = usize::from(order.get());
-    design(filter_type, cutoff, rate, order, repeats, -1.0, |k| {
+    design(filter_type, edge, cutoff, rate, order, repeats, -1.0, |k| {
         let theta = PI * (2 * k - 1) as f64 / (2 * n) as f64;
         Prototype {
             poles: Poles::Pair(Complex64::new(
