@@ -32,7 +32,7 @@ pub struct DynamicsControls<C> {
 }
 
 /// Times of zero: the gain follows its curve at once.
-fn instant() -> Ballistics {
+pub(crate) fn instant() -> Ballistics {
     Ballistics::new(Seconds::ZERO, Seconds::ZERO).expect("zero times are finite and not negative")
 }
 

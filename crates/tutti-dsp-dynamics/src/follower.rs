@@ -5,6 +5,7 @@ use tutti_buffers::{Float, Planes};
 use tutti_dsp_section::{OnePole, OnePoleState, ring};
 use tutti_units::{Ballistics, Db, Real, SampleRate, SampleSpan, Samples, Seconds, Tail};
 
+use crate::dynamics::instant;
 use crate::key_levels;
 
 /// An envelope follower: a one-pole smoother with one time constant when its target is above the
@@ -140,7 +141,8 @@ pub fn clamped_ballistics(attack: Seconds, release: Seconds) -> Ballistics {
             0.0
         })
     };
-    Ballistics::new(time(attack), time(release)).expect("both times are finite and not negative")
+    // Both times are finite and not negative, so `new` is never `None`; the fallback is instant.
+    Ballistics::new(time(attack), time(release)).unwrap_or_else(instant)
 }
 
 /// A function from a sample to the quantity a [`Detector`] smooths.

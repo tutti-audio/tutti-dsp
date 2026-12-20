@@ -611,7 +611,7 @@ fn a_clamped_design_at_every_corner_is_stable_and_finite_in_both_floats() {
                         let set = SvfCoefficients::from(svf);
                         let mut state = SvfState::default();
                         for x in noise(7, 512) {
-                            let y = set.tick(&mut state, F::from_design(f64::from(x)));
+                            let y = set.tick(&mut state, F::from_design(x));
                             assert!(y.is_finite(), "{cutoff:?}, {resonance:?}, {rate:?}");
                         }
                     }

@@ -149,8 +149,8 @@ impl CompressorCurve {
     ///
     /// [`ControlsError::NotFinite`] for a threshold or a knee that is not finite and
     /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)) or a knee outside 0 to 400 dB
-    /// ([`MAX_KNEE`](crate::MAX_KNEE)). A ratio needs no check: a [`CompressionRatio`] is finite and
+    /// ([`MAX_THRESHOLD`]) or a knee outside 0 to 400 dB
+    /// ([`MAX_KNEE`]). A ratio needs no check: a [`CompressionRatio`] is finite and
     /// at least 1. [`clamped`](Self::clamped) takes the same values and moves what is outside into
     /// the ranges.
     pub fn new(
@@ -180,8 +180,8 @@ impl CompressorCurve {
     }
 
     /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)) and a knee into 0 to 400 dB
-    /// ([`MAX_KNEE`](crate::MAX_KNEE)), so no value is refused. A threshold or a knee that is NaN
+    /// ([`MAX_THRESHOLD`]) and a knee into 0 to 400 dB
+    /// ([`MAX_KNEE`]), so no value is refused. A threshold or a knee that is NaN
     /// reads as 0 dB. A ratio is already in its range by its type; use
     /// [`CompressionRatio::clamped`] to bring a plain number into it.
     ///
