@@ -359,3 +359,92 @@ fn a_ratio_of_none_cuts_the_whole_excess() {
     };
     assert!((tone(&four) - 0.75 * cut).abs() < 1e-6, "{}", tone(&four));
 }
+
+/// `retarget_clamped` takes controls `retarget` accepts exactly as it does, and a control `retarget`
+/// refuses at the nearest edge of its range, with nothing refused.
+#[test]
+fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside() {
+    let input: Vec<f64> = sine(4_800, Hz::new(1_000.0), RATE)
+        .iter()
+        .map(|&x| 0.3 * x)
+        .collect();
+    let render_with = |apply: &dyn Fn(&mut DynamicEq<f64>)| {
+        let mut e = DynamicEq::<f64>::new(ChannelCount::MONO, RATE, Samples::new(16)).unwrap();
+        apply(&mut e);
+        e.jump_to_target();
+        run(&mut e, &input)
+    };
+    let base = controls(DynamicMode::Downward, -20.0, 4.0);
+    let nyquist_edge = Svf::<f64>::cutoff_range(RATE).end().get();
+    let with = |centre: f64, q: f64, threshold: f64, knee: f64, range: f64| DynamicEqControls {
+        centre: Hz::new(centre),
+        q: Q::new(q).unwrap(),
+        threshold: Db::new(threshold),
+        knee: Db::new(knee),
+        range: Db::new(range),
+        ..base
+    };
+    for inside in [
+        with(1_000.0, 2.0, -20.0, 0.0, 12.0),
+        with(80.0, 0.01, -400.0, 400.0, 0.0),
+        with(nyquist_edge, 1_000.0, 400.0, 6.0, 100.0),
+    ] {
+        assert_eq!(
+            render_with(&|e| e.retarget(&inside).unwrap()),
+            render_with(&|e| e.retarget_clamped(&inside)),
+        );
+    }
+    let nan = f64::NAN;
+    for (asked, edge) in [
+        (
+            with(30_000.0, 2.0, -20.0, 0.0, 12.0),
+            with(nyquist_edge, 2.0, -20.0, 0.0, 12.0),
+        ),
+        (
+            with(-5.0, 2.0, -20.0, 0.0, 12.0),
+            with(1.0, 2.0, -20.0, 0.0, 12.0),
+        ),
+        (
+            with(nan, 2.0, -20.0, 0.0, 12.0),
+            with(1.0, 2.0, -20.0, 0.0, 12.0),
+        ),
+        (
+            with(1_000.0, 2.0, 401.0, 0.0, 12.0),
+            with(1_000.0, 2.0, 400.0, 0.0, 12.0),
+        ),
+        (
+            with(1_000.0, 2.0, -20.0, 401.0, 12.0),
+            with(1_000.0, 2.0, -20.0, 400.0, 12.0),
+        ),
+        (
+            with(1_000.0, 2.0, -20.0, 0.0, 101.0),
+            with(1_000.0, 2.0, -20.0, 0.0, 100.0),
+        ),
+        (
+            with(1_000.0, 2.0, nan, nan, nan),
+            with(1_000.0, 2.0, 0.0, 0.0, 0.0),
+        ),
+    ] {
+        let mut probe = DynamicEq::<f64>::new(ChannelCount::MONO, RATE, Samples::new(16)).unwrap();
+        assert!(probe.retarget(&asked).is_err(), "{asked:?}");
+        assert_eq!(
+            render_with(&|e| e.retarget_clamped(&asked)),
+            render_with(&|e| e.retarget(&edge).unwrap()),
+            "{asked:?}"
+        );
+    }
+    // A Q past the range is not refused, and is limited when clamped.
+    let loud = with(1_000.0, 1e6, -20.0, 0.0, 12.0);
+    assert!(
+        DynamicEq::<f64>::new(ChannelCount::MONO, RATE, Samples::new(16))
+            .unwrap()
+            .retarget(&loud)
+            .is_ok()
+    );
+    assert_eq!(
+        render_with(&|e| e.retarget_clamped(&loud)),
+        render_with(&|e| e
+            .retarget(&with(1_000.0, 1_000.0, -20.0, 0.0, 12.0))
+            .unwrap()),
+    );
+}

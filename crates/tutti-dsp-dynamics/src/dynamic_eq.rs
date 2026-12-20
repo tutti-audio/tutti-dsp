@@ -6,7 +6,7 @@ use tutti_units::{
 };
 
 use crate::Follower;
-use crate::common::{CHUNK, level_db};
+use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, clamp_db, level_db};
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
@@ -20,9 +20,6 @@ const DETECTOR_MAX: Seconds = Seconds::new(0.025);
 
 /// The largest key amplitude the detector squares: 1e15, whose square is finite in `f32`.
 const MAX_KEY: f64 = 1.0e15;
-
-/// The most gain a band moves, in dB: its bell is designed to this far either way.
-const MAX_RANGE: f64 = 100.0;
 
 /// Whether a [`DynamicEq`] turns its band down (when loud) or up (when quiet).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -62,8 +59,13 @@ pub struct DynamicEqControls {
     pub ratio: Option<CompressionRatio>,
     /// How fast the band's gain moves toward more movement (attack) and less (release).
     pub times: Ballistics,
-    /// The most the band moves, from 0 to 100 dB.
+    /// The most the band moves, from 0 to [`MAX_RANGE`](Self::MAX_RANGE) (100 dB).
     pub range: Db,
+}
+
+impl DynamicEqControls {
+    /// The most gain a band moves: 100 dB either way, the extreme its bell is designed to.
+    pub const MAX_RANGE: Db = Db::new(100.0);
 }
 
 impl Default for DynamicEqControls {
@@ -255,8 +257,11 @@ impl<F: Float> DynamicEq<F> {
     ///
     /// [`ControlsError::Design`] for a centre that is not above 0 Hz and below Nyquist,
     /// [`ControlsError::NotFinite`] for a threshold, knee or range that is not finite, and
-    /// [`ControlsError::OutOfRange`] for a knee outside 0 to 400 dB or a range outside 0 to 100 dB.
-    /// Nothing changes then.
+    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
+    /// ([`MAX_THRESHOLD`]), a knee outside 0 to 400 dB ([`MAX_KNEE`]) or a range outside 0 to
+    /// 100 dB ([`DynamicEqControls::MAX_RANGE`]). Nothing changes then.
+    /// [`retarget_clamped`](Self::retarget_clamped) moves the controls into their ranges instead of
+    /// refusing them.
     pub fn retarget(&mut self, controls: &DynamicEqControls) -> Result<(), ControlsError> {
         // The curve checks the threshold, ratio and knee.
         CompressorCurve::new(controls.threshold, controls.ratio, controls.knee)?;
@@ -264,7 +269,7 @@ impl<F: Float> DynamicEq<F> {
             "range",
             controls.range.get(),
             0.0,
-            MAX_RANGE,
+            DynamicEqControls::MAX_RANGE.get(),
             "within 0 to 100 dB",
         )?;
         let band = KeyFilter::BandPass {
@@ -274,14 +279,58 @@ impl<F: Float> DynamicEq<F> {
         // The bell is designed at the extreme gain, so a refusal is at the control and not later.
         Svf::<f64>::peaking(controls.centre, controls.q, Db::new(range), self.rate)?;
         self.key.retarget(band)?;
+        self.adopt(controls, controls.centre, controls.q, range);
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with the centre moved into
+    /// [`Svf::cutoff_range`](tutti_dsp_section::Svf::cutoff_range), the `Q` into
+    /// [`Svf::MIN_Q`](tutti_dsp_section::Svf::MIN_Q) up to
+    /// [`Svf::MAX_Q`](tutti_dsp_section::Svf::MAX_Q), the threshold into 400 dB either way
+    /// ([`MAX_THRESHOLD`]), the knee into 0 to 400 dB ([`MAX_KNEE`]) and the range into 0 to 100
+    /// dB ([`DynamicEqControls::MAX_RANGE`]), so no controls are refused. A centre that is NaN reads
+    /// as the lower edge of the band and a threshold, knee or range that is NaN as 0 dB. Controls
+    /// that [`retarget`](Self::retarget) accepts take effect as they do there. Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &DynamicEqControls) {
+        let band = Svf::<f64>::cutoff_range(self.rate);
+        let centre = if controls.centre.get().is_nan() {
+            *band.start()
+        } else {
+            Hz::new(
+                controls
+                    .centre
+                    .get()
+                    .clamp(band.start().get(), band.end().get()),
+            )
+        };
+        let q = Q::clamped(
+            controls
+                .q
+                .get()
+                .clamp(Svf::<f64>::MIN_Q.get(), Svf::<f64>::MAX_Q.get()),
+        );
+        let range = clamp_db(controls.range, Db::UNITY, DynamicEqControls::MAX_RANGE).get();
+        let clamped = DynamicEqControls {
+            threshold: clamp_db(controls.threshold, -MAX_THRESHOLD, MAX_THRESHOLD),
+            knee: clamp_db(controls.knee, Db::UNITY, MAX_KNEE),
+            ..*controls
+        };
+        self.key
+            .retarget_clamped(KeyFilter::BandPass { cutoff: centre, q });
+        self.adopt(&clamped, centre, q, range);
+    }
+
+    /// Takes `controls` whose threshold and knee are in range, with the centre, `Q` and range (dB)
+    /// checked or clamped, and the band-pass of the key already on.
+    fn adopt(&mut self, controls: &DynamicEqControls, centre: Hz, q: Q, range: f64) {
         // A centre is inside the rate's range, so it has a period.
-        let tau = controls.centre.period().map_or(DETECTOR_MAX, |period| {
+        let tau = centre.period().map_or(DETECTOR_MAX, |period| {
             (period * DETECTOR_PERIODS).min(DETECTOR_MAX)
         });
         self.design = Design {
             mode: controls.mode,
-            centre: controls.centre,
-            q: controls.q,
+            centre,
+            q,
             threshold: F::from_unit(controls.threshold),
             knee: F::from_unit(controls.knee),
             ratio: ratio_in(controls.ratio),
@@ -289,7 +338,6 @@ impl<F: Float> DynamicEq<F> {
             follower: Follower::new(controls.times, self.rate),
             mean: OnePole::from_time_constant(Some(tau), self.rate),
         };
-        Ok(())
     }
 
     /// The bell for the current gain: a design the filter ramps to.
@@ -298,18 +346,14 @@ impl<F: Float> DynamicEq<F> {
         if self.designed == Some(gain) {
             return;
         }
-        // The centre and `Q` were checked at the retarget, at the largest gain.
-        let bell = Svf::<F>::peaking(
+        let bell = Svf::<F>::peaking_clamped(
             self.design.centre,
             self.design.q,
             Db::new(gain.into()),
             self.rate,
         );
-        debug_assert!(bell.is_ok());
-        if let Ok(bell) = bell {
-            self.bell.retarget(bell.into());
-            self.designed = Some(gain);
-        }
+        self.bell.retarget(bell.into());
+        self.designed = Some(gain);
     }
 
     /// No latency.
@@ -349,7 +393,7 @@ impl<F: Float> DynamicEq<F> {
     }
 
     fn tail_for(&self, centre: Hz, q: Q, range: f64) -> Tail {
-        if !(0.0..=MAX_RANGE).contains(&range) {
+        if !(0.0..=DynamicEqControls::MAX_RANGE.get()).contains(&range) {
             return Tail::Unknown;
         }
         let at = |gain: f64| {
