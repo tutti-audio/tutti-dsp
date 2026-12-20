@@ -3,7 +3,7 @@
 //! closed form written out here from the stage's authored time.
 
 use super::*;
-use tutti_curve::{Curvature, Exponent};
+use tutti_dsp_interpolation::{Curvature, Exponent};
 use tutti_units::Real;
 use tutti_units::{Amplitude, Db, Normalized, SampleRate, Samples, Seconds};
 

@@ -8,7 +8,7 @@ This repository holds pure DSP algorithms over buffer views, organised by textbo
 
 It does not hold the views or the units. Buffers, channel layouts and spectra are in [tutti-buffers](https://github.com/tutti-audio/tutti-buffers); quantities, ranges and conversions are in [tutti-units](https://github.com/tutti-audio/tutti-units); real-time primitives are in [tutti-rt](https://github.com/tutti-audio/tutti-rt). It has no graph, node, session or MIDI code: those sit above it.
 
-In the stack, these crates depend on tutti-units (with `tutti-music` and `tutti-curve`) and tutti-buffers (with `tutti-spectrum`); the graph and the application are built on them.
+In the stack, these crates depend on tutti-units (with `tutti-music`) and tutti-buffers (with `tutti-spectrum`); the graph and the application are built on them.
 
 ## Crates
 

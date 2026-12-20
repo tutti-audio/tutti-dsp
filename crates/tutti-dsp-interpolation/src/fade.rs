@@ -1,4 +1,4 @@
-use tutti_curve::Law;
+use crate::Law;
 use tutti_units::{Real, Samples};
 
 /// The two gains of a crossfade: how the gains of an outgoing and an incoming signal change

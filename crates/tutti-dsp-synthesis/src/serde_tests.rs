@@ -1,7 +1,7 @@
 //! The `serde` feature: each saved type comes back equal, and each invalid value is refused.
 
 use serde::Deserialize;
-use tutti_curve::{Curvature, Exponent, Law};
+use tutti_dsp_interpolation::{Curvature, Exponent, Law};
 use tutti_units::{
     Amplitude, Cents, Db, FrequencyRatio, Gain, Hz, ModulationIndex, Normalized, Phase, Seconds,
 };

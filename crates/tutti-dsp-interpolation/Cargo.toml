@@ -14,7 +14,7 @@ exclude.workspace = true
 [lints]
 workspace = true
 
-# `Serialize` and `Deserialize` of the fade law, the ramp's step counts and the windowed-sinc kernel.
+# `Serialize` and `Deserialize` of the law and its parameters, the fade law, the ramp's step counts and the windowed-sinc kernel.
 # Off by default, and it enables no `std`.
 # docs.rs builds every feature, so the gated items are documented.
 [package.metadata.docs.rs]
@@ -27,8 +27,6 @@ serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde"]
 [dependencies]
 # `Samples`, `Normalized` and `ReadPosition`, and `Real`, the float math the ramp is generic over.
 tutti-units.workspace = true
-# `Law::Smootherstep`, the curve of a fade's gains.
-tutti-curve.workspace = true
 # `CosineWindow`, the taper of the windowed-sinc kernel.
 tutti-dsp-window.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
@@ -37,6 +35,8 @@ serde = { workspace = true, optional = true }
 [dev-dependencies]
 # The `serde` feature's round trip.
 serde_json.workspace = true
+# `check_range_contract`, the check of the range-checked parameters.
+tutti-test-support.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The ramp read bench.

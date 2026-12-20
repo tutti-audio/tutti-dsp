@@ -790,15 +790,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tutti-curve"
-version = "0.1.0"
-source = "git+https://github.com/tutti-audio/tutti-units?rev=f915eb9bddb4deac51422e20021c9a5181badb6f#f915eb9bddb4deac51422e20021c9a5181badb6f"
-dependencies = [
- "serde",
- "tutti-units",
-]
-
-[[package]]
 name = "tutti-dsp-analog-filter"
 version = "0.1.0"
 dependencies = [
@@ -926,8 +917,8 @@ dependencies = [
  "criterion",
  "serde",
  "serde_json",
- "tutti-curve",
  "tutti-dsp-window",
+ "tutti-test-support",
  "tutti-units",
 ]
 
@@ -1177,7 +1168,6 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tutti-buffers",
- "tutti-curve",
  "tutti-dsp-fir",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",

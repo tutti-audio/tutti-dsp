@@ -33,7 +33,7 @@ yet, in dependency order, once that PR has merged.
 Make these changes in one pull request, before the first release:
 
 1. In the root `Cargo.toml`, replace each `git` + `rev` entry (`tutti-units`, `tutti-test-support`,
-   `tutti-music`, `tutti-curve`, `tutti-buffers`, `tutti-spectrum`) by the published
+   `tutti-music`, `tutti-buffers`, `tutti-spectrum`) by the published
    version. `tutti-test-support` is `publish = false` upstream and stays a git dev-dependency
    without a `version`, so cargo strips it from a published manifest.
 2. In `deny.toml`, remove the `allow-git` list.

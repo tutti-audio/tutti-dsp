@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, MaxBlock, Planes, PlanesBuf, PlanesMut};
-use tutti_curve::{Curvature, Exponent, Law};
 use tutti_dsp_fir::{Oversampling, OversamplingFactor};
+use tutti_dsp_interpolation::{Curvature, Exponent, Law};
 use tutti_dsp_synthesis::{
     AdditiveBank, AdditiveControls, Algorithm, Envelope, EnvelopeCurve, EnvelopeDesign,
     EnvelopeStage, EnvelopeStages, EnvelopeStep, FmControls, FmPatch, GrainSettings, GrainSource,

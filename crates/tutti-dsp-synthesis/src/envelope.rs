@@ -1,4 +1,4 @@
-use tutti_curve::Law;
+use tutti_dsp_interpolation::Law;
 use tutti_units::{Amplitude, Db, Normalized, Real, SampleRate, SampleSpan, Samples, Seconds};
 
 /// The frames under which a time is none: one that short has no frame to reach its end in, and a

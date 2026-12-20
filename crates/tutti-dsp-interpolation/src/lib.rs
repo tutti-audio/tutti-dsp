@@ -16,6 +16,10 @@
 //! [`FrameProgress`] counts a move of a possibly fractional number of frames from 0 to 1, where a
 //! [`Ramp`] takes a whole number of steps.
 //!
+//! [`Law`] is the shape of a move from one value to another: linear, a hold, a power curve, an
+//! exponential or a smoothstep S-curve, read at a progress from 0 to 1. [`Exponent`] and [`Curvature`]
+//! are the range-checked parameters of its power and exponential variants.
+//!
 //! [`FadeLaw`] is the two gains of a crossfade, equal-amplitude or equal-power, after a smootherstep of
 //! the fade's position.
 //!
@@ -24,11 +28,11 @@
 //!
 //! Nothing here allocates, locks or waits: a ramp is read, retargeted and advanced on the audio
 //! thread, and each interpolation is a fixed number of operations. The crate is `no_std` and
-//! depends on `tutti-units`, `tutti-curve` and `tutti-dsp-window`.
+//! depends on `tutti-units` and `tutti-dsp-window`.
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of `FadeLaw`, the range-checked `Steps` and the settings of the windowed-sinc kernel. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of `Law`, `Exponent`, `Curvature`, `FadeLaw`, the range-checked `Steps` and the settings of the windowed-sinc kernel. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -50,7 +54,9 @@
 mod fade;
 mod hermite;
 mod lagrange;
+mod law;
 mod lerp;
+mod parameter;
 mod progress;
 mod ramp;
 mod windowed_sinc;
@@ -58,7 +64,9 @@ mod windowed_sinc;
 pub use fade::FadeLaw;
 pub use hermite::cubic_hermite;
 pub use lagrange::lagrange;
+pub use law::Law;
 pub use lerp::{Lerp, Position, lerp, lerp_step, step_distance};
+pub use parameter::{Curvature, Exponent};
 pub use progress::FrameProgress;
 pub use ramp::{Ramp, RampBlock, Steps};
 pub use windowed_sinc::WindowedSinc;

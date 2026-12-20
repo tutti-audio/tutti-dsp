@@ -2,7 +2,7 @@
 //! allocating, and so is the leg of a stage.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_curve::{Curvature, Exponent, Law};
+use tutti_dsp_interpolation::{Curvature, Exponent, Law};
 use tutti_dsp_synthesis::{
     Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopeStage, EnvelopeStages, EnvelopeStep,
 };
