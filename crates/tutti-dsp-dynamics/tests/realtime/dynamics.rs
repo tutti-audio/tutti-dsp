@@ -10,6 +10,7 @@ use tutti_dsp_dynamics::{
     TransientControls, TransientDetector, TransientDetectorDesign, TransientShaper, TransientTime,
     TransientTimes,
 };
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
 
 use crate::{FRAMES, block, stereo_input};
@@ -74,7 +75,7 @@ fn a_compressor_runs_without_allocating() {
                 compressor.width(),
                 compressor.take_deepest(),
                 compressor.latency(),
-                compressor.tail(),
+                compressor.tail(TAIL_FLOOR),
             );
         }
         compressor.jump_to_target();
@@ -110,7 +111,7 @@ fn a_gate_runs_without_allocating() {
                 &mut block,
             )
             .unwrap();
-            let _ = (gate.width(), gate.latency(), gate.tail());
+            let _ = (gate.width(), gate.latency(), gate.tail(TAIL_FLOOR));
         }
         gate.jump_to_target();
         gate.reset();

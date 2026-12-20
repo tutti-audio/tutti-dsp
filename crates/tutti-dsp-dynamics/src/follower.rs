@@ -2,8 +2,8 @@ use core::marker::PhantomData;
 use core::ops::Range;
 
 use tutti_buffers::{Float, Planes};
-use tutti_dsp_section::{OnePole, OnePoleState};
-use tutti_units::{Ballistics, Real, SampleRate, Seconds};
+use tutti_dsp_section::{OnePole, OnePoleState, ring};
+use tutti_units::{Ballistics, Db, Real, SampleRate, SampleSpan, Samples, Seconds, Tail};
 
 use crate::key_levels;
 
@@ -67,6 +67,36 @@ impl<F: Real> Follower<F> {
             self.release
         };
         pole.step(state, target)
+    }
+}
+
+impl<F: Real> Follower<F> {
+    /// The frames the value takes, stepping toward a constant target with the attack pole, to
+    /// cover all but `floor` of its distance to it: see [`pole_tail`].
+    pub(crate) fn attack_tail(&self, floor: Db) -> Tail {
+        pole_tail(self.attack, floor)
+    }
+
+    /// As [`attack_tail`](Self::attack_tail) for the release pole.
+    pub(crate) fn release_tail(&self, floor: Db) -> Tail {
+        pole_tail(self.release, floor)
+    }
+}
+
+/// The frames a one-pole `pole` takes to leave `floor` of its distance to a constant target:
+/// `ceil(ln(floor) / ln(decay))` (the time constant in frames times the natural log of the floor's
+/// amplitude ratio) and one frame more, so that the step that crosses `floor` is inside it.
+/// [`Tail::None`] for a pole that jumps to its target, [`Tail::Unbounded`] for one that never
+/// moves. Unlike [`ring_out`](tutti_dsp_section::ring_out), which allows for a section's impulse
+/// response peaking some frames in, a follower's distance falls from the first step.
+fn pole_tail<F: Real>(pole: OnePole<F>, floor: Db) -> Tail {
+    let span = ring(pole.decay().into(), floor);
+    if span == SampleSpan::MAX {
+        return Tail::Unbounded;
+    }
+    match span.to_samples_ceil().get() {
+        0 => Tail::None,
+        frames => Tail::Finite(Samples::new(frames.saturating_add(1))),
     }
 }
 

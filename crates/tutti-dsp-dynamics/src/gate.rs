@@ -4,7 +4,7 @@ use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::{db_gain, driven, for_chunks, level_db, scale_by_gains};
+use crate::common::{db_gain, driven, for_chunks, level_db, ramp_tail, scale_by_gains};
 use crate::error::{ControlsError, finite, within};
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
@@ -117,7 +117,9 @@ fn expander_fraction<F: Float>(slope: F, under: F, range: F) -> F {
 /// threshold may be driven per frame
 /// ([`GateSignals`]). The range ramps over the `steps` the gate was built with.
 ///
-/// A gate has no latency and no tail: the gain only scales its input.
+/// A gate has no latency. Its output is silent as soon as its signal is, but its gain keeps moving
+/// after the key goes silent (the hold, then the release), and [`tail`](Self::tail) says for how
+/// long.
 ///
 /// # Examples
 ///
@@ -143,6 +145,8 @@ pub struct Gate<F: Float> {
     width: ChannelCount,
     rate: SampleRate,
     design: Design<F>,
+    /// The frames the range ramps over.
+    steps: Samples,
     /// The closed gain in dB, ramping over `steps`.
     range: Ramp<F>,
     /// The smoothed open fraction: 0 closed to 1 open.
@@ -170,6 +174,7 @@ impl<F: Float> Gate<F> {
                 range: F::ZERO,
                 slope: None,
             },
+            steps,
             range: Ramp::new(F::ZERO).steps(steps),
             open: OnePoleState::ZERO,
             hold_left: 0,
@@ -249,10 +254,51 @@ impl<F: Float> Gate<F> {
         Latency::ZERO
     }
 
-    /// No tail: the gain only scales its input.
+    /// How long after the key goes silent the gate's gain takes to come within `floor` of where it
+    /// rests: the hold, then the frames the follower takes to cover all but `floor` of its
+    /// distance to its value at silence, or the range ramp, whichever is longer.
+    /// [`TAIL_FLOOR`] is the usual `floor`.
+    ///
+    /// A silent key is under the threshold, so the gate closes: the follower moves toward the
+    /// closed gain with the release time after the [`hold`](GateControls::hold), and the figure
+    /// is the hold in frames plus `ceil(ln(floor) / ln(decay))` frames of the release pole and one
+    /// frame more. A threshold at or under [`Db::FLOOR`] opens the gate on silence, and the
+    /// attack counts with no hold. An expander whose gain at silence is above the closed gain
+    /// moves either way, so the slower of the attack and the release counts. The distance is the
+    /// open fraction's, at the moment the key goes silent. A threshold driven per frame
+    /// ([`GateSignals`]) is not known here: the figure is for [`GateControls::threshold`].
+    ///
+    /// The tail is of the gain and not of the output, which is silent as soon as its input is.
+    ///
+    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        Tail::None
+    pub fn tail(&self, floor: Db) -> Tail {
+        let d = &self.design;
+        let rest = if d.silence_opens {
+            F::ONE
+        } else {
+            d.slope.map_or(F::ZERO, |slope| {
+                let under = d.threshold_db - F::from_unit(Db::FLOOR);
+                expander_fraction(slope, under, db_gain(d.range))
+            })
+        };
+        let follow = if d.silence_opens {
+            d.follower.attack_tail(floor)
+        } else {
+            let hold = ramp_tail(Samples::new(d.hold));
+            let release = d.follower.release_tail(floor);
+            if rest == F::ZERO {
+                hold.then(release)
+            } else {
+                hold.then(release.max(d.follower.attack_tail(floor)))
+            }
+        };
+        let ramp = if self.range.is_moving() {
+            ramp_tail(self.steps)
+        } else {
+            Tail::None
+        };
+        follow.max(ramp)
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel of

@@ -4,7 +4,9 @@ use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::{MAX_MAKEUP, clamp_db, db_gain, driven, for_chunks, level_db, scale_by_gains};
+use crate::common::{
+    MAX_MAKEUP, clamp_db, db_gain, driven, for_chunks, level_db, ramp_tail, scale_by_gains,
+};
 use crate::curve::GainCurve;
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
@@ -106,9 +108,9 @@ struct Design<F, C> {
 /// so a step in it would click: it ramps over the `steps` the processor was built with
 /// ([`GAIN_RAMP`](crate::GAIN_RAMP) is the default length).
 ///
-/// A processor has no latency (the detector is on the signal and the key, never ahead of them) and
-/// no tail (the gain only scales, so a silent signal is a silent output whatever the follower is
-/// doing). A key sample that is not finite reads as quiet, so one bad sample cannot hold the gain
+/// A processor has no latency (the detector is on the signal and the key, never ahead of them). Its
+/// output is silent as soon as its signal is, but its gain keeps moving after the key goes
+/// silent, and [`tail`](Self::tail) says for how long. A key sample that is not finite reads as quiet, so one bad sample cannot hold the gain
 /// change, and one in the signal reaches the output only as itself, scaled. Nothing allocates after
 /// construction. A release of any length keeps its time constant at every float, `f32` included.
 ///
@@ -143,6 +145,8 @@ pub struct Dynamics<F: Float, C> {
     width: ChannelCount,
     rate: SampleRate,
     design: Design<F, C>,
+    /// The frames the makeup ramps over.
+    steps: Samples,
     /// The makeup in dB, ramping over `steps`.
     makeup: Ramp<F>,
     /// The smoothed gain change, in dB.
@@ -169,6 +173,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
                 follower: Follower::HOLD,
                 makeup: F::ZERO,
             },
+            steps,
             makeup: Ramp::new(F::ZERO).steps(steps),
             change: OnePoleState::ZERO,
             deepest: F::ZERO,
@@ -267,10 +272,45 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         Latency::ZERO
     }
 
-    /// No tail: the gain only scales its input.
+    /// How long after the key goes silent the gain takes to come within `floor` of where it rests:
+    /// the frames the follower's gain change takes to cover all but `floor` of its distance to
+    /// the curve's value at silence, or the makeup ramp, whichever is longer. [`TAIL_FLOOR`] is the
+    /// usual `floor`.
+    ///
+    /// A key that is silent has the level [`Db::FLOOR`]. For a curve that cuts, such as
+    /// [`CompressorCurve`](crate::CompressorCurve), the gain change at that level is 0 dB: the
+    /// follower eases back with the release time, and the figure is `ceil(ln(floor) / ln(decay))`
+    /// frames of the release pole (the release time constant in frames times the natural log of
+    /// the floor's amplitude ratio) and one frame more. For a curve that lifts, or a cut whose
+    /// threshold lies at or under the floor, the gain change at silence is not 0 dB and the
+    /// follower may move either way, so the slower of the attack and the release counts. The
+    /// distance is the gain change's, in dB, at the moment the key goes silent; a gain change that
+    /// is already near its rest takes less. A threshold driven per frame ([`DynamicsSignals`]) is
+    /// not known here: the figure is for the curve's own.
+    ///
+    /// The tail is of the gain and not of the output, which is silent as soon as its input is. The
+    /// makeup ramp counts its full length while it is moving and nothing once it has arrived (or
+    /// [`jump_to_target`](Self::jump_to_target) took it there).
+    ///
+    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        Tail::None
+    pub fn tail(&self, floor: Db) -> Tail {
+        let d = &self.design;
+        let silence = F::from_unit(Db::FLOOR);
+        let rest = d.curve.gain_change(silence, d.threshold);
+        let follow = if rest == F::ZERO {
+            d.follower.release_tail(floor)
+        } else {
+            d.follower
+                .release_tail(floor)
+                .max(d.follower.attack_tail(floor))
+        };
+        let ramp = if self.makeup.is_moving() {
+            ramp_tail(self.steps)
+        } else {
+            Tail::None
+        };
+        follow.max(ramp)
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel of

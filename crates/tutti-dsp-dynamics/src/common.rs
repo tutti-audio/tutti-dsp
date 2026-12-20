@@ -1,7 +1,7 @@
 use core::ops::Range;
 
 use tutti_buffers::{Float, Planes, PlanesMut};
-use tutti_units::{Db, Seconds};
+use tutti_units::{Db, Samples, Seconds, Tail};
 
 // What the processors share: the chunk a pass over a block takes, the decibel conversions in
 // the graph's float, and the scaling of a block by a gain a frame.
@@ -35,6 +35,15 @@ pub const MAX_THRESHOLD: Db = Db::new(400.0);
 /// The most makeup, in dB either way, a processor applies: 10^(400/20) is 1e20, so the gain of a
 /// makeup and a gain change stays finite whatever either is.
 pub const MAX_MAKEUP: Db = Db::new(400.0);
+
+/// The tail of a ramp of `steps` frames: it reaches its target in that many frames.
+pub(crate) fn ramp_tail(steps: Samples) -> Tail {
+    if steps == Samples::ZERO {
+        Tail::None
+    } else {
+        Tail::Finite(steps)
+    }
+}
 
 /// `value` limited to `min..=max`, and 0 dB for a NaN.
 pub(crate) fn clamp_db(value: Db, min: Db, max: Db) -> Db {

@@ -1,5 +1,6 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::Svf;
 use tutti_units::{CompressionRatio, Hz, Q};
 
@@ -388,7 +389,7 @@ fn the_meter_reads_the_deepest_reduction_and_clears() {
     assert!((c.take_deepest().get() - 15.0).abs() < 1e-9);
     assert_eq!(c.take_deepest(), Db::UNITY);
     assert_eq!(c.latency(), Latency::ZERO);
-    assert_eq!(c.tail(), Tail::None);
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::None);
 }
 
 /// The makeup ramp is the ramp's own business: a makeup sent again every block does not restart it,
@@ -696,4 +697,156 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
         render_with(&|c| c.retarget_clamped(&loud)),
         render_with(&|c| c.retarget(&with(0.0, high(120.0, 1000.0))).unwrap()),
     );
+}
+
+/// Drives a mono processor with a key at `loud` for `lead` frames and then a silent key for the
+/// rest, over a constant input of 1, and returns the gain in dB at each frame from the first
+/// silent one (the makeup being 0 dB).
+fn gain_after_silence<C: GainCurve>(
+    c: &mut Dynamics<f64, C>,
+    loud: f64,
+    lead: usize,
+    frames: usize,
+) -> Vec<f64> {
+    let key: Vec<f64> = (0..lead + frames)
+        .map(|n| if n < lead { loud } else { 0.0 })
+        .collect();
+    let input = vec![1.0; key.len()];
+    let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
+        c.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
+    });
+    out[lead..].iter().map(|&y| db(y)).collect()
+}
+
+/// The frames, counted in steps from the first silent frame, until the gain is within `floor` of its
+/// rest value `rest` dB, measured against the distance `start` dB it had at the moment of silence.
+fn steps_to_come_within(gain: &[f64], rest: f64, start: f64, floor: Db) -> usize {
+    let bound = floor.to_amplitude().get() * (start - rest).abs();
+    1 + gain
+        .iter()
+        .position(|g| (g - rest).abs() <= bound)
+        .expect("the gain comes within the floor in the frames rendered")
+}
+
+fn release_tail_frames(c: &Controls, floor: Db) -> usize {
+    let c = compressor::<f64>(ChannelCount::MONO, c);
+    c.tail(floor).samples().expect("a finite tail").get()
+}
+
+/// After the key goes silent the gain comes within `floor` of 0 dB inside the tail, at -60 and -120
+/// dB, and the tail is no more than a few frames longer than the measured count.
+#[test]
+fn the_tail_covers_the_gain_coming_back_to_rest_and_is_close_to_it() {
+    for release in [0.01, 0.05, 0.2] {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let c = controls(-20.0, 4.0, 0.0, release);
+            let mut proc = compressor::<f64>(ChannelCount::MONO, &c);
+            let tail = proc.tail(floor).samples().expect("a finite tail").get();
+            // 20 dB over the threshold at 4:1 cuts 15 dB.
+            let gain = gain_after_silence(&mut proc, 1.0, 64, tail + 16);
+            let measured = steps_to_come_within(&gain, 0.0, -15.0, floor);
+            assert!(
+                measured <= tail,
+                "release {release}, floor {floor:?}: {measured} > {tail}"
+            );
+            assert!(
+                tail <= measured + 2,
+                "release {release}, floor {floor:?}: {tail} vs {measured}"
+            );
+        }
+    }
+}
+
+/// The same in `f32`, the session's format, at the usual floor.
+#[test]
+fn the_tail_covers_the_gain_coming_back_to_rest_in_f32() {
+    let c = controls(-20.0, 4.0, 0.0, 0.05);
+    let mut proc = compressor::<f32>(ChannelCount::MONO, &c);
+    let tail = proc
+        .tail(TAIL_FLOOR)
+        .samples()
+        .expect("a finite tail")
+        .get();
+    let key: Vec<f32> = (0..64 + tail + 16)
+        .map(|n| if n < 64 { 1.0 } else { 0.0 })
+        .collect();
+    let input = vec![1.0f32; key.len()];
+    let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
+        proc.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+            .unwrap();
+    });
+    let gain: Vec<f64> = out[64..].iter().map(|&y| db(f64::from(y))).collect();
+    assert!(steps_to_come_within(&gain, 0.0, -15.0, TAIL_FLOOR) <= tail);
+}
+
+/// A longer release gives a longer tail, and so does a deeper floor.
+#[test]
+fn a_longer_release_and_a_deeper_floor_give_a_longer_tail() {
+    let mut last = 0;
+    for release in [0.005, 0.01, 0.05, 0.2, 1.0] {
+        let frames = release_tail_frames(&controls(-20.0, 4.0, 0.0, release), TAIL_FLOOR);
+        assert!(frames > last, "release {release}");
+        last = frames;
+    }
+    let c = controls(-20.0, 4.0, 0.0, 0.05);
+    assert!(release_tail_frames(&c, Db::new(-120.0)) > release_tail_frames(&c, Db::new(-60.0)));
+}
+
+/// A cut ignores the attack in its tail (the gain only eases back), and a lift counts the slower
+/// of the two: an upward compressor lifts toward its range at silence, which is a move deeper
+/// from 0 dB, with the attack.
+#[test]
+fn the_tail_is_the_release_for_a_cut_and_the_slower_time_for_a_lift() {
+    let slow_attack = controls(-20.0, 4.0, 0.5, 0.01);
+    let fast_attack = controls(-20.0, 4.0, 0.0, 0.01);
+    assert_eq!(
+        release_tail_frames(&slow_attack, TAIL_FLOOR),
+        release_tail_frames(&fast_attack, TAIL_FLOOR)
+    );
+
+    let upward = UpwardCompressorCurve::new(
+        Db::new(-40.0),
+        Some(CompressionRatio::new(2.0).unwrap()),
+        Db::new(0.0),
+        Db::new(12.0),
+    )
+    .unwrap();
+    let lift = |attack: f64, release: f64| {
+        let mut c = Dynamics::<f64, _>::new(ChannelCount::MONO, RATE, STEPS, upward);
+        c.retarget(&DynamicsControls {
+            times: times(attack, release),
+            ..DynamicsControls::new(upward)
+        })
+        .unwrap();
+        c.jump_to_target();
+        c
+    };
+    let floor = Db::new(-60.0);
+    let mut proc = lift(0.02, 0.001);
+    let tail = proc.tail(floor).samples().expect("a finite tail").get();
+    // A loud key leaves no lift; silence lifts by the range, 12 dB.
+    let gain = gain_after_silence(&mut proc, 1.0, 4_800, tail + 16);
+    let measured = steps_to_come_within(&gain, 12.0, 0.0, floor);
+    assert!(
+        measured <= tail && tail <= measured + 2,
+        "{tail} vs {measured}"
+    );
+    assert!(tail > release_tail_frames(&controls(-20.0, 4.0, 0.0, 0.001), floor));
+}
+
+/// The makeup ramp counts while it moves, and nothing once it has arrived.
+#[test]
+fn the_makeup_ramp_counts_in_the_tail_until_it_has_arrived() {
+    let mut c =
+        Dynamics::<f64, _>::new(ChannelCount::MONO, RATE, STEPS, CompressorCurve::default());
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::None);
+    c.retarget(&Controls {
+        makeup: Db::new(6.0),
+        ..Controls::default()
+    })
+    .unwrap();
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::Finite(STEPS));
+    c.jump_to_target();
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::None);
 }

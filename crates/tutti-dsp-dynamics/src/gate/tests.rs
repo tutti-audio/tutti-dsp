@@ -1,5 +1,6 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::noise;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Hz;
 
 use super::*;
@@ -327,7 +328,7 @@ fn what_cannot_run_is_refused() {
         assert_eq!(g.design, before);
     }
     assert_eq!(g.latency(), Latency::ZERO);
-    assert_eq!(g.tail(), Tail::None);
+    assert_eq!(g.tail(TAIL_FLOOR), Tail::None);
 }
 
 /// The range ramp is the ramp's own business: a range sent again every block does not restart it,
@@ -396,4 +397,91 @@ fn a_ratio_of_none_closes_fully_under_the_threshold() {
     let key = vec![amp(-30.01); 8];
     assert!((db(gains(&mut full, 1.0, &key)[7]) - -24.0).abs() < 1e-9);
     assert!(db(gains(&mut expander, 1.0, &key)[7]) > -0.1);
+}
+
+/// A mono gate over a constant input of 1: the key at `loud` for `lead` frames, then silent. The gate
+/// gain at each frame from the first silent one.
+fn gain_after_silence(g: &mut Gate<f64>, loud: f64, lead: usize, frames: usize) -> Vec<f64> {
+    let key: Vec<f64> = (0..lead + frames)
+        .map(|n| if n < lead { loud } else { 0.0 })
+        .collect();
+    gains(g, 1.0, &key)[lead..].to_vec()
+}
+
+/// The steps from the first silent frame until the gain is within `floor` of the closed gain, as a
+/// fraction of the distance it had at the moment of silence.
+fn steps_to_close(gain: &[f64], closed: f64, floor: Db) -> usize {
+    let bound = floor.to_amplitude().get() * (1.0 - closed);
+    1 + gain
+        .iter()
+        .position(|g| (g - closed).abs() <= bound)
+        .expect("the gain comes within the floor in the frames rendered")
+}
+
+/// After the key goes silent the gate holds, then the gain comes within `floor` of the closed gain
+/// inside the tail, which is no more than a few frames longer than the measured count, for a gate
+/// and for a downward expander.
+#[test]
+fn the_tail_covers_the_hold_and_the_release_and_is_close_to_it() {
+    for ratio in [None, Some(CompressionRatio::new(2.0).unwrap())] {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let controls = GateControls {
+                times: times(0.0, 0.02),
+                hold: Seconds::new(0.01),
+                ratio,
+                ..hard(-30.0, -60.0)
+            };
+            let mut g = gate::<f64>(&controls);
+            let tail = g.tail(floor).samples().expect("a finite tail").get();
+            let gain = gain_after_silence(&mut g, 1.0, 64, tail + 16);
+            let measured = steps_to_close(&gain, amp(-60.0), floor);
+            assert!(measured <= tail, "{ratio:?} {floor:?}: {measured} > {tail}");
+            assert!(
+                tail <= measured + 3,
+                "{ratio:?} {floor:?}: {tail} vs {measured}"
+            );
+        }
+    }
+}
+
+/// The hold and the release both lengthen the tail, and a gate that opens on silence has the
+/// attack's.
+#[test]
+fn a_longer_hold_or_release_gives_a_longer_tail_and_a_gate_open_on_silence_follows_the_attack() {
+    let tail = |controls: GateControls| {
+        gate::<f64>(&controls)
+            .tail(TAIL_FLOOR)
+            .samples()
+            .unwrap()
+            .get()
+    };
+    let base = GateControls {
+        times: times(0.5, 0.02),
+        hold: Seconds::new(0.01),
+        ..hard(-30.0, -60.0)
+    };
+    let longer_release = GateControls {
+        times: times(0.5, 0.04),
+        ..base
+    };
+    let longer_hold = GateControls {
+        hold: Seconds::new(0.05),
+        ..base
+    };
+    assert!(tail(longer_release) > tail(base));
+    assert!(tail(longer_hold) > tail(base));
+    // The attack does not count for a gate that closes on silence.
+    let faster_attack = GateControls {
+        times: times(0.0, 0.02),
+        ..base
+    };
+    assert_eq!(tail(faster_attack), tail(base));
+    // At or under the floor the gate opens on silence, with the attack.
+    let opens = |attack: f64| GateControls {
+        times: times(attack, 0.02),
+        hold: Seconds::new(0.5),
+        ..hard(Db::FLOOR.get(), -60.0)
+    };
+    assert!(tail(opens(0.2)) > tail(opens(0.02)));
+    assert_eq!(tail(opens(0.0)), 0);
 }
