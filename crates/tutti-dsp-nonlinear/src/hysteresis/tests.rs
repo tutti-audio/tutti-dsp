@@ -741,7 +741,10 @@ fn the_remanence_makes_the_tail_unbounded_at_every_floor() {
     run(&mut s, &drive);
     let silence = run(&mut s, &vec![0.0; 192_000]);
     let first = silence[0];
-    assert!(first.abs() > 1e-3, "the material is left magnetized: {first}");
+    assert!(
+        first.abs() > 1e-3,
+        "the material is left magnetized: {first}"
+    );
     assert!(
         silence.iter().all(|y| y.to_bits() == first.to_bits()),
         "the remanence does not move"
