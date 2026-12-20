@@ -42,7 +42,7 @@ impl<F: Float> Default for BrickwallSignals<'_, F> {
 /// that makes the ceiling a guarantee whatever the limiter's release did, or a clipper on its own.
 ///
 /// Every sample is limited to `-ceiling..=ceiling`; one under it passes untouched. It has no memory, no
-/// latency and no tail. A NaN passes as NaN, and an infinite sample is limited to the ceiling. It is
+/// latency and no [`tail`](Self::tail). A NaN passes as NaN, and an infinite sample is limited to the ceiling. It is
 /// not a limiter, though "brickwall" often names one: a clip distorts, where a limiter turns the
 /// gain down.
 ///
@@ -128,9 +128,10 @@ impl<F: Float> Brickwall<F> {
         Latency::ZERO
     }
 
-    /// No tail: a clip stops when its input does.
+    /// No tail whatever `floor` is: a clip has no memory, so its output stops when its input does.
+    /// The argument is the one every runner's `tail` takes.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 

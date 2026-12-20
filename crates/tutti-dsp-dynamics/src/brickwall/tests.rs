@@ -111,7 +111,7 @@ fn it_has_no_memory_and_refuses_another_width() {
     let mut block = Block::new(Planes::mono(&mono), PlanesMut::mono(&mut out)).unwrap();
     assert!(w.process(BrickwallSignals::default(), &mut block).is_err());
     assert_eq!(out, [7.0; 4]);
-    assert_eq!((w.latency(), w.tail()), (Latency::ZERO, Tail::None));
+    assert_eq!(w.latency(), Latency::ZERO);
 }
 
 /// `retarget_clamped` takes a ceiling `retarget` accepts exactly as it does; a NaN reads as 0 dB, an
@@ -135,4 +135,21 @@ fn retarget_clamped_is_retarget_for_a_finite_ceiling_and_takes_the_rest() {
     assert_eq!(w.ceiling, f32::INFINITY);
     w.retarget_clamped(&at(f64::NEG_INFINITY));
     assert_eq!(w.ceiling, 0.0);
+}
+
+/// A clip's tail is none at any floor, and its output after a loud input stops is silent at once: the
+/// frames after the last input are exactly 0, so no floor finds a ring-out.
+#[test]
+fn the_tail_is_none_at_every_floor_and_the_output_stops_with_the_input() {
+    let w = wall::<f64>(ChannelCount::MONO, -6.0);
+    let mut input: Vec<f64> = noise(400, 5).iter().map(|&x| 4.0 * x).collect();
+    input.resize(1_000, 0.0);
+    let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+        w.process(BrickwallSignals::default(), b).unwrap();
+    });
+    assert!(out[..400].iter().any(|&y| y != 0.0));
+    assert!(out[400..].iter().all(|&y| y == 0.0));
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        assert_eq!(w.tail(floor), Tail::None);
+    }
 }
