@@ -2,10 +2,11 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::ChannelIndex;
-use tutti_dsp_delay_line::{echo_train, echo_train_smooth};
-use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_dsp_delay_line::echo_train_to;
 use tutti_dsp_section::ring;
-use tutti_units::{AllPassCoefficient, Gain, Real, SampleRate, SampleSpan, Samples, Seconds, Tail};
+use tutti_units::{
+    AllPassCoefficient, Db, Gain, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
+};
 
 use crate::absorption::longer;
 use crate::{Absorption, Matrix, MatrixError};
@@ -143,14 +144,14 @@ impl Fdn {
         !self.lines.is_empty() && self.lines.iter().all(|l| l.absorption.is_lossless())
     }
 
-    /// The frames the network rings after its input stops, until it is [`TAIL_FLOOR`] down; it
-    /// may be longer than the true ring-out, never shorter. A loop of the identity is a set of combs, each an echo train; a mixing matrix falls at
+    /// The frames the network rings after its input stops, until it is `floor` down ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR)
+    /// is the usual one); it may be longer than the true ring-out, never shorter. A loop of the identity is a set of combs, each an echo train; a mixing matrix falls at
     /// the slowest line's decay, from a peak that the input has built within the longest line.
     /// Each trip is as long as the line, its [excursion](Line::excursion), the network's
     /// [loop delay](Self::loop_delay), the two frames a read spreads an echo over and the
     /// longest group delay of the line's filter ([`Absorption::peak_group_delay`]).
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         if self.is_lossless() {
             return Tail::Unbounded;
         }
@@ -164,8 +165,18 @@ impl Fdn {
                     l.absorption.gain().get(),
                 )
             }),
+            floor,
         )
     }
+}
+
+/// The frames `trip + 2` long echoes of a loop take to fall to `floor` when each trip's gain follows
+/// its length, so that the count of trips `x = ln floor / ln g` is not rounded up: `(1 + x)(trip + 2)`,
+/// up to a whole frame. The count saturates for a gain of one.
+pub(crate) fn echo_train_smooth_to(trip: f64, gain: f64, floor: Db) -> Samples {
+    let x = ring(gain.abs(), floor).get();
+    // `as` saturates.
+    Samples::new(<f64 as Real>::ceil((1.0 + x) * (trip + 2.0)) as usize)
 }
 
 /// The tail of lines of `(trip, gain)`: a trip is the frames round the line at the longest, and the gain
@@ -178,18 +189,22 @@ impl Fdn {
 /// asks for the `smooth` figure: the echoes of a comb are `x = ln floor / ln g` trips and `echo_train`
 /// rounds that up, which steps by a trip where `x` crosses a whole number, so the figure
 /// falls as the trip grows there. The smooth one is `(1 + x)(trip + 2)` with `x` as it is.
+///
+/// `floor` is how far below the input's peak the ring counts as gone: a floor twice as deep takes
+/// twice the trips.
 pub(crate) fn feedback_tail(
     mixing: bool,
     smooth: bool,
     lines: impl Iterator<Item = (usize, f64)> + Clone,
+    floor: Db,
 ) -> Tail {
     if !mixing {
         return lines
             .map(|(trip, gain)| {
                 if smooth {
-                    echo_train_smooth(trip as f64, gain)
+                    echo_train_smooth_to(trip as f64, gain, floor)
                 } else {
-                    echo_train(trip, gain)
+                    echo_train_to(trip as f64, 2, gain, floor)
                 }
             })
             .max()
@@ -199,7 +214,7 @@ pub(crate) fn feedback_tail(
         return Tail::None;
     };
     let slowest = lines
-        .map(|(trip, gain)| ring(gain, TAIL_FLOOR).get() * trip as f64)
+        .map(|(trip, gain)| ring(gain, floor).get() * trip as f64)
         .fold(0.0, f64::max);
     // `as` saturates, so a line that keeps all but the last bit gives the longest count.
     Tail::Finite(Samples::new(
@@ -222,7 +237,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn tail(&self) -> Tail {
+    fn tail(&self, floor: Db) -> Tail {
         match self {
             Self::Taps(taps) => taps
                 .iter()
@@ -232,9 +247,9 @@ impl Stage {
                 .map_or(Tail::None, |last| Tail::Finite(last + Samples::new(1))),
             Self::AllPass(chain) => chain
                 .iter()
-                .map(|a| echo_train(a.delay.get(), a.gain.get()))
+                .map(|a| echo_train_to(a.delay.get() as f64, 2, a.gain.get(), floor))
                 .fold(Tail::None, |tail, t| tail.then(Tail::Finite(t))),
-            Self::Fdn(fdn) => fdn.tail(),
+            Self::Fdn(fdn) => fdn.tail(floor),
         }
     }
 }
@@ -253,6 +268,7 @@ impl Stage {
 /// ```
 /// use core::num::NonZeroUsize;
 /// use tutti_dsp_reverb::{Absorption, Fdn, Line, Matrix, Network, Stage};
+/// use tutti_dsp_lti::TAIL_FLOOR;
 /// use tutti_units::{SampleRate, Tail};
 ///
 /// let lines = [1031, 1327, 1523, 1801]
@@ -260,7 +276,7 @@ impl Stage {
 /// let mut network = Network::new(SampleRate::HZ_48000);
 /// network.stages.push(Stage::Fdn(Fdn::new(lines.to_vec(), Matrix::Householder)));
 /// assert!(network.is_lossless());
-/// assert_eq!(network.tail(), Tail::Unbounded);
+/// assert_eq!(network.tail(TAIL_FLOOR), Tail::Unbounded);
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Network {
@@ -299,14 +315,14 @@ impl Network {
             })
     }
 
-    /// How long the network rings after its input stops, until it is [`TAIL_FLOOR`] down, which
-    /// may be longer than the true ring-out, never shorter: the tails of its stages, which run in series, added. [`Tail::Unbounded`] for a lossless
+    /// How long the network rings after its input stops, until it is `floor` down ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is
+    /// the usual one), which may be longer than the true ring-out, never shorter: the tails of its stages, which run in series, added. [`Tail::Unbounded`] for a lossless
     /// loop.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         self.stages
             .iter()
-            .fold(Tail::None, |tail, s| tail.then(s.tail()))
+            .fold(Tail::None, |tail, s| tail.then(s.tail(floor)))
     }
 
     fn fdns(&self) -> impl Iterator<Item = &Fdn> {

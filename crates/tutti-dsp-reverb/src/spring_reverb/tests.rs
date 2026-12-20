@@ -171,36 +171,38 @@ fn the_loop_is_stable_for_every_control() {
 /// (over a trip) at the corners of the decay, tone and dispersion, at 8 kHz and at 48 kHz.
 #[test]
 fn the_declared_tail_covers_the_ring_out() {
-    let low = SampleRate::new(8_000.0).unwrap();
-    let l = layout(20, 0.01, 2);
-    let settings = [
-        (low, controls(0.3, 100_000.0, 0.0)),
-        (low, controls(8.0, 100_000.0, 1.0)),
-        (low, controls(2.0, 60.0, 1.0)),
-        (low, controls(8.0, 20.0, 0.5)),
-        (RATE, SpringControls::DEFAULT),
-    ];
-    for (rate, c) in settings {
-        let mut spring = build::<f32>(&l, rate, &c);
-        let Tail::Finite(tail) = spring.tail() else {
-            panic!("finite")
-        };
-        let burst = 3 * spring.length;
-        for (name, input) in tail_stimuli(burst) {
-            spring.reset();
-            let mut x = input.clone();
-            x.resize(input.len() + tail.get() + 1_000, 0.0);
-            let both: Vec<f32> = x.iter().chain(&x).copied().collect();
-            let y = run(&mut spring, &both, 480);
-            assert_tail_covers(
-                &format!("{rate:?} {c:?}, {name}"),
-                input.len(),
-                tail.get(),
-                TAIL_FLOOR,
-                &[&y[0], &y[1]],
-            );
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let low = SampleRate::new(8_000.0).unwrap();
+        let l = layout(20, 0.01, 2);
+        let settings = [
+            (low, controls(0.3, 100_000.0, 0.0)),
+            (low, controls(8.0, 100_000.0, 1.0)),
+            (low, controls(2.0, 60.0, 1.0)),
+            (low, controls(8.0, 20.0, 0.5)),
+            (RATE, SpringControls::DEFAULT),
+        ];
+        for (rate, c) in settings {
+            let mut spring = build::<f32>(&l, rate, &c);
+            let Tail::Finite(tail) = spring.tail(floor) else {
+                panic!("finite")
+            };
+            let burst = 3 * spring.length;
+            for (name, input) in tail_stimuli(burst) {
+                spring.reset();
+                let mut x = input.clone();
+                x.resize(input.len() + tail.get() + 1_000, 0.0);
+                let both: Vec<f32> = x.iter().chain(&x).copied().collect();
+                let y = run(&mut spring, &both, 480);
+                assert_tail_covers(
+                    &format!("{rate:?} {c:?}, {name}"),
+                    input.len(),
+                    tail.get(),
+                    floor,
+                    &[&y[0], &y[1]],
+                );
+            }
+            assert!(spring.tail(floor).samples() <= spring.tail_ceiling(floor).samples());
         }
-        assert!(spring.tail().samples() <= spring.tail_ceiling().samples());
     }
 }
 
@@ -283,7 +285,7 @@ fn a_decay_of_none_is_the_layouts_longest() {
     let none = with(None);
     let longest = with(Some(MaxDecay::DEFAULT.get()));
     assert_eq!(none.network(), longest.network());
-    assert_eq!(none.tail(), longest.tail());
+    assert_eq!(none.tail(TAIL_FLOOR), longest.tail(TAIL_FLOOR));
     assert_ne!(none.network(), with(Some(Seconds::new(1.0))).network());
     let mut spring = with(None);
     assert!(matches!(
@@ -337,8 +339,8 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
             for &p in &dispersions {
                 let c = controls(d, t, p);
                 assert_eq!(
-                    reference.tail_at(&c),
-                    build::<f32>(&l, RATE, &c).tail(),
+                    reference.tail_at(&c, TAIL_FLOOR),
+                    build::<f32>(&l, RATE, &c).tail(TAIL_FLOOR),
                     "{c:?}"
                 );
             }
@@ -346,7 +348,7 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
     }
     let at = |d: f64, t: f64, p: f64| {
         reference
-            .tail_at(&controls(d, t, p))
+            .tail_at(&controls(d, t, p), TAIL_FLOOR)
             .samples()
             .unwrap()
             .get()
@@ -375,11 +377,14 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
         controls(0.0, 1_000.0, 0.5),
         controls(f64::NAN, 1_000.0, 0.5),
     ] {
-        assert_eq!(reference.tail_at(&bad), reference.tail_ceiling());
+        assert_eq!(
+            reference.tail_at(&bad, TAIL_FLOOR),
+            reference.tail_ceiling(TAIL_FLOOR)
+        );
     }
     assert_eq!(
-        reference.tail_at(&controls(1.0, f64::NAN, 0.5)),
-        reference.tail_ceiling()
+        reference.tail_at(&controls(1.0, f64::NAN, 0.5), TAIL_FLOOR),
+        reference.tail_ceiling(TAIL_FLOOR)
     );
 
     let x: Vec<f32> = noise(4_000, 4).iter().map(|&v| v as f32).collect();
@@ -388,7 +393,7 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
         let mut s = build::<f32>(&l, RATE, &controls(0.5, 8_000.0, 0.2));
         s.retarget(&controls(4.0, 500.0, 0.9)).unwrap();
         if ask {
-            let _ = s.tail_at(&controls(8.0, 20.0, 1.0));
+            let _ = s.tail_at(&controls(8.0, 20.0, 1.0), TAIL_FLOOR);
         }
         run(&mut s, &both, 300)
     };
@@ -404,7 +409,7 @@ fn the_tail_does_not_fall_as_the_dispersion_rises() {
     for decay in [4.0, 8.0] {
         let spring = build::<f64>(&l, RATE, &controls(decay, 100_000.0, 0.0));
         let tail_at = |dispersion: f64| {
-            let t = spring.tail_at(&controls(decay, 100_000.0, dispersion));
+            let t = spring.tail_at(&controls(decay, 100_000.0, dispersion), TAIL_FLOOR);
             t.samples().map(|s| s.get()).unwrap()
         };
         let mut last = tail_at(0.0);
@@ -442,4 +447,117 @@ fn the_layout_ranges_are_range_types() {
             Seconds::new(f64::INFINITY),
         ],
     });
+}
+
+/// A render as bits, so that a NaN or a signed zero differs from another.
+fn bits(out: &[Vec<f32>]) -> Vec<Vec<u32>> {
+    out.iter()
+        .map(|c| c.iter().map(|y| y.to_bits()).collect())
+        .collect()
+}
+
+/// `advance(n)` leaves the spring where `n` frames of silent input leave it, bit for bit: the next
+/// block is the same as after the silence, from every place in a chunk, with the controls moving, and
+/// two advances are one. A spring that is not advanced past 4,000 frames renders differently.
+#[test]
+fn advance_is_running_silence_bit_for_bit() {
+    let l = layout(20, 0.01, 2);
+    let aim = controls(0.4, 1_000.0, 0.2);
+    let one: Vec<f32> = noise(6_000, 5).iter().map(|&v| v as f32).collect();
+    let x: Vec<f32> = one.iter().chain(&one).copied().collect();
+    for lead in [0, 17, 32, 45] {
+        for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 4_000, 20_001] {
+            let mut ran = build::<f32>(&l, RATE, &controls(2.0, 4_000.0, 1.0));
+            ran.retarget(&aim).unwrap();
+            run(&mut ran, &vec![0.0; 2 * lead], 480);
+            let (mut jumped, mut split, mut idle) = (ran.clone(), ran.clone(), ran.clone());
+            run(&mut ran, &vec![0.0; 2 * n], 480);
+            jumped.advance(Samples::new(n));
+            let part = n / 3;
+            split.advance(Samples::new(part));
+            split.advance(Samples::new(n - part));
+            let want = bits(&run(&mut ran, &x, 480));
+            let what = format!("lead {lead}, {n} frames");
+            assert_eq!(bits(&run(&mut jumped, &x, 480)), want, "{what}");
+            assert_eq!(bits(&run(&mut split, &x, 480)), want, "{what}, in two");
+            if n >= 4_000 {
+                assert_ne!(bits(&run(&mut idle, &x, 480)), want, "{what}: not advanced");
+            }
+        }
+    }
+}
+
+/// `retarget_clamped` takes what `retarget` refuses as the controls the rules name: a decay at or under
+/// zero, `-inf` or NaN is 50 ms, one past the layout's `MaxDecay` or `+inf` is that; a tone that is NaN
+/// or at infinity is no filter and one at `-inf` is the lowest, 20 Hz. What `retarget` takes is taken
+/// as it does.
+#[test]
+fn retarget_clamped_moves_what_retarget_refuses_into_range() {
+    let l = layout(20, 0.01, 2);
+    let top = MaxDecay::DEFAULT.get().get();
+    let say = |c: &SpringControls| {
+        let mut s = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        s.retarget_clamped(c);
+        format!("{:?} {:?} {:?}", s.taken, s.decay, s.tone)
+    };
+    let valid = |c: &SpringControls| {
+        let mut s = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        s.retarget(c).unwrap();
+        format!("{:?} {:?} {:?}", s.taken, s.decay, s.tone)
+    };
+    for (asked, taken) in [
+        (controls(0.0, 1_000.0, 0.5), controls(0.05, 1_000.0, 0.5)),
+        (controls(-3.0, 1_000.0, 0.5), controls(0.05, 1_000.0, 0.5)),
+        (
+            controls(f64::NEG_INFINITY, 1_000.0, 0.5),
+            controls(0.05, 1_000.0, 0.5),
+        ),
+        (
+            controls(f64::NAN, 1_000.0, 0.5),
+            controls(0.05, 1_000.0, 0.5),
+        ),
+        (
+            controls(f64::INFINITY, 1_000.0, 0.5),
+            controls(top, 1_000.0, 0.5),
+        ),
+        (controls(1.0, f64::NAN, 0.5), controls(1.0, 1e9, 0.5)),
+        (controls(1.0, f64::INFINITY, 0.5), controls(1.0, 1e9, 0.5)),
+        (
+            controls(1.0, f64::NEG_INFINITY, 0.5),
+            controls(1.0, 20.0, 0.5),
+        ),
+    ] {
+        let mut checked = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        assert!(checked.retarget(&asked).is_err(), "{asked:?} is refused");
+        assert_eq!(say(&asked), valid(&taken), "{asked:?}");
+    }
+    assert_eq!(
+        say(&controls(1e9, 1_000.0, 0.5)),
+        valid(&controls(top, 1_000.0, 0.5))
+    );
+    for c in [
+        SpringControls::DEFAULT,
+        SpringControls {
+            decay: None,
+            ..SpringControls::DEFAULT
+        },
+        controls(3.0, 800.0, 0.6),
+    ] {
+        assert_eq!(say(&c), valid(&c), "{c:?}");
+    }
+}
+
+/// A floor twice as deep takes more frames, under twice as many, and `tail_at` and the ceiling keep to
+/// it.
+#[test]
+fn the_tail_follows_the_floor() {
+    let l = layout(20, 0.01, 2);
+    let deep = Db::new(-120.0);
+    let c = controls(1.5, 4_000.0, 0.5);
+    let spring = build::<f32>(&l, RATE, &c);
+    let frames = |t: Tail| t.samples().unwrap().get();
+    let (shallow, long) = (frames(spring.tail(TAIL_FLOOR)), frames(spring.tail(deep)));
+    assert!(shallow < long && long < 2 * shallow, "{shallow} {long}");
+    assert_eq!(spring.tail_at(&c, deep), spring.tail(deep));
+    assert!(frames(spring.tail_ceiling(deep)) >= long);
 }

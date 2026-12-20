@@ -4,6 +4,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_reverb::{Circulant, Dense, FdnControls, FdnLayout, FdnReverb, Matrix, Reflection};
 use tutti_units::{Hz, Mix, SampleRate, Samples, Seconds};
 
@@ -70,10 +71,10 @@ fn a_network_processes_and_retargets_without_allocating() {
                         .unwrap();
                 }
                 let _ = (
-                    reverb.tail(),
-                    reverb.tail_at(&controls),
+                    reverb.tail(TAIL_FLOOR),
+                    reverb.tail_at(&controls, TAIL_FLOOR),
                     reverb.tail_ceiling(),
-                    reverb.finite_tail_ceiling(),
+                    reverb.finite_tail_ceiling(TAIL_FLOOR),
                     reverb.latency(),
                     reverb.is_frozen(),
                 );

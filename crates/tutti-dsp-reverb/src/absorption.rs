@@ -1,5 +1,6 @@
 use core::num::NonZeroUsize;
 
+use crate::MaxDecay;
 use tutti_dsp_delay_line::loop_gain;
 use tutti_dsp_section::{FirstOrder, Pole};
 use tutti_units::{Db, Hz, PerTripDecay, Real, SampleRate, SampleSpan, Seconds};
@@ -62,6 +63,24 @@ pub(crate) fn check_decay(time: Option<Seconds>) -> Result<(), AbsorptionError> 
     match time {
         Some(t) if !(t.get().is_finite() && t.get() > 0.0) => Err(AbsorptionError::Decay(t)),
         _ => Ok(()),
+    }
+}
+
+/// A decay time in `MIN..=max` seconds: a time at or under the shortest, or `-inf`, is the shortest, a
+/// time over `max`, or `+inf`, is `max`, and a NaN is the shortest.
+pub(crate) fn clamp_decay(time: Seconds, max: Seconds) -> Seconds {
+    if time.get().is_nan() {
+        return MaxDecay::MIN;
+    }
+    Seconds::new(time.get().clamp(MaxDecay::MIN.get(), max.get()))
+}
+
+/// `value` in `low..=high`, a NaN read as `nan`.
+pub(crate) fn clamp_or(value: f64, low: f64, high: f64, nan: f64) -> f64 {
+    if value.is_nan() {
+        nan
+    } else {
+        value.clamp(low, high)
     }
 }
 

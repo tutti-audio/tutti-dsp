@@ -4,17 +4,16 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_delay_line::{
-    AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train, loop_gain,
+    AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train_to, loop_gain,
 };
 use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{OnePole, OnePoleState, Pole, ring};
 use tutti_units::{
-    AllPassCoefficient, Hz, Latency, Mix, PerTripDecay, ReadPosition, Real, SampleRate, SampleSpan,
-    Samples, Seconds, Tail,
+    AllPassCoefficient, Db, Hz, Latency, Mix, PerTripDecay, ReadPosition, Real, SampleRate,
+    SampleSpan, Samples, Seconds, Tail,
 };
 
-use crate::absorption::check_decay;
+use crate::absorption::{check_decay, clamp_decay, clamp_or};
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
 use crate::{Absorption, AbsorptionError, AllPass, Fdn, Line, Matrix, MaxDecay, Network, Stage};
 
@@ -126,6 +125,12 @@ fn scaled(paper: usize, rate: SampleRate) -> NonZeroUsize {
     let frames = <f64 as Real>::round(paper as f64 * rate.get() / PAPER_RATE) as usize;
     NonZeroUsize::new(frames.min(1 << 20)).unwrap_or(NonZeroUsize::MIN)
 }
+
+/// The grid of the tank's bound: `TANK_GRID_POINTS` exponential rates `w` in nepers a second, from
+/// `TANK_GRID_TOP` down by `TANK_GRID_STEP` (a quarter octave) each.
+const TANK_GRID_TOP: f64 = 2_000.0;
+const TANK_GRID_STEP: f64 = 0.840_896_415_253_714_5;
+const TANK_GRID_POINTS: usize = 64;
 
 /// The most frames the modulation moves a lattice's delay, either way, at `rate`.
 fn excursion_frames(rate: SampleRate) -> f64 {
@@ -248,6 +253,17 @@ impl Default for PlateControls {
     }
 }
 
+/// The controls a tail is asked at: the decay gain `c`, the bandwidth's decay pole, the damping pole, the
+/// diffusion and the depth.
+#[derive(Clone, Copy, Debug)]
+struct Ring {
+    c: f64,
+    band: f64,
+    damping: f64,
+    diffusion: f64,
+    depth: f64,
+}
+
 /// The controls clamped to their ranges: what [`PlateReverb::retarget`] takes.
 #[derive(Clone, Copy, Debug)]
 struct Clamped {
@@ -314,6 +330,12 @@ struct TankHalf<F> {
 /// frequency, so the one with the longest trip falls slowest, and the damping only shortens it). The
 /// decay control names the time of the loop of `T` frames, and the slowest frequency falls in up to
 /// 1.75 times that at the paper's coefficients and the full diffusion.
+///
+/// The [`tail`](Self::tail) is the least of that network's tail (a figure that does not follow a short
+/// decay, since the group delay of the lattices is a delay of a tone and not of the energy) and an
+/// exponential bound on the size of the plate's impulse response, which does: a decay under a second
+/// states a tail that falls with it, down to what the input diffusers and the first pass of the tank
+/// need.
 ///
 /// # Examples
 ///
@@ -454,8 +476,8 @@ impl<F: Float> PlateReverb<F> {
         loop_gain(quarter, Some(Seconds::new(decay))).get()
     }
 
-    /// The controls clamped to their ranges: the decay from 50 ms to [`MaxDecay`], the bandwidth from 10 Hz
-    /// to 0.9 of Nyquist and the modulation rate from 0.05 Hz to 5 Hz.
+    /// The controls refused as [`retarget`](Self::retarget) refuses them, then clamped to their
+    /// ranges.
     fn clamp_controls(&self, controls: &PlateControls) -> Result<Clamped, PlateError> {
         check_decay(controls.decay)?;
         if !controls.bandwidth.get().is_finite() {
@@ -464,26 +486,32 @@ impl<F: Float> PlateReverb<F> {
         if !controls.rate.get().is_finite() {
             return Err(PlateError::Rate(controls.rate));
         }
+        Ok(self.design(controls))
+    }
+
+    /// The controls moved into their ranges, whatever they are: the decay from 50 ms to [`MaxDecay`]
+    /// (a NaN is 50 ms), the bandwidth from 10 Hz to 0.9 of Nyquist (a NaN is 0.9 of Nyquist) and the
+    /// modulation rate from 0.05 Hz to 5 Hz (a NaN is 0.05 Hz).
+    fn design(&self, controls: &PlateControls) -> Clamped {
         // `None` is the longest decay the layout takes.
         let decay = controls.decay.map_or(self.max_decay.get().get(), |t| {
-            t.get()
-                .clamp(MaxDecay::MIN.get(), self.max_decay.get().get())
+            clamp_decay(t, self.max_decay.get()).get()
         });
-        let cutoff = controls
-            .bandwidth
-            .get()
-            .clamp(MIN_BANDWIDTH.get(), 0.9 * self.rate.get() / 2.0);
-        Ok(Clamped {
+        let top = 0.9 * self.rate.get() / 2.0;
+        let cutoff = clamp_or(controls.bandwidth.get(), MIN_BANDWIDTH.get(), top, top);
+        Clamped {
             gain: self.gain_for(decay),
             damping: (controls.damping.get() * MAX_DAMPING).min(MAX_DAMPING),
             band: OnePole::<f64>::from_cutoff(Hz::new(cutoff), self.rate).decay(),
             diffusion: controls.diffusion.get(),
             depth: controls.depth.get(),
-            rate: controls
-                .rate
-                .get()
-                .clamp(MODULATION_RATES.0.get(), MODULATION_RATES.1.get()),
-        })
+            rate: clamp_or(
+                controls.rate.get(),
+                MODULATION_RATES.0.get(),
+                MODULATION_RATES.1.get(),
+                MODULATION_RATES.0.get(),
+            ),
+        }
     }
 
     /// Sets the targets of the decay, damping, bandwidth, diffusion and modulation from `controls`,
@@ -499,6 +527,59 @@ impl<F: Float> PlateReverb<F> {
         self.taken = self.clamp_controls(controls)?;
         self.aim();
         Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget), with controls it would refuse moved into range, so none is
+    /// refused: a decay at or under zero, or `-inf`, is 50 ms, one above the layout's [`MaxDecay`],
+    /// or `+inf`, is that, and a NaN decay is 50 ms; a bandwidth that is not finite is clamped as one
+    /// that is, a NaN being 0.9 of Nyquist; a NaN modulation rate is 0.05 Hz. Controls that
+    /// `retarget` takes have the effect they have there.
+    pub fn retarget_clamped(&mut self, controls: &PlateControls) {
+        self.taken = self.design(controls);
+        self.aim();
+    }
+
+    /// Moves the plate on by `frames` frames without running them: the modulation's phase, the count
+    /// of chunks and the ramps are where `frames` frames of silent input through
+    /// [`process`](Self::process) would leave them, bit for bit. The lines, the lattices and the
+    /// filters are not touched: a caller that skips a silent stretch has just [reset](Self::reset)
+    /// them or has them silent. The work is two operations for each chunk of 32 frames and a design
+    /// for the last two.
+    pub fn advance(&mut self, frames: Samples) {
+        let starts = self.chunks.advance(frames.get());
+        // The first chunks only move the phase; the last two are begun as `process` begins them, for
+        // the lattices' coefficients and for the span the next chunk's first frames read across.
+        let drift = starts.saturating_sub(2);
+        for ramp in self.ramps_mut() {
+            ramp.advance(Samples::new(drift));
+        }
+        for _ in 0..drift {
+            self.drift();
+        }
+        for _ in drift..starts {
+            for ramp in self.ramps_mut() {
+                ramp.advance(Samples::new(1));
+            }
+            self.begin_chunk(false);
+        }
+    }
+
+    /// The ramps that step once a chunk.
+    fn ramps_mut(&mut self) -> [&mut Ramp<F>; 6] {
+        [
+            &mut self.decay,
+            &mut self.damping,
+            &mut self.band,
+            &mut self.diffusion,
+            &mut self.depth,
+            &mut self.gate,
+        ]
+    }
+
+    /// Moves the modulation's phase a chunk on.
+    fn drift(&mut self) {
+        self.phase += self.taken.rate * CHUNK as f64 / self.rate.get();
+        self.phase -= <f64 as Real>::floor(self.phase);
     }
 
     /// Freezes the plate or thaws it: a frozen plate has the decay gain `c` at one and no damping,
@@ -545,14 +626,7 @@ impl<F: Float> PlateReverb<F> {
 
     /// Rests the controls on their targets now, so a first design starts at its settings.
     pub fn jump_to_target(&mut self) {
-        for ramp in [
-            &mut self.decay,
-            &mut self.damping,
-            &mut self.band,
-            &mut self.diffusion,
-            &mut self.depth,
-            &mut self.gate,
-        ] {
+        for ramp in self.ramps_mut() {
             ramp.jump_to_target();
         }
         self.begin_chunk(true);
@@ -577,8 +651,7 @@ impl<F: Float> PlateReverb<F> {
             half.lattice2.retarget(AllPassCoefficient::clamped(g2));
         }
         if !jump {
-            self.phase += self.taken.rate * CHUNK as f64 / self.rate.get();
-            self.phase -= <f64 as Real>::floor(self.phase);
+            self.drift();
         }
         let swing = depth * excursion_frames(self.rate);
         for h in 0..2 {
@@ -681,56 +754,82 @@ impl<F: Float> PlateReverb<F> {
         self.model(self.taken.gain, self.taken.diffusion, self.taken.depth)
     }
 
-    /// Returns how long it rings after its input stops, until it is [`TAIL_FLOOR`] down. The result
-    /// may be longer than the true ring-out but never shorter. It is for the controls it was last given
-    /// and the ones it is leaving, whichever are longer: the [`Network`]'s tail and the bandwidth
-    /// low-pass's ring.
+    /// Returns how long it rings after its input stops, until it is `floor` down
+    /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one; a floor twice as deep takes twice
+    /// the trips). The result may be longer than the true ring-out but never shorter. It is for the
+    /// controls it was last given and the ones it is leaving, whichever are longer: the input
+    /// diffusers' echo trains, the tank's trips and the bandwidth low-pass's ring added, or the
+    /// whole path's exponential bound where that is less: it follows the decay.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         let larger = |ramp: &Ramp<F>| -> f64 {
             let (now, target): (f64, f64) = (ramp.now().into(), ramp.target().into());
             now.max(target)
         };
         self.ring(
-            larger(&self.decay),
-            larger(&self.band),
-            larger(&self.diffusion),
-            larger(&self.depth),
+            Ring {
+                c: larger(&self.decay),
+                band: larger(&self.band),
+                damping: larger(&self.damping),
+                diffusion: larger(&self.diffusion),
+                depth: larger(&self.depth),
+            },
+            floor,
         )
     }
 
-    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
-    /// `controls` and the ramps had reached steady state, without changing the plate. The controls are clamped as
+    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
+    /// with `controls` and the ramps had reached steady state, without changing the plate. The controls are clamped as
     /// `retarget` clamps them, and ones it would refuse answer the [ceiling](Self::tail_ceiling). It
-    /// does not fall as the decay, the diffusion or the depth rises or the bandwidth falls.
+    /// does not fall as the decay, the damping, the diffusion or the depth rises or the bandwidth falls.
     #[must_use]
-    pub fn tail_at(&self, controls: &PlateControls) -> Tail {
+    pub fn tail_at(&self, controls: &PlateControls, floor: Db) -> Tail {
         let Ok(clamped) = self.clamp_controls(controls) else {
-            return self.tail_ceiling();
+            return self.tail_ceiling(floor);
         };
         if self.frozen {
             return Tail::Unbounded;
         }
         let through = |x: f64| -> f64 { F::from_design(x).into() };
         self.ring(
-            through(clamped.gain),
-            through(clamped.band),
-            through(clamped.diffusion),
-            through(clamped.depth),
+            Ring {
+                c: through(clamped.gain),
+                band: through(clamped.band),
+                damping: through(clamped.damping),
+                diffusion: through(clamped.diffusion),
+                depth: through(clamped.depth),
+            },
+            floor,
         )
     }
 
-    /// Returns the longest finite [`tail`](Self::tail) any controls make: the layout's [`MaxDecay`]
-    /// with the bandwidth at its lowest, the full diffusion and the deepest modulation. Use it to report
-    /// a worst case before the controls are known.
+    /// Returns the longest finite [`tail`](Self::tail) to `floor` any controls make: the layout's
+    /// [`MaxDecay`] with the bandwidth at its lowest, the damping at its highest, the full diffusion
+    /// and the deepest modulation. Use it to report a worst case before the controls are known.
     #[must_use]
-    pub fn tail_ceiling(&self) -> Tail {
+    pub fn tail_ceiling(&self, floor: Db) -> Tail {
         let c = self.gain_for(self.max_decay.get().get());
         let slowest = OnePole::<f64>::from_cutoff(MIN_BANDWIDTH, self.rate).decay();
-        self.ring(c, slowest, 1.0, 1.0)
+        self.ring(
+            Ring {
+                c,
+                band: slowest,
+                damping: MAX_DAMPING,
+                diffusion: 1.0,
+                depth: 1.0,
+            },
+            floor,
+        )
     }
 
-    fn ring(&self, c: f64, band: f64, diffusion: f64, depth: f64) -> Tail {
+    fn ring(&self, at: Ring, floor: Db) -> Tail {
+        let Ring {
+            c,
+            band,
+            diffusion,
+            depth,
+            ..
+        } = at;
         if c >= 1.0 {
             return Tail::Unbounded;
         }
@@ -739,11 +838,105 @@ impl<F: Float> PlateReverb<F> {
             .input
             .iter()
             .zip(INPUT_DIFFUSERS)
-            .map(|(f, (_, g))| echo_train(f.delay().get(), diffusion * g))
+            .map(|(f, (_, g))| echo_train_to(f.delay().get() as f64, 2, diffusion * g, floor))
             .fold(Samples::ZERO, |sum, t| sum + t);
-        let tank = echo_train(self.effective_loop(c, diffusion, depth), c * c * c * c);
-        let input = ring(band, TAIL_FLOOR).to_samples_ceil();
-        Tail::Finite(chain + tank + input)
+        let tank = echo_train_to(
+            self.effective_loop(c, diffusion, depth) as f64,
+            2,
+            c * c * c * c,
+            floor,
+        );
+        let input = ring(band, floor).to_samples_ceil();
+        let trips = chain + tank + input;
+        Tail::Finite(
+            self.path_frames(at, floor)
+                .map_or(trips, |bound| trips.min(Samples::new(bound))),
+        )
+    }
+
+    /// The frames after which the plate's output is under `floor` of its input's peak, by a bound on
+    /// the size of its impulse response `h` from input to output: `sum |h[j]| s^j <= C(s)` for any
+    /// `s = e^w` over one, so the part of `h` from `n` on is under `s^-n C(s)`, which is under the floor
+    /// from `n = (ln C - ln floor) / w`.
+    ///
+    /// `C` follows from the paths. A lattice of `D` frames and coefficient `g` has the impulse
+    /// response `-g` at 0 and `(1 - g^2) g^(k-1)` at `k D`, so `sum |h| s^j = |g| + (1 - g^2) u /
+    /// (1 - |g| u)` for `u = s^D` and `|g| u < 1`; a delay of `D` frames is `u`, and a pole `p` is
+    /// `(1 - p) / (1 - p s)`. The bandwidth's pole and the four input lattices are a factor each. A
+    /// half-pass of the tank (lattice 1 with its excursion, delay 1, the damping, lattice 2, delay 2)
+    /// has the product `P` of these, and the gain `c^2` is the decay of each half-pass, so `E = c^2 P`,
+    /// a trip is `G = E_0 E_1`, the loop sums `1 / (1 - G)` for `G` under one, and a tap of the half `h`
+    /// is reached by the half's own path (`T_h`: through the lattice 2's inner line or a delay,
+    /// whichever is larger) after or without the other half's pass, and the seven taps of 0.6 of an
+    /// output add: `C = 4.2 B max_h T_h (1 + E_other) / (1 - G)` for the front `B`.
+    /// This is a bound for any `s` where every factor is finite and `G < 1`, so the least of the bounds
+    /// of a fixed grid of `w` is one too, and it is the same grid whatever the controls, so it does not
+    /// fall as `c`, the damping, the diffusion, the depth or the bandwidth's pole rises. `None` when no
+    /// `w` of the grid is allowed: the loop is too slow for it.
+    fn path_frames(&self, at: Ring, floor: Db) -> Option<usize> {
+        let Ring {
+            c,
+            band,
+            damping,
+            diffusion,
+            depth,
+            ..
+        } = at;
+        let g1 = (diffusion * DECAY_DIFFUSION_1).abs();
+        let g2 = diffusion * (c + 0.15).clamp(0.25, 0.5);
+        // A modulated lattice reads up to this many frames further back.
+        let swing = <f64 as Real>::ceil(depth * excursion_frames(self.rate));
+        let eps = <f64 as Real>::ln(floor.to_amplitude().get());
+        // `sum |h| s^j` of a lattice, where `u = s^D`.
+        let lattice = |u: f64, g: f64| (g * u < 1.0).then(|| g + (1.0 - g * g) * u / (1.0 - g * u));
+        let mut best: Option<f64> = None;
+        let mut per_second = TANK_GRID_TOP;
+        for _ in 0..TANK_GRID_POINTS {
+            let w = per_second / self.rate.get();
+            per_second *= TANK_GRID_STEP;
+            let grow = |frames: f64| <f64 as Real>::exp(w * frames);
+            let one_pole = |p: f64| {
+                let s = <f64 as Real>::exp(w);
+                (p * s < 1.0).then(|| (1.0 - p) / (1.0 - p * s))
+            };
+            let (Some(pole), Some(front)) = (one_pole(damping), one_pole(band)) else {
+                continue;
+            };
+            let mut front = front;
+            for (f, (_, g)) in self.input.iter().zip(INPUT_DIFFUSERS) {
+                let Some(l) = lattice(grow(f.delay().get() as f64), diffusion * g) else {
+                    front = f64::NAN;
+                    break;
+                };
+                front *= l;
+            }
+            if front.is_nan() {
+                continue;
+            }
+            let halves = [&self.halves[0], &self.halves[1]].map(|h| {
+                let [d0, d1, d2, d3] = h.lengths.map(|n| n.get() as f64);
+                let l1 = lattice(grow(d0 + swing), g1)?;
+                let u2 = grow(d2);
+                let l2 = lattice(u2, g2)?;
+                // The lattice 2's inner line is read up to one trip of itself back.
+                let inner = u2 / (1.0 - g2 * u2);
+                let path = l1 * grow(d1) * pole;
+                Some((path * l2 * grow(d3), path * (l2 * grow(d3)).max(inner)))
+            });
+            let [Some((p0, t0)), Some((p1, t1))] = halves else {
+                continue;
+            };
+            let (e0, e1) = (c * c * p0, c * c * p1);
+            let loop_gain = e0 * e1;
+            if loop_gain >= 1.0 {
+                continue;
+            }
+            let reach = (t0 * (1.0 + e1)).max(t1 * (1.0 + e0));
+            let frames = (<f64 as Real>::ln(4.2 * front * reach / (1.0 - loop_gain)) - eps) / w;
+            best = Some(best.map_or(frames, |b| b.min(frames)));
+        }
+        // `as` saturates.
+        best.map(|frames| <f64 as Real>::ceil(frames) as usize)
     }
 
     /// Runs the mean of the block's input channels through the plate into output channels 0 and 1. No
@@ -759,14 +952,7 @@ impl<F: Float> PlateReverb<F> {
         let mut chunks = self.chunks;
         chunks.each(block, |starts, into, part| {
             if starts {
-                for ramp in [
-                    &mut self.decay,
-                    &mut self.damping,
-                    &mut self.band,
-                    &mut self.diffusion,
-                    &mut self.depth,
-                    &mut self.gate,
-                ] {
+                for ramp in self.ramps_mut() {
                     ramp.advance(Samples::new(1));
                 }
                 self.begin_chunk(false);

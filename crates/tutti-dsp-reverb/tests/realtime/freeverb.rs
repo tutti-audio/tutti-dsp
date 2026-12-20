@@ -2,6 +2,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_reverb::{Freeverb, FreeverbControls};
 use tutti_units::{Mix, SampleRate};
 
@@ -20,7 +21,7 @@ fn freeverb_processes_and_retargets_without_allocating() {
                 room: Mix::new(room).unwrap(),
                 damp: Mix::new(0.5).unwrap(),
             };
-            let _ = reverb.tail_at(&controls);
+            let _ = reverb.tail_at(&controls, TAIL_FLOOR);
             reverb.retarget(&controls);
             let _ = (controls.feedback(), controls.damping());
             let mut block = Block::new(
@@ -29,7 +30,11 @@ fn freeverb_processes_and_retargets_without_allocating() {
             )
             .unwrap();
             reverb.process(&mut block).unwrap();
-            let _ = (reverb.tail(), reverb.tail_ceiling(), reverb.latency());
+            let _ = (
+                reverb.tail(TAIL_FLOOR),
+                reverb.tail_ceiling(TAIL_FLOOR),
+                reverb.latency(),
+            );
         }
         reverb.jump_to_target();
         reverb.reset();

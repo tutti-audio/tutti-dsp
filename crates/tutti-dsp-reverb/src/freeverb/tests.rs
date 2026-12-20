@@ -195,7 +195,7 @@ fn the_reverb_is_an_instance_of_the_network_model() {
     assert_eq!(lengths, [1139, 1211, 1300, 1379, 1445, 1514, 1580, 1640]);
     let chain: Vec<usize> = chain.iter().map(|a| a.delay.get()).collect();
     assert_eq!(chain, [579, 464, 364, 248]);
-    assert_eq!(network.tail(), reverb.tail());
+    assert_eq!(network.tail(TAIL_FLOOR), reverb.tail(TAIL_FLOOR));
     assert!(!network.is_lossless());
 }
 
@@ -209,8 +209,11 @@ fn the_tail_is_the_comb_echo_train_plus_the_chain() {
     let trips = (3.0 / 0.84f64.log10().abs()).ceil() as usize;
     let comb = (1 + trips) * 1_643;
     let chain: usize = [579, 464, 364, 248].iter().map(|d| 11 * (d + 2)).sum();
-    assert_eq!(reverb.tail(), Tail::Finite(Samples::new(comb + chain)));
-    let tail = |reverb: &Freeverb<f32>| reverb.tail().samples().unwrap().get();
+    assert_eq!(
+        reverb.tail(TAIL_FLOOR),
+        Tail::Finite(Samples::new(comb + chain))
+    );
+    let tail = |reverb: &Freeverb<f32>| reverb.tail(TAIL_FLOOR).samples().unwrap().get();
     let at = |room: f64, damp: f64| {
         let r = at_target::<f32>(RATE, &controls(room, damp));
         tail(&r)
@@ -218,9 +221,22 @@ fn the_tail_is_the_comb_echo_train_plus_the_chain() {
     assert!(at(0.9, 0.5) > at(0.5, 0.5) && at(0.5, 0.5) > at(0.1, 0.5));
     assert!(at(0.5, 0.0) < at(0.5, 1.0) && at(0.5, 1.0) < at(0.5, 0.0) + at(0.5, 0.0) / 1_000);
     assert_eq!(
-        reverb.tail_ceiling(),
+        reverb.tail_ceiling(TAIL_FLOOR),
         Tail::Finite(Samples::new(at(1.0, 1.0)))
     );
+    // At 120 dB each echo train takes twice the trips: `ceil(6 / |log10 g|)`, 20 for the all-passes.
+    let deep = Db::new(-120.0);
+    let deep_trips = (6.0 / 0.84f64.log10().abs()).ceil() as usize;
+    let deep_chain: usize = [579, 464, 364, 248].iter().map(|d| 21 * (d + 2)).sum();
+    assert_eq!(
+        reverb.tail(deep),
+        Tail::Finite(Samples::new((1 + deep_trips) * 1_643 + deep_chain))
+    );
+    assert_eq!(
+        reverb.tail_at(&FreeverbControls::DEFAULT, deep),
+        reverb.tail(deep)
+    );
+    assert!(reverb.tail(deep).samples() > reverb.tail(TAIL_FLOOR).samples());
     // A room that falls is still ringing from the larger one until the ramp lands.
     reverb.retarget(&controls(0.0, 0.5));
     assert_eq!(tail(&reverb), comb + chain);
@@ -234,24 +250,26 @@ fn the_tail_is_the_comb_echo_train_plus_the_chain() {
 /// the floor of the render's own peak.
 #[test]
 fn the_declared_tail_covers_the_ring_out() {
-    let low = SampleRate::new(8_000.0).unwrap();
-    let settings = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.5, 0.5)];
-    let runs = settings
-        .into_iter()
-        .map(|s| (low, s))
-        .chain([SampleRate::HZ_48000, SampleRate::HZ_44100].map(|r| (r, (0.5, 0.5))));
-    for (rate, (room, damp)) in runs {
-        let period = (1640.0f64 * rate.get() / 44_100.0).ceil() as usize;
-        let c = controls(room, damp);
-        let mut reverb = at_target::<f32>(rate, &c);
-        let tail = reverb.tail().samples().unwrap().get();
-        for (name, input) in tail_stimuli(4 * period) {
-            reverb.reset();
-            let mut x = input.clone();
-            x.resize(input.len() + tail + 2 * period, 0.0);
-            let (l, r) = run(&mut reverb, &x, 480);
-            let what = format!("{rate:?} room {room} damping {damp}, {name}");
-            assert_tail_covers(&what, input.len(), tail, TAIL_FLOOR, &[&l, &r]);
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let low = SampleRate::new(8_000.0).unwrap();
+        let settings = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.5, 0.5)];
+        let runs = settings
+            .into_iter()
+            .map(|s| (low, s))
+            .chain([SampleRate::HZ_48000, SampleRate::HZ_44100].map(|r| (r, (0.5, 0.5))));
+        for (rate, (room, damp)) in runs {
+            let period = (1640.0f64 * rate.get() / 44_100.0).ceil() as usize;
+            let c = controls(room, damp);
+            let mut reverb = at_target::<f32>(rate, &c);
+            let tail = reverb.tail(floor).samples().unwrap().get();
+            for (name, input) in tail_stimuli(4 * period) {
+                reverb.reset();
+                let mut x = input.clone();
+                x.resize(input.len() + tail + 2 * period, 0.0);
+                let (l, r) = run(&mut reverb, &x, 480);
+                let what = format!("{rate:?} room {room} damping {damp}, {name}");
+                assert_tail_covers(&what, input.len(), tail, floor, &[&l, &r]);
+            }
         }
     }
 }
@@ -392,21 +410,34 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
     for room in grid {
         for damp in grid {
             let c = controls(room, damp);
-            let a = Freeverb::<f32>::new(RATE).tail_at(&c);
-            assert_eq!(a, at_target::<f32>(RATE, &c).tail(), "f32 {room} {damp}");
-            let a = Freeverb::<f64>::new(RATE).tail_at(&c);
-            assert_eq!(a, at_target::<f64>(RATE, &c).tail(), "f64 {room} {damp}");
+            let a = Freeverb::<f32>::new(RATE).tail_at(&c, TAIL_FLOOR);
+            assert_eq!(
+                a,
+                at_target::<f32>(RATE, &c).tail(TAIL_FLOOR),
+                "f32 {room} {damp}"
+            );
+            let a = Freeverb::<f64>::new(RATE).tail_at(&c, TAIL_FLOOR);
+            assert_eq!(
+                a,
+                at_target::<f64>(RATE, &c).tail(TAIL_FLOOR),
+                "f64 {room} {damp}"
+            );
         }
     }
     let reverb = Freeverb::<f32>::new(RATE);
-    let tail = |room: f64, damp: f64| reverb.tail_at(&controls(room, damp)).samples().unwrap();
+    let tail = |room: f64, damp: f64| {
+        reverb
+            .tail_at(&controls(room, damp), TAIL_FLOOR)
+            .samples()
+            .unwrap()
+    };
     for pair in grid.windows(2) {
         for fixed in grid {
             assert!(tail(pair[0], fixed) <= tail(pair[1], fixed), "room");
             assert!(tail(fixed, pair[0]) <= tail(fixed, pair[1]), "damp");
         }
     }
-    assert!(tail(1.0, 1.0) <= reverb.tail_ceiling().samples().unwrap());
+    assert!(tail(1.0, 1.0) <= reverb.tail_ceiling(TAIL_FLOOR).samples().unwrap());
 }
 
 /// Asking `tail_at` while a ramp moves changes nothing of what is rendered.
@@ -421,8 +452,8 @@ fn asking_tail_at_leaves_the_render_unchanged() {
                 r.retarget(&controls(0.9, 0.7));
             }
             if ask {
-                let _ = r.tail_at(&controls(1.0, 1.0));
-                let _ = r.tail_at(&controls(0.0, 0.0));
+                let _ = r.tail_at(&controls(1.0, 1.0), TAIL_FLOOR);
+                let _ = r.tail_at(&controls(0.0, 0.0), TAIL_FLOOR);
             }
             let (l, rr) = run(&mut r, chunk, 100);
             out.0.extend(l);
@@ -493,8 +524,8 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_the_controls_kept() {
     );
     let mut r = prepare();
     r.retarget(&controls(0.2, 0.9));
-    assert_eq!(r.tail(), Tail::Unbounded, "still frozen");
-    assert_eq!(r.tail_at(&controls(0.2, 0.9)), Tail::Unbounded);
+    assert_eq!(r.tail(TAIL_FLOOR), Tail::Unbounded, "still frozen");
+    assert_eq!(r.tail_at(&controls(0.2, 0.9), TAIL_FLOOR), Tail::Unbounded);
     // The network is that of the controls taken, not the frozen loop.
     assert_eq!(
         r.network(),
@@ -504,9 +535,9 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_the_controls_kept() {
     assert!(!r.is_frozen());
     r.jump_to_target();
     let thawed = at_target::<f64>(RATE, &controls(0.2, 0.9));
-    assert_eq!(r.tail(), thawed.tail());
+    assert_eq!(r.tail(TAIL_FLOOR), thawed.tail(TAIL_FLOOR));
     // The loop decays at the room taken while frozen: 60 dB down inside the tail it states.
-    let ring = thawed.tail().samples().unwrap().get();
+    let ring = thawed.tail(TAIL_FLOOR).samples().unwrap().get();
     let (left, _) = run(&mut r, &vec![0.0; 2 * ring], 4_096);
     let energy = |from: usize, to: usize| -> f64 { left[from..to].iter().map(|y| y * y).sum() };
     assert!(energy(ring, 2 * ring) < 1e-6 * energy(0, 8_000));

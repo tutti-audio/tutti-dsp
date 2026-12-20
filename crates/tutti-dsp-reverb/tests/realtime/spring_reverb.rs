@@ -2,6 +2,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_reverb::{SpringControls, SpringLayout, SpringReverb};
 use tutti_units::{Hz, Mix, SampleRate, Seconds};
 
@@ -22,7 +23,7 @@ fn the_spring_processes_and_retargets_without_allocating() {
                 tone: Hz::new(3_000.0),
                 dispersion: Mix::new(0.7).unwrap(),
             };
-            let _ = spring.tail_at(&controls);
+            let _ = spring.tail_at(&controls, TAIL_FLOOR);
             spring.retarget(&controls).unwrap();
             let mut block = Block::new(
                 Planes::new(&input, ChannelCount::STEREO).unwrap(),
@@ -30,7 +31,11 @@ fn the_spring_processes_and_retargets_without_allocating() {
             )
             .unwrap();
             spring.process(&mut block).unwrap();
-            let _ = (spring.tail(), spring.tail_ceiling(), spring.latency());
+            let _ = (
+                spring.tail(TAIL_FLOOR),
+                spring.tail_ceiling(TAIL_FLOOR),
+                spring.latency(),
+            );
         }
         spring.jump_to_target();
         spring.reset();

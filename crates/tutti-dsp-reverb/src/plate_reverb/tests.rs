@@ -1,8 +1,9 @@
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_delay_line::echo_train;
+use tutti_dsp_delay_line::{echo_train, echo_train_to};
 use tutti_dsp_fixtures::{
     assert_tail_covers, decay_time, impulse, noise, schroeder_curve, tail_stimuli,
 };
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Db;
 
 use super::*;
@@ -108,7 +109,7 @@ fn a_decay_of_none_is_the_layouts_longest() {
     let longest = with(Some(MaxDecay::DEFAULT.get()));
     assert_eq!(none.taken.gain, longest.taken.gain);
     assert_eq!(none.network(), longest.network());
-    assert_eq!(none.tail(), longest.tail());
+    assert_eq!(none.tail(TAIL_FLOOR), longest.tail(TAIL_FLOOR));
     assert!(none.taken.gain > with(Some(Seconds::new(1.0))).taken.gain);
     let mut plate = with(None);
     assert!(matches!(
@@ -159,47 +160,50 @@ fn the_two_outputs_are_decorrelated() {
 
 /// The declared tail covers the ring-out: an impulse, a full-scale noise burst and a full-scale step
 /// (over the loop) at the corners of the decay and the bandwidth, at 8 kHz, and at the default controls
-/// at 48 kHz: past it no frame is above the floor of the render's own peak.
+/// at 48 kHz, and at three short decays there where the exponential bound is the tail: past it no frame is
+/// above the floor of the render's own peak, at 60 and 120 dB.
 #[test]
 fn the_declared_tail_covers_the_ring_out() {
-    let low = SampleRate::new(8_000.0).unwrap();
-    let runs = [
-        (low, controls(0.3, 0.0, 20_000.0)),
-        (low, controls(8.0, 0.0, 20_000.0)),
-        (low, controls(2.0, 0.5, 100.0)),
-        (low, controls(8.0, 0.9, 10.0)),
-        (RATE, PlateControls::DEFAULT),
-    ];
-    for (rate, c) in runs {
-        let mut plate = build::<f32>(rate, &c);
-        let Tail::Finite(tail) = plate.tail() else {
-            panic!("finite")
-        };
-        let burst = 6 * plate.loop_frames / 5;
-        for (name, input) in tail_stimuli(burst) {
-            plate.reset();
-            let mut x = input.clone();
-            x.resize(input.len() + tail.get() + 1_000, 0.0);
-            let (l, r) = run(&mut plate, &x, 480);
-            assert_tail_covers(
-                &format!("{rate:?} {c:?}, {name}"),
-                input.len(),
-                tail.get(),
-                TAIL_FLOOR,
-                &[&l, &r],
-            );
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let low = SampleRate::new(8_000.0).unwrap();
+        let runs = [
+            (low, controls(0.3, 0.0, 20_000.0)),
+            (low, controls(8.0, 0.0, 20_000.0)),
+            (low, controls(2.0, 0.5, 100.0)),
+            (low, controls(8.0, 0.9, 10.0)),
+            (RATE, PlateControls::DEFAULT),
+        ];
+        for (rate, c) in runs {
+            let mut plate = build::<f32>(rate, &c);
+            let Tail::Finite(tail) = plate.tail(floor) else {
+                panic!("finite")
+            };
+            let burst = 6 * plate.loop_frames / 5;
+            for (name, input) in tail_stimuli(burst) {
+                plate.reset();
+                let mut x = input.clone();
+                x.resize(input.len() + tail.get() + 1_000, 0.0);
+                let (l, r) = run(&mut plate, &x, 480);
+                assert_tail_covers(
+                    &format!("{rate:?} {c:?}, {name}"),
+                    input.len(),
+                    tail.get(),
+                    floor,
+                    &[&l, &r],
+                );
+            }
+            assert!(plate.tail(floor).samples() <= plate.tail_ceiling(floor).samples());
         }
-        assert!(plate.tail().samples() <= plate.tail_ceiling().samples());
+        // The ceiling is the longest decay, the lowest bandwidth, the full diffusion and the deepest modulation.
+        let plate = build::<f32>(
+            RATE,
+            &PlateControls {
+                depth: Mix::WET,
+                ..controls(8.0, 0.0, 10.0)
+            },
+        );
+        assert_eq!(plate.tail(floor), plate.tail_ceiling(floor));
     }
-    // The ceiling is the longest decay, the lowest bandwidth, the full diffusion and the deepest modulation.
-    let plate = build::<f32>(
-        RATE,
-        &PlateControls {
-            depth: Mix::WET,
-            ..controls(8.0, 0.0, 10.0)
-        },
-    );
-    assert_eq!(plate.tail(), plate.tail_ceiling());
 }
 
 /// Any cut of the stream renders the same bits, with the controls moving through it; a NaN or an
@@ -313,13 +317,19 @@ fn slowest_frequency(plate: &PlateReverb<f64>, c: f64) -> (f64, f64) {
         )
 }
 
-/// The frames past the burst that the render rings until it is `TAIL_FLOOR` under its own peak.
-fn rings_past(plate: &mut PlateReverb<f64>, w: f64, burst: usize, silence: usize) -> usize {
+/// The frames past the burst that the render rings until it is `floor` under its own peak.
+fn rings_past(
+    plate: &mut PlateReverb<f64>,
+    w: f64,
+    burst: usize,
+    silence: usize,
+    floor: Db,
+) -> usize {
     let mut x: Vec<f64> = (0..burst).map(|n| (w * n as f64).sin()).collect();
     x.resize(burst + silence, 0.0);
     let (l, r) = run(plate, &x, 4_800);
     let peak = l.iter().chain(&r).fold(0.0f64, |m, y| m.max(y.abs()));
-    let floor = peak * TAIL_FLOOR.to_amplitude().get();
+    let floor = peak * floor.to_amplitude().get();
     let last = (0..x.len())
         .rev()
         .find(|&n| l[n].abs() > floor || r[n].abs() > floor)
@@ -363,11 +373,11 @@ fn a_tone_at_the_slowest_frequency_rings_inside_the_tail() {
     let old_loop = (fixed + ends(true).max(ends(false))).ceil() as usize;
     let new_loop = plate.effective_loop(c, 1.0, 0.0);
     assert!(delay > ends(true).max(ends(false)) && new_loop > old_loop);
-    let Tail::Finite(tail) = plate.tail() else {
+    let Tail::Finite(tail) = plate.tail(TAIL_FLOOR) else {
         panic!("finite")
     };
     let burst = 800_000;
-    let rang = rings_past(&mut plate, w, burst, tail.get() + 50_000);
+    let rang = rings_past(&mut plate, w, burst, tail.get() + 50_000, TAIL_FLOOR);
     let old = frames_of(Tail::Finite(
         echo_train(old_loop, c.powi(4))
             + INPUT_DIFFUSERS
@@ -383,6 +393,17 @@ fn a_tone_at_the_slowest_frequency_rings_inside_the_tail() {
         rang <= tail.get(),
         "rings {rang} frames, the tail says {tail:?}"
     );
+    // The same burst at 120 dB.
+    let deep = Db::new(-120.0);
+    let Tail::Finite(deep_tail) = plate.tail(deep) else {
+        panic!("finite")
+    };
+    plate.reset();
+    let rang = rings_past(&mut plate, w, burst, deep_tail.get() + 50_000, deep);
+    assert!(
+        rang <= deep_tail.get(),
+        "rings {rang} frames to 120 dB, the tail says {deep_tail:?}"
+    );
 }
 
 /// A sweep of tone bursts around the slowest frequency and across the band never rings past the tail,
@@ -392,9 +413,6 @@ fn a_tone_at_the_slowest_frequency_rings_inside_the_tail() {
 fn tone_bursts_across_the_band_ring_inside_the_tail() {
     let mut plate = build::<f64>(RATE, &controls(2.0, 0.0, 20_000.0));
     let (w, _) = slowest_frequency(&plate, plate.taken.gain);
-    let Tail::Finite(tail) = plate.tail() else {
-        panic!("finite")
-    };
     let tones = [
         0.02,
         0.1,
@@ -412,13 +430,18 @@ fn tone_bursts_across_the_band_ring_inside_the_tail() {
         3.0,
         3.1,
     ];
-    for w in tones {
-        plate.reset();
-        let rang = rings_past(&mut plate, w, 150_000, tail.get() + 20_000);
-        assert!(
-            rang <= tail.get(),
-            "tone at {w}: rings {rang}, tail {tail:?}"
-        );
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let Tail::Finite(tail) = plate.tail(floor) else {
+            panic!("finite")
+        };
+        for w in tones {
+            plate.reset();
+            let rang = rings_past(&mut plate, w, 150_000, tail.get() + 20_000, floor);
+            assert!(
+                rang <= tail.get(),
+                "tone at {w} to {floor:?}: rings {rang}, tail {tail:?}"
+            );
+        }
     }
 }
 
@@ -437,17 +460,18 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
     let bandwidths = [20_000.0, 5_000.0, 500.0, 50.0, 10.0, 1.0];
     let fractions = [0.0, 0.3, 0.7, 1.0];
     let reference = PlateReverb::<f32>::new(&PlateLayout::DEFAULT, RATE);
-    let ceiling = frames_of(reference.tail_ceiling());
+    let ceiling = frames_of(reference.tail_ceiling(TAIL_FLOOR));
     for (i, &decay) in decays.iter().enumerate() {
         for (j, &bandwidth) in bandwidths.iter().enumerate() {
             for (k, &diffusion) in fractions.iter().enumerate() {
                 for (m, &depth) in fractions.iter().enumerate() {
                     let c = make(decay, bandwidth, diffusion, depth);
-                    let here = reference.tail_at(&c);
-                    assert_eq!(here, build::<f32>(RATE, &c).tail(), "f32 {c:?}");
+                    let here = reference.tail_at(&c, TAIL_FLOOR);
+                    assert_eq!(here, build::<f32>(RATE, &c).tail(TAIL_FLOOR), "f32 {c:?}");
                     assert_eq!(
-                        PlateReverb::<f64>::new(&PlateLayout::DEFAULT, RATE).tail_at(&c),
-                        build::<f64>(RATE, &c).tail(),
+                        PlateReverb::<f64>::new(&PlateLayout::DEFAULT, RATE)
+                            .tail_at(&c, TAIL_FLOOR),
+                        build::<f64>(RATE, &c).tail(TAIL_FLOOR),
                         "f64 {c:?}"
                     );
                     let here = frames_of(here);
@@ -470,7 +494,7 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
                     .flatten()
                     {
                         assert!(
-                            here <= frames_of(reference.tail_at(&longer)),
+                            here <= frames_of(reference.tail_at(&longer, TAIL_FLOOR)),
                             "{c:?} -> {longer:?}"
                         );
                     }
@@ -487,14 +511,18 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
             ..PlateControls::DEFAULT
         },
     ] {
-        assert_eq!(reference.tail_at(&bad), reference.tail_ceiling(), "{bad:?}");
+        assert_eq!(
+            reference.tail_at(&bad, TAIL_FLOOR),
+            reference.tail_ceiling(TAIL_FLOOR),
+            "{bad:?}"
+        );
     }
     let x: Vec<f32> = noise(5_000, 11).iter().map(|&v| v as f32).collect();
     let render = |ask: bool| {
         let mut p = build::<f32>(RATE, &controls(0.5, 0.1, 5_000.0));
         p.retarget(&make(3.0, 800.0, 0.5, 1.0)).unwrap();
         if ask {
-            let _ = p.tail_at(&make(8.0, 10.0, 1.0, 1.0));
+            let _ = p.tail_at(&make(8.0, 10.0, 1.0, 1.0), TAIL_FLOOR);
         }
         run(&mut p, &x, 700)
     };
@@ -677,10 +705,13 @@ fn a_value_sent_every_block_converges_as_one_sent_once() {
 fn the_bandwidth_filter_adds_its_ring_out_to_the_tail() {
     let plate = build::<f64>(RATE, &PlateControls::DEFAULT);
     let tail_at = |hz: f64| {
-        let t = plate.tail_at(&PlateControls {
-            bandwidth: Hz::new(hz),
-            ..PlateControls::DEFAULT
-        });
+        let t = plate.tail_at(
+            &PlateControls {
+                bandwidth: Hz::new(hz),
+                ..PlateControls::DEFAULT
+            },
+            TAIL_FLOOR,
+        );
         t.samples().map(|s| s.get()).unwrap()
     };
     let ring_of = |hz: f64| {
@@ -743,14 +774,17 @@ fn a_frozen_plate_mutes_its_input_and_a_thaw_restores_it() {
         run(&mut prepare(), &vec![0.0; more.len()], 500)
     );
     let mut p = prepare();
-    assert_eq!(p.tail(), Tail::Unbounded);
-    assert_eq!(p.tail_at(&controls(0.4, 0.2, 12_000.0)), Tail::Unbounded);
+    assert_eq!(p.tail(TAIL_FLOOR), Tail::Unbounded);
+    assert_eq!(
+        p.tail_at(&controls(0.4, 0.2, 12_000.0), TAIL_FLOOR),
+        Tail::Unbounded
+    );
     p.retarget(&controls(0.3, 0.2, 12_000.0)).unwrap();
     p.set_frozen(false);
     p.jump_to_target();
     assert_eq!(
-        p.tail(),
-        build::<f64>(RATE, &controls(0.3, 0.2, 12_000.0)).tail()
+        p.tail(TAIL_FLOOR),
+        build::<f64>(RATE, &controls(0.3, 0.2, 12_000.0)).tail(TAIL_FLOOR)
     );
     let (l, r) = run(&mut p, &vec![0.0; 3 * 48_000], 4_800);
     let energy = |from: usize, to: usize| -> f64 {
@@ -760,4 +794,156 @@ fn a_frozen_plate_mutes_its_input_and_a_thaw_restores_it() {
     p.reset();
     let (l, _) = run(&mut p, &impulse(4_000), 500);
     assert!(l.iter().any(|&y| y != 0.0), "the input is heard again");
+}
+
+/// A render as bits, so that a NaN or a signed zero differs from another.
+fn bits((l, r): &(Vec<f32>, Vec<f32>)) -> Vec<u32> {
+    l.iter().chain(r).map(|y| y.to_bits()).collect()
+}
+
+/// `advance(n)` leaves the plate where `n` frames of silent input leave it, bit for bit: the next
+/// block is the same as after the silence, from every place in a chunk, with the controls moving (the
+/// ramps and a modulation that is on), and two advances are one. A plate that is not advanced past
+/// 4,000 frames renders differently.
+#[test]
+fn advance_is_running_silence_bit_for_bit() {
+    let aim = PlateControls {
+        diffusion: Mix::new(0.7).unwrap(),
+        depth: Mix::new(0.9).unwrap(),
+        rate: Hz::new(2.5),
+        ..controls(0.6, 0.3, 4_000.0)
+    };
+    let x: Vec<f32> = noise(6_000, 5).iter().map(|&v| v as f32).collect();
+    for lead in [0, 17, 32, 45] {
+        for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 4_000, 20_001] {
+            let mut ran = build::<f32>(RATE, &controls(1.5, 0.1, 20_000.0));
+            ran.retarget(&aim).unwrap();
+            run(&mut ran, &vec![0.0; lead], 480);
+            let (mut jumped, mut split, mut idle) = (ran.clone(), ran.clone(), ran.clone());
+            run(&mut ran, &vec![0.0; n], 480);
+            jumped.advance(Samples::new(n));
+            let part = n / 3;
+            split.advance(Samples::new(part));
+            split.advance(Samples::new(n - part));
+            let want = bits(&run(&mut ran, &x, 480));
+            let what = format!("lead {lead}, {n} frames");
+            assert_eq!(bits(&run(&mut jumped, &x, 480)), want, "{what}");
+            assert_eq!(bits(&run(&mut split, &x, 480)), want, "{what}, in two");
+            if n >= 4_000 {
+                assert_ne!(bits(&run(&mut idle, &x, 480)), want, "{what}: not advanced");
+            }
+        }
+    }
+}
+
+/// `retarget_clamped` takes what `retarget` refuses as the controls the rules name: a decay at or under
+/// zero, `-inf` or NaN is 50 ms, one past the layout's `MaxDecay` or `+inf` is that; a bandwidth that
+/// is NaN is 0.9 of Nyquist and one at infinity is clamped as any other; a rate that is NaN is 0.05 Hz.
+/// What `retarget` takes is taken as it does.
+#[test]
+fn retarget_clamped_moves_what_retarget_refuses_into_range() {
+    let top = MaxDecay::DEFAULT.get().get();
+    let say = |c: &PlateControls| {
+        let mut p = build::<f32>(RATE, &PlateControls::DEFAULT);
+        p.retarget_clamped(c);
+        format!("{:?} {:?} {:?}", p.taken, p.decay, p.band)
+    };
+    let valid = |c: &PlateControls| {
+        let mut p = build::<f32>(RATE, &PlateControls::DEFAULT);
+        p.retarget(c).unwrap();
+        format!("{:?} {:?} {:?}", p.taken, p.decay, p.band)
+    };
+    let with = |decay: f64, bandwidth: f64, rate: f64| PlateControls {
+        decay: Some(Seconds::new(decay)),
+        bandwidth: Hz::new(bandwidth),
+        rate: Hz::new(rate),
+        ..PlateControls::DEFAULT
+    };
+    let base = PlateControls::DEFAULT;
+    let (band, rate) = (base.bandwidth.get(), base.rate.get());
+    for (asked, taken) in [
+        (with(0.0, band, rate), with(0.05, band, rate)),
+        (with(-3.0, band, rate), with(0.05, band, rate)),
+        (with(f64::NEG_INFINITY, band, rate), with(0.05, band, rate)),
+        (with(f64::NAN, band, rate), with(0.05, band, rate)),
+        (with(f64::INFINITY, band, rate), with(top, band, rate)),
+        (with(1.0, f64::NAN, rate), with(1.0, 1e9, rate)),
+        (with(1.0, f64::INFINITY, rate), with(1.0, 1e9, rate)),
+        (with(1.0, f64::NEG_INFINITY, rate), with(1.0, 10.0, rate)),
+        (with(1.0, band, f64::NAN), with(1.0, band, 0.05)),
+        (with(1.0, band, f64::INFINITY), with(1.0, band, 5.0)),
+        (with(1.0, band, f64::NEG_INFINITY), with(1.0, band, 0.05)),
+    ] {
+        let mut checked = build::<f32>(RATE, &PlateControls::DEFAULT);
+        assert!(checked.retarget(&asked).is_err(), "{asked:?} is refused");
+        assert_eq!(say(&asked), valid(&taken), "{asked:?}");
+    }
+    assert_eq!(say(&with(1e9, band, rate)), valid(&with(top, band, rate)));
+    for c in [
+        PlateControls::DEFAULT,
+        PlateControls {
+            decay: None,
+            ..PlateControls::DEFAULT
+        },
+        controls(3.0, 0.6, 800.0),
+    ] {
+        assert_eq!(say(&c), valid(&c), "{c:?}");
+    }
+}
+
+/// A floor twice as deep takes more frames, and the tail follows the decay: a plate of a short decay
+/// states a shorter tail than one of a long decay, none of the tails falls as the decay or the
+/// damping rises, and a short decay's is under the figure of the trips of the group delay, which
+/// ignored the decay.
+#[test]
+fn the_tail_follows_the_decay_and_the_floor() {
+    let deep = Db::new(-120.0);
+    for floor in [TAIL_FLOOR, deep] {
+        let tail = |decay: f64, damping: f64| {
+            frames_of(build::<f32>(RATE, &controls(decay, damping, 20_000.0)).tail(floor))
+        };
+        for damping in [0.0, 0.3, 1.0] {
+            let tails = [0.05, 0.3, 0.6, 1.0, 2.0, 4.0, 8.0].map(|d| tail(d, damping));
+            assert!(tails.windows(2).all(|w| w[0] <= w[1]), "{tails:?}");
+            // The tail of 50 ms is under a fifth of the longest, where a plate that ignored the decay
+            // would be nearly the same.
+            assert!(tails[0] * 5 < tails[6], "{floor:?}: {tails:?}");
+        }
+        for decay in [0.05, 0.6, 8.0] {
+            let tails = [0.0, 0.2, 0.6, 1.0].map(|d| tail(decay, d));
+            assert!(tails.windows(2).all(|w| w[0] <= w[1]), "{tails:?}");
+        }
+        // The input diffusers, the tank's trips of the group delay and the bandwidth's ring: the figure
+        // that ignored the decay, which the bound is under by a fifth for a decay of 50 ms.
+        let plate = build::<f32>(RATE, &controls(0.05, 0.0, 20_000.0));
+        let c = plate.taken.gain;
+        let chain: usize = INPUT_DIFFUSERS
+            .iter()
+            .map(|&(n, g)| echo_train_to(scaled(n, RATE).get() as f64, 2, g, floor).get())
+            .sum();
+        let tank = echo_train_to(
+            plate.effective_loop(c, 1.0, 0.0) as f64,
+            2,
+            c.powi(4),
+            floor,
+        );
+        let input = ring(plate.taken.band, floor).to_samples_ceil().get();
+        let trips = chain + tank.get() + input;
+        assert!(
+            5 * tail(0.05, 0.0) < 4 * trips,
+            "{floor:?}: {} of {trips}",
+            tail(0.05, 0.0)
+        );
+    }
+    let plate = build::<f32>(RATE, &PlateControls::DEFAULT);
+    let (shallow, long) = (
+        frames_of(plate.tail(TAIL_FLOOR)),
+        frames_of(plate.tail(deep)),
+    );
+    assert!(shallow < long && long < 2 * shallow, "{shallow} {long}");
+    assert_eq!(
+        plate.tail_at(&PlateControls::DEFAULT, deep),
+        plate.tail(deep)
+    );
+    assert!(frames_of(plate.tail_ceiling(deep)) >= long);
 }

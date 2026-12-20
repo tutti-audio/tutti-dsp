@@ -35,6 +35,21 @@ impl Chunks {
         self.into = 0;
     }
 
+    /// Moves the count on by `frames` frames as running them would and returns how many chunk
+    /// starts they cross: the number of times [`each`](Self::each) would call with `starts` true.
+    pub(crate) fn advance(&mut self, frames: usize) -> usize {
+        let first = if self.into == 0 { 0 } else { CHUNK - self.into };
+        if frames <= first {
+            // `frames == first` ends on the next chunk's edge: `% CHUNK` takes it to 0.
+            self.into = (self.into + frames) % CHUNK;
+            return 0;
+        }
+        let rest = frames - first;
+        self.into = rest % CHUNK;
+        // The frames after the first chunk's edge begin one chunk each, the last of them part-run.
+        rest.div_ceil(CHUNK)
+    }
+
     /// Calls `each(starts, into, run)` for each run of `block` that lies inside one chunk: `starts` is
     /// true for the run that begins a chunk, `into` is the frames of the chunk before the run, and
     /// `run` is the sub-block of the run ([`Block::slice_mut`]).

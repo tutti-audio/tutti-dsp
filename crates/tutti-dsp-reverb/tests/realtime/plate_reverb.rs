@@ -3,6 +3,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_reverb::{PlateControls, PlateLayout, PlateReverb};
 use tutti_units::{Hz, Mix, SampleRate, Seconds};
 
@@ -34,9 +35,9 @@ fn the_plate_processes_and_retargets_without_allocating() {
             .unwrap();
             plate.process(&mut block).unwrap();
             let _ = (
-                plate.tail(),
-                plate.tail_at(&controls),
-                plate.tail_ceiling(),
+                plate.tail(TAIL_FLOOR),
+                plate.tail_at(&controls, TAIL_FLOOR),
+                plate.tail_ceiling(TAIL_FLOOR),
                 plate.latency(),
                 plate.is_frozen(),
             );

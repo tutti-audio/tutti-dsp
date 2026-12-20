@@ -3,16 +3,17 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, echo_train_smooth, loop_gain};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, loop_gain};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{OnePole, OnePoleState, Pole};
 use tutti_units::{
-    AllPassCoefficient, Feedback, Hz, Latency, Mix, PerTripDecay, Real, SampleRate, Samples,
+    AllPassCoefficient, Db, Feedback, Hz, Latency, Mix, PerTripDecay, Real, SampleRate, Samples,
     Seconds, Tail, Unit,
 };
 
-use crate::absorption::check_decay;
+use crate::absorption::{check_decay, clamp_decay};
 use crate::chunk::{CHUNK, Chunks, ramp_chunks};
+use crate::network::echo_train_smooth_to;
 use crate::{Absorption, AbsorptionError, Fdn, Line, Matrix, MaxDecay, Network, Stage};
 
 /// The stretched unit delay `K` of every all-pass, in frames.
@@ -191,7 +192,7 @@ impl Default for SpringLayout {
 ///
 /// With the `serde` feature the controls save as their fields, a `decay` of `None` as `null`; a
 /// field that is missing is an error, not `None`. A read keeps each field as written: the
-/// reverb's `retarget` refuses a value it cannot take.
+/// reverb's `retarget` refuses a value it cannot take and `retarget_clamped` moves it into range.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpringControls {
@@ -373,6 +374,20 @@ impl<F: Float> SpringReverb<F> {
     /// finite; the reverb is left as it was.
     pub fn retarget(&mut self, controls: &SpringControls) -> Result<(), SpringControlError> {
         let taken = self.clamp_controls(controls)?;
+        self.adopt(taken);
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget), with controls it would refuse moved into range, so none is
+    /// refused: a decay at or under zero, or `-inf`, is 50 ms, one above the layout's [`MaxDecay`],
+    /// or `+inf`, is that, and a NaN decay is 50 ms; a NaN tone is no filter, as one at Nyquist. Controls
+    /// that `retarget` takes have the effect they have there.
+    pub fn retarget_clamped(&mut self, controls: &SpringControls) {
+        self.adopt(self.design(controls));
+    }
+
+    /// Aims the ramps at the decay time, the tone's pole and the dispersion `taken`.
+    fn adopt(&mut self, taken: (f64, f64, f64)) {
         self.taken = taken;
         let (decay, pole, dispersion) = taken;
         for (ramp, to) in [
@@ -382,11 +397,10 @@ impl<F: Float> SpringReverb<F> {
         ] {
             ramp.retarget(F::from_design(to));
         }
-        Ok(())
     }
 
-    /// The decay time, the tone's decay pole and the dispersion that `controls` ask for once clamped to
-    /// their ranges: what [`retarget`](Self::retarget) takes.
+    /// The controls refused as [`retarget`](Self::retarget) refuses them, then clamped to their
+    /// ranges.
     fn clamp_controls(
         &self,
         controls: &SpringControls,
@@ -395,25 +409,42 @@ impl<F: Float> SpringReverb<F> {
         if !controls.tone.get().is_finite() {
             return Err(SpringControlError::Tone(controls.tone));
         }
+        Ok(self.design(controls))
+    }
+
+    /// The decay time, the tone's decay pole and the dispersion that `controls` ask for once moved
+    /// into their ranges, whatever they are.
+    fn design(&self, controls: &SpringControls) -> (f64, f64, f64) {
         // `None` is the longest decay the layout takes.
         let decay = controls.decay.map_or(self.max_decay.get().get(), |t| {
-            t.get()
-                .clamp(MaxDecay::MIN.get(), self.max_decay.get().get())
+            clamp_decay(t, self.max_decay.get()).get()
         });
-        // At or above Nyquist the low-pass is no filter: a pole of 0 moves the value in one step.
+        // At or above Nyquist the low-pass is no filter: a pole of 0 moves the value in one step. A NaN
+        // tone is no filter.
         let cutoff = controls.tone.get().max(MIN_TONE.get());
-        let pole = if cutoff >= 0.5 * self.rate.get() {
+        let pole = if controls.tone.get().is_nan() || cutoff >= 0.5 * self.rate.get() {
             0.0
         } else {
             OnePole::<f64>::from_cutoff(Hz::new(cutoff), self.rate).decay()
         };
-        Ok((decay, pole, controls.dispersion.get()))
+        (decay, pole, controls.dispersion.get())
     }
 
     /// Rests the three controls on their targets now, so a first design starts at its settings.
     pub fn jump_to_target(&mut self) {
         for ramp in [&mut self.decay, &mut self.tone, &mut self.dispersion] {
             ramp.jump_to_target();
+        }
+    }
+
+    /// Moves the reverb on by `frames` frames without running them: the count of chunks and the
+    /// ramps are where `frames` frames of silent input through [`process`](Self::process) would leave
+    /// them, bit for bit. The lines, the cascades and the tone are not touched: a caller that skips
+    /// a silent stretch has just [reset](Self::reset) them or has them silent. Constant time.
+    pub fn advance(&mut self, frames: Samples) {
+        let starts = self.chunks.advance(frames.get());
+        for ramp in [&mut self.decay, &mut self.tone, &mut self.dispersion] {
+            ramp.advance(Samples::new(starts));
         }
     }
 
@@ -456,52 +487,54 @@ impl<F: Float> SpringReverb<F> {
         }
     }
 
-    /// How long it rings after its input stops, until it is [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR)
-    /// down, for the controls it was last given and those it is leaving, whichever are slower: the
-    /// network's echo train.
+    /// How long it rings after its input stops, until it is `floor` down
+    /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one; a floor twice as deep takes twice
+    /// the trips), for the controls it was last given and those it is leaving, whichever are slower:
+    /// the network's echo train.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         let decay: f64 = self.decay.now().max(self.decay.target()).into();
         let pole: f64 = self.tone.now().max(self.tone.target()).into();
         let dispersion: f64 = self.dispersion.now().max(self.dispersion.target()).into();
-        self.ring(decay, pole, dispersion)
+        self.ring(decay, pole, dispersion, floor)
     }
 
-    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
-    /// `controls` and the ramps had reached steady state, without changing the reverb. The controls are clamped as
+    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
+    /// with `controls` and the ramps had reached steady state, without changing the reverb. The controls are clamped as
     /// `retarget` clamps them, and ones it would refuse (a decay that is not above zero, a tone that is
     /// not finite) answer the [ceiling](Self::tail_ceiling). It does not fall as the decay, the
     /// dispersion or the tone's darkness rises. While the ramps move, [`tail`](Self::tail) is the
     /// longer of `tail_at` of the controls they leave and of those they go to, per control.
     #[must_use]
-    pub fn tail_at(&self, controls: &SpringControls) -> Tail {
+    pub fn tail_at(&self, controls: &SpringControls, floor: Db) -> Tail {
         let Ok((decay, pole, dispersion)) = self.clamp_controls(controls) else {
-            return self.tail_ceiling();
+            return self.tail_ceiling(floor);
         };
         let through = |x: f64| -> f64 { F::from_design(x).into() };
-        self.ring(through(decay), through(pole), through(dispersion))
+        self.ring(through(decay), through(pole), through(dispersion), floor)
     }
 
-    /// Returns the longest [`tail`](Self::tail) any controls make: the layout's [`MaxDecay`] at full
+    /// Returns the longest [`tail`](Self::tail) to `floor` any controls make: the layout's [`MaxDecay`] at full
     /// dispersion with the tone at its lowest. Use it to report a worst case before the controls are
     /// known.
     #[must_use]
-    pub fn tail_ceiling(&self) -> Tail {
+    pub fn tail_ceiling(&self, floor: Db) -> Tail {
         let pole = OnePole::<f64>::from_cutoff(MIN_TONE, self.rate).decay();
-        self.ring(self.max_decay.get().get(), pole, 1.0)
+        self.ring(self.max_decay.get().get(), pole, 1.0, floor)
     }
 
     /// The frames the echoes ring at these controls, which may be longer than the true
     /// ring-out, never shorter, and not falling as a control rises. The echoes of a loop of `trip` frames at gain `g` fall to the floor in `x = ln floor
     /// / ln g` trips, each `trip + 2` frames with the frames a read spreads an echo over, so `(1 + x)
     /// (trip + 2)`. Here `g` follows the trip (it is the gain that makes the trip fall 60 dB in
-    /// `decay`), so `x` is `decay fs / trip` and the figure is `decay fs + trip + 2 + 2 decay fs /
+    /// `decay`), so `x` is `decay fs / trip` at a floor of 60 dB (and `k` times that at one `k` times as deep) and the figure is `decay fs + trip + 2 + 2 decay fs /
     /// trip`, which is convex in the trip and falls where a longer trip is a shorter ring (a trip
     /// under `sqrt(2 decay fs)`). The figure is the larger of this trip's and the shortest trip's
     /// (no dispersion, no tone), which the convexity makes the largest over every trip between them:
     /// a longer trip never gives a shorter tail.
-    fn ring(&self, decay: f64, pole: f64, dispersion: f64) -> Tail {
-        let figure = |trip: f64| echo_train_smooth(trip, trip_gain(trip, decay, self.rate)).get();
+    fn ring(&self, decay: f64, pole: f64, dispersion: f64, floor: Db) -> Tail {
+        let figure =
+            |trip: f64| echo_train_smooth_to(trip, trip_gain(trip, decay, self.rate), floor).get();
         let trip = trip_frames(self.length, self.stages, LOW_COEFFICIENT * dispersion, pole);
         let shortest = trip_frames(self.length, self.stages, 0.0, 0.0);
         Tail::Finite(Samples::new(figure(trip).max(figure(shortest))))

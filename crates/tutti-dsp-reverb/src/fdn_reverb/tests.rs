@@ -133,7 +133,7 @@ fn a_decay_of_none_is_the_lossless_loop() {
             .sum();
         assert!((energy - 1.0).abs() < 1e-9, "trip {k}: {energy}");
     }
-    assert_eq!(reverb.tail(), Tail::Unbounded);
+    assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
     // A band that is `None` is longer than any time: `low` of `None` over finite bands is in order,
     // and a finite `low` over a `None` band is not.
     let mut reverb = build::<f64>(
@@ -286,7 +286,9 @@ fn the_reverb_is_an_instance_of_the_network_model() {
     let n = reverb.network();
     // The reverb's tail is the network's with the longest group delay the shelves can have for
     // its low band: never shorter, and within a few percent of it.
-    let (Tail::Finite(model), Tail::Finite(declared)) = (n.tail(), reverb.tail()) else {
+    let (Tail::Finite(model), Tail::Finite(declared)) =
+        (n.tail(TAIL_FLOOR), reverb.tail(TAIL_FLOOR))
+    else {
         panic!("finite")
     };
     assert!(model <= declared, "{model:?} {declared:?}");
@@ -301,17 +303,20 @@ fn the_reverb_is_an_instance_of_the_network_model() {
     reverb.jump_to_target();
     assert!((reverb.network().rt60()[0].unwrap().get() / 8.0 - 1.0).abs() < 1e-9);
     // Clamped to the longest decay, the low band falls in 8 s and the tail is the longest a decay makes.
-    assert_eq!(reverb.tail(), reverb.tail_at(&controls(8.0, 8.0)));
+    assert_eq!(
+        reverb.tail(TAIL_FLOOR),
+        reverb.tail_at(&controls(8.0, 8.0), TAIL_FLOOR)
+    );
     assert_eq!(reverb.tail_ceiling(), Tail::Unbounded);
     reverb.retarget(&FdnControls::LOSSLESS).unwrap();
     reverb.jump_to_target();
     assert!(reverb.network().is_lossless());
-    assert_eq!(reverb.tail(), Tail::Unbounded);
+    assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
     // Moving from lossless to 2 s rings as the lossless one until it lands.
     reverb.retarget(&controls(2.0, 2.0)).unwrap();
-    assert_eq!(reverb.tail(), Tail::Unbounded);
+    assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
     reverb.jump_to_target();
-    assert!(matches!(reverb.tail(), Tail::Finite(_)));
+    assert!(matches!(reverb.tail(TAIL_FLOOR), Tail::Finite(_)));
 }
 
 /// The decay times a control cannot have are refused by name and the reverb is left as it was; the
@@ -398,38 +403,34 @@ fn what_cannot_be_asked_or_built_is_refused() {
 /// it no frame is above the floor of the render's own peak.
 #[test]
 fn the_declared_tail_covers_the_ring_out() {
-    let rate = RATE;
-    for (matrix, lines) in [
-        (Matrix::Householder, 8),
-        (Matrix::Hadamard, 8),
-        (Matrix::Identity, 4),
-        (Matrix::Reflection(reflection(8)), 8),
-        (
-            Matrix::Circulant(Circulant::new(&orthogonal_row(8)).unwrap()),
-            8,
-        ),
-        (Matrix::Dense(Dense::new(8, &rotation(8)).unwrap()), 8),
-    ] {
-        for c in [controls(0.4, 0.1), controls(1.5, 0.5)] {
-            let l = FdnLayout::tuned(rate, lines).with_matrix(matrix.clone());
-            let mut reverb = build::<f32>(&l, &c);
-            let Tail::Finite(tail) = reverb.tail() else {
-                panic!("finite")
-            };
-            let longest = l.lengths.iter().map(|m| m.get()).max().unwrap();
-            for (name, input) in tail_stimuli(4 * longest) {
-                reverb.reset();
-                let mut x = input.clone();
-                x.resize(input.len() + tail.get() + 2 * longest, 0.0);
-                let out = run(&mut reverb, &x, 480);
-                let what = format!("{matrix:?} {c:?}, {name}");
-                assert_tail_covers(
-                    &what,
-                    input.len(),
-                    tail.get(),
-                    TAIL_FLOOR,
-                    &[&out[0], &out[1]],
-                );
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let rate = RATE;
+        for (matrix, lines) in [
+            (Matrix::Householder, 8),
+            (Matrix::Hadamard, 8),
+            (Matrix::Identity, 4),
+            (Matrix::Reflection(reflection(8)), 8),
+            (
+                Matrix::Circulant(Circulant::new(&orthogonal_row(8)).unwrap()),
+                8,
+            ),
+            (Matrix::Dense(Dense::new(8, &rotation(8)).unwrap()), 8),
+        ] {
+            for c in [controls(0.4, 0.1), controls(1.5, 0.5)] {
+                let l = FdnLayout::tuned(rate, lines).with_matrix(matrix.clone());
+                let mut reverb = build::<f32>(&l, &c);
+                let Tail::Finite(tail) = reverb.tail(floor) else {
+                    panic!("finite")
+                };
+                let longest = l.lengths.iter().map(|m| m.get()).max().unwrap();
+                for (name, input) in tail_stimuli(4 * longest) {
+                    reverb.reset();
+                    let mut x = input.clone();
+                    x.resize(input.len() + tail.get() + 2 * longest, 0.0);
+                    let out = run(&mut reverb, &x, 480);
+                    let what = format!("{matrix:?} {c:?}, {name}");
+                    assert_tail_covers(&what, input.len(), tail.get(), floor, &[&out[0], &out[1]]);
+                }
             }
         }
     }
@@ -816,16 +817,16 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
                 jumped32.retarget(&c).unwrap();
                 jumped32.jump_to_target();
                 assert_eq!(
-                    reference32.tail_at(&c),
-                    jumped32.tail(),
+                    reference32.tail_at(&c, TAIL_FLOOR),
+                    jumped32.tail(TAIL_FLOOR),
                     "{rate:?} f32 {c:?}"
                 );
                 let mut jumped64 = FdnReverb::<f64>::new(&l, rate).unwrap();
                 jumped64.retarget(&c).unwrap();
                 jumped64.jump_to_target();
                 assert_eq!(
-                    reference64.tail_at(&c),
-                    jumped64.tail(),
+                    reference64.tail_at(&c, TAIL_FLOOR),
+                    jumped64.tail(TAIL_FLOOR),
                     "{rate:?} f64 {c:?}"
                 );
             }
@@ -841,7 +842,9 @@ fn tail_at_does_not_fall_as_a_decay_rises() {
     let times = [0.05, 0.1, 0.3, 1.0, 2.5, 8.0];
     for rate in [SampleRate::HZ_44100, SampleRate::HZ_192000] {
         let reverb = FdnReverb::<f32>::new(&tuned(rate, Matrix::Householder), rate).unwrap();
-        let at = |low: f64, mid: f64, high: f64| frames_of(reverb.tail_at(&bands(low, mid, high)));
+        let at = |low: f64, mid: f64, high: f64| {
+            frames_of(reverb.tail_at(&bands(low, mid, high), TAIL_FLOOR))
+        };
         for (a, &low) in times.iter().enumerate() {
             for (b, &mid) in times.iter().enumerate().take(a + 1) {
                 for &high in times.iter().take(b + 1) {
@@ -858,7 +861,7 @@ fn tail_at_does_not_fall_as_a_decay_rises() {
                 }
             }
         }
-        assert!(at(8.0, 8.0, 8.0) < frames_of(reverb.tail_at(&FdnControls::LOSSLESS)));
+        assert!(at(8.0, 8.0, 8.0) < frames_of(reverb.tail_at(&FdnControls::LOSSLESS, TAIL_FLOOR)));
     }
 }
 
@@ -872,7 +875,11 @@ fn tail_at_answers_the_ceiling_for_what_is_refused_and_touches_nothing() {
         bands(1.0, 2.0, 0.5),
         bands(f64::NAN, 1.0, 1.0),
     ] {
-        assert_eq!(reverb.tail_at(&bad), reverb.tail_ceiling(), "{bad:?}");
+        assert_eq!(
+            reverb.tail_at(&bad, TAIL_FLOOR),
+            reverb.tail_ceiling(),
+            "{bad:?}"
+        );
     }
     let x: Vec<f32> = noise(4_000, 5).iter().map(|&v| v as f32).collect();
     let render = |ask: bool| {
@@ -888,8 +895,8 @@ fn tail_at_answers_the_ceiling_for_what_is_refused_and_touches_nothing() {
                 .unwrap();
             }
             if ask {
-                let _ = r.tail_at(&FdnControls::LOSSLESS);
-                let _ = r.tail_at(&bands(8.0, 8.0, 8.0));
+                let _ = r.tail_at(&FdnControls::LOSSLESS, TAIL_FLOOR);
+                let _ = r.tail_at(&bands(8.0, 8.0, 8.0), TAIL_FLOOR);
             }
             for (o, y) in out.iter_mut().zip(run(&mut r, chunk, 100)) {
                 o.extend(y);
@@ -912,7 +919,7 @@ fn no_finite_tail_passes_the_ceiling() {
             for max_decay in [MaxDecay::DEFAULT, MaxDecay::new(MaxDecay::CAP).unwrap()] {
                 let l = tuned(rate, matrix.clone()).with_max_decay(max_decay);
                 let reverb = FdnReverb::<f32>::new(&l, rate).unwrap();
-                let ceiling = frames_of(reverb.finite_tail_ceiling());
+                let ceiling = frames_of(reverb.finite_tail_ceiling(TAIL_FLOOR));
                 let top = max_decay.get().get();
                 let mut longest = 0;
                 for low in [0.05, 0.4, 2.0, top, 2.0 * top] {
@@ -927,7 +934,7 @@ fn no_finite_tail_passes_the_ceiling() {
                                             diffusion: Mix::new(diffusion).unwrap(),
                                             ..bands(low, mid, high)
                                         };
-                                        let t = frames_of(reverb.tail_at(&c));
+                                        let t = frames_of(reverb.tail_at(&c, TAIL_FLOOR));
                                         assert!(
                                             t <= ceiling,
                                             "{rate:?} {matrix:?} {c:?}: {t} past {ceiling}"
@@ -949,7 +956,10 @@ fn no_finite_tail_passes_the_ceiling() {
     }
     let reverb = FdnReverb::<f32>::new(&FdnLayout::tuned(RATE, 8), RATE).unwrap();
     assert_eq!(reverb.tail_ceiling(), Tail::Unbounded);
-    assert_eq!(reverb.tail_at(&FdnControls::LOSSLESS), Tail::Unbounded);
+    assert_eq!(
+        reverb.tail_at(&FdnControls::LOSSLESS, TAIL_FLOOR),
+        Tail::Unbounded
+    );
 }
 
 /// A value sent every block does not stretch the ramps: the render with the same controls retargeted
@@ -978,7 +988,7 @@ fn a_value_sent_every_block_converges_as_one_sent_once() {
                 for (o, y) in out.iter_mut().zip(run(&mut r, chunk, block)) {
                     o.extend(y);
                 }
-                tails.push(r.tail());
+                tails.push(r.tail(TAIL_FLOOR));
             }
             (out, tails)
         };
@@ -988,12 +998,12 @@ fn a_value_sent_every_block_converges_as_one_sent_once() {
     // and the length slew, here the decay only: 2 blocks of 480.
     let mut r = build::<f32>(&FdnLayout::tuned(RATE, 8), &bands(6.0, 4.0, 2.0));
     let taken = bands(1.0, 0.5, 0.3);
-    let want = r.tail_at(&taken);
+    let want = r.tail_at(&taken, TAIL_FLOOR);
     for _ in 0..3 {
         r.retarget(&taken).unwrap();
         run(&mut r, &x[..480], 480);
     }
-    assert_eq!(r.tail(), want);
+    assert_eq!(r.tail(TAIL_FLOOR), want);
 }
 
 /// A closure that does nothing is `process`, bit for bit, with the controls moving; one that scales the
@@ -1073,8 +1083,8 @@ fn the_feedback_hook_is_the_loop_it_wraps() {
 fn the_loop_delay_is_stated_in_the_network_and_the_tail() {
     let mut reverb = build::<f32>(&FdnLayout::tuned(RATE, 8), &bands(3.0, 2.0, 1.0));
     let before = (
-        reverb.tail(),
-        reverb.finite_tail_ceiling(),
+        reverb.tail(TAIL_FLOOR),
+        reverb.finite_tail_ceiling(TAIL_FLOOR),
         reverb.network(),
     );
     assert_eq!(reverb.loop_delay(), Samples::ZERO);
@@ -1098,15 +1108,18 @@ fn the_loop_delay_is_stated_in_the_network_and_the_tail() {
         })
         .fold(0.0, |m, t| f64::max(m, t.get()));
     assert_eq!(dc.get(), slowest);
-    let (Tail::Finite(now), Tail::Finite(was)) = (reverb.tail(), before.0) else {
+    let (Tail::Finite(now), Tail::Finite(was)) = (reverb.tail(TAIL_FLOOR), before.0) else {
         panic!("finite")
     };
     assert!(now.get() >= was.get() + delay.get(), "{now:?} {was:?}");
-    let (Tail::Finite(now), Tail::Finite(was)) = (reverb.finite_tail_ceiling(), before.1) else {
+    let (Tail::Finite(now), Tail::Finite(was)) = (reverb.finite_tail_ceiling(TAIL_FLOOR), before.1)
+    else {
         panic!("finite")
     };
     assert!(now.get() >= was.get() + delay.get());
-    assert!(frames_of(reverb.tail()) <= frames_of(reverb.finite_tail_ceiling()));
+    assert!(
+        frames_of(reverb.tail(TAIL_FLOOR)) <= frames_of(reverb.finite_tail_ceiling(TAIL_FLOOR))
+    );
 }
 
 /// The modulation adds its excursion to every trip of the tail: at depth 1 the tail is longer than at
@@ -1127,8 +1140,8 @@ fn the_modulation_lengthens_the_tail_by_its_excursion() {
         };
         let reverb = build::<f32>(&l, &flat);
         let (flat, deep) = (
-            frames_of(reverb.tail_at(&flat)),
-            frames_of(reverb.tail_at(&deep)),
+            frames_of(reverb.tail_at(&flat, TAIL_FLOOR)),
+            frames_of(reverb.tail_at(&deep, TAIL_FLOOR)),
         );
         assert!(deep >= flat + 9, "size {size}: {deep} against {flat}");
     }
@@ -1187,12 +1200,12 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_it() {
     // Thawing: the decays given while frozen are the ones in force afterwards, and the input is heard.
     let mut r = prepare();
     r.retarget(&bands(0.4, 0.3, 0.2)).unwrap();
-    assert_eq!(r.tail(), Tail::Unbounded, "still frozen");
+    assert_eq!(r.tail(TAIL_FLOOR), Tail::Unbounded, "still frozen");
     r.set_frozen(false);
     assert!(!r.is_frozen());
     r.jump_to_target();
     let thawed = build::<f64>(&l, &bands(0.4, 0.3, 0.2));
-    assert_eq!(r.tail(), thawed.tail());
+    assert_eq!(r.tail(TAIL_FLOOR), thawed.tail(TAIL_FLOOR));
     // The decays taken while frozen are in force: the loop's energy falls 60 dB in the 0.4 s asked.
     let silent = run(&mut r, &vec![0.0; 2 * 48_000], 4_800);
     let energy = |from: usize, to: usize| -> f64 {
@@ -1215,17 +1228,20 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_it() {
 fn a_frozen_reverb_has_an_unbounded_tail() {
     let l = tuned(RATE, Matrix::Householder);
     let mut r = build::<f32>(&l, &bands(1.0, 0.8, 0.5));
-    let finite = r.tail();
+    let finite = r.tail(TAIL_FLOOR);
     assert!(matches!(finite, Tail::Finite(_)));
     r.set_frozen(true);
-    assert_eq!(r.tail(), Tail::Unbounded, "while the ramps move");
+    assert_eq!(r.tail(TAIL_FLOOR), Tail::Unbounded, "while the ramps move");
     r.jump_to_target();
-    assert_eq!(r.tail(), Tail::Unbounded);
-    assert_eq!(r.tail_at(&bands(1.0, 0.8, 0.5)), Tail::Unbounded);
+    assert_eq!(r.tail(TAIL_FLOOR), Tail::Unbounded);
+    assert_eq!(
+        r.tail_at(&bands(1.0, 0.8, 0.5), TAIL_FLOOR),
+        Tail::Unbounded
+    );
     assert!(r.network().is_lossless());
     r.set_frozen(false);
     r.jump_to_target();
-    assert_eq!(r.tail(), finite);
+    assert_eq!(r.tail(TAIL_FLOOR), finite);
 }
 
 /// The echo density of a diagonal network scales with the size as the lengths do: its lines return every
@@ -1279,5 +1295,159 @@ fn the_size_leaves_the_reverberation_time() {
         )
         .unwrap();
         assert!((t / 1.5 - 1.0).abs() < 0.05, "size {size}: {t} s");
+    }
+}
+
+/// `x` of `frames` frames of silence.
+fn silence(frames: usize) -> Vec<f32> {
+    vec![0.0; frames]
+}
+
+/// A render as bits, so that a NaN or a signed zero differs from another.
+fn bits(out: &[Vec<f32>]) -> Vec<Vec<u32>> {
+    out.iter()
+        .map(|c| c.iter().map(|y| y.to_bits()).collect())
+        .collect()
+}
+
+/// `advance(n)` leaves the reverb where `n` frames of silent input leave it, bit for bit: the next
+/// block is the same as after the silence, from every place in a chunk, with the controls moving
+/// (the ramps, a size that is still slewing and a modulation that is on), and two advances are one.
+/// A reverb that is not advanced past 4,000 frames renders differently.
+#[test]
+fn advance_is_running_silence_bit_for_bit() {
+    let l = FdnLayout::tuned(RATE, 8);
+    let aim = FdnControls {
+        size: Mix::new(0.95).unwrap(),
+        depth: Mix::new(0.9).unwrap(),
+        diffusion: Mix::new(0.6).unwrap(),
+        rate: Hz::new(2.5),
+        ..controls(0.6, 0.15)
+    };
+    let x: Vec<f32> = noise(6_000, 5).iter().map(|&v| v as f32).collect();
+    for lead in [0, 17, 32, 45] {
+        for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 4_000, 20_001] {
+            let mut ran = build::<f32>(&l, &controls(1.5, 0.3));
+            ran.retarget(&aim).unwrap();
+            run(&mut ran, &silence(lead), 480);
+            let (mut jumped, mut split, mut idle) = (ran.clone(), ran.clone(), ran.clone());
+            run(&mut ran, &silence(n), 480);
+            jumped.advance(Samples::new(n));
+            let part = n / 3;
+            split.advance(Samples::new(part));
+            split.advance(Samples::new(n - part));
+            let want = bits(&run(&mut ran, &x, 480));
+            let what = format!("lead {lead}, {n} frames");
+            assert_eq!(bits(&run(&mut jumped, &x, 480)), want, "{what}");
+            assert_eq!(bits(&run(&mut split, &x, 480)), want, "{what}, in two");
+            if n >= 4_000 {
+                assert_ne!(bits(&run(&mut idle, &x, 480)), want, "{what}: not advanced");
+            }
+        }
+    }
+}
+
+/// `retarget_clamped` takes what `retarget` refuses as the controls the rules name: a decay at or under
+/// zero, `-inf` or NaN is 50 ms, one past the layout's `MaxDecay` or `+inf` is that; a band longer than
+/// the one below is that band's time; a rate that is NaN is 0.05 Hz and one at infinity is clamped
+/// as any other. What `retarget` takes is taken as it does.
+#[test]
+fn retarget_clamped_moves_what_retarget_refuses_into_range() {
+    let l = FdnLayout::tuned(RATE, 8);
+    let top = MaxDecay::DEFAULT.get().get();
+    let say = |c: &FdnControls| {
+        let mut r = build::<f32>(&l, &FdnControls::DEFAULT);
+        r.retarget_clamped(c);
+        format!("{:?} {:?}", r.taken, r.decay)
+    };
+    let valid = |c: &FdnControls| {
+        let mut r = build::<f32>(&l, &FdnControls::DEFAULT);
+        r.retarget(c).unwrap();
+        format!("{:?} {:?}", r.taken, r.decay)
+    };
+    let all = |t: f64| bands(t, t, t);
+    for (asked, taken) in [
+        (all(0.0), all(0.05)),
+        (all(-3.0), all(0.05)),
+        (all(f64::NEG_INFINITY), all(0.05)),
+        (all(f64::NAN), all(0.05)),
+        (all(f64::INFINITY), all(top)),
+        (bands(1.0, 2.0, 0.5), bands(1.0, 1.0, 0.5)),
+        (bands(2.0, 1.0, 3.0), bands(2.0, 1.0, 1.0)),
+        (bands(0.4, 5.0, 7.0), bands(0.4, 0.4, 0.4)),
+        (
+            FdnControls {
+                mid: None,
+                ..bands(1.0, 1.0, 0.5)
+            },
+            bands(1.0, 1.0, 0.5),
+        ),
+        (
+            FdnControls {
+                rate: Hz::new(f64::NAN),
+                ..FdnControls::DEFAULT
+            },
+            FdnControls {
+                rate: Hz::new(0.05),
+                ..FdnControls::DEFAULT
+            },
+        ),
+        (
+            FdnControls {
+                rate: Hz::new(f64::INFINITY),
+                ..FdnControls::DEFAULT
+            },
+            FdnControls {
+                rate: Hz::new(5.0),
+                ..FdnControls::DEFAULT
+            },
+        ),
+        (
+            FdnControls {
+                rate: Hz::new(f64::NEG_INFINITY),
+                ..FdnControls::DEFAULT
+            },
+            FdnControls {
+                rate: Hz::new(0.05),
+                ..FdnControls::DEFAULT
+            },
+        ),
+    ] {
+        let mut checked = build::<f32>(&l, &FdnControls::DEFAULT);
+        assert!(checked.retarget(&asked).is_err(), "{asked:?} is refused");
+        assert_eq!(say(&asked), valid(&taken), "{asked:?}");
+    }
+    assert_eq!(say(&all(1e9)), valid(&all(top)));
+    for c in [
+        FdnControls::DEFAULT,
+        FdnControls::LOSSLESS,
+        bands(3.0, 2.0, 0.1),
+        FdnControls {
+            low: None,
+            ..bands(9.0, 2.0, 0.1)
+        },
+    ] {
+        assert_eq!(say(&c), valid(&c), "{c:?}");
+    }
+}
+
+/// A floor twice as deep takes more trips, under twice the frames (the first echo and the two frames
+/// of a read are not doubled), and `tail_at` and the finite ceiling keep to it: the ceiling is past
+/// every tail at the same floor.
+#[test]
+fn the_tail_follows_the_floor() {
+    let deep = Db::new(-120.0);
+    for matrix in [Matrix::Householder, Matrix::Identity] {
+        let l = tuned(RATE, matrix);
+        let reverb = build::<f32>(&l, &controls(1.5, 0.4));
+        let (shallow, long) = (
+            frames_of(reverb.tail(TAIL_FLOOR)),
+            frames_of(reverb.tail(deep)),
+        );
+        assert!(shallow < long && long < 2 * shallow, "{shallow} {long}");
+        assert_eq!(reverb.tail_at(&controls(1.5, 0.4), deep), reverb.tail(deep));
+        let ceiling = reverb.finite_tail_ceiling(deep);
+        assert!(frames_of(ceiling) >= long);
+        assert!(frames_of(ceiling) > frames_of(reverb.finite_tail_ceiling(TAIL_FLOOR)));
     }
 }

@@ -1,4 +1,5 @@
 use core::num::NonZeroUsize;
+use tutti_dsp_lti::TAIL_FLOOR;
 
 use tutti_dsp_delay_line::echo_train;
 use tutti_dsp_section::Pole;
@@ -48,17 +49,17 @@ fn a_loop_without_absorption_is_lossless_and_never_falls() {
     );
     let n = network(vec![Stage::Fdn(lossless.clone())]);
     assert!(n.is_lossless());
-    assert_eq!(n.tail(), Tail::Unbounded);
+    assert_eq!(n.tail(TAIL_FLOOR), Tail::Unbounded);
     assert_eq!(n.rt60(), [None; 2]);
     // One line that keeps a hair less than all it carries is no longer lossless.
     let mut damped = lossless;
     damped.lines[2].absorption = Absorption::new(PerTripDecay::new(0.999_999).unwrap(), Pole::ZERO);
     let n = network(vec![Stage::Fdn(damped)]);
     assert!(!n.is_lossless());
-    assert!(matches!(n.tail(), Tail::Finite(_)));
+    assert!(matches!(n.tail(TAIL_FLOOR), Tail::Finite(_)));
     // A network with no loop is not lossless, and a network of no stage has no tail.
     assert!(!network(vec![]).is_lossless());
-    assert_eq!(network(vec![]).tail(), Tail::None);
+    assert_eq!(network(vec![]).tail(TAIL_FLOOR), Tail::None);
     assert_eq!(network(vec![]).rt60(), [Some(Seconds::ZERO); 2]);
 }
 
@@ -93,7 +94,7 @@ fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
     };
     let taps = Stage::Taps(vec![tap(10.0), tap(250.25), tap(3.0)]);
     assert_eq!(
-        network(vec![taps.clone()]).tail(),
+        network(vec![taps.clone()]).tail(TAIL_FLOOR),
         Tail::Finite(Samples::new(252))
     );
     let g = AllPassCoefficient::new(0.5).unwrap();
@@ -110,9 +111,12 @@ fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
     // A coefficient of one half falls 60 dB in 10 trips: the first echo and ten more.
     let train = |d: usize| Samples::new(11 * (d + 2));
     let want = train(556) + train(441);
-    assert_eq!(network(vec![chain.clone()]).tail(), Tail::Finite(want));
+    assert_eq!(
+        network(vec![chain.clone()]).tail(TAIL_FLOOR),
+        Tail::Finite(want)
+    );
     let combs = Stage::Fdn(fdn(Matrix::Identity, 2.0, 2.0));
-    let Tail::Finite(ring) = network(vec![combs.clone()]).tail() else {
+    let Tail::Finite(ring) = network(vec![combs.clone()]).tail(TAIL_FLOOR) else {
         panic!("finite")
     };
     // The slowest comb is the longest line (the same decay time on every line falls fewest trips there).
@@ -127,7 +131,7 @@ fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
     .get();
     let trips = (-60.0f64 / (20.0 * g.log10())).ceil() as usize;
     assert_eq!(ring, Samples::new((1 + trips) * (1_801 + 2)));
-    let all = network(vec![taps, chain, combs]).tail();
+    let all = network(vec![taps, chain, combs]).tail(TAIL_FLOOR);
     assert_eq!(all, Tail::Finite(Samples::new(252) + want + ring));
 }
 
@@ -151,14 +155,14 @@ fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
         Fdn::new(vec![line], Matrix::Identity).with_loop_delay(Samples::new(delay))
     };
     let train = |trip: usize| Tail::Finite(echo_train(trip, 0.5));
-    assert_eq!(comb(line, 0).tail(), train(1_000));
-    assert_eq!(comb(line, 200).tail(), train(1_200));
+    assert_eq!(comb(line, 0).tail(TAIL_FLOOR), train(1_000));
+    assert_eq!(comb(line, 200).tail(TAIL_FLOOR), train(1_200));
     assert_eq!(
-        comb(line.with_excursion(Samples::new(30)), 0).tail(),
+        comb(line.with_excursion(Samples::new(30)), 0).tail(TAIL_FLOOR),
         train(1_030)
     );
     assert_eq!(
-        comb(line.with_excursion(Samples::new(30)), 200).tail(),
+        comb(line.with_excursion(Samples::new(30)), 200).tail(TAIL_FLOOR),
         train(1_230)
     );
     // The decay time is that of the longer trip, at any frequency.
@@ -170,7 +174,9 @@ fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
     let mixed = |delay: usize| {
         Fdn::new(vec![line; 4], Matrix::Hadamard).with_loop_delay(Samples::new(delay))
     };
-    let (Tail::Finite(a), Tail::Finite(b)) = (mixed(0).tail(), mixed(300).tail()) else {
+    let (Tail::Finite(a), Tail::Finite(b)) =
+        (mixed(0).tail(TAIL_FLOOR), mixed(300).tail(TAIL_FLOOR))
+    else {
         panic!("finite")
     };
     assert!(b.get() >= a.get() + 300);
@@ -179,7 +185,7 @@ fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
         Matrix::Identity,
     );
     assert_eq!(
-        lossless.with_loop_delay(Samples::new(500)).tail(),
+        lossless.with_loop_delay(Samples::new(500)).tail(TAIL_FLOOR),
         Tail::Unbounded
     );
 }

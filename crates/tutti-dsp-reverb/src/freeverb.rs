@@ -2,11 +2,11 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, CombFilter, CombForm, echo_train};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, CombFilter, CombForm, echo_train_to};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{OnePole, Pole};
 use tutti_units::{
-    AllPassCoefficient, Bipolar, Feedback, Gain, Latency, Mix, Normalized, PerTripDecay, Real,
+    AllPassCoefficient, Bipolar, Db, Feedback, Gain, Latency, Mix, Normalized, PerTripDecay, Real,
     SampleRate, Samples, Tail,
 };
 
@@ -212,13 +212,14 @@ impl<F: Float> Freeverb<F> {
     /// # Examples
     ///
     /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_dsp_reverb::Freeverb;
     /// use tutti_units::{SampleRate, Tail};
     ///
     /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
     /// reverb.set_frozen(true);
     /// assert!(reverb.is_frozen());
-    /// assert_eq!(reverb.tail(), Tail::Unbounded);
+    /// assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
     /// ```
     pub fn set_frozen(&mut self, frozen: bool) {
         self.frozen = frozen;
@@ -284,9 +285,10 @@ impl<F: Float> Freeverb<F> {
         Latency::ZERO
     }
 
-    /// Returns how long it rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down. The result may be longer than the true ring-out
-    /// but never shorter. A frozen reverb never stops: [`Tail::Unbounded`].
+    /// Returns how long it rings after its input stops, until it is `floor` down:
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual floor, and a floor twice as deep takes
+    /// twice the trips. The result may be longer than the true ring-out but never shorter. A frozen
+    /// reverb never stops: [`Tail::Unbounded`].
     ///
     /// It is [`tail_at`](Self::tail_at) of the room and the damping it was last given or those it is
     /// leaving, whichever are larger: the longest comb's echo train and the all-passes' echo trains in
@@ -298,6 +300,7 @@ impl<F: Float> Freeverb<F> {
     /// A larger room rings longer:
     ///
     /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_dsp_reverb::{Freeverb, FreeverbControls};
     /// use tutti_units::{Mix, SampleRate};
     ///
@@ -305,38 +308,39 @@ impl<F: Float> Freeverb<F> {
     /// let mut large = Freeverb::<f32>::new(SampleRate::HZ_44100);
     /// large.retarget(&FreeverbControls { room: Mix::new(0.95).unwrap(), damp: Mix::new(0.2).unwrap() });
     /// large.jump_to_target();
-    /// assert!(large.tail().samples().unwrap() > small.tail().samples().unwrap());
+    /// assert!(large.tail(TAIL_FLOOR).samples().unwrap() > small.tail(TAIL_FLOOR).samples().unwrap());
     /// ```
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         if self.frozen {
             return Tail::Unbounded;
         }
         let room = self.feedback.target().max(self.feedback.now());
         let damp = self.damp.target().max(self.damp.now());
-        self.ring(room.into(), damp.into())
+        self.ring(room.into(), damp.into(), floor)
     }
 
-    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
-    /// `controls` and the ramps had reached steady state, without changing the reverb. It does not fall as the
-    /// room or the damping rises. While the ramps move, [`tail`](Self::tail) is the longer of
+    /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
+    /// with `controls` and the ramps had reached steady state, without changing the reverb. It does
+    /// not fall as the room or the damping rises. While the ramps move, [`tail`](Self::tail) is the longer of
     /// `tail_at` of the controls they leave and of those they go to.
     ///
     /// # Examples
     ///
     /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_dsp_reverb::{Freeverb, FreeverbControls};
     /// use tutti_units::{Mix, SampleRate};
     ///
     /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
     /// let big = FreeverbControls { room: Mix::new(0.9).unwrap(), damp: Mix::new(0.2).unwrap() };
-    /// let asked = reverb.tail_at(&big);
+    /// let asked = reverb.tail_at(&big, TAIL_FLOOR);
     /// reverb.retarget(&big);
     /// reverb.jump_to_target();
-    /// assert_eq!(reverb.tail(), asked);
+    /// assert_eq!(reverb.tail(TAIL_FLOOR), asked);
     /// ```
     #[must_use]
-    pub fn tail_at(&self, controls: &FreeverbControls) -> Tail {
+    pub fn tail_at(&self, controls: &FreeverbControls, floor: Db) -> Tail {
         if self.frozen {
             return Tail::Unbounded;
         }
@@ -344,17 +348,18 @@ impl<F: Float> Freeverb<F> {
         self.ring(
             through(controls.feedback().get()),
             through(controls.damping().get()),
+            floor,
         )
     }
 
-    /// Returns the longest [`tail`](Self::tail) any controls make: the room at its largest. Use it to
-    /// report a worst case before the controls are known.
+    /// Returns the longest [`tail`](Self::tail) to `floor` any controls make: the room at its
+    /// largest. Use it to report a worst case before the controls are known.
     #[must_use]
-    pub fn tail_ceiling(&self) -> Tail {
-        self.ring(0.28 + 0.7, 0.4)
+    pub fn tail_ceiling(&self, floor: Db) -> Tail {
+        self.ring(0.28 + 0.7, 0.4, floor)
     }
 
-    fn ring(&self, loop_gain: f64, damping: f64) -> Tail {
+    fn ring(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
         let group_delay = <f64 as Real>::ceil(damping / (1.0 - damping)) as usize;
         let longest = self.combs[1]
             .iter()
@@ -363,8 +368,9 @@ impl<F: Float> Freeverb<F> {
             .unwrap_or(1);
         let chain = self.all_passes[1]
             .iter()
-            .map(|a| echo_train(a.delay().get(), ALLPASS_GAIN));
-        Tail::Finite(chain.fold(echo_train(longest, loop_gain), |sum, t| sum + t))
+            .map(|a| echo_train_to(a.delay().get() as f64, 2, ALLPASS_GAIN, floor));
+        let comb = echo_train_to(longest as f64, 2, loop_gain, floor);
+        Tail::Finite(chain.fold(comb, |sum, t| sum + t))
     }
 
     /// The reverb as a [`Network`], at the controls it was last given (not the frozen loop, whose gain

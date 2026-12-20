@@ -30,15 +30,21 @@
 //! each call, the output is the same however the input is split into blocks. A value that can never be
 //! valid (NaN, a decay of zero) returns an error and changes nothing; a value outside the allowed
 //! range is moved to the nearest allowed value. `retarget` sets the target of a control, and
-//! `jump_to_target` skips the ramp so that the reverb starts at its settings.
+//! `jump_to_target` skips the ramp so that the reverb starts at its settings. `retarget_clamped`
+//! takes any controls: what `retarget` refuses is moved into range by rules each doc states (a decay
+//! at or under zero is the shortest, a band longer than the one below it is that band's time). A reverb
+//! with a modulation or ramps that run by themselves has `advance(frames)`, which moves them on as
+//! `frames` frames of silence would, bit for bit, for a caller that skips a silent stretch.
 //!
 //! **Tail.** [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its
-//! input has gone silent. Each reverb's `tail` may be longer than the true ring-out but never
-//! shorter. `tail_at(&controls)` returns the tail the reverb would have at those controls without
+//! input has gone silent, until it is a `floor` below the input's peak
+//! ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), 60 dB, is the usual one; a floor twice as deep takes
+//! twice the trips). Each reverb's `tail(floor)` may be longer than the true ring-out but never
+//! shorter. `tail_at(&controls, floor)` returns the tail the reverb would have at those controls without
 //! changing it; it never gets shorter when a decay is made longer, so the largest value of a control
-//! that you might later use gives the longest tail. `tail_ceiling` is the longest tail any controls
+//! that you might later use gives the longest tail. `tail_ceiling(floor)` is the longest tail any controls
 //! make. A lossless loop is [`Tail::Unbounded`], so an [`FdnReverb`], which takes decays of `None` (no limit),
-//! has [`Tail::Unbounded`] for a ceiling and [`finite_tail_ceiling`](FdnReverb::finite_tail_ceiling)
+//! has [`Tail::Unbounded`] for a ceiling and [`finite_tail_ceiling(floor)`](FdnReverb::finite_tail_ceiling)
 //! for the decays it holds to [`MaxDecay`].
 //!
 //! **What is not in the reverbs.** A pre-delay, a stereo width control and a wet/dry level are not
@@ -65,6 +71,7 @@
 //!
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+//! use tutti_dsp_lti::TAIL_FLOOR;
 //! use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
 //! use tutti_units::{SampleRate, Seconds};
 //!
@@ -93,7 +100,7 @@
 //! // The network says the decay asked for, and the tail covers the ring-out.
 //! let [dc, nyquist] = reverb.network().rt60().map(Option::unwrap);
 //! assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
-//! assert!(reverb.tail().samples().is_some());
+//! assert!(reverb.tail(TAIL_FLOOR).samples().is_some());
 //! ```
 //!
 //! [`Tail::Unbounded`]: tutti_units::Tail::Unbounded

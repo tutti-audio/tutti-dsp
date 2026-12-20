@@ -9,6 +9,7 @@ Artificial reverberation: Freeverb, a feedback delay network, a plate, a spring,
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_reverb::{FdnControls, FdnLayout, FdnReverb};
 use tutti_units::{SampleRate, Seconds};
 
@@ -38,7 +39,7 @@ reverb.process(&mut block).unwrap();
 // The network says the decay asked for, and the tail it declares covers the ring-out.
 let [dc, nyquist] = reverb.network().rt60().map(Option::unwrap);
 assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
-assert!(reverb.tail().samples().is_some());
+assert!(reverb.tail(TAIL_FLOOR).samples().is_some());
 ```
 
 The crate is `no_std` (with `alloc` for the lines), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line` (the lines and all-passes), `tutti-dsp-section` (the damping one-pole), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-lti` (the tail floor), `rand_xoshiro` and `rand_core` (the velvet-noise sequences) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
