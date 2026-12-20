@@ -420,3 +420,56 @@ fn a_lookahead_keeps_the_range_checked_shape() {
         ],
     });
 }
+
+/// `retarget_clamped` takes controls `retarget` accepts exactly as it does, and a threshold, ceiling or
+/// release `retarget` refuses at the nearest edge of its range, with nothing refused.
+#[test]
+fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside() {
+    let design = |apply: &dyn Fn(&mut Limiter<f64>)| {
+        let mut l = Limiter::<f64>::new(ChannelCount::MONO, RATE, Lookahead::DEFAULT);
+        apply(&mut l);
+        l.design
+    };
+    for inside in [
+        controls(-6.0, -0.3, 0.1),
+        controls(-400.0, 400.0, 0.001),
+        controls(400.0, -400.0, 1.0e6),
+    ] {
+        assert_eq!(
+            design(&|l| l.retarget(&inside).unwrap()),
+            design(&|l| l.retarget_clamped(&inside)),
+        );
+    }
+    let nan = f64::NAN;
+    for (asked, edge) in [
+        (controls(401.0, -1.0, 0.1), controls(400.0, -1.0, 0.1)),
+        (controls(-1.0e9, -1.0, 0.1), controls(-400.0, -1.0, 0.1)),
+        (
+            controls(f64::INFINITY, -1.0, 0.1),
+            controls(400.0, -1.0, 0.1),
+        ),
+        (controls(nan, nan, 0.1), controls(0.0, 0.0, 0.1)),
+        (
+            controls(-6.0, f64::INFINITY, 0.1),
+            controls(-6.0, f64::MAX, 0.1),
+        ),
+        (
+            controls(-6.0, f64::NEG_INFINITY, 0.1),
+            controls(-6.0, f64::MIN, 0.1),
+        ),
+        (controls(-6.0, -1.0, 0.0), controls(-6.0, -1.0, 0.001)),
+        (controls(-6.0, -1.0, nan), controls(-6.0, -1.0, 0.001)),
+        (
+            controls(-6.0, -1.0, f64::INFINITY),
+            controls(-6.0, -1.0, f64::MAX),
+        ),
+    ] {
+        let mut probe = Limiter::<f64>::new(ChannelCount::MONO, RATE, Lookahead::DEFAULT);
+        assert!(probe.retarget(&asked).is_err(), "{asked:?}");
+        assert_eq!(
+            design(&|l| l.retarget_clamped(&asked)),
+            design(&|l| l.retarget(&edge).unwrap()),
+            "{asked:?}"
+        );
+    }
+}

@@ -277,9 +277,7 @@ impl<F: Float> Limiter<F> {
             window: SlidingMinimum::new(window),
             detector,
         };
-        // The default controls are inside every range `retarget` checks, so it cannot refuse them.
-        let default = limiter.retarget(&LimiterControls::DEFAULT);
-        debug_assert!(default.is_ok());
+        limiter.retarget_clamped(&LimiterControls::DEFAULT);
         limiter
     }
 
@@ -325,9 +323,12 @@ impl<F: Float> Limiter<F> {
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold, ceiling or release that is not finite and
-    /// [`ControlsError::OutOfRange`] for a release under [`MIN_RELEASE`](LimiterControls::MIN_RELEASE).
-    /// Nothing changes when a control is refused.
+    /// [`ControlsError::NotFinite`] for a threshold, ceiling or release that is not finite,
+    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)) and for a release under
+    /// [`MIN_RELEASE`](LimiterControls::MIN_RELEASE). Nothing changes when a control is refused.
+    /// [`retarget_clamped`](Self::retarget_clamped) moves the controls into their ranges instead
+    /// of refusing them.
     pub fn retarget(&mut self, controls: &LimiterControls) -> Result<(), ControlsError> {
         let curve = LimiterCurve::new(controls.threshold, controls.ceiling)?;
         within(
@@ -337,13 +338,48 @@ impl<F: Float> Limiter<F> {
             f64::MAX,
             "at least 1 ms",
         )?;
+        self.adopt(
+            curve,
+            controls.threshold,
+            controls.ceiling,
+            controls.release,
+        );
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with the threshold moved into 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a ceiling that is not finite to the largest or
+    /// smallest finite level and the release to [`MIN_RELEASE`](LimiterControls::MIN_RELEASE) or
+    /// more (an infinite release reads as the longest finite one), so no controls are refused. A
+    /// threshold or ceiling that is NaN reads as 0 dB and a release that is NaN as the shortest.
+    /// Controls that [`retarget`](Self::retarget) accepts take effect as they do there. Allocates
+    /// nothing.
+    pub fn retarget_clamped(&mut self, controls: &LimiterControls) {
+        let (threshold, ceiling) =
+            LimiterCurve::clamped_levels(controls.threshold, controls.ceiling);
+        let release = controls.release.get();
+        let release = if release >= LimiterControls::MIN_RELEASE.get() {
+            release.min(f64::MAX)
+        } else {
+            LimiterControls::MIN_RELEASE.get()
+        };
+        self.adopt(
+            LimiterCurve::clamped(threshold, ceiling),
+            threshold,
+            ceiling,
+            Seconds::new(release),
+        );
+    }
+
+    /// Takes the controls whose curve is `curve`, whose threshold and ceiling are in range, and
+    /// whose release is at least [`MIN_RELEASE`](LimiterControls::MIN_RELEASE).
+    fn adopt(&mut self, curve: LimiterCurve, threshold: Db, ceiling: Db, release: Seconds) {
         self.design = Design {
             curve: curve.in_float(),
-            threshold: F::from_unit(controls.threshold),
-            ceiling: F::from_unit(controls.ceiling),
-            release: OnePole::from_time_constant(Some(controls.release), self.rate),
+            threshold: F::from_unit(threshold),
+            ceiling: F::from_unit(ceiling),
+            release: OnePole::from_time_constant(Some(release), self.rate),
         };
-        Ok(())
     }
 
     /// The target gain for a `peak` with the controls as set or as driven at frame `i`.

@@ -666,15 +666,18 @@ impl LimiterCurve {
     /// ```
     #[must_use]
     pub fn clamped(threshold: Db, ceiling: Db) -> Self {
+        let (threshold, ceiling) = Self::clamped_levels(threshold, ceiling);
+        Self::from_db(threshold.get(), ceiling.get())
+    }
+
+    /// The `threshold` and `ceiling` [`clamped`](Self::clamped) builds its curve from.
+    pub(crate) fn clamped_levels(threshold: Db, ceiling: Db) -> (Db, Db) {
         let ceiling = if ceiling.get().is_nan() {
-            0.0
+            Db::UNITY
         } else {
-            ceiling.get().clamp(f64::MIN, f64::MAX)
+            Db::new(ceiling.get().clamp(f64::MIN, f64::MAX))
         };
-        Self::from_db(
-            clamp_db(threshold, -MAX_THRESHOLD, MAX_THRESHOLD).get(),
-            ceiling,
-        )
+        (clamp_db(threshold, -MAX_THRESHOLD, MAX_THRESHOLD), ceiling)
     }
 
     /// The curve of a finite `threshold` within 400 dB either way and a finite `ceiling`.
