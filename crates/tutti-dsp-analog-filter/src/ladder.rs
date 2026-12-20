@@ -22,7 +22,7 @@ use crate::{LadderCoefficients, LadderControls};
 /// the recursion) is reset after that block: the block that wrote it is passed on, and the next one
 /// starts from the zero state. A polyphonic synthesizer that runs a ladder per voice calls
 /// [`LadderCoefficients::tick`] and does the same with
-/// [`Section::is_finite`](tutti_dsp_section::Section::is_finite).
+/// [`Section::is_finite`].
 ///
 /// Everything is allocated in [`new`](Self::new); [`process`](Self::process),
 /// [`retarget`](Self::retarget), [`reset`](Self::reset) and [`tail`](Self::tail) allocate nothing.
