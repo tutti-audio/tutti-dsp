@@ -156,3 +156,51 @@ fn the_tilt_tail_covers_the_impulse_response() {
 fn the_getter_returns_the_constructors_argument() {
     assert_eq!(Tilt::new(Db::new(-4.5)).gain(), Db::new(-4.5));
 }
+
+/// Inside the ranges the clamped tilt is the fallible one, bit for bit, over rates, the centre band
+/// and gains to the largest; outside them it is the tilt at the nearest bound, never a section
+/// swapped for the identity, and it is stable.
+#[test]
+fn a_clamped_tilt_is_the_tilt_inside_the_ranges_and_at_the_bound_outside_them() {
+    for rate in [4_000.0, 48_000.0, 768_000.0] {
+        let rate = SampleRate::new(rate).unwrap();
+        let band = tutti_dsp_section::cutoff_range(rate);
+        let (low, high) = (band.start().get(), band.end().get());
+        let centres: Vec<Hz> = (0..=8)
+            .map(|i| Hz::new(low * (high / low).powf(f64::from(i) / 8.0)))
+            .collect();
+        for &centre in &centres {
+            for g in [-200.0, -60.0, -6.0, 0.0, 1e-3, 6.0, 60.0, 200.0] {
+                let exact = Tilt::new(Db::new(g)).design(centre, rate).unwrap();
+                let clamped = Tilt::new(Db::new(g)).design_clamped(centre, rate);
+                assert_eq!(clamped, exact);
+                assert!(clamped.is_stable());
+                // A swapped-in identity is flat; the tilt is `-g / 2` dB at DC.
+                assert!((gain_db(&clamped, 0.0) + g / 2.0).abs() < 1e-6 * g.abs().max(1.0));
+            }
+            for (asked, edge) in [
+                (1e9, 200.0),
+                (f64::INFINITY, 200.0),
+                (-1e9, -200.0),
+                (f64::NAN, 0.0),
+            ] {
+                assert_eq!(
+                    Tilt::new(Db::new(asked)).design_clamped(centre, rate),
+                    Tilt::new(Db::new(edge)).design(centre, rate).unwrap()
+                );
+            }
+        }
+        for (asked, edge) in [
+            (0.0, *band.start()),
+            (-4.0, *band.start()),
+            (f64::NAN, *band.start()),
+            (1e12, *band.end()),
+        ] {
+            let tilt = Tilt::new(Db::new(6.0));
+            assert_eq!(
+                tilt.design_clamped(Hz::new(asked), rate),
+                tilt.design(edge, rate).unwrap()
+            );
+        }
+    }
+}

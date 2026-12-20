@@ -1,9 +1,8 @@
-use tutti_dsp_section::{DesignError, SecondOrder};
+use tutti_dsp_section::{DesignError, MAX_Q, MIN_Q, SecondOrder, clamp_cutoff, prewarp};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Unit};
 
 use crate::Sos;
 use crate::stage::Stage;
-use tutti_dsp_section::prewarp;
 
 /// A peaking (bell) equalizer whose gain at DC, at the centre and at Nyquist matches the analog
 /// bell it models, so a centre near Nyquist keeps its shape.
@@ -134,27 +133,89 @@ impl MatchedBell {
     /// [`BellError::Narrow`] for a centre so low for the quality factor and the gain that the poles
     /// decay by less than [`MIN_DECAY`](Self::MIN_DECAY) per frame, and [`DesignError::Unstable`]
     /// if the arguments design a section that is not stable.
+    /// [`design_clamped`](Self::design_clamped) lowers the gain until the decay is enough instead of
+    /// refusing the bell.
     pub fn design(&self, centre: Hz, rate: SampleRate) -> Result<Sos, BellError> {
         prewarp(centre, rate)?;
         let magnitude = self.gain.get().abs();
-        let amplitude = Db::new(magnitude / 2.0).to_amplitude().get();
-        let decay = centre.to_radians_per_frame(rate).get() / (2.0 * amplitude * self.q.get());
+        let decay = Self::decay(centre, self.q, magnitude, rate);
         if decay < Self::MIN_DECAY {
             return Err(BellError::Narrow {
                 decay,
                 min: Self::MIN_DECAY,
             });
         }
-        let boost = matched(centre, self.q, Db::new(magnitude), rate);
-        let direct = if self.gain.get() < 0.0 {
-            inverse(boost)
+        Ok(Self::sos(
+            Self::stage(centre, self.q, self.gain.get(), rate).ok_or(DesignError::Unstable)?,
+            rate,
+        ))
+    }
+
+    /// As [`design`](Self::design) with the centre moved into
+    /// [`cutoff_range`](tutti_dsp_section::cutoff_range) (a NaN gives the lower edge), the quality
+    /// factor into [`MIN_Q`] up to [`MAX_Q`] and the gain toward 0 dB until the poles decay by at
+    /// least [`MIN_DECAY`](Self::MIN_DECAY) per frame, so no bell is refused. The decay is `w0 / (2 A
+    /// Q)`, so a centre too low for the quality factor leaves room for a gain of at most `40
+    /// log10(w0 / (2 Q MIN_DECAY))` dB either way; the bell has that gain, and is the identity
+    /// where that is not above 0 dB. Inside the ranges, and where the gain needs no move, it is the
+    /// bell `design` returns, bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{BellGain, MatchedBell};
+    /// use tutti_units::{Hz, Q, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// // 100 Hz at a Q of 100 and 100 dB is too narrow for the matched design; the clamped one
+    /// // lowers the gain to what the decay allows.
+    /// let bell = MatchedBell::new(Q::new(100.0).unwrap(), BellGain::new(100.0).unwrap());
+    /// assert!(bell.design(Hz::new(100.0), rate).is_err());
+    /// assert_eq!(bell.design_clamped(Hz::new(100.0), rate).len(), 1);
+    /// ```
+    #[must_use]
+    pub fn design_clamped(&self, centre: Hz, rate: SampleRate) -> Sos {
+        let centre = clamp_cutoff(centre, rate);
+        let q = Q::clamped(self.q.get().clamp(MIN_Q.get(), MAX_Q.get()));
+        let gain = self.gain.get();
+        let decay = Self::decay(centre, q, gain.abs(), rate);
+        // The most gain, in decibels, the decay leaves room for: the amplitude `A` at which
+        // `decay` is `MIN_DECAY`.
+        let room = 40.0
+            * <f64 as Real>::log10(
+                centre.to_radians_per_frame(rate).get() / (2.0 * q.get() * Self::MIN_DECAY),
+            );
+        let gain = if decay >= Self::MIN_DECAY {
+            gain
         } else {
-            boost
+            gain.signum() * <f64 as Real>::max(room, 0.0)
         };
-        let stage = Stage::of_direct(direct).ok_or(DesignError::Unstable)?;
+        let stage = if gain == 0.0 && decay < Self::MIN_DECAY {
+            Some(Stage::IDENTITY)
+        } else {
+            Self::stage(centre, q, gain, rate)
+        };
+        Self::sos(stage.unwrap_or(Stage::IDENTITY), rate)
+    }
+
+    /// The poles' decay per frame of a bell of `magnitude` dB: `w0 / (2 A Q)`.
+    fn decay(centre: Hz, q: Q, magnitude: f64, rate: SampleRate) -> f64 {
+        let amplitude = Db::new(magnitude / 2.0).to_amplitude().get();
+        centre.to_radians_per_frame(rate).get() / (2.0 * amplitude * q.get())
+    }
+
+    /// The stage of the bell of `gain` dB, `None` if it is not finite and stable.
+    fn stage(centre: Hz, q: Q, gain: f64, rate: SampleRate) -> Option<Stage> {
+        let boost = matched(centre, q, Db::new(gain.abs()), rate);
+        let direct = if gain < 0.0 { inverse(boost) } else { boost };
+        Stage::of_direct(direct)
+    }
+
+    /// The cascade of the one `stage`.
+    fn sos(stage: Stage, rate: SampleRate) -> Sos {
         let mut sos = Sos::new(rate);
         sos.push(stage);
-        Ok(sos)
+        sos
     }
 }
 

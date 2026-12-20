@@ -1,11 +1,10 @@
 use core::f64::consts::LN_2;
 
-use tutti_dsp_section::{DesignError, SecondOrder};
+use tutti_dsp_section::{DesignError, SecondOrder, clamp_cutoff, clamp_gain, prewarp};
 use tutti_units::{Db, Hz, Q, Real, SampleRate};
 
 use crate::Sos;
 use crate::stage::Stage;
-use tutti_dsp_section::prewarp;
 
 /// The ISO 266 preferred third-octave centres, 20 Hz to 20 kHz.
 const THIRD_OCTAVE: [Hz; 31] = [
@@ -142,6 +141,45 @@ impl GraphicBands {
             sos.push(stage);
         }
         Ok(sos)
+    }
+
+    /// As [`design`](Self::design) with every gain moved into
+    /// [`MAX_GAIN`](tutti_dsp_section::MAX_GAIN) either way (a NaN is 0 dB) and every centre below
+    /// Nyquist into [`cutoff_range`](tutti_dsp_section::cutoff_range), so no bank is refused. A
+    /// band without a gain in `gains` (a slice shorter than [`count`](Self::count)) is at 0 dB, and a
+    /// gain past the last band is not read. Inside the ranges it is the cascade `design` returns,
+    /// bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::GraphicBands;
+    /// use tutti_units::{Db, SampleRate};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// // Nine gains for ten bands: the tenth is flat.
+    /// let bank = GraphicBands::Octave.design_clamped(&[Db::new(6.0); 9], rate);
+    /// assert_eq!(bank.len(), 10);
+    /// assert!(GraphicBands::Octave.design(&[Db::new(6.0); 9], rate).is_err());
+    /// ```
+    #[must_use]
+    pub fn design_clamped(self, gains: &[Db], rate: SampleRate) -> Sos {
+        let q = self.q();
+        let mut sos = Sos::new(rate);
+        for (i, &centre) in self.centres().iter().enumerate() {
+            let gain = clamp_gain(gains.get(i).copied().unwrap_or(Db::new(0.0)));
+            // A centre at or above Nyquist is the identity, as in `design`; one in `0.499` of the
+            // rate up to Nyquist is designed at the band's top edge.
+            let stage = if prewarp(centre, rate).is_ok() {
+                SecondOrder::<f64>::peaking(clamp_cutoff(centre, rate), q, gain, rate)
+                    .ok()
+                    .and_then(Stage::of_direct)
+            } else {
+                None
+            };
+            sos.push(stage.unwrap_or(Stage::IDENTITY));
+        }
+        sos
     }
 }
 

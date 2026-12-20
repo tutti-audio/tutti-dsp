@@ -145,3 +145,53 @@ fn the_design_takes_a_gain_for_every_band_and_no_more() {
         );
     }
 }
+
+/// Inside the ranges the clamped bank is the fallible one, bit for bit, at both spacings and over
+/// rates (bands at or above Nyquist are the identity in both); gains past the largest are the
+/// largest, a missing gain is 0 dB and an extra gain is not read.
+#[test]
+fn a_clamped_bank_is_the_bank_inside_the_ranges_and_at_the_bound_outside_them() {
+    for rate in [8_000.0, 32_000.0, 44_100.0, 48_000.0, 192_000.0, 768_000.0] {
+        let rate = SampleRate::new(rate).unwrap();
+        for bands in [GraphicBands::Octave, GraphicBands::ThirdOctave] {
+            for g in [-200.0, -24.0, 0.0, 6.0, 200.0] {
+                let gains = vec![Db::new(g); bands.count()];
+                let exact = bands.design(&gains, rate).unwrap();
+                let clamped = bands.design_clamped(&gains, rate);
+                assert_eq!(clamped, exact);
+                assert_eq!(clamped.len(), bands.count());
+                assert!(clamped.is_stable());
+                // The bank's gain at a band below Nyquist is not that of the identity.
+                if g.abs() > 1.0 && bands.centres()[3].get() < rate.get() / 2.0 {
+                    assert!(
+                        magnitude(&clamped, bands.centres()[3].get()) != 1.0,
+                        "{bands:?} {g} dB at {rate:?}"
+                    );
+                }
+            }
+            let mut wild = vec![Db::new(1e9); bands.count()];
+            wild[0] = Db::new(f64::NAN);
+            wild[1] = Db::new(-1e9);
+            let mut edge = vec![Db::new(200.0); bands.count()];
+            edge[0] = Db::new(0.0);
+            edge[1] = Db::new(-200.0);
+            assert_eq!(
+                bands.design_clamped(&wild, rate),
+                bands.design(&edge, rate).unwrap()
+            );
+            let short = vec![Db::new(6.0); bands.count() - 1];
+            let mut full = short.clone();
+            full.push(Db::UNITY);
+            assert_eq!(
+                bands.design_clamped(&short, rate),
+                bands.design(&full, rate).unwrap()
+            );
+            let mut long = full.clone();
+            long.extend([Db::new(9.0); 4]);
+            assert_eq!(
+                bands.design_clamped(&long, rate),
+                bands.design(&full, rate).unwrap()
+            );
+        }
+    }
+}

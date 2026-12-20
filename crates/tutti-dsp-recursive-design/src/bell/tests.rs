@@ -409,3 +409,88 @@ fn the_narrowest_boost_has_a_tail_as_long_as_its_ring() {
     );
     assert!(h[declared.get()..].iter().all(|v| v.abs() < 1e-3 * peak));
 }
+
+const SWEEP_RATES: [f64; 5] = [4_000.0, 22_050.0, 48_000.0, 192_000.0, 768_000.0];
+const SWEEP_QS: [f64; 7] = [0.001, 0.01, 0.5, 4.0, 100.0, 1_000.0, 1e6];
+const SWEEP_GAINS: [f64; 9] = [-120.0, -60.0, -12.0, -1e-3, 0.0, 1e-3, 12.0, 60.0, 120.0];
+
+/// The centres a sweep takes at `rate`: the band's edges and eight points inside it.
+fn sweep_centres(rate: SampleRate) -> Vec<Hz> {
+    let band = tutti_dsp_section::cutoff_range(rate);
+    let (low, high) = (band.start().get(), band.end().get());
+    let mut out = vec![*band.start(), *band.end()];
+    out.extend((1..8).map(|i| Hz::new(low * (high / low).powf(f64::from(i) / 8.0))));
+    out
+}
+
+/// Where the fallible design takes the bell the clamped design is the same cascade, bit for bit;
+/// where it refuses the bell as too narrow the clamped one is one stable section whose gain at the
+/// centre is the gain the decay leaves room for (0 dB where there is none), a cut staying a cut;
+/// and it is never a stage swapped for the identity.
+#[test]
+fn a_clamped_bell_is_the_bell_or_the_widest_one_the_decay_allows() {
+    let (mut taken, mut narrowed) = (0, 0);
+    for rate in SWEEP_RATES {
+        let rate = SampleRate::new(rate).unwrap();
+        for centre in sweep_centres(rate) {
+            for qv in SWEEP_QS {
+                for g in SWEEP_GAINS {
+                    let bell = MatchedBell::new(q(qv), gain(g));
+                    let clamped = bell.design_clamped(centre, rate);
+                    assert_eq!(clamped.len(), 1);
+                    assert!(clamped.is_stable(), "{centre:?} Q {qv} {g} dB at {rate:?}");
+                    let in_range = (tutti_dsp_section::MIN_Q.get()
+                        ..=tutti_dsp_section::MAX_Q.get())
+                        .contains(&qv);
+                    match bell.design(centre, rate) {
+                        Ok(exact) if in_range => {
+                            taken += 1;
+                            assert_eq!(clamped, exact);
+                        }
+                        Err(BellError::Narrow { .. }) if in_range => {
+                            narrowed += 1;
+                            let w0 = centre.to_radians_per_frame(rate).get();
+                            let room = (40.0 * (w0 / (2.0 * qv * MatchedBell::MIN_DECAY)).log10())
+                                .max(0.0);
+                            let want = g.signum() * room.min(g.abs());
+                            let at = gain_db(&clamped, centre.get());
+                            assert!(
+                                (at - want).abs() < 0.05,
+                                "{centre:?} Q {qv} {g} dB at {rate:?}: {at} against {want}"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    assert!(taken > 500 && narrowed > 100, "{taken} {narrowed}");
+}
+
+/// A quality factor outside `MIN_Q..=MAX_Q` is the one at the nearest bound, and a centre outside
+/// the band the one at its nearest edge.
+#[test]
+fn a_clamped_bell_outside_the_ranges_is_the_bell_at_the_nearest_bound() {
+    let rate = SampleRate::HZ_48000;
+    let band = tutti_dsp_section::cutoff_range(rate);
+    let at = |qv: f64, centre: Hz| MatchedBell::new(q(qv), gain(9.0)).design_clamped(centre, rate);
+    let exact = |qv: f64, centre: Hz| {
+        MatchedBell::new(q(qv), gain(9.0))
+            .design(centre, rate)
+            .unwrap()
+    };
+    let c = Hz::new(2_000.0);
+    assert_eq!(at(1e-9, c), exact(tutti_dsp_section::MIN_Q.get(), c));
+    assert_eq!(
+        at(1e12, Hz::new(10_000.0)),
+        exact(tutti_dsp_section::MAX_Q.get(), Hz::new(10_000.0))
+    );
+    assert_eq!(at(1.0, Hz::new(1e9)), exact(1.0, *band.end()));
+    assert_eq!(at(1.0, Hz::new(f64::NAN)), exact(1.0, *band.start()));
+    assert!(
+        MatchedBell::new(q(1.0), gain(9.0))
+            .design(Hz::new(1e9), rate)
+            .is_err()
+    );
+}
