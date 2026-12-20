@@ -106,13 +106,13 @@ fn a_multiband_runs_without_allocating() {
                 bypass: round % 7 == 0,
                 solo: round % 11 == 0,
             };
-            let _ = multiband.tail_at(&controls);
+            let _ = multiband.tail_at(&controls, TAIL_FLOOR);
             multiband.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
             let mut signals = MultibandSignals::default();
             signals.thresholds[1] = Some(&threshold);
             multiband.process(signals, &mut block).unwrap();
-            let _ = (multiband.take_deepest(), multiband.tail());
+            let _ = (multiband.take_deepest(), multiband.tail(TAIL_FLOOR));
         }
         multiband.jump_to_target();
         multiband.reset();

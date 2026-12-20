@@ -296,16 +296,48 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let d = &self.design;
+        self.tail_of(
+            &d.follower,
+            &d.curve,
+            d.threshold,
+            self.makeup.is_moving(),
+            floor,
+        )
+    }
+
+    /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
+    /// processor: the makeup ramp counts where it is moving now or the makeup would move it.
+    pub(crate) fn tail_at(&self, controls: &DynamicsControls<C>, floor: Db) -> Tail {
+        let makeup = F::from_design(clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get());
+        self.tail_of(
+            &Follower::new(controls.times, self.rate),
+            &controls.curve,
+            F::from_unit(controls.curve.threshold()),
+            self.makeup.is_moving() || self.makeup.target() != makeup,
+            floor,
+        )
+    }
+
+    /// The tail of a gain that follows `curve` at `threshold` through `follower`, and of the makeup
+    /// ramp where it `moves`.
+    fn tail_of(
+        &self,
+        follower: &Follower<F>,
+        curve: &C,
+        threshold: F,
+        moves: bool,
+        floor: Db,
+    ) -> Tail {
         let silence = F::from_unit(Db::FLOOR);
-        let rest = d.curve.gain_change(silence, d.threshold);
+        let rest = curve.gain_change(silence, threshold);
         let follow = if rest == F::ZERO {
-            d.follower.release_tail(floor)
+            follower.release_tail(floor)
         } else {
-            d.follower
+            follower
                 .release_tail(floor)
-                .max(d.follower.attack_tail(floor))
+                .max(follower.attack_tail(floor))
         };
-        let ramp = if self.makeup.is_moving() {
+        let ramp = if moves {
             ramp_tail(self.steps)
         } else {
             Tail::None

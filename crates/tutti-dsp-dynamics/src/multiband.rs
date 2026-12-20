@@ -7,10 +7,11 @@ use core::slice;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
+use tutti_dsp_lti::Lti;
 use tutti_dsp_recursive_design::{Crossover, CrossoverDesign, CrossoverError};
 use tutti_units::{Db, Latency, Samples, Tail};
 
-use crate::common::CHUNK;
+use crate::common::{CHUNK, ramp_tail};
 use crate::curve::CompressorCurve;
 use crate::dynamics::{Dynamics, DynamicsControls, DynamicsSignals};
 use crate::error::ControlsError;
@@ -127,7 +128,7 @@ impl<'a> IntoIterator for &'a BandReductions {
 /// is mixed back from its uncompressed signal and a band that is not soloed while another is falls
 /// silent, both over the ramp the multiband was built with.
 ///
-/// The latency is 0 and the tail the crossover's (the compressors only scale). The moving splits are
+/// The latency is 0 and the [`tail`](Self::tail) the crossover's, then the compressors' (their gains keep moving after the bands go silent). The moving splits are
 /// the crossover's: safe, and ramped over the same `steps`. The scratch is sized when it is built, so
 /// nothing allocates after.
 ///
@@ -161,6 +162,10 @@ impl<'a> IntoIterator for &'a BandReductions {
 pub struct Multiband<F: Float> {
     width: ChannelCount,
     bands: usize,
+    /// The splits the crossover is moving to.
+    design: CrossoverDesign,
+    /// The frames the bypasses and solos ramp over.
+    steps: Samples,
     crossover: Crossover<F>,
     compressors: Vec<Dynamics<F, CompressorCurve>>,
     /// 0 compressed, 1 bypassed.
@@ -201,6 +206,8 @@ impl<F: Float> Multiband<F> {
         let mut multiband = Self {
             width,
             bands,
+            design: crossover,
+            steps,
             crossover: Crossover::new(width, crossover, steps, interval)?,
             compressors: (0..bands)
                 .map(|_| Dynamics::new(width, rate, steps, CompressorCurve::default()))
@@ -274,6 +281,7 @@ impl<F: Float> Multiband<F> {
                 .map_err(|error| MultibandError::Band { band, error })?;
         }
         self.crossover.retarget(controls.crossover)?;
+        self.design = controls.crossover;
         let any_solo = bands.iter().any(|b| b.solo);
         for (b, settings) in bands.iter().enumerate() {
             // Every band's settings passed `check` above, which is what `retarget` refuses on.
@@ -304,15 +312,33 @@ impl<F: Float> Multiband<F> {
         Latency::ZERO
     }
 
-    /// The tail of the crossover's design: the compressors only scale.
+    /// How long after the signal goes silent the multiband keeps moving, to `floor`: the longest
+    /// ring-out of the crossover's bands (to `floor`), then the bands' gains coming to rest, the
+    /// longest of the compressors' tails ([`Dynamics::tail`]) and of the bypass and solo ramps while
+    /// one is moving. A band's key is the band's signal, so its gain starts to ease only when the
+    /// crossover has stopped ringing: the two add. [`TAIL_FLOOR`] is the usual `floor`.
+    ///
+    /// The crossover's ring-out runs the filter over its length: it takes up to a second a band,
+    /// as [`Crossover::tail`] says, so call this when the controls change and not for every block.
+    ///
+    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.crossover.tail()
+    pub fn tail(&self, floor: Db) -> Tail {
+        let gains = self
+            .compressors
+            .iter()
+            .fold(Tail::None, |tail, c| tail.max(c.tail(floor)));
+        let moving = self
+            .bypass
+            .iter()
+            .chain(&self.audible)
+            .any(|ramp| ramp.is_moving());
+        self.design.tail(floor).then(gains.max(self.ramps(moving)))
     }
 
     /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
-    /// multiband: the tail of `controls.crossover` ([`Crossover::tail_at`]), since the compressors
-    /// only scale. A crossover of another band count has the tail of its own bands, though
+    /// multiband: the tail of `controls.crossover` and of the compressors and ramps `controls`
+    /// sets. A crossover of another band count has the tail of its own bands, though
     /// [`retarget`](Self::retarget) refuses it.
     ///
     /// # Examples
@@ -320,6 +346,7 @@ impl<F: Float> Multiband<F> {
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_dynamics::{Multiband, MultibandControls};
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_dsp_recursive_design::CrossoverDesign;
     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
@@ -327,15 +354,38 @@ impl<F: Float> Multiband<F> {
     /// let design = |f: f64| CrossoverDesign::new(&[Hz::new(f)], rate).unwrap();
     /// let mut multiband = Multiband::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16), Samples::new(16))?;
     /// let low = MultibandControls::new(design(80.0));
-    /// let asked = multiband.tail_at(&low);
-    /// assert_ne!(asked, multiband.tail());
+    /// let asked = multiband.tail_at(&low, TAIL_FLOOR);
+    /// assert_ne!(asked, multiband.tail(TAIL_FLOOR));
     /// multiband.retarget(&low)?;
-    /// assert_eq!(multiband.tail(), asked);
+    /// assert_eq!(multiband.tail(TAIL_FLOOR), asked);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn tail_at(&self, controls: &MultibandControls) -> Tail {
-        self.crossover.tail_at(&controls.crossover)
+    pub fn tail_at(&self, controls: &MultibandControls, floor: Db) -> Tail {
+        let bands = &controls.bands[..self.bands.min(controls.bands.len())];
+        let any_solo = bands.iter().any(|b| b.solo);
+        let mut gains = Tail::None;
+        let mut moving = false;
+        for (b, settings) in bands.iter().enumerate() {
+            gains = gains.max(self.compressors[b].tail_at(&settings.compressor, floor));
+            moving |= self.bypass[b].is_moving()
+                || self.bypass[b].target() != flag(settings.bypass)
+                || self.audible[b].is_moving()
+                || self.audible[b].target() != flag(!any_solo || settings.solo);
+        }
+        controls
+            .crossover
+            .tail(floor)
+            .then(gains.max(self.ramps(moving)))
+    }
+
+    /// The tail of the bypass and solo ramps where one is `moving`.
+    fn ramps(&self, moving: bool) -> Tail {
+        if moving {
+            ramp_tail(self.steps)
+        } else {
+            Tail::None
+        }
     }
 
     /// Runs the block's input into its output through the crossover, the compressors and the sum,

@@ -1,9 +1,11 @@
 use core::f64::consts::{PI, TAU};
 
 use tutti_dsp_fixtures::{assert_tail_covers, noise, tail_stimuli};
+use tutti_dsp_lti::{Lti, TAIL_FLOOR};
 use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 
 use super::*;
+use crate::Follower;
 use crate::testing::{CUTS, amp, db, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -356,27 +358,22 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     }
 }
 
-/// The tail the crossover reports covers the ring-out of the sum, for an impulse, a noise burst and a
-/// step.
+/// The tail covers the ring-out of the sum, for an impulse, a noise burst and a step, at three floors.
 #[test]
 fn the_tail_covers_the_ring_out() {
-    for (name, input) in tail_stimuli(300) {
-        let mut m = multiband::<f32>(ChannelCount::MONO, &[100.0, 1_000.0]);
-        let Tail::Finite(tail) = m.tail() else {
-            panic!("a finite tail");
-        };
-        let mut padded = input.clone();
-        padded.resize(input.len() + tail.get() + 4_000, 0.0);
-        let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap()
-        });
-        assert_tail_covers(
-            name,
-            input.len(),
-            tail.get(),
-            tutti_dsp_lti::TAIL_FLOOR,
-            &[&out],
-        );
+    for floor in [TAIL_FLOOR, Db::new(-60.0), Db::new(-120.0)] {
+        for (name, input) in tail_stimuli(300) {
+            let mut m = multiband::<f32>(ChannelCount::MONO, &[100.0, 1_000.0]);
+            let Tail::Finite(tail) = m.tail(floor) else {
+                panic!("a finite tail");
+            };
+            let mut padded = input.clone();
+            padded.resize(input.len() + tail.get() + 4_000, 0.0);
+            let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
+                m.process(MultibandSignals::default(), b).unwrap()
+            });
+            assert_tail_covers(name, input.len(), tail.get(), floor, &[&out]);
+        }
     }
 }
 
@@ -480,21 +477,21 @@ fn what_cannot_run_is_refused() {
 #[test]
 fn tail_at_is_the_tail_after_the_controls_are_taken() {
     let probe = multiband::<f32>(ChannelCount::MONO, &[4_000.0]);
-    let before = probe.tail();
+    let before = probe.tail(TAIL_FLOOR);
     let mut previous = 0;
     for split in [2_000.0, 500.0, 100.0, 40.0] {
         let c = MultibandControls::new(design(&[split]));
-        let asked = probe.tail_at(&c);
+        let asked = probe.tail_at(&c, TAIL_FLOOR);
         let mut taken = multiband::<f32>(ChannelCount::MONO, &[4_000.0]);
         taken.retarget(&c).unwrap();
-        assert_eq!(taken.tail(), asked, "split {split}");
+        assert_eq!(taken.tail(TAIL_FLOOR), asked, "split {split}");
         let Tail::Finite(frames) = asked else {
             panic!("a finite tail");
         };
         assert!(frames.get() > previous, "split {split}");
         previous = frames.get();
     }
-    assert_eq!(probe.tail(), before);
+    assert_eq!(probe.tail(TAIL_FLOOR), before);
 }
 
 /// The bypass and solo ramps are the ramp's own business: controls sent again every block do not
@@ -566,4 +563,93 @@ fn a_constant_threshold_signal_is_the_set_threshold() {
         ),
         run([0.0, thresholds[1], 0.0], [None; 3], usize::MAX)
     );
+}
+
+/// The controls of a multiband over `splits` whose band 0 compresses a tone at 100 Hz: threshold -40 dB,
+/// 4:1, an instant attack and `release` seconds.
+fn slow_band(splits: &[f64], release: f64) -> (Multiband<f64>, MultibandControls) {
+    let d = design(splits);
+    let mut m = Multiband::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
+    let mut controls = MultibandControls::new(d);
+    controls.bands[0] = band(-40.0, 4.0);
+    controls.bands[0].compressor.times =
+        Ballistics::new(Seconds::ZERO, Seconds::new(release)).unwrap();
+    m.retarget(&controls).unwrap();
+    m.jump_to_target();
+    (m, controls)
+}
+
+/// The tail is the crossover's, then the compressors': the reduction of band 0 after a loud tone
+/// stops is within `floor` of where it was inside the tail, which is over it by no more than the
+/// crossover's own ring-out (the band's key is its signal, and the compressor starts to ease when
+/// that is under its threshold, before it has rung out to the floor).
+#[test]
+fn the_tail_covers_the_gain_of_a_band_after_silence() {
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let (mut m, _) = slow_band(&[1_000.0], 0.02);
+        let tail = m.tail(floor).samples().expect("a finite tail").get();
+        let ring = design(&[1_000.0])
+            .tail(floor)
+            .samples()
+            .expect("a finite tail")
+            .get();
+        let tone: Vec<f64> = (0..20_000)
+            .map(|n| (TAU * 100.0 * n as f64 / 48_000.0).sin())
+            .collect();
+        render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
+            m.process(MultibandSignals::default(), b).unwrap();
+        });
+        m.take_deepest();
+        let mut reduction = Vec::new();
+        let silence = vec![0.0; tail + 2_000];
+        render(ChannelCount::MONO, &silence, 1, |_, b| {
+            m.process(MultibandSignals::default(), b).unwrap();
+            reduction.push(m.take_deepest().band(0).unwrap().get());
+        });
+        let widest = reduction.iter().copied().fold(0.0, f64::max);
+        assert!(widest > 25.0, "the tone is compressed: {widest}");
+        let bound = floor.to_amplitude().get() * widest;
+        let measured = reduction
+            .iter()
+            .rposition(|&r| r > bound)
+            .map_or(0, |n| n + 1);
+        assert!(measured <= tail, "{floor:?}: {measured} > {tail}");
+        assert!(tail <= measured + ring, "{floor:?}: {tail} vs {measured}");
+    }
+}
+
+/// The tail is the crossover's design tail, then the longest compressor's: the sum of the two figures
+/// the parts report, a longer release in any band lengthens it, and a bypass that is moving counts the
+/// ramp.
+#[test]
+fn the_tail_is_the_crossover_then_the_compressors_and_counts_a_moving_ramp() {
+    let floor = Db::new(-80.0);
+    let ring = design(&[1_000.0]).tail(floor);
+    let release = |seconds: f64| {
+        Follower::<f64>::new(
+            Ballistics::new(Seconds::ZERO, Seconds::new(seconds)).unwrap(),
+            RATE,
+        )
+        .release_tail(floor)
+    };
+    let (slow, controls) = slow_band(&[1_000.0], 0.02);
+    assert_eq!(slow.tail(floor), ring.then(release(0.02)));
+    assert_eq!(slow.tail_at(&controls, floor), slow.tail(floor));
+    let (slower, _) = slow_band(&[1_000.0], 0.04);
+    assert_eq!(slower.tail(floor), ring.then(release(0.04)));
+    assert_ne!(slower.tail(floor), slow.tail(floor));
+    // Band 1's release counts as well.
+    let mut both = controls;
+    both.bands[1] = band(-40.0, 4.0);
+    both.bands[1].compressor.times = Ballistics::new(Seconds::ZERO, Seconds::new(0.05)).unwrap();
+    assert_eq!(slow.tail_at(&both, floor), ring.then(release(0.05)));
+    // A bypass that is about to move counts the ramp, and a quiet multiband's tail is the ring's.
+    let (mut quiet, _) = slow_band(&[1_000.0], 0.0);
+    let mut bypassed = MultibandControls::new(design(&[1_000.0]));
+    bypassed.bands[0].bypass = true;
+    assert_eq!(quiet.tail(floor), ring);
+    let asked = quiet.tail_at(&bypassed, floor);
+    assert_eq!(asked, ring.then(Tail::Finite(RAMP)));
+    quiet.retarget(&bypassed).unwrap();
+    assert_eq!(quiet.tail(floor), asked);
 }
