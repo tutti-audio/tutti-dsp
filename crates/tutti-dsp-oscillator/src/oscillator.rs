@@ -114,8 +114,9 @@ impl<F: Real> OscillatorStep<F> {
     #[inline]
     #[must_use]
     pub fn new(frequency: Hz, rate: SampleRate) -> Self {
-        let cycles = PhaseIncrement::from_frequency(frequency.finite_or(Hz::ZERO), rate)
-            .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
+        let cycles =
+            PhaseIncrement::from_frequency(Hz::finite(frequency.get()).unwrap_or(Hz::ZERO), rate)
+                .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
         Self {
             step: PhaseStep::from(cycles),
             cycles: F::from_unit(cycles),

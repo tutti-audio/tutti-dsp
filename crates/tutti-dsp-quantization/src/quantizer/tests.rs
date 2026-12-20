@@ -138,7 +138,7 @@ fn clips_are_counted_and_a_nan_is_silence() {
         .process(mono(&x), InterleavedMut::mono(&mut out))
         .unwrap();
     assert_eq!(out, [16384, i16::MAX, i16::MAX, i16::MIN, i16::MIN, 0]);
-    assert_eq!(clipped.get(), 3);
+    assert_eq!(clipped, 3);
 }
 
 /// An `f64` signal converts into `i24` by the rule: `x` times `2^23`, rounded half to even.
@@ -164,7 +164,7 @@ fn a_float_target_gets_no_noise() {
     let clipped = quantizer
         .process(mono(&x), InterleavedMut::mono(&mut out))
         .unwrap();
-    assert_eq!(clipped.get(), 0);
+    assert_eq!(clipped, 0);
     for (&y, &x) in out.iter().zip(&x) {
         assert_eq!(y, x as f32);
     }
@@ -234,7 +234,7 @@ fn silence_in_gives_the_formats_silence_out() {
                     InterleavedMut::new(&mut out, ChannelCount::STEREO).unwrap(),
                 )
                 .unwrap();
-            assert_eq!(clipped.get(), 0);
+            assert_eq!(clipped, 0);
             assert!(
                 out.iter().all(|&y| y == <I as Sample>::SILENCE),
                 "{}",
@@ -257,7 +257,7 @@ fn a_shaped_offset_binary_overload_is_counted_and_forgotten() {
     let clipped = quantizer
         .process(mono(&loud), InterleavedMut::mono(&mut out))
         .unwrap();
-    assert_eq!(clipped.get(), 4096);
+    assert_eq!(clipped, 4096);
     assert!(out.iter().all(|&y| y == u8::MAX));
     let quiet: Vec<u8> = run_as(&mut quantizer, &vec![0.0; 4096], 4096);
     let bound = 0.5 * (1.0 + shaping.feedback_gain().get());
@@ -435,7 +435,7 @@ fn a_nan_and_an_infinity_do_not_latch_in_the_history() {
     let clipped = quantizer
         .process(mono(&x), InterleavedMut::mono(&mut out))
         .unwrap();
-    assert_eq!((out[2], clipped.get()), (0, 1));
+    assert_eq!((out[2], clipped), (0, 1));
     assert_eq!(out[5], i16::MAX);
     let finite = tone(4096, 44_100.0);
     let y = run(&mut quantizer, &finite, 4096);
@@ -462,7 +462,7 @@ fn each_channel_keeps_its_own_history() {
         )
         .unwrap();
     assert!(out.chunks(2).all(|f| f[0] == i16::MAX && f[1] == 0));
-    assert_eq!(clipped.get(), 4096);
+    assert_eq!(clipped, 4096);
 }
 
 /// The dither draws go frame by frame and channel by channel: a stereo run with the same signal in
@@ -613,7 +613,7 @@ fn every_sigma_delta_order_is_stable_within_its_input_range() {
         let clipped = quantizer
             .process(mono(&x), InterleavedMut::mono(&mut out))
             .unwrap();
-        assert_eq!(clipped.get(), 0, "order {l}");
+        assert_eq!(clipped, 0, "order {l}");
         let worst = out
             .iter()
             .zip(&x)

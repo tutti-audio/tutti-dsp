@@ -2,7 +2,6 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Interleaved, InterleavedMut, Sample};
-use tutti_units::ClippedSamples;
 
 use crate::{DitherNoise, DitherShape, NoiseShaping};
 
@@ -72,7 +71,7 @@ use crate::{DitherNoise, DitherShape, NoiseShaping};
 ///     )
 ///     .unwrap();
 /// assert_eq!(out, [16384, -16384, i16::MAX, 0]);
-/// assert_eq!(clipped.get(), 1);
+/// assert_eq!(clipped, 1);
 /// ```
 #[derive(Clone, Debug)]
 pub struct Quantizer<F: Float> {
@@ -146,15 +145,15 @@ impl<F: Float> Quantizer<F> {
         &mut self,
         input: Interleaved<'_, F>,
         mut output: InterleavedMut<'_, I>,
-    ) -> Result<ClippedSamples, BlockMismatch> {
+    ) -> Result<u64, BlockMismatch> {
         BlockMismatch::check_interleaved(&input, &output, self.width)?;
-        let mut clipped = ClippedSamples::ZERO;
+        let mut clipped = 0;
         let Some(step) = I::STEP else {
             // A float format has no step: no noise and no shaping, the conversion alone.
             for (y, &x) in output.samples_mut().iter_mut().zip(input.samples()) {
                 let (value, clip) = x.convert_to_clipped::<I>();
                 *y = value;
-                clipped += ClippedSamples::new(u64::from(clip));
+                clipped += u64::from(clip);
             }
             return Ok(clipped);
         };
@@ -169,7 +168,7 @@ impl<F: Float> Quantizer<F> {
                     None => (x + noise).convert_to_clipped::<I>(),
                 };
                 *y = value;
-                clipped += ClippedSamples::new(u64::from(clip));
+                clipped += u64::from(clip);
             }
             if let Some(feedback) = &mut self.feedback {
                 feedback.advance();

@@ -4,9 +4,9 @@ use core::num::NonZeroUsize;
 
 use serde::Deserialize;
 use tutti_spectrum::{Band, Bin, ColumnCount};
-use tutti_units::{Bpm, FiniteDb, Hz, PositiveHz, Samples};
 #[cfg(feature = "fft")]
-use tutti_units::{LineRange, NonNegativeHz};
+use tutti_units::NonNegativeHz;
+use tutti_units::{Bpm, FiniteDb, Hz, PositiveHz, Samples};
 
 #[cfg(feature = "fft")]
 use crate::{AlignConfig, CepstrumSize};
@@ -154,15 +154,11 @@ fn the_align_config_round_trips_with_and_without_a_band() {
     let whole = AlignConfig::new(Samples::new(480));
     assert_eq!(round_trip(&whole), whole);
     let mut band = AlignConfig::new(Samples::new(480));
-    band.band = LineRange::new(
-        NonNegativeHz::new(200.0).unwrap(),
-        NonNegativeHz::new(4000.0).unwrap(),
-    );
+    band.band = Some(NonNegativeHz::new(200.0).unwrap()..=NonNegativeHz::new(4000.0).unwrap());
     assert_eq!(round_trip(&band), band);
 
     let read = |json: &str| serde_json::from_str::<AlignConfig>(json);
-    assert!(read(r#"{"max_lag":480,"band":[200.0,4000.0]}"#).is_ok());
-    // A band that starts above its end, and a negative edge.
-    assert!(read(r#"{"max_lag":480,"band":[4000.0,200.0]}"#).is_err());
-    assert!(read(r#"{"max_lag":480,"band":[-1.0,200.0]}"#).is_err());
+    assert!(read(r#"{"max_lag":480,"band":{"start":200.0,"end":4000.0}}"#).is_ok());
+    // A negative edge is not a frequency; an inverted band reads, and `align` refuses it.
+    assert!(read(r#"{"max_lag":480,"band":{"start":-1.0,"end":200.0}}"#).is_err());
 }

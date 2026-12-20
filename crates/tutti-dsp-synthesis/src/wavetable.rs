@@ -240,8 +240,9 @@ impl<F: Real> WavetableStep<F> {
         rate: SampleRate,
         position: Normalized,
     ) -> Self {
-        let cycles = PhaseIncrement::from_frequency(frequency.finite_or(Hz::ZERO), rate)
-            .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
+        let cycles =
+            PhaseIncrement::from_frequency(Hz::finite(frequency.get()).unwrap_or(Hz::ZERO), rate)
+                .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
         let n = table.size.get() as f64;
         let top = table.levels - 1;
         // `log2(f / f_0) + 1`, with `f_j = fs 2^(j + 1) / n`: level `m` is the least with

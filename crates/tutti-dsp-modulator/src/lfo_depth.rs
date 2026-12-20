@@ -25,7 +25,11 @@ impl LfoDepth {
     ) -> Self {
         let mut this = Self {
             sample_rate,
-            lfo: Lfo::new(wave, rate.finite_or(Hz::ZERO), sample_rate),
+            lfo: Lfo::new(
+                wave,
+                Hz::finite(rate.get()).unwrap_or(Hz::ZERO),
+                sample_rate,
+            ),
             depth: Ramp::new(depth.get()).steps(steps),
         };
         this.retarget(rate, depth);

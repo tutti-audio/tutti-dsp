@@ -39,8 +39,8 @@ fn plain_lag(reference: &[f64], take: &[f64], max_lag: usize) -> isize {
     .lag
 }
 
-fn band(low: f64, high: f64) -> Option<LineRange<NonNegativeHz>> {
-    LineRange::new(NonNegativeHz::new(low)?, NonNegativeHz::new(high)?)
+fn band(low: f64, high: f64) -> Option<RangeInclusive<NonNegativeHz>> {
+    Some(NonNegativeHz::new(low)?..=NonNegativeHz::new(high)?)
 }
 
 /// A uniform value in `lo..hi` from a splitmix sample in `-1..1`.
@@ -289,7 +289,7 @@ fn out_of_band_energy_does_not_set_the_level() {
     let rate = SampleRate::new(16.0).unwrap();
     assert!(phase_transform(
         SpectrumMut::new(&mut bins),
-        band(4.0, 6.0),
+        band(4.0, 6.0).as_ref(),
         rate
     ));
     for (k, bin) in bins.iter().enumerate() {
@@ -530,6 +530,14 @@ fn bad_inputs_are_named_errors() {
     assert!(matches!(
         align(&x, &x, rate, &high),
         Err(AlignError::AboveNyquist { .. })
+    ));
+    let inverted = AlignConfig {
+        band: band(4000.0, 200.0),
+        ..config
+    };
+    assert!(matches!(
+        align(&x, &x, rate, &inverted),
+        Err(AlignError::InvertedBand { .. })
     ));
     let edge = AlignConfig {
         band: band(100.0, 24_000.0),

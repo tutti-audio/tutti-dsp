@@ -24,7 +24,7 @@ let clipped = quantizer
         InterleavedMut::new(&mut out, ChannelCount::STEREO).unwrap(),
     )
     .unwrap();
-assert_eq!(clipped.get(), 0);
+assert_eq!(clipped, 0);
 ```
 
 The crate is `no_std` (with `alloc`), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) `tutti-dsp-noise` and `thiserror`. `tutti-units` and `tutti-buffers` are git dependencies pinned by revision until they are on crates.io.

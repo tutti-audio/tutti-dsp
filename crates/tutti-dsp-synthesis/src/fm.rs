@@ -426,8 +426,11 @@ impl<F: Real> Stack<F> {
                 OperatorFrequency::Ratio(ratio) => controls.frequency * ratio,
                 OperatorFrequency::Fixed(hz) => hz,
             };
-            let cycles = PhaseIncrement::from_frequency(frequency.finite_or(Hz::ZERO), rate)
-                .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
+            let cycles = PhaseIncrement::from_frequency(
+                Hz::finite(frequency.get()).unwrap_or(Hz::ZERO),
+                rate,
+            )
+            .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
             self.steps[k] = PhaseStep::from(cycles);
             let level = F::from_unit(spec.level);
             self.share[k] = level;

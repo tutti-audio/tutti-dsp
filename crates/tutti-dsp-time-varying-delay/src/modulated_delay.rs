@@ -110,7 +110,11 @@ impl<F: Float> ModulatedDelay<F> {
         let width = layout.width();
         let line = DelayLine::new(layout.longest().frames(sample_rate));
         let capacity = ReadPosition::from_samples(line.capacity());
-        let lfo = Lfo::new(LfoWave::Sine, sweep.rate.finite_or(Hz::ZERO), sample_rate);
+        let lfo = Lfo::new(
+            LfoWave::Sine,
+            Hz::finite(sweep.rate.get()).unwrap_or(Hz::ZERO),
+            sample_rate,
+        );
         let mut this = Self {
             sample_rate,
             mode: layout.interpolation(),

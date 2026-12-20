@@ -45,7 +45,7 @@
 //!         InterleavedMut::mono(&mut out),
 //!     )
 //!     .unwrap();
-//! assert_eq!(clipped.get(), 0);
+//! assert_eq!(clipped, 0);
 //! // Silence plus TPDF dither of one step rounds to -1, 0 or 1.
 //! assert!(out.iter().all(|y| y.abs() <= 1));
 //! ```

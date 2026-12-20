@@ -293,7 +293,7 @@ impl<F: Float> Phaser<F> {
         let stages = layout.stages();
         let lfo = Lfo::new(
             LfoWave::Sine,
-            controls.rate.finite_or(Hz::ZERO),
+            Hz::finite(controls.rate.get()).unwrap_or(Hz::ZERO),
             layout.sample_rate(),
         );
         let mut this = Self {

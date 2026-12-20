@@ -25,7 +25,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 serde = ["dep:serde", "tutti-units/serde"]
 
 [dependencies]
-# `BitDepth`, `HoldFactor`, `Amplitude`, `Samples`, `ClippedSamples`, `Latency`, `Tail`,
+# `BitDepth`, `HoldFactor`, `Amplitude`, `Samples`, `Latency`, `Tail`,
 # `SampleRate` and `Real`: the arguments and answers of a quantizer and the float math it runs in (the
 # `exp`, `cos` and `powf` of the noise-shaping design are `Real`'s, pure Rust, so they are the same on
 # every platform).

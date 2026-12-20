@@ -1,8 +1,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::RangeInclusive;
 
 use tutti_spectrum::{Bin, Complex, FftFloat, SpectrumMut, magnitude};
-use tutti_units::{Hz, LineRange, NonNegativeHz, Normalized, SampleRate, Samples, Seconds};
+use tutti_units::{Hz, NonNegativeHz, Normalized, SampleRate, Samples, Seconds};
 
 use crate::finite::first_non_finite;
 use crate::{Correlator, CorrelatorError, LagView, LagViewError, parabolic_peak};
@@ -50,6 +51,14 @@ pub enum AlignError {
         /// Half the sample rate.
         nyquist: Hz,
     },
+    /// The band's start is above its end.
+    #[error("the band's start {start} is above its end {end}")]
+    InvertedBand {
+        /// The band's lower edge.
+        start: Hz,
+        /// The band's upper edge.
+        end: Hz,
+    },
     /// There is nothing to correlate: a silent signal, or a band that holds no spectrum bin.
     #[error("no in-band bin carries energy")]
     NoSignal,
@@ -62,15 +71,15 @@ pub enum AlignError {
 }
 
 /// What [`align`] searches and weights.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlignConfig {
     /// Lags `-max_lag..=max_lag` are searched, clamped to the overlap of the two signals.
     pub max_lag: Samples,
     /// Only bins inside the band are weighted; the rest are left out of the correlation: a band
     /// where both signals carry the same source, away from the rumble or hiss that does not. A
-    /// band that starts above 0 Hz leaves the DC bin out. [`align`] refuses a band whose top exceeds half the sample rate.
-    pub band: Option<LineRange<NonNegativeHz>>,
+    /// band that starts above 0 Hz leaves the DC bin out. [`align`] refuses a band whose start is above its end or whose top exceeds half the sample rate.
+    pub band: Option<RangeInclusive<NonNegativeHz>>,
 }
 
 impl AlignConfig {
@@ -162,6 +171,7 @@ impl Alignment {
 ///
 /// # Errors
 ///
+/// [`AlignError::InvertedBand`] when the band's start is above its end;
 /// [`AlignError::AboveNyquist`] when the band's top exceeds half `rate`; [`AlignError::Empty`]
 /// when a signal has no samples; [`AlignError::NonFinite`] naming the first NaN or infinite sample
 /// (the reference is read first); [`AlignError::NoSignal`] when there is nothing to correlate: a
@@ -172,7 +182,7 @@ pub fn align<F: FftFloat>(
     rate: SampleRate,
     config: &AlignConfig,
 ) -> Result<Alignment, AlignError> {
-    let circular = phase_transform_correlation(reference, take, rate, config.band)?;
+    let circular = phase_transform_correlation(reference, take, rate, config.band.as_ref())?;
     // The take is `a` and the reference `b`: a positive lag is a take delayed against it.
     let lags = LagView::new(
         &circular,
@@ -212,9 +222,15 @@ fn phase_transform_correlation<F: FftFloat>(
     reference: &[F],
     take: &[F],
     rate: SampleRate,
-    band: Option<LineRange<NonNegativeHz>>,
+    band: Option<&RangeInclusive<NonNegativeHz>>,
 ) -> Result<Vec<F>, AlignError> {
     if let Some(band) = band {
+        if band.start() > band.end() {
+            return Err(AlignError::InvertedBand {
+                start: band.start().hz(),
+                end: band.end().hz(),
+            });
+        }
         let nyquist = Hz::new(rate.get() / 2.0);
         if band.end().hz() > nyquist {
             return Err(AlignError::AboveNyquist {
@@ -256,7 +272,7 @@ fn phase_transform_correlation<F: FftFloat>(
 /// the source's dynamic range down to that level.
 fn phase_transform<F: FftFloat>(
     mut bins: SpectrumMut<'_, Complex<F>, Bin>,
-    band: Option<LineRange<NonNegativeHz>>,
+    band: Option<&RangeInclusive<NonNegativeHz>>,
     rate: SampleRate,
 ) -> bool {
     // `bins` holds `size / 2 + 1` bins of a `size`-point transform.

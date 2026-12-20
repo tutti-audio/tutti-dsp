@@ -161,7 +161,10 @@ impl<F: Float> FrequencyShifter<F> {
             in_phase: splitter.in_phase(),
             quadrature: splitter.quadrature(),
             states: vec![Pair::<F>::default(); width.count()].into_boxed_slice(),
-            carrier: Carrier::new(controls.shift.finite_or(Hz::ZERO), sample_rate),
+            carrier: Carrier::new(
+                Hz::finite(controls.shift.get()).unwrap_or(Hz::ZERO),
+                sample_rate,
+            ),
         }
     }
 
@@ -173,8 +176,10 @@ impl<F: Float> FrequencyShifter<F> {
 
     /// Takes `controls`; the carrier's phase is kept. Allocates nothing.
     pub fn retarget(&mut self, controls: &FrequencyShifterControls) {
-        self.carrier
-            .retarget(controls.shift.finite_or(Hz::ZERO), self.sample_rate);
+        self.carrier.retarget(
+            Hz::finite(controls.shift.get()).unwrap_or(Hz::ZERO),
+            self.sample_rate,
+        );
     }
 
     /// Silences the networks and puts the carrier back at phase 0. The shift keeps its target.

@@ -228,7 +228,9 @@ fn exact_frames(time: Seconds, rate: SampleRate) -> f64 {
 /// finite is none.
 fn step_of(rate: Hz, sample_rate: SampleRate) -> PhaseIncrement {
     let most = 0.5_f64.next_down();
-    let per_sample = PhaseIncrement::from_frequency(rate.finite_or(Hz::ZERO), sample_rate).get();
+    let per_sample =
+        PhaseIncrement::from_frequency(Hz::finite(rate.get()).unwrap_or(Hz::ZERO), sample_rate)
+            .get();
     PhaseIncrement::new(per_sample.clamp(-most, most))
 }
 

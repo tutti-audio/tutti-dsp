@@ -177,7 +177,8 @@ impl<F: Float> Delay<F> {
     /// not finite is no delay.
     fn position(&self, secs: Seconds) -> ReadPosition {
         let secs = Seconds::new(
-            secs.finite_or(Seconds::ZERO)
+            Seconds::finite(secs.get())
+                .unwrap_or(Seconds::ZERO)
                 .get()
                 .clamp(0.0, self.max.get()),
         );
