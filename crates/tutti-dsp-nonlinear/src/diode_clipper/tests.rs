@@ -1,4 +1,5 @@
 use tutti_dsp_fixtures::{radau5_step, sine as unit_sine};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
@@ -311,7 +312,7 @@ fn the_tail_is_the_frames_the_linear_decay_takes_to_reach_the_floor() {
     let mut c = clipper(300.0, -60.0);
     let steady = run(&mut c, &vec![1.0; 20_000]);
     let steady_level = *steady.last().unwrap();
-    let Tail::Finite(tail) = c.tail_at(&controls) else {
+    let Tail::Finite(tail) = c.tail_at(&controls, TAIL_FLOOR) else {
         panic!("a finite tail");
     };
     let tail = tail.get();
@@ -356,7 +357,7 @@ fn the_cutoff_is_limited_in_its_documented_range_and_refused_when_not_finite() {
     };
     assert!(c.retarget(&bad).is_err());
     assert_eq!((c.cutoff.target(), c.drive.target()), before);
-    assert_eq!(c.tail_at(&bad), Tail::Unknown);
+    assert_eq!(c.tail_at(&bad, TAIL_FLOOR), Tail::Unknown);
 }
 
 /// **The drive runs from -60 dB to +60 dB**, the range the solver's residual is stated over:
@@ -535,47 +536,49 @@ fn a_retarget_arrives_in_its_steps() {
 }
 
 /// The declared tail covers the ring-out of a full-scale impulse, burst of noise and step over the
-/// cutoffs from 20 Hz to the highest the clipper holds and the drives from -40 dB to +60 dB: the
-/// last frame above [`TAIL_FLOOR`] of the render's peak is within the tail. At a hot drive and a
-/// high cutoff the pair rings in the trapezoid's stiff mode for tens of frames beyond the linear
-/// circuit's pole (measured 43 frames against 11 at 0.4 of the rate and +60 dB), which the tail
-/// counts.
+/// cutoffs from 20 Hz to the highest the clipper holds and the drives from -40 dB to +60 dB, at
+/// -60 dB and at -120 dB: the last frame above the floor of the render's peak is within the tail.
+/// At a hot drive and a high cutoff the pair rings in the trapezoid's stiff mode for tens of
+/// frames beyond the linear circuit's pole (measured 43 frames against 11 at 0.4 of the rate and
+/// +60 dB), which the tail counts.
 #[test]
 fn the_tail_covers_the_ring_out() {
     use tutti_dsp_fixtures::tail_stimuli;
-    for cutoff in [
-        20.0,
-        100.0,
-        300.0,
-        1_000.0,
-        5_000.0,
-        7_000.0,
-        10_000.0,
-        14_000.0,
-        20_000.0,
-        40_000.0,
-        0.4 * FS,
-    ] {
-        for drive in [-40.0, 0.0, 12.0, 20.0, 30.0, 40.0, 50.0, 60.0] {
-            let c = clipper(cutoff, drive);
-            let Tail::Finite(tail) = c.tail() else {
-                panic!("a finite tail");
-            };
-            for (what, x) in tail_stimuli(3_000) {
-                let mut c = clipper(cutoff, drive);
-                let mut padded: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
-                let n = padded.len();
-                padded.resize(n + 2 * tail.get() + 400, 0.0);
-                let out = run(&mut c, &padded);
-                let peak = out.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-                let floor = TAIL_FLOOR.to_amplitude().get() * peak;
-                let last = out.iter().rposition(|v| v.abs() > floor).unwrap();
-                assert!(
-                    last <= n - 1 + tail.get(),
-                    "{what} at {cutoff} Hz, {drive} dB: rings to frame {last}, input ends at {}, tail {}",
-                    n - 1,
-                    tail.get()
-                );
+    for floor_db in [TAIL_FLOOR, Db::new(-120.0)] {
+        for cutoff in [
+            20.0,
+            100.0,
+            300.0,
+            1_000.0,
+            5_000.0,
+            7_000.0,
+            10_000.0,
+            14_000.0,
+            20_000.0,
+            40_000.0,
+            0.4 * FS,
+        ] {
+            for drive in [-40.0, 0.0, 12.0, 20.0, 30.0, 40.0, 50.0, 60.0] {
+                let c = clipper(cutoff, drive);
+                let Tail::Finite(tail) = c.tail(floor_db) else {
+                    panic!("a finite tail");
+                };
+                for (what, x) in tail_stimuli(3_000) {
+                    let mut c = clipper(cutoff, drive);
+                    let mut padded: Vec<f64> = x.iter().map(|&v| f64::from(v)).collect();
+                    let n = padded.len();
+                    padded.resize(n + 2 * tail.get() + 400, 0.0);
+                    let out = run(&mut c, &padded);
+                    let peak = out.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                    let floor = floor_db.to_amplitude().get() * peak;
+                    let last = out.iter().rposition(|v| v.abs() > floor).unwrap();
+                    assert!(
+                        last <= n - 1 + tail.get(),
+                        "{what} at {cutoff} Hz, {drive} dB, floor {floor_db:?}: rings to frame {last}, input ends at {}, tail {}",
+                        n - 1,
+                        tail.get()
+                    );
+                }
             }
         }
     }
@@ -590,7 +593,7 @@ fn the_tail_is_that_of_the_controls_it_is_aimed_at() {
         cutoff: Hz::new(300.0),
         drive: ClipperDrive::new(Db::new(0.0)).unwrap(),
     };
-    assert_eq!(c.tail(), c.tail_at(&slow));
+    assert_eq!(c.tail(TAIL_FLOOR), c.tail_at(&slow, TAIL_FLOOR));
     let fast_hot = DiodeClipperControls {
         cutoff: Hz::new(8_000.0),
         drive: ClipperDrive::MAX,
@@ -600,10 +603,49 @@ fn the_tail_is_that_of_the_controls_it_is_aimed_at() {
         ..fast_hot
     };
     let frames = |t: Tail| t.samples().unwrap().get();
-    assert!(frames(c.tail_at(&fast_quiet)) < frames(c.tail()));
-    assert!(frames(c.tail_at(&fast_hot)) > frames(c.tail_at(&fast_quiet)));
+    assert!(frames(c.tail_at(&fast_quiet, TAIL_FLOOR)) < frames(c.tail(TAIL_FLOOR)));
+    assert!(frames(c.tail_at(&fast_hot, TAIL_FLOOR)) > frames(c.tail_at(&fast_quiet, TAIL_FLOOR)));
     c.retarget(&fast_hot).unwrap();
-    assert_eq!(c.tail(), c.tail_at(&fast_hot));
+    assert_eq!(c.tail(TAIL_FLOOR), c.tail_at(&fast_hot, TAIL_FLOOR));
+    // A deeper floor takes longer, and `tail_at` is the tail at that floor.
+    let deep = Db::new(-120.0);
+    assert!(frames(c.tail(deep)) > frames(c.tail(TAIL_FLOOR)));
+    assert_eq!(c.tail(deep), c.tail_at(&fast_hot, deep));
+}
+
+/// **`retarget_clamped` reads every cutoff**: a finite one as `retarget` does, an infinity as the
+/// bound on its side, a NaN as the default cutoff; the clipper then runs as if built from the
+/// limited value, and the checked form still refuses what is not finite.
+#[test]
+fn retarget_clamped_takes_every_cutoff() {
+    let at = |cutoff: f64| DiodeClipperControls {
+        cutoff: Hz::new(cutoff),
+        drive: ClipperDrive::MAX,
+    };
+    let target = |controls: &DiodeClipperControls| {
+        let mut c = DiodeClipper::<f64>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
+        c.retarget_clamped(controls);
+        (c.cutoff.target(), c.drive.target())
+    };
+    let top = DiodeClipperControls::MAX_CUTOFF_FRACTION * FS;
+    assert_eq!(target(&at(1_000.0)), (1_000.0, target(&at(1.0e3)).1));
+    assert_eq!(target(&at(f64::INFINITY)).0, top);
+    assert_eq!(target(&at(1.0e9)).0, top);
+    assert_eq!(target(&at(f64::NEG_INFINITY)).0, 20.0);
+    assert_eq!(target(&at(-5.0)).0, 20.0);
+    assert_eq!(
+        target(&at(f64::NAN)).0,
+        DiodeClipperControls::DEFAULT.cutoff.get()
+    );
+    assert_eq!(top, 0.4 * FS);
+    // What the checked form takes, the clamped form takes the same.
+    let mut checked = DiodeClipper::<f64>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
+    checked.retarget(&at(300.0)).unwrap();
+    assert_eq!(
+        (checked.cutoff.target(), checked.drive.target()),
+        target(&at(300.0))
+    );
+    assert!(checked.retarget(&at(f64::INFINITY)).is_err());
 }
 
 /// Solves `u + beta sinh u = x` by bisection: the circuit's equilibrium, from the figures of the
@@ -671,7 +713,7 @@ fn the_tail_of_the_linear_circuit_is_its_impulse_response_to_the_floor() {
         let k = (1e-3f64.ln() / p.abs().ln()).ceil() as usize;
         let c = clipper(cutoff, -60.0);
         assert_eq!(
-            c.tail(),
+            c.tail(TAIL_FLOOR),
             Tail::Finite(Samples::new(k + 2)),
             "{cutoff} Hz: the decay is {k} frames"
         );

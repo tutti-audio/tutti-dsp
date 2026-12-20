@@ -3,6 +3,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_nonlinear::{ClipperDrive, DiodeClipper, DiodeClipperControls};
 use tutti_units::{Db, Hz, SampleRate, Samples};
 
@@ -33,11 +34,15 @@ fn a_diode_clipper_processes_and_retargets_without_allocating() {
                     DiodeClipperControls::DEFAULT
                 })
                 .unwrap();
+            clipper.retarget_clamped(&DiodeClipperControls {
+                cutoff: Hz::new(f64::NAN),
+                drive: ClipperDrive::MAX,
+            });
             clipper.process(&mut stereo(&input, &mut output)).unwrap();
             let _ = (
                 clipper.width(),
-                clipper.tail(),
-                clipper.tail_at(&loud),
+                clipper.tail(TAIL_FLOOR),
+                clipper.tail_at(&loud, TAIL_FLOOR),
                 clipper.latency(),
             );
         }
