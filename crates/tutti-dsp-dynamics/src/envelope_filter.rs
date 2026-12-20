@@ -1,10 +1,9 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{DesignError, Filter, OnePoleState, Section, Svf, SvfCoefficients};
-use tutti_units::{Ballistics, Hz, Latency, Q, SampleRate, Samples, Seconds, Semitones, Tail};
+use tutti_units::{Ballistics, Db, Hz, Latency, Q, SampleRate, Samples, Seconds, Semitones, Tail};
 
 use crate::Follower;
-use crate::common::CHUNK;
+use crate::common::{CHUNK, ramp_tail};
 use crate::error::{ControlsError, within};
 use crate::key::key_levels;
 
@@ -81,7 +80,7 @@ impl Default for EnvelopeFilterControls {
 /// between the designs, so the output is the same however the signal is split into blocks. The level
 /// is of the input, so there is no feedback.
 ///
-/// There is no latency; the tail is the longest ring-out of the filter over the cutoffs it can reach.
+/// There is no latency; the [`tail`](Self::tail) is the longer of the filter's longest ring-out over the cutoffs it can reach and the cutoff coming to rest.
 /// A NaN or an infinity in the signal resets the filter's channel after the block that had it; in the
 /// level it reads as quiet.
 ///
@@ -243,24 +242,33 @@ impl<F: Float> EnvelopeFilter<F> {
         Latency::ZERO
     }
 
-    /// How long the filter rings after its input stops: the longest over the cutoff at silence and
-    /// at full scale (the ring-out is longest at the lowest cutoff, and a one-pole state decays
-    /// toward the cutoff the level then sets).
+    /// How long after the signal goes silent the filter keeps moving, to `floor`: the longer of
+    /// its ring-out, the longest over the cutoff at silence and at full scale (the ring-out is
+    /// longest at the lowest cutoff, and a one-pole state decays toward the cutoff the level then
+    /// sets), and the cutoff coming to rest. [`TAIL_FLOOR`] is the usual `floor`.
+    ///
+    /// The cutoff follows the level, which falls from at most 1 (the level is limited to full
+    /// scale) to 0 with the follower's release: `ceil(ln(floor) / ln(decay))` frames and one more
+    /// (see [`Dynamics::tail`](crate::Dynamics::tail)), and the two intervals the filter takes to
+    /// design the cutoff and ramp to it. A level that was lower takes less.
+    ///
+    /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.tail_for(&self.controls)
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.tail_for(&self.controls, floor)
     }
 
     /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
-    /// filter: the longest ring-out over the cutoffs `controls` can reach. [`Tail::Unknown`] for
-    /// controls that [`retarget`](Self::retarget) would refuse.
+    /// filter: the longer of the longest ring-out over the cutoffs `controls` can reach and the
+    /// cutoff coming to rest at their release. [`Tail::Unknown`] for controls that
+    /// [`retarget`](Self::retarget) would refuse.
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
     /// use tutti_buffers::ChannelCount;
-    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
     /// let mut wah = EnvelopeFilter::<f32>::new(
     ///     ChannelCount::MONO,
@@ -269,25 +277,29 @@ impl<F: Float> EnvelopeFilter<F> {
     ///     Samples::new(16),
     /// )?;
     /// let low = EnvelopeFilterControls { base: Hz::new(50.0), ..EnvelopeFilterControls::default() };
-    /// let asked = wah.tail_at(&low);
+    /// let asked = wah.tail_at(&low, TAIL_FLOOR);
     /// wah.retarget(&low)?;
-    /// assert_eq!(wah.tail(), asked);
+    /// assert_eq!(wah.tail(TAIL_FLOOR), asked);
     /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
     /// ```
     #[must_use]
-    pub fn tail_at(&self, controls: &EnvelopeFilterControls) -> Tail {
-        self.tail_for(controls)
+    pub fn tail_at(&self, controls: &EnvelopeFilterControls, floor: Db) -> Tail {
+        self.tail_for(controls, floor)
     }
 
-    fn tail_for(&self, controls: &EnvelopeFilterControls) -> Tail {
+    fn tail_for(&self, controls: &EnvelopeFilterControls, floor: Db) -> Tail {
         if self.check(controls).is_err() {
             return Tail::Unknown;
         }
         let at = |level: F| {
             self.design_for(controls, level)
-                .map_or(Tail::Unknown, |design| design.tail(TAIL_FLOOR))
+                .map_or(Tail::Unknown, |design| design.tail(floor))
         };
-        at(F::ZERO).max(at(F::ONE))
+        let ring = at(F::ZERO).max(at(F::ONE));
+        let moving = Follower::<F>::new(controls.times, self.rate)
+            .release_tail(floor)
+            .then(ramp_tail(Samples::new(2 * self.interval)));
+        ring.max(moving)
     }
 
     /// Runs the block's input into its output through the filter, the cutoff following the level of

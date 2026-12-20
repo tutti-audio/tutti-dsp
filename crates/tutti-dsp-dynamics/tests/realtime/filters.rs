@@ -65,11 +65,11 @@ fn an_envelope_filter_runs_without_allocating() {
                 depth: Semitones::new(f64::from(round % 36)),
                 ..EnvelopeFilterControls::default()
             };
-            let _ = wah.tail_at(&controls);
+            let _ = wah.tail_at(&controls, TAIL_FLOOR);
             wah.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
             wah.process(&mut block).unwrap();
-            let _ = (wah.tail(), wah.latency());
+            let _ = (wah.tail(TAIL_FLOOR), wah.latency());
         }
         wah.jump_to_target();
         wah.reset();

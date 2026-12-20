@@ -1,5 +1,6 @@
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_tail_covers, noise, tail_stimuli};
+use tutti_dsp_lti::TAIL_FLOOR;
 
 use super::*;
 use crate::testing::{CUTS, render};
@@ -173,26 +174,22 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
 }
 
 /// The filter rings for the tail it reports, at either end of the sweep, for an impulse, a noise burst
-/// and a step.
+/// and a step, at three floors.
 #[test]
 fn the_tail_covers_the_ring_out() {
-    for (name, input) in tail_stimuli(400) {
-        let mut w = wah::<f32>(FilterResponse::LowPass, &controls(-12.0, 0.0, 0.05));
-        let Tail::Finite(tail) = w.tail() else {
-            panic!("a finite tail");
-        };
-        let mut padded = input.clone();
-        padded.resize(input.len() + tail.get() + 4_000, 0.0);
-        let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
-            w.process(b).unwrap()
-        });
-        assert_tail_covers(
-            name,
-            input.len(),
-            tail.get(),
-            tutti_dsp_lti::TAIL_FLOOR,
-            &[&out],
-        );
+    for floor in [TAIL_FLOOR, Db::new(-60.0), Db::new(-120.0)] {
+        for (name, input) in tail_stimuli(400) {
+            let mut w = wah::<f32>(FilterResponse::LowPass, &controls(-12.0, 0.0, 0.05));
+            let Tail::Finite(tail) = w.tail(floor) else {
+                panic!("a finite tail");
+            };
+            let mut padded = input.clone();
+            padded.resize(input.len() + tail.get() + 4_000, 0.0);
+            let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
+                w.process(b).unwrap()
+            });
+            assert_tail_covers(name, input.len(), tail.get(), floor, &[&out]);
+        }
     }
 }
 
@@ -285,50 +282,105 @@ fn what_cannot_run_is_refused() {
 }
 
 /// `tail_at(c)` is the `tail()` of a filter that took `c`, for every response, in both floats; a lower
-/// base is a longer tail; controls `retarget` refuses have the tail `Unknown`.
+/// base is a longer tail (with a release short enough that the ring-out is the longer part); controls `retarget` refuses have the tail `Unknown`.
 #[test]
 fn tail_at_is_the_tail_after_the_controls_are_taken() {
     let mut previous = 0;
     for base in [4_000.0, 1_000.0, 250.0, 60.0] {
         let c = EnvelopeFilterControls {
             base: Hz::new(base),
-            ..controls(12.0, 0.01, 0.1)
+            ..controls(12.0, 0.01, 0.001)
         };
         for response in [
             FilterResponse::LowPass,
             FilterResponse::BandPass,
             FilterResponse::HighPass,
         ] {
-            let before = wah::<f32>(response, &controls(12.0, 0.01, 0.1));
-            let asked = before.tail_at(&c);
+            let before = wah::<f32>(response, &controls(12.0, 0.01, 0.001));
+            let asked = before.tail_at(&c, TAIL_FLOOR);
             assert_eq!(
-                wah::<f32>(response, &c).tail(),
+                wah::<f32>(response, &c).tail(TAIL_FLOOR),
                 asked,
                 "{response:?} {base}"
             );
             assert_eq!(
-                wah::<f64>(response, &c).tail(),
-                wah::<f64>(response, &controls(0.0, 0.0, 0.0)).tail_at(&c),
+                wah::<f64>(response, &c).tail(TAIL_FLOOR),
+                wah::<f64>(response, &controls(0.0, 0.0, 0.0)).tail_at(&c, TAIL_FLOOR),
                 "{response:?} {base}"
             );
         }
-        let Tail::Finite(frames) = wah::<f32>(FilterResponse::LowPass, &c).tail() else {
+        let Tail::Finite(frames) = wah::<f32>(FilterResponse::LowPass, &c).tail(TAIL_FLOOR) else {
             panic!("a finite tail");
         };
         assert!(frames.get() > previous, "{base} Hz");
         previous = frames.get();
     }
-    let probe = wah::<f32>(FilterResponse::LowPass, &controls(12.0, 0.01, 0.1));
+    let probe = wah::<f32>(FilterResponse::LowPass, &controls(12.0, 0.01, 0.001));
     for bad in [
         EnvelopeFilterControls {
             depth: Semitones::new(121.0),
-            ..controls(12.0, 0.01, 0.1)
+            ..controls(12.0, 0.01, 0.001)
         },
         EnvelopeFilterControls {
             base: Hz::new(30_000.0),
-            ..controls(12.0, 0.01, 0.1)
+            ..controls(12.0, 0.01, 0.001)
         },
     ] {
-        assert_eq!(probe.tail_at(&bad), Tail::Unknown, "{bad:?}");
+        assert_eq!(probe.tail_at(&bad, TAIL_FLOOR), Tail::Unknown, "{bad:?}");
     }
+}
+
+/// After a loud steady tone stops, the level that sets the cutoff falls with the release; the frames
+/// until it is within `floor` of where it was are no more than the tail, and the tail is no more than
+/// the two intervals the cutoff takes to follow and 3 frames over them.
+#[test]
+fn the_tail_covers_the_cutoff_coming_to_rest_and_is_close_to_it() {
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        // A high base keeps the filter's own ring short, so the release sets the tail.
+        let c = EnvelopeFilterControls {
+            base: Hz::new(8_000.0),
+            ..controls(12.0, 0.0, 0.02)
+        };
+        let mut w = wah::<f64>(FilterResponse::LowPass, &c);
+        let tail = w.tail(floor).samples().expect("a finite tail").get();
+        let loud = vec![1.0; 20_000];
+        render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
+            w.process(b).unwrap();
+        });
+        assert!((w.level.get() - 1.0).abs() < 1e-9);
+        let bound = floor.to_amplitude().get();
+        let mut measured = None;
+        for n in 1..=tail + 16 {
+            render(ChannelCount::MONO, &[0.0], usize::MAX, |_, b| {
+                w.process(b).unwrap();
+            });
+            if measured.is_none() && w.level.get() <= bound {
+                measured = Some(n);
+            }
+        }
+        let measured = measured.expect("the level falls within the floor in the frames rendered");
+        assert!(measured <= tail, "{floor:?}: {measured} > {tail}");
+        assert!(
+            tail <= measured + 2 * 16 + 3,
+            "{floor:?}: {tail} vs {measured}"
+        );
+    }
+}
+
+/// A longer release gives a longer tail once the cutoff's movement is the longer part.
+#[test]
+fn a_longer_release_gives_a_longer_tail() {
+    let tail = |release: f64| {
+        let c = EnvelopeFilterControls {
+            base: Hz::new(8_000.0),
+            ..controls(12.0, 0.0, release)
+        };
+        wah::<f32>(FilterResponse::LowPass, &c)
+            .tail(TAIL_FLOOR)
+            .samples()
+            .unwrap()
+            .get()
+    };
+    assert!(tail(0.04) > tail(0.02));
+    assert!(tail(0.02) > tail(0.01));
 }
