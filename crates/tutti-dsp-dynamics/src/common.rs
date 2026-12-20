@@ -24,7 +24,26 @@ pub const GAIN_RAMP: Seconds = Seconds::new(0.005);
 
 /// The widest knee, in dB, a curve runs: the knee term is at most `knee / 2`, and its square
 /// stays finite in `f32` up to this.
-pub(crate) const MAX_KNEE: Db = Db::new(400.0);
+pub const MAX_KNEE: Db = Db::new(400.0);
+
+/// The farthest a curve's threshold lies from 0 dB, either way, in dB: the same 400 dB as
+/// [`MAX_KNEE`] and [`MAX_MAKEUP`], so a level, a threshold and a knee together stay finite in
+/// `f32`. A signal's level is at least [`Db::FLOOR`], so a threshold past this either way acts at
+/// no level the processor measures.
+pub const MAX_THRESHOLD: Db = Db::new(400.0);
+
+/// The most makeup, in dB either way, a processor applies: 10^(400/20) is 1e20, so the gain of a
+/// makeup and a gain change stays finite whatever either is.
+pub const MAX_MAKEUP: Db = Db::new(400.0);
+
+/// `value` limited to `min..=max`, and 0 dB for a NaN.
+pub(crate) fn clamp_db(value: Db, min: Db, max: Db) -> Db {
+    if value.get().is_nan() {
+        Db::UNITY
+    } else {
+        Db::new(value.get().clamp(min.get(), max.get()))
+    }
+}
 
 /// The most an upward curve lifts, in dB: 10^(400/20) is 1e20, so the lift and a makeup stay finite
 /// together.

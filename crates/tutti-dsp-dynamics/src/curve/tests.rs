@@ -545,3 +545,49 @@ fn the_upward_curves_refuse_a_range_that_cannot_cap() {
         ));
     }
 }
+
+/// A threshold or a knee outside its range is refused by `new` and moved to the edge by `clamped`;
+/// inside the ranges the two are the same curve. A NaN reads as 0 dB.
+#[test]
+fn a_clamped_compressor_curve_is_the_checked_one_at_the_nearest_edge() {
+    let ratio = limit(4.0);
+    let at =
+        |threshold: f64, knee: f64| CompressorCurve::new(Db::new(threshold), ratio, Db::new(knee));
+    let clamped = |threshold: f64, knee: f64| {
+        CompressorCurve::clamped(Db::new(threshold), ratio, Db::new(knee))
+    };
+    let (t, k) = (MAX_THRESHOLD.get(), MAX_KNEE.get());
+    for (threshold, knee) in [(-20.0, 0.0), (-t, k), (t, 6.0), (0.0, 0.0)] {
+        assert_eq!(clamped(threshold, knee), at(threshold, knee).unwrap());
+    }
+    for (threshold, knee, edge) in [
+        (t + 1.0, 0.0, (t, 0.0)),
+        (-t - 1.0, 0.0, (-t, 0.0)),
+        (f64::INFINITY, 0.0, (t, 0.0)),
+        (f64::NEG_INFINITY, 0.0, (-t, 0.0)),
+        (-10.0, k + 1.0, (-10.0, k)),
+        (-10.0, -3.0, (-10.0, 0.0)),
+        (-10.0, f64::INFINITY, (-10.0, k)),
+        (f64::NAN, 0.0, (0.0, 0.0)),
+        (-10.0, f64::NAN, (-10.0, 0.0)),
+    ] {
+        assert!(at(threshold, knee).is_err(), "{threshold} {knee}");
+        assert_eq!(clamped(threshold, knee), at(edge.0, edge.1).unwrap());
+    }
+}
+
+/// A curve from the clamped constructor gives a finite gain change at every level a detector
+/// reports, in `f32`, even with the widest knee and the farthest threshold.
+#[test]
+fn a_clamped_curve_at_its_extremes_gives_a_finite_gain_in_f32() {
+    for threshold in [-MAX_THRESHOLD.get(), 0.0, MAX_THRESHOLD.get()] {
+        for knee in [0.0, MAX_KNEE.get()] {
+            let curve =
+                CompressorCurve::clamped(Db::new(threshold), limit(f64::INFINITY), Db::new(knee));
+            for level in [Db::FLOOR.get(), -60.0, 0.0, 60.0] {
+                let change = curve.gain_change(level as f32, threshold as f32);
+                assert!(change.is_finite(), "{threshold} {knee} {level}");
+            }
+        }
+    }
+}

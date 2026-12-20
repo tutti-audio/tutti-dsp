@@ -1,5 +1,6 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
+use tutti_dsp_section::Svf;
 use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
@@ -621,4 +622,78 @@ fn a_cut_and_a_lift_of_the_same_size_are_smoothed_alike() {
     for (n, (c, l)) in cuts.iter().zip(&lifts).enumerate() {
         assert!((c + l).abs() < 1e-9, "frame {n}: {c} and {l}");
     }
+}
+
+/// `retarget_clamped` takes controls `retarget` accepts exactly as it does, and a makeup or key
+/// filter `retarget` refuses at the nearest edge of its range, with nothing refused.
+#[test]
+fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside() {
+    let render_with = |apply: &dyn Fn(&mut Dynamics<f64, CompressorCurve>)| {
+        let mut c =
+            Dynamics::<f64, _>::new(ChannelCount::MONO, RATE, STEPS, CompressorCurve::default());
+        apply(&mut c);
+        c.jump_to_target();
+        let input: Vec<f64> = sine(4_800, Hz::new(1_000.0), RATE);
+        render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
+            c.process(DynamicsSignals::default(), block.input(), block)
+                .unwrap();
+        })
+    };
+    let base = controls(-20.0, 4.0, 0.002, 0.05);
+    let with = |makeup: f64, key_filter: KeyFilter| Controls {
+        makeup: Db::new(makeup),
+        key_filter,
+        ..base
+    };
+    let high = |cutoff: f64, q: f64| KeyFilter::HighPass {
+        cutoff: Hz::new(cutoff),
+        q: Q::new(q).unwrap(),
+    };
+    let nyquist_edge = Svf::<f64>::cutoff_range(RATE).end().get();
+    // Inside: the same bits.
+    for inside in [
+        with(6.0, KeyFilter::Off),
+        with(-400.0, high(120.0, 0.7)),
+        with(400.0, high(120.0, 12.0)),
+    ] {
+        assert_eq!(
+            render_with(&|c| c.retarget(&inside).unwrap()),
+            render_with(&|c| c.retarget_clamped(&inside)),
+        );
+    }
+    // Outside: refused by `retarget`, the edge for `retarget_clamped`.
+    let pairs = [
+        (with(500.0, KeyFilter::Off), with(400.0, KeyFilter::Off)),
+        (
+            with(f64::NEG_INFINITY, KeyFilter::Off),
+            with(-400.0, KeyFilter::Off),
+        ),
+        (with(f64::NAN, KeyFilter::Off), with(0.0, KeyFilter::Off)),
+        (
+            with(0.0, high(30_000.0, 0.7)),
+            with(0.0, high(nyquist_edge, 0.7)),
+        ),
+        (with(0.0, high(-5.0, 0.7)), with(0.0, high(1.0, 0.7))),
+    ];
+    for (asked, edge) in pairs {
+        let mut probe =
+            Dynamics::<f64, _>::new(ChannelCount::MONO, RATE, STEPS, CompressorCurve::default());
+        assert!(probe.retarget(&asked).is_err(), "{asked:?}");
+        assert_eq!(
+            render_with(&|c| c.retarget_clamped(&asked)),
+            render_with(&|c| c.retarget(&edge).unwrap()),
+            "{asked:?}",
+        );
+    }
+    // A `Q` past the range is not refused, which is a `Q` as good as any, but limited when clamped.
+    let loud = with(0.0, high(120.0, 1e9));
+    assert!(
+        Dynamics::<f64, _>::new(ChannelCount::MONO, RATE, STEPS, CompressorCurve::default())
+            .retarget(&loud)
+            .is_ok()
+    );
+    assert_eq!(
+        render_with(&|c| c.retarget_clamped(&loud)),
+        render_with(&|c| c.retarget(&with(0.0, high(120.0, 1000.0))).unwrap()),
+    );
 }

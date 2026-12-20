@@ -1,7 +1,7 @@
 use tutti_buffers::Float;
 use tutti_units::{Amplitude, CompressionRatio, Db};
 
-use crate::common::{MAX_KNEE, MAX_RANGE};
+use crate::common::{MAX_KNEE, MAX_RANGE, MAX_THRESHOLD, clamp_db};
 use crate::error::{ControlsError, finite, within};
 
 /// The static gain computer of a [`Dynamics`](crate::Dynamics) processor: a level in dB maps to a gain
@@ -125,8 +125,8 @@ pub(crate) fn upward_gain_lift<F: Float>(input_db: F, threshold: F, ratio: F, kn
 /// ```
 ///
 /// With the `serde` feature a curve saves as its threshold, ratio and knee (a ratio of `None` as
-/// `null`) and is read back through [`new`](Self::new), which refuses a threshold that is not
-/// finite and a knee outside 0 to 400 dB; the ratio is a [`CompressionRatio`], so a ratio under 1,
+/// `null`) and is read back through [`new`](Self::new), which refuses a threshold outside 400 dB
+/// either way and a knee outside 0 to 400 dB; the ratio is a [`CompressionRatio`], so a ratio under 1,
 /// NaN or infinite is refused as it is read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
@@ -148,14 +148,23 @@ impl CompressorCurve {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold or a knee that is not finite and
-    /// [`ControlsError::OutOfRange`] for a knee outside 0 to 400 dB. A ratio needs no check: a
-    /// [`CompressionRatio`] is finite and at least 1.
+    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)) or a knee outside 0 to 400 dB
+    /// ([`MAX_KNEE`](crate::MAX_KNEE)). A ratio needs no check: a [`CompressionRatio`] is finite and
+    /// at least 1. [`clamped`](Self::clamped) takes the same values and moves what is outside into
+    /// the ranges.
     pub fn new(
         threshold: Db,
         ratio: Option<CompressionRatio>,
         knee: Db,
     ) -> Result<Self, ControlsError> {
-        finite("threshold", threshold.get())?;
+        within(
+            "threshold",
+            threshold.get(),
+            -MAX_THRESHOLD.get(),
+            MAX_THRESHOLD.get(),
+            "within 400 dB either way",
+        )?;
         within(
             "knee",
             knee.get(),
@@ -168,6 +177,31 @@ impl CompressorCurve {
             ratio,
             knee,
         })
+    }
+
+    /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)) and a knee into 0 to 400 dB
+    /// ([`MAX_KNEE`](crate::MAX_KNEE)), so no value is refused. A threshold or a knee that is NaN
+    /// reads as 0 dB. A ratio is already in its range by its type; use
+    /// [`CompressionRatio::clamped`] to bring a plain number into it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::{CompressorCurve, MAX_KNEE};
+    /// use tutti_units::{CompressionRatio, Db};
+    ///
+    /// let ratio = Some(CompressionRatio::clamped(4.0));
+    /// let curve = CompressorCurve::clamped(Db::new(f64::NAN), ratio, Db::new(1e9));
+    /// assert_eq!(curve, CompressorCurve::new(Db::new(0.0), ratio, MAX_KNEE).unwrap());
+    /// ```
+    #[must_use]
+    pub fn clamped(threshold: Db, ratio: Option<CompressionRatio>, knee: Db) -> Self {
+        Self {
+            threshold: clamp_db(threshold, -MAX_THRESHOLD, MAX_THRESHOLD),
+            ratio,
+            knee: clamp_db(knee, Db::UNITY, MAX_KNEE),
+        }
     }
 
     /// The gain reduction at the input level `input`: how many dB under `input` the output is, 0

@@ -4,15 +4,11 @@ use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
-use crate::common::{db_gain, driven, for_chunks, level_db, scale_by_gains};
+use crate::common::{MAX_MAKEUP, clamp_db, db_gain, driven, for_chunks, level_db, scale_by_gains};
 use crate::curve::GainCurve;
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
-
-/// The most makeup, in dB either way, a processor applies: 10^(400/20) is 1e20, so the gain of a
-/// makeup and a gain change stays finite whatever either is.
-const MAX_MAKEUP: f64 = 400.0;
 
 /// The controls of a [`Dynamics`] processor: what its curve is, and how the gain it asks for is
 /// smoothed, made up and keyed.
@@ -178,9 +174,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             deepest: F::ZERO,
             key: KeyPath::new(width, rate),
         };
-        // The defaults are valid: nothing here can be refused.
-        let default = processor.retarget(&DynamicsControls::new(curve));
-        debug_assert!(default.is_ok());
+        processor.retarget_clamped(&DynamicsControls::new(curve));
         processor
     }
 
@@ -211,11 +205,31 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] or [`ControlsError::OutOfRange`] for a makeup that is not within
-    /// 400 dB either way, and [`ControlsError::Design`] for a key filter the rate cannot design.
-    /// Nothing changes when a control is refused.
+    /// 400 dB either way ([`MAX_MAKEUP`]), and [`ControlsError::Design`] for a key filter the rate
+    /// cannot design. Nothing changes when a control is refused. The curve and the times are
+    /// checked where they are built; [`retarget_clamped`](Self::retarget_clamped) moves the
+    /// makeup and the key filter into their ranges instead of refusing them.
     pub fn retarget(&mut self, controls: &DynamicsControls<C>) -> Result<(), ControlsError> {
         let makeup = self.check(controls)?;
         self.key.retarget(controls.key_filter)?;
+        self.adopt(controls, makeup);
+        Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with the makeup moved into 400 dB either way (a NaN makeup
+    /// reads as 0 dB) and the key filter's cutoff and `Q` into the ranges of
+    /// [`Svf::lowpass_clamped`](tutti_dsp_section::Svf::lowpass_clamped), so no controls are
+    /// refused: a caller that has built its curve and times from clamped values has nothing left
+    /// to handle. Controls that [`retarget`](Self::retarget) accepts take effect as they do
+    /// there. Allocates nothing.
+    pub fn retarget_clamped(&mut self, controls: &DynamicsControls<C>) {
+        let makeup = clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get();
+        self.key.retarget_clamped(controls.key_filter);
+        self.adopt(controls, makeup);
+    }
+
+    /// Takes `controls` whose makeup, `makeup` dB, and key filter are already in range.
+    fn adopt(&mut self, controls: &DynamicsControls<C>, makeup: f64) {
         self.design = Design {
             curve: controls.curve,
             threshold: F::from_unit(controls.curve.threshold()),
@@ -223,7 +237,6 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             makeup: F::from_design(makeup),
         };
         self.makeup.retarget(self.design.makeup);
-        Ok(())
     }
 
     /// Checks `controls` as [`retarget`](Self::retarget) does, changing nothing: the makeup in dB when
@@ -232,8 +245,8 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         let makeup = within(
             "makeup",
             controls.makeup.get(),
-            -MAX_MAKEUP,
-            MAX_MAKEUP,
+            -MAX_MAKEUP.get(),
+            MAX_MAKEUP.get(),
             "within 400 dB either way",
         )?;
         self.key.check(controls.key_filter)?;

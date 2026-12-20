@@ -126,7 +126,7 @@ mod true_peak_meter;
 mod weights;
 
 pub use brickwall::{Brickwall, BrickwallControls, BrickwallSignals};
-pub use common::GAIN_RAMP;
+pub use common::{GAIN_RAMP, MAX_KNEE, MAX_MAKEUP, MAX_THRESHOLD};
 pub use curve::{
     CompressorCurve, GainCurve, LimiterCurve, UpwardCompressorCurve, UpwardExpanderCurve,
 };
@@ -136,6 +136,7 @@ pub use envelope_filter::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse
 pub use error::ControlsError;
 pub use follower::{
     Detector, Follower, MeanSquare, MeanSquareDetector, Measure, Peak, PeakDetector,
+    clamped_ballistics,
 };
 pub use gate::{Gate, GateControls, GateSignals};
 pub use k_weighting::KWeighting;

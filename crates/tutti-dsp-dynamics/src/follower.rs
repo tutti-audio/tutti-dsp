@@ -3,7 +3,7 @@ use core::ops::Range;
 
 use tutti_buffers::{Float, Planes};
 use tutti_dsp_section::{OnePole, OnePoleState};
-use tutti_units::{Ballistics, Real, SampleRate};
+use tutti_units::{Ballistics, Real, SampleRate, Seconds};
 
 use crate::key_levels;
 
@@ -83,6 +83,34 @@ impl<F: Real> Follower<F> {
         };
         pole.step(state, target)
     }
+}
+
+/// The [`Ballistics`] of `attack` and `release`, each moved into its range, so no pair is refused:
+/// a time that is negative or NaN reads as 0 (instant) and one that is infinite as the longest
+/// finite time. [`Ballistics::new`] returns `None` for the same values.
+///
+/// This is the clamped form of a constructor of `tutti-units`, which owns the type; it lives here
+/// until that crate has its own.
+///
+/// # Examples
+///
+/// ```
+/// use tutti_dsp_dynamics::clamped_ballistics;
+/// use tutti_units::{Ballistics, Seconds};
+///
+/// let times = clamped_ballistics(Seconds::new(f64::NAN), Seconds::new(0.2));
+/// assert_eq!(times, Ballistics::new(Seconds::ZERO, Seconds::new(0.2)).unwrap());
+/// ```
+#[must_use]
+pub fn clamped_ballistics(attack: Seconds, release: Seconds) -> Ballistics {
+    let time = |t: Seconds| {
+        Seconds::new(if t.get() > 0.0 {
+            t.get().min(f64::MAX)
+        } else {
+            0.0
+        })
+    };
+    Ballistics::new(time(attack), time(release)).expect("both times are finite and not negative")
 }
 
 /// A function from a sample to the quantity a [`Detector`] smooths.

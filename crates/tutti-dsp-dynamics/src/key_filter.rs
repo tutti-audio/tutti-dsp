@@ -59,6 +59,16 @@ impl KeyFilter {
         }
     }
 
+    /// The filter's coefficients at `rate` with its cutoff moved into [`Svf::cutoff_range`] and
+    /// its `Q` into [`Svf::MIN_Q`] up to [`Svf::MAX_Q`], or `None` for [`Off`](Self::Off).
+    fn design_clamped<F: Float>(self, rate: SampleRate) -> Option<SvfCoefficients<F>> {
+        match self {
+            Self::Off => None,
+            Self::HighPass { cutoff, q } => Some(Svf::highpass_clamped(cutoff, q, rate).into()),
+            Self::BandPass { cutoff, q } => Some(Svf::bandpass_clamped(cutoff, q, rate).into()),
+        }
+    }
+
     /// The filter's coefficients at `rate`, or `None` for [`Off`](Self::Off).
     ///
     /// # Errors
@@ -107,6 +117,16 @@ impl<F: Float> KeyPath<F> {
         }
         self.coefficients = coefficients;
         Ok(())
+    }
+
+    /// As [`retarget`](Self::retarget) with `filter` clamped (see [`KeyFilter::design_clamped`]),
+    /// which cannot fail.
+    pub(crate) fn retarget_clamped(&mut self, filter: KeyFilter) {
+        let coefficients = filter.design_clamped::<F>(self.rate);
+        if self.coefficients.is_none() {
+            self.states.fill(SvfState::default());
+        }
+        self.coefficients = coefficients;
     }
 
     /// Silences the filter's state.
