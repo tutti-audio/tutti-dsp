@@ -316,9 +316,12 @@ impl UpwardCompressorCurve {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite and
-    /// [`ControlsError::OutOfRange`] for a knee outside 0 to 400 dB or a range outside 0 to 400 dB.
-    /// A ratio needs no check: a [`CompressionRatio`] is finite and at least 1, and `None` lifts
-    /// every level under the threshold to it.
+    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a knee outside 0 to 400 dB
+    /// ([`MAX_KNEE`](crate::MAX_KNEE)) or a range outside 0 to 400 dB
+    /// ([`MAX_RANGE`](crate::MAX_RANGE)). A ratio needs no check: a [`CompressionRatio`] is finite
+    /// and at least 1, and `None` lifts every level under the threshold to it.
+    /// [`clamped`](Self::clamped) takes the same values and moves what is outside into the ranges.
     pub fn new(
         threshold: Db,
         ratio: Option<CompressionRatio>,
@@ -333,6 +336,32 @@ impl UpwardCompressorCurve {
             knee,
             range,
         })
+    }
+
+    /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a knee into 0 to 400 dB
+    /// ([`MAX_KNEE`](crate::MAX_KNEE)) and a range into 0 to 400 dB
+    /// ([`MAX_RANGE`](crate::MAX_RANGE)), so no value is refused. A threshold, knee or range that
+    /// is NaN reads as 0 dB.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::{MAX_RANGE, UpwardCompressorCurve};
+    /// use tutti_units::{CompressionRatio, Db};
+    ///
+    /// let ratio = Some(CompressionRatio::clamped(2.0));
+    /// let curve = UpwardCompressorCurve::clamped(Db::new(-40.0), ratio, Db::new(0.0), Db::new(1e9));
+    /// assert_eq!(curve, UpwardCompressorCurve::new(Db::new(-40.0), ratio, Db::new(0.0), MAX_RANGE).unwrap());
+    /// ```
+    #[must_use]
+    pub fn clamped(threshold: Db, ratio: Option<CompressionRatio>, knee: Db, range: Db) -> Self {
+        Self {
+            threshold: clamp_db(threshold, -MAX_THRESHOLD, MAX_THRESHOLD),
+            ratio,
+            knee: clamp_db(knee, Db::UNITY, MAX_KNEE),
+            range: clamp_db(range, Db::UNITY, MAX_RANGE),
+        }
     }
 
     /// The most the curve lifts a level, in dB.
@@ -439,8 +468,12 @@ impl UpwardExpanderCurve {
     /// # Errors
     ///
     /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite and
-    /// [`ControlsError::OutOfRange`] for a knee outside 0 to 400 dB or a range outside 0 to 400 dB.
-    /// A ratio with no limit would lift without bound, so the ratio is not an `Option`.
+    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a knee outside 0 to 400 dB
+    /// ([`MAX_KNEE`](crate::MAX_KNEE)) or a range outside 0 to 400 dB
+    /// ([`MAX_RANGE`](crate::MAX_RANGE)). A ratio with no limit would lift without bound, so the
+    /// ratio is not an `Option`. [`clamped`](Self::clamped) takes the same values and moves what
+    /// is outside into the ranges.
     pub fn new(
         threshold: Db,
         ratio: CompressionRatio,
@@ -456,6 +489,33 @@ impl UpwardExpanderCurve {
             knee,
             range,
         })
+    }
+
+    /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a knee into 0 to 400 dB
+    /// ([`MAX_KNEE`](crate::MAX_KNEE)) and a range into 0 to 400 dB
+    /// ([`MAX_RANGE`](crate::MAX_RANGE)), so no value is refused. A threshold, knee or range that
+    /// is NaN reads as 0 dB.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::UpwardExpanderCurve;
+    /// use tutti_units::{CompressionRatio, Db};
+    ///
+    /// let ratio = CompressionRatio::clamped(2.0);
+    /// let curve = UpwardExpanderCurve::clamped(Db::new(-1e9), ratio, Db::new(f64::NAN), Db::new(12.0));
+    /// let edge = UpwardExpanderCurve::new(Db::new(-400.0), ratio, Db::new(0.0), Db::new(12.0)).unwrap();
+    /// assert_eq!(curve, edge);
+    /// ```
+    #[must_use]
+    pub fn clamped(threshold: Db, ratio: CompressionRatio, knee: Db, range: Db) -> Self {
+        Self {
+            threshold: clamp_db(threshold, -MAX_THRESHOLD, MAX_THRESHOLD),
+            ratio,
+            knee: clamp_db(knee, Db::UNITY, MAX_KNEE),
+            range: clamp_db(range, Db::UNITY, MAX_RANGE),
+        }
     }
 
     /// The most the curve lifts a level, in dB.
@@ -573,12 +633,52 @@ impl LimiterCurve {
     ///
     /// # Errors
     ///
-    /// [`ControlsError::NotFinite`] for a threshold or a ceiling that is not finite.
+    /// [`ControlsError::NotFinite`] for a threshold or a ceiling that is not finite and
+    /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)). A ceiling has no range of its own: the figures
+    /// above limit what it reaches. [`clamped`](Self::clamped) takes the same values and moves
+    /// what is outside the range.
     pub fn new(threshold: Db, ceiling: Db) -> Result<Self, ControlsError> {
-        let (threshold, ceiling) = (
-            finite("threshold", threshold.get())?,
-            finite("ceiling", ceiling.get())?,
-        );
+        let threshold = within(
+            "threshold",
+            threshold.get(),
+            -MAX_THRESHOLD.get(),
+            MAX_THRESHOLD.get(),
+            "within 400 dB either way",
+        )?;
+        let ceiling = finite("ceiling", ceiling.get())?;
+        Ok(Self::from_db(threshold, ceiling))
+    }
+
+    /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
+    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)) and a ceiling that is not finite moved to the
+    /// largest or smallest finite level, so no value is refused. A threshold or a ceiling that is
+    /// NaN reads as 0 dB.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_dynamics::LimiterCurve;
+    /// use tutti_units::Db;
+    ///
+    /// let curve = LimiterCurve::clamped(Db::new(f64::NEG_INFINITY), Db::new(f64::NAN));
+    /// assert_eq!(curve, LimiterCurve::new(Db::new(-400.0), Db::new(0.0)).unwrap());
+    /// ```
+    #[must_use]
+    pub fn clamped(threshold: Db, ceiling: Db) -> Self {
+        let ceiling = if ceiling.get().is_nan() {
+            0.0
+        } else {
+            ceiling.get().clamp(f64::MIN, f64::MAX)
+        };
+        Self::from_db(
+            clamp_db(threshold, -MAX_THRESHOLD, MAX_THRESHOLD).get(),
+            ceiling,
+        )
+    }
+
+    /// The curve of a finite `threshold` within 400 dB either way and a finite `ceiling`.
+    fn from_db(threshold: f64, ceiling: f64) -> Self {
         let amplitude = |db: f64| Db::new(db).to_amplitude().get();
         let gap = (ceiling - threshold).min(Self::MAX_GAP);
         let threshold_lin = amplitude(threshold).max(f64::from(f32::MIN_POSITIVE));
@@ -587,11 +687,11 @@ impl LimiterCurve {
         let over = amplitude(ceiling)
             .min(Self::MAX_OVER)
             .min(threshold_lin * f64::from(f32::MAX));
-        Ok(Self {
+        Self {
             threshold: threshold_lin,
             over,
             below: amplitude(gap).min(over / threshold_lin),
-        })
+        }
     }
 
     /// The gain for a peak amplitude. It divides by `peak` only when `peak` is over the threshold,

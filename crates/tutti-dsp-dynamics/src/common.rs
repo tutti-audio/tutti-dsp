@@ -54,9 +54,10 @@ pub(crate) fn clamp_db(value: Db, min: Db, max: Db) -> Db {
     }
 }
 
-/// The most an upward curve lifts, in dB: 10^(400/20) is 1e20, so the lift and a makeup stay finite
-/// together.
-pub(crate) const MAX_RANGE: Db = Db::new(400.0);
+/// The most an upward curve lifts, and the deepest a [`Gate`](crate::Gate) closes, in dB:
+/// 10^(400/20) is 1e20, so the lift and a makeup stay finite together and a closed gain of
+/// 10^(-400/20) is silence to every float.
+pub const MAX_RANGE: Db = Db::new(400.0);
 
 /// Frame `i` of a control `signal`, or `None` where nothing drives it: no signal, a frame past its
 /// end, or a value that is not finite.

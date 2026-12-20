@@ -126,7 +126,7 @@ mod true_peak_meter;
 mod weights;
 
 pub use brickwall::{Brickwall, BrickwallControls, BrickwallSignals};
-pub use common::{GAIN_RAMP, MAX_KNEE, MAX_MAKEUP, MAX_THRESHOLD};
+pub use common::{GAIN_RAMP, MAX_KNEE, MAX_MAKEUP, MAX_RANGE, MAX_THRESHOLD};
 pub use curve::{
     CompressorCurve, GainCurve, LimiterCurve, UpwardCompressorCurve, UpwardExpanderCurve,
 };

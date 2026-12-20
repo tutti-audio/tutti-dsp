@@ -181,10 +181,8 @@ fn a_limiter_curve_brings_a_peak_to_the_ceiling() {
 /// the output of a peak under the threshold is never raised past the ceiling.
 #[test]
 fn the_clamped_figures_keep_the_gain_finite_and_under_the_ceiling() {
-    for threshold in [-1.0e300, -1.0e9, -800.0, -144.0] {
-        let curve = LimiterCurve::new(Db::new(threshold), Db::new(0.0))
-            .unwrap()
-            .in_float::<f32>();
+    for threshold in [-1.0e300, -1.0e9, -800.0, -400.0, -144.0] {
+        let curve = LimiterCurve::clamped(Db::new(threshold), Db::new(0.0)).in_float::<f32>();
         for peak in [0.0f32, f32::MIN_POSITIVE, 1.0e-30, 1.0, 1.0e30, f32::MAX] {
             let gain = curve.gain(peak);
             assert!(
@@ -197,6 +195,15 @@ fn the_clamped_figures_keep_the_gain_finite_and_under_the_ceiling() {
                 gain * peak
             );
         }
+    }
+    for far in [-1.0e300, -401.0, 401.0, 1.0e300] {
+        assert!(matches!(
+            LimiterCurve::new(Db::new(far), Db::UNITY),
+            Err(ControlsError::OutOfRange {
+                control: "threshold",
+                ..
+            })
+        ));
     }
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(matches!(
@@ -589,5 +596,102 @@ fn a_clamped_curve_at_its_extremes_gives_a_finite_gain_in_f32() {
                 assert!(change.is_finite(), "{threshold} {knee} {level}");
             }
         }
+    }
+}
+
+/// A limiter curve's threshold outside 400 dB either way, or a ceiling that is not finite, is refused
+/// by `new` and moved by `clamped`; inside the ranges the two are the same curve. A NaN reads as 0 dB.
+#[test]
+fn a_clamped_limiter_curve_is_the_checked_one_at_the_nearest_edge() {
+    let t = MAX_THRESHOLD.get();
+    for (threshold, ceiling) in [(-6.0, -0.3), (-t, 0.0), (t, 6.0), (0.0, 1.0e300)] {
+        assert_eq!(
+            LimiterCurve::clamped(Db::new(threshold), Db::new(ceiling)),
+            LimiterCurve::new(Db::new(threshold), Db::new(ceiling)).unwrap()
+        );
+    }
+    let at = |threshold: f64, ceiling: f64| {
+        LimiterCurve::new(Db::new(threshold), Db::new(ceiling)).unwrap()
+    };
+    for (threshold, ceiling, edge) in [
+        (t + 1.0, 0.0, (t, 0.0)),
+        (-t - 1.0, -3.0, (-t, -3.0)),
+        (f64::INFINITY, 0.0, (t, 0.0)),
+        (f64::NEG_INFINITY, 0.0, (-t, 0.0)),
+        (f64::NAN, 0.0, (0.0, 0.0)),
+        (-6.0, f64::NAN, (-6.0, 0.0)),
+        (-6.0, f64::INFINITY, (-6.0, f64::MAX)),
+        (-6.0, f64::NEG_INFINITY, (-6.0, f64::MIN)),
+    ] {
+        assert!(
+            LimiterCurve::new(Db::new(threshold), Db::new(ceiling)).is_err(),
+            "{threshold} {ceiling}"
+        );
+        assert_eq!(
+            LimiterCurve::clamped(Db::new(threshold), Db::new(ceiling)),
+            at(edge.0, edge.1)
+        );
+    }
+}
+
+/// An upward curve's threshold, knee and range outside their ranges are refused by `new` and moved to
+/// the edge by `clamped`; inside them the two are the same curve. A NaN reads as 0 dB.
+#[test]
+fn a_clamped_upward_curve_is_the_checked_one_at_the_nearest_edge() {
+    let (t, k, r) = (MAX_THRESHOLD.get(), MAX_KNEE.get(), MAX_RANGE.get());
+    let ratio = CompressionRatio::new(3.0).unwrap();
+    let compressor = |threshold: f64, knee: f64, range: f64| {
+        UpwardCompressorCurve::new(
+            Db::new(threshold),
+            Some(ratio),
+            Db::new(knee),
+            Db::new(range),
+        )
+    };
+    let compressor_clamped = |threshold: f64, knee: f64, range: f64| {
+        UpwardCompressorCurve::clamped(
+            Db::new(threshold),
+            Some(ratio),
+            Db::new(knee),
+            Db::new(range),
+        )
+    };
+    let expander = |threshold: f64, knee: f64, range: f64| {
+        UpwardExpanderCurve::new(Db::new(threshold), ratio, Db::new(knee), Db::new(range))
+    };
+    let expander_clamped = |threshold: f64, knee: f64, range: f64| {
+        UpwardExpanderCurve::clamped(Db::new(threshold), ratio, Db::new(knee), Db::new(range))
+    };
+    for (threshold, knee, range) in [(-20.0, 0.0, 12.0), (-t, k, r), (t, 6.0, 0.0)] {
+        assert_eq!(
+            compressor_clamped(threshold, knee, range),
+            compressor(threshold, knee, range).unwrap()
+        );
+        assert_eq!(
+            expander_clamped(threshold, knee, range),
+            expander(threshold, knee, range).unwrap()
+        );
+    }
+    for (given, edge) in [
+        ((t + 1.0, 0.0, 12.0), (t, 0.0, 12.0)),
+        ((-t - 1.0, 0.0, 12.0), (-t, 0.0, 12.0)),
+        ((f64::INFINITY, 0.0, 12.0), (t, 0.0, 12.0)),
+        ((-10.0, k + 1.0, 12.0), (-10.0, k, 12.0)),
+        ((-10.0, -3.0, 12.0), (-10.0, 0.0, 12.0)),
+        ((-10.0, 0.0, r + 1.0), (-10.0, 0.0, r)),
+        ((-10.0, 0.0, -1.0), (-10.0, 0.0, 0.0)),
+        ((f64::NAN, f64::NAN, f64::NAN), (0.0, 0.0, 0.0)),
+        ((-10.0, 0.0, f64::INFINITY), (-10.0, 0.0, r)),
+    ] {
+        assert!(compressor(given.0, given.1, given.2).is_err(), "{given:?}");
+        assert!(expander(given.0, given.1, given.2).is_err(), "{given:?}");
+        assert_eq!(
+            compressor_clamped(given.0, given.1, given.2),
+            compressor(edge.0, edge.1, edge.2).unwrap()
+        );
+        assert_eq!(
+            expander_clamped(given.0, given.1, given.2),
+            expander(edge.0, edge.1, edge.2).unwrap()
+        );
     }
 }
