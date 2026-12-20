@@ -317,9 +317,9 @@ impl UpwardCompressorCurve {
     ///
     /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite and
     /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a knee outside 0 to 400 dB
-    /// ([`MAX_KNEE`](crate::MAX_KNEE)) or a range outside 0 to 400 dB
-    /// ([`MAX_RANGE`](crate::MAX_RANGE)). A ratio needs no check: a [`CompressionRatio`] is finite
+    /// ([`MAX_THRESHOLD`]), a knee outside 0 to 400 dB
+    /// ([`MAX_KNEE`]) or a range outside 0 to 400 dB
+    /// ([`MAX_RANGE`]). A ratio needs no check: a [`CompressionRatio`] is finite
     /// and at least 1, and `None` lifts every level under the threshold to it.
     /// [`clamped`](Self::clamped) takes the same values and moves what is outside into the ranges.
     pub fn new(
@@ -339,9 +339,9 @@ impl UpwardCompressorCurve {
     }
 
     /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a knee into 0 to 400 dB
-    /// ([`MAX_KNEE`](crate::MAX_KNEE)) and a range into 0 to 400 dB
-    /// ([`MAX_RANGE`](crate::MAX_RANGE)), so no value is refused. A threshold, knee or range that
+    /// ([`MAX_THRESHOLD`]), a knee into 0 to 400 dB
+    /// ([`MAX_KNEE`]) and a range into 0 to 400 dB
+    /// ([`MAX_RANGE`]), so no value is refused. A threshold, knee or range that
     /// is NaN reads as 0 dB.
     ///
     /// # Examples
@@ -469,9 +469,9 @@ impl UpwardExpanderCurve {
     ///
     /// [`ControlsError::NotFinite`] for a threshold, a knee or a range that is not finite and
     /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a knee outside 0 to 400 dB
-    /// ([`MAX_KNEE`](crate::MAX_KNEE)) or a range outside 0 to 400 dB
-    /// ([`MAX_RANGE`](crate::MAX_RANGE)). A ratio with no limit would lift without bound, so the
+    /// ([`MAX_THRESHOLD`]), a knee outside 0 to 400 dB
+    /// ([`MAX_KNEE`]) or a range outside 0 to 400 dB
+    /// ([`MAX_RANGE`]). A ratio with no limit would lift without bound, so the
     /// ratio is not an `Option`. [`clamped`](Self::clamped) takes the same values and moves what
     /// is outside into the ranges.
     pub fn new(
@@ -492,9 +492,9 @@ impl UpwardExpanderCurve {
     }
 
     /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)), a knee into 0 to 400 dB
-    /// ([`MAX_KNEE`](crate::MAX_KNEE)) and a range into 0 to 400 dB
-    /// ([`MAX_RANGE`](crate::MAX_RANGE)), so no value is refused. A threshold, knee or range that
+    /// ([`MAX_THRESHOLD`]), a knee into 0 to 400 dB
+    /// ([`MAX_KNEE`]) and a range into 0 to 400 dB
+    /// ([`MAX_RANGE`]), so no value is refused. A threshold, knee or range that
     /// is NaN reads as 0 dB.
     ///
     /// # Examples
@@ -635,7 +635,7 @@ impl LimiterCurve {
     ///
     /// [`ControlsError::NotFinite`] for a threshold or a ceiling that is not finite and
     /// [`ControlsError::OutOfRange`] for a threshold outside 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)). A ceiling has no range of its own: the figures
+    /// ([`MAX_THRESHOLD`]). A ceiling has no range of its own: the figures
     /// above limit what it reaches. [`clamped`](Self::clamped) takes the same values and moves
     /// what is outside the range.
     pub fn new(threshold: Db, ceiling: Db) -> Result<Self, ControlsError> {
@@ -651,7 +651,7 @@ impl LimiterCurve {
     }
 
     /// The curve [`new`](Self::new) builds, with a threshold moved into 400 dB either way
-    /// ([`MAX_THRESHOLD`](crate::MAX_THRESHOLD)) and a ceiling that is not finite moved to the
+    /// ([`MAX_THRESHOLD`]) and a ceiling that is not finite moved to the
     /// largest or smallest finite level, so no value is refused. A threshold or a ceiling that is
     /// NaN reads as 0 dB.
     ///
