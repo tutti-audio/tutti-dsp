@@ -1,5 +1,5 @@
 use num_complex::Complex64;
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
 
 use crate::design::{DesignError, half_gain, omega, unit_delay};
@@ -366,7 +366,7 @@ impl<F: Real> From<FirstOrder<F>> for SecondOrder<F> {
     }
 }
 
-impl<F: Real + Lerp> Lerp for SecondOrder<F> {
+impl<F: Real> Lerp for SecondOrder<F> {
     /// Each coefficient blended linearly. The pairs `(a1, a2)` of the stable sections are the
     /// points of a triangle, which is convex, so every blend of two stable sets is stable as a
     /// frozen filter. A section whose coefficients move every few frames is not guaranteed
@@ -374,26 +374,26 @@ impl<F: Real + Lerp> Lerp for SecondOrder<F> {
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
-            b0: self.b0.lerp(&to.b0, k, n),
-            b1: self.b1.lerp(&to.b1, k, n),
-            b2: self.b2.lerp(&to.b2, k, n),
-            a1: self.a1.lerp(&to.a1, k, n),
-            a2: self.a2.lerp(&to.a2, k, n),
+            b0: lerp_step(self.b0, to.b0, k, n),
+            b1: lerp_step(self.b1, to.b1, k, n),
+            b2: lerp_step(self.b2, to.b2, k, n),
+            a1: lerp_step(self.a1, to.a1, k, n),
+            a2: lerp_step(self.a2, to.a2, k, n),
         }
     }
 
     /// The sum of the changes of the coefficients.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
-        self.b0.distance(&to.b0)
-            + self.b1.distance(&to.b1)
-            + self.b2.distance(&to.b2)
-            + self.a1.distance(&to.a1)
-            + self.a2.distance(&to.a2)
+        step_distance(self.b0, to.b0)
+            + step_distance(self.b1, to.b1)
+            + step_distance(self.b2, to.b2)
+            + step_distance(self.a1, to.a1)
+            + step_distance(self.a2, to.a2)
     }
 }
 
-impl<F: Real + Lerp> Section for SecondOrder<F> {
+impl<F: Real> Section for SecondOrder<F> {
     type Sample = F;
     const IDENTITY: Self = Self::IDENTITY;
     type State = SecondOrderState<F>;

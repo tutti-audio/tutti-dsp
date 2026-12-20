@@ -5,7 +5,6 @@ use alloc::vec::Vec;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MaxBlock, Planes};
 use tutti_dsp_delay_line::DelayLine;
 use tutti_dsp_fir::{FirError, Oversampler, Oversampling, OversamplingFactor};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{OnePole, OnePoleState};
 use tutti_units::{Db, Latency, SampleRate, Samples, Seconds, Tail, Unit};
 
@@ -184,7 +183,7 @@ pub struct Limiter<F: Float> {
     detector: Option<TruePeak<F>>,
 }
 
-impl<F: Float + Lerp> Limiter<F> {
+impl<F: Float> Limiter<F> {
     /// How far the true peak of the output of a [`true_peak`](Self::true_peak) limiter may exceed
     /// the ceiling: 1 dB. Two things make up the margin: a four times oversampled detector
     /// under-reads a component at half the sample rate by 0.69 dB (ITU-R BS.1770-5, Annex 2,

@@ -16,12 +16,12 @@ fn modes(of: &[Mode]) -> Modes {
     Modes::try_from(of).unwrap()
 }
 
-fn bank<F: Float + Lerp>(of: &[Mode]) -> ModalBank<F> {
+fn bank<F: Float>(of: &[Mode]) -> ModalBank<F> {
     ModalBank::new(&modes(of), ChannelCount::MONO, RATE)
 }
 
 /// The response of `bank` to a unit impulse, `frames` long, in blocks of `cut`.
-fn strike<F: Float + Lerp>(bank: &mut ModalBank<F>, frames: usize, cut: usize) -> Vec<F> {
+fn strike<F: Float>(bank: &mut ModalBank<F>, frames: usize, cut: usize) -> Vec<F> {
     render(
         ChannelCount::MONO,
         ChannelCount::MONO,

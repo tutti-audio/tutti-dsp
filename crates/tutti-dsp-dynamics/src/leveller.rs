@@ -1,5 +1,4 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, OnePoleState};
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Seconds, Tail};
 
@@ -116,7 +115,7 @@ pub struct Leveller<F: Float> {
     hops: u64,
 }
 
-impl<F: Float + Lerp> Leveller<F> {
+impl<F: Float> Leveller<F> {
     /// A leveller at `rate` over channels weighted by `weights`, at [`LevellerControls::default`] and
     /// 0 dB. Allocates. Do not call it from the audio thread.
     ///

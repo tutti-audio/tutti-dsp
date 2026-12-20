@@ -23,7 +23,7 @@ fn controls(target: f64, attack: f64, release: f64) -> LevellerControls {
     }
 }
 
-fn leveller<F: Float + Lerp>(controls: &LevellerControls) -> Leveller<F> {
+fn leveller<F: Float>(controls: &LevellerControls) -> Leveller<F> {
     let mut l = Leveller::new(RATE, &ChannelWeights::new(MONO).unwrap()).unwrap();
     l.retarget(controls).unwrap();
     l

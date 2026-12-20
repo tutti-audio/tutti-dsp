@@ -17,7 +17,7 @@ const TYPES: [LadderType; 4] = [
     LadderType::HP24,
 ];
 
-fn ladder<F: Float + Lerp>(width: ChannelCount, c: &LadderControls) -> Ladder<F> {
+fn ladder<F: Float>(width: ChannelCount, c: &LadderControls) -> Ladder<F> {
     Ladder::new(width, RATE, c, Samples::new(32)).unwrap()
 }
 

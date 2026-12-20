@@ -10,7 +10,8 @@
 //!
 //! [`lerp()`] and [`cubic_hermite`] interpolate between neighbouring samples, for reading a signal
 //! at a fractional position, and [`lagrange()`] is the weights of the polynomial through any number
-//! of them. Where a type parameter `F` appears it is `f32` or `f64`.
+//! of them. [`lerp_step`] and [`step_distance`] are the two methods of [`Lerp`] for any float width, so a set of
+//! coefficients generic over `F: Real` implements `Lerp` without asking `F` for it. Where a type parameter `F` appears it is `f32` or `f64`.
 //!
 //! [`FrameProgress`] counts a move of a possibly fractional number of frames from 0 to 1, where a
 //! [`Ramp`] takes a whole number of steps.
@@ -57,7 +58,7 @@ mod windowed_sinc;
 pub use fade::FadeLaw;
 pub use hermite::cubic_hermite;
 pub use lagrange::lagrange;
-pub use lerp::{Lerp, lerp};
+pub use lerp::{Lerp, lerp, lerp_step, step_distance};
 pub use progress::FrameProgress;
 pub use ramp::{Ramp, RampBlock, Steps};
 pub use windowed_sinc::WindowedSinc;

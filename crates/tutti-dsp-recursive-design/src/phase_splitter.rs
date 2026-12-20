@@ -1,4 +1,3 @@
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{SecondOrder, Series};
 use tutti_units::{Hz, Radians, Real, SampleRate};
 
@@ -94,14 +93,14 @@ pub type Quadrature<F> = Series<SecondOrder<F>, 4>;
 /// assert_eq!(in_phase.width(), quadrature.width());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PhaseSplitter<F: Real + Lerp> {
+pub struct PhaseSplitter<F: Real> {
     /// A frame of delay and four allpass sections.
     in_phase: InPhase<F>,
     /// Four allpass sections.
     quadrature: Quadrature<F>,
 }
 
-impl<F: Real + Lerp> PhaseSplitter<F> {
+impl<F: Real> PhaseSplitter<F> {
     /// The two chains.
     #[must_use]
     pub fn new() -> Self {
@@ -142,7 +141,7 @@ impl<F: Real + Lerp> PhaseSplitter<F> {
     }
 }
 
-impl<F: Real + Lerp> Default for PhaseSplitter<F> {
+impl<F: Real> Default for PhaseSplitter<F> {
     fn default() -> Self {
         Self::new()
     }

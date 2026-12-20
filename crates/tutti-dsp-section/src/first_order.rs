@@ -1,5 +1,5 @@
 use num_complex::Complex64;
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
 use crate::Section;
@@ -213,27 +213,29 @@ impl<F: Real> FirstOrder<F> {
     }
 }
 
-impl<F: Real + Lerp> Lerp for FirstOrder<F> {
+impl<F: Real> Lerp for FirstOrder<F> {
     /// Each coefficient blended linearly. The poles of two stable sections are in `-1..1` and
     /// so is every point between them: every blend is stable as a frozen filter. A section whose
     /// coefficients move every few frames is not guaranteed stable in the direct form.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
-            b0: self.b0.lerp(&to.b0, k, n),
-            b1: self.b1.lerp(&to.b1, k, n),
-            a1: self.a1.lerp(&to.a1, k, n),
+            b0: lerp_step(self.b0, to.b0, k, n),
+            b1: lerp_step(self.b1, to.b1, k, n),
+            a1: lerp_step(self.a1, to.a1, k, n),
         }
     }
 
     /// The sum of the changes of the coefficients.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
-        self.b0.distance(&to.b0) + self.b1.distance(&to.b1) + self.a1.distance(&to.a1)
+        step_distance(self.b0, to.b0)
+            + step_distance(self.b1, to.b1)
+            + step_distance(self.a1, to.a1)
     }
 }
 
-impl<F: Real + Lerp> Section for FirstOrder<F> {
+impl<F: Real> Section for FirstOrder<F> {
     type Sample = F;
     const IDENTITY: Self = Self::IDENTITY;
     type State = FirstOrderState<F>;

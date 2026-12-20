@@ -1,5 +1,5 @@
 use num_complex::Complex64;
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_section::{DesignError, Section, prewarp, ring_out};
 use tutti_units::{Db, Drive, Hz, Real, Resonance, SampleRate, Tail};
 
@@ -355,15 +355,15 @@ impl<F: Real> DiodeLadderCoefficients<F> {
     }
 }
 
-impl<F: Real + Lerp> Lerp for DiodeLadderCoefficients<F> {
+impl<F: Real> Lerp for DiodeLadderCoefficients<F> {
     /// The integrator gain, the loop gain and the drive blended linearly; the saturation is the
     /// target's.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
-            g: self.g.lerp(&to.g, k, n),
-            k: self.k.lerp(&to.k, k, n),
-            drive: self.drive.lerp(&to.drive, k, n),
+            g: lerp_step(self.g, to.g, k, n),
+            k: lerp_step(self.k, to.k, k, n),
+            drive: lerp_step(self.drive, to.drive, k, n),
             saturation: to.saturation,
         }
     }
@@ -371,11 +371,13 @@ impl<F: Real + Lerp> Lerp for DiodeLadderCoefficients<F> {
     /// The sum of the changes of the integrator gain, the loop gain and the drive.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
-        self.g.distance(&to.g) + self.k.distance(&to.k) + self.drive.distance(&to.drive)
+        step_distance(self.g, to.g)
+            + step_distance(self.k, to.k)
+            + step_distance(self.drive, to.drive)
     }
 }
 
-impl<F: Real + Lerp> Section for DiodeLadderCoefficients<F> {
+impl<F: Real> Section for DiodeLadderCoefficients<F> {
     type Sample = F;
     type State = DiodeLadderState<F>;
     const IDENTITY: Self = Self::IDENTITY;

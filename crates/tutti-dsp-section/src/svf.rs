@@ -1,5 +1,5 @@
 use num_complex::Complex64;
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail, Unit};
 
 use crate::design::{DesignError, half_gain, prewarp};
@@ -561,7 +561,7 @@ impl<F: Real> SvfCoefficients<F> {
     }
 }
 
-impl<F: Real + Lerp> Lerp for SvfCoefficients<F> {
+impl<F: Real> Lerp for SvfCoefficients<F> {
     /// Each coefficient blended linearly. `d`, `a2` and `a3` of a stable set are positive, and a
     /// blend of positive values is positive: every blend of two stable sets is stable as a frozen
     /// filter. A set that moves every few frames is bounded in the cases measured (a `Filter`
@@ -570,28 +570,28 @@ impl<F: Real + Lerp> Lerp for SvfCoefficients<F> {
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
-            d: self.d.lerp(&to.d, k, n),
-            a2: self.a2.lerp(&to.a2, k, n),
-            a3: self.a3.lerp(&to.a3, k, n),
-            m0: self.m0.lerp(&to.m0, k, n),
-            m1: self.m1.lerp(&to.m1, k, n),
-            m2: self.m2.lerp(&to.m2, k, n),
+            d: lerp_step(self.d, to.d, k, n),
+            a2: lerp_step(self.a2, to.a2, k, n),
+            a3: lerp_step(self.a3, to.a3, k, n),
+            m0: lerp_step(self.m0, to.m0, k, n),
+            m1: lerp_step(self.m1, to.m1, k, n),
+            m2: lerp_step(self.m2, to.m2, k, n),
         }
     }
 
     /// The sum of the changes of the coefficients.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
-        self.d.distance(&to.d)
-            + self.a2.distance(&to.a2)
-            + self.a3.distance(&to.a3)
-            + self.m0.distance(&to.m0)
-            + self.m1.distance(&to.m1)
-            + self.m2.distance(&to.m2)
+        step_distance(self.d, to.d)
+            + step_distance(self.a2, to.a2)
+            + step_distance(self.a3, to.a3)
+            + step_distance(self.m0, to.m0)
+            + step_distance(self.m1, to.m1)
+            + step_distance(self.m2, to.m2)
     }
 }
 
-impl<F: Real + Lerp> Section for SvfCoefficients<F> {
+impl<F: Real> Section for SvfCoefficients<F> {
     type Sample = F;
     type State = SvfState<F>;
     const IDENTITY: Self = Self::IDENTITY;

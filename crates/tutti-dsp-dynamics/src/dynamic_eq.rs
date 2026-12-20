@@ -1,5 +1,4 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{Filter, OnePole, OnePoleState, Section, Svf, SvfCoefficients};
 use tutti_units::{
@@ -143,7 +142,7 @@ struct Design<F> {
 /// assert!(peak(&output) < 0.5 * peak(&input));
 /// ```
 #[derive(Clone, Debug)]
-pub struct DynamicEq<F: Float + Lerp> {
+pub struct DynamicEq<F: Float> {
     rate: SampleRate,
     interval: usize,
     design: Design<F>,
@@ -158,7 +157,7 @@ pub struct DynamicEq<F: Float + Lerp> {
     phase: usize,
 }
 
-impl<F: Float + Lerp> DynamicEq<F> {
+impl<F: Float> DynamicEq<F> {
     /// A band of `width` channels at `rate` that does nothing until [`retarget`](Self::retarget),
     /// whose bell's coefficients are recomputed every `interval` frames (a smaller value tracks the
     /// level faster and costs more; 16 is a good figure) and ramped between.

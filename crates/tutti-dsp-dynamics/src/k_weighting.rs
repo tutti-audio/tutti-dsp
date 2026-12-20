@@ -1,6 +1,5 @@
 use num_complex::Complex64;
 use tutti_buffers::Float;
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, Series, Svf, SvfCoefficients, SvfParts, prewarp};
 use tutti_units::{Db, Hz, Q, Real, SampleRate};
 
@@ -130,7 +129,7 @@ impl KWeighting {
     /// The shelf then the high-pass, two sections in series to run with a
     /// [`Filter`](tutti_dsp_section::Filter), in the float `F`.
     #[must_use]
-    pub fn sections<F: Float + Lerp>(&self) -> Series<SvfCoefficients<F>, 2> {
+    pub fn sections<F: Float>(&self) -> Series<SvfCoefficients<F>, 2> {
         let mut series = Series::new();
         for parts in [self.shelf, self.high_pass] {
             let pushed = series.push(svf::<F>(parts).into());

@@ -1,5 +1,5 @@
 use num_complex::Complex64;
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_nonlinear::newton;
 use tutti_dsp_section::{DesignError, Section, prewarp, ring_out};
 use tutti_units::{Db, Drive, Hz, Normalized, Real, Resonance, SampleRate, Tail};
@@ -297,31 +297,31 @@ impl<F: Real> SallenKeyCoefficients<F> {
     }
 }
 
-impl<F: Real + Lerp> Lerp for SallenKeyCoefficients<F> {
+impl<F: Real> Lerp for SallenKeyCoefficients<F> {
     /// The integrator gain, the loop gain, the drive and the saturator's linear part blended linearly;
     /// the mode is the target's.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
-            g: self.g.lerp(&to.g, k, n),
-            k: self.k.lerp(&to.k, k, n),
-            drive: self.drive.lerp(&to.drive, k, n),
+            g: lerp_step(self.g, to.g, k, n),
+            k: lerp_step(self.k, to.k, k, n),
+            drive: lerp_step(self.drive, to.drive, k, n),
             mode: to.mode,
-            linear_part: self.linear_part.lerp(&to.linear_part, k, n),
+            linear_part: lerp_step(self.linear_part, to.linear_part, k, n),
         }
     }
 
     /// The sum of the changes of the four numbers.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
-        self.g.distance(&to.g)
-            + self.k.distance(&to.k)
-            + self.drive.distance(&to.drive)
-            + self.linear_part.distance(&to.linear_part)
+        step_distance(self.g, to.g)
+            + step_distance(self.k, to.k)
+            + step_distance(self.drive, to.drive)
+            + step_distance(self.linear_part, to.linear_part)
     }
 }
 
-impl<F: Real + Lerp> Section for SallenKeyCoefficients<F> {
+impl<F: Real> Section for SallenKeyCoefficients<F> {
     type Sample = F;
     type State = SallenKeyState<F>;
     const IDENTITY: Self = Self::IDENTITY;

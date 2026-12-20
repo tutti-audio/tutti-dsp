@@ -5,7 +5,7 @@ use tutti_dsp_recursive_design::QUADRATURE_ERROR;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
-fn shifter<F: Float + Lerp>(width: ChannelCount, shift: f64) -> FrequencyShifter<F> {
+fn shifter<F: Float>(width: ChannelCount, shift: f64) -> FrequencyShifter<F> {
     FrequencyShifter::new(
         width,
         RATE,

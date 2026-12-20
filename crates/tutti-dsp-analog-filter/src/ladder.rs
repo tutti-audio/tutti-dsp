@@ -1,5 +1,4 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, Filter, tail_at};
 use tutti_units::{Latency, Real, SampleRate, Samples, Tail};
 
@@ -63,12 +62,12 @@ use crate::{LadderCoefficients, LadderControls};
 /// assert!((output[511] - 0.1 / 3.0).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ladder<F: Real + Lerp> {
+pub struct Ladder<F: Real> {
     rate: SampleRate,
     filter: Filter<LadderCoefficients<F>>,
 }
 
-impl<F: Real + Lerp> Ladder<F> {
+impl<F: Real> Ladder<F> {
     /// Creates a ladder for `width` channels at `controls` and `rate`, with a zero state. A later
     /// [`retarget`](Self::retarget) takes `steps` frames to reach its design.
     ///
@@ -169,7 +168,7 @@ impl<F: Real + Lerp> Ladder<F> {
     }
 }
 
-impl<F: Float + Lerp> Ladder<F> {
+impl<F: Float> Ladder<F> {
     /// Filters one block: channel `c` of the input goes through the ladder into channel `c` of the
     /// output. While a retarget is in progress the coefficients advance one step per frame, so the
     /// output does not depend on how the stream is cut into blocks. Allocates nothing.

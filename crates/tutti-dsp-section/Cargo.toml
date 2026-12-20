@@ -29,7 +29,7 @@ serde = ["dep:serde", "tutti-units/serde"]
 tutti-units.workspace = true
 # `ChannelCount`, `Block` and `BlockMismatch`: what a filter processes and refuses.
 tutti-buffers.workspace = true
-# `Lerp`, so a `Ramp` can carry a section's coefficients, and `Ramp` itself.
+# `Lerp` and `lerp_step`, so a `Ramp` can carry a section's coefficients for any `F: Real`, and `Ramp` itself.
 tutti-dsp-interpolation.workspace = true
 # `TAIL_FLOOR`, the level a filter's tail is measured to.
 tutti-dsp-lti.workspace = true

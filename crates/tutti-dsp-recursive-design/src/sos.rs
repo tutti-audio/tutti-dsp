@@ -1,6 +1,5 @@
 use num_complex::Complex64;
 use tutti_buffers::ChannelIndex;
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::{Lti, ResponseError};
 #[cfg(feature = "serde")]
 use tutti_dsp_section::SvfParts;
@@ -172,7 +171,7 @@ impl Sos {
     ///     DesignError::Sections { needed: 2, room: 1 }
     /// );
     /// ```
-    pub fn second_order<F: Real + Lerp, const N: usize>(
+    pub fn second_order<F: Real, const N: usize>(
         &self,
     ) -> Result<Series<SecondOrder<F>, N>, DesignError> {
         if self.len > N {
@@ -215,7 +214,7 @@ impl Sos {
     ///     .unwrap();
     /// assert_eq!(sos.svf::<f32, 8>().unwrap().len(), 3);
     /// ```
-    pub fn svf<F: Real + Lerp, const N: usize>(
+    pub fn svf<F: Real, const N: usize>(
         &self,
     ) -> Result<Series<SvfCoefficients<F>, N>, DesignError> {
         if self.len > N {

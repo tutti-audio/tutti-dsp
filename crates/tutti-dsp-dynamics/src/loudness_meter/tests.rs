@@ -12,7 +12,7 @@ fn weights(of: &[ChannelWeight]) -> ChannelWeights {
     ChannelWeights::new(of.iter().copied()).unwrap()
 }
 
-fn meter<F: Float + Lerp>(of: &[ChannelWeight], history: f64) -> LoudnessMeter<F> {
+fn meter<F: Float>(of: &[ChannelWeight], history: f64) -> LoudnessMeter<F> {
     LoudnessMeter::new(RATE, &weights(of), Seconds::new(history)).unwrap()
 }
 
@@ -30,7 +30,7 @@ fn tone(seconds: f64, level: f64, channels: usize, which: &[usize]) -> Vec<f64> 
     out
 }
 
-fn feed<F: Float + Lerp>(m: &mut LoudnessMeter<F>, planar: &[f64], channels: ChannelCount) {
+fn feed<F: Float>(m: &mut LoudnessMeter<F>, planar: &[f64], channels: ChannelCount) {
     let narrow: Vec<F> = planar.iter().map(|&x| F::from_design(x)).collect();
     m.process(&Planes::new(&narrow, channels).unwrap()).unwrap();
 }

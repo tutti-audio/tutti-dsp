@@ -2,7 +2,6 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_dsp_recursive_design::{InPhase, PhaseSplitter, Quadrature};
@@ -137,7 +136,7 @@ type Pair<F> = (
 /// assert!((amplitude - 1.0).abs() < 0.01);
 /// ```
 #[derive(Clone, Debug)]
-pub struct FrequencyShifter<F: Float + Lerp> {
+pub struct FrequencyShifter<F: Float> {
     width: ChannelCount,
     sample_rate: SampleRate,
     in_phase: InPhase<F>,
@@ -146,7 +145,7 @@ pub struct FrequencyShifter<F: Float + Lerp> {
     carrier: Carrier,
 }
 
-impl<F: Float + Lerp> FrequencyShifter<F> {
+impl<F: Float> FrequencyShifter<F> {
     /// A silent shifter of `width` channels at `sample_rate`, shifting by `controls`, the carrier at
     /// phase 0. Allocates.
     #[must_use]

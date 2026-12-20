@@ -30,13 +30,13 @@ fn controls(threshold: f64, ceiling: f64, release: f64) -> LimiterControls {
     }
 }
 
-fn limiter<F: Float + Lerp>(channels: ChannelCount, controls: &LimiterControls) -> Limiter<F> {
+fn limiter<F: Float>(channels: ChannelCount, controls: &LimiterControls) -> Limiter<F> {
     let mut l = Limiter::new(channels, RATE, lookahead(0.002));
     l.retarget(controls).unwrap();
     l
 }
 
-fn run<F: Float + Lerp>(l: &mut Limiter<F>, channels: ChannelCount, input: &[F]) -> Vec<F> {
+fn run<F: Float>(l: &mut Limiter<F>, channels: ChannelCount, input: &[F]) -> Vec<F> {
     render(channels, input, usize::MAX, |_, block| {
         l.process(LimiterSignals::default(), block).unwrap();
     })

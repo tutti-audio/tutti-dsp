@@ -13,12 +13,12 @@ const VOICES: [Voice; 5] = [
 ];
 const VOWELS: [Vowel; 5] = [Vowel::A, Vowel::E, Vowel::I, Vowel::O, Vowel::U];
 
-fn filter<F: Float + Lerp>(of: &Formants) -> FormantFilter<F> {
+fn filter<F: Float>(of: &Formants) -> FormantFilter<F> {
     FormantFilter::new(of, ChannelCount::MONO, RATE)
 }
 
 /// The impulse response of `filter`, `frames` long, in blocks of `cut`.
-fn strike<F: Float + Lerp>(filter: &mut FormantFilter<F>, frames: usize, cut: usize) -> Vec<F> {
+fn strike<F: Float>(filter: &mut FormantFilter<F>, frames: usize, cut: usize) -> Vec<F> {
     render(
         ChannelCount::MONO,
         ChannelCount::MONO,

@@ -3,7 +3,6 @@ use alloc::vec;
 use core::ops::Range;
 
 use tutti_buffers::{ChannelCount, Float, Planes};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, Svf, SvfCoefficients, SvfState};
 use tutti_units::{Hz, Q, SampleRate};
 
@@ -65,10 +64,7 @@ impl KeyFilter {
     /// # Errors
     ///
     /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below Nyquist.
-    fn design<F: Float + Lerp>(
-        self,
-        rate: SampleRate,
-    ) -> Result<Option<SvfCoefficients<F>>, DesignError> {
+    fn design<F: Float>(self, rate: SampleRate) -> Result<Option<SvfCoefficients<F>>, DesignError> {
         Ok(match self {
             Self::Off => None,
             Self::HighPass { cutoff, q } => Some(Svf::highpass(cutoff, q, rate)?.into()),
@@ -86,7 +82,7 @@ pub(crate) struct KeyPath<F: Float> {
     states: Box<[SvfState<F>]>,
 }
 
-impl<F: Float + Lerp> KeyPath<F> {
+impl<F: Float> KeyPath<F> {
     /// A path with no filter that would filter `width` key channels. Allocates.
     pub(crate) fn new(width: ChannelCount, rate: SampleRate) -> Self {
         Self {

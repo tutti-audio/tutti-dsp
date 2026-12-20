@@ -2,7 +2,6 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_section::{DesignError, Section, SectionStates, Series, SvfCoefficients, SvfState};
 use tutti_units::{Db, SampleRate, Seconds};
 
@@ -283,7 +282,7 @@ fn loudness(power: f64) -> Db {
     Db::from_power(power) + LOUDNESS_OFFSET
 }
 
-impl<F: Float + Lerp> LoudnessMeter<F> {
+impl<F: Float> LoudnessMeter<F> {
     /// A meter at `rate` over the channels of `weights`, keeping the gating blocks of `history` of
     /// signal for the integrated measurement: the longest signal it can cover, one block stored per
     /// 100 ms, at most a day, and 0 keeps none. Once the store is full further blocks are counted

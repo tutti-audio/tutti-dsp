@@ -33,8 +33,7 @@ tutti-units.workspace = true
 # `ChannelCount`, `Planes`, `PlanesMut`, `Block`, `BlockMismatch` and `Float`: what a processor
 # reads, writes and refuses, and the sample formats it runs in.
 tutti-buffers.workspace = true
-# `Ramp` and the `Lerp` bound of the sections `Filter` ramps: the makeup, the range and the
-# coefficient ramps a processor owns.
+# `Ramp` and `Lerp`: the makeup and the range a processor owns the ramps of.
 tutti-dsp-interpolation.workspace = true
 # `OnePole`, the ballistics of the follower; `Svf`, `SvfCoefficients`, `Series` and `Filter`, the
 # key filter, the K-weighting, the dynamic equalizer's bell and the envelope filter; `prewarp`, the

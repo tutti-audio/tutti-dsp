@@ -19,7 +19,7 @@ fn controls(mode: DynamicMode, threshold: f64, ratio: f64) -> DynamicEqControls 
     }
 }
 
-fn eq<F: Float + Lerp>(c: &DynamicEqControls) -> DynamicEq<F> {
+fn eq<F: Float>(c: &DynamicEqControls) -> DynamicEq<F> {
     let mut e = DynamicEq::new(ChannelCount::MONO, RATE, Samples::new(16)).unwrap();
     e.retarget(c).unwrap();
     e.jump_to_target();

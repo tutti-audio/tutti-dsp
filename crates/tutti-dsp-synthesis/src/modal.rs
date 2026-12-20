@@ -1,7 +1,6 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{Filter, Parallel, SecondOrder, Section};
 use tutti_units::{
@@ -208,7 +207,7 @@ type Sections<F> = Parallel<SecondOrder<F>, MAX_MODES>;
 /// assert!(output[1..].iter().any(|&y| y != 0.0));
 /// ```
 #[derive(Clone, Debug)]
-pub struct ModalBank<F: Float + Lerp> {
+pub struct ModalBank<F: Float> {
     rate: SampleRate,
     modes: Modes,
     /// The sum of the modes' gain magnitudes, which raises the response over any one mode.
@@ -263,7 +262,7 @@ fn section<F: Real>(mode: &Mode, f_ratio: f64, t_ratio: f64, rate: SampleRate) -
     }
 }
 
-impl<F: Float + Lerp> ModalBank<F> {
+impl<F: Float> ModalBank<F> {
     /// A silent bank of `modes` on `width` channels at `rate`, at the controls
     /// [`ModalControls::of_first`] of `modes`. Allocates; call it on the control side.
     #[must_use]

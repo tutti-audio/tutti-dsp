@@ -485,7 +485,7 @@ pub struct Crossover<F: Real> {
     interval: usize,
 }
 
-impl<F: Real + Lerp> Crossover<F> {
+impl<F: Real> Crossover<F> {
     /// Creates a crossover for `width` channels at `initial` with a zero state, which a later
     /// design reaches over `steps` frames. A moving split's coefficients are solved every `interval`
     /// frames (a smaller value follows the ramp more closely and costs more; 16 is a good figure,
@@ -632,7 +632,7 @@ impl<F: Real + Lerp> Crossover<F> {
     }
 }
 
-impl<F: Float + Lerp> Crossover<F> {
+impl<F: Float> Crossover<F> {
     /// Splits each input channel into bands: plane `band * width + c` of the output holds band
     /// `band` of input channel `c`. Allocates nothing.
     ///

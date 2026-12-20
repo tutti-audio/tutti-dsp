@@ -19,7 +19,7 @@ fn controls(depth: f64, attack: f64, release: f64) -> EnvelopeFilterControls {
     }
 }
 
-fn wah<F: Float + Lerp>(response: FilterResponse, c: &EnvelopeFilterControls) -> EnvelopeFilter<F> {
+fn wah<F: Float>(response: FilterResponse, c: &EnvelopeFilterControls) -> EnvelopeFilter<F> {
     let mut w = EnvelopeFilter::new(ChannelCount::MONO, RATE, response, Samples::new(16)).unwrap();
     w.retarget(c).unwrap();
     w.jump_to_target();

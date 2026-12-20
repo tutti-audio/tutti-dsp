@@ -8,7 +8,9 @@ use tutti_units::{Db, Real, Tail};
 /// A section is pure data. Its [`State`](Self::State) is one value per channel, made during setup,
 /// and [`tick`](Self::tick) is a pure function of the coefficients, the state and the input
 /// frame: it allocates nothing and has no dynamic dispatch. The coefficients are [`Lerp`], so a
-/// [`Ramp`](tutti_dsp_interpolation::Ramp) can carry a section from one design to the next.
+/// [`Ramp`](tutti_dsp_interpolation::Ramp) can carry a section from one design to the next. Every
+/// section over a float `F` is `Lerp` and `Section` for any `F: Real`: code generic over `F` needs
+/// no `Lerp` bound on it.
 ///
 /// The trait exists only because [`Filter`](crate::Filter), [`Series`](crate::Series) and
 /// [`Parallel`](crate::Parallel) are generic over the sections. Code that names one section

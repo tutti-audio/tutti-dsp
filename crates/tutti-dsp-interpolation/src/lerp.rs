@@ -80,27 +80,61 @@ fn along<F: Real>(k: u32, n: u32) -> F {
     ))
 }
 
+/// Returns the point `k/n` of the way from `from` to `to`, for any float width: the same value as
+/// [`Lerp::lerp`] of `f32` or `f64`, which call it. It is computed from the two ends, so `k == n`
+/// returns `to` exactly; with `n == 0`, `k == 0` gives `from` and any larger `k` gives `to`.
+///
+/// A set of coefficients generic over `F: Real` blends each coefficient with it, and so
+/// implements [`Lerp`] without a `Lerp` bound on `F`.
+///
+/// ```
+/// use tutti_dsp_interpolation::lerp_step;
+///
+/// assert_eq!(lerp_step(2.0_f64, 4.0, 1, 2), 3.0);
+/// assert_eq!(lerp_step(0.1_f32, 0.7, 4, 4), 0.7);
+/// ```
+#[inline]
+#[must_use]
+pub fn lerp_step<F: Real>(from: F, to: F, k: u32, n: u32) -> F {
+    lerp(from, to, along(k, n))
+}
+
+/// Returns the absolute difference of two floats of any width, as `f64`: the same value as
+/// [`Lerp::distance`] of `f32` or `f64`, which call it.
+///
+/// ```
+/// use tutti_dsp_interpolation::step_distance;
+///
+/// assert_eq!(step_distance(1.0_f32, 3.5), 2.5);
+/// ```
+#[inline]
+#[must_use]
+pub fn step_distance<F: Real>(from: F, to: F) -> f64 {
+    let (from, to): (f64, f64) = (from.into(), to.into());
+    <f64 as Real>::abs(to - from)
+}
+
 impl Lerp for f32 {
     #[inline]
     fn lerp(&self, to: &f32, k: u32, n: u32) -> f32 {
-        lerp(*self, *to, along(k, n))
+        lerp_step(*self, *to, k, n)
     }
 
     #[inline]
     fn distance(&self, to: &f32) -> f64 {
-        (f64::from(*to) - f64::from(*self)).abs()
+        step_distance(*self, *to)
     }
 }
 
 impl Lerp for f64 {
     #[inline]
     fn lerp(&self, to: &f64, k: u32, n: u32) -> f64 {
-        lerp(*self, *to, along(k, n))
+        lerp_step(*self, *to, k, n)
     }
 
     #[inline]
     fn distance(&self, to: &f64) -> f64 {
-        (*to - *self).abs()
+        step_distance(*self, *to)
     }
 }
 

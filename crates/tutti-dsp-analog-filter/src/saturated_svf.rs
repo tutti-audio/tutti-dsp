@@ -1,5 +1,5 @@
 use num_complex::Complex64;
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_nonlinear::newton;
 use tutti_dsp_section::{DesignError, Section, prewarp, ring_out};
 use tutti_units::{Db, Drive, Hz, Mix, Real, Resonance, SampleRate, Tail};
@@ -269,17 +269,17 @@ fn sinh_cosh<F: Real>(y: F) -> (F, F) {
     (F::lit(0.5) * (e - inverse), F::lit(0.5) * (e + inverse))
 }
 
-impl<F: Real + Lerp> Lerp for SaturatedSvfCoefficients<F> {
+impl<F: Real> Lerp for SaturatedSvfCoefficients<F> {
     /// The numbers blended linearly; the saturation is the target's.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
-            g: self.g.lerp(&to.g, k, n),
-            damping: self.damping.lerp(&to.damping, k, n),
-            drive: self.drive.lerp(&to.drive, k, n),
-            low: self.low.lerp(&to.low, k, n),
-            high: self.high.lerp(&to.high, k, n),
-            band: self.band.lerp(&to.band, k, n),
+            g: lerp_step(self.g, to.g, k, n),
+            damping: lerp_step(self.damping, to.damping, k, n),
+            drive: lerp_step(self.drive, to.drive, k, n),
+            low: lerp_step(self.low, to.low, k, n),
+            high: lerp_step(self.high, to.high, k, n),
+            band: lerp_step(self.band, to.band, k, n),
             saturation: to.saturation,
         }
     }
@@ -287,16 +287,16 @@ impl<F: Real + Lerp> Lerp for SaturatedSvfCoefficients<F> {
     /// The sum of the changes of the six numbers.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
-        self.g.distance(&to.g)
-            + self.damping.distance(&to.damping)
-            + self.drive.distance(&to.drive)
-            + self.low.distance(&to.low)
-            + self.high.distance(&to.high)
-            + self.band.distance(&to.band)
+        step_distance(self.g, to.g)
+            + step_distance(self.damping, to.damping)
+            + step_distance(self.drive, to.drive)
+            + step_distance(self.low, to.low)
+            + step_distance(self.high, to.high)
+            + step_distance(self.band, to.band)
     }
 }
 
-impl<F: Real + Lerp> Section for SaturatedSvfCoefficients<F> {
+impl<F: Real> Section for SaturatedSvfCoefficients<F> {
     type Sample = F;
     type State = SaturatedSvfState<F>;
     const IDENTITY: Self = Self::IDENTITY;

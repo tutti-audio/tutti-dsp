@@ -1,5 +1,5 @@
 use num_complex::Complex64;
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_nonlinear::{NEWTON_CAP, newton};
 use tutti_dsp_section::{DesignError, Section, prewarp};
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
@@ -287,15 +287,15 @@ impl<F: Real> LadderCoefficients<F> {
     }
 }
 
-impl<F: Real + Lerp> Lerp for LadderCoefficients<F> {
+impl<F: Real> Lerp for LadderCoefficients<F> {
     /// The stage gain, the loop gain and the drive blended linearly; the tap and the saturation are
     /// the target's.
     #[inline]
     fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
-            g1: self.g1.lerp(&to.g1, k, n),
-            k: self.k.lerp(&to.k, k, n),
-            drive: self.drive.lerp(&to.drive, k, n),
+            g1: lerp_step(self.g1, to.g1, k, n),
+            k: lerp_step(self.k, to.k, k, n),
+            drive: lerp_step(self.drive, to.drive, k, n),
             ty: to.ty,
             saturation: to.saturation,
         }
@@ -304,11 +304,13 @@ impl<F: Real + Lerp> Lerp for LadderCoefficients<F> {
     /// The sum of the changes of the stage gain, the loop gain and the drive.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
-        self.g1.distance(&to.g1) + self.k.distance(&to.k) + self.drive.distance(&to.drive)
+        step_distance(self.g1, to.g1)
+            + step_distance(self.k, to.k)
+            + step_distance(self.drive, to.drive)
     }
 }
 
-impl<F: Real + Lerp> Section for LadderCoefficients<F> {
+impl<F: Real> Section for LadderCoefficients<F> {
     type Sample = F;
     type State = LadderState<F>;
     const IDENTITY: Self = Self::IDENTITY;

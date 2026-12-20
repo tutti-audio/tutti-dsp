@@ -1,4 +1,4 @@
-use tutti_dsp_interpolation::Lerp;
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
 use crate::design::{DesignError, prewarp};
@@ -162,7 +162,7 @@ impl<F: Real> From<OrthogonalAllPass<F>> for FirstOrder<F> {
     }
 }
 
-impl<F: Real + Lerp> Lerp for OrthogonalAllPass<F> {
+impl<F: Real> Lerp for OrthogonalAllPass<F> {
     /// Each coefficient blended linearly, then divided by the length of the pair, so the blend is
     /// on the unit circle again; the ends are the sections themselves.
     ///
@@ -177,8 +177,8 @@ impl<F: Real + Lerp> Lerp for OrthogonalAllPass<F> {
         if k >= n {
             return *to;
         }
-        let c: f64 = self.c.lerp(&to.c, k, n).into();
-        let r: f64 = self.r.lerp(&to.r, k, n).into();
+        let c: f64 = lerp_step(self.c, to.c, k, n).into();
+        let r: f64 = lerp_step(self.r, to.r, k, n).into();
         let length = <f64 as Real>::sqrt(c * c + r * r);
         if length > 0.0 {
             Self {
@@ -193,11 +193,11 @@ impl<F: Real + Lerp> Lerp for OrthogonalAllPass<F> {
     /// The sum of the changes of the two coefficients.
     #[inline]
     fn distance(&self, to: &Self) -> f64 {
-        self.c.distance(&to.c) + self.r.distance(&to.r)
+        step_distance(self.c, to.c) + step_distance(self.r, to.r)
     }
 }
 
-impl<F: Real + Lerp> Section for OrthogonalAllPass<F> {
+impl<F: Real> Section for OrthogonalAllPass<F> {
     type Sample = F;
     const IDENTITY: Self = Self::IDENTITY;
     type State = OrthogonalAllPassState<F>;

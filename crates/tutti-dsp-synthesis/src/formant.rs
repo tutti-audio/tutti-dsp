@@ -1,5 +1,5 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::{Lerp, lerp};
+use tutti_dsp_interpolation::lerp;
 use tutti_dsp_section::{Filter, Parallel, SecondOrder, Section};
 use tutti_units::{Db, Hz, Latency, Mix, Q, Real, SampleRate, Samples, Seconds, Tail};
 
@@ -427,12 +427,12 @@ fn section<F: Real>(formant: &Formant, rate: SampleRate) -> SecondOrder<F> {
 /// assert!(output.iter().any(|&y| y != 0.0));
 /// ```
 #[derive(Clone, Debug)]
-pub struct FormantFilter<F: Float + Lerp> {
+pub struct FormantFilter<F: Float> {
     rate: SampleRate,
     filter: Filter<Sections<F>>,
 }
 
-impl<F: Float + Lerp> FormantFilter<F> {
+impl<F: Float> FormantFilter<F> {
     /// A silent filter of `formants` on `width` channels at `rate`. Allocates; call it on the control
     /// side.
     #[must_use]

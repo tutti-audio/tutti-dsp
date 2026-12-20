@@ -1,5 +1,4 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Lerp;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{DesignError, Filter, OnePoleState, Section, Svf, SvfCoefficients};
 use tutti_units::{Ballistics, Hz, Latency, Q, SampleRate, Samples, Seconds, Semitones, Tail};
@@ -110,7 +109,7 @@ impl Default for EnvelopeFilterControls {
 /// assert!((output[959] - 0.5).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]
-pub struct EnvelopeFilter<F: Float + Lerp> {
+pub struct EnvelopeFilter<F: Float> {
     response: FilterResponse,
     rate: SampleRate,
     interval: usize,
@@ -122,7 +121,7 @@ pub struct EnvelopeFilter<F: Float + Lerp> {
     phase: usize,
 }
 
-impl<F: Float + Lerp> EnvelopeFilter<F> {
+impl<F: Float> EnvelopeFilter<F> {
     /// A filter of `width` channels at `rate` and `response`, at [`EnvelopeFilterControls::default`],
     /// whose cutoff is designed every `interval` frames (16 is a good figure) and ramped between.
     /// Allocates. Do not call it from the audio thread.

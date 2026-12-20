@@ -401,7 +401,7 @@ fn the_per_sample_path_is_the_block_path_at_a_constant_cutoff() {
     use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
     use tutti_units::Samples;
 
-    fn check<F: Real + Lerp + tutti_buffers::Float>(input: &[F]) {
+    fn check<F: Real + tutti_buffers::Float>(input: &[F]) {
         let rate = SampleRate::HZ_48000;
         for (cutoff, raw) in [(80.0, 0.7), (1_000.0, 5.0), (15_000.0, 30.0)] {
             let design = Svf::<F>::lowpass(Hz::new(cutoff), q(raw), rate).unwrap();
@@ -492,4 +492,33 @@ fn an_svf_retargeted_every_sample_stays_bounded() {
             }
         }
     }
+}
+
+/// The coefficients of step `k` of `n` are each `a (1 - t) + b t` with `t = k / n` taken in `f64`
+/// and rounded to the width, and step `n` is the target: the values a `Ramp` of a design gives
+/// for any `F: Real`, with no `Lerp` bound on `F`.
+#[test]
+fn a_ramp_of_coefficients_is_the_linear_blend_of_each_coefficient() {
+    fn check<F: Real>() {
+        let rate = SampleRate::HZ_48000;
+        let from = SvfCoefficients::from(Svf::<F>::lowpass(Hz::new(200.0), q(0.7), rate).unwrap());
+        let to = SvfCoefficients::from(Svf::<F>::highpass(Hz::new(5_000.0), q(4.0), rate).unwrap());
+        let n = 16;
+        for k in 0..=n {
+            let t = F::from_design(f64::from(k) / f64::from(n));
+            let blend = |a: F, b: F| a * (F::ONE - t) + b * t;
+            let expected = SvfCoefficients {
+                d: blend(from.d, to.d),
+                a2: blend(from.a2, to.a2),
+                a3: blend(from.a3, to.a3),
+                m0: blend(from.m0, to.m0),
+                m1: blend(from.m1, to.m1),
+                m2: blend(from.m2, to.m2),
+            };
+            assert_eq!(from.lerp(&to, k, n), expected, "step {k}");
+        }
+        assert_eq!(from.lerp(&to, n, n), to);
+    }
+    check::<f32>();
+    check::<f64>();
 }

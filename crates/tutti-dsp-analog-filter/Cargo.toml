@@ -31,7 +31,7 @@ serde = ["dep:serde", "tutti-units/serde"]
 tutti-units.workspace = true
 # `ChannelCount`, `Block`, `BlockMismatch` and `Float`: what a ladder processes and refuses.
 tutti-buffers.workspace = true
-# `Lerp`, so the coefficient ramp of `Filter` can carry the ladder's coefficients from one design to the next.
+# `Lerp` and `lerp_step`: the ladder's coefficients are blended from one design to the next.
 tutti-dsp-interpolation.workspace = true
 # `Section` and `Filter`, which apply a ladder to a block with its coefficient ramp and the reset of
 # a channel a NaN reached; `DesignError`, the refusal of a cutoff; `prewarp`, the cutoff's
