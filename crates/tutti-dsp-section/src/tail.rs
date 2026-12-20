@@ -1,35 +1,4 @@
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Db, Real, Samples, Tail};
-
-use crate::Section;
-
-/// How long a section rings after its input stops, until it is [`TAIL_FLOOR`] down: the figure
-/// [`Filter::tail`](crate::Filter::tail) reports for the design it is aimed at, asked of any
-/// `design`.
-///
-/// The tail ceiling over a range of designs is the longest of the tails of the designs it may
-/// take, [`Tail::max`] over them (the section's tail is a function of the design alone, so the
-/// ceiling needs no filter).
-///
-/// # Examples
-///
-/// ```
-/// use tutti_dsp_section::{FirstOrder, tail_at};
-/// use tutti_units::{Hz, SampleRate, Tail};
-///
-/// let rate = SampleRate::HZ_48000;
-/// let ceiling = [50.0, 500.0, 5_000.0]
-///     .into_iter()
-///     .map(|f| tail_at(&FirstOrder::<f64>::lowpass(Hz::new(f), rate).unwrap()))
-///     .fold(Tail::None, Tail::max);
-/// // The lowest cutoff rings longest.
-/// let lowest = tail_at(&FirstOrder::<f64>::lowpass(Hz::new(50.0), rate).unwrap());
-/// assert_eq!(ceiling, lowest);
-/// ```
-#[must_use]
-pub fn tail_at<S: Section>(design: &S) -> Tail {
-    design.tail(TAIL_FLOOR)
-}
 
 /// Returns how long a filter rings after its input stops, from the radius of its slowest pole.
 ///

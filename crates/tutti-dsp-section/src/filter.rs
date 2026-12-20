@@ -2,9 +2,9 @@ use alloc::boxed::Box;
 use alloc::vec;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
-use tutti_units::{Latency, Samples, Tail};
+use tutti_units::{Db, Latency, Samples, Tail};
 
-use crate::{Section, tail_at};
+use crate::Section;
 
 /// Applies a [`Section`] to every channel of a block, with smooth changes of its coefficients.
 ///
@@ -138,36 +138,34 @@ impl<S: Section> Filter<S> {
         Latency::ZERO
     }
 
-    /// How long the filter rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the design it is aimed at.
-    #[must_use]
-    pub fn tail(&self) -> Tail {
-        tail_at(&self.target())
-    }
-
-    /// Returns the tail [`tail`](Self::tail) would report if the filter were retargeted to
-    /// `design`, without changing the filter: [`tail_at`] of it. It reads only its argument, never
-    /// the filter's state or ramp, so a caller can learn the longest ring-out a range of designs
-    /// can have before it switches the filter to any of them. Allocates nothing.
+    /// How long the filter rings after its input stops, until its output has fallen `floor` below
+    /// the level it had when the input stopped, for the design it is aimed at: the [`Section::tail`]
+    /// of [`target`](Self::target). A deeper `floor` (`Db::new(-120.0)`) rings longer.
+    ///
+    /// To learn the tail a design would have, without retargeting, ask the design:
+    /// `design.tail(floor)`. Allocates nothing.
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
-    /// use tutti_dsp_section::{Filter, FirstOrder};
-    /// use tutti_units::{Hz, SampleRate, Samples};
+    /// use tutti_dsp_section::{Filter, FirstOrder, Section};
+    /// use tutti_units::{Db, Hz, SampleRate, Samples};
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let low = FirstOrder::<f64>::lowpass(Hz::new(50.0), rate).unwrap();
     /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
     /// let mut filter = Filter::new(ChannelCount::MONO, high, Samples::new(16));
-    /// let asked = filter.tail_at(&low);
+    /// let floor = Db::new(-60.0);
+    /// let asked = low.tail(floor);
     /// filter.retarget(low);
-    /// assert_eq!(filter.tail(), asked);
+    /// assert_eq!(filter.tail(floor), asked);
+    /// // A deeper floor rings longer.
+    /// assert_ne!(filter.tail(Db::new(-120.0)), asked);
     /// ```
     #[must_use]
-    pub fn tail_at(&self, design: &S) -> Tail {
-        tail_at(design)
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.target().tail(floor)
     }
 }
 

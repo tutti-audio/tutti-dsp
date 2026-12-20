@@ -6,7 +6,7 @@ use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_analog_filter::{
     Ladder, LadderCoefficients, LadderControls, LadderSaturation, LadderState, LadderType,
 };
-use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
+use tutti_units::{Db, Drive, Hz, Resonance, SampleRate, Samples};
 
 const FRAMES: usize = 64;
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -54,8 +54,8 @@ fn a_ladder_runs_without_allocating() {
                 if round == 50 {
                     input[3] = 0.25;
                 }
-                let _ = ladder.tail();
-                let _ = ladder.tail_at(&controls(saturation, 3_000.0));
+                let _ = ladder.tail(Db::new(-60.0));
+                let _ = ladder.tail_at(&controls(saturation, 3_000.0), Db::new(-120.0));
             }
             ladder.reset();
             ladder.jump_to_target();
@@ -91,7 +91,6 @@ fn a_voice_ticks_and_redesigns_without_allocating() {
 fn the_remaining_methods_run_without_allocating() {
     use tutti_dsp_interpolation::Lerp;
     use tutti_dsp_section::Section;
-    use tutti_units::Db;
 
     let ladder = Ladder::<f32>::new(
         ChannelCount::STEREO,
@@ -161,7 +160,7 @@ fn a_diode_ladder_runs_without_allocating() {
                     input[3] = 0.25;
                 }
                 let _ = design(1_000.0).tick(&mut state, 0.5);
-                let _ = filter.tail();
+                let _ = filter.tail(Db::new(-60.0));
             }
             filter.reset();
         });

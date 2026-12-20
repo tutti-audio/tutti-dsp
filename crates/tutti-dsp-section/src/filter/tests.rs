@@ -288,10 +288,10 @@ fn reset_silences_the_recursion_and_keeps_the_target() {
 fn a_runner_has_no_latency_and_the_tail_of_its_target() {
     let mut filter = Filter::new(ChannelCount::MONO, lowpass(300.0), RAMP);
     assert_eq!(filter.latency(), Latency::ZERO);
-    let before = filter.tail();
+    let before = filter.tail(TAIL_FLOOR);
     filter.retarget(lowpass(6_000.0));
-    assert_eq!(filter.tail(), lowpass(6_000.0).tail(TAIL_FLOOR));
-    assert_ne!(filter.tail(), before);
+    assert_eq!(filter.tail(TAIL_FLOOR), lowpass(6_000.0).tail(TAIL_FLOOR));
+    assert_ne!(filter.tail(TAIL_FLOOR), before);
     assert_eq!(filter.width(), ChannelCount::MONO);
 }
 
@@ -385,10 +385,10 @@ fn a_biquad_retargeted_every_few_frames_can_diverge() {
 }
 
 /// `design` at rest, run over each tail stimulus followed by silence in `f32`: the ring-out of the
-/// design measured, and the figure `tail_at` gave for it from a filter aimed at another design
-/// covers it (below the floor from the last frame the tail keeps).
-fn assert_tail_at_covers<S: Section<Sample = f32>>(name: &str, aimed_at: S, design: S) {
-    let asked = Filter::new(ChannelCount::MONO, aimed_at, RAMP).tail_at(&design);
+/// design measured, and the figure `Filter::tail` gives at `floor` for it covers it (below the
+/// floor from the last frame the tail keeps).
+fn assert_tail_covers<S: Section<Sample = f32>>(name: &str, design: S, floor: Db) {
+    let asked = Filter::new(ChannelCount::MONO, design, RAMP).tail(floor);
     let Tail::Finite(tail) = asked else {
         panic!("{name}: {asked:?} is not finite");
     };
@@ -403,48 +403,41 @@ fn assert_tail_at_covers<S: Section<Sample = f32>>(name: &str, aimed_at: S, desi
             &format!("{name}, {stimulus}"),
             input.len(),
             tail.get(),
-            TAIL_FLOOR,
+            floor,
             &[&y],
         );
     }
 }
 
-/// `tail_at` of a design not yet taken covers what that design rings, from a filter aimed at a
-/// design with a far shorter tail, so the answer comes from the argument.
+/// The tail of a filter at a floor covers what its design rings to that floor, at -60 dB and at
+/// -120 dB.
 #[test]
-fn the_tail_at_a_design_covers_its_measured_ring_out() {
-    let fast = FirstOrder::<f32>::lowpass(Hz::new(8_000.0), RATE).unwrap();
-    assert_tail_at_covers(
-        "first order, 200 Hz",
-        fast,
-        FirstOrder::<f32>::lowpass(Hz::new(200.0), RATE).unwrap(),
-    );
-    let fast2 = SecondOrder::<f32>::lowpass(Hz::new(8_000.0), Q::new(0.7).unwrap(), RATE).unwrap();
-    assert_tail_at_covers(
-        "second order, Q 20",
-        fast2,
-        SecondOrder::<f32>::lowpass(Hz::new(1_000.0), Q::new(20.0).unwrap(), RATE).unwrap(),
-    );
+fn the_tail_of_a_filter_covers_its_measured_ring_out_at_each_floor() {
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        assert_tail_covers(
+            "first order, 200 Hz",
+            FirstOrder::<f32>::lowpass(Hz::new(200.0), RATE).unwrap(),
+            floor,
+        );
+        assert_tail_covers(
+            "second order, Q 20",
+            SecondOrder::<f32>::lowpass(Hz::new(1_000.0), Q::new(20.0).unwrap(), RATE).unwrap(),
+            floor,
+        );
+    }
 }
 
-/// Asking for a tail leaves the filter alone, and the ceiling over designs is their longest.
+/// A deeper floor gives a longer tail, and the tail follows the target the filter is retargeted
+/// to, not the design it was built with.
 #[test]
-fn asking_for_a_tail_changes_nothing_and_a_ceiling_is_the_longest_of_the_designs() {
-    let input = noise(100, 3);
-    let mut asked = Filter::new(ChannelCount::MONO, lowpass(900.0), RAMP);
-    let mut never = asked.clone();
-    let designs = [lowpass(30.0), lowpass(300.0), lowpass(3_000.0)];
-    let ceiling = designs
-        .iter()
-        .fold(Tail::None, |longest, d| longest.max(asked.tail_at(d)));
-    for d in &designs {
-        assert_ne!(asked.tail_at(d), Tail::None);
-    }
-    assert_eq!(ceiling, asked.tail_at(&designs[0]));
-    assert!(asked.tail_at(&designs[1]).samples() < ceiling.samples());
-    assert_eq!(asked.target(), never.target());
-    assert_eq!(
-        run_blocks(&mut asked, ChannelCount::MONO, &input, &[100]),
-        run_blocks(&mut never, ChannelCount::MONO, &input, &[100])
-    );
+fn a_deeper_floor_rings_longer_and_the_tail_is_the_targets() {
+    let mut filter = Filter::new(ChannelCount::MONO, lowpass(6_000.0), RAMP);
+    let deep = Db::new(-120.0);
+    let (fast, fast_deep) = (filter.tail(TAIL_FLOOR), filter.tail(deep));
+    filter.retarget(lowpass(300.0));
+    let (slow, slow_deep) = (filter.tail(TAIL_FLOOR), filter.tail(deep));
+    assert!(fast.samples() < fast_deep.samples());
+    assert!(slow.samples() < slow_deep.samples());
+    assert!(fast.samples() < slow.samples());
+    assert!(fast_deep.samples() < slow_deep.samples());
 }

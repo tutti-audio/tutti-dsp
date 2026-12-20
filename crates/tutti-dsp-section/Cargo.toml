@@ -31,8 +31,6 @@ tutti-units.workspace = true
 tutti-buffers.workspace = true
 # `Lerp` and `lerp_step`, so a `Ramp` can carry a section's coefficients for any `F: Real`, and `Ramp` itself.
 tutti-dsp-interpolation.workspace = true
-# `TAIL_FLOOR`, the level a filter's tail is measured to.
-tutti-dsp-lti.workspace = true
 # `Complex64`, the value of a frequency response and of a pole: it is in the public signature, so a
 # caller names the same crate.
 num-complex.workspace = true
@@ -42,6 +40,8 @@ thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `TAIL_FLOOR`, the level the tests measure a tail to.
+tutti-dsp-lti.workspace = true
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # The seeded noise, the wide signal and the comparison the tests share.

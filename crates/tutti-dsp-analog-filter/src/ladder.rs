@@ -1,6 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_section::{DesignError, Filter, tail_at};
-use tutti_units::{Latency, Real, SampleRate, Samples, Tail};
+use tutti_dsp_section::{DesignError, Filter, Section};
+use tutti_units::{Db, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::{LadderCoefficients, LadderControls};
 
@@ -126,15 +126,16 @@ impl<F: Real> Ladder<F> {
         self.filter.latency()
     }
 
-    /// How long the ladder rings after its input stops, until it is the tail floor of
-    /// [`Filter::tail`] down, for the design it is aimed at.
+    /// How long the ladder rings after its input stops, until its output has fallen `floor`
+    /// below the level it had when the input stopped, for the design it is aimed at
+    /// ([`Filter::tail`]).
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.filter.tail()
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.filter.tail(floor)
     }
 
-    /// Returns the tail that [`tail`](Self::tail) would report if the ladder were retargeted to
-    /// `controls`, without changing the ladder, so a caller can learn the ring-out before it
+    /// Returns the tail that [`tail`](Self::tail) would report at `floor` if the ladder were
+    /// retargeted to `controls`, without changing the ladder, so a caller can learn the ring-out before it
     /// applies a control change.
     ///
     /// # Errors
@@ -146,7 +147,7 @@ impl<F: Real> Ladder<F> {
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_analog_filter::{Ladder, LadderControls, LadderSaturation, LadderType};
-    /// use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
+    /// use tutti_units::{Db, Drive, Hz, Resonance, SampleRate, Samples};
     ///
     /// let controls = |cutoff: f64| LadderControls {
     ///     ty: LadderType::LP24,
@@ -159,12 +160,13 @@ impl<F: Real> Ladder<F> {
     /// let mut ladder =
     ///     Ladder::<f64>::new(ChannelCount::MONO, rate, &controls(5_000.0), Samples::new(16))
     ///         .unwrap();
-    /// let asked = ladder.tail_at(&controls(100.0)).unwrap();
+    /// let floor = Db::new(-60.0);
+    /// let asked = ladder.tail_at(&controls(100.0), floor).unwrap();
     /// ladder.retarget(&controls(100.0)).unwrap();
-    /// assert_eq!(ladder.tail(), asked);
+    /// assert_eq!(ladder.tail(floor), asked);
     /// ```
-    pub fn tail_at(&self, controls: &LadderControls) -> Result<Tail, DesignError> {
-        Ok(tail_at(&LadderCoefficients::<F>::new(controls, self.rate)?))
+    pub fn tail_at(&self, controls: &LadderControls, floor: Db) -> Result<Tail, DesignError> {
+        Ok(LadderCoefficients::<F>::new(controls, self.rate)?.tail(floor))
     }
 }
 

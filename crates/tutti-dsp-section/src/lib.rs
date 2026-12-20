@@ -127,7 +127,7 @@ pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
 pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfParts, SvfState};
-pub use tail::{ring_out, tail_at};
+pub use tail::ring_out;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

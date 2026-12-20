@@ -35,7 +35,7 @@ tutti-buffers.workspace = true
 tutti-dsp-interpolation.workspace = true
 # `Section` and `Filter`, which apply a ladder to a block with its coefficient ramp and the reset of
 # a channel a NaN reached; `DesignError`, the refusal of a cutoff; `prewarp`, the cutoff's
-# prewarped gain; `tail_at` and `ring_out`, the tail of a design.
+# prewarped gain; `ring_out`, the tail of a pole.
 tutti-dsp-section.workspace = true
 # `Curve::Tanh`, the saturator, and `newton` and `NEWTON_CAP`, the capped solve of a filter's
 # implicit loop (the ladders' per-stage loop, the scalar equation of the Sallen-Key and saturated state-variable filters).

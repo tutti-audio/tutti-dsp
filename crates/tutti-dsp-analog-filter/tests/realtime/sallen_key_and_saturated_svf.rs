@@ -9,7 +9,7 @@ use tutti_dsp_analog_filter::{
     SaturatedSvfState,
 };
 use tutti_dsp_section::Filter;
-use tutti_units::{Drive, Hz, Mix, Normalized, Resonance, SampleRate, Samples};
+use tutti_units::{Db, Drive, Hz, Mix, Normalized, Resonance, SampleRate, Samples};
 
 const FRAMES: usize = 64;
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -55,7 +55,7 @@ fn a_sallen_key_filter_runs_without_allocating() {
                     input[3] = 0.25;
                 }
                 let _ = design(1_000.0).tick(&mut state, 0.5);
-                let _ = filter.tail();
+                let _ = filter.tail(Db::new(-60.0));
             }
             filter.reset();
         });
@@ -98,7 +98,7 @@ fn a_sem_filter_runs_without_allocating() {
                     input[3] = 0.25;
                 }
                 let _ = design(1_000.0).tick(&mut state, 0.5);
-                let _ = filter.tail();
+                let _ = filter.tail(Db::new(-60.0));
             }
             filter.reset();
         });

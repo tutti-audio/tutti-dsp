@@ -473,13 +473,14 @@ fn the_tail_covers_the_ring_out() {
                 c.drive = tutti_units::Drive::new(drive);
                 let mut ladder = ladder::<f32>(ChannelCount::MONO, &c);
                 ladder.jump_to_target();
-                let Tail::Finite(tail) = ladder.tail() else {
+                let floor = tutti_dsp_lti::TAIL_FLOOR;
+                let Tail::Finite(tail) = ladder.tail(floor) else {
                     panic!(
                         "{saturation:?} {ty:?} {cutoff} {resonance}: {:?}",
-                        ladder.tail()
+                        ladder.tail(floor)
                     );
                 };
-                assert_eq!(ladder.tail_at(&c).unwrap(), ladder.tail());
+                assert_eq!(ladder.tail_at(&c, floor).unwrap(), ladder.tail(floor));
                 for (what, stimulus) in tail_stimuli(burst) {
                     let mut x = stimulus.clone();
                     let input_frames = x.len();
@@ -494,7 +495,7 @@ fn the_tail_covers_the_ring_out() {
                         ),
                         input_frames,
                         tail.get(),
-                        tutti_dsp_lti::TAIL_FLOOR,
+                        floor,
                         &[&y],
                     );
                 }
@@ -505,6 +506,6 @@ fn the_tail_covers_the_ring_out() {
         ChannelCount::MONO,
         &controls(LadderType::LP24, 1_000.0, 1.0, LadderSaturation::Linear),
     );
-    assert_eq!(ladder.tail(), Tail::Unbounded);
+    assert_eq!(ladder.tail(tutti_dsp_lti::TAIL_FLOOR), Tail::Unbounded);
     ladder.reset();
 }

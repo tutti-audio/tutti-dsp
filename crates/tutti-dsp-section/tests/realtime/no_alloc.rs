@@ -47,7 +47,7 @@ mod filter {
                 )
                 .unwrap();
                 filter.process(&mut block).unwrap();
-                let _ = filter.tail();
+                let _ = filter.tail(Db::new(-60.0));
             }
         });
         assert!(output[..FRAMES].iter().all(|y| y.is_finite()));
@@ -108,7 +108,7 @@ mod filter {
         use tutti_dsp_interpolation::Lerp;
         use tutti_dsp_section::{
             OnePole, OrthogonalAllPass, OrthogonalAllPassState, Section, SvfParts, prewarp, ring,
-            ring_out, tail_at,
+            ring_out,
         };
         use tutti_units::{Seconds, Tail};
 
@@ -170,11 +170,15 @@ mod filter {
                 checksum += series.distance(&Series::new());
                 checksum += modes.distance(&Parallel::new());
                 let _ = (series.tail(Db::new(-60.0)), modes.tail(Db::new(-60.0)));
-                let _ = (svf.tail(Db::new(-60.0)), tail_at(&svf));
+                let _ = (svf.tail(Db::new(-60.0)), svf.tail(Db::new(-120.0)));
                 filter.retarget(svf);
                 filter.jump_to_target();
                 filter.reset();
-                let _ = (filter.tail_at(&svf), filter.latency(), filter.target());
+                let _ = (
+                    filter.tail(Db::new(-120.0)),
+                    filter.latency(),
+                    filter.target(),
+                );
                 checksum += ring(0.5 + f64::from(round) * 0.004, Db::new(-60.0)).get();
                 let _ = ring_out(0.9, 2, 2, Db::new(-60.0));
                 let step = OnePole::<f32>::from_cutoff(f, rate);
