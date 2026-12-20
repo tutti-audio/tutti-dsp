@@ -52,7 +52,44 @@ impl FadeLaw {
     pub fn gains<F: Real>(self, k: Samples, n: Samples) -> (F, F) {
         let (k, n) = (k.get(), n.get());
         debug_assert!(k < n, "frame {k} of a {n}-frame fade");
-        let s = Law::Smootherstep.eval_in(F::from_design((k + 1) as f64 / (n + 1) as f64));
+        self.gains_at((k + 1) as f64 / (n + 1) as f64)
+    }
+
+    /// Returns `(out, in)`, the gains of the outgoing and the incoming signal at `position` of a
+    /// fade, in the float `F` the signal runs in. Both are in `0..=1`.
+    ///
+    /// `position` is `0` for the outgoing signal alone and `1` for the incoming one alone, and
+    /// those two ends are exact: `(1, 0)` and `(0, 1)`. A position outside `0..=1` reads as the
+    /// nearest end, and NaN as `0`. [`gains`](Self::gains) is this at `(k + 1) / (n + 1)`, so
+    /// the two agree bit for bit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_interpolation::FadeLaw;
+    ///
+    /// let (out, incoming) = FadeLaw::EqualPower.gains_at::<f64>(0.5);
+    /// assert!((out - incoming).abs() < 1e-15);
+    /// assert!((out - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15);
+    /// assert_eq!(FadeLaw::EqualPower.gains_at::<f64>(1.0), (0.0, 1.0));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn gains_at<F: Real>(self, position: f64) -> (F, F) {
+        // A comparison with NaN is false, so NaN takes the `0.0` arm.
+        let x = if position > 0.0 {
+            position.min(1.0)
+        } else {
+            0.0
+        };
+        // The cosine of a quarter turn is not exactly 0, so the ends are returned as they are.
+        if x == 0.0 {
+            return (F::ONE, F::ZERO);
+        }
+        if x == 1.0 {
+            return (F::ZERO, F::ONE);
+        }
+        let s = Law::Smootherstep.eval_in(F::from_design(x));
         let unit = |g: F| g.clamp(F::ZERO, F::ONE);
         match self {
             Self::EqualAmplitude => (unit(F::ONE - s), unit(s)),

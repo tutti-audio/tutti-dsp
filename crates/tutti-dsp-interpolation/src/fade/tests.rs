@@ -119,3 +119,61 @@ fn an_f32_fade_stays_in_range_and_follows_the_f64_one() {
         }
     }
 }
+
+/// At position 0 the outgoing signal is alone and at 1 the incoming one, exactly, for both laws
+/// and both floats; a position outside the range reads as the nearest end and NaN as 0.
+#[test]
+fn gains_at_the_ends_are_exact() {
+    for law in [FadeLaw::EqualAmplitude, FadeLaw::EqualPower] {
+        assert_eq!(law.gains_at::<f64>(0.0), (1.0, 0.0), "{law:?}");
+        assert_eq!(law.gains_at::<f64>(1.0), (0.0, 1.0), "{law:?}");
+        assert_eq!(law.gains_at::<f32>(0.0), (1.0, 0.0), "{law:?}");
+        assert_eq!(law.gains_at::<f32>(1.0), (0.0, 1.0), "{law:?}");
+        assert_eq!(law.gains_at::<f64>(-3.0), (1.0, 0.0), "{law:?}");
+        assert_eq!(law.gains_at::<f64>(7.0), (0.0, 1.0), "{law:?}");
+        assert_eq!(law.gains_at::<f64>(f64::NAN), (1.0, 0.0), "{law:?}");
+    }
+}
+
+/// At the midpoint `EqualAmplitude` gives one half each and `EqualPower` gives 1/sqrt(2) each.
+#[test]
+fn gains_at_the_midpoint_is_each_laws_figure() {
+    let (out, inn) = FadeLaw::EqualAmplitude.gains_at::<f64>(0.5);
+    assert_eq!((out, inn), (0.5, 0.5));
+    let (out, inn) = FadeLaw::EqualPower.gains_at::<f64>(0.5);
+    assert!(
+        (out - core::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15,
+        "{out:?}"
+    );
+    assert!(
+        (inn - core::f64::consts::FRAC_1_SQRT_2).abs() < 1e-15,
+        "{inn:?}"
+    );
+}
+
+/// Across the whole range the gains of `EqualAmplitude` sum to 1 and those of `EqualPower` have
+/// squares that sum to 1.
+#[test]
+fn gains_at_every_position_sum_as_the_law_says() {
+    for i in 0..=1000 {
+        let x = f64::from(i) / 1000.0;
+        let (out, inn) = FadeLaw::EqualAmplitude.gains_at::<f64>(x);
+        assert!((out + inn - 1.0).abs() <= 1e-14, "{x}");
+        let (out, inn) = FadeLaw::EqualPower.gains_at::<f64>(x);
+        assert!((out * out + inn * inn - 1.0).abs() <= 1e-14, "{x}");
+    }
+}
+
+/// `gains(k, n)` is `gains_at((k + 1) / (n + 1))` bit for bit.
+#[test]
+fn gains_is_gains_at_the_frame_position() {
+    for len in LENGTHS {
+        for k in 0..len {
+            for law in [FadeLaw::EqualAmplitude, FadeLaw::EqualPower] {
+                let by_frame = gains(law, k, len);
+                let by_position = law.gains_at::<f64>((k + 1) as f64 / (len + 1) as f64);
+                assert_eq!(by_frame, by_position, "{law:?} {k}/{len}");
+            }
+        }
+    }
+}
