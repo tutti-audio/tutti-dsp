@@ -1,4 +1,5 @@
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
@@ -129,6 +130,10 @@ fn scaled(paper: usize, rate: SampleRate) -> NonZeroUsize {
 const BOUND_GRID_TOP: f64 = 2_000.0;
 const BOUND_GRID_STEP: f64 = 0.917_004_043_204_671_2;
 const BOUND_GRID_POINTS: usize = 160;
+const _: () = assert!(
+    BOUND_GRID_POINTS.is_multiple_of(8),
+    "the grid is read eight at a time"
+);
 
 /// The half-passes of the tank the path bound sizes one by one; the passes after them share one
 /// bound.
@@ -257,7 +262,7 @@ impl Default for PlateControls {
 
 /// The controls a tail is asked at: the decay gain `c`, the bandwidth's decay pole, the damping pole, the
 /// diffusion and the depth.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Ring {
     c: f64,
     band: f64,
@@ -390,6 +395,63 @@ pub struct PlateReverb<F> {
     chunks: Chunks,
     /// The loop length `T` in frames.
     loop_frames: usize,
+    /// Where each of `decay`, `band`, `damping`, `diffusion` and `depth` was when it last got a new
+    /// target: the value the ramp left, which bounds every value it takes on its way.
+    left: [f64; 5],
+    /// What the path bound reads at each point of its grid, which the lengths and the rate fix.
+    grid: Vec<BoundPoint>,
+    /// The last [`tail`](Self::tail) asked and its answer, so a repeated question costs a comparison.
+    memo: Cell<Option<TailMemo>>,
+}
+
+/// One point `w` of the path bound's grid, with `e^(w d)` for every length `d` the bound reads that
+/// no control moves.
+#[derive(Clone, Debug)]
+struct BoundPoint {
+    w: f64,
+    /// `e^w`.
+    s: f64,
+    /// `1 / sqrt(1 - e^(-2 w))`: what the supremum's norm gives a sum's tail.
+    spread: f64,
+    /// The four input lattices' delays.
+    input: [f64; 4],
+    /// Each half's four delays; the modulated lattice's, which the depth moves, is not read.
+    halves: [[f64; 4]; 2],
+    /// Each output tap's read, a frame longer.
+    taps: [[f64; 7]; 2],
+}
+
+/// The grid of the path bound at `rate` for a plate of the delays given.
+fn bound_grid(
+    rate: SampleRate,
+    input: &[AllPassFilter<impl Float>],
+    halves: &[[NonZeroUsize; 4]; 2],
+) -> Vec<BoundPoint> {
+    let mut per_second = BOUND_GRID_TOP;
+    (0..BOUND_GRID_POINTS)
+        .map(|_| {
+            let w = per_second / rate.get();
+            per_second *= BOUND_GRID_STEP;
+            let grow = |frames: f64| <f64 as Real>::exp(w * frames);
+            BoundPoint {
+                w,
+                s: <f64 as Real>::exp(w),
+                spread: 1.0 / <f64 as Real>::sqrt(1.0 - <f64 as Real>::exp(-2.0 * w)),
+                input: core::array::from_fn(|j| grow(input[j].delay().get() as f64)),
+                halves: halves.map(|h| h.map(|n| grow(n.get() as f64))),
+                taps: OUTPUT_TAPS
+                    .map(|side| side.map(|t| grow(scaled(t.offset, rate).get() as f64 + 1.0))),
+            }
+        })
+        .collect()
+}
+
+/// A [`PlateReverb::tail`] answer with the ring and the floor it was asked at.
+#[derive(Clone, Copy, Debug)]
+struct TailMemo {
+    at: Ring,
+    floor: Db,
+    tail: Tail,
 }
 
 impl<F: Float> PlateReverb<F> {
@@ -399,7 +461,7 @@ impl<F: Float> PlateReverb<F> {
     pub fn new(layout: &PlateLayout, rate: SampleRate) -> Self {
         // The modulated lattice's line has room for its excursion and two frames of interpolation.
         let room = <f64 as Real>::ceil(excursion_frames(rate)) as usize + 2;
-        let input = INPUT_DIFFUSERS
+        let input: Vec<_> = INPUT_DIFFUSERS
             .iter()
             .map(|&(n, g)| {
                 AllPassFilter::new(
@@ -436,6 +498,7 @@ impl<F: Float> PlateReverb<F> {
             .flat_map(|h| h.lengths)
             .map(NonZeroUsize::get)
             .sum();
+        let grid = bound_grid(rate, &input, &halves.each_ref().map(|h| h.lengths));
         let steps = Samples::new(ramp_chunks(rate));
         let mut plate = Self {
             rate,
@@ -464,6 +527,9 @@ impl<F: Float> PlateReverb<F> {
             phase: 0.0,
             chunks: Chunks::new(),
             loop_frames,
+            grid,
+            left: [0.0; 5],
+            memo: Cell::new(None),
         };
         // The default controls are in range, so they are never refused.
         plate.retarget(&PlateControls::DEFAULT).ok();
@@ -614,16 +680,46 @@ impl<F: Float> PlateReverb<F> {
         } else {
             (self.taken.gain, self.taken.damping)
         };
-        for (ramp, to) in [
-            (&mut self.decay, gain),
-            (&mut self.damping, damping),
-            (&mut self.band, self.taken.band),
-            (&mut self.diffusion, self.taken.diffusion),
-            (&mut self.depth, self.taken.depth),
-            (&mut self.gate, if self.frozen { 0.0 } else { 1.0 }),
-        ] {
+        let aims = [
+            gain,
+            self.taken.band,
+            damping,
+            self.taken.diffusion,
+            self.taken.depth,
+        ];
+        let before = [
+            self.decay.target(),
+            self.band.target(),
+            self.damping.target(),
+            self.diffusion.target(),
+            self.depth.target(),
+        ];
+        let now = [
+            self.decay.now(),
+            self.band.now(),
+            self.damping.now(),
+            self.diffusion.now(),
+            self.depth.now(),
+        ];
+        for (((ramp, to), (&was, &at)), left) in [
+            &mut self.decay,
+            &mut self.band,
+            &mut self.damping,
+            &mut self.diffusion,
+            &mut self.depth,
+        ]
+        .into_iter()
+        .zip(aims)
+        .zip(before.iter().zip(&now))
+        .zip(&mut self.left)
+        {
             ramp.retarget(F::from_design(to));
+            if ramp.target() != was {
+                *left = at.into();
+            }
         }
+        self.gate
+            .retarget(F::from_design(if self.frozen { 0.0 } else { 1.0 }));
     }
 
     /// Rests the controls on their targets now, so a first design starts at its settings.
@@ -761,23 +857,38 @@ impl<F: Float> PlateReverb<F> {
     /// the true ring-out but never shorter, for any input: it bounds the sum of the absolute values
     /// of the response from a frame on, which is what the input that follows the response's signs
     /// backwards rings to. It is for the controls it was last given and the ones it is leaving,
-    /// whichever are longer, and it follows the decay and the damping.
+    /// whichever are longer: while a ramp moves, a control counts as the larger of its target and the
+    /// value it left when it got that target, so the answer is the same all the way to the target.
+    /// It follows the decay and the damping.
+    ///
+    /// The figure is computed once for the controls, the ramps' state and the floor asked at; the
+    /// same question again is a comparison, and a changed one is a bounded computation without
+    /// allocation, so a node may ask once a block.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        let larger = |ramp: &Ramp<F>| -> f64 {
-            let (now, target): (f64, f64) = (ramp.now().into(), ramp.target().into());
-            now.max(target)
+        let larger = |ramp: &Ramp<F>, left: f64| -> f64 {
+            let target: f64 = ramp.target().into();
+            if ramp.is_moving() {
+                left.max(target)
+            } else {
+                target
+            }
         };
-        self.ring(
-            Ring {
-                c: larger(&self.decay),
-                band: larger(&self.band),
-                damping: larger(&self.damping),
-                diffusion: larger(&self.diffusion),
-                depth: larger(&self.depth),
-            },
-            floor,
-        )
+        let at = Ring {
+            c: larger(&self.decay, self.left[0]),
+            band: larger(&self.band, self.left[1]),
+            damping: larger(&self.damping, self.left[2]),
+            diffusion: larger(&self.diffusion, self.left[3]),
+            depth: larger(&self.depth, self.left[4]),
+        };
+        match self.memo.get() {
+            Some(memo) if memo.at == at && memo.floor == floor => memo.tail,
+            _ => {
+                let tail = self.ring(at, floor);
+                self.memo.set(Some(TailMemo { at, floor, tail }));
+                tail
+            }
+        }
     }
 
     /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
@@ -858,6 +969,8 @@ impl<F: Float> PlateReverb<F> {
     /// diffusion, the depth or the bandwidth's pole rises. `None` when no `w` of the grid is allowed
     /// for the passes after the first ones: the loop is too slow for it.
     fn path_frames(&self, at: Ring, floor: Db) -> Option<usize> {
+        #[cfg(test)]
+        PATH_FRAMES_RUNS.with(|runs| runs.set(runs.get() + 1));
         let Ring {
             c,
             band,
@@ -880,19 +993,16 @@ impl<F: Float> PlateReverb<F> {
         // `ln` of each term's bound at each `w`, per output side: the passes, then the rest.
         let mut logs = [[[f64::INFINITY; BOUND_GRID_POINTS]; BOUND_PASSES + 1]; 2];
         let mut rates = [0.0; BOUND_GRID_POINTS];
-        let mut per_second = BOUND_GRID_TOP;
-        for (i, rate) in rates.iter_mut().enumerate() {
-            let w = per_second / self.rate.get();
+        for (i, (rate, point)) in rates.iter_mut().zip(&self.grid).enumerate() {
+            let w = point.w;
             *rate = w;
-            per_second *= BOUND_GRID_STEP;
             let grow = |frames: f64| <f64 as Real>::exp(w * frames);
-            let one_pole = |p: f64| {
-                let s = <f64 as Real>::exp(w);
-                (p * s < 1.0).then(|| (1.0 - p) / (1.0 - p * s))
-            };
+            let one_pole = |p: f64| (p * point.s < 1.0).then(|| (1.0 - p) / (1.0 - p * point.s));
             let (Some(pole), Some(band_pole)) = (one_pole(damping), one_pole(band)) else {
                 continue;
             };
+            // The least bound of the two norms of each term, `ln` taken once.
+            let mut least = [[[f64::INFINITY; 1]; BOUND_PASSES + 1]; 2];
             // Two norms of the same paths, and a term takes the least of the two bounds: the sum of
             // the absolute impulse response (`sum |h| s^j`), and the supremum of the response on the
             // circle of radius `1 / s` (`H_s`), which bounds the sum through Cauchy-Schwarz:
@@ -901,11 +1011,7 @@ impl<F: Float> PlateReverb<F> {
             // them is under one while `c^4 s^T < 1`. The modulated lattice's norm is the sum's, which
             // bounds an operator whose delay moves.
             for sup in [false, true] {
-                let spread = if sup {
-                    1.0 / <f64 as Real>::sqrt(1.0 - <f64 as Real>::exp(-2.0 * w))
-                } else {
-                    1.0
-                };
+                let spread = if sup { point.spread } else { 1.0 };
                 let lattice = |u: f64, g: f64, moves: bool| {
                     // A moving read is a contraction times `moves_by`, and Von Neumann's inequality
                     // bounds the all-pass of it by the same supremum.
@@ -919,9 +1025,8 @@ impl<F: Float> PlateReverb<F> {
                     })
                 };
                 let mut front = band_pole * spread;
-                for (f, (_, g)) in self.input.iter().zip(INPUT_DIFFUSERS) {
-                    let Some(l) = lattice(grow(f.delay().get() as f64), diffusion * g, false)
-                    else {
+                for (u, (_, g)) in point.input.iter().zip(INPUT_DIFFUSERS) {
+                    let Some(l) = lattice(*u, diffusion * g, false) else {
                         front = f64::NAN;
                         break;
                     };
@@ -930,19 +1035,22 @@ impl<F: Float> PlateReverb<F> {
                 if front.is_nan() {
                     continue;
                 }
-                let halves = [&self.halves[0], &self.halves[1]].map(|h| {
-                    let [d0, d1, d2, d3] = h.lengths.map(|n| n.get() as f64);
+                let halves = [0, 1].map(|h| {
+                    let [_, u1, u2, u3] = point.halves[h];
                     let l1 = lattice(
-                        grow(d0 + swing + f64::from(u8::from(swing > 0.0))),
+                        grow(
+                            self.halves[h].lengths[0].get() as f64
+                                + swing
+                                + f64::from(u8::from(swing > 0.0)),
+                        ),
                         g1,
                         swing > 0.0,
                     )?;
-                    let u2 = grow(d2);
                     let l2 = lattice(u2, g2, false)?;
-                    let to_damper = l1 * grow(d1) * pole;
+                    let to_damper = l1 * u1 * pole;
                     // The path to the end of the half, and the inner line of lattice 2.
                     Some((
-                        to_damper * l2 * grow(d3),
+                        to_damper * l2 * u3,
                         l1,
                         to_damper,
                         l2,
@@ -955,39 +1063,54 @@ impl<F: Float> PlateReverb<F> {
                 let halves = [h0, h1];
                 let e = [c * c * h0.0, c * c * h1.0];
                 // The product of `k` half-passes before a tap of the half `h`: the other half's first.
-                let passes = |h: usize, k: usize| -> f64 {
-                    (0..k).fold(1.0, |p, j| p * e[if j % 2 == 0 { 1 - h } else { h }])
-                };
-                // A tap's path from its half's input, a frame longer than the read says.
-                let reach = |t: &OutTap| -> f64 {
-                    let (_, l1, to_damper, l2, line) = halves[t.half];
-                    let at = grow(scaled(t.offset, self.rate).get() as f64 + 1.0);
-                    match t.point {
-                        Point::Delay1 => l1 * at,
-                        Point::Lattice2 => to_damper * at * line,
-                        Point::Delay2 => to_damper * l2 * at,
+                let mut passes = [[1.0; BOUND_PASSES + 2]; 2];
+                for (h, row) in passes.iter_mut().enumerate() {
+                    for k in 1..row.len() {
+                        row[k] = row[k - 1] * e[if (k - 1) % 2 == 0 { 1 - h } else { h }];
                     }
-                };
+                }
+                // A tap's path from its half's input, a frame longer than the read says.
+                let reaches = [0, 1].map(|side| {
+                    let mut at = [0.0; 7];
+                    for ((r, t), grown) in
+                        at.iter_mut().zip(&OUTPUT_TAPS[side]).zip(&point.taps[side])
+                    {
+                        let (_, l1, to_damper, l2, line) = halves[t.half];
+                        *r = match t.point {
+                            Point::Delay1 => l1 * grown,
+                            Point::Lattice2 => to_damper * grown * line,
+                            Point::Delay2 => to_damper * l2 * grown,
+                        };
+                    }
+                    at
+                });
                 let loop_gain = e[0] * e[1];
-                for (terms, taps) in logs.iter_mut().zip(&OUTPUT_TAPS) {
+                for (side, terms) in least.iter_mut().enumerate() {
                     let sum = |k: usize| -> f64 {
-                        taps.iter()
-                            .map(|t| OUTPUT_GAIN * reach(t) * passes(t.half, k))
+                        OUTPUT_TAPS[side]
+                            .iter()
+                            .zip(&reaches[side])
+                            .map(|(t, reach)| OUTPUT_GAIN * reach * passes[t.half][k])
                             .sum()
                     };
-                    let mut least = |k: usize, bound: f64| {
-                        let at = &mut terms[k][i];
-                        *at = at.min(<f64 as Real>::ln(bound));
+                    let mut smaller = |k: usize, bound: f64| {
+                        let at = &mut terms[k][0];
+                        *at = at.min(bound);
                     };
                     for k in 0..BOUND_PASSES {
-                        least(k, front * sum(k));
+                        smaller(k, front * sum(k));
                     }
                     if loop_gain < 1.0 {
-                        least(
+                        smaller(
                             BOUND_PASSES,
                             front * (sum(BOUND_PASSES) + sum(BOUND_PASSES + 1)) / (1.0 - loop_gain),
                         );
                     }
+                }
+            }
+            for (side, terms) in least.iter().enumerate() {
+                for (k, term) in terms.iter().enumerate() {
+                    logs[side][k][i] = <f64 as Real>::ln(term[0]);
                 }
             }
         }
@@ -997,11 +1120,15 @@ impl<F: Float> PlateReverb<F> {
             logs[side]
                 .iter()
                 .map(|term| {
-                    let least = term
-                        .iter()
-                        .zip(&rates)
-                        .map(|(ln_c, w)| ln_c - w * n)
-                        .fold(f64::INFINITY, f64::min);
+                    // Eight running lowest values, which the compiler computes side by side.
+                    let mut lowest = [f64::INFINITY; 8];
+                    for (ln_c, w) in term.as_chunks::<8>().0.iter().zip(rates.as_chunks::<8>().0) {
+                        for ((low, ln_c), w) in lowest.iter_mut().zip(ln_c).zip(w) {
+                            let line = ln_c - w * n;
+                            *low = if line < *low { line } else { *low };
+                        }
+                    }
+                    let least = lowest.into_iter().fold(f64::INFINITY, f64::min);
                     <f64 as Real>::exp(least)
                 })
                 .sum::<f64>()
@@ -1118,6 +1245,12 @@ impl<F: Float> PlateReverb<F> {
         });
         (left, right)
     }
+}
+
+// How many times the path bound was computed on this thread.
+#[cfg(test)]
+thread_local! {
+    static PATH_FRAMES_RUNS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]

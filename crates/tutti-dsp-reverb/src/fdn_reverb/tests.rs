@@ -1465,3 +1465,69 @@ fn the_tail_follows_the_floor() {
         assert!(frames_of(ceiling) > frames_of(reverb.finite_tail_ceiling(TAIL_FLOOR)));
     }
 }
+
+/// The figures worked out so far on this thread.
+fn figures() -> usize {
+    FIGURES.with(Cell::get)
+}
+
+/// What `tail` answers with nothing remembered; the count of figures does not see it.
+fn fresh_tail<F: Float>(reverb: &FdnReverb<F>, floor: Db) -> Tail {
+    let fresh = reverb.clone();
+    fresh.memo.set(None);
+    let before = figures();
+    let tail = fresh.tail(floor);
+    FIGURES.with(|n| n.set(before));
+    tail
+}
+
+/// A `tail` asked again over the same controls, ramps and floor works the figure out once; a new
+/// floor, a decay moving, a size moving or a loop delay works it out again; and every answer is the
+/// one a reverb that remembers nothing gives, bit for bit.
+#[test]
+fn a_tail_asked_again_works_the_figure_out_once() {
+    let l = tuned(RATE, Matrix::Householder);
+    let mut reverb = build::<f32>(&l, &bands(2.0, 1.0, 0.5));
+    let before = figures();
+    let first = reverb.tail(TAIL_FLOOR);
+    for _ in 0..1_000 {
+        assert_eq!(reverb.tail(TAIL_FLOOR), first);
+    }
+    assert_eq!(figures() - before, 1);
+    assert_eq!(first, fresh_tail(&reverb, TAIL_FLOOR));
+
+    let before = figures();
+    assert_eq!(
+        reverb.tail(Db::new(-90.0)),
+        fresh_tail(&reverb, Db::new(-90.0))
+    );
+    assert_eq!(figures() - before, 1);
+
+    // A decay that moves is a new question every chunk, and each answer is the plain one.
+    reverb.retarget(&bands(4.0, 3.0, 2.0)).unwrap();
+    let silence = vec![0.0f32; 64];
+    let mut asked = 0;
+    while reverb.decay.iter().any(|d| d.is_moving()) {
+        let before = figures();
+        assert_eq!(reverb.tail(TAIL_FLOOR), fresh_tail(&reverb, TAIL_FLOOR));
+        assert!(figures() - before <= 1);
+        run(&mut reverb, &silence, 64);
+        asked += 1;
+        assert!(asked < 10_000);
+    }
+    assert!(asked > 1);
+    let arrived = reverb.tail(TAIL_FLOOR);
+    let before = figures();
+    assert_eq!(reverb.tail(TAIL_FLOOR), arrived);
+    assert_eq!(figures(), before);
+    assert_eq!(
+        arrived,
+        build::<f32>(&l, &bands(4.0, 3.0, 2.0)).tail(TAIL_FLOOR)
+    );
+
+    // A loop delay is part of the trip.
+    reverb.set_loop_delay(Samples::new(500));
+    let delayed = reverb.tail(TAIL_FLOOR);
+    assert_eq!(delayed, fresh_tail(&reverb, TAIL_FLOOR));
+    assert_ne!(delayed, arrived);
+}

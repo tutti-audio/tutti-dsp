@@ -1095,3 +1095,84 @@ fn the_tail_never_falls_as_the_decay_or_the_damping_rises() {
         }
     }
 }
+
+/// The path bound computed so far on this thread.
+fn bound_runs() -> usize {
+    PATH_FRAMES_RUNS.with(Cell::get)
+}
+
+/// What `tail` answers with nothing remembered; the count of bound runs does not see it.
+fn fresh_tail<F: Float>(plate: &PlateReverb<F>, floor: Db) -> Tail {
+    let fresh = plate.clone();
+    fresh.memo.set(None);
+    let runs = bound_runs();
+    let tail = fresh.tail(floor);
+    PATH_FRAMES_RUNS.with(|count| count.set(runs));
+    tail
+}
+
+/// A repeated `tail` over the same controls, ramps and floor computes the path bound once, a
+/// changed floor or control computes it again, and a ramp that moves toward a fixed target does not
+/// change what is asked until it arrives. The memo changes no answer: each is the one a plate with
+/// nothing remembered gives, bit for bit.
+#[test]
+fn a_tail_asked_again_computes_the_bound_once() {
+    let mut plate = build::<f64>(RATE, &controls(3.0, 0.6, 2000.0));
+    let before = bound_runs();
+    let first = plate.tail(TAIL_FLOOR);
+    for _ in 0..1_000 {
+        assert_eq!(plate.tail(TAIL_FLOOR), first);
+    }
+    assert_eq!(bound_runs() - before, 1);
+    assert_eq!(first, fresh_tail(&plate, TAIL_FLOOR));
+
+    // Another floor is another question.
+    let before = bound_runs();
+    for floor in [Db::new(-60.0), Db::new(-90.0), Db::new(-60.0)] {
+        assert_eq!(plate.tail(floor), fresh_tail(&plate, floor));
+    }
+    assert!(bound_runs() - before >= 2);
+
+    // Every control moves to a shorter tail (the decay and the damping fall, the bandwidth rises): the ramps take 20 ms, and the tail is what the plate left until they arrive.
+    let before_ramp = plate.tail(TAIL_FLOOR);
+    plate.retarget(&controls(1.0, 0.3, 8000.0)).unwrap();
+    let before = bound_runs();
+    let silence = vec![0.0f64; 64];
+    let mut moving = 0;
+    while plate.decay.is_moving() || plate.damping.is_moving() || plate.band.is_moving() {
+        moving += 1;
+        assert_eq!(plate.tail(TAIL_FLOOR), before_ramp);
+        assert_eq!(plate.tail(TAIL_FLOOR), fresh_tail(&plate, TAIL_FLOOR));
+        run(&mut plate, &silence, 64);
+        assert!(moving < 10_000);
+    }
+    assert!(moving > 1);
+    assert_eq!(
+        bound_runs() - before,
+        0,
+        "the ramp moved and the bound did not run"
+    );
+    let arrived = plate.tail(TAIL_FLOOR);
+    assert_eq!(arrived, fresh_tail(&plate, TAIL_FLOOR));
+    assert_eq!(bound_runs() - before, 1, "the arrival is one more question");
+    assert!(frames_of(arrived) < frames_of(before_ramp));
+    assert_eq!(
+        arrived,
+        build::<f64>(RATE, &controls(1.0, 0.3, 8000.0)).tail(TAIL_FLOOR)
+    );
+
+    // Every control moves to a longer tail: the target is what counts from the first frame.
+    plate.retarget(&controls(4.0, 0.5, 1000.0)).unwrap();
+    let rising = plate.tail(TAIL_FLOOR);
+    assert_eq!(rising, fresh_tail(&plate, TAIL_FLOOR));
+    run(&mut plate, &silence, 64);
+    assert_eq!(plate.tail(TAIL_FLOOR), rising);
+    plate.set_frozen(true);
+    assert_eq!(plate.tail(TAIL_FLOOR), Tail::Unbounded);
+    plate.set_frozen(false);
+    plate.jump_to_target();
+    assert_eq!(
+        plate.tail(TAIL_FLOOR),
+        build::<f64>(RATE, &controls(4.0, 0.5, 1000.0)).tail(TAIL_FLOOR)
+    );
+}

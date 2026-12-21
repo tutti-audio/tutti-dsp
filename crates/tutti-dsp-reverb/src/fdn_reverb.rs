@@ -1,5 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
@@ -435,6 +436,20 @@ pub struct FdnReverb<F> {
     mixed: Box<[F]>,
     /// The frames a processor in the feedback adds to a trip.
     loop_delay: Samples,
+    /// The last [`tail`](Self::tail) asked, so a repeated question costs a comparison.
+    memo: Cell<Option<TailMemo>>,
+}
+
+/// What a [`FdnReverb::tail`] answer was worked out from, and the answer.
+#[derive(Clone, Copy, Debug)]
+struct TailMemo {
+    rates: [f64; 3],
+    depth: f64,
+    mixing: bool,
+    floor: Db,
+    /// The trip's line lengths, the first `lines` of them.
+    lengths: [usize; MAX_LINES],
+    tail: Tail,
 }
 
 impl<F: Float> FdnReverb<F> {
@@ -515,6 +530,7 @@ impl<F: Float> FdnReverb<F> {
             outs: (0..n).map(|_| F::ZERO).collect(),
             mixed: (0..n).map(|_| F::ZERO).collect(),
             loop_delay: Samples::ZERO,
+            memo: Cell::new(None),
         };
         // The default controls are in range, so they are never refused.
         reverb.retarget(&start).ok();
@@ -771,6 +787,7 @@ impl<F: Float> FdnReverb<F> {
     /// [`rt60`](Fdn::rt60) and the reverb's tail count.
     pub fn set_loop_delay(&mut self, delay: Samples) {
         self.loop_delay = delay;
+        self.memo.set(None);
     }
 
     /// The frames a processor in the feedback adds to a trip: what [`set_loop_delay`](Self::set_loop_delay)
@@ -800,6 +817,8 @@ impl<F: Float> FdnReverb<F> {
         mixing: bool,
         floor: Db,
     ) -> Tail {
+        #[cfg(test)]
+        FIGURES.with(|runs| runs.set(runs.get() + 1));
         if rates == [0.0; 3] {
             return Tail::Unbounded;
         }
@@ -844,6 +863,10 @@ impl<F: Float> FdnReverb<F> {
     /// At rest it is [`tail_at`](Self::tail_at) for the current controls; while a decay or a line
     /// length is still moving it is the longer of the figures for the controls it is leaving and the
     /// controls it is going to. [`Tail::Unbounded`] for a lossless loop.
+    ///
+    /// The figure designs the shelves of every line, which takes a few microseconds a line; the
+    /// reverb keeps the last answer with what it was worked out from, so asking again once a block
+    /// at rest is a comparison of the lines' lengths.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let rates = [0, 1, 2].map(|b| {
@@ -860,7 +883,30 @@ impl<F: Float> FdnReverb<F> {
             let moving = <f64 as Real>::ceil(self.base[i]) as usize;
             moving.max(self.length_at(i, self.taken.scale))
         };
-        self.figure(rates, length, depth, self.mixes(diffusion), floor)
+        let mut lengths = [0; MAX_LINES];
+        for (i, l) in lengths.iter_mut().enumerate().take(self.lines.len()) {
+            *l = length(i);
+        }
+        let mixing = self.mixes(diffusion);
+        if let Some(memo) = self.memo.get()
+            && memo.rates == rates
+            && memo.depth == depth
+            && memo.mixing == mixing
+            && memo.floor == floor
+            && memo.lengths == lengths
+        {
+            return memo.tail;
+        }
+        let tail = self.figure(rates, |i| lengths[i], depth, mixing, floor);
+        self.memo.set(Some(TailMemo {
+            rates,
+            depth,
+            mixing,
+            floor,
+            lengths,
+            tail,
+        }));
+        tail
     }
 
     /// Returns what [`tail`](Self::tail) to `floor` would return after [`retarget`](Self::retarget)
@@ -918,7 +964,7 @@ impl<F: Float> FdnReverb<F> {
     /// [`MaxDecay`] in the low band, the longest size and the deepest modulation, with the longest
     /// group delay the shelves have, mixed or not. Use it to report a worst case if your decays are
     /// clamped to [`MaxDecay`] and never `None`. It designs the shelves of every line at each of 51
-    /// sizes, so it is for the control thread.
+    /// sizes (hundreds of microseconds), so it is for the control thread and not for a block.
     #[must_use]
     pub fn finite_tail_ceiling(&self, floor: Db) -> Tail {
         let rate = 3.0 / self.max_decay.get().get();
@@ -1091,6 +1137,12 @@ impl<F: Float> FdnReverb<F> {
         }
         Ok(())
     }
+}
+
+// How many times the figure was worked out on this thread.
+#[cfg(test)]
+thread_local! {
+    static FIGURES: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
