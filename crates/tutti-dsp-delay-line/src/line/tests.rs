@@ -483,24 +483,26 @@ fn poly(d: usize, n: f64) -> f64 {
 }
 
 /// An order `N` Lagrange read returns a degree-`N` polynomial signal at any delay: the frame
-/// `K - 1 - d` of the signal, for delays across the line, at the newest frame (where the nodes
-/// shift off-centre) and at the capacity, for every order (Smith, "Lagrange Interpolation": the
-/// polynomial through the `N + 1` frames is unique).
+/// `K - 1 - d` of the signal, for delays across the line and at the capacity, for every order (Smith,
+/// "Lagrange Interpolation": the polynomial through the `N + 1` frames is unique). Within the
+/// `floor(d)` frames of the newest frame that the centred nodes of the order would reach before it,
+/// the read has the highest centred order there is room for, `2 floor(d) + 2`, and returns a
+/// polynomial of that degree.
 #[test]
 fn a_lagrange_read_returns_a_polynomial_of_its_degree_at_any_delay() {
     const K: usize = 40;
     const CAP: usize = 30;
     for order in 1..=7u8 {
-        let degree = usize::from(order);
-        let mut line = DelayLine::<f64>::new(Samples::new(CAP));
-        for n in 0..K {
-            line.push(poly(degree, n as f64 / 8.0));
-        }
         let mode = lagrange_mode(order);
         for step in 0..=(CAP * 8) {
             let d = step as f64 / 8.0 + 0.013;
             if d > CAP as f64 {
                 break;
+            }
+            let degree = usize::from(order).min(2 * d as usize + 2);
+            let mut line = DelayLine::<f64>::new(Samples::new(CAP));
+            for n in 0..K {
+                line.push(poly(degree, n as f64 / 8.0));
             }
             let want = poly(degree, (K as f64 - 1.0 - d) / 8.0);
             let got = line.read(pos(d), mode);
@@ -613,7 +615,7 @@ fn read_impulse_response(order: u8, d: f64) -> Vec<f64> {
     let mut line = DelayLine::<f64>::new(Samples::new(16));
     let mode = lagrange_mode(order);
     let mut h = Vec::new();
-    for n in 0..=12 {
+    for n in 0..=24 {
         line.push(f64::from(u8::from(n == 0)));
         h.push(line.read(pos(d), mode));
     }
@@ -636,24 +638,71 @@ fn a_centred_lagrange_read_has_unit_dc_gain_and_never_boosts() {
     }
 }
 
-/// An off-centre read near the newest frame can boost. The order 5 read half a frame from the
-/// newest frame has the nodes `0..=5` and `x = 0.5`; its response at the Nyquist frequency is the
-/// interpolant of the alternating sequence `(-1)^k` at `x`, which Newton's forward-difference form
-/// gives as `sum_j C(x, j) (-2)^j` over `j < 6`, here `-2.5`. The order 3 read at 0.3 frames
-/// peaks above 1 inside the band.
+/// A read near the newest frame has the highest order that is still centred, `2 floor(d) + 2`: the
+/// order 5 read at half a frame is the order 2 read there, at one and a half the order 4, and from two
+/// and a half it is its own. Every order has a lowpass magnitude (1 at DC, never above 1) and weighs the
+/// frames by at most its [`LagrangeOrder::weight_sum`] in absolute value at every delay, the newest
+/// frame's neighbourhood included, where the nodes of a polynomial through the newest frames off to
+/// one side would boost (the order 5 read at half a frame by 2.5 at the Nyquist frequency, the order 7
+/// by over 6) and weigh them by up to 7.
 #[test]
-fn an_off_centre_lagrange_read_near_the_newest_frame_boosts() {
-    let h = read_impulse_response(5, 0.5);
-    let (_, nyquist) = magnitude_peak(&h, 2000);
-    let mut binomial = 1.0;
-    let mut series = 0.0;
-    for j in 0..6 {
-        series += binomial * (-2.0f64).powi(j);
-        binomial *= (0.5 - f64::from(j)) / f64::from(j + 1);
+fn a_lagrange_read_near_the_newest_frame_is_centred_at_a_lower_order() {
+    for (d, lower) in [(0.5, 2), (1.5, 4), (2.5, 5), (7.5, 5)] {
+        assert_eq!(
+            read_impulse_response(5, d),
+            read_impulse_response(lower, d),
+            "delay {d}"
+        );
     }
-    assert!((series + 2.5).abs() < 1e-12, "series {series}");
-    assert!((nyquist - series.abs()).abs() < 1e-9, "{nyquist}");
+    for order in 1..=7u8 {
+        let sum = LagrangeOrder::new(order).unwrap().weight_sum();
+        let mut widest = 0.0f64;
+        for step in 1..=(11 * 32) {
+            let d = f64::from(step) / 32.0;
+            let h = read_impulse_response(order, d);
+            let (peak, _) = magnitude_peak(&h, 1000);
+            let dc: f64 = h.iter().sum();
+            let weights: f64 = h.iter().map(|w| w.abs()).sum();
+            assert!((dc - 1.0).abs() < 1e-9, "order {order}, delay {d}: DC {dc}");
+            assert!(peak < 1.0 + 1e-9, "order {order}, delay {d}: peak {peak}");
+            assert!(
+                weights <= sum + 1e-12,
+                "order {order}, delay {d}: {weights}"
+            );
+            widest = widest.max(weights);
+        }
+        // The figure is the most there is, reached half a frame past the first centred whole delay.
+        assert!(
+            (widest - sum).abs() < 1e-12,
+            "order {order}: {widest} vs {sum}"
+        );
+    }
+}
 
-    let (peak, _) = magnitude_peak(&read_impulse_response(3, 0.3), 2000);
-    assert!(peak > 1.03, "peak {peak}");
+/// The cubic Hermite read weighs the frames by `1 + t (1 - t)` at most in magnitude (5/4, as the order 3
+/// Lagrange read does) and never boosts, at every delay, the newest frame's neighbourhood included
+/// (where it reads the newest frame twice): the figures a tail's bound for a moving read relies on.
+#[test]
+fn the_cubic_read_weighs_five_quarters_at_most_and_never_boosts() {
+    let mut widest = 0.0f64;
+    for step in 1..=(11 * 64) {
+        let d = f64::from(step) / 64.0;
+        let mut line = DelayLine::<f64>::new(Samples::new(16));
+        let h: Vec<f64> = (0..=24)
+            .map(|n| {
+                line.push(f64::from(u8::from(n == 0)));
+                line.read(pos(d), InterpolationMode::CubicHermite)
+            })
+            .collect();
+        let weights: f64 = h.iter().map(|w| w.abs()).sum();
+        let t = d - d.floor();
+        assert!(
+            weights <= 1.0 + t * (1.0 - t) + 1e-12,
+            "delay {d}: {weights}"
+        );
+        let (peak, _) = magnitude_peak(&h, 1000);
+        assert!(peak < 1.0 + 1e-9, "delay {d}: peak {peak}");
+        widest = widest.max(weights);
+    }
+    assert!((widest - 1.25).abs() < 1e-12, "{widest}");
 }

@@ -38,17 +38,20 @@ pub enum InterpolationMode {
     /// The Lagrange polynomial of the order given, through the order plus one frames around the
     /// delay ([`lagrange`]): a delay-centred read for an odd order, which reproduces every
     /// polynomial of that degree exactly (Julius O. Smith, *Physical Audio Signal Processing*,
-    /// "Lagrange Interpolation"). Its magnitude is 1 at DC. A delay-centred read (an odd order, the
-    /// delay between the middle two nodes) never exceeds 1 and so only loses high frequencies.
-    /// An off-centre read can boost them: half a frame from the newest frame, the order 5 read
-    /// has magnitude 2.5 at the Nyquist frequency.
+    /// "Lagrange Interpolation"). Its magnitude is 1 at DC and never above 1 at any frequency, so it
+    /// only loses high frequencies, and the weights it gives a frame sum to at most
+    /// [`LagrangeOrder::weight_sum`] in magnitude, whatever the fraction.
     ///
     /// The nodes are the `order + 1` frames from `floor(delay) - (order - 1) / 2` (an integer
     /// division), so an odd order has the delay between the middle two nodes and an even order
     /// has it in the interval one before the middle node: the integer part of the delay never
     /// jumps within the interval it is read in, which a rounded centre would do. A delay near
-    /// the newest frame has fewer frames before it than the centre wants, so the nodes start at
-    /// the newest frame and the delay is read off-centre, at the same degree.
+    /// the newest frame has fewer frames before it than the centre wants. It is then read at the
+    /// highest order that still has its nodes centred, `2 floor(delay) + 2` (the nodes start at the
+    /// newest frame): a polynomial through nodes with the delay off to one side boosts the high
+    /// frequencies (at half a frame from the newest frame the order 5 read has magnitude 2.5 at the
+    /// Nyquist frequency and the order 7 read over 6), which a lower centred order does not. Every
+    /// order reads a whole delay as the stored frame, so the read is continuous where the order steps.
     Lagrange(LagrangeOrder),
 }
 
@@ -254,10 +257,15 @@ impl<F: Real> DelayLine<F> {
                 if fraction == F::ZERO {
                     return self.tap(whole);
                 }
-                // The first node, and the offset of the delay from it.
-                let first = whole.saturating_sub(order.reach());
+                // The highest order whose nodes start no earlier than the newest frame while the
+                // delay stays in its centred interval, and the first node and the delay's offset
+                // from it.
+                let order = order
+                    .get()
+                    .min(u8::try_from(2 * whole + 2).unwrap_or(u8::MAX));
+                let first = whole - LagrangeOrder::reach_of(order);
                 let x = F::lit((whole - first) as f64) + fraction;
-                match order.get() {
+                match order {
                     1 => self.lagrange_read::<2>(first, x),
                     2 => self.lagrange_read::<3>(first, x),
                     3 => self.lagrange_read::<4>(first, x),
