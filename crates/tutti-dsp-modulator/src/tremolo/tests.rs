@@ -2,6 +2,8 @@ use super::*;
 use core::f64::consts::TAU;
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{channel, noise, render};
+use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Db;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -347,7 +349,10 @@ fn a_block_of_another_width_is_refused() {
 fn it_has_no_latency_and_no_tail() {
     let t = tremolo(ChannelCount::MONO, LfoWave::Sine, &TremoloControls::DEFAULT);
     assert_eq!(t.latency(), Latency::ZERO);
-    assert_eq!(t.tail(), Tail::None);
+    assert_eq!(
+        (t.tail(TAIL_FLOOR), t.tail(Db::new(-120.0))),
+        (Tail::None, Tail::None)
+    );
 }
 
 /// A rate that is not finite is not taken, and the LFO runs on at the one it had.

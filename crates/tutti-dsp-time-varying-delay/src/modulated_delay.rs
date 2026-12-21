@@ -1,10 +1,10 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, echo_train_spread};
+use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, echo_train_to};
 use tutti_dsp_interpolation::{Position, Ramp, Steps};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_units::{Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail};
+use tutti_units::{Db, Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail};
 
 use crate::{ModulatedDelayLayout, Sweep};
 
@@ -227,11 +227,13 @@ impl<F: Float> ModulatedDelay<F> {
         Latency::ZERO
     }
 
-    /// Returns how long the effect rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the sweep it is aimed at. The result may
-    /// be longer than the true ring-out but never shorter.
+    /// Returns how long the effect rings after its input stops, until it is `floor` below the level
+    /// it rang at ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB the
+    /// nodes' idle floor), for the sweep it is aimed at. The result may be longer than the true
+    /// ring-out but never shorter.
     ///
-    /// The figure is the first echo and the trips of the feedback to the floor, each as long as the
+    /// The figure is the first echo and the trips of the feedback to the floor (each trip keeps the
+    /// feedback gain, so a floor twice as deep takes twice the trips), each as long as the
     /// longest delay the sweep reaches (the larger end of the centre and of the depth over the ramps
     /// where they are and where they go, clamped to the line) and the frames a read spreads an echo
     /// over.
@@ -239,15 +241,16 @@ impl<F: Float> ModulatedDelay<F> {
     /// An output frame `n` reads the input at `n - delay(n)` and no later, so a moving delay never
     /// stretches an echo past the longest delay, whatever its slope.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         self.ring(
             self.centre.target().get(),
             self.depth.target(),
             self.feedback.target().into(),
+            floor,
         )
     }
 
-    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// Returns what [`tail`](Self::tail) at `floor` would return after [`retarget`](Self::retarget) with
     /// `sweep`, without changing the effect.
     ///
     /// # Examples
@@ -256,6 +259,7 @@ impl<F: Float> ModulatedDelay<F> {
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_delay_line::DelayTime;
     /// use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_units::{SampleRate, Samples, Seconds};
     ///
     /// let layout = ModulatedDelayLayout::new(
@@ -265,35 +269,36 @@ impl<F: Float> ModulatedDelay<F> {
     ///     Samples::new(240),
     /// );
     /// let mut delay = ModulatedDelay::<f32>::new(&layout, &Sweep::DEFAULT);
-    /// let asked = delay.tail_at(&Sweep::CHORUS);
+    /// let asked = delay.tail_at(&Sweep::CHORUS, TAIL_FLOOR);
     /// delay.retarget(&Sweep::CHORUS);
-    /// assert_eq!(delay.tail(), asked);
+    /// assert_eq!(delay.tail(TAIL_FLOOR), asked);
     /// ```
     #[must_use]
-    pub fn tail_at(&self, sweep: &Sweep) -> Tail {
+    pub fn tail_at(&self, sweep: &Sweep, floor: Db) -> Tail {
         self.ring(
             self.centre_to(sweep).unwrap_or(self.centre.target().get()),
             self.depth_to(sweep).unwrap_or(self.depth.target()),
             F::from_unit(sweep.feedback).into(),
+            floor,
         )
     }
 
     /// The tail with the centre, the depth (in frames) and the feedback going to the given values:
     /// the larger of where each ramp is and where it goes.
-    fn ring(&self, centre_to: ReadPosition, depth_to: f64, feedback_to: f64) -> Tail {
+    fn ring(&self, centre_to: ReadPosition, depth_to: f64, feedback_to: f64, floor: Db) -> Tail {
         let larger = |a: f64, b: f64| a.max(b);
         let centre = larger(self.centre.now().get().span().get(), centre_to.span().get());
         let depth = larger(self.depth.now(), depth_to);
         let reach = (centre + depth).min(self.capacity.span().get());
         let gain = larger(self.feedback.now().into(), feedback_to);
-        Tail::Finite(echo_train_spread(reach, SPREAD, gain))
+        Tail::Finite(echo_train_to(reach, SPREAD, gain, floor))
     }
 
-    /// Returns the longest [`tail`](Self::tail) any sweep of this effect can have with feedback at
+    /// Returns the longest [`tail`](Self::tail) at `floor` any sweep of this effect can have with feedback at
     /// most `feedback_max`: use it to report a worst case before the controls are known.
     ///
     /// The centre and the depth are at the line (no sweep reaches further, the delay is clamped to it)
-    /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`: with no
+    /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`, `trips` the feedback's to `floor`: with no
     /// feedback, the line and three frames. A caller narrows it per block with
     /// [`tail`](Self::tail) as the controls move.
     ///
@@ -303,6 +308,7 @@ impl<F: Float> ModulatedDelay<F> {
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_delay_line::DelayTime;
     /// use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds, Tail};
     ///
     /// let sweep = Sweep {
@@ -320,14 +326,15 @@ impl<F: Float> ModulatedDelay<F> {
     /// .with_spread(Phase::new(0.25).unwrap());
     /// let chorus = ModulatedDelay::<f32>::new(&layout, &sweep);
     /// // The line is 240 frames: with no feedback the ceiling is the line and three frames.
-    /// assert_eq!(chorus.tail_ceiling(Feedback::NEUTRAL), Tail::Finite(Samples::new(243)));
+    /// assert_eq!(chorus.tail_ceiling(Feedback::NEUTRAL, TAIL_FLOOR), Tail::Finite(Samples::new(243)));
     /// ```
     #[must_use]
-    pub fn tail_ceiling(&self, feedback_max: Feedback) -> Tail {
-        Tail::Finite(echo_train_spread(
+    pub fn tail_ceiling(&self, feedback_max: Feedback, floor: Db) -> Tail {
+        Tail::Finite(echo_train_to(
             self.capacity.span().get(),
             SPREAD,
             feedback_max.into(),
+            floor,
         ))
     }
 

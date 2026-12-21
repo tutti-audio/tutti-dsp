@@ -1,7 +1,7 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_oscillator::LfoWave;
 use tutti_dsp_spatial::{PanLaw, pan_gains};
-use tutti_units::{Bipolar, Hz, Latency, Pan, SampleRate, Samples, Tail};
+use tutti_units::{Bipolar, Db, Hz, Latency, Pan, SampleRate, Samples, Tail};
 
 use crate::lfo_depth::LfoDepth;
 
@@ -124,9 +124,9 @@ impl AutoPan {
         Latency::ZERO
     }
 
-    /// How long the auto-pan sounds after its input stops: not at all, it has no memory.
+    /// How long the auto-pan sounds after its input stops: not at all, it has no memory, so no `floor` changes the answer.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 

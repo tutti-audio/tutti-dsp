@@ -2,11 +2,10 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_dsp_recursive_design::{InPhase, PhaseSplitter, Quadrature};
 use tutti_dsp_section::Section;
-use tutti_units::{Hz, Latency, SampleRate, Samples, Tail};
+use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
 /// The controls of a [`FrequencyShifter`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -211,13 +210,18 @@ impl<F: Float> FrequencyShifter<F> {
         Latency::ZERO
     }
 
-    /// How long the shifter rings after its input stops, until it is [`TAIL_FLOOR`] down: the
-    /// longer of its two chains' tails.
+    /// How long the shifter rings after its input stops, until it is `floor` below the level it rang
+    /// at ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB the
+    /// nodes' idle floor). The result may be longer than the true ring-out but never shorter.
+    ///
+    /// The output is `i cos + q sin` of the two chains' outputs, so it is under `|i| + |q|`. Each
+    /// chain is asked for the floor less 6.02 dB, half the amplitude, so that the two together are
+    /// under `floor`, and the figure is the longer of the two chains' tails to that level.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.in_phase
-            .tail(TAIL_FLOOR)
-            .max(self.quadrature.tail(TAIL_FLOOR))
+    pub fn tail(&self, floor: Db) -> Tail {
+        // Half an amplitude is 20 log10(2) dB.
+        let each = Db::new(floor.get() - 6.020_599_913_279_624);
+        self.in_phase.tail(each).max(self.quadrature.tail(each))
     }
 
     /// Shifts channel `c` of the block's input into channel `c` of its output, every channel on the

@@ -3,12 +3,11 @@ use alloc::vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::echo_train_spread;
+use tutti_dsp_delay_line::echo_train_to;
 use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_dsp_section::{FirstOrder, OrthogonalAllPass, OrthogonalAllPassState, Section};
-use tutti_units::{Feedback, Hz, Latency, Normalized, SampleRate, Samples, Tail};
+use tutti_units::{Db, Feedback, Hz, Latency, Normalized, SampleRate, Samples, Tail};
 
 use crate::PhaserLayout;
 
@@ -339,6 +338,7 @@ impl<F: Float> Phaser<F> {
     /// ```
     /// use core::num::NonZeroUsize;
     /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
     /// use tutti_units::{Hz, SampleRate, Samples};
     ///
@@ -352,9 +352,9 @@ impl<F: Float> Phaser<F> {
     /// .unwrap();
     /// let mut phaser = Phaser::<f32>::new(&layout, &PhaserControls::DEFAULT);
     /// // A rate that is not finite is not taken: the target stays where it was.
-    /// let before = phaser.tail();
+    /// let before = phaser.tail(TAIL_FLOOR);
     /// phaser.retarget(&PhaserControls { rate: Hz::new(f64::NAN), ..PhaserControls::DEFAULT });
-    /// assert_eq!(phaser.tail(), before);
+    /// assert_eq!(phaser.tail(TAIL_FLOOR), before);
     /// ```
     pub fn retarget(&mut self, controls: &PhaserControls) {
         if controls.rate.get().is_finite() {
@@ -411,8 +411,9 @@ impl<F: Float> Phaser<F> {
         FirstOrder::allpass(frequency, self.sample_rate).unwrap_or(FirstOrder::IDENTITY)
     }
 
-    /// How long the phaser rings after its input stops, until it is
-    /// [`TAIL_FLOOR`] down, for the controls it is aimed at. The result may be longer than the true
+    /// How long the phaser rings after its input stops, until it is `floor` below the level it
+    /// rang at ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB the
+    /// nodes' idle floor), for the controls it is aimed at. The result may be longer than the true
     /// ring-out but never shorter.
     ///
     /// The feedback loop `g z^-1 A(z)^N` loses `g` a trip, a trip takes the frame of the delay and
@@ -421,12 +422,12 @@ impl<F: Float> Phaser<F> {
     /// frequency under a quarter of the rate (`1 / tan(pi f / fs)` frames) and at Nyquist above it
     /// (`tan(pi f / fs)`), so the range's ends bound it.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, floor: Db) -> Tail {
         let gain: f64 = f64::max(self.feedback.now().into(), self.feedback.target().into());
-        self.tail_at_gain(gain)
+        self.tail_at_gain(gain, floor)
     }
 
-    /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
+    /// Returns what [`tail`](Self::tail) at `floor` would return after [`retarget`](Self::retarget) with
     /// `controls`, without changing the phaser. Only the feedback enters it: the range is fixed when
     /// the phaser is built.
     ///
@@ -436,6 +437,7 @@ impl<F: Float> Phaser<F> {
     /// use core::num::NonZeroUsize;
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_units::{Feedback, SampleRate, Samples};
     ///
     /// let layout = PhaserLayout::new(
@@ -448,29 +450,29 @@ impl<F: Float> Phaser<F> {
     /// .unwrap();
     /// let mut phaser = Phaser::<f32>::new(&layout, &PhaserControls::DEFAULT);
     /// let louder = PhaserControls { feedback: Feedback::new(0.9).unwrap(), ..PhaserControls::DEFAULT };
-    /// let asked = phaser.tail_at(&louder);
+    /// let asked = phaser.tail_at(&louder, TAIL_FLOOR);
     /// phaser.retarget(&louder);
-    /// assert_eq!(phaser.tail(), asked);
+    /// assert_eq!(phaser.tail(TAIL_FLOOR), asked);
     /// ```
     #[must_use]
-    pub fn tail_at(&self, controls: &PhaserControls) -> Tail {
+    pub fn tail_at(&self, controls: &PhaserControls, floor: Db) -> Tail {
         let gain: f64 = f64::max(
             self.feedback.now().into(),
             F::from_unit(controls.feedback).into(),
         );
-        self.tail_at_gain(gain)
+        self.tail_at_gain(gain, floor)
     }
 
-    /// Returns the longest [`tail`](Self::tail) any controls of this phaser can have with feedback at
+    /// Returns the longest [`tail`](Self::tail) at `floor` any controls of this phaser can have with feedback at
     /// most `feedback_max`: use it to report a worst case before the controls are known. The range is
     /// fixed when the phaser is built, so only the feedback is left to bound.
     #[must_use]
-    pub fn tail_ceiling(&self, feedback_max: Feedback) -> Tail {
-        self.tail_at_gain(feedback_max.into())
+    pub fn tail_ceiling(&self, feedback_max: Feedback, floor: Db) -> Tail {
+        self.tail_at_gain(feedback_max.into(), floor)
     }
 
-    /// The tail at a loop gain of `gain`.
-    fn tail_at_gain(&self, gain: f64) -> Tail {
+    /// The tail at a loop gain of `gain` and a floor of `floor`.
+    fn tail_at_gain(&self, gain: f64, floor: Db) -> Tail {
         let n = self.stages.get() as f64;
         let ends = [self.range.min, self.range.max].map(|f| self.design(f));
         let group_delay = ends
@@ -484,14 +486,14 @@ impl<F: Float> Phaser<F> {
             .fold(0.0, f64::max);
         let ring_out = ends
             .iter()
-            .map(|s| s.tail(TAIL_FLOOR))
+            .map(|s| s.tail(floor))
             .fold(Tail::None, Tail::max);
         let Tail::Finite(ring_out) = ring_out else {
             return Tail::Unbounded;
         };
         // A trip is the frame of the delay and the chain's group delay; the chain's own ring-out is
         // added to the first echo of each of the `n` stages.
-        let trips = echo_train_spread(1.0 + n * group_delay, 0, gain);
+        let trips = echo_train_to(1.0 + n * group_delay, 0, gain, floor);
         let frames = trips.get().saturating_add(n as usize * ring_out.get());
         Tail::Finite(Samples::new(frames))
     }

@@ -4,6 +4,7 @@ use core::num::NonZeroUsize;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
 use tutti_units::{Feedback, Hz, Normalized, Phase, SampleRate, Samples};
 
@@ -33,7 +34,7 @@ fn a_phaser_runs_without_allocating() {
                 depth: Normalized::new(f64::from(round % 5) * 0.25).unwrap(),
                 feedback: Feedback::new(0.1 + f64::from(round % 8) * 0.1).unwrap(),
             };
-            let _ = phaser.tail_at(&controls);
+            let _ = phaser.tail_at(&controls, TAIL_FLOOR);
             phaser.retarget(&controls);
             let mut block = Block::new(
                 Planes::new(&input, ChannelCount::STEREO).unwrap(),
@@ -41,7 +42,10 @@ fn a_phaser_runs_without_allocating() {
             )
             .unwrap();
             phaser.process(&mut block).unwrap();
-            let _ = (phaser.tail(), phaser.tail_ceiling(Feedback::MAX_STABLE));
+            let _ = (
+                phaser.tail(TAIL_FLOOR),
+                phaser.tail_ceiling(Feedback::MAX_STABLE, TAIL_FLOOR),
+            );
             let _ = (phaser.latency(), phaser.width(), phaser.stages());
         }
         phaser.jump_to_target();

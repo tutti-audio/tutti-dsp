@@ -2,6 +2,8 @@ use super::*;
 use core::f64::consts::TAU;
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{amplitude_at, channel, noise, render};
+use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Db;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -236,7 +238,10 @@ fn a_block_of_another_width_is_refused() {
 #[test]
 fn it_has_no_latency_and_no_tail() {
     let r = ring(ChannelCount::MONO, 440.0);
-    assert_eq!((r.latency(), r.tail()), (Latency::ZERO, Tail::None));
+    assert_eq!(
+        (r.latency(), r.tail(TAIL_FLOOR), r.tail(Db::new(-120.0))),
+        (Latency::ZERO, Tail::None, Tail::None)
+    );
 }
 
 /// `advance(n)` leaves the carrier where `n` frames of processing would, bit for bit, whatever the

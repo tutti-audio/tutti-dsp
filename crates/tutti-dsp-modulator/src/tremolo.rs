@@ -1,6 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_oscillator::LfoWave;
-use tutti_units::{Bipolar, Hz, Latency, SampleRate, Samples, Tail};
+use tutti_units::{Bipolar, Db, Hz, Latency, SampleRate, Samples, Tail};
 
 use crate::lfo_depth::LfoDepth;
 
@@ -135,9 +135,9 @@ impl Tremolo {
         Latency::ZERO
     }
 
-    /// How long the tremolo sounds after its input stops: not at all, it has no memory.
+    /// How long the tremolo sounds after its input stops: not at all, it has no memory, so no `floor` changes the answer.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 

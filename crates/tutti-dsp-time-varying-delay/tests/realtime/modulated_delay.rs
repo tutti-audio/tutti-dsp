@@ -3,6 +3,7 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
 use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds};
 
@@ -37,7 +38,7 @@ fn a_modulated_delay_runs_in_every_read_mode_without_allocating() {
                     feedback: Feedback::new(0.1 + f64::from(round % 8) * 0.1).unwrap(),
                     ..Sweep::CHORUS
                 };
-                let _ = delay.tail_at(&sweep);
+                let _ = delay.tail_at(&sweep, TAIL_FLOOR);
                 delay.retarget(&sweep);
                 let mut block = Block::new(
                     Planes::new(&input, ChannelCount::STEREO).unwrap(),
@@ -45,7 +46,10 @@ fn a_modulated_delay_runs_in_every_read_mode_without_allocating() {
                 )
                 .unwrap();
                 delay.process(&mut block).unwrap();
-                let _ = (delay.tail(), delay.tail_ceiling(Feedback::MAX_STABLE));
+                let _ = (
+                    delay.tail(TAIL_FLOOR),
+                    delay.tail_ceiling(Feedback::MAX_STABLE, TAIL_FLOOR),
+                );
                 let _ = (delay.latency(), delay.width(), delay.capacity());
             }
             delay.jump_to_target();

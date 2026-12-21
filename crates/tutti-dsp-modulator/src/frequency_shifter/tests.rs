@@ -1,7 +1,9 @@
 use super::*;
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{amplitude_at, channel, noise, render};
-use tutti_dsp_recursive_design::QUADRATURE_ERROR;
+use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_dsp_recursive_design::{PhaseSplitter, QUADRATURE_ERROR};
+use tutti_units::Db;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -19,7 +21,7 @@ fn shifter<F: Float>(width: ChannelCount, shift: f64) -> FrequencyShifter<F> {
 /// so what is left is far below the figures the tests check.
 fn warmup() -> usize {
     3 * shifter::<f64>(ChannelCount::MONO, 0.0)
-        .tail()
+        .tail(TAIL_FLOOR)
         .samples()
         .unwrap()
         .get()
@@ -295,28 +297,62 @@ fn a_nan_resets_its_channel_and_only_that_channel() {
     assert!(channel(&bad_second, w, 1).iter().any(|&y| y != 0.0));
 }
 
-/// The declared tail covers the ring-out after an impulse, a noise burst and a step, up and down.
+/// The declared tail covers the ring-out after an impulse, a noise burst and a step, up and down, at
+/// -60 dB and at -120 dB.
 #[test]
 fn the_tail_covers_the_ring_out() {
-    for shift in [1_234.0, -1_234.0] {
-        let probe = shifter::<f32>(ChannelCount::MONO, shift);
-        let tail = probe.tail().samples().unwrap().get();
-        for (what, burst) in tutti_dsp_fixtures::tail_stimuli(1_500) {
-            let mut x = burst.clone();
-            x.resize(burst.len() + tail + 2_000, 0.0);
-            let mut s = shifter::<f32>(ChannelCount::MONO, shift);
-            let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 1_000, |_, b| {
-                s.process(b).unwrap()
-            });
-            tutti_dsp_fixtures::assert_tail_covers(
-                &format!("{what}, shift {shift}"),
-                burst.len(),
-                tail,
-                TAIL_FLOOR,
-                &[&y],
-            );
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        for shift in [1_234.0, -1_234.0, 0.5] {
+            let probe = shifter::<f32>(ChannelCount::MONO, shift);
+            let tail = probe.tail(floor).samples().unwrap().get();
+            for (what, burst) in tutti_dsp_fixtures::tail_stimuli(1_500) {
+                let mut x = burst.clone();
+                x.resize(burst.len() + tail + 2_000, 0.0);
+                let mut s = shifter::<f32>(ChannelCount::MONO, shift);
+                let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 1_000, |_, b| {
+                    s.process(b).unwrap()
+                });
+                tutti_dsp_fixtures::assert_tail_covers(
+                    &format!("{what}, shift {shift}, {floor:?}"),
+                    burst.len(),
+                    tail,
+                    floor,
+                    &[&y],
+                );
+            }
         }
     }
+}
+
+/// The output is the sum of the two chains' outputs scaled by the carrier, so each chain is asked for
+/// half the amplitude (6.02 dB more) and the tail is longer than either chain's own tail to the floor.
+#[test]
+fn the_tail_leaves_room_for_the_two_chains_to_add() {
+    let splitter = PhaseSplitter::<f64>::new();
+    let (in_phase, quadrature) = (splitter.in_phase(), splitter.quadrature());
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let own = in_phase.tail(floor).max(quadrature.tail(floor));
+        let halved = Db::new(floor.get() - 20.0 * 2.0f64.log10());
+        let stated = shifter::<f64>(ChannelCount::MONO, 100.0).tail(floor);
+        assert!(
+            stated.samples() > own.samples(),
+            "{floor:?}: {stated:?} against {own:?}"
+        );
+        assert_eq!(stated, in_phase.tail(halved).max(quadrature.tail(halved)));
+    }
+}
+
+/// A deeper floor rings longer, and the tail is the same whatever the shift: the carrier is not in
+/// the ring-out's bound.
+#[test]
+fn a_deeper_floor_rings_longer() {
+    let probe = shifter::<f32>(ChannelCount::MONO, 100.0);
+    let (shallow, deep) = (probe.tail(TAIL_FLOOR), probe.tail(Db::new(-120.0)));
+    assert!(deep.samples().unwrap() > shallow.samples().unwrap());
+    assert_eq!(
+        shifter::<f32>(ChannelCount::MONO, -900.0).tail(TAIL_FLOOR),
+        shallow
+    );
 }
 
 #[test]

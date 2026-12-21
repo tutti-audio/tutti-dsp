@@ -1,6 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_oscillator::{Oscillator, OscillatorStep, OscillatorWave};
-use tutti_units::{Hz, Latency, SampleRate, Samples, Tail};
+use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
 
 /// The controls of a [`RingModulator`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,9 +113,9 @@ impl RingModulator {
         Latency::ZERO
     }
 
-    /// How long the modulator sounds after its input stops: not at all, it has no memory.
+    /// How long the modulator sounds after its input stops: not at all, it has no memory, so no `floor` changes the answer.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn tail(&self, _floor: Db) -> Tail {
         Tail::None
     }
 

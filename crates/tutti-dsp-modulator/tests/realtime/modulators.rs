@@ -3,6 +3,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_modulator::{
     AutoPan, AutoPanControls, FrequencyShifter, FrequencyShifterControls, RingModulator,
     RingModulatorControls, Tremolo, TremoloControls,
@@ -39,7 +40,7 @@ fn a_tremolo_runs_without_allocating() {
                 depth: Bipolar::new(f64::from(round % 5) * 0.25).unwrap(),
             });
             tremolo.process(&mut block(&input, &mut output)).unwrap();
-            let _ = (tremolo.tail(), tremolo.latency());
+            let _ = (tremolo.tail(TAIL_FLOOR), tremolo.latency());
         }
         tremolo.jump_to_target();
         tremolo.reset();
@@ -63,7 +64,7 @@ fn an_auto_pan_runs_without_allocating() {
                 depth: Bipolar::new(f64::from(round % 5) * 0.25).unwrap(),
             });
             pan.process(&mut block(&input, &mut output)).unwrap();
-            let _ = (pan.tail(), pan.latency());
+            let _ = (pan.tail(TAIL_FLOOR), pan.latency());
         }
         pan.jump_to_target();
         pan.reset();
@@ -81,7 +82,7 @@ fn a_ring_modulator_runs_without_allocating() {
                 frequency: Hz::new(100.0 + f64::from(round) * 37.0),
             });
             ring.process(&mut block(&input, &mut output)).unwrap();
-            let _ = (ring.tail(), ring.latency());
+            let _ = (ring.tail(TAIL_FLOOR), ring.latency());
         }
         ring.reset();
     });
@@ -103,7 +104,7 @@ fn a_frequency_shifter_runs_without_allocating() {
                 shift: Hz::new(f64::from(round - 50) * 41.0),
             });
             shifter.process(&mut block(&input, &mut output)).unwrap();
-            let _ = (shifter.tail(), shifter.latency());
+            let _ = (shifter.tail(TAIL_FLOOR), shifter.latency());
         }
         shifter.reset();
     });

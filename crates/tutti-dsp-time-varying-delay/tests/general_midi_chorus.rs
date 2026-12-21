@@ -7,7 +7,7 @@ use tutti_dsp_delay_line::DelayTime;
 use tutti_dsp_fixtures::{assert_tail_covers, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
-use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds, Tail};
+use tutti_units::{Db, Feedback, Hz, Phase, SampleRate, Samples, Seconds, Tail};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -56,13 +56,15 @@ fn the_tail_is_finite_and_within_the_line_and_three_frames() {
         tutti_dsp_delay_line::InterpolationMode::CubicHermite,
     ] {
         let delay = chorus(mode);
-        let Tail::Finite(tail) = delay.tail() else {
+        let Tail::Finite(tail) = delay.tail(TAIL_FLOOR) else {
             panic!("a chorus with no feedback has a finite tail");
         };
         // Its own sweep reaches 2 ms + 1.9 ms = 187.2 frames, and a read spreads an echo over three more.
         assert_eq!(tail, Samples::new(191), "{mode:?}");
+        // With no feedback there is no echo of an echo, so a deeper floor is the same tail.
+        assert_eq!(delay.tail(Db::new(-120.0)), Tail::Finite(tail), "{mode:?}");
         assert_eq!(
-            delay.tail_ceiling(Feedback::NEUTRAL),
+            delay.tail_ceiling(Feedback::NEUTRAL, TAIL_FLOOR),
             Tail::Finite(Samples::new(243))
         );
     }
@@ -78,7 +80,7 @@ fn the_output_is_silent_past_the_tail() {
     ] {
         for (name, input) in tail_stimuli(2_000) {
             let mut delay = chorus(mode);
-            let Tail::Finite(tail) = delay.tail() else {
+            let Tail::Finite(tail) = delay.tail(TAIL_FLOOR) else {
                 panic!("a finite tail")
             };
             let frames = input.len() + 243 + 2_000;

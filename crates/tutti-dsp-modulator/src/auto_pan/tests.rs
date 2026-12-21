@@ -2,6 +2,8 @@ use super::*;
 use core::f64::consts::{FRAC_PI_4, TAU};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{channel, noise, render};
+use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_units::Db;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const STEREO: ChannelCount = ChannelCount::STEREO;
@@ -199,7 +201,10 @@ fn a_block_that_is_not_stereo_is_refused() {
 #[test]
 fn it_has_no_latency_and_no_tail() {
     let p = pan(LfoWave::Sine, &AutoPanControls::DEFAULT);
-    assert_eq!((p.latency(), p.tail()), (Latency::ZERO, Tail::None));
+    assert_eq!(
+        (p.latency(), p.tail(TAIL_FLOOR), p.tail(Db::new(-120.0))),
+        (Latency::ZERO, Tail::None, Tail::None)
+    );
 }
 
 /// The `f32` pair keeps constant power to the precision of the float.
