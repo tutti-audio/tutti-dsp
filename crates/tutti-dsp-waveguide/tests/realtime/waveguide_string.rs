@@ -17,7 +17,7 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
                 excitation: Normalized::new(0.1 + 0.004 * f64::from(round)).unwrap(),
                 pickup: Normalized::new(0.9 - 0.004 * f64::from(round)).unwrap(),
             };
-            let _ = string.tail_at(&controls);
+            let _ = string.tail_at(&controls, tutti_dsp_lti::TAIL_FLOOR);
             if round % 2 == 0 {
                 string.retarget(&controls);
             } else {
@@ -35,7 +35,7 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
             }
             string.process(&mut block);
             let _ = (
-                string.tail(),
+                string.tail(tutti_dsp_lti::TAIL_FLOOR),
                 string.tuning(),
                 string.loop_gain(),
                 string.taps(),

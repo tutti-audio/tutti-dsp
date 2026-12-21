@@ -28,7 +28,11 @@ fn a_string_is_bowed_retuned_and_reset_without_allocating() {
             }
             let force = Normalized::new(f64::from(round % 10) / 10.0).unwrap();
             string.process(&mut block, force);
-            let _ = (string.tail(), string.tuning(), string.taps());
+            let _ = (
+                string.tail(tutti_dsp_lti::TAIL_FLOOR),
+                string.tuning(),
+                string.taps(),
+            );
             let _ = string.tick(0.1, force);
         }
         string.reset();

@@ -1,10 +1,12 @@
 use super::*;
-use crate::testing::{cents, peak, ring_frames};
+use crate::testing::{assert_covers_worst_input, cents, peak, ring_frames};
 use core::f64::consts::TAU;
 use num_complex::Complex64;
-use tutti_dsp_fixtures::{dtft, impulse, noise};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, assert_tail_covers_probed_worst_input, dtft, impulse, noise,
+};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_units::Samples;
+use tutti_units::{Db, Samples};
 
 fn controls(frequency: f64, decay: f64, excitation: f64, pickup: f64) -> WaveguideControls {
     WaveguideControls {
@@ -258,7 +260,8 @@ fn a_tick_that_injected_a_non_finite_frame_is_found_by_is_finite() {
     assert!(s.is_finite());
 }
 
-/// The tail covers the ring-out of an impulse, a noise burst and a step, and is not absurdly long.
+/// The tail covers the ring-out of an impulse, a noise burst and a step at -60 and -120 dB of the
+/// input's peak.
 #[test]
 fn the_tail_covers_the_ring_out_of_every_stimulus() {
     for (f0, t60, rate) in [
@@ -273,28 +276,62 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
             ("step", vec![1.0; 2 * period]),
         ];
         for (name, input) in stimuli {
-            let mut s = string(&controls(f0, t60, 0.2, 0.33), rate);
-            let Tail::Finite(tail) = s.tail() else {
-                panic!("a finite tail")
-            };
-            let mut y = input.clone();
-            y.resize(input.len() + tail.get() + 20_000, 0.0);
-            s.process(&mut y);
-            let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
-            let floor = TAIL_FLOOR.to_amplitude().get() * peak;
-            let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
-            assert!(
-                last < input.len() - 1 + tail.get(),
-                "{f0} Hz, {name}: rings to {last}, tail {}",
-                tail.get()
-            );
-            assert!(
-                last > tail.get() / 20,
-                "{f0} Hz, {name}: tail {} is far past {last}",
-                tail.get()
-            );
+            for floor in [Db::new(-60.0), Db::new(-120.0)] {
+                let mut s = string(&controls(f0, t60, 0.2, 0.33), rate);
+                let Tail::Finite(tail) = s.tail(floor) else {
+                    panic!("a finite tail")
+                };
+                let mut y = input.clone();
+                y.resize(input.len() + tail.get() + 20_000, 0.0);
+                s.process(&mut y);
+                let what = format!("{f0} Hz, {name}, {floor:?}");
+                assert_tail_covers(&what, &input, tail.get(), floor, &[&y]);
+            }
         }
     }
+}
+
+/// The tail covers the worst input of peak 1, the one signed as the response reversed, at -60 and
+/// -120 dB, across the decay from short to long, the highest pitch, a low one and the positions of
+/// the injection and the pickup (together, at the ends and either side of the middle).
+#[test]
+fn the_tail_covers_the_worst_input_across_the_range() {
+    let rate = 48_000.0;
+    // The highest pitch has rails of a few frames, and the two waves at its pickup nearly cancel: the
+    // response is far shorter than the figure that covers any positions.
+    let cases = [
+        ("default", 3.0, controls(220.0, 0.3, 0.2, 0.33)),
+        ("low and long", 3.0, controls(55.0, 0.5, 0.2, 0.33)),
+        ("short", 3.0, controls(220.0, 0.02, 0.2, 0.33)),
+        ("highest", f64::INFINITY, controls(6_000.0, 0.5, 0.2, 0.33)),
+        ("together", 3.0, controls(330.0, 0.3, 0.4, 0.4)),
+        ("at the ends", 3.0, controls(330.0, 0.3, 0.02, 0.98)),
+        ("across the middle", 3.0, controls(330.0, 0.3, 0.45, 0.55)),
+    ];
+    for (name, slack, c) in cases {
+        let s = string(&c, rate);
+        assert_covers_worst_input(
+            name,
+            slack,
+            |floor| s.tail(floor),
+            |x| {
+                let mut fresh = string(&c, rate);
+                let mut y = x.to_vec();
+                fresh.process(&mut y);
+                y
+            },
+        );
+    }
+}
+
+/// A deeper floor takes a longer tail, and the answer is the same asked again after a different one.
+#[test]
+fn a_deeper_floor_takes_a_longer_tail_and_the_answer_is_kept() {
+    let s = string(&controls(220.0, 0.5, 0.2, 0.33), 48_000.0);
+    let at = |db: f64| s.tail(Db::new(db)).samples().unwrap().get();
+    let (a, b, c) = (at(-60.0), at(-120.0), at(-90.0));
+    assert!(a < c && c < b, "{a:?} {c:?} {b:?}");
+    assert_eq!((at(-60.0), at(-120.0)), (a, b));
 }
 
 /// Any cut of the stream renders the same bits.
@@ -376,8 +413,8 @@ fn the_tail_at_controls_is_the_tail_after_retargeting_to_them() {
                 let mut retargeted = other.clone();
                 retargeted.retarget(&c);
                 assert_eq!(
-                    other.tail_at(&c),
-                    retargeted.tail(),
+                    other.tail_at(&c, TAIL_FLOOR),
+                    retargeted.tail(TAIL_FLOOR),
                     "{frequency} Hz {decay:?} s"
                 );
             }
@@ -394,14 +431,14 @@ fn asking_for_a_tail_at_controls_leaves_the_render_bit_identical() {
     let mut want = input.clone();
     string(&c, 48_000.0).process(&mut want);
     let mut asked = string(&c, 48_000.0);
-    let (tail, tuning, taps) = (asked.tail(), asked.tuning(), asked.taps());
+    let (tail, tuning, taps) = (asked.tail(TAIL_FLOOR), asked.tuning(), asked.taps());
     let mut got = input;
     for part in got.chunks_mut(500) {
-        let _ = asked.tail_at(&controls(1_000.0, 0.1, 0.5, 0.6));
+        let _ = asked.tail_at(&controls(1_000.0, 0.1, 0.5, 0.6), TAIL_FLOOR);
         asked.process(part);
     }
     assert_eq!(
-        (asked.tail(), asked.tuning(), asked.taps()),
+        (asked.tail(TAIL_FLOOR), asked.tuning(), asked.taps()),
         (tail, tuning, taps)
     );
     assert!(
@@ -558,28 +595,43 @@ fn a_glide_of_no_frames_is_a_jump_and_a_split_stream_renders_the_same_bits() {
     assert_eq!(u, v);
 }
 
-/// A glide to a lower pitch keeps ringing after the input has stopped: the tail covers it and is
-/// at least the tail at the target.
+/// A glide keeps ringing after the input has stopped: the tail covers it and is at least the tail at
+/// the target, for a glide down and a glide up. The loop changes in time, so each frame of the worst
+/// input is signed by the response of the output frame past the tail to an impulse at it, at -60 and
+/// -120 dB of the input's peak.
 #[test]
-fn the_tail_covers_a_string_that_glides_to_a_lower_pitch() {
-    let mut s = string(&controls(440.0, 0.3, 0.2, 0.33), 48_000.0);
-    let low = controls(110.0, 0.3, 0.2, 0.33);
-    s.retarget_in(&low, Samples::new(2_400));
-    let Tail::Finite(tail) = s.tail() else {
-        panic!("a finite tail")
-    };
-    let Tail::Finite(at_target) = s.tail_at(&low) else {
-        panic!("a finite tail")
-    };
-    assert!(tail.get() >= at_target.get());
-    let mut y = impulse(1);
-    y.resize(tail.get() + 20_000, 0.0);
-    s.process(&mut y);
-    let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
-    let floor = TAIL_FLOOR.to_amplitude().get() * peak;
-    let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
-    assert!(last < tail.get(), "rings to {last}, tail {}", tail.get());
-    assert!(last > 2_400, "rings on past the glide: {last}");
+fn the_tail_covers_a_string_that_glides() {
+    let glide = Samples::new(300);
+    for (from, to) in [(880.0, 330.0), (110.0, 330.0)] {
+        let target = controls(to, 0.1, 0.2, 0.33);
+        let start = || {
+            let mut s = string(&controls(from, 0.1, 0.2, 0.33), 48_000.0);
+            s.retarget_in(&target, glide);
+            s
+        };
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let s = start();
+            let Tail::Finite(tail) = s.tail(floor) else {
+                panic!("a finite tail")
+            };
+            let Tail::Finite(at_target) = s.tail_at(&target, floor) else {
+                panic!("a finite tail")
+            };
+            assert!(tail.get() >= at_target.get());
+            assert_tail_covers_probed_worst_input(
+                &format!("a glide from {from} Hz to {to} Hz, {floor:?}"),
+                tail.get(),
+                floor,
+                300,
+                |x: &[f64]| {
+                    let mut s = start();
+                    let mut y = x.to_vec();
+                    s.process(&mut y);
+                    vec![y]
+                },
+            );
+        }
+    }
 }
 
 /// A decay of `None` has no limit, as the infinity it replaces: the loop gain is the longest, just

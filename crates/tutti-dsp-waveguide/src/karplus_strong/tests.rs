@@ -1,13 +1,15 @@
 use super::*;
 use crate::dynamics::DynamicsBandwidth;
 use crate::stiffness::Inharmonicity;
-use crate::testing::{cents, peak, ring_frames};
+use crate::testing::{assert_covers_worst_input, cents, peak, ring_frames};
 use crate::tuning::{AVERAGE_DELAY, two_point_average};
 use core::f64::consts::TAU;
 use tutti_dsp_delay_line::AllPassForm;
-use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse, noise};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, assert_tail_covers_probed_worst_input, dtft, dtft_magnitude, impulse, noise,
+};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_units::Samples;
+use tutti_units::{Db, Samples};
 
 fn string_with(lowest: f64, frequency: f64, decay: f64, rate: f64) -> KarplusStrong<f64> {
     let mut s = KarplusStrong::new(
@@ -316,8 +318,8 @@ fn a_reset_string_is_silent_and_keeps_its_tuning() {
     assert!(a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()));
 }
 
-/// The tail covers the ring-out: no frame past it is above `TAIL_FLOOR` of the render's own peak,
-/// for an impulse, a burst of noise and a step, and it is not absurdly long.
+/// The tail covers the ring-out of an impulse, a burst of noise and a step at -60 and -120 dB of
+/// the input's peak, and is not absurdly long.
 #[test]
 fn the_tail_covers_the_ring_out_of_every_stimulus() {
     for (f0, t60, rate) in [
@@ -332,28 +334,100 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
             ("step", vec![1.0; 2 * period]),
         ];
         for (name, input) in stimuli {
-            let mut s = string(f0, t60, rate);
-            let Tail::Finite(tail) = s.tail() else {
-                panic!("a finite tail")
-            };
-            let mut y = input.clone();
-            y.resize(input.len() + tail.get() + 20_000, 0.0);
-            s.process(&mut y);
-            let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
-            let floor = TAIL_FLOOR.to_amplitude().get() * peak;
-            let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
-            assert!(
-                last < input.len() - 1 + tail.get(),
-                "{f0} Hz, {name}: rings to {last}, tail {}",
-                tail.get()
-            );
-            assert!(
-                last > tail.get() / 20,
-                "{f0} Hz, {name}: tail {} is far past {last}",
-                tail.get()
-            );
+            for floor in [Db::new(-60.0), Db::new(-120.0)] {
+                let mut s = string(f0, t60, rate);
+                let Tail::Finite(tail) = s.tail(floor) else {
+                    panic!("a finite tail")
+                };
+                let mut y = input.clone();
+                y.resize(input.len() + tail.get() + 20_000, 0.0);
+                s.process(&mut y);
+                let what = format!("{f0} Hz, {name}, {floor:?}");
+                assert_tail_covers(&what, &input, tail.get(), floor, &[&y]);
+            }
         }
     }
+}
+
+/// The tail covers the worst input of peak 1, the one signed as the response reversed (an input of
+/// one sign adds every echo), at -60 and -120 dB, across the loop's parameters: the decay from short
+/// to long, the weight of the loss filter at both ends of its range, the dispersion at its largest
+/// and the narrowest dynamics bandwidth, at a low pitch and at the highest.
+#[test]
+fn the_tail_covers_the_worst_input_across_the_range() {
+    let rate = 48_000.0;
+    let cases: [(&str, f64, f64, f64, f64, Option<f64>); 9] = [
+        ("low and long", 55.0, 0.5, 0.5, 0.0, None),
+        ("default", 220.0, 0.3, 0.5, 0.0, None),
+        ("short", 220.0, 0.02, 0.5, 0.0, None),
+        ("highest", 8_000.0, 0.5, 0.5, 0.0, None),
+        ("loss at one end", 330.0, 0.3, 1.0, 0.0, None),
+        ("loss at the other end", 330.0, 0.3, 0.0, 0.0, None),
+        ("stiff", 110.0, 0.3, 0.5, 0.05, None),
+        ("stiff and stretched", 400.0, 0.3, 0.9, 1e-3, None),
+        ("narrow dynamics", 330.0, 0.3, 0.5, 0.0, Some(20.0)),
+    ];
+    for (name, f0, t60, weight, b, dynamics) in cases {
+        let controls = KarplusStrongControls {
+            frequency: Hz::new(f0),
+            decay: Some(Seconds::new(t60)),
+            stretch: DecayStretch::new(weight).unwrap(),
+            inharmonicity: Inharmonicity::new(b).unwrap(),
+            dynamics: dynamics.map(|hz| DynamicsBandwidth::new(Hz::new(hz)).unwrap()),
+        };
+        let mut s = string(f0, t60, rate);
+        s.retarget(&controls);
+        assert_covers_worst_input(
+            name,
+            3.0,
+            |floor| s.tail(floor),
+            |x| {
+                let mut fresh = string(f0, t60, rate);
+                fresh.retarget(&controls);
+                let mut y = x.to_vec();
+                fresh.process(&mut y);
+                y
+            },
+        );
+    }
+}
+
+/// A string with no limit on its decay never falls, a decay of a million seconds takes more than a
+/// billion frames, and a string that keeps nothing has nearly no tail.
+#[test]
+fn the_tail_of_the_longest_and_of_the_shortest_decay() {
+    let mut s = string(220.0, 1.0, 48_000.0);
+    s.retarget(&KarplusStrongControls {
+        decay: None,
+        ..KarplusStrongControls::DEFAULT
+    });
+    assert_eq!(s.tail(TAIL_FLOOR), Tail::Unbounded);
+    s.retarget(&KarplusStrongControls {
+        decay: Some(Seconds::new(1e6)),
+        ..KarplusStrongControls::DEFAULT
+    });
+    let Tail::Finite(long) = s.tail(TAIL_FLOOR) else {
+        panic!("a finite tail")
+    };
+    assert!(long.get() > 1_000_000_000, "{long:?}");
+    s.retarget(&KarplusStrongControls {
+        decay: Some(Seconds::ZERO),
+        ..KarplusStrongControls::DEFAULT
+    });
+    let Tail::Finite(none) = s.tail(TAIL_FLOOR) else {
+        panic!("a finite tail")
+    };
+    assert!(none.get() < 20, "{none:?}");
+}
+
+/// A deeper floor takes a longer tail, and the answer is the same asked again after a different one.
+#[test]
+fn a_deeper_floor_takes_a_longer_tail_and_the_answer_is_kept() {
+    let s = string(220.0, 0.5, 48_000.0);
+    let at = |db: f64| s.tail(Db::new(db)).samples().unwrap().get();
+    let (a, b, c) = (at(-60.0), at(-120.0), at(-90.0));
+    assert!(a < c && c < b, "{a:?} {c:?} {b:?}");
+    assert_eq!((at(-60.0), at(-120.0)), (a, b));
 }
 
 /// Any cut of the stream renders the same bits.
@@ -424,8 +498,8 @@ fn the_tail_at_controls_is_the_tail_after_retargeting_to_them() {
             let mut retargeted = other.clone();
             retargeted.retarget(&c);
             assert_eq!(
-                other.tail_at(&c),
-                retargeted.tail(),
+                other.tail_at(&c, TAIL_FLOOR),
+                retargeted.tail(TAIL_FLOOR),
                 "{frequency} Hz {decay:?} s"
             );
         }
@@ -441,17 +515,20 @@ fn asking_for_a_tail_at_controls_leaves_the_render_bit_identical() {
     let mut want = input.clone();
     quiet.process(&mut want);
     let mut asked = string(330.0, 1.0, 48_000.0);
-    let (tail, tuning) = (asked.tail(), asked.tuning());
+    let (tail, tuning) = (asked.tail(TAIL_FLOOR), asked.tuning());
     let mut got = input;
     for part in got.chunks_mut(500) {
-        let _ = asked.tail_at(&KarplusStrongControls {
-            frequency: Hz::new(1_000.0),
-            decay: Some(Seconds::new(0.1)),
-            ..KarplusStrongControls::DEFAULT
-        });
+        let _ = asked.tail_at(
+            &KarplusStrongControls {
+                frequency: Hz::new(1_000.0),
+                decay: Some(Seconds::new(0.1)),
+                ..KarplusStrongControls::DEFAULT
+            },
+            TAIL_FLOOR,
+        );
         asked.process(part);
     }
-    assert_eq!((asked.tail(), asked.tuning()), (tail, tuning));
+    assert_eq!((asked.tail(TAIL_FLOOR), asked.tuning()), (tail, tuning));
     assert!(
         got.iter()
             .zip(&want)
@@ -757,7 +834,7 @@ fn a_high_stiff_string_keeps_its_pitch_and_stays_finite() {
 }
 
 /// A string with the largest stiffness, the strongest stretch and a dark pluck rings no longer
-/// than its tail, which is also not far past it, for the impulse, a burst and a step.
+/// than its tail, for the impulse, a burst and a step.
 #[test]
 fn the_tail_covers_a_stiff_stretched_string() {
     let rate = 48_000.0;
@@ -780,29 +857,19 @@ fn the_tail_covers_a_stiff_stretched_string() {
             ("step", vec![1.0; 2 * period]),
         ];
         for (name, input) in stimuli {
+            let floor = TAIL_FLOOR;
             let mut s = string(f0, t60, rate);
-            let asked = s.tail_at(&controls);
+            let asked = s.tail_at(&controls, floor);
             s.retarget(&controls);
-            assert_eq!(s.tail(), asked);
-            let Tail::Finite(tail) = s.tail() else {
+            assert_eq!(s.tail(floor), asked);
+            let Tail::Finite(tail) = s.tail(floor) else {
                 panic!("a finite tail")
             };
             let mut y = input.clone();
             y.resize(input.len() + tail.get() + 20_000, 0.0);
             s.process(&mut y);
-            let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
-            let floor = TAIL_FLOOR.to_amplitude().get() * peak;
-            let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
-            assert!(
-                last < input.len() - 1 + tail.get(),
-                "{f0} Hz, S {weight}, B {b}, {name}: rings to {last}, tail {}",
-                tail.get()
-            );
-            assert!(
-                last > tail.get() / 20,
-                "{f0} Hz, S {weight}, B {b}, {name}: tail {} is far past {last}",
-                tail.get()
-            );
+            let what = format!("{f0} Hz, S {weight}, B {b}, {name}");
+            assert_tail_covers(&what, &input, tail.get(), floor, &[&y]);
         }
     }
 }
@@ -978,30 +1045,45 @@ fn any_split_of_the_stream_renders_the_same_bits_across_a_glide() {
     assert_eq!(a, b);
 }
 
-/// A glide to a lower pitch keeps ringing after the input has stopped: the tail covers it, as the
-/// tail at the target does, and the string is not silent past it.
+/// A glide keeps ringing after the input has stopped: the tail covers it, as the tail at the target
+/// does, for a glide down and a glide up. The loop changes in
+/// time, so each frame of the worst input is signed by the response of the output frame past the tail
+/// to an impulse at it, at -60 and -120 dB of the input's peak.
 #[test]
-fn the_tail_covers_a_string_that_glides_to_a_lower_pitch() {
-    let mut s = string(440.0, 0.3, 48_000.0);
-    let low = KarplusStrongControls {
-        frequency: Hz::new(110.0),
-        decay: Some(Seconds::new(0.3)),
-        ..KarplusStrongControls::DEFAULT
-    };
-    s.retarget_in(&low, Samples::new(2_400));
-    let Tail::Finite(tail) = s.tail() else {
-        panic!("a finite tail")
-    };
-    let Tail::Finite(at_target) = s.tail_at(&low) else {
-        panic!("a finite tail")
-    };
-    assert!(tail.get() >= at_target.get());
-    let mut y = impulse(1);
-    y.resize(tail.get() + 20_000, 0.0);
-    s.process(&mut y);
-    let peak = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
-    let floor = TAIL_FLOOR.to_amplitude().get() * peak;
-    let last = y.iter().rposition(|v| v.abs() > floor).unwrap();
-    assert!(last < tail.get(), "rings to {last}, tail {}", tail.get());
-    assert!(last > 2_400, "rings on past the glide: {last}");
+fn the_tail_covers_a_string_that_glides() {
+    let glide = Samples::new(300);
+    for (from, to) in [(880.0, 330.0), (110.0, 330.0)] {
+        let target = KarplusStrongControls {
+            frequency: Hz::new(to),
+            decay: Some(Seconds::new(0.1)),
+            ..KarplusStrongControls::DEFAULT
+        };
+        let start = || {
+            let mut s = string(from, 0.1, 48_000.0);
+            s.retarget_in(&target, glide);
+            s
+        };
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let s = start();
+            let Tail::Finite(tail) = s.tail(floor) else {
+                panic!("a finite tail")
+            };
+            let Tail::Finite(at_target) = s.tail_at(&target, floor) else {
+                panic!("a finite tail")
+            };
+            assert!(tail.get() >= at_target.get());
+            assert_tail_covers_probed_worst_input(
+                &format!("a glide from {from} Hz to {to} Hz, {floor:?}"),
+                tail.get(),
+                floor,
+                400,
+                |x: &[f64]| {
+                    let mut s = start();
+                    let mut y = x.to_vec();
+                    s.process(&mut y);
+                    vec![y]
+                },
+            );
+        }
+    }
 }

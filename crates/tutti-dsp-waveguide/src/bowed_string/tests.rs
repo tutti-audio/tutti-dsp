@@ -1,9 +1,9 @@
 use super::*;
-use crate::testing::{cents, peak};
+use crate::testing::{cents, peak, rings_to};
 use core::f64::consts::TAU;
-use tutti_dsp_fixtures::noise;
-use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_dsp_fixtures::{assert_tail_covers, impulse, noise, ring_longest_input};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+use tutti_units::Db;
 
 fn n(x: f64) -> Normalized {
     Normalized::new(x).unwrap()
@@ -306,34 +306,85 @@ fn the_bow_sits_on_a_frame_of_the_rails() {
     }
 }
 
-/// The tail covers the ring after the bow lifts: bowed to the steady state, then the force goes to
-/// zero and the string rings to the floor within the tail.
+/// The tail covers the ring after the bow lifts: bowed to the steady state (the junction is in its
+/// nonlinear range, the bow slipping past the capture velocity), then the force goes to zero. The
+/// bow injects at most `2 s vc` a frame (`s` the force, `vc` the capture velocity at that force), and
+/// the string past the tail is under the floor of that peak, at -60 and -120 dB. It also rings to
+/// within a factor of the tail of the level it sounded at.
 #[test]
 fn the_tail_covers_the_ring_out_after_the_bow_lifts() {
     for (f0, decay) in [(110.0, 1.0), (440.0, 0.5), (220.0, 2.0)] {
-        let mut s = string(&BowedControls {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let mut s = string(&BowedControls {
+                decay: Some(Seconds::new(decay)),
+                ..controls(f0, 0.9, 0.5)
+            });
+            let Tail::Finite(tail) = s.tail(floor) else {
+                panic!("a finite tail")
+            };
+            let (force, capture) = (0.9, 0.5 * 0.9);
+            let mut y = vec![0.2; 24_000];
+            s.process(&mut y, n(force));
+            let sounding = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+            let bow = vec![2.0 * force * capture; y.len()];
+            let mut lifted = vec![0.0; tail.get() + 20_000];
+            s.process(&mut lifted, n(0.0));
+            y.extend_from_slice(&lifted);
+            let what = format!("{f0} Hz, {floor:?}");
+            assert_tail_covers(&what, &bow, tail.get(), floor, &[&y]);
+            let last = rings_to(&lifted, sounding, floor);
+            assert!(
+                last > tail.get() / 20,
+                "{what}: tail {} is far past {last}",
+                tail.get()
+            );
+        }
+    }
+}
+
+/// The worst bow the junction allows: each frame the bow's velocity holds the slip at the capture
+/// velocity, which injects `2 s vc` with the sign the string's response past the tail asks for.
+/// Then the force goes to zero, and the string past the tail is under the floor of that peak, at -60
+/// and -120 dB, with the bow near the bridge, at the middle and near the nut.
+#[test]
+fn the_tail_covers_the_worst_bow() {
+    let (force, capture) = (0.8, 0.5);
+    let vc = capture * force;
+    let table = BowTable::new(n(force), CaptureVelocity::new(vc).unwrap());
+    for (f0, bow, decay) in [(220.0, 0.1, 0.3), (110.0, 0.5, 0.3), (880.0, 0.9, 0.1)] {
+        let c = BowedControls {
             decay: Some(Seconds::new(decay)),
-            ..controls(f0, 0.9, 0.5)
-        });
-        let Tail::Finite(tail) = s.tail() else {
-            panic!("a finite tail")
+            capture: CaptureVelocity::new(capture).unwrap(),
+            ..controls(f0, bow, capture)
         };
-        let mut bowed = vec![0.2; 24_000];
-        s.process(&mut bowed, n(0.9));
-        let sounding = bowed.iter().fold(0.0f64, |p, v| p.max(v.abs()));
-        let mut y = vec![0.0; tail.get() + 20_000];
-        s.process(&mut y, n(0.0));
-        let floor = TAIL_FLOOR.to_amplitude().get() * sounding;
-        let last = y.iter().rposition(|v| v.abs() > floor).unwrap_or(0);
-        assert!(
-            last < tail.get(),
-            "{f0} Hz: rings to {last}, tail {}",
-            tail.get()
-        );
-        assert!(
-            last > tail.get() / 20,
-            "{f0} Hz: tail {} is far past {last}",
-            tail.get()
-        );
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let mut plain = WaveguideString::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+            plain.retarget(&BowedString::<f64>::waveguide(&c));
+            let Tail::Finite(tail) = plain.tail(floor) else {
+                panic!("a finite tail")
+            };
+            let (tail, window) = (tail.get(), tail.get() / 2 + 1);
+            let mut h = impulse(tail + window + 1);
+            plain.process(&mut h);
+            let signs = ring_longest_input(&h, tail, window);
+            let mut s = string(&c);
+            assert_eq!(s.tail(floor), Tail::Finite(Samples::new(tail)));
+            let mut y: Vec<f64> = signs
+                .iter()
+                .map(|&sign| {
+                    s.string.tick_with(|arriving| {
+                        let injected =
+                            BowedString::injection(&table, arriving + sign * vc, arriving);
+                        assert!(injected.abs() <= 2.0 * force * vc + 1e-12);
+                        injected
+                    })
+                })
+                .collect();
+            let mut lifted = vec![0.0; tail + window];
+            s.process(&mut lifted, n(0.0));
+            y.extend_from_slice(&lifted);
+            let peak = vec![2.0 * force * vc; window];
+            assert_tail_covers(&format!("{f0} Hz, {floor:?}"), &peak, tail, floor, &[&y]);
+        }
     }
 }
