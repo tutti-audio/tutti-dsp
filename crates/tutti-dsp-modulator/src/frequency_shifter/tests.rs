@@ -325,20 +325,117 @@ fn the_tail_covers_the_ring_out() {
 }
 
 /// The output is the sum of the two chains' outputs scaled by the carrier, so each chain is asked for
-/// half the amplitude (6.02 dB more) and the tail is longer than either chain's own tail to the floor.
+/// half the amplitude (6.02 dB more) and the tail is longer than the chains' own tail to the floor.
 #[test]
 fn the_tail_leaves_room_for_the_two_chains_to_add() {
     let splitter = PhaseSplitter::<f64>::new();
-    let (in_phase, quadrature) = (splitter.in_phase(), splitter.quadrature());
     for floor in [TAIL_FLOOR, Db::new(-120.0)] {
-        let own = in_phase.tail(floor).max(quadrature.tail(floor));
+        let own = splitter.tail(floor);
         let halved = Db::new(floor.get() - 20.0 * 2.0f64.log10());
         let stated = shifter::<f64>(ChannelCount::MONO, 100.0).tail(floor);
         assert!(
             stated.samples() > own.samples(),
             "{floor:?}: {stated:?} against {own:?}"
         );
-        assert_eq!(stated, in_phase.tail(halved).max(quadrature.tail(halved)));
+        assert_eq!(stated, splitter.tail(halved));
+    }
+}
+
+/// The impulse responses of the two chains, in `f64`, over `frames` frames.
+fn chain_responses(frames: usize) -> (Vec<f64>, Vec<f64>) {
+    let splitter = PhaseSplitter::<f64>::new();
+    let (in_phase, quadrature) = (splitter.in_phase(), splitter.quadrature());
+    let (mut i_state, mut q_state) = Default::default();
+    let (mut h_i, mut h_q) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
+    for n in 0..frames {
+        let x = if n == 0 { 1.0 } else { 0.0 };
+        h_i.push(in_phase.tick(&mut i_state, x));
+        h_q.push(quadrature.tick(&mut q_state, x));
+    }
+    (h_i, h_q)
+}
+
+/// Frames of impulse response read, and of the worst input before its end.
+const RESPONSE: usize = 30_000;
+const DRIVEN: usize = 15_000;
+
+/// The shifter's response at carrier phase `phase`: `h_i cos + h_q sin`.
+fn at_phase(h: &(Vec<f64>, Vec<f64>), phase: f64) -> Vec<f64> {
+    h.0.iter()
+        .zip(&h.1)
+        .map(|(i, q)| i * phase.cos() + q * phase.sin())
+        .collect()
+}
+
+/// The last `j` where `sum |h[k]|` for `k >= j` is above `amplitude`: the most an input of peak 1
+/// leaves `j` frames after its last.
+fn last_above(h: &[f64], amplitude: f64) -> usize {
+    let mut sum = 0.0;
+    for j in (1..h.len()).rev() {
+        sum += h[j].abs();
+        if sum > amplitude {
+            return j;
+        }
+    }
+    0
+}
+
+/// The output `j` frames after the last frame of the input of peak 1 that favours it at carrier
+/// phase `phase`, from the shifter itself: its carrier is at `phase` at that frame.
+fn worst_output(h: &[f64], phase: f64, j: usize) -> f64 {
+    let n = DRIVEN - 1 + j;
+    let mut x: Vec<f64> = (0..DRIVEN).map(|t| h[n - t].signum()).collect();
+    x.resize(n + 1, 0.0);
+    // The carrier is at `2 pi shift n / rate` frames in.
+    let shift = phase * RATE.get() / (2.0 * core::f64::consts::PI * n as f64);
+    let mut s = shifter::<f64>(ChannelCount::MONO, shift);
+    let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 4_096, |_, b| {
+        s.process(b).unwrap()
+    });
+    y[n].abs()
+}
+
+/// The declared tail is at or past the ring-out of the worst input a peak allows, at every carrier
+/// phase, and within 1.3 times it: a floor off by 30 dB or a margin 6 dB too wide is caught. The worst
+/// input signs are those of the response at the phase, reversed; it is left above the floor at the
+/// measured frame and under it from the frame past the declared tail.
+#[test]
+fn the_tail_covers_the_worst_input_and_is_close_to_it() {
+    let h = chain_responses(RESPONSE);
+    let phases: Vec<f64> = (0..45)
+        .map(|k| f64::from(k) * 4.0f64.to_radians())
+        .collect();
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        let amplitude = floor.to_amplitude().get();
+        let stated = shifter::<f64>(ChannelCount::MONO, 100.0)
+            .tail(floor)
+            .samples()
+            .unwrap()
+            .get();
+        let (mut measured, mut worst_phase) = (0, 0.0);
+        for &phase in &phases {
+            let j = last_above(&at_phase(&h, phase), amplitude);
+            if j > measured {
+                (measured, worst_phase) = (j, phase);
+            }
+        }
+        assert!(stated >= measured, "{floor:?}: {stated} < {measured}");
+        assert!(
+            (stated as f64) < 1.3 * measured as f64,
+            "{floor:?}: {stated} / {measured}"
+        );
+        let at = at_phase(&h, worst_phase);
+        assert!(
+            worst_output(&at, worst_phase, measured) > amplitude,
+            "{floor:?}: the measured frame {measured} is not a real output"
+        );
+        for &phase in &phases {
+            let at = at_phase(&h, phase);
+            assert!(
+                worst_output(&at, phase, stated + 1) <= amplitude * (1.0 + 1e-9),
+                "{floor:?}, phase {phase}"
+            );
+        }
     }
 }
 

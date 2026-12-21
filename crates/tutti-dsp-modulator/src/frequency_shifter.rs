@@ -216,12 +216,12 @@ impl<F: Float> FrequencyShifter<F> {
     ///
     /// The output is `i cos + q sin` of the two chains' outputs, so it is under `|i| + |q|`. Each
     /// chain is asked for the floor less 6.02 dB, half the amplitude, so that the two together are
-    /// under `floor`, and the figure is the longer of the two chains' tails to that level.
+    /// under `floor`, and the figure is [`PhaseSplitter::tail`] to that level.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         // Half an amplitude is 20 log10(2) dB.
         let each = Db::new(floor.get() - 6.020_599_913_279_624);
-        self.in_phase.tail(each).max(self.quadrature.tail(each))
+        PhaseSplitter::<F>::new().tail(each)
     }
 
     /// Shifts channel `c` of the block's input into channel `c` of its output, every channel on the

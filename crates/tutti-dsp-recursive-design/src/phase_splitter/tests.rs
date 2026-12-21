@@ -4,7 +4,7 @@ use num_complex::Complex64;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::sine;
 use tutti_dsp_section::Filter;
-use tutti_units::Samples;
+use tutti_units::{Db, Samples, Tail};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -168,4 +168,109 @@ fn the_pair_shifts_a_sine_up_with_cosine_and_down_with_minus_sine() {
             amplitude(&shifted, image)
         );
     }
+}
+
+/// Frames of the measured responses: the slowest pole's `-120 dB` is past 12 000 frames, under 20 000.
+const MEASURED: usize = 40_000;
+
+/// The chains, by name.
+const CHAINS: [&str; 2] = ["in-phase", "quadrature"];
+
+/// `x` through the named chain, in `f64`.
+fn through(name: &str, x: &[f64]) -> Vec<f64> {
+    let splitter = PhaseSplitter::<f64>::new();
+    if name == "quadrature" {
+        let mut filter = Filter::new(ChannelCount::MONO, splitter.quadrature, Samples::new(1));
+        run(&mut filter, x)
+    } else {
+        let mut filter = Filter::new(ChannelCount::MONO, splitter.in_phase, Samples::new(1));
+        run(&mut filter, x)
+    }
+}
+
+/// The impulse response of the named chain over [`MEASURED`] frames.
+fn response(name: &str) -> Vec<f64> {
+    let mut x = vec![0.0; MEASURED];
+    x[0] = 1.0;
+    through(name, &x)
+}
+
+/// The frames the named chain's ring-out takes from an input of peak 1 to fall within `floor`: the
+/// most such an input leaves `j` frames after its last is `sum |h[k]|` for `k >= j`, so this is the
+/// last `j` where that sum is above `floor`.
+fn measured(h: &[f64], floor: Db) -> usize {
+    let amplitude = floor.to_amplitude().get();
+    let mut sum = 0.0;
+    for j in (1..h.len()).rev() {
+        sum += h[j].abs();
+        if sum > amplitude {
+            return j;
+        }
+    }
+    panic!("the floor is above the whole response");
+}
+
+fn stated(floor: Db) -> usize {
+    PhaseSplitter::<f64>::new()
+        .tail(floor)
+        .samples()
+        .unwrap()
+        .get()
+}
+
+/// The output `j` frames after the last frame of the input of peak 1 that favours that frame: the
+/// signs of `h` reversed, so the output is `sum |h[k]|` for `k >= j`.
+fn worst_output(name: &str, h: &[f64], j: usize) -> f64 {
+    const LEN: usize = 20_000;
+    let x: Vec<f64> = (0..LEN).map(|t| h[LEN - 1 + j - t].signum()).collect();
+    let mut padded = x;
+    padded.resize(LEN + j, 0.0);
+    through(name, &padded)[LEN - 1 + j].abs()
+}
+
+/// The stated tail is at or past the measured ring-out of each chain, at `-60` and `-120 dB`: the
+/// worst input a peak allows leaves the floor exceeded at the measured frame (so the measurement is a
+/// real output) and is under it from the frame after the stated tail. The tail is in frames, the
+/// same at 44.1, 48 and 96 kHz.
+#[test]
+fn the_tail_covers_the_worst_input() {
+    for name in CHAINS {
+        let h = response(name);
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let amplitude = floor.to_amplitude().get();
+            let (stated, measured) = (stated(floor), measured(&h, floor));
+            assert!(
+                stated >= measured,
+                "{name} {floor:?}: {stated} < {measured}"
+            );
+            assert!(
+                worst_output(name, &h, measured) > amplitude,
+                "{name} {floor:?}"
+            );
+            assert!(
+                worst_output(name, &h, stated + 1) <= amplitude,
+                "{name} {floor:?}"
+            );
+        }
+    }
+}
+
+/// The stated tail is within 1.5 times the longer of the two chains' measured ring-outs, so a node
+/// that goes idle on it does not wait long.
+#[test]
+fn the_tail_is_within_one_and_a_half_times_the_measured_ring_out() {
+    let responses = CHAINS.map(response);
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let longest = responses.iter().map(|h| measured(h, floor)).max().unwrap();
+        let stated = stated(floor);
+        let ratio = stated as f64 / longest as f64;
+        assert!(ratio < 1.5, "{floor:?}: {stated} / {longest} = {ratio}");
+    }
+}
+
+/// A floor that is NaN has no finite tail.
+#[test]
+fn a_nan_floor_is_unbounded() {
+    let splitter = PhaseSplitter::<f64>::new();
+    assert_eq!(splitter.tail(Db::new(f64::NAN)), Tail::Unbounded);
 }

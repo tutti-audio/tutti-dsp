@@ -1,5 +1,5 @@
 use tutti_dsp_section::{SecondOrder, Series};
-use tutti_units::{Hz, Radians, Real, SampleRate};
+use tutti_units::{Db, Hz, Radians, Real, SampleRate, Samples, Tail};
 
 /// The coefficients `a_k` of the in-phase chain: its sections are `a_k^2` in `z^-2`.
 const FIRST: [f64; 4] = [
@@ -139,12 +139,66 @@ impl<F: Real> PhaseSplitter<F> {
     pub fn quadrature(&self) -> Quadrature<F> {
         self.quadrature
     }
+
+    /// How long the output of either chain rings after its input stops, until it is within `floor`
+    /// of the input's peak ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual
+    /// figure). The figure never falls short of the true ring-out and is within 1.5 times the
+    /// ring-out of the worst input a peak allows, over the whole table, at -60 and -120 dB.
+    ///
+    /// A chain is `G(z^-2)` for the cascade `G(w)` of first-order all-passes `(w - c) / (1 - c w)`,
+    /// `c = a^2`, so it has an impulse response `h[2m + d] = g[m]` (`d` is 1 for the in-phase chain
+    /// and 0 for the other) with `g[m] = sum r_k c_k^m` for `m >= 1`. The residues are
+    /// `r_k = (1 / c_k - c_k) prod_{j != k} (1 - c_j c_k) / (c_k - c_j)`. An input of peak 1 leaves
+    /// at most `sum |h|` past the input's end, and the figure is the first frame past which that
+    /// sum, bounded by `sum_k |r_k| c_k^m / (1 - c_k)` over the sections, is under `floor / 4` for
+    /// each of the four sections.
+    ///
+    /// A NaN `floor` gives [`Tail::Unbounded`].
+    #[must_use]
+    pub fn tail(&self, floor: Db) -> Tail {
+        let amplitude = floor.to_amplitude().get();
+        if amplitude.is_nan() {
+            return Tail::Unbounded;
+        }
+        let share = amplitude / 4.0;
+        let in_phase = chain_tail(&FIRST, 1, share);
+        let quadrature = chain_tail(&SECOND, 0, share);
+        match (in_phase, quadrature) {
+            (Some(i), Some(q)) => Tail::Finite(Samples::new(i.max(q))),
+            _ => Tail::Unbounded,
+        }
+    }
 }
 
 impl<F: Real> Default for PhaseSplitter<F> {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The frames past the input's end after which a chain of the coefficients `a`, run on the input
+/// delayed by `delay` frames, is under `share` of the input's peak in each of its modes, or `None`
+/// when no count of frames is.
+fn chain_tail(a: &[f64; 4], delay: usize, share: f64) -> Option<usize> {
+    // Each frame count is of `z^-2` steps, in `w`.
+    let mut steps = 1.0f64;
+    for (k, &ak) in a.iter().enumerate() {
+        let c = ak * ak;
+        let mut residue = 1.0 / c - c;
+        for (j, &aj) in a.iter().enumerate() {
+            if j != k {
+                let cj = aj * aj;
+                residue *= (1.0 - cj * c) / (c - cj);
+            }
+        }
+        // The mode's sum from step `m` on is under `share`: `|r| c^m / (1 - c) <= share`.
+        let bound = share * (1.0 - c) / residue.abs();
+        steps = steps.max(<f64 as Real>::ln(bound) / <f64 as Real>::ln(c));
+    }
+    // A step is two frames; the sum from step `m` on starts at frame `2m + delay`.
+    let frames = <f64 as Real>::ceil(2.0 * steps) + 2.0 + delay as f64;
+    // `as` saturates, and the count is not negative.
+    (frames < usize::MAX as f64).then_some(frames as usize)
 }
 
 /// `(z^-2 - a^2) / (1 - a^2 z^-2)`.
