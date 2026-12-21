@@ -1,4 +1,4 @@
-use tutti_dsp_delay_line::DelayTime;
+use tutti_dsp_delay_line::{DelayTime, LagrangeOrder};
 use tutti_units::Phase;
 
 use super::*;
@@ -448,6 +448,11 @@ fn the_tail_covers_the_ring_out() {
                 .with_interpolation(mode),
                 s,
             );
+            if mode == InterpolationMode::CubicHermite && s.feedback.get() >= 0.8 {
+                // A moving cubic read may keep 5/4 of the peak a pass: no figure is proven.
+                assert_eq!(delay.tail(floor), Tail::Unbounded, "{floor:?} {s:?}");
+                continue;
+            }
             let Tail::Finite(tail) = delay.tail(floor) else {
                 panic!("a sweep rings for ever")
             };
@@ -752,54 +757,138 @@ fn advance_silences_the_lines_and_moves_the_sweep() {
     assert_ne!(run(&mut a, &probe, 1_000), run(&mut b, &probe, 1_000));
 }
 
-/// The tail covers the worst input a peak allows, for each read: the input signed as the response of
-/// the first frame past the tail to each input frame (a swept delay answers a frame by where the sweep
-/// is), at both floors, at 8 kHz so that the input reaches many echoes. The frame past the tail holds
+/// The tail covers the worst input of peak 1 for a sweep: the input signed as the response of the
+/// first frame past the tail to each frame in the `length` before it (a swept delay answers a frame by
+/// where the sweep is), at 8 kHz so that the input reaches many echoes. The frame past the tail holds
 /// the whole absolute sum of the echoes past it, so a feedback's `1 / (1 - g)` that a step or a burst
 /// does not reach is in it.
+fn assert_tail_covers_worst_input(mode: InterpolationMode, s: &Sweep, floor: Db, length: usize) {
+    let layout = ModulatedDelayLayout::new(
+        ChannelCount::MONO,
+        SampleRate::new(8_000.0).unwrap(),
+        longest(0.02),
+        Samples::new(16),
+    )
+    .with_interpolation(mode);
+    let Tail::Finite(tail) = ModulatedDelay::<f32>::new(&layout, s).tail(floor) else {
+        panic!("a sweep rings for ever")
+    };
+    tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
+        &format!("{mode:?} {floor:?} {s:?}"),
+        tail.get(),
+        floor,
+        length,
+        |x: &[f32]| {
+            let mut delay = ModulatedDelay::<f32>::new(&layout, s);
+            vec![render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                x,
+                512,
+                |_, b| delay.process(b).unwrap(),
+            )]
+        },
+    );
+}
+
+/// A sweep at rest on its centre and one that moves a long way, at the usual floor, for the reads
+/// that weigh a frame by a negative weight as well as the linear one.
 #[test]
 fn the_tail_covers_the_input_signed_to_ring_longest() {
-    let rate = SampleRate::new(8_000.0).unwrap();
-    // A sweep at rest on its centre and one that moves, at the usual floor: the probes of a deeper floor
-    // are many times as many.
-    for (floor, mode, s) in [
-        (
-            TAIL_FLOOR,
-            InterpolationMode::Linear,
-            sweep(0.002, 0.0, 0.5, 0.7),
-        ),
-        (
-            TAIL_FLOOR,
-            InterpolationMode::Linear,
-            sweep(0.002, 0.0018, 40.0, 0.7),
-        ),
-        (
-            TAIL_FLOOR,
-            InterpolationMode::CubicHermite,
-            sweep(0.002, 0.0018, 40.0, 0.7),
-        ),
+    let (linear, cubic) = (InterpolationMode::Linear, InterpolationMode::CubicHermite);
+    assert_tail_covers_worst_input(linear, &sweep(0.002, 0.0, 0.5, 0.7), TAIL_FLOOR, 400);
+    assert_tail_covers_worst_input(linear, &sweep(0.002, 0.0018, 40.0, 0.7), TAIL_FLOOR, 600);
+    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0018, 40.0, 0.7), TAIL_FLOOR, 600);
+    // A cubic delay at rest is bounded through its response at any feedback.
+    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0, 0.5, 0.95), TAIL_FLOOR, 600);
+}
+
+/// The sweeps whose mean delay is the longest they reach (the depth is a tenth of a frame): the loop
+/// takes as long a trip as the figure assumes, so every echo is where the figure puts it and the sum of
+/// the echoes past the tail is the whole `g^n / (1 - g)` of the input signed to add them. A figure that
+/// counted the trips to the floor of one echo (`g^n`) falls short here by `1 / (1 - g)` at every
+/// feedback, as the full-scale step at 48 kHz showed.
+#[test]
+fn the_tail_of_a_sweep_that_keeps_its_reach_covers_the_input_signed_to_ring_longest() {
+    let linear = InterpolationMode::Linear;
+    for (s, floor, length) in [
+        (sweep(0.004, 0.000_012_5, 40.0, 0.9), TAIL_FLOOR, 1_200),
+        (sweep(0.0005, 0.000_012_5, 40.0, 0.99), TAIL_FLOOR, 800),
+        (sweep(0.004, 0.000_012_5, 40.0, 0.5), Db::new(-120.0), 600),
     ] {
-        let layout =
-            ModulatedDelayLayout::new(ChannelCount::MONO, rate, longest(0.02), Samples::new(16))
-                .with_interpolation(mode);
-        let Tail::Finite(tail) = ModulatedDelay::<f32>::new(&layout, &s).tail(floor) else {
-            panic!("a sweep rings for ever")
-        };
-        tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
-            &format!("{mode:?} {floor:?} {s:?}"),
-            tail.get(),
-            floor,
-            tail.get(),
-            |x: &[f32]| {
-                let mut delay = ModulatedDelay::<f32>::new(&layout, &s);
-                vec![render(
-                    ChannelCount::MONO,
-                    ChannelCount::MONO,
-                    x,
-                    512,
-                    |_, b| delay.process(b).unwrap(),
-                )]
-            },
+        assert_tail_covers_worst_input(linear, &s, floor, length);
+    }
+}
+
+/// The same for the reads that weigh a frame by a negative weight, at the highest feedback a moving
+/// figure covers: a pass keeps up to 5/4 of the peak for a cubic read, and 381/256 for the highest
+/// Lagrange order, so their `g` is under 0.8 and 0.67, where the figure counts the trips of
+/// `k (k g)^n / (1 - k g)`.
+#[test]
+fn the_tail_of_a_signed_read_that_keeps_its_reach_covers_the_input_signed_to_ring_longest() {
+    let order7 = InterpolationMode::Lagrange(LagrangeOrder::MAX);
+    for (mode, s, length) in [
+        (
+            InterpolationMode::CubicHermite,
+            sweep(0.0005, 0.000_012_5, 40.0, 0.79),
+            600,
+        ),
+        (order7, sweep(0.0005, 0.000_012_5, 40.0, 0.6), 300),
+    ] {
+        assert_tail_covers_worst_input(mode, &s, TAIL_FLOOR, length);
+    }
+}
+
+/// A read with negative weights keeps up to 5/4 (cubic) of the peak in a pass that moves, so at a
+/// feedback of 0.8 and over a moving sweep has no proven ring-out and is unbounded, with the depth
+/// moving it or a centre on its way, and at the ceiling; the same read at rest on its centre is
+/// bounded through its response at any feedback, and a linear read keeps `g` a pass moving or not.
+#[test]
+fn a_moving_cubic_read_at_high_feedback_is_unbounded_and_at_rest_or_linear_it_is_not() {
+    let cubic = |s: &Sweep| {
+        build_reading(
+            ChannelCount::MONO,
+            0.02,
+            Phase::START,
+            InterpolationMode::CubicHermite,
+            s,
+        )
+    };
+    let linear = |s: &Sweep| {
+        build_reading(
+            ChannelCount::MONO,
+            0.02,
+            Phase::START,
+            InterpolationMode::Linear,
+            s,
+        )
+    };
+    for floor in FLOORS {
+        // The depth moves the delay.
+        assert_eq!(
+            cubic(&sweep(0.004, 0.001, 1.0, 0.8)).tail(floor),
+            Tail::Unbounded
         );
+        assert!(matches!(
+            cubic(&sweep(0.004, 0.001, 1.0, 0.79)).tail(floor),
+            Tail::Finite(_)
+        ));
+        // A centre on its way to another moves it with no depth, until it arrives.
+        let mut going = cubic(&sweep(0.004, 0.0, 1.0, 0.9));
+        assert!(matches!(going.tail(floor), Tail::Finite(_)));
+        going.retarget(&sweep(0.006, 0.0, 1.0, 0.9));
+        assert_eq!(going.tail(floor), Tail::Unbounded);
+        going.jump_to_target();
+        assert!(matches!(going.tail(floor), Tail::Finite(_)));
+        // The ceiling moves it too.
+        assert_eq!(
+            cubic(&sweep(0.004, 0.0, 1.0, 0.0)).tail_ceiling(Feedback::new(0.9).unwrap(), floor),
+            Tail::Unbounded
+        );
+        // A linear read is bounded at every feedback.
+        assert!(matches!(
+            linear(&sweep(0.004, 0.001, 1.0, 0.99)).tail(floor),
+            Tail::Finite(_)
+        ));
     }
 }

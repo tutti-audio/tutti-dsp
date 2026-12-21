@@ -1,7 +1,9 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, echo_train_to_input_moving};
+use tutti_dsp_delay_line::{
+    DELAY_SLEW, DelayLine, InterpolationMode, echo_train_to_input, echo_train_to_input_moving,
+};
 use tutti_dsp_interpolation::{Position, Ramp, Steps};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_units::{Db, Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail};
@@ -227,19 +229,26 @@ impl<F: Float> ModulatedDelay<F> {
         Latency::ZERO
     }
 
-    /// Returns how long the effect rings after its input stops, until it is `floor` below the level
-    /// it rang at ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB the
-    /// nodes' idle floor), for the sweep it is aimed at. The result may be longer than the true
+    /// Returns how long the effect rings after its input stops, until it is `floor` below the peak of
+    /// its input, whatever the input ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB
+    /// the nodes' idle floor), for the sweep it is aimed at. The result may be longer than the true
     /// ring-out but never shorter.
     ///
-    /// The figure is the first echo and the trips of the feedback to the floor (each trip keeps the
-    /// feedback gain, so a floor twice as deep takes twice the trips), each as long as the
+    /// The figure is the first echo and the trips of the feedback to the floor, each as long as the
     /// longest delay the sweep reaches (the larger end of the centre and of the depth over the ramps
     /// where they are and where they go, clamped to the line) and the frames a read spreads an echo
-    /// over.
+    /// over. An input of one sign adds every echo, so a trip does not keep `feedback` of the level but
+    /// the echoes past it sum to `feedback^n / (1 - feedback)`, which is what the trips count
+    /// ([`echo_train_to_input_moving`]).
     ///
     /// An output frame `n` reads the input at `n - delay(n)` and no later, so a moving delay never
-    /// stretches an echo past the longest delay, whatever its slope.
+    /// stretches an echo past the longest delay, whatever its slope. A delay that moves squeezes and
+    /// stretches the signal, so a read with negative weights (cubic, or Lagrange of order 2 or more) may keep
+    /// more of the peak in a pass than the feedback, up to the sum of its weights' absolute values
+    /// (5/4 for a cubic read). Where that sum times the feedback is 1 or more (a cubic read at 0.8 and
+    /// over) nothing bounds the ring-out, and the tail is [`Tail::Unbounded`]. A sweep that stays on its
+    /// centre (no depth, no centre moving) is a delay at rest, whose reads are bounded through their
+    /// response at every feedback.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         self.ring(
@@ -284,29 +293,36 @@ impl<F: Float> ModulatedDelay<F> {
     }
 
     /// The tail with the centre, the depth (in frames) and the feedback going to the given values:
-    /// the larger of where each ramp is and where it goes.
+    /// the larger of where each ramp is and where it goes. The delay is at rest when it has no depth
+    /// and its centre is where it is going.
     fn ring(&self, centre_to: ReadPosition, depth_to: f64, feedback_to: f64, floor: Db) -> Tail {
         let larger = |a: f64, b: f64| a.max(b);
         let centre = larger(self.centre.now().get().span().get(), centre_to.span().get());
         let depth = larger(self.depth.now(), depth_to);
         let reach = (centre + depth).min(self.capacity.span().get());
         let gain = larger(self.feedback.now().into(), feedback_to);
-        Tail::Finite(echo_train_to_input_moving(
-            reach,
-            SPREAD,
-            self.mode.taps(),
-            gain,
-            floor,
-        ))
+        if depth > 0.0 || self.centre.now().get() != centre_to {
+            echo_train_to_input_moving(reach, SPREAD, self.mode.taps(), gain, floor)
+        } else {
+            Tail::Finite(echo_train_to_input(
+                reach,
+                SPREAD,
+                self.mode.taps(),
+                gain,
+                floor,
+            ))
+        }
     }
 
     /// Returns the longest [`tail`](Self::tail) at `floor` any sweep of this effect can have with feedback at
     /// most `feedback_max`: use it to report a worst case before the controls are known.
     ///
     /// The centre and the depth are at the line (no sweep reaches further, the delay is clamped to it)
-    /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`, `trips` the feedback's to `floor`: with no
-    /// feedback, the line and three frames. A caller narrows it per block with
-    /// [`tail`](Self::tail) as the controls move.
+    /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`, `trips` the feedback's
+    /// to `floor` as [`tail`](Self::tail) counts them: with no feedback, the line and three frames. The
+    /// sweep is taken to move, so a read with negative weights at a feedback that its weights' absolute
+    /// sum times is 1 or more (a cubic read from 0.8) is [`Tail::Unbounded`]. A caller narrows it per
+    /// block with [`tail`](Self::tail) as the controls move.
     ///
     /// # Examples
     ///
@@ -336,13 +352,13 @@ impl<F: Float> ModulatedDelay<F> {
     /// ```
     #[must_use]
     pub fn tail_ceiling(&self, feedback_max: Feedback, floor: Db) -> Tail {
-        Tail::Finite(echo_train_to_input_moving(
+        echo_train_to_input_moving(
             self.capacity.span().get(),
             SPREAD,
             self.mode.taps(),
             feedback_max.into(),
             floor,
-        ))
+        )
     }
 
     /// Runs channel `c` of the block's input through its line into channel `c` of its output, frame

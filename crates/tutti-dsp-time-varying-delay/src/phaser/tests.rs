@@ -341,7 +341,7 @@ fn a_range_with_its_top_above_the_ceiling_is_refused() {
     assert!(layout(21_600.0).is_ok());
 }
 
-/// At the ceiling the phaser's tail is bounded by the figure the type's docs derive: `ln(floor) /
+/// At the ceiling the phaser's tail is bounded by the figure the type's docs derive: `ln(floor (1 - g)) /
 /// ln(g)` trips of the frame of the loop and `N` stage delays (the larger of `1 / tan(pi f / fs)` at the
 /// bottom and `tan(pi f / fs)` at the top), and `N` stage ring-outs of `ln(floor) / ln|c|` frames; the
 /// stage's own tail errs a few frames long, which the 0.1 percent allows.
@@ -365,7 +365,7 @@ fn the_tail_at_the_ceiling_is_the_derived_bound() {
         );
         let tan = |f: f64| (core::f64::consts::PI * f / RATE.get()).tan();
         let delay = (1.0 / tan(bottom)).max(tan(top));
-        let trips = (level.ln() / g.get().ln()).ceil();
+        let trips = ((level * (1.0 - g.get())).ln() / g.get().ln()).ceil();
         let radius = |f: f64| ((tan(f) - 1.0) / (tan(f) + 1.0)).abs();
         let ring = (level.ln() / radius(bottom).max(radius(top)).ln()).ceil() + 2.0;
         let bound = (1.0 + trips) * (1.0 + n as f64 * delay) + n as f64 * ring;
@@ -675,39 +675,61 @@ fn advance_silences_the_chains_and_moves_the_sweep() {
     assert_ne!(run(&mut a, &probe, 1_000), run(&mut b, &probe, 1_000));
 }
 
+/// The cases of the worst-input test: the stages, the range, the controls and how many frames before
+/// the first frame past the tail the input reaches (tens of trips of the loop where the feedback is
+/// high, which is most of the sum of the echoes).
+fn worst_input_cases() -> [(usize, SweepRange, PhaserControls, usize); 5] {
+    [
+        (2, range(200.0, 4_000.0), controls(0.5, 1.0, 0.0), 250),
+        (4, range(200.0, 4_000.0), controls(0.5, 1.0, 0.5), 300),
+        (4, range(2_000.0, 4_000.0), controls(3.0, 1.0, 0.7), 500),
+        (2, range(2_000.0, 4_000.0), controls(30.0, 1.0, 0.9), 600),
+        (
+            1,
+            range(4_000.0, 8_000.0),
+            controls(40.0, 1.0, Feedback::MAX_STABLE.get()),
+            200,
+        ),
+    ]
+}
+
 /// The tail covers the worst input a peak allows: the input signed as the response of the first frame
-/// past the tail to each input frame (the sweep moves the response with the frame), at both floors.
+/// past the tail to each input frame (the sweep moves the response with the frame). An input of one
+/// sign adds every echo, so the sum of the echoes `g^n / (1 - g)` is in the frame the tail is read at:
+/// the cases run to the feedback's maximum, and the sweep is on (the rates are many cycles over the
+/// tail).
+fn assert_tail_covers_worst_input(floor: Db) {
+    for (n, r, c, length) in worst_input_cases() {
+        let layout =
+            PhaserLayout::new(ChannelCount::MONO, RATE, stages(n), r, Samples::new(240)).unwrap();
+        let Tail::Finite(tail) = Phaser::<f32>::new(&layout, &c).tail(floor) else {
+            panic!("a phaser rings for ever")
+        };
+        tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
+            &format!("{n} stages {c:?} {floor:?}"),
+            tail.get(),
+            floor,
+            length,
+            |x: &[f32]| {
+                let mut phaser = Phaser::<f32>::new(&layout, &c);
+                vec![render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    x,
+                    512,
+                    |_, b| phaser.process(b).unwrap(),
+                )]
+            },
+        );
+    }
+}
+
 #[test]
 fn the_tail_covers_the_input_signed_to_ring_longest() {
-    let cases = [
-        (2, range(200.0, 4_000.0), controls(0.5, 1.0, 0.0)),
-        (4, range(200.0, 4_000.0), controls(0.5, 1.0, 0.5)),
-        (4, range(200.0, 4_000.0), controls(3.0, 1.0, 0.7)),
-    ];
-    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
-        for (n, r, c) in &cases {
-            let layout =
-                PhaserLayout::new(ChannelCount::MONO, RATE, stages(*n), *r, Samples::new(240))
-                    .unwrap();
-            let Tail::Finite(tail) = Phaser::<f32>::new(&layout, c).tail(floor) else {
-                panic!("a phaser rings for ever")
-            };
-            tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
-                &format!("{n} stages {c:?} {floor:?}"),
-                tail.get(),
-                floor,
-                250,
-                |x: &[f32]| {
-                    let mut phaser = Phaser::<f32>::new(&layout, c);
-                    vec![render(
-                        ChannelCount::MONO,
-                        ChannelCount::MONO,
-                        x,
-                        512,
-                        |_, b| phaser.process(b).unwrap(),
-                    )]
-                },
-            );
-        }
-    }
+    assert_tail_covers_worst_input(TAIL_FLOOR);
+}
+
+#[test]
+fn the_deep_tail_covers_the_input_signed_to_ring_longest() {
+    assert_tail_covers_worst_input(Db::new(-120.0));
 }

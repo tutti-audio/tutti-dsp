@@ -3,7 +3,7 @@ use alloc::vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::echo_train_to;
+use tutti_dsp_delay_line::echo_train_to_input;
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_dsp_section::{FirstOrder, OrthogonalAllPass, OrthogonalAllPassState, Section};
@@ -411,16 +411,23 @@ impl<F: Float> Phaser<F> {
         FirstOrder::allpass(frequency, self.sample_rate).unwrap_or(FirstOrder::IDENTITY)
     }
 
-    /// How long the phaser rings after its input stops, until it is `floor` below the level it
-    /// rang at ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB the
+    /// How long the phaser rings after its input stops, until it is `floor` below the peak of its
+    /// input, whatever the input ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB the
     /// nodes' idle floor), for the controls it is aimed at. The result may be longer than the true
     /// ring-out but never shorter.
     ///
     /// The feedback loop `g z^-1 A(z)^N` loses `g` a trip, a trip takes the frame of the delay and
     /// the group delay of the chain, at most `N` times the greatest of one stage's, and the first
-    /// echo is the chain's own ring-out. A stage's group delay is greatest at DC for a break
-    /// frequency under a quarter of the rate (`1 / tan(pi f / fs)` frames) and at Nyquist above it
-    /// (`tan(pi f / fs)`), so the range's ends bound it.
+    /// echo is the chain's own ring-out. An input of one sign adds every echo, so the trips are
+    /// counted to the floor of the sum of the echoes past them, `g^n / (1 - g)`, and not of one echo
+    /// ([`echo_train_to_input`]). A stage's group delay is greatest at DC for a break frequency under a
+    /// quarter of the rate (`1 / tan(pi f / fs)` frames) and at Nyquist above it (`tan(pi f / fs)`), so
+    /// the range's ends bound it.
+    ///
+    /// The figure is pinned by the worst input of peak 1 at both floors, with the feedback at its highest
+    /// ([`tail_ceiling`](Self::tail_ceiling)); it is not a proof for a chain whose stages are not
+    /// bounded in peak (a stage's absolute sum is up to `1 + 2 |c|`, so a chain of `N` may keep more of
+    /// the peak in a pass than `g`, which its energy does not bound).
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let gain: f64 = f64::max(self.feedback.now().into(), self.feedback.target().into());
@@ -493,7 +500,7 @@ impl<F: Float> Phaser<F> {
         };
         // A trip is the frame of the delay and the chain's group delay; the chain's own ring-out is
         // added to the first echo of each of the `n` stages.
-        let trips = echo_train_to(1.0 + n * group_delay, 0, gain, floor);
+        let trips = echo_train_to_input(1.0 + n * group_delay, 0, 1, gain, floor);
         let frames = trips.get().saturating_add(n as usize * ring_out.get());
         Tail::Finite(Samples::new(frames))
     }
