@@ -1,6 +1,7 @@
 use super::*;
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::planar;
+use tutti_dsp_fixtures::{assert_tail_covers, assert_tail_covers_worst_input, impulse, planar};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::SampleRate;
 
 const STEPS: Samples = Samples::new(16);
@@ -171,34 +172,50 @@ fn a_non_finite_input_resets_its_channel_alone() {
     }
 }
 
-/// The declared tail covers the ring-out of both forms, and a feedforward comb's is its delay.
+/// The declared tail covers the ring-out of both forms for every input of peak 1, as the filter's
+/// does (the block runs the same loop), and a feedforward comb's is its delay.
 #[test]
 fn the_tail_covers_the_ring_out() {
-    let (d, g) = (100usize, 0.9);
-    let comb = Comb::<f64>::new(
-        ChannelCount::MONO,
-        CombForm::Feedback,
-        nz(d),
-        bipolar(g),
-        STEPS,
-    );
-    let Tail::Finite(tail) = comb.tail() else {
-        panic!("finite");
-    };
-    let mut ring = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(g));
-    let mut h = vec![0.0; tail.get() + d];
-    h[0] = 1.0;
-    ring.process(&mut h);
-    let last = h.iter().rposition(|&y| y.abs() >= 1e-3).unwrap();
-    assert!(last < tail.get(), "{last} vs {}", tail.get());
+    for (d, g) in [(100usize, 0.9), (7, 0.99), (1, 0.5)] {
+        let comb = Comb::<f64>::new(
+            ChannelCount::MONO,
+            CombForm::Feedback,
+            nz(d),
+            bipolar(g),
+            STEPS,
+        );
+        let Tail::Finite(tail) = comb.tail() else {
+            panic!("finite");
+        };
+        let tail = tail.get();
+        let own = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(g));
+        assert_eq!(own.tail(), Tail::Finite(Samples::new(tail)));
+        let run = |x: &[f64]| {
+            let mut comb = comb.clone();
+            comb.reset();
+            comb.jump_to_target();
+            let mut y = vec![0.0; x.len()];
+            let mut block = Block::new(
+                Planes::new(x, ChannelCount::MONO).unwrap(),
+                PlanesMut::new(&mut y, ChannelCount::MONO).unwrap(),
+            )
+            .unwrap();
+            comb.process(&mut block).unwrap();
+            vec![y]
+        };
+        let h = run(&impulse::<f64>(2 * tail + 1)).remove(0);
+        let what = format!("D {d} g {g}");
+        assert_tail_covers(&what, &[1.0], tail, TAIL_FLOOR, &[&h]);
+        assert_tail_covers_worst_input(&what, &[&h], tail, TAIL_FLOOR, tail, run);
+    }
     let ff = Comb::<f64>::new(
         ChannelCount::MONO,
         CombForm::Feedforward,
-        nz(d),
-        bipolar(g),
+        nz(100),
+        bipolar(0.9),
         STEPS,
     );
-    assert_eq!(ff.tail(), Tail::Finite(Samples::new(d)));
+    assert_eq!(ff.tail(), Tail::Finite(Samples::new(100)));
     assert_eq!(ff.latency(), Latency::ZERO);
 }
 

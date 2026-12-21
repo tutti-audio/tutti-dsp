@@ -119,23 +119,43 @@ fn the_input_figure_is_the_trips_to_the_floor_of_the_sum_of_the_echoes() {
     );
 }
 
-/// A signed read keeps more of the peak than the gain: the moving figure for four taps is the trips of
-/// `1.25 (1.25 g)^(n + 1) / (1 - 1.25 g)` at the floor, more than the unsigned figure, and a read
-/// of two taps is the same moving or not.
+/// A signed read keeps more of the peak than the gain: the moving figure of a read of `taps` frames is
+/// the trips of `k (k g)^n / (1 - k g)` at the floor, `k` the most a pass keeps of the peak, and
+/// a read of two taps is the same moving or not.
 #[test]
 fn a_signed_read_adds_the_trips_of_its_absolute_sum() {
     let (trip, gain) = (100.0, 0.7);
-    let kept = 1.25 * gain;
-    let trips = ((1e-3 * (1.0 - kept) / 1.25).ln() / kept.ln()).ceil();
-    let want = ((1.0 + trips) * (trip + 3.0)).ceil() as usize;
-    assert_eq!(
-        echo_train_to_input_moving(trip, 3, 4, gain, TAIL_FLOOR).get(),
-        want
-    );
-    assert!(want > echo_train_to_input(trip, 3, 2, gain, TAIL_FLOOR).get());
+    for (taps, k) in [
+        (3, 1.25),
+        (4, 1.25),
+        (5, 89.0 / 64.0),
+        (6, 89.0 / 64.0),
+        (7, 381.0 / 256.0),
+        (8, 381.0 / 256.0),
+    ] {
+        let g = if k * gain < 1.0 { gain } else { 0.6 };
+        let kept = k * g;
+        let trips = ((1e-3 * (1.0 - kept) / k).ln() / kept.ln()).ceil();
+        let want = ((1.0 + trips) * (trip + 3.0)).ceil() as usize;
+        assert_eq!(
+            echo_train_to_input_moving(trip, 3, taps, g, TAIL_FLOOR),
+            Tail::Finite(Samples::new(want)),
+            "{taps} taps"
+        );
+        // The sum the figure leaves is under the floor, and one trip fewer leaves it over.
+        let past = |n: f64| k * kept.powf(n) / (1.0 - kept);
+        assert!(
+            past(trips) <= 1e-3 && past(trips - 1.0) > 1e-3,
+            "{taps} taps"
+        );
+        assert!(
+            Samples::new(want) > echo_train_to_input(trip, 3, 2, g, TAIL_FLOOR),
+            "{taps} taps"
+        );
+    }
     assert_eq!(
         echo_train_to_input_moving(trip, 2, 2, gain, TAIL_FLOOR),
-        echo_train_to_input(trip, 2, 2, gain, TAIL_FLOOR)
+        Tail::Finite(echo_train_to_input(trip, 2, 2, gain, TAIL_FLOOR))
     );
     // At rest the energy bounds the sum by the square root of the passes' span: more than the unsigned
     // figure.
@@ -143,4 +163,92 @@ fn a_signed_read_adds_the_trips_of_its_absolute_sum() {
         echo_train_to_input(trip, 3, 4, gain, TAIL_FLOOR)
             > echo_train_to_input(trip, 3, 2, gain, TAIL_FLOOR)
     );
+}
+
+/// Where a pass of a moving signed read may keep all of the peak (`k g` of 1 or more) no figure is
+/// proven: the answer is unbounded, at the gain `1 / k` exactly and above, and finite just under it.
+/// A gain of 0 and a floor at 0 dB are the first echo alone whatever the read.
+#[test]
+fn a_moving_signed_read_where_a_pass_may_keep_it_all_has_no_figure() {
+    for (taps, k) in [(3, 1.25), (4, 1.25), (5, 1.390_625), (8, 1.488_281_25)] {
+        let edge = 1.0 / k;
+        for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+            assert_eq!(
+                echo_train_to_input_moving(100.0, 3, taps, edge, floor),
+                Tail::Unbounded,
+                "{taps} taps"
+            );
+            assert_eq!(
+                echo_train_to_input_moving(100.0, 3, taps, 0.99, floor),
+                Tail::Unbounded
+            );
+            assert!(matches!(
+                echo_train_to_input_moving(100.0, 3, taps, edge - 1e-3, floor),
+                Tail::Finite(_)
+            ));
+        }
+        assert_eq!(
+            echo_train_to_input_moving(100.0, 3, taps, 0.0, TAIL_FLOOR),
+            Tail::Finite(Samples::new(103))
+        );
+        assert_eq!(
+            echo_train_to_input_moving(100.0, 3, taps, 0.99, Db::new(0.0)),
+            Tail::Finite(Samples::new(103))
+        );
+    }
+    // A read of non-negative weights keeps `g` a pass: bounded up to the loop's own limit.
+    assert!(matches!(
+        echo_train_to_input_moving(100.0, 3, 2, 0.99, TAIL_FLOOR),
+        Tail::Finite(_)
+    ));
+}
+
+/// The figure of the echoes that sum to `scale g^n` is the first echo and the least `n` where that is at
+/// the floor: `(1 + n)(trip + spread)`, and with `scale` of `1 / (1 - g)` it is the figure for the
+/// echoes of a feedback comb.
+#[test]
+fn a_scaled_remainder_is_the_trips_to_the_floor_of_its_sum() {
+    for (trip, gain, scale) in [(100.0, 0.5, 1.5), (7.0, 0.9, 1.9), (3.0, 0.1, 1.1)] {
+        let n = (1e-3f64 / scale).ln() / gain.ln();
+        let want = ((1.0 + n.ceil()) * (trip + 2.0)).ceil() as usize;
+        assert_eq!(
+            echo_train_scaled(trip, 2, gain, scale, TAIL_FLOOR).get(),
+            want
+        );
+        assert_eq!(
+            echo_train_scaled(trip, 2, -gain, scale, TAIL_FLOOR).get(),
+            want
+        );
+        let past = |n: f64| scale * gain.powf(n);
+        assert!(past(n.ceil()) <= 1e-3 && past(n.ceil() - 1.0) > 1e-3);
+    }
+    for gain in [0.3, 0.9] {
+        assert_eq!(
+            echo_train_scaled(50.0, 2, gain, 1.0 / (1.0 - gain), TAIL_FLOOR),
+            echo_train_to_input(50.0, 2, 1, gain, TAIL_FLOOR)
+        );
+    }
+    assert_eq!(echo_train_scaled(100.0, 2, 0.0, 1.0, TAIL_FLOOR).get(), 102);
+    assert_eq!(
+        echo_train_scaled(100.0, 2, 1.0, 1.0, TAIL_FLOOR).get(),
+        usize::MAX
+    );
+}
+
+/// The trips of a read at rest are the least count whose bound on the echoes past it is at the floor,
+/// found from the unsigned figure's count up: never fewer than it.
+#[test]
+fn the_figure_of_a_read_at_rest_is_the_least_count_at_the_floor() {
+    for taps in [3usize, 4, 6, 8] {
+        for gain in [0.1, 0.5, 0.9, 0.99] {
+            for floor in [TAIL_FLOOR, Db::new(-120.0), Db::new(-20.0)] {
+                let level = floor.to_amplitude().get();
+                let n = echoes_to_input(gain, taps, floor) as usize;
+                let plain = ring_summed(gain, floor).to_samples_ceil().get();
+                assert!(echo_sum(gain, taps, n) <= level, "{taps} taps at {gain}");
+                assert!(n == plain || echo_sum(gain, taps, n - 1) > level);
+                assert!(n >= plain);
+            }
+        }
+    }
 }

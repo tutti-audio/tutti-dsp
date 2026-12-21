@@ -1,7 +1,10 @@
 use super::*;
-use crate::{AllPassFilter, AllPassForm, echo_train};
+use crate::{AllPassFilter, AllPassForm, echo_train_to_input};
 use core::f64::consts::TAU;
-use tutti_dsp_fixtures::{assert_close, dtft_magnitude, impulse, wide_signal};
+use tutti_dsp_fixtures::{
+    assert_close, assert_tail_covers, assert_tail_covers_worst_input, dtft_magnitude, impulse,
+    wide_signal,
+};
 use tutti_units::AllPassCoefficient;
 
 fn nz(n: usize) -> NonZeroUsize {
@@ -200,8 +203,10 @@ fn an_f64_damped_comb_is_its_difference_equation() {
 }
 
 /// The damping smears each echo over about `1 / (1 - p)` frames, so a damped loop rings past the
-/// undamped figure: the tail still covers the last frame at 1e-3 of the first echo. The rows are
-/// the ones that overran the figure without the damping term (D = 1 to 20, poles from 0.95 to 0.99).
+/// undamped figure: the tail covers the worst input of peak 1 (the signs of the response reversed, which
+/// holds the whole absolute mass of the response past the tail at the first frame past it) and an
+/// impulse. The rows are the ones that overran the figure without the damping term (D = 1 to 20, poles
+/// from 0.95 to 0.99).
 #[test]
 fn the_tail_of_a_damped_comb_covers_the_ring_out() {
     for (d, g, p) in [
@@ -216,19 +221,41 @@ fn the_tail_of_a_damped_comb_covers_the_ring_out() {
         let Tail::Finite(tail) = filter.tail() else {
             panic!("finite");
         };
-        let h = response(filter, tail.get() + 10 * d);
-        let last = h.iter().rposition(|&y| y.abs() >= 1e-3).unwrap();
-        assert!(
-            last < tail.get(),
-            "D {d} g {g} p {p}: {last} vs {}",
-            tail.get()
+        let tail = tail.get();
+        let run = |x: &[f64]| {
+            let mut comb = filter.clone();
+            comb.reset();
+            let mut y = x.to_vec();
+            comb.process(&mut y);
+            vec![y]
+        };
+        let h = run(&impulse::<f64>(2 * tail + 1)).remove(0);
+        assert_tail_covers(
+            &format!("D {d} g {g} p {p}"),
+            &[1.0],
+            tail,
+            TAIL_FLOOR,
+            &[&h],
         );
-        // The figure is an upper bound that is not absurd: within four times the ring-out.
-        assert!(
-            tail.get() < 4 * last,
-            "D {d} g {g} p {p}: {last} vs {}",
-            tail.get()
+        assert_tail_covers_worst_input(
+            &format!("D {d} g {g} p {p}"),
+            &[&h],
+            tail,
+            TAIL_FLOOR,
+            tail,
+            run,
         );
+        // The figure is an upper bound that is not absurd: within four times the frame from which
+        // the response's absolute values sum to under the floor.
+        let mut past = 0.0;
+        let needed = h
+            .iter()
+            .rposition(|y| {
+                past += y.abs();
+                past > 1e-3
+            })
+            .unwrap();
+        assert!(tail < 4 * needed, "D {d} g {g} p {p}: {needed} vs {tail}");
     }
 }
 
@@ -355,33 +382,49 @@ fn a_driven_coefficient_is_clamped_to_the_range_of_what_the_filter_realizes() {
     assert_eq!(echoes[3], Feedback::MAX_STABLE.get());
 }
 
-/// The declared tail covers the ring-out to the floor: the feedback comb's echo `k` is `g^(k-1)`,
-/// under 1e-3 of the first by the tail; a feedforward comb's is its delay.
+/// The declared tail covers the ring-out to the floor for every input of peak 1: the feedback comb's
+/// echo `k` is `g^(k-1)`, and an input of one sign adds every echo, so the frame past the tail holds
+/// the sum of the echoes past it, `g^n / (1 - g)` (a full-scale step through a comb of gain 0.99
+/// reads 100 times its peak). The figure is the first echo and the `n` trips where that sum is at the
+/// floor, and no more than `1.5 n D` for a loop of 7 frames or more. A feedforward comb's is its delay.
 #[test]
 fn the_tail_covers_the_ring_out_to_the_floor() {
-    let (d, g) = (100usize, 0.9);
-    let cases = [
-        (
-            CombForm::Feedback,
-            CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(g)),
-        ),
-        (
-            CombForm::Feedforward,
-            CombFilter::new(CombForm::Feedforward, nz(d), bipolar(g)),
-        ),
-    ];
-    for (form, filter) in cases {
+    for (d, g) in [
+        (1usize, 0.5),
+        (7, 0.9),
+        (100, 0.9),
+        (100, 0.99),
+        (3, 0.0),
+        (50, Feedback::MAX_STABLE.get()),
+    ] {
+        let filter = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(g));
         let Tail::Finite(tail) = filter.tail() else {
             panic!("finite");
         };
-        if form == CombForm::Feedforward {
-            assert_eq!(tail, Samples::new(d));
+        let tail = tail.get();
+        let run = |x: &[f64]| {
+            let mut comb = filter.clone();
+            comb.reset();
+            let mut y = x.to_vec();
+            comb.process(&mut y);
+            vec![y]
+        };
+        let h = run(&impulse::<f64>(2 * tail + 1)).remove(0);
+        assert_tail_covers(&format!("D {d} g {g}"), &[1.0], tail, TAIL_FLOOR, &[&h]);
+        if g == 0.0 {
+            // No echo past the first: no input holds anything past the tail.
+            assert_eq!(tail, d + 2);
             continue;
         }
-        let h = response(filter, tail.get() + d);
-        let last = h.iter().rposition(|&y| y.abs() >= 1e-3).unwrap();
-        assert!(last < tail.get(), "{last} vs {}", tail.get());
+        assert_tail_covers_worst_input(&format!("D {d} g {g}"), &[&h], tail, TAIL_FLOOR, tail, run);
+        if d >= 7 {
+            // The least trips whose remainder is at the floor: the figure is no more than 1.5 of them.
+            let n = ((1e-3 * (1.0 - g)).ln() / g.ln()).ceil() as usize;
+            assert!(tail <= 3 * n * d / 2, "D {d} g {g}: {tail} vs {n} trips");
+        }
     }
+    let ff = CombFilter::<f64>::new(CombForm::Feedforward, nz(100), bipolar(0.9));
+    assert_eq!(ff.tail(), Tail::Finite(Samples::new(100)));
 }
 
 /// The damping adds exactly its group delay at DC, `ceil(p / (1 - p))`, to every trip of the figure,
@@ -398,7 +441,10 @@ fn the_damping_adds_its_group_delay_to_each_trip() {
     let Tail::Finite(damped) = filter.tail() else {
         panic!("finite");
     };
-    assert_eq!(damped, echo_train(20 + group, 0.5));
+    assert_eq!(
+        damped,
+        echo_train_to_input((20 + group) as f64, 2, 1, 0.5, TAIL_FLOOR)
+    );
     assert!(damped > plain);
     // A feedforward comb has no loop filter: the damping changes nothing.
     let mut ff = CombFilter::<f64>::new(CombForm::Feedforward, nz(20), bipolar(0.5));

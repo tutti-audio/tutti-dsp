@@ -1,10 +1,11 @@
 use core::num::NonZeroUsize;
 
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{AllPassCoefficient, ReadPosition, Real, Tail};
 
 use crate::InterpolationMode;
 use crate::loop_line::LoopLine;
-use crate::ring_out::echo_train;
+use crate::ring_out::{echo_train_scaled, echo_train_to_input};
 
 /// Which output a Schroeder all-pass takes from its loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -191,12 +192,27 @@ impl<F: Real> AllPassFilter<F> {
     }
 
     /// Returns how long the all-pass rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down. The result may be longer than the true
-    /// ring-out but never shorter: its first echo and the trips to the floor at the coefficient it
-    /// is aimed at, each as long as the loop and the two frames a read spreads an echo over.
+    /// [`TAIL_FLOOR`] down the peak of its input, whatever the input. The
+    /// result may be longer than the true ring-out but never shorter: its first echo and the trips to
+    /// the floor at the coefficient it is aimed at, each as long as the loop and the two frames a read
+    /// spreads an echo over.
+    ///
+    /// An input of one sign adds every echo, so the floor is read against what the echoes past the
+    /// `n`th sum to, which is the tail of the impulse response's absolute values (the most the output
+    /// holds past it for an input of peak 1). With `a = |g|`, the lattice's echoes are `(1 - g^2)
+    /// a^(k - 1)` at `k D`, which sum past the `n`th trip to `(1 - a^2) a^n / (1 - a) = (1 + a) a^n`;
+    /// the Freeverb form's are `a^(k - 1)`, which sum to `a^n / (1 - a)`. The figure is `(1 + n)(D + 2)`
+    /// for the least `n` where that is at the floor, and since the echo `k` is at frame `k D` the frames
+    /// past `(1 + n) D` hold only echoes past the `n`th.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        Tail::Finite(echo_train(self.delay().get(), self.core.gain.into()))
+        let (trip, gain) = (self.delay().get() as f64, self.core.gain.into());
+        Tail::Finite(match self.form {
+            AllPassForm::Lattice => {
+                echo_train_scaled(trip, 2, gain, 1.0 + f64::abs(gain), TAIL_FLOOR)
+            }
+            AllPassForm::Freeverb => echo_train_to_input(trip, 2, 1, gain, TAIL_FLOOR),
+        })
     }
 }
 

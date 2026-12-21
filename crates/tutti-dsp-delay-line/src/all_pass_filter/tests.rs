@@ -1,6 +1,9 @@
 use super::*;
 use core::f64::consts::{PI, TAU};
-use tutti_dsp_fixtures::{assert_close, dtft, dtft_magnitude, impulse, wide_signal};
+use tutti_dsp_fixtures::{
+    assert_close, assert_tail_covers, assert_tail_covers_worst_input, dtft, dtft_magnitude,
+    impulse, wide_signal,
+};
 use tutti_units::Samples;
 
 fn nz(n: usize) -> NonZeroUsize {
@@ -168,19 +171,60 @@ fn a_one_frame_loop_has_its_closed_form() {
     }
 }
 
-/// An all-pass at the end of the coefficient's range still decays: its tail is finite, and covers
-/// the lattice's ring-out: its echoes `(1 - g^2) g^(k-1)` are under 1e-3 of its peak by the tail.
+/// The tail covers the ring-out to the floor for every input of peak 1, in both forms and at either
+/// sign of the coefficient, up to 0.999 (the end of its range is a figure of 1e16 trips): an input of one sign adds the echoes past the
+/// tail, which sum to `(1 + a) a^n` for the lattice's `(1 - g^2) a^(k - 1)` and to `a^n / (1 - a)` for
+/// the Freeverb form's `a^(k - 1)`, `a = |g|`. The frame past the tail of the input signed as the
+/// response reversed holds that sum, so it is under the floor. The figure is no more than 1.5 of the
+/// least trips whose remainder is at the floor for a loop of 7 frames or more, so it is not absurd.
 #[test]
 fn the_tail_covers_the_ring_out_to_the_floor() {
-    let (d, g) = (100usize, 0.9);
-    let ap = AllPassFilter::<f64>::new(AllPassForm::Lattice, nz(d), coefficient(g));
-    let Tail::Finite(tail) = ap.tail() else {
-        panic!("finite");
-    };
-    let h = response(ap, tail.get() + d);
-    let peak = h.iter().fold(0.0f64, |p, y| p.max(y.abs()));
-    let last = h.iter().rposition(|&y| y.abs() >= 1e-3 * peak).unwrap();
-    assert!(last < tail.get(), "{last} vs {}", tail.get());
+    for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
+        for (d, g) in [
+            (1usize, 0.5),
+            (7, -0.9),
+            (100, 0.9),
+            (100, -0.99),
+            (3, 0.0),
+            (50, 0.999),
+            (20, -0.999),
+        ] {
+            let ap = AllPassFilter::<f64>::new(form, nz(d), coefficient(g));
+            let Tail::Finite(tail) = ap.tail() else {
+                panic!("finite");
+            };
+            let tail = tail.get();
+            let run = |x: &[f64]| {
+                let mut ap = ap.clone();
+                ap.reset();
+                let mut y = x.to_vec();
+                ap.process(&mut y);
+                vec![y]
+            };
+            let what = format!("{form:?} D {d} g {g}");
+            let h = run(&impulse::<f64>(2 * tail + 1)).remove(0);
+            let peak = h.iter().fold(0.0f64, |p, y| p.max(y.abs()));
+            assert_tail_covers(&what, &[peak], tail, TAIL_FLOOR, &[&h]);
+            if g == 0.0 {
+                // The first echo is the whole response: nothing is past the tail.
+                assert_eq!(tail, d + 2);
+                continue;
+            }
+            assert_tail_covers_worst_input(&what, &[&h], tail, TAIL_FLOOR, tail, run);
+            if d >= 7 {
+                let a = g.abs();
+                let scale = match form {
+                    AllPassForm::Lattice => 1.0 + a,
+                    AllPassForm::Freeverb => 1.0 / (1.0 - a),
+                };
+                let n = (1e-3 / scale).ln() / a.ln();
+                assert!(
+                    tail as f64 <= 1.5 * n.ceil() * d as f64,
+                    "{what}: {tail} vs {n} trips"
+                );
+            }
+        }
+    }
     let mut edge = AllPassFilter::<f64>::new(AllPassForm::Lattice, nz(3), coefficient(0.5));
     edge.retarget(AllPassCoefficient::MAX);
     assert!(matches!(edge.tail(), Tail::Finite(_)));

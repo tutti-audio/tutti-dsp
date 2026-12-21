@@ -1256,6 +1256,38 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_read() {
     }
 }
 
+/// The tail covers the worst input of peak 1 for the Lagrange reads of every order, with the delay a
+/// few frames from the newest frame as well as far from it: a read near the newest frame has the highest
+/// centred order there is room for, whose response never exceeds 1, so the figure's bound through the
+/// response holds. Off-centre, the order 5 read at half a frame boosts its Nyquist frequency 2.5 times a
+/// pass and a loop of it at 0.9 rings far past the figure.
+#[test]
+fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_near_the_newest_frame()
+{
+    for order in [2u8, 5, 7] {
+        let mode = InterpolationMode::Lagrange(crate::LagrangeOrder::new(order).unwrap());
+        // A loop of 1.5, 3.5 and 11.25 frames: the tap is read half a frame nearer than the output.
+        for time in [0.000_187_5, 0.000_437_5, 0.001_406_25] {
+            let g = 0.9;
+            let layout = mono(mode);
+            let c = controls(time, g, 0.0);
+            let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(TAIL_FLOOR));
+            let run = |x: &[f32]| Rig::at(&layout, &c, khz8()).run(&[x.to_vec()]);
+            let mut h = vec![0.0f32; 2 * tail + 1];
+            h[0] = 1.0;
+            let h = run(&h).remove(0);
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("order {order} at {time} s, feedback {g}"),
+                &[&h],
+                tail,
+                TAIL_FLOOR,
+                tail,
+                run,
+            );
+        }
+    }
+}
+
 /// A floor at or above 0 dB is the first echo alone at any feedback, and the layout's ceiling to a
 /// floor is never below the delay's.
 #[test]

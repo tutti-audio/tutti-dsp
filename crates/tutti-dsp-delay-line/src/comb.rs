@@ -3,10 +3,11 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::OnePole;
 use tutti_units::{Bipolar, Latency, Samples, Tail};
 
-use crate::ring_out::echo_train;
+use crate::ring_out::echo_train_to_input;
 use crate::{CombFilter, CombForm};
 
 /// A comb of one form and delay on every channel of a [`Block`], at one coefficient: a
@@ -136,7 +137,7 @@ impl<F: Float> Comb<F> {
     }
 
     /// Returns how long the comb rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the coefficient it is aimed at. The
+    /// [`TAIL_FLOOR`] down, for the coefficient it is aimed at. The
     /// result may be longer than the true ring-out but never shorter. See [`CombFilter::tail`].
     #[must_use]
     pub fn tail(&self) -> Tail {
@@ -147,7 +148,13 @@ impl<F: Float> Comb<F> {
                     .filters
                     .first()
                     .map_or(self.delay.get(), CombFilter::loop_frames);
-                Tail::Finite(echo_train(frames, self.gain.target().into()))
+                Tail::Finite(echo_train_to_input(
+                    frames as f64,
+                    2,
+                    1,
+                    self.gain.target().into(),
+                    TAIL_FLOOR,
+                ))
             }
         }
     }

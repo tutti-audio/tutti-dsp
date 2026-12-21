@@ -1,6 +1,8 @@
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{ring, ring_summed};
-use tutti_units::{Db, Real, Samples};
+use tutti_units::{Db, Real, Samples, Tail};
+
+use crate::LagrangeOrder;
 
 /// Returns how many frames a feedback loop rings before it falls to the tail floor (-60 dB), when
 /// each trip round a loop of `delay` frames keeps `gain` of what it carried.
@@ -10,8 +12,8 @@ use tutti_units::{Db, Real, Samples};
 /// longer than the real ring-out, never shorter. A gain of 0 is the first echo alone, and a gain
 /// of 1 or more never falls: the count saturates to a very large number.
 ///
-/// It is the figure [`CombFilter::tail`](crate::CombFilter::tail) and
-/// [`AllPassFilter::tail`](crate::AllPassFilter::tail) give for a loop of one line, and what a network of loops sums for its own tail.
+/// It is the figure for the first echo of an impulse, which an input of one sign does not stay under:
+/// [`echo_train_to_input`] is the figure for every input.
 ///
 /// # Examples
 ///
@@ -89,15 +91,15 @@ const MAX_TRIPS: usize = 1 << 20;
 /// sum to `gain^n / (1 - gain)` (a full-scale step through a loop of gain 0.9 reads 10). `trips` is
 /// the `n` where that sum is at `floor`, as [`ring_summed`](tutti_dsp_section::ring_summed()) gives it.
 ///
-/// A read of `taps` frames or fewer than 3 (no read, or linear) has weights that do not change
-/// sign, so a pass keeps `gain` of the peak and the sum above holds. A read of more taps has negative
-/// weights and a pass may keep more than `gain` of the peak; the sum is then bounded through the
-/// read's response, which has a magnitude of at most 1 (a cubic Hermite or a delay-centred Lagrange
-/// read): the `n + 1` passes of echo `n` are a response of `(n + 1)(taps - 1) + 1` frames and a total
-/// energy of at most 1, so its absolute sum is at most the square root of its length. The figure holds
-/// for a loop that does not change in time; a loop whose delay moves has no such bound for a signed
-/// read. A gain of 0 or a floor at 0 dB or above is the first echo alone, and a gain of 1 or more
-/// saturates.
+/// A read of fewer than 3 taps (no read, or linear) has weights that do not change sign, so a pass
+/// keeps `gain` of the peak and the sum above holds. A read of more taps has negative weights and a
+/// pass may keep more than `gain` of the peak; the sum is then bounded through the read's response,
+/// which has a magnitude of at most 1 at every frequency (a cubic Hermite read, or a Lagrange read of
+/// any order the line offers): the `n + 1` passes of echo `n` are a response of `(n + 1)(taps - 1) + 1`
+/// frames and a total energy of at most 1, so its absolute sum is at most the square root of its
+/// length. The figure holds for a loop that does not change in time (its feedback may); for one whose
+/// delay moves see [`echo_train_to_input_moving`]. A gain of 0 or a floor at 0 dB or above is the first
+/// echo alone, and a gain of 1 or more saturates.
 ///
 /// # Examples
 ///
@@ -116,33 +118,53 @@ const MAX_TRIPS: usize = 1 << 20;
 /// ```
 #[must_use]
 pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, floor: Db) -> Samples {
-    echo_train_input(trip, spread, taps, false, gain, floor)
+    let trips = echoes_to_input(gain.abs(), taps, floor);
+    // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
+    Samples::new(<f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize)
 }
 
-/// Like [`echo_train_to_input`], for a loop whose delay moves. A swept read has no response to take
-/// the energy of, so a read of four taps (cubic Hermite, or Lagrange of order 3) is bounded by the
-/// most one pass keeps of the peak, the sum of its weights' absolute values: `1 + t (1 - t)` at a
-/// fraction `t`, at most 1.25. Echo `n` is then at most `gain^n 1.25^(n + 1)`, which sums past echo `n` to
-/// `1.25 (1.25 gain)^(n + 1) / (1 - 1.25 gain)`.
+/// Like [`echo_train_to_input`], for a loop whose delay moves, or [`Tail::Unbounded`] where no figure
+/// is proven.
 ///
-/// Where `1.25 gain` is 1 or more, or the read has other negative weights, there is no such bound
-/// and the figure is [`echo_train_to_input`]'s: the figure of a loop that does not move, which is no
-/// proof for a moving delay.
+/// A moving read has no response to take the energy of: a delay that moves squeezes and stretches the
+/// signal, so a pass may keep more energy than it took in. What bounds it is the most one pass keeps
+/// of the peak, the sum of its weights' absolute values at the worst fraction,
+/// [`LagrangeOrder::weight_sum`](crate::LagrangeOrder::weight_sum) for the read of `taps` frames (1
+/// for fewer than 3 taps, where no weight is negative; `sqrt(taps)` past 8, which a response of
+/// magnitude at most 1 allows). Call it `k`. The loop's output is read through one more pass than
+/// the loop makes, so echo `n` (the paths of `n` trips) is at most `gain^n k^(n + 1)` of the peak at
+/// every frame, whatever the delay does (a bound on every input, since each read weighs the frames it
+/// reads by at most `k` in all), and the echoes from the `n`th on sum to at most
+/// `k (k gain)^n / (1 - k gain)`. The figure is the trips `n` where that is at `floor`, each as long
+/// as `trip + spread`: a pass takes at most that many frames, so the frames past `(1 + n)` of them
+/// hold only paths of more than `n` trips, which is one trip fewer than the sum covers.
+///
+/// Where `k gain` is 1 or more the bound does not fall. No other is known for a read that moves at an
+/// unlimited rate (the passes of a worst path may all land at the fraction where the read weighs
+/// most, and a path of cancelling weights is not excluded), so the answer is
+/// [`Tail::Unbounded`]: no length is claimed that is not proven. For a cubic read that is a gain
+/// of 0.8 and over, and for the highest Lagrange orders 0.672 and over. A gain of 0 or a floor at 0 dB
+/// or above is the first echo alone.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_dsp_delay_line::{echo_train_to_input, echo_train_to_input_moving};
-/// use tutti_units::Db;
+/// use tutti_units::{Db, Samples, Tail};
 ///
 /// let floor = Db::new(-60.0);
 /// // A read of non-negative weights is the same moving or not.
 /// assert_eq!(
 ///     echo_train_to_input_moving(100.0, 2, 2, 0.5, floor),
-///     echo_train_to_input(100.0, 2, 2, 0.5, floor)
+///     Tail::Finite(echo_train_to_input(100.0, 2, 2, 0.5, floor))
 /// );
 /// // A cubic read at 0.7 keeps 1.25 * 0.7 = 0.875 of the peak a pass.
-/// assert!(echo_train_to_input_moving(100.0, 3, 4, 0.7, floor).get() > 40 * 103);
+/// let Tail::Finite(moving) = echo_train_to_input_moving(100.0, 3, 4, 0.7, floor) else {
+///     unreachable!()
+/// };
+/// assert!(moving > Samples::new(40 * 103));
+/// // At 0.8 and over a pass may keep all of it: no figure is proven.
+/// assert_eq!(echo_train_to_input_moving(100.0, 3, 4, 0.8, floor), Tail::Unbounded);
 /// ```
 #[must_use]
 pub fn echo_train_to_input_moving(
@@ -151,29 +173,50 @@ pub fn echo_train_to_input_moving(
     taps: usize,
     gain: f64,
     floor: Db,
-) -> Samples {
-    echo_train_input(trip, spread, taps, true, gain, floor)
+) -> Tail {
+    if taps < 3 {
+        // No negative weight: a pass keeps `gain` whatever the delay does.
+        return Tail::Finite(echo_train_to_input(trip, spread, taps, gain, floor));
+    }
+    let level = floor.to_amplitude().get();
+    let gain = gain.abs();
+    let trips = if gain <= 0.0 || level >= 1.0 {
+        0.0
+    } else {
+        let peak = read_weight_sum(taps);
+        let kept = peak * gain;
+        if kept >= 1.0 {
+            return Tail::Unbounded;
+        }
+        // `k (k gain)^(n + 1) / (1 - k gain)` at `floor`.
+        let n = <f64 as Real>::ln(level * (1.0 - kept) / peak) / <f64 as Real>::ln(kept);
+        <f64 as Real>::ceil(n).max(0.0)
+    };
+    Tail::Finite(Samples::new(
+        // `as` saturates.
+        <f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize,
+    ))
 }
 
-fn echo_train_input(
-    trip: f64,
-    spread: usize,
-    taps: usize,
-    moving: bool,
-    gain: f64,
-    floor: Db,
-) -> Samples {
-    let trips = echoes_to_input(gain.abs(), taps, moving, floor);
-    // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
-    Samples::new(<f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize)
+/// The most a pass of a read of `taps` frames keeps of the peak: the sum of its weights' absolute
+/// values at the worst fraction. A read of fewer than 3 taps has no negative weight and keeps 1; the
+/// reads of 3 to 8 taps are the Lagrange orders of [`LagrangeOrder::weight_sum`] (the cubic Hermite
+/// read of 4 taps weighs `1 + t (1 - t)`, the same 5/4 as the order 3 read); a response of magnitude
+/// at most 1 has weights of energy at most 1, so more taps keep at most `sqrt(taps)`.
+fn read_weight_sum(taps: usize) -> f64 {
+    match u8::try_from(taps.saturating_sub(1))
+        .ok()
+        .and_then(LagrangeOrder::new)
+    {
+        Some(order) => order.weight_sum(),
+        None if taps < 3 => 1.0,
+        None => <f64 as Real>::sqrt(taps as f64),
+    }
 }
-
-/// The most a pass of a four-tap read keeps of the peak: `1 + t (1 - t)` at `t = 1/2`.
-const CUBIC_PEAK: f64 = 1.25;
 
 /// The echoes after the first that carry any of the most the loop can output past the figure: the
-/// least `n` where the sum of the echoes past the `n`th is at `floor`.
-fn echoes_to_input(gain: f64, taps: usize, moving: bool, floor: Db) -> f64 {
+/// least `n` where the sum of the echoes past the `n`th is at `floor`, for a read that stays as it is.
+fn echoes_to_input(gain: f64, taps: usize, floor: Db) -> f64 {
     let level = floor.to_amplitude().get();
     if gain <= 0.0 || level >= 1.0 {
         return 0.0;
@@ -185,33 +228,74 @@ fn echoes_to_input(gain: f64, taps: usize, moving: bool, floor: Db) -> f64 {
     if taps < 3 {
         return first as f64;
     }
-    let kept = CUBIC_PEAK * gain;
-    if moving && taps == 4 && kept < 1.0 {
-        // `kappa (kappa gain)^(n + 1) / (1 - kappa gain)` at `floor`.
-        let n = <f64 as Real>::ln(level * (1.0 - kept) / CUBIC_PEAK) / <f64 as Real>::ln(kept);
-        return <f64 as Real>::ceil(n);
+    let sum = |n: usize| echo_sum(gain, taps, n);
+    // The sum is at least the plain one: the count starts there and only goes up, doubling its step
+    // until the sum is at the floor and then halving it. Any count where the sum is at the floor is
+    // a bound, so the search needs no monotone sum to be right, only to be short.
+    let (mut low, mut step) = (first, 1usize);
+    if sum(low) <= level {
+        return low as f64;
     }
-    // The sum of `gain^k sqrt(S_k)` for `k >= n + 1`, `S_k = (k + 1)(taps - 1) + 1`, with `sqrt(S_k)`
-    // taken as `sqrt(S_j)(1 + (k - j)(taps - 1) / (2 S_j))` (the tangent above a square root):
-    // `gain^j sqrt(S_j) (1 / (1 - gain) + c gain / (1 - gain)^2)`, `c = (taps - 1) / (2 S_j)`, at `j = n + 1`.
-    let sum = |n: usize| -> f64 {
-        let j = (n + 1) as f64;
-        let length = (j + 1.0) * (taps - 1) as f64 + 1.0;
-        let c = (taps - 1) as f64 / (2.0 * length);
-        let left = 1.0 - gain;
-        <f64 as Real>::exp(j * <f64 as Real>::ln(gain))
-            * <f64 as Real>::sqrt(length)
-            * (1.0 / left + c * gain / (left * left))
-    };
-    // The sum is at least the plain one: the count starts there and only goes up.
-    let mut n = first;
-    while sum(n) > level {
-        n += 1;
-        if n > first.saturating_add(MAX_TRIPS) {
+    let mut high = low + step;
+    while sum(high) > level {
+        (low, step) = (high, step * 2);
+        high = low + step;
+        if high - first > MAX_TRIPS {
             return usize::MAX as f64;
         }
     }
-    n as f64
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if sum(mid) > level {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    high as f64
+}
+
+/// The most the echoes past the `n`th add up to for a read of `taps` frames at rest, as a fraction of
+/// the peak: the sum of `gain^k sqrt(S_k)` for `k >= n + 1`, `S_k = (k + 1)(taps - 1) + 1` the frames of the
+/// response of `k` trips, with `sqrt(S_k)` taken as `sqrt(S_j)(1 + (k - j)(taps - 1) / (2 S_j))` (the
+/// tangent above a square root): `gain^j sqrt(S_j) (1 / (1 - gain) + c gain / (1 - gain)^2)`, `c = (taps -
+/// 1) / (2 S_j)`, at `j = n + 1`.
+fn echo_sum(gain: f64, taps: usize, n: usize) -> f64 {
+    let j = (n + 1) as f64;
+    let length = (j + 1.0) * (taps - 1) as f64 + 1.0;
+    let c = (taps - 1) as f64 / (2.0 * length);
+    let left = 1.0 - gain;
+    <f64 as Real>::exp(j * <f64 as Real>::ln(gain))
+        * <f64 as Real>::sqrt(length)
+        * (1.0 / left + c * gain / (left * left))
+}
+
+/// The frames a loop of `trip` frames rings until the output past them is at `floor` of the input's
+/// peak for every input, when the echoes past the `n`th add up to `scale gain^n` at most: `ceil((1 +
+/// n)(trip + spread))`, `n` the least count with `scale gain^n` at `floor`.
+///
+/// `scale` is what the echoes past the `n`th sum to in units of `gain^n`: `1 / (1 - gain)` for the
+/// echoes `gain^k` of a feedback comb ([`echo_train_to_input`]), `1 + gain` for those of a Schroeder
+/// all-pass, `(1 - gain^2) gain^(k - 1)`. A gain of 0 or a floor at 0 dB or above with `scale` at most
+/// 1 is the first echo alone, and a gain of 1 or more saturates.
+pub(crate) fn echo_train_scaled(
+    trip: f64,
+    spread: usize,
+    gain: f64,
+    scale: f64,
+    floor: Db,
+) -> Samples {
+    let gain = gain.abs();
+    let level = floor.to_amplitude().get();
+    let trips = if scale <= level || gain <= 0.0 {
+        0.0
+    } else if gain >= 1.0 {
+        usize::MAX as f64
+    } else {
+        <f64 as Real>::ceil(<f64 as Real>::ln(level / scale) / <f64 as Real>::ln(gain))
+    };
+    // `as` saturates.
+    Samples::new(<f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize)
 }
 
 /// Like [`echo_train`], but without rounding the number of trips up to a whole number:

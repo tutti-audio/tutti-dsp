@@ -1,11 +1,12 @@
 use core::num::NonZeroUsize;
 
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{OnePole, OnePoleState};
 use tutti_units::{Bipolar, Feedback, ReadPosition, Real, Samples, Tail};
 
 use crate::InterpolationMode;
 use crate::loop_line::LoopLine;
-use crate::ring_out::echo_train;
+use crate::ring_out::echo_train_to_input;
 
 /// Which way a comb sums its delayed signal in (Julius O. Smith, *Physical Audio Signal
 /// Processing*, "Comb Filters").
@@ -269,23 +270,31 @@ impl<F: Real> CombFilter<F> {
     }
 
     /// Returns how long the comb rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down. The result may be longer than the true
-    /// ring-out but never shorter.
+    /// [`TAIL_FLOOR`] down the peak of its input, whatever the input. The
+    /// result may be longer than the true ring-out but never shorter.
     ///
     /// A feedforward comb rings for its delay. A feedback comb rings for its first echo and the
     /// trips to the floor at the coefficient it is aimed at, each as long as the loop (the delay
     /// plus the group delay of its damping at DC, `ceil(p / (1 - p))` frames for a pole `p`) and
-    /// the two frames a read spreads an echo over. The damping lowers the level of every trip but
-    /// smears it in time, so it lengthens the ring-out where its pole is close to one. A frozen
-    /// feedback comb never stops: [`Tail::Unbounded`].
+    /// the two frames a read spreads an echo over. An input of one sign adds every echo (a full-scale
+    /// step reads `1 / (1 - g)`), so the trips are counted to the floor of the echoes past them,
+    /// `g^n / (1 - g)` at `g^k` each ([`echo_train_to_input`]); the echo `k` is at frame `k D`, so the frames past
+    /// `(1 + n) D` hold only echoes past the `n`th, and the figure is `(1 + n)(D + 2)`. The damping lowers
+    /// the level of every trip but smears it in time, so it lengthens the ring-out where its pole
+    /// is close to one: its group delay is added to a trip, which is pinned by the worst input of peak 1
+    /// at poles to 0.99 and not derived. A frozen feedback comb never stops: [`Tail::Unbounded`].
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay().get())),
             CombForm::Feedback if self.frozen => Tail::Unbounded,
-            CombForm::Feedback => {
-                Tail::Finite(echo_train(self.loop_frames(), self.core.gain.into()))
-            }
+            CombForm::Feedback => Tail::Finite(echo_train_to_input(
+                self.loop_frames() as f64,
+                2,
+                1,
+                self.core.gain.into(),
+                TAIL_FLOOR,
+            )),
         }
     }
 
