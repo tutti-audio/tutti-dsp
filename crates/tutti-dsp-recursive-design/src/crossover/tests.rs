@@ -972,3 +972,34 @@ fn at_rest_comes_in_f32_too() {
     });
     assert!(rest.is_some());
 }
+
+/// The design's tail is the longest of its bands' tails, each read as the band's own cascade gives
+/// it, over the splits, the rates and the floors: the top band alone is what is read.
+#[test]
+fn the_tail_is_the_longest_of_the_bands_tails() {
+    let floors = [Db::new(-60.0), Db::new(-120.0), Db::new(-30.0)];
+    for rate in RATES {
+        for splits in SPLITS {
+            for scale in [0.2, 0.5, 1.0, 1.7] {
+                let nyquist = rate.get() / 2.0;
+                let frequencies: Vec<Hz> = splits
+                    .iter()
+                    .map(|&f| Hz::new((f * scale).min(nyquist * 0.9)))
+                    .collect();
+                let Ok(d) = CrossoverDesign::new(&frequencies, rate) else {
+                    continue;
+                };
+                for floor in floors {
+                    let longest = (0..d.bands)
+                        .filter_map(|band| d.band(band))
+                        .fold(Tail::None, |tail, band| tail.max(band.ring_tail(floor)));
+                    assert_eq!(
+                        d.tail(floor),
+                        longest,
+                        "{frequencies:?} at {rate:?}, {floor:?}"
+                    );
+                }
+            }
+        }
+    }
+}

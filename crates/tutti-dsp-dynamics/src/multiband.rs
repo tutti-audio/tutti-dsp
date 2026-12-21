@@ -345,8 +345,8 @@ impl<F: Float> Multiband<F> {
     /// one is moving. A band's key is the band's signal, so its gain starts to ease only when the
     /// crossover has stopped ringing: the two add. [`TAIL_FLOOR`] is the usual `floor`.
     ///
-    /// The crossover's ring-out runs the filter over its length: it takes up to a second a band,
-    /// as [`Crossover::tail`] says, so call this when the controls change and not for every block.
+    /// The crossover's ring-out is read from the poles of its sections ([`Crossover::tail`]), and
+    /// the compressors' from their ballistics: no filter runs, so a block may ask.
     ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]

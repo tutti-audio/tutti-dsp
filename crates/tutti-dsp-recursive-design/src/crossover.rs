@@ -345,10 +345,12 @@ impl Lti for CrossoverDesign {
     /// The longest tail of a band, read from the band's slowest pole, its section count and the
     /// `floor`: it runs no filter, so it is cheap enough to call on the audio
     /// thread, and it errs long where the poles of a band's sections are close.
+    ///
+    /// Every split's sections are in every band, and a section a band has once the higher band
+    /// has twice, so the top band rings longest and is the only one read.
     fn tail(&self, floor: Db) -> Tail {
-        (0..self.bands)
-            .filter_map(|band| self.band(band))
-            .fold(Tail::None, |tail, band| tail.max(band.ring_tail(floor)))
+        self.band(self.bands - 1)
+            .map_or(Tail::None, |top| top.ring_tail(floor))
     }
 
     /// Band `output`: the highpass of every split before it twice, the lowpass of its own twice and
