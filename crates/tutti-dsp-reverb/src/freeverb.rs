@@ -1,10 +1,9 @@
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{
-    AllPassFilter, AllPassForm, CombFilter, CombForm, echo_train_to, echo_train_to_input,
-};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, CombFilter, CombForm};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{OnePole, Pole};
 use tutti_units::{
@@ -13,7 +12,8 @@ use tutti_units::{
 };
 
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
-use crate::network::share_of;
+use crate::loop_bound::{Trip, loop_sum, loop_tail};
+use crate::network::{all_pass_chain_tail, all_pass_sum, share_of};
 use crate::{Absorption, AllPass, Fdn, Line, Matrix, Network, Stage};
 
 /// The all-pass coefficient.
@@ -141,6 +141,18 @@ pub struct Freeverb<F> {
     /// The gain of the input, one, or zero while frozen, stepped once a chunk.
     gate: Ramp<F>,
     chunks: Chunks,
+    /// The last [`tail`](Self::tail) worked out and what it was worked out from, so asking again costs a
+    /// comparison.
+    memo: Cell<Option<TailMemo>>,
+}
+
+/// A [`Freeverb::tail`] answer with the loop gain, the damping and the floor it was asked at.
+#[derive(Clone, Copy, Debug)]
+struct TailMemo {
+    loop_gain: f64,
+    damping: f64,
+    floor: Db,
+    tail: Tail,
 }
 
 impl<F: Float> Freeverb<F> {
@@ -186,6 +198,7 @@ impl<F: Float> Freeverb<F> {
             frozen: false,
             gate: Ramp::new(F::ONE).steps(steps),
             chunks: Chunks::new(),
+            memo: Cell::new(None),
         };
         reverb.set_combs();
         reverb
@@ -294,9 +307,12 @@ impl<F: Float> Freeverb<F> {
     /// reverb never stops: [`Tail::Unbounded`].
     ///
     /// It is [`tail_at`](Self::tail_at) of the room and the damping it was last given or those it is
-    /// leaving, whichever are larger: the longest comb's echo train and the all-passes' echo trains in
-    /// turn. Each comb trip is the line, the two frames a read spreads an echo over and the damping's
-    /// group delay at DC, rounded up.
+    /// leaving, whichever are larger: the combs' bound and then the all-passes', each to its share of the
+    /// floor over the absolute sums of the others (an input of one sign adds every echo). A comb is bounded
+    /// with its damping one-pole's response on a circle just outside the unit circle (the smear of the
+    /// damping is in it), an all-pass of gain `g` sums to at most `1 + 1 / (1 - g)` and its echoes past
+    /// the `n`th to at most `g^n / (1 - g)`. The figure is remembered until the
+    /// controls or the floor change.
     ///
     /// # Examples
     ///
@@ -359,40 +375,68 @@ impl<F: Float> Freeverb<F> {
     /// largest. Use it to report a worst case before the controls are known.
     #[must_use]
     pub fn tail_ceiling(&self, floor: Db) -> Tail {
-        self.ring(0.28 + 0.7, 0.4, floor)
+        let through = |x: f64| -> f64 { F::from_design(x).into() };
+        self.ring(through(0.28 + 0.7), through(0.4), floor)
     }
 
     /// The tail for a loop gain and a damping, the one [`network`](Self::network) gives: the combs'
-    /// echo train and the all-passes' in turn, each to the share of `floor` that the others leave it
+    /// bound and the all-passes' in turn, each to the share of `floor` that the others leave it
     /// (see [`Network::tail`]). The input gain [`FIXED_GAIN`](Self::FIXED_GAIN) is not credited: the
-    /// network model has none.
+    /// network model has none. The answer is kept with what it was worked out from.
     fn ring(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
-        let group_delay = <f64 as Real>::ceil(damping / (1.0 - damping)) as usize;
-        let longest = self.combs[1]
-            .iter()
-            .map(|c| c.delay().get() + group_delay)
-            .max()
-            .unwrap_or(1);
-        let all_pass = 1.0 + 2.0 * ALLPASS_GAIN;
-        let chain_sum = self.all_passes[1].iter().fold(1.0, |sum, _| sum * all_pass);
-        let combs = self.combs[1].len() as f64;
-        let bank_sum = combs / (1.0 - loop_gain.min(1.0 - f64::EPSILON));
-        let chain_count = self.all_passes[1].len() as f64;
-        let comb = echo_train_to_input(
-            longest as f64,
-            2,
-            2,
+        if let Some(memo) = self.memo.get()
+            && memo.loop_gain == loop_gain
+            && memo.damping == damping
+            && memo.floor == floor
+        {
+            return memo.tail;
+        }
+        let tail = self.figure(loop_gain, damping, floor);
+        self.memo.set(Some(TailMemo {
             loop_gain,
-            share_of(floor, 2.0 * chain_sum * combs),
+            damping,
+            floor,
+            tail,
+        }));
+        tail
+    }
+
+    /// The combs' tail, with the chain's absolute sum over the floor, and the all-passes' tails, with
+    /// the combs' absolute sum over theirs.
+    fn figure(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
+        let absorption = Absorption::new(
+            PerTripDecay::clamped(loop_gain),
+            Pole::new(damping).unwrap_or(Pole::ZERO),
         );
-        let chain = self.all_passes[1].iter().map(|a| {
-            let level = share_of(
-                floor,
-                2.0 * bank_sum * chain_count * (chain_sum / all_pass) * (1.0 + ALLPASS_GAIN),
-            );
-            echo_train_to(a.delay().get() as f64, 2, ALLPASS_GAIN, level)
-        });
-        Tail::Finite(chain.fold(comb, |sum, t| sum + t))
+        let mut trips = [Trip {
+            reach: 0.0,
+            tap: 0.0,
+            read: [1.0; 2],
+            input: 1.0,
+            output: 1.0,
+            channel: 0,
+            absorption,
+        }; COMBS.len()];
+        for (trip, comb) in trips.iter_mut().zip(&self.combs[1]) {
+            trip.reach = comb.delay().get() as f64;
+            trip.tap = trip.reach;
+        }
+        let chain = || {
+            self.all_passes[1]
+                .iter()
+                .map(|a| (a.delay().get(), ALLPASS_GAIN))
+        };
+        let chain_sum: f64 = chain().map(|(_, g)| all_pass_sum(g)).product();
+        let Some(bank_sum) = loop_sum(false, 1.0, &trips) else {
+            return Tail::Unbounded;
+        };
+        let Some(combs) = loop_tail(false, 1.0, &trips, share_of(floor, 2.0 * chain_sum)) else {
+            return Tail::Unbounded;
+        };
+        Tail::Finite(Samples::new(combs)).then(all_pass_chain_tail(
+            chain(),
+            share_of(floor, 2.0 * bank_sum),
+        ))
     }
 
     /// The reverb as a [`Network`], at the controls it was last given (not the frozen loop, whose gain

@@ -116,6 +116,7 @@ mod decorrelator;
 mod early_reflections;
 mod fdn_reverb;
 mod freeverb;
+mod loop_bound;
 mod matrix;
 mod max_decay;
 mod nested_all_pass;

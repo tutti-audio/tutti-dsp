@@ -5,16 +5,16 @@ use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{DelayLine, InterpolationMode, loop_gain};
+use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    Db, Hz, Latency, Mix, ReadPosition, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
+    Db, Gain, Hz, Latency, Mix, ReadPosition, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
 
-use crate::absorption::{MAX_STEP, check_decay, clamp_decay, clamp_or, decay_rate, decay_time};
+use crate::absorption::{MAX_STEP, check_decay, clamp_decay, clamp_or, decay_rate};
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
-use crate::network::feedback_tail;
+use crate::loop_bound::{Trip, loop_tail, moving_read};
 use crate::{
     Absorption, AbsorptionError, Fdn, Line, Matrix, MatrixError, MaxDecay, Network, Stage,
 };
@@ -445,10 +445,11 @@ pub struct FdnReverb<F> {
 struct TailMemo {
     rates: [f64; 3],
     depth: f64,
+    sweep: f64,
     mixing: bool,
     floor: Db,
-    /// The trip's line lengths, the first `lines` of them.
-    lengths: [usize; MAX_LINES],
+    /// The lengths of the lines now and where they are going, the first `lines` of each.
+    lengths: [[usize; MAX_LINES]; 2],
     tail: Tail,
 }
 
@@ -798,22 +799,26 @@ impl<F: Float> FdnReverb<F> {
     }
 
     /// The frames the reverb rings at the controls of the low band `rates`, with lines of `length(i)`
-    /// frames, modulated by up to `depth` and mixed (`mixing`) or not; it may be longer than the true ring-out, never shorter.
+    /// frames, modulated by up to `depth` and mixed (`mixing`) or not; it may be longer than the true
+    /// ring-out, never shorter.
     ///
-    /// The band that falls slowest is the low one (the loop's gain at no frequency passes its DC gain), so
-    /// the mid and high decays are no part of it. A trip of line `i` is its length, the
-    /// modulation's excursion, the loop delay and the longest group delay its shelves can have
-    /// for this low band (their largest steps: `min(2, 60 L / fs - dl)` decades each, where `dl` is
-    /// the decades the low band loses a trip and `60 L / fs` those of 50 ms): that does not change
-    /// as the mid or the high decays do, and it does not fall as the low decay lengthens.
-    /// A mixing loop rings its slowest line's trips to the floor and an unmixed one is a set of
-    /// combs, each one's echoes `x = ln floor / ln g` trips of `trip + 2` frames. All the bands
-    /// `None` is the loop that never decays.
+    /// The bound is the one of [`Fdn::tail`](crate::Fdn::tail) for this reverb's own lines: every
+    /// line `1 / sqrt(N)` in and `sqrt(width / N)` out of its channel, the matrix
+    /// orthogonal, and each line's filter the longest-delayed design its band can have, so that the
+    /// figure does not fall as the mid or the high decay does: the shelves' steps are the largest
+    /// ones (`min(2, 60 L / fs - dl)` decades each, where `dl` is the decades the low band loses a
+    /// trip and `60 L / fs` those of 50 ms), whose response on the circle of radius `1 / s` is the
+    /// largest (it rises with a shelf's step: the section's response over its DC gain rises with its
+    /// gain ratio at a fixed `s` and pole inside the circle). The low band is the one that falls
+    /// slowest (the loop's gain at no frequency passes its DC gain). A trip of line `i` is its
+    /// length, the modulation's excursion with the read a frame beyond it and the loop delay.
+    /// All the bands `None` is the loop that never decays.
     fn figure(
         &self,
         rates: [f64; 3],
         length: impl Fn(usize) -> usize,
         depth: f64,
+        sweep: f64,
         mixing: bool,
         floor: Db,
     ) -> Tail {
@@ -824,27 +829,55 @@ impl<F: Float> FdnReverb<F> {
         }
         let excursion =
             <f64 as Real>::ceil(depth * MAX_MODULATION * self.rate.get() / 44_100.0) as usize;
-        let lines = (0..self.lines.len()).map(|i| {
-            let l = length(i) as f64;
-            let per_trip = l / self.rate.get();
+        // The fastest a read moves against the frame: the modulation's sine.
+        let slope = excursion as f64 * TAU * sweep / self.rate.get();
+        let read = if slope > 0.0 {
+            let Some(read) = moving_read(slope) else {
+                return Tail::Unbounded;
+            };
+            read
+        } else {
+            [1.0; 2]
+        };
+        let extra = if excursion > 0 { excursion + 1 } else { 0 };
+        let n = self.lines.len();
+        let width = self.width.count();
+        let mut trips = [Trip {
+            reach: 0.0,
+            tap: 0.0,
+            read: [1.0; 2],
+            input: 0.0,
+            output: 0.0,
+            channel: 0,
+            absorption: Absorption::LOSSLESS,
+        }; MAX_LINES];
+        for (i, trip) in trips.iter_mut().enumerate().take(n) {
+            let length = length(i);
+            let per_trip = length as f64 / self.rate.get();
             // `rates` are decades a second, `3 / T60`: a zero rate is a T60 of infinity.
             let low = rates[0] * per_trip;
-            // The steps that the shelves can have and the longest group delay of such shelves.
             let step = MAX_STEP
                 .min(3.0 / MaxDecay::MIN.get() * per_trip - low)
                 .max(0.0);
-            let delay = Absorption::from_band_decades(
+            let Some(absorption) = Absorption::from_band_decades(
                 [low, low + step, low + 2.0 * step],
                 self.crossover,
                 self.rate,
-            )
-            .map_or(0.0, |a| a.peak_group_delay().get());
-            let trip =
-                length(i) + excursion + self.loop_delay.get() + <f64 as Real>::ceil(delay) as usize;
-            let gain = loop_gain(Seconds::new(per_trip), decay_time(rates[0]));
-            (trip, gain.get())
-        });
-        feedback_tail(mixing, true, lines, floor)
+            ) else {
+                return Tail::Unbounded;
+            };
+            *trip = Trip {
+                reach: (length + extra) as f64 + self.loop_delay.get() as f64,
+                tap: (length + extra) as f64,
+                read,
+                input: 1.0 / <f64 as Real>::sqrt(n as f64),
+                output: <f64 as Real>::sqrt(width as f64 / n as f64),
+                channel: i % width,
+                absorption,
+            };
+        }
+        loop_tail(mixing, 1.0, &trips[..n], floor)
+            .map_or(Tail::Unbounded, |frames| Tail::Finite(Samples::new(frames)))
     }
 
     /// Whether the matrix mixes at this diffusion.
@@ -879,28 +912,40 @@ impl<F: Float> FdnReverb<F> {
             now.max(target)
         };
         let (diffusion, depth) = (larger(&self.diffusion), larger(&self.depth));
-        let length = |i: usize| {
-            let moving = <f64 as Real>::ceil(self.base[i]) as usize;
-            moving.max(self.length_at(i, self.taken.scale))
-        };
-        let mut lengths = [0; MAX_LINES];
-        for (i, l) in lengths.iter_mut().enumerate().take(self.lines.len()) {
-            *l = length(i);
+        // A line moving toward the size's length: the figure is the longer of those of the lines
+        // where they are and where they go (not a bound for the move itself).
+        let mut lengths = [[0; MAX_LINES]; 2];
+        for i in 0..self.lines.len() {
+            lengths[0][i] = (<f64 as Real>::ceil(self.base[i]) as usize).max(1);
+            lengths[1][i] = self.length_at(i, self.taken.scale);
         }
         let mixing = self.mixes(diffusion);
+        let sweep = self.taken.rate;
         if let Some(memo) = self.memo.get()
             && memo.rates == rates
             && memo.depth == depth
+            && memo.sweep == sweep
             && memo.mixing == mixing
             && memo.floor == floor
             && memo.lengths == lengths
         {
             return memo.tail;
         }
-        let tail = self.figure(rates, |i| lengths[i], depth, mixing, floor);
+        let at = |lengths: &[usize; MAX_LINES]| {
+            self.figure(rates, |i| lengths[i], depth, sweep, mixing, floor)
+        };
+        let tail = if lengths[0] == lengths[1] {
+            at(&lengths[0])
+        } else {
+            match (at(&lengths[0]), at(&lengths[1])) {
+                (Tail::Finite(a), Tail::Finite(b)) => Tail::Finite(a.max(b)),
+                _ => Tail::Unbounded,
+            }
+        };
         self.memo.set(Some(TailMemo {
             rates,
             depth,
+            sweep,
             mixing,
             floor,
             lengths,
@@ -945,6 +990,7 @@ impl<F: Float> FdnReverb<F> {
             rates,
             |i| self.length_at(i, d.scale),
             depth,
+            through(d.rate),
             self.mixes(diffusion),
             floor,
         )
@@ -970,10 +1016,10 @@ impl<F: Float> FdnReverb<F> {
         let rate = 3.0 / self.max_decay.get().get();
         let rates = [rate, 3.0 / MaxDecay::MIN.get(), 3.0 / MaxDecay::MIN.get()];
         let mut longest = Samples::ZERO;
-        // The figure is convex in the lengths' scale and its largest is at an end, but the lengths
-        // are whole frames and the group delay bound rounds up, so it is not exactly so: a grid over
-        // the scale covers it, and a trip of the longest line is added for what lies between two
-        // points of the grid.
+        // The lengths' scale moves the figure both ways (the bound's trips are longer and its
+        // loop falls more per trip), and the lengths are whole frames, so a grid over the scale
+        // covers it, and a trip of the longest line is added for what lies between two points of the
+        // grid.
         for step in 0..=50 {
             let scale = SIZE_OFFSET + f64::from(step) / 50.0;
             for mixing in [false, true] {
@@ -985,10 +1031,16 @@ impl<F: Float> FdnReverb<F> {
                 if !possible {
                     continue;
                 }
-                if let Tail::Finite(t) =
-                    self.figure(rates, |i| self.length_at(i, scale), 1.0, mixing, floor)
-                {
-                    longest = longest.max(t);
+                match self.figure(
+                    rates,
+                    |i| self.length_at(i, scale),
+                    1.0,
+                    MODULATION_RATES.1.get(),
+                    mixing,
+                    floor,
+                ) {
+                    Tail::Finite(t) => longest = longest.max(t),
+                    other => return other,
                 }
             }
         }
@@ -1013,11 +1065,26 @@ impl<F: Float> FdnReverb<F> {
                 let per_trip = self.rates().map(|r| r * l as f64 / self.rate.get());
                 let absorption = Absorption::from_band_decades(per_trip, self.crossover, self.rate)
                     .unwrap_or(Absorption::LOSSLESS);
+                let n = self.lines.len() as f64;
+                let sign = if self.lines.len() > 2 && i + 1 == self.lines.len() {
+                    -1.0
+                } else {
+                    1.0
+                };
+                // The output of the network is the first channel's: the lines `0, w, 2 w ..`.
+                let heard = i % self.width.count() == 0;
                 Line::new(
                     NonZeroUsize::new(l).unwrap_or(NonZeroUsize::MIN),
                     absorption,
                 )
                 .with_excursion(Samples::new(excursion))
+                .with_sweep(Hz::new(self.taken.rate))
+                .with_input(Gain::new(sign / <f64 as Real>::sqrt(n)))
+                .with_output(Gain::new(if heard {
+                    <f64 as Real>::sqrt(self.width.count() as f64 / n)
+                } else {
+                    0.0
+                }))
             })
             .collect();
         let matrix = if self.mixes(self.taken.diffusion) {

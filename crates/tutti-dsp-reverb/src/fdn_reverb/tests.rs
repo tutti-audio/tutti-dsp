@@ -940,12 +940,13 @@ fn no_finite_tail_passes_the_ceiling() {
                     for mid in [0.05, 0.4, 2.0, top].into_iter().filter(|&t| t <= low) {
                         for high in [0.05, 0.4, 2.0, top].into_iter().filter(|&t| t <= mid) {
                             for size in [0.0, 0.037, 0.5, 0.61, 1.0] {
-                                for depth in [0.0, 1.0] {
+                                for (depth, sweep) in [(0.0, 0.5), (1.0, 0.5), (1.0, 5.0)] {
                                     for diffusion in [0.0, 0.4, 1.0] {
                                         let c = FdnControls {
                                             size: Mix::new(size).unwrap(),
                                             depth: Mix::new(depth).unwrap(),
                                             diffusion: Mix::new(diffusion).unwrap(),
+                                            rate: Hz::new(sweep),
                                             ..bands(low, mid, high)
                                         };
                                         let t = frames_of(reverb.tail_at(&c, TAIL_FLOOR));
@@ -1530,4 +1531,103 @@ fn a_tail_asked_again_works_the_figure_out_once() {
     let delayed = reverb.tail(TAIL_FLOOR);
     assert_eq!(delayed, fresh_tail(&reverb, TAIL_FLOOR));
     assert_ne!(delayed, arrived);
+}
+
+/// With the lines' reads moving (depth 1 at 5 Hz and at a slow rate) the tail covers noise and a step at
+/// -60 and -120 dB, for each mixing matrix and for the diffusion that mixes and the one that does not,
+/// and it is longer than the tail at rest: a trip of a moving line is longer by its excursion, and
+/// its read weighs more than one at a frame (the proof's factor `sqrt(1 + 2 slope)` a trip).
+#[test]
+fn the_tail_covers_the_ring_out_with_the_reads_moving() {
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        for matrix in [Matrix::Householder, Matrix::Hadamard, Matrix::Identity] {
+            for sweep in [0.5, 5.0] {
+                let l = FdnLayout::tuned(RATE, 4).with_matrix(matrix.clone());
+                let c = FdnControls {
+                    depth: Mix::new(1.0).unwrap(),
+                    rate: Hz::new(sweep),
+                    ..controls(0.3, 0.1)
+                };
+                let mut reverb = build::<f32>(&l, &c);
+                let Tail::Finite(tail) = reverb.tail(floor) else {
+                    panic!("finite")
+                };
+                let rest = build::<f32>(&l, &controls(0.3, 0.1)).tail(floor);
+                assert!(rest.samples() < Some(tail), "{matrix:?} {sweep}");
+                let longest = l.lengths.iter().map(|m| m.get()).max().unwrap();
+                for (name, input) in tail_stimuli(4 * longest) {
+                    reverb.reset();
+                    let mut x = input.clone();
+                    x.resize(input.len() + tail.get() + 2 * longest, 0.0);
+                    let out = run(&mut reverb, &x, 480);
+                    assert_tail_covers(
+                        &format!("{matrix:?} {sweep} Hz {floor:?}, {name}"),
+                        &input,
+                        tail.get(),
+                        floor,
+                        &[&out[0], &out[1]],
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A loop whose modulation costs more per trip than the decay takes away has no proven tail: a decay
+/// of 20 s through short lines whose reads moving at 5 Hz with a depth of 1 is `Unbounded`, and the same decay at rest,
+/// or at a depth of 0, is a finite tail.
+#[test]
+fn a_decay_the_modulation_out_runs_has_no_proven_tail() {
+    let l = layout(&[131, 151, 173, 197], Matrix::Hadamard, 2);
+    let long = bands(20.0, 20.0, 20.0);
+    let moving = FdnControls {
+        depth: Mix::new(1.0).unwrap(),
+        rate: Hz::new(5.0),
+        ..long
+    };
+    assert_eq!(build::<f32>(&l, &moving).tail(TAIL_FLOOR), Tail::Unbounded);
+    assert!(matches!(
+        build::<f32>(&l, &long).tail(TAIL_FLOOR),
+        Tail::Finite(_)
+    ));
+    assert_eq!(
+        build::<f32>(&l, &long).tail_at(&moving, TAIL_FLOOR),
+        Tail::Unbounded
+    );
+}
+
+/// The tail covers the worst input of each channel (the signs of the impulse response reversed) at -60
+/// and -120 dB for short lines, with every line on one length (the trips of all lines coincide, which
+/// the matrix adds up the most) and with a mix of lengths, the first cases with one output channel
+/// that is not silent.
+#[test]
+fn the_tail_covers_the_worst_input_of_short_lines() {
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        for (matrix, lengths, channels) in [
+            (Matrix::Hadamard, [131usize; 4], 1),
+            (Matrix::Householder, [131; 4], 1),
+            (Matrix::Hadamard, [101, 131, 151, 173], 2),
+            (Matrix::Reflection(reflection(4)), [101, 131, 151, 173], 2),
+        ] {
+            let l = layout(&lengths, matrix.clone(), 2);
+            let c = controls(0.12, 0.04);
+            let mut reverb = build::<f64>(&l, &c);
+            let Tail::Finite(tail) = reverb.tail(floor) else {
+                panic!("finite")
+            };
+            let mut strike = |x: &[f64]| {
+                reverb.reset();
+                run(&mut reverb, x, 480)
+            };
+            let h = strike(&tutti_dsp_fixtures::impulse::<f64>(2 * tail.get() + 1));
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("{matrix:?} {lengths:?} {floor:?}"),
+                &[&h[0][..], &h[1][..]][..channels],
+                tail.get(),
+                floor,
+                tail.get(),
+                strike,
+            );
+        }
+    }
 }
