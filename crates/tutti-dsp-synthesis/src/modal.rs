@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_section::{Filter, Parallel, SecondOrder, Section};
+use tutti_dsp_section::{Filter, Parallel, SecondOrder};
 use tutti_units::{
     Db, Gain, Hz, Latency, OutOfRange, Real, SampleRate, Samples, Seconds, Tail, Unit,
 };
@@ -343,7 +343,7 @@ impl<F: Float> ModalBank<F> {
         } else {
             TAIL_FLOOR
         };
-        self.filter.target().tail(floor)
+        self.filter.tail(floor)
     }
 
     /// Runs the block's input through the modes into its output, channel by channel; the output

@@ -1,5 +1,6 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use core::cell::Cell;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
 use tutti_units::{Db, Latency, Samples, Tail};
@@ -66,6 +67,8 @@ pub struct Filter<S: Section> {
     width: ChannelCount,
     coefficients: Ramp<S>,
     states: Box<[S::State]>,
+    /// The floor and the answer of the last [`tail`](Self::tail), for the target it is still aimed at.
+    tail: Cell<Option<(Db, Tail)>>,
 }
 
 impl<S: Section> Filter<S> {
@@ -82,6 +85,7 @@ impl<S: Section> Filter<S> {
             width,
             coefficients: Ramp::new(initial).steps(steps),
             states: vec![S::State::default(); width.count()].into_boxed_slice(),
+            tail: Cell::new(None),
         }
     }
 
@@ -114,6 +118,9 @@ impl<S: Section> Filter<S> {
     /// assert_eq!(filter.target(), high);
     /// ```
     pub fn retarget(&mut self, to: S) {
+        if to != self.coefficients.target() {
+            self.tail.set(None);
+        }
         self.coefficients.retarget(to);
     }
 
@@ -146,7 +153,9 @@ impl<S: Section> Filter<S> {
     /// of [`target`](Self::target). A deeper `floor` (`Db::new(-120.0)`) rings longer.
     ///
     /// To learn the tail a design would have, without retargeting, ask the design:
-    /// `design.tail(floor)`. Allocates nothing.
+    /// `design.tail(floor)`. Allocates nothing. A section's tail costs about a hundred nanoseconds
+    /// and a [`Series`](crate::Series) of them that many each, so the filter keeps the last answer
+    /// until the target or the floor changes: asking once a block is a comparison.
     ///
     /// # Examples
     ///
@@ -168,7 +177,14 @@ impl<S: Section> Filter<S> {
     /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        self.target().tail(floor)
+        match self.tail.get() {
+            Some((asked, tail)) if asked == floor => tail,
+            _ => {
+                let tail = self.target().tail(floor);
+                self.tail.set(Some((floor, tail)));
+                tail
+            }
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::lerp;
-use tutti_dsp_section::{Filter, Parallel, SecondOrder, Section};
+use tutti_dsp_section::{Filter, Parallel, SecondOrder};
 use tutti_units::{Db, Hz, Latency, Mix, Q, Real, SampleRate, Samples, Seconds, Tail};
 
 /// The formants of a [`Formants`] set and the sections of a [`FormantFilter`]: five.
@@ -487,7 +487,7 @@ impl<F: Float> FormantFilter<F> {
     /// the narrowest formant.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        self.filter.target().tail(tutti_dsp_lti::TAIL_FLOOR)
+        self.filter.tail(tutti_dsp_lti::TAIL_FLOOR)
     }
 
     /// Runs the block's input through the formants into its output, channel by channel; the output

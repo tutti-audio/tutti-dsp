@@ -545,3 +545,72 @@ fn in_place_refuses_a_buffer_of_another_width_and_leaves_it() {
     );
     assert_eq!(bits(&got), bits(&x));
 }
+
+thread_local! {
+    /// The tails the counting section has worked out on this thread.
+    static TAILS_WORKED_OUT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// A first-order section that counts how often its tail is worked out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Counting(FirstOrder<f64>);
+
+impl Lerp for Counting {
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        Self(self.0.lerp(&to.0, k, n))
+    }
+
+    fn distance(&self, to: &Self) -> f64 {
+        self.0.distance(&to.0)
+    }
+}
+
+impl Section for Counting {
+    type Sample = f64;
+    type State = <FirstOrder<f64> as Section>::State;
+    const IDENTITY: Self = Self(FirstOrder::<f64>::IDENTITY);
+
+    fn tick(&self, state: &mut Self::State, x: f64) -> f64 {
+        self.0.tick(state, x)
+    }
+
+    fn is_finite(state: &Self::State) -> bool {
+        FirstOrder::<f64>::is_finite(state)
+    }
+
+    fn tail(&self, floor: Db) -> Tail {
+        TAILS_WORKED_OUT.with(|n| n.set(n.get() + 1));
+        self.0.tail(floor)
+    }
+}
+
+/// A filter asked for its tail again at the same floor and target works it out once; a new floor
+/// or a new target works it out again, and each answer is the design's own.
+#[test]
+fn the_tail_of_a_target_is_worked_out_once() {
+    let worked = || TAILS_WORKED_OUT.with(core::cell::Cell::get);
+    let mut filter = Filter::new(ChannelCount::MONO, Counting(lowpass(200.0)), RAMP);
+    let first = filter.tail(TAIL_FLOOR);
+    for _ in 0..100 {
+        assert_eq!(filter.tail(TAIL_FLOOR), first);
+    }
+    assert_eq!(worked(), 1);
+    assert_eq!(first, lowpass(200.0).tail(TAIL_FLOOR));
+
+    let deeper = filter.tail(Db::new(-120.0));
+    assert_eq!(deeper, lowpass(200.0).tail(Db::new(-120.0)));
+    assert_eq!(worked(), 2);
+
+    // The target the filter is moving to is what is asked, and the ramp's progress changes nothing.
+    filter.retarget(Counting(lowpass(50.0)));
+    let slower = filter.tail(TAIL_FLOOR);
+    assert_eq!(slower, lowpass(50.0).tail(TAIL_FLOOR));
+    assert_ne!(slower, first);
+    assert_eq!(worked(), 3);
+    run_blocks(&mut filter, ChannelCount::MONO, &[1.0; 8], &[8]);
+    assert_eq!(filter.tail(TAIL_FLOOR), slower);
+    // The same target again leaves the answer.
+    filter.retarget(Counting(lowpass(50.0)));
+    assert_eq!(filter.tail(TAIL_FLOOR), slower);
+    assert_eq!(worked(), 3);
+}
