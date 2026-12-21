@@ -124,11 +124,39 @@ fn the_tail_covers_the_ring_out() {
         let y = run(&mut canceller::<f32>(d, g), &x, frames);
         assert_tail_covers(
             "a shadow canceller",
-            1,
+            &[1.0],
             tail.get(),
             Db::new(-60.0),
             &[&y[..frames], &y[frames..]],
         );
+        // The worst input of each output: both inputs signed as the response of that output to
+        // them, reversed, so the output at the first frame past the tail holds the whole mass.
+        let n = 2 * tail.get() + 1;
+        let responses: Vec<Vec<f32>> = (0..2)
+            .map(|ear| {
+                let mut x = vec![0.0f32; 2 * n];
+                x[ear * n] = 1.0;
+                run(&mut canceller::<f32>(d, g), &x, n)
+            })
+            .collect();
+        for output in 0..2 {
+            let length = tail.get();
+            let mut x = vec![0.0f32; 2 * (2 * length + tail.get())];
+            let total = x.len() / 2;
+            for input in 0..2 {
+                let h = &responses[input][output * n..(output + 1) * n];
+                let worst = tutti_dsp_fixtures::ring_longest_input(h, tail.get(), length);
+                x[input * total..input * total + length].copy_from_slice(&worst);
+            }
+            let y = run(&mut canceller::<f32>(d, g), &x, total);
+            assert_tail_covers(
+                "a shadow canceller, the worst input",
+                &x[..length],
+                tail.get(),
+                Db::new(-60.0),
+                &[&y[..total], &y[total..]],
+            );
+        }
     }
 }
 

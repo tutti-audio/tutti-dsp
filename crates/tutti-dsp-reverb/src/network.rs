@@ -2,8 +2,8 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::ChannelIndex;
-use tutti_dsp_delay_line::echo_train_to;
-use tutti_dsp_section::ring;
+use tutti_dsp_delay_line::{echo_train_to, echo_train_to_input};
+use tutti_dsp_section::ring_summed;
 use tutti_units::{
     AllPassCoefficient, Db, Gain, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
@@ -170,11 +170,16 @@ impl Fdn {
     }
 }
 
+/// The floor `floor` takes of `parts` things that add: `floor` over `parts`.
+pub(crate) fn share_of(floor: Db, parts: f64) -> Db {
+    Db::new(floor.get() - 20.0 * <f64 as Real>::log10(parts.max(1.0)))
+}
+
 /// The frames `trip + 2` long echoes of a loop take to fall to `floor` when each trip's gain follows
 /// its length, so that the count of trips `x = ln floor / ln g` is not rounded up: `(1 + x)(trip + 2)`,
 /// up to a whole frame. The count saturates for a gain of one.
 pub(crate) fn echo_train_smooth_to(trip: f64, gain: f64, floor: Db) -> Samples {
-    let x = ring(gain.abs(), floor).get();
+    let x = ring_summed(gain.abs(), floor).get();
     // `as` saturates.
     Samples::new(<f64 as Real>::ceil((1.0 + x) * (trip + 2.0)) as usize)
 }
@@ -199,12 +204,15 @@ pub(crate) fn feedback_tail(
     floor: Db,
 ) -> Tail {
     if !mixing {
+        // The lines are combs side by side and an input of one sign adds all their echoes, so each
+        // comb's share of the floor is the floor over their count.
+        let share = share_of(floor, lines.clone().count() as f64);
         return lines
             .map(|(trip, gain)| {
                 if smooth {
-                    echo_train_smooth_to(trip as f64, gain, floor)
+                    echo_train_smooth_to(trip as f64, gain, share)
                 } else {
-                    echo_train_to(trip as f64, 2, gain, floor)
+                    echo_train_to_input(trip as f64, 2, 2, gain, share)
                 }
             })
             .max()
@@ -214,7 +222,7 @@ pub(crate) fn feedback_tail(
         return Tail::None;
     };
     let slowest = lines
-        .map(|(trip, gain)| ring(gain, floor).get() * trip as f64)
+        .map(|(trip, gain)| ring_summed(gain, floor).get() * trip as f64)
         .fold(0.0, f64::max);
     // `as` saturates, so a line that keeps all but the last bit gives the longest count.
     Tail::Finite(Samples::new(
@@ -237,6 +245,25 @@ pub enum Stage {
 }
 
 impl Stage {
+    /// The most the stage's response adds up to in absolute value: the taps' gains, an all-pass's
+    /// `1 + 2 g` for each, and a feedback stage's lines each through their echoes' sum
+    /// `1 / (1 - g)`. A bound of a stage that sums every echo of an input of one sign.
+    fn absolute_sum(&self) -> f64 {
+        match self {
+            Self::Taps(taps) => taps.iter().map(|t| t.gain.get().abs()).sum(),
+            Self::AllPass(chain) => chain
+                .iter()
+                .map(|a| 1.0 + 2.0 * a.gain.get().abs())
+                .product(),
+            Self::Fdn(fdn) => fdn
+                .lines
+                .iter()
+                .map(|l| 1.0 / (1.0 - l.absorption.gain().get().min(1.0 - f64::EPSILON)))
+                .sum(),
+        }
+    }
+
+    /// The frames the stage rings until what an input of peak 1 can still add is `floor` down.
     fn tail(&self, floor: Db) -> Tail {
         match self {
             Self::Taps(taps) => taps
@@ -245,10 +272,25 @@ impl Stage {
                 .max()
                 // A fractional read spreads the last echo over one more frame.
                 .map_or(Tail::None, |last| Tail::Finite(last + Samples::new(1))),
-            Self::AllPass(chain) => chain
-                .iter()
-                .map(|a| echo_train_to(a.delay.get() as f64, 2, a.gain.get(), floor))
-                .fold(Tail::None, |tail, t| tail.then(Tail::Finite(t))),
+            Self::AllPass(chain) => {
+                // The all-passes run in series: each takes its share of the floor, divided by the
+                // absolute sums of the others, and an all-pass's echoes past the `n`th sum to
+                // `(1 + g) g^n`.
+                let sums: Vec<f64> = chain
+                    .iter()
+                    .map(|a| 1.0 + 2.0 * a.gain.get().abs())
+                    .collect();
+                let all: f64 = sums.iter().product();
+                chain
+                    .iter()
+                    .zip(&sums)
+                    .map(|(a, sum)| {
+                        let g = a.gain.get().abs();
+                        let level = share_of(floor, chain.len() as f64 * all / sum * (1.0 + g));
+                        echo_train_to(a.delay.get() as f64, 2, g, level)
+                    })
+                    .fold(Tail::None, |tail, t| tail.then(Tail::Finite(t)))
+            }
             Self::Fdn(fdn) => fdn.tail(floor),
         }
     }
@@ -320,9 +362,18 @@ impl Network {
     /// loop.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        // A response `h_1 * h_2` past `T_1 + T_2` frames has an absolute sum of at most `|h_2|_1` times
+        // that of `h_1` past `T_1` plus `|h_1|_1` times that of `h_2` past `T_2`: each stage takes
+        // its share of the floor, divided by the absolute sums of the others.
+        let sums: Vec<f64> = self.stages.iter().map(Stage::absolute_sum).collect();
+        let all: f64 = sums.iter().product();
         self.stages
             .iter()
-            .fold(Tail::None, |tail, s| tail.then(s.tail(floor)))
+            .zip(&sums)
+            .fold(Tail::None, |tail, (s, sum)| {
+                let others = if *sum > 0.0 { all / sum } else { 1.0 };
+                tail.then(s.tail(share_of(floor, self.stages.len() as f64 * others)))
+            })
     }
 
     fn fdns(&self) -> impl Iterator<Item = &Fdn> {

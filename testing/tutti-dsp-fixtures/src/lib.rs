@@ -256,43 +256,157 @@ pub fn tail_stimuli(burst: usize) -> [(&'static str, Vec<f32>); 3] {
     ]
 }
 
-/// Asserts that every frame of `channels` after `tail` frames past the last of `input_frames` of
-/// input is at most `floor` of the render's own peak.
-///
-/// The reference is the render's peak, not the input's: the floor is "below what it carried", and what
-/// a loop carries is its own response (a loop builds a step up far past it). A tail of `T` after a
+/// The input of `length` frames, of peak 1, whose output rings longest past a `tail`: the signs of
+/// the impulse response `h` reversed, so frame `length + tail` of a linear runner's output (the
+/// first frame [`assert_tail_covers`] checks) is the sum of `|h[k]|` for `k` in
+/// `tail + 1 ..= tail + length`, the whole absolute mass of the response past the tail that `length`
+/// frames reach. `h` is read as zero past its end and the input is 0 where `h` is.
+#[must_use]
+pub fn ring_longest_input<F: Real>(h: &[F], tail: usize, length: usize) -> Vec<F> {
+    (0..length)
+        .map(|j| {
+            let at = h.get(tail + length - j).copied().unwrap_or(F::ZERO);
+            if at > F::ZERO {
+                F::ONE
+            } else if at < F::ZERO {
+                -F::ONE
+            } else {
+                F::ZERO
+            }
+        })
+        .collect()
+}
+
+/// Asserts that every frame of `channels` after `tail` frames past the end of `input` is at most
+/// `floor` of the input's peak: the reference a stated tail is read against (a ring-out is "below
+/// what went in"). A render's own peak is no reference: a loop builds a step up far past the input,
+/// and a floor measured from that peak would hide a tail that falls short. A tail of `T` after the
 /// last input frame at index `n - 1` keeps frames `n ..= n - 1 + T`; the check starts at frame
 /// `n + T`, the first frame past the tail, so the frame `n - 1 + T` (an exact FIR's last tap) may be
 /// nonzero.
 ///
 /// # Panics
 ///
-/// When the render is silent (it would prove nothing), or a frame past the tail is above the floor or
+/// When `input` is silent (it would prove nothing), or a frame past the tail is above the floor or
 /// not a number.
 #[track_caller]
-pub fn assert_tail_covers(
+pub fn assert_tail_covers<F: Real>(
     what: &str,
-    input_frames: usize,
+    input: &[F],
     tail: usize,
     floor: Db,
-    channels: &[&[f32]],
+    channels: &[&[F]],
 ) {
-    let top = channels
+    let peak = input
         .iter()
-        .flat_map(|c| c.iter())
-        .fold(0.0f64, |p, &y| p.max(f64::from(y).abs()));
-    assert!(top > 0.0, "{what}: the render is silent");
-    let floor = floor.to_amplitude().get() * top;
-    let from = input_frames + tail;
-    let above = |y: &f32| y.is_nan() || f64::from(y.abs()) > floor;
+        .fold(0.0f64, |p, &x| p.max(Into::<f64>::into(x).abs()));
+    assert!(peak > 0.0, "{what}: the input is silent");
+    let floor = floor.to_amplitude().get() * peak;
+    let from = input.len() + tail;
+    let above = |&y: &F| {
+        let y: f64 = y.into();
+        y.is_nan() || y.abs() > floor
+    };
     let last = channels
         .iter()
         .filter_map(|c| c.iter().rposition(above))
         .max();
     assert!(
         last.is_none_or(|l| l < from),
-        "{what}: frame {last:?} is above {floor:e} past the tail ({tail} frames after {input_frames} of input)"
+        "{what}: frame {last:?} is above {floor:e} of the input's peak past the tail ({tail} frames after {} of input)",
+        input.len()
     );
+}
+
+/// Asserts that a linear runner's tail covers the worst input a peak of 1 allows: for each impulse
+/// response in `responses` (one a channel of its output), [`ring_longest_input`] of `length` frames,
+/// followed by `tail + length` frames of silence, is passed to `run`, which resets the runner, renders
+/// the input and returns the output's channels; every channel must then be under `floor` of the input's
+/// peak from the first frame past the tail ([`assert_tail_covers`]). The responses must reach
+/// `tail + length` frames, and `length` frames must cover the response's mass past the tail.
+///
+/// # Panics
+///
+/// As [`assert_tail_covers`].
+#[track_caller]
+pub fn assert_tail_covers_worst_input<F: Real>(
+    what: &str,
+    responses: &[&[F]],
+    tail: usize,
+    floor: Db,
+    length: usize,
+    mut run: impl FnMut(&[F]) -> Vec<Vec<F>>,
+) {
+    for (c, h) in responses.iter().enumerate() {
+        let worst = ring_longest_input(h, tail, length);
+        let mut padded = worst.clone();
+        padded.resize(2 * length + tail, F::ZERO);
+        let out = run(&padded);
+        let channels: Vec<&[F]> = out.iter().map(Vec::as_slice).collect();
+        assert_tail_covers(
+            &format!("{what}, the worst input of channel {c}"),
+            &worst,
+            tail,
+            floor,
+            &channels,
+        );
+    }
+}
+
+/// Like [`assert_tail_covers_worst_input`] for a runner that is linear and changes in time (a
+/// swept delay, a phaser): its response to a frame depends on where the frame is, so the response of
+/// each output frame `length + tail` to each input frame is probed by an impulse at it, and the input
+/// is signed as those responses. `run` renders an input from the runner's start (it builds or resets
+/// the runner) and returns the output's channels; it is called `length + channels` times, on inputs of
+/// `length + tail + 1` frames and then `2 length + tail` frames.
+///
+/// # Panics
+///
+/// As [`assert_tail_covers`].
+#[track_caller]
+pub fn assert_tail_covers_probed_worst_input<F: Real>(
+    what: &str,
+    tail: usize,
+    floor: Db,
+    length: usize,
+    mut run: impl FnMut(&[F]) -> Vec<Vec<F>>,
+) {
+    let from = length + tail;
+    let mut rows: Vec<Vec<F>> = Vec::new();
+    for m in 0..length {
+        let mut x = vec![F::ZERO; from + 1];
+        x[m] = F::ONE;
+        let y = run(&x);
+        rows.resize(y.len(), Vec::new());
+        for (row, channel) in rows.iter_mut().zip(&y) {
+            row.push(channel[from]);
+        }
+    }
+    for (c, row) in rows.iter().enumerate() {
+        let worst: Vec<F> = row
+            .iter()
+            .map(|&h| {
+                if h > F::ZERO {
+                    F::ONE
+                } else if h < F::ZERO {
+                    -F::ONE
+                } else {
+                    F::ZERO
+                }
+            })
+            .collect();
+        let mut padded = worst.clone();
+        padded.resize(2 * length + tail, F::ZERO);
+        let out = run(&padded);
+        let channels: Vec<&[F]> = out.iter().map(Vec::as_slice).collect();
+        assert_tail_covers(
+            &format!("{what}, the worst input of channel {c}"),
+            &worst,
+            tail,
+            floor,
+            &channels,
+        );
+    }
 }
 
 /// The decay curve of an impulse response `h`, in decibels, by Schroeder's backward integration
@@ -418,5 +532,60 @@ mod tests {
         for (b, m) in band_means(&psd, 8).iter().enumerate() {
             assert!((m - 1.0 / 3.0).abs() < 0.01, "band {b}: {m}");
         }
+    }
+
+    /// The floor is read from the input's peak: a frame under the floor of the render's peak but
+    /// over the floor of the input's is a failure.
+    #[test]
+    #[should_panic(expected = "above")]
+    fn the_cover_reads_the_floor_from_the_inputs_peak() {
+        let mut y = vec![0.0f32; 20];
+        y[0] = 100.0;
+        y[10] = 0.5;
+        assert_tail_covers("a loud render", &[1.0], 5, Db::new(-20.0), &[&y]);
+    }
+
+    /// The same frame is covered when the tail reaches it, and a frame at the last frame the tail
+    /// keeps is allowed.
+    #[test]
+    fn the_cover_allows_the_last_frame_the_tail_keeps() {
+        let mut y = vec![0.0f32; 20];
+        y[5] = 1.0;
+        assert_tail_covers("a tail of 5", &[1.0], 5, Db::new(-20.0), &[&y]);
+    }
+
+    /// The first frame past the tail is the sum of the response's magnitudes past it.
+    #[test]
+    fn the_longest_ringing_input_collects_the_response_past_the_tail() {
+        let h = [1.0, -0.5, 0.25, -0.125, 0.0625, 0.03];
+        let (tail, length) = (2, 3);
+        let x = ring_longest_input(&h, tail, length);
+        assert!(x.iter().all(|v| v.abs() <= 1.0));
+        let mut padded = x.clone();
+        padded.resize(length + tail + 1, 0.0);
+        let y_full = convolve(&padded, &h);
+        let want: f64 = h[tail + 1..=tail + length].iter().map(|v| v.abs()).sum();
+        assert!((y_full[length + tail] - want).abs() < 1e-12);
+    }
+
+    /// A runner whose tail is one frame short of its response fails the worst input, and its exact
+    /// tail passes: the sum of the magnitudes past the tail is above the floor of the input's peak.
+    #[test]
+    fn the_worst_input_fails_a_tail_a_frame_short() {
+        let h: Vec<f64> = (0..200)
+            .map(|n| 0.9f64.powi(n) * if n % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let floor = Db::new(-60.0);
+        let exact = (0..200)
+            .find(|&k| h[k + 1..].iter().map(|v| v.abs()).sum::<f64>() <= 1e-3)
+            .unwrap();
+        let run = |x: &[f64]| vec![convolve(x, &h)];
+        assert_tail_covers_worst_input("exact", &[&h], exact, floor, 150, run);
+        let short = std::panic::catch_unwind(|| {
+            assert_tail_covers_worst_input("short", &[&h], exact - 1, floor, 150, |x| {
+                vec![convolve(x, &h)]
+            });
+        });
+        assert!(short.is_err());
     }
 }

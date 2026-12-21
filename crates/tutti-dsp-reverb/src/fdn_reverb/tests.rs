@@ -1,10 +1,11 @@
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse, noise, sine, tail_stimuli};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, dtft, dtft_magnitude, impulse, noise, sine, tail_stimuli,
+};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Seconds;
 
 use super::*;
-use crate::covers::assert_tail_covers_input_peak;
 use crate::matrix::tests::{orthogonal_row, reflection, rotation};
 use crate::{Circulant, Dense};
 
@@ -399,7 +400,8 @@ fn what_cannot_be_asked_or_built_is_refused() {
 
 /// The declared tail covers the ring-out: an impulse, a full-scale noise burst and a full-scale
 /// step (over the longest line) at two decays, with both mixing matrices and the diagonal one; past
-/// it no frame is above the floor of the render's own peak.
+/// it no frame is above the floor of the input's peak, and the same for the input signed as each
+/// channel's response reversed.
 #[test]
 fn the_declared_tail_covers_the_ring_out() {
     for floor in [TAIL_FLOOR, Db::new(-120.0)] {
@@ -428,14 +430,21 @@ fn the_declared_tail_covers_the_ring_out() {
                     x.resize(input.len() + tail.get() + 2 * longest, 0.0);
                     let out = run(&mut reverb, &x, 480);
                     let what = format!("{matrix:?} {c:?}, {name}");
-                    assert_tail_covers_input_peak(
-                        &what,
-                        &input,
-                        tail.get(),
-                        floor,
-                        &[&out[0], &out[1]],
-                    );
+                    assert_tail_covers(&what, &input, tail.get(), floor, &[&out[0], &out[1]]);
                 }
+                let mut strike = |x: &[f32]| {
+                    reverb.reset();
+                    run(&mut reverb, x, 480)
+                };
+                let h = strike(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1));
+                tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                    &format!("{matrix:?} {c:?} {floor:?}"),
+                    &[&h[0], &h[1]],
+                    tail.get(),
+                    floor,
+                    tail.get(),
+                    strike,
+                );
             }
         }
     }

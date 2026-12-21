@@ -112,8 +112,6 @@ extern crate alloc;
 
 mod absorption;
 mod chunk;
-#[cfg(test)]
-mod covers;
 mod decorrelator;
 mod early_reflections;
 mod fdn_reverb;

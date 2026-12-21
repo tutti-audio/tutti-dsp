@@ -440,8 +440,33 @@ fn the_tail_covers_the_ring_out() {
             compensator.process(b).unwrap();
         });
         let planes: Vec<&[f32]> = out.chunks(frames).skip(1).collect();
-        assert_tail_covers("near field", burst, tail.get(), TAIL_FLOOR, &planes);
+        let sent = vec![1.0f32; burst];
+        assert_tail_covers("near field", &sent, tail.get(), TAIL_FLOOR, &planes);
     }
+    // Each channel past the first is its own filter: the worst input of one is run through all.
+    let frames = 2 * tail.get() + 1;
+    let strike = |x: &[f32]| -> Vec<Vec<f32>> {
+        let n = x.len();
+        let mut input = vec![0.0f32; channels.count() * n];
+        for c in 1..channels.count() {
+            input[c * n..(c + 1) * n].copy_from_slice(x);
+        }
+        let mut compensator = make();
+        let out = render(channels, channels, &input, 1_000, |_, b| {
+            compensator.process(b).unwrap();
+        });
+        out.chunks(n).skip(1).map(<[f32]>::to_vec).collect()
+    };
+    let h = strike(&tutti_dsp_fixtures::impulse::<f32>(frames));
+    let responses: Vec<&[f32]> = h.iter().map(Vec::as_slice).collect();
+    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+        "near field",
+        &responses,
+        tail.get(),
+        TAIL_FLOOR,
+        tail.get(),
+        strike,
+    );
 }
 
 #[test]

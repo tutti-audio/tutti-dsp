@@ -177,12 +177,29 @@ fn the_tail_covers_the_ring_out() {
             }
             assert_tail_covers(
                 &format!("{f} Hz {name}"),
-                input.len(),
+                &input,
                 tail.get(),
                 TAIL_FLOOR,
                 &[&y],
             );
         }
+        let run = |x: &[f32]| {
+            let mut state = OrthogonalAllPassState::default();
+            vec![
+                x.iter()
+                    .map(|&v| section.tick(&mut state, v))
+                    .collect::<Vec<f32>>(),
+            ]
+        };
+        let h = run(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1)).remove(0);
+        tutti_dsp_fixtures::assert_tail_covers_worst_input(
+            &format!("{f} Hz"),
+            &[&h],
+            tail.get(),
+            TAIL_FLOOR,
+            tail.get(),
+            run,
+        );
     }
 }
 

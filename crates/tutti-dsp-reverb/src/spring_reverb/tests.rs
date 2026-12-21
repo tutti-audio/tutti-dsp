@@ -195,12 +195,26 @@ fn the_declared_tail_covers_the_ring_out() {
                 let y = run(&mut spring, &both, 480);
                 assert_tail_covers(
                     &format!("{rate:?} {c:?}, {name}"),
-                    input.len(),
+                    &input,
                     tail.get(),
                     floor,
                     &[&y[0], &y[1]],
                 );
             }
+            let mut strike = |x: &[f32]| {
+                spring.reset();
+                let both: Vec<f32> = x.iter().chain(x).copied().collect();
+                run(&mut spring, &both, 480)
+            };
+            let h = strike(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1));
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("{rate:?} {c:?} {floor:?}"),
+                &[&h[0]],
+                tail.get(),
+                floor,
+                tail.get(),
+                strike,
+            );
             assert!(spring.tail(floor).samples() <= spring.tail_ceiling(floor).samples());
         }
     }

@@ -1,7 +1,6 @@
 use core::num::NonZeroUsize;
 use tutti_dsp_lti::TAIL_FLOOR;
 
-use tutti_dsp_delay_line::echo_train;
 use tutti_dsp_section::Pole;
 use tutti_units::{PerTripDecay, SampleRate, Seconds};
 
@@ -108,9 +107,15 @@ fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
             gain: g,
         },
     ]);
-    // A coefficient of one half falls 60 dB in 10 trips: the first echo and ten more.
-    let train = |d: usize| Samples::new(11 * (d + 2));
-    let want = train(556) + train(441);
+    // The all-passes' echoes past the `n`th sum to `1.5 / 2^(n + 1) ...`: `(1 + g) g^n`, so with a share
+    // of the floor `level` the trips are `ceil(ln(level) / ln g)`; each all-pass takes a quarter... of
+    // the floor over the absolute sums (`1 + 2 g` = 2) of the others and 1.5.
+    let train = |d: usize, level: f64| {
+        let trips = (level.ln() / 0.5f64.ln()).ceil() as usize;
+        Samples::new((1 + trips) * (d + 2))
+    };
+    let chain_level = |floor: f64| floor / (2.0 * 2.0 * 1.5);
+    let want = train(556, chain_level(1e-3)) + train(441, chain_level(1e-3));
     assert_eq!(
         network(vec![chain.clone()]).tail(TAIL_FLOOR),
         Tail::Finite(want)
@@ -119,20 +124,36 @@ fn the_tail_of_a_network_is_the_sum_of_the_tails_of_its_stages() {
     let Tail::Finite(ring) = network(vec![combs.clone()]).tail(TAIL_FLOOR) else {
         panic!("finite")
     };
-    // The slowest comb is the longest line (the same decay time on every line falls fewest trips there).
-    let g = Absorption::from_rt60(
-        frames(1_801),
-        Some(Seconds::new(2.0)),
-        Some(Seconds::new(2.0)),
-        RATE,
-    )
-    .unwrap()
-    .gain()
-    .get();
-    let trips = (-60.0f64 / (20.0 * g.log10())).ceil() as usize;
-    assert_eq!(ring, Samples::new((1 + trips) * (1_801 + 2)));
-    let all = network(vec![taps, chain, combs]).tail(TAIL_FLOOR);
-    assert_eq!(all, Tail::Finite(Samples::new(252) + want + ring));
+    // The slowest comb is the longest ring of the lines, and an input of one sign adds every comb's echoes:
+    // each takes its share of the floor and its echoes past the `n`th sum to `g^n / (1 - g)`.
+    let Stage::Fdn(f) = &combs else { panic!() };
+    let lines = LENGTHS.len() as f64;
+    let comb_ring = |floor: f64| {
+        f.lines
+            .iter()
+            .map(|l| {
+                let g = l.absorption.gain().get();
+                let trips = ((floor / lines * (1.0 - g)).ln() / g.ln()).ceil() as usize;
+                Samples::new((1 + trips) * (l.length.get() + 2))
+            })
+            .max()
+            .unwrap()
+    };
+    assert_eq!(ring, comb_ring(1e-3));
+    // In series each stage takes its share of the floor over the absolute sums of the others: the taps
+    // sum to 3, the chain to 4 and the combs to the sum of `1 / (1 - g)` of their lines.
+    let comb_sum: f64 = f
+        .lines
+        .iter()
+        .map(|l| 1.0 / (1.0 - l.absorption.gain().get()))
+        .sum();
+    let all = network(vec![taps, chain, combs.clone()]).tail(TAIL_FLOOR);
+    let stage_floor = |others: f64| 1e-3 / (3.0 * others);
+    let want_all = Samples::new(252)
+        + train(556, chain_level(stage_floor(3.0 * comb_sum)))
+        + train(441, chain_level(stage_floor(3.0 * comb_sum)))
+        + comb_ring(stage_floor(3.0 * 4.0));
+    assert_eq!(all, Tail::Finite(want_all));
 }
 
 /// A matrix a network cannot have is named.
@@ -154,7 +175,8 @@ fn the_loop_delay_and_the_excursion_lengthen_every_trip() {
     let comb = |line: Line, delay: usize| {
         Fdn::new(vec![line], Matrix::Identity).with_loop_delay(Samples::new(delay))
     };
-    let train = |trip: usize| Tail::Finite(echo_train(trip, 0.5));
+    // The echoes past the `n`th of a gain of one half sum to `0.5^n / 0.5`: eleven trips to a thousandth.
+    let train = |trip: usize| Tail::Finite(Samples::new(12 * (trip + 2)));
     assert_eq!(comb(line, 0).tail(TAIL_FLOOR), train(1_000));
     assert_eq!(comb(line, 200).tail(TAIL_FLOOR), train(1_200));
     assert_eq!(

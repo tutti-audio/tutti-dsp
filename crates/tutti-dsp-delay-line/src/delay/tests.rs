@@ -845,16 +845,30 @@ fn a_switch_on_a_running_delay_keeps_the_lines_and_slews_every_channel_from_wher
     }
 }
 
-/// The tail's figure from its definition, written out: the first echo, then the trips an echo makes
-/// to fall 60 dB at loop gain `g` (`ceil(ln(10^-3) / ln g)`, none when `g` is 0), each round the loop
-/// at most `d` frames of delay and the two frames a linear read spreads an echo by.
+/// The tail's figure from its definition, written out: the first echo, then the trips after which what
+/// an input of one sign can still add is under -60 dB of its peak at loop gain `g`: the echoes past the
+/// `n`th sum to `g^n / (1 - g)`, so `ceil(ln(10^-3 (1 - g)) / ln g)` trips (none when `g` is 0), each
+/// round the loop at most `d` frames of delay and the two frames a linear read spreads an echo by.
 fn analytic_tail(g: f64, d: usize) -> usize {
     let trips = if g == 0.0 {
         0.0
     } else {
-        (1e-3f64.ln() / g.ln()).ceil()
+        ((1e-3 * (1.0 - g)).ln() / g.ln()).ceil()
     };
     ((1.0 + trips) * (d as f64 + 2.0)) as usize
+}
+
+/// The trips of a cubic read from the sum written out: the least `n` with `sum_{k > n} g^k sqrt(3 k + 6)`
+/// (the energy of `k + 1` passes of a read of four frames is at most 1 and they span `3 k + 4` frames,
+/// so their absolute sum is at most the square root of that) under -60 dB.
+fn cubic_trips(g: f64) -> usize {
+    let at = |n: usize| -> f64 {
+        (n + 1..4_000_000)
+            .map(|k| g.powi(k as i32) * (3.0 * k as f64 + 4.0).sqrt())
+            .take_while(|&t| t > 1e-30)
+            .sum()
+    };
+    (0..).find(|&n| at(n) <= 1e-3).unwrap()
 }
 
 /// The frames of a tail, which must be finite.
@@ -917,7 +931,11 @@ fn the_tail_is_the_first_echo_and_the_trips_to_the_floor_at_the_loop_gain() {
             "{name}: {got} frames, wanted {want}"
         );
     }
-    assert_eq!(analytic_tail(0.5, 800), 11 * 802, "ten trips and the echo");
+    assert_eq!(
+        analytic_tail(0.5, 800),
+        12 * 802,
+        "eleven trips and the echo"
+    );
     // The layout's ceiling is the loop at the greatest stable gain through the longest line.
     assert_eq!(
         frames_of(one.tail(khz8(), TAIL_FLOOR)).abs_diff(analytic_tail(0.99, 8_000)),
@@ -958,17 +976,21 @@ fn a_ramp_in_flight_is_the_longer_of_its_two_ends() {
     );
 }
 
-/// A cubic read reaches a frame beyond a linear one, which it adds to every trip of the tail: the echo and
-/// each of the ten trips to the floor at a feedback of one half.
+/// A cubic read reaches a frame beyond a linear one, which it adds to every trip of the tail, and its
+/// negative weights make a pass keep more of the peak than the gain: the trips are those of the
+/// sum of the passes' absolute values, which the tail is at or past and within 5% of.
 #[test]
-fn a_cubic_read_adds_a_frame_to_every_trip_of_the_tail() {
+fn a_cubic_read_adds_a_frame_to_every_trip_and_its_absolute_sum_to_the_trips() {
     let c = controls(0.1, 0.5, 0.0);
     let tail_of = |mode| frames_of(Rig::at(&mono(mode), &c, khz8()).delay.tail(TAIL_FLOOR));
-    let (linear, cubic) = (
-        tail_of(InterpolationMode::Linear),
-        tail_of(InterpolationMode::CubicHermite),
+    let cubic = tail_of(InterpolationMode::CubicHermite);
+    let want = (1 + cubic_trips(0.5)) * (800 + 3);
+    assert!(cubic >= want, "{cubic} < {want}");
+    assert!(
+        cubic as f64 <= 1.05 * want as f64,
+        "{cubic} > 1.05 * {want}"
     );
-    assert_eq!(cubic - linear, 11);
+    assert!(cubic > tail_of(InterpolationMode::Linear));
 }
 
 /// `tail_at` is the tail at the controls it is given, read without taking them: the larger of the
@@ -1030,7 +1052,7 @@ fn a_synced_delay_rings_for_the_longest_line() {
 
 /// The reported tail covers the ring-out: for each stimulus (an impulse, a noise burst and a step,
 /// four longest-periods long) every frame from the tail past the last input is at most the floor of
-/// the render's peak. No feedback, a mid feedback, the stable bound with the cross-feedback, two
+/// the input's peak, and under it from the input signed as the response reversed. No feedback, a mid feedback, the stable bound with the cross-feedback, two
 /// channels of different times crossed and read by the cubic at a fractional delay, the cubic alone at
 /// 0.2, 0.5 and 0.8 of a frame past 80 frames (a read that disperses and whose taps sum to as much as
 /// 1.25 in magnitude) at a mid loop gain and at the stable bound, a delay in flight from a long, loud
@@ -1137,7 +1159,7 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
             let channels: Vec<&[f32]> = y.iter().map(Vec::as_slice).collect();
             assert_tail_covers(
                 &format!("{name}, {input_name}"),
-                input.len(),
+                &input,
                 tail,
                 TAIL_FLOOR,
                 &channels,
@@ -1146,25 +1168,34 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
     }
 }
 
-/// The tail to a floor is the first echo and `ceil(ln(floor) / ln(g))` trips: the figure at -120 dB
-/// is the loop's twenty trips at a gain of one half where -60 dB is ten, and the measured ring-out of
-/// an impulse (the last frame above the floor of the render's peak) is covered at each floor and
-/// within two trips of it (the figure counts the first echo and the spread of each trip), so the longer floor is a longer figure and not only a looser one.
+/// The tail to a floor is the first echo and `ceil(ln(floor (1 - g)) / ln(g))` trips: the figure at
+/// -120 dB is the loop's twenty-one trips at a gain of one half where -60 dB is eleven, and the ring-out of
+/// the worst input (the first frame from which the absolute values of the impulse response sum to
+/// under the floor) is covered at each floor and within two trips of it (the figure counts the first
+/// echo and the spread of each trip), so the longer floor is a longer figure and not only a looser one.
 #[test]
 fn the_tail_to_a_floor_covers_the_measured_ring_out_within_two_trips() {
     let layout = mono(InterpolationMode::Linear);
     let c = controls(0.04, 0.5, 0.0);
     let trip = 320 + 2;
-    for (floor, trips) in [(Db::new(-60.0), 10), (Db::new(-120.0), 20)] {
+    for (floor, trips) in [(Db::new(-60.0), 11), (Db::new(-120.0), 21)] {
         let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(floor));
         assert_eq!(tail, (1 + trips) * trip, "{floor:?}");
         let mut rig = Rig::at(&layout, &c, khz8());
         let mut x = vec![0.0f32; tail + 4 * trip];
         x[0] = 1.0;
         let y = rig.run(&[x]).remove(0);
-        let peak = y.iter().fold(0.0f64, |p, &v| p.max(f64::from(v).abs()));
-        let level = floor.to_amplitude().get() * peak;
-        let last = y.iter().rposition(|&v| f64::from(v).abs() > level).unwrap();
+        let level = floor.to_amplitude().get();
+        // The first frame from which what the response still adds is at the floor of a peak of 1.
+        let mut past = 0.0f64;
+        let mut last = 0;
+        for (n, v) in y.iter().enumerate().rev() {
+            past += f64::from(*v).abs();
+            if past > level {
+                last = n;
+                break;
+            }
+        }
         assert!(
             last < tail,
             "{floor:?}: ring-out {last} past the tail {tail}"
@@ -1173,7 +1204,55 @@ fn the_tail_to_a_floor_covers_the_measured_ring_out_within_two_trips() {
             tail - last <= 2 * trip,
             "{floor:?}: ring-out {last}, tail {tail}"
         );
-        assert_tail_covers("an impulse", 1, tail, floor, &[&y]);
+        assert_tail_covers("an impulse", &[1.0], tail, floor, &[&y]);
+        tutti_dsp_fixtures::assert_tail_covers_worst_input(
+            "the worst input",
+            &[&y],
+            tail,
+            floor,
+            tail,
+            |x| {
+                let mut rig = Rig::at(&layout, &c, khz8());
+                rig.run(&[x.to_vec()])
+            },
+        );
+    }
+}
+
+/// The tail covers the worst input a peak allows, for every read and a whole and a fractional delay:
+/// the input signed as the impulse response reversed holds the sum of the response's absolute values
+/// past the tail at its first frame past it, and that is under the floor. A cubic read's negative
+/// weights make that sum more than the gain's geometric series, which the figure allows for.
+#[test]
+fn the_tail_covers_the_input_signed_to_ring_longest_for_every_read() {
+    let modes = [
+        InterpolationMode::Nearest,
+        InterpolationMode::Linear,
+        InterpolationMode::CubicHermite,
+        InterpolationMode::Lagrange(crate::LagrangeOrder::MID),
+    ];
+    for mode in modes {
+        for time in [0.010_0, 0.010_025, 0.010_062_5, 0.0101] {
+            for g in [0.6, 0.9] {
+                for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+                    let layout = mono(mode);
+                    let c = controls(time, g, 0.0);
+                    let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(floor));
+                    let run = |x: &[f32]| Rig::at(&layout, &c, khz8()).run(&[x.to_vec()]);
+                    let mut h = vec![0.0f32; 2 * tail + 1];
+                    h[0] = 1.0;
+                    let h = run(&h).remove(0);
+                    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                        &format!("{mode:?} at {time} s, feedback {g}, {floor:?}"),
+                        &[&h],
+                        tail,
+                        floor,
+                        tail,
+                        run,
+                    );
+                }
+            }
+        }
     }
 }
 

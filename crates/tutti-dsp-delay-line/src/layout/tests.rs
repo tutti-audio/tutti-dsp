@@ -292,8 +292,9 @@ fn the_default_controls_are_no_delay_and_no_feedback() {
     assert_eq!(DELAY_SLEW, 0.125);
 }
 
-/// The layout's ceiling is the loop at the stable gain through the longest line: for a cubic read
-/// one frame more than for a linear one.
+/// The layout's ceiling is the loop at the stable gain through the longest line, to the trips after
+/// which an input of one sign adds under the floor: for a cubic read a frame more on each trip and
+/// more trips, as its negative weights make its passes sum to more.
 #[test]
 fn the_layout_tail_is_the_ceiling_over_every_control() {
     let rate = SampleRate::new(8_000.0).unwrap();
@@ -304,7 +305,9 @@ fn the_layout_tail_is_the_ceiling_over_every_control() {
         Tail::Finite(n) => n.get(),
         other => panic!("{other:?}"),
     };
-    // ceil(ln 1e-3 / ln 0.99) = 688 trips and the first echo, each the line and its spread.
-    assert_eq!(tail(InterpolationMode::Linear), 689 * 8_002);
-    assert_eq!(tail(InterpolationMode::CubicHermite), 689 * 8_003);
+    // ceil(ln(1e-3 (1 - 0.99)) / ln 0.99) = 1146 trips and the first echo, each the line and its spread.
+    assert_eq!(tail(InterpolationMode::Linear), 1_147 * 8_002);
+    let cubic = tail(InterpolationMode::CubicHermite);
+    assert!(cubic > 1_147 * 8_003, "{cubic}");
+    assert!(cubic < 1_600 * 8_003, "{cubic}");
 }

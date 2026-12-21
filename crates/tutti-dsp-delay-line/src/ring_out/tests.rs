@@ -91,3 +91,56 @@ fn an_echo_train_to_a_floor_counts_the_trips_by_decibels() {
     assert_eq!(echo_train_to(100.0, 2, 0.5, Db::new(0.0)).get(), 102);
     assert!(echo_train_to(100.0, 2, 1.0, Db::new(-120.0)).get() > 1 << 40);
 }
+
+/// An input of one sign adds every echo: the figure for an unsigned read is the trips after which the
+/// echoes' sum `g^n / (1 - g)` is at the floor, and a gain of 0 or a floor of 0 dB is the first echo.
+#[test]
+fn the_input_figure_is_the_trips_to_the_floor_of_the_sum_of_the_echoes() {
+    for (trip, gain) in [(100.0, 0.5), (7.0, 0.9), (1_000.0, 0.99), (3.0, 0.1)] {
+        let trips = ((1e-3 * (1.0 - gain)).ln() / gain.ln()).ceil();
+        let want = ((1.0 + trips) * (trip + 2.0)).ceil() as usize;
+        assert_eq!(
+            echo_train_to_input(trip, 2, 2, gain, TAIL_FLOOR).get(),
+            want
+        );
+        // The sum of the echoes past the last one the figure keeps is under the floor, and one trip
+        // fewer leaves it over.
+        let past = |n: f64| gain.powf(n) / (1.0 - gain);
+        assert!(past(trips) <= 1e-3 && past(trips - 1.0) > 1e-3, "{gain}");
+    }
+    assert_eq!(echo_train_to_input(100.0, 2, 2, 0.0, TAIL_FLOOR).get(), 102);
+    assert_eq!(
+        echo_train_to_input(100.0, 2, 2, 0.5, Db::new(0.0)).get(),
+        102
+    );
+    assert_eq!(
+        echo_train_to_input(100.0, 2, 2, 1.0, TAIL_FLOOR).get(),
+        usize::MAX
+    );
+}
+
+/// A signed read keeps more of the peak than the gain: the moving figure for four taps is the trips of
+/// `1.25 (1.25 g)^(n + 1) / (1 - 1.25 g)` at the floor, more than the unsigned figure, and a read
+/// of two taps is the same moving or not.
+#[test]
+fn a_signed_read_adds_the_trips_of_its_absolute_sum() {
+    let (trip, gain) = (100.0, 0.7);
+    let kept = 1.25 * gain;
+    let trips = ((1e-3 * (1.0 - kept) / 1.25).ln() / kept.ln()).ceil();
+    let want = ((1.0 + trips) * (trip + 3.0)).ceil() as usize;
+    assert_eq!(
+        echo_train_to_input_moving(trip, 3, 4, gain, TAIL_FLOOR).get(),
+        want
+    );
+    assert!(want > echo_train_to_input(trip, 3, 2, gain, TAIL_FLOOR).get());
+    assert_eq!(
+        echo_train_to_input_moving(trip, 2, 2, gain, TAIL_FLOOR),
+        echo_train_to_input(trip, 2, 2, gain, TAIL_FLOOR)
+    );
+    // At rest the energy bounds the sum by the square root of the passes' span: more than the unsigned
+    // figure.
+    assert!(
+        echo_train_to_input(trip, 3, 4, gain, TAIL_FLOOR)
+            > echo_train_to_input(trip, 3, 2, gain, TAIL_FLOOR)
+    );
+}

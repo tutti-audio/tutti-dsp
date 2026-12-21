@@ -188,7 +188,7 @@ fn the_tail_covers_the_ring_out() {
             let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
                 w.process(b).unwrap()
             });
-            assert_tail_covers(name, input.len(), tail.get(), floor, &[&out]);
+            assert_tail_covers(name, &input, tail.get(), floor, &[&out]);
         }
     }
 }

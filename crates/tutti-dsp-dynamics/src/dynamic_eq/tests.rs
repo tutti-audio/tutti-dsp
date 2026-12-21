@@ -159,7 +159,7 @@ fn the_tail_covers_the_ring_out() {
             let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
                 e.process(b.input(), b).unwrap()
             });
-            assert_tail_covers(name, input.len(), tail.get(), TAIL_FLOOR, &[&out]);
+            assert_tail_covers(name, &input, tail.get(), TAIL_FLOOR, &[&out]);
         }
     }
 }

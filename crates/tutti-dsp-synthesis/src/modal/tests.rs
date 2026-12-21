@@ -190,7 +190,24 @@ fn the_tail_is_the_slowest_modes_and_covers_the_ring_out() {
         panic!("finite")
     };
     let out = strike(&mut both, 120_000, 4_800);
-    assert_tail_covers("modal", 1, frames.get(), TAIL_FLOOR, &[&out]);
+    assert_tail_covers("modal", &[1.0], frames.get(), TAIL_FLOOR, &[&out]);
+    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+        "modal",
+        &[&out],
+        frames.get(),
+        TAIL_FLOOR,
+        frames.get(),
+        |x| {
+            let mut b = bank::<f32>(&[slow, fast]);
+            vec![render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                x,
+                4_800,
+                |_, block| b.process(block).unwrap(),
+            )]
+        },
+    );
     // It errs long (the section allows for a repeated pole), but not by more than three T60.
     assert!(frames.get() > (0.8 * 48_000.0) as usize, "{frames:?}");
     assert!(frames.get() < (3.0 * 0.8 * 48_000.0) as usize, "{frames:?}");

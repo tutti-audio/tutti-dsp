@@ -7,7 +7,7 @@ use tutti_units::{
     Bpm, Db, Feedback, Latency, ReadPosition, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
 
-use crate::ring_out::echo_train_to;
+use crate::ring_out::echo_train_to_input;
 use crate::stable_pair;
 use crate::{
     ChannelTimes, DELAY_SLEW, DelayControls, DelayLayout, DelayLine, DelaySync, FeedbackRouting,
@@ -290,6 +290,11 @@ impl<F: Float> Delay<F> {
     /// at most [`DelayLayout::tail`] at the same `floor`. [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR)
     /// is the usual `floor`.
     ///
+    /// `floor` is read against the peak of the input, whatever the input: one of a single sign adds every
+    /// echo, so the figure is the passes after which the echoes still to come sum to the floor (see
+    /// [`echo_train_to_input`]), a pass keeping `feedback + cross_feedback` of
+    /// what it carries.
+    ///
     /// A pass round the loop takes at most the longest channel's delay and scales by at most
     /// `feedback + cross_feedback` (a routing's rows sum to at most 1 in magnitude), the pair bounded
     /// as [`stable_pair`] bounds it where it is read. The figure is the first echo and the
@@ -384,9 +389,10 @@ impl<F: Float> Delay<F> {
             whole.get()
         };
         let gain = Feedback::clamped(feedback.get() + cross.get());
-        Tail::Finite(echo_train_to(
+        Tail::Finite(echo_train_to_input(
             (frames + self.interpolation.spread()) as f64,
             2,
+            self.interpolation.taps(),
             gain.get(),
             floor,
         ))

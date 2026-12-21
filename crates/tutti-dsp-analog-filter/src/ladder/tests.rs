@@ -493,7 +493,7 @@ fn the_tail_covers_the_ring_out() {
                         &format!(
                             "{saturation:?} {ty:?} fc {cutoff} res {resonance} drive {drive} {what}"
                         ),
-                        input_frames,
+                        &stimulus,
                         tail.get(),
                         floor,
                         &[&y],

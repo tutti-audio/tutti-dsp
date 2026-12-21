@@ -228,7 +228,7 @@ fn the_tail_is_the_response_and_there_is_no_latency() {
         let ring: Vec<f32> = heard(&out, ear).iter().map(|&v| v as f32).collect();
         assert_tail_covers(
             &format!("ear {ear}"),
-            1,
+            &[1.0],
             tail.get(),
             tutti_dsp_lti::TAIL_FLOOR,
             &[&ring],

@@ -406,7 +406,7 @@ fn the_tail_covers_the_ring_out() {
                 s.reset();
                 let (out, result) = testing::run(&[padded], |block| s.process(block));
                 result.unwrap();
-                assert_tail_covers(what, x.len(), tail.get(), floor, &[&out[0]]);
+                assert_tail_covers(what, &x, tail.get(), floor, &[&out[0]]);
             }
         }
     }

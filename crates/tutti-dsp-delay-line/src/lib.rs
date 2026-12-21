@@ -131,7 +131,10 @@ pub use lagrange_order::LagrangeOrder;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};
 pub use notes::{NoteTimes, NoteTimesError};
-pub use ring_out::{echo_train, echo_train_smooth, echo_train_spread, echo_train_to};
+pub use ring_out::{
+    echo_train, echo_train_smooth, echo_train_spread, echo_train_to, echo_train_to_input,
+    echo_train_to_input_moving,
+};
 pub use routing::{FeedbackRouting, FeedbackRoutingError};
 pub use sync::DelaySync;
 pub use thiran::{ThiranAllPass, ThiranError, ThiranOrder};

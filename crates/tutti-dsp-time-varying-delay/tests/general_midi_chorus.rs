@@ -89,7 +89,7 @@ fn the_output_is_silent_past_the_tail() {
                 let channel = &y[c * frames..(c + 1) * frames];
                 assert_tail_covers(
                     &format!("{mode:?} {name}"),
-                    input.len(),
+                    &input,
                     tail.get(),
                     TAIL_FLOOR,
                     &[channel],

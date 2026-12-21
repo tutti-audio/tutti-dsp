@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, echo_train_to};
+use tutti_dsp_delay_line::{DELAY_SLEW, DelayLine, InterpolationMode, echo_train_to_input_moving};
 use tutti_dsp_interpolation::{Position, Ramp, Steps};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_units::{Db, Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail};
@@ -291,7 +291,13 @@ impl<F: Float> ModulatedDelay<F> {
         let depth = larger(self.depth.now(), depth_to);
         let reach = (centre + depth).min(self.capacity.span().get());
         let gain = larger(self.feedback.now().into(), feedback_to);
-        Tail::Finite(echo_train_to(reach, SPREAD, gain, floor))
+        Tail::Finite(echo_train_to_input_moving(
+            reach,
+            SPREAD,
+            self.mode.taps(),
+            gain,
+            floor,
+        ))
     }
 
     /// Returns the longest [`tail`](Self::tail) at `floor` any sweep of this effect can have with feedback at
@@ -330,9 +336,10 @@ impl<F: Float> ModulatedDelay<F> {
     /// ```
     #[must_use]
     pub fn tail_ceiling(&self, feedback_max: Feedback, floor: Db) -> Tail {
-        Tail::Finite(echo_train_to(
+        Tail::Finite(echo_train_to_input_moving(
             self.capacity.span().get(),
             SPREAD,
+            self.mode.taps(),
             feedback_max.into(),
             floor,
         ))

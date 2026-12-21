@@ -293,7 +293,32 @@ fn the_tail_covers_the_ring_out_and_a_bad_cutoff_is_refused() {
         4_096,
         |_, b| filter.process(b).unwrap(),
     );
-    assert_tail_covers("sem", 1, frames.get(), tutti_dsp_lti::TAIL_FLOOR, &[&out]);
+    assert_tail_covers(
+        "sem",
+        &[1.0],
+        frames.get(),
+        tutti_dsp_lti::TAIL_FLOOR,
+        &[&out],
+    );
+    let run = |x: &[f32]| {
+        let mut filter = Filter::new(ChannelCount::MONO, c, Samples::new(1));
+        filter.jump_to_target();
+        vec![render(
+            ChannelCount::MONO,
+            ChannelCount::MONO,
+            x,
+            4_096,
+            |_, b| filter.process(b).unwrap(),
+        )]
+    };
+    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+        "sem",
+        &[&out],
+        frames.get(),
+        tutti_dsp_lti::TAIL_FLOOR,
+        frames.get(),
+        run,
+    );
     for cutoff in [0.0, -1.0, 24_000.0, f64::NAN] {
         assert!(
             SaturatedSvfCoefficients::<f64>::new(

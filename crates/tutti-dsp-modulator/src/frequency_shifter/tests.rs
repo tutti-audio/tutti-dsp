@@ -314,7 +314,7 @@ fn the_tail_covers_the_ring_out() {
                 });
                 tutti_dsp_fixtures::assert_tail_covers(
                     &format!("{what}, shift {shift}, {floor:?}"),
-                    burst.len(),
+                    &burst,
                     tail,
                     floor,
                     &[&y],

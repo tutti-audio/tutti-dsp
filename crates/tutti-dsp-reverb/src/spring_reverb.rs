@@ -524,14 +524,15 @@ impl<F: Float> SpringReverb<F> {
     }
 
     /// The frames the echoes ring at these controls, which may be longer than the true
-    /// ring-out, never shorter, and not falling as a control rises. The echoes of a loop of `trip` frames at gain `g` fall to the floor in `x = ln floor
-    /// / ln g` trips, each `trip + 2` frames with the frames a read spreads an echo over, so `(1 + x)
+    /// ring-out, never shorter, and not falling as a control rises. An input of one sign adds every echo of a loop of `trip` frames at gain `g`, and the echoes past the `x`th sum to
+    /// `g^x / (1 - g)` of its peak: they fall to the floor in `x = ln(floor (1 - g)) / ln g` trips, each `trip + 2` frames with the frames a read spreads an echo over, so `(1 + x)
     /// (trip + 2)`. Here `g` follows the trip (it is the gain that makes the trip fall 60 dB in
     /// `decay`), so `x` is `decay fs / trip` at a floor of 60 dB (and `k` times that at one `k` times as deep) and the figure is `decay fs + trip + 2 + 2 decay fs /
     /// trip`, which is convex in the trip and falls where a longer trip is a shorter ring (a trip
     /// under `sqrt(2 decay fs)`). The figure is the larger of this trip's and the shortest trip's
     /// (no dispersion, no tone), which the convexity makes the largest over every trip between them:
-    /// a longer trip never gives a shorter tail.
+    /// a longer trip never gives a shorter tail. The sum is that of an unsigned read: the smear that the
+    /// dispersion's all-passes give an echo beyond the trip's group delay is not bounded here.
     fn ring(&self, decay: f64, pole: f64, dispersion: f64, floor: Db) -> Tail {
         let figure =
             |trip: f64| echo_train_smooth_to(trip, trip_gain(trip, decay, self.rate), floor).get();

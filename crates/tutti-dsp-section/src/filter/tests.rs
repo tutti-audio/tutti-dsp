@@ -401,12 +401,28 @@ fn assert_tail_covers<S: Section<Sample = f32>>(name: &str, design: S, floor: Db
         filter.process(&mut block).unwrap();
         tutti_dsp_fixtures::assert_tail_covers(
             &format!("{name}, {stimulus}"),
-            input.len(),
+            &input,
             tail.get(),
             floor,
             &[&y],
         );
     }
+    let run = |x: &[f32]| {
+        let mut filter = Filter::new(ChannelCount::MONO, design, RAMP);
+        let mut y = vec![0.0f32; x.len()];
+        let mut block = Block::new(Planes::mono(x), PlanesMut::mono(&mut y)).unwrap();
+        filter.process(&mut block).unwrap();
+        vec![y]
+    };
+    let h = run(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1)).remove(0);
+    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+        name,
+        &[&h],
+        tail.get(),
+        floor,
+        tail.get(),
+        run,
+    );
 }
 
 /// The tail of a filter at a floor covers what its design rings to that floor, at -60 dB and at

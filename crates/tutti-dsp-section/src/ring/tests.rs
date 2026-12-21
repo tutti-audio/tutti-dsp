@@ -35,3 +35,17 @@ fn a_span_rounds_up_to_whole_frames() {
         Samples::new(usize::MAX)
     );
 }
+
+/// The sum of the terms past `n` is `pole^n / (1 - pole)`: a pole of 0.5 to 2^-10 of the sum takes the
+/// ten terms of `ring` and one more, and the edges are `ring`'s.
+#[test]
+fn ring_summed_is_the_frames_to_the_floor_of_the_sum_of_what_follows() {
+    let floor = Db::from_amplitude(tutti_units::Amplitude::new(1.0 / 1024.0).unwrap());
+    assert!((ring_summed(0.5, floor).get() - 11.0).abs() < 1e-12);
+    // At 0.9: 0.9^n / 0.1 at 1e-3 is n = ln(1e-4) / ln(0.9).
+    let want = (1e-4f64).ln() / 0.9f64.ln();
+    assert!((ring_summed(0.9, Db::new(-60.0)).get() - want).abs() < 1e-9);
+    assert_eq!(ring_summed(0.0, Db::new(-60.0)), SampleSpan::MIN);
+    assert_eq!(ring_summed(1.0, Db::new(-60.0)), SampleSpan::MAX);
+    assert_eq!(ring_summed(f64::NAN, Db::new(-60.0)), SampleSpan::MIN);
+}

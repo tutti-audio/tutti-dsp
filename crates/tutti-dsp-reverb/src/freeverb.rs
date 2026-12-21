@@ -2,7 +2,9 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, CombFilter, CombForm, echo_train_to};
+use tutti_dsp_delay_line::{
+    AllPassFilter, AllPassForm, CombFilter, CombForm, echo_train_to, echo_train_to_input,
+};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{OnePole, Pole};
 use tutti_units::{
@@ -11,6 +13,7 @@ use tutti_units::{
 };
 
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
+use crate::network::share_of;
 use crate::{Absorption, AllPass, Fdn, Line, Matrix, Network, Stage};
 
 /// The all-pass coefficient.
@@ -359,6 +362,10 @@ impl<F: Float> Freeverb<F> {
         self.ring(0.28 + 0.7, 0.4, floor)
     }
 
+    /// The tail for a loop gain and a damping, the one [`network`](Self::network) gives: the combs'
+    /// echo train and the all-passes' in turn, each to the share of `floor` that the others leave it
+    /// (see [`Network::tail`]). The input gain [`FIXED_GAIN`](Self::FIXED_GAIN) is not credited: the
+    /// network model has none.
     fn ring(&self, loop_gain: f64, damping: f64, floor: Db) -> Tail {
         let group_delay = <f64 as Real>::ceil(damping / (1.0 - damping)) as usize;
         let longest = self.combs[1]
@@ -366,10 +373,25 @@ impl<F: Float> Freeverb<F> {
             .map(|c| c.delay().get() + group_delay)
             .max()
             .unwrap_or(1);
-        let chain = self.all_passes[1]
-            .iter()
-            .map(|a| echo_train_to(a.delay().get() as f64, 2, ALLPASS_GAIN, floor));
-        let comb = echo_train_to(longest as f64, 2, loop_gain, floor);
+        let all_pass = 1.0 + 2.0 * ALLPASS_GAIN;
+        let chain_sum = self.all_passes[1].iter().fold(1.0, |sum, _| sum * all_pass);
+        let combs = self.combs[1].len() as f64;
+        let bank_sum = combs / (1.0 - loop_gain.min(1.0 - f64::EPSILON));
+        let chain_count = self.all_passes[1].len() as f64;
+        let comb = echo_train_to_input(
+            longest as f64,
+            2,
+            2,
+            loop_gain,
+            share_of(floor, 2.0 * chain_sum * combs),
+        );
+        let chain = self.all_passes[1].iter().map(|a| {
+            let level = share_of(
+                floor,
+                2.0 * bank_sum * chain_count * (chain_sum / all_pass) * (1.0 + ALLPASS_GAIN),
+            );
+            echo_train_to(a.delay().get() as f64, 2, ALLPASS_GAIN, level)
+        });
         Tail::Finite(chain.fold(comb, |sum, t| sum + t))
     }
 

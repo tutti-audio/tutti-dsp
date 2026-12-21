@@ -317,10 +317,29 @@ fn the_tail_covers_the_ring_out_and_a_bad_cutoff_is_refused() {
     );
     assert_tail_covers(
         "sallen-key",
-        1,
+        &[1.0],
         frames.get(),
         tutti_dsp_lti::TAIL_FLOOR,
         &[&out],
+    );
+    let run = |x: &[f32]| {
+        let mut filter = Filter::new(ChannelCount::MONO, c, Samples::new(1));
+        filter.jump_to_target();
+        vec![render(
+            ChannelCount::MONO,
+            ChannelCount::MONO,
+            x,
+            4_096,
+            |_, b| filter.process(b).unwrap(),
+        )]
+    };
+    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+        "sallen-key",
+        &[&out],
+        frames.get(),
+        tutti_dsp_lti::TAIL_FLOOR,
+        frames.get(),
+        run,
     );
     for cutoff in [0.0, -1.0, 24_000.0, f64::NAN] {
         assert!(

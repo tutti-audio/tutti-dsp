@@ -472,7 +472,7 @@ fn the_tail_covers_the_ring_out() {
                 for c in 0..2 {
                     assert_tail_covers(
                         &format!("{mode:?} {floor:?} {name} {s:?}"),
-                        input.len(),
+                        &input,
                         tail.get(),
                         floor,
                         &[channel(&y, ChannelCount::STEREO, c)],
@@ -544,7 +544,7 @@ fn the_tail_covers_the_ring_out_with_the_depth_in_flight() {
             for c in 0..2 {
                 assert_tail_covers(
                     &format!("in flight, {floor:?}, {name}"),
-                    input.len(),
+                    &input,
                     tail.get(),
                     floor,
                     &[channel(&y, ChannelCount::STEREO, c)],
@@ -614,8 +614,9 @@ fn the_tail_is_the_trips_of_the_longest_delay() {
 }
 
 /// A deeper floor takes the trips of its depth: with a feedback of one half, a trip of the longest
-/// delay (144 frames) and the 3 a read spreads an echo over, -60 dB is 10 trips after the first echo
-/// and -120 dB is 20, and a floor of 0 dB is the first echo alone.
+/// delay (144 frames) and the 3 a read spreads an echo over, the echoes past the `n`th sum to
+/// `0.5^n / 0.5` of an input of one sign, so -60 dB is 11 trips after the first echo and -120 dB is 21,
+/// and a floor of 0 dB is the first echo alone.
 #[test]
 fn the_tail_is_the_trips_to_the_floor() {
     let delay = build(
@@ -625,11 +626,11 @@ fn the_tail_is_the_trips_to_the_floor() {
         &sweep(0.002, 0.001, 1.0, 0.5),
     );
     let at = |db: f64| delay.tail(Db::new(db));
-    assert_eq!(at(-60.0), Tail::Finite(Samples::new(11 * 147)));
-    assert_eq!(at(-120.0), Tail::Finite(Samples::new(21 * 147)));
+    assert_eq!(at(-60.0), Tail::Finite(Samples::new(12 * 147)));
+    assert_eq!(at(-120.0), Tail::Finite(Samples::new(22 * 147)));
     assert_eq!(at(0.0), Tail::Finite(Samples::new(147)));
     let ceiling = |db: f64| delay.tail_ceiling(Feedback::new(0.5).unwrap(), Db::new(db));
-    assert_eq!(ceiling(-120.0), Tail::Finite(Samples::new(21 * (960 + 3))));
+    assert_eq!(ceiling(-120.0), Tail::Finite(Samples::new(22 * (960 + 3))));
     assert_eq!(
         delay.tail_at(&sweep(0.002, 0.001, 1.0, 0.5), Db::new(-120.0)),
         at(-120.0)
@@ -749,4 +750,56 @@ fn advance_silences_the_lines_and_moves_the_sweep() {
     a.advance(Samples::new(1_000));
     b.advance(Samples::new(2_000));
     assert_ne!(run(&mut a, &probe, 1_000), run(&mut b, &probe, 1_000));
+}
+
+/// The tail covers the worst input a peak allows, for each read: the input signed as the response of
+/// the first frame past the tail to each input frame (a swept delay answers a frame by where the sweep
+/// is), at both floors, at 8 kHz so that the input reaches many echoes. The frame past the tail holds
+/// the whole absolute sum of the echoes past it, so a feedback's `1 / (1 - g)` that a step or a burst
+/// does not reach is in it.
+#[test]
+fn the_tail_covers_the_input_signed_to_ring_longest() {
+    let rate = SampleRate::new(8_000.0).unwrap();
+    // A sweep at rest on its centre and one that moves, at the usual floor: the probes of a deeper floor
+    // are many times as many.
+    for (floor, mode, s) in [
+        (
+            TAIL_FLOOR,
+            InterpolationMode::Linear,
+            sweep(0.002, 0.0, 0.5, 0.7),
+        ),
+        (
+            TAIL_FLOOR,
+            InterpolationMode::Linear,
+            sweep(0.002, 0.0018, 40.0, 0.7),
+        ),
+        (
+            TAIL_FLOOR,
+            InterpolationMode::CubicHermite,
+            sweep(0.002, 0.0018, 40.0, 0.7),
+        ),
+    ] {
+        let layout =
+            ModulatedDelayLayout::new(ChannelCount::MONO, rate, longest(0.02), Samples::new(16))
+                .with_interpolation(mode);
+        let Tail::Finite(tail) = ModulatedDelay::<f32>::new(&layout, &s).tail(floor) else {
+            panic!("a sweep rings for ever")
+        };
+        tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
+            &format!("{mode:?} {floor:?} {s:?}"),
+            tail.get(),
+            floor,
+            tail.get(),
+            |x: &[f32]| {
+                let mut delay = ModulatedDelay::<f32>::new(&layout, &s);
+                vec![render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    x,
+                    512,
+                    |_, b| delay.process(b).unwrap(),
+                )]
+            },
+        );
+    }
 }

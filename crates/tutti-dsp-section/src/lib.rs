@@ -19,7 +19,8 @@
 //!   of `c`. A `FirstOrder` built from the same pole loses all of that (in `f32` at 60 s and 48
 //!   kHz its DC gain is 0.973).
 //! - [`ring()`] returns how many frames a one-pole decay takes to fall to a given level, for
-//!   sizing a smoothing time.
+//!   sizing a smoothing time; [`ring_summed()`] is the same for a loop whose echoes an input can all
+//!   add (a feedback loop's tail).
 //!
 //! A [`Filter`] reports its [`Tail`](tutti_units::Tail), how long a processor keeps producing output
 //! after its input has gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever and
@@ -140,7 +141,7 @@ pub use negligible::negligible;
 pub use one_pole::{OnePole, OnePoleState};
 pub use orthogonal_all_pass::{OrthogonalAllPass, OrthogonalAllPassState};
 pub use pole::Pole;
-pub use ring::ring;
+pub use ring::{ring, ring_summed};
 pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
 pub use series::{Parallel, Series};

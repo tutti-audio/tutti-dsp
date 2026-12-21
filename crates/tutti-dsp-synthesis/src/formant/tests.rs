@@ -276,9 +276,26 @@ fn a_non_finite_input_does_not_latch_and_the_tail_covers() {
     let out = strike(&mut f, 120_000, 4_800);
     assert_tail_covers(
         "formant filter",
-        1,
+        &[1.0],
         frames.get(),
         tutti_dsp_lti::TAIL_FLOOR,
         &[&out],
+    );
+    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+        "formant filter",
+        &[&out],
+        frames.get(),
+        tutti_dsp_lti::TAIL_FLOOR,
+        frames.get(),
+        |x| {
+            let mut f = filter::<f32>(&Formants::csound(Voice::Bass, Vowel::E));
+            vec![render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                x,
+                4_800,
+                |_, block| f.process(block).unwrap(),
+            )]
+        },
     );
 }

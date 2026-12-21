@@ -271,12 +271,41 @@ fn the_tail_covers_the_ring_out() {
             );
             assert_tail_covers(
                 &format!("{what} at {r} m"),
-                input.len(),
+                &input,
                 tail.get(),
                 TAIL_FLOOR,
                 &[&out],
             );
         }
+    }
+    for r in [0.5, 3.0, 40.0] {
+        let run = |x: &[f32]| {
+            let mut distance = Distance::<f32>::new(ChannelCount::MONO, RATE, &design).unwrap();
+            distance.retarget(metres(r));
+            distance.jump_to_target();
+            vec![render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                x,
+                256,
+                |_, b| distance.process(b).unwrap(),
+            )]
+        };
+        let mut at_rest = Distance::<f32>::new(ChannelCount::MONO, RATE, &design).unwrap();
+        at_rest.retarget(metres(r));
+        at_rest.jump_to_target();
+        let Tail::Finite(tail) = at_rest.tail(TAIL_FLOOR) else {
+            panic!("a finite tail")
+        };
+        let h = run(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1)).remove(0);
+        tutti_dsp_fixtures::assert_tail_covers_worst_input(
+            &format!("at {r} m"),
+            &[&h],
+            tail.get(),
+            TAIL_FLOOR,
+            tail.get(),
+            run,
+        );
     }
 }
 
@@ -308,7 +337,7 @@ fn the_tail_covers_the_ring_out_to_the_floor_asked() {
                 );
                 assert_tail_covers(
                     &format!("{what} at {r} m, {} dB", floor.get()),
-                    input.len(),
+                    &input,
                     tail.get(),
                     floor,
                     &[&out],

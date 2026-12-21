@@ -412,7 +412,7 @@ fn planes(out: &[f32], outputs: usize) -> Vec<&[f32]> {
 }
 
 /// The declared tail covers the ring-out of every band: after an impulse, a noise burst and a step,
-/// every frame past the tail is at most `TAIL_FLOOR` of the render's peak, for a stereo crossover
+/// every frame past the tail is at most `TAIL_FLOOR` of the input's peak, for a stereo crossover
 /// of two and of six bands, also after a retarget that has jumped to its target. Splits at 20 and
 /// 21 Hz are the case where the middle band, not the lowest, rings longest.
 #[test]
@@ -451,13 +451,36 @@ fn the_tail_covers_the_ring_out_of_every_band() {
                 });
                 assert_tail_covers(
                     &format!("{bands} bands, retargeted {retargeted}, {name}"),
-                    stimulus.len(),
+                    &stimulus,
                     tail.get(),
                     TAIL_FLOOR,
                     &planes(&out, outputs.count()),
                 );
                 crossover.reset();
             }
+            // The worst input of each band: the same signal in both channels, signed as that band's
+            // response reversed.
+            let mut strike = |x: &[f32]| -> Vec<Vec<f32>> {
+                crossover.reset();
+                let input: Vec<f32> = x.iter().chain(x).copied().collect();
+                let out = render(stereo, outputs, &input, 512, |_, block| {
+                    crossover.process(block).unwrap();
+                });
+                planes(&out, outputs.count())
+                    .into_iter()
+                    .map(<[f32]>::to_vec)
+                    .collect()
+            };
+            let h = strike(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1));
+            let responses: Vec<&[f32]> = h.iter().map(Vec::as_slice).collect();
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("{bands} bands, retargeted {retargeted}"),
+                &responses,
+                tail.get(),
+                TAIL_FLOOR,
+                tail.get(),
+                strike,
+            );
         }
     }
 }

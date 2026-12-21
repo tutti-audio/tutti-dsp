@@ -1,10 +1,11 @@
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{decay_time, impulse, noise, schroeder_curve, tail_stimuli};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, decay_time, impulse, noise, schroeder_curve, tail_stimuli,
+};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Db;
 
 use super::*;
-use crate::covers::assert_tail_covers_input_peak;
 
 const RATE: SampleRate = SampleRate::HZ_44100;
 
@@ -200,14 +201,27 @@ fn the_reverb_is_an_instance_of_the_network_model() {
 
 /// The tail is the longest comb's echo train `(1 + trips)(1640 + 2 + 1)` with the room at 0.84 (the
 /// one frame is the damping's group delay at DC, `0.2 / 0.8` frame, rounded up) and each all-pass's
-/// `11 (D + 2)`; a larger room rings longer, more damping rings a hair longer (never past one frame a
-/// trip), and the ceiling is the room at its largest and the damping at its own.
+/// `(1 + trips)(D + 2)`, each to its share of the floor: an input of one sign adds the eight combs'
+/// echoes, which past the `n`th sum to `8 g^n / (1 - g)`, and the chain's absolute sum is `2^4`, an
+/// all-pass's echoes past the `n`th sum to `1.5 * 0.5^n` and each of the two stages and the four
+/// all-passes in turn takes its share. A larger room rings longer, more damping rings a hair longer
+/// (never past one frame a trip), and the ceiling is the room at its largest and the damping at its own.
 #[test]
 fn the_tail_is_the_comb_echo_train_plus_the_chain() {
     let mut reverb = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
-    let trips = (3.0 / 0.84f64.log10().abs()).ceil() as usize;
-    let comb = (1 + trips) * 1_643;
-    let chain: usize = [579, 464, 364, 248].iter().map(|d| 11 * (d + 2)).sum();
+    let g = 0.84f64;
+    let bank = 8.0 / (1.0 - g);
+    let tail_at = |floor: f64| -> (usize, usize) {
+        let trips = (((floor / (2.0 * 16.0 * 8.0)) * (1.0 - g)).ln() / g.ln()).ceil() as usize;
+        let level = floor / (2.0 * bank * 4.0 * 8.0 * 1.5);
+        let each = (level.ln() / 0.5f64.ln()).ceil() as usize;
+        let chain = [579, 464, 364, 248]
+            .iter()
+            .map(|d| (1 + each) * (d + 2))
+            .sum();
+        ((1 + trips) * 1_643, chain)
+    };
+    let (comb, chain) = tail_at(1e-3);
     assert_eq!(
         reverb.tail(TAIL_FLOOR),
         Tail::Finite(Samples::new(comb + chain))
@@ -223,13 +237,12 @@ fn the_tail_is_the_comb_echo_train_plus_the_chain() {
         reverb.tail_ceiling(TAIL_FLOOR),
         Tail::Finite(Samples::new(at(1.0, 1.0)))
     );
-    // At 120 dB each echo train takes twice the trips: `ceil(6 / |log10 g|)`, 20 for the all-passes.
+    // At 120 dB the shares are a thousandth of those at 60 dB and each train takes more trips.
     let deep = Db::new(-120.0);
-    let deep_trips = (6.0 / 0.84f64.log10().abs()).ceil() as usize;
-    let deep_chain: usize = [579, 464, 364, 248].iter().map(|d| 21 * (d + 2)).sum();
+    let (deep_comb, deep_chain) = tail_at(1e-6);
     assert_eq!(
         reverb.tail(deep),
-        Tail::Finite(Samples::new((1 + deep_trips) * 1_643 + deep_chain))
+        Tail::Finite(Samples::new(deep_comb + deep_chain))
     );
     assert_eq!(
         reverb.tail_at(&FreeverbControls::DEFAULT, deep),
@@ -246,7 +259,7 @@ fn the_tail_is_the_comb_echo_train_plus_the_chain() {
 /// The declared tail covers the ring-out of the worst inputs (an impulse, a full-scale noise burst
 /// and a full-scale step, over a loop longer than every comb) at the corners of both controls at
 /// 8 kHz and at the middle of both controls at 44.1 and 48 kHz: past it no frame of either channel is above
-/// the floor of the render's own peak.
+/// the floor of the input's peak, and the worst input of each channel.
 #[test]
 fn the_declared_tail_covers_the_ring_out() {
     for floor in [TAIL_FLOOR, Db::new(-120.0)] {
@@ -267,8 +280,22 @@ fn the_declared_tail_covers_the_ring_out() {
                 x.resize(input.len() + tail + 2 * period, 0.0);
                 let (l, r) = run(&mut reverb, &x, 480);
                 let what = format!("{rate:?} room {room} damping {damp}, {name}");
-                assert_tail_covers_input_peak(&what, &input, tail, floor, &[&l, &r]);
+                assert_tail_covers(&what, &input, tail, floor, &[&l, &r]);
             }
+            let mut strike = |x: &[f32]| {
+                reverb.reset();
+                let (l, r) = run(&mut reverb, x, 480);
+                vec![l, r]
+            };
+            let h = strike(&tutti_dsp_fixtures::impulse::<f32>(2 * tail + 1));
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("{rate:?} room {room} damping {damp} {floor:?}"),
+                &[&h[0], &h[1]],
+                tail,
+                floor,
+                tail,
+                strike,
+            );
         }
     }
 }

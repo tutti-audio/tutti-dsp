@@ -1,12 +1,13 @@
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_delay_line::{echo_train, echo_train_to};
-use tutti_dsp_fixtures::{decay_time, impulse, noise, schroeder_curve, tail_stimuli};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, decay_time, impulse, noise, schroeder_curve, tail_stimuli,
+};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::ring;
 use tutti_units::Db;
 
 use super::*;
-use crate::covers::assert_tail_covers_input_peak;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -161,7 +162,7 @@ fn the_two_outputs_are_decorrelated() {
 /// The declared tail covers the ring-out: an impulse, a full-scale noise burst and a full-scale step
 /// (over the loop) at the corners of the decay and the bandwidth, at 8 kHz, and at the default controls
 /// at 48 kHz, and at three short decays there where the exponential bound is the tail: past it no frame is
-/// above the floor of the render's own peak, at 60 and 120 dB.
+/// above the floor of the input's peak, at 60 and 120 dB.
 #[test]
 fn the_declared_tail_covers_the_ring_out() {
     for floor in [TAIL_FLOOR, Db::new(-120.0)] {
@@ -184,7 +185,7 @@ fn the_declared_tail_covers_the_ring_out() {
                 let mut x = input.clone();
                 x.resize(input.len() + tail.get() + 1_000, 0.0);
                 let (l, r) = run(&mut plate, &x, 480);
-                assert_tail_covers_input_peak(
+                assert_tail_covers(
                     &format!("{rate:?} {c:?}, {name}"),
                     &input,
                     tail.get(),
@@ -1051,7 +1052,7 @@ fn the_declared_tail_covers_an_input_signed_to_ring_longest() {
             let mut x_out = x.clone();
             x_out.resize(length + stated[k] + 2_000, 0.0);
             let (l, r) = run(&mut plate, &x_out, 4_800);
-            assert_tail_covers_input_peak(
+            assert_tail_covers(
                 &format!(
                     "decay {decay} damping {damping} depth {depth} {:?}",
                     floors[k]

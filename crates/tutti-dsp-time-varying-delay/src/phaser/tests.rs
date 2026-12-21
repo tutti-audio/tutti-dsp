@@ -519,7 +519,7 @@ fn the_tail_covers_the_ring_out() {
                 for ch in 0..2 {
                     assert_tail_covers(
                         &format!("{n} stages {name} {c:?} {floor:?}"),
-                        input.len(),
+                        &input,
                         tail.get(),
                         floor,
                         &[channel(&y, ChannelCount::STEREO, ch)],
@@ -673,4 +673,41 @@ fn advance_silences_the_chains_and_moves_the_sweep() {
     a.advance(Samples::new(10_000));
     b.advance(Samples::new(20_000));
     assert_ne!(run(&mut a, &probe, 1_000), run(&mut b, &probe, 1_000));
+}
+
+/// The tail covers the worst input a peak allows: the input signed as the response of the first frame
+/// past the tail to each input frame (the sweep moves the response with the frame), at both floors.
+#[test]
+fn the_tail_covers_the_input_signed_to_ring_longest() {
+    let cases = [
+        (2, range(200.0, 4_000.0), controls(0.5, 1.0, 0.0)),
+        (4, range(200.0, 4_000.0), controls(0.5, 1.0, 0.5)),
+        (4, range(200.0, 4_000.0), controls(3.0, 1.0, 0.7)),
+    ];
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        for (n, r, c) in &cases {
+            let layout =
+                PhaserLayout::new(ChannelCount::MONO, RATE, stages(*n), *r, Samples::new(240))
+                    .unwrap();
+            let Tail::Finite(tail) = Phaser::<f32>::new(&layout, c).tail(floor) else {
+                panic!("a phaser rings for ever")
+            };
+            tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
+                &format!("{n} stages {c:?} {floor:?}"),
+                tail.get(),
+                floor,
+                250,
+                |x: &[f32]| {
+                    let mut phaser = Phaser::<f32>::new(&layout, c);
+                    vec![render(
+                        ChannelCount::MONO,
+                        ChannelCount::MONO,
+                        x,
+                        512,
+                        |_, b| phaser.process(b).unwrap(),
+                    )]
+                },
+            );
+        }
+    }
 }

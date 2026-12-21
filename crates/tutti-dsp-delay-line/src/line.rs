@@ -53,6 +53,18 @@ pub enum InterpolationMode {
 }
 
 impl InterpolationMode {
+    /// The frames one read weighs: 1 for [`Nearest`](Self::Nearest), 2 for [`Linear`](Self::Linear), 4 for
+    /// [`CubicHermite`](Self::CubicHermite) and the order plus one for [`Lagrange`](Self::Lagrange).
+    #[must_use]
+    pub const fn taps(self) -> usize {
+        match self {
+            Self::Nearest => 1,
+            Self::Linear => 2,
+            Self::CubicHermite => 4,
+            Self::Lagrange(order) => order.get() as usize + 1,
+        }
+    }
+
     /// The frames beyond a delay that this read reaches and so spreads an echo over, past the two
     /// that the tail already allows: the cubic read's fourth tap.
     pub(crate) const fn spread(self) -> usize {

@@ -3,7 +3,7 @@ use alloc::vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_section::ring;
+use tutti_dsp_section::ring_summed;
 use tutti_units::{Latency, Samples, Tail, Unit};
 
 /// The gain of the far path of a head's shadow, `0 <= g < 1`: the level at which the sound of one
@@ -185,10 +185,14 @@ impl<F: Float> ShadowCanceller<F> {
     }
 
     /// How long the output rings after the input stops: the pulses fall by `g` every `delay` frames,
-    /// until they are [`TAIL_FLOOR`] down.
+    /// until all that remain sum to [`TAIL_FLOOR`] of the input's peak (a feed holds a pulse of each
+    /// delay, and the input of one sign to all of them adds them: the sum of the pulses past the
+    /// `n`th is `g^n / (1 - g)`).
     #[must_use]
     pub fn tail(&self) -> Tail {
-        let hops = ring(self.gain.get(), TAIL_FLOOR).to_samples_ceil().get();
+        let hops = ring_summed(self.gain.get(), TAIL_FLOOR)
+            .to_samples_ceil()
+            .get();
         Tail::Finite(Samples::new(
             hops.saturating_add(1).saturating_mul(self.delay),
         ))

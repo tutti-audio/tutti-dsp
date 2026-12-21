@@ -2,7 +2,7 @@ use tutti_buffers::ChannelCount;
 use tutti_music::NoteDuration;
 use tutti_units::{Db, Feedback, SampleRate, Seconds, Tail};
 
-use crate::ring_out::echo_train_to;
+use crate::ring_out::echo_train_to_input;
 use crate::{
     ChannelTimes, DelaySync, DelayTime, FeedbackRouting, FeedbackRoutingError, InterpolationMode,
     NoteTimes,
@@ -293,9 +293,10 @@ impl DelayLayout {
     #[must_use]
     pub fn tail(&self, rate: SampleRate, floor: Db) -> Tail {
         let frames = self.max_delay.frames(rate).get();
-        Tail::Finite(echo_train_to(
+        Tail::Finite(echo_train_to_input(
             (frames + self.interpolation.spread()) as f64,
             2,
+            self.interpolation.taps(),
             Feedback::MAX_STABLE.get(),
             floor,
         ))
