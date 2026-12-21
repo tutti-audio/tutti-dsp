@@ -1,11 +1,10 @@
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{
-    assert_tail_covers, decay_time, impulse, noise, schroeder_curve, tail_stimuli,
-};
+use tutti_dsp_fixtures::{decay_time, impulse, noise, schroeder_curve, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Db;
 
 use super::*;
+use crate::covers::assert_tail_covers_input_peak;
 
 const RATE: SampleRate = SampleRate::HZ_44100;
 
@@ -268,7 +267,7 @@ fn the_declared_tail_covers_the_ring_out() {
                 x.resize(input.len() + tail + 2 * period, 0.0);
                 let (l, r) = run(&mut reverb, &x, 480);
                 let what = format!("{rate:?} room {room} damping {damp}, {name}");
-                assert_tail_covers(&what, input.len(), tail, floor, &[&l, &r]);
+                assert_tail_covers_input_peak(&what, &input, tail, floor, &[&l, &r]);
             }
         }
     }

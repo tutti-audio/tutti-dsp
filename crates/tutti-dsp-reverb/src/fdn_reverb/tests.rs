@@ -1,11 +1,10 @@
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{
-    assert_tail_covers, dtft, dtft_magnitude, impulse, noise, sine, tail_stimuli,
-};
+use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse, noise, sine, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Seconds;
 
 use super::*;
+use crate::covers::assert_tail_covers_input_peak;
 use crate::matrix::tests::{orthogonal_row, reflection, rotation};
 use crate::{Circulant, Dense};
 
@@ -429,7 +428,13 @@ fn the_declared_tail_covers_the_ring_out() {
                     x.resize(input.len() + tail.get() + 2 * longest, 0.0);
                     let out = run(&mut reverb, &x, 480);
                     let what = format!("{matrix:?} {c:?}, {name}");
-                    assert_tail_covers(&what, input.len(), tail.get(), floor, &[&out[0], &out[1]]);
+                    assert_tail_covers_input_peak(
+                        &what,
+                        &input,
+                        tail.get(),
+                        floor,
+                        &[&out[0], &out[1]],
+                    );
                 }
             }
         }

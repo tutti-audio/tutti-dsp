@@ -1,12 +1,12 @@
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_delay_line::{echo_train, echo_train_to};
-use tutti_dsp_fixtures::{
-    assert_tail_covers, decay_time, impulse, noise, schroeder_curve, tail_stimuli,
-};
+use tutti_dsp_fixtures::{decay_time, impulse, noise, schroeder_curve, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_dsp_section::ring;
 use tutti_units::Db;
 
 use super::*;
+use crate::covers::assert_tail_covers_input_peak;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -184,22 +184,27 @@ fn the_declared_tail_covers_the_ring_out() {
                 let mut x = input.clone();
                 x.resize(input.len() + tail.get() + 1_000, 0.0);
                 let (l, r) = run(&mut plate, &x, 480);
-                assert_tail_covers(
+                assert_tail_covers_input_peak(
                     &format!("{rate:?} {c:?}, {name}"),
-                    input.len(),
+                    &input,
                     tail.get(),
                     floor,
                     &[&l, &r],
                 );
             }
-            assert!(plate.tail(floor).samples() <= plate.tail_ceiling(floor).samples());
+            assert!(
+                plate.tail(floor).samples() <= plate.tail_ceiling(floor).samples(),
+                "{rate:?} {c:?} {:?} {:?}",
+                plate.tail(floor),
+                plate.tail_ceiling(floor)
+            );
         }
-        // The ceiling is the longest decay, the lowest bandwidth, the full diffusion and the deepest modulation.
-        let plate = build::<f32>(
+        // The ceiling is the longest decay, the highest damping, the lowest bandwidth, the full diffusion and the deepest modulation.
+        let plate = build::<f64>(
             RATE,
             &PlateControls {
                 depth: Mix::WET,
-                ..controls(8.0, 0.0, 10.0)
+                ..controls(8.0, 1.0, 10.0)
             },
         );
         assert_eq!(plate.tail(floor), plate.tail_ceiling(floor));
@@ -317,7 +322,7 @@ fn slowest_frequency(plate: &PlateReverb<f64>, c: f64) -> (f64, f64) {
         )
 }
 
-/// The frames past the burst that the render rings until it is `floor` under its own peak.
+/// The frames past the burst that the render rings until it is `floor` under the burst's peak, 1.
 fn rings_past(
     plate: &mut PlateReverb<f64>,
     w: f64,
@@ -328,8 +333,7 @@ fn rings_past(
     let mut x: Vec<f64> = (0..burst).map(|n| (w * n as f64).sin()).collect();
     x.resize(burst + silence, 0.0);
     let (l, r) = run(plate, &x, 4_800);
-    let peak = l.iter().chain(&r).fold(0.0f64, |m, y| m.max(y.abs()));
-    let floor = peak * floor.to_amplitude().get();
+    let floor = floor.to_amplitude().get();
     let last = (0..x.len())
         .rev()
         .find(|&n| l[n].abs() > floor || r[n].abs() > floor)
@@ -699,8 +703,8 @@ fn a_value_sent_every_block_converges_as_one_sent_once() {
     }
 }
 
-/// The input's bandwidth low-pass rings on past the tank: a lower bandwidth lengthens the tail by exactly
-/// the difference of the two filters' ring-outs to the floor.
+/// The input's bandwidth low-pass rings on past the tank: a lower bandwidth lengthens the tail, by at
+/// least the difference of the two filters' ring-outs to the floor.
 #[test]
 fn the_bandwidth_filter_adds_its_ring_out_to_the_tail() {
     let plate = build::<f64>(RATE, &PlateControls::DEFAULT);
@@ -722,7 +726,7 @@ fn the_bandwidth_filter_adds_its_ring_out_to_the_tail() {
     };
     let (open, closed) = (tail_at(20_000.0), tail_at(10.0));
     assert!(ring_of(10.0) > 1_000);
-    assert_eq!(closed - open, ring_of(10.0) - ring_of(20_000.0));
+    assert!(closed > open && closed >= ring_of(10.0) - ring_of(20_000.0));
 }
 
 /// A frozen plate keeps the energy of what was in its tank: a burst goes in at a 0.3 s decay, the plate is
@@ -946,4 +950,147 @@ fn the_tail_follows_the_decay_and_the_floor() {
         plate.tail(deep)
     );
     assert!(frames_of(plate.tail_ceiling(deep)) >= long);
+}
+
+/// The frames past `input` that `plate` rings until each of `floors` under the input's peak, rendered
+/// with `silence` frames of silence after it.
+fn ring_out(
+    plate: &mut PlateReverb<f64>,
+    input: &[f64],
+    silence: usize,
+    floors: [Db; 2],
+) -> [usize; 2] {
+    plate.reset();
+    let mut x = input.to_vec();
+    x.resize(input.len() + silence, 0.0);
+    let (l, r) = run(plate, &x, 4_800);
+    let peak = input.iter().fold(0.0f64, |m, y| m.max(y.abs()));
+    floors.map(|floor| {
+        let above = peak * floor.to_amplitude().get();
+        let last = (0..x.len())
+            .rev()
+            .find(|&n| l[n].abs() > above || r[n].abs() > above);
+        last.map_or(0, |n| (n + 1).saturating_sub(input.len()))
+    })
+}
+
+/// The longest ring-out of an impulse, a noise burst and a step, to each of `floors`; `silence` is
+/// how long to render after each.
+fn longest_ring(plate: &mut PlateReverb<f64>, silence: usize, floors: [Db; 2]) -> [usize; 2] {
+    let burst = 6 * plate.loop_frames / 5;
+    [impulse(1), noise(burst, 0x7a11), vec![1.0; burst]]
+        .iter()
+        .map(|input| ring_out(plate, input, silence, floors))
+        .fold([0, 0], |a, b| [a[0].max(b[0]), a[1].max(b[1])])
+}
+
+/// The declared tail to `-60` and `-120` dB covers the longest ring-out of an impulse, a noise burst and a
+/// step, measured from the input's peak, and is near it for a short decay: the three rates (the
+/// lengths scale with the rate) at a decay of 50 ms, undamped and fully damped, state under 2.55 times
+/// the measured ring-out at -60 dB and under 1.9 times at -120 dB. The first pass through the diffusers
+/// and the tank is that ring-out; the bound is a sum over each tap's path, and the sum of the
+/// absolute values of the factors' impulse responses is as far down as a bound that multiplies the
+/// factors goes (the figure is 2.45 and 1.84 at most), so 1.5 times is out of its reach. The longer
+/// decays are the sign-matched test's, and the tone tests'.
+#[test]
+fn the_declared_tail_covers_the_ring_out_and_is_near_it() {
+    let floors = [TAIL_FLOOR, Db::new(-120.0)];
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+        let rate = SampleRate::new(rate).unwrap();
+        for damping in [0.0, 1.0] {
+            let c = controls(0.05, damping, 20_000.0);
+            let mut plate = build::<f64>(rate, &c);
+            let stated = floors.map(|floor| frames_of(plate.tail(floor)));
+            let measured = longest_ring(&mut plate, stated[1] + 4_800, floors);
+            for k in 0..2 {
+                let ratio = stated[k] as f64 / measured[k] as f64;
+                let what = format!(
+                    "{rate:?} damping {damping} {:?}: stated {} measured {}",
+                    floors[k], stated[k], measured[k]
+                );
+                assert!(ratio >= 1.0, "{what}: the tail is short");
+                assert!(ratio < [2.55, 1.9][k], "{what}: ratio {ratio}");
+            }
+        }
+    }
+}
+
+/// The input that rings longest past the tail is the one whose sign follows the response backwards:
+/// each frame of it adds to the output at one frame, so that frame holds the whole sum of the
+/// response's absolute values past the tail. With the input's peak at 1 that frame is under the floor
+/// for every decay, at both floors, with and without the modulation.
+#[test]
+fn the_declared_tail_covers_an_input_signed_to_ring_longest() {
+    let floors = [TAIL_FLOOR, Db::new(-120.0)];
+    let rate = SampleRate::new(8_000.0).unwrap();
+    for (decay, damping, depth) in [
+        (2.0, 0.0, 0.0),
+        (4.0, 0.5, 0.0),
+        (8.0, 0.0, 0.0),
+        (2.0, 0.0, 1.0),
+    ] {
+        let c = PlateControls {
+            depth: Mix::new(depth).unwrap(),
+            ..controls(decay, damping, 20_000.0)
+        };
+        let mut plate = build::<f64>(rate, &c);
+        let stated = floors.map(|floor| frames_of(plate.tail(floor)));
+        let mut impulse_in = vec![0.0; 2 * stated[1] + 1];
+        impulse_in[0] = 1.0;
+        let h = run(&mut plate, &impulse_in, 4_800);
+        let h = [h.0, h.1];
+        for k in 0..2 {
+            let past = |h: &[f64]| h[stated[k] + 1..].iter().map(|v| v.abs()).sum::<f64>();
+            let side = usize::from(past(&h[1]) > past(&h[0]));
+            // The input of `stated` frames, signed as the response reversed.
+            let length = stated[k];
+            let x: Vec<f64> = (0..length)
+                .map(|j| h[side][length + stated[k] - j].signum())
+                .collect();
+            plate.reset();
+            let mut x_out = x.clone();
+            x_out.resize(length + stated[k] + 2_000, 0.0);
+            let (l, r) = run(&mut plate, &x_out, 4_800);
+            assert_tail_covers_input_peak(
+                &format!(
+                    "decay {decay} damping {damping} depth {depth} {:?}",
+                    floors[k]
+                ),
+                &x,
+                stated[k],
+                floors[k],
+                &[&l, &r],
+            );
+        }
+    }
+}
+
+/// The tail never falls as the decay or the damping rises, at each rate and floor, over a fine grid of
+/// both.
+#[test]
+fn the_tail_never_falls_as_the_decay_or_the_damping_rises() {
+    let decays = [0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 1.5, 2.0, 4.0, 8.0];
+    let dampings = [0.0, 0.2, 0.5, 0.8, 1.0];
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+        let rate = SampleRate::new(rate).unwrap();
+        for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+            let tail = |decay: f64, damping: f64| {
+                frames_of(build::<f32>(rate, &controls(decay, damping, 20_000.0)).tail(floor))
+            };
+            for damping in dampings {
+                let tails = decays.map(|d| tail(d, damping));
+                assert!(
+                    tails.windows(2).all(|w| w[0] <= w[1]),
+                    "{rate:?} {floor:?} {damping}: {tails:?}"
+                );
+            }
+            for decay in decays {
+                let tails = dampings.map(|d| tail(decay, d));
+                assert!(
+                    tails.windows(2).all(|w| w[0] <= w[1]),
+                    "{rate:?} {floor:?} {decay}: {tails:?}"
+                );
+            }
+        }
+    }
 }

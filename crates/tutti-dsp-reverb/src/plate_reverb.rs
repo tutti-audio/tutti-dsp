@@ -3,11 +3,9 @@ use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::{
-    AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train_to, loop_gain,
-};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode, loop_gain};
 use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_section::{OnePole, OnePoleState, Pole, ring};
+use tutti_dsp_section::{OnePole, OnePoleState, Pole};
 use tutti_units::{
     AllPassCoefficient, Db, Hz, Latency, Mix, PerTripDecay, ReadPosition, Real, SampleRate,
     SampleSpan, Samples, Seconds, Tail,
@@ -126,11 +124,15 @@ fn scaled(paper: usize, rate: SampleRate) -> NonZeroUsize {
     NonZeroUsize::new(frames.min(1 << 20)).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// The grid of the tank's bound: `TANK_GRID_POINTS` exponential rates `w` in nepers a second, from
-/// `TANK_GRID_TOP` down by `TANK_GRID_STEP` (a quarter octave) each.
-const TANK_GRID_TOP: f64 = 2_000.0;
-const TANK_GRID_STEP: f64 = 0.840_896_415_253_714_5;
-const TANK_GRID_POINTS: usize = 64;
+/// The grid of the path bound: `BOUND_GRID_POINTS` exponential rates `w` in nepers a second, from
+/// `BOUND_GRID_TOP` down by `BOUND_GRID_STEP` (an eighth of an octave) each.
+const BOUND_GRID_TOP: f64 = 2_000.0;
+const BOUND_GRID_STEP: f64 = 0.917_004_043_204_671_2;
+const BOUND_GRID_POINTS: usize = 160;
+
+/// The half-passes of the tank the path bound sizes one by one; the passes after them share one
+/// bound.
+const BOUND_PASSES: usize = 12;
 
 /// The most frames the modulation moves a lattice's delay, either way, at `rate`.
 fn excursion_frames(rate: SampleRate) -> f64 {
@@ -754,12 +756,12 @@ impl<F: Float> PlateReverb<F> {
         self.model(self.taken.gain, self.taken.diffusion, self.taken.depth)
     }
 
-    /// Returns how long it rings after its input stops, until it is `floor` down
-    /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one; a floor twice as deep takes twice
-    /// the trips). The result may be longer than the true ring-out but never shorter. It is for the
-    /// controls it was last given and the ones it is leaving, whichever are longer: the input
-    /// diffusers' echo trains, the tank's trips and the bandwidth low-pass's ring added, or the
-    /// whole path's exponential bound where that is less: it follows the decay.
+    /// Returns how long it rings after its input stops, until it is `floor` below the input's peak
+    /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one). The result may be longer than
+    /// the true ring-out but never shorter, for any input: it bounds the sum of the absolute values
+    /// of the response from a frame on, which is what the input that follows the response's signs
+    /// backwards rings to. It is for the controls it was last given and the ones it is leaving,
+    /// whichever are longer, and it follows the decay and the damping.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let larger = |ramp: &Ramp<F>| -> f64 {
@@ -823,56 +825,38 @@ impl<F: Float> PlateReverb<F> {
     }
 
     fn ring(&self, at: Ring, floor: Db) -> Tail {
-        let Ring {
-            c,
-            band,
-            diffusion,
-            depth,
-            ..
-        } = at;
-        if c >= 1.0 {
+        if at.c >= 1.0 {
             return Tail::Unbounded;
         }
-        // The tank's loop of `T` frames and `c^4` a trip, and the input diffusers before it.
-        let chain = self
-            .input
-            .iter()
-            .zip(INPUT_DIFFUSERS)
-            .map(|(f, (_, g))| echo_train_to(f.delay().get() as f64, 2, diffusion * g, floor))
-            .fold(Samples::ZERO, |sum, t| sum + t);
-        let tank = echo_train_to(
-            self.effective_loop(c, diffusion, depth) as f64,
-            2,
-            c * c * c * c,
-            floor,
-        );
-        let input = ring(band, floor).to_samples_ceil();
-        let trips = chain + tank + input;
-        Tail::Finite(
-            self.path_frames(at, floor)
-                .map_or(trips, |bound| trips.min(Samples::new(bound))),
-        )
+        self.path_frames(at, floor)
+            .map_or(Tail::Unbounded, |frames| Tail::Finite(Samples::new(frames)))
     }
 
     /// The frames after which the plate's output is under `floor` of its input's peak, by a bound on
     /// the size of its impulse response `h` from input to output: `sum |h[j]| s^j <= C(s)` for any
-    /// `s = e^w` over one, so the part of `h` from `n` on is under `s^-n C(s)`, which is under the floor
-    /// from `n = (ln C - ln floor) / w`.
+    /// `s = e^w` over one, so the part of `h` from `n` on is under `s^-n C(s)`.
     ///
     /// `C` follows from the paths. A lattice of `D` frames and coefficient `g` has the impulse
     /// response `-g` at 0 and `(1 - g^2) g^(k-1)` at `k D`, so `sum |h| s^j = |g| + (1 - g^2) u /
     /// (1 - |g| u)` for `u = s^D` and `|g| u < 1`; a delay of `D` frames is `u`, and a pole `p` is
-    /// `(1 - p) / (1 - p s)`. The bandwidth's pole and the four input lattices are a factor each. A
+    /// `(1 - p) / (1 - p s)`. The bandwidth's pole and the four input lattices are the front `B`. A
     /// half-pass of the tank (lattice 1 with its excursion, delay 1, the damping, lattice 2, delay 2)
-    /// has the product `P` of these, and the gain `c^2` is the decay of each half-pass, so `E = c^2 P`,
-    /// a trip is `G = E_0 E_1`, the loop sums `1 / (1 - G)` for `G` under one, and a tap of the half `h`
-    /// is reached by the half's own path (`T_h`: through the lattice 2's inner line or a delay,
-    /// whichever is larger) after or without the other half's pass, and the seven taps of 0.6 of an
-    /// output add: `C = 4.2 B max_h T_h (1 + E_other) / (1 - G)` for the front `B`.
-    /// This is a bound for any `s` where every factor is finite and `G < 1`, so the least of the bounds
-    /// of a fixed grid of `w` is one too, and it is the same grid whatever the controls, so it does not
-    /// fall as `c`, the damping, the diffusion, the depth or the bandwidth's pole rises. `None` when no
-    /// `w` of the grid is allowed: the loop is too slow for it.
+    /// has the product `P` of these, and the gain `c^2` is the decay of each half-pass, so `E = c^2 P`.
+    /// The response is the sum over the number `k` of half-passes before a tap, `k = 0, 1, ..`, each
+    /// half-pass the other half's: a tap of the half `h` is reached by the half's own path (to the
+    /// point it reads, a frame longer than the read) after `k` half-passes, which multiply `E_(1-h)`,
+    /// `E_h`, `E_(1-h)` and so on, and the seven taps of 0.6 of an output side add: `C_k = B sum_taps 0.6
+    /// T E..E`, with each factor in two norms (the sum of the absolute values, and the supremum on the
+    /// circle of radius `1 / s`, through which a loop of all-passes stays under one while `c^4 s^T` is) and a
+    /// term the less of the two bounds. The `BOUND_PASSES` first terms each have their own `w`, so a plate whose loop is too slow
+    /// for one `w` that sums every pass (`G = E_0 E_1` under one) still has the first pass at the `w`
+    /// of its own lattices; the passes after them sum to `(C_K + C_(K+1)) / (1 - G)` at one `w` with
+    /// `G < 1`. The tail of the sum from `n` on is the sum of the terms' tails, so `n` is the least
+    /// frame where it is under the floor, found by bisection; the least is over a fixed grid of
+    /// `w` for each term, and the grid is the same whatever the controls, so every term is a
+    /// bound for any `w` where its factors are finite, and none falls as `c`, the damping, the
+    /// diffusion, the depth or the bandwidth's pole rises. `None` when no `w` of the grid is allowed
+    /// for the passes after the first ones: the loop is too slow for it.
     fn path_frames(&self, at: Ring, floor: Db) -> Option<usize> {
         let Ring {
             c,
@@ -886,57 +870,156 @@ impl<F: Float> PlateReverb<F> {
         let g2 = diffusion * (c + 0.15).clamp(0.25, 0.5);
         // A modulated lattice reads up to this many frames further back.
         let swing = <f64 as Real>::ceil(depth * excursion_frames(self.rate));
-        let eps = <f64 as Real>::ln(floor.to_amplitude().get());
-        // `sum |h| s^j` of a lattice, where `u = s^D`.
-        let lattice = |u: f64, g: f64| (g * u < 1.0).then(|| g + (1.0 - g * g) * u / (1.0 - g * u));
-        let mut best: Option<f64> = None;
-        let mut per_second = TANK_GRID_TOP;
-        for _ in 0..TANK_GRID_POINTS {
+        // The fastest the modulated read's position moves against the frame, `slope`, and what its
+        // linear interpolation gains by it: a frame is read by at most `1 + 2 slope` outputs, so the
+        // gain of the read on a signal is under its square root.
+        let slope =
+            depth * excursion_frames(self.rate) * core::f64::consts::TAU * MODULATION_RATES.1.get()
+                / self.rate.get();
+        let moves_by = <f64 as Real>::sqrt(1.0 + 2.0 * slope);
+        // `ln` of each term's bound at each `w`, per output side: the passes, then the rest.
+        let mut logs = [[[f64::INFINITY; BOUND_GRID_POINTS]; BOUND_PASSES + 1]; 2];
+        let mut rates = [0.0; BOUND_GRID_POINTS];
+        let mut per_second = BOUND_GRID_TOP;
+        for (i, rate) in rates.iter_mut().enumerate() {
             let w = per_second / self.rate.get();
-            per_second *= TANK_GRID_STEP;
+            *rate = w;
+            per_second *= BOUND_GRID_STEP;
             let grow = |frames: f64| <f64 as Real>::exp(w * frames);
             let one_pole = |p: f64| {
                 let s = <f64 as Real>::exp(w);
                 (p * s < 1.0).then(|| (1.0 - p) / (1.0 - p * s))
             };
-            let (Some(pole), Some(front)) = (one_pole(damping), one_pole(band)) else {
+            let (Some(pole), Some(band_pole)) = (one_pole(damping), one_pole(band)) else {
                 continue;
             };
-            let mut front = front;
-            for (f, (_, g)) in self.input.iter().zip(INPUT_DIFFUSERS) {
-                let Some(l) = lattice(grow(f.delay().get() as f64), diffusion * g) else {
-                    front = f64::NAN;
-                    break;
+            // Two norms of the same paths, and a term takes the least of the two bounds: the sum of
+            // the absolute impulse response (`sum |h| s^j`), and the supremum of the response on the
+            // circle of radius `1 / s` (`H_s`), which bounds the sum through Cauchy-Schwarz:
+            // `sum_(j >= n) |h[j]| <= |H_s|_2 s^-n / sqrt(1 - s^-2)`. A lattice is all-pass, so its
+            // supremum grows with the delay it adds and not with the sum of its echoes, and a loop of
+            // them is under one while `c^4 s^T < 1`. The modulated lattice's norm is the sum's, which
+            // bounds an operator whose delay moves.
+            for sup in [false, true] {
+                let spread = if sup {
+                    1.0 / <f64 as Real>::sqrt(1.0 - <f64 as Real>::exp(-2.0 * w))
+                } else {
+                    1.0
                 };
-                front *= l;
+                let lattice = |u: f64, g: f64, moves: bool| {
+                    // A moving read is a contraction times `moves_by`, and Von Neumann's inequality
+                    // bounds the all-pass of it by the same supremum.
+                    let u = if moves { u * moves_by } else { u };
+                    (g * u < 1.0).then(|| {
+                        if sup {
+                            ((u - g) / (1.0 - g * u)).max((u + g) / (1.0 + g * u))
+                        } else {
+                            g + (1.0 - g * g) * u / (1.0 - g * u)
+                        }
+                    })
+                };
+                let mut front = band_pole * spread;
+                for (f, (_, g)) in self.input.iter().zip(INPUT_DIFFUSERS) {
+                    let Some(l) = lattice(grow(f.delay().get() as f64), diffusion * g, false)
+                    else {
+                        front = f64::NAN;
+                        break;
+                    };
+                    front *= l;
+                }
+                if front.is_nan() {
+                    continue;
+                }
+                let halves = [&self.halves[0], &self.halves[1]].map(|h| {
+                    let [d0, d1, d2, d3] = h.lengths.map(|n| n.get() as f64);
+                    let l1 = lattice(
+                        grow(d0 + swing + f64::from(u8::from(swing > 0.0))),
+                        g1,
+                        swing > 0.0,
+                    )?;
+                    let u2 = grow(d2);
+                    let l2 = lattice(u2, g2, false)?;
+                    let to_damper = l1 * grow(d1) * pole;
+                    // The path to the end of the half, and the inner line of lattice 2.
+                    Some((
+                        to_damper * l2 * grow(d3),
+                        l1,
+                        to_damper,
+                        l2,
+                        1.0 / (1.0 - g2 * u2),
+                    ))
+                });
+                let [Some(h0), Some(h1)] = halves else {
+                    continue;
+                };
+                let halves = [h0, h1];
+                let e = [c * c * h0.0, c * c * h1.0];
+                // The product of `k` half-passes before a tap of the half `h`: the other half's first.
+                let passes = |h: usize, k: usize| -> f64 {
+                    (0..k).fold(1.0, |p, j| p * e[if j % 2 == 0 { 1 - h } else { h }])
+                };
+                // A tap's path from its half's input, a frame longer than the read says.
+                let reach = |t: &OutTap| -> f64 {
+                    let (_, l1, to_damper, l2, line) = halves[t.half];
+                    let at = grow(scaled(t.offset, self.rate).get() as f64 + 1.0);
+                    match t.point {
+                        Point::Delay1 => l1 * at,
+                        Point::Lattice2 => to_damper * at * line,
+                        Point::Delay2 => to_damper * l2 * at,
+                    }
+                };
+                let loop_gain = e[0] * e[1];
+                for (terms, taps) in logs.iter_mut().zip(&OUTPUT_TAPS) {
+                    let sum = |k: usize| -> f64 {
+                        taps.iter()
+                            .map(|t| OUTPUT_GAIN * reach(t) * passes(t.half, k))
+                            .sum()
+                    };
+                    let mut least = |k: usize, bound: f64| {
+                        let at = &mut terms[k][i];
+                        *at = at.min(<f64 as Real>::ln(bound));
+                    };
+                    for k in 0..BOUND_PASSES {
+                        least(k, front * sum(k));
+                    }
+                    if loop_gain < 1.0 {
+                        least(
+                            BOUND_PASSES,
+                            front * (sum(BOUND_PASSES) + sum(BOUND_PASSES + 1)) / (1.0 - loop_gain),
+                        );
+                    }
+                }
             }
-            if front.is_nan() {
-                continue;
-            }
-            let halves = [&self.halves[0], &self.halves[1]].map(|h| {
-                let [d0, d1, d2, d3] = h.lengths.map(|n| n.get() as f64);
-                let l1 = lattice(grow(d0 + swing), g1)?;
-                let u2 = grow(d2);
-                let l2 = lattice(u2, g2)?;
-                // The lattice 2's inner line is read up to one trip of itself back.
-                let inner = u2 / (1.0 - g2 * u2);
-                let path = l1 * grow(d1) * pole;
-                Some((path * l2 * grow(d3), path * (l2 * grow(d3)).max(inner)))
-            });
-            let [Some((p0, t0)), Some((p1, t1))] = halves else {
-                continue;
-            };
-            let (e0, e1) = (c * c * p0, c * c * p1);
-            let loop_gain = e0 * e1;
-            if loop_gain >= 1.0 {
-                continue;
-            }
-            let reach = (t0 * (1.0 + e1)).max(t1 * (1.0 + e0));
-            let frames = (<f64 as Real>::ln(4.2 * front * reach / (1.0 - loop_gain)) - eps) / w;
-            best = Some(best.map_or(frames, |b| b.min(frames)));
         }
-        // `as` saturates.
-        best.map(|frames| <f64 as Real>::ceil(frames) as usize)
+        let floor = floor.to_amplitude().get();
+        // The sum over the terms of the least over `w` of `C s^-n`, at `n` frames.
+        let beyond = |side: usize, n: f64| -> f64 {
+            logs[side]
+                .iter()
+                .map(|term| {
+                    let least = term
+                        .iter()
+                        .zip(&rates)
+                        .map(|(ln_c, w)| ln_c - w * n)
+                        .fold(f64::INFINITY, f64::min);
+                    <f64 as Real>::exp(least)
+                })
+                .sum::<f64>()
+        };
+        let (mut low, mut high) = (0.0, f64::from(1u32 << 26));
+        let under = |n: f64| (0..2).all(|side| beyond(side, n) <= floor);
+        if !under(high) {
+            return None;
+        }
+        while high - low > 1.0 {
+            let mid = <f64 as Real>::floor((low + high) / 2.0);
+            if under(mid) {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        Some(high as usize)
     }
 
     /// Runs the mean of the block's input channels through the plate into output channels 0 and 1. No
