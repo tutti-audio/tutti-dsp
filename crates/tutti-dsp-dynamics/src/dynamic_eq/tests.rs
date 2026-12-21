@@ -3,7 +3,7 @@ use tutti_dsp_fixtures::{assert_tail_covers, noise, sine, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
 
 use super::*;
-use crate::testing::{CUTS, amp, db, exact_floor, render, silence_frames, without_the_cycle};
+use crate::testing::{CUTS, amp, db, exact_floor, render, silence_frames};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -640,11 +640,7 @@ fn a_band_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
             silence(&mut ran, 5_003);
             skipped.advance(Samples::new(5_003));
             assert!(ran.is_at_rest() && skipped.is_at_rest());
-            assert!(
-                without_the_cycle(sound_back(&mut ran))
-                    == without_the_cycle(sound_back(&mut skipped)),
-                "{c:?}"
-            );
+            assert!(sound_back(&mut ran) == sound_back(&mut skipped), "{c:?}");
         });
     }
     for mode in [DynamicMode::Upward, DynamicMode::Downward] {
@@ -660,8 +656,7 @@ fn a_band_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
 }
 
 /// When `is_at_rest` is true one more frame of silence changes no bit of the band's state but the
-/// design interval, which `advance` moves, and the filters' states, which are negligible and in
-/// their limit cycle: the detector, the movement, the bell's design and the interval agree after it.
+/// design interval, which `advance` moves, and the filters' states, which are 0: the detector, the movement, the bell's design and the interval agree after it.
 #[test]
 fn a_silent_frame_changes_nothing_of_a_band_at_rest_but_the_interval() {
     flush_denormals::with_no_denormals(|| {

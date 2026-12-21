@@ -1,10 +1,12 @@
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::sine;
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_dsp_section::Section;
 use tutti_units::Hz;
 
 use super::*;
-use crate::testing::{CUTS, amp, exact_floor, render, silence_frames, without_the_cycle};
+use crate::k_weighting::KWeighting;
+use crate::testing::{CUTS, amp, exact_floor, render, silence_frames};
 use crate::weights::ChannelWeight;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -438,10 +440,7 @@ fn a_leveller_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
             run(&mut ran, &vec![0.0; 5_003 * 3 + 37]);
             skipped.advance(Samples::new(5_003 * 3 + 37));
             assert!(ran.is_at_rest() && skipped.is_at_rest(), "{name}");
-            let (a, b) = (
-                without_the_cycle(sound_back(&mut ran)),
-                without_the_cycle(sound_back(&mut skipped)),
-            );
+            let (a, b) = (sound_back(&mut ran), sound_back(&mut skipped));
             assert!(
                 a == b,
                 "{name}: {} against {}",
@@ -493,4 +492,68 @@ fn a_programme_in_the_window_or_a_gain_in_motion_is_not_at_rest() {
         run(&mut l, &tone(0.5, -30.0));
         assert!(!l.is_at_rest());
     });
+}
+
+fn run_in<F: Float>(l: &mut Leveller<F>, input: &[f64]) -> Vec<F> {
+    let input: Vec<F> = input.iter().map(|&x| F::from_design(x)).collect();
+    render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
+        l.process(b).unwrap()
+    })
+}
+
+/// The frames of silence, in steps of 16, until `l` is at rest, or `None` past `limit`.
+fn silence_until_rest<F: Float>(l: &mut Leveller<F>, limit: usize) -> Option<usize> {
+    (0..=limit / 16).find_map(|n| {
+        if l.is_at_rest() {
+            return Some(n * 16);
+        }
+        run_in(l, &[0.0; 16]);
+        None
+    })
+}
+
+/// A leveller that has cut a loud programme comes to rest on silence in `f32` as in `f64`, in the
+/// frames of the weighting's ring to the level (a section's state under it is 0) and the 32 hops after
+/// the hop that ring ends in, which leave the window: the weighting's ring ends at exactly 0, so
+/// the window's power sums are 0 once the ring's hops have left it. Not before the 31 hops of the
+/// window. A skip of the silence that follows gives the bits of the run of it.
+#[test]
+fn a_cut_leveller_comes_to_rest_within_the_weighting_ring_and_the_window_in_both_floats() {
+    fn check<F: Float>() -> usize {
+        flush_denormals::with_no_denormals(|| {
+            let cut = LevellerControls {
+                max_cut: Db::new(30.0),
+                ..controls(-23.0, 0.3, 0.5)
+            };
+            let hop = 4_800;
+            let mut ran = leveller::<F>(&cut);
+            run_in(&mut ran, &tone(6.0, -10.0));
+            assert!(!ran.is_at_rest());
+            let level = Db::new(20.0 * f64::log10(tutti_dsp_section::negligible::<F>().into()));
+            let ring = KWeighting::new(RATE)
+                .unwrap()
+                .sections::<F>()
+                .tail(level)
+                .samples()
+                .unwrap()
+                .get();
+            let bound = ring.div_ceil(hop) * hop + 32 * hop;
+            let rest = silence_until_rest(&mut ran, bound).unwrap_or_else(|| {
+                panic!("{}: not at rest in {bound}", core::any::type_name::<F>())
+            });
+            assert!(
+                rest >= 31 * hop,
+                "the window holds the programme until then"
+            );
+            let mut skipped = ran.clone();
+            run_in(&mut ran, &vec![0.0; 5_003 * 3 + 37]);
+            skipped.advance(Samples::new(5_003 * 3 + 37));
+            assert!(ran.is_at_rest() && skipped.is_at_rest());
+            let back = tone(1.0, -30.0);
+            assert!(run_in(&mut ran, &back) == run_in(&mut skipped, &back));
+            rest
+        })
+    }
+    check::<f32>();
+    check::<f64>();
 }

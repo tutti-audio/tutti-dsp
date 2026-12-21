@@ -3,6 +3,7 @@ use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail, Unit};
 
 use crate::design::{DesignError, clamp_gain, half_gain, prewarp, prewarp_clamped};
+use crate::negligible;
 use crate::tail::ring_out;
 use crate::{SecondOrder, Section};
 
@@ -733,15 +734,33 @@ impl<F: Real> SvfCoefficients<F> {
     /// so a term added to the state one at a time is lost whenever it is under half the state's
     /// ulp, while the sum of the terms keeps its relative precision and rounds into the state
     /// once.
+    ///
+    /// # The end of a ring
+    ///
+    /// A state is its previous value plus a step, and under flush-to-zero (the renderer runs in
+    /// `flush_denormals::with_no_denormals`) a step under the smallest normal float is 0: the term
+    /// `d ic1` of a state under `MIN_POSITIVE / d` is a subnormal and vanishes, and the state stops
+    /// shrinking while it is still normal. Without it the ring ends in a fixed value or a slow
+    /// rotation of the two states between 1e-38 and 1e-29 in `f32` (and `MIN_POSITIVE / d` in
+    /// general), where no decay is left to carry it down to 0. A frame that leaves both states
+    /// under [`negligible()`] sets them to 0, so a ring ends at exactly 0 and the
+    /// state is at its fixed point for silence. The output of the frame is that of the states it started
+    /// from, and any signal whose states do not both fall under the level has the bits it would
+    /// have without this.
     #[inline]
     pub fn tick(&self, state: &mut SvfState<F>, x: F) -> F {
         let SvfState { ic1eq, ic2eq } = *state;
         let v3 = x - ic2eq;
         let v1 = ic1eq + (self.a2 * v3 - self.d * ic1eq);
         let v2 = ic2eq + (self.a2 * ic1eq + self.a3 * v3);
-        *state = SvfState {
-            ic1eq: v1 + v1 - ic1eq,
-            ic2eq: v2 + v2 - ic2eq,
+        let (ic1eq, ic2eq) = (v1 + v1 - ic1eq, v2 + v2 - ic2eq);
+        // Both integrators under the level: the ring has ended, and the state is 0 (see above).
+        let level = negligible::<F>();
+        let ended = ic1eq.abs() < level && ic2eq.abs() < level;
+        *state = if ended {
+            SvfState::default()
+        } else {
+            SvfState { ic1eq, ic2eq }
         };
         self.m0 * x + self.m1 * v1 + self.m2 * v2
     }

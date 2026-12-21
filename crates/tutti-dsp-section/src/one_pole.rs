@@ -1,3 +1,4 @@
+use crate::negligible;
 use tutti_units::{Hz, Real, SampleRate, Seconds};
 
 /// A value being smoothed by a [`OnePole`], together with the rounding error left over from earlier
@@ -215,6 +216,10 @@ impl<F: Real> OnePole<F> {
     /// A `target` that is NaN or infinite is ignored: the value stays where it was, so it keeps
     /// the last finite value. A target that is not finite would otherwise make the value, and every
     /// step after it, NaN or infinite.
+    ///
+    /// A value and a target both under [`negligible()`] end the move: the value is the target, so a
+    /// smoother whose target is 0 ends at exactly 0 under flush-to-zero, where its steps would stop
+    /// at `MIN_POSITIVE / c`.
     #[inline]
     pub fn step(self, state: &mut OnePoleState<F>, target: F) -> F {
         if !target.is_finite() {
@@ -226,6 +231,12 @@ impl<F: Real> OnePole<F> {
                 let value = state.value + moved;
                 state.compensation = moved - (value - state.value);
                 state.value = value;
+                // Under flush-to-zero a step under the smallest normal float is 0, so a value
+                // nearing a target of 0 stops at `MIN_POSITIVE / c`: both under the level end it.
+                let level = negligible::<F>();
+                if value.abs() < level && target.abs() < level {
+                    *state = OnePoleState::at(target);
+                }
             }
             Self::Decay(r) => *state = OnePoleState::at(target + r * (state.value - target)),
         }

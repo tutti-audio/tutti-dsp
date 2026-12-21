@@ -94,18 +94,3 @@ pub(crate) fn silence_frames(tail: tutti_units::Tail) -> usize {
 pub(crate) fn flush_frames(attack: f64, release: f64) -> usize {
     (745.0 * 48_000.0 * attack.max(release)).ceil() as usize + 64
 }
-
-/// `x` with every sample under 1e-19 in magnitude taken to 0: the output of a state-variable
-/// section that has rung out ends in a limit cycle of values near the smallest normal float, which a
-/// run of silence of another length leaves in another phase and a skipped call leaves as it was.
-pub(crate) fn without_the_cycle<F: Float>(x: Vec<F>) -> Vec<F> {
-    x.into_iter()
-        .map(|v| {
-            if v.abs() < F::from_design(1e-19) {
-                F::ZERO
-            } else {
-                v
-            }
-        })
-        .collect()
-}

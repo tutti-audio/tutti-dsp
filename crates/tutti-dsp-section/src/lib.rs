@@ -90,6 +90,15 @@
 //! filter under `flush_denormals::with_no_denormals` in a real-time audio callback, or wrap a
 //! per-sample loop or an offline [`Filter`] in it yourself.
 //!
+//! Under that flush-to-zero the ring of every section ends at exactly 0 and the state is then its
+//! fixed point for silence (a state that is 0 stays 0, bit for bit): a [`FirstOrder`] and an
+//! [`OrthogonalAllPass`] fall to the smallest normal float and are flushed, and an [`Svf`], a
+//! [`SecondOrder`] and a [`OnePole`] toward 0 are taken to 0 once their state is under
+//! [`negligible()`] (1e-19 in `f32`, 1e-150 in `f64`), because a recursion that adds a step to its
+//! state stops where the step falls under the smallest normal float, with the state still normal
+//! (see [`SvfCoefficients::tick`]). A runner can then ask whether a ring has ended by comparing its
+//! state with 0.
+//!
 //! The `f32` direct form places its coefficients with 24 bits, which is not enough for a low
 //! cutoff at a high rate: a [`SecondOrder`] lowpass at 20 Hz and 192 kHz in `f32` has a gain of
 //! 0.902 at 5 Hz where `f64` gives 0.998, though the pole radius agrees to 6e-9. Such a section
@@ -103,9 +112,12 @@ extern crate alloc;
 mod design;
 mod filter;
 mod first_order;
+mod negligible;
 mod one_pole;
 mod orthogonal_all_pass;
 mod pole;
+#[cfg(test)]
+mod rest_tests;
 mod ring;
 mod second_order;
 mod section;
@@ -124,6 +136,7 @@ pub use design::{
 };
 pub use filter::Filter;
 pub use first_order::{FirstOrder, FirstOrderState};
+pub use negligible::negligible;
 pub use one_pole::{OnePole, OnePoleState};
 pub use orthogonal_all_pass::{OrthogonalAllPass, OrthogonalAllPassState};
 pub use pole::Pole;

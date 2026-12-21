@@ -6,7 +6,6 @@ use tutti_buffers::{ChannelCount, Float, Planes};
 use tutti_dsp_section::{DesignError, Svf, SvfCoefficients, SvfState};
 use tutti_units::{Hz, Q, SampleRate};
 
-use crate::common::negligible;
 use crate::key::{key_level, key_levels, largest_level};
 
 /// A filter applied to the signal a dynamics processor measures, not to the signal it processes.
@@ -130,14 +129,10 @@ impl<F: Float> KeyPath<F> {
         self.coefficients = coefficients;
     }
 
-    /// Whether the key's ring has ended: no filter is on, or every state of it is under the bound of a
-    /// negligible value ([`negligible`]), so that a silent key reads as silence.
+    /// Whether the key's ring has ended: no filter is on, or every state of it is 0, so that a
+    /// silent key reads as silence.
     pub(crate) fn is_at_rest(&self) -> bool {
-        self.coefficients.is_none()
-            || self
-                .states
-                .iter()
-                .all(|state| state.get().iter().all(|v| v.abs() < negligible::<F>()))
+        self.coefficients.is_none() || self.states.iter().all(|state| state.get() == [F::ZERO; 2])
     }
 
     /// Silences the filter's state.

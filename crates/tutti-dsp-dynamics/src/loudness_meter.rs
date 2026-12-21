@@ -5,7 +5,6 @@ use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes};
 use tutti_dsp_section::{DesignError, Section, Series, SvfCoefficients, SvfState};
 use tutti_units::{Db, SampleRate, Seconds};
 
-use crate::common::negligible;
 use crate::k_weighting::KWeighting;
 use crate::weights::ChannelWeights;
 
@@ -444,16 +443,15 @@ impl<F: Float> LoudnessMeter<F> {
     }
 
     /// Whether the meter has come to rest on silence: the window holds only silence and every state
-    /// of the weighting is negligible, so that a silent frame measures no power and changes no
+    /// of the weighting is 0, so that a silent frame measures no power and changes no
     /// state a reading shows. The count of hops completed and the blocks dropped for want of a store
     /// move on, and nothing reads them here.
     pub(crate) fn is_at_rest(&self) -> bool {
         self.window.is_silent()
-            && self.states.iter().all(|state| {
-                state
-                    .iter()
-                    .all(|s| s.get().iter().all(|v| v.abs() < negligible::<F>()))
-            })
+            && self
+                .states
+                .iter()
+                .all(|state| state.iter().all(|s| s.get() == [F::ZERO; 2]))
     }
 
     /// The momentary loudness in LKFS: the last gating block of 400 ms; `None` before one has

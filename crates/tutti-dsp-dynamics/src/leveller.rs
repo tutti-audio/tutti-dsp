@@ -170,8 +170,7 @@ impl<F: Float> Leveller<F> {
     /// ring is a slot no reading shows), so that a stretch of silence leaves the leveller as it is, bit
     /// for bit, and a node that has run silence until this is true can report idle and skip, calling
     /// `advance` with the frames it skipped. The window holds only silence, the weighting's ring has
-    /// ended (every state is negligible: the ring of a state-variable section ends in a limit cycle
-    /// near the smallest float and not at 0), the loudness read and the aim are those of the empty
+    /// ended (every state is 0), the loudness read and the aim are those of the empty
     /// window, and the gain, with the remainder its pole keeps, is a fixed point of a step toward the
     /// aim (or does not step: a gain under an aim it may not rise to stays). A gain over its aim
     /// falls to it for as long as the pole takes ([`tail`](Self::tail)), and is at rest on landing.

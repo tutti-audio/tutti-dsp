@@ -207,8 +207,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// Whether the processor has come to rest on a silent key: one more frame of it changes no
     /// state, so that a stretch of silence leaves the processor as it is, bit for bit, and a node
     /// that has run silence until this is true can report idle and skip. The makeup is not moving,
-    /// the key filter's ring has ended (it is off, or every state is negligible: the ring of a
-    /// state-variable section ends in a limit cycle near the smallest float and not at 0) and the
+    /// the key filter's ring has ended (it is off, or every state is 0) and the
     /// gain change, with the remainder its pole keeps, is a fixed point of a step toward
     /// [`rest`](Self::rest). The pole lands exactly on a rest that is not 0 dB (later than
     /// [`tail`](Self::tail) at -120 dB says); toward a rest of 0 dB it falls to the smallest floats

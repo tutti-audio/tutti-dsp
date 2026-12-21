@@ -6,7 +6,7 @@ use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 
 use super::*;
 use crate::Follower;
-use crate::testing::{CUTS, amp, db, render, without_the_cycle};
+use crate::testing::{CUTS, amp, db, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const RAMP: Samples = Samples::new(240);
@@ -725,10 +725,7 @@ fn a_multiband_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
             let mut skipped = ran.clone();
             silence(&mut ran, 5_003);
             assert!(ran.is_at_rest());
-            assert!(
-                without_the_cycle(sound_back(&mut ran))
-                    == without_the_cycle(sound_back(&mut skipped))
-            );
+            assert!(sound_back(&mut ran) == sound_back(&mut skipped));
         });
     }
     check::<f64>();

@@ -50,6 +50,8 @@ tutti-dsp-fixtures.workspace = true
 tutti-test-support.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
+# The flush-to-zero the tests of what comes to rest run under, as the renderer does.
+flush-denormals.workspace = true
 # The per-sample benches.
 criterion.workspace = true
 

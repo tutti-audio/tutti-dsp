@@ -871,11 +871,9 @@ fn frames_to_rest(crossover: &mut Crossover<f64>, limit: usize) -> Option<usize>
     })
 }
 
-/// A crossover is at rest once its splits are still and every state is negligible: a fresh one is, one
-/// that has seen sound is not, and under the renderer's flush-to-zero it comes to rest in both floats
-/// (the ring ends in a limit cycle of two values near the smallest normal float, which equality with
-/// the next frame never sees). A retarget in progress is not at rest. After it, a stretch of silence
-/// changes no band by more than the cycle's size.
+/// A crossover is at rest once its splits are still and every state is 0: a fresh one is, one that has
+/// seen sound is not, and under the renderer's flush-to-zero it comes to rest in both floats. A
+/// retarget in progress is not at rest. After it, a stretch of silence leaves every band at exactly 0.
 #[test]
 fn at_rest_is_the_end_of_the_ring_and_a_still_split() {
     for splits in SPLITS {
@@ -896,10 +894,7 @@ fn at_rest_is_the_end_of_the_ring_and_a_still_split() {
         let after = flush_denormals::with_no_denormals(|| {
             run(&mut crossover, &vec![0.0; 2_000], usize::MAX)
         });
-        assert!(
-            after.iter().flatten().all(|y| y.abs() < 1e-150),
-            "{splits:?}"
-        );
+        assert!(after.iter().flatten().all(|y| *y == 0.0), "{splits:?}");
         // A split that moves is not at rest, even with silent states.
         let mut moving = Crossover::<f64>::new(
             ChannelCount::MONO,
@@ -917,7 +912,7 @@ fn at_rest_is_the_end_of_the_ring_and_a_still_split() {
     }
 }
 
-/// The same in `f32`, whose bound is 1e-19.
+/// The same in `f32`.
 #[test]
 fn at_rest_comes_in_f32_too() {
     let mut crossover = Crossover::<f32>::new(

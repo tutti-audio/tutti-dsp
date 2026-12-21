@@ -4,7 +4,7 @@ use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
 
 use crate::design::{DesignError, half_gain, omega, unit_delay};
 use crate::tail::ring_out;
-use crate::{FirstOrder, Section};
+use crate::{FirstOrder, Section, negligible};
 
 /// The second-order section `H(z) = (b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2)`, in
 /// transposed direct form II (after Julius O. Smith, *Introduction to Digital Filters*), with the
@@ -119,11 +119,24 @@ impl<F: Real> SecondOrder<F> {
     }
 
     /// Runs one frame: `y = b0 x + s0`, then `s0 = b1 x - a1 y + s1` and `s1 = b2 x - a2 y`.
+    ///
+    /// A frame that leaves both states under [`negligible()`] sets them to 0. Under flush-to-zero a
+    /// product under the smallest normal float is 0, and the ring of a pair of poles near the unit
+    /// circle ends in a rotation of the two states near 1e-37 in `f32` and never at 0; with the
+    /// states at 0 the section is at its fixed point for silence. The output of the frame is that
+    /// of the states it started from, and a signal whose states do not both fall under the level
+    /// has the bits it would have without this.
     #[inline]
     pub fn tick(&self, state: &mut SecondOrderState<F>, x: F) -> F {
         let [s0, s1] = state.0;
         let y = self.b0 * x + s0;
-        state.0 = [self.b1 * x - self.a1 * y + s1, self.b2 * x - self.a2 * y];
+        let next = [self.b1 * x - self.a1 * y + s1, self.b2 * x - self.a2 * y];
+        let level = negligible::<F>();
+        state.0 = if next[0].abs() < level && next[1].abs() < level {
+            [F::ZERO; 2]
+        } else {
+            next
+        };
         y
     }
 

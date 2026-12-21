@@ -9,7 +9,7 @@ use tutti_units::{
 };
 
 use crate::Follower;
-use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, clamp_db, level_db, negligible, ramp_tail};
+use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, clamp_db, level_db, ramp_tail};
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
@@ -133,13 +133,10 @@ impl<F: Float> Bell<F> {
         self.states.fill(SvfState::default());
     }
 
-    /// Whether the ramp is still and every state is negligible.
+    /// Whether the ramp is still and every state is 0.
     fn is_at_rest(&self) -> bool {
         !self.coefficients.is_moving()
-            && self
-                .states
-                .iter()
-                .all(|state| state.get().iter().all(|v| v.abs() < negligible::<F>()))
+            && self.states.iter().all(|state| state.get() == [F::ZERO; 2])
     }
 
     /// One block through the bell: the coefficients advance a step a frame while they ramp, so the
@@ -323,8 +320,7 @@ impl<F: Float> DynamicEq<F> {
     /// true can report idle and skip, calling `advance` with the frames it skipped. The detector's
     /// mean square and the movement (with the remainder its pole keeps) are fixed points of a
     /// silent frame, the bell is designed for the movement and not ramping, and the ring of the key's
-    /// band-pass and of the bell has ended (every state is negligible: the ring of a state-variable
-    /// section ends in a limit cycle near the smallest float and not at 0). A movement toward a
+    /// band-pass and of the bell has ended (every state is 0). A movement toward a
     /// rest that is not 0 lands on it exactly, later than [`tail`](Self::tail) at -120 dB says;
     /// the mean square falls to the smallest floats and is at rest only once the renderer's
     /// flush-to-zero has taken it to 0. Costs a step of the detector and the follower and a pass

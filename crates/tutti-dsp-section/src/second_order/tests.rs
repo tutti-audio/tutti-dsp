@@ -1,8 +1,9 @@
 use core::f64::consts::PI;
 
 use super::*;
+use crate::negligible;
 use crate::testing::{Polar, impulse, run};
-use tutti_dsp_fixtures::noise;
+use tutti_dsp_fixtures::{noise, sine};
 
 const RATES: [SampleRate; 3] = [
     SampleRate::HZ_44100,
@@ -348,4 +349,89 @@ fn the_distance_is_the_sum_of_the_coefficient_changes() {
     for bad in [f64::NAN, f64::NEG_INFINITY] {
         assert!(!from.distance(&SecondOrder { b2: bad, ..to }).is_finite());
     }
+}
+
+/// The tick before the end of a ring took the states to 0, as it was.
+fn tick_before<F: Real>(c: &SecondOrder<F>, state: &mut SecondOrderState<F>, x: F) -> F {
+    let [s0, s1] = state.0;
+    let y = c.b0 * x + s0;
+    state.0 = [c.b1 * x - c.a1 * y + s1, c.b2 * x - c.a2 * y];
+    y
+}
+
+/// A signal whose two states are never both under [`negligible()`] has the bits of the tick before
+/// the end of a ring, in the output and in the states, over every response, `Q`, cutoff and rate
+/// here.
+fn unchanged_where_the_states_stay_above<F: Real>() {
+    let signals: [Vec<f64>; 3] = [
+        noise(8_000, 7),
+        sine(8_000, Hz::new(440.0), SampleRate::HZ_48000),
+        (0..8_000)
+            .map(|n| if n % 2_000 < 1_000 { 1.0 } else { -0.25 })
+            .collect(),
+    ];
+    let gain = Db::new(9.0);
+    let mut frames = 0;
+    for rate in RATES {
+        for fc in [60.0, 440.0, 1_000.0, 9_000.0, 15_000.0] {
+            for raw in [0.3, 0.8, 2.0, 12.0] {
+                let (fc, q) = (Hz::new(fc), q(raw));
+                let designs = [
+                    SecondOrder::<F>::lowpass(fc, q, rate).unwrap(),
+                    SecondOrder::<F>::highpass(fc, q, rate).unwrap(),
+                    SecondOrder::<F>::bandpass(fc, q, rate).unwrap(),
+                    SecondOrder::<F>::notch(fc, q, rate).unwrap(),
+                    SecondOrder::<F>::allpass(fc, q, rate).unwrap(),
+                    SecondOrder::<F>::peaking(fc, q, gain, rate).unwrap(),
+                    SecondOrder::<F>::low_shelf(fc, q, -gain, rate).unwrap(),
+                    SecondOrder::<F>::high_shelf(fc, q, gain, rate).unwrap(),
+                ];
+                for c in designs {
+                    for signal in &signals {
+                        let (mut new, mut old) =
+                            (SecondOrderState::default(), SecondOrderState::default());
+                        for &x in signal {
+                            let x = F::from_design(x);
+                            let (got, want) = (c.tick(&mut new, x), tick_before(&c, &mut old, x));
+                            assert_eq!(got.into().to_bits(), want.into().to_bits());
+                            assert_eq!(new, old);
+                            frames += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(frames > 1_000_000);
+}
+
+#[test]
+fn the_end_of_a_ring_changes_no_bit_of_a_signal_that_stays_above_the_level() {
+    unchanged_where_the_states_stay_above::<f32>();
+    unchanged_where_the_states_stay_above::<f64>();
+}
+
+/// A ring is the tick before the end of a ring until both states are under the level, and 0 from the
+/// frame that leaves them there.
+#[test]
+fn a_ring_is_unchanged_down_to_the_level_and_then_0() {
+    let c = SecondOrder::<f32>::lowpass(Hz::new(200.0), q(0.5), SampleRate::HZ_48000).unwrap();
+    let level = negligible::<f32>();
+    let (mut new, mut old) = (SecondOrderState::default(), SecondOrderState::default());
+    c.tick(&mut new, 1.0);
+    tick_before(&c, &mut old, 1.0);
+    let mut ended = None;
+    flush_denormals::with_no_denormals(|| {
+        for n in 0..4_000 {
+            c.tick(&mut new, 0.0);
+            tick_before(&c, &mut old, 0.0);
+            if old.0.iter().all(|v| v.abs() < level) {
+                ended = Some(n);
+                break;
+            }
+            assert_eq!(new, old);
+        }
+    });
+    assert!(ended.is_some_and(|n| n > 100), "the ring reaches the level");
+    assert_eq!(new.0, [0.0; 2]);
 }
