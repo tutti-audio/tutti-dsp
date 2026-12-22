@@ -9,6 +9,7 @@ use crate::{SecondOrder, Section};
 
 mod controls;
 
+pub(crate) use controls::Tone;
 pub use controls::{SvfControls, SvfShape};
 
 /// The second-order state-variable filter (SVF) as a design: the integrator gain `g`, the damping

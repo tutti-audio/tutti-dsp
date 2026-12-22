@@ -1,10 +1,11 @@
 //! The controls a state-variable response is designed from, and the one recipe of each response
-//! that the clamped designs of [`Svf`] solve.
+//! that both the clamped designs of [`Svf`] and [`ModulatedSvf`](crate::ModulatedSvf) solve.
 
+use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate};
 
 use super::{Solved, Svf};
-use crate::design::{clamp_gain, prewarp_clamped};
+use crate::design::{clamp_cutoff, clamp_gain, prewarp_clamped};
 
 /// A response of the state-variable filter, with its gain where it has one. Each is the
 /// constructor of [`Svf`] of the same name.
@@ -76,6 +77,28 @@ impl SvfControls {
     pub fn design<F: Real>(&self, rate: SampleRate) -> Svf<F> {
         Tone::of(self.shape).solve(self.cutoff, self.q.get(), rate)
     }
+
+    /// The controls with every value moved into the range the clamped designs take: the same
+    /// design.
+    pub(crate) fn clamped(self, rate: SampleRate) -> Self {
+        let shape = match self.shape {
+            SvfShape::Peaking { gain } => SvfShape::Peaking {
+                gain: clamp_gain(gain),
+            },
+            SvfShape::LowShelf { gain } => SvfShape::LowShelf {
+                gain: clamp_gain(gain),
+            },
+            SvfShape::HighShelf { gain } => SvfShape::HighShelf {
+                gain: clamp_gain(gain),
+            },
+            other => other,
+        };
+        Self {
+            shape,
+            cutoff: clamp_cutoff(self.cutoff, rate),
+            q: Q::clamped(clamped_q(self.q.get())),
+        }
+    }
 }
 
 /// `q` moved into [`MIN_Q`](crate::MIN_Q) up to [`MAX_Q`](crate::MAX_Q).
@@ -142,5 +165,21 @@ impl Tone {
             k,
             mix: [m0, plus + k * per_k * then, m2],
         })
+    }
+}
+
+impl Lerp for Tone {
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        Self(core::array::from_fn(|i| {
+            lerp_step(self.0[i], to.0[i], k, n)
+        }))
+    }
+
+    fn distance(&self, to: &Self) -> f64 {
+        self.0
+            .iter()
+            .zip(&to.0)
+            .map(|(&a, &b)| step_distance(a, b))
+            .sum()
     }
 }

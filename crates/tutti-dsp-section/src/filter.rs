@@ -136,6 +136,16 @@ impl<S: Section> Filter<S> {
         self.states.fill(S::State::default());
     }
 
+    /// Moves the ramp on by `frames` steps, as processing that many frames does.
+    pub(crate) fn advance(&mut self, frames: Samples) {
+        self.coefficients.advance(frames);
+    }
+
+    /// The state of each channel.
+    pub(crate) fn states(&self) -> &[S::State] {
+        &self.states
+    }
+
     /// The design the coefficients are moving to.
     #[must_use]
     pub fn target(&self) -> S {
@@ -237,12 +247,44 @@ where
             for (y, &x) in y_rest.iter_mut().zip(x_rest) {
                 *y = target.tick(state, x);
             }
-            if !S::is_finite(state) {
-                *state = S::State::default();
-            }
+            reset_non_finite::<S>(state);
         }
         Ok(())
     }
+
+    /// [`process`](Self::process) with the coefficients of each frame chosen by `choose`, which is
+    /// called once for every frame, in order, with the frame and the ramped coefficients of it. The
+    /// block is of the filter's width, which the caller has checked.
+    pub(crate) fn process_choosing(
+        &mut self,
+        block: &mut Block<'_, S::Sample>,
+        mut choose: impl FnMut(usize, S) -> S,
+    ) {
+        let frames = block.frames();
+        let n = frames.get();
+        let (input, mut output) = block.split();
+        let ramp = self.coefficients.block(frames);
+        let mut chunk = [ramp.target(); CHUNK];
+        for start in (0..n).step_by(CHUNK) {
+            let end = n.min(start + CHUNK);
+            let chunk = &mut chunk[..end - start];
+            for (i, coefficients) in (start..).zip(chunk.iter_mut()) {
+                *coefficients = choose(i, ramp.at(i));
+            }
+            for (c, state) in self.states.iter_mut().enumerate() {
+                let x = &input.plane(c)[start..end];
+                let y = &mut output.plane_mut(c)[start..end];
+                for ((y, &x), coefficients) in y.iter_mut().zip(x).zip(&*chunk) {
+                    *y = coefficients.tick(state, x);
+                }
+            }
+        }
+        // After the whole block, as `process` resets.
+        for state in &mut self.states {
+            reset_non_finite::<S>(state);
+        }
+    }
+
     /// Filters a buffer in place: channel `c` goes through the section and back into channel `c`.
     /// It is [`process`](Self::process) for a port that is both input and output, with the same
     /// ramp, the same reset of a channel a NaN or an infinity reached and the same values, bit for
@@ -294,11 +336,21 @@ where
             for y in y_rest {
                 *y = target.tick(state, *y);
             }
-            if !S::is_finite(state) {
-                *state = S::State::default();
-            }
+            reset_non_finite::<S>(state);
         }
         Ok(())
+    }
+}
+
+/// The frames whose coefficients [`Filter::process_choosing`] computes before the channels take
+/// them.
+const CHUNK: usize = 64;
+
+/// The zero state in place of one a NaN or an infinity has reached.
+#[inline]
+fn reset_non_finite<S: Section>(state: &mut S::State) {
+    if !S::is_finite(state) {
+        *state = S::State::default();
     }
 }
 
