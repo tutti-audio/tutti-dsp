@@ -7,7 +7,7 @@ use core::fmt;
 use num_complex::Complex;
 use realfft::{ComplexToReal, FftError, RealFftPlanner, RealToComplex};
 use tutti_buffers::{Block, ChannelCount, Float, Planes, Sample};
-use tutti_units::{Db, Latency, Samples, Tail};
+use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::FftFloat;
 use crate::mass::Mass;
@@ -56,7 +56,9 @@ pub const MAX_PARTITION: usize = 1 << 20;
 /// An impulse response prepared for fast convolution: split into partitions of equal length and
 /// transformed once.
 ///
-/// Build it with [`new`](Self::new) or [`zero_latency`](Self::zero_latency). Nothing writes it after
+/// Build it with [`new`](Self::new) or [`zero_latency`](Self::zero_latency), from the taps and the
+/// sample rate they were made at. A convolver at another rate refuses it: nothing here resamples.
+/// Nothing writes it after
 /// it is built, and a [`Convolver`] borrows it for each call, so as many as you like read one.
 ///
 /// # Examples
@@ -64,16 +66,17 @@ pub const MAX_PARTITION: usize = 1 << 20;
 /// ```
 /// use tutti_dsp_fir::PartitionedResponse;
 /// use tutti_buffers::Planes;
-/// use tutti_units::Samples;
+/// use tutti_units::{SampleRate, Samples};
 ///
 /// let ir = [1.0f32, 0.0, 0.5];
-/// let response = PartitionedResponse::<f32>::new(&Planes::mono(&ir), Samples::new(4)).unwrap();
+/// let response = PartitionedResponse::<f32>::new(&Planes::mono(&ir), SampleRate::HZ_48000, Samples::new(4)).unwrap();
 /// assert_eq!(response.len(), Samples::new(3));
 /// assert_eq!(response.partition(), Samples::new(4));
 /// assert!(!response.is_zero_latency());
 /// ```
 pub struct PartitionedResponse<F: Float + FftFloat> {
     pub(crate) id: u64,
+    rate: SampleRate,
     partition: usize,
     ir_len: usize,
     /// The partitions covered by the transforms.
@@ -99,7 +102,8 @@ impl<F: Float + FftFloat> fmt::Debug for PartitionedResponse<F> {
 }
 
 impl<F: Float + FftFloat> PartitionedResponse<F> {
-    /// The response `ir`, one channel, cut into partitions of `partition` frames and transformed.
+    /// The response `ir`, one channel of taps made at `rate`, cut into partitions of `partition`
+    /// frames and transformed.
     /// The convolver built from it delays its output by `partition` frames;
     /// [`zero_latency`](Self::zero_latency) removes the delay. This allocates; call it while setting
     /// up, not from the audio callback.
@@ -114,9 +118,10 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     /// [`PartitionedResponseError::Overflow`] for finite taps whose transform is not.
     pub fn new<S: Sample>(
         ir: &Planes<'_, S>,
+        rate: SampleRate,
         partition: Samples,
     ) -> Result<Self, PartitionedResponseError> {
-        Self::split(ir, partition, false)
+        Self::split(ir, rate, partition, false)
     }
 
     /// As [`new`](Self::new), and the first `partition` taps run as a direct filter so the
@@ -128,13 +133,15 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     /// As [`new`](Self::new).
     pub fn zero_latency<S: Sample>(
         ir: &Planes<'_, S>,
+        rate: SampleRate,
         partition: Samples,
     ) -> Result<Self, PartitionedResponseError> {
-        Self::split(ir, partition, true)
+        Self::split(ir, rate, partition, true)
     }
 
     fn split<S: Sample>(
         ir: &Planes<'_, S>,
+        rate: SampleRate,
         partition: Samples,
         zero_latency: bool,
     ) -> Result<Self, PartitionedResponseError> {
@@ -185,6 +192,7 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
         let mass = Mass::of(taps.iter().map(|t| t.to_f64()));
         Ok(Self {
             id: next_id(),
+            rate,
             mass,
             partition: p,
             ir_len: taps.len(),
@@ -194,6 +202,12 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
             forward,
             inverse,
         })
+    }
+
+    /// The sample rate the taps were made at.
+    #[must_use]
+    pub fn rate(&self) -> SampleRate {
+        self.rate
     }
 
     /// The frames of the response.
@@ -641,12 +655,12 @@ impl<F: Float + FftFloat> ChannelState<F> {
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
-/// use tutti_units::Samples;
+/// use tutti_units::{SampleRate, Samples};
 ///
 /// // An echo: the response is a 1 at frame 0 and a 0.5 at frame 5.
 /// let ir = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.5];
-/// let response = PartitionedResponse::zero_latency(&Planes::mono(&ir), Samples::new(4)).unwrap();
-/// let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, &response);
+/// let response = PartitionedResponse::zero_latency(&Planes::mono(&ir), SampleRate::HZ_48000, Samples::new(4)).unwrap();
+/// let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, &response).unwrap();
 ///
 /// let mut input = [0.0f32; 8];
 /// input[0] = 1.0;
@@ -656,7 +670,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
 /// assert!((output[0] - 1.0).abs() < 1e-6 && (output[5] - 0.5).abs() < 1e-6);
 ///
 /// // Fade to a delta over 16 frames: the convolver is given both while it lasts.
-/// let dry = PartitionedResponse::zero_latency(&Planes::mono(&[1.0f32]), Samples::new(4)).unwrap();
+/// let dry = PartitionedResponse::zero_latency(&Planes::mono(&[1.0f32]), SampleRate::HZ_48000, Samples::new(4)).unwrap();
 /// convolver.fade_to(&dry, Samples::new(16)).unwrap();
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 /// convolver.process((&response, &dry), &mut block).unwrap();
@@ -680,23 +694,35 @@ impl<F: Float + FftFloat> fmt::Debug for Convolver<F> {
 }
 
 impl<F: Float + FftFloat> Convolver<F> {
-    /// A silent convolver of `width` channels on `response`, with room for no longer one. This
-    /// allocates; build it while setting up, not in the audio callback.
-    #[must_use]
-    pub fn new(width: ChannelCount, response: &PartitionedResponse<F>) -> Self {
-        Self::with_longest(width, response, response.len())
+    /// A silent convolver of `width` channels running at `rate`, on `response`, with room for no
+    /// longer one. This allocates; build it while setting up, not in the audio callback.
+    ///
+    /// # Errors
+    ///
+    /// [`ResponseRefused::Rate`] for a response made at another rate.
+    pub fn new(
+        width: ChannelCount,
+        rate: SampleRate,
+        response: &PartitionedResponse<F>,
+    ) -> Result<Self, ResponseRefused> {
+        Self::with_longest(width, rate, response, response.len())
     }
 
     /// As [`new`](Self::new), with room for a response of `longest` frames: the input's history is
     /// kept that far back, so that [`fade_to`](Self::fade_to) can take a response longer than this
     /// one. A `longest` under the response's own length is the response's.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new).
     pub fn with_longest(
         width: ChannelCount,
+        rate: SampleRate,
         response: &PartitionedResponse<F>,
         longest: Samples,
-    ) -> Self {
+    ) -> Result<Self, ResponseRefused> {
         let mut shape = ConvolverShape {
+            rate,
             inputs: ChannelCount::MONO,
             outputs: ChannelCount::MONO,
             partition: response.partition,
@@ -704,13 +730,14 @@ impl<F: Float + FftFloat> Convolver<F> {
             partitions: response.count,
         };
         shape.partitions = shape.partitions_of(longest.get()).max(response.count);
-        Self {
+        shape.admits(response)?;
+        Ok(Self {
             shape,
             follow: Follow::new(response.id),
             channels: (0..width.count())
                 .map(|_| ChannelState::new(response, shape.partitions))
                 .collect(),
-        }
+        })
     }
 
     /// The number of channels.
@@ -811,11 +838,11 @@ impl<F: Float + FftFloat> Convolver<F> {
     /// ```
     /// use tutti_buffers::{ChannelCount, Planes};
     /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
-    /// use tutti_units::Samples;
+    /// use tutti_units::{SampleRate, Samples};
     ///
     /// let ir = [1.0f32; 100];
-    /// let response = PartitionedResponse::new(&Planes::mono(&ir), Samples::new(8)).unwrap();
-    /// let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &response);
+    /// let response = PartitionedResponse::new(&Planes::mono(&ir), SampleRate::HZ_48000, Samples::new(8)).unwrap();
+    /// let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, SampleRate::HZ_48000, &response).unwrap();
     /// convolver.reset();
     /// // A node that skipped a second of silence moves on by it.
     /// convolver.advance(&response, Samples::new(48_000)).unwrap();

@@ -4,7 +4,7 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fir::{Convolver, PartitionedResponse};
-use tutti_units::{Db, Samples};
+use tutti_units::{Db, SampleRate, Samples};
 
 #[test]
 fn a_convolver_processes_blocks_without_allocating() {
@@ -12,11 +12,12 @@ fn a_convolver_processes_blocks_without_allocating() {
     for zero_latency in [false, true] {
         let ir = Planes::mono(&ir);
         let response = if zero_latency {
-            PartitionedResponse::zero_latency(&ir, Samples::new(32)).unwrap()
+            PartitionedResponse::zero_latency(&ir, SampleRate::HZ_48000, Samples::new(32)).unwrap()
         } else {
-            PartitionedResponse::new(&ir, Samples::new(32)).unwrap()
+            PartitionedResponse::new(&ir, SampleRate::HZ_48000, Samples::new(32)).unwrap()
         };
-        let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &response);
+        let mut convolver =
+            Convolver::<f32>::new(ChannelCount::STEREO, SampleRate::HZ_48000, &response).unwrap();
         let mut input = [0.25f32; 2 * 100];
         input[100 + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * 100];
@@ -65,14 +66,20 @@ fn a_fade_runs_without_allocating() {
             let ir: Vec<f32> = (0..len).map(|n| scale / (1.0 + n as f32)).collect();
             let ir = Planes::mono(&ir);
             if zero_latency {
-                PartitionedResponse::zero_latency(&ir, Samples::new(32)).unwrap()
+                PartitionedResponse::zero_latency(&ir, SampleRate::HZ_48000, Samples::new(32))
+                    .unwrap()
             } else {
-                PartitionedResponse::new(&ir, Samples::new(32)).unwrap()
+                PartitionedResponse::new(&ir, SampleRate::HZ_48000, Samples::new(32)).unwrap()
             }
         };
         let (a, b, c) = (response(200, 1.0), response(300, -0.5), response(400, 1.0));
-        let mut convolver =
-            Convolver::<f32>::with_longest(ChannelCount::STEREO, &a, Samples::new(300));
+        let mut convolver = Convolver::<f32>::with_longest(
+            ChannelCount::STEREO,
+            SampleRate::HZ_48000,
+            &a,
+            Samples::new(300),
+        )
+        .unwrap();
         let mut input = [0.25f32; 2 * 100];
         input[100 + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * 100];

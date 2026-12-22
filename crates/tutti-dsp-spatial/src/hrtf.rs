@@ -128,6 +128,7 @@ pub struct HrtfSet<F: Float + FftFloat> {
     /// The left and right spectra of each measurement.
     ears: Box<[[Arc<PartitionedResponse<F>>; 2]]>,
     len: usize,
+    rate: SampleRate,
 }
 
 impl<F: Float + FftFloat> HrtfSet<F> {
@@ -174,6 +175,7 @@ impl<F: Float + FftFloat> HrtfSet<F> {
                 len = samples.len();
                 pair.push(Arc::new(PartitionedResponse::zero_latency(
                     &Planes::mono(&samples),
+                    rate,
                     partition,
                 )?));
             }
@@ -187,6 +189,7 @@ impl<F: Float + FftFloat> HrtfSet<F> {
             directions: layout,
             ears: ears.into_boxed_slice(),
             len,
+            rate,
         })
     }
 
@@ -200,6 +203,12 @@ impl<F: Float + FftFloat> HrtfSet<F> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ears.is_empty()
+    }
+
+    /// The sample rate the responses are played at, which a renderer of this set runs at.
+    #[must_use]
+    pub fn rate(&self) -> SampleRate {
+        self.rate
     }
 
     /// The frames of a response at the rate they are played at.
@@ -307,6 +316,10 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// in `steps` frames. Allocates.
     ///
     /// A `direction` no base of the set contains is placed as [`retarget`](Self::retarget) places it.
+    ///
+    /// # Panics
+    ///
+    /// Never: the responses of a set are at its rate.
     #[must_use]
     pub fn new(set: Arc<HrtfSet<F>>, direction: Direction, steps: Samples) -> Self {
         let count = set.ears.len();
@@ -317,10 +330,10 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
                 .take(POOL)
                 .enumerate()
                 .map(|(measurement, [left, right])| Voice {
-                    ears: [
-                        Convolver::new(ChannelCount::MONO, left),
-                        Convolver::new(ChannelCount::MONO, right),
-                    ],
+                    ears: [left, right].map(|response| {
+                        Convolver::new(ChannelCount::MONO, set.rate, response)
+                            .expect("the responses of a set are at its rate")
+                    }),
                     measurement,
                 })
                 .collect(),

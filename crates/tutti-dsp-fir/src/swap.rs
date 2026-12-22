@@ -5,7 +5,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float};
-use tutti_units::{Latency, Samples};
+use tutti_units::{Latency, SampleRate, Samples};
 
 use crate::{FftFloat, MatrixResponse, PartitionedResponse};
 
@@ -16,8 +16,8 @@ pub(crate) fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// What a convolver's buffers are sized for, and so which responses it takes: its channels, the
-/// partition, whether the first partition is a direct head, and the most partitions.
+/// What a convolver's buffers are sized for, and so which responses it takes: its rate, its
+/// channels, the partition, whether the first partition is a direct head, and the most partitions.
 ///
 /// A convolver has the shape of the response it was built over, with room for a longer one when it
 /// was built [`with_longest`](crate::Convolver::with_longest). A copy of the shape lets the side that
@@ -28,20 +28,21 @@ pub(crate) fn next_id() -> u64 {
 /// ```
 /// use tutti_buffers::{ChannelCount, Planes};
 /// use tutti_dsp_fir::{Convolver, PartitionedResponse, ResponseRefused};
-/// use tutti_units::Samples;
+/// use tutti_units::{SampleRate, Samples};
 ///
 /// let response = |len| {
 ///     let taps = vec![1.0f32; len];
-///     PartitionedResponse::<f32>::new(&Planes::mono(&taps), Samples::new(8)).unwrap()
+///     PartitionedResponse::<f32>::new(&Planes::mono(&taps), SampleRate::HZ_48000, Samples::new(8)).unwrap()
 /// };
 /// let first = response(20);
-/// let convolver = Convolver::with_longest(ChannelCount::STEREO, &first, Samples::new(100));
+/// let convolver = Convolver::with_longest(ChannelCount::STEREO, SampleRate::HZ_48000, &first, Samples::new(100)).unwrap();
 /// let shape = convolver.shape();
 /// assert!(shape.admits(&response(100)).is_ok());
 /// assert!(matches!(shape.admits(&response(105)), Err(ResponseRefused::TooLong { .. })));
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConvolverShape {
+    pub(crate) rate: SampleRate,
     pub(crate) inputs: ChannelCount,
     pub(crate) outputs: ChannelCount,
     pub(crate) partition: usize,
@@ -51,6 +52,12 @@ pub struct ConvolverShape {
 }
 
 impl ConvolverShape {
+    /// The sample rate the convolver runs at.
+    #[must_use]
+    pub fn rate(&self) -> SampleRate {
+        self.rate
+    }
+
     /// The partition.
     #[must_use]
     pub fn partition(&self) -> Samples {
@@ -94,6 +101,7 @@ impl ConvolverShape {
     ///
     /// # Errors
     ///
+    /// [`ResponseRefused::Rate`] for a response made at another rate,
     /// [`ResponseRefused::Channels`] for a matrix's shape, [`ResponseRefused::Partition`] for
     /// another partition, [`ResponseRefused::Latency`] for a direct head where this has none or
     /// none where this has one, and [`ResponseRefused::TooLong`] for a response of more partitions
@@ -103,6 +111,7 @@ impl ConvolverShape {
         response: &PartitionedResponse<F>,
     ) -> Result<(), ResponseRefused> {
         self.check(
+            response.rate(),
             ChannelCount::MONO,
             ChannelCount::MONO,
             response.partition(),
@@ -122,6 +131,7 @@ impl ConvolverShape {
         response: &MatrixResponse<F>,
     ) -> Result<(), ResponseRefused> {
         self.check(
+            response.rate(),
             response.inputs(),
             response.outputs(),
             response.partition(),
@@ -132,12 +142,19 @@ impl ConvolverShape {
 
     fn check(
         &self,
+        rate: SampleRate,
         inputs: ChannelCount,
         outputs: ChannelCount,
         partition: Samples,
         latency: Latency,
         len: Samples,
     ) -> Result<(), ResponseRefused> {
+        if rate != self.rate {
+            return Err(ResponseRefused::Rate {
+                rate: self.rate,
+                found: rate,
+            });
+        }
         if (inputs, outputs) != (self.inputs, self.outputs) {
             return Err(ResponseRefused::Channels {
                 inputs: self.inputs,
@@ -169,9 +186,18 @@ impl ConvolverShape {
 }
 
 /// Why a convolver does not take a response. Nothing changes when it refuses one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ResponseRefused {
+    /// A response made at another sample rate, which would play at another pitch and length.
+    /// Nothing here resamples.
+    #[error("the response was made at {found:?}, the convolver runs at {rate:?}")]
+    Rate {
+        /// The convolver's rate.
+        rate: SampleRate,
+        /// The response's.
+        found: SampleRate,
+    },
     /// A matrix of other inputs or outputs.
     #[error(
         "the response is {found_inputs:?} in {found_outputs:?} out, the convolver {inputs:?} in {outputs:?} out"

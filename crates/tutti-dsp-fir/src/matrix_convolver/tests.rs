@@ -1,5 +1,5 @@
 use tutti_dsp_fixtures::{assert_close, channel, noise, render};
-use tutti_units::{Db, Samples};
+use tutti_units::{Db, SampleRate, Samples};
 
 use super::*;
 use crate::{ConvolveError, ResponseRefused, Responses};
@@ -10,9 +10,9 @@ fn partitions(ir: &[f64], partition: usize, zero_latency: bool) -> Arc<Partition
     let ir = Planes::mono(ir);
     let p = Samples::new(partition);
     Arc::new(if zero_latency {
-        PartitionedResponse::zero_latency(&ir, p).unwrap()
+        PartitionedResponse::zero_latency(&ir, SampleRate::HZ_48000, p).unwrap()
     } else {
-        PartitionedResponse::new(&ir, p).unwrap()
+        PartitionedResponse::new(&ir, SampleRate::HZ_48000, p).unwrap()
     })
 }
 
@@ -68,7 +68,7 @@ fn each_output_is_the_sum_of_its_paths_by_definition() {
     for (inputs, outputs, zero) in [(1, 1, true), (2, 2, true), (3, 2, true), (2, 3, false)] {
         let (irs, shared) = paths(inputs, outputs, 8, zero);
         let response = matrix_of(inputs, outputs, &shared);
-        let mut matrix = MatrixConvolver::new(&response);
+        let mut matrix = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
         let x = noise(inputs * 300, 7);
         let y = render(counts(inputs), counts(outputs), &x, 100, |_, b| {
             matrix.process(&response, b).unwrap()
@@ -93,7 +93,7 @@ fn each_output_is_the_sum_of_its_paths_by_definition() {
 fn an_impulse_on_an_input_is_the_response_of_each_path() {
     let (irs, shared) = paths(2, 2, 16, true);
     let response = matrix_of(2, 2, &shared);
-    let mut matrix = MatrixConvolver::new(&response);
+    let mut matrix = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
     let mut x = vec![0.0; 2 * 128];
     x[128] = 1.0; // the right input
     let y = render_through(&mut matrix, &response, &x);
@@ -110,7 +110,7 @@ fn any_cut_renders_the_same_bits() {
     let response = matrix_of(3, 2, &shared);
     let x = noise(3 * 500, 3);
     let run = |cut| {
-        let mut matrix = MatrixConvolver::new(&response);
+        let mut matrix = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
         render(counts(3), counts(2), &x, cut, |_, b| {
             matrix.process(&response, b).unwrap()
         })
@@ -129,7 +129,7 @@ fn a_clone_continues_the_stream_it_was_taken_from() {
     let response = matrix_of(2, 2, &shared);
     let x = noise(2 * 400, 6);
     let (first, second) = (channel_halves(&x, 0), channel_halves(&x, 1));
-    let mut matrix = MatrixConvolver::new(&response);
+    let mut matrix = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
     render_through(&mut matrix, &response, &first);
     let mut copy = matrix.clone();
     let original = render_through(&mut matrix, &response, &second);
@@ -155,10 +155,10 @@ fn a_reset_matrix_is_one_that_ran_silence() {
     let (_, shared) = paths(2, 2, 8, true);
     let response = matrix_of(2, 2, &shared);
     let x = noise(2 * 200, 1);
-    let mut used = MatrixConvolver::new(&response);
+    let mut used = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
     render_through(&mut used, &response, &noise(2 * 90, 2));
     used.reset();
-    let mut silent = MatrixConvolver::new(&response);
+    let mut silent = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
     render_through(&mut silent, &response, &[0.0; 2 * 90]);
     assert_eq!(
         render_through(&mut used, &response, &x),
@@ -180,7 +180,11 @@ fn the_tail_is_the_longest_response() {
     let mut x = vec![0.0; 2 * 400];
     x[0] = 1.0;
     x[400] = 1.0;
-    let y = render_through(&mut MatrixConvolver::new(&response), &response, &x);
+    let y = render_through(
+        &mut MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap(),
+        &response,
+        &x,
+    );
     for o in 0..2 {
         assert!(
             channel(&y, ChannelCount::STEREO, o)[longest..]
@@ -220,7 +224,7 @@ fn a_bad_matrix_is_refused_by_name() {
         );
     }
     let response = matrix_of(2, 2, &shared);
-    let mut matrix = MatrixConvolver::new(&response);
+    let mut matrix = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
     let input = [0.0f64; 3 * 8];
     let mut output = [0.0f64; 2 * 8];
     let mut block = Block::new(
@@ -260,7 +264,8 @@ fn advance_is_the_silent_frames_it_stands_for() {
                             let y = render_through(m, &response, x);
                             y.iter().map(|v| v.to_bits()).collect()
                         };
-                        let mut ran = MatrixConvolver::new(&response);
+                        let mut ran =
+                            MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
                         go(&mut ran, &sound[..2 * 1043]);
                         if reset {
                             ran.reset();
@@ -304,7 +309,11 @@ fn the_tail_covers_the_worst_input_of_every_path_at_once() {
         let mut x = vec![0.0; 2 * 500];
         x[..length].fill(1.0);
         x[500..500 + length].fill(1.0);
-        let y = render_through(&mut MatrixConvolver::new(&response), &response, &x);
+        let y = render_through(
+            &mut MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap(),
+            &response,
+            &x,
+        );
         assert!(
             y[length + tail..].iter().all(|v| v.abs() <= above),
             "{floor:?}: past the tail"
@@ -332,10 +341,15 @@ fn a_fade_is_the_mix_of_the_two_matrices_outputs() {
         let reversed: Vec<_> = first.iter().rev().cloned().collect();
         let new = matrix_of(3, 2, &reversed);
         let alone = |response: &MatrixResponse<f64>| {
-            render_through(&mut MatrixConvolver::new(response), response, &x)
+            render_through(
+                &mut MatrixConvolver::new(SampleRate::HZ_48000, response).unwrap(),
+                response,
+                &x,
+            )
         };
         let (a, b) = (alone(&old), alone(&new));
-        let mut matrix = MatrixConvolver::with_longest(&old, new.len());
+        let mut matrix =
+            MatrixConvolver::with_longest(SampleRate::HZ_48000, &old, new.len()).unwrap();
         let frames = 150;
         matrix.fade_to(&new, Samples::new(frames)).unwrap();
         assert_eq!(
@@ -367,7 +381,8 @@ fn advance_during_a_fade_is_the_silent_frames_it_stands_for() {
     let reversed: Vec<_> = first.iter().rev().cloned().collect();
     let new = matrix_of(2, 2, &reversed);
     for n in [1, 30, 99, 100, 101, 400] {
-        let mut ran = MatrixConvolver::with_longest(&old, Samples::new(100));
+        let mut ran =
+            MatrixConvolver::with_longest(SampleRate::HZ_48000, &old, Samples::new(100)).unwrap();
         render_through(&mut ran, &old, &sound[..2 * 203]);
         ran.fade_to(&new, Samples::new(100)).unwrap();
         let mut skipped = ran.clone();
@@ -381,4 +396,29 @@ fn advance_during_a_fade_is_the_silent_frames_it_stands_for() {
             "gap {n}"
         );
     }
+}
+
+/// A matrix refuses paths of two rates, and a matrix convolver a response of another rate than its
+/// own, when built and when swapped.
+#[test]
+fn a_matrix_of_another_rate_is_refused() {
+    let path = |rate| {
+        let ir = Planes::mono(&[1.0f64, 0.5]);
+        Arc::new(PartitionedResponse::zero_latency(&ir, rate, Samples::new(8)).unwrap())
+    };
+    let (here, there) = (path(SampleRate::HZ_48000), path(SampleRate::HZ_44100));
+    assert_eq!(
+        MatrixResponse::new(counts(2), counts(1), &[here.clone(), there.clone()]).unwrap_err(),
+        MatrixResponseError::PathShape { path: 1 }
+    );
+    let (here, there) = (matrix_of(1, 1, &[here]), matrix_of(1, 1, &[there]));
+    let want = ResponseRefused::Rate {
+        rate: SampleRate::HZ_48000,
+        found: SampleRate::HZ_44100,
+    };
+    let built = MatrixConvolver::new(SampleRate::HZ_48000, &there);
+    assert_eq!(built.unwrap_err(), want);
+    let mut matrix = MatrixConvolver::new(SampleRate::HZ_48000, &here).unwrap();
+    assert_eq!(matrix.fade_to(&there, Samples::new(8)), Err(want));
+    assert!(matrix.is_on(&here));
 }

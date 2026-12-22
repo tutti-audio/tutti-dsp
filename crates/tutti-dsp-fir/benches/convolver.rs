@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fir::{Convolver, PartitionedResponse};
-use tutti_units::{Real, Samples};
+use tutti_units::{Real, SampleRate, Samples};
 
 const FRAMES: usize = 512;
 
@@ -23,11 +23,13 @@ fn bench_block(c: &mut Criterion) {
     for (name, zero_latency) in [("partitioned", false), ("zero_latency", true)] {
         let ir = Planes::mono(&ir);
         let spectra = Arc::new(if zero_latency {
-            PartitionedResponse::zero_latency(&ir, Samples::new(FRAMES)).unwrap()
+            PartitionedResponse::zero_latency(&ir, SampleRate::HZ_48000, Samples::new(FRAMES))
+                .unwrap()
         } else {
-            PartitionedResponse::new(&ir, Samples::new(FRAMES)).unwrap()
+            PartitionedResponse::new(&ir, SampleRate::HZ_48000, Samples::new(FRAMES)).unwrap()
         });
-        let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, &spectra);
+        let mut convolver =
+            Convolver::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, &spectra).unwrap();
         let input = vec![0.25f32; FRAMES];
         let mut output = vec![0.0f32; FRAMES];
         group.bench_function(name, |b| {
@@ -52,9 +54,12 @@ fn bench_longest_call(c: &mut Criterion) {
     let ir: Vec<f32> = (0..240_000)
         .map(|n| Real::exp(-f64::from(n) / 40_000.0) as f32 * if n % 2 == 0 { 1.0 } else { -1.0 })
         .collect();
-    let spectra =
-        Arc::new(PartitionedResponse::new(&Planes::mono(&ir), Samples::new(1024)).unwrap());
-    let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, &spectra);
+    let spectra = Arc::new(
+        PartitionedResponse::new(&Planes::mono(&ir), SampleRate::HZ_48000, Samples::new(1024))
+            .unwrap(),
+    );
+    let mut convolver =
+        Convolver::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, &spectra).unwrap();
     let input = vec![0.25f32; BLOCK];
     let mut output = vec![0.0f32; BLOCK];
     let mut group = c.benchmark_group("longest_call_64_frames_ir_240000");

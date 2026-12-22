@@ -213,6 +213,7 @@ pub struct CrosstalkFilters {
     /// Input-major, as a `MatrixConvolver` takes them: path `(i, o)` is `paths[2 * i + o]`.
     paths: [Vec<f64>; 4],
     delay: usize,
+    rate: SampleRate,
 }
 
 /// `(Cᴴ C + β I)⁻¹ Cᴴ` for a 2 by 2 complex `c`, row by column.
@@ -346,7 +347,13 @@ impl CrosstalkFilters {
             }
             *path = taps;
         }
-        Ok(Self { paths, delay })
+        Ok(Self { paths, delay, rate })
+    }
+
+    /// The sample rate the filters were designed at.
+    #[must_use]
+    pub fn rate(&self) -> SampleRate {
+        self.rate
     }
 
     /// The taps of each filter.
@@ -390,7 +397,8 @@ impl CrosstalkFilters {
             .paths
             .iter()
             .map(|taps| {
-                PartitionedResponse::<F>::zero_latency(&Planes::mono(taps), partition).map(Arc::new)
+                PartitionedResponse::<F>::zero_latency(&Planes::mono(taps), self.rate, partition)
+                    .map(Arc::new)
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(MatrixResponse::new(
@@ -402,13 +410,14 @@ impl CrosstalkFilters {
 }
 
 /// The saved form of [`CrosstalkFilters`]: the four responses, in the order of
-/// [`taps`](CrosstalkFilters::taps) with `2 * input + output`, and the delay.
+/// [`taps`](CrosstalkFilters::taps) with `2 * input + output`, the delay and the rate.
 #[cfg(feature = "serde")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename = "CrosstalkFilters")]
 struct CrosstalkFiltersForm {
     paths: [Vec<f64>; 4],
     delay: usize,
+    rate: SampleRate,
 }
 
 /// Why saved crosstalk filters are refused.
@@ -431,6 +440,7 @@ impl From<CrosstalkFilters> for CrosstalkFiltersForm {
         Self {
             paths: filters.paths,
             delay: filters.delay,
+            rate: filters.rate,
         }
     }
 }
@@ -462,6 +472,7 @@ impl TryFrom<CrosstalkFiltersForm> for CrosstalkFilters {
         Ok(Self {
             paths: form.paths,
             delay: form.delay,
+            rate: form.rate,
         })
     }
 }

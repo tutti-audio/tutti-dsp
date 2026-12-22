@@ -3,7 +3,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use tutti_buffers::{Block, ChannelCount, Float};
-use tutti_units::{Db, Latency, Samples, Tail};
+use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::convolver::{CHUNK, ChannelState};
 use crate::mass::Mass;
@@ -29,9 +29,9 @@ pub enum MatrixResponseError {
         /// The responses given.
         found: usize,
     },
-    /// A path whose partition or latency differs from the first's, so its output would not line up
-    /// with the others' in the sum.
-    #[error("the response of path {path} has another partition or latency than the first")]
+    /// A path whose rate, partition or latency differs from the first's, so its output would not
+    /// line up with the others' in the sum.
+    #[error("the response of path {path} has another rate, partition or latency than the first")]
     PathShape {
         /// The path, input-major.
         path: usize,
@@ -43,7 +43,7 @@ pub enum MatrixResponseError {
 /// matrix is the spherical-harmonic responses that decode an ambisonic signal to the ears, and a
 /// diagonal matrix is a response per channel.
 ///
-/// The paths of one matrix have one partition and one latency (all
+/// The paths of one matrix have one rate, one partition and one latency (all
 /// [zero latency](PartitionedResponse::zero_latency), or none), or their outputs would be summed out
 /// of line. Their lengths are their own.
 #[derive(Debug)]
@@ -66,7 +66,8 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
     ///
     /// [`MatrixResponseError::NoChannels`] for no input or no output,
     /// [`MatrixResponseError::PathCount`] when the responses are not `inputs * outputs` many, and
-    /// [`MatrixResponseError::PathShape`] for a path whose partition or latency is not the first's.
+    /// [`MatrixResponseError::PathShape`] for a path whose rate, partition or latency is not the
+    /// first's.
     pub fn new(
         inputs: ChannelCount,
         outputs: ChannelCount,
@@ -84,7 +85,7 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
                 found: responses.len(),
             });
         }
-        let shape = |r: &PartitionedResponse<F>| (r.partition(), r.latency());
+        let shape = |r: &PartitionedResponse<F>| (r.rate(), r.partition(), r.latency());
         if let Some(path) = responses
             .iter()
             .position(|r| shape(r) != shape(&responses[0]))
@@ -116,6 +117,12 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
     #[must_use]
     pub fn outputs(&self) -> ChannelCount {
         self.outputs
+    }
+
+    /// The sample rate the taps were made at, which every path has.
+    #[must_use]
+    pub fn rate(&self) -> SampleRate {
+        self.paths[0].rate()
     }
 
     /// The partition, which every path has.
@@ -182,10 +189,10 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
 /// use std::sync::Arc;
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_fir::{MatrixConvolver, MatrixResponse, PartitionedResponse};
-/// use tutti_units::Samples;
+/// use tutti_units::{SampleRate, Samples};
 ///
 /// let path = |taps: &[f32]| {
-///     Arc::new(PartitionedResponse::<f32>::zero_latency(&Planes::mono(taps), Samples::new(8)).unwrap())
+///     Arc::new(PartitionedResponse::<f32>::zero_latency(&Planes::mono(taps), SampleRate::HZ_48000, Samples::new(8)).unwrap())
 /// };
 /// // Input-major: [LL, LR, RL, RR].
 /// let response = MatrixResponse::new(
@@ -194,7 +201,7 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
 ///     &[path(&[1.0]), path(&[0.0, 0.0, 0.5]), path(&[0.0]), path(&[1.0])],
 /// )
 /// .unwrap();
-/// let mut matrix = MatrixConvolver::new(&response);
+/// let mut matrix = MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
 ///
 /// let mut input = [0.0f32; 2 * 8]; // left: an impulse, right: silence
 /// input[0] = 1.0;
@@ -226,20 +233,31 @@ impl<F: Float + FftFloat> core::fmt::Debug for Path<F> {
 }
 
 impl<F: Float + FftFloat> MatrixConvolver<F> {
-    /// A silent matrix on `response`, with room for no longer one. This allocates; build it while
-    /// setting up, not in the audio callback.
-    #[must_use]
-    pub fn new(response: &MatrixResponse<F>) -> Self {
-        Self::with_longest(response, response.len())
+    /// A silent matrix running at `rate`, on `response`, with room for no longer one. This
+    /// allocates; build it while setting up, not in the audio callback.
+    ///
+    /// # Errors
+    ///
+    /// [`ResponseRefused::Rate`] for responses made at another rate.
+    pub fn new(rate: SampleRate, response: &MatrixResponse<F>) -> Result<Self, ResponseRefused> {
+        Self::with_longest(rate, response, response.len())
     }
 
     /// As [`new`](Self::new), with room for paths of `longest` frames, so that
     /// [`fade_to`](Self::fade_to) can take longer ones. A `longest` under the response's own is the
     /// response's.
-    #[must_use]
-    pub fn with_longest(response: &MatrixResponse<F>, longest: Samples) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new).
+    pub fn with_longest(
+        rate: SampleRate,
+        response: &MatrixResponse<F>,
+        longest: Samples,
+    ) -> Result<Self, ResponseRefused> {
         let like = response.longest();
         let mut shape = ConvolverShape {
+            rate,
             inputs: response.inputs,
             outputs: response.outputs,
             partition: like.partition().get(),
@@ -247,16 +265,17 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
             partitions: like.partitions(),
         };
         shape.partitions = shape.partitions_of(longest.get()).max(like.partitions());
+        shape.admits_matrix(response)?;
         let paths: Vec<Path<F>> = response
             .paths
             .iter()
             .map(|_| Path(ChannelState::new(like, shape.partitions)))
             .collect();
-        Self {
+        Ok(Self {
             shape,
             follow: Follow::new(response.id),
             paths: paths.into_boxed_slice(),
-        }
+        })
     }
 
     /// The input channels.

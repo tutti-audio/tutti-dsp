@@ -240,9 +240,14 @@ fn direct_form_equals_the_convolver_on_the_same_taps() {
     let fir = low_pass();
     let x = noise(2_000, 4);
     let taps: Vec<f64> = fir.taps().to_vec();
-    let response =
-        PartitionedResponse::zero_latency(&Planes::mono(&taps), Samples::new(64)).unwrap();
-    let mut convolver = Convolver::<f64>::new(ChannelCount::MONO, &response);
+    let response = PartitionedResponse::zero_latency(
+        &Planes::mono(&taps),
+        SampleRate::HZ_48000,
+        Samples::new(64),
+    )
+    .unwrap();
+    let mut convolver =
+        Convolver::<f64>::new(ChannelCount::MONO, SampleRate::HZ_48000, &response).unwrap();
     let mut want = vec![0.0; x.len()];
     let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut want)).unwrap();
     convolver.process(&response, &mut block).unwrap();

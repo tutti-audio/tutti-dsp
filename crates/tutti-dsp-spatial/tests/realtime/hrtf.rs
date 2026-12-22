@@ -156,7 +156,7 @@ fn the_crosstalk_matrix_runs_without_allocating() {
     )
     .unwrap();
     let response = filters.response::<f32>(Samples::new(64)).unwrap();
-    let mut matrix = MatrixConvolver::new(&response);
+    let mut matrix = MatrixConvolver::new(rate, &response).unwrap();
     let mut input = [0.25f32; 2 * FRAMES];
     input[3] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];

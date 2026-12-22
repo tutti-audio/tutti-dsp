@@ -459,6 +459,7 @@ mod crosstalk {
         let back = round_trip(&filters);
         assert_eq!(back.len(), filters.len());
         assert_eq!(back.delay(), filters.delay());
+        assert_eq!(back.rate(), SampleRate::HZ_48000);
         for input in 0..2 {
             for output in 0..2 {
                 assert_eq!(back.taps(input, output), filters.taps(input, output));
@@ -481,6 +482,14 @@ mod crosstalk {
         assert!(with(&|v| v["delay"] = serde_json::json!(-1)).is_err());
         // A tap that is not a number.
         assert!(with(&|v| v["paths"][0][5] = serde_json::Value::Null).is_err());
+        // No rate, and a rate no stream has.
+        assert!(with(&|v| v["rate"] = serde_json::json!(0.0)).is_err());
+        assert!(
+            with(&|v| {
+                v.as_object_mut().unwrap().remove("rate");
+            })
+            .is_err()
+        );
         let paths = |tap: f64| {
             let response =
                 |first: f64| Raw::List(vec![Raw::Float(first), Raw::Float(0.0), Raw::Float(0.0)]);
@@ -495,6 +504,7 @@ mod crosstalk {
                     ]),
                 ),
                 ("delay", Raw::Index(1)),
+                ("rate", Raw::Float(48_000.0)),
             ])
         };
         assert!(!raw_refused::<CrosstalkFilters>(paths(0.5)));

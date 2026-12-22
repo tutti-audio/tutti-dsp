@@ -5,7 +5,7 @@ use std::sync::Arc;
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fir::{MatrixConvolver, MatrixResponse, PartitionedResponse};
-use tutti_units::{Db, Samples};
+use tutti_units::{Db, SampleRate, Samples};
 
 const FRAMES: usize = 100;
 
@@ -17,7 +17,12 @@ fn a_matrix_runs_without_allocating() {
                 .map(|n| ((n * 3 + k) % 11) as f32 / 11.0)
                 .collect();
             Arc::new(
-                PartitionedResponse::zero_latency(&Planes::mono(&ir), Samples::new(16)).unwrap(),
+                PartitionedResponse::zero_latency(
+                    &Planes::mono(&ir),
+                    SampleRate::HZ_48000,
+                    Samples::new(16),
+                )
+                .unwrap(),
             )
         })
         .collect();
@@ -27,7 +32,8 @@ fn a_matrix_runs_without_allocating() {
     let response = matrix_of(&paths);
     let reversed: Vec<_> = paths.iter().rev().cloned().collect();
     let other = matrix_of(&reversed);
-    let mut matrix = MatrixConvolver::with_longest(&response, other.len());
+    let mut matrix =
+        MatrixConvolver::with_longest(SampleRate::HZ_48000, &response, other.len()).unwrap();
     let mut input = [0.25f32; 3 * FRAMES];
     input[7] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];

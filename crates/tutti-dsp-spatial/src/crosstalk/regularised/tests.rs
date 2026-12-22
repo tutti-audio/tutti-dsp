@@ -313,7 +313,7 @@ fn the_matrix_followed_by_the_plant_returns_the_delayed_input() {
     let frames = 1200;
     let x = noise(2 * frames, 77);
     let response = filters.response::<f64>(Samples::new(64)).unwrap();
-    let mut matrix = MatrixConvolver::new(&response);
+    let mut matrix = MatrixConvolver::new(filters.rate(), &response).unwrap();
     let v = render(
         ChannelCount::STEREO,
         ChannelCount::STEREO,
