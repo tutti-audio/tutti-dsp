@@ -8,9 +8,9 @@ use core::slice;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_recursive_design::{Crossover, CrossoverDesign, CrossoverError};
-use tutti_units::{Db, Latency, Samples, Tail};
+use tutti_units::{Amplitude, Db, Latency, Samples, Tail};
 
-use crate::common::{CHUNK, ramp_tail};
+use crate::common::{CHUNK, MAX_MAKEUP, clamp_db, ramp_tail};
 use crate::curve::CompressorCurve;
 use crate::dynamics::{Dynamics, DynamicsControls, DynamicsSignals};
 use crate::error::ControlsError;
@@ -335,10 +335,23 @@ impl<F: Float> Multiband<F> {
     }
 
     /// How long after the signal goes silent the multiband keeps moving, to `floor`: the longest
-    /// ring-out of the crossover's bands (to `floor`), then the bands' gains coming to rest, the
+    /// ring-out of the crossover's bands (to the [floor of a band](#the-floor-of-a-band)), then the
+    /// bands' gains coming to rest, the
     /// longest of the compressors' tails ([`Dynamics::tail`]) and of the bypass and solo ramps while
     /// one is moving. A band's key is the band's signal, so its gain starts to ease only when the
     /// crossover has stopped ringing: the two add. [`TAIL_FLOOR`] is the usual `floor`.
+    ///
+    /// # The floor of a band
+    ///
+    /// The output is the sum of the bands, and several can ring at once, so each band is followed to
+    /// `floor` less `20 log10(bands)` and less the most makeup of any band, in dB. At each frame the
+    /// output is `sum w_b y_b`, `y_b` band `b` of the crossover and `w_b` its gain at that frame:
+    /// the compressor's gain change, which only cuts, times its makeup, mixed toward 1 by the
+    /// bypass and scaled by the solo, so `0 <= w_b <= m`, `m` the greatest of 1 and the makeups.
+    /// Past the crossover's figure `|y_b| <= floor / (bands m)` for every input of the input's peak
+    /// ([`CrossoverDesign`]'s [`Lti::tail`](tutti_dsp_lti::Lti::tail)), so by the triangle
+    /// inequality `|sum w_b y_b| <= floor`, however the gains move. The sum at fixed equal gains
+    /// is an all-pass and dies sooner, but the gains need be neither.
     ///
     /// While the splits are moving the answer is [`Tail::Unknown`], as [`Crossover::tail`] says.
     /// The crossover's ring-out is read from the poles of its sections and kept until the splits'
@@ -357,9 +370,20 @@ impl<F: Float> Multiband<F> {
             .iter()
             .chain(&self.audible)
             .any(|ramp| ramp.is_moving());
+        let makeup = self
+            .compressors
+            .iter()
+            .fold(0.0f64, |most, c| most.max(c.highest_makeup()));
         self.crossover
-            .tail(floor)
+            .tail(self.band_floor(floor, makeup))
             .then(gains.max(self.ramps(moving)))
+    }
+
+    /// The floor each band is followed to for the sum of the bands to be under `floor`, with
+    /// `makeup` dB (0 or more) the most makeup of any band.
+    fn band_floor(&self, floor: Db, makeup: f64) -> Db {
+        let bands = Db::from_amplitude(Amplitude::clamped(self.bands as f64));
+        Db::new(floor.get() - bands.get() - makeup)
     }
 
     /// The tail [`tail`](Self::tail) reports once `controls` are taken and the splits have
@@ -393,7 +417,10 @@ impl<F: Float> Multiband<F> {
         let any_solo = bands.iter().any(|b| b.solo);
         let mut gains = Tail::None;
         let mut moving = false;
+        let mut makeup = 0.0f64;
         for (b, settings) in bands.iter().enumerate() {
+            let asked = clamp_db(settings.compressor.makeup, -MAX_MAKEUP, MAX_MAKEUP).get();
+            makeup = makeup.max(asked).max(self.compressors[b].highest_makeup());
             gains = gains.max(self.compressors[b].tail_at(&settings.compressor, floor));
             moving |= self.bypass[b].is_moving()
                 || self.bypass[b].target() != flag(settings.bypass)
@@ -401,7 +428,7 @@ impl<F: Float> Multiband<F> {
                 || self.audible[b].target() != flag(!any_solo || settings.solo);
         }
         self.crossover
-            .tail_at(&controls.crossover, floor)
+            .tail_at(&controls.crossover, self.band_floor(floor, makeup))
             .then(gains.max(self.ramps(moving)))
     }
 

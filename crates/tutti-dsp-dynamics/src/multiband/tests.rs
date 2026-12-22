@@ -625,7 +625,7 @@ fn the_tail_covers_the_gain_of_a_band_after_silence() {
 #[test]
 fn the_tail_is_the_crossover_then_the_compressors_and_counts_a_moving_ramp() {
     let floor = Db::new(-80.0);
-    let ring = design(&[1_000.0]).tail(floor);
+    let ring = design(&[1_000.0]).tail(Db::new(floor.get() - 20.0 * 2f64.log10()));
     let release = |seconds: f64| {
         Follower::<f64>::new(
             Ballistics::new(Seconds::ZERO, Seconds::new(seconds)).unwrap(),
@@ -797,4 +797,86 @@ fn a_moving_split_has_no_tail_and_the_arrived_figure_covers_the_worst_input() {
             );
         }
     }
+}
+
+/// The output is the sum of the bands, so each band is followed to the floor less `20 log10` of the
+/// count of bands and less the most makeup: past the stated frame the sum of what the bands'
+/// responses have left, read band by band by soloing each, is under the floor.
+#[test]
+fn what_the_bands_have_left_past_the_tail_sums_to_under_the_floor() {
+    for splits in [
+        &[200.0][..],
+        &[1_000.0, 1_001.0],
+        &[80.0, 250.0, 800.0, 2_500.0, 8_000.0],
+    ] {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let bands = splits.len() + 1;
+            let fresh = multiband::<f64>(ChannelCount::MONO, splits);
+            let tail = fresh.tail(floor).samples().expect("a finite tail").get();
+            assert_eq!(
+                fresh.tail(floor),
+                design(splits).tail(Db::new(floor.get() - 20.0 * (bands as f64).log10())),
+            );
+            let left: f64 = (0..bands)
+                .map(|band| {
+                    let mut controls = MultibandControls::new(design(splits));
+                    controls.bands[band].solo = true;
+                    let mut m = fresh.clone();
+                    m.retarget(&controls).unwrap();
+                    m.jump_to_target();
+                    let h = tutti_dsp_fixtures::impulse::<f64>(2 * tail + 1);
+                    let h = render(ChannelCount::MONO, &h, usize::MAX, |_, b| {
+                        m.process(MultibandSignals::default(), b).unwrap()
+                    });
+                    h[tail + 1..].iter().map(|y| y.abs()).sum::<f64>()
+                })
+                .sum();
+            assert!(
+                left <= floor.to_amplitude().get(),
+                "{splits:?} at {floor:?}: {left} past {tail}"
+            );
+        }
+    }
+}
+
+/// Makeup raises the output, so the bands are followed that much farther down, and the figure
+/// covers the worst input of the sum with every band at 80 dB of makeup. The figure for controls
+/// about to be taken counts their makeup.
+#[test]
+fn the_tail_counts_the_makeup_and_covers_the_worst_input() {
+    let splits = [100.0, 1_000.0];
+    let floor = Db::new(-60.0);
+    let mut controls = MultibandControls::new(design(&splits));
+    for band in &mut controls.bands {
+        band.compressor.makeup = Db::new(80.0);
+    }
+    let quiet = multiband::<f64>(ChannelCount::MONO, &splits);
+    let asked = quiet.tail_at(&controls, floor);
+    assert!(asked.samples() > quiet.tail(floor).samples());
+    let mut m = quiet.clone();
+    m.retarget(&controls).unwrap();
+    m.jump_to_target();
+    let taken = m.tail(floor);
+    assert_eq!(
+        taken,
+        design(&splits).tail(Db::new(floor.get() - 20.0 * 3f64.log10() - 80.0))
+    );
+    // Asked before the makeup moved, the figure counts its ramp too.
+    assert_eq!(asked, taken.then(Tail::Finite(RAMP)));
+    let tail = taken.samples().expect("a finite tail").get();
+    let mut strike = |x: &[f64]| -> Vec<Vec<f64>> {
+        m.reset();
+        vec![render(ChannelCount::MONO, x, usize::MAX, |_, b| {
+            m.process(MultibandSignals::default(), b).unwrap()
+        })]
+    };
+    let h = strike(&tutti_dsp_fixtures::impulse::<f64>(2 * tail + 1));
+    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+        "80 dB of makeup",
+        &[&h[0]],
+        tail,
+        floor,
+        tail,
+        strike,
+    );
 }

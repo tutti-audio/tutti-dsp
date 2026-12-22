@@ -404,6 +404,12 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         key.then(follow).max(ramp)
     }
 
+    /// The most makeup the output can have from now on, in dB: the ramp's value or its target,
+    /// whichever is higher.
+    pub(crate) fn highest_makeup(&self) -> f64 {
+        Into::<f64>::into(self.makeup.now()).max(self.makeup.target().into())
+    }
+
     /// Runs the block's input into its output, scaled by one gain from the loudest channel of
     /// `key`, through the key filter while it is on (the signal it gains is never filtered).
     /// Channel `c` of the input feeds channel `c` of the output. The makeup moves along its ramp,
