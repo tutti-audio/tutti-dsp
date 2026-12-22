@@ -240,7 +240,7 @@ fn brown_is_bounded_and_does_not_drift() {
     );
 }
 
-/// The same seed is the same stream, and `reset` replays it from the start; another seed is
+/// The same seed is the same stream, and `restart` replays it from the start; another seed is
 /// another stream.
 #[test]
 fn the_same_seed_gives_the_same_samples() {
@@ -249,7 +249,7 @@ fn the_same_seed_gives_the_same_samples() {
         let mut a = Noise::<f32>::new(colour, 77);
         let first = take(&mut a);
         assert_eq!(first, take(&mut Noise::<f32>::new(colour, 77)));
-        a.reset();
+        a.restart();
         assert_eq!(first, take(&mut a));
         assert_ne!(first, take(&mut Noise::<f32>::new(colour, 78)));
     }
@@ -379,16 +379,16 @@ fn an_empty_block_leaves_the_stream_where_it_was() {
     }
 }
 
-/// `reset` is a new source: the next samples are the first ones, from any point, in both widths,
+/// `restart` is a new source: the next samples are the first ones, from any point, in both widths,
 /// and a clone continues where its source was, not from the start.
 #[test]
-fn a_reset_source_and_a_new_one_are_the_same_stream() {
+fn a_restarted_source_and_a_new_one_are_the_same_stream() {
     for colour in COLOURS {
         let mut noise = Noise::<f32>::new(colour, 5);
         let mut burn = [0.0f32; 333];
         noise.process(&mut burn);
         let clone = noise.clone();
-        noise.reset();
+        noise.restart();
         let mut fresh = Noise::<f32>::new(colour, 5);
         for n in 0..500 {
             assert_eq!(noise.tick(), fresh.tick(), "{colour:?} sample {n}");

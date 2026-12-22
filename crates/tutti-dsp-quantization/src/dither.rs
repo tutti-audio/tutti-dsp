@@ -103,7 +103,7 @@ impl<F: Real> DitherNoise<F> {
 
     /// Returns to the start of the stream.
     pub fn reset(&mut self) {
-        self.white.reset();
+        self.white.restart();
         self.previous = None;
     }
 

@@ -85,8 +85,8 @@ pub enum NoiseColour {
 /// let mut noise = Noise::<f64>::new(NoiseColour::White, 1);
 /// let first = noise.tick();
 /// assert!((-1.0..1.0).contains(&first));
-/// // `reset` starts the stream again.
-/// noise.reset();
+/// // `restart` starts the stream again.
+/// noise.restart();
 /// assert_eq!(noise.tick(), first);
 /// ```
 #[derive(Clone, Debug)]
@@ -117,7 +117,7 @@ impl<F: Real> Noise<F> {
 
     /// Restarts the stream: the generator is seeded again and the filters are at rest, so the next
     /// samples repeat the first ones.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         *self = Self::new(self.colour, self.seed);
     }
 

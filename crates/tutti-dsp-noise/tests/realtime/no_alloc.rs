@@ -1,4 +1,4 @@
-//! Every colour, in both widths, builds, ticks, fills a block, resets and clones without
+//! Every colour, in both widths, builds, ticks, fills a block, restarts and clones without
 //! allocating. Each sample takes the same work, and a block takes as many as it has frames.
 
 use assert_no_alloc::assert_no_alloc;
@@ -21,7 +21,7 @@ fn every_method_without_allocating<F: Real>() {
             for _ in 0..100 {
                 noise.process(&mut block);
             }
-            noise.reset();
+            noise.restart();
             let mut again = [F::ZERO; 1];
             noise.process(&mut again);
             noise.process(&mut []);
