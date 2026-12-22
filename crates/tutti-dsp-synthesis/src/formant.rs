@@ -482,9 +482,11 @@ impl<F: Float> FormantFilter<F> {
         Latency::ZERO
     }
 
-    /// How long the filter rings after its input stops, until the response is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the formants it is aimed at: the ring-out of
-    /// the narrowest formant.
+    /// How long the filter rings after its input stops: the frame past which the output stays
+    /// under [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) of the input's peak for every input, one of a
+    /// single sign included, for the formants it is aimed at, and [`Tail::Unknown`] while they move.
+    /// Each formant's response is bounded by its own residues and the five are summed with the floor
+    /// shared between them ([`Parallel`]).
     #[must_use]
     pub fn tail(&self) -> Tail {
         self.filter.tail(tutti_dsp_lti::TAIL_FLOOR)
