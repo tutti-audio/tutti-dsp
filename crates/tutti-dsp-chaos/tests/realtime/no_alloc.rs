@@ -1,4 +1,4 @@
-//! Each generator, in both widths, steps, ticks, fills a block and resets without allocating.
+//! Each generator, in both widths, steps, ticks, fills a block and restarts without allocating.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_chaos::{
@@ -41,7 +41,7 @@ fn every_generator_without_allocating<F: Real>() {
             lorenz.state(),
             rossler.resets(),
         );
-        lorenz.reset();
+        lorenz.restart();
     });
     assert!(escaping.resets() > 0);
 }

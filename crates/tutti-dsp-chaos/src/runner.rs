@@ -133,7 +133,7 @@ impl<F: Real, T: Stepper<F, N>, const N: usize> Run<F, T, N> {
         }
     }
 
-    fn reset(&mut self) {
+    fn restart(&mut self) {
         self.state = self.start;
     }
 }
@@ -182,8 +182,8 @@ impl<F: Real, M: ChaosMap<F, K>, const K: usize> Iterated<F, M, K> {
     }
 
     /// Puts the state back at the start. The count of resets keeps its value.
-    pub fn reset(&mut self) {
-        self.run.reset();
+    pub fn restart(&mut self) {
+        self.run.restart();
     }
 }
 
@@ -236,7 +236,7 @@ impl<F: Real, S: Flow<F, N>, const N: usize> Integrated<F, S, N> {
     }
 
     /// Puts the state back at the start. The count of resets keeps its value.
-    pub fn reset(&mut self) {
-        self.run.reset();
+    pub fn restart(&mut self) {
+        self.run.restart();
     }
 }

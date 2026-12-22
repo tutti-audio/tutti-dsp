@@ -408,10 +408,10 @@ fn the_output_is_within_unit_range_and_the_stream_is_independent_of_the_block_si
 }
 
 #[test]
-fn reset_returns_to_the_start_and_keeps_the_count() {
+fn restart_returns_to_the_start_and_keeps_the_count() {
     let mut orbit = Iterated::<f64, _, 2>::new(henon(), [0.1, 0.1]).unwrap();
     let first: Vec<_> = (0..5).map(|_| orbit.step()).collect();
-    orbit.reset();
+    orbit.restart();
     let again: Vec<_> = (0..5).map(|_| orbit.step()).collect();
     assert_eq!(first, again);
 }
