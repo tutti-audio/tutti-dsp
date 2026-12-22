@@ -320,14 +320,37 @@ impl<F: Float> EnvelopeFilter<F> {
     /// (see [`Dynamics::tail`](crate::Dynamics::tail)), and the two intervals the filter takes to
     /// design the cutoff and ramp to it. A level that was lower takes less.
     ///
+    /// The answer is [`Tail::Unknown`] while the cutoff can still move on silence: while the
+    /// coefficients ramp, before new controls are designed, and while the level is high enough
+    /// that its design differs from the design at silence. A section whose coefficients change from
+    /// frame to frame is a different system at each frame, and no frozen design bounds its
+    /// ring-out. On silence the level only falls, so once it designs the coefficients of silence,
+    /// bit for bit, they stay and the figure is given. That takes up to about 40 release time
+    /// constants in `f64` and fewer in `f32`; a depth of 0 takes none.
+    ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if !self.cutoff_stays(floor) {
+            return Tail::Unknown;
+        }
         self.tail_for(&self.controls, floor)
     }
 
-    /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
-    /// filter: the longer of the longest ring-out over the cutoffs `controls` can reach and the
+    /// Whether silence leaves the coefficients as they are: no ramp is in flight, and both the
+    /// target and the design of the level are the design at silence. The level only falls on
+    /// silence and the cutoff moves one way with it, so no later design differs.
+    fn cutoff_stays(&self, floor: Db) -> bool {
+        // The section filter answers `Unknown` exactly while its coefficients ramp.
+        if self.filter.tail(floor) == Tail::Unknown {
+            return false;
+        }
+        let silent = self.design(F::ZERO);
+        self.filter.target() == silent && self.design(self.level.get()) == silent
+    }
+
+    /// The tail [`tail`](Self::tail) reports once `controls` are taken and the cutoff has come to
+    /// rest, without changing the filter: the longer of the longest ring-out over the cutoffs `controls` can reach and the
     /// cutoff coming to rest at their release. [`Tail::Unknown`] for controls that
     /// [`retarget`](Self::retarget) would refuse.
     ///
@@ -348,6 +371,7 @@ impl<F: Float> EnvelopeFilter<F> {
     /// let low = EnvelopeFilterControls { base: Hz::new(50.0), ..EnvelopeFilterControls::default() };
     /// let asked = wah.tail_at(&low, TAIL_FLOOR);
     /// wah.retarget(&low)?;
+    /// wah.jump_to_target();
     /// assert_eq!(wah.tail(TAIL_FLOOR), asked);
     /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
     /// ```

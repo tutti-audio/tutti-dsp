@@ -450,3 +450,108 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
         );
     }
 }
+
+/// Runs `frames` frames of silence in steps of one interval until the filter states a tail, and
+/// returns the frames it ran, or `None` past `limit`.
+fn frames_to_a_tail<F: Float>(w: &mut EnvelopeFilter<F>, limit: usize) -> Option<usize> {
+    let silence = [F::ZERO; 16];
+    flush_denormals::with_no_denormals(|| {
+        (0..=limit / 16).find_map(|n| {
+            if w.tail(TAIL_FLOOR) != Tail::Unknown {
+                return Some(n * 16);
+            }
+            render(ChannelCount::MONO, &silence, usize::MAX, |_, b| {
+                w.process(b).unwrap()
+            });
+            None
+        })
+    })
+}
+
+/// While the cutoff can still move on silence the tail is not known. It is given within 40 release
+/// time constants, it is the figure of a filter that saw no sound, and the coefficients stay as
+/// they are from then on. A depth of 0 moves no cutoff, so sound alone costs it nothing.
+fn a_moving_cutoff_has_no_tail_in<F: Float>() {
+    let release = 0.01;
+    let c = controls(24.0, 0.0, release);
+    let fresh = wah::<F>(FilterResponse::LowPass, &c);
+    let mut w = fresh.clone();
+    let loud = [F::ONE; 16];
+    render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
+        w.process(b).unwrap()
+    });
+    // The one design so far is of silence, and the level is up.
+    assert_eq!(w.filter.target(), fresh.filter.target());
+    assert_eq!(w.tail(TAIL_FLOOR), Tail::Unknown, "the level is up");
+    let limit = (40.0 * release * 48_000.0) as usize;
+    let frames = frames_to_a_tail(&mut w, limit).expect("a tail inside 40 release times");
+    assert!(frames > 0);
+    assert_eq!(w.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+    let arrived = w.filter.target();
+    for _ in 0..200 {
+        render(ChannelCount::MONO, &[F::ZERO; 16], usize::MAX, |_, b| {
+            w.process(b).unwrap()
+        });
+        assert_eq!(w.filter.target(), arrived);
+        assert_eq!(w.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
+    }
+
+    let still = controls(0.0, 0.0, release);
+    let mut w = wah::<F>(FilterResponse::LowPass, &still);
+    render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
+        w.process(b).unwrap()
+    });
+    assert_eq!(
+        w.tail(TAIL_FLOOR),
+        wah::<F>(FilterResponse::LowPass, &still).tail(TAIL_FLOOR)
+    );
+}
+
+#[test]
+fn a_moving_cutoff_has_no_tail() {
+    a_moving_cutoff_has_no_tail_in::<f32>();
+    a_moving_cutoff_has_no_tail_in::<f64>();
+}
+
+/// New controls have no tail until they are designed and arrived; the arrived figure covers the
+/// worst input. With a depth of 0 the filter is one system, so the worst input is exact.
+#[test]
+fn a_retargeted_filter_covers_the_worst_input_once_arrived() {
+    let to = EnvelopeFilterControls {
+        base: Hz::new(60.0),
+        ..controls(0.0, 0.0, 0.0)
+    };
+    for response in [
+        FilterResponse::LowPass,
+        FilterResponse::BandPass,
+        FilterResponse::HighPass,
+    ] {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let mut w = wah::<f64>(response, &controls(0.0, 0.0, 0.0));
+            w.retarget(&to).unwrap();
+            assert_eq!(w.tail(floor), Tail::Unknown, "not designed yet");
+            let run = |w: &mut EnvelopeFilter<f64>, x: &[f64]| {
+                render(ChannelCount::MONO, x, usize::MAX, |_, b| {
+                    w.process(b).unwrap()
+                })
+            };
+            run(&mut w, &[0.0; 1]);
+            assert_eq!(w.tail(floor), Tail::Unknown, "ramping");
+            run(&mut w, &[0.0; 15]);
+            let tail = w.tail(floor);
+            assert_eq!(tail, w.tail_at(&to, floor));
+            let tail = tail.samples().expect("a finite tail").get();
+            let arrived = w;
+            let strike = |x: &[f64]| vec![run(&mut arrived.clone(), x)];
+            let h = strike(&tutti_dsp_fixtures::impulse::<f64>(2 * tail + 1));
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("{response:?} at {floor:?}"),
+                &[&h[0]],
+                tail,
+                floor,
+                tail,
+                strike,
+            );
+        }
+    }
+}

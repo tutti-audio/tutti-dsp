@@ -135,6 +135,20 @@ impl<F: Float> KeyPath<F> {
         self.coefficients.is_none() || self.states.iter().all(|state| state.get() == [F::ZERO; 2])
     }
 
+    /// A level no frame of a silent key exceeds, for a path that is off or band-pass: 0 when off,
+    /// else the band-pass mix times the largest norm of a channel's two states. With no input a
+    /// section's state norm never grows and its band-pass node is at most that norm.
+    pub(crate) fn silent_level_bound(&self) -> F {
+        self.coefficients.map_or(F::ZERO, |c| {
+            debug_assert!(c.m0 == F::ZERO && c.m2 == F::ZERO, "a band-pass mix");
+            self.states.iter().fold(F::ZERO, |largest, state| {
+                let [a, b] = state.get();
+                // `|a| + |b|` is at least the norm, and squares no subnormal to 0.
+                largest.max(c.m1.abs() * (a.abs() + b.abs()))
+            })
+        })
+    }
+
     /// Silences the filter's state.
     pub(crate) fn reset(&mut self) {
         self.states.fill(SvfState::default());

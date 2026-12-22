@@ -97,3 +97,42 @@ fn a_switch_resets_from_off_keeps_between_responses_and_a_nan_does_not_latch() {
     path.levels(&Planes::mono(&[0.5f32; 16]), 0..16, &mut out);
     assert!(out.iter().all(|&l| l.is_finite() && l > 0.0));
 }
+
+/// No frame of a silent key exceeds the bound the band-pass states from its states, whatever it
+/// rang from and however sharp it is; a path with no filter states 0.
+#[test]
+fn a_silent_key_stays_under_the_stated_level() {
+    let rate = SampleRate::HZ_48000;
+    let mut path = KeyPath::<f64>::new(ChannelCount::MONO, rate);
+    assert_eq!(path.silent_level_bound(), 0.0);
+    for (cutoff, q) in [
+        (60.0, 16.0),
+        (1_000.0, 2.0),
+        (1_000.0, 0.025),
+        (20_000.0, 0.5),
+    ] {
+        path.retarget(KeyFilter::BandPass {
+            cutoff: Hz::new(cutoff),
+            q: Q::new(q).unwrap(),
+        })
+        .unwrap();
+        for stop in [1, 7, 100, 799] {
+            path.reset();
+            let drive: Vec<f64> = (0..stop)
+                .map(|n| {
+                    (core::f64::consts::TAU * cutoff * n as f64 / 48_000.0)
+                        .sin()
+                        .signum()
+                })
+                .collect();
+            let mut out = vec![0.0; stop];
+            path.levels(&Planes::mono(&drive), 0..stop, &mut out);
+            let bound = path.silent_level_bound();
+            let silence = vec![0.0; 4_000];
+            let mut out = vec![0.0; 4_000];
+            path.levels(&Planes::mono(&silence), 0..4_000, &mut out);
+            let largest = out.iter().fold(0.0f64, |m, &x| m.max(x));
+            assert!(largest <= bound, "{cutoff} {q} {stop}: {largest} > {bound}");
+        }
+    }
+}

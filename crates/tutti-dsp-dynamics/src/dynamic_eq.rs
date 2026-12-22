@@ -455,7 +455,12 @@ impl<F: Float> DynamicEq<F> {
     /// Takes `controls` whose threshold and knee are in range, with the centre, `Q` and range (dB)
     /// checked or clamped, and the band-pass of the key already on.
     fn adopt(&mut self, controls: &DynamicEqControls, centre: Hz, q: Q, range: f64) {
-        self.design = self.design_of(controls, centre, q, range);
+        let design = self.design_of(controls, centre, q, range);
+        // The bell is designed again for a new centre or `Q` though its gain is the same.
+        if design.centre != self.design.centre || design.q != self.design.q {
+            self.designed = None;
+        }
+        self.design = design;
     }
 
     /// The design of `controls` whose threshold and knee are in range, with the centre, `Q` and range
@@ -478,19 +483,51 @@ impl<F: Float> DynamicEq<F> {
         }
     }
 
+    /// The bell's coefficients at `gain` dB.
+    fn bell_at(&self, gain: F) -> SvfCoefficients<F> {
+        Svf::<F>::peaking_clamped(
+            self.design.centre,
+            self.design.q,
+            Db::new(gain.into()),
+            self.rate,
+        )
+        .into()
+    }
+
+    /// Whether a silent signal and key leave the bell's coefficients as they are.
+    ///
+    /// No ramp is in flight, and three gains design the bell's target: the one the curve asks for
+    /// at silence, the one it asks for at the highest mean square a silent key can still reach (the
+    /// present one, or the square of what the key filter can still put out), and the movement's.
+    /// The mean square stays under that figure, the curve is monotone in it and the movement is a
+    /// weighted mean of itself and what the curve asks, so every later gain lies among the three.
+    fn bell_stays(&self) -> bool {
+        if self.bell.coefficients.is_moving() {
+            return false;
+        }
+        let target = self.bell.coefficients.target();
+        let designs = |moved: F| {
+            let gain = match self.design.mode {
+                DynamicMode::Downward => -moved,
+                DynamicMode::Upward => moved,
+            };
+            self.bell_at(gain) == target
+        };
+        let key = self.key.silent_level_bound();
+        let mean = self.mean_square.get().max(key * key);
+        let loudest = self.asked(level_db((F::lit(2.0) * mean).sqrt()));
+        designs(self.moved.get())
+            && designs(self.rest_movement())
+            && designs(loudest.min(self.design.range))
+    }
+
     /// The bell for the current gain: a design the filter ramps to.
     fn design_bell(&mut self) {
         let gain = self.signed();
         if self.designed == Some(gain) {
             return;
         }
-        let bell = Svf::<F>::peaking_clamped(
-            self.design.centre,
-            self.design.q,
-            Db::new(gain.into()),
-            self.rate,
-        );
-        self.bell.retarget(bell.into());
+        self.bell.retarget(self.bell_at(gain));
         self.designed = Some(gain);
     }
 
@@ -519,14 +556,24 @@ impl<F: Float> DynamicEq<F> {
     /// reaches the level sooner. The figure is an upper bound, which a band whose follower is
     /// slow overstates by up to one release tail.
     ///
+    /// The answer is [`Tail::Unknown`] while the bell can still move on silence: while its
+    /// coefficients ramp, before new controls are designed, and while the movement or the
+    /// detector's level would still design other coefficients than silence does. A section whose
+    /// coefficients change from frame to frame is a different system at each frame, and no frozen
+    /// design bounds its ring-out. A movement falling to 0 dB designs the coefficients of 0 dB, bit
+    /// for bit, after up to about 45 release time constants.
+    ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if !self.bell_stays() {
+            return Tail::Unknown;
+        }
         self.tail_of(&self.design, floor)
     }
 
-    /// The tail [`tail`](Self::tail) would report if `controls` were taken, without changing the
-    /// band. [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget) would
+    /// The tail [`tail`](Self::tail) reports once `controls` are taken and the bell has come to
+    /// rest, without changing the band. [`Tail::Unknown`] for a centre, `Q` or range that [`retarget`](Self::retarget) would
     /// refuse.
     ///
     /// # Examples
@@ -542,6 +589,7 @@ impl<F: Float> DynamicEq<F> {
     /// let asked = eq.tail_at(&low, TAIL_FLOOR);
     /// assert_ne!(asked, eq.tail(TAIL_FLOOR));
     /// eq.retarget(&low)?;
+    /// eq.jump_to_target();
     /// assert_eq!(eq.tail(TAIL_FLOOR), asked);
     /// # Ok::<(), tutti_dsp_dynamics::ControlsError>(())
     /// ```

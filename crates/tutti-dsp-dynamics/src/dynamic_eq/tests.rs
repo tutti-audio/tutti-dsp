@@ -149,9 +149,10 @@ fn the_tail_covers_the_ring_out() {
     for mode in [DynamicMode::Downward, DynamicMode::Upward] {
         for (name, input) in tail_stimuli(400) {
             let mut e = DynamicEq::<f32>::new(ChannelCount::MONO, RATE, Samples::new(16)).unwrap();
-            e.retarget(&controls(mode, -150.0, 20.0)).unwrap();
+            let c = controls(mode, -150.0, 20.0);
+            e.retarget(&c).unwrap();
             e.jump_to_target();
-            let Tail::Finite(tail) = e.tail(TAIL_FLOOR) else {
+            let Tail::Finite(tail) = e.tail_at(&c, TAIL_FLOOR) else {
                 panic!("a finite tail");
             };
             let mut padded = input.clone();
@@ -496,8 +497,9 @@ fn the_tail_covers_the_movement_and_is_close_to_it() {
         (DynamicMode::Upward, 12.0, 12.0),
     ] {
         for floor in [Db::new(-60.0), Db::new(-120.0)] {
-            let mut e = eq::<f64>(&movement(mode, 0.0, range));
-            let tail = e.tail(floor).samples().expect("a finite tail").get();
+            let c = movement(mode, 0.0, range);
+            let mut e = eq::<f64>(&c);
+            let tail = e.tail_at(&c, floor).samples().expect("a finite tail").get();
             let gain = gain_after_silence(&mut e, tail + 4_000);
             let measured = steps_to_rest(&gain, rest, floor);
             assert!(measured <= tail, "{mode:?} {floor:?}: {measured} > {tail}");
@@ -711,7 +713,7 @@ fn the_landing_is_inside_the_cap() {
     };
     let mut e = after_lead::<f64>(&c, 16);
     let tail = e
-        .tail(Db::new(-120.0))
+        .tail_at(&c, Db::new(-120.0))
         .samples()
         .expect("a finite tail")
         .get();
@@ -757,4 +759,183 @@ fn a_band_at_rest_with_a_stale_or_moving_or_ringing_bell_is_not_at_rest() {
 
         assert!(rested.is_at_rest());
     });
+}
+
+/// Runs silence in steps of one interval until the band states a tail, and returns the frames it
+/// ran, or `None` past `limit`.
+fn frames_to_a_tail<F: Float>(e: &mut DynamicEq<F>, limit: usize) -> Option<usize> {
+    let silence = [F::ZERO; 16];
+    flush_denormals::with_no_denormals(|| {
+        (0..=limit / 16).find_map(|n| {
+            if e.tail(TAIL_FLOOR) != Tail::Unknown {
+                return Some(n * 16);
+            }
+            render(ChannelCount::MONO, &silence, usize::MAX, |_, b| {
+                e.process(b.input(), b).unwrap()
+            });
+            None
+        })
+    })
+}
+
+/// While the bell can still move on silence the tail is not known. A downward band gets it within 40
+/// release time constants, it is the figure of a band that saw no sound, and the bell's
+/// coefficients stay as they are from then on.
+fn a_moving_bell_has_no_tail_in<F: Float>() {
+    let c = controls(DynamicMode::Downward, -20.0, 4.0);
+    let fresh = eq::<F>(&c);
+    let asked = fresh.tail(TAIL_FLOOR);
+    assert!(matches!(asked, Tail::Finite(_)));
+    let mut e = fresh.clone();
+    let loud: Vec<F> = sine(4_800, Hz::new(1_000.0), RATE)
+        .iter()
+        .map(|&x| F::from_design(x))
+        .collect();
+    render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
+        e.process(b.input(), b).unwrap()
+    });
+    assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
+    let limit = 45 * 240;
+    let frames = frames_to_a_tail(&mut e, limit).expect("a tail inside 45 release times");
+    assert!(frames > 0);
+    assert_eq!(e.tail(TAIL_FLOOR), asked);
+    let arrived = e.bell.coefficients.target();
+    flush_denormals::with_no_denormals(|| {
+        for _ in 0..400 {
+            render(ChannelCount::MONO, &[F::ZERO; 16], usize::MAX, |_, b| {
+                e.process(b.input(), b).unwrap()
+            });
+            assert_eq!(e.bell.coefficients.target(), arrived);
+            assert_eq!(e.tail(TAIL_FLOOR), asked);
+        }
+    });
+}
+
+#[test]
+fn a_moving_bell_has_no_tail() {
+    a_moving_bell_has_no_tail_in::<f32>();
+    a_moving_bell_has_no_tail_in::<f64>();
+}
+
+/// Each way the bell can still move on silence, alone: it is ramping; its target is not the design
+/// of silence; the movement, the detector's mean square or the key filter's ring would design
+/// another.
+#[test]
+fn each_way_a_bell_can_still_move_states_no_tail() {
+    let c = controls(DynamicMode::Downward, -20.0, 4.0);
+    let rested = eq::<f64>(&c);
+    assert!(matches!(rested.tail(TAIL_FLOOR), Tail::Finite(_)));
+    let other: SvfCoefficients<f64> = rested.bell_at(-6.0);
+
+    let mut ramping = rested.clone();
+    ramping.bell.retarget(other);
+    ramping.bell.coefficients.jump_to_target();
+    ramping.bell.retarget(rested.bell_at(0.0));
+    assert_eq!(ramping.tail(TAIL_FLOOR), Tail::Unknown, "ramping");
+
+    let mut elsewhere = rested.clone();
+    elsewhere.bell.retarget(other);
+    elsewhere.bell.jump_to_target();
+    assert_eq!(elsewhere.tail(TAIL_FLOOR), Tail::Unknown, "the target");
+
+    let mut moved = rested.clone();
+    lead(&mut moved, 200);
+    moved.mean_square = OnePoleState::ZERO;
+    moved.key.reset();
+    moved.bell.reset();
+    moved.designed = Some(0.0);
+    moved.bell.retarget(rested.bell_at(0.0));
+    moved.bell.jump_to_target();
+    assert!(moved.moved.get() > 0.0);
+    assert_eq!(moved.tail(TAIL_FLOOR), Tail::Unknown, "the movement");
+
+    let mut loud = rested.clone();
+    lead(&mut loud, 512);
+    loud.moved = OnePoleState::ZERO;
+    loud.designed = Some(0.0);
+    loud.bell.retarget(rested.bell_at(0.0));
+    loud.bell.jump_to_target();
+    let mean = loud.mean_square;
+    loud.key.reset();
+    assert_eq!(loud.tail(TAIL_FLOOR), Tail::Unknown, "the mean square");
+
+    let mut ringing = loud.clone();
+    ringing.mean_square = OnePoleState::ZERO;
+    assert!(matches!(ringing.tail(TAIL_FLOOR), Tail::Finite(_)));
+    lead(&mut ringing, 200);
+    ringing.mean_square = OnePoleState::ZERO;
+    ringing.moved = OnePoleState::ZERO;
+    ringing.designed = Some(0.0);
+    ringing.bell.retarget(rested.bell_at(0.0));
+    ringing.bell.jump_to_target();
+    assert_eq!(ringing.tail(TAIL_FLOOR), Tail::Unknown, "the key's ring");
+    assert!(mean.ne(&OnePoleState::ZERO));
+}
+
+/// A band whose movement stays where it is still designs its bell again for a new centre or `Q`,
+/// and states no tail until the bell has arrived there.
+#[test]
+fn a_new_centre_or_q_moves_a_bell_whose_gain_stays() {
+    let c = DynamicEqControls {
+        times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
+        ..controls(DynamicMode::Upward, 400.0, 4.0)
+    };
+    for to in [
+        DynamicEqControls {
+            centre: Hz::new(100.0),
+            ..c
+        },
+        DynamicEqControls {
+            q: Q::new(8.0).unwrap(),
+            ..c
+        },
+    ] {
+        let mut e = eq::<f64>(&c);
+        run(&mut e, &[0.0; 64]);
+        assert_eq!(e.gain(), Db::new(12.0));
+        e.retarget(&to).unwrap();
+        assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
+        assert!(!e.is_at_rest());
+        run(&mut e, &[0.0; 64]);
+        assert_eq!(e.bell.coefficients.target(), eq::<f64>(&to).bell_at(12.0));
+        assert_eq!(e.tail(TAIL_FLOOR), e.tail_at(&to, TAIL_FLOOR));
+    }
+}
+
+/// The figure given once a retargeted bell has arrived covers the worst input. An upward band with
+/// a threshold over every level lifts by its range always, so it is one system, and the bell's
+/// ring-out is the figure.
+#[test]
+fn a_retargeted_band_covers_the_worst_input_once_arrived() {
+    let c = DynamicEqControls {
+        times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
+        ..controls(DynamicMode::Upward, 400.0, 4.0)
+    };
+    let to = DynamicEqControls {
+        centre: Hz::new(100.0),
+        q: Q::new(8.0).unwrap(),
+        ..c
+    };
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let mut e = eq::<f64>(&c);
+        run(&mut e, &[0.0; 64]);
+        e.retarget(&to).unwrap();
+        run(&mut e, &[0.0; 8]);
+        assert_eq!(e.tail(floor), Tail::Unknown, "ramping");
+        run(&mut e, &[0.0; 56]);
+        let tail = e.tail(floor);
+        assert_eq!(tail, e.tail_at(&to, floor));
+        let tail = tail.samples().expect("a finite tail").get();
+        let arrived = e;
+        let strike = |x: &[f64]| vec![run(&mut arrived.clone(), x)];
+        let h = strike(&tutti_dsp_fixtures::impulse::<f64>(2 * tail + 1));
+        tutti_dsp_fixtures::assert_tail_covers_worst_input(
+            &format!("at {floor:?}"),
+            &[&h[0]],
+            tail,
+            floor,
+            tail,
+            strike,
+        );
+    }
 }
