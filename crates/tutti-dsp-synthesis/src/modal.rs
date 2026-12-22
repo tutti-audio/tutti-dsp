@@ -3,9 +3,7 @@ use alloc::boxed::Box;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{Filter, Parallel, SecondOrder};
-use tutti_units::{
-    Db, Gain, Hz, Latency, OutOfRange, Real, SampleRate, Samples, Seconds, Tail, Unit,
-};
+use tutti_units::{Gain, Hz, Latency, OutOfRange, Real, SampleRate, Samples, Seconds, Tail, Unit};
 
 /// The most modes a bank has.
 pub const MAX_MODES: usize = 64;
@@ -210,8 +208,6 @@ type Sections<F> = Parallel<SecondOrder<F>, MAX_MODES>;
 pub struct ModalBank<F: Float> {
     rate: SampleRate,
     modes: Modes,
-    /// The sum of the modes' gain magnitudes, which raises the response over any one mode.
-    total_gain: f64,
     filter: Filter<Sections<F>>,
 }
 
@@ -274,11 +270,6 @@ impl<F: Float> ModalBank<F> {
         filter.jump_to_target();
         Self {
             rate,
-            total_gain: modes
-                .as_slice()
-                .iter()
-                .map(|m| m.gain.magnitude().get())
-                .sum(),
             modes: modes.clone(),
             filter,
         }
@@ -333,17 +324,15 @@ impl<F: Float> ModalBank<F> {
         Latency::ZERO
     }
 
-    /// How long the bank rings after its input stops, until the response is
-    /// [`TAIL_FLOOR`] down, for the controls it is aimed at: the ring-out of the slowest mode,
-    /// with the floor lowered by the sum of the gains when that is over 1, so the figure may be longer than the true ring-out, never shorter.
+    /// How long the bank rings after its input stops: the frame past which the output stays under
+    /// [`TAIL_FLOOR`] of the input's peak for every input, one of a single sign included, for the
+    /// controls it is aimed at, and [`Tail::Unknown`] while the controls move. Each mode's response, gain
+    /// included, is bounded by its own residues, and the modes are summed with the floor shared
+    /// between them ([`Parallel`]), so a bank of many modes or of large gains rings longer than its
+    /// slowest mode alone, by the share of the floor.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        let floor = if self.total_gain > 1.0 {
-            TAIL_FLOOR - Db::from_amplitude(tutti_units::Amplitude::clamped(self.total_gain))
-        } else {
-            TAIL_FLOOR
-        };
-        self.filter.tail(floor)
+        self.filter.tail(TAIL_FLOOR)
     }
 
     /// Runs the block's input through the modes into its output, channel by channel; the output

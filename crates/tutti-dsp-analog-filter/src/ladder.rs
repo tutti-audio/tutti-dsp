@@ -156,9 +156,11 @@ impl<F: Real> Ladder<F> {
         self.filter.latency()
     }
 
-    /// How long the ladder rings after its input stops, until its output has fallen `floor`
-    /// below the level it had when the input stopped, for the design it is aimed at
-    /// ([`Filter::tail`]).
+    /// How long the ladder rings after its input stops, until its output stays `floor` below
+    /// the input's peak for every input, for the design it is aimed at ([`Filter::tail`]):
+    /// [`Tail::Unknown`] while the ramp to a new design is in flight. The figure is proven for
+    /// [`Linear`](crate::LadderSaturation::Linear) at any level and for the saturating models at a signal small
+    /// against their knees, where each `tanh` is the identity; a loud signal is not covered.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         self.filter.tail(floor)
@@ -177,7 +179,7 @@ impl<F: Real> Ladder<F> {
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_analog_filter::{Ladder, LadderControls, LadderSaturation, LadderType};
-    /// use tutti_units::{Db, Drive, Hz, Resonance, SampleRate, Samples};
+    /// use tutti_units::{Db, Drive, Hz, Resonance, SampleRate, Samples, Tail};
     ///
     /// let controls = |cutoff: f64| LadderControls {
     ///     ty: LadderType::LP24,
@@ -192,8 +194,10 @@ impl<F: Real> Ladder<F> {
     ///         .unwrap();
     /// let floor = Db::new(-60.0);
     /// let asked = ladder.tail_at(&controls(100.0), floor).unwrap();
+    /// assert!(matches!(asked, Tail::Finite(_)));
     /// ladder.retarget(&controls(100.0)).unwrap();
-    /// assert_eq!(ladder.tail(floor), asked);
+    /// // The ramp to the new design is in flight, and a tail across a ramp is not known.
+    /// assert_eq!(ladder.tail(floor), Tail::Unknown);
     /// ```
     pub fn tail_at(&self, controls: &LadderControls, floor: Db) -> Result<Tail, DesignError> {
         Ok(LadderCoefficients::<F>::new(controls, self.rate)?.tail(floor))

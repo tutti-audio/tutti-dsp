@@ -290,6 +290,7 @@ fn a_runner_has_no_latency_and_the_tail_of_its_target() {
     assert_eq!(filter.latency(), Latency::ZERO);
     let before = filter.tail(TAIL_FLOOR);
     filter.retarget(lowpass(6_000.0));
+    filter.jump_to_target();
     assert_eq!(filter.tail(TAIL_FLOOR), lowpass(6_000.0).tail(TAIL_FLOOR));
     assert_ne!(filter.tail(TAIL_FLOOR), before);
     assert_eq!(filter.width(), ChannelCount::MONO);
@@ -451,6 +452,7 @@ fn a_deeper_floor_rings_longer_and_the_tail_is_the_targets() {
     let deep = Db::new(-120.0);
     let (fast, fast_deep) = (filter.tail(TAIL_FLOOR), filter.tail(deep));
     filter.retarget(lowpass(300.0));
+    filter.jump_to_target();
     let (slow, slow_deep) = (filter.tail(TAIL_FLOOR), filter.tail(deep));
     assert!(fast.samples() < fast_deep.samples());
     assert!(slow.samples() < slow_deep.samples());
@@ -582,6 +584,14 @@ impl Section for Counting {
         TAILS_WORKED_OUT.with(|n| n.set(n.get() + 1));
         self.0.tail(floor)
     }
+
+    fn radius(&self) -> f64 {
+        self.0.radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.0.weight(s)
+    }
 }
 
 /// A filter asked for its tail again at the same floor and target works it out once; a new floor
@@ -601,13 +611,16 @@ fn the_tail_of_a_target_is_worked_out_once() {
     assert_eq!(deeper, lowpass(200.0).tail(Db::new(-120.0)));
     assert_eq!(worked(), 2);
 
-    // The target the filter is moving to is what is asked, and the ramp's progress changes nothing.
+    // While the ramp is in flight nothing is worked out: the answer is unknown.
     filter.retarget(Counting(lowpass(50.0)));
+    assert_eq!(filter.tail(TAIL_FLOOR), Tail::Unknown);
+    assert_eq!(worked(), 2);
+    // Once it has arrived the answer is the target's, worked out once.
+    run_blocks(&mut filter, ChannelCount::MONO, &[1.0; 16], &[16]);
     let slower = filter.tail(TAIL_FLOOR);
     assert_eq!(slower, lowpass(50.0).tail(TAIL_FLOOR));
     assert_ne!(slower, first);
     assert_eq!(worked(), 3);
-    run_blocks(&mut filter, ChannelCount::MONO, &[1.0; 8], &[8]);
     assert_eq!(filter.tail(TAIL_FLOOR), slower);
     // The same target again leaves the answer.
     filter.retarget(Counting(lowpass(50.0)));

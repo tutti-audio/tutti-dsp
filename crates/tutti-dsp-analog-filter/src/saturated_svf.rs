@@ -2,7 +2,7 @@ use crate::range::clamp_drive;
 use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_nonlinear::newton;
-use tutti_dsp_section::{DesignError, Section, prewarp, prewarp_clamped, ring_out};
+use tutti_dsp_section::{Decay, DesignError, Section, prewarp, prewarp_clamped};
 use tutti_units::{Db, Drive, Hz, Mix, Real, Resonance, SampleRate, Tail};
 
 /// The Newton steps of the antisaturated loop: six, from the closed-form solution of the linear loop (the
@@ -272,6 +272,22 @@ impl<F: Real> SaturatedSvfCoefficients<F> {
         roots.map(|s| (Complex64::new(1.0, 0.0) + g * s) / (Complex64::new(1.0, 0.0) - g * s))
     }
 
+    /// The bound of the linearised filter's impulse response, `drive` times `(low + 2 R band s + high
+    /// s^2) / (s^2 + 2 R s + 1)` under the bilinear transform (see [`Decay`]): the response for a signal
+    /// small against the antisaturator's knee, where `sinh y` is `y`.
+    #[must_use]
+    pub fn decay(&self) -> Decay {
+        let (g, r, drive): (f64, f64, f64) =
+            (self.g.into(), self.damping.into(), self.drive.into());
+        if g == 0.0 {
+            // The wire of `IDENTITY`.
+            return Decay::first_order(1.0, 0.0, 0.0);
+        }
+        let (low, high, band): (f64, f64, f64) =
+            (self.low.into(), self.high.into(), self.band.into());
+        crate::decay::two_pole(g, 2.0 * r, [low, 2.0 * r * band, high], drive, self.poles())
+    }
+
     /// The largest pole modulus of the linearised filter.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
@@ -331,15 +347,28 @@ impl<F: Real> Section for SaturatedSvfCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// The ring-out of the linearised filter, past which the antisaturator only adds damping: the
-    /// slowest pole, as a pole repeated twice (the poles meet at `R = 1`), which may be longer than the
-    /// true ring-out, never shorter. [`Tail::Unbounded`] at a damping of 0 with no antisaturator; with it the filter has no unstable
-    /// state, and the figure is the linear model's, which is unbounded there too.
+    /// How long the linearised filter rings, to `floor` of the input's peak, summed over its whole
+    /// response (see [`Decay`]): the figure of the filter for a signal small against the
+    /// antisaturator's knee, and of the filter with no antisaturator. A loud signal adds damping
+    /// through the antisaturator and the figure is not proven there. [`Tail::Unbounded`] at a
+    /// damping of 0.
     fn tail(&self, floor: Db) -> Tail {
         if self.damping <= F::ZERO {
             return Tail::Unbounded;
         }
-        ring_out(self.spectral_radius(), 2, 0, floor)
+        self.decay().tail(floor)
+    }
+
+    fn radius(&self) -> f64 {
+        self.spectral_radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.decay().weight(s)
+    }
+
+    fn head(&self) -> f64 {
+        self.decay().head()
     }
 }
 

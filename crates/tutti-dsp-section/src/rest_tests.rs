@@ -39,10 +39,14 @@ fn level<F: Real>() -> Db {
     Db::new(20.0 * <f64 as Real>::log10(negligible::<F>().into()))
 }
 
-/// The ring of `section` ends at 0 by the tail it states for `floor`, and not long before it (the
-/// tail errs long, by under a half here).
+/// The words a state stores are the output's size times a gain of the section, so a state is under
+/// `floor` a few time constants after the output: the tail is asked at this many decibels under it.
+const STATE_MARGIN: f64 = 40.0;
+
+/// The ring of `section` ends at 0 by the tail it states for `floor` less [`STATE_MARGIN`], and not
+/// long before it (the tail errs long, by under a half here).
 fn check<S: Section>(name: &str, section: &S, floor: Db) {
-    let Tail::Finite(tail) = section.tail(floor) else {
+    let Tail::Finite(tail) = section.tail(Db::new(floor.get() - STATE_MARGIN)) else {
         panic!("{name}: no finite tail");
     };
     let limit = tail.get();

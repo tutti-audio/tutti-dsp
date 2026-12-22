@@ -1,12 +1,25 @@
 use tutti_dsp_interpolation::Lerp;
-use tutti_units::{Db, Tail};
+use tutti_units::{Db, Real, Tail};
 
+use crate::decay::{chernoff, frames_to_tail};
 use crate::{Section, SectionStates};
+
+/// The largest radius of `sections`, not a number if one is.
+fn largest_radius<S: Section>(sections: &[S]) -> f64 {
+    sections.iter().fold(0.0, |largest, section| {
+        let radius = section.radius();
+        if largest.is_nan() || radius.is_nan() {
+            f64::NAN
+        } else {
+            <f64 as Real>::max(largest, radius)
+        }
+    })
+}
 
 /// Up to `MAX` sections run one after another: the output of each is the input of the next
 /// (after Julius O. Smith, *Introduction to Digital Filters*).
-/// The transfer function is the product of the sections', and the tails add. A series of none
-/// passes its input unchanged.
+/// The transfer function is the product of the sections', and the tail is that of the product's
+/// weight (see [`Section::tail`]). A series of none passes its input unchanged.
 ///
 /// The sections are stored inline, so a `Series` is `Copy` and a [`Ramp`] can carry it. The
 /// unused places hold [`Section::IDENTITY`], so blending a series with one of more sections
@@ -169,10 +182,56 @@ impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
         state.0.iter().all(S::is_finite)
     }
 
+    /// The frame past which the cascade's output is under `floor` of the input's peak: the least of
+    /// the circles' figures of the weight `W(s) = prod W_k(s)` (see [`Decay`](crate::Decay)): `s^-(N + 1) W(s)
+    /// <= floor` for every `s >= 1` below `1 / radius` bounds `sum_{n > N} |h[n]|`. One section is its
+    /// own tail. The weight is taken less the cascade's [`head`](Section::head): the sum from frame 1 on
+    /// is the weighted sum less `|h[0]|`, so a cascade of sections that cancel to a flat response has no
+    /// tail.
+    ///
+    /// The figure is longer than the cascade's ring-out by the weight's slack: the product of the
+    /// sections' sums of `|h|` (the cascade's own sum is at most that), and about `ln(e N)` time constants
+    /// for each pole of the slowest cluster. A cascade of sections that boost (the 31 bands of a graphic
+    /// equalizer at +12 dB) has a figure far past its ring-out, because the product of their sums of
+    /// `|h|` is far past the sum of the cascade.
+    ///
+    /// # Real-time
+    ///
+    /// Closed form with no loop over frames: 42 evaluations of every section's weight, about 1.3
+    /// microseconds a section in release (41 microseconds for 31 sections). A [`Filter`](crate::Filter)
+    /// keeps the answer until its target or the floor changes.
     fn tail(&self, floor: Db) -> Tail {
+        match self.as_slice() {
+            [] => Tail::None,
+            [only] => only.tail(floor),
+            _ => {
+                let amplitude = floor.to_amplitude().get();
+                let radius = self.radius();
+                if amplitude.is_nan() || amplitude <= 0.0 || radius.is_nan() || radius >= 1.0 {
+                    return Tail::Unbounded;
+                }
+                // The sum of `|h|` from frame 1 on is the weighted sum less `|h[0]|`.
+                let head = self.head();
+                frames_to_tail(chernoff(radius, amplitude, |s| {
+                    <f64 as Real>::max(self.weight(s) - head, 0.0)
+                }))
+            }
+        }
+    }
+
+    fn radius(&self) -> f64 {
+        largest_radius(self.as_slice())
+    }
+
+    fn weight(&self, s: f64) -> f64 {
         self.as_slice()
             .iter()
-            .fold(Tail::None, |tail, section| tail.then(section.tail(floor)))
+            .map(|section| section.weight(s))
+            .product()
+    }
+
+    fn head(&self) -> f64 {
+        self.as_slice().iter().map(Section::head).product()
     }
 }
 
@@ -343,10 +402,26 @@ impl<S: Section, const MAX: usize> Section for Parallel<S, MAX> {
         state.0.iter().all(S::is_finite)
     }
 
+    /// The longest of the sections' tails at a share of `floor`: the sections' responses add, so each
+    /// takes `floor` over their count and what is left past the longest is under `floor` in all.
     fn tail(&self, floor: Db) -> Tail {
+        let count = self.len.max(1) as f64;
+        let share =
+            Db::new(floor.get() - 20.0 * <f64 as Real>::ln(count) / core::f64::consts::LN_10);
         self.as_slice()
             .iter()
-            .fold(Tail::None, |tail, section| tail.max(section.tail(floor)))
+            .fold(Tail::None, |tail, section| tail.max(section.tail(share)))
+    }
+
+    fn radius(&self) -> f64 {
+        largest_radius(self.as_slice())
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.as_slice()
+            .iter()
+            .map(|section| section.weight(s))
+            .sum()
     }
 }
 

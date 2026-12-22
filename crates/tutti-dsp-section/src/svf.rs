@@ -2,9 +2,9 @@ use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail, Unit};
 
+use crate::Decay;
 use crate::design::{DesignError, clamp_gain, half_gain, prewarp, prewarp_clamped};
 use crate::negligible;
-use crate::tail::ring_out;
 use crate::{SecondOrder, Section};
 
 /// The second-order state-variable filter (SVF) as a design: the integrator gain `g`, the damping
@@ -767,10 +767,54 @@ impl<F: Real> SvfCoefficients<F> {
 
     /// The prewarped gain and the damping of the set, recovered in `f64`: `g = a2 / (1 - d)` and
     /// `k = d / ((1 - d) g) - g`.
+    #[cfg(test)]
     fn prototype(&self) -> (f64, f64) {
         let (d, a2): (f64, f64) = (self.d.into(), self.a2.into());
         let g = a2 / (1.0 - d);
         (g, d / ((1.0 - d) * g) - g)
+    }
+
+    /// The bound of the impulse response of the recurrence the coefficients run, in `f64` from
+    /// their stored values: see [`Decay`].
+    ///
+    /// The frame's step is the matrix `A = [[1 - 2 d, -2 a2], [2 a2, 1 - 2 a3]]` on the two
+    /// integrators with the input `B = [2 a2, 2 a3]`, and the output is `C s + D x` with `C = [m1 (1 - d) + m2
+    /// a2, m2 (1 - a3) - m1 a2]` and `D = m0 + m1 a2 + m2 a3`. The poles are the eigenvalues of `A`,
+    /// `1 - d - a3 +- sqrt((a3 - d)^2 - 4 a2^2)`, and the response is `h[0] = D`, `h[n] = C A^(n-1)
+    /// B`, which gives the numerator `beta1 = C B`, `beta2 = C (A - tr A) B`. A set that mixes in neither
+    /// integrator has `C = 0` and no tail.
+    #[must_use]
+    pub fn decay(&self) -> Decay {
+        let [d, a2, a3, m0, m1, m2]: [f64; 6] = [
+            self.d.into(),
+            self.a2.into(),
+            self.a3.into(),
+            self.m0.into(),
+            self.m1.into(),
+            self.m2.into(),
+        ];
+        let c = [m1 * (1.0 - d) + m2 * a2, m2 * (1.0 - a3) - m1 * a2];
+        let b = [2.0 * a2, 2.0 * a3];
+        // `A - tr(A) I` applied to `B`.
+        let shifted = [
+            (-1.0 + 2.0 * a3) * b[0] - 2.0 * a2 * b[1],
+            2.0 * a2 * b[0] + (-1.0 + 2.0 * d) * b[1],
+        ];
+        let beta1 = c[0] * b[0] + c[1] * b[1];
+        let beta2 = c[0] * shifted[0] + c[1] * shifted[1];
+        let re = 1.0 - d - a3;
+        let q = (a3 - d) * (a3 - d) - 4.0 * a2 * a2;
+        let poles = if q < 0.0 {
+            let im = <f64 as Real>::sqrt(-q);
+            [Complex64::new(re, im), Complex64::new(re, -im)]
+        } else {
+            let root = <f64 as Real>::sqrt(q);
+            [
+                Complex64::new(re + root, 0.0),
+                Complex64::new(re - root, 0.0),
+            ]
+        };
+        Decay::biquad(m0 + m1 * a2 + m2 * a3, [beta1, beta2], poles)
     }
 }
 
@@ -818,17 +862,20 @@ impl<F: Real> Section for SvfCoefficients<F> {
         state.ic1eq.is_finite() && state.ic2eq.is_finite()
     }
 
-    /// The tail of the set's poles, read from the `g` and `k` it was solved from. A set that mixes
-    /// in neither integrator state has no recursion in its output and no tail.
     fn tail(&self, floor: Db) -> Tail {
-        let zero = F::ZERO;
-        if self.m1 == zero && self.m2 == zero {
-            return Tail::None;
-        }
-        let (g, k) = self.prototype();
-        let [p, q] = poles(g, k);
-        let radius = <f64 as Real>::max(modulus(p), modulus(q));
-        ring_out(radius, 2, 2, floor)
+        self.decay().tail(floor)
+    }
+
+    fn radius(&self) -> f64 {
+        self.decay().radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.decay().weight(s)
+    }
+
+    fn head(&self) -> f64 {
+        self.decay().head()
     }
 }
 

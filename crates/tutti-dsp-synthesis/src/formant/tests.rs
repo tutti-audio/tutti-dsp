@@ -299,3 +299,52 @@ fn a_non_finite_input_does_not_latch_and_the_tail_covers() {
         },
     );
 }
+
+/// The tail covers the worst input of peak 1 for every voice and vowel, and is within 1.3 times the
+/// sum of the response and 8 frames: the five formants share the floor, which costs a fraction of a time
+/// constant of the slowest.
+#[test]
+fn the_tail_covers_the_worst_input_for_every_voice_and_vowel_and_is_near_the_sum() {
+    let floor = tutti_dsp_lti::TAIL_FLOOR;
+    for voice in VOICES {
+        for vowel in VOWELS {
+            let of = Formants::csound(voice, vowel);
+            let mut f = filter::<f64>(&of);
+            let Tail::Finite(frames) = f.tail() else {
+                panic!("{voice:?} {vowel:?}: {:?}", f.tail())
+            };
+            let length = frames.get().max(64);
+            let out = strike(&mut f, frames.get() + length + 1, 4_800);
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("{voice:?} {vowel:?}"),
+                &[&out],
+                frames.get(),
+                floor,
+                length,
+                |x| {
+                    let mut f = filter::<f64>(&of);
+                    vec![render(
+                        ChannelCount::MONO,
+                        ChannelCount::MONO,
+                        x,
+                        4_800,
+                        |_, block| f.process(block).unwrap(),
+                    )]
+                },
+            );
+            let amplitude = floor.to_amplitude().get();
+            let (mut sum, mut measured) = (0.0, 0);
+            for (k, v) in out.iter().enumerate().rev() {
+                sum += v.abs();
+                if sum > amplitude {
+                    measured = k;
+                    break;
+                }
+            }
+            assert!(
+                frames.get() as f64 <= 1.3 * measured as f64 + 8.0,
+                "{voice:?} {vowel:?}: stated {frames:?}, measured {measured}"
+            );
+        }
+    }
+}

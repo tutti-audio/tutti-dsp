@@ -554,3 +554,64 @@ fn the_f32_stage_follows_the_f64_one() {
         .fold(0.0f64, |m, (&g, &w)| m.max((f64::from(g) - w).abs()));
     assert!(worst < 2e-5 * peak, "{} of the peak", worst / peak);
 }
+
+/// The ratio of the coupling input to the input peak, `|(V_p0 - V_p) per_volt + x| / |x|`, over
+/// drives from -60 to +30 dB and input levels from 1e-6 to 1 of either sign, from the stage's own
+/// plate solve, never exceeds the ratio the tail uses: the figure covers the largest plate swing
+/// per unit of input at every drive and level.
+#[test]
+fn the_ratio_covers_the_measured_largest_plate_swing_over_drive_and_level() {
+    let s = stage(0.0);
+    let ratio = s.input_ratio();
+    let operating = Operating::solve();
+    let triode = Triode::<f64>::new();
+    let rest = triode.solve(operating.grid);
+    let mut largest = 0.0f64;
+    for drive_db in (-60..=30).step_by(3) {
+        let drive = Db::new(f64::from(drive_db)).to_amplitude().get();
+        for exponent in -6..=0 {
+            for sign in [-1.0, 1.0] {
+                let x = sign * 10f64.powi(exponent);
+                let v = triode.solve(operating.grid + drive * FULL_SCALE * x);
+                let u = (rest - v) * operating.per_volt + x;
+                largest = largest.max(u.abs() / x.abs());
+            }
+        }
+    }
+    assert!(
+        largest <= ratio,
+        "measured {largest} over the ratio {ratio}"
+    );
+    // The figure is a bound and not a loose one: within 5 times the measured swing.
+    assert!(ratio <= 5.0 * largest, "ratio {ratio}, measured {largest}");
+}
+
+/// At the largest drive the tail covers the worst input of peak 1: the signs of the coupling
+/// high-pass's impulse response reversed, in both polarities (the tube inverts and clips
+/// asymmetrically), at -60 and -120 dB.
+#[test]
+fn the_tail_covers_the_worst_input_at_the_largest_drive() {
+    use tutti_dsp_fixtures::{assert_tail_covers, ring_longest_input};
+    let coupling = FirstOrder::<f64>::dc_blocker(COUPLING_CORNER, rate()).unwrap();
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let mut s = stage(30.0);
+        let Tail::Finite(tail) = s.tail(floor) else {
+            panic!("a finite tail");
+        };
+        let tail = tail.get();
+        let length = tail;
+        let mut state = FirstOrderState::default();
+        let h: Vec<f64> = (0..tail + length + 1)
+            .map(|n| coupling.tick(&mut state, if n == 0 { 1.0 } else { 0.0 }))
+            .collect();
+        let worst = ring_longest_input(&h, tail, length);
+        for sign in [-1.0, 1.0] {
+            let x: Vec<f64> = worst.iter().map(|v| sign * v).collect();
+            let mut padded = x.clone();
+            padded.resize(2 * length + tail + 400, 0.0);
+            s.reset();
+            let out = run(&mut s, &padded);
+            assert_tail_covers("tube at +30 dB", &x, tail, floor, &[&out]);
+        }
+    }
+}

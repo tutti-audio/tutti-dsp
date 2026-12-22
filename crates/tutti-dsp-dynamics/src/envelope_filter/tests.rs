@@ -286,7 +286,7 @@ fn what_cannot_run_is_refused() {
 #[test]
 fn tail_at_is_the_tail_after_the_controls_are_taken() {
     let mut previous = 0;
-    for base in [4_000.0, 1_000.0, 250.0, 60.0] {
+    for base in [1_000.0, 250.0, 60.0, 20.0] {
         let c = EnvelopeFilterControls {
             base: Hz::new(base),
             ..controls(12.0, 0.01, 0.001)

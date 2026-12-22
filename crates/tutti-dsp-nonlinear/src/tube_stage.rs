@@ -473,12 +473,36 @@ impl<F: Float> TubeStage<F> {
         Latency::ZERO
     }
 
-    /// How long the stage rings after its input stops: until the coupling high-pass has decayed
-    /// `floor` below the level it had ([`FirstOrder::tail`]). Only that high-pass has memory, so
-    /// the drive does not change it.
+    /// How long the stage rings after its input stops: the frame past which the output stays under
+    /// `floor` of the input's peak for every input ([`FirstOrder::tail`] of the coupling high-pass,
+    /// whose floor is lowered by `input_ratio`). Only that high-pass has memory.
+    /// The ratio is taken at the highest drive, so the figure does not depend on the drive.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        self.coupling.tail(floor)
+        let ratio: f64 = self.input_ratio();
+        let lowered = floor - Db::from_amplitude(tutti_units::Amplitude::clamped(ratio));
+        self.coupling.tail(lowered)
+    }
+
+    /// A bound of the coupling high-pass's input per unit of the stage's input peak, `|u| <= ratio *
+    /// peak`, at the highest drive: `u = (V_p0 - V_p) per_volt + x`.
+    ///
+    /// *Proof.* The plate voltage `V` at grid voltage `V_g` is the root of `V + R_p I_p(V, V_g) = B+`
+    /// in `0 <= V <= B+`, so `R_p I_p <= B+` there: `I_p = 2 E1^Ex / KG1` (zero where `E1 <= 0`) gives
+    /// `E1 <= (KG1 B+ / (2 R_p))^(1 / Ex)`. By the implicit function theorem `dV / dV_g = -R_p I_g / (1 + R_p
+    /// I_v)` with `I_v = dI_p / dV >= 0`, so `|dV / dV_g| <= R_p I_g`. With `E1 = (V / Kp) ln(1 + e^z)`,
+    /// `z = Kp (1 / mu + V_g / sqrt(KVB + V^2))`: `dE1 / dV_g = sigma(z) V / sqrt(KVB + V^2) <= 1`
+    /// (`sigma` the logistic function, `V >= 0`), so `I_g = 2 Ex E1^(Ex - 1) (dE1 / dV_g) / KG1 <= 2 Ex
+    /// E1max^(Ex - 1) / KG1`. Hence `|dV / dV_g| <= L = R_p 2 Ex E1max^(Ex - 1) / KG1` (about 286) at every
+    /// grid voltage, and a grid swing of `drive x` volts moves the plate by at most `L drive |x|`
+    /// (the mean value theorem on the segment from the rest grid voltage). The output is `per_volt`
+    /// times that plus `x`, so `ratio = 1 + L drive per_volt`.
+    fn input_ratio(&self) -> f64 {
+        let peak_drive = TubeDrive::MAX.get().to_amplitude().get();
+        let e1_max = <f64 as Real>::powf(KG1 * SUPPLY / (2.0 * PLATE_LOAD), 1.0 / EX);
+        let slope = PLATE_LOAD * 2.0 * EX * <f64 as Real>::powf(e1_max, EX - 1.0) / KG1;
+        let per_volt: f64 = self.per_volt.into();
+        1.0 + slope * peak_drive * FULL_SCALE * per_volt
     }
 
     /// The grid volts per unit of signal at a drive amplitude.

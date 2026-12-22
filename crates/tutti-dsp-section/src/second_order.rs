@@ -2,8 +2,8 @@ use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
 
+use crate::Decay;
 use crate::design::{DesignError, half_gain, omega, unit_delay};
-use crate::tail::ring_out;
 use crate::{FirstOrder, Section, negligible};
 
 /// The second-order section `H(z) = (b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2)`, in
@@ -324,6 +324,19 @@ impl<F: Real> SecondOrder<F> {
         Ok(Self::cookbook([gain, 0.0, 0.0], [1.0, a1, a2]))
     }
 
+    /// The bound of the impulse response, from the coefficients as the section runs them: see
+    /// [`Decay`].
+    #[must_use]
+    pub fn decay(&self) -> Decay {
+        Decay::second_order(
+            self.b0.into(),
+            self.b1.into(),
+            self.b2.into(),
+            self.a1.into(),
+            self.a2.into(),
+        )
+    }
+
     /// The two poles, the roots of `z^2 + a1 z + a2`, in `f64`.
     #[must_use]
     pub fn poles(&self) -> [Complex64; 2] {
@@ -421,7 +434,19 @@ impl<F: Real> Section for SecondOrder<F> {
     }
 
     fn tail(&self, floor: Db) -> Tail {
-        ring_out(self.spectral_radius(), 2, 2, floor)
+        self.decay().tail(floor)
+    }
+
+    fn radius(&self) -> f64 {
+        self.spectral_radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.decay().weight(s)
+    }
+
+    fn head(&self) -> f64 {
+        self.decay().head()
     }
 }
 

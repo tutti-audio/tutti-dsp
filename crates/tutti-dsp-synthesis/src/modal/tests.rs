@@ -1,8 +1,7 @@
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_fixtures::{
-    assert_tail_covers, decay_time, dtft_magnitude, impulse, noise, render, schroeder_curve,
-};
+use tutti_dsp_fixtures::{decay_time, dtft_magnitude, impulse, noise, render, schroeder_curve};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+use tutti_units::Db;
 
 use super::*;
 
@@ -177,28 +176,36 @@ fn a_decay_of_a_million_years_does_not_blow_up() {
     }
 }
 
-/// The tail covers the ring-out: after the impulse and the reported tail the response is under
-/// the tail floor of its own peak; and it is the slowest mode's, so a faster mode beside the
-/// slowest changes nothing.
+/// The tail covers the worst input of peak 1 (the impulse response reversed in sign) and is within
+/// 1.3 times the sum of the response and 8 frames, for a bank of two modes: the floor shared between
+/// the modes costs about 0.7 of a time constant, and the slow mode sets the figure, so a faster mode
+/// beside it changes it by no more than that share.
 #[test]
-fn the_tail_is_the_slowest_modes_and_covers_the_ring_out() {
+fn the_tail_covers_the_worst_input_and_the_slowest_mode_sets_it() {
     let slow = mode(700.0, 0.8, 0.6);
     let fast = mode(1_900.0, 0.05, 0.4);
-    let mut both = bank::<f32>(&[slow, fast]);
-    assert_eq!(both.tail(), bank::<f32>(&[slow]).tail());
+    let mut both = bank::<f64>(&[slow, fast]);
     let Tail::Finite(frames) = both.tail() else {
         panic!("finite")
     };
-    let out = strike(&mut both, 120_000, 4_800);
-    assert_tail_covers("modal", &[1.0], frames.get(), TAIL_FLOOR, &[&out]);
+    let Tail::Finite(alone) = bank::<f64>(&[slow]).tail() else {
+        panic!("finite")
+    };
+    assert!(frames >= alone, "{frames:?} against {alone:?}");
+    assert!(
+        frames.get() as f64 <= 1.1 * alone.get() as f64,
+        "{frames:?} against {alone:?}"
+    );
+    let length = frames.get();
+    let out = strike(&mut both, 2 * length + 1, 4_800);
     tutti_dsp_fixtures::assert_tail_covers_worst_input(
         "modal",
         &[&out],
         frames.get(),
         TAIL_FLOOR,
-        frames.get(),
+        length,
         |x| {
-            let mut b = bank::<f32>(&[slow, fast]);
+            let mut b = bank::<f64>(&[slow, fast]);
             vec![render(
                 ChannelCount::MONO,
                 ChannelCount::MONO,
@@ -208,13 +215,24 @@ fn the_tail_is_the_slowest_modes_and_covers_the_ring_out() {
             )]
         },
     );
-    // It errs long (the section allows for a repeated pole), but not by more than three T60.
-    assert!(frames.get() > (0.8 * 48_000.0) as usize, "{frames:?}");
-    assert!(frames.get() < (3.0 * 0.8 * 48_000.0) as usize, "{frames:?}");
+    let floor = TAIL_FLOOR.to_amplitude().get();
+    let mut sum = 0.0;
+    let mut measured = 0;
+    for (k, v) in out.iter().enumerate().rev() {
+        sum += v.abs();
+        if sum > floor {
+            measured = k;
+            break;
+        }
+    }
+    assert!(
+        frames.get() as f64 <= 1.3 * measured as f64 + 8.0,
+        "stated {frames:?}, measured {measured}"
+    );
 }
 
-/// A bank whose gains sum over 1 reports a longer tail than one of unit gain: the floor is
-/// lowered by the sum.
+/// A bank whose gains sum over 1 reports a longer tail than one of unit gain: each mode's gain is in
+/// its bound, and the floor is shared.
 #[test]
 fn gains_over_one_lengthen_the_tail() {
     let unit = bank::<f64>(&[mode(700.0, 0.5, 1.0)]).tail();
@@ -223,6 +241,38 @@ fn gains_over_one_lengthen_the_tail() {
         panic!("finite")
     };
     assert!(loud > unit, "{loud:?} {unit:?}");
+}
+
+/// The tail of a bank of sixteen modes of one sign covers the worst input: the modes' responses add
+/// where one input drives all of them.
+#[test]
+fn the_tail_of_sixteen_modes_covers_the_worst_input() {
+    let of: Vec<Mode> = (0..16)
+        .map(|k| mode(200.0 + 90.0 * k as f64, 0.2 + 0.05 * k as f64, 0.5))
+        .collect();
+    let mut b = bank::<f64>(&of);
+    let Tail::Finite(frames) = b.tail() else {
+        panic!("finite")
+    };
+    let length = frames.get();
+    let out = strike(&mut b, 2 * length + 1, 4_800);
+    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+        "modal 16",
+        &[&out],
+        frames.get(),
+        TAIL_FLOOR,
+        length,
+        |x| {
+            let mut b = bank::<f64>(&of);
+            vec![render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                x,
+                4_800,
+                |_, block| b.process(block).unwrap(),
+            )]
+        },
+    );
 }
 
 /// Any cut of the stream into blocks renders the same bits, with a retarget in flight.

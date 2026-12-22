@@ -2,9 +2,9 @@ use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
+use crate::Decay;
 use crate::Section;
 use crate::design::{DesignError, clamp_cutoff, half_gain, prewarp, unit_delay};
-use crate::tail::ring_out;
 
 /// The first-order section `H(z) = (b0 + b1 z^-1) / (1 + a1 z^-1)`, in transposed direct form II
 /// (after Julius O. Smith, *Introduction to Digital Filters*), with a constructor for each
@@ -215,6 +215,13 @@ impl<F: Real> FirstOrder<F> {
         Ok(Self::solved((k + a) / d, (k - a) / d, (k - 1.0 / a) / d))
     }
 
+    /// The bound of the impulse response, from the coefficients as the section runs them: see
+    /// [`Decay`].
+    #[must_use]
+    pub fn decay(&self) -> Decay {
+        Decay::first_order(self.b0.into(), self.b1.into(), self.a1.into())
+    }
+
     /// The pole `-a1`, real.
     #[must_use]
     pub fn pole(&self) -> F {
@@ -274,7 +281,19 @@ impl<F: Real> Section for FirstOrder<F> {
     }
 
     fn tail(&self, floor: Db) -> Tail {
-        ring_out(self.spectral_radius(), 1, 1, floor)
+        self.decay().tail(floor)
+    }
+
+    fn radius(&self) -> f64 {
+        self.spectral_radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.decay().weight(s)
+    }
+
+    fn head(&self) -> f64 {
+        self.decay().head()
     }
 }
 

@@ -120,9 +120,10 @@ fn parallels_of_different_lengths_switch_when_the_ramp_ends() {
     assert_eq!(two.lerp(&two, 1, 4), two);
 }
 
-/// Tails add in series and the longest wins in parallel.
+/// A series rings at least as long as its slowest section and a parallel as long as its slowest
+/// at its share of the floor; none has no tail.
 #[test]
-fn the_tail_of_a_series_adds_and_the_tail_of_a_parallel_is_the_longest() {
+fn the_tail_of_a_series_covers_its_slowest_section_and_a_parallel_takes_a_share() {
     let (a, b) = (first(40.0, false), first(400.0, false));
     let floor = Db::new(-60.0);
     let (ta, tb) = (a.tail(floor), b.tail(floor));
@@ -132,8 +133,10 @@ fn the_tail_of_a_series_adds_and_the_tail_of_a_parallel_is_the_longest() {
         series.push(s).unwrap();
         parallel.push(s).unwrap();
     }
-    assert_eq!(series.tail(floor), ta.then(tb));
-    assert_eq!(parallel.tail(floor), ta.max(tb));
+    assert!(series.tail(floor).samples() >= ta.max(tb).samples());
+    let share = Db::new(-60.0 - 20.0 * 2f64.log10());
+    assert_eq!(parallel.tail(floor), a.tail(share).max(b.tail(share)));
+    assert!(parallel.tail(floor).samples() >= ta.max(tb).samples());
     assert_eq!(Series::<FirstOrder<f64>, 2>::new().tail(floor), Tail::None);
 }
 
@@ -253,4 +256,49 @@ fn the_distance_sums_the_sections_and_counts_a_missing_one_from_the_identity() {
     let mut bad = one;
     bad.push(FirstOrder { b0: f64::NAN, ..a }).unwrap();
     assert!(!one.distance(&bad).is_finite());
+}
+
+/// A cascade of sections whose numerators equal their denominators to within rounding (a flat
+/// equalizer: 31 bells at 0 dB) has the tail of that rounding: the sum of the response past the first
+/// frame is under the floor from the start, where a bound that kept the direct term in the weight
+/// would state the ring of its poles (several hundred frames for these).
+#[test]
+fn a_flat_cascade_has_no_tail_and_one_that_is_almost_flat_has_a_short_one() {
+    let flat = |noise: f64| SecondOrder {
+        b0: 1.0,
+        b1: -1.9 + noise,
+        b2: 0.95,
+        a1: -1.9,
+        a2: 0.95,
+    };
+    let floor = Db::new(-60.0);
+    for noise in [0.0, 1e-16, 1e-13] {
+        let mut series = Series::<SecondOrder<f64>, 31>::new();
+        for _ in 0..31 {
+            assert!(series.push(flat(noise)).is_ok());
+        }
+        assert_eq!(series.tail(floor), Tail::None, "noise {noise}");
+    }
+    // A section that does ring keeps its tail in a cascade with flat ones, whose poles (the same
+    // four-fold cluster) lengthen the bound by the cluster's `ln(e n)` and no more.
+    let mut series = Series::<SecondOrder<f64>, 4>::new();
+    for _ in 0..3 {
+        assert!(series.push(flat(0.0)).is_ok());
+    }
+    let ringing = SecondOrder {
+        b0: 1.0,
+        b1: -1.9 + 0.3,
+        b2: 0.95,
+        a1: -1.9,
+        a2: 0.95,
+    };
+    assert!(series.push(ringing).is_ok());
+    let (Tail::Finite(whole), Tail::Finite(alone)) = (series.tail(floor), ringing.tail(floor))
+    else {
+        panic!("a finite tail")
+    };
+    assert!(
+        whole >= alone && whole.get() * 2 <= alone.get() * 3,
+        "{whole:?} {alone:?}"
+    );
 }

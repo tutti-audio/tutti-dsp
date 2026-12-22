@@ -275,6 +275,7 @@ fn tail_at_is_the_tail_after_the_controls_are_taken() {
     }
     // A threshold at full scale leaves the bell's ring-out the longer of the two, so the range shows.
     let wide = DynamicEqControls {
+        centre: Hz::new(60.0),
         range: Db::new(24.0),
         ..controls(DynamicMode::Downward, 0.0, 4.0)
     };

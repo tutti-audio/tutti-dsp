@@ -50,8 +50,28 @@ pub trait Section: Copy + Lerp {
     /// channel whose state is not, after the block that wrote it.
     fn is_finite(state: &Self::State) -> bool;
 
-    /// How long the section rings after its input stops, until its output has fallen `floor` below
-    /// the level it had when the input stopped; [`Tail::Unbounded`] when its slowest pole is on or
-    /// outside the unit circle.
+    /// How long the section rings after its input stops: the frame past which the output stays
+    /// under `floor` of the input's peak for every input of that peak, so that the sum of `|h|` past
+    /// it is under `floor`. [`Tail::Unbounded`] when its slowest pole is on or outside the unit
+    /// circle.
     fn tail(&self, floor: Db) -> Tail;
+
+    /// The largest pole modulus, the figure every [`weight`](Self::weight) is finite below: `1 / radius`.
+    /// A section with no pole is 0, and one that is not stable is 1 or more.
+    fn radius(&self) -> f64;
+
+    /// A bound of `sum_n |h[n]| s^n` over the impulse response `h`, for `s >= 1` with `s *
+    /// radius` under 1 (infinite otherwise). The weight of a [`Series`](crate::Series) is at most
+    /// the product of its sections' and the weight of a [`Parallel`](crate::Parallel) the sum: see
+    /// [`Decay`](crate::Decay).
+    fn weight(&self, s: f64) -> f64;
+
+    /// A lower bound of `|h[0]|`, the response's first frame: a cascade has the product of its
+    /// sections' and a [`Parallel`](crate::Parallel), whose terms may cancel, has none. The tail of a
+    /// cascade takes it off the weight, since the sum of the response from frame 1 on is the sum
+    /// less `|h[0]|`: a cascade of sections that cancel to a flat response has no tail. Zero, the
+    /// default, is always a lower bound.
+    fn head(&self) -> f64 {
+        0.0
+    }
 }

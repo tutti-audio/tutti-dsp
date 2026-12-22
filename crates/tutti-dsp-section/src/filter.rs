@@ -148,21 +148,26 @@ impl<S: Section> Filter<S> {
         Latency::ZERO
     }
 
-    /// How long the filter rings after its input stops, until its output has fallen `floor` below
-    /// the level it had when the input stopped, for the design it is aimed at: the [`Section::tail`]
-    /// of [`target`](Self::target). A deeper `floor` (`Db::new(-120.0)`) rings longer.
+    /// How long the filter rings after its input stops: the frame past which the output stays under
+    /// `floor` of the input's peak for every input of that peak, for the design it is aimed at: the
+    /// [`Section::tail`] of [`target`](Self::target). A deeper `floor` (`Db::new(-120.0)`) rings longer.
+    ///
+    /// While the coefficients are moving to the target the answer is [`Tail::Unknown`]: a section
+    /// whose coefficients change from frame to frame is a different system at each frame, and the
+    /// bound of a frozen design does not cover the response between two of them. Once the ramp
+    /// has arrived it is the target's figure.
     ///
     /// To learn the tail a design would have, without retargeting, ask the design:
-    /// `design.tail(floor)`. Allocates nothing. A section's tail costs about a hundred nanoseconds
-    /// and a [`Series`](crate::Series) of them that many each, so the filter keeps the last answer
-    /// until the target or the floor changes: asking once a block is a comparison.
+    /// `design.tail(floor)`. Allocates nothing. A section's tail costs 100 to 300 nanoseconds in
+    /// release and a [`Series`](crate::Series) of them about 1.3 microseconds a section, so the filter
+    /// keeps the last answer until the target or the floor changes: asking once a block is a comparison.
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_section::{Filter, FirstOrder, Section};
-    /// use tutti_units::{Db, Hz, SampleRate, Samples};
+    /// use tutti_units::{Db, Hz, SampleRate, Samples, Tail};
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let low = FirstOrder::<f64>::lowpass(Hz::new(50.0), rate).unwrap();
@@ -171,12 +176,18 @@ impl<S: Section> Filter<S> {
     /// let floor = Db::new(-60.0);
     /// let asked = low.tail(floor);
     /// filter.retarget(low);
+    /// // The coefficients are moving: the answer is not known yet.
+    /// assert_eq!(filter.tail(floor), Tail::Unknown);
+    /// filter.jump_to_target();
     /// assert_eq!(filter.tail(floor), asked);
     /// // A deeper floor rings longer.
     /// assert_ne!(filter.tail(Db::new(-120.0)), asked);
     /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.coefficients.is_moving() {
+            return Tail::Unknown;
+        }
         match self.tail.get() {
             Some((asked, tail)) if asked == floor => tail,
             _ => {

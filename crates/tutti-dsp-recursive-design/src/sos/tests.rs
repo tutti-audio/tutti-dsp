@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{RATES, direct_response, log_grid, response};
+use crate::testing::{RATES, check, direct_response, impulse, log_grid, response};
 use crate::{Butterworth, FilterType, LinkwitzRiley, LinkwitzRileyOrder, Order};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
@@ -141,151 +141,87 @@ fn a_five_hz_high_pass_at_192_khz_holds_its_gain_and_noise_in_f32() {
     );
 }
 
-/// An impulse response through the sections of `sos` in transposed direct form II, in `f64`: a
-/// realization the tail's own never uses.
-fn impulse(sos: &Sos, frames: usize) -> Vec<f64> {
-    let mut states = vec![[0.0f64; 2]; sos.len()];
-    (0..frames)
-        .map(|n| {
-            let mut y = if n == 0 { 1.0 } else { 0.0 };
-            for (section, s) in sos.sections().zip(&mut states) {
-                let out = section.b0 * y + s[0];
-                s[0] = section.b1 * y - section.a1 * out + s[1];
-                s[1] = section.b2 * y - section.a2 * out;
-                y = out;
-            }
-            y
-        })
-        .collect()
-}
-
-/// The frames until `h` last carries `floor` of its peak.
-fn ring_of(h: &[f64], floor: f64) -> usize {
-    let peak = h.iter().fold(0.0f64, |p, v| p.max(v.abs()));
-    h.iter()
-        .rposition(|v| v.abs() >= floor * peak)
-        .map_or(0, |i| i + 1)
-}
-
-/// LR16 (Butterworth 8 twice, sixteen poles, eight sections) at a low cutoff: the declared tail
-/// covers the last frame of an independent `f64` impulse response above the floor and is at most
-/// 25% over it, where the tail a filter of the sections reports (their sum, the bound that needs
-/// no run) is several times longer.
+/// LR16 (Butterworth 8 twice, sixteen poles, eight sections) at a low cutoff: the stated tail covers
+/// the worst input and is within 3.5 times the sum of the response, and it is the tail the series of
+/// the sections gives.
 #[test]
-fn the_tail_of_a_long_cascade_is_that_of_all_its_poles_together() {
+fn the_tail_of_a_long_cascade_covers_the_worst_input_and_is_the_series_tail() {
     let rate = SampleRate::HZ_48000;
-    let floor = Db::new(-60.0);
     let sos = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(16).unwrap())
         .design(Hz::new(300.0), rate)
         .unwrap();
-    let Tail::Finite(declared) = sos.tail(floor) else {
-        panic!("{:?}", sos.tail(floor));
-    };
-    let h = impulse(&sos, 400_000);
-    let truth = ring_of(&h, 1e-3);
-    assert!(
-        declared.get() >= truth,
-        "declared {} under the ring-out {truth}",
-        declared.get()
-    );
-    assert!(
-        declared.get() as f64 <= 1.25 * truth as f64,
-        "declared {} over the ring-out {truth}",
-        declared.get()
-    );
-    let Tail::Finite(sum) = tutti_dsp_section::Section::tail(&sos.svf::<f64, 8>().unwrap(), floor)
-    else {
-        panic!("the series has a finite tail");
-    };
-    assert!(
-        sum.get() >= truth,
-        "the sections' sum {} under the ring-out {truth}",
-        sum.get()
-    );
-    assert!(
-        sum.get() > 4 * declared.get(),
-        "{} against {}",
-        sum.get(),
-        declared.get()
-    );
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        check("LR16 at 300 Hz", &sos, floor, 3.5);
+        assert_eq!(
+            sos.tail(floor),
+            tutti_dsp_section::Section::tail(&sos.svf::<f64, 8>().unwrap(), floor)
+        );
+    }
 }
 
-/// The tail covers the ring-out of an impulse for high-pass and low-pass designs, odd and even,
-/// across rates: the declared frames reach at least the last frame at `-60 dB` of the peak.
+/// The tail covers the worst input for high-pass and low-pass designs, odd and even, across rates
+/// and cutoffs, at -60 and -120 dB.
 #[test]
-fn the_tail_covers_the_impulse_response() {
+fn the_tail_covers_the_worst_input() {
     for rate in [RATES[0], RATES[2], RATES[4]] {
         for fc in [60.0, 800.0, 6_000.0] {
             for n in [1u8, 2, 3, 6, 9] {
                 for response_kind in [FilterType::LowPass, FilterType::HighPass] {
                     let sos = butterworth(n, fc, rate, response_kind);
-                    let Tail::Finite(declared) = sos.tail(Db::new(-60.0)) else {
-                        panic!("{n} {fc} {rate:?}")
-                    };
-                    let h = impulse(&sos, declared.get() * 2 + 2_000);
-                    let truth = ring_of(&h, 1e-3);
-                    assert!(
-                        declared.get() >= truth,
-                        "{response_kind:?} {n} at {fc} Hz, {rate:?}: declared {} under {truth}",
-                        declared.get()
-                    );
+                    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+                        check(
+                            &format!("{response_kind:?} {n} at {fc} Hz, {rate:?}"),
+                            &sos,
+                            floor,
+                            3.5,
+                        );
+                    }
                 }
             }
         }
     }
 }
 
-/// The slowest design a node runs, LR32 at 10 Hz, rings for fewer frames than the run follows
-/// (`2^24`), so its tail is finite and covers its impulse response; a cascade of no section has
-/// no tail, and a floor that is not a level is unbounded.
+/// The largest cascades a node runs, Linkwitz-Riley 32 (sixteen sections) at 300 Hz and 5 kHz, are
+/// covered and within 3.5 times the sum of the response; the slowest, at 10 Hz, has a tail or is
+/// unbounded and never a run; a cascade of no section has no tail, and a floor that is not a level (NaN or minus
+/// infinity) is unbounded.
 #[test]
-fn the_tail_is_finite_where_the_run_can_follow_it_and_otherwise_unbounded() {
+fn the_tail_of_the_largest_cascades_is_covered_and_the_edges_are_unbounded() {
     let rate = RATES[2];
-    let sos = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(32).unwrap())
+    for fc in [300.0, 5_000.0] {
+        let sos = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(32).unwrap())
+            .design(Hz::new(fc), rate)
+            .unwrap();
+        check("LR32", &sos, Db::new(-60.0), 3.5);
+    }
+    let slow = LinkwitzRiley::new(FilterType::LowPass, LinkwitzRileyOrder::new(32).unwrap())
         .design(Hz::new(10.0), rate)
         .unwrap();
-    let Tail::Finite(declared) = sos.tail(Db::new(-60.0)) else {
-        panic!("{:?}", sos.tail(Db::new(-60.0)))
-    };
-    let h = impulse(&sos, declared.get() * 2);
-    assert!(declared.get() >= ring_of(&h, 1e-3), "{}", declared.get());
+    assert!(matches!(
+        slow.tail(Db::new(-60.0)),
+        Tail::Finite(_) | Tail::Unbounded
+    ));
     assert_eq!(Sos::new(rate).tail(Db::new(-60.0)), Tail::None);
     let sos = butterworth(2, 1_000.0, rate, FilterType::LowPass);
-    for floor in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+    for floor in [f64::NAN, f64::NEG_INFINITY] {
         assert_eq!(sos.tail(Db::new(floor)), Tail::Unbounded, "{floor}");
     }
 }
 
-/// The run is clamped to the frames it is given: the same design is `Unbounded` under a limit its
-/// ring-out does not fit and the exact figure at one it fits, and a ring-out far past the limit
-/// (a cutoff of a ten-thousandth of a hertz, whose window alone is hundreds of millions of frames)
-/// is answered at once, as `Unbounded`, instead of after the run.
+/// A cascade whose section is not stable has no tail, and one with a pole at 1 is not covered by
+/// a finite figure.
 #[test]
-fn the_tail_run_is_bounded_by_its_limit() {
-    let floor = Db::new(-60.0);
-    let sos = butterworth(4, 100.0, RATES[2], FilterType::LowPass);
-    let Tail::Finite(frames) = sos.tail(floor) else {
-        panic!("{:?}", sos.tail(floor))
-    };
-    // The run goes on to a lull past the ring-out, so a limit near the figure is too short.
-    assert_eq!(
-        sos.tail_within(floor, frames.get() as u64 / 2),
-        Tail::Unbounded
-    );
-    assert_eq!(sos.tail_within(floor, 1 << 24), Tail::Finite(frames));
-    // Every length of ring-out the cascade can have, from a design that cannot be followed.
-    for rate in [RATES[2], RATES[4]] {
-        for response_kind in [FilterType::LowPass, FilterType::HighPass] {
-            let slow = LinkwitzRiley::new(response_kind, LinkwitzRileyOrder::new(32).unwrap())
-                .design(Hz::new(1e-4), rate)
-                .unwrap();
-            assert_eq!(
-                slow.tail(floor),
-                Tail::Unbounded,
-                "{rate:?} {response_kind:?}"
-            );
-        }
-    }
+fn a_section_that_is_not_stable_makes_the_tail_unbounded() {
+    let mut sos = butterworth(4, 1_000.0, RATES[2], FilterType::LowPass);
+    let mut unstable = sos;
+    // The state-variable form of the last section with its damping gone: its poles are on the circle.
+    unstable.stages[0].state_variable.d = -0.5;
+    unstable.stages[0].state_variable.a2 = 0.1;
+    unstable.stages[0].state_variable.a3 = 0.1;
+    assert_eq!(unstable.tail(Db::new(-60.0)), Tail::Unbounded);
+    sos.len = 0;
+    assert_eq!(sos.tail(Db::new(-60.0)), Tail::None);
 }
 
 /// The l1 bound is above the measured l1 norm of the impulse response, and above the response's

@@ -2,7 +2,7 @@ use crate::range::clamp_drive;
 use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_nonlinear::newton;
-use tutti_dsp_section::{DesignError, Section, prewarp, prewarp_clamped, ring_out};
+use tutti_dsp_section::{Decay, DesignError, Section, prewarp, prewarp_clamped};
 use tutti_units::{Db, Drive, Hz, Normalized, Real, Resonance, SampleRate, Tail};
 
 /// The feedback gain at a resonance of one: the analog filter's poles are on the imaginary axis from
@@ -308,6 +308,24 @@ impl<F: Real> SallenKeyCoefficients<F> {
         roots.map(|s| (Complex64::new(1.0, 0.0) + g * s) / (Complex64::new(1.0, 0.0) - g * s))
     }
 
+    /// The bound of the linearised filter's impulse response, `drive` times `{1, s, s^2} / (s^2 + (2 -
+    /// k) s + 1)` under the bilinear transform (see [`Decay`]): the response for a signal small against
+    /// the saturator's knee, and the response of the filter with no saturator.
+    #[must_use]
+    pub fn decay(&self) -> Decay {
+        let (g, k, drive): (f64, f64, f64) = (self.g.into(), self.k.into(), self.drive.into());
+        if g == 0.0 {
+            // The wire of `IDENTITY`.
+            return Decay::first_order(1.0, 0.0, 0.0);
+        }
+        let numerator = match self.mode {
+            SallenKeyMode::LowPass => [1.0, 0.0, 0.0],
+            SallenKeyMode::BandPass => [0.0, 1.0, 0.0],
+            SallenKeyMode::HighPass => [0.0, 0.0, 1.0],
+        };
+        crate::decay::two_pole(g, 2.0 - k, numerator, drive, self.poles())
+    }
+
     /// The largest pole modulus of the linearised filter.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
@@ -356,14 +374,28 @@ impl<F: Real> Section for SallenKeyCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// The ring-out of the linearised filter, past which the saturator only lowers the loop gain: the
-    /// slowest pole, as a pole repeated twice (the poles meet at `k = 0`), which may be longer than the
-    /// true ring-out, never shorter. [`Tail::Unbounded`] from a resonance of 1.
+    /// How long the linearised filter rings, to `floor` of the input's peak, summed over its whole
+    /// response (see [`Decay`]): the figure of the filter for a signal small against the
+    /// saturator's knee, and of the filter with no saturator. A loud signal moves through the
+    /// saturator, whose slope is under 1 where it bends, and the figure is not proven there.
+    /// [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         if self.k >= F::lit(SELF_OSCILLATION) {
             return Tail::Unbounded;
         }
-        ring_out(self.spectral_radius(), 2, 0, floor)
+        self.decay().tail(floor)
+    }
+
+    fn radius(&self) -> f64 {
+        self.spectral_radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.decay().weight(s)
+    }
+
+    fn head(&self) -> f64 {
+        self.decay().head()
     }
 }
 
