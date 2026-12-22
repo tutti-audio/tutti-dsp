@@ -1,11 +1,12 @@
 use alloc::boxed::Box;
 use alloc::vec;
+use core::cell::Cell;
 use core::f64::consts::{PI, SQRT_2};
 
 use num_complex::Complex64;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float};
 use tutti_dsp_interpolation::{Lerp, Ramp};
-use tutti_dsp_lti::{Lti, OutputOutOfRange, ResponseError, TAIL_FLOOR};
+use tutti_dsp_lti::{Lti, OutputOutOfRange, ResponseError};
 use tutti_dsp_section::{DesignError, SecondOrder, Svf, SvfCoefficients, SvfParts, SvfState};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
@@ -556,6 +557,8 @@ pub struct Crossover<F: Real> {
     interval_left: usize,
     /// The frames between two solutions.
     interval: usize,
+    /// The floor and the figure of the target's tail last worked out, while the target stays.
+    tail: Cell<Option<(Db, Tail)>>,
 }
 
 impl<F: Real> Crossover<F> {
@@ -593,6 +596,7 @@ impl<F: Real> Crossover<F> {
             interval_sections: [SplitSections::at(1.0); MAX_SPLITS],
             interval_left: 0,
             interval: interval.get(),
+            tail: Cell::new(None),
         })
     }
 
@@ -630,7 +634,11 @@ impl<F: Real> Crossover<F> {
                 requested: to.bands(),
             });
         }
+        let before = self.design.target();
         self.design.retarget(to);
+        if self.design.target() != before {
+            self.tail.set(None);
+        }
         self.interval_left = 0;
         Ok(())
     }
@@ -678,45 +686,76 @@ impl<F: Real> Crossover<F> {
         Latency::ZERO
     }
 
-    /// Returns the tail of the design the splits are moving to, to [`TAIL_FLOOR`]: the longest
-    /// ring-out of any band.
+    /// How long the crossover rings after its input stops: the frame past which every band stays
+    /// under `floor` of the input's peak for every input of that peak, the longest
+    /// ring-out of any band of the design it is aimed at ([`CrossoverDesign`]'s [`Lti::tail`]).
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual `floor`.
+    ///
+    /// While the splits are moving to the target the answer is [`Tail::Unknown`]: a section whose
+    /// coefficients change from frame to frame is a different system at each frame, and the bound
+    /// of a frozen design does not cover the response between two of them. Once the ramp has
+    /// arrived it is the target's figure.
     ///
     /// # Real-time
     ///
-    /// Does not allocate and runs no filter: the tail is bounded in closed form from the poles and
-    /// residues of each band's sections ([`CrossoverDesign`]'s [`Lti::tail`]), about 1.3
-    /// microseconds a section in a release build and under 100 microseconds for the widest design.
-    /// Call it when the design changes, not for every block.
-    #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.tail_at(&self.design.target())
-    }
-
-    /// Returns the tail [`tail`](Self::tail) would report if the crossover were retargeted to
-    /// `design`, without changing the crossover. A design of another band count has the tail of
-    /// its own bands; a crossover is rebuilt to take it.
-    ///
-    /// # Real-time
-    ///
-    /// As [`tail`](Self::tail).
+    /// Does not allocate and runs no filter. A design's tail costs about 1.3 microseconds a
+    /// section in a release build and under 100 microseconds for the widest design, so the
+    /// crossover keeps the last answer until the target or the floor changes: asking once a block
+    /// is a comparison. The kept answer makes the crossover `!Sync`.
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_dsp_recursive_design::{Crossover, CrossoverDesign};
-    /// use tutti_units::{Hz, SampleRate, Samples};
+    /// use tutti_units::{Hz, SampleRate, Samples, Tail};
     ///
     /// let rate = SampleRate::HZ_48000;
     /// let design = |f: f64| CrossoverDesign::new(&[Hz::new(f)], rate).unwrap();
     /// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design(4_000.0), Samples::new(16), Samples::new(16)).unwrap();
-    /// let asked = crossover.tail_at(&design(200.0));
+    /// let asked = crossover.tail_at(&design(200.0), TAIL_FLOOR);
     /// crossover.retarget(design(200.0)).unwrap();
-    /// assert_eq!(crossover.tail(), asked);
+    /// // The splits are moving: the answer is not known yet.
+    /// assert_eq!(crossover.tail(TAIL_FLOOR), Tail::Unknown);
+    /// crossover.jump_to_target();
+    /// assert_eq!(crossover.tail(TAIL_FLOOR), asked);
     /// ```
     #[must_use]
-    pub fn tail_at(&self, design: &CrossoverDesign) -> Tail {
-        design.tail(TAIL_FLOOR)
+    pub fn tail(&self, floor: Db) -> Tail {
+        if self.design.is_moving() {
+            return Tail::Unknown;
+        }
+        self.target_tail(floor)
+    }
+
+    /// Returns the tail [`tail`](Self::tail) reports once the crossover has taken `design` and its
+    /// splits have arrived, without changing the crossover. A design of another band count has the
+    /// tail of its own bands; a crossover is rebuilt to take it.
+    ///
+    /// # Real-time
+    ///
+    /// As [`tail`](Self::tail) for the design the crossover is aimed at; any other design is
+    /// worked out on every call.
+    #[must_use]
+    pub fn tail_at(&self, design: &CrossoverDesign, floor: Db) -> Tail {
+        if *design == self.design.target() {
+            self.target_tail(floor)
+        } else {
+            design.tail(floor)
+        }
+    }
+
+    /// The tail of the target design, kept until the target or the floor changes.
+    fn target_tail(&self, floor: Db) -> Tail {
+        match self.tail.get() {
+            Some((asked, tail)) if asked == floor => tail,
+            _ => {
+                let tail = self.design.target().tail(floor);
+                self.tail.set(Some((floor, tail)));
+                tail
+            }
+        }
     }
 
     /// The sections of the first `splits` splits of `design`; the rest are not solved.

@@ -484,6 +484,7 @@ fn tail_at_is_the_tail_after_the_controls_are_taken() {
         let asked = probe.tail_at(&c, TAIL_FLOOR);
         let mut taken = multiband::<f32>(ChannelCount::MONO, &[4_000.0]);
         taken.retarget(&c).unwrap();
+        taken.jump_to_target();
         assert_eq!(taken.tail(TAIL_FLOOR), asked, "split {split}");
         let Tail::Finite(frames) = asked else {
             panic!("a finite tail");
@@ -750,4 +751,50 @@ fn a_moving_split_or_ramp_or_gain_is_not_at_rest() {
     assert!(!m.is_at_rest(), "the split moves");
     assert_eq!(m.rest(0), Some(Db::UNITY));
     assert_eq!(m.rest(2), None);
+}
+
+/// While a split moves the tail is not known; the frame that ends the ramp gives the arrived
+/// figure, which covers the worst input of the summed bands. Two, three and six bands.
+#[test]
+fn a_moving_split_has_no_tail_and_the_arrived_figure_covers_the_worst_input() {
+    for splits in [
+        &[200.0][..],
+        &[100.0, 1_000.0],
+        &[80.0, 250.0, 800.0, 2_500.0, 8_000.0],
+    ] {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let from: Vec<f64> = splits.iter().map(|f| 2.0 * f).collect();
+            let mut m = multiband::<f64>(ChannelCount::MONO, &from);
+            let controls = MultibandControls::new(design(splits));
+            let asked = m.tail_at(&controls, floor);
+            m.retarget(&controls).unwrap();
+            assert_eq!(m.tail(floor), Tail::Unknown);
+            let run = |m: &mut Multiband<f64>, input: &[f64]| {
+                render(ChannelCount::MONO, input, usize::MAX, |_, b| {
+                    m.process(MultibandSignals::default(), b).unwrap()
+                })
+            };
+            run(&mut m, &noise(RAMP.get() - 1, 3));
+            assert_eq!(m.tail(floor), Tail::Unknown, "one frame short");
+            run(&mut m, &noise(1, 3));
+            assert_eq!(m.tail(floor), asked);
+            let Tail::Finite(tail) = asked else {
+                panic!("a finite tail: {asked:?}");
+            };
+            let tail = tail.get();
+            let mut strike = |x: &[f64]| -> Vec<Vec<f64>> {
+                m.reset();
+                vec![run(&mut m, x)]
+            };
+            let h = strike(&tutti_dsp_fixtures::impulse::<f64>(2 * tail + 1));
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("{splits:?} at {floor:?}"),
+                &[&h[0]],
+                tail,
+                floor,
+                tail,
+                strike,
+            );
+        }
+    }
 }

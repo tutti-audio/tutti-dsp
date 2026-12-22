@@ -2,6 +2,7 @@ use super::*;
 use crate::testing::{RATES, impulse, log_grid, measured, run_sos};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{DesignError, Filter};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -436,10 +437,15 @@ fn the_tail_covers_the_ring_out_of_every_band() {
             .unwrap();
             if retargeted {
                 crossover.retarget(design(splits)).unwrap();
-                crossover.jump_to_target();
+                assert_eq!(crossover.tail(TAIL_FLOOR), Tail::Unknown);
+                let sound: Vec<f32> = noise(2 * 8, 5).iter().map(|&x| x as f32).collect();
+                render(stereo, outputs, &sound, 512, |_, block| {
+                    crossover.process(block).unwrap();
+                });
+                crossover.reset();
             }
-            let Tail::Finite(tail) = crossover.tail() else {
-                panic!("{:?}", crossover.tail())
+            let Tail::Finite(tail) = crossover.tail(TAIL_FLOOR) else {
+                panic!("{:?}", crossover.tail(TAIL_FLOOR))
             };
             for (name, stimulus) in tail_stimuli(256) {
                 let frames = stimulus.len() + tail.get() + 4_096;
@@ -492,10 +498,14 @@ fn the_tail_at_a_design_is_the_tail_after_taking_it() {
     let (fast, slow) = (design(&[4_000.0]), design(&[200.0]));
     let mut crossover =
         Crossover::<f32>::new(ChannelCount::MONO, fast, Samples::new(8), Samples::new(16)).unwrap();
-    let asked = crossover.tail_at(&slow);
-    assert_eq!(crossover.tail_at(&fast), crossover.tail());
+    let asked = crossover.tail_at(&slow, TAIL_FLOOR);
+    assert_eq!(
+        crossover.tail_at(&fast, TAIL_FLOOR),
+        crossover.tail(TAIL_FLOOR)
+    );
     crossover.retarget(slow).unwrap();
-    assert_eq!(crossover.tail(), asked);
+    crossover.jump_to_target();
+    assert_eq!(crossover.tail(TAIL_FLOOR), asked);
     let (Tail::Finite(fast), Tail::Finite(slow)) = (fast.tail(TAIL_FLOOR), slow.tail(TAIL_FLOOR))
     else {
         panic!()
@@ -1017,5 +1027,41 @@ fn the_tail_is_the_longest_of_the_bands_tails() {
                 }
             }
         }
+    }
+}
+
+/// While the splits move the tail is not known, at any floor; the frame that ends the ramp gives
+/// the target's figure. The kept answer is the design's own, for each floor in turn, and a new
+/// target drops it.
+#[test]
+fn a_moving_split_has_no_tail_until_it_arrives() {
+    let floors = [Db::new(-60.0), Db::new(-120.0)];
+    let designs = [design(&[4_000.0, 9_000.0]), design(&[200.0, 2_000.0])];
+    let mut crossover = Crossover::<f64>::new(
+        ChannelCount::MONO,
+        designs[0],
+        Samples::new(32),
+        Samples::new(16),
+    )
+    .unwrap();
+    for to in [designs[1], designs[0], designs[1]] {
+        for floor in floors.iter().chain(&floors) {
+            let before = crossover.target().tail(*floor);
+            assert_eq!(crossover.tail(*floor), before);
+            assert_eq!(crossover.tail(*floor), before, "asked again");
+        }
+        crossover.retarget(to).unwrap();
+        for floor in floors {
+            assert_eq!(crossover.tail(floor), Tail::Unknown);
+        }
+        run(&mut crossover, &noise(31, 4), usize::MAX);
+        assert_eq!(crossover.tail(TAIL_FLOOR), Tail::Unknown, "one frame short");
+        run(&mut crossover, &noise(1, 4), usize::MAX);
+        for floor in floors {
+            assert_eq!(crossover.tail(floor), to.tail(floor));
+        }
+        // The same design sent again is not a move.
+        crossover.retarget(to).unwrap();
+        assert_eq!(crossover.tail(TAIL_FLOOR), to.tail(TAIL_FLOOR));
     }
 }

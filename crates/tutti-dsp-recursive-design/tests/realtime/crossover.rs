@@ -2,6 +2,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::{Crossover, CrossoverDesign, PhaseSplitter};
 use tutti_dsp_section::Filter;
 use tutti_units::{Hz, SampleRate, Samples};
@@ -34,7 +35,7 @@ fn a_crossover_runs_and_retargets_without_allocating() {
             )
             .unwrap();
             crossover.process(&mut block).unwrap();
-            let _ = crossover.tail();
+            let _ = crossover.tail(TAIL_FLOOR);
         }
     });
     assert!(output[..FRAMES].iter().all(|y| y.is_finite()));

@@ -2,6 +2,7 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
 use tutti_dsp_section::{Filter, Section};
 use tutti_units::{Hz, SampleRate, Samples};
@@ -128,7 +129,7 @@ fn the_remaining_methods_run_without_allocating() {
             crossover.jump_to_target();
             let d = crossover.target();
             let _ = (crossover.width(), crossover.outputs(), crossover.latency());
-            let _ = crossover.tail_at(&d);
+            let _ = crossover.tail_at(&d, TAIL_FLOOR);
             crossover.reset();
             checksum +=
                 d.frequency(1).unwrap().get() + d.spectral_radius().unwrap() + d.l1_norm().unwrap();
