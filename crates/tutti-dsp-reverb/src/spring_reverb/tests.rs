@@ -619,3 +619,127 @@ fn the_tail_bounds_the_smear_of_the_dispersion_cascade() {
         }
     }
 }
+
+/// Two channels of noise, `frames` long, planar.
+fn planar_noise(frames: usize, seed: u64) -> Vec<f32> {
+    let one: Vec<f32> = noise(frames, seed).iter().map(|&v| v as f32).collect();
+    let two: Vec<f32> = noise(frames, seed + 1).iter().map(|&v| v as f32).collect();
+    one.into_iter().chain(two).collect()
+}
+
+/// `spring` fed `burst` frames of noise and then silence in blocks of 480 frames: the frames of
+/// silence until [`SpringReverb::is_at_rest`], which it is not at the burst's end. `None` if it is not
+/// within `limit`.
+fn frames_to_rest(spring: &mut SpringReverb<f32>, burst: usize, limit: usize) -> Option<usize> {
+    run(spring, &planar_noise(burst, 21), 480);
+    assert!(!spring.is_at_rest());
+    let silence = vec![0.0f32; 2 * 480];
+    for blocks in 0..=limit / 480 {
+        if spring.is_at_rest() {
+            return Some(blocks * 480);
+        }
+        let out = run(spring, &silence, 480);
+        assert!(out.iter().all(|c| c.iter().all(|y| y.is_finite())));
+    }
+    None
+}
+
+/// At its longest decay, with the tone off and full dispersion, a spring comes to rest after the sound
+/// stops: the slowest trip falls 60 dB in a decay time, so from a full-scale burst to the level of
+/// `negligible()` (1e-19, 380 dB under full scale) takes 380 / 60 decay times, a quarter more for the
+/// loop's own gain over the input's and the burst's, and the line to empty. At 16 kHz with the decay of
+/// 2 s that is 6.33 * 2 * 1.25 * 16000 + 2 lines (about 15.8 s of silence and the lines); the figure
+/// is the same in decay times at 48 kHz.
+#[test]
+fn a_spring_at_its_longest_decay_comes_to_rest() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(16_000.0).unwrap();
+        let top = MaxDecay::new(Seconds::new(2.0)).unwrap();
+        let l = layout(20, 0.03, 2).with_max_decay(top);
+        let mut spring = build::<f32>(&l, rate, &controls(2.0, 20_000.0, 1.0));
+        assert!(spring.is_at_rest(), "a new spring");
+        let limit = (380.0 / 60.0 * 2.0 * 1.25 * rate.get()) as usize + 2 * spring.length;
+        let landed = frames_to_rest(&mut spring, 2_000, limit);
+        assert!(landed.is_some(), "not at rest in {limit} frames");
+        // At rest silence stays silence, to the bit, and the state stays 0.
+        let out = run(&mut spring, &vec![0.0f32; 2 * 4_800], 480);
+        assert!(out.iter().all(|c| c.iter().all(|y| y.to_bits() == 0)));
+        assert!(spring.is_at_rest());
+        // Sound makes it not at rest and reset makes it at rest again.
+        run(&mut spring, &vec![1.0f32; 2 * 64], 64);
+        assert!(!spring.is_at_rest());
+        spring.reset();
+        assert!(spring.is_at_rest());
+    });
+}
+
+/// A spring that skipped the silence after it came to rest (`advance` by the frames, the lines, the
+/// cascades and the tone untouched) renders a sound that returns to the bit what one that ran the
+/// silence renders, with the controls moving and the silence not a whole count of chunks.
+#[test]
+fn a_spring_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(16_000.0).unwrap();
+        let top = MaxDecay::new(Seconds::new(0.5)).unwrap();
+        let l = layout(12, 0.01, 2).with_max_decay(top);
+        let build = || build::<f32>(&l, rate, &controls(0.5, 3_000.0, 0.8));
+        let burst = planar_noise(700, 5);
+        let again = planar_noise(3_000, 6);
+        // A new control reaches the skipped one as it reaches the other.
+        let c2 = controls(0.3, 1_000.0, 0.2);
+        let (mut ran, mut skipped) = (build(), build());
+        for s in [&mut ran, &mut skipped] {
+            run(s, &burst, 480);
+        }
+        let silence = 150_000 + 17;
+        let mut at_rest = None;
+        for done in (0..silence).step_by(32) {
+            if skipped.is_at_rest() {
+                at_rest = Some(done);
+                break;
+            }
+            run(&mut skipped, &[0.0f32; 64], 32);
+        }
+        let at_rest = at_rest.expect("it comes to rest");
+        assert!(at_rest < silence);
+        run(&mut ran, &vec![0.0f32; 2 * silence], 480);
+        assert!(ran.is_at_rest());
+        skipped.advance(Samples::new(silence - at_rest));
+        for s in [&mut ran, &mut skipped] {
+            s.retarget(&c2).unwrap();
+        }
+        let want = bits(&run(&mut ran, &again, 480));
+        assert_eq!(bits(&run(&mut skipped, &again, 480)), want);
+        assert!(
+            want.iter().flatten().any(|&b| f32::from_bits(b) != 0.0),
+            "it sounds"
+        );
+    });
+}
+
+/// Each state the next frame reads, alone, makes a spring not at rest: in each channel the line, every
+/// all-pass of both cascades and the tone filter.
+#[test]
+fn any_one_state_of_a_spring_with_sound_in_it_is_not_at_rest() {
+    let l = layout(6, 0.01, 2);
+    let at_rest = build::<f32>(&l, RATE, &controls(0.5, 2_000.0, 0.5));
+    assert!(at_rest.is_at_rest());
+    for c in 0..2 {
+        let mut s = at_rest.clone();
+        s.springs[c].line.push(1.0);
+        assert!(!s.is_at_rest(), "the line of channel {c}");
+        let mut s = at_rest.clone();
+        s.springs[c].tone = OnePoleState::at(1e-3);
+        assert!(!s.is_at_rest(), "the tone of channel {c}");
+        for i in 0..at_rest.springs[c].low.len() {
+            let mut s = at_rest.clone();
+            s.springs[c].low[i].tick(1.0);
+            assert!(!s.is_at_rest(), "low all-pass {i} of channel {c}");
+        }
+        for i in 0..at_rest.springs[c].high.len() {
+            let mut s = at_rest.clone();
+            s.springs[c].high[i].tick(1.0);
+            assert!(!s.is_at_rest(), "high all-pass {i} of channel {c}");
+        }
+    }
+}

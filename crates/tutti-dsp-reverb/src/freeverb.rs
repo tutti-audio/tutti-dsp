@@ -281,6 +281,76 @@ impl<F: Float> Freeverb<F> {
         self.chunks.reset();
     }
 
+    /// Moves the reverb on by `frames` frames without running them: the count of chunks and the ramps
+    /// of the loop gain, the damping and the input's gain are where `frames` frames of silent input
+    /// through [`process`](Self::process) would leave them, bit for bit, and the combs hold the
+    /// coefficients of the last chunk begun. The combs, the all-passes and their states are not
+    /// touched: a caller that skips a silent stretch has just [reset](Self::reset) them or has them
+    /// [at rest](Self::is_at_rest). Constant time; those are the only things that run free of the signal.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_reverb::Freeverb;
+    /// use tutti_units::{SampleRate, Samples};
+    ///
+    /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// assert!(reverb.is_at_rest());
+    /// reverb.advance(Samples::new(100_000));
+    /// assert!(reverb.is_at_rest());
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        let starts = self.chunks.advance(frames.get());
+        if starts == 0 {
+            return;
+        }
+        let steps = Samples::new(starts);
+        self.feedback.advance(steps);
+        self.damp.advance(steps);
+        self.gate.advance(steps);
+        self.set_combs();
+    }
+
+    /// Whether every state the next frame reads is exactly 0: every comb and all-pass
+    /// ([`CombFilter::is_at_rest`], [`AllPassFilter::is_at_rest`]). Silence in then gives exactly 0 out
+    /// for ever, and [`advance`](Self::advance) is the same as running the silence, bit for bit. The
+    /// chunk count and the ramps are not state, they move by `advance`. A line stores a word under
+    /// [`negligible()`](tutti_dsp_section::negligible) as 0, so under flush-to-zero (the renderer's)
+    /// a ring comes to rest, the damping one-poles falling to exactly 0 with it; a [frozen](Self::set_frozen)
+    /// reverb that holds sound never does. The work is a comparison a line, and nothing of a buffer
+    /// is read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    /// use tutti_dsp_reverb::Freeverb;
+    /// use tutti_units::SampleRate;
+    ///
+    /// let mut reverb = Freeverb::<f32>::new(SampleRate::HZ_44100);
+    /// let mut input = [0.0f32; 64];
+    /// input[0] = 1.0;
+    /// let mut output = [0.0f32; 2 * 64];
+    /// let mut block = Block::new(
+    ///     Planes::mono(&input),
+    ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+    /// )
+    /// .unwrap();
+    /// reverb.process(&mut block).unwrap();
+    /// assert!(!reverb.is_at_rest());
+    /// reverb.reset();
+    /// assert!(reverb.is_at_rest());
+    /// ```
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.combs.iter().flatten().all(CombFilter::is_at_rest)
+            && self
+                .all_passes
+                .iter()
+                .flatten()
+                .all(AllPassFilter::is_at_rest)
+    }
+
     /// Sets every comb to the ramps' present loop gain and damping, and freezes them once the loop
     /// gain the ramps carry has reached one.
     fn set_combs(&mut self) {

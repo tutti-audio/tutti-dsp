@@ -632,6 +632,27 @@ impl<F: Float> PlateReverb<F> {
         }
     }
 
+    /// Whether every state the next frame reads is exactly 0: the bandwidth filter, the four input
+    /// diffusers, and in each half its two lattices, its two delays and its damping. Silence in then
+    /// gives exactly 0 out for ever, and [`advance`](Self::advance) is the same as running the silence,
+    /// bit for bit. The modulation's phase, the chunk count and the ramps are not state, they move by
+    /// `advance`. A line stores a word under [`negligible()`](tutti_dsp_section::negligible) as 0 and
+    /// counts its consecutive exact-zero writes ([`DelayLine::is_at_rest`]), and a one-pole
+    /// falling toward 0 ends at exactly 0 under flush-to-zero, so under it (the renderer's) a ring comes to rest; a [frozen](Self::set_frozen) plate that holds sound never
+    /// does. The work is a comparison a line, and nothing of a buffer is read.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.bandwidth == OnePoleState::ZERO
+            && self.input.iter().all(AllPassFilter::is_at_rest)
+            && self.halves.iter().all(|h| {
+                h.lattice1.is_at_rest()
+                    && h.delay1.is_at_rest()
+                    && h.lattice2.is_at_rest()
+                    && h.delay2.is_at_rest()
+                    && h.damped == OnePoleState::ZERO
+            })
+    }
+
     /// The ramps that step once a chunk.
     fn ramps_mut(&mut self) -> [&mut Ramp<F>; 6] {
         [

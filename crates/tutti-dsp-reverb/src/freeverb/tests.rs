@@ -617,3 +617,151 @@ fn a_freeze_that_ramps_lets_go_energy_while_it_climbs_and_then_keeps_the_rest() 
     more[1_500..].copy_from_slice(&noise(38_500, 6));
     assert_eq!(run(&mut prepare(false), &more, 1_000).0, ramped);
 }
+
+/// A render as bits, so that a NaN or a signed zero differs from another.
+fn bits((l, r): &(Vec<f32>, Vec<f32>)) -> Vec<u32> {
+    l.iter().chain(r).map(|y| y.to_bits()).collect()
+}
+
+/// `reverb` fed `burst` frames of noise and then silence in blocks of 480 frames: the frames of
+/// silence until [`Freeverb::is_at_rest`], which it is not at the burst's end. `None` if it is not
+/// within `limit`.
+fn frames_to_rest(reverb: &mut Freeverb<f32>, burst: usize, limit: usize) -> Option<usize> {
+    let x: Vec<f32> = noise(burst, 21).iter().map(|&v| v as f32).collect();
+    run(reverb, &x, 480);
+    assert!(!reverb.is_at_rest());
+    let silence = vec![0.0f32; 480];
+    for blocks in 0..=limit / 480 {
+        if reverb.is_at_rest() {
+            return Some(blocks * 480);
+        }
+        let (l, r) = run(reverb, &silence, 480);
+        assert!(l.iter().chain(&r).all(|y| y.is_finite()));
+    }
+    None
+}
+
+/// At its largest room (the comb loop gain 0.98) with no damping, a Freeverb comes to rest after the
+/// sound stops: a comb's echoes fall by 0.98 a trip, so from a full-scale burst to the level of
+/// `negligible()` (1e-19) takes `ln(1e19) / -ln(0.98)` trips of the longest comb (1640 frames at
+/// 44.1 kHz), and `ln(8 * 2 / (1 - 0.98))` more trips cover the 1/(1 - g) of an input of one sign, the
+/// eight combs and the all-passes; the line is then empty. At 48 kHz that is 2,500 trips of 1785
+/// frames, 93 s of silence; the figure is the same in seconds at any rate.
+#[test]
+fn a_freeverb_at_its_largest_room_comes_to_rest() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(8_000.0).unwrap();
+        let mut reverb = at_target::<f32>(rate, &controls(1.0, 0.0));
+        assert!(reverb.is_at_rest(), "a new reverb");
+        let longest = scale_tuning(rate, COMBS[7] + STEREO_SPREAD).get();
+        let g: f64 = 0.98;
+        let trips = ((1e19f64.ln() + (16.0 / (1.0 - g)).ln()) / -g.ln()).ceil() as usize;
+        let limit = (trips + 1) * longest;
+        let landed = frames_to_rest(&mut reverb, 2_000, limit);
+        assert!(landed.is_some(), "not at rest in {limit} frames");
+        // At rest silence stays silence, to the bit, and the state stays 0.
+        let (l, r) = run(&mut reverb, &vec![0.0f32; 4_800], 480);
+        assert!(l.iter().chain(&r).all(|y| y.to_bits() == 0));
+        assert!(reverb.is_at_rest());
+        // Sound makes it not at rest and reset makes it at rest again.
+        run(&mut reverb, &[1.0f32; 64], 64);
+        assert!(!reverb.is_at_rest());
+        reverb.reset();
+        assert!(reverb.is_at_rest());
+    });
+}
+
+/// A frozen reverb that holds sound is never at rest, and one that holds none is: the freeze mutes
+/// the input, so sound sent after it is not held.
+#[test]
+fn a_frozen_freeverb_is_at_rest_only_while_it_holds_nothing() {
+    flush_denormals::with_no_denormals(|| {
+        let mut reverb = at_target::<f32>(RATE, &controls(0.5, 0.5));
+        reverb.set_frozen(true);
+        reverb.jump_to_target();
+        run(&mut reverb, &[1.0f32; 64], 64);
+        assert!(reverb.is_at_rest(), "the muted input is not held");
+        let mut reverb = at_target::<f32>(RATE, &controls(0.5, 0.5));
+        run(&mut reverb, &[1.0f32; 64], 64);
+        reverb.set_frozen(true);
+        reverb.jump_to_target();
+        run(&mut reverb, &vec![0.0f32; 30_000], 480);
+        assert!(!reverb.is_at_rest(), "what the combs hold goes round");
+    });
+}
+
+/// Each state the next frame reads, alone, makes a Freeverb not at rest: every comb (its line and its
+/// damping filter) and every all-pass of both channels.
+#[test]
+fn any_one_comb_or_all_pass_with_sound_in_it_is_not_at_rest() {
+    let at_rest = at_target::<f32>(RATE, &controls(0.5, 0.5));
+    assert!(at_rest.is_at_rest());
+    for side in 0..2 {
+        for i in 0..COMBS.len() {
+            let mut reverb = at_rest.clone();
+            reverb.combs[side][i].tick(1.0);
+            assert!(!reverb.is_at_rest(), "comb {i} of side {side}");
+        }
+        for i in 0..ALL_PASSES.len() {
+            let mut reverb = at_rest.clone();
+            reverb.all_passes[side][i].tick(1.0);
+            assert!(!reverb.is_at_rest(), "all-pass {i} of side {side}");
+        }
+    }
+}
+
+/// A Freeverb that skipped the silence after it came to rest (`advance` by the frames, the combs and
+/// all-passes untouched) renders a sound that returns to the bit what one that ran the silence renders,
+/// with the controls moving (and a freeze and a thaw) through the silence it skipped, and the silence
+/// not a whole count of chunks. At 200 Hz the combs are a few frames long, shorter than the chunk that
+/// the skipped silence ends in, so the coefficients that chunk was begun with are heard.
+#[test]
+fn a_freeverb_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
+    for hz in [8_000.0, 200.0] {
+        skipped_rest_is_the_bits_of_the_run(SampleRate::new(hz).unwrap());
+    }
+}
+
+fn skipped_rest_is_the_bits_of_the_run(rate: SampleRate) {
+    flush_denormals::with_no_denormals(|| {
+        let build = || at_target::<f32>(rate, &controls(0.3, 0.5));
+        let burst: Vec<f32> = noise(700, 5).iter().map(|&v| v as f32).collect();
+        let again: Vec<f32> = noise(3_000, 6).iter().map(|&v| v as f32).collect();
+        for (aim, freeze) in [(controls(0.1, 0.9), false), (controls(0.8, 0.1), true)] {
+            let (mut ran, mut skipped) = (build(), build());
+            for r in [&mut ran, &mut skipped] {
+                run(r, &burst, 480);
+            }
+            let mut at_rest = None;
+            for done in (0..300_000).step_by(32) {
+                if skipped.is_at_rest() {
+                    at_rest = Some(done);
+                    break;
+                }
+                run(&mut skipped, &[0.0f32; 32], 32);
+            }
+            let at_rest = at_rest.expect("it comes to rest");
+            run(&mut ran, &vec![0.0f32; at_rest], 480);
+            assert!(ran.is_at_rest());
+            // The controls and the freeze move at the start of the silence that is skipped, so their
+            // ramps are in flight when it begins.
+            let silence = 20_000 + 17;
+            for r in [&mut ran, &mut skipped] {
+                r.retarget(&aim);
+                r.set_frozen(freeze);
+            }
+            run(&mut ran, &vec![0.0f32; silence], 480);
+            skipped.advance(Samples::new(silence));
+            for r in [&mut ran, &mut skipped] {
+                r.set_frozen(false);
+            }
+            let want = bits(&run(&mut ran, &again, 480));
+            assert_eq!(
+                bits(&run(&mut skipped, &again, 480)),
+                want,
+                "freeze {freeze}"
+            );
+            assert!(want.iter().any(|&b| f32::from_bits(b) != 0.0), "it sounds");
+        }
+    });
+}

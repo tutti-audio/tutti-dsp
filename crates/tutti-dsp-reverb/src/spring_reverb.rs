@@ -448,6 +448,23 @@ impl<F: Float> SpringReverb<F> {
         }
     }
 
+    /// Whether every state the next frame reads is exactly 0: in each channel's spring the line, the
+    /// two dispersion cascades and the tone filter. Silence in then gives exactly 0 out for ever, and
+    /// [`advance`](Self::advance) is the same as running the silence, bit for bit. The chunk count and the
+    /// ramps are not state, they move by `advance`. A line stores a word under
+    /// [`negligible()`](tutti_dsp_section::negligible) as 0 and counts its consecutive exact-zero
+    /// writes ([`DelayLine::is_at_rest`]), and a one-pole falling
+    /// toward 0 ends at exactly 0 under flush-to-zero, so under it (the renderer's) a ring comes to rest. The work
+    /// is a comparison a line, and nothing of a buffer is read.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.springs.iter().all(|s| {
+            s.line.is_at_rest()
+                && s.low.iter().chain(&s.high).all(AllPassFilter::is_at_rest)
+                && s.tone == OnePoleState::ZERO
+        })
+    }
+
     /// Silences the lines, the cascades and the tone, and counts the chunks from here. The controls
     /// keep their targets.
     pub fn reset(&mut self) {

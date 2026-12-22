@@ -1178,3 +1178,151 @@ fn a_tail_asked_again_computes_the_bound_once() {
         build::<f64>(RATE, &controls(4.0, 0.5, 1000.0)).tail(TAIL_FLOOR)
     );
 }
+
+/// `plate` fed `burst` frames of noise and then silence in blocks of 480 frames: the frames of silence
+/// until [`PlateReverb::is_at_rest`], which it is not at the burst's end. `None` if it is not within
+/// `limit`.
+fn frames_to_rest(plate: &mut PlateReverb<f32>, burst: usize, limit: usize) -> Option<usize> {
+    let x: Vec<f32> = noise(burst, 21).iter().map(|&v| v as f32).collect();
+    run(plate, &x, 480);
+    assert!(!plate.is_at_rest());
+    let silence = vec![0.0f32; 480];
+    for blocks in 0..=limit / 480 {
+        if plate.is_at_rest() {
+            return Some(blocks * 480);
+        }
+        let (l, r) = run(plate, &silence, 480);
+        assert!(l.iter().chain(&r).all(|y| y.is_finite()));
+    }
+    None
+}
+
+/// The layout's longest decay, 2 s, with the damping at 0 (the slowest loop) and both lattices
+/// modulated at the fastest rate and the full depth.
+fn longest_decay_modulated() -> (PlateLayout, PlateControls) {
+    let top = MaxDecay::new(Seconds::new(2.0)).unwrap();
+    let aim = PlateControls {
+        depth: Mix::new(1.0).unwrap(),
+        rate: Hz::new(5.0),
+        ..controls(top.get().get(), 0.0, 20_000.0)
+    };
+    (PlateLayout::new(top), aim)
+}
+
+/// At its longest decay with the lattices modulated at 5 Hz and a depth of 1, a plate comes to rest
+/// after the sound stops: the slowest frequency falls 60 dB in 1.75 decay times, so from a full-scale
+/// burst to the level of `negligible()` (1e-19, 380 dB under full scale) takes 380 / 60 * 1.75 decay
+/// times, a quarter more for the loop's own gain over the input's and the burst's, and the loop to
+/// empty. At 8 kHz with the decay of 2 s that is 6.33 * 1.75 * 2 * 1.25 * 8000 + 2 loop frames (about
+/// 27.7 s of silence); the figure is the same in decay times at 48 kHz.
+#[test]
+fn a_plate_at_its_longest_decay_with_modulation_comes_to_rest() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(8_000.0).unwrap();
+        let (layout, aim) = longest_decay_modulated();
+        let mut plate = PlateReverb::<f32>::new(&layout, rate);
+        plate.retarget(&aim).unwrap();
+        plate.jump_to_target();
+        assert!(plate.is_at_rest(), "a new plate");
+        let limit =
+            (380.0 / 60.0 * 1.75 * 2.0 * 1.25 * rate.get()) as usize + 2 * plate.loop_frames;
+        let landed = frames_to_rest(&mut plate, 2_000, limit);
+        assert!(landed.is_some(), "not at rest in {limit} frames");
+        // At rest silence stays silence, to the bit, and the state stays 0.
+        let (l, r) = run(&mut plate, &vec![0.0f32; 4_800], 480);
+        assert!(l.iter().chain(&r).all(|y| y.to_bits() == 0));
+        assert!(plate.is_at_rest());
+        // Sound makes it not at rest and reset makes it at rest again.
+        run(&mut plate, &[1.0f32; 64], 64);
+        assert!(!plate.is_at_rest());
+        plate.reset();
+        assert!(plate.is_at_rest());
+    });
+}
+
+/// A plate that skipped the silence after it came to rest (`advance` by the frames, the lines and
+/// filters untouched) renders a sound that returns to the bit what one that ran the silence renders,
+/// with the lattices modulated, the controls moving and the silence not a whole count of chunks.
+#[test]
+fn a_plate_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(8_000.0).unwrap();
+        let top = MaxDecay::new(Seconds::new(0.5)).unwrap();
+        let layout = PlateLayout::new(top);
+        let aim = PlateControls {
+            depth: Mix::new(1.0).unwrap(),
+            rate: Hz::new(3.0),
+            ..controls(0.5, 0.2, 3_000.0)
+        };
+        let build = || {
+            let mut p = PlateReverb::<f32>::new(&layout, rate);
+            p.retarget(&aim).unwrap();
+            p.jump_to_target();
+            p
+        };
+        let burst: Vec<f32> = noise(700, 5).iter().map(|&v| v as f32).collect();
+        let again: Vec<f32> = noise(3_000, 6).iter().map(|&v| v as f32).collect();
+        // A new control reaches the skipped one as it reaches the other.
+        let c2 = PlateControls {
+            depth: Mix::new(0.5).unwrap(),
+            ..controls(0.3, 0.6, 1_000.0)
+        };
+        let (mut ran, mut skipped) = (build(), build());
+        for p in [&mut ran, &mut skipped] {
+            run(p, &burst, 480);
+        }
+        let silence = 100_000 + 17;
+        let mut at_rest = None;
+        for done in (0..silence).step_by(32) {
+            if skipped.is_at_rest() {
+                at_rest = Some(done);
+                break;
+            }
+            run(&mut skipped, &[0.0f32; 32], 32);
+        }
+        let at_rest = at_rest.expect("it comes to rest");
+        assert!(at_rest < silence);
+        run(&mut ran, &vec![0.0f32; silence], 480);
+        assert!(ran.is_at_rest());
+        skipped.advance(Samples::new(silence - at_rest));
+        for p in [&mut ran, &mut skipped] {
+            p.retarget(&c2).unwrap();
+        }
+        let want = bits(&run(&mut ran, &again, 480));
+        assert_eq!(bits(&run(&mut skipped, &again, 480)), want);
+        assert!(want.iter().any(|&b| f32::from_bits(b) != 0.0), "it sounds");
+    });
+}
+
+/// Each state the next frame reads, alone, makes a plate not at rest: the bandwidth filter, the four
+/// input diffusers, and each half's two lattices, two delays and damping.
+#[test]
+fn any_one_state_of_a_plate_with_sound_in_it_is_not_at_rest() {
+    let at_rest = build::<f32>(RATE, &controls(1.0, 0.2, 10_000.0));
+    assert!(at_rest.is_at_rest());
+    let mut p = at_rest.clone();
+    p.bandwidth = OnePoleState::at(1e-3);
+    assert!(!p.is_at_rest(), "the bandwidth filter");
+    for i in 0..at_rest.input.len() {
+        let mut p = at_rest.clone();
+        p.input[i].tick(1.0);
+        assert!(!p.is_at_rest(), "input diffuser {i}");
+    }
+    for h in 0..2 {
+        let mut p = at_rest.clone();
+        p.halves[h].lattice1.tick(1.0);
+        assert!(!p.is_at_rest(), "lattice 1 of half {h}");
+        let mut p = at_rest.clone();
+        p.halves[h].lattice2.tick(1.0);
+        assert!(!p.is_at_rest(), "lattice 2 of half {h}");
+        let mut p = at_rest.clone();
+        p.halves[h].delay1.push(1.0);
+        assert!(!p.is_at_rest(), "delay 1 of half {h}");
+        let mut p = at_rest.clone();
+        p.halves[h].delay2.push(1.0);
+        assert!(!p.is_at_rest(), "delay 2 of half {h}");
+        let mut p = at_rest.clone();
+        p.halves[h].damped = OnePoleState::at(1e-3);
+        assert!(!p.is_at_rest(), "damping of half {h}");
+    }
+}
