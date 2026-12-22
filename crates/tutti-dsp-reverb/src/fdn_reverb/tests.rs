@@ -1341,7 +1341,7 @@ fn advance_is_running_silence_bit_for_bit() {
     };
     let x: Vec<f32> = noise(6_000, 5).iter().map(|&v| v as f32).collect();
     for lead in [0, 17, 32, 45] {
-        for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 4_000, 20_001] {
+        for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 1_000, 4_000, 20_001] {
             let mut ran = build::<f32>(&l, &controls(1.5, 0.3));
             ran.retarget(&aim).unwrap();
             run(&mut ran, &silence(lead), 480);
@@ -1738,4 +1738,125 @@ fn an_fdn_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
         }
         assert_eq!(run(&mut ran, &again, 480), run(&mut skipped, &again, 480));
     });
+}
+
+/// The fraction of a cycle a modulation of `ten_thousandths / 10_000` Hz at `rate` frames a second
+/// is at after `chunks` chunks of 32 frames, in integers, so with no rounding but the last division.
+fn exact_phase(chunks: u64, ten_thousandths: u64, rate: u64) -> f64 {
+    let cycle = u128::from(rate) * 10_000;
+    let into = u128::from(chunks) * u128::from(ten_thousandths) * 32 % cycle;
+    into as f64 / cycle as f64
+}
+
+/// How far apart two places in a cycle are, in cycles.
+fn apart(a: f64, b: f64) -> f64 {
+    let d = (a - b).abs();
+    d.min(1.0 - d)
+}
+
+/// A reverb of 4 lines at `rate`, modulated at `sweep` Hz to the full depth.
+fn swept(rate: u64, sweep: f64) -> FdnReverb<f64> {
+    let rate = SampleRate::new(rate as f64).unwrap();
+    let layout = FdnLayout::tuned(rate, 4).with_crossover([Hz::new(300.0), Hz::new(3_000.0)]);
+    let mut reverb = FdnReverb::new(&layout, rate).unwrap();
+    let c = FdnControls {
+        depth: Mix::new(1.0).unwrap(),
+        rate: Hz::new(sweep),
+        ..controls(1.5, 0.3)
+    };
+    reverb.retarget(&c).unwrap();
+    reverb.jump_to_target();
+    reverb
+}
+
+/// The words of a reverb that the frames move by themselves, as bits.
+fn places(r: &FdnReverb<f64>) -> (u64, Vec<u64>) {
+    let words = r.base.iter().chain(&r.start[..]).chain(&r.end[..]);
+    (r.phase.get(), words.map(|w| w.to_bits()).collect())
+}
+
+/// Over 2^20 + 7 frames, with the controls' ramps, a size's slew and the modulation in flight, one
+/// `advance` leaves the phase, the lengths, the read spans and the next block with the bits that running
+/// the silence leaves.
+#[test]
+fn advance_is_running_a_long_silence_bit_for_bit() {
+    let aim = FdnControls {
+        size: Mix::new(0.95).unwrap(),
+        depth: Mix::new(0.7).unwrap(),
+        diffusion: Mix::new(0.6).unwrap(),
+        rate: Hz::new(1.2345),
+        ..controls(0.6, 0.15)
+    };
+    let mut ran = swept(48_000, 0.7);
+    ran.retarget(&aim).unwrap();
+    let mut jumped = ran.clone();
+    let n = (1 << 20) + 7;
+    run(&mut ran, &vec![0.0; n], 4_096);
+    jumped.advance(Samples::new(n));
+    assert_eq!(places(&jumped), places(&ran));
+    let x = noise(6_000, 5);
+    let word =
+        |out: Vec<Vec<f64>>| -> Vec<u64> { out.concat().iter().map(|y| y.to_bits()).collect() };
+    assert_eq!(
+        word(run(&mut jumped, &x, 480)),
+        word(run(&mut ran, &x, 480))
+    );
+}
+
+/// An hour and 2^40 chunks on, `advance` leaves the phase and the lengths where the chunks taken one at
+/// a time leave them, bit for bit, and the phase within the stated `1e-5` cycles of the exact one.
+#[test]
+fn advance_places_the_modulation_by_the_count_of_chunks() {
+    for (rate, sweep) in [(48_000, 12_345_u64), (8_000, 47_000)] {
+        let hz = sweep as f64 / 10_000.0;
+        let n = 172_800_000;
+        let mut jumped = swept(rate, hz);
+        let mut stepped = jumped.clone();
+        jumped.advance(Samples::new(n));
+        for _ in 0..n / CHUNK {
+            stepped.drift(1);
+        }
+        assert_eq!(jumped.phase, stepped.phase, "{rate}");
+        assert_eq!(jumped.base, stepped.base, "{rate}");
+        for chunks in [(n / CHUNK) as u64, 1 << 40] {
+            let mut r = swept(rate, hz);
+            r.advance(Samples::new(chunks as usize * CHUNK));
+            let at = <f64 as Real>::from_phase(r.phase);
+            let far = apart(at, exact_phase(chunks, sweep, rate));
+            assert!(far < 1e-5, "{rate}, {chunks} chunks: {far} cycles");
+        }
+    }
+}
+
+/// A new modulation rate goes on from the phase the old one reached: the chunks after it add its
+/// step, run or skipped.
+#[test]
+fn a_new_modulation_rate_keeps_the_phase() {
+    let mut r = swept(48_000, 0.7);
+    r.advance(Samples::new(1_000 * CHUNK));
+    let turns = |from: RunningPhase, to: RunningPhase| {
+        to.get().wrapping_sub(from.get()) as f64 / 18_446_744_073_709_551_616.0
+    };
+    let before = r.phase;
+    r.retarget(&FdnControls {
+        rate: Hz::new(4.0),
+        ..FdnControls::DEFAULT
+    })
+    .unwrap();
+    assert_eq!(r.phase, before);
+    run(&mut r, &[0.0; CHUNK], CHUNK);
+    assert!((turns(before, r.phase) - 4.0 * 32.0 / 48_000.0).abs() < 1e-15);
+    let before = r.phase;
+    r.advance(Samples::new(100 * CHUNK));
+    assert!((turns(before, r.phase) - 100.0 * 4.0 * 32.0 / 48_000.0).abs() < 1e-13);
+}
+
+/// `advance` takes constant time: half of every frame count there is comes back, which a walk of the
+/// chunks would not.
+#[test]
+fn advance_of_any_count_returns() {
+    let mut r = swept(48_000, 1.0);
+    r.retarget(&controls(0.4, 0.2)).unwrap();
+    r.advance(Samples::new(usize::MAX / 2));
+    r.advance(Samples::new(usize::MAX / 2));
 }

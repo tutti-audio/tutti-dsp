@@ -743,3 +743,13 @@ fn any_one_state_of_a_spring_with_sound_in_it_is_not_at_rest() {
         }
     }
 }
+
+/// `advance` takes constant time: half of every frame count there is comes back, which a walk of the
+/// chunks would not.
+#[test]
+fn advance_of_any_count_returns() {
+    let mut s = build::<f32>(&layout(20, 0.01, 2), RATE, &controls(2.0, 4_000.0, 1.0));
+    s.retarget(&controls(0.4, 1_000.0, 0.2)).unwrap();
+    s.advance(Samples::new(usize::MAX / 2));
+    s.advance(Samples::new(usize::MAX / 2));
+}

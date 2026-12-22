@@ -1,5 +1,5 @@
 use tutti_buffers::{Block, Float, Planes};
-use tutti_units::{Real, SampleRate};
+use tutti_units::{Hz, PhaseIncrement, PhaseStep, Real, RunningPhase, SampleRate};
 
 // What the reverbs share in how they cut a block.
 
@@ -12,6 +12,25 @@ pub(crate) const CHUNK: usize = 32;
 /// The length of the 20 ms ramp of a control, in chunks at `rate`: at least one.
 pub(crate) fn ramp_chunks(rate: SampleRate) -> usize {
     (<f64 as Real>::round(0.02 * rate.get() / CHUNK as f64) as usize).max(1)
+}
+
+/// The phase of a modulation at `sweep`, `chunks` chunks after `phase`: the step of one chunk, in
+/// `2^-64` cycles, times the count, wrapping at a cycle. The sum is of integers, so one call for `n`
+/// chunks gives the bits of `n` calls for one, in constant time, and a new `sweep` goes on from
+/// where the phase is.
+///
+/// The step is the `f64` increment `sweep * CHUNK / rate` cut to a whole count, under `2^-64` cycles
+/// a chunk short of it, and the increment is within a part in `2^52` of its value. For a `sweep` of
+/// up to 5 Hz at 8 kHz or more (an increment of at most 0.02) the phase after `2^40` chunks (277
+/// hours at 48 kHz) is within `1e-5` cycles of the exact one.
+pub(crate) fn sweep_phase(
+    phase: RunningPhase,
+    sweep: Hz,
+    rate: SampleRate,
+    chunks: usize,
+) -> RunningPhase {
+    let step = PhaseStep::from(PhaseIncrement::new(sweep.get() * CHUNK as f64 / rate.get()));
+    phase.wrapping_add(PhaseStep::new(step.get().wrapping_mul(chunks as u64)))
 }
 
 /// Where a reverb is in its chunk: how many frames of the current chunk it has already run.

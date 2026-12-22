@@ -765,3 +765,13 @@ fn skipped_rest_is_the_bits_of_the_run(rate: SampleRate) {
         }
     });
 }
+
+/// `advance` takes constant time: half of every frame count there is comes back, which a walk of the
+/// chunks would not.
+#[test]
+fn advance_of_any_count_returns() {
+    let mut r = at_target::<f32>(RATE, &controls(0.3, 0.5));
+    r.retarget(&controls(0.8, 0.1));
+    r.advance(Samples::new(usize::MAX / 2));
+    r.advance(Samples::new(usize::MAX / 2));
+}

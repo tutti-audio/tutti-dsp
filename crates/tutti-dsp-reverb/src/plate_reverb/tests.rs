@@ -827,7 +827,7 @@ fn advance_is_running_silence_bit_for_bit() {
     };
     let x: Vec<f32> = noise(6_000, 5).iter().map(|&v| v as f32).collect();
     for lead in [0, 17, 32, 45] {
-        for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 4_000, 20_001] {
+        for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 1_000, 4_000, 20_001] {
             let mut ran = build::<f32>(RATE, &controls(1.5, 0.1, 20_000.0));
             ran.retarget(&aim).unwrap();
             run(&mut ran, &vec![0.0; lead], 480);
@@ -1325,4 +1325,119 @@ fn any_one_state_of_a_plate_with_sound_in_it_is_not_at_rest() {
         p.halves[h].damped = OnePoleState::at(1e-3);
         assert!(!p.is_at_rest(), "damping of half {h}");
     }
+}
+
+/// The fraction of a cycle a modulation of `ten_thousandths / 10_000` Hz at `rate` frames a second
+/// is at after `chunks` chunks of 32 frames, in integers, so with no rounding but the last division.
+fn exact_phase(chunks: u64, ten_thousandths: u64, rate: u64) -> f64 {
+    let cycle = u128::from(rate) * 10_000;
+    let into = u128::from(chunks) * u128::from(ten_thousandths) * 32 % cycle;
+    into as f64 / cycle as f64
+}
+
+/// How far apart two places in a cycle are, in cycles.
+fn apart(a: f64, b: f64) -> f64 {
+    let d = (a - b).abs();
+    d.min(1.0 - d)
+}
+
+/// A plate at `rate`, modulated at `sweep` Hz to the full depth.
+fn swept(rate: u64, sweep: f64) -> PlateReverb<f64> {
+    let c = PlateControls {
+        depth: Mix::new(1.0).unwrap(),
+        rate: Hz::new(sweep),
+        ..controls(1.5, 0.3, 8_000.0)
+    };
+    build(SampleRate::new(rate as f64).unwrap(), &c)
+}
+
+/// The words of a plate that the frames move by themselves, as bits.
+fn places(p: &PlateReverb<f64>) -> (u64, [u64; 4]) {
+    let [a, b] = p.start;
+    let [c, d] = p.end;
+    (p.phase.get(), [a, b, c, d].map(f64::to_bits))
+}
+
+/// Over 2^20 + 7 frames, with the controls' ramps and the modulation in flight, one `advance` leaves the
+/// phase, the read spans and the next block with the bits that running the silence leaves.
+#[test]
+fn advance_is_running_a_long_silence_bit_for_bit() {
+    let aim = PlateControls {
+        diffusion: Mix::new(0.7).unwrap(),
+        depth: Mix::new(0.9).unwrap(),
+        rate: Hz::new(1.2345),
+        ..controls(0.6, 0.3, 4_000.0)
+    };
+    let mut ran = swept(48_000, 0.7);
+    ran.retarget(&aim).unwrap();
+    let mut jumped = ran.clone();
+    let n = (1 << 20) + 7;
+    run(&mut ran, &vec![0.0; n], 4_096);
+    jumped.advance(Samples::new(n));
+    assert_eq!(places(&jumped), places(&ran));
+    let x = noise(6_000, 5);
+    let word = |(l, r): (Vec<f64>, Vec<f64>)| -> Vec<u64> {
+        l.iter().chain(&r).map(|y| y.to_bits()).collect()
+    };
+    assert_eq!(
+        word(run(&mut jumped, &x, 480)),
+        word(run(&mut ran, &x, 480))
+    );
+}
+
+/// An hour and 2^40 chunks on, `advance` leaves the phase where the chunks taken one at a time leave it,
+/// bit for bit, and within the stated `1e-5` cycles of the exact one.
+#[test]
+fn advance_places_the_modulation_by_the_count_of_chunks() {
+    for (rate, sweep) in [(48_000, 12_345_u64), (8_000, 47_000)] {
+        let hz = sweep as f64 / 10_000.0;
+        let n = 172_800_000;
+        let mut jumped = swept(rate, hz);
+        let mut stepped = jumped.clone();
+        jumped.advance(Samples::new(n));
+        for _ in 0..n / CHUNK {
+            stepped.drift(1);
+        }
+        assert_eq!(jumped.phase, stepped.phase, "{rate}");
+        for chunks in [(n / CHUNK) as u64, 1 << 40] {
+            let mut p = swept(rate, hz);
+            p.advance(Samples::new(chunks as usize * CHUNK));
+            let at = <f64 as Real>::from_phase(p.phase);
+            let far = apart(at, exact_phase(chunks, sweep, rate));
+            assert!(far < 1e-5, "{rate}, {chunks} chunks: {far} cycles");
+        }
+    }
+}
+
+/// A new modulation rate goes on from the phase the old one reached: the chunks after it add its
+/// step, run or skipped.
+#[test]
+fn a_new_modulation_rate_keeps_the_phase() {
+    let mut p = swept(48_000, 0.7);
+    p.advance(Samples::new(1_000 * CHUNK));
+    let turns = |from: RunningPhase, to: RunningPhase| {
+        to.get().wrapping_sub(from.get()) as f64 / 18_446_744_073_709_551_616.0
+    };
+    let before = p.phase;
+    p.retarget(&PlateControls {
+        rate: Hz::new(4.0),
+        ..PlateControls::DEFAULT
+    })
+    .unwrap();
+    assert_eq!(p.phase, before);
+    run(&mut p, &[0.0; CHUNK], CHUNK);
+    assert!((turns(before, p.phase) - 4.0 * 32.0 / 48_000.0).abs() < 1e-15);
+    let before = p.phase;
+    p.advance(Samples::new(100 * CHUNK));
+    assert!((turns(before, p.phase) - 100.0 * 4.0 * 32.0 / 48_000.0).abs() < 1e-13);
+}
+
+/// `advance` takes constant time: half of every frame count there is comes back, which a walk of the
+/// chunks would not.
+#[test]
+fn advance_of_any_count_returns() {
+    let mut p = swept(48_000, 1.0);
+    p.retarget(&controls(0.4, 0.2, 4_000.0)).unwrap();
+    p.advance(Samples::new(usize::MAX / 2));
+    p.advance(Samples::new(usize::MAX / 2));
 }

@@ -8,12 +8,12 @@ use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationM
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{OnePole, OnePoleState, Pole};
 use tutti_units::{
-    AllPassCoefficient, Db, Hz, Latency, Mix, PerTripDecay, ReadPosition, Real, SampleRate,
-    SampleSpan, Samples, Seconds, Tail,
+    AllPassCoefficient, Db, Hz, Latency, Mix, PerTripDecay, ReadPosition, Real, RunningPhase,
+    SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
 
 use crate::absorption::{check_decay, clamp_decay, clamp_or};
-use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
+use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks, sweep_phase};
 use crate::{Absorption, AbsorptionError, AllPass, Fdn, Line, Matrix, MaxDecay, Network, Stage};
 
 /// The rate the paper's lengths are at.
@@ -390,8 +390,8 @@ pub struct PlateReverb<F> {
     /// Where each half's modulated lattice reads at the start and at the end of the chunk, in frames.
     start: [f64; 2],
     end: [f64; 2],
-    /// The modulation's phase in turns.
-    phase: f64,
+    /// The modulation's phase at the end of the last chunk begun.
+    phase: RunningPhase,
     chunks: Chunks,
     /// The loop length `T` in frames.
     loop_frames: usize,
@@ -524,7 +524,7 @@ impl<F: Float> PlateReverb<F> {
             },
             start: [0.0; 2],
             end: [0.0; 2],
-            phase: 0.0,
+            phase: RunningPhase::ZERO,
             chunks: Chunks::new(),
             loop_frames,
             grid,
@@ -611,19 +611,22 @@ impl<F: Float> PlateReverb<F> {
     /// of chunks and the ramps are where `frames` frames of silent input through
     /// [`process`](Self::process) would leave them, bit for bit. The lines, the lattices and the
     /// filters are not touched: a caller that skips a silent stretch has just [reset](Self::reset)
-    /// them or has them silent. The work is two operations for each chunk of 32 frames and a design
-    /// for the last two.
+    /// them or has them silent. Constant time: the chunks are counted, and only the last two are
+    /// designed.
+    ///
+    /// The modulation's phase is a fixed-point count of `2^-64` cycles, a whole step a chunk: it is
+    /// within `1e-5` cycles of the exact phase after `2^40` chunks, at a rate of up to 5 Hz and a
+    /// sample rate of 8 kHz or more.
     pub fn advance(&mut self, frames: Samples) {
         let starts = self.chunks.advance(frames.get());
-        // The first chunks only move the phase; the last two are begun as `process` begins them, for
-        // the lattices' coefficients and for the span the next chunk's first frames read across.
+        // The chunks before the last two only move the phase; those two are begun as `process` begins
+        // them, for the lattices' coefficients and for the span the next chunk's first frames read
+        // across.
         let drift = starts.saturating_sub(2);
         for ramp in self.ramps_mut() {
             ramp.advance(Samples::new(drift));
         }
-        for _ in 0..drift {
-            self.drift();
-        }
+        self.drift(drift);
         for _ in drift..starts {
             for ramp in self.ramps_mut() {
                 ramp.advance(Samples::new(1));
@@ -665,10 +668,9 @@ impl<F: Float> PlateReverb<F> {
         ]
     }
 
-    /// Moves the modulation's phase a chunk on.
-    fn drift(&mut self) {
-        self.phase += self.taken.rate * CHUNK as f64 / self.rate.get();
-        self.phase -= <f64 as Real>::floor(self.phase);
+    /// Moves the modulation's phase `chunks` chunks on.
+    fn drift(&mut self, chunks: usize) {
+        self.phase = sweep_phase(self.phase, Hz::new(self.taken.rate), self.rate, chunks);
     }
 
     /// Freezes the plate or thaws it: a frozen plate has the decay gain `c` at one and no damping,
@@ -770,13 +772,14 @@ impl<F: Float> PlateReverb<F> {
             half.lattice2.retarget(AllPassCoefficient::clamped(g2));
         }
         if !jump {
-            self.drift();
+            self.drift(1);
         }
+        let phase = <f64 as Real>::from_phase(self.phase);
         let swing = depth * excursion_frames(self.rate);
         for h in 0..2 {
             let nominal = self.halves[h].lengths[0].get() as f64;
-            let at = (nominal + swing * <f64 as Real>::sin(TAU * (self.phase + 0.25 * h as f64)))
-                .max(1.0);
+            let at =
+                (nominal + swing * <f64 as Real>::sin(TAU * (phase + 0.25 * h as f64))).max(1.0);
             self.start[h] = if jump { at } else { self.end[h] };
             self.end[h] = at;
         }
@@ -797,7 +800,7 @@ impl<F: Float> PlateReverb<F> {
             h.damped = OnePoleState::ZERO;
         }
         self.chunks.reset();
-        self.phase = 0.0;
+        self.phase = RunningPhase::ZERO;
         let depth: f64 = self.depth.now().into();
         let swing = depth * excursion_frames(self.rate);
         for h in 0..2 {

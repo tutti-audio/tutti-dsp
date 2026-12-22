@@ -9,11 +9,12 @@ use tutti_dsp_delay_line::{DelayLine, InterpolationMode};
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    Db, Gain, Hz, Latency, Mix, ReadPosition, Real, SampleRate, SampleSpan, Samples, Seconds, Tail,
+    Db, Gain, Hz, Latency, Mix, ReadPosition, Real, RunningPhase, SampleRate, SampleSpan, Samples,
+    Seconds, Tail,
 };
 
 use crate::absorption::{MAX_STEP, check_decay, clamp_decay, clamp_or, decay_rate};
-use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
+use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks, sweep_phase};
 use crate::loop_bound::{Trip, loop_tail, moving_read, unproven};
 use crate::{
     Absorption, AbsorptionError, Fdn, Line, Matrix, MatrixError, MaxDecay, Network, Stage,
@@ -426,8 +427,8 @@ pub struct FdnReverb<F> {
     /// the modulation. A frame of the chunk reads between them.
     start: Box<[f64]>,
     end: Box<[f64]>,
-    /// The modulation's phase in turns, at the end of the last chunk begun.
-    phase: f64,
+    /// The modulation's phase at the end of the last chunk begun.
+    phase: RunningPhase,
     /// The unit vector of the reflection, `N` words.
     reflection: Box<[F]>,
     chunks: Chunks,
@@ -526,7 +527,7 @@ impl<F: Float> FdnReverb<F> {
             base: (0..n).map(|_| 1.0).collect(),
             start: (0..n).map(|_| 1.0).collect(),
             end: (0..n).map(|_| 1.0).collect(),
-            phase: 0.0,
+            phase: RunningPhase::ZERO,
             reflection: (0..n).map(|_| F::ZERO).collect(),
             chunks: Chunks::new(),
             outs: (0..n).map(|_| F::ZERO).collect(),
@@ -686,8 +687,9 @@ impl<F: Float> FdnReverb<F> {
                 self.base[i] = self.length_at(i, self.taken.scale) as f64;
             }
         } else {
-            self.drift();
+            self.drift(1);
         }
+        let phase = <f64 as Real>::from_phase(self.phase);
         for i in 0..n {
             let per_trip = rates.map(|r| r * self.base[i] / self.rate.get());
             let sections = Absorption::from_band_decades(per_trip, self.crossover, self.rate)
@@ -695,7 +697,7 @@ impl<F: Float> FdnReverb<F> {
             if let Some((gain, low, high)) = sections {
                 self.coefficients[i] = Coefficients { gain, low, high };
             }
-            let turns = self.phase + i as f64 / n as f64;
+            let turns = phase + i as f64 / n as f64;
             let at = (self.base[i] + depth_frames * <f64 as Real>::sin(TAU * turns)).max(1.0);
             self.start[i] = if jump { at } else { self.end[i] };
             self.end[i] = at;
@@ -703,14 +705,15 @@ impl<F: Float> FdnReverb<F> {
         self.set_reflection();
     }
 
-    /// Moves what a chunk changes by itself: the modulation's phase a chunk on and every line's length a
-    /// step nearer the size's.
-    fn drift(&mut self) {
-        self.phase += self.taken.rate * CHUNK as f64 / self.rate.get();
-        self.phase -= <f64 as Real>::floor(self.phase);
+    /// Moves what `chunks` chunks change by themselves: the modulation's phase on and every line's length
+    /// a step a chunk nearer the size's. In constant time, with the bits of as many calls for one chunk:
+    /// a length is a whole number of steps of half a frame, so its sums are exact.
+    fn drift(&mut self, chunks: usize) {
+        self.phase = sweep_phase(self.phase, Hz::new(self.taken.rate), self.rate, chunks);
+        let reach = SLEW * chunks as f64;
         for i in 0..self.base.len() {
             let target = self.length_at(i, self.taken.scale) as f64;
-            self.base[i] += (target - self.base[i]).clamp(-SLEW, SLEW);
+            self.base[i] += (target - self.base[i]).clamp(-reach, reach);
         }
     }
 
@@ -735,7 +738,7 @@ impl<F: Float> FdnReverb<F> {
         }
         self.stores.fill([FirstOrderState::default(); 2]);
         self.chunks.reset();
-        self.phase = 0.0;
+        self.phase = RunningPhase::ZERO;
         let depth: f64 = self.depth.now().into();
         let depth_frames = depth * MAX_MODULATION * self.rate.get() / 44_100.0;
         let n = self.lines.len();
@@ -751,12 +754,15 @@ impl<F: Float> FdnReverb<F> {
     /// count of chunks, the ramps and the lines' lengths are where `frames` frames of silent input
     /// through [`process`](Self::process) would leave them, bit for bit. The lines and the shelves
     /// are not touched: a caller that skips a silent stretch has just [reset](Self::reset) them
-    /// or has them silent. The work is a few operations for each chunk of 32 frames and a design
-    /// for the last two.
+    /// or has them silent. Constant time: the chunks are counted, and only the last two are designed.
+    ///
+    /// The modulation's phase is a fixed-point count of `2^-64` cycles, a whole step a chunk: it is
+    /// within `1e-5` cycles of the exact phase after `2^40` chunks, at a rate of up to 5 Hz and a
+    /// sample rate of 8 kHz or more.
     pub fn advance(&mut self, frames: Samples) {
         let starts = self.chunks.advance(frames.get());
-        // The first chunks only move what drifts by itself; the last two are begun as `process` begins
-        // them, for the coefficients and for the span the next chunk's first frames read across.
+        // The chunks before the last two only move what drifts by itself; those two are begun as `process`
+        // begins them, for the coefficients and for the span the next chunk's first frames read across.
         let drift = starts.saturating_sub(2);
         for ramp in &mut self.decay {
             ramp.advance(Samples::new(drift));
@@ -764,9 +770,7 @@ impl<F: Float> FdnReverb<F> {
         for ramp in [&mut self.diffusion, &mut self.depth, &mut self.gate] {
             ramp.advance(Samples::new(drift));
         }
-        for _ in 0..drift {
-            self.drift();
-        }
+        self.drift(drift);
         for _ in drift..starts {
             for ramp in &mut self.decay {
                 ramp.advance(Samples::new(1));
