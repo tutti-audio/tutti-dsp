@@ -671,8 +671,8 @@ fn a_freeverb_at_its_largest_room_comes_to_rest() {
     });
 }
 
-/// A frozen reverb that holds sound is never at rest, and one that holds none is: the freeze mutes
-/// the input, so sound sent after it is not held.
+/// A frozen reverb with sound in its combs is never at rest, and one with none is: the freeze mutes
+/// the input, so sound sent after it is never kept.
 #[test]
 fn a_frozen_freeverb_is_at_rest_only_while_it_holds_nothing() {
     flush_denormals::with_no_denormals(|| {
@@ -680,7 +680,7 @@ fn a_frozen_freeverb_is_at_rest_only_while_it_holds_nothing() {
         reverb.set_frozen(true);
         reverb.jump_to_target();
         run(&mut reverb, &[1.0f32; 64], 64);
-        assert!(reverb.is_at_rest(), "the muted input is not held");
+        assert!(reverb.is_at_rest(), "the muted input is never kept");
         let mut reverb = at_target::<f32>(RATE, &controls(0.5, 0.5));
         run(&mut reverb, &[1.0f32; 64], 64);
         reverb.set_frozen(true);
