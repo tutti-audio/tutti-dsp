@@ -1,7 +1,8 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_interpolation::Modulation;
 use tutti_units::{Db, Latency, Tail};
 
-use crate::common::{db_gain, driven};
+use crate::common::{MAX_THRESHOLD, db_gain, moved};
 use crate::error::{ControlsError, finite};
 
 /// The controls of a [`Brickwall`].
@@ -23,19 +24,16 @@ impl Default for BrickwallControls {
     }
 }
 
-/// The per-frame control signal a brickwall reads beside its audio, `None` where nothing drives it.
-/// A signal is as long as the frames a call renders; a frame past its end, or one that is not
-/// finite, is not driven and reads the set ceiling.
+/// The per-frame offset a [`Brickwall`] adds to its ceiling, in the audio's float. It is required:
+/// a ceiling that nothing drives takes a signal of zeros, which leaves the ceiling as it is, bit for
+/// bit. The signal is at least as long as the frames a call renders:
+/// [`process`](Brickwall::process) refuses a shorter one and renders nothing.
 #[derive(Clone, Copy, Debug)]
-pub struct BrickwallSignals<'a, F: Float> {
-    /// The ceiling in dB.
-    pub ceiling: Option<&'a [F]>,
-}
-
-impl<F: Float> Default for BrickwallSignals<'_, F> {
-    fn default() -> Self {
-        Self { ceiling: None }
-    }
+pub struct BrickwallSignals<'a, F> {
+    /// The offset of the ceiling, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
+    /// it), of every channel. A moved ceiling is clamped into [`MAX_THRESHOLD`] either way, and a
+    /// frame that is not finite, or whose result is not finite, is an offset of 0.
+    pub ceiling: Modulation<'a, F>,
 }
 
 /// A hard clip at a ceiling, on every channel of any width: the stage after a [`Limiter`](crate::Limiter)
@@ -51,6 +49,7 @@ impl<F: Float> Default for BrickwallSignals<'_, F> {
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_dynamics::{Brickwall, BrickwallControls, BrickwallSignals};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::Db;
 ///
 /// let mut wall = Brickwall::<f32>::new(ChannelCount::MONO);
@@ -58,13 +57,18 @@ impl<F: Float> Default for BrickwallSignals<'_, F> {
 /// let input = [0.25f32, 0.75, -2.0];
 /// let mut output = [0.0f32; 3];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// wall.process(BrickwallSignals::default(), &mut block).unwrap();
+/// // Nothing drives the ceiling.
+/// let zeros = [0.0f32; 3];
+/// let ceiling = Modulation { law: Offset::Linear, frames: &zeros };
+/// wall.process(BrickwallSignals { ceiling }, &mut block).unwrap();
 /// assert_eq!(output[0], 0.25);
 /// assert!((output[1] - 0.5).abs() < 1e-4 && (output[2] + 0.5).abs() < 1e-4);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Brickwall<F> {
     width: ChannelCount,
+    /// The ceiling in dB, which the offset is added to.
+    base: f64,
     ceiling: F,
 }
 
@@ -81,6 +85,7 @@ impl<F: Float> Brickwall<F> {
     pub const fn new(width: ChannelCount) -> Self {
         Self {
             width,
+            base: 0.0,
             ceiling: F::ONE,
         }
     }
@@ -113,6 +118,7 @@ impl<F: Float> Brickwall<F> {
 
     /// Takes the ceiling `db`, which is not NaN.
     fn adopt(&mut self, db: f64) {
+        self.base = db;
         let linear = Db::new(db).to_amplitude().get();
         // A ceiling past the float's range passes everything.
         self.ceiling = if linear > F::MAX.into() {
@@ -135,27 +141,43 @@ impl<F: Float> Brickwall<F> {
         Tail::None
     }
 
-    /// Runs the block's input into its output, each sample limited to the ceiling. Allocates nothing.
+    /// Runs the block's input into its output, each sample limited to the ceiling, which `signals`
+    /// offsets frame by frame. A call whose offsets are all zero reads no signal. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the brickwall's width. Nothing is processed
-    /// then.
+    /// [`BlockMismatch`] when the block's channels are not the brickwall's width or the signal is
+    /// shorter than the block. Nothing is processed then.
     pub fn process(
         &self,
         signals: BrickwallSignals<'_, F>,
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
+        let frames = block.frames();
+        signals.ceiling.check(frames)?;
+        let modulated = !signals.ceiling.is_zero(frames);
+        let limit = MAX_THRESHOLD.get();
         let (input, mut output) = block.split();
         for c in 0..self.width.count() {
             let xs = input.plane(c);
             let ys = output.plane_mut(c);
+            if !modulated {
+                for (y, &x) in ys.iter_mut().zip(xs) {
+                    *y = x.clamp(-self.ceiling, self.ceiling);
+                }
+                continue;
+            }
+            // A moved ceiling is a power, so the last offset's is kept.
+            let mut last = (0.0f64.to_bits(), self.ceiling);
             for (i, (y, &x)) in ys.iter_mut().zip(xs).enumerate() {
-                // Each frame's ceiling is found once per channel: a driven one is a power, so a
-                // frame is cheap only when nothing drives it.
-                let ceiling = driven(signals.ceiling, i).map_or(self.ceiling, amplitude);
-                *y = x.clamp(-ceiling, ceiling);
+                let bits = signals.ceiling.offset(i).to_bits();
+                if bits != last.0 {
+                    let ceiling = moved(&signals.ceiling, self.base, i, -limit, limit)
+                        .map_or(self.ceiling, |db| amplitude(F::from_design(db)));
+                    last = (bits, ceiling);
+                }
+                *y = x.clamp(-last.1, last.1);
             }
         }
         Ok(())

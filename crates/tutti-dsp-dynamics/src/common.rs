@@ -60,16 +60,6 @@ pub(crate) fn clamp_db(value: Db, min: Db, max: Db) -> Db {
 /// 10^(-400/20) is silence to every float.
 pub const MAX_RANGE: Db = Db::new(400.0);
 
-/// Frame `i` of a control `signal`, or `None` where nothing drives it: no signal, a frame past its
-/// end, or a value that is not finite.
-#[inline]
-pub(crate) fn driven<F: Float>(signal: Option<&[F]>, i: usize) -> Option<F> {
-    signal
-        .and_then(|s| s.get(i))
-        .copied()
-        .filter(|x| x.is_finite())
-}
-
 /// `base` moved by the offset of frame `i` of `signal` and clamped into `min..=max`, or `None` where
 /// the offset moves nothing: a frame that moves nothing reads the base as it is, so the frames of a
 /// signal of zeros have the bits of a call that reads no signal.

@@ -158,7 +158,16 @@ fn a_limiter_runs_in_both_modes_without_allocating() {
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-9.0);
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
+        let still = Modulation {
+            law: Offset::Linear,
+            frames: &zeros[..],
+        };
+        let moved = Modulation {
+            law: Offset::Linear,
+            frames: &driven[..],
+        };
         for limiter in &mut limiters {
             for round in 0..100 {
                 limiter
@@ -169,19 +178,19 @@ fn a_limiter_runs_in_both_modes_without_allocating() {
                     })
                     .unwrap();
                 let mut block = block(&input, &mut output);
-                limiter
-                    .process(LimiterSignals::default(), &mut block)
-                    .unwrap();
-                // A threshold and a ceiling driven per frame, a NaN among them.
-                limiter
-                    .process(
-                        LimiterSignals {
-                            threshold: Some(&driven),
-                            ceiling: Some(&driven[..FRAMES - 3]),
-                        },
-                        &mut block,
-                    )
-                    .unwrap();
+                let signals = LimiterSignals {
+                    threshold: still,
+                    ceiling: still,
+                    release: still,
+                };
+                limiter.process(signals, &mut block).unwrap();
+                // Every control driven per frame, a NaN among the frames.
+                let signals = LimiterSignals {
+                    threshold: moved,
+                    ceiling: moved,
+                    release: moved,
+                };
+                limiter.process(signals, &mut block).unwrap();
                 let _ = (limiter.width(), limiter.latency(), limiter.tail(TAIL_FLOOR));
             }
             limiter.reset();
@@ -195,6 +204,7 @@ fn a_brickwall_runs_without_allocating() {
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-6.0);
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
         for round in 0..100 {
             wall.retarget(&BrickwallControls {
@@ -202,15 +212,14 @@ fn a_brickwall_runs_without_allocating() {
             })
             .unwrap();
             let mut block = block(&input, &mut output);
-            wall.process(BrickwallSignals::default(), &mut block)
-                .unwrap();
-            wall.process(
-                BrickwallSignals {
-                    ceiling: Some(&driven),
-                },
-                &mut block,
-            )
-            .unwrap();
+            for offsets in [&zeros, &driven] {
+                let ceiling = Modulation {
+                    law: Offset::Linear,
+                    frames: &offsets[..],
+                };
+                wall.process(BrickwallSignals { ceiling }, &mut block)
+                    .unwrap();
+            }
             let _ = (wall.width(), wall.latency(), wall.tail(TAIL_FLOOR));
         }
     });

@@ -88,13 +88,18 @@ fn processors(c: &mut Criterion) {
         });
     });
 
+    let limiting = LimiterSignals {
+        threshold: still,
+        ceiling: still,
+        release: still,
+    };
     let lookahead = Lookahead::new(Seconds::new(0.002)).unwrap();
     let mut sample = Limiter::<f32>::new(ChannelCount::STEREO, RATE, lookahead);
     sample.retarget(&LimiterControls::DEFAULT).unwrap();
     group.bench_function("limiter_sample_peak", |b| {
         b.iter(|| {
             run(
-                |block| sample.process(LimiterSignals::default(), block).unwrap(),
+                |block| sample.process(limiting, block).unwrap(),
                 &input,
                 &mut output,
             );
@@ -105,7 +110,7 @@ fn processors(c: &mut Criterion) {
     group.bench_function("limiter_true_peak", |b| {
         b.iter(|| {
             run(
-                |block| exact.process(LimiterSignals::default(), block).unwrap(),
+                |block| exact.process(limiting, block).unwrap(),
                 &input,
                 &mut output,
             );

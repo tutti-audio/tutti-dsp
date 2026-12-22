@@ -4,7 +4,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
-use crate::testing::{CUTS, amp, render, true_peak};
+use crate::testing::{CUTS, amp, db, linear, octaves, render, true_peak};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -17,6 +17,58 @@ fn the_default_lookahead_is_five_milliseconds() {
         Lookahead::new(Seconds::new(0.005)),
         Some(Lookahead::DEFAULT)
     );
+}
+
+/// Runs a block with nothing driving a control.
+fn still<F: Float>(
+    limiter: &mut Limiter<F>,
+    block: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    let zeros = linear(&zeros);
+    let signals = LimiterSignals {
+        threshold: zeros,
+        ceiling: zeros,
+        release: zeros,
+    };
+    limiter.process(signals, block)
+}
+
+/// The offsets of a whole stream, a frame each: the threshold and the ceiling added, the release in
+/// octaves.
+struct Drive<F> {
+    threshold: Vec<F>,
+    ceiling: Vec<F>,
+    release: Vec<F>,
+}
+
+impl<F: Float> Drive<F> {
+    fn zeros(frames: usize) -> Self {
+        let zeros = vec![F::ZERO; frames];
+        Self {
+            threshold: zeros.clone(),
+            ceiling: zeros.clone(),
+            release: zeros,
+        }
+    }
+
+    fn all(&mut self) -> [&mut Vec<F>; 3] {
+        [&mut self.threshold, &mut self.ceiling, &mut self.release]
+    }
+
+    fn signals(&self, range: core::ops::Range<usize>) -> LimiterSignals<'_, F> {
+        LimiterSignals {
+            threshold: linear(&self.threshold[range.clone()]),
+            ceiling: linear(&self.ceiling[range.clone()]),
+            release: octaves(&self.release[range]),
+        }
+    }
+
+    fn render(&self, limiter: &mut Limiter<F>, input: &[F], cut: usize) -> Vec<F> {
+        render(ChannelCount::MONO, input, cut, |range, block| {
+            limiter.process(self.signals(range), block).unwrap();
+        })
+    }
 }
 
 fn lookahead(seconds: f64) -> Lookahead {
@@ -39,7 +91,7 @@ fn limiter<F: Float>(channels: ChannelCount, controls: &LimiterControls) -> Limi
 
 fn run<F: Float>(l: &mut Limiter<F>, channels: ChannelCount, input: &[F]) -> Vec<F> {
     render(channels, input, usize::MAX, |_, block| {
-        l.process(LimiterSignals::default(), block).unwrap();
+        still(l, block).unwrap();
     })
 }
 
@@ -166,7 +218,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         for cut in CUTS {
             let mut l = make();
             let got = render(ChannelCount::STEREO, &stereo, cut, |_, block| {
-                l.process(LimiterSignals::default(), block).unwrap();
+                still(&mut l, block).unwrap();
             });
             assert_eq!(got, whole, "true peak {true_peak}, cut {cut}");
         }
@@ -335,26 +387,6 @@ fn a_gain_ducked_by_an_infinity_recovers_in_a_few_release_constants() {
     }
 }
 
-/// A ceiling driven per frame is the ceiling of that frame, and a threshold driven per frame moves
-/// the drive: with the threshold signal at -6 and ceiling signal at -1, the curve is the set one.
-#[test]
-fn a_driven_ceiling_is_read_per_frame() {
-    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(-6.0, 0.0, 0.01));
-    let input = vec![0.5; 400];
-    let ceiling = vec![-1.0; 400];
-    let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        let signals = LimiterSignals {
-            threshold: None,
-            ceiling: Some(&ceiling),
-        };
-        l.process(signals, block).unwrap();
-    });
-    // A peak of -6.02 dB sits at the -6 dB threshold: the gain is the drive, ceiling - threshold = 5 dB.
-    let top = out.iter().fold(0.0f64, |p, &y| p.max(y.abs()));
-    assert!(top <= amp(-1.0) * (1.0 + 1e-12), "{top}");
-    assert!(top > amp(-1.0) * 0.99);
-}
-
 /// The signal has no tail past the latency: once it is compensated, the output ends with the input, for
 /// an impulse, a noise burst and a step, and the last input frame is still there.
 #[test]
@@ -381,7 +413,7 @@ fn what_cannot_run_is_refused() {
     let mut output = [7.0f32; 16];
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
     assert!(matches!(
-        l.process(LimiterSignals::default(), &mut block),
+        still(&mut l, &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     assert!(output.iter().all(|&y| y == 7.0));
@@ -541,4 +573,175 @@ fn a_longer_release_or_lookahead_gives_a_longer_tail() {
     assert!(tail(0.002, 0.02) > base);
     assert!(tail(0.004, 0.01) > base);
     assert_eq!(tail(0.004, 0.01) - base, 96);
+}
+
+/// A threshold and a ceiling offset are of the frame that enters the detector: a constant quiet
+/// signal is moved by the drive of that frame, `ceiling + offset - (threshold + offset)`, which plays
+/// a latency later.
+#[test]
+fn a_level_offset_moves_the_drive_at_its_frame() {
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(-6.0, -1.0, 0.001));
+    let latency = l.latency().get().get();
+    let mut drive = Drive::zeros(1_000);
+    drive.ceiling[..300].fill(-4.0);
+    drive.ceiling[600..].fill(2.0);
+    drive.threshold[600..].fill(-3.0);
+    let out = drive.render(&mut l, &[0.01; 1_000], usize::MAX);
+    // The gain falls at once at frame 0, is -4 dB under the drive of 5 dB until frame 300, rises
+    // with the release, and is 2 + 3 dB over the drive from well after frame 600.
+    assert!((db(out[latency + 10] / 0.01) - 1.0).abs() < 1e-9);
+    assert!((db(out[latency + 599] / 0.01) - 5.0).abs() < 0.05);
+    assert!((db(out[999] / 0.01) - 10.0).abs() < 0.05);
+    // With no offset the drive is 5 dB from the first frame.
+    l.reset();
+    let base = Drive::zeros(1_000).render(&mut l, &[0.01; 1_000], usize::MAX);
+    assert!((db(base[latency + 10] / 0.01) - 5.0).abs() < 1e-9);
+    assert_ne!(out[latency + 310], base[latency + 310]);
+}
+
+/// The ceiling holds while it moves: with a ceiling offset that steps down, no output sample is over
+/// the ceiling of the frame that entered the detector a latency before it.
+#[test]
+fn no_sample_is_over_a_moving_ceiling() {
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(-6.0, -1.0, 0.05));
+    let latency = l.latency().get().get();
+    let input = vec![4.0; 2_000];
+    let mut drive = Drive::zeros(2_000);
+    for (i, offset) in drive.ceiling.iter_mut().enumerate() {
+        *offset = -((i / 100) as f64);
+    }
+    let out = drive.render(&mut l, &input, usize::MAX);
+    for i in latency..2_000 {
+        let ceiling = amp(-1.0 + drive.ceiling[i - latency]);
+        assert!(out[i] <= ceiling * (1.0 + 1e-12), "frame {i}: {}", out[i]);
+    }
+}
+
+/// A release offset in octaves changes the step of the recovery at its frame: after a peak the gain
+/// follows `g += (1 - g) (1 - exp(-1 / (tau 2^offset fs)))`.
+#[test]
+fn a_release_offset_changes_the_recovery_at_its_frame() {
+    let release = 0.01;
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(0.0, 0.0, release));
+    let latency = l.latency().get().get();
+    let mut input = vec![0.1; 2_000];
+    input[0] = 4.0;
+    let mut drive = Drive::zeros(2_000);
+    for (i, offset) in drive.release.iter_mut().enumerate() {
+        *offset = [0.0, 1.0, -2.0][i / 200 % 3];
+    }
+    let out = drive.render(&mut l, &input, usize::MAX);
+    let mut gain = 0.25f64;
+    for i in 1..2_000 - latency {
+        let tau = release * 2f64.powf(drive.release[i]);
+        gain += (1.0 - gain) * (1.0 - (-1.0 / (tau * 48_000.0)).exp());
+        // The window that ends on a frame's exit has its least, the oldest, gain: the frame's own.
+        let played = out[i + latency] / 0.1;
+        assert!((played - gain).abs() < 1e-9, "frame {i}: {played} {gain}");
+    }
+    assert!(gain > 0.9);
+}
+
+/// A sum is clamped into its domain: the levels into 300 dB either way, the release to 1 ms or more.
+#[test]
+fn the_sums_are_clamped_into_their_domains() {
+    let mut drive = Drive::zeros(600);
+    drive.ceiling.fill(-1e9);
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(0.0, 0.0, 0.01));
+    let latency = l.latency().get().get();
+    let out = drive.render(&mut l, &[0.5; 600], usize::MAX);
+    assert!((db(out[latency + 1] / 0.5) + 300.0).abs() < 1e-9);
+
+    // A release offset far under 0 is the shortest release, 1 ms: the same bits as that release.
+    let mut input = vec![0.1; 600];
+    input[0] = 4.0;
+    let mut fast = Drive::zeros(600);
+    fast.release.fill(-40.0);
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(0.0, 0.0, 0.1));
+    let moved = fast.render(&mut l, &input, usize::MAX);
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(0.0, 0.0, 0.001));
+    assert_eq!(moved, run(&mut l, ChannelCount::MONO, &input));
+}
+
+/// The offsets of each control, over loud material: the same bits however the stream is cut, in
+/// both detection modes, and offsets that are not finite give the bits of a call that reads none.
+#[test]
+fn varying_offsets_render_the_same_at_any_cut() {
+    let input: Vec<f32> = loud(2_000).into_iter().map(|x| x as f32).collect();
+    let mut drive = Drive::<f32>::zeros(2_000);
+    for i in 0..2_000 {
+        drive.threshold[i] = ((i / 3) % 11) as f32 - 5.0;
+        drive.ceiling[i] = -(((i / 17) % 5) as f32);
+        drive.release[i] = ((i / 29) % 3) as f32 - 1.0;
+    }
+    let mut wild = Drive::<f32>::zeros(2_000);
+    for signal in wild.all() {
+        for (i, x) in signal.iter_mut().enumerate() {
+            *x = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][i % 3];
+        }
+    }
+    let rate = RATE;
+    let detectors: [fn(SampleRate) -> Limiter<f32>; 2] = [
+        |rate| Limiter::new(ChannelCount::MONO, rate, lookahead(0.002)),
+        |rate| Limiter::true_peak(ChannelCount::MONO, rate, lookahead(0.002)).unwrap(),
+    ];
+    for new in detectors {
+        let run = |drive: &Drive<f32>, cut: usize| {
+            let mut l = new(rate);
+            l.retarget(&controls(-6.3, -1.7, 0.013)).unwrap();
+            drive.render(&mut l, &input, cut)
+        };
+        let whole = run(&drive, usize::MAX);
+        for cut in [1, 17, 64, 512] {
+            assert_eq!(run(&drive, cut), whole, "cut {cut}");
+        }
+        assert_eq!(run(&wild, 64), run(&Drive::zeros(2_000), 64));
+    }
+}
+
+/// A signal shorter than the block is refused, whichever it is, and nothing runs.
+#[test]
+fn a_short_signal_is_refused_and_nothing_runs() {
+    let input = [1.0f64; 32];
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(-6.0, 0.0, 0.01));
+    for short in 0..3 {
+        let mut drive = Drive::zeros(32);
+        drive.all()[short].pop();
+        let mut output = [7.0f64; 32];
+        let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+        let signals = LimiterSignals {
+            threshold: linear(&drive.threshold),
+            ceiling: linear(&drive.ceiling),
+            release: octaves(&drive.release),
+        };
+        assert_eq!(
+            l.process(signals, &mut block),
+            Err(BlockMismatch::Frames {
+                expected: Samples::new(32),
+                found: Samples::new(31),
+            }),
+            "signal {short}"
+        );
+        assert_eq!(output, [7.0; 32]);
+    }
+}
+
+/// While an offset of the last call moved a control the tail is not known, whichever the control; a
+/// call of zeros or a reset gives the figure of the controls again.
+#[test]
+fn the_tail_is_unknown_after_a_call_that_was_driven() {
+    let mut l = limiter::<f64>(ChannelCount::MONO, &controls(-6.0, -1.0, 0.01));
+    let figure = l.tail(TAIL_FLOOR);
+    assert!(matches!(figure, Tail::Finite(_)));
+    for which in 0..3 {
+        let mut drive = Drive::zeros(16);
+        drive.all()[which][3] = 1.0;
+        drive.render(&mut l, &[0.0; 16], usize::MAX);
+        assert_eq!(l.tail(TAIL_FLOOR), Tail::Unknown, "signal {which}");
+        Drive::zeros(16).render(&mut l, &[0.0; 16], usize::MAX);
+        assert_eq!(l.tail(TAIL_FLOOR), figure);
+        drive.render(&mut l, &[0.0; 16], usize::MAX);
+        l.reset();
+        assert_eq!(l.tail(TAIL_FLOOR), figure);
+    }
 }
