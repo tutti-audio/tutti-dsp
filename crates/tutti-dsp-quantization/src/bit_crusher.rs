@@ -139,10 +139,25 @@ impl<F: Float> BitCrusher<F> {
         self.controls = *controls;
     }
 
-    /// Clears the captured values; the next frame captures.
+    /// Clears the captured values: the output is silent up to the next capture. The signal state
+    /// alone is cleared: the position in the hold keeps its value, so that `reset` and then
+    /// [`advance`](Self::advance) leave the captures on the frames a run of silence puts them.
     pub fn reset(&mut self) {
         self.captured.fill(F::ZERO);
-        self.since = 0;
+    }
+
+    /// Moves the position in the hold on as `frames` frames of processing at the current controls
+    /// would, in constant time, without touching the captured values. Call it for the frames a node
+    /// skips on a crusher it has [reset](Self::reset).
+    pub fn advance(&mut self, frames: Samples) {
+        let Some(last) = frames.get().checked_sub(1) else {
+            return;
+        };
+        let hold = hold_frames(self.controls.hold).get();
+        let since = if self.since >= hold { 0 } else { self.since };
+        // In `u64`: the sum of two values under a hold of up to `u32::MAX` passes a 32-bit `usize`.
+        let at = (since as u64 + (last % hold) as u64) % hold as u64;
+        self.since = at as usize + 1;
     }
 
     /// Returns the processing latency, which is zero: the first frame of a hold is the captured

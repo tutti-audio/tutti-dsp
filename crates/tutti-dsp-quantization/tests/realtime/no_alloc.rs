@@ -1,4 +1,4 @@
-//! `process`, `tick`, `reset` and `retarget` of every type, and the free functions, allocate
+//! `process`, `tick`, `reset`, `restart`, `advance` and `retarget` of every type, and the free functions, allocate
 //! nothing.
 
 use assert_no_alloc::assert_no_alloc;
@@ -7,7 +7,7 @@ use tutti_dsp_quantization::{
     BitCrusher, BitCrusherControls, DitherNoise, DitherShape, NoiseShaping, Quantizer, hold_frames,
     quantization_step, quantize,
 };
-use tutti_units::{Amplitude, BitDepth, HoldFactor, SampleRate};
+use tutti_units::{Amplitude, BitDepth, HoldFactor, SampleRate, Samples};
 
 #[test]
 fn the_free_functions_allocate_nothing() {
@@ -40,7 +40,7 @@ fn the_dither_allocates_nothing() {
             );
             block[0] += noise.tick(DitherShape::Triangular);
         }
-        noise.reset();
+        noise.restart();
     });
     assert!(block.iter().any(|&y| y != 0.0));
 }
@@ -71,6 +71,7 @@ fn a_quantizer_allocates_nothing_with_or_without_shaping() {
             }
         }
         shaped.reset();
+        shaped.restart();
         assert_eq!(shaped.width(), ChannelCount::STEREO);
         assert_eq!(shaping.order(), shaping.taps().len());
         assert!(shaping.feedback_gain().get() > 0.0);
@@ -99,6 +100,7 @@ fn a_bit_crusher_allocates_nothing() {
             let _ = (crusher.tail(), crusher.latency(), crusher.width());
         }
         crusher.reset();
+        crusher.advance(Samples::new(1_000));
     });
     assert!(output.iter().any(|&y| y != 0.0));
 }

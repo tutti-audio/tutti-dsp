@@ -76,7 +76,7 @@ impl DitherShape {
 /// let mut dither = DitherNoise::<f32>::new(1);
 /// let draw = dither.tick(DitherShape::Triangular);
 /// assert!(draw.abs() < 1.0, "in steps");
-/// dither.reset();
+/// dither.restart();
 /// assert_eq!(dither.tick(DitherShape::Triangular), draw, "the same seed, the same stream");
 /// ```
 ///
@@ -87,7 +87,7 @@ impl DitherShape {
 pub struct DitherNoise<F: Real> {
     white: Noise<F>,
     /// The last RPDF draw of a [`HighPassTriangular`](DitherShape::HighPassTriangular) tick, in
-    /// `[-1/2, 1/2)`: `None` until the first such tick draws it, and after a reset.
+    /// `[-1/2, 1/2)`: `None` until the first such tick draws it, and after a restart.
     previous: Option<F>,
 }
 
@@ -102,7 +102,7 @@ impl<F: Real> DitherNoise<F> {
     }
 
     /// Returns to the start of the stream.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.white.restart();
         self.previous = None;
     }

@@ -126,12 +126,19 @@ impl<F: Float> Quantizer<F> {
         self.width
     }
 
-    /// Returns to the start of the noise stream, with the error history empty.
+    /// Empties the error history. The signal state alone is cleared: the noise stream keeps its
+    /// position, as running silence would leave it ([`restart`](Self::restart) goes back to its
+    /// start).
     pub fn reset(&mut self) {
-        self.noise.reset();
         if let Some(feedback) = &mut self.feedback {
             feedback.reset();
         }
+    }
+
+    /// Returns the noise stream to its start, with no draw carried over. The error history is kept:
+    /// [`reset`](Self::reset) empties it.
+    pub fn restart(&mut self) {
+        self.noise.restart();
     }
 
     /// Quantizes `input` into `output`, a view of the target format `I`, and returns the number of

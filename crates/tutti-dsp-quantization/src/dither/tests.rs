@@ -68,10 +68,10 @@ fn the_peak_is_the_edge_of_the_density() {
     }
 }
 
-/// The stream continues across calls and `reset` restarts it: any cut of a block gives the same
-/// bits, and a reset source repeats the first draws.
+/// The stream continues across calls and `restart` goes back to its start: any cut of a block gives the same
+/// bits, and a restarted source repeats the first draws.
 #[test]
-fn the_stream_continues_across_calls_and_reset_restarts_it() {
+fn the_stream_continues_across_calls_and_restart_goes_back() {
     let step = Amplitude::new(1.0).unwrap();
     let mut whole = [0.0f32; 40];
     DitherNoise::new(SEED).process(DitherShape::Triangular, step, &mut whole);
@@ -81,7 +81,7 @@ fn the_stream_continues_across_calls_and_reset_restarts_it() {
     n.process(DitherShape::Triangular, step, a);
     n.process(DitherShape::Triangular, step, b);
     assert_eq!(whole, split);
-    n.reset();
+    n.restart();
     let mut again = [0.0f32; 40];
     n.process(DitherShape::Triangular, step, &mut again);
     assert_eq!(whole, again);
@@ -173,7 +173,7 @@ fn tpdf_error_has_zero_mean_and_variance_a_quarter_step_squared_for_every_signal
 }
 
 /// The high-pass draw is the difference of two successive RPDF draws: the first takes the first two
-/// words, the next the third and the difference with the second. Exact in `f64`. A reset starts the
+/// words, the next the third and the difference with the second. Exact in `f64`. A restart starts the
 /// stream over, with no draw carried across it.
 #[test]
 fn a_high_pass_draw_is_the_difference_of_two_successive_rpdf_draws() {
@@ -188,7 +188,7 @@ fn a_high_pass_draw_is_the_difference_of_two_successive_rpdf_draws() {
         second,
         (seeded_fraction(2) - 0.5) - (seeded_fraction(1) - 0.5)
     );
-    n.reset();
+    n.restart();
     assert_eq!(n.tick(DitherShape::HighPassTriangular), first);
 }
 

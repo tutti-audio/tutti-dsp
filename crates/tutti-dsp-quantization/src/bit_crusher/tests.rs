@@ -205,13 +205,26 @@ fn a_non_finite_input_does_not_latch() {
     }
 }
 
-/// After `reset` the next frame captures: the captured value of before is gone.
+/// `reset` clears the captured values and keeps the position in the hold: a crusher that ran sound,
+/// was reset and skipped is one that ran as many frames of silence, bit for bit.
 #[test]
-fn reset_captures_at_once() {
-    let mut c = crusher(ChannelCount::MONO, 32.0, 100.0);
-    run(&mut c, &mono(vec![0.5; 10]), 10);
-    c.reset();
-    assert_eq!(run(&mut c, &mono(vec![0.25; 3]), 3)[0], vec![0.25; 3]);
+fn reset_keeps_the_frames_the_captures_fall_on() {
+    let x: Vec<f64> = (0..200).map(|n| 0.01 * f64::from(n % 90 + 1)).collect();
+    let make = || crusher(ChannelCount::STEREO, 8.0, 5.0);
+    let both = |x: &[f64]| vec![x.to_vec(), x.to_vec()];
+    for (sound, skipped) in [(17, 0), (17, 1), (61, 4), (61, 5), (17, 43)] {
+        let mut ran = make();
+        run(&mut ran, &both(&vec![0.0; sound + skipped]), 64);
+        let mut reset = make();
+        run(&mut reset, &both(&x[..sound]), 64);
+        reset.reset();
+        reset.advance(Samples::new(skipped));
+        assert_eq!(
+            run(&mut reset, &both(&x), 64),
+            run(&mut ran, &both(&x), 64),
+            "{sound} {skipped}"
+        );
+    }
 }
 
 /// After the input stops (a run of zeros), the captured value rings for at most `tail` frames: the

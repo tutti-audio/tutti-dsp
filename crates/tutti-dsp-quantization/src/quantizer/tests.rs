@@ -378,9 +378,10 @@ fn the_shaped_output_does_not_depend_on_the_write_sizes() {
     }
 }
 
-/// A seed picks the noise, and `reset` restarts both the noise and the error history.
+/// A seed picks the noise, and `restart` with `reset` repeats the first run: the stream from its
+/// start and the error history empty.
 #[test]
-fn a_seed_picks_the_noise_and_reset_restarts_it() {
+fn a_seed_picks_the_noise_and_restart_repeats_it() {
     let shaping = NoiseShaping::from_taps(&[-1.0, 0.5]).unwrap();
     let x = tone(2000, 48_000.0);
     let make = |seed| {
@@ -390,8 +391,25 @@ fn a_seed_picks_the_noise_and_reset_restarts_it() {
     let mut quantizer = make(1);
     let first = run(&mut quantizer, &x, 2000);
     assert_ne!(first, run(&mut make(2), &x, 2000));
+    quantizer.restart();
     quantizer.reset();
     assert_eq!(first, run(&mut quantizer, &x, 2000));
+}
+
+/// `reset` empties the error history and keeps the noise stream's position: with no shaping a reset
+/// quantizer is one that ran as many frames of silence, and not one at the start of its stream.
+#[test]
+fn reset_keeps_the_position_of_the_noise() {
+    let x = tone(2000, 48_000.0);
+    let make = || Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), 1);
+    let mut silent = make();
+    run(&mut silent, &vec![0.0; 61], 61);
+    let mut reset = make();
+    run(&mut reset, &x[..61], 61);
+    reset.reset();
+    let after = run(&mut reset, &x, 2000);
+    assert_eq!(after, run(&mut silent, &x, 2000));
+    assert_ne!(after, run(&mut make(), &x, 2000));
 }
 
 /// An overload (a value past full scale) puts the error at its bound, two steps, and no more: the
