@@ -26,8 +26,9 @@
 //!   filter on each channel.
 //!
 //! **Controls and ramps.** Controls change smoothly: a new value is reached over about 20 ms, in
-//! steps every 32 frames. Because the steps are counted from the last reset, not from the start of
-//! each call, the output is the same however the input is split into blocks. A value that can never be
+//! steps every 32 frames. Because the steps are counted from the build, over the frames processed and
+//! advanced, and not from the start of each call, the output is the same however the input is
+//! split into blocks; `reset` clears the signal and keeps the count. A value that can never be
 //! valid (NaN, a decay of zero) returns an error and changes nothing; a value outside the allowed
 //! range is moved to the nearest allowed value. `retarget` sets the target of a control, and
 //! `jump_to_target` skips the ramp so that the reverb starts at its settings. `retarget_clamped`

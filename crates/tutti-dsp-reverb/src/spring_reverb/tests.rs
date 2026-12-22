@@ -753,3 +753,30 @@ fn advance_of_any_count_returns() {
     s.advance(Samples::new(usize::MAX / 2));
     s.advance(Samples::new(usize::MAX / 2));
 }
+
+/// `reset` clears the signal alone: a reverb that ran sound, was reset and skipped is one that ran
+/// as many frames of silence, bit for bit, wherever in a chunk the reset falls and with its
+/// controls moving.
+#[test]
+fn reset_keeps_the_frames_the_chunks_fall_on() {
+    let x: Vec<f64> = noise(6_000, 6).to_vec();
+    for (sound, skipped) in [(17, 0), (61, 5), (17, 43), (61, 3_001)] {
+        let moving = || {
+            let mut r = build::<f64>(&layout(20, 0.01, 2), RATE, &controls(2.0, 4_000.0, 1.0));
+            r.retarget(&controls(0.4, 1_000.0, 0.2))
+                .unwrap_or_else(|_| panic!("the controls"));
+            r
+        };
+        let mut ran = moving();
+        run(&mut ran, &vec![0.0; 2 * (sound + skipped)], 480);
+        let mut reset = moving();
+        run(&mut reset, &x[..2 * sound], 480);
+        reset.reset();
+        reset.advance(Samples::new(skipped));
+        assert_eq!(
+            run(&mut reset, &x, 480),
+            run(&mut ran, &x, 480),
+            "{sound} {skipped}"
+        );
+    }
+}

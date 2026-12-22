@@ -269,7 +269,9 @@ impl<F: Float> Freeverb<F> {
         self.set_combs();
     }
 
-    /// Silences the lines, and counts the chunks from here. The controls keep their targets. No
+    /// Silences the lines. The signal state alone is cleared: the controls keep their ramps and
+    /// the count of chunks keeps its position, so that `reset` and then
+    /// [`advance`](Self::advance) leave the chunks on the frames a run of silence puts them. No
     /// allocation.
     pub fn reset(&mut self) {
         for comb in self.combs.iter_mut().flatten() {
@@ -278,7 +280,6 @@ impl<F: Float> Freeverb<F> {
         for all_pass in self.all_passes.iter_mut().flatten() {
             all_pass.reset();
         }
-        self.chunks.reset();
     }
 
     /// Moves the reverb on by `frames` frames without running them: the count of chunks and the ramps

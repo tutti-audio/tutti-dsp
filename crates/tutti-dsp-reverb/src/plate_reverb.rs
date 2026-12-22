@@ -785,8 +785,9 @@ impl<F: Float> PlateReverb<F> {
         }
     }
 
-    /// Silences the lines and the filters, and counts the chunks from here: the modulation starts again
-    /// at its phase 0. The controls keep their targets.
+    /// Silences the lines and the filters. The signal state alone is cleared: the controls keep
+    /// their ramps, and the count of chunks and the modulation's phase keep their values, so that
+    /// `reset` and then [`advance`](Self::advance) leave them where a run of silence puts them.
     pub fn reset(&mut self) {
         self.bandwidth = OnePoleState::ZERO;
         for filter in &mut self.input {
@@ -798,16 +799,6 @@ impl<F: Float> PlateReverb<F> {
             h.delay1.reset();
             h.delay2.reset();
             h.damped = OnePoleState::ZERO;
-        }
-        self.chunks.reset();
-        self.phase = RunningPhase::ZERO;
-        let depth: f64 = self.depth.now().into();
-        let swing = depth * excursion_frames(self.rate);
-        for h in 0..2 {
-            let nominal = self.halves[h].lengths[0].get() as f64;
-            let at = (nominal + swing * <f64 as Real>::sin(TAU * 0.25 * h as f64)).max(1.0);
-            self.start[h] = at;
-            self.end[h] = at;
         }
     }
 

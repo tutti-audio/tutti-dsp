@@ -49,11 +49,6 @@ impl Chunks {
         Self { into: 0 }
     }
 
-    /// Counts the chunks from here.
-    pub(crate) fn reset(&mut self) {
-        self.into = 0;
-    }
-
     /// Moves the count on by `frames` frames as running them would and returns how many chunk
     /// starts they cross: the number of times [`each`](Self::each) would call with `starts` true.
     pub(crate) fn advance(&mut self, frames: usize) -> usize {

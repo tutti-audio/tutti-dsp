@@ -730,24 +730,15 @@ impl<F: Float> FdnReverb<F> {
         }
     }
 
-    /// Silences the lines and the shelves, and counts the chunks from here: the modulation starts again at
-    /// its phase 0. The controls keep their targets.
+    /// Silences the lines and the shelves. The signal state alone is cleared: the controls keep
+    /// their ramps, and the count of chunks, the modulation's phase and the lines' lengths keep
+    /// their values, so that `reset` and then [`advance`](Self::advance) leave them where a run of
+    /// silence puts them.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
         }
         self.stores.fill([FirstOrderState::default(); 2]);
-        self.chunks.reset();
-        self.phase = RunningPhase::ZERO;
-        let depth: f64 = self.depth.now().into();
-        let depth_frames = depth * MAX_MODULATION * self.rate.get() / 44_100.0;
-        let n = self.lines.len();
-        for i in 0..n {
-            let turns = i as f64 / n as f64;
-            let at = (self.base[i] + depth_frames * <f64 as Real>::sin(TAU * turns)).max(1.0);
-            self.start[i] = at;
-            self.end[i] = at;
-        }
     }
 
     /// Moves the reverb on by `frames` frames without running them: the modulation's phase, the
@@ -1143,7 +1134,7 @@ impl<F: Float> FdnReverb<F> {
     /// [`process`](Self::process) with `feedback` run on the feedback of every frame: after the lines'
     /// outputs have gone through their absorption and the matrix, `f = A G(d)`, and before the input is added
     /// and the lines are written. `feedback(into, f)` is given `into`, the frame's place in its chunk of
-    /// 32 frames counted from the last [`reset`](Self::reset), and `f`, one word a
+    /// 32 frames counted from the build over the frames processed and [advanced](Self::advance), and `f`, one word a
     /// line, to read and to change. A closure that works a chunk at a time collects `f` and acts
     /// at `into == 31`, and the delay of that is the [loop delay](Self::set_loop_delay).
     /// Nothing the closure does may allocate or wait.

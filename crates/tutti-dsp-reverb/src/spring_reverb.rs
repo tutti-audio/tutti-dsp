@@ -465,8 +465,9 @@ impl<F: Float> SpringReverb<F> {
         })
     }
 
-    /// Silences the lines, the cascades and the tone, and counts the chunks from here. The controls
-    /// keep their targets.
+    /// Silences the lines, the cascades and the tone. The signal state alone is cleared: the
+    /// controls keep their ramps and the count of chunks keeps its position, so that `reset` and
+    /// then [`advance`](Self::advance) leave the chunks on the frames a run of silence puts them.
     pub fn reset(&mut self) {
         for s in &mut self.springs {
             s.line.reset();
@@ -475,7 +476,6 @@ impl<F: Float> SpringReverb<F> {
             }
             s.tone = OnePoleState::ZERO;
         }
-        self.chunks.reset();
     }
 
     /// The processing latency: none, the echoes are the effect.
