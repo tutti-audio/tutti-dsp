@@ -1484,3 +1484,103 @@ fn the_tail_is_unknown_after_a_call_that_was_driven() {
         assert_eq!(c.tail(TAIL_FLOOR), figure);
     }
 }
+
+// Skipping.
+
+/// `frames` frames of a silent key on a constant input, in blocks of `cut`.
+fn silence_cut<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>, frames: usize, cut: usize) {
+    let key = vec![F::ZERO; frames];
+    let input = vec![F::ONE; frames];
+    render(ChannelCount::MONO, &input, cut, |range, block| {
+        still(d, Planes::mono(&key[range]), block).unwrap();
+    });
+}
+
+/// Holds `skip`, which has advanced over `frames`, to `ran`, which ran them in blocks of `cut`:
+/// the ramp, the tail, the meter and the bits of the sound that follows.
+fn assert_advanced<F: Float, C: GainCurve>(
+    mut ran: Dynamics<F, C>,
+    mut skip: Dynamics<F, C>,
+    frames: usize,
+    cut: usize,
+) {
+    silence_cut(&mut ran, frames, cut);
+    skip.advance(Samples::new(frames));
+    let at = (frames, cut);
+    assert_eq!(skip.is_makeup_ramping(), ran.is_makeup_ramping(), "{at:?}");
+    assert_eq!(skip.tail(TAIL_FLOOR), ran.tail(TAIL_FLOOR), "{at:?}");
+    assert_eq!(skip.take_deepest(), ran.take_deepest(), "{at:?}");
+    assert!(sound_back(&mut skip) == sound_back(&mut ran), "{at:?}");
+}
+
+/// The frames skipped: none, a few, the ramp's length and either side of it, and far past it.
+const SKIPS: [usize; 8] = [0, 1, 7, 64, 239, 240, 241, 5_003];
+
+/// A compressor that has been reset and is given a new makeup, then advanced, gives the bits of
+/// one that ran the silence, however the silence was cut and wherever in the ramp it ends, with
+/// and without a key filter.
+#[test]
+fn advance_replays_the_makeup_ramp_of_a_reset_compressor() {
+    fn check<F: Float>(key_filter: KeyFilter) {
+        for skipped in SKIPS {
+            for cut in CUTS {
+                flush_denormals::with_no_denormals(|| {
+                    let mut d = after_lead::<F, _>(curve(-20.0, 4.0, 6.0), 0.005, 0.02, key_filter);
+                    d.reset();
+                    d.take_deepest();
+                    d.retarget(&DynamicsControls {
+                        times: times(0.005, 0.02),
+                        key_filter,
+                        makeup: Db::new(12.0),
+                        ..DynamicsControls::new(curve(-20.0, 4.0, 6.0))
+                    })
+                    .unwrap();
+                    assert!(d.is_makeup_ramping());
+                    assert_advanced(d.clone(), d, skipped, cut);
+                });
+            }
+        }
+    }
+    check::<f64>(KeyFilter::Off);
+    check::<f32>(KeyFilter::high_pass(Hz::new(100.0)));
+}
+
+/// An upward compressor at rest on its lift, given a new makeup: advancing replays the ramp, and
+/// the meter reads the lift it rests at, as after the run.
+#[test]
+fn advance_replays_the_makeup_ramp_over_a_rest_that_lifts() {
+    fn check<F: Float>() {
+        for skipped in SKIPS {
+            flush_denormals::with_no_denormals(|| {
+                let lift = upward_compressor(-40.0, 2.0, 12.0);
+                let mut d = after_lead::<F, _>(lift, 0.005, 0.005, KeyFilter::Off);
+                let cap = cap(&d, 0.005, 0.005);
+                frames_to_rest(&mut d, cap + 64).expect("it comes to rest");
+                d.take_deepest();
+                d.retarget(&DynamicsControls {
+                    times: times(0.005, 0.005),
+                    makeup: Db::new(-9.0),
+                    ..DynamicsControls::new(lift)
+                })
+                .unwrap();
+                assert_advanced(d.clone(), d, skipped, 100);
+            });
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+/// After a call that drove a control, silence at offsets of zero gives the tail back, and so does
+/// advancing over it.
+#[test]
+fn advance_is_frames_of_offsets_of_zero() {
+    let mut d = compressor::<f64>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.005, 0.02));
+    let drive = Drive {
+        threshold: vec![-3.0; 4],
+        ..Drive::zeros(4)
+    };
+    drive.render(&mut d, &[0.0; 4], usize::MAX);
+    assert_eq!(d.tail(TAIL_FLOOR), Tail::Unknown);
+    assert_advanced(d.clone(), d, 64, usize::MAX);
+}

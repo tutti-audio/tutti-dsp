@@ -314,6 +314,35 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         rest_change(&self.design.curve, self.design.threshold)
     }
 
+    /// Whether the makeup is still ramping toward its target, so that a frame of silence moves it.
+    ///
+    /// [`reset`](Self::reset) takes a ramping makeup to its target: a caller that would replay the
+    /// ramp over frames it skips ([`advance`](Self::advance)) does not reset while this is true.
+    #[must_use]
+    pub fn is_makeup_ramping(&self) -> bool {
+        self.makeup.is_moving()
+    }
+
+    /// Moves the processor on as `frames` frames of a silent key at offsets of zero
+    /// ([`DynamicsSignals`]) would, bit for bit, without running them, in constant time: the makeup
+    /// goes along its ramp, and a gain change that rests off 0 dB is read by the next
+    /// [`take_deepest`](Self::take_deepest).
+    ///
+    /// The gain change and the key filter have to be where silence leaves them: the key filter's
+    /// ring ended and the gain change on [`rest`](Self::rest). That is so after
+    /// [`reset`](Self::reset) with a curve whose rest is 0 dB, and once
+    /// [`is_at_rest`](Self::is_at_rest) has been true and only the makeup has been retargeted
+    /// since. A gain change still on its way and a key filter still ringing are not moved on: they
+    /// have no figure in constant time, and a caller with either runs the frames.
+    pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
+        self.makeup.advance(frames);
+        self.deepest = self.deepest.max(self.change.get().abs());
+        self.modulated = false;
+    }
+
     /// Sets the makeup to its target at once, without a ramp, so the first block uses the new value
     /// and not a ramp from the default.
     pub fn jump_to_target(&mut self) {
