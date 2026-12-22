@@ -1,6 +1,8 @@
 use tutti_dsp_fixtures::{assert_tail_covers, impulse, noise, render};
 
 use super::*;
+use tutti_buffers::{Planes, PlanesMut};
+use tutti_dsp_interpolation::{Modulation, Offset};
 
 /// The floor of most tail tests here.
 const FLOOR: Db = Db::new(-60.0);
@@ -215,7 +217,7 @@ fn any_block_size_gives_the_same_bits() {
     let x: Vec<f64> = noise(3_000, 6);
     let run = |cut: usize| {
         let mut f = filter::<f64>(&Formants::csound(Voice::Tenor, Vowel::O));
-        f.retarget(&Formants::csound(Voice::Tenor, Vowel::E));
+        f.retarget(&Formants::csound(Voice::Tenor, Vowel::E).into());
         render(
             ChannelCount::MONO,
             ChannelCount::MONO,
@@ -235,7 +237,7 @@ fn any_block_size_gives_the_same_bits() {
 #[test]
 fn a_retarget_lands_on_the_new_vowel() {
     let mut f = filter::<f64>(&Formants::csound(Voice::Bass, Vowel::U));
-    f.retarget(&Formants::csound(Voice::Soprano, Vowel::I));
+    f.retarget(&Formants::csound(Voice::Soprano, Vowel::I).into());
     let _ = strike(&mut f, 2_000, 512);
     f.reset();
     let moved = strike(&mut f, 3_000, 512);
@@ -384,5 +386,99 @@ fn the_tail_covers_the_worst_input_at_a_hundred_and_twenty_db() {
             covers::<f64>(&Formants::csound(voice, vowel));
         }
         covers::<f32>(&Formants::csound(voice, Vowel::U));
+    }
+}
+
+/// Renders `input` through `filter` with `mix` as the signal of the morph, in blocks of the `cuts`
+/// in turn.
+fn drive<F: Float>(
+    filter: &mut FormantFilter<F>,
+    input: &[F],
+    mix: &[F],
+    cuts: &[usize],
+) -> Vec<F> {
+    let mut out = vec![F::ZERO; input.len()];
+    let (mut at, mut k) = (0, 0);
+    while at < input.len() {
+        let end = input.len().min(at + cuts[k % cuts.len()]);
+        k += 1;
+        let mut block = Block::new(
+            Planes::mono(&input[at..end]),
+            PlanesMut::mono(&mut out[at..end]),
+        )
+        .unwrap();
+        let signal = Modulation {
+            law: Offset::Linear,
+            frames: &mix[at..end],
+        };
+        filter.process_modulated(signal, &mut block).unwrap();
+        at = end;
+    }
+    out
+}
+
+fn a_to_i() -> FormantControls {
+    FormantControls {
+        formants: Formants::csound(Voice::Bass, Vowel::A),
+        toward: Formants::csound(Voice::Soprano, Vowel::I),
+        mix: Mix::clamped(0.0),
+    }
+}
+
+/// With a morph signal that moves and rests, the output is the same bits however the stream is
+/// cut; the signal at 1 is the second vowel, and zeros leave the first.
+#[test]
+fn a_morph_signal_moves_the_vowel_the_same_at_any_block_size() {
+    let n = 4_000;
+    let x: Vec<f32> = noise(n, 3).iter().map(|&v| v as f32).collect();
+    let mix: Vec<f32> = (0..n)
+        .map(|i| match i {
+            900..1_700 => 0.0,
+            _ => (i as f32 / 53.0).sin().abs(),
+        })
+        .collect();
+    let ready = || {
+        let mut f = filter::<f32>(&a_to_i().formants);
+        f.retarget(&a_to_i());
+        f
+    };
+    let whole = drive(&mut ready(), &x, &mix, &[n]);
+    for cuts in [&[1][..], &[7], &[64], &[3, 130, 1, 11]] {
+        assert_eq!(drive(&mut ready(), &x, &mix, cuts), whole, "{cuts:?}");
+    }
+
+    let impulse = impulse::<f64>(512);
+    for (at, vowel) in [(0.0, a_to_i().formants), (1.0, a_to_i().toward)] {
+        let mut f = filter::<f64>(&a_to_i().formants);
+        f.retarget(&a_to_i());
+        // Past the ramp of the retarget, so the second vowel is a target and no blend.
+        f.jump_to_target();
+        let got = drive(&mut f, &impulse, &vec![at; 512], &[512]);
+        let want = strike(&mut filter::<f64>(&vowel), 512, 512);
+        assert_eq!(got, want, "mix {at}");
+    }
+}
+
+/// A morph thrown from end to end every stride and every few stays bounded on noise, though the
+/// vowels are far apart and narrow.
+#[test]
+fn a_morph_thrown_about_stays_bounded() {
+    let narrow =
+        |f: f64| Formants::new([Formant::new(Hz::new(f), Hz::new(2.0), Db::new(0.0)); FORMANTS]);
+    let controls = FormantControls {
+        formants: narrow(40.0),
+        toward: narrow(20_000.0),
+        mix: Mix::clamped(0.0),
+    };
+    let n = 48_000;
+    let x = noise(n, 7);
+    for every in [8, 16, 24] {
+        let throw: Vec<f64> = (0..n).map(|i| ((i / every) % 2) as f64).collect();
+        let mut f = filter::<f64>(&controls.formants);
+        f.retarget(&controls);
+        f.jump_to_target();
+        let out = drive(&mut f, &x, &throw, &[512]);
+        let peak = out.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+        assert!(peak < 100.0, "{every}: {peak:e}");
     }
 }

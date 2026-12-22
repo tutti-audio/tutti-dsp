@@ -1,6 +1,8 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::lerp;
-use tutti_dsp_section::{Filter, Parallel, SecondOrder};
+use tutti_dsp_interpolation::{Lerp, Modulation, Offset, lerp, lerp_step, step_distance};
+use tutti_dsp_section::{Parallel, Svf, SvfCoefficients};
+
+use crate::driven::{Body, Driven};
 use tutti_units::{Db, Hz, Latency, Mix, Q, Real, SampleRate, Samples, Seconds, Tail};
 
 /// The formants of a [`Formants`] set and the sections of a [`FormantFilter`]: five.
@@ -354,53 +356,174 @@ impl AsRef<[Formant]> for Formants {
     }
 }
 
+/// The controls of a [`FormantFilter`]: a vowel, a second one and how far the way there the
+/// filter is.
+///
+/// ```
+/// use tutti_dsp_synthesis::{FormantControls, Formants, Voice, Vowel};
+///
+/// let a = Formants::csound(Voice::Tenor, Vowel::A);
+/// assert_eq!(FormantControls::from(a).toward, a);
+/// ```
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FormantControls {
+    /// The vowel at a mix of 0.
+    pub formants: Formants,
+    /// The vowel at a mix of 1.
+    pub toward: Formants,
+    /// How far from the first to the second, as [`Formants::between`] reads it.
+    pub mix: Mix,
+}
+
+/// One vowel, with nowhere to move to.
+impl From<Formants> for FormantControls {
+    fn from(formants: Formants) -> Self {
+        Self {
+            formants,
+            toward: formants,
+            mix: Mix::clamped(0.0),
+        }
+    }
+}
+
+/// `formants` with every value finite: a formant with one that is not is not played.
+fn finite(formants: &Formants) -> Formants {
+    Formants(formants.0.map(|formant| {
+        let played = formant.frequency.get().is_finite()
+            && formant.bandwidth.get().is_finite()
+            && formant.gain.get().is_finite();
+        if played {
+            formant
+        } else {
+            Formant::new(Hz::new(0.0), Hz::new(0.0), Db::new(0.0))
+        }
+    }))
+}
+
+impl Lerp for FormantControls {
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        let step = |a: f64, b: f64| lerp_step(a, b, k, n);
+        let formants = |a: &Formants, b: &Formants| {
+            let mut out = *a;
+            for (o, b) in out.0.iter_mut().zip(&b.0) {
+                *o = Formant::new(
+                    Hz::new(step(o.frequency.get(), b.frequency.get())),
+                    Hz::new(step(o.bandwidth.get(), b.bandwidth.get())),
+                    Db::new(step(o.gain.get(), b.gain.get())),
+                );
+            }
+            out
+        };
+        Self {
+            formants: formants(&self.formants, &to.formants),
+            toward: formants(&self.toward, &to.toward),
+            mix: Mix::clamped(step(self.mix.get(), to.mix.get())),
+        }
+    }
+
+    fn distance(&self, to: &Self) -> f64 {
+        let formants = |a: &Formants, b: &Formants| -> f64 {
+            a.0.iter()
+                .zip(&b.0)
+                .map(|(a, b)| {
+                    step_distance(a.frequency.get(), b.frequency.get())
+                        + step_distance(a.bandwidth.get(), b.bandwidth.get())
+                        + step_distance(a.gain.get(), b.gain.get())
+                })
+                .sum()
+        };
+        formants(&self.formants, &to.formants)
+            + formants(&self.toward, &to.toward)
+            + step_distance(self.mix.get(), to.mix.get())
+    }
+}
+
 /// The frames over which the coefficients move to a new vowel.
 const RETARGET_SECONDS: Seconds = Seconds::new(0.005);
 
 /// The formants of a filter as the sections of a parallel sum.
-type Sections<F> = Parallel<SecondOrder<F>, FORMANTS>;
+type Sections<F> = Parallel<SvfCoefficients<F>, FORMANTS>;
 
 /// The section of `formant`: a band-pass of `Q = frequency / bandwidth`, of peak gain the formant's
 /// level, or a silent section when the formant is not played.
-fn section<F: Real>(formant: &Formant, rate: SampleRate) -> SecondOrder<F> {
-    let silent = SecondOrder {
-        b0: F::ZERO,
-        b1: F::ZERO,
-        b2: F::ZERO,
-        a1: F::ZERO,
+fn section<F: Real>(formant: &Formant, rate: SampleRate) -> SvfCoefficients<F> {
+    // No output, and a state that is gone after a frame: `d` and `a3` of a half make the step 0.
+    let half = F::from_design(0.5);
+    let silent = SvfCoefficients {
+        d: half,
         a2: F::ZERO,
+        a3: half,
+        m0: F::ZERO,
+        m1: F::ZERO,
+        m2: F::ZERO,
     };
     let (f, bw) = (formant.frequency.get(), formant.bandwidth.get());
     if !(f > 0.0 && f < rate.get() / 2.0 && bw.is_finite() && bw > 0.0) {
         return silent;
     }
-    let gain = formant.gain.to_amplitude().get();
+    let gain = F::from_design(formant.gain.to_amplitude().get());
     let Some(q) = Q::new(f / bw) else {
         return silent;
     };
     // A frequency that is not above 0 Hz and below the Nyquist frequency has no design.
-    SecondOrder::<F>::bandpass(formant.frequency, q, rate).map_or(silent, |band| SecondOrder {
-        b0: band.b0 * F::from_design(gain),
-        b1: band.b1 * F::from_design(gain),
-        b2: band.b2 * F::from_design(gain),
-        ..band
+    Svf::<F>::bandpass(formant.frequency, q, rate).map_or(silent, |svf| {
+        let band = SvfCoefficients::from(svf);
+        SvfCoefficients {
+            m0: band.m0 * gain,
+            m1: band.m1 * gain,
+            m2: band.m2 * gain,
+            ..band
+        }
     })
+}
+
+/// What the sections of a filter are designed from.
+#[derive(Clone, Debug)]
+struct Tract<F> {
+    rate: SampleRate,
+    float: core::marker::PhantomData<F>,
+}
+
+impl<F: Float> Body for Tract<F> {
+    type Sections = Sections<F>;
+    type Controls = FormantControls;
+    /// The offset of the mix, with its law.
+    type Offset = (Offset, f64);
+
+    fn design(&self, controls: &FormantControls, offset: Option<(Offset, f64)>) -> Sections<F> {
+        let mix = offset.map_or(controls.mix.get(), |(law, by)| {
+            law.apply(controls.mix.get(), by)
+        });
+        let formants = controls
+            .formants
+            .between(&controls.toward, Mix::clamped(mix));
+        let mut sections = Sections::new();
+        for formant in formants.as_slice() {
+            // There is room: the count is `FORMANTS`.
+            let _ = sections.push(section(formant, self.rate));
+        }
+        sections
+    }
 }
 
 /// A vowel filter: [`FORMANTS`] resonant band-passes in parallel, on every channel, each at a
 /// [`Formant`]'s frequency, bandwidth and level.
 ///
 /// The parallel formant filter of speech and singing synthesis: the vocal tract's resonances are a
-/// parallel sum of two-pole band-passes, each of constant 0 dB peak gain
-/// (`SecondOrder::bandpass`) with `Q = frequency / bandwidth`, scaled by the formant's level, so
-/// the sum is the vowel's spectral envelope; the input is the source (a pulse train, a sawtooth or
-/// noise). The peaks of the sum are near the formants but not at them exactly, since the skirts of
-/// one band-pass add to its neighbours'.
+/// parallel sum of two-pole band-passes, each of constant 0 dB peak gain with
+/// `Q = frequency / bandwidth`, scaled by the formant's level, so the sum is the vowel's spectral
+/// envelope; the input is the source (a pulse train, a sawtooth or noise). The peaks of the sum are
+/// near the formants but not at them exactly, since the skirts of one band-pass add to its
+/// neighbours'.
 ///
-/// The filter is a [`Filter`] over the parallel sum, so a [`retarget`](Self::retarget) moves the
-/// coefficients in a straight line over 5 ms and the state is kept. A direct-form section can
-/// diverge when its coefficients move every few frames between far-apart designs, and the ramp is
-/// long; retarget at the block rate or slower.
+/// # Controls that move
+///
+/// A [`retarget`](Self::retarget) moves the coefficients in a straight line over 5 ms and the state
+/// is kept. [`process_modulated`](Self::process_modulated) moves the mix between two vowels by a
+/// signal, read every [`STRIDE`](Self::STRIDE) frames. Each band-pass is a trapezoidal
+/// state-variable section ([`SvfCoefficients`]), whose step on silence never lengthens the state,
+/// for a design and for every blend of two, so neither makes a ring grow.
 ///
 /// A channel whose state is not finite after a block (a NaN or an infinity in the input) is reset
 /// after it. Built on the control side, where it allocates; nothing after that does.
@@ -428,52 +551,60 @@ fn section<F: Real>(formant: &Formant, rate: SampleRate) -> SecondOrder<F> {
 /// ```
 #[derive(Clone, Debug)]
 pub struct FormantFilter<F: Float> {
-    rate: SampleRate,
-    filter: Filter<Sections<F>>,
+    bank: Driven<Tract<F>>,
 }
 
 impl<F: Float> FormantFilter<F> {
+    /// The frames between two designs of a filter a signal drives.
+    pub const STRIDE: Samples = Samples::new(crate::driven::STRIDE as usize);
+
     /// A silent filter of `formants` on `width` channels at `rate`. Allocates; call it on the control
     /// side.
     #[must_use]
     pub fn new(formants: &Formants, width: ChannelCount, rate: SampleRate) -> Self {
         let steps = RETARGET_SECONDS.to_samples(rate).max(Samples::new(1));
-        let mut filter = Filter::new(width, Self::design(formants, rate), steps);
-        filter.jump_to_target();
-        Self { rate, filter }
-    }
-
-    /// The sections of `formants`.
-    fn design(formants: &Formants, rate: SampleRate) -> Sections<F> {
-        let mut sections = Sections::new();
-        for formant in formants.as_slice() {
-            // There is room: the count is `FORMANTS`.
-            let _ = sections.push(section(formant, rate));
+        let body = Tract {
+            rate,
+            float: core::marker::PhantomData,
+        };
+        let controls = FormantControls::from(finite(formants));
+        Self {
+            bank: Driven::new(body, width, controls, steps),
         }
-        sections
     }
 
     /// The number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
-        self.filter.width()
+        self.bank.width()
     }
 
-    /// Aims the filter at `formants`: the coefficients move there over 5 ms and the state is kept.
-    /// Allocates nothing.
-    pub fn retarget(&mut self, formants: &Formants) {
-        self.filter.retarget(Self::design(formants, self.rate));
+    /// Aims the filter at `controls`: the coefficients move there over 5 ms and the state is kept.
+    /// A formant with a value that is not finite is not played. Allocates nothing.
+    pub fn retarget(&mut self, controls: &FormantControls) {
+        self.bank.retarget(FormantControls {
+            formants: finite(&controls.formants),
+            toward: finite(&controls.toward),
+            mix: controls.mix,
+        });
     }
 
     /// Moves the coefficients to the target at once, skipping the ramp. Allocates nothing.
     pub fn jump_to_target(&mut self) {
-        self.filter.jump_to_target();
+        self.bank.jump_to_target();
     }
 
     /// Back to silence: every section's state is zero, the coefficients keep their target. No
     /// allocation.
     pub fn reset(&mut self) {
-        self.filter.reset();
+        self.bank.reset();
+    }
+
+    /// Moves the ramp and the count of frames of the stride on as `frames` frames of silence with a
+    /// signal of zeros would, without touching the state. Call it for the frames a node skips,
+    /// while the filter [is at rest](Self::is_at_rest) or has just been reset. Allocates nothing.
+    pub fn advance(&mut self, frames: Samples) {
+        self.bank.advance(frames);
     }
 
     /// The processing latency: none, the filter answers from its first frame.
@@ -484,7 +615,8 @@ impl<F: Float> FormantFilter<F> {
 
     /// How long the filter rings after its input stops: the frame past which the output stays under
     /// `floor` of the input's peak for every input of that peak, one of a single sign included, for
-    /// the formants it is aimed at, and [`Tail::Unknown`] while they move.
+    /// the controls it is aimed at. [`Tail::Unknown`] while they move, and after a signal has moved
+    /// them, up to the end of its stride.
     ///
     /// The frames past `T` of the output are at most the peak times `sum_(k > T) |h[k]|`, `h` the
     /// filter's impulse response, which is at most the sum of the formants' own remainders. Each is
@@ -493,14 +625,14 @@ impl<F: Float> FormantFilter<F> {
     /// answer is kept, so asking once a block with the same floor is a comparison.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        self.filter.tail(floor)
+        self.bank.tail(floor)
     }
 
     /// Whether the coefficients are still and every formant's state is exactly 0, so silent input
     /// gives exactly 0 out and changes nothing.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
-        self.filter.is_at_rest()
+        self.bank.is_at_rest()
     }
 
     /// Runs the block's input through the formants into its output, channel by channel; the output
@@ -511,7 +643,33 @@ impl<F: Float> FormantFilter<F> {
     ///
     /// [`BlockMismatch`] when the block's input or output is not the filter's width in channels.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
-        self.filter.process(block)
+        self.bank.process(true, |_| None, block)
+    }
+
+    /// [`process`](Self::process) with the mix moved by `mix`, frame `i` of the signal at frame `i`
+    /// of the block; the sum is clamped to 0 to 1. The offset is added to the mix as it ramps and
+    /// is not ramped itself. It is read at the frames that are a multiple of
+    /// [`STRIDE`](Self::STRIDE), counted from [`new`](Self::new) over every frame processed and
+    /// [skipped](Self::advance), and holds up to the next, so the output does not depend on where
+    /// the stream is cut into blocks. With a signal of zeros it is `process`, bit for bit.
+    /// Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] as `process`, and when the signal is shorter than the block. Nothing is
+    /// processed then.
+    pub fn process_modulated(
+        &mut self,
+        mix: Modulation<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
+        let frames = block.frames();
+        mix.check(frames)?;
+        let read = |i| {
+            let by = mix.offset(i);
+            (by != 0.0).then_some((mix.law, by))
+        };
+        self.bank.process(mix.is_zero(frames), read, block)
     }
 }
 

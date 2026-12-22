@@ -1,10 +1,14 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_section::{Filter, Parallel, SecondOrder};
+use tutti_dsp_interpolation::{Lerp, Modulation, Offset, lerp_step, step_distance};
+use tutti_dsp_section::Parallel;
 use tutti_units::{
     Db, Gain, Hz, Latency, OutOfRange, Real, SampleRate, Samples, Seconds, Tail, Unit,
 };
+
+use crate::driven::{Body, Driven};
+use crate::rotor::Rotor;
 
 /// The most modes a bank has.
 pub const MAX_MODES: usize = 64;
@@ -142,11 +146,39 @@ impl ModalControls {
     }
 }
 
+impl Lerp for ModalControls {
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        Self {
+            frequency: Hz::new(lerp_step(self.frequency.get(), to.frequency.get(), k, n)),
+            decay: Seconds::new(lerp_step(self.decay.get(), to.decay.get(), k, n)),
+        }
+    }
+
+    fn distance(&self, to: &Self) -> f64 {
+        step_distance(self.frequency.get(), to.frequency.get())
+            + step_distance(self.decay.get(), to.decay.get())
+    }
+}
+
+/// The signals of [`ModalBank::process_modulated`]: an offset of each control, one value per
+/// frame. Both are required; a signal of zeros moves nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct ModalSignals<'a, F> {
+    /// The offset of the first mode's frequency, in Hz ([`Offset::Linear`]) or octaves
+    /// ([`Offset::Octaves`]).
+    ///
+    /// [`Offset::Linear`]: tutti_dsp_interpolation::Offset::Linear
+    /// [`Offset::Octaves`]: tutti_dsp_interpolation::Offset::Octaves
+    pub frequency: Modulation<'a, F>,
+    /// The offset of the first mode's T60, in seconds or octaves of it.
+    pub decay: Modulation<'a, F>,
+}
+
 /// The frames over which the bank's coefficients move to a new design.
 const RETARGET_SECONDS: Seconds = Seconds::new(0.005);
 
 /// The modes of a bank as the sections of a parallel sum.
-type Sections<F> = Parallel<SecondOrder<F>, MAX_MODES>;
+type Sections<F> = Parallel<Rotor<F>, MAX_MODES>;
 
 /// Modal synthesis: a bank of damped two-pole resonators, one per mode, on every channel: the modal
 /// expansion of a struck body.
@@ -164,14 +196,18 @@ type Sections<F> = Parallel<SecondOrder<F>, MAX_MODES>;
 ///
 /// so a unit impulse in rings the bank with the sum over the modes of
 /// `g e^(-t ln(1000) / T60) sin(2 pi f t)` at `t = n / fs`, and the output has no direct term. The
-/// poles are those of [`SecondOrder::resonator`] at radius `r`; the numerator is the one that makes
-/// the impulse response the sinusoid, and the sections are summed by [`Parallel`]. The input is the
-/// excitation. A mode that is not played (see [`Mode`]) is silent.
+/// sections are summed by [`Parallel`]. The input is the excitation. A mode that is not played (see
+/// [`Mode`]) is silent.
 ///
-/// The bank is a [`Filter`] over the parallel sum, so a [`retarget`](Self::retarget) moves the
-/// coefficients in a straight line over 5 ms and the state is kept. A direct-form section can
-/// diverge when its coefficients move every few frames between far-apart designs
-/// ([`SecondOrder`]), and the ramp is long; retarget at the block rate or slower.
+/// # Controls that move
+///
+/// A [`retarget`](Self::retarget) moves the coefficients in a straight line over 5 ms and the
+/// state is kept. [`process_modulated`](Self::process_modulated) moves the controls by a signal
+/// per frame, read every [`STRIDE`](Self::STRIDE) frames. Either may happen at any rate: each mode
+/// is kept as a state that turns and shrinks (`s[n] = r R(w) s[n-1] + (g x[n], 0)`, the output its
+/// second component), which never grows without input under any sequence of radii below 1, the
+/// blends of two designs included. A direct-form section diverges when its coefficients jump every
+/// few frames.
 ///
 /// Built on the control side, where it allocates (so does a `clone`); nothing after that does. The
 /// bank holds `MAX_MODES` places of state per channel whatever its count, so the cost of a frame is
@@ -207,9 +243,46 @@ type Sections<F> = Parallel<SecondOrder<F>, MAX_MODES>;
 /// ```
 #[derive(Clone, Debug)]
 pub struct ModalBank<F: Float> {
+    bank: Driven<Struck<F>>,
+}
+
+/// What the sections of a bank are designed from.
+#[derive(Clone, Debug)]
+struct Struck<F> {
     rate: SampleRate,
     modes: Modes,
-    filter: Filter<Sections<F>>,
+    float: core::marker::PhantomData<F>,
+}
+
+/// The offsets of a stride, each with its law.
+#[derive(Clone, Copy, Debug)]
+struct ModalOffsets {
+    frequency: (Offset, f64),
+    decay: (Offset, f64),
+}
+
+impl<F: Float> Body for Struck<F> {
+    type Sections = Sections<F>;
+    type Controls = ModalControls;
+    type Offset = ModalOffsets;
+
+    fn design(&self, controls: &ModalControls, offset: Option<ModalOffsets>) -> Sections<F> {
+        let first = self.modes.first();
+        let mut frequency = controls.frequency.get();
+        let mut decay = controls.decay.get();
+        if let Some(by) = offset {
+            frequency = by.frequency.0.apply(frequency, by.frequency.1);
+            decay = by.decay.0.apply(decay, by.decay.1);
+        }
+        let f_ratio = positive(frequency / first.frequency.get(), 1.0);
+        let t_ratio = positive(decay / first.decay.get(), 1.0);
+        let mut sections = Sections::new();
+        for mode in self.modes.as_slice() {
+            // There is room: the count is at most `MAX_MODES`.
+            let _ = sections.push(section(mode, f_ratio, t_ratio, self.rate));
+        }
+        sections
+    }
 }
 
 /// The value of `x` read as a positive finite number, else `fallback`.
@@ -223,14 +296,7 @@ fn positive(x: f64, fallback: f64) -> f64 {
 
 /// The section of `mode` at its frequency and decay scaled by `f_ratio` and `t_ratio`, or a silent
 /// one when the mode is not played.
-fn section<F: Real>(mode: &Mode, f_ratio: f64, t_ratio: f64, rate: SampleRate) -> SecondOrder<F> {
-    let silent = SecondOrder {
-        b0: F::ZERO,
-        b1: F::ZERO,
-        b2: F::ZERO,
-        a1: F::ZERO,
-        a2: F::ZERO,
-    };
+fn section<F: Real>(mode: &Mode, f_ratio: f64, t_ratio: f64, rate: SampleRate) -> Rotor<F> {
     let frequency = Hz::new(mode.frequency.get() * f_ratio);
     let t60 = mode.decay.get() * t_ratio;
     let gain = mode.gain.get();
@@ -239,84 +305,78 @@ fn section<F: Real>(mode: &Mode, f_ratio: f64, t_ratio: f64, rate: SampleRate) -
         && t60 > 0.0
         && gain.is_finite())
     {
-        return silent;
+        return Rotor::SILENT;
     }
     // 60 dB is an amplitude of 1/1000: the time constant is T60 / ln 1000. A mode so slow that the
     // radius rounds to 1 is kept just under it.
     let radius = <f64 as Real>::exp(-<f64 as Real>::ln(1_000.0) / (t60 * rate.get()))
         .min(1.0 - f64::EPSILON);
-    // A frequency that is not above 0 Hz and below the Nyquist frequency has no design.
-    let Ok(poles) = SecondOrder::<F>::resonator(frequency, radius, rate) else {
-        return silent;
-    };
     let w = frequency.to_radians_per_frame(rate).get();
-    SecondOrder {
-        b0: F::ZERO,
-        b1: F::from_design(gain * radius * <f64 as Real>::sin(w)),
-        b2: F::ZERO,
-        a1: poles.a1,
-        a2: poles.a2,
+    Rotor {
+        cos: F::from_design(radius * <f64 as Real>::cos(w)),
+        sin: F::from_design(radius * <f64 as Real>::sin(w)),
+        gain: F::from_design(gain),
     }
 }
 
 impl<F: Float> ModalBank<F> {
+    /// The frames between two designs of a bank a signal drives.
+    pub const STRIDE: Samples = Samples::new(crate::driven::STRIDE as usize);
+
     /// A silent bank of `modes` on `width` channels at `rate`, at the controls
     /// [`ModalControls::from_first_mode`] of `modes`. Allocates; call it on the control side.
     #[must_use]
     pub fn new(modes: &Modes, width: ChannelCount, rate: SampleRate) -> Self {
         let steps = RETARGET_SECONDS.to_samples(rate).max(Samples::new(1));
-        let controls = ModalControls::from_first_mode(modes);
-        let initial = Self::design(modes, &controls, rate);
-        let mut filter = Filter::new(width, initial, steps);
-        filter.jump_to_target();
-        Self {
+        let body = Struck {
             rate,
             modes: modes.clone(),
-            filter,
+            float: core::marker::PhantomData,
+        };
+        Self {
+            bank: Driven::new(body, width, ModalControls::from_first_mode(modes), steps),
         }
-    }
-
-    /// The sections of `modes` at `controls`.
-    fn design(modes: &Modes, controls: &ModalControls, rate: SampleRate) -> Sections<F> {
-        let first = modes.first();
-        let f_ratio = positive(controls.frequency.get() / first.frequency.get(), 1.0);
-        let t_ratio = positive(controls.decay.get() / first.decay.get(), 1.0);
-        let mut sections = Sections::new();
-        for mode in modes.as_slice() {
-            // There is room: the count is at most `MAX_MODES`.
-            let _ = sections.push(section(mode, f_ratio, t_ratio, rate));
-        }
-        sections
     }
 
     /// The modes as configured.
     #[must_use]
     pub fn modes(&self) -> &Modes {
-        &self.modes
+        &self.bank.body.modes
     }
 
     /// The number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
-        self.filter.width()
+        self.bank.width()
     }
 
     /// Aims every mode at `controls`: the coefficients move there over 5 ms and the state is kept.
-    /// Allocates nothing.
+    /// A frequency or a decay that is not finite and above 0 leaves that of the modes as
+    /// configured. Allocates nothing.
     pub fn retarget(&mut self, controls: &ModalControls) {
-        self.filter
-            .retarget(Self::design(&self.modes, controls, self.rate));
+        let first = self.modes().first();
+        self.bank.retarget(ModalControls {
+            frequency: Hz::new(positive(controls.frequency.get(), first.frequency.get())),
+            decay: Seconds::new(positive(controls.decay.get(), first.decay.get())),
+        });
     }
 
     /// Moves the coefficients to the controls at once, skipping the ramp. Allocates nothing.
     pub fn jump_to_target(&mut self) {
-        self.filter.jump_to_target();
+        self.bank.jump_to_target();
     }
 
     /// Back to silence: every mode's state is zero, the coefficients keep their target. No
     /// allocation.
     pub fn reset(&mut self) {
-        self.filter.reset();
+        self.bank.reset();
+    }
+
+    /// Moves the ramp and the count of frames of the stride on as `frames` frames of silence with
+    /// signals of zeros would, without touching the state. Call it for the frames a node skips,
+    /// while the bank [is at rest](Self::is_at_rest) or has just been reset. Allocates nothing.
+    pub fn advance(&mut self, frames: Samples) {
+        self.bank.advance(frames);
     }
 
     /// The processing latency: none, the bank answers from its first frame.
@@ -327,7 +387,8 @@ impl<F: Float> ModalBank<F> {
 
     /// How long the bank rings after its input stops: the frame past which the output stays under
     /// `floor` of the input's peak for every input of that peak, one of a single sign included, for
-    /// the controls it is aimed at, and [`Tail::Unknown`] while the controls move.
+    /// the controls it is aimed at. [`Tail::Unknown`] while the controls move, and after a signal
+    /// has moved them, up to the end of its stride.
     ///
     /// The frames past `T` of the output are at most the peak times `sum_(k > T) |h[k]|`, `h` the
     /// bank's impulse response, which is at most the sum of the modes' own remainders. Each mode's
@@ -338,14 +399,14 @@ impl<F: Float> ModalBank<F> {
     /// the same floor is a comparison.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        self.filter.tail(floor)
+        self.bank.tail(floor)
     }
 
     /// Whether the coefficients are still and every mode's state is exactly 0, so silent input
     /// gives exactly 0 out and changes nothing.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
-        self.filter.is_at_rest()
+        self.bank.is_at_rest()
     }
 
     /// Runs the block's input through the modes into its output, channel by channel; the output
@@ -356,7 +417,38 @@ impl<F: Float> ModalBank<F> {
     ///
     /// [`BlockMismatch`] when the block's input or output is not the bank's width in channels.
     pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
-        self.filter.process(block)
+        self.bank.process(true, |_| None, block)
+    }
+
+    /// [`process`](Self::process) with the controls moved by `signals`, frame `i` of a signal at
+    /// frame `i` of the block. The offsets are added to the controls as they ramp and are not
+    /// ramped themselves. They are read at the frames that are a multiple of
+    /// [`STRIDE`](Self::STRIDE), counted from [`new`](Self::new) over every frame processed and
+    /// [skipped](Self::advance), and hold up to the next, so the output does not depend on where
+    /// the stream is cut into blocks. With signals of zeros it is `process`, bit for bit.
+    /// Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] as `process`, and when a signal is shorter than the block. Nothing is
+    /// processed then.
+    pub fn process_modulated(
+        &mut self,
+        signals: ModalSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
+        let frames = block.frames();
+        signals.frequency.check(frames)?;
+        signals.decay.check(frames)?;
+        let still = signals.frequency.is_zero(frames) && signals.decay.is_zero(frames);
+        let read = |i| {
+            let (frequency, decay) = (signals.frequency.offset(i), signals.decay.offset(i));
+            (frequency != 0.0 || decay != 0.0).then_some(ModalOffsets {
+                frequency: (signals.frequency.law, frequency),
+                decay: (signals.decay.law, decay),
+            })
+        };
+        self.bank.process(still, read, block)
     }
 }
 

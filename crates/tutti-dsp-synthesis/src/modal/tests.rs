@@ -1,5 +1,6 @@
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{decay_time, dtft_magnitude, impulse, noise, render, schroeder_curve};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::Db;
 
@@ -445,4 +446,216 @@ fn a_bank_is_at_rest_only_with_nothing_in_it() {
     assert!(!b.is_at_rest());
     b.reset();
     assert!(b.is_at_rest());
+}
+
+/// Renders `input` through `bank` with `frequency` in octaves and `decay` in seconds, in blocks of
+/// the `cuts` in turn, retargeting at the frames of `retargets`.
+fn drive<F: Float>(
+    bank: &mut ModalBank<F>,
+    input: &[F],
+    frequency: &[F],
+    decay: &[F],
+    cuts: &[usize],
+    retargets: &[(usize, ModalControls)],
+) -> Vec<F> {
+    let mut out = vec![F::ZERO; input.len()];
+    let (mut at, mut k) = (0, 0);
+    while at < input.len() {
+        for (frame, to) in retargets {
+            if *frame == at {
+                bank.retarget(to);
+            }
+        }
+        let next = retargets
+            .iter()
+            .map(|r| r.0)
+            .filter(|&frame| frame > at)
+            .min()
+            .unwrap_or(input.len());
+        let end = next.min(input.len()).min(at + cuts[k % cuts.len()]);
+        k += 1;
+        let mut block = Block::new(
+            Planes::mono(&input[at..end]),
+            PlanesMut::mono(&mut out[at..end]),
+        )
+        .unwrap();
+        let signals = ModalSignals {
+            frequency: Modulation {
+                law: Offset::Octaves,
+                frames: &frequency[at..end],
+            },
+            decay: Modulation {
+                law: Offset::Linear,
+                frames: &decay[at..end],
+            },
+        };
+        bank.process_modulated(signals, &mut block).unwrap();
+        at = end;
+    }
+    out
+}
+
+/// With signals that move every frame, stretches of zeros and retargets between, the output is the
+/// same bits however the stream is cut.
+#[test]
+fn a_driven_bank_does_not_depend_on_the_blocks() {
+    let n = 4_000;
+    let x: Vec<f32> = noise(n, 3).iter().map(|&v| v as f32).collect();
+    let moving = |scale: f32| -> Vec<f32> {
+        (0..n)
+            .map(|i| match i {
+                900..1_700 | 3_000.. => 0.0,
+                _ => scale * (i as f32 / 53.0).sin(),
+            })
+            .collect()
+    };
+    let (frequency, decay) = (moving(1.5), moving(0.1));
+    let to = |f, t| ModalControls {
+        frequency: Hz::new(f),
+        decay: Seconds::new(t),
+    };
+    // A retarget while the signal drives, one in the stretch of zeros and one across its end.
+    let retargets = [
+        (333, to(900.0, 0.4)),
+        (1_205, to(300.0, 0.2)),
+        (1_699, to(500.0, 0.3)),
+    ];
+    let of = [mode(440.0, 0.3, 1.0), mode(1_234.0, 0.2, 0.5)];
+    let run = |cuts: &[usize]| {
+        drive(
+            &mut bank::<f32>(&of),
+            &x,
+            &frequency,
+            &decay,
+            cuts,
+            &retargets,
+        )
+    };
+    let whole = run(&[n]);
+    for cuts in [&[1][..], &[7], &[64], &[3, 130, 1, 11]] {
+        assert_eq!(run(cuts), whole, "{cuts:?}");
+    }
+}
+
+/// Signals of zeros are `process`, bit for bit, with a ramp in flight.
+#[test]
+fn signals_of_zeros_are_an_unmodulated_bank() {
+    let of = [mode(440.0, 0.3, 1.0), mode(1_234.0, 0.2, 0.5)];
+    let x: Vec<f32> = noise(1_000, 5).iter().map(|&v| v as f32).collect();
+    let zeros = vec![0.0f32; 1_000];
+    let to = ModalControls {
+        frequency: Hz::new(900.0),
+        decay: Seconds::new(0.1),
+    };
+    let driven = drive(&mut bank(&of), &x, &zeros, &zeros, &[100], &[(100, to)]);
+    let mut plain = bank::<f32>(&of);
+    let mut want = vec![0.0f32; 1_000];
+    for at in (0..1_000).step_by(100) {
+        if at == 100 {
+            plain.retarget(&to);
+        }
+        let mut block = Block::new(
+            Planes::mono(&x[at..at + 100]),
+            PlanesMut::mono(&mut want[at..at + 100]),
+        )
+        .unwrap();
+        plain.process(&mut block).unwrap();
+    }
+    assert_eq!(driven, want);
+}
+
+/// A signal moves the controls: one octave up and 0.2 s more from the first frame is a bank built
+/// there. The tail is unknown while it drives and the figure of the controls a stride after it.
+#[test]
+fn a_signal_moves_the_controls_by_its_offsets() {
+    let mut driven = bank::<f64>(&[mode(440.0, 0.3, 1.0)]);
+    let (x, up, longer) = (impulse::<f64>(512), vec![1.0; 512], vec![0.2; 512]);
+    let got = drive(&mut driven, &x, &up, &longer, &[512], &[]);
+    let want = strike(&mut bank::<f64>(&[mode(880.0, 0.5, 1.0)]), 512, 512);
+    for (got, want) in got.iter().zip(&want) {
+        assert!((got - want).abs() < 1e-12, "{got} {want}");
+    }
+    let floor = Db::new(-120.0);
+    assert_eq!(driven.tail(floor), Tail::Unknown);
+    let zeros = vec![0.0; 16];
+    drive(&mut driven, &zeros, &zeros, &zeros, &[16], &[]);
+    assert_eq!(
+        driven.tail(floor),
+        bank::<f64>(&[mode(440.0, 0.3, 1.0)]).tail(floor)
+    );
+}
+
+/// A signal that jumps a mode between the ends of the spectrum every stride, and every few, leaves
+/// the output under `gain peak / (1 - r)`, which the state cannot pass under any coefficients. A
+/// direct-form section run this way overflows.
+#[test]
+fn a_mode_thrown_about_by_its_signal_stays_bounded() {
+    let (decay, n) = (2.0, 48_000);
+    let radius = (-(1_000.0f64.ln()) / (decay * RATE.get())).exp();
+    let x = noise(n, 7);
+    let zeros = vec![0.0f64; n];
+    for (low, high) in [(40.0, 20_000.0), (100.0, 23_000.0)] {
+        let octaves = (high / low).log2();
+        for every in [8, 16, 24] {
+            let throw: Vec<f64> = (0..n)
+                .map(|i| if (i / every) % 2 == 0 { 0.0 } else { octaves })
+                .collect();
+            let out = drive(
+                &mut bank::<f64>(&[mode(low, decay, 1.0)]),
+                &x,
+                &throw,
+                &zeros,
+                &[512],
+                &[],
+            );
+            let peak = out.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+            assert!(peak < 1.0 / (1.0 - radius), "{low} {every}: {peak:e}");
+        }
+    }
+}
+
+/// Skipping frames from rest is running them on silence, bit for bit, with a ramp in flight and
+/// after a signal has driven the bank.
+#[test]
+fn advance_from_rest_is_a_run_of_silence() {
+    let of = [mode(440.0, 0.3, 1.0)];
+    let x: Vec<f32> = noise(200, 9).iter().map(|&v| v as f32).collect();
+    let zeros = vec![0.0f32; 1_000];
+    let to = ModalControls {
+        frequency: Hz::new(900.0),
+        decay: Seconds::new(0.1),
+    };
+    for skip in [1, 3, 8, 37, 500] {
+        for driven in [false, true] {
+            let ready = || {
+                let mut b = bank::<f32>(&of);
+                if driven {
+                    drive(&mut b, &zeros[..11], &[1.0; 11], &zeros[..11], &[11], &[]);
+                }
+                b.retarget(&to);
+                b
+            };
+            let after = |b: &mut ModalBank<f32>| drive(b, &x, &zeros, &zeros, &[200], &[]);
+            let (mut skipped, mut run) = (ready(), ready());
+            skipped.advance(Samples::new(skip));
+            drive(&mut run, &zeros[..skip], &zeros, &zeros, &[skip], &[]);
+            assert_eq!(after(&mut skipped), after(&mut run), "{skip} {driven}");
+        }
+    }
+}
+
+/// A retarget inside a stride that a signal drives moves nothing until the next stride, which is
+/// designed from the new controls and the offset.
+#[test]
+fn a_retarget_under_a_signal_waits_for_the_stride() {
+    let of = [mode(440.0, 0.3, 1.0)];
+    let (x, up, zeros) = (noise(64, 4), vec![1.0; 64], vec![0.0; 64]);
+    let to = ModalControls {
+        frequency: Hz::new(900.0),
+        decay: Seconds::new(0.1),
+    };
+    let still = drive(&mut bank::<f64>(&of), &x, &up, &zeros, &[64], &[]);
+    let moved = drive(&mut bank::<f64>(&of), &x, &up, &zeros, &[64], &[(11, to)]);
+    assert_eq!(moved[..16], still[..16]);
+    assert_ne!(moved[16..], still[16..]);
 }

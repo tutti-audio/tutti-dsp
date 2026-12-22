@@ -90,12 +90,14 @@
 extern crate alloc;
 
 mod additive;
+mod driven;
 mod envelope;
 mod fm;
 mod fof;
 mod formant;
 mod granular;
 mod modal;
+mod rotor;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 mod vosim;
@@ -114,9 +116,9 @@ pub use fm::{
     OperatorCount, OperatorFrequency, OperatorSpec, Route,
 };
 pub use fof::{Fof, FofControls};
-pub use formant::{FORMANTS, Formant, FormantFilter, Formants, Voice, Vowel};
+pub use formant::{FORMANTS, Formant, FormantControls, FormantFilter, Formants, Voice, Vowel};
 pub use granular::{GrainScheduler, GrainSettings, GrainSource, GrainStart, Granular, MaxGrains};
-pub use modal::{MAX_MODES, ModalBank, ModalControls, Mode, ModeCount, Modes};
+pub use modal::{MAX_MODES, ModalBank, ModalControls, ModalSignals, Mode, ModeCount, Modes};
 pub use vosim::{PulseCount, Vosim, VosimControls};
 #[cfg(feature = "fft")]
 pub use wavetable::{TableSize, Wavetable, WavetableError, WavetableOscillator, WavetableStep};
