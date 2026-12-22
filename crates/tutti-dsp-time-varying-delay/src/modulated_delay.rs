@@ -1,10 +1,10 @@
 use alloc::boxed::Box;
 
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
 use tutti_dsp_delay_line::{
     DELAY_SLEW, DelayLine, InterpolationMode, echo_train_to_input, echo_train_to_input_moving,
 };
-use tutti_dsp_interpolation::{Position, Ramp, Steps};
+use tutti_dsp_interpolation::{Modulation, Position, Ramp, Steps};
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_units::{Db, Feedback, Hz, Latency, ReadPosition, SampleRate, Samples, Tail};
 
@@ -13,6 +13,47 @@ use crate::{ModulatedDelayLayout, Sweep};
 /// The frames an echo spreads over beyond its delay: the two taps of a linear read and the fourth of
 /// a cubic one, taken for every mode so that a tail is never shorter than the true ring-out.
 const SPREAD: usize = 3;
+
+/// The frames the per-frame path computes at a time: the controls of a chunk are computed once, in
+/// frame order, and each channel then takes them. A channel depends on no other, so the order over
+/// channels and chunks changes no bit.
+const CHUNK: usize = 64;
+
+/// The controls of one frame of the per-frame path.
+#[derive(Clone, Copy)]
+struct FrameControls<F> {
+    centre: ReadPosition,
+    /// In frames.
+    depth: f64,
+    feedback: F,
+    /// The rate the LFOs take from this frame on, when it differs from the frame before.
+    rate: Option<Hz>,
+}
+
+/// The per-frame offsets a [`ModulatedDelay`] adds to its controls, in the audio's float. All are
+/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
+/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
+/// [`process`](ModulatedDelay::process) refuses a shorter one and renders nothing. A frame that is
+/// not finite, or one whose result is not finite, is an offset of 0.
+///
+/// Each offset is added by its law to the control's own ramped value, so a jump of the control
+/// still ramps and the offset is never smoothed; the sum is clamped as the control is.
+#[derive(Clone, Copy, Debug)]
+pub struct ModulatedDelaySignals<'a, F> {
+    /// The offset of the [`centre`](Sweep::centre), added by its law to the ramped centre in
+    /// seconds. The sum is clamped into the line.
+    pub centre: Modulation<'a, F>,
+    /// The offset of the [`depth`](Sweep::depth), added by its law to the ramped depth in seconds.
+    /// The sum is clamped into the line: under none is none.
+    pub depth: Modulation<'a, F>,
+    /// The offset of the [`rate`](Sweep::rate), added by its law to the rate in hertz, frame by
+    /// frame (an [`Octaves`](tutti_dsp_interpolation::Offset::Octaves) offset of 1 doubles it). The
+    /// LFOs keep their step under half a cycle a frame, either way.
+    pub rate: Modulation<'a, F>,
+    /// The offset of the [`feedback`](Sweep::feedback), added by its law to the ramped feedback.
+    /// The sum is clamped into `0..=`[`Feedback::MAX_STABLE`].
+    pub feedback: Modulation<'a, F>,
+}
 
 /// A delay line per channel, each read at `delay(t) = centre + depth * sin(2 pi (rate t + offset))`
 /// with the recirculation of a feedback comb: the structure behind flanging, chorus and vibrato
@@ -33,6 +74,10 @@ const SPREAD: usize = 3;
 /// [`feedback`](Sweep::feedback) is ramped over the `steps` the effect was built with. The LFO is
 /// the closed form of a sine at each frame, so any cut of the stream into blocks renders the same
 /// bits.
+///
+/// **[`ModulatedDelaySignals`]** move the four controls at every frame: each offset is added to the
+/// control's ramped value, and the LFOs' phase at a frame is the sum of the steps of the frames
+/// before it.
 ///
 /// **The loop** is [`DelayLine::tick`]: the feedback tap is read one frame nearer than the delay
 /// before the push and the output at the delay after it, so the loop's period is the delay. A delay
@@ -57,7 +102,10 @@ const SPREAD: usize = 3;
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_delay_line::DelayTime;
-/// use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
+/// use tutti_dsp_time_varying_delay::{
+///     ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
+/// };
 /// use tutti_units::{Cents, Hz, SampleRate, Samples, Seconds};
 ///
 /// let rate = SampleRate::HZ_48000;
@@ -77,7 +125,10 @@ const SPREAD: usize = 3;
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
-/// vibrato.process(&mut block).unwrap();
+/// let zeros = vec![0.0f64; 9_600];
+/// let still = Modulation { law: Offset::Linear, frames: &zeros };
+/// let signals = ModulatedDelaySignals { centre: still, depth: still, rate: still, feedback: still };
+/// vibrato.process(signals, &mut block).unwrap();
 /// // Past the first 200 frames the line is full: the delay is the read of the ramp.
 /// let delays: Vec<f64> = (200..9_600).map(|n| n as f64 - output[n]).collect();
 /// let (least, most) = delays
@@ -92,6 +143,13 @@ pub struct ModulatedDelay<F> {
     mode: InterpolationMode,
     lines: Box<[DelayLine<F>]>,
     lfos: Box<[Lfo]>,
+    /// The rate of the controls, which the LFOs run at between the frames that move it by an
+    /// offset.
+    rate: Hz,
+    /// Whether the last call that ran a frame had an offset that was not zero.
+    driving: bool,
+    /// The greatest feedback a frame with offsets has run since the lines were last silent.
+    driven_gain: Option<f64>,
     /// The delay the LFO sweeps around.
     centre: Ramp<Position>,
     /// How far the delay moves either side of the centre, in frames.
@@ -112,11 +170,11 @@ impl<F: Float> ModulatedDelay<F> {
         let width = layout.width();
         let line = DelayLine::new(layout.longest().frames(sample_rate));
         let capacity = ReadPosition::from_samples(line.capacity());
-        let lfo = Lfo::new(
-            LfoWave::Sine,
+        let rate = in_domain(
             Hz::finite(sweep.rate.get()).unwrap_or(Hz::ZERO),
             sample_rate,
         );
+        let lfo = Lfo::new(LfoWave::Sine, rate, sample_rate);
         let mut this = Self {
             sample_rate,
             mode: layout.interpolation(),
@@ -128,6 +186,9 @@ impl<F: Float> ModulatedDelay<F> {
                 })
                 .collect(),
             lines: (0..width.count()).map(|_| line.clone()).collect(),
+            rate,
+            driving: false,
+            driven_gain: None,
             centre: Ramp::new(Position::new(ReadPosition::ZERO)),
             depth: Ramp::new(0.0),
             feedback: Ramp::new(F::ZERO).steps(layout.steps()),
@@ -165,6 +226,7 @@ impl<F: Float> ModulatedDelay<F> {
             self.depth.retarget_by(frames, Steps::Rate(DELAY_SLEW));
         }
         if sweep.rate.get().is_finite() {
+            self.rate = in_domain(sweep.rate, self.sample_rate);
             for lfo in &mut self.lfos {
                 lfo.retarget(sweep.rate, self.sample_rate);
             }
@@ -205,16 +267,19 @@ impl<F: Float> ModulatedDelay<F> {
         self.lines.iter().all(DelayLine::is_at_rest)
     }
 
-    /// Silences every line. The controls keep their targets and the LFOs their phases.
+    /// Silences every line. The controls keep their targets and the LFOs their phases, and
+    /// [`tail`](Self::tail) no longer counts what earlier offsets fed the lines.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.reset();
         }
+        self.driving = false;
+        self.driven_gain = None;
     }
 
     /// Moves the effect on by `frames` frames of silence without running them, in constant time:
-    /// each LFO and each control ramp is where `frames` frames of [`process`](Self::process) would
-    /// leave it, and every line is silenced.
+    /// each LFO and each control ramp is where `frames` frames of [`process`](Self::process) with
+    /// offsets of 0 would leave it, and every line is silenced.
     ///
     /// For an effect whose lines are silent (new or [`reset`](Self::reset)), `advance(n)` then
     /// `process` gives the same output, bit for bit, as `process` of `n` frames of silence then
@@ -258,8 +323,31 @@ impl<F: Float> ModulatedDelay<F> {
     /// [`Tail::Unknown`]; [`is_at_rest`](Self::is_at_rest) says when it is over. A sweep that stays on its
     /// centre (no depth, no centre moving) is a delay at rest, whose reads are bounded through their
     /// response at every feedback.
+    ///
+    /// **With [offsets](ModulatedDelaySignals).** While the last call that ran a frame had an offset
+    /// that was not zero, what the next frames are moved by is not known, and the figure is the worst
+    /// any offsets reach: for a [`Nearest`](InterpolationMode::Nearest) or a
+    /// [`Linear`](InterpolationMode::Linear) read (and Lagrange of order 0 or 1),
+    /// [`tail_ceiling`](Self::tail_ceiling) at [`Feedback::MAX_STABLE`], and for a read with
+    /// negative weights [`Tail::Unknown`]. The finite figure holds because a read of non-negative
+    /// weights that sum to 1 never passes on more than the largest frame it reads, whatever the delay
+    /// does; every delay is clamped to the line, so a trip takes at most the line and the frames a
+    /// read spreads an echo over; and every feedback is clamped to `g = 0.99`, so the echoes of
+    /// more than `n` trips sum to at most `g^n / (1 - g)` of the input's peak. It is long: at
+    /// -120 dB, about 1800 times the line.
+    ///
+    /// Once a call's offsets are all zero the figure is for the sweep again, counted from the first
+    /// frame of zero offsets and no input. What the lines carry was fed round at up to the greatest
+    /// feedback the offsets reached, so until the lines are silent ([`reset`](Self::reset),
+    /// [`advance`](Self::advance) or at rest) the trips are counted at that feedback if it is the
+    /// larger, and as for a delay that moves. The echoes still to come make `n` trips or more, each
+    /// no longer than the sweep's longest delay, and the whole path's feedback is at most `g^m` for
+    /// its `m >= n` trips, so the bound of the moving read holds at that `g`.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.driving {
+            return self.tail_ceiling(Feedback::MAX_STABLE, floor);
+        }
         self.ring(
             self.centre.target().get(),
             self.depth.target(),
@@ -293,6 +381,9 @@ impl<F: Float> ModulatedDelay<F> {
     /// ```
     #[must_use]
     pub fn tail_at(&self, sweep: &Sweep, floor: Db) -> Tail {
+        if self.driving {
+            return self.tail_ceiling(Feedback::MAX_STABLE, floor);
+        }
         self.ring(
             self.centre_to(sweep).unwrap_or(self.centre.target().get()),
             self.depth_to(sweep).unwrap_or(self.depth.target()),
@@ -310,7 +401,10 @@ impl<F: Float> ModulatedDelay<F> {
         let depth = larger(self.depth.now(), depth_to);
         let reach = (centre + depth).min(self.capacity.span().get());
         let gain = larger(self.feedback.now().into(), feedback_to);
-        if depth > 0.0 || self.centre.now().get() != centre_to {
+        let gain = self.driven_gain.map_or(gain, |driven| larger(gain, driven));
+        // What a driven call fed into the lines was not fed by a delay at rest.
+        let driven = self.driven_gain.is_some();
+        if driven || depth > 0.0 || self.centre.now().get() != centre_to {
             echo_train_to_input_moving(reach, SPREAD, self.mode.taps(), gain, floor)
         } else {
             Tail::Finite(echo_train_to_input(
@@ -371,17 +465,65 @@ impl<F: Float> ModulatedDelay<F> {
     }
 
     /// Runs channel `c` of the block's input through its line into channel `c` of its output, frame
-    /// `i` at the delay `centre + depth * lfo` of that frame and the feedback of that frame.
+    /// `i` at the delay `centre + depth * lfo` of that frame and the feedback of that frame, each
+    /// control moved by its offset of the frame.
+    ///
+    /// The offset is added to the control's ramped value and the sum clamped: the centre and the
+    /// depth into the line, the feedback into `0..=`[`Feedback::MAX_STABLE`], and the rate under
+    /// half a cycle a frame. Signals of zeros are the controls alone, bit for bit, and a call whose
+    /// signals are all zero takes the loop that reads no signal. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the effect's width. Nothing is
+    /// [`BlockMismatch`] when the block's input or output is not the effect's width, or
+    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
     /// processed then.
-    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    pub fn process(
+        &mut self,
+        signals: ModulatedDelaySignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
         let width = self.width();
         block.check_channels(width, width)?;
         let frames = block.frames();
+        signals.centre.check(frames)?;
+        signals.depth.check(frames)?;
+        signals.rate.check(frames)?;
+        signals.feedback.check(frames)?;
+        if frames == Samples::ZERO {
+            return Ok(());
+        }
+        // Lines at rest carry nothing of an earlier call.
+        if self.driven_gain.is_some() && self.is_at_rest() {
+            self.driven_gain = None;
+        }
         let (input, mut output) = block.split();
+        // Offsets of zero move nothing by any law, so the loop that reads no signal gives the same
+        // bits, and where the stream is cut changes nothing.
+        self.driving = !(signals.centre.is_zero(frames)
+            && signals.depth.is_zero(frames)
+            && signals.rate.is_zero(frames)
+            && signals.feedback.is_zero(frames));
+        if self.driving {
+            self.run_driven(&signals, frames, &input, &mut output);
+        } else {
+            self.run_controls(frames, &input, &mut output);
+        }
+        for line in &mut self.lines {
+            if !line.is_finite() {
+                line.reset();
+            }
+        }
+        Ok(())
+    }
+
+    /// The block at the controls alone.
+    fn run_controls(
+        &mut self,
+        frames: Samples,
+        input: &Planes<'_, F>,
+        output: &mut PlanesMut<'_, F>,
+    ) {
         let centre = self.centre.block(frames);
         let depth = self.depth.block(frames);
         let feedback = self.feedback.block(frames);
@@ -395,12 +537,93 @@ impl<F: Float> ModulatedDelay<F> {
                 let delay = centre.at(i).get().saturating_add_frames(excursion);
                 *y = line.tick(x, delay, feedback.at(i), mode);
             }
-            if !line.is_finite() {
-                line.reset();
+        }
+    }
+
+    /// The block with each frame's controls moved by its offsets.
+    fn run_driven(
+        &mut self,
+        signals: &ModulatedDelaySignals<'_, F>,
+        frames: Samples,
+        input: &Planes<'_, F>,
+        output: &mut PlanesMut<'_, F>,
+    ) {
+        let n = frames.get();
+        let centre = self.centre.block(frames);
+        let depth = self.depth.block(frames);
+        let feedback = self.feedback.block(frames);
+        let mode = self.mode;
+        let sample_rate = self.sample_rate;
+        let hz = sample_rate.get();
+        let capacity = self.capacity;
+        let longest = capacity.span().get();
+        let base = self.rate.get();
+        // The LFOs step at the control's rate on entry: the offset 0.
+        let mut last_rate = 0.0f64.to_bits();
+        let mut greatest = self.driven_gain.unwrap_or(0.0);
+        let mut chunk = [FrameControls {
+            centre: ReadPosition::ZERO,
+            depth: 0.0,
+            feedback: F::ZERO,
+            rate: None,
+        }; CHUNK];
+        for start in (0..n).step_by(CHUNK) {
+            let chunk = &mut chunk[..CHUNK.min(n - start)];
+            for (i, frame) in (start..).zip(chunk.iter_mut()) {
+                // The laws run in seconds and the move is added in frames, so an offset of 0 is the
+                // ramped value itself, not rounded through seconds.
+                let at = centre.at(i).get();
+                let seconds = at.span().get() / hz;
+                let moved = signals.centre.apply(seconds, i);
+                let centre = at
+                    .saturating_add_frames((moved - seconds) * hz)
+                    .min(capacity);
+                let at = depth.at(i);
+                let seconds = at / hz;
+                let moved = signals.depth.apply(seconds, i);
+                let depth = (at + (moved - seconds) * hz).clamp(0.0, longest);
+                let ramped = feedback.at(i).into();
+                let gain = Feedback::clamped(signals.feedback.apply(ramped, i));
+                greatest = greatest.max(gain.get());
+                let offset = signals.rate.offset(i).to_bits();
+                let rate = (offset != last_rate).then(|| {
+                    // The LFO keeps the step under half a cycle a frame, which is the clamp.
+                    Hz::new(signals.rate.apply(base, i))
+                });
+                last_rate = offset;
+                *frame = FrameControls {
+                    centre,
+                    depth,
+                    feedback: F::from_unit(gain),
+                    rate,
+                };
+            }
+            for (c, (line, lfo)) in self.lines.iter_mut().zip(&mut self.lfos).enumerate() {
+                let x = &input.plane(c)[start..start + chunk.len()];
+                let y = &mut output.plane_mut(c)[start..start + chunk.len()];
+                for ((y, &x), frame) in y.iter_mut().zip(x).zip(chunk.iter()) {
+                    if let Some(rate) = frame.rate {
+                        lfo.retarget(rate, sample_rate);
+                    }
+                    let excursion = frame.depth * lfo.value().get();
+                    lfo.advance(Samples::new(1));
+                    let delay = frame.centre.saturating_add_frames(excursion);
+                    *y = line.tick(x, delay, frame.feedback, mode);
+                }
             }
         }
-        Ok(())
+        // Back to the control's step: `advance` and the loop with no signal run at it.
+        for lfo in &mut self.lfos {
+            lfo.retarget(self.rate, sample_rate);
+        }
+        self.driven_gain = Some(greatest);
     }
+}
+
+/// `rate` in the LFO's domain: at most half the sample rate either way.
+fn in_domain(rate: Hz, sample_rate: SampleRate) -> Hz {
+    let most = sample_rate.get() / 2.0;
+    Hz::new(rate.get().clamp(-most, most))
 }
 
 #[cfg(test)]

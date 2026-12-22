@@ -7,8 +7,10 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_time_varying_delay::{
-    ModulatedDelay, ModulatedDelayLayout, Phaser, PhaserControls, PhaserLayout, Sweep, SweepRange,
+    ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Phaser, PhaserControls,
+    PhaserLayout, Sweep, SweepRange,
 };
 use tutti_units::{Phase, SampleRate, Samples, Seconds};
 
@@ -43,8 +45,19 @@ fn effects(c: &mut Criterion) {
             .with_interpolation(mode),
             &Sweep::CHORUS,
         );
+        let zeros = vec![0.0f32; FRAMES];
+        let none = Modulation {
+            law: Offset::Linear,
+            frames: &zeros,
+        };
+        let signals = ModulatedDelaySignals {
+            centre: none,
+            depth: none,
+            rate: none,
+            feedback: none,
+        };
         group.bench_function(name, |b| {
-            b.iter(|| run(|block| delay.process(block), &input, &mut output));
+            b.iter(|| run(|block| delay.process(signals, block), &input, &mut output));
         });
     }
     for stages in [4, 8] {

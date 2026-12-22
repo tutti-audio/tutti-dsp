@@ -5,6 +5,7 @@ use super::*;
 use tutti_dsp_fixtures::{
     assert_tail_covers, channel, dtft_magnitude, impulse, noise, render, tail_stimuli,
 };
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Cents, Db, Feedback, Hz, Seconds};
 
@@ -38,9 +39,29 @@ fn build_reading(
     )
 }
 
+/// Signals of zeros: nothing drives the controls.
+fn silent<F: Float>(zeros: &[F]) -> ModulatedDelaySignals<'_, F> {
+    let none = Modulation {
+        law: Offset::Linear,
+        frames: zeros,
+    };
+    ModulatedDelaySignals {
+        centre: none,
+        depth: none,
+        rate: none,
+        feedback: none,
+    }
+}
+
+/// Runs `block` with nothing driving the controls.
+fn undriven<F: Float>(delay: &mut ModulatedDelay<F>, block: &mut Block<'_, F>) {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    delay.process(silent(&zeros), block).unwrap();
+}
+
 fn run(delay: &mut ModulatedDelay<f64>, input: &[f64], cut: usize) -> Vec<f64> {
     render(delay.width(), delay.width(), input, cut, |_, block| {
-        delay.process(block).unwrap()
+        undriven(delay, block);
     })
 }
 
@@ -363,7 +384,7 @@ fn a_block_of_another_width_is_refused() {
         tutti_buffers::PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
     )
     .unwrap();
-    assert!(delay.process(&mut block).is_err());
+    assert!(delay.process(silent(&[0.0; 8]), &mut block).is_err());
 }
 
 /// A control that is not finite is not taken: the delay keeps what it had.
@@ -472,7 +493,7 @@ fn the_tail_covers_the_ring_out() {
                     ChannelCount::STEREO,
                     &planar,
                     512,
-                    |_, b| delay.process(b).unwrap(),
+                    |_, b| undriven(&mut delay, b),
                 );
                 for c in 0..2 {
                     assert_tail_covers(
@@ -544,7 +565,7 @@ fn the_tail_covers_the_ring_out_with_the_depth_in_flight() {
                 ChannelCount::STEREO,
                 &planar,
                 512,
-                |_, b| delay.process(b).unwrap(),
+                |_, b| undriven(&mut delay, b),
             );
             for c in 0..2 {
                 assert_tail_covers(
@@ -785,7 +806,7 @@ fn assert_tail_covers_worst_input(mode: InterpolationMode, s: &Sweep, floor: Db,
                 ChannelCount::MONO,
                 x,
                 512,
-                |_, b| delay.process(b).unwrap(),
+                |_, b| undriven(&mut delay, b),
             )]
         },
     );
@@ -920,7 +941,7 @@ fn ring_to_rest(
     let heard: Vec<f32> = noise(burst, 7).iter().map(|&v| v as f32).collect();
     let process = |delay: &mut ModulatedDelay<f32>, x: &[f32]| {
         render(ChannelCount::MONO, ChannelCount::MONO, x, 64, |_, b| {
-            delay.process(b).unwrap();
+            undriven(delay, b);
         })
     };
     process(&mut delay, &heard);
@@ -965,7 +986,7 @@ fn a_ring_with_the_sweep_on_reaches_exact_rest_at_every_feedback() {
                     &[0.0f32; 4_000],
                     64,
                     |_, b| {
-                        delay.process(b).unwrap();
+                        undriven(&mut delay, b);
                     },
                 );
                 assert!(silence.iter().all(|&y| y.to_bits() == 0), "{mode:?} {g}");
@@ -992,7 +1013,7 @@ fn a_skipped_ring_gives_the_bits_of_one_that_ran_the_silence() {
                 &vec![0.0f32; gap],
                 64,
                 |_, b| {
-                    ran.process(b).unwrap();
+                    undriven(&mut ran, b);
                 },
             );
             skipped.advance(Samples::new(gap));
@@ -1004,7 +1025,7 @@ fn a_skipped_ring_gives_the_bits_of_one_that_ran_the_silence() {
                     &back,
                     100,
                     |_, blk| {
-                        ran.process(blk).unwrap();
+                        undriven(&mut ran, blk);
                     },
                 ),
                 render(
@@ -1013,7 +1034,7 @@ fn a_skipped_ring_gives_the_bits_of_one_that_ran_the_silence() {
                     &back,
                     100,
                     |_, blk| {
-                        skipped.process(blk).unwrap();
+                        undriven(&mut skipped, blk);
                     },
                 ),
             );
@@ -1042,10 +1063,609 @@ fn a_delay_is_at_rest_when_every_line_is() {
         &x,
         64,
         |_, b| {
-            delay.process(b).unwrap();
+            undriven(&mut delay, b);
         },
     );
     assert!(!delay.is_at_rest());
     delay.reset();
     assert!(delay.is_at_rest());
+}
+
+// The per-frame offsets.
+
+/// One offset per frame for each control, with its law.
+struct Drive<F> {
+    centre: (Offset, Vec<F>),
+    depth: (Offset, Vec<F>),
+    rate: (Offset, Vec<F>),
+    feedback: (Offset, Vec<F>),
+}
+
+impl<F: Float> Drive<F> {
+    fn zeros(frames: usize) -> Self {
+        let none = || (Offset::Linear, vec![F::ZERO; frames]);
+        Self {
+            centre: none(),
+            depth: none(),
+            rate: none(),
+            feedback: none(),
+        }
+    }
+
+    fn signals(&self, at: core::ops::Range<usize>) -> ModulatedDelaySignals<'_, F> {
+        fn of<F>(signal: &(Offset, Vec<F>), at: core::ops::Range<usize>) -> Modulation<'_, F> {
+            Modulation {
+                law: signal.0,
+                frames: &signal.1[at],
+            }
+        }
+        ModulatedDelaySignals {
+            centre: of(&self.centre, at.clone()),
+            depth: of(&self.depth, at.clone()),
+            rate: of(&self.rate, at.clone()),
+            feedback: of(&self.feedback, at),
+        }
+    }
+
+    /// The planar `input` through `delay`, driven, `cut` frames a call.
+    fn run(&self, delay: &mut ModulatedDelay<F>, input: &[F], cut: usize) -> Vec<F> {
+        render(delay.width(), delay.width(), input, cut, |at, block| {
+            delay.process(self.signals(at), block).unwrap();
+        })
+    }
+}
+
+/// `frames` frames of seconds, at the rate.
+fn secs(frames: f64) -> f64 {
+    frames / RATE.get()
+}
+
+fn assert_same_bits<F: Float>(a: &[F], b: &[F], what: &str) {
+    assert_eq!(a.len(), b.len());
+    let differs = a
+        .iter()
+        .zip(b)
+        .position(|(&a, &b)| Into::<f64>::into(a).to_bits() != Into::<f64>::into(b).to_bits());
+    assert_eq!(differs, None, "{what}: the first frame that differs");
+}
+
+/// The centre's offset is added by its law to the centre's seconds at its frame alone: read off a
+/// ramp, the delay at frame `n` is `100 + k(n)` frames in the linear law and `100 * 2^o(n)` in
+/// octaves.
+#[test]
+fn a_centre_offset_follows_its_law_at_each_frame() {
+    let s = sweep(secs(100.0), 0.0, 1.0, 0.0);
+    let frames = 1_000;
+    let linear = |n: usize| (n % 11) as f64 - 5.0 + 0.25;
+    let octaves = |n: usize| (n % 3) as f64 - 1.0;
+    let laws: [(Offset, Vec<f64>, Vec<f64>); 2] = [
+        (
+            Offset::Linear,
+            (0..frames).map(|n| secs(linear(n))).collect(),
+            (0..frames).map(|n| 100.0 + linear(n)).collect(),
+        ),
+        (
+            Offset::Octaves,
+            (0..frames).map(octaves).collect(),
+            (0..frames).map(|n| 100.0 * 2f64.powf(octaves(n))).collect(),
+        ),
+    ];
+    for (law, offsets, want) in laws {
+        let mut drive = Drive::zeros(frames);
+        drive.centre = (law, offsets);
+        let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s);
+        let y = drive.run(&mut delay, &ramp(2, frames), 300);
+        for c in 0..2 {
+            for (n, &y) in channel(&y, ChannelCount::STEREO, c)
+                .iter()
+                .enumerate()
+                .skip(200)
+            {
+                let d = n as f64 - y;
+                assert!((d - want[n]).abs() < 1e-8, "{law:?} {c} {n}: {d}");
+            }
+        }
+    }
+}
+
+/// The depth's offset is added to the depth under the sine, each frame and each channel:
+/// `200 + (50 + k(n)) sin(2 pi (7 n / fs + c / 4))`.
+#[test]
+fn a_depth_offset_is_added_to_the_depth_of_each_frame() {
+    let s = sweep(secs(200.0), secs(50.0), 7.0, 0.0);
+    let frames = 6_000;
+    let k = |n: usize| (n % 13) as f64 - 6.0;
+    let mut drive = Drive::zeros(frames);
+    drive.depth.1 = (0..frames).map(|n| secs(k(n))).collect();
+    let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s);
+    let y = drive.run(&mut delay, &ramp(2, frames), 512);
+    for c in 0..2 {
+        for (n, &y) in channel(&y, ChannelCount::STEREO, c)
+            .iter()
+            .enumerate()
+            .skip(400)
+        {
+            let phase = 7.0 * n as f64 / RATE.get() + c as f64 * 0.25;
+            let want = 200.0 + (50.0 + k(n)) * (core::f64::consts::TAU * phase).sin();
+            let d = n as f64 - y;
+            assert!((d - want).abs() < 1e-8, "{c} {n}: {d} against {want}");
+        }
+    }
+}
+
+/// The rate's offset moves the step of each frame, so the phase at a frame is the sum of the steps
+/// of the frames before it, on every channel; and a later call whose offsets are zero runs on from
+/// there at the control's own rate.
+#[test]
+fn the_phase_is_the_sum_of_the_rates_of_the_frames_before() {
+    let (centre, depth, rate) = (200.0, 100.0, 40.0);
+    let s = sweep(secs(centre), secs(depth), rate, 0.0);
+    let (driven, frames) = (3_000, 5_000);
+    let octaves = |n: usize| {
+        if n < driven {
+            ((n / 700) % 3) as f64 - 1.0
+        } else {
+            0.0
+        }
+    };
+    let mut drive = Drive::zeros(frames);
+    drive.rate = (Offset::Octaves, (0..frames).map(octaves).collect());
+    let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s);
+    // Calls of 1 000 frames: the last two have only zeros and take the loop with no signal.
+    let y = drive.run(&mut delay, &ramp(2, frames), 1_000);
+    let mut phases = vec![0.0f64; frames];
+    for n in 1..frames {
+        phases[n] = phases[n - 1] + rate * 2f64.powf(octaves(n - 1)) / RATE.get();
+    }
+    for c in 0..2 {
+        for (n, &y) in channel(&y, ChannelCount::STEREO, c)
+            .iter()
+            .enumerate()
+            .skip(400)
+        {
+            let phase = phases[n] + c as f64 * 0.25;
+            let want = centre + depth * (core::f64::consts::TAU * phase).sin();
+            let d = n as f64 - y;
+            assert!((d - want).abs() < 1e-7, "{c} {n}: {d} against {want}");
+        }
+    }
+}
+
+/// The feedback's offset is added to the feedback of the frame that writes the echo: with the
+/// centre at 100 frames the impulse comes back at 200 scaled by the feedback of frame 100, at 300
+/// by that of frames 100 and 200.
+#[test]
+fn a_feedback_offset_is_the_feedback_of_the_frame_that_writes_the_echo() {
+    let s = sweep(secs(100.0), 0.0, 1.0, 0.5);
+    let mut drive = Drive::zeros(500);
+    drive.feedback.1[100] = 0.25;
+    drive.feedback.1[200] = -0.375;
+    drive.feedback.1[300] = 0.125;
+    // Frames that write no echo.
+    drive.feedback.1[150] = 0.4;
+    drive.feedback.1[301] = -0.5;
+    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+    let y = drive.run(&mut delay, &impulse::<f64>(500), 64);
+    let want = [1.0, 0.75, 0.75 * 0.125, 0.75 * 0.125 * 0.625];
+    for (k, want) in want.into_iter().enumerate() {
+        let n = 100 * (k + 1);
+        assert!((y[n] - want).abs() < 1e-12, "frame {n}: {}", y[n]);
+    }
+}
+
+/// An offset moves the sweep by the sum's clamp: the centre and the depth stay in the line, and
+/// the feedback in `0..=0.99`.
+#[test]
+fn a_sum_past_either_end_is_clamped() {
+    let s = sweep(secs(100.0), secs(20.0), 7.0, 0.5);
+    let frames = 3_000;
+    let delays = |drive: &Drive<f64>| -> Vec<f64> {
+        let mut delay = build(
+            ChannelCount::MONO,
+            0.01,
+            Phase::START,
+            &sweep(secs(100.0), secs(20.0), 7.0, 0.0),
+        );
+        let y = drive.run(&mut delay, &ramp(1, frames), 256);
+        y.iter().enumerate().map(|(n, y)| n as f64 - y).collect()
+    };
+    let sine = |n: usize| (core::f64::consts::TAU * 7.0 * n as f64 / RATE.get()).sin();
+    let check = |drive: &Drive<f64>, want: &dyn Fn(usize) -> f64, what: &str| {
+        for (n, d) in delays(drive).into_iter().enumerate().skip(600) {
+            assert!(
+                (d - want(n)).abs() < 1e-8,
+                "{what} {n}: {d} against {}",
+                want(n)
+            );
+        }
+    };
+    let to = |x: f64| vec![x; frames];
+
+    // The line is 480 frames. A depth of 20 does not take the centre at an end back inside it.
+    let mut drive = Drive::zeros(frames);
+    drive.centre.1 = to(1e9);
+    check(
+        &drive,
+        &|n| (480.0 + 20.0 * sine(n)).min(480.0),
+        "centre high",
+    );
+    drive.centre.1 = to(-1e9);
+    check(&drive, &|n| (20.0 * sine(n)).max(0.0), "centre low");
+
+    let mut drive = Drive::zeros(frames);
+    drive.depth.1 = to(-1e9);
+    check(&drive, &|_| 100.0, "depth low");
+    drive.depth.1 = to(1e9);
+    check(
+        &drive,
+        &|n| (100.0 + 480.0 * sine(n)).clamp(0.0, 480.0),
+        "depth high",
+    );
+
+    for (offset, gain) in [(10.0, Feedback::MAX_STABLE.get()), (-10.0, 0.0)] {
+        let mut drive = Drive::zeros(500);
+        drive.feedback.1 = vec![offset; 500];
+        let mut delay = build(
+            ChannelCount::MONO,
+            0.01,
+            Phase::START,
+            &sweep(secs(100.0), 0.0, 1.0, s.feedback.get()),
+        );
+        let y = drive.run(&mut delay, &impulse::<f64>(500), 64);
+        assert_eq!(y[200], gain, "feedback {offset}");
+    }
+}
+
+/// A rate offset past either end runs the LFO at half a cycle a frame and no more: the same bits
+/// as the offset that reaches the end exactly, and a sine read at every half cycle stays on the
+/// centre.
+#[test]
+fn a_rate_sum_past_either_end_is_clamped() {
+    let base = 40.0;
+    let s = sweep(secs(200.0), secs(100.0), base, 0.0);
+    let frames = 2_000;
+    let render_with = |offset: f64| {
+        let mut drive = Drive::zeros(frames);
+        drive.rate.1 = vec![offset; frames];
+        let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+        drive.run(&mut delay, &ramp(1, frames), 256)
+    };
+    for (far, end) in [(1e12, 24_000.0 - base), (-1e12, -24_000.0 - base)] {
+        let y = render_with(far);
+        assert_same_bits(&y, &render_with(end), "past the end");
+        for (n, y) in y.iter().enumerate().skip(400) {
+            assert!((n as f64 - y - 200.0).abs() < 1e-6, "{far} {n}");
+        }
+    }
+}
+
+/// Offsets of every control that vary, with stretches of zeros, over `frames` frames.
+fn moving<F: Float>(frames: usize) -> Drive<F> {
+    let wave = |n: usize, period: usize, size: f64| {
+        if (700..1_100).contains(&n) {
+            F::ZERO
+        } else {
+            F::from_design(((n % period) as f64 / period as f64 - 0.5) * size)
+        }
+    };
+    Drive {
+        centre: (
+            Offset::Linear,
+            (0..frames).map(|n| wave(n, 97, 0.002)).collect(),
+        ),
+        depth: (
+            Offset::Linear,
+            (0..frames).map(|n| wave(n, 131, 0.001)).collect(),
+        ),
+        rate: (
+            Offset::Octaves,
+            (0..frames).map(|n| wave(n, 53, 3.0)).collect(),
+        ),
+        feedback: (
+            Offset::Linear,
+            (0..frames).map(|n| wave(n, 71, 0.6)).collect(),
+        ),
+    }
+}
+
+/// Where the stream is cut into blocks changes no bit, with every control driven and ramps in
+/// flight, whether a block is all zeros or not.
+#[test]
+fn any_cut_of_a_driven_stream_renders_the_same_bits() {
+    let frames = 3_000;
+    let input = tutti_dsp_fixtures::planar(2, frames);
+    let drive = moving::<f64>(frames);
+    let render_cut = |cut: usize| {
+        let mut delay = build_reading(
+            ChannelCount::STEREO,
+            0.02,
+            quarter(),
+            InterpolationMode::CubicHermite,
+            &sweep(0.004, 0.0005, 3.0, 0.2),
+        );
+        delay.retarget(&sweep(0.006, 0.003, 9.0, 0.8));
+        drive.run(&mut delay, &input, cut)
+    };
+    let whole = render_cut(frames);
+    for cut in [1, 17, 64, 512] {
+        assert_same_bits(&render_cut(cut), &whole, &format!("cut {cut}"));
+    }
+}
+
+/// A frame that is not finite is an offset of 0, for every control.
+#[test]
+fn a_frame_that_is_not_finite_is_an_offset_of_zero() {
+    let frames = 2_000;
+    let input = tutti_dsp_fixtures::planar(2, frames);
+    let s = sweep(0.004, 0.002, 7.0, 0.5);
+    let render_drive = |drive: &Drive<f64>| {
+        let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+        drive.run(&mut delay, &input, 300)
+    };
+    let (mut bad, mut zeroed) = (moving::<f64>(frames), moving::<f64>(frames));
+    for (signal, other) in [
+        (&mut bad.centre, &mut zeroed.centre),
+        (&mut bad.depth, &mut zeroed.depth),
+        (&mut bad.rate, &mut zeroed.rate),
+        (&mut bad.feedback, &mut zeroed.feedback),
+    ] {
+        for n in (5..frames).step_by(7) {
+            signal.1[n] = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY][n % 3];
+            other.1[n] = 0.0;
+        }
+    }
+    assert_same_bits(&render_drive(&bad), &render_drive(&zeroed), "not finite");
+}
+
+/// A frame that is not finite moves nothing and is not zero, so a signal of them takes the
+/// per-frame loop to the same figures as the loop that reads no signal: the same bits, with ramps
+/// in flight, in both floats.
+#[test]
+fn the_per_frame_loop_at_offsets_of_zero_gives_the_bits_of_the_loop_with_no_signal() {
+    fn check<F: Float>(mode: InterpolationMode) {
+        let frames = 3_000;
+        let input: Vec<F> = tutti_dsp_fixtures::planar(2, frames)
+            .iter()
+            .map(|&v: &f64| F::from_design(v))
+            .collect();
+        let zeros = Drive::<F>::zeros(frames);
+        let mut nans = Drive::<F>::zeros(frames);
+        for signal in [
+            &mut nans.centre,
+            &mut nans.depth,
+            &mut nans.rate,
+            &mut nans.feedback,
+        ] {
+            signal.1.fill(F::from_design(f64::NAN));
+        }
+        let render_drive = |drive: &Drive<F>| {
+            let mut delay = ModulatedDelay::<F>::new(
+                &ModulatedDelayLayout::new(
+                    ChannelCount::STEREO,
+                    RATE,
+                    longest(0.02),
+                    Samples::new(2_000),
+                )
+                .with_spread(quarter())
+                .with_interpolation(mode),
+                &sweep(0.004, 0.0005, 3.0, 0.99),
+            );
+            delay.retarget(&sweep(0.006, 0.003, 9.0, 0.1));
+            drive.run(&mut delay, &input, 333)
+        };
+        assert_same_bits(&render_drive(&nans), &render_drive(&zeros), "the two loops");
+    }
+    for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
+        check::<f32>(mode);
+        check::<f64>(mode);
+    }
+}
+
+/// A signal shorter than the block is refused for each control, naming both lengths, and nothing
+/// runs: the output is as it was and the delay renders what one never asked renders.
+#[test]
+fn a_signal_shorter_than_the_block_is_refused() {
+    let s = sweep(0.002, 0.001, 7.0, 0.5);
+    let input = [0.5f64; 32];
+    for short in 0..4 {
+        let mut drive = Drive::<f64>::zeros(32);
+        for (i, signal) in [
+            &mut drive.centre,
+            &mut drive.depth,
+            &mut drive.rate,
+            &mut drive.feedback,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            signal.1.fill(0.001);
+            if i == short {
+                signal.1.truncate(31);
+            }
+        }
+        let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+        let mut output = [9.0f64; 32];
+        let mut block = Block::new(
+            tutti_buffers::Planes::new(&input, ChannelCount::MONO).unwrap(),
+            tutti_buffers::PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+        )
+        .unwrap();
+        let signals = ModulatedDelaySignals {
+            centre: Modulation {
+                law: Offset::Linear,
+                frames: &drive.centre.1,
+            },
+            depth: Modulation {
+                law: Offset::Linear,
+                frames: &drive.depth.1,
+            },
+            rate: Modulation {
+                law: Offset::Linear,
+                frames: &drive.rate.1,
+            },
+            feedback: Modulation {
+                law: Offset::Linear,
+                frames: &drive.feedback.1,
+            },
+        };
+        assert_eq!(
+            delay.process(signals, &mut block),
+            Err(BlockMismatch::Frames {
+                expected: Samples::new(32),
+                found: Samples::new(31),
+            }),
+            "control {short}"
+        );
+        assert_eq!(output, [9.0; 32]);
+        let mut fresh = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+        assert_same_bits(
+            &run(&mut delay, &ramp(1, 500), 100),
+            &run(&mut fresh, &ramp(1, 500), 100),
+            "after a refusal",
+        );
+    }
+}
+
+/// `advance` after driven frames stands for silent frames of offsets of zero: the LFOs run on at
+/// the control's rate from where the offsets left them.
+#[test]
+fn advance_after_driven_frames_is_the_silent_frames_it_stands_for() {
+    let s = sweep(0.002, 0.001, 7.0, 0.5);
+    let drive = moving::<f64>(1_000);
+    let heard = noise(2 * 1_000, 1);
+    let next = noise(2 * 2_000, 2);
+    for n in [1usize, 97, 48_000] {
+        let mut skipped = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+        drive.run(&mut skipped, &heard, 1_000);
+        let mut silent = skipped.clone();
+        skipped.advance(Samples::new(n));
+        silent.reset();
+        run(&mut silent, &vec![0.0; 2 * n], 4_096);
+        assert_same_bits(
+            &run(&mut skipped, &next, 2_000),
+            &run(&mut silent, &next, 2_000),
+            &format!("advance({n})"),
+        );
+    }
+}
+
+/// A delay at 8 kHz on a line of 8 frames, short enough to ring out in a test.
+fn short_line(mode: InterpolationMode, s: &Sweep) -> ModulatedDelay<f64> {
+    ModulatedDelay::new(
+        &ModulatedDelayLayout::new(
+            ChannelCount::MONO,
+            SampleRate::new(8_000.0).unwrap(),
+            longest(0.001),
+            Samples::new(16),
+        )
+        .with_interpolation(mode),
+        s,
+    )
+}
+
+fn finite(tail: Tail) -> usize {
+    match tail {
+        Tail::Finite(frames) => frames.get(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// While the offsets drive the delay the tail is the worst any offsets reach, finite for a read of
+/// non-negative weights and unknown for one with negative weights. It covers an input of one sign
+/// with the delay at the longest and the feedback at its highest, the offsets still on after the
+/// input stops.
+#[test]
+fn the_tail_while_driven_covers_every_offset() {
+    let s = sweep(0.0005, 0.0, 1.0, 0.0);
+    for floor in FLOORS {
+        let mut delay = short_line(InterpolationMode::Linear, &s);
+        let (heard, frames) = (4_000, 40_000);
+        let mut drive = Drive::zeros(frames);
+        drive.centre.1.fill(1.0);
+        drive.feedback.1.fill(1.0);
+        let mut input = vec![0.0f64; frames];
+        input[..heard].fill(1.0);
+        let y = drive.run(&mut delay, &input, 512);
+        let tail = delay.tail(floor);
+        assert_eq!(tail, delay.tail_ceiling(Feedback::MAX_STABLE, floor));
+        assert_eq!(delay.tail_at(&Sweep::DEFAULT, floor), tail);
+        let tail = finite(tail);
+        assert!(heard + tail < frames);
+        assert_tail_covers("driven", &input[..heard], tail, floor, &[&y]);
+
+        let mut cubic = short_line(InterpolationMode::CubicHermite, &s);
+        drive.run(&mut cubic, &input[..512], 512);
+        assert_eq!(cubic.tail(floor), Tail::Unknown);
+    }
+}
+
+/// What a driven call fed into the lines at a high feedback is still there when the offsets stop:
+/// the figure counts its trips at that feedback until the lines are silent. The sweep's own
+/// figure, at its feedback of 0.9, is shorter than the ring-out.
+#[test]
+fn the_tail_after_driven_frames_covers_what_they_fed_the_lines() {
+    // A delay of 80 frames: a trip of the figure is 83, so its slack is small.
+    let s = sweep(0.01, 0.0, 1.0, 0.9);
+    for floor in FLOORS {
+        let mut delay = ModulatedDelay::<f64>::new(
+            &ModulatedDelayLayout::new(
+                ChannelCount::MONO,
+                SampleRate::new(8_000.0).unwrap(),
+                longest(0.01),
+                Samples::new(16),
+            ),
+            &s,
+        );
+        let own = finite(delay.tail(floor));
+        let heard = 40_000;
+        let mut drive = Drive::zeros(heard);
+        drive.feedback.1.fill(1.0);
+        let input = vec![1.0f64; heard];
+        drive.run(&mut delay, &input, 512);
+        // The first quiet call: the node reads the tail after it.
+        let quiet = run(&mut delay, &[0.0; 64], 64);
+        let tail = finite(delay.tail(floor));
+        let rest = run(&mut delay, &vec![0.0; tail + 1_000], 512);
+        let after: Vec<f64> = input.iter().copied().chain(quiet).chain(rest).collect();
+        assert_tail_covers("after driven", &input, tail, floor, &[&after[..]]);
+        let level = floor.to_amplitude().get();
+        assert!(
+            after[heard + own..].iter().any(|y| y.abs() > level),
+            "the sweep's own figure, {own} frames, would cover it: the case shows nothing"
+        );
+        // A silenced line carries none of it.
+        delay.reset();
+        assert_eq!(finite(delay.tail(floor)), own);
+    }
+}
+
+/// A read with negative weights at rest is bounded through its response; after driven frames its
+/// lines were not fed at rest, so at a feedback of 0.9 the length is unknown until they are silent:
+/// by `reset`, by `advance`, or by running to exact rest.
+#[test]
+fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
+    let s = sweep(0.0005, 0.0, 1.0, 0.9);
+    let driven = || {
+        let mut delay = short_line(InterpolationMode::CubicHermite, &s);
+        let own = delay.tail(TAIL_FLOOR);
+        let mut drive = Drive::zeros(64);
+        drive.centre.1.fill(secs(1.0));
+        drive.run(&mut delay, &[0.5; 64], 64);
+        run(&mut delay, &[0.0; 1], 1);
+        assert_eq!(delay.tail(TAIL_FLOOR), Tail::Unknown);
+        assert!(matches!(own, Tail::Finite(_)));
+        (delay, own)
+    };
+    let (mut delay, own) = driven();
+    delay.reset();
+    assert_eq!(delay.tail(TAIL_FLOOR), own);
+    let (mut delay, own) = driven();
+    delay.advance(Samples::ZERO);
+    assert_eq!(delay.tail(TAIL_FLOOR), own);
+    let (mut delay, own) = driven();
+    while !delay.is_at_rest() {
+        run(&mut delay, &[0.0; 512], 512);
+    }
+    run(&mut delay, &[0.0; 1], 1);
+    assert_eq!(delay.tail(TAIL_FLOOR), own);
 }

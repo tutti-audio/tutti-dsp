@@ -18,6 +18,7 @@
 //!   recirculation. Flanging, chorus and vibrato are one structure with different numbers, so they
 //!   are values of [`Sweep`] and not types: [`Sweep::FLANGER`], [`Sweep::CHORUS`] and
 //!   [`Sweep::vibrato`].
+//!   [`ModulatedDelaySignals`] move its centre, depth, rate and feedback at every frame.
 //! - [`Phaser`] is a chain of first-order all-pass sections whose break frequency an LFO sweeps across
 //!   a [`SweepRange`], with recirculation. Added to the direct signal it has a notch for every two
 //!   stages, where a flanger has a comb of them.
@@ -72,7 +73,10 @@
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 //! use tutti_dsp_delay_line::DelayTime;
-//! use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+//! use tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_time_varying_delay::{
+//!     ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
+//! };
 //! use tutti_units::{Phase, SampleRate, Samples, Seconds};
 //!
 //! // A stereo flanger, the channels half a cycle apart.
@@ -92,7 +96,11 @@
 //!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 //! )
 //! .unwrap();
-//! flanger.process(&mut block).unwrap();
+//! // Nothing drives the controls.
+//! let zeros = [0.0f32; 64];
+//! let still = Modulation { law: Offset::Linear, frames: &zeros };
+//! let signals = ModulatedDelaySignals { centre: still, depth: still, rate: still, feedback: still };
+//! flanger.process(signals, &mut block).unwrap();
 //! // The wet signal starts silent: it is the input delayed by about a millisecond.
 //! assert_eq!(output[0], 0.0);
 //! ```
@@ -110,7 +118,7 @@ mod serde_tests;
 mod sweep;
 
 pub use layout::{ModulatedDelayLayout, PhaserLayout, PhaserLayoutError};
-pub use modulated_delay::ModulatedDelay;
+pub use modulated_delay::{ModulatedDelay, ModulatedDelaySignals};
 pub use phaser::{Phaser, PhaserControls, SweepRange, SweepRangeError};
 pub use sweep::{Sweep, VibratoError};
 

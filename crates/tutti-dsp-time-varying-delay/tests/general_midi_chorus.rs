@@ -5,8 +5,11 @@
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::DelayTime;
 use tutti_dsp_fixtures::{assert_tail_covers, tail_stimuli};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+use tutti_dsp_time_varying_delay::{
+    ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
+};
 use tutti_units::{Db, Feedback, Hz, Phase, SampleRate, Samples, Seconds, Tail};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -43,7 +46,18 @@ fn render(delay: &mut ModulatedDelay<f32>, input: &[f32], frames: usize) -> Vec<
         PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
     )
     .unwrap();
-    delay.process(&mut block).unwrap();
+    let zeros = vec![0.0f32; frames];
+    let none = Modulation {
+        law: Offset::Linear,
+        frames: &zeros,
+    };
+    let signals = ModulatedDelaySignals {
+        centre: none,
+        depth: none,
+        rate: none,
+        feedback: none,
+    };
+    delay.process(signals, &mut block).unwrap();
     output
 }
 

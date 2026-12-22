@@ -39,7 +39,10 @@ pub enum VibratoError {
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_delay_line::DelayTime;
-/// use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
+/// use tutti_dsp_time_varying_delay::{
+///     ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
+/// };
 /// use tutti_units::{Feedback, SampleRate, Samples, Seconds};
 ///
 /// let rate = SampleRate::HZ_48000;
@@ -59,7 +62,11 @@ pub enum VibratoError {
 ///     PlanesMut::new(&mut wet, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
-/// flanger.process(&mut block).unwrap();
+/// // Nothing drives the controls.
+/// let zeros = [0.0f64; 128];
+/// let none = Modulation { law: Offset::Linear, frames: &zeros };
+/// let signals = ModulatedDelaySignals { centre: none, depth: none, rate: none, feedback: none };
+/// flanger.process(signals, &mut block).unwrap();
 /// // The wet signal is the impulse 48 frames late, so the sum with the direct signal is `1 + z^-48`.
 /// assert!((wet[48] - 1.0).abs() < 1e-12);
 /// // Its gain is `|1 + e^(-j w 48)|`: nothing at 500 Hz and 1.5 kHz, 2 at 1 kHz.

@@ -3,8 +3,11 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::{DelayTime, InterpolationMode};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_time_varying_delay::{ModulatedDelay, ModulatedDelayLayout, Sweep};
+use tutti_dsp_time_varying_delay::{
+    ModulatedDelay, ModulatedDelayLayout, ModulatedDelaySignals, Sweep,
+};
 use tutti_units::{Feedback, Hz, Phase, SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 64;
@@ -30,6 +33,8 @@ fn a_modulated_delay_runs_in_every_read_mode_without_allocating() {
         let mut input = [0.25f32; 2 * FRAMES];
         input[FRAMES + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * FRAMES];
+        let zeros = [0.0f32; FRAMES];
+        let moved = [0.001f32; FRAMES];
         assert_no_alloc(|| {
             for round in 0..200 {
                 let sweep = Sweep {
@@ -45,7 +50,19 @@ fn a_modulated_delay_runs_in_every_read_mode_without_allocating() {
                     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
                 )
                 .unwrap();
-                delay.process(&mut block).unwrap();
+                // Every other pair of rounds drives the four controls.
+                let frames: &[f32] = if round % 4 < 2 { &zeros } else { &moved };
+                let offset = Modulation {
+                    law: Offset::Linear,
+                    frames,
+                };
+                let signals = ModulatedDelaySignals {
+                    centre: offset,
+                    depth: offset,
+                    rate: offset,
+                    feedback: offset,
+                };
+                delay.process(signals, &mut block).unwrap();
                 let _ = (
                     delay.tail(TAIL_FLOOR),
                     delay.tail_ceiling(Feedback::MAX_STABLE, TAIL_FLOOR),
