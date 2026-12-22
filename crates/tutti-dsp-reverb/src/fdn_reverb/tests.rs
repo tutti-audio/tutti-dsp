@@ -398,56 +398,64 @@ fn what_cannot_be_asked_or_built_is_refused() {
     assert!(matches!(err, BlockMismatch::Output { .. }));
 }
 
-/// The declared tail covers the ring-out: an impulse, a full-scale noise burst and a full-scale
-/// step (over the longest line) at two decays, with both mixing matrices and the diagonal one; past
-/// it no frame is above the floor of the input's peak, and the same for the input signed as each
-/// channel's response reversed.
-#[test]
-fn the_declared_tail_covers_the_ring_out() {
-    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
-        let rate = RATE;
-        for (matrix, lines) in [
-            (Matrix::Householder, 8),
-            (Matrix::Hadamard, 8),
-            (Matrix::Identity, 4),
-            (Matrix::Reflection(reflection(8)), 8),
-            (
-                Matrix::Circulant(Circulant::new(&orthogonal_row(8)).unwrap()),
-                8,
-            ),
-            (Matrix::Dense(Dense::new(8, &rotation(8)).unwrap()), 8),
-        ] {
-            for c in [controls(0.4, 0.1), controls(1.5, 0.5)] {
-                let l = FdnLayout::tuned(rate, lines).with_matrix(matrix.clone());
-                let mut reverb = build::<f32>(&l, &c);
-                let Tail::Finite(tail) = reverb.tail(floor) else {
-                    panic!("finite")
-                };
-                let longest = l.lengths.iter().map(|m| m.get()).max().unwrap();
-                for (name, input) in tail_stimuli(4 * longest) {
-                    reverb.reset();
-                    let mut x = input.clone();
-                    x.resize(input.len() + tail.get() + 2 * longest, 0.0);
-                    let out = run(&mut reverb, &x, 480);
-                    let what = format!("{matrix:?} {c:?}, {name}");
-                    assert_tail_covers(&what, &input, tail.get(), floor, &[&out[0], &out[1]]);
-                }
-                let mut strike = |x: &[f32]| {
-                    reverb.reset();
-                    run(&mut reverb, x, 480)
-                };
-                let h = strike(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1));
-                tutti_dsp_fixtures::assert_tail_covers_worst_input(
-                    &format!("{matrix:?} {c:?} {floor:?}"),
-                    &[&h[0], &h[1]],
-                    tail.get(),
-                    floor,
-                    tail.get(),
-                    strike,
-                );
+/// The declared tail to `floor` covers the ring-out: an impulse, a full-scale noise burst and a
+/// full-scale step (over the longest line) at two decays, with both mixing matrices and the diagonal
+/// one; past it no frame is above the floor of the input's peak, and the same for the input signed as
+/// each channel's response reversed.
+fn assert_the_declared_tail_covers_the_ring_out(floor: Db) {
+    let rate = RATE;
+    for (matrix, lines) in [
+        (Matrix::Householder, 8),
+        (Matrix::Hadamard, 8),
+        (Matrix::Identity, 4),
+        (Matrix::Reflection(reflection(8)), 8),
+        (
+            Matrix::Circulant(Circulant::new(&orthogonal_row(8)).unwrap()),
+            8,
+        ),
+        (Matrix::Dense(Dense::new(8, &rotation(8)).unwrap()), 8),
+    ] {
+        for c in [controls(0.4, 0.1), controls(1.5, 0.5)] {
+            let l = FdnLayout::tuned(rate, lines).with_matrix(matrix.clone());
+            let mut reverb = build::<f32>(&l, &c);
+            let Tail::Finite(tail) = reverb.tail(floor) else {
+                panic!("finite")
+            };
+            let longest = l.lengths.iter().map(|m| m.get()).max().unwrap();
+            for (name, input) in tail_stimuli(4 * longest) {
+                reverb.reset();
+                let mut x = input.clone();
+                x.resize(input.len() + tail.get() + 2 * longest, 0.0);
+                let out = run(&mut reverb, &x, 480);
+                let what = format!("{matrix:?} {c:?}, {name}");
+                assert_tail_covers(&what, &input, tail.get(), floor, &[&out[0], &out[1]]);
             }
+            let mut strike = |x: &[f32]| {
+                reverb.reset();
+                run(&mut reverb, x, 480)
+            };
+            let h = strike(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1));
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                &format!("{matrix:?} {c:?} {floor:?}"),
+                &[&h[0], &h[1]],
+                tail.get(),
+                floor,
+                tail.get(),
+                strike,
+            );
         }
     }
+}
+
+// One test for each floor, so that each runs alone in a few seconds.
+#[test]
+fn the_declared_tail_covers_the_ring_out() {
+    assert_the_declared_tail_covers_the_ring_out(TAIL_FLOOR);
+}
+
+#[test]
+fn the_declared_tail_covers_the_ring_out_to_minus_120_db() {
+    assert_the_declared_tail_covers_the_ring_out(Db::new(-120.0));
 }
 
 /// Any cut of the stream renders the same bits, with the decay moving through it.
