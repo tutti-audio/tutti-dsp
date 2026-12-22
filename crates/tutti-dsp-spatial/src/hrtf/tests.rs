@@ -809,3 +809,87 @@ fn the_f32_renderer_matches_the_direct_convolution_of_its_responses() {
         );
     }
 }
+
+/// A ring of four measurements whose responses are `len` frames.
+fn long_set(len: usize, partition: usize) -> Arc<HrtfSet<f64>> {
+    let irs: Vec<[Vec<f64>; 2]> = (0..4)
+        .map(|k| [noise(len, 300 + k), noise(len, 400 + k)])
+        .collect();
+    let measurements: Vec<HrtfMeasurement<'_, f64>> = AZIMUTHS
+        .iter()
+        .zip(&irs)
+        .map(|(&a, [left, right])| HrtfMeasurement {
+            direction: at(a, 0.0),
+            left,
+            right,
+        })
+        .collect();
+    Arc::new(HrtfSet::new(&measurements, RATE, RATE, Samples::new(partition)).unwrap())
+}
+
+/// `advance(n)`, whole or in two calls, is `n` frames of silence, bit for bit: with responses many
+/// partitions long, from a reset renderer and a ringing one, and with the gap ending inside a
+/// glide or past it.
+#[test]
+fn advance_is_the_silent_frames_it_stands_for() {
+    let bits = |y: Vec<f64>| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for (len, partition) in [(100, 8), (1000, 8), (1000, 64), (1000, 74)] {
+        let set = long_set(len, partition);
+        for n in [1, 7, 8, 9, 17, 61, 1000, (1 << 20) + 7] {
+            // The longest gap once: running it through short partitions takes too long.
+            if n > 1 << 20 && partition != 64 {
+                continue;
+            }
+            for reset in [false, true] {
+                let mut ran = HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(100));
+                render_binaural(&mut ran, &noise(211, 8), 17);
+                ran.retarget(at(-135.0, 0.0));
+                // The glide is 40 frames in when the gap starts.
+                render_binaural(&mut ran, &noise(40, 9), 17);
+                if reset {
+                    ran.reset();
+                }
+                let mut skipped = [None, Some(n / 3)].map(|split| {
+                    let mut renderer =
+                        HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(100));
+                    render_binaural(&mut renderer, &noise(211, 8), 17);
+                    renderer.retarget(at(-135.0, 0.0));
+                    render_binaural(&mut renderer, &noise(40, 9), 17);
+                    if reset {
+                        renderer.reset();
+                    }
+                    if let Some(first) = split {
+                        renderer.advance(Samples::new(first));
+                        renderer.advance(Samples::new(n - first));
+                    } else {
+                        renderer.advance(Samples::new(n));
+                    }
+                    renderer
+                });
+                render_binaural(&mut ran, &vec![0.0; n], 4096);
+                // A move made straight after the gap starts from the weights the gap ends on.
+                ran.retarget(at(20.0, 0.0));
+                let x = noise(len + 2 * partition + 150, 10);
+                let want = bits(render_binaural(&mut ran, &x, 17));
+                for renderer in &mut skipped {
+                    renderer.retarget(at(20.0, 0.0));
+                    assert_eq!(
+                        bits(render_binaural(renderer, &x, 17)),
+                        want,
+                        "{len} taps, partition {partition}, gap {n}, reset {reset}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A count no loop over frames or partitions could finish: the test is that the calls return.
+#[test]
+fn advance_over_any_count_returns() {
+    let mut renderer = HrtfBinaural::new(long_set(100, 1), at(60.0, 0.0), Samples::new(100));
+    renderer.advance(Samples::new(usize::MAX));
+    renderer.retarget(at(-60.0, 0.0));
+    render_binaural(&mut renderer, &noise(33, 8), 17);
+    renderer.advance(Samples::new(usize::MAX));
+}

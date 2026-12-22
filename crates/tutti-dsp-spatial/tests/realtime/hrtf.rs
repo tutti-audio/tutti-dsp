@@ -56,8 +56,11 @@ fn a_binaural_render_runs_without_allocating() {
             renderer.process(&mut block).unwrap();
             let _ = (renderer.tail(), renderer.latency());
         }
+        // Mid-ring, then reset: both paths of `advance`.
+        renderer.advance(Samples::new(1001));
         renderer.jump_to_target();
         renderer.reset();
+        renderer.advance(Samples::new(1001));
     });
 }
 

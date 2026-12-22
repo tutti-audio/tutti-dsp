@@ -412,11 +412,33 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     }
 
     /// Silences every convolver. The weights keep their targets, and every convolver its position in
-    /// its partition ([`Convolver::reset`]).
+    /// its partition ([`Convolver::reset`]), which [`advance`](Self::advance) moves over frames that
+    /// are not processed.
     pub fn reset(&mut self) {
         for voice in &mut self.voices {
             for ear in &mut voice.ears {
                 ear.reset();
+            }
+        }
+    }
+
+    /// Moves on by `frames` frames of silence without reading a block or writing one: the glide
+    /// advances and every convolver moves as [`Convolver::advance`] does, so every output that
+    /// follows, after any [`retarget`](Self::retarget), is bit for bit that of a renderer that ran
+    /// the silence.
+    ///
+    /// It asks nothing of the state. Allocates nothing, and its cost does not grow with `frames`:
+    /// for a renderer not processed since it was built or [reset](Self::reset) it moves counters,
+    /// and otherwise each of its convolvers, two for each of nine voices at most, does at most
+    /// three partitions' worth of work.
+    pub fn advance(&mut self, frames: Samples) {
+        self.blend.advance(frames);
+        if !self.blend.is_moving() {
+            self.from.copy_from_slice(&self.to);
+        }
+        for voice in &mut self.voices {
+            for ear in &mut voice.ears {
+                ear.advance(frames);
             }
         }
     }
