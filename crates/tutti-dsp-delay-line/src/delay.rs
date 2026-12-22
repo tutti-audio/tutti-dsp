@@ -177,6 +177,34 @@ impl<F: Float> Delay<F> {
         self.taps.fill(F::ZERO);
     }
 
+    /// Moves the ramps of the times, the feedback and the cross-feedback on by `frames` frames, as
+    /// processing that many does, without touching the lines, in constant time. For a delay whose
+    /// lines are [at rest](Self::is_at_rest) this is a run of `frames` frames of silent input at
+    /// offsets of zero, bit for bit: a caller that skips such a stretch calls it with the frames it
+    /// skipped, and a ramp in flight is where the run leaves it. A delay that still echoes is not
+    /// moved on by this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{Delay, DelayLayout, DelayTime};
+    /// use tutti_units::{SampleRate, Samples, Seconds};
+    ///
+    /// let layout = DelayLayout::new(ChannelCount::MONO, DelayTime::new(Seconds::new(1.0)).unwrap());
+    /// let mut delay = Delay::<f32>::new(&layout, SampleRate::HZ_48000, Samples::new(16));
+    /// assert!(delay.is_at_rest());
+    /// delay.advance(Samples::new(100_000));
+    /// assert!(delay.is_at_rest());
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        for time in &mut self.time {
+            time.advance(frames);
+        }
+        self.feedback.advance(frames);
+        self.cross.advance(frames);
+    }
+
     /// Moves every ramp to its target immediately, skipping the transition. Call it after the first
     /// `retarget` so the delay starts at its settings and does not fade in.
     pub fn jump_to_target(&mut self) {

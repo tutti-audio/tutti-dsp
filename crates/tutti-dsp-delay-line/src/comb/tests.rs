@@ -264,3 +264,27 @@ fn a_comb_reaches_rest_with_its_coefficient_ramping() {
         });
     }
 }
+
+/// `advance` on a comb at rest is a run of silence, bit for bit, with its coefficient ramping.
+#[test]
+fn advance_is_a_run_of_silence_with_the_coefficient_ramping() {
+    let width = ChannelCount::STEREO;
+    let x: Vec<f32> = planar(width.count(), 64)
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
+    for skipped in [0usize, 1, 7, 15, 16, 17, 1_000] {
+        let mut ran = Comb::<f32>::new(width, CombForm::Feedback, nz(4), bipolar(0.2), STEPS);
+        ran.retarget(bipolar(0.9));
+        let mut skip = ran.clone();
+        for _ in 0..skipped {
+            run_blocks(&mut ran, width, &vec![0.0; width.count()], &[1]);
+        }
+        skip.advance(Samples::new(skipped));
+        assert_eq!(
+            run_blocks(&mut skip, width, &x, &[64]),
+            run_blocks(&mut ran, width, &x, &[64]),
+            "{skipped}"
+        );
+    }
+}

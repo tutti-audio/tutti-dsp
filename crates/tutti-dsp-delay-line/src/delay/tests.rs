@@ -1679,3 +1679,41 @@ fn a_delay_with_its_time_moving_reaches_rest_at_the_highest_feedback() {
         });
     }
 }
+
+/// `advance` on a delay whose lines are empty is a run of silence, bit for bit, with its ramps in
+/// flight: the times gliding, the feedback and the cross-feedback ramping.
+#[test]
+fn advance_is_a_run_of_silence_with_the_ramps_in_flight() {
+    let zeros = vec![0.0f64; 2 * 4_096];
+    let run = |delay: &mut Delay<f64>, input: &[f64], cut: usize| -> Vec<f64> {
+        tutti_dsp_fixtures::render(
+            ChannelCount::STEREO,
+            ChannelCount::STEREO,
+            input,
+            cut,
+            |range, block| {
+                delay.process(silent(&zeros[..range.len()]), block).unwrap();
+            },
+        )
+    };
+    let rate = binary_rate();
+    let layout = stereo();
+    let x = wide_signal(2 * 4_096);
+    for skipped in [0usize, 1, 15, 16, 17, 333, 5_000] {
+        let mut ran = Delay::<f64>::new(&layout, rate, Samples::new(16));
+        // Delays of a few frames, so the feedback is heard while its ramp is in flight, and
+        // feedbacks that fall, so the tail tells where each ramp is.
+        let aim = |delay: &mut Delay<f64>| {
+            delay.retarget(&controls(12.0 / rate.get(), 0.6, 0.3), None);
+            delay.jump_to_target();
+            delay.retarget(&controls(3.0 / rate.get(), 0.2, 0.1), None);
+        };
+        aim(&mut ran);
+        let mut skip = Delay::<f64>::new(&layout, rate, Samples::new(16));
+        aim(&mut skip);
+        run(&mut ran, &vec![0.0; 2 * skipped], 7);
+        skip.advance(Samples::new(skipped));
+        assert_eq!(skip.tail(TAIL_FLOOR), ran.tail(TAIL_FLOOR), "{skipped}");
+        assert!(run(&mut skip, &x, 61) == run(&mut ran, &x, 61), "{skipped}");
+    }
+}

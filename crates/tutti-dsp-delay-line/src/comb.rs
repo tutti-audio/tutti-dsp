@@ -115,6 +115,30 @@ impl<F: Float> Comb<F> {
         }
     }
 
+    /// Moves the coefficient's ramp on by `frames` frames, as processing that many does, without
+    /// touching the loops, in constant time. For a comb that is [at rest](Self::is_at_rest) this is
+    /// a run of `frames` frames of silent input, bit for bit: a caller that skips such a stretch
+    /// calls it with the frames it skipped, and a ramp in flight is where the run leaves it. A comb
+    /// that still rings is not moved on by this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_delay_line::{Comb, CombForm};
+    /// use tutti_units::{Bipolar, Samples};
+    ///
+    /// let delay = NonZeroUsize::new(4).unwrap();
+    /// let gain = Bipolar::new(0.5).unwrap();
+    /// let mut comb = Comb::<f32>::new(ChannelCount::MONO, CombForm::Feedback, delay, gain, Samples::new(8));
+    /// comb.advance(Samples::new(100_000));
+    /// assert!(comb.is_at_rest());
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        self.gain.advance(frames);
+    }
+
     /// Moves the coefficient to its target immediately, skipping the transition. Call it after the
     /// first `retarget` so the comb starts at its settings and does not fade in.
     pub fn jump_to_target(&mut self) {
