@@ -2,7 +2,7 @@ use num_complex::Complex64;
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, Float, MAX_CHANNELS};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::{AnalogFilter, Bessel, BesselOrder, FilterType, NormalizedBy};
-use tutti_dsp_section::ring_out;
+use tutti_dsp_section::{SecondOrder, Section as _, Series};
 use tutti_units::{Hz, Latency, Real, SampleRate, Speed, Tail, Unit};
 
 use super::degree_of;
@@ -120,6 +120,17 @@ struct Section {
 }
 
 impl Section {
+    /// The section as a direct-form second-order section: the numerator is `1 + e / a` over `a`.
+    fn second_order(&self) -> SecondOrder<f64> {
+        SecondOrder {
+            b0: 1.0 + self.e[0],
+            b1: self.a[0] + self.e[1],
+            b2: self.a[1] + self.e[2],
+            a1: self.a[0],
+            a2: self.a[1],
+        }
+    }
+
     const IDENTITY: Self = Self {
         e: [0.0; 3],
         a: [0.0; 2],
@@ -295,21 +306,19 @@ impl NearFieldFilter {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops, until it is [`TAIL_FLOOR`] down: the
-    /// ring-out of the pole nearest the unit circle.
+    /// How long the output rings after the input stops: the frame past which it stays under
+    /// [`TAIL_FLOOR`] of the input's peak for every input, one of a single sign included. The sum of
+    /// the impulse response past it is bounded in closed form from the poles and residues of the
+    /// sections ([`Series::tail`]), with no run of the filter and no allocation: about a microsecond
+    /// a section in a release build.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        if self.len == 0 {
-            return Tail::None;
+        let mut series = Series::<SecondOrder<f64>, MAX_SECTIONS>::new();
+        for section in &self.sections[..self.len] {
+            // The room is one section for each of the filter's, at most `MAX_SECTIONS`.
+            let _ = series.push(section.second_order());
         }
-        ring_out(self.pole_radius(), 1, 0, TAIL_FLOOR)
-    }
-
-    /// The largest modulus of a pole.
-    fn pole_radius(&self) -> f64 {
-        self.poles()
-            .map(|p| Real::hypot(p.re, p.im))
-            .fold(0.0, f64::max)
+        series.tail(TAIL_FLOOR)
     }
 }
 
@@ -475,17 +484,15 @@ impl<F: Float> NearFieldCompensator<F> {
         Latency::ZERO
     }
 
-    /// How long the output rings after the input stops: the longest of the filters of the order.
+    /// How long the output rings after the input stops: the longest of the filters of the order,
+    /// each as [`NearFieldFilter::tail`] states it. Every channel has its own filter, so the figure
+    /// covers each channel's worst input.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        let radius = self.filters[..=usize::from(self.order.get())]
+        self.filters[..=usize::from(self.order.get())]
             .iter()
-            .map(NearFieldFilter::pole_radius)
-            .fold(0.0, f64::max);
-        if self.order.get() == 0 {
-            return Tail::None;
-        }
-        ring_out(radius, 1, 0, TAIL_FLOOR)
+            .map(NearFieldFilter::tail)
+            .fold(Tail::None, Tail::max)
     }
 
     /// Runs each channel of the block's input through the filter of its degree into the same

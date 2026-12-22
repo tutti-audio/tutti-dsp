@@ -509,3 +509,92 @@ fn a_radius_keeps_the_range_checked_shape() {
         ],
     });
 }
+
+/// `x` through the filter of degree `degree` (the first channel of that degree) of a compensator in
+/// `f64`: the other channels are silent.
+fn run_degree(
+    ord: AmbisonicOrder,
+    (source, speaker): (f64, f64),
+    rate: SampleRate,
+    degree: usize,
+    x: &[f64],
+) -> Vec<f64> {
+    let channels = ord.channels();
+    let n = x.len();
+    let mut input = vec![0.0f64; channels.count() * n];
+    input[degree * degree * n..degree * degree * n + n].copy_from_slice(x);
+    let mut compensator = NearFieldCompensator::<f64>::new(
+        ord,
+        radius(source),
+        radius(speaker),
+        Speed::SOUND_IN_AIR_20C,
+        rate,
+    );
+    let out = render(channels, channels, &input, 1_000, |_, b| {
+        compensator.process(b).unwrap();
+    });
+    out[degree * degree * n..degree * degree * n + n].to_vec()
+}
+
+/// The tail of every degree's filter covers the worst input of peak 1, for sources and loudspeakers
+/// from 5 cm to 1 km, at three rates, and is within 2.5 times the sum of the response (and 8
+/// frames): a filter of two sections costs the cascade's Chernoff slack.
+#[test]
+fn the_tail_of_each_degree_covers_the_worst_input_and_is_near_the_sum_of_the_response() {
+    for rate in [SampleRate::HZ_22050, RATE, SampleRate::HZ_192000] {
+        for radii in [
+            (0.5, 2.0),
+            (2.0, 0.5),
+            (0.05, 1_000.0),
+            (1.0, 1.0),
+            (1_000.0, 0.05),
+        ] {
+            for degree in 1..=3usize {
+                let ord = order(degree as u8);
+                let filter = NearFieldFilter::new(
+                    order(degree as u8),
+                    radius(radii.0),
+                    radius(radii.1),
+                    Speed::SOUND_IN_AIR_20C,
+                    rate,
+                );
+                let tail = match filter.tail() {
+                    Tail::Finite(tail) => tail.get(),
+                    // Equal radii make the filter the identity.
+                    Tail::None => 0,
+                    other => panic!("{radii:?} degree {degree} at {rate:?}: {other:?}"),
+                };
+                if tail > 200_000 {
+                    continue;
+                }
+                let length = tail.max(64);
+                let mut x = vec![0.0; tail + length + 1];
+                x[0] = 1.0;
+                let h = run_degree(ord, radii, rate, degree, &x);
+                let name = format!("{radii:?} degree {degree} at {rate:?}");
+                tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                    &name,
+                    &[&h],
+                    tail,
+                    TAIL_FLOOR,
+                    length,
+                    |x| vec![run_degree(ord, radii, rate, degree, x)],
+                );
+                let floor = TAIL_FLOOR.to_amplitude().get();
+                let mut sum = 0.0;
+                let mut measured = 0;
+                for (k, v) in h.iter().enumerate().rev() {
+                    sum += v.abs();
+                    if sum > floor {
+                        measured = k;
+                        break;
+                    }
+                }
+                assert!(
+                    tail as f64 <= 2.5 * measured as f64 + 8.0,
+                    "{name}: stated {tail}, measured {measured}"
+                );
+            }
+        }
+    }
+}
