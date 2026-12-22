@@ -27,6 +27,8 @@ serde = ["dep:serde", "tutti-units/serde", "tutti-dsp-window/serde"]
 [dependencies]
 # `Samples`, `Normalized` and `ReadPosition`, and `Real`, the float math the ramp is generic over.
 tutti-units.workspace = true
+# `BlockMismatch`, what a signal shorter than its block is refused with.
+tutti-buffers.workspace = true
 # `CosineWindow`, the taper of the windowed-sinc kernel.
 tutti-dsp-window.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.

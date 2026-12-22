@@ -20,6 +20,10 @@
 //! exponential or a smoothstep S-curve, read at a progress from 0 to 1. [`Exponent`] and [`Curvature`]
 //! are the range-checked parameters of its power and exponential variants.
 //!
+//! [`Offset`] is how a control signal moves a control (added, in octaves or in decibels), and a
+//! [`Modulation`] is such a signal, one offset per frame, that a runner adds to a control after its own
+//! smoothing: zero is the control's value exactly, and a frame that is not finite is zero.
+//!
 //! [`FadeLaw`] is the two gains of a crossfade, equal-amplitude or equal-power, after a smootherstep of
 //! the fade's position.
 //!
@@ -28,11 +32,11 @@
 //!
 //! Nothing here allocates, locks or waits: a ramp is read, retargeted and advanced on the audio
 //! thread, and each interpolation is a fixed number of operations. The crate is `no_std` and
-//! depends on `tutti-units` and `tutti-dsp-window`.
+//! depends on `tutti-units`, `tutti-buffers` and `tutti-dsp-window`.
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of `Law`, `Exponent`, `Curvature`, `FadeLaw`, the range-checked `Steps` and the settings of the windowed-sinc kernel. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of `Law`, `Offset`, `Exponent`, `Curvature`, `FadeLaw`, the range-checked `Steps` and the settings of the windowed-sinc kernel. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -56,6 +60,8 @@ mod hermite;
 mod lagrange;
 mod law;
 mod lerp;
+mod modulation;
+mod offset;
 mod parameter;
 mod progress;
 mod ramp;
@@ -66,6 +72,8 @@ pub use hermite::cubic_hermite;
 pub use lagrange::lagrange;
 pub use law::Law;
 pub use lerp::{Lerp, Position, lerp, lerp_step, step_distance};
+pub use modulation::Modulation;
+pub use offset::Offset;
 pub use parameter::{Curvature, Exponent};
 pub use progress::FrameProgress;
 pub use ramp::{Ramp, RampBlock, Steps};

@@ -924,6 +924,7 @@ dependencies = [
  "criterion",
  "serde",
  "serde_json",
+ "tutti-buffers",
  "tutti-dsp-window",
  "tutti-test-support",
  "tutti-units",
