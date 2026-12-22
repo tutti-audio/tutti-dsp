@@ -771,3 +771,33 @@ fn the_f32_clipper_follows_the_f64_one() {
         );
     }
 }
+
+/// `reset` clears the signal alone: a clipper that ran sound, was reset and skipped is one that ran
+/// as many frames of silence, bit for bit, wherever in a chunk the reset falls and with its controls
+/// still moving.
+#[test]
+fn reset_keeps_the_frames_the_chunks_fall_on() {
+    let x = sine(1_000.0, 0.6, 400);
+    for (sound, skipped) in [(17, 0), (61, 5), (17, 43), (61, 301)] {
+        let moving = || {
+            let mut s = clipper(800.0, 0.0);
+            s.retarget(&DiodeClipperControls {
+                cutoff: Hz::new(6_000.0),
+                drive: ClipperDrive::new(Db::new(24.0)).unwrap(),
+            })
+            .unwrap();
+            s
+        };
+        let mut ran = moving();
+        let _ = run(&mut ran, &vec![0.0; sound + skipped]);
+        let mut reset = moving();
+        let _ = run(&mut reset, &x[..sound]);
+        reset.reset();
+        reset.advance(Samples::new(skipped));
+        let (a, b) = (run(&mut reset, &x), run(&mut ran, &x));
+        assert!(
+            a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{sound} {skipped}"
+        );
+    }
+}

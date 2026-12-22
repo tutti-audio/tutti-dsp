@@ -294,7 +294,7 @@ fn a_hot_sine_follows_the_load_line_solved_by_bisection() {
 }
 
 /// The render does not depend on where blocks fall: the drive is designed on a grid counted
-/// from the reset, so a moving drive renders the same bit for bit in blocks of 1, 7 and 192.
+/// from the start, so a moving drive renders the same bit for bit in blocks of 1, 7 and 192.
 #[test]
 fn the_render_is_the_same_in_any_blocks() {
     let x = sine(900.0, 1.0, 1_000);
@@ -613,5 +613,33 @@ fn the_tail_covers_the_worst_input_at_the_largest_drive() {
             let out = run(&mut s, &padded);
             assert_tail_covers("tube at +30 dB", &x, tail, floor, &[&out]);
         }
+    }
+}
+
+/// `reset` clears the signal alone: a stage that ran sound, was reset and skipped is one that ran
+/// as many frames of silence, bit for bit, wherever in a chunk the reset falls and with its drive
+/// still moving.
+#[test]
+fn reset_keeps_the_frames_the_chunks_fall_on() {
+    let x = sine(900.0, 1.0, 400);
+    for (sound, skipped) in [(17, 0), (61, 5), (17, 43), (61, 301)] {
+        let moving = || {
+            let mut s = stage(0.0);
+            s.retarget(&TubeStageControls {
+                drive: TubeDrive::new(Db::new(24.0)).unwrap(),
+            });
+            s
+        };
+        let mut ran = moving();
+        let _ = run(&mut ran, &vec![0.0; sound + skipped]);
+        let mut reset = moving();
+        let _ = run(&mut reset, &x[..sound]);
+        reset.reset();
+        reset.advance(Samples::new(skipped));
+        let (a, b) = (run(&mut reset, &x), run(&mut ran, &x));
+        assert!(
+            a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{sound} {skipped}"
+        );
     }
 }

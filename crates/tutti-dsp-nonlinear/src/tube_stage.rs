@@ -8,8 +8,8 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail, Unit};
 use crate::newton;
 
 /// The frames a coefficient set (the drive's gain) holds for: a control grid of the
-/// oversampled stream, counted from the last reset, so the render does not depend on where
-/// blocks fall.
+/// oversampled stream, counted from `new` over the frames processed and advanced, so the render
+/// does not depend on where blocks fall.
 const CHUNK: usize = 16;
 /// The highest coupling corner, as a fraction of Nyquist: 0.5, which keeps the blocker's prewarped
 /// corner away from its pole at Nyquist.
@@ -456,15 +456,32 @@ impl<F: Float> TubeStage<F> {
     pub fn jump_to_target(&mut self) {
         self.drive.jump_to_target();
         self.gain = self.design(self.drive.now());
-        self.into = 0;
     }
 
-    /// Back to rest: the coupling capacitor is discharged. The drive
-    /// keeps its target.
+    /// Back to rest: the coupling capacitor is discharged. The signal state alone is cleared: the
+    /// drive keeps its ramp, and the position in the chunk of 16 frames and the chunk's gain keep
+    /// their values.
     pub fn reset(&mut self) {
         self.state.fill(FirstOrderState::default());
-        self.gain = self.design(self.drive.now());
-        self.into = 0;
+    }
+
+    /// Moves the ramp of the drive and the position in the chunk of 16 frames on as `frames` frames of
+    /// processing would, in a time that does not depend on `frames`, without touching the coupling capacitor.
+    /// Call it for the frames a node skips: [`reset`](Self::reset) and then `advance(n)` leave the
+    /// stage as `n` frames of silent input leave one whose the coupling capacitor is at rest.
+    pub fn advance(&mut self, frames: Samples) {
+        let n = frames.get();
+        if n == 0 {
+            return;
+        }
+        let drive = self.drive.block(frames);
+        // The first frame of the skip that starts a chunk, and the last one that does.
+        let first = (CHUNK - self.into) % CHUNK;
+        if first < n {
+            let last = first + (n - 1 - first) / CHUNK * CHUNK;
+            self.gain = self.design(drive.at(last));
+        }
+        self.into = (self.into + n % CHUNK) % CHUNK;
     }
 
     /// The processing latency: none, the plate answers from its first frame.
@@ -513,8 +530,9 @@ impl<F: Float> TubeStage<F> {
     /// Runs channel `c` of the block's input through the stage into channel `c` of its output; at
     /// rest the output is 0 and a small signal at drive 0 dB has gain 1. Allocates nothing.
     ///
-    /// The drive's gain is recomputed every 16 frames, counted from the first frame after a reset,
-    /// so the output is the same however the signal is split into blocks.
+    /// The drive's gain is recomputed every 16 frames, counted from [`new`](Self::new) over
+    /// everything processed and [`advance`](Self::advance)d, so the output is the same however the
+    /// signal is split into blocks.
     ///
     /// # Errors
     ///

@@ -8,8 +8,8 @@ use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail, Unit};
 use crate::{NEWTON_CAP, NonFiniteControl, newton_warm, wright_omega};
 
 /// The frames a coefficient set (the prewarped `g` and what follows from it) holds for: a
-/// control grid of the stream, counted from the last reset, so the render does not depend on
-/// where blocks fall.
+/// control grid of the stream, counted from `new` over the frames processed and advanced, so the
+/// render does not depend on where blocks fall.
 const CHUNK: usize = 16;
 /// The highest cutoff, as a fraction of Nyquist: 0.8, which keeps the prewarped corner
 /// `tan(pi f / fs)` away from its pole at Nyquist.
@@ -418,14 +418,33 @@ impl<F: Float> DiodeClipper<F> {
         self.cutoff.jump_to_target();
         self.drive.jump_to_target();
         self.step = self.design(self.cutoff.now(), self.drive.now());
-        self.into = 0;
     }
 
-    /// Back to rest: the capacitor is discharged. The cutoff and the drive keep their targets.
+    /// Back to rest: the capacitor is discharged. The signal state alone is cleared: the cutoff and
+    /// the drive keep their ramps, and the position in the chunk of 16 frames and the chunk's
+    /// coefficients keep their values.
     pub fn reset(&mut self) {
         self.state.fill((F::ZERO, F::ZERO));
-        self.step = self.design(self.cutoff.now(), self.drive.now());
-        self.into = 0;
+    }
+
+    /// Moves the ramps of the cutoff and the drive and the position in the chunk of 16 frames on as `frames` frames of
+    /// processing would, in a time that does not depend on `frames`, without touching the capacitor.
+    /// Call it for the frames a node skips: [`reset`](Self::reset) and then `advance(n)` leave the
+    /// stage as `n` frames of silent input leave one whose the capacitor is at rest.
+    pub fn advance(&mut self, frames: Samples) {
+        let n = frames.get();
+        if n == 0 {
+            return;
+        }
+        let cutoff = self.cutoff.block(frames);
+        let drive = self.drive.block(frames);
+        // The first frame of the skip that starts a chunk, and the last one that does.
+        let first = (CHUNK - self.into) % CHUNK;
+        if first < n {
+            let last = first + (n - 1 - first) / CHUNK * CHUNK;
+            self.step = self.design(cutoff.at(last), drive.at(last));
+        }
+        self.into = (self.into + n % CHUNK) % CHUNK;
     }
 
     /// The processing latency: none. The output at a frame depends on that frame's input.
@@ -501,8 +520,9 @@ impl<F: Float> DiodeClipper<F> {
     /// Runs channel `c` of the block's input through the circuit into channel `c` of its output;
     /// the output is the capacitor voltage in volts, 1 V a unit of signal. Allocates nothing.
     ///
-    /// The coefficients are recomputed every 16 frames, counted from the first frame after a reset,
-    /// so the output is the same however the signal is split into blocks.
+    /// The coefficients are recomputed every 16 frames, counted from [`new`](Self::new) over
+    /// everything processed and [`advance`](Self::advance)d, so the output is the same however the
+    /// signal is split into blocks.
     ///
     /// # Errors
     ///

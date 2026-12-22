@@ -780,3 +780,31 @@ fn the_f32_stage_follows_the_f64_one() {
         .fold(0.0f64, |m, (&g, &w)| m.max((f64::from(g) - w).abs()));
     assert!(worst < 1e-6 * peak, "{} of the peak", worst / peak);
 }
+
+/// `reset` clears the signal alone: a material that ran sound, was reset and skipped is one that ran
+/// as many frames of silence, bit for bit, wherever in a chunk the reset falls and with its drive
+/// still moving.
+#[test]
+fn reset_keeps_the_frames_the_chunks_fall_on() {
+    let x = sine(100, 4);
+    for (sound, skipped) in [(17, 0), (61, 5), (17, 43), (61, 301)] {
+        let moving = || {
+            let mut s = default_stage(0.0);
+            s.retarget(&HysteresisControls {
+                drive: HysteresisDrive::new(Db::new(12.0)).unwrap(),
+            });
+            s
+        };
+        let mut ran = moving();
+        let _ = run(&mut ran, &vec![0.0; sound + skipped]);
+        let mut reset = moving();
+        let _ = run(&mut reset, &x[..sound]);
+        reset.reset();
+        reset.advance(Samples::new(skipped));
+        let (a, b) = (run(&mut reset, &x), run(&mut ran, &x));
+        assert!(
+            a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "{sound} {skipped}"
+        );
+    }
+}

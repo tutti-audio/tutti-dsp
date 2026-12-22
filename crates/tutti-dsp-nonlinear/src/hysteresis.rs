@@ -280,8 +280,8 @@ impl<F: Real> Model<F> {
     }
 }
 
-/// The frames a gain holds for: a control grid counted from the last reset, so the render does
-/// not depend on where blocks fall.
+/// The frames a gain holds for: a control grid counted from `new` over the frames processed and
+/// advanced, so the render does not depend on where blocks fall.
 const CHUNK: usize = 16;
 
 /// A model of magnetic hysteresis (the Jiles-Atherton model) of any width in the float `F`: the
@@ -462,14 +462,31 @@ impl<F: Float> Hysteresis<F> {
     pub fn jump_to_target(&mut self) {
         self.drive.jump_to_target();
         self.gain = self.drive.now();
-        self.into = 0;
     }
 
-    /// Back to rest: demagnetized. The drive keeps its target.
+    /// Back to rest: demagnetized. The signal state alone is cleared: the drive keeps its ramp,
+    /// and the position in the chunk of 16 frames and the chunk's gain keep their values.
     pub fn reset(&mut self) {
         self.state.fill((F::ZERO, F::ZERO));
-        self.gain = self.drive.now();
-        self.into = 0;
+    }
+
+    /// Moves the ramp of the drive and the position in the chunk of 16 frames on as `frames` frames of
+    /// processing would, in a time that does not depend on `frames`, without touching the material.
+    /// Call it for the frames a node skips: [`reset`](Self::reset) and then `advance(n)` leave the
+    /// stage as `n` frames of silent input leave one whose the material is at rest.
+    pub fn advance(&mut self, frames: Samples) {
+        let n = frames.get();
+        if n == 0 {
+            return;
+        }
+        let drive = self.drive.block(frames);
+        // The first frame of the skip that starts a chunk, and the last one that does.
+        let first = (CHUNK - self.into) % CHUNK;
+        if first < n {
+            let last = first + (n - 1 - first) / CHUNK * CHUNK;
+            self.gain = drive.at(last);
+        }
+        self.into = (self.into + n % CHUNK) % CHUNK;
     }
 
     /// The processing latency: none, the material answers from its first frame.
@@ -490,8 +507,9 @@ impl<F: Float> Hysteresis<F> {
     /// Runs channel `c` of the block's input through the material into channel `c` of its output.
     /// Allocates nothing, and takes at most 128 solves a sample (see the type's cost note).
     ///
-    /// The gain is recomputed every 16 frames, counted from the first frame after a reset, so the
-    /// output is the same however the signal is split into blocks. An input past magnitude 2 at the
+    /// The gain is recomputed every 16 frames, counted from [`new`](Self::new) over everything
+    /// processed and [`advance`](Self::advance)d, so the output is the same however the signal is
+    /// split into blocks. An input past magnitude 2 at the
     /// highest drive moves the field more than 128 narrow substeps cover, so its substeps are wider
     /// and the solve less accurate there.
     ///
