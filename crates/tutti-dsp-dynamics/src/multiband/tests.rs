@@ -767,6 +767,203 @@ fn a_multiband_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
     check::<f32>();
 }
 
+// The ramps of the makeups, bypasses and solos: the query and `advance` over them.
+
+/// The controls of [`resting`], its thresholds at `threshold` and each band's makeup from `makeups`.
+fn made_up(threshold: f64, makeups: [f64; 2]) -> MultibandControls {
+    let mut controls = MultibandControls::new(design(&[1_000.0]));
+    for (b, makeup) in makeups.into_iter().enumerate() {
+        controls.bands[b] = band(threshold, 2.0);
+        controls.bands[b].compressor.times =
+            Ballistics::new(Seconds::new(0.005), Seconds::new(0.02)).unwrap();
+        controls.bands[b].compressor.makeup = Db::new(makeup);
+    }
+    controls
+}
+
+/// A makeup, a bypass or a solo written to any one band turns `is_ramping` true until the ramp's last
+/// frame; a jump to the target and a reset turn it false at once.
+#[test]
+fn a_ramping_makeup_bypass_or_solo_is_reported_until_it_arrives() {
+    let back = made_up(-30.0, [0.0; 2]);
+    for (which, b) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+        let at = (which, b);
+        let controls = ramped(which, b);
+        let mut m = resting::<f64>();
+        assert!(!m.is_ramping());
+        m.retarget(&controls).unwrap();
+        assert!(m.is_ramping(), "{at:?}");
+        silence(&mut m, RAMP.get() - 1);
+        assert!(m.is_ramping(), "{at:?}, a frame short");
+        silence(&mut m, 1);
+        assert!(!m.is_ramping(), "{at:?}, arrived");
+
+        m.retarget(&back).unwrap();
+        m.jump_to_target();
+        assert!(!m.is_ramping(), "{at:?}, jumped");
+        m.retarget(&controls).unwrap();
+        m.reset();
+        assert!(!m.is_ramping(), "{at:?}, reset");
+    }
+}
+
+/// The controls of [`resting`] with one ramped control of band `b` moved: its makeup, its bypass or
+/// its solo.
+fn ramped(which: usize, b: usize) -> MultibandControls {
+    let mut controls = made_up(-30.0, [0.0; 2]);
+    match which {
+        0 => controls.bands[b].compressor.makeup = Db::new(-6.0),
+        1 => controls.bands[b].bypass = true,
+        _ => controls.bands[b].solo = true,
+    }
+    controls
+}
+
+/// A makeup, a bypass or a solo written as the silence runs out the tail does not lengthen the tail,
+/// so the ramp is still moving when the tail is over and a reset then jumps it under the sound that
+/// comes back. `is_ramping` says so: a reset that waits for it gives the sound of running on.
+#[test]
+fn a_ramp_written_as_the_tail_runs_out_is_not_lost_by_a_reset_that_waits_for_it() {
+    // The floor a node that skips silence asks its tail for.
+    let floor = Db::new(-120.0);
+    // The low band carries the tone of `sound_back`; soloing the high one silences it.
+    for (which, band) in [(0, 0), (1, 0), (2, 1)] {
+        flush_denormals::with_no_denormals(|| {
+            let mut m = resting::<f64>();
+            loud(&mut m);
+            let Tail::Finite(tail) = m.tail(floor) else {
+                panic!("no finite tail");
+            };
+            silence(&mut m, tail.get() - 10);
+            m.retarget(&ramped(which, band)).unwrap();
+            assert_eq!(m.tail(floor), Tail::Finite(tail), "{which}");
+            silence(&mut m, 10);
+
+            // The tail is over and the ramp is not: resetting now is heard.
+            let mut reset = m.clone();
+            reset.reset();
+            let lost = farthest(&mut reset, &mut m.clone());
+            assert!(lost > 1e-3, "{which}: {lost}");
+            assert!(m.is_ramping(), "{which}");
+
+            while m.is_ramping() {
+                silence(&mut m, 1);
+            }
+            let mut reset = m.clone();
+            reset.reset();
+            let lost = farthest(&mut reset, &mut m);
+            assert!(lost < 1e-5, "{which}: {lost}");
+        });
+    }
+}
+
+/// The largest difference between the sounds `a` and `b` give back.
+fn farthest(a: &mut Multiband<f64>, b: &mut Multiband<f64>) -> f64 {
+    sound_back(a)
+        .iter()
+        .zip(sound_back(b))
+        .fold(0.0, |most, (x, y)| most.max((x - y).abs()))
+}
+
+/// Compares a clone of `m` that advances over `frames` with `m` running them in blocks of `cut`:
+/// the ramps, the tail, the meter and the bits of the sound that follows.
+fn assert_advanced<F: Float>(mut ran: Multiband<F>, frames: usize, cut: usize) {
+    let mut skip = ran.clone();
+    render(ChannelCount::MONO, &vec![F::ZERO; frames], cut, |_, b| {
+        still(&mut ran, b).unwrap();
+    });
+    skip.advance(Samples::new(frames));
+    let at = (frames, cut);
+    assert_eq!(skip.is_ramping(), ran.is_ramping(), "{at:?}");
+    assert_eq!(skip.tail(TAIL_FLOOR), ran.tail(TAIL_FLOOR), "{at:?}");
+    assert_eq!(skip.take_deepest(), ran.take_deepest(), "{at:?}");
+    assert!(sound_back(&mut skip) == sound_back(&mut ran), "{at:?}");
+}
+
+/// The frames skipped: none, a few, the ramp's length and either side of it, and far past it.
+const SKIPS: [usize; 8] = [0, 1, 7, 64, 239, 240, 241, 5_003];
+
+/// A multiband that has been reset and is given new makeups, bypasses, solos and splits, then
+/// advanced, gives the bits of one that ran the silence, however the silence was cut and wherever in
+/// the ramps it ends.
+#[test]
+fn advance_replays_the_ramps_of_a_reset_multiband() {
+    fn check<F: Float>() {
+        let makeups = made_up(-30.0, [12.0, -9.0]);
+        let mut bypass = makeups;
+        bypass.bands[0].bypass = true;
+        let mut solo = makeups;
+        solo.bands[1].solo = true;
+        let mut splits = bypass;
+        splits.crossover = design(&[2_000.0]);
+        splits.bands[1].solo = true;
+        for (which, controls) in [makeups, bypass, solo, splits].iter().enumerate() {
+            for skipped in SKIPS {
+                for cut in CUTS {
+                    flush_denormals::with_no_denormals(|| {
+                        let mut m = resting::<F>();
+                        loud(&mut m);
+                        m.reset();
+                        m.retarget(controls).unwrap();
+                        assert!(m.is_ramping(), "{which}");
+                        assert_advanced(m, skipped, cut);
+                    });
+                }
+            }
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
+/// Bands whose curves cut silence, at rest on that cut and given new makeups, bypasses and solos:
+/// advancing replays the ramps, from their start or from a frame short of their end, and the meter
+/// reads the cut of each band that is not bypassed throughout, as after the run.
+#[test]
+fn advance_replays_the_ramps_over_a_rest_that_cuts() {
+    fn check<F: Float>() {
+        let mut from = made_up(-390.0, [0.0; 2]);
+        from.bands[1].bypass = true;
+        let mut rested = resting::<F>();
+        rested.retarget(&from).unwrap();
+        rested.jump_to_target();
+        flush_denormals::with_no_denormals(|| {
+            assert!(
+                (0..1_000).any(|_| {
+                    silence(&mut rested, 256);
+                    rested.is_at_rest()
+                }),
+                "not at rest"
+            );
+        });
+        rested.take_deepest();
+        // The bypassed band stays so, or the two bands swap their bypasses; a solo comes on.
+        let mut stays = from;
+        stays.bands[0].compressor.makeup = Db::new(-9.0);
+        stays.bands[1].compressor.makeup = Db::new(6.0);
+        let mut swaps = stays;
+        swaps.bands[0].bypass = true;
+        swaps.bands[1].bypass = false;
+        swaps.bands[0].solo = true;
+        for controls in [stays, swaps] {
+            // The frames of the ramps already run, their meter read: none, or all but the last.
+            for lead in [0, RAMP.get() - 1] {
+                for skipped in SKIPS {
+                    flush_denormals::with_no_denormals(|| {
+                        let mut m = rested.clone();
+                        m.retarget(&controls).unwrap();
+                        silence(&mut m, lead);
+                        m.take_deepest();
+                        assert_advanced(m, skipped, 100);
+                    });
+                }
+            }
+        }
+    }
+    check::<f64>();
+    check::<f32>();
+}
+
 /// A multiband whose crossover is moving, whose ramp is moving, or whose band has not come back is not
 /// at rest; `rest` names a band's rest, and a band it does not have has none.
 #[test]

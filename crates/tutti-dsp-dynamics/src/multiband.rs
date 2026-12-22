@@ -255,14 +255,38 @@ impl<F: Float> Multiband<F> {
         self.deepest = [Db::UNITY; CrossoverDesign::MAX_BANDS];
     }
 
-    /// Moves the crossover's ramp and the count its driven splits' stride counts in on as running
-    /// `frames` frames of silence with offsets of 0 would ([`Crossover::advance`]), in a time that
-    /// does not depend on `frames`. Call it for the frames a node skips, on a multiband that
-    /// [is at rest](Self::is_at_rest).
+    /// Moves the multiband on as running `frames` frames of silence with offsets of 0 would, bit for
+    /// bit, in a time that does not depend on `frames`: the crossover's ramp and the count its driven
+    /// splits' stride counts in ([`Crossover::advance`]), each band's makeup, bypass and solo along
+    /// their ramps, and a gain change that rests off 0 dB, on a band not bypassed throughout those
+    /// frames, is read by the next [`take_deepest`](Self::take_deepest).
+    ///
+    /// Call it for the frames a node skips, on a multiband that [is at rest](Self::is_at_rest), or
+    /// on which only the ramped controls (splits, makeups, bypasses and solos) have been retargeted
+    /// since it was at rest, or since a [`reset`](Self::reset) with curves whose
+    /// [`rest`](Self::rest) is 0 dB. A band's gain still on its way and a band still ringing are
+    /// not moved on.
     pub fn advance(&mut self, frames: Samples) {
         self.crossover.advance(frames);
-        if frames.get() > 0 {
-            self.split_modulated = self.crossover.is_modulated();
+        if frames == Samples::ZERO {
+            return;
+        }
+        self.split_modulated = self.crossover.is_modulated();
+        for (((compressor, bypass), audible), deepest) in self
+            .compressors
+            .iter_mut()
+            .zip(&mut self.bypass)
+            .zip(&mut self.audible)
+            .zip(&mut self.deepest)
+        {
+            compressor.advance(frames);
+            let read = compressor.take_deepest();
+            let by = bypass.block(frames);
+            // As a chunk's meter does: it counts a band unless every frame is bypassed.
+            if by.blended().get() != 0 || by.target() < F::ONE {
+                *deepest = deepest.max(read);
+            }
+            audible.advance(frames);
         }
     }
 
@@ -278,12 +302,28 @@ impl<F: Float> Multiband<F> {
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         self.crossover.is_at_rest()
-            && !self
-                .bypass
-                .iter()
-                .chain(&self.audible)
-                .any(|ramp| ramp.is_moving())
+            && !self.is_mixing()
             && self.compressors.iter().all(Dynamics::is_at_rest)
+    }
+
+    /// Whether any band's makeup, bypass or solo is still ramping toward its target, so that a frame
+    /// of silence moves it.
+    ///
+    /// [`reset`](Self::reset) takes a ramp to its target: a caller that would replay the ramps over
+    /// frames it skips ([`advance`](Self::advance)) does not reset while this is true. The splits'
+    /// ramp is not counted; [`tail`](Self::tail) is [`Tail::Unknown`] while it moves, so silence
+    /// counted against the tail does not end over it. Costs a pass over the bands.
+    #[must_use]
+    pub fn is_ramping(&self) -> bool {
+        self.compressors.iter().any(Dynamics::is_makeup_ramping) || self.is_mixing()
+    }
+
+    /// Whether a bypass or a solo is still ramping.
+    fn is_mixing(&self) -> bool {
+        self.bypass
+            .iter()
+            .chain(&self.audible)
+            .any(|ramp| ramp.is_moving())
     }
 
     /// The gain change, in dB, band `band`'s compressor comes to while its band is silent (its
@@ -393,11 +433,7 @@ impl<F: Float> Multiband<F> {
             .compressors
             .iter()
             .fold(Tail::None, |tail, c| tail.max(c.tail(floor)));
-        let moving = self
-            .bypass
-            .iter()
-            .chain(&self.audible)
-            .any(|ramp| ramp.is_moving());
+        let moving = self.is_mixing();
         let makeup = self
             .compressors
             .iter()
