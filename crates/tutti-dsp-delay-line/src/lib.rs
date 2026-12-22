@@ -35,7 +35,7 @@
 //! - [`stable_pair`] scales a feedback and a cross-feedback that feed one loop to a sum under
 //!   [`Feedback::MAX_STABLE`](tutti_units::Feedback::MAX_STABLE).
 //! - [`loop_gain`] is the gain per trip that makes a loop fall 60 dB in a given time, and
-//!   [`echo_train`] is how long a loop of a given gain rings.
+//!   [`echo_train_to_input`] is how long a loop of a given gain rings, for every input.
 //!
 //! Only the constructors allocate; every other method is allocation-free and safe to call from a
 //! real-time audio callback. A filter or a delay whose loop a NaN or an infinity reached is reset
@@ -137,10 +137,7 @@ pub use lagrange_order::LagrangeOrder;
 pub use layout::{DELAY_SLEW, DelayControls, DelayLayout, DelayLayoutError};
 pub use line::{DelayLine, InterpolationMode, MAX_CAPACITY};
 pub use notes::{NoteTimes, NoteTimesError};
-pub use ring_out::{
-    echo_train, echo_train_smooth, echo_train_spread, echo_train_to, echo_train_to_input,
-    echo_train_to_input_moving,
-};
+pub use ring_out::{echo_train_to_input, echo_train_to_input_moving};
 pub use routing::{FeedbackRouting, FeedbackRoutingError};
 pub use sync::DelaySync;
 pub use thiran::{ThiranAllPass, ThiranError, ThiranOrder};

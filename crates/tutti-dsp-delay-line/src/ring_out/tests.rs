@@ -1,112 +1,31 @@
 use super::*;
-
-/// A feedback comb of `delay` frames at `gain`, driven by an impulse: the last frame above the tail
-/// floor, which is where the echo `k` of height `gain^k` last clears it.
-fn last_echo_above_floor(delay: usize, gain: f64) -> usize {
-    let floor = TAIL_FLOOR.to_amplitude().get();
-    let mut k = 0usize;
-    let mut level = 1.0;
-    while level * gain > floor {
-        level *= gain;
-        k += 1;
-    }
-    k * delay
-}
-
-/// The figure is a ceiling on where an echo train last clears the floor, and for a loop of `d` frames
-/// it is `(1 + ceil(ln floor / ln g))(d + 2)`.
-#[test]
-fn an_echo_train_covers_the_last_echo_above_the_floor() {
-    for (delay, gain) in [(100, 0.5), (7, 0.9), (1_000, 0.99), (3, 0.1)] {
-        let last = last_echo_above_floor(delay, gain);
-        let figure = echo_train(delay, gain).get();
-        assert!(figure > last, "{delay} at {gain}: {figure} <= {last}");
-        let trips = (1e-3f64.ln() / gain.ln()).ceil();
-        assert_eq!(
-            figure,
-            ((1.0 + trips) * (delay as f64 + 2.0)).ceil() as usize
-        );
-    }
-}
-
-/// A spread of 2 is `echo_train`, a longer one adds its frames to every trip, and a trip needs not be whole.
-#[test]
-fn the_spread_is_added_to_every_trip() {
-    assert_eq!(echo_train_spread(100.0, 2, 0.5), echo_train(100, 0.5));
-    // ceil(ln 0.001 / ln 0.5) = 10 trips after the first echo: 11 trips of 4.5 frames.
-    assert_eq!(echo_train_spread(1.5, 3, 0.5).get(), 50);
-    assert_eq!(echo_train_spread(1.5, 0, 0.5).get(), 17);
-    // No feedback is the first echo alone.
-    assert_eq!(echo_train_spread(240.0, 3, 0.0).get(), 243);
-}
-
-/// A gain of 1 or more never falls: the count saturates and is not wrapped to a short one.
-#[test]
-fn a_gain_that_does_not_fall_is_the_longest_figure() {
-    assert!(echo_train(100, 1.0).get() > 1 << 40);
-    assert!(echo_train_spread(100.0, 3, 1.5).get() > 1 << 40);
-    assert!(echo_train_smooth(100.0, 1.0).get() > 1 << 40);
-}
-
-/// For a loop whose gain falls 60 dB in a fixed time whatever its trip, the figure is `(1 + c / t)(t + 2)`:
-/// it rises with the trip past `sqrt(2 c)` (here 69 frames) and never exceeds the rounded one; the rounded one steps down somewhere in the scan, which is why
-/// the smooth one exists.
-#[test]
-fn the_smooth_figure_rises_with_the_trip_where_the_rounded_one_is_not() {
-    let (decay, rate) = (0.05, 48_000.0);
-    let gain = |trip: f64| 10f64.powf(-3.0 * trip / (decay * rate));
-    let (mut smooth_previous, mut rounded_previous) = (0, 0);
-    let mut rounded_fell = false;
-    for trip in 70..400usize {
-        let g = gain(trip as f64);
-        let smooth = echo_train_smooth(trip as f64, g).get();
-        let rounded = echo_train(trip, g).get();
-        assert!(smooth >= smooth_previous, "trip {trip}");
-        assert!(smooth <= rounded, "trip {trip}");
-        rounded_fell |= rounded < rounded_previous;
-        (smooth_previous, rounded_previous) = (smooth, rounded);
-    }
-    assert!(rounded_fell);
-}
-
-/// To a floor, an echo train is `(1 + ceil(floor dB / gain dB))(trip + spread)`: the trips double with
-/// a floor twice as deep, the floor of `TAIL_FLOOR` is `echo_train_spread`, and a floor at full
-/// scale is the first echo alone.
-#[test]
-fn an_echo_train_to_a_floor_counts_the_trips_by_decibels() {
-    for (gain, floor_db) in [(0.5, -120.0), (0.9, -90.0), (0.1, -45.0), (0.99, -30.0)] {
-        let gain_db = 20.0 * gain.log10();
-        let trips = (floor_db / gain_db).ceil();
-        let want = ((1.0 + trips) * 102.0).ceil() as usize;
-        assert_eq!(
-            echo_train_to(100.0, 2, gain, Db::new(floor_db)).get(),
-            want,
-            "{gain} to {floor_db} dB"
-        );
-    }
-    assert_eq!(
-        echo_train_to(100.0, 2, 0.5, TAIL_FLOOR),
-        echo_train_spread(100.0, 2, 0.5)
-    );
-    assert_eq!(echo_train_to(100.0, 2, 0.5, Db::new(0.0)).get(), 102);
-    assert!(echo_train_to(100.0, 2, 1.0, Db::new(-120.0)).get() > 1 << 40);
-}
+use tutti_dsp_lti::TAIL_FLOOR;
 
 /// An input of one sign adds every echo: the figure for an unsigned read is the trips after which the
-/// echoes' sum `g^n / (1 - g)` is at the floor, and a gain of 0 or a floor of 0 dB is the first echo.
+/// echoes' sum `g^n / (1 - g)` is at the floor, each trip the loop and the read's spread, a floor twice as
+/// deep takes twice the trips, and a gain of 0 or a floor of 0 dB is the first echo.
 #[test]
 fn the_input_figure_is_the_trips_to_the_floor_of_the_sum_of_the_echoes() {
-    for (trip, gain) in [(100.0, 0.5), (7.0, 0.9), (1_000.0, 0.99), (3.0, 0.1)] {
-        let trips = ((1e-3 * (1.0 - gain)).ln() / gain.ln()).ceil();
-        let want = ((1.0 + trips) * (trip + 2.0)).ceil() as usize;
-        assert_eq!(
-            echo_train_to_input(trip, 2, 2, gain, TAIL_FLOOR).get(),
-            want
-        );
-        // The sum of the echoes past the last one the figure keeps is under the floor, and one trip
-        // fewer leaves it over.
-        let past = |n: f64| gain.powf(n) / (1.0 - gain);
-        assert!(past(trips) <= 1e-3 && past(trips - 1.0) > 1e-3, "{gain}");
+    for (floor, level) in [(TAIL_FLOOR, 1e-3), (Db::new(-120.0), 1e-6)] {
+        for (trip, spread, gain) in [
+            (100.0, 2, 0.5),
+            (7.0, 2, 0.9),
+            (1_000.0, 2, 0.99),
+            (3.0, 2, 0.1),
+            (1.5, 3, 0.5),
+            (240.0, 0, 0.7),
+        ] {
+            let trips = ((level * (1.0 - gain)).ln() / gain.ln()).ceil();
+            let want = ((1.0 + trips) * (trip + spread as f64)).ceil() as usize;
+            assert_eq!(
+                echo_train_to_input(trip, spread, 2, gain, floor).get(),
+                want
+            );
+            // The sum of the echoes past the last one the figure keeps is under the floor, and one trip
+            // fewer leaves it over.
+            let past = |n: f64| gain.powf(n) / (1.0 - gain);
+            assert!(past(trips) <= level && past(trips - 1.0) > level, "{gain}");
+        }
     }
     assert_eq!(echo_train_to_input(100.0, 2, 2, 0.0, TAIL_FLOOR).get(), 102);
     assert_eq!(
