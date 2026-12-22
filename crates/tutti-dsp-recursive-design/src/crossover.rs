@@ -638,8 +638,8 @@ impl<F: Real> Crossover<F> {
         self.design.retarget(to);
         if self.design.target() != before {
             self.tail.set(None);
+            self.interval_left = 0;
         }
-        self.interval_left = 0;
         Ok(())
     }
 

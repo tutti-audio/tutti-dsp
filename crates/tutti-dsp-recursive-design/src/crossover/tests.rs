@@ -1065,3 +1065,34 @@ fn a_moving_split_has_no_tail_until_it_arrives() {
         assert_eq!(crossover.tail(TAIL_FLOOR), to.tail(TAIL_FLOOR));
     }
 }
+
+/// A design sent again while the splits still move to it changes nothing: at every block size the
+/// render is the one of a single retarget, bit for bit.
+#[test]
+fn a_design_sent_every_block_renders_as_sent_once() {
+    let (from, to) = (design(&[300.0, 3_000.0]), design(&[1_200.0, 6_000.0]));
+    let input = noise(1_200, 11);
+    for block in [1, 17, 64, 512] {
+        let render_with = |again: bool| {
+            let mut crossover = Crossover::<f64>::new(
+                ChannelCount::MONO,
+                from,
+                Samples::new(1_000),
+                Samples::new(16),
+            )
+            .unwrap();
+            crossover.retarget(to).unwrap();
+            let mut bands: Vec<Vec<f64>> = vec![Vec::new(); 3];
+            for part in input.chunks(block) {
+                if again {
+                    crossover.retarget(to).unwrap();
+                }
+                for (band, y) in bands.iter_mut().zip(run(&mut crossover, part, usize::MAX)) {
+                    band.extend(y);
+                }
+            }
+            bands
+        };
+        assert!(render_with(true) == render_with(false), "blocks of {block}");
+    }
+}
