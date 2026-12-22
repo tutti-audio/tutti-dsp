@@ -78,7 +78,7 @@ impl AmbisonicMirror {
     pub fn new(order: AmbisonicOrder, axis: MirrorAxis) -> Self {
         let mut flipped = 0u64;
         for acn in 0..order.channels().count() {
-            if flips(axis, acn) {
+            if is_flipped(axis, acn) {
                 flipped |= 1u64 << acn;
             }
         }
@@ -104,7 +104,7 @@ impl AmbisonicMirror {
     /// Whether the reflection flips the sign of ACN channel `channel`; `false` for a channel the order
     /// lacks.
     #[must_use]
-    pub fn flips(&self, channel: ChannelIndex) -> bool {
+    pub fn is_flipped(&self, channel: ChannelIndex) -> bool {
         channel.get() < MAX_CHANNELS && self.flipped >> channel.get() & 1 == 1
     }
 
@@ -144,7 +144,7 @@ impl AmbisonicMirror {
 }
 
 /// Whether the reflection along `axis` flips ACN channel `acn`.
-fn flips(axis: MirrorAxis, acn: usize) -> bool {
+fn is_flipped(axis: MirrorAxis, acn: usize) -> bool {
     let n = usize::from(degree_of(acn));
     let m = acn as isize - (n * n + n) as isize;
     let abs = m.unsigned_abs();

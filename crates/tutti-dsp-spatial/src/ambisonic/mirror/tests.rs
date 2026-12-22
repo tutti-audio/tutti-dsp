@@ -43,7 +43,7 @@ fn signs(mirror: &AmbisonicMirror) -> Vec<f64> {
         .order()
         .channels()
         .indices()
-        .map(|c| if mirror.flips(c) { -1.0 } else { 1.0 })
+        .map(|c| if mirror.is_flipped(c) { -1.0 } else { 1.0 })
         .collect()
 }
 

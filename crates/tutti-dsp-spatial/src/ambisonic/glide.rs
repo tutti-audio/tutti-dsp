@@ -9,7 +9,7 @@ pub(super) const CHUNK: usize = 64;
 #[derive(Clone, Debug)]
 pub(super) struct Glide<const N: usize> {
     from: [f64; N],
-    to: [f64; N],
+    target: [f64; N],
     blend: Ramp<f64>,
     steps: Samples,
 }
@@ -19,7 +19,7 @@ impl<const N: usize> Glide<N> {
     pub(super) fn new(values: [f64; N], steps: Samples) -> Self {
         Self {
             from: values,
-            to: values,
+            target: values,
             blend: Ramp::new(1.0).steps(steps),
             steps,
         }
@@ -27,14 +27,14 @@ impl<const N: usize> Glide<N> {
 
     /// Glides to `to` from where the blend is now. The target already set leaves it as it is.
     pub(super) fn retarget(&mut self, to: [f64; N]) {
-        if to == self.to {
+        if to == self.target {
             return;
         }
         let t = self.blend.now();
-        for (from, &old) in self.from.iter_mut().zip(&self.to) {
+        for (from, &old) in self.from.iter_mut().zip(&self.target) {
             *from = lerp(*from, old, t);
         }
-        self.to = to;
+        self.target = to;
         self.blend = Ramp::new(0.0).steps(self.steps);
         self.blend.retarget(1.0);
     }
@@ -46,7 +46,7 @@ impl<const N: usize> Glide<N> {
 
     /// Moves to the target now.
     pub(super) fn jump_to_target(&mut self) {
-        self.from = self.to;
+        self.from = self.target;
         self.blend = Ramp::new(1.0).steps(self.steps);
     }
 
@@ -67,7 +67,7 @@ impl<const N: usize> Glide<N> {
             for (i, t) in t[..n].iter_mut().enumerate() {
                 *t = blend.value_at(start + i);
             }
-            each(start, &t[..n], &self.from, &self.to);
+            each(start, &t[..n], &self.from, &self.target);
             start += n;
         }
     }

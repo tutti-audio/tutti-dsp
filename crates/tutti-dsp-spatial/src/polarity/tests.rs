@@ -23,7 +23,7 @@ fn inverted_channels_are_negated_and_the_others_copied() {
     for c in 0..4 {
         let (x, y) = (channel(&input, width, c), channel(&out, width, c));
         for (x, y) in x.iter().zip(y) {
-            if polarity.inverts(index(c)) {
+            if polarity.is_inverted(index(c)) {
                 assert_eq!(y.to_bits(), (-x).to_bits(), "channel {c}");
             } else {
                 assert_eq!(y.to_bits(), x.to_bits(), "channel {c}");
@@ -38,8 +38,8 @@ fn all_inverts_every_channel_of_the_width() {
     for n in [1usize, 2, 5, 16] {
         let width = ChannelCount::clamped(n);
         let polarity = Polarity::all(width);
-        assert!((0..n).all(|c| polarity.inverts(index(c))), "{n}");
-        assert!(!polarity.inverts(index(n)), "{n}");
+        assert!((0..n).all(|c| polarity.is_inverted(index(c))), "{n}");
+        assert!(!polarity.is_inverted(index(n)), "{n}");
     }
 }
 

@@ -253,8 +253,8 @@ fn a_direction_set_round_trips_through_its_constructor() {
 
 fn route(from: usize, to: usize, gain: f64) -> Route {
     Route {
-        from: ChannelIndex::new(from).unwrap(),
-        to: ChannelIndex::new(to).unwrap(),
+        input: ChannelIndex::new(from).unwrap(),
+        output: ChannelIndex::new(to).unwrap(),
         gain,
     }
 }
@@ -283,14 +283,14 @@ fn a_fold_round_trips_through_its_routes_at_both_widths() {
     assert!(round_trip(&identity).is_identity());
     let chain = down.then(&identity).unwrap();
     assert_eq!(round_trip(&chain), chain);
-    assert_eq!(round_trip(&down).from(), down.from());
-    assert_eq!(round_trip(&down).to(), down.to());
+    assert_eq!(round_trip(&down).inputs(), down.inputs());
+    assert_eq!(round_trip(&down).outputs(), down.outputs());
 
     let form = |from: u16, to: u16, routes: &str| {
-        format!(r#"{{"from":{from},"to":{to},"routes":{routes}}}"#)
+        format!(r#"{{"inputs":{from},"outputs":{to},"routes":{routes}}}"#)
     };
     let one = |from: usize, to: usize, gain: &str| {
-        format!(r#"[{{"from":{from},"to":{to},"gain":{gain}}}]"#)
+        format!(r#"[{{"input":{from},"output":{to},"gain":{gain}}}]"#)
     };
     assert!(!refused::<Fold<f32>>(&form(2, 2, &one(0, 1, "0.5"))));
     // A route from or to a channel that is not in the width.

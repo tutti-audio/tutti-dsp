@@ -25,8 +25,8 @@ pub struct ChannelOutOfRange {
 /// use tutti_dsp_spatial::Polarity;
 ///
 /// let flip_right = Polarity::new(ChannelCount::STEREO, [ChannelIndex::new(1).unwrap()]).unwrap();
-/// assert!(!flip_right.inverts(ChannelIndex::new(0).unwrap()));
-/// assert!(flip_right.inverts(ChannelIndex::new(1).unwrap()));
+/// assert!(!flip_right.is_inverted(ChannelIndex::new(0).unwrap()));
+/// assert!(flip_right.is_inverted(ChannelIndex::new(1).unwrap()));
 /// assert!(Polarity::new(ChannelCount::STEREO, [ChannelIndex::new(2).unwrap()]).is_err());
 /// ```
 ///
@@ -86,7 +86,7 @@ impl Polarity {
 
     /// Whether `channel` is inverted; `false` for a channel the width lacks.
     #[must_use]
-    pub fn inverts(&self, channel: ChannelIndex) -> bool {
+    pub fn is_inverted(&self, channel: ChannelIndex) -> bool {
         channel.get() < MAX_CHANNELS && self.inverted >> channel.get() & 1 == 1
     }
 
@@ -103,7 +103,7 @@ impl Polarity {
     }
 
     /// Runs channel `c` of the block's input into channel `c` of its output, negated where
-    /// [`inverts`](Self::inverts) and copied elsewhere. Allocates nothing.
+    /// [`is_inverted`](Self::is_inverted) and copied elsewhere. Allocates nothing.
     ///
     /// # Errors
     ///

@@ -16,9 +16,9 @@ pub use levels::FoldLevels;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FoldEnd {
-    /// The map being read: the fold's `from`.
+    /// The map being read: the fold's `input`.
     From,
-    /// The map being written: the fold's `to`.
+    /// The map being written: the fold's `output`.
     To,
 }
 
@@ -61,21 +61,23 @@ pub enum FoldError {
     /// differs. A 2D scale is defined for the horizontal harmonics alone, while the set holds every
     /// channel of its order, so 2D to 3D (or 3D to 2D) has no coefficient for the rest. 2D to the other
     /// 2D scale is not converted either.
-    #[error("no conversion between the {from:?} and {to:?} normalizations is defined")]
+    #[error("no conversion between the {input:?} and {output:?} normalizations is defined")]
     PlanarNormalization {
         /// The source normalization.
-        from: AmbisonicNormalization,
+        input: AmbisonicNormalization,
         /// The destination normalization.
-        to: AmbisonicNormalization,
+        output: AmbisonicNormalization,
     },
     /// An unassigned side meets another at a different width. The only rule is a one to one relabelling
     /// of equal widths; a caller that wants channels by index says so with [`Fold::from_routes`].
-    #[error("cannot fold {from:?} into {to:?}: unassigned channels only relabel at equal width")]
+    #[error(
+        "cannot fold {input:?} into {output:?}: unassigned channels only relabel at equal width"
+    )]
     Unassigned {
         /// The source width.
-        from: ChannelCount,
+        input: ChannelCount,
         /// The destination width.
-        to: ChannelCount,
+        output: ChannelCount,
     },
     /// A route names a channel its end does not have.
     #[error("channel {} is not in a {width:?} {end:?}", channel.get())]
@@ -103,15 +105,15 @@ pub enum FoldError {
     },
 }
 
-/// One connection of a [`Fold`]: destination channel `to` receives source channel `from` times
+/// One connection of a [`Fold`]: destination channel `output` receives source channel `input` times
 /// `gain`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Route {
     /// The source channel.
-    pub from: ChannelIndex,
+    pub input: ChannelIndex,
     /// The destination channel.
-    pub to: ChannelIndex,
+    pub output: ChannelIndex,
     /// The gain: the destination channel gets `gain` times the source channel.
     pub gain: f64,
 }
@@ -197,8 +199,8 @@ type Rows = Vec<Vec<(usize, f64)>>;
 /// let input = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]; // one frame of six channels
 /// let mut out = [0.0; 2];
 /// let mut block = Block::new(
-///     Planes::new(&input, fold.from()).unwrap(),
-///     PlanesMut::new(&mut out, fold.to()).unwrap(),
+///     Planes::new(&input, fold.inputs()).unwrap(),
+///     PlanesMut::new(&mut out, fold.outputs()).unwrap(),
 /// )
 /// .unwrap();
 /// fold.process(&mut block).unwrap();
@@ -461,8 +463,8 @@ impl<F: Float> Fold<F> {
                     // An unassigned side relabels at equal width and is refused at any other.
                     if src.channels() != dst.channels() {
                         return Err(FoldError::Unassigned {
-                            from: src.channels(),
-                            to: dst.channels(),
+                            input: src.channels(),
+                            output: dst.channels(),
                         });
                     }
                     (0..src.channels().count())
@@ -495,10 +497,10 @@ impl<F: Float> Fold<F> {
         Ok(Self::from_rows(src.channels(), rows))
     }
 
-    /// The fold of a list of routes, the one way to place channels by index: destination channel `to`
-    /// is the sum over the routes into it of `gain` times source channel `from`, and a destination
+    /// The fold of a list of routes, the one way to place channels by index: destination channel `output`
+    /// is the sum over the routes into it of `gain` times source channel `input`, and a destination
     /// channel no route reaches is silent. A destination wider than the source with a route `(i, i,
-    /// 1)` for each source channel is a zero-filling widening; a list of routes with distinct `from`
+    /// 1)` for each source channel is a zero-filling widening; a list of routes with distinct `input`
     /// that all have gain 1 is a selection or a routing. Routes into one destination channel from one
     /// source channel add. Allocates, so build it ahead of real-time use.
     ///
@@ -516,8 +518,8 @@ impl<F: Float> Fold<F> {
     /// use tutti_dsp_spatial::{Route, Fold};
     ///
     /// let route = |to| Route {
-    ///     from: ChannelIndex::new(1).unwrap(),
-    ///     to: ChannelIndex::new(to).unwrap(),
+    ///     input: ChannelIndex::new(1).unwrap(),
+    ///     output: ChannelIndex::new(to).unwrap(),
     ///     gain: 1.0,
     /// };
     /// let fold = Fold::<f32>::from_routes(ChannelCount::STEREO, ChannelCount::STEREO, &[route(0), route(1)])
@@ -544,17 +546,17 @@ impl<F: Float> Fold<F> {
         }
         let mut rows: Rows = alloc::vec![Vec::new(); dst.count()];
         for (n, route) in routes.iter().enumerate() {
-            let (from, to) = (route.from.get(), route.to.get());
+            let (from, to) = (route.input.get(), route.output.get());
             if from >= src.count() {
                 return Err(FoldError::NoSuchChannel {
-                    channel: route.from,
+                    channel: route.input,
                     width: src,
                     end: FoldEnd::From,
                 });
             }
             if to >= dst.count() {
                 return Err(FoldError::NoSuchChannel {
-                    channel: route.to,
+                    channel: route.output,
                     width: dst,
                     end: FoldEnd::To,
                 });
@@ -587,13 +589,13 @@ impl<F: Float> Fold<F> {
 
     /// The source width this fold reads.
     #[must_use]
-    pub fn from(&self) -> ChannelCount {
+    pub fn inputs(&self) -> ChannelCount {
         self.src
     }
 
     /// The destination width this fold writes.
     #[must_use]
-    pub fn to(&self) -> ChannelCount {
+    pub fn outputs(&self) -> ChannelCount {
         ChannelCount::clamped(self.rows.len())
     }
 
@@ -657,9 +659,9 @@ impl<F: Float> Fold<F> {
     ///
     /// [`FoldError::NotChained`] when `next` does not read as many channels as `self` writes.
     pub fn then(&self, next: &Self) -> Result<Self, FoldError> {
-        if self.to() != next.src {
+        if self.outputs() != next.src {
             return Err(FoldError::NotChained {
-                written: self.to(),
+                written: self.outputs(),
                 read: next.src,
             });
         }
@@ -698,10 +700,10 @@ impl<F: Float> Fold<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not [`from`](Self::from) wide or its output not
-    /// [`to`](Self::to) wide. Nothing is written then.
+    /// [`BlockMismatch`] when the block's input is not [`inputs`](Self::inputs) wide or its output not
+    /// [`outputs`](Self::outputs) wide. Nothing is written then.
     pub fn process(&self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
-        block.check_channels(self.src, self.to())?;
+        block.check_channels(self.src, self.outputs())?;
         let (input, mut output) = block.split();
         for (j, row) in self.rows.iter().enumerate() {
             let out = output.plane_mut(j);
@@ -729,8 +731,8 @@ impl<F: Float> Fold<F> {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename = "Fold")]
 struct FoldForm {
-    from: ChannelCount,
-    to: ChannelCount,
+    inputs: ChannelCount,
+    outputs: ChannelCount,
     routes: Vec<Route>,
 }
 
@@ -743,15 +745,15 @@ impl<F: Float> serde::Serialize for Fold<F> {
             .enumerate()
             .flat_map(|(to, row)| {
                 row.iter().map(move |&(from, gain)| Route {
-                    from: channel_index(usize::from(from)),
-                    to: channel_index(to),
+                    input: channel_index(usize::from(from)),
+                    output: channel_index(to),
                     gain: gain.to_f64(),
                 })
             })
             .collect();
         FoldForm {
-            from: self.from(),
-            to: self.to(),
+            inputs: self.inputs(),
+            outputs: self.outputs(),
             routes,
         }
         .serialize(serializer)
@@ -762,7 +764,7 @@ impl<F: Float> serde::Serialize for Fold<F> {
 impl<'de, F: Float> serde::Deserialize<'de> for Fold<F> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let form = FoldForm::deserialize(deserializer)?;
-        Self::from_routes(form.from, form.to, &form.routes).map_err(serde::de::Error::custom)
+        Self::from_routes(form.inputs, form.outputs, &form.routes).map_err(serde::de::Error::custom)
     }
 }
 #[cfg(test)]

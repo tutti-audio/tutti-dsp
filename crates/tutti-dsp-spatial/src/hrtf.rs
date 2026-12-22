@@ -305,7 +305,7 @@ pub struct HrtfBinaural<F: Float + FftFloat> {
     voices: Box<[Voice<F>]>,
     /// The weight of each measurement at the start of the glide, at its end, and the next target.
     from: Box<[f64]>,
-    to: Box<[f64]>,
+    target: Box<[f64]>,
     next: Box<[f64]>,
     blend: Ramp<f64>,
     steps: Samples,
@@ -338,14 +338,14 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
                 })
                 .collect(),
             from: vec![0.0; count].into_boxed_slice(),
-            to: vec![0.0; count].into_boxed_slice(),
+            target: vec![0.0; count].into_boxed_slice(),
             next: vec![0.0; count].into_boxed_slice(),
             blend: Ramp::new(1.0).steps(steps),
             steps,
             set,
         };
         renderer.weigh(direction);
-        renderer.to.copy_from_slice(&renderer.next);
+        renderer.target.copy_from_slice(&renderer.next);
         renderer.from.copy_from_slice(&renderer.next);
         renderer.assign_voices();
         renderer
@@ -356,13 +356,13 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// glide pile up fading vertices), the fading vertex with the least weight loses it, at once, and
     /// its voice is taken.
     fn assign_voices(&mut self) {
-        for measurement in 0..self.to.len() {
-            if self.to[measurement] == 0.0
+        for measurement in 0..self.target.len() {
+            if self.target[measurement] == 0.0
                 || self.voices.iter().any(|v| v.measurement == measurement)
             {
                 continue;
             }
-            let (from, to) = (&self.from, &self.to);
+            let (from, to) = (&self.from, &self.target);
             let weight = |v: &Voice<F>| (from[v.measurement], to[v.measurement]);
             let free = self.voices.iter().position(|v| weight(v) == (0.0, 0.0));
             let taken = free.or_else(|| {
@@ -409,14 +409,14 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// is NaN or infinite is the front.
     pub fn retarget(&mut self, direction: Direction) {
         self.weigh(direction);
-        if self.next == self.to {
+        if self.next == self.target {
             return;
         }
         let t = self.blend.now();
-        for (from, &to) in self.from.iter_mut().zip(&self.to) {
+        for (from, &to) in self.from.iter_mut().zip(&self.target) {
             *from = lerp(*from, to, t);
         }
-        self.to.copy_from_slice(&self.next);
+        self.target.copy_from_slice(&self.next);
         self.blend = Ramp::new(0.0).steps(self.steps);
         self.blend.retarget(1.0);
         self.assign_voices();
@@ -424,7 +424,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
 
     /// Moves to the direction it glides to now, skipping the rest of the glide.
     pub fn jump_to_target(&mut self) {
-        self.from.copy_from_slice(&self.to);
+        self.from.copy_from_slice(&self.target);
         self.blend = Ramp::new(1.0).steps(self.steps);
     }
 
@@ -451,7 +451,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     pub fn advance(&mut self, frames: Samples) {
         self.blend.advance(frames);
         if !self.blend.is_moving() {
-            self.from.copy_from_slice(&self.to);
+            self.from.copy_from_slice(&self.target);
         }
         for voice in &mut self.voices {
             for (ear, response) in voice.ears.iter_mut().zip(&self.set.ears[voice.measurement]) {
@@ -495,7 +495,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             sum[0][..n].fill(F::ZERO);
             sum[1][..n].fill(F::ZERO);
             for voice in &mut self.voices {
-                let (from, to) = (self.from[voice.measurement], self.to[voice.measurement]);
+                let (from, to) = (self.from[voice.measurement], self.target[voice.measurement]);
                 let responses = &self.set.ears[voice.measurement];
                 for ((ear, response), sum) in voice.ears.iter_mut().zip(responses).zip(&mut sum) {
                     // Every voice hears the input, whether or not it has weight.
@@ -514,7 +514,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             start += n;
         }
         if !self.blend.is_moving() {
-            self.from.copy_from_slice(&self.to);
+            self.from.copy_from_slice(&self.target);
         }
         Ok(())
     }

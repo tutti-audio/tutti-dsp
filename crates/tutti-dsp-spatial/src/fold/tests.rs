@@ -51,7 +51,7 @@ fn fold_frame<F: Float>(fold: &Fold<F>, src: &[F], dst: &mut [F]) {
 
 /// The response of output `o` to a unit impulse on each source channel: one gain a source channel.
 fn response(f: &Fold<f64>, o: usize) -> Vec<f64> {
-    let (s, d) = (f.from().count(), f.to().count());
+    let (s, d) = (f.inputs().count(), f.outputs().count());
     (0..s)
         .map(|k| {
             let mut frame = vec![0.0; s];
@@ -379,8 +379,8 @@ fn unassigned_channels_relabel_at_equal_width_and_are_refused_otherwise() {
         assert_eq!(
             Fold::<f64>::between(&src, &dst),
             Err(FoldError::Unassigned {
-                from: src.channels(),
-                to: dst.channels()
+                input: src.channels(),
+                output: dst.channels()
             })
         );
     }
@@ -389,8 +389,8 @@ fn unassigned_channels_relabel_at_equal_width_and_are_refused_otherwise() {
     assert_eq!(
         Fold::<f64>::between(&partly, &ChannelMap::STEREO),
         Err(FoldError::Unassigned {
-            from: ChannelCount::from_count(3),
-            to: ChannelCount::STEREO
+            input: ChannelCount::from_count(3),
+            output: ChannelCount::STEREO
         })
     );
 }
@@ -457,7 +457,7 @@ fn no_source_channel_is_silently_dropped() {
                 continue;
             };
             folds += 1;
-            let fed: Vec<usize> = (0..f.to().count())
+            let fed: Vec<usize> = (0..f.outputs().count())
                 .flat_map(|o| row(&f, o).into_iter().map(|(c, _)| c))
                 .collect();
             for (c, speaker) in src.arrangement().as_slice().iter().enumerate() {
@@ -584,8 +584,8 @@ fn then_is_the_matrix_product() {
     );
     let b = fold(&system(SoundSystem::Surround51), &ChannelMap::STEREO);
     let both = a.then(&b).unwrap();
-    assert_eq!(both.from(), a.from());
-    assert_eq!(both.to(), ChannelCount::STEREO);
+    assert_eq!(both.inputs(), a.inputs());
+    assert_eq!(both.outputs(), ChannelCount::STEREO);
     for o in 0..2 {
         for i in 0..12 {
             let want: f64 = (0..6)
@@ -629,8 +629,8 @@ fn then_is_the_matrix_product() {
 fn a_route_list_is_the_matrix_it_names() {
     let count = ChannelCount::from_count;
     let route = |from, to, gain| Route {
-        from: ch(from),
-        to: ch(to),
+        input: ch(from),
+        output: ch(to),
         gain,
     };
     // The pair out of the middle of an eight-channel run.
@@ -845,7 +845,7 @@ fn fuma_channels_are_the_acn_harmonics_of_their_names() {
 fn ambisonic_orders_narrow_widen_and_the_2d_scales_convert_only_to_themselves() {
     use AmbisonicNormalization::*;
     let narrow = fold(&acn(3, Sn3d), &acn(1, Sn3d));
-    assert_eq!(narrow.to(), ChannelCount::QUAD);
+    assert_eq!(narrow.outputs(), ChannelCount::QUAD);
     for j in 0..4 {
         assert_eq!(row(&narrow, j), [(j, 1.0)]);
     }
@@ -860,7 +860,10 @@ fn ambisonic_orders_narrow_widen_and_the_2d_scales_convert_only_to_themselves() 
     for (a, b) in [(Sn2d, Sn3d), (Sn3d, N2d), (Sn2d, N2d), (N2d, MaxN)] {
         assert_eq!(
             Fold::<f64>::between(&acn(1, a), &acn(1, b)),
-            Err(FoldError::PlanarNormalization { from: a, to: b }),
+            Err(FoldError::PlanarNormalization {
+                input: a,
+                output: b
+            }),
             "{a:?} to {b:?}"
         );
     }
