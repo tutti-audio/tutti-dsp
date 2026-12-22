@@ -840,8 +840,8 @@ fn what_the_bands_have_left_past_the_tail_sums_to_under_the_floor() {
 }
 
 /// Makeup raises the output, so the bands are followed that much farther down, and the figure
-/// covers the worst input of the sum with every band at 80 dB of makeup. The figure for controls
-/// about to be taken counts their makeup.
+/// covers the worst input with a band at 80 dB of makeup, soloed so that no other band cancels any
+/// of it. The figure for controls about to be taken counts their makeup.
 #[test]
 fn the_tail_counts_the_makeup_and_covers_the_worst_input() {
     let splits = [100.0, 1_000.0];
@@ -850,6 +850,7 @@ fn the_tail_counts_the_makeup_and_covers_the_worst_input() {
     for band in &mut controls.bands {
         band.compressor.makeup = Db::new(80.0);
     }
+    controls.bands[0].solo = true;
     let quiet = multiband::<f64>(ChannelCount::MONO, &splits);
     let asked = quiet.tail_at(&controls, floor);
     assert!(asked.samples() > quiet.tail(floor).samples());
