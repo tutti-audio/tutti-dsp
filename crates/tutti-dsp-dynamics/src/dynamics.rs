@@ -5,7 +5,8 @@ use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
 use crate::common::{
-    MAX_MAKEUP, clamp_db, db_gain, driven, for_chunks, level_db, ramp_tail, scale_by_gains,
+    MAX_MAKEUP, UNDER_FLOOR, clamp_db, db_gain, driven, for_chunks, level_db, ramp_tail,
+    scale_by_gains,
 };
 use crate::curve::GainCurve;
 use crate::error::{ControlsError, within};
@@ -315,9 +316,9 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     }
 
     /// How long after the key goes silent the gain takes to come within `floor` of where it rests:
-    /// the frames the follower's gain change takes to cover all but `floor` of its distance to
-    /// the curve's value at silence, or the makeup ramp, whichever is longer. [`TAIL_FLOOR`] is the
-    /// usual `floor`.
+    /// the key filter's ring, then the frames the follower's gain change takes to cover all but
+    /// `floor` of its distance to the curve's value at silence; or the makeup ramp, if that is
+    /// longer. [`TAIL_FLOOR`] is the usual `floor`.
     ///
     /// A key that is silent has the level [`Db::FLOOR`]. For a curve that cuts, such as
     /// [`CompressorCurve`](crate::CompressorCurve), the gain change at that level is 0 dB: the
@@ -330,6 +331,17 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// is already near its rest takes less. A threshold driven per frame ([`DynamicsSignals`]) is
     /// not known here: the figure is for the curve's own.
     ///
+    /// The two add because the gain can start easing for good only once the key filter's output
+    /// reads as silence. Its ring is the section's tail to `floor` or to [`Db::FLOOR`], whichever is
+    /// lower: the sum of the section's impulse response past that frame is under the floor
+    /// ([`Section::tail`](tutti_dsp_section::Section::tail)), so past it every key within full
+    /// scale comes out at or under the level of silence, however high the filter's `Q`. From then
+    /// on the curve asks for its value at silence and the follower's figure counts from any gain
+    /// change it has reached. That takes a curve that asks the same at every level under
+    /// [`Db::FLOOR`] as at it, monotone there: the figure is [`Tail::Unknown`] with a key filter on
+    /// and a curve whose gain change still moves under the floor (an upward range or a threshold
+    /// not reached by then), since the filter's ring reads levels under the floor before it is 0.
+    ///
     /// The tail is of the gain and not of the output, which is silent as soon as its input is. The
     /// makeup ramp counts its full length while it is moving and nothing once it has arrived (or
     /// [`jump_to_target`](Self::jump_to_target) took it there).
@@ -339,6 +351,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     pub fn tail(&self, floor: Db) -> Tail {
         let d = &self.design;
         self.tail_of(
+            self.key.tail(floor),
             &d.follower,
             &d.curve,
             d.threshold,
@@ -352,6 +365,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     pub(crate) fn tail_at(&self, controls: &DynamicsControls<C>, floor: Db) -> Tail {
         let makeup = F::from_design(clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get());
         self.tail_of(
+            self.key.tail_at(controls.key_filter, floor),
             &Follower::new(controls.times, self.rate),
             &controls.curve,
             F::from_unit(controls.curve.threshold()),
@@ -360,17 +374,22 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         )
     }
 
-    /// The tail of a gain that follows `curve` at `threshold` through `follower`, and of the makeup
-    /// ramp where it `moves`.
+    /// The tail of a gain that follows `curve` at `threshold` through `follower`, after the key
+    /// filter's ring `key`, and of the makeup ramp where it `moves`.
     fn tail_of(
         &self,
+        key: Tail,
         follower: &Follower<F>,
         curve: &C,
         threshold: F,
         moves: bool,
         floor: Db,
     ) -> Tail {
-        let follow = if rest_change(curve, threshold) == F::ZERO {
+        let rest = rest_change(curve, threshold);
+        if key != Tail::None && curve.gain_change(F::from_design(UNDER_FLOOR), threshold) != rest {
+            return Tail::Unknown;
+        }
+        let follow = if rest == F::ZERO {
             follower.release_tail(floor)
         } else {
             follower
@@ -382,7 +401,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         } else {
             Tail::None
         };
-        follow.max(ramp)
+        key.then(follow).max(ramp)
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel of

@@ -1,7 +1,8 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_units::Hz;
+use tutti_dsp_section::{Svf, SvfCoefficients, SvfState};
+use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
 use crate::testing::{CUTS, amp, db, exact_floor, flush_frames, render, silence_frames};
@@ -758,4 +759,70 @@ fn reset_rests_a_ramping_range_on_its_target() {
         closed.iter().all(|&x| (x - amp(-20.0)).abs() < 1e-12),
         "{closed:?}"
     );
+}
+
+/// The hold starts once the key filter's ring is under the threshold, so the stated tail is the
+/// ring, the hold and the release, for the worst key: signed as the filter's response reversed.
+#[test]
+fn the_tail_covers_the_key_filters_ring_for_the_worst_key() {
+    let (cutoff, q) = (Hz::new(100.0), Q::new(16.0).unwrap());
+    let section: SvfCoefficients<f64> = Svf::bandpass(cutoff, q, RATE).unwrap().into();
+    let mut state = SvfState::default();
+    let h: Vec<f64> = (0..120_000)
+        .map(|n| section.tick(&mut state, if n == 0 { 1.0 } else { 0.0 }))
+        .collect();
+    let controls = GateControls {
+        key_filter: KeyFilter::BandPass { cutoff, q },
+        times: times(0.0, 0.005),
+        hold: Seconds::new(0.01),
+        ..hard(-130.0, -80.0)
+    };
+    let fresh = gate::<f64>(&controls);
+    let closed = Db::new(-80.0).to_amplitude().get();
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let tail = fresh.tail(floor).samples().expect("a finite tail").get();
+        for at in [0, tail] {
+            let mut key = tutti_dsp_fixtures::ring_longest_input(&h, at, 30_000);
+            let lead = key.len();
+            key.resize(lead + tail + 2_000, 0.0);
+            let gain = gains(&mut fresh.clone(), 1.0, &key);
+            let left = gain[lead + tail..]
+                .iter()
+                .fold(0.0f64, |m, g| m.max((g - closed).abs()));
+            assert!(
+                left <= floor.to_amplitude().get() * (1.0 - closed),
+                "{floor:?} at {at}: {left} after {tail}"
+            );
+        }
+    }
+}
+
+/// With a key filter on, a gate whose silence is not what the levels under [`Db::FLOOR`] ask has no
+/// tail: one that opens on silence, and an expander that has not reached its range at the floor.
+#[test]
+fn a_gate_that_moves_under_the_floor_has_no_tail_behind_a_key_filter() {
+    let filter = KeyFilter::high_pass(Hz::new(100.0));
+    let opens = hard(-150.0, -80.0);
+    let expands = GateControls {
+        ratio: Some(CompressionRatio::new(2.0).unwrap()),
+        ..hard(-143.0, -80.0)
+    };
+    for controls in [opens, expands] {
+        assert_ne!(gate::<f64>(&controls).tail(TAIL_FLOOR), Tail::Unknown);
+        let keyed = GateControls {
+            key_filter: filter,
+            ..controls
+        };
+        assert_eq!(
+            gate::<f64>(&keyed).tail(TAIL_FLOOR),
+            Tail::Unknown,
+            "{keyed:?}"
+        );
+    }
+    let reaches = GateControls {
+        ratio: Some(CompressionRatio::new(2.0).unwrap()),
+        key_filter: filter,
+        ..hard(-40.0, -80.0)
+    };
+    assert_ne!(gate::<f64>(&reaches).tail(TAIL_FLOOR), Tail::Unknown);
 }

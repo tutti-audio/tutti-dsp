@@ -1,7 +1,7 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_section::Svf;
+use tutti_dsp_section::{Svf, SvfCoefficients, SvfState};
 use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
@@ -1073,4 +1073,84 @@ fn the_rest_is_the_curve_at_the_level_of_silence() {
 fn the_exact_floor_is_twice_the_floats_precision() {
     assert!((exact_floor::<f32>().get() + 276.9).abs() < 0.1);
     assert!((exact_floor::<f64>().get() + 626.1).abs() < 0.1);
+}
+
+/// The key filter rings after the key stops and the detector reads the ring, so the gain starts to
+/// ease only after it: the stated tail is the ring then the release. The worst key is the one
+/// signed as the filter's response reversed, which leaves the most ring at a chosen frame.
+#[test]
+fn the_tail_covers_the_key_filters_ring_for_the_worst_key() {
+    let (cutoff, q) = (Hz::new(100.0), Q::new(16.0).unwrap());
+    for key_filter in [
+        KeyFilter::BandPass { cutoff, q },
+        KeyFilter::HighPass { cutoff, q },
+    ] {
+        let section: SvfCoefficients<f64> = match key_filter {
+            KeyFilter::BandPass { .. } => Svf::bandpass(cutoff, q, RATE).unwrap().into(),
+            _ => Svf::highpass(cutoff, q, RATE).unwrap().into(),
+        };
+        let mut state = SvfState::default();
+        let h: Vec<f64> = (0..120_000)
+            .map(|n| section.tick(&mut state, if n == 0 { 1.0 } else { 0.0 }))
+            .collect();
+        // A threshold far under the ring, so that any of it left keeps the gain down.
+        let controls = DynamicsControls {
+            key_filter,
+            ..controls(-130.0, 4.0, 0.0, 0.005)
+        };
+        let fresh = compressor::<f64>(ChannelCount::MONO, &controls);
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let tail = fresh.tail(floor).samples().expect("a finite tail").get();
+            assert_eq!(
+                fresh.tail_at(&controls, floor),
+                Tail::Finite(Samples::new(tail))
+            );
+            for at in [0, tail] {
+                let mut key = tutti_dsp_fixtures::ring_longest_input(&h, at, 30_000);
+                let lead = key.len();
+                key.resize(lead + tail + 2_000, 0.0);
+                let input = vec![1.0; key.len()];
+                let mut c = fresh.clone();
+                let gain: Vec<f64> = render(ChannelCount::MONO, &input, 4_096, |range, block| {
+                    c.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
+                        .unwrap();
+                })
+                .iter()
+                .map(|&y| db(y))
+                .collect();
+                let deepest = gain[..lead].iter().fold(0.0f64, |m, g| m.max(g.abs()));
+                let left = gain[lead + tail..]
+                    .iter()
+                    .fold(0.0f64, |m, g| m.max(g.abs()));
+                assert!(
+                    left <= floor.to_amplitude().get() * deepest,
+                    "{key_filter:?} {floor:?} at {at}: {left} dB of {deepest} after {tail}"
+                );
+            }
+        }
+    }
+}
+
+/// With a key filter on, a curve that still moves under [`Db::FLOOR`] has no tail: the ring reads
+/// levels there before it is 0. One that has reached its range by then, or has no key filter, has.
+#[test]
+fn a_curve_that_moves_under_the_floor_has_no_tail_behind_a_key_filter() {
+    let keyed = |curve: UpwardCompressorCurve, key_filter| {
+        let mut d = dynamics(curve, 0.0, 0.01);
+        let controls = DynamicsControls {
+            key_filter,
+            ..DynamicsControls::new(curve)
+        };
+        let asked = d.tail_at(&controls, TAIL_FLOOR);
+        d.retarget(&controls).unwrap();
+        assert_eq!(d.tail(TAIL_FLOOR), asked);
+        asked
+    };
+    let filter = KeyFilter::high_pass(Hz::new(100.0));
+    // Under -20 dB at 2:1 the lift at -144 dB is 62 dB: a range of 400 leaves it moving.
+    let open = upward_compressor(-20.0, 2.0, 400.0);
+    let capped = upward_compressor(-20.0, 2.0, 12.0);
+    assert_eq!(keyed(open, filter), Tail::Unknown);
+    assert_ne!(keyed(open, KeyFilter::Off), Tail::Unknown);
+    assert_ne!(keyed(capped, filter), Tail::Unknown);
 }

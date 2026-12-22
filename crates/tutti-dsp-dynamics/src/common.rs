@@ -80,6 +80,10 @@ pub(crate) fn level_db<F: Float>(level: F) -> F {
     }
 }
 
+/// A level far under [`Db::FLOOR`], in dB: what a ringing key or a falling mean square can read
+/// before it is exactly 0, which [`level_db`] does not floor.
+pub(crate) const UNDER_FLOOR: f64 = -1000.0;
+
 /// The amplitude ratio of `db` decibels in `F`, `10^(db / 20)`.
 #[inline]
 pub(crate) fn db_gain<F: Float>(db: F) -> F {

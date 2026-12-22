@@ -3,8 +3,8 @@ use alloc::vec;
 use core::ops::Range;
 
 use tutti_buffers::{ChannelCount, Float, Planes};
-use tutti_dsp_section::{DesignError, Svf, SvfCoefficients, SvfState};
-use tutti_units::{Hz, Q, SampleRate};
+use tutti_dsp_section::{DesignError, Section, Svf, SvfCoefficients, SvfState};
+use tutti_units::{Db, Hz, Q, SampleRate, Tail};
 
 use crate::key::{key_level, key_levels, largest_level};
 
@@ -133,6 +133,41 @@ impl<F: Float> KeyPath<F> {
     /// silent key reads as silence.
     pub(crate) fn is_at_rest(&self) -> bool {
         self.coefficients.is_none() || self.states.iter().all(|state| state.get() == [F::ZERO; 2])
+    }
+
+    /// How long after the key goes silent the path's output stays over silence's level: see
+    /// [`ring`](Self::ring), for the filter that is on.
+    pub(crate) fn tail(&self, floor: Db) -> Tail {
+        Self::ring(self.coefficients, floor)
+    }
+
+    /// As [`tail`](Self::tail) were `filter` taken.
+    pub(crate) fn tail_at(&self, filter: KeyFilter, floor: Db) -> Tail {
+        let coefficients = filter
+            .design::<F>(self.rate)
+            .unwrap_or_else(|_| filter.design_clamped::<F>(self.rate));
+        Self::ring(coefficients, floor)
+    }
+
+    /// The section's tail to `floor` or to [`Db::FLOOR`], whichever is lower, so that a detector
+    /// reading the path past it reads a level at or under the level of silence; [`Tail::None`] with
+    /// no filter.
+    ///
+    /// [`Section::tail`] bounds the sum of the section's impulse response past the frame it gives,
+    /// so past it the output of every key within full scale is under the floor. A key louder than
+    /// full scale takes longer by the time its excess takes to decay.
+    fn ring(coefficients: Option<SvfCoefficients<F>>, floor: Db) -> Tail {
+        let floor = if floor.get() > Db::FLOOR.get() {
+            Db::FLOOR
+        } else {
+            floor
+        };
+        coefficients.map_or(Tail::None, |c| c.tail(floor))
+    }
+
+    /// Whether a filter is on.
+    pub(crate) fn is_on(&self) -> bool {
+        self.coefficients.is_some()
     }
 
     /// A level no frame of a silent key exceeds, for a path that is off or band-pass: 0 when off,

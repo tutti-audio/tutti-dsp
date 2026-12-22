@@ -5,8 +5,8 @@ use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples
 
 use crate::Follower;
 use crate::common::{
-    MAX_RANGE, MAX_THRESHOLD, clamp_db, db_gain, driven, for_chunks, level_db, ramp_tail,
-    scale_by_gains,
+    MAX_RANGE, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, db_gain, driven, for_chunks, level_db,
+    ramp_tail, scale_by_gains,
 };
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
@@ -370,8 +370,8 @@ impl<F: Float> Gate<F> {
     }
 
     /// How long after the key goes silent the gate's gain takes to come within `floor` of where it
-    /// rests: the hold, then the frames the follower takes to cover all but `floor` of its
-    /// distance to its value at silence, or the range ramp, whichever is longer.
+    /// rests: the key filter's ring, the hold, then the frames the follower takes to cover all but
+    /// `floor` of its distance to its value at silence; or the range ramp, if that is longer.
     /// [`TAIL_FLOOR`] is the usual `floor`.
     ///
     /// A silent key is under the threshold, so the gate closes: the follower moves toward the
@@ -383,6 +383,15 @@ impl<F: Float> Gate<F> {
     /// open fraction's, at the moment the key goes silent. A threshold driven per frame
     /// ([`GateSignals`]) is not known here: the figure is for [`GateControls::threshold`].
     ///
+    /// The key filter's ring comes first because the hold starts at the last frame the filtered key
+    /// is at or over the threshold. It is the section's tail to `floor` or to [`Db::FLOOR`],
+    /// whichever is lower: the sum of the section's impulse response past that frame is under the
+    /// floor ([`Section::tail`](tutti_dsp_section::Section::tail)), so past it every key within
+    /// full scale comes out at or under the level of silence, under a threshold that is over
+    /// [`Db::FLOOR`]. The figure is [`Tail::Unknown`] with a key filter on where levels under the
+    /// floor do not ask what silence does before the ring is 0: a threshold at or under
+    /// [`Db::FLOOR`], or an expander that has not reached its range there.
+    ///
     /// The tail is of the gain and not of the output, which is silent as soon as its input is.
     ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
@@ -390,6 +399,16 @@ impl<F: Float> Gate<F> {
     pub fn tail(&self, floor: Db) -> Tail {
         let d = &self.design;
         let rest = self.rest_fraction();
+        let key = self.key.tail(floor);
+        if self.key.is_on() {
+            let under = d.threshold_db - F::from_design(UNDER_FLOOR);
+            let ringing = d.slope.map_or(F::ZERO, |slope| {
+                expander_fraction(slope, under, db_gain(d.range))
+            });
+            if d.silence_opens || ringing != rest {
+                return Tail::Unknown;
+            }
+        }
         let follow = if d.silence_opens {
             d.follower.attack_tail(floor)
         } else {
@@ -406,7 +425,7 @@ impl<F: Float> Gate<F> {
         } else {
             Tail::None
         };
-        follow.max(ramp)
+        key.then(follow).max(ramp)
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel of
