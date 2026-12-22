@@ -296,3 +296,23 @@ fn a_glide_does_not_preserve_energy_until_it_lands() {
     // Landed: the source is at the right, with the energy of the input.
     assert!((y[frames - 1] + 1.0).abs() < 1e-12);
 }
+
+/// `advance` is a run of silence, bit for bit, wherever in the glide it ends.
+#[test]
+fn advance_is_a_run_of_silence_along_the_glide() {
+    let channels = order(2).channels().count();
+    let x = noise(channels * 128, 3);
+    for skipped in [0usize, 1, 63, 199, 200, 201, 5_000] {
+        let level = Rotation::new(order(2), at(0.0, 0.0), ArcDegrees::new(0.0));
+        let mut ran = AmbisonicRotator::new(level, Samples::new(200));
+        ran.retarget(at(-120.0, 50.0), ArcDegrees::new(30.0));
+        let mut skip = ran.clone();
+        rotate(&mut ran, &vec![0.0; channels * skipped], 100);
+        skip.advance(Samples::new(skipped));
+        assert_eq!(
+            rotate(&mut skip, &x, 61),
+            rotate(&mut ran, &x, 61),
+            "{skipped}"
+        );
+    }
+}

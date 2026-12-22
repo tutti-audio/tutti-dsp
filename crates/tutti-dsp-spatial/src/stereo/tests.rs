@@ -203,3 +203,20 @@ fn a_width_that_is_not_finite_is_refused() {
         assert!(StereoWidth::new(width).is_none());
     }
 }
+
+/// `advance` is a run of silence, bit for bit, wherever in the ramp it ends.
+#[test]
+fn advance_is_a_run_of_silence_along_the_ramp() {
+    let x = planar(2, 64);
+    let run = |w: &mut StereoWidening<f64>, input: &[f64]| {
+        render(STEREO, STEREO, input, 61, |_, b| w.process(b).unwrap())
+    };
+    for skipped in [0usize, 1, 31, 32, 33, 1_000] {
+        let mut ran = StereoWidening::<f64>::new(Samples::new(32));
+        ran.retarget(StereoWidth::new(3.0).unwrap());
+        let mut skip = ran.clone();
+        run(&mut ran, &vec![0.0; 2 * skipped]);
+        skip.advance(Samples::new(skipped));
+        assert_eq!(run(&mut skip, &x), run(&mut ran, &x), "{skipped}");
+    }
+}

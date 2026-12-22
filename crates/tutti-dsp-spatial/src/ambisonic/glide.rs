@@ -39,6 +39,11 @@ impl<const N: usize> Glide<N> {
         self.blend.retarget(1.0);
     }
 
+    /// Moves the blend on by `frames` steps, as reading that many frames does.
+    pub(super) fn advance(&mut self, frames: Samples) {
+        self.blend.advance(frames);
+    }
+
     /// Moves to the target now.
     pub(super) fn jump_to_target(&mut self) {
         self.from = self.to;

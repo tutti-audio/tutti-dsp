@@ -590,3 +590,19 @@ fn a_distance_sent_again_every_block_lands() {
     // At rest at the target the level is 1 / target.
     assert!((out[1023] - 1.0 / target).abs() < 1e-9, "{}", out[1023]);
 }
+
+/// `advance` on a source at rest is a run of silence, bit for bit, wherever in the move it ends.
+#[test]
+fn advance_is_a_run_of_silence_along_the_move() {
+    let design = DistanceDesign::new(metres(100.0));
+    let x = noise(1_024, 3);
+    for skipped in [0usize, 1, 7, 100, 479, 480, 481, 20_000] {
+        let mut ran = at_rest(&design, 1.0);
+        ran.retarget(metres(3.0));
+        let mut skip = ran.clone();
+        run(&mut ran, &vec![0.0; skipped], 100);
+        skip.advance(Samples::new(skipped));
+        assert_eq!(skip.is_arrived(), ran.is_arrived(), "{skipped}");
+        assert_eq!(run(&mut skip, &x, 61), run(&mut ran, &x, 61), "{skipped}");
+    }
+}

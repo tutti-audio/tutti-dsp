@@ -286,6 +286,26 @@ impl AmbisonicRotator {
             .retarget(Rotation::new(self.order, front, roll).flat());
     }
 
+    /// Moves the glide on as `frames` frames of silent input would, bit for bit, without running
+    /// them, in constant time. Nothing but the glide is left from frame to frame, so a caller that
+    /// skips silence calls it with the frames it skipped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::AmbisonicOrder;
+    /// use tutti_dsp_spatial::{AmbisonicRotator, Rotation};
+    /// use tutti_units::{ArcDegrees, Azimuth, Direction, Elevation, Samples};
+    ///
+    /// let order = AmbisonicOrder::new(1).unwrap();
+    /// let level = Rotation::new(order, Direction::new(Azimuth::new(0.0), Elevation::default()), ArcDegrees::new(0.0));
+    /// let mut rotator = AmbisonicRotator::new(level, Samples::new(64));
+    /// rotator.advance(Samples::new(100_000));
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        self.glide.advance(frames);
+    }
+
     /// Moves to the rotation it glides to now, skipping the rest of the glide.
     pub fn jump_to_target(&mut self) {
         self.glide.jump_to_target();

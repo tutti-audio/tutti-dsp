@@ -228,6 +228,25 @@ impl AmbisonicEncoder {
         self.glide.retarget(harmonics.values);
     }
 
+    /// Moves the glide on as `frames` frames of silent input would, bit for bit, without running
+    /// them, in constant time. Nothing but the glide is left from frame to frame, so a caller that
+    /// skips silence calls it with the frames it skipped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::{AmbisonicFormat, AmbisonicOrder};
+    /// use tutti_dsp_spatial::AmbisonicEncoder;
+    /// use tutti_units::{Azimuth, Direction, Elevation, Samples};
+    ///
+    /// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());
+    /// let mut encoder = AmbisonicEncoder::new(format, Direction::new(Azimuth::new(0.0), Elevation::default()), Samples::new(64)).unwrap();
+    /// encoder.advance(Samples::new(100_000));
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        self.glide.advance(frames);
+    }
+
     /// Moves to the direction it glides to now, skipping the rest of the glide.
     pub fn jump_to_target(&mut self) {
         self.glide.jump_to_target();

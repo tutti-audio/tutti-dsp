@@ -129,6 +129,24 @@ impl<F: Float> StereoWidening<F> {
         self.width.retarget(F::from_unit(width));
     }
 
+    /// Moves the width's ramp on as `frames` frames of silence would, bit for bit, without running
+    /// them, in constant time. Nothing but the ramp is left from frame to frame, so a caller that
+    /// skips silence calls it with the frames it skipped.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_spatial::StereoWidening;
+    /// use tutti_units::{Samples, StereoWidth};
+    ///
+    /// let mut widening = StereoWidening::<f32>::new(Samples::new(64));
+    /// widening.retarget(StereoWidth::new(2.0).unwrap());
+    /// widening.advance(Samples::new(64));
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        self.width.advance(frames);
+    }
+
     /// Moves the width to its target at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
         self.width.jump_to_target();

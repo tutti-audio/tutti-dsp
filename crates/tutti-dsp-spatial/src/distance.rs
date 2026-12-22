@@ -271,6 +271,34 @@ impl<F: Float> Distance<F> {
         self.distance.jump_to_target();
     }
 
+    /// Moves the distance's ramp on by `frames` frames, as processing that many does, without
+    /// touching the lines and the air, in constant time. For a source whose lines and air are
+    /// silent, as after [`reset`](Self::reset), this is a run of `frames` frames of silent input,
+    /// bit for bit: a caller that skips such a stretch calls it with the frames it skipped. A
+    /// source that still rings is not moved on by this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_spatial::{Distance, DistanceDesign};
+    /// use tutti_units::{Metres, SampleRate, Samples};
+    ///
+    /// let mut distance = Distance::<f32>::new(
+    ///     ChannelCount::MONO,
+    ///     SampleRate::HZ_48000,
+    ///     &DistanceDesign::new(Metres::new(100.0).unwrap()),
+    /// )?;
+    /// distance.retarget(Metres::new(10.0).unwrap());
+    /// assert!(!distance.is_arrived());
+    /// distance.advance(Samples::new(48_000));
+    /// assert!(distance.is_arrived());
+    /// # Ok::<(), tutti_dsp_spatial::DistanceError>(())
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        self.distance.advance(frames);
+    }
+
     /// Silences every line and the air. The distance keeps its target.
     pub fn reset(&mut self) {
         for (line, air) in self.lines.iter_mut().zip(&mut self.air) {

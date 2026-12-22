@@ -275,3 +275,21 @@ fn a_direction_sent_again_every_block_lands_in_the_steps() {
         );
     }
 }
+
+/// `advance` is a run of silence, bit for bit, wherever in the glide it ends.
+#[test]
+fn advance_is_a_run_of_silence_along_the_glide() {
+    let x = noise(128, 3);
+    for skipped in [0usize, 1, 63, 199, 200, 201, 5_000] {
+        let mut ran = AmbisonicEncoder::new(format(3), at(10.0, 5.0), Samples::new(200)).unwrap();
+        ran.retarget(at(-120.0, 50.0));
+        let mut skip = ran.clone();
+        encode(&mut ran, &vec![0.0; skipped], 100);
+        skip.advance(Samples::new(skipped));
+        assert_eq!(
+            encode(&mut skip, &x, 61),
+            encode(&mut ran, &x, 61),
+            "{skipped}"
+        );
+    }
+}
