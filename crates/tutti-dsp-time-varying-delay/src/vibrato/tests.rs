@@ -113,7 +113,8 @@ fn offsets_of_zero_are_the_modulated_delay_of_the_vibrato_sweep() {
             .collect();
         let layout = layout(ChannelCount::STEREO, mode);
         let first = (Seconds::new(0.005), Cents::new(40.0), Hz::new(5.0));
-        let then = (Seconds::new(0.008), Cents::new(90.0), Hz::new(7.0));
+        // A depth that ramps for longer than the delay, so the output shows it.
+        let then = (Seconds::new(0.008), Cents::new(400.0), Hz::new(7.0));
 
         let mut delay =
             ModulatedDelay::<F>::new(&layout, &Sweep::vibrato_clamped(first.0, first.1, first.2));
@@ -297,6 +298,47 @@ fn a_sum_past_either_end_is_clamped() {
             &|n| (at + small * sine(n)).clamp(0.0, 960.0),
             "centre",
         );
+    }
+}
+
+/// A rate summed under zero stops the LFO, as a rate under zero does at the controls, and does not
+/// run it backwards: when the offset goes, the sweep runs on from where it stood.
+#[test]
+fn a_rate_under_zero_stops_the_lfo_where_it_stands() {
+    let (stopped, frames) = (1_000, 3_000);
+    let mut drive = Drive::zeros(frames);
+    // 37 Hz under zero.
+    drive.rate.1[..stopped].fill(-107.0);
+    let mut vibrato = build(ChannelCount::MONO, 300.0, 100.0, 70.0);
+    let d = delays(&drive.run(&mut vibrato, &ramp(1, frames), 256));
+    for (n, &d) in d.iter().enumerate().skip(stopped) {
+        let phase = 70.0 * (n - stopped) as f64 / RATE.get();
+        let want = 300.0 + depth(100.0, 70.0) * (TAU * phase).sin();
+        assert!((d - want).abs() < 1e-7, "{n}: {d} {want}");
+    }
+}
+
+/// A swing whose depth is past the line is the line's before the ramp's share is added, as the
+/// controls' depth is: while the depth ramps up, a driven frame is that far short of the line.
+#[test]
+fn a_depth_past_the_line_is_the_line_less_what_the_ramp_has_to_go() {
+    let frames = 1_400;
+    let mut drive = Drive::zeros(frames);
+    drive.swing.1.fill(1e9);
+    let mut vibrato = build(ChannelCount::MONO, 500.0, 50.0, 2.5);
+    vibrato.retarget(
+        Seconds::new(500.0 / RATE.get()),
+        Cents::new(150.0),
+        Hz::new(2.5),
+    );
+    let d = delays(&drive.run(&mut vibrato, &ramp(1, frames), 512));
+    let moved = depth(150.0, 2.5) - depth(50.0, 2.5);
+    let steps = (moved * 8.0).ceil();
+    for (n, &d) in d.iter().enumerate().skip(960) {
+        let left = moved * (1.0 - (n + 1) as f64 / steps).max(0.0);
+        let want =
+            (500.0 + (960.0 - left) * (TAU * 2.5 * n as f64 / RATE.get()).sin()).clamp(0.0, 960.0);
+        assert!((d - want).abs() < 1e-8, "{n}: {d} {want} {left}");
     }
 }
 
