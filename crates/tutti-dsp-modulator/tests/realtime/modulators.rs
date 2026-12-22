@@ -3,16 +3,36 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_modulator::{
-    AutoPan, AutoPanControls, FrequencyShifter, FrequencyShifterControls, RingModulator,
-    RingModulatorControls, Tremolo, TremoloControls,
+    AutoPan, AutoPanControls, FrequencyShifter, FrequencyShifterControls, FrequencyShifterSignals,
+    RingModulator, RingModulatorControls, RingModulatorSignals, Tremolo, TremoloControls,
 };
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Bipolar, Hz, SampleRate, Samples};
 
 const FRAMES: usize = 64;
 const RATE: SampleRate = SampleRate::HZ_48000;
+const ZEROS: [f32; FRAMES] = [0.0; FRAMES];
+/// An offset that moves, so the per-frame path runs.
+const MOVING: [f32; FRAMES] = {
+    let mut x = [0.0; FRAMES];
+    let mut i = 0;
+    while i < FRAMES {
+        x[i] = (i % 7) as f32 * 0.125;
+        i += 1;
+    }
+    x
+};
+
+/// Zeros on the even rounds and a moving offset on the odd ones.
+fn offsets(round: i32, law: Offset) -> Modulation<'static, f32> {
+    Modulation {
+        law,
+        frames: if round % 2 == 0 { &ZEROS } else { &MOVING },
+    }
+}
 
 fn block<'a>(input: &'a [f32], output: &'a mut [f32]) -> Block<'a, f32> {
     Block::new(
@@ -81,7 +101,12 @@ fn a_ring_modulator_runs_without_allocating() {
             ring.retarget(&RingModulatorControls {
                 frequency: Hz::new(100.0 + f64::from(round) * 37.0),
             });
-            ring.process(&mut block(&input, &mut output)).unwrap();
+            let frequency = offsets(round, Offset::Octaves);
+            ring.process(
+                RingModulatorSignals { frequency },
+                &mut block(&input, &mut output),
+            )
+            .unwrap();
             let _ = (ring.tail(TAIL_FLOOR), ring.latency());
         }
         ring.reset();
@@ -103,7 +128,13 @@ fn a_frequency_shifter_runs_without_allocating() {
             shifter.retarget(&FrequencyShifterControls {
                 shift: Hz::new(f64::from(round - 50) * 41.0),
             });
-            shifter.process(&mut block(&input, &mut output)).unwrap();
+            let shift = offsets(round, Offset::Linear);
+            shifter
+                .process(
+                    FrequencyShifterSignals { shift },
+                    &mut block(&input, &mut output),
+                )
+                .unwrap();
             let _ = (shifter.tail(TAIL_FLOOR), shifter.latency());
         }
         shifter.reset();

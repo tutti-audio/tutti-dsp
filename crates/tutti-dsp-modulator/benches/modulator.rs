@@ -1,12 +1,14 @@
-//! The per-sample cost of the modulators: one block of 512 frames of stereo at `f32`.
+//! The per-sample cost of the modulators: one block of 512 frames of stereo at `f32`, with offsets
+//! of zero and with offsets that move at every frame.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_modulator::{
-    AutoPan, AutoPanControls, FrequencyShifter, FrequencyShifterControls, RingModulator,
-    RingModulatorControls, Tremolo, TremoloControls,
+    AutoPan, AutoPanControls, FrequencyShifter, FrequencyShifterControls, FrequencyShifterSignals,
+    RingModulator, RingModulatorControls, RingModulatorSignals, Tremolo, TremoloControls,
 };
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Hz, SampleRate, Samples};
@@ -46,10 +48,27 @@ fn modulators(c: &mut Criterion) {
     group.bench_function("auto_pan", |b| {
         b.iter(|| run(|block| pan.process(block), &input, &mut output));
     });
+    let zeros = vec![0.0f32; FRAMES];
+    let moving: Vec<f32> = (0..FRAMES).map(|i| (i % 32) as f32 * 0.01).collect();
     let mut ring = RingModulator::new(ChannelCount::STEREO, RATE, &RingModulatorControls::DEFAULT);
-    group.bench_function("ring_modulator", |b| {
-        b.iter(|| run(|block| ring.process(block), &input, &mut output));
-    });
+    for (name, frames) in [
+        ("ring_modulator", &zeros),
+        ("ring_modulator_moving", &moving),
+    ] {
+        let frequency = Modulation {
+            law: Offset::Octaves,
+            frames,
+        };
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                run(
+                    |block| ring.process(RingModulatorSignals { frequency }, block),
+                    &input,
+                    &mut output,
+                )
+            });
+        });
+    }
     let mut shifter = FrequencyShifter::<f32>::new(
         ChannelCount::STEREO,
         RATE,
@@ -57,9 +76,24 @@ fn modulators(c: &mut Criterion) {
             shift: Hz::new(437.0),
         },
     );
-    group.bench_function("frequency_shifter", |b| {
-        b.iter(|| run(|block| shifter.process(block), &input, &mut output));
-    });
+    for (name, frames) in [
+        ("frequency_shifter", &zeros),
+        ("frequency_shifter_moving", &moving),
+    ] {
+        let shift = Modulation {
+            law: Offset::Linear,
+            frames,
+        };
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                run(
+                    |block| shifter.process(FrequencyShifterSignals { shift }, block),
+                    &input,
+                    &mut output,
+                )
+            });
+        });
+    }
     group.finish();
 }
 

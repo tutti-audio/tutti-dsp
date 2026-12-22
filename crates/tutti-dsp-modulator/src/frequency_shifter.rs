@@ -2,10 +2,33 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
 use tutti_dsp_recursive_design::{InPhase, PhaseSplitter, Quadrature};
 use tutti_dsp_section::Section;
 use tutti_units::{Db, Hz, Latency, SampleRate, Samples, Tail};
+
+use crate::per_frame::{CHUNK, LastOffset};
+
+/// The per-frame offsets a [`FrequencyShifter`] adds to its controls, in the audio's float. A
+/// control that nothing drives takes a signal of zeros, which leaves the control's value as it is,
+/// bit for bit. A signal is at least as long as the frames a call renders:
+/// [`process`](FrequencyShifter::process) refuses a shorter one and renders nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct FrequencyShifterSignals<'a, F> {
+    /// The offset of the shift, added by its law to the shift of the controls, frame by frame (a
+    /// [`Linear`](tutti_dsp_interpolation::Offset::Linear) offset is hertz). The sum is clamped into
+    /// plus or minus half the sample rate. A frame that is not finite is 0.
+    pub shift: Modulation<'a, F>,
+}
+
+/// `shift` as the carriers take it: at most half the sample rate in magnitude, and 0 when it is not
+/// finite.
+fn domain(shift: Hz, sample_rate: SampleRate) -> Hz {
+    let most = sample_rate.get() / 2.0;
+    let finite = Hz::finite(shift.get()).unwrap_or(Hz::ZERO);
+    Hz::new(finite.get().clamp(-most, most))
+}
 
 /// The controls of a [`FrequencyShifter`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,7 +121,8 @@ type Pair<F> = (
 /// block, so the damage is limited to that block.
 ///
 /// The chains are the splitter's sections ([`InPhase`] and [`Quadrature`]), ticked a frame at a
-/// time. Everything is allocated in [`new`](Self::new), which is the only call that allocates.
+/// time. A [`FrequencyShifterSignals`] moves the shift at every frame; the carrier's phase at a
+/// frame is the sum of the steps of the frames before it. Everything is allocated in [`new`](Self::new), which is the only call that allocates.
 ///
 /// # Examples
 ///
@@ -106,7 +130,10 @@ type Pair<F> = (
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_modulator::{FrequencyShifter, FrequencyShifterControls};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
+/// use tutti_dsp_modulator::{
+///     FrequencyShifter, FrequencyShifterControls, FrequencyShifterSignals,
+/// };
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let rate = SampleRate::HZ_48000;
@@ -123,7 +150,9 @@ type Pair<F> = (
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
-/// shifter.process(&mut block).unwrap();
+/// let zeros = vec![0.0f64; 4_800];
+/// let shift = Modulation { law: Offset::Linear, frames: &zeros };
+/// shifter.process(FrequencyShifterSignals { shift }, &mut block).unwrap();
 /// // The last 480 frames are 40 cycles of 4 kHz: its correlation with a 4 kHz sine is about 1/2.
 /// let v = core::f64::consts::TAU * 4_000.0 / 48_000.0;
 /// let (mut re, mut im) = (0.0, 0.0);
@@ -142,6 +171,7 @@ pub struct FrequencyShifter<F: Float> {
     quadrature: Quadrature<F>,
     states: Box<[Pair<F>]>,
     carrier: Carrier,
+    shift: Hz,
 }
 
 impl<F: Float> FrequencyShifter<F> {
@@ -154,16 +184,15 @@ impl<F: Float> FrequencyShifter<F> {
         controls: &FrequencyShifterControls,
     ) -> Self {
         let splitter = PhaseSplitter::<F>::new();
+        let shift = domain(controls.shift, sample_rate);
         Self {
             width,
             sample_rate,
             in_phase: splitter.in_phase(),
             quadrature: splitter.quadrature(),
             states: vec![Pair::<F>::default(); width.count()].into_boxed_slice(),
-            carrier: Carrier::new(
-                Hz::finite(controls.shift.get()).unwrap_or(Hz::ZERO),
-                sample_rate,
-            ),
+            carrier: Carrier::new(shift, sample_rate),
+            shift,
         }
     }
 
@@ -175,10 +204,8 @@ impl<F: Float> FrequencyShifter<F> {
 
     /// Takes `controls`; the carrier's phase is kept. Allocates nothing.
     pub fn retarget(&mut self, controls: &FrequencyShifterControls) {
-        self.carrier.retarget(
-            Hz::finite(controls.shift.get()).unwrap_or(Hz::ZERO),
-            self.sample_rate,
-        );
+        self.shift = domain(controls.shift, self.sample_rate);
+        self.carrier.retarget(self.shift, self.sample_rate);
     }
 
     /// Silences the networks and puts the carrier back at phase 0. The shift keeps its target.
@@ -190,8 +217,8 @@ impl<F: Float> FrequencyShifter<F> {
     }
 
     /// Moves the shifter on by `frames` frames of silence without running them, in constant time:
-    /// the carrier is where `frames` frames of [`process`](Self::process) would leave it, bit for
-    /// bit, and the two networks are silenced.
+    /// the carrier is where `frames` frames of [`process`](Self::process) at offsets of 0 would leave
+    /// it, bit for bit, and the two networks are silenced.
     ///
     /// For a shifter whose networks are silent (new or [`reset`](Self::reset), then retargeted),
     /// `advance(n)` then `process` gives the same output, bit for bit, as `process` of `n` frames of
@@ -225,15 +252,28 @@ impl<F: Float> FrequencyShifter<F> {
     }
 
     /// Shifts channel `c` of the block's input into channel `c` of its output, every channel on the
-    /// one carrier. Allocates nothing.
+    /// one carrier, its shift at each frame moved by the offset of `signals`. A signal of zeros is
+    /// the controls alone, bit for bit. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the shifter's width. Nothing is
+    /// [`BlockMismatch`] when the block's input or output is not the shifter's width, or
+    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
     /// processed then.
-    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    pub fn process(
+        &mut self,
+        signals: FrequencyShifterSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let frames = block.frames();
+        signals.shift.check(frames)?;
+        // Offsets of zero move nothing by any law, so the loop that reads no signal gives the same
+        // bits, and where the stream is cut changes nothing.
+        if !signals.shift.is_zero(frames) {
+            self.run_offsets(signals.shift, block);
+            return Ok(());
+        }
         let (input, mut output) = block.split();
         let start = self.carrier;
         // Every channel walks the same frames from the same phase; with no channel the carrier
@@ -253,14 +293,59 @@ impl<F: Float> FrequencyShifter<F> {
                 carrier.advance(Samples::new(1));
                 *y = i * cos + q * sin;
             }
-            if !InPhase::<F>::is_finite(i_state) || !Quadrature::<F>::is_finite(q_state) {
-                *i_state = Default::default();
-                *q_state = Default::default();
-            }
+            clear_if_not_finite::<F>(i_state, q_state);
             end = carrier;
         }
         self.carrier = end;
         Ok(())
+    }
+
+    /// The block with a shift of its own at each frame.
+    fn run_offsets(&mut self, shift: Modulation<'_, F>, block: &mut Block<'_, F>) {
+        let n = block.frames().get();
+        let (input, mut output) = block.split();
+        let base = self.shift.get();
+        let mut last = LastOffset::new();
+        let mut carrier = self.carrier;
+        let mut wave = [(F::ZERO, F::ZERO); CHUNK];
+        for start in (0..n).step_by(CHUNK) {
+            let end = n.min(start + CHUNK);
+            let wave = &mut wave[..end - start];
+            for (i, pair) in (start..).zip(wave.iter_mut()) {
+                if last.moved_to(shift.offset(i)) {
+                    // The LFOs keep the step under half a cycle a frame, which is the clamp.
+                    carrier.retarget(Hz::new(shift.apply(base, i)), self.sample_rate);
+                }
+                *pair = carrier.read::<F>();
+                carrier.advance(Samples::new(1));
+            }
+            for (c, (i_state, q_state)) in self.states.iter_mut().enumerate() {
+                let y = &mut output.plane_mut(c)[start..end];
+                let x = &input.plane(c)[start..end];
+                for ((y, &x), &(cos, sin)) in y.iter_mut().zip(x).zip(&*wave) {
+                    let i = self.in_phase.tick(i_state, x);
+                    let q = self.quadrature.tick(q_state, x);
+                    *y = i * cos + q * sin;
+                }
+            }
+        }
+        for (i_state, q_state) in &mut self.states {
+            clear_if_not_finite::<F>(i_state, q_state);
+        }
+        // Back to the control's step: `advance` and the loop with no signal run at it.
+        carrier.retarget(self.shift, self.sample_rate);
+        self.carrier = carrier;
+    }
+}
+
+/// Clears a channel's states when a NaN or an infinity has entered either.
+fn clear_if_not_finite<F: Float>(
+    i_state: &mut <InPhase<F> as Section>::State,
+    q_state: &mut <Quadrature<F> as Section>::State,
+) {
+    if !InPhase::<F>::is_finite(i_state) || !Quadrature::<F>::is_finite(q_state) {
+        *i_state = Default::default();
+        *q_state = Default::default();
     }
 }
 

@@ -21,6 +21,12 @@
 //! was built with; a carrier's or a shift's frequency is not ramped, because a change of frequency
 //! bends the phase's slope and never jumps it.
 //!
+//! The [`RingModulator`] and the [`FrequencyShifter`] take per-frame offsets of their frequency and
+//! shift: `process` is given a signals struct of required
+//! [`Modulation`](tutti_dsp_interpolation::Modulation)s, added frame by frame to the control's
+//! value by their law and clamped into the control's range. A signal of zeros is the control alone,
+//! bit for bit.
+//!
 //! The frequency shifter's two all-pass chains are direct-form sections: in `f32` their output can
 //! stay in the subnormal range long after the input stops, which is slow on many CPUs. Wrap the
 //! render in `flush_denormals::with_no_denormals`, as the filters of `tutti-dsp-section` ask. The
@@ -70,14 +76,15 @@ extern crate alloc;
 mod auto_pan;
 mod frequency_shifter;
 mod lfo_depth;
+mod per_frame;
 mod ring_modulator;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 mod tremolo;
 
 pub use auto_pan::{AutoPan, AutoPanControls};
-pub use frequency_shifter::{FrequencyShifter, FrequencyShifterControls};
-pub use ring_modulator::{RingModulator, RingModulatorControls};
+pub use frequency_shifter::{FrequencyShifter, FrequencyShifterControls, FrequencyShifterSignals};
+pub use ring_modulator::{RingModulator, RingModulatorControls, RingModulatorSignals};
 pub use tremolo::{Tremolo, TremoloControls};
 
 // The README's examples are compiled as tests.

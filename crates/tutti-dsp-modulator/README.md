@@ -7,6 +7,8 @@ Modulators (Udo Zölzer (ed.), *DAFX*, "Modulators and demodulators"; the "Frequ
 
 `Tremolo` scales the input by a gain an LFO moves between unity and `1 - |depth|` (a negative depth swings it the other way). `AutoPan` places a stereo pair between left and right by an LFO under `tutti-dsp-spatial`'s equal-power law, so a source in both channels keeps its power. `RingModulator` multiplies the input by a sine carrier: a sine in gives its sum and difference frequencies and neither the carrier nor the input. `FrequencyShifter` moves every frequency by a shift in hertz, up or down, by single-sideband modulation of the quadrature pair of `tutti-dsp-recursive-design`'s `PhaseSplitter`; within its quadrature band the unwanted sideband is at most 44 dB down. Any cut of the stream into blocks renders the same bits.
 
+`RingModulator` and `FrequencyShifter` take per-frame offsets of their frequency and shift: `process` is given a signals struct of required `Modulation`s (`tutti-dsp-interpolation`), added frame by frame to the control's value by their law and clamped into the control's range. A signal of zeros is the control alone, bit for bit.
+
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_modulator::{Tremolo, TremoloControls};
@@ -33,7 +35,7 @@ tremolo.process(&mut block).unwrap();
 assert!((output[0] - 0.375).abs() < 1e-6);
 ```
 
-The crate is `no_std` (with `alloc` for the per-channel states), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-oscillator` (the LFO and the carrier), `tutti-dsp-section`, `tutti-dsp-recursive-design` (the phase splitter), `tutti-dsp-spatial` (the pan law) and `tutti-dsp-lti` (the tail floor). The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std` (with `alloc` for the per-channel states), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-interpolation` (the ramp and the per-frame offsets), `tutti-dsp-oscillator` (the LFO and the carrier), `tutti-dsp-section`, `tutti-dsp-recursive-design` (the phase splitter), `tutti-dsp-spatial` (the pan law) and `tutti-dsp-lti` (the tail floor). The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
