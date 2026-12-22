@@ -3,7 +3,7 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_synthesis::{FormantFilter, Formants, Voice, Vowel};
-use tutti_units::{Mix, SampleRate};
+use tutti_units::{Db, Mix, SampleRate};
 
 #[test]
 fn a_formant_filter_runs_its_blocks_without_allocating() {
@@ -29,7 +29,13 @@ fn a_formant_filter_runs_its_blocks_without_allocating() {
             if k == 25 {
                 input[7] = 0.25;
             }
-            let _ = (filter.tail(), filter.latency(), filter.width());
+            let floor = Db::new(-120.0);
+            let _ = (
+                filter.tail(floor),
+                filter.latency(),
+                filter.width(),
+                filter.is_at_rest(),
+            );
         }
         filter.jump_to_target();
         filter.reset();

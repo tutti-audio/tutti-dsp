@@ -2,6 +2,9 @@ use tutti_dsp_fixtures::{assert_tail_covers, impulse, noise, render};
 
 use super::*;
 
+/// The floor of most tail tests here.
+const FLOOR: Db = Db::new(-60.0);
+
 const RATE: SampleRate = SampleRate::HZ_48000;
 
 const VOICES: [Voice; 5] = [
@@ -270,22 +273,16 @@ fn a_non_finite_input_does_not_latch_and_the_tail_covers() {
     );
     assert!(after.iter().all(|y| y.is_finite()));
     let mut f = filter::<f32>(&Formants::csound(Voice::Bass, Vowel::E));
-    let Tail::Finite(frames) = f.tail() else {
+    let Tail::Finite(frames) = f.tail(FLOOR) else {
         panic!("finite")
     };
     let out = strike(&mut f, 120_000, 4_800);
-    assert_tail_covers(
-        "formant filter",
-        &[1.0],
-        frames.get(),
-        tutti_dsp_lti::TAIL_FLOOR,
-        &[&out],
-    );
+    assert_tail_covers("formant filter", &[1.0], frames.get(), FLOOR, &[&out]);
     tutti_dsp_fixtures::assert_tail_covers_worst_input(
         "formant filter",
         &[&out],
         frames.get(),
-        tutti_dsp_lti::TAIL_FLOOR,
+        FLOOR,
         frames.get(),
         |x| {
             let mut f = filter::<f32>(&Formants::csound(Voice::Bass, Vowel::E));
@@ -305,13 +302,13 @@ fn a_non_finite_input_does_not_latch_and_the_tail_covers() {
 /// constant of the slowest.
 #[test]
 fn the_tail_covers_the_worst_input_for_every_voice_and_vowel_and_is_near_the_sum() {
-    let floor = tutti_dsp_lti::TAIL_FLOOR;
+    let floor = FLOOR;
     for voice in VOICES {
         for vowel in VOWELS {
             let of = Formants::csound(voice, vowel);
             let mut f = filter::<f64>(&of);
-            let Tail::Finite(frames) = f.tail() else {
-                panic!("{voice:?} {vowel:?}: {:?}", f.tail())
+            let Tail::Finite(frames) = f.tail(FLOOR) else {
+                panic!("{voice:?} {vowel:?}: {:?}", f.tail(FLOOR))
             };
             let length = frames.get().max(64);
             let out = strike(&mut f, frames.get() + length + 1, 4_800);
@@ -346,5 +343,46 @@ fn the_tail_covers_the_worst_input_for_every_voice_and_vowel_and_is_near_the_sum
                 "{voice:?} {vowel:?}: stated {frames:?}, measured {measured}"
             );
         }
+    }
+}
+
+/// At -120 dB the tail covers the worst input of peak 1 for every voice and vowel, in `f32` and
+/// `f64`, and is well past the figure at -60 dB.
+#[test]
+fn the_tail_covers_the_worst_input_at_a_hundred_and_twenty_db() {
+    fn covers<F: Float>(of: &Formants) {
+        let floor = Db::new(-120.0);
+        let (Tail::Finite(frames), Tail::Finite(near)) =
+            (filter::<F>(of).tail(floor), filter::<F>(of).tail(FLOOR))
+        else {
+            panic!("finite")
+        };
+        let frames = frames.get();
+        assert!(frames > near.get() * 3 / 2, "{frames} {near:?}");
+        let length = frames.max(64);
+        let out = strike(&mut filter::<F>(of), frames + length + 1, 4_800);
+        tutti_dsp_fixtures::assert_tail_covers_worst_input(
+            "formant filter",
+            &[&out],
+            frames,
+            floor,
+            length,
+            |x| {
+                let mut f = filter::<F>(of);
+                vec![render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    x,
+                    4_800,
+                    |_, block| f.process(block).unwrap(),
+                )]
+            },
+        );
+    }
+    for voice in VOICES {
+        for vowel in VOWELS {
+            covers::<f64>(&Formants::csound(voice, vowel));
+        }
+        covers::<f32>(&Formants::csound(voice, Vowel::U));
     }
 }

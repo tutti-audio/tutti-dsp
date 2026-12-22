@@ -1,9 +1,10 @@
 use alloc::boxed::Box;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::{Filter, Parallel, SecondOrder};
-use tutti_units::{Gain, Hz, Latency, OutOfRange, Real, SampleRate, Samples, Seconds, Tail, Unit};
+use tutti_units::{
+    Db, Gain, Hz, Latency, OutOfRange, Real, SampleRate, Samples, Seconds, Tail, Unit,
+};
 
 /// The most modes a bank has.
 pub const MAX_MODES: usize = 64;
@@ -325,14 +326,26 @@ impl<F: Float> ModalBank<F> {
     }
 
     /// How long the bank rings after its input stops: the frame past which the output stays under
-    /// [`TAIL_FLOOR`] of the input's peak for every input, one of a single sign included, for the
-    /// controls it is aimed at, and [`Tail::Unknown`] while the controls move. Each mode's response, gain
-    /// included, is bounded by its own residues, and the modes are summed with the floor shared
-    /// between them ([`Parallel`]), so a bank of many modes or of large gains rings longer than its
-    /// slowest mode alone, by the share of the floor.
+    /// `floor` of the input's peak for every input of that peak, one of a single sign included, for
+    /// the controls it is aimed at, and [`Tail::Unknown`] while the controls move.
+    ///
+    /// The frames past `T` of the output are at most the peak times `sum_(k > T) |h[k]|`, `h` the
+    /// bank's impulse response, which is at most the sum of the modes' own remainders. Each mode's
+    /// remainder, gain included, is bounded in closed form from its poles (the residue and secant
+    /// forms of [`Decay`](tutti_dsp_section::Decay)), and each is taken to `floor` over the count of
+    /// modes ([`Parallel`]), so a bank of many modes or of large gains rings longer than its slowest
+    /// mode alone, by the share of the floor. The last answer is kept, so asking once a block with
+    /// the same floor is a comparison.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.filter.tail(TAIL_FLOOR)
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.filter.tail(floor)
+    }
+
+    /// Whether the coefficients are still and every mode's state is exactly 0, so silent input
+    /// gives exactly 0 out and changes nothing.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.filter.is_at_rest()
     }
 
     /// Runs the block's input through the modes into its output, channel by channel; the output

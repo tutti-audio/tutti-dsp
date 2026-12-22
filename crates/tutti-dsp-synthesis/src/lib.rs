@@ -34,7 +34,7 @@
 //! `alloc`. It has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on `tutti-units`,
 //! `tutti-buffers`, `tutti-dsp-oscillator`, `tutti-dsp-window`,
 //! `tutti-dsp-interpolation`, `tutti-dsp-fir` (the oversampler), `tutti-dsp-noise`,
-//! `tutti-dsp-section`, `tutti-dsp-lti` and `thiserror`.
+//! `tutti-dsp-section` and `thiserror`.
 //!
 //! # Voices
 //!

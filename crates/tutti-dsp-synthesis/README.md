@@ -23,7 +23,7 @@ assert_eq!(block[0], 0.0); // every sine starts at phase 0
 
 Each synthesizer is built once, on the control side, where it allocates; processing, retargeting, restarting and resetting allocate nothing. A voice is `Clone`, and its phases run on across a retarget, so a change of frequency does not click; the additive bank and the FM voice own the ramps of their level (and the FM voice's index and feedback), which take the number of frames the voice is built with.
 
-Without the `fft` feature the crate is `no_std` (with `alloc`), has no `unsafe`, and builds for `wasm32-unknown-unknown`; the feature adds `realfft` and makes the crate `std`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-oscillator`, `tutti-dsp-window`, `tutti-dsp-interpolation`, `tutti-dsp-fir` (the oversampler), `tutti-dsp-noise`, `tutti-dsp-section`, `tutti-dsp-lti` and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+Without the `fft` feature the crate is `no_std` (with `alloc`), has no `unsafe`, and builds for `wasm32-unknown-unknown`; the feature adds `realfft` and makes the crate `std`. It depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-oscillator`, `tutti-dsp-window`, `tutti-dsp-interpolation`, `tutti-dsp-fir` (the oversampler), `tutti-dsp-noise`, `tutti-dsp-section` and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
 ## Features
 

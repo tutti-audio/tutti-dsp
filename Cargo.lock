@@ -1182,7 +1182,6 @@ dependencies = [
  "tutti-dsp-fir",
  "tutti-dsp-fixtures",
  "tutti-dsp-interpolation",
- "tutti-dsp-lti",
  "tutti-dsp-noise",
  "tutti-dsp-oscillator",
  "tutti-dsp-section",

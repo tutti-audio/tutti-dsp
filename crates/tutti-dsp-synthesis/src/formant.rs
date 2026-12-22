@@ -482,14 +482,25 @@ impl<F: Float> FormantFilter<F> {
         Latency::ZERO
     }
 
-    /// How long the filter rings after its input stops: the frame past which the output stays
-    /// under [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) of the input's peak for every input, one of a
-    /// single sign included, for the formants it is aimed at, and [`Tail::Unknown`] while they move.
-    /// Each formant's response is bounded by its own residues and the five are summed with the floor
-    /// shared between them ([`Parallel`]).
+    /// How long the filter rings after its input stops: the frame past which the output stays under
+    /// `floor` of the input's peak for every input of that peak, one of a single sign included, for
+    /// the formants it is aimed at, and [`Tail::Unknown`] while they move.
+    ///
+    /// The frames past `T` of the output are at most the peak times `sum_(k > T) |h[k]|`, `h` the
+    /// filter's impulse response, which is at most the sum of the formants' own remainders. Each is
+    /// bounded in closed form from its poles (the residue and secant forms of
+    /// [`Decay`](tutti_dsp_section::Decay)) and taken to a fifth of `floor` ([`Parallel`]). The last
+    /// answer is kept, so asking once a block with the same floor is a comparison.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.filter.tail(tutti_dsp_lti::TAIL_FLOOR)
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.filter.tail(floor)
+    }
+
+    /// Whether the coefficients are still and every formant's state is exactly 0, so silent input
+    /// gives exactly 0 out and changes nothing.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.filter.is_at_rest()
     }
 
     /// Runs the block's input through the formants into its output, channel by channel; the output

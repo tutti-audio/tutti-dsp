@@ -3,7 +3,7 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_synthesis::{MAX_MODES, ModalBank, ModalControls, Mode, Modes};
-use tutti_units::{Gain, Hz, SampleRate, Seconds};
+use tutti_units::{Db, Gain, Hz, SampleRate, Seconds};
 
 #[test]
 fn a_bank_runs_its_blocks_without_allocating() {
@@ -30,7 +30,13 @@ fn a_bank_runs_its_blocks_without_allocating() {
             )
             .unwrap();
             bank.process(&mut block).unwrap();
-            let _ = (bank.tail(), bank.latency(), bank.width());
+            let floor = Db::new(-120.0);
+            let _ = (
+                bank.tail(floor),
+                bank.latency(),
+                bank.width(),
+                bank.is_at_rest(),
+            );
         }
         bank.jump_to_target();
         bank.reset();

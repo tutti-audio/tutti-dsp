@@ -3,6 +3,9 @@ use tutti_dsp_fixtures::{decay_time, dtft_magnitude, impulse, noise, render, sch
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::Db;
 
+/// The floor of most tail tests here.
+const FLOOR: Db = Db::new(-60.0);
+
 use super::*;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -188,10 +191,10 @@ fn the_tail_covers_the_worst_input_and_the_slowest_mode_sets_it() {
     let slow = mode(700.0, 0.8, 0.6);
     let fast = mode(1_900.0, 0.05, 0.4);
     let mut both = bank::<f64>(&[slow, fast]);
-    let Tail::Finite(frames) = both.tail() else {
+    let Tail::Finite(frames) = both.tail(FLOOR) else {
         panic!("finite")
     };
-    let Tail::Finite(alone) = bank::<f64>(&[slow]).tail() else {
+    let Tail::Finite(alone) = bank::<f64>(&[slow]).tail(FLOOR) else {
         panic!("finite")
     };
     assert!(frames >= alone, "{frames:?} against {alone:?}");
@@ -205,7 +208,7 @@ fn the_tail_covers_the_worst_input_and_the_slowest_mode_sets_it() {
         "modal",
         &[&out],
         frames.get(),
-        TAIL_FLOOR,
+        FLOOR,
         length,
         |x| {
             let mut b = bank::<f64>(&[slow, fast]);
@@ -218,7 +221,7 @@ fn the_tail_covers_the_worst_input_and_the_slowest_mode_sets_it() {
             )]
         },
     );
-    let floor = TAIL_FLOOR.to_amplitude().get();
+    let floor = FLOOR.to_amplitude().get();
     let mut sum = 0.0;
     let mut measured = 0;
     for (k, v) in out.iter().enumerate().rev() {
@@ -238,8 +241,8 @@ fn the_tail_covers_the_worst_input_and_the_slowest_mode_sets_it() {
 /// its bound, and the floor is shared.
 #[test]
 fn gains_over_one_lengthen_the_tail() {
-    let unit = bank::<f64>(&[mode(700.0, 0.5, 1.0)]).tail();
-    let loud = bank::<f64>(&[mode(700.0, 0.5, 1.0), mode(710.0, 0.1, 99.0)]).tail();
+    let unit = bank::<f64>(&[mode(700.0, 0.5, 1.0)]).tail(FLOOR);
+    let loud = bank::<f64>(&[mode(700.0, 0.5, 1.0), mode(710.0, 0.1, 99.0)]).tail(FLOOR);
     let (Tail::Finite(unit), Tail::Finite(loud)) = (unit, loud) else {
         panic!("finite")
     };
@@ -254,7 +257,7 @@ fn the_tail_of_sixteen_modes_covers_the_worst_input() {
         .map(|k| mode(200.0 + 90.0 * k as f64, 0.2 + 0.05 * k as f64, 0.5))
         .collect();
     let mut b = bank::<f64>(&of);
-    let Tail::Finite(frames) = b.tail() else {
+    let Tail::Finite(frames) = b.tail(FLOOR) else {
         panic!("finite")
     };
     let length = frames.get();
@@ -263,7 +266,7 @@ fn the_tail_of_sixteen_modes_covers_the_worst_input() {
         "modal 16",
         &[&out],
         frames.get(),
-        TAIL_FLOOR,
+        FLOOR,
         length,
         |x| {
             let mut b = bank::<f64>(&of);
@@ -381,4 +384,65 @@ fn the_table_holds_one_to_sixty_four_modes() {
         valid: &[1, 2, 63, 64],
         invalid: &[0, 65, u8::MAX],
     });
+}
+
+/// At -60 and at -120 dB the tail covers the worst input of peak 1, for banks at the ends of what a
+/// mode can be: low and long, next to the Nyquist frequency, loud and close together, and in `f32`.
+#[test]
+fn the_tail_covers_the_worst_input_at_sixty_and_a_hundred_and_twenty_db() {
+    fn covers<F: Float>(what: &str, of: &[Mode]) {
+        let mut figures = Vec::new();
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let Tail::Finite(frames) = bank::<F>(of).tail(floor) else {
+                panic!("{what}: finite")
+            };
+            let frames = frames.get();
+            figures.push(frames);
+            let length = frames.clamp(64, 20_000);
+            let out = strike(&mut bank::<F>(of), frames + length + 1, 4_800);
+            tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                what,
+                &[&out],
+                frames,
+                floor,
+                length,
+                |x| {
+                    let mut b = bank::<F>(of);
+                    vec![render(
+                        ChannelCount::MONO,
+                        ChannelCount::MONO,
+                        x,
+                        4_800,
+                        |_, block| b.process(block).unwrap(),
+                    )]
+                },
+            );
+        }
+        // 60 dB further down is the slowest mode's decay time later.
+        let slowest = of.iter().map(|m| m.decay.get()).fold(0.0, f64::max);
+        let more = (figures[1] - figures[0]) as f64 / (slowest * RATE.get());
+        assert!((0.9..1.1).contains(&more), "{what}: {figures:?}");
+    }
+    covers::<f64>("low and long", &[mode(31.0, 1.5, 1.0)]);
+    covers::<f64>("next to Nyquist", &[mode(23_990.0, 0.3, 1.0)]);
+    covers::<f64>(
+        "loud and close",
+        &[
+            mode(700.0, 0.4, 30.0),
+            mode(700.5, 0.4, -30.0),
+            mode(701.0, 0.02, 9.0),
+        ],
+    );
+    covers::<f32>("f32", &[mode(440.0, 0.5, 4.0), mode(2_500.0, 0.2, 2.0)]);
+}
+
+/// A bank is at rest before it is struck, not while it rings, and again after a reset.
+#[test]
+fn a_bank_is_at_rest_only_with_nothing_in_it() {
+    let mut b = bank::<f32>(&[mode(440.0, 0.5, 1.0)]);
+    assert!(b.is_at_rest());
+    strike(&mut b, 64, 64);
+    assert!(!b.is_at_rest());
+    b.reset();
+    assert!(b.is_at_rest());
 }
