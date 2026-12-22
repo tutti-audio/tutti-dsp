@@ -6,9 +6,9 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{
     ChannelWeight, ChannelWeights, CompressorCurve, DynamicEq, DynamicEqControls, Dynamics,
-    DynamicsSignals, EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Gate, GateControls,
-    GateSignals, Limiter, LimiterControls, LimiterSignals, Lookahead, LoudnessMeter, Multiband,
-    MultibandControls, MultibandSignals, TruePeakMeter,
+    DynamicsSignals, EnvelopeFilter, EnvelopeFilterControls, EnvelopeFilterSignals, FilterResponse,
+    Gate, GateControls, GateSignals, Limiter, LimiterControls, LimiterSignals, Lookahead,
+    LoudnessMeter, Multiband, MultibandControls, MultibandSignals, TruePeakMeter,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_recursive_design::CrossoverDesign;
@@ -146,7 +146,20 @@ fn processors(c: &mut Criterion) {
     .unwrap();
     wah.retarget(&EnvelopeFilterControls::default()).unwrap();
     group.bench_function("envelope_filter", |b| {
-        b.iter(|| run(|block| wah.process(block).unwrap(), &input, &mut output));
+        let signals = EnvelopeFilterSignals {
+            base: still,
+            depth: still,
+            q: still,
+            attack: still,
+            release: still,
+        };
+        b.iter(|| {
+            run(
+                |block| wah.process(signals, block).unwrap(),
+                &input,
+                &mut output,
+            );
+        });
     });
 
     let design = CrossoverDesign::new(&[Hz::new(200.0), Hz::new(2_000.0)], RATE).unwrap();

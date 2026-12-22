@@ -1,9 +1,11 @@
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_tail_covers, noise, tail_stimuli};
+use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_dsp_section::SvfState;
 
 use super::*;
-use crate::testing::{CUTS, render};
+use crate::testing::{CUTS, linear, octaves, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -25,6 +27,25 @@ fn wah<F: Float>(response: FilterResponse, c: &EnvelopeFilterControls) -> Envelo
     w.retarget(c).unwrap();
     w.jump_to_target();
     w
+}
+
+/// A call whose offsets are all zero.
+fn run<F: Float>(w: &mut EnvelopeFilter<F>, b: &mut Block<'_, F>) {
+    try_run(w, b).unwrap();
+}
+
+/// As [`run`], with the refusal.
+fn try_run<F: Float>(w: &mut EnvelopeFilter<F>, b: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; b.frames().get()];
+    let still = linear(&zeros);
+    let signals = EnvelopeFilterSignals {
+        base: still,
+        depth: still,
+        q: still,
+        attack: still,
+        release: still,
+    };
+    w.process(signals, b)
 }
 
 fn rms(x: &[f64]) -> f64 {
@@ -54,7 +75,7 @@ fn a_steady_level_sets_the_cutoff_the_controls_give_it() {
             let mut w = wah::<f64>(response, &c);
             let input = tone(a, 4_800);
             let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-                w.process(b).unwrap()
+                run(&mut w, b)
             });
             let got = rms(&out[3_200..]) / rms(&input[3_200..]);
 
@@ -85,7 +106,7 @@ fn a_quiet_input_or_no_depth_leaves_the_cutoff_at_the_base() {
         let mut w = wah::<f64>(FilterResponse::LowPass, &controls(depth, 0.0, f64::MAX));
         let input = tone(a, 4_800);
         let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-            w.process(b).unwrap()
+            run(&mut w, b)
         });
         let got = rms(&out[3_200..]) / rms(&input[3_200..]);
         assert!(
@@ -102,7 +123,7 @@ fn the_level_rises_and_falls_with_the_time_constants() {
     let mut w = wah::<f64>(FilterResponse::LowPass, &controls(12.0, 0.010, 0.020));
     let input = vec![1.0f64; 480];
     render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        w.process(b).unwrap()
+        run(&mut w, b)
     });
     let rise = 1.0 - (-1.0f64).exp();
     assert!((w.level.get() - rise).abs() < 1e-9, "{}", w.level.get());
@@ -110,7 +131,7 @@ fn the_level_rises_and_falls_with_the_time_constants() {
         ChannelCount::MONO,
         &vec![0.0f64; 960],
         usize::MAX,
-        |_, b| w.process(b).unwrap(),
+        |_, b| run(&mut w, b),
     );
     assert!(
         (w.level.get() - rise * (-1.0f64).exp()).abs() < 1e-9,
@@ -125,9 +146,7 @@ fn a_level_over_full_scale_is_clamped_to_it() {
     let c = controls(12.0, 0.0, f64::MAX);
     let loud = tone(8.0, 4_800);
     let mut w = wah::<f64>(FilterResponse::LowPass, &c);
-    let out = render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
-        w.process(b).unwrap()
-    });
+    let out = render(ChannelCount::MONO, &loud, usize::MAX, |_, b| run(&mut w, b));
     assert_eq!(w.level.get(), 1.0);
     let svf = FilterResponse::LowPass
         .design::<f64>(Hz::new(1_000.0), Q::new(2.0).unwrap(), RATE)
@@ -153,7 +172,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         .unwrap();
         w.retarget(&controls(18.0, 0.002, 0.03)).unwrap();
         render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
-            w.process(b).unwrap()
+            run(&mut w, b)
         })
     };
     assert!(whole != input);
@@ -166,9 +185,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         )
         .unwrap();
         w.retarget(&controls(18.0, 0.002, 0.03)).unwrap();
-        let got = render(ChannelCount::STEREO, &input, cut, |_, b| {
-            w.process(b).unwrap()
-        });
+        let got = render(ChannelCount::STEREO, &input, cut, |_, b| run(&mut w, b));
         assert_eq!(got, whole, "cut {cut}");
     }
 }
@@ -186,7 +203,7 @@ fn the_tail_covers_the_ring_out() {
             let mut padded = input.clone();
             padded.resize(input.len() + tail.get() + 4_000, 0.0);
             let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
-                w.process(b).unwrap()
+                run(&mut w, b)
             });
             assert_tail_covers(name, &input, tail.get(), floor, &[&out]);
         }
@@ -201,9 +218,7 @@ fn a_non_finite_sample_does_not_latch() {
     let mut input: Vec<f32> = tone(0.5, 30_000).iter().map(|&x| x as f32).collect();
     input[100] = f32::NAN;
     input[200] = f32::INFINITY;
-    let mut out = render(ChannelCount::MONO, &input, 1_000, |_, b| {
-        w.process(b).unwrap()
-    });
+    let mut out = render(ChannelCount::MONO, &input, 1_000, |_, b| run(&mut w, b));
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()));
     assert!(w.level.get().is_finite());
@@ -211,9 +226,7 @@ fn a_non_finite_sample_does_not_latch() {
     // The block after a block that contained one reads as a fresh filter does, bit for bit.
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let run = |w: &mut EnvelopeFilter<f32>, input: &[f32]| {
-            render(ChannelCount::MONO, input, usize::MAX, |_, b| {
-                w.process(b).unwrap()
-            })
+            render(ChannelCount::MONO, input, usize::MAX, |_, b| run(w, b))
         };
         let c = controls(12.0, 0.001, 0.01);
         let mut hit = wah::<f32>(FilterResponse::LowPass, &c);
@@ -275,7 +288,7 @@ fn what_cannot_run_is_refused() {
     )
     .unwrap();
     assert!(matches!(
-        w.process(&mut block),
+        try_run(&mut w, &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     assert_eq!(w.latency(), Latency::ZERO);
@@ -345,14 +358,14 @@ fn the_tail_covers_the_cutoff_coming_to_rest_and_is_close_to_it() {
         let tail = w.tail(floor).samples().expect("a finite tail").get();
         let loud = vec![1.0; 20_000];
         render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
-            w.process(b).unwrap();
+            run(&mut w, b);
         });
         assert!((w.level.get() - 1.0).abs() < 1e-9);
         let bound = floor.to_amplitude().get();
         let mut measured = None;
         for n in 1..=tail + 16 {
             render(ChannelCount::MONO, &[0.0], usize::MAX, |_, b| {
-                w.process(b).unwrap();
+                run(&mut w, b);
             });
             if measured.is_none() && w.level.get() <= bound {
                 measured = Some(n);
@@ -400,7 +413,7 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
         apply(&mut w);
         w.jump_to_target();
         render(ChannelCount::MONO, &tone(0.7, 2_048), usize::MAX, |_, b| {
-            w.process(b).unwrap()
+            run(&mut w, b)
         })
     };
     let edge = *Svf::<f64>::cutoff_range(RATE).end();
@@ -460,9 +473,7 @@ fn frames_to_a_tail<F: Float>(w: &mut EnvelopeFilter<F>, limit: usize) -> Option
             if w.tail(TAIL_FLOOR) != Tail::Unknown {
                 return Some(n * 16);
             }
-            render(ChannelCount::MONO, &silence, usize::MAX, |_, b| {
-                w.process(b).unwrap()
-            });
+            render(ChannelCount::MONO, &silence, usize::MAX, |_, b| run(w, b));
             None
         })
     })
@@ -477,9 +488,7 @@ fn a_moving_cutoff_has_no_tail_in<F: Float>() {
     let fresh = wah::<F>(FilterResponse::LowPass, &c);
     let mut w = fresh.clone();
     let loud = [F::ONE; 16];
-    render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
-        w.process(b).unwrap()
-    });
+    render(ChannelCount::MONO, &loud, usize::MAX, |_, b| run(&mut w, b));
     // The one design so far is of silence, and the level is up.
     assert_eq!(w.filter.target(), fresh.filter.target());
     assert_eq!(w.tail(TAIL_FLOOR), Tail::Unknown, "the level is up");
@@ -490,7 +499,7 @@ fn a_moving_cutoff_has_no_tail_in<F: Float>() {
     let arrived = w.filter.target();
     for _ in 0..200 {
         render(ChannelCount::MONO, &[F::ZERO; 16], usize::MAX, |_, b| {
-            w.process(b).unwrap()
+            run(&mut w, b)
         });
         assert_eq!(w.filter.target(), arrived);
         assert_eq!(w.tail(TAIL_FLOOR), fresh.tail(TAIL_FLOOR));
@@ -498,9 +507,7 @@ fn a_moving_cutoff_has_no_tail_in<F: Float>() {
 
     let still = controls(0.0, 0.0, release);
     let mut w = wah::<F>(FilterResponse::LowPass, &still);
-    render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
-        w.process(b).unwrap()
-    });
+    render(ChannelCount::MONO, &loud, usize::MAX, |_, b| run(&mut w, b));
     assert_eq!(
         w.tail(TAIL_FLOOR),
         wah::<F>(FilterResponse::LowPass, &still).tail(TAIL_FLOOR)
@@ -531,9 +538,7 @@ fn a_retargeted_filter_covers_the_worst_input_once_arrived() {
             w.retarget(&to).unwrap();
             assert_eq!(w.tail(floor), Tail::Unknown, "not designed yet");
             let run = |w: &mut EnvelopeFilter<f64>, x: &[f64]| {
-                render(ChannelCount::MONO, x, usize::MAX, |_, b| {
-                    w.process(b).unwrap()
-                })
+                render(ChannelCount::MONO, x, usize::MAX, |_, b| run(w, b))
             };
             run(&mut w, &[0.0; 1]);
             assert_eq!(w.tail(floor), Tail::Unknown, "ramping");
@@ -554,4 +559,350 @@ fn a_retargeted_filter_covers_the_worst_input_once_arrived() {
             );
         }
     }
+}
+
+/// One offset a frame for each control: the base in octaves, the depth and `Q` added, the times in
+/// octaves.
+#[derive(Clone)]
+struct Drive<F> {
+    base: Vec<F>,
+    depth: Vec<F>,
+    q: Vec<F>,
+    attack: Vec<F>,
+    release: Vec<F>,
+}
+
+impl<F: Float> Drive<F> {
+    fn all(value: F, frames: usize) -> Self {
+        let v = vec![value; frames];
+        Self {
+            base: v.clone(),
+            depth: v.clone(),
+            q: v.clone(),
+            attack: v.clone(),
+            release: v,
+        }
+    }
+
+    /// Offsets that change at every frame, each control on a cycle of its own.
+    fn varying(frames: usize) -> Self {
+        let cycle = |period: usize, scale: f64| {
+            (0..frames)
+                .map(|i| F::from_design(scale * ((i % period) as f64 / period as f64 - 0.5)))
+                .collect()
+        };
+        Self {
+            base: cycle(37, 3.0),
+            depth: cycle(29, 24.0),
+            q: cycle(23, 2.0),
+            attack: cycle(19, 4.0),
+            release: cycle(31, 4.0),
+        }
+    }
+
+    fn all_mut(&mut self) -> [&mut Vec<F>; 5] {
+        [
+            &mut self.base,
+            &mut self.depth,
+            &mut self.q,
+            &mut self.attack,
+            &mut self.release,
+        ]
+    }
+
+    /// With every offset 0 over every other stretch of 101 frames, so that calls inside one take
+    /// the loop that reads no signal where the blocks are short.
+    fn with_still_stretches(mut self) -> Self {
+        for v in self.all_mut() {
+            for stretch in v.chunks_mut(101).step_by(2) {
+                stretch.fill(F::ZERO);
+            }
+        }
+        self
+    }
+
+    /// The signals of `range`.
+    fn signals(&self, range: core::ops::Range<usize>) -> EnvelopeFilterSignals<'_, F> {
+        EnvelopeFilterSignals {
+            base: octaves(&self.base[range.clone()]),
+            depth: linear(&self.depth[range.clone()]),
+            q: linear(&self.q[range.clone()]),
+            attack: octaves(&self.attack[range.clone()]),
+            release: octaves(&self.release[range]),
+        }
+    }
+}
+
+/// Renders mono `x` with the offsets of `drive`, in blocks of `cut` frames.
+fn driven<F: Float>(w: &mut EnvelopeFilter<F>, x: &[F], drive: &Drive<F>, cut: usize) -> Vec<F> {
+    render(ChannelCount::MONO, x, cut, |range, b| {
+        w.process(drive.signals(range), b).unwrap();
+    })
+}
+
+fn loud_noise<F: Float>(frames: usize, seed: u64) -> Vec<F> {
+    noise(frames, seed)
+        .iter()
+        .map(|&x| F::from_design(0.8 * x))
+        .collect()
+}
+
+/// Offsets that move nothing give the bits of the filter as it is defined with no signal: the level
+/// of the input followed frame by frame, and a `Filter` over the response designed for it every 16
+/// frames. Signals of zeros of either sign take the loop that reads no signal; frames that are not
+/// finite run the driven loop, which gives the same bits, at every block size.
+#[test]
+fn offsets_that_move_nothing_are_the_filter_of_the_level() {
+    let c = controls(18.0, 0.002, 0.03);
+    let x: Vec<f32> = loud_noise(1_000, 4);
+    let want = {
+        let mut reference = wah::<f32>(FilterResponse::BandPass, &c);
+        let design = |level: f32| {
+            let cutoff = 500.0 * (18.0 * f64::from(level) / 12.0).exp2();
+            SvfCoefficients::from(
+                Svf::<f32>::bandpass(Hz::new(cutoff), Q::new(2.0).unwrap(), RATE).unwrap(),
+            )
+        };
+        let follower = Follower::<f32>::new(c.times, RATE);
+        let mut level = OnePoleState::ZERO;
+        let mut filter = Filter::new(ChannelCount::MONO, design(0.0), Samples::new(16));
+        reference.reset();
+        let mut out = vec![0.0f32; x.len()];
+        for (x, y) in x.chunks(16).zip(out.chunks_mut(16)) {
+            filter.retarget(design(level.get()));
+            for &v in x {
+                follower.step(&mut level, v.abs().min(1.0));
+            }
+            let mut block = Block::new(Planes::mono(x), PlanesMut::mono(y)).unwrap();
+            filter.process(&mut block).unwrap();
+        }
+        out
+    };
+    for odd in [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for cut in [1, 17, 64, 512] {
+            let mut w = wah::<f32>(FilterResponse::BandPass, &c);
+            let got = driven(&mut w, &x, &Drive::all(odd, x.len()), cut);
+            assert_eq!(got, want, "{odd} in blocks of {cut}");
+        }
+    }
+}
+
+/// A driven stride runs the response designed from the values at its first frame: the base, which
+/// ramps over the interval after a retarget, moved by its offset in octaves, the depth moved by its
+/// own times the level (1 here), and `Q` moved by its own. The offsets of the frames between are not
+/// read, and a frame that is not finite is 0.
+#[test]
+fn a_driven_stride_is_the_design_of_the_offset_controls() {
+    const FRAMES: usize = 256;
+    let first = controls(12.0, 0.0, f64::MAX);
+    let second = EnvelopeFilterControls {
+        base: Hz::new(900.0),
+        ..first
+    };
+    let x = tone(1.0, FRAMES);
+    let mut drive = Drive::<f64>::varying(FRAMES);
+    drive.attack.fill(0.0);
+    drive.release.fill(0.0);
+    drive.base[40] = f64::NAN;
+    drive.depth[64] = f64::INFINITY;
+    drive.q[64] = f64::NAN;
+
+    let mut w = wah::<f64>(FilterResponse::LowPass, &first);
+    // A full level from the first frame, which a release of any length keeps.
+    w.follower.step(&mut w.level, 1.0);
+    w.jump_to_target();
+    let mut got = Vec::new();
+    for (i, range) in [0..64, 64..FRAMES].into_iter().enumerate() {
+        if i == 1 {
+            w.retarget(&second).unwrap();
+        }
+        let mut out = vec![0.0; range.len()];
+        let mut block =
+            Block::new(Planes::mono(&x[range.clone()]), PlanesMut::mono(&mut out)).unwrap();
+        w.process(drive.signals(range), &mut block).unwrap();
+        got.extend(out);
+    }
+
+    let mut base = Ramp::new(500.0f64).steps(Samples::new(16));
+    let mut state = SvfState::default();
+    let mut coefficients = SvfCoefficients::<f64>::IDENTITY;
+    let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
+    for i in 0..FRAMES {
+        if i == 64 {
+            base.retarget(900.0);
+        }
+        let now = base.block(Samples::new(1)).at(0);
+        if i % 8 == 0 {
+            let cutoff = now
+                * finite(drive.base[i]).exp2()
+                * ((12.0 + finite(drive.depth[i])) / 12.0).exp2();
+            let q = Q::new(2.0 + finite(drive.q[i])).unwrap();
+            coefficients = SvfCoefficients::from(Svf::lowpass_clamped(Hz::new(cutoff), q, RATE));
+        }
+        let want = coefficients.tick(&mut state, x[i]);
+        // The order of the two powers is not the order the filter takes them in.
+        assert!(
+            (got[i] - want).abs() < 1e-11,
+            "frame {i}: {} {want}",
+            got[i]
+        );
+    }
+}
+
+/// The attack and the release take their offsets at every frame: the level of a step is one minus
+/// the product of the decays of the frames' time constants, and it falls by their product.
+#[test]
+fn the_times_follow_their_offsets_every_frame() {
+    let (attack, release) = (0.002, 0.004);
+    let drive = Drive::<f64> {
+        attack: (0..200).map(|i| f64::from(i % 5) - 2.0).collect(),
+        release: (0..200).map(|i| f64::from(i % 3) - 1.0).collect(),
+        ..Drive::all(0.0, 200)
+    };
+    let mut w = wah::<f64>(FilterResponse::LowPass, &controls(12.0, attack, release));
+    let mut left = 1.0f64;
+    for i in 0..200 {
+        let x = [if i < 100 { 1.0 } else { 0.0 }];
+        let mut y = [0.0];
+        let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+        w.process(drive.signals(i..i + 1), &mut block).unwrap();
+        let (time, offset) = if i < 100 {
+            (attack, drive.attack[i])
+        } else {
+            (release, drive.release[i])
+        };
+        let decay = (-1.0 / (time * offset.exp2() * RATE.get())).exp();
+        left *= decay;
+        let want = if i < 100 { 1.0 - left } else { left };
+        assert!((w.level.get() - want).abs() < 1e-9, "frame {i}");
+        if i == 99 {
+            // The release starts from the level the attack reached.
+            left = w.level.get();
+        }
+    }
+}
+
+/// Each sum is clamped into its control's domain: an offset far past an end of it renders as the
+/// controls at that end.
+#[test]
+fn each_offset_is_clamped_into_the_domain_of_its_control() {
+    let c = controls(12.0, 0.002, 0.03);
+    let x: Vec<f64> = loud_noise(512, 8);
+    let top = *Svf::<f64>::cutoff_range(RATE).end();
+    let out_of = |control: usize, value: f64| {
+        let mut drive = Drive::<f64>::all(0.0, x.len());
+        let frames = match control {
+            0 => &mut drive.base,
+            1 => &mut drive.depth,
+            _ => &mut drive.q,
+        };
+        frames.fill(value);
+        drive
+    };
+    for (control, far, near) in [
+        (0, 40.0, (top.get() / 500.0).log2()),
+        (0, -40.0, -500f64.log2()),
+        (1, 1e9, 108.0),
+        (1, -1e9, -132.0),
+        (2, 1e9, 998.0),
+        (2, -1e9, -1.99),
+    ] {
+        let run = |value: f64| {
+            let mut w = wah::<f64>(FilterResponse::LowPass, &c);
+            driven(&mut w, &x, &out_of(control, value), usize::MAX)
+        };
+        let got = run(far);
+        let want = run(near);
+        for (a, b) in got.iter().zip(&want) {
+            assert!((a - b).abs() < 1e-9, "control {control} at {far}: {a} {b}");
+        }
+    }
+    // A time under 0 reads as 0.
+    let added = |w: &mut EnvelopeFilter<f64>, value: f64| {
+        let mut y = vec![0.0; x.len()];
+        let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+        let (zeros, times) = (vec![0.0; x.len()], vec![value; x.len()]);
+        let signals = EnvelopeFilterSignals {
+            base: linear(&zeros),
+            depth: linear(&zeros),
+            q: linear(&zeros),
+            attack: linear(&times),
+            release: linear(&times),
+        };
+        w.process(signals, &mut block).unwrap();
+        y
+    };
+    let got = added(&mut wah(FilterResponse::LowPass, &c), -1e9);
+    let mut instant = wah(FilterResponse::LowPass, &controls(12.0, 0.0, 0.0));
+    assert_eq!(got, added(&mut instant, 0.0));
+}
+
+/// A signal shorter than the block is refused by name, and nothing is processed.
+#[test]
+fn a_short_signal_is_refused() {
+    let zeros = [0.0f64; 8];
+    for short in 0..5 {
+        let mut w = wah::<f64>(FilterResponse::LowPass, &controls(12.0, 0.002, 0.03));
+        let len = |control| if control == short { 7 } else { 8 };
+        let signals = EnvelopeFilterSignals {
+            base: linear(&zeros[..len(0)]),
+            depth: linear(&zeros[..len(1)]),
+            q: linear(&zeros[..len(2)]),
+            attack: linear(&zeros[..len(3)]),
+            release: linear(&zeros[..len(4)]),
+        };
+        let x = [1.0; 8];
+        let mut y = [7.0; 8];
+        let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+        assert!(matches!(
+            w.process(signals, &mut block),
+            Err(BlockMismatch::Frames { .. })
+        ));
+        assert_eq!(y, [7.0; 8], "signal {short}");
+        assert_eq!(w.level.get(), 0.0);
+    }
+}
+
+/// With every control driven, and with stretches of zeros between, any cut of the stream renders
+/// the same bits.
+#[test]
+fn a_driven_output_does_not_depend_on_how_the_stream_is_cut() {
+    let c = controls(18.0, 0.002, 0.03);
+    let x: Vec<f32> = loud_noise(1_200, 3);
+    let varying = Drive::<f32>::varying(x.len());
+    for drive in [varying.clone(), varying.with_still_stretches()] {
+        let whole = driven(
+            &mut wah::<f32>(FilterResponse::BandPass, &c),
+            &x,
+            &drive,
+            usize::MAX,
+        );
+        for cut in [1, 17, 64, 512] {
+            let mut w = wah::<f32>(FilterResponse::BandPass, &c);
+            assert_eq!(driven(&mut w, &x, &drive, cut), whole, "cut {cut}");
+        }
+    }
+}
+
+/// The filter states no tail after a call in which an offset moved it, nor after the rest of a
+/// stride that runs its design; a call whose offsets are all zero, or a reset, brings it back.
+#[test]
+fn a_driven_filter_states_no_tail_until_a_call_of_zeros() {
+    let c = controls(0.0, 0.002, 0.03);
+    let mut w = wah::<f64>(FilterResponse::LowPass, &c);
+    let stated = w.tail(TAIL_FLOOR);
+    assert!(matches!(stated, Tail::Finite(_)));
+    let silence = [0.0f64; 16];
+    let moving = Drive::<f64>::all(1.0, 16);
+    driven(&mut w, &silence[..3], &moving, usize::MAX);
+    assert_eq!(w.tail(TAIL_FLOOR), Tail::Unknown);
+    // The design of the stride in progress is still the filter.
+    driven(&mut w, &silence[..3], &Drive::all(0.0, 16), usize::MAX);
+    assert_eq!(w.tail(TAIL_FLOOR), Tail::Unknown);
+    driven(&mut w, &silence[..2], &Drive::all(0.0, 16), usize::MAX);
+    driven(&mut w, &silence[..3], &Drive::all(0.0, 16), usize::MAX);
+    assert_eq!(w.tail(TAIL_FLOOR), stated);
+    driven(&mut w, &silence[..3], &moving, usize::MAX);
+    w.reset();
+    assert_eq!(w.tail(TAIL_FLOOR), stated);
 }

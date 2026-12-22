@@ -2,7 +2,8 @@ use core::ops::Range;
 
 use tutti_buffers::{Float, Planes, PlanesMut};
 use tutti_dsp_interpolation::Modulation;
-use tutti_units::{Db, Samples, Seconds, Tail};
+use tutti_dsp_section::{ModulatedSvf, SvfCoefficients, SvfControls};
+use tutti_units::{Db, SampleRate, Samples, Seconds, Tail};
 
 // What the processors share: the chunk a pass over a block takes, the decibel conversions in
 // the graph's float, and the scaling of a block by a gain a frame.
@@ -36,6 +37,54 @@ pub const MAX_THRESHOLD: Db = Db::new(400.0);
 /// The most makeup, in dB either way, a processor applies: 10^(400/20) is 1e20, so the gain of a
 /// makeup and a gain change stays finite whatever either is.
 pub const MAX_MAKEUP: Db = Db::new(400.0);
+
+/// The frames a runner has rendered and skipped since it was built, in which the stride of its
+/// driven filter designs is counted: [`ModulatedSvf::STRIDE`], at the same anchors whatever the
+/// stream is cut into.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Stride(u64);
+
+impl Stride {
+    const FRAMES: u64 = ModulatedSvf::<f64>::STRIDE.get() as u64;
+
+    /// Whether frame `i` from here reads the offsets of the frames up to the next anchor.
+    #[inline]
+    pub(crate) fn is_anchor(self, i: usize) -> bool {
+        self.0.wrapping_add(i as u64).is_multiple_of(Self::FRAMES)
+    }
+
+    /// Moves on by `frames`, and says whether that leaves the stride in progress, so that a design
+    /// made for it is of no more use.
+    #[inline]
+    pub(crate) fn advance(&mut self, frames: Samples) -> bool {
+        let frames = frames.get() as u64;
+        let left = frames >= Self::FRAMES - self.0 % Self::FRAMES;
+        self.0 = self.0.wrapping_add(frames);
+        left
+    }
+}
+
+/// The last state-variable design of a driven filter and the controls it was made from, so that
+/// controls that repeat from stride to stride cost a compare.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Designed<F>(Option<(SvfControls, SvfCoefficients<F>)>);
+
+impl<F: Float> Designed<F> {
+    pub(crate) const NONE: Self = Self(None);
+
+    /// The design of `controls`, the clamped one of [`SvfControls::design`].
+    #[inline]
+    pub(crate) fn of(&mut self, controls: SvfControls, rate: SampleRate) -> SvfCoefficients<F> {
+        match self.0 {
+            Some((from, coefficients)) if from == controls => coefficients,
+            _ => {
+                let coefficients = SvfCoefficients::from(controls.design::<F>(rate));
+                self.0 = Some((controls, coefficients));
+                coefficients
+            }
+        }
+    }
+}
 
 /// The tail of a ramp of `steps` frames: it reaches its target in that many frames.
 pub(crate) fn ramp_tail(steps: Samples) -> Tail {

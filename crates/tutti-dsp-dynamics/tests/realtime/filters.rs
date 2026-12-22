@@ -5,8 +5,8 @@ use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
 use tutti_dsp_dynamics::{
     BandControls, CompressorCurve, DynamicEq, DynamicEqControls, DynamicMode, DynamicsControls,
-    DynamicsSignals, EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Multiband,
-    MultibandControls, MultibandSignals,
+    DynamicsSignals, EnvelopeFilter, EnvelopeFilterControls, EnvelopeFilterSignals, FilterResponse,
+    Multiband, MultibandControls, MultibandSignals,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
@@ -59,8 +59,26 @@ fn an_envelope_filter_runs_without_allocating() {
     .unwrap();
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let zeros = vec![0.0f32; FRAMES];
+    let octaves: Vec<f32> = (0..FRAMES).map(|i| (i % 7) as f32 * 0.1).collect();
     assert_no_alloc(|| {
         for round in 0..100 {
+            let still = Modulation {
+                law: Offset::Linear,
+                frames: &zeros[..],
+            };
+            let moving = Modulation {
+                law: Offset::Octaves,
+                frames: &octaves[..],
+            };
+            let driven = if round % 2 == 0 { moving } else { still };
+            let signals = EnvelopeFilterSignals {
+                base: driven,
+                depth: driven,
+                q: driven,
+                attack: driven,
+                release: driven,
+            };
             let controls = EnvelopeFilterControls {
                 base: Hz::new(300.0 + f64::from(round) * 10.0),
                 depth: Semitones::new(f64::from(round % 36)),
@@ -69,7 +87,7 @@ fn an_envelope_filter_runs_without_allocating() {
             let _ = wah.tail_at(&controls, TAIL_FLOOR);
             wah.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
-            wah.process(&mut block).unwrap();
+            wah.process(signals, &mut block).unwrap();
             let _ = (wah.tail(TAIL_FLOOR), wah.latency());
         }
         wah.jump_to_target();

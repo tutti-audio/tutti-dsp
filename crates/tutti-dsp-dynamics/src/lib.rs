@@ -54,6 +54,8 @@
 //! the stream, so the output is the same however the signal is split into blocks. A control that can
 //! be driven at audio rate (a threshold, a time; each band's on a [`Multiband`]) also takes a
 //! per-frame offset at `process`, added to the control's value at each frame and never smoothed.
+//! The offsets of the filter's own controls of an [`EnvelopeFilter`] are read once a stride of
+//! [`ModulatedSvf::STRIDE`](tutti_dsp_section::ModulatedSvf::STRIDE) frames.
 //!
 //! **Non-finite and denormal values.** A processor is sized when it is built and nothing after that
 //! allocates or grows. A key sample that is not finite reads as quiet, so one NaN or infinity cannot
@@ -137,7 +139,9 @@ pub use curve::{
 };
 pub use dynamic_eq::{DynamicEq, DynamicEqControls, DynamicMode};
 pub use dynamics::{Dynamics, DynamicsControls, DynamicsSignals};
-pub use envelope_filter::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
+pub use envelope_filter::{
+    EnvelopeFilter, EnvelopeFilterControls, EnvelopeFilterSignals, FilterResponse,
+};
 pub use error::ControlsError;
 pub use follower::{
     Detector, Follower, MeanSquare, MeanSquareDetector, Measure, Peak, PeakDetector,

@@ -253,13 +253,21 @@ where
     }
 
     /// [`process`](Self::process) with the coefficients of each frame chosen by `choose`, which is
-    /// called once for every frame, in order, with the frame and the ramped coefficients of it. The
-    /// block is of the filter's width, which the caller has checked.
-    pub(crate) fn process_choosing(
+    /// called once for every frame, in order, with the frame and the ramped coefficients of it.
+    /// Returning the ramped set at every frame is `process`, bit for bit. A runner that designs
+    /// some of its frames itself, as [`ModulatedSvf`](crate::ModulatedSvf) does, returns its own
+    /// design for those. Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] as [`process`](Self::process). `choose` is not called then.
+    pub fn process_choosing(
         &mut self,
         block: &mut Block<'_, S::Sample>,
         mut choose: impl FnMut(usize, S) -> S,
-    ) {
+    ) -> Result<(), BlockMismatch> {
+        let width = self.width();
+        block.check_channels(width, width)?;
         let frames = block.frames();
         let n = frames.get();
         let (input, mut output) = block.split();
@@ -283,6 +291,7 @@ where
         for state in &mut self.states {
             reset_non_finite::<S>(state);
         }
+        Ok(())
     }
 
     /// Filters a buffer in place: channel `c` goes through the section and back into channel `c`.
@@ -342,7 +351,7 @@ where
     }
 }
 
-/// The frames whose coefficients [`Filter::process_choosing`] computes before the channels take
+/// The frames whose coefficients [`Filter::process_choosing`] asks for before the channels take
 /// them.
 const CHUNK: usize = 64;
 

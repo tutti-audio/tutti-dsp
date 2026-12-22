@@ -1,10 +1,15 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_section::{DesignError, Filter, OnePoleState, Section, Svf, SvfCoefficients};
+use tutti_dsp_interpolation::{Lerp, Modulation, Ramp, lerp_step, step_distance};
+use tutti_dsp_section::{
+    DesignError, Filter, MAX_Q, MIN_Q, OnePoleState, Section, Svf, SvfCoefficients, SvfControls,
+    SvfShape,
+};
 use tutti_units::{Ballistics, Db, Hz, Latency, Q, SampleRate, Samples, Seconds, Semitones, Tail};
 
 use crate::Follower;
-use crate::common::{CHUNK, ramp_tail};
+use crate::common::{CHUNK, Designed, Stride, moved, ramp_tail};
 use crate::error::{ControlsError, within};
+use crate::follower::DrivenPole;
 use crate::key::key_levels;
 
 /// The highest cutoff, as a fraction of Nyquist: 0.998, which keeps the prewarped corner away from
@@ -34,6 +39,109 @@ impl FilterResponse {
             Self::HighPass => Svf::highpass(cutoff, q, rate),
         }
     }
+
+    /// The shape of this response, whose clamped design is that of a driven frame.
+    fn shape(self) -> SvfShape {
+        match self {
+            Self::LowPass => SvfShape::LowPass,
+            Self::BandPass => SvfShape::BandPass,
+            Self::HighPass => SvfShape::HighPass,
+        }
+    }
+}
+
+/// The per-frame offsets an [`EnvelopeFilter`] adds to its controls, in the audio's float. All five
+/// are required: a control that nothing drives takes a signal of zeros, which leaves the control's
+/// value as it is, bit for bit. A signal is at least as long as the frames a call renders:
+/// [`process`](EnvelopeFilter::process) refuses a shorter one and renders nothing.
+///
+/// Each offset is added by its law to the control's value and the sum is clamped into the
+/// control's domain. An offset is never smoothed. A frame that is not finite, or whose result is
+/// not finite, is an offset of 0.
+///
+/// **The filter's offsets** (`base`, `depth`, `q`) are read every
+/// [`ModulatedSvf::STRIDE`](tutti_dsp_section::ModulatedSvf::STRIDE) frames, at the frames that are
+/// a multiple of it counted from [`new`](EnvelopeFilter::new), and last up to the next one. A
+/// design of the filter costs several frames of it. The design of a driven stride is of the base,
+/// the depth, `Q` and the level as they stand at its first frame (each moving toward the newest one
+/// over the `interval`, as the coefficients do): the cutoff is `base * 2^(depth * level / 12)` of
+/// the offset base and depth. **The follower's offsets** (`attack`, `release`) are read at every
+/// frame.
+#[derive(Clone, Copy, Debug)]
+pub struct EnvelopeFilterSignals<'a, F> {
+    /// The offset of the base cutoff, in Hz by its law
+    /// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves) for a cutoff in octaves). The sum is
+    /// clamped into [`cutoff_range`](tutti_dsp_section::cutoff_range).
+    pub base: Modulation<'a, F>,
+    /// The offset of the depth, in semitones
+    /// ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds it). The sum is clamped into
+    /// [`MAX_DEPTH`](EnvelopeFilterControls::MAX_DEPTH) either way.
+    pub depth: Modulation<'a, F>,
+    /// The offset of `Q`. The sum is clamped into [`MIN_Q`] up to
+    /// [`MAX_Q`].
+    pub q: Modulation<'a, F>,
+    /// The offset of the attack time constant. The law to give it is
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as for a compressor's
+    /// ([`DynamicsSignals::attack`](crate::DynamicsSignals)). The sum is clamped to 0 or more.
+    pub attack: Modulation<'a, F>,
+    /// The offset of the release time constant, as for `attack`.
+    pub release: Modulation<'a, F>,
+}
+
+impl<F: Float> EnvelopeFilterSignals<'_, F> {
+    /// Refuses a signal shorter than `frames`.
+    fn check(&self, frames: Samples) -> Result<(), BlockMismatch> {
+        self.base.check(frames)?;
+        self.depth.check(frames)?;
+        self.q.check(frames)?;
+        self.attack.check(frames)?;
+        self.release.check(frames)
+    }
+
+    /// Whether no frame of the first `frames` moves anything.
+    fn is_zero(&self, frames: Samples) -> bool {
+        self.base.is_zero(frames)
+            && self.depth.is_zero(frames)
+            && self.q.is_zero(frames)
+            && self.attack.is_zero(frames)
+            && self.release.is_zero(frames)
+    }
+}
+
+/// What the design of a driven frame starts from, which ramps beside the coefficients.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sweep {
+    /// The base cutoff in Hz.
+    base: f64,
+    /// The depth in semitones.
+    depth: f64,
+    q: f64,
+    /// The level, 0 to 1.
+    level: f64,
+}
+
+impl Lerp for Sweep {
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
+        Self {
+            base: lerp_step(self.base, to.base, k, n),
+            depth: lerp_step(self.depth, to.depth, k, n),
+            q: lerp_step(self.q, to.q, k, n),
+            level: lerp_step(self.level, to.level, k, n),
+        }
+    }
+
+    fn distance(&self, to: &Self) -> f64 {
+        step_distance(self.base, to.base)
+            + step_distance(self.depth, to.depth)
+            + step_distance(self.q, to.q)
+            + step_distance(self.level, to.level)
+    }
+}
+
+/// The cutoff of a `base`, a `depth` and a `level` (0 to 1) at `rate`, in Hz.
+fn swept(base: f64, depth: f64, level: f64, rate: SampleRate) -> Hz {
+    let ratio = (Semitones::new(depth) * level).to_pitch_ratio();
+    (Hz::new(base) * ratio).clamp(Hz::new(1.0), Hz::new(rate.get() / 2.0 * NYQUIST_MARGIN))
 }
 
 /// The controls of an [`EnvelopeFilter`].
@@ -142,7 +250,10 @@ impl Default for EnvelopeFilterControls {
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_dynamics::{EnvelopeFilter, EnvelopeFilterControls, FilterResponse};
+/// use tutti_dsp_dynamics::{
+///     EnvelopeFilter, EnvelopeFilterControls, EnvelopeFilterSignals, FilterResponse,
+/// };
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::{SampleRate, Samples};
 ///
 /// let mut wah = EnvelopeFilter::<f32>::new(
@@ -158,7 +269,11 @@ impl Default for EnvelopeFilterControls {
 /// let input = vec![0.5f32; 960];
 /// let mut output = vec![0.0f32; 960];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// wah.process(&mut block).unwrap();
+/// // Nothing drives the controls.
+/// let zeros = [0.0f32; 960];
+/// let still = Modulation { law: Offset::Linear, frames: &zeros };
+/// let signals = EnvelopeFilterSignals { base: still, depth: still, q: still, attack: still, release: still };
+/// wah.process(signals, &mut block).unwrap();
 /// assert!((output[959] - 0.5).abs() < 1e-3);
 /// ```
 #[derive(Clone, Debug)]
@@ -172,6 +287,14 @@ pub struct EnvelopeFilter<F: Float> {
     filter: Filter<SvfCoefficients<F>>,
     /// The frames since the last design.
     phase: usize,
+    /// What a driven frame is designed from, ramping as the coefficients do.
+    sweep: Ramp<Sweep>,
+    stride: Stride,
+    /// The design of the driven stride in progress, where its offsets move the filter.
+    driven: Option<SvfCoefficients<F>>,
+    designed: Designed<F>,
+    /// Whether the last call rendered with an offset that was not 0.
+    modulated: bool,
 }
 
 impl<F: Float> EnvelopeFilter<F> {
@@ -206,6 +329,17 @@ impl<F: Float> EnvelopeFilter<F> {
             level: OnePoleState::ZERO,
             filter: Filter::new(width, SvfCoefficients::from(initial), interval),
             phase: 0,
+            sweep: Ramp::new(Sweep {
+                base: controls.base.get(),
+                depth: controls.depth.get(),
+                q: controls.q.get(),
+                level: 0.0,
+            })
+            .steps(interval),
+            stride: Stride::default(),
+            driven: None,
+            designed: Designed::NONE,
+            modulated: false,
         };
         wah.retarget(&controls)?;
         wah.jump_to_target();
@@ -220,10 +354,11 @@ impl<F: Float> EnvelopeFilter<F> {
 
     /// The cutoff of `controls` for a level `level` (0 to 1), in Hz.
     fn cutoff_at(&self, controls: &EnvelopeFilterControls, level: F) -> Hz {
-        let ratio = (controls.depth * level.into()).to_pitch_ratio();
-        (controls.base * ratio).clamp(
-            Hz::new(1.0),
-            Hz::new(self.rate.get() / 2.0 * NYQUIST_MARGIN),
+        swept(
+            controls.base.get(),
+            controls.depth.get(),
+            level.into(),
+            self.rate,
         )
     }
 
@@ -261,10 +396,13 @@ impl<F: Float> EnvelopeFilter<F> {
         Ok(())
     }
 
-    /// Back to silence: the level at 0, the state empty, the filter at the base cutoff. Allocates nothing.
+    /// Back to silence: the level at 0, the state empty, the filter at the base cutoff. The count
+    /// of frames the offsets' stride is taken in keeps its value. Allocates nothing.
     pub fn reset(&mut self) {
         self.level = OnePoleState::ZERO;
         self.phase = 0;
+        self.driven = None;
+        self.modulated = false;
         self.filter.reset();
         self.jump_to_target();
     }
@@ -272,8 +410,22 @@ impl<F: Float> EnvelopeFilter<F> {
     /// Sets the filter to the cutoff of the current level at once, so the first block starts there
     /// and not from the default.
     pub fn jump_to_target(&mut self) {
-        self.filter.retarget(self.design(self.level.get()));
+        self.aim();
         self.filter.jump_to_target();
+        self.sweep.jump_to_target();
+    }
+
+    /// Aims the coefficients, and what a driven frame is designed from, at the controls and the
+    /// level as they are.
+    fn aim(&mut self) {
+        let level = self.level.get();
+        self.filter.retarget(self.design(level));
+        self.sweep.retarget(Sweep {
+            base: self.controls.base.get(),
+            depth: self.controls.depth.get(),
+            q: self.controls.q.get(),
+            level: level.into(),
+        });
     }
 
     /// Aims at `controls`: the times and the sweep land at the next design. Allocates nothing.
@@ -328,10 +480,14 @@ impl<F: Float> EnvelopeFilter<F> {
     /// bit for bit, they stay and the figure is given. That takes up to about 40 release time
     /// constants in `f64` and fewer in `f32`; a depth of 0 takes none.
     ///
+    /// The figure is for offsets of zero. After a call in which an offset moved a control
+    /// ([`EnvelopeFilterSignals`]), or ran the design of one up to the end of its stride, it is
+    /// [`Tail::Unknown`], until a call whose offsets are all zero or a [`reset`](Self::reset).
+    ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        if !self.cutoff_stays(floor) {
+        if self.modulated || !self.cutoff_stays(floor) {
             return Tail::Unknown;
         }
         self.tail_for(&self.controls, floor)
@@ -396,15 +552,39 @@ impl<F: Float> EnvelopeFilter<F> {
     }
 
     /// Runs the block's input into its output through the filter, the cutoff following the level of
-    /// the input. Allocates nothing.
+    /// the input, with the offsets of `signals` ([`EnvelopeFilterSignals`]), frame `i` of a signal
+    /// at frame `i` of the block. A call whose offsets are all zero runs the loop that reads no
+    /// signal. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the filter's width. Nothing is processed
-    /// then.
-    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    /// [`BlockMismatch`] when the block's channels are not the filter's width, or a signal is
+    /// shorter than the block. Nothing is processed then.
+    pub fn process(
+        &mut self,
+        signals: EnvelopeFilterSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
         let width = self.filter.width();
         block.check_channels(width, width)?;
+        let frames = block.frames();
+        signals.check(frames)?;
+        if frames == Samples::ZERO {
+            return Ok(());
+        }
+        // Offsets of zero move nothing by any law, so with no design left from a stride in
+        // progress the loop that reads no signal renders the same bits.
+        self.modulated = self.driven.is_some() || !signals.is_zero(frames);
+        if self.modulated {
+            self.driven_frames(&signals, block);
+        } else {
+            self.still_frames(block);
+        }
+        Ok(())
+    }
+
+    /// The loop of [`process`](Self::process) that reads no signal.
+    fn still_frames(&mut self, block: &mut Block<'_, F>) {
         let frames = block.frames().get();
         let input = block.input();
         let mut levels = [F::ZERO; CHUNK];
@@ -413,7 +593,7 @@ impl<F: Float> EnvelopeFilter<F> {
             let n = (frames - start).min(self.interval - self.phase);
             let end = start + n;
             if self.phase == 0 {
-                self.filter.retarget(self.design(self.level.get()));
+                self.aim();
             }
             let levels = &mut levels[..n];
             key_levels(&input, start..end, levels);
@@ -422,11 +602,104 @@ impl<F: Float> EnvelopeFilter<F> {
             }
             let ran = self.filter.process(&mut block.slice_mut(start..end));
             debug_assert!(ran.is_ok(), "the slice is the filter's width");
+            self.sweep.advance(Samples::new(n));
+            self.stride.advance(Samples::new(n));
             self.phase = (self.phase + n) % self.interval;
             start = end;
         }
-        Ok(())
     }
+
+    /// The loop of [`process`](Self::process) whose controls move by the offsets of `signals`.
+    fn driven_frames(&mut self, signals: &EnvelopeFilterSignals<'_, F>, block: &mut Block<'_, F>) {
+        let frames = block.frames().get();
+        let input = block.input();
+        let times = self.controls.times;
+        let mut attack = DrivenPole::new(
+            self.follower.attack_pole(),
+            times.attack(),
+            Seconds::ZERO,
+            self.rate,
+        );
+        let mut release = DrivenPole::new(
+            self.follower.release_pole(),
+            times.release(),
+            Seconds::ZERO,
+            self.rate,
+        );
+        let mut levels = [F::ZERO; CHUNK];
+        let mut start = 0;
+        while start < frames {
+            let n = (frames - start).min(self.interval - self.phase);
+            let end = start + n;
+            if self.phase == 0 {
+                self.aim();
+            }
+            let levels = &mut levels[..n];
+            key_levels(&input, start..end, levels);
+            for (i, l) in (start..).zip(levels.iter()) {
+                let follower = Follower::from_poles(
+                    attack.at(&signals.attack, i),
+                    release.at(&signals.release, i),
+                );
+                follower.step(&mut self.level, l.min(F::ONE));
+            }
+            let sweep = self.sweep.block(Samples::new(n));
+            let (stride, rate, shape) = (self.stride, self.rate, self.response.shape());
+            let (driven, designed) = (&mut self.driven, &mut self.designed);
+            let ran =
+                self.filter
+                    .process_choosing(&mut block.slice_mut(start..end), |k, ramped| {
+                        if stride.is_anchor(k) {
+                            *driven = driven_controls(signals, start + k, sweep.at(k), shape, rate)
+                                .map(|controls| designed.of(controls, rate));
+                        }
+                        driven.unwrap_or(ramped)
+                    });
+            debug_assert!(ran.is_ok(), "the slice is the filter's width");
+            self.stride.advance(Samples::new(n));
+            // At an anchor the design of the stride behind is of no more use.
+            if self.stride.is_anchor(0) {
+                self.driven = None;
+            }
+            self.phase = (self.phase + n) % self.interval;
+            start = end;
+        }
+    }
+}
+
+/// The controls of the filter for a stride whose first frame is `i` of `signals` and ramps at
+/// `from`, or `None` where the offsets move nothing: those frames run the ramped coefficients.
+fn driven_controls<F: Float>(
+    signals: &EnvelopeFilterSignals<'_, F>,
+    i: usize,
+    from: Sweep,
+    shape: SvfShape,
+    rate: SampleRate,
+) -> Option<SvfControls> {
+    let band = Svf::<F>::cutoff_range(rate);
+    let max = EnvelopeFilterControls::MAX_DEPTH.get();
+    let base = moved(
+        &signals.base,
+        from.base,
+        i,
+        band.start().get(),
+        band.end().get(),
+    );
+    let depth = moved(&signals.depth, from.depth, i, -max, max);
+    let q = moved(&signals.q, from.q, i, MIN_Q.get(), MAX_Q.get());
+    if base.is_none() && depth.is_none() && q.is_none() {
+        return None;
+    }
+    Some(SvfControls {
+        shape,
+        cutoff: swept(
+            base.unwrap_or(from.base),
+            depth.unwrap_or(from.depth),
+            from.level,
+            rate,
+        ),
+        q: Q::clamped(q.unwrap_or(from.q)),
+    })
 }
 
 #[cfg(test)]

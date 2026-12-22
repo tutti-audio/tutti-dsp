@@ -345,7 +345,7 @@ impl<F: Float> ModulatedSvf<F> {
                     design = offsets.and_then(|at| Memo::design(memo, base.at(i), at, rate));
                 }
                 design.unwrap_or(ramped)
-            });
+            })?;
         }
         self.frame = first.wrapping_add(frames.get() as u64);
         if self.frame.is_multiple_of(STRIDE) {
