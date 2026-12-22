@@ -1574,7 +1574,7 @@ fn the_tail_covers_the_ring_out_with_the_reads_moving() {
 }
 
 /// A loop whose modulation costs more per trip than the decay takes away has no proven tail: a decay
-/// of 20 s through short lines whose reads moving at 5 Hz with a depth of 1 is `Unbounded`, and the same decay at rest,
+/// of 20 s through short lines whose reads moving at 5 Hz with a depth of 1 is `Unknown` (it falls, and the bound cannot say when), and the same decay at rest,
 /// or at a depth of 0, is a finite tail.
 #[test]
 fn a_decay_the_modulation_out_runs_has_no_proven_tail() {
@@ -1585,14 +1585,14 @@ fn a_decay_the_modulation_out_runs_has_no_proven_tail() {
         rate: Hz::new(5.0),
         ..long
     };
-    assert_eq!(build::<f32>(&l, &moving).tail(TAIL_FLOOR), Tail::Unbounded);
+    assert_eq!(build::<f32>(&l, &moving).tail(TAIL_FLOOR), Tail::Unknown);
     assert!(matches!(
         build::<f32>(&l, &long).tail(TAIL_FLOOR),
         Tail::Finite(_)
     ));
     assert_eq!(
         build::<f32>(&l, &long).tail_at(&moving, TAIL_FLOOR),
-        Tail::Unbounded
+        Tail::Unknown
     );
 }
 

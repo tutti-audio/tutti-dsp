@@ -52,12 +52,12 @@ fn a_loop_without_absorption_is_lossless_and_never_falls() {
     assert_eq!(n.rt60(), [None; 2]);
     // One line that keeps a hair less than all it carries is no longer lossless, but the bound of the
     // tail needs every line to lose something a trip (a line that keeps all of it is a loop whose
-    // energy the others can hand back): the tail of that network is not bounded.
+    // energy the others can hand back): the tail of that network falls, and the bound cannot say when.
     let mut damped = lossless.clone();
     damped.lines[2].absorption = Absorption::new(PerTripDecay::new(0.999_999).unwrap(), Pole::ZERO);
     let n = network(vec![Stage::Fdn(damped.clone())]);
     assert!(!n.is_lossless());
-    assert_eq!(n.tail(TAIL_FLOOR), Tail::Unbounded);
+    assert_eq!(n.tail(TAIL_FLOOR), Tail::Unknown);
     // With every line a hair under it is bounded, and the bound is a very long one.
     for line in &mut damped.lines {
         line.absorption = Absorption::new(PerTripDecay::new(0.999_999).unwrap(), Pole::ZERO);

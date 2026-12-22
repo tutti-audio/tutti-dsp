@@ -14,7 +14,7 @@ use tutti_units::{
 
 use crate::absorption::{MAX_STEP, check_decay, clamp_decay, clamp_or, decay_rate};
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
-use crate::loop_bound::{Trip, loop_tail, moving_read};
+use crate::loop_bound::{Trip, loop_tail, moving_read, unproven};
 use crate::{
     Absorption, AbsorptionError, Fdn, Line, Matrix, MatrixError, MaxDecay, Network, Stage,
 };
@@ -833,7 +833,7 @@ impl<F: Float> FdnReverb<F> {
         let slope = excursion as f64 * TAU * sweep / self.rate.get();
         let read = if slope > 0.0 {
             let Some(read) = moving_read(slope) else {
-                return Tail::Unbounded;
+                return Tail::Unknown;
             };
             read
         } else {
@@ -864,7 +864,7 @@ impl<F: Float> FdnReverb<F> {
                 self.crossover,
                 self.rate,
             ) else {
-                return Tail::Unbounded;
+                return Tail::Unknown;
             };
             *trip = Trip {
                 reach: (length + extra) as f64 + self.loop_delay.get() as f64,
@@ -876,8 +876,10 @@ impl<F: Float> FdnReverb<F> {
                 absorption,
             };
         }
-        loop_tail(mixing, 1.0, &trips[..n], floor)
-            .map_or(Tail::Unbounded, |frames| Tail::Finite(Samples::new(frames)))
+        loop_tail(mixing, 1.0, &trips[..n], floor).map_or_else(
+            || unproven(mixing, &trips[..n]),
+            |frames| Tail::Finite(Samples::new(frames)),
+        )
     }
 
     /// Whether the matrix mixes at this diffusion.
@@ -895,7 +897,8 @@ impl<F: Float> FdnReverb<F> {
     ///
     /// At rest it is [`tail_at`](Self::tail_at) for the current controls; while a decay or a line
     /// length is still moving it is the longer of the figures for the controls it is leaving and the
-    /// controls it is going to. [`Tail::Unbounded`] for a lossless loop.
+    /// controls it is going to. [`Tail::Unbounded`] for a lossless loop, and [`Tail::Unknown`] where the
+    /// modulation costs more a trip than the decay takes away.
     ///
     /// The figure designs the shelves of every line, which takes a few microseconds a line; the
     /// reverb keeps the last answer with what it was worked out from, so asking again once a block
@@ -939,7 +942,7 @@ impl<F: Float> FdnReverb<F> {
         } else {
             match (at(&lengths[0]), at(&lengths[1])) {
                 (Tail::Finite(a), Tail::Finite(b)) => Tail::Finite(a.max(b)),
-                _ => Tail::Unbounded,
+                (a, b) => a.max(b),
             }
         };
         self.memo.set(Some(TailMemo {
@@ -1008,7 +1011,8 @@ impl<F: Float> FdnReverb<F> {
 
     /// Returns the longest [`tail`](Self::tail) to `floor` any finite controls make: the layout's
     /// [`MaxDecay`] in the low band, the longest size and the deepest modulation, with the longest
-    /// group delay the shelves have, mixed or not. Use it to report a worst case if your decays are
+    /// group delay the shelves have, mixed or not; [`Tail::Unknown`] where one of them has a modulation
+    /// that costs more a trip than its decay takes away (see [`tail`](Self::tail)). Use it to report a worst case if your decays are
     /// clamped to [`MaxDecay`] and never `None`. It designs the shelves of every line at each of 51
     /// sizes (hundreds of microseconds), so it is for the control thread and not for a block.
     #[must_use]

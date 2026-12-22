@@ -940,7 +940,7 @@ impl<F: Float> PlateReverb<F> {
             return Tail::Unbounded;
         }
         self.path_frames(at, floor)
-            .map_or(Tail::Unbounded, |frames| Tail::Finite(Samples::new(frames)))
+            .map_or(Tail::Unknown, |frames| Tail::Finite(Samples::new(frames)))
     }
 
     /// The frames after which the plate's output is under `floor` of its input's peak, by a bound on

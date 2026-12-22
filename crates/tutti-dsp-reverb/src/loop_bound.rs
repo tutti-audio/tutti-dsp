@@ -40,7 +40,7 @@
 //! The first-order terms: the filters add their group delay to the line and `sqrt(1 + 2 sigma)`
 //! is the most a frame of modulation can add to a trip; the figure counts both through `q`.
 
-use tutti_units::{Db, Real};
+use tutti_units::{Db, Real, Tail};
 
 use crate::Absorption;
 
@@ -315,4 +315,26 @@ fn mixed(norm: f64, trips: &[Trip], w: f64) -> Option<Loop> {
         reach: <f64 as Real>::sqrt(most * input),
         energy: true,
     })
+}
+
+/// The tail of a loop the lemma could not bound: [`Tail::Unbounded`] where the loop never falls (an
+/// unmixed loop with a line that loses nothing, or a mixed loop of lines that all lose nothing), and
+/// [`Tail::Unknown`] where it falls and the lemma cannot say when (a line that loses a hair, a
+/// modulation that costs more a trip than the decay takes away).
+pub(crate) fn unproven(mixing: bool, trips: &[Trip]) -> Tail {
+    let keeps = |t: &Trip| {
+        t.absorption
+            .circle_gain(1.0)
+            .is_none_or(|g| g >= 1.0 - 1e-12)
+    };
+    let never_falls = if mixing {
+        trips.iter().all(keeps)
+    } else {
+        trips.iter().any(keeps)
+    };
+    if never_falls && !trips.is_empty() {
+        Tail::Unbounded
+    } else {
+        Tail::Unknown
+    }
 }

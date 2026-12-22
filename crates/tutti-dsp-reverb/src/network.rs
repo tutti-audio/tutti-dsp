@@ -8,7 +8,7 @@ use tutti_units::{
 };
 
 use crate::absorption::longer;
-use crate::loop_bound::{Trip, loop_sum, loop_tail, moving_read};
+use crate::loop_bound::{Trip, loop_sum, loop_tail, moving_read, unproven};
 use crate::{Absorption, Matrix, MatrixError};
 
 /// The rate of the sine a modulated [`Line`] is taken to move at unless told: the fastest modulation an
@@ -192,7 +192,9 @@ impl Fdn {
     /// The frames the network rings after its input stops, until it is `floor` of the input's peak
     /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one) at `rate`, for an input of any
     /// signs; it may be longer than the true ring-out, never shorter. [`Tail::Unbounded`] for a
-    /// lossless loop, and for one that loses so little a trip that no bound resolves it.
+    /// loop that never falls (every line of a mixed loop, or any line of an unmixed one, loses nothing),
+    /// and [`Tail::Unknown`] for one that falls but loses so little a trip that no bound resolves it,
+    /// or whose read moves so fast that its cost a trip is more than the decay takes away.
     ///
     /// The figure is a bound and not a count of echoes: the loop is `s = b x + A L s`, with every
     /// line's read and [`Absorption`] one `L_i`, and it holds for the `A` and the filters as they are, not as
@@ -215,7 +217,7 @@ impl Fdn {
         }
         let trips: Vec<Trip> = match self.lines.iter().map(|l| self.trip(l, rate)).collect() {
             Some(trips) => trips,
-            None => return Tail::Unbounded,
+            None => return Tail::Unknown,
         };
         loop_tail(
             self.matrix != Matrix::Identity,
@@ -223,7 +225,10 @@ impl Fdn {
             &trips,
             floor,
         )
-        .map_or(Tail::Unbounded, |frames| Tail::Finite(Samples::new(frames)))
+        .map_or_else(
+            || unproven(self.matrix != Matrix::Identity, &trips),
+            |frames| Tail::Finite(Samples::new(frames)),
+        )
     }
 
     /// The most the network's response adds up to in absolute value, by the same bound as
@@ -427,7 +432,12 @@ impl Network {
             .map(|s| s.absolute_sum(self.rate))
             .collect::<Option<Vec<f64>>>()
         else {
-            return Tail::Unbounded;
+            // A loop that never falls is unbounded; any other the bound cannot resolve is unknown.
+            return if self.fdns().any(|f| f.is_lossless()) {
+                Tail::Unbounded
+            } else {
+                Tail::Unknown
+            };
         };
         let count = self.stages.len() as f64;
         self.stages

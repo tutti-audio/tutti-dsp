@@ -428,10 +428,10 @@ impl<F: Float> Freeverb<F> {
         };
         let chain_sum: f64 = chain().map(|(_, g)| all_pass_sum(g)).product();
         let Some(bank_sum) = loop_sum(false, 1.0, &trips) else {
-            return Tail::Unbounded;
+            return Tail::Unknown;
         };
         let Some(combs) = loop_tail(false, 1.0, &trips, share_of(floor, 2.0 * chain_sum)) else {
-            return Tail::Unbounded;
+            return Tail::Unknown;
         };
         Tail::Finite(Samples::new(combs)).then(all_pass_chain_tail(
             chain(),

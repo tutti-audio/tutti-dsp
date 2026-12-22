@@ -576,8 +576,7 @@ impl<F: Float> SpringReverb<F> {
                 })
             })
         };
-        figure(pole, dispersion)
-            .map_or(Tail::Unbounded, |frames| Tail::Finite(Samples::new(frames)))
+        figure(pole, dispersion).map_or(Tail::Unknown, |frames| Tail::Finite(Samples::new(frames)))
     }
 
     /// Runs channel `c` of the block's input through spring `c` into channel `c` of its output. No
