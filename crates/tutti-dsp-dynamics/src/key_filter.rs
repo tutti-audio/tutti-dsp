@@ -199,13 +199,38 @@ impl<F: Float> KeyPath<F> {
             key_levels(key, frames, out);
             return;
         };
+        self.filtered(key, frames, out, |_| coefficients);
+    }
+
+    /// As [`levels`](Self::levels) through the filter whose coefficients at frame `k` of `frames`
+    /// are `designs[k]`, for a filter a signal drives. `designs` is as long as `frames`.
+    pub(crate) fn levels_designed(
+        &mut self,
+        key: &Planes<'_, F>,
+        frames: Range<usize>,
+        out: &mut [F],
+        designs: &[SvfCoefficients<F>],
+    ) {
+        self.filtered(key, frames, out, |k| designs[k]);
+    }
+
+    /// The loudest filtered channel at each frame, with the coefficients of frame `k` from
+    /// `design`.
+    #[inline]
+    fn filtered(
+        &mut self,
+        key: &Planes<'_, F>,
+        frames: Range<usize>,
+        out: &mut [F],
+        design: impl Fn(usize) -> SvfCoefficients<F>,
+    ) {
         out.fill(F::ZERO);
         for (c, state) in self.states.iter_mut().enumerate() {
             let Some(plane) = key.get_plane(c) else {
                 break;
             };
-            for (m, &x) in out.iter_mut().zip(&plane[frames.clone()]) {
-                let y = coefficients.tick(state, x);
+            for (k, (m, &x)) in out.iter_mut().zip(&plane[frames.clone()]).enumerate() {
+                let y = design(k).tick(state, x);
                 let level = if y.is_finite() {
                     y.abs().min(largest_level())
                 } else {

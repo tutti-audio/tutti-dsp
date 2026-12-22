@@ -5,10 +5,10 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{
-    ChannelWeight, ChannelWeights, CompressorCurve, DynamicEq, DynamicEqControls, Dynamics,
-    DynamicsSignals, EnvelopeFilter, EnvelopeFilterControls, EnvelopeFilterSignals, FilterResponse,
-    Gate, GateControls, GateSignals, Limiter, LimiterControls, LimiterSignals, Lookahead,
-    LoudnessMeter, Multiband, MultibandControls, MultibandSignals, TruePeakMeter,
+    ChannelWeight, ChannelWeights, CompressorCurve, DynamicEq, DynamicEqControls, DynamicEqSignals,
+    Dynamics, DynamicsSignals, EnvelopeFilter, EnvelopeFilterControls, EnvelopeFilterSignals,
+    FilterResponse, Gate, GateControls, GateSignals, Limiter, LimiterControls, LimiterSignals,
+    Lookahead, LoudnessMeter, Multiband, MultibandControls, MultibandSignals, TruePeakMeter,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_recursive_design::CrossoverDesign;
@@ -129,7 +129,15 @@ fn processors(c: &mut Criterion) {
             run(
                 |block| {
                     let key = block.input();
-                    eq.process(key, block).unwrap();
+                    let signals = DynamicEqSignals {
+                        centre: still,
+                        q: still,
+                        threshold: still,
+                        attack: still,
+                        release: still,
+                        range: still,
+                    };
+                    eq.process(signals, key, block).unwrap();
                 },
                 &input,
                 &mut output,

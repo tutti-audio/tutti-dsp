@@ -1,17 +1,21 @@
-use alloc::boxed::Box;
-use alloc::vec;
-
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_section::{OnePole, OnePoleState, Section, Svf, SvfCoefficients, SvfState};
+use tutti_dsp_interpolation::{Lerp, Modulation, Ramp, lerp_step, step_distance};
+use tutti_dsp_section::{
+    Filter, MAX_Q, MIN_Q, OnePole, OnePoleState, Section, Svf, SvfCoefficients, SvfControls,
+    SvfShape,
+};
 use tutti_units::{
     Ballistics, CompressionRatio, Db, Hz, Latency, Q, SampleRate, Samples, Seconds, Tail,
 };
 
 use crate::Follower;
-use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, level_db, ramp_tail};
+use crate::common::{
+    CHUNK, Designed, MAX_KNEE, MAX_THRESHOLD, Stride, UNDER_FLOOR, clamp_db, level_db, moved,
+    ramp_tail,
+};
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
+use crate::follower::DrivenPole;
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
 
@@ -98,73 +102,141 @@ struct Design<F> {
     knee: F,
     ratio: F,
     range: F,
+    /// The threshold and range in dB and the times, which the offsets are added to.
+    threshold_db: f64,
+    range_db: f64,
+    times: Ballistics,
     follower: Follower<F>,
     mean: OnePole<F>,
 }
 
-/// The bell: a peaking [`Svf`] section for each channel whose coefficients ramp between designs, as a
-/// [`Filter`](tutti_dsp_section::Filter) of it runs, with its states in the band's view for the test
-/// of rest.
-#[derive(Clone, Debug)]
-struct Bell<F: Float> {
-    width: ChannelCount,
-    coefficients: Ramp<SvfCoefficients<F>>,
-    states: Box<[SvfState<F>]>,
+/// The per-frame offsets a [`DynamicEq`] adds to its controls, in the audio's float. All six are
+/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
+/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
+/// [`process`](DynamicEq::process) refuses a shorter one and renders nothing.
+///
+/// Each offset is added by its law to the control's value and the sum is clamped into the
+/// control's domain. An offset is never smoothed. A frame that is not finite, or whose result is
+/// not finite, is an offset of 0.
+///
+/// **The filters' offsets** (`centre`, `q`) are read every
+/// [`ModulatedSvf::STRIDE`](tutti_dsp_section::ModulatedSvf::STRIDE) frames, at the frames that are
+/// a multiple of it counted from [`new`](DynamicEq::new) over everything
+/// [`process`](DynamicEq::process) renders and [`advance`](DynamicEq::advance) skips, and last up to
+/// the next one. They move both filters: the detector's band-pass (and the time of its mean square,
+/// eight periods of the centre) is designed from the controls plus the offsets, and the bell from
+/// its centre, `Q` and gain as they stand at the stride's first frame (each moving toward the newest
+/// design over the `interval`, as the coefficients do) plus the offsets. **The movement's offsets**
+/// (`threshold`, `attack`, `release`, `range`) are read at every frame.
+#[derive(Clone, Copy, Debug)]
+pub struct DynamicEqSignals<'a, F> {
+    /// The offset of the centre, in Hz by its law
+    /// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves) for a centre in octaves). The sum is
+    /// clamped into [`cutoff_range`](tutti_dsp_section::cutoff_range).
+    pub centre: Modulation<'a, F>,
+    /// The offset of `Q`. The sum is clamped into [`MIN_Q`] up to
+    /// [`MAX_Q`].
+    pub q: Modulation<'a, F>,
+    /// The offset of the threshold, in dB
+    /// ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds it). The sum is clamped into
+    /// [`MAX_THRESHOLD`] either way.
+    pub threshold: Modulation<'a, F>,
+    /// The offset of the attack time constant. The law to give it is
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as for a compressor's
+    /// ([`DynamicsSignals::attack`](crate::DynamicsSignals)). The sum is clamped to 0 or more.
+    pub attack: Modulation<'a, F>,
+    /// The offset of the release time constant, as for `attack`.
+    pub release: Modulation<'a, F>,
+    /// The offset of the range, in dB
+    /// ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds it). The sum is clamped into 0 up
+    /// to [`MAX_RANGE`](DynamicEqControls::MAX_RANGE).
+    pub range: Modulation<'a, F>,
 }
 
-impl<F: Float> Bell<F> {
-    fn new(width: ChannelCount, initial: SvfCoefficients<F>, steps: Samples) -> Self {
+impl<F: Float> DynamicEqSignals<'_, F> {
+    /// Refuses a signal shorter than `frames`.
+    fn check(&self, frames: Samples) -> Result<(), BlockMismatch> {
+        self.centre.check(frames)?;
+        self.q.check(frames)?;
+        self.threshold.check(frames)?;
+        self.attack.check(frames)?;
+        self.release.check(frames)?;
+        self.range.check(frames)
+    }
+
+    /// Whether no frame of the first `frames` moves anything.
+    fn is_zero(&self, frames: Samples) -> bool {
+        self.centre.is_zero(frames)
+            && self.q.is_zero(frames)
+            && self.threshold.is_zero(frames)
+            && self.attack.is_zero(frames)
+            && self.release.is_zero(frames)
+            && self.range.is_zero(frames)
+    }
+}
+
+/// What the bell of a driven frame is designed from, which ramps beside its coefficients.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tuning {
+    /// The centre in Hz.
+    centre: f64,
+    q: f64,
+    /// The gain in dB.
+    gain: f64,
+}
+
+impl Lerp for Tuning {
+    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
         Self {
-            width,
-            coefficients: Ramp::new(initial).steps(steps),
-            states: vec![SvfState::default(); width.count()].into_boxed_slice(),
+            centre: lerp_step(self.centre, to.centre, k, n),
+            q: lerp_step(self.q, to.q, k, n),
+            gain: lerp_step(self.gain, to.gain, k, n),
         }
     }
 
-    fn retarget(&mut self, to: SvfCoefficients<F>) {
-        self.coefficients.retarget(to);
+    fn distance(&self, to: &Self) -> f64 {
+        step_distance(self.centre, to.centre)
+            + step_distance(self.q, to.q)
+            + step_distance(self.gain, to.gain)
     }
+}
 
-    fn jump_to_target(&mut self) {
-        self.coefficients.jump_to_target();
+/// The designs of the driven stride in progress, where its offsets move the filters.
+#[derive(Clone, Copy, Debug)]
+struct Driven<F> {
+    bell: Option<SvfCoefficients<F>>,
+    /// The detector's band-pass and the pole of its mean square.
+    detector: Option<(SvfCoefficients<F>, OnePole<F>)>,
+}
+
+impl<F: Float> Driven<F> {
+    const NONE: Self = Self {
+        bell: None,
+        detector: None,
+    };
+
+    fn is_some(&self) -> bool {
+        self.bell.is_some() || self.detector.is_some()
     }
+}
 
-    fn reset(&mut self) {
-        self.states.fill(SvfState::default());
-    }
+/// The pole of the detector's mean square for a band at `centre`.
+fn mean_of<F: Float>(centre: Hz, rate: SampleRate) -> OnePole<F> {
+    // A centre is inside the rate's range, so it has a period.
+    let tau = centre.period().map_or(DETECTOR_MAX, |period| {
+        (period * DETECTOR_PERIODS).min(DETECTOR_MAX)
+    });
+    OnePole::from_time_constant(Some(tau), rate)
+}
 
-    /// Whether the ramp is still and every state is 0.
-    fn is_at_rest(&self) -> bool {
-        !self.coefficients.is_moving()
-            && self.states.iter().all(|state| state.get() == [F::ZERO; 2])
-    }
-
-    /// One block through the bell: the coefficients advance a step a frame while they ramp, so the
-    /// output does not depend on how the stream is cut, and a channel whose state is not finite
-    /// resets after the block.
-    fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
-        block.check_channels(self.width, self.width)?;
-        let frames = block.frames();
-        let (input, mut output) = block.split();
-        let ramp = self.coefficients.block(frames);
-        let blended = ramp.blended().get();
-        let target = ramp.target();
-        for (c, state) in self.states.iter_mut().enumerate() {
-            let x = input.plane(c);
-            let y = output.plane_mut(c);
-            let (x_blended, x_rest) = x.split_at(blended);
-            let (y_blended, y_rest) = y.split_at_mut(blended);
-            for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
-                *y = ramp.at(i).tick(state, x);
-            }
-            for (y, &x) in y_rest.iter_mut().zip(x_rest) {
-                *y = target.tick(state, x);
-            }
-            if !SvfCoefficients::<F>::is_finite(state) {
-                *state = SvfState::default();
-            }
-        }
-        Ok(())
+/// The bell: a peaking response of `gain` dB.
+fn bell_controls(centre: f64, q: f64, gain: f64) -> SvfControls {
+    SvfControls {
+        shape: SvfShape::Peaking {
+            gain: Db::new(gain),
+        },
+        cutoff: Hz::new(centre),
+        q: Q::clamped(q),
     }
 }
 
@@ -183,6 +255,9 @@ impl<F: Float> Bell<F> {
 /// and ramp between the designs over the interval, so the output is the same however the signal is
 /// split into blocks. With the gain at 0 dB the bell is the identity, bit for bit.
 ///
+/// The centre, `Q`, threshold, attack, release and range take per-frame offsets
+/// ([`DynamicEqSignals`]).
+///
 /// The key is the signal itself (pass `block.input()`) or a side-chain. There is no latency; the [`tail`](Self::tail)
 /// is the longer of the bell's ring-out at the largest boost and cut and the band's movement coming to rest. A NaN or an infinity in the key reads as
 /// quiet; one in the signal resets the bell's channel after the block.
@@ -191,7 +266,8 @@ impl<F: Float> Bell<F> {
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_dynamics::{DynamicEq, DynamicEqControls};
+/// use tutti_dsp_dynamics::{DynamicEq, DynamicEqControls, DynamicEqSignals};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::{CompressionRatio, Db, SampleRate, Samples};
 ///
 /// let mut eq = DynamicEq::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(16)).unwrap();
@@ -208,7 +284,18 @@ impl<F: Float> Bell<F> {
 ///     .collect();
 /// let mut output = vec![0.0f32; 4_800];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// eq.process(block.input(), &mut block).unwrap();
+/// // Nothing drives the controls.
+/// let zeros = vec![0.0f32; 4_800];
+/// let still = Modulation { law: Offset::Linear, frames: &zeros[..] };
+/// let signals = DynamicEqSignals {
+///     centre: still,
+///     q: still,
+///     threshold: still,
+///     attack: still,
+///     release: still,
+///     range: still,
+/// };
+/// eq.process(signals, block.input(), &mut block).unwrap();
 /// let peak = |x: &[f32]| x[4_320..].iter().fold(0.0f32, |p, &y| p.max(y.abs()));
 /// assert!(peak(&output) < 0.5 * peak(&input));
 /// ```
@@ -221,11 +308,19 @@ pub struct DynamicEq<F: Float> {
     mean_square: OnePoleState<F>,
     /// The movement in dB, positive.
     moved: OnePoleState<F>,
-    bell: Bell<F>,
+    bell: Filter<SvfCoefficients<F>>,
     /// The bell's gain the filter is aimed at, in dB, or `None` before the first design.
     designed: Option<F>,
     /// The frames since the last design.
     phase: usize,
+    /// What a driven bell is designed from, ramping as its coefficients do.
+    tuning: Ramp<Tuning>,
+    stride: Stride,
+    driven: Driven<F>,
+    bell_designed: Designed<F>,
+    detector_designed: Designed<F>,
+    /// Whether the last call rendered with an offset that was not 0.
+    modulated: bool,
 }
 
 impl<F: Float> DynamicEq<F> {
@@ -268,15 +363,29 @@ impl<F: Float> DynamicEq<F> {
                 knee: F::ZERO,
                 ratio: F::ONE,
                 range: F::ZERO,
+                threshold_db: 0.0,
+                range_db: 0.0,
+                times: controls.times,
                 follower: Follower::HOLD,
                 mean: OnePole::HOLD,
             },
             key: KeyPath::new(width, rate),
             mean_square: OnePoleState::ZERO,
             moved: OnePoleState::ZERO,
-            bell: Bell::new(width, identity, interval),
+            bell: Filter::new(width, identity, interval),
             designed: None,
             phase: 0,
+            tuning: Ramp::new(Tuning {
+                centre: controls.centre.get(),
+                q: controls.q.get(),
+                gain: 0.0,
+            })
+            .steps(interval),
+            stride: Stride::default(),
+            driven: Driven::NONE,
+            bell_designed: Designed::NONE,
+            detector_designed: Designed::NONE,
+            modulated: false,
         };
         eq.retarget(&controls)?;
         eq.jump_to_target();
@@ -286,7 +395,7 @@ impl<F: Float> DynamicEq<F> {
     /// The number of channels.
     #[must_use]
     pub fn width(&self) -> ChannelCount {
-        self.bell.width
+        self.bell.width()
     }
 
     /// The gain of the bell now, in dB: minus the movement for [`Downward`](DynamicMode::Downward),
@@ -304,20 +413,25 @@ impl<F: Float> DynamicEq<F> {
     }
 
     /// Back to silence: the detector and the bell's state empty, no movement, the bell at its
-    /// centre's identity. Allocates nothing.
+    /// centre's identity. The count of frames the offsets' stride is taken in keeps its value.
+    /// Allocates nothing.
     pub fn reset(&mut self) {
         self.mean_square = OnePoleState::ZERO;
         self.moved = OnePoleState::ZERO;
         self.phase = 0;
         self.bell.reset();
         self.key.reset();
+        self.driven = Driven::NONE;
+        self.modulated = false;
         self.jump_to_target();
     }
 
     /// Whether the band has come to rest on a silent signal and key: one more frame of them changes
     /// no state but the design interval ([`advance`](Self::advance) moves that), so that a stretch of
     /// silence leaves the band as it is, bit for bit, and a node that has run silence until this is
-    /// true can report idle and skip, calling `advance` with the frames it skipped. The detector's
+    /// true can report idle and skip, calling `advance` with the frames it skipped. The frames of
+    /// silence are at offsets of zero ([`DynamicEqSignals`]): a caller that drives a control does
+    /// not skip. The detector's
     /// mean square and the movement (with the remainder its pole keeps) are fixed points of a
     /// silent frame, the bell is designed for the movement and not ramping, and the ring of the key's
     /// band-pass and of the bell has ended (every state is 0). A movement toward a
@@ -339,11 +453,21 @@ impl<F: Float> DynamicEq<F> {
 
     /// Moves the design interval on as `frames` frames of silence would, for a band that is
     /// [`at rest`](Self::is_at_rest): the detector, the movement and the bell stay, and the frames
-    /// since the last design move, so that the design the sound that comes back makes falls where
+    /// since the last design and the offsets' stride move (the frames are of offsets of zero), so that the design the sound that comes back makes falls where
     /// a run of that silence puts it. A band that skips a stretch of silence calls it with the
     /// frames it skipped. Allocates nothing.
     pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
         self.phase = (self.phase + frames.get() % self.interval) % self.interval;
+        self.tuning.advance(frames);
+        // A skip that reaches the next stride leaves the designs of this one behind, and the
+        // strides it enters had offsets of zero.
+        if self.stride.advance(frames) {
+            self.driven = Driven::NONE;
+        }
+        self.modulated = self.driven.is_some();
     }
 
     /// The gain of the bell, in dB, it comes to rest at while the key is silent: 0 dB for a
@@ -370,10 +494,16 @@ impl<F: Float> DynamicEq<F> {
     /// The movement, in dB and before the range, the curve asks for at the level `db`.
     #[inline]
     fn asked(&self, db: F) -> F {
+        self.asked_over(db, self.design.threshold)
+    }
+
+    /// As [`asked`](Self::asked) with `threshold` in place of the band's.
+    #[inline]
+    fn asked_over(&self, db: F, threshold: F) -> F {
         let d = &self.design;
         match d.mode {
-            DynamicMode::Downward => gain_reduction(db, d.threshold, d.ratio, d.knee),
-            DynamicMode::Upward => upward_gain_lift(db, d.threshold, d.ratio, d.knee),
+            DynamicMode::Downward => gain_reduction(db, threshold, d.ratio, d.knee),
+            DynamicMode::Upward => upward_gain_lift(db, threshold, d.ratio, d.knee),
         }
     }
 
@@ -381,6 +511,7 @@ impl<F: Float> DynamicEq<F> {
     pub fn jump_to_target(&mut self) {
         self.design_bell();
         self.bell.jump_to_target();
+        self.tuning.jump_to_target();
     }
 
     /// Aims at `controls`. Allocates nothing.
@@ -466,10 +597,6 @@ impl<F: Float> DynamicEq<F> {
     /// The design of `controls` whose threshold and knee are in range, with the centre, `Q` and range
     /// (dB) checked or clamped.
     fn design_of(&self, controls: &DynamicEqControls, centre: Hz, q: Q, range: f64) -> Design<F> {
-        // A centre is inside the rate's range, so it has a period.
-        let tau = centre.period().map_or(DETECTOR_MAX, |period| {
-            (period * DETECTOR_PERIODS).min(DETECTOR_MAX)
-        });
         Design {
             mode: controls.mode,
             centre,
@@ -478,8 +605,11 @@ impl<F: Float> DynamicEq<F> {
             knee: F::from_unit(controls.knee),
             ratio: ratio_in(controls.ratio),
             range: F::from_design(range),
+            threshold_db: controls.threshold.get(),
+            range_db: range,
+            times: controls.times,
             follower: Follower::new(controls.times, self.rate),
-            mean: OnePole::from_time_constant(Some(tau), self.rate),
+            mean: mean_of(centre, self.rate),
         }
     }
 
@@ -504,10 +634,10 @@ impl<F: Float> DynamicEq<F> {
     /// and, while the mean square is over 0 and so can read under [`Db::FLOOR`], the one the curve
     /// asks for far under it.
     fn bell_stays(&self) -> bool {
-        if self.bell.coefficients.is_moving() {
+        if self.bell.is_ramping() {
             return false;
         }
-        let target = self.bell.coefficients.target();
+        let target = self.bell.target();
         let designs = |moved: F| {
             let gain = match self.design.mode {
                 DynamicMode::Downward => -moved,
@@ -538,6 +668,11 @@ impl<F: Float> DynamicEq<F> {
             return;
         }
         self.bell.retarget(self.bell_at(gain));
+        self.tuning.retarget(Tuning {
+            centre: self.design.centre.get(),
+            q: self.design.q.get(),
+            gain: gain.into(),
+        });
         self.designed = Some(gain);
     }
 
@@ -573,10 +708,14 @@ impl<F: Float> DynamicEq<F> {
     /// design bounds its ring-out. A movement falling to 0 dB designs the coefficients of 0 dB, bit
     /// for bit, after up to about 45 release time constants.
     ///
+    /// The figure is for offsets of zero. After a call in which an offset moved a control
+    /// ([`DynamicEqSignals`]), or ran the designs of one up to the end of its stride, it is
+    /// [`Tail::Unknown`], until a call whose offsets are all zero or a [`reset`](Self::reset).
+    ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        if !self.bell_stays() {
+        if self.modulated || !self.bell_stays() {
             return Tail::Unknown;
         }
         self.tail_of(&self.design, floor)
@@ -689,20 +828,42 @@ impl<F: Float> DynamicEq<F> {
     }
 
     /// Runs the block's input into its output through the bell, the detector listening to `key`
-    /// (`block.input()` for the band's own signal). Allocates nothing.
+    /// (`block.input()` for the band's own signal), with the offsets of `signals`
+    /// ([`DynamicEqSignals`]), frame `i` of a signal at frame `i` of the block. A call whose offsets
+    /// are all zero runs the loop that reads no signal. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the band's width or the key has channels
-    /// at another frame count than the block. Nothing is processed then.
+    /// [`BlockMismatch`] when the block's channels are not the band's width, the key has channels
+    /// at another frame count than the block or a signal is shorter than the block. Nothing is
+    /// processed then.
     pub fn process(
         &mut self,
+        signals: DynamicEqSignals<'_, F>,
         key: Planes<'_, F>,
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
-        let width = self.bell.width;
+        let width = self.bell.width();
         block.check_channels(width, width)?;
         expect_key(block, &key)?;
+        let frames = block.frames();
+        signals.check(frames)?;
+        if frames == Samples::ZERO {
+            return Ok(());
+        }
+        // Offsets of zero move nothing by any law, so with no design left from a stride in
+        // progress the loop that reads no signal renders the same bits.
+        self.modulated = self.driven.is_some() || !signals.is_zero(frames);
+        if self.modulated {
+            self.driven_frames(&signals, &key, block);
+        } else {
+            self.still_frames(&key, block);
+        }
+        Ok(())
+    }
+
+    /// The loop of [`process`](Self::process) that reads no signal.
+    fn still_frames(&mut self, key: &Planes<'_, F>, block: &mut Block<'_, F>) {
         let frames = block.frames().get();
         let mut levels = [F::ZERO; CHUNK];
         let mut start = 0;
@@ -713,16 +874,132 @@ impl<F: Float> DynamicEq<F> {
                 self.design_bell();
             }
             let levels = &mut levels[..n];
-            self.key.levels(&key, start..end, levels);
+            self.key.levels(key, start..end, levels);
             for &level in levels.iter() {
                 self.frame(level);
             }
             let ran = self.bell.process(&mut block.slice_mut(start..end));
             debug_assert!(ran.is_ok(), "the slice is the bell's width");
+            self.tuning.advance(Samples::new(n));
+            self.stride.advance(Samples::new(n));
             self.phase = (self.phase + n) % self.interval;
             start = end;
         }
-        Ok(())
+    }
+
+    /// The loop of [`process`](Self::process) whose controls move by the offsets of `signals`.
+    fn driven_frames(
+        &mut self,
+        signals: &DynamicEqSignals<'_, F>,
+        key: &Planes<'_, F>,
+        block: &mut Block<'_, F>,
+    ) {
+        let frames = block.frames().get();
+        let d = self.design;
+        let mut attack = DrivenPole::new(
+            d.follower.attack_pole(),
+            d.times.attack(),
+            Seconds::ZERO,
+            self.rate,
+        );
+        let mut release = DrivenPole::new(
+            d.follower.release_pole(),
+            d.times.release(),
+            Seconds::ZERO,
+            self.rate,
+        );
+        let limit = MAX_THRESHOLD.get();
+        let most = DynamicEqControls::MAX_RANGE.get();
+        // The detector's band-pass is always on: this is the design the key path runs.
+        let still_band =
+            SvfCoefficients::from(Svf::<F>::bandpass_clamped(d.centre, d.q, self.rate));
+        let mut levels = [F::ZERO; CHUNK];
+        let mut bells = [None; CHUNK];
+        let mut bands = [still_band; CHUNK];
+        let mut means = [d.mean; CHUNK];
+        let mut start = 0;
+        while start < frames {
+            let n = (frames - start).min(self.interval - self.phase);
+            let end = start + n;
+            if self.phase == 0 {
+                self.design_bell();
+            }
+            let tuning = self.tuning.block(Samples::new(n));
+            for (k, ((bell, band), mean)) in bells[..n]
+                .iter_mut()
+                .zip(&mut bands)
+                .zip(&mut means)
+                .enumerate()
+            {
+                if self.stride.is_anchor(k) {
+                    self.drive(signals, start + k, tuning.at(k));
+                }
+                *bell = self.driven.bell;
+                (*band, *mean) = self.driven.detector.unwrap_or((still_band, d.mean));
+            }
+            let levels = &mut levels[..n];
+            self.key
+                .levels_designed(key, start..end, levels, &bands[..n]);
+            for (k, &level) in levels.iter().enumerate() {
+                let i = start + k;
+                let threshold = moved(&signals.threshold, d.threshold_db, i, -limit, limit)
+                    .map_or(d.threshold, F::from_design);
+                let range =
+                    moved(&signals.range, d.range_db, i, 0.0, most).map_or(d.range, F::from_design);
+                let follower = Follower::from_poles(
+                    attack.at(&signals.attack, i),
+                    release.at(&signals.release, i),
+                );
+                let x = level.min(F::from_design(MAX_KEY));
+                let mean = means[k].step(&mut self.mean_square, x * x);
+                let db = level_db((F::lit(2.0) * mean).sqrt());
+                let curve = self.asked_over(db, threshold);
+                follower.step(&mut self.moved, curve.min(range));
+            }
+            let ran = self
+                .bell
+                .process_choosing(&mut block.slice_mut(start..end), |k, ramped| {
+                    bells[k].unwrap_or(ramped)
+                });
+            debug_assert!(ran.is_ok(), "the slice is the bell's width");
+            self.stride.advance(Samples::new(n));
+            // At an anchor the designs of the stride behind are of no more use.
+            if self.stride.is_anchor(0) {
+                self.driven = Driven::NONE;
+            }
+            self.phase = (self.phase + n) % self.interval;
+            start = end;
+        }
+    }
+
+    /// The designs of a stride whose first frame is `i` of `signals`, for a bell that ramps at
+    /// `from`. A filter whose offsets move nothing keeps the design it has.
+    fn drive(&mut self, signals: &DynamicEqSignals<'_, F>, i: usize, from: Tuning) {
+        let band = Svf::<F>::cutoff_range(self.rate);
+        let (low, high) = (band.start().get(), band.end().get());
+        let moved_pair = |centre: f64, q: f64| {
+            let to_centre = moved(&signals.centre, centre, i, low, high);
+            let to_q = moved(&signals.q, q, i, MIN_Q.get(), MAX_Q.get());
+            (to_centre.is_some() || to_q.is_some())
+                .then(|| (to_centre.unwrap_or(centre), to_q.unwrap_or(q)))
+        };
+        let rate = self.rate;
+        self.driven.bell = moved_pair(from.centre, from.q).map(|(centre, q)| {
+            self.bell_designed
+                .of(bell_controls(centre, q, from.gain), rate)
+        });
+        self.driven.detector =
+            moved_pair(self.design.centre.get(), self.design.q.get()).map(|(centre, q)| {
+                let controls = SvfControls {
+                    shape: SvfShape::BandPass,
+                    cutoff: Hz::new(centre),
+                    q: Q::clamped(q),
+                };
+                (
+                    self.detector_designed.of(controls, rate),
+                    mean_of(Hz::new(centre), rate),
+                )
+            });
     }
 }
 

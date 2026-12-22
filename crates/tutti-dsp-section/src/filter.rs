@@ -141,6 +141,26 @@ impl<S: Section> Filter<S> {
         self.coefficients.advance(frames);
     }
 
+    /// Whether the coefficients are still moving to the [`target`](Self::target).
+    #[must_use]
+    pub fn is_ramping(&self) -> bool {
+        self.coefficients.is_moving()
+    }
+
+    /// Whether the filter has come to rest: no ramp is in flight and every state is the zero
+    /// state, so silent input gives silence out and leaves the filter as it is.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool
+    where
+        S::State: PartialEq,
+    {
+        !self.is_ramping()
+            && self
+                .states
+                .iter()
+                .all(|state| *state == S::State::default())
+    }
+
     /// The state of each channel.
     pub(crate) fn states(&self) -> &[S::State] {
         &self.states

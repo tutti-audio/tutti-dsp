@@ -1,9 +1,39 @@
 use tutti_buffers::{BlockMismatch, PlanesMut};
 use tutti_dsp_fixtures::{assert_tail_covers, noise, sine, tail_stimuli};
 use tutti_dsp_lti::TAIL_FLOOR;
+use tutti_dsp_section::SvfState;
 
 use super::*;
-use crate::testing::{CUTS, amp, db, exact_floor, render, silence_frames};
+use crate::testing::{CUTS, amp, db, exact_floor, linear, octaves, render, silence_frames};
+
+/// A call on the band's own signal whose offsets are all zero.
+fn still_run<F: Float>(e: &mut DynamicEq<F>, b: &mut Block<'_, F>) {
+    let zeros = vec![F::ZERO; b.frames().get()];
+    e.process(still(&zeros), b.input(), b).unwrap();
+}
+
+/// As [`still_run`] with a key, and the refusal.
+fn try_run<F: Float>(
+    e: &mut DynamicEq<F>,
+    key: Planes<'_, F>,
+    b: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; b.frames().get()];
+    e.process(still(&zeros), key, b)
+}
+
+/// Signals that move nothing, of `zeros`.
+fn still<F: Float>(zeros: &[F]) -> DynamicEqSignals<'_, F> {
+    let still = linear(zeros);
+    DynamicEqSignals {
+        centre: still,
+        q: still,
+        threshold: still,
+        attack: still,
+        release: still,
+        range: still,
+    }
+}
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -29,7 +59,7 @@ fn eq<F: Float>(c: &DynamicEqControls) -> DynamicEq<F> {
 
 fn run(e: &mut DynamicEq<f64>, input: &[f64]) -> Vec<f64> {
     render(ChannelCount::MONO, input, usize::MAX, |_, b| {
-        e.process(b.input(), b).unwrap();
+        still_run(e, b);
     })
 }
 
@@ -128,14 +158,14 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         let whole = {
             let mut e = make();
             render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
-                e.process(b.input(), b).unwrap()
+                still_run(&mut e, b)
             })
         };
         assert!(whole != input);
         for cut in CUTS {
             let mut e = make();
             let got = render(ChannelCount::STEREO, &input, cut, |_, b| {
-                e.process(b.input(), b).unwrap()
+                still_run(&mut e, b)
             });
             assert_eq!(got, whole, "{mode:?} cut {cut}");
         }
@@ -158,7 +188,7 @@ fn the_tail_covers_the_ring_out() {
             let mut padded = input.clone();
             padded.resize(input.len() + tail.get() + 4_000, 0.0);
             let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
-                e.process(b.input(), b).unwrap()
+                still_run(&mut e, b)
             });
             assert_tail_covers(name, &input, tail.get(), TAIL_FLOOR, &[&out]);
         }
@@ -178,7 +208,7 @@ fn a_non_finite_sample_does_not_latch() {
     input[100] = f32::NAN;
     input[200] = f32::INFINITY;
     let mut out = render(ChannelCount::MONO, &input, 1_000, |_, b| {
-        e.process(b.input(), b).unwrap()
+        still_run(&mut e, b)
     });
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()), "the bell recovers");
@@ -187,7 +217,7 @@ fn a_non_finite_sample_does_not_latch() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let run = |e: &mut DynamicEq<f32>, input: &[f32]| {
             render(ChannelCount::MONO, input, usize::MAX, |_, b| {
-                e.process(b.input(), b).unwrap()
+                still_run(e, b)
             })
         };
         let c = controls(DynamicMode::Downward, -20.0, 4.0);
@@ -241,7 +271,7 @@ fn what_cannot_run_is_refused() {
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut out)).unwrap();
     let key = [0.0f32; 3];
     assert!(matches!(
-        e.process(Planes::mono(&key), &mut block),
+        try_run(&mut e, Planes::mono(&key), &mut block),
         Err(BlockMismatch::Frames { .. })
     ));
     assert_eq!(out, [7.0; 16]);
@@ -565,7 +595,7 @@ fn lead<F: Float>(e: &mut DynamicEq<F>, frames: usize) {
         .map(|&x| F::from_design(0.7 * x))
         .collect();
     render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
-        e.process(b.input(), b).unwrap();
+        still_run(e, b);
     });
 }
 
@@ -575,7 +605,7 @@ fn silence<F: Float>(e: &mut DynamicEq<F>, frames: usize) {
         &vec![F::ZERO; frames],
         usize::MAX,
         |_, b| {
-            e.process(b.input(), b).unwrap();
+            still_run(e, b);
         },
     );
 }
@@ -587,7 +617,7 @@ fn sound_back<F: Float>(e: &mut DynamicEq<F>) -> Vec<F> {
         .map(|&x| F::from_design(0.7 * x))
         .collect();
     render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        e.process(b.input(), b).unwrap();
+        still_run(e, b);
     })
 }
 
@@ -676,7 +706,7 @@ fn a_silent_frame_changes_nothing_of_a_band_at_rest_but_the_interval() {
                 e.mean_square,
                 e.moved,
                 e.designed,
-                e.bell.coefficients
+                (e.bell.target(), e.bell.is_ramping(), &e.tuning)
             )
         };
         let before = view(&e);
@@ -771,7 +801,7 @@ fn frames_to_a_tail<F: Float>(e: &mut DynamicEq<F>, limit: usize) -> Option<usiz
                 return Some(n * 16);
             }
             render(ChannelCount::MONO, &silence, usize::MAX, |_, b| {
-                e.process(b.input(), b).unwrap()
+                still_run(e, b)
             });
             None
         })
@@ -792,20 +822,20 @@ fn a_moving_bell_has_no_tail_in<F: Float>() {
         .map(|&x| F::from_design(x))
         .collect();
     render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
-        e.process(b.input(), b).unwrap()
+        still_run(&mut e, b)
     });
     assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
     let limit = 45 * 240;
     let frames = frames_to_a_tail(&mut e, limit).expect("a tail inside 45 release times");
     assert!(frames > 0);
     assert_eq!(e.tail(TAIL_FLOOR), asked);
-    let arrived = e.bell.coefficients.target();
+    let arrived = e.bell.target();
     flush_denormals::with_no_denormals(|| {
         for _ in 0..400 {
             render(ChannelCount::MONO, &[F::ZERO; 16], usize::MAX, |_, b| {
-                e.process(b.input(), b).unwrap()
+                still_run(&mut e, b)
             });
-            assert_eq!(e.bell.coefficients.target(), arrived);
+            assert_eq!(e.bell.target(), arrived);
             assert_eq!(e.tail(TAIL_FLOOR), asked);
         }
     });
@@ -829,7 +859,7 @@ fn each_way_a_bell_can_still_move_states_no_tail() {
 
     let mut ramping = rested.clone();
     ramping.bell.retarget(other);
-    ramping.bell.coefficients.jump_to_target();
+    ramping.bell.jump_to_target();
     ramping.bell.retarget(rested.bell_at(0.0));
     assert_eq!(ramping.tail(TAIL_FLOOR), Tail::Unknown, "ramping");
 
@@ -897,7 +927,7 @@ fn a_new_centre_or_q_moves_a_bell_whose_gain_stays() {
         assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
         assert!(!e.is_at_rest());
         run(&mut e, &[0.0; 64]);
-        assert_eq!(e.bell.coefficients.target(), eq::<f64>(&to).bell_at(12.0));
+        assert_eq!(e.bell.target(), eq::<f64>(&to).bell_at(12.0));
         assert_eq!(e.tail(TAIL_FLOOR), e.tail_at(&to, TAIL_FLOOR));
     }
 }
@@ -956,4 +986,481 @@ fn a_mean_square_under_the_floor_states_no_tail_where_the_curve_still_moves() {
     let mean = e.design.mean;
     mean.step(&mut e.mean_square, 1e-16);
     assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
+}
+
+/// One offset a frame for each control: the centre and the times in octaves, `Q`, the threshold and
+/// the range added.
+#[derive(Clone)]
+struct Drive<F> {
+    centre: Vec<F>,
+    q: Vec<F>,
+    threshold: Vec<F>,
+    attack: Vec<F>,
+    release: Vec<F>,
+    range: Vec<F>,
+}
+
+impl<F: Float> Drive<F> {
+    fn all(value: F, frames: usize) -> Self {
+        let v = vec![value; frames];
+        Self {
+            centre: v.clone(),
+            q: v.clone(),
+            threshold: v.clone(),
+            attack: v.clone(),
+            release: v.clone(),
+            range: v,
+        }
+    }
+
+    /// Offsets that change at every frame, each control on a cycle of its own.
+    fn varying(frames: usize) -> Self {
+        let cycle = |period: usize, scale: f64| {
+            (0..frames)
+                .map(|i| F::from_design(scale * ((i % period) as f64 / period as f64 - 0.5)))
+                .collect()
+        };
+        Self {
+            centre: cycle(37, 3.0),
+            q: cycle(23, 2.0),
+            threshold: cycle(41, 20.0),
+            attack: cycle(19, 4.0),
+            release: cycle(31, 4.0),
+            range: cycle(29, 10.0),
+        }
+    }
+
+    fn all_mut(&mut self) -> [&mut Vec<F>; 6] {
+        [
+            &mut self.centre,
+            &mut self.q,
+            &mut self.threshold,
+            &mut self.attack,
+            &mut self.release,
+            &mut self.range,
+        ]
+    }
+
+    /// With every offset 0 over every other stretch of 101 frames, so that calls inside one take
+    /// the loop that reads no signal where the blocks are short.
+    fn with_still_stretches(mut self) -> Self {
+        for v in self.all_mut() {
+            for stretch in v.chunks_mut(101).step_by(2) {
+                stretch.fill(F::ZERO);
+            }
+        }
+        self
+    }
+
+    /// The signals of `range`.
+    fn signals(&self, range: core::ops::Range<usize>) -> DynamicEqSignals<'_, F> {
+        DynamicEqSignals {
+            centre: octaves(&self.centre[range.clone()]),
+            q: linear(&self.q[range.clone()]),
+            threshold: linear(&self.threshold[range.clone()]),
+            attack: octaves(&self.attack[range.clone()]),
+            release: octaves(&self.release[range.clone()]),
+            range: linear(&self.range[range]),
+        }
+    }
+}
+
+/// Renders mono `x`, its own key, with the offsets of `drive`, in blocks of `cut` frames.
+fn driven<F: Float>(e: &mut DynamicEq<F>, x: &[F], drive: &Drive<F>, cut: usize) -> Vec<F> {
+    render(ChannelCount::MONO, x, cut, |range, b| {
+        e.process(drive.signals(range), b.input(), b).unwrap();
+    })
+}
+
+/// The bell's gain in dB after each frame of `x`, its own key, with the offsets of `drive`.
+fn gains(e: &mut DynamicEq<f64>, x: &[f64], drive: &Drive<f64>) -> Vec<f64> {
+    (0..x.len())
+        .map(|i| {
+            let mut y = [0.0];
+            let mut block =
+                Block::new(Planes::mono(&x[i..i + 1]), PlanesMut::mono(&mut y)).unwrap();
+            e.process(drive.signals(i..i + 1), block.input(), &mut block)
+                .unwrap();
+            e.gain().get()
+        })
+        .collect()
+}
+
+fn loud_noise<F: Float>(frames: usize, seed: u64) -> Vec<F> {
+    noise(frames, seed)
+        .iter()
+        .map(|&x| F::from_design(0.8 * x))
+        .collect()
+}
+
+/// A band whose curve asks for its whole range of any level, silence included, with instant times:
+/// the movement is 12 dB from the first frame, and the bell is at -12 dB.
+fn full_cut<F: Float>() -> DynamicEq<F> {
+    let c = DynamicEqControls {
+        ratio: None,
+        times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
+        ..controls(DynamicMode::Downward, -400.0, 4.0)
+    };
+    let mut e = eq::<F>(&c);
+    e.design.follower.step(&mut e.moved, F::lit(12.0));
+    e.jump_to_target();
+    e
+}
+
+/// Offsets that move nothing give the bits of the band as it is defined with no signal. Signals of
+/// zeros of either sign take the loop that reads no signal; frames that are not finite run the
+/// driven loop, which gives the same bits, at every block size, with a retarget between blocks.
+#[test]
+fn offsets_that_move_nothing_are_the_band_with_no_signal() {
+    let first = controls(DynamicMode::Downward, -30.0, 4.0);
+    let second = DynamicEqControls {
+        centre: Hz::new(2_500.0),
+        ..controls(DynamicMode::Upward, -10.0, 3.0)
+    };
+    let x: Vec<f32> = loud_noise(1_024, 4);
+    let run = |odd: f32, cut: usize| {
+        let mut e = eq::<f32>(&first);
+        let drive = Drive::all(odd, 512);
+        let mut out = driven(&mut e, &x[..512], &drive, cut);
+        e.retarget(&second).unwrap();
+        out.extend(driven(&mut e, &x[512..], &drive, cut));
+        out
+    };
+    let want = run(0.0, usize::MAX);
+    for odd in [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for cut in [1, 17, 64, 512] {
+            assert_eq!(run(odd, cut), want, "{odd} in blocks of {cut}");
+        }
+    }
+}
+
+/// A driven stride runs the bell designed from the centre and `Q` at its first frame, each moved by
+/// its offset, at the gain the band has. The offsets of the frames between are not read, and a frame
+/// that is not finite is 0.
+#[test]
+fn a_driven_stride_is_the_bell_of_the_offset_centre_and_q() {
+    let x: Vec<f64> = loud_noise(512, 5);
+    let mut drive = Drive::<f64>::all(0.0, x.len());
+    let varying = Drive::<f64>::varying(x.len());
+    drive.centre = varying.centre;
+    drive.q = varying.q;
+    drive.centre[40] = f64::NAN;
+    drive.q[64] = f64::INFINITY;
+    let got = driven(&mut full_cut(), &x, &drive, usize::MAX);
+    let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
+    let mut state = SvfState::default();
+    let mut coefficients = SvfCoefficients::<f64>::IDENTITY;
+    for i in 0..x.len() {
+        if i % 8 == 0 {
+            let centre = Hz::new(1_000.0 * finite(drive.centre[i]).exp2());
+            let q = Q::new(2.0 + finite(drive.q[i])).unwrap();
+            coefficients = Svf::peaking_clamped(centre, q, Db::new(-12.0), RATE).into();
+        }
+        let want = coefficients.tick(&mut state, x[i]);
+        assert!(
+            (got[i] - want).abs() < 1e-12,
+            "frame {i}: {} {want}",
+            got[i]
+        );
+    }
+}
+
+/// While the bell's gain ramps toward a new design, a driven stride is the bell of the gain as it
+/// stands at its first frame.
+#[test]
+fn a_driven_stride_is_the_bell_of_the_gain_as_it_ramps() {
+    let c = DynamicEqControls {
+        ratio: None,
+        times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
+        ..controls(DynamicMode::Downward, -400.0, 4.0)
+    };
+    let x: Vec<f64> = loud_noise(96, 12);
+    let mut drive = Drive::<f64>::all(0.0, x.len());
+    drive.centre.fill(1.0);
+    let got = driven(&mut eq(&c), &x, &drive, usize::MAX);
+    // The movement is there from the first frame, so the design at frame 16 is the first to have
+    // it, and the gain reaches it in 16 frames.
+    let mut gain = Ramp::new(0.0f64).steps(Samples::new(16));
+    let mut state = SvfState::default();
+    let mut coefficients = SvfCoefficients::<f64>::IDENTITY;
+    for i in 0..x.len() {
+        if i == 16 {
+            gain.retarget(-12.0);
+        }
+        let now = gain.block(Samples::new(1)).at(0);
+        if i % 8 == 0 {
+            let q = Q::new(2.0).unwrap();
+            coefficients = Svf::peaking_clamped(Hz::new(2_000.0), q, Db::new(now), RATE).into();
+        }
+        let want = coefficients.tick(&mut state, x[i]);
+        assert!(
+            (got[i] - want).abs() < 1e-12,
+            "frame {i}: {} {want}",
+            got[i]
+        );
+    }
+}
+
+/// The detector reads the key through the band-pass designed once a stride from the offset centre
+/// and `Q`, and smooths its mean square over eight periods of that centre.
+#[test]
+fn a_driven_stride_moves_the_detector_with_the_centre_and_q() {
+    let x: Vec<f64> = loud_noise(480, 6);
+    let c = controls(DynamicMode::Downward, -30.0, 4.0);
+    let mut drive = Drive::<f64>::all(0.0, x.len());
+    let varying = Drive::<f64>::varying(x.len());
+    drive.centre = varying.centre;
+    drive.q = varying.q;
+    let mut e = eq::<f64>(&c);
+    let got = gains(&mut e, &x, &drive);
+
+    let follower = Follower::<f64>::new(c.times, RATE);
+    let mut band = SvfState::default();
+    let (mut mean_square, mut moved) = (OnePoleState::ZERO, OnePoleState::ZERO);
+    let mut design = (SvfCoefficients::<f64>::IDENTITY, OnePole::<f64>::HOLD);
+    for i in 0..x.len() {
+        if i % 8 == 0 {
+            let centre = 1_000.0 * drive.centre[i].exp2();
+            let q = Q::new(2.0 + drive.q[i]).unwrap();
+            let tau = Seconds::new((8.0 / centre).min(0.025));
+            design = (
+                Svf::bandpass(Hz::new(centre), q, RATE).unwrap().into(),
+                OnePole::from_time_constant(Some(tau), RATE),
+            );
+        }
+        let level = design.0.tick(&mut band, x[i]).abs();
+        let mean = design.1.step(&mut mean_square, level * level);
+        let db = 20.0 * (2.0 * mean).sqrt().log10();
+        let asked = (0.75 * (db + 30.0)).clamp(0.0, 12.0);
+        let want = -follower.step(&mut moved, asked);
+        assert!((got[i] - want).abs() < 1e-9, "frame {i}: {} {want}", got[i]);
+    }
+}
+
+/// The threshold and the range take their offsets at every frame: with a follower that jumps and no
+/// ratio limit, the cut is the level over the offset threshold, up to the offset range.
+#[test]
+fn the_threshold_and_range_follow_their_offsets_every_frame() {
+    let x: Vec<f64> = loud_noise(400, 7);
+    let c = |range: f64| DynamicEqControls {
+        ratio: None,
+        times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
+        range: Db::new(range),
+        ..controls(DynamicMode::Downward, -30.0, 4.0)
+    };
+    // With no limit the curve asks for 100 dB of any level over the threshold, so a ratio of
+    // 1000 reads the level: the cut is 0.999 of what is over -100 dB.
+    let reader = DynamicEqControls {
+        ratio: Some(CompressionRatio::new(1_000.0).unwrap()),
+        threshold: Db::new(-100.0),
+        ..c(100.0)
+    };
+    let zeros = Drive::all(0.0, x.len());
+    let levels: Vec<f64> = gains(&mut eq(&reader), &x, &zeros)
+        .iter()
+        .map(|cut| -cut / 0.999 - 100.0)
+        .collect();
+
+    let mut drive = Drive::<f64>::all(0.0, x.len());
+    drive.threshold = (0..x.len()).map(|i| (i % 13) as f64 * 3.0 - 20.0).collect();
+    drive.range = (0..x.len()).map(|i| (i % 7) as f64 * 2.0 - 6.0).collect();
+    let got = gains(&mut eq(&c(12.0)), &x, &drive);
+    let mut seen = (false, false);
+    for i in 0..x.len() {
+        let over = levels[i] > -30.0 + drive.threshold[i];
+        let range = 12.0 + drive.range[i];
+        let by = (levels[i] + 30.0 - drive.threshold[i]).max(0.0);
+        let want = -by.min(range);
+        assert!((got[i] - want).abs() < 1e-9, "frame {i}: {} {want}", got[i]);
+        seen = (seen.0 | over, seen.1 | !over);
+    }
+    assert_eq!(seen, (true, true));
+}
+
+/// The attack and the release take their offsets at every frame: the movement toward the range
+/// covers it by the product of the decays of the frames' time constants, and falls by theirs.
+#[test]
+fn the_times_follow_their_offsets_every_frame() {
+    let (attack, release) = (0.002, 0.004);
+    let c = DynamicEqControls {
+        ratio: None,
+        times: Ballistics::new(Seconds::new(attack), Seconds::new(release)).unwrap(),
+        ..controls(DynamicMode::Downward, -200.0, 4.0)
+    };
+    let x = vec![0.5; 200];
+    let mut drive = Drive::<f64>::all(0.0, x.len());
+    drive.attack = (0..x.len()).map(|i| (i % 5) as f64 - 2.0).collect();
+    drive.release = (0..x.len()).map(|i| (i % 3) as f64 - 1.0).collect();
+    // From frame 100 the threshold is at 400 dB, over every level: the movement eases.
+    for t in &mut drive.threshold[100..] {
+        *t = 600.0;
+    }
+    let got = gains(&mut eq(&c), &x, &drive);
+    let mut left = 12.0f64;
+    for i in 0..x.len() {
+        let (time, offset) = if i < 100 {
+            (attack, drive.attack[i])
+        } else {
+            (release, drive.release[i])
+        };
+        left *= (-1.0 / (time * offset.exp2() * RATE.get())).exp();
+        let want = if i < 100 { -(12.0 - left) } else { -left };
+        assert!((got[i] - want).abs() < 1e-9, "frame {i}: {} {want}", got[i]);
+        if i == 99 {
+            left = -got[i];
+        }
+    }
+}
+
+/// Each sum is clamped into its control's domain: an offset far past an end of it renders as the
+/// offset that reaches that end.
+#[test]
+fn each_offset_is_clamped_into_the_domain_of_its_control() {
+    let c = controls(DynamicMode::Downward, -30.0, 4.0);
+    let x: Vec<f64> = loud_noise(512, 8);
+    let top = *Svf::<f64>::cutoff_range(RATE).end();
+    for (control, far, near) in [
+        (0, 40.0, (top.get() / 1_000.0).log2()),
+        (0, -40.0, -1_000f64.log2()),
+        (1, 1e9, 998.0),
+        (1, -1e9, -1.99),
+        (2, 1e9, 430.0),
+        (2, -1e9, -370.0),
+        (3, 1e9, 88.0),
+        (3, -1e9, -12.0),
+    ] {
+        let run = |value: f64| {
+            let mut drive = Drive::<f64>::all(0.0, x.len());
+            let frames = match control {
+                0 => &mut drive.centre,
+                1 => &mut drive.q,
+                2 => &mut drive.threshold,
+                _ => &mut drive.range,
+            };
+            frames.fill(value);
+            driven(&mut eq(&c), &x, &drive, usize::MAX)
+        };
+        for (a, b) in run(far).iter().zip(&run(near)) {
+            assert!((a - b).abs() < 1e-9, "control {control} at {far}: {a} {b}");
+        }
+    }
+    // A time under 0 reads as 0.
+    let times = |c: &DynamicEqControls, value: f64| {
+        let (zeros, times) = (vec![0.0; x.len()], vec![value; x.len()]);
+        let signals = DynamicEqSignals {
+            attack: linear(&times),
+            release: linear(&times),
+            ..still(&zeros)
+        };
+        let mut y = vec![0.0; x.len()];
+        let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+        eq::<f64>(c)
+            .process(signals, block.input(), &mut block)
+            .unwrap();
+        y
+    };
+    let instant = DynamicEqControls {
+        times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
+        ..c
+    };
+    assert_eq!(times(&c, -1e9), times(&instant, 0.0));
+}
+
+/// A signal shorter than the block is refused by name, and nothing is processed.
+#[test]
+fn a_short_signal_is_refused() {
+    let zeros = [0.0f64; 8];
+    for short in 0..6 {
+        let mut e = full_cut::<f64>();
+        let len = |control| if control == short { 7 } else { 8 };
+        let signals = DynamicEqSignals {
+            centre: linear(&zeros[..len(0)]),
+            q: linear(&zeros[..len(1)]),
+            threshold: linear(&zeros[..len(2)]),
+            attack: linear(&zeros[..len(3)]),
+            release: linear(&zeros[..len(4)]),
+            range: linear(&zeros[..len(5)]),
+        };
+        let x = [1.0; 8];
+        let mut y = [7.0; 8];
+        let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
+        assert!(matches!(
+            e.process(signals, block.input(), &mut block),
+            Err(BlockMismatch::Frames { .. })
+        ));
+        assert_eq!(y, [7.0; 8], "signal {short}");
+        assert_eq!(e.mean_square, OnePoleState::ZERO);
+    }
+}
+
+/// With every control driven, and with stretches of zeros between, any cut of the stream renders
+/// the same bits.
+#[test]
+fn a_driven_output_does_not_depend_on_how_the_stream_is_cut() {
+    let c = controls(DynamicMode::Downward, -30.0, 4.0);
+    let x: Vec<f32> = loud_noise(1_200, 3);
+    let varying = Drive::<f32>::varying(x.len());
+    for drive in [varying.clone(), varying.with_still_stretches()] {
+        let whole = driven(&mut eq(&c), &x, &drive, usize::MAX);
+        assert!(whole != x);
+        for cut in [1, 17, 64, 512] {
+            assert_eq!(driven(&mut eq(&c), &x, &drive, cut), whole, "cut {cut}");
+        }
+    }
+}
+
+/// `advance` is a run of silence at offsets of zero, bit for bit, from any frame of a stride: the
+/// design of a driven stride in progress stays while the skip is inside it and goes once the skip
+/// leaves it, and the strides after are anchored where the silence puts them.
+#[test]
+fn a_skip_is_a_run_of_silence_through_a_driven_stride() {
+    let x: Vec<f64> = loud_noise(256, 11);
+    let drive = Drive::<f64>::varying(x.len());
+    // The offsets of the filters alone leave the movement where it rests.
+    let mut filters = Drive::<f64>::all(0.0, x.len());
+    filters.centre = drive.centre.clone();
+    filters.q = drive.q.clone();
+    for skipped in [1, 2, 4, 5, 9, 16, 10_003] {
+        // Three silent frames, driven, leave the band at rest inside a stride.
+        let mut start = full_cut::<f64>();
+        driven(&mut start, &[0.0; 3], &filters, usize::MAX);
+        assert!(start.is_at_rest());
+        for moving in [false, true] {
+            let after = if moving {
+                drive.clone()
+            } else {
+                Drive::all(0.0, x.len())
+            };
+            let mut ran = start.clone();
+            silence(&mut ran, skipped);
+            let mut skip = start.clone();
+            skip.advance(Samples::new(skipped));
+            assert_eq!(
+                driven(&mut skip, &x, &after, usize::MAX),
+                driven(&mut ran, &x, &after, usize::MAX),
+                "{skipped} {moving}"
+            );
+        }
+    }
+}
+
+/// The band states no tail after a call in which an offset moved it, nor after the rest of a stride
+/// that runs its designs; a call whose offsets are all zero, or a reset, brings it back.
+#[test]
+fn a_driven_band_states_no_tail_until_a_call_of_zeros() {
+    let mut e = eq::<f64>(&controls(DynamicMode::Downward, -30.0, 4.0));
+    let stated = e.tail(TAIL_FLOOR);
+    assert!(matches!(stated, Tail::Finite(_)));
+    let zeros = Drive::<f64>::all(0.0, 16);
+    let moving = Drive::<f64>::all(1.0, 16);
+    driven(&mut e, &[0.0; 3], &moving, usize::MAX);
+    assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
+    driven(&mut e, &[0.0; 3], &zeros, usize::MAX);
+    assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
+    driven(&mut e, &[0.0; 2], &zeros, usize::MAX);
+    driven(&mut e, &[0.0; 3], &zeros, usize::MAX);
+    assert_eq!(e.tail(TAIL_FLOOR), stated);
+    driven(&mut e, &[0.0; 3], &moving, usize::MAX);
+    e.reset();
+    assert_eq!(e.tail(TAIL_FLOOR), stated);
 }
