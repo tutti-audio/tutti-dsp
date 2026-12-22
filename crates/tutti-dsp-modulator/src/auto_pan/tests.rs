@@ -2,10 +2,31 @@ use super::*;
 use core::f64::consts::{FRAC_PI_4, TAU};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{channel, noise, render};
+use tutti_dsp_interpolation::Offset;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::Db;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
+
+/// `process` with signals of zeros: the controls alone.
+trait Still {
+    fn still<F: Float>(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch>;
+}
+
+impl Still for AutoPan {
+    fn still<F: Float>(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        let zeros = vec![F::ZERO; block.frames().get()];
+        let rate = Modulation {
+            law: Offset::Octaves,
+            frames: &zeros,
+        };
+        let depth = Modulation {
+            law: Offset::Linear,
+            frames: &zeros,
+        };
+        self.process(AutoPanSignals { rate, depth }, block)
+    }
+}
 const STEREO: ChannelCount = ChannelCount::STEREO;
 
 fn controls(rate: f64, d: f64) -> AutoPanControls {
@@ -22,7 +43,7 @@ fn pan(wave: LfoWave, controls: &AutoPanControls) -> AutoPan {
 /// A source in both channels: the left and right outputs of each frame.
 fn gains(pan: &mut AutoPan, frames: usize) -> (Vec<f64>, Vec<f64>) {
     let y = render(STEREO, STEREO, &vec![1.0f64; 2 * frames], frames, |_, b| {
-        pan.process(b).unwrap()
+        pan.still(b).unwrap()
     });
     (
         channel(&y, STEREO, 0).to_vec(),
@@ -87,7 +108,7 @@ fn a_channel_is_scaled_by_its_own_gain() {
     let mut p = pan(LfoWave::Sine, &controls(100.0, 1.0));
     let mut x = vec![0.0f64; 2 * 480];
     x[..480].fill(1.0);
-    let y = render(STEREO, STEREO, &x, 480, |_, b| p.process(b).unwrap());
+    let y = render(STEREO, STEREO, &x, 480, |_, b| p.still(b).unwrap());
     assert!(channel(&y, STEREO, 1).iter().all(|&v| v == 0.0));
     assert!((channel(&y, STEREO, 0)[360] - 1.0).abs() < 1e-12);
 }
@@ -108,7 +129,7 @@ fn any_cut_into_blocks_renders_the_same_bits() {
             if frames.start == 100 {
                 p.retarget(&controls(13.0, 1.0));
             }
-            p.process(b).unwrap();
+            p.still(b).unwrap();
         })
     };
     // Two calls with the retarget between them.
@@ -124,7 +145,7 @@ fn a_depth_sent_again_every_block_lands_in_the_steps() {
     let mut p = AutoPan::new(RATE, LfoWave::Sine, &controls(100.0, 0.0), Samples::new(64));
     let y = render(STEREO, STEREO, &vec![1.0f64; 2 * 128], 16, |_, b| {
         p.retarget(&controls(100.0, 1.0));
-        p.process(b).unwrap();
+        p.still(b).unwrap();
     });
     for n in 63..128 {
         let u = (TAU * 100.0 * n as f64 / 48_000.0).sin();
@@ -194,7 +215,7 @@ fn a_block_that_is_not_stereo_is_refused() {
         PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
     )
     .unwrap();
-    assert!(p.process(&mut block).is_err());
+    assert!(p.still(&mut block).is_err());
     assert_eq!(output, [7.0; 8]);
 }
 
@@ -212,7 +233,7 @@ fn it_has_no_latency_and_no_tail() {
 fn constant_power_holds_in_f32() {
     let mut p = pan(LfoWave::Sine, &controls(11.0, 1.0));
     let y = render(STEREO, STEREO, &vec![1.0f32; 2 * 2_000], 256, |_, b| {
-        p.process(b).unwrap()
+        p.still(b).unwrap()
     });
     let (l, r) = (channel(&y, STEREO, 0), channel(&y, STEREO, 1));
     assert!(
@@ -264,7 +285,7 @@ fn advance_is_the_frames_it_stands_for() {
             };
             let play = |p: &mut AutoPan, x: &[f64]| {
                 render(STEREO, STEREO, x, (x.len() / 2).max(1), |_, b| {
-                    p.process(b).unwrap()
+                    p.still(b).unwrap()
                 })
             };
             let mut skipped = make();
@@ -285,4 +306,271 @@ fn advance_is_the_frames_it_stands_for() {
             );
         }
     }
+}
+
+/// One call on a stereo block of ones, so the two channels are the two gains, with `rate` (in
+/// octaves) and `depth` as the offsets.
+fn driven(p: &mut AutoPan, rate: &[f64], depth: &[f64]) -> Vec<f64> {
+    render(
+        STEREO,
+        STEREO,
+        &vec![1.0; 2 * rate.len()],
+        rate.len(),
+        |_, b| {
+            let rate = Modulation {
+                law: Offset::Octaves,
+                frames: rate,
+            };
+            let depth = Modulation {
+                law: Offset::Linear,
+                frames: depth,
+            };
+            p.process(AutoPanSignals { rate, depth }, b).unwrap();
+        },
+    )
+}
+
+/// `cos` and `sin` of `pi/4 (1 + d sin(2 pi p))` at each frame, `p` the sum of the steps of the
+/// frames before it, for the rate in hertz and the depth of each frame: the left channel, then the
+/// right.
+fn pan_of_frames(frames: impl IntoIterator<Item = (f64, f64)>) -> Vec<f64> {
+    let mut phase = 0.0f64;
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for (rate, d) in frames {
+        let theta = FRAC_PI_4 * (1.0 + d * (TAU * phase).sin());
+        phase = (phase + rate / RATE.get()).rem_euclid(1.0);
+        left.push(theta.cos());
+        right.push(theta.sin());
+    }
+    left.extend(right);
+    left
+}
+
+fn assert_close(got: &[f64], want: &[f64]) {
+    assert_eq!(got.len(), want.len());
+    for (n, (a, b)) in got.iter().zip(want).enumerate() {
+        assert!((a - b).abs() < 1e-9, "sample {n}: {a} for {b}");
+    }
+}
+
+fn bits(x: &[f64]) -> Vec<u64> {
+    x.iter().map(|x| x.to_bits()).collect()
+}
+
+fn moving(frames: usize, amount: f64) -> Vec<f64> {
+    (0..frames)
+        .map(|n| amount * (n as f64 * 0.013).sin())
+        .collect()
+}
+
+fn sine_pan(rate: f64, d: f64) -> AutoPan {
+    pan(LfoWave::Sine, &controls(rate, d))
+}
+
+#[test]
+fn every_frame_of_the_offsets_follows_its_law() {
+    let (rates, depths) = (moving(900, 1.0), moving(900, 0.4));
+    let y = driven(&mut sine_pan(200.0, 0.5), &rates, &depths);
+    let want = pan_of_frames(
+        rates
+            .iter()
+            .zip(&depths)
+            .map(|(r, d)| (200.0 * r.exp2(), 0.5 + d)),
+    );
+    assert_close(&y, &want);
+}
+
+/// The depth offset is added to the depth where its ramp is, and is not ramped itself.
+#[test]
+fn the_depth_offset_is_added_to_the_ramp_and_is_not_smoothed() {
+    let mut p = AutoPan::new(
+        RATE,
+        LfoWave::Sine,
+        &controls(1_000.0, 0.0),
+        Samples::new(8),
+    );
+    p.retarget(&controls(1_000.0, 0.8));
+    let offsets: Vec<f64> = (0..16).map(|n| if n < 4 { 0.0 } else { 0.1 }).collect();
+    let y = driven(&mut p, &[0.0; 16], &offsets);
+    let want = pan_of_frames(
+        offsets
+            .iter()
+            .enumerate()
+            .map(|(n, o)| (1_000.0, 0.1 * (n + 1).min(8) as f64 + o)),
+    );
+    assert_close(&y, &want);
+}
+
+#[test]
+fn a_frame_that_is_not_finite_is_the_control() {
+    let bad = [
+        1.0,
+        f64::NAN,
+        f64::INFINITY,
+        1.0,
+        f64::NEG_INFINITY,
+        1.0,
+        0.0,
+    ];
+    let depths = [
+        f64::NAN,
+        0.25,
+        f64::NEG_INFINITY,
+        0.25,
+        f64::INFINITY,
+        0.25,
+        0.0,
+    ];
+    let y = driven(&mut sine_pan(3_000.0, 0.5), &bad, &depths);
+    let want = [
+        (6e3, 0.5),
+        (3e3, 0.75),
+        (3e3, 0.5),
+        (6e3, 0.75),
+        (3e3, 0.5),
+        (6e3, 0.75),
+        (3e3, 0.5),
+    ];
+    assert_close(&y, &pan_of_frames(want));
+}
+
+/// The depth's sum is clamped into `-1..=1` and the rate's into half the sample rate either way.
+#[test]
+fn the_sums_are_clamped_at_both_ends() {
+    for (offset, clamped) in [(5.0, 1.0), (-5.0, -1.0)] {
+        let y = driven(&mut sine_pan(1_000.0, 0.5), &[0.0; 96], &[offset; 96]);
+        assert_close(&y, &pan_of_frames([(1_000.0, clamped); 96]));
+    }
+    for rate in [6_000.0, -6_000.0] {
+        let mut rates = [3.0; 9];
+        rates[0] = 0.0;
+        let y = driven(&mut sine_pan(rate, 1.0), &rates, &[0.0; 9]);
+        let top = 24_000.0f64.copysign(rate);
+        let mut want = [(top, 1.0); 9];
+        want[0] = (rate, 1.0);
+        assert_close(&y, &pan_of_frames(want));
+    }
+}
+
+#[test]
+fn a_signal_shorter_than_the_block_is_refused_and_nothing_runs() {
+    let mut p = sine_pan(1_000.0, 0.5);
+    let input = [1.0f64; 16];
+    let mut output = [7.0f64; 16];
+    let mut block = Block::new(
+        Planes::new(&input, STEREO).unwrap(),
+        PlanesMut::new(&mut output, STEREO).unwrap(),
+    )
+    .unwrap();
+    let want = Err(BlockMismatch::Frames {
+        expected: Samples::new(8),
+        found: Samples::new(7),
+    });
+    for (rate_len, depth_len) in [(7, 8), (8, 7)] {
+        for value in [0.0, 0.5] {
+            let (r, d) = (vec![value; rate_len], vec![value; depth_len]);
+            let signals = AutoPanSignals {
+                rate: Modulation {
+                    law: Offset::Octaves,
+                    frames: &r,
+                },
+                depth: Modulation {
+                    law: Offset::Linear,
+                    frames: &d,
+                },
+            };
+            assert_eq!(p.process(signals, &mut block), want);
+        }
+    }
+    assert_eq!(output, [7.0; 16]);
+    assert_eq!(
+        driven(&mut p, &[0.0; 8], &[0.0; 8]),
+        driven(&mut sine_pan(1_000.0, 0.5), &[0.0; 8], &[0.0; 8])
+    );
+}
+
+#[test]
+fn any_cut_of_moving_offsets_renders_the_same_bits() {
+    let x = vec![1.0f64; 2 * 1_536];
+    let (rates, depths) = (moving(1_536, 1.0), moving(1_536, 0.4));
+    let run = |cut: usize| {
+        let mut p = AutoPan::new(
+            RATE,
+            LfoWave::Sine,
+            &controls(300.0, 0.0),
+            Samples::new(700),
+        );
+        p.retarget(&controls(300.0, 0.6));
+        render(STEREO, STEREO, &x, cut, |frames, b| {
+            let rate = Modulation {
+                law: Offset::Octaves,
+                frames: &rates[frames.clone()],
+            };
+            let depth = Modulation {
+                law: Offset::Linear,
+                frames: &depths[frames],
+            };
+            p.process(AutoPanSignals { rate, depth }, b).unwrap();
+        })
+    };
+    let whole = run(1_536);
+    let want = pan_of_frames(
+        rates
+            .iter()
+            .zip(&depths)
+            .enumerate()
+            .map(|(n, (r, d))| (300.0 * r.exp2(), 0.6 * (n + 1).min(700) as f64 / 700.0 + d)),
+    );
+    assert_close(&whole, &want);
+    for cut in [1, 17, 64, 512] {
+        assert_eq!(bits(&run(cut)), bits(&whole), "cut {cut}");
+    }
+}
+
+/// A NaN frame moves nothing and takes the call to the loop that reads the signals: its bits are
+/// those of the loop that reads none.
+#[test]
+fn the_loop_with_a_signal_and_the_loop_without_give_the_same_bits() {
+    let zeros = [0.0; 500];
+    let mut nans = zeros;
+    nans[499] = f64::NAN;
+    for wave in [LfoWave::Sine, LfoWave::Square, LfoWave::Sawtooth] {
+        let mut a = pan(wave, &controls(1_234.5, 0.0));
+        a.retarget(&controls(1_234.5, -0.7));
+        let mut b = a.clone();
+        for round in 0..3 {
+            let (rate, depth) = if round == 1 {
+                (&nans, &zeros)
+            } else {
+                (&zeros, &nans)
+            };
+            assert_eq!(
+                bits(&driven(&mut a, &zeros, &zeros)),
+                bits(&driven(&mut b, rate, depth))
+            );
+        }
+    }
+}
+
+/// After a call with offsets the wave runs on at the control's rate, with signals of zeros and
+/// through [`AutoPan::advance`].
+#[test]
+fn after_a_moving_offset_the_wave_is_at_the_control_again() {
+    let mut rates = moving(100, 1.0);
+    rates.resize(300, 0.0);
+    let zeros = [0.0; 300];
+    let mut t = sine_pan(1_000.0, 0.5);
+    let _ = driven(&mut t, &rates[..100], &zeros[..100]);
+    let mut skipped = t.clone();
+    let mut run = t.clone();
+    let rest = driven(&mut t, &rates[100..], &zeros[100..]);
+    // The control's rate alone from frame 100.
+    let want = pan_of_frames(rates.iter().map(|r| (1_000.0 * r.exp2(), 0.5)));
+    assert_close(&rest[..200], &want[100..300]);
+    skipped.advance(Samples::new(150));
+    let _ = driven(&mut run, &zeros[..150], &zeros[..150]);
+    assert_eq!(
+        bits(&driven(&mut skipped, &zeros[..50], &zeros[..50])),
+        bits(&driven(&mut run, &zeros[..50], &zeros[..50]))
+    );
 }

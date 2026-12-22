@@ -21,8 +21,9 @@
 //! was built with; a carrier's or a shift's frequency is not ramped, because a change of frequency
 //! bends the phase's slope and never jumps it.
 //!
-//! The [`RingModulator`] and the [`FrequencyShifter`] take per-frame offsets of their frequency and
-//! shift: `process` is given a signals struct of required
+//! Each effect takes per-frame offsets of the controls a signal moves: the [`Tremolo`] and the
+//! [`AutoPan`] of their rate and depth, the [`RingModulator`] of its frequency and the
+//! [`FrequencyShifter`] of its shift. `process` is given a signals struct of required
 //! [`Modulation`](tutti_dsp_interpolation::Modulation)s, added frame by frame to the control's
 //! value by their law and clamped into the control's range. A signal of zeros is the control alone,
 //! bit for bit.
@@ -44,7 +45,8 @@
 //!
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-//! use tutti_dsp_modulator::{Tremolo, TremoloControls};
+//! use tutti_dsp_interpolation::{Modulation, Offset};
+//! use tutti_dsp_modulator::{Tremolo, TremoloControls, TremoloSignals};
 //! use tutti_dsp_oscillator::LfoWave;
 //! use tutti_units::{SampleRate, Samples};
 //!
@@ -63,7 +65,11 @@
 //!     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 //! )
 //! .unwrap();
-//! tremolo.process(&mut block).unwrap();
+//! // Nothing drives the rate or the depth: both signals are zeros.
+//! let zeros = [0.0f32; 64];
+//! let rate = Modulation { law: Offset::Octaves, frames: &zeros };
+//! let depth = Modulation { law: Offset::Linear, frames: &zeros };
+//! tremolo.process(TremoloSignals { rate, depth }, &mut block).unwrap();
 //! // The wave starts at zero, so the gain starts at `1 - depth / 2`: three quarters at half depth.
 //! assert!((output[0] - 0.375).abs() < 1e-6);
 //! ```
@@ -82,10 +88,10 @@ mod ring_modulator;
 mod serde_tests;
 mod tremolo;
 
-pub use auto_pan::{AutoPan, AutoPanControls};
+pub use auto_pan::{AutoPan, AutoPanControls, AutoPanSignals};
 pub use frequency_shifter::{FrequencyShifter, FrequencyShifterControls, FrequencyShifterSignals};
 pub use ring_modulator::{RingModulator, RingModulatorControls, RingModulatorSignals};
-pub use tremolo::{Tremolo, TremoloControls};
+pub use tremolo::{Tremolo, TremoloControls, TremoloSignals};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

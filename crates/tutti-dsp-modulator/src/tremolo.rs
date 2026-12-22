@@ -1,8 +1,24 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Bipolar, Db, Hz, Latency, SampleRate, Samples, Tail};
 
 use crate::lfo_depth::LfoDepth;
+
+/// The per-frame offsets a [`Tremolo`] adds to its controls, in the audio's float. A control that
+/// nothing drives takes a signal of zeros, which leaves the control's value as it is, bit for bit.
+/// A signal is at least as long as the frames a call renders: [`process`](Tremolo::process) refuses a
+/// shorter one and renders nothing. A frame that is not finite is 0.
+#[derive(Clone, Copy, Debug)]
+pub struct TremoloSignals<'a, F> {
+    /// The offset of the rate, added by its law to the rate of the controls, frame by frame (an
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves) offset of 1 doubles it). The LFO keeps
+    /// its step under half a cycle a frame, either way.
+    pub rate: Modulation<'a, F>,
+    /// The offset of the depth, added by its law to the ramped depth: the gain's fall below unity. The sum is
+    /// clamped into `-1..=1`, and the offset is not ramped.
+    pub depth: Modulation<'a, F>,
+}
 
 /// The controls of a [`Tremolo`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,14 +61,16 @@ impl Default for TremoloControls {
 /// any cut of the stream into blocks renders the same bits.
 ///
 /// The tremolo has no memory, so it has no latency and no tail, and a NaN or an infinity in the input
-/// is passed on as the frame it is and clears with it. Nothing allocates, in [`new`](Self::new) or in
+/// is passed on as the frame it is and clears with it. A [`TremoloSignals`] moves the rate and the
+/// depth at every frame; the LFO's phase at a frame is the sum of the steps of the frames before it. Nothing allocates, in [`new`](Self::new) or in
 /// [`process`](Self::process).
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_modulator::{Tremolo, TremoloControls};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
+/// use tutti_dsp_modulator::{Tremolo, TremoloControls, TremoloSignals};
 /// use tutti_dsp_oscillator::LfoWave;
 /// use tutti_units::{Bipolar, Hz, SampleRate, Samples};
 ///
@@ -66,7 +84,10 @@ impl Default for TremoloControls {
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
-/// tremolo.process(&mut block).unwrap();
+/// let zeros = [0.0f32; 480];
+/// let rate = Modulation { law: Offset::Octaves, frames: &zeros };
+/// let depth = Modulation { law: Offset::Linear, frames: &zeros };
+/// tremolo.process(TremoloSignals { rate, depth }, &mut block).unwrap();
 /// // Full depth: the gain is 1/2 at the start of the wave, 0 at its trough (frame 360) and 1 at
 /// // its peak (frame 120).
 /// assert!((output[0] - 0.5).abs() < 1e-6);
@@ -122,8 +143,8 @@ impl Tremolo {
     }
 
     /// Moves the tremolo on by `frames` frames without running them, in constant time: the LFO and
-    /// the depth ramp are where `frames` frames of [`process`](Self::process) would leave them,
-    /// bit for bit, whatever the input. A node that skips its blocks while it is idle calls this
+    /// the depth ramp are where `frames` frames of [`process`](Self::process) with offsets of 0
+    /// would leave them, bit for bit, whatever the input. A node that skips its blocks while it is idle calls this
     /// with the frames it skipped.
     pub fn advance(&mut self, frames: Samples) {
         self.swing.advance(frames);
@@ -142,16 +163,45 @@ impl Tremolo {
     }
 
     /// Scales channel `c` of the block's input into channel `c` of its output by the gain of each
-    /// frame. Allocates nothing.
+    /// frame, its rate and depth moved by the offsets of `signals`. Signals of zeros are the
+    /// controls alone, bit for bit. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the tremolo's width. Nothing is
+    /// [`BlockMismatch`] when the block's input or output is not the tremolo's width, or
+    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
     /// processed then.
-    pub fn process<F: Float>(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    pub fn process<F: Float>(
+        &mut self,
+        signals: TremoloSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let frames = block.frames();
+        signals.rate.check(frames)?;
+        signals.depth.check(frames)?;
         let (input, mut output) = block.split();
+        // Offsets of zero move nothing by any law, so the loop that reads no signal gives the same
+        // bits, and where the stream is cut changes nothing.
+        if !(signals.rate.is_zero(frames) && signals.depth.is_zero(frames)) {
+            let width = self.width.count();
+            self.swing.driven(
+                &signals.rate,
+                &signals.depth,
+                frames,
+                gain_of,
+                |start, gains| {
+                    for c in 0..width {
+                        let y = &mut output.plane_mut(c)[start..start + gains.len()];
+                        let x = &input.plane(c)[start..start + gains.len()];
+                        for ((y, &x), &gain) in y.iter_mut().zip(x).zip(gains) {
+                            *y = x * F::from_design(gain);
+                        }
+                    }
+                },
+            );
+            return Ok(());
+        }
         let depth = self.swing.depth.block(frames);
         for c in 0..self.width.count() {
             // Every channel walks the same frames from the same phase.
@@ -159,7 +209,7 @@ impl Tremolo {
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
                 let d = depth.at(i);
-                let gain = 1.0 - (d.abs() - d * lfo.value().get()) * 0.5;
+                let gain = gain_of(d, lfo.value().get());
                 lfo.advance(Samples::new(1));
                 *y = x * F::from_design(gain);
             }
@@ -167,6 +217,12 @@ impl Tremolo {
         self.swing.lfo.advance(frames);
         Ok(())
     }
+}
+
+/// The gain at the depth `d` and the wave `u`.
+#[inline]
+fn gain_of(d: f64, u: f64) -> f64 {
+    1.0 - (d.abs() - d * u) * 0.5
 }
 
 #[cfg(test)]

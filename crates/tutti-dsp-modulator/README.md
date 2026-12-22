@@ -7,11 +7,12 @@ Modulators (Udo Zölzer (ed.), *DAFX*, "Modulators and demodulators"; the "Frequ
 
 `Tremolo` scales the input by a gain an LFO moves between unity and `1 - |depth|` (a negative depth swings it the other way). `AutoPan` places a stereo pair between left and right by an LFO under `tutti-dsp-spatial`'s equal-power law, so a source in both channels keeps its power. `RingModulator` multiplies the input by a sine carrier: a sine in gives its sum and difference frequencies and neither the carrier nor the input. `FrequencyShifter` moves every frequency by a shift in hertz, up or down, by single-sideband modulation of the quadrature pair of `tutti-dsp-recursive-design`'s `PhaseSplitter`; within its quadrature band the unwanted sideband is at most 44 dB down. Any cut of the stream into blocks renders the same bits.
 
-`RingModulator` and `FrequencyShifter` take per-frame offsets of their frequency and shift: `process` is given a signals struct of required `Modulation`s (`tutti-dsp-interpolation`), added frame by frame to the control's value by their law and clamped into the control's range. A signal of zeros is the control alone, bit for bit.
+Each effect takes per-frame offsets of the controls a signal moves (the rate and depth of `Tremolo` and `AutoPan`, the frequency of `RingModulator`, the shift of `FrequencyShifter`): `process` is given a signals struct of required `Modulation`s (`tutti-dsp-interpolation`), added frame by frame to the control's value by their law and clamped into the control's range. A signal of zeros is the control alone, bit for bit.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_modulator::{Tremolo, TremoloControls};
+use tutti_dsp_interpolation::{Modulation, Offset};
+use tutti_dsp_modulator::{Tremolo, TremoloControls, TremoloSignals};
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{SampleRate, Samples};
 
@@ -30,7 +31,11 @@ let mut block = Block::new(
     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 )
 .unwrap();
-tremolo.process(&mut block).unwrap();
+// Nothing drives the rate or the depth: both signals are zeros.
+let zeros = [0.0f32; 64];
+let rate = Modulation { law: Offset::Octaves, frames: &zeros };
+let depth = Modulation { law: Offset::Linear, frames: &zeros };
+tremolo.process(TremoloSignals { rate, depth }, &mut block).unwrap();
 // The wave starts at zero, so the gain starts at `1 - depth / 2`: three quarters at half depth.
 assert!((output[0] - 0.375).abs() < 1e-6);
 ```

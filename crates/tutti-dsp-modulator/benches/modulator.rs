@@ -7,8 +7,9 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_modulator::{
-    AutoPan, AutoPanControls, FrequencyShifter, FrequencyShifterControls, FrequencyShifterSignals,
-    RingModulator, RingModulatorControls, RingModulatorSignals, Tremolo, TremoloControls,
+    AutoPan, AutoPanControls, AutoPanSignals, FrequencyShifter, FrequencyShifterControls,
+    FrequencyShifterSignals, RingModulator, RingModulatorControls, RingModulatorSignals, Tremolo,
+    TremoloControls, TremoloSignals,
 };
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Hz, SampleRate, Samples};
@@ -29,6 +30,8 @@ fn modulators(c: &mut Criterion) {
     let mut group = c.benchmark_group("process_512_frames_stereo");
     let input: Vec<f32> = (0..2 * FRAMES).map(|i| (i % 64) as f32 * 0.015).collect();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let zeros = vec![0.0f32; FRAMES];
+    let moving: Vec<f32> = (0..FRAMES).map(|i| (i % 32) as f32 * 0.01).collect();
     let mut tremolo = Tremolo::new(
         ChannelCount::STEREO,
         RATE,
@@ -36,20 +39,50 @@ fn modulators(c: &mut Criterion) {
         &TremoloControls::DEFAULT,
         Samples::new(240),
     );
-    group.bench_function("tremolo", |b| {
-        b.iter(|| run(|block| tremolo.process(block), &input, &mut output));
-    });
+    for (name, frames) in [("tremolo", &zeros), ("tremolo_moving", &moving)] {
+        let rate = Modulation {
+            law: Offset::Octaves,
+            frames,
+        };
+        let depth = Modulation {
+            law: Offset::Linear,
+            frames,
+        };
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                run(
+                    |block| tremolo.process(TremoloSignals { rate, depth }, block),
+                    &input,
+                    &mut output,
+                )
+            });
+        });
+    }
     let mut pan = AutoPan::new(
         RATE,
         LfoWave::Sine,
         &AutoPanControls::DEFAULT,
         Samples::new(240),
     );
-    group.bench_function("auto_pan", |b| {
-        b.iter(|| run(|block| pan.process(block), &input, &mut output));
-    });
-    let zeros = vec![0.0f32; FRAMES];
-    let moving: Vec<f32> = (0..FRAMES).map(|i| (i % 32) as f32 * 0.01).collect();
+    for (name, frames) in [("auto_pan", &zeros), ("auto_pan_moving", &moving)] {
+        let rate = Modulation {
+            law: Offset::Octaves,
+            frames,
+        };
+        let depth = Modulation {
+            law: Offset::Linear,
+            frames,
+        };
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                run(
+                    |block| pan.process(AutoPanSignals { rate, depth }, block),
+                    &input,
+                    &mut output,
+                )
+            });
+        });
+    }
     let mut ring = RingModulator::new(ChannelCount::STEREO, RATE, &RingModulatorControls::DEFAULT);
     for (name, frames) in [
         ("ring_modulator", &zeros),

@@ -6,8 +6,9 @@ use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_modulator::{
-    AutoPan, AutoPanControls, FrequencyShifter, FrequencyShifterControls, FrequencyShifterSignals,
-    RingModulator, RingModulatorControls, RingModulatorSignals, Tremolo, TremoloControls,
+    AutoPan, AutoPanControls, AutoPanSignals, FrequencyShifter, FrequencyShifterControls,
+    FrequencyShifterSignals, RingModulator, RingModulatorControls, RingModulatorSignals, Tremolo,
+    TremoloControls, TremoloSignals,
 };
 use tutti_dsp_oscillator::LfoWave;
 use tutti_units::{Bipolar, Hz, SampleRate, Samples};
@@ -59,7 +60,14 @@ fn a_tremolo_runs_without_allocating() {
                 rate: Hz::new(0.5 + f64::from(round % 7)),
                 depth: Bipolar::new(f64::from(round % 5) * 0.25).unwrap(),
             });
-            tremolo.process(&mut block(&input, &mut output)).unwrap();
+            let rate = offsets(round, Offset::Octaves);
+            let depth = offsets(round, Offset::Linear);
+            tremolo
+                .process(
+                    TremoloSignals { rate, depth },
+                    &mut block(&input, &mut output),
+                )
+                .unwrap();
             let _ = (tremolo.tail(TAIL_FLOOR), tremolo.latency());
         }
         tremolo.jump_to_target();
@@ -83,7 +91,13 @@ fn an_auto_pan_runs_without_allocating() {
                 rate: Hz::new(0.5 + f64::from(round % 7)),
                 depth: Bipolar::new(f64::from(round % 5) * 0.25).unwrap(),
             });
-            pan.process(&mut block(&input, &mut output)).unwrap();
+            let rate = offsets(round, Offset::Octaves);
+            let depth = offsets(round, Offset::Linear);
+            pan.process(
+                AutoPanSignals { rate, depth },
+                &mut block(&input, &mut output),
+            )
+            .unwrap();
             let _ = (pan.tail(TAIL_FLOOR), pan.latency());
         }
         pan.jump_to_target();
