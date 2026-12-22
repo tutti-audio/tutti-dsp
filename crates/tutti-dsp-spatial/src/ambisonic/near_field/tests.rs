@@ -350,7 +350,7 @@ fn splitting_the_block_anywhere_gives_the_same_bits() {
         .iter()
         .map(|&v| v as f32)
         .collect();
-    let make = || {
+    let fresh_compensator = || {
         NearFieldCompensator::<f32>::new(
             ord,
             radius(0.8),
@@ -359,12 +359,12 @@ fn splitting_the_block_anywhere_gives_the_same_bits() {
             RATE,
         )
     };
-    let mut whole = make();
+    let mut whole = fresh_compensator();
     let want = render(channels, channels, &input, frames, |_, b| {
         whole.process(b).unwrap();
     });
     for cut in [1, 2, 3, 7, 64, 100, 210] {
-        let mut split = make();
+        let mut split = fresh_compensator();
         let got = render(channels, channels, &input, cut, |_, b| {
             split.process(b).unwrap();
         });
@@ -380,7 +380,7 @@ fn splitting_the_block_anywhere_gives_the_same_bits() {
 fn a_block_that_wrote_a_nan_is_passed_on_and_the_state_is_cleared_after_it() {
     let ord = order(2);
     let channels = ord.channels();
-    let make = || {
+    let fresh_compensator = || {
         NearFieldCompensator::<f64>::new(
             ord,
             radius(0.8),
@@ -389,7 +389,7 @@ fn a_block_that_wrote_a_nan_is_passed_on_and_the_state_is_cleared_after_it() {
             RATE,
         )
     };
-    let mut hit = make();
+    let mut hit = fresh_compensator();
     let mut bad = noise(channels.count() * 16, 4);
     bad[2 * 16 + 5] = f64::NAN;
     let out = render(channels, channels, &bad, 16, |_, b| hit.process(b).unwrap());
@@ -400,7 +400,7 @@ fn a_block_that_wrote_a_nan_is_passed_on_and_the_state_is_cleared_after_it() {
     // The next block of the channel that was hit is as if its filter were new; the others carry the
     // state they had.
     let next = noise(channels.count() * 16, 5);
-    let mut fresh = make();
+    let mut fresh = fresh_compensator();
     let want = render(channels, channels, &next, 16, |_, b| {
         fresh.process(b).unwrap()
     });
@@ -415,7 +415,7 @@ fn a_block_that_wrote_a_nan_is_passed_on_and_the_state_is_cleared_after_it() {
 fn the_tail_covers_the_ring_out() {
     let ord = order(3);
     let channels = ord.channels();
-    let make = || {
+    let fresh_compensator = || {
         NearFieldCompensator::<f32>::new(
             ord,
             radius(1.0),
@@ -424,7 +424,7 @@ fn the_tail_covers_the_ring_out() {
             RATE,
         )
     };
-    let Tail::Finite(tail) = make().tail() else {
+    let Tail::Finite(tail) = fresh_compensator().tail() else {
         panic!("a stable filter has a finite tail");
     };
     for burst in [1usize, 256] {
@@ -435,7 +435,7 @@ fn the_tail_covers_the_ring_out() {
                 *v = 1.0;
             }
         }
-        let mut compensator = make();
+        let mut compensator = fresh_compensator();
         let out = render(channels, channels, &input, 1_000, |_, b| {
             compensator.process(b).unwrap();
         });
@@ -451,7 +451,7 @@ fn the_tail_covers_the_ring_out() {
         for c in 1..channels.count() {
             input[c * n..(c + 1) * n].copy_from_slice(x);
         }
-        let mut compensator = make();
+        let mut compensator = fresh_compensator();
         let out = render(channels, channels, &input, 1_000, |_, b| {
             compensator.process(b).unwrap();
         });

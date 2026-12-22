@@ -294,7 +294,7 @@ fn a_wrong_block_is_refused() {
 #[test]
 fn a_bad_set_is_refused_by_name() {
     let ir = [0.5f32; 8];
-    let make = |left: &'static [f32], right: &'static [f32], second: f64| {
+    let measured_set = |left: &'static [f32], right: &'static [f32], second: f64| {
         let measurements = [
             HrtfMeasurement {
                 direction: direction(0.0, 0.0),
@@ -310,7 +310,7 @@ fn a_bad_set_is_refused_by_name() {
         HrtfSet::<f32>::new(&measurements, RATE, RATE, Samples::new(8)).map(|_| ())
     };
     assert_eq!(
-        make(&[0.0; 7], &[0.0; 8], 90.0),
+        measured_set(&[0.0; 7], &[0.0; 8], 90.0),
         Err(HrtfError::Length {
             measurement: 1,
             expected: 8,
@@ -318,11 +318,11 @@ fn a_bad_set_is_refused_by_name() {
         })
     );
     assert_eq!(
-        make(&[f32::NAN; 8], &[0.0; 8], 90.0),
+        measured_set(&[f32::NAN; 8], &[0.0; 8], 90.0),
         Err(HrtfError::NotFinite { measurement: 1 })
     );
     assert!(matches!(
-        make(&[0.0; 8], &[0.0; 8], 0.0),
+        measured_set(&[0.0; 8], &[0.0; 8], 0.0),
         Err(HrtfError::Directions(DirectionSetError::Coincident { .. }))
     ));
     let none: [HrtfMeasurement<'_, f32>; 0] = [];

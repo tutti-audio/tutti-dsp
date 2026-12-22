@@ -297,23 +297,23 @@ fn the_f32_spectrum_reads_as_the_f64_one() {
 #[test]
 fn a_wrong_config_or_shape_is_refused_by_name() {
     let ok = config(12, 12, 200.0);
-    let build = |c: CqtConfig| Cqt::new(c, &hann()).unwrap_err();
+    let refusal_of = |c: CqtConfig| Cqt::new(c, &hann()).unwrap_err();
     assert_eq!(
-        build(CqtConfig {
+        refusal_of(CqtConfig {
             bands: ColumnCount::new(0),
             ..ok
         }),
         CqtError::NoBands
     );
     assert_eq!(
-        build(CqtConfig {
+        refusal_of(CqtConfig {
             bins: ColumnCount::new(1),
             ..ok
         }),
         CqtError::TooFewSpectrumBins(1)
     );
     // The band of bin 63 reaches 200 * 2^(64/12) = 8063 Hz, past Nyquist (8 kHz).
-    let err = build(config(80, 12, 200.0));
+    let err = refusal_of(config(80, 12, 200.0));
     assert!(
         matches!(err, CqtError::AboveNyquist { band: 63, .. }),
         "{err:?}"

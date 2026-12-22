@@ -154,14 +154,15 @@ fn a_block_of_another_width_is_refused() {
 #[test]
 fn a_non_finite_input_resets_its_channel_alone() {
     let width = ChannelCount::STEREO;
-    let make = || Comb::<f32>::new(width, CombForm::Feedback, non_zero(5), bipolar(0.7), STEPS);
+    let fresh_comb =
+        || Comb::<f32>::new(width, CombForm::Feedback, non_zero(5), bipolar(0.7), STEPS);
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let mut comb = make();
+        let mut comb = fresh_comb();
         let mut first = vec![0.25f32; 2 * 24];
         first[7] = bad;
         run_blocks(&mut comb, width, &first.clone(), &[24]);
         let second = run_blocks(&mut comb, width, &vec![0.0; 2 * 40], &[40]);
-        let fresh = run_blocks(&mut make(), width, &vec![0.0; 2 * 40], &[40]);
+        let fresh = run_blocks(&mut fresh_comb(), width, &vec![0.0; 2 * 40], &[40]);
         assert_eq!(
             &second[..40],
             &fresh[..40],

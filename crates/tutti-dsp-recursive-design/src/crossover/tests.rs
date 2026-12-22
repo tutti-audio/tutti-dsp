@@ -536,7 +536,7 @@ fn the_tail_at_a_design_is_the_tail_after_taking_it() {
 #[test]
 fn a_design_that_is_not_finite_is_ignored() {
     let (from, to) = (design(&[300.0, 3_000.0]), design(&[400.0, 4_000.0]));
-    let make = || {
+    let fresh_crossover = || {
         let mut crossover =
             Crossover::<f64>::new(ChannelCount::MONO, from, Samples::new(32), Samples::new(16))
                 .unwrap();
@@ -544,8 +544,8 @@ fn a_design_that_is_not_finite_is_ignored() {
         crossover
     };
     let x = noise(64, 3);
-    let want = run(&mut make(), &x, 64);
-    let mut crossover = make();
+    let want = run(&mut fresh_crossover(), &x, 64);
+    let mut crossover = fresh_crossover();
     let mut got = run(&mut crossover, &x[..16], 16);
     for bad in [f64::NAN, f64::INFINITY] {
         let mut broken = design(&[500.0, 5_000.0]);

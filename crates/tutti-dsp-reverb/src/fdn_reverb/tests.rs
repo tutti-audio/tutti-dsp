@@ -42,7 +42,7 @@ fn bands(low: f64, mid: f64, high: f64) -> FdnControls {
     }
 }
 
-fn build<F: Float>(layout: &FdnLayout, c: &FdnControls) -> FdnReverb<F> {
+fn fresh_fdn<F: Float>(layout: &FdnLayout, c: &FdnControls) -> FdnReverb<F> {
     let mut reverb = FdnReverb::new(layout, RATE).unwrap();
     reverb.retarget(c).unwrap();
     reverb.jump_to_target();
@@ -86,7 +86,8 @@ fn a_lossless_loop_through_an_orthogonal_matrix_keeps_its_energy() {
         Matrix::Circulant(Circulant::new(&orthogonal_row(8)).unwrap()),
         Matrix::Dense(Dense::new(8, &rotation(8)).unwrap()),
     ] {
-        let mut reverb = build::<f64>(&layout(&[m; 8], matrix.clone(), 8), &FdnControls::LOSSLESS);
+        let mut reverb =
+            fresh_fdn::<f64>(&layout(&[m; 8], matrix.clone(), 8), &FdnControls::LOSSLESS);
         let out = run(&mut reverb, &impulse(3_000 * m), 1_000);
         let energy = |k: usize| -> f64 {
             out.iter()
@@ -123,7 +124,7 @@ fn a_decay_of_none_is_the_lossless_loop() {
         }
     );
     let m = 64;
-    let mut reverb = build::<f64>(&layout(&[m; 8], Matrix::Householder, 8), &none);
+    let mut reverb = fresh_fdn::<f64>(&layout(&[m; 8], Matrix::Householder, 8), &none);
     let out = run(&mut reverb, &impulse(500 * m), 1_000);
     for k in 1..500 {
         let energy: f64 = out
@@ -136,7 +137,7 @@ fn a_decay_of_none_is_the_lossless_loop() {
     assert_eq!(reverb.tail(TAIL_FLOOR), Tail::Unbounded);
     // A band that is `None` is longer than any time: `low` of `None` over finite bands is in order,
     // and a finite `low` over a `None` band is not.
-    let mut reverb = build::<f64>(
+    let mut reverb = fresh_fdn::<f64>(
         &layout(&[m; 8], Matrix::Householder, 8),
         &FdnControls::DEFAULT,
     );
@@ -179,7 +180,7 @@ fn a_lossless_loop_of_unequal_lines_keeps_its_energy() {
         let l = FdnLayout::tuned(RATE, 8)
             .with_matrix(matrix.clone())
             .with_width(ChannelCount::clamped(8));
-        let mut reverb = build::<f64>(&l, &FdnControls::LOSSLESS);
+        let mut reverb = fresh_fdn::<f64>(&l, &FdnControls::LOSSLESS);
         let window = 16_384;
         let out = run(&mut reverb, &impulse(100 * window), 4_096);
         let energy = |k: usize| -> f64 {
@@ -217,7 +218,7 @@ fn each_band_decays_in_its_own_reverberation_time() {
         (controls(3.0, 0.6), [3.0, 0.6]),
         (bands(4.0, 1.0, 0.3), [4.0, 0.3]),
     ] {
-        let mut reverb = build::<f64>(&l, &c);
+        let mut reverb = fresh_fdn::<f64>(&l, &c);
         let h = run(&mut reverb, &impulse(48_000), 4_800).remove(0);
         let network = reverb.network();
         let Stage::Fdn(fdn) = &network.stages[0] else {
@@ -282,7 +283,7 @@ fn each_band_decays_in_its_own_reverberation_time() {
 #[test]
 fn the_reverb_is_an_instance_of_the_network_model() {
     let l = FdnLayout::tuned(RATE, 8);
-    let mut reverb = build::<f32>(&l, &controls(3.0, 0.6));
+    let mut reverb = fresh_fdn::<f32>(&l, &controls(3.0, 0.6));
     let n = reverb.network();
     // The reverb's tail is the network's with the longest group delay the shelves can have for
     // its low band: never shorter, and within a few percent of it.
@@ -323,7 +324,7 @@ fn the_reverb_is_an_instance_of_the_network_model() {
 #[test]
 fn what_cannot_be_asked_or_built_is_refused() {
     let l = FdnLayout::tuned(RATE, 8);
-    let mut reverb = build::<f32>(&l, &FdnControls::DEFAULT);
+    let mut reverb = fresh_fdn::<f32>(&l, &FdnControls::DEFAULT);
     let before = reverb.network();
     for bad in [0.0, -1.0, f64::NAN] {
         assert!(matches!(
@@ -416,7 +417,7 @@ fn assert_the_declared_tail_covers_the_ring_out(floor: Db) {
     ] {
         for c in [controls(0.4, 0.1), controls(1.5, 0.5)] {
             let l = FdnLayout::tuned(rate, lines).with_matrix(matrix.clone());
-            let mut reverb = build::<f32>(&l, &c);
+            let mut reverb = fresh_fdn::<f32>(&l, &c);
             let Tail::Finite(tail) = reverb.tail(floor) else {
                 panic!("finite")
             };
@@ -462,7 +463,7 @@ fn the_declared_tail_covers_the_ring_out_to_minus_120_db() {
 fn any_block_size_gives_the_same_bits() {
     let x: Vec<f32> = noise(4_000, 4).iter().map(|&v| v as f32).collect();
     let render = |block: usize| {
-        let mut r = build::<f32>(&FdnLayout::tuned(RATE, 8), &controls(1.0, 0.3));
+        let mut r = fresh_fdn::<f32>(&FdnLayout::tuned(RATE, 8), &controls(1.0, 0.3));
         r.retarget(&controls(4.0, 1.0)).unwrap();
         run(&mut r, &x, block)
     };
@@ -479,12 +480,12 @@ fn any_block_size_gives_the_same_bits() {
 fn a_non_finite_input_does_not_latch() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let l = FdnLayout::tuned(RATE, 8);
-        let mut reverb = build::<f32>(&l, &controls(2.0, 1.0));
+        let mut reverb = fresh_fdn::<f32>(&l, &controls(2.0, 1.0));
         let mut x = vec![0.0f32; 900];
         x[400] = bad;
         run(&mut reverb, &x, 900);
         let probe = impulse::<f32>(6_000);
-        let mut fresh = build::<f32>(&l, &controls(2.0, 1.0));
+        let mut fresh = fresh_fdn::<f32>(&l, &controls(2.0, 1.0));
         assert_eq!(
             run(&mut reverb, &probe, 700),
             run(&mut fresh, &probe, 700),
@@ -501,7 +502,7 @@ fn a_non_finite_input_does_not_latch() {
 fn a_mixing_matrix_spreads_the_input_and_the_diagonal_does_not() {
     let layout_with = |matrix| layout(&[101, 149, 211, 251], matrix, 1);
     let echoes = |matrix| {
-        let mut r = build::<f64>(&layout_with(matrix), &FdnControls::LOSSLESS);
+        let mut r = fresh_fdn::<f64>(&layout_with(matrix), &FdnControls::LOSSLESS);
         let y = run(&mut r, &impulse(1_000), 1_000).remove(0);
         y.iter().filter(|&&s| s.abs() > 1e-12).count()
     };
@@ -534,7 +535,7 @@ fn the_loop_filter_of_a_line_is_the_three_band_design() {
         .with_matrix(Matrix::Identity)
         .with_width(ChannelCount::MONO);
     let times = [1.0, 0.5, 0.1];
-    let mut reverb = build::<f64>(&l, &bands(times[0], times[1], times[2]));
+    let mut reverb = fresh_fdn::<f64>(&l, &bands(times[0], times[1], times[2]));
     let y = run(&mut reverb, &impulse(144_000), 4_800).remove(0);
     let fs = RATE.get();
     let [gl, gm, gh] = times.map(|t| libm::pow(10.0, -3.0 * m as f64 / (t * fs)));
@@ -594,7 +595,7 @@ fn the_size_scales_the_line_lengths() {
             size: Mix::new(size).unwrap(),
             ..FdnControls::LOSSLESS
         };
-        let mut reverb = build::<f64>(&l, &c);
+        let mut reverb = fresh_fdn::<f64>(&l, &c);
         let out = run(&mut reverb, &impulse(600), 600);
         for (i, &m) in lengths.iter().enumerate() {
             let want = (m as f64 * (0.5 + size)).round() as usize;
@@ -609,7 +610,7 @@ fn the_size_scales_the_line_lengths() {
 #[test]
 fn a_size_change_moves_a_line_half_a_frame_a_chunk() {
     let l = layout(&[101, 149, 211, 251], Matrix::Identity, 4);
-    let mut reverb = build::<f64>(&l, &FdnControls::DEFAULT);
+    let mut reverb = fresh_fdn::<f64>(&l, &FdnControls::DEFAULT);
     reverb
         .retarget(&FdnControls {
             size: Mix::WET,
@@ -647,7 +648,7 @@ fn the_diffusion_keeps_the_loop_lossless() {
             diffusion: Mix::new(diffusion).unwrap(),
             ..FdnControls::LOSSLESS
         };
-        let mut reverb = build::<f64>(&layout(&[m; 8], Matrix::Householder, 8), &c);
+        let mut reverb = fresh_fdn::<f64>(&layout(&[m; 8], Matrix::Householder, 8), &c);
         let out = run(&mut reverb, &impulse(500 * m), 1_000);
         for k in 1..500 {
             let energy: f64 = out
@@ -674,7 +675,7 @@ fn the_diffusion_goes_from_the_identity_to_the_householder_matrix() {
         1,
     );
     for d in [0.0, 0.2, 0.5, 0.8, 1.0] {
-        let mut reverb = build::<f64>(
+        let mut reverb = fresh_fdn::<f64>(
             &l,
             &FdnControls {
                 diffusion: Mix::new(d).unwrap(),
@@ -698,7 +699,7 @@ fn the_diffusion_goes_from_the_identity_to_the_householder_matrix() {
             diffusion: Mix::new(d).unwrap(),
             ..FdnControls::LOSSLESS
         };
-        run(&mut build::<f64>(layout, &c), &x, 1_000)
+        run(&mut fresh_fdn::<f64>(layout, &c), &x, 1_000)
     };
     let diagonal = l.clone().with_matrix(Matrix::Identity);
     assert_eq!(render(&l, 0.0), render(&diagonal, 1.0));
@@ -710,7 +711,7 @@ fn the_diffusion_goes_from_the_identity_to_the_householder_matrix() {
             diffusion: Mix::new(d).unwrap(),
             ..FdnControls::LOSSLESS
         };
-        let y = run(&mut build::<f64>(&l, &c), &impulse(4_000), 1_000).remove(0);
+        let y = run(&mut fresh_fdn::<f64>(&l, &c), &impulse(4_000), 1_000).remove(0);
         (0..y.len())
             .filter(|&n| y[n].abs() > 1e-12 && n > 0 && lengths.iter().all(|m| n % m != 0))
             .count()
@@ -727,7 +728,7 @@ fn the_modulation_stays_inside_its_excursion() {
     let lengths = [101usize, 149, 211, 251];
     let l = layout(&lengths, Matrix::Identity, 4);
     let x: Vec<f64> = noise(2_000, 8);
-    let render = |c: &FdnControls| run(&mut build::<f64>(&l, c), &x, 700);
+    let render = |c: &FdnControls| run(&mut fresh_fdn::<f64>(&l, c), &x, 700);
     let still = FdnControls {
         low: Some(Seconds::new(2.0)),
         mid: Some(Seconds::new(1.0)),
@@ -746,7 +747,7 @@ fn the_modulation_stays_inside_its_excursion() {
         rate: Hz::new(5.0),
         ..FdnControls::LOSSLESS
     };
-    let mut reverb = build::<f64>(&l, &moving);
+    let mut reverb = fresh_fdn::<f64>(&l, &moving);
     let out = run(&mut reverb, &impulse(600), 600);
     let excursion = (8.0f64 * 48_000.0 / 44_100.0).ceil() as usize;
     let mut moved = 0;
@@ -789,8 +790,8 @@ fn a_modulated_lossless_loop_keeps_a_tone() {
     let burst = 4_800;
     let mut x: Vec<f64> = sine(burst, Hz::new(100.0), RATE);
     x.resize(24 * 48_000, 0.0);
-    let modulated = run(&mut build::<f64>(&l, &c), &x, 4_096);
-    let plain = run(&mut build::<f64>(&l, &FdnControls::LOSSLESS), &x, 4_096);
+    let modulated = run(&mut fresh_fdn::<f64>(&l, &c), &x, 4_096);
+    let plain = run(&mut fresh_fdn::<f64>(&l, &FdnControls::LOSSLESS), &x, 4_096);
     let window = 48_000;
     let energy = |out: &[Vec<f64>], k: usize| -> f64 {
         out.iter()
@@ -916,7 +917,7 @@ fn tail_at_answers_the_ceiling_for_what_is_refused_and_touches_nothing() {
     }
     let x: Vec<f32> = noise(4_000, 5).iter().map(|&v| v as f32).collect();
     let render = |ask: bool| {
-        let mut r = build::<f32>(&FdnLayout::tuned(RATE, 8), &bands(1.0, 0.5, 0.2));
+        let mut r = fresh_fdn::<f32>(&FdnLayout::tuned(RATE, 8), &bands(1.0, 0.5, 0.2));
         let mut out = vec![Vec::new(); 2];
         for (i, chunk) in x.chunks(100).enumerate() {
             if i == 5 {
@@ -1011,7 +1012,7 @@ fn a_value_sent_every_block_converges_as_one_sent_once() {
     };
     for block in [32, 96, 480] {
         let render = |every: bool| {
-            let mut r = build::<f32>(&FdnLayout::tuned(RATE, 8), &from);
+            let mut r = fresh_fdn::<f32>(&FdnLayout::tuned(RATE, 8), &from);
             r.retarget(&to).unwrap();
             let mut out = vec![Vec::new(); 2];
             let mut tails = Vec::new();
@@ -1030,7 +1031,7 @@ fn a_value_sent_every_block_converges_as_one_sent_once() {
     }
     // The tail reaches the taken figure within the 20 ms ramp (960 frames at 48 kHz, 30 chunks)
     // and the length slew, here the decay only: 2 blocks of 480.
-    let mut r = build::<f32>(&FdnLayout::tuned(RATE, 8), &bands(6.0, 4.0, 2.0));
+    let mut r = fresh_fdn::<f32>(&FdnLayout::tuned(RATE, 8), &bands(6.0, 4.0, 2.0));
     let taken = bands(1.0, 0.5, 0.3);
     let want = r.tail_at(&taken, TAIL_FLOOR);
     for _ in 0..3 {
@@ -1049,7 +1050,7 @@ fn the_feedback_hook_is_the_loop_it_wraps() {
     let x: Vec<f32> = noise(5_000, 21).iter().map(|&v| v as f32).collect();
     let l = FdnLayout::tuned(RATE, 8);
     let both = |hook: bool| {
-        let mut r = build::<f32>(&l, &bands(2.0, 1.0, 0.4));
+        let mut r = fresh_fdn::<f32>(&l, &bands(2.0, 1.0, 0.4));
         r.retarget(&bands(5.0, 3.0, 1.0)).unwrap();
         let mut out = Vec::new();
         for chunk in x.chunks(700) {
@@ -1072,7 +1073,7 @@ fn the_feedback_hook_is_the_loop_it_wraps() {
 
     let m = 64;
     let k = 0.5f64;
-    let mut reverb = build::<f64>(
+    let mut reverb = fresh_fdn::<f64>(
         &layout(&[m; 8], Matrix::Householder, 8),
         &FdnControls::LOSSLESS,
     );
@@ -1115,7 +1116,7 @@ fn the_feedback_hook_is_the_loop_it_wraps() {
 /// declared tail is not shorter by the delay.
 #[test]
 fn the_loop_delay_is_stated_in_the_network_and_the_tail() {
-    let mut reverb = build::<f32>(&FdnLayout::tuned(RATE, 8), &bands(3.0, 2.0, 1.0));
+    let mut reverb = fresh_fdn::<f32>(&FdnLayout::tuned(RATE, 8), &bands(3.0, 2.0, 1.0));
     let before = (
         reverb.tail(TAIL_FLOOR),
         reverb.finite_tail_ceiling(TAIL_FLOOR),
@@ -1172,7 +1173,7 @@ fn the_modulation_lengthens_the_tail_by_its_excursion() {
             depth: Mix::WET,
             ..flat
         };
-        let reverb = build::<f32>(&l, &flat);
+        let reverb = fresh_fdn::<f32>(&l, &flat);
         let (flat, deep) = (
             frames_of(reverb.tail_at(&flat, TAIL_FLOOR)),
             frames_of(reverb.tail_at(&deep, TAIL_FLOOR)),
@@ -1188,7 +1189,7 @@ fn the_modulation_lengthens_the_tail_by_its_excursion() {
 #[test]
 fn a_frozen_loop_keeps_its_energy_whatever_the_decays_were() {
     let l = tuned(RATE, Matrix::Householder).with_width(ChannelCount::clamped(8));
-    let mut reverb = build::<f64>(&l, &bands(0.5, 0.4, 0.3));
+    let mut reverb = fresh_fdn::<f64>(&l, &bands(0.5, 0.4, 0.3));
     let burst = noise(2_000, 5);
     run(&mut reverb, &burst, 500);
     reverb.set_frozen(true);
@@ -1222,7 +1223,7 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_it() {
     let burst = noise(1_000, 2);
     let more = noise(8_000, 3);
     let prepare = || {
-        let mut r = build::<f64>(&l, &bands(2.0, 1.5, 1.0));
+        let mut r = fresh_fdn::<f64>(&l, &bands(2.0, 1.5, 1.0));
         run(&mut r, &burst, 500);
         r.set_frozen(true);
         r.jump_to_target();
@@ -1238,7 +1239,7 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_it() {
     r.set_frozen(false);
     assert!(!r.is_frozen());
     r.jump_to_target();
-    let thawed = build::<f64>(&l, &bands(0.4, 0.3, 0.2));
+    let thawed = fresh_fdn::<f64>(&l, &bands(0.4, 0.3, 0.2));
     assert_eq!(r.tail(TAIL_FLOOR), thawed.tail(TAIL_FLOOR));
     // The decays taken while frozen are in force: the loop's energy falls 60 dB in the 0.4 s asked.
     let silent = run(&mut r, &vec![0.0; 2 * 48_000], 4_800);
@@ -1261,7 +1262,7 @@ fn a_frozen_reverb_mutes_its_input_and_a_thaw_restores_it() {
 #[test]
 fn a_frozen_reverb_has_an_unbounded_tail() {
     let l = tuned(RATE, Matrix::Householder);
-    let mut r = build::<f32>(&l, &bands(1.0, 0.8, 0.5));
+    let mut r = fresh_fdn::<f32>(&l, &bands(1.0, 0.8, 0.5));
     let finite = r.tail(TAIL_FLOOR);
     assert!(matches!(finite, Tail::Finite(_)));
     r.set_frozen(true);
@@ -1292,7 +1293,7 @@ fn the_size_scales_the_echo_density() {
             size: Mix::new(size).unwrap(),
             ..FdnControls::LOSSLESS
         };
-        let out = run(&mut build::<f64>(&l, &c), &impulse(window), 1_000);
+        let out = run(&mut fresh_fdn::<f64>(&l, &c), &impulse(window), 1_000);
         let count: usize = out
             .iter()
             .map(|ch| ch.iter().filter(|&&y| y != 0.0).count())
@@ -1319,7 +1320,7 @@ fn the_size_leaves_the_reverberation_time() {
             size: Mix::new(size).unwrap(),
             ..bands(1.5, 1.5, 1.5)
         };
-        let h = run(&mut build::<f64>(&l, &c), &impulse(3 * 48_000), 4_800).remove(0);
+        let h = run(&mut fresh_fdn::<f64>(&l, &c), &impulse(3 * 48_000), 4_800).remove(0);
         let curve = tutti_dsp_fixtures::schroeder_curve(&h);
         let t = tutti_dsp_fixtures::decay_time(
             &curve,
@@ -1361,7 +1362,7 @@ fn advance_is_running_silence_bit_for_bit() {
     let x: Vec<f32> = noise(6_000, 5).iter().map(|&v| v as f32).collect();
     for lead in [0, 17, 32, 45] {
         for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 1_000, 4_000, 20_001] {
-            let mut ran = build::<f32>(&l, &controls(1.5, 0.3));
+            let mut ran = fresh_fdn::<f32>(&l, &controls(1.5, 0.3));
             ran.retarget(&aim).unwrap();
             run(&mut ran, &silence(lead), 480);
             let (mut jumped, mut split, mut idle) = (ran.clone(), ran.clone(), ran.clone());
@@ -1390,12 +1391,12 @@ fn retarget_clamped_moves_what_retarget_refuses_into_range() {
     let l = FdnLayout::tuned(RATE, 8);
     let top = MaxDecay::DEFAULT.get().get();
     let say = |c: &FdnControls| {
-        let mut r = build::<f32>(&l, &FdnControls::DEFAULT);
+        let mut r = fresh_fdn::<f32>(&l, &FdnControls::DEFAULT);
         r.retarget_clamped(c);
         format!("{:?} {:?}", r.taken, r.decay)
     };
     let valid = |c: &FdnControls| {
-        let mut r = build::<f32>(&l, &FdnControls::DEFAULT);
+        let mut r = fresh_fdn::<f32>(&l, &FdnControls::DEFAULT);
         r.retarget(c).unwrap();
         format!("{:?} {:?}", r.taken, r.decay)
     };
@@ -1447,7 +1448,7 @@ fn retarget_clamped_moves_what_retarget_refuses_into_range() {
             },
         ),
     ] {
-        let mut checked = build::<f32>(&l, &FdnControls::DEFAULT);
+        let mut checked = fresh_fdn::<f32>(&l, &FdnControls::DEFAULT);
         assert!(checked.retarget(&asked).is_err(), "{asked:?} is refused");
         assert_eq!(say(&asked), valid(&taken), "{asked:?}");
     }
@@ -1473,7 +1474,7 @@ fn the_tail_follows_the_floor() {
     let deep = Db::new(-120.0);
     for matrix in [Matrix::Householder, Matrix::Identity] {
         let l = tuned(RATE, matrix);
-        let reverb = build::<f32>(&l, &controls(1.5, 0.4));
+        let reverb = fresh_fdn::<f32>(&l, &controls(1.5, 0.4));
         let (shallow, long) = (
             frames_of(reverb.tail(TAIL_FLOOR)),
             frames_of(reverb.tail(deep)),
@@ -1507,7 +1508,7 @@ fn fresh_tail<F: Float>(reverb: &FdnReverb<F>, floor: Db) -> Tail {
 #[test]
 fn a_tail_asked_again_works_the_figure_out_once() {
     let l = tuned(RATE, Matrix::Householder);
-    let mut reverb = build::<f32>(&l, &bands(2.0, 1.0, 0.5));
+    let mut reverb = fresh_fdn::<f32>(&l, &bands(2.0, 1.0, 0.5));
     let before = figures();
     let first = reverb.tail(TAIL_FLOOR);
     for _ in 0..1_000 {
@@ -1542,7 +1543,7 @@ fn a_tail_asked_again_works_the_figure_out_once() {
     assert_eq!(figures(), before);
     assert_eq!(
         arrived,
-        build::<f32>(&l, &bands(4.0, 3.0, 2.0)).tail(TAIL_FLOOR)
+        fresh_fdn::<f32>(&l, &bands(4.0, 3.0, 2.0)).tail(TAIL_FLOOR)
     );
 
     // A loop delay is part of the trip.
@@ -1567,11 +1568,11 @@ fn the_tail_covers_the_ring_out_with_the_reads_moving() {
                     rate: Hz::new(sweep),
                     ..controls(0.3, 0.1)
                 };
-                let mut reverb = build::<f32>(&l, &c);
+                let mut reverb = fresh_fdn::<f32>(&l, &c);
                 let Tail::Finite(tail) = reverb.tail(floor) else {
                     panic!("finite")
                 };
-                let rest = build::<f32>(&l, &controls(0.3, 0.1)).tail(floor);
+                let rest = fresh_fdn::<f32>(&l, &controls(0.3, 0.1)).tail(floor);
                 assert!(rest.samples() < Some(tail), "{matrix:?} {sweep}");
                 let longest = l.lengths.iter().map(|m| m.get()).max().unwrap();
                 for (name, input) in tail_stimuli(4 * longest) {
@@ -1604,13 +1605,16 @@ fn a_decay_the_modulation_out_runs_has_no_proven_tail() {
         rate: Hz::new(5.0),
         ..long
     };
-    assert_eq!(build::<f32>(&l, &moving).tail(TAIL_FLOOR), Tail::Unknown);
+    assert_eq!(
+        fresh_fdn::<f32>(&l, &moving).tail(TAIL_FLOOR),
+        Tail::Unknown
+    );
     assert!(matches!(
-        build::<f32>(&l, &long).tail(TAIL_FLOOR),
+        fresh_fdn::<f32>(&l, &long).tail(TAIL_FLOOR),
         Tail::Finite(_)
     ));
     assert_eq!(
-        build::<f32>(&l, &long).tail_at(&moving, TAIL_FLOOR),
+        fresh_fdn::<f32>(&l, &long).tail_at(&moving, TAIL_FLOOR),
         Tail::Unknown
     );
 }
@@ -1630,7 +1634,7 @@ fn the_tail_covers_the_worst_input_of_short_lines() {
         ] {
             let l = layout(&lengths, matrix.clone(), 2);
             let c = controls(0.12, 0.04);
-            let mut reverb = build::<f64>(&l, &c);
+            let mut reverb = fresh_fdn::<f64>(&l, &c);
             let Tail::Finite(tail) = reverb.tail(floor) else {
                 panic!("finite")
             };
@@ -1724,7 +1728,7 @@ fn an_fdn_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
             rate: Hz::new(3.0),
             ..bands(1.0, 1.0, 0.5)
         };
-        let build = || {
+        let fresh_fdn = || {
             let mut r = FdnReverb::<f32>::new(&l, rate).unwrap();
             r.retarget(&c).unwrap();
             r.jump_to_target();
@@ -1734,7 +1738,7 @@ fn an_fdn_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
         let again: Vec<f32> = noise(3_000, 6).iter().map(|&v| v as f32).collect();
         // A new control reaches the skipped one as it reaches the other.
         let c2 = bands(0.7, 0.7, 0.3);
-        let (mut ran, mut skipped) = (build(), build());
+        let (mut ran, mut skipped) = (fresh_fdn(), fresh_fdn());
         for r in [&mut ran, &mut skipped] {
             run(r, &burst, 480);
         }
@@ -1893,7 +1897,7 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
             ..controls(low, high)
         };
         let moving = || {
-            let mut r = build::<f64>(
+            let mut r = fresh_fdn::<f64>(
                 &layout(&[1_031, 1_327, 1_523, 1_871], Matrix::default(), 2),
                 &modulated(2.0, 1.0),
             );

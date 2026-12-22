@@ -328,16 +328,16 @@ fn a_cut_stream_renders_the_same_bits() {
         .iter()
         .map(|&v| 0.8 + 0.3 * v as f32)
         .collect();
-    let make = || {
+    let fresh_clarinet = || {
         let mut c = Clarinet::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
         c.retarget(&ClarinetControls::DEFAULT);
         c
     };
     let mut whole = pressure.clone();
-    make().process(&mut whole);
+    fresh_clarinet().process(&mut whole);
     assert!(whole.iter().any(|&y| y != 0.0));
     for cut in [1, 7, 64, 333, 4_999] {
-        let mut c = make();
+        let mut c = fresh_clarinet();
         let mut pieces = pressure.clone();
         for chunk in pieces.chunks_mut(cut) {
             c.process(chunk);

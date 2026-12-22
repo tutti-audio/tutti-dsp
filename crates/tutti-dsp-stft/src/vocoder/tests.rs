@@ -648,13 +648,13 @@ fn a_step_past_the_window_is_clamped_to_the_window() {
 fn a_flush_at_a_stretch_is_the_stream_fed_silence() {
     for factor in [0.6, 1.0, 1.7, 4.0] {
         let input = sine(2_500, Hz::new(1_900.0), SampleRate::new(RATE).unwrap());
-        let make = || {
+        let fresh_vocoder = || {
             let mut vocoder =
                 PhaseVocoder::<f64>::new(ChannelCount::MONO, geometry(256, 64, CosineWindow::HANN));
             vocoder.retarget(stretch(factor));
             vocoder
         };
-        let mut ended = make();
+        let mut ended = fresh_vocoder();
         let (mut head, mut taken) = (Vec::new(), 0);
         while taken < input.len() {
             let needed = ended
@@ -679,7 +679,7 @@ fn a_flush_at_a_stretch_is_the_stream_fed_silence() {
         );
         assert!(finish_len > 0);
 
-        let mut padded = make();
+        let mut padded = fresh_vocoder();
         let mut with_zeros = input.clone();
         with_zeros.extend(std::iter::repeat_n(0.0, 256));
         let mut whole = vec![0.0; head.len() + finish_len];
@@ -727,7 +727,7 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
     let (length, hop, discarded) = (512, 128, 1_024);
     let input = noise(40_000, 15);
     for factor in [1.0, 1.5, 0.7] {
-        let make = || {
+        let fresh_vocoder = || {
             let mut vocoder = PhaseVocoder::<f64>::new(
                 ChannelCount::MONO,
                 geometry(length, hop, CosineWindow::HANN),
@@ -738,7 +738,7 @@ fn discard_leaves_the_stream_as_process_would_a_window_on() {
         };
         let total = 6_000;
         let run = |discard: bool| {
-            let mut vocoder = make();
+            let mut vocoder = fresh_vocoder();
             let mut out = vec![0.0; total];
             let needed = vocoder.input_needed(Samples::new(discarded)).get();
             let first = if discard {

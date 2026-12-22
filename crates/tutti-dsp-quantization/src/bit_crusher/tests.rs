@@ -210,12 +210,12 @@ fn a_non_finite_input_does_not_latch() {
 #[test]
 fn reset_keeps_the_frames_the_captures_fall_on() {
     let x: Vec<f64> = (0..200).map(|n| 0.01 * f64::from(n % 90 + 1)).collect();
-    let make = || crusher(ChannelCount::STEREO, 8.0, 5.0);
+    let fresh_crusher = || crusher(ChannelCount::STEREO, 8.0, 5.0);
     let both = |x: &[f64]| vec![x.to_vec(), x.to_vec()];
     for (sound, skipped) in [(17, 0), (17, 1), (61, 4), (61, 5), (17, 43)] {
-        let mut ran = make();
+        let mut ran = fresh_crusher();
         run(&mut ran, &both(&vec![0.0; sound + skipped]), 64);
-        let mut reset = make();
+        let mut reset = fresh_crusher();
         run(&mut reset, &both(&x[..sound]), 64);
         reset.reset();
         reset.advance(Samples::new(skipped));

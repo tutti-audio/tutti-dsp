@@ -201,7 +201,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     let input: Vec<f32> = loud(3_000).iter().map(|&v| v as f32).collect();
     let stereo: Vec<f32> = input.iter().chain(input.iter().rev()).copied().collect();
     for true_peak in [false, true] {
-        let make = || {
+        let fresh_limiter = || {
             let mut l = if true_peak {
                 Limiter::<f32>::true_peak(ChannelCount::STEREO, RATE, lookahead(0.002)).unwrap()
             } else {
@@ -211,12 +211,12 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
             l
         };
         let whole = {
-            let mut l = make();
+            let mut l = fresh_limiter();
             run(&mut l, ChannelCount::STEREO, &stereo)
         };
         assert!(whole.iter().any(|&y| y != 0.0));
         for cut in CUTS {
-            let mut l = make();
+            let mut l = fresh_limiter();
             let got = render(ChannelCount::STEREO, &stereo, cut, |_, block| {
                 still(&mut l, block).unwrap();
             });

@@ -20,11 +20,16 @@ fn quarter() -> Phase {
 }
 
 /// A modulated delay in `f64`, whose figures are PASP's up to the position's quantum.
-fn build(width: ChannelCount, longest_s: f64, spread: Phase, sweep: &Sweep) -> ModulatedDelay<f64> {
-    build_reading(width, longest_s, spread, InterpolationMode::Linear, sweep)
+fn fresh_delay(
+    width: ChannelCount,
+    longest_s: f64,
+    spread: Phase,
+    sweep: &Sweep,
+) -> ModulatedDelay<f64> {
+    fresh_delay_reading(width, longest_s, spread, InterpolationMode::Linear, sweep)
 }
 
-fn build_reading(
+fn fresh_delay_reading(
     width: ChannelCount,
     longest_s: f64,
     spread: Phase,
@@ -99,7 +104,7 @@ fn the_delay_follows_the_sine_of_each_channel() {
     let s = sweep(0.002, 0.001, 7.0, 0.0);
     let frames = 6_000;
     for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
-        let mut delay = build_reading(ChannelCount::STEREO, 0.01, quarter(), mode, &s);
+        let mut delay = fresh_delay_reading(ChannelCount::STEREO, 0.01, quarter(), mode, &s);
         let capacity = delay.capacity().get() as f64;
         let y = run(&mut delay, &ramp(2, frames), 512);
         for c in 0..2 {
@@ -125,7 +130,7 @@ fn the_delay_follows_the_sine_of_each_channel() {
 #[test]
 fn the_channels_are_a_spread_apart() {
     let s = sweep(0.003, 0.002, 12.0, 0.0);
-    let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+    let mut delay = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &s);
     let y = run(&mut delay, &ramp(2, 8_000), 100);
     let d = |c: usize, n: usize| n as f64 - channel(&y, ChannelCount::STEREO, c)[n];
     // A quarter period of 12 Hz at 48 kHz is 1000 frames.
@@ -143,7 +148,7 @@ fn any_cut_of_the_blocks_renders_the_same_bits() {
     let to = sweep(0.006, 0.003, 9.0, 0.8);
     let mut renders = Vec::new();
     for cut in [1, 7, 64, 1_000, 3_000] {
-        let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &from);
+        let mut delay = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &from);
         delay.retarget(&to);
         renders.push(run(&mut delay, &input, cut));
     }
@@ -166,7 +171,7 @@ fn a_vibrato_of_zero_swing_or_rate_is_a_plain_delay() {
             Sweep::vibrato(Seconds::new(0.001), Cents::new(swing), Hz::new(hz)).unwrap(),
             Sweep::vibrato_clamped(Seconds::new(0.001), Cents::new(swing), Hz::new(hz)),
         ] {
-            let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+            let mut delay = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s);
             let y = run(&mut delay, &x, 256);
             assert!(
                 y[..48].iter().all(|&v| v == 0.0),
@@ -186,7 +191,7 @@ fn a_vibrato_of_zero_swing_or_rate_is_a_plain_delay() {
 fn a_vibrato_bends_the_pitch_by_one_minus_the_slope_of_the_delay() {
     let (swing, hz) = (200.0, 4.0);
     let s = Sweep::vibrato(Seconds::new(0.006), Cents::new(swing), Hz::new(hz)).unwrap();
-    let mut delay = build_reading(
+    let mut delay = fresh_delay_reading(
         ChannelCount::MONO,
         0.02,
         Phase::START,
@@ -241,7 +246,7 @@ fn a_flanger_notches_are_the_odd_multiples_of_half_the_delay_frequency() {
         centre: Seconds::new(tau as f64 / RATE.get()),
         ..still
     };
-    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &still);
+    let mut delay = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &still);
     let frames = 4 * tau;
     let wet = run(&mut delay, &impulse::<f64>(frames), 100);
     let mut sum = wet.clone();
@@ -267,7 +272,7 @@ fn a_flanger_notches_are_the_odd_multiples_of_half_the_delay_frequency() {
 fn a_flanger_with_feedback_is_a_feedback_comb() {
     let (tau, g) = (48usize, 0.5);
     let s = sweep(tau as f64 / RATE.get(), 0.0, 0.5, g);
-    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+    let mut delay = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s);
     let wet = run(&mut delay, &impulse::<f64>(60 * tau), 100);
     let w = |f: f64| core::f64::consts::TAU * f / RATE.get();
     for k in 0..6 {
@@ -282,7 +287,7 @@ fn a_flanger_with_feedback_is_a_feedback_comb() {
 #[test]
 fn the_loop_period_is_the_delay() {
     let s = sweep(100.0 / RATE.get(), 0.0, 1.0, 0.5);
-    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+    let mut delay = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s);
     let y = run(&mut delay, &impulse::<f64>(500), 64);
     for (n, &y) in y.iter().enumerate() {
         let want = match n {
@@ -302,7 +307,7 @@ fn the_loop_period_is_the_delay() {
 #[test]
 fn the_delay_never_reads_past_the_capacity() {
     let s = sweep(0.008, 0.005, 3.0, 0.0);
-    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+    let mut delay = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s);
     let capacity = delay.capacity().get() as f64;
     assert_eq!(capacity, 480.0);
     let y = run(&mut delay, &ramp(1, 30_000), 333);
@@ -333,7 +338,7 @@ fn the_delay_never_reads_past_the_capacity() {
 /// on its target.
 #[test]
 fn a_retargeted_centre_moves_at_the_slew_and_lands() {
-    let mut delay = build(
+    let mut delay = fresh_delay(
         ChannelCount::MONO,
         0.02,
         Phase::START,
@@ -360,7 +365,7 @@ fn a_retargeted_centre_moves_at_the_slew_and_lands() {
 /// gain of a constant is `1 / (1 - g)`.
 #[test]
 fn the_feedback_ramps_and_lands() {
-    let mut delay = build(
+    let mut delay = fresh_delay(
         ChannelCount::MONO,
         0.01,
         Phase::START,
@@ -376,7 +381,7 @@ fn the_feedback_ramps_and_lands() {
 
 #[test]
 fn a_block_of_another_width_is_refused() {
-    let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &Sweep::DEFAULT);
+    let mut delay = fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &Sweep::DEFAULT);
     let input = [0.0f64; 8];
     let mut output = [0.0f64; 8];
     let mut block = Block::new(
@@ -398,8 +403,8 @@ fn a_control_that_is_not_finite_is_not_taken() {
         feedback: Feedback::NEUTRAL,
     };
     let (mut a, mut b) = (
-        build(ChannelCount::MONO, 0.01, Phase::START, &s),
-        build(ChannelCount::MONO, 0.01, Phase::START, &s),
+        fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s),
+        fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s),
     );
     b.retarget(&bad);
     let x = ramp(1, 2_000);
@@ -413,7 +418,7 @@ fn a_non_finite_input_does_not_latch() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for feedback in [0.0, 0.6] {
             let s = sweep(0.003, 0.001, 4.0, feedback);
-            let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s);
+            let mut delay = fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &s);
             let mut poisoned = vec![0.25f64; 2 * 400];
             poisoned[100] = bad;
             let first = run(&mut delay, &poisoned, 400);
@@ -523,15 +528,16 @@ fn the_tail_covers_the_ring_out_with_the_depth_in_flight() {
         Tail::Finite(t) => t.get(),
         other => panic!("{other:?}"),
     };
-    let tail_after_ramp = |s: &Sweep| tail_of(&build(ChannelCount::MONO, 0.02, Phase::START, s));
+    let tail_after_ramp =
+        |s: &Sweep| tail_of(&fresh_delay(ChannelCount::MONO, 0.02, Phase::START, s));
     let (short, long) = (tail_after_ramp(&small), tail_after_ramp(&large));
     assert!(short < long);
     // Up: the target's figure at once.
-    let mut up = build(ChannelCount::STEREO, 0.02, quarter(), &small);
+    let mut up = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &small);
     up.retarget(&large);
     assert_eq!(tail_of(&up), long);
     // Down: the figure of where it was, until it has arrived.
-    let mut down = build(ChannelCount::STEREO, 0.02, quarter(), &large);
+    let mut down = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &large);
     down.retarget(&small);
     assert_eq!(tail_of(&down), long);
     // The input starts at once, with the depth and the feedback far from the target.
@@ -587,7 +593,7 @@ fn the_tail_covers_the_ring_out_with_the_depth_in_flight() {
 fn the_ceiling_is_the_tail_of_the_line_at_the_greatest_feedback() {
     let line = 0.02;
     let capacity = (line * RATE.get()) as usize;
-    let delay = build(
+    let delay = fresh_delay(
         ChannelCount::MONO,
         line,
         Phase::START,
@@ -600,7 +606,7 @@ fn the_ceiling_is_the_tail_of_the_line_at_the_greatest_feedback() {
     // The same line with the sweep at its limit and the same feedback has that tail.
     for max in [0.0, 0.5, Feedback::MAX_STABLE.get()] {
         let ceiling = delay.tail_ceiling(Feedback::new(max).unwrap(), TAIL_FLOOR);
-        let at_limit = build(
+        let at_limit = fresh_delay(
             ChannelCount::MONO,
             line,
             Phase::START,
@@ -612,7 +618,7 @@ fn the_ceiling_is_the_tail_of_the_line_at_the_greatest_feedback() {
             sweep(0.002, 0.001, 1.0, max),
             sweep(0.01, 0.009, 5.0, max / 2.0),
         ] {
-            let own = build(ChannelCount::MONO, line, Phase::START, &s).tail(TAIL_FLOOR);
+            let own = fresh_delay(ChannelCount::MONO, line, Phase::START, &s).tail(TAIL_FLOOR);
             assert_eq!(Tail::max(own, ceiling), ceiling, "{s:?}");
         }
     }
@@ -622,7 +628,7 @@ fn the_ceiling_is_the_tail_of_the_line_at_the_greatest_feedback() {
 /// delay with no feedback rings the longest delay it reaches and a few frames.
 #[test]
 fn the_tail_is_the_trips_of_the_longest_delay() {
-    let delay = build(
+    let delay = fresh_delay(
         ChannelCount::MONO,
         0.02,
         Phase::START,
@@ -645,7 +651,7 @@ fn the_tail_is_the_trips_of_the_longest_delay() {
 /// and a floor of 0 dB is the first echo alone.
 #[test]
 fn the_tail_is_the_trips_to_the_floor() {
-    let delay = build(
+    let delay = fresh_delay(
         ChannelCount::MONO,
         0.02,
         Phase::START,
@@ -674,7 +680,7 @@ fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
     );
     let tail_of = |d: &ModulatedDelay<f64>| d.tail(TAIL_FLOOR);
     for (from, to) in [(small, large), (large, small), (small, small)] {
-        let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &from);
+        let mut delay = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &from);
         let before = tail_of(&delay);
         let asked = delay.tail_at(&to, TAIL_FLOOR);
         assert_eq!(tail_of(&delay), before, "asking changes nothing");
@@ -683,7 +689,7 @@ fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
     }
     // The figure is the oracle's: no feedback is the first echo of the longest reach and 3 frames, at
     // the clamped centre and depth: (0.004 + 0.001) s at 48 kHz is 240 frames.
-    let delay = build(
+    let delay = fresh_delay(
         ChannelCount::MONO,
         0.02,
         Phase::START,
@@ -694,7 +700,7 @@ fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
         Tail::Finite(Samples::new(240 + 3))
     );
     // A centre that is not finite is not taken.
-    let fixed = build(
+    let fixed = fresh_delay(
         ChannelCount::MONO,
         0.02,
         Phase::START,
@@ -764,14 +770,14 @@ fn advance_is_the_silent_frames_it_stands_for() {
 fn advance_silences_the_lines_and_moves_the_sweep() {
     let s = sweep(0.002, 0.001, 7.0, 0.5);
     let heard = noise(2 * 300, 3);
-    let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+    let mut delay = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &s);
     run(&mut delay, &heard, 100);
     delay.advance(Samples::new(1));
     let silence = run(&mut delay, &vec![0.0; 2 * 500], 500);
     assert!(silence.iter().all(|&v| v == 0.0));
 
     let probe = noise(2 * 1_000, 4);
-    let mut a = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+    let mut a = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &s);
     let mut b = a.clone();
     a.advance(Samples::new(1_000));
     b.advance(Samples::new(2_000));
@@ -877,7 +883,7 @@ fn the_tail_of_a_signed_read_that_keeps_its_reach_covers_the_input_signed_to_rin
 #[test]
 fn a_moving_cubic_read_at_high_feedback_has_an_unknown_tail_and_at_rest_or_linear_it_has_not() {
     let cubic = |s: &Sweep| {
-        build_reading(
+        fresh_delay_reading(
             ChannelCount::MONO,
             0.02,
             Phase::START,
@@ -886,7 +892,7 @@ fn a_moving_cubic_read_at_high_feedback_has_an_unknown_tail_and_at_rest_or_linea
         )
     };
     let linear = |s: &Sweep| {
-        build_reading(
+        fresh_delay_reading(
             ChannelCount::MONO,
             0.02,
             Phase::START,
@@ -1156,7 +1162,7 @@ fn a_centre_offset_follows_its_law_at_each_frame() {
     for (law, offsets, want) in laws {
         let mut drive = Drive::zeros(frames);
         drive.centre = (law, offsets);
-        let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s);
+        let mut delay = fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &s);
         let y = drive.run(&mut delay, &ramp(2, frames), 300);
         for c in 0..2 {
             for (n, &y) in channel(&y, ChannelCount::STEREO, c)
@@ -1180,7 +1186,7 @@ fn a_depth_offset_is_added_to_the_depth_of_each_frame() {
     let k = |n: usize| (n % 13) as f64 - 6.0;
     let mut drive = Drive::zeros(frames);
     drive.depth.1 = (0..frames).map(|n| secs(k(n))).collect();
-    let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s);
+    let mut delay = fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &s);
     let y = drive.run(&mut delay, &ramp(2, frames), 512);
     for c in 0..2 {
         for (n, &y) in channel(&y, ChannelCount::STEREO, c)
@@ -1213,7 +1219,7 @@ fn the_phase_is_the_sum_of_the_rates_of_the_frames_before() {
     };
     let mut drive = Drive::zeros(frames);
     drive.rate = (Offset::Octaves, (0..frames).map(octaves).collect());
-    let mut delay = build(ChannelCount::STEREO, 0.01, quarter(), &s);
+    let mut delay = fresh_delay(ChannelCount::STEREO, 0.01, quarter(), &s);
     // Calls of 1 000 frames: the last two have only zeros and take the loop with no signal.
     let y = drive.run(&mut delay, &ramp(2, frames), 1_000);
     let mut phases = vec![0.0f64; frames];
@@ -1247,7 +1253,7 @@ fn a_feedback_offset_is_the_feedback_of_the_frame_that_writes_the_echo() {
     // Frames that write no echo.
     drive.feedback.1[150] = 0.4;
     drive.feedback.1[301] = -0.5;
-    let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+    let mut delay = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s);
     let y = drive.run(&mut delay, &impulse::<f64>(500), 64);
     let want = [1.0, 0.75, 0.75 * 0.125, 0.75 * 0.125 * 0.625];
     for (k, want) in want.into_iter().enumerate() {
@@ -1263,7 +1269,7 @@ fn a_sum_past_either_end_is_clamped() {
     let s = sweep(secs(100.0), secs(20.0), 70.0, 0.5);
     let frames = 3_000;
     let delays = |drive: &Drive<f64>| -> Vec<f64> {
-        let mut delay = build(
+        let mut delay = fresh_delay(
             ChannelCount::MONO,
             0.01,
             Phase::START,
@@ -1308,7 +1314,7 @@ fn a_sum_past_either_end_is_clamped() {
     for (offset, gain) in [(10.0, Feedback::MAX_STABLE.get()), (-10.0, 0.0)] {
         let mut drive = Drive::zeros(500);
         drive.feedback.1 = vec![offset; 500];
-        let mut delay = build(
+        let mut delay = fresh_delay(
             ChannelCount::MONO,
             0.01,
             Phase::START,
@@ -1330,7 +1336,7 @@ fn a_rate_sum_past_either_end_is_clamped() {
     let render_with = |offset: f64| {
         let mut drive = Drive::zeros(frames);
         drive.rate.1 = vec![offset; frames];
-        let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+        let mut delay = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s);
         drive.run(&mut delay, &ramp(1, frames), 256)
     };
     for (far, end) in [(1e12, 24_000.0 - base), (-1e12, -24_000.0 - base)] {
@@ -1379,7 +1385,7 @@ fn any_cut_of_a_driven_stream_renders_the_same_bits() {
     let input = tutti_dsp_fixtures::planar(2, frames);
     let drive = moving::<f64>(frames);
     let render_cut = |cut: usize| {
-        let mut delay = build_reading(
+        let mut delay = fresh_delay_reading(
             ChannelCount::STEREO,
             0.02,
             quarter(),
@@ -1402,7 +1408,7 @@ fn a_frame_that_is_not_finite_is_an_offset_of_zero() {
     let input = tutti_dsp_fixtures::planar(2, frames);
     let s = sweep(0.004, 0.002, 7.0, 0.5);
     let render_drive = |drive: &Drive<f64>| {
-        let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+        let mut delay = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &s);
         drive.run(&mut delay, &input, 300)
     };
     let (mut bad, mut zeroed) = (moving::<f64>(frames), moving::<f64>(frames));
@@ -1486,7 +1492,7 @@ fn a_signal_shorter_than_the_block_is_refused() {
                 signal.1.truncate(31);
             }
         }
-        let mut delay = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+        let mut delay = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s);
         let mut output = [9.0f64; 32];
         let mut block = Block::new(
             tutti_buffers::Planes::new(&input, ChannelCount::MONO).unwrap(),
@@ -1520,7 +1526,7 @@ fn a_signal_shorter_than_the_block_is_refused() {
             "control {short}"
         );
         assert_eq!(output, [9.0; 32]);
-        let mut fresh = build(ChannelCount::MONO, 0.01, Phase::START, &s);
+        let mut fresh = fresh_delay(ChannelCount::MONO, 0.01, Phase::START, &s);
         assert_same_bits(
             &run(&mut delay, &ramp(1, 500), 100),
             &run(&mut fresh, &ramp(1, 500), 100),
@@ -1538,7 +1544,7 @@ fn advance_after_driven_frames_is_the_silent_frames_it_stands_for() {
     let heard = noise(2 * 1_000, 1);
     let next = noise(2 * 2_000, 2);
     for n in [1usize, 97, 48_000] {
-        let mut skipped = build(ChannelCount::STEREO, 0.02, quarter(), &s);
+        let mut skipped = fresh_delay(ChannelCount::STEREO, 0.02, quarter(), &s);
         drive.run(&mut skipped, &heard, 1_000);
         let mut silent = skipped.clone();
         skipped.advance(Samples::new(n));

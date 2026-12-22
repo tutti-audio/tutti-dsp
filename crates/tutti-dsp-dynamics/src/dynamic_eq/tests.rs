@@ -150,7 +150,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         .map(|&x| 0.6 * x as f32)
         .collect();
     for (mode, threshold) in [(DynamicMode::Downward, -50.0), (DynamicMode::Upward, -18.0)] {
-        let make = || {
+        let fresh_dynamic_eq = || {
             let mut e =
                 DynamicEq::<f32>::new(ChannelCount::STEREO, RATE, Samples::new(16)).unwrap();
             e.retarget(&controls(mode, threshold, 5.0)).unwrap();
@@ -158,14 +158,14 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
             e
         };
         let whole = {
-            let mut e = make();
+            let mut e = fresh_dynamic_eq();
             render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
                 still_run(&mut e, b)
             })
         };
         assert!(whole != input);
         for cut in CUTS {
-            let mut e = make();
+            let mut e = fresh_dynamic_eq();
             let got = render(ChannelCount::STEREO, &input, cut, |_, b| {
                 still_run(&mut e, b)
             });

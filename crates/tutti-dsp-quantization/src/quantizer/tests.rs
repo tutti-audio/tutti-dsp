@@ -368,13 +368,17 @@ fn the_feedback_gain_bounds_the_shaped_error() {
 fn the_shaped_output_does_not_depend_on_the_write_sizes() {
     let shaping = NoiseShaping::psychoacoustic(SampleRate::new(48_000.0).unwrap());
     let x = tone(5000, 48_000.0);
-    let make = || {
+    let fresh_quantizer = || {
         Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), SEED)
             .with_noise_shaping(&shaping)
     };
-    let whole = run(&mut make(), &x, x.len());
+    let whole = run(&mut fresh_quantizer(), &x, x.len());
     for piece in [1, 7, 700, 1024, 1025] {
-        assert_eq!(whole, run(&mut make(), &x, piece), "piece {piece}");
+        assert_eq!(
+            whole,
+            run(&mut fresh_quantizer(), &x, piece),
+            "piece {piece}"
+        );
     }
 }
 
@@ -384,13 +388,13 @@ fn the_shaped_output_does_not_depend_on_the_write_sizes() {
 fn a_seed_picks_the_noise_and_restart_repeats_it() {
     let shaping = NoiseShaping::from_taps(&[-1.0, 0.5]).unwrap();
     let x = tone(2000, 48_000.0);
-    let make = |seed| {
+    let fresh_quantizer = |seed| {
         Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), seed)
             .with_noise_shaping(&shaping)
     };
-    let mut quantizer = make(1);
+    let mut quantizer = fresh_quantizer(1);
     let first = run(&mut quantizer, &x, 2000);
-    assert_ne!(first, run(&mut make(2), &x, 2000));
+    assert_ne!(first, run(&mut fresh_quantizer(2), &x, 2000));
     quantizer.restart();
     quantizer.reset();
     assert_eq!(first, run(&mut quantizer, &x, 2000));
@@ -401,15 +405,16 @@ fn a_seed_picks_the_noise_and_restart_repeats_it() {
 #[test]
 fn reset_keeps_the_position_of_the_noise() {
     let x = tone(2000, 48_000.0);
-    let make = || Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), 1);
-    let mut silent = make();
+    let fresh_quantizer =
+        || Quantizer::<f64>::new(ChannelCount::MONO, Some(DitherShape::Triangular), 1);
+    let mut silent = fresh_quantizer();
     run(&mut silent, &vec![0.0; 61], 61);
-    let mut reset = make();
+    let mut reset = fresh_quantizer();
     run(&mut reset, &x[..61], 61);
     reset.reset();
     let after = run(&mut reset, &x, 2000);
     assert_eq!(after, run(&mut silent, &x, 2000));
-    assert_ne!(after, run(&mut make(), &x, 2000));
+    assert_ne!(after, run(&mut fresh_quantizer(), &x, 2000));
 }
 
 /// An overload (a value past full scale) puts the error at its bound, two steps, and no more: the
@@ -579,11 +584,18 @@ fn a_view_of_the_wrong_shape_is_refused_and_nothing_is_written() {
 #[test]
 fn the_error_the_loop_records_is_clamped_to_two_steps() {
     let shaping = NoiseShaping::from_taps(&[-1.0]).unwrap();
-    let make = || Quantizer::<f64>::new(ChannelCount::MONO, None, 0).with_noise_shaping(&shaping);
-    assert_eq!(run(&mut make(), &[2.0, 0.0], 2), [i16::MAX, 2]);
-    assert_eq!(run(&mut make(), &[-2.0, 0.0], 2), [i16::MIN, -2]);
-    assert_eq!(run_as::<u8>(&mut make(), &[2.0, 0.0], 2), [u8::MAX, 130]);
-    assert_eq!(run_as::<u8>(&mut make(), &[-2.0, 0.0], 2), [0, 126]);
+    let fresh_quantizer =
+        || Quantizer::<f64>::new(ChannelCount::MONO, None, 0).with_noise_shaping(&shaping);
+    assert_eq!(run(&mut fresh_quantizer(), &[2.0, 0.0], 2), [i16::MAX, 2]);
+    assert_eq!(run(&mut fresh_quantizer(), &[-2.0, 0.0], 2), [i16::MIN, -2]);
+    assert_eq!(
+        run_as::<u8>(&mut fresh_quantizer(), &[2.0, 0.0], 2),
+        [u8::MAX, 130]
+    );
+    assert_eq!(
+        run_as::<u8>(&mut fresh_quantizer(), &[-2.0, 0.0], 2),
+        [0, 126]
+    );
 }
 
 /// An `f32` quantizer into `i16` with TPDF dither has the error moments `0` and `Δ²/4` of the

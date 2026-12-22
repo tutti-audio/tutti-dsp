@@ -5,7 +5,7 @@ use super::*;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
-fn build(width: usize, seed: u64) -> Decorrelator<f64> {
+fn fresh_decorrelator(width: usize, seed: u64) -> Decorrelator<f64> {
     Decorrelator::new(
         ChannelCount::clamped(width),
         RATE,
@@ -46,7 +46,7 @@ fn run(d: &mut Decorrelator<f64>, x: &[f64], width: usize, block: usize) -> Vec<
 
 /// The impulse response of every channel: the same input impulse on every channel.
 fn responses(width: usize, seed: u64) -> Vec<Vec<f64>> {
-    let mut d = build(width, seed);
+    let mut d = fresh_decorrelator(width, seed);
     let frames = 2_600;
     let x: Vec<f64> = (0..width).flat_map(|_| impulse::<f64>(frames)).collect();
     run(&mut d, &x, width, 500)
@@ -121,7 +121,7 @@ fn the_channels_are_decorrelated() {
     let frames = 200_000;
     let mono = noise(frames, 77);
     let x: Vec<f64> = (0..3).flat_map(|_| mono.clone()).collect();
-    let mut d = build(3, 33);
+    let mut d = fresh_decorrelator(3, 33);
     let y = run(&mut d, &x, 3, 4_096);
     // Channel `c` of this decorrelator is the same sequence as channel `c` of the 8-wide one.
     for (a, b) in [(0usize, 1usize), (0, 2), (1, 2)] {
@@ -141,11 +141,15 @@ fn the_channels_are_decorrelated() {
 #[test]
 fn any_cut_gives_the_same_bits_and_a_wrong_width_is_refused() {
     let x: Vec<f64> = (0..2).flat_map(|c| noise(5_000, 40 + c)).collect();
-    let whole = run(&mut build(2, 5), &x, 2, 5_000);
+    let whole = run(&mut fresh_decorrelator(2, 5), &x, 2, 5_000);
     for block in [1, 64, 999] {
-        assert_eq!(run(&mut build(2, 5), &x, 2, block), whole, "block {block}");
+        assert_eq!(
+            run(&mut fresh_decorrelator(2, 5), &x, 2, block),
+            whole,
+            "block {block}"
+        );
     }
-    let mut d = build(2, 5);
+    let mut d = fresh_decorrelator(2, 5);
     let mut out = [0.0; 3];
     let err = d
         .process(&mut Block::new(Planes::mono(&[0.0; 3]), PlanesMut::mono(&mut out)).unwrap())
@@ -156,7 +160,7 @@ fn any_cut_gives_the_same_bits_and_a_wrong_width_is_refused() {
 /// The tail is the latest tap and a NaN leaves after it.
 #[test]
 fn the_tail_is_the_latest_tap_and_a_non_finite_input_leaves() {
-    let mut d = build(2, 5);
+    let mut d = fresh_decorrelator(2, 5);
     let Tail::Finite(tail) = d.tail() else {
         panic!("finite")
     };
@@ -191,15 +195,16 @@ fn a_density_past_the_rate_is_refused_and_one_at_the_rate_fills_every_frame() {
     let rate = SampleRate::new(8_000.0).unwrap();
     let length = VelvetLength::new(tutti_units::Seconds::new(0.05)).unwrap();
     let density = |hz: f64| VelvetDensity::new(tutti_units::Hz::new(hz)).unwrap();
-    let make = |hz: f64| Decorrelator::<f64>::new(ChannelCount::MONO, rate, density(hz), length, 3);
+    let with_density =
+        |hz: f64| Decorrelator::<f64>::new(ChannelCount::MONO, rate, density(hz), length, 3);
     assert_eq!(
-        make(10_000.0).unwrap_err(),
+        with_density(10_000.0).unwrap_err(),
         VelvetNoiseError::DensityPastRate {
             density: density(10_000.0),
             rate
         }
     );
-    let mut full = make(8_000.0).unwrap();
+    let mut full = with_density(8_000.0).unwrap();
     let x = impulse::<f64>(1_000);
     let h = &run(&mut full, &x, 1, 1_000)[0];
     // 0.05 s at 8 kHz: 400 frames, an impulse on each.

@@ -23,7 +23,7 @@ fn layout(width: ChannelCount, mode: InterpolationMode) -> ModulatedDelayLayout 
 }
 
 /// A linear mono or stereo vibrato in `f64` around `centre` frames.
-fn build(width: ChannelCount, centre: f64, swing: f64, rate: f64) -> Vibrato<f64> {
+fn fresh_vibrato(width: ChannelCount, centre: f64, swing: f64, rate: f64) -> Vibrato<f64> {
     Vibrato::new(
         &layout(width, InterpolationMode::Linear),
         Seconds::new(centre / RATE.get()),
@@ -170,7 +170,7 @@ fn a_swing_offset_bends_the_pitch_by_the_stated_cents() {
         let mut drive = Drive::zeros(frames);
         drive.swing.1.fill(100.0);
         drive.rate = (Offset::Octaves, vec![octaves; frames]);
-        let mut vibrato = build(ChannelCount::MONO, 400.0, 100.0, 4.0);
+        let mut vibrato = fresh_vibrato(ChannelCount::MONO, 400.0, 100.0, 4.0);
         let y = drive.run(&mut vibrato, &ramp(1, frames), 512);
         let (least, most) = y[1_000..]
             .windows(2)
@@ -211,7 +211,7 @@ fn each_frame_is_the_vibrato_of_its_own_controls() {
     drive.centre.1 = (0..frames).map(|n| centre(n) / RATE.get()).collect();
     drive.swing.1 = (0..frames).map(swing).collect();
     drive.rate = (Offset::Octaves, (0..frames).map(octaves).collect());
-    let mut vibrato = build(ChannelCount::STEREO, 400.0, 50.0, 20.0);
+    let mut vibrato = fresh_vibrato(ChannelCount::STEREO, 400.0, 50.0, 20.0);
     let y = drive.run(&mut vibrato, &ramp(2, frames), 1_000);
     let mut phase = vec![0.0f64; frames];
     for n in 1..frames {
@@ -237,7 +237,7 @@ fn a_driven_depth_ramp_stays_within_what_it_has_to_go() {
     let frames = 4_000;
     let mut drive = Drive::zeros(frames);
     drive.swing.1.fill(50.0);
-    let mut vibrato = build(ChannelCount::MONO, 500.0, 50.0, 2.5);
+    let mut vibrato = fresh_vibrato(ChannelCount::MONO, 500.0, 50.0, 2.5);
     vibrato.retarget(
         Seconds::new(500.0 / RATE.get()),
         Cents::new(150.0),
@@ -268,7 +268,7 @@ fn a_sum_past_either_end_is_clamped() {
     let frames = 3_000;
     let sine = |n: usize| (TAU * 70.0 * n as f64 / RATE.get()).sin();
     let check = |drive: &Drive<f64>, want: &dyn Fn(usize) -> f64, what: &str| {
-        let mut vibrato = build(ChannelCount::MONO, 300.0, 100.0, 70.0);
+        let mut vibrato = fresh_vibrato(ChannelCount::MONO, 300.0, 100.0, 70.0);
         let d = delays(&drive.run(&mut vibrato, &ramp(1, frames), 256));
         for (n, d) in d.into_iter().enumerate().skip(1_000) {
             assert!((d - want(n)).abs() < 1e-8, "{what} {n}: {d} {}", want(n));
@@ -312,7 +312,7 @@ fn a_rate_under_zero_stops_the_lfo_where_it_stands() {
     let mut drive = Drive::zeros(frames);
     // 37 Hz under zero.
     drive.rate.1[..stopped].fill(-107.0);
-    let mut vibrato = build(ChannelCount::MONO, 300.0, 100.0, 70.0);
+    let mut vibrato = fresh_vibrato(ChannelCount::MONO, 300.0, 100.0, 70.0);
     let d = delays(&drive.run(&mut vibrato, &ramp(1, frames), 256));
     for (n, &d) in d.iter().enumerate().skip(stopped) {
         let phase = 70.0 * (n - stopped) as f64 / RATE.get();
@@ -328,7 +328,7 @@ fn a_depth_past_the_line_is_the_line_less_what_the_ramp_has_to_go() {
     let frames = 1_400;
     let mut drive = Drive::zeros(frames);
     drive.swing.1.fill(1e9);
-    let mut vibrato = build(ChannelCount::MONO, 500.0, 50.0, 2.5);
+    let mut vibrato = fresh_vibrato(ChannelCount::MONO, 500.0, 50.0, 2.5);
     vibrato.retarget(
         Seconds::new(500.0 / RATE.get()),
         Cents::new(150.0),
@@ -362,7 +362,7 @@ fn a_frame_that_is_not_finite_is_an_offset_of_zero() {
         }
     }
     let render_drive = |drive: &Drive<f64>| {
-        let mut vibrato = build(ChannelCount::STEREO, 400.0, 60.0, 6.0);
+        let mut vibrato = fresh_vibrato(ChannelCount::STEREO, 400.0, 60.0, 6.0);
         drive.run(&mut vibrato, &input, 300)
     };
     assert_same_bits(&render_drive(&bad), &render_drive(&zeroed), "not finite");
@@ -430,7 +430,7 @@ fn a_signal_shorter_than_the_block_is_refused() {
                 signal.1.truncate(31);
             }
         }
-        let mut vibrato = build(ChannelCount::MONO, 300.0, 50.0, 7.0);
+        let mut vibrato = fresh_vibrato(ChannelCount::MONO, 300.0, 50.0, 7.0);
         let mut output = [9.0f64; 32];
         let mut block = Block::new(
             tutti_buffers::Planes::new(&input, ChannelCount::MONO).unwrap(),
@@ -460,7 +460,7 @@ fn a_signal_shorter_than_the_block_is_refused() {
             "control {short}"
         );
         assert_eq!(output, [9.0; 32]);
-        let mut fresh = build(ChannelCount::MONO, 300.0, 50.0, 7.0);
+        let mut fresh = fresh_vibrato(ChannelCount::MONO, 300.0, 50.0, 7.0);
         let heard = noise(500, 1);
         assert_same_bits(
             &run(&mut vibrato, &heard, 100),
@@ -513,7 +513,7 @@ fn advance_after_driven_frames_is_the_silent_frames_it_stands_for() {
     let heard = noise(2 * 1_000, 1);
     let next = noise(2 * 2_000, 2);
     for n in [1usize, 97, 48_000] {
-        let mut skipped = build(ChannelCount::STEREO, 300.0, 50.0, 7.0);
+        let mut skipped = fresh_vibrato(ChannelCount::STEREO, 300.0, 50.0, 7.0);
         drive.run(&mut skipped, &heard, 1_000);
         assert!(!skipped.is_at_rest());
         let mut silent = skipped.clone();
@@ -533,7 +533,7 @@ fn advance_after_driven_frames_is_the_silent_frames_it_stands_for() {
 /// one that was not advanced.
 #[test]
 fn advance_over_no_frames_changes_nothing() {
-    let mut vibrato = build(ChannelCount::STEREO, 300.0, 50.0, 7.0);
+    let mut vibrato = fresh_vibrato(ChannelCount::STEREO, 300.0, 50.0, 7.0);
     run(&mut vibrato, &noise(2 * 1_000, 1), 1_000);
     let mut advanced = vibrato.clone();
     advanced.advance(Samples::ZERO);

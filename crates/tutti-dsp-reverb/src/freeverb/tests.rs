@@ -724,11 +724,11 @@ fn a_freeverb_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
 
 fn skipped_rest_is_the_bits_of_the_run(rate: SampleRate) {
     flush_denormals::with_no_denormals(|| {
-        let build = || at_target::<f32>(rate, &controls(0.3, 0.5));
+        let fresh_freeverb = || at_target::<f32>(rate, &controls(0.3, 0.5));
         let burst: Vec<f32> = noise(700, 5).iter().map(|&v| v as f32).collect();
         let again: Vec<f32> = noise(3_000, 6).iter().map(|&v| v as f32).collect();
         for (aim, freeze) in [(controls(0.1, 0.9), false), (controls(0.8, 0.1), true)] {
-            let (mut ran, mut skipped) = (build(), build());
+            let (mut ran, mut skipped) = (fresh_freeverb(), fresh_freeverb());
             for r in [&mut ran, &mut skipped] {
                 run(r, &burst, 480);
             }

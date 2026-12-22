@@ -108,7 +108,7 @@ fn the_edges_of_the_ratio_and_the_knee() {
 /// Controls that cannot make a curve are refused by name.
 #[test]
 fn a_curve_refuses_a_wide_knee_and_what_is_not_a_number() {
-    let make = |t: f64, r: f64, w: f64| {
+    let compressor_curve = |t: f64, r: f64, w: f64| {
         CompressorCurve::new(
             Db::new(t),
             Some(CompressionRatio::new(r).unwrap()),
@@ -116,28 +116,28 @@ fn a_curve_refuses_a_wide_knee_and_what_is_not_a_number() {
         )
     };
     assert!(matches!(
-        make(-20.0, 2.0, -1.0),
+        compressor_curve(-20.0, 2.0, -1.0),
         Err(ControlsError::OutOfRange {
             control: "knee",
             ..
         })
     ));
     assert!(matches!(
-        make(-20.0, 2.0, 401.0),
+        compressor_curve(-20.0, 2.0, 401.0),
         Err(ControlsError::OutOfRange {
             control: "knee",
             ..
         })
     ));
     assert!(matches!(
-        make(f64::NAN, 2.0, 0.0),
+        compressor_curve(f64::NAN, 2.0, 0.0),
         Err(ControlsError::NotFinite {
             control: "threshold",
             ..
         })
     ));
     assert!(matches!(
-        make(-20.0, 2.0, f64::INFINITY),
+        compressor_curve(-20.0, 2.0, f64::INFINITY),
         Err(ControlsError::NotFinite {
             control: "knee",
             ..
@@ -410,7 +410,7 @@ fn a_unit_ratio_lifts_nothing_and_a_level_that_is_not_finite_is_left_alone() {
 /// `CompressionRatio` is finite from 1, which `tutti-units`' range contract for it covers.
 #[test]
 fn the_upward_curves_refuse_what_cannot_make_a_curve() {
-    let comp = |t: f64, r: f64, w: f64| {
+    let compressor = |t: f64, r: f64, w: f64| {
         UpwardCompressorCurve::new(
             Db::new(t),
             Some(CompressionRatio::new(r).unwrap()),
@@ -419,7 +419,7 @@ fn the_upward_curves_refuse_what_cannot_make_a_curve() {
         )
         .map(|_| ())
     };
-    let exp = |t: f64, r: f64, w: f64| {
+    let expander = |t: f64, r: f64, w: f64| {
         UpwardExpanderCurve::new(
             Db::new(t),
             CompressionRatio::new(r).unwrap(),
@@ -429,16 +429,16 @@ fn the_upward_curves_refuse_what_cannot_make_a_curve() {
         .map(|_| ())
     };
     assert!(UpwardCompressorCurve::new(Db::new(-20.0), None, Db::new(0.0), WIDEST).is_ok());
-    for make in [comp, exp] {
+    for curve_from in [compressor, expander] {
         assert!(matches!(
-            make(-20.0, 2.0, 401.0),
+            curve_from(-20.0, 2.0, 401.0),
             Err(ControlsError::OutOfRange {
                 control: "knee",
                 ..
             })
         ));
         assert!(matches!(
-            make(f64::NAN, 2.0, 0.0),
+            curve_from(f64::NAN, 2.0, 0.0),
             Err(ControlsError::NotFinite {
                 control: "threshold",
                 ..

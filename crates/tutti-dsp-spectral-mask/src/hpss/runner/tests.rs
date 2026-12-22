@@ -505,10 +505,10 @@ fn a_reset_after_a_discard_is_a_fresh_processor() {
 fn a_finish_is_the_stream_fed_silence() {
     let input = noise(3_100, 41);
     for time in [3, 9, 17] {
-        let make = || runner(config(time, MaskRule::default()), Part::Harmonic);
-        let mut ended = make();
+        let fresh_runner = || runner(config(time, MaskRule::default()), Part::Harmonic);
+        let mut ended = fresh_runner();
         let (ended_out, finish_len, _) = run_to_the_end(&mut ended, &input);
-        let mut padded = make();
+        let mut padded = fresh_runner();
         let mut with_zeros = input.clone();
         with_zeros.extend(std::iter::repeat_n(0.0, finish_len + 2 * WINDOW));
         let whole = run(&mut padded, &with_zeros, 700);

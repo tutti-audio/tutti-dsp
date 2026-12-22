@@ -461,7 +461,7 @@ fn advance_is_the_frames_it_stands_for() {
     let next = noise(2_000, 2);
     for wave in [LfoWave::Sine, LfoWave::Triangle] {
         for n in [0usize, 1, 97, 1_000, 4_800, 48_000, 1_000_003] {
-            let make = || {
+            let fresh_tremolo = || {
                 let mut t = Tremolo::new(
                     ChannelCount::MONO,
                     RATE,
@@ -481,12 +481,12 @@ fn advance_is_the_frames_it_stands_for() {
                     |_, b| t.still(b).unwrap(),
                 )
             };
-            let mut skipped = make();
+            let mut skipped = fresh_tremolo();
             play(&mut skipped, &heard);
             skipped.advance(Samples::new(n));
             let got = play(&mut skipped, &next);
 
-            let mut run = make();
+            let mut run = fresh_tremolo();
             play(&mut run, &heard);
             play(&mut run, &vec![1.0; n]);
             let want = play(&mut run, &next);

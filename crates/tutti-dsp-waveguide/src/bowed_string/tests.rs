@@ -246,16 +246,16 @@ fn a_cut_stream_renders_the_same_bits() {
         .iter()
         .map(|&v| 0.2 + 0.1 * v as f32)
         .collect();
-    let make = || {
+    let fresh_string = || {
         let mut s = BowedString::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
         s.retarget(&BowedControls::DEFAULT);
         s
     };
     let mut whole = velocity.clone();
-    make().process(&mut whole, normalized(0.9));
+    fresh_string().process(&mut whole, normalized(0.9));
     assert!(whole.iter().any(|&y| y != 0.0));
     for cut in [1, 7, 64, 333, 4_999] {
-        let mut s = make();
+        let mut s = fresh_string();
         let mut pieces = velocity.clone();
         for chunk in pieces.chunks_mut(cut) {
             s.process(chunk, normalized(0.9));

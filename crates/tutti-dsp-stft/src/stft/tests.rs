@@ -253,8 +253,8 @@ fn flush_gives_the_last_window_of_the_input() {
 #[test]
 fn a_flush_is_the_stream_fed_silence() {
     let input = noise(1_500, 4);
-    let make = || Stft::<f64>::new(ChannelCount::MONO, cola(256, 64, CosineWindow::HANN));
-    let mut ended = make();
+    let fresh_stft = || Stft::<f64>::new(ChannelCount::MONO, cola(256, 64, CosineWindow::HANN));
+    let mut ended = fresh_stft();
     let mut head = vec![0.0; input.len()];
     ended
         .process(Planes::mono(&input), PlanesMut::mono(&mut head), |_, _| {})
@@ -262,7 +262,7 @@ fn a_flush_is_the_stream_fed_silence() {
     let mut tail = vec![0.0; ended.finish_len().get()];
     ended.finish(PlanesMut::mono(&mut tail), |_, _| {}).unwrap();
 
-    let mut padded = make();
+    let mut padded = fresh_stft();
     let mut with_zeros = input.clone();
     with_zeros.extend(std::iter::repeat_n(0.0, 256));
     let mut whole = vec![0.0; head.len() + tail.len()];
@@ -314,13 +314,13 @@ fn a_hook_sees_each_channel_in_its_own_row() {
 #[test]
 fn discard_calls_the_hook_for_the_frames_process_would_run() {
     let input = noise(4_000, 21);
-    let make = || {
+    let fresh_stft = || {
         let mut stft = Stft::<f64>::new(ChannelCount::MONO, cola(256, 64, CosineWindow::HANN));
         stft.start_at_history();
         stft
     };
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());
-    let mut stft = make();
+    let mut stft = fresh_stft();
     let mut out = vec![0.0; 1_000];
     let first = stft
         .process(
@@ -331,7 +331,7 @@ fn discard_calls_the_hook_for_the_frames_process_would_run() {
             },
         )
         .unwrap();
-    let mut stft = make();
+    let mut stft = fresh_stft();
     let second = stft
         .discard(Planes::mono(&input), Samples::new(1_000), |index, _| {
             dropped.push(index.get());

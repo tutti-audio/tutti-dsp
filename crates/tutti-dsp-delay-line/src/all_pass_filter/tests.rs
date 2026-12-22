@@ -280,9 +280,9 @@ fn tick_at_is_the_filter_of_the_delay_it_reads() {
     let at =
         |frames: f64| ReadPosition::from_samples(Samples::new(0)).saturating_add_frames(frames);
     for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
-        let make = |d| AllPassFilter::<f64>::new(form, non_zero(d), coefficient(0.6));
-        let (mut plain, mut ticked) = (make(11), make(11));
-        let (mut roomy, mut exact) = (make(30), make(11));
+        let filter_with_delay = |d| AllPassFilter::<f64>::new(form, non_zero(d), coefficient(0.6));
+        let (mut plain, mut ticked) = (filter_with_delay(11), filter_with_delay(11));
+        let (mut roomy, mut exact) = (filter_with_delay(30), filter_with_delay(11));
         for (n, &x) in x.iter().enumerate() {
             let want = plain.tick(x);
             assert_eq!(

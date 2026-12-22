@@ -18,12 +18,12 @@ fn whole(frames: usize) -> f64 {
     C * frames as f64 / RATE.get()
 }
 
-fn build(design: &DistanceDesign) -> Distance<f64> {
+fn fresh_distance(design: &DistanceDesign) -> Distance<f64> {
     Distance::new(ChannelCount::MONO, RATE, design).unwrap()
 }
 
 fn at_rest(design: &DistanceDesign, r: f64) -> Distance<f64> {
-    let mut distance = build(design);
+    let mut distance = fresh_distance(design);
     distance.retarget(metres(r));
     distance.jump_to_target();
     distance
@@ -366,7 +366,7 @@ fn the_distance_says_when_it_has_arrived() {
         slew: 0.5,
         ..DistanceDesign::new(metres(300.0))
     };
-    let mut distance = build(&design);
+    let mut distance = fresh_distance(&design);
     assert!(distance.is_arrived());
     distance.retarget(metres(1.0));
     assert!(distance.is_arrived(), "a retarget to where it is");
@@ -413,7 +413,7 @@ fn the_distance_says_when_it_has_arrived() {
 #[test]
 fn the_tail_grows_with_the_distance() {
     let design = DistanceDesign::new(metres(100.0));
-    let distance = build(&design);
+    let distance = fresh_distance(&design);
     let tail = |r| {
         distance
             .tail_at(metres(r), TAIL_FLOOR)

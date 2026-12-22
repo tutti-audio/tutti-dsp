@@ -23,7 +23,7 @@ fn controls(rate: f64, depth: f64, feedback: f64) -> PhaserControls {
     }
 }
 
-fn build(
+fn fresh_phaser(
     width: ChannelCount,
     n: usize,
     range: SweepRange,
@@ -45,7 +45,7 @@ fn run(phaser: &mut Phaser<f64>, input: &[f64], cut: usize) -> Vec<f64> {
 
 /// A phaser at a frozen break frequency: the range is one frequency, so the LFO has nothing to move.
 fn frozen(n: usize, break_frequency: f64, feedback: f64) -> Phaser<f64> {
-    build(
+    fresh_phaser(
         ChannelCount::MONO,
         n,
         range(break_frequency, break_frequency),
@@ -162,7 +162,7 @@ fn the_sweep_is_bounded_at_audio_rate() {
     let peak = x.iter().fold(0.0f64, |p, v| p.max(v.abs()));
     for lfo in [1_000.0, 12_000.0, 23_900.0] {
         for n in [1, 4, 8] {
-            let mut phaser = build(ChannelCount::MONO, n, r, &controls(lfo, 1.0, 0.0));
+            let mut phaser = fresh_phaser(ChannelCount::MONO, n, r, &controls(lfo, 1.0, 0.0));
             let y = run(&mut phaser, &x, 480);
             let top = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
             let bound = (1.0 + 2.0 * c_max).powi(n as i32) * peak;
@@ -231,7 +231,7 @@ fn a_swept_chain_never_gains_energy_at_audio_rate() {
     let x = noise(48_000, 9);
     for lfo in [1.0, 1_000.0, 12_000.0, 23_900.0] {
         for n in [1, 4, 8, 12] {
-            let mut phaser = build(ChannelCount::MONO, n, r, &controls(lfo, 1.0, 0.0));
+            let mut phaser = fresh_phaser(ChannelCount::MONO, n, r, &controls(lfo, 1.0, 0.0));
             let y = run(&mut phaser, &x, 480);
             assert!(
                 energy(&y) <= energy(&x) * (1.0 + 1e-12),
@@ -250,7 +250,7 @@ fn the_swept_loop_is_bounded_at_audio_rate() {
     let x = noise(96_000, 11);
     for lfo in [0.5, 50.0, 1_000.0, 12_000.0, 23_900.0] {
         for n in [2, 4, 8, 12] {
-            let mut phaser = build(ChannelCount::MONO, n, r, &controls(lfo, 1.0, g));
+            let mut phaser = fresh_phaser(ChannelCount::MONO, n, r, &controls(lfo, 1.0, g));
             let y = run(&mut phaser, &x, 480);
             let (out, bound) = (energy(&y).sqrt(), energy(&x).sqrt() / (1.0 - g));
             assert!(
@@ -343,7 +343,7 @@ fn any_cut_of_the_blocks_renders_the_same_bits() {
     let input = tutti_dsp_fixtures::planar(2, 3_000);
     let mut renders = Vec::new();
     for cut in [1, 7, 64, 3_000] {
-        let mut phaser = build(
+        let mut phaser = fresh_phaser(
             ChannelCount::STEREO,
             4,
             SweepRange::DEFAULT,
@@ -364,7 +364,7 @@ fn any_cut_of_the_blocks_renders_the_same_bits() {
 
 #[test]
 fn a_block_of_another_width_is_refused() {
-    let mut phaser = build(
+    let mut phaser = fresh_phaser(
         ChannelCount::STEREO,
         2,
         SweepRange::DEFAULT,
@@ -383,7 +383,7 @@ fn a_block_of_another_width_is_refused() {
 #[test]
 fn a_rate_that_is_not_finite_is_not_taken() {
     let x = noise(2_000, 2);
-    let mut a = build(
+    let mut a = fresh_phaser(
         ChannelCount::MONO,
         4,
         SweepRange::DEFAULT,
@@ -403,7 +403,7 @@ fn a_rate_that_is_not_finite_is_not_taken() {
 fn a_non_finite_input_does_not_latch() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for feedback in [0.0, 0.7] {
-            let mut phaser = build(
+            let mut phaser = fresh_phaser(
                 ChannelCount::STEREO,
                 4,
                 SweepRange::DEFAULT,
@@ -428,7 +428,7 @@ fn a_non_finite_input_does_not_latch() {
 /// The stages are the width of the phaser, and a phaser has no latency.
 #[test]
 fn a_phaser_reports_its_shape() {
-    let phaser = build(
+    let phaser = fresh_phaser(
         ChannelCount::STEREO,
         6,
         SweepRange::DEFAULT,
@@ -451,13 +451,13 @@ fn advance_is_the_silent_frames_it_stands_for() {
     let heard = noise(2 * 100, 1);
     let next = noise(2 * 2_000, 2);
     for n in [1usize, 97, 150, 1_000, 48_000, 1_000_003] {
-        let mut skipped = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &from);
+        let mut skipped = fresh_phaser(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &from);
         skipped.retarget(&to);
         run(&mut skipped, &heard, 100);
         skipped.advance(Samples::new(n));
         let got = run(&mut skipped, &next, 2_000);
 
-        let mut silent = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &from);
+        let mut silent = fresh_phaser(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &from);
         silent.retarget(&to);
         run(&mut silent, &heard, 100);
         silent.reset();
@@ -480,21 +480,21 @@ fn advance_is_the_silent_frames_it_stands_for() {
 fn advance_silences_the_chains_and_moves_the_sweep() {
     let c = controls(0.7, 1.0, 0.5);
     let heard = noise(2 * 300, 3);
-    let mut phaser = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &c);
+    let mut phaser = fresh_phaser(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &c);
     run(&mut phaser, &heard, 100);
     phaser.advance(Samples::new(1));
     let silence = run(&mut phaser, &vec![0.0; 2 * 500], 500);
     assert!(silence.iter().all(|&v| v == 0.0));
 
     let probe = noise(2 * 1_000, 4);
-    let mut a = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &c);
+    let mut a = fresh_phaser(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &c);
     let mut b = a.clone();
     a.advance(Samples::new(10_000));
     b.advance(Samples::new(20_000));
     assert_ne!(run(&mut a, &probe, 1_000), run(&mut b, &probe, 1_000));
 }
 
-fn build32(n: usize, depth: f64, feedback: f64) -> Phaser<f32> {
+fn fresh_phaser_f32(n: usize, depth: f64, feedback: f64) -> Phaser<f32> {
     Phaser::new(
         &PhaserLayout::new(
             ChannelCount::STEREO,
@@ -519,7 +519,7 @@ fn run32(phaser: &mut Phaser<f32>, input: &[f32]) -> Vec<f32> {
 /// of noise, under flush-to-zero, at feedback `g`.
 fn frames_to_rest(n: usize, g: f64) -> (usize, Phaser<f32>) {
     flush_denormals::with_no_denormals(|| {
-        let mut phaser = build32(n, 1.0, g);
+        let mut phaser = fresh_phaser_f32(n, 1.0, g);
         assert!(phaser.is_at_rest(), "a new phaser");
         let burst: Vec<f32> = noise(2 * 300, 5).iter().map(|&v| v as f32).collect();
         run32(&mut phaser, &burst);
@@ -588,7 +588,7 @@ fn a_skipped_phaser_gives_the_bits_of_one_that_ran_the_silence() {
 /// A phaser is at rest when every chain and every feedback is: a sound in one channel ends it.
 #[test]
 fn a_phaser_is_at_rest_only_while_every_state_is_zero() {
-    let mut phaser = build32(2, 0.5, 0.5);
+    let mut phaser = fresh_phaser_f32(2, 0.5, 0.5);
     assert!(phaser.is_at_rest());
     let mut x = vec![0.0f32; 2 * 64];
     x[64 + 5] = 0.25;
@@ -602,7 +602,7 @@ fn a_phaser_is_at_rest_only_while_every_state_is_zero() {
 /// then renders the bits of one that was not advanced.
 #[test]
 fn advance_over_no_frames_changes_nothing() {
-    let mut phaser = build(
+    let mut phaser = fresh_phaser(
         ChannelCount::STEREO,
         4,
         SweepRange::DEFAULT,

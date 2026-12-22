@@ -280,7 +280,7 @@ fn advance_is_the_frames_it_stands_for() {
     let heard = noise(100, 1);
     let next = noise(2_000, 2);
     for n in [0usize, 1, 97, 1_000, 48_000, 1_000_003] {
-        let make = || {
+        let fresh_ring = || {
             let mut r = ring(ChannelCount::MONO, 440.0);
             r.retarget(&RingModulatorControls {
                 frequency: Hz::new(1_234.5),
@@ -296,12 +296,12 @@ fn advance_is_the_frames_it_stands_for() {
                 |_, b| r.still(b).unwrap(),
             )
         };
-        let mut skipped = make();
+        let mut skipped = fresh_ring();
         play(&mut skipped, &heard);
         skipped.advance(Samples::new(n));
         let got = play(&mut skipped, &next);
 
-        let mut run = make();
+        let mut run = fresh_ring();
         play(&mut run, &heard);
         play(&mut run, &vec![1.0; n]);
         let want = play(&mut run, &next);

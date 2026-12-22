@@ -85,12 +85,12 @@ fn a_retarget_moves_the_coefficients_a_step_a_frame_and_lands_on_the_design() {
 fn the_render_is_the_same_for_any_cut_of_the_blocks() {
     let input = planar(2, 300);
     let stereo = ChannelCount::STEREO;
-    let make = || {
+    let fresh_filter = || {
         let mut r = Filter::new(stereo, lowpass(300.0), RAMP);
         r.retarget(lowpass(7_000.0));
         r
     };
-    let whole = run_blocks(&mut make(), stereo, &input, &[300]);
+    let whole = run_blocks(&mut fresh_filter(), stereo, &input, &[300]);
     for cuts in [
         &[1usize, 299][..],
         &[7, 5, 100, 188],
@@ -98,7 +98,7 @@ fn the_render_is_the_same_for_any_cut_of_the_blocks() {
         &[150, 150],
         &[299, 1],
     ] {
-        let cut = run_blocks(&mut make(), stereo, &input, cuts);
+        let cut = run_blocks(&mut fresh_filter(), stereo, &input, cuts);
         assert_eq!(whole, cut, "{cuts:?}");
     }
 }
@@ -108,14 +108,14 @@ fn the_render_is_the_same_for_any_cut_of_the_blocks() {
 #[test]
 fn retargeting_the_same_design_does_not_restart_the_ramp() {
     let input = planar(1, 32);
-    let make = || {
+    let fresh_filter = || {
         let mut r = Filter::new(ChannelCount::MONO, lowpass(300.0), RAMP);
         r.retarget(lowpass(7_000.0));
         r
     };
-    let mut once = make();
+    let mut once = fresh_filter();
     let want = run_blocks(&mut once, ChannelCount::MONO, &input, &[8, 8, 16]);
-    let mut again = make();
+    let mut again = fresh_filter();
     let mut got = Vec::new();
     for chunk in input.chunks(8).take(2) {
         again.retarget(lowpass(7_000.0));
@@ -136,13 +136,13 @@ fn retargeting_the_same_design_does_not_restart_the_ramp() {
 #[test]
 fn a_design_that_is_not_finite_is_ignored() {
     let input = planar(1, 32);
-    let make = || {
+    let fresh_filter = || {
         let mut r = Filter::new(ChannelCount::MONO, lowpass(300.0), RAMP);
         r.retarget(lowpass(7_000.0));
         r
     };
-    let want = run_blocks(&mut make(), ChannelCount::MONO, &input, &[8, 24]);
-    let mut filter = make();
+    let want = run_blocks(&mut fresh_filter(), ChannelCount::MONO, &input, &[8, 24]);
+    let mut filter = fresh_filter();
     let mut got = run_blocks(&mut filter, ChannelCount::MONO, &input[..8], &[8]);
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         filter.retarget(FirstOrder {
@@ -470,11 +470,11 @@ fn bits(signal: &[f64]) -> Vec<u64> {
 #[test]
 fn in_place_is_process_over_a_copy_at_a_ramp_and_after_a_nan() {
     let stereo = ChannelCount::STEREO;
-    let make = || {
+    let fresh_filter = || {
         let svf = crate::Svf::<f64>::lowpass(Hz::new(300.0), Q::BUTTERWORTH, RATE).unwrap();
         Filter::new(stereo, crate::SvfCoefficients::from(svf), RAMP)
     };
-    let (mut copied, mut in_place) = (make(), make());
+    let (mut copied, mut in_place) = (fresh_filter(), fresh_filter());
     let targets = [300.0, 4_000.0, 4_000.0, 90.0];
     for (block, &cutoff) in targets.iter().enumerate() {
         let svf = crate::Svf::<f64>::lowpass(Hz::new(cutoff), Q::new(4.0).unwrap(), RATE).unwrap();

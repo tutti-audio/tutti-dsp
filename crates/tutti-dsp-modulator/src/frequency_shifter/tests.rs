@@ -514,7 +514,7 @@ fn it_is_send_and_sync() {
 fn advance_is_the_silent_frames_it_stands_for() {
     let next = noise(2_000, 2);
     for n in [0usize, 1, 97, 1_000, 48_000, 1_000_003] {
-        let make = || {
+        let fresh_shifter = || {
             let mut s = shifter::<f64>(ChannelCount::MONO, 300.0);
             s.retarget(&FrequencyShifterControls {
                 shift: Hz::new(-1_234.5),
@@ -530,11 +530,11 @@ fn advance_is_the_silent_frames_it_stands_for() {
                 |_, b| s.still(b).unwrap(),
             )
         };
-        let mut skipped = make();
+        let mut skipped = fresh_shifter();
         skipped.advance(Samples::new(n));
         let got = play(&mut skipped, &next);
 
-        let mut run = make();
+        let mut run = fresh_shifter();
         play(&mut run, &vec![0.0; n]);
         let want = play(&mut run, &next);
 

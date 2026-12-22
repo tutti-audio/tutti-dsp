@@ -445,12 +445,12 @@ fn reset_restarts_the_stream() {
 fn a_flush_is_the_stream_fed_silence() {
     for (factor, cents) in [(1.0, 0.0), (1.5, 700.0), (0.7, -400.0)] {
         let input = sine(3_000, Hz::new(1_900.0), SampleRate::new(RATE).unwrap());
-        let make = || {
+        let fresh_shifter = || {
             let mut shifter = PitchShifter::<f64>::new(ChannelCount::MONO, geometry(512, 128));
             shifter.retarget(stretch(factor), shift(cents));
             shifter
         };
-        let mut ended = make();
+        let mut ended = fresh_shifter();
         let (mut head, mut taken) = (Vec::new(), 0);
         while taken < input.len() {
             let needed = ended
@@ -475,7 +475,7 @@ fn a_flush_is_the_stream_fed_silence() {
             finish_len
         );
 
-        let mut padded = make();
+        let mut padded = fresh_shifter();
         let mut with_zeros = input.clone();
         with_zeros.extend(std::iter::repeat_n(0.0, 512));
         let mut whole = vec![0.0; head.len() + finish_len];

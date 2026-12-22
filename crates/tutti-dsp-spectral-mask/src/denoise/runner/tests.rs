@@ -258,7 +258,7 @@ fn a_new_profile_applies_from_the_next_frames() {
 fn a_reset_is_a_fresh_denoiser() {
     let input = noise(5_000, 2);
     let profile = profile_of(&noise(5_000, 6));
-    let make = || {
+    let fresh_denoiser = || {
         denoiser(
             Wiener::new(
                 stft_geometry().bins(),
@@ -268,10 +268,13 @@ fn a_reset_is_a_fresh_denoiser() {
             &profile,
         )
     };
-    let mut used = make();
+    let mut used = fresh_denoiser();
     run(&mut used, &noise(3_000, 99), 400);
     used.reset();
-    assert_eq!(run(&mut used, &input, 400), run(&mut make(), &input, 400));
+    assert_eq!(
+        run(&mut used, &input, 400),
+        run(&mut fresh_denoiser(), &input, 400)
+    );
 }
 
 /// A non-finite input sample reaches the output for the frames whose windows hold it, and the
@@ -299,7 +302,7 @@ fn a_non_finite_sample_clears_the_rules_state() {
     let mut quiet = vec![0.0; len];
     quiet[resume..].copy_from_slice(&tail);
 
-    let make = || {
+    let fresh_denoiser = || {
         denoiser(
             Wiener::new(
                 stft_geometry().bins(),
@@ -309,13 +312,13 @@ fn a_non_finite_sample_clears_the_rules_state() {
             &profile,
         )
     };
-    let out = run(&mut make(), &input, 500);
+    let out = run(&mut fresh_denoiser(), &input, 500);
     let last_nan = out
         .iter()
         .rposition(|x| !x.is_finite())
         .expect("the sample is passed on");
     assert!(last_nan >= nan_at, "{last_nan}");
-    let want = run(&mut make(), &quiet, 500);
+    let want = run(&mut fresh_denoiser(), &quiet, 500);
     assert!(last_nan + 1 + 2 * WINDOW < len);
     assert_eq!(out[last_nan + 1..], want[last_nan + 1..]);
 }
@@ -406,7 +409,7 @@ fn the_finish_len_is_one_window_and_the_frames_to_the_next_hop() {
 fn a_finish_is_the_stream_fed_silence() {
     let input = noise(2_900, 5);
     let profile = profile_of(&noise(4_000, 6));
-    let make = || {
+    let fresh_denoiser = || {
         denoiser(
             Wiener::new(
                 stft_geometry().bins(),
@@ -416,9 +419,9 @@ fn a_finish_is_the_stream_fed_silence() {
             &profile,
         )
     };
-    let mut ended = make();
+    let mut ended = fresh_denoiser();
     let (ended_out, finish_len, _) = run_to_the_end(&mut ended, &input);
-    let mut padded = make();
+    let mut padded = fresh_denoiser();
     let mut with_zeros = input.clone();
     with_zeros.extend(std::iter::repeat_n(0.0, finish_len + WINDOW));
     let whole = run(&mut padded, &with_zeros, 700);
@@ -440,7 +443,7 @@ fn a_finish_into_a_block_of_the_wrong_width_is_refused() {
 fn a_reset_after_a_finish_or_a_discard_is_a_fresh_denoiser() {
     let input = noise(4_000, 12);
     let profile = profile_of(&noise(4_000, 6));
-    let make = || {
+    let fresh_denoiser = || {
         denoiser(
             Wiener::new(
                 stft_geometry().bins(),
@@ -450,15 +453,15 @@ fn a_reset_after_a_finish_or_a_discard_is_a_fresh_denoiser() {
             &profile,
         )
     };
-    let mut fresh = make();
+    let mut fresh = fresh_denoiser();
     let want = run(&mut fresh, &input, 400);
 
-    let mut finished = make();
+    let mut finished = fresh_denoiser();
     run_to_the_end(&mut finished, &noise(3_000, 77));
     finished.reset();
     assert_eq!(run(&mut finished, &input, 400), want);
 
-    let mut discarded = make();
+    let mut discarded = fresh_denoiser();
     let other = noise(3_000, 78);
     discarded
         .discard(Planes::mono(&other), Samples::new(1_500))

@@ -278,7 +278,7 @@ fn advance_is_the_frames_it_stands_for() {
     let next = noise(2 * 2_000, 2);
     for wave in [LfoWave::Sine, LfoWave::Triangle] {
         for n in [0usize, 1, 97, 1_000, 4_800, 48_000, 1_000_003] {
-            let make = || {
+            let fresh_auto_pan = || {
                 let mut p = AutoPan::new(RATE, wave, &controls(0.7, 0.2), Samples::new(4_800));
                 p.retarget(&controls(1.9, 0.9));
                 p
@@ -288,12 +288,12 @@ fn advance_is_the_frames_it_stands_for() {
                     p.still(b).unwrap()
                 })
             };
-            let mut skipped = make();
+            let mut skipped = fresh_auto_pan();
             play(&mut skipped, &heard);
             skipped.advance(Samples::new(n));
             let got = play(&mut skipped, &next);
 
-            let mut run = make();
+            let mut run = fresh_auto_pan();
             play(&mut run, &heard);
             play(&mut run, &vec![1.0; 2 * n]);
             let want = play(&mut run, &next);

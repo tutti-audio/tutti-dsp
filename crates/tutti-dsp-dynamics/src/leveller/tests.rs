@@ -216,16 +216,16 @@ fn the_gain_moves_with_the_attack_and_release_time_constants() {
 #[test]
 fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     let input: Vec<f32> = tone(3.0, -35.0).iter().map(|&x| x as f32).collect();
-    let make = || leveller::<f32>(&controls(-23.0, 0.05, 0.05));
+    let fresh_leveller = || leveller::<f32>(&controls(-23.0, 0.05, 0.05));
     let whole = {
-        let mut l = make();
+        let mut l = fresh_leveller();
         render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
             still(&mut l, b).unwrap()
         })
     };
     assert!(whole != input);
     for cut in CUTS.into_iter().chain([4_800, 4_799, 4_801]) {
-        let mut l = make();
+        let mut l = fresh_leveller();
         let got = render(ChannelCount::MONO, &input, cut, |_, b| {
             still(&mut l, b).unwrap()
         });

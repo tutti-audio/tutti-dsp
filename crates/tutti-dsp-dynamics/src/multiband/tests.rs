@@ -326,7 +326,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         .iter()
         .map(|&x| 0.6 * x as f32)
         .collect();
-    let make = || {
+    let fresh_multiband = || {
         let d = design(&[300.0, 3_000.0]);
         let mut m = Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP, Samples::new(16)).unwrap();
         let mut c = MultibandControls::new(d);
@@ -354,14 +354,14 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         m
     };
     let whole = {
-        let mut m = make();
+        let mut m = fresh_multiband();
         render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
             still(&mut m, b).unwrap()
         })
     };
     assert!(whole != input);
     for cut in CUTS {
-        let mut m = make();
+        let mut m = fresh_multiband();
         let got = render(ChannelCount::STEREO, &input, cut, |_, b| {
             still(&mut m, b).unwrap()
         });

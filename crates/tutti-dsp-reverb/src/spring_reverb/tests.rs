@@ -22,7 +22,11 @@ fn controls(decay: f64, tone: f64, dispersion: f64) -> SpringControls {
     }
 }
 
-fn build<F: Float>(l: &SpringLayout, rate: SampleRate, c: &SpringControls) -> SpringReverb<F> {
+fn fresh_spring<F: Float>(
+    l: &SpringLayout,
+    rate: SampleRate,
+    c: &SpringControls,
+) -> SpringReverb<F> {
     let mut spring = SpringReverb::new(l, rate).unwrap();
     spring.retarget(c).unwrap();
     spring.jump_to_target();
@@ -66,7 +70,7 @@ fn run<F: Float>(spring: &mut SpringReverb<F>, x: &[F], block: usize) -> Vec<Vec
 fn at_zero_dispersion_the_echoes_fall_sixty_decibels_in_the_decay_time() {
     let l = layout(10, 0.01, 1);
     for decay in [0.5, 1.5, 4.0] {
-        let mut spring = build::<f64>(&l, RATE, &controls(decay, 100_000.0, 0.0));
+        let mut spring = fresh_spring::<f64>(&l, RATE, &controls(decay, 100_000.0, 0.0));
         let trip = 480 + 10 * 4;
         let network = spring.network();
         let Stage::Fdn(fdn) = &network.stages[0] else {
@@ -108,7 +112,7 @@ fn at_zero_dispersion_the_echoes_fall_sixty_decibels_in_the_decay_time() {
 fn the_path_is_the_mean_of_two_cascades_and_the_lows_are_late() {
     let l = layout(40, 0.2, 1);
     let n = 9_600;
-    let mut spring = build::<f64>(&l, RATE, &controls(60.0, 100_000.0, 1.0));
+    let mut spring = fresh_spring::<f64>(&l, RATE, &controls(60.0, 100_000.0, 1.0));
     let h = run(&mut spring, &impulse(2 * n - 1_000), 4_800).remove(0);
     // The first echo is the path's response, delayed by the loop; the second starts at 2 N + ...
     let echo = &h[n..2 * n - 1_000];
@@ -140,7 +144,7 @@ fn the_loop_is_stable_for_every_control() {
     for decay in [0.05, 2.0, 8.0] {
         for tone in [20.0, 1_000.0, 100_000.0] {
             for dispersion in [0.0, 0.5, 1.0] {
-                let mut spring = build::<f64>(&l, RATE, &controls(decay, tone, dispersion));
+                let mut spring = fresh_spring::<f64>(&l, RATE, &controls(decay, tone, dispersion));
                 let h = run(&mut spring, &impulse(4 * 48_000), 480).remove(0);
                 assert!(h.iter().all(|y| y.is_finite() && y.abs() <= 1.0 + 1e-9));
                 let energy =
@@ -182,7 +186,7 @@ fn the_declared_tail_covers_the_ring_out() {
             (RATE, SpringControls::DEFAULT),
         ];
         for (rate, c) in settings {
-            let mut spring = build::<f32>(&l, rate, &c);
+            let mut spring = fresh_spring::<f32>(&l, rate, &c);
             let Tail::Finite(tail) = spring.tail(floor) else {
                 panic!("finite")
             };
@@ -225,7 +229,7 @@ fn the_declared_tail_covers_the_ring_out() {
 #[test]
 fn channels_are_independent_blocks_do_not_matter_and_nan_does_not_latch() {
     let l = layout(20, 0.01, 2);
-    let mut spring = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+    let mut spring = fresh_spring::<f32>(&l, RATE, &SpringControls::DEFAULT);
     let mut x = vec![0.0f32; 2 * 3_000];
     x[0] = 1.0;
     let y = run(&mut spring, &x, 700);
@@ -236,7 +240,7 @@ fn channels_are_independent_blocks_do_not_matter_and_nan_does_not_latch() {
         .map(|v| v as f32)
         .collect();
     let render = |block: usize| {
-        let mut s = build::<f32>(&l, RATE, &controls(0.5, 800.0, 0.2));
+        let mut s = fresh_spring::<f32>(&l, RATE, &controls(0.5, 800.0, 0.2));
         s.retarget(&controls(3.0, 5_000.0, 0.9)).unwrap();
         run(&mut s, &noise, block)
     };
@@ -246,7 +250,7 @@ fn channels_are_independent_blocks_do_not_matter_and_nan_does_not_latch() {
     }
 
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let mut s = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut s = fresh_spring::<f32>(&l, RATE, &SpringControls::DEFAULT);
         let mut dirty = vec![0.0f32; 2 * 900];
         dirty[400] = bad;
         let mut quiet = dirty.clone();
@@ -254,7 +258,7 @@ fn channels_are_independent_blocks_do_not_matter_and_nan_does_not_latch() {
         dirty[900 + 100] = 0.5;
         run(&mut s, &dirty, 900);
         // After the block, channel 0 is as a fresh one's; channel 1 kept its own history.
-        let mut fresh = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut fresh = fresh_spring::<f32>(&l, RATE, &SpringControls::DEFAULT);
         let mut probe = vec![0.0f32; 2 * 3_000];
         probe[0] = 1.0;
         let after = run(&mut s, &probe, 700);
@@ -270,12 +274,12 @@ fn channels_are_independent_blocks_do_not_matter_and_nan_does_not_latch() {
 fn a_non_finite_value_still_in_the_line_at_the_end_of_a_block_is_reset() {
     let l = layout(20, 0.01, 1);
     for bad in [f32::NAN, f32::INFINITY] {
-        let mut s = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut s = fresh_spring::<f32>(&l, RATE, &SpringControls::DEFAULT);
         let mut dirty = vec![0.0f32; 900];
         dirty[895] = bad;
         run(&mut s, &dirty, 900);
         let after = run(&mut s, &vec![0.0f32; 900], 900);
-        let mut fresh = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut fresh = fresh_spring::<f32>(&l, RATE, &SpringControls::DEFAULT);
         let reference = run(&mut fresh, &vec![0.0f32; 900], 900);
         assert!(after[0].iter().all(|y| y.is_finite()), "{bad}");
         assert_eq!(after, reference, "{bad}");
@@ -287,7 +291,7 @@ fn a_non_finite_value_still_in_the_line_at_the_end_of_a_block_is_reset() {
 #[test]
 fn a_decay_of_none_is_the_layouts_longest() {
     let with = |decay: Option<Seconds>| {
-        build::<f64>(
+        fresh_spring::<f64>(
             &layout(10, 0.04, 2),
             RATE,
             &SpringControls {
@@ -317,7 +321,7 @@ fn what_cannot_be_asked_or_built_is_refused() {
     let new = |l: SpringLayout| SpringReverb::<f32>::new(&l, RATE).err();
     assert_eq!(new(layout(10, 0.04, 0)), Some(SpringError::Width));
     assert_eq!(new(layout(512, 1.0, 1)), None);
-    let mut spring = build::<f32>(&layout(10, 0.04, 2), RATE, &SpringControls::DEFAULT);
+    let mut spring = fresh_spring::<f32>(&layout(10, 0.04, 2), RATE, &SpringControls::DEFAULT);
     let before = spring.network();
     for bad in [0.0, -1.0, f64::NAN] {
         assert!(matches!(
@@ -354,7 +358,7 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
                 let c = controls(d, t, p);
                 assert_eq!(
                     reference.tail_at(&c, TAIL_FLOOR),
-                    build::<f32>(&l, RATE, &c).tail(TAIL_FLOOR),
+                    fresh_spring::<f32>(&l, RATE, &c).tail(TAIL_FLOOR),
                     "{c:?}"
                 );
             }
@@ -404,7 +408,7 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
     let x: Vec<f32> = noise(4_000, 4).iter().map(|&v| v as f32).collect();
     let both: Vec<f32> = x.iter().chain(&x).copied().collect();
     let moving = |ask: bool| {
-        let mut s = build::<f32>(&l, RATE, &controls(0.5, 8_000.0, 0.2));
+        let mut s = fresh_spring::<f32>(&l, RATE, &controls(0.5, 8_000.0, 0.2));
         s.retarget(&controls(4.0, 500.0, 0.9)).unwrap();
         if ask {
             let _ = s.tail_at(&controls(8.0, 20.0, 1.0), TAIL_FLOOR);
@@ -421,7 +425,7 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
 fn the_tail_does_not_fall_as_the_dispersion_rises() {
     let l = layout(5, 0.01, 1);
     for decay in [4.0, 8.0] {
-        let spring = build::<f64>(&l, RATE, &controls(decay, 100_000.0, 0.0));
+        let spring = fresh_spring::<f64>(&l, RATE, &controls(decay, 100_000.0, 0.0));
         let tail_at = |dispersion: f64| {
             let t = spring.tail_at(&controls(decay, 100_000.0, dispersion), TAIL_FLOOR);
             t.samples().map(|s| s.get()).unwrap()
@@ -481,7 +485,7 @@ fn advance_is_running_silence_bit_for_bit() {
     let x: Vec<f32> = one.iter().chain(&one).copied().collect();
     for lead in [0, 17, 32, 45] {
         for n in [0, 1, 31, 32, 33, 95, 96, 97, 640, 4_000, 20_001] {
-            let mut ran = build::<f32>(&l, RATE, &controls(2.0, 4_000.0, 1.0));
+            let mut ran = fresh_spring::<f32>(&l, RATE, &controls(2.0, 4_000.0, 1.0));
             ran.retarget(&aim).unwrap();
             run(&mut ran, &vec![0.0; 2 * lead], 480);
             let (mut jumped, mut split, mut idle) = (ran.clone(), ran.clone(), ran.clone());
@@ -510,12 +514,12 @@ fn retarget_clamped_moves_what_retarget_refuses_into_range() {
     let l = layout(20, 0.01, 2);
     let top = MaxDecay::DEFAULT.get().get();
     let say = |c: &SpringControls| {
-        let mut s = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut s = fresh_spring::<f32>(&l, RATE, &SpringControls::DEFAULT);
         s.retarget_clamped(c);
         format!("{:?} {:?} {:?}", s.taken, s.decay, s.tone)
     };
     let valid = |c: &SpringControls| {
-        let mut s = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut s = fresh_spring::<f32>(&l, RATE, &SpringControls::DEFAULT);
         s.retarget(c).unwrap();
         format!("{:?} {:?} {:?}", s.taken, s.decay, s.tone)
     };
@@ -541,7 +545,7 @@ fn retarget_clamped_moves_what_retarget_refuses_into_range() {
             controls(1.0, 20.0, 0.5),
         ),
     ] {
-        let mut checked = build::<f32>(&l, RATE, &SpringControls::DEFAULT);
+        let mut checked = fresh_spring::<f32>(&l, RATE, &SpringControls::DEFAULT);
         assert!(checked.retarget(&asked).is_err(), "{asked:?} is refused");
         assert_eq!(say(&asked), valid(&taken), "{asked:?}");
     }
@@ -568,7 +572,7 @@ fn the_tail_follows_the_floor() {
     let l = layout(20, 0.01, 2);
     let deep = Db::new(-120.0);
     let c = controls(1.5, 4_000.0, 0.5);
-    let spring = build::<f32>(&l, RATE, &c);
+    let spring = fresh_spring::<f32>(&l, RATE, &c);
     let frames = |t: Tail| t.samples().unwrap().get();
     let (shallow, long) = (frames(spring.tail(TAIL_FLOOR)), frames(spring.tail(deep)));
     assert!(shallow < long && long < 2 * shallow, "{shallow} {long}");
@@ -588,7 +592,7 @@ fn the_tail_bounds_the_smear_of_the_dispersion_cascade() {
             for dispersion in [0.25, 0.5, 1.0] {
                 let l = layout(5, length, 1);
                 let c = controls(decay, 100_000.0, dispersion);
-                let mut spring = build::<f32>(&l, rate, &c);
+                let mut spring = fresh_spring::<f32>(&l, rate, &c);
                 let Tail::Finite(tail) = spring.tail(floor) else {
                     panic!("finite")
                 };
@@ -656,7 +660,7 @@ fn a_spring_at_its_longest_decay_comes_to_rest() {
         let rate = SampleRate::new(16_000.0).unwrap();
         let top = MaxDecay::new(Seconds::new(2.0)).unwrap();
         let l = layout(20, 0.03, 2).with_max_decay(top);
-        let mut spring = build::<f32>(&l, rate, &controls(2.0, 20_000.0, 1.0));
+        let mut spring = fresh_spring::<f32>(&l, rate, &controls(2.0, 20_000.0, 1.0));
         assert!(spring.is_at_rest(), "a new spring");
         let limit = (380.0 / 60.0 * 2.0 * 1.25 * rate.get()) as usize + 2 * spring.length;
         let landed = frames_to_rest(&mut spring, 2_000, limit);
@@ -682,12 +686,12 @@ fn a_spring_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
         let rate = SampleRate::new(16_000.0).unwrap();
         let top = MaxDecay::new(Seconds::new(0.5)).unwrap();
         let l = layout(12, 0.01, 2).with_max_decay(top);
-        let build = || build::<f32>(&l, rate, &controls(0.5, 3_000.0, 0.8));
+        let fresh_spring = || fresh_spring::<f32>(&l, rate, &controls(0.5, 3_000.0, 0.8));
         let burst = planar_noise(700, 5);
         let again = planar_noise(3_000, 6);
         // A new control reaches the skipped one as it reaches the other.
         let c2 = controls(0.3, 1_000.0, 0.2);
-        let (mut ran, mut skipped) = (build(), build());
+        let (mut ran, mut skipped) = (fresh_spring(), fresh_spring());
         for s in [&mut ran, &mut skipped] {
             run(s, &burst, 480);
         }
@@ -722,7 +726,7 @@ fn a_spring_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
 #[test]
 fn any_one_state_of_a_spring_with_sound_in_it_is_not_at_rest() {
     let l = layout(6, 0.01, 2);
-    let at_rest = build::<f32>(&l, RATE, &controls(0.5, 2_000.0, 0.5));
+    let at_rest = fresh_spring::<f32>(&l, RATE, &controls(0.5, 2_000.0, 0.5));
     assert!(at_rest.is_at_rest());
     for c in 0..2 {
         let mut s = at_rest.clone();
@@ -748,7 +752,7 @@ fn any_one_state_of_a_spring_with_sound_in_it_is_not_at_rest() {
 /// chunks would not.
 #[test]
 fn advance_of_any_count_returns() {
-    let mut s = build::<f32>(&layout(20, 0.01, 2), RATE, &controls(2.0, 4_000.0, 1.0));
+    let mut s = fresh_spring::<f32>(&layout(20, 0.01, 2), RATE, &controls(2.0, 4_000.0, 1.0));
     s.retarget(&controls(0.4, 1_000.0, 0.2)).unwrap();
     s.advance(Samples::new(usize::MAX / 2));
     s.advance(Samples::new(usize::MAX / 2));
@@ -762,7 +766,8 @@ fn reset_keeps_the_frames_the_chunks_fall_on() {
     let x: Vec<f64> = noise(6_000, 6).to_vec();
     for (sound, skipped) in [(17, 0), (61, 5), (17, 43), (61, 3_001)] {
         let moving = || {
-            let mut r = build::<f64>(&layout(20, 0.01, 2), RATE, &controls(2.0, 4_000.0, 1.0));
+            let mut r =
+                fresh_spring::<f64>(&layout(20, 0.01, 2), RATE, &controls(2.0, 4_000.0, 1.0));
             r.retarget(&controls(0.4, 1_000.0, 0.2))
                 .unwrap_or_else(|_| panic!("the controls"));
             r

@@ -24,13 +24,16 @@ fn shadow(d: usize, g: f64, len: usize) -> [[Vec<f64>; 2]; 2] {
 
 /// A plant with no symmetry: a different decaying noise response on each path.
 fn asymmetric(len: usize) -> [[Vec<f64>; 2]; 2] {
-    let make = |seed: u64| -> Vec<f64> {
+    let seeded_taps = |seed: u64| -> Vec<f64> {
         let n = noise(len, seed);
         (0..len)
             .map(|k| n[k] * 0.5f64.powf(k as f64 / 4.0))
             .collect()
     };
-    let mut plant = [[make(1), make(2)], [make(3), make(4)]];
+    let mut plant = [
+        [seeded_taps(1), seeded_taps(2)],
+        [seeded_taps(3), seeded_taps(4)],
+    ];
     plant[0][0][0] += 1.0;
     plant[1][1][2] += 1.2;
     plant
@@ -383,7 +386,7 @@ fn a_plant_at_another_rate_is_brought_to_the_rate() {
 fn what_cannot_be_inverted_is_refused_by_name() {
     let plant = shadow(3, 0.7, 8);
     let ok = CrosstalkDesign::new(Samples::new(64));
-    let make = |plant: &[[Vec<f64>; 2]; 2], d: &CrosstalkDesign| {
+    let designed_from = |plant: &[[Vec<f64>; 2]; 2], d: &CrosstalkDesign| {
         let measured = |i: usize, j: usize| &plant[i][j][..];
         let left = HrtfMeasurement {
             direction: direction(30.0),
@@ -398,7 +401,7 @@ fn what_cannot_be_inverted_is_refused_by_name() {
         CrosstalkFilters::design(&left, &right, RATE, RATE, d).err()
     };
     assert_eq!(
-        make(&plant, &CrosstalkDesign::new(Samples::new(4))),
+        designed_from(&plant, &CrosstalkDesign::new(Samples::new(4))),
         Some(CrosstalkError::FilterLength {
             length: 4,
             plant: 8,
@@ -406,7 +409,7 @@ fn what_cannot_be_inverted_is_refused_by_name() {
         })
     );
     assert_eq!(
-        make(
+        designed_from(
             &plant,
             &CrosstalkDesign {
                 delay: Samples::new(64),
@@ -420,18 +423,18 @@ fn what_cannot_be_inverted_is_refused_by_name() {
     );
     let mut bad = plant.clone();
     bad[1][0][2] = f64::NAN;
-    assert_eq!(make(&bad, &ok), Some(CrosstalkError::NotFinite));
+    assert_eq!(designed_from(&bad, &ok), Some(CrosstalkError::NotFinite));
     let mut short = plant.clone();
     short[0][1].pop();
     assert_eq!(
-        make(&short, &ok),
+        designed_from(&short, &ok),
         Some(CrosstalkError::Length {
             expected: 8,
             found: 7
         })
     );
     let empty: [[Vec<f64>; 2]; 2] = Default::default();
-    assert_eq!(make(&empty, &ok), Some(CrosstalkError::Empty));
+    assert_eq!(designed_from(&empty, &ok), Some(CrosstalkError::Empty));
     let filters = design(&plant, &ok);
     assert!(filters.taps(2, 0).is_none() && filters.taps(0, 2).is_none());
     assert!(matches!(

@@ -212,30 +212,30 @@ fn the_waveform_position_at_a_waveform_centre_plays_that_frame_exactly() {
 /// which is not.
 #[test]
 fn a_table_refuses_frames_that_are_not_one_table_size_and_finite() {
-    let build = |waveforms: &[Vec<f64>]| {
+    let refusal_of = |waveforms: &[Vec<f64>]| {
         let views: Vec<&[f64]> = waveforms.iter().map(Vec::as_slice).collect();
         Wavetable::new(&views).err()
     };
-    assert_eq!(build(&[]), Some(WavetableError::NoWaveforms));
+    assert_eq!(refusal_of(&[]), Some(WavetableError::NoWaveforms));
     assert_eq!(
-        build(&[vec![0.0; 100]]),
+        refusal_of(&[vec![0.0; 100]]),
         Some(WavetableError::Size(tutti_units::OutOfRange(100)))
     );
     assert_eq!(
-        build(&[vec![0.0; 8]]),
+        refusal_of(&[vec![0.0; 8]]),
         Some(WavetableError::Size(tutti_units::OutOfRange(8)))
     );
     assert_eq!(
-        build(&[vec![0.0; 64], vec![0.0; 32]]),
+        refusal_of(&[vec![0.0; 64], vec![0.0; 32]]),
         Some(WavetableError::Mismatch { waveform: 1 })
     );
     let mut bad = vec![0.0; 64];
     bad[3] = f64::NAN;
     assert_eq!(
-        build(&[vec![0.0; 64], bad]),
+        refusal_of(&[vec![0.0; 64], bad]),
         Some(WavetableError::NotFinite { waveform: 1 })
     );
-    assert_eq!(build(&[vec![0.0; 64]]), None);
+    assert_eq!(refusal_of(&[vec![0.0; 64]]), None);
 }
 
 #[test]
