@@ -177,6 +177,8 @@ impl Default for BowedControls {
 pub struct BowedString<F> {
     string: WaveguideString<F>,
     capture: CaptureVelocity,
+    /// Whether the bow of the last frame had a force above 0.
+    bowing: bool,
 }
 
 impl<F: Real> BowedString<F> {
@@ -187,6 +189,7 @@ impl<F: Real> BowedString<F> {
         let mut bowed = Self {
             string: WaveguideString::new(lowest, rate),
             capture: BowedControls::DEFAULT.capture,
+            bowing: false,
         };
         bowed.retarget(&BowedControls::DEFAULT);
         bowed
@@ -243,9 +246,11 @@ impl<F: Real> BowedString<F> {
         self.string.is_at_rest()
     }
 
-    /// Silences the string. The tuning, the decay and the positions are kept.
+    /// Silences the string and takes the bow off it. The tuning, the decay and the positions are
+    /// kept.
     pub fn reset(&mut self) {
         self.string.reset();
+        self.bowing = false;
     }
 
     /// Returns whether the rails hold only finite frames; asked at the end of a block, a `false` is
@@ -259,6 +264,7 @@ impl<F: Real> BowedString<F> {
     /// Returns the string's velocity at the pickup.
     #[inline]
     pub fn tick(&mut self, velocity: F, force: Normalized) -> F {
+        self.bowing = force.get() > 0.0;
         let table = BowTable::new(
             force,
             CaptureVelocity::new(self.capture.get() * force.get()).unwrap_or(self.capture),
@@ -287,20 +293,25 @@ impl<F: Real> BowedString<F> {
         }
     }
 
-    /// Returns how long the string rings after the bow lifts (the force goes to zero, and the table
-    /// then injects nothing), until nothing it can still output is above `floor` of the largest
+    /// Returns [`Tail::Unknown`] while the bow is on the string (the last frame's force was above
+    /// 0), and otherwise how long the string rings from a lifted bow (the table then injects
+    /// nothing), until nothing it can still output is above `floor` of the largest
     /// excitation the bow injected, as [`WaveguideString::tail`] does for an input of that peak.
     ///
     /// The bow's junction is nonlinear, but the string is not: whatever the bow does, the string
     /// is the waveguide string driven by the excitation `2 rho(v) v` the junction injects each frame,
     /// and the figure covers the ring of that sequence once it stops. The injection is at most `2 s
     /// vc` in size (`s` the force and `vc` the capture velocity at that force), whatever the bow
-    /// velocity. A bow that still touches the string, with a force above zero, keeps injecting and
-    /// damping: the figure does not cover it, and it is not bounded for the bow velocity (the table
-    /// is linear only where the bow's slip is under the capture velocity). On a glide the answer is
-    /// [`Tail::Unknown`], as for [`WaveguideString::tail`].
+    /// velocity.
+    ///
+    /// A bow on the string keeps injecting and damping while its velocity is anything, so no figure
+    /// bounds what follows. A [`reset`](Self::reset) lifts it. On a glide the answer is
+    /// [`Tail::Unknown`] too, as for [`WaveguideString::tail`].
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.bowing {
+            return Tail::Unknown;
+        }
         self.string.tail(floor)
     }
 }

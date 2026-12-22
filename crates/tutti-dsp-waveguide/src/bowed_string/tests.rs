@@ -612,3 +612,24 @@ fn advance_of_any_count_on_a_glide_of_a_bowed_string_returns() {
     s.advance(Samples::new(usize::MAX / 2));
     assert_ne!(s.tail(Db::new(-120.0)), Tail::Unknown);
 }
+
+/// A bow on the string has no tail, whatever its velocity; the string's figure is back from the
+/// first frame of no force, and after a reset.
+#[test]
+fn a_bow_on_the_string_has_no_tail() {
+    let c = BowedControls::DEFAULT;
+    let floor = Db::new(-120.0);
+    let mut s = string(&c);
+    let lifted = s.tail(floor);
+    assert!(matches!(lifted, Tail::Finite(_)));
+    s.tick(0.0, normalized(0.01));
+    assert_eq!(s.tail(floor), Tail::Unknown);
+    let mut block = [0.2; 64];
+    s.process(&mut block, normalized(0.9));
+    assert_eq!(s.tail(floor), Tail::Unknown);
+    s.tick(0.2, normalized(0.0));
+    assert_eq!(s.tail(floor), lifted);
+    s.tick(0.2, normalized(0.5));
+    s.reset();
+    assert_eq!(s.tail(floor), lifted);
+}
