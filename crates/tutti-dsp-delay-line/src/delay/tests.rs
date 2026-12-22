@@ -102,11 +102,11 @@ impl Rig {
             let signals = DelaySignals {
                 time: Modulation {
                     law: laws[0],
-                    frames: signals[0].map_or(&zeros[..], |s| &s[at..end]),
+                    frames: signals[0].map_or(&zeros[..], |s| &s[at..]),
                 },
                 feedback: Modulation {
                     law: laws[1],
-                    frames: signals[1].map_or(&zeros[..], |s| &s[at..end]),
+                    frames: signals[1].map_or(&zeros[..], |s| &s[at..]),
                 },
             };
             let mut block = Block::new(
@@ -163,6 +163,58 @@ fn silent<F: Float>(zeros: &[F]) -> DelaySignals<'_, F> {
 
 fn runner(layout: &DelayLayout, c: &DelayControls) -> Rig {
     Rig::at(layout, c, binary_rate())
+}
+
+/// The delay takes its constant loop when every offset of the call is zero and its per-frame loop
+/// otherwise, and the two give the same bits: a signal of zeros, one of zeros and a NaN (an offset of
+/// 0 that the scan does not see as zero, so the call runs per frame), one of negative zeros, and one
+/// of zeros with a huge offset far past the block (read by no call) render alike, with the cells
+/// at rest and in flight, on the uncoupled and the coupled loop, at any block size.
+#[test]
+fn the_constant_loop_and_the_per_frame_loop_give_the_same_bits() {
+    let len = 1_500;
+    let x: Vec<Vec<f32>> = (0..2)
+        .map(|c| {
+            (0..len)
+                .map(|n| ((n * (7 + c) + 3) % 100) as f32 / 50.0 - 1.0)
+                .collect()
+        })
+        .collect();
+    let with = |frames: &[(usize, f32)], base: f32| {
+        let mut s = vec![base; len + 6_000];
+        for &(i, v) in frames {
+            s[i] = v;
+        }
+        s
+    };
+    let signals = [
+        with(&[], 0.0),
+        with(&[(10, f32::NAN), (700, f32::INFINITY)], 0.0),
+        with(&[], -0.0),
+        with(&[(len + 5_000, 1e9)], 0.0),
+    ];
+    for layout in [
+        mono(InterpolationMode::CubicHermite),
+        stereo(),
+        stereo_apart(40.0 / 1024.0),
+    ] {
+        for in_flight in [false, true] {
+            for block in [1, 17, 64, 512] {
+                let render = |s: &[f32]| {
+                    let mut k = Rig::at(&layout, &controls(10.0 / 1024.0, 0.2, 0.1), binary_rate());
+                    if in_flight {
+                        k.retarget(&controls(300.0 / 1024.0, 0.7, 0.5));
+                    }
+                    k.run_in(&x[..layout.width().count()], [Some(s), Some(s)], block)
+                };
+                let want = render(&signals[0]);
+                assert!(want[0].iter().any(|&v| v != 0.0));
+                for s in &signals[1..] {
+                    assert_eq!(render(s), want, "flight {in_flight}, blocks of {block}");
+                }
+            }
+        }
+    }
 }
 
 /// An integer delay is exact: an impulse is heard exactly `d` frames later, in each interpolation

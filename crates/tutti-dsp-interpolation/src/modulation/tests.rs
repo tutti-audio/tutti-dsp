@@ -81,3 +81,35 @@ fn a_signal_shorter_than_the_frames_is_refused_naming_both() {
     assert_eq!(m.check(Samples::new(7)), Ok(()));
     assert_eq!(m.check(Samples::new(3)), Ok(()));
 }
+
+#[test]
+fn a_signal_is_zero_over_the_frames_asked_and_only_there() {
+    let mut frames = [0.0f32, -0.0, 0.0, 0.0, 1e-30];
+    let m = |frames: &[f32]| {
+        Modulation {
+            law: Offset::Octaves,
+            frames,
+        }
+        .is_zero(Samples::new(4))
+    };
+    assert!(m(&frames));
+    for (i, bad) in [
+        (0, 1e-30f32),
+        (3, f32::NAN),
+        (2, f32::INFINITY),
+        (1, -1e-30),
+    ] {
+        let keep = frames[i];
+        frames[i] = bad;
+        assert!(!m(&frames), "frame {i} = {bad}");
+        frames[i] = keep;
+    }
+    // Shorter than asked is not zero; none asked is.
+    let z = Modulation {
+        law: Offset::Linear,
+        frames: &[0.0f32; 3],
+    };
+    assert!(!z.is_zero(Samples::new(4)));
+    assert!(z.is_zero(Samples::new(3)));
+    assert!(z.is_zero(Samples::new(0)));
+}

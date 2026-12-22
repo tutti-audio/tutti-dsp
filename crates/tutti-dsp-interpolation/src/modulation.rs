@@ -47,6 +47,20 @@ impl<F: Real> Modulation<'_, F> {
         Ok(())
     }
 
+    /// Whether the first `frames` frames are all 0 (of either sign), so that the signal moves
+    /// nothing by any law: [`apply`](Self::apply) is the base, bit for bit. A signal shorter than
+    /// `frames` is not. The scan is a branch-free OR over the frames' bits.
+    #[must_use]
+    pub fn is_zero(&self, frames: Samples) -> bool {
+        let Some(head) = self.frames.get(..frames.get()) else {
+            return false;
+        };
+        // The sign bit is shifted out: -0 moves nothing either.
+        head.iter()
+            .fold(0u64, |any, &x| any | (x.into().to_bits() << 1))
+            == 0
+    }
+
     /// The offset of frame `i` as a number: the frame, or 0 past the end of the signal.
     #[inline]
     #[must_use]

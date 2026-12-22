@@ -421,7 +421,8 @@ impl<F: Float> Delay<F> {
     /// Channel `c` of the input feeds channel `c` of the output. Each channel's time is its ramped
     /// time moved by the time signal's offset of the frame, and the feedback is the ramped feedback
     /// moved by the feedback signal's: the sum is clamped into the line and into the stable range,
-    /// and an offset that is not finite is 0. A signal of zeros is the controls alone, bit for bit.
+    /// and an offset that is not finite is 0. A signal of zeros is the controls alone, bit for bit, and a call whose signals are all zero
+    /// takes the loop that reads no signal.
     ///
     /// # Errors
     ///
@@ -463,48 +464,76 @@ impl<F: Float> Delay<F> {
                 stable_pair(Feedback::clamped(feedback), Feedback::clamped(cross));
             (F::from_unit(feedback), F::from_unit(cross))
         };
-        // The design of a frame is a pure function of the ramped values and the frame's offset, so
-        // the last one is kept and a frame that repeats it (a constant or all-zero offset on a
-        // control at rest) costs a compare and no law. Where the stream is cut changes nothing.
-        let mut last_gain: Option<([u64; 3], (F, F))> = None;
-        let gain = |i: usize| -> (F, F) {
-            let (ramped, cross) = (feedback.at(i).into(), cross.at(i).into());
-            let offset = signals.feedback.offset(i);
-            let key = [ramped, cross, offset].map(f64::to_bits);
-            if let Some((k, pair)) = last_gain
-                && k == key
-            {
-                return pair;
-            }
-            let pair = bounded(signals.feedback.apply(ramped, i), cross);
-            last_gain = Some((key, pair));
-            pair
-        };
         // A time signal moves the delay only while it is timed in seconds.
         let free = self.sync == DelaySync::Free;
-        let rate = self.rate.get();
-        let mut last_delay: [Option<([u64; 2], ReadPosition)>; MAX_CHANNELS] = [None; MAX_CHANNELS];
-        let delay_at = |c: usize, i: usize| -> ReadPosition {
-            let ramped = times[c].at(i).get();
-            if !free {
-                return ramped;
-            }
-            let offset = signals.time.offset(i);
-            let key = [ramped.get(), offset.to_bits()];
-            if let Some((k, at)) = last_delay[c]
-                && k == key
-            {
-                return at;
-            }
-            // The law runs in seconds and the move is added to the position in frames, so an offset
-            // of 0 is the position itself and the line's own fraction is not rounded through seconds.
-            let seconds = ramped.span().get() / rate;
-            let moved = signals.time.apply(seconds, i);
-            let at = ramped.saturating_add_frames((moved - seconds) * rate);
-            last_delay[c] = Some((key, at));
-            at
-        };
-        self.run(&xs[..w], &mut ys[..w], coupled, gain, delay_at);
+        let moving = times[..w].iter().any(|t| t.blended().get() > 0)
+            || feedback.blended().get() > 0
+            || cross.blended().get() > 0;
+        // Offsets of zero move nothing by any law, so the cells alone are the result, bit for bit,
+        // and the loop reads no signal. The choice is made for the whole call, and the bits do not
+        // depend on it, so where the stream is cut changes nothing.
+        let at_zero = signals.feedback.is_zero(frames) && (!free || signals.time.is_zero(frames));
+        if at_zero && !moving {
+            // Nothing moves and nothing is driven: every control is a constant of the loop.
+            let (fb, cf) = bounded(feedback.target().into(), cross.target().into());
+            self.run(
+                &xs[..w],
+                &mut ys[..w],
+                coupled,
+                |_| (fb, cf),
+                |c, _| times[c].target().get(),
+            );
+        } else if at_zero {
+            self.run(
+                &xs[..w],
+                &mut ys[..w],
+                coupled,
+                |i| bounded(feedback.at(i).into(), cross.at(i).into()),
+                |c, i| times[c].at(i).get(),
+            );
+        } else {
+            // The design of a frame is a pure function of the ramped values and the frame's offset,
+            // so the last one is kept and a frame that repeats it costs a compare and no law.
+            let mut last_gain: Option<([u64; 3], (F, F))> = None;
+            let gain = |i: usize| -> (F, F) {
+                let (ramped, cross) = (feedback.at(i).into(), cross.at(i).into());
+                let offset = signals.feedback.offset(i);
+                let key = [ramped, cross, offset].map(f64::to_bits);
+                if let Some((k, pair)) = last_gain
+                    && k == key
+                {
+                    return pair;
+                }
+                let pair = bounded(signals.feedback.apply(ramped, i), cross);
+                last_gain = Some((key, pair));
+                pair
+            };
+            let rate = self.rate.get();
+            let mut last_delay: [Option<([u64; 2], ReadPosition)>; MAX_CHANNELS] =
+                [None; MAX_CHANNELS];
+            let delay_at = |c: usize, i: usize| -> ReadPosition {
+                let ramped = times[c].at(i).get();
+                if !free {
+                    return ramped;
+                }
+                let offset = signals.time.offset(i);
+                let key = [ramped.get(), offset.to_bits()];
+                if let Some((k, at)) = last_delay[c]
+                    && k == key
+                {
+                    return at;
+                }
+                // The law runs in seconds and the move is added to the position in frames, so an
+                // offset of 0 is the position itself and the line's own fraction is not rounded
+                // through seconds.
+                let seconds = ramped.span().get() / rate;
+                let moved = signals.time.apply(seconds, i);
+                let at = ramped.saturating_add_frames((moved - seconds) * rate);
+                last_delay[c] = Some((key, at));
+                at
+            };
+            self.run(&xs[..w], &mut ys[..w], coupled, gain, delay_at);
+        }
         for line in &mut self.lines {
             if !line.is_finite() {
                 line.reset();
