@@ -60,6 +60,10 @@ Every dependency is declared once, in the root `[workspace.dependencies]`. `tutt
 
 Every crate but `tutti-dsp-pitch` is `no_std` (with `alloc` where a crate says so) and builds for `x86_64-unknown-none`; `tutti-dsp-pitch` needs `std` because its difference function is taken through the FFT, and so do `tutti-dsp-analysis`, `tutti-dsp-stft`, `tutti-dsp-fir`, `tutti-dsp-synthesis` and `tutti-dsp-spatial` with their `fft` feature, and `tutti-dsp-spectral-mask` with its `stft` feature. Every crate builds for `wasm32-unknown-unknown`. CI checks both targets.
 
+## Testing
+
+The test profile builds at `opt-level = 1` (`[profile.test]` in the workspace `Cargo.toml`): the tests that filter, convolve or reverberate seconds of audio take several times longer unoptimized. Debug assertions and overflow checks stay on, and `cargo build` keeps the unoptimized dev profile. Each test finishes within 5 s when it runs alone in that profile; `cargo nextest run --workspace --all-features -j 1` prints the time of each.
+
 ## Minimum Rust version
 
 Rust 1.100, the toolchain `rust-toolchain.toml` pins. Raising it is a minor release.
