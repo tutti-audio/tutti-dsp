@@ -1,4 +1,5 @@
-use tutti_dsp_interpolation::Law;
+use tutti_buffers::BlockMismatch;
+use tutti_dsp_interpolation::{Law, Modulation, Offset};
 use tutti_units::{Amplitude, Db, Normalized, Real, SampleRate, SampleSpan, Samples, Seconds};
 
 /// The frames under which a time is none: one that short has no frame to reach its end in, and a
@@ -14,6 +15,13 @@ fn exact_frames(time: Seconds, rate: SampleRate) -> f64 {
 /// A relative tolerance on a leg's length: a leg whose elapsed frames are within it of its
 /// length has ended, so a rounding error in a product never costs a frame.
 const END_TOLERANCE: f64 = 1e-12;
+
+/// The frames a rewritten stage takes over the whole scale at the least, and the time a sustain
+/// level moves to a new one: 5 ms.
+const GLIDE: Seconds = Seconds::new(0.005);
+
+/// A gate or a trigger frame at or above this is high, and one below it is low.
+const THRESHOLD: f64 = 0.5;
 
 /// The shape of a decay or a release: a [`Law`] in amplitude (a straight line, or a curve), or a
 /// straight line in decibels.
@@ -366,6 +374,18 @@ impl EnvelopeLeg {
         }
     }
 
+    /// The leg with `part` of its frames, to the same levels.
+    fn shortened(mut self, part: f64) -> Self {
+        self.frames *= part;
+        match &mut self.motion {
+            Motion::Constant => {}
+            Motion::Linear { per_frame } => *per_frame /= part,
+            Motion::DbLinear { ln_per_frame } => *ln_per_frame /= part,
+            Motion::Curved { per_frame, .. } => *per_frame /= part,
+        }
+        self
+    }
+
     /// The law as one per-frame move in the float `F`, designed in `f64` and crossed once.
     #[must_use]
     pub fn step<F: Real>(&self) -> EnvelopeStep<F> {
@@ -518,6 +538,8 @@ pub struct EnvelopeDesign {
     release: Fall,
     sustain: f64,
     pace: EnvelopePace,
+    /// The longest release `release_within` allows, in frames, which no offset passes.
+    release_cap: f64,
 }
 
 impl EnvelopeDesign {
@@ -534,6 +556,7 @@ impl EnvelopeDesign {
             release: Fall::new(stages.release, stages.release_curve, rate),
             sustain: stages.sustain.get(),
             pace: stages.pace,
+            release_cap: f64::INFINITY,
         }
     }
 
@@ -541,7 +564,8 @@ impl EnvelopeDesign {
     /// kept, so it never slows a fall.
     #[must_use]
     pub fn release_within(mut self, time: Seconds) -> Self {
-        self.release.frames = self.release.frames.min(exact_frames(time, self.rate));
+        self.release_cap = self.release_cap.min(exact_frames(time, self.rate));
+        self.release.frames = self.release.frames.min(self.release_cap);
         self
     }
 
@@ -566,6 +590,54 @@ impl EnvelopeDesign {
                 return leg;
             }
             stage = stage.next();
+        }
+    }
+
+    fn glide_frames(&self) -> f64 {
+        exact_frames(GLIDE, self.rate)
+    }
+
+    /// The level the decay ends at: the sustain level, or the floor of a decibel fall above it.
+    fn decay_end(&self) -> f64 {
+        self.sustain.max(self.decay.floor())
+    }
+
+    /// The design with the offsets of `by` on its times and its sustain level. An offset of 0
+    /// leaves a value as it is, bit for bit.
+    fn offset_by(mut self, by: &Offsets) -> Self {
+        let rate = self.rate.get();
+        let to = self.rate;
+        let time = |frames: &mut f64, (law, offset): (Offset, f64)| {
+            if offset != 0.0 {
+                let seconds = law.apply(*frames / rate, offset);
+                *frames = exact_frames(Seconds::new(seconds.max(0.0)), to);
+            }
+        };
+        time(&mut self.attack, by.attack);
+        time(&mut self.decay.frames, by.decay);
+        time(&mut self.release.frames, by.release);
+        self.release.frames = self.release.frames.min(self.release_cap);
+        let (law, offset) = by.sustain;
+        if offset != 0.0 {
+            self.sustain = law.apply(self.sustain, offset).clamp(0.0, 1.0);
+        }
+        self
+    }
+
+    /// The leg of `stage` (an attack, a decay or a release) started at `from`. It lasts no frame
+    /// where there is nothing left to move.
+    fn moving_leg(&self, stage: EnvelopeStage, from: f64) -> EnvelopeLeg {
+        match stage {
+            EnvelopeStage::Attack => self.attack_leg(from),
+            EnvelopeStage::Release => self.release_leg(from),
+            _ => {
+                let to = self.decay_end();
+                if from <= to {
+                    EnvelopeLeg::hold(EnvelopeStage::Decay, to, 0.0)
+                } else {
+                    self.decay.leg(EnvelopeStage::Decay, from, to, self.pace)
+                }
+            }
         }
     }
 
@@ -610,13 +682,132 @@ impl EnvelopeDesign {
     }
 }
 
+/// A straight line from `from` to `to` over `frames`, as a leg of `stage`.
+fn glide(stage: EnvelopeStage, from: f64, to: f64, frames: f64) -> EnvelopeLeg {
+    EnvelopeLeg {
+        stage,
+        start: from,
+        end: to,
+        motion: Motion::Linear {
+            per_frame: (to - from) / frames,
+        },
+        frames,
+    }
+}
+
+/// The signals of [`Envelope::process`]: a gate, a trigger and an offset of each stage control,
+/// one value per frame. Every one is required; a signal of zeros is a gate that is low, a trigger
+/// that never fires and an offset that moves nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct EnvelopeSignals<'a, F> {
+    /// High at 0.5 and above, low below it; a NaN keeps the state of the frame before. It is low
+    /// before the first frame.
+    pub gate: &'a [F],
+    /// Read like the gate. Its rising edge while the gate is high retriggers.
+    pub trigger: &'a [F],
+    /// The offset of the attack time, in seconds ([`Offset::Linear`]) or in octaves of it.
+    pub attack: Modulation<'a, F>,
+    /// The offset of the decay time, as the attack's.
+    pub decay: Modulation<'a, F>,
+    /// The offset of the sustain level; the sum is clamped to 0 to 1.
+    pub sustain: Modulation<'a, F>,
+    /// The offset of the release time, as the attack's.
+    pub release: Modulation<'a, F>,
+}
+
+/// The offsets of one frame, each with its law.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Offsets {
+    attack: (Offset, f64),
+    decay: (Offset, f64),
+    sustain: (Offset, f64),
+    release: (Offset, f64),
+}
+
+impl Offsets {
+    const NONE: Self = Self {
+        attack: (Offset::Linear, 0.0),
+        decay: (Offset::Linear, 0.0),
+        sustain: (Offset::Linear, 0.0),
+        release: (Offset::Linear, 0.0),
+    };
+
+    /// The offsets of frame `i`. An offset that is not finite, or 0, is [`NONE`](Self::NONE)'s.
+    fn read<F: Real>(signals: &EnvelopeSignals<'_, F>, i: usize) -> Self {
+        let one = |signal: &Modulation<'_, F>| {
+            let offset = signal.offset(i);
+            if offset == 0.0 || !offset.is_finite() {
+                (Offset::Linear, 0.0)
+            } else {
+                (signal.law, offset)
+            }
+        };
+        Self {
+            attack: one(&signals.attack),
+            decay: one(&signals.decay),
+            sustain: one(&signals.sustain),
+            release: one(&signals.release),
+        }
+    }
+}
+
+/// What moved the design a running stage is rewritten for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    /// A new design: the level never jumps.
+    Retarget,
+    /// A per-frame offset, which is not smoothed: the level follows its sustain level.
+    Signal,
+}
+
+/// `x` read as high or low, keeping `high` where it is not a number.
+fn level_of<F: Real>(x: F, high: bool) -> bool {
+    let x: f64 = x.into();
+    if x.is_nan() { high } else { x >= THRESHOLD }
+}
+
 /// An envelope read a chunk at a time: the stage machine over an [`EnvelopeDesign`].
 ///
 /// The level is the closed form of the frames elapsed in the current leg, and the frames are
 /// counted whole, so any chunking of the same frames reads the same stage and level, bit for bit.
+///
+/// # Two ways to run it
+///
+/// [`process`](Self::process) renders one level per frame from a gate and a trigger signal and an
+/// offset signal for each stage control ([`EnvelopeSignals`]). A control side that keeps the gate
+/// itself calls [`start`](Self::start), [`retrigger`](Self::retrigger) and
+/// [`release`](Self::release) and reads [`level`](Self::level) between calls of
+/// [`advance`](Self::advance).
+///
+/// # A design that changes while a stage runs
+///
+/// [`retarget`](Self::retarget) takes a new design at any frame, and the level does not jump. The
+/// stage that runs is rewritten only when a value it reads changes; a stage yet to come takes the
+/// new values when it is entered, so a zero time there is still a stage that takes no frame.
+///
+/// - **Delay and hold** keep the frames already passed: the stage ends once the new time has.
+/// - **Attack, decay and release**, when only their time changes, keep the fraction of the way
+///   they are along. When the curve or the end level changes they run on from the current level:
+///   at the full-scale pace over the frames of the new slope, at the stage pace over the fraction
+///   of the new time that was left.
+/// - **Sustain** moves to a new level in a straight line over 5 ms, and so does a decay whose new
+///   sustain level is at or above the level it has reached.
+/// - A rewritten stage never moves faster than the whole scale in 5 ms, unless it was already on
+///   its way to end sooner.
+///
+/// An offset signal of [`process`](Self::process) is read every frame and rewrites the stage the
+/// same way, except that the signal is not smoothed: in the sustain stage the level is the
+/// design's plus the offset at once, and a decay keeps its start and the fraction of the way it is
+/// along while the offset moves its end.
 #[derive(Clone, Debug)]
 pub struct Envelope {
+    /// The design as last given.
+    base: EnvelopeDesign,
+    /// `base` with the offsets of the last frame: what the stages run.
     design: EnvelopeDesign,
+    offsets: Offsets,
+    gate: bool,
+    trigger: bool,
     leg: EnvelopeLeg,
     /// How far into the leg its first frame is: a leg's length may be fractional, so the one
     /// before it can end between two frames.
@@ -630,7 +821,11 @@ impl Envelope {
     #[must_use]
     pub fn new(design: EnvelopeDesign) -> Self {
         Self {
+            base: design,
             design,
+            offsets: Offsets::NONE,
+            gate: false,
+            trigger: false,
             leg: design.enter(EnvelopeStage::Idle, Amplitude::SILENT),
             lead: 0.0,
             count: 0,
@@ -639,7 +834,9 @@ impl Envelope {
 
     /// Begins at silence in the delay stage, on `design`.
     pub fn start(&mut self, design: EnvelopeDesign) {
+        self.base = design;
         self.design = design;
+        self.offsets = Offsets::NONE;
         self.enter(EnvelopeStage::Delay, Amplitude::SILENT);
     }
 
@@ -657,9 +854,213 @@ impl Envelope {
     /// made no longer than `time`. A release running continues from its level and never
     /// slows.
     pub fn release_within(&mut self, time: Seconds) {
+        self.base = self.base.release_within(time);
         self.design = self.design.release_within(time);
         if self.leg.stage() == EnvelopeStage::Release {
             self.enter(EnvelopeStage::Release, self.level());
+        }
+    }
+
+    /// Takes `design` from this frame on, with the stage and the level where they are: see
+    /// [the rules](Self#a-design-that-changes-while-a-stage-runs). A design equal to the one it
+    /// has changes nothing, so one sent every block does not stretch a stage. It replaces what
+    /// [`release_within`](Self::release_within) made of the one before. Allocates nothing.
+    pub fn retarget(&mut self, design: EnvelopeDesign) {
+        self.base = design;
+        self.run_on(design.offset_by(&self.offsets), Change::Retarget);
+    }
+
+    /// Runs one frame per value of `level`, writing the level of each. Frame `i` takes the
+    /// offsets of frame `i`, then the edges of its gate and trigger, then gives the level and
+    /// moves one frame on. So the output does not depend on how the frames are cut into calls.
+    ///
+    /// A rising gate starts the envelope from silence, delay included, when it is idle, and
+    /// otherwise attacks from the current level; a falling gate releases at its first low frame. A
+    /// rising trigger while the gate is high, on a frame the gate does not rise, attacks from the
+    /// current level. Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`BlockMismatch`] when a signal is shorter than `level`; nothing is run then.
+    pub fn process<F: Real>(
+        &mut self,
+        signals: EnvelopeSignals<'_, F>,
+        level: &mut [F],
+    ) -> Result<(), BlockMismatch> {
+        let frames = Samples::new(level.len());
+        for signal in [
+            signals.attack,
+            signals.decay,
+            signals.sustain,
+            signals.release,
+        ] {
+            signal.check(frames)?;
+        }
+        for gate in [signals.gate, signals.trigger] {
+            if gate.len() < frames.get() {
+                return Err(BlockMismatch::Frames {
+                    expected: frames,
+                    found: Samples::new(gate.len()),
+                });
+            }
+        }
+        let edges = signals.gate.iter().zip(signals.trigger);
+        for (i, (out, (&gate, &trigger))) in level.iter_mut().zip(edges).enumerate() {
+            let offsets = Offsets::read(&signals, i);
+            if offsets != self.offsets {
+                self.offsets = offsets;
+                self.run_on(self.base.offset_by(&offsets), Change::Signal);
+            }
+            let high = level_of(gate, self.gate);
+            let fire = level_of(trigger, self.trigger);
+            if high && !self.gate {
+                if self.is_idle() {
+                    self.enter(EnvelopeStage::Delay, Amplitude::SILENT);
+                } else {
+                    self.retrigger();
+                }
+            } else if !high && self.gate {
+                self.release();
+            } else if high && fire && !self.trigger {
+                self.retrigger();
+            }
+            (self.gate, self.trigger) = (high, fire);
+            *out = F::from_design(self.level().get());
+            self.advance(Samples::new(1));
+        }
+        Ok(())
+    }
+
+    /// Puts `design` in place of the one the stages run and rewrites the running stage for it.
+    fn run_on(&mut self, design: EnvelopeDesign, change: Change) {
+        let old = core::mem::replace(&mut self.design, design);
+        let new = self.design;
+        let stage = self.leg.stage();
+        let changed = match stage {
+            EnvelopeStage::Delay => old.delay != new.delay,
+            EnvelopeStage::Attack => old.attack != new.attack || old.attack_law != new.attack_law,
+            EnvelopeStage::Hold => old.hold != new.hold,
+            EnvelopeStage::Decay => {
+                old.decay != new.decay || old.sustain != new.sustain || old.pace != new.pace
+            }
+            EnvelopeStage::Sustain => old.sustain != new.sustain,
+            EnvelopeStage::Release => old.release != new.release || old.pace != new.pace,
+            EnvelopeStage::Idle => false,
+        };
+        if !changed {
+            return;
+        }
+        match stage {
+            EnvelopeStage::Delay | EnvelopeStage::Hold => {
+                self.leg.frames = if stage == EnvelopeStage::Delay {
+                    new.delay
+                } else {
+                    new.hold
+                };
+                if self.leg.is_ended_by(self.elapsed_at(self.count)) {
+                    self.enter(stage.next(), self.leg.end_level());
+                }
+            }
+            EnvelopeStage::Sustain => match change {
+                Change::Retarget => self.glide_to_sustain(),
+                // A glide on its way moves with the signal; a level at rest is the new one.
+                Change::Signal => {
+                    if self.leg.frames.is_finite() {
+                        self.leg.start += new.sustain - old.sustain;
+                        self.leg.end += new.sustain - old.sustain;
+                    } else {
+                        (self.leg.start, self.leg.end) = (new.sustain, new.sustain);
+                    }
+                }
+            },
+            EnvelopeStage::Attack | EnvelopeStage::Decay | EnvelopeStage::Release => {
+                self.rewrite(&old, change);
+            }
+            EnvelopeStage::Idle => {}
+        }
+    }
+
+    /// Moves the level from where it is to the design's sustain level over the glide.
+    fn glide_to_sustain(&mut self) {
+        let (level, to) = (self.level().get(), self.design.sustain);
+        let frames = self.design.glide_frames();
+        if level == to || frames < NO_FRAME {
+            self.enter(EnvelopeStage::Sustain, Amplitude::clamped(to));
+        } else {
+            self.begin(glide(EnvelopeStage::Sustain, level, to, frames), 0.0);
+        }
+    }
+
+    /// Rewrites a running attack, decay or release, run so far for `before`, for the design it
+    /// now has.
+    fn rewrite(&mut self, before: &EnvelopeDesign, change: Change) {
+        let design = self.design;
+        let (old, stage) = (self.leg, self.leg.stage());
+        let level = self.level().get();
+        let elapsed = self.elapsed_at(self.count);
+        let way = (elapsed / old.frames).clamp(0.0, 1.0);
+        let left = old.frames - elapsed;
+
+        // The same shape to the same end (or to any end a signal moves): the same way along. A leg
+        // that runs only the rest of a stage keeps that share of the new one.
+        let whole = before.moving_leg(stage, old.start).frames;
+        let share = if whole > 0.0 {
+            (old.frames / whole).min(1.0)
+        } else {
+            1.0
+        };
+        let mut along = design.moving_leg(stage, old.start);
+        if share < 1.0 && along.frames > 0.0 {
+            along = along.shortened(share);
+        }
+        let same_shape = match (old.motion, along.motion) {
+            (Motion::Linear { .. }, Motion::Linear { .. })
+            | (Motion::DbLinear { .. }, Motion::DbLinear { .. }) => true,
+            (Motion::Curved { law: a, .. }, Motion::Curved { law: b, .. }) => a == b,
+            _ => false,
+        };
+        let (leg, lead) = if along.frames > 0.0
+            && same_shape
+            && (change == Change::Signal || along.end == old.end)
+        {
+            (along, way * along.frames)
+        } else {
+            if stage == EnvelopeStage::Decay && level <= design.decay_end() {
+                match change {
+                    Change::Retarget => self.glide_to_sustain(),
+                    Change::Signal => {
+                        self.enter(EnvelopeStage::Sustain, Amplitude::clamped(design.sustain));
+                    }
+                }
+                return;
+            }
+            let mut leg = design.moving_leg(stage, level);
+            if design.pace == EnvelopePace::Stage && stage != EnvelopeStage::Attack {
+                leg = leg.shortened(1.0 - way);
+            }
+            (leg, 0.0)
+        };
+
+        let now = if leg.frames > 0.0 {
+            leg.level_after(lead)
+        } else {
+            level
+        };
+        let least = left.min((leg.end - now).abs() * design.glide_frames());
+        if leg.frames - lead < least {
+            self.begin(glide(stage, now, leg.end, least), 0.0);
+        } else {
+            self.begin(leg, lead);
+        }
+    }
+
+    /// Runs `leg` from `lead` frames into it, or what follows it when that ends it.
+    fn begin(&mut self, leg: EnvelopeLeg, lead: f64) {
+        self.leg = leg;
+        self.lead = lead;
+        self.count = 0;
+        if self.leg.is_ended_by(lead) {
+            self.enter(leg.stage.next(), leg.end_level());
         }
     }
 
@@ -674,9 +1075,16 @@ impl Envelope {
         self.lead + count as f64
     }
 
-    /// Moves on by `frames`, through every stage whose leg ends in them. It leaves the envelope
-    /// as that many calls of one frame would, bit for bit, at a cost bounded by the number of
-    /// stages, not by `frames`.
+    /// Moves on by `frames`, through every stage whose leg ends in them, as
+    /// [`process`](Self::process) does with the gate, the trigger and the offsets left as its last
+    /// frame had them. It leaves the envelope as that many calls of one frame would, bit for bit.
+    ///
+    /// An idle or sustaining envelope is only counted on, in constant time. While a stage moves
+    /// (a glide to a new sustain level included) the cost is bounded by the number of stages, not
+    /// by `frames`: each end of a stage is found by bisection.
+    ///
+    /// A caller that skips blocks calls it for the frames skipped. A node skips only while the
+    /// gate is low and the envelope idle, so the next high gate is a rising edge.
     pub fn advance(&mut self, frames: Samples) {
         let mut left = frames.get() as u64;
         loop {

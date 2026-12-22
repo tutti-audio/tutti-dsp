@@ -3,7 +3,7 @@
 //! closed form written out here from the stage's authored time.
 
 use super::*;
-use tutti_dsp_interpolation::{Curvature, Exponent};
+use tutti_dsp_interpolation::{Curvature, Exponent, Modulation, Offset};
 use tutti_units::Real;
 use tutti_units::{Amplitude, Db, Normalized, SampleRate, Samples, Seconds};
 
@@ -911,4 +911,393 @@ fn advance_of_any_count_returns() {
     let mut envelope = runner(&endless);
     envelope.advance(frames(usize::MAX / 2));
     assert_eq!(envelope.stage(), EnvelopeStage::Attack);
+}
+
+/// The signals of a run: a gate and a trigger, and the offsets of the four controls, each linear
+/// unless a test says otherwise.
+struct Script {
+    gate: Vec<f64>,
+    trigger: Vec<f64>,
+    offsets: [(Offset, Vec<f64>); 4],
+}
+
+impl Script {
+    fn silent(n: usize) -> Self {
+        Self {
+            gate: vec![0.0; n],
+            trigger: vec![0.0; n],
+            offsets: core::array::from_fn(|_| (Offset::Linear, vec![0.0; n])),
+        }
+    }
+
+    /// The levels of frames `range`, rendered in one call.
+    fn run(&self, envelope: &mut Envelope, range: core::ops::Range<usize>) -> Vec<f64> {
+        let mut out = vec![0.0; range.len()];
+        let [attack, decay, sustain, release] =
+            self.offsets.each_ref().map(|(law, frames)| Modulation {
+                law: *law,
+                frames: &frames[range.clone()],
+            });
+        envelope
+            .process(
+                EnvelopeSignals {
+                    gate: &self.gate[range.clone()],
+                    trigger: &self.trigger[range.clone()],
+                    attack,
+                    decay,
+                    sustain,
+                    release,
+                },
+                &mut out,
+            )
+            .unwrap();
+        out
+    }
+}
+
+/// Attack 480, decay 960 and release 1440 frames, sustain 0.5.
+fn adsr() -> EnvelopeStages {
+    adsr_of(1440.0)
+}
+
+/// [`adsr`] with a release of `release` frames.
+fn adsr_of(release: f64) -> EnvelopeStages {
+    EnvelopeStages::new(secs(480.0), secs(960.0), normalized(0.5), secs(release))
+}
+
+fn design(stages: &EnvelopeStages) -> EnvelopeDesign {
+    EnvelopeDesign::new(stages, rate())
+}
+
+#[track_caller]
+fn close(got: f64, want: f64) {
+    assert!((got - want).abs() < 1e-9, "{got} for {want}");
+}
+
+/// A gate edge takes effect at its own frame: the attack from the first high frame, the release
+/// from the first low one, at whatever frame the cut of the calls falls.
+#[test]
+fn a_gate_edge_is_exact_to_the_frame() {
+    for rise in [0, 17, 63, 64] {
+        let fall = rise + 2_000;
+        let mut script = Script::silent(fall + 600);
+        script.gate[rise..fall].fill(1.0);
+        let mut envelope = Envelope::new(design(&adsr()));
+        let mut out = script.run(&mut envelope, 0..64);
+        out.extend(script.run(&mut envelope, 64..script.gate.len()));
+        assert!(out[..=rise].iter().all(|&y| y == 0.0));
+        for i in [1, 100, 480] {
+            close(out[rise + i], i as f64 / 480.0);
+        }
+        for i in [0, 1, 500] {
+            close(out[fall + i], 0.5 - i as f64 / 1440.0);
+        }
+    }
+}
+
+/// The gate is high at 0.5 and above and low below it, and a NaN keeps the state.
+#[test]
+fn the_gate_threshold_is_a_half_and_a_nan_keeps_the_state() {
+    let mut script = Script::silent(30);
+    script.gate[0..5].fill(0.499_999);
+    script.gate[5..10].fill(0.5);
+    script.gate[10..20].fill(f64::NAN);
+    script.gate[20..].fill(0.499_999);
+    let out = script.run(&mut Envelope::new(design(&adsr())), 0..30);
+    assert!(out[..=5].iter().all(|&y| y == 0.0));
+    close(out[6], 1.0 / 480.0);
+    close(out[20], 15.0 / 480.0);
+    close(out[21], 15.0 / 480.0 - 1.0 / 1440.0);
+}
+
+/// A rising trigger under a high gate attacks from the current level; a trigger on the frame the
+/// gate rises does not skip the delay, and one under a low gate does nothing.
+#[test]
+fn a_trigger_retriggers_only_under_a_gate_already_high() {
+    let stages = adsr().with_delay(secs(100.0));
+    let mut script = Script::silent(3_000);
+    script.trigger[5] = 1.0;
+    script.gate[10..].fill(1.0);
+    script.trigger[10] = 1.0;
+    script.trigger[2_000..2_005].fill(1.0);
+    let out = script.run(&mut Envelope::new(design(&stages)), 0..3_000);
+    assert!(out[..=110].iter().all(|&y| y == 0.0));
+    close(out[111], 1.0 / 480.0);
+    close(out[2_000], 0.5);
+    // From 0.5, one frame of the attack each frame.
+    close(out[2_004], 0.5 + 4.0 / 480.0);
+}
+
+/// Signals of zeros change nothing: the frames are those of `start`, `release` and `advance`.
+#[test]
+fn signals_of_zeros_run_the_envelope_of_the_control_side() {
+    let stages = stages();
+    let mut script = Script::silent(5_000);
+    script.gate[3..2_500].fill(1.0);
+    let out = script.run(&mut Envelope::new(design(&stages)), 0..5_000);
+    let mut by_hand = runner(&stages);
+    for (i, &y) in out.iter().enumerate().skip(3) {
+        if i == 2_500 {
+            by_hand.release();
+        }
+        assert_eq!(y, by_hand.level().get(), "frame {i}");
+        by_hand.advance(frames(1));
+    }
+}
+
+/// The same frames give the same bits however they are cut into calls, with every offset moving.
+#[test]
+fn the_output_does_not_depend_on_the_calls() {
+    let n = 6_000;
+    let mut script = Script::silent(n);
+    script.gate[11..3_000].fill(1.0);
+    script.gate[3_500..4_000].fill(1.0);
+    script.trigger[700] = 1.0;
+    script.offsets[0].0 = Offset::Octaves;
+    for i in 0..n {
+        let x = (i as f64 / 317.0).sin();
+        script.offsets[0].1[i] = x;
+        script.offsets[1].1[i] = x * 0.015;
+        script.offsets[2].1[i] = if (i / 97) % 2 == 0 { 0.0 } else { x * 0.4 };
+        script.offsets[3].1[i] = x * 0.02;
+    }
+    let whole = script.run(&mut Envelope::new(design(&stages())), 0..n);
+    let mut cut = Envelope::new(design(&stages()));
+    let (mut at, mut got) = (0, Vec::new());
+    for size in [1, 7, 64, 3, 256].into_iter().cycle() {
+        let end = n.min(at + size);
+        got.extend(script.run(&mut cut, at..end));
+        at = end;
+        if at == n {
+            break;
+        }
+    }
+    assert_eq!(got, whole);
+}
+
+/// A design given while any stage runs leaves the level where it is, and the frames that follow in
+/// that stage move by no more than the whole scale in 5 ms (240 frames), whatever the new times,
+/// the zero ones included.
+#[test]
+fn a_retarget_mid_stage_never_jumps() {
+    let base = adsr().with_delay(secs(400.0)).with_hold(secs(400.0));
+    let with = |a: f64, d: f64, s: f64, r: f64, hold: f64| {
+        EnvelopeStages::new(secs(a), secs(d), normalized(s), secs(r))
+            .with_delay(secs(hold))
+            .with_hold(secs(hold))
+    };
+    let new = [
+        with(960.0, 1920.0, 0.5, 2880.0, 800.0),
+        with(240.0, 480.0, 0.5, 480.0, 10.0),
+        with(0.0, 0.0, 0.5, 0.0, 0.0),
+        with(480.0, 960.0, 0.9, 1440.0, 400.0),
+        with(480.0, 960.0, 0.05, 1440.0, 400.0),
+        with(480.0, 0.0, 1.0, 1440.0, 400.0),
+        with(960.0, 1920.0, 0.7, 2880.0, 400.0).with_pace(EnvelopePace::Stage),
+    ];
+    // Frames into each stage: delay, attack, hold, decay, sustain, release.
+    let points = [
+        (200, None),
+        (640, None),
+        (1_000, None),
+        (1_700, None),
+        (3_000, None),
+        (3_700, Some(3_200)),
+    ];
+    for (at, release) in points {
+        for (k, new) in new.iter().enumerate() {
+            let mut envelope = runner(&base);
+            match release {
+                Some(release) => {
+                    envelope.advance(frames(release));
+                    envelope.release();
+                    envelope.advance(frames(at - release));
+                }
+                None => envelope.advance(frames(at)),
+            }
+            let (stage, before) = (envelope.stage(), envelope.level().get());
+            envelope.retarget(design(new));
+            let mut last = envelope.level().get();
+            // A delay or a hold that is over may be followed by stages of no time, which take no
+            // frame; a stage whose level moves keeps its level.
+            if envelope.stage() == stage
+                || !matches!(stage, EnvelopeStage::Delay | EnvelopeStage::Hold)
+            {
+                assert!(
+                    (last - before).abs() < 1e-9,
+                    "design {k} at {at} ({stage:?}): {before} to {last} at the retarget"
+                );
+            }
+            for n in 0..4_000 {
+                envelope.advance(frames(1));
+                if envelope.stage() != stage {
+                    break;
+                }
+                let level = envelope.level().get();
+                assert!(
+                    (level - last).abs() <= 1.0 / 240.0 + 1e-9,
+                    "design {k} at {at} ({stage:?}), frame {n}: {last} to {level}"
+                );
+                last = level;
+            }
+        }
+    }
+}
+
+/// The figures of a rewritten stage.
+#[test]
+fn a_rewritten_stage_takes_the_figures_of_its_rule() {
+    // An attack with a new time keeps its way: half way, then twice the time.
+    let mut envelope = runner(&adsr());
+    envelope.advance(frames(240));
+    envelope.retarget(design(&EnvelopeStages::new(
+        secs(960.0),
+        secs(960.0),
+        normalized(0.5),
+        secs(1440.0),
+    )));
+    close(envelope.level().get(), 0.5);
+    envelope.advance(frames(240));
+    close(envelope.level().get(), 0.75);
+
+    // A new sustain level in the sustain stage: a line over 240 frames.
+    let sustain = |s: f64| {
+        design(&EnvelopeStages::new(
+            secs(480.0),
+            secs(960.0),
+            normalized(s),
+            secs(1440.0),
+        ))
+    };
+    envelope.advance(frames(5_000));
+    envelope.retarget(sustain(0.8));
+    envelope.advance(frames(120));
+    close(envelope.level().get(), 0.65);
+    envelope.advance(frames(120));
+    close(envelope.level().get(), 0.8);
+    assert_eq!(envelope.stage(), EnvelopeStage::Sustain);
+
+    // A new sustain level in the decay: on from the level, at the decay's slope.
+    let mut envelope = runner(&adsr());
+    envelope.advance(frames(480 + 96));
+    envelope.retarget(sustain(0.1));
+    close(envelope.level().get(), 0.9);
+    envelope.advance(frames(96));
+    close(envelope.level().get(), 0.8);
+
+    // A release at the stage pace, a quarter along, takes three quarters of the new time.
+    let paced = |r: f64| {
+        design(
+            &EnvelopeStages::new(secs(480.0), secs(960.0), normalized(0.5), secs(r))
+                .with_release_curve(EnvelopeCurve::shaped(Law::PowerIn(
+                    Exponent::new(2.0).unwrap(),
+                )))
+                .with_pace(EnvelopePace::Stage),
+        )
+    };
+    let mut envelope = Envelope::new(paced(1_000.0));
+    envelope.start(paced(1_000.0));
+    envelope.advance(frames(5_000));
+    envelope.release();
+    envelope.advance(frames(250));
+    let level = envelope.level().get();
+    envelope.retarget(paced(2_000.0));
+    close(envelope.level().get(), level);
+    envelope.advance(frames(1_499));
+    assert_eq!(envelope.stage(), EnvelopeStage::Release);
+    envelope.advance(frames(2));
+    assert!(envelope.is_idle());
+
+    // A delay shortened under what has passed ends at once, and the attack starts from silence.
+    let mut envelope = runner(&adsr().with_delay(secs(400.0)));
+    envelope.advance(frames(200));
+    envelope.retarget(design(&adsr().with_delay(secs(100.0))));
+    assert_eq!(envelope.stage(), EnvelopeStage::Attack);
+    close(envelope.level().get(), 0.0);
+    envelope.advance(frames(48));
+    close(envelope.level().get(), 0.1);
+}
+
+/// An offset is not smoothed: a sustaining level is the design's plus the offset at its own frame.
+/// A release time moved by an octave keeps the way the release is along.
+#[test]
+fn an_offset_signal_moves_its_control_at_its_frame() {
+    let mut script = Script::silent(4_000);
+    script.gate[..2_500].fill(1.0);
+    script.offsets[2].1[2_000..2_100].fill(0.25);
+    script.offsets[3].0 = Offset::Octaves;
+    script.offsets[3].1[2_860..].fill(1.0);
+    let out = script.run(&mut Envelope::new(design(&adsr())), 0..4_000);
+    close(out[1_999], 0.5);
+    close(out[2_000], 0.75);
+    close(out[2_099], 0.75);
+    close(out[2_100], 0.5);
+    // Released at 0.5: 720 frames to silence, half passed at 2860; then 1440 for the whole way.
+    close(out[2_860], 0.25);
+    close(out[3_220], 0.125);
+}
+
+/// `advance` over a stage that a retarget moved, a glide included, is that many frames of one.
+#[test]
+fn advance_over_a_rewritten_stage_is_frame_by_frame() {
+    let mut whole = runner(&adsr());
+    whole.advance(frames(2_000));
+    whole.retarget(design(&EnvelopeStages::new(
+        secs(480.0),
+        secs(960.0),
+        normalized(0.8),
+        secs(1440.0),
+    )));
+    let mut single = whole.clone();
+    for n in [1, 100, 138, 1, 1, 5_000] {
+        whole.advance(frames(n));
+        for _ in 0..n {
+            single.advance(frames(1));
+        }
+        assert_eq!(whole.level(), single.level(), "after {n}");
+        assert_eq!(whole.stage(), single.stage());
+    }
+}
+
+/// At the stage pace, a release that was restarted part way and then given a new time keeps its
+/// share of the new time: the frames left double when the time does.
+#[test]
+fn a_restarted_stage_keeps_its_share_of_a_new_time() {
+    let paced = |r: f64, law: Law| {
+        design(
+            &adsr_of(r)
+                .with_release_curve(EnvelopeCurve::shaped(law))
+                .with_pace(EnvelopePace::Stage),
+        )
+    };
+    let square = Law::PowerIn(Exponent::new(2.0).unwrap());
+    let mut envelope = Envelope::new(paced(1_000.0, Law::Linear));
+    envelope.start(paced(1_000.0, Law::Linear));
+    envelope.advance(frames(5_000));
+    envelope.release();
+    envelope.advance(frames(500));
+    // A new curve restarts the release over the 500 frames left.
+    envelope.retarget(paced(1_000.0, square));
+    envelope.advance(frames(250));
+    // Half of those gone; twice the time leaves 500.
+    envelope.retarget(paced(2_000.0, square));
+    envelope.advance(frames(499));
+    assert_eq!(envelope.stage(), EnvelopeStage::Release);
+    envelope.advance(frames(2));
+    assert!(envelope.is_idle());
+}
+
+/// A release offset does not lengthen a release past what `release_within` made it: from the
+/// sustain at 0.5, a cap of 100 frames for the whole scale is 50 frames.
+#[test]
+fn an_offset_does_not_lengthen_a_release_past_its_cap() {
+    let mut script = Script::silent(2_400);
+    script.gate[..2_000].fill(1.0);
+    script.offsets[3].1[2_010..].fill(1.0);
+    let mut envelope = Envelope::new(design(&adsr()));
+    script.run(&mut envelope, 0..2_000);
+    envelope.release_within(secs(100.0));
+    let out = script.run(&mut envelope, 2_000..2_400);
+    close(out[25], 0.25);
+    assert!(out[51..].iter().all(|&y| y == 0.0), "{}", out[51]);
 }

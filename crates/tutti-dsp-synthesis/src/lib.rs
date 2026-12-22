@@ -25,7 +25,8 @@
 //! - [`Envelope`] is the delay, attack, hold, decay, sustain and release envelope: an
 //!   [`EnvelopeDesign`] of [`EnvelopeStages`] and [`EnvelopeCurve`]s (a straight line, a dB line or a
 //!   [`tutti_dsp_interpolation::Law`]), whose [`EnvelopeLeg`] of a stage is the closed form and the per-frame step a
-//!   vector of voices reads.
+//!   vector of voices reads. It runs from a per-frame gate and trigger with an offset signal for each
+//!   stage control ([`EnvelopeSignals`]) and takes a new design while a stage moves without a jump.
 //!
 //! With the `fft` feature, which makes the crate `std` because the FFT is, `Wavetable` and
 //! `WavetableOscillator` play single-cycle waveforms band-limited at every pitch: a table is built
@@ -105,8 +106,8 @@ pub use additive::{
     AdditiveBank, AdditiveControls, HarmonicSeries, MAX_PARTIALS, Partial, PartialCount, Partials,
 };
 pub use envelope::{
-    Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopeLeg, EnvelopePace, EnvelopeStage,
-    EnvelopeStages, EnvelopeStep,
+    Envelope, EnvelopeCurve, EnvelopeDesign, EnvelopeLeg, EnvelopePace, EnvelopeSignals,
+    EnvelopeStage, EnvelopeStages, EnvelopeStep,
 };
 pub use fm::{
     Algorithm, AlgorithmError, FmControls, FmPatch, FmVoice, MAX_OPERATORS, Operator,
