@@ -26,7 +26,7 @@ impl Parts {
     /// at a low cutoff, so the parts of a section at a cutoff far below the rate carry the
     /// rounding of the direct form: a design that has its analog prototype makes the parts from
     /// that.
-    pub(crate) fn of(b: &SecondOrder<f64>) -> Self {
+    pub(crate) fn from_section(b: &SecondOrder<f64>) -> Self {
         if b.a2 == 0.0 && b.b2 == 0.0 {
             let g = (1.0 + b.a1) / (1.0 - b.a1);
             let c0 = (g + 1.0) * (b.b0 + b.b1) / (2.0 * g);
@@ -100,10 +100,10 @@ impl Stage {
         })
     }
 
-    /// A stage from a direct-form section alone: its parts are [`Parts::of`] it. `None` unless the
+    /// A stage from a direct-form section alone: its parts are [`Parts::from_section`] it. `None` unless the
     /// section is finite and stable.
-    pub(crate) fn of_direct(direct: SecondOrder<f64>) -> Option<Self> {
-        Self::new(direct, Parts::of(&direct))
+    pub(crate) fn from_direct(direct: SecondOrder<f64>) -> Option<Self> {
+        Self::new(direct, Parts::from_section(&direct))
     }
 
     /// The response at `frequency`, from the state-variable form: no cancellation at a low

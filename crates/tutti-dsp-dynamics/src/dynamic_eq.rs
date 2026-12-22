@@ -634,7 +634,7 @@ impl<F: Float> DynamicEq<F> {
     /// weighted mean of itself and what the curve asks, so every later gain lies among the three
     /// and, while the mean square is over 0 and so can read under [`Db::FLOOR`], the one the curve
     /// asks for far under it.
-    fn bell_stays(&self) -> bool {
+    fn is_bell_still(&self) -> bool {
         if self.bell.is_ramping() {
             return false;
         }
@@ -716,7 +716,7 @@ impl<F: Float> DynamicEq<F> {
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        if self.modulated || !self.bell_stays() {
+        if self.modulated || !self.is_bell_still() {
             return Tail::Unknown;
         }
         self.tail_of(&self.design, floor)
@@ -948,8 +948,8 @@ impl<F: Float> DynamicEq<F> {
                 let range =
                     moved(&signals.range, d.range_db, i, 0.0, most).map_or(d.range, F::from_design);
                 let follower = Follower::from_poles(
-                    attack.at(&signals.attack, i),
-                    release.at(&signals.release, i),
+                    attack.pole_at(&signals.attack, i),
+                    release.pole_at(&signals.release, i),
                 );
                 let x = level.min(F::from_design(MAX_KEY));
                 let mean = means[k].step(&mut self.mean_square, x * x);
@@ -987,7 +987,7 @@ impl<F: Float> DynamicEq<F> {
         let rate = self.rate;
         self.driven.bell = moved_pair(from.centre, from.q).map(|(centre, q)| {
             self.bell_designed
-                .of(bell_controls(centre, q, from.gain), rate)
+                .coefficients(bell_controls(centre, q, from.gain), rate)
         });
         self.driven.detector =
             moved_pair(self.design.centre.get(), self.design.q.get()).map(|(centre, q)| {
@@ -997,7 +997,7 @@ impl<F: Float> DynamicEq<F> {
                     q: Q::clamped(q),
                 };
                 (
-                    self.detector_designed.of(controls, rate),
+                    self.detector_designed.coefficients(controls, rate),
                     mean_of(Hz::new(centre), rate),
                 )
             });

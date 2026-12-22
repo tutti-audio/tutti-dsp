@@ -152,13 +152,13 @@ pub(crate) struct FoldIn<F> {
 impl<F: Real> FoldIn<F> {
     /// `omega(ln Delta + beta |x|)`.
     #[inline(always)]
-    fn w(&self, x: F) -> F {
+    fn omega(&self, x: F) -> F {
         wright_omega(self.ln_delta + self.beta * x.abs())
     }
 
     #[inline(always)]
     fn value(&self, x: F) -> F {
-        let fold = self.slope * self.w(x);
+        let fold = self.slope * self.omega(x);
         let signed = if x > F::ZERO {
             fold
         } else if x < F::ZERO {
@@ -176,7 +176,7 @@ impl<F: Float> Shape<F> for FoldIn<F> {
     }
 
     fn integral(&self, x: F) -> F {
-        let w = self.w(x);
+        let w = self.omega(x);
         F::lit(0.5) * self.alpha * x * x
             - self.slope * w * (w + F::lit(2.0)) / (F::lit(2.0) * self.beta)
     }

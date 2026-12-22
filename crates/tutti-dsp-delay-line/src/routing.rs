@@ -120,7 +120,7 @@ impl FeedbackRouting {
     /// [`FeedbackRoutingError::NotFinite`] for a weight that is NaN or infinite, and
     /// [`FeedbackRoutingError::Row`] for a row whose weights sum past 1 in magnitude.
     pub fn new(width: ChannelCount, matrix: &[Gain]) -> Result<Self, FeedbackRoutingError> {
-        Self::build(width, matrix, false, 1.0)
+        Self::from_matrix(width, matrix, false, 1.0)
     }
 
     /// Like [`new`](Self::new), but a row that sums past 1 in magnitude is scaled down to 1 in place
@@ -131,10 +131,10 @@ impl FeedbackRouting {
     /// [`FeedbackRoutingError::Length`] and [`FeedbackRoutingError::NotFinite`], as for
     /// [`new`](Self::new).
     pub fn normalized(width: ChannelCount, matrix: &[Gain]) -> Result<Self, FeedbackRoutingError> {
-        Self::build(width, matrix, true, 1.0)
+        Self::from_matrix(width, matrix, true, 1.0)
     }
 
-    fn build(
+    fn from_matrix(
         width: ChannelCount,
         matrix: &[Gain],
         normalize: bool,
@@ -235,6 +235,6 @@ impl TryFrom<FeedbackRoutingForm> for FeedbackRouting {
     type Error = FeedbackRoutingError;
 
     fn try_from(form: FeedbackRoutingForm) -> Result<Self, FeedbackRoutingError> {
-        Self::build(form.width, &form.weights, false, 1.0 + ROW_SLACK)
+        Self::from_matrix(form.width, &form.weights, false, 1.0 + ROW_SLACK)
     }
 }

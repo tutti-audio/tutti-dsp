@@ -164,7 +164,7 @@ impl GrainScheduler {
     }
 
     /// Whether `settings` has a density a run can have.
-    fn valid(settings: &GrainSettings) -> bool {
+    fn is_valid(settings: &GrainSettings) -> bool {
         settings.density.get() > 0.0 && settings.density.get().is_finite()
     }
 
@@ -182,7 +182,7 @@ impl GrainScheduler {
         settings: &GrainSettings,
         rate: SampleRate,
     ) -> Option<GrainStart> {
-        if !Self::valid(settings) {
+        if !Self::is_valid(settings) {
             return None;
         }
         self.base = SampleSpan::from_samples(at);
@@ -194,7 +194,7 @@ impl GrainScheduler {
     /// The onset after the last one. A density that differs from the run's starts a new run from
     /// the last onset's nominal time. `None` when the density is not above zero.
     pub fn next(&mut self, settings: &GrainSettings, rate: SampleRate) -> Option<GrainStart> {
-        if !Self::valid(settings) {
+        if !Self::is_valid(settings) {
             return None;
         }
         let density = Self::density_at(settings, rate);
@@ -268,7 +268,7 @@ impl Grain {
         cubic_hermite(at(0), at(1), at(2), at(3), t)
     }
 
-    fn done(&self) -> bool {
+    fn is_done(&self) -> bool {
         self.age >= self.length
     }
 }
@@ -427,7 +427,7 @@ impl<F: Float> Granular<F> {
                 }
                 grain.age += 1;
             }
-            if grain.done() {
+            if grain.is_done() {
                 *slot = None;
             }
         }

@@ -58,7 +58,7 @@ impl Tilt {
         if !(self.gain.get().is_finite() && self.gain.get().abs() <= MAX_GAIN.get()) {
             return Err(DesignError::Gain(self.gain));
         }
-        Self::at(g, self.gain, rate)
+        Self::from_prewarped(g, self.gain, rate)
     }
 
     /// As [`design`](Self::design) with the centre moved into
@@ -79,17 +79,18 @@ impl Tilt {
     /// ```
     #[must_use]
     pub fn design_clamped(&self, centre: Hz, rate: SampleRate) -> Sos {
-        Self::at(prewarp_clamped(centre, rate), clamp_gain(self.gain), rate).unwrap_or_else(|_| {
-            // No centre and gain in the ranges make an unstable section; the cascade of the
-            // identity stands for it.
-            let mut sos = Sos::new(rate);
-            sos.push(Stage::IDENTITY);
-            sos
-        })
+        Self::from_prewarped(prewarp_clamped(centre, rate), clamp_gain(self.gain), rate)
+            .unwrap_or_else(|_| {
+                // No centre and gain in the ranges make an unstable section; the cascade of the
+                // identity stands for it.
+                let mut sos = Sos::new(rate);
+                sos.push(Stage::IDENTITY);
+                sos
+            })
     }
 
     /// The tilt of `gain` at the prewarped centre `g`.
-    fn at(g: f64, gain: Db, rate: SampleRate) -> Result<Sos, DesignError> {
+    fn from_prewarped(g: f64, gain: Db, rate: SampleRate) -> Result<Sos, DesignError> {
         let a = Db::new(gain.get() / 2.0).to_amplitude().get();
         // `s = (1 - z^-1) / (g (1 + z^-1))` into `(A s + 1) / (s + A)`.
         let d = 1.0 + a * g;

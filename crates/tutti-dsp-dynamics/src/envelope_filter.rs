@@ -526,7 +526,7 @@ impl<F: Float> EnvelopeFilter<F> {
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        if self.modulated || !self.cutoff_stays(floor) {
+        if self.modulated || !self.is_cutoff_still(floor) {
             return Tail::Unknown;
         }
         self.tail_for(&self.controls, floor)
@@ -535,7 +535,7 @@ impl<F: Float> EnvelopeFilter<F> {
     /// Whether silence leaves the coefficients as they are: no ramp is in flight, and both the
     /// target and the design of the level are the design at silence. The level only falls on
     /// silence and the cutoff moves one way with it, so no later design differs.
-    fn cutoff_stays(&self, floor: Db) -> bool {
+    fn is_cutoff_still(&self, floor: Db) -> bool {
         // The section filter answers `Unknown` exactly while its coefficients ramp.
         if self.filter.tail(floor) == Tail::Unknown {
             return false;
@@ -677,8 +677,8 @@ impl<F: Float> EnvelopeFilter<F> {
             key_levels(&input, start..end, levels);
             for (i, l) in (start..).zip(levels.iter()) {
                 let follower = Follower::from_poles(
-                    attack.at(&signals.attack, i),
-                    release.at(&signals.release, i),
+                    attack.pole_at(&signals.attack, i),
+                    release.pole_at(&signals.release, i),
                 );
                 follower.step(&mut self.level, l.min(F::ONE));
             }
@@ -691,7 +691,7 @@ impl<F: Float> EnvelopeFilter<F> {
                         if stride.is_anchor(k) {
                             *driven =
                                 driven_controls(signals, start + k, sweep.value_at(k), shape, rate)
-                                    .map(|controls| designed.of(controls, rate));
+                                    .map(|controls| designed.coefficients(controls, rate));
                         }
                         driven.unwrap_or(ramped)
                     });

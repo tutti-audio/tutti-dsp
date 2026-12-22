@@ -31,11 +31,11 @@ struct Base {
 
 impl Base {
     /// Of controls that are already clamped.
-    fn of(controls: &SvfControls) -> Self {
+    fn from_controls(controls: &SvfControls) -> Self {
         Self {
             cutoff: controls.cutoff.get(),
             q: controls.q.get(),
-            tone: Tone::of(controls.shape),
+            tone: Tone::from_shape(controls.shape),
         }
     }
 }
@@ -210,7 +210,7 @@ impl<F: Float> ModulatedSvf<F> {
         let target = initial.clamped(rate);
         Self {
             filter: Filter::new(width, SvfCoefficients::from(target.design(rate)), steps),
-            base: Ramp::new(Base::of(&target)).steps(steps),
+            base: Ramp::new(Base::from_controls(&target)).steps(steps),
             target,
             rate,
             frame: 0,
@@ -245,7 +245,7 @@ impl<F: Float> ModulatedSvf<F> {
         self.target = to.clamped(self.rate);
         self.filter
             .retarget(SvfCoefficients::from(self.target.design(self.rate)));
-        self.base.retarget(Base::of(&self.target));
+        self.base.retarget(Base::from_controls(&self.target));
     }
 
     /// Arrives at the response aimed at without a ramp.

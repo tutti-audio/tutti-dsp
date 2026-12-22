@@ -28,7 +28,7 @@ impl Roots {
 
     /// The roots as given: `None` for more than [`MAX_POLES`], for one that is not finite, or for
     /// a complex root with no conjugate in the list.
-    fn of(roots: &[Complex64]) -> Option<Self> {
+    fn from_slice(roots: &[Complex64]) -> Option<Self> {
         let mut out = Self::NONE;
         let mut used = [false; MAX_POLES];
         if roots.len() > MAX_POLES {
@@ -171,8 +171,8 @@ impl AnalogFilter {
         zeros: &[Complex64],
         gain: f64,
     ) -> Result<Self, AnalogFilterError> {
-        let p = Roots::of(poles).ok_or(AnalogFilterError::Roots)?;
-        let z = Roots::of(zeros).ok_or(AnalogFilterError::Roots)?;
+        let p = Roots::from_slice(poles).ok_or(AnalogFilterError::Roots)?;
+        let z = Roots::from_slice(zeros).ok_or(AnalogFilterError::Roots)?;
         Self::from_roots(p, z, gain)
     }
 

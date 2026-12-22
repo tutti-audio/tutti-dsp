@@ -199,7 +199,7 @@ impl CosineName {
     }
 
     /// The name of `window`, when its coefficients are those of a named window.
-    fn of(window: &CosineWindow) -> Option<Self> {
+    fn from_window(window: &CosineWindow) -> Option<Self> {
         [
             Self::Rectangular,
             Self::Hann,
@@ -221,7 +221,7 @@ impl CosineName {
 #[cfg(feature = "serde")]
 impl serde::Serialize for CosineWindow {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        CosineName::of(self)
+        CosineName::from_window(self)
             .ok_or_else(|| {
                 serde::ser::Error::custom("a cosine window with no name cannot be saved")
             })?

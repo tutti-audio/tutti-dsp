@@ -614,8 +614,8 @@ impl<F: Float> Gate<F> {
                     .map(F::from_design);
                 let frame = Design {
                     follower: Follower::from_poles(
-                        attack.at(&signals.attack, i),
-                        release.at(&signals.release, i),
+                        attack.pole_at(&signals.attack, i),
+                        release.pole_at(&signals.release, i),
                     ),
                     hold,
                     ..d

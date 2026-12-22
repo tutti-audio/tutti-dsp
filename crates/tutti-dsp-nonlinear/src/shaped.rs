@@ -132,7 +132,7 @@ impl<F: Float, S: Shape<F>> Shaped<F, S> {
                             let (a, b) = (arg(x), arg(inputs[0]));
                             if a == b {
                                 shape.value(a)
-                            } else if guard.close(a, b) {
+                            } else if guard.is_close(a, b) {
                                 shape.value(F::lit(0.5) * (a + b))
                             } else {
                                 (shape.integral(a) - shape.integral(b)) / (a - b)

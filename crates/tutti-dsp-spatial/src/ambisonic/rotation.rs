@@ -159,7 +159,7 @@ fn cartesian(yaw: f64, pitch: f64, roll: f64) -> [[f64; 3]; 3] {
 type DegreeBlock = [[f64; 2 * MAX_DEGREE + 1]; 2 * MAX_DEGREE + 1];
 
 /// The entry `(a, b)` of a block of degree `n`, with `a` and `b` in `-n..=n`.
-fn at(block: &DegreeBlock, n: usize, a: isize, b: isize) -> f64 {
+fn entry(block: &DegreeBlock, n: usize, a: isize, b: isize) -> f64 {
     let n = n as isize;
     if a.abs() > n || b.abs() > n {
         return 0.0;
@@ -171,8 +171,8 @@ fn at(block: &DegreeBlock, n: usize, a: isize, b: isize) -> f64 {
 /// block `first`.
 fn recurse(n: usize, below: &DegreeBlock, first: &DegreeBlock, block: &mut DegreeBlock) {
     let l = n as isize;
-    let r1 = |i: isize, j: isize| at(first, 1, i, j);
-    let prev = |a: isize, b: isize| at(below, n - 1, a, b);
+    let r1 = |i: isize, j: isize| entry(first, 1, i, j);
+    let prev = |a: isize, b: isize| entry(below, n - 1, a, b);
     // `P(i, a, b)` of the recursion.
     let p = |i: isize, a: isize, b: isize| {
         if b == l {

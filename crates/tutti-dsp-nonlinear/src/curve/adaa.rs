@@ -37,7 +37,7 @@ impl<F: Real> Guard<F> {
     /// and their magnitudes: the antiderivatives grow with the input, so the quotient's
     /// cancellation does too, and the threshold with it.
     #[inline(always)]
-    pub(crate) fn close(self, p: F, q: F) -> bool {
+    pub(crate) fn is_close(self, p: F, q: F) -> bool {
         (p - q).abs() < self.0 * p.abs().max(q.abs()).max(F::ONE)
     }
 }
@@ -179,7 +179,7 @@ impl Curve {
 
     /// The unit curve.
     #[inline(always)]
-    fn g<F: Real>(self, u: F) -> F {
+    fn unit<F: Real>(self, u: F) -> F {
         match self {
             Self::Tanh => u.tanh(),
             Self::Atan => u.atan(),
@@ -208,7 +208,7 @@ impl Curve {
     #[inline(always)]
     fn first<F: Real>(self, guard: Guard<F>, a: F, b: F) -> F {
         if a == b {
-            return self.g(a);
+            return self.unit(a);
         }
         let (half, one) = (F::lit(0.5), F::ONE);
         let gap = a - b;
@@ -270,11 +270,12 @@ impl Curve {
                     let (lo, hi) = if a > b { (b, a) } else { (a, b) };
                     let kink = F::lit(2.0) * ((lo + one) * half).floor() + one;
                     if kink < hi {
-                        let at = self.g(kink);
-                        ((kink - lo) * (self.g(lo) + at) + (hi - kink) * (at + self.g(hi))) * half
+                        let at = self.unit(kink);
+                        ((kink - lo) * (self.unit(lo) + at) + (hi - kink) * (at + self.unit(hi)))
+                            * half
                             / (hi - lo)
                     } else {
-                        self.g(half * (a + b))
+                        self.unit(half * (a + b))
                     }
                 } else {
                     (triangle_fold_f1(a) - triangle_fold_f1(b)) / gap
@@ -287,8 +288,8 @@ impl Curve {
                 ka + (ka - kb) * (b - half * (ka + kb)) / gap
             }
             Self::SoftCrush => {
-                if guard.close(a, b) {
-                    self.g(half * (a + b))
+                if guard.is_close(a, b) {
+                    self.unit(half * (a + b))
                 } else {
                     (soft_crush_f1(a) - soft_crush_f1(b)) / gap
                 }
@@ -429,12 +430,12 @@ fn hard_clip_second<F: Real>(a: F, b: F, c: F) -> F {
 #[inline(always)]
 fn softsign_second<F: Real>(guard: Guard<F>, a: F, b: F, c: F) -> F {
     let two = F::lit(2.0);
-    if !guard.close(a, c) {
+    if !guard.is_close(a, c) {
         return two * (softsign_mean_f1(a, b) - softsign_mean_f1(b, c)) / (a - c);
     }
     let m = F::lit(0.5) * (a + c);
-    if guard.close(m, b) {
-        Curve::Softsign.g((a + b + c) / F::lit(3.0))
+    if guard.is_close(m, b) {
+        Curve::Softsign.unit((a + b + c) / F::lit(3.0))
     } else {
         let d = m - b;
         two * (softsign_f1(m) - softsign_mean_f1(m, b)) / d

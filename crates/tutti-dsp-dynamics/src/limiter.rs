@@ -233,7 +233,7 @@ impl<F: Float> Limiter<F> {
     #[must_use]
     pub fn new(width: ChannelCount, rate: SampleRate, lookahead: Lookahead) -> Self {
         let frames = lookahead_frames(lookahead, rate);
-        Self::build(width, frames, frames + 1, rate, None)
+        Self::from_parts(width, frames, frames + 1, rate, None)
     }
 
     /// A true-peak limiter: the detector oversamples four times, so the ceiling holds between the
@@ -276,7 +276,7 @@ impl<F: Float> Limiter<F> {
             oversampler: plan.state(width, CHUNK_BLOCK),
             clean: vec![F::ZERO; width.count() * CHUNK].into_boxed_slice(),
         };
-        Ok(Self::build(
+        Ok(Self::from_parts(
             width,
             frames,
             frames + 1 - first,
@@ -285,7 +285,7 @@ impl<F: Float> Limiter<F> {
         ))
     }
 
-    fn build(
+    fn from_parts(
         width: ChannelCount,
         frames: usize,
         window: usize,
@@ -526,7 +526,7 @@ impl<F: Float> Limiter<F> {
                 for (k, g) in peaks.iter_mut().enumerate() {
                     let i = start + k;
                     let target = self.target_gain(&signals, i, *g);
-                    let pole = release.at(&signals.release, i);
+                    let pole = release.pole_at(&signals.release, i);
                     *g = self.gain_frame(target, pole);
                 }
             } else {

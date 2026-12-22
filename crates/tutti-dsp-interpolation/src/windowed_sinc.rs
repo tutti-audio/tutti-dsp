@@ -55,7 +55,7 @@ impl WindowedSinc {
     /// Returns `None` if `cutoff` or `crossings` is not finite and positive.
     #[must_use]
     pub fn new(cutoff: f64, crossings: f64, window: CosineWindow) -> Option<Self> {
-        (finite_positive(cutoff) && finite_positive(crossings)).then(|| Self {
+        (is_finite_positive(cutoff) && is_finite_positive(crossings)).then(|| Self {
             cutoff,
             half: crossings / cutoff,
             window,
@@ -88,7 +88,7 @@ impl WindowedSinc {
     }
 }
 
-fn finite_positive(v: f64) -> bool {
+fn is_finite_positive(v: f64) -> bool {
     v.is_finite() && v > 0.0
 }
 
@@ -122,12 +122,12 @@ impl<'de> serde::Deserialize<'de> for WindowedSinc {
             half,
             window,
         } = WindowedSincForm::deserialize(deserializer)?;
-        if !finite_positive(cutoff) {
+        if !is_finite_positive(cutoff) {
             return Err(serde::de::Error::custom(
                 "the cutoff of a windowed sinc is finite and positive",
             ));
         }
-        if !finite_positive(half) {
+        if !is_finite_positive(half) {
             return Err(serde::de::Error::custom(
                 "the half-width of a windowed sinc is finite and positive",
             ));

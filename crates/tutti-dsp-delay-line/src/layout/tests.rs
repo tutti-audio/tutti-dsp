@@ -248,9 +248,12 @@ fn note_times_fit_the_width_they_are_built_for() {
     );
     let both = NoteTimes::try_from(&[quarter, half][..]).unwrap();
     assert_eq!(both.notes(), &[quarter, half]);
-    assert_eq!((both.of_channel(0), both.of_channel(1)), (quarter, half));
+    assert_eq!(
+        (both.channel_note(0), both.channel_note(1)),
+        (quarter, half)
+    );
     let all = NoteTimes::linked(half);
-    assert_eq!((all.of_channel(0), all.of_channel(7)), (half, half));
+    assert_eq!((all.channel_note(0), all.channel_note(7)), (half, half));
     let layout = |n| DelayLayout::new(width(n), max_delay(1.0));
     assert_eq!(
         layout(3).with_notes(both),

@@ -518,8 +518,8 @@ impl<F: Float> Leveller<F> {
             for i in start..end {
                 let g = if self.modulated {
                     let frame = Follower::from_poles(
-                        rising.at(&signals.release, i),
-                        falling.at(&signals.attack, i),
+                        rising.pole_at(&signals.release, i),
+                        falling.pole_at(&signals.attack, i),
                     );
                     self.gain_frame(self.aim_at(&signals, i), frame)
                 } else {

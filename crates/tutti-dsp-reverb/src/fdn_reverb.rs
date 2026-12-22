@@ -899,7 +899,7 @@ impl<F: Float> FdnReverb<F> {
     }
 
     /// Whether the matrix mixes at this diffusion.
-    fn mixes(&self, diffusion: f64) -> bool {
+    fn is_mixing(&self, diffusion: f64) -> bool {
         match &self.matrix {
             Matrix::Householder => diffusion > 0.0,
             Matrix::Identity => false,
@@ -938,7 +938,7 @@ impl<F: Float> FdnReverb<F> {
             lengths[0][i] = (<f64 as Real>::ceil(self.base[i]) as usize).max(1);
             lengths[1][i] = self.length_at(i, self.taken.scale);
         }
-        let mixing = self.mixes(diffusion);
+        let mixing = self.is_mixing(diffusion);
         let sweep = self.taken.rate;
         if let Some(memo) = self.memo.get()
             && memo.rates == rates
@@ -1010,7 +1010,7 @@ impl<F: Float> FdnReverb<F> {
             |i| self.length_at(i, d.scale),
             depth,
             through(d.rate),
-            self.mixes(diffusion),
+            self.is_mixing(diffusion),
             floor,
         )
     }
@@ -1107,7 +1107,7 @@ impl<F: Float> FdnReverb<F> {
                 }))
             })
             .collect();
-        let matrix = if self.mixes(self.taken.diffusion) {
+        let matrix = if self.is_mixing(self.taken.diffusion) {
             self.matrix.clone()
         } else {
             Matrix::Identity

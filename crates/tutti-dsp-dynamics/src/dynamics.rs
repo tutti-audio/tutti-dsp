@@ -613,8 +613,8 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
                 let threshold = moved(&signals.threshold, d.threshold_db, i, -limit, limit)
                     .map_or(d.threshold, F::from_design);
                 let follower = Follower::from_poles(
-                    attack.at(&signals.attack, i),
-                    release.at(&signals.release, i),
+                    attack.pole_at(&signals.attack, i),
+                    release.pole_at(&signals.release, i),
                 );
                 let target = d.curve.gain_change(level_db(*g), threshold);
                 let change = follower.step_by_depth(&mut self.change, target);

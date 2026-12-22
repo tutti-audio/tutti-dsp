@@ -209,7 +209,7 @@ impl SpeakerLayout {
     }
 
     /// Whether a pair or triplet of the layout contains `direction`.
-    pub(crate) fn covers(&self, direction: Direction) -> bool {
+    pub(crate) fn can_cover(&self, direction: Direction) -> bool {
         self.set.covered(direction).is_some()
     }
 
@@ -404,7 +404,8 @@ fn coverage() -> Vec<Direction> {
 /// from the speakers so far (the least cosine to the nearest), until all are covered, [`MAX_IMAGINARY`]
 /// are in, or the layout is as wide as [`MAX_CHANNELS`].
 pub(crate) fn imaginary(layout: &SpeakerLayout, probes: &[Direction]) -> Vec<Direction> {
-    let covered = |layout: &SpeakerLayout| probes.iter().all(|&direction| layout.covers(direction));
+    let covered =
+        |layout: &SpeakerLayout| probes.iter().all(|&direction| layout.can_cover(direction));
     let candidates = candidates(layout);
     let mut closed = layout.clone();
     let mut added = Vec::new();

@@ -134,7 +134,7 @@ impl AnalogFilter {
         }
         let mut sos = Sos::new(rate);
         for direct in directs.iter() {
-            sos.push(Stage::of_direct(*direct).ok_or(MatchedZError::Unstable)?);
+            sos.push(Stage::from_direct(*direct).ok_or(MatchedZError::Unstable)?);
         }
         Ok(sos)
     }

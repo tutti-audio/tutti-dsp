@@ -240,21 +240,25 @@ impl Periodicity {
     }
 
     /// The coefficient at a lag in `first_lag - 1..=last_lag + 1`.
-    fn at(&self, lag: usize) -> f64 {
+    fn coefficient(&self, lag: usize) -> f64 {
         self.values[lag - (self.first_lag - 1)]
     }
 
     /// The lag refined to a fraction of a frame by a parabola through its coefficient and its
     /// neighbours', or `lag` when they do not bend down.
     fn refined(&self, lag: usize) -> f64 {
-        let peak = parabolic_peak(self.at(lag - 1), self.at(lag), self.at(lag + 1));
+        let peak = parabolic_peak(
+            self.coefficient(lag - 1),
+            self.coefficient(lag),
+            self.coefficient(lag + 1),
+        );
         lag as f64 + peak.offset
     }
 
     fn estimate(&self, config: &TempoConfig) -> TempoEstimate {
         // The score is the coefficient weighted by the prior, a negative coefficient read as zero.
         let scores: Vec<f64> = (self.first_lag..=self.last_lag)
-            .map(|lag| score(self.at(lag), self.tempo(lag as f64), config))
+            .map(|lag| score(self.coefficient(lag), self.tempo(lag as f64), config))
             .collect();
         let peaks = ranked_peaks(&scores);
         let candidate = |at: usize| {
@@ -263,7 +267,7 @@ impl Periodicity {
                 tempo: Bpm::new(self.tempo(self.refined(lag)))
                     .unwrap_or(config.min)
                     .clamp(config.min, config.max),
-                strength: Normalized::clamped(self.at(lag)),
+                strength: Normalized::clamped(self.coefficient(lag)),
             }
         };
         // The score has at least one local maximum: its largest value is one.

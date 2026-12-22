@@ -136,7 +136,7 @@ impl<F: Real> DrivenPole<F> {
     /// The pole of frame `i`: the design of the time plus the offset of `signal`, or the base pole
     /// where the offset moves nothing.
     #[inline]
-    pub(crate) fn at<G: Float>(&mut self, signal: &Modulation<'_, G>, i: usize) -> OnePole<F> {
+    pub(crate) fn pole_at<G: Float>(&mut self, signal: &Modulation<'_, G>, i: usize) -> OnePole<F> {
         let bits = signal.offset(i).to_bits();
         if bits != self.bits {
             self.bits = bits;

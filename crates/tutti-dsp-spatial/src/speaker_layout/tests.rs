@@ -87,7 +87,7 @@ fn the_weighted_vectors_point_at_the_source_with_unit_power() {
     for (name, layout) in layouts {
         let mut covered = 0;
         for direction in grid() {
-            if !layout.covers(direction) {
+            if !layout.can_cover(direction) {
                 continue;
             }
             let gains = layout.gains(direction);
@@ -157,9 +157,12 @@ fn a_direction_outside_the_speakers_is_the_nearest_speaker() {
     assert_eq!(stereo.gains(at(90.0, 0.0)).as_slice(), &[1.0, 0.0]);
     assert_eq!(stereo.gains(at(-90.0, 0.0)).as_slice(), &[0.0, 1.0]);
     let surround = SpeakerLayout::try_from(SoundSystem::Surround714).unwrap();
-    assert!(surround.covers(at(0.0, 90.0)), "above is inside the tops");
+    assert!(
+        surround.can_cover(at(0.0, 90.0)),
+        "above is inside the tops"
+    );
     let below = at(0.0, -90.0);
-    assert!(!surround.covers(below), "below has no speaker");
+    assert!(!surround.can_cover(below), "below has no speaker");
     let gains = surround.gains(below);
     let heard: Vec<usize> = (0..surround.len())
         .filter(|&k| gains.as_slice()[k] != 0.0)
@@ -195,7 +198,7 @@ fn every_direction_gets_gains_and_a_covered_one_keeps_its_base() {
                 assert!(gains.as_slice().iter().all(|&g| g >= 0.0 && g.is_finite()));
                 assert!((power(&gains) - 1.0).abs() < 1e-12, "{l} {direction:?}");
                 assert_eq!(gains.as_slice(), layout.gains(direction).as_slice());
-                if layout.covers(direction) {
+                if layout.can_cover(direction) {
                     covered += 1;
                     if layout.len() > 1 && !layout.is_planar() {
                         let sum = weighted_sum(layout, &gains);
@@ -336,7 +339,7 @@ fn zero_spread_is_vbap() {
         ("cube", cube()),
     ] {
         for direction in grid() {
-            if !layout.covers(direction) {
+            if !layout.can_cover(direction) {
                 continue;
             }
             let want = layout.gains(direction);
@@ -500,7 +503,7 @@ fn the_virtual_sources_ring_the_source_at_the_spread() {
 fn a_source_outside_the_layout_is_panned_at_any_spread() {
     let stereo = ring(&[30.0, -30.0]);
     let outside = at(40.0, 0.0);
-    assert!(!stereo.covers(outside));
+    assert!(!stereo.can_cover(outside));
     assert_eq!(
         stereo.mdap_gains(outside, SpreadAngle::POINT),
         stereo.gains(outside)

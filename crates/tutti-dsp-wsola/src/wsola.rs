@@ -296,7 +296,7 @@ impl<F: Float> Wsola<F> {
 
     /// The input frame `u` of channel `c`, zero before the stream.
     #[inline]
-    fn at(&self, c: usize, u: i64) -> F {
+    fn sample(&self, c: usize, u: i64) -> F {
         if u < 0 {
             F::ZERO
         } else {
@@ -382,7 +382,7 @@ impl<F: Float> Wsola<F> {
         let channels = self.width.count();
         for c in 0..channels {
             for n in 0..self.grain {
-                let x = self.at(c, cut + n as i64) * self.window[n];
+                let x = self.sample(c, cut + n as i64) * self.window[n];
                 self.overlap[c * self.grain + n] += x;
             }
         }

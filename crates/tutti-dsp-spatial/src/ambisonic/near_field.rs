@@ -363,7 +363,7 @@ impl<F: Float> Narrowed<F> {
         a: [F::ZERO; 2],
     };
 
-    fn of(section: &Section) -> Self {
+    fn from_section(section: &Section) -> Self {
         Self {
             e: section.e.map(F::from_design),
             a: section.a.map(F::from_design),
@@ -449,7 +449,7 @@ impl<F: Float> NearFieldCompensator<F> {
         let coefficients = filters.map(|filter| {
             let mut narrowed = [Narrowed::IDENTITY; MAX_SECTIONS];
             for (n, section) in narrowed.iter_mut().zip(&filter.sections[..filter.len]) {
-                *n = Narrowed::of(section);
+                *n = Narrowed::from_section(section);
             }
             narrowed
         });

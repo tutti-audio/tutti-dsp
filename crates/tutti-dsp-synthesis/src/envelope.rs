@@ -329,7 +329,7 @@ impl EnvelopeLeg {
     }
 
     /// Whether `elapsed` frames end the leg.
-    fn ended_by(&self, elapsed: f64) -> bool {
+    fn is_ended_by(&self, elapsed: f64) -> bool {
         elapsed >= self.frames * (1.0 - END_TOLERANCE)
     }
 
@@ -353,7 +353,7 @@ impl EnvelopeLeg {
     }
 
     fn level_after(&self, elapsed: f64) -> f64 {
-        if self.ended_by(elapsed) {
+        if self.is_ended_by(elapsed) {
             return self.end;
         }
         match self.motion {
@@ -681,7 +681,7 @@ impl Envelope {
         let mut left = frames.get() as u64;
         loop {
             let reach = self.count.saturating_add(left);
-            if !self.leg.ended_by(self.elapsed_at(reach)) {
+            if !self.leg.is_ended_by(self.elapsed_at(reach)) {
                 self.count = reach;
                 return;
             }
@@ -689,7 +689,7 @@ impl Envelope {
             let (mut low, mut end) = (self.count, reach);
             while low < end {
                 let mid = low + (end - low) / 2;
-                if self.leg.ended_by(self.elapsed_at(mid)) {
+                if self.leg.is_ended_by(self.elapsed_at(mid)) {
                     end = mid;
                 } else {
                     low = mid + 1;

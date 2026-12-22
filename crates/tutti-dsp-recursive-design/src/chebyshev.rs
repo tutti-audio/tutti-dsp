@@ -76,7 +76,7 @@ impl ChebyshevI {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        self.at(Edge::Checked, cutoff, rate)
+        self.design_at(Edge::Checked, cutoff, rate)
     }
 
     /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
@@ -84,11 +84,11 @@ impl ChebyshevI {
     /// `design` returns, bit for bit.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
-        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+        or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)
     }
 
     /// The cascade at the cutoff `edge` takes.
-    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+    fn design_at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         let n = usize::from(self.order.get());
         let a = libm::asinh(1.0 / epsilon(self.ripple.get())) / n as f64;
         let dc = dc_gain(n, self.ripple.get());
@@ -178,7 +178,7 @@ impl ChebyshevII {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        self.at(Edge::Checked, cutoff, rate)
+        self.design_at(Edge::Checked, cutoff, rate)
     }
 
     /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
@@ -186,11 +186,11 @@ impl ChebyshevII {
     /// `design` returns, bit for bit.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
-        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+        or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)
     }
 
     /// The cascade at the cutoff `edge` takes.
-    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+    fn design_at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         // The inverse of the type I poles with e = sqrt(10^(A/10) - 1) in place of 1 / e.
         let n = usize::from(self.order.get());
         let a = libm::asinh(epsilon(self.attenuation.get())) / n as f64;

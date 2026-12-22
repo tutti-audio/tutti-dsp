@@ -50,11 +50,15 @@ fn a_pulse_train_peaks_at_its_period_with_coefficient_k_minus_one_over_k() {
         let periodicity = Periodicity::new(Series::new(&curve), rate(50.0), &config).unwrap();
         let want = (count - 1) as f64 / count as f64;
         assert!(
-            (periodicity.at(period) - want).abs() < 1e-12,
+            (periodicity.coefficient(period) - want).abs() < 1e-12,
             "{count}x{period}"
         );
         let best = (periodicity.first_lag..=periodicity.last_lag)
-            .max_by(|&a, &b| periodicity.at(a).total_cmp(&periodicity.at(b)))
+            .max_by(|&a, &b| {
+                periodicity
+                    .coefficient(a)
+                    .total_cmp(&periodicity.coefficient(b))
+            })
             .unwrap();
         assert_eq!(best, period);
     }

@@ -189,7 +189,7 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
         if !spectra.iter().all(finite) {
             return Err(PartitionedResponseError::Overflow);
         }
-        let mass = Mass::of(taps.iter().map(|t| t.to_f64()));
+        let mass = Mass::from_taps(taps.iter().map(|t| t.to_f64()));
         Ok(Self {
             id: next_id(),
             rate,
@@ -793,7 +793,7 @@ impl<F: Float + FftFloat> Convolver<F> {
             return Err(ResponseRefused::Fading);
         }
         self.shape.admits(response)?;
-        self.follow.go(response.id, frames.get());
+        self.follow.fade_to(response.id, frames.get());
         for channel in &mut self.channels {
             channel.rebuild(self.follow.front, response);
         }

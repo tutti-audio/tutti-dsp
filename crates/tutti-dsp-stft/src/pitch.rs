@@ -148,7 +148,7 @@ impl<F: Float + FftFloat> PitchShifter<F> {
         let (length, hop) = (geometry.length().get(), geometry.hop().get());
         let lead = Self::lead_for(length, hop);
         let finished_len = (6 * hop + 8).next_power_of_two();
-        let stft = Stft::build(width, geometry, finished_len, lead);
+        let stft = Stft::with_finished_len(width, geometry, finished_len, lead);
         let mut shifter = Self {
             vocoder: crate::PhaseVocoder::from_stft(stft),
             stretch: StretchFactor::UNITY,

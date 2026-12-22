@@ -49,7 +49,7 @@ struct Grain {
 impl Grain {
     /// `e^(-alpha n) sin(omega n)` under the onset `(1 - cos(pi n / rise)) / 2` for `n` below
     /// `rise`, at age `n`.
-    fn at(&self) -> f64 {
+    fn sample(&self) -> f64 {
         let Design {
             omega, alpha, rise, ..
         } = self.design;
@@ -217,7 +217,7 @@ impl Fof {
         let mut y = 0.0;
         for slot in &mut self.slots {
             let Some(grain) = slot else { continue };
-            y += grain.at();
+            y += grain.sample();
             grain.age += 1.0;
             if grain.age >= grain.design.length {
                 *slot = None;

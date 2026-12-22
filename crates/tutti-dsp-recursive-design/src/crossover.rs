@@ -500,7 +500,7 @@ struct SplitSections<F> {
 impl<F: Real> SplitSections<F> {
     /// The sections at `g`, solved in `f64` and narrowed once. A `g` that is not a split's (not
     /// finite and above 0: no design holds one) is the identity.
-    fn at(g: f64) -> Self {
+    fn from_prewarped(g: f64) -> Self {
         let narrow = |c: SvfCoefficients<f64>, mix: [f64; 3]| SvfCoefficients {
             d: F::from_design(c.d),
             a2: F::from_design(c.a2),
@@ -716,7 +716,7 @@ impl<F: Real> Crossover<F> {
             width,
             design: Ramp::new(initial).steps(steps),
             states: vec![ChannelState::default(); width.count()].into_boxed_slice(),
-            interval_sections: [SplitSections::at(1.0); MAX_SPLITS],
+            interval_sections: [SplitSections::from_prewarped(1.0); MAX_SPLITS],
             interval_left: 0,
             interval: interval.get(),
             tail: Cell::new(None),
@@ -972,9 +972,9 @@ impl<F: Real> Crossover<F> {
     fn sections(design: &CrossoverDesign, splits: usize) -> [SplitSections<F>; MAX_SPLITS] {
         core::array::from_fn(|j| {
             if j < splits {
-                SplitSections::at(design.gains[j])
+                SplitSections::from_prewarped(design.gains[j])
             } else {
-                SplitSections::at(1.0)
+                SplitSections::from_prewarped(1.0)
             }
         })
     }

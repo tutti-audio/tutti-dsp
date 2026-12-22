@@ -75,7 +75,7 @@ impl SvfControls {
     /// ```
     #[must_use]
     pub fn design<F: Real>(&self, rate: SampleRate) -> Svf<F> {
-        Tone::of(self.shape).solve(self.cutoff, self.q.get(), rate)
+        Tone::from_shape(self.shape).solve(self.cutoff, self.q.get(), rate)
     }
 
     /// The controls with every value moved into the range the clamped designs take: the same
@@ -120,7 +120,7 @@ fn clamped_q(q: f64) -> f64 {
 pub(crate) struct Tone([f64; 8]);
 
 impl Tone {
-    pub(crate) fn of(shape: SvfShape) -> Self {
+    pub(crate) fn from_shape(shape: SvfShape) -> Self {
         // [times, over, damping, m0, plus, per_k, then, m2]
         let flat = |m0: f64, plus: f64, per_k: f64, m2: f64| {
             Self([1.0, 1.0, 1.0, m0, plus, per_k, 1.0, m2])

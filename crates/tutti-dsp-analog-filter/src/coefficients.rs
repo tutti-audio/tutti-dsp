@@ -101,7 +101,7 @@ impl<F: Real> Chain<F> {
     /// The stages in the increment form `v = G (a - s)`, which keeps a small `G` exact where `G a +
     /// (1 - G) s` would round `1 - G`. `saturate` acts on each stage input.
     #[inline(always)]
-    fn at(g1: F, s: &[F; 4], u: F, saturate: impl Fn(F) -> F) -> Self {
+    fn new(g1: F, s: &[F; 4], u: F, saturate: impl Fn(F) -> F) -> Self {
         let mut a = [saturate(u); 4];
         let mut y = [F::ZERO; 4];
         let mut v = [F::ZERO; 4];
@@ -149,7 +149,10 @@ impl<F: Real> LadderCoefficients<F> {
     /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
     /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
     pub fn new(controls: &LadderControls, rate: SampleRate) -> Result<Self, DesignError> {
-        Ok(Self::at(prewarp(controls.cutoff, rate)?, controls))
+        Ok(Self::from_prewarped(
+            prewarp(controls.cutoff, rate)?,
+            controls,
+        ))
     }
 
     /// As [`new`](Self::new) with the cutoff moved into
@@ -158,7 +161,7 @@ impl<F: Real> LadderCoefficients<F> {
     /// so no controls are refused. Inside the ranges it is the set `new` designs, bit for bit.
     #[must_use]
     pub fn new_clamped(controls: &LadderControls, rate: SampleRate) -> Self {
-        Self::at(
+        Self::from_prewarped(
             prewarp_clamped(controls.cutoff, rate),
             &LadderControls {
                 drive: clamp_drive(controls.drive),
@@ -168,7 +171,7 @@ impl<F: Real> LadderCoefficients<F> {
     }
 
     /// The set of `controls` at the prewarped gain `g`.
-    fn at(g: f64, controls: &LadderControls) -> Self {
+    fn from_prewarped(g: f64, controls: &LadderControls) -> Self {
         Self {
             g1: F::from_design(g / (1.0 + g)),
             k: F::from_design(4.0 * controls.resonance.get()),
@@ -204,7 +207,7 @@ impl<F: Real> LadderCoefficients<F> {
     #[inline]
     pub fn tick_linear(&self, state: &mut LadderState<F>, x: F) -> F {
         let u = self.linear_loop(&state.0, x * self.drive);
-        Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ladder_type)
+        Chain::new(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ladder_type)
     }
 
     /// Filters one sample as [`LadderSaturation::Input`] would, ignoring this set's own
@@ -213,7 +216,7 @@ impl<F: Real> LadderCoefficients<F> {
     #[inline]
     pub fn tick_input(&self, state: &mut LadderState<F>, x: F) -> F {
         let u = self.linear_loop(&state.0, x * self.drive).tanh();
-        Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ladder_type)
+        Chain::new(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ladder_type)
     }
 
     /// Filters one sample as [`LadderSaturation::PerStage`] would, ignoring this set's own
@@ -229,7 +232,7 @@ impl<F: Real> LadderCoefficients<F> {
     pub fn tick_per_stage(&self, state: &mut LadderState<F>, x: F) -> F {
         let x = x * self.drive;
         let u = self.per_stage_loop(&state.0, x);
-        Chain::at(self.g1, &state.0, u, F::tanh).finish(&mut state.0, self.ladder_type)
+        Chain::new(self.g1, &state.0, u, F::tanh).finish(&mut state.0, self.ladder_type)
     }
 
     /// The loop variable of a [`PerStage`](LadderSaturation::PerStage) frame: [`NEWTON_CAP`] Newton
@@ -240,7 +243,7 @@ impl<F: Real> LadderCoefficients<F> {
         let g2 = g1 * g1;
         let g4 = g2 * g2;
         let residual = |u: F| {
-            let chain = Chain::at(g1, s, u, F::tanh);
+            let chain = Chain::new(g1, s, u, F::tanh);
             let mut gain = g4;
             for a in chain.a {
                 gain *= F::ONE - a * a;

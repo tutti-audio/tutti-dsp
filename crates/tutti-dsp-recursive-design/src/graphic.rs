@@ -134,7 +134,7 @@ impl GraphicBands {
         for (&centre, &gain) in self.centres().iter().zip(gains) {
             let stage = if prewarp(centre, rate).is_ok() {
                 let direct = SecondOrder::<f64>::peaking(centre, q, gain, rate)?;
-                Stage::of_direct(direct).ok_or(DesignError::Unstable)?
+                Stage::from_direct(direct).ok_or(DesignError::Unstable)?
             } else {
                 Stage::IDENTITY
             };
@@ -173,7 +173,7 @@ impl GraphicBands {
             let stage = if prewarp(centre, rate).is_ok() {
                 SecondOrder::<f64>::peaking(clamp_cutoff(centre, rate), q, gain, rate)
                     .ok()
-                    .and_then(Stage::of_direct)
+                    .and_then(Stage::from_direct)
             } else {
                 None
             };

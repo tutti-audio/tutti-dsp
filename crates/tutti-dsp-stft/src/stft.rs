@@ -44,7 +44,7 @@ impl Clock {
     };
 
     /// The position `ahead` whole output frames and `extra` fractional ones past the frames read.
-    fn at(&self, ahead: usize, extra: f64) -> f64 {
+    fn position_at(&self, ahead: usize, extra: f64) -> f64 {
         self.anchor + ((self.since + ahead) as f64 + extra) * self.rate
     }
 
@@ -217,12 +217,12 @@ impl<F: Float + FftFloat> Stft<F> {
     /// size and wherever it falls on the hop.
     #[must_use]
     pub fn new(width: ChannelCount, geometry: ColaGeometry) -> Self {
-        Self::build(width, geometry, geometry.hop().get(), 0)
+        Self::with_finished_len(width, geometry, geometry.hop().get(), 0)
     }
 
     /// A transform whose finished-output ring holds `finished_len` frames (rounded up to a power
     /// of two) and whose stream is led with `lead` frames of silence beyond the window's.
-    pub(crate) fn build(
+    pub(crate) fn with_finished_len(
         width: ChannelCount,
         geometry: ColaGeometry,
         finished_len: usize,
@@ -642,7 +642,7 @@ impl<F: Float + FftFloat> Stft<F> {
         extra: f64,
         slip: &mut f64,
     ) -> usize {
-        let position = self.clock.at(ahead, extra) - *slip;
+        let position = self.clock.position_at(ahead, extra) - *slip;
         let start = Cursor {
             last_start,
             ..self.cursor

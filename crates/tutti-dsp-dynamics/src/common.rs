@@ -74,7 +74,11 @@ impl<F: Float> Designed<F> {
 
     /// The design of `controls`, the clamped one of [`SvfControls::design`].
     #[inline]
-    pub(crate) fn of(&mut self, controls: SvfControls, rate: SampleRate) -> SvfCoefficients<F> {
+    pub(crate) fn coefficients(
+        &mut self,
+        controls: SvfControls,
+        rate: SampleRate,
+    ) -> SvfCoefficients<F> {
         match self.0 {
             Some((from, coefficients)) if from == controls => coefficients,
             _ => {

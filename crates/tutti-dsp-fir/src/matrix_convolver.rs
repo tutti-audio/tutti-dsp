@@ -332,7 +332,7 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
             return Err(ResponseRefused::Fading);
         }
         self.shape.admits_matrix(response)?;
-        self.follow.go(response.id, frames.get());
+        self.follow.fade_to(response.id, frames.get());
         for (path, response) in self.paths.iter_mut().zip(&response.paths) {
             path.0.rebuild(self.follow.front, response);
         }

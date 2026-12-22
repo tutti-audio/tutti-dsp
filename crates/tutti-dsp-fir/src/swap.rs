@@ -375,9 +375,9 @@ impl Follow {
         }
     }
 
-    /// Goes to the response `id`, over `frames` frames. The caller has checked its shape, and then
+    /// Fades to the response `id`, over `frames` frames. The caller has checked its shape, and then
     /// re-forms the front side of every channel from it.
-    pub(crate) fn go(&mut self, id: u64, frames: usize) {
+    pub(crate) fn fade_to(&mut self, id: u64, frames: usize) {
         self.fade = (frames > 0).then_some(Fade {
             outgoing: self.current,
             done: 0,

@@ -68,7 +68,7 @@ impl Butterworth {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        self.at(Edge::Checked, cutoff, rate)
+        self.design_at(Edge::Checked, cutoff, rate)
     }
 
     /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
@@ -76,11 +76,11 @@ impl Butterworth {
     /// `design` returns, bit for bit.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
-        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+        or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)
     }
 
     /// The cascade at the cutoff `edge` takes.
-    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+    fn design_at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         cascade(self.filter_type, edge, self.order, 1, cutoff, rate)
     }
 }
@@ -183,7 +183,7 @@ impl LinkwitzRiley {
     ///
     /// [`DesignError::Cutoff`] for a cutoff outside `(0, Nyquist)`.
     pub fn design(&self, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
-        self.at(Edge::Checked, cutoff, rate)
+        self.design_at(Edge::Checked, cutoff, rate)
     }
 
     /// As [`design`](Self::design) with `cutoff` moved into [`cutoff_range`](tutti_dsp_section::cutoff_range)
@@ -191,11 +191,11 @@ impl LinkwitzRiley {
     /// `design` returns, bit for bit.
     #[must_use]
     pub fn design_clamped(&self, cutoff: Hz, rate: SampleRate) -> Sos {
-        or_empty(self.at(Edge::Clamped, cutoff, rate), rate)
+        or_empty(self.design_at(Edge::Clamped, cutoff, rate), rate)
     }
 
     /// The cascade at the cutoff `edge` takes.
-    fn at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
+    fn design_at(&self, edge: Edge, cutoff: Hz, rate: SampleRate) -> Result<Sos, DesignError> {
         cascade(
             self.filter_type,
             edge,

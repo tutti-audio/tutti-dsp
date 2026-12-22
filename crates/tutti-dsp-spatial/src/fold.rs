@@ -232,7 +232,7 @@ struct Gains {
 }
 
 impl Gains {
-    fn of(levels: &FoldLevels) -> Self {
+    fn from_levels(levels: &FoldLevels) -> Self {
         let level = |a: Amplitude| a.get();
         Self {
             centre: level(levels.centre),
@@ -243,7 +243,7 @@ impl Gains {
     }
 
     /// The gain a missing speaker folds at: by the class it belongs to.
-    fn of_missing(&self, missing: Speaker) -> f64 {
+    fn missing_gain(&self, missing: Speaker) -> f64 {
         use Speaker::*;
         if is_overhead(missing) {
             self.height
@@ -369,7 +369,7 @@ fn placed(src: &[Speaker], dst: &[Speaker], gains: &Gains) -> Result<Rows, FoldE
                     if reposition {
                         1.0
                     } else {
-                        gains.of_missing(speaker)
+                        gains.missing_gain(speaker)
                     },
                 );
             }
@@ -448,7 +448,7 @@ impl<F: Float> Fold<F> {
                 return Err(FoldError::NoChannels { end });
             }
         }
-        let gains = Gains::of(&levels);
+        let gains = Gains::from_levels(&levels);
         let rows = if src == dst {
             (0..src.channels().count())
                 .map(|i| alloc::vec![(i, 1.0)])

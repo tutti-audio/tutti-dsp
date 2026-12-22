@@ -136,7 +136,7 @@ impl MinBlepTable {
     /// The step `offset` samples after the discontinuity, by linear interpolation between entries
     /// (Brandt, section 4.2: linear interpolation is adequate when the oversampling is large
     /// enough). Past the last entry it is the last entry.
-    fn at(&self, offset: f64) -> f64 {
+    fn value_at(&self, offset: f64) -> f64 {
         let place = offset * self.oversampling.get() as f64;
         let last = self.step.len() - 1;
         let index = Real::floor(place) as usize;
@@ -325,7 +325,7 @@ impl MinBlep {
         let len = self.ring.len();
         let mut slot = self.head;
         for k in 0..len {
-            self.ring[slot] += height * (self.table.at(k as f64 + age.get()) - 1.0);
+            self.ring[slot] += height * (self.table.value_at(k as f64 + age.get()) - 1.0);
             slot += 1;
             if slot == len {
                 slot = 0;

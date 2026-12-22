@@ -208,7 +208,7 @@ impl MatchedBell {
     fn stage(centre: Hz, q: Q, gain: f64, rate: SampleRate) -> Option<Stage> {
         let boost = matched(centre, q, Db::new(gain.abs()), rate);
         let direct = if gain < 0.0 { inverse(boost) } else { boost };
-        Stage::of_direct(direct)
+        Stage::from_direct(direct)
     }
 
     /// The cascade of the one `stage`.

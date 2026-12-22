@@ -180,7 +180,10 @@ impl<F: Real> SallenKeyCoefficients<F> {
     /// [`DesignError::Cutoff`] for a cutoff that is not above 0 Hz and below the Nyquist
     /// frequency, where `tan(pi fc / fs)` of the prewarping is zero or diverges.
     pub fn new(controls: &SallenKeyControls, rate: SampleRate) -> Result<Self, DesignError> {
-        Ok(Self::at(prewarp(controls.cutoff, rate)?, controls))
+        Ok(Self::from_prewarped(
+            prewarp(controls.cutoff, rate)?,
+            controls,
+        ))
     }
 
     /// As [`new`](Self::new) with the cutoff moved into
@@ -189,7 +192,7 @@ impl<F: Real> SallenKeyCoefficients<F> {
     /// so no controls are refused. Inside the ranges it is the set `new` designs, bit for bit.
     #[must_use]
     pub fn new_clamped(controls: &SallenKeyControls, rate: SampleRate) -> Self {
-        Self::at(
+        Self::from_prewarped(
             prewarp_clamped(controls.cutoff, rate),
             &SallenKeyControls {
                 drive: clamp_drive(controls.drive),
@@ -199,7 +202,7 @@ impl<F: Real> SallenKeyCoefficients<F> {
     }
 
     /// The set of `controls` at the prewarped gain `g`.
-    fn at(g: f64, controls: &SallenKeyControls) -> Self {
+    fn from_prewarped(g: f64, controls: &SallenKeyControls) -> Self {
         Self {
             g: F::from_design(g),
             k: F::from_design(SELF_OSCILLATION * controls.resonance.get()),

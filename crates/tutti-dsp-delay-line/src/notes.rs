@@ -80,7 +80,7 @@ impl NoteTimes {
     }
 
     /// Channel `c`'s note.
-    pub(crate) fn of_channel(&self, c: usize) -> NoteDuration {
+    pub(crate) fn channel_note(&self, c: usize) -> NoteDuration {
         if self.0.linked {
             self.0.notes[0]
         } else {

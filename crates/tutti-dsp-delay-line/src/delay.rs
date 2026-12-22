@@ -242,7 +242,7 @@ impl<F: Float> Delay<F> {
     /// ([`Bpm::to_frames_per_beat`]), clamped into the line. A tempo too slow for a finite count of
     /// frames a beat reads as the longest delay.
     fn note_position(&self, c: usize, tempo: Bpm) -> ReadPosition {
-        let beats = self.notes.of_channel(c).to_beat_duration();
+        let beats = self.notes.channel_note(c).to_beat_duration();
         tempo
             .to_frames_per_beat(self.rate)
             .map_or(self.end, |per_beat| {

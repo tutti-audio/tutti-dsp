@@ -20,7 +20,9 @@ impl fmt::Debug for Mass {
 }
 
 impl Mass {
-    pub(crate) fn of(taps: impl DoubleEndedIterator<Item = f64> + ExactSizeIterator) -> Self {
+    pub(crate) fn from_taps(
+        taps: impl DoubleEndedIterator<Item = f64> + ExactSizeIterator,
+    ) -> Self {
         let mut mass = vec![0.0; taps.len() + 1];
         let mut sum = 0.0;
         for (k, tap) in taps.enumerate().rev() {

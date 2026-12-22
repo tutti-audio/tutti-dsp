@@ -51,7 +51,7 @@ enum Scale {
 
 impl Scale {
     /// The full-sphere scale of `normalization`, or `None` for a 2D one.
-    fn of(normalization: AmbisonicNormalization) -> Option<Self> {
+    fn from_normalization(normalization: AmbisonicNormalization) -> Option<Self> {
         use AmbisonicNormalization as N;
         match normalization {
             N::Sn3d => Some(Self::Sn3d),
@@ -109,7 +109,10 @@ pub(super) fn rows(src: AmbisonicFormat, dst: AmbisonicFormat) -> Result<Rows, F
     let scales = if from == to {
         None
     } else {
-        match (Scale::of(from), Scale::of(to)) {
+        match (
+            Scale::from_normalization(from),
+            Scale::from_normalization(to),
+        ) {
             (Some(f), Some(t)) => Some((f, t)),
             _ => {
                 return Err(FoldError::PlanarNormalization {
