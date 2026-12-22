@@ -11,7 +11,7 @@ use tutti_dsp_dynamics::{
     Lookahead, LoudnessMeter, Multiband, MultibandControls, MultibandSignals, TruePeakMeter,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
-use tutti_dsp_recursive_design::CrossoverDesign;
+use tutti_dsp_recursive_design::{CrossoverDesign, MAX_SPLITS};
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
 
 const FRAMES: usize = 512;
@@ -184,8 +184,9 @@ fn processors(c: &mut Criterion) {
             run(
                 |block| {
                     let bands = [undriven; CrossoverDesign::MAX_BANDS];
+                    let splits = [still; MAX_SPLITS];
                     multiband
-                        .process(MultibandSignals { bands }, block)
+                        .process(MultibandSignals { splits, bands }, block)
                         .unwrap()
                 },
                 &input,

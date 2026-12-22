@@ -6,7 +6,7 @@ use core::ops::Range;
 use core::slice;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_dsp_interpolation::{Modulation, Offset, Ramp};
+use tutti_dsp_interpolation::{Modulation, Ramp};
 use tutti_dsp_recursive_design::{
     Crossover, CrossoverDesign, CrossoverError, CrossoverSignals, MAX_SPLITS,
 };
@@ -51,13 +51,16 @@ impl MultibandControls {
     }
 }
 
-/// The per-frame offsets a [`Multiband`] adds to its bands' controls, lowest band first: each band's
-/// are the [`DynamicsSignals`] of its compressor, all required. The entries past the bands are not
-/// read and may be of any length. A signal of a band is at least as long as the frames a call
-/// renders: [`process`](Multiband::process) refuses a shorter one and renders nothing. The splits,
-/// bypasses and solos have no signal.
+/// The per-frame offsets a [`Multiband`] adds to its splits and its bands' controls, all required:
+/// each split's is the one its [`Crossover`] takes ([`CrossoverSignals`]) and each band's are the
+/// [`DynamicsSignals`] of its compressor, lowest first. The entries past the splits and past the
+/// bands are not read and may be of any length. A signal that is read is at least as long as the
+/// frames a call renders: [`process`](Multiband::process) refuses a shorter one and renders
+/// nothing. Bypasses and solos have no signal.
 #[derive(Clone, Copy, Debug)]
 pub struct MultibandSignals<'a, F> {
+    /// The offset of each split, lowest first, as [`CrossoverSignals::splits`].
+    pub splits: [Modulation<'a, F>; MAX_SPLITS],
     /// The offsets of each band's compressor.
     pub bands: [DynamicsSignals<'a, F>; CrossoverDesign::MAX_BANDS],
 }
@@ -122,8 +125,10 @@ impl<'a> IntoIterator for &'a BandReductions {
 /// is mixed back from its uncompressed signal and a band that is not soloed while another is falls
 /// silent, both over the ramp the multiband was built with.
 ///
-/// The latency is 0 and the [`tail`](Self::tail) the crossover's ([`Tail::Unknown`] while a split moves), then the compressors' (their gains keep moving after the bands go silent). The moving splits are
-/// the crossover's: safe, and ramped over the same `steps`. The scratch is sized when it is built, so
+/// The latency is 0 and the [`tail`](Self::tail) the crossover's ([`Tail::Unknown`] while a split
+/// moves or an offset drives one), then the compressors' (their gains keep moving after the bands go
+/// silent). The moving splits are the crossover's: safe, ramped over the same `steps`, and offset
+/// frame by frame by [`MultibandSignals::splits`], a [`Crossover::STRIDE`] at a time. The scratch is sized when it is built, so
 /// nothing allocates after.
 ///
 /// # Examples
@@ -132,7 +137,7 @@ impl<'a> IntoIterator for &'a BandReductions {
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_dynamics::{DynamicsSignals, Multiband, MultibandControls, MultibandSignals};
 /// use tutti_dsp_interpolation::{Modulation, Offset};
-/// use tutti_dsp_recursive_design::CrossoverDesign;
+/// use tutti_dsp_recursive_design::{CrossoverDesign, MAX_SPLITS};
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
 /// let rate = SampleRate::HZ_48000;
@@ -149,12 +154,13 @@ impl<'a> IntoIterator for &'a BandReductions {
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
-/// // Nothing drives the bands' controls.
+/// // Nothing drives the splits or the bands' controls.
 /// let zeros = vec![0.0f32; 4_800];
 /// let still = Modulation { law: Offset::Linear, frames: &zeros };
 /// let band = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
 /// let bands = [band; CrossoverDesign::MAX_BANDS];
-/// multiband.process(MultibandSignals { bands }, &mut block).unwrap();
+/// let splits = [still; MAX_SPLITS];
+/// multiband.process(MultibandSignals { splits, bands }, &mut block).unwrap();
 /// assert!((output[4_799] - 0.25).abs() < 1e-3);
 /// assert!((output[2 * 4_800 - 1] - 0.25).abs() < 1e-3);
 /// ```
@@ -170,6 +176,8 @@ pub struct Multiband<F: Float> {
     bypass: Vec<Ramp<F>>,
     /// 1 audible, 0 silenced by another band's solo.
     audible: Vec<Ramp<F>>,
+    /// Whether the last call ran a split under an offset.
+    split_modulated: bool,
     deepest: [Db; CrossoverDesign::MAX_BANDS],
     /// The chunk's bands, band-major, planar.
     split: Box<[F]>,
@@ -213,6 +221,7 @@ impl<F: Float> Multiband<F> {
                 .map(|_| Ramp::new(F::ZERO).steps(steps))
                 .collect(),
             audible: (0..bands).map(|_| Ramp::new(F::ONE).steps(steps)).collect(),
+            split_modulated: false,
             deepest: [Db::UNITY; CrossoverDesign::MAX_BANDS],
             split: vec![F::ZERO; bands * width.count() * CHUNK].into_boxed_slice(),
             squeezed: vec![F::ZERO; width.count() * CHUNK].into_boxed_slice(),
@@ -242,15 +251,28 @@ impl<F: Float> Multiband<F> {
             compressor.reset();
         }
         self.jump_to_target();
+        self.split_modulated = false;
         self.deepest = [Db::UNITY; CrossoverDesign::MAX_BANDS];
+    }
+
+    /// Moves the crossover's ramp and the count its driven splits' stride counts in on as running
+    /// `frames` frames of silence with offsets of 0 would ([`Crossover::advance`]), in a time that
+    /// does not depend on `frames`. Call it for the frames a node skips, on a multiband that
+    /// [is at rest](Self::is_at_rest).
+    pub fn advance(&mut self, frames: Samples) {
+        self.crossover.advance(frames);
+        if frames.get() > 0 {
+            self.split_modulated = self.crossover.is_modulated();
+        }
     }
 
     /// Whether the multiband has come to rest on silence: the crossover is at rest
     /// ([`Crossover::is_at_rest`]), no bypass or solo ramp is moving and every band's compressor is
     /// at rest on a silent key ([`Dynamics::is_at_rest`]). One more frame of silence then changes no
     /// state, so that a stretch of silence leaves the multiband as it is, bit for bit, and a node that
-    /// has run silence until this is true can report idle and skip. There is nothing to move on by
-    /// the silence skipped: the crossover's intervals count only while a split moves. The bands' keys
+    /// has run silence until this is true can report idle and skip, calling
+    /// [`advance`](Self::advance) for the frames skipped: the stride of driven splits counts every
+    /// frame. The bands' keys
     /// are the crossover's bands, which read as exactly silence once its ring has ended. The readings of [`take_deepest`](Self::take_deepest) are not state in this
     /// sense. Costs a pass over the states and a step for each band, and allocates nothing.
     #[must_use]
@@ -355,8 +377,8 @@ impl<F: Float> Multiband<F> {
     /// is an all-pass and dies sooner, but the gains need be neither.
     ///
     /// While the splits are moving the answer is [`Tail::Unknown`], as [`Crossover::tail`] says, and
-    /// so it is after a call in which an offset moved a band's control ([`MultibandSignals`]), until a
-    /// call of offsets of zero or a [`reset`](Self::reset).
+    /// so it is after a call in which an offset moved a split or a band's control
+    /// ([`MultibandSignals`]), until a call of offsets of zero or a [`reset`](Self::reset).
     /// The crossover's ring-out is read from the poles of its sections and kept until the splits'
     /// target or the floor changes, and the compressors' from their ballistics: no filter runs, so
     /// a block may ask.
@@ -364,6 +386,9 @@ impl<F: Float> Multiband<F> {
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.split_modulated {
+            return Tail::Unknown;
+        }
         let gains = self
             .compressors
             .iter()
@@ -416,6 +441,9 @@ impl<F: Float> Multiband<F> {
     /// ```
     #[must_use]
     pub fn tail_at(&self, controls: &MultibandControls, floor: Db) -> Tail {
+        if self.split_modulated {
+            return Tail::Unknown;
+        }
         let bands = &controls.bands[..self.bands.min(controls.bands.len())];
         let any_solo = bands.iter().any(|b| b.solo);
         let mut gains = Tail::None;
@@ -445,24 +473,30 @@ impl<F: Float> Multiband<F> {
     }
 
     /// Runs the block's input into its output through the crossover, the compressors and the sum,
-    /// each band's controls offset frame by frame by `signals`. Allocates nothing.
+    /// the splits and each band's controls offset frame by frame by `signals`. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the multiband's width or a band's signal is
-    /// shorter than the block. Nothing is processed then.
+    /// [`BlockMismatch`] when the block's channels are not the multiband's width or the signal of a
+    /// split or of a band is shorter than the block. Nothing is processed then.
     pub fn process(
         &mut self,
         signals: MultibandSignals<'_, F>,
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
+        for split in &signals.splits[..self.bands - 1] {
+            split.check(block.frames())?;
+        }
         for band in &signals.bands[..self.bands] {
             band.check(block.frames())?;
         }
         let length = block.frames();
         let frames = length.get();
         let mut start = 0;
+        if frames > 0 {
+            self.split_modulated = false;
+        }
         while start < frames {
             let end = (start + CHUNK).min(frames);
             self.chunk(&signals, start..end, &mut block.slice_mut(start..end));
@@ -496,17 +530,16 @@ impl<F: Float> Multiband<F> {
                 let mut crossing = Block::new(*input, split);
                 debug_assert!(crossing.is_ok(), "the scratch is `n` frames long");
                 if let Ok(crossing) = &mut crossing {
-                    // Nothing drives the splits.
-                    let zeros = [F::ZERO; CHUNK];
-                    let still = Modulation {
-                        law: Offset::Linear,
-                        frames: &zeros[..n],
-                    };
+                    // The entries past the splits are not read, whatever their length.
                     let splits = CrossoverSignals {
-                        splits: [still; MAX_SPLITS],
+                        splits: signals.splits.map(|signal| Modulation {
+                            law: signal.law,
+                            frames: signal.frames.get(frames.clone()).unwrap_or(&[]),
+                        }),
                     };
                     let crossed = self.crossover.process(splits, crossing);
                     debug_assert!(crossed.is_ok(), "the scratch is the crossover's width");
+                    self.split_modulated |= self.crossover.is_modulated();
                 }
             }
         }

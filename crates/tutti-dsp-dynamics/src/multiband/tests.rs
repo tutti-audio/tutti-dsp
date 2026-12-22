@@ -2,11 +2,12 @@ use core::f64::consts::{PI, TAU};
 
 use tutti_dsp_fixtures::{assert_tail_covers, noise, tail_stimuli};
 use tutti_dsp_lti::{Lti, TAIL_FLOOR};
+use tutti_dsp_recursive_design::{Crossover, CrossoverSignals, MAX_SPLITS};
 use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 
 use super::*;
 use crate::Follower;
-use crate::testing::{CUTS, amp, db, linear, render};
+use crate::testing::{CUTS, amp, db, linear, octaves, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const RAMP: Samples = Samples::new(240);
@@ -32,7 +33,8 @@ fn driven<F: Float>(
             band.threshold = linear(offset);
         }
     }
-    multiband.process(MultibandSignals { bands }, block)
+    let splits = [zeros; MAX_SPLITS];
+    multiband.process(MultibandSignals { splits, bands }, block)
 }
 
 /// Runs a block with nothing driving a control.
@@ -735,8 +737,8 @@ fn sound_back<F: Float>(m: &mut Multiband<F>) -> Vec<F> {
 
 /// A multiband that has run silence until `is_at_rest`, and is then skipped, gives the bits of one that
 /// ran the silence on, once the sound is back, in both floats, under the flush-to-zero the nodes run
-/// in. There is nothing to move on by the silence: the crossover's intervals count only while a split
-/// moves.
+/// in. The stride of driven splits is moved on by `advance`
+/// ([`Multiband::advance`]), which a skip with no offsets does not show.
 #[test]
 fn a_multiband_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
     fn check<F: Float>() {
@@ -912,4 +914,117 @@ fn the_tail_counts_the_makeup_and_covers_the_worst_input() {
         tail,
         strike,
     );
+}
+
+/// Runs `input` through `m` in calls of `cut` frames with the splits offset in octaves by `splits`
+/// (a split past the slice is offset by zeros) and no band driven.
+fn split_driven(m: &mut Multiband<f64>, input: &[f64], splits: &[&[f64]], cut: usize) -> Vec<f64> {
+    let zeros = vec![0.0; input.len()];
+    let still = DynamicsSignals {
+        threshold: linear(&zeros),
+        makeup: linear(&zeros),
+        attack: linear(&zeros),
+        release: linear(&zeros),
+    };
+    render(ChannelCount::MONO, input, cut, |range, block| {
+        let splits = core::array::from_fn(|j| {
+            octaves(&splits.get(j).copied().unwrap_or(&zeros)[range.clone()])
+        });
+        let bands = [still; CrossoverDesign::MAX_BANDS];
+        m.process(MultibandSignals { splits, bands }, block)
+            .unwrap();
+    })
+}
+
+/// The splits' offsets reach the crossover: with every compressor doing nothing the output is the
+/// sum of the bands of a `Crossover` driven by the same signals, at any cut, over more than the
+/// scratch takes at once. A skip by `advance` then renders what running the silence does.
+#[test]
+fn the_split_offsets_drive_the_crossover() {
+    let splits = [200.0, 2_000.0];
+    let x = noise(700, 71);
+    let low = tutti_dsp_fixtures::sine(700, Hz::new(91.0), RATE);
+    let high = tutti_dsp_fixtures::sine(700, Hz::new(233.0), RATE);
+    let mut crossover =
+        Crossover::<f64>::new(ChannelCount::MONO, design(&splits), RAMP, Samples::new(16)).unwrap();
+    let mut bands = vec![0.0; 3 * 700];
+    let mut block = Block::new(
+        Planes::mono(&x),
+        PlanesMut::new(&mut bands, ChannelCount::from_count(3)).unwrap(),
+    )
+    .unwrap();
+    let mut signals = [octaves(&low[..]); MAX_SPLITS];
+    signals[1] = octaves(&high[..]);
+    crossover
+        .process(CrossoverSignals { splits: signals }, &mut block)
+        .unwrap();
+    let want: Vec<f64> = (0..700)
+        .map(|i| bands[i] + bands[700 + i] + bands[1_400 + i])
+        .collect();
+    for cut in [700, 64, 17, 1] {
+        let mut m = multiband::<f64>(ChannelCount::MONO, &splits);
+        let got = split_driven(&mut m, &x, &[&low, &high], cut);
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                (g - w).abs() < 1e-12,
+                "cut {cut} frame {i}: {g} against {w}"
+            );
+        }
+    }
+
+    let mut ran = multiband::<f64>(ChannelCount::MONO, &splits);
+    let mut skipped = ran.clone();
+    split_driven(&mut ran, &[0.0; 13], &[], 13);
+    skipped.advance(Samples::new(13));
+    assert_eq!(
+        split_driven(&mut skipped, &x, &[&low, &high], 700),
+        split_driven(&mut ran, &x, &[&low, &high], 700),
+    );
+}
+
+/// The signal of a split is checked before anything runs, one past the splits is not read, and a call
+/// with a split driven states no tail, though the call ran on past its driven chunk; a call of
+/// zeros gives the figure again.
+#[test]
+fn a_split_signal_is_checked_and_marks_the_tail() {
+    let mut m = multiband::<f64>(ChannelCount::MONO, &[200.0, 2_000.0]);
+    let figure = m.tail(TAIL_FLOOR);
+    let (input, zeros, short) = (vec![0.5f64; 200], vec![0.0f64; 200], vec![0.0f64; 199]);
+    let mut output = vec![7.0f64; 200];
+    let still = DynamicsSignals {
+        threshold: linear(&zeros),
+        makeup: linear(&zeros),
+        attack: linear(&zeros),
+        release: linear(&zeros),
+    };
+    let bands = [still; CrossoverDesign::MAX_BANDS];
+    let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    let mut splits = [octaves(&zeros[..]); MAX_SPLITS];
+    splits[1] = octaves(&short[..]);
+    assert_eq!(
+        m.process(MultibandSignals { splits, bands }, &mut block),
+        Err(BlockMismatch::Frames {
+            expected: Samples::new(200),
+            found: Samples::new(199),
+        })
+    );
+    splits[1] = octaves(&zeros[..]);
+    splits[2] = octaves(&[]);
+    m.process(MultibandSignals { splits, bands }, &mut block)
+        .unwrap();
+    assert_eq!(m.tail(TAIL_FLOOR), figure);
+
+    // Driven in its first frames only: the last chunk of the call reads zeros.
+    let mut start = vec![0.0f64; 200];
+    start[0] = 1.0;
+    splits[0] = octaves(&start[..]);
+    m.process(MultibandSignals { splits, bands }, &mut block)
+        .unwrap();
+    assert_eq!(m.tail(TAIL_FLOOR), Tail::Unknown);
+    let asked = MultibandControls::new(design(&[200.0, 2_000.0]));
+    assert_eq!(m.tail_at(&asked, TAIL_FLOOR), Tail::Unknown);
+    splits[0] = octaves(&zeros[..]);
+    m.process(MultibandSignals { splits, bands }, &mut block)
+        .unwrap();
+    assert_eq!(m.tail(TAIL_FLOOR), figure);
 }

@@ -10,7 +10,7 @@ use tutti_dsp_dynamics::{
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_recursive_design::CrossoverDesign;
+use tutti_dsp_recursive_design::{CrossoverDesign, MAX_SPLITS};
 use tutti_units::{CompressionRatio, Db, Hz, Q, SampleRate, Samples, Semitones};
 
 use crate::{FRAMES, block, stereo_input};
@@ -130,6 +130,9 @@ fn a_multiband_runs_without_allocating() {
     let mut threshold = vec![-4.0f32; FRAMES];
     threshold[5] = f32::NAN;
     let zeros = vec![0.0f32; FRAMES];
+    // A split offset in octaves with a NaN in it.
+    let mut octaves = vec![0.5f32; FRAMES];
+    octaves[9] = f32::NAN;
     assert_no_alloc(|| {
         for round in 0..100 {
             let mut controls = MultibandControls::new(design(150.0 + f64::from(round) * 5.0));
@@ -160,7 +163,12 @@ fn a_multiband_runs_without_allocating() {
             };
             let mut bands = [still; CrossoverDesign::MAX_BANDS];
             bands[1].threshold.frames = &threshold;
-            let signals = MultibandSignals { bands };
+            let swung = Modulation {
+                law: Offset::Octaves,
+                frames: &octaves[..],
+            };
+            let splits = [swung; MAX_SPLITS];
+            let signals = MultibandSignals { splits, bands };
             multiband.process(signals, &mut block).unwrap();
             let _ = (multiband.take_deepest(), multiband.tail(TAIL_FLOOR));
         }
