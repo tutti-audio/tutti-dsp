@@ -1257,19 +1257,19 @@ fn a_feedback_offset_is_the_feedback_of_the_frame_that_writes_the_echo() {
 /// the feedback in `0..=0.99`.
 #[test]
 fn a_sum_past_either_end_is_clamped() {
-    let s = sweep(secs(100.0), secs(20.0), 7.0, 0.5);
+    let s = sweep(secs(100.0), secs(20.0), 70.0, 0.5);
     let frames = 3_000;
     let delays = |drive: &Drive<f64>| -> Vec<f64> {
         let mut delay = build(
             ChannelCount::MONO,
             0.01,
             Phase::START,
-            &sweep(secs(100.0), secs(20.0), 7.0, 0.0),
+            &sweep(secs(100.0), secs(20.0), 70.0, 0.0),
         );
         let y = drive.run(&mut delay, &ramp(1, frames), 256);
         y.iter().enumerate().map(|(n, y)| n as f64 - y).collect()
     };
-    let sine = |n: usize| (core::f64::consts::TAU * 7.0 * n as f64 / RATE.get()).sin();
+    let sine = |n: usize| (core::f64::consts::TAU * 70.0 * n as f64 / RATE.get()).sin();
     let check = |drive: &Drive<f64>, want: &dyn Fn(usize) -> f64, what: &str| {
         for (n, d) in delays(drive).into_iter().enumerate().skip(600) {
             assert!(
