@@ -65,4 +65,13 @@ pub trait Section: Copy + Lerp {
     /// the product of its sections' and the weight of a [`Parallel`](crate::Parallel) the sum: see
     /// [`Decay`](crate::Decay).
     fn weight(&self, s: f64) -> f64;
+
+    /// A lower bound of `|h[0]|`, the response's first frame: a cascade has the product of its
+    /// sections' and a [`Parallel`](crate::Parallel), whose terms may cancel, has none. The tail of a
+    /// cascade takes it off the weight, since the sum of the response from frame 1 on is the sum
+    /// less `|h[0]|`: a cascade of sections that cancel to a flat response has no tail. Zero, the
+    /// default, is always a lower bound.
+    fn head(&self) -> f64 {
+        0.0
+    }
 }

@@ -231,6 +231,10 @@ impl<F: Real> Section for OrthogonalAllPass<F> {
     fn weight(&self, s: f64) -> f64 {
         self.decay().weight(s)
     }
+
+    fn head(&self) -> f64 {
+        self.decay().head()
+    }
 }
 
 #[cfg(test)]

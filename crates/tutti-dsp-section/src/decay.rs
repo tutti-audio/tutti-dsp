@@ -383,6 +383,33 @@ impl Decay {
         self.radius
     }
 
+    /// `|h[0]|`, the response's first frame, which is its direct term: exact, and a lower bound for
+    /// a cascade or a sum of sections (see [`Section::head`](crate::Section::head)).
+    #[must_use]
+    pub fn head(&self) -> f64 {
+        let mut least: Option<f64> = None;
+        for form in &self.forms {
+            let head = match form {
+                Form::Absent => continue,
+                Form::Terms(t) => t.head[0],
+                Form::Rational(r) => r.numerator[0],
+                Form::Power(base, n, gain) => {
+                    let one = match base {
+                        Base::Terms(t) => t.head[0],
+                        Base::Rational(r) => r.numerator[0],
+                    };
+                    let mut product = *gain;
+                    for _ in 0..*n {
+                        product *= one;
+                    }
+                    product
+                }
+            };
+            least = Some(least.map_or(head, |b| <f64 as Real>::min(b, head)));
+        }
+        least.unwrap_or(0.0)
+    }
+
     /// The bound of `sum_n |h[n]| s^n` for `s >= 1`: finite while `s` times [`radius`](Self::radius) is
     /// under 1, and infinite from there on.
     #[must_use]

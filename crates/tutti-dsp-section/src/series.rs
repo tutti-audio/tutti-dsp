@@ -185,7 +185,9 @@ impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
     /// The frame past which the cascade's output is under `floor` of the input's peak: the least of
     /// the circles' figures of the weight `W(s) = prod W_k(s)` (see [`Decay`](crate::Decay)): `s^-(N + 1) W(s)
     /// <= floor` for every `s >= 1` below `1 / radius` bounds `sum_{n > N} |h[n]|`. One section is its
-    /// own tail.
+    /// own tail. The weight is taken less the cascade's [`head`](Section::head): the sum from frame 1 on
+    /// is the weighted sum less `|h[0]|`, so a cascade of sections that cancel to a flat response has no
+    /// tail.
     ///
     /// The figure is longer than the cascade's ring-out by the weight's slack: the product of the
     /// sections' sums of `|h|` (the cascade's own sum is at most that), and about `ln(e N)` time constants
@@ -208,7 +210,11 @@ impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
                 if amplitude.is_nan() || amplitude <= 0.0 || radius.is_nan() || radius >= 1.0 {
                     return Tail::Unbounded;
                 }
-                frames_to_tail(chernoff(radius, amplitude, |s| self.weight(s)))
+                // The sum of `|h|` from frame 1 on is the weighted sum less `|h[0]|`.
+                let head = self.head();
+                frames_to_tail(chernoff(radius, amplitude, |s| {
+                    <f64 as Real>::max(self.weight(s) - head, 0.0)
+                }))
             }
         }
     }
@@ -222,6 +228,10 @@ impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
             .iter()
             .map(|section| section.weight(s))
             .product()
+    }
+
+    fn head(&self) -> f64 {
+        self.as_slice().iter().map(Section::head).product()
     }
 }
 
