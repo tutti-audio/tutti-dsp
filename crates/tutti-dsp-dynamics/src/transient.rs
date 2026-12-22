@@ -178,6 +178,30 @@ impl<F: Float> TransientShaper<F> {
         self.modulated = false;
     }
 
+    /// Whether either amount is still ramping toward its target, so that a frame of silence moves
+    /// it. [`reset`](Self::reset) takes a ramping amount to its target: a caller that would replay
+    /// the ramps over frames it skips ([`advance`](Self::advance)) does not reset while this is
+    /// true.
+    #[must_use]
+    pub fn is_ramping(&self) -> bool {
+        self.attack.is_moving() || self.sustain.is_moving()
+    }
+
+    /// Moves the shaper on as `frames` frames of silence at offsets of zero
+    /// ([`TransientSignals`]) would, bit for bit, without running them, in constant time: the
+    /// amounts go along their ramps.
+    ///
+    /// Both envelopes have to be at 0, as after [`reset`](Self::reset) with nothing but silence
+    /// since. Envelopes still falling are not moved on.
+    pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
+        self.attack.advance(frames);
+        self.sustain.advance(frames);
+        self.modulated = false;
+    }
+
     /// Sets the amounts to their target at once, without a ramp.
     pub fn jump_to_target(&mut self) {
         self.attack.jump_to_target();

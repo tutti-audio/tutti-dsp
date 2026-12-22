@@ -347,6 +347,17 @@ impl<F: Float> Gate<F> {
         }
     }
 
+    /// Whether the range is still ramping toward its target, so that a frame of silence moves it.
+    ///
+    /// A node that skips silence stays awake while this is true. The gate has no constant-time
+    /// `advance` over the ramp: a downward expander's follower aims at a fraction that depends on
+    /// the closed gain, so while the range moves the follower's target moves with it, frame by
+    /// frame. [`reset`](Self::reset) takes a ramping range to its target.
+    #[must_use]
+    pub fn is_range_ramping(&self) -> bool {
+        self.range.is_moving()
+    }
+
     /// Sets the range to its target at once, without a ramp, so the first block uses the new value
     /// and not a ramp from the default.
     pub fn jump_to_target(&mut self) {

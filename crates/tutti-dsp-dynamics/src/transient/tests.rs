@@ -465,3 +465,75 @@ fn an_offset_signal_is_cut_independent_checked_and_marks_the_tail() {
         assert_eq!(s.tail(TAIL_FLOOR), figure);
     }
 }
+
+/// A shaper that has been reset, given new amounts and then advanced gives the bits of one that
+/// ran the silence, wherever in the ramps the skip ends; a driven call before it leaves no mark.
+#[test]
+fn advance_is_a_run_of_silence_with_the_amounts_ramping() {
+    fn check<F: Float>() {
+        let tone: Vec<F> = noise(512, 5)
+            .iter()
+            .map(|&x| F::from_design(0.5 * x))
+            .collect();
+        let sound = |s: &mut TransientShaper<F>| {
+            render(ChannelCount::MONO, &tone, 61, |_, block| {
+                still(s, block).unwrap();
+            })
+        };
+        for skipped in [0usize, 1, 7, 239, 240, 241, 5_003] {
+            let mut s = shaper::<F>(ChannelCount::MONO, 9.0, -6.0);
+            sound(&mut s);
+            s.reset();
+            // A call that drove an amount, over silence: the envelopes stay at 0.
+            let zeros = [F::ZERO; 4];
+            let up = [F::ONE; 4];
+            let mut out = [F::ZERO; 4];
+            let mut block = Block::new(Planes::mono(&zeros), PlanesMut::mono(&mut out)).unwrap();
+            let signals = TransientSignals {
+                attack: linear(&up),
+                sustain: linear(&zeros),
+            };
+            s.process(signals, &mut block).unwrap();
+            assert_eq!(s.tail(TAIL_FLOOR), Tail::Unknown);
+            s.retarget(&TransientControls {
+                attack: Db::new(-12.0),
+                sustain: Db::new(3.0),
+            })
+            .unwrap();
+            assert!(s.is_ramping());
+            let mut ran = s.clone();
+            render(
+                ChannelCount::MONO,
+                &vec![F::ZERO; skipped],
+                100,
+                |_, block| {
+                    still(&mut ran, block).unwrap();
+                },
+            );
+            s.advance(Samples::new(skipped));
+            // A skip of no frames is no call of zeros: the driven mark stays.
+            assert_eq!(s.is_ramping(), ran.is_ramping(), "{skipped}");
+            assert_eq!(s.tail(TAIL_FLOOR), ran.tail(TAIL_FLOOR), "{skipped}");
+            assert!(sound(&mut s) == sound(&mut ran), "{skipped}");
+        }
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+/// The shaper says it is ramping while either amount moves, each on its own.
+#[test]
+fn either_amount_moving_is_ramping() {
+    for (attack, sustain) in [(3.0, -6.0), (9.0, 3.0)] {
+        let mut s = shaper::<f64>(ChannelCount::MONO, 9.0, -6.0);
+        assert!(!s.is_ramping());
+        s.retarget(&TransientControls {
+            attack: Db::new(attack),
+            sustain: Db::new(sustain),
+        })
+        .unwrap();
+        assert!(s.is_ramping(), "{attack} {sustain}");
+        s.jump_to_target();
+        assert!(!s.is_ramping());
+    }
+}

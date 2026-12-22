@@ -1072,3 +1072,21 @@ fn the_tail_is_unknown_after_a_call_that_was_driven() {
         assert_eq!(g.tail(TAIL_FLOOR), figure);
     }
 }
+
+/// The range says it is ramping from a retarget that moves it until the frame the ramp lands, and
+/// not after a jump.
+#[test]
+fn the_range_says_it_is_ramping_until_it_lands() {
+    let mut g = gate::<f64>(&hard(-30.0, -40.0));
+    assert!(!g.is_range_ramping());
+    g.retarget(&hard(-30.0, -40.0)).unwrap();
+    assert!(!g.is_range_ramping());
+    g.retarget(&hard(-30.0, -12.0)).unwrap();
+    silence(&mut g, STEPS.get() - 1);
+    assert!(g.is_range_ramping());
+    silence(&mut g, 1);
+    assert!(!g.is_range_ramping());
+    g.retarget(&hard(-30.0, -40.0)).unwrap();
+    g.jump_to_target();
+    assert!(!g.is_range_ramping());
+}
