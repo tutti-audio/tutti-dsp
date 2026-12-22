@@ -1,7 +1,7 @@
-use tutti_buffers::{ChannelCount, Float, MaxBlock, PlanesMut};
+use tutti_buffers::{BlockMismatch, ChannelCount, Float, MaxBlock, PlanesMut};
 use tutti_dsp_fir::FirError;
 use tutti_dsp_fir::{BlockTooLong, Oversampler, OversamplerError, Oversampling, OversamplingPlan};
-use tutti_dsp_interpolation::Ramp;
+use tutti_dsp_interpolation::{Modulation, Offset, Ramp};
 use tutti_units::{
     Amplitude, FrequencyRatio, Hz, ModulationIndex, PhaseIncrement, PhaseStep, Real, RunningPhase,
     SampleRate, SampleSpan, Samples, Unit,
@@ -382,11 +382,38 @@ impl Default for FmControls {
     }
 }
 
+/// The signals of [`FmVoice::process_modulated`]: an offset of the voice's frequency and one of
+/// the index, one value per frame of the output's rate. Both are required; a signal of zeros moves
+/// nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct FmSignals<'a, F> {
+    /// The offset of [`FmControls::frequency`], in Hz ([`Offset::Linear`]) or octaves
+    /// ([`Offset::Octaves`]). An operator at a [`Fixed`](OperatorFrequency::Fixed) frequency does
+    /// not follow it.
+    pub frequency: Modulation<'a, F>,
+    /// The offset of [`FmControls::index`], in radians; the sum is no less than 0.
+    pub index: Modulation<'a, F>,
+}
+
+/// Why [`FmVoice::process_modulated`] rendered nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FmProcessError {
+    /// The block is longer than the voice was built for.
+    #[error(transparent)]
+    TooLong(#[from] BlockTooLong),
+    /// A signal is shorter than the block.
+    #[error(transparent)]
+    Signal(#[from] BlockMismatch),
+}
+
 /// The operators at the oversampled rate, one sample at a time, and the ramps of the controls that
 /// move.
 #[derive(Clone, Debug)]
 struct Stack<F: Real> {
     patch: FmPatch,
+    /// The voice's frequency as last set, which a signal offsets.
+    frequency: Hz,
     /// The phase step of each operator at the oversampled rate.
     steps: [PhaseStep; MAX_OPERATORS],
     phases: [RunningPhase; MAX_OPERATORS],
@@ -407,6 +434,7 @@ impl<F: Real> Stack<F> {
     fn new(patch: FmPatch, steps: Samples) -> Self {
         Self {
             patch,
+            frequency: FmControls::DEFAULT.frequency,
             steps: [PhaseStep::ZERO; MAX_OPERATORS],
             phases: [RunningPhase::ZERO; MAX_OPERATORS],
             history: [[F::ZERO; 2]; MAX_OPERATORS],
@@ -420,18 +448,10 @@ impl<F: Real> Stack<F> {
 
     fn retarget(&mut self, controls: &FmControls, rate: SampleRate) {
         let algorithm = self.patch.algorithm;
+        self.frequency = controls.frequency;
+        self.steps = self.steps_at(controls.frequency, rate);
         for k in 0..usize::from(algorithm.count.get()) {
             let spec = self.patch.operators[k];
-            let frequency = match spec.frequency {
-                OperatorFrequency::Ratio(ratio) => controls.frequency * ratio,
-                OperatorFrequency::Fixed(hz) => hz,
-            };
-            let cycles = PhaseIncrement::from_frequency(
-                Hz::finite(frequency.get()).unwrap_or(Hz::ZERO),
-                rate,
-            )
-            .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
-            self.steps[k] = PhaseStep::from(cycles);
             let level = F::from_unit(spec.level);
             self.share[k] = level;
             self.gain[k] = if algorithm.carriers >> k & 1 == 1 {
@@ -443,6 +463,25 @@ impl<F: Real> Stack<F> {
         self.level.retarget(F::from_unit(controls.level));
         self.index.retarget(F::from_unit(controls.index));
         self.feedback.retarget(F::from_unit(controls.feedback));
+    }
+
+    /// The phase step of each operator at the oversampled `rate` for a voice at `voice` Hz.
+    fn steps_at(&self, voice: Hz, rate: SampleRate) -> [PhaseStep; MAX_OPERATORS] {
+        let mut steps = [PhaseStep::ZERO; MAX_OPERATORS];
+        let count = usize::from(self.patch.algorithm.count.get());
+        for (step, spec) in steps.iter_mut().zip(&self.patch.operators).take(count) {
+            let frequency = match spec.frequency {
+                OperatorFrequency::Ratio(ratio) => voice * ratio,
+                OperatorFrequency::Fixed(hz) => hz,
+            };
+            let cycles = PhaseIncrement::from_frequency(
+                Hz::finite(frequency.get()).unwrap_or(Hz::ZERO),
+                rate,
+            )
+            .clamp(PhaseIncrement::ZERO, PhaseIncrement::NYQUIST);
+            *step = PhaseStep::from(cycles);
+        }
+        steps
     }
 
     fn jump_to_target(&mut self) {
@@ -621,7 +660,48 @@ impl<F: Float> FmVoice<F> {
     /// [`BlockTooLong`] when `output` is longer than the block the voice was built for; nothing
     /// is rendered.
     pub fn process(&mut self, output: &mut [F]) -> Result<(), BlockTooLong> {
+        self.render(output, |_| (None, None))
+    }
+
+    /// [`process`](Self::process) with the frequency and the index moved by `signals`, frame `i` of
+    /// a signal at frame `i` of `output` (before the [`delay`](Self::delay), as a note's onset is).
+    /// The offsets are added to the controls every frame and are not ramped: the frequency's to the
+    /// frequency last set, the index's to the index as it ramps. The phases run on, so a moving
+    /// frequency does not click. An offset is kept for the oversampled frames of its frame, and
+    /// the output does not depend on where the stream is cut into blocks. With signals of zeros it
+    /// is `process`, bit for bit. Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`FmProcessError::TooLong`] as `process`, and [`FmProcessError::Signal`] when a signal is
+    /// shorter than `output`; nothing is rendered then.
+    pub fn process_modulated(
+        &mut self,
+        signals: FmSignals<'_, F>,
+        output: &mut [F],
+    ) -> Result<(), FmProcessError> {
         let frames = Samples::new(output.len());
+        signals.frequency.check(frames)?;
+        signals.index.check(frames)?;
+        self.render(output, |i| {
+            let offset = signals.frequency.offset(i);
+            let frequency = (offset != 0.0).then_some((signals.frequency.law, offset));
+            let by = signals.index.offset(i);
+            let index = (by != 0.0).then_some((signals.index.law, by));
+            (frequency, index)
+        })?;
+        Ok(())
+    }
+
+    /// Renders `output`; `moved` gives a frame's offset of the frequency, with its law, and of the
+    /// index.
+    fn render(
+        &mut self,
+        output: &mut [F],
+        moved: impl Fn(usize) -> (Option<(Offset, f64)>, Option<(Offset, f64)>),
+    ) -> Result<(), BlockTooLong> {
+        let frames = Samples::new(output.len());
+        let factor = self.oversampler.plan().factor().get();
         let mut high = self.oversampler.open(frames)?;
         let plane = high.plane_mut(0);
         let n = Samples::new(plane.len());
@@ -630,11 +710,27 @@ impl<F: Float> FmVoice<F> {
             self.stack.index.block(n),
             self.stack.feedback.block(n),
         );
+        let set = self.stack.steps;
+        let mut index_by = None;
         for (i, y) in plane.iter_mut().enumerate() {
+            if i % factor == 0 {
+                let (frequency, by) = moved(i / factor);
+                index_by = by;
+                self.stack.steps = frequency.map_or(set, |(law, by)| {
+                    let voice = Hz::new(law.apply(self.stack.frequency.get(), by));
+                    self.stack.steps_at(voice, self.high_rate)
+                });
+            }
+            let mut depth = index.value_at(i);
+            if let Some((law, by)) = index_by {
+                let base: f64 = depth.into();
+                depth = F::from_design(law.apply(base, by).max(0.0));
+            }
             *y = self
                 .stack
-                .tick(level.value_at(i), index.value_at(i), feedback.value_at(i));
+                .tick(level.value_at(i), depth, feedback.value_at(i));
         }
+        self.stack.steps = set;
         // The block is `frames` long and the oversampler is mono: the only refusal is a length
         // past the maximum, which `open` already refused.
         let mut view = PlanesMut::mono(output);

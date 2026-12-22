@@ -112,8 +112,8 @@ pub use envelope::{
     EnvelopeStage, EnvelopeStages, EnvelopeStep,
 };
 pub use fm::{
-    Algorithm, AlgorithmError, FmControls, FmPatch, FmVoice, MAX_OPERATORS, Operator,
-    OperatorCount, OperatorFrequency, OperatorSpec, Route,
+    Algorithm, AlgorithmError, FmControls, FmPatch, FmProcessError, FmSignals, FmVoice,
+    MAX_OPERATORS, Operator, OperatorCount, OperatorFrequency, OperatorSpec, Route,
 };
 pub use fof::{Fof, FofControls};
 pub use formant::{FORMANTS, Formant, FormantControls, FormantFilter, Formants, Voice, Vowel};

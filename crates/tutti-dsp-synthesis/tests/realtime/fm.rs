@@ -4,8 +4,9 @@
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::MaxBlock;
 use tutti_dsp_fir::{Oversampling, OversamplingFactor};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_synthesis::{
-    Algorithm, FmControls, FmPatch, OperatorCount, OperatorFrequency, OperatorSpec,
+    Algorithm, FmControls, FmPatch, FmSignals, OperatorCount, OperatorFrequency, OperatorSpec,
 };
 use tutti_units::{Amplitude, FrequencyRatio, Hz, ModulationIndex, SampleRate, Samples};
 
@@ -33,6 +34,20 @@ fn a_voice_runs_its_blocks_without_allocating() {
         let mut block = [0.0f32; 64];
         let mut long = [0.0f32; 65];
         assert_no_alloc(|| {
+            let moving: [f32; 64] = core::array::from_fn(|i| i as f32 * 0.01);
+            let signal = Modulation {
+                law: Offset::Octaves,
+                frames: &moving,
+            };
+            voice
+                .process_modulated(
+                    FmSignals {
+                        frequency: signal,
+                        index: signal,
+                    },
+                    &mut block,
+                )
+                .unwrap();
             for k in 0..50 {
                 voice.retarget(&FmControls {
                     frequency: Hz::new(200.0 + 37.0 * f64::from(k)),

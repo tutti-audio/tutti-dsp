@@ -2,6 +2,7 @@ use core::f64::consts::TAU;
 
 use tutti_buffers::MaxBlock;
 use tutti_dsp_fir::OversamplingFactor;
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Amplitude, FrequencyRatio, Hz, ModulationIndex, SampleRate, Samples};
 
@@ -714,4 +715,111 @@ fn a_voice_runs_the_stacks_ramps_through_the_oversampler() {
         .downsample(&mut PlanesMut::mono(&mut want))
         .unwrap();
     assert_eq!(out, want);
+}
+
+/// A two-operator chain whose modulator is at a fixed 300 Hz, and a carrier that follows the voice.
+fn moving_patch() -> FmPatch {
+    FmPatch::new(Algorithm::chain(count(2))).operators(&[
+        OperatorSpec::new(OperatorFrequency::Fixed(Hz::new(300.0))),
+        OperatorSpec::new(ratio(1.0)),
+    ])
+}
+
+/// Renders `frames` frames with `frequency` in octaves and `index` in radians, in blocks of the
+/// `cuts` in turn.
+fn drive(voice: &mut FmVoice<f64>, frequency: &[f64], index: &[f64], cuts: &[usize]) -> Vec<f64> {
+    let mut out = vec![0.0; frequency.len()];
+    let (mut at, mut k) = (0, 0);
+    while at < out.len() {
+        let end = out.len().min(at + cuts[k % cuts.len()]);
+        k += 1;
+        let signals = FmSignals {
+            frequency: Modulation {
+                law: Offset::Octaves,
+                frames: &frequency[at..end],
+            },
+            index: Modulation {
+                law: Offset::Linear,
+                frames: &index[at..end],
+            },
+        };
+        voice.process_modulated(signals, &mut out[at..end]).unwrap();
+        at = end;
+    }
+    out
+}
+
+/// Constant offsets of an octave and of 0.75 rad are the voice set there, bit for bit, and signals
+/// of zeros are `process`; a fixed operator does not follow the frequency.
+#[test]
+fn offsets_of_frequency_and_index_are_the_controls_moved() {
+    let base = controls(440.0, 1.0, 0.2);
+    let fresh = |c: &FmControls| voice(moving_patch(), OversamplingFactor::X4, c);
+    let (zeros, one, more) = (vec![0.0; 2_000], vec![1.0; 2_000], vec![0.75; 2_000]);
+    let plain = render(&mut fresh(&base), 2_000);
+    assert_eq!(drive(&mut fresh(&base), &zeros, &zeros, &[512]), plain);
+    let mut moved = fresh(&base);
+    assert_eq!(
+        drive(&mut moved, &one, &more, &[512]),
+        render(&mut fresh(&controls(880.0, 1.75, 0.2)), 2_000)
+    );
+    // The offsets end with their call: the voice's own controls are as they were.
+    moved.restart();
+    assert_eq!(render(&mut moved, 2_000), plain);
+    // An index that the offset takes under 0 is 0.
+    assert_eq!(
+        drive(&mut fresh(&base), &zeros, &vec![-5.0; 2_000], &[512]),
+        render(&mut fresh(&controls(440.0, 0.0, 0.2)), 2_000)
+    );
+}
+
+/// A signal is read frame by frame: a step at frame 700 leaves the output before it as it was and
+/// shows within the delay of the filters. Cut anywhere, the output is the same bits.
+#[test]
+fn a_signal_is_read_every_frame_at_any_block_size() {
+    let base = controls(440.0, 1.0, 0.0);
+    let fresh = || voice(moving_patch(), OversamplingFactor::X2, &base);
+    let zeros = vec![0.0; 1_500];
+    let step: Vec<f64> = (0..1_500).map(|i| f64::from(i >= 700)).collect();
+    let plain = drive(&mut fresh(), &zeros, &zeros, &[1_024]);
+    let reach = 700 + 2 * fresh().delay().get().ceil() as usize + 2;
+    for (frequency, index) in [(&step, &zeros), (&zeros, &step)] {
+        let out = drive(&mut fresh(), frequency, index, &[1_024]);
+        assert_eq!(out[..700], plain[..700]);
+        assert_ne!(out[700..reach], plain[700..reach]);
+    }
+    let sweep: Vec<f64> = (0..1_500).map(|i| (i as f64 / 61.0).sin()).collect();
+    let whole = drive(&mut fresh(), &sweep, &sweep, &[1_024]);
+    for cuts in [&[1][..], &[7], &[3, 130, 1, 11]] {
+        assert_eq!(drive(&mut fresh(), &sweep, &sweep, cuts), whole, "{cuts:?}");
+    }
+}
+
+#[test]
+fn a_short_signal_or_a_long_block_renders_nothing() {
+    let mut v = voice(
+        moving_patch(),
+        OversamplingFactor::X2,
+        &controls(440.0, 1.0, 0.0),
+    );
+    let (zeros, mut out) = (vec![0.0; 2 * BLOCK], vec![0.5; 2 * BLOCK]);
+    let signals = |n: usize| FmSignals {
+        frequency: Modulation {
+            law: Offset::Octaves,
+            frames: &zeros[..n],
+        },
+        index: Modulation {
+            law: Offset::Linear,
+            frames: &zeros[..n],
+        },
+    };
+    assert!(matches!(
+        v.process_modulated(signals(63), &mut out[..64]),
+        Err(FmProcessError::Signal(_))
+    ));
+    assert!(matches!(
+        v.process_modulated(signals(2 * BLOCK), &mut out),
+        Err(FmProcessError::TooLong(_))
+    ));
+    assert!(out.iter().all(|&y| y == 0.5));
 }
