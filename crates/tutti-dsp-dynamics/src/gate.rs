@@ -405,7 +405,7 @@ impl<F: Float> Gate<F> {
             let ringing = d.slope.map_or(F::ZERO, |slope| {
                 expander_fraction(slope, under, db_gain(d.range))
             });
-            if d.silence_opens || ringing != rest {
+            if ringing != rest {
                 return Tail::Unknown;
             }
         }
