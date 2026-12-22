@@ -295,7 +295,6 @@ impl<F: Float + FftFloat> ChannelState<F> {
     fn reset(&mut self) {
         let zero = Complex::new(F::ZERO, F::ZERO);
         self.input.fill(F::ZERO);
-        self.pos = 0;
         self.history.fill(zero);
         self.newest = 0;
         self.sum.fill(zero);
@@ -605,7 +604,9 @@ impl<F: Float + FftFloat> Convolver<F> {
     }
 
     /// Silences every channel: the input, the spectra of the blocks, the overlap and the direct
-    /// head. The response stays.
+    /// head. The signal state alone is cleared: the response stays, and so does the position in the
+    /// partition, counted from the build, so that the blocks of the sound that comes back fall where
+    /// a run of silence puts them.
     pub fn reset(&mut self) {
         for channel in &mut self.channels {
             channel.reset();

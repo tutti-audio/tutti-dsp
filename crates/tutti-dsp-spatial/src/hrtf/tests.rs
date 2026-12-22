@@ -250,18 +250,20 @@ fn the_tail_is_the_response_and_there_is_no_latency() {
     );
 }
 
-/// A reset renderer renders as a new one.
+/// `reset` clears the signal and keeps the convolvers' positions: a renderer that ran sound and was
+/// reset renders as one that ran as many frames of silence, bit for bit.
 #[test]
-fn a_reset_renderer_is_a_new_one() {
+fn a_reset_renderer_is_one_that_ran_silence() {
     let set = set(32);
     let x = noise(500, 7);
     let mut used = HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(8));
     render_binaural(&mut used, &noise(300, 8), 128);
     used.reset();
-    let mut fresh = HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(8));
+    let mut silent = HrtfBinaural::new(Arc::clone(&set), at(60.0, 0.0), Samples::new(8));
+    render_binaural(&mut silent, &[0.0; 300], 128);
     assert_eq!(
         render_binaural(&mut used, &x, 77),
-        render_binaural(&mut fresh, &x, 77)
+        render_binaural(&mut silent, &x, 77)
     );
 }
 
@@ -708,7 +710,7 @@ fn a_large_sets_blend_of_the_unit_vectors_points_at_the_source() {
 }
 
 /// A NaN or an infinity in the input passes through the convolvers and leaves them
-/// `ir_len + 2 * partition` frames after the last one, and a reset after it is a fresh renderer.
+/// `ir_len + 2 * partition` frames after the last one, and after a reset nothing of them remains.
 #[test]
 fn a_nan_in_the_input_leaves_the_renderer_within_the_documented_frames() {
     let partition = 32;
@@ -730,12 +732,14 @@ fn a_nan_in_the_input_leaves_the_renderer_within_the_documented_frames() {
             // The poison is in the output for a while, not only at its own frame.
             assert!(ear[hit + 1..hit + LEN / 2].iter().any(|v| !v.is_finite()));
         }
-        // After a reset the renderer is as a fresh one: nothing of the poison remains.
+        // After a reset the renderer is as one that ran silence as long: nothing of the poison
+        // remains.
         renderer.reset();
         let y = noise(300, 13);
         let after = render_binaural(&mut renderer, &y, 64);
-        let mut fresh = HrtfBinaural::new(Arc::clone(&set), at(30.0, 0.0), Samples::new(50));
-        assert_eq!(after, render_binaural(&mut fresh, &y, 64));
+        let mut silent = HrtfBinaural::new(Arc::clone(&set), at(30.0, 0.0), Samples::new(50));
+        render_binaural(&mut silent, &[0.0; 600], 64);
+        assert_eq!(after, render_binaural(&mut silent, &y, 64));
     }
 }
 

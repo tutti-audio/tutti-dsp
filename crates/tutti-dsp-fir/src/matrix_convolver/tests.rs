@@ -140,9 +140,10 @@ fn channel_halves(signal: &[f64], half: usize) -> Vec<f64> {
         .collect()
 }
 
-/// A reset matrix renders as a new one.
+/// `reset` clears the signal and keeps every path's position in its partition: a matrix that ran
+/// sound and was reset renders as one that ran as many frames of silence, bit for bit.
 #[test]
-fn a_reset_matrix_is_a_new_one() {
+fn a_reset_matrix_is_one_that_ran_silence() {
     let (_, shared) = paths(2, 2, 8, true);
     let x = noise(2 * 200, 1);
     let mut used =
@@ -155,8 +156,15 @@ fn a_reset_matrix_is_a_new_one() {
         |_, b| used.process(b).unwrap(),
     );
     used.reset();
-    let mut new =
+    let mut silent =
         MatrixConvolver::new(ChannelCount::STEREO, ChannelCount::STEREO, &shared).unwrap();
+    render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &[0.0; 2 * 90],
+        90,
+        |_, b| silent.process(b).unwrap(),
+    );
     let a = render(
         ChannelCount::STEREO,
         ChannelCount::STEREO,
@@ -169,7 +177,7 @@ fn a_reset_matrix_is_a_new_one() {
         ChannelCount::STEREO,
         &x,
         50,
-        |_, b| new.process(b).unwrap(),
+        |_, b| silent.process(b).unwrap(),
     );
     assert_eq!(a, b);
 }

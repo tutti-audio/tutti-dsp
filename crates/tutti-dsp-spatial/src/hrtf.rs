@@ -411,7 +411,8 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         self.blend = Ramp::new(1.0).steps(self.steps);
     }
 
-    /// Silences every convolver. The weights keep their targets.
+    /// Silences every convolver. The weights keep their targets, and every convolver its position in
+    /// its partition ([`Convolver::reset`]).
     pub fn reset(&mut self) {
         for voice in &mut self.voices {
             for ear in &mut voice.ears {

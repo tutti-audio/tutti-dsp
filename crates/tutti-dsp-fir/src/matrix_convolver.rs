@@ -163,7 +163,8 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
         self.outputs
     }
 
-    /// Silences every path: the input, the overlap and the direct heads. The responses stay.
+    /// Silences every path: the input, the overlap and the direct heads. The responses stay, and so
+    /// does every path's position in its partition ([`Convolver::reset`]).
     pub fn reset(&mut self) {
         for path in &mut self.paths {
             path.reset();

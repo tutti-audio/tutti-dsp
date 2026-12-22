@@ -169,15 +169,21 @@ fn a_block_of_another_width_is_refused() {
     ));
 }
 
+/// `reset` clears the signal and keeps the position in the partition: a convolver that ran sound
+/// and was reset is one that ran as many frames of silence, bit for bit, on the frames after.
 #[test]
 fn a_reset_silences_every_channel_and_keeps_the_response() {
     let x = noise(200, 12);
     let s = spectra::<f64>(&ir(70), 16, true);
-    let mut c = Convolver::new(ChannelCount::MONO, &s);
-    let fresh = run(&mut Convolver::new(ChannelCount::MONO, &s), &x, 50);
-    run(&mut c, &noise(333, 13), 50);
-    c.reset();
-    assert_eq!(run(&mut c, &x, 50), fresh);
+    for sound in [17, 61, 333] {
+        let mut c = Convolver::new(ChannelCount::MONO, &s);
+        let mut silent = Convolver::new(ChannelCount::MONO, &s);
+        run(&mut silent, &vec![0.0; sound], 50);
+        let want = run(&mut silent, &x, 50);
+        run(&mut c, &noise(sound, 13), 50);
+        c.reset();
+        assert_eq!(run(&mut c, &x, 50), want, "{sound}");
+    }
 }
 
 /// A convolution is not recursive: a NaN spreads over the partitions that carry it and leaves with
