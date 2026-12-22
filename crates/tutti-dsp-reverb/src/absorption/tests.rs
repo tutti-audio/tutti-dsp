@@ -340,3 +340,70 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
     );
     assert!(Absorption::LOSSLESS.is_lossless());
 }
+
+/// `circle_gain(s)` is the supremum of the filter's transfer function on the circle of radius `1 / s`,
+/// and `weighted_sum(s)` is the sum of the impulse response in absolute value weighted by `s^n`: each is
+/// read off the impulse response run as a recurrence, the first by scanning the circle (which it
+/// bounds from above and meets, at the real axis) and the second as the sum itself; a pole on or
+/// outside the circle gives `None`.
+#[test]
+fn the_circle_gain_and_the_weighted_sum_are_those_of_the_impulse_response() {
+    let rate = SampleRate::HZ_48000;
+    for times in [
+        [3.0, 1.0, 0.2],
+        [8.0, 0.05, 0.05],
+        [0.4, 0.4, 0.4],
+        [3.0, 2.0, 1.0],
+        [3.0, 3.0, 0.05],
+    ] {
+        let a = three_bands(1_031, times, rate);
+        let (mid, low, high) = a.sections::<f64>().unwrap();
+        let (mut s1, mut s2) = (FirstOrderState::default(), FirstOrderState::default());
+        let h: Vec<f64> = (0..8_000)
+            .map(|n| mid * high.tick(&mut s2, low.tick(&mut s1, if n == 0 { 1.0 } else { 0.0 })))
+            .collect();
+        for s in [1.0, 1.0005, 1.002] {
+            let (Some(circle), Some(sum)) = (a.circle_gain(s), a.weighted_sum(s)) else {
+                panic!("{times:?} {s}: the poles are inside")
+            };
+            let weighted = |theta: f64| {
+                let (mut re, mut im, mut w) = (0.0, 0.0, 1.0);
+                for (n, &x) in h.iter().enumerate() {
+                    re += x * w * libm::cos(theta * n as f64);
+                    im -= x * w * libm::sin(theta * n as f64);
+                    w *= s;
+                }
+                libm::sqrt(re * re + im * im)
+            };
+            let scanned = (0..=64)
+                .map(|k| weighted(core::f64::consts::PI * f64::from(k) / 64.0))
+                .fold(0.0, f64::max);
+            assert!(
+                scanned <= circle * (1.0 + 1e-9),
+                "{times:?} {s}: {scanned} past {circle}"
+            );
+            assert!(
+                circle <= scanned * (1.0 + 1e-6),
+                "{times:?} {s}: {circle} is no tight bound of {scanned}"
+            );
+            let mut w = 1.0;
+            let l1: f64 = h
+                .iter()
+                .map(|x| {
+                    let t = x.abs() * w;
+                    w *= s;
+                    t
+                })
+                .sum();
+            assert!(
+                l1 <= sum * (1.0 + 1e-9) && sum <= l1 * (1.0 + 1e-6),
+                "{times:?} {s}: {l1} {sum}"
+            );
+        }
+    }
+    // A pole outside the circle of radius `1 / s` has no gain there.
+    let a = Absorption::new(PerTripDecay::new(0.9).unwrap(), pole(0.99));
+    assert_eq!(a.circle_gain(1.02), None);
+    assert_eq!(a.weighted_sum(1.02), None);
+    assert!(a.circle_gain(1.005).is_some());
+}

@@ -575,3 +575,47 @@ fn the_tail_follows_the_floor() {
     assert_eq!(spring.tail_at(&c, deep), spring.tail(deep));
     assert!(frames(spring.tail_ceiling(deep)) >= long);
 }
+
+/// With the dispersion above 0 the cascades of all-passes smear every echo, and the tail bounds the
+/// smear: the worst input of a spring of 5 stages and 20 ms at 8 kHz, a decay of 0.3 s and a dispersion
+/// of 0.25 and 0.5 (and 1 s over 50 ms), to 60 and 120 dB, is covered. The figure that took the echo train
+/// of the undispersed trip, 2927 frames for the first, is past by that input.
+#[test]
+fn the_tail_bounds_the_smear_of_the_dispersion_cascade() {
+    let rate = SampleRate::new(8_000.0).unwrap();
+    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+        for (decay, length) in [(0.3, 0.02), (1.0, 0.05)] {
+            for dispersion in [0.25, 0.5, 1.0] {
+                let l = layout(5, length, 1);
+                let c = controls(decay, 100_000.0, dispersion);
+                let mut spring = build::<f32>(&l, rate, &c);
+                let Tail::Finite(tail) = spring.tail(floor) else {
+                    panic!("finite")
+                };
+                let mut strike = |x: &[f32]| {
+                    spring.reset();
+                    run(&mut spring, x, 480)
+                };
+                let h = strike(&tutti_dsp_fixtures::impulse::<f32>(2 * tail.get() + 1));
+                if floor == TAIL_FLOOR && (decay, length, dispersion) == (0.3, 0.02, 0.25) {
+                    // The input signed for the undispersed figure rings on past it.
+                    let worst = tutti_dsp_fixtures::ring_longest_input(&h[0], 2_927, tail.get());
+                    let mut padded = worst.clone();
+                    padded.resize(2 * tail.get() + 2_927, 0.0);
+                    let out = strike(&padded);
+                    let last = out[0].iter().rposition(|y| y.abs() > 1e-3).unwrap();
+                    assert!(last >= worst.len() + 2_927, "{last}");
+                    assert!(last < worst.len() + tail.get(), "{last}");
+                }
+                tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                    &format!("{decay} s {length} s dispersion {dispersion} {floor:?}"),
+                    &[&h[0]],
+                    tail.get(),
+                    floor,
+                    tail.get(),
+                    strike,
+                );
+            }
+        }
+    }
+}

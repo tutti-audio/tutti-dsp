@@ -446,6 +446,69 @@ impl Absorption {
         }
     }
 
+    /// The most the filter's response reaches on the circle of radius `1 / s` (`s > 1`), or `None`
+    /// for a pole on or outside the circle: the factor by which the filter can grow a signal that
+    /// is weighted by `s^n` at frame `n`.
+    ///
+    /// A first-order section maps the circle to a circle that is symmetric about the real axis, so the
+    /// point of it farthest from the origin is on the real axis, at `z^-1 = s` or `z^-1 = -s`: the
+    /// supremum of a section is the larger of its two magnitudes there, and a cascade's is at most
+    /// the product of its sections'. At `s = 1` it is the largest magnitude on the unit circle; a
+    /// smaller circle lets the poles' ring-out add, and the supremum rises with it by the filter's
+    /// group delay to first order in `ln s`.
+    pub(crate) fn circle_gain(&self, s: f64) -> Option<f64> {
+        let section = |b0: f64, b1: f64, a1: f64| -> Option<f64> {
+            (a1.abs() * s < 1.0).then(|| {
+                let at = |u: f64| <f64 as Real>::abs((b0 + b1 * u) / (1.0 + a1 * u));
+                at(s).max(at(-s))
+            })
+        };
+        match self.kind {
+            Kind::OnePole { pole } => {
+                let p = pole.get();
+                section(1.0 - p, 0.0, -p).map(|g| g * self.gain.get())
+            }
+            Kind::Bands { mid, low, high } => {
+                let low = section(low.b0, low.b1, low.a1)?;
+                let high = section(high.b0, high.b1, high.a1)?;
+                Some(mid * low * high)
+            }
+        }
+    }
+
+    /// The gain of a filter that is no more than a gain (a one-pole of pole 0), or `None`.
+    pub(crate) fn plain_gain(&self) -> Option<f64> {
+        match self.kind {
+            Kind::OnePole { pole } if pole == Pole::ZERO => Some(self.gain.get()),
+            _ => None,
+        }
+    }
+
+    /// The sum of the filter's impulse response in absolute value, weighted by `s^n` at frame `n`
+    /// (`s > 1`), or `None` for a pole on or outside the circle of radius `1 / s`. A first-order
+    /// section `(b0 + b1 u) / (1 + a1 u)` has `b0` at frame 0 and `(b1 - a1 b0) (-a1)^(n - 1)` after
+    /// it, which sums to `|b0| + |b1 - a1 b0| s / (1 - |a1| s)`; the sum of a cascade is at most the
+    /// product of its sections'. At `s = 1` it is the filter's absolute sum, which is its gain at
+    /// DC when the response is not negative anywhere (the one-pole).
+    pub(crate) fn weighted_sum(&self, s: f64) -> Option<f64> {
+        let section = |b0: f64, b1: f64, a1: f64| -> Option<f64> {
+            (a1.abs() * s < 1.0).then(|| {
+                <f64 as Real>::abs(b0) + <f64 as Real>::abs(b1 - a1 * b0) * s / (1.0 - a1.abs() * s)
+            })
+        };
+        match self.kind {
+            Kind::OnePole { pole } => {
+                let p = pole.get();
+                section(1.0 - p, 0.0, -p).map(|g| g * self.gain.get())
+            }
+            Kind::Bands { mid, low, high } => {
+                let low = section(low.b0, low.b1, low.a1)?;
+                let high = section(high.b0, high.b1, high.a1)?;
+                Some(mid * low * high)
+            }
+        }
+    }
+
     /// The decay times a loop of `delay` frames has with this absorption, at DC and at Nyquist:
     /// `-3 M / (fs log10 |H|)`. A frequency where the loop keeps all it carries never decays,
     /// which is `None`.

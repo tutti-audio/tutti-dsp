@@ -122,6 +122,22 @@ impl Matrix {
         }
     }
 
+    /// The most the matrix scales a vector's length: its 2-norm, as far as it is known. 1 for the
+    /// matrices that are orthogonal by construction, and for a [`Circulant`] or a [`Dense`] one
+    /// that was checked to [`ORTHOGONAL_TOLERANCE`](Self::ORTHOGONAL_TOLERANCE), `sqrt(1 + n e)` for
+    /// `e` the tolerance (`|A^T A - I|` has an entry under `e` and so a 2-norm under `n e`).
+    pub(crate) fn norm(&self) -> f64 {
+        match self {
+            Self::Circulant(c) => {
+                <f64 as Real>::sqrt(1.0 + c.order() as f64 * Self::ORTHOGONAL_TOLERANCE)
+            }
+            Self::Dense(d) => {
+                <f64 as Real>::sqrt(1.0 + d.order() as f64 * Self::ORTHOGONAL_TOLERANCE)
+            }
+            _ => 1.0,
+        }
+    }
+
     /// Replaces `v` with `A v`. `v` is as long as the lines the matrix was
     /// [validated](Self::validate) for. For a length that is not a power of two, a Hadamard matrix
     /// mixes the largest power of two inside it and leaves the trailing elements unchanged; a

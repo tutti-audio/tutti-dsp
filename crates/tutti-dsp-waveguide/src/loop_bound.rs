@@ -1,0 +1,245 @@
+//! The bound on a string's ring-out that every `tail` of this crate states.
+//!
+//! A string is a loop `L(u) = rho u^N R(u)` of a gain `rho` below 1, a whole delay of `N` frames and
+//! the loop filter `R`, with `u` standing for one frame of delay. `R` is the product of first-order
+//! sections, each with its pole outside the circle `|u| = s` for the `s` used below:
+//!
+//! - the loss filter `(1 - S) + S u` (once, or once per end of a waveguide string),
+//! - the tuning all-pass `(c + u) / (1 + c u)`,
+//! - the dispersion all-pass `(-g + u) / (1 - g u)`, eight of them.
+//!
+//! An input is a filter `D(u) = (1 - r) / (1 - r u)` (the dynamics low-pass; `r` is 0 for none) into
+//! the loop, and a waveguide string takes the loop's response through at most four half-gain paths
+//! from the injection to the pickup, each at most one trip long.
+//!
+//! # The bound
+//!
+//! The response `g` of the input to the output has the transform `G(u) = P(u) / (1 - L(u))`. For an
+//! input of peak 1 the output past `T` frames after the input's last frame is at most the sum of
+//! `|g[m]|` for `m > T`, and that sum is reached by the input signed as the response reversed. So the
+//! tail is the `T` where the sum is at the floor.
+//!
+//! **Lemma.** Let `s > 1`, `M` the supremum of `|G|` on `|u| = s`, and `G` analytic in `|u| <= s`.
+//! Then the sum of `|g[m]|` for `m > T` is at most `M s^-(T + 1) / sqrt(1 - s^-2)`.
+//! *Proof.* By Cauchy-Schwarz the sum is at most `sqrt(sum g[m]^2 s^(2m))` times
+//! `sqrt(sum_(m > T) s^-2m)`; Parseval makes the first factor the mean square of `|G|` on the circle,
+//! at most `M`, and the second is `s^-(T + 1) / sqrt(1 - s^-2)`.
+//!
+//! The supremum is bounded section by section. On `|u| = s` the largest `|(1 - S) + S u|` is
+//! `(1 - S) + S s`, the largest `|(c + u) / (1 + c u)|` is `(s - |c|) / (1 - |c| s)`: the ratio's
+//! square is `(A + B x) / (C + B x)` for `x = cos(angle)`, monotone in `x`, so it is largest at
+//! `x = 1` or `x = -1`, and for `s > 1` the larger is `(s - |c|) / (1 - |c| s)`. The largest
+//! `|D|` is `(1 - r) / (1 - r s)`. A product is at most the product of its factors' suprema, so
+//! the loop's `|L| <= q(s) = rho s^N R(s)`, with `R(s)` the product of the sections' suprema. Where
+//! `q(s) < 1` the maximum principle gives `|L| < 1` inside the circle, so `1 - L` has no zero there
+//! and `G` is analytic, and `|G| <= |P| / (1 - q(s))`.
+//!
+//! The loop filter's smear is in the suprema: an all-pass of coefficient `c` has the group delay
+//! `(1 + |c|) / (1 - |c|)` at its worst frequency, and its supremum on the circle grows as
+//! `exp((s - 1) (1 + |c|) / (1 - |c|))`, so a string with a long all-pass in the loop (a stiff string)
+//! needs a smaller `s`, and a longer tail, than one without. Every `s` with `q(s) < 1` and the
+//! poles outside gives a valid figure; the shortest is searched on a grid of fractions of the largest
+//! such `s`, and the figure is rounded up by a frame.
+
+use tutti_units::{Db, Real, Samples, Tail};
+
+use crate::stiffness::SECTIONS;
+
+/// How the input reaches the loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Entry {
+    /// The input is summed into the loop where the output is read (a Karplus-Strong string): the
+    /// response is the front filter over `1 - L`.
+    Loop,
+    /// The input is injected at a point of the loop and the output is read at another (a waveguide
+    /// string): the response is the front filter over `1 - L` times at most four half-gain paths of
+    /// no more than a trip each.
+    Rails,
+}
+
+/// A string's loop and the filter in front of it, as the bound reads them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LoopBound {
+    pub(crate) entry: Entry,
+    /// The loop's whole delay `N`, in frames.
+    pub(crate) whole: usize,
+    /// The gain a trip keeps before the filters, `rho`.
+    pub(crate) gain: f64,
+    /// The weight `S` of the loss filter `(1 - S) + S u`.
+    pub(crate) loss: f64,
+    /// How many loss filters a trip passes: one in a Karplus-Strong string, one at each end of a
+    /// waveguide string.
+    pub(crate) ends: usize,
+    /// The magnitude of the tuning all-pass's coefficient.
+    pub(crate) tuning: f64,
+    /// The coefficient of each of the dispersion all-passes, if the string has them.
+    pub(crate) dispersion: Option<f64>,
+    /// The pole `r` of the low-pass the input passes first; 0 for none.
+    pub(crate) front: f64,
+}
+
+/// The weight the injection and the pickup give a waveguide string's paths: each rail takes half
+/// of the input and the pickup sums two rails.
+const RAIL_PATHS: f64 = 2.0;
+
+/// The fractions of the largest circle the search tries before it refines the best.
+const GRID: usize = 14;
+
+/// The steps of the golden-section refinement.
+const REFINE: usize = 24;
+
+/// The steps of the bisection for the largest circle.
+const BISECT: usize = 48;
+
+/// The largest circle tried, however far the poles are.
+const WIDEST: f64 = 2.0;
+
+impl LoopBound {
+    /// A loop that keeps nothing: the placeholder before a string takes its first controls.
+    pub(crate) const SILENT: Self = Self {
+        entry: Entry::Loop,
+        whole: 1,
+        gain: 0.0,
+        loss: 0.5,
+        ends: 1,
+        tuning: 0.0,
+        dispersion: None,
+        front: 0.0,
+    };
+
+    /// The natural log of the loop filter's supremum on `|u| = s`: the loss filters, the tuning
+    /// all-pass and the dispersion all-passes.
+    fn ln_filters(&self, s: f64) -> f64 {
+        let loss = self.ends as f64 * <f64 as Real>::ln((1.0 - self.loss) + self.loss * s);
+        let tuning = ln_allpass(self.tuning, s);
+        let dispersion = self
+            .dispersion
+            .map_or(0.0, |g| SECTIONS as f64 * ln_allpass(g, s));
+        loss + tuning + dispersion
+    }
+
+    /// The natural log of `q(s) = rho s^N R(s)`, the bound on `|L|` on the circle.
+    fn ln_loop(&self, s: f64) -> f64 {
+        <f64 as Real>::ln(self.gain) + self.whole as f64 * <f64 as Real>::ln(s) + self.ln_filters(s)
+    }
+
+    /// The natural log of the bound on `|P|`.
+    fn ln_numerator(&self, s: f64) -> f64 {
+        let front = if self.front > 0.0 {
+            <f64 as Real>::ln((1.0 - self.front) / (1.0 - self.front * s))
+        } else {
+            0.0
+        };
+        match self.entry {
+            Entry::Loop => front,
+            Entry::Rails => {
+                front
+                    + <f64 as Real>::ln(RAIL_PATHS)
+                    + self.whole as f64 * <f64 as Real>::ln(s)
+                    + self.ln_filters(s)
+            }
+        }
+    }
+
+    /// The smallest `s` at which a pole of the filters is on the circle; `f64::INFINITY` for none.
+    fn nearest_pole(&self) -> f64 {
+        let mut s = f64::INFINITY;
+        for pole in [self.tuning, self.dispersion.unwrap_or(0.0), self.front] {
+            if pole > 0.0 {
+                s = s.min(1.0 / pole);
+            }
+        }
+        s
+    }
+
+    /// The tail to `floor`: the frames after the input's last frame past which an input of peak 1
+    /// cannot put the output above `floor` (read as a ratio of the peak). The figure is at least
+    /// the true ring-out of the worst input.
+    ///
+    /// A gain of 1 or more, or a pole on the unit circle, never falls: the tail is `Unbounded`.
+    pub(crate) fn tail(&self, floor: Db) -> Tail {
+        let level = floor.to_amplitude().get();
+        if self.gain.is_nan() || self.gain >= 1.0 || level <= 0.0 || self.nearest_pole() <= 1.0 {
+            return Tail::Unbounded;
+        }
+        let ln_floor = <f64 as Real>::ln(level);
+        let reach = self.reach();
+        let frames = |s: f64| -> f64 {
+            let ln_q = self.ln_loop(s);
+            if ln_q.is_nan() || ln_q >= 0.0 {
+                return f64::INFINITY;
+            }
+            let ln_m = self.ln_numerator(s) - <f64 as Real>::ln(-<f64 as Real>::exp_m1(ln_q));
+            let ln_s = <f64 as Real>::ln(s);
+            let ln_gap = <f64 as Real>::ln(-<f64 as Real>::exp_m1(-2.0 * ln_s));
+            (ln_m - ln_floor - 0.5 * ln_gap) / ln_s - 1.0
+        };
+        let at = |fraction: f64| frames(1.0 + fraction * (reach - 1.0));
+        // The grid: halving toward the small circles and toward the largest one.
+        let mut best = (f64::INFINITY, 0.5);
+        let mut fraction = 1.0;
+        for _ in 0..GRID {
+            fraction *= 0.5;
+            for f in [fraction, 1.0 - fraction] {
+                let t = at(f);
+                if t < best.0 {
+                    best = (t, f);
+                }
+            }
+        }
+        // Golden-section refinement between the neighbours of the best fraction.
+        let width = 2.0 * (best.1.min(1.0 - best.1)).max(1e-9);
+        let (mut lo, mut hi) = (
+            (best.1 - width).max(1e-12),
+            (best.1 + width).min(1.0 - 1e-12),
+        );
+        let phi = 0.618_033_988_749_894_9;
+        for _ in 0..REFINE {
+            let (x, y) = (hi - phi * (hi - lo), lo + phi * (hi - lo));
+            let (tx, ty) = (at(x), at(y));
+            for (t, f) in [(tx, x), (ty, y)] {
+                if t < best.0 {
+                    best = (t, f);
+                }
+            }
+            if tx < ty {
+                hi = y;
+            } else {
+                lo = x;
+            }
+        }
+        if !best.0.is_finite() {
+            return Tail::Unbounded;
+        }
+        // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
+        Tail::Finite(Samples::new(
+            <f64 as Real>::ceil(best.0.max(0.0)) as usize + 1,
+        ))
+    }
+
+    /// The largest circle the bound may use: the poles outside it and `q` below 1 on it.
+    fn reach(&self) -> f64 {
+        let mut hi = self.nearest_pole().min(WIDEST);
+        // Short of a pole, where the factors are finite.
+        hi = 1.0 + (hi - 1.0) * (1.0 - 1e-9);
+        let mut lo = 1.0;
+        for _ in 0..BISECT {
+            let mid = 0.5 * (lo + hi);
+            if self.ln_loop(mid) < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+}
+
+/// The natural log of the supremum of a first-order all-pass of coefficient magnitude `a` on the
+/// circle `|u| = s`, `(s - a) / (1 - a s)`; `s` is below `1 / a`.
+fn ln_allpass(a: f64, s: f64) -> f64 {
+    <f64 as Real>::ln((s - a) / (1.0 - a * s))
+}
+
+#[cfg(test)]
+mod tests;

@@ -31,7 +31,7 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
                 })
                 .unwrap(),
             };
-            let _ = string.tail_at(&controls);
+            let _ = string.tail_at(&controls, tutti_dsp_lti::TAIL_FLOOR);
             if round % 2 == 0 {
                 string.retarget(&controls);
             } else {
@@ -49,7 +49,11 @@ fn a_string_is_processed_retuned_and_replucked_without_allocating() {
                 block[3] = f32::NAN;
             }
             string.process(&mut block);
-            let _ = (string.tail(), string.tuning(), string.loop_gain());
+            let _ = (
+                string.tail(tutti_dsp_lti::TAIL_FLOOR),
+                string.tuning(),
+                string.loop_gain(),
+            );
             let _ = string.tick(0.5);
         }
         string.reset();

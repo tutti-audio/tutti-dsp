@@ -199,40 +199,38 @@ fn the_reverb_is_an_instance_of_the_network_model() {
     assert!(!network.is_lossless());
 }
 
-/// The tail is the longest comb's echo train `(1 + trips)(1640 + 2 + 1)` with the room at 0.84 (the
-/// one frame is the damping's group delay at DC, `0.2 / 0.8` frame, rounded up) and each all-pass's
-/// `(1 + trips)(D + 2)`, each to its share of the floor: an input of one sign adds the eight combs'
-/// echoes, which past the `n`th sum to `8 g^n / (1 - g)`, and the chain's absolute sum is `2^4`, an
-/// all-pass's echoes past the `n`th sum to `1.5 * 0.5^n` and each of the two stages and the four
-/// all-passes in turn takes its share. A larger room rings longer, more damping rings a hair longer
-/// (never past one frame a trip), and the ceiling is the room at its largest and the damping at its own.
+/// The tail is the combs' and the chain's, each to its share of the floor. With no damping the combs are
+/// exact: the longest comb's first echo is at its length and its echoes past the `n`th sum to
+/// `g^n / (1 - g)` of the first, so with the eight combs and the two stages sharing the floor
+/// that is `n` lengths and one more less one; each of the chain's all-passes (the Freeverb form: `-1`
+/// at once and `g^(k - 1)` at `k D`, an absolute sum of `1 + 1 / (1 - g)` and a remainder of
+/// `g^n / (1 - g)`) rings `n` of its delays. Damping adds a bound for the one-pole's smear, so it rings
+/// longer, and a larger room rings longer.
 #[test]
-fn the_tail_is_the_comb_echo_train_plus_the_chain() {
-    let mut reverb = at_target::<f32>(RATE, &FreeverbControls::DEFAULT);
+fn the_tail_is_the_comb_echoes_plus_the_chain() {
+    let mut reverb = at_target::<f32>(RATE, &controls(0.5, 0.0));
     let g = 0.84f64;
+    let a = ALLPASS_GAIN;
+    let all_pass = 1.0 + 1.0 / (1.0 - a);
     let bank = 8.0 / (1.0 - g);
     let tail_at = |floor: f64| -> (usize, usize) {
-        let trips = (((floor / (2.0 * 16.0 * 8.0)) * (1.0 - g)).ln() / g.ln()).ceil() as usize;
-        let level = floor / (2.0 * bank * 4.0 * 8.0 * 1.5);
-        let each = (level.ln() / 0.5f64.ln()).ceil() as usize;
-        let chain = [579, 464, 364, 248]
-            .iter()
-            .map(|d| (1 + each) * (d + 2))
-            .sum();
-        ((1 + trips) * 1_643, chain)
+        let level = floor / (2.0 * all_pass.powi(4) * 8.0);
+        let trips = ((level * (1.0 - g)).ln() / g.ln()).ceil() as usize;
+        let level = floor / (2.0 * bank * 4.0 * all_pass.powi(3));
+        let each = ((level * (1.0 - a)).ln() / a.ln()).ceil() as usize;
+        let chain = [579, 464, 364, 248].iter().map(|d| each * d).sum();
+        ((trips + 1) * 1_640 - 1, chain)
     };
     let (comb, chain) = tail_at(1e-3);
-    assert_eq!(
-        reverb.tail(TAIL_FLOOR),
-        Tail::Finite(Samples::new(comb + chain))
-    );
+    // The comb's gain is the room's `0.84` rounded to the float's.
     let tail = |reverb: &Freeverb<f32>| reverb.tail(TAIL_FLOOR).samples().unwrap().get();
+    assert_eq!(tail(&reverb), comb + chain);
     let at = |room: f64, damp: f64| {
         let r = at_target::<f32>(RATE, &controls(room, damp));
         tail(&r)
     };
     assert!(at(0.9, 0.5) > at(0.5, 0.5) && at(0.5, 0.5) > at(0.1, 0.5));
-    assert!(at(0.5, 0.0) < at(0.5, 1.0) && at(0.5, 1.0) < at(0.5, 0.0) + at(0.5, 0.0) / 1_000);
+    assert!(at(0.5, 0.0) < at(0.5, 1.0));
     assert_eq!(
         reverb.tail_ceiling(TAIL_FLOOR),
         Tail::Finite(Samples::new(at(1.0, 1.0)))
@@ -244,13 +242,10 @@ fn the_tail_is_the_comb_echo_train_plus_the_chain() {
         reverb.tail(deep),
         Tail::Finite(Samples::new(deep_comb + deep_chain))
     );
-    assert_eq!(
-        reverb.tail_at(&FreeverbControls::DEFAULT, deep),
-        reverb.tail(deep)
-    );
+    assert_eq!(reverb.tail_at(&controls(0.5, 0.0), deep), reverb.tail(deep));
     assert!(reverb.tail(deep).samples() > reverb.tail(TAIL_FLOOR).samples());
     // A room that falls is still ringing from the larger one until the ramp lands.
-    reverb.retarget(&controls(0.0, 0.5));
+    reverb.retarget(&controls(0.0, 0.0));
     assert_eq!(tail(&reverb), comb + chain);
     reverb.jump_to_target();
     assert!(tail(&reverb) < comb + chain);

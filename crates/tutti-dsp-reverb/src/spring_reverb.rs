@@ -13,7 +13,7 @@ use tutti_units::{
 
 use crate::absorption::{check_decay, clamp_decay};
 use crate::chunk::{CHUNK, Chunks, ramp_chunks};
-use crate::network::echo_train_smooth_to;
+use crate::loop_bound::{Loop, frames_to};
 use crate::{Absorption, AbsorptionError, Fdn, Line, Matrix, MaxDecay, Network, Stage};
 
 /// The stretched unit delay `K` of every all-pass, in frames.
@@ -490,7 +490,8 @@ impl<F: Float> SpringReverb<F> {
     /// How long it rings after its input stops, until it is `floor` down
     /// ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) is the usual one; a floor twice as deep takes twice
     /// the trips), for the controls it was last given and those it is leaving, whichever are slower:
-    /// the network's echo train.
+    /// a bound for an input of any signs, with the dispersion cascades' smear and the tone's in the
+    /// loop's norm.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         let decay: f64 = self.decay.now().max(self.decay.target()).into();
@@ -524,21 +525,58 @@ impl<F: Float> SpringReverb<F> {
     }
 
     /// The frames the echoes ring at these controls, which may be longer than the true
-    /// ring-out, never shorter, and not falling as a control rises. An input of one sign adds every echo of a loop of `trip` frames at gain `g`, and the echoes past the `x`th sum to
-    /// `g^x / (1 - g)` of its peak: they fall to the floor in `x = ln(floor (1 - g)) / ln g` trips, each `trip + 2` frames with the frames a read spreads an echo over, so `(1 + x)
-    /// (trip + 2)`. Here `g` follows the trip (it is the gain that makes the trip fall 60 dB in
-    /// `decay`), so `x` is `decay fs / trip` at a floor of 60 dB (and `k` times that at one `k` times as deep) and the figure is `decay fs + trip + 2 + 2 decay fs /
-    /// trip`, which is convex in the trip and falls where a longer trip is a shorter ring (a trip
-    /// under `sqrt(2 decay fs)`). The figure is the larger of this trip's and the shortest trip's
-    /// (no dispersion, no tone), which the convexity makes the largest over every trip between them:
-    /// a longer trip never gives a shorter tail. The sum is that of an unsigned read: the smear that the
-    /// dispersion's all-passes give an echo beyond the trip's group delay is not bounded here.
+    /// ring-out, never shorter, and not falling as a control rises, for an input of any signs.
+    ///
+    /// The bound is the lemma of the crate's `loop_bound` module for the loop `s = x + g T P D s`: a delay `D` of the
+    /// loop's `N` frames, the path `P = (A_low + A_high) / 2` of the two cascades, the tone `T` and the gain `g`
+    /// that makes the trip fall 60 dB in `decay`. On the circle of radius `1 / s` an all-pass
+    /// `(u - g) / (1 - g u)` of `u = z^-K` has the supremum `(U - g) / (1 - g U)` for `U = s^K` and `g U < 1`
+    /// (the larger of its two values at `u = U` and `u = -U`), a cascade of `M` has that to the `M`, the
+    /// tone `(1 - p) / (1 - p s)` and the delay `s^N`; the loop's norm `q` is their product and the
+    /// response's weighted energy at most `|P D| / (1 - q)`, so the sum of the response past `tau` frames is
+    /// at most that over `sqrt(1 - s^-2)` times `s^-tau`. The smear of the dispersion is in `q`: the
+    /// supremum of an all-pass rises over one with the cascade's group delay at DC. The gain `g` is
+    /// that of the shortest trip (no dispersion, no tone), which is the most any controls make it: a
+    /// longer trip at one decay has a smaller gain, so the figure does not fall as the dispersion or the
+    /// tone's darkness rises, at the cost of the group delay's credit.
     fn ring(&self, decay: f64, pole: f64, dispersion: f64, floor: Db) -> Tail {
-        let figure =
-            |trip: f64| echo_train_smooth_to(trip, trip_gain(trip, decay, self.rate), floor).get();
-        let trip = trip_frames(self.length, self.stages, LOW_COEFFICIENT * dispersion, pole);
-        let shortest = trip_frames(self.length, self.stages, 0.0, 0.0);
-        Tail::Finite(Samples::new(figure(trip).max(figure(shortest))))
+        let figure = |pole: f64, dispersion: f64| -> Option<usize> {
+            let (g_low, g_high) = (LOW_COEFFICIENT * dispersion, HIGH_COEFFICIENT * dispersion);
+            let shortest = trip_frames(self.length, self.stages, 0.0, 0.0);
+            let feedback = trip_gain(shortest, decay, self.rate);
+            let stages = self.stages as f64;
+            let delay = self.length as f64;
+            frames_to(floor, |w| {
+                let s = <f64 as Real>::exp(w);
+                let Some(tone) = (pole * s < 1.0).then(|| (1.0 - pole) / (1.0 - pole * s)) else {
+                    return [None, None];
+                };
+                let u = <f64 as Real>::exp(w * STRETCH.get() as f64);
+                // `ln` of a cascade's norm, by the supremum on the circle and by the weighted
+                // absolute sum of an all-pass `|g| + (1 - g^2) U / (1 - |g| U)`.
+                let cascade = |g: f64| -> [Option<f64>; 2] {
+                    if g * u >= 1.0 {
+                        return [None, None];
+                    }
+                    let at = |u: f64| <f64 as Real>::abs((u - g) / (1.0 - g * u));
+                    let sum = g + (1.0 - g * g) * u / (1.0 - g * u);
+                    [at(u).max(at(-u)), sum].map(|x| Some(stages * <f64 as Real>::ln(x)))
+                };
+                let (low, high) = (cascade(g_low), cascade(g_high));
+                [0, 1].map(|norm| {
+                    let (low, high) = (low[norm]?, high[norm]?);
+                    // `ln` of the mean of the two cascades' norms.
+                    let path = low.max(high)
+                        + <f64 as Real>::ln(0.5 * (1.0 + <f64 as Real>::exp(-(low - high).abs())));
+                    Some(Loop {
+                        ln_gain: <f64 as Real>::ln(feedback * tone) + path + w * delay,
+                        reach: <f64 as Real>::exp(path + w * delay),
+                        energy: norm == 0,
+                    })
+                })
+            })
+        };
+        figure(pole, dispersion).map_or(Tail::Unknown, |frames| Tail::Finite(Samples::new(frames)))
     }
 
     /// Runs channel `c` of the block's input through spring `c` into channel `c` of its output. No

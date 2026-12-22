@@ -1,16 +1,17 @@
+use core::cell::Cell;
 use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
-use tutti_dsp_delay_line::{
-    AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train_spread, loop_gain,
-};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode, loop_gain};
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    AllPassCoefficient, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples, Seconds, Tail,
+    AllPassCoefficient, Db, Hz, PerTripDecay, ReadPosition, Real, SampleRate, Samples, Seconds,
+    Tail,
 };
 
 use crate::dynamics::DynamicsBandwidth;
 use crate::glide::Glide;
+use crate::loop_bound::{Entry, LoopBound};
 use crate::stiffness::{self, Dispersion, Inharmonicity};
 use crate::stretch::DecayStretch;
 use crate::tuning::{LowestPitch, StringTuning, period};
@@ -126,8 +127,6 @@ pub struct KarplusStrong<F> {
     dynamics_state: FirstOrderState<F>,
     loss_state: FirstOrderState<F>,
     dispersion: Dispersion<F>,
-    /// The frames the dispersion adds to the ring of one trip.
-    spread: usize,
     allpass: AllPassFilter<F>,
     tuning: StringTuning,
     /// The loop's whole delay as a read position, the argument of the loop tap.
@@ -138,9 +137,12 @@ pub struct KarplusStrong<F> {
     /// The controls last taken: a glide designs for them at each period on its way.
     controls: KarplusStrongControls,
     glide: Glide,
-    /// The tail at the controls last taken; [`tail`](Self::tail) is at least this, whatever the
-    /// glide has reached.
-    target_tail: Tail,
+    /// The loop as the tail bound reads it, at the period now and at the controls last taken
+    /// ([`tail`](Self::tail) covers the longer, whatever the glide has reached).
+    bound: LoopBound,
+    target_bound: LoopBound,
+    /// The floor and the answer of the last [`tail`](Self::tail), for the loops as they are.
+    tail: Cell<Option<(Db, Tail)>>,
 }
 
 /// The frames of the line a glide runs the loss filter and the all-passes over again where it
@@ -170,7 +172,6 @@ impl<F: Real> KarplusStrong<F> {
             dynamics_state: FirstOrderState::default(),
             loss_state: FirstOrderState::default(),
             dispersion: Dispersion::new(),
-            spread: 2,
             allpass: AllPassFilter::new(
                 AllPassForm::Lattice,
                 NonZeroUsize::MIN,
@@ -188,7 +189,9 @@ impl<F: Real> KarplusStrong<F> {
             gain: F::ZERO,
             controls: KarplusStrongControls::DEFAULT,
             glide: Glide::new(longest),
-            target_tail: Tail::None,
+            bound: LoopBound::SILENT,
+            target_bound: LoopBound::SILENT,
+            tail: Cell::new(None),
         };
         string.retarget(&KarplusStrongControls::DEFAULT);
         string
@@ -246,7 +249,7 @@ impl<F: Real> KarplusStrong<F> {
     /// tail for the glide.
     fn take(&mut self, controls: &KarplusStrongControls, period: f64) {
         self.controls = *controls;
-        self.target_tail = self.tail_at(controls);
+        self.target_bound = self.bound_at(controls);
         self.apply(controls, period);
     }
 
@@ -259,7 +262,8 @@ impl<F: Real> KarplusStrong<F> {
         self.stretch = controls.stretch;
         self.loss = self.stretch.filter();
         self.dispersion.retarget(design.fit.map(|f| f.coefficient));
-        self.spread = design.spread();
+        self.bound = self.bound_of(controls, rho, &design);
+        self.tail.set(None);
         self.tuning = design.tuning;
         self.allpass.retarget(self.tuning.coefficient());
         self.tap = ReadPosition::from_samples(Samples::new(self.tuning.whole().get()));
@@ -373,18 +377,36 @@ impl<F: Real> KarplusStrong<F> {
         }
     }
 
-    /// Returns how long the string rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the controls last taken. The result may be
-    /// longer than the true ring-out but never shorter.
+    /// Returns how long the string rings after its input stops, until nothing it can still output
+    /// is above `floor` of the input's peak, for the controls last taken, whatever the input. The
+    /// result may be longer than the true ring-out but never shorter.
     ///
-    /// The figure is the first trip and the trips to the floor at the loop gain `rho`, each as long as
-    /// the period and the two frames the all-pass spreads an echo over. The loss filter is the
-    /// two-point average, an FIR of a fixed half frame inside those two frames, so it only shortens
-    /// the ring. On a glide it is the longer of the figure at the period now and at the target.
+    /// An input of one sign adds every echo of the loop, and the echoes past the `n`th sum to
+    /// `rho^n / (1 - rho)`, so the figure is not the trips to the floor of `rho` alone. It is the
+    /// frame past which the sum of the response's magnitudes is at the floor, bounded through the
+    /// supremum of the response on a circle of radius `1 / s` just inside the unit circle: the loop
+    /// filter's smear (the average, the tuning all-pass, the dispersion all-passes) and the dynamics
+    /// low-pass in front of the loop are in that supremum, section by section, and `s` is searched
+    /// for the shortest figure (the lemma and its proof are in the `loop_bound` module). The tests
+    /// hold it to at most 3 times the shortest tail that covers the worst input, at -60 and -120 dB
+    /// across the decay, the loss filter's weight, the stiffness and the dynamics bandwidth.
+    ///
+    /// On a glide the loop is not fixed in time, and the figure is the longer of the one at the period
+    /// now and the one at the target; that is not proved for the frames the loop changes in, and a
+    /// test pins it for a glide to a lower pitch. The answer is kept until the loop changes.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        let now = Tail::Finite(echo_train_spread(self.period, self.spread, self.rho.get()));
-        now.max(self.target_tail)
+    pub fn tail(&self, floor: Db) -> Tail {
+        if let Some((at, tail)) = self.tail.get()
+            && at == floor
+        {
+            return tail;
+        }
+        let mut tail = self.bound.tail(floor);
+        if self.target_bound != self.bound {
+            tail = tail.max(self.target_bound.tail(floor));
+        }
+        self.tail.set(Some((floor, tail)));
+        tail
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
@@ -393,20 +415,44 @@ impl<F: Real> KarplusStrong<F> {
     /// # Examples
     ///
     /// ```
+    /// use tutti_dsp_lti::TAIL_FLOOR;
     /// use tutti_dsp_waveguide::{KarplusStrong, KarplusStrongControls, LowestPitch};
     /// use tutti_units::{Hz, SampleRate, Seconds};
     ///
     /// let mut s = KarplusStrong::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
     /// let long = KarplusStrongControls { frequency: Hz::new(220.0), decay: Some(Seconds::new(5.0)), ..KarplusStrongControls::DEFAULT };
-    /// let asked = s.tail_at(&long);
+    /// let asked = s.tail_at(&long, TAIL_FLOOR);
     /// s.retarget(&long);
-    /// assert_eq!(s.tail(), asked);
+    /// assert_eq!(s.tail(TAIL_FLOOR), asked);
     /// ```
     #[must_use]
-    pub fn tail_at(&self, controls: &KarplusStrongControls) -> Tail {
+    pub fn tail_at(&self, controls: &KarplusStrongControls, floor: Db) -> Tail {
+        self.bound_at(controls).tail(floor)
+    }
+
+    /// The loop of `controls` as the tail bound reads it.
+    fn bound_at(&self, controls: &KarplusStrongControls) -> LoopBound {
         let (period, rho) = self.loop_of(controls);
-        let spread = Self::design(period, controls).spread();
-        Tail::Finite(echo_train_spread(period, spread, rho.get()))
+        self.bound_of(controls, rho, &Self::design(period, controls))
+    }
+
+    /// The loop of `design` at `controls`, with the gain `rho`.
+    fn bound_of(
+        &self,
+        controls: &KarplusStrongControls,
+        rho: PerTripDecay,
+        design: &Design,
+    ) -> LoopBound {
+        LoopBound {
+            entry: Entry::Loop,
+            whole: design.tuning.whole().get(),
+            gain: rho.get(),
+            loss: controls.stretch.get(),
+            ends: 1,
+            tuning: design.tuning.coefficient().get().abs(),
+            dispersion: design.fit.map(|f| f.coefficient),
+            front: DynamicsBandwidth::pole(controls.dynamics, self.rate),
+        }
     }
 }
 
@@ -414,13 +460,6 @@ impl<F: Real> KarplusStrong<F> {
 struct Design {
     tuning: StringTuning,
     fit: Option<stiffness::Fit>,
-}
-
-impl Design {
-    /// The frames an echo spreads over in one trip: the tuning all-pass's two, and the dispersion's.
-    fn spread(&self) -> usize {
-        2 + self.fit.map_or(0, |f| f.spread)
-    }
 }
 
 #[cfg(test)]

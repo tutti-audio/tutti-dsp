@@ -1,15 +1,15 @@
+use core::cell::Cell;
 use core::num::NonZeroUsize;
 
-use tutti_dsp_delay_line::{
-    AllPassFilter, AllPassForm, DelayLine, InterpolationMode, echo_train_spread, loop_gain,
-};
+use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode, loop_gain};
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
 use tutti_units::{
-    AllPassCoefficient, Hz, Normalized, PerTripDecay, ReadPosition, Real, SampleRate, Samples,
+    AllPassCoefficient, Db, Hz, Normalized, PerTripDecay, ReadPosition, Real, SampleRate, Samples,
     Seconds, Tail,
 };
 
 use crate::glide::Glide;
+use crate::loop_bound::{Entry, LoopBound};
 use crate::tuning::{LowestPitch, StringTuning, period, two_point_average};
 
 /// The pitch, decay time and positions of a [`WaveguideString`]. Positions run along the string
@@ -150,9 +150,12 @@ pub struct WaveguideString<F> {
     /// The controls last taken: a glide designs for them at each period on its way.
     controls: WaveguideControls,
     glide: Glide,
-    /// The tail at the controls last taken; [`tail`](Self::tail) is at least this, whatever the
-    /// glide has reached.
-    target_tail: Tail,
+    /// The loop as the tail bound reads it, at the period now and at the controls last taken
+    /// ([`tail`](Self::tail) covers the longer, whatever the glide has reached).
+    bound: LoopBound,
+    target_bound: LoopBound,
+    /// The floor and the answer of the last [`tail`](Self::tail), for the loops as they are.
+    tail: Cell<Option<(Db, Tail)>>,
 }
 
 impl<F: Real> WaveguideString<F> {
@@ -192,7 +195,9 @@ impl<F: Real> WaveguideString<F> {
             end: F::ZERO,
             controls: WaveguideControls::DEFAULT,
             glide: Glide::new(longest),
-            target_tail: Tail::None,
+            bound: LoopBound::SILENT,
+            target_bound: LoopBound::SILENT,
+            tail: Cell::new(None),
         };
         string.retarget(&WaveguideControls::DEFAULT);
         string
@@ -253,7 +258,7 @@ impl<F: Real> WaveguideString<F> {
     /// tail for the glide.
     fn take(&mut self, controls: &WaveguideControls, period: f64) {
         self.controls = *controls;
-        self.target_tail = self.tail_at(controls);
+        self.target_bound = self.bound_at(controls);
         self.apply(controls, period);
     }
 
@@ -274,6 +279,8 @@ impl<F: Real> WaveguideString<F> {
         self.excite_at = at(controls.excitation);
         self.pick_at = at(controls.pickup);
         self.rho = rho;
+        self.bound = Self::bound_of(rho, self.tuning);
+        self.tail.set(None);
         self.end = F::from_design(<f64 as Real>::sqrt(rho.get()));
     }
 
@@ -381,25 +388,61 @@ impl<F: Real> WaveguideString<F> {
         }
     }
 
-    /// Returns how long the string rings after its input stops, until it is
-    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the controls last taken. The result may be
-    /// longer than the true ring-out but never shorter.
+    /// Returns how long the string rings after its input stops, until nothing it can still output
+    /// is above `floor` of the input's peak, for the controls last taken, whatever the input. The
+    /// result may be longer than the true ring-out but never shorter.
     ///
-    /// The figure is the first round trip and the trips to the floor at the round trip's gain `rho`,
-    /// each as long as the period and the two frames the all-pass spreads an echo over. The ends'
-    /// two-point averages are FIRs of a fixed half frame inside those two frames, so they only
-    /// shorten the ring.
+    /// An input of one sign adds every echo of the round trip, so the figure bounds the sum of the
+    /// response past it, through the supremum of the round trip on a circle just inside the unit
+    /// circle (the two ends' averages and the all-pass), as the `loop_bound` module's lemma states.
+    /// The input reaches the pickup by at most four half-gain paths of no more than a round trip. The
+    /// tests hold the figure to at most 3 times the shortest tail that covers the worst input, at -60
+    /// and -120 dB, at the pickups where the two waves do not nearly cancel.
+    ///
+    /// On a glide the loop is not fixed in time, and the figure is the longer of the one at the period
+    /// now and the one at the target; that is not proved for the frames the loop changes in, and a
+    /// test pins it for a glide to a lower pitch. The answer is kept until the loop changes.
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        Tail::Finite(echo_train_spread(self.period, 2, self.rho.get())).max(self.target_tail)
+    pub fn tail(&self, floor: Db) -> Tail {
+        if let Some((at, tail)) = self.tail.get()
+            && at == floor
+        {
+            return tail;
+        }
+        let mut tail = self.bound.tail(floor);
+        if self.target_bound != self.bound {
+            tail = tail.max(self.target_bound.tail(floor));
+        }
+        self.tail.set(Some((floor, tail)));
+        tail
     }
 
     /// Returns what [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with
     /// `controls`, without changing the string. The positions do not enter it.
     #[must_use]
-    pub fn tail_at(&self, controls: &WaveguideControls) -> Tail {
+    pub fn tail_at(&self, controls: &WaveguideControls, floor: Db) -> Tail {
+        self.bound_at(controls).tail(floor)
+    }
+
+    /// The round trip of `controls` as the tail bound reads it.
+    fn bound_at(&self, controls: &WaveguideControls) -> LoopBound {
         let (period, rho) = self.loop_of(controls);
-        Tail::Finite(echo_train_spread(period, 2, rho.get()))
+        let tuning = StringTuning::design(period, ENDS_DELAY, Self::RAILS, 0.0);
+        Self::bound_of(rho, tuning)
+    }
+
+    /// The round trip of `tuning` with the gain `rho`: two ends' averages and one all-pass.
+    fn bound_of(rho: PerTripDecay, tuning: StringTuning) -> LoopBound {
+        LoopBound {
+            entry: Entry::Rails,
+            whole: tuning.whole().get(),
+            gain: rho.get(),
+            loss: 0.5,
+            ends: 2,
+            tuning: tuning.coefficient().get().abs(),
+            dispersion: None,
+            front: 0.0,
+        }
     }
 }
 

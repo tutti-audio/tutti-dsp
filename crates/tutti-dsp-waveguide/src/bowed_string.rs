@@ -1,4 +1,4 @@
-use tutti_units::{Hz, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
+use tutti_units::{Db, Hz, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
 
 use crate::tuning::{LowestPitch, StringTuning};
 use crate::waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
@@ -271,11 +271,20 @@ impl<F: Real> BowedString<F> {
         }
     }
 
-    /// Returns how long the string rings after the bow leaves it, for the controls last taken,
-    /// as [`WaveguideString::tail`] does.
+    /// Returns how long the string rings after the bow lifts (the force goes to zero, and the table
+    /// then injects nothing), until nothing it can still output is above `floor` of the largest
+    /// excitation the bow injected, as [`WaveguideString::tail`] does for an input of that peak.
+    ///
+    /// The bow's junction is nonlinear, but the string is not: whatever the bow does, the string
+    /// is the waveguide string driven by the excitation `2 rho(v) v` the junction injects each frame,
+    /// and the figure covers the ring of that sequence once it stops. The injection is at most `2 s
+    /// vc` in size (`s` the force and `vc` the capture velocity at that force), whatever the bow
+    /// velocity. A bow that still touches the string, with a force above zero, keeps injecting and
+    /// damping: the figure does not cover it, and it is not bounded for the bow velocity (the table
+    /// is linear only where the bow's slip is under the capture velocity).
     #[must_use]
-    pub fn tail(&self) -> Tail {
-        self.string.tail()
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.string.tail(floor)
     }
 }
 

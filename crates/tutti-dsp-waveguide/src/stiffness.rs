@@ -105,12 +105,11 @@ impl<F: Real> Dispersion<F> {
 }
 
 /// What the dispersion takes of a loop: the coefficient and the phase delay of the cascade at the
-/// fundamental, and the frames it adds to the ring of one trip.
+/// fundamental.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Fit {
     pub(crate) coefficient: f64,
     pub(crate) delay: f64,
-    pub(crate) spread: usize,
 }
 
 /// The coefficient of the cascade for a loop of `period` frames, split in `step`s of whole delay
@@ -179,13 +178,9 @@ pub(crate) fn fit(
     }
     let g = 0.5 * (a + c);
     let g = if error(g_max) < error(g) { g_max } else { g };
-    // The cascade's impulse response lasts about its delay at zero frequency, the sum of the
-    // sections' group delays `(1 + g) / (1 - g)`.
-    let spread = <f64 as Real>::ceil(sections * (1.0 + g) / (1.0 - g)) as usize;
     Some(Fit {
         coefficient: g,
         delay: delay_at(g, w1),
-        spread,
     })
 }
 

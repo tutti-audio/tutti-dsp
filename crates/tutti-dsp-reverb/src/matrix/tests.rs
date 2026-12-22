@@ -330,3 +330,44 @@ fn a_matrix_of_another_order_is_refused() {
     d.apply(&mut v);
     assert_eq!(v, [1.0, 2.0, 3.0, 4.0]);
 }
+
+/// `norm` is at least the 2-norm of the matrix: `|A x| <= norm |x|` for vectors of every sign and of
+/// the extremes (a unit vector, all ones, alternating signs, the sign of a row), and the matrices that
+/// are orthogonal by construction have a norm of exactly 1 and keep every vector's length.
+#[test]
+fn the_norm_bounds_the_length_a_matrix_gives_a_vector() {
+    let n = 8;
+    let matrices = [
+        Matrix::Identity,
+        Matrix::Householder,
+        Matrix::Hadamard,
+        Matrix::Reflection(reflection(n)),
+        Matrix::Circulant(Circulant::new(&orthogonal_row(n)).unwrap()),
+        Matrix::Dense(Dense::new(n, &rotation(n)).unwrap()),
+    ];
+    let mut vectors: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect())
+        .collect();
+    vectors.push(vec![1.0; n]);
+    vectors.push(
+        (0..n)
+            .map(|j| if j % 2 == 0 { 1.0 } else { -1.0 })
+            .collect(),
+    );
+    vectors.push(tutti_dsp_fixtures::noise(n, 5));
+    vectors.push(tutti_dsp_fixtures::noise(n, 6));
+    let length = |v: &[f64]| libm::sqrt(v.iter().map(|x| x * x).sum());
+    for matrix in matrices {
+        let norm = matrix.norm();
+        assert!((1.0..1.0 + 1e-6).contains(&norm), "{matrix:?}: {norm}");
+        for v in &vectors {
+            let mut w = v.clone();
+            matrix.apply(&mut w);
+            assert!(length(&w) <= norm * length(v) * (1.0 + 1e-12), "{matrix:?}");
+        }
+    }
+    // The checked matrices have the margin of their tolerance, the others none.
+    let dense = Matrix::Dense(Dense::new(n, &rotation(n)).unwrap());
+    assert!(dense.norm() > 1.0);
+    assert_eq!(Matrix::Hadamard.norm().to_bits(), 1.0f64.to_bits());
+}

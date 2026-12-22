@@ -116,11 +116,13 @@ mod decorrelator;
 mod early_reflections;
 mod fdn_reverb;
 mod freeverb;
+mod loop_bound;
 mod matrix;
 mod max_decay;
 mod nested_all_pass;
 mod network;
 mod plate_reverb;
+mod rest;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 mod shoebox;

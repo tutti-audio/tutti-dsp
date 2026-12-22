@@ -1,7 +1,8 @@
 //! The helpers the tests of this crate share.
 
 use core::f64::consts::TAU;
-use tutti_dsp_fixtures::dtft_magnitude;
+use tutti_dsp_fixtures::{assert_tail_covers_worst_input, dtft_magnitude, impulse};
+use tutti_units::{Db, Tail};
 
 /// The angular frequency in `[lo, hi]` where the Hann-windowed DTFT of `x` is largest, found by
 /// golden-section search on the peak (unimodal over a band a few bins wide).
@@ -35,4 +36,59 @@ pub(crate) fn cents(got: f64, want: f64) -> f64 {
 /// fall under `1e-14` of its start.
 pub(crate) fn ring_frames(rho: f64, period: f64) -> usize {
     (period * (1e-14f64.ln() / rho.ln())).ceil() as usize + 4 * period as usize
+}
+
+/// Asserts that a linear runner's tail covers the worst input of peak 1 at -60 and -120 dB: the
+/// runner's impulse response `render(impulse)` is rendered out to the tail and a window past it
+/// (half the tail), and the input signed as that response reversed is rendered and read against its
+/// own peak ([`assert_tail_covers_worst_input`]). `tail` is the figure at a floor; `render` renders
+/// an input from the runner's start.
+///
+/// The figure must also be near the least that covers: at most `slack` times the frame past which
+/// the response's absolute sum is under the floor. A `slack` of infinity skips that, for a response
+/// whose mass nearly cancels (a pickup that the two rails' waves leave almost silent).
+#[track_caller]
+pub(crate) fn assert_covers_worst_input(
+    what: &str,
+    slack: f64,
+    tail: impl Fn(Db) -> Tail,
+    mut render: impl FnMut(&[f64]) -> Vec<f64>,
+) {
+    for floor in [Db::new(-60.0), Db::new(-120.0)] {
+        let Tail::Finite(frames) = tail(floor) else {
+            panic!("{what}: a finite tail at {floor:?}")
+        };
+        let frames = frames.get();
+        let window = frames / 2 + 1;
+        let h = render(&impulse(frames + window + 1));
+        assert_tail_covers_worst_input(
+            &format!("{what}, {floor:?}"),
+            &[h.as_slice()],
+            frames,
+            floor,
+            window,
+            |x| vec![render(x)],
+        );
+        // The least tail that covers every input: the last frame where the sum of the response from
+        // it on is above the floor.
+        let level = floor.to_amplitude().get();
+        let mut sum = 0.0;
+        let least = h
+            .iter()
+            .rposition(|v| {
+                sum += v.abs();
+                sum > level
+            })
+            .unwrap_or(0);
+        assert!(
+            frames as f64 <= slack * least.max(1) as f64,
+            "{what}, {floor:?}: the tail {frames} is past {slack} times the least that covers, {least}"
+        );
+    }
+}
+
+/// The frames past which `y` is at most `floor` of `peak`: the last frame above it.
+pub(crate) fn rings_to(y: &[f64], peak: f64, floor: Db) -> usize {
+    let level = floor.to_amplitude().get() * peak;
+    y.iter().rposition(|v| v.abs() > level).unwrap_or(0)
 }

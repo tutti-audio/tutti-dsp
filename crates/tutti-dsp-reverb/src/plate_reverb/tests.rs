@@ -1,5 +1,4 @@
 use tutti_buffers::{Planes, PlanesMut};
-use tutti_dsp_delay_line::{echo_train, echo_train_to};
 use tutti_dsp_fixtures::{
     assert_tail_covers, decay_time, impulse, noise, schroeder_curve, tail_stimuli,
 };
@@ -8,6 +7,14 @@ use tutti_dsp_section::ring;
 use tutti_units::Db;
 
 use super::*;
+
+/// The frames until the echoes of an impulse's first pass are under `floor` of the first: `ceil((1 +
+/// trips)(trip + 2))`, `trips` the least count with `gain^trips` under the floor. It is what a loop
+/// rings for an impulse, a figure an input of one sign can exceed.
+fn first_echoes(trip: f64, gain: f64, floor: Db) -> Samples {
+    let trips = ring(gain.abs(), floor).to_samples_ceil().get() as f64;
+    Samples::new(((1.0 + trips) * (trip + 2.0)).ceil() as usize)
+}
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -384,10 +391,10 @@ fn a_tone_at_the_slowest_frequency_rings_inside_the_tail() {
     let burst = 800_000;
     let rang = rings_past(&mut plate, w, burst, tail.get() + 50_000, TAIL_FLOOR);
     let old = frames_of(Tail::Finite(
-        echo_train(old_loop, c.powi(4))
+        first_echoes(old_loop as f64, c.powi(4), TAIL_FLOOR)
             + INPUT_DIFFUSERS
                 .iter()
-                .map(|&(n, g)| echo_train(scaled(n, RATE).get(), g))
+                .map(|&(n, g)| first_echoes(scaled(n, RATE).get() as f64, g, TAIL_FLOOR))
                 .fold(Samples::ZERO, |s, t| s + t),
     ));
     assert!(
@@ -924,14 +931,9 @@ fn the_tail_follows_the_decay_and_the_floor() {
         let c = plate.taken.gain;
         let chain: usize = INPUT_DIFFUSERS
             .iter()
-            .map(|&(n, g)| echo_train_to(scaled(n, RATE).get() as f64, 2, g, floor).get())
+            .map(|&(n, g)| first_echoes(scaled(n, RATE).get() as f64, g, floor).get())
             .sum();
-        let tank = echo_train_to(
-            plate.effective_loop(c, 1.0, 0.0) as f64,
-            2,
-            c.powi(4),
-            floor,
-        );
+        let tank = first_echoes(plate.effective_loop(c, 1.0, 0.0) as f64, c.powi(4), floor);
         let input = ring(plate.taken.band, floor).to_samples_ceil().get();
         let trips = chain + tank.get() + input;
         assert!(

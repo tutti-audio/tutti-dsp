@@ -48,6 +48,8 @@ thiserror.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The flush-to-zero the tests of what comes to rest run under, as the renderer does.
+flush-denormals.workspace = true
 # The `serde` feature's round trip.
 serde_json.workspace = true
 # `tan`, `atan2` and `acos` of the oracles in the tests, which `Real` does not have.

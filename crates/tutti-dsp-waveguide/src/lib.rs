@@ -34,7 +34,7 @@
 //!
 //! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
 //! gone silent; a `tail` here may be longer than the true ring-out but never shorter, and
-//! `tail_at(&controls)` is what `tail` would return after `retarget` with those controls. Only the
+//! `tail_at(&controls, floor)` is what `tail(floor)` would return after `retarget` with those controls. Only the
 //! constructors allocate; every other method is allocation-free and safe to call from a real-time
 //! audio callback. A string's loop decays through the `f32` subnormals, so the caller wraps the
 //! render in flush-to-zero, as the delay-line crate says of its loops.
@@ -90,6 +90,7 @@ mod clarinet;
 mod dynamics;
 mod glide;
 mod karplus_strong;
+mod loop_bound;
 mod pick;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
