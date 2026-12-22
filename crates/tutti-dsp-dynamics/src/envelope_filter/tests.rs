@@ -906,3 +906,34 @@ fn a_driven_filter_states_no_tail_until_a_call_of_zeros() {
     w.reset();
     assert_eq!(w.tail(TAIL_FLOOR), stated);
 }
+
+/// `advance` on a filter at rest is a run of silence at offsets of zero, bit for bit, from any frame
+/// of a stride and of the design interval: the design of a driven stride in progress stays while the
+/// skip is inside it and goes once the skip leaves it.
+#[test]
+fn a_skip_is_a_run_of_silence() {
+    let c = controls(12.0, 0.002, 0.03);
+    let x: Vec<f64> = loud_noise(256, 11);
+    let drive = Drive::<f64>::varying(x.len());
+    for skipped in [1, 2, 4, 5, 9, 16, 23, 10_003] {
+        // Three silent frames, driven, leave the filter at rest inside a stride.
+        let mut start = wah::<f64>(FilterResponse::LowPass, &c);
+        driven(&mut start, &[0.0; 3], &drive, usize::MAX);
+        for after in [drive.clone(), Drive::all(0.0, x.len())] {
+            let mut ran = start.clone();
+            driven(
+                &mut ran,
+                &vec![0.0; skipped],
+                &Drive::all(0.0, skipped),
+                usize::MAX,
+            );
+            let mut skip = start.clone();
+            skip.advance(Samples::new(skipped));
+            assert_eq!(
+                driven(&mut skip, &x, &after, usize::MAX),
+                driven(&mut ran, &x, &after, usize::MAX),
+                "{skipped}"
+            );
+        }
+    }
+}

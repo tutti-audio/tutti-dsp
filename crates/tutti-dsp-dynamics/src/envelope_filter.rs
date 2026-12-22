@@ -407,6 +407,24 @@ impl<F: Float> EnvelopeFilter<F> {
         self.jump_to_target();
     }
 
+    /// Moves the design interval and the offsets' stride on as `frames` frames of silence at
+    /// offsets of zero would, for a filter that is at rest: [`reset`](Self::reset), with no
+    /// [`retarget`](Self::retarget) since. A caller that resets the filter and skips a stretch of
+    /// silence calls it with the frames it skipped, so that the designs of the sound that comes back
+    /// fall on the frames they would have. Allocates nothing.
+    pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
+        self.phase = (self.phase + frames.get() % self.interval) % self.interval;
+        // A skip that reaches the next stride leaves the design of this one behind, and the
+        // strides it enters had offsets of zero.
+        if self.stride.advance(frames) {
+            self.driven = None;
+        }
+        self.modulated = self.driven.is_some();
+    }
+
     /// Sets the filter to the cutoff of the current level at once, so the first block starts there
     /// and not from the default.
     pub fn jump_to_target(&mut self) {
