@@ -122,7 +122,6 @@ mod max_decay;
 mod nested_all_pass;
 mod network;
 mod plate_reverb;
-mod rest;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 mod shoebox;
