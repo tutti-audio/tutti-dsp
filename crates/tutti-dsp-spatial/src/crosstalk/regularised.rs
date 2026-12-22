@@ -6,7 +6,7 @@ use num_complex::Complex64;
 use realfft::RealFftPlanner;
 use tutti_buffers::{ChannelCount, Float, Planes, Sample};
 use tutti_dsp_fir::{
-    FftFloat, MatrixConvolver, MatrixConvolverError, PartitionedResponse, PartitionedResponseError,
+    FftFloat, MatrixResponse, MatrixResponseError, PartitionedResponse, PartitionedResponseError,
 };
 use tutti_units::{Real, SampleRate, Samples, Unit};
 
@@ -117,7 +117,7 @@ pub enum CrosstalkError {
     Convolver(#[from] PartitionedResponseError),
     /// The filters could not be made a matrix.
     #[error("the filters cannot be a matrix: {0}")]
-    Matrix(#[from] MatrixConvolverError),
+    Matrix(#[from] MatrixResponseError),
 }
 
 /// The 2 by 2 matrix of filters that cancels the crosstalk of a measured pair of loudspeakers: the
@@ -162,8 +162,8 @@ pub enum CrosstalkError {
 ///
 /// A symmetric plant (`C₀₀ = C₁₁`, `C₀₁ = C₁₀`) has a symmetric inverse.
 ///
-/// **Running it.** [`matrix`](Self::matrix) makes the [`MatrixConvolver`] that applies the filters
-/// to a stereo block: input `i` (ear `i`) to output `o` (loudspeaker `o`) is the filter `K[o][i]`,
+/// **Running it.** [`response`](Self::response) makes the [`MatrixResponse`] a `MatrixConvolver`
+/// applies the filters to a stereo block with: input `i` (ear `i`) to output `o` (loudspeaker `o`) is the filter `K[o][i]`,
 /// [`taps`](Self::taps)`(i, o)`. The output is the input delayed by the design's modelling delay,
 /// [`delay`](Self::delay) frames, once the plant has been through it. The convolver has no latency
 /// of its own beyond that delay (a zero-latency partitioned response).
@@ -374,17 +374,18 @@ impl CrosstalkFilters {
         (input < 2 && output < 2).then(|| self.paths[2 * input + output].as_slice())
     }
 
-    /// The matrix convolver that applies the filters to a stereo block, its paths cut into
+    /// The matrix of responses a `MatrixConvolver` applies the filters to a stereo block with, cut into
     /// partitions of `partition` frames with the first `partition` taps run directly, so it has no
     /// latency of its own. This allocates; build it while setting up.
+    /// `MatrixConvolver::new(&response)` is the runner.
     ///
     /// # Errors
     ///
     /// [`CrosstalkError::Convolver`] when the partition is not one the convolver takes.
-    pub fn matrix<F: Float + FftFloat>(
+    pub fn response<F: Float + FftFloat>(
         &self,
         partition: Samples,
-    ) -> Result<MatrixConvolver<F>, CrosstalkError> {
+    ) -> Result<MatrixResponse<F>, CrosstalkError> {
         let responses = self
             .paths
             .iter()
@@ -392,7 +393,7 @@ impl CrosstalkFilters {
                 PartitionedResponse::<F>::zero_latency(&Planes::mono(taps), partition).map(Arc::new)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(MatrixConvolver::new(
+        Ok(MatrixResponse::new(
             ChannelCount::STEREO,
             ChannelCount::STEREO,
             &responses,

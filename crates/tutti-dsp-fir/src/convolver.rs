@@ -6,10 +6,15 @@ use core::fmt;
 
 use num_complex::Complex;
 use realfft::{ComplexToReal, FftError, RealFftPlanner, RealToComplex};
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, Sample};
-use tutti_units::{Latency, Samples, Tail};
+use tutti_buffers::{Block, ChannelCount, Float, Planes, Sample};
+use tutti_units::{Db, Latency, Samples, Tail};
 
 use crate::FftFloat;
+use crate::mass::Mass;
+use crate::swap::{ConvolveError, ConvolverShape, Follow, ResponseRefused, Responses, next_id};
+
+/// The frames a fading call is cut into: the size of the scratch for the outgoing response's output.
+pub(crate) const CHUNK: usize = 64;
 
 /// The error returned when an impulse response cannot be turned into a [`PartitionedResponse`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -44,60 +49,6 @@ pub enum PartitionedResponseError {
     Overflow,
 }
 
-/// The error [`Convolver::swap_response`] returns, inside a [`SwapRefused`], when the new response
-/// was cut differently from the one the convolver was built for: the same partition length, the same
-/// number of partitions after the direct head and the same head are required, because the
-/// convolver's buffers are sized by them. The fields give both shapes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the response has {found_partitions} partitions of {found_partition} frames and a head of {found_head} taps, \
-     but the convolver is built for {partitions} of {partition} and a head of {head}"
-)]
-pub struct ResponseMismatch {
-    /// The convolver's partition.
-    pub partition: Samples,
-    /// The convolver's partitions after the head.
-    pub partitions: usize,
-    /// The taps of the convolver's direct head, zero for a response with latency.
-    pub head: usize,
-    /// The partition of the response offered.
-    pub found_partition: Samples,
-    /// The partitions of the response offered after its head.
-    pub found_partitions: usize,
-    /// The taps of the head of the response offered.
-    pub found_head: usize,
-}
-
-/// A response [`Convolver::swap_response`] refused: why, and the response itself, handed back so the
-/// caller keeps its handle.
-#[derive(Clone)]
-pub struct SwapRefused<F: Float + FftFloat> {
-    /// What the response's shape differs in.
-    pub mismatch: ResponseMismatch,
-    /// The response that was offered.
-    pub response: Arc<PartitionedResponse<F>>,
-}
-
-impl<F: Float + FftFloat> fmt::Debug for SwapRefused<F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SwapRefused")
-            .field("mismatch", &self.mismatch)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<F: Float + FftFloat> fmt::Display for SwapRefused<F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.mismatch, f)
-    }
-}
-
-impl<F: Float + FftFloat> core::error::Error for SwapRefused<F> {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        Some(&self.mismatch)
-    }
-}
-
 /// The longest partition of [`PartitionedResponse`], in frames: 2^20, whose transform is 2^21 points.
 /// A longer one is refused before `2 * partition` can overflow.
 pub const MAX_PARTITION: usize = 1 << 20;
@@ -105,9 +56,8 @@ pub const MAX_PARTITION: usize = 1 << 20;
 /// An impulse response prepared for fast convolution: split into partitions of equal length and
 /// transformed once.
 ///
-/// Build it with [`new`](Self::new) or [`zero_latency`](Self::zero_latency), wrap it in an [`Arc`],
-/// and give it to as many [`Convolver`]s as you like (a channel, a clone): nothing writes it after
-/// it is built, so they share one.
+/// Build it with [`new`](Self::new) or [`zero_latency`](Self::zero_latency). Nothing writes it after
+/// it is built, and a [`Convolver`] borrows it for each call, so as many as you like read one.
 ///
 /// # Examples
 ///
@@ -123,6 +73,7 @@ pub const MAX_PARTITION: usize = 1 << 20;
 /// assert!(!response.is_zero_latency());
 /// ```
 pub struct PartitionedResponse<F: Float + FftFloat> {
+    pub(crate) id: u64,
     partition: usize,
     ir_len: usize,
     /// The partitions covered by the transforms.
@@ -131,6 +82,7 @@ pub struct PartitionedResponse<F: Float + FftFloat> {
     spectra: Vec<Complex<F>>,
     /// The first taps of a zero-latency response, as a direct filter; empty otherwise.
     head: Box<[F]>,
+    pub(crate) mass: Mass,
     forward: Arc<dyn RealToComplex<F>>,
     inverse: Arc<dyn ComplexToReal<F>>,
 }
@@ -230,7 +182,10 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
         if !spectra.iter().all(finite) {
             return Err(PartitionedResponseError::Overflow);
         }
+        let mass = Mass::of(taps.iter().map(|t| t.to_f64()));
         Ok(Self {
+            id: next_id(),
+            mass,
             partition: p,
             ir_len: taps.len(),
             count,
@@ -258,30 +213,112 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     pub fn is_zero_latency(&self) -> bool {
         !self.head.is_empty()
     }
+
+    /// The partitions covered by the transforms.
+    pub(crate) fn partitions(&self) -> usize {
+        self.count
+    }
+
+    /// The latency of a convolver over this response: the partition, or none for a
+    /// [zero-latency](Self::zero_latency) response.
+    ///
+    /// # Panics
+    ///
+    /// Never: a partition is at most [`MAX_PARTITION`] frames, which a [`Latency`] holds.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        if self.is_zero_latency() {
+            Latency::ZERO
+        } else {
+            Latency::new(self.partition())
+                .expect("a partition is at most MAX_PARTITION, 2^20 frames")
+        }
+    }
+
+    /// How many frames after the last non-zero input frame a convolver over this response can still
+    /// be above `floor` of the input's peak, its [latency](Self::latency) included: for every
+    /// input, the frames past them are under it.
+    ///
+    /// With `S(k) = Σ_{m ≥ k} |h[m]|`, `n` is the first `k` with `S(k) ≤ floor × min(1, S(0))`, and
+    /// the tail is `latency + n - 1`. **Proof.** Let `|x| ≤ X` and `x[m] = 0` from frame `T` on. The
+    /// convolution `j ≥ 0` frames after the last input is
+    /// `y[T-1+j] = Σ_{m ≥ j} h[m] x[T-1+j-m]`, at most `X S(j)` in magnitude, `S` never rises, and
+    /// a latent convolver writes it `latency` frames later. So every frame from
+    /// `T + latency + n - 1` on is at most `X S(n) ≤ floor × X`. The bound is reached by the input
+    /// of the signs of `h` reversed, so the tail is exact when `S(0) ≥ 1`. A response whose whole
+    /// mass is under 1 is cut at `floor` of that mass, not of the input, which errs long.
+    ///
+    /// The figure is of the exact convolution. The transforms' rounding, a few units in the last
+    /// place of `X S(0)`, is on top of it, and ends `len + 2 × partition` frames after the input.
+    ///
+    /// The sums are made when the response is built: this is a binary search, with no allocation.
+    #[must_use]
+    pub fn tail(&self, floor: Db) -> Tail {
+        self.mass.tail(self.latency(), floor)
+    }
 }
 
-/// One channel's running state: everything here is the channel's own; the spectra are only read.
+/// The output of one response: the block being read and what its inverse left for the next.
 #[derive(Clone)]
-struct ChannelState<F: Float + FftFloat> {
+struct Side<F> {
+    /// The output block being read.
+    block: Vec<F>,
+    /// The second half of the last inverse transform, added to the next.
+    overlap: Vec<F>,
+}
+
+impl<F: Float> Side<F> {
+    fn new(partition: usize) -> Self {
+        Self {
+            block: vec![F::ZERO; partition],
+            overlap: vec![F::ZERO; partition],
+        }
+    }
+
+    fn reset(&mut self) {
+        self.block.fill(F::ZERO);
+        self.overlap.fill(F::ZERO);
+    }
+
+    /// Adds the first half of `time` and the overlap into the output block, and keeps the second.
+    fn overlap_add(&mut self, time: &[F]) {
+        let (first, second) = time.split_at(self.block.len());
+        for ((b, &y), (o, &z)) in self
+            .block
+            .iter_mut()
+            .zip(first)
+            .zip(self.overlap.iter_mut().zip(second))
+        {
+            // The leading zero makes a silent block +0.0, whatever signs the transform's zeros
+            // have, so the block of a silent run is the one a reset leaves.
+            *b = F::ZERO + y + *o;
+            *o = z;
+        }
+    }
+}
+
+/// One channel's running state: everything here is the channel's own; a response is only read.
+#[derive(Clone)]
+pub(crate) struct ChannelState<F: Float + FftFloat> {
     /// The block being collected: the frames so far, then zeros up to `2 * partition`.
     input: Vec<F>,
     /// The frames of the block collected.
     pos: usize,
-    /// The input blocks' spectra, a ring of `count + 1` slots of `partition + 1` bins: the `count`
-    /// the sum reads and the one before them, which [`rebuild`](Self::rebuild) reads.
+    /// The input blocks' spectra, a ring of `capacity + 1` slots of `partition + 1` bins: the
+    /// `capacity` a sum may read and the one before them, which [`rebuild`](Self::rebuild) reads.
     history: Vec<Complex<F>>,
+    /// The most partitions of a response this state has the history for.
+    capacity: usize,
     /// The slot of the newest block's spectrum.
     newest: usize,
     /// The sum of the products, then scratch for the inverse transform.
     sum: Vec<Complex<F>>,
     /// The inverse transform, `2 * partition` frames.
     time: Vec<F>,
-    /// The output block being read.
-    block: Vec<F>,
-    /// The second half of the last inverse transform, added to the next.
-    overlap: Vec<F>,
+    /// The current response's output and, while a fade is under way, the outgoing one's.
+    sides: [Side<F>; 2],
     scratch: Vec<Complex<F>>,
-    /// The newest input frames of the direct head, a ring of the head's length.
+    /// The newest input frames of the direct head, a ring of a partition; empty with latency.
     ring: Vec<F>,
     /// The slot of the newest frame in `ring`.
     ring_at: usize,
@@ -290,39 +327,54 @@ struct ChannelState<F: Float + FftFloat> {
     silent: bool,
 }
 
+/// Adds `sum_k h[k] x[n - k]` over the ring, whose newest frame is at `at`, to `y`.
+fn direct<F: Float>(ring: &[F], at: usize, taps: &[F], y: &mut F) {
+    // Tap `k` meets the frame `k` back: the ring from `at` down to 0, then from the end down to
+    // `at + 1`.
+    let near = ring[..=at].iter().rev().zip(taps);
+    let far = ring[at + 1..]
+        .iter()
+        .rev()
+        .zip(taps.get(at + 1..).unwrap_or_default());
+    *y += near.chain(far).fold(F::ZERO, |sum, (&x, &h)| sum + h * x);
+}
+
 impl<F: Float + FftFloat> ChannelState<F> {
-    fn new(response: &PartitionedResponse<F>) -> Self {
-        let p = response.partition;
+    /// A silent channel for responses of `like`'s partition and head, of up to `capacity`
+    /// partitions.
+    pub(crate) fn new(like: &PartitionedResponse<F>, capacity: usize) -> Self {
+        let p = like.partition;
         let zero = Complex::new(F::ZERO, F::ZERO);
-        let scratch = response
+        let scratch = like
             .forward
             .get_scratch_len()
-            .max(response.inverse.get_scratch_len());
+            .max(like.inverse.get_scratch_len());
         Self {
             input: vec![F::ZERO; 2 * p],
             pos: 0,
-            history: vec![zero; (response.count + 1) * (p + 1)],
+            history: vec![zero; (capacity + 1) * (p + 1)],
+            capacity,
             newest: 0,
             sum: vec![zero; p + 1],
             time: vec![F::ZERO; 2 * p],
-            block: vec![F::ZERO; p],
-            overlap: vec![F::ZERO; p],
+            sides: [Side::new(p), Side::new(p)],
             scratch: vec![zero; scratch],
-            ring: vec![F::ZERO; response.head.len()],
+            ring: vec![F::ZERO; if like.is_zero_latency() { p } else { 0 }],
             ring_at: 0,
             silent: true,
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         let zero = Complex::new(F::ZERO, F::ZERO);
         self.input.fill(F::ZERO);
         self.history.fill(zero);
         self.newest = 0;
         self.sum.fill(zero);
         self.time.fill(F::ZERO);
-        self.block.fill(F::ZERO);
-        self.overlap.fill(F::ZERO);
+        for side in &mut self.sides {
+            side.reset();
+        }
         self.ring.fill(F::ZERO);
         self.ring_at = 0;
         self.silent = true;
@@ -332,7 +384,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
     /// blocks `back` before the newest.
     fn product(&mut self, response: &PartitionedResponse<F>, back: usize) {
         let bins = response.partition + 1;
-        let slots = response.count + 1;
+        let slots = self.capacity + 1;
         self.sum.fill(Complex::new(F::ZERO, F::ZERO));
         for (j, h) in response.spectra.chunks(bins).enumerate() {
             // The block `j` before the one `back` before the newest is at slot `newest + back + j`.
@@ -363,83 +415,60 @@ impl<F: Float + FftFloat> ChannelState<F> {
         }
     }
 
-    /// The block of `partition` frames is complete: transform it, sum its products with every
-    /// partition, and make the output block the inverse's first half plus the overlap.
-    fn run_block(&mut self, response: &PartitionedResponse<F>) {
-        let p = response.partition;
+    /// The block of `partition` frames is complete: transform it, and for the current response and
+    /// the outgoing one, sum its products with every partition into that response's output.
+    fn run_block(
+        &mut self,
+        front: usize,
+        current: &PartitionedResponse<F>,
+        outgoing: Option<&PartitionedResponse<F>>,
+    ) {
+        let p = current.partition;
         let bins = p + 1;
         self.input[p..].fill(F::ZERO);
-        let slots = response.count + 1;
+        let slots = self.capacity + 1;
         self.newest = (self.newest + slots - 1) % slots;
         let slot = &mut self.history[self.newest * bins..(self.newest + 1) * bins];
-        let done = response
+        let done = current
             .forward
             .process_with_scratch(&mut self.input, slot, &mut self.scratch);
-        // The input, slot and scratch were sized from this response's plan, so it cannot refuse.
+        // The input, slot and scratch were sized from a plan of this length, so it cannot refuse.
         debug_assert!(done.is_ok());
 
-        self.product(response, 0);
-        self.invert(response);
-        let (first, second) = self.time.split_at(p);
-        for ((b, &y), (o, &z)) in self
-            .block
-            .iter_mut()
-            .zip(first)
-            .zip(self.overlap.iter_mut().zip(second))
-        {
-            // The leading zero makes a silent block +0.0, whatever signs the transform's zeros
-            // have, so the block of a silent run is the one a reset leaves.
-            *b = F::ZERO + y + *o;
-            *o = z;
+        for (side, response) in [(front, Some(current)), (front ^ 1, outgoing)] {
+            if let Some(response) = response {
+                self.product(response, 0);
+                self.invert(response);
+                self.sides[side].overlap_add(&self.time);
+            }
         }
     }
 
-    /// Makes the output block being read and the overlap what `response` would have made of the
-    /// blocks so far: the inverse of the block before the newest, whose second half is the output
-    /// block's overlap, and of the newest, whose first half is its own and whose second is the next
-    /// overlap. Nothing of the input is lost by a swap, for the history is of the input.
-    fn rebuild(&mut self, response: &PartitionedResponse<F>) {
-        if response.count == 0 {
-            return;
-        }
+    /// Makes the output block being read and the overlap of side `front` what `response` would have
+    /// made of the blocks so far: the inverse of the block before the newest, whose second half is
+    /// the output block's overlap, and of the newest, whose first half is its own and whose second
+    /// is the next overlap. Nothing of the input is lost by a change of response, for the history
+    /// is of the input.
+    pub(crate) fn rebuild(&mut self, front: usize, response: &PartitionedResponse<F>) {
         let p = response.partition;
         self.product(response, 1);
         self.invert(response);
-        self.block.copy_from_slice(&self.time[p..]);
+        self.sides[front].overlap.copy_from_slice(&self.time[p..]);
         self.product(response, 0);
         self.invert(response);
-        let (first, second) = self.time.split_at(p);
-        for ((b, &y), (o, &z)) in self
-            .block
-            .iter_mut()
-            .zip(first)
-            .zip(self.overlap.iter_mut().zip(second))
-        {
-            // As in `run_block`: a silent block is +0.0.
-            *b = F::ZERO + *b + y;
-            *o = z;
-        }
-    }
-
-    /// Adds the direct head's output for `input` to `output`: `y[n] += sum_k h[k] x[n - k]`.
-    fn head(&mut self, taps: &[F], input: &[F], output: &mut [F]) {
-        let len = taps.len();
-        for (&x, y) in input.iter().zip(output) {
-            self.ring_at = (self.ring_at + 1) % len;
-            self.ring[self.ring_at] = x;
-            let at = self.ring_at;
-            // Tap `k` meets the frame `k` back: the ring from `at` down to 0, then from the end
-            // down to `at + 1`.
-            let near = self.ring[..=at].iter().rev().zip(&taps[..=at]);
-            let far = self.ring[at + 1..].iter().rev().zip(&taps[at + 1..]);
-            *y += near.chain(far).fold(F::ZERO, |sum, (&x, &h)| sum + h * x);
-        }
+        self.sides[front].overlap_add(&self.time);
     }
 
     /// Leaves the state as `frames` frames of silence through [`process`](Self::process) would, the
     /// output aside, by at most three blocks' work whatever `frames` is.
-    fn advance(&mut self, response: &PartitionedResponse<F>, frames: usize) {
-        let p = response.partition;
+    pub(crate) fn advance(
+        &mut self,
+        front: usize,
+        current: &PartitionedResponse<F>,
+        outgoing: Option<&PartitionedResponse<F>>,
+        frames: usize,
+    ) {
+        let p = current.partition;
         // The position `frames` on and the partitions completed on the way, without overflow.
         let ahead = self.pos + frames % p;
         let (blocks, pos) = (frames / p + ahead / p, ahead % p);
@@ -455,16 +484,16 @@ impl<F: Float + FftFloat> ChannelState<F> {
         }
         if blocks == 0 {
             self.input[self.pos..pos].fill(F::ZERO);
-        } else if response.count > 0 {
+        } else if self.capacity > 0 {
             // The partition being collected: its frames so far, then silence.
             self.input[self.pos..p].fill(F::ZERO);
-            self.run_block(response);
+            self.run_block(front, current, outgoing);
             // The blocks after it are silent. The output block and the overlap are made by the
             // last two alone, so the ones before them only put zero spectra into the history.
             // Where the newest slot is matters to no sum once every slot is zero.
             let silent = blocks - 1;
             let skipped = silent.saturating_sub(2);
-            let slots = response.count + 1;
+            let slots = self.capacity + 1;
             let zero = Complex::new(F::ZERO, F::ZERO);
             if skipped >= slots {
                 self.history.fill(zero);
@@ -478,30 +507,50 @@ impl<F: Float + FftFloat> ChannelState<F> {
             for _ in 0..silent.min(2) {
                 // The forward transform uses its input as scratch.
                 self.input[..p].fill(F::ZERO);
-                self.run_block(response);
+                self.run_block(front, current, outgoing);
             }
             self.input[..p].fill(F::ZERO);
         }
         self.pos = pos;
     }
 
-    fn process(&mut self, response: &PartitionedResponse<F>, x: &[F], y: &mut [F]) {
-        let p = response.partition;
+    /// Convolves `x` with the current response into `y` and, when there is an outgoing one, with it
+    /// into `old`, as long as `x`.
+    pub(crate) fn process(
+        &mut self,
+        front: usize,
+        current: &PartitionedResponse<F>,
+        outgoing: Option<&PartitionedResponse<F>>,
+        x: &[F],
+        y: &mut [F],
+        old: &mut [F],
+    ) {
+        let p = current.partition;
         self.silent &= x.is_empty();
         let mut done = 0;
         while done < x.len() {
             let run = (p - self.pos).min(x.len() - done);
             let (from, to) = (done..done + run, self.pos..self.pos + run);
-            y[from.clone()].copy_from_slice(&self.block[to.clone()]);
+            y[from.clone()].copy_from_slice(&self.sides[front].block[to.clone()]);
+            if outgoing.is_some() {
+                old[from.clone()].copy_from_slice(&self.sides[front ^ 1].block[to.clone()]);
+            }
             self.input[to].copy_from_slice(&x[from.clone()]);
-            if !response.head.is_empty() {
-                self.head(&response.head, &x[from.clone()], &mut y[from]);
+            if !self.ring.is_empty() {
+                for n in from {
+                    self.ring_at = (self.ring_at + 1) % self.ring.len();
+                    self.ring[self.ring_at] = x[n];
+                    direct(&self.ring, self.ring_at, &current.head, &mut y[n]);
+                    if let Some(outgoing) = outgoing {
+                        direct(&self.ring, self.ring_at, &outgoing.head, &mut old[n]);
+                    }
+                }
             }
             self.pos += run;
             done += run;
             if self.pos == p {
-                if response.count > 0 {
-                    self.run_block(response);
+                if self.capacity > 0 {
+                    self.run_block(front, current, outgoing);
                 }
                 self.pos = 0;
             }
@@ -545,19 +594,43 @@ impl<F: Float + FftFloat> ChannelState<F> {
 /// so the partitioned output at frame `n` is the tail's contribution to the full convolution at
 /// frame `n`. The two are summed and the latency is `0`.
 ///
+/// # The response is borrowed
+///
+/// A convolver keeps no response: every call that computes a block is given the one it is on, so a
+/// caller that publishes responses to the audio thread lends one for the call and keeps the handle
+/// elsewhere. The convolver knows which response it is on and refuses another.
+///
 /// # Swapping the response
 ///
-/// The history of the input blocks' spectra does not depend on the response, so
-/// [`Convolver::swap_response`] points a convolver at another response of the same shape with no
-/// replay of the input: it re-forms the output block being read and the overlap from the history, and
-/// the output from that frame on is the convolution of the whole input so far with the new response.
+/// [`fade_to`](Convolver::fade_to) moves a convolver to another response. The history of the input
+/// blocks' spectra does not depend on the response, so the new one is given the whole input so far:
+/// the output block being read and the overlap are re-formed from the history, and nothing is
+/// replayed. Over the fade's `L` frames both convolutions run, one forward transform and two sums
+/// and inverse transforms a block, and frame `k` of the fade is
+///
+/// ```text
+/// y = y_old + (k + 1) / (L + 1) * (y_new - y_old)
+/// ```
+///
+/// From frame `L` on the output is the new response's alone, bit for bit that of a convolver that
+/// was on it from the start, and with `L = 0` that is so from the first frame. The fade is linear
+/// in amplitude, not equal in power: the two outputs are convolutions of one input and are
+/// correlated, two responses that are alike would swell by up to 3 dB under an equal-power law, and
+/// a linear one stays between them, at most the larger in magnitude. So the output during a fade is
+/// under a floor wherever both responses' outputs are, and the tail then is the longer of the two
+/// [tails](PartitionedResponse::tail). Two unrelated reverbs dip by up to 3 dB in power mid-fade.
+///
+/// One fade runs at a time: another [`fade_to`](Convolver::fade_to) before it ends is refused. A
+/// response of any length the [shape](ConvolverShape) has room for is taken; the partition and the
+/// head cannot change.
 ///
 /// # Splitting and allocation
 ///
 /// Every frame goes through the same arithmetic in the same order whatever the length of the calls,
 /// so the output does not depend on how the stream is cut into blocks (the transforms run at the
 /// frame a partition completes, and the blocks' sums are in a fixed order). Everything is allocated
-/// when the state is built; [`process`](Convolver::process) allocates nothing. A transform costs
+/// when the state is built; [`process`](Convolver::process), [`fade_to`](Convolver::fade_to) and
+/// [`advance`](Convolver::advance) allocate and free nothing. A transform costs
 /// its time in the call that completes a partition, so a block as long as `P` carries one forward
 /// and one inverse transform and the sum over every partition. The call that completes a partition
 /// is several times slower than the rest (the `convolver` bench's `longest_call_64_frames_ir_240000` case measures
@@ -566,51 +639,76 @@ impl<F: Float + FftFloat> ChannelState<F> {
 /// # Examples
 ///
 /// ```
-/// use std::sync::Arc;
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
 /// use tutti_units::Samples;
 ///
 /// // An echo: the response is a 1 at frame 0 and a 0.5 at frame 5.
 /// let ir = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.5];
-/// let response = Arc::new(PartitionedResponse::zero_latency(&Planes::mono(&ir), Samples::new(4)).unwrap());
+/// let response = PartitionedResponse::zero_latency(&Planes::mono(&ir), Samples::new(4)).unwrap();
 /// let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, &response);
 ///
 /// let mut input = [0.0f32; 8];
 /// input[0] = 1.0;
 /// let mut output = [0.0f32; 8];
-/// let mut block = Block::new(
-///     Planes::mono(&input),
-///     PlanesMut::mono(&mut output),
-/// )
-/// .unwrap();
-/// convolver.process(&mut block).unwrap();
+/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+/// convolver.process(&response, &mut block).unwrap();
 /// assert!((output[0] - 1.0).abs() < 1e-6 && (output[5] - 0.5).abs() < 1e-6);
+///
+/// // Fade to a delta over 16 frames: the convolver is given both while it lasts.
+/// let dry = PartitionedResponse::zero_latency(&Planes::mono(&[1.0f32]), Samples::new(4)).unwrap();
+/// convolver.fade_to(&dry, Samples::new(16)).unwrap();
+/// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+/// convolver.process((&response, &dry), &mut block).unwrap();
+/// assert!(convolver.is_fading());
 /// ```
 #[derive(Clone)]
 pub struct Convolver<F: Float + FftFloat> {
-    response: Arc<PartitionedResponse<F>>,
+    shape: ConvolverShape,
+    follow: Follow,
     channels: Box<[ChannelState<F>]>,
 }
 
 impl<F: Float + FftFloat> fmt::Debug for Convolver<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Convolver")
-            .field("response", &self.response)
+            .field("shape", &self.shape)
+            .field("follow", &self.follow)
             .field("width", &self.channels.len())
             .finish_non_exhaustive()
     }
 }
 
 impl<F: Float + FftFloat> Convolver<F> {
-    /// A silent convolver of `width` channels over `response`, which it shares. This allocates; build it
-    /// while setting up, not in the audio callback.
+    /// A silent convolver of `width` channels on `response`, with room for no longer one. This
+    /// allocates; build it while setting up, not in the audio callback.
     #[must_use]
-    pub fn new(width: ChannelCount, spectra: &Arc<PartitionedResponse<F>>) -> Self {
+    pub fn new(width: ChannelCount, response: &PartitionedResponse<F>) -> Self {
+        Self::with_longest(width, response, response.len())
+    }
+
+    /// As [`new`](Self::new), with room for a response of `longest` frames: the input's history is
+    /// kept that far back, so that [`fade_to`](Self::fade_to) can take a response longer than this
+    /// one. A `longest` under the response's own length is the response's.
+    #[must_use]
+    pub fn with_longest(
+        width: ChannelCount,
+        response: &PartitionedResponse<F>,
+        longest: Samples,
+    ) -> Self {
+        let mut shape = ConvolverShape {
+            inputs: ChannelCount::MONO,
+            outputs: ChannelCount::MONO,
+            partition: response.partition,
+            zero_latency: response.is_zero_latency(),
+            partitions: response.count,
+        };
+        shape.partitions = shape.partitions_of(longest.get()).max(response.count);
         Self {
-            response: Arc::clone(spectra),
+            shape,
+            follow: Follow::new(response.id),
             channels: (0..width.count())
-                .map(|_| ChannelState::new(spectra))
+                .map(|_| ChannelState::new(response, shape.partitions))
                 .collect(),
         }
     }
@@ -621,70 +719,67 @@ impl<F: Float + FftFloat> Convolver<F> {
         ChannelCount::clamped(self.channels.len())
     }
 
-    /// The transformed response this convolver reads, shared.
+    /// What the convolver's buffers are sized for.
     #[must_use]
-    pub fn response(&self) -> &Arc<PartitionedResponse<F>> {
-        &self.response
+    pub fn shape(&self) -> ConvolverShape {
+        self.shape
     }
 
-    /// Replaces the response this convolver reads with `response`, from the next frame it processes,
-    /// and returns the response it read until now: the output before the call is the convolution
-    /// with the old response and the output from there on is the convolution of the whole input so
-    /// far, the frames before the call included, with the new one. A pool of convolvers that hear
-    /// one input can so be pointed at another response without being replayed over the input.
+    /// Whether `response` is the one the convolver is on: the last it was built over or faded to.
+    #[must_use]
+    pub fn is_on(&self, response: &PartitionedResponse<F>) -> bool {
+        self.follow.is_on(response.id)
+    }
+
+    /// Whether a fade is under way, so that calls need the outgoing response too.
+    #[must_use]
+    pub fn is_fading(&self) -> bool {
+        self.follow.fade.is_some()
+    }
+
+    /// Moves to `response`: the output goes from the old response's to the new one's over the next
+    /// `frames` frames (see "Swapping the response" on [`Convolver`]), and from there on is the
+    /// convolution of the whole input so far with `response`. `frames` of zero moves at once. The
+    /// response the convolver is already on changes nothing, fading or not.
     ///
-    /// The convolver keeps the spectra of the input blocks, which do not depend on the response, so
-    /// the swap re-forms the output block being read and the overlap from them: one sum over the
-    /// partitions and one inverse transform for each, per channel. It allocates nothing, and may be
-    /// called between any two calls of [`process`](Self::process).
+    /// Until the fade ends, [`process`](Self::process) and [`advance`](Self::advance) are given
+    /// both, as `(outgoing, current)`.
     ///
     /// # Errors
     ///
-    /// [`SwapRefused`] when `response` has not the partition, the number of partitions after the
-    /// head or the head's taps of the response this convolver was built over: its state is that
-    /// size. Nothing changes then, and the refusal carries `response` back.
+    /// [`ResponseRefused::Fading`] while a fade is under way, and otherwise what
+    /// [`ConvolverShape::admits`] refuses. Nothing changes then.
     ///
     /// # Real-time
     ///
-    /// Safe on the audio thread, which hands the returned handle to the control side to drop: the
-    /// old response is freed when its last handle is, and an `Arc` dropped here may be that one.
-    #[must_use = "the old response is freed where its last handle is dropped: hand it to the control side"]
-    pub fn swap_response(
+    /// Allocates and frees nothing. It costs two sums over the new response's partitions and two
+    /// inverse transforms a channel, in this call.
+    pub fn fade_to(
         &mut self,
-        response: Arc<PartitionedResponse<F>>,
-    ) -> Result<Arc<PartitionedResponse<F>>, SwapRefused<F>> {
-        let current = &self.response;
-        if (current.partition, current.count, current.head.len())
-            != (response.partition, response.count, response.head.len())
-        {
-            return Err(SwapRefused {
-                mismatch: ResponseMismatch {
-                    partition: current.partition(),
-                    partitions: current.count,
-                    head: current.head.len(),
-                    found_partition: response.partition(),
-                    found_partitions: response.count,
-                    found_head: response.head.len(),
-                },
-                response,
-            });
+        response: &PartitionedResponse<F>,
+        frames: Samples,
+    ) -> Result<(), ResponseRefused> {
+        if self.follow.is_on(response.id) {
+            return Ok(());
         }
-        if Arc::ptr_eq(current, &response) {
-            return Ok(response);
+        if self.follow.fade.is_some() {
+            return Err(ResponseRefused::Fading);
         }
-        let old = core::mem::replace(&mut self.response, response);
+        self.shape.admits(response)?;
+        self.follow.go(response.id, frames.get());
         for channel in &mut self.channels {
-            channel.rebuild(&self.response);
+            channel.rebuild(self.follow.front, response);
         }
-        Ok(old)
+        Ok(())
     }
 
     /// Silences every channel: the input, the spectra of the blocks, the overlap and the direct
-    /// head. The signal state alone is cleared: the response stays, and so does the position in the
-    /// partition, counted from the build, so that the blocks of the sound that comes back fall where
-    /// a run of silence puts them. [`advance`](Self::advance) moves that position over frames that
-    /// are not processed.
+    /// head. A fade under way ends, for there is nothing left to fade: the convolver is on the
+    /// response it was fading to. The position in the partition stays, counted from the build, so
+    /// that the blocks of the sound that comes back fall where a run of silence puts them.
+    /// [`advance`](Self::advance) moves that position over frames that are not processed.
     pub fn reset(&mut self) {
+        self.follow.fade = None;
         for channel in &mut self.channels {
             channel.reset();
         }
@@ -692,65 +787,61 @@ impl<F: Float + FftFloat> Convolver<F> {
 
     /// Moves every channel on by `frames` frames of silence without reading a block or writing one:
     /// after it the convolver is, for every output that follows and every
-    /// [swap](Self::swap_response), bit for bit the one that ran the silence. The position in the
-    /// partition moves with the rest, so the next transform falls on the same frame.
+    /// [fade](Self::fade_to), bit for bit the one that ran the silence. The position in the
+    /// partition moves with the rest, so the next transform falls on the same frame, and a fade
+    /// under way moves on and ends as it would have.
     ///
     /// It asks nothing of the state: a convolver with sound still ringing loses the frames of the
     /// ring that fall in those `frames`, and keeps the rest.
+    ///
+    /// # Errors
+    ///
+    /// [`ConvolveError`] when `responses` are not the ones the convolver is on. Nothing moves then.
     ///
     /// # Real-time
     ///
     /// Allocates nothing, and its cost does not grow with `frames`. For a convolver not processed
     /// since it was built or [reset](Self::reset) it moves a counter per channel. Otherwise it does,
     /// per channel, at most three partitions' worth of the work of [`process`](Self::process) (a
-    /// transform, the sum over every partition and an inverse transform each) and clears at most the
-    /// history of spectra and the direct head.
+    /// transform, the sum over every partition and an inverse transform for each response read) and
+    /// clears at most the history of spectra and the direct head.
     ///
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use tutti_buffers::{ChannelCount, Planes};
     /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
     /// use tutti_units::Samples;
     ///
     /// let ir = [1.0f32; 100];
-    /// let response = Arc::new(PartitionedResponse::new(&Planes::mono(&ir), Samples::new(8)).unwrap());
+    /// let response = PartitionedResponse::new(&Planes::mono(&ir), Samples::new(8)).unwrap();
     /// let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &response);
     /// convolver.reset();
     /// // A node that skipped a second of silence moves on by it.
-    /// convolver.advance(Samples::new(48_000));
+    /// convolver.advance(&response, Samples::new(48_000)).unwrap();
     /// ```
-    pub fn advance(&mut self, frames: Samples) {
+    pub fn advance<'a>(
+        &mut self,
+        responses: impl Into<Responses<'a, PartitionedResponse<F>>>,
+        frames: Samples,
+    ) -> Result<(), ConvolveError> {
+        let Responses { outgoing, current } = responses.into();
+        self.follow
+            .check(current.id, outgoing.map(|response| response.id))?;
+        // A fade that ends inside the silence leaves nothing of the outgoing response to compute.
+        self.follow.advance(frames.get());
+        let outgoing = outgoing.filter(|_| self.follow.fade.is_some());
         for channel in &mut self.channels {
-            channel.advance(&self.response, frames.get());
+            channel.advance(self.follow.front, current, outgoing, frames.get());
         }
+        Ok(())
     }
 
     /// The processing latency: the partition, or none for a
     /// [zero-latency](PartitionedResponse::zero_latency) response.
-    ///
-    /// # Panics
-    ///
-    /// Never: a partition is at most [`MAX_PARTITION`] frames, which a [`Latency`] holds.
     #[must_use]
     pub fn latency(&self) -> Latency {
-        if self.response.is_zero_latency() {
-            Latency::ZERO
-        } else {
-            Latency::new(self.response.partition())
-                .expect("a partition is at most MAX_PARTITION, 2^20 frames")
-        }
-    }
-
-    /// How long the output rings after the response's onset (the latency) once the input stops: the
-    /// response's frames after its first.
-    #[must_use]
-    pub fn tail(&self) -> Tail {
-        match self.response.ir_len - 1 {
-            0 => Tail::None,
-            n => Tail::Finite(Samples::new(n)),
-        }
+        self.shape.latency()
     }
 
     /// Convolves channel `c` of the block's input into channel `c` of its output. This does not
@@ -758,14 +849,41 @@ impl<F: Float + FftFloat> Convolver<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not the convolver's width. Nothing is
-    /// processed then.
-    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    /// [`ConvolveError::Block`] when the block's input or output is not the convolver's width, and
+    /// the other [`ConvolveError`]s when `responses` are not the ones the convolver is on. Nothing
+    /// is processed then.
+    pub fn process<'a>(
+        &mut self,
+        responses: impl Into<Responses<'a, PartitionedResponse<F>>>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), ConvolveError> {
+        let Responses { outgoing, current } = responses.into();
         let width = self.width();
         block.check_channels(width, width)?;
+        self.follow
+            .check(current.id, outgoing.map(|response| response.id))?;
+        let frames = block.frames().get();
         let (input, mut output) = block.split();
-        for (c, channel) in self.channels.iter_mut().enumerate() {
-            channel.process(&self.response, input.plane(c), output.plane_mut(c));
+        let front = self.follow.front;
+        let mut at = 0;
+        let mut old = [F::ZERO; CHUNK];
+        while at < frames {
+            let Some(fade) = self.follow.fade else { break };
+            let n = CHUNK.min(frames - at).min(fade.remaining());
+            for (c, channel) in self.channels.iter_mut().enumerate() {
+                let x = &input.plane(c)[at..at + n];
+                let y = &mut output.plane_mut(c)[at..at + n];
+                channel.process(front, current, outgoing, x, y, &mut old[..n]);
+                fade.mix(&old[..n], y);
+            }
+            self.follow.advance(n);
+            at += n;
+        }
+        if at < frames {
+            for (c, channel) in self.channels.iter_mut().enumerate() {
+                let y = &mut output.plane_mut(c)[at..];
+                channel.process(front, current, None, &input.plane(c)[at..], y, &mut []);
+            }
         }
         Ok(())
     }

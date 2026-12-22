@@ -3,6 +3,7 @@ use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::{Azimuth, Direction, Elevation};
 
 use super::*;
+use tutti_dsp_fir::MatrixConvolver;
 use tutti_dsp_fixtures::convolve;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -311,13 +312,14 @@ fn the_matrix_followed_by_the_plant_returns_the_delayed_input() {
     let filters = design(&plant, &d);
     let frames = 1200;
     let x = noise(2 * frames, 77);
-    let mut matrix = filters.matrix::<f64>(Samples::new(64)).unwrap();
+    let response = filters.response::<f64>(Samples::new(64)).unwrap();
+    let mut matrix = MatrixConvolver::new(&response);
     let v = render(
         ChannelCount::STEREO,
         ChannelCount::STEREO,
         &x,
         100,
-        |_, b| matrix.process(b).unwrap(),
+        |_, b| matrix.process(&response, b).unwrap(),
     );
     let m = filters.delay().get();
     for ear in 0..2 {
@@ -424,7 +426,7 @@ fn what_cannot_be_inverted_is_refused_by_name() {
     let filters = design(&plant, &ok);
     assert!(filters.taps(2, 0).is_none() && filters.taps(0, 2).is_none());
     assert!(matches!(
-        filters.matrix::<f64>(Samples::new(0)),
+        filters.response::<f64>(Samples::new(0)),
         Err(CrosstalkError::Convolver(_))
     ));
 }

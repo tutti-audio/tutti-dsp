@@ -27,7 +27,8 @@
 //! - `Convolver` is the fast convolution of a signal with a long impulse response (SASP,
 //!   "Convolving with Long Signals"): uniformly partitioned overlap-add, with the transformed
 //!   response shared between channels in its `PartitionedResponse`. `zero_latency` splits the first
-//!   partition off as a direct filter, so the output has no delay.
+//!   partition off as a direct filter, so the output has no delay. The convolver borrows the
+//!   response for each call, and `fade_to` crossfades it to another.
 //! - `MatrixConvolver` is a matrix of convolutions of that convolver, `inputs` channels in and
 //!   `outputs` out with an impulse response per path (Julius O. Smith, *Introduction to Digital
 //!   Filters*, "Matrix Filter Representations"): a true stereo response, or the spherical-harmonic
@@ -71,20 +72,21 @@ mod fir_filter;
 #[cfg(feature = "fft")]
 mod linear_phase;
 #[cfg(feature = "fft")]
+mod mass;
+#[cfg(feature = "fft")]
 mod matrix_convolver;
 #[cfg(feature = "fft")]
 mod minimum_phase;
 mod oversampling;
 mod remez;
 mod stopband;
+#[cfg(feature = "fft")]
+mod swap;
 #[cfg(test)]
 mod testing;
 
 #[cfg(feature = "fft")]
-pub use convolver::{
-    Convolver, MAX_PARTITION, PartitionedResponse, PartitionedResponseError, ResponseMismatch,
-    SwapRefused,
-};
+pub use convolver::{Convolver, MAX_PARTITION, PartitionedResponse, PartitionedResponseError};
 pub use design::{FirDesign, FirResponse};
 pub use error::FirError;
 pub use fir::Fir;
@@ -92,7 +94,7 @@ pub use fir_filter::FirFilter;
 #[cfg(feature = "fft")]
 pub use linear_phase::{LinearPhaseDesign, MAX_GRID};
 #[cfg(feature = "fft")]
-pub use matrix_convolver::{MatrixConvolver, MatrixConvolverError};
+pub use matrix_convolver::{MatrixConvolver, MatrixResponse, MatrixResponseError};
 #[cfg(feature = "fft")]
 pub use minimum_phase::MinimumPhaseFir;
 pub use oversampling::{
@@ -101,6 +103,8 @@ pub use oversampling::{
 };
 pub use remez::{Equiripple, MAX_ITERATIONS, RemezBand, RemezDesign, RemezLength, RemezWeight};
 pub use stopband::Stopband;
+#[cfg(feature = "fft")]
+pub use swap::{ConvolveError, ConvolverShape, ResponseRefused, Responses};
 #[cfg(feature = "fft")]
 pub use tutti_spectrum::FftFloat;
 

@@ -14,12 +14,17 @@ use crate::direction_set::{DirectionSet, DirectionSetError};
 /// The frames a block is cut into: the size of the scratch, fixed.
 const CHUNK: usize = 64;
 
-/// Runs `x` through `convolver` into `y`, one channel of as many frames.
-fn run<F: Float + FftFloat>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
+/// Runs `x` through `convolver`, which is on `response`, into `y`, one channel of as many frames.
+fn run<F: Float + FftFloat>(
+    convolver: &mut Convolver<F>,
+    response: &PartitionedResponse<F>,
+    x: &[F],
+    y: &mut [F],
+) {
     let block = Block::new(Planes::mono(x), PlanesMut::mono(y));
     debug_assert!(block.is_ok(), "equal frames on one channel");
     if let Ok(mut block) = block {
-        let done = convolver.process(&mut block);
+        let done = convolver.process(response, &mut block);
         debug_assert!(done.is_ok(), "a mono convolver takes a mono block");
     }
 }
@@ -218,7 +223,7 @@ const POOL: usize = 9;
 
 /// A pair of convolvers, one for each ear, loaded with the responses of one measurement. Every voice
 /// hears the whole input, so it is always up to date, and is pointed at another measurement's responses
-/// (`Convolver::swap_response`) when it has no weight and another measurement needs one.
+/// (`Convolver::fade_to`, over no frames) when it has no weight and another measurement needs one.
 #[derive(Debug)]
 struct Voice<F: Float + FftFloat> {
     ears: [Convolver<F>; 2],
@@ -362,9 +367,8 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
                 self.from[voice.measurement] = 0.0;
                 let [left, right] = &self.set.ears[measurement];
                 for (ear, response) in voice.ears.iter_mut().zip([left, right]) {
-                    // The set holds every response, so the one handed back is not the last handle.
-                    let swapped = ear.swap_response(Arc::clone(response));
-                    debug_assert!(swapped.is_ok(), "the responses of a set have one shape");
+                    let taken = ear.fade_to(response, Samples::ZERO);
+                    debug_assert!(taken.is_ok(), "the responses of a set have one shape");
                 }
                 voice.measurement = measurement;
             }
@@ -437,8 +441,9 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             self.from.copy_from_slice(&self.to);
         }
         for voice in &mut self.voices {
-            for ear in &mut voice.ears {
-                ear.advance(frames);
+            for (ear, response) in voice.ears.iter_mut().zip(&self.set.ears[voice.measurement]) {
+                let moved = ear.advance(response, frames);
+                debug_assert!(moved.is_ok(), "a voice is on its measurement's responses");
             }
         }
     }
@@ -478,9 +483,10 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             sum[1][..n].fill(F::ZERO);
             for voice in &mut self.voices {
                 let (from, to) = (self.from[voice.measurement], self.to[voice.measurement]);
-                for (ear, sum) in voice.ears.iter_mut().zip(&mut sum) {
+                let responses = &self.set.ears[voice.measurement];
+                for ((ear, response), sum) in voice.ears.iter_mut().zip(responses).zip(&mut sum) {
                     // Every voice hears the input, whether or not it has weight.
-                    run(ear, x, &mut heard[..n]);
+                    run(ear, response, x, &mut heard[..n]);
                     if from == 0.0 && to == 0.0 {
                         continue;
                     }

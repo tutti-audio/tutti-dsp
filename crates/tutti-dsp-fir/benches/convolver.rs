@@ -37,7 +37,7 @@ fn bench_block(c: &mut Criterion) {
                     PlanesMut::mono(&mut output),
                 )
                 .unwrap();
-                convolver.process(&mut block).unwrap();
+                convolver.process(&spectra, &mut block).unwrap();
                 black_box(output[FRAMES - 1])
             });
         });
@@ -68,7 +68,7 @@ fn bench_longest_call(c: &mut Criterion) {
                 )
                 .unwrap();
                 let start = Instant::now();
-                convolver.process(&mut block).unwrap();
+                convolver.process(&spectra, &mut block).unwrap();
                 worst = worst.max(start.elapsed());
                 black_box(output[BLOCK - 1]);
             }

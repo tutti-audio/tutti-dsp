@@ -2,30 +2,20 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_units::{Latency, Samples, Tail};
+use tutti_buffers::{Block, ChannelCount, Float};
+use tutti_units::{Db, Latency, Samples, Tail};
 
-use crate::{Convolver, FftFloat, PartitionedResponse};
+use crate::convolver::{CHUNK, ChannelState};
+use crate::mass::Mass;
+use crate::swap::{ConvolveError, ConvolverShape, Follow, ResponseRefused, Responses, next_id};
+use crate::{FftFloat, PartitionedResponse};
 
-/// The frames a block is cut into: the size of the scratch, fixed.
-const CHUNK: usize = 64;
-
-/// Runs `x` through `convolver` into `y`, one channel of as many frames.
-fn run<F: Float + FftFloat>(convolver: &mut Convolver<F>, x: &[F], y: &mut [F]) {
-    let block = Block::new(Planes::mono(x), PlanesMut::mono(y));
-    debug_assert!(block.is_ok(), "equal frames on one channel");
-    if let Ok(mut block) = block {
-        let done = convolver.process(&mut block);
-        debug_assert!(done.is_ok(), "a mono convolver takes a mono block");
-    }
-}
-
-/// A matrix of responses that cannot be a matrix of convolutions.
+/// Responses that cannot be a matrix of convolutions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum MatrixConvolverError {
+pub enum MatrixResponseError {
     /// No input or no output channel.
-    #[error("a matrix convolver needs at least one input and one output channel")]
+    #[error("a matrix of responses needs at least one input and one output channel")]
     NoChannels,
     /// The responses are not `inputs * outputs` many.
     #[error("a {inputs}-in {outputs}-out matrix needs {expected} responses, not {found}")]
@@ -39,115 +29,80 @@ pub enum MatrixConvolverError {
         /// The responses given.
         found: usize,
     },
-    /// A path whose latency differs from the first's, so its output would not line up with the
-    /// others' in the sum.
-    #[error("the response of path {path} has another latency than the first")]
-    PathLatency {
+    /// A path whose partition or latency differs from the first's, so its output would not line up
+    /// with the others' in the sum.
+    #[error("the response of path {path} has another partition or latency than the first")]
+    PathShape {
         /// The path, input-major.
         path: usize,
     },
 }
 
-/// A matrix of convolutions: `inputs` channels in, `outputs` channels out, an impulse response for
-/// each (input, output) path. Output `o` is the sum over inputs `i` of input `i` convolved with the
-/// response of path `(i, o)`.
+/// An impulse response for each (input, output) path of a matrix of convolutions, which a
+/// [`MatrixConvolver`] borrows for each call. A 2 by 2 matrix is true stereo, an `(order + 1)²` by 2
+/// matrix is the spherical-harmonic responses that decode an ambisonic signal to the ears, and a
+/// diagonal matrix is a response per channel.
 ///
-/// Every path is one [`Convolver`], so the partitioning, the FFT and the bit for bit
-/// independence from the cut of the stream are the convolver's; this type only routes: it feeds each
-/// path its input and sums the paths of an output in ascending input order. A 2 by 2 matrix is true
-/// stereo, an `(order + 1)²` by 2 matrix is the spherical-harmonic responses that decode an ambisonic
-/// signal to the ears, and a diagonal matrix is a convolution per channel.
-///
-/// The paths of one matrix must have one latency (all [zero latency](PartitionedResponse::zero_latency),
-/// or all with the same partition), or their outputs would be summed out of line. Everything is
-/// allocated in [`new`](Self::new).
-///
-/// # Examples
-///
-/// True stereo: the left input reaches the right output through an echo.
-///
-/// ```
-/// use std::sync::Arc;
-/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_fir::{PartitionedResponse, MatrixConvolver};
-/// use tutti_units::Samples;
-///
-/// let path = |taps: &[f32]| {
-///     Arc::new(PartitionedResponse::<f32>::zero_latency(&Planes::mono(taps), Samples::new(8)).unwrap())
-/// };
-/// // Input-major: [LL, LR, RL, RR].
-/// let mut matrix = MatrixConvolver::new(
-///     ChannelCount::STEREO,
-///     ChannelCount::STEREO,
-///     &[path(&[1.0]), path(&[0.0, 0.0, 0.5]), path(&[0.0]), path(&[1.0])],
-/// )
-/// .unwrap();
-///
-/// let mut input = [0.0f32; 2 * 8]; // left: an impulse, right: silence
-/// input[0] = 1.0;
-/// let mut output = [0.0f32; 2 * 8];
-/// let mut block = Block::new(
-///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
-///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
-/// )
-/// .unwrap();
-/// matrix.process(&mut block).unwrap();
-/// assert!((output[0] - 1.0).abs() < 1e-6); // left out: the left impulse
-/// assert!((output[8 + 2] - 0.5).abs() < 1e-6); // right out: the echo, two frames late
-/// ```
-#[derive(Clone, Debug)]
-pub struct MatrixConvolver<F: Float + FftFloat> {
+/// The paths of one matrix have one partition and one latency (all
+/// [zero latency](PartitionedResponse::zero_latency), or none), or their outputs would be summed out
+/// of line. Their lengths are their own.
+#[derive(Debug)]
+pub struct MatrixResponse<F: Float + FftFloat> {
+    id: u64,
     inputs: ChannelCount,
     outputs: ChannelCount,
     /// Input-major: path `(i, o)` is `paths[i * outputs + o]`.
-    paths: Box<[Convolver<F>]>,
+    paths: Box<[Arc<PartitionedResponse<F>>]>,
+    /// The mass of each output: the sum over its paths.
+    mass: Box<[Mass]>,
 }
 
-impl<F: Float + FftFloat> MatrixConvolver<F> {
-    /// A silent matrix over `responses`, input-major: the response of the path from input `i` to
-    /// output `o` is `responses[i * outputs + o]`. The transformed responses are shared, not copied.
-    /// This allocates; build it while setting up, not in the audio callback.
+impl<F: Float + FftFloat> MatrixResponse<F> {
+    /// The matrix of `responses`, input-major: the response of the path from input `i` to output `o`
+    /// is `responses[i * outputs + o]`. The transformed responses are shared, not copied. This
+    /// allocates; build it while setting up.
     ///
     /// # Errors
     ///
-    /// [`MatrixConvolverError::NoChannels`] for no input or no output,
-    /// [`MatrixConvolverError::PathCount`] when the responses are not `inputs * outputs` many, and
-    /// [`MatrixConvolverError::PathLatency`] for a path whose latency is not the first's.
+    /// [`MatrixResponseError::NoChannels`] for no input or no output,
+    /// [`MatrixResponseError::PathCount`] when the responses are not `inputs * outputs` many, and
+    /// [`MatrixResponseError::PathShape`] for a path whose partition or latency is not the first's.
     pub fn new(
         inputs: ChannelCount,
         outputs: ChannelCount,
         responses: &[Arc<PartitionedResponse<F>>],
-    ) -> Result<Self, MatrixConvolverError> {
+    ) -> Result<Self, MatrixResponseError> {
         let (rows, columns) = (inputs.count(), outputs.count());
         if rows == 0 || columns == 0 {
-            return Err(MatrixConvolverError::NoChannels);
+            return Err(MatrixResponseError::NoChannels);
         }
         if responses.len() != rows * columns {
-            return Err(MatrixConvolverError::PathCount {
+            return Err(MatrixResponseError::PathCount {
                 inputs: rows,
                 outputs: columns,
                 expected: rows * columns,
                 found: responses.len(),
             });
         }
-        let first = &responses[0];
-        let paths: Vec<Convolver<F>> = responses
+        let shape = |r: &PartitionedResponse<F>| (r.partition(), r.latency());
+        if let Some(path) = responses
             .iter()
-            .enumerate()
-            .map(|(path, response)| {
-                let aligned = response.is_zero_latency() == first.is_zero_latency()
-                    && (response.is_zero_latency() || response.partition() == first.partition());
-                if aligned {
-                    Ok(Convolver::new(ChannelCount::MONO, response))
-                } else {
-                    Err(MatrixConvolverError::PathLatency { path })
-                }
+            .position(|r| shape(r) != shape(&responses[0]))
+        {
+            return Err(MatrixResponseError::PathShape { path });
+        }
+        let mass = (0..columns)
+            .map(|o| {
+                let paths = responses.iter().skip(o).step_by(columns);
+                Mass::sum(paths.map(|response| &response.mass))
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
         Ok(Self {
+            id: next_id(),
             inputs,
             outputs,
-            paths: paths.into_boxed_slice(),
+            paths: responses.into(),
+            mass,
         })
     }
 
@@ -163,36 +118,248 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
         self.outputs
     }
 
-    /// Silences every path: the input, the overlap and the direct heads. The responses stay, and so
-    /// does every path's position in its partition ([`Convolver::reset`]).
-    pub fn reset(&mut self) {
-        for path in &mut self.paths {
-            path.reset();
-        }
+    /// The partition, which every path has.
+    #[must_use]
+    pub fn partition(&self) -> Samples {
+        self.paths[0].partition()
     }
 
-    /// Moves every path on by `frames` frames of silence, as [`Convolver::advance`] does: bit for
-    /// bit the matrix that ran the silence, at a cost that does not grow with `frames` and with no
-    /// condition on the state. Allocates nothing.
-    pub fn advance(&mut self, frames: Samples) {
-        for path in &mut self.paths {
-            path.advance(frames);
-        }
-    }
-
-    /// The processing latency, which every path has: the partition, or none for a zero-latency matrix.
+    /// The latency, which every path has.
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.paths[0].latency()
     }
 
-    /// How long the output rings after the input stops: the longest path's response.
+    /// The frames of the longest path.
     #[must_use]
-    pub fn tail(&self) -> Tail {
+    pub fn len(&self) -> Samples {
+        self.longest().len()
+    }
+
+    /// Whether the matrix has no frames: never.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    fn longest(&self) -> &PartitionedResponse<F> {
         self.paths
             .iter()
-            .map(Convolver::tail)
+            .fold(&self.paths[0], |a, b| if b.len() > a.len() { b } else { a })
+    }
+
+    /// The tail to `floor` under the input's peak, the latency included, for every input: the
+    /// longest of the outputs'.
+    ///
+    /// The paths into one output add, and each input may be the worst for its own path at once. So
+    /// an output's `S(k)` is the sum of its paths' (`S(k) = Σ_i Σ_{m ≥ k} |h_i[m]|`), and the
+    /// bound of [`PartitionedResponse::tail`] holds for that sum: the longest path's own tail can
+    /// be short.
+    #[must_use]
+    pub fn tail(&self, floor: Db) -> Tail {
+        let latency = self.latency();
+        self.mass
+            .iter()
+            .map(|mass| mass.tail(latency, floor))
             .fold(Tail::None, Tail::max)
+    }
+}
+
+/// A matrix of convolutions: `inputs` channels in, `outputs` channels out, over the impulse
+/// responses of a [`MatrixResponse`]. Output `o` is the sum over inputs `i` of input `i` convolved
+/// with the response of path `(i, o)`, in ascending `i`.
+///
+/// Every path runs as a channel of a [`Convolver`](crate::Convolver) does, so the partitioning, the
+/// FFT, the bit for bit independence from the cut of the stream and the [fade](Self::fade_to) from
+/// one matrix of responses to another are the convolver's. During a fade the outputs of the two
+/// matrices are each summed and then mixed. Everything is allocated in [`new`](Self::new).
+///
+/// # Examples
+///
+/// True stereo: the left input reaches the right output through an echo.
+///
+/// ```
+/// use std::sync::Arc;
+/// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+/// use tutti_dsp_fir::{MatrixConvolver, MatrixResponse, PartitionedResponse};
+/// use tutti_units::Samples;
+///
+/// let path = |taps: &[f32]| {
+///     Arc::new(PartitionedResponse::<f32>::zero_latency(&Planes::mono(taps), Samples::new(8)).unwrap())
+/// };
+/// // Input-major: [LL, LR, RL, RR].
+/// let response = MatrixResponse::new(
+///     ChannelCount::STEREO,
+///     ChannelCount::STEREO,
+///     &[path(&[1.0]), path(&[0.0, 0.0, 0.5]), path(&[0.0]), path(&[1.0])],
+/// )
+/// .unwrap();
+/// let mut matrix = MatrixConvolver::new(&response);
+///
+/// let mut input = [0.0f32; 2 * 8]; // left: an impulse, right: silence
+/// input[0] = 1.0;
+/// let mut output = [0.0f32; 2 * 8];
+/// let mut block = Block::new(
+///     Planes::new(&input, ChannelCount::STEREO).unwrap(),
+///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+/// )
+/// .unwrap();
+/// matrix.process(&response, &mut block).unwrap();
+/// assert!((output[0] - 1.0).abs() < 1e-6); // left out: the left impulse
+/// assert!((output[8 + 2] - 0.5).abs() < 1e-6); // right out: the echo, two frames late
+/// ```
+#[derive(Clone, Debug)]
+pub struct MatrixConvolver<F: Float + FftFloat> {
+    shape: ConvolverShape,
+    follow: Follow,
+    /// Input-major, as the response's paths.
+    paths: Box<[Path<F>]>,
+}
+
+#[derive(Clone)]
+struct Path<F: Float + FftFloat>(ChannelState<F>);
+
+impl<F: Float + FftFloat> core::fmt::Debug for Path<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Path").finish_non_exhaustive()
+    }
+}
+
+impl<F: Float + FftFloat> MatrixConvolver<F> {
+    /// A silent matrix on `response`, with room for no longer one. This allocates; build it while
+    /// setting up, not in the audio callback.
+    #[must_use]
+    pub fn new(response: &MatrixResponse<F>) -> Self {
+        Self::with_longest(response, response.len())
+    }
+
+    /// As [`new`](Self::new), with room for paths of `longest` frames, so that
+    /// [`fade_to`](Self::fade_to) can take longer ones. A `longest` under the response's own is the
+    /// response's.
+    #[must_use]
+    pub fn with_longest(response: &MatrixResponse<F>, longest: Samples) -> Self {
+        let like = response.longest();
+        let mut shape = ConvolverShape {
+            inputs: response.inputs,
+            outputs: response.outputs,
+            partition: like.partition().get(),
+            zero_latency: like.is_zero_latency(),
+            partitions: like.partitions(),
+        };
+        shape.partitions = shape.partitions_of(longest.get()).max(like.partitions());
+        let paths: Vec<Path<F>> = response
+            .paths
+            .iter()
+            .map(|_| Path(ChannelState::new(like, shape.partitions)))
+            .collect();
+        Self {
+            shape,
+            follow: Follow::new(response.id),
+            paths: paths.into_boxed_slice(),
+        }
+    }
+
+    /// The input channels.
+    #[must_use]
+    pub fn inputs(&self) -> ChannelCount {
+        self.shape.inputs
+    }
+
+    /// The output channels.
+    #[must_use]
+    pub fn outputs(&self) -> ChannelCount {
+        self.shape.outputs
+    }
+
+    /// What the convolver's buffers are sized for.
+    #[must_use]
+    pub fn shape(&self) -> ConvolverShape {
+        self.shape
+    }
+
+    /// Whether `response` is the one the convolver is on.
+    #[must_use]
+    pub fn is_on(&self, response: &MatrixResponse<F>) -> bool {
+        self.follow.is_on(response.id)
+    }
+
+    /// Whether a fade is under way, so that calls need the outgoing response too.
+    #[must_use]
+    pub fn is_fading(&self) -> bool {
+        self.follow.fade.is_some()
+    }
+
+    /// Moves every path to `response` over `frames` frames, as
+    /// [`Convolver::fade_to`](crate::Convolver::fade_to) does.
+    ///
+    /// # Errors
+    ///
+    /// [`ResponseRefused::Fading`] while a fade is under way, and otherwise what
+    /// [`ConvolverShape::admits_matrix`] refuses. Nothing changes then.
+    ///
+    /// # Real-time
+    ///
+    /// Allocates and frees nothing. It costs two sums over the new response's partitions and two
+    /// inverse transforms a path, in this call.
+    pub fn fade_to(
+        &mut self,
+        response: &MatrixResponse<F>,
+        frames: Samples,
+    ) -> Result<(), ResponseRefused> {
+        if self.follow.is_on(response.id) {
+            return Ok(());
+        }
+        if self.follow.fade.is_some() {
+            return Err(ResponseRefused::Fading);
+        }
+        self.shape.admits_matrix(response)?;
+        self.follow.go(response.id, frames.get());
+        for (path, response) in self.paths.iter_mut().zip(&response.paths) {
+            path.0.rebuild(self.follow.front, response);
+        }
+        Ok(())
+    }
+
+    /// Silences every path and ends a fade, as [`Convolver::reset`](crate::Convolver::reset) does.
+    pub fn reset(&mut self) {
+        self.follow.fade = None;
+        for path in &mut self.paths {
+            path.0.reset();
+        }
+    }
+
+    /// Moves every path on by `frames` frames of silence, as
+    /// [`Convolver::advance`](crate::Convolver::advance) does: bit for bit the matrix that ran the
+    /// silence, a fade included, at a cost that does not grow with `frames`. Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ConvolveError`] when `responses` are not the ones the convolver is on. Nothing moves then.
+    pub fn advance<'a>(
+        &mut self,
+        responses: impl Into<Responses<'a, MatrixResponse<F>>>,
+        frames: Samples,
+    ) -> Result<(), ConvolveError> {
+        let Responses { outgoing, current } = responses.into();
+        self.follow
+            .check(current.id, outgoing.map(|response| response.id))?;
+        self.follow.advance(frames.get());
+        let outgoing = outgoing.filter(|_| self.follow.fade.is_some());
+        for (i, path) in self.paths.iter_mut().enumerate() {
+            path.0.advance(
+                self.follow.front,
+                &current.paths[i],
+                outgoing.map(|response| &*response.paths[i]),
+                frames.get(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The processing latency, which every path has: the partition, or none for a zero-latency matrix.
+    #[must_use]
+    pub fn latency(&self) -> Latency {
+        self.shape.latency()
     }
 
     /// Convolves the block: output channel `o` is the sum over input channels `i` of input `i`
@@ -201,30 +368,64 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not the matrix's inputs wide or its output its
-    /// outputs. Nothing is processed then.
-    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
-        block.check_channels(self.inputs, self.outputs)?;
+    /// [`ConvolveError::Block`] when the block's input is not the matrix's inputs wide or its output
+    /// its outputs, and the other [`ConvolveError`]s when `responses` are not the ones the
+    /// convolver is on. Nothing is processed then.
+    pub fn process<'a>(
+        &mut self,
+        responses: impl Into<Responses<'a, MatrixResponse<F>>>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), ConvolveError> {
+        let Responses { outgoing, current } = responses.into();
+        block.check_channels(self.shape.inputs, self.shape.outputs)?;
+        self.follow
+            .check(current.id, outgoing.map(|response| response.id))?;
         let frames = block.frames().get();
         let (input, mut output) = block.split();
-        let columns = self.outputs.count();
+        let columns = self.shape.outputs.count();
+        let front = self.follow.front;
+        // The sum of the current response's paths and of the outgoing one's, and one path of each.
         let mut sum = [F::ZERO; CHUNK];
-        let mut path = [F::ZERO; CHUNK];
-        let mut start = 0;
-        while start < frames {
-            let n = CHUNK.min(frames - start);
+        let mut sum_old = [F::ZERO; CHUNK];
+        let mut wet = [F::ZERO; CHUNK];
+        let mut old = [F::ZERO; CHUNK];
+        let mut at = 0;
+        while at < frames {
+            let fade = self.follow.fade;
+            let outgoing = outgoing.filter(|_| fade.is_some());
+            let n = CHUNK
+                .min(frames - at)
+                .min(fade.map_or(usize::MAX, |fade| fade.remaining()));
             for o in 0..columns {
                 sum[..n].fill(F::ZERO);
-                for i in 0..self.inputs.count() {
-                    let x = &input.plane(i)[start..start + n];
-                    run(&mut self.paths[i * columns + o], x, &mut path[..n]);
-                    for (s, &p) in sum[..n].iter_mut().zip(&path[..n]) {
-                        *s += p;
+                sum_old[..n].fill(F::ZERO);
+                for i in 0..self.shape.inputs.count() {
+                    let path = i * columns + o;
+                    let x = &input.plane(i)[at..at + n];
+                    self.paths[path].0.process(
+                        front,
+                        &current.paths[path],
+                        outgoing.map(|response| &*response.paths[path]),
+                        x,
+                        &mut wet[..n],
+                        &mut old[..n],
+                    );
+                    for (s, &y) in sum[..n].iter_mut().zip(&wet[..n]) {
+                        *s += y;
+                    }
+                    if outgoing.is_some() {
+                        for (s, &y) in sum_old[..n].iter_mut().zip(&old[..n]) {
+                            *s += y;
+                        }
                     }
                 }
-                output.plane_mut(o)[start..start + n].copy_from_slice(&sum[..n]);
+                if let Some(fade) = fade {
+                    fade.mix(&sum_old[..n], &mut sum[..n]);
+                }
+                output.plane_mut(o)[at..at + n].copy_from_slice(&sum[..n]);
             }
-            start += n;
+            self.follow.advance(n);
+            at += n;
         }
         Ok(())
     }

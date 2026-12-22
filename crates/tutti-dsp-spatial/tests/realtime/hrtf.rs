@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_fir::MatrixConvolver;
 use tutti_dsp_spatial::{HrtfBinaural, HrtfMeasurement, HrtfSet};
 use tutti_units::{Azimuth, Direction, Elevation, SampleRate, Samples};
 
@@ -154,7 +155,8 @@ fn the_crosstalk_matrix_runs_without_allocating() {
         &CrosstalkDesign::new(Samples::new(256)),
     )
     .unwrap();
-    let mut matrix = filters.matrix::<f32>(Samples::new(64)).unwrap();
+    let response = filters.response::<f32>(Samples::new(64)).unwrap();
+    let mut matrix = MatrixConvolver::new(&response);
     let mut input = [0.25f32; 2 * FRAMES];
     input[3] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];
@@ -165,7 +167,7 @@ fn the_crosstalk_matrix_runs_without_allocating() {
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
             )
             .unwrap();
-            matrix.process(&mut block).unwrap();
+            matrix.process(&response, &mut block).unwrap();
         }
     });
 }

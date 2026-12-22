@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-use tutti_dsp_fir::{MatrixConvolver, PartitionedResponse};
-use tutti_units::Samples;
+use tutti_dsp_fir::{MatrixConvolver, MatrixResponse, PartitionedResponse};
+use tutti_units::{Db, Samples};
 
 const FRAMES: usize = 100;
 
@@ -21,20 +21,32 @@ fn a_matrix_runs_without_allocating() {
             )
         })
         .collect();
-    let mut matrix =
-        MatrixConvolver::new(ChannelCount::from_count(3), ChannelCount::STEREO, &paths).unwrap();
+    let matrix_of = |paths: &[_]| {
+        MatrixResponse::new(ChannelCount::from_count(3), ChannelCount::STEREO, paths).unwrap()
+    };
+    let response = matrix_of(&paths);
+    let reversed: Vec<_> = paths.iter().rev().cloned().collect();
+    let other = matrix_of(&reversed);
+    let mut matrix = MatrixConvolver::with_longest(&response, other.len());
     let mut input = [0.25f32; 3 * FRAMES];
     input[7] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {
-        for _ in 0..50 {
+        for at in 0..50 {
+            if at == 20 {
+                matrix.fade_to(&other, Samples::new(250)).unwrap();
+                matrix
+                    .advance((&response, &other), Samples::new(30))
+                    .unwrap();
+            }
+            let on = if at < 20 { &response } else { &other };
             let mut block = Block::new(
                 Planes::new(&input, ChannelCount::from_count(3)).unwrap(),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
             )
             .unwrap();
-            matrix.process(&mut block).unwrap();
-            let _ = (matrix.tail(), matrix.latency());
+            matrix.process((&response, on), &mut block).unwrap();
+            let _ = (on.tail(Db::new(-120.0)), matrix.latency());
         }
         matrix.reset();
     });

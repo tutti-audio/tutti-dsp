@@ -464,7 +464,7 @@ mod crosstalk {
                 assert_eq!(back.taps(input, output), filters.taps(input, output));
             }
         }
-        assert!(back.matrix::<f32>(Samples::new(32)).is_ok());
+        assert!(back.response::<f32>(Samples::new(32)).is_ok());
 
         let value = serde_json::to_value(round_trip(&filters)).unwrap();
         let with = |edit: &dyn Fn(&mut serde_json::Value)| {

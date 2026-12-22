@@ -1,24 +1,22 @@
 //! A convolver processes blocks of any length and resets without allocating, a NaN in the input
 //! included.
 
-use std::sync::Arc;
-
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fir::{Convolver, PartitionedResponse};
-use tutti_units::Samples;
+use tutti_units::{Db, Samples};
 
 #[test]
 fn a_convolver_processes_blocks_without_allocating() {
     let ir: Vec<f32> = (0..200).map(|n| 1.0 / (1.0 + n as f32)).collect();
     for zero_latency in [false, true] {
         let ir = Planes::mono(&ir);
-        let spectra = Arc::new(if zero_latency {
+        let response = if zero_latency {
             PartitionedResponse::zero_latency(&ir, Samples::new(32)).unwrap()
         } else {
             PartitionedResponse::new(&ir, Samples::new(32)).unwrap()
-        });
-        let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &spectra);
+        };
+        let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &response);
         let mut input = [0.25f32; 2 * 100];
         input[100 + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * 100];
@@ -30,8 +28,8 @@ fn a_convolver_processes_blocks_without_allocating() {
                     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
                 )
                 .unwrap();
-                convolver.process(&mut block).unwrap();
-                let _ = (convolver.latency(), convolver.tail());
+                convolver.process(&response, &mut block).unwrap();
+                let _ = (convolver.latency(), response.tail(Db::new(-120.0)));
                 // The NaN is in channel 1, so it reaches channel 1 of the output.
                 nan_seen |= output[100..].iter().any(|y| y.is_nan());
             }
@@ -43,12 +41,12 @@ fn a_convolver_processes_blocks_without_allocating() {
                     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
                 )
                 .unwrap();
-                convolver.process(&mut block).unwrap();
+                convolver.process(&response, &mut block).unwrap();
             }
             // Mid-ring, then reset: both paths of `advance`.
-            convolver.advance(Samples::new(1001));
+            convolver.advance(&response, Samples::new(1001)).unwrap();
             convolver.reset();
-            convolver.advance(Samples::new(1001));
+            convolver.advance(&response, Samples::new(1001)).unwrap();
         });
         assert!(nan_seen, "the NaN reached channel 1 of the output");
         assert!(
@@ -58,40 +56,49 @@ fn a_convolver_processes_blocks_without_allocating() {
     }
 }
 
-/// A swap of the response between blocks allocates nothing and frees nothing: the old response is
-/// shared with another handle, and a NaN in the history passes through the rebuild.
+/// Fading to another response, running the fade, advancing across it, a refused swap and a resume
+/// after it allocate and free nothing, a NaN in the history included.
 #[test]
-fn a_swap_of_the_response_runs_without_allocating() {
+fn a_fade_runs_without_allocating() {
     for zero_latency in [false, true] {
-        let response = |scale: f32| {
-            let ir: Vec<f32> = (0..200).map(|n| scale / (1.0 + n as f32)).collect();
+        let response = |len: usize, scale: f32| {
+            let ir: Vec<f32> = (0..len).map(|n| scale / (1.0 + n as f32)).collect();
             let ir = Planes::mono(&ir);
-            Arc::new(if zero_latency {
+            if zero_latency {
                 PartitionedResponse::zero_latency(&ir, Samples::new(32)).unwrap()
             } else {
                 PartitionedResponse::new(&ir, Samples::new(32)).unwrap()
-            })
+            }
         };
-        let (a, b) = (response(1.0), response(-0.5));
-        let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &a);
-        // The convolver and `spare` hold the only handles: a swap that dropped the old response
-        // would free it, and the allocation guard aborts on a free.
-        drop(a);
-        let mut spare = Some(b);
+        let (a, b, c) = (response(200, 1.0), response(300, -0.5), response(400, 1.0));
+        let mut convolver =
+            Convolver::<f32>::with_longest(ChannelCount::STEREO, &a, Samples::new(300));
         let mut input = [0.25f32; 2 * 100];
         input[100 + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * 100];
         assert_no_alloc(|| {
-            for _ in 0..40 {
+            let run = |convolver: &mut Convolver<f32>, output: &mut [f32; 200], old, new| {
                 let mut block = Block::new(
                     Planes::new(&input, ChannelCount::STEREO).unwrap(),
-                    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+                    PlanesMut::new(output, ChannelCount::STEREO).unwrap(),
                 )
                 .unwrap();
-                convolver.process(&mut block).unwrap();
-                let old = convolver.swap_response(spare.take().unwrap()).unwrap();
-                spare = Some(old);
+                convolver.process((old, new), &mut block).unwrap();
+            };
+            run(&mut convolver, &mut output, &a, &a);
+            assert!(convolver.fade_to(&c, Samples::new(9)).is_err());
+            convolver.fade_to(&b, Samples::new(450)).unwrap();
+            for _ in 0..3 {
+                run(&mut convolver, &mut output, &a, &b);
             }
+            assert!(convolver.fade_to(&a, Samples::new(9)).is_err());
+            convolver.advance((&a, &b), Samples::new(40)).unwrap();
+            run(&mut convolver, &mut output, &a, &b);
+            convolver.advance((&a, &b), Samples::new(1001)).unwrap();
+            assert!(!convolver.is_fading());
+            run(&mut convolver, &mut output, &a, &b);
+            convolver.fade_to(&a, Samples::ZERO).unwrap();
+            run(&mut convolver, &mut output, &b, &a);
         });
     }
 }
