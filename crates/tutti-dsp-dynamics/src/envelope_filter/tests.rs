@@ -968,3 +968,53 @@ fn reset_keeps_the_frames_the_designs_fall_on() {
         }
     }
 }
+
+/// New controls after a reset are taken by the next design and ramp from it: advancing replays
+/// both, wherever in the design interval the retarget falls and wherever in the ramp the skip
+/// ends, however the silence is cut into two skips.
+#[test]
+fn advance_replays_the_design_of_new_controls() {
+    let x: Vec<f64> = loud_noise(256, 11);
+    let drive = Drive::<f64>::varying(x.len());
+    let new = EnvelopeFilterControls {
+        base: Hz::new(3_000.0),
+        q: Q::new(0.8).unwrap(),
+        ..controls(6.0, 0.002, 0.03)
+    };
+    for sound in [16, 17, 31] {
+        for (first, second) in [
+            (0, 0),
+            (1, 0),
+            (7, 0),
+            (15, 1),
+            (16, 0),
+            (17, 9),
+            (33, 0),
+            (10_003, 2),
+        ] {
+            for after in [drive.clone(), Drive::all(0.0, x.len())] {
+                let mut ran = wah::<f64>(FilterResponse::LowPass, &controls(12.0, 0.002, 0.03));
+                driven(&mut ran, &x[..sound], &drive, usize::MAX);
+                ran.reset();
+                ran.retarget(&new).unwrap();
+                let mut skip = ran.clone();
+                let silent = first + second;
+                driven(
+                    &mut ran,
+                    &vec![0.0; silent],
+                    &Drive::all(0.0, silent),
+                    usize::MAX,
+                );
+                skip.advance(Samples::new(first));
+                skip.advance(Samples::new(second));
+                let at = (sound, first, second);
+                assert_eq!(skip.tail(TAIL_FLOOR), ran.tail(TAIL_FLOOR), "{at:?}");
+                assert_eq!(
+                    driven(&mut skip, &x, &after, usize::MAX),
+                    driven(&mut ran, &x, &after, usize::MAX),
+                    "{at:?}"
+                );
+            }
+        }
+    }
+}

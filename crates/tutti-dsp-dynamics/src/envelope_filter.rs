@@ -409,14 +409,26 @@ impl<F: Float> EnvelopeFilter<F> {
         self.jump_to_target();
     }
 
-    /// Moves the design interval and the offsets' stride on as `frames` frames of silence at
-    /// offsets of zero would, for a filter that is at rest: [`reset`](Self::reset), with no
-    /// [`retarget`](Self::retarget) since. A caller that resets the filter and skips a stretch of
-    /// silence calls it with the frames it skipped, so that the designs of the sound that comes back
-    /// fall on the frames they would have. Allocates nothing.
+    /// Moves the filter on as `frames` frames of silence at offsets of zero would, bit for bit,
+    /// without running them, in constant time: the design interval and the offsets' stride, and
+    /// where [`retarget`](Self::retarget) gave new controls, the design that takes them and its
+    /// ramp. The filter has to be at rest as [`reset`](Self::reset) leaves it, with nothing but
+    /// silence since. A caller that resets the filter and skips a stretch of silence calls it with
+    /// the frames it skipped, so that the designs of the sound that comes back fall on the frames
+    /// they would have. Allocates nothing.
     pub fn advance(&mut self, frames: Samples) {
         if frames == Samples::ZERO {
             return;
+        }
+        // Silence after a reset leaves the level at 0, so every design it passes is the same one:
+        // the first of them takes the controls and the rest change nothing.
+        let to_design = Samples::new((self.interval - self.phase) % self.interval);
+        if frames > to_design {
+            self.ramps_on(to_design);
+            self.aim();
+            self.ramps_on(Samples::new(frames.get() - to_design.get()));
+        } else {
+            self.ramps_on(frames);
         }
         self.phase = (self.phase + frames.get() % self.interval) % self.interval;
         // A skip that reaches the next stride leaves the design of this one behind, and the
@@ -425,6 +437,13 @@ impl<F: Float> EnvelopeFilter<F> {
             self.driven = None;
         }
         self.modulated = self.driven.is_some();
+    }
+
+    /// Moves the coefficients' ramp, and that of what a driven frame is designed from, on by
+    /// `frames`.
+    fn ramps_on(&mut self, frames: Samples) {
+        self.filter.advance(frames);
+        self.sweep.advance(frames);
     }
 
     /// Sets the filter to the cutoff of the current level at once, so the first block starts there
