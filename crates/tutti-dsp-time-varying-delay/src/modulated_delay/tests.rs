@@ -450,7 +450,7 @@ fn the_tail_covers_the_ring_out() {
             );
             if mode == InterpolationMode::CubicHermite && s.feedback.get() >= 0.8 {
                 // A moving cubic read may keep 5/4 of the peak a pass: no figure is proven.
-                assert_eq!(delay.tail(floor), Tail::Unbounded, "{floor:?} {s:?}");
+                assert_eq!(delay.tail(floor), Tail::Unknown, "{floor:?} {s:?}");
                 continue;
             }
             let Tail::Finite(tail) = delay.tail(floor) else {
@@ -798,7 +798,7 @@ fn the_tail_covers_the_input_signed_to_ring_longest() {
     let (linear, cubic) = (InterpolationMode::Linear, InterpolationMode::CubicHermite);
     assert_tail_covers_worst_input(linear, &sweep(0.002, 0.0, 0.5, 0.7), TAIL_FLOOR, 400);
     assert_tail_covers_worst_input(linear, &sweep(0.002, 0.0018, 40.0, 0.7), TAIL_FLOOR, 600);
-    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0018, 40.0, 0.7), TAIL_FLOOR, 600);
+    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0003, 40.0, 0.45), TAIL_FLOOR, 600);
     // A cubic delay at rest is bounded through its response at any feedback.
     assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0, 0.5, 0.95), TAIL_FLOOR, 600);
 }
@@ -823,28 +823,29 @@ fn the_tail_of_a_sweep_that_keeps_its_reach_covers_the_input_signed_to_ring_long
 /// The same for the reads that weigh a frame by a negative weight, at the highest feedback a moving
 /// figure covers: a pass keeps up to 5/4 of the peak for a cubic read, and 381/256 for the highest
 /// Lagrange order, so their `g` is under 0.8 and 0.67, where the figure counts the trips of
-/// `k (k g)^n / (1 - k g)`.
+/// `k (k g)^n / (1 - k g)`. The feedbacks are low enough that the response at the figure is over
+/// `negligible` (the line writes a smaller word as 0, and a silent probe proves nothing).
 #[test]
 fn the_tail_of_a_signed_read_that_keeps_its_reach_covers_the_input_signed_to_ring_longest() {
     let order7 = InterpolationMode::Lagrange(LagrangeOrder::MAX);
     for (mode, s, length) in [
         (
             InterpolationMode::CubicHermite,
-            sweep(0.0005, 0.000_012_5, 40.0, 0.79),
+            sweep(0.0005, 0.000_012_5, 40.0, 0.45),
             600,
         ),
-        (order7, sweep(0.0005, 0.000_012_5, 40.0, 0.6), 300),
+        (order7, sweep(0.0005, 0.000_012_5, 40.0, 0.3), 300),
     ] {
         assert_tail_covers_worst_input(mode, &s, TAIL_FLOOR, length);
     }
 }
 
 /// A read with negative weights keeps up to 5/4 (cubic) of the peak in a pass that moves, so at a
-/// feedback of 0.8 and over a moving sweep has no proven ring-out and is unbounded, with the depth
+/// feedback of 0.8 and over a moving sweep has no proven ring-out and its tail is unknown, with the depth
 /// moving it or a centre on its way, and at the ceiling; the same read at rest on its centre is
 /// bounded through its response at any feedback, and a linear read keeps `g` a pass moving or not.
 #[test]
-fn a_moving_cubic_read_at_high_feedback_is_unbounded_and_at_rest_or_linear_it_is_not() {
+fn a_moving_cubic_read_at_high_feedback_has_an_unknown_tail_and_at_rest_or_linear_it_has_not() {
     let cubic = |s: &Sweep| {
         build_reading(
             ChannelCount::MONO,
@@ -867,7 +868,7 @@ fn a_moving_cubic_read_at_high_feedback_is_unbounded_and_at_rest_or_linear_it_is
         // The depth moves the delay.
         assert_eq!(
             cubic(&sweep(0.004, 0.001, 1.0, 0.8)).tail(floor),
-            Tail::Unbounded
+            Tail::Unknown
         );
         assert!(matches!(
             cubic(&sweep(0.004, 0.001, 1.0, 0.79)).tail(floor),
@@ -877,13 +878,13 @@ fn a_moving_cubic_read_at_high_feedback_is_unbounded_and_at_rest_or_linear_it_is
         let mut going = cubic(&sweep(0.004, 0.0, 1.0, 0.9));
         assert!(matches!(going.tail(floor), Tail::Finite(_)));
         going.retarget(&sweep(0.006, 0.0, 1.0, 0.9));
-        assert_eq!(going.tail(floor), Tail::Unbounded);
+        assert_eq!(going.tail(floor), Tail::Unknown);
         going.jump_to_target();
         assert!(matches!(going.tail(floor), Tail::Finite(_)));
         // The ceiling moves it too.
         assert_eq!(
             cubic(&sweep(0.004, 0.0, 1.0, 0.0)).tail_ceiling(Feedback::new(0.9).unwrap(), floor),
-            Tail::Unbounded
+            Tail::Unknown
         );
         // A linear read is bounded at every feedback.
         assert!(matches!(
@@ -891,4 +892,151 @@ fn a_moving_cubic_read_at_high_feedback_is_unbounded_and_at_rest_or_linear_it_is
             Tail::Finite(_)
         ));
     }
+}
+
+/// A modulated delay in `f32` at 48 kHz on a line of 20 ms, read as `mode`, fed `burst` frames of
+/// noise of full scale and then silence in blocks of 64 until it `is_at_rest`: the frames of silence
+/// it took, which is the landing time, and the delay at rest.
+fn ring_to_rest(
+    mode: InterpolationMode,
+    s: &Sweep,
+    burst: usize,
+    limit: usize,
+) -> (usize, ModulatedDelay<f32>) {
+    let layout =
+        ModulatedDelayLayout::new(ChannelCount::MONO, RATE, longest(0.02), Samples::new(240))
+            .with_interpolation(mode);
+    let mut delay = ModulatedDelay::<f32>::new(&layout, s);
+    assert!(delay.is_at_rest(), "a new delay is at rest");
+    let heard: Vec<f32> = noise(burst, 7).iter().map(|&v| v as f32).collect();
+    let process = |delay: &mut ModulatedDelay<f32>, x: &[f32]| {
+        render(ChannelCount::MONO, ChannelCount::MONO, x, 64, |_, b| {
+            delay.process(b).unwrap();
+        })
+    };
+    process(&mut delay, &heard);
+    assert!(
+        !delay.is_at_rest(),
+        "a delay that has just heard noise rings"
+    );
+    let mut frames = 0;
+    while !delay.is_at_rest() {
+        assert!(
+            frames < limit,
+            "{mode:?} {s:?} is still ringing after {frames} frames"
+        );
+        process(&mut delay, &[0.0f32; 64]);
+        frames += 64;
+    }
+    (frames, delay)
+}
+
+/// The ring of a sweep that is on reaches exact rest, at every feedback up to the highest, for the
+/// cubic read as for the linear one, under flush-to-zero: the line writes a word under `negligible` as 0,
+/// where a loop through an interpolated read near the smallest normal float would go on turning. The
+/// frames it takes are within the trips that bring the peak to `negligible` (1e-19 in `f32`), `ln
+/// 1e-19 / ln g`, at the longest delay a trip may take (the sweep's reach and the read's three
+/// frames) and the line's length once more; the shorter delays of the sweep make it sooner (the cubic read
+/// at 0.8, 0.9 and 0.99 lands in 127, 268 and 2462 trips of the 288 frames of the reach, 0.8, 1.6 and
+/// 14.8 s at 48 kHz). Once at rest, silent input gives exactly 0 and the delay stays at rest.
+#[test]
+fn a_ring_with_the_sweep_on_reaches_exact_rest_at_every_feedback() {
+    flush_denormals::with_no_denormals(|| {
+        let reach = 288 + 3;
+        for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
+            for g in [0.5, 0.8, 0.9, Feedback::MAX_STABLE.get()] {
+                let s = sweep(0.004, 0.002, 1.0, g);
+                let trips = (f64::from(1e-19f32).ln() / g.ln()).ceil() as usize;
+                let bound = trips * reach + 960 + 8;
+                let (frames, mut delay) = ring_to_rest(mode, &s, 1_000, bound);
+                assert!(frames <= bound, "{mode:?} {g}: {frames} against {bound}");
+                let silence = render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    &[0.0f32; 4_000],
+                    64,
+                    |_, b| {
+                        delay.process(b).unwrap();
+                    },
+                );
+                assert!(silence.iter().all(|&y| y.to_bits() == 0), "{mode:?} {g}");
+                assert!(delay.is_at_rest());
+            }
+        }
+    });
+}
+
+/// A delay that skipped the silence after the ring (its phases moved by `advance`) gives the bits of
+/// one that ran it, once sound returns: at rest, the silence it did not run would have left every line
+/// as it is, and `advance` puts the sweep, the centre, the depth and the feedback where the frames would.
+#[test]
+fn a_skipped_ring_gives_the_bits_of_one_that_ran_the_silence() {
+    flush_denormals::with_no_denormals(|| {
+        for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
+            let s = sweep(0.004, 0.002, 3.0, 0.9);
+            let (_, mut ran) = ring_to_rest(mode, &s, 1_000, 1_000_000);
+            let mut skipped = ran.clone();
+            let gap = 12_345;
+            render(
+                ChannelCount::MONO,
+                ChannelCount::MONO,
+                &vec![0.0f32; gap],
+                64,
+                |_, b| {
+                    ran.process(b).unwrap();
+                },
+            );
+            skipped.advance(Samples::new(gap));
+            let back: Vec<f32> = noise(3_000, 9).iter().map(|&v| v as f32).collect();
+            let (a, b) = (
+                render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    &back,
+                    100,
+                    |_, blk| {
+                        ran.process(blk).unwrap();
+                    },
+                ),
+                render(
+                    ChannelCount::MONO,
+                    ChannelCount::MONO,
+                    &back,
+                    100,
+                    |_, blk| {
+                        skipped.process(blk).unwrap();
+                    },
+                ),
+            );
+            assert!(
+                a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{mode:?}"
+            );
+        }
+    });
+}
+
+/// A delay is at rest when its lines hold only zeros and not before: a nonzero word fed to a line
+/// that was at rest ends it, a channel at rest does not make the delay so, and `reset` restores it.
+#[test]
+fn a_delay_is_at_rest_when_every_line_is() {
+    let layout =
+        ModulatedDelayLayout::new(ChannelCount::STEREO, RATE, longest(0.02), Samples::new(240));
+    let mut delay = ModulatedDelay::<f32>::new(&layout, &Sweep::DEFAULT);
+    assert!(delay.is_at_rest());
+    // Sound in the left channel only.
+    let mut x = vec![0.0f32; 2 * 64];
+    x[3] = 0.5;
+    render(
+        ChannelCount::STEREO,
+        ChannelCount::STEREO,
+        &x,
+        64,
+        |_, b| {
+            delay.process(b).unwrap();
+        },
+    );
+    assert!(!delay.is_at_rest());
+    delay.reset();
+    assert!(delay.is_at_rest());
 }

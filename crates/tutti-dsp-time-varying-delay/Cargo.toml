@@ -51,6 +51,8 @@ serde = { workspace = true, optional = true }
 serde_json.workspace = true
 # The seeded noise, the sine, the impulse and the DTFT the tests share.
 tutti-dsp-fixtures.workspace = true
+# The flush-to-zero the tests of what comes to rest run under, as the renderer does.
+flush-denormals.workspace = true
 # The allocation gate of the per-block paths: the test binary installs `AllocDisabler`.
 assert_no_alloc.workspace = true
 # The per-sample benches.

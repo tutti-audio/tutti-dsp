@@ -3,10 +3,9 @@ use alloc::vec;
 use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_delay_line::echo_train_to_input;
 use tutti_dsp_interpolation::Ramp;
 use tutti_dsp_oscillator::{Lfo, LfoWave};
-use tutti_dsp_section::{FirstOrder, OrthogonalAllPass, OrthogonalAllPassState, Section};
+use tutti_dsp_section::{OrthogonalAllPass, OrthogonalAllPassState, Section};
 use tutti_units::{Db, Feedback, Hz, Latency, Normalized, SampleRate, Samples, Tail};
 
 use crate::PhaserLayout;
@@ -22,9 +21,9 @@ use crate::PhaserLayout;
 ///
 /// **The ring-out grows without bound at both ends of the band.** An all-pass at a break frequency `f`
 /// delays by `1 / tan(pi f / fs)` frames at DC when `f` is under a quarter of the rate and by
-/// `tan(pi f / fs)` at Nyquist above it, and the tail of a chain of `N` stages in a loop of feedback
-/// `g` is the loop's `ln(floor) / ln(g)` trips of `1 + N` times the larger of the two (the
-/// [`Phaser::tail`] figure). The top is clamped to 90 percent of Nyquist by [`ceiling`](Self::ceiling),
+/// `tan(pi f / fs)` at Nyquist above it, and the ring of a chain of `N` stages in a loop of feedback
+/// `g` is about the loop's `ln(floor) / ln(g)` trips of `1 + N` times the larger of the two (the
+/// ring [`Phaser::is_at_rest`] ends; [`Phaser::tail`] gives no figure). The top is clamped to 90 percent of Nyquist by [`ceiling`](Self::ceiling),
 /// where the delay is `tan(0.45 pi) = 6.31` frames a stage; at 99.9 percent it would be 637 frames a
 /// stage, and as the top nears Nyquist it has no bound (a tail of 4.6 thousand frames at 21.6 kHz, 914
 /// thousand at 23.999 kHz and 91 million at 23.99999 kHz, for four stages at feedback 0.5, 48 kHz and
@@ -221,11 +220,11 @@ impl Default for PhaserControls {
 ///
 /// **The sweep is stable at any rate, because the stage is lossless.** A stage is the orthogonal
 /// (normalized) form of the all-pass, `y = c x + r s`, `s' = r x - c s` with `r = sqrt(1 - c^2)`, which
-/// has the transfer function `(c + z^-1) / (1 + c z^-1)` of [`FirstOrder::allpass`] at a frozen `c`
+/// has the transfer function `(c + z^-1) / (1 + c z^-1)` of [`FirstOrder::allpass`](tutti_dsp_section::FirstOrder::allpass) at a frozen `c`
 /// and keeps `y^2 + s'^2 = x^2 + s^2` at every frame, so a chain never gains energy however `c` moves, at
 /// audio rate too. The loop through the feedback is then the operator `g z^-1 A`, with `A` a
 /// contraction, whose gain is at most `g < 1`: the energy of the output is at most `1 / (1 - g)`
-/// times the input's, for any sweep. The direct-form section ([`FirstOrder::tick`]) does not give that:
+/// times the input's, for any sweep. The direct-form section ([`FirstOrder::tick`](tutti_dsp_section::FirstOrder::tick)) does not give that:
 /// its state obeys `s' = (1 - c^2) x - c s`, which is bounded without feedback but is not lossless, and
 /// in a loop at feedback 0.99 under an LFO of 1 to 24 kHz it overflows. A modulated
 /// second-order filter is a state-variable filter instead
@@ -380,6 +379,18 @@ impl<F: Float> Phaser<F> {
         self.last.fill(F::ZERO);
     }
 
+    /// Whether every state the next frame reads is exactly 0, so that silent input gives exactly 0 out
+    /// for ever: each stage's state and the last output fed back. The LFOs' phases are not state: they
+    /// move by [`advance`](Self::advance). One pass over the stages' states, which are a few a channel.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.last.iter().all(|v| *v == F::ZERO)
+            && self
+                .states
+                .iter()
+                .all(|s| *s == OrthogonalAllPassState::default())
+    }
+
     /// Moves the phaser on by `frames` frames of silence without running them, in constant time:
     /// each LFO and each control ramp is where `frames` frames of [`process`](Self::process) would
     /// leave it, and every chain and its feedback are silenced.
@@ -404,39 +415,16 @@ impl<F: Float> Phaser<F> {
         Latency::ZERO
     }
 
-    /// The all-pass of a break frequency of the sweep, designed as [`FirstOrder::allpass`] designs it:
-    /// the break frequency is inside the range the phaser was built to, which is above 0 Hz and
-    /// below Nyquist, so the design exists. Only its figures are read (the tail's).
-    fn design(&self, frequency: Hz) -> FirstOrder<F> {
-        FirstOrder::allpass(frequency, self.sample_rate).unwrap_or(FirstOrder::IDENTITY)
-    }
-
-    /// How long the phaser rings after its input stops, until it is `floor` below the peak of its
-    /// input, whatever the input ([`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR), -60 dB, is the usual figure; -120 dB the
-    /// nodes' idle floor), for the controls it is aimed at. The result may be longer than the true
-    /// ring-out but never shorter.
+    /// How long the phaser rings after its input stops: [`Tail::Unknown`], whatever the controls and
+    /// the `floor` (-60 dB, or -120 dB the nodes' idle floor).
     ///
-    /// The feedback loop `g z^-1 A(z)^N` loses `g` a trip, a trip takes the frame of the delay and
-    /// the group delay of the chain, at most `N` times the greatest of one stage's, and the first
-    /// echo is the chain's own ring-out. An input of one sign adds every echo, so the trips are
-    /// counted to the floor of the sum of the echoes past them, `g^n / (1 - g)`, and not of one echo
-    /// ([`echo_train_to_input`]). A stage's group delay is greatest at DC for a break frequency under a
-    /// quarter of the rate (`1 / tan(pi f / fs)` frames) and at Nyquist above it (`tan(pi f / fs)`), so
-    /// the range's ends bound it.
-    ///
-    /// The figure is pinned by the worst input of peak 1 at both floors, with the feedback at its highest
-    /// ([`tail_ceiling`](Self::tail_ceiling)); it is not a proof for a chain whose stages are not
-    /// bounded in peak (a stage's absolute sum is up to `1 + 2 |c|`, so a chain of `N` may keep more of
-    /// the peak in a pass than `g`, which its energy does not bound).
-    #[must_use]
-    pub fn tail(&self, floor: Db) -> Tail {
-        let gain: f64 = f64::max(self.feedback.now().into(), self.feedback.target().into());
-        self.tail_at_gain(gain, floor)
-    }
-
-    /// Returns what [`tail`](Self::tail) at `floor` would return after [`retarget`](Self::retarget) with
-    /// `controls`, without changing the phaser. Only the feedback enters it: the range is fixed when
-    /// the phaser is built.
+    /// The ring fades, but no length for it is proven. The feedback loop `g z^-1 A(z)^N` loses `g` a
+    /// trip, a trip takes the frame of the delay and the group delay of the chain, and an input of one
+    /// sign adds every echo (`g^n / (1 - g)` past the `n`th), but a stage's absolute sum is up to
+    /// `1 + 2 |c|`: a chain of `N` may keep many times the peak in a pass, which its energy (the
+    /// orthogonal stage keeps the energy of its input and state) does not bound in peak, and the
+    /// break frequency moves with every frame. [`is_at_rest`](Self::is_at_rest) says when the ring is
+    /// over, exactly.
     ///
     /// # Examples
     ///
@@ -445,7 +433,7 @@ impl<F: Float> Phaser<F> {
     /// use tutti_buffers::ChannelCount;
     /// use tutti_dsp_time_varying_delay::{Phaser, PhaserControls, PhaserLayout, SweepRange};
     /// use tutti_dsp_lti::TAIL_FLOOR;
-    /// use tutti_units::{Feedback, SampleRate, Samples};
+    /// use tutti_units::{SampleRate, Samples, Tail};
     ///
     /// let layout = PhaserLayout::new(
     ///     ChannelCount::MONO,
@@ -455,54 +443,27 @@ impl<F: Float> Phaser<F> {
     ///     Samples::new(240),
     /// )
     /// .unwrap();
-    /// let mut phaser = Phaser::<f32>::new(&layout, &PhaserControls::DEFAULT);
-    /// let louder = PhaserControls { feedback: Feedback::new(0.9).unwrap(), ..PhaserControls::DEFAULT };
-    /// let asked = phaser.tail_at(&louder, TAIL_FLOOR);
-    /// phaser.retarget(&louder);
-    /// assert_eq!(phaser.tail(TAIL_FLOOR), asked);
+    /// let phaser = Phaser::<f32>::new(&layout, &PhaserControls::DEFAULT);
+    /// assert_eq!(phaser.tail(TAIL_FLOOR), Tail::Unknown);
+    /// assert!(phaser.is_at_rest());
     /// ```
     #[must_use]
-    pub fn tail_at(&self, controls: &PhaserControls, floor: Db) -> Tail {
-        let gain: f64 = f64::max(
-            self.feedback.now().into(),
-            F::from_unit(controls.feedback).into(),
-        );
-        self.tail_at_gain(gain, floor)
+    pub fn tail(&self, _floor: Db) -> Tail {
+        Tail::Unknown
     }
 
-    /// Returns the longest [`tail`](Self::tail) at `floor` any controls of this phaser can have with feedback at
-    /// most `feedback_max`: use it to report a worst case before the controls are known. The range is
-    /// fixed when the phaser is built, so only the feedback is left to bound.
+    /// What [`tail`](Self::tail) would return after [`retarget`](Self::retarget) with `controls`:
+    /// [`Tail::Unknown`].
     #[must_use]
-    pub fn tail_ceiling(&self, feedback_max: Feedback, floor: Db) -> Tail {
-        self.tail_at_gain(feedback_max.into(), floor)
+    pub fn tail_at(&self, _controls: &PhaserControls, _floor: Db) -> Tail {
+        Tail::Unknown
     }
 
-    /// The tail at a loop gain of `gain` and a floor of `floor`.
-    fn tail_at_gain(&self, gain: f64, floor: Db) -> Tail {
-        let n = self.stages.get() as f64;
-        let ends = [self.range.min, self.range.max].map(|f| self.design(f));
-        let group_delay = ends
-            .iter()
-            .map(|s| {
-                let c: f64 = s.a1.into();
-                // The group delay of `(c + z^-1) / (1 + c z^-1)` at DC is `(1 - c) / (1 + c)` and at
-                // Nyquist `(1 + c) / (1 - c)`.
-                f64::max((1.0 - c) / (1.0 + c), (1.0 + c) / (1.0 - c))
-            })
-            .fold(0.0, f64::max);
-        let ring_out = ends
-            .iter()
-            .map(|s| s.tail(floor))
-            .fold(Tail::None, Tail::max);
-        let Tail::Finite(ring_out) = ring_out else {
-            return Tail::Unbounded;
-        };
-        // A trip is the frame of the delay and the chain's group delay; the chain's own ring-out is
-        // added to the first echo of each of the `n` stages.
-        let trips = echo_train_to_input(1.0 + n * group_delay, 0, 1, gain, floor);
-        let frames = trips.get().saturating_add(n as usize * ring_out.get());
-        Tail::Finite(Samples::new(frames))
+    /// The longest [`tail`](Self::tail) any controls of this phaser can have with feedback at most
+    /// `feedback_max`: [`Tail::Unknown`].
+    #[must_use]
+    pub fn tail_ceiling(&self, _feedback_max: Feedback, _floor: Db) -> Tail {
+        Tail::Unknown
     }
 
     /// Runs channel `c` of the block's input through its chain into channel `c` of its output: frame

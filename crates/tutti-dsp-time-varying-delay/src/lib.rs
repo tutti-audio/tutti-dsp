@@ -5,7 +5,8 @@
 //! <https://ccrma.stanford.edu/~jos/pasp/>), on the Doppler effect of a moving delay. A *frame* is
 //! one sample of every channel, and [`Tail`](tutti_units::Tail) is how long a processor keeps
 //! producing output after its input has gone silent; a `tail` here may be longer than the true
-//! ring-out but never shorter. `tail(floor)` is to `floor` below the level the effect rang at (-60 dB
+//! ring-out but never shorter, and is [`Tail::Unknown`](tutti_units::Tail::Unknown) where no length is
+//! proven (the phaser's, and a moving read that may keep its whole peak). `tail(floor)` is to `floor` below the level the effect rang at (-60 dB
 //! or -120 dB, as the caller asks), and `tail_at(&controls, floor)` is what it would return after
 //! `retarget` with those controls. `retarget` sets the target of a control, which is reached by a ramp, and
 //! `jump_to_target` skips the ramp.
@@ -41,7 +42,10 @@
 //! docs of [`SweepRange`] give the reason and the figures). A rate of 0 stands the LFO still and a
 //! negative one runs it backwards. Anything else, such as a minimum rate or a minimum depth, is yours
 //! to impose. [`ModulatedDelay::tail_ceiling`] and [`Phaser::tail_ceiling`] give an upper bound on
-//! the tail for a host that must report the longest ring-out before any control is known.
+//! the tail for a host that must report the longest ring-out before any control is known. Every
+//! feedback runner has `is_at_rest`: true when every state the next frame reads is exactly 0, so
+//! that silent input gives exactly 0 for ever; a host that skips silence skips it from there, and
+//! moves the sweep by `advance`.
 //!
 //! **What an effect is built to is a layout**: a [`ModulatedDelayLayout`] and a [`PhaserLayout`] hold
 //! the width, the rate and the rest of the build, so a parameter added later is a method of the layout

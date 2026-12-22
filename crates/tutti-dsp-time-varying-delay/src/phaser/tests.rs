@@ -2,11 +2,8 @@ use tutti_units::Phase;
 
 use super::*;
 use crate::PhaserLayoutError;
-use tutti_dsp_fixtures::{
-    assert_tail_covers, channel, dtft, dtft_magnitude, impulse, noise, render, tail_stimuli,
-};
-use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_units::Db;
+use tutti_dsp_fixtures::{channel, dtft, dtft_magnitude, impulse, noise, render};
+use tutti_dsp_section::FirstOrder;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -341,45 +338,6 @@ fn a_range_with_its_top_above_the_ceiling_is_refused() {
     assert!(layout(21_600.0).is_ok());
 }
 
-/// At the ceiling the phaser's tail is bounded by the figure the type's docs derive: `ln(floor (1 - g)) /
-/// ln(g)` trips of the frame of the loop and `N` stage delays (the larger of `1 / tan(pi f / fs)` at the
-/// bottom and `tan(pi f / fs)` at the top), and `N` stage ring-outs of `ln(floor) / ln|c|` frames; the
-/// stage's own tail errs a few frames long, which the 0.1 percent allows.
-#[test]
-fn the_tail_at_the_ceiling_is_the_derived_bound() {
-    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
-        let level = floor.to_amplitude().get();
-        let n = 12;
-        let (bottom, top) = (1_000.0, SweepRange::ceiling(RATE).get());
-        let g = Feedback::MAX_STABLE;
-        let phaser = Phaser::<f64>::new(
-            &PhaserLayout::new(
-                ChannelCount::MONO,
-                RATE,
-                stages(n),
-                range(bottom, top),
-                Samples::new(16),
-            )
-            .unwrap(),
-            &PhaserControls::DEFAULT,
-        );
-        let tan = |f: f64| (core::f64::consts::PI * f / RATE.get()).tan();
-        let delay = (1.0 / tan(bottom)).max(tan(top));
-        let trips = ((level * (1.0 - g.get())).ln() / g.get().ln()).ceil();
-        let radius = |f: f64| ((tan(f) - 1.0) / (tan(f) + 1.0)).abs();
-        let ring = (level.ln() / radius(bottom).max(radius(top)).ln()).ceil() + 2.0;
-        let bound = (1.0 + trips) * (1.0 + n as f64 * delay) + n as f64 * ring;
-        let Tail::Finite(tail) = phaser.tail_ceiling(g, floor) else {
-            panic!("a phaser at the ceiling has a finite tail")
-        };
-        assert!(
-            (tail.get() as f64) <= 1.001 * bound && (tail.get() as f64) >= 0.5 * bound,
-            "{floor:?}: {} against {bound}",
-            tail.get()
-        );
-    }
-}
-
 #[test]
 fn any_cut_of_the_blocks_renders_the_same_bits() {
     let input = tutti_dsp_fixtures::planar(2, 3_000);
@@ -467,88 +425,6 @@ fn a_non_finite_input_does_not_latch() {
     }
 }
 
-/// The tail covers the ring-out: past it every frame is under the floor of what the render carried.
-#[test]
-fn the_tail_covers_the_ring_out() {
-    let cases = [
-        (2, range(200.0, 4_000.0), controls(0.5, 1.0, 0.0)),
-        (4, range(200.0, 4_000.0), controls(0.5, 1.0, 0.5)),
-        (6, range(100.0, 2_000.0), controls(3.0, 0.5, 0.9)),
-        (4, range(1_000.0, 20_000.0), controls(200.0, 1.0, 0.95)),
-        (
-            4,
-            range(200.0, 4_000.0),
-            controls(30.0, 1.0, Feedback::MAX_STABLE.get()),
-        ),
-    ];
-    for floor in [TAIL_FLOOR, Db::new(-120.0)] {
-        for (n, r, c) in &cases {
-            let mut phaser = Phaser::<f32>::new(
-                &PhaserLayout::new(
-                    ChannelCount::STEREO,
-                    RATE,
-                    stages(*n),
-                    *r,
-                    Samples::new(240),
-                )
-                .unwrap()
-                .with_spread(Phase::new(0.25).unwrap()),
-                c,
-            );
-            let Tail::Finite(tail) = phaser.tail(floor) else {
-                panic!("a phaser rings for ever")
-            };
-            for (name, input) in tail_stimuli(4_000) {
-                phaser.reset();
-                let frames = input.len() + tail.get() + 2_000;
-                let planar: Vec<f32> = (0..2)
-                    .flat_map(|_| {
-                        input
-                            .iter()
-                            .copied()
-                            .chain(core::iter::repeat_n(0.0, frames - input.len()))
-                    })
-                    .collect();
-                let y = render(
-                    ChannelCount::STEREO,
-                    ChannelCount::STEREO,
-                    &planar,
-                    512,
-                    |_, b| phaser.process(b).unwrap(),
-                );
-                for ch in 0..2 {
-                    assert_tail_covers(
-                        &format!("{n} stages {name} {c:?} {floor:?}"),
-                        &input,
-                        tail.get(),
-                        floor,
-                        &[channel(&y, ChannelCount::STEREO, ch)],
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// The ceiling is the tail at the greatest feedback the node allows, whatever the feedback is now: it
-/// is the tail of a phaser aimed at that feedback and is no shorter than the tail at any lower one.
-#[test]
-fn the_ceiling_is_the_tail_at_the_greatest_feedback() {
-    let r = range(200.0, 4_000.0);
-    let low = build(ChannelCount::MONO, 4, r, &controls(0.5, 1.0, 0.2));
-    for max in [0.2, 0.7, Feedback::MAX_STABLE.get()] {
-        let aimed = build(ChannelCount::MONO, 4, r, &controls(0.5, 1.0, max));
-        assert_eq!(
-            low.tail_ceiling(Feedback::new(max).unwrap(), TAIL_FLOOR),
-            aimed.tail(TAIL_FLOOR),
-            "{max}"
-        );
-    }
-    let ceiling = low.tail_ceiling(Feedback::MAX_STABLE, TAIL_FLOOR);
-    assert_eq!(Tail::max(low.tail(TAIL_FLOOR), ceiling), ceiling);
-    assert_ne!(low.tail(TAIL_FLOOR), ceiling);
-}
-
 /// The stages are the width of the phaser, and a phaser has no latency.
 #[test]
 fn a_phaser_reports_its_shape() {
@@ -562,63 +438,6 @@ fn a_phaser_reports_its_shape() {
         (phaser.width(), phaser.stages().get(), phaser.latency()),
         (ChannelCount::STEREO, 6, Latency::ZERO)
     );
-}
-
-/// `tail_at` is the tail after taking the controls, read without taking them: it grows with the
-/// feedback asked for and, from a loud setting, stays at the one the ramp is leaving.
-#[test]
-fn tail_at_is_the_tail_after_retarget_and_changes_nothing() {
-    let r = range(200.0, 4_000.0);
-    let (quiet, loud) = (controls(0.5, 0.5, 0.2), controls(0.5, 0.5, 0.9));
-    for (from, to) in [(quiet, loud), (loud, quiet), (loud, loud)] {
-        let mut phaser = build(ChannelCount::STEREO, 4, r, &from);
-        let before = phaser.tail(TAIL_FLOOR);
-        let asked = phaser.tail_at(&to, TAIL_FLOOR);
-        assert_eq!(phaser.tail(TAIL_FLOOR), before, "asking changes nothing");
-        phaser.retarget(&to);
-        assert_eq!(phaser.tail(TAIL_FLOOR), asked);
-    }
-    let phaser = build(ChannelCount::MONO, 4, r, &quiet);
-    let (Tail::Finite(low), Tail::Finite(high)) = (
-        phaser.tail_at(&quiet, TAIL_FLOOR),
-        phaser.tail_at(&loud, TAIL_FLOOR),
-    ) else {
-        panic!("finite")
-    };
-    assert!(high > low);
-    // Asked of a lower feedback while at a higher one, the ramp leaves the higher.
-    let at_rest = build(ChannelCount::MONO, 4, r, &loud);
-    assert_eq!(
-        at_rest.tail_at(&quiet, TAIL_FLOOR),
-        at_rest.tail(TAIL_FLOOR)
-    );
-}
-
-/// With no feedback the tail is the first echo of the chain and the ring-out of each stage: the chain's
-/// group delay at its largest, `1 / tan(pi f / fs)` frames a stage for a break frequency under a
-/// quarter of the rate, plus one frame, and `n` times the ring-out of one stage to the floor. Removing
-/// either term shortens it.
-#[test]
-fn the_tail_without_feedback_is_the_chain_delay_and_the_stage_ring_out() {
-    for (floor, (n, f)) in [TAIL_FLOOR, Db::new(-120.0)]
-        .into_iter()
-        .flat_map(|fl| [(2usize, 300.0), (4, 300.0), (6, 1_000.0)].map(move |c| (fl, c)))
-    {
-        let phaser = frozen(n, f, 0.0);
-        let Tail::Finite(tail) = phaser.tail(floor) else {
-            panic!("finite")
-        };
-        let delay = 1.0 / (core::f64::consts::PI * f / RATE.get()).tan();
-        let first = (1.0 + n as f64 * delay).ceil() as usize;
-        let Tail::Finite(ring) = FirstOrder::<f64>::allpass(Hz::new(f), RATE)
-            .unwrap()
-            .tail(floor)
-        else {
-            panic!("finite")
-        };
-        assert_eq!(tail.get(), first + n * ring.get(), "{n} stages at {f} Hz");
-        assert!(ring.get() > 0);
-    }
 }
 
 /// `advance(n)` leaves the phaser where `n` frames of silence would, as far as its LFOs, its ramps and its
@@ -675,61 +494,106 @@ fn advance_silences_the_chains_and_moves_the_sweep() {
     assert_ne!(run(&mut a, &probe, 1_000), run(&mut b, &probe, 1_000));
 }
 
-/// The cases of the worst-input test: the stages, the range, the controls and how many frames before
-/// the first frame past the tail the input reaches (tens of trips of the loop where the feedback is
-/// high, which is most of the sum of the echoes).
-fn worst_input_cases() -> [(usize, SweepRange, PhaserControls, usize); 5] {
-    [
-        (2, range(200.0, 4_000.0), controls(0.5, 1.0, 0.0), 250),
-        (4, range(200.0, 4_000.0), controls(0.5, 1.0, 0.5), 300),
-        (4, range(2_000.0, 4_000.0), controls(3.0, 1.0, 0.7), 500),
-        (2, range(2_000.0, 4_000.0), controls(30.0, 1.0, 0.9), 600),
-        (
-            1,
-            range(4_000.0, 8_000.0),
-            controls(40.0, 1.0, Feedback::MAX_STABLE.get()),
-            200,
-        ),
-    ]
+fn build32(n: usize, depth: f64, feedback: f64) -> Phaser<f32> {
+    Phaser::new(
+        &PhaserLayout::new(
+            ChannelCount::STEREO,
+            RATE,
+            stages(n),
+            SweepRange::DEFAULT,
+            Samples::new(240),
+        )
+        .unwrap()
+        .with_spread(Phase::new(0.25).unwrap()),
+        &controls(0.7, depth, feedback),
+    )
 }
 
-/// The tail covers the worst input a peak allows: the input signed as the response of the first frame
-/// past the tail to each input frame (the sweep moves the response with the frame). An input of one
-/// sign adds every echo, so the sum of the echoes `g^n / (1 - g)` is in the frame the tail is read at:
-/// the cases run to the feedback's maximum, and the sweep is on (the rates are many cycles over the
-/// tail).
-fn assert_tail_covers_worst_input(floor: Db) {
-    for (n, r, c, length) in worst_input_cases() {
-        let layout =
-            PhaserLayout::new(ChannelCount::MONO, RATE, stages(n), r, Samples::new(240)).unwrap();
-        let Tail::Finite(tail) = Phaser::<f32>::new(&layout, &c).tail(floor) else {
-            panic!("a phaser rings for ever")
-        };
-        tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
-            &format!("{n} stages {c:?} {floor:?}"),
-            tail.get(),
-            floor,
-            length,
-            |x: &[f32]| {
-                let mut phaser = Phaser::<f32>::new(&layout, &c);
-                vec![render(
-                    ChannelCount::MONO,
-                    ChannelCount::MONO,
-                    x,
-                    512,
-                    |_, b| phaser.process(b).unwrap(),
-                )]
-            },
+fn run32(phaser: &mut Phaser<f32>, input: &[f32]) -> Vec<f32> {
+    render(phaser.width(), phaser.width(), input, 64, |_, block| {
+        phaser.process(block).unwrap()
+    })
+}
+
+/// The frames of silence a phaser of `n` stages with its sweep on takes to reach exact rest after a burst
+/// of noise, under flush-to-zero, at feedback `g`.
+fn frames_to_rest(n: usize, g: f64) -> (usize, Phaser<f32>) {
+    flush_denormals::with_no_denormals(|| {
+        let mut phaser = build32(n, 1.0, g);
+        assert!(phaser.is_at_rest(), "a new phaser");
+        let burst: Vec<f32> = noise(2 * 300, 5).iter().map(|&v| v as f32).collect();
+        run32(&mut phaser, &burst);
+        assert!(
+            !phaser.is_at_rest(),
+            "a phaser that has just heard noise rings"
         );
+        let mut frames = 0;
+        while !phaser.is_at_rest() {
+            assert!(frames < 2_000_000, "{n} stages at {g}: still ringing");
+            run32(&mut phaser, &[0.0f32; 128]);
+            frames += 64;
+        }
+        (frames, phaser)
+    })
+}
+
+/// A phaser's ring ends in exact rest, with the sweep on, at every feedback up to the highest: the
+/// frames it takes are within the trips that bring the peak under `negligible` (`ln 1e-19 / ln g`),
+/// each at its longest, one frame of the delay and the chain's group delay at the sweep's lowest
+/// break frequency, and then stays at 0 for any silence.
+#[test]
+fn a_phaser_ring_reaches_exact_rest_at_every_feedback() {
+    // The default range's lowest break frequency, `1 / tan(pi f / fs)` frames a stage, at most.
+    let lowest = SweepRange::DEFAULT.min().get();
+    let per_stage = 1.0 / (core::f64::consts::PI * lowest / 48_000.0).tan();
+    for n in [2usize, 4] {
+        for g in [0.5, 0.9, Feedback::MAX_STABLE.get()] {
+            let (frames, mut phaser) = frames_to_rest(n, g);
+            let trips = (f64::from(tutti_dsp_section::negligible::<f32>()).ln() / g.ln()).ceil();
+            let bound = (trips * (1.0 + 2.0 * n as f64 * per_stage)) as usize + 4_000;
+            assert!(
+                frames <= bound,
+                "{n} stages at {g}: {frames} against {bound}"
+            );
+            flush_denormals::with_no_denormals(|| {
+                let silence = run32(&mut phaser, &[0.0f32; 2 * 1_000]);
+                assert!(silence.iter().all(|v| v.to_bits() == 0));
+            });
+            assert!(phaser.is_at_rest());
+        }
     }
 }
 
+/// A phaser that skipped the silence it was at rest for (`advance` moves the sweep and the ramps) gives the
+/// bits of one that ran the silence, once sound returns.
 #[test]
-fn the_tail_covers_the_input_signed_to_ring_longest() {
-    assert_tail_covers_worst_input(TAIL_FLOOR);
+fn a_skipped_phaser_gives_the_bits_of_one_that_ran_the_silence() {
+    flush_denormals::with_no_denormals(|| {
+        let (_, mut ran) = frames_to_rest(4, 0.9);
+        let mut skipped = ran.clone();
+        let gap = 7_777usize;
+        let mut left = gap;
+        while left > 0 {
+            let n = left.min(128);
+            run32(&mut ran, &vec![0.0f32; 2 * n]);
+            left -= n;
+        }
+        skipped.advance(Samples::new(gap));
+        let back: Vec<f32> = noise(2 * 2_000, 8).iter().map(|&v| v as f32).collect();
+        let (a, b) = (run32(&mut ran, &back), run32(&mut skipped, &back));
+        assert!(a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()));
+    });
 }
 
+/// A phaser is at rest when every chain and every feedback is: a sound in one channel ends it.
 #[test]
-fn the_deep_tail_covers_the_input_signed_to_ring_longest() {
-    assert_tail_covers_worst_input(Db::new(-120.0));
+fn a_phaser_is_at_rest_only_while_every_state_is_zero() {
+    let mut phaser = build32(2, 0.5, 0.5);
+    assert!(phaser.is_at_rest());
+    let mut x = vec![0.0f32; 2 * 64];
+    x[64 + 5] = 0.25;
+    run32(&mut phaser, &x);
+    assert!(!phaser.is_at_rest());
+    phaser.reset();
+    assert!(phaser.is_at_rest());
 }

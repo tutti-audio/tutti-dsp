@@ -197,6 +197,14 @@ impl<F: Float> ModulatedDelay<F> {
         self.feedback.jump_to_target();
     }
 
+    /// Whether every line is [at rest](DelayLine::is_at_rest): silent input gives exactly 0 out for ever,
+    /// whatever the sweep and the feedback do (the LFOs' phases are not state: they move by
+    /// [`advance`](Self::advance)). One comparison a channel.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.lines.iter().all(DelayLine::is_at_rest)
+    }
+
     /// Silences every line. The controls keep their targets and the LFOs their phases.
     pub fn reset(&mut self) {
         for line in &mut self.lines {
@@ -246,7 +254,8 @@ impl<F: Float> ModulatedDelay<F> {
     /// stretches the signal, so a read with negative weights (cubic, or Lagrange of order 2 or more) may keep
     /// more of the peak in a pass than the feedback, up to the sum of its weights' absolute values
     /// (5/4 for a cubic read). Where that sum times the feedback is 1 or more (a cubic read at 0.8 and
-    /// over) nothing bounds the ring-out, and the tail is [`Tail::Unbounded`]. A sweep that stays on its
+    /// over) no length for the ring-out is proven (it fades, as the feedback is under 1), and the tail is
+    /// [`Tail::Unknown`]; [`is_at_rest`](Self::is_at_rest) says when it is over. A sweep that stays on its
     /// centre (no depth, no centre moving) is a delay at rest, whose reads are bounded through their
     /// response at every feedback.
     #[must_use]
@@ -321,7 +330,7 @@ impl<F: Float> ModulatedDelay<F> {
     /// and the feedback is `feedback_max`, so the figure is `(1 + trips)(capacity + 3)`, `trips` the feedback's
     /// to `floor` as [`tail`](Self::tail) counts them: with no feedback, the line and three frames. The
     /// sweep is taken to move, so a read with negative weights at a feedback that its weights' absolute
-    /// sum times is 1 or more (a cubic read from 0.8) is [`Tail::Unbounded`]. A caller narrows it per
+    /// sum times is 1 or more (a cubic read from 0.8) is [`Tail::Unknown`]. A caller narrows it per
     /// block with [`tail`](Self::tail) as the controls move.
     ///
     /// # Examples
