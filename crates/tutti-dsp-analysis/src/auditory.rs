@@ -50,17 +50,17 @@ pub fn bark_to_hz(z: f64) -> Option<Hz> {
     if !(z >= 0.0 && z <= bark(Hz::new(BARK_MAX_HZ))) {
         return None;
     }
-    let (mut lo, mut hi) = (0.0, BARK_MAX_HZ);
+    let (mut low, mut high) = (0.0, BARK_MAX_HZ);
     // Each step halves the bracket; 200 steps exhaust a double's mantissa from any start.
     for _ in 0..200 {
-        let mid = 0.5 * (lo + hi);
+        let mid = 0.5 * (low + high);
         if bark(Hz::new(mid)) < z {
-            lo = mid;
+            low = mid;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    Some(Hz::new(0.5 * (lo + hi)))
+    Some(Hz::new(0.5 * (low + high)))
 }
 
 /// The equivalent rectangular bandwidth at `frequency` (Glasberg and Moore, 1990),
@@ -95,8 +95,8 @@ pub fn erb_rate_to_hz(rate: f64) -> Hz {
 }
 
 /// Checks the range and the count, as the log band edges do.
-fn check(lo: Hz, hi: Hz, count: usize) -> Result<(), BandEdgesError> {
-    check_range(lo, hi)?;
+fn check(low: Hz, high: Hz, count: usize) -> Result<(), BandEdgesError> {
+    check_range(low, high)?;
     if count == 0 {
         return Err(BandEdgesError::NoBands);
     }
@@ -109,12 +109,12 @@ fn check(lo: Hz, hi: Hz, count: usize) -> Result<(), BandEdgesError> {
     Ok(())
 }
 
-/// The `count + 1` edges of `count` bands of equal width on the Bark scale from `lo` to `hi`;
-/// the first edge is `lo` and the last `hi`, exactly.
+/// The `count + 1` edges of `count` bands of equal width on the Bark scale from `low` to `high`;
+/// the first edge is `low` and the last `high`, exactly.
 ///
 /// # Errors
 ///
-/// As [`log_band_edges`](crate::log_band_edges), and [`BandEdgesError::Edge`] for a `hi` above
+/// As [`log_band_edges`](crate::log_band_edges), and [`BandEdgesError::Edge`] for a `high` above
 /// [`BARK_MAX_HZ`].
 ///
 /// # Examples
@@ -128,27 +128,27 @@ fn check(lo: Hz, hi: Hz, count: usize) -> Result<(), BandEdgesError> {
 /// let step = bark(edges[1]) - bark(edges[0]);
 /// assert!((bark(edges[3]) - bark(edges[2]) - step).abs() < 1e-9);
 /// ```
-pub fn bark_band_edges(lo: Hz, hi: Hz, count: usize) -> Result<Vec<Hz>, BandEdgesError> {
-    check(lo, hi, count)?;
-    if hi.get() > BARK_MAX_HZ {
-        return Err(BandEdgesError::Edge(hi));
+pub fn bark_band_edges(low: Hz, high: Hz, count: usize) -> Result<Vec<Hz>, BandEdgesError> {
+    check(low, high, count)?;
+    if high.get() > BARK_MAX_HZ {
+        return Err(BandEdgesError::Edge(high));
     }
-    let (z_lo, z_hi) = (bark(lo), bark(hi));
+    let (z_lo, z_hi) = (bark(low), bark(high));
     Ok((0..=count)
         .map(|j| match j {
-            0 => lo,
-            j if j == count => hi,
+            0 => low,
+            j if j == count => high,
             j => {
                 let z = z_lo + (z_hi - z_lo) * (j as f64 / count as f64);
                 // Inside the bracket of two valid edges, so the inverse exists.
-                bark_to_hz(z).unwrap_or(hi)
+                bark_to_hz(z).unwrap_or(high)
             }
         })
         .collect())
 }
 
-/// The `count + 1` edges of `count` bands of equal width on the ERB-rate scale from `lo` to `hi`;
-/// the first edge is `lo` and the last `hi`, exactly.
+/// The `count + 1` edges of `count` bands of equal width on the ERB-rate scale from `low` to `high`;
+/// the first edge is `low` and the last `high`, exactly.
 ///
 /// # Errors
 ///
@@ -164,13 +164,13 @@ pub fn bark_band_edges(lo: Hz, hi: Hz, count: usize) -> Result<Vec<Hz>, BandEdge
 /// assert_eq!(edges.len(), 33);
 /// assert_eq!(edges[32], Hz::new(8000.0));
 /// ```
-pub fn erb_band_edges(lo: Hz, hi: Hz, count: usize) -> Result<Vec<Hz>, BandEdgesError> {
-    check(lo, hi, count)?;
-    let (e_lo, e_hi) = (erb_rate(lo), erb_rate(hi));
+pub fn erb_band_edges(low: Hz, high: Hz, count: usize) -> Result<Vec<Hz>, BandEdgesError> {
+    check(low, high, count)?;
+    let (e_lo, e_hi) = (erb_rate(low), erb_rate(high));
     Ok((0..=count)
         .map(|j| match j {
-            0 => lo,
-            j if j == count => hi,
+            0 => low,
+            j if j == count => high,
             j => erb_rate_to_hz(e_lo + (e_hi - e_lo) * (j as f64 / count as f64)),
         })
         .collect())

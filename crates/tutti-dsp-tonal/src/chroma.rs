@@ -233,8 +233,8 @@ pub struct ChromaFolder {
     bins: ColumnCount<Bin>,
     bin_width: Hz,
     /// The first and last bin a peak may sit on, each with both neighbours in the spectrum.
-    lo: usize,
-    hi: usize,
+    lowest_bin: usize,
+    highest_bin: usize,
 }
 
 impl ChromaFolder {
@@ -268,8 +268,8 @@ impl ChromaFolder {
             config,
             bins,
             bin_width: bin_width.hz(),
-            lo,
-            hi,
+            lowest_bin: lo,
+            highest_bin: hi,
         })
     }
 
@@ -302,13 +302,16 @@ impl ChromaFolder {
             return Scan::NonFinite;
         }
         let at = |i: usize| -> f64 { m[i].into() };
-        let top = (self.lo..=self.hi).map(at).fold(0.0f64, f64::max);
+        let top = (self.lowest_bin..=self.highest_bin)
+            .map(at)
+            .fold(0.0f64, f64::max);
         if top < self.config.silence.get() || top <= 0.0 {
             return Scan::Silent;
         }
         let floor = top * self.config.peak_floor.db().to_amplitude().get();
         let (min, max) = (self.config.band_min.get(), self.config.band_max.get());
-        for i in local_maxima(m, self.lo..self.hi + 1).filter(|&i| at(i) >= floor) {
+        for i in local_maxima(m, self.lowest_bin..self.highest_bin + 1).filter(|&i| at(i) >= floor)
+        {
             let ln = |v: f64| Real::ln(v.max(TINY));
             let peak = parabolic_peak(ln(at(i - 1)), ln(at(i)), ln(at(i + 1)));
             let amplitude = Real::exp(peak.value);

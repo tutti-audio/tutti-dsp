@@ -20,10 +20,10 @@ impl Lti for Gain {
     fn frequency_response(
         &self,
         output: ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_response(output, freqs, gain)?;
+        self.check_response(output, frequencies, gain)?;
         gain.fill(Complex64::new(self.0, 0.0));
         Ok(())
     }
@@ -40,14 +40,18 @@ fn the_provided_methods_allocate_nothing() {
     let system = Gain(0.5);
     let first = ChannelIndex::new(0).unwrap();
     let second = ChannelIndex::new(1).unwrap();
-    let freqs = [Hz::new(100.0); 4];
+    let frequencies = [Hz::new(100.0); 4];
     let gain = [Complex64::new(0.0, 0.0); 4];
     let mut refused = 0;
     assert_no_alloc(|| {
         for _ in 0..1000 {
             refused += usize::from(system.check_output(second).is_err());
-            refused += usize::from(system.check_response(first, &freqs, &gain[..3]).is_err());
-            refused += usize::from(system.check_response(first, &freqs, &gain).is_err());
+            refused += usize::from(
+                system
+                    .check_response(first, &frequencies, &gain[..3])
+                    .is_err(),
+            );
+            refused += usize::from(system.check_response(first, &frequencies, &gain).is_err());
             assert_eq!(system.inputs(), system.outputs());
             assert!(system.is_stable());
             assert_eq!(system.hinf_norm().unwrap(), 0.5);

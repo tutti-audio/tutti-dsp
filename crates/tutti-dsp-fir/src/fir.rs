@@ -140,11 +140,11 @@ impl Lti for Fir {
     fn frequency_response(
         &self,
         output: ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_response(output, freqs, gain)?;
-        dtft(&self.taps, self.rate, freqs, gain);
+        self.check_response(output, frequencies, gain)?;
+        dtft(&self.taps, self.rate, frequencies, gain);
         Ok(())
     }
 
@@ -164,10 +164,10 @@ impl AsRef<[f64]> for Fir {
     }
 }
 
-/// Writes the DTFT of `taps`, `sum h[n] e^(-jwn)`, at each of `freqs` into `gain`, which is as
-/// long as `freqs`.
-pub(crate) fn dtft(taps: &[f64], rate: SampleRate, freqs: &[Hz], gain: &mut [Complex64]) {
-    for (g, f) in gain.iter_mut().zip(freqs) {
+/// Writes the DTFT of `taps`, `sum h[n] e^(-jwn)`, at each of `frequencies` into `gain`, which is as
+/// long as `frequencies`.
+pub(crate) fn dtft(taps: &[f64], rate: SampleRate, frequencies: &[Hz], gain: &mut [Complex64]) {
+    for (g, f) in gain.iter_mut().zip(frequencies) {
         let w = f.to_radians_per_frame(rate).get();
         let (mut re, mut im) = (0.0, 0.0);
         for (n, &h) in taps.iter().enumerate() {

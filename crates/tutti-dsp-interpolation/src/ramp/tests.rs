@@ -18,7 +18,7 @@ fn a_rate_is_a_number_of_steps_from_the_distance() {
     let count = |g: &mut Ramp<f32>| {
         (0..100)
             .take_while(|_| {
-                let moved = g.is_moving() && g.from != g.to;
+                let moved = g.is_moving() && g.from != g.target;
                 g.advance(samples(1));
                 moved
             })

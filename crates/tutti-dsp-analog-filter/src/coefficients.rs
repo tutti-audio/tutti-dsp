@@ -48,7 +48,7 @@ impl<F: Real> LadderState<F> {
 /// use tutti_units::{Drive, Hz, Resonance, SampleRate};
 ///
 /// let controls = LadderControls {
-///     ty: LadderType::LP24,
+///     ladder_type: LadderType::LP24,
 ///     cutoff: Hz::new(1_000.0),
 ///     resonance: Resonance::MIN,
 ///     drive: Drive::UNITY,
@@ -84,7 +84,7 @@ pub struct LadderCoefficients<F> {
     /// The gain into the loop.
     pub drive: F,
     /// The tap taken as the output.
-    pub ty: LadderType,
+    pub ladder_type: LadderType,
     /// Where the saturators sit.
     pub saturation: LadderSaturation,
 }
@@ -115,15 +115,15 @@ impl<F: Real> Chain<F> {
         Self { a, y, v }
     }
 
-    /// Moves the stored values on and returns the tap `ty`.
+    /// Moves the stored values on and returns the tap `ladder_type`.
     #[inline(always)]
-    fn finish(self, s: &mut [F; 4], ty: LadderType) -> F {
+    fn finish(self, s: &mut [F; 4], ladder_type: LadderType) -> F {
         for ((s, y), v) in s.iter_mut().zip(self.y).zip(self.v) {
             *s = y + v;
         }
         let [a0, ..] = self.a;
         let [y1, y2, y3, y4] = self.y;
-        match ty {
+        match ladder_type {
             LadderType::LP12 => y2,
             LadderType::LP24 => y4,
             LadderType::HP12 => a0 - y1 - y1 + y2,
@@ -138,7 +138,7 @@ impl<F: Real> LadderCoefficients<F> {
         g1: F::ZERO,
         k: F::ZERO,
         drive: F::ONE,
-        ty: LadderType::HP24,
+        ladder_type: LadderType::HP24,
         saturation: LadderSaturation::Linear,
     };
 
@@ -173,7 +173,7 @@ impl<F: Real> LadderCoefficients<F> {
             g1: F::from_design(g / (1.0 + g)),
             k: F::from_design(4.0 * controls.resonance.get()),
             drive: F::from_unit(controls.drive),
-            ty: controls.ty,
+            ladder_type: controls.ladder_type,
             saturation: controls.saturation,
         }
     }
@@ -204,7 +204,7 @@ impl<F: Real> LadderCoefficients<F> {
     #[inline]
     pub fn tick_linear(&self, state: &mut LadderState<F>, x: F) -> F {
         let u = self.linear_loop(&state.0, x * self.drive);
-        Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ty)
+        Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ladder_type)
     }
 
     /// Filters one sample as [`LadderSaturation::Input`] would, ignoring this set's own
@@ -213,7 +213,7 @@ impl<F: Real> LadderCoefficients<F> {
     #[inline]
     pub fn tick_input(&self, state: &mut LadderState<F>, x: F) -> F {
         let u = self.linear_loop(&state.0, x * self.drive).tanh();
-        Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ty)
+        Chain::at(self.g1, &state.0, u, |a| a).finish(&mut state.0, self.ladder_type)
     }
 
     /// Filters one sample as [`LadderSaturation::PerStage`] would, ignoring this set's own
@@ -229,7 +229,7 @@ impl<F: Real> LadderCoefficients<F> {
     pub fn tick_per_stage(&self, state: &mut LadderState<F>, x: F) -> F {
         let x = x * self.drive;
         let u = self.per_stage_loop(&state.0, x);
-        Chain::at(self.g1, &state.0, u, F::tanh).finish(&mut state.0, self.ty)
+        Chain::at(self.g1, &state.0, u, F::tanh).finish(&mut state.0, self.ladder_type)
     }
 
     /// The loop variable of a [`PerStage`](LadderSaturation::PerStage) frame: [`NEWTON_CAP`] Newton
@@ -273,7 +273,7 @@ impl<F: Real> LadderCoefficients<F> {
         let k: f64 = self.k.into();
         let u = Complex64::from(self.drive.into()) / (1.0 + k * l2 * l2);
         let h = 1.0 - l;
-        u * match self.ty {
+        u * match self.ladder_type {
             LadderType::LP12 => l2,
             LadderType::LP24 => l2 * l2,
             LadderType::HP12 => h * h,
@@ -318,7 +318,7 @@ impl<F: Real> LadderCoefficients<F> {
         let rise = [1.0, 1.0];
         let fall = [1.0, -1.0];
         let p2 = power(&stage, 2);
-        let numerator = match self.ty {
+        let numerator = match self.ladder_type {
             LadderType::LP24 => scale(&power(&rise, 4), g * g * g * g),
             LadderType::LP12 => scale(&multiply(&power(&rise, 2), &p2[..3]), g * g),
             LadderType::HP12 => scale(&multiply(&power(&fall, 2), &p2[..3]), (1.0 - g) * (1.0 - g)),
@@ -333,7 +333,7 @@ impl<F: Real> LadderCoefficients<F> {
         // the four equal poles would lose.
         if k == 0.0 {
             let pole = 1.0 - 2.0 * g;
-            let (stage, count) = match self.ty {
+            let (stage, count) = match self.ladder_type {
                 LadderType::LP12 => (Decay::first_order(g, g, -pole), 2),
                 LadderType::LP24 => (Decay::first_order(g, g, -pole), 4),
                 LadderType::HP12 => (Decay::first_order(1.0 - g, -(1.0 - g), -pole), 2),
@@ -363,7 +363,7 @@ impl<F: Real> Lerp for LadderCoefficients<F> {
             g1: lerp_step(self.g1, to.g1, k, n),
             k: lerp_step(self.k, to.k, k, n),
             drive: lerp_step(self.drive, to.drive, k, n),
-            ty: to.ty,
+            ladder_type: to.ladder_type,
             saturation: to.saturation,
         }
     }

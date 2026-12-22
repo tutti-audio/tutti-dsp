@@ -16,8 +16,8 @@ struct Half;
 impl Lti for Half {
     fn latency(&self) -> Latency { Latency::ZERO }
     fn tail(&self, _floor: Db) -> Tail { Tail::None }
-    fn frequency_response(&self, output: ChannelIndex, freqs: &[Hz], gain: &mut [Complex64]) -> Result<(), ResponseError> {
-        self.check_response(output, freqs, gain)?;
+    fn frequency_response(&self, output: ChannelIndex, frequencies: &[Hz], gain: &mut [Complex64]) -> Result<(), ResponseError> {
+        self.check_response(output, frequencies, gain)?;
         gain.fill(Complex64::new(0.5, 0.0));
         Ok(())
     }

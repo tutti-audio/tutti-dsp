@@ -588,7 +588,10 @@ fn a_mismatched_response_request_is_refused_and_writes_nothing() {
     let three = [Hz::new(100.0), Hz::new(200.0), Hz::new(300.0)];
     assert_eq!(
         d.frequency_response(first, &three, &mut gain),
-        Err(ResponseError::Length { freqs: 3, gain: 2 })
+        Err(ResponseError::Length {
+            frequencies: 3,
+            gain: 2
+        })
     );
     assert_eq!(gain, [Complex64::new(7.0, 7.0); 2]);
     assert!(matches!(

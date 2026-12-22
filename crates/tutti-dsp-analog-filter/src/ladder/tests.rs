@@ -27,10 +27,10 @@ fn ladder<F: Float>(width: ChannelCount, c: &LadderControls) -> Ladder<F> {
 /// to rounding in 60000 frames at the lowest cutoff).
 #[test]
 fn the_linear_render_is_the_bilinear_image_of_the_analog_ladder_to_1e_9() {
-    for ty in TYPES {
+    for ladder_type in TYPES {
         for cutoff in [500.0, 3_000.0, 12_000.0] {
             for resonance in [0.0, 0.5, 0.9] {
-                let mut c = controls(ty, cutoff, resonance, LadderSaturation::Linear);
+                let mut c = controls(ladder_type, cutoff, resonance, LadderSaturation::Linear);
                 c.drive = tutti_units::Drive::new(1.7);
                 let mut ladder = ladder::<f64>(ChannelCount::MONO, &c);
                 ladder.jump_to_target();
@@ -44,11 +44,11 @@ fn the_linear_render_is_the_bilinear_image_of_the_analog_ladder_to_1e_9() {
                 for f in [37.0, 400.0, 1_800.0, 6_000.0, 15_000.0, 23_000.0] {
                     let w = core::f64::consts::TAU * f / RATE.get();
                     let (re, im) = dtft(&h, w);
-                    let want = analog(ty, cutoff, resonance, 1.7, f, RATE);
+                    let want = analog(ladder_type, cutoff, resonance, 1.7, f, RATE);
                     let err = magnitude(Complex64::new(re, im) - want);
                     assert!(
                         err <= 1e-9 * magnitude(want).max(1.0),
-                        "{ty:?} fc {cutoff} res {resonance} at {f}: {err:e} off {want}"
+                        "{ladder_type:?} fc {cutoff} res {resonance} at {f}: {err:e} off {want}"
                     );
                 }
             }
@@ -65,11 +65,11 @@ fn the_saturated_models_reduce_to_the_linear_ladder_for_a_small_signal() {
     let amplitude = 1e-4;
     let (cutoff, resonance) = (1_000.0, 0.5);
     for saturation in [LadderSaturation::Input, LadderSaturation::PerStage] {
-        for ty in TYPES {
+        for ladder_type in TYPES {
             for f in [250.0, 1_000.0, 4_000.0] {
                 let mut ladder = ladder::<f64>(
                     ChannelCount::MONO,
-                    &controls(ty, cutoff, resonance, saturation),
+                    &controls(ladder_type, cutoff, resonance, saturation),
                 );
                 ladder.jump_to_target();
                 let input: Vec<f64> = sine(48_000, Hz::new(f), RATE)
@@ -87,11 +87,11 @@ fn the_saturated_models_reduce_to_the_linear_ladder_for_a_small_signal() {
                 let got = lock_in(&y[24_000..], f, RATE);
                 // A sine at phase 0 reads `(0, -A)` and so the response is the reading over `-j A`.
                 let h = got / Complex64::new(0.0, -amplitude);
-                let want = analog(ty, cutoff, resonance, 1.0, f, RATE);
+                let want = analog(ladder_type, cutoff, resonance, 1.0, f, RATE);
                 let err = magnitude(h - want);
                 assert!(
                     err <= 1e-6 * magnitude(want).max(1.0),
-                    "{saturation:?} {ty:?} at {f}: {err:e} off {want}"
+                    "{saturation:?} {ladder_type:?} at {f}: {err:e} off {want}"
                 );
             }
         }
@@ -195,7 +195,7 @@ fn a_saturated_ladder_rings_at_the_cutoff_and_does_not_grow() {
 #[test]
 fn the_slope_is_twenty_four_decibels_per_octave() {
     let rate = SampleRate::HZ_192000;
-    for (ty, cutoff, db, tones) in [
+    for (ladder_type, cutoff, db, tones) in [
         (LadderType::LP24, 100.0, 24.0, [1_600.0, 3_200.0]),
         (LadderType::LP12, 100.0, 12.0, [1_600.0, 3_200.0]),
         (LadderType::HP24, 3_200.0, -24.0, [100.0, 200.0]),
@@ -205,7 +205,7 @@ fn the_slope_is_twenty_four_decibels_per_octave() {
             let mut ladder = Ladder::<f64>::new(
                 ChannelCount::MONO,
                 rate,
-                &controls(ty, cutoff, 0.0, LadderSaturation::Linear),
+                &controls(ladder_type, cutoff, 0.0, LadderSaturation::Linear),
                 Samples::new(1),
             )
             .unwrap();
@@ -221,14 +221,17 @@ fn the_slope_is_twenty_four_decibels_per_octave() {
         let slope = 20.0 * <f64 as Real>::log10(gain(tones[0]) / gain(tones[1]));
         let figure = 20.0
             * <f64 as Real>::log10(
-                magnitude(analog(ty, cutoff, 0.0, 1.0, tones[0], rate))
-                    / magnitude(analog(ty, cutoff, 0.0, 1.0, tones[1], rate)),
+                magnitude(analog(ladder_type, cutoff, 0.0, 1.0, tones[0], rate))
+                    / magnitude(analog(ladder_type, cutoff, 0.0, 1.0, tones[1], rate)),
             );
         assert!(
             (slope - figure).abs() < 0.1,
-            "{ty:?}: {slope} against {figure}"
+            "{ladder_type:?}: {slope} against {figure}"
         );
-        assert!((slope - db).abs() < 0.1, "{ty:?}: {slope} against {db}");
+        assert!(
+            (slope - db).abs() < 0.1,
+            "{ladder_type:?}: {slope} against {db}"
+        );
     }
 }
 
@@ -251,8 +254,8 @@ fn the_ladder_is_bounded_under_audio_rate_cutoff_modulation() {
         (LadderSaturation::Input, 1.0),
         (LadderSaturation::PerStage, 1.0),
     ] {
-        for ty in TYPES {
-            let bound = match (saturation, ty) {
+        for ladder_type in TYPES {
+            let bound = match (saturation, ladder_type) {
                 (LadderSaturation::Linear, _) => 10.0,
                 (_, LadderType::LP12 | LadderType::LP24) => 1.0,
                 (_, LadderType::HP12) => 4.0,
@@ -270,23 +273,26 @@ fn the_ladder_is_bounded_under_audio_rate_cutoff_modulation() {
                 let mut worst = 0.0f64;
                 for (n, &v) in x.iter().enumerate() {
                     let set = LadderCoefficients::<f64>::new(
-                        &controls(ty, cutoff_at(n), resonance, saturation),
+                        &controls(ladder_type, cutoff_at(n), resonance, saturation),
                         RATE,
                     )
                     .unwrap();
                     let y = set.tick(&mut state, v);
-                    assert!(y.is_finite(), "{saturation:?} {ty:?} {lfo}: frame {n}");
+                    assert!(
+                        y.is_finite(),
+                        "{saturation:?} {ladder_type:?} {lfo}: frame {n}"
+                    );
                     worst = worst.max(y.abs());
                 }
                 assert!(
                     worst <= bound,
-                    "{saturation:?} {ty:?} {lfo}: {worst} over {bound}"
+                    "{saturation:?} {ladder_type:?} {lfo}: {worst} over {bound}"
                 );
                 // One design every 4 frames, the ramp between.
                 let mut ladder = Ladder::<f64>::new(
                     ChannelCount::MONO,
                     RATE,
-                    &controls(ty, cutoff_at(0), resonance, saturation),
+                    &controls(ladder_type, cutoff_at(0), resonance, saturation),
                     Samples::new(4),
                 )
                 .unwrap();
@@ -294,7 +300,12 @@ fn the_ladder_is_bounded_under_audio_rate_cutoff_modulation() {
                 let mut y = Vec::new();
                 for start in (0..frames).step_by(4) {
                     ladder
-                        .retarget(&controls(ty, cutoff_at(start + 4), resonance, saturation))
+                        .retarget(&controls(
+                            ladder_type,
+                            cutoff_at(start + 4),
+                            resonance,
+                            saturation,
+                        ))
                         .unwrap();
                     y.extend(render(
                         ChannelCount::MONO,
@@ -307,7 +318,7 @@ fn the_ladder_is_bounded_under_audio_rate_cutoff_modulation() {
                 let worst = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
                 assert!(
                     y.iter().all(|v| v.is_finite()) && worst <= bound,
-                    "{saturation:?} {ty:?} {lfo} ramped: {worst}"
+                    "{saturation:?} {ladder_type:?} {lfo} ramped: {worst}"
                 );
             }
         }
@@ -462,21 +473,21 @@ fn the_tail_covers_the_ring_out() {
         LadderSaturation::Input,
         LadderSaturation::PerStage,
     ] {
-        for ty in TYPES {
+        for ladder_type in TYPES {
             for (cutoff, resonance, drive) in [
                 (1_000.0, 0.0, 1.0),
                 (300.0, 0.5, 8.0),
                 (4_000.0, 0.95, 1.0),
                 (60.0, 0.8, 1.0),
             ] {
-                let mut c = controls(ty, cutoff, resonance, saturation);
+                let mut c = controls(ladder_type, cutoff, resonance, saturation);
                 c.drive = tutti_units::Drive::new(drive);
                 let mut ladder = ladder::<f32>(ChannelCount::MONO, &c);
                 ladder.jump_to_target();
                 let floor = tutti_dsp_lti::TAIL_FLOOR;
                 let Tail::Finite(tail) = ladder.tail(floor) else {
                     panic!(
-                        "{saturation:?} {ty:?} {cutoff} {resonance}: {:?}",
+                        "{saturation:?} {ladder_type:?} {cutoff} {resonance}: {:?}",
                         ladder.tail(floor)
                     );
                 };
@@ -491,7 +502,7 @@ fn the_tail_covers_the_ring_out() {
                     });
                     assert_tail_covers(
                         &format!(
-                            "{saturation:?} {ty:?} fc {cutoff} res {resonance} drive {drive} {what}"
+                            "{saturation:?} {ladder_type:?} fc {cutoff} res {resonance} drive {drive} {what}"
                         ),
                         &stimulus,
                         tail.get(),

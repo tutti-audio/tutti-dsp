@@ -22,13 +22,13 @@ fn refused<T: for<'de> Deserialize<'de>>(json: &str) -> bool {
 
 #[test]
 fn the_vocabularies_round_trip_and_refuse_an_unknown_name() {
-    for ty in [
+    for ladder_type in [
         LadderType::LP12,
         LadderType::LP24,
         LadderType::HP12,
         LadderType::HP24,
     ] {
-        assert_eq!(round_trip(&ty), ty);
+        assert_eq!(round_trip(&ladder_type), ladder_type);
     }
     assert!(refused::<LadderType>(r#""BP12""#));
     for saturation in [
@@ -78,9 +78,9 @@ fn the_vocabularies_round_trip_and_refuse_an_unknown_name() {
 
 #[test]
 fn the_ladder_controls_round_trip_and_refuse_a_resonance_outside_its_range() {
-    for ty in [LadderType::LP24, LadderType::HP12] {
+    for ladder_type in [LadderType::LP24, LadderType::HP12] {
         let controls = LadderControls {
-            ty,
+            ladder_type,
             cutoff: Hz::new(1_250.0),
             resonance: Resonance::new(0.75).unwrap(),
             drive: Drive::new(2.5),
@@ -89,10 +89,10 @@ fn the_ladder_controls_round_trip_and_refuse_a_resonance_outside_its_range() {
         assert_eq!(round_trip(&controls), controls);
     }
     assert!(refused::<LadderControls>(
-        r#"{"ty":"LP24","cutoff":1000.0,"resonance":1.5,"drive":1.0,"saturation":"Linear"}"#
+        r#"{"ladder_type":"LP24","cutoff":1000.0,"resonance":1.5,"drive":1.0,"saturation":"Linear"}"#
     ));
     assert!(refused::<LadderControls>(
-        r#"{"ty":"LP24","cutoff":1000.0,"resonance":0.5,"drive":1.0}"#
+        r#"{"ladder_type":"LP24","cutoff":1000.0,"resonance":0.5,"drive":1.0}"#
     ));
     let diode = DiodeLadderControls {
         cutoff: Hz::new(800.0),

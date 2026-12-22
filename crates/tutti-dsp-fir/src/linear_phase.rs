@@ -200,13 +200,13 @@ fn target_magnitude<L: Lti>(
 ) -> Result<Vec<f64>, FirError> {
     let bins = size / 2 + 1;
     let step = rate.get() / size as f64;
-    let freqs: Vec<Hz> = (0..bins).map(|k| Hz::new(k as f64 * step)).collect();
+    let frequencies: Vec<Hz> = (0..bins).map(|k| Hz::new(k as f64 * step)).collect();
     let mut gain = vec![Complex64::new(0.0, 0.0); bins];
     let mut target = vec![1.0; bins];
     let first = ChannelIndex::new(0).expect("channel 0 exists");
     for band in bands {
         // The band has an output, checked before the grid.
-        band.frequency_response(first, &freqs, &mut gain)?;
+        band.frequency_response(first, &frequencies, &mut gain)?;
         for (t, g) in target.iter_mut().zip(&gain) {
             *t *= g.norm();
         }

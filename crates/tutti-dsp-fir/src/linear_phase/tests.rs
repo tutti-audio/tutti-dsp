@@ -31,11 +31,11 @@ impl Lti for OnePole {
     fn frequency_response(
         &self,
         output: tutti_buffers::ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), tutti_dsp_lti::ResponseError> {
         self.check_output(output)?;
-        for (g, f) in gain.iter_mut().zip(freqs) {
+        for (g, f) in gain.iter_mut().zip(frequencies) {
             let w = f.to_radians_per_frame(RATE).get();
             *g = Complex64::new(1.0, 0.0)
                 / (Complex64::new(1.0, 0.0) - Complex64::from_polar(self.a, -w));
@@ -281,11 +281,11 @@ impl Lti for BrickWall {
     fn frequency_response(
         &self,
         output: tutti_buffers::ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), tutti_dsp_lti::ResponseError> {
         self.check_output(output)?;
-        for (g, f) in gain.iter_mut().zip(freqs) {
+        for (g, f) in gain.iter_mut().zip(frequencies) {
             *g = Complex64::new(if *f < self.edge { 1.0 } else { 0.0 }, 0.0);
         }
         Ok(())
@@ -351,7 +351,10 @@ fn a_band_that_refuses_its_response_query_keeps_its_reason() {
             _: &[Hz],
             _: &mut [Complex64],
         ) -> Result<(), tutti_dsp_lti::ResponseError> {
-            Err(tutti_dsp_lti::ResponseError::Length { freqs: 0, gain: 1 })
+            Err(tutti_dsp_lti::ResponseError::Length {
+                frequencies: 0,
+                gain: 1,
+            })
         }
         fn spectral_radius(&self) -> Option<f64> {
             Some(0.0)

@@ -78,7 +78,7 @@ fn step_count(frames: Samples) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ramp<T> {
     from: T,
-    to: T,
+    target: T,
     k: u32,
     n: u32,
     /// The steps a [`retarget`](Self::retarget) takes.
@@ -92,7 +92,7 @@ impl<T: Lerp> Ramp<T> {
     pub fn new(value: T) -> Self {
         Self {
             from: value,
-            to: value,
+            target: value,
             k: 0,
             n: 0,
             steps: 0,
@@ -122,12 +122,12 @@ impl<T: Lerp> Ramp<T> {
     ///
     /// A target the ramp already has, or one that is not finite, leaves it as it is.
     pub fn retarget_in(&mut self, to: T, steps: Samples) {
-        if to == self.to || !self.now().distance(&to).is_finite() {
+        if to == self.target || !self.now().distance(&to).is_finite() {
             return;
         }
         *self = Self {
             from: self.now(),
-            to,
+            target: to,
             k: 0,
             n: step_count(steps),
             steps: self.steps,
@@ -137,14 +137,14 @@ impl<T: Lerp> Ramp<T> {
     /// Skips the remaining steps: [`now`](Self::now) returns the target from here on. The number of
     /// steps of the next [`retarget`](Self::retarget) is unchanged.
     pub fn jump_to_target(&mut self) {
-        self.from = self.to;
+        self.from = self.target;
         self.k = self.n;
     }
 
     /// Returns the target the ramp is moving to.
     #[must_use]
     pub fn target(&self) -> T {
-        self.to
+        self.target
     }
 
     /// Returns `true` if steps remain before the target is reached. A ramp that started on its
@@ -165,10 +165,10 @@ impl<T: Lerp> Ramp<T> {
 
     #[inline]
     fn at_step(&self, k: u32) -> T {
-        if k >= self.n || self.from == self.to {
-            self.to
+        if k >= self.n || self.from == self.target {
+            self.target
         } else {
-            self.from.lerp(&self.to, k, self.n)
+            self.from.lerp(&self.target, k, self.n)
         }
     }
 
@@ -201,7 +201,7 @@ impl<T: Lerp> Ramp<T> {
         if frames == Samples::ZERO {
             return;
         }
-        self.k = if self.from == self.to {
+        self.k = if self.from == self.target {
             self.n
         } else {
             self.k.saturating_add(step_count(frames)).min(self.n)
@@ -216,7 +216,7 @@ impl<T: Lerp> Ramp<T> {
     /// block is still being read.
     #[inline]
     pub fn block(&mut self, frames: Samples) -> RampBlock<T> {
-        let blended = if self.from == self.to {
+        let blended = if self.from == self.target {
             0
         } else {
             let left = self.n.saturating_sub(self.k).saturating_sub(1);
@@ -297,7 +297,7 @@ impl<T: Lerp> RampBlock<T> {
     /// Returns the target, the value of every frame after the interpolating ones.
     #[must_use]
     pub fn target(&self) -> T {
-        self.ramp.to
+        self.ramp.target
     }
 
     /// Returns the value for frame `frame` of the block: interpolated while `frame` is below
@@ -310,7 +310,7 @@ impl<T: Lerp> RampBlock<T> {
             let step = self.ramp.k.saturating_add(1).saturating_add(frame as u32);
             self.ramp.at_step(step)
         } else {
-            self.ramp.to
+            self.ramp.target
         }
     }
 }

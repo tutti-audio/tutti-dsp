@@ -15,7 +15,7 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 
 fn controls(saturation: LadderSaturation) -> LadderControls {
     LadderControls {
-        ty: LadderType::LP24,
+        ladder_type: LadderType::LP24,
         cutoff: Hz::new(1_200.0),
         resonance: Resonance::new(0.8).unwrap(),
         drive: Drive::new(2.0),

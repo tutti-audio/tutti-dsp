@@ -88,7 +88,7 @@
 //!
 //! let rate = SampleRate::HZ_48000;
 //! let controls = LadderControls {
-//!     ty: LadderType::LP24,
+//!     ladder_type: LadderType::LP24,
 //!     cutoff: Hz::new(1_000.0),
 //!     resonance: Resonance::MIN,
 //!     drive: Drive::UNITY,

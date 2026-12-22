@@ -14,12 +14,12 @@ const TYPES: [LadderType; 4] = [
 ];
 
 fn set(
-    ty: LadderType,
+    ladder_type: LadderType,
     cutoff: f64,
     resonance: f64,
     saturation: LadderSaturation,
 ) -> LadderCoefficients<f64> {
-    LadderCoefficients::new(&controls(ty, cutoff, resonance, saturation), RATE).unwrap()
+    LadderCoefficients::new(&controls(ladder_type, cutoff, resonance, saturation), RATE).unwrap()
 }
 
 /// `response` is the analog ladder `1 / ((1 + s)^4 + k)` (and its taps) under the bilinear
@@ -28,10 +28,10 @@ fn set(
 /// response is infinite there).
 #[test]
 fn the_response_is_the_bilinear_image_of_the_analog_ladder() {
-    for ty in TYPES {
+    for ladder_type in TYPES {
         for cutoff in [40.0, 1_000.0, 9_000.0, 23_000.0] {
             for resonance in [0.0, 0.3, 0.9, 1.0] {
-                let mut c = controls(ty, cutoff, resonance, LadderSaturation::Linear);
+                let mut c = controls(ladder_type, cutoff, resonance, LadderSaturation::Linear);
                 c.drive = tutti_units::Drive::new(2.5);
                 let ladder = LadderCoefficients::<f64>::new(&c, RATE).unwrap();
                 for f in [10.0, 333.0, 1_234.0, 5_000.0, 17_000.0, 23_900.0] {
@@ -39,11 +39,11 @@ fn the_response_is_the_bilinear_image_of_the_analog_ladder() {
                         continue;
                     }
                     let got = ladder.response(Hz::new(f), RATE);
-                    let want = analog(ty, cutoff, resonance, 2.5, f, RATE);
+                    let want = analog(ladder_type, cutoff, resonance, 2.5, f, RATE);
                     let err = magnitude(got - want);
                     assert!(
                         err <= 1e-9 * magnitude(want).max(1.0),
-                        "{ty:?} fc {cutoff} res {resonance} at {f}: {got} against {want}"
+                        "{ladder_type:?} fc {cutoff} res {resonance} at {f}: {got} against {want}"
                     );
                 }
             }
@@ -230,20 +230,23 @@ fn the_taps_are_bounded_by_the_saturators_before_them() {
     let t1 = 1.0f64.tanh();
     let t3 = t1.tanh().tanh();
     assert!((t3 - 0.5655).abs() < 1e-3, "{t3}");
-    for (ty, bound) in [(LadderType::LP12, t1), (LadderType::LP24, t3)] {
+    for (ladder_type, bound) in [(LadderType::LP12, t1), (LadderType::LP24, t3)] {
         for cutoff in [50.0, 1_000.0, 12_000.0] {
-            let mut c = set(ty, cutoff, 1.0, LadderSaturation::PerStage);
+            let mut c = set(ladder_type, cutoff, 1.0, LadderSaturation::PerStage);
             c.drive = 1_000.0;
             let mut state = LadderState::default();
             let rest = (0..40_000).map(|_| c.tick(&mut state, 1.0)).last().unwrap();
             assert!(
                 (rest - bound).abs() < 0.01 * bound,
-                "{ty:?} {cutoff} Hz: {rest} at rest against {bound}"
+                "{ladder_type:?} {cutoff} Hz: {rest} at rest against {bound}"
             );
             let peak = noise(20_000, 5)
                 .iter()
                 .fold(0.0f64, |p, v| p.max(c.tick(&mut state, *v).abs()));
-            assert!(peak <= bound, "{ty:?} {cutoff} Hz: {peak} over {bound}");
+            assert!(
+                peak <= bound,
+                "{ladder_type:?} {cutoff} Hz: {peak} over {bound}"
+            );
         }
     }
 }
@@ -304,7 +307,10 @@ fn a_blend_is_linear_and_takes_the_targets_tap() {
     assert!((mid.g1 - 0.5 * (a.g1 + b.g1)).abs() < 1e-15);
     assert!((mid.k - 0.5 * (a.k + b.k)).abs() < 1e-15);
     assert!((mid.drive - 2.0).abs() < 1e-15);
-    assert_eq!((mid.ty, mid.saturation), (b.ty, b.saturation));
+    assert_eq!(
+        (mid.ladder_type, mid.saturation),
+        (b.ladder_type, b.saturation)
+    );
     assert_eq!(a.lerp(&b, 2, 2), b);
     assert_eq!(a.lerp(&b, 0, 2).g1, a.g1);
 }
@@ -331,14 +337,14 @@ fn the_distance_is_the_sum_of_the_gain_changes() {
         g1: 0.25,
         k: 1.0,
         drive: 1.0,
-        ty: LadderType::LP24,
+        ladder_type: LadderType::LP24,
         saturation: LadderSaturation::Linear,
     };
     let to = LadderCoefficients::<f64> {
         g1: 0.5,
         k: 0.5,
         drive: 3.0,
-        ty: LadderType::HP12,
+        ladder_type: LadderType::HP12,
         saturation: LadderSaturation::PerStage,
     };
     // 0.25 + 0.5 + 2.

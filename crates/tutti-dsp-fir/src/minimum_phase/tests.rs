@@ -166,12 +166,14 @@ fn the_lti_response_has_the_magnitude_of_the_original() {
     use tutti_buffers::ChannelIndex;
     let fir = low_pass(60.0, 2_000.0);
     let min = fir.minimum_phase().unwrap();
-    let freqs: Vec<Hz> = (0..=200).map(|i| Hz::new(120.0 * f64::from(i))).collect();
-    let mut a = vec![Complex64::new(0.0, 0.0); freqs.len()];
+    let frequencies: Vec<Hz> = (0..=200).map(|i| Hz::new(120.0 * f64::from(i))).collect();
+    let mut a = vec![Complex64::new(0.0, 0.0); frequencies.len()];
     let mut b = a.clone();
     let output = ChannelIndex::new(0).unwrap();
-    fir.frequency_response(output, &freqs, &mut a).unwrap();
-    min.frequency_response(output, &freqs, &mut b).unwrap();
+    fir.frequency_response(output, &frequencies, &mut a)
+        .unwrap();
+    min.frequency_response(output, &frequencies, &mut b)
+        .unwrap();
     for (x, y) in a.iter().zip(&b) {
         assert!(
             (x.norm() - y.norm()).abs() < 1e-3,

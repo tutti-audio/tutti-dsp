@@ -13,12 +13,12 @@ pub enum BandEdgesError {
     #[error("the edge {0:?} is not positive and finite")]
     Edge(Hz),
     /// A range whose top is not above its bottom.
-    #[error("the range {lo:?} to {hi:?} is empty: the top is not above the bottom")]
+    #[error("the range {low:?} to {high:?} is empty: the top is not above the bottom")]
     Unordered {
         /// The bottom of the range.
-        lo: Hz,
+        low: Hz,
         /// The top of the range.
-        hi: Hz,
+        high: Hz,
     },
     /// No bands, or no bands to the octave.
     #[error("no bands asked for")]
@@ -33,27 +33,27 @@ pub enum BandEdgesError {
     },
 }
 
-/// Checks that `lo` and `hi` are positive, finite and ordered.
-pub(crate) fn check_range(lo: Hz, hi: Hz) -> Result<(), BandEdgesError> {
-    for edge in [lo, hi] {
+/// Checks that `low` and `high` are positive, finite and ordered.
+pub(crate) fn check_range(low: Hz, high: Hz) -> Result<(), BandEdgesError> {
+    for edge in [low, high] {
         if !(edge.get().is_finite() && edge.get() > 0.0) {
             return Err(BandEdgesError::Edge(edge));
         }
     }
-    if hi <= lo {
-        return Err(BandEdgesError::Unordered { lo, hi });
+    if high <= low {
+        return Err(BandEdgesError::Unordered { low, high });
     }
     Ok(())
 }
 
 /// The `count + 1` edges of `count` bands of equal width on a log axis from
-/// `lo` to `hi`, with equal ratios between neighbours: edge `j` is `lo * (hi / lo)^(j / count)`,
-/// so the first is `lo` and the last `hi`, up to the rounding of the power.
+/// `low` to `high`, with equal ratios between neighbours: edge `j` is `low * (high / low)^(j / count)`,
+/// so the first is `low` and the last `high`, up to the rounding of the power.
 ///
 /// # Errors
 ///
 /// [`BandEdgesError::Edge`] for an edge that is not positive and finite,
-/// [`BandEdgesError::Unordered`] when `hi` is not above `lo`, [`BandEdgesError::NoBands`] for a
+/// [`BandEdgesError::Unordered`] when `high` is not above `low`, [`BandEdgesError::NoBands`] for a
 /// `count` of zero and [`BandEdgesError::TooManyBands`] past [`MAX_BANDS`].
 ///
 /// # Examples
@@ -66,8 +66,8 @@ pub(crate) fn check_range(lo: Hz, hi: Hz) -> Result<(), BandEdgesError> {
 /// assert_eq!(edges.len(), 3);
 /// assert!((edges[1].get() - 1000.0).abs() < 1e-9);
 /// ```
-pub fn log_band_edges(lo: Hz, hi: Hz, count: usize) -> Result<Vec<Hz>, BandEdgesError> {
-    check_range(lo, hi)?;
+pub fn log_band_edges(low: Hz, high: Hz, count: usize) -> Result<Vec<Hz>, BandEdgesError> {
+    check_range(low, high)?;
     if count == 0 {
         return Err(BandEdgesError::NoBands);
     }
@@ -77,23 +77,23 @@ pub fn log_band_edges(lo: Hz, hi: Hz, count: usize) -> Result<Vec<Hz>, BandEdges
             max: MAX_BANDS,
         });
     }
-    let (lo, hi) = (lo.get(), hi.get());
+    let (low, high) = (low.get(), high.get());
     Ok((0..=count)
-        .map(|j| Hz::new(lo * Real::powf(hi / lo, j as f64 / count as f64)))
+        .map(|j| Hz::new(low * Real::powf(high / low, j as f64 / count as f64)))
         .collect())
 }
 
-/// The edges of the whole fractional-octave bands that fit from `lo` up to `hi`,
-/// `per_octave` to the octave: edge `j` is `lo * 2^(j / per_octave)`, for `j` up
-/// to the number of whole bands, `floor(per_octave * log2(hi / lo))`. A band
-/// that would end past `hi` is left off, so the last edge is at or below it.
+/// The edges of the whole fractional-octave bands that fit from `low` up to `high`,
+/// `per_octave` to the octave: edge `j` is `low * 2^(j / per_octave)`, for `j` up
+/// to the number of whole bands, `floor(per_octave * log2(high / low))`. A band
+/// that would end past `high` is left off, so the last edge is at or below it.
 ///
 /// No edges at all (an empty vector) when not even one band fits.
 ///
 /// # Errors
 ///
 /// [`BandEdgesError::Edge`] for an edge that is not positive and finite,
-/// [`BandEdgesError::Unordered`] when `hi` is not above `lo`, [`BandEdgesError::NoBands`] for a
+/// [`BandEdgesError::Unordered`] when `high` is not above `low`, [`BandEdgesError::NoBands`] for a
 /// `per_octave` of zero and [`BandEdgesError::TooManyBands`] when the range holds more than
 /// [`MAX_BANDS`] bands.
 ///
@@ -107,14 +107,14 @@ pub fn log_band_edges(lo: Hz, hi: Hz, count: usize) -> Result<Vec<Hz>, BandEdges
 /// let edges = octave_band_edges(Hz::new(100.0), Hz::new(500.0), 1).unwrap();
 /// assert_eq!(edges, [Hz::new(100.0), Hz::new(200.0), Hz::new(400.0)]);
 /// ```
-pub fn octave_band_edges(lo: Hz, hi: Hz, per_octave: usize) -> Result<Vec<Hz>, BandEdgesError> {
-    check_range(lo, hi)?;
+pub fn octave_band_edges(low: Hz, high: Hz, per_octave: usize) -> Result<Vec<Hz>, BandEdgesError> {
+    check_range(low, high)?;
     if per_octave == 0 {
         return Err(BandEdgesError::NoBands);
     }
     let n = per_octave as f64;
     // The count is checked as a float first: a range of `2^1000` octaves saturates a cast.
-    let bands = Real::floor(n * Real::log2(hi.get() / lo.get()) + 1e-9);
+    let bands = Real::floor(n * Real::log2(high.get() / low.get()) + 1e-9);
     if bands > MAX_BANDS as f64 {
         return Err(BandEdgesError::TooManyBands {
             bands: if bands < usize::MAX as f64 {
@@ -129,9 +129,9 @@ pub fn octave_band_edges(lo: Hz, hi: Hz, per_octave: usize) -> Result<Vec<Hz>, B
     if bands == 0 {
         return Ok(Vec::new());
     }
-    let lo = lo.get();
+    let low = low.get();
     Ok((0..=bands)
-        .map(|j| Hz::new(lo * Real::exp2(j as f64 / n)))
+        .map(|j| Hz::new(low * Real::exp2(j as f64 / n)))
         .collect())
 }
 

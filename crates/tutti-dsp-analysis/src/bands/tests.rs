@@ -37,24 +37,24 @@ fn a_range_with_no_logarithm_is_refused() {
                 log_band_edges(Hz::new(bad), Hz::new(1000.0), 3),
                 Err(BandEdgesError::Edge(_))
             ),
-            "lo {bad}"
+            "low {bad}"
         );
         assert!(
             matches!(
                 octave_band_edges(Hz::new(100.0), Hz::new(bad), 3),
                 Err(BandEdgesError::Edge(_))
             ),
-            "hi {bad}"
+            "high {bad}"
         );
     }
-    let (lo, hi) = (Hz::new(1000.0), Hz::new(100.0));
+    let (low, high) = (Hz::new(1000.0), Hz::new(100.0));
     assert_eq!(
-        octave_band_edges(lo, hi, 3),
-        Err(BandEdgesError::Unordered { lo, hi })
+        octave_band_edges(low, high, 3),
+        Err(BandEdgesError::Unordered { low, high })
     );
     assert_eq!(
-        log_band_edges(lo, lo, 3),
-        Err(BandEdgesError::Unordered { lo, hi: lo })
+        log_band_edges(low, low, 3),
+        Err(BandEdgesError::Unordered { low, high: low })
     );
 }
 
@@ -78,7 +78,7 @@ fn more_bands_than_the_cap_are_refused() {
     assert!(octave_band_edges(Hz::new(1.0), Hz::new(1e300), 100).is_err());
 }
 
-/// Octave edges are `lo * 2^(j / n)`, and a band that would end past the
+/// Octave edges are `low * 2^(j / n)`, and a band that would end past the
 /// top is left off: 100..=1000 holds `floor(3 * log2(10)) = 9` third-octave
 /// bands.
 #[test]

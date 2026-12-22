@@ -32,7 +32,7 @@ pub struct OutputOutOfRange {
 /// ```
 /// use tutti_dsp_lti::ResponseError;
 ///
-/// let error = ResponseError::Length { freqs: 3, gain: 2 };
+/// let error = ResponseError::Length { frequencies: 3, gain: 2 };
 /// assert_eq!(error.to_string(), "3 frequencies asked for, 2 places to write the gains");
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -41,11 +41,11 @@ pub enum ResponseError {
     /// The output asked for is not one the system has.
     #[error(transparent)]
     Output(#[from] OutputOutOfRange),
-    /// `freqs` and `gain` have different lengths.
-    #[error("{freqs} frequencies asked for, {gain} places to write the gains")]
+    /// `frequencies` and `gain` have different lengths.
+    #[error("{frequencies} frequencies asked for, {gain} places to write the gains")]
     Length {
         /// The number of frequencies.
-        freqs: usize,
+        frequencies: usize,
         /// The length of the slice the gains are written to.
         gain: usize,
     },
@@ -96,10 +96,10 @@ pub const TAIL_FLOOR: Db = Db::new(-60.0);
 ///     fn frequency_response(
 ///         &self,
 ///         output: ChannelIndex,
-///         freqs: &[Hz],
+///         frequencies: &[Hz],
 ///         gain: &mut [Complex64],
 ///     ) -> Result<(), ResponseError> {
-///         self.check_response(output, freqs, gain)?;
+///         self.check_response(output, frequencies, gain)?;
 ///         gain.fill(Complex64::new(0.5, 0.0));
 ///         Ok(())
 ///     }
@@ -108,12 +108,12 @@ pub const TAIL_FLOOR: Db = Db::new(-60.0);
 /// }
 ///
 /// let mut gain = [Complex64::new(0.0, 0.0); 2];
-/// let freqs = [Hz::new(100.0), Hz::new(1_000.0)];
+/// let frequencies = [Hz::new(100.0), Hz::new(1_000.0)];
 /// let first = ChannelIndex::new(0).unwrap();
-/// Half.frequency_response(first, &freqs, &mut gain)?;
+/// Half.frequency_response(first, &frequencies, &mut gain)?;
 /// assert_eq!(gain, [Complex64::new(0.5, 0.0); 2]);
 /// // There is no second output, and three frequencies do not fit two places.
-/// assert!(Half.frequency_response(ChannelIndex::new(1).unwrap(), &freqs, &mut gain).is_err());
+/// assert!(Half.frequency_response(ChannelIndex::new(1).unwrap(), &frequencies, &mut gain).is_err());
 /// assert!(Half.frequency_response(first, &[Hz::new(1.0); 3], &mut gain).is_err());
 /// assert!(Half.is_stable());
 /// assert_eq!(Half.hinf_norm(), Some(0.5));
@@ -151,17 +151,17 @@ pub trait Lti {
     fn tail(&self, floor: Db) -> Tail;
 
     /// Writes the frequency response `H(e^jω)` from the system's input to output `output`, at each
-    /// frequency of `freqs`, into `gain`, where `ω = 2π f / rate` for the sample rate the system
+    /// frequency of `frequencies`, into `gain`, where `ω = 2π f / rate` for the sample rate the system
     /// was built for. A system with more than one input says in its own docs which input it
     /// answers.
     ///
-    /// `gain` and `freqs` have the same length. An implementation starts with
+    /// `gain` and `frequencies` have the same length. An implementation starts with
     /// [`check_response`](Self::check_response), so that a call it cannot answer writes nothing.
     ///
     /// # Errors
     ///
     /// [`ResponseError::Output`] if `output` is not below [`outputs`](Self::outputs), and
-    /// [`ResponseError::Length`] if `gain` and `freqs` differ in length. Nothing is written then.
+    /// [`ResponseError::Length`] if `gain` and `frequencies` differ in length. Nothing is written then.
     ///
     /// # Real-time
     ///
@@ -169,7 +169,7 @@ pub trait Lti {
     fn frequency_response(
         &self,
         output: ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError>;
 
@@ -187,22 +187,22 @@ pub trait Lti {
     }
 
     /// Checks the arguments of [`frequency_response`](Self::frequency_response): that `output`
-    /// names an output of this system and that `gain` has a place for each of `freqs`.
+    /// names an output of this system and that `gain` has a place for each of `frequencies`.
     ///
     /// # Errors
     ///
     /// [`ResponseError::Output`] if `output` is not below [`outputs`](Self::outputs), and
-    /// [`ResponseError::Length`] if `gain` and `freqs` differ in length.
+    /// [`ResponseError::Length`] if `gain` and `frequencies` differ in length.
     fn check_response(
         &self,
         output: ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &[Complex64],
     ) -> Result<(), ResponseError> {
         self.check_output(output)?;
-        if freqs.len() != gain.len() {
+        if frequencies.len() != gain.len() {
             return Err(ResponseError::Length {
-                freqs: freqs.len(),
+                frequencies: frequencies.len(),
                 gain: gain.len(),
             });
         }

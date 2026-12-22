@@ -98,7 +98,7 @@ fn the_peaking_filter_and_the_shelves_have_the_gains_of_the_cookbook() {
 /// at a low cutoff), at frequencies from 3 Hz to Nyquist.
 #[test]
 fn the_svf_has_the_response_of_the_biquad_of_the_same_design() {
-    let freqs = [
+    let frequencies = [
         3.0, 40.0, 300.0, 1_000.0, 2_500.0, 8_000.0, 15_000.0, 20_000.0,
     ];
     for gain_db in [9.0, -9.0] {
@@ -135,7 +135,7 @@ fn the_svf_has_the_response_of_the_biquad_of_the_same_design() {
             ];
             for (n, (svf, biquad)) in pairs.into_iter().enumerate() {
                 let (svf, biquad): (Svf<f64>, SecondOrder<f64>) = (svf.unwrap(), biquad.unwrap());
-                for f in freqs {
+                for f in frequencies {
                     let f = Hz::new(f);
                     assert!(
                         close(svf.response(f, rate), biquad.response(f, rate), 1e-9),

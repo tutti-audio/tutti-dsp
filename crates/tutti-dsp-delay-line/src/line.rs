@@ -116,7 +116,7 @@ impl InterpolationMode {
 /// ```
 #[derive(Clone, Debug)]
 pub struct DelayLine<F> {
-    buf: Box<[F]>,
+    buffer: Box<[F]>,
     /// The slot the next push writes.
     write: usize,
     capacity: Samples,
@@ -142,7 +142,7 @@ impl<F: Real> DelayLine<F> {
     pub fn new(capacity: Samples) -> Self {
         let capacity = Samples::new(capacity.get().min(MAX_CAPACITY.get()));
         Self {
-            buf: vec![F::ZERO; capacity.get() + SPARE].into_boxed_slice(),
+            buffer: vec![F::ZERO; capacity.get() + SPARE].into_boxed_slice(),
             write: 0,
             capacity,
             end: ReadPosition::from_samples(capacity),
@@ -175,13 +175,13 @@ impl<F: Real> DelayLine<F> {
             x
         };
         self.silent = if x == F::ZERO {
-            (self.silent + 1).min(self.buf.len())
+            (self.silent + 1).min(self.buffer.len())
         } else {
             0
         };
-        self.buf[self.write] = x;
+        self.buffer[self.write] = x;
         self.write += 1;
-        if self.write == self.buf.len() {
+        if self.write == self.buffer.len() {
             self.write = 0;
         }
     }
@@ -226,19 +226,19 @@ impl<F: Real> DelayLine<F> {
             self.silent = 0;
         }
         let k = delay.get().min(self.capacity.get());
-        let len = self.buf.len();
+        let len = self.buffer.len();
         let i = self.write + len - 1 - k;
-        self.buf[if i >= len { i - len } else { i }] += x;
+        self.buffer[if i >= len { i - len } else { i }] += x;
     }
 
     /// The frame `k` pushes before the last, `k` below the buffer's length.
     #[inline]
     fn tap(&self, k: usize) -> F {
-        let len = self.buf.len();
+        let len = self.buffer.len();
         debug_assert!(k < len, "{k} frames back in a line of {len}");
         // `write < len` and `k < len`, so the sum is below `2 len`: one subtraction wraps it.
         let i = self.write + len - 1 - k;
-        self.buf[if i >= len { i - len } else { i }]
+        self.buffer[if i >= len { i - len } else { i }]
     }
 
     /// Reads the line `delay` back from the last push, filling a fraction of a frame as `mode`
@@ -424,10 +424,10 @@ impl<F: Real> DelayLine<F> {
     /// Silences the line, forgets every non-finite frame pushed, and returns to delay 0 of
     /// silence.
     pub fn reset(&mut self) {
-        self.buf.fill(F::ZERO);
+        self.buffer.fill(F::ZERO);
         self.write = 0;
         self.pushed = F::ZERO;
-        self.silent = self.buf.len();
+        self.silent = self.buffer.len();
     }
 
     /// Whether every frame the line holds is exactly 0, so that a read of it is 0 until a nonzero
@@ -454,7 +454,7 @@ impl<F: Real> DelayLine<F> {
     /// ```
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
-        self.silent >= self.buf.len()
+        self.silent >= self.buffer.len()
     }
 }
 

@@ -40,7 +40,7 @@ pub enum LadderType {
 /// # use tutti_units::{Drive, Hz, Resonance, SampleRate};
 /// let rate = SampleRate::HZ_48000;
 /// let mut controls = LadderControls {
-///     ty: LadderType::LP24,
+///     ladder_type: LadderType::LP24,
 ///     cutoff: Hz::new(1_000.0),
 ///     resonance: Resonance::new(0.5).unwrap(),
 ///     drive: Drive::UNITY,
@@ -91,19 +91,19 @@ pub enum LadderSaturation {
 /// use tutti_units::{Drive, Hz, Resonance};
 ///
 /// let controls = LadderControls {
-///     ty: LadderType::LP24,
+///     ladder_type: LadderType::LP24,
 ///     cutoff: Hz::new(800.0),
 ///     resonance: Resonance::new(0.7).unwrap(),
 ///     drive: Drive::UNITY,
 ///     saturation: LadderSaturation::PerStage,
 /// };
-/// assert_eq!(controls.ty, LadderType::LP24);
+/// assert_eq!(controls.ladder_type, LadderType::LP24);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LadderControls {
     /// The tap taken as the output.
-    pub ty: LadderType,
+    pub ladder_type: LadderType,
     /// The cutoff: where the analog prototype's stages have their corner. It must be above 0 Hz and
     /// below the Nyquist frequency.
     pub cutoff: Hz,

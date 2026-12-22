@@ -22,7 +22,7 @@ use tutti_dsp_analog_filter::{Ladder, LadderControls, LadderSaturation, LadderTy
 use tutti_units::{Drive, Hz, Resonance, SampleRate, Samples};
 
 let controls = LadderControls {
-    ty: LadderType::LP24,
+    ladder_type: LadderType::LP24,
     cutoff: Hz::new(1_000.0),
     resonance: Resonance::new(0.5).unwrap(),
     drive: Drive::UNITY,

@@ -78,7 +78,7 @@ pub struct PartitionedResponse<F: Float + FftFloat> {
     pub(crate) id: u64,
     rate: SampleRate,
     partition: usize,
-    ir_len: usize,
+    response_len: usize,
     /// The partitions covered by the transforms.
     count: usize,
     /// `count` spectra of `partition + 1` bins, one after another.
@@ -94,7 +94,7 @@ impl<F: Float + FftFloat> fmt::Debug for PartitionedResponse<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PartitionedResponse")
             .field("partition", &self.partition)
-            .field("ir_len", &self.ir_len)
+            .field("response_len", &self.response_len)
             .field("count", &self.count)
             .field("head", &self.head.len())
             .finish_non_exhaustive()
@@ -195,7 +195,7 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
             rate,
             mass,
             partition: p,
-            ir_len: taps.len(),
+            response_len: taps.len(),
             count,
             spectra,
             head: head.into(),
@@ -213,7 +213,7 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     /// The frames of the response.
     #[must_use]
     pub fn len(&self) -> Samples {
-        Samples::new(self.ir_len)
+        Samples::new(self.response_len)
     }
 
     /// The partition: the latency of a convolver that is not zero-latency.
@@ -317,7 +317,7 @@ pub(crate) struct ChannelState<F: Float + FftFloat> {
     /// The block being collected: the frames so far, then zeros up to `2 * partition`.
     input: Vec<F>,
     /// The frames of the block collected.
-    pos: usize,
+    position: usize,
     /// The input blocks' spectra, a ring of `capacity + 1` slots of `partition + 1` bins: the
     /// `capacity` a sum may read and the one before them, which [`rebuild`](Self::rebuild) reads.
     history: Vec<Complex<F>>,
@@ -365,7 +365,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
             .max(like.inverse.get_scratch_len());
         Self {
             input: vec![F::ZERO; 2 * p],
-            pos: 0,
+            position: 0,
             history: vec![zero; (capacity + 1) * (p + 1)],
             capacity,
             newest: 0,
@@ -484,10 +484,10 @@ impl<F: Float + FftFloat> ChannelState<F> {
     ) {
         let p = current.partition;
         // The position `frames` on and the partitions completed on the way, without overflow.
-        let ahead = self.pos + frames % p;
+        let ahead = self.position + frames % p;
         let (blocks, pos) = (frames / p + ahead / p, ahead % p);
         if self.silent {
-            self.pos = pos;
+            self.position = pos;
             return;
         }
         // The direct head: the frames of silence that are still within its length.
@@ -497,10 +497,10 @@ impl<F: Float + FftFloat> ChannelState<F> {
             self.ring[self.ring_at] = F::ZERO;
         }
         if blocks == 0 {
-            self.input[self.pos..pos].fill(F::ZERO);
+            self.input[self.position..pos].fill(F::ZERO);
         } else if self.capacity > 0 {
             // The partition being collected: its frames so far, then silence.
-            self.input[self.pos..p].fill(F::ZERO);
+            self.input[self.position..p].fill(F::ZERO);
             self.run_block(front, current, outgoing);
             // The blocks after it are silent. The output block and the overlap are made by the
             // last two alone, so the ones before them only put zero spectra into the history.
@@ -525,7 +525,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
             }
             self.input[..p].fill(F::ZERO);
         }
-        self.pos = pos;
+        self.position = pos;
     }
 
     /// Convolves `x` with the current response into `y` and, when there is an outgoing one, with it
@@ -543,8 +543,8 @@ impl<F: Float + FftFloat> ChannelState<F> {
         self.silent &= x.is_empty();
         let mut done = 0;
         while done < x.len() {
-            let run = (p - self.pos).min(x.len() - done);
-            let (from, to) = (done..done + run, self.pos..self.pos + run);
+            let run = (p - self.position).min(x.len() - done);
+            let (from, to) = (done..done + run, self.position..self.position + run);
             y[from.clone()].copy_from_slice(&self.sides[front].block[to.clone()]);
             if outgoing.is_some() {
                 old[from.clone()].copy_from_slice(&self.sides[front ^ 1].block[to.clone()]);
@@ -560,13 +560,13 @@ impl<F: Float + FftFloat> ChannelState<F> {
                     }
                 }
             }
-            self.pos += run;
+            self.position += run;
             done += run;
-            if self.pos == p {
+            if self.position == p {
                 if self.capacity > 0 {
                     self.run_block(front, current, outgoing);
                 }
-                self.pos = 0;
+                self.position = 0;
             }
         }
     }
@@ -579,7 +579,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
 /// The output at frame `n` is the convolution at frame `n - latency`, `latency` being the
 /// [`partition`](PartitionedResponse::partition) or zero. A NaN or an infinity in the input is not recursive:
 /// it spreads over the partitions that carry it and leaves the output when they have gone by, so
-/// `ir_len + 2 * partition` frames of silence after it return the output to silence.
+/// `response_len + 2 * partition` frames of silence after it return the output to silence.
 ///
 /// The convolution of a signal with an impulse response of `L` taps costs `L` multiplies a frame
 /// done directly. Cutting the response into partitions of `P` taps and the signal into blocks of

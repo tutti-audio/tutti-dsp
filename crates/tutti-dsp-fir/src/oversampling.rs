@@ -428,7 +428,7 @@ impl OversamplingPlan {
             plan: self.clone(),
             width,
             taps,
-            up,
+            up_stages: up,
             down,
             high: vec![F::ZERO; high],
             processed: vec![F::ZERO; high],
@@ -441,7 +441,7 @@ impl OversamplingPlan {
 /// A stage's input, one row per channel: `history` frames of what came before, then the block.
 #[derive(Clone, Debug)]
 struct Line<F> {
-    buf: Vec<F>,
+    buffer: Vec<F>,
     history: usize,
     /// The frames of one row: the history and the longest block.
     row: usize,
@@ -451,7 +451,7 @@ impl<F: Float> Line<F> {
     fn new(channels: usize, history: usize, max_input: usize) -> Self {
         let row = history + max_input;
         Self {
-            buf: vec![F::ZERO; channels * row],
+            buffer: vec![F::ZERO; channels * row],
             history,
             row,
         }
@@ -459,19 +459,19 @@ impl<F: Float> Line<F> {
 
     /// The row of channel `c`.
     fn row(&self, c: usize) -> &[F] {
-        &self.buf[c * self.row..(c + 1) * self.row]
+        &self.buffer[c * self.row..(c + 1) * self.row]
     }
 
     /// Where the block of `len` frames of channel `c` goes.
     fn input_mut(&mut self, c: usize, len: usize) -> &mut [F] {
         let start = c * self.row + self.history;
-        &mut self.buf[start..start + len]
+        &mut self.buffer[start..start + len]
     }
 
     /// Keeps the last `history` frames of the history and the `len` frames of block of channel `c`.
     fn advance(&mut self, c: usize, len: usize) {
         let start = c * self.row;
-        self.buf
+        self.buffer
             .copy_within(start + len..start + len + self.history, start);
     }
 }
@@ -532,7 +532,7 @@ pub struct Oversampler<F: Float = f32> {
     /// The plan's taps in `F`.
     taps: Vec<StageTaps<F>>,
     /// Stage `j`, from the base rate up.
-    up: Vec<Line<F>>,
+    up_stages: Vec<Line<F>>,
     /// Stage `s - 1 - k`, from the top rate down.
     down: Vec<Line<F>>,
     /// The up-sampled block, planar.
@@ -566,8 +566,8 @@ impl<F: Float> Oversampler<F> {
     /// Clears the delay lines, so the next block starts from silence. This does not allocate, so it is
     /// safe to call from the audio callback.
     pub fn reset(&mut self) {
-        for line in self.up.iter_mut().chain(&mut self.down) {
-            line.buf.fill(F::ZERO);
+        for line in self.up_stages.iter_mut().chain(&mut self.down) {
+            line.buffer.fill(F::ZERO);
         }
         self.frames = 0;
     }
@@ -591,21 +591,25 @@ impl<F: Float> Oversampler<F> {
         }
         let n = self.check(input.frames())?;
         self.frames = n;
-        let stages = self.up.len();
+        let stages = self.up_stages.len();
         let high_frames = n << stages;
         for c in 0..self.width.count() {
-            for (line, &x) in self.up[0].input_mut(c, n).iter_mut().zip(input.plane(c)) {
+            for (line, &x) in self.up_stages[0]
+                .input_mut(c, n)
+                .iter_mut()
+                .zip(input.plane(c))
+            {
                 *line = x.convert_to::<F>();
             }
             for j in 0..stages {
                 let n_in = n << j;
                 let taps = &self.taps[j];
                 if j + 1 < stages {
-                    let (done, next) = self.up.split_at_mut(j + 1);
+                    let (done, next) = self.up_stages.split_at_mut(j + 1);
                     up_stage(taps, &mut done[j], c, n_in, next[0].input_mut(c, 2 * n_in));
                 } else {
                     let out = &mut self.high[c * high_frames..(c + 1) * high_frames];
-                    up_stage(taps, &mut self.up[j], c, n_in, out);
+                    up_stage(taps, &mut self.up_stages[j], c, n_in, out);
                 }
             }
         }
@@ -644,7 +648,7 @@ impl<F: Float> Oversampler<F> {
         reason = "both views are whole planes of the width, so the checked constructors cannot refuse"
     )]
     pub fn oversampled(&mut self) -> (Planes<'_, F>, PlanesMut<'_, F>) {
-        let len = self.width.count() * (self.frames << self.up.len());
+        let len = self.width.count() * (self.frames << self.up_stages.len());
         // Both slices are `width` planes of the same frames laid one after another.
         (
             Planes::new(&self.high[..len], self.width).expect("planar by construction"),

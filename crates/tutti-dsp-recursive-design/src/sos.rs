@@ -310,11 +310,11 @@ impl Lti for Sos {
     fn frequency_response(
         &self,
         output: ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_response(output, freqs, gain)?;
-        for (g, &f) in gain.iter_mut().zip(freqs) {
+        self.check_response(output, frequencies, gain)?;
+        for (g, &f) in gain.iter_mut().zip(frequencies) {
             *g = self
                 .stages()
                 .iter()

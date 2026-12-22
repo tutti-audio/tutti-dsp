@@ -339,7 +339,7 @@ impl IirOversamplingPlan {
         IirOversampler {
             plan: self.clone(),
             width,
-            up: stages.clone(),
+            up_stages: stages.clone(),
             down: stages,
             scratch_a: vec![F::ZERO; scratch],
             scratch_b: vec![F::ZERO; scratch],
@@ -468,7 +468,7 @@ pub struct IirOversampler<F: Float = f32> {
     plan: IirOversamplingPlan,
     width: ChannelCount,
     /// Stage `j`, from the base rate up.
-    up: Vec<StageState<F>>,
+    up_stages: Vec<StageState<F>>,
     down: Vec<StageState<F>>,
     scratch_a: Vec<F>,
     scratch_b: Vec<F>,
@@ -503,7 +503,7 @@ impl<F: Float> IirOversampler<F> {
     /// Clears the sections, so the next block starts from silence. This does not allocate, so it
     /// is safe to call from the audio callback.
     pub fn reset(&mut self) {
-        for stage in self.up.iter_mut().chain(&mut self.down) {
+        for stage in self.up_stages.iter_mut().chain(&mut self.down) {
             stage.reset();
         }
         self.frames = 0;
@@ -529,7 +529,7 @@ impl<F: Float> IirOversampler<F> {
         }
         let n = self.check(input.frames())?;
         self.frames = n;
-        let stages = self.up.len();
+        let stages = self.up_stages.len();
         let high_frames = n << stages;
         for c in 0..self.width.count() {
             let (mut cur, mut next) = (&mut self.scratch_a[..], &mut self.scratch_b[..]);
@@ -540,17 +540,22 @@ impl<F: Float> IirOversampler<F> {
             for j in 0..stages {
                 let n_in = n << j;
                 if j + 1 < stages {
-                    up_stage(&mut self.up[j], c, &cur[..n_in], &mut next[..2 * n_in]);
+                    up_stage(
+                        &mut self.up_stages[j],
+                        c,
+                        &cur[..n_in],
+                        &mut next[..2 * n_in],
+                    );
                     clean &= all_finite(&next[..2 * n_in]);
                     core::mem::swap(&mut cur, &mut next);
                 } else {
                     let out = &mut self.high[c * high_frames..(c + 1) * high_frames];
-                    up_stage(&mut self.up[j], c, &cur[..n_in], out);
+                    up_stage(&mut self.up_stages[j], c, &cur[..n_in], out);
                     clean &= all_finite(out);
                 }
             }
             if !clean {
-                for stage in &mut self.up {
+                for stage in &mut self.up_stages {
                     stage.reset_channel(c);
                 }
             }
@@ -590,7 +595,7 @@ impl<F: Float> IirOversampler<F> {
         reason = "both views are whole planes of the width, so the checked constructors cannot refuse"
     )]
     pub fn oversampled(&mut self) -> (Planes<'_, F>, PlanesMut<'_, F>) {
-        let len = self.width.count() * (self.frames << self.up.len());
+        let len = self.width.count() * (self.frames << self.up_stages.len());
         // Both slices are `width` planes of the same frames laid one after another.
         (
             Planes::new(&self.high[..len], self.width).expect("planar by construction"),

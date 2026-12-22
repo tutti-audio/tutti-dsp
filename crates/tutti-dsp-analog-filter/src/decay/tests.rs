@@ -125,14 +125,14 @@ fn check_weight<S: Section<Sample = f64>>(name: &str, section: &S) {
 const SMALL: f64 = 1e-4;
 
 fn ladder(
-    ty: LadderType,
+    ladder_type: LadderType,
     cutoff: f64,
     resonance: f64,
     saturation: LadderSaturation,
 ) -> LadderCoefficients<f64> {
     LadderCoefficients::new(
         &LadderControls {
-            ty,
+            ladder_type,
             cutoff: Hz::new(cutoff),
             resonance: Resonance::new(resonance).unwrap(),
             drive: Drive::UNITY,
@@ -147,7 +147,7 @@ fn ladder(
 /// multiplicity 4) to 0.99, and the saturating models at a small amplitude.
 #[test]
 fn the_ladder_tail_covers_the_worst_input() {
-    for ty in [
+    for ladder_type in [
         LadderType::LP12,
         LadderType::LP24,
         LadderType::HP12,
@@ -155,8 +155,8 @@ fn the_ladder_tail_covers_the_worst_input() {
     ] {
         for cutoff in CUTOFFS {
             for resonance in [0.0, 0.5, 0.9, 0.99] {
-                let name = std::format!("{ty:?} {cutoff} Hz, resonance {resonance}");
-                let linear = ladder(ty, cutoff, resonance, LadderSaturation::Linear);
+                let name = std::format!("{ladder_type:?} {cutoff} Hz, resonance {resonance}");
+                let linear = ladder(ladder_type, cutoff, resonance, LadderSaturation::Linear);
                 for floor in FLOORS {
                     check(&name, &linear, &linear, floor, 1.0, 1.6);
                 }
@@ -164,7 +164,7 @@ fn the_ladder_tail_covers_the_worst_input() {
                     check_weight(&name, &linear);
                 }
                 for saturation in [LadderSaturation::Input, LadderSaturation::PerStage] {
-                    let saturating = ladder(ty, cutoff, resonance, saturation);
+                    let saturating = ladder(ladder_type, cutoff, resonance, saturation);
                     check(&name, &saturating, &linear, -60.0, SMALL, 1.6);
                 }
             }

@@ -21,10 +21,10 @@ impl Lti for Wide {
     fn frequency_response(
         &self,
         output: ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_response(output, freqs, gain)?;
+        self.check_response(output, frequencies, gain)?;
         gain.fill(Complex64::new(1.0, 0.0));
         Ok(())
     }
@@ -108,11 +108,11 @@ fn an_output_is_accepted_below_the_count_and_refused_at_it() {
 /// nothing: a one-output system has output 0 only.
 #[test]
 fn an_output_the_system_does_not_have_is_refused_and_nothing_is_written() {
-    let freqs = [Hz::new(100.0)];
+    let frequencies = [Hz::new(100.0)];
     let mut gain = [Complex64::new(7.0, 7.0)];
     let output = ChannelIndex::new(1).unwrap();
     assert_eq!(
-        system(0.0).frequency_response(output, &freqs, &mut gain),
+        system(0.0).frequency_response(output, &frequencies, &mut gain),
         Err(ResponseError::Output(OutputOutOfRange {
             output,
             outputs: ChannelCount::MONO
@@ -121,31 +121,37 @@ fn an_output_the_system_does_not_have_is_refused_and_nothing_is_written() {
     assert_eq!(gain, [Complex64::new(7.0, 7.0)]);
 }
 
-/// A `gain` of another length than `freqs` is refused in either direction and writes nothing,
+/// A `gain` of another length than `frequencies` is refused in either direction and writes nothing,
 /// where a zip would write the shorter prefix and return `Ok`.
 #[test]
 fn a_length_mismatch_is_refused_and_nothing_is_written() {
     let first = ChannelIndex::new(0).unwrap();
-    let freqs = [Hz::new(100.0), Hz::new(200.0), Hz::new(300.0)];
+    let frequencies = [Hz::new(100.0), Hz::new(200.0), Hz::new(300.0)];
     let marker = Complex64::new(7.0, 7.0);
 
     let mut short = [marker; 2];
     assert_eq!(
-        system(0.0).frequency_response(first, &freqs, &mut short),
-        Err(ResponseError::Length { freqs: 3, gain: 2 })
+        system(0.0).frequency_response(first, &frequencies, &mut short),
+        Err(ResponseError::Length {
+            frequencies: 3,
+            gain: 2
+        })
     );
     assert_eq!(short, [marker; 2]);
 
     let mut long = [marker; 4];
     assert_eq!(
-        system(0.0).frequency_response(first, &freqs, &mut long),
-        Err(ResponseError::Length { freqs: 3, gain: 4 })
+        system(0.0).frequency_response(first, &frequencies, &mut long),
+        Err(ResponseError::Length {
+            frequencies: 3,
+            gain: 4
+        })
     );
     assert_eq!(long, [marker; 4]);
 
     let mut exact = [marker; 3];
     assert_eq!(
-        system(0.0).frequency_response(first, &freqs, &mut exact),
+        system(0.0).frequency_response(first, &frequencies, &mut exact),
         Ok(())
     );
     assert_eq!(exact, [Complex64::new(1.0, 0.0); 3]);
@@ -175,7 +181,11 @@ fn the_errors_print_their_figures() {
         "output 3 does not exist: the system has 1 outputs"
     );
     assert_eq!(
-        ResponseError::Length { freqs: 5, gain: 4 }.to_string(),
+        ResponseError::Length {
+            frequencies: 5,
+            gain: 4
+        }
+        .to_string(),
         "5 frequencies asked for, 4 places to write the gains"
     );
     assert_eq!(

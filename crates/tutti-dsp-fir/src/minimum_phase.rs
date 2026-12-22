@@ -238,11 +238,11 @@ impl Lti for MinimumPhaseFir {
     fn frequency_response(
         &self,
         output: ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_response(output, freqs, gain)?;
-        dtft(&self.taps, self.rate, freqs, gain);
+        self.check_response(output, frequencies, gain)?;
+        dtft(&self.taps, self.rate, frequencies, gain);
         Ok(())
     }
 

@@ -53,19 +53,19 @@ fn bark_to_hz_refuses_what_is_out_of_range() {
 /// Edges rise strictly, start and end at the range, and are equally spaced on their own scale.
 #[test]
 fn band_edges_are_monotone_equal_on_their_scale_and_span_the_range() {
-    let (lo, hi) = (Hz::new(50.0), Hz::new(15_000.0));
-    let bark_edges = bark_band_edges(lo, hi, 20).unwrap();
-    let erb_edges = erb_band_edges(lo, hi, 20).unwrap();
+    let (low, high) = (Hz::new(50.0), Hz::new(15_000.0));
+    let bark_edges = bark_band_edges(low, high, 20).unwrap();
+    let erb_edges = erb_band_edges(low, high, 20).unwrap();
     for edges in [&bark_edges, &erb_edges] {
         assert_eq!(edges.len(), 21);
-        assert_eq!((edges[0], edges[20]), (lo, hi));
+        assert_eq!((edges[0], edges[20]), (low, high));
         assert!(edges.windows(2).all(|p| p[0] < p[1]));
     }
-    let step = (bark(hi) - bark(lo)) / 20.0;
+    let step = (bark(high) - bark(low)) / 20.0;
     for p in bark_edges.windows(2) {
         assert!((bark(p[1]) - bark(p[0]) - step).abs() < 1e-8);
     }
-    let step = (erb_rate(hi) - erb_rate(lo)) / 20.0;
+    let step = (erb_rate(high) - erb_rate(low)) / 20.0;
     for p in erb_edges.windows(2) {
         assert!((erb_rate(p[1]) - erb_rate(p[0]) - step).abs() < 1e-9);
     }
@@ -79,7 +79,7 @@ fn bad_ranges_are_refused() {
     assert_eq!(erb_band_edges(a, b, 0), Err(BandEdgesError::NoBands));
     assert_eq!(
         erb_band_edges(b, a, 3),
-        Err(BandEdgesError::Unordered { lo: b, hi: a })
+        Err(BandEdgesError::Unordered { low: b, high: a })
     );
     assert!(matches!(
         bark_band_edges(Hz::new(f64::NAN), b, 3),

@@ -58,8 +58,8 @@ pub struct Correlator<F: FftFloat> {
     size: usize,
     forward: Arc<dyn RealToComplex<F>>,
     inverse: Arc<dyn ComplexToReal<F>>,
-    a: Vec<F>,
-    b: Vec<F>,
+    signal_a: Vec<F>,
+    signal_b: Vec<F>,
     spectrum_a: Vec<Complex<F>>,
     spectrum_b: Vec<Complex<F>>,
     scratch: Vec<Complex<F>>,
@@ -92,8 +92,8 @@ impl<F: FftFloat> Correlator<F> {
             size,
             forward,
             inverse,
-            a: vec![F::ZERO; size],
-            b: vec![F::ZERO; size],
+            signal_a: vec![F::ZERO; size],
+            signal_b: vec![F::ZERO; size],
             spectrum_a: vec![zero; size / 2 + 1],
             spectrum_b: vec![zero; size / 2 + 1],
             scratch: vec![zero; scratch],
@@ -151,14 +151,14 @@ impl<F: FftFloat> Correlator<F> {
         }
         Self::spectrum(
             &*self.forward,
-            &mut self.a,
+            &mut self.signal_a,
             &mut self.spectrum_a,
             a,
             &mut self.scratch,
         );
         Self::spectrum(
             &*self.forward,
-            &mut self.b,
+            &mut self.signal_b,
             &mut self.spectrum_b,
             b,
             &mut self.scratch,

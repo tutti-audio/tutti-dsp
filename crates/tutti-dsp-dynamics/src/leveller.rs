@@ -118,7 +118,7 @@ struct Settings<F> {
 /// first reading or under the gate).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Aim<F> {
-    to: F,
+    target: F,
     may_rise: bool,
 }
 
@@ -210,7 +210,7 @@ impl<F: Float> Leveller<F> {
             gain: OnePoleState::ZERO,
             applied: (F::ZERO, F::ONE),
             aim: Aim {
-                to: F::ZERO,
+                target: F::ZERO,
                 may_rise: false,
             },
             loudness: None,
@@ -268,8 +268,8 @@ impl<F: Float> Leveller<F> {
         }
         let value = self.gain.get();
         let mut next = self.gain;
-        if (self.aim.to > value && self.aim.may_rise) || self.aim.to < value {
-            self.settings.follower.step(&mut next, self.aim.to);
+        if (self.aim.target > value && self.aim.may_rise) || self.aim.target < value {
+            self.settings.follower.step(&mut next, self.aim.target);
         }
         next == self.gain
     }
@@ -423,13 +423,13 @@ impl<F: Float> Leveller<F> {
     fn aim_for(&self, target: f64, max_boost: f64, max_cut: f64, gate: f64) -> Aim<F> {
         let Some(loudness) = self.loudness else {
             return Aim {
-                to: F::ZERO,
+                target: F::ZERO,
                 may_rise: false,
             };
         };
         let wanted = (target - loudness.get()).clamp(-max_cut, max_boost);
         Aim {
-            to: F::from_design(wanted),
+            target: F::from_design(wanted),
             may_rise: loudness.get() >= gate,
         }
     }
@@ -461,9 +461,9 @@ impl<F: Float> Leveller<F> {
     #[inline]
     fn gain_frame(&mut self, aim: Aim<F>, follower: Follower<F>) -> F {
         let value = self.gain.get();
-        let climbs = aim.to > value;
-        if (climbs && aim.may_rise) || aim.to < value {
-            follower.step(&mut self.gain, aim.to);
+        let climbs = aim.target > value;
+        if (climbs && aim.may_rise) || aim.target < value {
+            follower.step(&mut self.gain, aim.target);
         }
         let db = self.gain.get();
         if db != self.applied.0 {

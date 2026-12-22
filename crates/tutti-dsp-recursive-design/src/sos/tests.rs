@@ -326,14 +326,17 @@ fn a_state_variable_filter_stays_bounded_across_designs_of_different_order_and_f
 fn a_mismatched_response_request_is_refused_and_writes_nothing() {
     let sos = butterworth(4, 1_000.0, RATES[2], FilterType::LowPass);
     let first = tutti_buffers::ChannelIndex::new(0).unwrap();
-    let freqs = [Hz::new(100.0), Hz::new(200.0), Hz::new(300.0)];
+    let frequencies = [Hz::new(100.0), Hz::new(200.0), Hz::new(300.0)];
     let mut gain = [Complex64::new(7.0, 7.0); 2];
     assert_eq!(
-        sos.frequency_response(first, &freqs, &mut gain),
-        Err(ResponseError::Length { freqs: 3, gain: 2 })
+        sos.frequency_response(first, &frequencies, &mut gain),
+        Err(ResponseError::Length {
+            frequencies: 3,
+            gain: 2
+        })
     );
     assert_eq!(gain, [Complex64::new(7.0, 7.0); 2]);
-    sos.frequency_response(first, &freqs[..2], &mut gain)
+    sos.frequency_response(first, &frequencies[..2], &mut gain)
         .unwrap();
     assert_ne!(gain[0], Complex64::new(7.0, 7.0));
 }

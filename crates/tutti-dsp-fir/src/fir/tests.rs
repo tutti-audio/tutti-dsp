@@ -21,11 +21,11 @@ fn low_pass() -> Fir {
 #[test]
 fn the_frequency_response_is_the_dtft_of_the_taps() {
     let fir = low_pass();
-    let freqs = [0.0, 1_000.0, 4_000.0, 9_000.0, 24_000.0].map(Hz::new);
+    let frequencies = [0.0, 1_000.0, 4_000.0, 9_000.0, 24_000.0].map(Hz::new);
     let mut gain = [Complex64::new(0.0, 0.0); 5];
-    fir.frequency_response(ChannelIndex::new(0).unwrap(), &freqs, &mut gain)
+    fir.frequency_response(ChannelIndex::new(0).unwrap(), &frequencies, &mut gain)
         .unwrap();
-    for (g, f) in gain.iter().zip(freqs) {
+    for (g, f) in gain.iter().zip(frequencies) {
         let (re, im) = dtft(fir.taps(), f.get() / 48_000.0 * core::f64::consts::TAU);
         assert!(
             (g.re - re).abs() < 1e-12 && (g.im - im).abs() < 1e-12,
@@ -90,11 +90,14 @@ fn the_norm_and_tail_of_a_filter_written_by_hand() {
 #[test]
 fn a_length_mismatch_is_refused_and_writes_nothing() {
     let fir = low_pass();
-    let freqs = [Hz::new(100.0); 3];
+    let frequencies = [Hz::new(100.0); 3];
     let mut gain = [Complex64::new(7.0, 7.0); 2];
     assert_eq!(
-        fir.frequency_response(ChannelIndex::new(0).unwrap(), &freqs, &mut gain),
-        Err(ResponseError::Length { freqs: 3, gain: 2 })
+        fir.frequency_response(ChannelIndex::new(0).unwrap(), &frequencies, &mut gain),
+        Err(ResponseError::Length {
+            frequencies: 3,
+            gain: 2
+        })
     );
     assert_eq!(gain, [Complex64::new(7.0, 7.0); 2]);
 }

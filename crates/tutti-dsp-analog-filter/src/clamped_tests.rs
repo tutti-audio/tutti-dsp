@@ -40,7 +40,7 @@ fn ladders(cutoff: Hz, resonance: f64, drive: f64) -> Vec<LadderControls> {
         LadderType::HP24,
     ]
     .into_iter()
-    .flat_map(|ty| {
+    .flat_map(|ladder_type| {
         [
             LadderSaturation::Linear,
             LadderSaturation::Input,
@@ -48,7 +48,7 @@ fn ladders(cutoff: Hz, resonance: f64, drive: f64) -> Vec<LadderControls> {
         ]
         .into_iter()
         .map(move |saturation| LadderControls {
-            ty,
+            ladder_type,
             cutoff,
             resonance: Resonance::new(resonance).unwrap(),
             drive: Drive::new(drive),

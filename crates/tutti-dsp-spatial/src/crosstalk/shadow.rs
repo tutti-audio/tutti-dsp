@@ -130,10 +130,10 @@ pub struct ShadowSetting {
 pub struct ShadowCanceller<F: Float> {
     gain: ShadowGain,
     delay: usize,
-    /// The last `delay` frames of the left and the right feed, as rings read and written at `at`.
+    /// The last `delay` frames of the left and the right feed, as rings read and written at `cursor`.
     left: Box<[F]>,
     right: Box<[F]>,
-    at: usize,
+    cursor: usize,
 }
 
 impl<F: Float> ShadowCanceller<F> {
@@ -158,7 +158,7 @@ impl<F: Float> ShadowCanceller<F> {
             delay,
             left: vec![F::ZERO; delay].into_boxed_slice(),
             right: vec![F::ZERO; delay].into_boxed_slice(),
-            at: 0,
+            cursor: 0,
         })
     }
 
@@ -175,7 +175,7 @@ impl<F: Float> ShadowCanceller<F> {
     pub fn reset(&mut self) {
         self.left.fill(F::ZERO);
         self.right.fill(F::ZERO);
-        self.at = 0;
+        self.cursor = 0;
     }
 
     /// The processing latency: none.
@@ -210,14 +210,14 @@ impl<F: Float> ShadowCanceller<F> {
         let (wl, wr) = (input.plane(0), input.plane(1));
         let mut finite = true;
         for n in 0..wl.len() {
-            let (far_l, far_r) = (self.left[self.at], self.right[self.at]);
+            let (far_l, far_r) = (self.left[self.cursor], self.right[self.cursor]);
             let vl = wl[n] - g * far_r;
             let vr = wr[n] - g * far_l;
-            self.left[self.at] = vl;
-            self.right[self.at] = vr;
-            self.at += 1;
-            if self.at == self.delay {
-                self.at = 0;
+            self.left[self.cursor] = vl;
+            self.right[self.cursor] = vr;
+            self.cursor += 1;
+            if self.cursor == self.delay {
+                self.cursor = 0;
             }
             output.plane_mut(0)[n] = vl;
             output.plane_mut(1)[n] = vr;

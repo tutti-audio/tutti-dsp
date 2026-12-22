@@ -12,13 +12,13 @@ pub(crate) const RATE: SampleRate = SampleRate::HZ_48000;
 
 /// Controls at `cutoff` and `resonance`, unity drive.
 pub(crate) fn controls(
-    ty: LadderType,
+    ladder_type: LadderType,
     cutoff: f64,
     resonance: f64,
     saturation: LadderSaturation,
 ) -> LadderControls {
     LadderControls {
-        ty,
+        ladder_type,
         cutoff: Hz::new(cutoff),
         resonance: Resonance::new(resonance).unwrap(),
         drive: Drive::UNITY,
@@ -31,7 +31,7 @@ pub(crate) fn controls(
 /// chapter 5), times `drive`. With `L = 1 / (1 + s)` and `u = (1 + s)^4 / ((1 + s)^4 + k)` the taps are `L^2
 /// u`, `L^4 u`, `(1 - L)^2 u` and `(1 - L)^4 u`.
 pub(crate) fn analog(
-    ty: LadderType,
+    ladder_type: LadderType,
     cutoff: f64,
     resonance: f64,
     drive: f64,
@@ -43,7 +43,7 @@ pub(crate) fn analog(
     let p = Complex64::new(1.0, 0.0) + s;
     let p2 = p * p;
     let den = p2 * p2 + 4.0 * resonance;
-    let h = match ty {
+    let h = match ladder_type {
         LadderType::LP12 => p2 / den,
         LadderType::LP24 => Complex64::new(1.0, 0.0) / den,
         LadderType::HP12 => (s * s) * p2 / den,

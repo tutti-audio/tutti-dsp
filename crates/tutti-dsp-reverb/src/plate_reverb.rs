@@ -449,7 +449,7 @@ fn bound_grid(
 /// A [`PlateReverb::tail`] answer with the ring and the floor it was asked at.
 #[derive(Clone, Copy, Debug)]
 struct TailMemo {
-    at: Ring,
+    ring: Ring,
     floor: Db,
     tail: Tail,
 }
@@ -889,7 +889,7 @@ impl<F: Float> PlateReverb<F> {
                 target
             }
         };
-        let at = Ring {
+        let ring = Ring {
             c: larger(&self.decay, self.left[0]),
             band: larger(&self.band, self.left[1]),
             damping: larger(&self.damping, self.left[2]),
@@ -897,10 +897,10 @@ impl<F: Float> PlateReverb<F> {
             depth: larger(&self.depth, self.left[4]),
         };
         match self.memo.get() {
-            Some(memo) if memo.at == at && memo.floor == floor => memo.tail,
+            Some(memo) if memo.ring == ring && memo.floor == floor => memo.tail,
             _ => {
-                let tail = self.ring(at, floor);
-                self.memo.set(Some(TailMemo { at, floor, tail }));
+                let tail = self.ring(ring, floor);
+                self.memo.set(Some(TailMemo { ring, floor, tail }));
                 tail
             }
         }

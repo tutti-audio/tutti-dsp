@@ -447,13 +447,13 @@ impl Lti for CrossoverDesign {
     fn frequency_response(
         &self,
         output: ChannelIndex,
-        freqs: &[Hz],
+        frequencies: &[Hz],
         gain: &mut [Complex64],
     ) -> Result<(), ResponseError> {
-        self.check_response(output, freqs, gain)?;
+        self.check_response(output, frequencies, gain)?;
         // Every band is one output of its own cascade, whose only output is the first.
         match (self.band(output.get()), ChannelCount::MONO.index(0)) {
-            (Some(band), Some(first)) => band.frequency_response(first, freqs, gain),
+            (Some(band), Some(first)) => band.frequency_response(first, frequencies, gain),
             _ => Err(OutputOutOfRange {
                 output,
                 outputs: self.outputs(),
