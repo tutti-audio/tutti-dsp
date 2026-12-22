@@ -6,7 +6,7 @@ use tutti_units::Hz;
 
 use super::*;
 use crate::k_weighting::KWeighting;
-use crate::testing::{CUTS, amp, exact_floor, render, silence_frames};
+use crate::testing::{CUTS, amp, exact_floor, linear, octaves, render, silence_frames};
 use crate::weights::ChannelWeight;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -26,6 +26,76 @@ fn controls(target: f64, attack: f64, release: f64) -> LevellerControls {
     }
 }
 
+/// Runs a block with nothing driving a control.
+fn still<F: Float>(
+    leveller: &mut Leveller<F>,
+    block: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    let zeros = linear(&zeros);
+    let signals = LevellerSignals {
+        target: zeros,
+        max_boost: zeros,
+        max_cut: zeros,
+        gate: zeros,
+        attack: zeros,
+        release: zeros,
+    };
+    leveller.process(signals, block)
+}
+
+/// The offsets of a whole stream, a frame each: the levels added, the times in octaves.
+struct Drive {
+    target: Vec<f64>,
+    max_boost: Vec<f64>,
+    max_cut: Vec<f64>,
+    gate: Vec<f64>,
+    attack: Vec<f64>,
+    release: Vec<f64>,
+}
+
+impl Drive {
+    fn zeros(frames: usize) -> Self {
+        let zeros = vec![0.0; frames];
+        Self {
+            target: zeros.clone(),
+            max_boost: zeros.clone(),
+            max_cut: zeros.clone(),
+            gate: zeros.clone(),
+            attack: zeros.clone(),
+            release: zeros,
+        }
+    }
+
+    fn all(&mut self) -> [&mut Vec<f64>; 6] {
+        [
+            &mut self.target,
+            &mut self.max_boost,
+            &mut self.max_cut,
+            &mut self.gate,
+            &mut self.attack,
+            &mut self.release,
+        ]
+    }
+
+    fn signals(&self, range: core::ops::Range<usize>) -> LevellerSignals<'_, f64> {
+        LevellerSignals {
+            target: linear(&self.target[range.clone()]),
+            max_boost: linear(&self.max_boost[range.clone()]),
+            max_cut: linear(&self.max_cut[range.clone()]),
+            gate: linear(&self.gate[range.clone()]),
+            attack: octaves(&self.attack[range.clone()]),
+            release: octaves(&self.release[range]),
+        }
+    }
+
+    fn render(&self, l: &mut Leveller<f64>, input: &[f64], cut: usize) -> Vec<f64> {
+        render(ChannelCount::MONO, input, cut, |range, block| {
+            l.process(self.signals(range), block).unwrap();
+        })
+    }
+}
+
 fn leveller<F: Float>(controls: &LevellerControls) -> Leveller<F> {
     let mut l = Leveller::new(RATE, &ChannelWeights::new(MONO).unwrap()).unwrap();
     l.retarget(controls).unwrap();
@@ -34,7 +104,7 @@ fn leveller<F: Float>(controls: &LevellerControls) -> Leveller<F> {
 
 fn run(l: &mut Leveller<f64>, input: &[f64]) -> Vec<f64> {
     render(ChannelCount::MONO, input, usize::MAX, |_, b| {
-        l.process(b).unwrap()
+        still(l, b).unwrap()
     })
 }
 
@@ -111,7 +181,7 @@ fn the_gain_moves_with_the_attack_and_release_time_constants() {
     let mut block = [0.0f64; 1];
     for x in rest[..20_000].chunks(1) {
         let mut b = Block::new(Planes::mono(x), PlanesMut::mono(&mut block)).unwrap();
-        l.process(&mut b).unwrap();
+        still(&mut l, &mut b).unwrap();
         gains.push(l.gain().get());
     }
     // The programme is at -30 LKFS, so the aim is `target + 30`: 11 dB, 4 dB over where the gain was.
@@ -129,7 +199,7 @@ fn the_gain_moves_with_the_attack_and_release_time_constants() {
     let mut last = 0.0;
     for x in rest[20_000..20_000 + 14_400].chunks(1) {
         let mut b = Block::new(Planes::mono(x), PlanesMut::mono(&mut block)).unwrap();
-        l.process(&mut b).unwrap();
+        still(&mut l, &mut b).unwrap();
         last = l.gain().get();
     }
     let covered = (from - 1.0) * (1.0 - (-1.0f64).exp());
@@ -148,14 +218,14 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     let whole = {
         let mut l = make();
         render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-            l.process(b).unwrap()
+            still(&mut l, b).unwrap()
         })
     };
     assert!(whole != input);
     for cut in CUTS.into_iter().chain([4_800, 4_799, 4_801]) {
         let mut l = make();
         let got = render(ChannelCount::MONO, &input, cut, |_, b| {
-            l.process(b).unwrap()
+            still(&mut l, b).unwrap()
         });
         assert_eq!(got, whole, "cut {cut}");
     }
@@ -168,7 +238,7 @@ fn a_non_finite_sample_does_not_latch() {
     let mut input: Vec<f32> = tone(12.0, -30.0).iter().map(|&x| x as f32).collect();
     input[1_000] = f32::NAN;
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        l.process(b).unwrap()
+        still(&mut l, b).unwrap()
     });
     assert!(out[1_000].is_nan());
     assert!(out[1_001..].iter().all(|y| y.is_finite()));
@@ -187,7 +257,7 @@ fn what_cannot_run_is_refused_and_reset_starts_over() {
     )
     .unwrap();
     assert!(matches!(
-        l.process(&mut block),
+        still(&mut l, &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     assert_eq!(out, [7.0; 8]);
@@ -215,7 +285,7 @@ fn what_cannot_run_is_refused_and_reset_starts_over() {
     }
     let input: Vec<f32> = tone(3.0, -35.0).iter().map(|&x| x as f32).collect();
     render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        l.process(b).unwrap()
+        still(&mut l, b).unwrap()
     });
     assert!(l.short_term().is_some() && l.gain() != Db::UNITY);
     l.reset();
@@ -497,7 +567,7 @@ fn a_programme_in_the_window_or_a_gain_in_motion_is_not_at_rest() {
 fn run_in<F: Float>(l: &mut Leveller<F>, input: &[f64]) -> Vec<F> {
     let input: Vec<F> = input.iter().map(|&x| F::from_design(x)).collect();
     render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        l.process(b).unwrap()
+        still(l, b).unwrap()
     })
 }
 
@@ -556,4 +626,155 @@ fn a_cut_leveller_comes_to_rest_within_the_weighting_ring_and_the_window_in_both
     }
     check::<f32>();
     check::<f64>();
+}
+
+/// The offsets move the aim and the pole at their frame: after a second of a steady programme the
+/// gain has arrived at `target - loudness` within the range, and from the frame where an offset
+/// steps it follows `g += (aim - g) (1 - exp(-1 / (tau 2^offset fs)))` toward the new aim.
+#[test]
+fn an_offset_moves_the_aim_and_the_time_at_its_frame() {
+    let (attack, release) = (0.05, 0.08);
+    let step = 96_000;
+    let mut input = tone(2.0, -30.0);
+    input.extend(tone(0.05, -30.0));
+    // Each case: the offsets after the step, and the aim they give for a programme 7 dB under.
+    type Case = (fn(&mut Drive, usize), f64, f64);
+    let cases: [Case; 5] = [
+        (|d, i| d.target[i] = 3.0, 10.0, release),
+        (|d, i| d.max_boost[i] = -8.0, 4.0, attack),
+        (|d, i| d.target[i] = -15.0, -8.0, attack),
+        (
+            |d, i| {
+                d.target[i] = -15.0;
+                d.max_cut[i] = -10.0;
+            },
+            -2.0,
+            attack,
+        ),
+        (
+            |d, i| {
+                d.target[i] = 3.0;
+                d.release[i] = 1.0;
+            },
+            10.0,
+            2.0 * release,
+        ),
+    ];
+    for (n, (drive_at, aim, tau)) in cases.into_iter().enumerate() {
+        let mut l = leveller::<f64>(&controls(-23.0, attack, release));
+        let mut drive = Drive::zeros(input.len());
+        for i in step..input.len() {
+            drive_at(&mut drive, i);
+        }
+        drive.render(&mut l, &input[..step], usize::MAX);
+        let from = l.gain().get();
+        // A limit of the range is exact; a target's aim is against the loudness read.
+        let aim = match n {
+            1 | 3 => aim,
+            _ => aim - (l.short_term().unwrap().get() + 30.0),
+        };
+        let rest = Drive {
+            target: drive.target[step..].to_vec(),
+            max_boost: drive.max_boost[step..].to_vec(),
+            max_cut: drive.max_cut[step..].to_vec(),
+            gate: drive.gate[step..].to_vec(),
+            attack: drive.attack[step..].to_vec(),
+            release: drive.release[step..].to_vec(),
+        };
+        rest.render(&mut l, &input[step..], usize::MAX);
+        let frames = (input.len() - step) as f64;
+        let want = aim + (from - aim) * (-frames / (tau * 48_000.0)).exp();
+        assert!(
+            (l.gain().get() - want).abs() < 0.02,
+            "case {n}: {} against {want} from {from}",
+            l.gain().get()
+        );
+    }
+}
+
+/// An offset of the gate keeps the gain from rising while it is over the loudness.
+#[test]
+fn a_gate_offset_stops_the_rise_at_its_frame() {
+    let input = tone(2.0, -30.0);
+    let mut drive = Drive::zeros(input.len());
+    drive.gate.fill(30.0);
+    let mut l = leveller::<f64>(&controls(-23.0, 0.05, 0.05));
+    drive.render(&mut l, &input, usize::MAX);
+    assert_eq!(l.gain(), Db::UNITY);
+    Drive::zeros(input.len()).render(&mut l, &input, usize::MAX);
+    assert!(l.gain().get() > 6.0, "{:?}", l.gain());
+}
+
+/// Moving offsets render the same bits at any cut, offsets that are not finite give the bits of a
+/// call that reads none, and a short signal is refused with nothing run.
+#[test]
+fn an_offset_signal_is_cut_independent_and_checked() {
+    let input = tone(0.5, -10.0);
+    let n = input.len();
+    let mut drive = Drive::zeros(n);
+    for i in 0..n {
+        drive.target[i] = ((i / 3_000) % 5) as f64 - 2.0;
+        drive.max_cut[i] = -(((i / 700) % 3) as f64);
+        drive.gate[i] = ((i / 900) % 3) as f64 * 20.0;
+        drive.attack[i] = ((i / 1_100) % 3) as f64 - 1.0;
+    }
+    let run = |drive: &Drive, cut: usize| {
+        let mut l = leveller::<f64>(&controls(-23.0, 0.05, 0.08));
+        drive.render(&mut l, &input, cut)
+    };
+    let whole = run(&drive, usize::MAX);
+    for cut in [17, 64, 512] {
+        assert_eq!(run(&drive, cut), whole, "cut {cut}");
+    }
+    let mut wild = Drive::zeros(n);
+    for signal in wild.all() {
+        for (i, x) in signal.iter_mut().enumerate() {
+            *x = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY][i % 3];
+        }
+    }
+    assert_eq!(run(&wild, 64), run(&Drive::zeros(n), 64));
+
+    for short in 0..6 {
+        let mut drive = Drive::zeros(32);
+        drive.all()[short].pop();
+        let input = [1.0f64; 32];
+        let mut output = [7.0f64; 32];
+        let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+        let signals = LevellerSignals {
+            target: linear(&drive.target),
+            max_boost: linear(&drive.max_boost),
+            max_cut: linear(&drive.max_cut),
+            gate: linear(&drive.gate),
+            attack: octaves(&drive.attack),
+            release: octaves(&drive.release),
+        };
+        let mut l = leveller::<f64>(&controls(-23.0, 0.05, 0.08));
+        assert!(l.process(signals, &mut block).is_err(), "signal {short}");
+        assert_eq!(output, [7.0; 32]);
+    }
+}
+
+/// The tail is not known after a driven call, and a leveller that was driven, has run silence until
+/// it is at rest and is skipped with `advance` gives the bits of one that ran the silence on.
+#[test]
+fn a_leveller_that_was_driven_skips_as_it_runs() {
+    flush_denormals::with_no_denormals(|| {
+        let base = controls(-23.0, 0.3, 0.5);
+        let mut ran = leveller::<f64>(&base);
+        let figure = ran.tail(TAIL_FLOOR);
+        let lead = tone(6.0, -40.0);
+        let mut drive = Drive::zeros(lead.len());
+        drive.target.fill(4.0);
+        drive.max_boost.fill(10.0);
+        drive.release.fill(-1.0);
+        drive.render(&mut ran, &lead, usize::MAX);
+        assert_eq!(ran.tail(TAIL_FLOOR), Tail::Unknown);
+        let cap = 31 * 4_800 + silence_frames(leveller::<f64>(&base).tail(exact_floor::<f64>()));
+        assert!(frames_until_rest(&mut ran, cap + 4_800).is_some());
+        assert_eq!(ran.tail(TAIL_FLOOR), figure);
+        let mut skipped = ran.clone();
+        run(&mut ran, &vec![0.0; 15_046]);
+        skipped.advance(Samples::new(15_046));
+        assert!(sound_back(&mut ran) == sound_back(&mut skipped));
+    });
 }

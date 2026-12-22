@@ -6,9 +6,9 @@ use tutti_buffers::ChannelCount;
 use tutti_dsp_dynamics::{
     Brickwall, BrickwallControls, BrickwallSignals, ChannelWeight, ChannelWeights, CompressorCurve,
     Dynamics, DynamicsControls, DynamicsSignals, Gate, GateControls, GateSignals, KeyFilter,
-    Leveller, LevellerControls, Limiter, LimiterControls, LimiterSignals, Lookahead,
-    TransientControls, TransientDetector, TransientDetectorDesign, TransientShaper, TransientTime,
-    TransientTimes,
+    Leveller, LevellerControls, LevellerSignals, Limiter, LimiterControls, LimiterSignals,
+    Lookahead, TransientControls, TransientDetector, TransientDetectorDesign, TransientShaper,
+    TransientSignals, TransientTime, TransientTimes,
 };
 use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
@@ -233,6 +233,8 @@ fn a_transient_shaper_runs_without_allocating() {
         TransientShaper::<f32>::new(ChannelCount::STEREO, RATE, times, Samples::new(240));
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let zeros = vec![0.0f32; FRAMES];
+    let driven = driven_db(-3.0);
     assert_no_alloc(|| {
         for round in 0..100 {
             shaper
@@ -242,7 +244,17 @@ fn a_transient_shaper_runs_without_allocating() {
                 })
                 .unwrap();
             let mut block = block(&input, &mut output);
-            shaper.process(&mut block).unwrap();
+            for offsets in [&zeros, &driven] {
+                let amounts = Modulation {
+                    law: Offset::Linear,
+                    frames: &offsets[..],
+                };
+                let signals = TransientSignals {
+                    attack: amounts,
+                    sustain: amounts,
+                };
+                shaper.process(signals, &mut block).unwrap();
+            }
             let _ = (shaper.width(), shaper.latency(), shaper.tail(TAIL_FLOOR));
         }
         shaper.jump_to_target();
@@ -256,6 +268,8 @@ fn a_leveller_runs_without_allocating() {
     let mut leveller = Leveller::<f32>::new(RATE, &weights).unwrap();
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let zeros = vec![0.0f32; FRAMES];
+    let driven = driven_db(-3.0);
     assert_no_alloc(|| {
         // 100 frames a call: a hop of 4800 frames completes every 48 calls.
         for round in 0..300 {
@@ -266,7 +280,21 @@ fn a_leveller_runs_without_allocating() {
                 })
                 .unwrap();
             let mut block = block(&input, &mut output);
-            leveller.process(&mut block).unwrap();
+            for offsets in [&zeros, &driven] {
+                let signal = Modulation {
+                    law: Offset::Linear,
+                    frames: &offsets[..],
+                };
+                let signals = LevellerSignals {
+                    target: signal,
+                    max_boost: signal,
+                    max_cut: signal,
+                    gate: signal,
+                    attack: signal,
+                    release: signal,
+                };
+                leveller.process(signals, &mut block).unwrap();
+            }
             let _ = (
                 leveller.width(),
                 leveller.gain(),

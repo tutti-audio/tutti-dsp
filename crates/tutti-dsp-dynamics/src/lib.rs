@@ -147,13 +147,13 @@ pub use gate::{Gate, GateControls, GateSignals};
 pub use k_weighting::KWeighting;
 pub use key::{expect_key, key_levels};
 pub use key_filter::KeyFilter;
-pub use leveller::{Leveller, LevellerControls};
+pub use leveller::{Leveller, LevellerControls, LevellerSignals};
 pub use limiter::{Limiter, LimiterControls, LimiterSignals, Lookahead};
 pub use loudness_meter::LoudnessMeter;
 pub use multiband::{
     BandControls, BandReductions, Multiband, MultibandControls, MultibandError, MultibandSignals,
 };
-pub use transient::{TransientControls, TransientShaper};
+pub use transient::{TransientControls, TransientShaper, TransientSignals};
 pub use transient_detector::{
     TransientDetector, TransientDetectorDesign, TransientThreshold, TransientTime, TransientTimes,
     TransientTimesError,
