@@ -893,3 +893,46 @@ fn advance_over_any_count_returns() {
     render_binaural(&mut renderer, &noise(33, 8), 17);
     renderer.advance(Samples::new(usize::MAX));
 }
+
+/// Once the glide has arrived, the weights are those `jump_to_target` sets, bit for bit: by running
+/// to the arrival, and by `advance` across it.
+#[test]
+fn an_arrived_glide_is_the_jumped_one_bit_for_bit() {
+    let steps = 16;
+    let set = set(32);
+    let x = noise(128, 3);
+    let after = |renderer: &mut HrtfBinaural<f64>, silent: usize| {
+        if silent > 0 {
+            render_binaural(renderer, &vec![0.0; silent], 7);
+        }
+        let out = render_binaural(renderer, &x, 128);
+        out.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    };
+    // Mostly within one pair of the ring, where both its weights move and neither is zero.
+    let azimuths = [3.0, 81.0, 7.0, 63.0, 12.0, 88.0, 1.0, 130.0, -50.0, 70.0];
+    for pair in azimuths.windows(2) {
+        let moving = || {
+            let mut r = HrtfBinaural::new(Arc::clone(&set), at(pair[0], 0.0), Samples::new(steps));
+            r.retarget(at(pair[1], 0.0));
+            r
+        };
+        let jumped = || {
+            let mut r = moving();
+            r.jump_to_target();
+            r
+        };
+
+        let got = after(&mut moving(), 0);
+        let want = after(&mut jumped(), 0);
+        for (got, want) in got.chunks(128).zip(want.chunks(128)) {
+            assert_eq!(got[steps - 1..], want[steps - 1..], "{pair:?}");
+        }
+        for skipped in [steps - 1, steps, steps + 5] {
+            let want = after(&mut jumped(), skipped);
+            assert_eq!(after(&mut moving(), skipped), want, "{pair:?} {skipped}");
+            let mut skip = moving();
+            skip.advance(Samples::new(skipped));
+            assert_eq!(after(&mut skip, 0), want, "{pair:?} {skipped}");
+        }
+    }
+}

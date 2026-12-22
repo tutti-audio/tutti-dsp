@@ -504,7 +504,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
                         continue;
                     }
                     for (i, (s, &h)) in sum[..n].iter_mut().zip(&heard[..n]).enumerate() {
-                        let w = from + (to - from) * blend.at(start + i);
+                        let w = crate::glided(from, to, blend.at(start + i));
                         *s += F::from_design(w) * h;
                     }
                 }

@@ -126,6 +126,13 @@ mod serde_tests;
 mod speaker_layout;
 mod stereo;
 
+/// The gain `from` blended toward `to` at `t` of a glide: `to` itself once `t` is 1, where
+/// `from + (to - from)` can round off it.
+#[inline]
+fn glided(from: f64, to: f64, t: f64) -> f64 {
+    if t >= 1.0 { to } else { from + (to - from) * t }
+}
+
 pub use ambisonic::{
     AmbisonicDecoder, AmbisonicEncoder, AmbisonicFormatError, AmbisonicMirror, AmbisonicRotator,
     AmbisonicZoom, Dominance, Harmonics, HarmonicsError, MirrorAxis, NearFieldCompensator,

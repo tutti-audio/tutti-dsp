@@ -291,3 +291,32 @@ fn a_dominance_keeps_the_range_checked_shape() {
         invalid: &[40.001, -40.001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
     });
 }
+
+/// Once the glide has arrived, the matrix is the one `jump_to_target` sets, bit for bit.
+#[test]
+fn an_arrived_glide_is_the_jumped_one_bit_for_bit() {
+    let steps = 16;
+    let x = noise(4 * 64, 3);
+    let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for (i, pair) in directions().windows(2).enumerate() {
+        let mut moving = AmbisonicZoom::new(
+            sn3d_format(),
+            pair[0],
+            dominance(i as f64 - 7.0),
+            Samples::new(steps),
+        )
+        .unwrap();
+        moving.retarget(pair[1], dominance(7.5 - i as f64)).unwrap();
+        let mut jumped = moving.clone();
+        jumped.jump_to_target();
+        let want = zoom(&mut jumped, &x, 64);
+        let got = zoom(&mut moving, &x, 64);
+        for (got, want) in got.chunks(64).zip(want.chunks(64)) {
+            assert_eq!(
+                bits(&got[steps - 1..]),
+                bits(&want[steps - 1..]),
+                "{pair:?}"
+            );
+        }
+    }
+}

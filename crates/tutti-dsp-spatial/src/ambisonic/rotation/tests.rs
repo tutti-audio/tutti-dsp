@@ -316,3 +316,47 @@ fn advance_is_a_run_of_silence_along_the_glide() {
         );
     }
 }
+
+/// Once the glide has arrived, the matrix is the one `jump_to_target` sets, bit for bit: by running
+/// to the arrival, and by `advance` across it.
+#[test]
+fn an_arrived_glide_is_the_jumped_one_bit_for_bit() {
+    let steps = 16;
+    let channels = order(3).channels().count();
+    let x = noise(channels * 64, 3);
+    let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for pair in rotations().windows(2) {
+        let [(first, roll), (next, turned)] = [pair[0], pair[1]];
+        let start = Rotation::new(order(3), first, ArcDegrees::new(roll));
+        let mut moving = AmbisonicRotator::new(start, Samples::new(steps));
+        moving.retarget(next, ArcDegrees::new(turned));
+        let mut jumped = moving.clone();
+        jumped.jump_to_target();
+        let want = rotate(&mut jumped, &x, 64);
+
+        let got = rotate(&mut moving.clone(), &x, 64);
+        for (got, want) in got.chunks(64).zip(want.chunks(64)) {
+            assert_eq!(
+                bits(&got[steps - 1..]),
+                bits(&want[steps - 1..]),
+                "{pair:?}"
+            );
+        }
+        for skipped in [steps - 1, steps, steps + 5] {
+            let mut ran = moving.clone();
+            rotate(&mut ran, &vec![0.0; channels * skipped], 7);
+            let mut skip = moving.clone();
+            skip.advance(Samples::new(skipped));
+            assert_eq!(
+                bits(&rotate(&mut ran, &x, 64)),
+                bits(&want),
+                "{pair:?} {skipped}"
+            );
+            assert_eq!(
+                bits(&rotate(&mut skip, &x, 64)),
+                bits(&want),
+                "{pair:?} {skipped}"
+            );
+        }
+    }
+}

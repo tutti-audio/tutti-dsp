@@ -251,7 +251,7 @@ impl AmbisonicZoom {
                     }
                     let x = &input.plane(j)[start..start + n];
                     for ((s, &x), &t) in sum.iter_mut().zip(x).zip(t) {
-                        *s += F::from_design(a + (b - a) * t) * x;
+                        *s += F::from_design(crate::glided(a, b, t)) * x;
                     }
                 }
                 output.plane_mut(i)[start..start + n].copy_from_slice(&sum[..n]);

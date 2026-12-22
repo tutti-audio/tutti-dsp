@@ -282,7 +282,7 @@ impl AmbisonicEncoder {
                 let (a, b) = (from[c], to[c]);
                 let y = &mut output.plane_mut(c)[start..start + t.len()];
                 for ((y, &x), &t) in y.iter_mut().zip(&x[start..]).zip(t) {
-                    *y = x * F::from_design(a + (b - a) * t);
+                    *y = x * F::from_design(crate::glided(a, b, t));
                 }
             }
         });

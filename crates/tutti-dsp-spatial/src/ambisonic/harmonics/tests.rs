@@ -293,3 +293,44 @@ fn advance_is_a_run_of_silence_along_the_glide() {
         );
     }
 }
+
+/// Once the glide has arrived, the gains are those `jump_to_target` sets, bit for bit: by running to
+/// the arrival, and by `advance` across it.
+#[test]
+fn an_arrived_glide_is_the_jumped_one_bit_for_bit() {
+    let steps = 16;
+    let x = noise(64, 3);
+    let bits = |y: &[f64]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for pair in directions().windows(2) {
+        let mut moving = AmbisonicEncoder::new(format(3), pair[0], Samples::new(steps)).unwrap();
+        moving.retarget(pair[1]);
+        let mut jumped = moving.clone();
+        jumped.jump_to_target();
+        let want = encode(&mut jumped, &x, 64);
+
+        let got = encode(&mut moving.clone(), &x, 64);
+        for (got, want) in got.chunks(64).zip(want.chunks(64)) {
+            assert_eq!(
+                bits(&got[steps - 1..]),
+                bits(&want[steps - 1..]),
+                "{pair:?}"
+            );
+        }
+        for skipped in [steps - 1, steps, steps + 5] {
+            let mut ran = moving.clone();
+            encode(&mut ran, &vec![0.0; skipped], 7);
+            let mut skip = moving.clone();
+            skip.advance(Samples::new(skipped));
+            assert_eq!(
+                bits(&encode(&mut ran, &x, 64)),
+                bits(&want),
+                "{pair:?} {skipped}"
+            );
+            assert_eq!(
+                bits(&encode(&mut skip, &x, 64)),
+                bits(&want),
+                "{pair:?} {skipped}"
+            );
+        }
+    }
+}
