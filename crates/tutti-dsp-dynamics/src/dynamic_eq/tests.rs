@@ -940,23 +940,20 @@ fn a_retargeted_band_covers_the_worst_input_once_arrived() {
     }
 }
 
-/// An upward curve that has not reached its range at [`Db::FLOOR`] lifts more under it, where a
-/// mean square on its way to 0 reads: the band states no tail while the mean square is over 0.
+/// A downward curve with its threshold under [`Db::FLOOR`] cuts silence and eases below it, where a
+/// mean square on its way to 0 reads: with the cut still at its range the band states no tail while
+/// the mean square is over 0, and one once it is 0.
 #[test]
 fn a_mean_square_under_the_floor_states_no_tail_where_the_curve_still_moves() {
     let c = DynamicEqControls {
         times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
-        ..controls(DynamicMode::Upward, -130.0, 2.0)
+        ..controls(DynamicMode::Downward, -200.0, 4.0)
     };
     let mut e = eq::<f64>(&c);
     run(&mut e, &[0.0; 64]);
-    assert!(
-        e.gain() < Db::new(12.0),
-        "the range is not reached: {:?}",
-        e.gain()
-    );
+    assert_eq!(e.gain(), Db::new(-12.0));
     assert!(matches!(e.tail(TAIL_FLOOR), Tail::Finite(_)));
     let mean = e.design.mean;
-    mean.step(&mut e.mean_square, 1e-18);
+    mean.step(&mut e.mean_square, 1e-16);
     assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
 }

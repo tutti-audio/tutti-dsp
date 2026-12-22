@@ -9,7 +9,7 @@ use tutti_units::{
 };
 
 use crate::Follower;
-use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, clamp_db, level_db, ramp_tail};
+use crate::common::{CHUNK, MAX_KNEE, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, level_db, ramp_tail};
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
 use crate::error::{ControlsError, within};
 use crate::key::expect_key;
@@ -500,7 +500,9 @@ impl<F: Float> DynamicEq<F> {
     /// at silence, the one it asks for at the highest mean square a silent key can still reach (the
     /// present one, or the square of what the key filter can still put out), and the movement's.
     /// The mean square stays under that figure, the curve is monotone in it and the movement is a
-    /// weighted mean of itself and what the curve asks, so every later gain lies among the three.
+    /// weighted mean of itself and what the curve asks, so every later gain lies among the three
+    /// and, while the mean square is over 0 and so can read under [`Db::FLOOR`], the one the curve
+    /// asks for far under it.
     fn bell_stays(&self) -> bool {
         if self.bell.coefficients.is_moving() {
             return false;
@@ -516,9 +518,17 @@ impl<F: Float> DynamicEq<F> {
         let key = self.key.silent_level_bound();
         let mean = self.mean_square.get().max(key * key);
         let loudest = self.asked(level_db((F::lit(2.0) * mean).sqrt()));
+        // A mean square on its way to 0 reads levels under `Db::FLOOR`, where the curve can ask
+        // for another movement than it does of silence.
+        let silent = mean == F::ZERO;
         designs(self.moved.get())
             && designs(self.rest_movement())
             && designs(loudest.min(self.design.range))
+            && (silent
+                || designs(
+                    self.asked(F::from_design(UNDER_FLOOR))
+                        .min(self.design.range),
+                ))
     }
 
     /// The bell for the current gain: a design the filter ramps to.
