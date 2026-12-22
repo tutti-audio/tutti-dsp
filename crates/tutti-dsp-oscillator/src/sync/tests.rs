@@ -11,9 +11,9 @@ fn step(hz: f64) -> OscillatorStep<f64> {
 }
 
 fn render(wave: OscillatorWave, master: f64, slave: f64, len: usize) -> Vec<f64> {
-    let mut osc = SyncedOscillator::new(wave);
+    let mut oscillator = SyncedOscillator::new(wave);
     let (m, s) = (step(master), step(slave));
-    (0..len).map(|_| osc.tick(m, s)).collect()
+    (0..len).map(|_| oscillator.tick(m, s)).collect()
 }
 
 /// The ideal wave of the slave at `phase` cycles.
@@ -172,22 +172,22 @@ fn a_stopped_master_leaves_the_plain_oscillator() {
 /// A frequency that is not finite stops that phase.
 #[test]
 fn a_frequency_that_is_not_finite_stops_its_phase() {
-    let mut osc = SyncedOscillator::new(OscillatorWave::Saw);
-    osc.tick(step(1_000.0), step(2_000.0));
-    let copy = osc;
-    osc.tick(step(f64::NAN), step(f64::NAN));
-    assert_eq!(osc, copy);
+    let mut oscillator = SyncedOscillator::new(OscillatorWave::Saw);
+    oscillator.tick(step(1_000.0), step(2_000.0));
+    let copy = oscillator;
+    oscillator.tick(step(f64::NAN), step(f64::NAN));
+    assert_eq!(oscillator, copy);
 }
 
 #[test]
 fn restart_returns_both_phases_to_zero() {
-    let mut osc = SyncedOscillator::new(OscillatorWave::Triangle);
+    let mut oscillator = SyncedOscillator::new(OscillatorWave::Triangle);
     for _ in 0..100 {
-        osc.tick(step(1_000.0), step(3_000.0));
+        oscillator.tick(step(1_000.0), step(3_000.0));
     }
-    osc.restart();
-    assert_eq!(osc, SyncedOscillator::new(OscillatorWave::Triangle));
-    assert_eq!(osc.wave(), OscillatorWave::Triangle);
+    oscillator.restart();
+    assert_eq!(oscillator, SyncedOscillator::new(OscillatorWave::Triangle));
+    assert_eq!(oscillator.wave(), OscillatorWave::Triangle);
 }
 
 /// Master and slave at the same frequency from the same phase never differ from the plain

@@ -20,7 +20,7 @@ fn bench_round_trip<F: Float>(c: &mut Criterion, name: &str) {
         let plan = Oversampling::new(factor)
             .plan(SampleRate::HZ_48000)
             .unwrap();
-        let mut os = plan.state::<F>(
+        let mut oversampler = plan.state::<F>(
             ChannelCount::MONO,
             MaxBlock::new(Samples::new(FRAMES)).unwrap(),
         );
@@ -30,10 +30,14 @@ fn bench_round_trip<F: Float>(c: &mut Criterion, name: &str) {
         let mut output = vec![F::ZERO; FRAMES];
         group.bench_function(factor_name, |b| {
             b.iter(|| {
-                os.upsample(&Planes::mono(black_box(&input))).unwrap();
-                let (up, mut processed) = os.oversampled();
+                oversampler
+                    .upsample(&Planes::mono(black_box(&input)))
+                    .unwrap();
+                let (up, mut processed) = oversampler.oversampled();
                 processed.plane_mut(0).copy_from_slice(up.plane(0));
-                os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
+                oversampler
+                    .downsample(&mut PlanesMut::mono(&mut output))
+                    .unwrap();
                 black_box(output[FRAMES - 1])
             });
         });

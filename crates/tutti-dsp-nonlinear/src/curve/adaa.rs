@@ -217,7 +217,7 @@ impl Curve {
                 // `ln cosh a - ln cosh b = ln(cosh a / cosh b)` and `cosh a / cosh b = cosh d +
                 // tanh(b) sinh d` for `d = a - b`; a gap of one or more takes `|u| - ln 2 +
                 // ln(1 + e^(-2|u|))`, whose terms do not cancel there.
-                let num = if gap.abs() < one {
+                let numerator = if gap.abs() < one {
                     let sinh = |x: F| (x.exp_m1() - (-x).exp_m1()) * half;
                     let h = sinh(half * gap);
                     (F::lit(2.0) * h * h + b.tanh() * sinh(gap)).ln_1p()
@@ -225,7 +225,7 @@ impl Curve {
                     let tail = |u: F| (-F::lit(2.0) * u.abs()).exp().ln_1p();
                     (a.abs() - b.abs()) + tail(a) - tail(b)
                 };
-                num / gap
+                numerator / gap
             }
             Self::Atan => {
                 // `F1(u) = u atan u - ln(1 + u^2) / 2`; `atan a - atan b = atan2(a - b, 1 + ab)`

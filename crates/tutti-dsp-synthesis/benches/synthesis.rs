@@ -89,10 +89,10 @@ fn wavetable(c: &mut Criterion) {
     let saw: Vec<f32> = (0..2_048).map(|i| 2.0 * i as f32 / 2_048.0 - 1.0).collect();
     let table = std::sync::Arc::new(Wavetable::new(&[&saw]).unwrap());
     let step = WavetableStep::new(&table, Hz::new(1_234.5), RATE, Normalized::MIN);
-    let mut osc = WavetableOscillator::new(table);
+    let mut oscillator = WavetableOscillator::new(table);
     c.bench_function("wavetable_512_frames_f32", |b| {
         let mut out = [0.0f32; FRAMES];
-        b.iter(|| osc.process(black_box(step), &mut out));
+        b.iter(|| oscillator.process(black_box(step), &mut out));
     });
 }
 

@@ -56,10 +56,10 @@ fn hann() -> CosineWindow {
 /// `ceil(Q rate / f_k)` samples (Brown's definitions).
 #[test]
 fn the_centres_and_atom_lengths_follow_the_definitions() {
-    let cfg = config(48, 12, 200.0);
-    let cqt = Cqt::new(cfg, &hann()).unwrap();
+    let settings = config(48, 12, 200.0);
+    let cqt = Cqt::new(settings, &hann()).unwrap();
     let q = 1.0 / (2f64.powf(1.0 / 12.0) - 1.0);
-    assert!((cfg.quality() - q).abs() < 1e-12);
+    assert!((settings.quality() - q).abs() < 1e-12);
     assert!((q - 16.817).abs() < 1e-3);
     for k in 0..48 {
         let f = 200.0 * 2f64.powf(k as f64 / 12.0);
@@ -83,16 +83,16 @@ fn a_tone_at_a_centre_lands_in_its_bin_at_the_window_gain() {
     for k in [0, 5, 12, 30, 47] {
         for (amplitude, phase) in [(1.0, 0.0), (0.37, 1.1)] {
             let out = transform(&cqt, &tone(cqt.centre(k).unwrap().get(), amplitude, phase));
-            let mags = magnitudes(&out);
+            let bin_magnitudes = magnitudes(&out);
             let peak = (0..48)
-                .max_by(|&i, &j| mags[i].total_cmp(&mags[j]))
+                .max_by(|&i, &j| bin_magnitudes[i].total_cmp(&bin_magnitudes[j]))
                 .unwrap();
             assert_eq!(peak, k);
             let want = amplitude / 4.0;
             assert!(
-                (mags[k] - want).abs() < 2e-3 * want,
+                (bin_magnitudes[k] - want).abs() < 2e-3 * want,
                 "bin {k}: {} vs {want}",
-                mags[k]
+                bin_magnitudes[k]
             );
         }
     }
@@ -166,20 +166,24 @@ fn an_octave_up_moves_the_tone_by_the_bins_to_the_octave() {
 fn a_tone_between_two_centres_splits_between_them() {
     let cqt = Cqt::new(config(48, 12, 200.0), &hann()).unwrap();
     let mid = (cqt.centre(20).unwrap().get() * cqt.centre(21).unwrap().get()).sqrt();
-    let mags = magnitudes(&transform(&cqt, &tone(mid, 1.0, 0.0)));
+    let bin_magnitudes = magnitudes(&transform(&cqt, &tone(mid, 1.0, 0.0)));
     let mut order: Vec<usize> = (0..48).collect();
-    order.sort_by(|&i, &j| mags[j].total_cmp(&mags[i]));
+    order.sort_by(|&i, &j| bin_magnitudes[j].total_cmp(&bin_magnitudes[i]));
     let mut two = [order[0], order[1]];
     two.sort_unstable();
     assert_eq!(two, [20, 21]);
     // Equal up to the difference of the two atoms' lengths, which a constant Q keeps in ratio.
     assert!(
-        (mags[20] - mags[21]).abs() < 0.1 * mags[20],
+        (bin_magnitudes[20] - bin_magnitudes[21]).abs() < 0.1 * bin_magnitudes[20],
         "{} {}",
-        mags[20],
-        mags[21]
+        bin_magnitudes[20],
+        bin_magnitudes[21]
     );
-    assert!(mags[20] > 0.2 && mags[19] < 0.5 * mags[20] && mags[22] < 0.5 * mags[20]);
+    assert!(
+        bin_magnitudes[20] > 0.2
+            && bin_magnitudes[19] < 0.5 * bin_magnitudes[20]
+            && bin_magnitudes[22] < 0.5 * bin_magnitudes[20]
+    );
 }
 
 /// The transform is linear in the frame.
@@ -222,9 +226,9 @@ fn the_kernel_is_sparse_and_the_threshold_sets_its_size() {
 /// refused with the figure.
 #[test]
 fn the_lowest_usable_bin_is_q_bins_of_the_spectrum() {
-    let cfg = config(12, 12, 200.0);
-    let usable = cfg.lowest_usable().get();
-    assert!((usable - cfg.quality() * RATE / FRAME as f64).abs() < 1e-12);
+    let settings = config(12, 12, 200.0);
+    let usable = settings.lowest_usable().get();
+    assert!((usable - settings.quality() * RATE / FRAME as f64).abs() < 1e-12);
     // Q = 16.8 at 3.9 Hz a bin.
     assert!((usable - 65.7).abs() < 0.1, "{usable}");
     let at = Cqt::new(config(12, 12, usable * (1.0 + 1e-9)), &hann()).unwrap();
@@ -377,9 +381,9 @@ fn an_asymmetric_window_is_read_the_right_way_round() {
             t
         }
     }
-    let mut cfg = config(24, 12, 200.0);
-    cfg.threshold = Normalized::new(1e-3).unwrap();
-    let cqt = Cqt::new(cfg, &Ramp).unwrap();
+    let mut settings = config(24, 12, 200.0);
+    settings.threshold = Normalized::new(1e-3).unwrap();
+    let cqt = Cqt::new(settings, &Ramp).unwrap();
     let f = cqt.centre(12).unwrap().get();
     let p = 0.9;
     let frame: Vec<f64> = (0..FRAME)
@@ -392,14 +396,14 @@ fn an_asymmetric_window_is_read_the_right_way_round() {
     let d = 100;
     let mut impulse = vec![0.0; FRAME];
     impulse[FRAME / 2 + d] = 1.0;
-    let mags = magnitudes(&transform(&cqt, &impulse));
+    let bin_magnitudes = magnitudes(&transform(&cqt, &impulse));
     for k in (0..24).filter(|&k| cqt.atom_length(k).unwrap() > 4 * d) {
         let length = cqt.atom_length(k).unwrap() as f64;
         let want = (0.5 + d as f64 / length) / length;
         assert!(
-            (mags[k] - want).abs() < 3e-2 * want,
+            (bin_magnitudes[k] - want).abs() < 3e-2 * want,
             "bin {k}: {} vs {want}",
-            mags[k]
+            bin_magnitudes[k]
         );
     }
 }

@@ -101,14 +101,14 @@ impl Ode {
 /// smaller, `w h = 0.052`; 8 is the constant they carry).
 #[test]
 fn a_hot_sine_matches_the_continuous_ladder_ode_integrated_at_64_times_the_rate() {
-    let (fc, res, amplitude, f) = (400.0, 0.6, 3.0, 250.0);
+    let (fc, resonance, amplitude, f) = (400.0, 0.6, 3.0, 250.0);
     let ode = Ode {
         w: TAU * fc,
-        k: 4.0 * res,
+        k: 4.0 * resonance,
         amplitude,
         f,
     };
-    let c = set(LadderType::LP24, fc, res, LadderSaturation::PerStage);
+    let c = set(LadderType::LP24, fc, resonance, LadderSaturation::PerStage);
     let n = 480;
     let h = 1.0 / RATE.get();
     let wh = ode.w * h;

@@ -9,10 +9,10 @@ fn width(d: f64) -> Normalized {
 }
 
 fn render(hz: f64, len: usize, mut width: impl FnMut(usize) -> f64) -> Vec<f64> {
-    let mut osc = PulseOscillator::new();
+    let mut oscillator = PulseOscillator::new();
     let step = OscillatorStep::<f64>::new(Hz::new(hz), RATE);
     (0..len)
-        .map(|n| osc.tick(step, self::width(width(n))))
+        .map(|n| oscillator.tick(step, self::width(width(n))))
         .collect()
 }
 
@@ -131,27 +131,27 @@ fn a_swept_width_moves_the_mean_and_stays_bounded() {
 
 #[test]
 fn restart_returns_the_phase_to_zero() {
-    let mut osc = PulseOscillator::new();
-    osc.tick(
+    let mut oscillator = PulseOscillator::new();
+    oscillator.tick(
         OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE),
         width(0.3),
     );
-    osc.restart();
-    assert_eq!(osc, PulseOscillator::new());
+    oscillator.restart();
+    assert_eq!(oscillator, PulseOscillator::new());
 }
 
 /// A frequency that is not finite holds the phase, as the oscillator's does.
 #[test]
 fn a_frequency_that_is_not_finite_holds_the_phase() {
-    let mut osc = PulseOscillator::new();
-    osc.tick(
+    let mut oscillator = PulseOscillator::new();
+    oscillator.tick(
         OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE),
         width(0.3),
     );
-    let copy = osc;
-    osc.tick(
+    let copy = oscillator;
+    oscillator.tick(
         OscillatorStep::<f32>::new(Hz::new(f64::NAN), RATE),
         width(0.3),
     );
-    assert_eq!(osc, copy);
+    assert_eq!(oscillator, copy);
 }

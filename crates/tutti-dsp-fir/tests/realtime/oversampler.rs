@@ -18,7 +18,7 @@ fn an_oversampler_runs_its_blocks_without_allocating() {
         let plan = Oversampling::new(factor)
             .plan(SampleRate::HZ_48000)
             .unwrap();
-        let mut os = plan.state::<f32>(
+        let mut oversampler = plan.state::<f32>(
             ChannelCount::STEREO,
             MaxBlock::new(Samples::new(FRAMES)).unwrap(),
         );
@@ -28,37 +28,42 @@ fn an_oversampler_runs_its_blocks_without_allocating() {
         let mut nan_seen = false;
         assert_no_alloc(|| {
             for _ in 0..50 {
-                os.upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
+                oversampler
+                    .upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                     .unwrap();
-                let (high, mut processed) = os.oversampled();
+                let (high, mut processed) = oversampler.oversampled();
                 for c in 0..2 {
                     processed.plane_mut(c).copy_from_slice(high.plane(c));
                 }
-                os.downsample(&mut PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap())
+                oversampler
+                    .downsample(&mut PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap())
                     .unwrap();
                 // The NaN is in channel 1, so it reaches channel 1 of the output.
                 nan_seen |= output[FRAMES..].iter().any(|y| y.is_nan());
                 // A refused block allocates nothing either.
                 let long = [0.0f32; 2 * (FRAMES + 1)];
                 assert!(
-                    os.upsample(&Planes::new(&long, ChannelCount::STEREO).unwrap())
+                    oversampler
+                        .upsample(&Planes::new(&long, ChannelCount::STEREO).unwrap())
                         .is_err()
                 );
             }
             // The input without the NaN: it has left the output once the filters' history has gone by.
             input[FRAMES + 3] = 0.25;
             for _ in 0..50 {
-                os.upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
+                oversampler
+                    .upsample(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                     .unwrap();
-                let (high, mut processed) = os.oversampled();
+                let (high, mut processed) = oversampler.oversampled();
                 for c in 0..2 {
                     processed.plane_mut(c).copy_from_slice(high.plane(c));
                 }
-                os.downsample(&mut PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap())
+                oversampler
+                    .downsample(&mut PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap())
                     .unwrap();
             }
-            os.open(Samples::new(8)).unwrap();
-            os.reset();
+            oversampler.open(Samples::new(8)).unwrap();
+            oversampler.reset();
         });
         assert!(nan_seen, "the NaN reached channel 1 of the output");
         assert!(

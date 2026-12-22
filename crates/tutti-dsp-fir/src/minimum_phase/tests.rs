@@ -31,9 +31,9 @@ fn low_pass(attenuation: f64, transition: f64) -> Fir {
 fn zeros(h: &[f64]) -> Vec<Complex64> {
     let n = h.len() - 1;
     let lead = h[0];
-    let coeff: Vec<f64> = h.iter().map(|c| c / lead).collect();
+    let coefficient: Vec<f64> = h.iter().map(|c| c / lead).collect();
     let eval = |z: Complex64| {
-        coeff
+        coefficient
             .iter()
             .fold(Complex64::new(0.0, 0.0), |a, &c| a * z + c)
     };

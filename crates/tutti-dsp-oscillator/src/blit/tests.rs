@@ -196,13 +196,13 @@ fn the_integrated_waves_have_no_dc() {
     for wave in WAVES {
         for hz in [1_000.0, 1_234.5] {
             let step = step64(hz);
-            let mut osc = BlitOscillator::new(wave);
+            let mut oscillator = BlitOscillator::new(wave);
             for _ in 0..800_000 {
-                osc.tick(step);
+                oscillator.tick(step);
             }
             // 1 kHz: 48 samples a cycle; 1234.5 Hz: 96 cycles in 3733 + ... use many cycles.
             let len = 48 * 800;
-            let mean = (0..len).map(|_| osc.tick(step)).sum::<f64>() / len as f64;
+            let mean = (0..len).map(|_| oscillator.tick(step)).sum::<f64>() / len as f64;
             // The partial cycle at 1234.5 Hz leaves up to one cycle of ripple over `len`.
             assert!(mean.abs() < 1e-3, "{wave:?} {hz}: {mean}");
             if hz == 1_000.0 {
@@ -216,14 +216,14 @@ fn the_integrated_waves_have_no_dc() {
 /// at another frequency) forgets it: the leak removes the DC.
 #[test]
 fn the_leak_forgets_a_start_offset() {
-    let mut osc = BlitOscillator::new(BlitWave::Saw);
-    osc.first = 40.0;
+    let mut oscillator = BlitOscillator::new(BlitWave::Saw);
+    oscillator.first = 40.0;
     let step = step64(1_000.0);
     for _ in 0..800_000 {
-        osc.tick(step);
+        oscillator.tick(step);
     }
     let len = 48 * 100;
-    let mean = (0..len).map(|_| osc.tick(step)).sum::<f64>() / len as f64;
+    let mean = (0..len).map(|_| oscillator.tick(step)).sum::<f64>() / len as f64;
     assert!(mean.abs() < 1e-9, "{mean}");
 }
 
@@ -237,9 +237,9 @@ fn the_waves_are_the_partial_sums_of_the_integrated_train() {
         for hz in [1_234.5, 440.0, 5_000.0, 9_999.0, 21_000.0] {
             let step = step64(hz);
             let f = hz / 48_000.0;
-            let mut osc = BlitOscillator::new(wave);
+            let mut oscillator = BlitOscillator::new(wave);
             for n in 0..800_000u64 {
-                let y = osc.tick(step);
+                let y = oscillator.tick(step);
                 if n >= 700_000 && n % 97 == 0 {
                     // The sample at index `n` is the integrator after adding the impulses of
                     // phase `p`; the response's `e^{j theta}` aligns at the same `p`.
@@ -266,12 +266,12 @@ fn the_harmonics_fall_as_one_over_k_with_the_integrators_boost() {
         (BlitWave::Square, true),
         (BlitWave::Triangle, true),
     ] {
-        let mut osc = BlitOscillator::new(wave);
+        let mut oscillator = BlitOscillator::new(wave);
         let step = cycles(f);
         for _ in 0..800_000 {
-            osc.tick(step);
+            oscillator.tick(step);
         }
-        let x: Vec<f64> = (0..1000).map(|_| osc.tick(step)).collect();
+        let x: Vec<f64> = (0..1000).map(|_| oscillator.tick(step)).collect();
         let bins = dft(&x);
         for k in 1..10u32 {
             let amplitude = 2.0 * magnitude(bins[50 * k as usize]) / 1000.0;
@@ -305,11 +305,11 @@ fn the_harmonics_fall_as_one_over_k_with_the_integrators_boost() {
 fn the_waves_have_nothing_off_the_harmonics_where_the_naive_waves_alias() {
     let step = cycles(0.337);
     for wave in WAVES {
-        let mut osc = BlitOscillator::new(wave);
+        let mut oscillator = BlitOscillator::new(wave);
         for _ in 0..800_000 {
-            osc.tick(step);
+            oscillator.tick(step);
         }
-        let x: Vec<f64> = (0..1000).map(|_| osc.tick(step)).collect();
+        let x: Vec<f64> = (0..1000).map(|_| oscillator.tick(step)).collect();
         let naive: Vec<f64> = (800_000..801_000u64)
             .map(|n| {
                 let p = ((n * 337) % 1000) as f64 / 1000.0;
@@ -354,12 +354,14 @@ fn the_waves_have_nothing_off_the_harmonics_where_the_naive_waves_alias() {
 fn the_waves_have_the_phase_of_the_plain_oscillator() {
     let step = step64(100.0);
     let render = |wave| {
-        let mut osc = BlitOscillator::new(wave);
+        let mut oscillator = BlitOscillator::new(wave);
         for _ in 0..801_600 {
-            osc.tick(step);
+            oscillator.tick(step);
         }
         // 801_600 is 1670 cycles of 480 samples: back at phase 0.
-        (0..480).map(|_| osc.tick(step)).collect::<Vec<f64>>()
+        (0..480)
+            .map(|_| oscillator.tick(step))
+            .collect::<Vec<f64>>()
     };
     let saw = render(BlitWave::Saw);
     assert!((saw[120] + 0.5).abs() < 0.02 && (saw[360] - 0.5).abs() < 0.02);
@@ -377,9 +379,9 @@ fn a_stopped_phase_is_finite() {
         let step = step64(hz);
         assert_eq!(Blit::new().tick(step), 0.0);
         for wave in WAVES {
-            let mut osc = BlitOscillator::new(wave);
+            let mut oscillator = BlitOscillator::new(wave);
             for _ in 0..100 {
-                assert!(osc.tick(step).is_finite());
+                assert!(oscillator.tick(step).is_finite());
             }
         }
     }
@@ -412,11 +414,11 @@ fn f32_follows_f64_and_restart_begins_again() {
 #[test]
 fn a_vibrato_keeps_the_saw_and_the_square_bounded() {
     for wave in [BlitWave::Saw, BlitWave::Square] {
-        let mut osc = BlitOscillator::new(wave);
+        let mut oscillator = BlitOscillator::new(wave);
         let (mut peak, mut sum) = (0.0f64, 0.0f64);
         for n in 0..48_000u32 * 4 {
             let hz = 440.0 * (1.0 + 0.05 * libm::sin(TAU * 5.0 * f64::from(n) / 48_000.0));
-            let y = osc.tick(step64(hz));
+            let y = oscillator.tick(step64(hz));
             if n >= 48_000 {
                 peak = peak.max(y.abs());
                 sum += y;

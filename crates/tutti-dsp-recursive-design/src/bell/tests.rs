@@ -18,9 +18,9 @@ fn analog_bell_db(fc: f64, q: f64, db: f64, f: f64) -> f64 {
     let a = 10.0_f64.powf(db / 40.0);
     let x = f / fc;
     let off = 1.0 - x * x;
-    let num = off * off + (a * x / q).powi(2);
+    let numerator = off * off + (a * x / q).powi(2);
     let den = off * off + (x / (a * q)).powi(2);
-    10.0 * (num / den).log10()
+    10.0 * (numerator / den).log10()
 }
 
 fn gain(db: f64) -> BellGain {

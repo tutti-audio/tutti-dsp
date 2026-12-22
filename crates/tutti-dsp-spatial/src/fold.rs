@@ -675,18 +675,18 @@ impl<F: Float> Fold<F> {
             .rows
             .iter()
             .map(|row| {
-                let mut acc: Vec<(u16, F)> = Vec::new();
+                let mut merged: Vec<(u16, F)> = Vec::new();
                 for &(mid, g) in &**row {
                     for &(i, h) in &*self.rows[usize::from(mid)] {
                         let gain = g * h;
-                        match acc.iter_mut().find(|(s, _)| *s == i) {
+                        match merged.iter_mut().find(|(s, _)| *s == i) {
                             Some((_, a)) => *a += gain,
-                            None => acc.push((i, gain)),
+                            None => merged.push((i, gain)),
                         }
                     }
                 }
-                acc.sort_unstable_by_key(|&(i, _)| i);
-                acc.into_boxed_slice()
+                merged.sort_unstable_by_key(|&(i, _)| i);
+                merged.into_boxed_slice()
             })
             .collect();
         Ok(Self {

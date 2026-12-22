@@ -239,21 +239,21 @@ impl<F: Real> SallenKeyCoefficients<F> {
             let alpha = self.linear_part;
             newton::<F, STEPS>(
                 |y| {
-                    let (sat, slope) = saturate(alpha, y);
+                    let (saturated, slope) = saturate(alpha, y);
                     (
-                        y - a - b * (inject + self.k * sat),
+                        y - a - b * (inject + self.k * saturated),
                         one - b * self.k * slope,
                     )
                 },
                 linear,
             )
         };
-        let sat = if self.linear_part >= one {
+        let saturated = if self.linear_part >= one {
             y
         } else {
             saturate(self.linear_part, y).0
         };
-        (y, inject + self.k * sat)
+        (y, inject + self.k * saturated)
     }
 
     /// Runs one frame in the saturation the set names. The input is multiplied by the drive first. The set

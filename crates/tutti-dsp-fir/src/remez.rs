@@ -511,13 +511,13 @@ fn exchange(grid: &Grid, degree: usize, iterations: usize) -> Result<Solution, F
     for iteration in 1..=iterations {
         let nodes: Vec<f64> = reference.iter().map(|&i| grid.x[i]).collect();
         let weights = barycentric_weights(&nodes);
-        let (mut num, mut den) = (0.0, 0.0);
+        let (mut numerator, mut den) = (0.0, 0.0);
         for (k, &i) in reference.iter().enumerate() {
             let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
-            num += weights[k] * grid.desired[i];
+            numerator += weights[k] * grid.desired[i];
             den += sign * weights[k] / grid.weight[i];
         }
-        level = num / den;
+        level = numerator / den;
         // The response takes `D - (-1)^k delta / W` at the reference points; the polynomial of
         // degree `degree` through the first `degree + 1` of them passes through the last as well.
         let values: Vec<f64> = reference

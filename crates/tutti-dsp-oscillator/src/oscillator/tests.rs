@@ -11,9 +11,9 @@ const RATE: SampleRate = SampleRate::HZ_48000;
 // the phase truncated to `2^-24` cycles, so their tolerances are `f32`'s.
 
 fn render(wave: OscillatorWave, hz: f64, len: usize) -> Vec<f32> {
-    let mut osc = Oscillator::new(wave);
+    let mut oscillator = Oscillator::new(wave);
     let step = OscillatorStep::new(Hz::new(hz), RATE);
-    (0..len).map(|_| osc.tick(step)).collect()
+    (0..len).map(|_| oscillator.tick(step)).collect()
 }
 
 #[test]
@@ -133,31 +133,31 @@ fn the_band_limited_saw_leaves_the_aliased_lines_quiet() {
 
 #[test]
 fn a_frequency_that_is_not_finite_holds_the_phase() {
-    let mut osc = Oscillator::new(OscillatorWave::Saw);
-    osc.tick(OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE));
-    let copy = osc;
-    osc.tick(OscillatorStep::<f32>::new(Hz::new(f64::NAN), RATE));
-    assert_eq!(osc, copy);
-    osc.tick(OscillatorStep::<f32>::new(Hz::new(-5.0), RATE));
-    assert_eq!(osc, copy);
+    let mut oscillator = Oscillator::new(OscillatorWave::Saw);
+    oscillator.tick(OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE));
+    let copy = oscillator;
+    oscillator.tick(OscillatorStep::<f32>::new(Hz::new(f64::NAN), RATE));
+    assert_eq!(oscillator, copy);
+    oscillator.tick(OscillatorStep::<f32>::new(Hz::new(-5.0), RATE));
+    assert_eq!(oscillator, copy);
 }
 
 #[test]
 fn restart_returns_the_phase_to_zero() {
-    let mut osc = Oscillator::new(OscillatorWave::Sine);
-    osc.tick(OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE));
-    osc.restart();
-    assert_eq!(osc, Oscillator::new(OscillatorWave::Sine));
+    let mut oscillator = Oscillator::new(OscillatorWave::Sine);
+    oscillator.tick(OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE));
+    oscillator.restart();
+    assert_eq!(oscillator, Oscillator::new(OscillatorWave::Sine));
 }
 
 /// An `f64` step is the closed-form sine to `f64` precision: a quarter-rate sine is
 /// `0, 1, 0, -1` and a step at `1234.5 Hz` is `sin(2π f n / fs)`, so no step narrows to `f32`.
 #[test]
 fn an_f64_sine_is_the_closed_form_to_f64_precision() {
-    let mut osc = Oscillator::new(OscillatorWave::Sine);
+    let mut oscillator = Oscillator::new(OscillatorWave::Sine);
     for n in 0..4_800 {
         let exact = libm::sin(TAU * 1_234.5 * f64::from(n) / RATE.get());
-        let y: f64 = osc.tick(OscillatorStep::new(Hz::new(1_234.5), RATE));
+        let y: f64 = oscillator.tick(OscillatorStep::new(Hz::new(1_234.5), RATE));
         // The phase is a 64-bit count of cycles, whose rounding of `1234.5 / 48000` is
         // 2^-64 a step: far under the bound.
         assert!((y - exact).abs() < 1e-12, "sample {n}: {y} vs {exact}");
@@ -176,9 +176,9 @@ fn an_f64_saw_square_and_triangle_are_their_closed_forms_away_from_the_edges() {
         (OscillatorWave::Triangle, |p| 1.0 - 4.0 * (p - 0.5).abs()),
     ];
     for (wave, closed) in waves {
-        let mut osc = Oscillator::new(wave);
+        let mut oscillator = Oscillator::new(wave);
         for n in 0..48 {
-            let y: f64 = osc.tick(OscillatorStep::new(Hz::new(1_000.0), RATE));
+            let y: f64 = oscillator.tick(OscillatorStep::new(Hz::new(1_000.0), RATE));
             let near_edge = n <= 1 || n >= 47 || (23..=25).contains(&n);
             if !near_edge {
                 let want = closed(f64::from(n) / 48.0);
@@ -237,11 +237,11 @@ fn an_f32_saw_and_square_at_0_01_hz_hold_the_edge_correction_of_the_closed_form(
                 continue;
             }
             let start = edge.wrapping_sub(inc * 10 / 3);
-            let mut osc = Oscillator::new(wave);
-            osc.phase = RunningPhase::ZERO.wrapping_add(PhaseStep::new(start));
+            let mut oscillator = Oscillator::new(wave);
+            oscillator.phase = RunningPhase::ZERO.wrapping_add(PhaseStep::new(start));
             for n in 0..8 {
                 let count = start.wrapping_add(inc * n);
-                let y: f32 = osc.tick(step);
+                let y: f32 = oscillator.tick(step);
                 let want = closed_form(wave, count, inc);
                 assert!(
                     (f64::from(y) - want).abs() <= bound,
@@ -257,12 +257,12 @@ fn an_f32_saw_and_square_at_0_01_hz_hold_the_edge_correction_of_the_closed_form(
 #[test]
 fn an_oscillator_started_a_quarter_in_is_the_cosine_and_reports_its_wave() {
     let quarter = Phase::wrapped(0.25).unwrap();
-    let mut osc = Oscillator::with_phase(OscillatorWave::Sine, quarter);
-    assert_eq!(osc.wave(), OscillatorWave::Sine);
+    let mut oscillator = Oscillator::with_phase(OscillatorWave::Sine, quarter);
+    assert_eq!(oscillator.wave(), OscillatorWave::Sine);
     let step = OscillatorStep::<f64>::new(Hz::new(1_234.5), RATE);
     for n in 0..4_800 {
         let exact = libm::cos(TAU * 1_234.5 * f64::from(n) / RATE.get());
-        let y: f64 = osc.tick(step);
+        let y: f64 = oscillator.tick(step);
         assert!((y - exact).abs() < 1e-12, "sample {n}: {y} vs {exact}");
     }
     for wave in [
@@ -286,10 +286,10 @@ fn the_step_is_limited_to_zero_and_nyquist() {
         assert_eq!(step(hz), step(0.0), "{hz}");
     }
     assert_ne!(step(23_999.0), step(24_000.0));
-    let mut osc = Oscillator::new(OscillatorWave::Saw);
-    osc.tick(step(24_000.0));
+    let mut oscillator = Oscillator::new(OscillatorWave::Saw);
+    oscillator.tick(step(24_000.0));
     // At Nyquist the phase moves half a cycle a sample.
-    assert_eq!(osc.phase.get(), 1 << 63);
+    assert_eq!(oscillator.phase.get(), 1 << 63);
 }
 
 /// The frequency may change on every call: a sine ticked with a different step each sample is the
@@ -297,11 +297,11 @@ fn the_step_is_limited_to_zero_and_nyquist() {
 /// triangle corner on a sample takes the correction of that sample's own step.
 #[test]
 fn the_frequency_may_change_on_every_call() {
-    let mut osc = Oscillator::new(OscillatorWave::Sine);
+    let mut oscillator = Oscillator::new(OscillatorWave::Sine);
     let mut cycles = 0.0f64;
     for n in 0..5_000u32 {
         let hz = 1_000.0 + f64::from(n * 37 % 5_000);
-        let y = osc.tick(OscillatorStep::<f64>::new(Hz::new(hz), RATE));
+        let y = oscillator.tick(OscillatorStep::<f64>::new(Hz::new(hz), RATE));
         let want = libm::sin(TAU * cycles);
         assert!((y - want).abs() < 1e-9, "sample {n}: {y} against {want}");
         cycles += hz / 48_000.0;

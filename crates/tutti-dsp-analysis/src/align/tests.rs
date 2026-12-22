@@ -74,9 +74,9 @@ fn sines(len: usize, delay: f64) -> Vec<f64> {
 }
 
 /// A sine of `amp` and the given period, in samples, added to `x`.
-fn with_tone(mut x: Vec<f64>, amp: f64, period: f64, phase: f64) -> Vec<f64> {
+fn with_tone(mut x: Vec<f64>, amplitude: f64, period: f64, phase: f64) -> Vec<f64> {
     for (n, v) in x.iter_mut().enumerate() {
-        *v += amp * (core::f64::consts::TAU * n as f64 / period + phase).sin();
+        *v += amplitude * (core::f64::consts::TAU * n as f64 / period + phase).sin();
     }
     x
 }

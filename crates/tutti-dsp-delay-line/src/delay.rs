@@ -601,16 +601,16 @@ impl<F: Float> Delay<F> {
                 self.taps[c] = line.loop_tap(delay_at(c, i), interpolation);
             }
             for (c, line) in self.lines.iter_mut().enumerate() {
-                let mut acc = xs[c][i] + self.taps[c] * fb;
+                let mut sum = xs[c][i] + self.taps[c] * fb;
                 for (&w, &tap) in self.weights[c * width..(c + 1) * width]
                     .iter()
                     .zip(&self.taps)
                 {
                     if w != F::ZERO {
-                        acc += w * cf * tap;
+                        sum += w * cf * tap;
                     }
                 }
-                line.push(acc);
+                line.push(sum);
             }
             for (c, line) in self.lines.iter().enumerate() {
                 ys[c][i] = line.read(delay_at(c, i), interpolation);

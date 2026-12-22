@@ -79,8 +79,8 @@ fn the_poles_are_the_roots_of_the_loop_and_reach_the_unit_circle_at_a_resonance_
                 // 0 the pole is the stage's own and `L` is infinite there).
                 let zi = Complex64::new(1.0, 0.0) / z;
                 let den = Complex64::new(1.0, 0.0) - zi * (1.0 - 2.0 * c.g1);
-                let num = (Complex64::new(1.0, 0.0) + zi) * c.g1;
-                let (den2, num2) = (den * den, num * num);
+                let numerator = (Complex64::new(1.0, 0.0) + zi) * c.g1;
+                let (den2, num2) = (den * den, numerator * numerator);
                 let residual = magnitude(den2 * den2 + num2 * num2 * c.k);
                 assert!(
                     residual < 1e-9,

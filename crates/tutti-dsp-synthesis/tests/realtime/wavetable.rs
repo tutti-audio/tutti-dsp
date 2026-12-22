@@ -12,7 +12,7 @@ fn an_oscillator_runs_its_blocks_without_allocating() {
     let saw: Vec<f32> = (0..1_024).map(|i| 2.0 * i as f32 / 1_024.0 - 1.0).collect();
     let ramp: Vec<f32> = (0..1_024).map(|i| i as f32 / 1_024.0).collect();
     let table = Arc::new(Wavetable::new(&[&saw, &ramp]).unwrap());
-    let mut osc = WavetableOscillator::new(table.clone());
+    let mut oscillator = WavetableOscillator::new(table.clone());
     let mut block = [0.0f32; 128];
     let rate = SampleRate::HZ_48000;
     assert_no_alloc(|| {
@@ -23,10 +23,10 @@ fn an_oscillator_runs_its_blocks_without_allocating() {
                 rate,
                 Normalized::new(f64::from(k) / 100.0).unwrap(),
             );
-            osc.process(step, &mut block);
+            oscillator.process(step, &mut block);
         }
         let step = WavetableStep::new(&table, Hz::new(f64::NAN), rate, Normalized::MAX);
-        osc.process(step, &mut block);
-        osc.restart();
+        oscillator.process(step, &mut block);
+        oscillator.restart();
     });
 }

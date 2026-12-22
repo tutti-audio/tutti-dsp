@@ -667,12 +667,14 @@ fn second_order_window(curve: Curve, c: f32, b: f32, a: f32) -> (f64, f64) {
 fn windows() -> impl Iterator<Item = (f32, f32, f32, f64)> {
     GUARD_INPUTS.into_iter().flat_map(|x0| {
         let scale = f64::from(x0).abs().max(1.0);
-        [2e-3, 4e-3, 1e-2, 3e-2, 0.2].into_iter().map(move |rel| {
-            let s = rel * scale;
-            let b = (f64::from(x0) + s) as f32;
-            let a = (f64::from(x0) + 2.7 * s) as f32;
-            (x0, b, a, scale)
-        })
+        [2e-3, 4e-3, 1e-2, 3e-2, 0.2]
+            .into_iter()
+            .map(move |relative| {
+                let s = relative * scale;
+                let b = (f64::from(x0) + s) as f32;
+                let a = (f64::from(x0) + 2.7 * s) as f32;
+                (x0, b, a, scale)
+            })
     })
 }
 

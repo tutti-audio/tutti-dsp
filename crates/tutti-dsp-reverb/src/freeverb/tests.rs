@@ -58,10 +58,10 @@ fn reference(x: &[f64], combs: &[usize], all_passes: &[usize], g: f64, d: f64) -
         }
     }
     for &l in all_passes {
-        let mut buf = vec![0.0; sum.len()];
+        let mut buffer = vec![0.0; sum.len()];
         for n in 0..sum.len() {
-            let old = if n >= l { buf[n - l] } else { 0.0 };
-            buf[n] = sum[n] + 0.5 * old;
+            let old = if n >= l { buffer[n - l] } else { 0.0 };
+            buffer[n] = sum[n] + 0.5 * old;
             sum[n] = old - sum[n];
         }
     }

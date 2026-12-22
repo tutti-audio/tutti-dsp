@@ -48,12 +48,12 @@ fn asinh(linear_part: f64) -> SallenKeySaturation {
 fn analog(mode: SallenKeyMode, cutoff: f64, resonance: f64, drive: f64, f: f64) -> Complex64 {
     let s = analog_s(cutoff, f);
     let den = s * s + (2.0 - 2.0 * resonance) * s + 1.0;
-    let num = match mode {
+    let numerator = match mode {
         SallenKeyMode::LowPass => Complex64::new(1.0, 0.0),
         SallenKeyMode::BandPass => s,
         SallenKeyMode::HighPass => s * s,
     };
-    num / den * drive
+    numerator / den * drive
 }
 
 /// **The linear render is the analog Sallen-Key filter under the prewarped bilinear transform.** The DTFT
@@ -202,10 +202,10 @@ fn a_hot_sine_matches_the_continuous_ode() {
     let (fc, resonance, amplitude, f, a) = (300.0, 0.9, 5.0, 250.0, 0.2);
     let (w, k) = (std::f64::consts::TAU * fc, 2.0 * resonance);
     let x = |t: f64| amplitude * (std::f64::consts::TAU * f * t).sin();
-    let sat = |y: f64| a * y + (1.0 - a) * y.asinh();
+    let saturate = |y: f64| a * y + (1.0 - a) * y.asinh();
     let dsat = |y: f64| a + (1.0 - a) / (1.0 + y * y).sqrt();
     let rhs = |t: f64, z: &[f64; 2]| -> [f64; 2] {
-        let wn = k * sat(z[1]);
+        let wn = k * saturate(z[1]);
         [w * (x(t) - wn - z[0]), w * (z[0] + wn - z[1])]
     };
     let jac = |_t: f64, z: &[f64; 2]| -> [[f64; 2]; 2] {

@@ -161,13 +161,13 @@ fn a_quiet_signal_is_moved_by_the_drive_only() {
 /// comes out at that frame and nowhere else.
 #[test]
 fn the_signal_is_delayed_by_the_lookahead() {
-    for ms in [0.0005, 0.002, 0.005] {
-        let mut l = Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(ms));
+    for seconds in [0.0005, 0.002, 0.005] {
+        let mut l = Limiter::<f64>::new(ChannelCount::MONO, RATE, lookahead(seconds));
         l.retarget(&controls(0.0, 0.0, 0.1)).unwrap();
         let mut input = vec![0.0; 1_000];
         input[3] = 0.5;
         let out = run(&mut l, ChannelCount::MONO, &input);
-        let frames = Seconds::new(ms).to_samples_ceil(RATE).get();
+        let frames = Seconds::new(seconds).to_samples_ceil(RATE).get();
         assert_eq!(l.latency().get().get(), frames);
         assert_eq!(out[3 + frames], 0.5);
         assert_eq!(out.iter().filter(|&&y| y != 0.0).count(), 1);

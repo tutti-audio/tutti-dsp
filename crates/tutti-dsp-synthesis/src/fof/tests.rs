@@ -80,25 +80,26 @@ fn the_envelope_rises_as_a_raised_cosine_and_decays_exponentially() {
 
 /// The distance between the two points either side of the peak of `mag` (sampled at `grid`) where
 /// it falls to `level` of the peak, each interpolated linearly between its grid points.
-fn crossing_width(grid: &[f64], mag: &[f64], level: f64) -> f64 {
-    let (top, &peak) = mag
+fn crossing_width(grid: &[f64], magnitudes: &[f64], level: f64) -> f64 {
+    let (top, &peak) = magnitudes
         .iter()
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1))
         .unwrap();
     let target = level * peak;
     let mut left = top;
-    while mag[left] >= target {
+    while magnitudes[left] >= target {
         left -= 1;
     }
     let mut right = top;
-    while mag[right] >= target {
+    while magnitudes[right] >= target {
         right += 1;
     }
     let low = grid[left]
-        + (target - mag[left]) / (mag[left + 1] - mag[left]) * (grid[left + 1] - grid[left]);
+        + (target - magnitudes[left]) / (magnitudes[left + 1] - magnitudes[left])
+            * (grid[left + 1] - grid[left]);
     let high = grid[right - 1]
-        + (mag[right - 1] - target) / (mag[right - 1] - mag[right])
+        + (magnitudes[right - 1] - target) / (magnitudes[right - 1] - magnitudes[right])
             * (grid[right] - grid[right - 1]);
     high - low
 }
@@ -114,19 +115,19 @@ fn the_bandwidth_is_the_decay_over_pi() {
     let c = controls(f, b, 0.0002, 0.12);
     let grain = render(&mut fof(1, &c), 1.0, 5_760);
     let grid: Vec<f64> = (0..1_200).map(|k| 1_850.0 + 0.25 * f64::from(k)).collect();
-    let mag: Vec<f64> = grid
+    let magnitudes: Vec<f64> = grid
         .iter()
         .map(|&hz| dtft_magnitude(&grain, std::f64::consts::TAU * hz / RATE.get()))
         .collect();
-    let top = mag
+    let top = magnitudes
         .iter()
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1))
         .unwrap()
         .0;
     assert!((grid[top] - f).abs() < 1.0, "peak at {}", grid[top]);
-    let half_power = crossing_width(&grid, &mag, std::f64::consts::FRAC_1_SQRT_2);
-    let half_amplitude = crossing_width(&grid, &mag, 0.5);
+    let half_power = crossing_width(&grid, &magnitudes, std::f64::consts::FRAC_1_SQRT_2);
+    let half_amplitude = crossing_width(&grid, &magnitudes, 0.5);
     assert!((half_power / b - 1.0).abs() < 0.03, "{half_power}");
     assert!(
         (half_amplitude / (3f64.sqrt() * b) - 1.0).abs() < 0.03,

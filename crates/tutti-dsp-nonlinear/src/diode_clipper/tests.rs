@@ -207,8 +207,8 @@ fn the_residual_of_the_trapezoid_equation_after_the_cap_is_rounding() {
     for cutoff in [200.0, 5_000.0, 40_000.0, 0.4 * FS] {
         let g = (core::f64::consts::PI * cutoff / FS).tan();
         for drive_db in [-60.0, -20.0, 0.0, 20.0, 40.0, 60.0] {
-            let amp = 10f64.powf(drive_db / 20.0);
-            let gain = amp * SCALE;
+            let amplitude = 10f64.powf(drive_db / 20.0);
+            let gain = amplitude * SCALE;
             for f in [100.0, 3_000.0, 12_000.0] {
                 let mut c = clipper(cutoff, drive_db);
                 let x_in = sine(f, 1.0, 2_000);
@@ -283,7 +283,7 @@ fn a_hot_sine_has_no_even_harmonics() {
 fn the_output_never_exceeds_the_inputs_peak_when_the_prewarp_is_at_most_one() {
     for cutoff in [500.0, 5_000.0, 40_000.0] {
         for drive_db in [-20.0, 0.0, 20.0, 40.0] {
-            let amp = 10f64.powf(drive_db / 20.0);
+            let amplitude = 10f64.powf(drive_db / 20.0);
             let sine_wave = sine(1_500.0, 0.8, 3_000);
             let square: Vec<f64> = (0..3_000)
                 .map(|i| if (i / 96) % 2 == 0 { 0.8 } else { -0.8 })
@@ -292,7 +292,7 @@ fn the_output_never_exceeds_the_inputs_peak_when_the_prewarp_is_at_most_one() {
                 let y = run(&mut clipper(cutoff, drive_db), &x);
                 let peak = y.iter().fold(0.0f64, |m, v| m.max(v.abs()));
                 assert!(
-                    peak <= amp * 0.8 * (1.0 + 8.0 * f64::EPSILON),
+                    peak <= amplitude * 0.8 * (1.0 + 8.0 * f64::EPSILON),
                     "{cutoff} Hz {drive_db} dB: {peak}"
                 );
             }

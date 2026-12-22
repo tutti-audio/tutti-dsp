@@ -56,10 +56,13 @@ fn each_branch_is_all_pass() {
     for (n, w) in SPECS {
         let f = filter(n, w);
         for i in 0..=2000 {
-            let freq = RATE.get() / 2.0 * f64::from(i) / 2000.0;
+            let frequency = RATE.get() / 2.0 * f64::from(i) / 2000.0;
             for branch in [Branch::A0, Branch::A1] {
-                let h = f.branch_response(branch, Hz::new(freq), RATE);
-                assert!((h.norm_sqr() - 1.0).abs() < 1e-12, "{n} {branch:?} {freq}");
+                let h = f.branch_response(branch, Hz::new(frequency), RATE);
+                assert!(
+                    (h.norm_sqr() - 1.0).abs() < 1e-12,
+                    "{n} {branch:?} {frequency}"
+                );
             }
         }
     }
@@ -74,9 +77,9 @@ fn the_response_is_power_complementary() {
     for (n, w) in SPECS {
         let f = filter(n, w);
         for i in 0..=1000 {
-            let freq = RATE.get() / 2.0 * f64::from(i) / 1000.0;
-            let sum = power(&f, freq) + power(&f, RATE.get() / 2.0 - freq);
-            assert!((sum - 1.0).abs() < 1e-9, "{n} {w}: {sum} at {freq}");
+            let frequency = RATE.get() / 2.0 * f64::from(i) / 1000.0;
+            let sum = power(&f, frequency) + power(&f, RATE.get() / 2.0 - frequency);
+            assert!((sum - 1.0).abs() < 1e-9, "{n} {w}: {sum} at {frequency}");
         }
         assert!((power(&f, RATE.get() / 4.0) - 0.5).abs() < 1e-9, "{n} {w}");
         assert!((power(&f, 0.0) - 1.0).abs() < 1e-12);
@@ -98,8 +101,8 @@ fn the_stopband_and_passband_meet_the_stated_figures() {
         let steps = 40_000;
         let edge = f.stopband_edge() * RATE.get();
         for i in 0..=steps {
-            let freq = edge + (RATE.get() / 2.0 - edge) * f64::from(i) / f64::from(steps);
-            peak = peak.max(power(&f, freq));
+            let frequency = edge + (RATE.get() / 2.0 - edge) * f64::from(i) / f64::from(steps);
+            peak = peak.max(power(&f, frequency));
             let pass = f.passband_edge() * RATE.get() * f64::from(i) / f64::from(steps);
             lowest = lowest.min(power(&f, pass));
         }
@@ -129,9 +132,11 @@ fn the_stopband_and_passband_meet_the_stated_figures() {
 fn the_order_one_filter_is_a_two_point_average() {
     let f = filter(1, 0.2);
     assert!(f.coefficients().is_empty());
-    for freq in [1_000.0, 20_000.0, 47_000.0] {
-        let expected = (std::f64::consts::PI * freq / RATE.get()).cos().powi(2);
-        assert!((power(&f, freq) - expected).abs() < 1e-12);
+    for frequency in [1_000.0, 20_000.0, 47_000.0] {
+        let expected = (std::f64::consts::PI * frequency / RATE.get())
+            .cos()
+            .powi(2);
+        assert!((power(&f, frequency) - expected).abs() < 1e-12);
     }
 }
 

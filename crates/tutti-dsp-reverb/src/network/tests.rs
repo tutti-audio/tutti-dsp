@@ -305,13 +305,13 @@ fn an_all_pass_sums_to_at_most_one_and_the_geometric_series_of_its_gain() {
 fn the_all_pass_chain_tail_covers_the_worst_input() {
     for floor in [TAIL_FLOOR, tutti_units::Db::new(-120.0)] {
         for g in [0.3, 0.5, 0.7, 0.9] {
-            let coeff = AllPassCoefficient::new(g).unwrap();
+            let coefficient = AllPassCoefficient::new(g).unwrap();
             let delays = [37usize, 29];
             let stage = Stage::AllPass(
                 delays
                     .map(|delay| AllPass {
                         delay: frames(delay),
-                        gain: coeff,
+                        gain: coefficient,
                     })
                     .to_vec(),
             );

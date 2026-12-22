@@ -491,9 +491,9 @@ impl<F: Float + FftFloat> ChannelState<F> {
         let p = current.partition;
         // The position `frames` on and the partitions completed on the way, without overflow.
         let ahead = self.position + frames % p;
-        let (blocks, pos) = (frames / p + ahead / p, ahead % p);
+        let (blocks, position) = (frames / p + ahead / p, ahead % p);
         if self.silent {
-            self.position = pos;
+            self.position = position;
             return;
         }
         // The direct head: the frames of silence that are still within its length.
@@ -503,7 +503,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
             self.ring[self.ring_at] = F::ZERO;
         }
         if blocks == 0 {
-            self.input[self.position..pos].fill(F::ZERO);
+            self.input[self.position..position].fill(F::ZERO);
         } else if self.capacity > 0 {
             // The partition being collected: its frames so far, then silence.
             self.input[self.position..p].fill(F::ZERO);
@@ -531,7 +531,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
             }
             self.input[..p].fill(F::ZERO);
         }
-        self.position = pos;
+        self.position = position;
     }
 
     /// Convolves `x` with the current response into `y` and, when there is an outgoing one, with it

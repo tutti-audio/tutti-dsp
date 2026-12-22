@@ -23,18 +23,18 @@ fn ticks(c: &mut Criterion) {
         let step32 = OscillatorStep::<f32>::new(Hz::new(1_234.5), rate);
         let step64 = OscillatorStep::<f64>::new(Hz::new(1_234.5), rate);
         group.bench_function(format!("{name}_f32"), |b| {
-            let mut osc = Oscillator::new(wave);
+            let mut oscillator = Oscillator::new(wave);
             b.iter(|| {
                 (0..FRAMES)
-                    .map(|_| osc.tick(black_box(step32)))
+                    .map(|_| oscillator.tick(black_box(step32)))
                     .sum::<f32>()
             });
         });
         group.bench_function(format!("{name}_f64"), |b| {
-            let mut osc = Oscillator::new(wave);
+            let mut oscillator = Oscillator::new(wave);
             b.iter(|| {
                 (0..FRAMES)
-                    .map(|_| osc.tick(black_box(step64)))
+                    .map(|_| oscillator.tick(black_box(step64)))
                     .sum::<f64>()
             });
         });
@@ -42,19 +42,19 @@ fn ticks(c: &mut Criterion) {
     let width = Normalized::new(0.3).unwrap();
     let step32 = OscillatorStep::<f32>::new(Hz::new(1_234.5), rate);
     group.bench_function("pulse_f32", |b| {
-        let mut osc = PulseOscillator::new();
+        let mut oscillator = PulseOscillator::new();
         b.iter(|| {
             (0..FRAMES)
-                .map(|_| osc.tick(black_box(step32), width))
+                .map(|_| oscillator.tick(black_box(step32), width))
                 .sum::<f32>()
         });
     });
     let master = OscillatorStep::<f32>::new(Hz::new(310.0), rate);
     group.bench_function("synced_saw_f32", |b| {
-        let mut osc = SyncedOscillator::new(OscillatorWave::Saw);
+        let mut oscillator = SyncedOscillator::new(OscillatorWave::Saw);
         b.iter(|| {
             (0..FRAMES)
-                .map(|_| osc.tick(black_box(master), black_box(step32)))
+                .map(|_| oscillator.tick(black_box(master), black_box(step32)))
                 .sum::<f32>()
         });
     });

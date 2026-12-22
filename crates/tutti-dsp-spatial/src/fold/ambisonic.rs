@@ -65,8 +65,8 @@ impl Scale {
     /// What multiplies an SN3D channel to give ACN harmonic `n` in this scale.
     fn over_sn3d(self, n: usize) -> f64 {
         let maxn = || {
-            let (num, den) = MAXN_SQUARED[n];
-            <f64 as Real>::sqrt(f64::from(num) / f64::from(den))
+            let (numerator, den) = MAXN_SQUARED[n];
+            <f64 as Real>::sqrt(f64::from(numerator) / f64::from(den))
         };
         match self {
             Self::Sn3d => 1.0,

@@ -24,9 +24,9 @@ fn an_oscillator_ticks_without_allocating() {
     let step = OscillatorStep::<f32>::new(Hz::new(1_234.5), SampleRate::HZ_48000);
     let mut peak = 0.0f32;
     assert_no_alloc(|| {
-        for osc in &mut oscillators {
+        for oscillator in &mut oscillators {
             for _ in 0..4_800 {
-                peak = peak.max(osc.tick(step).abs());
+                peak = peak.max(oscillator.tick(step).abs());
             }
         }
     });
@@ -40,14 +40,14 @@ fn a_modulated_f64_oscillator_runs_without_allocating() {
     let mut peak = 0.0f64;
     assert_no_alloc(|| {
         for wave in WAVES {
-            let mut osc = Oscillator::with_phase(wave, Phase::wrapped(0.25).unwrap());
+            let mut oscillator = Oscillator::with_phase(wave, Phase::wrapped(0.25).unwrap());
             for n in 0..4_800u32 {
                 let hz = Hz::new(200.0 + f64::from(n % 97) * 50.0);
                 let step = OscillatorStep::<f64>::new(hz, SampleRate::HZ_48000);
-                peak = peak.max(osc.tick(step).abs());
+                peak = peak.max(oscillator.tick(step).abs());
             }
-            osc.restart();
-            assert_eq!(osc.wave(), wave);
+            oscillator.restart();
+            assert_eq!(oscillator.wave(), wave);
         }
     });
     assert!(peak > 0.9 && peak < 1.1, "{peak}");
@@ -142,12 +142,12 @@ fn a_pulse_and_a_synced_oscillator_tick_without_allocating() {
             let width = Normalized::new(f64::from(n % 100) / 99.0).unwrap();
             let step = OscillatorStep::<f32>::new(Hz::new(300.0 + f64::from(n % 89) * 40.0), rate);
             peak32 = peak32.max(pulse.tick(step, width).abs());
-            for osc in &mut synced {
+            for oscillator in &mut synced {
                 let master =
                     OscillatorStep::<f64>::new(Hz::new(100.0 + f64::from(n % 31) * 20.0), rate);
                 let slave =
                     OscillatorStep::<f64>::new(Hz::new(500.0 + f64::from(n % 97) * 30.0), rate);
-                peak64 = peak64.max(osc.tick(master, slave).abs());
+                peak64 = peak64.max(oscillator.tick(master, slave).abs());
             }
         }
         pulse.restart();
@@ -171,9 +171,9 @@ fn a_blit_ticks_without_allocating() {
             let step32 = OscillatorStep::<f32>::new(hz, SampleRate::HZ_48000);
             peak = peak.max(train.tick(step).abs());
             peak = peak.max(f64::from(train.tick(step32).abs()));
-            for osc in &mut waves {
-                peak = peak.max(osc.tick(step).abs());
-                peak = peak.max(f64::from(osc.tick(step32).abs()));
+            for oscillator in &mut waves {
+                peak = peak.max(oscillator.tick(step).abs());
+                peak = peak.max(f64::from(oscillator.tick(step32).abs()));
             }
         }
     });
@@ -197,9 +197,9 @@ fn a_minblep_oscillator_runs_without_allocating() {
     let mut block = [0.0f64; 256];
     let mut peak = 0.0f64;
     assert_no_alloc(|| {
-        for osc in &mut free {
+        for oscillator in &mut free {
             for _ in 0..40 {
-                osc.fill(&mut block, slave);
+                oscillator.fill(&mut block, slave);
                 peak = peak.max(block.iter().fold(0.0, |m, v| f64::max(m, v.abs())));
             }
         }

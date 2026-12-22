@@ -532,25 +532,25 @@ impl<F: Float> IirOversampler<F> {
         let stages = self.up_stages.len();
         let high_frames = n << stages;
         for c in 0..self.width.count() {
-            let (mut cur, mut next) = (&mut self.scratch_a[..], &mut self.scratch_b[..]);
-            for (d, &x) in cur.iter_mut().zip(input.plane(c)) {
+            let (mut current, mut next) = (&mut self.scratch_a[..], &mut self.scratch_b[..]);
+            for (d, &x) in current.iter_mut().zip(input.plane(c)) {
                 *d = x.convert_to::<F>();
             }
-            let mut clean = all_finite(&cur[..n]);
+            let mut clean = all_finite(&current[..n]);
             for j in 0..stages {
                 let n_in = n << j;
                 if j + 1 < stages {
                     up_stage(
                         &mut self.up_stages[j],
                         c,
-                        &cur[..n_in],
+                        &current[..n_in],
                         &mut next[..2 * n_in],
                     );
                     clean &= all_finite(&next[..2 * n_in]);
-                    core::mem::swap(&mut cur, &mut next);
+                    core::mem::swap(&mut current, &mut next);
                 } else {
                     let out = &mut self.high[c * high_frames..(c + 1) * high_frames];
-                    up_stage(&mut self.up_stages[j], c, &cur[..n_in], out);
+                    up_stage(&mut self.up_stages[j], c, &current[..n_in], out);
                     clean &= all_finite(out);
                 }
             }
@@ -637,18 +637,23 @@ impl<F: Float> IirOversampler<F> {
         let stages = self.down.len();
         let high_frames = n << stages;
         for c in 0..self.width.count() {
-            let (mut cur, mut next) = (&mut self.scratch_a[..], &mut self.scratch_b[..]);
-            cur[..high_frames]
+            let (mut current, mut next) = (&mut self.scratch_a[..], &mut self.scratch_b[..]);
+            current[..high_frames]
                 .copy_from_slice(&self.processed[c * high_frames..(c + 1) * high_frames]);
-            let mut clean = all_finite(&cur[..high_frames]);
+            let mut clean = all_finite(&current[..high_frames]);
             for k in 0..stages {
                 let j = stages - 1 - k;
                 let n_out = n << j;
-                down_stage(&mut self.down[j], c, &cur[..2 * n_out], &mut next[..n_out]);
+                down_stage(
+                    &mut self.down[j],
+                    c,
+                    &current[..2 * n_out],
+                    &mut next[..n_out],
+                );
                 clean &= all_finite(&next[..n_out]);
-                core::mem::swap(&mut cur, &mut next);
+                core::mem::swap(&mut current, &mut next);
             }
-            for (o, &y) in output.plane_mut(c)[..n].iter_mut().zip(&cur[..n]) {
+            for (o, &y) in output.plane_mut(c)[..n].iter_mut().zip(&current[..n]) {
                 *o = y.convert_to::<S>();
             }
             if !clean {

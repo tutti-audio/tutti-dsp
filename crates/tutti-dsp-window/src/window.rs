@@ -107,14 +107,14 @@ pub(crate) fn cola_ripple<W: Window + ?Sized>(window: &W, size: usize, overlap: 
     let hop = (size / overlap).max(1);
     let w = window.coefficients(size);
     let frames = 4 * overlap;
-    let mut acc = vec![0.0f64; frames * hop + size];
+    let mut overlap_sum = vec![0.0f64; frames * hop + size];
     for f in 0..frames {
         for (i, &v) in w.iter().enumerate() {
-            acc[f * hop + i] += v * v;
+            overlap_sum[f * hop + i] += v * v;
         }
     }
 
-    let interior = &acc[size..frames * hop];
+    let interior = &overlap_sum[size..frames * hop];
     if interior.is_empty() {
         return 0.0;
     }

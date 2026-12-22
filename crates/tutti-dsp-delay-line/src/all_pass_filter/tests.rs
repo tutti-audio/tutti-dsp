@@ -98,9 +98,12 @@ fn freeverbs_all_pass_is_its_transfer_function() {
     assert!((dtft_magnitude(&h, PI / d as f64) - (2.0 + g) / (1.0 + g)).abs() < 1e-12);
     for w in [0.3, 1.1, 2.9] {
         let a = d as f64 * w;
-        let num = ((1.0 + g) * a.cos() - 1.0).hypot(-(1.0 + g) * a.sin());
+        let numerator = ((1.0 + g) * a.cos() - 1.0).hypot(-(1.0 + g) * a.sin());
         let den = (1.0 - g * a.cos()).hypot(g * a.sin());
-        assert!((dtft_magnitude(&h, w) - num / den).abs() < 1e-12, "w = {w}");
+        assert!(
+            (dtft_magnitude(&h, w) - numerator / den).abs() < 1e-12,
+            "w = {w}"
+        );
     }
 }
 

@@ -151,14 +151,14 @@ fn model(master: f64, slave: f64, frames: usize) -> Vec<f64> {
 #[test]
 fn a_synced_saw_corrects_the_reset_and_the_slaves_own_wraps() {
     let table = Arc::new(MinBlepTable::new(&[0.0, 1.0], NonZeroUsize::MIN).unwrap());
-    let mut osc = MinBlepSynced::new(MinBlepWave::Saw, table);
+    let mut oscillator = MinBlepSynced::new(MinBlepWave::Saw, table);
     // The master's period is 4.8 samples and the slave's 3.2258, so no jump falls on a sample.
     let one = SampleRate::new(1.0).unwrap();
     let master = OscillatorStep::<f64>::new(Hz::new(5.0 / 24.0), one);
     let slave = OscillatorStep::<f64>::new(Hz::new(0.31), one);
     let want = model(5.0 / 24.0, 0.31, 120);
     for (n, w) in want.iter().enumerate() {
-        let y = osc.tick(master, slave);
+        let y = oscillator.tick(master, slave);
         assert!((y - w).abs() < 1e-9, "{n}: {y} against {w}");
     }
 }

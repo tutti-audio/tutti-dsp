@@ -416,9 +416,9 @@ fn the_mean_square_converges_to_the_waveforms() {
     ] {
         let mut last = 0.0;
         for n in [1, 4, 16, 64, 128] {
-            let ms = mean_square(series, n);
-            assert!(ms > last && ms < limit, "{series:?} N={n}: {ms}");
-            last = ms;
+            let mean = mean_square(series, n);
+            assert!(mean > last && mean < limit, "{series:?} N={n}: {mean}");
+            last = mean;
         }
     }
     // The tail bound of the saw: the sum of `2 / (pi^2 n^2)` over `n > N` is below `2 / (pi^2 N)`.

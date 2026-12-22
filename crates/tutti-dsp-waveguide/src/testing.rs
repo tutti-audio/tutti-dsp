@@ -13,12 +13,12 @@ pub(crate) fn peak(x: &[f64], lo: f64, hi: f64) -> f64 {
         .enumerate()
         .map(|(n, &v)| v * (0.5 - 0.5 * (TAU * n as f64 / len).cos()))
         .collect();
-    let mag = |w: f64| dtft_magnitude(&windowed, w);
+    let magnitude = |w: f64| dtft_magnitude(&windowed, w);
     let phi = (5.0f64.sqrt() - 1.0) / 2.0;
     let (mut a, mut b) = (lo, hi);
     for _ in 0..80 {
         let (c, d) = (b - phi * (b - a), a + phi * (b - a));
-        if mag(c) > mag(d) {
+        if magnitude(c) > magnitude(d) {
             b = d;
         } else {
             a = c;

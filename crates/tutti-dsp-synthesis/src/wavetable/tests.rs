@@ -52,8 +52,8 @@ fn spectrum(x: &[f64]) -> Vec<realfft::num_complex::Complex<f64>> {
 
 fn play(table: &Arc<Wavetable<f64>>, hz: f64, position: f64, len: usize) -> Vec<f64> {
     let step = WavetableStep::new(table, Hz::new(hz), RATE, normalized(position));
-    let mut osc = WavetableOscillator::new(Arc::clone(table));
-    (0..len).map(|_| osc.tick(step)).collect()
+    let mut oscillator = WavetableOscillator::new(Arc::clone(table));
+    (0..len).map(|_| oscillator.tick(step)).collect()
 }
 
 /// **Level `j` is its waveform with the DFT bins above `K_j = N / 2^(j+2)` zeroed**: those bins
@@ -402,14 +402,14 @@ fn a_clone_shares_the_table_and_runs_on_its_own_phase() {
 fn a_frequency_that_is_not_finite_stops_the_phase() {
     let waveform: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
     let t = table(&[waveform]);
-    let mut osc = WavetableOscillator::new(Arc::clone(&t));
+    let mut oscillator = WavetableOscillator::new(Arc::clone(&t));
     let run = WavetableStep::new(&t, Hz::new(1_000.0), RATE, normalized(0.0));
     for _ in 0..5 {
-        osc.tick(run);
+        oscillator.tick(run);
     }
     let stopped = WavetableStep::new(&t, Hz::new(f64::NAN), RATE, normalized(0.0));
-    let at_rest = osc.tick(stopped);
+    let at_rest = oscillator.tick(stopped);
     for _ in 0..4 {
-        assert_eq!(osc.tick(stopped), at_rest);
+        assert_eq!(oscillator.tick(stopped), at_rest);
     }
 }

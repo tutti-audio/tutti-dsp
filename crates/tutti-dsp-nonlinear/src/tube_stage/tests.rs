@@ -276,12 +276,12 @@ fn a_hot_sine_follows_the_load_line_solved_by_bisection() {
         let mut s = stage(drive);
         let x = sine(1_000.0, 1.0, 6 * PERIOD);
         let y = run(&mut s, &x);
-        let amp = 10f64.powf(drive / 20.0) * FULL_SCALE;
+        let amplitude = 10f64.powf(drive / 20.0) * FULL_SCALE;
         let (mut shaped_prev, mut out_prev) = (0.0, 0.0);
         let mut worst = 0.0f64;
         let mut swing = 0.0f64;
         for (&x, &got) in x.iter().zip(&y) {
-            let shaped = (plate - load_line(grid + amp * x)) * s.per_volt;
+            let shaped = (plate - load_line(grid + amplitude * x)) * s.per_volt;
             let out = r * out_prev + shaped - shaped_prev;
             (shaped_prev, out_prev) = (shaped, out);
             worst = worst.max((got - out).abs());
