@@ -3,6 +3,7 @@ use crate::DelayTime;
 use crate::testing::binary_rate;
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{assert_close, assert_tail_covers, impulse, tail_stimuli, wide_signal};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_music::{NoteDuration, NoteValue};
 use tutti_units::Db;
@@ -69,11 +70,23 @@ impl Rig {
     }
 
     /// `audio` (one slice per channel) through the delay in blocks of `block`, with the time and
-    /// feedback signals when given.
+    /// feedback offsets (linear, in seconds and in feedback) where given and zeros where not.
     fn run_in(
         &mut self,
         audio: &[Vec<f32>],
         signals: [Option<&[f32]>; 2],
+        block: usize,
+    ) -> Vec<Vec<f32>> {
+        let laws = [Offset::Linear; 2];
+        self.run_with(audio, signals, laws, block)
+    }
+
+    /// [`run_in`](Self::run_in) with the law of each signal.
+    fn run_with(
+        &mut self,
+        audio: &[Vec<f32>],
+        signals: [Option<&[f32]>; 2],
+        laws: [Offset; 2],
         block: usize,
     ) -> Vec<Vec<f32>> {
         let width = ChannelCount::clamped(audio.len());
@@ -85,9 +98,16 @@ impl Rig {
             let len = end - at;
             let flat: Vec<f32> = audio.iter().flat_map(|c| c[at..end].to_vec()).collect();
             let mut result = vec![0.0f32; flat.len()];
+            let zeros = vec![0.0f32; len];
             let signals = DelaySignals {
-                time: signals[0].map(|s| &s[at..end]),
-                feedback: signals[1].map(|s| &s[at..end]),
+                time: Modulation {
+                    law: laws[0],
+                    frames: signals[0].map_or(&zeros[..], |s| &s[at..end]),
+                },
+                feedback: Modulation {
+                    law: laws[1],
+                    frames: signals[1].map_or(&zeros[..], |s| &s[at..end]),
+                },
             };
             let mut block = Block::new(
                 Planes::new(&flat, width).unwrap(),
@@ -129,6 +149,18 @@ impl Rig {
 }
 
 /// A rig of `layout` at `c`, at the binary rate.
+/// Offsets of zero for time and feedback.
+fn silent<F: Float>(zeros: &[F]) -> DelaySignals<'_, F> {
+    let zeros = Modulation {
+        law: Offset::Linear,
+        frames: zeros,
+    };
+    DelaySignals {
+        time: zeros,
+        feedback: zeros,
+    }
+}
+
 fn runner(layout: &DelayLayout, c: &DelayControls) -> Rig {
     Rig::at(layout, c, binary_rate())
 }
@@ -316,23 +348,24 @@ fn a_time_ramp_is_bounded_by_the_slew_and_lands_exactly() {
     assert!((at(3999) - 400.0).abs() < 2e-3, "and fixed: {}", at(3999));
 }
 
-/// A time signal, in seconds, is the delay of **every frame**: a ramp through a delay swept by a sine
-/// (a flanger's) is the ramp at the signal's time, `y[n] = n - tau[n]`, read off the output frame by
-/// frame; and a frame that is not finite is the ramped delay (here 20 frames), and one past the
-/// longest delay is the longest.
+/// A time offset, in seconds, is added to the delay of **every frame**: a ramp through a delay swept
+/// by a sine (a flanger's) is the ramp at the cell's 20 frames plus the offset, `y[n] = n - tau[n]`,
+/// read off the output frame by frame; a frame that is not finite is the cell's delay, one far past
+/// the longest delay is the longest and one far below none is no delay.
 #[test]
-fn a_time_signal_is_the_delay_of_each_frame() {
+fn a_time_offset_is_added_to_the_delay_of_each_frame() {
     let layout = mono(InterpolationMode::Linear);
     let len = 4_000;
-    let tau = |n: usize| -> f32 {
+    let offset = |n: usize| -> f32 {
         match n % 500 {
             100 => f32::NAN,
             200 => f32::INFINITY,
             300 => 1e9,
-            _ => (40.0 + 25.0 * (n as f32 * 0.01).sin()) / 1024.0,
+            400 => -1e9,
+            _ => (20.0 + 25.0 * (n as f32 * 0.01).sin()) / 1024.0,
         }
     };
-    let signal: Vec<f32> = (0..len).map(tau).collect();
+    let signal: Vec<f32> = (0..len).map(offset).collect();
     let ramp: Vec<f32> = (0..len).map(|n| n as f32).collect();
     let mut k = runner(&layout, &controls(20.0 / 1024.0, 0.0, 0.0));
     let y = k.run_in(&[ramp], [Some(&signal), None], 64).remove(0);
@@ -342,7 +375,8 @@ fn a_time_signal_is_the_delay_of_each_frame() {
             // Past the longest delay (1024 frames) the line holds only the zeros from before the
             // start: not compared.
             300 => continue,
-            _ => f64::from(signal[n]) * 1024.0,
+            400 => 0.0,
+            _ => 20.0 + f64::from(signal[n]) * 1024.0,
         };
         let got = n as f64 - f64::from(y[n]);
         assert!(
@@ -357,23 +391,119 @@ fn a_time_signal_is_the_delay_of_each_frame() {
         .run_in(&[impulse(1_300)], [Some(&signal), None], 64)
         .remove(0);
     assert_eq!(y.iter().position(|&s| s != 0.0), Some(1024));
+    // None: an impulse swept to -1e9 s is heard at once.
+    let signal = vec![-1e9f32; 64];
+    let mut k = runner(&layout, &controls(20.0 / 1024.0, 0.0, 0.0));
+    let y = k
+        .run_in(&[impulse(64)], [Some(&signal), None], 64)
+        .remove(0);
+    assert_eq!(y.iter().position(|&s| s != 0.0), Some(0));
 }
 
-/// A feedback signal is the feedback of every frame: fixed at `g` it is the echo train of a cell at
-/// `g`; a frame that is not finite is the ramped cell's (here 0.5); and a value past the stable
-/// range is the range's last (0.99).
+/// A time offset follows its law at every frame: an octave offset scales the cell's delay by
+/// `2^offset` (16 frames at +1 is 32, at -1 is 8) and a decibel one by `10^(offset / 20)`.
 #[test]
-fn a_feedback_signal_is_the_feedback_of_each_frame() {
+fn a_time_offset_follows_its_law_at_each_frame() {
+    let layout = mono(InterpolationMode::Linear);
+    let len = 3_000;
+    let ramp: Vec<f32> = (0..len).map(|n| n as f32).collect();
+    let steps = [0.0f32, 1.0, -1.0, 0.5, -0.25, 2.0];
+    let signal: Vec<f32> = (0..len).map(|n| steps[(n / 7) % steps.len()]).collect();
+    let mut k = runner(&layout, &controls(16.0 / 1024.0, 0.0, 0.0));
+    let y = k
+        .run_with(
+            core::slice::from_ref(&ramp),
+            [Some(&signal), None],
+            [Offset::Octaves, Offset::Linear],
+            64,
+        )
+        .remove(0);
+    for (n, (&x, &out)) in signal.iter().zip(&y).enumerate().skip(1_200) {
+        let want = 16.0 * f64::from(x).exp2();
+        let got = n as f64 - f64::from(out);
+        assert!(
+            (got - want).abs() < 2e-3,
+            "octaves, frame {n}: {got}, want {want}"
+        );
+    }
+    // 20 log10(2) dB is a doubling.
+    let doubling = 20.0 * core::f64::consts::LN_2 / core::f64::consts::LN_10;
+    let signal = vec![doubling as f32; len];
+    let mut k = runner(&layout, &controls(16.0 / 1024.0, 0.0, 0.0));
+    let y = k
+        .run_with(
+            &[ramp],
+            [Some(&signal), None],
+            [Offset::Decibels, Offset::Linear],
+            64,
+        )
+        .remove(0);
+    for (n, &out) in y.iter().enumerate().skip(1_200) {
+        let got = n as f64 - f64::from(out);
+        assert!((got - 32.0).abs() < 2e-3, "decibels, frame {n}: {got}");
+    }
+}
+
+/// The offset is added after the cell's ramp and never ramped itself: with the cell sliding from 20
+/// frames to 600, an offset that steps by 10 frames at once moves the delay by exactly 10 at that
+/// frame, on top of the slide the cell gives with no offset.
+#[test]
+fn an_offset_steps_at_once_while_a_cell_jump_still_ramps() {
+    let layout = mono(InterpolationMode::Linear);
+    let len = 3_000;
+    let ramp: Vec<f32> = (0..len).map(|n| n as f32).collect();
+    let step = 1_000;
+    let signal: Vec<f32> = (0..len)
+        .map(|n| if n < step { 0.0 } else { 10.0 / 1024.0 })
+        .collect();
+    let render = |signal: Option<&[f32]>| {
+        let mut k = runner(&layout, &controls(20.0 / 1024.0, 0.0, 0.0));
+        k.retarget(&controls(600.0 / 1024.0, 0.0, 0.0));
+        k.run_in(core::slice::from_ref(&ramp), [signal, None], 64)
+            .remove(0)
+    };
+    let (with, without) = (render(Some(&signal)), render(None));
+    // The cell is still sliding at the step: a jump that was not ramped would be at 600 already.
+    let slide = step as f64 - f64::from(without[step]);
+    assert!(slide > 20.0 && slide < 590.0, "the cell is at {slide}");
+    for n in 100..len {
+        let extra = f64::from(without[n]) - f64::from(with[n]);
+        let want = if n < step { 0.0 } else { 10.0 };
+        assert!(
+            (extra - want).abs() < 2e-3,
+            "frame {n}: {extra}, want {want}"
+        );
+    }
+}
+
+/// While the delay is synced to a tempo its time is the notes', and a time offset moves nothing.
+#[test]
+fn a_time_offset_moves_nothing_while_the_delay_is_synced() {
+    let layout = mono(InterpolationMode::Linear);
+    let len = 2_000;
+    let signal = vec![0.25f32; len];
+    let render = |signal: Option<&[f32]>| {
+        let mut rig = synced_at(&layout, bpm(120.0));
+        rig.run_in(&[impulse(len)], [signal, None], 64).remove(0)
+    };
+    assert_eq!(render(Some(&signal)), render(None));
+}
+
+/// A feedback offset is added to the cell's feedback (0.5): the sum `g` is the echo train of a cell
+/// at `g`; a frame that is not finite is the cell's 0.5; and a sum past the stable range is the
+/// range's last (0.99), one below 0 is 0.
+#[test]
+fn a_feedback_offset_is_added_to_the_feedback_of_each_frame() {
     let (d, len) = (16usize, 16 * 8 + 5);
     let layout = mono(InterpolationMode::Linear);
-    for (level, g) in [
-        (0.8f32, 0.8f32),
+    for (offset, g) in [
+        (0.3f32, 0.8f32),
         (f32::NAN, 0.5),
         (f32::INFINITY, 0.5),
-        (5.0, 0.99),
+        (4.5, 0.99),
         (-2.0, 0.0),
     ] {
-        let signal = vec![level; len];
+        let signal = vec![offset; len];
         let mut k = runner(&layout, &controls(d as f64 / 1024.0, 0.5, 0.0));
         let y = k
             .run_in(&[impulse(len)], [None, Some(&signal)], 64)
@@ -386,8 +516,77 @@ fn a_feedback_signal_is_the_feedback_of_each_frame() {
             };
             assert!(
                 (s - want).abs() < 1e-5,
-                "signal gives {g}, frame {i}: {s}, want {want}"
+                "offset {offset} gives {g}, frame {i}: {s}, want {want}"
             );
+        }
+    }
+}
+
+/// A feedback offset follows its law: a decibel offset of -6.0206 dB halves the cell's feedback
+/// (0.5 to 0.25), and an octave one of +1 doubles it.
+#[test]
+fn a_feedback_offset_follows_its_law() {
+    let (d, len) = (16usize, 16 * 5 + 5);
+    let layout = mono(InterpolationMode::Linear);
+    let halving = -20.0 * core::f64::consts::LN_2 / core::f64::consts::LN_10;
+    for (law, offset, g) in [
+        (Offset::Decibels, halving as f32, 0.25f32),
+        (Offset::Octaves, 1.0, 1.0),
+        (Offset::Octaves, -1.0, 0.25),
+    ] {
+        let signal = vec![offset; len];
+        let mut k = runner(&layout, &controls(d as f64 / 1024.0, 0.5, 0.0));
+        let y = k
+            .run_with(
+                &[impulse(len)],
+                [None, Some(&signal)],
+                [Offset::Linear, law],
+                64,
+            )
+            .remove(0);
+        // 1.0 is past the stable range: the sum is clamped to 0.99.
+        let g = g.min(0.99);
+        for n in 1..=3 {
+            let got = y[n * d];
+            let want = g.powi(n as i32 - 1);
+            assert!(
+                (got - want).abs() < 1e-5,
+                "{law:?} {offset}: echo {n} {got}, want {want}"
+            );
+        }
+    }
+}
+
+/// With every offset 0 the delay is its cells alone, to the bit: at integer delays and the feedback
+/// 0.5 an impulse is heard at `(k + 1) d` frames with the amplitude `0.5^k` exactly and nowhere else,
+/// in each interpolation mode, whatever the law of the zeros.
+#[test]
+fn an_offset_of_zero_is_the_cells_alone_to_the_bit() {
+    let (d, len) = (24usize, 24 * 9);
+    let zeros = vec![0.0f32; len];
+    for mode in [
+        InterpolationMode::Nearest,
+        InterpolationMode::Linear,
+        InterpolationMode::CubicHermite,
+    ] {
+        for law in [Offset::Linear, Offset::Octaves, Offset::Decibels] {
+            let mut k = runner(&mono(mode), &controls(d as f64 / 1024.0, 0.5, 0.0));
+            let y = k
+                .run_with(
+                    &[impulse(len)],
+                    [Some(&zeros), Some(&zeros)],
+                    [law, law],
+                    64,
+                )
+                .remove(0);
+            for (i, &s) in y.iter().enumerate() {
+                let want = if i >= d && i % d == 0 {
+                    0.5f32.powi((i / d - 1) as i32)
+                } else {
+                    0.0
+                };
+                assert_eq!(s.to_bits(), want.to_bits(), "{mode:?} {law:?} frame {i}");
+            }
         }
     }
 }
@@ -481,7 +680,7 @@ fn any_split_of_the_stream_renders_the_same_bits() {
                 k.run_in(&x, signals, block)
             };
             let whole = render(len);
-            for block in [1, 7, 16, 64, 333] {
+            for block in [1, 7, 16, 17, 64, 333, 512] {
                 assert_eq!(render(block), whole, "blocks of {block}");
             }
             assert!(whole[0].iter().any(|&s| s != 0.0));
@@ -537,7 +736,8 @@ fn run_wide(layout: &DelayLayout, c: &DelayControls, x: &[Vec<f64>]) -> Vec<Vec<
         PlanesMut::new(&mut out, width).unwrap(),
     )
     .unwrap();
-    delay.process(DelaySignals::default(), &mut block).unwrap();
+    let zeros = vec![0.0f64; len];
+    delay.process(silent(&zeros), &mut block).unwrap();
     out.chunks(len).map(<[f64]>::to_vec).collect()
 }
 
@@ -607,7 +807,7 @@ fn a_block_of_another_width_is_refused() {
     )
     .unwrap();
     assert!(matches!(
-        k.delay.process(DelaySignals::default(), &mut block),
+        k.delay.process(silent(&[0.0f32; 8]), &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     assert_eq!(output, [9.0; 8]);
@@ -1331,17 +1531,21 @@ fn a_note_longer_than_the_line_reads_as_the_longest() {
 fn a_signal_shorter_than_the_block_is_refused() {
     let mut k = runner(&stereo(), &controls(0.01, 0.0, 0.0));
     let signal = [0.01f32; 8];
+    let linear = |frames| Modulation {
+        law: Offset::Linear,
+        frames,
+    };
     for which in 0..2 {
-        let short = &signal[..7];
+        let short = linear(&signal[..7]);
         let signals = if which == 0 {
             DelaySignals {
-                time: Some(short),
-                feedback: None,
+                time: short,
+                feedback: linear(&signal),
             }
         } else {
             DelaySignals {
-                time: None,
-                feedback: Some(short),
+                time: linear(&signal),
+                feedback: short,
             }
         };
         let input = [1.0f32; 16];
@@ -1362,8 +1566,8 @@ fn a_signal_shorter_than_the_block_is_refused() {
     }
     let long = [0.01f32; 9];
     let signals = DelaySignals {
-        time: Some(&long),
-        feedback: Some(&signal),
+        time: linear(&long),
+        feedback: linear(&signal),
     };
     let input = [1.0f32; 16];
     let mut output = [9.0f32; 16];
@@ -1396,7 +1600,7 @@ fn a_delay_with_its_time_moving_reaches_rest_at_the_highest_feedback() {
                     .collect::<Vec<_>>();
                 2
             ];
-            let time = |n: usize| -> f32 { 0.005 + 0.000_15 * (n as f32 * 0.19).sin() };
+            let time = |n: usize| -> f32 { 0.000_15 * (n as f32 * 0.19).sin() };
             let drive = |rig: &mut Rig, audio: &[Vec<f32>], at: usize| {
                 let t: Vec<f32> = (at..at + audio[0].len()).map(time).collect();
                 rig.run_in(audio, [Some(&t), None], 64)

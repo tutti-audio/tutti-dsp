@@ -10,6 +10,7 @@ Delay lines and the effects built from them: an interpolating delay line, comb a
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_delay_line::{Delay, DelayControls, DelayLayout, DelaySignals, DelayTime};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_units::{Feedback, SampleRate, Samples, Seconds};
 
 // A mono delay of up to a second, at 1 kHz: 20 frames of delay, half of it fed back.
@@ -34,7 +35,10 @@ let mut block = Block::new(
     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 )
 .unwrap();
-delay.process(DelaySignals::default(), &mut block).unwrap();
+// No signal drives the time or the feedback: offsets of zero leave them as they are.
+let zeros = [0.0f32; 64];
+let silent = Modulation { law: Offset::Linear, frames: &zeros };
+delay.process(DelaySignals { time: silent, feedback: silent }, &mut block).unwrap();
 // The impulse appears 20 frames later, and each echo is half the last.
 assert_eq!((output[20], output[40], output[60]), (1.0, 0.5, 0.25));
 ```

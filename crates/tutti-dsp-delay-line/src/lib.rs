@@ -29,8 +29,8 @@
 //!   a block with its coefficient on a ramp it owns.
 //! - [`Delay`] is a feedback delay of any width over a block, with the times, feedbacks and
 //!   cross-feedback of its [`DelayControls`] on ramps it owns, a time that follows a tempo through
-//!   [`NoteTimes`], a [`FeedbackRouting`] between the channels, and [`DelaySignals`] that drive the
-//!   time and the feedback of every frame. [`DelayLayout`] is what it is built to, [`DelayTime`] the
+//!   [`NoteTimes`], a [`FeedbackRouting`] between the channels, and [`DelaySignals`], the per-frame
+//!   offsets added to the time and the feedback after their ramps. [`DelayLayout`] is what it is built to, [`DelayTime`] the
 //!   longest delay it holds, and [`DELAY_SLEW`] the speed at which a delay time may move.
 //! - [`stable_pair`] scales a feedback and a cross-feedback that feed one loop to a sum under
 //!   [`Feedback::MAX_STABLE`](tutti_units::Feedback::MAX_STABLE).

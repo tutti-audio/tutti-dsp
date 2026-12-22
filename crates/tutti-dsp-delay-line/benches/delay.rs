@@ -11,6 +11,7 @@ use tutti_dsp_delay_line::{
     AllPassFilter, AllPassForm, Comb, CombFilter, CombForm, Delay, DelayControls, DelayLayout,
     DelaySignals, DelayTime,
 };
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_section::OnePole;
 use tutti_units::{AllPassCoefficient, Bipolar, Feedback, SampleRate, Samples, Seconds};
 
@@ -67,6 +68,15 @@ fn block_bench(
 }
 
 fn blocks(c: &mut Criterion) {
+    let zeros = [0.0f32; FRAMES];
+    let silent = Modulation {
+        law: Offset::Linear,
+        frames: &zeros[..],
+    };
+    let silent = DelaySignals {
+        time: silent,
+        feedback: silent,
+    };
     let mut comb = Comb::<f32>::new(
         ChannelCount::STEREO,
         CombForm::Feedback,
@@ -105,7 +115,7 @@ fn blocks(c: &mut Criterion) {
             &format!("{name}_at_rest"),
             width,
             |block| {
-                delay.process(DelaySignals::default(), block).unwrap();
+                delay.process(silent, block).unwrap();
             },
         );
         let mut moving = Delay::<f32>::new(&layout, RATE, Samples::new(240));
@@ -126,7 +136,7 @@ fn blocks(c: &mut Criterion) {
                     },
                     None,
                 );
-                moving.process(DelaySignals::default(), block).unwrap();
+                moving.process(silent, block).unwrap();
             },
         );
     }

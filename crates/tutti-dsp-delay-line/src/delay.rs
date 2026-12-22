@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MAX_CHANNELS};
-use tutti_dsp_interpolation::{Position, Ramp, RampBlock, Steps};
+use tutti_dsp_interpolation::{Modulation, Position, Ramp, RampBlock, Steps};
 use tutti_units::{
     Bpm, Db, Feedback, Latency, ReadPosition, SampleRate, SampleSpan, Samples, Seconds, Tail,
 };
@@ -14,18 +14,21 @@ use crate::{
     InterpolationMode, NoteTimes,
 };
 
-/// The per-frame control signals a delay reads beside its audio, in the audio's float, each
-/// `None` where nothing drives it. A signal is at least as long as the frames a call renders:
+/// The per-frame offsets a delay adds to its controls, in the audio's float. Both are required: a
+/// control that nothing drives takes a signal of zeros, which leaves the control's value as it is,
+/// bit for bit. A signal is at least as long as the frames a call renders:
 /// [`process`](Delay::process) refuses a shorter one and renders nothing.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct DelaySignals<'a, F> {
-    /// The delay time in seconds, of every channel, while the delay is
-    /// [`Free`](DelaySync::Free). A frame that is not finite is not driven: the ramped delay is
-    /// read; one past the longest delay reads the longest.
-    pub time: Option<&'a [F]>,
-    /// The feedback, in `0..=`[`Feedback::MAX_STABLE`] (a frame past it is clamped there, and one that
-    /// is not finite is not driven: the ramped feedback is read).
-    pub feedback: Option<&'a [F]>,
+    /// The offset of the delay time, of every channel, added by its law to each channel's ramped
+    /// time in seconds (a [`Linear`](tutti_dsp_interpolation::Offset::Linear) offset is seconds)
+    /// while the delay is [`Free`](DelaySync::Free); while it is [`Synced`](DelaySync::Synced) the
+    /// signal moves nothing. The sum is clamped into the line: a delay past the longest reads the longest and one below 0
+    /// is no delay.
+    pub time: Modulation<'a, F>,
+    /// The offset of the feedback, added by its law to the ramped feedback. The sum is clamped into
+    /// `0..=`[`Feedback::MAX_STABLE`].
+    pub feedback: Modulation<'a, F>,
 }
 
 /// A feedback delay of any width: a [`DelayLine`] per channel, the loop that recirculates each
@@ -48,8 +51,9 @@ pub struct DelaySignals<'a, F> {
 /// so a switch between the two moves each channel from where it is. The time ramps at most
 /// [`DELAY_SLEW`] frames of delay per frame (a moving delay is a pitch bend, so its speed is
 /// bounded and not its duration); the feedback and the cross-feedback ramp over the `steps` the
-/// delay was built with. A [`DelaySignals`] frame drives the time or the feedback of that frame
-/// directly, and is not ramped: a delay time moved at audio rate is a flanger.
+/// delay was built with. A [`DelaySignals`] frame is added to the ramped time or feedback of that
+/// frame and is never ramped itself: a delay time moved at audio rate is a flanger, and a jump of the
+/// control under it still ramps.
 ///
 /// The delay owns its ramps, and its render does not depend on where the stream is cut into blocks.
 ///
@@ -66,6 +70,7 @@ pub struct DelaySignals<'a, F> {
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_delay_line::{Delay, DelayControls, DelayLayout, DelaySignals, DelayTime};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::{SampleRate, Samples, Seconds};
 ///
 /// let rate = SampleRate::new(1_000.0).unwrap();
@@ -82,7 +87,9 @@ pub struct DelaySignals<'a, F> {
 ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
 /// )
 /// .unwrap();
-/// delay.process(DelaySignals::default(), &mut block).unwrap();
+/// let zeros = [0.0f32; 64];
+/// let silent = Modulation { law: Offset::Linear, frames: &zeros };
+/// delay.process(DelaySignals { time: silent, feedback: silent }, &mut block).unwrap();
 /// assert_eq!(output.iter().position(|&y| y != 0.0), Some(20));
 /// ```
 #[derive(Clone, Debug)]
@@ -236,6 +243,7 @@ impl<F: Float> Delay<F> {
     /// use tutti_dsp_delay_line::{
     ///     Delay, DelayControls, DelayLayout, DelaySignals, DelaySync, DelayTime,
     /// };
+    /// use tutti_dsp_interpolation::{Modulation, Offset};
     /// use tutti_units::{Bpm, SampleRate, Samples, Seconds};
     ///
     /// let rate = SampleRate::new(1_000.0).unwrap();
@@ -253,7 +261,9 @@ impl<F: Float> Delay<F> {
     ///     PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
     /// )
     /// .unwrap();
-    /// delay.process(DelaySignals::default(), &mut block).unwrap();
+    /// let zeros = [0.0f32; 600];
+    /// let silent = Modulation { law: Offset::Linear, frames: &zeros };
+    /// delay.process(DelaySignals { time: silent, feedback: silent }, &mut block).unwrap();
     /// assert_eq!(output.iter().position(|&y| y != 0.0), Some(500));
     /// ```
     pub fn retarget(&mut self, controls: &DelayControls, tempo: Option<Bpm>) {
@@ -408,9 +418,10 @@ impl<F: Float> Delay<F> {
     /// Runs the block's input through the delay into its output, frame `i` at the ramps' step
     /// `taken + 1 + i`.
     ///
-    /// Channel `c` of the input feeds channel `c` of the output. A time signal frame is clamped into
-    /// the line, and one that is not finite is the ramped delay; a feedback signal frame is clamped
-    /// into the stable range, and one that is not finite is the ramped feedback.
+    /// Channel `c` of the input feeds channel `c` of the output. Each channel's time is its ramped
+    /// time moved by the time signal's offset of the frame, and the feedback is the ramped feedback
+    /// moved by the feedback signal's: the sum is clamped into the line and into the stable range,
+    /// and an offset that is not finite is 0. A signal of zeros is the controls alone, bit for bit.
     ///
     /// # Errors
     ///
@@ -426,14 +437,8 @@ impl<F: Float> Delay<F> {
         block.check_channels(width, width)?;
         let frames = block.frames();
         let n = frames.get();
-        for signal in [signals.time, signals.feedback].into_iter().flatten() {
-            if signal.len() < n {
-                return Err(BlockMismatch::Frames {
-                    expected: frames,
-                    found: Samples::new(signal.len()),
-                });
-            }
-        }
+        signals.time.check(frames)?;
+        signals.feedback.check(frames)?;
         let w = width.count();
         let (input, mut output) = block.split();
         let xs: [&[F]; MAX_CHANNELS] =
@@ -450,61 +455,56 @@ impl<F: Float> Delay<F> {
             core::array::from_fn(|c| self.time[c].block(frames));
         let feedback = self.feedback.block(frames);
         let cross = self.cross.block(frames);
-        let moving = times[..w].iter().any(|t| t.blended().get() > 0)
-            || feedback.blended().get() > 0
-            || cross.blended().get() > 0;
 
-        let bound = F::from_unit(Feedback::MAX_STABLE);
-        // The pair in the state float: one inside `bound` is as it is, and one past it is scaled by
-        // `stable_pair`.
-        let bounded = |feedback: F, cross: F| -> (F, F) {
-            let (feedback, cross) = stable_pair(
-                Feedback::clamped(feedback.into()),
-                Feedback::clamped(cross.into()),
-            );
+        // Self- and cross-feedback feed the same loop, so they are bounded as a pair whatever
+        // moves them.
+        let bounded = |feedback: f64, cross: f64| -> (F, F) {
+            let (feedback, cross) =
+                stable_pair(Feedback::clamped(feedback), Feedback::clamped(cross));
             (F::from_unit(feedback), F::from_unit(cross))
         };
-        // A time signal drives the delay only while it is timed in seconds.
-        let time_signal = signals.time.filter(|_| self.sync == DelaySync::Free);
-        let feedback_signal = signals.feedback;
-        // The rate crosses into the data's float once per block.
-        let signal_rate = F::from_unit(self.rate);
-        if time_signal.is_none() && feedback_signal.is_none() && !moving {
-            // Nothing moves and nothing is driven: every control is a constant of the loop, the
-            // common case and the one worth keeping tight.
-            let (fb, cf) = bounded(feedback.target(), cross.target());
-            self.run(
-                &xs[..w],
-                &mut ys[..w],
-                coupled,
-                |_| (fb, cf),
-                |c, _| times[c].target().get(),
-            );
-        } else {
-            // A feedback signal is clamped, and a frame that is not finite is the ramped feedback;
-            // self- and cross-feedback feed the same loop, so they are bounded as a pair whatever
-            // drives them.
-            let gain = |i: usize| -> (F, F) {
-                let ramped = feedback.at(i);
-                let fb = feedback_signal.and_then(|s| s.get(i)).map_or(ramped, |&x| {
-                    let x = if x.is_finite() { x } else { ramped };
-                    x.clamp(F::ZERO, bound)
-                });
-                bounded(fb, cross.at(i))
-            };
-            let delay_at = |c: usize, i: usize| -> ReadPosition {
-                // A signal frame is seconds in the audio's own float: frames in that float, then
-                // a position by the one data-to-position direction. A time driven by a signal has
-                // the signal's own precision; a time from the controls keeps the exact `from_seconds` path.
-                match time_signal.and_then(|s| s.get(i)) {
-                    Some(&x) if x.is_finite() => {
-                        ReadPosition::ZERO.saturating_add_frames((x * signal_rate).into())
-                    }
-                    _ => times[c].at(i).get(),
-                }
-            };
-            self.run(&xs[..w], &mut ys[..w], coupled, gain, delay_at);
-        }
+        // The design of a frame is a pure function of the ramped values and the frame's offset, so
+        // the last one is kept and a frame that repeats it (a constant or all-zero offset on a
+        // control at rest) costs a compare and no law. Where the stream is cut changes nothing.
+        let mut last_gain: Option<([u64; 3], (F, F))> = None;
+        let gain = |i: usize| -> (F, F) {
+            let (ramped, cross) = (feedback.at(i).into(), cross.at(i).into());
+            let offset = signals.feedback.offset(i);
+            let key = [ramped, cross, offset].map(f64::to_bits);
+            if let Some((k, pair)) = last_gain
+                && k == key
+            {
+                return pair;
+            }
+            let pair = bounded(signals.feedback.apply(ramped, i), cross);
+            last_gain = Some((key, pair));
+            pair
+        };
+        // A time signal moves the delay only while it is timed in seconds.
+        let free = self.sync == DelaySync::Free;
+        let rate = self.rate.get();
+        let mut last_delay: [Option<([u64; 2], ReadPosition)>; MAX_CHANNELS] = [None; MAX_CHANNELS];
+        let delay_at = |c: usize, i: usize| -> ReadPosition {
+            let ramped = times[c].at(i).get();
+            if !free {
+                return ramped;
+            }
+            let offset = signals.time.offset(i);
+            let key = [ramped.get(), offset.to_bits()];
+            if let Some((k, at)) = last_delay[c]
+                && k == key
+            {
+                return at;
+            }
+            // The law runs in seconds and the move is added to the position in frames, so an offset
+            // of 0 is the position itself and the line's own fraction is not rounded through seconds.
+            let seconds = ramped.span().get() / rate;
+            let moved = signals.time.apply(seconds, i);
+            let at = ramped.saturating_add_frames((moved - seconds) * rate);
+            last_delay[c] = Some((key, at));
+            at
+        };
+        self.run(&xs[..w], &mut ys[..w], coupled, gain, delay_at);
         for line in &mut self.lines {
             if !line.is_finite() {
                 line.reset();
@@ -521,8 +521,8 @@ impl<F: Float> Delay<F> {
         xs: &[&[F]],
         ys: &mut [&mut [F]],
         coupled: bool,
-        gain: impl Fn(usize) -> (F, F),
-        delay_at: impl Fn(usize, usize) -> ReadPosition,
+        mut gain: impl FnMut(usize) -> (F, F),
+        mut delay_at: impl FnMut(usize, usize) -> ReadPosition,
     ) {
         let interpolation = self.interpolation;
         let width = xs.len();

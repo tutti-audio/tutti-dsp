@@ -7,6 +7,7 @@ use tutti_dsp_delay_line::{
     ChannelTimes, Delay, DelayControls, DelayLayout, DelaySignals, DelaySync, DelayTime,
     InterpolationMode,
 };
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{Bpm, Feedback, SampleRate, Samples, Seconds};
 
@@ -28,6 +29,11 @@ fn a_delay_processes_and_retargets_without_allocating() {
     ];
     let time = [0.02f32; FRAMES];
     let feedback = [0.4f32; FRAMES];
+    let zeros = [0.0f32; FRAMES];
+    let linear = |frames| Modulation {
+        law: Offset::Linear,
+        frames,
+    };
     for layout in layouts {
         let width = layout.width();
         let mut delay = Delay::<f32>::new(&layout, rate, Samples::new(240));
@@ -54,11 +60,14 @@ fn a_delay_processes_and_retargets_without_allocating() {
                 }
                 let signals = if round % 3 == 0 {
                     DelaySignals {
-                        time: Some(&time),
-                        feedback: Some(&feedback),
+                        time: linear(&time),
+                        feedback: linear(&feedback),
                     }
                 } else {
-                    DelaySignals::default()
+                    DelaySignals {
+                        time: linear(&zeros),
+                        feedback: linear(&zeros),
+                    }
                 };
                 let mut block = Block::new(
                     Planes::new(&input, width).unwrap(),
@@ -78,7 +87,11 @@ fn a_delay_processes_and_retargets_without_allocating() {
             PlanesMut::new(&mut output, width).unwrap(),
         )
         .unwrap();
-        delay.process(DelaySignals::default(), &mut block).unwrap();
+        let silent = DelaySignals {
+            time: linear(&zeros),
+            feedback: linear(&zeros),
+        };
+        delay.process(silent, &mut block).unwrap();
         assert!(output.iter().all(|&y| y == 0.0));
     }
 }
