@@ -1,7 +1,7 @@
 use super::*;
 use crate::dynamics::DynamicsBandwidth;
 use crate::stiffness::Inharmonicity;
-use crate::testing::{assert_covers_worst_input, cents, peak, ring_frames};
+use crate::testing::{assert_covers_worst_input, cents, frames_to_rest, peak, ring_frames};
 use crate::tuning::{AVERAGE_DELAY, two_point_average};
 use core::f64::consts::TAU;
 use tutti_dsp_delay_line::AllPassForm;
@@ -1045,13 +1045,13 @@ fn any_split_of_the_stream_renders_the_same_bits_across_a_glide() {
     assert_eq!(a, b);
 }
 
-/// A glide keeps ringing after the input has stopped: the tail covers it, as the tail at the target
-/// does, for a glide down and a glide up. The loop changes in
-/// time, so each frame of the worst input is signed by the response of the output frame past the tail
-/// to an impulse at it, at -60 and -120 dB of the input's peak.
+/// While a glide is on its way the tail is `Unknown`: the loop changes in time and its memory is
+/// rebuilt where the length changes, which the lemma for a fixed loop does not cover. From the frame
+/// the glide arrives the tail is that of the loop at the target, and it covers the worst input that
+/// begins there, at -60 and -120 dB of the input's peak, for a glide down and a glide up.
 #[test]
-fn the_tail_covers_a_string_that_glides() {
-    let glide = Samples::new(300);
+fn the_tail_of_a_string_on_a_glide_is_unknown_until_it_arrives() {
+    let glide = 300;
     for (from, to) in [(880.0, 330.0), (110.0, 330.0)] {
         let target = KarplusStrongControls {
             frequency: Hz::new(to),
@@ -1060,18 +1060,27 @@ fn the_tail_covers_a_string_that_glides() {
         };
         let start = || {
             let mut s = string(from, 0.1, 48_000.0);
-            s.retarget_in(&target, glide);
+            s.retarget_in(&target, Samples::new(glide));
             s
         };
         for floor in [Db::new(-60.0), Db::new(-120.0)] {
-            let s = start();
+            let mut s = start();
+            assert_eq!(
+                s.tail(floor),
+                Tail::Unknown,
+                "{from} Hz to {to} Hz at the start"
+            );
+            s.process(&mut vec![0.0; glide - 1]);
+            assert_eq!(
+                s.tail(floor),
+                Tail::Unknown,
+                "{from} Hz to {to} Hz, a frame short"
+            );
+            s.process(&mut [0.0]);
             let Tail::Finite(tail) = s.tail(floor) else {
-                panic!("a finite tail")
+                panic!("a finite tail once it has arrived")
             };
-            let Tail::Finite(at_target) = s.tail_at(&target, floor) else {
-                panic!("a finite tail")
-            };
-            assert!(tail.get() >= at_target.get());
+            assert_eq!(s.tail(floor), s.tail_at(&target, floor));
             assert_tail_covers_probed_worst_input(
                 &format!("a glide from {from} Hz to {to} Hz, {floor:?}"),
                 tail.get(),
@@ -1079,6 +1088,7 @@ fn the_tail_covers_a_string_that_glides() {
                 400,
                 |x: &[f64]| {
                     let mut s = start();
+                    s.process(&mut vec![0.0; glide]);
                     let mut y = x.to_vec();
                     s.process(&mut y);
                     vec![y]
@@ -1086,4 +1096,164 @@ fn the_tail_covers_a_string_that_glides() {
             );
         }
     }
+}
+
+/// A string in `f32` at `rate`, lowest 20 Hz, on `controls`.
+fn rest_string(rate: SampleRate, controls: &KarplusStrongControls) -> KarplusStrong<f32> {
+    let mut s = KarplusStrong::new(LowestPitch::new(Hz::new(20.0)).unwrap(), rate);
+    s.retarget(controls);
+    s
+}
+
+/// The controls of the rest tests: a long decay, the loss filter's weight above the average's, the
+/// dynamics low-pass and the stiffness's cascade all in the loop.
+fn stiff_and_bright(decay: f64) -> KarplusStrongControls {
+    KarplusStrongControls {
+        frequency: Hz::new(110.0),
+        decay: Some(Seconds::new(decay)),
+        dynamics: Some(DynamicsBandwidth::new(Hz::new(2_000.0)).unwrap()),
+        inharmonicity: Inharmonicity::new(0.01).unwrap(),
+        ..KarplusStrongControls::DEFAULT
+    }
+}
+
+fn run_block(s: &mut KarplusStrong<f32>, block: &mut [f32]) {
+    s.process(block);
+}
+
+/// At a decay of 4 s (the loop gain `10^(-3 period / (4 fs))` a trip, 0.992 at 110 Hz and 8 kHz), with
+/// the loss filter, the dynamics low-pass and the dispersion cascade in the loop, and with a glide of
+/// 300 frames on its way as the burst goes in, a string comes to rest after the sound stops: the loop
+/// falls 60 dB in a decay time, so from a full-scale burst to the level of `negligible()` (1e-19,
+/// 380 dB under full scale) takes 380 / 60 decay times, a quarter more for the loop's own gain over the
+/// input's and the burst's, and the line to empty. At 8 kHz that is 6.33 * 4 * 1.25 * 8000 + 2 lines
+/// (about 31.7 s of silence and the lines); the figure is the same in decay times at 48 kHz.
+#[test]
+fn a_string_at_a_long_decay_comes_to_rest() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(8_000.0).unwrap();
+        let mut s = rest_string(rate, &stiff_and_bright(4.0));
+        assert!(s.is_at_rest(), "a new string");
+        s.retarget_in(
+            &KarplusStrongControls {
+                frequency: Hz::new(147.0),
+                ..stiff_and_bright(4.0)
+            },
+            Samples::new(300),
+        );
+        let limit = (380.0 / 60.0 * 4.0 * 1.25 * rate.get()) as usize + 2 * s.line.capacity().get();
+        let landed = frames_to_rest(&mut s, run_block, KarplusStrong::is_at_rest, 2_000, limit);
+        assert!(landed.is_some(), "not at rest in {limit} frames");
+        assert!(!s.glide.is_moving());
+        // At rest silence stays silence, to the bit, and the state stays 0.
+        let mut quiet = vec![0.0f32; 4_800];
+        s.process(&mut quiet);
+        assert!(quiet.iter().all(|y| y.to_bits() == 0));
+        assert!(s.is_at_rest());
+        // Sound makes it not at rest and reset makes it at rest again.
+        s.tick(1.0);
+        assert!(!s.is_at_rest());
+        s.reset();
+        assert!(s.is_at_rest());
+    });
+}
+
+/// A string that skipped the silence after it came to rest (`advance` by the frames, the states
+/// untouched) renders a sound that returns to the bit what one that ran the silence renders, with a
+/// glide that begins as the silence does and ends inside it, and the silence not a whole count of
+/// glide steps. A string that is not advanced renders differently.
+#[test]
+fn a_string_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(8_000.0).unwrap();
+        let from = stiff_and_bright(0.5);
+        let to = KarplusStrongControls {
+            frequency: Hz::new(173.0),
+            decay: Some(Seconds::new(0.3)),
+            ..from
+        };
+        let burst: Vec<f32> = noise(700, 5).iter().map(|&v| v as f32).collect();
+        let again: Vec<f32> = noise(3_000, 6).iter().map(|&v| v as f32).collect();
+        for glide in [0, 1_000, 9_001, 40_000] {
+            let (mut ran, mut skipped) = (rest_string(rate, &from), rest_string(rate, &from));
+            for s in [&mut ran, &mut skipped] {
+                s.process(&mut burst.clone());
+            }
+            let mut at_rest = None;
+            for done in (0..100_000).step_by(100) {
+                if skipped.is_at_rest() {
+                    at_rest = Some(done);
+                    break;
+                }
+                skipped.process(&mut [0.0f32; 100]);
+            }
+            let at_rest = at_rest.expect("it comes to rest");
+            ran.process(&mut vec![0.0f32; at_rest]);
+            assert!(ran.is_at_rest());
+            let silence = 20_000 + 17;
+            for s in [&mut ran, &mut skipped] {
+                s.retarget_in(&to, Samples::new(glide));
+            }
+            ran.process(&mut vec![0.0f32; silence]);
+            let mut idle = skipped.clone();
+            skipped.advance(Samples::new(silence));
+            let want = run_block_bits(&mut ran, &again);
+            assert_eq!(run_block_bits(&mut skipped, &again), want, "glide {glide}");
+            if glide > 0 {
+                assert_ne!(
+                    run_block_bits(&mut idle, &again),
+                    want,
+                    "glide {glide}: not advanced"
+                );
+            }
+            assert!(want.iter().any(|&b| f32::from_bits(b) != 0.0), "it sounds");
+        }
+    });
+}
+
+fn run_block_bits(s: &mut KarplusStrong<f32>, x: &[f32]) -> Vec<u32> {
+    let mut y = x.to_vec();
+    s.process(&mut y);
+    y.iter().map(|v| v.to_bits()).collect()
+}
+
+/// Each state the next frame reads, alone, makes a string not at rest: the line, the dynamics low-pass,
+/// the loss filter, the dispersion cascade and the tuning all-pass.
+#[test]
+fn any_one_state_of_a_string_with_sound_in_it_is_not_at_rest() {
+    let at_rest = rest_string(SampleRate::HZ_48000, &stiff_and_bright(1.0));
+    assert!(at_rest.is_at_rest());
+    let mut s = at_rest.clone();
+    s.line.push(1.0);
+    assert!(!s.is_at_rest(), "the line");
+    let mut s = at_rest.clone();
+    s.dynamics.tick(&mut s.dynamics_state, 1.0);
+    assert!(!s.is_at_rest(), "the dynamics low-pass");
+    let mut s = at_rest.clone();
+    s.loss.tick(&mut s.loss_state, 1.0);
+    assert!(!s.is_at_rest(), "the loss filter");
+    let mut s = at_rest.clone();
+    s.allpass.tick(1.0);
+    assert!(!s.is_at_rest(), "the tuning all-pass");
+    // The cascade's sections are the cascade's own test; here it is one state of the string.
+    let mut s = at_rest.clone();
+    s.dispersion.tick(1.0);
+    assert!(!s.is_at_rest(), "the dispersion cascade");
+}
+
+/// A string whose decay is `None` never falls, so it is never at rest once it has sound.
+#[test]
+fn a_string_of_no_decay_is_not_at_rest_after_sound() {
+    flush_denormals::with_no_denormals(|| {
+        let mut s = rest_string(
+            SampleRate::new(8_000.0).unwrap(),
+            &KarplusStrongControls {
+                decay: None,
+                ..KarplusStrongControls::DEFAULT
+            },
+        );
+        s.process(&mut [1.0f32; 64]);
+        s.process(&mut vec![0.0f32; 20_000]);
+        assert!(!s.is_at_rest());
+    });
 }

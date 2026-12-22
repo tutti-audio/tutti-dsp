@@ -87,6 +87,12 @@ impl<F: Real> Dispersion<F> {
         self.states = [FirstOrderState::default(); SECTIONS];
     }
 
+    /// Whether every section's state is exactly 0, a bypassed cascade's too: a section that was
+    /// stopped with sound in it keeps that sound until [`reset`](Self::reset).
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.states.iter().all(|&s| s == FirstOrderState::default())
+    }
+
     pub(crate) fn is_finite(&self) -> bool {
         self.states.iter().all(|s| s.get().is_finite())
     }

@@ -44,6 +44,9 @@
 //! of frames: the loop's period moves in a straight line, and the loop is redesigned every 16
 //! frames, with its memory rebuilt from the line where the whole delay changes, so the output has
 //! no step larger than the string's own.
+//! While a glide is on its way a string's `tail` is `Tail::Unknown`: the loop changes in time and the
+//! bound is for one that does not. From the frame the glide arrives it is the figure at the target.
+//! `advance` moves a glide on as running silent frames would, for a stretch skipped while `is_at_rest`.
 //!
 //! A string takes one channel, frame by frame ([`KarplusStrong::tick`]) or as a slice
 //! ([`KarplusStrong::process`]). Excitation is the caller's: a burst of noise, an impulse, or a

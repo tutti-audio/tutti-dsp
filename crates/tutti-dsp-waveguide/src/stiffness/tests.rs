@@ -18,3 +18,21 @@ fn an_inharmonicity_keeps_the_range_checked_shape() {
         ],
     });
 }
+
+/// Each section's state, alone, makes the cascade not at rest, and a cascade bypassed with sound in it
+/// keeps it until a reset.
+#[test]
+fn any_one_section_with_sound_in_it_is_not_at_rest() {
+    let mut cascade = Dispersion::<f32>::new();
+    assert!(cascade.is_at_rest());
+    cascade.retarget(Some(0.5));
+    for k in 0..SECTIONS {
+        let mut one = cascade.clone();
+        one.section.tick(&mut one.states[k], 1.0);
+        assert!(!one.is_at_rest(), "section {k}");
+        one.retarget(None);
+        assert!(!one.is_at_rest(), "section {k}, bypassed");
+        one.reset();
+        assert!(one.is_at_rest(), "section {k}, reset");
+    }
+}

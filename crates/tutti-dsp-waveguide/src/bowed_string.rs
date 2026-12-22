@@ -227,6 +227,22 @@ impl<F: Real> BowedString<F> {
         self.string.taps()
     }
 
+    /// Moves the string on by `frames` frames without running them, as
+    /// [`WaveguideString::advance`] does: a glide on its way is where `frames` frames of a bow that
+    /// is not moving would leave it.
+    pub fn advance(&mut self, frames: Samples) {
+        self.string.advance(frames);
+    }
+
+    /// Whether every state the next frame reads is exactly 0, as for
+    /// [`WaveguideString::is_at_rest`]: a bow with no velocity (or no force) then injects nothing, and
+    /// the string gives exactly 0 out for ever at the controls it has. The bow is not state, it is the
+    /// caller's signal.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.string.is_at_rest()
+    }
+
     /// Silences the string. The tuning, the decay and the positions are kept.
     pub fn reset(&mut self) {
         self.string.reset();
@@ -281,7 +297,8 @@ impl<F: Real> BowedString<F> {
     /// vc` in size (`s` the force and `vc` the capture velocity at that force), whatever the bow
     /// velocity. A bow that still touches the string, with a force above zero, keeps injecting and
     /// damping: the figure does not cover it, and it is not bounded for the bow velocity (the table
-    /// is linear only where the bow's slip is under the capture velocity).
+    /// is linear only where the bow's slip is under the capture velocity). On a glide the answer is
+    /// [`Tail::Unknown`], as for [`WaveguideString::tail`].
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         self.string.tail(floor)

@@ -1,7 +1,7 @@
 //! The helpers the tests of this crate share.
 
 use core::f64::consts::TAU;
-use tutti_dsp_fixtures::{assert_tail_covers_worst_input, dtft_magnitude, impulse};
+use tutti_dsp_fixtures::{assert_tail_covers_worst_input, dtft_magnitude, impulse, noise};
 use tutti_units::{Db, Tail};
 
 /// The angular frequency in `[lo, hi]` where the Hann-windowed DTFT of `x` is largest, found by
@@ -91,4 +91,28 @@ pub(crate) fn assert_covers_worst_input(
 pub(crate) fn rings_to(y: &[f64], peak: f64, floor: Db) -> usize {
     let level = floor.to_amplitude().get() * peak;
     y.iter().rposition(|v| v.abs() > level).unwrap_or(0)
+}
+
+/// `string` fed `burst` frames of noise and then silence, in blocks of 480 frames, by `run`: the frames
+/// of silence until `at_rest` says it is, which it is not at the burst's end. `None` if it is not within
+/// `limit`. Run it under flush-to-zero, as the renderer does.
+pub(crate) fn frames_to_rest<S>(
+    string: &mut S,
+    run: impl Fn(&mut S, &mut [f32]),
+    at_rest: impl Fn(&S) -> bool,
+    burst: usize,
+    limit: usize,
+) -> Option<usize> {
+    let mut x: Vec<f32> = noise(burst, 21).iter().map(|&v| v as f32).collect();
+    run(string, &mut x);
+    assert!(!at_rest(string));
+    for blocks in 0..=limit / 480 {
+        if at_rest(string) {
+            return Some(blocks * 480);
+        }
+        let mut silence = vec![0.0f32; 480];
+        run(string, &mut silence);
+        assert!(silence.iter().all(|y| y.is_finite()));
+    }
+    None
 }

@@ -72,4 +72,25 @@ impl Glide {
         self.until = self.chunk;
         Some(self.ramp.now())
     }
+
+    /// Moves on by `frames` as that many [`tick`](Self::tick)s do, bit for bit, and returns the period
+    /// of the last redesign they reached, if any: the redesigns before it are not returned, and a
+    /// caller that has nothing to keep between them designs for that one alone.
+    pub(crate) fn advance(&mut self, frames: usize) -> Option<f64> {
+        let mut frames = frames;
+        let mut last = None;
+        while frames > 0 && self.left > 0 {
+            if frames < self.until {
+                self.until -= frames;
+                break;
+            }
+            frames -= self.until;
+            self.ramp.advance(Samples::new(self.chunk));
+            self.left -= self.chunk;
+            self.chunk = self.left.min(STEP);
+            self.until = self.chunk;
+            last = Some(self.ramp.now());
+        }
+        last
+    }
 }

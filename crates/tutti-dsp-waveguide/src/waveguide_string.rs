@@ -150,10 +150,8 @@ pub struct WaveguideString<F> {
     /// The controls last taken: a glide designs for them at each period on its way.
     controls: WaveguideControls,
     glide: Glide,
-    /// The loop as the tail bound reads it, at the period now and at the controls last taken
-    /// ([`tail`](Self::tail) covers the longer, whatever the glide has reached).
+    /// The loop as the tail bound reads it, at the period now.
     bound: LoopBound,
-    target_bound: LoopBound,
     /// The floor and the answer of the last [`tail`](Self::tail), for the loops as they are.
     tail: Cell<Option<(Db, Tail)>>,
 }
@@ -196,7 +194,6 @@ impl<F: Real> WaveguideString<F> {
             controls: WaveguideControls::DEFAULT,
             glide: Glide::new(longest),
             bound: LoopBound::SILENT,
-            target_bound: LoopBound::SILENT,
             tail: Cell::new(None),
         };
         string.retarget(&WaveguideControls::DEFAULT);
@@ -242,8 +239,8 @@ impl<F: Real> WaveguideString<F> {
     /// [`KarplusStrong::retarget_in`](crate::KarplusStrong::retarget_in) does for the loop of a
     /// plucked string: the round trip's period moves in a straight line and the rails are redesigned
     /// every 16 frames. The decay and the positions take effect at once (and a position moves to a
-    /// neighbouring frame of the rail as the rail's length changes). [`tail`](Self::tail) covers the
-    /// longer of the period now and the target.
+    /// neighbouring frame of the rail as the rail's length changes). [`tail`](Self::tail) is
+    /// [`Tail::Unknown`] until the glide has reached its target.
     pub fn retarget_in(&mut self, controls: &WaveguideControls, frames: Samples) {
         let (target, _) = self.loop_of(controls);
         let from = self.period;
@@ -254,11 +251,9 @@ impl<F: Real> WaveguideString<F> {
         }
     }
 
-    /// Designs the string for `controls` at `period` frames, and remembers the controls and their
-    /// tail for the glide.
+    /// Designs the string for `controls` at `period` frames, and remembers the controls for the glide.
     fn take(&mut self, controls: &WaveguideControls, period: f64) {
         self.controls = *controls;
-        self.target_bound = self.bound_at(controls);
         self.apply(controls, period);
     }
 
@@ -290,6 +285,49 @@ impl<F: Real> WaveguideString<F> {
         let period = period(controls.frequency, self.lowest, self.rate, Self::RAILS);
         let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
         (period, rho)
+    }
+
+    /// Moves the string on by `frames` frames without running them: a glide on its way is where
+    /// `frames` frames of silent input through [`process`](Self::process) would leave it, bit for bit
+    /// (the string is designed for the period it reaches, and the states, which are at rest, are not
+    /// touched). A string at a fixed pitch has nothing that runs free of the signal, so this does
+    /// nothing for it. Call it for a stretch that was skipped while the string
+    /// [is at rest](Self::is_at_rest).
+    pub fn advance(&mut self, frames: Samples) {
+        if let Some(period) = self.glide.advance(frames.get()) {
+            let controls = self.controls;
+            self.apply(&controls, period);
+        }
+    }
+
+    /// Whether every state the next frame reads is exactly 0: the two rails, the two ends' averages
+    /// and the tuning all-pass. Silent input then gives exactly 0 out for ever at the controls the
+    /// string has, and [`advance`](Self::advance) is the same as running the silence, bit for bit. A
+    /// rail stores a word under [`negligible()`](tutti_dsp_section::negligible) as 0 and counts its
+    /// consecutive exact-zero writes ([`DelayLine::is_at_rest`]), so under flush-to-zero (the
+    /// renderer's) a ring comes to rest; a string that decays by `None` never does. The work is a
+    /// comparison a state, and nothing of a buffer is read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_waveguide::{LowestPitch, WaveguideString};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let mut string = WaveguideString::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    /// assert!(string.is_at_rest());
+    /// string.tick(1.0);
+    /// assert!(!string.is_at_rest());
+    /// string.reset();
+    /// assert!(string.is_at_rest());
+    /// ```
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.right.is_at_rest()
+            && self.left.is_at_rest()
+            && self.bridge_state == FirstOrderState::default()
+            && self.nut_state == FirstOrderState::default()
+            && self.allpass.is_at_rest()
     }
 
     /// Silences the waves. The tuning, the decay and the positions are kept.
@@ -399,20 +437,22 @@ impl<F: Real> WaveguideString<F> {
     /// tests hold the figure to at most 3 times the shortest tail that covers the worst input, at -60
     /// and -120 dB, at the pickups where the two waves do not nearly cancel.
     ///
-    /// On a glide the loop is not fixed in time, and the figure is the longer of the one at the period
-    /// now and the one at the target; that is not proved for the frames the loop changes in, and a
-    /// test pins it for a glide to a lower pitch. The answer is kept until the loop changes.
+    /// On a glide ([`retarget_in`](Self::retarget_in) before the pitch has reached its target) the
+    /// loop changes in time, the ends' memory is rebuilt where the rails' length changes, and the lemma
+    /// is for a loop that does not: the answer is [`Tail::Unknown`] until the target is reached, and
+    /// then the figure of the loop at the target. A tail asked at a fixed pitch is kept until the loop
+    /// changes.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.glide.is_moving() {
+            return Tail::Unknown;
+        }
         if let Some((at, tail)) = self.tail.get()
             && at == floor
         {
             return tail;
         }
-        let mut tail = self.bound.tail(floor);
-        if self.target_bound != self.bound {
-            tail = tail.max(self.target_bound.tail(floor));
-        }
+        let tail = self.bound.tail(floor);
         self.tail.set(Some((floor, tail)));
         tail
     }

@@ -388,3 +388,136 @@ fn the_tail_covers_the_worst_bow() {
         }
     }
 }
+
+fn rest_string(rate: SampleRate, c: &BowedControls) -> BowedString<f32> {
+    let mut s = BowedString::new(LowestPitch::new(Hz::new(20.0)).unwrap(), rate);
+    s.retarget(c);
+    s
+}
+
+/// `string` bowed with noise at a force of 0.8 for `frames`.
+fn bow(string: &mut BowedString<f32>, frames: usize) {
+    let mut x: Vec<f32> = noise(frames, 21).iter().map(|&v| v as f32).collect();
+    string.process(&mut x, n(0.8));
+}
+
+/// At a decay of 4 s and a glide of 300 frames on its way as the bow lifts, a bowed string comes to
+/// rest after the bow does, in the frames a waveguide string takes (the bow injects nothing at no force):
+/// 380 / 60 decay times, a quarter more, and the rails to empty, as `WaveguideString`'s test counts
+/// them (about 31.7 s at 8 kHz).
+#[test]
+fn a_bowed_string_comes_to_rest_after_the_bow_lifts() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(8_000.0).unwrap();
+        let c = BowedControls {
+            frequency: Hz::new(110.0),
+            decay: Some(Seconds::new(4.0)),
+            ..BowedControls::DEFAULT
+        };
+        let mut s = rest_string(rate, &c);
+        assert!(s.is_at_rest(), "a new string");
+        let mut x: Vec<f32> = noise(2_000, 21).iter().map(|&v| v as f32).collect();
+        s.process(&mut x, n(0.8));
+        assert!(!s.is_at_rest());
+        s.retarget_in(
+            &BowedControls {
+                frequency: Hz::new(147.0),
+                ..c
+            },
+            Samples::new(300),
+        );
+        let limit =
+            (380.0 / 60.0 * 4.0 * 1.25 * rate.get()) as usize + 2 * s.tuning().whole().get();
+        let mut landed = None;
+        for blocks in 0..=limit / 480 {
+            if s.is_at_rest() {
+                landed = Some(blocks * 480);
+                break;
+            }
+            let mut y = vec![0.0f32; 480];
+            s.process(&mut y, n(0.0));
+            assert!(y.iter().all(|v| v.is_finite()));
+        }
+        assert!(landed.is_some(), "not at rest in {limit} frames");
+        // At rest silence stays silence, to the bit.
+        let mut quiet = vec![0.0f32; 4_800];
+        s.process(&mut quiet, n(0.0));
+        assert!(quiet.iter().all(|y| y.to_bits() == 0));
+        // A bow of no velocity on the string at rest injects nothing either.
+        s.process(&mut [0.0f32; 480], n(1.0));
+        assert!(s.is_at_rest());
+        // Sound makes it not at rest and reset makes it at rest again.
+        s.tick(1.0, n(1.0));
+        assert!(!s.is_at_rest());
+        s.reset();
+        assert!(s.is_at_rest());
+    });
+}
+
+/// A bowed string that skipped the silence after the bow lifted (`advance` by the frames) renders a
+/// bow that returns to the bit what one that ran the silence renders, with a glide on its way through
+/// the skipped frames.
+#[test]
+fn a_bowed_string_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(8_000.0).unwrap();
+        let from = BowedControls {
+            frequency: Hz::new(110.0),
+            decay: Some(Seconds::new(0.5)),
+            ..BowedControls::DEFAULT
+        };
+        let to = BowedControls {
+            frequency: Hz::new(173.0),
+            decay: Some(Seconds::new(0.3)),
+            bow: n(0.3),
+            ..from
+        };
+        let again: Vec<f32> = noise(3_000, 6).iter().map(|&v| v as f32).collect();
+        let bits = |s: &mut BowedString<f32>| -> Vec<u32> {
+            let mut y = again.clone();
+            s.process(&mut y, n(0.7));
+            y.iter().map(|v| v.to_bits()).collect()
+        };
+        for glide in [0, 1_000, 9_001] {
+            let (mut ran, mut skipped) = (rest_string(rate, &from), rest_string(rate, &from));
+            bow(&mut ran, 700);
+            bow(&mut skipped, 700);
+            let mut at_rest = None;
+            for done in (0..100_000).step_by(100) {
+                if skipped.is_at_rest() {
+                    at_rest = Some(done);
+                    break;
+                }
+                skipped.process(&mut [0.0f32; 100], n(0.0));
+            }
+            let at_rest = at_rest.expect("it comes to rest");
+            ran.process(&mut vec![0.0f32; at_rest], n(0.0));
+            assert!(ran.is_at_rest());
+            let silence = 20_000 + 17;
+            for s in [&mut ran, &mut skipped] {
+                s.retarget_in(&to, Samples::new(glide));
+            }
+            ran.process(&mut vec![0.0f32; silence], n(0.0));
+            skipped.advance(Samples::new(silence));
+            let want = bits(&mut ran);
+            assert_eq!(bits(&mut skipped), want, "glide {glide}");
+            assert!(want.iter().any(|&b| f32::from_bits(b) != 0.0), "it sounds");
+        }
+    });
+}
+
+/// While a glide is on its way the tail is `Unknown`, as the waveguide string's; once it arrives it is
+/// the figure at the target.
+#[test]
+fn the_tail_of_a_bowed_string_on_a_glide_is_unknown_until_it_arrives() {
+    let target = controls(330.0, 0.1, 0.5);
+    let mut s = string(&controls(220.0, 0.1, 0.5));
+    s.retarget_in(&target, Samples::new(100));
+    let floor = Db::new(-120.0);
+    assert_eq!(s.tail(floor), Tail::Unknown);
+    s.process(&mut [0.0; 99], n(0.0));
+    assert_eq!(s.tail(floor), Tail::Unknown);
+    s.process(&mut [0.0], n(0.0));
+    assert!(matches!(s.tail(floor), Tail::Finite(_)));
+    assert_eq!(s.tail(floor), string(&target).tail(floor));
+}
