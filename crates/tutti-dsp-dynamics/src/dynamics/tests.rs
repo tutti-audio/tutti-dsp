@@ -238,6 +238,36 @@ fn the_makeup_ramps_in_a_line_over_the_ramp() {
     assert!((gain[239] - 6.0).abs() < 1e-9 && (gain[299] - 6.0).abs() < 1e-9);
 }
 
+/// A makeup retargeted over its own number of frames moves in a line over them, the tail counts that
+/// length, and the next `retarget_clamped` ramps over the built one again. A makeup that is already
+/// the target keeps its ramp.
+#[test]
+fn a_makeup_ramps_over_the_frames_its_retarget_asks_for() {
+    let base = controls(0.0, 1.0, 0.0, 0.0);
+    let to = |makeup: f64| DynamicsControls {
+        makeup: Db::new(makeup),
+        ..base
+    };
+    let mut c = compressor::<f64>(ChannelCount::MONO, &base);
+    c.retarget_clamped_in(&to(6.0), Samples::new(600));
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::Finite(Samples::new(600)));
+    // The same makeup over another length changes nothing.
+    c.retarget_clamped_in(&to(6.0), Samples::new(8));
+    let got = gains_db(&mut c, 0.25, 700);
+    for k in [0usize, 299, 598] {
+        assert!(
+            (got[k] - 6.0 * (k + 1) as f64 / 600.0).abs() < 1e-9,
+            "{k}: {}",
+            got[k]
+        );
+    }
+    assert!((got[599] - 6.0).abs() < 1e-9);
+    c.retarget_clamped(&to(0.0));
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::Finite(STEPS));
+    let got = gains_db(&mut c, 0.25, 300);
+    assert!((got[119] - 3.0).abs() < 1e-9, "{}", got[119]);
+}
+
 /// A key filter keeps what the detector hears under the corner away from it: a 100 Hz key
 /// through a 200 Hz Butterworth high-pass is `0.25 / sqrt(1 + 0.0625)` of itself, 12.3 dB down, so
 /// the reduction it drives is that of a level 12.3 dB lower. Off, it drives the full reduction.

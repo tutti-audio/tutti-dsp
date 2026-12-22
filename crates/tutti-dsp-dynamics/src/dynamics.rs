@@ -166,7 +166,8 @@ struct Design<F, C> {
 /// ([`DynamicsSignals`]); the ratio, the knee and the rest are block-rate, and the follower smooths
 /// what they move. The makeup multiplies the output directly,
 /// so a step in it would click: it ramps over the `steps` the processor was built with
-/// ([`GAIN_RAMP`](crate::GAIN_RAMP) is the default length).
+/// ([`GAIN_RAMP`](crate::GAIN_RAMP) is the default length), or over the frames of a
+/// [`retarget_clamped_in`](Self::retarget_clamped_in).
 ///
 /// A processor has no latency (the detector is on the signal and the key, never ahead of them). Its
 /// output is silent as soon as its signal is, but its gain keeps moving after the key goes
@@ -212,8 +213,10 @@ pub struct Dynamics<F: Float, C> {
     design: Design<F, C>,
     /// The frames the makeup ramps over.
     steps: Samples,
-    /// The makeup in dB, ramping over `steps`.
+    /// The makeup in dB, ramping over `steps`, or the frames the retarget that set it asked for.
     makeup: Ramp<F>,
+    /// The length of the makeup's ramp, the one in flight.
+    ramp: Samples,
     /// The smoothed gain change, in dB.
     change: OnePoleState<F>,
     /// The farthest the smoothed gain change has been from 0 dB since the last
@@ -244,6 +247,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             },
             steps,
             makeup: Ramp::new(F::ZERO).steps(steps),
+            ramp: steps,
             change: OnePoleState::ZERO,
             deepest: F::ZERO,
             key: KeyPath::new(width, rate),
@@ -329,7 +333,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     pub fn retarget(&mut self, controls: &DynamicsControls<C>) -> Result<(), ControlsError> {
         let makeup = self.check(controls)?;
         self.key.retarget(controls.key_filter)?;
-        self.adopt(controls, makeup);
+        self.adopt(controls, makeup, self.steps);
         Ok(())
     }
 
@@ -340,13 +344,22 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// to handle. Controls that [`retarget`](Self::retarget) accepts take effect as they do
     /// there. Allocates nothing.
     pub fn retarget_clamped(&mut self, controls: &DynamicsControls<C>) {
-        let makeup = clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get();
-        self.key.retarget_clamped(controls.key_filter);
-        self.adopt(controls, makeup);
+        self.retarget_clamped_in(controls, self.steps);
     }
 
-    /// Takes `controls` whose makeup, `makeup` dB, and key filter are already in range.
-    fn adopt(&mut self, controls: &DynamicsControls<C>, makeup: f64) {
+    /// As [`retarget_clamped`](Self::retarget_clamped), with a makeup that moves reaching its new
+    /// value in `steps` frames and not in the ramp the processor was built with, as
+    /// [`Ramp::retarget_in`] does: a caller that sends a makeup every block ramps each over the
+    /// block. A makeup that is already the target leaves its ramp as it is. Allocates nothing.
+    pub fn retarget_clamped_in(&mut self, controls: &DynamicsControls<C>, steps: Samples) {
+        let makeup = clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get();
+        self.key.retarget_clamped(controls.key_filter);
+        self.adopt(controls, makeup, steps);
+    }
+
+    /// Takes `controls` whose makeup, `makeup` dB, and key filter are already in range, a makeup
+    /// that moves over `steps` frames.
+    fn adopt(&mut self, controls: &DynamicsControls<C>, makeup: f64, steps: Samples) {
         self.design = Design {
             curve: controls.curve,
             threshold: F::from_unit(controls.curve.threshold()),
@@ -355,7 +368,10 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             follower: Follower::new(controls.times, self.rate),
             makeup: F::from_design(makeup),
         };
-        self.makeup.retarget(self.design.makeup);
+        if self.design.makeup != self.makeup.target() {
+            self.ramp = steps;
+        }
+        self.makeup.retarget_in(self.design.makeup, steps);
     }
 
     /// Checks `controls` as [`retarget`](Self::retarget) does, changing nothing: the makeup in dB when
@@ -418,7 +434,8 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// not reached by then), since the filter's ring reads levels under the floor before it is 0.
     ///
     /// The tail is of the gain and not of the output, which is silent as soon as its input is. The
-    /// makeup ramp counts its full length while it is moving and nothing once it has arrived (or
+    /// makeup ramp counts its full length (the built one, or that of
+    /// [`retarget_clamped_in`](Self::retarget_clamped_in)) while it is moving and nothing once it has arrived (or
     /// [`jump_to_target`](Self::jump_to_target) took it there).
     ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
@@ -430,7 +447,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             &d.follower,
             &d.curve,
             d.threshold,
-            self.makeup.is_moving(),
+            self.makeup.is_moving().then_some(self.ramp),
             floor,
         )
     }
@@ -444,20 +461,24 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             &Follower::new(controls.times, self.rate),
             &controls.curve,
             F::from_unit(controls.curve.threshold()),
-            self.makeup.is_moving() || self.makeup.target() != makeup,
+            if self.makeup.target() != makeup {
+                Some(self.steps)
+            } else {
+                self.makeup.is_moving().then_some(self.ramp)
+            },
             floor,
         )
     }
 
     /// The tail of a gain that follows `curve` at `threshold` through `follower`, after the key
-    /// filter's ring `key`, and of the makeup ramp where it `moves`.
+    /// filter's ring `key`, and of the makeup `ramp` where one is in flight.
     fn tail_of(
         &self,
         key: Tail,
         follower: &Follower<F>,
         curve: &C,
         threshold: F,
-        moves: bool,
+        ramp: Option<Samples>,
         floor: Db,
     ) -> Tail {
         if self.modulated {
@@ -474,12 +495,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
                 .release_tail(floor)
                 .max(follower.attack_tail(floor))
         };
-        let ramp = if moves {
-            ramp_tail(self.steps)
-        } else {
-            Tail::None
-        };
-        key.then(follow).max(ramp)
+        key.then(follow).max(ramp.map_or(Tail::None, ramp_tail))
     }
 
     /// The most makeup the output can have from now on, in dB: the ramp's value or its target,
