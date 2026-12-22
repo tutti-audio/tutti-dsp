@@ -16,11 +16,11 @@ fn the_view_reads_the_wrapped_lags_in_signed_order() {
     let lags = LagView::new(&out, Samples::new(2), Samples::new(2)).unwrap();
     let want = [(-2isize, 0.5f64), (-1, 2.0), (0, 3.5), (1, 3.0), (2, 0.0)];
     for (lag, value) in want {
-        assert!((lags.at(lag).unwrap() - value).abs() < 1e-12, "lag {lag}");
+        assert!((lags.get(lag).unwrap() - value).abs() < 1e-12, "lag {lag}");
     }
     assert_eq!((lags.min_lag(), lags.max_lag()), (-2, 2));
-    assert_eq!(lags.at(3), None);
-    assert_eq!(lags.at(-3), None);
+    assert_eq!(lags.get(3), None);
+    assert_eq!(lags.get(-3), None);
 }
 
 /// A view of `negative + positive + 1` points is the longest that is not aliased, and a longer one

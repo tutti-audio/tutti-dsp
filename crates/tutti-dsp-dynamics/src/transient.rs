@@ -327,7 +327,7 @@ impl<F: Float> TransientShaper<F> {
                 let i = chunk.start + k;
                 let fast = self.fast.step(&mut self.fast_level, *g);
                 let slow = self.slow.step(&mut self.slow_level, *g);
-                let (mut up, mut down) = (attack.at(i), sustain.at(i));
+                let (mut up, mut down) = (attack.value_at(i), sustain.value_at(i));
                 if self.modulated {
                     up = offset(&signals.attack, up, i);
                     down = offset(&signals.sustain, down, i);

@@ -933,7 +933,7 @@ impl<F: Float> DynamicEq<F> {
                 .enumerate()
             {
                 if self.stride.is_anchor(k) {
-                    self.drive(signals, start + k, tuning.at(k));
+                    self.drive(signals, start + k, tuning.value_at(k));
                 }
                 *bell = self.driven.bell;
                 (*band, *mean) = self.driven.detector.unwrap_or((still_band, d.mean));

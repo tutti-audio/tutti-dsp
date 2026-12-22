@@ -401,7 +401,7 @@ fn atom_kernel(
     use core::f64::consts::{PI, TAU};
 
     let samples: Vec<f64> = (0..length)
-        .map(|i| window.at(i as f64 / length as f64) / length as f64)
+        .map(|i| window.value_at(i as f64 / length as f64) / length as f64)
         .collect();
     // The response at the atom's own frequency is the largest the window gives.
     let peak: f64 = samples.iter().sum::<f64>().abs();

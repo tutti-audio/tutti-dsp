@@ -152,7 +152,7 @@ fn one_pole_ends<F: Real>() {
         let pole = OnePole::<F>::from_coefficient(c);
         let frames = crate::ring(1.0 - c, level::<F>()).to_samples_ceil().get();
         let end = flush_denormals::with_no_denormals(|| {
-            let mut state = OnePoleState::at(F::ONE);
+            let mut state = OnePoleState::new(F::ONE);
             (1..=frames * 2).find(|_| {
                 pole.step(&mut state, F::ZERO);
                 state == OnePoleState::ZERO
@@ -176,7 +176,7 @@ fn a_one_pole_toward_zero_ends_at_exactly_zero() {
 #[test]
 fn a_one_pole_toward_a_target_is_unchanged() {
     let pole = OnePole::<f32>::from_coefficient(0.01);
-    let mut state = OnePoleState::at(0.0f32);
+    let mut state = OnePoleState::new(0.0f32);
     flush_denormals::with_no_denormals(|| {
         for _ in 0..4_000 {
             pole.step(&mut state, 1e-30);

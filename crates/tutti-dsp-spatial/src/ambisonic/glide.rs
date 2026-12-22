@@ -65,7 +65,7 @@ impl<const N: usize> Glide<N> {
         while start < total {
             let n = CHUNK.min(total - start);
             for (i, t) in t[..n].iter_mut().enumerate() {
-                *t = blend.at(start + i);
+                *t = blend.value_at(start + i);
             }
             each(start, &t[..n], &self.from, &self.to);
             start += n;

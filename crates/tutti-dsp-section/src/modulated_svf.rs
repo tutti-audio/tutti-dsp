@@ -342,7 +342,7 @@ impl<F: Float> ModulatedSvf<F> {
                 // starts from can have moved: while they ramp, up to the frame they arrive at, and
                 // at the first frame of a call, after whatever was done between calls.
                 if anchor || i <= ramping {
-                    design = offsets.and_then(|at| Memo::design(memo, base.at(i), at, rate));
+                    design = offsets.and_then(|at| Memo::design(memo, base.value_at(i), at, rate));
                 }
                 design.unwrap_or(ramped)
             })?;

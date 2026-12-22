@@ -21,7 +21,7 @@ fn nz(x: f64) -> Normalized {
 
 /// The periodic Hann window of a grain of `length` frames at frame `n`.
 fn hann(n: usize, length: usize) -> f64 {
-    CosineWindow::HANN.at(n as f64 / length as f64)
+    CosineWindow::HANN.value_at(n as f64 / length as f64)
 }
 
 /// The window's derived bound: the table of 4096 points read by cubic Hermite is within
@@ -414,7 +414,7 @@ fn a_grain_of_ones_is_the_window_it_is_given() {
         let settings = GrainSettings::new(Hz::new(1.0), Seconds::new(length as f64 / 48_000.0));
         let out = render(&mut cloud, &settings, length + 10);
         for (n, &y) in out.iter().enumerate().take(length) {
-            let want = window.at(n as f64 / length as f64);
+            let want = window.value_at(n as f64 / length as f64);
             assert!(
                 (y - want).abs() <= bound,
                 "{window:?} frame {n}: {y} against {want}"

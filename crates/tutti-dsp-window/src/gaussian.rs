@@ -37,7 +37,7 @@ pub struct GaussianSigma(f64);
 /// middle, `exp(-1/2)` at `σ` either side and a half at `σ √(2 ln 2)` (the full width at half
 /// maximum is `2.355 σ`).
 ///
-/// The window is symmetric about the middle, so, as the Kaiser window, `at(i / size)` tiles
+/// The window is symmetric about the middle, so, as the Kaiser window, `value_at(i / size)` tiles
 /// without repeating a point. The default [`coherent_gain`](Window::coherent_gain) (the sum of 4096
 /// samples) and [`cola_overlap`](Window::cola_overlap) apply; the mean is `σ √(2π)` for a narrow window.
 ///
@@ -47,9 +47,9 @@ pub struct GaussianSigma(f64);
 /// use tutti_dsp_window::{GaussianSigma, GaussianWindow, Window};
 ///
 /// let gaussian = GaussianWindow::new(GaussianSigma::new(0.1).unwrap());
-/// assert_eq!(gaussian.at(0.5), 1.0);
+/// assert_eq!(gaussian.value_at(0.5), 1.0);
 /// // One sigma from the middle the weight is `exp(-1/2)`.
-/// assert!((gaussian.at(0.6) - (-0.5f64).exp()).abs() < 1e-12);
+/// assert!((gaussian.value_at(0.6) - (-0.5f64).exp()).abs() < 1e-12);
 /// ```
 ///
 /// With the `serde` feature it saves as its `sigma`, which refuses a value outside the range on read.
@@ -75,7 +75,7 @@ impl GaussianWindow {
 
 impl Window for GaussianWindow {
     #[inline]
-    fn at(&self, t: f64) -> f64 {
+    fn value_at(&self, t: f64) -> f64 {
         let x = (t - 0.5) / self.sigma.get();
         <f64 as Real>::exp(-0.5 * x * x)
     }

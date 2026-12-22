@@ -442,7 +442,7 @@ impl<F: Float> DiodeClipper<F> {
         let first = (CHUNK - self.into) % CHUNK;
         if first < n {
             let last = first + (n - 1 - first) / CHUNK * CHUNK;
-            self.step = self.design(cutoff.at(last), drive.at(last));
+            self.step = self.design(cutoff.value_at(last), drive.value_at(last));
         }
         self.into = (self.into + n % CHUNK) % CHUNK;
     }
@@ -540,7 +540,7 @@ impl<F: Float> DiodeClipper<F> {
         let mut start = 0;
         while start < frames {
             if self.into == 0 {
-                self.step = self.design(cutoff.at(start), drive.at(start));
+                self.step = self.design(cutoff.value_at(start), drive.value_at(start));
             }
             let end = (start + CHUNK - self.into).min(frames);
             let step = self.step;

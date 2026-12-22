@@ -132,7 +132,7 @@ pub struct ModalControls {
 impl ModalControls {
     /// The controls that play `modes` as configured: the first mode's own frequency and decay.
     #[must_use]
-    pub fn of_first(modes: &Modes) -> Self {
+    pub fn from_first_mode(modes: &Modes) -> Self {
         let first = modes.first();
         Self {
             frequency: first.frequency,
@@ -260,11 +260,11 @@ fn section<F: Real>(mode: &Mode, f_ratio: f64, t_ratio: f64, rate: SampleRate) -
 
 impl<F: Float> ModalBank<F> {
     /// A silent bank of `modes` on `width` channels at `rate`, at the controls
-    /// [`ModalControls::of_first`] of `modes`. Allocates; call it on the control side.
+    /// [`ModalControls::from_first_mode`] of `modes`. Allocates; call it on the control side.
     #[must_use]
     pub fn new(modes: &Modes, width: ChannelCount, rate: SampleRate) -> Self {
         let steps = RETARGET_SECONDS.to_samples(rate).max(Samples::new(1));
-        let controls = ModalControls::of_first(modes);
+        let controls = ModalControls::from_first_mode(modes);
         let initial = Self::design(modes, &controls, rate);
         let mut filter = Filter::new(width, initial, steps);
         filter.jump_to_target();

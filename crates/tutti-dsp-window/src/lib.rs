@@ -1,7 +1,7 @@
 //! Spectrum analysis windows, as in Julius O. Smith, *Spectral Audio Signal Processing*, chapter 4,
 //! "Spectrum Analysis Windows".
 //!
-//! A [`Window`] is a function of a position `t` in `[0, 1)`: [`at`](Window::at) is its weight and
+//! A [`Window`] is a function of a position `t` in `[0, 1)`: [`value_at`](Window::value_at) is its weight and
 //! [`coefficients`](Window::coefficients) samples it. Two facts a transform needs derive from it:
 //! the [`coherent_gain`](Window::coherent_gain), the mean of the window, and the
 //! [`cola_overlap`](Window::cola_overlap), the overlap at which the squared windows add to a
@@ -26,7 +26,7 @@
 //!   concentration, and exists nowhere between them.
 //!
 //! A window is built once on the control side, where the tables allocate, and read on the audio
-//! thread through [`at`](Window::at) (a loop fixed by the window, no allocation). The crate holds no
+//! thread through [`value_at`](Window::value_at) (a loop fixed by the window, no allocation). The crate holds no
 //! state, so there is nothing for a denormal to accumulate in. It is `no_std` and uses `alloc` for
 //! the tables of [`coefficients`](Window::coefficients) and of the default methods that sample the
 //! window.

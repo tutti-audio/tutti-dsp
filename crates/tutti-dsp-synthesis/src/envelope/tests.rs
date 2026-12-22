@@ -140,7 +140,7 @@ fn a_db_linear_segment_falls_its_depth_over_its_time_in_a_straight_line() {
         );
     }
     // The whole time is the whole depth.
-    assert!((-db_of(leg.to()) - depth).abs() < 1e-11);
+    assert!((-db_of(leg.end_level()) - depth).abs() < 1e-11);
 }
 
 /// The closed form `level_at(n)` is the per-frame increments of `step` applied `n` times, to
@@ -158,7 +158,7 @@ fn recurrence_matches<F: Real>(epsilon: f64) {
         (EnvelopeStage::Release, 0.75),
     ] {
         let leg = design.enter(stage, amp(start));
-        let mut level = F::from_design(leg.from().get());
+        let mut level = F::from_design(leg.start_level().get());
         let n = (leg.duration(rate()).get() * RATE).floor() as usize;
         for k in 1..=n {
             // Relative to the level for a multiplied step, absolute (a level is at most 1) for an
@@ -298,7 +298,10 @@ fn a_linear_curve_is_the_straight_line_of_its_formula() {
     let stages = stages().with_pace(EnvelopePace::Stage);
     let design = EnvelopeDesign::new(&stages, rate());
     let attack = design.enter(EnvelopeStage::Attack, amp(0.25));
-    assert_eq!((attack.from().get(), attack.to().get()), (0.25, 1.0));
+    assert_eq!(
+        (attack.start_level().get(), attack.end_level().get()),
+        (0.25, 1.0)
+    );
     for n in [0_usize, 1, 100, 359, 360] {
         let want = 0.25 + n as f64 / 480.0;
         assert!(
@@ -588,8 +591,8 @@ fn a_curve_leaves_stage_times_and_end_levels_unchanged() {
                 let a = line.enter(stage, amp(start));
                 let b = design.enter(stage, amp(start));
                 assert_eq!(a.duration(rate()), b.duration(rate()), "{law:?} {stage:?}");
-                assert_eq!(a.from(), b.from());
-                assert_eq!(a.to(), b.to());
+                assert_eq!(a.start_level(), b.start_level());
+                assert_eq!(a.end_level(), b.end_level());
             }
             let mut a = runner(&base);
             let mut b = runner(&curved);
@@ -628,8 +631,8 @@ fn the_curve_step_reads_the_closed_form() {
         let leg = design.enter(stage, amp(start));
         let EnvelopeStep::Curve {
             law,
-            from,
-            to,
+            start,
+            end,
             per_frame,
         } = leg.step::<f64>()
         else {
@@ -639,7 +642,7 @@ fn the_curve_step_reads_the_closed_form() {
         let mut progress = 0.0;
         for k in 1..=n {
             progress += per_frame;
-            let got = from + (to - from) * law.eval_in(progress);
+            let got = start + (end - start) * law.eval_in(progress);
             let want = leg.level_at(frames(k)).get();
             assert!(
                 (got - want).abs() < (k as f64 + 1.0) * 1e-15 * 8.0,

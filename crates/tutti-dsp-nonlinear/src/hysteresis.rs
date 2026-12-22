@@ -484,7 +484,7 @@ impl<F: Float> Hysteresis<F> {
         let first = (CHUNK - self.into) % CHUNK;
         if first < n {
             let last = first + (n - 1 - first) / CHUNK * CHUNK;
-            self.gain = drive.at(last);
+            self.gain = drive.value_at(last);
         }
         self.into = (self.into + n % CHUNK) % CHUNK;
     }
@@ -527,7 +527,7 @@ impl<F: Float> Hysteresis<F> {
         let mut start = 0;
         while start < frames {
             if self.into == 0 {
-                self.gain = drive.at(start);
+                self.gain = drive.value_at(start);
             }
             let end = (start + CHUNK - self.into).min(frames);
             let gain = self.gain;

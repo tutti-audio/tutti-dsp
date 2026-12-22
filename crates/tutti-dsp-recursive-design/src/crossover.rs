@@ -809,7 +809,7 @@ impl<F: Real> Crossover<F> {
         let blended = ramp.blended().get();
         if self.stale && self.offsets.is_some() {
             let at = if blended > 0 {
-                ramp.at(0)
+                ramp.value_at(0)
             } else {
                 ramp.target()
             };
@@ -822,7 +822,7 @@ impl<F: Real> Crossover<F> {
         } else {
             let into = (blended - self.interval_left) % self.interval;
             if into > 0 {
-                self.interval_sections = Self::sections(&ramp.at(blended - into), splits);
+                self.interval_sections = Self::sections(&ramp.value_at(blended - into), splits);
                 self.interval_left = self.interval - into;
             } else {
                 self.interval_left = 0;
@@ -1024,7 +1024,7 @@ impl<F: Float> Crossover<F> {
             // frame; the frames at the target run at the target's.
             let mut end = if start < blended {
                 if self.interval_left == 0 {
-                    self.interval_sections = Self::sections(&ramp.at(start), splits);
+                    self.interval_sections = Self::sections(&ramp.value_at(start), splits);
                     self.interval_left = self.interval;
                 }
                 (start + self.interval_left).min(blended)
@@ -1040,7 +1040,7 @@ impl<F: Float> Crossover<F> {
                 }
                 if self.stale && self.offsets.is_some() {
                     let at = if start < blended {
-                        ramp.at(start)
+                        ramp.value_at(start)
                     } else {
                         ramp.target()
                     };

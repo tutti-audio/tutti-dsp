@@ -47,7 +47,7 @@ fn step_count(frames: Samples) -> u32 {
 ///
 /// After a new target is set, step `k` of `n` is `from.lerp(to, k, n)`: each step moves the value
 /// `1/n` of the way from where it was to the target, and step `n` is the target exactly. Any step
-/// can be read without stepping through the ones before it, with [`at`](Self::at). A new target
+/// can be read without stepping through the ones before it, with [`value_at`](Self::value_at). A new target
 /// starts from the current value, and a ramp of zero steps reaches its target at once.
 ///
 /// A ramp is read a block at a time with [`block`](Self::block). Each call to `block` or
@@ -159,7 +159,7 @@ impl<T: Lerp> Ramp<T> {
     /// started on its target.
     #[inline]
     #[must_use]
-    pub fn at(&self, k: Samples) -> T {
+    pub fn value_at(&self, k: Samples) -> T {
         self.at_step(step_count(k))
     }
 
@@ -189,7 +189,7 @@ impl<T: Lerp> Ramp<T> {
     /// let mut ramp = Ramp::new(0.0f32).steps(Samples::new(4));
     /// ramp.retarget(8.0);
     /// // Step 2 of 4 can be read without stepping there.
-    /// assert_eq!(ramp.at(Samples::new(2)), 4.0);
+    /// assert_eq!(ramp.value_at(Samples::new(2)), 4.0);
     /// ramp.advance(Samples::new(2));
     /// assert_eq!(ramp.now(), 4.0);
     /// // Advancing stops at the last step.
@@ -276,7 +276,7 @@ impl<T: Lerp> Ramp<T> {
 /// width.retarget(0.0);
 /// let block = width.block(Samples::new(4));
 /// assert_eq!(block.blended(), Samples::new(4));
-/// assert_eq!(block.at(0), 0.875);
+/// assert_eq!(block.value_at(0), 0.875);
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct RampBlock<T> {
@@ -305,7 +305,7 @@ impl<T: Lerp> RampBlock<T> {
     /// target.
     #[inline]
     #[must_use]
-    pub fn at(&self, frame: usize) -> T {
+    pub fn value_at(&self, frame: usize) -> T {
         if frame < self.blended {
             let step = self.ramp.k.saturating_add(1).saturating_add(frame as u32);
             self.ramp.at_step(step)
@@ -321,7 +321,7 @@ impl<T: Lerp> Iterator for RampBlock<T> {
     #[inline]
     fn next(&mut self) -> Option<T> {
         (self.next < self.frames).then(|| {
-            let value = self.at(self.next);
+            let value = self.value_at(self.next);
             self.next += 1;
             value
         })

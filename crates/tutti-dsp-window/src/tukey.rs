@@ -26,10 +26,10 @@ use crate::Window;
 /// use tutti_units::Normalized;
 ///
 /// let tukey = TukeyWindow::new(Normalized::new(0.5).unwrap());
-/// assert_eq!(tukey.at(0.0), 0.0);
-/// assert_eq!(tukey.at(0.5), 1.0);
+/// assert_eq!(tukey.value_at(0.0), 0.0);
+/// assert_eq!(tukey.value_at(0.5), 1.0);
 /// // A quarter of the way along the taper, `(1 - cos(pi/2)) / 2`.
-/// assert!((tukey.at(0.125) - 0.5).abs() < 1e-15);
+/// assert!((tukey.value_at(0.125) - 0.5).abs() < 1e-15);
 /// assert_eq!(tukey.coherent_gain(), 0.75);
 /// ```
 ///
@@ -56,7 +56,7 @@ impl TukeyWindow {
 
 impl Window for TukeyWindow {
     #[inline]
-    fn at(&self, t: f64) -> f64 {
+    fn value_at(&self, t: f64) -> f64 {
         if t.is_nan() {
             return f64::NAN;
         }

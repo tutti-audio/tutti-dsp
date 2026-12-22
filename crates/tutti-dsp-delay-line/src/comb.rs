@@ -203,7 +203,7 @@ impl<F: Float> Comb<F> {
             let (x_blended, x_rest) = x.split_at(blended);
             let (y_blended, y_rest) = y.split_at_mut(blended);
             for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
-                *y = filter.tick_with(ramp.at(i), x);
+                *y = filter.tick_with(ramp.value_at(i), x);
             }
             for (y, &x) in y_rest.iter_mut().zip(x_rest) {
                 *y = filter.tick_with(target, x);

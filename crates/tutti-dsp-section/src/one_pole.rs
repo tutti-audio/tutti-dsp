@@ -20,11 +20,11 @@ pub struct OnePoleState<F> {
 
 impl<F: Real> OnePoleState<F> {
     /// A value at 0 with no remainder.
-    pub const ZERO: Self = Self::at(F::ZERO);
+    pub const ZERO: Self = Self::new(F::ZERO);
 
     /// A value at `value` with no remainder.
     #[must_use]
-    pub const fn at(value: F) -> Self {
+    pub const fn new(value: F) -> Self {
         Self {
             value,
             compensation: F::ZERO,
@@ -235,10 +235,10 @@ impl<F: Real> OnePole<F> {
                 // nearing a target of 0 stops at `MIN_POSITIVE / c`: both under the level end it.
                 let level = negligible::<F>();
                 if value.abs() < level && target.abs() < level {
-                    *state = OnePoleState::at(target);
+                    *state = OnePoleState::new(target);
                 }
             }
-            Self::Decay(r) => *state = OnePoleState::at(target + r * (state.value - target)),
+            Self::Decay(r) => *state = OnePoleState::new(target + r * (state.value - target)),
         }
         state.value
     }

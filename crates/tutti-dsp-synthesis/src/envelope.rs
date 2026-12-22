@@ -250,7 +250,7 @@ enum Motion {
     DbLinear {
         ln_per_frame: f64,
     },
-    /// `level = from + (to - from) * law(elapsed / frames)`: the law is read at a progress, so a
+    /// `level = start + (end - start) * law(elapsed / frames)`: the law is read at a progress, so a
     /// frame costs one evaluation of it.
     Curved {
         law: Law,
@@ -268,15 +268,15 @@ pub enum EnvelopeStep<F> {
     /// The level is multiplied by this each frame.
     Mul(F),
     /// The level is read from a progress that starts at 0 and gains `per_frame` each frame (a
-    /// leg ends at 1): `from + (to - from) * law.eval_in(progress)`. A bank keeps the progress
+    /// leg ends at 1): `start + (end - start) * law.eval_in(progress)`. A bank keeps the progress
     /// where the other steps keep the level.
     Curve {
         /// The shape between the two levels.
         law: Law,
         /// The level at progress 0.
-        from: F,
+        start: F,
         /// The level at progress 1.
-        to: F,
+        end: F,
         /// The progress one frame adds.
         per_frame: F,
     },
@@ -287,8 +287,8 @@ pub enum EnvelopeStep<F> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeLeg {
     stage: EnvelopeStage,
-    from: f64,
-    to: f64,
+    start: f64,
+    end: f64,
     motion: Motion,
     frames: f64,
 }
@@ -297,8 +297,8 @@ impl EnvelopeLeg {
     fn hold(stage: EnvelopeStage, level: f64, frames: f64) -> Self {
         Self {
             stage,
-            from: level,
-            to: level,
+            start: level,
+            end: level,
             motion: Motion::Constant,
             frames,
         }
@@ -312,14 +312,14 @@ impl EnvelopeLeg {
 
     /// The level the leg starts at.
     #[must_use]
-    pub fn from(&self) -> Amplitude {
-        Amplitude::clamped(self.from)
+    pub fn start_level(&self) -> Amplitude {
+        Amplitude::clamped(self.start)
     }
 
     /// The level the leg ends at, and the next leg starts from.
     #[must_use]
-    pub fn to(&self) -> Amplitude {
-        Amplitude::clamped(self.to)
+    pub fn end_level(&self) -> Amplitude {
+        Amplitude::clamped(self.end)
     }
 
     /// The time the leg lasts at `rate`; a sustain or an idle leg never ends.
@@ -336,13 +336,13 @@ impl EnvelopeLeg {
     /// Whether the level rises over the leg.
     #[must_use]
     pub fn is_rising(&self) -> bool {
-        self.to > self.from
+        self.end > self.start
     }
 
     /// Whether the level falls over the leg.
     #[must_use]
     pub fn is_falling(&self) -> bool {
-        self.to < self.from
+        self.end < self.start
     }
 
     /// The level `elapsed` frames into the leg, in closed form; the leg's end level from
@@ -354,14 +354,14 @@ impl EnvelopeLeg {
 
     fn level_after(&self, elapsed: f64) -> f64 {
         if self.ended_by(elapsed) {
-            return self.to;
+            return self.end;
         }
         match self.motion {
-            Motion::Constant => self.from,
-            Motion::Linear { per_frame } => self.from + per_frame * elapsed,
-            Motion::DbLinear { ln_per_frame } => self.from * Real::exp(ln_per_frame * elapsed),
+            Motion::Constant => self.start,
+            Motion::Linear { per_frame } => self.start + per_frame * elapsed,
+            Motion::DbLinear { ln_per_frame } => self.start * Real::exp(ln_per_frame * elapsed),
             Motion::Curved { law, per_frame } => {
-                self.from + (self.to - self.from) * law.eval_in(elapsed * per_frame)
+                self.start + (self.end - self.start) * law.eval_in(elapsed * per_frame)
             }
         }
     }
@@ -377,8 +377,8 @@ impl EnvelopeLeg {
             }
             Motion::Curved { law, per_frame } => EnvelopeStep::Curve {
                 law,
-                from: F::from_design(self.from),
-                to: F::from_design(self.to),
+                start: F::from_design(self.start),
+                end: F::from_design(self.end),
                 per_frame: F::from_design(per_frame),
             },
         }
@@ -448,8 +448,8 @@ impl Fall {
         };
         EnvelopeLeg {
             stage,
-            from,
-            to,
+            start: from,
+            end: to,
             motion,
             frames,
         }
@@ -576,8 +576,8 @@ impl EnvelopeDesign {
         }
         EnvelopeLeg {
             stage: EnvelopeStage::Attack,
-            from,
-            to: 1.0,
+            start: from,
+            end: 1.0,
             motion: match self.attack_law {
                 Law::Linear => Motion::Linear {
                     per_frame: 1.0 / self.attack,
@@ -698,7 +698,9 @@ impl Envelope {
             left -= end - self.count;
             self.lead = (self.elapsed_at(end) - self.leg.frames).max(0.0);
             self.count = 0;
-            self.leg = self.design.enter(self.leg.stage.next(), self.leg.to());
+            self.leg = self
+                .design
+                .enter(self.leg.stage.next(), self.leg.end_level());
         }
     }
 

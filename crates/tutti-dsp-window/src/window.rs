@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 /// A window function, a function of position over one period: a weight for each position `t` in
 /// `[0, 1)`.
 ///
-/// Only [`at`](Self::at) is required. Sampling it gives the coefficients of a table, and two
+/// Only [`value_at`](Self::value_at) is required. Sampling it gives the coefficients of a table, and two
 /// facts a transform needs are derived from it: the [`coherent_gain`](Self::coherent_gain) (the
 /// mean of the window) and the [`cola_overlap`](Self::cola_overlap) (the overlap at which the
 /// squared windows add to a constant). A window with a closed form for either overrides it, as
@@ -23,18 +23,18 @@ use alloc::vec::Vec;
 /// struct Triangle;
 ///
 /// impl Window for Triangle {
-///     fn at(&self, t: f64) -> f64 {
+///     fn value_at(&self, t: f64) -> f64 {
 ///         1.0 - (2.0 * t - 1.0).abs()
 ///     }
 /// }
 ///
-/// assert_eq!(Triangle.at(0.5), 1.0);
+/// assert_eq!(Triangle.value_at(0.5), 1.0);
 /// assert!((Triangle.coherent_gain() - 0.5).abs() < 1e-6);
 /// ```
 ///
 /// # Real-time
 ///
-/// [`at`](Self::at) of the windows in this crate does not allocate and runs a loop fixed by the
+/// [`value_at`](Self::value_at) of the windows in this crate does not allocate and runs a loop fixed by the
 /// window. [`coefficients`](Self::coefficients) allocates, and so do the default
 /// [`coherent_gain`](Self::coherent_gain) and [`cola_overlap`](Self::cola_overlap), which sample
 /// the window into a vector: build a table on the control side.
@@ -49,7 +49,7 @@ pub trait Window {
     /// duplicating a point.
     ///
     /// A `t` that is NaN gives a NaN weight.
-    fn at(&self, t: f64) -> f64;
+    fn value_at(&self, t: f64) -> f64;
 
     /// Returns `size` weights, the window sampled at `i / size` for `i` in `0..size`.
     ///
@@ -60,7 +60,9 @@ pub trait Window {
     ///
     /// Allocates a vector of `size` values.
     fn coefficients(&self, size: usize) -> Vec<f64> {
-        (0..size).map(|i| self.at(i as f64 / size as f64)).collect()
+        (0..size)
+            .map(|i| self.value_at(i as f64 / size as f64))
+            .collect()
     }
 
     /// Returns the mean of the window over one period, `∫₀¹ w(t) dt`.

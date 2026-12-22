@@ -74,7 +74,7 @@ fn every_way_to_retarget_a_ramp_runs_without_allocating() {
             if round % 10 == 0 {
                 gain.jump_to_target();
             }
-            sum += gain.target() + gain.at(Samples::new(2)) + gain.now();
+            sum += gain.target() + gain.value_at(Samples::new(2)) + gain.now();
             sum += 1.0f64.distance(&gain.target());
         }
     });

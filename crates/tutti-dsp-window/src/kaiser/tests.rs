@@ -80,14 +80,14 @@ fn the_largest_beta_gives_a_finite_window() {
     assert!(k.coefficients(64).iter().all(|w| w.is_finite()));
 }
 
-/// As a `Window`, `at(t)` is `centred(t - 1/2)`, and the sampled table is symmetric about `n / 2`:
+/// As a `Window`, `value_at(t)` is `centred(t - 1/2)`, and the sampled table is symmetric about `n / 2`:
 /// the weight at `i` equals the weight at `n - i`.
 #[test]
 fn kaiser_as_a_window_is_the_centred_form_shifted_by_half() {
     let k = KaiserWindow::new(KaiserBeta::new(6.0).unwrap());
     for i in 0..=20 {
         let t = f64::from(i) / 20.0;
-        assert_eq!(k.at(t), k.centred(t - 0.5));
+        assert_eq!(k.value_at(t), k.centred(t - 0.5));
     }
     let n = 64;
     let table = k.coefficients(n);

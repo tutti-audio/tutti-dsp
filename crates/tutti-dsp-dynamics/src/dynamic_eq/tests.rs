@@ -1187,7 +1187,7 @@ fn a_driven_stride_is_the_bell_of_the_gain_as_it_ramps() {
         if i == 16 {
             gain.retarget(-12.0);
         }
-        let now = gain.block(Samples::new(1)).at(0);
+        let now = gain.block(Samples::new(1)).value_at(0);
         if i % 8 == 0 {
             let q = Q::new(2.0).unwrap();
             coefficients = Svf::peaking_clamped(Hz::new(2_000.0), q, Db::new(now), RATE).into();

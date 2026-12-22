@@ -1301,7 +1301,7 @@ fn any_one_state_of_a_plate_with_sound_in_it_is_not_at_rest() {
     let at_rest = build::<f32>(RATE, &controls(1.0, 0.2, 10_000.0));
     assert!(at_rest.is_at_rest());
     let mut p = at_rest.clone();
-    p.bandwidth = OnePoleState::at(1e-3);
+    p.bandwidth = OnePoleState::new(1e-3);
     assert!(!p.is_at_rest(), "the bandwidth filter");
     for i in 0..at_rest.input.len() {
         let mut p = at_rest.clone();
@@ -1322,7 +1322,7 @@ fn any_one_state_of_a_plate_with_sound_in_it_is_not_at_rest() {
         p.halves[h].delay2.push(1.0);
         assert!(!p.is_at_rest(), "delay 2 of half {h}");
         let mut p = at_rest.clone();
-        p.halves[h].damped = OnePoleState::at(1e-3);
+        p.halves[h].damped = OnePoleState::new(1e-3);
         assert!(!p.is_at_rest(), "damping of half {h}");
     }
 }

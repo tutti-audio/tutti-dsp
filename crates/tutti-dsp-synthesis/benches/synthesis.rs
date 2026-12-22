@@ -195,12 +195,12 @@ fn envelope_step(c: &mut Criterion) {
                         EnvelopeStep::Mul(m) => level * m,
                         EnvelopeStep::Curve {
                             law,
-                            from,
-                            to,
+                            start,
+                            end,
                             per_frame,
                         } => {
                             progress += per_frame;
-                            from + (to - from) * law.eval_in(progress)
+                            start + (end - start) * law.eval_in(progress)
                         }
                     };
                     sum += level;

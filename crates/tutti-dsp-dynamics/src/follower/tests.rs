@@ -36,7 +36,7 @@ fn an_f64_attack_step_from_zero_is_the_coefficient_times_the_target() {
     let targets = wide_signal(64);
     let got: Vec<f64> = targets
         .iter()
-        .map(|&t| follower.step(&mut OnePoleState::at(0.0), t))
+        .map(|&t| follower.step(&mut OnePoleState::new(0.0), t))
         .collect();
     let want: Vec<f64> = targets.iter().map(|&t| closed(ATTACK) * t).collect();
     assert_close(&got, &want, 1e-12);
@@ -50,7 +50,7 @@ fn an_f64_release_step_to_zero_keeps_one_minus_the_coefficient() {
     let states = wide_signal(64);
     let got: Vec<f64> = states
         .iter()
-        .map(|&s| follower.step(&mut OnePoleState::at(s), 0.0))
+        .map(|&s| follower.step(&mut OnePoleState::new(s), 0.0))
         .collect();
     let want: Vec<f64> = states
         .iter()
@@ -65,7 +65,7 @@ fn an_f64_holding_follower_keeps_a_wide_state_exactly() {
     let signal = wide_signal(16);
     let got: Vec<f64> = signal
         .iter()
-        .map(|&s| Follower::<f64>::HOLD.step(&mut OnePoleState::at(s), 0.0))
+        .map(|&s| Follower::<f64>::HOLD.step(&mut OnePoleState::new(s), 0.0))
         .collect();
     assert_close(&got, &signal, 0.0);
 }
@@ -77,16 +77,16 @@ fn a_target_above_the_value_attacks_and_any_other_releases() {
     let times = pair(0.0, f64::MAX);
     let follower = Follower::<f64>::new(times, SampleRate::HZ_48000);
     assert_eq!(
-        follower.step(&mut OnePoleState::at(0.5), 0.75),
+        follower.step(&mut OnePoleState::new(0.5), 0.75),
         0.75,
         "instant attack"
     );
     assert_eq!(
-        follower.step(&mut OnePoleState::at(0.5), 0.25),
+        follower.step(&mut OnePoleState::new(0.5), 0.25),
         0.5,
         "release that does not move"
     );
-    assert_eq!(follower.step(&mut OnePoleState::at(0.5), 0.5), 0.5);
+    assert_eq!(follower.step(&mut OnePoleState::new(0.5), 0.5), 0.5);
 }
 
 /// The time constant is the time to cover `1 - 1/e` of the distance to a constant target: after
@@ -105,7 +105,7 @@ fn after_one_time_constant_the_follower_has_covered_one_minus_inverse_e() {
     }
     assert!((up - covered).abs() < 1e-12, "{up}");
     // From a level of 1 to a target of 0, 250 frames are one release time constant.
-    let mut state = OnePoleState::at(1.0);
+    let mut state = OnePoleState::new(1.0);
     let mut down = 1.0;
     for _ in 0..250 {
         down = follower.step(&mut state, 0.0);
@@ -119,9 +119,9 @@ fn after_one_time_constant_the_follower_has_covered_one_minus_inverse_e() {
 fn the_f32_follower_takes_the_same_one_step_values() {
     let follower = follower::<f32>();
     let (attack, release) = (closed(ATTACK) as f32, closed(RELEASE) as f32);
-    let up = follower.step(&mut OnePoleState::at(0.0), 0.5);
+    let up = follower.step(&mut OnePoleState::new(0.0), 0.5);
     assert_eq!(up, attack * 0.5);
-    let down = follower.step(&mut OnePoleState::at(0.5), 0.0);
+    let down = follower.step(&mut OnePoleState::new(0.5), 0.0);
     assert!(
         (down - 0.5 * (1.0 - release)).abs() <= 0.5 * 2f32.powi(-24),
         "{down}"
@@ -150,7 +150,7 @@ fn the_edges_of_the_pair_are_the_instant_and_the_holding_pole() {
 #[test]
 fn a_target_that_is_not_finite_leaves_the_level() {
     let follower = follower::<f32>();
-    let mut state = OnePoleState::at(0.25f32);
+    let mut state = OnePoleState::new(0.25f32);
     for target in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_eq!(follower.step(&mut state, target), 0.25);
     }
@@ -212,7 +212,7 @@ fn a_detector_follows_the_loudest_channel_of_a_key() {
 fn a_long_f32_release_keeps_its_time_constant() {
     for (rate, seconds) in [(48_000.0, 10.0), (192_000.0, 10.0), (48_000.0, 60.0)] {
         let follower = Follower::<f32>::new(pair(0.0, seconds), SampleRate::new(rate).unwrap());
-        let mut state = OnePoleState::at(1.0);
+        let mut state = OnePoleState::new(1.0);
         for _ in 0..(rate * seconds) as usize {
             follower.step(&mut state, 0.0);
         }

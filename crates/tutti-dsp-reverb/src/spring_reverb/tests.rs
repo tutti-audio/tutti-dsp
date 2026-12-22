@@ -729,7 +729,7 @@ fn any_one_state_of_a_spring_with_sound_in_it_is_not_at_rest() {
         s.springs[c].line.push(1.0);
         assert!(!s.is_at_rest(), "the line of channel {c}");
         let mut s = at_rest.clone();
-        s.springs[c].tone = OnePoleState::at(1e-3);
+        s.springs[c].tone = OnePoleState::new(1e-3);
         assert!(!s.is_at_rest(), "the tone of channel {c}");
         for i in 0..at_rest.springs[c].low.len() {
             let mut s = at_rest.clone();

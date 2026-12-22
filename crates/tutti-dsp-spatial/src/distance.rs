@@ -372,7 +372,7 @@ impl<F: Float> Distance<F> {
         for (c, (line, air)) in self.lines.iter_mut().zip(&mut self.air).enumerate() {
             let (x, y) = (input.plane(c), output.plane_mut(c));
             for (i, (y, &x)) in y.iter_mut().zip(x).enumerate() {
-                let r = ramp.at(i);
+                let r = ramp.value_at(i);
                 line.push(x);
                 let delay = ReadPosition::from_seconds(Seconds::new(r / speed), rate);
                 let near = r.max(reference);

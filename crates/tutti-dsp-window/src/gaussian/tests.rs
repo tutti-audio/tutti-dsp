@@ -12,18 +12,21 @@ fn gaussian(sigma: f64) -> GaussianWindow {
 fn the_weight_at_sigma_is_the_bell_figure() {
     for sigma in [0.05, 0.1, 0.2] {
         let w = gaussian(sigma);
-        assert_eq!(w.at(0.5), 1.0);
+        assert_eq!(w.value_at(0.5), 1.0);
         for side in [-1.0, 1.0] {
             assert!(
-                (w.at(0.5 + side * sigma) - (-0.5f64).exp()).abs() < 1e-15,
+                (w.value_at(0.5 + side * sigma) - (-0.5f64).exp()).abs() < 1e-15,
                 "{sigma}"
             );
             assert!(
-                (w.at(0.5 + side * 2.0 * sigma) - (-2.0f64).exp()).abs() < 1e-15,
+                (w.value_at(0.5 + side * 2.0 * sigma) - (-2.0f64).exp()).abs() < 1e-15,
                 "{sigma}"
             );
             let half = sigma * (2.0 * 2.0f64.ln()).sqrt();
-            assert!((w.at(0.5 + side * half) - 0.5).abs() < 1e-15, "{sigma}");
+            assert!(
+                (w.value_at(0.5 + side * half) - 0.5).abs() < 1e-15,
+                "{sigma}"
+            );
         }
     }
 }
@@ -33,13 +36,13 @@ fn the_weight_at_sigma_is_the_bell_figure() {
 #[test]
 fn the_ends_are_cut_where_the_bell_is_small() {
     let w = gaussian(0.1);
-    assert!((w.at(0.0) - (-12.5f64).exp()).abs() < 1e-18);
-    assert!(w.at(0.0) < 4e-6);
+    assert!((w.value_at(0.0) - (-12.5f64).exp()).abs() < 1e-18);
+    assert!(w.value_at(0.0) < 4e-6);
     for i in 0..=100 {
         let t = f64::from(i) / 100.0;
-        assert!((w.at(t) - w.at(1.0 - t)).abs() < 1e-15, "{t}");
+        assert!((w.value_at(t) - w.value_at(1.0 - t)).abs() < 1e-15, "{t}");
     }
-    assert!(gaussian(0.05).at(0.3) < gaussian(0.1).at(0.3));
+    assert!(gaussian(0.05).value_at(0.3) < gaussian(0.1).value_at(0.3));
 }
 
 /// **The standard deviation of the window is `sigma`.** The second central moment of the weight over
@@ -99,7 +102,7 @@ fn the_transform_is_a_gaussian_of_the_inverse_width() {
 /// A position that is not a number gives NaN, and the accessor gives the width back.
 #[test]
 fn nan_is_nan_and_the_width_is_kept() {
-    assert!(gaussian(0.1).at(f64::NAN).is_nan());
+    assert!(gaussian(0.1).value_at(f64::NAN).is_nan());
     assert_eq!(gaussian(0.1).sigma().get(), 0.1);
 }
 

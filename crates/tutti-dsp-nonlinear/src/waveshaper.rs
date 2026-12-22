@@ -252,7 +252,7 @@ impl<F: Float> Waveshaper<F> {
                 let wanted = drive
                     .map(|signal| signal[i])
                     .filter(|d| d.is_finite())
-                    .unwrap_or_else(|| ramp.at(i));
+                    .unwrap_or_else(|| ramp.value_at(i));
                 *h = curve.hardness(wanted);
             }
             let hardness = &hardness[..end - start];

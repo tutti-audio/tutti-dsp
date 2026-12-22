@@ -516,15 +516,15 @@ impl<F: Float> Delay<F> {
                 &xs[..w],
                 &mut ys[..w],
                 coupled,
-                |i| bounded(feedback.at(i).into(), cross.at(i).into()),
-                |c, i| times[c].at(i).get(),
+                |i| bounded(feedback.value_at(i).into(), cross.value_at(i).into()),
+                |c, i| times[c].value_at(i).get(),
             );
         } else {
             // The design of a frame is a pure function of the ramped values and the frame's offset,
             // so the last one is kept and a frame that repeats it costs a compare and no law.
             let mut last_gain: Option<([u64; 3], (F, F))> = None;
             let gain = |i: usize| -> (F, F) {
-                let (ramped, cross) = (feedback.at(i).into(), cross.at(i).into());
+                let (ramped, cross) = (feedback.value_at(i).into(), cross.value_at(i).into());
                 let offset = signals.feedback.offset(i);
                 let key = [ramped, cross, offset].map(f64::to_bits);
                 if let Some((k, pair)) = last_gain
@@ -540,7 +540,7 @@ impl<F: Float> Delay<F> {
             let mut last_delay: [Option<([u64; 2], ReadPosition)>; MAX_CHANNELS] =
                 [None; MAX_CHANNELS];
             let delay_at = |c: usize, i: usize| -> ReadPosition {
-                let ramped = times[c].at(i).get();
+                let ramped = times[c].value_at(i).get();
                 if !free {
                     return ramped;
                 }

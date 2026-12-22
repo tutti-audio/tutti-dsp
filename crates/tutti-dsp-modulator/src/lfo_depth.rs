@@ -93,7 +93,7 @@ impl LfoDepth {
                     // The LFO keeps the step under half a cycle a frame, which is the clamp.
                     lfo.retarget(Hz::new(rate.apply(base, i)), self.sample_rate);
                 }
-                let d = Bipolar::clamped(depth.apply(ramp.at(i), i)).get();
+                let d = Bipolar::clamped(depth.apply(ramp.value_at(i), i)).get();
                 *out = swing(d, lfo.value().get());
                 lfo.advance(Samples::new(1));
             }

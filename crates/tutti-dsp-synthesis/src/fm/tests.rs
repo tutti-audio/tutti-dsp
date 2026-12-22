@@ -59,9 +59,9 @@ fn voice(patch: FmPatch, factor: OversamplingFactor, c: &FmControls) -> FmVoice<
 /// The stack's next sample at the controls its ramps are at.
 fn tick(stack: &mut Stack<f64>) -> f64 {
     let one = Samples::new(1);
-    let level = stack.level.block(one).at(0);
-    let index = stack.index.block(one).at(0);
-    let feedback = stack.feedback.block(one).at(0);
+    let level = stack.level.block(one).value_at(0);
+    let index = stack.index.block(one).value_at(0);
+    let feedback = stack.feedback.block(one).value_at(0);
     stack.tick(level, index, feedback)
 }
 

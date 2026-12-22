@@ -373,7 +373,7 @@ fn the_atoms_are_centred_in_the_frame() {
 fn an_asymmetric_window_is_read_the_right_way_round() {
     struct Ramp;
     impl Window for Ramp {
-        fn at(&self, t: f64) -> f64 {
+        fn value_at(&self, t: f64) -> f64 {
             t
         }
     }

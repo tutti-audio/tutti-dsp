@@ -1,5 +1,5 @@
 //! The ramp's per-frame read, in the loop of a stereo width (mid/side with a ramped width): the
-//! open-coded read of one step per frame, the same read through `RampBlock::at`, and the iterator.
+//! open-coded read of one step per frame, the same read through `RampBlock::value_at`, and the iterator.
 //! The three must cost the same for `RampBlock` to replace the open-coded protocol.
 
 use std::hint::black_box;
@@ -28,7 +28,7 @@ fn width_loops(c: &mut Criterion) {
             let target = ramp.target();
             for i in 0..FRAMES {
                 let w = if i < blended {
-                    ramp.at(Samples::new(1 + i))
+                    ramp.value_at(Samples::new(1 + i))
                 } else {
                     target
                 };
@@ -43,7 +43,7 @@ fn width_loops(c: &mut Criterion) {
         b.iter(|| {
             let block = black_box(ramp).block(Samples::new(FRAMES));
             for i in 0..FRAMES {
-                let w = block.at(i);
+                let w = block.value_at(i);
                 let (mid, side) = ((l[i] + r[i]) * half, (l[i] - r[i]) * half);
                 out_l[i] = mid + w * side;
                 out_r[i] = mid - w * side;

@@ -195,15 +195,15 @@ pub fn align<F: FftFloat>(
         .peak_within(config.max_lag)
         .ok_or(AlignError::NoSignal)?;
     let (below, mid, above) = (
-        lags.at(peak.lag - 1),
-        lags.at(peak.lag),
-        lags.at(peak.lag + 1),
+        lags.get(peak.lag - 1),
+        lags.get(peak.lag),
+        lags.get(peak.lag + 1),
     );
     let offset = match (below, mid, above) {
         (Some(l), Some(c), Some(r)) => parabolic_peak(l, c, r).offset.into(),
         _ => 0.0,
     };
-    let value = |lag: isize| lags.at(lag).map_or(f64::NEG_INFINITY, Into::into);
+    let value = |lag: isize| lags.get(lag).map_or(f64::NEG_INFINITY, Into::into);
     Ok(Alignment {
         lag: peak.lag,
         offset,

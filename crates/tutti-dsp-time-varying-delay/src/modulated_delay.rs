@@ -526,10 +526,10 @@ impl<F: Float> ModulatedDelay<F> {
             let x = input.plane(c);
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(x).enumerate() {
-                let excursion = depth.at(i) * lfo.value().get();
+                let excursion = depth.value_at(i) * lfo.value().get();
                 lfo.advance(Samples::new(1));
-                let delay = centre.at(i).get().saturating_add_frames(excursion);
-                *y = line.tick(x, delay, feedback.at(i), mode);
+                let delay = centre.value_at(i).get().saturating_add_frames(excursion);
+                *y = line.tick(x, delay, feedback.value_at(i), mode);
             }
         }
     }
@@ -595,7 +595,12 @@ impl<F: Float> ModulatedDelay<F> {
         for start in (0..n).step_by(CHUNK) {
             let chunk = &mut chunk[..CHUNK.min(n - start)];
             for (i, frame) in (start..).zip(chunk.iter_mut()) {
-                *frame = controls(i, centre.at(i).get(), depth.at(i), feedback.at(i));
+                *frame = controls(
+                    i,
+                    centre.value_at(i).get(),
+                    depth.value_at(i),
+                    feedback.value_at(i),
+                );
                 greatest = greatest.max(Feedback::clamped(frame.feedback.into()).get());
             }
             for (c, (line, lfo)) in self.lines.iter_mut().zip(&mut self.lfos).enumerate() {

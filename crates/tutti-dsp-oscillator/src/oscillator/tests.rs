@@ -257,7 +257,7 @@ fn an_f32_saw_and_square_at_0_01_hz_hold_the_edge_correction_of_the_closed_form(
 #[test]
 fn an_oscillator_started_a_quarter_in_is_the_cosine_and_reports_its_wave() {
     let quarter = Phase::wrapped(0.25).unwrap();
-    let mut osc = Oscillator::at(OscillatorWave::Sine, quarter);
+    let mut osc = Oscillator::with_phase(OscillatorWave::Sine, quarter);
     assert_eq!(osc.wave(), OscillatorWave::Sine);
     let step = OscillatorStep::<f64>::new(Hz::new(1_234.5), RATE);
     for n in 0..4_800 {
@@ -271,7 +271,7 @@ fn an_oscillator_started_a_quarter_in_is_the_cosine_and_reports_its_wave() {
         OscillatorWave::Triangle,
     ] {
         assert_eq!(Oscillator::new(wave).wave(), wave);
-        assert_eq!(Oscillator::at(wave, quarter).wave(), wave);
+        assert_eq!(Oscillator::with_phase(wave, quarter).wave(), wave);
     }
 }
 

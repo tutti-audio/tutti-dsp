@@ -613,7 +613,7 @@ impl<F: Float> Multiband<F> {
                 .zip(self.squeezed[..plane].iter().zip(&mut self.sum[..plane]))
                 .enumerate()
             {
-                let (w, a) = (by.at(i % n), au.at(i % n));
+                let (w, a) = (by.value_at(i % n), au.value_at(i % n));
                 if a == F::ZERO {
                     continue;
                 }

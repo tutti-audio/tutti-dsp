@@ -479,7 +479,7 @@ impl<F: Float> TubeStage<F> {
         let first = (CHUNK - self.into) % CHUNK;
         if first < n {
             let last = first + (n - 1 - first) / CHUNK * CHUNK;
-            self.gain = self.design(drive.at(last));
+            self.gain = self.design(drive.value_at(last));
         }
         self.into = (self.into + n % CHUNK) % CHUNK;
     }
@@ -549,7 +549,7 @@ impl<F: Float> TubeStage<F> {
         let mut start = 0;
         while start < frames {
             if self.into == 0 {
-                self.gain = self.design(drive.at(start));
+                self.gain = self.design(drive.value_at(start));
             }
             let end = (start + CHUNK - self.into).min(frames);
             let (gain, triode, per_volt, coupling) =

@@ -55,7 +55,7 @@ fn a_rate_of_zero_is_the_slowest_ramp_and_a_bad_rate_lands_at_once() {
     }
 }
 
-/// `at(k)` is the closed form `from + (to - from) * k / n` of the definition at every
+/// `value_at(k)` is the closed form `from + (to - from) * k / n` of the definition at every
 /// step, the target itself from step `n` on, and the same value whether it is read
 /// directly or after stepping there.
 #[test]
@@ -64,12 +64,12 @@ fn a_step_reads_the_closed_form_and_lands_on_the_target() {
     g.retarget(10.0);
     for k in 0..8usize {
         let want = 2.0 + 8.0 * (k as f32 / 8.0);
-        assert_eq!(g.at(samples(k)), want, "step {k}");
+        assert_eq!(g.value_at(samples(k)), want, "step {k}");
     }
-    assert_eq!(g.at(samples(4)), 6.0, "half way from 2 to 10");
-    assert_eq!(g.at(samples(8)).to_bits(), 10.0f32.to_bits());
-    assert_eq!(g.at(samples(1_000)), 10.0);
-    let direct = g.at(samples(5));
+    assert_eq!(g.value_at(samples(4)), 6.0, "half way from 2 to 10");
+    assert_eq!(g.value_at(samples(8)).to_bits(), 10.0f32.to_bits());
+    assert_eq!(g.value_at(samples(1_000)), 10.0);
+    let direct = g.value_at(samples(5));
     g.advance(samples(5));
     assert_eq!(g.now(), direct);
     g.advance(samples(100));
@@ -83,8 +83,8 @@ fn a_retarget_mid_flight_starts_from_the_value_in_flight() {
     g.retarget(4.0);
     g.advance(samples(2));
     g.retarget(0.0);
-    assert_eq!(g.at(samples(0)), 2.0);
-    assert_eq!(g.at(samples(2)), 1.0);
+    assert_eq!(g.value_at(samples(0)), 2.0);
+    assert_eq!(g.value_at(samples(2)), 1.0);
 }
 
 /// A step count past `u32` is as long as a ramp gets; it does not wrap to a short one.
@@ -157,15 +157,15 @@ fn a_block_is_a_copy_of_the_ramp_as_it_was() {
     assert_eq!(block.collect::<Vec<_>>(), [1.0, 2.0]);
 }
 
-/// `Lerp` lands on the far end to the bit where `a + (b - a) t` would round off it, and `at(n)` is
+/// `Lerp` lands on the far end to the bit where `a + (b - a) t` would round off it, and `value_at(n)` is
 /// the target whatever the blend between.
 #[test]
 fn a_ramp_lands_on_its_target_to_the_bit() {
     let (a, b) = (1.0e8_f32, 1.0_f32);
     let mut g = Ramp::new(a).steps(samples(3));
     g.retarget(b);
-    assert_eq!(g.at(samples(3)).to_bits(), b.to_bits());
-    assert_eq!(g.at(samples(0)).to_bits(), a.to_bits());
+    assert_eq!(g.value_at(samples(3)).to_bits(), b.to_bits());
+    assert_eq!(g.value_at(samples(0)).to_bits(), a.to_bits());
 }
 
 #[test]
@@ -173,11 +173,11 @@ fn a_position_ramp_lands_on_the_target_and_reads_the_closed_form_between() {
     let (from, to) = (at(10_u64 << 32), at((30_u64 << 32) + 3));
     let mut ramp = Ramp::new(from);
     ramp.retarget_in(to, samples(8));
-    assert_eq!(ramp.at(samples(0)), from);
-    assert_eq!(ramp.at(samples(8)), to);
+    assert_eq!(ramp.value_at(samples(0)), from);
+    assert_eq!(ramp.value_at(samples(8)), to);
     // 20 frames and 3 quanta over 8 steps: step 4 is the halfway point, truncated.
-    assert_eq!(ramp.at(samples(4)).get().get(), (20_u64 << 32) + 1);
-    assert_eq!(ramp.at(samples(2)).get().get(), 15_u64 << 32);
+    assert_eq!(ramp.value_at(samples(4)).get().get(), (20_u64 << 32) + 1);
+    assert_eq!(ramp.value_at(samples(2)).get().get(), 15_u64 << 32);
 }
 
 #[test]
@@ -185,13 +185,13 @@ fn a_position_ramp_retargeted_by_rate_takes_the_distance_over_the_rate_in_steps(
     let mut ramp = Ramp::new(at(100_u64 << 32));
     // 20 frames at no more than 0.5 a step: 40 steps.
     ramp.retarget_by(at(120_u64 << 32), Steps::Rate(0.5));
-    assert_eq!(ramp.at(samples(20)).get().get(), 110_u64 << 32);
-    assert!(ramp.at(samples(39)).get().get() < (120_u64 << 32));
-    assert_eq!(ramp.at(samples(40)).get().get(), 120_u64 << 32);
+    assert_eq!(ramp.value_at(samples(20)).get().get(), 110_u64 << 32);
+    assert!(ramp.value_at(samples(39)).get().get() < (120_u64 << 32));
+    assert_eq!(ramp.value_at(samples(40)).get().get(), 120_u64 << 32);
     // A ramp runs backwards too.
     let mut back = Ramp::new(at(100_u64 << 32));
     back.retarget_by(at(90_u64 << 32), Steps::Fixed(samples(10)));
-    assert_eq!(back.at(samples(5)).get().get(), 95_u64 << 32);
+    assert_eq!(back.value_at(samples(5)).get().get(), 95_u64 << 32);
 }
 
 /// `jump_to_target` skips the remaining steps: the value is the target, nothing is left to take,
@@ -288,10 +288,10 @@ fn a_ramp_over_any_real_lands_exactly_on_its_target() {
     fn check<F: Real>(from: F, to: F) {
         let mut ramp = Ramp::new(from).steps(samples(7));
         ramp.retarget(to);
-        assert_eq!(ramp.at(samples(0)), from);
+        assert_eq!(ramp.value_at(samples(0)), from);
         let last = ramp.block(samples(7)).last().unwrap();
         assert_eq!(last, to);
-        assert_eq!(ramp.at(samples(7)), to);
+        assert_eq!(ramp.value_at(samples(7)), to);
     }
     check(1.0e8_f32, 1.0);
     check(1.0e8_f64, 1.0e-3);

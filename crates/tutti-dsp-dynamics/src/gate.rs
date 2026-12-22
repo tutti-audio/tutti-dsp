@@ -185,7 +185,7 @@ fn silent_frame<F: Float>(
 #[inline]
 fn closed_gain<F: Float>(range: &RampBlock<F>, at_rest: F, i: usize) -> F {
     if i < range.blended().get() {
-        db_gain(range.at(i))
+        db_gain(range.value_at(i))
     } else {
         at_rest
     }
@@ -601,7 +601,8 @@ impl<F: Float> Gate<F> {
             self.key.levels(key, chunk.clone(), gains);
             for (k, g) in gains.iter_mut().enumerate() {
                 let i = chunk.start + k;
-                let closed = match moved(&signals.range, range.at(i).into(), i, deepest, 0.0) {
+                let closed = match moved(&signals.range, range.value_at(i).into(), i, deepest, 0.0)
+                {
                     Some(db) => db_gain(F::from_design(db)),
                     None => closed_gain(&range, at_rest, i),
                 };

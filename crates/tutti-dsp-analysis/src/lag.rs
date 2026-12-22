@@ -42,9 +42,9 @@ pub struct LagPeak<F> {
 /// // `a = [1, 2, 3]` against `b = [0, 1, 0.5]` on 8 points: lags -2..=2 are 0.5, 2, 3.5, 3 and 0.
 /// let circular = [3.5f64, 3.0, 0.0, 0.0, 0.0, 0.0, 0.5, 2.0];
 /// let lags = LagView::new(&circular, Samples::new(2), Samples::new(2))?;
-/// assert_eq!(lags.at(-2), Some(0.5));
-/// assert_eq!(lags.at(1), Some(3.0));
-/// assert_eq!(lags.at(3), None);
+/// assert_eq!(lags.get(-2), Some(0.5));
+/// assert_eq!(lags.get(1), Some(3.0));
+/// assert_eq!(lags.get(3), None);
 /// assert_eq!(lags.peak_within(Samples::new(2)).map(|p| p.lag), Some(0));
 /// # Ok::<(), tutti_dsp_analysis::LagViewError>(())
 /// ```
@@ -99,7 +99,7 @@ impl<'a, F: Real> LagView<'a, F> {
 
     /// The correlation at `lag`, or `None` outside `min_lag..=max_lag`.
     #[must_use]
-    pub fn at(&self, lag: isize) -> Option<F> {
+    pub fn get(&self, lag: isize) -> Option<F> {
         if !(self.min_lag()..=self.max_lag()).contains(&lag) {
             return None;
         }
@@ -114,7 +114,7 @@ impl<'a, F: Real> LagView<'a, F> {
     pub fn peak_within(&self, max_lag: Samples) -> Option<LagPeak<F>> {
         let (lo, hi) = self.window(max_lag);
         (lo..=hi)
-            .filter_map(|lag| self.at(lag).map(|value| LagPeak { lag, value }))
+            .filter_map(|lag| self.get(lag).map(|value| LagPeak { lag, value }))
             .filter(|peak| !peak.value.is_nan())
             .fold(None, |best: Option<LagPeak<F>>, next| match best {
                 Some(b) if b.value >= next.value => Some(b),

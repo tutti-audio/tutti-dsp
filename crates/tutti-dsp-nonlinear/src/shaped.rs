@@ -117,7 +117,7 @@ impl<F: Float, S: Shape<F>> Shaped<F, S> {
                 *g = drive
                     .map(|signal| signal[i])
                     .filter(|d| d.is_finite())
-                    .unwrap_or_else(|| ramp.at(i))
+                    .unwrap_or_else(|| ramp.value_at(i))
                     .max(F::ZERO);
             }
             let gain = &gain[..end - start];

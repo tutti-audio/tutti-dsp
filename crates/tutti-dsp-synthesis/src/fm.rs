@@ -631,7 +631,9 @@ impl<F: Float> FmVoice<F> {
             self.stack.feedback.block(n),
         );
         for (i, y) in plane.iter_mut().enumerate() {
-            *y = self.stack.tick(level.at(i), index.at(i), feedback.at(i));
+            *y = self
+                .stack
+                .tick(level.value_at(i), index.value_at(i), feedback.value_at(i));
         }
         // The block is `frames` long and the oversampler is mono: the only refusal is a length
         // past the maximum, which `open` already refused.

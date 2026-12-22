@@ -284,7 +284,7 @@ where
             let (x_blended, x_rest) = x.split_at(blended);
             let (y_blended, y_rest) = y.split_at_mut(blended);
             for (i, (y, &x)) in y_blended.iter_mut().zip(x_blended).enumerate() {
-                *y = ramp.at(i).tick(state, x);
+                *y = ramp.value_at(i).tick(state, x);
             }
             for (y, &x) in y_rest.iter_mut().zip(x_rest) {
                 *y = target.tick(state, x);
@@ -319,7 +319,7 @@ where
             let end = n.min(start + CHUNK);
             let chunk = &mut chunk[..end - start];
             for (i, coefficients) in (start..).zip(chunk.iter_mut()) {
-                *coefficients = choose(i, ramp.at(i));
+                *coefficients = choose(i, ramp.value_at(i));
             }
             for (c, state) in self.states.iter_mut().enumerate() {
                 let x = &input.plane(c)[start..end];
@@ -382,7 +382,7 @@ where
         for (c, state) in self.states.iter_mut().enumerate() {
             let (y_blended, y_rest) = signal.plane_mut(c).split_at_mut(blended);
             for (i, y) in y_blended.iter_mut().enumerate() {
-                *y = ramp.at(i).tick(state, *y);
+                *y = ramp.value_at(i).tick(state, *y);
             }
             for y in y_rest {
                 *y = target.tick(state, *y);

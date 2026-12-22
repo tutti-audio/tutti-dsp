@@ -181,7 +181,7 @@ impl Oscillator {
     /// Returns an oscillator that produces `wave`, starting at `phase`. The phase is in cycles, so
     /// 0.25 is a quarter turn: a sine started there gives a cosine.
     #[must_use]
-    pub fn at(wave: OscillatorWave, phase: Phase) -> Self {
+    pub fn with_phase(wave: OscillatorWave, phase: Phase) -> Self {
         Self {
             wave,
             phase: RunningPhase::at(phase),

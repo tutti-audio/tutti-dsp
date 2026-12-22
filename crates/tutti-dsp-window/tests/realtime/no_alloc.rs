@@ -23,7 +23,7 @@ fn the_cosine_windows_allocate_nothing() {
         ] {
             for i in 0..1000 {
                 let t = f64::from(i) / 1000.0;
-                sum += w.at(t) + w.centred(t - 0.5);
+                sum += w.value_at(t) + w.centred(t - 0.5);
             }
             sum += w.coherent_gain() + w.cola_overlap() as f64 + w.term_count() as f64;
         }
@@ -39,7 +39,7 @@ fn a_kaiser_window_allocates_nothing() {
             let w = KaiserWindow::new(KaiserBeta::new(beta).unwrap());
             for i in 0..1000 {
                 let t = f64::from(i) / 1000.0;
-                sum += w.at(t) + w.centred(t - 0.5);
+                sum += w.value_at(t) + w.centred(t - 0.5);
             }
             sum += w.beta().get();
         }
@@ -55,14 +55,14 @@ fn a_tukey_and_a_gaussian_window_allocate_nothing() {
         for alpha in [0.0, 0.5, 1.0] {
             let w = TukeyWindow::new(Normalized::new(alpha).unwrap());
             for i in 0..1000 {
-                sum += w.at(f64::from(i) / 1000.0);
+                sum += w.value_at(f64::from(i) / 1000.0);
             }
             sum += w.coherent_gain() + w.alpha().get();
         }
         for sigma in [0.01, 0.1, 5.0] {
             let w = GaussianWindow::new(GaussianSigma::new(sigma).unwrap());
             for i in 0..1000 {
-                sum += w.at(f64::from(i) / 1000.0);
+                sum += w.value_at(f64::from(i) / 1000.0);
             }
             sum += w.sigma().get();
         }

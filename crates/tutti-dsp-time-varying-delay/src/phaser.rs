@@ -496,12 +496,12 @@ impl<F: Float> Phaser<F> {
             for (i, (y, &x)) in y.iter_mut().zip(x).enumerate() {
                 let sweep = lfo.value().get() * 0.5 + 0.5;
                 lfo.advance(Samples::new(1));
-                let frequency = self.range.min.get() + span * sweep * depth.at(i);
+                let frequency = self.range.min.get() + span * sweep * depth.value_at(i);
                 // The frequency is inside the range the phaser was built to, which is above 0 Hz and
                 // below Nyquist, so the design exists.
                 let stage = OrthogonalAllPass::new(Hz::new(frequency), self.sample_rate)
                     .unwrap_or(OrthogonalAllPass::IDENTITY);
-                let mut v = x + last * feedback.at(i);
+                let mut v = x + last * feedback.value_at(i);
                 for s in chain.iter_mut() {
                     v = stage.tick(s, v);
                 }

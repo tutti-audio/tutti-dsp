@@ -196,7 +196,7 @@ impl AutoPan {
             let mut lfo = self.swing.lfo;
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
-                let (left, right) = gains_of(depth.at(i), lfo.value().get());
+                let (left, right) = gains_of(depth.value_at(i), lfo.value().get());
                 lfo.advance(Samples::new(1));
                 *y = x * F::from_design(if c == 0 { left } else { right });
             }

@@ -40,7 +40,7 @@ fn a_modulated_f64_oscillator_runs_without_allocating() {
     let mut peak = 0.0f64;
     assert_no_alloc(|| {
         for wave in WAVES {
-            let mut osc = Oscillator::at(wave, Phase::wrapped(0.25).unwrap());
+            let mut osc = Oscillator::with_phase(wave, Phase::wrapped(0.25).unwrap());
             for n in 0..4_800u32 {
                 let hz = Hz::new(200.0 + f64::from(n % 97) * 50.0);
                 let step = OscillatorStep::<f64>::new(hz, SampleRate::HZ_48000);

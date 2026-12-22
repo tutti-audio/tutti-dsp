@@ -17,7 +17,7 @@ fn an_f64_pole_follows_the_closed_form_of_the_one_pole() {
     let (y0, t) = (wide_signal(1)[0], wide_signal(40)[39]);
     let c = 0.125_f64;
     let pole = OnePole::<f64>::from_coefficient(c);
-    let mut state = OnePoleState::at(y0);
+    let mut state = OnePoleState::new(y0);
     let got: Vec<f64> = (0..32).map(|_| pole.step(&mut state, t)).collect();
     let want: Vec<f64> = (1..=32).map(|n| t - (t - y0) * (1.0 - c).powi(n)).collect();
     assert_close(&got, &want, 2f64.powi(-45));
@@ -28,7 +28,7 @@ fn an_f64_pole_follows_the_closed_form_of_the_one_pole() {
 #[test]
 fn an_f32_step_closes_the_coefficient_of_the_gap() {
     let step = |from: f32, to: f32, c: f64| {
-        OnePole::<f32>::from_coefficient(c).step(&mut OnePoleState::at(from), to)
+        OnePole::<f32>::from_coefficient(c).step(&mut OnePoleState::new(from), to)
     };
     assert_eq!(step(0.0, 1.0, 0.1), 0.1_f32);
     assert_eq!(step(1.0, 0.0, 0.1), 0.9_f32);
@@ -41,7 +41,7 @@ fn an_f32_step_closes_the_coefficient_of_the_gap() {
 #[test]
 fn a_coefficient_of_one_lands_on_the_target() {
     for (state, target) in [(1.0e8_f32, 1.0), (-3.0, 1.0e-8), (0.3, 0.7)] {
-        let got = OnePole::<f32>::from_coefficient(1.0).step(&mut OnePoleState::at(state), target);
+        let got = OnePole::<f32>::from_coefficient(1.0).step(&mut OnePoleState::new(state), target);
         assert_eq!(got.to_bits(), target.to_bits());
     }
 }
@@ -85,7 +85,7 @@ fn a_pole_leaves_its_exponential_to_one_half_and_closes_its_complement_beyond() 
         OnePole::<f64>::HOLD
     );
     for n in [0.5, 1.0, 1.4, 1.5, 3.0, 100.0] {
-        let mut state = OnePoleState::at(0.3);
+        let mut state = OnePoleState::new(0.3);
         let got = OnePole::<f64>::from_time_constant(Some(frames(n)), rate()).step(&mut state, 1.1);
         let want = 1.1 + (0.3 - 1.1) * (-1.0 / n).exp();
         assert!((got - want).abs() < 1e-15, "{n} frames: {got} vs {want}");
@@ -193,7 +193,7 @@ fn an_f32_sub_frame_time_constant_keeps_its_retained_fraction_where_the_coeffici
         let keep = (-1.0 / frames).exp();
         let pole = OnePole::<f32>::from_time_constant(Some(tau), rate);
         let c = OnePole::<f64>::from_time_constant(Some(tau), rate).coefficient() as f32;
-        let (mut new, mut old) = (OnePoleState::at(1.0f32), 1.0f32);
+        let (mut new, mut old) = (OnePoleState::new(1.0f32), 1.0f32);
         for _ in 0..4 {
             pole.step(&mut new, 0.0);
             old += c * (0.0 - old);

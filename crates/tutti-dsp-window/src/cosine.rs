@@ -17,8 +17,8 @@ use tutti_units::Real;
 /// ```
 /// use tutti_dsp_window::{CosineWindow, Window};
 ///
-/// assert_eq!(CosineWindow::HANN.at(0.5), 1.0);
-/// assert_eq!(CosineWindow::HANN.at(0.0), 0.0);
+/// assert_eq!(CosineWindow::HANN.value_at(0.5), 1.0);
+/// assert_eq!(CosineWindow::HANN.value_at(0.0), 0.0);
 /// assert_eq!(CosineWindow::HANN, CosineWindow::new(&[0.5, 0.5]));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -136,7 +136,7 @@ impl CosineWindow {
     /// Returns the weight at `x`, where `x` runs over `[−0.5, 0.5]` and the peak is at `x = 0`.
     ///
     /// This is the window shifted by half a period, `Σₖ aₖ cos(2πkx)`, for a kernel that is
-    /// symmetric about its centre: [`at`](Window::at) over `[0, 1)` would put the centre at
+    /// symmetric about its centre: [`value_at`](Window::value_at) over `[0, 1)` would put the centre at
     /// `0.5` and round an offset from it. Hann and Blackman are zero at `x = ±0.5`. Outside
     /// `[−0.5, 0.5]` the window repeats with period 1.
     ///
@@ -246,7 +246,7 @@ impl Default for CosineWindow {
 
 impl Window for CosineWindow {
     #[inline]
-    fn at(&self, t: f64) -> f64 {
+    fn value_at(&self, t: f64) -> f64 {
         let phase = core::f64::consts::TAU * t;
         self.terms
             .iter()

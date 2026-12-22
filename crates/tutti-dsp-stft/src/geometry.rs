@@ -59,10 +59,10 @@ impl From<KaiserWindow> for StftWindow {
 }
 
 impl Window for StftWindow {
-    fn at(&self, t: f64) -> f64 {
+    fn value_at(&self, t: f64) -> f64 {
         match self {
-            Self::Cosine(window) => window.at(t),
-            Self::Kaiser(window) => window.at(t),
+            Self::Cosine(window) => window.value_at(t),
+            Self::Kaiser(window) => window.value_at(t),
         }
     }
 

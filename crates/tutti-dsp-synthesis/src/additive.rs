@@ -294,7 +294,7 @@ impl<F: Real> AdditiveBank<F> {
         partials
             .0
             .iter()
-            .map(|p| Oscillator::at(OscillatorWave::Sine, p.phase))
+            .map(|p| Oscillator::with_phase(OscillatorWave::Sine, p.phase))
             .collect()
     }
 
@@ -333,7 +333,7 @@ impl<F: Real> AdditiveBank<F> {
     /// Back to the start: every partial at the phase it starts at. Allocates nothing.
     pub fn restart(&mut self) {
         for (oscillator, partial) in self.oscillators.iter_mut().zip(&*self.partials.0) {
-            *oscillator = Oscillator::at(OscillatorWave::Sine, partial.phase);
+            *oscillator = Oscillator::with_phase(OscillatorWave::Sine, partial.phase);
         }
     }
 
@@ -357,7 +357,7 @@ impl<F: Real> AdditiveBank<F> {
             }
         } else {
             for (i, y) in output.iter_mut().enumerate() {
-                *y *= level.at(i);
+                *y *= level.value_at(i);
             }
         }
     }

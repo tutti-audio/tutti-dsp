@@ -63,7 +63,7 @@ fn the_designs_round_trip() {
 fn a_kaiser_window_saves_its_shape_only() {
     let kaiser = KaiserWindow::new(KaiserBeta::new(5.0).unwrap());
     assert_eq!(serde_json::to_string(&kaiser).unwrap(), r#"{"beta":5.0}"#);
-    assert_eq!(kaiser.at(0.0), round_trip(&kaiser).at(0.0));
+    assert_eq!(kaiser.value_at(0.0), round_trip(&kaiser).value_at(0.0));
 }
 
 #[test]

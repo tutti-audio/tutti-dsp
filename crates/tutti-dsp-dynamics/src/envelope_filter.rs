@@ -689,8 +689,9 @@ impl<F: Float> EnvelopeFilter<F> {
                 self.filter
                     .process_choosing(&mut block.slice_mut(start..end), |k, ramped| {
                         if stride.is_anchor(k) {
-                            *driven = driven_controls(signals, start + k, sweep.at(k), shape, rate)
-                                .map(|controls| designed.of(controls, rate));
+                            *driven =
+                                driven_controls(signals, start + k, sweep.value_at(k), shape, rate)
+                                    .map(|controls| designed.of(controls, rate));
                         }
                         driven.unwrap_or(ramped)
                     });

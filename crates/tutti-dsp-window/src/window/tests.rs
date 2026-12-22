@@ -5,8 +5,8 @@ use crate::{CosineWindow, KaiserBeta, KaiserWindow};
 struct Numeric<W>(W);
 
 impl<W: Window> Window for Numeric<W> {
-    fn at(&self, t: f64) -> f64 {
-        self.0.at(t)
+    fn value_at(&self, t: f64) -> f64 {
+        self.0.value_at(t)
     }
 }
 
@@ -66,7 +66,7 @@ fn a_window_can_be_boxed() {
     ];
     for w in &windows {
         assert_eq!(w.coefficients(16).len(), 16);
-        assert_eq!(w.at(0.5), 1.0);
+        assert_eq!(w.value_at(0.5), 1.0);
     }
 }
 
@@ -75,6 +75,6 @@ fn a_window_can_be_boxed() {
 fn degenerate_sizes_do_not_divide_by_zero() {
     for w in crate::cosine::tests::ALL {
         assert!(w.coefficients(0).is_empty(), "{}-term at 0", w.term_count());
-        assert_eq!(w.coefficients(1), vec![w.at(0.0)]);
+        assert_eq!(w.coefficients(1), vec![w.value_at(0.0)]);
     }
 }

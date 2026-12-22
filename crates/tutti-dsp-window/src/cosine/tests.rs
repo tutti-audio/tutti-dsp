@@ -96,7 +96,10 @@ fn centred_is_the_periodic_window_shifted_half_a_period() {
     for w in ALL {
         for i in 0..=40 {
             let x = f64::from(i) / 40.0 - 0.5;
-            assert!((w.centred(x) - w.at(x + 0.5)).abs() < 1e-14, "{w:?} at {x}");
+            assert!(
+                (w.centred(x) - w.value_at(x + 0.5)).abs() < 1e-14,
+                "{w:?} at {x}"
+            );
             assert!(
                 (w.centred(x + 1.0) - w.centred(x)).abs() < 1e-13,
                 "{w:?} at {x} + 1"
@@ -228,16 +231,18 @@ fn peak_sidelobe_db(window: &CosineWindow, from: f64, to: f64) -> f64 {
 fn nuttall_and_flat_top_have_the_published_coefficients() {
     let nuttall = CosineWindow::NUTTALL;
     assert_eq!(nuttall.term_count(), 4);
-    assert!((nuttall.at(0.5) - 1.0).abs() < 1e-7);
-    assert!((nuttall.at(0.0) - (0.3635819 - 0.4891775 + 0.1365995 - 0.0106411)).abs() < 1e-15);
-    assert!((nuttall.at(0.0) - 3.628e-4).abs() < 1e-9);
+    assert!((nuttall.value_at(0.5) - 1.0).abs() < 1e-7);
+    assert!(
+        (nuttall.value_at(0.0) - (0.3635819 - 0.4891775 + 0.1365995 - 0.0106411)).abs() < 1e-15
+    );
+    assert!((nuttall.value_at(0.0) - 3.628e-4).abs() < 1e-9);
     assert_eq!(nuttall.coherent_gain(), 0.3635819);
     let flat = CosineWindow::FLAT_TOP;
     assert_eq!(flat.term_count(), 5);
-    assert!((flat.at(0.5) - 1.0).abs() < 1e-8);
+    assert!((flat.value_at(0.5) - 1.0).abs() < 1e-8);
     let ends = 0.21557895 - 0.41663158 + 0.277263158 - 0.083578947 + 0.006947368;
-    assert!((flat.at(0.0) - ends).abs() < 1e-15);
-    assert!((flat.at(0.0) + 4.2105e-4).abs() < 1e-8);
+    assert!((flat.value_at(0.0) - ends).abs() < 1e-15);
+    assert!((flat.value_at(0.0) + 4.2105e-4).abs() < 1e-8);
     assert_eq!(flat.coherent_gain(), 0.21557895);
 }
 

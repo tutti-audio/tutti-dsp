@@ -307,7 +307,7 @@ impl<F: Float> Limiter<F> {
                 release: OnePole::HOLD,
             },
             lookahead: frames,
-            envelope: OnePoleState::at(F::INFINITY),
+            envelope: OnePoleState::new(F::INFINITY),
             lines: (0..width.count())
                 .map(|_| DelayLine::new(Samples::new(frames)))
                 .collect(),
@@ -364,7 +364,7 @@ impl<F: Float> Limiter<F> {
 
     /// Back to silence: the gain unset, the delay lines and the window empty. Allocates nothing.
     pub fn reset(&mut self) {
-        self.envelope = OnePoleState::at(F::INFINITY);
+        self.envelope = OnePoleState::new(F::INFINITY);
         self.window.clear();
         for line in &mut self.lines {
             line.reset();
@@ -469,7 +469,7 @@ impl<F: Float> Limiter<F> {
     fn gain_frame(&mut self, target: F, pole: OnePole<F>) -> F {
         // The instant attack: an unset gain (`+inf`) takes its first target here.
         if target < self.envelope.get() {
-            self.envelope = OnePoleState::at(target);
+            self.envelope = OnePoleState::new(target);
         } else {
             pole.step(&mut self.envelope, target);
         }

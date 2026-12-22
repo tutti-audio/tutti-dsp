@@ -53,7 +53,7 @@ pub struct KaiserBeta(f64);
 /// and a larger `β` lowers the sidelobes and widens the main lobe. Choose `β` for a stopband
 /// attenuation with [`kaiser_beta`], the design formula. The shape `β` is a [`KaiserBeta`].
 ///
-/// The window is symmetric. As a [`Window`] its [`at`](Window::at) is that curve over `[0, 1)`;
+/// The window is symmetric. As a [`Window`] its [`value_at`](Window::value_at) is that curve over `[0, 1)`;
 /// [`centred`](Self::centred) is the same curve over `[−0.5, 0.5]`, which a filter design takes.
 /// The default [`coherent_gain`](Window::coherent_gain) and [`cola_overlap`](Window::cola_overlap)
 /// apply: a Kaiser window of `β > 0` is not constant-overlap-add at any power of two up to 16, so
@@ -65,17 +65,17 @@ pub struct KaiserBeta(f64);
 /// use tutti_dsp_window::{KaiserBeta, KaiserWindow, Window};
 ///
 /// let rectangular = KaiserWindow::new(KaiserBeta::new(0.0).unwrap());
-/// assert_eq!(rectangular.at(0.25), 1.0);
+/// assert_eq!(rectangular.value_at(0.25), 1.0);
 /// assert_eq!(rectangular.cola_overlap(), 1);
 ///
 /// let kaiser = KaiserWindow::new(KaiserBeta::new(5.0).unwrap());
-/// assert_eq!(kaiser.at(0.5), 1.0);
-/// assert_eq!(kaiser.at(0.5), kaiser.centred(0.0));
+/// assert_eq!(kaiser.value_at(0.5), 1.0);
+/// assert_eq!(kaiser.value_at(0.5), kaiser.centred(0.0));
 /// ```
 ///
 /// # Real-time
 ///
-/// [`at`](Window::at) and [`centred`](Self::centred) do not allocate and sum at most 1024 terms of
+/// [`value_at`](Window::value_at) and [`centred`](Self::centred) do not allocate and sum at most 1024 terms of
 /// a series. The default methods that sample the window allocate, as the trait says.
 ///
 /// # Serde
@@ -135,7 +135,7 @@ impl KaiserWindow {
 
 impl Window for KaiserWindow {
     #[inline]
-    fn at(&self, t: f64) -> f64 {
+    fn value_at(&self, t: f64) -> f64 {
         self.centred(t - 0.5)
     }
 }

@@ -181,7 +181,7 @@ impl<F: Float> StereoWidening<F> {
         let (mut first, mut second) = output.split_channels_mut(1);
         let (o_l, o_r) = (first.plane_mut(0), second.plane_mut(0));
         for (i, (((&l, &r), o_l), o_r)) in l.iter().zip(r).zip(o_l).zip(o_r).enumerate() {
-            let w = width.at(i);
+            let w = width.value_at(i);
             let (mid, side) = ((l + r) * half, (l - r) * half);
             *o_l = mid + w * side;
             *o_r = mid - w * side;

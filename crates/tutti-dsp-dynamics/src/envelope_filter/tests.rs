@@ -731,7 +731,7 @@ fn a_driven_stride_is_the_design_of_the_offset_controls() {
         if i == 64 {
             base.retarget(900.0);
         }
-        let now = base.block(Samples::new(1)).at(0);
+        let now = base.block(Samples::new(1)).value_at(0);
         if i % 8 == 0 {
             let cutoff = now
                 * finite(drive.base[i]).exp2()
