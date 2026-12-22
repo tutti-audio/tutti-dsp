@@ -1,8 +1,8 @@
 use num_complex::Complex64;
 use tutti_units::{Db, Real, Samples, Tail};
 
-/// Terms of the forms below are summed; a form has at most this many.
-const TERMS: usize = 2;
+/// The terms of a form are summed; a form has at most this many.
+const TERMS: usize = 4;
 /// The frames before a form's geometric part that are bounded one by one.
 const HEAD: usize = 2;
 /// The most poles a [`Decay::rational`] holds, and one more numerator coefficient than that.
@@ -139,6 +139,8 @@ impl Decay {
                             rho,
                         },
                         Term::ZERO,
+                        Term::ZERO,
+                        Term::ZERO,
                     ],
                     count: 1,
                 }),
@@ -203,6 +205,8 @@ impl Decay {
                     rho,
                 },
                 Term::ZERO,
+                Term::ZERO,
+                Term::ZERO,
             ],
             count: 1,
         });
@@ -225,9 +229,17 @@ impl Decay {
             ];
             // Conjugates have one modulus and one residue size: one term.
             let (terms, count) = if rho1 == rho2 {
-                ([Term { c: c1 + c2, ..t1 }, Term::ZERO], 1)
+                (
+                    [
+                        Term { c: c1 + c2, ..t1 },
+                        Term::ZERO,
+                        Term::ZERO,
+                        Term::ZERO,
+                    ],
+                    1,
+                )
             } else {
-                ([t1, t2], 2)
+                ([t1, t2, Term::ZERO, Term::ZERO], 2)
             };
             Form::Terms(Terms {
                 head: [direct.abs(), 0.0],
@@ -244,37 +256,63 @@ impl Decay {
         }
     }
 
-    /// The bound of a transfer function `(sum c_m w^m) / prod (1 - p_i w)` of up to four poles and a
-    /// numerator of up to degree four, by its weight alone. It is looser than [`biquad`](Self::biquad) for the
-    /// same response (by about the factor `e N` for a pole whose ring-out is `N` frames, its tail
-    /// longer by `ln(e N)` time constants); it is what a response of more poles has.
+    /// The bound of `H(w) = (n0 + n1 w + n2 w^2) / (d0 + d1 w + d2 w^2)` with the two poles the
+    /// denominator has (`d0` is not 0): the section [`biquad`](Self::biquad) bounds, given as the
+    /// polynomials a design makes. The strictly proper part is `(beta1 w + beta2 w^2) / D` with
+    /// `beta1 = (n1 d0 - n0 d1) / d0^2` and `beta2 = (n2 d0 - n0 d2) / d0^2`, and the direct term is
+    /// `n0 / d0`.
+    #[must_use]
+    pub fn from_polynomials(
+        numerator: [f64; 3],
+        denominator: [f64; 3],
+        poles: [Complex64; 2],
+    ) -> Self {
+        let [n0, n1, n2] = numerator;
+        let [d0, d1, d2] = denominator;
+        Self::biquad(
+            n0 / d0,
+            [
+                (n1 * d0 - n0 * d1) / (d0 * d0),
+                (n2 * d0 - n0 * d2) / (d0 * d0),
+            ],
+            poles,
+        )
+    }
+
+    /// The bound of a proper transfer function `(sum c_m w^m) / prod (1 - p_i w)` of up to four
+    /// poles and a numerator of up to degree four (`c_0` is the first frame of the response), for the
+    /// responses of more poles than a section has. Coefficients past the fourth pole or the fifth
+    /// numerator coefficient are not read.
     ///
-    /// Coefficients past the fourth pole or the fifth numerator coefficient are not read.
+    /// The weight is `sum |c_m| s^m / prod (1 - |p_i| s)`, which bounds the figure by Chernoff's
+    /// bound, longer than the true ring-out by about `ln(e N)` time constants for a pole whose ring-out
+    /// is `N` frames. Where the poles are nonzero and apart the response is also `h[n] = sum_k R_k
+    /// p_k^n` from frame 1, with `R_k = N(1 / p_k) / prod_{j != k} (1 - p_j / p_k)`, and the sum of
+    /// `|R_k| |p_k|^(n+1) / (1 - |p_k|)` past the frame bounds the rest: the shorter figure of the
+    /// two is the answer.
     #[must_use]
     pub fn rational(numerator: &[f64], poles: &[Complex64]) -> Self {
-        let mut n = [0.0; POLES + 1];
-        for (slot, c) in n.iter_mut().zip(numerator) {
-            *slot = c.abs();
+        let mut c = [0.0; POLES + 1];
+        for (slot, v) in c.iter_mut().zip(numerator) {
+            *slot = *v;
         }
-        let mut p = [0.0; POLES];
-        for (slot, z) in p.iter_mut().zip(poles) {
+        let count = poles.len().min(POLES);
+        let mut moduli = [0.0; POLES];
+        for (slot, z) in moduli.iter_mut().zip(poles) {
             *slot = modulus(*z);
         }
-        let radius = if p.iter().any(|r| r.is_nan()) {
+        let radius = if moduli.iter().any(|r| r.is_nan()) {
             f64::NAN
         } else {
-            p.iter().copied().fold(0.0, <f64 as Real>::max)
+            moduli.iter().copied().fold(0.0, <f64 as Real>::max)
         };
+        let weighted = Form::Rational(Rational {
+            numerator: c.map(f64::abs),
+            poles: moduli,
+        });
         Self {
             radius,
-            forms: [
-                Form::Rational(Rational {
-                    numerator: n,
-                    poles: p,
-                }),
-                Form::Absent,
-                Form::Absent,
-            ],
+            forms: [weighted, modal(&c, &poles[..count], radius), Form::Absent],
         }
     }
 
@@ -376,6 +414,62 @@ pub(crate) fn chernoff(radius: f64, floor: f64, weight: impl Fn(f64) -> f64) -> 
     }
     // The sum past `N` is under the bound when `N + 1` is at least the figure.
     <f64 as Real>::ceil(best.0 * (1.0 + SLACK)) - 1.0
+}
+
+/// The residues of `N(w) / prod (1 - p w)` over the poles `poles` when they are nonzero, apart and
+/// at least as many as the degree of `N`: the form `h[0] = c_0`, `|h[n]| <= sum_k |R_k p_k| |p_k|^(n-1)`
+/// for `n >= 1`. Absent when they are not.
+fn modal(numerator: &[f64; POLES + 1], poles: &[Complex64], radius: f64) -> Form {
+    if poles.is_empty()
+        || poles.len() > TERMS
+        || numerator[poles.len() + 1..].iter().any(|c| *c != 0.0)
+    {
+        return Form::Absent;
+    }
+    let mut terms = [Term::ZERO; TERMS];
+    for (k, &p) in poles.iter().enumerate() {
+        if modulus(p) <= 1e-9 * radius {
+            return Form::Absent;
+        }
+        let u = Complex64::new(1.0, 0.0) / p;
+        let mut value = Complex64::new(0.0, 0.0);
+        for &c in numerator.iter().rev() {
+            value = value * u + c;
+        }
+        let mut denominator = Complex64::new(1.0, 0.0);
+        for (j, &q) in poles.iter().enumerate() {
+            if j != k {
+                let gap = modulus(p - q);
+                if gap <= 1e-6 * radius {
+                    return Form::Absent;
+                }
+                denominator *= Complex64::new(1.0, 0.0) - q * u;
+            }
+        }
+        terms[k] = Term {
+            c: modulus(value / denominator) * modulus(p),
+            d: 0.0,
+            rho: modulus(p),
+        };
+    }
+    // Terms of one modulus (a conjugate pair) are one term.
+    let mut count = 0;
+    let mut merged = [Term::ZERO; TERMS];
+    for term in &terms[..poles.len()] {
+        match merged[..count].iter_mut().find(|m| m.rho == term.rho) {
+            Some(m) => m.c += term.c,
+            None => {
+                merged[count] = *term;
+                count += 1;
+            }
+        }
+    }
+    Form::Terms(Terms {
+        head: [numerator[0].abs(), 0.0],
+        start: 1,
+        terms: merged,
+        count,
+    })
 }
 
 impl Term {

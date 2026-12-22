@@ -3,6 +3,7 @@ use crate::testing::{impulse, run};
 use crate::{
     FirstOrder, OrthogonalAllPass, Parallel, SecondOrder, Section, Series, Svf, SvfCoefficients,
 };
+use num_complex::Complex64;
 use tutti_dsp_fixtures::assert_tail_covers_worst_input;
 use tutti_units::{Hz, Q, SampleRate};
 
@@ -483,4 +484,70 @@ fn a_series_of_one_is_its_section_and_an_unstable_section_is_unbounded() {
         .unwrap();
     assert_eq!(series.tail(floor), Tail::Unbounded);
     assert_eq!(series.tail(Db::new(f64::NAN)), Tail::Unbounded);
+}
+
+/// The numerator and the poles of two second-order sections in cascade.
+fn product_of_two(a: &SecondOrder<f64>, b: &SecondOrder<f64>) -> ([f64; 5], Vec<Complex64>) {
+    let multiply = |x: [f64; 3], y: [f64; 3]| {
+        let mut out = [0.0; 5];
+        for (i, xi) in x.iter().enumerate() {
+            for (j, yj) in y.iter().enumerate() {
+                out[i + j] += xi * yj;
+            }
+        }
+        out
+    };
+    let numerator = multiply([a.b0, a.b1, a.b2], [b.b0, b.b1, b.b2]);
+    let poles = a.poles().into_iter().chain(b.poles()).collect();
+    (numerator, poles)
+}
+
+/// A response of four poles is bounded by its weight and, where the poles are nonzero and apart, by
+/// its residues: the figure covers the worst input, is under 1.5 times the measured ring-out for
+/// poles that are apart and under 2.5 times where they are repeated (the weighted figure).
+#[test]
+fn the_figure_of_four_poles_covers_the_worst_input() {
+    let pairs = [
+        // Distinct radii and angles: the residues are well conditioned.
+        (
+            SecondOrder::<f64>::lowpass(Hz::new(300.0), q(6.0), RATE).unwrap(),
+            SecondOrder::<f64>::peaking(Hz::new(2_000.0), q(3.0), Db::new(9.0), RATE).unwrap(),
+            1.5,
+        ),
+        // The same section twice: every pole is repeated, and no residue form exists.
+        (
+            SecondOrder::<f64>::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap(),
+            SecondOrder::<f64>::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap(),
+            2.5,
+        ),
+        (
+            SecondOrder::<f64>::highpass(Hz::new(50.0), q(0.7), RATE).unwrap(),
+            SecondOrder::<f64>::bandpass(Hz::new(4_000.0), q(20.0), RATE).unwrap(),
+            1.5,
+        ),
+    ];
+    for (a, b, within) in pairs {
+        let (numerator, poles) = product_of_two(&a, &b);
+        let decay = Decay::rational(&numerator, &poles);
+        let mut series = Series::<SecondOrder<f64>, 2>::new();
+        series.push(a).unwrap();
+        series.push(b).unwrap();
+        for floor in FLOORS {
+            let db = Db::new(floor);
+            let Tail::Finite(stated) = decay.tail(db) else {
+                panic!("{:?}", decay.tail(db));
+            };
+            let stated = stated.get();
+            let length = stated.max(64);
+            let h = impulse(&series, stated + length + 1);
+            assert_tail_covers_worst_input("four poles", &[&h], stated, db, length, |x| {
+                vec![run(&series, x)]
+            });
+            let measured = measured(&h, db.to_amplitude().get());
+            assert!(
+                stated as f64 <= within * measured as f64 + 3.0,
+                "stated {stated}, measured {measured} at {floor} dB"
+            );
+        }
+    }
 }
