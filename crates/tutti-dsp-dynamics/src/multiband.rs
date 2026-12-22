@@ -306,16 +306,17 @@ impl<F: Float> Multiband<F> {
             && self.compressors.iter().all(Dynamics::is_at_rest)
     }
 
-    /// Whether any band's makeup, bypass or solo is still ramping toward its target, so that a frame
-    /// of silence moves it.
+    /// Whether the splits or any band's makeup, bypass or solo are still ramping toward their
+    /// targets, so that a frame of silence moves them.
     ///
     /// [`reset`](Self::reset) takes a ramp to its target: a caller that would replay the ramps over
-    /// frames it skips ([`advance`](Self::advance)) does not reset while this is true. The splits'
-    /// ramp is not counted; [`tail`](Self::tail) is [`Tail::Unknown`] while it moves, so silence
-    /// counted against the tail does not end over it. Costs a pass over the bands.
+    /// frames it skips ([`advance`](Self::advance)) does not reset while this is true. Costs a pass
+    /// over the bands.
     #[must_use]
     pub fn is_ramping(&self) -> bool {
-        self.compressors.iter().any(Dynamics::is_makeup_ramping) || self.is_mixing()
+        self.crossover.is_ramping()
+            || self.compressors.iter().any(Dynamics::is_makeup_ramping)
+            || self.is_mixing()
     }
 
     /// Whether a bypass or a solo is still ramping.

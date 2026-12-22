@@ -1484,3 +1484,35 @@ fn advance_then_resume_equals_running_silence() {
         }
     }
 }
+
+/// `is_ramping` is true from a retarget that moves a split until the ramp's last frame, through a
+/// `reset`, which keeps the ramp, and false at once after a jump to the target. A ringing crossover
+/// with still splits is not ramping.
+#[test]
+fn is_ramping_while_the_splits_are_on_their_way() {
+    let (from, to) = (design(&[1_000.0]), design(&[2_000.0]));
+    let steps = 64;
+    let mut c = Crossover::<f64>::new(
+        ChannelCount::MONO,
+        from,
+        Samples::new(steps),
+        Samples::new(INTERVAL),
+    )
+    .unwrap();
+    assert!(!c.is_ramping());
+    run(&mut c, &noise(100, 5), 100);
+    assert!(!c.is_at_rest() && !c.is_ramping(), "ringing alone");
+
+    c.retarget(to).unwrap();
+    assert!(c.is_ramping());
+    run(&mut c, &vec![0.0; steps - 1], steps);
+    assert!(c.is_ramping(), "a frame short");
+    c.reset();
+    assert!(c.is_ramping(), "a reset keeps the ramp");
+    run(&mut c, &[0.0], 1);
+    assert!(!c.is_ramping(), "arrived");
+
+    c.retarget(from).unwrap();
+    c.jump_to_target();
+    assert!(!c.is_ramping(), "jumped");
+}

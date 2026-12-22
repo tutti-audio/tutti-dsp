@@ -781,12 +781,12 @@ fn made_up(threshold: f64, makeups: [f64; 2]) -> MultibandControls {
     controls
 }
 
-/// A makeup, a bypass or a solo written to any one band turns `is_ramping` true until the ramp's last
-/// frame; a jump to the target and a reset turn it false at once.
+/// A makeup, a bypass or a solo written to any one band, or a split, turns `is_ramping` true until
+/// the ramp's last frame; a jump to the target and a reset turn it false at once.
 #[test]
-fn a_ramping_makeup_bypass_or_solo_is_reported_until_it_arrives() {
+fn a_ramping_split_makeup_bypass_or_solo_is_reported_until_it_arrives() {
     let back = made_up(-30.0, [0.0; 2]);
-    for (which, b) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+    for (which, b) in [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1), (3, 0)] {
         let at = (which, b);
         let controls = ramped(which, b);
         let mut m = resting::<f64>();
@@ -807,14 +807,15 @@ fn a_ramping_makeup_bypass_or_solo_is_reported_until_it_arrives() {
     }
 }
 
-/// The controls of [`resting`] with one ramped control of band `b` moved: its makeup, its bypass or
-/// its solo.
+/// The controls of [`resting`] with one ramped control moved: the makeup, the bypass or the solo of
+/// band `b`, or (3) the split.
 fn ramped(which: usize, b: usize) -> MultibandControls {
     let mut controls = made_up(-30.0, [0.0; 2]);
     match which {
         0 => controls.bands[b].compressor.makeup = Db::new(-6.0),
         1 => controls.bands[b].bypass = true,
-        _ => controls.bands[b].solo = true,
+        2 => controls.bands[b].solo = true,
+        _ => controls.crossover = design(&[2_000.0]),
     }
     controls
 }

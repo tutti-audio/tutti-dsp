@@ -773,6 +773,15 @@ impl<F: Real> Crossover<F> {
         Ok(())
     }
 
+    /// Whether the splits are still ramping toward the target design, so that a frame moves them.
+    ///
+    /// [`jump_to_target`](Self::jump_to_target) ends the ramp at once; [`reset`](Self::reset) leaves
+    /// it as it is.
+    #[must_use]
+    pub fn is_ramping(&self) -> bool {
+        self.design.is_moving()
+    }
+
     /// Moves the splits to the target design at once, skipping the ramp.
     pub fn jump_to_target(&mut self) {
         self.design.jump_to_target();
