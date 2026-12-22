@@ -3,9 +3,14 @@ use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail, Unit};
 
 use crate::Decay;
-use crate::design::{DesignError, clamp_gain, half_gain, prewarp, prewarp_clamped};
+use crate::design::{DesignError, half_gain, prewarp};
 use crate::negligible;
 use crate::{SecondOrder, Section};
+
+mod controls;
+
+pub(crate) use controls::Tone;
+pub use controls::{SvfControls, SvfShape};
 
 /// The second-order state-variable filter (SVF) as a design: the integrator gain `g`, the damping
 /// `k` and the mix of the three signals the filter has (the input, its band-pass state and its
@@ -358,48 +363,9 @@ impl<F: Real> Svf<F> {
         crate::cutoff_range(rate)
     }
 
-    /// `cutoff` moved into [`cutoff_range`](Self::cutoff_range) (NaN gives the lower edge) and the
-    /// prewarped gain of it.
-    fn clamped_gain(cutoff: Hz, rate: SampleRate) -> f64 {
-        prewarp_clamped(cutoff, rate)
-    }
-
-    /// `q` moved into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q), and the damping `1 / Q`
-    /// of it.
-    fn clamped_damping(q: Q) -> f64 {
-        1.0 / <f64 as Real>::min(
-            <f64 as Real>::max(q.get(), Self::MIN_Q.get()),
-            Self::MAX_Q.get(),
-        )
-    }
-
-    /// `q` moved into [`MIN_Q`](Self::MIN_Q) up to [`MAX_Q`](Self::MAX_Q).
-    fn clamped_q(q: Q) -> f64 {
-        <f64 as Real>::min(
-            <f64 as Real>::max(q.get(), Self::MIN_Q.get()),
-            Self::MAX_Q.get(),
-        )
-    }
-
-    /// The amplitude `A = 10^(gain / 40)` of `gain` moved into [`MAX_GAIN`](crate::MAX_GAIN) either way (NaN reads as
-    /// 0 dB).
-    fn clamped_half_gain(gain: Db) -> f64 {
-        Db::new(0.5 * clamp_gain(gain).get()).to_amplitude().get()
-    }
-
-    /// The prototype tuned at the clamped `cutoff` with the clamped `q` and `mix`.
-    fn tuned_clamped(
-        cutoff: Hz,
-        q: Q,
-        rate: SampleRate,
-        mix: impl FnOnce(f64) -> [f64; 3],
-    ) -> Self {
-        let k = Self::clamped_damping(q);
-        Self::new(Solved {
-            g: Self::clamped_gain(cutoff, rate),
-            k,
-            mix: mix(k),
-        })
+    /// The clamped design of `shape` at `cutoff` and `q`.
+    fn clamped(shape: SvfShape, cutoff: Hz, q: Q, rate: SampleRate) -> Self {
+        SvfControls { shape, cutoff, q }.design(rate)
     }
 
     /// As [`lowpass`](Self::lowpass) with `cutoff` moved into [`cutoff_range`](Self::cutoff_range)
@@ -424,38 +390,38 @@ impl<F: Real> Svf<F> {
     /// ```
     #[must_use]
     pub fn lowpass_clamped(cutoff: Hz, q: Q, rate: SampleRate) -> Self {
-        Self::tuned_clamped(cutoff, q, rate, |_| [0.0, 0.0, 1.0])
+        Self::clamped(SvfShape::LowPass, cutoff, q, rate)
     }
 
     /// As [`highpass`](Self::highpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
     #[must_use]
     pub fn highpass_clamped(cutoff: Hz, q: Q, rate: SampleRate) -> Self {
-        Self::tuned_clamped(cutoff, q, rate, |k| [1.0, -k, -1.0])
+        Self::clamped(SvfShape::HighPass, cutoff, q, rate)
     }
 
     /// As [`bandpass`](Self::bandpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
     #[must_use]
     pub fn bandpass_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
-        Self::tuned_clamped(centre, q, rate, |k| [0.0, k, 0.0])
+        Self::clamped(SvfShape::BandPass, centre, q, rate)
     }
 
     /// As [`bandpass_constant_skirt_gain`](Self::bandpass_constant_skirt_gain), clamped as
     /// [`lowpass_clamped`](Self::lowpass_clamped).
     #[must_use]
     pub fn bandpass_constant_skirt_gain_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
-        Self::tuned_clamped(centre, q, rate, |_| [0.0, 1.0, 0.0])
+        Self::clamped(SvfShape::BandPassConstantSkirtGain, centre, q, rate)
     }
 
     /// As [`notch`](Self::notch), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
     #[must_use]
     pub fn notch_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
-        Self::tuned_clamped(centre, q, rate, |k| [1.0, -k, 0.0])
+        Self::clamped(SvfShape::Notch, centre, q, rate)
     }
 
     /// As [`allpass`](Self::allpass), clamped as [`lowpass_clamped`](Self::lowpass_clamped).
     #[must_use]
     pub fn allpass_clamped(centre: Hz, q: Q, rate: SampleRate) -> Self {
-        Self::tuned_clamped(centre, q, rate, |k| [1.0, -2.0 * k, 0.0])
+        Self::clamped(SvfShape::AllPass, centre, q, rate)
     }
 
     /// As [`peaking`](Self::peaking) with `centre` moved into [`cutoff_range`](Self::cutoff_range),
@@ -480,16 +446,7 @@ impl<F: Real> Svf<F> {
     /// ```
     #[must_use]
     pub fn peaking_clamped(centre: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
-        let a = Self::clamped_half_gain(gain);
-        let k = <f64 as Real>::min(
-            <f64 as Real>::max(1.0 / (Self::clamped_q(q) * a), 1.0 / Self::MAX_Q.get()),
-            1.0 / Self::MIN_Q.get(),
-        );
-        Self::new(Solved {
-            g: Self::clamped_gain(centre, rate),
-            k,
-            mix: [1.0, k * (a * a - 1.0), 0.0],
-        })
+        Self::clamped(SvfShape::Peaking { gain }, centre, q, rate)
     }
 
     /// As [`low_shelf`](Self::low_shelf), clamped as [`peaking_clamped`](Self::peaking_clamped)
@@ -497,25 +454,13 @@ impl<F: Real> Svf<F> {
     /// `low_shelf` designs, bit for bit.
     #[must_use]
     pub fn low_shelf_clamped(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
-        let a = Self::clamped_half_gain(gain);
-        let k = Self::clamped_damping(q);
-        Self::new(Solved {
-            g: Self::clamped_gain(cutoff, rate) / <f64 as Real>::sqrt(a),
-            k,
-            mix: [1.0, k * (a - 1.0), a * a - 1.0],
-        })
+        Self::clamped(SvfShape::LowShelf { gain }, cutoff, q, rate)
     }
 
     /// As [`high_shelf`](Self::high_shelf), clamped as [`low_shelf_clamped`](Self::low_shelf_clamped).
     #[must_use]
     pub fn high_shelf_clamped(cutoff: Hz, q: Q, gain: Db, rate: SampleRate) -> Self {
-        let a = Self::clamped_half_gain(gain);
-        let k = Self::clamped_damping(q);
-        Self::new(Solved {
-            g: Self::clamped_gain(cutoff, rate) * <f64 as Real>::sqrt(a),
-            k,
-            mix: [a * a, k * (1.0 - a) * a, 1.0 - a * a],
-        })
+        Self::clamped(SvfShape::HighShelf { gain }, cutoff, q, rate)
     }
 
     /// The lowpass `1 / (s^2 + k s + 1)`, `k = 1 / Q`: the low-pass state. Its gain is 1 at DC,

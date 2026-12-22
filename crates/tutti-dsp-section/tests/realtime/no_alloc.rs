@@ -242,3 +242,59 @@ fn a_per_sample_svf_retarget_runs_without_allocating() {
     });
     assert!(last.is_finite());
 }
+
+mod modulated {
+    use assert_no_alloc::assert_no_alloc;
+    use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+    use tutti_dsp_interpolation::{Modulation, Offset};
+    use tutti_dsp_section::{ModulatedSvf, ModulatedSvfSignals, SvfControls, SvfShape};
+    use tutti_units::{Db, Hz, Q, SampleRate, Samples};
+
+    const FRAMES: usize = 256;
+
+    /// A modulated filter renders with and without offsets, retargets, advances and reports its
+    /// tail without allocating.
+    #[test]
+    fn a_modulated_filter_runs_without_allocating() {
+        let controls = |cutoff: f64| SvfControls {
+            shape: SvfShape::Peaking { gain: Db::new(6.0) },
+            cutoff: Hz::new(cutoff),
+            q: Q::BUTTERWORTH,
+        };
+        let mut filter = ModulatedSvf::<f32>::new(
+            ChannelCount::STEREO,
+            controls(300.0),
+            SampleRate::HZ_48000,
+            Samples::new(16),
+        );
+        let input = [0.25f32; 2 * FRAMES];
+        let mut output = [0.0f32; 2 * FRAMES];
+        let moving: [f32; FRAMES] = core::array::from_fn(|i| (i % 32) as f32 * 0.05);
+        let still = [0.0f32; FRAMES];
+        assert_no_alloc(|| {
+            for round in 0..50 {
+                filter.retarget(controls(if round % 2 == 0 { 3_000.0 } else { 300.0 }));
+                let offsets = if round % 3 == 0 { &still } else { &moving };
+                let signals = ModulatedSvfSignals {
+                    cutoff: Modulation {
+                        law: Offset::Octaves,
+                        frames: offsets,
+                    },
+                    q: Modulation {
+                        law: Offset::Linear,
+                        frames: &still,
+                    },
+                };
+                let mut block = Block::new(
+                    Planes::new(&input, ChannelCount::STEREO).unwrap(),
+                    PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
+                )
+                .unwrap();
+                filter.process(signals, &mut block).unwrap();
+                filter.advance(Samples::new(5));
+                let _ = filter.tail(Db::new(-60.0));
+            }
+        });
+        assert!(output.iter().all(|y| y.is_finite()));
+    }
+}

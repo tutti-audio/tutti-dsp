@@ -34,7 +34,10 @@
 //! is stable as a frozen filter, but a direct-form [`FirstOrder`] or [`SecondOrder`] whose
 //! coefficients move every few frames can still diverge.
 //!
-//! A cutoff that changes every sample skips [`Filter`] and its ramp: take the integrator gain
+//! A cutoff or `Q` driven by a signal is [`ModulatedSvf`]: a [`Filter`] over a state-variable
+//! response with a per-frame offset of each, read every [`ModulatedSvf::STRIDE`] frames.
+//!
+//! A cutoff that has to be designed at every sample skips [`Filter`] and its ramp: take the integrator gain
 //! ([`IntegratorGain::from_cutoff`] is a `tan`; a table or an approximation of it does as well as its accuracy),
 //! put it (an [`IntegratorGain`]) into the design with [`Svf::with_integrator_gain`], convert to [`SvfCoefficients`]
 //! (one division) and call [`SvfCoefficients::tick`] on a state of your own. At a constant gain
@@ -116,6 +119,7 @@ mod decay;
 mod design;
 mod filter;
 mod first_order;
+mod modulated_svf;
 mod negligible;
 mod one_pole;
 mod orthogonal_all_pass;
@@ -140,6 +144,7 @@ pub use design::{
 };
 pub use filter::Filter;
 pub use first_order::{FirstOrder, FirstOrderState};
+pub use modulated_svf::{ModulatedSvf, ModulatedSvfSignals};
 pub use negligible::negligible;
 pub use one_pole::{OnePole, OnePoleState};
 pub use orthogonal_all_pass::{OrthogonalAllPass, OrthogonalAllPassState};
@@ -149,7 +154,7 @@ pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
-pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfParts, SvfState};
+pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfControls, SvfParts, SvfShape, SvfState};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
