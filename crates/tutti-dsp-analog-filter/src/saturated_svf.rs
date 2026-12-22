@@ -366,6 +366,10 @@ impl<F: Real> Section for SaturatedSvfCoefficients<F> {
     fn weight(&self, s: f64) -> f64 {
         self.decay().weight(s)
     }
+
+    fn head(&self) -> f64 {
+        self.decay().head()
+    }
 }
 
 #[cfg(test)]
