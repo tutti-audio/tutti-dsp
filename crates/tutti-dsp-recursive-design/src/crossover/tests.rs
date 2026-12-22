@@ -8,6 +8,24 @@ use tutti_dsp_section::{DesignError, Filter};
 const RATE: SampleRate = SampleRate::HZ_48000;
 const INTERVAL: usize = 16;
 
+/// One block with nothing driving a split.
+fn still<F: Float>(
+    crossover: &mut Crossover<F>,
+    block: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    let zero = Modulation {
+        law: Offset::Linear,
+        frames: &zeros[..],
+    };
+    crossover.process(
+        CrossoverSignals {
+            splits: [zero; MAX_SPLITS],
+        },
+        block,
+    )
+}
+
 fn hz(values: &[f64]) -> Vec<Hz> {
     values.iter().map(|&f| Hz::new(f)).collect()
 }
@@ -182,7 +200,7 @@ fn run(crossover: &mut Crossover<f64>, input: &[f64], cut: usize) -> Vec<Vec<f64
             PlanesMut::new(&mut y, crossover.outputs()).unwrap(),
         )
         .unwrap();
-        crossover.process(&mut block).unwrap();
+        still(crossover, &mut block).unwrap();
         for p in 0..bands * width {
             bands_out[p].extend_from_slice(&y[p * frames..(p + 1) * frames]);
         }
@@ -341,7 +359,7 @@ fn the_bands_stay_bounded_under_a_split_that_moves_every_few_frames() {
             PlanesMut::new(&mut y, ChannelCount::from_count(3)).unwrap(),
         )
         .unwrap();
-        c.process(&mut block).unwrap();
+        still(&mut c, &mut block).unwrap();
         worst = y.iter().fold(worst, |m, v| m.max(v.abs()));
     }
     assert!(worst < 20.0, "worst band sample {worst}");
@@ -358,7 +376,7 @@ fn a_crossover_refuses_what_does_not_fit() {
     let mut output = [0.0f32; 8];
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
     assert!(matches!(
-        c.process(&mut block),
+        still(&mut c, &mut block),
         Err(BlockMismatch::Output { .. })
     ));
     assert!(matches!(
@@ -440,7 +458,7 @@ fn the_tail_covers_the_ring_out_of_every_band() {
                 assert_eq!(crossover.tail(TAIL_FLOOR), Tail::Unknown);
                 let sound: Vec<f32> = noise(2 * 8, 5).iter().map(|&x| x as f32).collect();
                 render(stereo, outputs, &sound, 512, |_, block| {
-                    crossover.process(block).unwrap();
+                    still(&mut crossover, block).unwrap();
                 });
                 crossover.reset();
             }
@@ -453,7 +471,7 @@ fn the_tail_covers_the_ring_out_of_every_band() {
                 mono.resize(frames, 0.0);
                 let input: Vec<f32> = mono.iter().chain(&mono).copied().collect();
                 let out = render(stereo, outputs, &input, 512, |_, block| {
-                    crossover.process(block).unwrap();
+                    still(&mut crossover, block).unwrap();
                 });
                 assert_tail_covers(
                     &format!("{bands} bands, retargeted {retargeted}, {name}"),
@@ -470,7 +488,7 @@ fn the_tail_covers_the_ring_out_of_every_band() {
                 crossover.reset();
                 let input: Vec<f32> = x.iter().chain(x).copied().collect();
                 let out = render(stereo, outputs, &input, 512, |_, block| {
-                    crossover.process(block).unwrap();
+                    still(&mut crossover, block).unwrap();
                 });
                 planes(&out, outputs.count())
                     .into_iter()
@@ -978,7 +996,7 @@ fn at_rest_comes_in_f32_too() {
         PlanesMut::new(&mut out, crossover.outputs()).unwrap(),
     )
     .unwrap();
-    crossover.process(&mut block).unwrap();
+    still(&mut crossover, &mut block).unwrap();
     assert!(!crossover.is_at_rest());
     let silence = vec![0.0f32; 256];
     let mut out = vec![0.0f32; 512];
@@ -992,7 +1010,7 @@ fn at_rest_comes_in_f32_too() {
                 PlanesMut::new(&mut out, crossover.outputs()).unwrap(),
             )
             .unwrap();
-            crossover.process(&mut block).unwrap();
+            still(&mut crossover, &mut block).unwrap();
             false
         })
     });
@@ -1094,5 +1112,375 @@ fn a_design_sent_every_block_renders_as_sent_once() {
             bands
         };
         assert!(render_with(true) == render_with(false), "blocks of {block}");
+    }
+}
+
+/// Runs a mono crossover over `input` in calls of `cut` frames, split `j` offset in octaves by
+/// `offsets[j]` (a split past the slice is offset by zeros).
+fn drive(
+    crossover: &mut Crossover<f64>,
+    input: &[f64],
+    offsets: &[&[f64]],
+    cut: usize,
+) -> Vec<Vec<f64>> {
+    let bands = crossover.target().bands();
+    let zeros = vec![0.0; input.len()];
+    let mut out = vec![Vec::new(); bands];
+    for start in (0..input.len()).step_by(cut) {
+        let end = (start + cut).min(input.len());
+        let splits = core::array::from_fn(|j| Modulation {
+            law: Offset::Octaves,
+            frames: &offsets.get(j).copied().unwrap_or(&zeros)[start..end],
+        });
+        let mut y = vec![0.0; bands * (end - start)];
+        let mut block = Block::new(
+            Planes::mono(&input[start..end]),
+            PlanesMut::new(&mut y, crossover.outputs()).unwrap(),
+        )
+        .unwrap();
+        crossover
+            .process(CrossoverSignals { splits }, &mut block)
+            .unwrap();
+        for (band, got) in out.iter_mut().enumerate() {
+            got.extend_from_slice(&y[band * (end - start)..(band + 1) * (end - start)]);
+        }
+    }
+    out
+}
+
+fn mono(splits: &[f64], steps: usize) -> Crossover<f64> {
+    Crossover::new(
+        ChannelCount::MONO,
+        design(splits),
+        Samples::new(steps),
+        Samples::new(INTERVAL),
+    )
+    .unwrap()
+}
+
+/// The bands of noise when frame `f` runs at the design `at(f)`, states carried: a crossover
+/// jumped to each frame's design.
+fn at_each_frame(
+    first: CrossoverDesign,
+    input: &[f64],
+    at: impl Fn(usize) -> CrossoverDesign,
+) -> Vec<Vec<f64>> {
+    let mut r = Crossover::<f64>::new(
+        ChannelCount::MONO,
+        first,
+        Samples::new(1),
+        Samples::new(INTERVAL),
+    )
+    .unwrap();
+    let mut out = vec![Vec::new(); first.bands()];
+    for (frame, &x) in input.iter().enumerate() {
+        r.retarget(at(frame)).unwrap();
+        r.jump_to_target();
+        for (band, got) in out.iter_mut().zip(run(&mut r, &[x], 1)) {
+            band.extend(got);
+        }
+    }
+    out
+}
+
+#[track_caller]
+fn close(got: &[Vec<f64>], want: &[Vec<f64>]) {
+    assert_eq!(got.len(), want.len());
+    for (band, (g, w)) in got.iter().zip(want).enumerate() {
+        assert_eq!(g.len(), w.len());
+        for (i, (g, w)) in g.iter().zip(w).enumerate() {
+            assert!(
+                (g - w).abs() < 1e-9,
+                "band {band} frame {i}: {g} against {w}"
+            );
+        }
+    }
+}
+
+/// The design of `from`'s splits each moved by its octaves.
+fn octaves_up(from: CrossoverDesign, octaves: &[f64]) -> CrossoverDesign {
+    let moved: Vec<Hz> = (0..from.bands() - 1)
+        .map(|j| Hz::new(from.frequency(j).unwrap().get() * 2f64.powf(octaves[j])))
+        .collect();
+    CrossoverDesign::clamped(moved[0], &moved[1..], from.rate())
+}
+
+/// Offsets that move nothing give the bits of the crossover without offsets, in the loop that reads
+/// the signals too: signals that are non-zero only between the frames that are read, or not finite,
+/// through a ramp and at any cut.
+#[test]
+fn offsets_that_move_nothing_change_no_bit() {
+    let x = noise(600, 41);
+    let render = |offset: &[f64], cut: usize| {
+        let mut c = mono(&[400.0, 4_000.0], 300);
+        c.retarget(design(&[900.0, 2_000.0])).unwrap();
+        drive(&mut c, &x, &[offset, offset], cut)
+    };
+    let zeros = vec![0.0; 600];
+    let want = render(&zeros, 600);
+    let between: Vec<f64> = (0..600)
+        .map(|i| if i % 8 == 0 { -0.0 } else { 2.0 })
+        .collect();
+    for offset in [between, vec![f64::NAN; 600], vec![f64::INFINITY; 600]] {
+        for cut in [600, 17, 1] {
+            assert_eq!(render(&offset, cut), want, "cut {cut}");
+        }
+    }
+}
+
+/// An offset is read at the frames that are a multiple of 8 and applies to the next: one that steps at
+/// frame 3 changes no frame before frame 8, and from frame 8 the bands are those of the splits an
+/// octave up. Frames between the read ones do not matter.
+#[test]
+fn an_offset_moves_the_splits_at_the_next_stride() {
+    let x = noise(200, 43);
+    let step: Vec<f64> = (0..200).map(|i| f64::from(u8::from(i >= 3))).collect();
+    let mut c = mono(&[1_000.0], 16);
+    let got = drive(&mut c, &x, &[&step], 200);
+    let undriven = run(&mut mono(&[1_000.0], 16), &x, 200);
+    for (g, u) in got.iter().zip(&undriven) {
+        assert_eq!(g[..8], u[..8]);
+        assert_ne!(g[8], u[8]);
+    }
+    let (low, high) = (design(&[1_000.0]), design(&[2_000.0]));
+    close(
+        &got,
+        &at_each_frame(low, &x, |f| if f < 8 { low } else { high }),
+    );
+    let scrambled: Vec<f64> = (0..200)
+        .map(|i| if i % 8 == 0 { step[i] } else { -3.0 })
+        .collect();
+    assert_eq!(
+        drive(&mut mono(&[1_000.0], 16), &x, &[&scrambled], 200),
+        got
+    );
+}
+
+/// The band edge is where the offset puts it: with a 1 kHz split an octave up each band is half the
+/// input's amplitude at 2 kHz (the -6.02 dB of a Linkwitz-Riley split) and no longer at 1 kHz.
+#[test]
+fn a_driven_split_is_minus_6_db_at_its_new_frequency() {
+    let octave = vec![1.0; 48_000];
+    let amplitude = |frequency: f64| {
+        let x = sine(48_000, Hz::new(frequency), RATE);
+        drive(&mut mono(&[1_000.0], 16), &x, &[&octave], 512)
+            .iter()
+            // The amplitude of a sine over a whole number of its cycles: sqrt 2 times the rms.
+            .map(|band| (band[24_000..].iter().map(|y| y * y).sum::<f64>() / 12_000.0).sqrt())
+            .collect::<Vec<_>>()
+    };
+    for got in amplitude(2_000.0) {
+        assert!((got - 0.5).abs() < 1e-3, "{got}");
+    }
+    let below = amplitude(1_000.0);
+    // 1 / (1 + x^4) and x^4 / (1 + x^4) at x = tan(pi 1000 / fs) / tan(pi 2000 / fs).
+    let x4 = ((PI * 1_000.0 / 48_000.0).tan() / (PI * 2_000.0 / 48_000.0).tan()).powi(4);
+    assert!((below[0] - 1.0 / (1.0 + x4)).abs() < 1e-3, "{below:?}");
+    assert!((below[1] - x4 / (1.0 + x4)).abs() < 1e-3, "{below:?}");
+}
+
+/// Offsets that cross the splits or leave the band are ordered and spaced as
+/// `CrossoverDesign::clamped` does it: the lower split comes first.
+#[test]
+fn driven_splits_stay_ordered_and_inside_the_band() {
+    let x = noise(400, 47);
+    for (splits, octaves) in [
+        (&[400.0, 4_000.0][..], &[4.0, -4.0][..]),
+        (&[400.0, 4_000.0], &[0.0, -6.0]),
+        (&[400.0, 4_000.0], &[100.0, 100.0]),
+        (&[400.0, 4_000.0], &[-100.0, -100.0]),
+        (SPLITS[4], &[9.0, 7.0, 5.0, 3.0, 1.0]),
+    ] {
+        let signals: Vec<Vec<f64>> = octaves.iter().map(|&o| vec![o; x.len()]).collect();
+        let signals: Vec<&[f64]> = signals.iter().map(Vec::as_slice).collect();
+        let from = design(splits);
+        let want = octaves_up(from, octaves);
+        for j in 1..splits.len() {
+            assert!(want.frequency(j - 1) < want.frequency(j), "{want:?}");
+        }
+        let mut c = mono(splits, 16);
+        let got = drive(&mut c, &x, &signals, 64);
+        close(&got, &at_each_frame(want, &x, |_| want));
+    }
+}
+
+/// While the splits ramp, a driven stride runs the ramped splits of its first frame plus the offset,
+/// and a stride whose offsets move nothing runs what the crossover runs without offsets, on the
+/// ramp's own intervals. A retarget in a stride makes its design again at once.
+#[test]
+fn a_driven_stride_follows_the_ramp_and_a_retarget() {
+    const STEPS: usize = 100;
+    let (from, to) = (design(&[400.0, 4_000.0]), design(&[900.0, 2_000.0]));
+    let x = noise(160, 53);
+    // Driven up to frame 24, inside the ramp's second interval of 16.
+    let offset: Vec<f64> = (0..160).map(|i| if i < 24 { 0.5 } else { 0.0 }).collect();
+    let ramped = |frame: usize| from.lerp(&to, (frame + 1).min(STEPS) as u32, STEPS as u32);
+    let want = at_each_frame(from, &x, |f| {
+        if f < 24 {
+            octaves_up(ramped(f / 8 * 8), &[0.5, 0.5])
+        } else if f < STEPS - 1 {
+            ramped(f / INTERVAL * INTERVAL)
+        } else {
+            to
+        }
+    });
+    for cut in [160, 13, 1] {
+        let mut c = mono(&[400.0, 4_000.0], STEPS);
+        c.retarget(to).unwrap();
+        close(&drive(&mut c, &x, &[&offset, &offset], cut), &want);
+    }
+
+    // A retarget with no ramp at frame 100, four frames into a stride.
+    let offset = vec![0.5; 160];
+    let mut c = mono(&[400.0, 4_000.0], 1);
+    let head = drive(&mut c, &x[..100], &[&offset, &offset], 100);
+    c.retarget(to).unwrap();
+    let rest = drive(&mut c, &x[100..], &[&offset, &offset], 60);
+    let got: Vec<Vec<f64>> = head
+        .into_iter()
+        .zip(rest)
+        .map(|(mut a, b)| {
+            a.extend(b);
+            a
+        })
+        .collect();
+    let want = at_each_frame(from, &x, |f| {
+        octaves_up(if f < 100 { from } else { to }, &[0.5, 0.5])
+    });
+    close(&got, &want);
+}
+
+/// Where the stream is cut changes no bit, with offsets that move every frame and through a ramp.
+#[test]
+fn a_driven_crossover_renders_the_same_at_any_cut() {
+    let x = noise(1_536, 59);
+    let low: Vec<f64> = sine(1_536, Hz::new(73.0), RATE);
+    let high: Vec<f64> = sine(1_536, Hz::new(211.0), RATE);
+    let render = |cut: usize| {
+        let mut c = mono(&[400.0, 4_000.0], 700);
+        c.retarget(design(&[900.0, 2_000.0])).unwrap();
+        drive(&mut c, &x, &[&low, &high], cut)
+    };
+    let whole = render(1_536);
+    for cut in [1, 17, 64, 512] {
+        assert_eq!(render(cut), whole, "cut {cut}");
+    }
+}
+
+/// The signal of a split that is shorter than the block is refused and nothing runs; the entries
+/// past the splits are not read.
+#[test]
+fn a_short_signal_is_refused_and_an_unread_one_is_not() {
+    let (x, ones, short) = (noise(32, 61), [1.0; 32], [1.0; 31]);
+    let mut c = mono(&[400.0, 4_000.0], 16);
+    let signal = |frames| Modulation {
+        law: Offset::Octaves,
+        frames,
+    };
+    let mut splits: [Modulation<'_, f64>; MAX_SPLITS] = [signal(&[][..]); MAX_SPLITS];
+    splits[0] = signal(&ones[..]);
+    splits[1] = signal(&short[..]);
+    let mut y = [7.0; 96];
+    let process = |c: &mut Crossover<f64>, splits, y: &mut [f64; 96]| {
+        let mut block =
+            Block::new(Planes::mono(&x), PlanesMut::new(y, c.outputs()).unwrap()).unwrap();
+        c.process(CrossoverSignals { splits }, &mut block)
+    };
+    assert_eq!(
+        process(&mut c, splits, &mut y),
+        Err(BlockMismatch::Frames {
+            expected: Samples::new(32),
+            found: Samples::new(31)
+        })
+    );
+    assert_eq!(y, [7.0; 96]);
+    assert!(c.is_at_rest() && !c.is_modulated());
+    splits[1] = signal(&ones[..]);
+    assert_eq!(process(&mut c, splits, &mut y), Ok(()));
+    assert!(c.is_modulated());
+}
+
+/// In every stride each section of each band has one set of splits, so standing still the bands of a
+/// driven design sum to an allpass: the sum's impulse response has unit magnitude at every
+/// frequency, two to six bands.
+#[test]
+fn the_bands_of_a_driven_design_sum_to_an_allpass() {
+    for splits in SPLITS {
+        let mut x = vec![0.0; 1 << 15];
+        x[0] = 1.0;
+        let offset = vec![0.7; x.len()];
+        let offsets = [&offset[..]; MAX_SPLITS];
+        let bands = drive(&mut mono(splits, 16), &x, &offsets[..splits.len()], 512);
+        for f in log_grid(20.0, 23_000.0, 40) {
+            let mut sum = Complex64::new(0.0, 0.0);
+            for n in 0..x.len() {
+                let y: f64 = bands.iter().map(|band| band[n]).sum();
+                sum += Complex64::from_polar(y, -2.0 * PI * f * n as f64 / RATE.get());
+            }
+            let magnitude = sum.norm_sqr().sqrt();
+            assert!(
+                (magnitude - 1.0).abs() < 1e-6,
+                "{splits:?} {f}: {magnitude}"
+            );
+        }
+    }
+}
+
+/// The tail is unknown after a call with an offset, and after the zero call that ends a stride begun
+/// with one; a call of zeros past the stride, or a reset, gives the design's figure back.
+#[test]
+fn a_driven_crossover_has_no_tail_until_a_call_of_zeros() {
+    let mut c = mono(&[400.0], 16);
+    let target = c.tail(TAIL_FLOOR);
+    assert_ne!(target, Tail::Unknown);
+    let (ones, zeros) = ([1.0; 12], [0.0; 12]);
+    let x = [0.0; 12];
+    drive(&mut c, &x, &[&ones], 12);
+    assert!(c.is_modulated());
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::Unknown);
+    assert_eq!(c.tail_at(&design(&[800.0]), TAIL_FLOOR), Tail::Unknown);
+    // The stride of frame 8 is still driven.
+    drive(&mut c, &x, &[&zeros], 12);
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::Unknown);
+    drive(&mut c, &x, &[&zeros], 12);
+    assert_eq!(c.tail(TAIL_FLOOR), target);
+    drive(&mut c, &x, &[&ones], 12);
+    c.reset();
+    assert_eq!(c.tail(TAIL_FLOOR), target);
+}
+
+/// `advance` leaves a crossover at rest as running that much silence with offsets of 0 does: what it
+/// renders afterwards is the same, bit for bit, whether the skip ends in the stride it started in or
+/// past it, and in the middle of a ramp or with a retarget just before it.
+#[test]
+fn advance_then_resume_equals_running_silence() {
+    let x = noise(200, 67);
+    let offset: Vec<f64> = sine(200, Hz::new(1_900.0), RATE);
+    for (steps, retarget) in [(16, false), (300, true), (16, true)] {
+        for skip in [1, 2, 3, 4, 8, 15, 16, 17, 99, 250, 300, 1_000] {
+            // Three frames before the skip leave a stride in progress.
+            let start = || {
+                let mut c = mono(&[400.0, 4_000.0], steps);
+                drive(&mut c, &x[..11], &[&offset[..11], &offset[..11]], 11);
+                if retarget {
+                    c.retarget(design(&[900.0, 2_000.0])).unwrap();
+                }
+                c.reset();
+                c
+            };
+            let (mut ran, mut skipped) = (start(), start());
+            let silence = vec![0.0; skip];
+            drive(&mut ran, &silence, &[], 7);
+            skipped.advance(Samples::new(skip));
+            // Zeros first: a stride still in progress keeps its offsets.
+            let zeros = [0.0; 3];
+            for (input, offsets) in [(&x[..3], &zeros[..]), (&x[3..], &offset[3..])] {
+                assert_eq!(
+                    drive(&mut skipped, input, &[offsets, offsets], 200),
+                    drive(&mut ran, input, &[offsets, offsets], 200),
+                    "steps {steps}, retarget {retarget}, skip {skip}"
+                );
+            }
+        }
     }
 }

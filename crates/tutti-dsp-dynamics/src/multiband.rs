@@ -6,8 +6,10 @@ use core::ops::Range;
 use core::slice;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_recursive_design::{Crossover, CrossoverDesign, CrossoverError};
+use tutti_dsp_interpolation::{Modulation, Offset, Ramp};
+use tutti_dsp_recursive_design::{
+    Crossover, CrossoverDesign, CrossoverError, CrossoverSignals, MAX_SPLITS,
+};
 use tutti_units::{Amplitude, Db, Latency, Samples, Tail};
 
 use crate::common::{CHUNK, MAX_MAKEUP, clamp_db, ramp_tail};
@@ -494,7 +496,16 @@ impl<F: Float> Multiband<F> {
                 let mut crossing = Block::new(*input, split);
                 debug_assert!(crossing.is_ok(), "the scratch is `n` frames long");
                 if let Ok(crossing) = &mut crossing {
-                    let crossed = self.crossover.process(crossing);
+                    // Nothing drives the splits.
+                    let zeros = [F::ZERO; CHUNK];
+                    let still = Modulation {
+                        law: Offset::Linear,
+                        frames: &zeros[..n],
+                    };
+                    let splits = CrossoverSignals {
+                        splits: [still; MAX_SPLITS],
+                    };
+                    let crossed = self.crossover.process(splits, crossing);
                     debug_assert!(crossed.is_ok(), "the scratch is the crossover's width");
                 }
             }

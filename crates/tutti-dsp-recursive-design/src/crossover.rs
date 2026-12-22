@@ -5,9 +5,11 @@ use core::f64::consts::{PI, SQRT_2};
 
 use num_complex::Complex64;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float};
-use tutti_dsp_interpolation::{Lerp, Ramp};
+use tutti_dsp_interpolation::{Lerp, Modulation, Offset, Ramp};
 use tutti_dsp_lti::{Lti, OutputOutOfRange, ResponseError};
-use tutti_dsp_section::{DesignError, SecondOrder, Svf, SvfCoefficients, SvfParts, SvfState};
+use tutti_dsp_section::{
+    DesignError, ModulatedSvf, SecondOrder, Svf, SvfCoefficients, SvfParts, SvfState,
+};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
 
 use crate::Sos;
@@ -22,6 +24,48 @@ pub const MAX_SPLITS: usize = 5;
 
 /// The damping `k` of every section: `1 / Q` of a Butterworth section, `Q = 1 / sqrt(2)`.
 const DAMPING: f64 = SQRT_2;
+
+/// The frames of a stride of a driven [`Crossover`].
+const STRIDE: u64 = Crossover::<f64>::STRIDE.get() as u64;
+
+/// The per-frame offsets a [`Crossover`] adds to its splits, lowest first, in the audio's float.
+/// Every split of the design takes one: a split that nothing drives takes a signal of zeros, which
+/// leaves it as it is, bit for bit. The entries past the splits are not read and may be of any
+/// length. A signal of a split is at least as long as the frames a call renders:
+/// [`process`](Crossover::process) refuses a shorter one and renders nothing.
+///
+/// Each offset is added by its law to the ramped split in Hz
+/// ([`Octaves`](tutti_dsp_interpolation::Offset::Octaves) for a split in octaves) and is never
+/// smoothed. A frame that is not finite, or whose result is not finite, is an offset of 0. The
+/// splits of a driven stride are then those [`CrossoverDesign::clamped`] makes of the sums: each
+/// inside [`cutoff_range`] and above the one below it by
+/// [`MIN_SPLIT_RATIO`](CrossoverDesign::MIN_SPLIT_RATIO) or more. The lower split comes first: one
+/// driven up past the next pushes it up, and one driven down past the one below it stops just
+/// above that one.
+#[derive(Clone, Copy, Debug)]
+pub struct CrossoverSignals<'a, F> {
+    /// The offset of each split, lowest first.
+    pub splits: [Modulation<'a, F>; MAX_SPLITS],
+}
+
+/// The offsets of a stride, each with the law of the signal it was read from; a split that is not
+/// read keeps an offset of 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Offsets([(Offset, f64); MAX_SPLITS]);
+
+impl Offsets {
+    /// The offsets of frame `i` of the first `splits` signals, or none when all of them are 0.
+    #[inline]
+    fn read<F: Real>(signals: &CrossoverSignals<'_, F>, splits: usize, i: usize) -> Option<Self> {
+        let mut offsets = [(Offset::Linear, 0.0); MAX_SPLITS];
+        let mut any = false;
+        for (offset, signal) in offsets.iter_mut().zip(&signals.splits).take(splits) {
+            *offset = (signal.law, signal.offset(i));
+            any |= offset.1 != 0.0;
+        }
+        any.then_some(Self(offsets))
+    }
+}
 
 /// What a [`CrossoverDesign`] or a [`Crossover`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
@@ -198,32 +242,72 @@ impl CrossoverDesign {
     #[must_use]
     pub fn clamped(first: Hz, rest: &[Hz], rate: SampleRate) -> Self {
         let splits = (1 + rest.len()).min(MAX_SPLITS);
-        let band = cutoff_range(rate);
-        let (low, high) = (band.start().get(), band.end().get());
-        let ratio = <f64 as Real>::min(
-            Self::MIN_SPLIT_RATIO,
-            <f64 as Real>::powf(high / low, 1.0 / (MAX_SPLITS - 1) as f64),
-        );
+        let mut asked = [0.0; MAX_SPLITS];
+        for (i, slot) in asked.iter_mut().enumerate().take(splits) {
+            *slot = if i == 0 { first } else { rest[i - 1] }.get();
+        }
         let mut gains = [1.0; MAX_SPLITS];
-        // The lowest the next split may be, and the highest this one may be with room for the
-        // splits above it.
-        let mut floor = low;
-        for (i, gain) in gains.iter_mut().enumerate().take(splits) {
-            let asked = if i == 0 { first } else { rest[i - 1] }.get();
-            let ceiling = high / <f64 as Real>::powf(ratio, (splits - 1 - i) as f64);
-            let split = if asked.is_nan() {
-                floor
-            } else {
-                <f64 as Real>::min(<f64 as Real>::max(asked, floor), ceiling)
-            };
+        let kept = Self::ordered(asked, splits, rate);
+        for (gain, &split) in gains.iter_mut().zip(&kept).take(splits) {
             *gain = prewarp_clamped(Hz::new(split), rate);
-            floor = split * ratio;
         }
         Self {
             rate,
             bands: splits + 1,
             gains,
         }
+    }
+
+    /// The frequencies `asked` of the first `splits` splits, each moved into [`cutoff_range`] (a NaN
+    /// gives the lowest it may be), above the one before it by the least ratio and under the top of
+    /// the band by that ratio for each split above it. The entries past the splits are 0.
+    fn ordered(asked: [f64; MAX_SPLITS], splits: usize, rate: SampleRate) -> [f64; MAX_SPLITS] {
+        let band = cutoff_range(rate);
+        let (low, high) = (band.start().get(), band.end().get());
+        let ratio = <f64 as Real>::min(
+            Self::MIN_SPLIT_RATIO,
+            <f64 as Real>::powf(high / low, 1.0 / (MAX_SPLITS - 1) as f64),
+        );
+        let mut out = [0.0; MAX_SPLITS];
+        // The lowest the next split may be.
+        let mut floor = low;
+        for (i, (slot, &asked)) in out.iter_mut().zip(&asked).enumerate().take(splits) {
+            let ceiling = high / <f64 as Real>::powf(ratio, (splits - 1 - i) as f64);
+            *slot = if asked.is_nan() {
+                floor
+            } else {
+                <f64 as Real>::min(<f64 as Real>::max(asked, floor), ceiling)
+            };
+            floor = *slot * ratio;
+        }
+        out
+    }
+
+    /// The design with each split moved by its offset, ordered as [`clamped`](Self::clamped) orders
+    /// them, or `None` when the offsets move no split. A split that ends where it started keeps its
+    /// gain, bit for bit.
+    fn offset_by(&self, offsets: &Offsets) -> Option<Self> {
+        let splits = self.splits();
+        let mut base = [0.0; MAX_SPLITS];
+        let mut asked = [0.0; MAX_SPLITS];
+        let mut moved = false;
+        for (i, &(law, offset)) in offsets.0.iter().enumerate().take(splits) {
+            base[i] = <f64 as Real>::atan(self.gains[i]) * self.rate.get() / PI;
+            // A frame or a result that is not finite leaves the split (`Offset::apply`).
+            asked[i] = law.apply(base[i], offset);
+            moved |= asked[i] != base[i];
+        }
+        if !moved {
+            return None;
+        }
+        let kept = Self::ordered(asked, splits, self.rate);
+        let mut out = *self;
+        for (i, gain) in out.gains.iter_mut().enumerate().take(splits) {
+            if kept[i] != base[i] {
+                *gain = prewarp_clamped(Hz::new(kept[i]), self.rate);
+            }
+        }
+        Some(out)
     }
 
     /// The number of bands.
@@ -516,6 +600,24 @@ impl<F: Real> ChannelState<F> {
 /// linear-phase, the sum of the bands is an allpass and not a delayed copy of the input, and there
 /// is no latency.
 ///
+/// **Offsets of the splits.** [`process`](Self::process) takes a per-frame offset of each split
+/// ([`CrossoverSignals`]). The offsets are read every [`STRIDE`](Self::STRIDE) frames: at the
+/// frames that are a multiple of it, counted from [`new`](Self::new) over everything
+/// [`process`](Self::process) renders and [`advance`](Self::advance) skips, so the output does not
+/// depend on where the stream is cut into blocks. The offsets of that frame apply up to the next
+/// one, and those of the frames between are not read. A stride whose offsets move a split runs one
+/// design, made at its first frame from the ramped splits plus the offsets (and made again after a
+/// [`retarget`](Self::retarget) to another design or a [`jump_to_target`](Self::jump_to_target) in
+/// the stride). A design costs far more than a frame of the filters, which is why it is not made at
+/// every frame; one that repeats the last one costs a compare. A stride whose offsets move nothing
+/// runs what the crossover runs without offsets, so signals of zeros change no bit.
+///
+/// **What sums flat.** In each stride every section of every band has one set of splits, so the
+/// sum of the bands of that set is an allpass. That is a statement about each design standing still:
+/// while the coefficients change, from a ramp or from offsets that move, the bands are filters that
+/// vary in time, each with its own state, and their sum is not exactly the output of any one
+/// allpass. Once the splits stop, the difference rings out with the filters.
+///
 /// A NaN or an infinity that reaches a channel's state resets that channel after the block, so
 /// every frame from the first bad one to the end of that block can be not finite. An `f32`
 /// crossover left without flush-to-zero ends in a subnormal limit cycle, and relies on the
@@ -532,11 +634,17 @@ impl<F: Real> ChannelState<F> {
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_recursive_design::{Crossover, CrossoverDesign};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
+/// use tutti_dsp_recursive_design::{Crossover, CrossoverDesign, CrossoverSignals, MAX_SPLITS};
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
 /// let design = CrossoverDesign::new(&[Hz::new(1_000.0)], SampleRate::HZ_48000).unwrap();
 /// let mut crossover = Crossover::<f32>::new(ChannelCount::MONO, design, Samples::new(16), Samples::new(16)).unwrap();
+/// // The split an octave up.
+/// let octaves = [1.0f32; 64];
+/// let signals = CrossoverSignals {
+///     splits: [Modulation { law: Offset::Octaves, frames: &octaves }; MAX_SPLITS],
+/// };
 /// let input = [0.5f32; 64];
 /// let mut output = [0.0f32; 2 * 64]; // a low and a high band
 /// let mut block = Block::new(
@@ -544,7 +652,7 @@ impl<F: Real> ChannelState<F> {
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
-/// crossover.process(&mut block).unwrap();
+/// crossover.process(signals, &mut block).unwrap();
 /// ```
 #[derive(Clone, Debug)]
 pub struct Crossover<F: Real> {
@@ -559,9 +667,24 @@ pub struct Crossover<F: Real> {
     interval: usize,
     /// The floor and the figure of the target's tail last worked out, while the target stays.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The frames rendered and skipped since `new`, which the stride counts in.
+    frame: u64,
+    /// The offsets of the stride in progress, where one of them is not 0.
+    offsets: Option<Offsets>,
+    /// Whether the design of the stride in progress is to be made at the next frame.
+    stale: bool,
+    /// The ramped design and the offsets `driven` was made from.
+    memo: Option<(CrossoverDesign, Offsets)>,
+    /// The sections of the driven design, `None` where its offsets move no split.
+    driven: Option<[SplitSections<F>; MAX_SPLITS]>,
+    /// Whether the last call rendered with an offset that was not 0.
+    modulated: bool,
 }
 
 impl<F: Real> Crossover<F> {
+    /// The frames between two designs of driven splits, those of a [`ModulatedSvf`].
+    pub const STRIDE: Samples = ModulatedSvf::<f32>::STRIDE;
+
     /// Creates a crossover for `width` channels at `initial` with a zero state, which a later
     /// design reaches over `steps` frames. A moving split's coefficients are solved every `interval`
     /// frames (a smaller value follows the ramp more closely and costs more; 16 is a good figure,
@@ -597,6 +720,12 @@ impl<F: Real> Crossover<F> {
             interval_left: 0,
             interval: interval.get(),
             tail: Cell::new(None),
+            frame: 0,
+            offsets: None,
+            stale: false,
+            memo: None,
+            driven: None,
+            modulated: false,
         })
     }
 
@@ -639,6 +768,7 @@ impl<F: Real> Crossover<F> {
         if self.design.target() != before {
             self.tail.set(None);
             self.interval_left = 0;
+            self.stale = true;
         }
         Ok(())
     }
@@ -647,12 +777,77 @@ impl<F: Real> Crossover<F> {
     pub fn jump_to_target(&mut self) {
         self.design.jump_to_target();
         self.interval_left = 0;
+        self.stale = true;
     }
 
     /// Returns every channel to the zero state, as if the input had always been silent; the ramp
-    /// keeps its target.
+    /// keeps its target and the count of frames its value.
     pub fn reset(&mut self) {
         self.states.fill(ChannelState::default());
+        self.modulated = false;
+    }
+
+    /// Moves the ramp and the count of frames on as running `frames` frames of silence with offsets
+    /// of 0 would, without touching the state, in a time that does not depend on `frames`. Call it
+    /// for the frames a node skips, on a crossover that [is at rest](Self::is_at_rest).
+    pub fn advance(&mut self, frames: Samples) {
+        let n = frames.get();
+        if n == 0 {
+            return;
+        }
+        let splits = self.design.target().bands() - 1;
+        let ramp = self.design.block(frames);
+        let blended = ramp.blended().get();
+        if self.stale && self.offsets.is_some() {
+            let at = if blended > 0 {
+                ramp.at(0)
+            } else {
+                ramp.target()
+            };
+            self.drive(at, splits);
+        }
+        // The intervals of the moving frames: the one in progress, then whole ones, then the one the
+        // skip ends in, solved at its first frame.
+        if blended <= self.interval_left {
+            self.interval_left -= blended;
+        } else {
+            let into = (blended - self.interval_left) % self.interval;
+            if into > 0 {
+                self.interval_sections = Self::sections(&ramp.at(blended - into), splits);
+                self.interval_left = self.interval - into;
+            } else {
+                self.interval_left = 0;
+            }
+        }
+        // A skip that reaches the next stride leaves the offsets of this one behind, and the strides
+        // it enters had offsets of 0.
+        if n as u64 >= STRIDE - self.frame % STRIDE {
+            self.offsets = None;
+        }
+        self.frame = self.frame.wrapping_add(n as u64);
+        self.modulated = self.offsets.is_some();
+    }
+
+    /// Whether the last call rendered with an offset that was not 0 (or with the design of one, up
+    /// to the end of its stride), after which [`tail`](Self::tail) is [`Tail::Unknown`].
+    #[must_use]
+    pub fn is_modulated(&self) -> bool {
+        self.modulated
+    }
+
+    /// Makes the design of the stride in progress from the ramped design `at`, unless the last one
+    /// was made from the same values.
+    fn drive(&mut self, at: CrossoverDesign, splits: usize) {
+        self.stale = false;
+        let Some(offsets) = self.offsets else {
+            return;
+        };
+        if self.memo != Some((at, offsets)) {
+            self.driven = at
+                .offset_by(&offsets)
+                .map(|design| Self::sections(&design, splits));
+            self.memo = Some((at, offsets));
+        }
     }
 
     /// Whether the crossover has come to rest on silence: the splits are not moving and every
@@ -660,8 +855,9 @@ impl<F: Real> Crossover<F> {
     /// ring of a section ends at exactly 0 under the renderer's flush-to-zero (see
     /// [`SvfCoefficients::tick`](tutti_dsp_section::SvfCoefficients::tick)), and a frame of silence
     /// leaves the zero state as it is. Costs a pass over the states and allocates nothing. The
-    /// intervals of a moving split count only while it moves, which it does not here, so there is
-    /// no phase to move on by a stretch of silence.
+    /// intervals of a moving split count only while it moves, which it does not here; the stride of
+    /// driven splits counts every frame, so a caller that skips silence calls
+    /// [`advance`](Self::advance) for it.
     ///
     /// # Examples
     ///
@@ -694,7 +890,9 @@ impl<F: Real> Crossover<F> {
     /// While the splits are moving to the target the answer is [`Tail::Unknown`]: a section whose
     /// coefficients change from frame to frame is a different system at each frame, and the bound
     /// of a frozen design does not cover the response between two of them. Once the ramp has
-    /// arrived it is the target's figure.
+    /// arrived it is the target's figure. It is [`Tail::Unknown`] too after a call in which an
+    /// offset was not 0 ([`is_modulated`](Self::is_modulated)), until a call of offsets of zero or
+    /// a [`reset`](Self::reset).
     ///
     /// # Real-time
     ///
@@ -723,7 +921,7 @@ impl<F: Real> Crossover<F> {
     /// ```
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
-        if self.design.is_moving() {
+        if self.modulated || self.design.is_moving() {
             return Tail::Unknown;
         }
         self.target_tail(floor)
@@ -731,7 +929,8 @@ impl<F: Real> Crossover<F> {
 
     /// Returns the tail [`tail`](Self::tail) reports once the crossover has taken `design` and its
     /// splits have arrived, without changing the crossover. A design of another band count has the
-    /// tail of its own bands; a crossover is rebuilt to take it.
+    /// tail of its own bands; a crossover is rebuilt to take it. As [`tail`](Self::tail), it is
+    /// [`Tail::Unknown`] after a call with an offset.
     ///
     /// # Real-time
     ///
@@ -739,7 +938,9 @@ impl<F: Real> Crossover<F> {
     /// worked out on every call.
     #[must_use]
     pub fn tail_at(&self, design: &CrossoverDesign, floor: Db) -> Tail {
-        if *design == self.design.target() {
+        if self.modulated {
+            Tail::Unknown
+        } else if *design == self.design.target() {
             self.target_tail(floor)
         } else {
             design.tail(floor)
@@ -772,37 +973,81 @@ impl<F: Real> Crossover<F> {
 
 impl<F: Float> Crossover<F> {
     /// Splits each input channel into bands: plane `band * width + c` of the output holds band
-    /// `band` of input channel `c`. Allocates nothing.
+    /// `band` of input channel `c`. `signals` offset the splits, frame `i` of a signal at frame `i`
+    /// of the block ([`CrossoverSignals`]). Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input is not `width` channels or its output is not
-    /// `width` times the bands.
-    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    /// [`BlockMismatch`] when the block's input is not `width` channels, its output is not `width`
+    /// times the bands, or the signal of a split is shorter than the block. Nothing is processed
+    /// then.
+    pub fn process(
+        &mut self,
+        signals: CrossoverSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
         let width = self.width.count();
         block.check_channels(self.width, self.outputs())?;
         let bands = self.design.target().bands();
+        let splits = bands - 1;
         let frames = block.frames();
+        for signal in &signals.splits[..splits] {
+            signal.check(frames)?;
+        }
+        let n = frames.get();
+        if n == 0 {
+            return Ok(());
+        }
+        // Offsets of zero move nothing by any law, so with none left from a stride in progress no
+        // design is driven, and the choice changes no bit.
+        let still = self.offsets.is_none()
+            && signals.splits[..splits]
+                .iter()
+                .all(|signal| signal.is_zero(frames));
+        let first = self.frame;
         let (input, mut output) = block.split();
         let ramp = self.design.block(frames);
         let blended = ramp.blended().get();
-        let splits = bands - 1;
         let target_splits = Self::sections(&ramp.target(), splits);
         let mut start = 0;
-        while start < frames.get() {
+        while start < n {
             // The moving frames run in intervals at coefficients solved at the interval's first
             // frame; the frames at the target run at the target's.
-            let (end, coefficients) = if start < blended {
+            let mut end = if start < blended {
                 if self.interval_left == 0 {
                     self.interval_sections = Self::sections(&ramp.at(start), splits);
                     self.interval_left = self.interval;
                 }
-                let end = (start + self.interval_left).min(blended);
-                self.interval_left -= end - start;
-                (end, &self.interval_sections)
+                (start + self.interval_left).min(blended)
             } else {
-                (frames.get(), &target_splits)
+                n
             };
+            // Driven frames run a stride at a time too.
+            if !still {
+                let into = first.wrapping_add(start as u64) % STRIDE;
+                if into == 0 {
+                    self.offsets = Offsets::read(&signals, splits, start);
+                    self.stale = true;
+                }
+                if self.stale && self.offsets.is_some() {
+                    let at = if start < blended {
+                        ramp.at(start)
+                    } else {
+                        ramp.target()
+                    };
+                    self.drive(at, splits);
+                }
+                end = end.min(start + (STRIDE - into) as usize);
+            }
+            let mut coefficients = if start < blended {
+                self.interval_left -= end - start;
+                &self.interval_sections
+            } else {
+                &target_splits
+            };
+            if let (Some(_), Some(driven)) = (&self.offsets, &self.driven) {
+                coefficients = driven;
+            }
             for (c, state) in self.states.iter_mut().enumerate() {
                 for (i, &x) in input.plane(c)[start..end].iter().enumerate() {
                     let bands_out = state.tick(&coefficients[..splits], x);
@@ -818,6 +1063,11 @@ impl<F: Float> Crossover<F> {
                 *state = ChannelState::default();
             }
         }
+        self.frame = first.wrapping_add(n as u64);
+        if self.frame.is_multiple_of(STRIDE) {
+            self.offsets = None;
+        }
+        self.modulated = !still;
         Ok(())
     }
 }

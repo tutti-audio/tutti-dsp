@@ -4,9 +4,10 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_recursive_design::{
-    Butterworth, Crossover, CrossoverDesign, Elliptic, EllipticTolerances, FilterType, Order,
-    PassbandRipple, StopbandAttenuation,
+    Butterworth, Crossover, CrossoverDesign, CrossoverSignals, Elliptic, EllipticTolerances,
+    FilterType, MAX_SPLITS, Order, PassbandRipple, StopbandAttenuation,
 };
 use tutti_dsp_section::Filter;
 use tutti_units::{Db, Hz, SampleRate, Samples};
@@ -84,6 +85,13 @@ fn crossovers(c: &mut Criterion) {
     let design = |a: f64, b: f64| CrossoverDesign::new(&[Hz::new(a), Hz::new(b)], RATE).unwrap();
     let input = [0.25f32; 2 * FRAMES];
     let mut output = [0.0f32; 3 * 2 * FRAMES];
+    let zeros = [0.0f32; FRAMES];
+    let still = CrossoverSignals {
+        splits: [Modulation {
+            law: Offset::Octaves,
+            frames: &zeros,
+        }; MAX_SPLITS],
+    };
     group.bench_function("stereo_three_bands_at_rest", |b| {
         let mut crossover = Crossover::<f32>::new(
             ChannelCount::STEREO,
@@ -94,7 +102,7 @@ fn crossovers(c: &mut Criterion) {
         .unwrap();
         b.iter(|| {
             crossover
-                .process(black_box(&mut planes(&input, &mut output)))
+                .process(still, black_box(&mut planes(&input, &mut output)))
                 .unwrap()
         });
     });
@@ -116,7 +124,7 @@ fn crossovers(c: &mut Criterion) {
             };
             crossover.retarget(to).unwrap();
             crossover
-                .process(black_box(&mut planes(&input, &mut output)))
+                .process(still, black_box(&mut planes(&input, &mut output)))
                 .unwrap();
         });
     });

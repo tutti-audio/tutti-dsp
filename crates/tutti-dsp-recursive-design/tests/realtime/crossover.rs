@@ -2,16 +2,19 @@
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_recursive_design::{Crossover, CrossoverDesign, PhaseSplitter};
+use tutti_dsp_recursive_design::{
+    Crossover, CrossoverDesign, CrossoverSignals, MAX_SPLITS, PhaseSplitter,
+};
 use tutti_dsp_section::Filter;
 use tutti_units::{Hz, SampleRate, Samples};
 
 const FRAMES: usize = 64;
 const RATE: SampleRate = SampleRate::HZ_48000;
 
-/// A crossover retargeted every block, with a NaN in its input, processes and reports its tail
-/// without allocating.
+/// A crossover retargeted and driven every block, with a NaN in its input and in a split's offsets,
+/// processes, skips and reports its tail without allocating.
 #[test]
 fn a_crossover_runs_and_retargets_without_allocating() {
     let design = |a: f64, b: f64| CrossoverDesign::new(&[Hz::new(a), Hz::new(b)], RATE).unwrap();
@@ -25,6 +28,9 @@ fn a_crossover_runs_and_retargets_without_allocating() {
     let mut input = [0.25f32; 2 * FRAMES];
     input[FRAMES + 3] = f32::NAN;
     let mut output = [0.0f32; 6 * FRAMES];
+    let mut octaves = [0.5f32; FRAMES];
+    octaves[9] = f32::NAN;
+    let zeros = [0.0f32; FRAMES];
     assert_no_alloc(|| {
         for round in 0..200 {
             let split = 300.0 + f64::from(round % 7) * 100.0;
@@ -34,7 +40,15 @@ fn a_crossover_runs_and_retargets_without_allocating() {
                 PlanesMut::new(&mut output, ChannelCount::from_count(6)).unwrap(),
             )
             .unwrap();
-            crossover.process(&mut block).unwrap();
+            let signal = Modulation {
+                law: Offset::Octaves,
+                frames: if round % 3 == 0 { &zeros } else { &octaves },
+            };
+            let splits = [signal; MAX_SPLITS];
+            crossover
+                .process(CrossoverSignals { splits }, &mut block)
+                .unwrap();
+            crossover.advance(Samples::new(round as usize % 13));
             let _ = crossover.tail(TAIL_FLOOR);
         }
     });
