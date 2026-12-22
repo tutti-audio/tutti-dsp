@@ -2,7 +2,7 @@ use crate::range::clamp_drive;
 use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_dsp_nonlinear::{NEWTON_CAP, newton};
-use tutti_dsp_section::{DesignError, Section, prewarp, prewarp_clamped};
+use tutti_dsp_section::{Decay, DesignError, Section, prewarp, prewarp_clamped};
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
 use crate::{LadderControls, LadderSaturation, LadderType};
@@ -297,6 +297,53 @@ impl<F: Real> LadderCoefficients<F> {
         [map(c, c), map(-c, c), map(-c, -c), map(c, -c)]
     }
 
+    /// The bound of the linearised loop's impulse response, the tap of `drive / (1 + k L^4)` over the
+    /// stage `L = G (1 + w) / (1 - (1 - 2 G) w)` (see [`Decay`]): the response for a signal small
+    /// against the saturators' knee, and exactly that of [`LadderSaturation::Linear`].
+    ///
+    /// With `P = 1 - (1 - 2 G) w` the denominator is `P^4 + k G^4 (1 + w)^4`, and the numerator is
+    /// `G^4 (1 + w)^4`, `G^2 (1 + w)^2 P^2`, `(1 - G)^2 (1 - w)^2 P^2` or `(1 - G)^4 (1 - w)^4` for the
+    /// four taps (`P - G (1 + w)` is `(1 - G) (1 - w)`); both are divided by the denominator's value at
+    /// `w = 0`, `1 + k G^4`. At `k = 0` the response is the stage's tap to the power 2 or 4, bounded
+    /// as that cascade.
+    #[must_use]
+    pub fn decay(&self) -> Decay {
+        use crate::decay::{multiply, power, scale};
+        let (g, k, drive): (f64, f64, f64) = (self.g1.into(), self.k.into(), self.drive.into());
+        if g == 0.0 {
+            // The wire of `IDENTITY`.
+            return Decay::first_order(1.0, 0.0, 0.0);
+        }
+        let stage = [1.0, -(1.0 - 2.0 * g)];
+        let rise = [1.0, 1.0];
+        let fall = [1.0, -1.0];
+        let p2 = power(&stage, 2);
+        let numerator = match self.ty {
+            LadderType::LP24 => scale(&power(&rise, 4), g * g * g * g),
+            LadderType::LP12 => scale(&multiply(&power(&rise, 2), &p2[..3]), g * g),
+            LadderType::HP12 => scale(&multiply(&power(&fall, 2), &p2[..3]), (1.0 - g) * (1.0 - g)),
+            LadderType::HP24 => scale(&power(&fall, 4), {
+                let h = (1.0 - g) * (1.0 - g);
+                h * h
+            }),
+        };
+        let top = scale(&numerator, drive / (1.0 + k * g * g * g * g));
+        // With no feedback the loop is open: the response is the tap of the stage `L` to a power, and the
+        // stage is one first-order section (`1 - L` is its high-pass), whose cancellations a sum over
+        // the four equal poles would lose.
+        if k == 0.0 {
+            let pole = 1.0 - 2.0 * g;
+            let (stage, count) = match self.ty {
+                LadderType::LP12 => (Decay::first_order(g, g, -pole), 2),
+                LadderType::LP24 => (Decay::first_order(g, g, -pole), 4),
+                LadderType::HP12 => (Decay::first_order(1.0 - g, -(1.0 - g), -pole), 2),
+                LadderType::HP24 => (Decay::first_order(1.0 - g, -(1.0 - g), -pole), 4),
+            };
+            return stage.power(count).scaled(drive);
+        }
+        Decay::rational(&top, &self.poles())
+    }
+
     /// The largest pole modulus of the linearised loop.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
@@ -344,17 +391,26 @@ impl<F: Real> Section for LadderCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// The ring-out of the linearised loop, past which the saturators only lower the loop gain: the
-    /// slowest of the four poles (at resonance 0 they are the stage pole `1 - 2 G` four times),
-    /// as a pole repeated four times (so the envelope is `n^3 r^n`), which may be longer than the true
-    /// ring-out, never shorter. [`Tail::Unbounded`] from a resonance of 1.
+    /// How long the linearised loop rings, to `floor` of the input's peak, summed over its whole
+    /// response (see [`Decay`]): the figure of the filter for a signal small against the
+    /// saturators' knees, and of [`LadderSaturation::Linear`] at any level. A loud signal moves through
+    /// the `tanh` of a saturating model and the figure is not proven there.
+    /// [`Tail::Unbounded`] from a resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         // The poles are on the unit circle exactly at `k = 4`; their computed modulus is one ulp
         // either side of 1 there.
         if self.k >= F::lit(4.0) {
             return Tail::Unbounded;
         }
-        tutti_dsp_section::ring_out(self.spectral_radius(), 4, 0, floor)
+        self.decay().tail(floor)
+    }
+
+    fn radius(&self) -> f64 {
+        self.spectral_radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.decay().weight(s)
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::range::clamp_drive;
 use num_complex::Complex64;
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
-use tutti_dsp_section::{DesignError, Section, prewarp, prewarp_clamped, ring_out};
+use tutti_dsp_section::{Decay, DesignError, Section, prewarp, prewarp_clamped};
 use tutti_units::{Db, Drive, Hz, Real, Resonance, SampleRate, Tail};
 
 /// The loop gain of the diode ladder at a resonance of one: the analog filter oscillates by itself
@@ -366,6 +366,34 @@ impl<F: Real> DiodeLadderCoefficients<F> {
         out
     }
 
+    /// The bound of the linearised loop's impulse response, `drive / (8 (1 + s)^4 - 8 (1 + s)^2 + 1 + k)`
+    /// under the bilinear transform `s = (1 - w) / (g (1 + w))` (see [`Decay`]): the response for a
+    /// signal small against the saturators' knees. With `A = (1 + g) + (g - 1) w` the numerator is `g^4 (1 +
+    /// w)^4` and the denominator `8 A^4 - 8 g^2 (1 + w)^2 A^2 + (1 + k) g^4 (1 + w)^4`, whose value at `w = 0`
+    /// normalizes it.
+    #[must_use]
+    pub fn decay(&self) -> Decay {
+        use crate::decay::{add, multiply, power, scale};
+        let (g, k, drive): (f64, f64, f64) = (self.g.into(), self.k.into(), self.drive.into());
+        if g == 0.0 {
+            // The wire of `IDENTITY`.
+            return Decay::first_order(1.0, 0.0, 0.0);
+        }
+        let a = [1.0 + g, g - 1.0];
+        let one_plus = [1.0, 1.0];
+        let a2 = power(&a, 2);
+        let a4 = power(&a, 4);
+        let p2 = power(&one_plus, 2);
+        let p4 = power(&one_plus, 4);
+        let cross = multiply(&p2[..3], &a2[..3]);
+        let denominator = add(
+            &add(&scale(&a4, 8.0), &scale(&cross, -8.0 * g * g)),
+            &scale(&p4, (1.0 + k) * g * g * g * g),
+        );
+        let top = scale(&p4, g * g * g * g * drive / denominator[0]);
+        Decay::rational(&top, &self.poles())
+    }
+
     /// The largest pole modulus of the linearised loop.
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
@@ -412,14 +440,24 @@ impl<F: Real> Section for DiodeLadderCoefficients<F> {
         state.0.iter().all(|w| w.is_finite())
     }
 
-    /// The ring-out of the linearised loop, past which the saturators only lower the loop gain: the
-    /// slowest of the four poles, as a pole repeated twice (the poles meet at `k = 1`), which
-    /// may be longer than the true ring-out, never shorter. [`Tail::Unbounded`] from a resonance of 1.
+    /// How long the linearised loop rings, to `floor` of the input's peak, summed over its whole
+    /// response (see [`Decay`]): the figure of the filter for a signal small against the
+    /// saturators' knees, and of the filter with no saturator. A loud signal moves through the
+    /// `tanh` of each element and the figure is not proven there. [`Tail::Unbounded`] from a
+    /// resonance of 1.
     fn tail(&self, floor: Db) -> Tail {
         if self.k >= F::lit(SELF_OSCILLATION) {
             return Tail::Unbounded;
         }
-        ring_out(self.spectral_radius(), 2, 0, floor)
+        self.decay().tail(floor)
+    }
+
+    fn radius(&self) -> f64 {
+        self.spectral_radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.decay().weight(s)
     }
 }
 

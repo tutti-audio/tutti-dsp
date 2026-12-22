@@ -156,9 +156,11 @@ impl<F: Real> Ladder<F> {
         self.filter.latency()
     }
 
-    /// How long the ladder rings after its input stops, until its output has fallen `floor`
-    /// below the level it had when the input stopped, for the design it is aimed at
-    /// ([`Filter::tail`]).
+    /// How long the ladder rings after its input stops, until its output stays `floor` below
+    /// the input's peak for every input, for the design it is aimed at ([`Filter::tail`]):
+    /// [`Tail::Unknown`] while the ramp to a new design is in flight. The figure is proven for
+    /// [`LadderSaturation::Linear`] at any level and for the saturating models at a signal small
+    /// against their knees, where each `tanh` is the identity; a loud signal is not covered.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
         self.filter.tail(floor)
