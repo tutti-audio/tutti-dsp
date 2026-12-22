@@ -5,13 +5,93 @@ use tutti_dsp_section::{Svf, SvfCoefficients, SvfState};
 use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
-use crate::testing::{CUTS, amp, db, exact_floor, flush_frames, render, silence_frames};
+use crate::testing::{
+    CUTS, amp, db, exact_floor, flush_frames, linear, octaves, render, silence_frames,
+};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const STEPS: Samples = Samples::new(240);
 
 fn times(attack: f64, release: f64) -> Ballistics {
     Ballistics::new(Seconds::new(attack), Seconds::new(release)).unwrap()
+}
+
+/// Runs a block with nothing driving a control.
+fn still<F: Float>(
+    gate: &mut Gate<F>,
+    key: Planes<'_, F>,
+    block: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    let zeros = linear(&zeros);
+    let signals = GateSignals {
+        threshold: zeros,
+        attack: zeros,
+        release: zeros,
+        hold: zeros,
+        range: zeros,
+    };
+    gate.process(signals, key, block)
+}
+
+/// The offsets of a whole stream, a frame each: the threshold, the hold and the range added, the
+/// times in octaves.
+struct Drive<F> {
+    threshold: Vec<F>,
+    attack: Vec<F>,
+    release: Vec<F>,
+    hold: Vec<F>,
+    range: Vec<F>,
+}
+
+impl<F: Float> Drive<F> {
+    fn zeros(frames: usize) -> Self {
+        let zeros = vec![F::ZERO; frames];
+        Self {
+            threshold: zeros.clone(),
+            attack: zeros.clone(),
+            release: zeros.clone(),
+            hold: zeros.clone(),
+            range: zeros,
+        }
+    }
+
+    fn all(&mut self) -> [&mut Vec<F>; 5] {
+        [
+            &mut self.threshold,
+            &mut self.attack,
+            &mut self.release,
+            &mut self.hold,
+            &mut self.range,
+        ]
+    }
+
+    fn signals(&self, range: core::ops::Range<usize>) -> GateSignals<'_, F> {
+        GateSignals {
+            threshold: linear(&self.threshold[range.clone()]),
+            attack: octaves(&self.attack[range.clone()]),
+            release: octaves(&self.release[range.clone()]),
+            hold: linear(&self.hold[range.clone()]),
+            range: linear(&self.range[range]),
+        }
+    }
+
+    /// The mono `input` through `gate` against `key` under these offsets, in blocks of `cut`.
+    fn render(&self, gate: &mut Gate<F>, input: &[F], key: &[F], cut: usize) -> Vec<F> {
+        render(ChannelCount::MONO, input, cut, |range, block| {
+            gate.process(
+                self.signals(range.clone()),
+                Planes::mono(&key[range]),
+                block,
+            )
+            .unwrap();
+        })
+    }
+}
+
+/// The gain per frame of a mono gate on a constant 1 against `key` under `drive`.
+fn driven_gains(g: &mut Gate<f64>, key: &[f64], drive: &Drive<f64>) -> Vec<f64> {
+    drive.render(g, &vec![1.0; key.len()], key, usize::MAX)
 }
 
 fn gate<F: Float>(controls: &GateControls) -> Gate<F> {
@@ -33,8 +113,7 @@ fn hard(threshold: f64, range: f64) -> GateControls {
 fn gains(g: &mut Gate<f64>, x: f64, key: &[f64]) -> Vec<f64> {
     let input = vec![x; key.len()];
     render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        g.process(GateSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(g, Planes::mono(&key[range]), block).unwrap();
     })
     .iter()
     .map(|&y| y / x)
@@ -133,14 +212,12 @@ fn an_unconnected_key_holds_the_gate_closed() {
     let mut g = gate::<f32>(&hard(-30.0, -40.0));
     let input = vec![0.5f32; 32];
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        g.process(GateSignals::default(), Planes::default(), block)
-            .unwrap();
+        still(&mut g, Planes::default(), block).unwrap();
     });
     assert!((out[31] - 0.5 * amp(-40.0) as f32).abs() < 1e-7);
     let mut open = gate::<f32>(&hard(-144.0, -40.0));
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        open.process(GateSignals::default(), Planes::default(), block)
-            .unwrap();
+        still(&mut open, Planes::default(), block).unwrap();
     });
     assert_eq!(out[31], 0.5);
 }
@@ -154,48 +231,22 @@ fn the_detector_hears_the_signal_itself_or_a_sidechain() {
     let input = vec![amp(-40.0); 64];
     let mut own = gate::<f64>(&hard(-30.0, -40.0));
     let on_itself = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        own.process(GateSignals::default(), block.input(), block)
-            .unwrap();
+        still(&mut own, block.input(), block).unwrap();
     });
     assert!((on_itself[63] - amp(-40.0) * amp(-40.0)).abs() < 1e-12);
 
     let mut copy = gate::<f64>(&hard(-30.0, -40.0));
     let on_copy = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        copy.process(GateSignals::default(), Planes::mono(&input), block)
-            .unwrap();
+        still(&mut copy, Planes::mono(&input), block).unwrap();
     });
     assert_eq!(on_copy, on_itself);
 
     let loud = vec![1.0; 64];
     let mut keyed = gate::<f64>(&hard(-30.0, -40.0));
     let on_loud = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        keyed
-            .process(GateSignals::default(), Planes::mono(&loud), block)
-            .unwrap();
+        still(&mut keyed, Planes::mono(&loud), block).unwrap();
     });
     assert!((on_loud[63] - amp(-40.0)).abs() < 1e-12);
-}
-
-/// A threshold driven per frame decides each frame: a key at -20 dB is under a -10 dB threshold
-/// signal and over a -30 dB one.
-#[test]
-fn a_driven_threshold_decides_each_frame() {
-    let mut g = gate::<f64>(&hard(-60.0, -40.0));
-    let key = [amp(-20.0); 6];
-    let threshold = [-10.0, -30.0, f64::NAN, -10.0, -30.0];
-    let input = vec![1.0; 6];
-    let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        let signals = GateSignals {
-            threshold: Some(&threshold),
-        };
-        g.process(signals, Planes::mono(&key[range]), block)
-            .unwrap();
-    });
-    let closed = amp(-40.0);
-    let want = [closed, 1.0, 1.0, closed, 1.0, 1.0];
-    for (i, (&got, want)) in out.iter().zip(want).enumerate() {
-        assert!((got - want).abs() < 1e-12, "frame {i}: {out:?}");
-    }
 }
 
 /// The range ramps in a line in dB over the steps it was built with.
@@ -236,8 +287,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         })
         .unwrap();
         render(ChannelCount::STEREO, &input, cut, |_, block| {
-            g.process(GateSignals::default(), block.input(), block)
-                .unwrap();
+            still(&mut g, block.input(), block).unwrap();
         })
     };
     let whole = render_cut(usize::MAX);
@@ -258,8 +308,7 @@ fn a_non_finite_key_sample_does_not_latch() {
     key[3] = f32::NAN;
     key[5] = f32::INFINITY;
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        g.process(GateSignals::default(), Planes::mono(&key), block)
-            .unwrap();
+        still(&mut g, Planes::mono(&key), block).unwrap();
     });
     assert!(out.iter().all(|y| y.is_finite()));
     assert!(
@@ -283,13 +332,13 @@ fn what_cannot_run_is_refused() {
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
     let short = [0.0f32; 4];
     assert!(matches!(
-        g.process(GateSignals::default(), Planes::mono(&short), &mut block),
+        still(&mut g, Planes::mono(&short), &mut block),
         Err(BlockMismatch::Frames { .. })
     ));
     let mut stereo = gate::<f32>(&hard(-30.0, -40.0));
     stereo.width = ChannelCount::STEREO;
     assert!(matches!(
-        stereo.process(GateSignals::default(), Planes::default(), &mut block),
+        still(&mut stereo, Planes::default(), &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     assert!(output.iter().all(|&y| y == 7.0));
@@ -347,8 +396,7 @@ fn a_repeated_or_nan_range_leaves_the_ramp_alone() {
         let mut g = Gate::<f32>::new(ChannelCount::MONO, RATE, STEPS);
         g.retarget(&controls(-24.0)).unwrap();
         render(ChannelCount::MONO, &input, 100, |range, block| {
-            g.process(GateSignals::default(), Planes::mono(&silent[range]), block)
-                .unwrap();
+            still(&mut g, Planes::mono(&silent[range]), block).unwrap();
         })
     };
     let mut g = Gate::<f32>::new(ChannelCount::MONO, RATE, STEPS);
@@ -357,8 +405,7 @@ fn a_repeated_or_nan_range_leaves_the_ramp_alone() {
         for bad in [f64::NAN, f64::NEG_INFINITY] {
             assert!(g.retarget(&controls(bad)).is_err());
         }
-        g.process(GateSignals::default(), Planes::mono(&silent[range]), block)
-            .unwrap();
+        still(&mut g, Planes::mono(&silent[range]), block).unwrap();
     });
     assert_eq!(again, once);
     // A closed gate (a silent key, an instant release) is the range: a line over `STEPS` frames.
@@ -590,8 +637,7 @@ fn silence<F: Float>(g: &mut Gate<F>, frames: usize) {
     let key = vec![F::ZERO; frames];
     let input = vec![F::ONE; frames];
     render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        g.process(GateSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(g, Planes::mono(&key[range]), block).unwrap();
     });
 }
 
@@ -600,8 +646,7 @@ fn loud<F: Float>(g: &mut Gate<F>, frames: usize) {
     let key = vec![F::ONE; frames];
     let input = vec![F::ONE; frames];
     render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        g.process(GateSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(g, Planes::mono(&key[range]), block).unwrap();
     });
 }
 
@@ -612,8 +657,7 @@ fn sound_back<F: Float>(g: &mut Gate<F>) -> Vec<F> {
         .map(|&x| F::from_design(0.1 * x))
         .collect();
     render(ChannelCount::MONO, &tone, usize::MAX, |_, block| {
-        g.process(GateSignals::default(), block.input(), block)
-            .unwrap();
+        still(g, block.input(), block).unwrap();
     })
 }
 
@@ -825,4 +869,206 @@ fn a_gate_that_moves_under_the_floor_has_no_tail_behind_a_key_filter() {
         ..hard(-40.0, -80.0)
     };
     assert_ne!(gate::<f64>(&reaches).tail(TAIL_FLOOR), Tail::Unknown);
+}
+
+/// A threshold offset is added at its own frame: a key at -20 dB is under a threshold of -30 + 20 dB
+/// and over one of -30 + 0 dB, and a step of the offset opens or closes the gate at that frame.
+#[test]
+fn a_threshold_offset_decides_each_frame() {
+    let mut g = gate::<f64>(&hard(-30.0, -40.0));
+    let key = [amp(-20.0); 7];
+    let mut drive = Drive::zeros(7);
+    drive.threshold = vec![20.0, 0.0, 0.0, f64::NAN, 20.0, -5.0, 11.0];
+    let got = driven_gains(&mut g, &key, &drive);
+    let closed = amp(-40.0);
+    let want = [closed, 1.0, 1.0, 1.0, closed, 1.0, closed];
+    for (i, (&got, want)) in got.iter().zip(want).enumerate() {
+        assert!((got - want).abs() < 1e-12, "frame {i}: {got}");
+    }
+}
+
+/// Attack and release offsets in octaves change the step of the open fraction at their frame,
+/// following `o += (target - o) (1 - exp(-1 / (tau 2^offset fs)))`; a range offset is added to the
+/// ramped range at its frame, and the gain is `range + o (1 - range)`.
+#[test]
+fn time_and_range_offsets_move_at_their_frame() {
+    let (attack, release) = (0.002, 0.004);
+    let mut drive = Drive::zeros(600);
+    for i in 0..600 {
+        let step = [0.0, 1.0, -2.0][i / 50 % 3];
+        drive.attack[i] = step;
+        drive.release[i] = -step;
+        drive.range[i] = [0.0, 10.0, -5.0][i / 70 % 3];
+    }
+    let mut g = gate::<f64>(&GateControls {
+        times: times(attack, release),
+        ..hard(-30.0, -40.0)
+    });
+    let mut key = vec![1.0; 600];
+    key[300..].fill(0.0);
+    let got = driven_gains(&mut g, &key, &drive);
+    let mut open = 0.0f64;
+    for i in 0..600 {
+        let (target, tau) = if i < 300 {
+            (1.0, attack * 2f64.powf(drive.attack[i]))
+        } else {
+            (0.0, release * 2f64.powf(drive.release[i]))
+        };
+        open += (target - open) * (1.0 - (-1.0 / (tau * 48_000.0)).exp());
+        let range = amp(-40.0 + drive.range[i]);
+        let want = range + open * (1.0 - range);
+        assert!((got[i] - want).abs() < 1e-9, "frame {i}: {} {want}", got[i]);
+    }
+}
+
+/// A hold offset is added to the hold an open frame starts: with a base hold of 10 frames and the
+/// last open frame offset by 20 frames the gate stays open 30 frames after the key falls.
+#[test]
+fn a_hold_offset_lengthens_the_hold_an_open_frame_starts() {
+    let controls = GateControls {
+        hold: Seconds::new(10.0 / 48_000.0),
+        ..hard(-30.0, -40.0)
+    };
+    let mut key = vec![0.0; 64];
+    key[..5].fill(1.0);
+    let open_frames = |drive: &Drive<f64>| {
+        let mut g = gate::<f64>(&controls);
+        driven_gains(&mut g, &key, drive)
+            .iter()
+            .filter(|&&y| y == 1.0)
+            .count()
+    };
+    let mut drive = Drive::zeros(64);
+    assert_eq!(open_frames(&drive), 5 + 10);
+    drive.hold[4] = 20.5 / 48_000.0;
+    assert_eq!(open_frames(&drive), 5 + 30);
+    // A sum under 0 is no hold.
+    drive.hold[4] = -1.0;
+    assert_eq!(open_frames(&drive), 5);
+
+    // A hold the offsets started runs out after them, and the tail counts its frames.
+    let mut g = gate::<f64>(&controls);
+    let mut long = Drive::zeros(8);
+    long.hold.fill(1_000.0 / 48_000.0);
+    driven_gains(&mut g, &[1.0; 8], &long);
+    assert_eq!(g.tail(TAIL_FLOOR), Tail::Unknown);
+    driven_gains(&mut g, &[0.0; 1], &Drive::zeros(1));
+    let figure = silence_frames(g.tail(TAIL_FLOOR));
+    assert!((1_009..1_012).contains(&figure), "{figure}");
+}
+
+/// Each sum is clamped into its domain: the threshold into 400 dB either way, the range into 0 to
+/// -400 dB.
+#[test]
+fn the_sums_are_clamped_into_their_domains() {
+    let gain = |drive: &Drive<f64>, key: f64| {
+        let mut g = gate::<f64>(&hard(-30.0, -40.0));
+        driven_gains(&mut g, &[key], drive)[0]
+    };
+    let mut drive = Drive::zeros(1);
+    drive.range[0] = 1e9;
+    assert_eq!(gain(&drive, 0.0), 1.0);
+    drive.range[0] = -1e9;
+    assert!((db(gain(&drive, 0.0)) + 400.0).abs() < 1e-9);
+    drive.range[0] = 0.0;
+    // The threshold at -400 dB: a key of -390 dB is over it, and at 400 dB a key of 390 is under.
+    drive.threshold[0] = -1e9;
+    assert_eq!(gain(&drive, amp(-390.0)), 1.0);
+    drive.threshold[0] = 1e9;
+    assert!((db(gain(&drive, amp(390.0))) + 40.0).abs() < 1e-9);
+}
+
+/// The offsets of each control, over noise and a key filter: the same bits however the stream is
+/// cut, in both floats, and offsets that are not finite give the bits of the loop that reads none.
+#[test]
+fn varying_offsets_render_the_same_at_any_cut() {
+    fn check<F: Float>() {
+        let input: Vec<F> = noise(2_000, 5).into_iter().map(F::from_design).collect();
+        let key: Vec<F> = noise(2_000, 6).into_iter().map(F::from_design).collect();
+        let controls = GateControls {
+            times: times(0.0007, 0.003),
+            hold: Seconds::new(0.0005),
+            ratio: Some(CompressionRatio::new(3.0).unwrap()),
+            key_filter: KeyFilter::high_pass(Hz::new(200.0)),
+            ..hard(-12.3, -37.0)
+        };
+        let run = |drive: &Drive<F>, cut: usize| {
+            let mut g = gate::<F>(&hard(-30.0, 0.0));
+            g.retarget(&controls).unwrap();
+            drive.render(&mut g, &input, &key, cut)
+        };
+        let mut drive = Drive::<F>::zeros(2_000);
+        for i in 0..2_000 {
+            drive.threshold[i] = F::from_design(((i / 3) % 11) as f64 - 5.0);
+            drive.attack[i] = F::from_design(((i / 13) % 3) as f64 - 1.0);
+            drive.release[i] = F::from_design(((i / 29) % 3) as f64 - 1.0);
+            drive.hold[i] = F::from_design(((i / 101) % 3) as f64 * 1e-4);
+            drive.range[i] = F::from_design(((i / 41) % 5) as f64 - 2.0);
+        }
+        let whole = run(&drive, usize::MAX);
+        for cut in [1, 17, 64, 512] {
+            assert_eq!(run(&drive, cut), whole, "cut {cut}");
+        }
+        let mut wild = Drive::<F>::zeros(2_000);
+        for signal in wild.all() {
+            for (i, x) in signal.iter_mut().enumerate() {
+                *x = [F::NAN, F::INFINITY, -F::INFINITY][i % 3];
+            }
+        }
+        assert_eq!(run(&wild, 64), run(&Drive::zeros(2_000), 64));
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+/// A signal shorter than the block is refused, whichever it is, and nothing runs.
+#[test]
+fn a_short_signal_is_refused_and_nothing_runs() {
+    let input = [1.0f64; 32];
+    let mut g = gate::<f64>(&hard(-30.0, -40.0));
+    for short in 0..5 {
+        let mut drive = Drive::zeros(32);
+        drive.all()[short].pop();
+        let mut output = [7.0f64; 32];
+        let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+        let signals = GateSignals {
+            threshold: linear(&drive.threshold),
+            attack: octaves(&drive.attack),
+            release: octaves(&drive.release),
+            hold: linear(&drive.hold),
+            range: linear(&drive.range),
+        };
+        assert_eq!(
+            g.process(signals, block.input(), &mut block),
+            Err(BlockMismatch::Frames {
+                expected: Samples::new(32),
+                found: Samples::new(31),
+            }),
+            "signal {short}"
+        );
+        assert_eq!(output, [7.0; 32]);
+    }
+}
+
+/// While an offset of the last call moved a control the tail is not known, whichever the control; a
+/// call of zeros or a reset gives a figure again.
+#[test]
+fn the_tail_is_unknown_after_a_call_that_was_driven() {
+    let mut g = gate::<f64>(&GateControls {
+        times: times(0.001, 0.01),
+        ..hard(-30.0, -40.0)
+    });
+    let figure = g.tail(TAIL_FLOOR);
+    assert!(matches!(figure, Tail::Finite(_)));
+    for which in 0..5 {
+        let mut drive = Drive::zeros(16);
+        drive.all()[which][3] = 1.0;
+        driven_gains(&mut g, &[0.0; 16], &drive);
+        assert_eq!(g.tail(TAIL_FLOOR), Tail::Unknown, "signal {which}");
+        driven_gains(&mut g, &[0.0; 16], &Drive::zeros(16));
+        assert_eq!(g.tail(TAIL_FLOOR), figure);
+        driven_gains(&mut g, &[0.0; 16], &drive);
+        g.reset();
+        assert_eq!(g.tail(TAIL_FLOOR), figure);
+    }
 }

@@ -103,7 +103,16 @@ fn a_gate_runs_without_allocating() {
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-25.0);
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
+        let still = Modulation {
+            law: Offset::Linear,
+            frames: &zeros[..],
+        };
+        let moved = Modulation {
+            law: Offset::Linear,
+            frames: &driven[..],
+        };
         for round in 0..100 {
             gate.retarget(&GateControls {
                 threshold: Db::new(-20.0 - f64::from(round % 9)),
@@ -115,16 +124,23 @@ fn a_gate_runs_without_allocating() {
             .unwrap();
             let mut block = block(&input, &mut output);
             let key = block.input();
-            gate.process(GateSignals::default(), key, &mut block)
-                .unwrap();
-            gate.process(
-                GateSignals {
-                    threshold: Some(&driven[..FRAMES - 3]),
-                },
-                block.input(),
-                &mut block,
-            )
-            .unwrap();
+            let signals = GateSignals {
+                threshold: still,
+                attack: still,
+                release: still,
+                hold: still,
+                range: still,
+            };
+            gate.process(signals, key, &mut block).unwrap();
+            // Every control driven per frame, a NaN among the frames.
+            let signals = GateSignals {
+                threshold: moved,
+                attack: moved,
+                release: moved,
+                hold: moved,
+                range: moved,
+            };
+            gate.process(signals, block.input(), &mut block).unwrap();
             let _ = (gate.width(), gate.latency(), gate.tail(TAIL_FLOOR));
         }
         gate.jump_to_target();

@@ -73,7 +73,14 @@ fn processors(c: &mut Criterion) {
             run(
                 |block| {
                     let key = block.input();
-                    gate.process(GateSignals::default(), key, block).unwrap();
+                    let signals = GateSignals {
+                        threshold: still,
+                        attack: still,
+                        release: still,
+                        hold: still,
+                        range: still,
+                    };
+                    gate.process(signals, key, block).unwrap();
                 },
                 &input,
                 &mut output,

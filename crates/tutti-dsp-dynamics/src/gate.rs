@@ -1,14 +1,16 @@
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_interpolation::Ramp;
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
+use tutti_dsp_interpolation::{Modulation, Ramp, RampBlock};
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, CompressionRatio, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
 use crate::common::{
-    MAX_RANGE, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, db_gain, driven, for_chunks, level_db,
+    MAX_RANGE, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, db_gain, for_chunks, level_db, moved,
     ramp_tail, scale_by_gains,
 };
+use crate::dynamics::instant;
 use crate::error::{ControlsError, within};
+use crate::follower::DrivenPole;
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
 
@@ -56,25 +58,62 @@ impl Default for GateControls {
     }
 }
 
-/// The per-frame control signal a gate reads beside its audio, `None` where nothing drives it. A
-/// signal is as long as the frames a call renders; a frame past its end, or one that is not finite,
-/// is not driven and reads the set control.
+/// The per-frame offsets a [`Gate`] adds to its controls, in the audio's float. All five are
+/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
+/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
+/// [`process`](Gate::process) refuses a shorter one and renders nothing.
+///
+/// Each frame's offset is added by its law to the control's value at that frame (the range's after
+/// its ramp) and the sum is clamped into the control's domain. An offset is never smoothed. A frame
+/// that is not finite, or whose result is not finite, is an offset of 0.
+///
+/// The ratio has no signal.
 #[derive(Clone, Copy, Debug)]
-pub struct GateSignals<'a, F: Float> {
-    /// A threshold in dB for each frame of the block. A frame that is missing or not finite uses
-    /// [`GateControls::threshold`].
-    pub threshold: Option<&'a [F]>,
+pub struct GateSignals<'a, F> {
+    /// The offset of the threshold, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
+    /// it). The sum is clamped into [`MAX_THRESHOLD`] either way.
+    pub threshold: Modulation<'a, F>,
+    /// The offset of the attack time constant, in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as
+    /// [`DynamicsSignals::attack`](crate::DynamicsSignals::attack). The sum is clamped to 0 or more.
+    pub attack: Modulation<'a, F>,
+    /// The offset of the release time constant, as for `attack`.
+    pub release: Modulation<'a, F>,
+    /// The offset of the hold, in seconds ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
+    /// it). The sum is clamped to 0 or more. A frame's hold is the one an open frame starts.
+    pub hold: Modulation<'a, F>,
+    /// The offset of the range, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
+    /// it). The sum is clamped into 0 to -400 dB ([`MAX_RANGE`]).
+    pub range: Modulation<'a, F>,
 }
 
-impl<F: Float> Default for GateSignals<'_, F> {
-    fn default() -> Self {
-        Self { threshold: None }
+impl<F: Float> GateSignals<'_, F> {
+    /// Refuses a signal shorter than `frames`.
+    fn check(&self, frames: Samples) -> Result<(), BlockMismatch> {
+        self.threshold.check(frames)?;
+        self.attack.check(frames)?;
+        self.release.check(frames)?;
+        self.hold.check(frames)?;
+        self.range.check(frames)
+    }
+
+    /// Whether no frame of the first `frames` moves anything.
+    fn is_zero(&self, frames: Samples) -> bool {
+        self.threshold.is_zero(frames)
+            && self.attack.is_zero(frames)
+            && self.release.is_zero(frames)
+            && self.hold.is_zero(frames)
+            && self.range.is_zero(frames)
     }
 }
 
 /// The controls of a gate, checked and in the gate's float.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Design<F> {
+    /// The threshold in dB, the hold in seconds and the times, which the offsets are added to.
+    base_threshold: f64,
+    base_hold: f64,
+    times: Ballistics,
     threshold_db: F,
     /// The threshold as an amplitude.
     threshold: F,
@@ -98,18 +137,33 @@ fn expander_fraction<F: Float>(slope: F, under: F, range: F) -> F {
     ((db_gain(-(slope * under)) - range) / (F::ONE - range)).max(F::ZERO)
 }
 
-/// One frame of the gate's decision and smoothing: `level` is the key's amplitude and `driven` the
-/// frame's threshold in dB where a signal drives it, `closed` the closed gain as an amplitude.
+/// The controls of one frame.
+#[derive(Clone, Copy)]
+struct Frame<F> {
+    /// The threshold in dB where an offset moves it.
+    moved: Option<F>,
+    follower: Follower<F>,
+    hold: usize,
+    /// The closed gain as an amplitude.
+    closed: F,
+}
+
+/// One frame of the gate's decision and smoothing: `level` is the key's amplitude.
 #[inline]
 fn gate_frame<F: Float>(
     d: &Design<F>,
     open: &mut OnePoleState<F>,
     hold_left: &mut usize,
     level: F,
-    driven: Option<F>,
-    closed: F,
+    frame: Frame<F>,
 ) {
-    let (is_open, threshold_db) = match driven {
+    let Frame {
+        moved,
+        follower,
+        hold,
+        closed,
+    } = frame;
+    let (is_open, threshold_db) = match moved {
         Some(t) => (level_db(level) >= t, t),
         None => (
             level >= d.threshold || (level <= F::ZERO && d.silence_opens),
@@ -117,8 +171,8 @@ fn gate_frame<F: Float>(
         ),
     };
     if is_open {
-        *hold_left = d.hold;
-        d.follower.step(open, F::ONE);
+        *hold_left = hold;
+        follower.step(open, F::ONE);
     } else if *hold_left > 0 {
         *hold_left -= 1;
     } else {
@@ -126,11 +180,11 @@ fn gate_frame<F: Float>(
             Some(slope) => expander_fraction(slope, threshold_db - level_db(level), closed),
             None => F::ZERO,
         };
-        d.follower.step(open, target);
+        follower.step(open, target);
     }
 }
 
-/// One frame of a silent key (level 0, no threshold signal).
+/// One frame of a silent key (level 0, no offset).
 #[inline]
 fn silent_frame<F: Float>(
     d: &Design<F>,
@@ -138,7 +192,23 @@ fn silent_frame<F: Float>(
     hold_left: &mut usize,
     closed: F,
 ) {
-    gate_frame(d, open, hold_left, F::ZERO, None, closed);
+    let frame = Frame {
+        moved: None,
+        follower: d.follower,
+        hold: d.hold,
+        closed,
+    };
+    gate_frame(d, open, hold_left, F::ZERO, frame);
+}
+
+/// The closed gain of frame `i` of `range`, a ramp in dB whose target is `at_rest` as an amplitude.
+#[inline]
+fn closed_gain<F: Float>(range: &RampBlock<F>, at_rest: F, i: usize) -> F {
+    if i < range.blended().get() {
+        db_gain(range.at(i))
+    } else {
+        at_rest
+    }
 }
 
 /// A noise gate of any width: one open or closed decision from the loudest key channel, one gain
@@ -157,8 +227,8 @@ fn silent_frame<F: Float>(
 ///
 /// The key is the side-chain, or the input itself (pass `block.input()`); a key with no channels is
 /// not connected and holds the gate closed; a key sample that is not finite reads as quiet. The
-/// threshold may be driven per frame
-/// ([`GateSignals`]). The range ramps over the `steps` the gate was built with.
+/// threshold, the times, the hold and the range take per-frame offsets ([`GateSignals`]). The range
+/// ramps over the `steps` the gate was built with.
 ///
 /// A gate has no latency. Its output is silent as soon as its signal is, but its gain keeps moving
 /// after the key goes silent (the hold, then the release), and [`tail`](Self::tail) says for how
@@ -169,6 +239,7 @@ fn silent_frame<F: Float>(
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_dynamics::{Gate, GateControls, GateSignals};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::{Db, SampleRate, Samples};
 ///
 /// let mut gate = Gate::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, Samples::new(240));
@@ -180,7 +251,11 @@ fn silent_frame<F: Float>(
 /// let input = [0.003f32; 64];
 /// let mut output = [0.0f32; 64];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// gate.process(GateSignals::default(), block.input(), &mut block).unwrap();
+/// // Nothing drives the controls.
+/// let zeros = [0.0f32; 64];
+/// let still = Modulation { law: Offset::Linear, frames: &zeros };
+/// let signals = GateSignals { threshold: still, attack: still, release: still, hold: still, range: still };
+/// gate.process(signals, block.input(), &mut block).unwrap();
 /// assert!((output[63] - 0.003 * 0.001).abs() < 1e-7);
 /// ```
 #[derive(Clone, Debug)]
@@ -197,6 +272,8 @@ pub struct Gate<F: Float> {
     /// The frames of hold left.
     hold_left: usize,
     key: KeyPath<F>,
+    /// Whether an offset of the last call moved a control.
+    modulated: bool,
 }
 
 impl<F: Float> Gate<F> {
@@ -209,6 +286,9 @@ impl<F: Float> Gate<F> {
             width,
             rate,
             design: Design {
+                base_threshold: 0.0,
+                base_hold: 0.0,
+                times: instant(),
                 threshold_db: F::ZERO,
                 threshold: F::ONE,
                 silence_opens: false,
@@ -222,6 +302,7 @@ impl<F: Float> Gate<F> {
             open: OnePoleState::ZERO,
             hold_left: 0,
             key: KeyPath::new(width, rate),
+            modulated: false,
         };
         gate.retarget_clamped(&GateControls::default());
         gate
@@ -240,6 +321,7 @@ impl<F: Float> Gate<F> {
         self.hold_left = 0;
         self.range.jump_to_target();
         self.key.reset();
+        self.modulated = false;
     }
 
     /// Whether the gate has come to rest on a silent key: one more frame of it changes no state, so
@@ -251,7 +333,8 @@ impl<F: Float> Gate<F> {
     /// [`rest`](Self::rest). The pole lands exactly on a rest of 1; toward a rest of 0 it falls
     /// to the smallest floats and is at rest only once the renderer's flush-to-zero has taken it to
     /// 0. Costs one step of the follower and a pass over the key filter's states, and allocates
-    /// nothing.
+    /// nothing. The frames of silence are at offsets of zero ([`GateSignals`]); a caller that drives
+    /// a control does not skip.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         if self.range.is_moving() || !self.key.is_at_rest() {
@@ -349,6 +432,9 @@ impl<F: Float> Gate<F> {
     /// already in range.
     fn adopt(&mut self, controls: &GateControls, threshold: f64, range: f64, hold: f64) {
         self.design = Design {
+            base_threshold: threshold,
+            base_hold: hold,
+            times: controls.times,
             threshold_db: F::from_design(threshold),
             threshold: F::from_unit(Db::new(threshold).to_amplitude()),
             silence_opens: threshold <= Db::FLOOR.get(),
@@ -380,8 +466,12 @@ impl<F: Float> Gate<F> {
     /// frame more. A threshold at or under [`Db::FLOOR`] opens the gate on silence, and the
     /// attack counts with no hold. An expander whose gain at silence is above the closed gain
     /// moves either way, so the slower of the attack and the release counts. The distance is the
-    /// open fraction's, at the moment the key goes silent. A threshold driven per frame
-    /// ([`GateSignals`]) is not known here: the figure is for [`GateControls::threshold`].
+    /// open fraction's, at the moment the key goes silent. The hold counted is the longer of the
+    /// controls' and the frames of hold the gate has left.
+    ///
+    /// The figure is for offsets of zero. After a call in which an offset moved a control
+    /// ([`GateSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
+    /// [`reset`](Self::reset): the offsets set the threshold, the times and the hold frame by frame.
     ///
     /// The key filter's ring comes first because the hold starts at the last frame the filtered key
     /// is at or over the threshold. It is the section's tail to `floor` or to [`Db::FLOOR`],
@@ -397,6 +487,9 @@ impl<F: Float> Gate<F> {
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.modulated {
+            return Tail::Unknown;
+        }
         let d = &self.design;
         let rest = self.rest_fraction();
         let key = self.key.tail(floor);
@@ -412,7 +505,8 @@ impl<F: Float> Gate<F> {
         let follow = if d.silence_opens {
             d.follower.attack_tail(floor)
         } else {
-            let hold = ramp_tail(Samples::new(d.hold));
+            // A hold started under a longer one, or under an offset, runs out its own frames.
+            let hold = ramp_tail(Samples::new(d.hold.max(self.hold_left)));
             let release = d.follower.release_tail(floor);
             if rest == F::ZERO {
                 hold.then(release)
@@ -431,14 +525,17 @@ impl<F: Float> Gate<F> {
     /// Runs the block's input into its output, scaled by one gain from the loudest channel of
     /// `key`. Channel `c` of the input feeds channel `c` of the output.
     ///
-    /// `signals` can drive the threshold per frame. `key` is the signal the level is measured on:
+    /// `signals` offset the threshold, the times, the hold and the range frame by frame
+    /// ([`GateSignals`]). A call whose offsets are all zero runs the loop that reads no signal.
+    /// `key` is the signal the level is measured on:
     /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
     /// (which keeps the gate closed). Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the gate's width or the key has channels
-    /// at another frame count than the block. Nothing is processed then.
+    /// [`BlockMismatch`] when the block's channels are not the gate's width, the key has channels
+    /// at another frame count than the block or a signal is shorter than the block. Nothing is
+    /// processed then.
     pub fn process(
         &mut self,
         signals: GateSignals<'_, F>,
@@ -448,32 +545,87 @@ impl<F: Float> Gate<F> {
         block.check_channels(self.width, self.width)?;
         expect_key(block, &key)?;
         let frames = block.frames();
+        signals.check(frames)?;
+        self.modulated = !signals.is_zero(frames);
         let (input, mut output) = block.split();
+        if self.modulated {
+            self.modulated_frames(&signals, &key, &input, &mut output);
+            return Ok(());
+        }
         let d = self.design;
         let range = self.range.block(frames);
         let at_rest = db_gain(range.target());
         for_chunks(frames.get(), |chunk, gains| {
             self.key.levels(&key, chunk.clone(), gains);
             for (k, g) in gains.iter_mut().enumerate() {
-                let i = chunk.start + k;
-                let closed = if i < range.blended().get() {
-                    db_gain(range.at(i))
-                } else {
-                    at_rest
-                };
-                gate_frame(
-                    &d,
-                    &mut self.open,
-                    &mut self.hold_left,
-                    *g,
-                    driven(signals.threshold, i),
+                let closed = closed_gain(&range, at_rest, chunk.start + k);
+                let frame = Frame {
+                    moved: None,
+                    follower: d.follower,
+                    hold: d.hold,
                     closed,
-                );
+                };
+                gate_frame(&d, &mut self.open, &mut self.hold_left, *g, frame);
                 *g = closed + self.open.get() * (F::ONE - closed);
             }
             scale_by_gains(&input, &mut output, chunk, gains);
         });
         Ok(())
+    }
+
+    /// The loop of [`process`](Self::process) whose controls move by the offsets of `signals`.
+    fn modulated_frames(
+        &mut self,
+        signals: &GateSignals<'_, F>,
+        key: &Planes<'_, F>,
+        input: &Planes<'_, F>,
+        output: &mut PlanesMut<'_, F>,
+    ) {
+        let frames = Samples::new(input.frames().get());
+        let d = self.design;
+        let range = self.range.block(frames);
+        let at_rest = db_gain(range.target());
+        let mut attack = DrivenPole::new(
+            d.follower.attack_pole(),
+            d.times.attack(),
+            Seconds::ZERO,
+            self.rate,
+        );
+        let mut release = DrivenPole::new(
+            d.follower.release_pole(),
+            d.times.release(),
+            Seconds::ZERO,
+            self.rate,
+        );
+        let limit = MAX_THRESHOLD.get();
+        let deepest = -MAX_RANGE.get();
+        for_chunks(frames.get(), |chunk, gains| {
+            self.key.levels(key, chunk.clone(), gains);
+            for (k, g) in gains.iter_mut().enumerate() {
+                let i = chunk.start + k;
+                let closed = match moved(&signals.range, range.at(i).into(), i, deepest, 0.0) {
+                    Some(db) => db_gain(F::from_design(db)),
+                    None => closed_gain(&range, at_rest, i),
+                };
+                let hold = moved(&signals.hold, d.base_hold, i, 0.0, f64::MAX)
+                    .map_or(d.hold, |s| {
+                        Seconds::new(s).to_samples_floor(self.rate).get()
+                    });
+                let frame = Frame {
+                    moved: moved(&signals.threshold, d.base_threshold, i, -limit, limit)
+                        .map(F::from_design),
+                    follower: Follower::from_poles(
+                        attack.at(&signals.attack, i),
+                        release.at(&signals.release, i),
+                    ),
+                    hold,
+                    closed,
+                };
+                gate_frame(&d, &mut self.open, &mut self.hold_left, *g, frame);
+                *g = closed + self.open.get() * (F::ONE - closed);
+            }
+            scale_by_gains(input, output, chunk, gains);
+        });
     }
 }
 
