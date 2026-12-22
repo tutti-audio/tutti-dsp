@@ -1631,3 +1631,111 @@ fn the_tail_covers_the_worst_input_of_short_lines() {
         }
     }
 }
+
+/// `reverb` fed `burst` frames of noise and then silence in blocks of 480 frames: the frames of silence
+/// until [`FdnReverb::is_at_rest`], which it is not at the burst's end. `None` if it is not within `limit`.
+fn frames_to_rest(reverb: &mut FdnReverb<f32>, burst: usize, limit: usize) -> Option<usize> {
+    let x: Vec<f32> = noise(burst, 21).iter().map(|&v| v as f32).collect();
+    run(reverb, &x, 480);
+    assert!(!reverb.is_at_rest());
+    let silence = vec![0.0f32; 480];
+    for blocks in 0..=limit / 480 {
+        if reverb.is_at_rest() {
+            return Some(blocks * 480);
+        }
+        let out = run(reverb, &silence, 480);
+        assert!(out.iter().all(|c| c.iter().all(|y| y.is_finite())));
+    }
+    None
+}
+
+/// At its longest decay with the reads moving at 5 Hz and a depth of 1, an FDN comes to rest after
+/// the sound stops: the loop falls 60 dB in a decay time, so from a full-scale burst to the level of
+/// `negligible()` (1e-19, 380 dB under full scale) takes 380 / 60 decay times, a quarter more for the
+/// loop's own gain over the input's and the burst's, and the longest line to empty. At 16 kHz with the
+/// layout's longest decay of 2 s that is 6.33 * 2 * 1.25 * 16000 + 2 * longest frames; the figure is
+/// the same at 48 kHz in decay times (about 15.8 s of silence at 2 s, 16.6 with the lines).
+#[test]
+fn an_fdn_at_its_longest_decay_with_modulation_comes_to_rest() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(16_000.0).unwrap();
+        let top = Seconds::new(2.0);
+        for matrix in [Matrix::Householder, Matrix::Hadamard, Matrix::Identity] {
+            let l = FdnLayout::tuned(rate, 4)
+                .with_matrix(matrix.clone())
+                .with_max_decay(MaxDecay::new(top).unwrap());
+            let c = FdnControls {
+                depth: Mix::new(1.0).unwrap(),
+                rate: Hz::new(5.0),
+                ..bands(top.get(), top.get(), top.get())
+            };
+            let mut reverb = FdnReverb::<f32>::new(&l, rate).unwrap();
+            reverb.retarget(&c).unwrap();
+            reverb.jump_to_target();
+            let longest = l.lengths.iter().map(|m| m.get()).max().unwrap();
+            let limit = (380.0 / 60.0 * top.get() * 1.25 * rate.get()) as usize + 2 * longest;
+            let landed = frames_to_rest(&mut reverb, 2_000, limit);
+            assert!(
+                landed.is_some(),
+                "{matrix:?}: not at rest in {limit} frames"
+            );
+            // At rest silence stays silence, to the bit, and the state stays 0.
+            let out = run(&mut reverb, &vec![0.0f32; 4_800], 480);
+            assert!(out.iter().all(|c| c.iter().all(|&y| y.to_bits() == 0)));
+            assert!(reverb.is_at_rest());
+            // Sound makes it not at rest and reset makes it at rest again.
+            run(&mut reverb, &[1.0f32; 64], 64);
+            assert!(!reverb.is_at_rest());
+            reverb.reset();
+            assert!(reverb.is_at_rest());
+        }
+    });
+}
+
+/// A reverb that skipped the silence after it came to rest (`advance` by the frames, the lines and
+/// shelves untouched) renders a sound that returns to the bit what one that ran the silence renders,
+/// with the reads moving and the decay ramping.
+#[test]
+fn an_fdn_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
+    flush_denormals::with_no_denormals(|| {
+        let rate = SampleRate::new(16_000.0).unwrap();
+        let l = FdnLayout::tuned(rate, 4).with_max_decay(MaxDecay::new(Seconds::new(1.0)).unwrap());
+        let c = FdnControls {
+            depth: Mix::new(1.0).unwrap(),
+            rate: Hz::new(3.0),
+            ..bands(1.0, 1.0, 0.5)
+        };
+        let build = || {
+            let mut r = FdnReverb::<f32>::new(&l, rate).unwrap();
+            r.retarget(&c).unwrap();
+            r.jump_to_target();
+            r
+        };
+        let burst: Vec<f32> = noise(700, 5).iter().map(|&v| v as f32).collect();
+        let again: Vec<f32> = noise(3_000, 6).iter().map(|&v| v as f32).collect();
+        // A new control reaches the skipped one as it reaches the other.
+        let c2 = bands(0.7, 0.7, 0.3);
+        let (mut ran, mut skipped) = (build(), build());
+        for r in [&mut ran, &mut skipped] {
+            run(r, &burst, 480);
+        }
+        let silence = 200_000;
+        let mut at_rest = None;
+        for done in (0..silence).step_by(32) {
+            if skipped.is_at_rest() {
+                at_rest = Some(done);
+                break;
+            }
+            run(&mut skipped, &[0.0f32; 32], 32);
+        }
+        let at_rest = at_rest.expect("it comes to rest");
+        assert!(at_rest < silence);
+        run(&mut ran, &vec![0.0f32; silence], 480);
+        assert!(ran.is_at_rest());
+        skipped.advance(Samples::new(silence - at_rest));
+        for r in [&mut ran, &mut skipped] {
+            r.retarget(&c2).unwrap();
+        }
+        assert_eq!(run(&mut ran, &again, 480), run(&mut skipped, &again, 480));
+    });
+}

@@ -15,6 +15,7 @@ use tutti_units::{
 use crate::absorption::{MAX_STEP, check_decay, clamp_decay, clamp_or, decay_rate};
 use crate::chunk::{CHUNK, Chunks, mix_down, ramp_chunks};
 use crate::loop_bound::{Trip, loop_tail, moving_read, unproven};
+use crate::rest::Quiet;
 use crate::{
     Absorption, AbsorptionError, Fdn, Line, Matrix, MatrixError, MaxDecay, Network, Stage,
 };
@@ -403,6 +404,8 @@ pub struct FdnReverb<F> {
     /// The layout's lengths: those of a size of one half.
     nominal: Box<[usize]>,
     lines: Box<[DelayLine<F>]>,
+    /// What each line's writes have been: exact zeros or not.
+    quiet: Box<[Quiet]>,
     /// The two shelves' delayed words of every line.
     stores: Box<[[FirstOrderState<F>; 2]]>,
     coefficients: Box<[Coefficients<F>]>,
@@ -487,6 +490,13 @@ impl<F: Float> FdnReverb<F> {
             high: FirstOrder::IDENTITY,
         };
         let start = FdnControls::DEFAULT;
+        let lines: Box<[DelayLine<F>]> = nominal
+            .iter()
+            .map(|&m| {
+                let longest = <f64 as Real>::ceil(LONGEST_SCALE * m as f64) as usize;
+                DelayLine::new(Samples::new(longest + room))
+            })
+            .collect();
         let mut reverb = Self {
             rate,
             matrix: layout.matrix().clone(),
@@ -494,13 +504,8 @@ impl<F: Float> FdnReverb<F> {
             max_decay: layout.max_decay(),
             crossover: layout.crossover(),
             // The delay `M` of a line is read before the push that writes it, one nearer.
-            lines: nominal
-                .iter()
-                .map(|&m| {
-                    let longest = <f64 as Real>::ceil(LONGEST_SCALE * m as f64) as usize;
-                    DelayLine::new(Samples::new(longest + room))
-                })
-                .collect(),
+            quiet: lines.iter().map(Quiet::of).collect(),
+            lines,
             nominal,
             stores: (0..n).map(|_| [FirstOrderState::default(); 2]).collect(),
             coefficients: (0..n).map(|_| identity).collect(),
@@ -729,8 +734,9 @@ impl<F: Float> FdnReverb<F> {
     /// Silences the lines and the shelves, and counts the chunks from here: the modulation starts again at
     /// its phase 0. The controls keep their targets.
     pub fn reset(&mut self) {
-        for line in &mut self.lines {
+        for (line, quiet) in self.lines.iter_mut().zip(&mut self.quiet) {
             line.reset();
+            quiet.reset();
         }
         self.stores.fill([FirstOrderState::default(); 2]);
         self.chunks.reset();
@@ -775,6 +781,26 @@ impl<F: Float> FdnReverb<F> {
             }
             self.begin_chunk(false);
         }
+    }
+
+    /// Whether every state the next frame reads is exactly 0: the lines' contents and the shelves.
+    /// Silence in then gives exactly 0 out for ever, and [`advance`](Self::advance) is the same as running
+    /// the silence, bit for bit. The modulation's phase and the chunk count are not state, they move by
+    /// `advance`; the ramps are controls.
+    ///
+    /// A line stored under [`negligible()`](tutti_dsp_section::negligible) is stored as 0, and a line
+    /// counts its consecutive exact-zero writes: the reverb is at rest when every line has had a
+    /// capacity of them and every shelf is 0. The work is a comparison a line, and nothing of a buffer
+    /// is read. Under flush-to-zero (the renderer's) a ring comes to rest at 1e-19 in `f32`, 1e-150 in
+    /// `f64`: the figure [`tail`](Self::tail) gives to that floor, and the longest line, bound the
+    /// frames after the sound stops.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.quiet.iter().all(Quiet::is_silent)
+            && self
+                .stores
+                .iter()
+                .all(|s| s.iter().all(|&s| s == FirstOrderState::default()))
     }
 
     /// The processing latency: none, the reverb is the effect.
@@ -1189,7 +1215,7 @@ impl<F: Float> FdnReverb<F> {
                 }
                 feedback(place, &mut self.mixed);
                 for (i, line) in self.lines.iter_mut().enumerate() {
-                    line.push(self.input[i] * x + self.mixed[i]);
+                    self.quiet[i].push(line, self.input[i] * x + self.mixed[i]);
                 }
                 for c in 0..width {
                     let sum = self
