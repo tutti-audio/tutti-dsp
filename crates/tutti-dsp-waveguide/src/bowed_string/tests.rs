@@ -1,7 +1,9 @@
 use super::*;
 use crate::testing::{cents, peak, rings_to};
 use core::f64::consts::TAU;
-use tutti_dsp_fixtures::{assert_tail_covers, impulse, noise, ring_longest_input};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, assert_tail_covers_probed_worst_input, impulse, noise, ring_longest_input,
+};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::Db;
 
@@ -613,23 +615,182 @@ fn advance_of_any_count_on_a_glide_of_a_bowed_string_returns() {
     assert_ne!(s.tail(Db::new(-120.0)), Tail::Unknown);
 }
 
-/// A bow on the string has no tail, whatever its velocity; the string's figure is back from the
-/// first frame of no force, and after a reset.
+/// A moving bow has no tail; a still one has its own, longer than the free string's; a lifted one
+/// has the free string's, from the first frame of no force and after a reset.
 #[test]
-fn a_bow_on_the_string_has_no_tail() {
+fn the_tail_follows_what_the_bow_does() {
     let c = BowedControls::DEFAULT;
     let floor = Db::new(-120.0);
     let mut s = string(&c);
     let lifted = s.tail(floor);
     assert!(matches!(lifted, Tail::Finite(_)));
-    s.tick(0.0, normalized(0.01));
+    s.tick(1e-9, normalized(0.01));
     assert_eq!(s.tail(floor), Tail::Unknown);
     let mut block = [0.2; 64];
     s.process(&mut block, normalized(0.9));
     assert_eq!(s.tail(floor), Tail::Unknown);
+    s.tick(0.0, normalized(0.9));
+    let still = s.tail(floor);
+    assert!(still.samples() > lifted.samples(), "{still:?}, {lifted:?}");
+    s.tick(-0.0, normalized(0.01));
+    assert_eq!(s.tail(floor), still, "the force does not enter it");
     s.tick(0.2, normalized(0.0));
     assert_eq!(s.tail(floor), lifted);
     s.tick(0.2, normalized(0.5));
     s.reset();
     assert_eq!(s.tail(floor), lifted);
+    // A skipped stretch is one of no velocity: the force is still on the string.
+    s.tick(0.2, normalized(0.5));
+    s.advance(Samples::ZERO);
+    assert_eq!(s.tail(floor), Tail::Unknown);
+    s.advance(Samples::new(1));
+    assert_eq!(s.tail(floor), still);
+}
+
+/// A bowed string whose bow sticks at any slip under 1000 at full force.
+fn sticky<F: Real>(c: &BowedControls) -> BowedString<F> {
+    let mut s = BowedString::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    s.retarget(&BowedControls {
+        capture: CaptureVelocity::new(1000.0).unwrap(),
+        ..*c
+    });
+    s
+}
+
+/// The string excited by `x` for its first `driven` frames and then left to a bow of no velocity,
+/// whose force is `forces` in turn.
+fn drive_and_still<F: Real>(c: &BowedControls, forces: &[f64], x: &[F], driven: usize) -> Vec<F> {
+    let mut s = sticky::<F>(c);
+    let driven = driven.min(x.len());
+    let mut y: Vec<F> = x[..driven]
+        .iter()
+        .map(|&f| s.string.tick_with(|_| f))
+        .collect();
+    for i in 0..x.len() - driven {
+        y.push(s.tick(F::ZERO, normalized(forces[i % forces.len()])));
+    }
+    y
+}
+
+/// The excitation signed frame by frame as the output past the tail answers it, probed through a
+/// still bow: stuck (force 1), and pressing and letting up in turn. The tail covers the ring, with
+/// the bow near either end and at the middle, at -60 and -120 dB.
+fn the_tail_covers_the_worst_past_of_a_still_bow<F: Real>() {
+    let mut exercised = 0;
+    for (bow, forces) in [
+        (1.0, &[1.0][..]),
+        (0.5, &[1.0][..]),
+        (0.0, &[1.0][..]),
+        (0.9, &[1.0, 1.0, 0.3, 0.7, 0.05][..]),
+    ] {
+        let c = BowedControls {
+            decay: Some(Seconds::new(0.05)),
+            ..controls(2_000.0, bow, 0.5)
+        };
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let mut s = sticky::<F>(&c);
+            s.tick(F::ZERO, normalized(1.0));
+            let tail = s.tail(floor).samples().expect("a finite tail").get();
+            let driven = 150;
+            let checked = assert_tail_covers_probed_worst_input::<F>(
+                &format!("bow {bow}, {floor:?}"),
+                tail,
+                floor,
+                driven,
+                |x| vec![drive_and_still(&c, forces, x, driven)],
+            );
+            exercised += checked;
+        }
+    }
+    // A case where the ring is under what the lines write as 0 by the tail answers the probe with
+    // exactly 0 and checks nothing; that happens in `f32` alone, and not at most of them.
+    assert!(exercised >= if size_of::<F>() == 8 { 8 } else { 5 });
+}
+
+#[test]
+fn the_tail_covers_the_worst_past_of_a_still_bow_in_f64() {
+    the_tail_covers_the_worst_past_of_a_still_bow::<f64>();
+}
+
+#[test]
+fn the_tail_covers_the_worst_past_of_a_still_bow_in_f32() {
+    the_tail_covers_the_worst_past_of_a_still_bow::<f32>();
+}
+
+/// A square wave at the pitch builds the string up over many times its ring, and the bow then sticks
+/// without moving: the tail covers what follows, over long strings and slow decays, and is within
+/// 8 times the frames the ring in fact takes. The stuck bow near an end rings longer than the
+/// free string's figure says.
+fn the_tail_covers_a_resonant_past_of_a_still_bow<F: Real>() {
+    for (f0, bow, decay) in [(110.0, 1.0, 1.0), (220.0, 0.9, 0.5), (880.0, 0.0, 2.0)] {
+        let c = BowedControls {
+            decay: Some(Seconds::new(decay)),
+            ..controls(f0, bow, 0.5)
+        };
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let what = format!("{f0} Hz at {bow}, {floor:?}");
+            let mut s = sticky::<F>(&c);
+            s.tick(F::ZERO, normalized(1.0));
+            let tail = s.tail(floor).samples().expect("a finite tail").get();
+            let driven = (48_000.0 * decay) as usize;
+            let half = 48_000.0 / f0 / 2.0;
+            let mut x = vec![F::ZERO; driven + tail + 4_000];
+            for (i, f) in x[..driven].iter_mut().enumerate() {
+                let back = (driven - 1 - i) as f64;
+                *f = if ((back / half) as usize).is_multiple_of(2) {
+                    F::ONE
+                } else {
+                    -F::ONE
+                };
+            }
+            let y = drive_and_still(&c, &[1.0], &x, driven);
+            assert_tail_covers(&what, &x[..driven], tail, floor, &[&y]);
+            let level = floor.to_amplitude().get();
+            let last = y[driven..]
+                .iter()
+                .rposition(|&v| Into::<f64>::into(v).abs() > level)
+                .expect("it rings");
+            assert!(tail <= 8 * last, "{what}: tail {tail}, the ring {last}");
+        }
+    }
+}
+
+#[test]
+fn the_tail_covers_a_resonant_past_of_a_still_bow_in_f64() {
+    the_tail_covers_a_resonant_past_of_a_still_bow::<f64>();
+}
+
+#[test]
+fn the_tail_covers_a_resonant_past_of_a_still_bow_in_f32() {
+    the_tail_covers_a_resonant_past_of_a_still_bow::<f32>();
+}
+
+/// A string under a still bow comes to rest under flush-to-zero within its tail to the level its
+/// lines write as 0 and the frames of its rails, and then gives exactly 0.
+#[test]
+fn a_string_under_a_still_bow_comes_to_rest_within_its_tail() {
+    flush_denormals::with_no_denormals(|| {
+        for bow_at in [0.0, 0.5, 1.0] {
+            let c = BowedControls {
+                decay: Some(Seconds::new(0.3)),
+                ..controls(220.0, bow_at, 0.5)
+            };
+            let mut s = rest_string(SampleRate::HZ_48000, &c);
+            bow(&mut s, 4_000);
+            s.tick(0.0, normalized(1.0));
+            let limit =
+                s.tail(Db::new(-380.0)).samples().unwrap().get() + 2 * s.tuning().whole().get();
+            let at_rest = (0..limit).find(|_| {
+                s.tick(0.0, normalized(1.0));
+                s.is_at_rest()
+            });
+            assert!(
+                at_rest.is_some(),
+                "bow {bow_at}: not at rest in {limit} frames"
+            );
+            let mut y = vec![0.0f32; 4_800];
+            s.process(&mut y, normalized(1.0));
+            assert!(y.iter().all(|&v| v == 0.0));
+        }
+    });
 }

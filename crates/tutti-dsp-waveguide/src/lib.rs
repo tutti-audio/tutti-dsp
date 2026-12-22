@@ -98,6 +98,7 @@ mod pick;
 mod serde_tests;
 mod shut_bore;
 mod stiffness;
+mod still_bow;
 mod stretch;
 #[cfg(test)]
 mod testing;

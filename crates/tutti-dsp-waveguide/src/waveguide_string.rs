@@ -10,6 +10,7 @@ use tutti_units::{
 
 use crate::glide::Glide;
 use crate::loop_bound::{Entry, LoopBound};
+use crate::still_bow::StillBow;
 use crate::tuning::{LowestPitch, StringTuning, period, two_point_average};
 
 /// The pitch, decay time and positions of a [`WaveguideString`]. Positions run along the string
@@ -154,6 +155,8 @@ pub struct WaveguideString<F> {
     bound: LoopBound,
     /// The floor and the answer of the last [`tail`](Self::tail), for the loops as they are.
     tail: Cell<Option<(Db, Tail)>>,
+    /// The same for [`still_bow_tail`](Self::still_bow_tail).
+    still_tail: Cell<Option<(Db, Tail)>>,
 }
 
 impl<F: Real> WaveguideString<F> {
@@ -195,6 +198,7 @@ impl<F: Real> WaveguideString<F> {
             glide: Glide::new(longest),
             bound: LoopBound::SILENT,
             tail: Cell::new(None),
+            still_tail: Cell::new(None),
         };
         string.retarget(&WaveguideControls::DEFAULT);
         string
@@ -276,6 +280,7 @@ impl<F: Real> WaveguideString<F> {
         self.rho = rho;
         self.bound = Self::bound_of(rho, self.tuning);
         self.tail.set(None);
+        self.still_tail.set(None);
         self.end = F::from_design(<f64 as Real>::sqrt(rho.get()));
     }
 
@@ -454,6 +459,28 @@ impl<F: Real> WaveguideString<F> {
         }
         let tail = self.bound.tail(floor);
         self.tail.set(Some((floor, tail)));
+        tail
+    }
+
+    /// The tail of this string under a bow at the excitation position that presses and does not
+    /// move, as [`StillBow`] bounds it; `Unknown` on a glide.
+    pub(crate) fn still_bow_tail(&self, floor: Db) -> Tail {
+        if self.glide.is_moving() {
+            return Tail::Unknown;
+        }
+        if let Some((at, tail)) = self.still_tail.get()
+            && at == floor
+        {
+            return tail;
+        }
+        let tail = StillBow {
+            rail: self.rail,
+            bow: self.excite_at,
+            gain: self.rho.get(),
+            tuning: self.tuning.coefficient().get().abs(),
+        }
+        .tail(floor);
+        self.still_tail.set(Some((floor, tail)));
         tail
     }
 
