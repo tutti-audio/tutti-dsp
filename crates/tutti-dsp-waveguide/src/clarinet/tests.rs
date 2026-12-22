@@ -3,7 +3,9 @@ use crate::testing::ring_frames;
 use crate::testing::{cents, peak};
 use core::f64::consts::TAU;
 use num_complex::Complex64;
-use tutti_dsp_fixtures::{dtft, dtft_magnitude, impulse, noise};
+use tutti_dsp_fixtures::{
+    assert_tail_covers, assert_tail_covers_probed_worst_input, dtft, dtft_magnitude, impulse, noise,
+};
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 fn clarinet(frequency: f64, pole: f64, rate: f64) -> Clarinet<f64> {
@@ -384,4 +386,222 @@ fn no_pressure_gives_silence() {
     let mut x = vec![0.0; 2_000];
     c.process(&mut x);
     assert!(x.iter().all(|&y| y == 0.0));
+}
+
+/// The mouth pressure the worst-input tests blow with: small, so that the reed of [`admitting`] is
+/// the same at every frame of the blow and the blown bore is linear.
+const SOFT: f64 = 1e-3;
+
+/// A reed that reflects 0.9 of a quiet wave and lets a tenth of the pressure in.
+fn admitting() -> ReedTable {
+    ReedTable::new(ReedClosure::new(1.0).unwrap(), ReedSlope::new(0.1).unwrap())
+}
+
+/// The reed that loses nothing, the worst for a ring-out: it reflects the whole of every wave.
+fn shut() -> ReedTable {
+    ReedTable::new(
+        ReedClosure::new(-0.99).unwrap(),
+        ReedSlope::new(0.0).unwrap(),
+    )
+}
+
+/// A clarinet at `f0` with the reflection pole `pole`, blown by `x` (scaled by [`SOFT`]) through the
+/// [`admitting`] reed for its first `blown` frames and then left with the [`shut`] reed and no
+/// pressure. The output, over [`SOFT`].
+fn blow_and_shut<F: Real>(f0: f64, pole: f64, x: &[F], blown: usize) -> Vec<F> {
+    let mut controls = ClarinetControls {
+        frequency: Hz::new(f0),
+        reed: admitting(),
+        reflection: ReflectionPole::new(pole).unwrap(),
+    };
+    let mut c = Clarinet::<F>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    c.retarget(&controls);
+    let soft = F::from_design(SOFT);
+    let blown = blown.min(x.len());
+    let mut y: Vec<F> = x[..blown]
+        .iter()
+        .map(|&p| c.tick(p * soft) / soft)
+        .collect();
+    controls.reed = shut();
+    c.retarget(&controls);
+    y.extend(x[blown..].iter().map(|_| c.tick(F::ZERO) / soft));
+    y
+}
+
+fn finite_tail<F: Real>(f0: f64, pole: f64, floor: Db) -> usize {
+    let mut c = Clarinet::<F>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    c.retarget(&ClarinetControls {
+        frequency: Hz::new(f0),
+        reflection: ReflectionPole::new(pole).unwrap(),
+        ..ClarinetControls::DEFAULT
+    });
+    c.tail(floor).samples().expect("a finite tail").get()
+}
+
+/// The pressure signed frame by frame as the output past the tail answers it, probed through a shut
+/// bore after a blow of 400 frames: the worst input of the linear case. The tail covers it, at a dark
+/// pole and at the pole of the page.
+fn the_tail_covers_the_probed_worst_blow<F: Real>() {
+    for (f0, pole) in [(2_000.0, -0.99), (2_000.0, -0.642), (7_000.0, -0.642)] {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let tail = finite_tail::<F>(f0, pole, floor);
+            let blown = 200;
+            let checked = assert_tail_covers_probed_worst_input::<F>(
+                &format!("{f0} Hz, pole {pole}, {floor:?}"),
+                tail,
+                floor,
+                blown,
+                |x| vec![blow_and_shut(f0, pole, x, blown)],
+            );
+            assert_eq!(checked, 1);
+        }
+    }
+}
+
+#[test]
+fn the_tail_covers_the_probed_worst_blow_in_f64() {
+    the_tail_covers_the_probed_worst_blow::<f64>();
+}
+
+#[test]
+fn the_tail_covers_the_probed_worst_blow_in_f32() {
+    the_tail_covers_the_probed_worst_blow::<f32>();
+}
+
+/// A square wave of pressure at the pitch, the bore's own resonance, builds it up as far as a blow
+/// can, over many times its ring; then the reed shuts. The tail covers what follows, at the poles
+/// that lose least, and is within 25 times the frames the ring in fact takes.
+fn the_tail_covers_the_resonant_blow<F: Real>(cases: &[(f64, f64)]) {
+    for &(f0, pole) in cases {
+        for floor in [Db::new(-60.0), Db::new(-120.0)] {
+            let what = format!("{f0} Hz, pole {pole}, {floor:?}");
+            let tail = finite_tail::<F>(f0, pole, floor);
+            let blown = 48_000;
+            let half = 48_000.0 / f0 / 2.0;
+            let mut x = vec![F::ZERO; blown + tail + 4_000];
+            for (i, p) in x[..blown].iter_mut().enumerate() {
+                // The last frames are in step with the pitch.
+                let back = (blown - 1 - i) as f64;
+                *p = if ((back / half) as usize).is_multiple_of(2) {
+                    F::ONE
+                } else {
+                    -F::ONE
+                };
+            }
+            let y = blow_and_shut(f0, pole, &x, blown);
+            assert_tail_covers(&what, &x[..blown], tail, floor, &[&y]);
+            let level = floor.to_amplitude().get();
+            let last = y[blown..]
+                .iter()
+                .rposition(|&v| Into::<f64>::into(v).abs() > level)
+                .expect("it rings");
+            assert!(tail <= 25 * last, "{what}: tail {tail}, the ring {last}");
+        }
+    }
+}
+
+#[test]
+fn the_tail_covers_the_resonant_blow_in_f64() {
+    the_tail_covers_the_resonant_blow::<f64>(&[(1_000.0, -0.1), (220.0, -0.642), (3_000.0, -0.3)]);
+}
+
+#[test]
+fn the_tail_covers_the_resonant_blow_in_f32() {
+    the_tail_covers_the_resonant_blow::<f32>(&[(1_000.0, -0.1), (220.0, -0.642), (3_000.0, -0.3)]);
+}
+
+/// A blown clarinet has no tail, from the first frame of pressure to the first of none; a reset
+/// takes the blow off it; a bore that loses nothing never ends; a deeper floor and a longer bore
+/// take longer.
+#[test]
+fn the_tail_is_unknown_exactly_while_it_is_blown() {
+    let floor = Db::new(-60.0);
+    let mut c = clarinet(220.0, -0.642, 48_000.0);
+    let quiet = c.tail(floor);
+    assert!(matches!(quiet, Tail::Finite(_)));
+    c.tick(1e-9);
+    assert_eq!(c.tail(floor), Tail::Unknown);
+    c.tick(0.0);
+    assert_eq!(c.tail(floor), quiet);
+    c.tick(-0.5);
+    assert_eq!(c.tail(floor), Tail::Unknown);
+    c.reset();
+    assert_eq!(c.tail(floor), quiet);
+    assert!(c.tail(Db::new(-120.0)).samples() > quiet.samples());
+    assert!(clarinet(110.0, -0.642, 48_000.0).tail(floor).samples() > quiet.samples());
+    assert_eq!(clarinet(220.0, 0.0, 48_000.0).tail(floor), Tail::Unbounded);
+}
+
+/// A blown bore is not at rest. After the blow it comes to rest under flush-to-zero within the tail
+/// to the level its line writes as 0 (-380 dB of a pressure of 1) and the frames of the line, and at
+/// rest it gives exactly 0.
+#[test]
+fn a_clarinet_comes_to_rest_within_its_tail() {
+    flush_denormals::with_no_denormals(|| {
+        // The dark pole in a short line: the filter's state outlasts the line's silence.
+        let short = LowestPitch::new(Hz::new(1_000.0)).unwrap();
+        for (lowest, pole, reed) in [
+            (LowestPitch::DEFAULT, -0.642, ReedTable::DEFAULT),
+            (LowestPitch::DEFAULT, -0.642, shut()),
+            (short, -0.99, shut()),
+        ] {
+            let reflection = ReflectionPole::new(pole).unwrap();
+            let mut c = Clarinet::<f32>::new(lowest, SampleRate::HZ_48000);
+            c.retarget(&ClarinetControls {
+                frequency: Hz::new(1_000.0),
+                reed: admitting(),
+                reflection,
+            });
+            assert!(c.is_at_rest(), "a new clarinet");
+            c.tick(0.9);
+            assert!(!c.is_at_rest(), "a wave on its way down the bore");
+            c.process(&mut [0.9; 2_000]);
+            assert!(!c.is_at_rest());
+            c.retarget(&ClarinetControls {
+                frequency: Hz::new(1_000.0),
+                reed,
+                reflection,
+            });
+            c.tick(0.0);
+            let limit = c.tail(Db::new(-380.0)).samples().unwrap().get() + 100;
+            let at_rest = (0..limit).find(|_| {
+                c.tick(0.0);
+                c.is_at_rest()
+            });
+            assert!(at_rest.is_some(), "not at rest in {limit} frames");
+            let mut y = vec![0.0f32; 4_800];
+            c.process(&mut y);
+            assert!(y.iter().all(|&v| v == 0.0));
+        }
+    });
+}
+
+/// A clarinet that skipped a silence at rest renders the next blow to the bit as one that ran it,
+/// and both have the same tail.
+#[test]
+fn a_clarinet_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
+    flush_denormals::with_no_denormals(|| {
+        let mut from = Clarinet::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+        from.retarget(&ClarinetControls::DEFAULT);
+        from.process(&mut [0.9; 2_000]);
+        from.process(&mut vec![0.0; 200_000]);
+        assert!(from.is_at_rest());
+        // Blown again at no sound yet: the blow is on it, and only silence takes it off.
+        from.blowing = true;
+        let floor = Db::new(-60.0);
+        for n in [0, 1, 1_000, 100_003] {
+            let (mut ran, mut skipped) = (from.clone(), from.clone());
+            ran.process(&mut vec![0.0; n]);
+            skipped.advance(Samples::new(n));
+            assert_eq!(skipped.tail(floor), ran.tail(floor), "{n}");
+            assert_eq!(skipped.is_at_rest(), ran.is_at_rest(), "{n}");
+            let (mut a, mut b) = (vec![0.7; 3_000], vec![0.7; 3_000]);
+            ran.process(&mut a);
+            skipped.process(&mut b);
+            assert!(
+                a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
+                "{n}"
+            );
+        }
+    });
 }

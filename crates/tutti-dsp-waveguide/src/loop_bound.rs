@@ -164,7 +164,7 @@ impl LoopBound {
         }
         let ln_floor = <f64 as Real>::ln(level);
         let reach = self.reach();
-        let frames = |s: f64| -> f64 {
+        shortest_tail(reach, |s| {
             let ln_q = self.ln_loop(s);
             if ln_q.is_nan() || ln_q >= 0.0 {
                 return f64::INFINITY;
@@ -173,71 +173,83 @@ impl LoopBound {
             let ln_s = <f64 as Real>::ln(s);
             let ln_gap = <f64 as Real>::ln(-<f64 as Real>::exp_m1(-2.0 * ln_s));
             (ln_m - ln_floor - 0.5 * ln_gap) / ln_s - 1.0
-        };
-        let frames_at = |fraction: f64| frames(1.0 + fraction * (reach - 1.0));
-        // The grid: halving toward the small circles and toward the largest one.
-        let mut best = (f64::INFINITY, 0.5);
-        let mut fraction = 1.0;
-        for _ in 0..GRID {
-            fraction *= 0.5;
-            for f in [fraction, 1.0 - fraction] {
-                let t = frames_at(f);
-                if t < best.0 {
-                    best = (t, f);
-                }
-            }
-        }
-        // Golden-section refinement between the neighbours of the best fraction.
-        let width = 2.0 * (best.1.min(1.0 - best.1)).max(1e-9);
-        let (mut lo, mut hi) = (
-            (best.1 - width).max(1e-12),
-            (best.1 + width).min(1.0 - 1e-12),
-        );
-        let phi = 0.618_033_988_749_894_9;
-        for _ in 0..REFINE {
-            let (x, y) = (hi - phi * (hi - lo), lo + phi * (hi - lo));
-            let (tx, ty) = (frames_at(x), frames_at(y));
-            for (t, f) in [(tx, x), (ty, y)] {
-                if t < best.0 {
-                    best = (t, f);
-                }
-            }
-            if tx < ty {
-                hi = y;
-            } else {
-                lo = x;
-            }
-        }
-        if !best.0.is_finite() {
-            return Tail::Unbounded;
-        }
-        // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
-        Tail::Finite(Samples::new(
-            <f64 as Real>::ceil(best.0.max(0.0)) as usize + 1,
-        ))
+        })
     }
 
     /// The largest circle the bound may use: the poles outside it and `q` below 1 on it.
     fn reach(&self) -> f64 {
-        let mut hi = self.nearest_pole().min(WIDEST);
-        // Short of a pole, where the factors are finite.
-        hi = 1.0 + (hi - 1.0) * (1.0 - 1e-9);
-        let mut lo = 1.0;
-        for _ in 0..BISECT {
-            let mid = 0.5 * (lo + hi);
-            if self.ln_loop(mid) < 0.0 {
-                lo = mid;
-            } else {
-                hi = mid;
+        largest_circle(self.nearest_pole(), |s| self.ln_loop(s) < 0.0)
+    }
+}
+
+/// The largest circle `|u| = s`, `s` from 1 up, on which `holds`, which is true from 1 up to some
+/// `s` and false past it. `pole` is the smallest `s` with a pole of a filter on the circle, which the
+/// circle stays short of. 1 where `holds` is false on every circle past the unit one.
+pub(crate) fn largest_circle(pole: f64, holds: impl Fn(f64) -> bool) -> f64 {
+    let mut hi = pole.min(WIDEST);
+    // Short of a pole, where the factors are finite.
+    hi = 1.0 + (hi - 1.0) * (1.0 - 1e-9);
+    let mut lo = 1.0;
+    for _ in 0..BISECT {
+        let mid = 0.5 * (lo + hi);
+        if holds(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The shortest of the figures `frames(s)` over the circles from 1 to `reach`, each of them a bound,
+/// rounded up by a frame; `Unbounded` where none is finite.
+pub(crate) fn shortest_tail(reach: f64, frames: impl Fn(f64) -> f64) -> Tail {
+    let frames_at = |fraction: f64| frames(1.0 + fraction * (reach - 1.0));
+    // The grid: halving toward the small circles and toward the largest one.
+    let mut best = (f64::INFINITY, 0.5);
+    let mut fraction = 1.0;
+    for _ in 0..GRID {
+        fraction *= 0.5;
+        for f in [fraction, 1.0 - fraction] {
+            let t = frames_at(f);
+            if t < best.0 {
+                best = (t, f);
             }
         }
-        lo
     }
+    // Golden-section refinement between the neighbours of the best fraction.
+    let width = 2.0 * (best.1.min(1.0 - best.1)).max(1e-9);
+    let (mut lo, mut hi) = (
+        (best.1 - width).max(1e-12),
+        (best.1 + width).min(1.0 - 1e-12),
+    );
+    let phi = 0.618_033_988_749_894_9;
+    for _ in 0..REFINE {
+        let (x, y) = (hi - phi * (hi - lo), lo + phi * (hi - lo));
+        let (tx, ty) = (frames_at(x), frames_at(y));
+        for (t, f) in [(tx, x), (ty, y)] {
+            if t < best.0 {
+                best = (t, f);
+            }
+        }
+        if tx < ty {
+            hi = y;
+        } else {
+            lo = x;
+        }
+    }
+    if !best.0.is_finite() {
+        return Tail::Unbounded;
+    }
+    // `as` saturates, so a gain too close to 1 gives the longest count and not a wrapped one.
+    Tail::Finite(Samples::new(
+        <f64 as Real>::ceil(best.0.max(0.0)) as usize + 1,
+    ))
 }
 
 /// The natural log of the supremum of a first-order all-pass of coefficient magnitude `a` on the
 /// circle `|u| = s`, `(s - a) / (1 - a s)`; `s` is below `1 / a`.
-fn ln_allpass(a: f64, s: f64) -> f64 {
+pub(crate) fn ln_allpass(a: f64, s: f64) -> f64 {
     <f64 as Real>::ln((s - a) / (1.0 - a * s))
 }
 

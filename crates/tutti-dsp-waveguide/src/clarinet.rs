@@ -1,9 +1,13 @@
+use core::cell::Cell;
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode};
 use tutti_dsp_section::{FirstOrder, FirstOrderState};
-use tutti_units::{AllPassCoefficient, Hz, ReadPosition, Real, SampleRate, Samples, Unit};
+use tutti_units::{
+    AllPassCoefficient, Db, Hz, ReadPosition, Real, SampleRate, Samples, Tail, Unit,
+};
 
+use crate::shut_bore::ShutBore;
 use crate::tuning::{LowestPitch, StringTuning, period};
 
 /// The corner `hc` of a [`ReedTable`]: the smallest pressure difference at which the reed is shut,
@@ -192,8 +196,9 @@ pub(crate) fn pole_gain(a: f64, w: f64) -> f64 {
 /// fundamental. The mouth pressure is in the units of the table, whose useful range of
 /// `h = Pm / 2 - Pb+` is `[-1, 1]`.
 ///
-/// A blown clarinet has no `tail`: how long the bore rings after the blow stops depends on how loud
-/// it was, since the reed reflects all of a loud ring (it shuts) and less of a quiet one.
+/// While it is blown the clarinet has no tail: what it gives depends on the pressure to come. Once
+/// the pressure is 0 the bore decays, and [`tail`](Self::tail) says how long for any reed; a bore
+/// that has rung out [is at rest](Self::is_at_rest).
 ///
 /// A NaN or an infinity in the pressure enters the bore and is carried round it until
 /// [`process`](Self::process) resets it after the block that wrote it; a caller of
@@ -229,6 +234,12 @@ pub struct Clarinet<F> {
     reed: ReedTable,
     /// The bore's gain per trip at the fundamental, `|Hr|`.
     trip_gain: f64,
+    /// The trip as the tail bound reads it.
+    bound: ShutBore,
+    /// Whether the mouth pressure of the last frame was not 0.
+    blowing: bool,
+    /// The floor and the answer of the last [`tail`](Self::tail), for the bore as it is.
+    tail: Cell<Option<(Db, Tail)>>,
 }
 
 impl<F: Real> Clarinet<F> {
@@ -257,6 +268,13 @@ impl<F: Real> Clarinet<F> {
             trip: 3.0,
             reed: ReedTable::default(),
             trip_gain: 0.0,
+            bound: ShutBore {
+                whole: 1,
+                tuning: 0.0,
+                pole: 0.0,
+            },
+            blowing: false,
+            tail: Cell::new(None),
         };
         clarinet.retarget(&ClarinetControls::DEFAULT);
         clarinet
@@ -293,10 +311,85 @@ impl<F: Real> Clarinet<F> {
         };
         self.reed = controls.reed;
         self.trip_gain = pole_gain(a, w);
+        self.bound = ShutBore {
+            whole: self.tuning.whole().get(),
+            tuning: self.tuning.coefficient().get().abs(),
+            pole: -a,
+        };
+        self.tail.set(None);
+    }
+
+    /// Returns [`Tail::Unknown`] while the clarinet is blown (the last frame's mouth pressure was not
+    /// 0), and otherwise how long the bore rings, until nothing it can still output is above `floor`
+    /// of the largest mouth pressure it took, for the controls last taken. The result may be longer
+    /// than the true ring-out but never shorter.
+    ///
+    /// The frames count from the first of no pressure. With no pressure the reed is a reflection
+    /// from 0 to 1 that changes with the wave, the reflection filter is the bore's one sure loss,
+    /// and the figure bounds every such reflection (the `shut_bore` module has the proof), so it
+    /// holds for every [`ReedTable`] and every pressure that came before. That makes it long. Even
+    /// against a reed that stays shut while the bore rings, as one with a closure at or below 0 does
+    /// for a quiet ring, it is some 3 to 20 times the ring that a blow at the pitch leaves, the more
+    /// the nearer the floor is to the blow. An open reed damps far faster than any figure for all
+    /// reeds can say (the default loses two thirds of a quiet ring each trip), and
+    /// [`is_at_rest`](Self::is_at_rest) tells when the bore has in fact rung out. A reflection pole
+    /// of 0 loses nothing: the tail is [`Tail::Unbounded`].
+    ///
+    /// A tail asked again of the same bore and floor is kept, not worked out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_waveguide::{Clarinet, LowestPitch};
+    /// use tutti_units::{Db, SampleRate, Tail};
+    ///
+    /// let mut clarinet = Clarinet::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    /// clarinet.tick(0.8);
+    /// assert_eq!(clarinet.tail(Db::new(-60.0)), Tail::Unknown);
+    /// clarinet.tick(0.0);
+    /// assert!(matches!(clarinet.tail(Db::new(-60.0)), Tail::Finite(_)));
+    /// ```
+    #[must_use]
+    pub fn tail(&self, floor: Db) -> Tail {
+        if self.blowing {
+            return Tail::Unknown;
+        }
+        if let Some((at, tail)) = self.tail.get()
+            && at == floor
+        {
+            return tail;
+        }
+        let tail = self.bound.tail(floor);
+        self.tail.set(Some((floor, tail)));
+        tail
+    }
+
+    /// Whether every state the next frame reads is exactly 0: the bore, the tuning all-pass and the
+    /// reflection filter. No pressure then gives exactly 0 out for ever at the controls the clarinet
+    /// has, and [`advance`](Self::advance) is the same as running it, bit for bit. The bore stores a
+    /// word under [`negligible()`](tutti_dsp_section::negligible) as 0, so under flush-to-zero (the
+    /// renderer's) a ring comes to rest; a bore that loses nothing need not. The work is a
+    /// comparison a state, and nothing of a buffer is read.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.line.is_at_rest()
+            && self.reflect_state == FirstOrderState::default()
+            && self.allpass.is_at_rest()
+    }
+
+    /// Moves the clarinet on by `frames` frames of no pressure without running them. Call it for a
+    /// stretch that is skipped while the bore [is at rest](Self::is_at_rest): the clarinet has
+    /// nothing that runs free of the signal (no glide and no ramp), so there is nothing to move, and
+    /// the work is none.
+    pub fn advance(&mut self, frames: Samples) {
+        if frames.get() > 0 {
+            self.blowing = false;
+        }
     }
 
     /// Silences the bore. The tuning, the reed and the reflection are kept.
     pub fn reset(&mut self) {
+        self.blowing = false;
         self.line.reset();
         self.allpass.reset();
         self.reflect_state = FirstOrderState::default();
@@ -327,6 +420,7 @@ impl<F: Real> Clarinet<F> {
         let (arriving, back) = self.arrive();
         let half = pressure * F::lit(0.5);
         let h = half - back;
+        self.blowing = pressure != F::ZERO;
         self.line.push(half - self.reed.reflection(h) * h);
         arriving + back
     }

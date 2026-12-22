@@ -29,8 +29,7 @@
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
 //! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
 //! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
-//! fundamental) and its highest pitch is `fs / 6`; a blown instrument has no `tail`, which the
-//! blow's loudness changes.
+//! fundamental) and its highest pitch is `fs / 6`; its `tail` is `Tail::Unknown` while it is blown.
 //!
 //! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
 //! gone silent; a `tail` here may be longer than the true ring-out but never shorter, and
@@ -97,6 +96,7 @@ mod loop_bound;
 mod pick;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
+mod shut_bore;
 mod stiffness;
 mod stretch;
 #[cfg(test)]
