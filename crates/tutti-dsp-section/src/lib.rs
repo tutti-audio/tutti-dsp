@@ -149,7 +149,7 @@ pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
-pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfParts, SvfState};
+pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfControls, SvfParts, SvfShape, SvfState};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]

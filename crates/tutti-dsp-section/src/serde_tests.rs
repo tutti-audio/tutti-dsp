@@ -6,7 +6,7 @@ use tutti_units::{Hz, Q, SampleRate};
 
 use crate::{
     FirstOrder, IntegratorGain, OnePole, OrthogonalAllPass, Parallel, Pole, SecondOrder, Section,
-    Series, Svf, SvfCoefficients, SvfParts,
+    Series, Svf, SvfCoefficients, SvfControls, SvfParts, SvfShape,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -49,6 +49,23 @@ fn the_coefficient_sets_round_trip() {
         m2: 2.0,
     };
     assert_eq!(round_trip(&parts), parts);
+}
+
+#[test]
+fn the_state_variable_controls_round_trip() {
+    for shape in [
+        SvfShape::Notch,
+        SvfShape::Peaking {
+            gain: tutti_units::Db::new(-6.0),
+        },
+    ] {
+        let controls = SvfControls {
+            shape,
+            cutoff: Hz::new(440.0),
+            q: Q::BUTTERWORTH,
+        };
+        assert_eq!(round_trip(&controls), controls);
+    }
 }
 
 #[test]
