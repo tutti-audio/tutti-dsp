@@ -136,8 +136,30 @@ impl<S: Section> Filter<S> {
         self.states.fill(S::State::default());
     }
 
-    /// Moves the ramp on by `frames` steps, as processing that many frames does.
-    pub(crate) fn advance(&mut self, frames: Samples) {
+    /// Moves the ramp on by `frames` frames, as processing that many does, without touching the
+    /// states, in constant time. Where every state is the zero state, silence leaves it so, and
+    /// this is a run of `frames` frames of silence, bit for bit: a node that skips a filter it has
+    /// [reset](Self::reset) calls it with the frames it skipped, and a ramp in flight is where the
+    /// run leaves it. A filter still ringing is not moved on by this.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_buffers::ChannelCount;
+    /// use tutti_dsp_section::{Filter, FirstOrder};
+    /// use tutti_units::{Hz, SampleRate, Samples};
+    ///
+    /// let rate = SampleRate::HZ_48000;
+    /// let low = FirstOrder::<f64>::lowpass(Hz::new(100.0), rate).unwrap();
+    /// let high = FirstOrder::<f64>::lowpass(Hz::new(5_000.0), rate).unwrap();
+    /// let mut filter = Filter::new(ChannelCount::MONO, low, Samples::new(16));
+    /// filter.retarget(high);
+    /// filter.advance(Samples::new(15));
+    /// assert!(filter.is_ramping());
+    /// filter.advance(Samples::new(1));
+    /// assert!(!filter.is_ramping());
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
         self.coefficients.advance(frames);
     }
 

@@ -627,3 +627,30 @@ fn the_tail_of_a_target_is_worked_out_once() {
     assert_eq!(filter.tail(TAIL_FLOOR), slower);
     assert_eq!(worked(), 3);
 }
+
+/// `advance` on a filter whose states are zero is a run of silence, bit for bit, with the ramp in
+/// flight: the input that follows meets the same coefficients at every frame.
+#[test]
+fn advance_is_a_run_of_silence_with_the_ramp_in_flight() {
+    let x = noise(64, 3);
+    for skipped in [0usize, 1, 7, 15, 16, 17, 1_000] {
+        let mut ran = Filter::new(ChannelCount::MONO, lowpass(200.0), RAMP);
+        ran.retarget(lowpass(8_000.0));
+        let mut skip = ran.clone();
+        for cut in vec![1.0; skipped].chunks(5) {
+            run_blocks(
+                &mut ran,
+                ChannelCount::MONO,
+                &vec![0.0; cut.len()],
+                &[cut.len()],
+            );
+        }
+        skip.advance(Samples::new(skipped));
+        assert_eq!(skip.is_ramping(), ran.is_ramping(), "{skipped}");
+        assert_eq!(
+            run_blocks(&mut skip, ChannelCount::MONO, &x, &[64]),
+            run_blocks(&mut ran, ChannelCount::MONO, &x, &[64]),
+            "{skipped}"
+        );
+    }
+}
