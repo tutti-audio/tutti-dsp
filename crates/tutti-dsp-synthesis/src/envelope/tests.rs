@@ -275,30 +275,6 @@ fn a_depth_that_is_no_fall_makes_no_curve() {
     assert!(EnvelopeCurve::db_linear(Db::new(60.0)).is_some());
 }
 
-/// The level after `N` frames is the same read in one chunk, in frames of one, or in chunks
-/// that straddle stage ends.
-#[test]
-fn any_chunking_of_the_same_frames_reads_the_same_level() {
-    let stages = stages().with_decay_curve(db(70.0));
-    for total in [1, 239, 240, 241, 719, 720, 912, 1500, 3000] {
-        let mut whole = runner(&stages);
-        whole.advance(frames(total));
-        let mut ones = runner(&stages);
-        (0..total).for_each(|_| ones.advance(frames(1)));
-        let mut chunks = runner(&stages);
-        let mut left = total;
-        while left > 0 {
-            let take = left.min(37);
-            chunks.advance(frames(take));
-            left -= take;
-        }
-        assert_eq!(whole.stage(), ones.stage());
-        assert_eq!(whole.stage(), chunks.stage());
-        assert!((whole.level().get() - ones.level().get()).abs() < 1e-15);
-        assert!((whole.level().get() - chunks.level().get()).abs() < 1e-15);
-    }
-}
-
 /// A time under a trillionth of a frame lasts none, as a zero does: the levels stay finite
 /// where a slope over so short a time would not be.
 #[test]
@@ -731,4 +707,202 @@ fn a_curved_attack_from_a_level_spans_the_rest_of_the_scale() {
         let want = 0.4 + 0.6 * p * p;
         assert!((leg.level_at(frames(n)).get() - want).abs() < 1e-12, "{n}");
     }
+}
+
+/// What a reader sees of an envelope: its stage and the bits of its level.
+fn reading(envelope: &Envelope) -> (EnvelopeStage, u64) {
+    (envelope.stage(), envelope.level().get().to_bits())
+}
+
+/// Running: `n` frames, one at a time.
+fn run(envelope: &mut Envelope, n: usize) {
+    (0..n).for_each(|_| envelope.advance(frames(1)));
+}
+
+/// Stages whose times are not whole frames, so every boundary falls between two frames. The times
+/// are `scale` frames each, with a different fraction.
+fn fractional(scale: f64) -> EnvelopeStages {
+    EnvelopeStages::new(
+        secs(scale * 2.0 + 0.7),
+        secs(scale * 4.0 + 0.9),
+        nz(0.3),
+        secs(scale * 6.0 + 0.3),
+    )
+    .with_delay(secs(scale + 0.3))
+    .with_hold(secs(scale * 0.8 + 0.1))
+}
+
+/// Every shape of the three curved stages, at both paces.
+fn every_shape(base: EnvelopeStages) -> Vec<EnvelopeStages> {
+    let curves: Vec<(Law, EnvelopeCurve)> = laws()
+        .into_iter()
+        .map(|law| (law, EnvelopeCurve::shaped(law)))
+        .chain([(Law::Linear, db(60.0)), (Law::Linear, db(100.0))])
+        .collect();
+    let mut out = Vec::new();
+    for pace in [EnvelopePace::FullScale, EnvelopePace::Stage] {
+        for &(law, curve) in &curves {
+            out.push(
+                base.with_pace(pace)
+                    .with_attack_curve(law)
+                    .with_decay_curve(curve)
+                    .with_release_curve(curve),
+            );
+        }
+    }
+    out
+}
+
+/// An envelope part way into each stage, reached by running.
+fn in_every_stage(stages: &EnvelopeStages) -> Vec<Envelope> {
+    let to = |stage| {
+        let mut envelope = runner(stages);
+        while envelope.stage() != stage {
+            run(&mut envelope, 1);
+        }
+        run(&mut envelope, 3);
+        envelope
+    };
+    let mut out: Vec<Envelope> = [
+        EnvelopeStage::Delay,
+        EnvelopeStage::Attack,
+        EnvelopeStage::Hold,
+        EnvelopeStage::Decay,
+        EnvelopeStage::Sustain,
+    ]
+    .into_iter()
+    .map(to)
+    .collect();
+    let mut released = to(EnvelopeStage::Decay);
+    released.release();
+    run(&mut released, 5);
+    assert_eq!(released.stage(), EnvelopeStage::Release);
+    let mut idle = to(EnvelopeStage::Sustain);
+    idle.release();
+    while !idle.is_idle() {
+        run(&mut idle, 1);
+    }
+    out.extend([released, idle]);
+    out
+}
+
+/// From every state, `advance(n)` reads what running `n` frames reads, to the bit, at every `n`
+/// of `counts` (ascending), and so do the frames after it.
+fn advance_is_running(from: &Envelope, counts: &[usize], what: &str) {
+    let mut ran = from.clone();
+    let mut at = 0;
+    for &n in counts {
+        run(&mut ran, n - at);
+        at = n;
+        let mut skipped = from.clone();
+        skipped.advance(frames(n));
+        assert_eq!(reading(&skipped), reading(&ran), "{what}: {n} frames");
+        let mut on = ran.clone();
+        for k in 1..=3 {
+            run(&mut on, 1);
+            run(&mut skipped, 1);
+            assert_eq!(reading(&skipped), reading(&on), "{what}: {n} + {k} frames");
+        }
+    }
+}
+
+/// In every stage and curve shape, `advance(n)` is `n` frames of running, bit for bit, with no
+/// frame, one, a few, a thousand, and counts that cross one stage end or all of them.
+#[test]
+fn advance_is_running_bit_for_bit_in_every_stage_and_shape() {
+    let base = fractional(100.0);
+    for stages in every_shape(base) {
+        for (i, from) in in_every_stage(&stages).iter().enumerate() {
+            advance_is_running(
+                from,
+                &[0, 1, 17, 99, 100, 101, 387, 1000, 1601, 3000],
+                &format!("state {i} of {stages:?}"),
+            );
+        }
+    }
+}
+
+/// The same over `2^20 + 7` frames, in stages long enough that the count stays in one, and
+/// through the ends of shorter ones.
+#[test]
+fn advance_is_running_bit_for_bit_over_a_million_frames() {
+    let long = (1 << 20) + 7;
+    for scale in [700_000.0, 120_000.3] {
+        for curve in [EnvelopeCurve::LINEAR, db(60.0)] {
+            let stages = fractional(scale)
+                .with_pace(EnvelopePace::Stage)
+                .with_decay_curve(curve)
+                .with_release_curve(curve);
+            for from in in_every_stage(&stages) {
+                advance_is_running(&from, &[long], &format!("{scale} {curve:?}"));
+            }
+        }
+    }
+}
+
+/// `advance(a); advance(b)` is `advance(a + b)`, and both are running.
+#[test]
+fn a_split_advance_is_the_whole_advance() {
+    let stages = fractional(100.0).with_decay_curve(db(70.0));
+    for from in in_every_stage(&stages) {
+        for (a, b) in [
+            (0, 17),
+            (1, 1),
+            (17, 1000),
+            (101, 99),
+            (387, 613),
+            (1000, 1601),
+        ] {
+            let (mut split, mut whole, mut ran) = (from.clone(), from.clone(), from.clone());
+            split.advance(frames(a));
+            split.advance(frames(b));
+            whole.advance(frames(a + b));
+            run(&mut ran, a + b);
+            assert_eq!(reading(&split), reading(&whole), "{a} + {b}");
+            assert_eq!(reading(&split), reading(&ran), "{a} + {b}");
+        }
+    }
+}
+
+/// A release ends on the same frame and level in one advance as in running, whole or split.
+#[test]
+fn a_release_ends_on_the_same_frame_in_an_advance_as_in_running() {
+    for stages in every_shape(fractional(100.0)) {
+        let mut from = runner(&stages);
+        frame_of(&mut from, EnvelopeStage::Decay);
+        run(&mut from, 5);
+        from.release();
+        let mut ran = from.clone();
+        let end = frame_of(&mut ran, EnvelopeStage::Idle);
+        let mut before = from.clone();
+        before.advance(frames(end - 1));
+        assert_eq!(before.stage(), EnvelopeStage::Release, "{stages:?}");
+        before.advance(frames(1));
+        assert_eq!(reading(&before), reading(&ran), "{stages:?}");
+        let mut over = from.clone();
+        over.advance(frames(end));
+        assert_eq!(reading(&over), reading(&ran), "{stages:?}");
+    }
+}
+
+/// `advance` costs the stages it passes, not the frames: a count no loop over frames would
+/// finish returns, from every state, and in a stage longer than the count.
+#[test]
+fn advance_of_any_count_returns() {
+    for from in in_every_stage(&fractional(100.0)) {
+        let gated_on = from.stage() < EnvelopeStage::Release;
+        let mut envelope = from;
+        envelope.advance(frames(usize::MAX / 2));
+        envelope.advance(frames(usize::MAX));
+        let want = if gated_on {
+            EnvelopeStage::Sustain
+        } else {
+            EnvelopeStage::Idle
+        };
+        assert_eq!(envelope.stage(), want);
+    }
+    let endless = EnvelopeStages::new(Seconds::new(1e300), secs(1.0), nz(0.5), secs(1.0));
+    let mut envelope = runner(&endless);
+    envelope.advance(frames(usize::MAX / 2));
+    assert_eq!(envelope.stage(), EnvelopeStage::Attack);
 }

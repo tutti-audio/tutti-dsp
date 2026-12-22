@@ -502,9 +502,11 @@ impl Fall {
 /// [`EnvelopeLeg`] a stage runs: its start and end levels, its length in frames, and its motion.
 /// [`EnvelopeLeg::level_at`] is the closed form of the level at an elapsed frame count, and
 /// [`EnvelopeLeg::step`] is the same motion as one per-frame increment in the float `F`, crossed
-/// once; a straight line and a dB line keep their exact recurrences (an add, a multiply) and a
-/// curved [`Law`] is read at a progress that gains a step a frame. [`Envelope`] advances by the closed form, so a caller that reads a chunk at a time
-/// and one that reads every frame see the same levels.
+/// once; a straight line and a dB line keep their recurrences (an add, a multiply) and a
+/// curved [`Law`] is read at a progress that gains a step a frame. A recurrence accumulates the
+/// float's rounding, so its levels are the closed form's only within that. [`Envelope`] reads the
+/// closed form at a whole count of frames, so a caller that reads a chunk at a time and one that
+/// reads every frame see the same levels, bit for bit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvelopeDesign {
     rate: SampleRate,
@@ -610,13 +612,17 @@ impl EnvelopeDesign {
 
 /// An envelope read a chunk at a time: the stage machine over an [`EnvelopeDesign`].
 ///
-/// The level is the closed form of the frames elapsed in the current leg, so any chunking of
-/// the same frames reads the same levels.
+/// The level is the closed form of the frames elapsed in the current leg, and the frames are
+/// counted whole, so any chunking of the same frames reads the same stage and level, bit for bit.
 #[derive(Clone, Debug)]
 pub struct Envelope {
     design: EnvelopeDesign,
     leg: EnvelopeLeg,
-    elapsed: f64,
+    /// How far into the leg its first frame is: a leg's length may be fractional, so the one
+    /// before it can end between two frames.
+    lead: f64,
+    /// The whole frames since that first one.
+    count: u64,
 }
 
 impl Envelope {
@@ -626,7 +632,8 @@ impl Envelope {
         Self {
             design,
             leg: design.enter(EnvelopeStage::Idle, Amplitude::SILENT),
-            elapsed: 0.0,
+            lead: 0.0,
+            count: 0,
         }
     }
 
@@ -658,14 +665,39 @@ impl Envelope {
 
     fn enter(&mut self, stage: EnvelopeStage, level: Amplitude) {
         self.leg = self.design.enter(stage, level);
-        self.elapsed = 0.0;
+        self.lead = 0.0;
+        self.count = 0;
     }
 
-    /// Moves on by `frames`, through every stage whose leg ends in them.
+    /// The frames elapsed in the leg at the count `count`.
+    fn elapsed_at(&self, count: u64) -> f64 {
+        self.lead + count as f64
+    }
+
+    /// Moves on by `frames`, through every stage whose leg ends in them. It leaves the envelope
+    /// as that many calls of one frame would, bit for bit, at a cost bounded by the number of
+    /// stages, not by `frames`.
     pub fn advance(&mut self, frames: Samples) {
-        self.elapsed += frames.get() as f64;
-        while self.leg.ended_by(self.elapsed) {
-            self.elapsed = (self.elapsed - self.leg.frames).max(0.0);
+        let mut left = frames.get() as u64;
+        loop {
+            let reach = self.count.saturating_add(left);
+            if !self.leg.ended_by(self.elapsed_at(reach)) {
+                self.count = reach;
+                return;
+            }
+            // The first count that ends the leg, by bisection: at most 64 steps.
+            let (mut low, mut end) = (self.count, reach);
+            while low < end {
+                let mid = low + (end - low) / 2;
+                if self.leg.ended_by(self.elapsed_at(mid)) {
+                    end = mid;
+                } else {
+                    low = mid + 1;
+                }
+            }
+            left -= end - self.count;
+            self.lead = (self.elapsed_at(end) - self.leg.frames).max(0.0);
+            self.count = 0;
             self.leg = self.design.enter(self.leg.stage.next(), self.leg.to());
         }
     }
@@ -673,7 +705,7 @@ impl Envelope {
     /// The level now.
     #[must_use]
     pub fn level(&self) -> Amplitude {
-        Amplitude::clamped(self.leg.level_after(self.elapsed))
+        Amplitude::clamped(self.leg.level_after(self.elapsed_at(self.count)))
     }
 
     /// The stage now.
