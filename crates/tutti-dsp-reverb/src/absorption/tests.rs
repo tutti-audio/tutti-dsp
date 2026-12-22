@@ -271,14 +271,14 @@ fn the_group_delays_are_the_phase_slope_and_its_bound() {
 fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
     let rate = SampleRate::HZ_48000;
     let ok = [2.0, 1.0, 0.5].map(|t| Some(Seconds::new(t)));
-    let build =
+    let designed =
         |t: [Option<Seconds>; 3], c: [Hz; 2]| Absorption::from_band_rt60(frames(1_000), t, c, rate);
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         for band in 0..3 {
             let mut t = ok;
             t[band] = Some(Seconds::new(bad));
             assert!(matches!(
-                build(t, CROSSOVER),
+                designed(t, CROSSOVER),
                 Err(AbsorptionError::Decay(_))
             ));
         }
@@ -286,7 +286,7 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
     for t in [[1.0, 2.0, 0.5], [2.0, 1.0, 1.5], [1.0, 2.0, 3.0]] {
         let t = t.map(|t| Some(Seconds::new(t)));
         assert_eq!(
-            build(t, CROSSOVER),
+            designed(t, CROSSOVER),
             Err(AbsorptionError::Bands {
                 low: t[0],
                 mid: t[1],
@@ -301,7 +301,7 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
         [Hz::new(300.0), Hz::new(24_000.0)],
     ] {
         assert_eq!(
-            build(ok, c),
+            designed(ok, c),
             Err(AbsorptionError::Crossover {
                 low: c[0],
                 high: c[1]
@@ -310,7 +310,7 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
         );
     }
     assert!(matches!(
-        build(ok, [Hz::new(300.0), Hz::new(f64::NAN)]),
+        designed(ok, [Hz::new(300.0), Hz::new(f64::NAN)]),
         Err(AbsorptionError::Crossover { .. })
     ));
     // 8 s, then 50 ms: on 8000 frames at 48 kHz a trip is 167 ms, which asks 220 dB of the mid band and
@@ -331,7 +331,7 @@ fn three_bands_refuse_what_cannot_exist_and_hold_a_step() {
     assert!((a.magnitude(libm::acos(-1.0)) / mid - 0.01).abs() < 1e-12);
     let [dc, _] = a.rt60(frames(8_000), rate).map(Option::unwrap);
     assert!((dc.get() / 8.0 - 1.0).abs() < 1e-9);
-    let lossless = build([None; 3], CROSSOVER).unwrap();
+    let lossless = designed([None; 3], CROSSOVER).unwrap();
     assert!(lossless.is_lossless());
     assert_eq!(lossless.rt60(frames(1_000), rate), [None; 2]);
     assert!(
