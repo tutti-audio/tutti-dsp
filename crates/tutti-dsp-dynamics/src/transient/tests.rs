@@ -322,7 +322,7 @@ fn shaper_with_times(fast: f64, slow: f64, steps: usize) -> TransientShaper<f64>
     s
 }
 
-/// A constant input of 1 settles both envelopes at 1; after it stops, the frames until both are within
+/// A constant input of 1 brings both envelopes to 1; after it stops, the frames until both are within
 /// `floor` of their level are no more than the tail, and the tail is no more than 3 frames longer (the
 /// frame the pole's ceiling adds, and the rounding of the logarithm).
 #[test]

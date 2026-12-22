@@ -6,9 +6,9 @@ use crate::{ChaosMap, HenonA, HenonB};
 /// attractor's basin grows without limit.
 const ESCAPE: f64 = 100.0;
 
-/// The extent of the output: `x` is divided by this and clamped to `[-1, 1]`. The classical
+/// The full scale of the output: `x` is divided by this and clamped to `[-1, 1]`. The classical
 /// attractor (`a = 1.4`, `b = 0.3`) keeps `|x|` below it.
-const EXTENT: f64 = 1.5;
+const FULL_SCALE: f64 = 1.5;
 
 /// The Henon map `x' = 1 - a x^2 + y`, `y' = b x` (M. Henon, "A two-dimensional mapping with a
 /// strange attractor", Commun. Math. Phys. 50, 1976, Eq. 4, Sec. 2; its Jacobian is the
@@ -59,6 +59,6 @@ impl<F: Real> ChaosMap<F, 2> for Henon {
     }
 
     fn output(&self, x: [F; 2]) -> F {
-        crate::runner::scaled(x[0], F::lit(EXTENT))
+        crate::runner::scaled(x[0], F::lit(FULL_SCALE))
     }
 }

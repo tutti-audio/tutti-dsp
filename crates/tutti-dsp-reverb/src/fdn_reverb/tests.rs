@@ -286,15 +286,14 @@ fn the_reverb_is_an_instance_of_the_network_model() {
     let n = reverb.network();
     // The reverb's tail is the network's with the longest group delay the shelves can have for
     // its low band: never shorter, and within a few percent of it.
-    let (Tail::Finite(model), Tail::Finite(declared)) =
-        (n.tail(TAIL_FLOOR), reverb.tail(TAIL_FLOOR))
+    let (Tail::Finite(model), Tail::Finite(stated)) = (n.tail(TAIL_FLOOR), reverb.tail(TAIL_FLOOR))
     else {
         panic!("finite")
     };
-    assert!(model <= declared, "{model:?} {declared:?}");
+    assert!(model <= stated, "{model:?} {stated:?}");
     assert!(
-        declared.get() as f64 / (model.get() as f64) < 1.15,
-        "{model:?} {declared:?}"
+        stated.get() as f64 / (model.get() as f64) < 1.15,
+        "{model:?} {stated:?}"
     );
     let [dc, nyq] = n.rt60().map(Option::unwrap);
     assert!((dc.get() / 3.0 - 1.0).abs() < 1e-9 && (nyq.get() / 0.6 - 1.0).abs() < 1e-8);

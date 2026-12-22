@@ -184,7 +184,7 @@ fn the_henon_jacobian_determinant_is_minus_b_everywhere() {
 }
 
 #[test]
-fn the_classical_henon_attractor_stays_inside_its_extent_without_a_reset() {
+fn the_classical_henon_attractor_stays_inside_its_full_scale_without_a_reset() {
     let mut orbit = Iterated::<f64, _, 2>::new(henon(), [0.1, 0.1]).unwrap();
     let (mut max_x, mut max_y) = (0.0f64, 0.0f64);
     for _ in 0..1_000_000 {
@@ -287,7 +287,7 @@ fn the_lorenz_energy_rate_identity_holds() {
 }
 
 #[test]
-fn the_lorenz_orbit_stays_inside_the_trapping_ball_and_its_extent() {
+fn the_lorenz_orbit_stays_inside_the_trapping_ball_and_its_full_scale() {
     let mut orbit = flow(Lorenz::classical(), 0.01, [1.0, 1.0, 1.0]);
     let radius = 8.0 / 3.0 * 38.0;
     let (mut max_x, mut min_z, mut max_z) = (0.0f64, f64::MAX, 0.0f64);
@@ -331,7 +331,7 @@ fn the_rossler_fixed_points_and_divergence_are_the_closed_form_ones() {
 }
 
 #[test]
-fn the_rossler_orbit_stays_inside_its_extent_without_a_reset() {
+fn the_rossler_orbit_stays_inside_its_full_scale_without_a_reset() {
     let mut orbit = flow(Rossler::classical(), 0.02, [1.0, 1.0, 1.0]);
     let mut max_x = 0.0f64;
     for _ in 0..500_000 {
@@ -416,9 +416,9 @@ fn restart_returns_to_the_start_and_keeps_the_count() {
     assert_eq!(first, again);
 }
 
-/// A state past the extent gives the end of the range, not a value beyond it.
+/// A state past the full scale gives the end of the range, not a value beyond it.
 #[test]
-fn the_output_clamps_a_state_past_the_extent() {
+fn the_output_clamps_a_state_past_the_full_scale() {
     assert_eq!(henon().output([3.0f64, 0.0]), 1.0);
     assert_eq!(henon().output([-3.0f64, 0.0]), -1.0);
     close(henon().output([0.75f64, 0.0]), 0.5, 1e-15);

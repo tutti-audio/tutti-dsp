@@ -5,9 +5,9 @@ use crate::{Coefficient, Flow};
 /// The state is outside the system's bound past this magnitude in any coordinate.
 const ESCAPE: f64 = 1000.0;
 
-/// The extent of the output: `x` is divided by this and clamped to `[-1, 1]`. The classical
+/// The full scale of the output: `x` is divided by this and clamped to `[-1, 1]`. The classical
 /// attractor keeps `|x|` below it.
-const EXTENT: f64 = 15.0;
+const FULL_SCALE: f64 = 15.0;
 
 /// The Rossler system `dx/dt = -y - z`, `dy/dt = x + a y`, `dz/dt = b + z (x - c)` of O. E.
 /// Rossler, "An equation for continuous chaos", Phys. Lett. A 57, 1976. The equations and the
@@ -19,7 +19,7 @@ const EXTENT: f64 = 15.0;
 ///
 /// The system is [contained](Flow::contains) while every coordinate is finite and below 1000 in
 /// magnitude; the output is `x / 15` clamped to `[-1, 1]`, from the classical attractor's measured
-/// extent.
+/// largest value.
 ///
 /// ```
 /// use tutti_dsp_chaos::{Flow, Rossler};
@@ -69,6 +69,6 @@ impl<F: Real> Flow<F, 3> for Rossler {
     }
 
     fn output(&self, x: [F; 3]) -> F {
-        crate::runner::scaled(x[0], F::lit(EXTENT))
+        crate::runner::scaled(x[0], F::lit(FULL_SCALE))
     }
 }

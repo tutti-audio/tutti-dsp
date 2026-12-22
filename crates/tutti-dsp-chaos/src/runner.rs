@@ -26,9 +26,9 @@ pub trait Flow<F: Real, const N: usize> {
     fn output(&self, x: [F; N]) -> F;
 }
 
-/// `x / extent`, clamped to `[-1, 1]`.
-pub(crate) fn scaled<F: Real>(x: F, extent: F) -> F {
-    let y = x / extent;
+/// `x / full_scale`, clamped to `[-1, 1]`.
+pub(crate) fn scaled<F: Real>(x: F, full_scale: F) -> F {
+    let y = x / full_scale;
     if y > F::ONE {
         F::ONE
     } else if y < -F::ONE {

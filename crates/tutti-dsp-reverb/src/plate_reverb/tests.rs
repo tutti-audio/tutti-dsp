@@ -352,7 +352,7 @@ fn rings_past(
 /// The trip at the frequency where the four lattices take longest is longer than the larger of the two
 /// ends (DC and Nyquist) the tail was built on, and a tone there rings past that figure: the
 /// reviewer's burst at 0.4957 rad, 8 s decay, 48 kHz, 800000 frames, rang 657854 frames past it against
-/// a declared 640 thousand. The declared tail covers it, and a tone burst at the slowest frequency and
+/// a tail of 640 thousand frames. The declared tail covers it, and a tone burst at the slowest frequency and
 /// around it never rings past.
 #[test]
 fn a_tone_at_the_slowest_frequency_rings_inside_the_tail() {

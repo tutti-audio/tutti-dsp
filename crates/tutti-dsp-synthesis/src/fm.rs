@@ -512,7 +512,7 @@ impl<F: Real> Stack<F> {
 /// A two-operator voice with a carrier at `fc` and a sine modulator at `fm` of unit level has the
 /// line spectrum `sum_k J_k(I) sin(2 pi (fc + k fm) t)`, where `J_k` is the Bessel function of the
 /// first kind of order `k` (Chowning): the index is the modulation depth in radians and the
-/// sidebands' extent follows it. The sidebands reach well past the carrier, so the voice runs at a
+/// width of the sidebands follows it. The sidebands reach well past the carrier, so the voice runs at a
 /// multiple of the rate through an [`Oversampler`] and comes back to the base rate through its
 /// half-band filters, which leave what folds back at the level of their stopband.
 ///

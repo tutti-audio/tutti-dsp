@@ -100,9 +100,9 @@ impl Position {
 #[non_exhaustive]
 pub enum ShoeboxError {
     /// A dimension is zero.
-    #[error("the room has no extent on axis {axis:?}")]
+    #[error("the room has zero size on axis {axis:?}")]
     Empty {
-        /// The axis with no extent.
+        /// The axis of zero size.
         axis: Axis,
     },
     /// The source is outside the room.
@@ -156,7 +156,7 @@ pub enum ShoeboxError {
 ///
 /// With the `serde` feature a room saves as its size, the two positions, the absorption of each wall
 /// (in the order of [`Wall`]), the order, the speed of sound and whether the direct sound is a tap.
-/// It is read back through [`new`](Self::new), which refuses a room with no extent and a source or
+/// It is read back through [`new`](Self::new), which refuses a room of zero size and a source or
 /// listener outside it, then the `with_*` methods, so a room read is one the constructor makes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
@@ -175,7 +175,7 @@ pub struct ShoeboxRoom {
 }
 
 impl ShoeboxRoom {
-    /// A room of `size` (its extent on each axis, from 0) with the source and the listener at the
+    /// A room of `size` (its length on each axis, from 0) with the source and the listener at the
     /// given positions in it, every wall absorbing `absorption`, first order, the speed of sound in
     /// air and no direct path.
     ///

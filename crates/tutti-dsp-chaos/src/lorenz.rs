@@ -2,9 +2,9 @@ use tutti_units::Real;
 
 use crate::{Coefficient, Flow};
 
-/// The extent of the output: `x` is divided by this and clamped to `[-1, 1]`. The classical
+/// The full scale of the output: `x` is divided by this and clamped to `[-1, 1]`. The classical
 /// attractor keeps `|x|` below it.
-const EXTENT: f64 = 25.0;
+const FULL_SCALE: f64 = 25.0;
 
 /// The Lorenz system `dx/dt = sigma (y - x)`, `dy/dt = x (rho - z) - y`, `dz/dt = x y - beta z`
 /// (E. N. Lorenz, "Deterministic nonperiodic flow", J. Atmos. Sci. 20, 1963, Eqs. 25 to 27, with
@@ -24,7 +24,7 @@ const EXTENT: f64 = 25.0;
 /// [contained](Flow::contains) inside this ball: an orbit that leaves it (a step too large for
 /// the integrator, a non-finite state) is reset. The ball is loose (`R` is about 101 at the
 /// classical values); the output is `x / 25` clamped to `[-1, 1]`, from the classical attractor's
-/// measured extent.
+/// measured largest value.
 ///
 /// ```
 /// use tutti_dsp_chaos::{Flow, Lorenz};
@@ -87,6 +87,6 @@ impl<F: Real> Flow<F, 3> for Lorenz {
     }
 
     fn output(&self, x: [F; 3]) -> F {
-        crate::runner::scaled(x[0], F::lit(EXTENT))
+        crate::runner::scaled(x[0], F::lit(FULL_SCALE))
     }
 }

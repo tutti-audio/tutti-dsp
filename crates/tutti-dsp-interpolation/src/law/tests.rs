@@ -276,8 +276,8 @@ fn exp_midpoint_and_fractional_power_meet_their_closed_forms() {
     assert!((got - want).abs() < 1e-16, "0.5^2.5: {got} vs {want}");
 }
 
-/// Every shape of law at both extremes of its parameter, for the lane tests.
-const LANE_LAWS: [Law; 14] = [
+/// Every shape of law at both extremes of its parameter, for the `f32` tests.
+const EVERY_SHAPE: [Law; 14] = [
     Law::Linear,
     Law::Hold,
     Law::PowerIn(Exponent::new(2.0).unwrap()),
@@ -301,7 +301,7 @@ fn grid() -> impl Iterator<Item = f32> {
 }
 
 #[test]
-fn an_f32_lane_meets_the_closed_forms() {
+fn eval_in_f32_meets_the_closed_forms() {
     assert_eq!(Law::Linear.eval_in(0.25_f32), 0.25);
     assert_eq!(
         Law::PowerIn(Exponent::new(2.0).unwrap()).eval_in(0.5_f32),
@@ -315,16 +315,16 @@ fn an_f32_lane_meets_the_closed_forms() {
 }
 
 #[test]
-fn an_f32_lane_runs_from_0_to_1_for_every_law() {
-    for law in LANE_LAWS {
+fn eval_in_f32_runs_from_0_to_1_for_every_law() {
+    for law in EVERY_SHAPE {
         assert_eq!(law.eval_in(0.0_f32), 0.0, "{law:?} at 0");
         assert_eq!(law.eval_in(1.0_f32), 1.0, "{law:?} at 1");
     }
 }
 
 #[test]
-fn an_f32_lane_pins_nan_to_0_and_clamps_out_of_range() {
-    for law in LANE_LAWS {
+fn eval_in_f32_pins_nan_to_0_and_clamps_out_of_range() {
+    for law in EVERY_SHAPE {
         assert_eq!(law.eval_in(f32::NAN), 0.0, "{law:?} at NaN");
         assert_eq!(law.eval_in(-3.0_f32), 0.0, "{law:?} below 0");
         assert_eq!(law.eval_in(f32::NEG_INFINITY), 0.0, "{law:?} at -inf");
@@ -334,8 +334,8 @@ fn an_f32_lane_pins_nan_to_0_and_clamps_out_of_range() {
 }
 
 #[test]
-fn an_f32_lane_is_monotone_within_0_and_1() {
-    for law in LANE_LAWS {
+fn eval_in_f32_is_monotone_within_0_and_1() {
+    for law in EVERY_SHAPE {
         let mut prev = 0.0_f32;
         for t in grid() {
             let y = law.eval_in(t);
@@ -352,9 +352,9 @@ fn an_f32_lane_is_monotone_within_0_and_1() {
 /// the grid; `Exp(±64)` is the widest case, its exponent argument `k·t` up to
 /// 64 being exact on this dyadic grid.
 #[test]
-fn an_f32_lane_is_within_8_ulps_of_the_f64_law() {
+fn eval_in_f32_is_within_8_ulps_of_the_f64_law() {
     const BOUND: f64 = 8.0 * f32::EPSILON as f64;
-    for law in LANE_LAWS {
+    for law in EVERY_SHAPE {
         for t in grid() {
             let wide = law.eval_in(f64::from(t));
             let narrow = f64::from(law.eval_in(t));
@@ -367,7 +367,7 @@ fn an_f32_lane_is_within_8_ulps_of_the_f64_law() {
 }
 
 #[test]
-fn a_law_parameter_crosses_into_the_lane_float_as_its_value() {
+fn a_law_parameter_crosses_into_the_eval_float_as_its_value() {
     use tutti_units::Real;
     assert_eq!(f32::from_unit(Curvature::new(-64.0).unwrap()), -64.0_f32);
     assert_eq!(f32::from_unit(Curvature::new(2.5).unwrap()), 2.5_f32);

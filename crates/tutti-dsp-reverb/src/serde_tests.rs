@@ -278,7 +278,7 @@ fn a_shoebox_room_round_trips_through_its_constructor() {
         value[field] = replacement;
         serde_json::from_value::<ShoeboxRoom>(value)
     };
-    // A room with no extent, a source outside the room and a listener outside it.
+    // A room of zero size, a source outside the room and a listener outside it.
     assert!(with("size", serde_json::json!([10.0, 0.0, 6.0])).is_err());
     let outside = serde_json::json!({"x": 11.0, "y": 1.0, "z": 1.0});
     assert!(with("source", outside.clone()).is_err());

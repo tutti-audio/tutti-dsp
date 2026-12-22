@@ -164,7 +164,7 @@ fn the_direct_path_is_a_tap_when_asked_and_a_near_one_is_not_louder() {
     assert_eq!(direct(room(2.5)).1, 1.0);
 }
 
-/// A source or a listener outside the room is refused, and a room with no extent; a position on a
+/// A source or a listener outside the room is refused, and a room of zero size; a position on a
 /// wall is inside.
 #[test]
 fn a_source_or_listener_outside_the_room_is_refused() {

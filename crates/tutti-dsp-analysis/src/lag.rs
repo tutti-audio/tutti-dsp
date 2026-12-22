@@ -32,7 +32,7 @@ pub struct LagPeak<F> {
 ///
 /// The view holds the lags `-negative..=positive`. For a correlation of `a` against `b` that is
 /// linear (a transform of `a.len() + b.len() - 1` points or more), `positive` is `a.len() - 1` and
-/// `negative` is `b.len() - 1`; a smaller extent reads only the short lags and leaves out the
+/// `negative` is `b.len() - 1`; a smaller `positive` or `negative` reads only the short lags and leaves out the
 /// ones a short transform aliased. A **positive lag `k` means `a` is a delayed copy of `b`**.
 ///
 /// ```

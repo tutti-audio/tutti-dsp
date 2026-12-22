@@ -387,10 +387,10 @@ impl<F: Float> Wsola<F> {
             }
         }
         for c in 0..channels {
-            let lane = &mut self.overlap[c * self.grain..(c + 1) * self.grain];
-            self.ready[c * self.hop..(c + 1) * self.hop].copy_from_slice(&lane[..self.hop]);
-            lane.copy_within(self.hop.., 0);
-            lane[self.hop..].fill(F::ZERO);
+            let channel = &mut self.overlap[c * self.grain..(c + 1) * self.grain];
+            self.ready[c * self.hop..(c + 1) * self.hop].copy_from_slice(&channel[..self.hop]);
+            channel.copy_within(self.hop.., 0);
+            channel[self.hop..].fill(F::ZERO);
         }
         self.ready_at = 0;
         self.last = Some(cut);
