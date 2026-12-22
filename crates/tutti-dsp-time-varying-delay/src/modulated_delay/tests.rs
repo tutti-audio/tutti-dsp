@@ -773,7 +773,7 @@ fn assert_tail_covers_worst_input(mode: InterpolationMode, s: &Sweep, floor: Db,
     let Tail::Finite(tail) = ModulatedDelay::<f32>::new(&layout, s).tail(floor) else {
         panic!("a sweep rings for ever")
     };
-    tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
+    let exercised = tutti_dsp_fixtures::assert_tail_covers_probed_worst_input(
         &format!("{mode:?} {floor:?} {s:?}"),
         tail.get(),
         floor,
@@ -789,6 +789,10 @@ fn assert_tail_covers_worst_input(mode: InterpolationMode, s: &Sweep, floor: Db,
             )]
         },
     );
+    assert!(
+        exercised > 0,
+        "{mode:?} {s:?}: the probe at the tail is silent"
+    );
 }
 
 /// A sweep at rest on its centre and one that moves a long way, at the usual floor, for the reads
@@ -798,7 +802,11 @@ fn the_tail_covers_the_input_signed_to_ring_longest() {
     let (linear, cubic) = (InterpolationMode::Linear, InterpolationMode::CubicHermite);
     assert_tail_covers_worst_input(linear, &sweep(0.002, 0.0, 0.5, 0.7), TAIL_FLOOR, 400);
     assert_tail_covers_worst_input(linear, &sweep(0.002, 0.0018, 40.0, 0.7), TAIL_FLOOR, 600);
-    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0003, 40.0, 0.45), TAIL_FLOOR, 600);
+    // A depth of 0.0003 s keeps the feedback of the linear case, 0.7; the depth of 0.0018 s rings out to
+    // exactly 0 (a word under `negligible`) before the tail at the feedbacks over 0.3, which the probe
+    // reports.
+    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0003, 40.0, 0.7), TAIL_FLOOR, 600);
+    assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0018, 40.0, 0.3), TAIL_FLOOR, 600);
     // A cubic delay at rest is bounded through its response at any feedback.
     assert_tail_covers_worst_input(cubic, &sweep(0.002, 0.0, 0.5, 0.95), TAIL_FLOOR, 600);
 }
@@ -822,7 +830,8 @@ fn the_tail_of_a_sweep_that_keeps_its_reach_covers_the_input_signed_to_ring_long
 
 /// The same for the reads that weigh a frame by a negative weight, at the highest feedback a moving
 /// figure covers: a pass keeps up to 5/4 of the peak for a cubic read, and 381/256 for the highest
-/// Lagrange order, so their `g` is under 0.8 and 0.67, where the figure counts the trips of
+/// Lagrange order, so their `g` is under 0.8 and 0.67 (the cubic case is at 0.69 and order 7 at 0.5, the highest where the
+/// probe at the tail is not silent: a higher feedback rings out to exactly 0 before it), where the figure counts the trips of
 /// `k (k g)^n / (1 - k g)`. The feedbacks are low enough that the response at the figure is over
 /// `negligible` (the line writes a smaller word as 0, and a silent probe proves nothing).
 #[test]
@@ -831,10 +840,10 @@ fn the_tail_of_a_signed_read_that_keeps_its_reach_covers_the_input_signed_to_rin
     for (mode, s, length) in [
         (
             InterpolationMode::CubicHermite,
-            sweep(0.0005, 0.000_012_5, 40.0, 0.45),
+            sweep(0.0005, 0.000_012_5, 40.0, 0.69),
             600,
         ),
-        (order7, sweep(0.0005, 0.000_012_5, 40.0, 0.3), 300),
+        (order7, sweep(0.0005, 0.000_012_5, 40.0, 0.5), 300),
     ] {
         assert_tail_covers_worst_input(mode, &s, TAIL_FLOOR, length);
     }

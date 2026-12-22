@@ -1260,17 +1260,26 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_read() {
 /// few frames from the newest frame as well as far from it: a read near the newest frame has the highest
 /// centred order there is room for, whose response never exceeds 1, so the figure's bound through the
 /// response holds. Off-centre, the order 5 read at half a frame boosts its Nyquist frequency 2.5 times a
-/// pass and a loop of it at 0.9 rings far past the figure. The input is the 24 frames before the probed
-/// frame, and the feedbacks keep the response at the probed frame over `negligible` (which the line
-/// writes as 0; a loop of 1.5 frames at 0.9 is under it by the figure, and a silent probe proves
-/// nothing).
+/// pass and a loop of it at 0.9 rings far past the figure.
 #[test]
 fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_near_the_newest_frame()
 {
     for order in [2u8, 5, 7] {
         let mode = InterpolationMode::Lagrange(crate::LagrangeOrder::new(order).unwrap());
         // A loop of 1.5, 3.5 and 11.25 frames: the tap is read half a frame nearer than the output.
-        for (time, g) in [(0.000_187_5, 0.1), (0.000_437_5, 0.5), (0.001_406_25, 0.5)] {
+        // The feedback is 0.9, or the highest of 0.9, 0.8 .. 0.1 where the response at the frame the
+        // probe reads is not exactly 0 (the line writes a word under `negligible` as 0): order 5 at
+        // 1.5 frames is 0.7 and order 7 is 0.3.
+        let first = match order {
+            5 => 0.7,
+            7 => 0.3,
+            _ => 0.9,
+        };
+        for (time, g) in [
+            (0.000_187_5, first),
+            (0.000_437_5, 0.9),
+            (0.001_406_25, 0.9),
+        ] {
             let layout = mono(mode);
             let c = controls(time, g, 0.0);
             let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(TAIL_FLOOR));
@@ -1283,7 +1292,7 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_nea
                 &[&h],
                 tail,
                 TAIL_FLOOR,
-                24,
+                tail,
                 run,
             );
         }

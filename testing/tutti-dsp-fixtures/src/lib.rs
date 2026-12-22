@@ -364,7 +364,9 @@ pub fn assert_tail_covers_worst_input<F: Real>(
 /// each output frame `length + tail` to each input frame is probed by an impulse at it, and the input
 /// is signed as those responses. `run` renders an input from the runner's start (it builds or resets
 /// the runner) and returns the output's channels; it is called `length + channels` times, on inputs of
-/// `length + tail + 1` frames and then `2 length + tail` frames.
+/// `length + tail + 1` frames and then `2 length + tail` frames. A channel whose probed response is
+/// exactly 0 for every input frame is skipped; the result is the number of channels that were checked,
+/// which a test that must exercise the bound asserts is not 0.
 ///
 /// # Panics
 ///
@@ -376,7 +378,7 @@ pub fn assert_tail_covers_probed_worst_input<F: Real>(
     floor: Db,
     length: usize,
     mut run: impl FnMut(&[F]) -> Vec<Vec<F>>,
-) {
+) -> usize {
     let from = length + tail;
     let mut rows: Vec<Vec<F>> = Vec::new();
     for m in 0..length {
@@ -388,6 +390,7 @@ pub fn assert_tail_covers_probed_worst_input<F: Real>(
             row.push(channel[from]);
         }
     }
+    let mut exercised = 0;
     for (c, row) in rows.iter().enumerate() {
         let worst: Vec<F> = row
             .iter()
@@ -401,6 +404,12 @@ pub fn assert_tail_covers_probed_worst_input<F: Real>(
                 }
             })
             .collect();
+        // A response that is exactly 0 at the probed frame for every input frame leaves a linear
+        // runner silent there for every input: the channel is skipped.
+        if worst.iter().all(|&w| w == F::ZERO) {
+            continue;
+        }
+        exercised += 1;
         let mut padded = worst.clone();
         padded.resize(2 * length + tail, F::ZERO);
         let out = run(&padded);
@@ -413,6 +422,7 @@ pub fn assert_tail_covers_probed_worst_input<F: Real>(
             &channels,
         );
     }
+    exercised
 }
 
 /// The decay curve of an impulse response `h`, in decibels, by Schroeder's backward integration
