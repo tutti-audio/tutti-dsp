@@ -45,7 +45,10 @@ fn a_convolver_processes_blocks_without_allocating() {
                 .unwrap();
                 convolver.process(&mut block).unwrap();
             }
+            // Mid-ring, then reset: both paths of `advance`.
+            convolver.advance(Samples::new(1001));
             convolver.reset();
+            convolver.advance(Samples::new(1001));
         });
         assert!(nan_seen, "the NaN reached channel 1 of the output");
         assert!(

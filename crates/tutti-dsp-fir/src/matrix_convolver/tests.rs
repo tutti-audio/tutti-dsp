@@ -247,3 +247,62 @@ fn a_bad_matrix_is_refused_by_name() {
     .unwrap();
     assert!(matrix.process(&mut block).is_err());
 }
+
+/// `advance(n)`, whole or in two calls, is `n` frames of silence through every path, bit for bit,
+/// from a reset matrix and from a ringing one.
+#[test]
+fn advance_is_the_silent_frames_it_stands_for() {
+    let sound = noise(2 * 2600, 31);
+    for len in [8, 100, 1000] {
+        for partition in [1, 8, 64] {
+            for zero_latency in [false, true] {
+                let responses: Vec<_> = (0..4)
+                    .map(|k| partitions(&noise(len, 40 + k), partition, zero_latency))
+                    .collect();
+                let new = || {
+                    MatrixConvolver::new(ChannelCount::STEREO, ChannelCount::STEREO, &responses)
+                        .unwrap()
+                };
+                for n in [1, 7, 8, 9, 17, 61, 1000, (1 << 20) + 7] {
+                    // The longest gap once: the mono test runs it over every length.
+                    if n > 1 << 20 && (partition != 64 || len != 100) {
+                        continue;
+                    }
+                    for reset in [false, true] {
+                        let go = |m: &mut MatrixConvolver<f64>, x: &[f64]| -> Vec<u64> {
+                            let half = x.len() / 2;
+                            let mut y = vec![0.0; x.len()];
+                            let mut block = Block::new(
+                                Planes::new(x, ChannelCount::STEREO).unwrap(),
+                                PlanesMut::new(&mut y, ChannelCount::STEREO).unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(block.frames(), Samples::new(half));
+                            m.process(&mut block).unwrap();
+                            y.iter().map(|v| v.to_bits()).collect()
+                        };
+                        let mut ran = new();
+                        go(&mut ran, &sound[..2 * 1043]);
+                        if reset {
+                            ran.reset();
+                        }
+                        let mut whole = ran.clone();
+                        let mut split = ran.clone();
+                        go(&mut ran, &vec![0.0; 2 * n]);
+                        whole.advance(Samples::new(n));
+                        split.advance(Samples::new(n / 3));
+                        split.advance(Samples::new(n - n / 3));
+                        let after = &sound[2 * 1043..2 * (1043 + len + 2 * partition + 17)];
+                        let want = go(&mut ran, after);
+                        let case = format!(
+                            "{len} taps, partition {partition}, zero latency {zero_latency}, \
+                             gap {n}, reset {reset}"
+                        );
+                        assert_eq!(go(&mut whole, after), want, "{case}");
+                        assert_eq!(go(&mut split, after), want, "split: {case}");
+                    }
+                }
+            }
+        }
+    }
+}

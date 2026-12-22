@@ -484,3 +484,142 @@ fn a_swap_hands_back_the_old_response() {
     let same = c.swap_response(Arc::clone(&b)).unwrap();
     assert!(Arc::ptr_eq(&same, &b));
 }
+
+/// The lengths of silence `advance` is compared over: under, at and over a partition, many
+/// partitions, and past 2^20.
+const GAPS: [usize; 8] = [1, 7, 8, 9, 17, 61, 1000, (1 << 20) + 7];
+
+/// What a runner has been through before the gap.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    /// Silence, then a reset: the skipped runner is reset, the other one never is.
+    Silence,
+    /// Sound, then a reset of both.
+    SoundThenReset,
+    /// Sound, and no reset: the gap falls while the convolver rings.
+    Ringing,
+}
+
+fn bits(y: &[f64]) -> Vec<u64> {
+    y.iter().map(|v| v.to_bits()).collect()
+}
+
+/// `advance(n)`, whole or in two calls, is `n` frames of silence, bit for bit: the output after it
+/// is the output after running them, from every kind of state, for responses of under, about and
+/// many partitions, with and without latency.
+///
+/// The longest gap runs on the partition of 64 frames alone: the silence it is compared with takes
+/// too long to run through many small blocks or a long direct head.
+#[test]
+fn advance_is_the_silent_frames_it_stands_for() {
+    let sound = noise(5000, 21);
+    for len in [8, 100, 1000] {
+        let h = ir(len);
+        // 74: a partition whose inverse transform of silence has -0.0 in it.
+        for partition in [1, 2, 5, 8, 16, 64, 74, 128, 1024] {
+            for zero_latency in [false, true] {
+                let s = spectra::<f64>(&h, partition, zero_latency);
+                for n in GAPS {
+                    if n > 1 << 20 && partition != 64 {
+                        continue;
+                    }
+                    for before in [Before::Silence, Before::SoundThenReset, Before::Ringing] {
+                        let mut ran = Convolver::new(ChannelCount::MONO, &s);
+                        // An odd count, so that the gap starts inside a partition.
+                        let first = match before {
+                            Before::Silence => vec![0.0; 13],
+                            _ => sound[..1043].to_vec(),
+                        };
+                        run(&mut ran, &first, 17);
+                        if matches!(before, Before::SoundThenReset) {
+                            ran.reset();
+                        }
+                        let mut whole = ran.clone();
+                        let mut split = ran.clone();
+                        if matches!(before, Before::Silence) {
+                            whole.reset();
+                            split.reset();
+                        }
+                        run(&mut ran, &vec![0.0; n], 4096);
+                        whole.advance(Samples::new(n));
+                        split.advance(Samples::new(n / 3));
+                        split.advance(Samples::new(n - n / 3));
+                        // Silence first, so that what is left of the ring is compared, then sound.
+                        let mut after = vec![0.0; 2 * partition + 3];
+                        after.extend_from_slice(&sound[1043..1043 + len + 2 * partition + 17]);
+                        let want = bits(&run(&mut ran, &after, 17));
+                        let case = format!(
+                            "{len} taps, partition {partition}, zero latency {zero_latency}, \
+                             gap {n}, {before:?}"
+                        );
+                        assert_eq!(bits(&run(&mut whole, &after, 17)), want, "{case}");
+                        assert_eq!(bits(&run(&mut split, &after, 17)), want, "split: {case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The longest partition the type takes: the position moves over it as over any other.
+#[test]
+fn advance_keeps_the_position_in_the_longest_partition() {
+    let s = spectra::<f32>(&ir(8), MAX_PARTITION, false);
+    let mut ran = Convolver::new(ChannelCount::MONO, &s);
+    let mut skipped = Convolver::new(ChannelCount::MONO, &s);
+    let n = MAX_PARTITION - 5;
+    run(&mut ran, &vec![0.0; n], n);
+    skipped.advance(Samples::new(n));
+    let x: Vec<f32> = noise(MAX_PARTITION + 40, 22)
+        .iter()
+        .map(|&v| v as f32)
+        .collect();
+    let bits = |y: Vec<f32>| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(
+        bits(run(&mut skipped, &x, 4096)),
+        bits(run(&mut ran, &x, 4096))
+    );
+}
+
+/// The history `advance` leaves is the one a swap of the response reads.
+#[test]
+fn a_swap_after_advance_reads_the_history_the_silence_leaves() {
+    let sound = noise(900, 23);
+    let (a, b) = (
+        spectra::<f64>(&ir(100), 8, false),
+        spectra::<f64>(&noise(100, 24), 8, false),
+    );
+    for n in [1, 9, 17, 61, 100, 1000] {
+        let mut ran = Convolver::new(ChannelCount::MONO, &a);
+        run(&mut ran, &sound[..403], 17);
+        let mut skipped = ran.clone();
+        run(&mut ran, &vec![0.0; n], 17);
+        skipped.advance(Samples::new(n));
+        drop(ran.swap_response(Arc::clone(&b)).unwrap());
+        drop(skipped.swap_response(Arc::clone(&b)).unwrap());
+        assert_eq!(
+            bits(&run(&mut skipped, &sound[403..], 17)),
+            bits(&run(&mut ran, &sound[403..], 17)),
+            "gap {n}"
+        );
+    }
+}
+
+/// A count no loop over frames or partitions could finish: the test is that the calls return.
+#[test]
+fn advance_over_any_count_returns() {
+    for zero_latency in [false, true] {
+        let s = spectra::<f64>(&ir(100), 1, zero_latency);
+        let mut c = Convolver::new(ChannelCount::STEREO, &s);
+        c.advance(Samples::new(usize::MAX));
+        let x = noise(34, 25);
+        let mut y = vec![0.0; 34];
+        let mut block = Block::new(
+            Planes::new(&x, ChannelCount::STEREO).unwrap(),
+            PlanesMut::new(&mut y, ChannelCount::STEREO).unwrap(),
+        )
+        .unwrap();
+        c.process(&mut block).unwrap();
+        c.advance(Samples::new(usize::MAX));
+    }
+}

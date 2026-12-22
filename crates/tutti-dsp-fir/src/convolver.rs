@@ -267,6 +267,9 @@ struct ChannelState<F: Float + FftFloat> {
     ring: Vec<F>,
     /// The slot of the newest frame in `ring`.
     ring_at: usize,
+    /// Whether no frame has been processed since the state was made or reset: everything a frame
+    /// reads is zero, so silence moves the position alone.
+    silent: bool,
 }
 
 impl<F: Float + FftFloat> ChannelState<F> {
@@ -289,6 +292,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
             scratch: vec![zero; scratch],
             ring: vec![F::ZERO; response.head.len()],
             ring_at: 0,
+            silent: true,
         }
     }
 
@@ -303,6 +307,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
         self.overlap.fill(F::ZERO);
         self.ring.fill(F::ZERO);
         self.ring_at = 0;
+        self.silent = true;
     }
 
     /// The sum `sum_j H_j X_(newest + back + j)` over the partitions into `sum`: the products of the
@@ -364,7 +369,9 @@ impl<F: Float + FftFloat> ChannelState<F> {
             .zip(first)
             .zip(self.overlap.iter_mut().zip(second))
         {
-            *b = y + *o;
+            // The leading zero makes a silent block +0.0, whatever signs the transform's zeros
+            // have, so the block of a silent run is the one a reset leaves.
+            *b = F::ZERO + y + *o;
             *o = z;
         }
     }
@@ -390,7 +397,8 @@ impl<F: Float + FftFloat> ChannelState<F> {
             .zip(first)
             .zip(self.overlap.iter_mut().zip(second))
         {
-            *b += y;
+            // As in `run_block`: a silent block is +0.0.
+            *b = F::ZERO + *b + y;
             *o = z;
         }
     }
@@ -410,8 +418,58 @@ impl<F: Float + FftFloat> ChannelState<F> {
         }
     }
 
+    /// Leaves the state as `frames` frames of silence through [`process`](Self::process) would, the
+    /// output aside, by at most three blocks' work whatever `frames` is.
+    fn advance(&mut self, response: &PartitionedResponse<F>, frames: usize) {
+        let p = response.partition;
+        // The position `frames` on and the partitions completed on the way, without overflow.
+        let ahead = self.pos + frames % p;
+        let (blocks, pos) = (frames / p + ahead / p, ahead % p);
+        if self.silent {
+            self.pos = pos;
+            return;
+        }
+        // The direct head: the frames of silence that are still within its length.
+        let len = self.ring.len();
+        for _ in 0..frames.min(len) {
+            self.ring_at = (self.ring_at + 1) % len;
+            self.ring[self.ring_at] = F::ZERO;
+        }
+        if blocks == 0 {
+            self.input[self.pos..pos].fill(F::ZERO);
+        } else if response.count > 0 {
+            // The partition being collected: its frames so far, then silence.
+            self.input[self.pos..p].fill(F::ZERO);
+            self.run_block(response);
+            // The blocks after it are silent. The output block and the overlap are made by the
+            // last two alone, so the ones before them only put zero spectra into the history.
+            // Where the newest slot is matters to no sum once every slot is zero.
+            let silent = blocks - 1;
+            let skipped = silent.saturating_sub(2);
+            let slots = response.count + 1;
+            let zero = Complex::new(F::ZERO, F::ZERO);
+            if skipped >= slots {
+                self.history.fill(zero);
+            } else {
+                let bins = p + 1;
+                for _ in 0..skipped {
+                    self.newest = (self.newest + slots - 1) % slots;
+                    self.history[self.newest * bins..(self.newest + 1) * bins].fill(zero);
+                }
+            }
+            for _ in 0..silent.min(2) {
+                // The forward transform uses its input as scratch.
+                self.input[..p].fill(F::ZERO);
+                self.run_block(response);
+            }
+            self.input[..p].fill(F::ZERO);
+        }
+        self.pos = pos;
+    }
+
     fn process(&mut self, response: &PartitionedResponse<F>, x: &[F], y: &mut [F]) {
         let p = response.partition;
+        self.silent &= x.is_empty();
         let mut done = 0;
         while done < x.len() {
             let run = (p - self.pos).min(x.len() - done);
@@ -606,10 +664,48 @@ impl<F: Float + FftFloat> Convolver<F> {
     /// Silences every channel: the input, the spectra of the blocks, the overlap and the direct
     /// head. The signal state alone is cleared: the response stays, and so does the position in the
     /// partition, counted from the build, so that the blocks of the sound that comes back fall where
-    /// a run of silence puts them.
+    /// a run of silence puts them. [`advance`](Self::advance) moves that position over frames that
+    /// are not processed.
     pub fn reset(&mut self) {
         for channel in &mut self.channels {
             channel.reset();
+        }
+    }
+
+    /// Moves every channel on by `frames` frames of silence without reading a block or writing one:
+    /// after it the convolver is, for every output that follows and every
+    /// [swap](Self::swap_response), bit for bit the one that ran the silence. The position in the
+    /// partition moves with the rest, so the next transform falls on the same frame.
+    ///
+    /// It asks nothing of the state: a convolver with sound still ringing loses the frames of the
+    /// ring that fall in those `frames`, and keeps the rest.
+    ///
+    /// # Real-time
+    ///
+    /// Allocates nothing, and its cost does not grow with `frames`. For a convolver not processed
+    /// since it was built or [reset](Self::reset) it moves a counter per channel. Otherwise it does,
+    /// per channel, at most three partitions' worth of the work of [`process`](Self::process) (a
+    /// transform, the sum over every partition and an inverse transform each) and clears at most the
+    /// history of spectra and the direct head.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use tutti_buffers::{ChannelCount, Planes};
+    /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
+    /// use tutti_units::Samples;
+    ///
+    /// let ir = [1.0f32; 100];
+    /// let response = Arc::new(PartitionedResponse::new(&Planes::mono(&ir), Samples::new(8)).unwrap());
+    /// let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, &response);
+    /// convolver.reset();
+    /// // A node that skipped a second of silence moves on by it.
+    /// convolver.advance(Samples::new(48_000));
+    /// ```
+    pub fn advance(&mut self, frames: Samples) {
+        for channel in &mut self.channels {
+            channel.advance(&self.response, frames.get());
         }
     }
 

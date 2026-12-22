@@ -3,7 +3,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
-use tutti_units::{Latency, Tail};
+use tutti_units::{Latency, Samples, Tail};
 
 use crate::{Convolver, FftFloat, PartitionedResponse};
 
@@ -168,6 +168,15 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
     pub fn reset(&mut self) {
         for path in &mut self.paths {
             path.reset();
+        }
+    }
+
+    /// Moves every path on by `frames` frames of silence, as [`Convolver::advance`] does: bit for
+    /// bit the matrix that ran the silence, at a cost that does not grow with `frames` and with no
+    /// condition on the state. Allocates nothing.
+    pub fn advance(&mut self, frames: Samples) {
+        for path in &mut self.paths {
+            path.advance(frames);
         }
     }
 
