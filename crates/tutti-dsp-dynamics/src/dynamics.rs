@@ -1,15 +1,18 @@
-use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_interpolation::Ramp;
+use core::ops::Range;
+
+use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, Planes, PlanesMut};
+use tutti_dsp_interpolation::{Modulation, Ramp};
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Ballistics, Db, Latency, SampleRate, Samples, Seconds, Tail};
 
 use crate::Follower;
 use crate::common::{
-    MAX_MAKEUP, UNDER_FLOOR, clamp_db, db_gain, driven, for_chunks, level_db, ramp_tail,
-    scale_by_gains,
+    MAX_MAKEUP, MAX_THRESHOLD, UNDER_FLOOR, clamp_db, db_gain, for_chunks, level_db, moved,
+    ramp_tail, scale_by_gains,
 };
 use crate::curve::GainCurve;
 use crate::error::{ControlsError, within};
+use crate::follower::DrivenPole;
 use crate::key::expect_key;
 use crate::key_filter::{KeyFilter, KeyPath};
 
@@ -58,19 +61,66 @@ impl<C: Default> Default for DynamicsControls<C> {
     }
 }
 
-/// The per-frame control signal a processor reads beside its audio, `None` where nothing drives
-/// it. A signal is as long as the frames a call renders; a frame past its end, or one that is not
-/// finite, is not driven and reads the set control.
+/// The per-frame offsets a [`Dynamics`] adds to its controls, in the audio's float. All four are
+/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
+/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
+/// [`process`](Dynamics::process) refuses a shorter one and renders nothing.
+///
+/// Each frame's offset is added by its law to the control's value at that frame (the makeup's after
+/// its ramp) and the sum is clamped into the control's domain. An offset is never smoothed. A frame
+/// that is not finite, or whose result is not finite, is an offset of 0.
+///
+/// The ratio and the knee are the curve's and have no signal.
 #[derive(Clone, Copy, Debug)]
-pub struct DynamicsSignals<'a, F: Float> {
-    /// A threshold in dB for each frame of the block. A frame that is missing or not finite uses
-    /// the curve's own threshold.
-    pub threshold: Option<&'a [F]>,
+pub struct DynamicsSignals<'a, F> {
+    /// The offset of the curve's threshold, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear)
+    /// adds it). The sum is clamped into [`MAX_THRESHOLD`] either way.
+    pub threshold: Modulation<'a, F>,
+    /// The offset of the makeup, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
+    /// it). The sum is clamped into [`MAX_MAKEUP`] either way.
+    pub makeup: Modulation<'a, F>,
+    /// The offset of the attack time constant. The law to give it is
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves): a time constant is a positive scale,
+    /// so +1 doubles it and -1 halves it whatever it is, and no offset takes it below 0, where a
+    /// [`Linear`](tutti_dsp_interpolation::Offset::Linear) offset in seconds that suits a 100 ms
+    /// time wipes out a 1 ms one. A time of 0 stays 0 in octaves. The sum is clamped to 0 or more.
+    pub attack: Modulation<'a, F>,
+    /// The offset of the release time constant, as for `attack`.
+    pub release: Modulation<'a, F>,
 }
 
-impl<F: Float> Default for DynamicsSignals<'_, F> {
-    fn default() -> Self {
-        Self { threshold: None }
+impl<F: Float> DynamicsSignals<'_, F> {
+    /// Refuses a signal shorter than `frames`.
+    pub(crate) fn check(&self, frames: Samples) -> Result<(), BlockMismatch> {
+        self.threshold.check(frames)?;
+        self.makeup.check(frames)?;
+        self.attack.check(frames)?;
+        self.release.check(frames)
+    }
+
+    /// Whether no frame of the first `frames` moves anything.
+    pub(crate) fn is_zero(&self, frames: Samples) -> bool {
+        self.threshold.is_zero(frames)
+            && self.makeup.is_zero(frames)
+            && self.attack.is_zero(frames)
+            && self.release.is_zero(frames)
+    }
+
+    /// The signals of the frames `range`, which each of them has.
+    pub(crate) fn slice(&self, range: Range<usize>) -> Self {
+        Self {
+            threshold: part(self.threshold, range.clone()),
+            makeup: part(self.makeup, range.clone()),
+            attack: part(self.attack, range.clone()),
+            release: part(self.release, range),
+        }
+    }
+}
+/// The frames `range` of `signal`.
+fn part<F>(signal: Modulation<'_, F>, range: Range<usize>) -> Modulation<'_, F> {
+    Modulation {
+        law: signal.law,
+        frames: &signal.frames[range],
     }
 }
 
@@ -84,6 +134,9 @@ fn rest_change<F: Float, C: GainCurve>(curve: &C, threshold: F) -> F {
 struct Design<F, C> {
     curve: C,
     threshold: F,
+    /// The threshold in dB and the times, which the offsets are added to.
+    threshold_db: f64,
+    times: Ballistics,
     follower: Follower<F>,
     makeup: F,
 }
@@ -109,10 +162,12 @@ struct Design<F, C> {
 /// The key is the side-chain, or the input itself for a processor on its own signal: pass
 /// `block.input()`. A key with no channels is not connected and reads as silence (the level floor,
 /// [`Db::FLOOR`]), which a downward curve leaves alone and an upward curve lifts as far as its
-/// range. The threshold may be driven per frame ([`DynamicsSignals`]); every other control is
-/// block-rate, and the follower smooths what they move. The makeup multiplies the output directly,
+/// range. The threshold, the makeup, the attack and the release take per-frame offsets
+/// ([`DynamicsSignals`]); the ratio, the knee and the rest are block-rate, and the follower smooths
+/// what they move. The makeup multiplies the output directly,
 /// so a step in it would click: it ramps over the `steps` the processor was built with
-/// ([`GAIN_RAMP`](crate::GAIN_RAMP) is the default length).
+/// ([`GAIN_RAMP`](crate::GAIN_RAMP) is the default length), or over the frames of a
+/// [`retarget_clamped_in`](Self::retarget_clamped_in).
 ///
 /// A processor has no latency (the detector is on the signal and the key, never ahead of them). Its
 /// output is silent as soon as its signal is, but its gain keeps moving after the key goes
@@ -125,6 +180,7 @@ struct Design<F, C> {
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals, GAIN_RAMP};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::{CompressionRatio, Db, SampleRate};
 ///
 /// let rate = SampleRate::HZ_48000;
@@ -141,7 +197,11 @@ struct Design<F, C> {
 /// let mut output = [0.0f32; 64];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 /// // The processor listens to its own input.
-/// compressor.process(DynamicsSignals::default(), block.input(), &mut block).unwrap();
+/// // Nothing drives the controls.
+/// let zeros = [0.0f32; 64];
+/// let still = Modulation { law: Offset::Linear, frames: &zeros };
+/// let signals = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
+/// compressor.process(signals, block.input(), &mut block).unwrap();
 /// // An instant attack reduces by (1 - 1/4) * 20 = 15 dB at once.
 /// let want = 10f32.powf(-15.0 / 20.0);
 /// assert!((output[0] - want).abs() < 1e-5);
@@ -153,14 +213,18 @@ pub struct Dynamics<F: Float, C> {
     design: Design<F, C>,
     /// The frames the makeup ramps over.
     steps: Samples,
-    /// The makeup in dB, ramping over `steps`.
+    /// The makeup in dB, ramping over `steps`, or the frames the retarget that set it asked for.
     makeup: Ramp<F>,
+    /// The length of the makeup's ramp, the one in flight.
+    ramp: Samples,
     /// The smoothed gain change, in dB.
     change: OnePoleState<F>,
     /// The farthest the smoothed gain change has been from 0 dB since the last
     /// [`take_deepest`](Self::take_deepest), as a magnitude.
     deepest: F,
     key: KeyPath<F>,
+    /// Whether an offset of the last call moved a control.
+    modulated: bool,
 }
 
 impl<F: Float, C: GainCurve> Dynamics<F, C> {
@@ -176,14 +240,18 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             design: Design {
                 curve,
                 threshold: F::ZERO,
+                threshold_db: 0.0,
+                times: instant(),
                 follower: Follower::HOLD,
                 makeup: F::ZERO,
             },
             steps,
             makeup: Ramp::new(F::ZERO).steps(steps),
+            ramp: steps,
             change: OnePoleState::ZERO,
             deepest: F::ZERO,
             key: KeyPath::new(width, rate),
+            modulated: false,
         };
         processor.retarget_clamped(&DynamicsControls::new(curve));
         processor
@@ -203,6 +271,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         self.deepest = F::ZERO;
         self.makeup.jump_to_target();
         self.key.reset();
+        self.modulated = false;
     }
 
     /// Whether the processor has come to rest on a silent key: one more frame of it changes no
@@ -215,6 +284,10 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// and is at rest only once the renderer's flush-to-zero has taken it to 0. The reading of
     /// [`take_deepest`](Self::take_deepest) is not state in this sense. Costs one step of the follower
     /// and a pass over the key filter's states, and allocates nothing.
+    ///
+    /// The frames of silence are at offsets of zero ([`DynamicsSignals`]): the answer is of the
+    /// controls, whatever the offsets of the last call were. A caller that drives a control does
+    /// not skip.
     #[must_use]
     pub fn is_at_rest(&self) -> bool {
         if self.makeup.is_moving() || !self.key.is_at_rest() {
@@ -260,7 +333,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     pub fn retarget(&mut self, controls: &DynamicsControls<C>) -> Result<(), ControlsError> {
         let makeup = self.check(controls)?;
         self.key.retarget(controls.key_filter)?;
-        self.adopt(controls, makeup);
+        self.adopt(controls, makeup, self.steps);
         Ok(())
     }
 
@@ -271,20 +344,34 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// to handle. Controls that [`retarget`](Self::retarget) accepts take effect as they do
     /// there. Allocates nothing.
     pub fn retarget_clamped(&mut self, controls: &DynamicsControls<C>) {
-        let makeup = clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get();
-        self.key.retarget_clamped(controls.key_filter);
-        self.adopt(controls, makeup);
+        self.retarget_clamped_in(controls, self.steps);
     }
 
-    /// Takes `controls` whose makeup, `makeup` dB, and key filter are already in range.
-    fn adopt(&mut self, controls: &DynamicsControls<C>, makeup: f64) {
+    /// As [`retarget_clamped`](Self::retarget_clamped), with a makeup that moves reaching its new
+    /// value in `steps` frames and not in the ramp the processor was built with, as
+    /// [`Ramp::retarget_in`] does: a caller that sends a makeup every block ramps each over the
+    /// block. A makeup that is already the target leaves its ramp as it is. Allocates nothing.
+    pub fn retarget_clamped_in(&mut self, controls: &DynamicsControls<C>, steps: Samples) {
+        let makeup = clamp_db(controls.makeup, -MAX_MAKEUP, MAX_MAKEUP).get();
+        self.key.retarget_clamped(controls.key_filter);
+        self.adopt(controls, makeup, steps);
+    }
+
+    /// Takes `controls` whose makeup, `makeup` dB, and key filter are already in range, a makeup
+    /// that moves over `steps` frames.
+    fn adopt(&mut self, controls: &DynamicsControls<C>, makeup: f64, steps: Samples) {
         self.design = Design {
             curve: controls.curve,
             threshold: F::from_unit(controls.curve.threshold()),
+            threshold_db: controls.curve.threshold().get(),
+            times: controls.times,
             follower: Follower::new(controls.times, self.rate),
             makeup: F::from_design(makeup),
         };
-        self.makeup.retarget(self.design.makeup);
+        if self.design.makeup != self.makeup.target() {
+            self.ramp = steps;
+        }
+        self.makeup.retarget_in(self.design.makeup, steps);
     }
 
     /// Checks `controls` as [`retarget`](Self::retarget) does, changing nothing: the makeup in dB when
@@ -328,8 +415,12 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// threshold lies at or under the floor, the gain change at silence is not 0 dB and the
     /// follower may move either way, so the slower of the attack and the release counts. The
     /// distance is the gain change's, in dB, at the moment the key goes silent; a gain change that
-    /// is already near its rest takes less. A threshold driven per frame ([`DynamicsSignals`]) is
-    /// not known here: the figure is for the curve's own.
+    /// is already near its rest takes less.
+    ///
+    /// The figure is for offsets of zero. After a call in which an offset moved a control
+    /// ([`DynamicsSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
+    /// [`reset`](Self::reset): the offsets set the threshold and the times frame by frame, and no
+    /// figure of the controls bounds them.
     ///
     /// The two add because the gain can start easing for good only once the key filter's output
     /// reads as silence. Its ring is the section's tail to `floor` or to [`Db::FLOOR`], whichever is
@@ -343,7 +434,8 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// not reached by then), since the filter's ring reads levels under the floor before it is 0.
     ///
     /// The tail is of the gain and not of the output, which is silent as soon as its input is. The
-    /// makeup ramp counts its full length while it is moving and nothing once it has arrived (or
+    /// makeup ramp counts its full length (the built one, or that of
+    /// [`retarget_clamped_in`](Self::retarget_clamped_in)) while it is moving and nothing once it has arrived (or
     /// [`jump_to_target`](Self::jump_to_target) took it there).
     ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
@@ -355,7 +447,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             &d.follower,
             &d.curve,
             d.threshold,
-            self.makeup.is_moving(),
+            self.makeup.is_moving().then_some(self.ramp),
             floor,
         )
     }
@@ -369,22 +461,29 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             &Follower::new(controls.times, self.rate),
             &controls.curve,
             F::from_unit(controls.curve.threshold()),
-            self.makeup.is_moving() || self.makeup.target() != makeup,
+            if self.makeup.target() != makeup {
+                Some(self.steps)
+            } else {
+                self.makeup.is_moving().then_some(self.ramp)
+            },
             floor,
         )
     }
 
     /// The tail of a gain that follows `curve` at `threshold` through `follower`, after the key
-    /// filter's ring `key`, and of the makeup ramp where it `moves`.
+    /// filter's ring `key`, and of the makeup `ramp` where one is in flight.
     fn tail_of(
         &self,
         key: Tail,
         follower: &Follower<F>,
         curve: &C,
         threshold: F,
-        moves: bool,
+        ramp: Option<Samples>,
         floor: Db,
     ) -> Tail {
+        if self.modulated {
+            return Tail::Unknown;
+        }
         let rest = rest_change(curve, threshold);
         if key != Tail::None && curve.gain_change(F::from_design(UNDER_FLOOR), threshold) != rest {
             return Tail::Unknown;
@@ -396,12 +495,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
                 .release_tail(floor)
                 .max(follower.attack_tail(floor))
         };
-        let ramp = if moves {
-            ramp_tail(self.steps)
-        } else {
-            Tail::None
-        };
-        key.then(follow).max(ramp)
+        key.then(follow).max(ramp.map_or(Tail::None, ramp_tail))
     }
 
     /// The most makeup the output can have from now on, in dB: the ramp's value or its target,
@@ -415,14 +509,17 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
     /// Channel `c` of the input feeds channel `c` of the output. The makeup moves along its ramp,
     /// one step a frame.
     ///
-    /// `signals` can drive the threshold per frame. `key` is the signal the level is measured on:
+    /// `signals` offset the threshold, the makeup, the attack and the release frame by frame
+    /// ([`DynamicsSignals`]). A call whose offsets are all zero runs the loop that reads no signal.
+    /// `key` is the signal the level is measured on:
     /// pass `block.input()` to measure the input itself, or an empty [`Planes::default()`] for none
     /// (silence). Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the processor's width or the key has
-    /// channels at another frame count than the block. Nothing is processed then.
+    /// [`BlockMismatch`] when the block's channels are not the processor's width, the key has
+    /// channels at another frame count than the block or a signal is shorter than the block.
+    /// Nothing is processed then.
     pub fn process(
         &mut self,
         signals: DynamicsSignals<'_, F>,
@@ -432,15 +529,20 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
         block.check_channels(self.width, self.width)?;
         expect_key(block, &key)?;
         let frames = block.frames();
+        signals.check(frames)?;
+        self.modulated = !signals.is_zero(frames);
         let (input, mut output) = block.split();
+        if self.modulated {
+            self.modulated_frames(&signals, &key, &input, &mut output);
+            return Ok(());
+        }
         let d = self.design;
         let makeup = self.makeup.block(frames);
         for_chunks(frames.get(), |chunk, gains| {
             self.key.levels(&key, chunk.clone(), gains);
             for (k, g) in gains.iter_mut().enumerate() {
                 let i = chunk.start + k;
-                let threshold = driven(signals.threshold, i).unwrap_or(d.threshold);
-                let target = d.curve.gain_change(level_db(*g), threshold);
+                let target = d.curve.gain_change(level_db(*g), d.threshold);
                 let change = d.follower.step_by_depth(&mut self.change, target);
                 self.deepest = self.deepest.max(change.abs());
                 *g = db_gain(makeup.at(i) + change);
@@ -448,6 +550,59 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
             scale_by_gains(&input, &mut output, chunk, gains);
         });
         Ok(())
+    }
+
+    /// The loop of [`process`](Self::process) whose controls move by the offsets of `signals`.
+    fn modulated_frames(
+        &mut self,
+        signals: &DynamicsSignals<'_, F>,
+        key: &Planes<'_, F>,
+        input: &Planes<'_, F>,
+        output: &mut PlanesMut<'_, F>,
+    ) {
+        let frames = Samples::new(input.frames().get());
+        let d = self.design;
+        let makeup = self.makeup.block(frames);
+        let mut attack = DrivenPole::new(
+            d.follower.attack_pole(),
+            d.times.attack(),
+            Seconds::ZERO,
+            self.rate,
+        );
+        let mut release = DrivenPole::new(
+            d.follower.release_pole(),
+            d.times.release(),
+            Seconds::ZERO,
+            self.rate,
+        );
+        let limit = MAX_THRESHOLD.get();
+        let most = MAX_MAKEUP.get();
+        for_chunks(frames.get(), |chunk, gains| {
+            self.key.levels(key, chunk.clone(), gains);
+            for (k, g) in gains.iter_mut().enumerate() {
+                let i = chunk.start + k;
+                let threshold = moved(&signals.threshold, d.threshold_db, i, -limit, limit)
+                    .map_or(d.threshold, F::from_design);
+                let follower = Follower::from_poles(
+                    attack.at(&signals.attack, i),
+                    release.at(&signals.release, i),
+                );
+                let target = d.curve.gain_change(level_db(*g), threshold);
+                let change = follower.step_by_depth(&mut self.change, target);
+                self.deepest = self.deepest.max(change.abs());
+                let base = makeup.at(i);
+                let made_up = moved(&signals.makeup, base.into(), i, -most, most)
+                    .map_or(base, F::from_design);
+                *g = db_gain(made_up + change);
+            }
+            scale_by_gains(input, output, chunk, gains);
+        });
+    }
+
+    /// Records whether an offset of the last call moved a control, for a caller that renders one
+    /// call of its own in several of this processor's.
+    pub(crate) fn set_modulated(&mut self, modulated: bool) {
+        self.modulated = modulated;
     }
 }
 

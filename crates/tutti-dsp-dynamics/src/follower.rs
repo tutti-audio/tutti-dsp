@@ -2,9 +2,11 @@ use core::marker::PhantomData;
 use core::ops::Range;
 
 use tutti_buffers::{Float, Planes};
+use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_section::{OnePole, OnePoleState, ring};
 use tutti_units::{Ballistics, Db, Real, SampleRate, SampleSpan, Samples, Seconds, Tail};
 
+use crate::common::moved;
 use crate::dynamics::instant;
 use crate::key_levels;
 
@@ -81,6 +83,69 @@ impl<F: Real> Follower<F> {
     /// As [`attack_tail`](Self::attack_tail) for the release pole.
     pub(crate) fn release_tail(&self, floor: Db) -> Tail {
         pole_tail(self.release, floor)
+    }
+}
+
+impl<F: Real> Follower<F> {
+    /// The follower of the two poles.
+    pub(crate) fn from_poles(attack: OnePole<F>, release: OnePole<F>) -> Self {
+        Self { attack, release }
+    }
+
+    pub(crate) fn attack_pole(&self) -> OnePole<F> {
+        self.attack
+    }
+
+    pub(crate) fn release_pole(&self) -> OnePole<F> {
+        self.release
+    }
+}
+
+/// One pole of a follower under per-frame offsets of its time constant. The design of the last
+/// offset is kept, so an offset that repeats costs a compare. It lives for one call, over one signal.
+pub(crate) struct DrivenPole<F> {
+    /// The pole and the seconds of the time the offsets are added to.
+    base: OnePole<F>,
+    time: f64,
+    /// The shortest time a moved frame reads.
+    shortest: f64,
+    rate: SampleRate,
+    /// The bits of the offset `last` was designed for.
+    bits: u64,
+    last: OnePole<F>,
+}
+
+impl<F: Real> DrivenPole<F> {
+    /// `pole`, the design of `time`, whose moved frames read at least `shortest`.
+    pub(crate) fn new(
+        pole: OnePole<F>,
+        time: Seconds,
+        shortest: Seconds,
+        rate: SampleRate,
+    ) -> Self {
+        Self {
+            base: pole,
+            time: time.get(),
+            shortest: shortest.get(),
+            rate,
+            bits: 0.0f64.to_bits(),
+            last: pole,
+        }
+    }
+
+    /// The pole of frame `i`: the design of the time plus the offset of `signal`, or the base pole
+    /// where the offset moves nothing.
+    #[inline]
+    pub(crate) fn at<G: Float>(&mut self, signal: &Modulation<'_, G>, i: usize) -> OnePole<F> {
+        let bits = signal.offset(i).to_bits();
+        if bits != self.bits {
+            self.bits = bits;
+            self.last = moved(signal, self.time, i, self.shortest, f64::MAX)
+                .map_or(self.base, |time| {
+                    OnePole::from_time_constant(Some(Seconds::new(time)), self.rate)
+                });
+        }
+        self.last
     }
 }
 

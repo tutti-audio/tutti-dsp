@@ -6,7 +6,9 @@ use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
 use crate::curve::{CompressorCurve, UpwardCompressorCurve, UpwardExpanderCurve};
-use crate::testing::{CUTS, amp, db, exact_floor, flush_frames, render, silence_frames};
+use crate::testing::{
+    CUTS, amp, db, exact_floor, flush_frames, linear, octaves, render, silence_frames,
+};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const STEPS: Samples = Samples::new(240);
@@ -16,6 +18,68 @@ fn times(attack: f64, release: f64) -> Ballistics {
 }
 
 type Controls = DynamicsControls<CompressorCurve>;
+
+/// Runs a block with nothing driving a control.
+fn still<F: Float, C: GainCurve>(
+    processor: &mut Dynamics<F, C>,
+    key: Planes<'_, F>,
+    block: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    let zeros = linear(&zeros);
+    let signals = DynamicsSignals {
+        threshold: zeros,
+        makeup: zeros,
+        attack: zeros,
+        release: zeros,
+    };
+    processor.process(signals, key, block)
+}
+
+/// The offsets of a whole stream, a frame each: the threshold and the makeup added, the times in
+/// octaves.
+#[derive(Clone)]
+struct Drive<F> {
+    threshold: Vec<F>,
+    makeup: Vec<F>,
+    attack: Vec<F>,
+    release: Vec<F>,
+}
+
+impl<F: Float> Drive<F> {
+    fn zeros(frames: usize) -> Self {
+        let zeros = vec![F::ZERO; frames];
+        Self {
+            threshold: zeros.clone(),
+            makeup: zeros.clone(),
+            attack: zeros.clone(),
+            release: zeros,
+        }
+    }
+
+    fn signals(&self, range: core::ops::Range<usize>) -> DynamicsSignals<'_, F> {
+        DynamicsSignals {
+            threshold: linear(&self.threshold[range.clone()]),
+            makeup: linear(&self.makeup[range.clone()]),
+            attack: octaves(&self.attack[range.clone()]),
+            release: octaves(&self.release[range]),
+        }
+    }
+
+    /// The mono `input` through `processor` keyed by itself under these offsets, in blocks of `cut`.
+    fn render<C: GainCurve>(
+        &self,
+        processor: &mut Dynamics<F, C>,
+        input: &[F],
+        cut: usize,
+    ) -> Vec<F> {
+        render(ChannelCount::MONO, input, cut, |range, block| {
+            processor
+                .process(self.signals(range), block.input(), block)
+                .unwrap();
+        })
+    }
+}
 
 fn curve(threshold: f64, ratio: f64, knee: f64) -> CompressorCurve {
     CompressorCurve::new(
@@ -44,8 +108,7 @@ fn compressor<F: Float>(width: ChannelCount, controls: &Controls) -> Dynamics<F,
 fn gains_db(c: &mut Dynamics<f64, CompressorCurve>, x: f64, frames: usize) -> Vec<f64> {
     let input = vec![x; frames];
     render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        c.process(DynamicsSignals::default(), block.input(), block)
-            .unwrap();
+        still(c, block.input(), block).unwrap();
     })
     .iter()
     .map(|&y| db(y / x))
@@ -108,8 +171,7 @@ fn the_attack_and_release_cover_one_minus_inverse_e_in_one_time_constant() {
     let mut key = vec![1.0f64; 6_000];
     key[5_000..].fill(0.0);
     let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        c.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(&mut c, Planes::mono(&key[range]), block).unwrap();
     });
     let reduction = |i: usize| -db(out[i] / 0.5);
     assert!((reduction(4_999) - 15.0).abs() < 1e-9);
@@ -125,8 +187,7 @@ fn the_gain_is_linked_across_channels() {
     let mut input = vec![1.0f32; 64];
     input.extend(vec![0.01f32; 64]);
     let out = render(ChannelCount::STEREO, &input, usize::MAX, |_, block| {
-        c.process(DynamicsSignals::default(), block.input(), block)
-            .unwrap();
+        still(&mut c, block.input(), block).unwrap();
     });
     let want = amp(-15.0) as f32;
     assert!((out[63] - want).abs() < 1e-5);
@@ -143,8 +204,7 @@ fn a_sidechain_key_drives_the_reduction_and_none_means_none() {
     let mut c = compressor::<f32>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
     let input = vec![0.5f32; 64];
     let none = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        c.process(DynamicsSignals::default(), Planes::default(), block)
-            .unwrap();
+        still(&mut c, Planes::default(), block).unwrap();
     });
     assert!(
         none.iter().all(|&y| y == 0.5),
@@ -152,38 +212,9 @@ fn a_sidechain_key_drives_the_reduction_and_none_means_none() {
     );
     let key = vec![1.0f32; 64];
     let keyed = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        c.process(DynamicsSignals::default(), Planes::mono(&key), block)
-            .unwrap();
+        still(&mut c, Planes::mono(&key), block).unwrap();
     });
     assert!((keyed[63] - 0.5 * amp(-15.0) as f32).abs() < 1e-6);
-}
-
-/// A threshold driven per frame is the threshold of that frame: the same input with the threshold
-/// signal at -20 dB equals the control at -20 dB, and a frame past the signal's end or one that is
-/// not finite reads the control.
-#[test]
-fn a_driven_threshold_is_read_per_frame() {
-    let input = vec![1.0f64; 64];
-    let mut set = compressor::<f64>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
-    let want = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        set.process(DynamicsSignals::default(), block.input(), block)
-            .unwrap();
-    });
-    let mut driven = compressor::<f64>(ChannelCount::MONO, &controls(0.0, 4.0, 0.0, 0.0));
-    let mut threshold = vec![-20.0f64; 64];
-    threshold[10] = f64::NAN;
-    threshold[20..].fill(-20.0);
-    let got = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        let signals = DynamicsSignals {
-            threshold: Some(&threshold[..40]),
-        };
-        driven.process(signals, block.input(), block).unwrap();
-    });
-    // The NaN frame and the frames past the signal read the set threshold of 0 dB: no reduction.
-    assert_eq!(got[10], 1.0);
-    assert!(got[40..].iter().all(|&y| y == 1.0));
-    assert_eq!(got[..10], want[..10]);
-    assert_eq!(got[20..40], want[20..40]);
 }
 
 /// A makeup ramps to its target over the ramp it was built with and then holds: the gain steps
@@ -207,6 +238,36 @@ fn the_makeup_ramps_in_a_line_over_the_ramp() {
     assert!((gain[239] - 6.0).abs() < 1e-9 && (gain[299] - 6.0).abs() < 1e-9);
 }
 
+/// A makeup retargeted over its own number of frames moves in a line over them, the tail counts that
+/// length, and the next `retarget_clamped` ramps over the built one again. A makeup that is already
+/// the target keeps its ramp.
+#[test]
+fn a_makeup_ramps_over_the_frames_its_retarget_asks_for() {
+    let base = controls(0.0, 1.0, 0.0, 0.0);
+    let to = |makeup: f64| DynamicsControls {
+        makeup: Db::new(makeup),
+        ..base
+    };
+    let mut c = compressor::<f64>(ChannelCount::MONO, &base);
+    c.retarget_clamped_in(&to(6.0), Samples::new(600));
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::Finite(Samples::new(600)));
+    // The same makeup over another length changes nothing.
+    c.retarget_clamped_in(&to(6.0), Samples::new(8));
+    let got = gains_db(&mut c, 0.25, 700);
+    for k in [0usize, 299, 598] {
+        assert!(
+            (got[k] - 6.0 * (k + 1) as f64 / 600.0).abs() < 1e-9,
+            "{k}: {}",
+            got[k]
+        );
+    }
+    assert!((got[599] - 6.0).abs() < 1e-9);
+    c.retarget_clamped(&to(0.0));
+    assert_eq!(c.tail(TAIL_FLOOR), Tail::Finite(STEPS));
+    let got = gains_db(&mut c, 0.25, 300);
+    assert!((got[119] - 3.0).abs() < 1e-9, "{}", got[119]);
+}
+
 /// A key filter keeps what the detector hears under the corner away from it: a 100 Hz key
 /// through a 200 Hz Butterworth high-pass is `0.25 / sqrt(1 + 0.0625)` of itself, 12.3 dB down, so
 /// the reduction it drives is that of a level 12.3 dB lower. Off, it drives the full reduction.
@@ -223,8 +284,7 @@ fn a_high_pass_key_filter_takes_the_bass_out_of_what_the_detector_hears() {
         );
         let input = vec![1.0f64; key.len()];
         let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-            c.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-                .unwrap();
+            still(&mut c, Planes::mono(&key[range]), block).unwrap();
         });
         -db(out[out.len() - 1])
     };
@@ -262,8 +322,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         })
         .unwrap();
         render(ChannelCount::STEREO, &input, cut, |_, block| {
-            c.process(DynamicsSignals::default(), block.input(), block)
-                .unwrap();
+            still(&mut c, block.input(), block).unwrap();
         })
     };
     let whole = render_cut(usize::MAX);
@@ -284,8 +343,7 @@ fn a_non_finite_key_sample_does_not_latch() {
     key[4] = f32::INFINITY;
     key[5] = f32::NEG_INFINITY;
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        c.process(DynamicsSignals::default(), Planes::mono(&key), block)
-            .unwrap();
+        still(&mut c, Planes::mono(&key), block).unwrap();
     });
     assert!(out.iter().all(|y| y.is_finite()));
     assert_eq!(
@@ -314,8 +372,7 @@ fn an_infinite_key_sample_does_not_hold_the_detector() {
         let mut key = vec![0.1f32; 4_000]; // -20 dB: at the threshold
         key[1_000] = bad;
         let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-            c.process(DynamicsSignals::default(), Planes::mono(&key), block)
-                .unwrap();
+            still(&mut c, Planes::mono(&key), block).unwrap();
         });
         for (i, y) in out.iter().enumerate() {
             assert!((y - 1.0).abs() < 1e-6, "{bad} at 1000: frame {i} is {y}");
@@ -333,13 +390,13 @@ fn a_block_of_another_shape_is_refused() {
     let mut output = [7.0f32; 16];
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
     assert!(matches!(
-        c.process(DynamicsSignals::default(), Planes::default(), &mut block),
+        still(&mut c, Planes::default(), &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     let mut c = compressor::<f32>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
     let key = [0.0f32; 9];
     assert!(matches!(
-        c.process(DynamicsSignals::default(), Planes::mono(&key), &mut block),
+        still(&mut c, Planes::mono(&key), &mut block),
         Err(BlockMismatch::Frames { .. })
     ));
     assert!(output.iter().all(|&y| y == 7.0));
@@ -407,8 +464,7 @@ fn a_repeated_or_nan_makeup_leaves_the_ramp_alone() {
             Dynamics::<f32, _>::new(ChannelCount::MONO, RATE, STEPS, CompressorCurve::default());
         c.retarget(&makeup(12.0)).unwrap();
         render(ChannelCount::MONO, &input, 100, |_, block| {
-            c.process(DynamicsSignals::default(), Planes::default(), block)
-                .unwrap();
+            still(&mut c, Planes::default(), block).unwrap();
         })
     };
     let mut c =
@@ -418,8 +474,7 @@ fn a_repeated_or_nan_makeup_leaves_the_ramp_alone() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(c.retarget(&makeup(bad)).is_err(), "frame {}", range.start);
         }
-        c.process(DynamicsSignals::default(), Planes::default(), block)
-            .unwrap();
+        still(&mut c, Planes::default(), block).unwrap();
     });
     assert_eq!(again, once);
     // The ramp is a line over `STEPS` frames from 0 dB to 12 dB: a quarter of the way at 60 frames.
@@ -468,8 +523,7 @@ fn gains_keyed<C: GainCurve>(d: &mut Dynamics<f64, C>, key_db: &[f64]) -> Vec<f6
     let key: Vec<f64> = key_db.iter().map(|&l| amp(l)).collect();
     let input = vec![0.5f64; key.len()];
     render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(d, Planes::mono(&key[range]), block).unwrap();
     })
     .iter()
     .map(|&y| db(y / 0.5))
@@ -486,8 +540,7 @@ fn tone_gain_db<C: GainCurve>(d: &mut Dynamics<f64, C>, key_db: f64) -> f64 {
         .collect();
     let key = vec![amp(key_db); frames];
     let out = render(ChannelCount::MONO, &tone, usize::MAX, |range, block| {
-        d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(d, Planes::mono(&key[range]), block).unwrap();
     });
     let rms = |x: &[f64]| (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
     let last = frames - 2_400..frames;
@@ -555,9 +608,7 @@ fn the_boost_cap_of_an_upward_curve_holds_in_the_processor() {
     }
     let input = vec![0.5f64; 64];
     let unkeyed = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        compressor
-            .process(DynamicsSignals::default(), Planes::default(), block)
-            .unwrap();
+        still(&mut compressor, Planes::default(), block).unwrap();
     });
     assert!((db(unkeyed[63] / 0.5) - 12.0).abs() < 1e-6);
 
@@ -636,8 +687,7 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
         c.jump_to_target();
         let input: Vec<f64> = sine(4_800, Hz::new(1_000.0), RATE);
         render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-            c.process(DynamicsSignals::default(), block.input(), block)
-                .unwrap();
+            still(&mut c, block.input(), block).unwrap();
         })
     };
     let base = controls(-20.0, 4.0, 0.002, 0.05);
@@ -713,8 +763,7 @@ fn gain_after_silence<C: GainCurve>(
         .collect();
     let input = vec![1.0; key.len()];
     let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        c.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(c, Planes::mono(&key[range]), block).unwrap();
     });
     out[lead..].iter().map(|&y| db(y)).collect()
 }
@@ -773,8 +822,7 @@ fn the_tail_covers_the_gain_coming_back_to_rest_in_f32() {
         .collect();
     let input = vec![1.0f32; key.len()];
     let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        proc.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(&mut proc, Planes::mono(&key[range]), block).unwrap();
     });
     let gain: Vec<f64> = out[64..].iter().map(|&y| db(f64::from(y))).collect();
     assert!(steps_to_come_within(&gain, 0.0, -15.0, TAIL_FLOOR) <= tail);
@@ -858,8 +906,7 @@ fn after_loud_key<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>, lead: usize) {
     let key = vec![F::ONE; lead];
     let input = vec![F::ONE; lead];
     render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(d, Planes::mono(&key[range]), block).unwrap();
     });
 }
 
@@ -868,8 +915,7 @@ fn silence<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>, frames: usize) {
     let key = vec![F::ZERO; frames];
     let input = vec![F::ONE; frames];
     render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-        d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-            .unwrap();
+        still(d, Planes::mono(&key[range]), block).unwrap();
     });
 }
 
@@ -880,8 +926,7 @@ fn sound_back<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>) -> Vec<F> {
         .map(|&x| F::from_design(0.5 * x))
         .collect();
     render(ChannelCount::MONO, &tone, usize::MAX, |_, block| {
-        d.process(DynamicsSignals::default(), block.input(), block)
-            .unwrap();
+        still(d, block.input(), block).unwrap();
     })
 }
 
@@ -1038,8 +1083,7 @@ fn the_tail_is_to_the_rest_and_not_to_0_db() {
         let key = vec![0.0; tail + 64];
         let input = vec![1.0; tail + 64];
         let gain: Vec<f64> = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
-            d.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-                .unwrap();
+            still(&mut d, Planes::mono(&key[range]), block).unwrap();
         })
         .iter()
         .map(|&y| db(y))
@@ -1112,8 +1156,7 @@ fn the_tail_covers_the_key_filters_ring_for_the_worst_key() {
                 let input = vec![1.0; key.len()];
                 let mut c = fresh.clone();
                 let gain: Vec<f64> = render(ChannelCount::MONO, &input, 4_096, |range, block| {
-                    c.process(DynamicsSignals::default(), Planes::mono(&key[range]), block)
-                        .unwrap();
+                    still(&mut c, Planes::mono(&key[range]), block).unwrap();
                 })
                 .iter()
                 .map(|&y| db(y))
@@ -1153,4 +1196,291 @@ fn a_curve_that_moves_under_the_floor_has_no_tail_behind_a_key_filter() {
     assert_eq!(keyed(open, filter), Tail::Unknown);
     assert_ne!(keyed(open, KeyFilter::Off), Tail::Unknown);
     assert_ne!(keyed(capped, filter), Tail::Unknown);
+}
+
+/// The gain, in dB, a mono compressor gives a constant input `x` under `drive`.
+fn driven_db(c: &mut Dynamics<f64, CompressorCurve>, x: f64, drive: &Drive<f64>) -> Vec<f64> {
+    let input = vec![x; drive.threshold.len()];
+    drive
+        .render(c, &input, usize::MAX)
+        .iter()
+        .map(|&y| db(y / x))
+        .collect()
+}
+
+/// A threshold offset is added to the threshold at its own frame: with instant times the gain at
+/// each frame is the static curve at `T + offset`, and a step of -8 dB takes the reduction of a 0 dB
+/// input over -20 dB at 4:1 from 15 dB to 21 dB at exactly the frame of the step.
+#[test]
+fn a_threshold_offset_moves_the_knee_at_its_frame() {
+    let mut c = compressor::<f64>(ChannelCount::MONO, &controls(-20.0, 4.0, 0.0, 0.0));
+    let mut drive = Drive::zeros(64);
+    drive.threshold[30..].fill(-8.0);
+    let got = driven_db(&mut c, 1.0, &drive);
+    assert!(got[..30].iter().all(|g| (g + 15.0).abs() < 1e-9), "{got:?}");
+    assert!(got[30..].iter().all(|g| (g + 21.0).abs() < 1e-9), "{got:?}");
+
+    for (i, offset) in drive.threshold.iter_mut().enumerate() {
+        *offset = i as f64 / 4.0;
+    }
+    let got = driven_db(&mut c, 1.0, &drive);
+    for (i, g) in got.iter().enumerate() {
+        let want = -0.75 * (0.0 - (-20.0 + i as f64 / 4.0)).max(0.0);
+        assert!((g - want).abs() < 1e-9, "frame {i}: {g} against {want}");
+    }
+}
+
+/// A makeup offset is added after the ramp and is not ramped: at frame `k` of a ramp from 0 to 6 dB
+/// over 240 frames the gain is `6 (k + 1) / 240` dB plus the frame's offset.
+#[test]
+fn a_makeup_offset_is_added_to_the_ramping_makeup() {
+    let mut c = compressor::<f64>(ChannelCount::MONO, &controls(0.0, 1.0, 0.0, 0.0));
+    c.retarget(&DynamicsControls {
+        makeup: Db::new(6.0),
+        ..controls(0.0, 1.0, 0.0, 0.0)
+    })
+    .unwrap();
+    let mut drive = Drive::zeros(300);
+    for (i, offset) in drive.makeup.iter_mut().enumerate() {
+        *offset = if i % 2 == 0 { -3.0 } else { 1.5 };
+    }
+    let got = driven_db(&mut c, 0.25, &drive);
+    for (i, g) in got.iter().enumerate() {
+        let want = (6.0 * (i + 1) as f64 / 240.0).min(6.0) + drive.makeup[i];
+        assert!((g - want).abs() < 1e-9, "frame {i}: {g} against {want}");
+    }
+}
+
+/// An attack or release offset in octaves changes the follower's step at its own frame: the gain
+/// change follows `c += (target - c) (1 - exp(-1 / (tau 2^offset fs)))`, computed here apart from the
+/// dsp, with +1 octave from frame 100 and -2 octaves from frame 200, falling and then recovering.
+#[test]
+fn a_time_offset_changes_the_followers_step_at_its_frame() {
+    let (attack, release) = (0.002, 0.004);
+    let offset = |i: usize| match i % 400 {
+        0..100 => 0.0,
+        100..200 => 1.0,
+        200..300 => -2.0,
+        _ => 0.5,
+    };
+    let mut drive = Drive::zeros(800);
+    for i in 0..800 {
+        drive.attack[i] = offset(i);
+        drive.release[i] = -offset(i);
+    }
+    let mut c = compressor::<f64>(ChannelCount::MONO, &controls(-20.0, 4.0, attack, release));
+    // 0 dB for 400 frames, then far under the threshold.
+    let level = |i: usize| if i < 400 { 1.0 } else { 0.001 };
+    let input: Vec<f64> = (0..800).map(level).collect();
+    let got = drive.render(&mut c, &input, usize::MAX);
+    let mut change = 0.0f64;
+    for i in 0..800 {
+        let target = if i < 400 { -15.0 } else { 0.0 };
+        let tau = if i < 400 {
+            attack * 2f64.powf(drive.attack[i])
+        } else {
+            release * 2f64.powf(drive.release[i])
+        };
+        change += (target - change) * (1.0 - (-1.0 / (tau * 48_000.0)).exp());
+        let at = db(got[i] / input[i]);
+        assert!(
+            (at - change).abs() < 1e-9,
+            "frame {i}: {at} against {change}"
+        );
+    }
+}
+
+/// The offsets of each control, over noise and a key filter: the same bits however the stream is cut,
+/// in both floats.
+#[test]
+fn varying_offsets_render_the_same_at_any_cut() {
+    fn check<F: Float>() {
+        let input: Vec<F> = noise(2_000, 5).into_iter().map(F::from_design).collect();
+        let mut drive = Drive::<F>::zeros(input.len());
+        for i in 0..input.len() {
+            drive.threshold[i] = F::from_design(((i / 3) % 11) as f64 - 5.0);
+            drive.makeup[i] = F::from_design(((i / 7) % 5) as f64);
+            drive.attack[i] = F::from_design(((i / 13) % 3) as f64 - 1.0);
+            drive.release[i] = F::from_design(((i / 29) % 3) as f64 - 1.0);
+        }
+        let run = |cut: usize| {
+            let mut c = compressor::<F>(
+                ChannelCount::MONO,
+                &DynamicsControls {
+                    key_filter: KeyFilter::high_pass(Hz::new(200.0)),
+                    ..controls(-20.0, 4.0, 0.001, 0.01)
+                },
+            );
+            c.retarget(&DynamicsControls {
+                makeup: Db::new(3.0),
+                key_filter: KeyFilter::high_pass(Hz::new(200.0)),
+                ..controls(-20.0, 4.0, 0.001, 0.01)
+            })
+            .unwrap();
+            drive.render(&mut c, &input, cut)
+        };
+        let whole = run(usize::MAX);
+        for cut in [1, 17, 64, 512] {
+            assert_eq!(run(cut), whole, "cut {cut}");
+        }
+    }
+    check::<f32>();
+    check::<f64>();
+}
+
+/// A frame that is not finite is an offset of 0, on the loop that reads the signals: signals of NaN
+/// and infinities give the bits of signals of zeros, which take the loop that reads none, and so does
+/// a signal whose every frame a law maps to the control (a time of 0 in octaves).
+#[test]
+fn a_frame_that_is_not_finite_reads_the_control_bit_for_bit() {
+    let input: Vec<f32> = noise(1_000, 9).into_iter().map(|x| x as f32).collect();
+    let controls = DynamicsControls {
+        makeup: Db::new(2.5),
+        key_filter: KeyFilter::high_pass(Hz::new(100.0)),
+        ..controls(-18.3, 3.0, 0.0017, 0.029)
+    };
+    let run = |drive: &Drive<f32>| {
+        let mut c = compressor::<f32>(ChannelCount::MONO, &controls);
+        drive.render(&mut c, &input, 64)
+    };
+    let zeros = run(&Drive::zeros(input.len()));
+    let mut wild = Drive::zeros(input.len());
+    for signal in [
+        &mut wild.threshold,
+        &mut wild.makeup,
+        &mut wild.attack,
+        &mut wild.release,
+    ] {
+        for (i, frame) in signal.iter_mut().enumerate() {
+            *frame = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][i % 3];
+        }
+    }
+    assert_eq!(run(&wild), zeros);
+
+    let instant = self::controls(-18.3, 3.0, 0.0, 0.0);
+    let run = |drive: &Drive<f32>| {
+        let mut c = compressor::<f32>(ChannelCount::MONO, &instant);
+        drive.render(&mut c, &input, 64)
+    };
+    let mut octaves = Drive::zeros(input.len());
+    octaves.attack.fill(1.0);
+    octaves.release.fill(-1.0);
+    assert_eq!(run(&octaves), run(&Drive::zeros(input.len())));
+}
+
+/// Each sum is clamped into its domain: a threshold and a makeup into 400 dB either way, a time to 0
+/// or more. A time past the floats is not finite and reads the control.
+#[test]
+fn the_sums_are_clamped_into_their_domains() {
+    let gain = |drive: &Drive<f64>, controls: &Controls| {
+        let mut c = compressor::<f64>(ChannelCount::MONO, controls);
+        *driven_db(&mut c, 1.0, drive).last().unwrap()
+    };
+    let set = controls(-20.0, 4.0, 0.0, 0.0);
+    let mut drive = Drive::zeros(8);
+    // The threshold at -400 dB: (1 - 1/4) * 400 = 300 dB of reduction.
+    drive.threshold.fill(-1e9);
+    assert!((gain(&drive, &set) + 300.0).abs() < 1e-9);
+    drive.threshold.fill(1e9);
+    assert!(gain(&drive, &set).abs() < 1e-9);
+    drive.threshold.fill(0.0);
+    drive.makeup.fill(1e9);
+    assert!((gain(&drive, &set) - (400.0 - 15.0)).abs() < 1e-9);
+    drive.makeup.fill(-1e9);
+    assert!((gain(&drive, &set) + 415.0).abs() < 1e-9);
+    drive.makeup.fill(0.0);
+
+    // A linear offset that takes a 10 ms attack under 0 is an instant attack, and an offset of
+    // 2000 octaves is not finite, so the attack stays at 10 ms.
+    let slow = controls(-20.0, 4.0, 0.01, 0.01);
+    let input = [1.0f64; 8];
+    let zeros = [0.0f64; 8];
+    let first = |attack: Modulation<'_, f64>| {
+        let mut c = compressor::<f64>(ChannelCount::MONO, &slow);
+        let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
+            let signals = DynamicsSignals {
+                threshold: linear(&zeros),
+                makeup: linear(&zeros),
+                attack,
+                release: linear(&zeros),
+            };
+            c.process(signals, block.input(), block).unwrap();
+        });
+        db(out[0])
+    };
+    assert!((first(linear(&[-1.0; 8])) + 15.0).abs() < 1e-9);
+    let base = first(linear(&zeros));
+    assert!(base > -0.1, "{base}");
+    assert_eq!(first(octaves(&[2000.0; 8])), base);
+}
+
+/// A signal shorter than the block is refused, whichever it is, and nothing runs: the output is left
+/// as it was and the next block renders as a fresh processor's.
+#[test]
+fn a_short_signal_is_refused_and_nothing_runs() {
+    let input = [1.0f64; 32];
+    let controls = controls(-20.0, 4.0, 0.001, 0.01);
+    let mut c = compressor::<f64>(ChannelCount::MONO, &controls);
+    for short in 0..4 {
+        let mut drive = Drive::zeros(32);
+        [
+            &mut drive.threshold,
+            &mut drive.makeup,
+            &mut drive.attack,
+            &mut drive.release,
+        ][short]
+            .pop();
+        let lengths = [
+            drive.threshold.len(),
+            drive.makeup.len(),
+            drive.attack.len(),
+            drive.release.len(),
+        ];
+        let mut output = [7.0f64; 32];
+        let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+        let signals = DynamicsSignals {
+            threshold: linear(&drive.threshold),
+            makeup: linear(&drive.makeup),
+            attack: octaves(&drive.attack),
+            release: octaves(&drive.release),
+        };
+        assert_eq!(
+            c.process(signals, block.input(), &mut block),
+            Err(BlockMismatch::Frames {
+                expected: Samples::new(32),
+                found: Samples::new(31),
+            }),
+            "{lengths:?}"
+        );
+        assert_eq!(output, [7.0; 32]);
+    }
+    let mut fresh = compressor::<f64>(ChannelCount::MONO, &controls);
+    assert_eq!(gains_db(&mut c, 1.0, 32), gains_db(&mut fresh, 1.0, 32));
+}
+
+/// While an offset of the last call moved a control the tail is not known, whichever the control; a
+/// call of zeros or a reset gives the figure of the controls again.
+#[test]
+fn the_tail_is_unknown_after_a_call_that_was_driven() {
+    let controls = controls(-20.0, 4.0, 0.001, 0.01);
+    let mut c = compressor::<f64>(ChannelCount::MONO, &controls);
+    let figure = c.tail(TAIL_FLOOR);
+    assert!(matches!(figure, Tail::Finite(_)));
+    for which in 0..4 {
+        let mut drive = Drive::zeros(16);
+        [
+            &mut drive.threshold,
+            &mut drive.makeup,
+            &mut drive.attack,
+            &mut drive.release,
+        ][which][3] = 1.0;
+        driven_db(&mut c, 1.0, &drive);
+        assert_eq!(c.tail(TAIL_FLOOR), Tail::Unknown, "signal {which}");
+        assert_eq!(c.tail_at(&controls, TAIL_FLOOR), Tail::Unknown);
+        driven_db(&mut c, 1.0, &Drive::zeros(16));
+        assert_eq!(c.tail(TAIL_FLOOR), figure);
+        driven_db(&mut c, 1.0, &drive);
+        c.reset();
+        assert_eq!(c.tail(TAIL_FLOOR), figure);
+    }
 }

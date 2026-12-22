@@ -6,10 +6,42 @@ use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 
 use super::*;
 use crate::Follower;
-use crate::testing::{CUTS, amp, db, render};
+use crate::testing::{CUTS, amp, db, linear, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const RAMP: Samples = Samples::new(240);
+
+/// Runs a block of a multiband with each band's threshold offset by `offsets` over the block's
+/// frames (a band without one, and every other control, is not driven).
+fn driven<F: Float>(
+    multiband: &mut Multiband<F>,
+    offsets: &[Option<&[F]>],
+    block: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    let zeros = linear(&zeros);
+    let still = DynamicsSignals {
+        threshold: zeros,
+        makeup: zeros,
+        attack: zeros,
+        release: zeros,
+    };
+    let mut bands = [still; CrossoverDesign::MAX_BANDS];
+    for (band, offset) in bands.iter_mut().zip(offsets) {
+        if let Some(offset) = offset {
+            band.threshold = linear(offset);
+        }
+    }
+    multiband.process(MultibandSignals { bands }, block)
+}
+
+/// Runs a block with nothing driving a control.
+fn still<F: Float>(
+    multiband: &mut Multiband<F>,
+    block: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    driven(multiband, &[], block)
+}
 
 fn design(splits: &[f64]) -> CrossoverDesign {
     let splits: Vec<Hz> = splits.iter().map(|&f| Hz::new(f)).collect();
@@ -31,7 +63,7 @@ fn gain_at(m: &mut Multiband<f64>, f: f64) -> (f64, f64) {
         .map(|n| (TAU * f * n as f64 / 48_000.0).sin())
         .collect();
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        m.process(MultibandSignals::default(), b).unwrap()
+        still(m, b).unwrap()
     });
     let probe = |x: &[f64]| {
         let (mut re, mut im) = (0.0, 0.0);
@@ -116,7 +148,7 @@ fn a_band_compresses_its_own_band() {
         .map(|n| a * (TAU * 100.0 * n as f64 / 48_000.0).sin())
         .collect();
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        m.process(MultibandSignals::default(), b).unwrap()
+        still(&mut m, b).unwrap()
     });
     // The reduction is read off the peak: an instant attack with a release that holds.
     let gain = out[24_000..].iter().fold(0.0f64, |p, &y| p.max(y.abs())) / a;
@@ -181,13 +213,12 @@ fn a_band_reads_its_own_threshold_signal() {
         let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         m.jump_to_target();
-        let driven = signals.map(|s| s.map(|db| vec![db; input.len()]));
+        let offsets = signals.map(|s| s.map(|db| vec![db; input.len()]));
         render(ChannelCount::MONO, &input, usize::MAX, |range, b| {
-            let mut s = MultibandSignals::default();
-            for (slot, d) in s.thresholds.iter_mut().zip(&driven) {
-                *slot = d.as_ref().map(|d| &d[range.clone()]);
-            }
-            m.process(s, b).unwrap()
+            let offsets = offsets
+                .each_ref()
+                .map(|d| d.as_ref().map(|d| &d[range.clone()]));
+            driven(&mut m, &offsets, b).unwrap()
         });
         m.take_deepest()
     };
@@ -214,13 +245,11 @@ fn a_band_reads_its_own_threshold_signal() {
     assert!(none.iter().all(|r| r.get() < 0.01), "{none:?}");
 }
 
-/// A threshold signal is read frame by frame, whatever the cut of the stream into blocks: a signal
-/// that alternates between 0 dB and -30 dB every 37 frames renders the same bits at every cut, a
-/// frame that is not finite or past the signal's end is the set threshold (the same bits as a
-/// signal of the set threshold there), and a signal on a band the multiband does not have is not
-/// read.
+/// A threshold offset is read frame by frame, whatever the cut of the stream into blocks: an offset
+/// that alternates between +10 dB and -20 dB every 37 frames renders the same bits at every cut, a
+/// frame that is not finite is an offset of 0, and a band the multiband does not have is not read.
 #[test]
-fn a_threshold_signal_renders_the_same_at_any_cut() {
+fn a_threshold_offset_renders_the_same_at_any_cut() {
     let d = design(&[200.0, 2_000.0]);
     let mut controls = MultibandControls::new(d);
     for b in &mut controls.bands {
@@ -229,18 +258,15 @@ fn a_threshold_signal_renders_the_same_at_any_cut() {
     }
     let input = noise(5_000, 11);
     let alternating: Vec<f64> = (0..input.len())
-        .map(|n| if (n / 37) % 2 == 0 { 0.0 } else { -30.0 })
+        .map(|n| if (n / 37) % 2 == 0 { 10.0 } else { -20.0 })
         .collect();
     let run = |signal: &[f64], cut: usize| {
         let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         m.jump_to_target();
         render(ChannelCount::MONO, &input, cut, |range, b| {
-            let mut s = MultibandSignals::default();
-            let end = range.end.min(signal.len());
-            s.thresholds[1] = Some(&signal[range.start.min(end)..end]);
-            s.thresholds[5] = Some(&[-90.0]);
-            m.process(s, b).unwrap()
+            let offsets = [None, Some(&signal[range]), None, None, None, Some(&[][..])];
+            driven(&mut m, &offsets, b).unwrap()
         })
     };
     let whole = run(&alternating, usize::MAX);
@@ -248,26 +274,9 @@ fn a_threshold_signal_renders_the_same_at_any_cut() {
         assert_eq!(run(&alternating, cut), whole, "cut {cut}");
     }
     // The signal changes the sound: band 1 is reduced where it is -30 dB.
-    let set = run(&vec![-10.0; input.len()], usize::MAX);
+    let set = run(&vec![0.0; input.len()], usize::MAX);
     assert_ne!(set, whole);
-    // A frame past the signal's end is the set threshold.
-    let cut_short = run(&alternating[..2_500], 64);
-    let padded: Vec<f64> = alternating[..2_500]
-        .iter()
-        .copied()
-        .chain(core::iter::repeat_n(-10.0, 2_500))
-        .collect();
-    assert_eq!(cut_short, run(&padded, 64));
-    // So is a frame that is NaN.
-    let mut holes = alternating.clone();
-    for h in holes.iter_mut().skip(100).step_by(3) {
-        *h = f64::NAN;
-    }
-    let mut set_there = alternating.clone();
-    for h in set_there.iter_mut().skip(100).step_by(3) {
-        *h = -10.0;
-    }
-    assert_eq!(run(&holes, 100), run(&set_there, 100));
+    assert_eq!(run(&vec![f64::NAN; input.len()], 64), set);
 }
 
 /// A bypassed band is the band as the crossover gives it, whatever its compressor does; a soloed
@@ -345,14 +354,14 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     let whole = {
         let mut m = make();
         render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap()
+            still(&mut m, b).unwrap()
         })
     };
     assert!(whole != input);
     for cut in CUTS {
         let mut m = make();
         let got = render(ChannelCount::STEREO, &input, cut, |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap()
+            still(&mut m, b).unwrap()
         });
         assert_eq!(got, whole, "cut {cut}");
     }
@@ -370,7 +379,7 @@ fn the_tail_covers_the_ring_out() {
             let mut padded = input.clone();
             padded.resize(input.len() + tail.get() + 4_000, 0.0);
             let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
-                m.process(MultibandSignals::default(), b).unwrap()
+                still(&mut m, b).unwrap()
             });
             assert_tail_covers(name, &input, tail.get(), floor, &[&out]);
         }
@@ -386,7 +395,7 @@ fn a_non_finite_sample_does_not_latch() {
     input[100] = f32::NAN;
     input[200] = f32::INFINITY;
     let mut out = render(ChannelCount::MONO, &input, 1_000, |_, b| {
-        m.process(MultibandSignals::default(), b).unwrap()
+        still(&mut m, b).unwrap()
     });
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()));
@@ -395,7 +404,7 @@ fn a_non_finite_sample_does_not_latch() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let run = |m: &mut Multiband<f32>, input: &[f32]| {
             render(ChannelCount::MONO, input, usize::MAX, |_, b| {
-                m.process(MultibandSignals::default(), b).unwrap()
+                still(m, b).unwrap()
             })
         };
         let mut hit = multiband::<f32>(ChannelCount::MONO, &[500.0, 5_000.0]);
@@ -436,7 +445,7 @@ fn what_cannot_run_is_refused() {
         Multiband::<f32>::new(ChannelCount::STEREO, d, RAMP, Samples::new(16)).unwrap();
     let run = |m: &mut Multiband<f32>| {
         render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap()
+            still(m, b).unwrap()
         })
     };
     assert_eq!(run(&mut m), run(&mut untouched));
@@ -452,7 +461,7 @@ fn what_cannot_run_is_refused() {
     let mut out = [7.0f32; 4];
     let mut block = Block::new(Planes::mono(&mono), PlanesMut::mono(&mut out)).unwrap();
     assert!(matches!(
-        m.process(MultibandSignals::default(), &mut block),
+        still(&mut m, &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     assert_eq!(out, [7.0; 4]);
@@ -511,27 +520,27 @@ fn repeated_or_refused_controls_leave_the_ramps_alone() {
         let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         render(ChannelCount::MONO, &input, 100, |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap()
+            still(&mut m, b).unwrap()
         })
     };
     let mut m = Multiband::<f32>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
     let again = render(ChannelCount::MONO, &input, 100, |_, b| {
         m.retarget(&controls).unwrap();
         assert!(m.retarget(&bad).is_err());
-        m.process(MultibandSignals::default(), b).unwrap()
+        still(&mut m, b).unwrap()
     });
     assert_eq!(again, once);
 }
 
-/// A threshold signal that is constant is the threshold set in the controls: the same bits as a
+/// A threshold offset that is constant is the threshold set in the controls: the same bits as a
 /// multiband whose bands are set to that threshold, at every cut of the stream, over noise. The
-/// driven multiband is set to 0 dB (nothing to reduce), so the signal is what decides.
+/// driven multiband is set to 0 dB, so the offset is the threshold.
 #[test]
-fn a_constant_threshold_signal_is_the_set_threshold() {
+fn a_constant_threshold_offset_is_the_set_threshold() {
     let d = design(&[200.0, 2_000.0]);
     let thresholds = [-24.0, -15.0, -9.0];
     let input = noise(5_000, 13);
-    let run = |set: [f64; 3], driven: [Option<f64>; 3], cut: usize| {
+    let run = |set: [f64; 3], offsets: [Option<f64>; 3], cut: usize| {
         let mut controls = MultibandControls::new(d);
         for (b, t) in controls.bands.iter_mut().zip(set) {
             *b = band(t, 4.0);
@@ -539,31 +548,54 @@ fn a_constant_threshold_signal_is_the_set_threshold() {
         let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
         m.retarget(&controls).unwrap();
         m.jump_to_target();
-        let signals = driven.map(|t| t.map(|t| vec![t; input.len()]));
+        let signals = offsets.map(|t| t.map(|t| vec![t; input.len()]));
         render(ChannelCount::MONO, &input, cut, |range, b| {
-            let mut s = MultibandSignals::default();
-            for (slot, d) in s.thresholds.iter_mut().zip(&signals) {
-                *slot = d.as_ref().map(|d| &d[range.clone()]);
-            }
-            m.process(s, b).unwrap()
+            let offsets = signals
+                .each_ref()
+                .map(|d| d.as_ref().map(|d| &d[range.clone()]));
+            driven(&mut m, &offsets, b).unwrap()
         })
     };
     let fixed = run(thresholds, [None; 3], usize::MAX);
     // The compressors do something here: a deeper threshold changes the sound.
     assert_ne!(fixed, run([0.0; 3], [None; 3], usize::MAX));
-    let driven = thresholds.map(Some);
     for cut in CUTS {
-        assert_eq!(run([0.0; 3], driven, cut), fixed, "cut {cut}");
+        assert_eq!(run([0.0; 3], thresholds.map(Some), cut), fixed, "cut {cut}");
     }
     // One band driven, the others at their set thresholds.
     assert_eq!(
-        run(
-            [0.0, thresholds[1], 0.0],
-            [None, Some(thresholds[1]), None],
-            usize::MAX
-        ),
+        run([0.0; 3], [None, Some(thresholds[1]), None], usize::MAX),
         run([0.0, thresholds[1], 0.0], [None; 3], usize::MAX)
     );
+}
+
+/// A short signal of a band the multiband has is refused before any band runs. A band that was
+/// driven in any chunk of a call leaves the tail unknown, even where the call's last frames are not
+/// driven, and a call of zeros gives the figure again.
+#[test]
+fn a_bands_signal_is_checked_and_marks_the_tail() {
+    let mut m = multiband::<f64>(ChannelCount::MONO, &[200.0, 2_000.0]);
+    let figure = m.tail(TAIL_FLOOR);
+    let input = vec![0.5f64; 200];
+    let mut output = vec![7.0f64; 200];
+    let short = vec![0.0f64; 199];
+    let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    assert_eq!(
+        driven(&mut m, &[None, None, Some(&short)], &mut block),
+        Err(BlockMismatch::Frames {
+            expected: Samples::new(200),
+            found: Samples::new(199),
+        })
+    );
+    assert_eq!(output, vec![7.0; 200]);
+
+    let mut offsets = vec![0.0f64; 200];
+    offsets[0] = 1.0;
+    let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    driven(&mut m, &[Some(&offsets)], &mut block).unwrap();
+    assert_eq!(m.tail(TAIL_FLOOR), Tail::Unknown);
+    still(&mut m, &mut block).unwrap();
+    assert_eq!(m.tail(TAIL_FLOOR), figure);
 }
 
 /// The controls of a multiband over `splits` whose band 0 compresses a tone at 100 Hz: threshold -40 dB,
@@ -598,13 +630,13 @@ fn the_tail_covers_the_gain_of_a_band_after_silence() {
             .map(|n| (TAU * 100.0 * n as f64 / 48_000.0).sin())
             .collect();
         render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap();
+            still(&mut m, b).unwrap();
         });
         m.take_deepest();
         let mut reduction = Vec::new();
         let silence = vec![0.0; tail + 2_000];
         render(ChannelCount::MONO, &silence, 1, |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap();
+            still(&mut m, b).unwrap();
             reduction.push(m.take_deepest().band(0).unwrap().get());
         });
         let widest = reduction.iter().copied().fold(0.0, f64::max);
@@ -677,7 +709,7 @@ fn loud<F: Float>(m: &mut Multiband<F>) {
         .map(|n| F::from_design(0.8 * (TAU * 100.0 * n as f64 / 48_000.0).sin()))
         .collect();
     render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
-        m.process(MultibandSignals::default(), b).unwrap();
+        still(m, b).unwrap();
     });
 }
 
@@ -687,7 +719,7 @@ fn silence<F: Float>(m: &mut Multiband<F>, frames: usize) {
         &vec![F::ZERO; frames],
         usize::MAX,
         |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap();
+            still(m, b).unwrap();
         },
     );
 }
@@ -697,7 +729,7 @@ fn sound_back<F: Float>(m: &mut Multiband<F>) -> Vec<F> {
         .map(|n| F::from_design(0.1 * (TAU * 300.0 * n as f64 / 48_000.0).sin()))
         .collect();
     render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
-        m.process(MultibandSignals::default(), b).unwrap();
+        still(m, b).unwrap();
     })
 }
 
@@ -771,7 +803,7 @@ fn a_moving_split_has_no_tail_and_the_arrived_figure_covers_the_worst_input() {
             assert_eq!(m.tail(floor), Tail::Unknown);
             let run = |m: &mut Multiband<f64>, input: &[f64]| {
                 render(ChannelCount::MONO, input, usize::MAX, |_, b| {
-                    m.process(MultibandSignals::default(), b).unwrap()
+                    still(m, b).unwrap()
                 })
             };
             run(&mut m, &noise(RAMP.get() - 1, 3));
@@ -826,7 +858,7 @@ fn what_the_bands_have_left_past_the_tail_sums_to_under_the_floor() {
                     m.jump_to_target();
                     let h = tutti_dsp_fixtures::impulse::<f64>(2 * tail + 1);
                     let h = render(ChannelCount::MONO, &h, usize::MAX, |_, b| {
-                        m.process(MultibandSignals::default(), b).unwrap()
+                        still(&mut m, b).unwrap()
                     });
                     h[tail + 1..].iter().map(|y| y.abs()).sum::<f64>()
                 })
@@ -868,7 +900,7 @@ fn the_tail_counts_the_makeup_and_covers_the_worst_input() {
     let mut strike = |x: &[f64]| -> Vec<Vec<f64>> {
         m.reset();
         vec![render(ChannelCount::MONO, x, usize::MAX, |_, b| {
-            m.process(MultibandSignals::default(), b).unwrap()
+            still(&mut m, b).unwrap()
         })]
     };
     let h = strike(&tutti_dsp_fixtures::impulse::<f64>(2 * tail + 1));

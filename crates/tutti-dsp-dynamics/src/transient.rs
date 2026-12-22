@@ -1,10 +1,10 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
-use tutti_dsp_interpolation::Ramp;
+use tutti_dsp_interpolation::{Modulation, Ramp};
 use tutti_dsp_section::OnePoleState;
 use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::Follower;
-use crate::common::{clamp_db, db_gain, for_chunks, ramp_tail, scale_by_gains};
+use crate::common::{clamp_db, db_gain, for_chunks, moved, ramp_tail, scale_by_gains};
 use crate::error::{ControlsError, within};
 use crate::key::key_levels;
 use crate::transient_detector::{TransientTimes, envelope_follower};
@@ -37,6 +37,23 @@ impl Default for TransientControls {
     fn default() -> Self {
         Self::DEFAULT
     }
+}
+
+/// The per-frame offsets a [`TransientShaper`] adds to its amounts, in the audio's float. Both are
+/// required: an amount that nothing drives takes a signal of zeros, which leaves the amount as it is,
+/// bit for bit. A signal is at least as long as the frames a call renders:
+/// [`process`](TransientShaper::process) refuses a shorter one and renders nothing.
+///
+/// Each frame's offset is added by its law to the amount's ramped value and the sum is clamped into
+/// [`MAX_AMOUNT`](TransientControls::MAX_AMOUNT) either way. An offset is never smoothed. A frame
+/// that is not finite, or whose result is not finite, is an offset of 0.
+#[derive(Clone, Copy, Debug)]
+pub struct TransientSignals<'a, F> {
+    /// The offset of the attack amount, in dB
+    /// ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds it).
+    pub attack: Modulation<'a, F>,
+    /// The offset of the sustain amount, in dB.
+    pub sustain: Modulation<'a, F>,
 }
 
 /// The gain in dB at the envelopes `fast` and `slow` (both at least 0 and finite) for the amounts
@@ -78,7 +95,10 @@ fn gain_db<F: Float>(fast: F, slow: F, attack: F, sustain: F) -> F {
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_dynamics::{TransientControls, TransientShaper, TransientTime, TransientTimes};
+/// use tutti_dsp_dynamics::{
+///     TransientControls, TransientShaper, TransientSignals, TransientTime, TransientTimes,
+/// };
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::{Db, SampleRate, Samples, Seconds};
 ///
 /// let time = |s| TransientTime::new(Seconds::new(s)).unwrap();
@@ -94,7 +114,10 @@ fn gain_db<F: Float>(fast: F, slow: F, attack: F, sustain: F) -> F {
 /// let input = [0.0f32, 1.0, 1.0, 1.0];
 /// let mut output = [0.0f32; 4];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// shaper.process(&mut block).unwrap();
+/// // Nothing drives the amounts.
+/// let zeros = [0.0f32; 4];
+/// let still = Modulation { law: Offset::Linear, frames: &zeros };
+/// shaper.process(TransientSignals { attack: still, sustain: still }, &mut block).unwrap();
 /// // The onset is louder than the input it follows.
 /// assert!(output[1] > 1.0);
 /// # Ok::<(), tutti_dsp_dynamics::TransientTimesError>(())
@@ -110,6 +133,8 @@ pub struct TransientShaper<F: Float> {
     steps: Samples,
     attack: Ramp<F>,
     sustain: Ramp<F>,
+    /// Whether an offset of the last call moved an amount.
+    modulated: bool,
 }
 
 impl<F: Float> TransientShaper<F> {
@@ -135,6 +160,7 @@ impl<F: Float> TransientShaper<F> {
             steps,
             attack: Ramp::new(F::ZERO).steps(steps),
             sustain: Ramp::new(F::ZERO).steps(steps),
+            modulated: false,
         }
     }
 
@@ -149,6 +175,7 @@ impl<F: Float> TransientShaper<F> {
         self.fast_level = OnePoleState::ZERO;
         self.slow_level = OnePoleState::ZERO;
         self.jump_to_target();
+        self.modulated = false;
     }
 
     /// Sets the amounts to their target at once, without a ramp.
@@ -223,9 +250,16 @@ impl<F: Float> TransientShaper<F> {
     ///
     /// The tail is of the gain and not of the output, which is silent as soon as its input is.
     ///
+    /// The figure is for offsets of zero. After a call in which an offset moved an amount
+    /// ([`TransientSignals`]) it is [`Tail::Unknown`], until a call whose offsets are all zero or a
+    /// [`reset`](Self::reset): the gain moves whenever an offset does.
+    ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.modulated {
+            return Tail::Unknown;
+        }
         let envelopes = self
             .fast
             .release_tail(floor)
@@ -239,25 +273,42 @@ impl<F: Float> TransientShaper<F> {
     }
 
     /// Runs the block's input into its output, scaled by one gain from the loudest channel's
-    /// envelopes. Allocates nothing.
+    /// envelopes. `signals` offset the amounts frame by frame ([`TransientSignals`]). A call whose
+    /// offsets are all zero reads no signal. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the shaper's width. Nothing is processed
-    /// then.
-    pub fn process(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    /// [`BlockMismatch`] when the block's channels are not the shaper's width or a signal is shorter
+    /// than the block. Nothing is processed then.
+    pub fn process(
+        &mut self,
+        signals: TransientSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
         let frames = block.frames();
+        signals.attack.check(frames)?;
+        signals.sustain.check(frames)?;
+        self.modulated = !(signals.attack.is_zero(frames) && signals.sustain.is_zero(frames));
         let (input, mut output) = block.split();
         let attack = self.attack.block(frames);
         let sustain = self.sustain.block(frames);
+        let most = TransientControls::MAX_AMOUNT.get();
+        let offset = |signal: &Modulation<'_, F>, base: F, i: usize| {
+            moved(signal, base.into(), i, -most, most).map_or(base, F::from_design)
+        };
         for_chunks(frames.get(), |chunk, gains| {
             key_levels(&input, chunk.clone(), gains);
             for (k, g) in gains.iter_mut().enumerate() {
                 let i = chunk.start + k;
                 let fast = self.fast.step(&mut self.fast_level, *g);
                 let slow = self.slow.step(&mut self.slow_level, *g);
-                *g = db_gain(gain_db(fast, slow, attack.at(i), sustain.at(i)));
+                let (mut up, mut down) = (attack.at(i), sustain.at(i));
+                if self.modulated {
+                    up = offset(&signals.attack, up, i);
+                    down = offset(&signals.sustain, down, i);
+                }
+                *g = db_gain(gain_db(fast, slow, up, down));
             }
             scale_by_gains(&input, &mut output, chunk, gains);
         });

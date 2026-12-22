@@ -6,10 +6,11 @@ use tutti_buffers::ChannelCount;
 use tutti_dsp_dynamics::{
     Brickwall, BrickwallControls, BrickwallSignals, ChannelWeight, ChannelWeights, CompressorCurve,
     Dynamics, DynamicsControls, DynamicsSignals, Gate, GateControls, GateSignals, KeyFilter,
-    Leveller, LevellerControls, Limiter, LimiterControls, LimiterSignals, Lookahead,
-    TransientControls, TransientDetector, TransientDetectorDesign, TransientShaper, TransientTime,
-    TransientTimes,
+    Leveller, LevellerControls, LevellerSignals, Limiter, LimiterControls, LimiterSignals,
+    Lookahead, TransientControls, TransientDetector, TransientDetectorDesign, TransientShaper,
+    TransientSignals, TransientTime, TransientTimes,
 };
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
 
@@ -36,7 +37,16 @@ fn a_compressor_runs_without_allocating() {
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-25.0);
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
+        let still = Modulation {
+            law: Offset::Linear,
+            frames: &zeros[..],
+        };
+        let moved = Modulation {
+            law: Offset::Linear,
+            frames: &driven[..],
+        };
         for round in 0..100 {
             compressor
                 .retarget(&DynamicsControls {
@@ -58,18 +68,22 @@ fn a_compressor_runs_without_allocating() {
                 .unwrap();
             let mut block = block(&input, &mut output);
             let key = block.input();
+            let signals = DynamicsSignals {
+                threshold: still,
+                makeup: still,
+                attack: still,
+                release: still,
+            };
+            compressor.process(signals, key, &mut block).unwrap();
+            // Every control driven per frame, a NaN among the frames.
+            let signals = DynamicsSignals {
+                threshold: moved,
+                makeup: moved,
+                attack: moved,
+                release: moved,
+            };
             compressor
-                .process(DynamicsSignals::default(), key, &mut block)
-                .unwrap();
-            // A threshold driven per frame, with a NaN and a frame short of the block's.
-            compressor
-                .process(
-                    DynamicsSignals {
-                        threshold: Some(&driven[..FRAMES - 3]),
-                    },
-                    block.input(),
-                    &mut block,
-                )
+                .process(signals, block.input(), &mut block)
                 .unwrap();
             let _ = (
                 compressor.width(),
@@ -89,7 +103,16 @@ fn a_gate_runs_without_allocating() {
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-25.0);
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
+        let still = Modulation {
+            law: Offset::Linear,
+            frames: &zeros[..],
+        };
+        let moved = Modulation {
+            law: Offset::Linear,
+            frames: &driven[..],
+        };
         for round in 0..100 {
             gate.retarget(&GateControls {
                 threshold: Db::new(-20.0 - f64::from(round % 9)),
@@ -101,16 +124,23 @@ fn a_gate_runs_without_allocating() {
             .unwrap();
             let mut block = block(&input, &mut output);
             let key = block.input();
-            gate.process(GateSignals::default(), key, &mut block)
-                .unwrap();
-            gate.process(
-                GateSignals {
-                    threshold: Some(&driven[..FRAMES - 3]),
-                },
-                block.input(),
-                &mut block,
-            )
-            .unwrap();
+            let signals = GateSignals {
+                threshold: still,
+                attack: still,
+                release: still,
+                hold: still,
+                range: still,
+            };
+            gate.process(signals, key, &mut block).unwrap();
+            // Every control driven per frame, a NaN among the frames.
+            let signals = GateSignals {
+                threshold: moved,
+                attack: moved,
+                release: moved,
+                hold: moved,
+                range: moved,
+            };
+            gate.process(signals, block.input(), &mut block).unwrap();
             let _ = (gate.width(), gate.latency(), gate.tail(TAIL_FLOOR));
         }
         gate.jump_to_target();
@@ -128,7 +158,16 @@ fn a_limiter_runs_in_both_modes_without_allocating() {
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-9.0);
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
+        let still = Modulation {
+            law: Offset::Linear,
+            frames: &zeros[..],
+        };
+        let moved = Modulation {
+            law: Offset::Linear,
+            frames: &driven[..],
+        };
         for limiter in &mut limiters {
             for round in 0..100 {
                 limiter
@@ -139,19 +178,19 @@ fn a_limiter_runs_in_both_modes_without_allocating() {
                     })
                     .unwrap();
                 let mut block = block(&input, &mut output);
-                limiter
-                    .process(LimiterSignals::default(), &mut block)
-                    .unwrap();
-                // A threshold and a ceiling driven per frame, a NaN among them.
-                limiter
-                    .process(
-                        LimiterSignals {
-                            threshold: Some(&driven),
-                            ceiling: Some(&driven[..FRAMES - 3]),
-                        },
-                        &mut block,
-                    )
-                    .unwrap();
+                let signals = LimiterSignals {
+                    threshold: still,
+                    ceiling: still,
+                    release: still,
+                };
+                limiter.process(signals, &mut block).unwrap();
+                // Every control driven per frame, a NaN among the frames.
+                let signals = LimiterSignals {
+                    threshold: moved,
+                    ceiling: moved,
+                    release: moved,
+                };
+                limiter.process(signals, &mut block).unwrap();
                 let _ = (limiter.width(), limiter.latency(), limiter.tail(TAIL_FLOOR));
             }
             limiter.reset();
@@ -165,6 +204,7 @@ fn a_brickwall_runs_without_allocating() {
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-6.0);
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
         for round in 0..100 {
             wall.retarget(&BrickwallControls {
@@ -172,15 +212,14 @@ fn a_brickwall_runs_without_allocating() {
             })
             .unwrap();
             let mut block = block(&input, &mut output);
-            wall.process(BrickwallSignals::default(), &mut block)
-                .unwrap();
-            wall.process(
-                BrickwallSignals {
-                    ceiling: Some(&driven),
-                },
-                &mut block,
-            )
-            .unwrap();
+            for offsets in [&zeros, &driven] {
+                let ceiling = Modulation {
+                    law: Offset::Linear,
+                    frames: &offsets[..],
+                };
+                wall.process(BrickwallSignals { ceiling }, &mut block)
+                    .unwrap();
+            }
             let _ = (wall.width(), wall.latency(), wall.tail(TAIL_FLOOR));
         }
     });
@@ -194,6 +233,8 @@ fn a_transient_shaper_runs_without_allocating() {
         TransientShaper::<f32>::new(ChannelCount::STEREO, RATE, times, Samples::new(240));
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let zeros = vec![0.0f32; FRAMES];
+    let driven = driven_db(-3.0);
     assert_no_alloc(|| {
         for round in 0..100 {
             shaper
@@ -203,7 +244,17 @@ fn a_transient_shaper_runs_without_allocating() {
                 })
                 .unwrap();
             let mut block = block(&input, &mut output);
-            shaper.process(&mut block).unwrap();
+            for offsets in [&zeros, &driven] {
+                let amounts = Modulation {
+                    law: Offset::Linear,
+                    frames: &offsets[..],
+                };
+                let signals = TransientSignals {
+                    attack: amounts,
+                    sustain: amounts,
+                };
+                shaper.process(signals, &mut block).unwrap();
+            }
             let _ = (shaper.width(), shaper.latency(), shaper.tail(TAIL_FLOOR));
         }
         shaper.jump_to_target();
@@ -217,6 +268,8 @@ fn a_leveller_runs_without_allocating() {
     let mut leveller = Leveller::<f32>::new(RATE, &weights).unwrap();
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
+    let zeros = vec![0.0f32; FRAMES];
+    let driven = driven_db(-3.0);
     assert_no_alloc(|| {
         // 100 frames a call: a hop of 4800 frames completes every 48 calls.
         for round in 0..300 {
@@ -227,7 +280,21 @@ fn a_leveller_runs_without_allocating() {
                 })
                 .unwrap();
             let mut block = block(&input, &mut output);
-            leveller.process(&mut block).unwrap();
+            for offsets in [&zeros, &driven] {
+                let signal = Modulation {
+                    law: Offset::Linear,
+                    frames: &offsets[..],
+                };
+                let signals = LevellerSignals {
+                    target: signal,
+                    max_boost: signal,
+                    max_cut: signal,
+                    gate: signal,
+                    attack: signal,
+                    release: signal,
+                };
+                leveller.process(signals, &mut block).unwrap();
+            }
             let _ = (
                 leveller.width(),
                 leveller.gain(),

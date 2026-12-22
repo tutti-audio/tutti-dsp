@@ -2,7 +2,14 @@ use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::noise;
 
 use super::*;
-use crate::testing::{CUTS, amp, render};
+use crate::testing::{CUTS, amp, linear, render};
+
+/// Runs a block with nothing driving the ceiling.
+fn still<F: Float>(wall: &Brickwall<F>, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    let ceiling = linear(&zeros);
+    wall.process(BrickwallSignals { ceiling }, block)
+}
 
 fn wall<F: Float>(width: ChannelCount, ceiling: f64) -> Brickwall<F> {
     let mut w = Brickwall::new(width);
@@ -21,7 +28,7 @@ fn samples_over_the_ceiling_are_clamped_and_the_rest_pass() {
         let w = wall::<f64>(ChannelCount::STEREO, ceiling);
         let input: Vec<f64> = noise(2 * 1_000, 9).iter().map(|&x| 3.0 * x).collect();
         let out = render(ChannelCount::STEREO, &input, usize::MAX, |_, block| {
-            w.process(BrickwallSignals::default(), block).unwrap();
+            still(&w, block).unwrap();
         });
         let limit = amp(ceiling);
         for (&x, &y) in input.iter().zip(&out) {
@@ -39,27 +46,60 @@ fn the_ceiling_is_the_amplitude_of_its_decibels() {
     let mut out = [0.0f64; 3];
     let input = [0.75, -0.75, 0.25];
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut out)).unwrap();
-    w.process(BrickwallSignals::default(), &mut block).unwrap();
+    still(&w, &mut block).unwrap();
     assert!((out[0] - 0.5).abs() < 1e-12 && (out[1] + 0.5).abs() < 1e-12 && out[2] == 0.25);
 }
 
-/// A ceiling driven per frame is the ceiling of that frame; a frame past the signal's end or that is
-/// not finite reads the set one.
+/// A ceiling offset is added to the ceiling at its own frame, in dB; a frame that is not finite is
+/// the set ceiling, and the sum is clamped into 400 dB either way.
 #[test]
-fn a_driven_ceiling_is_read_per_frame() {
+fn a_ceiling_offset_is_added_per_frame() {
     let w = wall::<f64>(ChannelCount::MONO, 0.0);
     let input = vec![2.0; 6];
-    let ceiling = [-6.0206, -20.0, f64::NAN, -6.0206];
+    let offsets = [-6.0206, -20.0, f64::NAN, -6.0206, -1e9, f64::INFINITY];
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-        let signals = BrickwallSignals {
-            ceiling: Some(&ceiling),
-        };
-        w.process(signals, block).unwrap();
+        let ceiling = linear(&offsets);
+        w.process(BrickwallSignals { ceiling }, block).unwrap();
     });
-    let want = [0.5, 0.1, 1.0, 0.5, 1.0, 1.0];
+    let want = [0.5, 0.1, 1.0, 0.5, 1e-20, 1.0];
     for (i, (&y, w)) in out.iter().zip(want).enumerate() {
-        assert!((y - w).abs() < 1e-4, "frame {i}: {out:?}");
+        assert!((y - w).abs() < 1e-4 * w, "frame {i}: {out:?}");
     }
+}
+
+/// Offsets that are not finite give the bits of a call that reads no signal, a moving ceiling the
+/// same bits at any cut, and a short signal is refused with nothing run.
+#[test]
+fn an_offset_signal_is_cut_independent_and_checked() {
+    let w = wall::<f32>(ChannelCount::STEREO, -3.3);
+    let input: Vec<f32> = noise(2_000, 3)
+        .into_iter()
+        .map(|x| 2.0 * x as f32)
+        .collect();
+    let offsets: Vec<f32> = (0..1_000).map(|i| -(((i / 7) % 5) as f32)).collect();
+    let run = |offsets: &[f32], cut: usize| {
+        render(ChannelCount::STEREO, &input, cut, |range, block| {
+            let ceiling = linear(&offsets[range]);
+            w.process(BrickwallSignals { ceiling }, block).unwrap();
+        })
+    };
+    let whole = run(&offsets, usize::MAX);
+    for cut in [1, 17, 64, 512] {
+        assert_eq!(run(&offsets, cut), whole, "cut {cut}");
+    }
+    assert_eq!(run(&vec![f32::NAN; 1_000], 64), run(&[0.0; 1_000], 64));
+    assert_ne!(whole, run(&[0.0; 1_000], 64));
+
+    let input = [1.0f32; 8];
+    let mut output = [7.0f32; 8];
+    let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    let ceiling = linear(&offsets[..7]);
+    assert!(
+        wall::<f32>(ChannelCount::MONO, 0.0)
+            .process(BrickwallSignals { ceiling }, &mut block)
+            .is_err()
+    );
+    assert_eq!(output, [7.0; 8]);
 }
 
 /// A NaN passes as NaN, an infinity is clamped to the ceiling, a ceiling past the float passes everything,
@@ -70,7 +110,7 @@ fn the_edges() {
     let input = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.1];
     let mut out = [0.0f32; 4];
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut out)).unwrap();
-    w.process(BrickwallSignals::default(), &mut block).unwrap();
+    still(&w, &mut block).unwrap();
     assert!(out[0].is_nan());
     assert!((out[1] - 0.5).abs() < 1e-4 && (out[2] + 0.5).abs() < 1e-4 && out[3] == 0.1);
 
@@ -98,18 +138,18 @@ fn it_has_no_memory_and_refuses_another_width() {
     let w = wall::<f32>(ChannelCount::STEREO, -3.0);
     let input: Vec<f32> = noise(2 * 500, 4).iter().map(|&x| 2.0 * x as f32).collect();
     let whole = render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
-        w.process(BrickwallSignals::default(), b).unwrap();
+        still(&w, b).unwrap();
     });
     for cut in CUTS {
         let got = render(ChannelCount::STEREO, &input, cut, |_, b| {
-            w.process(BrickwallSignals::default(), b).unwrap();
+            still(&w, b).unwrap();
         });
         assert_eq!(got, whole, "cut {cut}");
     }
     let mono = [0.0f32; 4];
     let mut out = [7.0f32; 4];
     let mut block = Block::new(Planes::mono(&mono), PlanesMut::mono(&mut out)).unwrap();
-    assert!(w.process(BrickwallSignals::default(), &mut block).is_err());
+    assert!(still(&w, &mut block).is_err());
     assert_eq!(out, [7.0; 4]);
     assert_eq!(w.latency(), Latency::ZERO);
 }
@@ -145,7 +185,7 @@ fn the_tail_is_none_at_every_floor_and_the_output_stops_with_the_input() {
     let mut input: Vec<f64> = noise(400, 5).iter().map(|&x| 4.0 * x).collect();
     input.resize(1_000, 0.0);
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        w.process(BrickwallSignals::default(), b).unwrap();
+        still(&w, b).unwrap();
     });
     assert!(out[..400].iter().any(|&y| y != 0.0));
     assert!(out[400..].iter().all(|&y| y == 0.0));

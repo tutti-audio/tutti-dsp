@@ -51,9 +51,9 @@
 //! structs with `retarget`, which checks every control and changes nothing when one is refused
 //! ([`ControlsError`]). A control that multiplies the output (a makeup, a range, a bypass) ramps over
 //! the `steps` the processor was built with ([`GAIN_RAMP`], 5 ms, is the default length), counted on
-//! the stream, so the output is the same however the signal is split into blocks. A control that the
-//! algorithm reads at audio rate (a threshold, a ceiling; each band's threshold on a
-//! [`Multiband`]) is also an optional per-frame signal of `process`.
+//! the stream, so the output is the same however the signal is split into blocks. A control that can
+//! be driven at audio rate (a threshold, a time; each band's on a [`Multiband`]) also takes a
+//! per-frame offset at `process`, added to the control's value at each frame and never smoothed.
 //!
 //! **Non-finite and denormal values.** A processor is sized when it is built and nothing after that
 //! allocates or grows. A key sample that is not finite reads as quiet, so one NaN or infinity cannot
@@ -78,6 +78,7 @@
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 //! use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals, GAIN_RAMP};
+//! use tutti_dsp_interpolation::{Modulation, Offset};
 //! use tutti_units::{CompressionRatio, Db, SampleRate};
 //!
 //! let rate = SampleRate::HZ_48000;
@@ -89,7 +90,11 @@
 //! let mut output = [0.0f32; 64];
 //! let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 //! // A compressor on its own signal listens to its input.
-//! compressor.process(DynamicsSignals::default(), block.input(), &mut block).unwrap();
+//! // Nothing drives the controls.
+//! let zeros = [0.0f32; 64];
+//! let still = Modulation { law: Offset::Linear, frames: &zeros };
+//! let signals = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
+//! compressor.process(signals, block.input(), &mut block).unwrap();
 //! // 4:1 over -20 dB takes 20 dB over to 5 dB over: a reduction of 15 dB.
 //! assert!((output[0] - 10f32.powf(-15.0 / 20.0)).abs() < 1e-5);
 //! ```
@@ -142,13 +147,13 @@ pub use gate::{Gate, GateControls, GateSignals};
 pub use k_weighting::KWeighting;
 pub use key::{expect_key, key_levels};
 pub use key_filter::KeyFilter;
-pub use leveller::{Leveller, LevellerControls};
+pub use leveller::{Leveller, LevellerControls, LevellerSignals};
 pub use limiter::{Limiter, LimiterControls, LimiterSignals, Lookahead};
 pub use loudness_meter::LoudnessMeter;
 pub use multiband::{
     BandControls, BandReductions, Multiband, MultibandControls, MultibandError, MultibandSignals,
 };
-pub use transient::{TransientControls, TransientShaper};
+pub use transient::{TransientControls, TransientShaper, TransientSignals};
 pub use transient_detector::{
     TransientDetector, TransientDetectorDesign, TransientThreshold, TransientTime, TransientTimes,
     TransientTimesError,

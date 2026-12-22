@@ -49,22 +49,15 @@ impl MultibandControls {
     }
 }
 
-/// The per-frame control signals a [`Multiband`] reads beside its audio, `None` where nothing drives
-/// them. A signal is indexed by the frames a call renders; a frame past its end, or one that is not
-/// finite, is not driven and reads the band's set control.
+/// The per-frame offsets a [`Multiband`] adds to its bands' controls, lowest band first: each band's
+/// are the [`DynamicsSignals`] of its compressor, all required. The entries past the bands are not
+/// read and may be of any length. A signal of a band is at least as long as the frames a call
+/// renders: [`process`](Multiband::process) refuses a shorter one and renders nothing. The splits,
+/// bypasses and solos have no signal.
 #[derive(Clone, Copy, Debug)]
-pub struct MultibandSignals<'a, F: Float> {
-    /// Band `b`'s threshold in dB, per frame, lowest band first; the entries past the bands are not
-    /// read. The band's compressor compares its level against it where the signal is finite.
-    pub thresholds: [Option<&'a [F]>; CrossoverDesign::MAX_BANDS],
-}
-
-impl<F: Float> Default for MultibandSignals<'_, F> {
-    fn default() -> Self {
-        Self {
-            thresholds: [None; CrossoverDesign::MAX_BANDS],
-        }
-    }
+pub struct MultibandSignals<'a, F> {
+    /// The offsets of each band's compressor.
+    pub bands: [DynamicsSignals<'a, F>; CrossoverDesign::MAX_BANDS],
 }
 
 /// What a [`Multiband`] refuses to take as controls.
@@ -135,7 +128,8 @@ impl<'a> IntoIterator for &'a BandReductions {
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_dynamics::{Multiband, MultibandControls, MultibandSignals};
+/// use tutti_dsp_dynamics::{DynamicsSignals, Multiband, MultibandControls, MultibandSignals};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_dsp_recursive_design::CrossoverDesign;
 /// use tutti_units::{Hz, SampleRate, Samples};
 ///
@@ -153,7 +147,12 @@ impl<'a> IntoIterator for &'a BandReductions {
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
-/// multiband.process(MultibandSignals::default(), &mut block).unwrap();
+/// // Nothing drives the bands' controls.
+/// let zeros = vec![0.0f32; 4_800];
+/// let still = Modulation { law: Offset::Linear, frames: &zeros };
+/// let band = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
+/// let bands = [band; CrossoverDesign::MAX_BANDS];
+/// multiband.process(MultibandSignals { bands }, &mut block).unwrap();
 /// assert!((output[4_799] - 0.25).abs() < 1e-3);
 /// assert!((output[2 * 4_800 - 1] - 0.25).abs() < 1e-3);
 /// ```
@@ -353,7 +352,9 @@ impl<F: Float> Multiband<F> {
     /// inequality `|sum w_b y_b| <= floor`, however the gains move. The sum at fixed equal gains
     /// is an all-pass and dies sooner, but the gains need be neither.
     ///
-    /// While the splits are moving the answer is [`Tail::Unknown`], as [`Crossover::tail`] says.
+    /// While the splits are moving the answer is [`Tail::Unknown`], as [`Crossover::tail`] says, and
+    /// so it is after a call in which an offset moved a band's control ([`MultibandSignals`]), until a
+    /// call of offsets of zero or a [`reset`](Self::reset).
     /// The crossover's ring-out is read from the poles of its sections and kept until the splits'
     /// target or the floor changes, and the compressors' from their ballistics: no filter runs, so
     /// a block may ask.
@@ -442,24 +443,32 @@ impl<F: Float> Multiband<F> {
     }
 
     /// Runs the block's input into its output through the crossover, the compressors and the sum,
-    /// each band's threshold read per frame from `signals` where it is driven. Allocates nothing.
+    /// each band's controls offset frame by frame by `signals`. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the multiband's width. Nothing is processed
-    /// then.
+    /// [`BlockMismatch`] when the block's channels are not the multiband's width or a band's signal is
+    /// shorter than the block. Nothing is processed then.
     pub fn process(
         &mut self,
         signals: MultibandSignals<'_, F>,
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
-        let frames = block.frames().get();
+        for band in &signals.bands[..self.bands] {
+            band.check(block.frames())?;
+        }
+        let length = block.frames();
+        let frames = length.get();
         let mut start = 0;
         while start < frames {
             let end = (start + CHUNK).min(frames);
             self.chunk(&signals, start..end, &mut block.slice_mut(start..end));
             start = end;
+        }
+        // A band's tail is of the whole call, not of the last chunk it ran.
+        for (compressor, band) in self.compressors.iter_mut().zip(&signals.bands) {
+            compressor.set_modulated(!band.is_zero(length));
         }
         Ok(())
     }
@@ -503,11 +512,8 @@ impl<F: Float> Multiband<F> {
                 let mut squeezing = Block::new(heard, squeezed);
                 debug_assert!(squeezing.is_ok(), "the scratch is `n` frames long");
                 if let Ok(squeezing) = &mut squeezing {
-                    // The part of the signal under this chunk; a frame past its end is not driven.
-                    let threshold = signals.thresholds[b]
-                        .map(|t| &t[frames.start.min(t.len())..frames.end.min(t.len())]);
                     let squeezed = self.compressors[b].process(
-                        DynamicsSignals { threshold },
+                        signals.bands[b].slice(frames.clone()),
                         heard,
                         squeezing,
                     );

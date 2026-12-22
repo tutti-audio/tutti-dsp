@@ -5,13 +5,14 @@ use alloc::vec::Vec;
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float, MaxBlock, Planes};
 use tutti_dsp_delay_line::DelayLine;
 use tutti_dsp_fir::{FirError, Oversampler, Oversampling, OversamplingFactor};
+use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_section::{OnePole, OnePoleState};
 use tutti_units::{Db, Latency, SampleRate, Samples, Seconds, Tail, Unit};
 
-use crate::common::{CHUNK, db_gain, driven, level_db, ramp_tail};
+use crate::common::{CHUNK, db_gain, level_db, moved, ramp_tail};
 use crate::curve::{FloatCurve, LimiterCurve};
 use crate::error::{ControlsError, within};
-use crate::follower::pole_tail;
+use crate::follower::{DrivenPole, pole_tail};
 use crate::key::{largest_level, level};
 use crate::sliding_min::SlidingMinimum;
 
@@ -83,28 +84,48 @@ impl Default for LimiterControls {
     }
 }
 
-/// The per-frame control signals a limiter reads beside its audio, `None` where nothing drives
-/// them. A signal is as long as the frames a call renders; a frame past its end, or one that is not
-/// finite, is not driven and reads the set control. A driven value is limited to 300 dB either
-/// way.
+/// The per-frame offsets a [`Limiter`] adds to its controls, in the audio's float. All three are
+/// required: a control that nothing drives takes a signal of zeros, which leaves the control's value
+/// as it is, bit for bit. A signal is at least as long as the frames a call renders:
+/// [`process`](Limiter::process) refuses a shorter one and renders nothing.
+///
+/// Each frame's offset is added by its law to the control's value and the sum is clamped into the
+/// control's domain. An offset is never smoothed. A frame that is not finite, or whose result is not
+/// finite, is an offset of 0.
+///
+/// The offsets are of the frame that enters the detector, `latency` frames before it plays.
 #[derive(Clone, Copy, Debug)]
-pub struct LimiterSignals<'a, F: Float> {
-    /// The threshold in dB.
-    pub threshold: Option<&'a [F]>,
-    /// The ceiling in dB: the level a peak is limited to, read per frame.
-    pub ceiling: Option<&'a [F]>,
+pub struct LimiterSignals<'a, F> {
+    /// The offset of the threshold, in dB ([`Linear`](tutti_dsp_interpolation::Offset::Linear) adds
+    /// it). A moved threshold is clamped into 300 dB either way.
+    pub threshold: Modulation<'a, F>,
+    /// The offset of the ceiling, in dB, as for `threshold`: a moved ceiling is clamped into 300 dB
+    /// either way.
+    pub ceiling: Modulation<'a, F>,
+    /// The offset of the release time constant, in
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves), as
+    /// [`DynamicsSignals::attack`](crate::DynamicsSignals::attack). The sum is clamped to
+    /// [`MIN_RELEASE`](LimiterControls::MIN_RELEASE) or more.
+    pub release: Modulation<'a, F>,
 }
 
-impl<F: Float> Default for LimiterSignals<'_, F> {
-    fn default() -> Self {
-        Self {
-            threshold: None,
-            ceiling: None,
-        }
+impl<F: Float> LimiterSignals<'_, F> {
+    /// Refuses a signal shorter than `frames`.
+    fn check(&self, frames: Samples) -> Result<(), BlockMismatch> {
+        self.threshold.check(frames)?;
+        self.ceiling.check(frames)?;
+        self.release.check(frames)
+    }
+
+    /// Whether no frame of the first `frames` moves anything.
+    fn is_zero(&self, frames: Samples) -> bool {
+        self.threshold.is_zero(frames)
+            && self.ceiling.is_zero(frames)
+            && self.release.is_zero(frames)
     }
 }
 
-/// The widest level, in dB either way, a driven control is limited to.
+/// The widest level, in dB either way, a moved threshold or ceiling is limited to.
 const SIGNAL_DB_LIMIT: f64 = 300.0;
 
 /// The largest magnitude the oversampler is fed: `2^100`, so its sums stay finite in `f32`.
@@ -114,6 +135,10 @@ const TRUE_PEAK_INPUT_LIMIT: f64 = 1.267_650_600_228_229_4e30;
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Design<F> {
     curve: FloatCurve<F>,
+    /// The threshold and the ceiling in dB and the release, which the offsets are added to.
+    base_threshold: f64,
+    base_ceiling: f64,
+    base_release: Seconds,
     threshold: F,
     ceiling: F,
     release: OnePole<F>,
@@ -158,6 +183,7 @@ struct TruePeak<F: Float> {
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 /// use tutti_dsp_dynamics::{Limiter, LimiterControls, LimiterSignals, Lookahead};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
 /// use tutti_units::{Db, SampleRate, Seconds};
 ///
 /// let rate = SampleRate::HZ_48000;
@@ -167,7 +193,11 @@ struct TruePeak<F: Float> {
 /// let input = [4.0f32; 256]; // 12 dB over full scale
 /// let mut output = [0.0f32; 256];
 /// let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
-/// limiter.process(LimiterSignals::default(), &mut block).unwrap();
+/// // Nothing drives the controls.
+/// let zeros = [0.0f32; 256];
+/// let still = Modulation { law: Offset::Linear, frames: &zeros };
+/// let signals = LimiterSignals { threshold: still, ceiling: still, release: still };
+/// limiter.process(signals, &mut block).unwrap();
 /// let ceiling = 10f32.powf(-1.0 / 20.0);
 /// assert!(output.iter().all(|y| y.abs() <= ceiling * (1.0 + 2.0 * f32::EPSILON)));
 /// ```
@@ -183,6 +213,8 @@ pub struct Limiter<F: Float> {
     lines: Vec<DelayLine<F>>,
     window: SlidingMinimum<F>,
     detector: Option<TruePeak<F>>,
+    /// Whether an offset of the last call moved a control.
+    modulated: bool,
 }
 
 impl<F: Float> Limiter<F> {
@@ -267,6 +299,9 @@ impl<F: Float> Limiter<F> {
                 curve: LimiterCurve::new(Db::UNITY, Db::UNITY)
                     .expect("0 dB is finite")
                     .in_float(),
+                base_threshold: 0.0,
+                base_ceiling: 0.0,
+                base_release: LimiterControls::MIN_RELEASE,
                 threshold: F::ZERO,
                 ceiling: F::ZERO,
                 release: OnePole::HOLD,
@@ -278,6 +313,7 @@ impl<F: Float> Limiter<F> {
                 .collect(),
             window: SlidingMinimum::new(window),
             detector,
+            modulated: false,
         };
         limiter.retarget_clamped(&LimiterControls::DEFAULT);
         limiter
@@ -312,13 +348,17 @@ impl<F: Float> Limiter<F> {
     ///
     /// The attack is instant, so a gain that has to fall takes no time. The distance is the
     /// gain's, at the moment of the peak, from its rest; a smaller peak takes less. The figure is
-    /// for the controls' own threshold and ceiling, not for ones driven per frame
-    /// ([`LimiterSignals`]). The tail is of the gain and not of the output, which is silent
+    /// for offsets of zero: after a call in which an offset moved a control ([`LimiterSignals`]) it
+    /// is [`Tail::Unknown`], until a call whose offsets are all zero or a [`reset`](Self::reset),
+    /// since the offsets set the release frame by frame. The tail is of the gain and not of the output, which is silent
     /// [`latency`](Self::latency) frames after the signal is.
     ///
     /// [`TAIL_FLOOR`]: tutti_dsp_lti::TAIL_FLOOR
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
+        if self.modulated {
+            return Tail::Unknown;
+        }
         ramp_tail(Samples::new(self.lookahead + 1)).then(pole_tail(self.design.release, floor))
     }
 
@@ -332,6 +372,7 @@ impl<F: Float> Limiter<F> {
         if let Some(detector) = &mut self.detector {
             detector.oversampler.reset();
         }
+        self.modulated = false;
     }
 
     /// Takes `controls`: the curve and the release take effect at once. Allocates nothing.
@@ -391,24 +432,29 @@ impl<F: Float> Limiter<F> {
     fn adopt(&mut self, curve: LimiterCurve, threshold: Db, ceiling: Db, release: Seconds) {
         self.design = Design {
             curve: curve.in_float(),
+            base_threshold: threshold.get(),
+            base_ceiling: ceiling.get(),
+            base_release: release,
             threshold: F::from_unit(threshold),
             ceiling: F::from_unit(ceiling),
             release: OnePole::from_time_constant(Some(release), self.rate),
         };
     }
 
-    /// The target gain for a `peak` with the controls as set or as driven at frame `i`.
+    /// The target gain for a `peak` with the controls moved by the offsets of frame `i`: the set
+    /// curve's where neither the threshold nor the ceiling moves.
     #[inline]
     fn target_gain(&self, signals: &LimiterSignals<'_, F>, i: usize, peak: F) -> F {
-        if signals.threshold.is_none() && signals.ceiling.is_none() {
-            return self.design.curve.gain(peak);
+        let d = &self.design;
+        let level = SIGNAL_DB_LIMIT;
+        let threshold = moved(&signals.threshold, d.base_threshold, i, -level, level);
+        let ceiling = moved(&signals.ceiling, d.base_ceiling, i, -level, level);
+        if threshold.is_none() && ceiling.is_none() {
+            return d.curve.gain(peak);
         }
         let limit = F::from_design(SIGNAL_DB_LIMIT);
-        let read = |signal: Option<&[F]>, set: F| {
-            driven(signal, i).map_or(set, |x| x.clamp(-limit, limit))
-        };
-        let threshold = read(signals.threshold, self.design.threshold);
-        let ceiling = read(signals.ceiling, self.design.ceiling.min(limit));
+        let threshold = threshold.map_or(d.threshold, F::from_design);
+        let ceiling = ceiling.map_or_else(|| d.ceiling.min(limit), F::from_design);
         let peak_db = level_db(peak);
         if peak_db > threshold {
             db_gain(ceiling - peak_db)
@@ -417,21 +463,43 @@ impl<F: Float> Limiter<F> {
         }
     }
 
+    /// One frame of the gain toward `target` with the release `pole`, and the least gain of the
+    /// window that ends on it.
+    #[inline]
+    fn gain_frame(&mut self, target: F, pole: OnePole<F>) -> F {
+        // The instant attack: an unset gain (`+inf`) takes its first target here.
+        if target < self.envelope.get() {
+            self.envelope = OnePoleState::at(target);
+        } else {
+            pole.step(&mut self.envelope, target);
+        }
+        self.window.push(self.envelope.get())
+    }
+
     /// Runs the block's input into its output, delayed by the lookahead and scaled by one gain.
-    /// Allocates nothing.
+    /// `signals` offset the threshold, the ceiling and the release frame by frame
+    /// ([`LimiterSignals`]). A call whose offsets are all zero reads no signal. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's channels are not the limiter's width. Nothing is
-    /// processed then.
+    /// [`BlockMismatch`] when the block's channels are not the limiter's width or a signal is shorter
+    /// than the block. Nothing is processed then.
     pub fn process(
         &mut self,
         signals: LimiterSignals<'_, F>,
         block: &mut Block<'_, F>,
     ) -> Result<(), BlockMismatch> {
         block.check_channels(self.width, self.width)?;
+        signals.check(block.frames())?;
+        self.modulated = !signals.is_zero(block.frames());
         let frames = block.frames().get();
         let (input, mut output) = block.split();
+        let mut release = DrivenPole::new(
+            self.design.release,
+            self.design.base_release,
+            LimiterControls::MIN_RELEASE,
+            self.rate,
+        );
         let mut levels = [F::ZERO; CHUNK];
         let mut start = 0;
         while start < frames {
@@ -454,15 +522,18 @@ impl<F: Float> Limiter<F> {
             }
 
             // The recursive half: the gain and the sliding minimum, one frame at a time.
-            for (k, g) in peaks.iter_mut().enumerate() {
-                let target = self.target_gain(&signals, start + k, *g);
-                // The instant attack: an unset gain (`+inf`) takes its first target here.
-                if target < self.envelope.get() {
-                    self.envelope = OnePoleState::at(target);
-                } else {
-                    self.design.release.step(&mut self.envelope, target);
+            if self.modulated {
+                for (k, g) in peaks.iter_mut().enumerate() {
+                    let i = start + k;
+                    let target = self.target_gain(&signals, i, *g);
+                    let pole = release.at(&signals.release, i);
+                    *g = self.gain_frame(target, pole);
                 }
-                *g = self.window.push(self.envelope.get());
+            } else {
+                for g in peaks.iter_mut() {
+                    let target = self.design.curve.gain(*g);
+                    *g = self.gain_frame(target, self.design.release);
+                }
             }
 
             for (c, line) in self.lines.iter_mut().enumerate() {

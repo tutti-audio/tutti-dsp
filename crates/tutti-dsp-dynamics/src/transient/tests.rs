@@ -5,11 +5,25 @@ use tutti_units::Seconds;
 
 use super::*;
 use crate::TransientTime;
-use crate::testing::{CUTS, db, render};
+use crate::testing::{CUTS, db, linear, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const FAST: f64 = 0.001; // 48 frames
 const SLOW: f64 = 0.02; // 960 frames
+
+/// Runs a block with nothing driving an amount.
+fn still<F: Float>(
+    shaper: &mut TransientShaper<F>,
+    block: &mut Block<'_, F>,
+) -> Result<(), BlockMismatch> {
+    let zeros = vec![F::ZERO; block.frames().get()];
+    let zeros = linear(&zeros);
+    let signals = TransientSignals {
+        attack: zeros,
+        sustain: zeros,
+    };
+    shaper.process(signals, block)
+}
 
 fn shaper<F: Float>(width: ChannelCount, attack: f64, sustain: f64) -> TransientShaper<F> {
     let time = |t| TransientTime::new(Seconds::new(t)).unwrap();
@@ -26,7 +40,7 @@ fn shaper<F: Float>(width: ChannelCount, attack: f64, sustain: f64) -> Transient
 
 fn gains(s: &mut TransientShaper<f64>, input: &[f64]) -> Vec<f64> {
     let out = render(ChannelCount::MONO, input, usize::MAX, |_, block| {
-        s.process(block).unwrap();
+        still(s, block).unwrap();
     });
     out.iter().zip(input).map(|(&y, &x)| db(y / x)).collect()
 }
@@ -91,7 +105,7 @@ fn no_amount_is_no_change() {
     let mut s = shaper::<f32>(ChannelCount::STEREO, 0.0, 0.0);
     let input: Vec<f32> = noise(2 * 700, 2).iter().map(|&x| x as f32).collect();
     let out = render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
-        s.process(b).unwrap()
+        still(&mut s, b).unwrap()
     });
     assert_eq!(out, input);
 }
@@ -104,7 +118,7 @@ fn the_gain_is_linked_across_channels() {
     let mut input = vec![1.0; 200];
     input.extend(vec![0.01; 200]);
     let out = render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
-        s.process(b).unwrap()
+        still(&mut s, b).unwrap()
     });
     for k in [5usize, 50, 150] {
         let ratio = out[200 + k] / out[k] / 0.01;
@@ -147,7 +161,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         })
         .unwrap();
         render(ChannelCount::STEREO, &input, cut, |_, b| {
-            s.process(b).unwrap()
+            still(&mut s, b).unwrap()
         })
     };
     let whole = cut_render(usize::MAX);
@@ -165,7 +179,7 @@ fn a_non_finite_sample_does_not_latch() {
     let mut input = vec![0.5f32; 6_000];
     input[100] = f32::NAN;
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        s.process(b).unwrap()
+        still(&mut s, b).unwrap()
     });
     assert!(out[100].is_nan());
     assert!(out[101..].iter().all(|y| y.is_finite()));
@@ -175,7 +189,7 @@ fn a_non_finite_sample_does_not_latch() {
     input[100] = f32::INFINITY;
     input[200] = f32::NEG_INFINITY;
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        s.process(b).unwrap()
+        still(&mut s, b).unwrap()
     });
     for (i, y) in out.iter().enumerate() {
         assert_eq!(y.is_finite(), i != 100 && i != 200, "frame {i}: {y}");
@@ -213,7 +227,7 @@ fn what_cannot_run_is_refused() {
     )
     .unwrap();
     assert!(matches!(
-        s.process(&mut block),
+        still(&mut s, &mut block),
         Err(BlockMismatch::Input { .. })
     ));
     assert_eq!(s.latency(), Latency::ZERO);
@@ -235,7 +249,7 @@ fn a_repeated_or_nan_amount_leaves_the_ramps_alone() {
         let mut s = TransientShaper::<f32>::new(ChannelCount::MONO, RATE, times, Samples::new(240));
         s.retarget(&controls(9.0, -6.0)).unwrap();
         render(ChannelCount::MONO, &input, 100, |_, b| {
-            s.process(b).unwrap()
+            still(&mut s, b).unwrap()
         })
     };
     let mut s = TransientShaper::<f32>::new(ChannelCount::MONO, RATE, times, Samples::new(240));
@@ -245,7 +259,7 @@ fn a_repeated_or_nan_amount_leaves_the_ramps_alone() {
             assert!(s.retarget(&controls(bad, -6.0)).is_err());
             assert!(s.retarget(&controls(9.0, bad)).is_err());
         }
-        s.process(b).unwrap();
+        still(&mut s, b).unwrap();
     });
     assert_eq!(again, once);
 }
@@ -260,7 +274,7 @@ fn retarget_clamped_is_retarget_inside_the_range_and_the_nearest_edge_outside() 
         apply(&mut s);
         s.jump_to_target();
         render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
-            s.process(block).unwrap();
+            still(&mut s, block).unwrap();
         })
     };
     let with = |attack: f64, sustain: f64| TransientControls {
@@ -315,7 +329,7 @@ fn the_tail_covers_the_fall_of_the_envelopes_and_is_close_to_it() {
         let tail = s.tail(floor).samples().expect("a finite tail").get();
         let lead = vec![1.0; 20_000];
         render(ChannelCount::MONO, &lead, usize::MAX, |_, b| {
-            s.process(b).unwrap();
+            still(&mut s, b).unwrap();
         });
         let (fast_at, slow_at) = (s.fast_level.get(), s.slow_level.get());
         assert!((fast_at - 1.0).abs() < 1e-9 && (slow_at - 1.0).abs() < 1e-9);
@@ -323,7 +337,7 @@ fn the_tail_covers_the_fall_of_the_envelopes_and_is_close_to_it() {
         let mut measured = None;
         for n in 1..=tail + 16 {
             render(ChannelCount::MONO, &[0.0], usize::MAX, |_, b| {
-                s.process(b).unwrap();
+                still(&mut s, b).unwrap();
             });
             let level = s.fast_level.get().max(s.slow_level.get());
             if measured.is_none() && level <= bound {
@@ -355,4 +369,99 @@ fn a_longer_time_gives_a_longer_tail_and_a_moving_ramp_counts() {
         })
         .unwrap();
     assert_eq!(tail(&moving), 100_000);
+}
+
+/// The gain per frame of a mono shaper on `input` under attack and sustain offsets, in blocks of
+/// `cut`.
+fn driven_gains(
+    s: &mut TransientShaper<f64>,
+    input: &[f64],
+    attack: &[f64],
+    sustain: &[f64],
+    cut: usize,
+) -> Vec<f64> {
+    render(ChannelCount::MONO, input, cut, |range, block| {
+        let signals = TransientSignals {
+            attack: linear(&attack[range.clone()]),
+            sustain: linear(&sustain[range]),
+        };
+        s.process(signals, block).unwrap();
+    })
+    .iter()
+    .zip(input)
+    .map(|(&y, &x)| db(y / x))
+    .collect()
+}
+
+/// An offset is added to its amount at its own frame: the shaper with an amount of 9 dB and an offset
+/// of -5 dB from a frame on gives, from that frame, the gain of a shaper set to 4 dB, and the sum is
+/// clamped into 24 dB either way.
+#[test]
+fn an_amount_offset_is_added_at_its_frame() {
+    let input: Vec<f64> = (0..3_000)
+        .map(|i| if i < 1_500 { 1.0 } else { 0.01 })
+        .collect();
+    let zeros = vec![0.0; 3_000];
+    let mut attack = zeros.clone();
+    attack[100..].fill(-5.0);
+    let mut sustain = zeros.clone();
+    sustain[2_000..].fill(2.0);
+    let run = |a: f64, s: f64| gains(&mut shaper(ChannelCount::MONO, a, s), &input);
+    let mut s = shaper::<f64>(ChannelCount::MONO, 9.0, -6.0);
+    let got = driven_gains(&mut s, &input, &attack, &sustain, usize::MAX);
+    let (base, low) = (run(9.0, -6.0), run(4.0, -4.0));
+    assert_eq!(got[..100], base[..100]);
+    for i in (100..1_500).chain(2_000..3_000) {
+        assert!((got[i] - low[i]).abs() < 1e-9, "frame {i}");
+    }
+    let huge = vec![1e9; 3_000];
+    let mut s = shaper::<f64>(ChannelCount::MONO, 9.0, -6.0);
+    let got = driven_gains(&mut s, &input, &huge, &zeros, usize::MAX);
+    let top = run(24.0, -6.0);
+    assert!((got[10] - top[10]).abs() < 1e-9, "{} {}", got[10], top[10]);
+}
+
+/// Moving offsets render the same bits at any cut, offsets that are not finite give the bits of a
+/// call that reads none, a short signal is refused, and the tail is not known after a driven call.
+#[test]
+fn an_offset_signal_is_cut_independent_checked_and_marks_the_tail() {
+    let input = noise(2_000, 4);
+    let offsets: Vec<f64> = (0..2_000).map(|i| ((i / 7) % 5) as f64 - 2.0).collect();
+    let zeros = vec![0.0; 2_000];
+    let run = |a: &[f64], b: &[f64], cut: usize| {
+        let mut s = shaper::<f64>(ChannelCount::MONO, 9.0, -6.0);
+        driven_gains(&mut s, &input, a, b, cut)
+    };
+    let whole = run(&offsets, &offsets, usize::MAX);
+    for cut in [1, 17, 64, 512] {
+        assert_eq!(run(&offsets, &offsets, cut), whole, "cut {cut}");
+    }
+    let wild: Vec<f64> = (0..2_000)
+        .map(|i| [f64::NAN, f64::INFINITY, f64::NEG_INFINITY][i % 3])
+        .collect();
+    assert_eq!(run(&wild, &wild, 64), run(&zeros, &zeros, 64));
+
+    let mut s = shaper::<f64>(ChannelCount::MONO, 9.0, -6.0);
+    let figure = s.tail(TAIL_FLOOR);
+    let input = [1.0f64; 8];
+    let mut output = [7.0f64; 8];
+    let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
+    for (a, b) in [(7, 8), (8, 7)] {
+        let signals = TransientSignals {
+            attack: linear(&zeros[..a]),
+            sustain: linear(&zeros[..b]),
+        };
+        assert!(s.process(signals, &mut block).is_err());
+    }
+    assert_eq!(output, [7.0; 8]);
+    for signal in [(true, false), (false, true)] {
+        let pick = |on: bool| if on { &offsets[..8] } else { &zeros[..8] };
+        driven_gains(&mut s, &input, pick(signal.0), pick(signal.1), usize::MAX);
+        assert_eq!(s.tail(TAIL_FLOOR), Tail::Unknown);
+        driven_gains(&mut s, &input, &zeros[..8], &zeros[..8], usize::MAX);
+        assert_eq!(s.tail(TAIL_FLOOR), figure);
+        driven_gains(&mut s, &input, pick(signal.0), pick(signal.1), usize::MAX);
+        s.reset();
+        assert_eq!(s.tail(TAIL_FLOOR), figure);
+    }
 }

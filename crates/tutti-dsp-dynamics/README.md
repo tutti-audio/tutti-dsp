@@ -9,12 +9,13 @@ A *key* (a side-chain) is the signal a processor measures to decide how much gai
 
 - The level: `Follower`, a one-pole with an attack and a release, and `Detector` over a `Peak` or a `MeanSquare` measure. `key_levels` and `expect_key` read the loudest channel of a side-chain.
 - The curves: a `GainCurve` is a static gain computer, a level in dB mapped to a gain change in dB. `CompressorCurve` (a threshold, a ratio and a knee), its upward counterparts `UpwardCompressorCurve` (lifts the levels under the threshold) and `UpwardExpanderCurve` (lifts the levels over it), each lifting by at most its `range`, and `LimiterCurve`.
-- The processors, each linked across its channels and each with a side-chain where it makes sense: `Dynamics` (a detector, then the curve, then the smoothing of the gain change with the attack as the processing deepens and the release as it eases; the curve's type is the kind, so `Dynamics<f32, CompressorCurve>` is a compressor), `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter: no output sample is over its ceiling, and no point between samples is either with `Limiter::true_peak`, which measures a copy of the signal oversampled four times), `Brickwall`, `TransientShaper` (with the `TransientDetector`, which positions each attack to the sample), `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover, each band's threshold drivable per frame) and `EnvelopeFilter`.
+- The processors, each linked across its channels and each with a side-chain where it makes sense: `Dynamics` (a detector, then the curve, then the smoothing of the gain change with the attack as the processing deepens and the release as it eases; the curve's type is the kind, so `Dynamics<f32, CompressorCurve>` is a compressor), `Gate` (a gate and a downward expander), `Limiter` (a lookahead limiter: no output sample is over its ceiling, and no point between samples is either with `Limiter::true_peak`, which measures a copy of the signal oversampled four times), `Brickwall`, `TransientShaper` (with the `TransientDetector`, which positions each attack to the sample), `Leveller`, `DynamicEq`, `Multiband` (a compressor per band of a Linkwitz-Riley crossover, each band's threshold, makeup and times offset per frame) and `EnvelopeFilter`.
 - The loudness: `KWeighting`, `ChannelWeights`, the `LoudnessMeter` (the gated integrated loudness of BS.1770-5, the momentary and short-term windows of EBU Tech 3341, and the loudness range of EBU Tech 3342) and the `TruePeakMeter` of BS.1770-5 Annex 2.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_dynamics::{CompressorCurve, Dynamics, DynamicsSignals, GAIN_RAMP};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_units::{CompressionRatio, Db, SampleRate};
 
 let rate = SampleRate::HZ_48000;
@@ -26,7 +27,11 @@ let input = [1.0f32; 64]; // 20 dB over the threshold
 let mut output = [0.0f32; 64];
 let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
 // A compressor on its own signal listens to its input.
-compressor.process(DynamicsSignals::default(), block.input(), &mut block).unwrap();
+// Nothing drives the controls.
+let zeros = [0.0f32; 64];
+let still = Modulation { law: Offset::Linear, frames: &zeros };
+let signals = DynamicsSignals { threshold: still, makeup: still, attack: still, release: still };
+compressor.process(signals, block.input(), &mut block).unwrap();
 // 4:1 over -20 dB takes 20 dB over to 5 dB over: a reduction of 15 dB.
 assert!((output[0] - 10f32.powf(-15.0 / 20.0)).abs() < 1e-5);
 ```
