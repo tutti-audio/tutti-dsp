@@ -427,25 +427,29 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
     assert_eq!(ff.tail(), Tail::Finite(Samples::new(100)));
 }
 
-/// The damping adds exactly its group delay at DC, `ceil(p / (1 - p))`, to every trip of the figure,
-/// and none to a form that has no loop filter.
+/// The damping lengthens the figure, and more the closer its pole is to one, and the figure is no
+/// shorter than the undamped trips each lengthened by the damping's group delay at DC
+/// (`ceil(p / (1 - p))`, which is 3 at `p = 3/4`): Chernoff's bound is proven where that figure is not.
 #[test]
-fn the_damping_adds_its_group_delay_to_each_trip() {
+fn the_damping_lengthens_the_figure_past_its_group_delay_per_trip() {
     let mut filter = CombFilter::<f64>::new(CombForm::Feedback, nz(20), bipolar(0.5));
     let Tail::Finite(plain) = filter.tail() else {
         panic!("finite");
     };
-    filter.retarget_damping(damping(0.75));
-    // p / (1 - p) = 3 exactly at p = 3/4.
-    let group = 3usize;
-    let Tail::Finite(damped) = filter.tail() else {
-        panic!("finite");
-    };
-    assert_eq!(
-        damped,
-        echo_train_to_input((20 + group) as f64, 2, 1, 0.5, TAIL_FLOOR)
-    );
-    assert!(damped > plain);
+    let mut last = plain;
+    for p in [0.5, 0.75, 0.9, 0.98] {
+        filter.retarget_damping(damping(p));
+        let Tail::Finite(damped) = filter.tail() else {
+            panic!("finite");
+        };
+        let group = (p / (1.0 - p)).ceil();
+        assert!(damped > last, "pole {p}");
+        assert!(
+            damped >= echo_train_to_input(20.0 + group, 2, 1, 0.5, TAIL_FLOOR),
+            "pole {p}"
+        );
+        last = damped;
+    }
     // A feedforward comb has no loop filter: the damping changes nothing.
     let mut ff = CombFilter::<f64>::new(CombForm::Feedforward, nz(20), bipolar(0.5));
     let before = ff.tail();

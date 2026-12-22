@@ -166,20 +166,25 @@ fn a_signed_read_adds_the_trips_of_its_absolute_sum() {
 }
 
 /// Where a pass of a moving signed read may keep all of the peak (`k g` of 1 or more) no figure is
-/// proven: the answer is unbounded, at the gain `1 / k` exactly and above, and finite just under it.
+/// proven: the answer is unknown, at the gain `1 / k` exactly and above (up to 1, where the ring never
+/// fades and it is unbounded), and finite just under it.
 /// A gain of 0 and a floor at 0 dB are the first echo alone whatever the read.
 #[test]
-fn a_moving_signed_read_where_a_pass_may_keep_it_all_has_no_figure() {
+fn a_moving_signed_read_where_a_pass_may_keep_it_all_has_an_unknown_figure() {
     for (taps, k) in [(3, 1.25), (4, 1.25), (5, 1.390_625), (8, 1.488_281_25)] {
         let edge = 1.0 / k;
         for floor in [TAIL_FLOOR, Db::new(-120.0)] {
             assert_eq!(
                 echo_train_to_input_moving(100.0, 3, taps, edge, floor),
-                Tail::Unbounded,
+                Tail::Unknown,
                 "{taps} taps"
             );
             assert_eq!(
                 echo_train_to_input_moving(100.0, 3, taps, 0.99, floor),
+                Tail::Unknown
+            );
+            assert_eq!(
+                echo_train_to_input_moving(100.0, 3, taps, 1.0, floor),
                 Tail::Unbounded
             );
             assert!(matches!(
@@ -250,5 +255,42 @@ fn the_figure_of_a_read_at_rest_is_the_least_count_at_the_floor() {
                 assert!(n >= plain);
             }
         }
+    }
+}
+
+/// The damped comb's figure is the plain one at no damping, longer with it, unknown where the gain never
+/// falls, and covers the response's absolute sum past it: the sum of the first `delay * 400` frames of the
+/// response of a comb with a one-pole of pole `p` is read from the frames the figure leaves.
+#[test]
+fn the_damped_figure_is_the_chernoff_bound_of_the_smeared_echoes() {
+    assert_eq!(
+        echo_train_damped(20.0, 0.5, 0.0, TAIL_FLOOR),
+        Some(echo_train_to_input(20.0, 2, 1, 0.5, TAIL_FLOOR))
+    );
+    assert_eq!(echo_train_damped(20.0, 1.0, 0.5, TAIL_FLOOR), None);
+    assert_eq!(echo_train_damped(20.0, 0.5, 1.0, TAIL_FLOOR), None);
+    assert_eq!(
+        echo_train_damped(20.0, 0.0, 0.5, TAIL_FLOOR),
+        Some(Samples::new(22))
+    );
+    for (delay, gain, pole) in [(1usize, 0.9, 0.95), (20, 0.99, 0.99), (5, 0.5, 0.5)] {
+        let figure = echo_train_damped(delay as f64, gain, pole, TAIL_FLOOR)
+            .unwrap()
+            .get();
+        // The response of the comb itself, long enough that what is past it is under 1e-9.
+        let mut comb = crate::CombFilter::<f64>::new(
+            crate::CombForm::Feedback,
+            core::num::NonZeroUsize::new(delay).unwrap(),
+            tutti_units::Bipolar::new(gain).unwrap(),
+        );
+        comb.retarget_damping(tutti_dsp_section::OnePole::from_coefficient(1.0 - pole));
+        let mut h = vec![0.0f64; 3 * figure + 1_000];
+        h[0] = 1.0;
+        comb.process(&mut h);
+        let past: f64 = h[figure + 1..].iter().sum();
+        assert!(past <= 1e-3, "{delay} {gain} {pole}: {past} past {figure}");
+        // And the figure is not absurd: the sum is over a tenth of the floor at a third of it.
+        let third: f64 = h[figure / 3 + 1..].iter().sum();
+        assert!(third > 1e-4, "{delay} {gain} {pole}: {third}");
     }
 }

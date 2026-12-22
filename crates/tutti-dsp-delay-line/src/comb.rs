@@ -3,11 +3,9 @@ use core::num::NonZeroUsize;
 
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
 use tutti_dsp_interpolation::Ramp;
-use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::OnePole;
 use tutti_units::{Bipolar, Latency, Samples, Tail};
 
-use crate::ring_out::echo_train_to_input;
 use crate::{CombFilter, CombForm};
 
 /// A comb of one form and delay on every channel of a [`Block`], at one coefficient: a
@@ -130,6 +128,14 @@ impl<F: Float> Comb<F> {
         }
     }
 
+    /// Whether every channel's comb [is at rest](CombFilter::is_at_rest): silent input gives exactly 0
+    /// out for ever, whatever the coefficient's ramp does. The ramp's position is not state this reads: a
+    /// ramp still moving moves only as frames are rendered.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.filters.iter().all(CombFilter::is_at_rest)
+    }
+
     /// The processing latency: none, the echo is the effect.
     #[must_use]
     pub fn latency(&self) -> Latency {
@@ -137,25 +143,16 @@ impl<F: Float> Comb<F> {
     }
 
     /// Returns how long the comb rings after its input stops, until it is
-    /// [`TAIL_FLOOR`] down, for the coefficient it is aimed at. The
+    /// [`TAIL_FLOOR`](tutti_dsp_lti::TAIL_FLOOR) down, for the coefficient it is aimed at. The
     /// result may be longer than the true ring-out but never shorter. See [`CombFilter::tail`].
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay.get())),
-            CombForm::Feedback => {
-                let frames = self
-                    .filters
-                    .first()
-                    .map_or(self.delay.get(), CombFilter::loop_frames);
-                Tail::Finite(echo_train_to_input(
-                    frames as f64,
-                    2,
-                    1,
-                    self.gain.target().into(),
-                    TAIL_FLOOR,
-                ))
-            }
+            CombForm::Feedback => self
+                .filters
+                .first()
+                .map_or(Tail::Unknown, |f| f.tail_at_gain(self.gain.target().into())),
         }
     }
 

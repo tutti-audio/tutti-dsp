@@ -94,6 +94,14 @@ impl<F: Real> AllPassFilter<F> {
         self.core.is_finite()
     }
 
+    /// Whether every state the next frame reads is exactly 0, so that silent input gives exactly 0 out
+    /// for ever: the line is all zeros, which a loop that fades reaches (the line writes what is under
+    /// [`negligible`](tutti_dsp_section::negligible) as 0).
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.core.is_at_rest()
+    }
+
     /// One frame in, one out, at the all-pass's coefficient.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {

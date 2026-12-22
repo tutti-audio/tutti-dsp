@@ -5,8 +5,12 @@
 //! "Allpass Filters", "Delay-Line Interpolation"), cited as *PASP* and found at
 //! <https://ccrma.stanford.edu/~jos/pasp/>. A *frame* is one sample of every channel.
 //! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
-//! gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever and `Tail::None` is
-//! none. Every `tail` here may be longer than the true ring-out but never shorter. A recursive
+//! gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever (it never fades),
+//! `Tail::Unknown` is a ring that fades with no length proven and `Tail::None` is none. Every
+//! `Tail::Finite` here may be longer than the true ring-out but never shorter. Every runner with a
+//! delay line or a feedback state has `is_at_rest`: true when every state the next frame reads is
+//! exactly 0, so that silent input gives exactly 0 for ever. A line writes a word under
+//! [`negligible`](tutti_dsp_section::negligible) as 0, so a loop that fades reaches it. A recursive
 //! processor's `tail(floor)` takes the level it rings down to, as a [`Db`](tutti_units::Db) below its peak, and
 //! `tail_at(&controls, floor)` is what `tail(floor)` would return after `retarget` with those controls.
 //! `retarget` sets the target of a control, which is reached by a ramp over the `steps` frames
@@ -100,6 +104,8 @@
 extern crate alloc;
 
 mod all_pass_filter;
+#[cfg(test)]
+mod at_rest_tests;
 mod comb;
 mod comb_filter;
 mod delay;

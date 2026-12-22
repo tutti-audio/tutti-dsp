@@ -155,6 +155,13 @@ impl<F: Float> Delay<F> {
         self.rate
     }
 
+    /// Whether every line is [at rest](DelayLine::is_at_rest): silent input gives exactly 0 out for ever,
+    /// whatever the ramps do. One comparison a channel.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.lines.iter().all(DelayLine::is_at_rest)
+    }
+
     /// Silences every line. The ramps keep their targets.
     pub fn reset(&mut self) {
         for line in &mut self.lines {

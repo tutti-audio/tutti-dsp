@@ -1,6 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use tutti_dsp_interpolation::{cubic_hermite, lagrange, lerp};
+use tutti_dsp_section::negligible;
 use tutti_units::{ReadPosition, Real, Samples};
 
 use crate::LagrangeOrder;
@@ -122,6 +123,9 @@ pub struct DelayLine<F> {
     end: ReadPosition,
     /// The sum of `v - v` over the words pushed: 0, or NaN once one was not finite.
     pushed: F,
+    /// The words written one after another that are exactly 0, up to the buffer's length: the line
+    /// is at rest when it reaches that.
+    silent: usize,
 }
 
 /// The longest capacity a [`DelayLine`] is built with: 2^24 frames, 87 s at 192 kHz.
@@ -143,6 +147,7 @@ impl<F: Real> DelayLine<F> {
             capacity,
             end: ReadPosition::from_samples(capacity),
             pushed: F::ZERO,
+            silent: capacity.get() + SPARE,
         }
     }
 
@@ -161,6 +166,19 @@ impl<F: Real> DelayLine<F> {
     )]
     pub fn push(&mut self, x: F) {
         self.pushed += x - x;
+        // A word under `negligible` is 0: under flush-to-zero a loop through an interpolated read
+        // may sustain a cycle near the smallest normal float, and the line is at rest only at 0.
+        // A word that is NaN is not under it, and is stored as it is.
+        let x = if x.abs() < negligible::<F>() {
+            F::ZERO
+        } else {
+            x
+        };
+        self.silent = if x == F::ZERO {
+            (self.silent + 1).min(self.buf.len())
+        } else {
+            0
+        };
         self.buf[self.write] = x;
         self.write += 1;
         if self.write == self.buf.len() {
@@ -204,6 +222,9 @@ impl<F: Real> DelayLine<F> {
     )]
     pub fn add(&mut self, delay: Samples, x: F) {
         self.pushed += x - x;
+        if x != F::ZERO {
+            self.silent = 0;
+        }
         let k = delay.get().min(self.capacity.get());
         let len = self.buf.len();
         let i = self.write + len - 1 - k;
@@ -406,6 +427,34 @@ impl<F: Real> DelayLine<F> {
         self.buf.fill(F::ZERO);
         self.write = 0;
         self.pushed = F::ZERO;
+        self.silent = self.buf.len();
+    }
+
+    /// Whether every frame the line holds is exactly 0, so that a read of it is 0 until a nonzero
+    /// frame is pushed or added. It is one comparison: the line counts the exact-zero frames it was
+    /// given one after another, and a new line, a [reset](Self::reset) one and one pushed its whole
+    /// length of zeros is at rest. A frame under [`negligible`] in magnitude is written as 0, so a
+    /// loop that fades ends at rest.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_delay_line::DelayLine;
+    /// use tutti_units::Samples;
+    ///
+    /// let mut line = DelayLine::<f32>::new(Samples::new(2));
+    /// assert!(line.is_at_rest());
+    /// line.push(1.0);
+    /// assert!(!line.is_at_rest());
+    /// // The line holds 2 frames and a spare 8: ten zeros after the one clear it.
+    /// for _ in 0..10 {
+    ///     line.push(0.0);
+    /// }
+    /// assert!(line.is_at_rest());
+    /// ```
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.silent >= self.buf.len()
     }
 }
 

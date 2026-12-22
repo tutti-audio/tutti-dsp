@@ -56,4 +56,8 @@ impl<F: Real> LoopLine<F> {
     pub(crate) fn is_finite(&self) -> bool {
         self.line.is_finite()
     }
+
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.line.is_at_rest()
+    }
 }

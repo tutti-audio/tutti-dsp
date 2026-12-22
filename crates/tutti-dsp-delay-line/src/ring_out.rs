@@ -123,8 +123,8 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
     Samples::new(<f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize)
 }
 
-/// Like [`echo_train_to_input`], for a loop whose delay moves, or [`Tail::Unbounded`] where no figure
-/// is proven.
+/// Like [`echo_train_to_input`], for a loop whose delay moves, or [`Tail::Unknown`] where no figure
+/// is proven and [`Tail::Unbounded`] for a gain of 1 or more.
 ///
 /// A moving read has no response to take the energy of: a delay that moves squeezes and stretches the
 /// signal, so a pass may keep more energy than it took in. What bounds it is the most one pass keeps
@@ -141,10 +141,10 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
 ///
 /// Where `k gain` is 1 or more the bound does not fall. No other is known for a read that moves at an
 /// unlimited rate (the passes of a worst path may all land at the fraction where the read weighs
-/// most, and a path of cancelling weights is not excluded), so the answer is
-/// [`Tail::Unbounded`]: no length is claimed that is not proven. For a cubic read that is a gain
-/// of 0.8 and over, and for the highest Lagrange orders 0.672 and over. A gain of 0 or a floor at 0 dB
-/// or above is the first echo alone.
+/// most, and a path of cancelling weights is not excluded), so the answer is [`Tail::Unknown`]: the
+/// ring does fade at a gain under 1, but no length is claimed that is not proven. For a cubic read
+/// that is a gain of 0.8 and over, and for the highest Lagrange orders 0.672 and over. A gain of 0 or
+/// a floor at 0 dB or above is the first echo alone, and a gain of 1 or more never fades.
 ///
 /// # Examples
 ///
@@ -164,7 +164,7 @@ pub fn echo_train_to_input(trip: f64, spread: usize, taps: usize, gain: f64, flo
 /// };
 /// assert!(moving > Samples::new(40 * 103));
 /// // At 0.8 and over a pass may keep all of it: no figure is proven.
-/// assert_eq!(echo_train_to_input_moving(100.0, 3, 4, 0.8, floor), Tail::Unbounded);
+/// assert_eq!(echo_train_to_input_moving(100.0, 3, 4, 0.8, floor), Tail::Unknown);
 /// ```
 #[must_use]
 pub fn echo_train_to_input_moving(
@@ -174,6 +174,9 @@ pub fn echo_train_to_input_moving(
     gain: f64,
     floor: Db,
 ) -> Tail {
+    if gain.abs() >= 1.0 {
+        return Tail::Unbounded;
+    }
     if taps < 3 {
         // No negative weight: a pass keeps `gain` whatever the delay does.
         return Tail::Finite(echo_train_to_input(trip, spread, taps, gain, floor));
@@ -186,7 +189,7 @@ pub fn echo_train_to_input_moving(
         let peak = read_weight_sum(taps);
         let kept = peak * gain;
         if kept >= 1.0 {
-            return Tail::Unbounded;
+            return Tail::Unknown;
         }
         // `k (k gain)^(n + 1) / (1 - k gain)` at `floor`.
         let n = <f64 as Real>::ln(level * (1.0 - kept) / peak) / <f64 as Real>::ln(kept);
@@ -296,6 +299,48 @@ pub(crate) fn echo_train_scaled(
     };
     // `as` saturates.
     Samples::new(<f64 as Real>::ceil((1.0 + trips) * (trip + spread as f64)) as usize)
+}
+
+/// The fractions of the widest `ln z` that [`echo_train_damped`] tries.
+const LADDER: [f64; 8] = [0.9, 0.7, 0.5, 0.35, 0.25, 0.12, 0.06, 0.03];
+
+/// The frames a feedback comb of `delay` frames and gain `gain` rings, with a one-pole of pole `pole`
+/// (`s = (1 - pole) y + pole s`) in its loop, until the output past them is at `floor` of the input's
+/// peak for every input; `None` where no candidate below proves one.
+///
+/// The impulse response is `gain^m` times the `m`th power of the one-pole at frame `(m + 1) delay`, and
+/// the power is the law of the sum `S_m` of `m` geometric variables (`P(j) = (1 - pole) pole^j`, mass 1,
+/// no negative weight). The most an input of peak 1 holds past frame `T` is the response's absolute sum
+/// past it, `sum_m gain^m P(S_m > T - (m + 1) delay)`. Chernoff's bound for any `z` in `1 .. 1 / pole` is
+/// `P(S_m >= s) <= z^-s ((1 - pole) / (1 - pole z))^m`, so the sum is at most `z^(delay - T) / (1 - q)`
+/// with `q = gain z^delay (1 - pole) / (1 - pole z)`, which is under 1 for `z` near 1. The figure is the
+/// least `T` over eight `z` that the ladder `LADDER` places between 1 and `a0 = -ln(gain) / (delay + pole
+/// / (1 - pole))` (the `ln z` past which `q` is over 1, since `(1 - pole) / (1 - pole z)` is at least
+/// `z^(pole / (1 - pole))`) and under `1 / pole`, where that is at the floor. A pole of 0 is the plain comb of [`echo_train_to_input`].
+pub(crate) fn echo_train_damped(delay: f64, gain: f64, pole: f64, floor: Db) -> Option<Samples> {
+    let (gain, level) = (gain.abs(), floor.to_amplitude().get());
+    if pole <= 0.0 {
+        return Some(echo_train_to_input(delay, 2, 1, gain, floor));
+    }
+    if gain <= 0.0 || level >= 1.0 {
+        return Some(Samples::new(<f64 as Real>::ceil(delay) as usize + 2));
+    }
+    if gain >= 1.0 || pole >= 1.0 {
+        return None;
+    }
+    let (ln, exp) = (<f64 as Real>::ln, <f64 as Real>::exp);
+    let widest = f64::min(-ln(gain) / (delay + pole / (1.0 - pole)), -ln(pole));
+    let mut best = f64::INFINITY;
+    for fraction in LADDER {
+        let a = widest * fraction;
+        let q = gain * exp(a * delay) * (1.0 - pole) / (1.0 - pole * exp(a));
+        if q < 1.0 {
+            best = best.min(delay - ln(level * (1.0 - q)) / a);
+        }
+    }
+    // `as` saturates.
+    best.is_finite()
+        .then(|| Samples::new(<f64 as Real>::ceil(best) as usize + 1))
 }
 
 /// Like [`echo_train`], but without rounding the number of trips up to a whole number:

@@ -1260,15 +1260,17 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_read() {
 /// few frames from the newest frame as well as far from it: a read near the newest frame has the highest
 /// centred order there is room for, whose response never exceeds 1, so the figure's bound through the
 /// response holds. Off-centre, the order 5 read at half a frame boosts its Nyquist frequency 2.5 times a
-/// pass and a loop of it at 0.9 rings far past the figure.
+/// pass and a loop of it at 0.9 rings far past the figure. The input is the 24 frames before the probed
+/// frame, and the feedbacks keep the response at the probed frame over `negligible` (which the line
+/// writes as 0; a loop of 1.5 frames at 0.9 is under it by the figure, and a silent probe proves
+/// nothing).
 #[test]
 fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_near_the_newest_frame()
 {
     for order in [2u8, 5, 7] {
         let mode = InterpolationMode::Lagrange(crate::LagrangeOrder::new(order).unwrap());
         // A loop of 1.5, 3.5 and 11.25 frames: the tap is read half a frame nearer than the output.
-        for time in [0.000_187_5, 0.000_437_5, 0.001_406_25] {
-            let g = 0.9;
+        for (time, g) in [(0.000_187_5, 0.1), (0.000_437_5, 0.5), (0.001_406_25, 0.5)] {
             let layout = mono(mode);
             let c = controls(time, g, 0.0);
             let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(TAIL_FLOOR));
@@ -1281,7 +1283,7 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_nea
                 &[&h],
                 tail,
                 TAIL_FLOOR,
-                tail,
+                24,
                 run,
             );
         }
@@ -1362,4 +1364,53 @@ fn a_signal_shorter_than_the_block_is_refused() {
     )
     .unwrap();
     assert_eq!(k.delay.process(signals, &mut block), Ok(()));
+}
+
+/// A stereo delay with cross feedback, its time driven by a signal that moves it over half a frame to
+/// two, at the feedback and cross feedback the pair allows (`MAX_STABLE` in all), reaches
+/// [`Delay::is_at_rest`] after the noise stops, under flush-to-zero, within the trips that bring a peak
+/// to `negligible` (the loop gain `MAX_STABLE`, at the longest trip). At rest silence gives 0 for ever.
+#[test]
+fn a_delay_with_its_time_moving_reaches_rest_at_the_highest_feedback() {
+    let rate = khz8();
+    for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
+        let layout =
+            DelayLayout::new(ChannelCount::STEREO, max_delay(MAX)).with_interpolation(mode);
+        let c = controls(0.005, Feedback::MAX_STABLE.get(), 0.0);
+        let mut rig = Rig::at(&layout, &c, rate);
+        assert!(rig.delay.is_at_rest());
+        flush_denormals::with_no_denormals(|| {
+            let burst = vec![
+                tutti_dsp_fixtures::noise(300, 1)
+                    .iter()
+                    .map(|&v| v as f32)
+                    .collect::<Vec<_>>();
+                2
+            ];
+            let time = |n: usize| -> f32 { 0.005 + 0.000_15 * (n as f32 * 0.19).sin() };
+            let drive = |rig: &mut Rig, audio: &[Vec<f32>], at: usize| {
+                let t: Vec<f32> = (at..at + audio[0].len()).map(time).collect();
+                rig.run_in(audio, [Some(&t), None], 64)
+            };
+            drive(&mut rig, &burst, 0);
+            assert!(!rig.delay.is_at_rest());
+            let (mut frames, mut at) = (0usize, 300usize);
+            while !rig.delay.is_at_rest() {
+                assert!(frames < 4_000_000, "{mode:?}: still ringing");
+                let out = drive(&mut rig, &vec![vec![0.0f32; 64]; 2], at);
+                assert!(out.iter().flatten().all(|v| v.is_finite()));
+                frames += 64;
+                at += 64;
+            }
+            // The longest trip: the time's upper reach, and the line's spare.
+            let trip = (0.005_15 * 8_000.0 + 4.0) as usize;
+            let trips = (f64::from(tutti_dsp_section::negligible::<f32>()).ln()
+                / Feedback::MAX_STABLE.get().ln())
+            .ceil() as usize;
+            assert!(frames <= trips * trip + 64 + 40, "{mode:?}: {frames}");
+            let out = drive(&mut rig, &vec![vec![0.0f32; 640]; 2], at);
+            assert!(out.iter().flatten().all(|v| v.to_bits() == 0));
+            assert!(rig.delay.is_at_rest());
+        });
+    }
 }

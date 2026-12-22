@@ -179,6 +179,16 @@ impl<F: Real> ThiranAllPass<F> {
         self.s = [F::ZERO; MAX_ORDER];
     }
 
+    /// Whether the state is exactly 0, so that silent input gives exactly 0 out for ever. A filter of
+    /// a low order reaches it under flush-to-zero: its poles are well inside the circle. A high order's
+    /// rounding can sustain a state near 1e-17 for good, which never comes to rest.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.s[..usize::from(self.order.get())]
+            .iter()
+            .all(|s| *s == F::ZERO)
+    }
+
     /// Whether the state holds only finite values. Asked at the end of a block, a `false` is
     /// answered by [`reset`](Self::reset).
     #[must_use]

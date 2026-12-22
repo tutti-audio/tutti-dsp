@@ -238,3 +238,29 @@ fn the_tail_follows_the_target() {
     };
     assert!(b > a);
 }
+
+/// A stereo comb at the highest gain with the coefficient ramping reaches [`Comb::is_at_rest`] after
+/// its input stops, under flush-to-zero, and gives exactly 0 from then on.
+#[test]
+fn a_comb_reaches_rest_with_its_coefficient_ramping() {
+    let width = ChannelCount::STEREO;
+    for form in [CombForm::Feedback, CombForm::Feedforward] {
+        let mut comb = Comb::<f32>::new(width, form, nz(40), bipolar(0.5), STEPS);
+        assert!(comb.is_at_rest());
+        comb.retarget(bipolar(0.99));
+        flush_denormals::with_no_denormals(|| {
+            let burst = planar(2, 300);
+            let burst: Vec<f32> = burst.iter().map(|&v| v as f32).collect();
+            run_blocks(&mut comb, width, &burst, &[100, 200]);
+            assert!(!comb.is_at_rest());
+            let mut frames = 0;
+            while !comb.is_at_rest() {
+                assert!(frames < 400_000, "{form:?}: still ringing");
+                run_blocks(&mut comb, width, &[0.0f32; 128], &[64]);
+                frames += 64;
+            }
+            let silence = run_blocks(&mut comb, width, &vec![0.0f32; 2 * 256], &[256]);
+            assert!(silence.iter().all(|v| v.to_bits() == 0));
+        });
+    }
+}

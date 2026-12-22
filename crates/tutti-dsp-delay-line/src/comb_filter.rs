@@ -6,7 +6,7 @@ use tutti_units::{Bipolar, Feedback, ReadPosition, Real, Samples, Tail};
 
 use crate::InterpolationMode;
 use crate::loop_line::LoopLine;
-use crate::ring_out::echo_train_to_input;
+use crate::ring_out::echo_train_damped;
 
 /// Which way a comb sums its delayed signal in (Julius O. Smith, *Physical Audio Signal
 /// Processing*, "Comb Filters").
@@ -181,6 +181,15 @@ impl<F: Real> CombFilter<F> {
         self.form == CombForm::Feedforward || self.core.is_finite()
     }
 
+    /// Whether every state the next frame reads is exactly 0, so that silent input gives exactly 0 out
+    /// for ever: the line and the loop filter. One comparison and the filter's state, with no scan;
+    /// a damped loop that fades ends here, the line writing what is under
+    /// [`negligible`](tutti_dsp_section::negligible) as 0 and the one-pole taking its state to 0.
+    #[must_use]
+    pub fn is_at_rest(&self) -> bool {
+        self.core.is_at_rest() && self.store == OnePoleState::ZERO
+    }
+
     /// One frame in, one out, at the comb's coefficient.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
@@ -274,46 +283,37 @@ impl<F: Real> CombFilter<F> {
     /// result may be longer than the true ring-out but never shorter.
     ///
     /// A feedforward comb rings for its delay. A feedback comb rings for its first echo and the
-    /// trips to the floor at the coefficient it is aimed at, each as long as the loop (the delay
-    /// plus the group delay of its damping at DC, `ceil(p / (1 - p))` frames for a pole `p`) and
-    /// the two frames a read spreads an echo over. An input of one sign adds every echo (a full-scale
-    /// step reads `1 / (1 - g)`), so the trips are counted to the floor of the echoes past them,
-    /// `g^n / (1 - g)` at `g^k` each ([`echo_train_to_input`]); the echo `k` is at frame `k D`, so the frames past
-    /// `(1 + n) D` hold only echoes past the `n`th, and the figure is `(1 + n)(D + 2)`. The damping lowers
-    /// the level of every trip but smears it in time, so it lengthens the ring-out where its pole
-    /// is close to one: its group delay is added to a trip, which is pinned by the worst input of peak 1
-    /// at poles to 0.99 and not derived. A frozen feedback comb never stops: [`Tail::Unbounded`].
+    /// trips to the floor at the coefficient it is aimed at. An input of one sign adds every echo (a
+    /// full-scale step reads `1 / (1 - g)`), so the trips are counted to the floor of the echoes past
+    /// them, `g^n / (1 - g)` at `g^k` each ([`echo_train_to_input`](crate::echo_train_to_input)); the
+    /// echo `k` is at frame `k D`, so the frames past `(1 + n) D` hold only echoes past the `n`th, and
+    /// the figure is `(1 + n)(D + 2)`. A damping smears every echo in time, by the law of a sum of
+    /// geometric variables, and the figure is then the least frame where Chernoff's bound on that sum
+    /// puts the response's absolute sum past it at the floor, which is proven for every input and
+    /// longer than the undamped figure where the pole is close to one. A frozen feedback comb never
+    /// stops: [`Tail::Unbounded`].
     #[must_use]
     pub fn tail(&self) -> Tail {
         match self.form {
             CombForm::Feedforward => Tail::Finite(Samples::new(self.delay().get())),
             CombForm::Feedback if self.frozen => Tail::Unbounded,
-            CombForm::Feedback => Tail::Finite(echo_train_to_input(
-                self.loop_frames() as f64,
-                2,
-                1,
-                self.core.gain.into(),
-                TAIL_FLOOR,
-            )),
+            CombForm::Feedback => self.tail_at_gain(self.core.gain.into()),
         }
     }
 
-    /// The frames of one trip round the loop: the delay and, for a feedback comb, the group delay
-    /// of the damping at DC.
-    pub(crate) fn loop_frames(&self) -> usize {
-        let damping = match self.form {
-            CombForm::Feedback => damping_delay(self.damping.decay().into()),
-            CombForm::Feedforward => 0,
-        };
-        self.delay().get().saturating_add(damping)
+    /// The tail of a feedback comb with the damping it has at `gain`: [`Tail::Unknown`] where the
+    /// bound finds no length.
+    pub(crate) fn tail_at_gain(&self, gain: f64) -> Tail {
+        match echo_train_damped(
+            self.delay().get() as f64,
+            gain,
+            self.damping.decay().into(),
+            TAIL_FLOOR,
+        ) {
+            Some(frames) => Tail::Finite(frames),
+            None => Tail::Unknown,
+        }
     }
-}
-
-/// The frames the one-pole of pole `p` delays DC by, rounded up: `ceil(p / (1 - p))`, saturating at
-/// the longest count for a pole at or past one.
-fn damping_delay(p: f64) -> usize {
-    // `as` saturates, and a NaN is no delay.
-    <f64 as Real>::ceil(p / (1.0 - p)) as usize
 }
 
 #[cfg(test)]
