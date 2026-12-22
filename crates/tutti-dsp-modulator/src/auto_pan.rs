@@ -1,9 +1,25 @@
 use tutti_buffers::{Block, BlockMismatch, ChannelCount, Float};
+use tutti_dsp_interpolation::Modulation;
 use tutti_dsp_oscillator::LfoWave;
 use tutti_dsp_spatial::{PanLaw, pan_gains};
 use tutti_units::{Bipolar, Db, Hz, Latency, Pan, SampleRate, Samples, Tail};
 
 use crate::lfo_depth::LfoDepth;
+
+/// The per-frame offsets an [`AutoPan`] adds to its controls, in the audio's float. A control that
+/// nothing drives takes a signal of zeros, which leaves the control's value as it is, bit for bit.
+/// A signal is at least as long as the frames a call renders: [`process`](AutoPan::process) refuses a
+/// shorter one and renders nothing. A frame that is not finite is 0.
+#[derive(Clone, Copy, Debug)]
+pub struct AutoPanSignals<'a, F> {
+    /// The offset of the rate, added by its law to the rate of the controls, frame by frame (an
+    /// [`Octaves`](tutti_dsp_interpolation::Offset::Octaves) offset of 1 doubles it). The LFO keeps
+    /// its step under half a cycle a frame, either way.
+    pub rate: Modulation<'a, F>,
+    /// The offset of the depth, added by its law to the ramped depth: the position's travel either side of the centre. The sum is
+    /// clamped into `-1..=1`, and the offset is not ramped.
+    pub depth: Modulation<'a, F>,
+}
 
 /// The controls of an [`AutoPan`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,14 +60,16 @@ impl Default for AutoPanControls {
 ///
 /// Channel 0 is the left and channel 1 the right; the block has two of each. The depth is ramped over
 /// the `steps` the effect was built with when [`retarget`](Self::retarget) moves it, and any cut of
-/// the stream into blocks renders the same bits. The auto-pan has no memory, so it has no latency
+/// the stream into blocks renders the same bits. An [`AutoPanSignals`] moves the rate and the depth at
+/// every frame; the LFO's phase at a frame is the sum of the steps of the frames before it. The auto-pan has no memory, so it has no latency
 /// and no tail.
 ///
 /// # Examples
 ///
 /// ```
 /// use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
-/// use tutti_dsp_modulator::{AutoPan, AutoPanControls};
+/// use tutti_dsp_interpolation::{Modulation, Offset};
+/// use tutti_dsp_modulator::{AutoPan, AutoPanControls, AutoPanSignals};
 /// use tutti_dsp_oscillator::LfoWave;
 /// use tutti_units::{Bipolar, Hz, SampleRate, Samples};
 ///
@@ -65,7 +83,10 @@ impl Default for AutoPanControls {
 ///     PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
 /// )
 /// .unwrap();
-/// pan.process(&mut block).unwrap();
+/// let zeros = [0.0f32; 480];
+/// let rate = Modulation { law: Offset::Octaves, frames: &zeros };
+/// let depth = Modulation { law: Offset::Linear, frames: &zeros };
+/// pan.process(AutoPanSignals { rate, depth }, &mut block).unwrap();
 /// let (left, right) = output.split_at(480);
 /// assert!((left[7] * left[7] + right[7] * right[7] - 1.0).abs() < 1e-6);
 /// // A quarter of a cycle in, the position is hard right.
@@ -111,8 +132,8 @@ impl AutoPan {
     }
 
     /// Moves the auto-pan on by `frames` frames without running them, in constant time: the LFO and
-    /// the depth ramp are where `frames` frames of [`process`](Self::process) would leave them,
-    /// bit for bit, whatever the input. A node that skips its blocks while it is idle calls this
+    /// the depth ramp are where `frames` frames of [`process`](Self::process) with offsets of 0
+    /// would leave them, bit for bit, whatever the input. A node that skips its blocks while it is idle calls this
     /// with the frames it skipped.
     pub fn advance(&mut self, frames: Samples) {
         self.swing.advance(frames);
@@ -131,23 +152,51 @@ impl AutoPan {
     }
 
     /// Scales the left channel of the block's input into the left of its output by the left gain of
-    /// each frame, and the right likewise. Allocates nothing.
+    /// each frame, and the right likewise, the rate and depth of the frame moved by the offsets of
+    /// `signals`. Signals of zeros are the controls alone, bit for bit. Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`BlockMismatch`] when the block's input or output is not stereo. Nothing is processed then.
-    pub fn process<F: Float>(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+    /// [`BlockMismatch`] when the block's input or output is not stereo, or
+    /// [`BlockMismatch::Frames`] when a signal in `signals` is shorter than the block. Nothing is
+    /// processed then.
+    pub fn process<F: Float>(
+        &mut self,
+        signals: AutoPanSignals<'_, F>,
+        block: &mut Block<'_, F>,
+    ) -> Result<(), BlockMismatch> {
         block.check_channels(ChannelCount::STEREO, ChannelCount::STEREO)?;
         let frames = block.frames();
+        signals.rate.check(frames)?;
+        signals.depth.check(frames)?;
         let (input, mut output) = block.split();
+        // Offsets of zero move nothing by any law, so the loop that reads no signal gives the same
+        // bits, and where the stream is cut changes nothing.
+        if !(signals.rate.is_zero(frames) && signals.depth.is_zero(frames)) {
+            self.swing.driven(
+                &signals.rate,
+                &signals.depth,
+                frames,
+                gains_of,
+                |start, gains| {
+                    for c in 0..2 {
+                        let y = &mut output.plane_mut(c)[start..start + gains.len()];
+                        let x = &input.plane(c)[start..start + gains.len()];
+                        for ((y, &x), &(left, right)) in y.iter_mut().zip(x).zip(gains) {
+                            *y = x * F::from_design(if c == 0 { left } else { right });
+                        }
+                    }
+                },
+            );
+            return Ok(());
+        }
         let depth = self.swing.depth.block(frames);
         for c in 0..2 {
             // Each channel walks the same frames from the same phase.
             let mut lfo = self.swing.lfo;
             let y = output.plane_mut(c);
             for (i, (y, &x)) in y.iter_mut().zip(input.plane(c)).enumerate() {
-                let position = Pan::clamped(depth.at(i) * lfo.value().get());
-                let (left, right) = pan_gains::<f64>(position, PanLaw::Sine);
+                let (left, right) = gains_of(depth.at(i), lfo.value().get());
                 lfo.advance(Samples::new(1));
                 *y = x * F::from_design(if c == 0 { left } else { right });
             }
@@ -155,6 +204,12 @@ impl AutoPan {
         self.swing.lfo.advance(frames);
         Ok(())
     }
+}
+
+/// The left and right gains at the depth `d` and the wave `u`.
+#[inline]
+fn gains_of(d: f64, u: f64) -> (f64, f64) {
+    pan_gains::<f64>(Pan::clamped(d * u), PanLaw::Sine)
 }
 
 #[cfg(test)]

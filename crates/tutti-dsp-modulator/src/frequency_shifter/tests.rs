@@ -1,11 +1,29 @@
 use super::*;
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{amplitude_at, channel, noise, render};
+use tutti_dsp_interpolation::Offset;
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::{PhaseSplitter, QUADRATURE_ERROR};
+use tutti_dsp_section::Section;
 use tutti_units::Db;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
+
+/// `process` with a signal of zeros: the controls alone.
+trait Still<F: Float> {
+    fn still(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch>;
+}
+
+impl<F: Float> Still<F> for FrequencyShifter<F> {
+    fn still(&mut self, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
+        let zeros = vec![F::ZERO; block.frames().get()];
+        let shift = Modulation {
+            law: Offset::Linear,
+            frames: &zeros,
+        };
+        self.process(FrequencyShifterSignals { shift }, block)
+    }
+}
 
 fn shifter<F: Float>(width: ChannelCount, shift: f64) -> FrequencyShifter<F> {
     FrequencyShifter::new(
@@ -34,7 +52,7 @@ fn shifted(f: f64, s: f64, frames: usize) -> Vec<f64> {
     let x = tutti_dsp_fixtures::sine(warmup + frames, Hz::new(f), RATE);
     let mut shifter = shifter::<f64>(ChannelCount::MONO, s);
     let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 4_096, |_, b| {
-        shifter.process(b).unwrap()
+        shifter.still(b).unwrap()
     });
     y[warmup..].to_vec()
 }
@@ -157,7 +175,7 @@ fn a_shift_is_clamped_to_the_nyquist_frequency_and_a_non_finite_one_is_none() {
     let run = |shift: f64| {
         let mut s = shifter::<f64>(ChannelCount::MONO, shift);
         render(ChannelCount::MONO, ChannelCount::MONO, &x, 2_000, |_, b| {
-            s.process(b).unwrap()
+            s.still(b).unwrap()
         })
     };
     assert_eq!(run(50_000.0), run(24_000.0));
@@ -180,7 +198,7 @@ fn any_cut_into_blocks_renders_the_same_bits_and_the_channels_agree() {
                     shift: Hz::new(777.0),
                 });
             }
-            s.process(b).unwrap();
+            s.still(b).unwrap();
         })
     };
     // Two calls with the retarget between them.
@@ -201,11 +219,11 @@ fn reset_after_a_retarget_is_fresh_at_the_new_shift() {
     s.retarget(&FrequencyShifterControls {
         shift: Hz::new(-1_300.0),
     });
-    let _ = render(w, w, &x[..111], 111, |_, b| s.process(b).unwrap());
+    let _ = render(w, w, &x[..111], 111, |_, b| s.still(b).unwrap());
     s.reset();
     let mut fresh = shifter::<f64>(w, -1_300.0);
-    let again = render(w, w, &x, 300, |_, b| s.process(b).unwrap());
-    let want = render(w, w, &x, 300, |_, b| fresh.process(b).unwrap());
+    let again = render(w, w, &x, 300, |_, b| s.still(b).unwrap());
+    let want = render(w, w, &x, 300, |_, b| fresh.still(b).unwrap());
     assert_eq!(again, want);
 }
 
@@ -224,7 +242,7 @@ fn a_change_of_the_shift_does_not_jump_the_carrier() {
         ChannelCount::MONO,
         &x[..mid],
         3_000,
-        |_, b| s.process(b).unwrap(),
+        |_, b| s.still(b).unwrap(),
     );
     s.retarget(&FrequencyShifterControls {
         shift: Hz::new(-1_500.0),
@@ -234,7 +252,7 @@ fn a_change_of_the_shift_does_not_jump_the_carrier() {
         ChannelCount::MONO,
         &x[mid..],
         3_000,
-        |_, b| s.process(b).unwrap(),
+        |_, b| s.still(b).unwrap(),
     ));
     // Before the change the phase moves by 2 pi 2500 / fs a frame, after it by 2 pi 500 / fs.
     let bound = core::f64::consts::TAU * 2_500.0 / 48_000.0 * 1.03;
@@ -251,20 +269,20 @@ fn a_clone_continues_and_a_reset_is_fresh() {
     let x = tutti_dsp_fixtures::noise(512, 2);
     let mut a = shifter::<f64>(ChannelCount::MONO, 777.0);
     let first = render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, b| {
-        a.process(b).unwrap()
+        a.still(b).unwrap()
     });
     let mut b = a.clone();
     let from_a = render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, blk| {
-        a.process(blk).unwrap()
+        a.still(blk).unwrap()
     });
     let from_b = render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, blk| {
-        b.process(blk).unwrap()
+        b.still(blk).unwrap()
     });
     assert_eq!(from_a, from_b);
     a.reset();
     assert_eq!(
         render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, blk| a
-            .process(blk)
+            .still(blk)
             .unwrap()),
         first
     );
@@ -282,8 +300,8 @@ fn a_nan_resets_its_channel_and_only_that_channel() {
     let planar = |left: &[f32]| left.iter().chain(&clean).copied().collect::<Vec<f32>>();
     let blocks = |left: &[f32]| {
         let mut s = shifter::<f32>(w, 900.0);
-        let first = render(w, w, &planar(left), 64, |_, b| s.process(b).unwrap());
-        let second = render(w, w, &vec![0.0f32; 128], 64, |_, b| s.process(b).unwrap());
+        let first = render(w, w, &planar(left), 64, |_, b| s.still(b).unwrap());
+        let second = render(w, w, &vec![0.0f32; 128], 64, |_, b| s.still(b).unwrap());
         (first, second)
     };
     let (bad_first, bad_second) = blocks(&poisoned);
@@ -310,7 +328,7 @@ fn the_tail_covers_the_ring_out() {
                 x.resize(burst.len() + tail + 2_000, 0.0);
                 let mut s = shifter::<f32>(ChannelCount::MONO, shift);
                 let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 1_000, |_, b| {
-                    s.process(b).unwrap()
+                    s.still(b).unwrap()
                 });
                 tutti_dsp_fixtures::assert_tail_covers(
                     &format!("{what}, shift {shift}, {floor:?}"),
@@ -390,7 +408,7 @@ fn worst_output(h: &[f64], phase: f64, j: usize) -> f64 {
     let shift = phase * RATE.get() / (2.0 * core::f64::consts::PI * n as f64);
     let mut s = shifter::<f64>(ChannelCount::MONO, shift);
     let y = render(ChannelCount::MONO, ChannelCount::MONO, &x, 4_096, |_, b| {
-        s.process(b).unwrap()
+        s.still(b).unwrap()
     });
     y[n].abs()
 }
@@ -462,7 +480,7 @@ fn a_block_of_another_width_is_refused() {
         PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
     )
     .unwrap();
-    assert!(s.process(&mut block).is_err());
+    assert!(s.still(&mut block).is_err());
     assert_eq!(output, [7.0; 8]);
 }
 
@@ -503,7 +521,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
                 ChannelCount::MONO,
                 x,
                 x.len().max(1),
-                |_, b| s.process(b).unwrap(),
+                |_, b| s.still(b).unwrap(),
             )
         };
         let mut skipped = make();
@@ -529,7 +547,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
         ChannelCount::MONO,
         &sound,
         500,
-        |_, b| ringing.process(b).unwrap(),
+        |_, b| ringing.still(b).unwrap(),
     );
     ringing.advance(Samples::new(10));
     sound.fill(0.0);
@@ -538,7 +556,242 @@ fn advance_is_the_silent_frames_it_stands_for() {
         ChannelCount::MONO,
         &sound,
         500,
-        |_, b| ringing.process(b).unwrap(),
+        |_, b| ringing.still(b).unwrap(),
     );
     assert!(quiet.iter().all(|&y| y == 0.0));
+}
+
+/// One call on a mono block with `shift` as the offsets.
+fn driven(s: &mut FrequencyShifter<f64>, x: &[f64], law: Offset, shift: &[f64]) -> Vec<f64> {
+    let w = ChannelCount::MONO;
+    render(w, w, x, x.len(), |_, b| {
+        let shift = Modulation { law, frames: shift };
+        s.process(FrequencyShifterSignals { shift }, b).unwrap();
+    })
+}
+
+/// `I cos(theta) + Q sin(theta)` over the splitter's own chains, `theta` at each frame the sum of
+/// the steps of the frames before it, for the shift in hertz of each frame.
+fn single_sideband(x: &[f64], hertz: impl IntoIterator<Item = f64>) -> Vec<f64> {
+    let splitter = PhaseSplitter::<f64>::new();
+    let (in_phase, quadrature) = (splitter.in_phase(), splitter.quadrature());
+    let (mut i_state, mut q_state) = Default::default();
+    let mut phase = 0.0f64;
+    x.iter()
+        .zip(hertz)
+        .map(|(&x, s)| {
+            let i = in_phase.tick(&mut i_state, x);
+            let q = quadrature.tick(&mut q_state, x);
+            let theta = core::f64::consts::TAU * phase;
+            phase = (phase + s / RATE.get()).fract();
+            i * theta.cos() + q * theta.sin()
+        })
+        .collect()
+}
+
+fn assert_close(got: &[f64], want: &[f64]) {
+    assert_eq!(got.len(), want.len());
+    for (n, (a, b)) in got.iter().zip(want).enumerate() {
+        assert!((a - b).abs() < 1e-9, "frame {n}: {a} for {b}");
+    }
+}
+
+fn bits(x: &[f64]) -> Vec<u64> {
+    x.iter().map(|x| x.to_bits()).collect()
+}
+
+/// A moving offset in hertz, through zero shift and back.
+fn moving(frames: usize) -> Vec<f64> {
+    (0..frames)
+        .map(|n| 2_000.0 * (n as f64 * 0.013).sin())
+        .collect()
+}
+
+#[test]
+fn every_frame_of_the_offset_follows_its_law() {
+    let x = noise(900, 5);
+    let hertz = moving(900);
+    let y = driven(
+        &mut shifter(ChannelCount::MONO, 300.0),
+        &x,
+        Offset::Linear,
+        &hertz,
+    );
+    assert_close(&y, &single_sideband(&x, hertz.iter().map(|h| 300.0 + h)));
+    let octaves: Vec<f64> = hertz.iter().map(|h| h / 2_000.0).collect();
+    let y = driven(
+        &mut shifter(ChannelCount::MONO, -700.0),
+        &x,
+        Offset::Octaves,
+        &octaves,
+    );
+    assert_close(
+        &y,
+        &single_sideband(&x, octaves.iter().map(|o| -700.0 * o.exp2())),
+    );
+}
+
+#[test]
+fn a_frame_that_is_not_finite_is_the_control() {
+    let x = noise(7, 5);
+    let offsets = [
+        500.0,
+        f64::NAN,
+        f64::INFINITY,
+        500.0,
+        f64::NEG_INFINITY,
+        500.0,
+        0.0,
+    ];
+    let y = driven(
+        &mut shifter(ChannelCount::MONO, 3_000.0),
+        &x,
+        Offset::Linear,
+        &offsets,
+    );
+    let hertz = [3_500.0, 3e3, 3e3, 3_500.0, 3e3, 3_500.0, 3e3];
+    assert_close(&y, &single_sideband(&x, hertz));
+}
+
+/// A sum past half the sample rate, either way, is half the sample rate that way. The unclamped
+/// sums here are 30 kHz either way, whose carrier is another.
+#[test]
+fn the_sum_is_clamped_at_both_ends() {
+    let x = noise(64, 5);
+    for (offset, clamped) in [(24_000.0, 24_000.0), (-36_000.0, -24_000.0)] {
+        let mut offsets = [offset; 64];
+        offsets[0] = 0.0;
+        let y = driven(
+            &mut shifter(ChannelCount::MONO, 6_000.0),
+            &x,
+            Offset::Linear,
+            &offsets,
+        );
+        let mut hertz = [clamped; 64];
+        hertz[0] = 6_000.0;
+        assert_close(&y, &single_sideband(&x, hertz));
+    }
+}
+
+#[test]
+fn a_signal_shorter_than_the_block_is_refused_and_nothing_runs() {
+    let mut s = shifter::<f64>(ChannelCount::MONO, 1_000.0);
+    let input = [1.0f64; 8];
+    let mut output = [7.0f64; 8];
+    let mut block = Block::new(
+        Planes::new(&input, ChannelCount::MONO).unwrap(),
+        PlanesMut::new(&mut output, ChannelCount::MONO).unwrap(),
+    )
+    .unwrap();
+    for short in [[0.0; 7], [0.5; 7]] {
+        let shift = Modulation {
+            law: Offset::Linear,
+            frames: &short,
+        };
+        assert_eq!(
+            s.process(FrequencyShifterSignals { shift }, &mut block),
+            Err(BlockMismatch::Frames {
+                expected: Samples::new(8),
+                found: Samples::new(7),
+            })
+        );
+    }
+    assert_eq!(output, [7.0; 8]);
+    let x = noise(8, 5);
+    assert_eq!(
+        driven(&mut s, &x, Offset::Linear, &[0.0; 8]),
+        driven(
+            &mut shifter(ChannelCount::MONO, 1_000.0),
+            &x,
+            Offset::Linear,
+            &[0.0; 8]
+        )
+    );
+}
+
+#[test]
+fn any_cut_of_a_moving_offset_renders_the_same_bits_and_the_channels_agree() {
+    let w = ChannelCount::STEREO;
+    let one: Vec<f64> = noise(1_536, 5);
+    let x: Vec<f64> = one.iter().chain(&one).copied().collect();
+    let offsets = moving(1_536);
+    let run = |cut: usize| {
+        let mut s = shifter::<f64>(w, 250.0);
+        render(w, w, &x, cut, |frames, b| {
+            let shift = Modulation {
+                law: Offset::Linear,
+                frames: &offsets[frames],
+            };
+            s.process(FrequencyShifterSignals { shift }, b).unwrap();
+        })
+    };
+    let whole = run(1_536);
+    assert_eq!(channel(&whole, w, 0), channel(&whole, w, 1));
+    assert_close(
+        channel(&whole, w, 1),
+        &single_sideband(&one, offsets.iter().map(|h| 250.0 + h)),
+    );
+    for cut in [1, 17, 64, 512] {
+        assert_eq!(bits(&run(cut)), bits(&whole), "cut {cut}");
+    }
+}
+
+/// A NaN frame moves nothing and takes the call to the loop that reads the signal: its bits are
+/// those of the loop that reads none.
+#[test]
+fn the_loop_with_a_signal_and_the_loop_without_give_the_same_bits() {
+    let x = noise(500, 5);
+    let zeros = [0.0; 500];
+    let mut nans = zeros;
+    nans[499] = f64::NAN;
+    let mut a = shifter::<f64>(ChannelCount::MONO, 1_234.5);
+    let mut b = a.clone();
+    for _ in 0..3 {
+        assert_eq!(
+            bits(&driven(&mut a, &x, Offset::Linear, &zeros)),
+            bits(&driven(&mut b, &x, Offset::Linear, &nans))
+        );
+    }
+}
+
+/// After a call with offsets the carrier runs on at the control's shift, with a signal of zeros and
+/// through [`FrequencyShifter::advance`].
+#[test]
+fn after_a_moving_offset_the_carrier_is_at_the_control_again() {
+    let mut offsets = moving(100);
+    offsets.resize(300, 0.0);
+    let x = noise(300, 5);
+    let whole = driven(
+        &mut shifter(ChannelCount::MONO, 1_000.0),
+        &x,
+        Offset::Linear,
+        &offsets,
+    );
+    let mut s = shifter::<f64>(ChannelCount::MONO, 1_000.0);
+    let _ = driven(&mut s, &x[..100], Offset::Linear, &offsets[..100]);
+    let mut skipped = s.clone();
+    assert_eq!(
+        bits(&driven(&mut s, &x[100..], Offset::Linear, &offsets[100..])),
+        bits(&whole[100..])
+    );
+    // Silent networks and the carrier where 250 frames leave it: the one a run of silence reaches.
+    skipped.advance(Samples::new(150));
+    let mut run = shifter::<f64>(ChannelCount::MONO, 1_000.0);
+    let _ = driven(&mut run, &x[..100], Offset::Linear, &offsets[..100]);
+    run.advance(Samples::ZERO);
+    let _ = driven(&mut run, &[0.0; 150], Offset::Linear, &offsets[100..250]);
+    assert_eq!(
+        bits(&driven(
+            &mut skipped,
+            &x[250..],
+            Offset::Linear,
+            &offsets[250..]
+        )),
+        bits(&driven(
+            &mut run,
+            &x[250..],
+            Offset::Linear,
+            &offsets[250..]
+        ))
+    );
 }

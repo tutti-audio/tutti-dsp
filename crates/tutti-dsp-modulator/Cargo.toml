@@ -30,7 +30,8 @@ serde = ["dep:serde", "tutti-units/serde"]
 tutti-units.workspace = true
 # `ChannelCount`, `Block` and `BlockMismatch`: what a modulator processes and refuses.
 tutti-buffers.workspace = true
-# `Ramp` and `Lerp`: the depth a tremolo or an auto-pan owns the ramp of.
+# `Ramp`, the depth a tremolo or an auto-pan owns the ramp of, and `Modulation`, the per-frame
+# offsets a runner adds to a control.
 tutti-dsp-interpolation.workspace = true
 # `Lfo` and `LfoWave`, the control signal of a tremolo and an auto-pan and the carrier of a frequency
 # shifter; `Oscillator`, the carrier of a ring modulator.
