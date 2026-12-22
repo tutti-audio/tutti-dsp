@@ -88,8 +88,8 @@ impl<F: Real> Follower<F> {
 /// `ceil(ln(floor) / ln(decay))` (the time constant in frames times the natural log of the floor's
 /// amplitude ratio) and one frame more, so that the step that crosses `floor` is inside it.
 /// [`Tail::None`] for a pole that jumps to its target, [`Tail::Unbounded`] for one that never
-/// moves. Unlike [`ring_out`](tutti_dsp_section::ring_out), which allows for a section's impulse
-/// response peaking some frames in, a follower's distance falls from the first step.
+/// moves. Unlike [`Section::tail`](tutti_dsp_section::Section::tail), which bounds the sum of an impulse
+/// response that may peak some frames in, a follower's distance falls from the first step.
 pub(crate) fn pole_tail<F: Real>(pole: OnePole<F>, floor: Db) -> Tail {
     let span = ring(pole.decay().into(), floor);
     if span == SampleSpan::MAX {
