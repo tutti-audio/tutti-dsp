@@ -27,7 +27,9 @@ pub enum VibratoError {
 ///   change (the Doppler effect), and the pitch ratio is `1 - d(delay)/dt`. See
 ///   [`vibrato`](Self::vibrato).
 ///
-/// So a chorus, a flanger and a vibrato are three values of one type and not three types. The
+/// So a chorus, a flanger and a vibrato are three values of one type and not three types; a
+/// vibrato whose swing is moved frame by frame is a [`Vibrato`](crate::Vibrato), which keeps the
+/// swing that a sweep has only turned into a depth. The
 /// output of a [`ModulatedDelay`](crate::ModulatedDelay) is the delayed signal alone: the sum with
 /// the direct signal that flanging and chorus are, is the caller's mix.
 ///
@@ -205,10 +207,17 @@ impl Sweep {
     /// ```
     #[must_use]
     pub fn vibrato_clamped(centre: Seconds, swing: Cents, rate: Hz) -> Self {
+        let (swing, rate) = Self::vibrato_domain(swing, rate);
+        Self::pitch_swing(centre, swing, rate)
+    }
+
+    /// The `swing` and the `rate` that [`vibrato_clamped`](Self::vibrato_clamped) makes its sweep
+    /// of.
+    pub(crate) fn vibrato_domain(swing: Cents, rate: Hz) -> (Cents, Hz) {
         let (r, s) = (rate.get(), swing.get());
         let rate = Hz::new(if r > 0.0 { r.min(f64::MAX) } else { 0.0 });
         let swing = Cents::new(if s > 0.0 { s } else { 0.0 });
-        Self::pitch_swing(centre, swing, rate)
+        (swing, rate)
     }
 
     /// The vibrato of a `swing` at least zero and a `rate` at least zero, neither a NaN.

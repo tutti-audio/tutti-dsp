@@ -19,6 +19,8 @@
 //!   are values of [`Sweep`] and not types: [`Sweep::FLANGER`], [`Sweep::CHORUS`] and
 //!   [`Sweep::vibrato`].
 //!   [`ModulatedDelaySignals`] move its centre, depth, rate and feedback at every frame.
+//! - [`Vibrato`] is a [`ModulatedDelay`] told a pitch swing in cents, which [`VibratoSignals`] move
+//!   with its centre and rate at every frame.
 //! - [`Phaser`] is a chain of first-order all-pass sections whose break frequency an LFO sweeps across
 //!   a [`SweepRange`], with recirculation. Added to the direct signal it has a notch for every two
 //!   stages, where a flanger has a comb of them.
@@ -116,11 +118,13 @@ mod phaser;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 mod sweep;
+mod vibrato;
 
 pub use layout::{ModulatedDelayLayout, PhaserLayout, PhaserLayoutError};
 pub use modulated_delay::{ModulatedDelay, ModulatedDelaySignals};
 pub use phaser::{Phaser, PhaserControls, SweepRange, SweepRangeError};
 pub use sweep::{Sweep, VibratoError};
+pub use vibrato::{Vibrato, VibratoSignals};
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
