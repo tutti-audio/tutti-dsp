@@ -127,10 +127,11 @@ mod filter {
     /// other than `new` (which allocates and is documented to).
     #[test]
     fn the_remaining_methods_run_without_allocating() {
+        use num_complex::Complex64;
         use tutti_dsp_interpolation::Lerp;
         use tutti_dsp_section::{
-            OnePole, OrthogonalAllPass, OrthogonalAllPassState, Section, SvfParts, prewarp, ring,
-            ring_out,
+            Decay, OnePole, OrthogonalAllPass, OrthogonalAllPassState, Section, SvfParts, prewarp,
+            ring,
         };
         use tutti_units::{Seconds, Tail};
 
@@ -192,6 +193,12 @@ mod filter {
                 checksum += series.distance(&Series::new());
                 checksum += modes.distance(&Parallel::new());
                 let _ = (series.tail(Db::new(-60.0)), modes.tail(Db::new(-60.0)));
+                series.push(FirstOrder::lowpass(f, rate).unwrap()).unwrap();
+                let _ = series.tail(Db::new(-120.0));
+                series = Series::new();
+                series
+                    .push(FirstOrder::highpass(Hz::new(80.0), rate).unwrap())
+                    .unwrap();
                 let _ = (svf.tail(Db::new(-60.0)), svf.tail(Db::new(-120.0)));
                 filter.retarget(svf);
                 filter.jump_to_target();
@@ -202,7 +209,9 @@ mod filter {
                     filter.target(),
                 );
                 checksum += ring(0.5 + f64::from(round) * 0.004, Db::new(-60.0)).get();
-                let _ = ring_out(0.9, 2, 2, Db::new(-60.0));
+                let _ = Decay::second_order(0.1, 0.2, 0.1, -1.5, 0.7).tail(Db::new(-60.0));
+                let _ =
+                    Decay::rational(&[1.0, 0.5], &[Complex64::new(0.9, 0.1)]).tail(Db::new(-60.0));
                 let step = OnePole::<f32>::from_cutoff(f, rate);
                 let _ = (step.coefficient(), step.decay());
                 let _ = OnePole::<f32>::from_time_constant(Some(Seconds::new(0.01)), rate);

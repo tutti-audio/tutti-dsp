@@ -278,8 +278,8 @@ fn blending_two_stable_designs_stays_stable() {
     }
 }
 
-/// The reported tail covers the true ring-out: nothing after it is above the floor of the peak of
-/// the impulse response; and a pole on the circle is unbounded.
+/// The reported tail covers the true ring-out: the response past it sums to under the floor of the
+/// input's peak (what an input of one sign adds); and a pole on the circle is unbounded.
 #[test]
 fn the_tail_covers_the_impulse_response_to_the_floor() {
     let rate = SampleRate::HZ_48000;
@@ -290,9 +290,8 @@ fn the_tail_covers_the_impulse_response_to_the_floor() {
         };
         let frames = frames.get();
         let h = impulse(&section, frames + 20_000);
-        let peak = h.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         assert!(
-            h[frames..].iter().all(|v| v.abs() <= peak * 1e-3),
+            h[frames + 1..].iter().map(|v| v.abs()).sum::<f64>() <= 1e-3,
             "{fc} Hz, Q {raw}"
         );
     }

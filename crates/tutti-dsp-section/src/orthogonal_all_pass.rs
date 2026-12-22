@@ -1,8 +1,8 @@
 use tutti_dsp_interpolation::{Lerp, lerp_step, step_distance};
 use tutti_units::{Db, Hz, Real, SampleRate, Tail};
 
+use crate::Decay;
 use crate::design::{DesignError, prewarp};
-use crate::tail::ring_out;
 use crate::{FirstOrder, Section};
 
 /// A first-order all-pass filter that keeps its energy even while its coefficient changes every
@@ -105,6 +105,15 @@ impl<F: Real> OrthogonalAllPass<F> {
         let y = self.c * x + self.r * state.0;
         state.0 = self.r * x - self.c * state.0;
         y
+    }
+
+    /// The bound of the impulse response: the section is `(c + (c^2 + r^2) w) / (1 + c w)`, from
+    /// `y = c x + r s` and `s = r x - c s`. With `r = 0` the state is never read, the pole cancels
+    /// the zero exactly and the section is the gain `c`. See [`Decay`].
+    #[must_use]
+    pub fn decay(&self) -> Decay {
+        let (c, r): (f64, f64) = (self.c.into(), self.r.into());
+        Decay::first_order(c, c * c + r * r, c)
     }
 
     /// The modulus of the pole, `|c|`.
@@ -212,12 +221,15 @@ impl<F: Real> Section for OrthogonalAllPass<F> {
     }
 
     fn tail(&self, floor: Db) -> Tail {
-        // With `r = 0` the state is never read: the section is `+-1`.
-        if self.r == F::ZERO {
-            Tail::None
-        } else {
-            ring_out(self.spectral_radius(), 1, 1, floor)
-        }
+        self.decay().tail(floor)
+    }
+
+    fn radius(&self) -> f64 {
+        self.spectral_radius()
+    }
+
+    fn weight(&self, s: f64) -> f64 {
+        self.decay().weight(s)
     }
 }
 

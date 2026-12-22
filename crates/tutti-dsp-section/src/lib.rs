@@ -24,8 +24,10 @@
 //!
 //! A [`Filter`] reports its [`Tail`](tutti_units::Tail), how long a processor keeps producing output
 //! after its input has gone silent: `Tail::Finite(n)` is `n` frames, `Tail::Unbounded` is forever and
-//! `Tail::None` is none. A tail may be longer than the true ring-out but never shorter;
-//! [`ring_out`] is the tail of a pole of a given modulus.
+//! `Tail::None` is none. A tail to a floor is the frame past which the output stays under the floor of
+//! the input's peak for every input of that peak, the input of one sign that adds every echo included:
+//! the sum of `|h|` past it is under the floor. It may be longer than the true ring-out but never
+//! shorter, and [`Decay`] is the bound that gives it.
 //!
 //! A filter whose coefficients are modulated (a retarget every few frames) or whose `Q` is high
 //! uses [`SvfCoefficients`]: every blend of two stable sets ([`Lerp`](tutti_dsp_interpolation::Lerp))
@@ -110,6 +112,7 @@
 
 extern crate alloc;
 
+mod decay;
 mod design;
 mod filter;
 mod first_order;
@@ -127,10 +130,10 @@ mod serde_tests;
 mod series;
 mod states;
 mod svf;
-mod tail;
 #[cfg(test)]
 mod testing;
 
+pub use decay::Decay;
 pub use design::{
     DesignError, MAX_CUTOFF_OF_RATE, MAX_GAIN, MAX_Q, MIN_CUTOFF, MIN_Q, clamp_cutoff, clamp_gain,
     cutoff_range, prewarp, prewarp_clamped,
@@ -147,7 +150,6 @@ pub use section::Section;
 pub use series::{Parallel, Series};
 pub use states::SectionStates;
 pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfParts, SvfState};
-pub use tail::ring_out;
 
 // The README's examples are compiled as tests.
 #[cfg(doctest)]
