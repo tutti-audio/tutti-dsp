@@ -137,32 +137,18 @@ fn expander_fraction<F: Float>(slope: F, under: F, range: F) -> F {
     ((db_gain(-(slope * under)) - range) / (F::ONE - range)).max(F::ZERO)
 }
 
-/// The controls of one frame.
-#[derive(Clone, Copy)]
-struct Frame<F> {
-    /// The threshold in dB where an offset moves it.
-    moved: Option<F>,
-    follower: Follower<F>,
-    hold: usize,
-    /// The closed gain as an amplitude.
-    closed: F,
-}
-
-/// One frame of the gate's decision and smoothing: `level` is the key's amplitude.
-#[inline]
+/// One frame of the gate's decision and smoothing: `level` is the key's amplitude, `moved` the
+/// frame's threshold in dB where an offset moves it, `d` the frame's design and `closed` the closed
+/// gain as an amplitude.
+#[inline(always)]
 fn gate_frame<F: Float>(
     d: &Design<F>,
     open: &mut OnePoleState<F>,
     hold_left: &mut usize,
     level: F,
-    frame: Frame<F>,
+    moved: Option<F>,
+    closed: F,
 ) {
-    let Frame {
-        moved,
-        follower,
-        hold,
-        closed,
-    } = frame;
     let (is_open, threshold_db) = match moved {
         Some(t) => (level_db(level) >= t, t),
         None => (
@@ -171,8 +157,8 @@ fn gate_frame<F: Float>(
         ),
     };
     if is_open {
-        *hold_left = hold;
-        follower.step(open, F::ONE);
+        *hold_left = d.hold;
+        d.follower.step(open, F::ONE);
     } else if *hold_left > 0 {
         *hold_left -= 1;
     } else {
@@ -180,7 +166,7 @@ fn gate_frame<F: Float>(
             Some(slope) => expander_fraction(slope, threshold_db - level_db(level), closed),
             None => F::ZERO,
         };
-        follower.step(open, target);
+        d.follower.step(open, target);
     }
 }
 
@@ -192,13 +178,7 @@ fn silent_frame<F: Float>(
     hold_left: &mut usize,
     closed: F,
 ) {
-    let frame = Frame {
-        moved: None,
-        follower: d.follower,
-        hold: d.hold,
-        closed,
-    };
-    gate_frame(d, open, hold_left, F::ZERO, frame);
+    gate_frame(d, open, hold_left, F::ZERO, None, closed);
 }
 
 /// The closed gain of frame `i` of `range`, a ramp in dB whose target is `at_rest` as an amplitude.
@@ -552,28 +532,35 @@ impl<F: Float> Gate<F> {
             self.modulated_frames(&signals, &key, &input, &mut output);
             return Ok(());
         }
+        self.constant_frames(&key, &input, &mut output);
+        Ok(())
+    }
+
+    /// The loop of [`process`](Self::process) that reads no signal.
+    #[inline(never)]
+    fn constant_frames(
+        &mut self,
+        key: &Planes<'_, F>,
+        input: &Planes<'_, F>,
+        output: &mut PlanesMut<'_, F>,
+    ) {
+        let frames = Samples::new(input.frames().get());
         let d = self.design;
         let range = self.range.block(frames);
         let at_rest = db_gain(range.target());
         for_chunks(frames.get(), |chunk, gains| {
-            self.key.levels(&key, chunk.clone(), gains);
+            self.key.levels(key, chunk.clone(), gains);
             for (k, g) in gains.iter_mut().enumerate() {
                 let closed = closed_gain(&range, at_rest, chunk.start + k);
-                let frame = Frame {
-                    moved: None,
-                    follower: d.follower,
-                    hold: d.hold,
-                    closed,
-                };
-                gate_frame(&d, &mut self.open, &mut self.hold_left, *g, frame);
+                gate_frame(&d, &mut self.open, &mut self.hold_left, *g, None, closed);
                 *g = closed + self.open.get() * (F::ONE - closed);
             }
-            scale_by_gains(&input, &mut output, chunk, gains);
+            scale_by_gains(input, output, chunk, gains);
         });
-        Ok(())
     }
 
     /// The loop of [`process`](Self::process) whose controls move by the offsets of `signals`.
+    #[inline(never)]
     fn modulated_frames(
         &mut self,
         signals: &GateSignals<'_, F>,
@@ -611,17 +598,24 @@ impl<F: Float> Gate<F> {
                     .map_or(d.hold, |s| {
                         Seconds::new(s).to_samples_floor(self.rate).get()
                     });
-                let frame = Frame {
-                    moved: moved(&signals.threshold, d.base_threshold, i, -limit, limit)
-                        .map(F::from_design),
+                let threshold = moved(&signals.threshold, d.base_threshold, i, -limit, limit)
+                    .map(F::from_design);
+                let frame = Design {
                     follower: Follower::from_poles(
                         attack.at(&signals.attack, i),
                         release.at(&signals.release, i),
                     ),
                     hold,
-                    closed,
+                    ..d
                 };
-                gate_frame(&d, &mut self.open, &mut self.hold_left, *g, frame);
+                gate_frame(
+                    &frame,
+                    &mut self.open,
+                    &mut self.hold_left,
+                    *g,
+                    threshold,
+                    closed,
+                );
                 *g = closed + self.open.get() * (F::ONE - closed);
             }
             scale_by_gains(input, output, chunk, gains);
