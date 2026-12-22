@@ -208,9 +208,15 @@ impl<F: Float> FrequencyShifter<F> {
         self.carrier.retarget(self.shift, self.sample_rate);
     }
 
-    /// Silences the networks and puts the carrier back at phase 0. The shift keeps its target.
+    /// Silences the two networks. The signal state alone is cleared: the carrier keeps its phase,
+    /// as running silence would leave it ([`restart`](Self::restart) goes back to its start).
     pub fn reset(&mut self) {
         self.states.fill(Pair::<F>::default());
+    }
+
+    /// Puts the carrier back at phase 0. The shift keeps its target, and the networks their state:
+    /// [`reset`](Self::reset) silences them.
+    pub fn restart(&mut self) {
         self.carrier.sine.restart();
         self.carrier.cosine.restart();
         self.carrier.cosine.locate(0.25);

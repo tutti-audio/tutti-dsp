@@ -1,4 +1,4 @@
-//! Each modulator processes, retargets, resets and reports its tail without allocating, and the
+//! Each modulator processes, retargets, restarts, resets and reports its tail without allocating, and the
 //! frequency shifter does so through a NaN too.
 
 use assert_no_alloc::assert_no_alloc;
@@ -71,7 +71,7 @@ fn a_tremolo_runs_without_allocating() {
             let _ = (tremolo.tail(TAIL_FLOOR), tremolo.latency());
         }
         tremolo.jump_to_target();
-        tremolo.reset();
+        tremolo.restart();
     });
 }
 
@@ -101,7 +101,7 @@ fn an_auto_pan_runs_without_allocating() {
             let _ = (pan.tail(TAIL_FLOOR), pan.latency());
         }
         pan.jump_to_target();
-        pan.reset();
+        pan.restart();
     });
 }
 
@@ -123,7 +123,7 @@ fn a_ring_modulator_runs_without_allocating() {
             .unwrap();
             let _ = (ring.tail(TAIL_FLOOR), ring.latency());
         }
-        ring.reset();
+        ring.restart();
     });
 }
 
@@ -152,5 +152,6 @@ fn a_frequency_shifter_runs_without_allocating() {
             let _ = (shifter.tail(TAIL_FLOOR), shifter.latency());
         }
         shifter.reset();
+        shifter.restart();
     });
 }

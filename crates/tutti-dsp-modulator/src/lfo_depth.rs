@@ -105,7 +105,7 @@ impl LfoDepth {
     }
 
     /// Puts the LFO back at the start of its wave; the depth keeps its target.
-    pub(crate) fn reset(&mut self) {
+    pub(crate) fn restart(&mut self) {
         self.lfo.restart();
     }
 }

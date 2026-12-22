@@ -188,7 +188,7 @@ fn a_frequency_that_is_negative_or_not_finite_holds_the_phase_and_a_high_one_is_
 }
 
 #[test]
-fn reset_puts_the_carrier_back_at_phase_zero() {
+fn restart_puts_the_carrier_back_at_phase_zero() {
     let mut r = ring(ChannelCount::MONO, 440.0);
     let first = render(
         ChannelCount::MONO,
@@ -197,7 +197,7 @@ fn reset_puts_the_carrier_back_at_phase_zero() {
         100,
         |_, b| r.still(b).unwrap(),
     );
-    r.reset();
+    r.restart();
     assert_eq!(
         render(
             ChannelCount::MONO,
@@ -210,16 +210,16 @@ fn reset_puts_the_carrier_back_at_phase_zero() {
     );
 }
 
-/// A reset after a retarget is a fresh modulator at the new frequency.
+/// A restart after a retarget is a fresh modulator at the new frequency.
 #[test]
-fn reset_after_a_retarget_is_fresh_at_the_new_frequency() {
+fn restart_after_a_retarget_is_fresh_at_the_new_frequency() {
     let w = ChannelCount::MONO;
     let mut r = ring(w, 440.0);
     r.retarget(&RingModulatorControls {
         frequency: Hz::new(1_234.0),
     });
     let _ = render(w, w, &[1.0f64; 77], 77, |_, b| r.still(b).unwrap());
-    r.reset();
+    r.restart();
     let mut fresh = ring(w, 1_234.0);
     let again = render(w, w, &[1.0f64; 100], 100, |_, b| r.still(b).unwrap());
     let want = render(w, w, &[1.0f64; 100], 100, |_, b| fresh.still(b).unwrap());

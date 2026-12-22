@@ -281,7 +281,7 @@ fn a_new_rate_keeps_the_phase() {
 }
 
 #[test]
-fn reset_puts_the_wave_back_at_its_start() {
+fn restart_puts_the_wave_back_at_its_start() {
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(100.0, 1.0));
     let first = render(
         ChannelCount::MONO,
@@ -290,7 +290,7 @@ fn reset_puts_the_wave_back_at_its_start() {
         200,
         |_, b| t.still(b).unwrap(),
     );
-    t.reset();
+    t.restart();
     let again = render(
         ChannelCount::MONO,
         ChannelCount::MONO,
@@ -301,9 +301,9 @@ fn reset_puts_the_wave_back_at_its_start() {
     assert_eq!(first, again);
 }
 
-/// A reset after a retarget is a fresh tremolo at the new rate: the wave starts over at the new rate.
+/// A restart after a retarget is a fresh tremolo at the new rate: the wave starts over at the new rate.
 #[test]
-fn reset_after_a_retarget_is_fresh_at_the_new_rate() {
+fn restart_after_a_retarget_is_fresh_at_the_new_rate() {
     let mut t = tremolo(ChannelCount::MONO, LfoWave::Sine, &controls(40.0, 1.0));
     t.retarget(&controls(90.0, 1.0));
     t.jump_to_target();
@@ -316,7 +316,7 @@ fn reset_after_a_retarget_is_fresh_at_the_new_rate() {
             t.still(b).unwrap();
         },
     );
-    t.reset();
+    t.restart();
     let again = render(
         ChannelCount::MONO,
         ChannelCount::MONO,

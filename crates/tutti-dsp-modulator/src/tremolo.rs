@@ -138,8 +138,8 @@ impl Tremolo {
     }
 
     /// Puts the LFO back at the start of its wave. The depth keeps its target.
-    pub fn reset(&mut self) {
-        self.swing.reset();
+    pub fn restart(&mut self) {
+        self.swing.restart();
     }
 
     /// Moves the tremolo on by `frames` frames without running them, in constant time: the LFO and

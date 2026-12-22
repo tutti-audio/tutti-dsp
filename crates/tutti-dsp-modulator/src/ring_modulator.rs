@@ -121,7 +121,7 @@ impl RingModulator {
     }
 
     /// Puts the carrier back at phase 0. The frequency keeps its target.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.carrier.restart();
     }
 

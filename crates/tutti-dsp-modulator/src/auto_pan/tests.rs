@@ -169,13 +169,13 @@ fn a_rate_that_is_not_finite_is_not_taken() {
     assert!((r[120] - 1.0).abs() < 1e-12);
 }
 
-/// A reset after a retarget is a fresh auto-pan at the new rate.
+/// A restart after a retarget is a fresh auto-pan at the new rate.
 #[test]
-fn reset_after_a_retarget_is_fresh_at_the_new_rate() {
+fn restart_after_a_retarget_is_fresh_at_the_new_rate() {
     let mut p = pan(LfoWave::Sine, &controls(40.0, 1.0));
     p.retarget(&controls(90.0, 1.0));
     let _ = gains(&mut p, 123);
-    p.reset();
+    p.restart();
     let mut fresh = pan(LfoWave::Sine, &controls(90.0, 1.0));
     assert_eq!(gains(&mut p, 200), gains(&mut fresh, 200));
 }
@@ -198,10 +198,10 @@ fn a_new_depth_ramps_in_a_line_and_lands() {
 }
 
 #[test]
-fn reset_puts_the_wave_back_at_the_centre() {
+fn restart_puts_the_wave_back_at_the_centre() {
     let mut p = pan(LfoWave::Sine, &controls(100.0, 1.0));
     let first = gains(&mut p, 200);
-    p.reset();
+    p.restart();
     assert_eq!(gains(&mut p, 200), first);
 }
 

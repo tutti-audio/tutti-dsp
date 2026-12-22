@@ -127,8 +127,8 @@ impl AutoPan {
     }
 
     /// Puts the LFO back at the start of its wave, the centre. The depth keeps its target.
-    pub fn reset(&mut self) {
-        self.swing.reset();
+    pub fn restart(&mut self) {
+        self.swing.restart();
     }
 
     /// Moves the auto-pan on by `frames` frames without running them, in constant time: the LFO and

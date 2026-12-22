@@ -209,10 +209,10 @@ fn any_cut_into_blocks_renders_the_same_bits_and_the_channels_agree() {
     }
 }
 
-/// A reset after a retarget is a fresh shifter at the new shift: the carrier starts over at the new
+/// A reset and a restart after a retarget are a fresh shifter at the new shift: the carrier starts over at the new
 /// rate.
 #[test]
-fn reset_after_a_retarget_is_fresh_at_the_new_shift() {
+fn reset_and_restart_after_a_retarget_are_fresh_at_the_new_shift() {
     let w = ChannelCount::MONO;
     let x = tutti_dsp_fixtures::noise(300, 4);
     let mut s = shifter::<f64>(w, 200.0);
@@ -221,6 +221,7 @@ fn reset_after_a_retarget_is_fresh_at_the_new_shift() {
     });
     let _ = render(w, w, &x[..111], 111, |_, b| s.still(b).unwrap());
     s.reset();
+    s.restart();
     let mut fresh = shifter::<f64>(w, -1_300.0);
     let again = render(w, w, &x, 300, |_, b| s.still(b).unwrap());
     let want = render(w, w, &x, 300, |_, b| fresh.still(b).unwrap());
@@ -263,9 +264,9 @@ fn a_change_of_the_shift_does_not_jump_the_carrier() {
     assert!((y[mid] - y[mid - 1]).abs() <= bound);
 }
 
-/// A clone carries on from where the original is, and a reset is a fresh shifter.
+/// A clone carries on from where the original is, and a reset with a restart is a fresh shifter.
 #[test]
-fn a_clone_continues_and_a_reset_is_fresh() {
+fn a_clone_continues_and_a_reset_and_restart_are_fresh() {
     let x = tutti_dsp_fixtures::noise(512, 2);
     let mut a = shifter::<f64>(ChannelCount::MONO, 777.0);
     let first = render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, b| {
@@ -280,6 +281,7 @@ fn a_clone_continues_and_a_reset_is_fresh() {
     });
     assert_eq!(from_a, from_b);
     a.reset();
+    a.restart();
     assert_eq!(
         render(ChannelCount::MONO, ChannelCount::MONO, &x, 512, |_, blk| a
             .still(blk)
@@ -794,4 +796,27 @@ fn after_a_moving_offset_the_carrier_is_at_the_control_again() {
             &offsets[250..]
         ))
     );
+}
+
+/// `reset` silences the networks and keeps the carrier's phase: a shifter that ran sound, was reset
+/// and skipped is one that ran as many frames of silence, bit for bit.
+#[test]
+fn reset_keeps_the_phase_of_the_carrier() {
+    let w = ChannelCount::MONO;
+    let x = tutti_dsp_fixtures::noise(300, 4);
+    let run =
+        |s: &mut FrequencyShifter<f64>, x: &[f64]| render(w, w, x, 64, |_, b| s.still(b).unwrap());
+    for (sound, skipped) in [(17, 0), (61, 5), (17, 43), (61, 10_003)] {
+        let mut silent = shifter::<f64>(w, 440.0);
+        run(&mut silent, &vec![0.0; sound + skipped]);
+        let mut reset = shifter::<f64>(w, 440.0);
+        run(&mut reset, &x[..sound]);
+        reset.reset();
+        reset.advance(Samples::new(skipped));
+        assert_eq!(
+            run(&mut reset, &x),
+            run(&mut silent, &x),
+            "{sound} {skipped}"
+        );
+    }
 }
