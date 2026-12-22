@@ -551,3 +551,79 @@ fn the_figure_of_four_poles_covers_the_worst_input() {
         }
     }
 }
+
+/// A power of a first-order section covers the worst input of the cascade it names (a response that
+/// the section's own cancellation keeps small), scaled by a gain, and its weight is the section's to
+/// the power; a power of 0 is the unit gain.
+#[test]
+fn a_power_covers_the_cascade_of_copies_and_scales_by_a_gain() {
+    // A high-pass stage `(1 - w) (1 - p) / (2 (1 - p w))`-like: the difference of two terms.
+    let stage = Decay::first_order(0.9, -0.9, -0.8);
+    for (count, gain) in [(2_u32, 1.0), (4, 1.0), (4, 3.0)] {
+        let cascade = stage.power(count).scaled(gain);
+        let single = first_order_impulse(3_000);
+        let mut response = single.clone();
+        for _ in 1..count {
+            response = convolve(&response, &single);
+            response.truncate(3_000);
+        }
+        let h: Vec<f64> = response.into_iter().map(|v| v * gain).collect();
+        for floor in FLOORS {
+            let db = Db::new(floor);
+            let Tail::Finite(frames) = cascade.tail(db) else {
+                panic!("{count} copies at {floor} dB: {:?}", cascade.tail(db));
+            };
+            let stated = frames.get();
+            let past: f64 = h.iter().skip(stated + 1).map(|v| v.abs()).sum();
+            assert!(
+                past <= db.to_amplitude().get(),
+                "{count} copies, gain {gain}, {floor} dB: the response past {stated} sums to {past}"
+            );
+        }
+        let s = 1.1;
+        let weight = cascade.weight(s);
+        let expected = gain * stage.weight(s).powi(count as i32);
+        assert!(
+            (weight / expected - 1.0).abs() < 1e-12,
+            "{weight} against {expected}"
+        );
+    }
+    assert_eq!(
+        stage.power(0).tail(Db::new(-60.0)),
+        Decay::first_order(1.0, 0.0, 0.0).tail(Db::new(-60.0))
+    );
+    let rational = Decay::rational(&[1.0, 0.0, 0.0, 0.0, 0.0], &[Complex64::new(0.5, 0.0); 4]);
+    let floor = Db::new(-60.0);
+    let (one, two) = (
+        rational.tail(floor).samples(),
+        rational.power(2).tail(floor).samples(),
+    );
+    assert!(
+        two > one,
+        "{two:?} frames for the square, {one:?} for one copy"
+    );
+}
+
+/// The impulse response of `0.9 - 0.9 w` over `1 + (-0.8) w`.
+fn first_order_impulse(frames: usize) -> Vec<f64> {
+    let mut h = vec![0.0; frames];
+    h[0] = 0.9;
+    h[1] = -0.9 + 0.8 * 0.9;
+    for n in 2..frames {
+        h[n] = 0.8 * h[n - 1];
+    }
+    h
+}
+
+fn convolve(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; a.len()];
+    for (i, x) in a.iter().enumerate() {
+        if *x == 0.0 {
+            continue;
+        }
+        for (j, y) in b.iter().enumerate().take(a.len() - i) {
+            out[i + j] += x * y;
+        }
+    }
+    out
+}

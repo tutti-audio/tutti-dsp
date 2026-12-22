@@ -77,6 +77,25 @@ enum Form {
     Absent,
     Terms(Terms),
     Rational(Rational),
+    /// The `n`-fold cascade of one section times a gain: its weight is the gain times the section's to the
+    /// `n`th.
+    Power(Base, u32, f64),
+}
+
+/// The section a [`Form::Power`] repeats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Base {
+    Terms(Terms),
+    Rational(Rational),
+}
+
+impl Base {
+    fn weight(&self, s: f64) -> f64 {
+        match self {
+            Self::Terms(t) => t.weight(s),
+            Self::Rational(r) => r.weight(s),
+        }
+    }
 }
 
 /// `|h[n]| <= head[n]` for `n < start` and, for `n >= start`, `|h[n]| <= sum_t (c + d m) rho^m` with
@@ -316,6 +335,47 @@ impl Decay {
         }
     }
 
+    /// The bound of `n` copies of the section `self` bounds, in cascade: the weight is the section's
+    /// to the `n`th (see [`Series`](crate::Series)), which keeps the cancellations inside each
+    /// section (a high-pass is a difference of two terms that a sum of moduli over all four poles
+    /// would lose). A power of 0 is the gain 1.
+    #[must_use]
+    pub fn power(self, n: u32) -> Self {
+        if n == 0 {
+            return Self::first_order(1.0, 0.0, 0.0);
+        }
+        let mut forms = [Form::Absent; 3];
+        let mut count = 0;
+        for form in self.forms {
+            let base = match form {
+                Form::Terms(t) => Base::Terms(t),
+                Form::Rational(r) => Base::Rational(r),
+                Form::Absent | Form::Power(..) => continue,
+            };
+            forms[count] = Form::Power(base, n, 1.0);
+            count += 1;
+        }
+        Self {
+            radius: self.radius,
+            forms,
+        }
+    }
+
+    /// The bound of `gain` times the response `self` bounds: every term and weight scales by `|gain|`.
+    #[must_use]
+    pub fn scaled(mut self, gain: f64) -> Self {
+        let gain = gain.abs();
+        for form in &mut self.forms {
+            match form {
+                Form::Absent => {}
+                Form::Terms(t) => t.scale(gain),
+                Form::Rational(r) => r.numerator = r.numerator.map(|c| c * gain),
+                Form::Power(_, _, g) => *g *= gain,
+            }
+        }
+        self
+    }
+
     /// The largest pole modulus. A response whose radius is 1 or more (or not a number) has no
     /// finite tail.
     #[must_use]
@@ -337,6 +397,7 @@ impl Decay {
                 Form::Absent => continue,
                 Form::Terms(t) => t.weight(s),
                 Form::Rational(r) => r.weight(s),
+                Form::Power(t, n, gain) => gain * power_weight(t, *n, s),
             };
             best = Some(best.map_or(w, |b| <f64 as Real>::min(b, w)));
         }
@@ -365,6 +426,9 @@ impl Decay {
                 Form::Absent => continue,
                 Form::Terms(t) => t.frames(amplitude),
                 Form::Rational(r) => chernoff(self.radius, amplitude, |s| r.weight(s)),
+                Form::Power(t, n, gain) => {
+                    chernoff(self.radius, amplitude, |s| gain * power_weight(t, *n, s))
+                }
             };
             best = Some(best.map_or(frames, |b| <f64 as Real>::min(b, frames)));
         }
@@ -472,6 +536,12 @@ fn modal(numerator: &[f64; POLES + 1], poles: &[Complex64], radius: f64) -> Form
     })
 }
 
+/// `weight^n` of a section's terms.
+fn power_weight(base: &Base, n: u32, s: f64) -> f64 {
+    let w = base.weight(s);
+    (0..n).fold(1.0, |product, _| product * w)
+}
+
 impl Term {
     const ZERO: Self = Self {
         c: 0.0,
@@ -481,6 +551,14 @@ impl Term {
 }
 
 impl Terms {
+    fn scale(&mut self, gain: f64) {
+        self.head = self.head.map(|h| h * gain);
+        for term in &mut self.terms {
+            term.c *= gain;
+            term.d *= gain;
+        }
+    }
+
     /// `sum_n bound[n] s^n`, for `s * rho < 1`.
     fn weight(&self, s: f64) -> f64 {
         let mut w = 0.0;
