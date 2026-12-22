@@ -297,3 +297,23 @@ fn a_ramp_over_any_real_lands_exactly_on_its_target() {
     check(1.0e8_f64, 1.0e-3);
     check(-0.3_f32, 0.7);
 }
+
+/// `advance` over no frames leaves a ramp as it is, also one sent back to the value it is passing:
+/// every value of that ramp is the same, and its steps still count.
+#[test]
+fn advance_over_no_frames_takes_no_step() {
+    let mut g = Ramp::new(0.0f32).steps(samples(4));
+    g.retarget(1.0);
+    g.advance(samples(2));
+    g.retarget(0.5);
+    assert!(g.is_moving());
+    g.advance(samples(0));
+    assert!(g.is_moving());
+    assert_eq!(g.block(samples(0)).blended(), samples(0));
+    assert!(g.is_moving());
+    g.advance(samples(1));
+    assert!(
+        !g.is_moving(),
+        "from the value to itself, the first step ends it"
+    );
+}

@@ -231,8 +231,11 @@ impl<F: Float> FrequencyShifter<F> {
     /// silence then `process`: the carrier's phase is integer arithmetic and identical, and a silent
     /// network stays silent through silent input. For one that is ringing, the output is as if the
     /// ring-out had finished. A node that skips its blocks while it is idle calls this with the
-    /// frames it skipped.
+    /// frames it skipped. No frames change nothing.
     pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
         self.carrier.advance(frames);
         self.states.fill(Pair::<F>::default());
     }

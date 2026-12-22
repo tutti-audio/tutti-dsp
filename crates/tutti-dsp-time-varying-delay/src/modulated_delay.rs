@@ -286,7 +286,11 @@ impl<F: Float> ModulatedDelay<F> {
     /// `process`: the LFO phases are integer arithmetic and identical, and a silent line stays
     /// silent through silent input. For one that is ringing, the output is as if the ring-out had
     /// finished. A node that skips its blocks while it is idle calls this with the frames it skipped.
+    /// No frames change nothing.
     pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
         for lfo in &mut self.lfos {
             lfo.advance(frames);
         }

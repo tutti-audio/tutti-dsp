@@ -179,7 +179,7 @@ impl<T: Lerp> Ramp<T> {
         self.at_step(self.k)
     }
 
-    /// Advances by `frames` steps, stopping at the last. This is for reading one frame or a few at
+    /// Advances by `frames` steps, stopping at the last; no steps change nothing. This is for reading one frame or a few at
     /// a time; use [`block`](Self::block) for a whole block.
     ///
     /// ```
@@ -198,6 +198,9 @@ impl<T: Lerp> Ramp<T> {
     /// ```
     #[inline]
     pub fn advance(&mut self, frames: Samples) {
+        if frames == Samples::ZERO {
+            return;
+        }
         self.k = if self.from == self.to {
             self.n
         } else {

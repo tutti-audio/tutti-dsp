@@ -732,7 +732,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
     let to = sweep(0.004, 0.004, 11.0, 0.4);
     let heard = noise(2 * 100, 1);
     let next = noise(2 * 2_000, 2);
-    for n in [0usize, 1, 97, 150, 1_000, 48_000, 1_000_003] {
+    for n in [1usize, 97, 150, 1_000, 48_000, 1_000_003] {
         let mut skipped = slow(&from);
         skipped.jump_to_target();
         skipped.retarget(&to);
@@ -758,7 +758,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
     }
 }
 
-/// `advance` silences the lines even for no frames, and moves the LFOs: the same noise gives a
+/// `advance` silences the lines even for one frame, and moves the LFOs: the same noise gives a
 /// different output after a different advance.
 #[test]
 fn advance_silences_the_lines_and_moves_the_sweep() {
@@ -766,7 +766,7 @@ fn advance_silences_the_lines_and_moves_the_sweep() {
     let heard = noise(2 * 300, 3);
     let mut delay = build(ChannelCount::STEREO, 0.02, quarter(), &s);
     run(&mut delay, &heard, 100);
-    delay.advance(Samples::ZERO);
+    delay.advance(Samples::new(1));
     let silence = run(&mut delay, &vec![0.0; 2 * 500], 500);
     assert!(silence.iter().all(|&v| v == 0.0));
 
@@ -1661,6 +1661,8 @@ fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
     assert_eq!(delay.tail(TAIL_FLOOR), own);
     let (mut delay, own) = driven();
     delay.advance(Samples::ZERO);
+    assert_eq!(delay.tail(TAIL_FLOOR), Tail::Unknown);
+    delay.advance(Samples::new(1));
     assert_eq!(delay.tail(TAIL_FLOOR), own);
     let (mut delay, own) = driven();
     while !delay.is_at_rest() {
@@ -1668,4 +1670,24 @@ fn what_driven_frames_fed_is_forgotten_when_the_lines_are_silent() {
     }
     run(&mut delay, &[0.0; 1], 1);
     assert_eq!(delay.tail(TAIL_FLOOR), own);
+}
+
+/// `advance` over no frames is no call at all: a delay whose lines ring, with a sweep in flight,
+/// then renders the bits of one that was not advanced.
+#[test]
+fn advance_over_no_frames_changes_nothing() {
+    let mut delay = slow(&sweep(0.002, 0.001, 7.0, 0.5));
+    delay.jump_to_target();
+    delay.retarget(&sweep(0.004, 0.004, 11.0, 0.4));
+    run(&mut delay, &noise(2 * 100, 1), 100);
+    let mut advanced = delay.clone();
+    advanced.advance(Samples::ZERO);
+    let next = noise(2 * 2_000, 2);
+    let want = run(&mut delay, &next, 2_000);
+    let got = run(&mut advanced, &next, 2_000);
+    assert!(
+        got.iter()
+            .zip(&want)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
 }

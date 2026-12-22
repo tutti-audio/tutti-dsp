@@ -780,7 +780,7 @@ fn after_a_moving_offset_the_carrier_is_at_the_control_again() {
     skipped.advance(Samples::new(150));
     let mut run = shifter::<f64>(ChannelCount::MONO, 1_000.0);
     let _ = driven(&mut run, &x[..100], Offset::Linear, &offsets[..100]);
-    run.advance(Samples::ZERO);
+    run.reset();
     let _ = driven(&mut run, &[0.0; 150], Offset::Linear, &offsets[100..250]);
     assert_eq!(
         bits(&driven(
@@ -819,4 +819,22 @@ fn reset_keeps_the_phase_of_the_carrier() {
             "{sound} {skipped}"
         );
     }
+}
+
+/// `advance` over no frames is no call at all: a shifter whose networks ring then renders the bits of
+/// one that was not advanced.
+#[test]
+fn advance_over_no_frames_changes_nothing() {
+    let w = ChannelCount::MONO;
+    let run =
+        |s: &mut FrequencyShifter<f64>, x: &[f64]| render(w, w, x, 64, |_, b| s.still(b).unwrap());
+    let mut shifter = shifter::<f64>(w, 300.0);
+    run(&mut shifter, &tutti_dsp_fixtures::noise(500, 3));
+    let mut advanced = shifter.clone();
+    advanced.advance(Samples::ZERO);
+    let next = tutti_dsp_fixtures::noise(500, 4);
+    assert_eq!(
+        bits(&run(&mut advanced, &next)),
+        bits(&run(&mut shifter, &next))
+    );
 }

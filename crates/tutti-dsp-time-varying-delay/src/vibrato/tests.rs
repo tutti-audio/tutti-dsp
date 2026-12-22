@@ -525,3 +525,19 @@ fn advance_after_driven_frames_is_the_silent_frames_it_stands_for() {
         );
     }
 }
+
+/// `advance` over no frames is no call at all: a vibrato whose line rings then renders the bits of
+/// one that was not advanced.
+#[test]
+fn advance_over_no_frames_changes_nothing() {
+    let mut vibrato = build(ChannelCount::STEREO, 300.0, 50.0, 7.0);
+    run(&mut vibrato, &noise(2 * 1_000, 1), 1_000);
+    let mut advanced = vibrato.clone();
+    advanced.advance(Samples::ZERO);
+    let next = noise(2 * 2_000, 2);
+    assert_same_bits(
+        &run(&mut advanced, &next, 2_000),
+        &run(&mut vibrato, &next, 2_000),
+        "advance(0)",
+    );
+}

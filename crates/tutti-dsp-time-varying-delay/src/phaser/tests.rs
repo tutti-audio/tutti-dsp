@@ -450,7 +450,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
     let to = controls(1.3, 0.3, 0.2);
     let heard = noise(2 * 100, 1);
     let next = noise(2 * 2_000, 2);
-    for n in [0usize, 1, 97, 150, 1_000, 48_000, 1_000_003] {
+    for n in [1usize, 97, 150, 1_000, 48_000, 1_000_003] {
         let mut skipped = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &from);
         skipped.retarget(&to);
         run(&mut skipped, &heard, 100);
@@ -474,7 +474,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
     }
 }
 
-/// `advance` silences the chains even for no frames, and moves the LFOs: the same noise gives a
+/// `advance` silences the chains even for one frame, and moves the LFOs: the same noise gives a
 /// different output after a different advance.
 #[test]
 fn advance_silences_the_chains_and_moves_the_sweep() {
@@ -482,7 +482,7 @@ fn advance_silences_the_chains_and_moves_the_sweep() {
     let heard = noise(2 * 300, 3);
     let mut phaser = build(ChannelCount::STEREO, 4, SweepRange::DEFAULT, &c);
     run(&mut phaser, &heard, 100);
-    phaser.advance(Samples::ZERO);
+    phaser.advance(Samples::new(1));
     let silence = run(&mut phaser, &vec![0.0; 2 * 500], 500);
     assert!(silence.iter().all(|&v| v == 0.0));
 
@@ -596,4 +596,28 @@ fn a_phaser_is_at_rest_only_while_every_state_is_zero() {
     assert!(!phaser.is_at_rest());
     phaser.reset();
     assert!(phaser.is_at_rest());
+}
+
+/// `advance` over no frames is no call at all: a phaser whose chains ring, with a depth in flight,
+/// then renders the bits of one that was not advanced.
+#[test]
+fn advance_over_no_frames_changes_nothing() {
+    let mut phaser = build(
+        ChannelCount::STEREO,
+        4,
+        SweepRange::DEFAULT,
+        &controls(0.7, 1.0, 0.5),
+    );
+    phaser.retarget(&controls(1.3, 0.3, 0.2));
+    run(&mut phaser, &noise(2 * 100, 1), 100);
+    let mut advanced = phaser.clone();
+    advanced.advance(Samples::ZERO);
+    let next = noise(2 * 2_000, 2);
+    let want = run(&mut phaser, &next, 2_000);
+    let got = run(&mut advanced, &next, 2_000);
+    assert!(
+        got.iter()
+            .zip(&want)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
 }
