@@ -10,6 +10,7 @@ use tutti_dsp_dynamics::{
     GateSignals, Limiter, LimiterControls, LimiterSignals, Lookahead, LoudnessMeter, Multiband,
     MultibandControls, MultibandSignals, TruePeakMeter,
 };
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_recursive_design::CrossoverDesign;
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
 
@@ -41,14 +42,23 @@ fn processors(c: &mut Criterion) {
     .unwrap();
     let mut compressor =
         Dynamics::<f32, _>::new(ChannelCount::STEREO, RATE, Samples::new(240), curve);
+    let zeros = vec![0.0f32; FRAMES];
+    let still = Modulation {
+        law: Offset::Linear,
+        frames: &zeros[..],
+    };
+    let undriven = DynamicsSignals {
+        threshold: still,
+        makeup: still,
+        attack: still,
+        release: still,
+    };
     group.bench_function("compressor", |b| {
         b.iter(|| {
             run(
                 |block| {
                     let key = block.input();
-                    compressor
-                        .process(DynamicsSignals::default(), key, block)
-                        .unwrap();
+                    compressor.process(undriven, key, block).unwrap();
                 },
                 &input,
                 &mut output,
@@ -140,8 +150,9 @@ fn processors(c: &mut Criterion) {
         b.iter(|| {
             run(
                 |block| {
+                    let bands = [undriven; CrossoverDesign::MAX_BANDS];
                     multiband
-                        .process(MultibandSignals::default(), block)
+                        .process(MultibandSignals { bands }, block)
                         .unwrap()
                 },
                 &input,

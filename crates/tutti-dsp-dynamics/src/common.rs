@@ -1,6 +1,7 @@
 use core::ops::Range;
 
 use tutti_buffers::{Float, Planes, PlanesMut};
+use tutti_dsp_interpolation::Modulation;
 use tutti_units::{Db, Samples, Seconds, Tail};
 
 // What the processors share: the chunk a pass over a block takes, the decibel conversions in
@@ -67,6 +68,21 @@ pub(crate) fn driven<F: Float>(signal: Option<&[F]>, i: usize) -> Option<F> {
         .and_then(|s| s.get(i))
         .copied()
         .filter(|x| x.is_finite())
+}
+
+/// `base` moved by the offset of frame `i` of `signal` and clamped into `min..=max`, or `None` where
+/// the offset moves nothing: a frame that moves nothing reads the base as it is, so the frames of a
+/// signal of zeros have the bits of a call that reads no signal.
+#[inline]
+pub(crate) fn moved<F: Float>(
+    signal: &Modulation<'_, F>,
+    base: f64,
+    i: usize,
+    min: f64,
+    max: f64,
+) -> Option<f64> {
+    let to = signal.apply(base, i);
+    (to != base).then(|| to.clamp(min, max))
 }
 
 /// The decibels of an amplitude `level` in `F`, floored at [`Db::FLOOR`]: a level of zero or below

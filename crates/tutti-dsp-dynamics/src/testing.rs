@@ -4,7 +4,24 @@
 use core::ops::Range;
 
 use tutti_buffers::{Block, ChannelCount, Float};
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_units::Db;
+
+/// `frames` as offsets that are added to a control.
+pub(crate) fn linear<F>(frames: &[F]) -> Modulation<'_, F> {
+    Modulation {
+        law: Offset::Linear,
+        frames,
+    }
+}
+
+/// `frames` as offsets in octaves.
+pub(crate) fn octaves<F>(frames: &[F]) -> Modulation<'_, F> {
+    Modulation {
+        law: Offset::Octaves,
+        frames,
+    }
+}
 
 /// Renders planar `input` of `channels` through `each` in blocks of `cut` frames (the last one
 /// shorter): `each(frames, block)` gets the frame range of the block in the whole signal and the

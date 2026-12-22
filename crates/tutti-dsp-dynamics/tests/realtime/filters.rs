@@ -5,9 +5,10 @@ use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::ChannelCount;
 use tutti_dsp_dynamics::{
     BandControls, CompressorCurve, DynamicEq, DynamicEqControls, DynamicMode, DynamicsControls,
-    EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Multiband, MultibandControls,
-    MultibandSignals,
+    DynamicsSignals, EnvelopeFilter, EnvelopeFilterControls, FilterResponse, Multiband,
+    MultibandControls, MultibandSignals,
 };
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::CrossoverDesign;
 use tutti_units::{CompressionRatio, Db, Hz, Q, SampleRate, Samples, Semitones};
@@ -88,9 +89,10 @@ fn a_multiband_runs_without_allocating() {
     .unwrap();
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
-    // A threshold signal for band 1 that is shorter than the block and holds a NaN.
-    let mut threshold = vec![-20.0f32; FRAMES - 9];
+    // A threshold offset for band 1 with a NaN in it.
+    let mut threshold = vec![-4.0f32; FRAMES];
     threshold[5] = f32::NAN;
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
         for round in 0..100 {
             let mut controls = MultibandControls::new(design(150.0 + f64::from(round) * 5.0));
@@ -109,8 +111,19 @@ fn a_multiband_runs_without_allocating() {
             let _ = multiband.tail_at(&controls, TAIL_FLOOR);
             multiband.retarget(&controls).unwrap();
             let mut block = block(&input, &mut output);
-            let mut signals = MultibandSignals::default();
-            signals.thresholds[1] = Some(&threshold);
+            let zeros = Modulation {
+                law: Offset::Linear,
+                frames: &zeros[..],
+            };
+            let still = DynamicsSignals {
+                threshold: zeros,
+                makeup: zeros,
+                attack: zeros,
+                release: zeros,
+            };
+            let mut bands = [still; CrossoverDesign::MAX_BANDS];
+            bands[1].threshold.frames = &threshold;
+            let signals = MultibandSignals { bands };
             multiband.process(signals, &mut block).unwrap();
             let _ = (multiband.take_deepest(), multiband.tail(TAIL_FLOOR));
         }

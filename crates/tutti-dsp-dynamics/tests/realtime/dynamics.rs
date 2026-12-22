@@ -10,6 +10,7 @@ use tutti_dsp_dynamics::{
     TransientControls, TransientDetector, TransientDetectorDesign, TransientShaper, TransientTime,
     TransientTimes,
 };
+use tutti_dsp_interpolation::{Modulation, Offset};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_units::{CompressionRatio, Db, Hz, SampleRate, Samples, Seconds};
 
@@ -36,7 +37,16 @@ fn a_compressor_runs_without_allocating() {
     let input = stereo_input();
     let mut output = vec![0.0f32; 2 * FRAMES];
     let driven = driven_db(-25.0);
+    let zeros = vec![0.0f32; FRAMES];
     assert_no_alloc(|| {
+        let still = Modulation {
+            law: Offset::Linear,
+            frames: &zeros[..],
+        };
+        let moved = Modulation {
+            law: Offset::Linear,
+            frames: &driven[..],
+        };
         for round in 0..100 {
             compressor
                 .retarget(&DynamicsControls {
@@ -58,18 +68,22 @@ fn a_compressor_runs_without_allocating() {
                 .unwrap();
             let mut block = block(&input, &mut output);
             let key = block.input();
+            let signals = DynamicsSignals {
+                threshold: still,
+                makeup: still,
+                attack: still,
+                release: still,
+            };
+            compressor.process(signals, key, &mut block).unwrap();
+            // Every control driven per frame, a NaN among the frames.
+            let signals = DynamicsSignals {
+                threshold: moved,
+                makeup: moved,
+                attack: moved,
+                release: moved,
+            };
             compressor
-                .process(DynamicsSignals::default(), key, &mut block)
-                .unwrap();
-            // A threshold driven per frame, with a NaN and a frame short of the block's.
-            compressor
-                .process(
-                    DynamicsSignals {
-                        threshold: Some(&driven[..FRAMES - 3]),
-                    },
-                    block.input(),
-                    &mut block,
-                )
+                .process(signals, block.input(), &mut block)
                 .unwrap();
             let _ = (
                 compressor.width(),
