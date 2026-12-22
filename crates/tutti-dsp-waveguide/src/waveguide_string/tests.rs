@@ -198,14 +198,14 @@ fn the_pitch_and_the_positions_are_clamped() {
         );
     }
     // 49 kHz at 500 Hz: rails of 48.
-    let at = |x: f64, y: f64| {
+    let taps_at = |x: f64, y: f64| {
         let s = string(&controls(500.0, 1.0, x, y), 49_000.0);
         (s.taps().excitation.get(), s.taps().pickup.get())
     };
-    assert_eq!(at(0.2, 0.33), (10, 16));
-    assert_eq!(at(0.0, 0.0), (1, 1));
-    assert_eq!(at(1.0, 1.0), (47, 47));
-    assert_eq!(at(0.5, 0.5), (24, 24));
+    assert_eq!(taps_at(0.2, 0.33), (10, 16));
+    assert_eq!(taps_at(0.0, 0.0), (1, 1));
+    assert_eq!(taps_at(1.0, 1.0), (47, 47));
+    assert_eq!(taps_at(0.5, 0.5), (24, 24));
 }
 
 /// A decay that is not above zero is a string that does not ring: the response is the input's own
@@ -328,10 +328,10 @@ fn the_tail_covers_the_worst_input_across_the_range() {
 #[test]
 fn a_deeper_floor_takes_a_longer_tail_and_the_answer_is_kept() {
     let s = string(&controls(220.0, 0.5, 0.2, 0.33), 48_000.0);
-    let at = |db: f64| s.tail(Db::new(db)).samples().unwrap().get();
-    let (a, b, c) = (at(-60.0), at(-120.0), at(-90.0));
+    let tail_frames = |db: f64| s.tail(Db::new(db)).samples().unwrap().get();
+    let (a, b, c) = (tail_frames(-60.0), tail_frames(-120.0), tail_frames(-90.0));
     assert!(a < c && c < b, "{a:?} {c:?} {b:?}");
-    assert_eq!((at(-60.0), at(-120.0)), (a, b));
+    assert_eq!((tail_frames(-60.0), tail_frames(-120.0)), (a, b));
 }
 
 /// Any cut of the stream renders the same bits.
@@ -813,7 +813,7 @@ fn quiet(s: &mut WaveguideString<f32>, frames: usize) {
 }
 
 /// The period now and the bits of what a sound then renders, through the rest of a glide.
-fn then(s: &WaveguideString<f32>) -> (u64, Vec<u32>) {
+fn period_and_bits(s: &WaveguideString<f32>) -> (u64, Vec<u32>) {
     let mut s = s.clone();
     let period = s.period.to_bits();
     let mut y: Vec<f32> = noise(2_000, 6).iter().map(|&v| v as f32).collect();
@@ -841,7 +841,11 @@ fn advance_on_a_glide_of_a_waveguide_string_is_running_bit_for_bit() {
             let (mut ran, mut skipped) = (from.clone(), from.clone());
             quiet(&mut ran, n);
             skipped.advance(Samples::new(n));
-            assert_eq!(then(&skipped), then(&ran), "glide {glide}, {n} frames");
+            assert_eq!(
+                period_and_bits(&skipped),
+                period_and_bits(&ran),
+                "glide {glide}, {n} frames"
+            );
         }
     }
 }
@@ -856,8 +860,8 @@ fn a_split_advance_on_a_glide_of_a_waveguide_string_is_the_whole_advance() {
         split.advance(Samples::new(a));
         split.advance(Samples::new(b));
         whole.advance(Samples::new(a + b));
-        assert_eq!(then(&split), then(&ran), "{a} + {b}");
-        assert_eq!(then(&whole), then(&ran), "{a} + {b}");
+        assert_eq!(period_and_bits(&split), period_and_bits(&ran), "{a} + {b}");
+        assert_eq!(period_and_bits(&whole), period_and_bits(&ran), "{a} + {b}");
     }
 }
 

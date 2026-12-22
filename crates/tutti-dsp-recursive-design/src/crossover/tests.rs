@@ -26,12 +26,12 @@ fn still<F: Float>(
     )
 }
 
-fn hz(values: &[f64]) -> Vec<Hz> {
+fn hertz(values: &[f64]) -> Vec<Hz> {
     values.iter().map(|&f| Hz::new(f)).collect()
 }
 
 fn design(values: &[f64]) -> CrossoverDesign {
-    CrossoverDesign::new(&hz(values), RATE).unwrap()
+    CrossoverDesign::new(&hertz(values), RATE).unwrap()
 }
 
 fn band_response(design: &CrossoverDesign, band: usize, f: f64) -> Complex64 {
@@ -137,7 +137,7 @@ fn every_pole_is_inside_the_unit_circle() {
             0.9 * nyquist,
             nyquist * (1.0 - 1e-6),
         ] {
-            let d = CrossoverDesign::new(&hz(&[split]), rate).unwrap();
+            let d = CrossoverDesign::new(&hertz(&[split]), rate).unwrap();
             assert!(d.spectral_radius().unwrap() < 1.0, "{split} Hz at {rate:?}");
             assert!(d.is_stable());
             assert!(d.l1_norm().unwrap() >= 1.0 - 1e-9);
@@ -155,7 +155,7 @@ fn every_pole_is_inside_the_unit_circle() {
 /// increasing, is refused by name, with the index.
 #[test]
 fn a_design_refuses_what_a_crossover_cannot_be() {
-    let bad = |values: &[f64]| CrossoverDesign::new(&hz(values), RATE).unwrap_err();
+    let bad = |values: &[f64]| CrossoverDesign::new(&hertz(values), RATE).unwrap_err();
     assert!(matches!(bad(&[]), CrossoverError::Bands { bands: 1, .. }));
     assert!(matches!(
         bad(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
@@ -407,7 +407,7 @@ fn a_two_band_crossover_is_the_linkwitz_riley_pair() {
     let lr4 = LinkwitzRileyOrder::new(4).unwrap();
     for rate in RATES {
         for split in [80.0, 1_000.0, 0.3 * rate.get()] {
-            let d = CrossoverDesign::new(&hz(&[split]), rate).unwrap();
+            let d = CrossoverDesign::new(&hertz(&[split]), rate).unwrap();
             for (band, kind) in [(0, FilterType::LowPass), (1, FilterType::HighPass)] {
                 let lr = LinkwitzRiley::new(kind, lr4)
                     .design(Hz::new(split), rate)
@@ -634,7 +634,7 @@ fn the_tail_covers_the_worst_input_of_every_band_and_is_near_the_sum_of_the_resp
     ];
     for rate in [RATES[0], RATES[2], RATES[4]] {
         for frequencies in splits {
-            let d = CrossoverDesign::new(&hz(frequencies), rate).unwrap();
+            let d = CrossoverDesign::new(&hertz(frequencies), rate).unwrap();
             for floor in [TAIL_FLOOR, Db::new(-120.0)] {
                 let Tail::Finite(tail) = d.tail(floor) else {
                     panic!("{frequencies:?} at {rate:?}: {:?}", d.tail(floor))
@@ -863,7 +863,7 @@ fn clamped_splits_inside_the_band_are_the_designs_new_makes() {
             if frequencies[frequencies.len() - 1] > 0.45 * rate.get() {
                 continue;
             }
-            let hz = hz(frequencies);
+            let hz = hertz(frequencies);
             assert_eq!(
                 CrossoverDesign::clamped(hz[0], &hz[1..], rate),
                 CrossoverDesign::new(&hz, rate).unwrap()
@@ -902,7 +902,7 @@ fn a_clamped_crossover_design_is_always_a_valid_one() {
         let rate = SampleRate::new(rate).unwrap();
         let band = tutti_dsp_section::cutoff_range(rate);
         for asked in wild {
-            let hz = hz(asked);
+            let hz = hertz(asked);
             let d = CrossoverDesign::clamped(hz[0], &hz[1..], rate);
             assert_eq!(d.bands(), (hz.len() + 1).min(CrossoverDesign::MAX_BANDS));
             let splits = d.bands() - 1;

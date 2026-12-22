@@ -44,7 +44,7 @@ fn band(low: f64, high: f64) -> Option<RangeInclusive<NonNegativeHz>> {
 }
 
 /// A uniform value in `lo..hi` from a splitmix sample in `-1..1`.
-fn between(sample: f64, lo: f64, hi: f64) -> f64 {
+fn uniform_in(sample: f64, lo: f64, hi: f64) -> f64 {
     lo + (sample + 1.0) / 2.0 * (hi - lo)
 }
 
@@ -56,9 +56,9 @@ fn sines(len: usize, delay: f64) -> Vec<f64> {
         .chunks(3)
         .map(|d| {
             (
-                between(d[0], 0.02, 0.4),
-                between(d[1], 0.0, core::f64::consts::TAU),
-                between(d[2], 0.5, 1.0),
+                uniform_in(d[0], 0.02, 0.4),
+                uniform_in(d[1], 0.0, core::f64::consts::TAU),
+                uniform_in(d[2], 0.5, 1.0),
             )
         })
         .collect();
@@ -243,8 +243,8 @@ fn a_band_limit_leaves_out_what_does_not_correlate() {
         .chunks(2)
         .map(|d| {
             (
-                between(d[0], 0.04, 0.08),
-                between(d[1], 0.0, core::f64::consts::TAU),
+                uniform_in(d[0], 0.04, 0.08),
+                uniform_in(d[1], 0.0, core::f64::consts::TAU),
             )
         })
         .collect();

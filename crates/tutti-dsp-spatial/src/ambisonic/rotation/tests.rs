@@ -11,7 +11,7 @@ fn order(n: u8) -> AmbisonicOrder {
     AmbisonicOrder::new(n).unwrap()
 }
 
-fn at(azimuth: f64, elevation: f64) -> Direction {
+fn direction(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 }
 
@@ -25,19 +25,19 @@ fn harmonics(order: AmbisonicOrder, d: Direction) -> Vec<f64> {
 /// The rotations the tests use: a front and a roll, spread over the sphere.
 fn rotations() -> Vec<(Direction, f64)> {
     vec![
-        (at(0.0, 0.0), 0.0),
-        (at(70.0, 0.0), 0.0),
-        (at(0.0, 40.0), 0.0),
-        (at(0.0, 0.0), 35.0),
-        (at(-130.0, 25.0), 62.0),
-        (at(170.0, -50.0), -110.0),
+        (direction(0.0, 0.0), 0.0),
+        (direction(70.0, 0.0), 0.0),
+        (direction(0.0, 40.0), 0.0),
+        (direction(0.0, 0.0), 35.0),
+        (direction(-130.0, 25.0), 62.0),
+        (direction(170.0, -50.0), -110.0),
     ]
 }
 
 fn directions() -> Vec<Direction> {
     let n = noise(24, 21);
     (0..12)
-        .map(|i| at(n[2 * i] * 180.0, n[2 * i + 1] * 85.0))
+        .map(|i| direction(n[2 * i] * 180.0, n[2 * i + 1] * 85.0))
         .collect()
 }
 
@@ -99,9 +99,9 @@ fn the_matrix_rotates_the_encoded_direction() {
 /// docs state.
 #[test]
 fn a_turn_along_the_horizon_adds_to_the_bearing() {
-    let rotation = Rotation::new(order(3), at(70.0, 0.0), ArcDegrees::new(0.0));
-    let before = harmonics(order(3), at(20.0, 0.0));
-    let after = harmonics(order(3), at(90.0, 0.0));
+    let rotation = Rotation::new(order(3), direction(70.0, 0.0), ArcDegrees::new(0.0));
+    let before = harmonics(order(3), direction(20.0, 0.0));
+    let after = harmonics(order(3), direction(90.0, 0.0));
     for (i, want) in after.iter().enumerate() {
         let got: f64 = before
             .iter()
@@ -161,7 +161,7 @@ fn rotate(rotator: &mut AmbisonicRotator, input: &[f64], cut: usize) -> Vec<f64>
 /// Through blocks: a plane wave encoded at `d` and rotated is the plane wave encoded at `R d`.
 #[test]
 fn a_rotated_plane_wave_is_the_wave_from_the_rotated_direction() {
-    let (front, roll) = (at(-130.0, 25.0), 62.0f64);
+    let (front, roll) = (direction(-130.0, 25.0), 62.0f64);
     let r = cartesian(
         front.azimuth.to_radians().get(),
         -front.elevation.to_radians().get(),
@@ -195,13 +195,13 @@ fn a_rotated_plane_wave_is_the_wave_from_the_rotated_direction() {
 #[test]
 fn the_glide_is_linear_and_any_cut_renders_the_same_bits() {
     let (a, b) = (
-        Rotation::new(order(2), at(0.0, 0.0), ArcDegrees::new(0.0)),
-        Rotation::new(order(2), at(80.0, 20.0), ArcDegrees::new(15.0)),
+        Rotation::new(order(2), direction(0.0, 0.0), ArcDegrees::new(0.0)),
+        Rotation::new(order(2), direction(80.0, 20.0), ArcDegrees::new(15.0)),
     );
     let field = noise(9 * 300, 31);
     let run = |cut| {
         let mut rotator = AmbisonicRotator::new(a, Samples::new(100));
-        rotator.retarget(at(80.0, 20.0), ArcDegrees::new(15.0));
+        rotator.retarget(direction(80.0, 20.0), ArcDegrees::new(15.0));
         rotate(&mut rotator, &field, cut)
     };
     let whole = run(300);
@@ -227,7 +227,7 @@ fn the_glide_is_linear_and_any_cut_renders_the_same_bits() {
 #[test]
 fn another_width_is_refused() {
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order(1), at(0.0, 0.0), ArcDegrees::new(0.0)),
+        Rotation::new(order(1), direction(0.0, 0.0), ArcDegrees::new(0.0)),
         Samples::new(8),
     );
     let input = [0.0f64; 9];
@@ -250,19 +250,19 @@ fn an_angle_that_is_not_finite_is_zero() {
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
             Rotation::new(order(3), bad(value, 0.0), ArcDegrees::new(0.0)),
-            Rotation::new(order(3), at(0.0, 0.0), ArcDegrees::new(0.0))
+            Rotation::new(order(3), direction(0.0, 0.0), ArcDegrees::new(0.0))
         );
         assert_eq!(
-            Rotation::new(order(3), at(40.0, 10.0), ArcDegrees::new(value)),
-            Rotation::new(order(3), at(40.0, 10.0), ArcDegrees::new(0.0))
+            Rotation::new(order(3), direction(40.0, 10.0), ArcDegrees::new(value)),
+            Rotation::new(order(3), direction(40.0, 10.0), ArcDegrees::new(0.0))
         );
         let mut nan = AmbisonicRotator::new(
-            Rotation::new(order(3), at(10.0, 5.0), ArcDegrees::new(3.0)),
+            Rotation::new(order(3), direction(10.0, 5.0), ArcDegrees::new(3.0)),
             Samples::new(16),
         );
         let mut zero = nan.clone();
         nan.retarget(bad(value, 0.0), ArcDegrees::new(value));
-        zero.retarget(at(0.0, 0.0), ArcDegrees::new(0.0));
+        zero.retarget(direction(0.0, 0.0), ArcDegrees::new(0.0));
         let field = noise(16 * 100, 8);
         let out = rotate(&mut nan, &field, 64);
         assert!(out.iter().all(|v| v.is_finite()), "{value}");
@@ -277,10 +277,10 @@ fn an_angle_that_is_not_finite_is_zero() {
 fn a_glide_does_not_preserve_energy_until_it_lands() {
     let n = 100;
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order(1), at(0.0, 0.0), ArcDegrees::new(0.0)),
+        Rotation::new(order(1), direction(0.0, 0.0), ArcDegrees::new(0.0)),
         Samples::new(n),
     );
-    rotator.retarget(at(180.0, 0.0), ArcDegrees::new(0.0));
+    rotator.retarget(direction(180.0, 0.0), ArcDegrees::new(0.0));
     // A source at the left, `w = y = 1`, for every frame (channels `w y z x`).
     let frames = n + 20;
     let mut field = vec![0.0; 4 * frames];
@@ -303,9 +303,9 @@ fn advance_is_a_run_of_silence_along_the_glide() {
     let channels = order(2).channels().count();
     let x = noise(channels * 128, 3);
     for skipped in [0usize, 1, 63, 199, 200, 201, 5_000] {
-        let level = Rotation::new(order(2), at(0.0, 0.0), ArcDegrees::new(0.0));
+        let level = Rotation::new(order(2), direction(0.0, 0.0), ArcDegrees::new(0.0));
         let mut ran = AmbisonicRotator::new(level, Samples::new(200));
-        ran.retarget(at(-120.0, 50.0), ArcDegrees::new(30.0));
+        ran.retarget(direction(-120.0, 50.0), ArcDegrees::new(30.0));
         let mut skip = ran.clone();
         rotate(&mut ran, &vec![0.0; channels * skipped], 100);
         skip.advance(Samples::new(skipped));

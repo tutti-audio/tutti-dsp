@@ -631,10 +631,10 @@ impl<F: Float> Fold<F> {
     /// // Left: the front left, the centre at -3 dB, the left surround at -3 dB; the LFE (channel 3) is
     /// // dropped.
     /// let m = core::f64::consts::FRAC_1_SQRT_2;
-    /// let ch = |n| ChannelIndex::new(n).unwrap();
+    /// let channel = |n| ChannelIndex::new(n).unwrap();
     /// assert_eq!(
-    ///     fold.contributions(ch(0)).unwrap().collect::<Vec<_>>(),
-    ///     [(ch(0), 1.0), (ch(2), m), (ch(4), m)]
+    ///     fold.contributions(channel(0)).unwrap().collect::<Vec<_>>(),
+    ///     [(channel(0), 1.0), (channel(2), m), (channel(4), m)]
     /// );
     /// ```
     pub fn contributions(

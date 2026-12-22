@@ -4,7 +4,7 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 
 use super::*;
-use crate::testing::{CUTS, amp, db, linear, octaves, render, true_peak};
+use crate::testing::{CUTS, amplitude, decibels, linear, octaves, render, true_peak};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -119,7 +119,7 @@ fn the_output_never_exceeds_the_ceiling() {
         input.extend(loud(6_000).iter().map(|v| 0.4 * v));
         let out = run(&mut l, ChannelCount::STEREO, &input);
         let top = out.iter().fold(0.0f64, |p, &y| p.max(y.abs()));
-        let limit = amp(ceiling);
+        let limit = amplitude(ceiling);
         assert!(
             top <= limit * (1.0 + 1e-12),
             "{ceiling} dB: {top} over {limit}"
@@ -145,7 +145,7 @@ fn the_output_never_exceeds_the_ceiling() {
 #[test]
 fn a_quiet_signal_is_moved_by_the_drive_only() {
     let mut l = limiter::<f64>(ChannelCount::MONO, &controls(-6.0, -1.0, 0.1));
-    let input = vec![amp(-20.0); 2_000];
+    let input = vec![amplitude(-20.0); 2_000];
     let out = run(&mut l, ChannelCount::MONO, &input);
     let latency = l.latency().get().get();
     assert!(
@@ -153,7 +153,7 @@ fn a_quiet_signal_is_moved_by_the_drive_only() {
         "silent for the lookahead"
     );
     for &y in &out[latency..] {
-        assert!((y - amp(-15.0)).abs() < 1e-12, "{y}");
+        assert!((y - amplitude(-15.0)).abs() < 1e-12, "{y}");
     }
 }
 
@@ -259,7 +259,7 @@ fn a_true_peak_limiter_holds_the_inter_sample_peak_a_sample_limiter_leaves() {
     exact.retarget(&c).unwrap();
     let out = run(&mut exact, ChannelCount::MONO, &quarter);
     let top = true_peak(&out[warmup..], 64);
-    let margin = amp(1.0);
+    let margin = amplitude(1.0);
     assert!(top <= margin, "{top} over {margin}");
     assert!(top > 0.9, "and not far under the ceiling: {top}");
 }
@@ -268,7 +268,7 @@ fn a_true_peak_limiter_holds_the_inter_sample_peak_a_sample_limiter_leaves() {
 /// margin, and its latency covers the oversampler's up delay.
 #[test]
 fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
-    let limit = amp(-3.0) * amp(1.0);
+    let limit = amplitude(-3.0) * amplitude(1.0);
     for release in [0.001, 0.01, 0.1] {
         let mut l = Limiter::<f64>::true_peak(ChannelCount::MONO, RATE, lookahead(0.0001)).unwrap();
         l.retarget(&controls(-12.0, -3.0, release)).unwrap();
@@ -277,7 +277,7 @@ fn a_true_peak_limiter_holds_the_reconstructed_peak_of_loud_material() {
         let out = run(&mut l, ChannelCount::MONO, &loud(8_000));
         let top = true_peak(&out[1_000..7_000], 64);
         assert!(top <= limit, "release {release}: {top} over {limit}");
-        assert!(top > amp(-3.0) * 0.9, "release {release}: {top}");
+        assert!(top > amplitude(-3.0) * 0.9, "release {release}: {top}");
     }
 }
 
@@ -346,7 +346,7 @@ fn a_non_finite_sample_does_not_latch() {
         assert!(out[200 + latency] >= 0.0 && out[300 + latency] <= 0.0);
         assert!(out[3_900].is_finite());
         assert!(
-            (out[3_900] - 0.1 * amp(5.0) as f32).abs() < 1e-5,
+            (out[3_900] - 0.1 * amplitude(5.0) as f32).abs() < 1e-5,
             "{}",
             out[3_900]
         );
@@ -370,7 +370,7 @@ fn a_gain_ducked_by_an_infinity_recovers_in_a_few_release_constants() {
         let mut input = vec![0.1f32; 6_000];
         input[200] = f32::INFINITY;
         let out = run(&mut l, ChannelCount::MONO, &input);
-        let steady = 0.1 * amp(5.0) as f32;
+        let steady = 0.1 * amplitude(5.0) as f32;
         // The window that holds the minimum is at most the lookahead plus the oversampler's reach.
         let window = l.latency().get().get() + 16;
         let at = 200 + l.latency().get().get() + window + 5 * 480;
@@ -589,13 +589,13 @@ fn a_level_offset_moves_the_drive_at_its_frame() {
     let out = drive.render(&mut l, &[0.01; 1_000], usize::MAX);
     // The gain falls at once at frame 0, is -4 dB under the drive of 5 dB until frame 300, rises
     // with the release, and is 2 + 3 dB over the drive from well after frame 600.
-    assert!((db(out[latency + 10] / 0.01) - 1.0).abs() < 1e-9);
-    assert!((db(out[latency + 599] / 0.01) - 5.0).abs() < 0.05);
-    assert!((db(out[999] / 0.01) - 10.0).abs() < 0.05);
+    assert!((decibels(out[latency + 10] / 0.01) - 1.0).abs() < 1e-9);
+    assert!((decibels(out[latency + 599] / 0.01) - 5.0).abs() < 0.05);
+    assert!((decibels(out[999] / 0.01) - 10.0).abs() < 0.05);
     // With no offset the drive is 5 dB from the first frame.
     l.reset();
     let base = Drive::zeros(1_000).render(&mut l, &[0.01; 1_000], usize::MAX);
-    assert!((db(base[latency + 10] / 0.01) - 5.0).abs() < 1e-9);
+    assert!((decibels(base[latency + 10] / 0.01) - 5.0).abs() < 1e-9);
     assert_ne!(out[latency + 310], base[latency + 310]);
 }
 
@@ -612,7 +612,7 @@ fn no_sample_is_over_a_moving_ceiling() {
     }
     let out = drive.render(&mut l, &input, usize::MAX);
     for i in latency..2_000 {
-        let ceiling = amp(-1.0 + drive.ceiling[i - latency]);
+        let ceiling = amplitude(-1.0 + drive.ceiling[i - latency]);
         assert!(out[i] <= ceiling * (1.0 + 1e-12), "frame {i}: {}", out[i]);
     }
 }
@@ -650,7 +650,7 @@ fn the_sums_are_clamped_into_their_domains() {
     let mut l = limiter::<f64>(ChannelCount::MONO, &controls(0.0, 0.0, 0.01));
     let latency = l.latency().get().get();
     let out = drive.render(&mut l, &[0.5; 600], usize::MAX);
-    assert!((db(out[latency + 1] / 0.5) + 300.0).abs() < 1e-9);
+    assert!((decibels(out[latency + 1] / 0.5) + 300.0).abs() < 1e-9);
 
     // A release offset far under 0 is the shortest release, 1 ms: the same bits as that release.
     let mut input = vec![0.1; 600];

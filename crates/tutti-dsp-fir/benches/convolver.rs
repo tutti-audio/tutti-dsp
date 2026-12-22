@@ -16,17 +16,26 @@ use tutti_units::{Real, SampleRate, Samples};
 const FRAMES: usize = 512;
 
 fn bench_block(c: &mut Criterion) {
-    let ir: Vec<f32> = (0..48_000)
+    let impulse_response: Vec<f32> = (0..48_000)
         .map(|n| Real::exp(-f64::from(n) / 8_000.0) as f32 * if n % 2 == 0 { 1.0 } else { -1.0 })
         .collect();
     let mut group = c.benchmark_group("block_512_frames_ir_48000");
     for (name, zero_latency) in [("partitioned", false), ("zero_latency", true)] {
-        let ir = Planes::mono(&ir);
+        let impulse_response = Planes::mono(&impulse_response);
         let spectra = Arc::new(if zero_latency {
-            PartitionedResponse::zero_latency(&ir, SampleRate::HZ_48000, Samples::new(FRAMES))
-                .unwrap()
+            PartitionedResponse::zero_latency(
+                &impulse_response,
+                SampleRate::HZ_48000,
+                Samples::new(FRAMES),
+            )
+            .unwrap()
         } else {
-            PartitionedResponse::new(&ir, SampleRate::HZ_48000, Samples::new(FRAMES)).unwrap()
+            PartitionedResponse::new(
+                &impulse_response,
+                SampleRate::HZ_48000,
+                Samples::new(FRAMES),
+            )
+            .unwrap()
         });
         let mut convolver =
             Convolver::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, &spectra).unwrap();
@@ -51,12 +60,16 @@ fn bench_block(c: &mut Criterion) {
 /// partition costs a transform pair and the sum over every partition, several times the others.
 fn bench_longest_call(c: &mut Criterion) {
     const BLOCK: usize = 64;
-    let ir: Vec<f32> = (0..240_000)
+    let impulse_response: Vec<f32> = (0..240_000)
         .map(|n| Real::exp(-f64::from(n) / 40_000.0) as f32 * if n % 2 == 0 { 1.0 } else { -1.0 })
         .collect();
     let spectra = Arc::new(
-        PartitionedResponse::new(&Planes::mono(&ir), SampleRate::HZ_48000, Samples::new(1024))
-            .unwrap(),
+        PartitionedResponse::new(
+            &Planes::mono(&impulse_response),
+            SampleRate::HZ_48000,
+            Samples::new(1024),
+        )
+        .unwrap(),
     );
     let mut convolver =
         Convolver::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, &spectra).unwrap();

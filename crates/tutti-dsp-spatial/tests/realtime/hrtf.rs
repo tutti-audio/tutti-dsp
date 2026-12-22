@@ -11,7 +11,7 @@ use tutti_units::{Azimuth, Direction, Elevation, SampleRate, Samples};
 
 const FRAMES: usize = 64;
 
-fn at(azimuth: f64) -> Direction {
+fn direction(azimuth: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(0.0).unwrap())
 }
 
@@ -27,7 +27,7 @@ fn a_binaural_render_runs_without_allocating() {
         .collect();
     let measurements: Vec<HrtfMeasurement<'_, f32>> = (0..12)
         .map(|k| HrtfMeasurement {
-            direction: at(f64::from(k) * 30.0),
+            direction: direction(f64::from(k) * 30.0),
             left: &irs[k as usize],
             right: &irs[(k as usize + 1) % 12],
         })
@@ -41,14 +41,14 @@ fn a_binaural_render_runs_without_allocating() {
         )
         .unwrap(),
     );
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(10.0), Samples::new(64));
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(10.0), Samples::new(64));
     let mut input = [0.25f32; FRAMES];
     input[2] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {
         for round in 0..200 {
-            renderer.retarget(at(f64::from(round) * 23.0));
-            renderer.retarget(at(f64::NAN));
+            renderer.retarget(direction(f64::from(round) * 23.0));
+            renderer.retarget(direction(f64::NAN));
             let mut block = Block::new(
                 Planes::mono(&input),
                 PlanesMut::new(&mut output, ChannelCount::STEREO).unwrap(),
@@ -137,12 +137,12 @@ fn the_crosstalk_matrix_runs_without_allocating() {
     near[0] = 1.0;
     far[3] = 0.7;
     let left = HrtfMeasurement {
-        direction: at(30.0),
+        direction: direction(30.0),
         left: &near[..],
         right: &far[..],
     };
     let right = HrtfMeasurement {
-        direction: at(-30.0),
+        direction: direction(-30.0),
         left: &far[..],
         right: &near[..],
     };

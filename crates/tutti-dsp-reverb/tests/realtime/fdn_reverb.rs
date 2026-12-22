@@ -20,11 +20,11 @@ fn a_network_processes_and_retargets_without_allocating() {
     let (s, c) = (1.0f64.sin(), 1.0f64.cos());
     let mut pairs = [0.0; 64];
     for pair in 0..4 {
-        let at = |i: usize, j: usize| (2 * pair + i) * 8 + 2 * pair + j;
-        pairs[at(0, 0)] = c;
-        pairs[at(0, 1)] = -s;
-        pairs[at(1, 0)] = s;
-        pairs[at(1, 1)] = c;
+        let pair_index = |i: usize, j: usize| (2 * pair + i) * 8 + 2 * pair + j;
+        pairs[pair_index(0, 0)] = c;
+        pairs[pair_index(0, 1)] = -s;
+        pairs[pair_index(1, 0)] = s;
+        pairs[pair_index(1, 1)] = c;
     }
     for matrix in [
         Matrix::Householder,

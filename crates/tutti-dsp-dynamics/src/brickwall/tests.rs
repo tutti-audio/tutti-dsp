@@ -2,7 +2,7 @@ use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::noise;
 
 use super::*;
-use crate::testing::{CUTS, amp, linear, render};
+use crate::testing::{CUTS, amplitude, linear, render};
 
 /// Runs a block with nothing driving the ceiling.
 fn still<F: Float>(wall: &Brickwall<F>, block: &mut Block<'_, F>) -> Result<(), BlockMismatch> {
@@ -30,7 +30,7 @@ fn samples_over_the_ceiling_are_clamped_and_the_rest_pass() {
         let out = render(ChannelCount::STEREO, &input, usize::MAX, |_, block| {
             still(&w, block).unwrap();
         });
-        let limit = amp(ceiling);
+        let limit = amplitude(ceiling);
         for (&x, &y) in input.iter().zip(&out) {
             assert_eq!(y, x.clamp(-limit, limit), "{ceiling} dB");
             assert!(y.abs() <= limit);
@@ -105,7 +105,7 @@ fn an_offset_signal_is_cut_independent_and_checked() {
 /// A NaN passes as NaN, an infinity is clamped to the ceiling, a ceiling past the float passes everything,
 /// and a ceiling that is not finite is refused.
 #[test]
-fn the_edges() {
+fn a_nan_passes_an_infinity_is_clamped_and_a_non_finite_ceiling_is_refused() {
     let w = wall::<f32>(ChannelCount::MONO, -6.0206);
     let input = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.1];
     let mut out = [0.0f32; 4];
@@ -158,22 +158,22 @@ fn it_has_no_memory_and_refuses_another_width() {
 /// infinite ceiling over the float passes everything and one under it clips everything to 0.
 #[test]
 fn retarget_clamped_is_retarget_for_a_finite_ceiling_and_takes_the_rest() {
-    let at = |db: f64| BrickwallControls {
+    let controls_with = |db: f64| BrickwallControls {
         ceiling: Db::new(db),
     };
     for db in [-6.0206, 0.0, 6.0, -400.0, 1_000.0, -1_000.0] {
         let mut checked = wall::<f32>(ChannelCount::MONO, 3.0);
-        checked.retarget(&at(db)).unwrap();
+        checked.retarget(&controls_with(db)).unwrap();
         let mut clamped = wall::<f32>(ChannelCount::MONO, 3.0);
-        clamped.retarget_clamped(&at(db));
+        clamped.retarget_clamped(&controls_with(db));
         assert_eq!(checked, clamped, "{db}");
     }
     let mut w = wall::<f32>(ChannelCount::MONO, 3.0);
-    w.retarget_clamped(&at(f64::NAN));
+    w.retarget_clamped(&controls_with(f64::NAN));
     assert_eq!(w.ceiling, 1.0);
-    w.retarget_clamped(&at(f64::INFINITY));
+    w.retarget_clamped(&controls_with(f64::INFINITY));
     assert_eq!(w.ceiling, f32::INFINITY);
-    w.retarget_clamped(&at(f64::NEG_INFINITY));
+    w.retarget_clamped(&controls_with(f64::NEG_INFINITY));
     assert_eq!(w.ceiling, 0.0);
 }
 

@@ -6,7 +6,7 @@ use tutti_units::{CompressionRatio, Hz, Q};
 
 use super::*;
 use crate::testing::{
-    CUTS, amp, db, exact_floor, flush_frames, linear, octaves, render, silence_frames,
+    CUTS, amplitude, decibels, exact_floor, flush_frames, linear, octaves, render, silence_frames,
 };
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -127,10 +127,10 @@ fn the_gate_is_open_over_the_threshold_and_at_its_range_under_it() {
     let mut g = gate::<f64>(&hard(-30.0, -40.0));
     let key: Vec<f64> = [-10.0, -29.0, -31.0, -80.0, -29.5]
         .iter()
-        .map(|&d| amp(d))
+        .map(|&d| amplitude(d))
         .collect();
     let gain = gains(&mut g, 0.5, &key);
-    let closed = amp(-40.0);
+    let closed = amplitude(-40.0);
     for (got, want) in gain.iter().zip([1.0, 1.0, closed, closed, 1.0]) {
         assert!((got - want).abs() < 1e-12, "{gain:?}");
     }
@@ -149,7 +149,7 @@ fn the_attack_and_release_cover_one_minus_inverse_e_of_the_way() {
     let mut key = vec![1.0; 4_000];
     key[2_000..].fill(0.0);
     let gain = gains(&mut g, 1.0, &key);
-    let range = amp(-40.0);
+    let range = amplitude(-40.0);
     let after = |fraction: f64| range + fraction * (1.0 - range);
     assert!(
         (gain[tau - 1] - after(1.0 - (-1.0f64).exp())).abs() < 1e-9,
@@ -178,7 +178,7 @@ fn the_gate_stays_open_for_the_hold_then_closes() {
         gain[..220].iter().all(|&x| x == 1.0),
         "open through frame 219"
     );
-    let closed = amp(-40.0);
+    let closed = amplitude(-40.0);
     assert!(
         gain[220..].iter().all(|&x| (x - closed).abs() < 1e-12),
         "closed from frame 220"
@@ -194,13 +194,13 @@ fn a_finite_ratio_expands_down_to_the_range() {
         ..hard(-30.0, -24.0)
     });
     for under in [1.0, 4.0, 8.0, 12.0, 30.0] {
-        let key = vec![amp(-30.0 - under); 8];
+        let key = vec![amplitude(-30.0 - under); 8];
         let gain = gains(&mut g, 1.0, &key);
         let want = (-(3.0 - 1.0) * under).max(-24.0);
         assert!(
-            (db(gain[7]) - want).abs() < 1e-9,
+            (decibels(gain[7]) - want).abs() < 1e-9,
             "{under}: {}",
-            db(gain[7])
+            decibels(gain[7])
         );
     }
 }
@@ -214,7 +214,7 @@ fn an_unconnected_key_holds_the_gate_closed() {
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
         still(&mut g, Planes::default(), block).unwrap();
     });
-    assert!((out[31] - 0.5 * amp(-40.0) as f32).abs() < 1e-7);
+    assert!((out[31] - 0.5 * amplitude(-40.0) as f32).abs() < 1e-7);
     let mut open = gate::<f32>(&hard(-144.0, -40.0));
     let out = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
         still(&mut open, Planes::default(), block).unwrap();
@@ -228,12 +228,12 @@ fn an_unconnected_key_holds_the_gate_closed() {
 /// carries a copy of it.
 #[test]
 fn the_detector_hears_the_signal_itself_or_a_sidechain() {
-    let input = vec![amp(-40.0); 64];
+    let input = vec![amplitude(-40.0); 64];
     let mut own = gate::<f64>(&hard(-30.0, -40.0));
     let on_itself = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
         still(&mut own, block.input(), block).unwrap();
     });
-    assert!((on_itself[63] - amp(-40.0) * amp(-40.0)).abs() < 1e-12);
+    assert!((on_itself[63] - amplitude(-40.0) * amplitude(-40.0)).abs() < 1e-12);
 
     let mut copy = gate::<f64>(&hard(-30.0, -40.0));
     let on_copy = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
@@ -246,7 +246,7 @@ fn the_detector_hears_the_signal_itself_or_a_sidechain() {
     let on_loud = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
         still(&mut keyed, Planes::mono(&loud), block).unwrap();
     });
-    assert!((on_loud[63] - amp(-40.0)).abs() < 1e-12);
+    assert!((on_loud[63] - amplitude(-40.0)).abs() < 1e-12);
 }
 
 /// The range ramps in a line in dB over the steps it was built with.
@@ -258,11 +258,11 @@ fn the_range_ramps_over_the_steps() {
     let gain = gains(&mut g, 1.0, &key);
     for k in [0usize, 119, 238] {
         assert!(
-            (db(gain[k]) + 24.0 * (k + 1) as f64 / 240.0).abs() < 1e-9,
+            (decibels(gain[k]) + 24.0 * (k + 1) as f64 / 240.0).abs() < 1e-9,
             "{k}"
         );
     }
-    assert!((db(gain[299]) + 24.0).abs() < 1e-9);
+    assert!((decibels(gain[299]) + 24.0).abs() < 1e-9);
 }
 
 /// Any cut of the stream into blocks renders the same bits, with the range in flight, a hold and
@@ -312,11 +312,11 @@ fn a_non_finite_key_sample_does_not_latch() {
     });
     assert!(out.iter().all(|y| y.is_finite()));
     assert!(
-        (out[3] - amp(-40.0) as f32).abs() < 1e-7,
+        (out[3] - amplitude(-40.0) as f32).abs() < 1e-7,
         "a NaN key is quiet: closed"
     );
     assert!(
-        (out[5] - amp(-40.0) as f32).abs() < 1e-7,
+        (out[5] - amplitude(-40.0) as f32).abs() < 1e-7,
         "an infinite key is quiet too: closed"
     );
     assert_eq!(out[15], 1.0);
@@ -409,8 +409,8 @@ fn a_repeated_or_nan_range_leaves_the_ramp_alone() {
     });
     assert_eq!(again, once);
     // A closed gate (a silent key, an instant release) is the range: a line over `STEPS` frames.
-    assert!((db(f64::from(once[59])) + 24.0 * 60.0 / 240.0).abs() < 1e-4);
-    assert!((db(f64::from(once[599])) + 24.0).abs() < 1e-4);
+    assert!((decibels(f64::from(once[59])) + 24.0 * 60.0 / 240.0).abs() < 1e-4);
+    assert!((decibels(f64::from(once[599])) + 24.0).abs() < 1e-4);
 }
 
 /// The hold is a whole number of frames, rounded down: a hold of 10.5 frames keeps the gate open
@@ -424,7 +424,7 @@ fn a_hold_of_half_a_frame_more_rounds_down() {
     let mut key = vec![0.0f64; 40];
     key[5] = 0.5; // -6 dB: over the threshold
     let gain = gains(&mut g, 1.0, &key);
-    let closed = amp(-40.0);
+    let closed = amplitude(-40.0);
     for (i, &y) in gain.iter().enumerate() {
         let want = if (5..=15).contains(&i) { 1.0 } else { closed };
         assert!((y - want).abs() < 1e-12, "frame {i}: {y} against {want}");
@@ -442,9 +442,9 @@ fn a_ratio_of_none_closes_fully_under_the_threshold() {
         ratio: Some(CompressionRatio::new(3.0).unwrap()),
         ..controls
     });
-    let key = vec![amp(-30.01); 8];
-    assert!((db(gains(&mut full, 1.0, &key)[7]) - -24.0).abs() < 1e-9);
-    assert!(db(gains(&mut expander, 1.0, &key)[7]) > -0.1);
+    let key = vec![amplitude(-30.01); 8];
+    assert!((decibels(gains(&mut full, 1.0, &key)[7]) - -24.0).abs() < 1e-9);
+    assert!(decibels(gains(&mut expander, 1.0, &key)[7]) > -0.1);
 }
 
 /// A mono gate over a constant input of 1: the key at `loud` for `lead` frames, then silent. The gate
@@ -482,7 +482,7 @@ fn the_tail_covers_the_hold_and_the_release_and_is_close_to_it() {
             let mut g = gate::<f64>(&controls);
             let tail = g.tail(floor).samples().expect("a finite tail").get();
             let gain = gain_after_silence(&mut g, 1.0, 64, tail + 16);
-            let measured = steps_to_close(&gain, amp(-60.0), floor);
+            let measured = steps_to_close(&gain, amplitude(-60.0), floor);
             assert!(measured <= tail, "{ratio:?} {floor:?}: {measured} > {tail}");
             assert!(
                 tail <= measured + 3,
@@ -542,7 +542,7 @@ fn retarget_clamped_is_retarget_inside_the_ranges_and_the_nearest_edge_outside()
     use tutti_units::Q;
 
     let key: Vec<f64> = (0..4_800)
-        .map(|n| amp(-70.0 + f64::from(n % 1_200) * 0.06))
+        .map(|n| amplitude(-70.0 + f64::from(n % 1_200) * 0.06))
         .collect();
     let render_with = |apply: &dyn Fn(&mut Gate<f64>)| {
         let mut g = Gate::<f64>::new(ChannelCount::MONO, RATE, STEPS);
@@ -800,7 +800,7 @@ fn reset_rests_a_ramping_range_on_its_target() {
     assert!(g.is_at_rest());
     let closed = gains(&mut g, 1.0, &[0.0; 4]);
     assert!(
-        closed.iter().all(|&x| (x - amp(-20.0)).abs() < 1e-12),
+        closed.iter().all(|&x| (x - amplitude(-20.0)).abs() < 1e-12),
         "{closed:?}"
     );
 }
@@ -876,11 +876,11 @@ fn a_gate_that_moves_under_the_floor_has_no_tail_behind_a_key_filter() {
 #[test]
 fn a_threshold_offset_decides_each_frame() {
     let mut g = gate::<f64>(&hard(-30.0, -40.0));
-    let key = [amp(-20.0); 7];
+    let key = [amplitude(-20.0); 7];
     let mut drive = Drive::zeros(7);
     drive.threshold = vec![20.0, 0.0, 0.0, f64::NAN, 20.0, -5.0, 11.0];
     let got = driven_gains(&mut g, &key, &drive);
-    let closed = amp(-40.0);
+    let closed = amplitude(-40.0);
     let want = [closed, 1.0, 1.0, 1.0, closed, 1.0, closed];
     for (i, (&got, want)) in got.iter().zip(want).enumerate() {
         assert!((got - want).abs() < 1e-12, "frame {i}: {got}");
@@ -915,7 +915,7 @@ fn time_and_range_offsets_move_at_their_frame() {
             (0.0, release * 2f64.powf(drive.release[i]))
         };
         open += (target - open) * (1.0 - (-1.0 / (tau * 48_000.0)).exp());
-        let range = amp(-40.0 + drive.range[i]);
+        let range = amplitude(-40.0 + drive.range[i]);
         let want = range + open * (1.0 - range);
         assert!((got[i] - want).abs() < 1e-9, "frame {i}: {} {want}", got[i]);
     }
@@ -969,13 +969,13 @@ fn the_sums_are_clamped_into_their_domains() {
     drive.range[0] = 1e9;
     assert_eq!(gain(&drive, 0.0), 1.0);
     drive.range[0] = -1e9;
-    assert!((db(gain(&drive, 0.0)) + 400.0).abs() < 1e-9);
+    assert!((decibels(gain(&drive, 0.0)) + 400.0).abs() < 1e-9);
     drive.range[0] = 0.0;
     // The threshold at -400 dB: a key of -390 dB is over it, and at 400 dB a key of 390 is under.
     drive.threshold[0] = -1e9;
-    assert_eq!(gain(&drive, amp(-390.0)), 1.0);
+    assert_eq!(gain(&drive, amplitude(-390.0)), 1.0);
     drive.threshold[0] = 1e9;
-    assert!((db(gain(&drive, amp(390.0))) + 40.0).abs() < 1e-9);
+    assert!((decibels(gain(&drive, amplitude(390.0))) + 40.0).abs() < 1e-9);
 }
 
 /// The offsets of each control, over noise and a key filter: the same bits however the stream is

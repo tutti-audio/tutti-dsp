@@ -21,7 +21,7 @@ fn table(waveforms: &[Vec<f64>]) -> Arc<Wavetable<f64>> {
     Arc::new(Wavetable::new(&views).expect("a table"))
 }
 
-fn at(position: f64) -> Normalized {
+fn normalized(position: f64) -> Normalized {
     Normalized::new(position).unwrap()
 }
 
@@ -51,7 +51,7 @@ fn spectrum(x: &[f64]) -> Vec<realfft::num_complex::Complex<f64>> {
 }
 
 fn play(table: &Arc<Wavetable<f64>>, hz: f64, position: f64, len: usize) -> Vec<f64> {
-    let step = WavetableStep::new(table, Hz::new(hz), RATE, at(position));
+    let step = WavetableStep::new(table, Hz::new(hz), RATE, normalized(position));
     let mut osc = WavetableOscillator::new(Arc::clone(table));
     (0..len).map(|_| osc.tick(step)).collect()
 }
@@ -95,7 +95,7 @@ fn a_level_is_never_played_above_its_alias_free_limit() {
     let limit = |m: usize| RATE.get() * f64::from(1u32 << (m + 1)) / n as f64;
     let mut f = 1.0;
     while f <= RATE.get() / 2.0 {
-        let step = WavetableStep::new(&t, Hz::new(f), RATE, at(0.0));
+        let step = WavetableStep::new(&t, Hz::new(f), RATE, normalized(0.0));
         let (m, w) = step.mip();
         assert!((0.0..=1.0).contains(&w), "weight at {f} Hz");
         assert!(
@@ -109,18 +109,18 @@ fn a_level_is_never_played_above_its_alias_free_limit() {
             &t,
             Hz::new(limit(m - 1) * core::f64::consts::SQRT_2),
             RATE,
-            at(0.0),
+            normalized(0.0),
         )
         .mip();
         assert_eq!(lo, m);
         assert!((w - 0.5).abs() < 1e-12, "weight {w}");
-        let (lo, w) = WavetableStep::new(&t, Hz::new(limit(m)), RATE, at(0.0)).mip();
+        let (lo, w) = WavetableStep::new(&t, Hz::new(limit(m)), RATE, normalized(0.0)).mip();
         assert_eq!((lo, w), (m, 1.0));
     }
-    let (lo, w) = WavetableStep::new(&t, Hz::new(limit(0) / 2.0), RATE, at(0.0)).mip();
+    let (lo, w) = WavetableStep::new(&t, Hz::new(limit(0) / 2.0), RATE, normalized(0.0)).mip();
     assert_eq!((lo, w), (0, 0.0));
     let top = t.mip_levels() - 1;
-    let (lo, w) = WavetableStep::new(&t, Hz::new(RATE.get() / 2.0), RATE, at(0.0)).mip();
+    let (lo, w) = WavetableStep::new(&t, Hz::new(RATE.get() / 2.0), RATE, normalized(0.0)).mip();
     assert_eq!((lo, w), (top, 0.0));
 }
 
@@ -289,7 +289,7 @@ fn no_partial_of_a_band_limited_table_lies_above_nyquist_at_any_pitch() {
             8_001, 8_191,
         ] {
             let hz = k as f64 * RATE.get() / m as f64;
-            let step = WavetableStep::new(&t, Hz::new(hz), RATE, at(0.0));
+            let step = WavetableStep::new(&t, Hz::new(hz), RATE, normalized(0.0));
             let (level, _) = step.mip();
             // The level played, and the one above it, keep no harmonic past Nyquist.
             assert!(t.harmonics(level).unwrap() as f64 * hz <= RATE.get() / 2.0 + 1e-9);
@@ -326,7 +326,7 @@ fn level_zero_alone_aliases_a_saw_near_nyquist() {
     let t = table(&[saw]);
     let k = 7_167;
     let hz = k as f64 * RATE.get() / m as f64;
-    let (selected, _) = WavetableStep::new(&t, Hz::new(hz), RATE, at(0.0)).mip();
+    let (selected, _) = WavetableStep::new(&t, Hz::new(hz), RATE, normalized(0.0)).mip();
     let selected_bound: f64 = 2.0
         * (1..=t.harmonics(selected).unwrap())
             .map(|h| amplitudes[h] * t.interpolation_error(h))
@@ -359,7 +359,8 @@ fn the_output_is_continuous_across_a_level_boundary() {
         let boundary = RATE.get() * f64::from(1u32 << (m + 1)) / n as f64;
         let below = play(&t, boundary * (1.0 - 1e-9), 0.0, 400);
         let above = play(&t, boundary * (1.0 + 1e-9), 0.0, 400);
-        let (lo, w) = WavetableStep::new(&t, Hz::new(boundary * (1.0 - 1e-9)), RATE, at(0.0)).mip();
+        let (lo, w) =
+            WavetableStep::new(&t, Hz::new(boundary * (1.0 - 1e-9)), RATE, normalized(0.0)).mip();
         assert_eq!(lo, m, "the boundary of level {m}");
         assert!(w > 0.999, "weight {w}");
         let worst = below
@@ -376,7 +377,7 @@ fn the_output_is_continuous_across_a_level_boundary() {
 fn a_clone_shares_the_table_and_runs_on_its_own_phase() {
     let waveform: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
     let t = table(&[waveform]);
-    let step = WavetableStep::new(&t, Hz::new(1_000.0), RATE, at(0.0));
+    let step = WavetableStep::new(&t, Hz::new(1_000.0), RATE, normalized(0.0));
     let mut a = WavetableOscillator::new(Arc::clone(&t));
     for _ in 0..10 {
         a.tick(step);
@@ -402,11 +403,11 @@ fn a_frequency_that_is_not_finite_stops_the_phase() {
     let waveform: Vec<f64> = (0..64).map(|i| Real::sin(TAU * i as f64 / 64.0)).collect();
     let t = table(&[waveform]);
     let mut osc = WavetableOscillator::new(Arc::clone(&t));
-    let run = WavetableStep::new(&t, Hz::new(1_000.0), RATE, at(0.0));
+    let run = WavetableStep::new(&t, Hz::new(1_000.0), RATE, normalized(0.0));
     for _ in 0..5 {
         osc.tick(run);
     }
-    let stopped = WavetableStep::new(&t, Hz::new(f64::NAN), RATE, at(0.0));
+    let stopped = WavetableStep::new(&t, Hz::new(f64::NAN), RATE, normalized(0.0));
     let at_rest = osc.tick(stopped);
     for _ in 0..4 {
         assert_eq!(osc.tick(stopped), at_rest);

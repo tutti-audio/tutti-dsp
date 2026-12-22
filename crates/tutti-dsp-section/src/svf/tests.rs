@@ -695,7 +695,7 @@ fn a_clamped_gain_design_outside_the_ranges_is_the_design_at_the_nearest_edge() 
     let rate = SampleRate::HZ_48000;
     let high = *Svf::<f64>::cutoff_range(rate).end();
     for (design, clamped) in gain_designs::<f64>() {
-        let at = |gain: f64| design(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate);
+        let designed = |gain: f64| design(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate);
         let asked = |gain: f64| clamped(Hz::new(1_000.0), Q::BUTTERWORTH, Db::new(gain), rate);
         for (gain, edge) in [
             (201.0, MAX_GAIN.get()),
@@ -705,7 +705,7 @@ fn a_clamped_gain_design_outside_the_ranges_is_the_design_at_the_nearest_edge() 
             (f64::NEG_INFINITY, -MAX_GAIN.get()),
             (f64::NAN, 0.0),
         ] {
-            assert!(at(gain).is_err(), "{gain}");
+            assert!(designed(gain).is_err(), "{gain}");
             assert_eq!(asked(gain), asked(edge), "{gain}");
         }
         assert_eq!(

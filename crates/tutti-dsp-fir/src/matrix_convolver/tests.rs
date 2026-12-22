@@ -6,13 +6,17 @@ use crate::{ConvolveError, ResponseRefused, Responses};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::convolve;
 
-fn partitions(ir: &[f64], partition: usize, zero_latency: bool) -> Arc<PartitionedResponse<f64>> {
-    let ir = Planes::mono(ir);
+fn partitions(
+    impulse_response: &[f64],
+    partition: usize,
+    zero_latency: bool,
+) -> Arc<PartitionedResponse<f64>> {
+    let impulse_response = Planes::mono(impulse_response);
     let p = Samples::new(partition);
     Arc::new(if zero_latency {
-        PartitionedResponse::zero_latency(&ir, SampleRate::HZ_48000, p).unwrap()
+        PartitionedResponse::zero_latency(&impulse_response, SampleRate::HZ_48000, p).unwrap()
     } else {
-        PartitionedResponse::new(&ir, SampleRate::HZ_48000, p).unwrap()
+        PartitionedResponse::new(&impulse_response, SampleRate::HZ_48000, p).unwrap()
     })
 }
 
@@ -56,7 +60,7 @@ fn paths(
         .collect();
     let shared = irs
         .iter()
-        .map(|ir| partitions(ir, partition, zero))
+        .map(|impulse_response| partitions(impulse_response, partition, zero))
         .collect();
     (irs, shared)
 }
@@ -260,30 +264,30 @@ fn advance_is_the_silent_frames_it_stands_for() {
                         continue;
                     }
                     for reset in [false, true] {
-                        let go = |m: &mut MatrixConvolver<f64>, x: &[f64]| -> Vec<u64> {
+                        let render_bits = |m: &mut MatrixConvolver<f64>, x: &[f64]| -> Vec<u64> {
                             let y = render_through(m, &response, x);
                             y.iter().map(|v| v.to_bits()).collect()
                         };
                         let mut ran =
                             MatrixConvolver::new(SampleRate::HZ_48000, &response).unwrap();
-                        go(&mut ran, &sound[..2 * 1043]);
+                        render_bits(&mut ran, &sound[..2 * 1043]);
                         if reset {
                             ran.reset();
                         }
                         let mut whole = ran.clone();
                         let mut split = ran.clone();
-                        go(&mut ran, &vec![0.0; 2 * n]);
+                        render_bits(&mut ran, &vec![0.0; 2 * n]);
                         whole.advance(&response, Samples::new(n)).unwrap();
                         split.advance(&response, Samples::new(n / 3)).unwrap();
                         split.advance(&response, Samples::new(n - n / 3)).unwrap();
                         let after = &sound[2 * 1043..2 * (1043 + len + 2 * partition + 17)];
-                        let want = go(&mut ran, after);
+                        let want = render_bits(&mut ran, after);
                         let case = format!(
                             "{len} taps, partition {partition}, zero latency {zero_latency}, \
                              gap {n}, reset {reset}"
                         );
-                        assert_eq!(go(&mut whole, after), want, "{case}");
-                        assert_eq!(go(&mut split, after), want, "split: {case}");
+                        assert_eq!(render_bits(&mut whole, after), want, "{case}");
+                        assert_eq!(render_bits(&mut split, after), want, "split: {case}");
                     }
                 }
             }
@@ -403,8 +407,10 @@ fn advance_during_a_fade_is_the_silent_frames_it_stands_for() {
 #[test]
 fn a_matrix_of_another_rate_is_refused() {
     let path = |rate| {
-        let ir = Planes::mono(&[1.0f64, 0.5]);
-        Arc::new(PartitionedResponse::zero_latency(&ir, rate, Samples::new(8)).unwrap())
+        let impulse_response = Planes::mono(&[1.0f64, 0.5]);
+        Arc::new(
+            PartitionedResponse::zero_latency(&impulse_response, rate, Samples::new(8)).unwrap(),
+        )
     };
     let (here, there) = (path(SampleRate::HZ_48000), path(SampleRate::HZ_44100));
     assert_eq!(

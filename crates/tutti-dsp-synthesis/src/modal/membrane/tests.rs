@@ -253,11 +253,12 @@ fn a_bank_rings_the_membrane() {
     )
     .unwrap();
     bank.process(&mut block).unwrap();
-    let at = |hz: f64| dtft_magnitude(&output, core::f64::consts::TAU * hz / rate.get());
+    let magnitude_of = |hz: f64| dtft_magnitude(&output, core::f64::consts::TAU * hz / rate.get());
     for mode in drum.as_slice() {
         let f = mode.frequency.get();
         assert!(
-            at(f) > 5.0 * at(f * 1.01) && at(f) > 5.0 * at(f * 0.99),
+            magnitude_of(f) > 5.0 * magnitude_of(f * 1.01)
+                && magnitude_of(f) > 5.0 * magnitude_of(f * 0.99),
             "{f}"
         );
     }

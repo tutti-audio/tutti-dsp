@@ -7,7 +7,7 @@ use tutti_units::{CompressionRatio, Hz, Q};
 use super::*;
 use crate::curve::{CompressorCurve, UpwardCompressorCurve, UpwardExpanderCurve};
 use crate::testing::{
-    CUTS, amp, db, exact_floor, flush_frames, linear, octaves, render, silence_frames,
+    CUTS, amplitude, decibels, exact_floor, flush_frames, linear, octaves, render, silence_frames,
 };
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -111,7 +111,7 @@ fn gains_db(c: &mut Dynamics<f64, CompressorCurve>, x: f64, frames: usize) -> Ve
         still(c, block.input(), block).unwrap();
     })
     .iter()
-    .map(|&y| db(y / x))
+    .map(|&y| decibels(y / x))
     .collect()
 }
 
@@ -129,7 +129,7 @@ fn a_steady_level_comes_out_at_the_static_curve() {
         for x_db in [-60.0, -34.0, -26.0, -20.0, -16.0, -6.0, 0.0] {
             let mut c =
                 compressor::<f64>(ChannelCount::MONO, &DynamicsControls::new(curve(t, r, w)));
-            let x = amp(x_db);
+            let x = amplitude(x_db);
             let out_db = *gains_db(&mut c, x, 8).last().unwrap() + x_db;
             let want = if 2.0 * (x_db - t) < -w || (w == 0.0 && x_db <= t) {
                 x_db
@@ -173,7 +173,7 @@ fn the_attack_and_release_cover_one_minus_inverse_e_in_one_time_constant() {
     let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
         still(&mut c, Planes::mono(&key[range]), block).unwrap();
     });
-    let reduction = |i: usize| -db(out[i] / 0.5);
+    let reduction = |i: usize| -decibels(out[i] / 0.5);
     assert!((reduction(4_999) - 15.0).abs() < 1e-9);
     // After one release time constant of frames the reduction has fallen to 1/e of 15 dB.
     assert!((reduction(5_000 + tau_frames - 1) - 15.0 * (-1.0f64).exp()).abs() < 1e-9);
@@ -189,7 +189,7 @@ fn the_gain_is_linked_across_channels() {
     let out = render(ChannelCount::STEREO, &input, usize::MAX, |_, block| {
         still(&mut c, block.input(), block).unwrap();
     });
-    let want = amp(-15.0) as f32;
+    let want = amplitude(-15.0) as f32;
     assert!((out[63] - want).abs() < 1e-5);
     assert!(
         (out[127] - 0.01 * want).abs() < 1e-7,
@@ -214,7 +214,7 @@ fn a_sidechain_key_drives_the_reduction_and_none_means_none() {
     let keyed = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
         still(&mut c, Planes::mono(&key), block).unwrap();
     });
-    assert!((keyed[63] - 0.5 * amp(-15.0) as f32).abs() < 1e-6);
+    assert!((keyed[63] - 0.5 * amplitude(-15.0) as f32).abs() < 1e-6);
 }
 
 /// A makeup ramps to its target over the ramp it was built with and then holds: the gain steps
@@ -244,15 +244,15 @@ fn the_makeup_ramps_in_a_line_over_the_ramp() {
 #[test]
 fn a_makeup_ramps_over_the_frames_its_retarget_asks_for() {
     let base = controls(0.0, 1.0, 0.0, 0.0);
-    let to = |makeup: f64| DynamicsControls {
+    let with_makeup = |makeup: f64| DynamicsControls {
         makeup: Db::new(makeup),
         ..base
     };
     let mut c = compressor::<f64>(ChannelCount::MONO, &base);
-    c.retarget_clamped_in(&to(6.0), Samples::new(600));
+    c.retarget_clamped_in(&with_makeup(6.0), Samples::new(600));
     assert_eq!(c.tail(TAIL_FLOOR), Tail::Finite(Samples::new(600)));
     // The same makeup over another length changes nothing.
-    c.retarget_clamped_in(&to(6.0), Samples::new(8));
+    c.retarget_clamped_in(&with_makeup(6.0), Samples::new(8));
     let got = gains_db(&mut c, 0.25, 700);
     for k in [0usize, 299, 598] {
         assert!(
@@ -262,7 +262,7 @@ fn a_makeup_ramps_over_the_frames_its_retarget_asks_for() {
         );
     }
     assert!((got[599] - 6.0).abs() < 1e-9);
-    c.retarget_clamped(&to(0.0));
+    c.retarget_clamped(&with_makeup(0.0));
     assert_eq!(c.tail(TAIL_FLOOR), Tail::Finite(STEPS));
     let got = gains_db(&mut c, 0.25, 300);
     assert!((got[119] - 3.0).abs() < 1e-9, "{}", got[119]);
@@ -286,7 +286,7 @@ fn a_high_pass_key_filter_takes_the_bass_out_of_what_the_detector_hears() {
         let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
             still(&mut c, Planes::mono(&key[range]), block).unwrap();
         });
-        -db(out[out.len() - 1])
+        -decibels(out[out.len() - 1])
     };
     let off = reduction(KeyFilter::Off);
     let filtered = reduction(KeyFilter::HighPass {
@@ -295,7 +295,7 @@ fn a_high_pass_key_filter_takes_the_bass_out_of_what_the_detector_hears() {
     });
     // The instant attack and slow release hold the reduction at the key's peak, 0 dB: 35 dB over -40.
     assert!((off - (1.0 - 1.0 / 8.0) * 40.0).abs() < 0.05, "{off}");
-    let level = db(0.25 / (1.0f64 + 0.0625).sqrt());
+    let level = decibels(0.25 / (1.0f64 + 0.0625).sqrt());
     let want = (1.0 - 1.0 / 8.0) * (level + 40.0);
     assert!((filtered - want).abs() < 0.2, "{filtered} against {want}");
 }
@@ -352,7 +352,7 @@ fn a_non_finite_key_sample_does_not_latch() {
     );
     assert_eq!(out[4], 1.0, "an infinity reads as quiet too");
     assert_eq!(out[5], 1.0);
-    let steady = 10f32.powf(-0.75 * (db(0.5) + 20.0) as f32 / 20.0);
+    let steady = 10f32.powf(-0.75 * (decibels(0.5) + 20.0) as f32 / 20.0);
     assert!((out[31] - steady).abs() < 1e-5);
     assert!(
         (out[6] - steady).abs() < 1e-5,
@@ -478,8 +478,8 @@ fn a_repeated_or_nan_makeup_leaves_the_ramp_alone() {
     });
     assert_eq!(again, once);
     // The ramp is a line over `STEPS` frames from 0 dB to 12 dB: a quarter of the way at 60 frames.
-    assert!((db(f64::from(once[59])) - 12.0 * 60.0 / 240.0).abs() < 1e-4);
-    assert!((db(f64::from(once[599])) - 12.0).abs() < 1e-4);
+    assert!((decibels(f64::from(once[59])) - 12.0 * 60.0 / 240.0).abs() < 1e-4);
+    assert!((decibels(f64::from(once[599])) - 12.0).abs() < 1e-4);
 }
 
 // The upward curves in the processor: the gain they ask for, and the follower that smooths it.
@@ -520,13 +520,13 @@ fn dynamics<C: GainCurve>(curve: C, attack: f64, release: f64) -> Dynamics<f64, 
 /// The gain in dB each frame of a constant input of 0.5 gets from `d` keyed by a signal of the
 /// levels `key_db`, one a frame.
 fn gains_keyed<C: GainCurve>(d: &mut Dynamics<f64, C>, key_db: &[f64]) -> Vec<f64> {
-    let key: Vec<f64> = key_db.iter().map(|&l| amp(l)).collect();
+    let key: Vec<f64> = key_db.iter().map(|&l| amplitude(l)).collect();
     let input = vec![0.5f64; key.len()];
     render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
         still(d, Planes::mono(&key[range]), block).unwrap();
     })
     .iter()
-    .map(|&y| db(y / 0.5))
+    .map(|&y| decibels(y / 0.5))
     .collect()
 }
 
@@ -538,13 +538,13 @@ fn tone_gain_db<C: GainCurve>(d: &mut Dynamics<f64, C>, key_db: f64) -> f64 {
         .iter()
         .map(|x| 0.1 * x)
         .collect();
-    let key = vec![amp(key_db); frames];
+    let key = vec![amplitude(key_db); frames];
     let out = render(ChannelCount::MONO, &tone, usize::MAX, |range, block| {
         still(d, Planes::mono(&key[range]), block).unwrap();
     });
     let rms = |x: &[f64]| (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
     let last = frames - 2_400..frames;
-    db(rms(&out[last.clone()]) / rms(&tone[last]))
+    decibels(rms(&out[last.clone()]) / rms(&tone[last]))
 }
 
 /// **A steady tone under an upward compressor's threshold is lifted by the curve's amount.** At 2:1
@@ -610,7 +610,7 @@ fn the_boost_cap_of_an_upward_curve_holds_in_the_processor() {
     let unkeyed = render(ChannelCount::MONO, &input, usize::MAX, |_, block| {
         still(&mut compressor, Planes::default(), block).unwrap();
     });
-    assert!((db(unkeyed[63] / 0.5) - 12.0).abs() < 1e-6);
+    assert!((decibels(unkeyed[63] / 0.5) - 12.0).abs() < 1e-6);
 
     let mut expander = dynamics(upward_expander(-30.0, 3.0, 12.0), 0.0, 0.0);
     for (key, lift) in [(-27.0, 6.0), (-24.0, 12.0), (0.0, 12.0)] {
@@ -765,7 +765,7 @@ fn gain_after_silence<C: GainCurve>(
     let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
         still(c, Planes::mono(&key[range]), block).unwrap();
     });
-    out[lead..].iter().map(|&y| db(y)).collect()
+    out[lead..].iter().map(|&y| decibels(y)).collect()
 }
 
 /// The frames, counted in steps from the first silent frame, until the gain is within `floor` of its
@@ -824,7 +824,7 @@ fn the_tail_covers_the_gain_coming_back_to_rest_in_f32() {
     let out = render(ChannelCount::MONO, &input, usize::MAX, |range, block| {
         still(&mut proc, Planes::mono(&key[range]), block).unwrap();
     });
-    let gain: Vec<f64> = out[64..].iter().map(|&y| db(f64::from(y))).collect();
+    let gain: Vec<f64> = out[64..].iter().map(|&y| decibels(f64::from(y))).collect();
     assert!(steps_to_come_within(&gain, 0.0, -15.0, TAIL_FLOOR) <= tail);
 }
 
@@ -1086,7 +1086,7 @@ fn the_tail_is_to_the_rest_and_not_to_0_db() {
             still(&mut d, Planes::mono(&key[range]), block).unwrap();
         })
         .iter()
-        .map(|&y| db(y))
+        .map(|&y| decibels(y))
         .collect();
         let measured = steps_to_come_within(&gain, 12.0, 0.0, floor);
         assert!(measured <= tail, "{floor:?}: {measured} > {tail}");
@@ -1159,7 +1159,7 @@ fn the_tail_covers_the_key_filters_ring_for_the_worst_key() {
                     still(&mut c, Planes::mono(&key[range]), block).unwrap();
                 })
                 .iter()
-                .map(|&y| db(y))
+                .map(|&y| decibels(y))
                 .collect();
                 let deepest = gain[..lead].iter().fold(0.0f64, |m, g| m.max(g.abs()));
                 let left = gain[lead + tail..]
@@ -1204,7 +1204,7 @@ fn driven_db(c: &mut Dynamics<f64, CompressorCurve>, x: f64, drive: &Drive<f64>)
     drive
         .render(c, &input, usize::MAX)
         .iter()
-        .map(|&y| db(y / x))
+        .map(|&y| decibels(y / x))
         .collect()
 }
 
@@ -1282,7 +1282,7 @@ fn a_time_offset_changes_the_followers_step_at_its_frame() {
             release * 2f64.powf(drive.release[i])
         };
         change += (target - change) * (1.0 - (-1.0 / (tau * 48_000.0)).exp());
-        let at = db(got[i] / input[i]);
+        let at = decibels(got[i] / input[i]);
         assert!(
             (at - change).abs() < 1e-9,
             "frame {i}: {at} against {change}"
@@ -1406,7 +1406,7 @@ fn the_sums_are_clamped_into_their_domains() {
             };
             c.process(signals, block.input(), block).unwrap();
         });
-        db(out[0])
+        decibels(out[0])
     };
     assert!((first(linear(&[-1.0; 8])) + 15.0).abs() < 1e-9);
     let base = first(linear(&zeros));

@@ -2,7 +2,7 @@ use core::num::NonZeroUsize;
 
 use super::*;
 
-fn os(n: usize) -> NonZeroUsize {
+fn non_zero(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
 }
 
@@ -11,29 +11,34 @@ fn age(a: f64) -> Normalized {
 }
 
 fn runner(step: &[f64], oversampling: usize) -> MinBlep {
-    MinBlep::new(Arc::new(MinBlepTable::new(step, os(oversampling)).unwrap()))
+    MinBlep::new(Arc::new(
+        MinBlepTable::new(step, non_zero(oversampling)).unwrap(),
+    ))
 }
 
 #[test]
 fn a_table_that_is_not_a_step_from_0_to_1_is_refused() {
-    assert_eq!(MinBlepTable::new(&[], os(1)), Err(MinBlepError::TooShort));
     assert_eq!(
-        MinBlepTable::new(&[0.0], os(1)),
+        MinBlepTable::new(&[], non_zero(1)),
         Err(MinBlepError::TooShort)
     );
     assert_eq!(
-        MinBlepTable::new(&[0.0, f64::NAN, 1.0], os(1)),
+        MinBlepTable::new(&[0.0], non_zero(1)),
+        Err(MinBlepError::TooShort)
+    );
+    assert_eq!(
+        MinBlepTable::new(&[0.0, f64::NAN, 1.0], non_zero(1)),
         Err(MinBlepError::NotFinite)
     );
     assert_eq!(
-        MinBlepTable::new(&[0.1, 1.0], os(1)),
+        MinBlepTable::new(&[0.1, 1.0], non_zero(1)),
         Err(MinBlepError::DoesNotStartAtZero(0.1))
     );
     assert_eq!(
-        MinBlepTable::new(&[0.0, 0.9], os(1)),
+        MinBlepTable::new(&[0.0, 0.9], non_zero(1)),
         Err(MinBlepError::DoesNotEndAtOne(0.9))
     );
-    assert!(MinBlepTable::new(&[0.0, 0.5, 1.0 + 1e-12], os(2)).is_ok());
+    assert!(MinBlepTable::new(&[0.0, 0.5, 1.0 + 1e-12], non_zero(2)).is_ok());
 }
 
 #[test]
@@ -41,7 +46,7 @@ fn the_span_is_the_samples_to_the_last_entry_rounded_up() {
     let table = |len: usize, o: usize| {
         let mut step = alloc::vec![0.0; len];
         step[len - 1] = 1.0;
-        MinBlepTable::new(&step, os(o)).unwrap().span()
+        MinBlepTable::new(&step, non_zero(o)).unwrap().span()
     };
     assert_eq!(table(3, 1), 2);
     assert_eq!(table(9, 4), 2);
@@ -122,7 +127,7 @@ mod design {
     const CROSSINGS: usize = 8;
 
     fn table() -> MinBlepTable {
-        MinBlepTable::design(os(OVERSAMPLING), os(CROSSINGS)).unwrap()
+        MinBlepTable::design(non_zero(OVERSAMPLING), non_zero(CROSSINGS)).unwrap()
     }
 
     /// A step is the integral of a unit-area impulse: it starts at 0 and ends at exactly 1.
@@ -179,7 +184,7 @@ mod design {
     #[test]
     fn a_design_that_does_not_fit_is_refused() {
         assert!(matches!(
-            MinBlepTable::design(os(16), os(1)),
+            MinBlepTable::design(non_zero(16), non_zero(1)),
             Err(MinBlepError::Design(_))
         ));
     }

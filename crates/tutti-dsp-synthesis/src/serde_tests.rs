@@ -20,7 +20,7 @@ where
     serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap()
 }
 
-fn op(k: u8) -> Operator {
+fn operator(k: u8) -> Operator {
     Operator::new(k).unwrap()
 }
 
@@ -37,7 +37,7 @@ fn the_range_types_round_trip_at_their_ends_and_refuse_a_value_outside() {
         assert_eq!(round_trip(&count(n)).get(), n);
     }
     for k in [0, 5] {
-        assert_eq!(round_trip(&op(k)).get(), k);
+        assert_eq!(round_trip(&operator(k)).get(), k);
     }
     for n in [1, 64] {
         assert_eq!(round_trip(&ModeCount::new(n).unwrap()).get(), n);
@@ -150,27 +150,36 @@ fn an_algorithm_round_trips_through_its_routes_and_carriers() {
     // Two stacks with a feedback, and a modulator that reaches two carriers.
     let routes = [
         Route {
-            modulator: op(0),
-            target: op(0),
+            modulator: operator(0),
+            target: operator(0),
         },
         Route {
-            modulator: op(0),
-            target: op(1),
+            modulator: operator(0),
+            target: operator(1),
         },
         Route {
-            modulator: op(0),
-            target: op(2),
+            modulator: operator(0),
+            target: operator(2),
         },
         Route {
-            modulator: op(3),
-            target: op(4),
+            modulator: operator(3),
+            target: operator(4),
         },
     ];
-    let built = Algorithm::try_from((count(5), &routes[..], &[op(1), op(2), op(4)][..])).unwrap();
+    let built = Algorithm::try_from((
+        count(5),
+        &routes[..],
+        &[operator(1), operator(2), operator(4)][..],
+    ))
+    .unwrap();
     let back = round_trip(&built);
     assert_eq!(back, built);
-    assert!(back.has_route(op(0), op(0)) && back.has_route(op(3), op(4)));
-    assert!(!back.has_route(op(1), op(2)) && back.is_carrier(op(4)) && !back.is_carrier(op(0)));
+    assert!(back.has_route(operator(0), operator(0)) && back.has_route(operator(3), operator(4)));
+    assert!(
+        !back.has_route(operator(1), operator(2))
+            && back.is_carrier(operator(4))
+            && !back.is_carrier(operator(0))
+    );
 }
 
 #[test]

@@ -7,12 +7,12 @@ use crate::EarlyReflections;
 const RATE: SampleRate = SampleRate::HZ_48000;
 const C: f64 = Speed::SOUND_IN_AIR_20C.get();
 
-fn m(x: f64) -> Metres {
+fn metres(x: f64) -> Metres {
     Metres::new(x).unwrap()
 }
 
-fn at(x: f64, y: f64, z: f64) -> Position {
-    Position::new(m(x), m(y), m(z))
+fn position(x: f64, y: f64, z: f64) -> Position {
+    Position::new(metres(x), metres(y), metres(z))
 }
 
 fn alpha(x: f64) -> Normalized {
@@ -23,9 +23,9 @@ fn alpha(x: f64) -> Normalized {
 /// 7 m, 4 and 4 m, 2 and 4 m away, and every wall absorbs differently.
 fn room() -> ShoeboxRoom {
     ShoeboxRoom::new(
-        [m(10.0), m(8.0), m(6.0)],
-        at(3.0, 4.0, 2.0),
-        at(3.0, 4.0, 2.0),
+        [metres(10.0), metres(8.0), metres(6.0)],
+        position(3.0, 4.0, 2.0),
+        position(3.0, 4.0, 2.0),
         alpha(0.0),
     )
     .unwrap()
@@ -146,9 +146,9 @@ fn second_order_images_multiply_the_reflectivities_of_their_walls() {
 fn the_direct_path_is_a_tap_when_asked_and_a_near_one_is_not_louder() {
     let room = |listener: f64| {
         ShoeboxRoom::new(
-            [m(10.0), m(8.0), m(6.0)],
-            at(2.0, 4.0, 3.0),
-            at(listener, 4.0, 3.0),
+            [metres(10.0), metres(8.0), metres(6.0)],
+            position(2.0, 4.0, 3.0),
+            position(listener, 4.0, 3.0),
             alpha(0.5),
         )
         .unwrap()
@@ -168,24 +168,30 @@ fn the_direct_path_is_a_tap_when_asked_and_a_near_one_is_not_louder() {
 /// wall is inside.
 #[test]
 fn a_source_or_listener_outside_the_room_is_refused() {
-    let size = [m(10.0), m(8.0), m(6.0)];
-    let inside = at(1.0, 1.0, 1.0);
+    let size = [metres(10.0), metres(8.0), metres(6.0)];
+    let inside = position(1.0, 1.0, 1.0);
     let new = |source, listener| ShoeboxRoom::new(size, source, listener, alpha(0.5));
     assert_eq!(
-        new(at(10.5, 1.0, 1.0), inside).err(),
+        new(position(10.5, 1.0, 1.0), inside).err(),
         Some(ShoeboxError::Source { axis: Axis::X })
     );
     assert_eq!(
-        new(inside, at(1.0, 8.5, 1.0)).err(),
+        new(inside, position(1.0, 8.5, 1.0)).err(),
         Some(ShoeboxError::Listener { axis: Axis::Y })
     );
     assert_eq!(
-        new(at(1.0, 1.0, 6.5), inside).err(),
+        new(position(1.0, 1.0, 6.5), inside).err(),
         Some(ShoeboxError::Source { axis: Axis::Z })
     );
-    assert!(new(at(10.0, 8.0, 6.0), at(0.0, 0.0, 0.0)).is_ok());
+    assert!(new(position(10.0, 8.0, 6.0), position(0.0, 0.0, 0.0)).is_ok());
     assert_eq!(
-        ShoeboxRoom::new([m(10.0), m(0.0), m(6.0)], inside, inside, alpha(0.5)).err(),
+        ShoeboxRoom::new(
+            [metres(10.0), metres(0.0), metres(6.0)],
+            inside,
+            inside,
+            alpha(0.5)
+        )
+        .err(),
         Some(ShoeboxError::Empty { axis: Axis::Y })
     );
 }

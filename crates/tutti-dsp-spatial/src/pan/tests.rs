@@ -4,7 +4,7 @@ use super::*;
 
 const POSITIONS: [f64; 9] = [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0];
 
-fn at(p: f64) -> Pan {
+fn pan_at(p: f64) -> Pan {
     Pan::new(p).unwrap()
 }
 
@@ -12,7 +12,7 @@ fn at(p: f64) -> Pan {
 #[test]
 fn the_linear_law_is_its_formula_and_holds_the_amplitude_constant() {
     for p in POSITIONS {
-        let (l, r) = pan_gains::<f64>(at(p), PanLaw::Linear);
+        let (l, r) = pan_gains::<f64>(pan_at(p), PanLaw::Linear);
         assert!((l - (1.0 - p) / 2.0).abs() < 1e-15 && (r - (1.0 + p) / 2.0).abs() < 1e-15);
         assert!((l + r - 1.0).abs() < 1e-15, "amplitude at {p}");
     }
@@ -23,7 +23,7 @@ fn the_linear_law_is_its_formula_and_holds_the_amplitude_constant() {
 #[test]
 fn the_square_root_law_is_its_formula_and_holds_the_power_constant() {
     for p in POSITIONS {
-        let (l, r) = pan_gains::<f64>(at(p), PanLaw::SquareRoot);
+        let (l, r) = pan_gains::<f64>(pan_at(p), PanLaw::SquareRoot);
         assert!((l - ((1.0 - p) / 2.0).sqrt()).abs() < 1e-15);
         assert!((r - ((1.0 + p) / 2.0).sqrt()).abs() < 1e-15);
         assert!((l * l + r * r - 1.0).abs() < 1e-15, "power at {p}");
@@ -36,7 +36,7 @@ fn the_square_root_law_is_its_formula_and_holds_the_power_constant() {
 #[test]
 fn the_sine_law_is_the_quarter_turn_and_holds_the_power_constant() {
     for p in POSITIONS {
-        let (l, r) = pan_gains::<f64>(at(p), PanLaw::Sine);
+        let (l, r) = pan_gains::<f64>(pan_at(p), PanLaw::Sine);
         let angle = core::f64::consts::PI * (1.0 + p) / 4.0;
         assert!((l - angle.cos()).abs() < 1e-15 && (r - angle.sin()).abs() < 1e-15);
         assert!((l * l + r * r - 1.0).abs() < 1e-15, "power at {p}");
@@ -66,8 +66,8 @@ fn the_ends_are_exact_and_the_laws_mirror() {
         assert_eq!(pan_gains::<f64>(Pan::LEFT, law), (1.0, 0.0), "{law:?}");
         assert_eq!(pan_gains::<f64>(Pan::RIGHT, law), (0.0, 1.0), "{law:?}");
         for p in POSITIONS {
-            let (l, r) = pan_gains::<f64>(at(p), law);
-            let (ml, mr) = pan_gains::<f64>(at(-p), law);
+            let (l, r) = pan_gains::<f64>(pan_at(p), law);
+            let (ml, mr) = pan_gains::<f64>(pan_at(-p), law);
             assert!(
                 (l - mr).abs() < 1e-15 && (r - ml).abs() < 1e-15,
                 "{law:?} at {p}"
@@ -79,7 +79,7 @@ fn the_ends_are_exact_and_the_laws_mirror() {
 /// The `f32` gains are the formula at `f32`'s width.
 #[test]
 fn the_gains_follow_the_width_of_the_signal() {
-    let (l, r) = pan_gains::<f32>(at(0.5), PanLaw::SquareRoot);
+    let (l, r) = pan_gains::<f32>(pan_at(0.5), PanLaw::SquareRoot);
     assert!((f64::from(l) - 0.25f64.sqrt()).abs() < 1e-7);
     assert!((f64::from(r) - 0.75f64.sqrt()).abs() < 1e-7);
 }
@@ -134,7 +134,7 @@ fn a_balance_keeps_the_near_side_at_unity() {
 #[test]
 fn the_compromise_law_is_the_geometric_mean_of_sine_and_linear() {
     for p in POSITIONS {
-        let (l, r) = pan_gains::<f64>(at(p), PanLaw::Compromise);
+        let (l, r) = pan_gains::<f64>(pan_at(p), PanLaw::Compromise);
         let angle = core::f64::consts::PI * (1.0 + p) / 4.0;
         assert!(
             (l - (angle.cos() * (1.0 - p) / 2.0).sqrt()).abs() < 1e-15,
@@ -149,9 +149,9 @@ fn the_compromise_law_is_the_geometric_mean_of_sine_and_linear() {
     // Inside the ends the power is under 1 and over the linear law's, and the sum of the gains is
     // over the linear law's and under the sine law's.
     for p in &POSITIONS[1..8] {
-        let (l, r) = pan_gains::<f64>(at(*p), PanLaw::Compromise);
-        let (sl, sr) = pan_gains::<f64>(at(*p), PanLaw::Sine);
-        let (ll, lr) = pan_gains::<f64>(at(*p), PanLaw::Linear);
+        let (l, r) = pan_gains::<f64>(pan_at(*p), PanLaw::Compromise);
+        let (sl, sr) = pan_gains::<f64>(pan_at(*p), PanLaw::Sine);
+        let (ll, lr) = pan_gains::<f64>(pan_at(*p), PanLaw::Linear);
         let power = l * l + r * r;
         assert!(power < 1.0 && power > ll * ll + lr * lr, "power at {p}");
         assert!(l + r > ll + lr && l + r < sl + sr, "sum at {p}");

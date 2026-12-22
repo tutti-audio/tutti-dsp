@@ -9,19 +9,19 @@ fn format(order: u8) -> AmbisonicFormat {
     AmbisonicFormat::ambix(AmbisonicOrder::new(order).unwrap())
 }
 
-fn at(azimuth: f64, elevation: f64) -> Direction {
+fn direction(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 }
 
 fn directions() -> Vec<Direction> {
     let mut all = vec![
-        at(0.0, 0.0),
-        at(90.0, 0.0),
-        at(0.0, 90.0),
-        at(-135.0, -40.0),
+        direction(0.0, 0.0),
+        direction(90.0, 0.0),
+        direction(0.0, 90.0),
+        direction(-135.0, -40.0),
     ];
     for (i, &v) in noise(40, 9).iter().enumerate().step_by(2) {
-        all.push(at(v * 180.0, noise(40, 9)[i + 1] * 89.0));
+        all.push(direction(v * 180.0, noise(40, 9)[i + 1] * 89.0));
     }
     all
 }
@@ -122,12 +122,12 @@ fn a_format_that_is_not_acn_with_sn3d_or_n3d_is_refused() {
         AmbisonicFormat::new(order, AmbisonicOrdering::Acn, AmbisonicNormalization::MaxN).unwrap(),
         AmbisonicFormat::new(order, AmbisonicOrdering::FuMa, AmbisonicNormalization::Sn3d).unwrap(),
     ] {
-        let err = Harmonics::new(format, at(0.0, 0.0)).unwrap_err();
+        let err = Harmonics::new(format, direction(0.0, 0.0)).unwrap_err();
         let HarmonicsError::Format(err) = err else {
             panic!("not a format refusal: {err:?}");
         };
         assert_eq!(err.ordering, format.ordering());
-        assert!(AmbisonicEncoder::new(format, at(0.0, 0.0), Samples::new(8)).is_err());
+        assert!(AmbisonicEncoder::new(format, direction(0.0, 0.0), Samples::new(8)).is_err());
     }
 }
 
@@ -161,7 +161,7 @@ fn a_plane_wave_encodes_to_its_signal_times_the_harmonics() {
 /// lands on the harmonics of the new direction.
 #[test]
 fn the_gains_glide_linearly_and_land_on_the_new_harmonics() {
-    let (a, b) = (at(0.0, 0.0), at(90.0, 30.0));
+    let (a, b) = (direction(0.0, 0.0), direction(90.0, 30.0));
     let mut encoder = AmbisonicEncoder::new(format(1), a, Samples::new(10)).unwrap();
     encoder.retarget(b);
     let out = encode(&mut encoder, &[1.0; 20], 20);
@@ -188,8 +188,8 @@ fn any_cut_renders_the_same_bits() {
     let signal = noise(500, 8);
     let run = |cut| {
         let mut encoder =
-            AmbisonicEncoder::new(format(3), at(10.0, 5.0), Samples::new(200)).unwrap();
-        encoder.retarget(at(-120.0, 50.0));
+            AmbisonicEncoder::new(format(3), direction(10.0, 5.0), Samples::new(200)).unwrap();
+        encoder.retarget(direction(-120.0, 50.0));
         encode(&mut encoder, &signal, cut)
     };
     let whole = run(500);
@@ -201,8 +201,9 @@ fn any_cut_renders_the_same_bits() {
 /// A block of another shape is refused before the glide moves.
 #[test]
 fn a_wrong_block_is_refused() {
-    let mut encoder = AmbisonicEncoder::new(format(1), at(0.0, 0.0), Samples::new(8)).unwrap();
-    encoder.retarget(at(90.0, 0.0));
+    let mut encoder =
+        AmbisonicEncoder::new(format(1), direction(0.0, 0.0), Samples::new(8)).unwrap();
+    encoder.retarget(direction(90.0, 0.0));
     let input = [1.0f64; 8];
     let mut output = [0.0f64; 8 * 3];
     let mut block = Block::new(
@@ -230,20 +231,20 @@ fn a_direction_that_is_not_finite_is_refused_by_new_and_the_front_for_retarget()
             AmbisonicEncoder::new(f, bad(azimuth), Samples::new(8)),
             Err(HarmonicsError::NonFinite(_))
         ));
-        let mut encoder = AmbisonicEncoder::new(f, at(10.0, 5.0), Samples::new(8)).unwrap();
+        let mut encoder = AmbisonicEncoder::new(f, direction(10.0, 5.0), Samples::new(8)).unwrap();
         let mut front = encoder.clone();
         encoder.retarget(bad(azimuth));
-        front.retarget(at(0.0, 0.0));
+        front.retarget(direction(0.0, 0.0));
         let input = [1.0; 64];
         assert_eq!(
             encode(&mut encoder.clone(), &input, 16),
             encode(&mut front, &input, 16)
         );
-        encoder.retarget(at(40.0, 0.0));
+        encoder.retarget(direction(40.0, 0.0));
         let out = encode(&mut encoder, &[1.0; 64], 16);
         assert!(out.iter().all(|v| v.is_finite()), "azimuth {azimuth}");
         // The glide lands on the finite direction, from the one the encoder was at.
-        let want = Harmonics::new(f, at(40.0, 0.0)).unwrap();
+        let want = Harmonics::new(f, direction(40.0, 0.0)).unwrap();
         for (c, w) in want.as_slice().iter().enumerate() {
             assert!((out[c * 64 + 63] - w).abs() < 1e-12, "channel {c}");
         }
@@ -254,8 +255,9 @@ fn a_direction_that_is_not_finite_is_refused_by_new_and_the_front_for_retarget()
 /// lands in its steps, where a restart each block would never arrive.
 #[test]
 fn a_direction_sent_again_every_block_lands_in_the_steps() {
-    let mut encoder = AmbisonicEncoder::new(format(1), at(0.0, 0.0), Samples::new(64)).unwrap();
-    let target = at(90.0, 0.0);
+    let mut encoder =
+        AmbisonicEncoder::new(format(1), direction(0.0, 0.0), Samples::new(64)).unwrap();
+    let target = direction(90.0, 0.0);
     let out = render(
         ChannelCount::MONO,
         format(1).channels(),
@@ -281,8 +283,9 @@ fn a_direction_sent_again_every_block_lands_in_the_steps() {
 fn advance_is_a_run_of_silence_along_the_glide() {
     let x = noise(128, 3);
     for skipped in [0usize, 1, 63, 199, 200, 201, 5_000] {
-        let mut ran = AmbisonicEncoder::new(format(3), at(10.0, 5.0), Samples::new(200)).unwrap();
-        ran.retarget(at(-120.0, 50.0));
+        let mut ran =
+            AmbisonicEncoder::new(format(3), direction(10.0, 5.0), Samples::new(200)).unwrap();
+        ran.retarget(direction(-120.0, 50.0));
         let mut skip = ran.clone();
         encode(&mut ran, &vec![0.0; skipped], 100);
         skip.advance(Samples::new(skipped));

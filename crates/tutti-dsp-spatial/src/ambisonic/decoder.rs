@@ -33,13 +33,13 @@ const BEARINGS: usize = 16;
 /// use tutti_dsp_spatial::{AmbisonicDecoder, Harmonics, SpeakerLayout};
 /// use tutti_units::{Azimuth, Direction, Elevation};
 ///
-/// let at = |azimuth: f64, elevation: f64| {
+/// let direction = |azimuth: f64, elevation: f64| {
 ///     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 /// };
 /// let up = (1.0f64 / 3.0f64.sqrt()).asin().to_degrees();
 /// let cube: Vec<Direction> = [45.0, 135.0, -135.0, -45.0]
 ///     .iter()
-///     .flat_map(|&a| [at(a, up), at(a, -up)])
+///     .flat_map(|&a| [direction(a, up), direction(a, -up)])
 ///     .collect();
 /// let layout = SpeakerLayout::new(&cube).unwrap();
 /// let format = AmbisonicFormat::ambix(AmbisonicOrder::new(1).unwrap());

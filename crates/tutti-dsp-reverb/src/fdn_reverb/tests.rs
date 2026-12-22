@@ -500,9 +500,9 @@ fn a_non_finite_input_does_not_latch() {
 /// echo, where the diagonal network's output is only its lines' echoes at their own lengths.
 #[test]
 fn a_mixing_matrix_spreads_the_input_and_the_diagonal_does_not() {
-    let l = |matrix| layout(&[101, 149, 211, 251], matrix, 1);
+    let layout_with = |matrix| layout(&[101, 149, 211, 251], matrix, 1);
     let echoes = |matrix| {
-        let mut r = build::<f64>(&l(matrix), &FdnControls::LOSSLESS);
+        let mut r = build::<f64>(&layout_with(matrix), &FdnControls::LOSSLESS);
         let y = run(&mut r, &impulse(1_000), 1_000).remove(0);
         y.iter().filter(|&&s| s.abs() > 1e-12).count()
     };
@@ -864,26 +864,38 @@ fn tail_at_does_not_fall_as_a_decay_rises() {
     let times = [0.05, 0.1, 0.3, 1.0, 2.5, 8.0];
     for rate in [SampleRate::HZ_44100, SampleRate::HZ_192000] {
         let reverb = FdnReverb::<f32>::new(&tuned(rate, Matrix::Householder), rate).unwrap();
-        let at = |low: f64, mid: f64, high: f64| {
+        let tail_frames = |low: f64, mid: f64, high: f64| {
             frames_of(reverb.tail_at(&bands(low, mid, high), TAIL_FLOOR))
         };
         for (a, &low) in times.iter().enumerate() {
             for (b, &mid) in times.iter().enumerate().take(a + 1) {
                 for &high in times.iter().take(b + 1) {
-                    let here = at(low, mid, high);
+                    let here = tail_frames(low, mid, high);
                     if let Some(&longer) = times.get(a + 1) {
-                        assert!(here <= at(longer, mid, high), "low {low} -> {longer}");
+                        assert!(
+                            here <= tail_frames(longer, mid, high),
+                            "low {low} -> {longer}"
+                        );
                     }
                     if let Some(&longer) = times.get(b + 1).filter(|&&t| t <= low) {
-                        assert!(here <= at(low, longer, high), "mid {mid} -> {longer}");
+                        assert!(
+                            here <= tail_frames(low, longer, high),
+                            "mid {mid} -> {longer}"
+                        );
                     }
                     if let Some(&longer) = times.iter().find(|&&t| t > high && t <= mid) {
-                        assert!(here <= at(low, mid, longer), "high {high} -> {longer}");
+                        assert!(
+                            here <= tail_frames(low, mid, longer),
+                            "high {high} -> {longer}"
+                        );
                     }
                 }
             }
         }
-        assert!(at(8.0, 8.0, 8.0) < frames_of(reverb.tail_at(&FdnControls::LOSSLESS, TAIL_FLOOR)));
+        assert!(
+            tail_frames(8.0, 8.0, 8.0)
+                < frames_of(reverb.tail_at(&FdnControls::LOSSLESS, TAIL_FLOOR))
+        );
     }
 }
 

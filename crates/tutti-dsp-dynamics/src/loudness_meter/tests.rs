@@ -3,7 +3,7 @@ use tutti_dsp_fixtures::sine;
 use tutti_units::Hz;
 
 use super::*;
-use crate::testing::amp;
+use crate::testing::amplitude;
 use crate::weights::{ChannelWeight, channel_weights};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -24,7 +24,7 @@ fn tone(seconds: f64, level: f64, channels: usize, which: &[usize]) -> Vec<f64> 
     let mut out = vec![0.0; channels * frames];
     for &c in which {
         for (o, &w) in out[c * frames..(c + 1) * frames].iter_mut().zip(&wave) {
-            *o = amp(level) * w;
+            *o = amplitude(level) * w;
         }
     }
     out
@@ -153,7 +153,7 @@ fn gated(loud: f64, soft: f64) -> (f64, f64, usize) {
     let k = KWeighting::new(RATE).unwrap();
     let z = |level: f64| {
         let h = k.gain(Hz::new(997.0)).to_amplitude().get();
-        0.5 * (amp(level) * h).powi(2)
+        0.5 * (amplitude(level) * h).powi(2)
     };
     let (zl, zs) = (z(loud), z(soft));
     // 100 hops of each: blocks 0..=96 are loud, 97..=99 straddle (3, 2 and 1 loud hops), then soft.

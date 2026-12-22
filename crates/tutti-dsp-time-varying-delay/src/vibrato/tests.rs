@@ -56,16 +56,19 @@ impl<F: Float> Drive<F> {
     }
 
     fn signals(&self, at: core::ops::Range<usize>) -> VibratoSignals<'_, F> {
-        fn of<F>(signal: &(Offset, Vec<F>), at: core::ops::Range<usize>) -> Modulation<'_, F> {
+        fn modulation<F>(
+            signal: &(Offset, Vec<F>),
+            at: core::ops::Range<usize>,
+        ) -> Modulation<'_, F> {
             Modulation {
                 law: signal.0,
                 frames: &signal.1[at],
             }
         }
         VibratoSignals {
-            centre: of(&self.centre, at.clone()),
-            swing: of(&self.swing, at.clone()),
-            rate: of(&self.rate, at),
+            centre: modulation(&self.centre, at.clone()),
+            swing: modulation(&self.swing, at.clone()),
+            rate: modulation(&self.rate, at),
         }
     }
 

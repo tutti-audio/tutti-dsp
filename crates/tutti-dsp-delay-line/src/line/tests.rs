@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::pos;
+use crate::testing::read_position;
 use tutti_dsp_fixtures::{assert_close, wide_signal};
 
 /// The fraction of a frame that `at` holds: the `2^-32` counts below its whole frames, which is
@@ -36,7 +36,7 @@ fn an_integer_delay_is_exact_at_every_cursor_position() {
                 for d in 0..=MAX {
                     let want = f32::from(frame == at + d);
                     assert_eq!(
-                        line.read(pos(d as f64), mode),
+                        line.read(read_position(d as f64), mode),
                         want,
                         "{mode:?}: impulse at {at}, frame {frame}, delay {d}"
                     );
@@ -65,7 +65,7 @@ fn an_f64_line_returns_a_wide_signal_d_frames_later_exactly() {
                 .iter()
                 .map(|&x| {
                     line.push(x);
-                    line.read(pos(d as f64), mode)
+                    line.read(read_position(d as f64), mode)
                 })
                 .collect();
             let want: Vec<f64> = (0..signal.len())
@@ -90,7 +90,7 @@ fn a_linear_read_is_one_minus_f_of_the_nearer_frame_and_f_of_the_older() {
             line.read_whole(Samples::new(d + 1)),
         );
         for (f, name) in [(0.5, "half"), (0.25, "quarter"), (0.875, "seven eighths")] {
-            let got = line.read(pos(d as f64 + f), InterpolationMode::Linear);
+            let got = line.read(read_position(d as f64 + f), InterpolationMode::Linear);
             assert_eq!(got, (1.0 - f) * a + f * b, "{name} at {d}");
         }
     }
@@ -108,15 +108,15 @@ fn a_cubic_read_is_the_catmull_rom_polynomial_and_exact_on_a_quadratic() {
         line.push(x);
     }
     for d in 1..6usize {
-        let at = |k: usize| line.read_whole(Samples::new(k));
-        let (y0, y1, y2, y3) = (at(d - 1), at(d), at(d + 1), at(d + 2));
+        let frame = |k: usize| line.read_whole(Samples::new(k));
+        let (y0, y1, y2, y3) = (frame(d - 1), frame(d), frame(d + 1), frame(d + 2));
         for t in [0.1, 0.5, 0.9] {
-            let t = fraction_of(pos(t));
+            let t = fraction_of(read_position(t));
             let want = y1
                 + 0.5 * t * (y2 - y0)
                 + 0.5 * t * t * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3)
                 + 0.5 * t * t * t * (3.0 * (y1 - y2) + y3 - y0);
-            let got = line.read(pos(d as f64 + t), InterpolationMode::CubicHermite);
+            let got = line.read(read_position(d as f64 + t), InterpolationMode::CubicHermite);
             assert!(
                 (got - want).abs() < 1e-12,
                 "delay {d} + {t}: {got} vs {want}"
@@ -131,8 +131,8 @@ fn a_cubic_read_is_the_catmull_rom_polynomial_and_exact_on_a_quadratic() {
     }
     for d in 1..9 {
         for t in [0.2, 0.5, 0.8] {
-            let t = fraction_of(pos(t));
-            let got = quadratic.read(pos(d as f64 + t), InterpolationMode::CubicHermite);
+            let t = fraction_of(read_position(t));
+            let got = quadratic.read(read_position(d as f64 + t), InterpolationMode::CubicHermite);
             assert!((got - p(d as f64 + t)).abs() < 1e-9, "delay {d} + {t}");
         }
     }
@@ -154,7 +154,7 @@ fn a_nearest_read_rounds_to_the_nearest_frame_and_a_half_to_the_older() {
         (2.75, 5.0),
     ] {
         assert_eq!(
-            line.read(pos(delay), InterpolationMode::Nearest),
+            line.read(read_position(delay), InterpolationMode::Nearest),
             want,
             "{delay}"
         );
@@ -173,7 +173,11 @@ fn a_delay_past_the_capacity_reads_the_capacity() {
     let longest = 19.0 - MAX as f32;
     for mode in MODES {
         for delay in [MAX as f64, MAX as f64 + 0.5, 9.0, 1e6] {
-            assert_eq!(line.read(pos(delay), mode), longest, "{mode:?} at {delay}");
+            assert_eq!(
+                line.read(read_position(delay), mode),
+                longest,
+                "{mode:?} at {delay}"
+            );
         }
         assert_eq!(line.read(ReadPosition::MAX, mode), longest);
     }
@@ -190,8 +194,8 @@ fn a_whole_delay_ignores_a_non_finite_neighbour() {
         line.push(x);
     }
     for mode in MODES {
-        assert_eq!(line.read(pos(1.0), mode), 3.0, "{mode:?}");
-        assert_eq!(line.read(pos(3.0), mode), 2.0, "{mode:?}");
+        assert_eq!(line.read(read_position(1.0), mode), 3.0, "{mode:?}");
+        assert_eq!(line.read(read_position(3.0), mode), 2.0, "{mode:?}");
     }
 }
 
@@ -204,7 +208,7 @@ fn a_reset_line_reads_silence() {
     }
     line.reset();
     for mode in MODES {
-        assert!((0..=4).all(|d| line.read(pos(d as f64), mode) == 0.0));
+        assert!((0..=4).all(|d| line.read(read_position(d as f64), mode) == 0.0));
     }
     line.push(7.0);
     assert_eq!(line.read_whole(Samples::new(0)), 7.0);
@@ -219,7 +223,7 @@ fn an_f64_read_at_a_distant_fraction_is_the_lerp_of_the_wide_slots() {
     let signal = wide_signal(N);
     let mut line = DelayLine::<f64>::new(Samples::new(N));
     signal.iter().for_each(|&x| line.push(x));
-    let at = pos(100_000.3);
+    let at = read_position(100_000.3);
     let fraction = (at.get() & 0xffff_ffff) as f64 / ReadPosition::COUNTS_PER_FRAME;
     let (a, b) = (signal[N - 1 - 100_000], signal[N - 1 - 100_001]);
     let want = a + fraction * (b - a);
@@ -296,7 +300,7 @@ fn a_tick_follows_the_feedback_comb_recursion() {
     let run = |g: f64| {
         let mut line = DelayLine::<f64>::new(Samples::new(8));
         x.iter()
-            .map(|&x| line.tick(x, pos(D as f64), g, InterpolationMode::Linear))
+            .map(|&x| line.tick(x, read_position(D as f64), g, InterpolationMode::Linear))
             .collect::<Vec<_>>()
     };
     let mut w = vec![0.0f64; x.len()];
@@ -324,7 +328,7 @@ fn a_tick_has_the_impulse_response_g_to_the_k_at_k_plus_one_periods() {
         .map(|n| {
             line.tick(
                 f64::from(n == 0),
-                pos(d as f64),
+                read_position(d as f64),
                 g,
                 InterpolationMode::Linear,
             )
@@ -393,16 +397,16 @@ fn the_loop_tap_is_one_frame_nearer_than_the_output() {
     for mode in MODES {
         for d in 1..=6usize {
             assert_eq!(
-                line.loop_tap(pos(d as f64), mode),
+                line.loop_tap(read_position(d as f64), mode),
                 line.read_whole(Samples::new(d - 1))
             );
         }
         assert_eq!(
-            line.loop_tap(pos(40.0), mode),
+            line.loop_tap(read_position(40.0), mode),
             line.read_whole(Samples::new(5))
         );
         assert_eq!(
-            line.loop_tap(pos(0.5), mode),
+            line.loop_tap(read_position(0.5), mode),
             line.read_whole(Samples::ZERO)
         );
     }
@@ -505,7 +509,7 @@ fn a_lagrange_read_returns_a_polynomial_of_its_degree_at_any_delay() {
                 line.push(poly(degree, n as f64 / 8.0));
             }
             let want = poly(degree, (K as f64 - 1.0 - d) / 8.0);
-            let got = line.read(pos(d), mode);
+            let got = line.read(read_position(d), mode);
             assert!(
                 (got - want).abs() < 1e-8 * want.abs().max(1.0),
                 "order {order}, delay {d}: {got} vs {want}"
@@ -524,7 +528,7 @@ fn a_lagrange_read_of_a_polynomial_one_degree_up_misses_by_the_remainder() {
         line.push(f64::from(n).powi(4));
     }
     // Delay 4.5 is frame `11 - 4.5 = 6.5`; its nodes are the frames 5, 6, 7, 8.
-    let got = line.read(pos(4.5), lagrange_mode(3));
+    let got = line.read(read_position(4.5), lagrange_mode(3));
     let want = 6.5f64.powi(4) - 0.5625;
     assert!((got - want).abs() < 1e-9, "{got} vs {want}");
 }
@@ -538,7 +542,7 @@ fn a_first_order_lagrange_read_is_the_linear_read() {
         line.push(f64::from(n * n));
     }
     for step in 0..=56 {
-        let at = pos(f64::from(step) / 8.0);
+        let at = read_position(f64::from(step) / 8.0);
         let (a, b) = (
             line.read(at, InterpolationMode::Linear),
             line.read(at, lagrange_mode(1)),
@@ -556,7 +560,7 @@ fn an_odd_order_read_is_centred_on_the_delay() {
         for n in 0..12 {
             line.push(if n == 11 - spike { 1.0 } else { 0.0 });
         }
-        let got = line.read(pos(4.5), lagrange_mode(3));
+        let got = line.read(read_position(4.5), lagrange_mode(3));
         assert_eq!(got != 0.0, moves, "spike {spike} back: {got}");
     }
 }
@@ -573,7 +577,7 @@ fn a_lagrange_read_near_both_ends_of_a_short_line_stays_in_the_buffer() {
         }
         for step in 0..=(cap * 4) {
             let d = step as f64 / 4.0 + 0.01;
-            let got = line.read(pos(d.min(cap as f64)), lagrange_mode(7));
+            let got = line.read(read_position(d.min(cap as f64)), lagrange_mode(7));
             assert!(got.is_finite());
         }
     }
@@ -588,7 +592,7 @@ fn an_even_order_read_starts_its_nodes_at_the_whole_frame() {
         for n in 0..12 {
             line.push(if n == 11 - spike { 1.0 } else { 0.0 });
         }
-        let got = line.read(pos(4.5), lagrange_mode(2));
+        let got = line.read(read_position(4.5), lagrange_mode(2));
         assert_eq!(got != 0.0, moves, "spike {spike} back: {got}");
     }
 }
@@ -596,7 +600,7 @@ fn an_even_order_read_starts_its_nodes_at_the_whole_frame() {
 /// The magnitude `|sum_m h[m] e^{-j w m}|` of the impulse response `h`, at `steps + 1` frequencies
 /// from DC to the Nyquist frequency, as `(peak, at Nyquist)`.
 fn magnitude_peak(h: &[f64], steps: usize) -> (f64, f64) {
-    let at = |w: f64| {
+    let response_magnitude = |w: f64| {
         let (re, im) = h.iter().enumerate().fold((0.0, 0.0), |(re, im), (m, &v)| {
             let (s, c) = (w * m as f64).sin_cos();
             (re + v * c, im - v * s)
@@ -604,9 +608,9 @@ fn magnitude_peak(h: &[f64], steps: usize) -> (f64, f64) {
         re.hypot(im)
     };
     let peak = (0..=steps)
-        .map(|i| at(core::f64::consts::PI * i as f64 / steps as f64))
+        .map(|i| response_magnitude(core::f64::consts::PI * i as f64 / steps as f64))
         .fold(0.0, f64::max);
-    (peak, at(core::f64::consts::PI))
+    (peak, response_magnitude(core::f64::consts::PI))
 }
 
 /// The impulse response of the read at delay `d`: an impulse is pushed, then zeros, and the read
@@ -617,7 +621,7 @@ fn read_impulse_response(order: u8, d: f64) -> Vec<f64> {
     let mut h = Vec::new();
     for n in 0..=24 {
         line.push(f64::from(u8::from(n == 0)));
-        h.push(line.read(pos(d), mode));
+        h.push(line.read(read_position(d), mode));
     }
     h
 }
@@ -691,7 +695,7 @@ fn the_cubic_read_weighs_five_quarters_at_most_and_never_boosts() {
         let h: Vec<f64> = (0..=24)
             .map(|n| {
                 line.push(f64::from(u8::from(n == 0)));
-                line.read(pos(d), InterpolationMode::CubicHermite)
+                line.read(read_position(d), InterpolationMode::CubicHermite)
             })
             .collect();
         let weights: f64 = h.iter().map(|w| w.abs()).sum();

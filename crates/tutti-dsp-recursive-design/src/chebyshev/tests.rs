@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{db, mapped, pass_end_db};
+use crate::testing::{gain_db, mapped, pass_end_db};
 use core::f64::consts::PI;
 use tutti_dsp_lti::Lti;
 
@@ -31,7 +31,7 @@ fn chebyshev_i_gain_at_the_passband_edge_is_exactly_the_ripple() {
                     .unwrap();
                 assert_eq!(sos.len(), order(n).sections());
                 assert!(sos.spectral_radius().unwrap() < 1.0, "{response:?} {n} {r}");
-                let got = db(&sos, FC);
+                let got = gain_db(&sos, FC);
                 assert!((got + r).abs() < 1e-9, "{response:?} {n} {r}: {got}");
             }
         }
@@ -52,12 +52,12 @@ fn chebyshev_i_passband_extrema_alternate_between_0_db_and_minus_ripple() {
             let order = usize::from(n);
             for k in 0..=order / 2 {
                 let omega = (PI * k as f64 / order as f64).cos();
-                let got = db(&sos, mapped(response, omega, FC, RATE));
+                let got = gain_db(&sos, mapped(response, omega, FC, RATE));
                 assert!((got + r).abs() < 1e-8, "min {response:?} {n} k {k}: {got}");
             }
             for k in 1..=order.div_ceil(2) {
                 let omega = (PI * (2 * k - 1) as f64 / (2 * order) as f64).cos();
-                let got = db(&sos, mapped(response, omega, FC, RATE));
+                let got = gain_db(&sos, mapped(response, omega, FC, RATE));
                 assert!(got.abs() < 1e-8, "max {response:?} {n} k {k}: {got}");
             }
             let end = pass_end_db(&sos, response);
@@ -79,7 +79,7 @@ fn chebyshev_i_passband_is_equiripple_of_the_stated_ripple() {
                     .unwrap();
                 let gains: Vec<f64> = (0..=4_000)
                     .map(|i| {
-                        db(
+                        gain_db(
                             &sos,
                             mapped(response, f64::from(i) / 4_000.0, FC, RATE).max(1e-3),
                         )
@@ -120,18 +120,18 @@ fn chebyshev_i_meets_a_specification_at_the_order_the_formula_gives() {
             .design(Hz::new(FC), RATE)
             .unwrap();
         assert!(
-            db(&met, stop) <= -a + 1e-9,
+            gain_db(&met, stop) <= -a + 1e-9,
             "order {n}: {} dB at the stopband edge",
-            db(&met, stop)
+            gain_db(&met, stop)
         );
         let short = ChebyshevI::new(FilterType::LowPass, order(n - 1), ripple(r))
             .design(Hz::new(FC), RATE)
             .unwrap();
         assert!(
-            db(&short, stop) > -a,
+            gain_db(&short, stop) > -a,
             "order {}: {} dB meets it",
             n - 1,
-            db(&short, stop)
+            gain_db(&short, stop)
         );
     }
 }
@@ -150,7 +150,7 @@ fn chebyshev_ii_gain_at_the_stopband_edge_is_exactly_the_attenuation() {
                 assert!(sos.spectral_radius().unwrap() < 1.0, "{response:?} {n} {a}");
                 // A gain of 150 dB down is a magnitude of 3e-8 found from terms of order 1: the
                 // decibel figure is good to a part in 1e9 of the depth, not of 1 dB.
-                let got = db(&sos, FC);
+                let got = gain_db(&sos, FC);
                 assert!(
                     (got + a).abs() < 1e-9 * a.max(10.0),
                     "{response:?} {n} {a}: {got}"
@@ -158,7 +158,7 @@ fn chebyshev_ii_gain_at_the_stopband_edge_is_exactly_the_attenuation() {
                 assert!(pass_end_db(&sos, response).abs() < 1e-9, "{response:?} {n}");
                 for step in 0..200 {
                     let omega = 1.0 + 0.05 * f64::from(step);
-                    let outside = db(&sos, mapped(response, omega, FC, RATE));
+                    let outside = gain_db(&sos, mapped(response, omega, FC, RATE));
                     assert!(
                         outside <= -a + 1e-9 * a.max(10.0),
                         "{response:?} {n} w {omega}: {outside}"
@@ -187,13 +187,13 @@ fn chebyshev_ii_stopband_is_equiripple_of_the_stated_attenuation() {
                 if cos <= 1e-6 {
                     continue;
                 }
-                let got = db(&sos, mapped(response, 1.0 / cos, FC, RATE));
+                let got = gain_db(&sos, mapped(response, 1.0 / cos, FC, RATE));
                 assert!((got + a).abs() < 1e-7, "peak {response:?} {n} k {k}: {got}");
             }
             // The nulls, one for each pair of poles.
             for k in 1..=order / 2 {
                 let omega = 1.0 / (PI * (2 * k - 1) as f64 / (2 * order) as f64).cos();
-                let got = db(&sos, mapped(response, omega, FC, RATE));
+                let got = gain_db(&sos, mapped(response, omega, FC, RATE));
                 assert!(got < -250.0, "{response:?} {n} k {k}: {got} dB");
             }
         }

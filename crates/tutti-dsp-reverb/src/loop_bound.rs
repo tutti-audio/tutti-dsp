@@ -197,12 +197,12 @@ pub(crate) struct Trip {
 impl Trip {
     /// `ln q` of this line at `ln s = w` in the weighted energy and in the weighted absolute sum.
     fn ln_trip(&self, w: f64, s: f64) -> [Option<f64>; 2] {
-        let at = |gain: Option<f64>, read: f64| {
+        let log_trip = |gain: Option<f64>, read: f64| {
             gain.map(|g| <f64 as Real>::ln(g * read) + self.reach * w)
         };
         [
-            at(self.absorption.circle_gain(s), self.read[0]),
-            at(self.absorption.weighted_sum(s), self.read[1]),
+            log_trip(self.absorption.circle_gain(s), self.read[0]),
+            log_trip(self.absorption.weighted_sum(s), self.read[1]),
         ]
     }
 

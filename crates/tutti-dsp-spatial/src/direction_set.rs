@@ -194,13 +194,13 @@ pub(crate) struct Solution {
 /// use tutti_dsp_spatial::DirectionSet;
 /// use tutti_units::{Azimuth, Direction, Elevation};
 ///
-/// let at = |azimuth, elevation| {
+/// let direction = |azimuth, elevation| {
 ///     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 /// };
 /// // A cube's corners: a source on the top face is inside one of its triplets.
 /// let set = DirectionSet::new(&[
-///     at(45.0, 35.0), at(135.0, 35.0), at(-135.0, 35.0), at(-45.0, 35.0),
-///     at(45.0, -35.0), at(135.0, -35.0), at(-135.0, -35.0), at(-45.0, -35.0),
+///     direction(45.0, 35.0), direction(135.0, 35.0), direction(-135.0, 35.0), direction(-45.0, 35.0),
+///     direction(45.0, -35.0), direction(135.0, -35.0), direction(-135.0, -35.0), direction(-45.0, -35.0),
 /// ])
 /// .unwrap();
 /// assert_eq!(set.len(), 8);

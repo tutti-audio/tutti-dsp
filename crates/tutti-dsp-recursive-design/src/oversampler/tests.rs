@@ -54,7 +54,7 @@ fn amplitude(x: &[f64], f: Hz, rate: SampleRate) -> f64 {
     re.hypot(im)
 }
 
-fn db(x: f64) -> f64 {
+fn decibels(x: f64) -> f64 {
     20.0 * x.log10()
 }
 
@@ -77,7 +77,7 @@ fn the_round_trip_is_flat_to_the_designed_ripple() {
             os.reset();
             let (f, x) = tone(k, WINDOW, WARMUP + WINDOW, os_rate);
             let y = round_trip(&mut os, &x, 512);
-            let gain = db(amplitude(&y[WARMUP..], f, os_rate));
+            let gain = decibels(amplitude(&y[WARMUP..], f, os_rate));
             assert!(gain <= 1e-6, "{factor:?} k={k}: {gain} dB");
             assert!(
                 gain >= -worst - 1e-6,
@@ -115,7 +115,7 @@ fn up_sampling_attenuates_every_image() {
                 while m * RATE.get() - f.get() < high.get() / 2.0 {
                     for image in [m * RATE.get() - f.get(), m * RATE.get() + f.get()] {
                         if image < high.get() / 2.0 {
-                            let a = db(amplitude(window, Hz::new(image), high));
+                            let a = decibels(amplitude(window, Hz::new(image), high));
                             assert!(
                                 a <= -wanted + 1e-6,
                                 "{factor:?} {wanted} k={k} image {image}: {a} dB"
@@ -163,7 +163,7 @@ fn down_sampling_attenuates_every_alias() {
                 }
                 let folded = g.get() % base;
                 let alias = Hz::new(folded.min(base - folded));
-                let a = db(amplitude(&y[WARMUP..], alias, RATE).max(1e-300));
+                let a = decibels(amplitude(&y[WARMUP..], alias, RATE).max(1e-300));
                 assert!(a <= -wanted + 1e-6, "{factor:?} stage {j} k={k}: {a} dB");
             }
         }

@@ -53,15 +53,26 @@ fn a_sine_gives_only_the_sum_and_the_difference() {
             4_800,
             |_, b| r.still(b).unwrap(),
         );
-        let at = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
-        assert!((at(f + fc) - 0.5).abs() < 1e-9, "sum, {f} and {fc}");
+        let amplitude_of = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
         assert!(
-            (at((f - fc).abs()) - 0.5).abs() < 1e-9,
+            (amplitude_of(f + fc) - 0.5).abs() < 1e-9,
+            "sum, {f} and {fc}"
+        );
+        assert!(
+            (amplitude_of((f - fc).abs()) - 0.5).abs() < 1e-9,
             "difference, {f} and {fc}"
         );
-        assert!(at(f) < 1e-9, "the input, {f} and {fc}: {}", at(f));
-        assert!(at(fc) < 1e-9, "the carrier, {f} and {fc}: {}", at(fc));
-        assert!(at(f + 2.0 * fc) < 1e-9);
+        assert!(
+            amplitude_of(f) < 1e-9,
+            "the input, {f} and {fc}: {}",
+            amplitude_of(f)
+        );
+        assert!(
+            amplitude_of(fc) < 1e-9,
+            "the carrier, {f} and {fc}: {}",
+            amplitude_of(fc)
+        );
+        assert!(amplitude_of(f + 2.0 * fc) < 1e-9);
     }
 }
 

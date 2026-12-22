@@ -19,7 +19,7 @@ use tutti_units::{
 const FRAMES: usize = 512;
 const RATE: SampleRate = SampleRate::HZ_48000;
 
-fn at(azimuth: f64) -> Direction {
+fn direction(azimuth: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(15.0).unwrap())
 }
 
@@ -107,12 +107,12 @@ fn ambisonic(c: &mut Criterion) {
     let (format, field) = (AmbisonicFormat::ambix(order), order.channels());
     let (mono, wide) = (signal(1), signal(16));
     let mut out = vec![0.0f32; 16 * FRAMES];
-    let mut encoder = AmbisonicEncoder::new(format, at(0.0), Samples::new(240)).unwrap();
+    let mut encoder = AmbisonicEncoder::new(format, direction(0.0), Samples::new(240)).unwrap();
     let mut k = 0.0;
     group.bench_function("encoder_moving", |b| {
         b.iter(|| {
             k += 7.0;
-            encoder.retarget(at(k));
+            encoder.retarget(direction(k));
             run(
                 |block| encoder.process(block).unwrap(),
                 &mono,
@@ -123,14 +123,14 @@ fn ambisonic(c: &mut Criterion) {
         });
     });
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)),
+        Rotation::new(order, direction(0.0), ArcDegrees::new(0.0)),
         Samples::new(240),
     );
     let mut turn = 0.0;
     group.bench_function("rotator_moving", |b| {
         b.iter(|| {
             turn += 5.0;
-            rotator.retarget(at(turn), ArcDegrees::new(0.0));
+            rotator.retarget(direction(turn), ArcDegrees::new(0.0));
             run(
                 |block| rotator.process(block).unwrap(),
                 &wide,
@@ -159,7 +159,7 @@ fn ambisonic(c: &mut Criterion) {
         let mut azimuth = 0.0;
         b.iter(|| {
             azimuth += 3.0;
-            black_box(layout.gains(at(azimuth)))
+            black_box(layout.gains(direction(azimuth)))
         });
     });
 }
@@ -184,13 +184,13 @@ fn binaural(c: &mut Criterion) {
         })
         .collect();
     let set = Arc::new(HrtfSet::<f32>::new(&measurements, RATE, RATE, Samples::new(64)).unwrap());
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(10.0), Samples::new(240));
+    let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(10.0), Samples::new(240));
     let (input, mut output) = (signal(1), vec![0.0f32; 2 * FRAMES]);
     let mut azimuth = 0.0;
     c.bench_function("hrtf_binaural_512_frames_256_taps_moving", |b| {
         b.iter(|| {
             azimuth += 11.0;
-            renderer.retarget(at(azimuth));
+            renderer.retarget(direction(azimuth));
             run(
                 |block| renderer.process(block).unwrap(),
                 &input,

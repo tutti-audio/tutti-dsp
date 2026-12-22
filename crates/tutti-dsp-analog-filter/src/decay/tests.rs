@@ -331,7 +331,7 @@ fn the_diode_ladder_tail_covers_the_worst_input() {
 /// drive 1 by the time the extra gain takes to ring down.
 #[test]
 fn the_drive_is_in_the_bound() {
-    let at = |drive: f64| {
+    let sallen_key_decay = |drive: f64| {
         SallenKeyCoefficients::<f64>::new(
             &SallenKeyControls {
                 mode: SallenKeyMode::LowPass,
@@ -345,7 +345,7 @@ fn the_drive_is_in_the_bound() {
         .unwrap()
     };
     let floor = Db::new(-60.0);
-    let (unity, loud) = (at(1.0), at(8.0));
+    let (unity, loud) = (sallen_key_decay(1.0), sallen_key_decay(8.0));
     assert!(loud.tail(floor).samples() > unity.tail(floor).samples());
     check("drive 8", &loud, &loud, -60.0, 1.0, 1.5);
 }

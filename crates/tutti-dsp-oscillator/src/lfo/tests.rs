@@ -214,7 +214,7 @@ fn the_square_and_the_saws_are_their_closed_forms_at_the_eighths_of_a_cycle() {
 #[test]
 fn the_jumps_of_the_square_and_the_saws_are_polyblep_steps() {
     for rate in [480.0, -480.0] {
-        let at = |wave: LfoWave, cycles: f64| {
+        let lfo_value = |wave: LfoWave, cycles: f64| {
             let mut lfo = Lfo::new(wave, Hz::new(rate), SampleRate::new(RATE).unwrap());
             lfo.locate(cycles);
             lfo.value().get()
@@ -225,38 +225,54 @@ fn the_jumps_of_the_square_and_the_saws_are_polyblep_steps() {
                 "{what} at {rate} Hz: {got} against {want}"
             );
         };
-        close(at(LfoWave::Sawtooth, 0.995), 0.74, "saw before");
-        close(at(LfoWave::Sawtooth, 0.005), -0.74, "saw after");
-        close(at(LfoWave::SawtoothDown, 0.995), -0.74, "saw down before");
-        close(at(LfoWave::SawtoothDown, 0.005), 0.74, "saw down after");
+        close(lfo_value(LfoWave::Sawtooth, 0.995), 0.74, "saw before");
+        close(lfo_value(LfoWave::Sawtooth, 0.005), -0.74, "saw after");
         close(
-            at(LfoWave::Square, 0.005),
+            lfo_value(LfoWave::SawtoothDown, 0.995),
+            -0.74,
+            "saw down before",
+        );
+        close(
+            lfo_value(LfoWave::SawtoothDown, 0.005),
+            0.74,
+            "saw down after",
+        );
+        close(
+            lfo_value(LfoWave::Square, 0.005),
             0.75,
             "square after the first jump",
         );
         close(
-            at(LfoWave::Square, 0.995),
+            lfo_value(LfoWave::Square, 0.995),
             -0.75,
             "square before the first jump",
         );
         close(
-            at(LfoWave::Square, 0.495),
+            lfo_value(LfoWave::Square, 0.495),
             0.75,
             "square before the second jump",
         );
         close(
-            at(LfoWave::Square, 0.505),
+            lfo_value(LfoWave::Square, 0.505),
             -0.75,
             "square after the second jump",
         );
-        close(at(LfoWave::Sawtooth, 0.25), -0.5, "saw away from a jump");
-        close(at(LfoWave::Square, 0.25), 1.0, "square away from a jump");
         close(
-            at(LfoWave::Sawtooth, 0.98),
+            lfo_value(LfoWave::Sawtooth, 0.25),
+            -0.5,
+            "saw away from a jump",
+        );
+        close(
+            lfo_value(LfoWave::Square, 0.25),
+            1.0,
+            "square away from a jump",
+        );
+        close(
+            lfo_value(LfoWave::Sawtooth, 0.98),
             0.96,
             "saw a step and more before",
         );
-        close(at(LfoWave::Sine, 0.25), 1.0, "sine is not touched");
+        close(lfo_value(LfoWave::Sine, 0.25), 1.0, "sine is not touched");
     }
 }
 

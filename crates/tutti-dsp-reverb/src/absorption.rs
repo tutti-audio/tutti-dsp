@@ -459,8 +459,8 @@ impl Absorption {
     pub(crate) fn circle_gain(&self, s: f64) -> Option<f64> {
         let section = |b0: f64, b1: f64, a1: f64| -> Option<f64> {
             (a1.abs() * s < 1.0).then(|| {
-                let at = |u: f64| <f64 as Real>::abs((b0 + b1 * u) / (1.0 + a1 * u));
-                at(s).max(at(-s))
+                let magnitude = |u: f64| <f64 as Real>::abs((b0 + b1 * u) / (1.0 + a1 * u));
+                magnitude(s).max(magnitude(-s))
             })
         };
         match self.kind {

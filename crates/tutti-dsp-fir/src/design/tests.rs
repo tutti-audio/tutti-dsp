@@ -12,7 +12,7 @@ fn rate() -> SampleRate {
     SampleRate::HZ_48000
 }
 
-fn hz(v: f64) -> Hz {
+fn hertz(v: f64) -> Hz {
     Hz::new(v)
 }
 
@@ -43,18 +43,18 @@ fn ideal(response: FirResponse, transition: f64, f: f64) -> Option<f64> {
 fn responses() -> [FirResponse; 5] {
     [
         FirResponse::LowPass {
-            cutoff: hz(6_000.0),
+            cutoff: hertz(6_000.0),
         },
         FirResponse::HighPass {
-            cutoff: hz(6_000.0),
+            cutoff: hertz(6_000.0),
         },
         FirResponse::BandPass {
-            low: hz(5_000.0),
-            high: hz(11_000.0),
+            low: hertz(5_000.0),
+            high: hertz(11_000.0),
         },
         FirResponse::BandStop {
-            low: hz(5_000.0),
-            high: hz(11_000.0),
+            low: hertz(5_000.0),
+            high: hertz(11_000.0),
         },
         FirResponse::HalfBand,
     ]
@@ -78,9 +78,9 @@ fn the_order_reproduces_the_scipy_example() {
 fn the_length_is_odd_and_follows_the_estimate() {
     let fir = FirDesign::new(
         FirResponse::LowPass {
-            cutoff: hz(6_000.0),
+            cutoff: hertz(6_000.0),
         },
-        hz(1_000.0),
+        hertz(1_000.0),
     )
     .attenuation(stopband(65.0))
     .design(rate())
@@ -100,7 +100,7 @@ fn every_response_meets_its_ripple_and_attenuation() {
         let delta = 10f64.powf(-a / 20.0);
         for response in responses() {
             let transition = 1_000.0f64;
-            let fir = FirDesign::new(response, hz(transition))
+            let fir = FirDesign::new(response, hertz(transition))
                 .attenuation(stopband(a))
                 .design(rate())
                 .unwrap();
@@ -139,7 +139,7 @@ fn the_gain_at_a_cutoff_is_one_half() {
             }
             FirResponse::HalfBand => &[RATE / 4.0],
         };
-        let fir = FirDesign::new(response, hz(1_000.0))
+        let fir = FirDesign::new(response, hertz(1_000.0))
             .design(rate())
             .unwrap();
         for &f in edges {
@@ -155,7 +155,9 @@ fn the_gain_at_a_cutoff_is_one_half() {
 #[test]
 fn the_taps_are_symmetric_bit_for_bit() {
     for response in responses() {
-        let fir = FirDesign::new(response, hz(800.0)).design(rate()).unwrap();
+        let fir = FirDesign::new(response, hertz(800.0))
+            .design(rate())
+            .unwrap();
         let h = fir.taps();
         for n in 0..h.len() {
             assert_eq!(
@@ -173,7 +175,9 @@ fn the_taps_are_symmetric_bit_for_bit() {
 #[test]
 fn the_phase_is_linear_with_a_delay_of_half_the_length() {
     for response in responses() {
-        let fir = FirDesign::new(response, hz(800.0)).design(rate()).unwrap();
+        let fir = FirDesign::new(response, hertz(800.0))
+            .design(rate())
+            .unwrap();
         let d = fir.delay().get() as f64;
         assert_eq!(d, (fir.len().get() as f64 - 1.0) / 2.0);
         for i in 0..=512 {
@@ -191,9 +195,9 @@ fn the_dc_nyquist_and_centre_gains_are_one() {
     let n = |fir: &Fir| fir.len().get() as f64;
     let low = FirDesign::new(
         FirResponse::LowPass {
-            cutoff: hz(3_000.0),
+            cutoff: hertz(3_000.0),
         },
-        hz(600.0),
+        hertz(600.0),
     )
     .design(rate())
     .unwrap();
@@ -202,9 +206,9 @@ fn the_dc_nyquist_and_centre_gains_are_one() {
 
     let high = FirDesign::new(
         FirResponse::HighPass {
-            cutoff: hz(3_000.0),
+            cutoff: hertz(3_000.0),
         },
-        hz(600.0),
+        hertz(600.0),
     )
     .design(rate())
     .unwrap();
@@ -214,10 +218,10 @@ fn the_dc_nyquist_and_centre_gains_are_one() {
 
     let band = FirDesign::new(
         FirResponse::BandPass {
-            low: hz(5_000.0),
-            high: hz(11_000.0),
+            low: hertz(5_000.0),
+            high: hertz(11_000.0),
         },
-        hz(800.0),
+        hertz(800.0),
     )
     .design(rate())
     .unwrap();
@@ -228,7 +232,7 @@ fn the_dc_nyquist_and_centre_gains_are_one() {
 #[test]
 fn the_half_band_has_exact_zeros_and_a_centre_of_one_half() {
     for transition in [500.0f64, 2_000.0, 6_000.0] {
-        let fir = FirDesign::new(FirResponse::HalfBand, hz(transition))
+        let fir = FirDesign::new(FirResponse::HalfBand, hertz(transition))
             .attenuation(stopband(70.0))
             .design(rate())
             .unwrap();
@@ -259,10 +263,15 @@ fn the_half_band_has_exact_zeros_and_a_centre_of_one_half() {
 
 #[test]
 fn a_cutoff_outside_the_open_band_is_refused() {
-    let nyquist = hz(RATE / 2.0);
+    let nyquist = hertz(RATE / 2.0);
     for cutoff in [0.0, -1.0, RATE / 2.0, RATE, f64::NAN, f64::INFINITY] {
-        let got =
-            FirDesign::new(FirResponse::LowPass { cutoff: hz(cutoff) }, hz(100.0)).design(rate());
+        let got = FirDesign::new(
+            FirResponse::LowPass {
+                cutoff: hertz(cutoff),
+            },
+            hertz(100.0),
+        )
+        .design(rate());
         assert!(
             matches!(got, Err(FirError::CutoffOutOfRange { nyquist: n, .. }) if n == nyquist),
             "{cutoff}: {got:?}"
@@ -270,10 +279,10 @@ fn a_cutoff_outside_the_open_band_is_refused() {
     }
     let got = FirDesign::new(
         FirResponse::BandPass {
-            low: hz(1_000.0),
-            high: hz(RATE),
+            low: hertz(1_000.0),
+            high: hertz(RATE),
         },
-        hz(100.0),
+        hertz(100.0),
     )
     .design(rate());
     assert!(matches!(got, Err(FirError::CutoffOutOfRange { .. })));
@@ -284,17 +293,17 @@ fn unordered_band_edges_are_refused() {
     for (low, high) in [(5_000.0, 5_000.0), (6_000.0, 5_000.0)] {
         let got = FirDesign::new(
             FirResponse::BandStop {
-                low: hz(low),
-                high: hz(high),
+                low: hertz(low),
+                high: hertz(high),
             },
-            hz(100.0),
+            hertz(100.0),
         )
         .design(rate());
         assert_eq!(
             got.unwrap_err(),
             FirError::CutoffsUnordered {
-                low: hz(low),
-                high: hz(high)
+                low: hertz(low),
+                high: hertz(high)
             }
         );
     }
@@ -304,42 +313,42 @@ fn unordered_band_edges_are_refused() {
 /// twice the distance to 0 or Nyquist, or the gap between the edges, and the error names it.
 #[test]
 fn a_transition_that_does_not_fit_is_refused_with_the_widest_that_does() {
-    let design = |response, transition| FirDesign::new(response, hz(transition)).design(rate());
+    let design = |response, transition| FirDesign::new(response, hertz(transition)).design(rate());
     let low_pass = FirResponse::LowPass {
-        cutoff: hz(1_000.0),
+        cutoff: hertz(1_000.0),
     };
     assert_eq!(
         design(low_pass, 2_001.0).unwrap_err(),
         FirError::TransitionTooWide {
-            transition: hz(2_001.0),
-            widest: hz(2_000.0)
+            transition: hertz(2_001.0),
+            widest: hertz(2_000.0)
         }
     );
     assert!(design(low_pass, 2_000.0).is_ok());
     let high_pass = FirResponse::HighPass {
-        cutoff: hz(RATE / 2.0 - 500.0),
+        cutoff: hertz(RATE / 2.0 - 500.0),
     };
     assert!(matches!(
         design(high_pass, 1_001.0),
-        Err(FirError::TransitionTooWide { widest, .. }) if widest == hz(1_000.0)
+        Err(FirError::TransitionTooWide { widest, .. }) if widest == hertz(1_000.0)
     ));
     let band = FirResponse::BandPass {
-        low: hz(8_000.0),
-        high: hz(8_500.0),
+        low: hertz(8_000.0),
+        high: hertz(8_500.0),
     };
     assert!(matches!(
         design(band, 600.0),
-        Err(FirError::TransitionTooWide { widest, .. }) if widest == hz(500.0)
+        Err(FirError::TransitionTooWide { widest, .. }) if widest == hertz(500.0)
     ));
 }
 
 #[test]
 fn a_non_positive_transition_is_refused() {
     let response = FirResponse::LowPass {
-        cutoff: hz(3_000.0),
+        cutoff: hertz(3_000.0),
     };
     for t in [0.0, -5.0, f64::NAN, f64::INFINITY] {
-        let got = FirDesign::new(response, hz(t)).design(rate());
+        let got = FirDesign::new(response, hertz(t)).design(rate());
         assert!(
             matches!(got, Err(FirError::NonPositiveTransition(_))),
             "{t}"
@@ -351,10 +360,10 @@ fn a_non_positive_transition_is_refused() {
 #[test]
 fn the_deepest_stopband_designs() {
     let response = FirResponse::LowPass {
-        cutoff: hz(6_000.0),
+        cutoff: hertz(6_000.0),
     };
     assert!(
-        FirDesign::new(response, hz(2_000.0))
+        FirDesign::new(response, hertz(2_000.0))
             .attenuation(Stopband::MAX)
             .design(rate())
             .is_ok()
@@ -366,9 +375,9 @@ fn a_filter_beyond_the_maximum_length_is_refused() {
     // 1 mHz of transition at 100 dB is millions of taps.
     let got = FirDesign::new(
         FirResponse::LowPass {
-            cutoff: hz(6_000.0),
+            cutoff: hertz(6_000.0),
         },
-        hz(0.001),
+        hertz(0.001),
     )
     .attenuation(stopband(100.0))
     .design(rate());

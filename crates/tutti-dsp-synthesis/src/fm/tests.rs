@@ -17,7 +17,7 @@ fn ratio(x: f64) -> OperatorFrequency {
     OperatorFrequency::Ratio(FrequencyRatio::new(x).unwrap())
 }
 
-fn op(k: u8) -> Operator {
+fn operator(k: u8) -> Operator {
     Operator::new(k).unwrap()
 }
 
@@ -192,10 +192,10 @@ fn without_feedback_an_operator_is_the_sine_of_its_phase() {
 #[test]
 fn self_feedback_is_the_average_of_the_last_two_outputs() {
     let route = Route {
-        modulator: op(0),
-        target: op(0),
+        modulator: operator(0),
+        target: operator(0),
     };
-    let algorithm = Algorithm::try_from((count(1), &[route][..], &[op(0)][..])).unwrap();
+    let algorithm = Algorithm::try_from((count(1), &[route][..], &[operator(0)][..])).unwrap();
     let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
     let beta = 1.0;
     let mut stack = Stack::<f64>::new(patch, Samples::ZERO);
@@ -214,10 +214,10 @@ fn self_feedback_is_the_average_of_the_last_two_outputs() {
 #[test]
 fn the_fed_back_operator_stays_within_unit_amplitude_for_every_feedback() {
     let route = Route {
-        modulator: op(0),
-        target: op(0),
+        modulator: operator(0),
+        target: operator(0),
     };
-    let algorithm = Algorithm::try_from((count(1), &[route][..], &[op(0)][..])).unwrap();
+    let algorithm = Algorithm::try_from((count(1), &[route][..], &[operator(0)][..])).unwrap();
     let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
     for beta in [0.0, 0.25, 1.0, 2.0, 4.0, 16.0, 1_000.0, 1e9] {
         let mut stack = Stack::<f64>::new(patch, Samples::ZERO);
@@ -234,10 +234,10 @@ fn the_fed_back_operator_stays_within_unit_amplitude_for_every_feedback() {
 #[test]
 fn zero_feedback_is_a_pure_sine_through_the_oversampling() {
     let route = Route {
-        modulator: op(0),
-        target: op(0),
+        modulator: operator(0),
+        target: operator(0),
     };
-    let algorithm = Algorithm::try_from((count(1), &[route][..], &[op(0)][..])).unwrap();
+    let algorithm = Algorithm::try_from((count(1), &[route][..], &[operator(0)][..])).unwrap();
     let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
     let mut v = voice(patch, OversamplingFactor::X2, &controls(2_000.0, 0.0, 0.0));
     let delay = v.delay().get();
@@ -297,7 +297,7 @@ fn carriers_are_heard_at_their_levels_and_modulators_are_not() {
             "line {hz}"
         );
     }
-    let muted = Algorithm::try_from((count(2), &[][..], &[op(1)][..])).unwrap();
+    let muted = Algorithm::try_from((count(2), &[][..], &[operator(1)][..])).unwrap();
     let mut v = voice(
         FmPatch::new(muted)
             .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]),
@@ -312,24 +312,24 @@ fn carriers_are_heard_at_their_levels_and_modulators_are_not() {
 #[test]
 fn an_algorithm_refuses_what_cannot_be_evaluated() {
     let route = |modulator, target| Route {
-        modulator: op(modulator),
-        target: op(target),
+        modulator: operator(modulator),
+        target: operator(target),
     };
     assert_eq!(
-        Algorithm::try_from((count(3), &[route(2, 1)][..], &[op(2)][..])),
+        Algorithm::try_from((count(3), &[route(2, 1)][..], &[operator(2)][..])),
         Err(AlgorithmError::Backwards { route: route(2, 1) })
     );
     assert_eq!(
-        Algorithm::try_from((count(2), &[route(0, 2)][..], &[op(1)][..])),
+        Algorithm::try_from((count(2), &[route(0, 2)][..], &[operator(1)][..])),
         Err(AlgorithmError::NoSuchOperator {
-            operator: op(2),
+            operator: operator(2),
             count: count(2)
         })
     );
     assert_eq!(
-        Algorithm::try_from((count(2), &[][..], &[op(3)][..])),
+        Algorithm::try_from((count(2), &[][..], &[operator(3)][..])),
         Err(AlgorithmError::NoSuchOperator {
-            operator: op(3),
+            operator: operator(3),
             count: count(2)
         })
     );
@@ -346,14 +346,18 @@ fn the_chain_and_the_parallel_algorithm_have_their_routes() {
     let chain = Algorithm::chain(count(4));
     for j in 0..4 {
         for k in 0..4 {
-            assert_eq!(chain.has_route(op(j), op(k)), k == j + 1, "{j} -> {k}");
+            assert_eq!(
+                chain.has_route(operator(j), operator(k)),
+                k == j + 1,
+                "{j} -> {k}"
+            );
         }
-        assert_eq!(chain.is_carrier(op(j)), j == 3);
+        assert_eq!(chain.is_carrier(operator(j)), j == 3);
     }
     let parallel = Algorithm::parallel(count(6));
     for j in 0..6 {
-        assert!(parallel.is_carrier(op(j)));
-        assert!(!parallel.has_route(op(j), op(5)));
+        assert!(parallel.is_carrier(operator(j)));
+        assert!(!parallel.has_route(operator(j), operator(5)));
     }
 }
 
@@ -426,13 +430,13 @@ fn a_block_past_the_prepared_length_is_refused() {
 #[test]
 fn a_nan_in_the_recursion_is_gone_after_the_block_that_wrote_it() {
     let route = |modulator, target| Route {
-        modulator: op(modulator),
-        target: op(target),
+        modulator: operator(modulator),
+        target: operator(target),
     };
     let algorithm = Algorithm::try_from((
         count(3),
         &[route(0, 2), route(1, 2), route(2, 2)][..],
-        &[op(2)][..],
+        &[operator(2)][..],
     ))
     .unwrap();
     let patch = FmPatch::new(algorithm);
@@ -551,10 +555,10 @@ fn an_index_step_is_a_line_that_lands_on_its_last_frame() {
 #[test]
 fn a_feedback_step_is_a_line_that_lands_on_its_last_frame() {
     let route = Route {
-        modulator: op(0),
-        target: op(0),
+        modulator: operator(0),
+        target: operator(0),
     };
-    let algorithm = Algorithm::try_from((count(1), &[route][..], &[op(0)][..])).unwrap();
+    let algorithm = Algorithm::try_from((count(1), &[route][..], &[operator(0)][..])).unwrap();
     let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
     let mut stack = Stack::<f64>::new(patch, Samples::new(100));
     stack.retarget(&controls(1_000.0, 0.0, 0.0), RATE);
@@ -603,11 +607,15 @@ fn a_voice_counts_its_steps_in_base_frames() {
 #[test]
 fn a_moving_ramp_renders_the_same_samples_in_any_cut() {
     let route = |modulator, target| Route {
-        modulator: op(modulator),
-        target: op(target),
+        modulator: operator(modulator),
+        target: operator(target),
     };
-    let algorithm =
-        Algorithm::try_from((count(2), &[route(0, 1), route(1, 1)][..], &[op(1)][..])).unwrap();
+    let algorithm = Algorithm::try_from((
+        count(2),
+        &[route(0, 1), route(1, 1)][..],
+        &[operator(1)][..],
+    ))
+    .unwrap();
     let patch = FmPatch::new(algorithm)
         .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
     let moving = FmControls {
@@ -667,11 +675,15 @@ fn jump_to_target_skips_the_transition() {
 #[test]
 fn a_voice_runs_the_stacks_ramps_through_the_oversampler() {
     let route = |modulator, target| Route {
-        modulator: op(modulator),
-        target: op(target),
+        modulator: operator(modulator),
+        target: operator(target),
     };
-    let algorithm =
-        Algorithm::try_from((count(2), &[route(0, 1), route(1, 1)][..], &[op(1)][..])).unwrap();
+    let algorithm = Algorithm::try_from((
+        count(2),
+        &[route(0, 1), route(1, 1)][..],
+        &[operator(1)][..],
+    ))
+    .unwrap();
     let patch = FmPatch::new(algorithm)
         .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
     let start = controls(900.0, 0.5, 0.2);

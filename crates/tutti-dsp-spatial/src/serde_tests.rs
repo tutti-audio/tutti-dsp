@@ -74,16 +74,16 @@ fn raw_refused<T: for<'de> Deserialize<'de>>(raw: Raw) -> bool {
     T::deserialize(raw).is_err()
 }
 
-fn at(azimuth: f64, elevation: f64) -> Direction {
+fn direction(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 }
 
 fn quad() -> [Direction; 4] {
     [
-        at(45.0, 0.0),
-        at(135.0, 0.0),
-        at(-135.0, 0.0),
-        at(-45.0, 0.0),
+        direction(45.0, 0.0),
+        direction(135.0, 0.0),
+        direction(-135.0, 0.0),
+        direction(-45.0, 0.0),
     ]
 }
 
@@ -190,24 +190,29 @@ fn a_speaker_layout_round_trips_through_its_constructor() {
     // A layout with height, whose imaginary speakers close it, comes back as the constructor makes it.
     let cube: Vec<Direction> = quad()
         .iter()
-        .flat_map(|d| [at(d.azimuth.get(), 35.0), at(d.azimuth.get(), -35.0)])
+        .flat_map(|d| {
+            [
+                direction(d.azimuth.get(), 35.0),
+                direction(d.azimuth.get(), -35.0),
+            ]
+        })
         .collect();
     let height = SpeakerLayout::new(&cube).unwrap();
     assert_eq!(round_trip(&height), height);
     // A dome with no speaker below the listener is closed by imaginary ones.
     let dome = SpeakerLayout::new(&[
-        at(45.0, 0.0),
-        at(135.0, 0.0),
-        at(-135.0, 0.0),
-        at(-45.0, 0.0),
-        at(0.0, 60.0),
+        direction(45.0, 0.0),
+        direction(135.0, 0.0),
+        direction(-135.0, 0.0),
+        direction(-45.0, 0.0),
+        direction(0.0, 60.0),
     ])
     .unwrap();
     assert_eq!(round_trip(&dome), dome);
     let from_system = SpeakerLayout::try_from(SoundSystem::Surround51).unwrap();
     assert_eq!(round_trip(&from_system), from_system);
     // The same gains come out of the layout read back.
-    let source = at(10.0, 0.0);
+    let source = direction(10.0, 0.0);
     assert_eq!(
         back.gains(source).as_slice(),
         layout.gains(source).as_slice()
@@ -215,17 +220,17 @@ fn a_speaker_layout_round_trips_through_its_constructor() {
 
     // Refused as the constructor refuses it: none, two that are one, all on a line, too many.
     assert!(refused::<SpeakerLayout>(r#"{"directions":[]}"#));
-    let one = serde_json::to_string(&at(30.0, 0.0)).unwrap();
+    let one = serde_json::to_string(&direction(30.0, 0.0)).unwrap();
     assert!(refused::<SpeakerLayout>(&format!(
         r#"{{"directions":[{one},{one}]}}"#
     )));
-    let line = [at(0.0, 0.0), at(180.0, 0.0)];
+    let line = [direction(0.0, 0.0), direction(180.0, 0.0)];
     assert!(refused::<SpeakerLayout>(&format!(
         r#"{{"directions":{}}}"#,
         serde_json::to_string(&line).unwrap()
     )));
     let many: Vec<Direction> = (0..=MAX_CHANNELS)
-        .map(|k| at(k as f64 * 5.0 - 40.0, 0.0))
+        .map(|k| direction(k as f64 * 5.0 - 40.0, 0.0))
         .collect();
     assert!(refused::<SpeakerLayout>(&format!(
         r#"{{"directions":{}}}"#,
@@ -239,13 +244,18 @@ fn a_direction_set_round_trips_through_its_constructor() {
     assert_eq!(round_trip(&set), set);
     assert!(refused::<DirectionSet>(r#"{"directions":[]}"#));
     let many: Vec<Direction> = (0..=DirectionSet::MAX)
-        .map(|k| at(k as f64 * 0.08 - 160.0, (k % 7) as f64 * 10.0 - 30.0))
+        .map(|k| direction(k as f64 * 0.08 - 160.0, (k % 7) as f64 * 10.0 - 30.0))
         .collect();
     assert!(refused::<DirectionSet>(&format!(
         r#"{{"directions":{}}}"#,
         serde_json::to_string(&many).unwrap()
     )));
-    let coincident = serde_json::to_string(&[at(1.0, 0.0), at(1.0, 0.0), at(90.0, 0.0)]).unwrap();
+    let coincident = serde_json::to_string(&[
+        direction(1.0, 0.0),
+        direction(1.0, 0.0),
+        direction(90.0, 0.0),
+    ])
+    .unwrap();
     assert!(refused::<DirectionSet>(&format!(
         r#"{{"directions":{coincident}}}"#
     )));
@@ -410,12 +420,12 @@ mod crosstalk {
         let mut far = vec![0.0f64; len];
         far[far_delay] = 0.5;
         let left = HrtfMeasurement {
-            direction: at(30.0, 0.0),
+            direction: direction(30.0, 0.0),
             left: &near[..],
             right: &far[..],
         };
         let right = HrtfMeasurement {
-            direction: at(-30.0, 0.0),
+            direction: direction(-30.0, 0.0),
             left: &far[..],
             right: &near[..],
         };

@@ -46,7 +46,7 @@ fn dft(x: &[f64]) -> Vec<(f64, f64)> {
         .collect()
 }
 
-fn mag(c: (f64, f64)) -> f64 {
+fn magnitude(c: (f64, f64)) -> f64 {
     libm::hypot(c.0, c.1)
 }
 
@@ -153,7 +153,11 @@ fn one_period_has_the_harmonics_below_nyquist_flat() {
     let bins = dft(&x);
     for (b, &c) in bins.iter().enumerate() {
         let want = if b == 24 { 0.0 } else { 1.0 };
-        assert!((mag(c) - want).abs() < 1e-9, "bin {b}: {}", mag(c));
+        assert!(
+            (magnitude(c) - want).abs() < 1e-9,
+            "bin {b}: {}",
+            magnitude(c)
+        );
     }
 }
 
@@ -168,7 +172,11 @@ fn seven_cycles_in_a_thousand_samples_have_only_the_harmonics() {
         let folded = b.min(1000 - b);
         let harmonic = folded % 7 == 0 && folded <= 497;
         let want = if harmonic { 7.0 } else { 0.0 };
-        assert!((mag(c) - want).abs() < 1e-8, "bin {b}: {}", mag(c));
+        assert!(
+            (magnitude(c) - want).abs() < 1e-8,
+            "bin {b}: {}",
+            magnitude(c)
+        );
     }
 }
 
@@ -266,7 +274,7 @@ fn the_harmonics_fall_as_one_over_k_with_the_integrators_boost() {
         let x: Vec<f64> = (0..1000).map(|_| osc.tick(step)).collect();
         let bins = dft(&x);
         for k in 1..10u32 {
-            let amplitude = 2.0 * mag(bins[50 * k as usize]) / 1000.0;
+            let amplitude = 2.0 * magnitude(bins[50 * k as usize]) / 1000.0;
             let arg = core::f64::consts::PI * f64::from(k) * f;
             let ideal = match wave {
                 BlitWave::Saw => 2.0 / (core::f64::consts::PI * f64::from(k)),
@@ -320,12 +328,12 @@ fn the_waves_have_nothing_off_the_harmonics_where_the_naive_waves_alias() {
             .collect();
         let off = |x: &[f64]| -> f64 {
             let bins = dft(x);
-            let total: f64 = bins.iter().map(|&c| mag(c).powi(2)).sum();
+            let total: f64 = bins.iter().map(|&c| magnitude(c).powi(2)).sum();
             let off: f64 = bins
                 .iter()
                 .enumerate()
                 .filter(|&(b, _)| b != 337 && b != 663)
-                .map(|(_, &c)| mag(c).powi(2))
+                .map(|(_, &c)| magnitude(c).powi(2))
                 .sum();
             off / total
         };

@@ -56,7 +56,7 @@ struct Rig {
 
 impl Rig {
     /// `layout` at `rate`, at rest on `c`.
-    fn at(layout: &DelayLayout, c: &DelayControls, rate: SampleRate) -> Self {
+    fn at_rest(layout: &DelayLayout, c: &DelayControls, rate: SampleRate) -> Self {
         let mut rig = Self {
             delay: Delay::new(layout, rate, gain_ramp(rate)),
         };
@@ -162,7 +162,7 @@ fn silent<F: Float>(zeros: &[F]) -> DelaySignals<'_, F> {
 }
 
 fn runner(layout: &DelayLayout, c: &DelayControls) -> Rig {
-    Rig::at(layout, c, binary_rate())
+    Rig::at_rest(layout, c, binary_rate())
 }
 
 /// The delay takes its constant loop when every offset of the call is zero and its per-frame loop
@@ -201,7 +201,8 @@ fn the_constant_loop_and_the_per_frame_loop_give_the_same_bits() {
         for in_flight in [false, true] {
             for block in [1, 17, 64, 512] {
                 let render = |s: &[f32]| {
-                    let mut k = Rig::at(&layout, &controls(10.0 / 1024.0, 0.2, 0.1), binary_rate());
+                    let mut k =
+                        Rig::at_rest(&layout, &controls(10.0 / 1024.0, 0.2, 0.1), binary_rate());
                     if in_flight {
                         k.retarget(&controls(300.0 / 1024.0, 0.7, 0.5));
                     }
@@ -362,7 +363,7 @@ fn channel_times_are_linked_or_each_their_own() {
 #[test]
 fn a_time_ramp_is_bounded_by_the_slew_and_lands_exactly() {
     let rate = SampleRate::new(1000.0).unwrap();
-    let mut k = Rig::at(
+    let mut k = Rig::at_rest(
         &mono(InterpolationMode::Linear),
         &controls(100.0 / 1000.0, 0.0, 0.0),
         rate,
@@ -386,18 +387,22 @@ fn a_time_ramp_is_bounded_by_the_slew_and_lands_exactly() {
     );
     // At frame `n` the ramp has taken `n + 1` steps of the 2400: still short of 400 until the last,
     // and on it from then on.
-    let at = |n: usize| delay[n - 500];
+    let delay_of_frame = |n: usize| delay[n - 500];
     assert!(
-        (at(1000) - (100.0 + 300.0 * 1001.0 / 2400.0)).abs() < 2e-3,
+        (delay_of_frame(1000) - (100.0 + 300.0 * 1001.0 / 2400.0)).abs() < 2e-3,
         "{}",
-        at(1000)
+        delay_of_frame(1000)
     );
     assert!(
-        (at(2399) - 400.0).abs() < 2e-3,
+        (delay_of_frame(2399) - 400.0).abs() < 2e-3,
         "arrived on the time: {}",
-        at(2399)
+        delay_of_frame(2399)
     );
-    assert!((at(3999) - 400.0).abs() < 2e-3, "and fixed: {}", at(3999));
+    assert!(
+        (delay_of_frame(3999) - 400.0).abs() < 2e-3,
+        "and fixed: {}",
+        delay_of_frame(3999)
+    );
 }
 
 /// A time offset, in seconds, is added to the delay of **every frame**: a ramp through a delay swept
@@ -653,9 +658,9 @@ fn a_feedback_ramps_over_five_milliseconds_counted_on_the_stream() {
     assert_eq!(gain_ramp(rate), Samples::new(240));
     let layout = mono(InterpolationMode::Linear);
     for (d, want) in [(100usize, 0.2 + 0.6 * 101.0 / 240.0), (300, 0.8)] {
-        let c = |fb| controls(d as f64 / rate.get(), fb, 0.0);
-        let mut k = Rig::at(&layout, &c(0.2), rate);
-        k.retarget(&c(0.8));
+        let controls_with = |fb| controls(d as f64 / rate.get(), fb, 0.0);
+        let mut k = Rig::at_rest(&layout, &controls_with(0.2), rate);
+        k.retarget(&controls_with(0.8));
         let y = k.run(&[impulse(2 * d + 8)]).remove(0);
         let got = f64::from(y[2 * d]);
         assert!((got - want).abs() < 1e-5, "D {d}: {got}, want {want}");
@@ -727,7 +732,8 @@ fn any_split_of_the_stream_renders_the_same_bits() {
     for layout in [stereo(), stereo_apart(40.0 / 1024.0)] {
         for signals in [[None, None], [Some(&time[..]), Some(&feedback[..])]] {
             let render = |block: usize| {
-                let mut k = Rig::at(&layout, &controls(10.0 / 1024.0, 0.2, 0.1), binary_rate());
+                let mut k =
+                    Rig::at_rest(&layout, &controls(10.0 / 1024.0, 0.2, 0.1), binary_rate());
                 k.retarget(&controls(300.0 / 1024.0, 0.7, 0.5));
                 k.run_in(&x, signals, block)
             };
@@ -913,7 +919,7 @@ fn timed(sync: DelaySync, time: f64) -> DelayControls {
 
 /// A rig of `layout` at rest, synced, on `tempo`.
 fn synced_at(layout: &DelayLayout, tempo: Bpm) -> Rig {
-    let mut rig = Rig::at(layout, &DelayControls::DEFAULT, binary_rate());
+    let mut rig = Rig::at_rest(layout, &DelayControls::DEFAULT, binary_rate());
     rig.delay
         .retarget(&timed(DelaySync::Synced, 0.0), Some(tempo));
     rig.delay.jump_to_target();
@@ -1000,7 +1006,7 @@ fn the_time_while_synced_and_the_tempo_while_free_move_nothing_and_are_kept() {
 /// first tempo aims them at the note (a quarter at 120 bpm, 512 frames).
 #[test]
 fn a_synced_delay_with_no_tempo_yet_holds_its_times() {
-    let mut rig = Rig::at(
+    let mut rig = Rig::at_rest(
         &synced(NoteDuration::QUARTER),
         &timed(DelaySync::Free, 0.25),
         binary_rate(),
@@ -1052,7 +1058,7 @@ fn a_switch_on_a_running_delay_keeps_the_lines_and_slews_every_channel_from_wher
     // Longer than the longest move: 768 frames of delay at 1/8 a frame.
     const RUN: usize = 6400;
     for (name, layout, free_frames) in cases {
-        let mut rig = Rig::at(&layout, &timed(DelaySync::Free, 0.25), binary_rate());
+        let mut rig = Rig::at_rest(&layout, &timed(DelaySync::Free, 0.25), binary_rate());
         let mut g = 0usize;
         let mut run = |rig: &mut Rig, len: usize| -> (usize, Vec<Vec<f32>>) {
             let x: Vec<f32> = (g..g + len).map(|g| g as f32 + 1.0).collect();
@@ -1114,13 +1120,13 @@ fn analytic_tail(g: f64, d: usize) -> usize {
 /// (the energy of `k + 1` passes of a read of four frames is at most 1 and they span `3 k + 4` frames,
 /// so their absolute sum is at most the square root of that) under -60 dB.
 fn cubic_trips(g: f64) -> usize {
-    let at = |n: usize| -> f64 {
+    let echo_sum = |n: usize| -> f64 {
         (n + 1..4_000_000)
             .map(|k| g.powi(k as i32) * (3.0 * k as f64 + 4.0).sqrt())
             .take_while(|&t| t > 1e-30)
             .sum()
     };
-    (0..).find(|&n| at(n) <= 1e-3).unwrap()
+    (0..).find(|&n| echo_sum(n) <= 1e-3).unwrap()
 }
 
 /// The frames of a tail, which must be finite.
@@ -1175,7 +1181,7 @@ fn the_tail_is_the_first_echo_and_the_trips_to_the_floor_at_the_loop_gain() {
         ),
     ];
     for (name, layout, c, g, d) in cases {
-        let rig = Rig::at(&layout, &c, khz8());
+        let rig = Rig::at_rest(&layout, &c, khz8());
         let got = frames_of(rig.delay.tail(TAIL_FLOOR));
         let want = analytic_tail(g, d);
         assert!(
@@ -1202,7 +1208,7 @@ fn the_tail_is_the_first_echo_and_the_trips_to_the_floor_at_the_loop_gain() {
 fn a_ramp_in_flight_is_the_longer_of_its_two_ends() {
     let layout = mono(InterpolationMode::Linear);
     let (long, short) = (controls(0.1, 0.9, 0.0), controls(0.01, 0.2, 0.0));
-    let mut rig = Rig::at(&layout, &long, khz8());
+    let mut rig = Rig::at_rest(&layout, &long, khz8());
     assert_eq!(
         frames_of(rig.delay.tail(TAIL_FLOOR)),
         analytic_tail(0.9, 800),
@@ -1234,7 +1240,7 @@ fn a_ramp_in_flight_is_the_longer_of_its_two_ends() {
 #[test]
 fn a_cubic_read_adds_a_frame_to_every_trip_and_its_absolute_sum_to_the_trips() {
     let c = controls(0.1, 0.5, 0.0);
-    let tail_of = |mode| frames_of(Rig::at(&mono(mode), &c, khz8()).delay.tail(TAIL_FLOOR));
+    let tail_of = |mode| frames_of(Rig::at_rest(&mono(mode), &c, khz8()).delay.tail(TAIL_FLOOR));
     let cubic = tail_of(InterpolationMode::CubicHermite);
     let want = (1 + cubic_trips(0.5)) * (800 + 3);
     assert!(cubic >= want, "{cubic} < {want}");
@@ -1251,7 +1257,7 @@ fn a_cubic_read_adds_a_frame_to_every_trip_and_its_absolute_sum_to_the_trips() {
 fn tail_at_is_the_tail_after_taking_the_controls_and_changes_nothing() {
     let layout = mono(InterpolationMode::Linear);
     let (long, short) = (controls(0.1, 0.9, 0.0), controls(0.01, 0.2, 0.0));
-    let mut rig = Rig::at(&layout, &short, khz8());
+    let mut rig = Rig::at_rest(&layout, &short, khz8());
     let at_rest = rig.delay.tail(TAIL_FLOOR);
     assert_eq!(frames_of(at_rest), analytic_tail(0.2, 80));
     // Asked of the long setting, the tail is the long one's, whether or not it is taken.
@@ -1280,7 +1286,7 @@ fn tail_at_is_the_tail_after_taking_the_controls_and_changes_nothing() {
         analytic_tail(0.9, 8_000)
     );
     // A routing of none leaves the cross-feedback out of the figure.
-    let rig = Rig::at(&stereo_apart(0.1), &short, khz8());
+    let rig = Rig::at_rest(&stereo_apart(0.1), &short, khz8());
     assert_eq!(
         frames_of(rig.delay.tail_at(&controls(0.1, 0.5, 0.9), TAIL_FLOOR)),
         analytic_tail(0.5, 800)
@@ -1295,7 +1301,7 @@ fn a_synced_delay_rings_for_the_longest_line() {
         sync: DelaySync::Synced,
         ..controls(0.0, 0.5, 0.0)
     };
-    let rig = Rig::at(&synced(NoteDuration::QUARTER), &c, khz8());
+    let rig = Rig::at_rest(&synced(NoteDuration::QUARTER), &c, khz8());
     assert_eq!(
         frames_of(rig.delay.tail(TAIL_FLOOR)),
         analytic_tail(0.5, 32_000)
@@ -1398,7 +1404,7 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
         };
         let (at, to) = (DelayControls { sync, ..at }, DelayControls { sync, ..to });
         for (input_name, input) in tail_stimuli(4 * period) {
-            let mut rig = Rig::at(&layout, &at, khz8());
+            let mut rig = Rig::at_rest(&layout, &at, khz8());
             rig.delay.retarget(&to, tempo);
             if sync == DelaySync::Synced {
                 rig.delay.jump_to_target();
@@ -1431,9 +1437,9 @@ fn the_tail_to_a_floor_covers_the_measured_ring_out_within_two_trips() {
     let c = controls(0.04, 0.5, 0.0);
     let trip = 320 + 2;
     for (floor, trips) in [(Db::new(-60.0), 11), (Db::new(-120.0), 21)] {
-        let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(floor));
+        let tail = frames_of(Rig::at_rest(&layout, &c, khz8()).delay.tail(floor));
         assert_eq!(tail, (1 + trips) * trip, "{floor:?}");
-        let mut rig = Rig::at(&layout, &c, khz8());
+        let mut rig = Rig::at_rest(&layout, &c, khz8());
         let mut x = vec![0.0f32; tail + 4 * trip];
         x[0] = 1.0;
         let y = rig.run(&[x]).remove(0);
@@ -1464,7 +1470,7 @@ fn the_tail_to_a_floor_covers_the_measured_ring_out_within_two_trips() {
             floor,
             tail,
             |x| {
-                let mut rig = Rig::at(&layout, &c, khz8());
+                let mut rig = Rig::at_rest(&layout, &c, khz8());
                 rig.run(&[x.to_vec()])
             },
         );
@@ -1489,8 +1495,8 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_read() {
                 for floor in [TAIL_FLOOR, Db::new(-120.0)] {
                     let layout = mono(mode);
                     let c = controls(time, g, 0.0);
-                    let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(floor));
-                    let run = |x: &[f32]| Rig::at(&layout, &c, khz8()).run(&[x.to_vec()]);
+                    let tail = frames_of(Rig::at_rest(&layout, &c, khz8()).delay.tail(floor));
+                    let run = |x: &[f32]| Rig::at_rest(&layout, &c, khz8()).run(&[x.to_vec()]);
                     let mut h = vec![0.0f32; 2 * tail + 1];
                     h[0] = 1.0;
                     let h = run(&h).remove(0);
@@ -1534,8 +1540,8 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_nea
         ] {
             let layout = mono(mode);
             let c = controls(time, g, 0.0);
-            let tail = frames_of(Rig::at(&layout, &c, khz8()).delay.tail(TAIL_FLOOR));
-            let run = |x: &[f32]| Rig::at(&layout, &c, khz8()).run(&[x.to_vec()]);
+            let tail = frames_of(Rig::at_rest(&layout, &c, khz8()).delay.tail(TAIL_FLOOR));
+            let run = |x: &[f32]| Rig::at_rest(&layout, &c, khz8()).run(&[x.to_vec()]);
             let mut h = vec![0.0f32; 2 * tail + 1];
             h[0] = 1.0;
             let h = run(&h).remove(0);
@@ -1556,7 +1562,7 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_nea
 #[test]
 fn a_floor_at_full_scale_is_the_first_echo_and_the_layout_is_a_ceiling_at_each_floor() {
     let layout = mono(InterpolationMode::Linear);
-    let rig = Rig::at(&layout, &controls(0.1, 0.9, 0.0), khz8());
+    let rig = Rig::at_rest(&layout, &controls(0.1, 0.9, 0.0), khz8());
     assert_eq!(frames_of(rig.delay.tail(Db::new(0.0))), 802);
     for floor in [Db::new(-30.0), Db::new(-60.0), Db::new(-120.0)] {
         assert!(
@@ -1642,7 +1648,7 @@ fn a_delay_with_its_time_moving_reaches_rest_at_the_highest_feedback() {
         let layout =
             DelayLayout::new(ChannelCount::STEREO, max_delay(MAX)).with_interpolation(mode);
         let c = controls(0.005, Feedback::MAX_STABLE.get(), 0.0);
-        let mut rig = Rig::at(&layout, &c, rate);
+        let mut rig = Rig::at_rest(&layout, &c, rate);
         assert!(rig.delay.is_at_rest());
         flush_denormals::with_no_denormals(|| {
             let burst = vec![

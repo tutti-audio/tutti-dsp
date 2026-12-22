@@ -116,7 +116,7 @@ fn a_slice_converts_like_from_taps() {
     );
 }
 
-fn hz(v: f64) -> Hz {
+fn hertz(v: f64) -> Hz {
     Hz::new(v)
 }
 
@@ -131,7 +131,7 @@ fn the_highpass_zero_is_the_matched_z_image_of_the_analog_zero() {
         (50.0, 44_100.0),
         (10_000.0, 44_100.0),
     ] {
-        let shaping = NoiseShaping::highpass(hz(corner), rate(sample_rate)).unwrap();
+        let shaping = NoiseShaping::highpass(hertz(corner), rate(sample_rate)).unwrap();
         assert_eq!(shaping.order(), 1);
         let zero = -shaping.taps()[0];
         let want = f64::exp(-core::f64::consts::TAU * corner / sample_rate);
@@ -148,7 +148,7 @@ fn the_highpass_zero_is_the_matched_z_image_of_the_analog_zero() {
 #[test]
 fn the_highpass_power_doubles_at_the_corner_at_every_rate() {
     for sample_rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
-        let shaping = NoiseShaping::highpass(hz(200.0), rate(sample_rate)).unwrap();
+        let shaping = NoiseShaping::highpass(hertz(200.0), rate(sample_rate)).unwrap();
         let ratio = ntf_power(shaping.taps(), 200.0, sample_rate)
             / ntf_power(shaping.taps(), 0.0, sample_rate);
         assert!((ratio - 2.0).abs() < 0.02, "{sample_rate} Hz: {ratio}");
@@ -160,7 +160,7 @@ fn the_highpass_power_doubles_at_the_corner_at_every_rate() {
 #[test]
 fn the_highpass_ntf_log_magnitude_integrates_to_zero() {
     for corner in [20.0, 1000.0, 10_000.0, 22_000.0] {
-        let shaping = NoiseShaping::highpass(hz(corner), rate(48_000.0)).unwrap();
+        let shaping = NoiseShaping::highpass(hertz(corner), rate(48_000.0)).unwrap();
         assert!(mean_ln_ntf(shaping.taps()).abs() < 1e-9, "{corner} Hz");
     }
 }
@@ -171,12 +171,12 @@ fn the_highpass_corner_is_in_zero_to_nyquist() {
     let r = rate(48_000.0);
     for corner in [0.0, -1.0, 24_000.0, 30_000.0, f64::NAN, f64::INFINITY] {
         assert_eq!(
-            NoiseShaping::highpass(hz(corner), r),
+            NoiseShaping::highpass(hertz(corner), r),
             Err(NoiseShapingError::Corner),
             "{corner}"
         );
     }
-    assert!(NoiseShaping::highpass(hz(23_999.0), r).is_ok());
+    assert!(NoiseShaping::highpass(hertz(23_999.0), r).is_ok());
 }
 
 fn order(l: u8) -> SigmaDeltaOrder {

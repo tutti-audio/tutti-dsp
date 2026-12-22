@@ -52,12 +52,12 @@ fn design(plant: &[[Vec<f64>; 2]; 2], design: &CrosstalkDesign) -> CrosstalkFilt
 
 type Matrix = [[Complex64; 2]; 2];
 
-fn cx(re: f64, im: f64) -> Complex64 {
+fn complex(re: f64, im: f64) -> Complex64 {
     Complex64::new(re, im)
 }
 
 fn mul(a: &Matrix, b: &Matrix) -> Matrix {
-    let mut c = [[cx(0.0, 0.0); 2]; 2];
+    let mut c = [[complex(0.0, 0.0); 2]; 2];
     for i in 0..2 {
         for j in 0..2 {
             c[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j];
@@ -88,21 +88,27 @@ fn plus_beta(a: &Matrix, beta: f64) -> Matrix {
 
 /// The plant at the angular frequency `w`, by the DTFT of its taps.
 fn plant_at(plant: &[[Vec<f64>; 2]; 2], w: f64) -> Matrix {
-    let at = |i: usize, j: usize| {
+    let plant_entry = |i: usize, j: usize| {
         let (re, im) = dtft(&plant[i][j], w);
-        cx(re, im)
+        complex(re, im)
     };
-    [[at(0, 0), at(0, 1)], [at(1, 0), at(1, 1)]]
+    [
+        [plant_entry(0, 0), plant_entry(0, 1)],
+        [plant_entry(1, 0), plant_entry(1, 1)],
+    ]
 }
 
 /// The filters at `w` times `e^{jwm}`, `K[o][i]` from the taps of path `(i, o)`, by the DTFT.
 fn filters_at(filters: &CrosstalkFilters, w: f64) -> Matrix {
     let m = filters.delay().get() as f64;
-    let at = |o: usize, i: usize| {
+    let filter_entry = |o: usize, i: usize| {
         let (re, im) = dtft(filters.taps(i, o).unwrap(), w);
-        cx(re, im) * cx(0.0, w * m).exp()
+        complex(re, im) * complex(0.0, w * m).exp()
     };
-    [[at(0, 0), at(0, 1)], [at(1, 0), at(1, 1)]]
+    [
+        [filter_entry(0, 0), filter_entry(0, 1)],
+        [filter_entry(1, 0), filter_entry(1, 1)],
+    ]
 }
 
 /// The transform's bins to check: a spread over the circle, including DC and Nyquist.
@@ -179,15 +185,15 @@ fn the_error_is_beta_over_the_smallest_singular_value_squared_plus_beta() {
         let residual = {
             let inv = cramer(&plus_beta(&g, beta));
             [
-                [cx(1.0, 0.0) - inv[0][0] * beta, -inv[0][1] * beta],
-                [-inv[1][0] * beta, cx(1.0, 0.0) - inv[1][1] * beta],
+                [complex(1.0, 0.0) - inv[0][0] * beta, -inv[0][1] * beta],
+                [-inv[1][0] * beta, complex(1.0, 0.0) - inv[1][1] * beta],
             ]
         };
         close(&product, &residual, 1e-10);
         // The error matrix `I - C K` is Hermitian: its largest eigenvalue by the 2 by 2 closed form.
         let error = [
-            [cx(1.0, 0.0) - product[0][0], -product[0][1]],
-            [-product[1][0], cx(1.0, 0.0) - product[1][1]],
+            [complex(1.0, 0.0) - product[0][0], -product[0][1]],
+            [-product[1][0], complex(1.0, 0.0) - product[1][1]],
         ];
         let (tr, det) = (
             error[0][0].re + error[1][1].re,
@@ -222,7 +228,10 @@ fn a_vanishing_regularisation_gives_the_exact_inverse() {
         close(&filters_at(&filters, w), &cramer(&c), 1e-8);
         close(
             &mul(&c, &filters_at(&filters, w)),
-            &[[cx(1.0, 0.0), cx(0.0, 0.0)], [cx(0.0, 0.0), cx(1.0, 0.0)]],
+            &[
+                [complex(1.0, 0.0), complex(0.0, 0.0)],
+                [complex(0.0, 0.0), complex(1.0, 0.0)],
+            ],
             1e-8,
         );
     }
@@ -348,16 +357,16 @@ fn the_matrix_followed_by_the_plant_returns_the_delayed_input() {
 #[test]
 fn a_plant_at_another_rate_is_brought_to_the_rate() {
     let plant = shadow(3, 0.7, 8);
-    let m = |i: usize, j: usize| &plant[i][j][..];
+    let measured = |i: usize, j: usize| &plant[i][j][..];
     let left = HrtfMeasurement {
         direction: direction(30.0),
-        left: m(0, 0),
-        right: m(1, 0),
+        left: measured(0, 0),
+        right: measured(1, 0),
     };
     let right = HrtfMeasurement {
         direction: direction(-30.0),
-        left: m(0, 1),
-        right: m(1, 1),
+        left: measured(0, 1),
+        right: measured(1, 1),
     };
     let filters = CrosstalkFilters::design(
         &left,
@@ -375,16 +384,16 @@ fn what_cannot_be_inverted_is_refused_by_name() {
     let plant = shadow(3, 0.7, 8);
     let ok = CrosstalkDesign::new(Samples::new(64));
     let make = |plant: &[[Vec<f64>; 2]; 2], d: &CrosstalkDesign| {
-        let m = |i: usize, j: usize| &plant[i][j][..];
+        let measured = |i: usize, j: usize| &plant[i][j][..];
         let left = HrtfMeasurement {
             direction: direction(30.0),
-            left: m(0, 0),
-            right: m(1, 0),
+            left: measured(0, 0),
+            right: measured(1, 0),
         };
         let right = HrtfMeasurement {
             direction: direction(-30.0),
-            left: m(0, 1),
-            right: m(1, 1),
+            left: measured(0, 1),
+            right: measured(1, 1),
         };
         CrosstalkFilters::design(&left, &right, RATE, RATE, d).err()
     };

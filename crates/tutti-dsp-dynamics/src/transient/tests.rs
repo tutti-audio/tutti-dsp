@@ -5,7 +5,7 @@ use tutti_units::Seconds;
 
 use super::*;
 use crate::TransientTime;
-use crate::testing::{CUTS, db, linear, render};
+use crate::testing::{CUTS, decibels, linear, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const FAST: f64 = 0.001; // 48 frames
@@ -42,7 +42,10 @@ fn gains(s: &mut TransientShaper<f64>, input: &[f64]) -> Vec<f64> {
     let out = render(ChannelCount::MONO, input, usize::MAX, |_, block| {
         still(s, block).unwrap();
     });
-    out.iter().zip(input).map(|(&y, &x)| db(y / x)).collect()
+    out.iter()
+        .zip(input)
+        .map(|(&y, &x)| decibels(y / x))
+        .collect()
 }
 
 /// A step from silence to a constant: both envelopes are one-pole rises, `f = 1 - e^(-k / tf)` and
@@ -183,7 +186,7 @@ fn a_non_finite_sample_does_not_latch() {
     });
     assert!(out[100].is_nan());
     assert!(out[101..].iter().all(|y| y.is_finite()));
-    assert!(db(f64::from(out[5_999] / 0.5)).abs() < 0.5);
+    assert!(decibels(f64::from(out[5_999] / 0.5)).abs() < 0.5);
 
     let mut s = shaper::<f32>(ChannelCount::MONO, 6.0, 6.0);
     input[100] = f32::INFINITY;
@@ -389,7 +392,7 @@ fn driven_gains(
     })
     .iter()
     .zip(input)
-    .map(|(&y, &x)| db(y / x))
+    .map(|(&y, &x)| decibels(y / x))
     .collect()
 }
 

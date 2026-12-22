@@ -44,7 +44,7 @@ fn ratio_tolerance_db(bins: usize) -> f64 {
     10.0 * (1.0 + relative).log10()
 }
 
-fn db(ratio: f64) -> f64 {
+fn decibels(ratio: f64) -> f64 {
     10.0 * ratio.log10()
 }
 
@@ -171,7 +171,7 @@ fn octave_slopes(noise: &mut Noise<f64>, first: usize, last: usize) -> (Vec<f64>
         edges.push(edges.last().unwrap() * 2);
     }
     let powers: Vec<f64> = edges.windows(2).map(|w| band(&psd, w[0], w[1])).collect();
-    let slopes = powers.windows(2).map(|p| db(p[1] / p[0])).collect();
+    let slopes = powers.windows(2).map(|p| decibels(p[1] / p[0])).collect();
     (slopes, ratio_tolerance_db(first))
 }
 
@@ -187,7 +187,7 @@ fn pink_power_falls_three_db_an_octave() {
     assert_eq!(slopes.len(), 3);
     for (k, s) in slopes.iter().enumerate() {
         assert!(
-            (s + db(2.0)).abs() < tolerance + 0.1,
+            (s + decibels(2.0)).abs() < tolerance + 0.1,
             "octave {k}: {s} dB, tolerance {tolerance}"
         );
     }
@@ -205,10 +205,10 @@ fn brown_power_falls_six_db_an_octave() {
     let w = |bin: f64| core::f64::consts::TAU * bin / SEGMENT as f64;
     let leak = (1.0 / 512.0f64).powi(2) / w(64.0).powi(2);
     let sampling = w(1024.0).powi(2) / 12.0;
-    let bend = db(1.0 + leak + sampling);
+    let bend = decibels(1.0 + leak + sampling);
     for (k, s) in slopes.iter().enumerate() {
         assert!(
-            (s + db(4.0)).abs() < tolerance + bend,
+            (s + decibels(4.0)).abs() < tolerance + bend,
             "octave {k}: {s} dB, tolerance {tolerance} + {bend}"
         );
     }
@@ -279,7 +279,7 @@ fn the_pink_filter_is_a_three_db_slope_within_the_stated_band() {
             let octaves = i as f64 / 200.0 * (1_500.0f64 / 47.0).log2();
             (
                 octaves,
-                db(pink_power(w(47.0 * 2.0f64.powf(octaves)))) + 3.0103 * octaves,
+                decibels(pink_power(w(47.0 * 2.0f64.powf(octaves)))) + 3.0103 * octaves,
             )
         })
         .collect();
@@ -432,10 +432,10 @@ fn blue_power_rises_three_db_an_octave() {
     let (slopes, tolerance) = octave_slopes(&mut Noise::new(NoiseColour::Blue, 12), 32, 512);
     assert_eq!(slopes.len(), 3);
     let w = |bin: f64| core::f64::consts::TAU * bin / SEGMENT as f64;
-    let bend = db(1.0 + w(512.0).powi(2) / 12.0);
+    let bend = decibels(1.0 + w(512.0).powi(2) / 12.0);
     for (k, s) in slopes.iter().enumerate() {
         assert!(
-            (s - db(2.0)).abs() < tolerance + 0.1 + bend,
+            (s - decibels(2.0)).abs() < tolerance + 0.1 + bend,
             "octave {k}: {s} dB, tolerance {tolerance} + 0.1 + {bend}"
         );
     }
@@ -449,10 +449,10 @@ fn violet_power_rises_six_db_an_octave() {
     let (slopes, tolerance) = octave_slopes(&mut Noise::new(NoiseColour::Violet, 13), 64, 1024);
     assert_eq!(slopes.len(), 3);
     let w = |bin: f64| core::f64::consts::TAU * bin / SEGMENT as f64;
-    let bend = db(1.0 + w(1024.0).powi(2) / 12.0);
+    let bend = decibels(1.0 + w(1024.0).powi(2) / 12.0);
     for (k, s) in slopes.iter().enumerate() {
         assert!(
-            (s - db(4.0)).abs() < tolerance + bend,
+            (s - decibels(4.0)).abs() < tolerance + bend,
             "octave {k}: {s} dB, tolerance {tolerance} + {bend}"
         );
     }
@@ -487,7 +487,7 @@ fn the_responses_have_the_slopes_the_docs_state() {
         let line: Vec<f64> = (0..=200)
             .map(|i| {
                 let octaves = i as f64 / 200.0 * (1_500.0f64 / 94.0).log2();
-                db(power(w(94.0 * 2.0f64.powf(octaves)))) - slope * octaves
+                decibels(power(w(94.0 * 2.0f64.powf(octaves)))) - slope * octaves
             })
             .collect();
         let mean = line.iter().sum::<f64>() / line.len() as f64;

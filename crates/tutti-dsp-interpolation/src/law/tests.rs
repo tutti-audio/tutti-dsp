@@ -18,12 +18,12 @@ const LAWS: [Law; 9] = [
     Law::Smootherstep,
 ];
 
-fn at(t: f64) -> Normalized {
+fn normalized(t: f64) -> Normalized {
     Normalized::new(t).unwrap()
 }
 
-fn g(law: Law, t: f64) -> f64 {
-    law.eval(at(t)).get()
+fn eval(law: Law, t: f64) -> f64 {
+    law.eval(normalized(t)).get()
 }
 
 /// Every law starts at 0 and ends at 1, and the midpoints that are binary
@@ -32,27 +32,27 @@ fn g(law: Law, t: f64) -> f64 {
 #[test]
 fn every_law_runs_from_0_to_1_and_the_dyadic_midpoints_are_exact() {
     for law in LAWS {
-        assert_eq!(g(law, 0.0), 0.0, "{law:?} at 0");
-        assert_eq!(g(law, 1.0), 1.0, "{law:?} at 1");
+        assert_eq!(eval(law, 0.0), 0.0, "{law:?} at 0");
+        assert_eq!(eval(law, 1.0), 1.0, "{law:?} at 1");
     }
-    assert_eq!(g(Law::Linear, 0.5), 0.5);
-    assert_eq!(g(Law::Hold, 0.5), 0.0);
-    assert_eq!(g(Law::PowerIn(Exponent::new(2.0).unwrap()), 0.5), 0.25);
-    assert_eq!(g(Law::PowerOut(Exponent::new(2.0).unwrap()), 0.5), 0.75);
-    assert_eq!(g(Law::PowerInOut(Exponent::new(2.0).unwrap()), 0.5), 0.5);
-    assert_eq!(g(Law::Smootherstep, 0.5), 0.5);
+    assert_eq!(eval(Law::Linear, 0.5), 0.5);
+    assert_eq!(eval(Law::Hold, 0.5), 0.0);
+    assert_eq!(eval(Law::PowerIn(Exponent::new(2.0).unwrap()), 0.5), 0.25);
+    assert_eq!(eval(Law::PowerOut(Exponent::new(2.0).unwrap()), 0.5), 0.75);
+    assert_eq!(eval(Law::PowerInOut(Exponent::new(2.0).unwrap()), 0.5), 0.5);
+    assert_eq!(eval(Law::Smootherstep, 0.5), 0.5);
 }
 
 /// The unit steps: `Linear` is `t`, `Hold` is 0 until the end.
 #[test]
 fn linear_is_t_and_hold_steps_at_the_end() {
     for t in [0.0, 0.125, 0.5, 0.75, 1.0] {
-        assert_eq!(g(Law::Linear, t), t);
+        assert_eq!(eval(Law::Linear, t), t);
     }
     for t in [0.0, 0.25, 0.75, 1.0_f64.next_down()] {
-        assert_eq!(g(Law::Hold, t), 0.0, "Hold at {t}");
+        assert_eq!(eval(Law::Hold, t), 0.0, "Hold at {t}");
     }
-    assert_eq!(g(Law::Hold, 1.0), 1.0);
+    assert_eq!(eval(Law::Hold, 1.0), 1.0);
 }
 
 /// The integer exponents are multiplications: exact in binary fractions.
@@ -68,12 +68,12 @@ fn integer_powers_are_exact() {
         (5.0, 0.03125),
     ] {
         assert_eq!(
-            g(Law::PowerIn(Exponent::new(p).unwrap()), 0.5),
+            eval(Law::PowerIn(Exponent::new(p).unwrap()), 0.5),
             p_in,
             "PowerIn({p})"
         );
         assert_eq!(
-            g(Law::PowerOut(Exponent::new(p).unwrap()), 0.5),
+            eval(Law::PowerOut(Exponent::new(p).unwrap()), 0.5),
             1.0 - p_in,
             "PowerOut({p}) at 1/2"
         );
@@ -85,9 +85,9 @@ fn integer_powers_are_exact() {
         (5.0, 0.015_625),
     ] {
         let law = Law::PowerInOut(Exponent::new(p).unwrap());
-        assert_eq!(g(law, 0.25), at_quarter, "PowerInOut({p}) at 1/4");
-        assert_eq!(g(law, 0.75), 1.0 - at_quarter, "PowerInOut({p}) at 3/4");
-        assert_eq!(g(law, 0.5), 0.5, "PowerInOut({p}) at 1/2");
+        assert_eq!(eval(law, 0.25), at_quarter, "PowerInOut({p}) at 1/4");
+        assert_eq!(eval(law, 0.75), 1.0 - at_quarter, "PowerInOut({p}) at 3/4");
+        assert_eq!(eval(law, 0.5), 0.5, "PowerInOut({p}) at 1/2");
     }
 }
 
@@ -95,16 +95,16 @@ fn integer_powers_are_exact() {
 /// any other exponent is `t^p` to within a few `f64` ulps.
 #[test]
 fn other_exponents_follow_the_power() {
-    assert_eq!(g(Law::PowerIn(Exponent::new(0.5).unwrap()), 0.25), 0.5);
+    assert_eq!(eval(Law::PowerIn(Exponent::new(0.5).unwrap()), 0.25), 0.5);
     for (p, t) in [(1.7, 0.3), (0.3, 0.9), (7.5, 0.6)] {
         let want = f64::powf(t, p);
         assert!(
-            (g(Law::PowerIn(Exponent::new(p).unwrap()), t) - want).abs() < 1e-15,
+            (eval(Law::PowerIn(Exponent::new(p).unwrap()), t) - want).abs() < 1e-15,
             "PowerIn({p}) at {t}"
         );
         let want = 1.0 - f64::powf(1.0 - t, p);
         assert!(
-            (g(Law::PowerOut(Exponent::new(p).unwrap()), t) - want).abs() < 1e-15,
+            (eval(Law::PowerOut(Exponent::new(p).unwrap()), t) - want).abs() < 1e-15,
             "PowerOut({p}) at {t}"
         );
     }
@@ -118,7 +118,7 @@ fn exp_is_the_exponential_and_geometric_at_log_ratio() {
         for t in [0.1f64, 0.5, 0.9] {
             let want = (k * t).exp_m1() / k.exp_m1();
             assert!(
-                (g(Law::Exp(Curvature::new(k).unwrap()), t) - want).abs() < 1e-15,
+                (eval(Law::Exp(Curvature::new(k).unwrap()), t) - want).abs() < 1e-15,
                 "Exp({k}) at {t}"
             );
         }
@@ -127,7 +127,7 @@ fn exp_is_the_exponential_and_geometric_at_log_ratio() {
     let k = (to / from).ln();
     for t in [0.25, 0.5, 0.75] {
         let want = from * (to / from).powf(t);
-        let got = from + (to - from) * g(Law::Exp(Curvature::new(k).unwrap()), t);
+        let got = from + (to - from) * eval(Law::Exp(Curvature::new(k).unwrap()), t);
         assert!(
             (got - want).abs() < 1e-12 * want,
             "geometric at {t}: {got} vs {want}"
@@ -140,10 +140,10 @@ fn exp_is_the_exponential_and_geometric_at_log_ratio() {
 /// it is `t` exactly.
 #[test]
 fn exp_near_zero_curvature_is_linear() {
-    assert_eq!(g(Law::Exp(Curvature::new(0.0).unwrap()), 0.3), 0.3);
-    assert_eq!(g(Law::Exp(Curvature::new(-0.0).unwrap()), 0.3), 0.3);
+    assert_eq!(eval(Law::Exp(Curvature::new(0.0).unwrap()), 0.3), 0.3);
+    assert_eq!(eval(Law::Exp(Curvature::new(-0.0).unwrap()), 0.3), 0.3);
     for k in [1e-3, -1e-3, 1e-9, -1e-12, 1e-300] {
-        let got = g(Law::Exp(Curvature::new(k).unwrap()), 0.3);
+        let got = eval(Law::Exp(Curvature::new(k).unwrap()), 0.3);
         assert!((got - 0.3).abs() <= k.abs(), "Exp({k}): {got}");
     }
 }
@@ -156,14 +156,14 @@ fn the_extreme_curvatures_stay_finite_and_monotone() {
         let law = Law::Exp(Curvature::new(k).unwrap());
         let mut last = 0.0;
         for i in 0..=100 {
-            let v = g(law, f64::from(i) / 100.0);
+            let v = eval(law, f64::from(i) / 100.0);
             assert!(
                 v.is_finite() && v >= last && v <= 1.0,
                 "Exp({k}) at {i}: {v}"
             );
             last = v;
         }
-        assert_eq!(g(law, 1.0), 1.0);
+        assert_eq!(eval(law, 1.0), 1.0);
     }
 }
 
@@ -178,15 +178,19 @@ fn a_progress_outside_the_unit_interval_is_refused_or_clamped() {
     for law in LAWS {
         assert_eq!(
             law.eval(Normalized::clamped(-0.5)),
-            law.eval(at(0.0)),
+            law.eval(normalized(0.0)),
             "{law:?}"
         );
         assert_eq!(
             law.eval(Normalized::clamped(2.0)),
-            law.eval(at(1.0)),
+            law.eval(normalized(1.0)),
             "{law:?}"
         );
-        assert_eq!(law.eval(Normalized::clamped(f64::NAN)), at(0.0), "{law:?}");
+        assert_eq!(
+            law.eval(Normalized::clamped(f64::NAN)),
+            normalized(0.0),
+            "{law:?}"
+        );
     }
 }
 
@@ -227,7 +231,7 @@ fn every_law_meets_its_closed_form() {
         let mut prev = 0.0f64;
         for i in 0..=1000 {
             let t = f64::from(i) / 1000.0;
-            let v = g(s, t);
+            let v = eval(s, t);
             assert!(
                 (v - closed(s, t)).abs() < 1e-12,
                 "{s:?} at {t}: {v} vs {}",
@@ -245,7 +249,7 @@ fn every_law_meets_its_closed_form() {
 fn linear_returns_its_progress_bit_for_bit_in_f64() {
     for n in [1u32, 3, 7, 64, 97, 128, 1000] {
         for i in 0..n {
-            let t = at(f64::from(i + 1) / f64::from(n));
+            let t = normalized(f64::from(i + 1) / f64::from(n));
             assert_eq!(Law::Linear.eval(t).get().to_bits(), t.get().to_bits());
         }
     }
@@ -259,15 +263,15 @@ fn linear_returns_its_progress_bit_for_bit_in_f64() {
 fn exp_midpoint_and_fractional_power_meet_their_closed_forms() {
     for k in [4.0f64, -4.0, 1.0, 12.0] {
         let want = 1.0 / ((k / 2.0).exp() + 1.0);
-        let got = g(Law::Exp(Curvature::new(k).unwrap()), 0.5);
+        let got = eval(Law::Exp(Curvature::new(k).unwrap()), 0.5);
         assert!(
             (got - want).abs() < 1e-15,
             "Exp({k}) midpoint: {got} vs {want}"
         );
     }
-    let got = g(Law::PowerIn(Exponent::new(1.5).unwrap()), 0.25);
+    let got = eval(Law::PowerIn(Exponent::new(1.5).unwrap()), 0.25);
     assert!((got - 0.125).abs() < 1e-16, "0.25^1.5: {got}");
-    let got = g(Law::PowerIn(Exponent::new(2.5).unwrap()), 0.5);
+    let got = eval(Law::PowerIn(Exponent::new(2.5).unwrap()), 0.5);
     let want = 2f64.powf(-2.5);
     assert!((got - want).abs() < 1e-16, "0.5^2.5: {got} vs {want}");
 }

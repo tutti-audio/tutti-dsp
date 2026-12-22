@@ -77,29 +77,30 @@ pub enum HrtfError {
     Convolver(#[from] PartitionedResponseError),
 }
 
-/// A response `ir` measured at `from` read at `to`: the band-limited interpolation `y(t) = Σ x[m]
+/// A response `impulse_response` measured at `from` read at `to`: the band-limited interpolation `y(t) = Σ x[m]
 /// w(t - m)` at the output frames' positions (Julius O. Smith, *Physical Audio Signal Processing*,
 /// "Windowed Sinc Interpolation"), with the kernel's cutoff at the lower Nyquist so a response brought
 /// to a lower rate is band-limited first. The length scales with the rates, rounded up.
-pub(crate) fn resample(ir: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
+pub(crate) fn resample(impulse_response: &[f64], from: SampleRate, to: SampleRate) -> Vec<f64> {
     if from == to {
-        return ir.to_vec();
+        return impulse_response.to_vec();
     }
     let ratio = to.get() / from.get();
     let Some(kernel) = WindowedSinc::new(ratio.min(1.0), CROSSINGS, CosineWindow::BLACKMAN) else {
-        return ir.to_vec();
+        return impulse_response.to_vec();
     };
     let reach = kernel.half_width();
-    let frames = <f64 as Real>::ceil(ir.len() as f64 * ratio) as usize;
+    let frames = <f64 as Real>::ceil(impulse_response.len() as f64 * ratio) as usize;
     (0..frames)
         .map(|j| {
             let t = j as f64 / ratio;
             let first = <f64 as Real>::ceil(t - reach).max(0.0) as usize;
-            let last = (<f64 as Real>::floor(t + reach) as usize).min(ir.len().saturating_sub(1));
+            let last = (<f64 as Real>::floor(t + reach) as usize)
+                .min(impulse_response.len().saturating_sub(1));
             // The kernel is normalised for a cutoff at or under 1 in input samples, and a lower rate
             // has narrowed it by `ratio`: the sum is the interpolation at the input's rate.
             (first..=last)
-                .map(|m| ir[m] * kernel.weight(t - m as f64))
+                .map(|m| impulse_response[m] * kernel.weight(t - m as f64))
                 .sum::<f64>()
         })
         .collect()
@@ -159,15 +160,15 @@ impl<F: Float + FftFloat> HrtfSet<F> {
         let mut len = 0;
         for (measurement, m) in measurements.iter().enumerate() {
             let mut pair = Vec::with_capacity(2);
-            for ir in [m.left, m.right] {
-                if ir.len() != expected {
+            for impulse_response in [m.left, m.right] {
+                if impulse_response.len() != expected {
                     return Err(HrtfError::Length {
                         measurement,
                         expected,
-                        found: ir.len(),
+                        found: impulse_response.len(),
                     });
                 }
-                let samples: Vec<f64> = ir.iter().map(|s| s.to_f64()).collect();
+                let samples: Vec<f64> = impulse_response.iter().map(|s| s.to_f64()).collect();
                 if samples.iter().any(|s| !s.is_finite()) {
                     return Err(HrtfError::NotFinite { measurement });
                 }
@@ -276,16 +277,16 @@ struct Voice<F: Float + FftFloat> {
 /// use tutti_dsp_spatial::{HrtfBinaural, HrtfMeasurement, HrtfSet};
 /// use tutti_units::{Azimuth, Direction, Elevation, SampleRate, Samples};
 ///
-/// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+/// let direction = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
 /// let loud = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 /// let quiet = [0.5f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 /// let measurements = [
-///     HrtfMeasurement { direction: at(30.0), left: &loud, right: &quiet },
-///     HrtfMeasurement { direction: at(-30.0), left: &quiet, right: &loud },
+///     HrtfMeasurement { direction: direction(30.0), left: &loud, right: &quiet },
+///     HrtfMeasurement { direction: direction(-30.0), left: &quiet, right: &loud },
 /// ];
 /// let rate = SampleRate::HZ_48000;
 /// let set = Arc::new(HrtfSet::<f32>::new(&measurements, rate, rate, Samples::new(8)).unwrap());
-/// let mut renderer = HrtfBinaural::new(Arc::clone(&set), at(30.0), Samples::new(16));
+/// let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(30.0), Samples::new(16));
 ///
 /// let mut input = [0.0f32; 16];
 /// input[0] = 1.0;

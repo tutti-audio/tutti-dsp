@@ -74,8 +74,9 @@ fn the_spectrum_peaks_at_the_formant() {
         let peak = (500..2_500)
             .map(f64::from)
             .max_by(|&a, &c| {
-                let at = |hz: f64| dtft_magnitude(&event, std::f64::consts::TAU * hz / RATE.get());
-                at(a).total_cmp(&at(c))
+                let magnitude_of =
+                    |hz: f64| dtft_magnitude(&event, std::f64::consts::TAU * hz / RATE.get());
+                magnitude_of(a).total_cmp(&magnitude_of(c))
             })
             .unwrap();
         assert!((peak - 1_000.0).abs() < 20.0, "{pulses}: {peak}");

@@ -40,12 +40,12 @@ pub(crate) fn render<F: Float>(
 
 /// `20 log10 |x|`, the level of a gain that may be negative (a phase), which an `Amplitude`, and
 /// so [`Db::from_amplitude`], is not.
-pub(crate) fn db(x: f64) -> f64 {
+pub(crate) fn decibels(x: f64) -> f64 {
     20.0 * x.abs().log10()
 }
 
 /// The amplitude of `db` decibels.
-pub(crate) fn amp(db: f64) -> f64 {
+pub(crate) fn amplitude(db: f64) -> f64 {
     Db::new(db).to_amplitude().get()
 }
 

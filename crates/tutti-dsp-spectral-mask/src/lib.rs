@@ -50,9 +50,9 @@
 //!     *magnitudes.get_mut(FrameIndex::new(16), ColumnIndex::new(bin)).unwrap() += 1.0; // a click
 //! }
 //! let masks = hpss_masks(magnitudes.as_view(), HpssConfig::default()).unwrap();
-//! let at = |frame, bin| (FrameIndex::new(frame), ColumnIndex::new(bin));
-//! assert!(masks.harmonic[at(4, 8)] > 0.99);
-//! assert!(masks.percussive[at(16, 20)] > 0.99);
+//! let cell = |frame, bin| (FrameIndex::new(frame), ColumnIndex::new(bin));
+//! assert!(masks.harmonic[cell(4, 8)] > 0.99);
+//! assert!(masks.percussive[cell(16, 20)] > 0.99);
 //! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(any(test, feature = "stft")), no_std)]

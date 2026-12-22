@@ -6,7 +6,7 @@ use tutti_dsp_fixtures::{
 };
 use tutti_units::Samples;
 
-fn nz(n: usize) -> NonZeroUsize {
+fn non_zero(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
 }
 
@@ -23,14 +23,14 @@ fn response(mut filter: AllPassFilter<f64>, len: usize) -> Vec<f64> {
 
 fn lattice(delay: usize, gain: f64, len: usize) -> Vec<f64> {
     response(
-        AllPassFilter::new(AllPassForm::Lattice, nz(delay), coefficient(gain)),
+        AllPassFilter::new(AllPassForm::Lattice, non_zero(delay), coefficient(gain)),
         len,
     )
 }
 
 fn freeverb(delay: usize, gain: f64, len: usize) -> Vec<f64> {
     response(
-        AllPassFilter::new(AllPassForm::Freeverb, nz(delay), coefficient(gain)),
+        AllPassFilter::new(AllPassForm::Freeverb, non_zero(delay), coefficient(gain)),
         len,
     )
 }
@@ -120,7 +120,7 @@ fn an_f64_all_pass_is_its_difference_equation() {
         lat[n] = old - a * b[n];
     }
     for (form, want) in [(AllPassForm::Freeverb, &free), (AllPassForm::Lattice, &lat)] {
-        let mut ap = AllPassFilter::<f64>::new(form, nz(d), coefficient(a));
+        let mut ap = AllPassFilter::<f64>::new(form, non_zero(d), coefficient(a));
         let mut got = x.clone();
         ap.process(&mut got);
         assert_close(&got, want, 2.0f64.powi(-45));
@@ -140,7 +140,7 @@ fn the_read_tap_is_the_loop_signal_k_frames_back() {
         v[n] = x[n] + g * old;
     }
     for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
-        let mut filter = AllPassFilter::<f64>::new(form, nz(d), coefficient(g));
+        let mut filter = AllPassFilter::<f64>::new(form, non_zero(d), coefficient(g));
         for (n, &x) in x.iter().enumerate() {
             filter.tick(x);
             for k in 0..d.min(n + 1) {
@@ -189,7 +189,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
             (50, 0.999),
             (20, -0.999),
         ] {
-            let ap = AllPassFilter::<f64>::new(form, nz(d), coefficient(g));
+            let ap = AllPassFilter::<f64>::new(form, non_zero(d), coefficient(g));
             let Tail::Finite(tail) = ap.tail() else {
                 panic!("finite");
             };
@@ -225,7 +225,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
             }
         }
     }
-    let mut edge = AllPassFilter::<f64>::new(AllPassForm::Lattice, nz(3), coefficient(0.5));
+    let mut edge = AllPassFilter::<f64>::new(AllPassForm::Lattice, non_zero(3), coefficient(0.5));
     edge.retarget(AllPassCoefficient::MAX);
     assert!(matches!(edge.tail(), Tail::Finite(_)));
 }
@@ -233,7 +233,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
 /// Retargeting the coefficient moves the response.
 #[test]
 fn retargeting_the_coefficient_moves_the_response() {
-    let ap = AllPassFilter::<f64>::new(AllPassForm::Lattice, nz(3), coefficient(0.5));
+    let ap = AllPassFilter::<f64>::new(AllPassForm::Lattice, non_zero(3), coefficient(0.5));
     let mut moved = ap.clone();
     moved.retarget(coefficient(0.9));
     assert_ne!(response(moved, 20), response(ap, 20));
@@ -245,7 +245,7 @@ fn retargeting_the_coefficient_moves_the_response() {
 #[test]
 fn a_non_finite_input_does_not_latch_in_a_loop() {
     for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
-        let new = || AllPassFilter::<f32>::new(form, nz(5), coefficient(0.6));
+        let new = || AllPassFilter::<f32>::new(form, non_zero(5), coefficient(0.6));
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let mut filter = new();
             let mut first = vec![0.25f32; 24];
@@ -277,7 +277,7 @@ fn tick_at_is_the_filter_of_the_delay_it_reads() {
     let at =
         |frames: f64| ReadPosition::from_samples(Samples::new(0)).saturating_add_frames(frames);
     for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
-        let make = |d| AllPassFilter::<f64>::new(form, nz(d), coefficient(0.6));
+        let make = |d| AllPassFilter::<f64>::new(form, non_zero(d), coefficient(0.6));
         let (mut plain, mut ticked) = (make(11), make(11));
         let (mut roomy, mut exact) = (make(30), make(11));
         for (n, &x) in x.iter().enumerate() {

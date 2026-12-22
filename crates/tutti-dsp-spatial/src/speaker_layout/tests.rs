@@ -6,12 +6,12 @@ use tutti_buffers::MAX_CHANNELS;
 use super::*;
 use crate::direction_set::{dot, norm, unit_vector};
 
-fn at(azimuth: f64, elevation: f64) -> Direction {
+fn direction(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 }
 
 fn ring(azimuths: &[f64]) -> SpeakerLayout {
-    let directions: Vec<Direction> = azimuths.iter().map(|&a| at(a, 0.0)).collect();
+    let directions: Vec<Direction> = azimuths.iter().map(|&a| direction(a, 0.0)).collect();
     SpeakerLayout::new(&directions).unwrap()
 }
 
@@ -20,7 +20,7 @@ fn cube() -> SpeakerLayout {
     let elevation = (1.0f64 / 3.0f64.sqrt()).asin().to_degrees();
     let directions: Vec<Direction> = [45.0, 135.0, -135.0, -45.0]
         .iter()
-        .flat_map(|&a| [at(a, elevation), at(a, -elevation)])
+        .flat_map(|&a| [direction(a, elevation), direction(a, -elevation)])
         .collect();
     SpeakerLayout::new(&directions).unwrap()
 }
@@ -42,7 +42,7 @@ fn grid() -> Vec<Direction> {
     let mut grid = Vec::new();
     for azimuth in (-180..180).step_by(15) {
         for elevation in (-75..=75).step_by(15) {
-            grid.push(at(f64::from(azimuth), f64::from(elevation)));
+            grid.push(direction(f64::from(azimuth), f64::from(elevation)));
         }
     }
     grid
@@ -55,7 +55,7 @@ fn a_stereo_pair_obeys_the_tangent_law() {
     let stereo = ring(&[30.0, -30.0]);
     for azimuth in (-30..=30).step_by(5) {
         let a = f64::from(azimuth);
-        let gains = stereo.gains(at(a, 0.0));
+        let gains = stereo.gains(direction(a, 0.0));
         let [left, right] = [gains.as_slice()[0], gains.as_slice()[1]];
         let law = a.to_radians().tan() / 30.0f64.to_radians().tan();
         assert!(
@@ -153,15 +153,15 @@ fn nearest_speaker(layout: &SpeakerLayout, direction: Direction) -> usize {
 fn a_direction_outside_the_speakers_is_the_nearest_speaker() {
     let stereo = ring(&[30.0, -30.0]);
     // Behind the pair, 150 degrees from both: the lower index.
-    assert_eq!(stereo.gains(at(180.0, 0.0)).as_slice(), &[1.0, 0.0]);
-    assert_eq!(stereo.gains(at(90.0, 0.0)).as_slice(), &[1.0, 0.0]);
-    assert_eq!(stereo.gains(at(-90.0, 0.0)).as_slice(), &[0.0, 1.0]);
+    assert_eq!(stereo.gains(direction(180.0, 0.0)).as_slice(), &[1.0, 0.0]);
+    assert_eq!(stereo.gains(direction(90.0, 0.0)).as_slice(), &[1.0, 0.0]);
+    assert_eq!(stereo.gains(direction(-90.0, 0.0)).as_slice(), &[0.0, 1.0]);
     let surround = SpeakerLayout::try_from(SoundSystem::Surround714).unwrap();
     assert!(
-        surround.can_cover(at(0.0, 90.0)),
+        surround.can_cover(direction(0.0, 90.0)),
         "above is inside the tops"
     );
-    let below = at(0.0, -90.0);
+    let below = direction(0.0, -90.0);
     assert!(!surround.can_cover(below), "below has no speaker");
     let gains = surround.gains(below);
     let heard: Vec<usize> = (0..surround.len())
@@ -169,7 +169,7 @@ fn a_direction_outside_the_speakers_is_the_nearest_speaker() {
         .collect();
     assert_eq!(heard, [nearest_speaker(&surround, below)]);
     assert_eq!(gains.as_slice()[heard[0]], 1.0);
-    let axis = ring(&[0.0, 90.0, 180.0, -90.0]).gains(at(0.0, 90.0));
+    let axis = ring(&[0.0, 90.0, 180.0, -90.0]).gains(direction(0.0, 90.0));
     assert_eq!(axis.as_slice().iter().sum::<f64>(), 1.0);
     assert_eq!(power(&axis), 1.0);
 }
@@ -186,13 +186,13 @@ fn every_direction_gets_gains_and_a_covered_one_keeps_its_base() {
         ring(&[30.0, -30.0, 0.0, 110.0, -110.0]),
         cube(),
         SpeakerLayout::try_from(SoundSystem::Surround714).unwrap(),
-        SpeakerLayout::new(&[at(0.0, 0.0)]).unwrap(),
+        SpeakerLayout::new(&[direction(0.0, 0.0)]).unwrap(),
     ];
     for (l, layout) in layouts.iter().enumerate() {
         let (mut covered, mut outside) = (0, 0);
         for azimuth in (-180..180).step_by(5) {
             for elevation in (-90..=90).step_by(5) {
-                let direction = at(f64::from(azimuth), f64::from(elevation));
+                let direction = direction(f64::from(azimuth), f64::from(elevation));
                 let gains = layout.gains(direction);
                 assert_eq!(gains.as_slice().len(), layout.len());
                 assert!(gains.as_slice().iter().all(|&g| g >= 0.0 && g.is_finite()));
@@ -234,8 +234,8 @@ fn every_direction_gets_gains_and_a_covered_one_keeps_its_base() {
 #[test]
 fn a_ring_ignores_the_elevation_of_the_source() {
     let layout = SpeakerLayout::try_from(SoundSystem::Surround50).unwrap();
-    let flat = layout.gains(at(70.0, 0.0));
-    let raised = layout.gains(at(70.0, 40.0));
+    let flat = layout.gains(direction(70.0, 0.0));
+    let raised = layout.gains(direction(70.0, 40.0));
     for (a, b) in flat.as_slice().iter().zip(raised.as_slice()) {
         assert!((a - b).abs() < 1e-12);
     }
@@ -246,7 +246,7 @@ fn a_ring_ignores_the_elevation_of_the_source() {
 fn a_bad_layout_is_refused_by_name() {
     assert_eq!(SpeakerLayout::new(&[]).unwrap_err(), LayoutError::Empty);
     let many: Vec<Direction> = (0..=MAX_CHANNELS)
-        .map(|i| at(i as f64 * 20.0, 0.0))
+        .map(|i| direction(i as f64 * 20.0, 0.0))
         .collect();
     assert_eq!(
         SpeakerLayout::new(&many).unwrap_err(),
@@ -255,14 +255,19 @@ fn a_bad_layout_is_refused_by_name() {
         }
     );
     assert_eq!(
-        SpeakerLayout::new(&[at(10.0, 0.0), at(50.0, 0.0), at(10.0, 0.0)]).unwrap_err(),
+        SpeakerLayout::new(&[
+            direction(10.0, 0.0),
+            direction(50.0, 0.0),
+            direction(10.0, 0.0)
+        ])
+        .unwrap_err(),
         LayoutError::Coincident {
             first: 0,
             second: 2
         }
     );
     assert_eq!(
-        SpeakerLayout::new(&[at(0.0, 0.0), at(180.0, 0.0)]).unwrap_err(),
+        SpeakerLayout::new(&[direction(0.0, 0.0), direction(180.0, 0.0)]).unwrap_err(),
         LayoutError::Degenerate
     );
 }
@@ -270,8 +275,8 @@ fn a_bad_layout_is_refused_by_name() {
 /// One speaker gets everything, whatever the direction.
 #[test]
 fn a_single_speaker_takes_the_whole_source() {
-    let mono = SpeakerLayout::new(&[at(0.0, 0.0)]).unwrap();
-    assert_eq!(mono.gains(at(120.0, -30.0)).as_slice(), &[1.0]);
+    let mono = SpeakerLayout::new(&[direction(0.0, 0.0)]).unwrap();
+    assert_eq!(mono.gains(direction(120.0, -30.0)).as_slice(), &[1.0]);
 }
 
 /// A standard system's layout leaves the LFE out and has one speaker for every other channel.
@@ -299,7 +304,10 @@ fn a_system_layout_has_its_loudspeakers_without_the_lfe() {
 #[test]
 fn the_gains_blend_and_land_on_both_ends() {
     let layout = ring(&[30.0, -30.0]);
-    let (a, b) = (layout.gains(at(30.0, 0.0)), layout.gains(at(-30.0, 0.0)));
+    let (a, b) = (
+        layout.gains(direction(30.0, 0.0)),
+        layout.gains(direction(-30.0, 0.0)),
+    );
     assert_eq!(a.lerp(&b, 0, 8), a);
     assert_eq!(a.lerp(&b, 8, 8), b);
     let half = a.lerp(&b, 4, 8);
@@ -313,11 +321,14 @@ fn a_direction_that_is_not_finite_is_the_front() {
         ring(&[30.0, -30.0]),
         ring(&[0.0, 90.0, 180.0, -90.0]),
         cube(),
-        SpeakerLayout::new(&[at(0.0, 0.0)]).unwrap(),
+        SpeakerLayout::new(&[direction(0.0, 0.0)]).unwrap(),
     ];
     for layout in &layouts {
         for azimuth in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(layout.gains(at(azimuth, 20.0)), layout.gains(at(0.0, 20.0)));
+            assert_eq!(
+                layout.gains(direction(azimuth, 20.0)),
+                layout.gains(direction(0.0, 20.0))
+            );
         }
     }
 }
@@ -379,12 +390,12 @@ fn a_symmetric_spread_on_a_symmetric_layout_is_symmetric() {
         let g = g.as_slice();
         [g[1], g[0], g[2], g[4], g[3]]
     };
-    let ahead = five.mdap_gains(at(0.0, 0.0), spread(12.0));
+    let ahead = five.mdap_gains(direction(0.0, 0.0), spread(12.0));
     assert!((ahead.as_slice()[0] - ahead.as_slice()[1]).abs() < 1e-12);
     assert!((ahead.as_slice()[3] - ahead.as_slice()[4]).abs() < 1e-12);
     for azimuth in [10.0, 25.0, 60.0, 90.0, 150.0] {
-        let left = five.mdap_gains(at(azimuth, 0.0), spread(12.0));
-        let right = five.mdap_gains(at(-azimuth, 0.0), spread(12.0));
+        let left = five.mdap_gains(direction(azimuth, 0.0), spread(12.0));
+        let right = five.mdap_gains(direction(-azimuth, 0.0), spread(12.0));
         for (l, r) in mirror_five(&left).iter().zip(right.as_slice()) {
             assert!((l - r).abs() < 1e-12, "azimuth {azimuth}");
         }
@@ -393,12 +404,12 @@ fn a_symmetric_spread_on_a_symmetric_layout_is_symmetric() {
     // The octahedron: its faces are triangles, so its bases mirror too. Speakers: front, back, left,
     // right, up, down; mirroring across the front swaps left and right.
     let octahedron = SpeakerLayout::new(&[
-        at(0.0, 0.0),
-        at(180.0, 0.0),
-        at(90.0, 0.0),
-        at(-90.0, 0.0),
-        at(0.0, 90.0),
-        at(0.0, -90.0),
+        direction(0.0, 0.0),
+        direction(180.0, 0.0),
+        direction(90.0, 0.0),
+        direction(-90.0, 0.0),
+        direction(0.0, 90.0),
+        direction(0.0, -90.0),
     ])
     .unwrap();
     let mirror_octahedron = |g: &VbapGains| {
@@ -406,8 +417,8 @@ fn a_symmetric_spread_on_a_symmetric_layout_is_symmetric() {
         [g[0], g[1], g[3], g[2], g[4], g[5]]
     };
     for (azimuth, elevation) in [(0.0, 0.0), (0.0, 40.0), (20.0, 10.0), (100.0, -30.0)] {
-        let left = octahedron.mdap_gains(at(azimuth, elevation), spread(25.0));
-        let right = octahedron.mdap_gains(at(-azimuth, elevation), spread(25.0));
+        let left = octahedron.mdap_gains(direction(azimuth, elevation), spread(25.0));
+        let right = octahedron.mdap_gains(direction(-azimuth, elevation), spread(25.0));
         for (l, r) in mirror_octahedron(&left).iter().zip(right.as_slice()) {
             assert!((l - r).abs() < 1e-12, "{azimuth} {elevation}");
         }
@@ -431,12 +442,12 @@ fn a_stereo_pair_spreads_by_the_tangent_law_of_each_virtual_source() {
         ((l5 * l5 + l15 * l15) / 2.0).sqrt(),
         ((r5 * r5 + r15 * r15) / 2.0).sqrt(),
     ];
-    let got = stereo.mdap_gains(at(10.0, 0.0), spread(5.0));
+    let got = stereo.mdap_gains(direction(10.0, 0.0), spread(5.0));
     for (g, w) in got.as_slice().iter().zip(want) {
         assert!((g - w).abs() < 1e-12, "{g} {w}");
     }
     // The point source at 10 degrees is not the same: the spread moves energy to the far speaker.
-    let point = stereo.gains(at(10.0, 0.0));
+    let point = stereo.gains(direction(10.0, 0.0));
     assert!(got.as_slice()[1] > point.as_slice()[1] + 1e-3);
 }
 
@@ -447,7 +458,7 @@ fn a_wider_spread_reaches_further() {
     let quad = ring(&[45.0, 135.0, -135.0, -45.0]);
     let mut last = -1.0;
     for degrees in [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0] {
-        let g = quad.mdap_gains(at(0.0, 0.0), spread(degrees));
+        let g = quad.mdap_gains(direction(0.0, 0.0), spread(degrees));
         let rear = g.as_slice()[1] + g.as_slice()[2];
         assert!(rear >= last, "{degrees}: {rear} after {last}");
         last = rear;
@@ -462,10 +473,10 @@ fn a_wider_spread_reaches_further() {
 #[test]
 fn the_virtual_sources_ring_the_source_at_the_spread() {
     for direction in [
-        at(0.0, 0.0),
-        at(30.0, 40.0),
-        at(-120.0, -20.0),
-        at(10.0, 85.0),
+        direction(0.0, 0.0),
+        direction(30.0, 40.0),
+        direction(-120.0, -20.0),
+        direction(10.0, 85.0),
     ] {
         for degrees in [5.0, 30.0, 90.0] {
             let p = unit_vector(direction);
@@ -491,8 +502,8 @@ fn the_virtual_sources_ring_the_source_at_the_spread() {
             assert!(across < 1e-9, "{direction:?} {degrees}: {across}");
         }
     }
-    let left = virtual_source(at(20.0, 0.0), spread(7.0), 0, 2);
-    let right = virtual_source(at(20.0, 0.0), spread(7.0), 1, 2);
+    let left = virtual_source(direction(20.0, 0.0), spread(7.0), 0, 2);
+    let right = virtual_source(direction(20.0, 0.0), spread(7.0), 1, 2);
     assert!((left.azimuth.get() - 27.0).abs() < 1e-9 && left.elevation.get().abs() < 1e-9);
     assert!((right.azimuth.get() - 13.0).abs() < 1e-9 && right.elevation.get().abs() < 1e-9);
 }
@@ -502,7 +513,7 @@ fn the_virtual_sources_ring_the_source_at_the_spread() {
 #[test]
 fn a_source_outside_the_layout_is_panned_at_any_spread() {
     let stereo = ring(&[30.0, -30.0]);
-    let outside = at(40.0, 0.0);
+    let outside = direction(40.0, 0.0);
     assert!(!stereo.can_cover(outside));
     assert_eq!(
         stereo.mdap_gains(outside, SpreadAngle::POINT),
@@ -515,8 +526,8 @@ fn a_source_outside_the_layout_is_panned_at_any_spread() {
         assert!(p > 0.0 && p <= 1.0 + 1e-12, "spread {degrees}: {p}");
     }
     assert_eq!(
-        stereo.mdap_gains(at(f64::NAN, 0.0), spread(5.0)),
-        stereo.mdap_gains(at(0.0, 0.0), spread(5.0))
+        stereo.mdap_gains(direction(f64::NAN, 0.0), spread(5.0)),
+        stereo.mdap_gains(direction(0.0, 0.0), spread(5.0))
     );
 }
 
@@ -529,8 +540,8 @@ fn a_source_outside_the_layout_is_panned_at_any_spread() {
 fn a_spread_past_the_edge_drops_the_energy_on_the_imaginary_speaker() {
     let stereo = ring(&[30.0, -30.0]);
     let closed = ring(&[30.0, -30.0, 180.0]);
-    let inside = stereo.gains(at(23.0, 0.0));
-    let outside = closed.gains(at(33.0, 0.0));
+    let inside = stereo.gains(direction(23.0, 0.0));
+    let outside = closed.gains(direction(33.0, 0.0));
     assert!(
         outside.as_slice()[2] > 0.0,
         "the imaginary speaker takes part"
@@ -541,7 +552,7 @@ fn a_spread_past_the_edge_drops_the_energy_on_the_imaginary_speaker() {
             ((a * a + b * b) / 2.0).sqrt()
         })
         .collect();
-    let got = stereo.mdap_gains(at(28.0, 0.0), spread(5.0));
+    let got = stereo.mdap_gains(direction(28.0, 0.0), spread(5.0));
     assert_eq!(got.as_slice().len(), 2);
     for (g, w) in got.as_slice().iter().zip(&want) {
         assert!((g - w).abs() < 1e-12, "{g} {w}");
@@ -560,7 +571,7 @@ fn a_horizon_source_spread_over_a_bed_with_height_drops_what_goes_below() {
     let system = tutti_buffers::SoundSystem::Surround714;
     let bed = SpeakerLayout::try_from(system).unwrap();
     let spread30 = spread(30.0);
-    let gains = bed.mdap_gains(at(0.0, 0.0), spread30);
+    let gains = bed.mdap_gains(direction(0.0, 0.0), spread30);
     assert_eq!(gains.as_slice().len(), bed.len());
 
     // Left/right symmetry: a speaker at azimuth `a` and the one at `-a` share a gain.
@@ -582,11 +593,11 @@ fn a_horizon_source_spread_over_a_bed_with_height_drops_what_goes_below() {
     // The bed with an imaginary speaker at the nadir, each virtual source panned over it, its gain
     // dropped.
     let mut all: Vec<Direction> = bed.directions().to_vec();
-    all.push(at(0.0, -90.0));
+    all.push(direction(0.0, -90.0));
     let closed = SpeakerLayout::new(&all).unwrap();
     let mut sums = vec![0.0; bed.len()];
     for k in 0..RING {
-        let v = virtual_source(at(0.0, 0.0), spread30, k, RING);
+        let v = virtual_source(direction(0.0, 0.0), spread30, k, RING);
         let g = closed.gains(v);
         for (sum, g) in sums.iter_mut().zip(g.as_slice()) {
             *sum += g * g;
@@ -612,7 +623,7 @@ fn a_spread_over_a_bed_has_at_most_unit_power_and_unit_power_where_covered() {
         }
     }
     for azimuth in [-170.0, -90.0, -30.0, 0.0, 45.0, 120.0] {
-        let gains = bed.mdap_gains(at(azimuth, 70.0), spread(20.0));
+        let gains = bed.mdap_gains(direction(azimuth, 70.0), spread(20.0));
         assert!((power(&gains) - 1.0).abs() < 1e-12, "{azimuth}");
     }
 }

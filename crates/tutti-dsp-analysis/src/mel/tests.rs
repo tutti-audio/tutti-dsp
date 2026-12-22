@@ -56,13 +56,17 @@ fn mel_of_zero_hz_is_zero_on_both_scales() {
 /// `15 + 27 = 42`.
 #[test]
 fn slaney_mel_follows_its_closed_form() {
-    let at = |hz: f64| MelScale::Slaney.mel(Hz::new(hz));
-    assert!((at(500.0) - 7.5).abs() < 1e-12);
-    assert!((at(1000.0) - 15.0).abs() < 1e-12);
-    assert!((at(6400.0) - 42.0).abs() < 1e-9, "{}", at(6400.0));
+    let slaney_mel = |hz: f64| MelScale::Slaney.mel(Hz::new(hz));
+    assert!((slaney_mel(500.0) - 7.5).abs() < 1e-12);
+    assert!((slaney_mel(1000.0) - 15.0).abs() < 1e-12);
+    assert!(
+        (slaney_mel(6400.0) - 42.0).abs() < 1e-9,
+        "{}",
+        slaney_mel(6400.0)
+    );
     for hz in [1001.0, 2500.0, 11_025.0] {
         let want = 15.0 + 27.0 * (hz / 1000.0f64).ln() / 6.4f64.ln();
-        assert!((at(hz) - want).abs() < 1e-9, "{hz}");
+        assert!((slaney_mel(hz) - want).abs() < 1e-9, "{hz}");
     }
 }
 
@@ -156,7 +160,7 @@ fn adjacent_triangles_sum_to_one_and_cross_at_half_height() {
     let b = bank(20, MelScale::Htk, MelNorm::Peak);
     for band in 0..19 {
         let (lo, hi) = (b.edges()[band + 1].get(), b.edges()[band + 2].get());
-        let at = |band: usize, k: usize| {
+        let weight = |band: usize, k: usize| {
             let (first, w) = weights(&b, band);
             k.checked_sub(first)
                 .and_then(|i| w.get(i))
@@ -165,7 +169,7 @@ fn adjacent_triangles_sum_to_one_and_cross_at_half_height() {
         };
         let mut crossing = (f64::MAX, 0.0);
         for k in (lo / WIDTH).ceil() as usize..=(hi / WIDTH).floor() as usize {
-            let (a, c) = (at(band, k), at(band + 1, k));
+            let (a, c) = (weight(band, k), weight(band + 1, k));
             assert!((a + c - 1.0).abs() < 1e-12, "band {band} bin {k}");
             let mid = k as f64 * WIDTH - (lo + hi) / 2.0;
             if mid.abs() < crossing.0 {

@@ -4,7 +4,9 @@ use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_section::SvfState;
 
 use super::*;
-use crate::testing::{CUTS, amp, db, exact_floor, linear, octaves, render, silence_frames};
+use crate::testing::{
+    CUTS, amplitude, decibels, exact_floor, linear, octaves, render, silence_frames,
+};
 
 /// A call on the band's own signal whose offsets are all zero.
 fn still_run<F: Float>(e: &mut DynamicEq<F>, b: &mut Block<'_, F>) {
@@ -73,10 +75,10 @@ fn steady_gain(c: &DynamicEqControls, frequency: f64, level: f64) -> f64 {
     let mut e = eq::<f64>(c);
     let input: Vec<f64> = sine(48_000, Hz::new(frequency), RATE)
         .iter()
-        .map(|&x| amp(level) * x)
+        .map(|&x| amplitude(level) * x)
         .collect();
     let out = run(&mut e, &input);
-    db(rms(&out[43_200..]) / rms(&input[43_200..]))
+    decibels(rms(&out[43_200..]) / rms(&input[43_200..]))
 }
 
 /// A band that does nothing leaves the signal bit for bit: the bell at 0 dB is the identity, with a
@@ -354,7 +356,7 @@ fn the_detector_averages_over_eight_periods_of_the_centre() {
         range: Db::new(100.0),
         ..controls(DynamicMode::Downward, -100.0, 4.0)
     });
-    let a = amp(-20.0);
+    let a = amplitude(-20.0);
     let input: Vec<f64> = sine(384, Hz::new(1_000.0), RATE)
         .iter()
         .map(|&x| a * x)
@@ -377,7 +379,7 @@ fn a_ratio_of_none_cuts_the_whole_excess() {
     };
     let tone = |c: &DynamicEqControls| {
         let mut e = eq::<f64>(c);
-        let a = amp(-18.0);
+        let a = amplitude(-18.0);
         let input: Vec<f64> = sine(4_800, Hz::new(1_000.0), RATE)
             .iter()
             .map(|&x| a * x)
@@ -1242,7 +1244,7 @@ fn a_driven_stride_moves_the_detector_with_the_centre_and_q() {
 #[test]
 fn the_threshold_and_range_follow_their_offsets_every_frame() {
     let x: Vec<f64> = loud_noise(400, 7);
-    let c = |range: f64| DynamicEqControls {
+    let controls_with = |range: f64| DynamicEqControls {
         ratio: None,
         times: Ballistics::new(Seconds::ZERO, Seconds::ZERO).unwrap(),
         range: Db::new(range),
@@ -1253,7 +1255,7 @@ fn the_threshold_and_range_follow_their_offsets_every_frame() {
     let reader = DynamicEqControls {
         ratio: Some(CompressionRatio::new(1_000.0).unwrap()),
         threshold: Db::new(-100.0),
-        ..c(100.0)
+        ..controls_with(100.0)
     };
     let zeros = Drive::all(0.0, x.len());
     let levels: Vec<f64> = gains(&mut eq(&reader), &x, &zeros)
@@ -1264,7 +1266,7 @@ fn the_threshold_and_range_follow_their_offsets_every_frame() {
     let mut drive = Drive::<f64>::all(0.0, x.len());
     drive.threshold = (0..x.len()).map(|i| (i % 13) as f64 * 3.0 - 20.0).collect();
     drive.range = (0..x.len()).map(|i| (i % 7) as f64 * 2.0 - 6.0).collect();
-    let got = gains(&mut eq(&c(12.0)), &x, &drive);
+    let got = gains(&mut eq(&controls_with(12.0)), &x, &drive);
     let mut seen = (false, false);
     for i in 0..x.len() {
         let over = levels[i] > -30.0 + drive.threshold[i];

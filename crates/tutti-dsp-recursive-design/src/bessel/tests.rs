@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{RATES, db, direct_response, response};
+use crate::testing::{RATES, direct_response, gain_db, response};
 use core::f64::consts::PI;
 use tutti_dsp_lti::Lti;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
@@ -184,7 +184,7 @@ fn the_digital_gain_at_the_cutoff_is_the_stated_one() {
                     .design(Hz::new(fc), rate)
                     .unwrap();
                 assert!(
-                    (db(&flat, fc) + 10.0 * 2.0_f64.log10()).abs() < 1e-9,
+                    (gain_db(&flat, fc) + 10.0 * 2.0_f64.log10()).abs() < 1e-9,
                     "{filter_type:?} {n}"
                 );
                 let delay = bessel(filter_type, n, NormalizedBy::Delay)
@@ -196,7 +196,7 @@ fn the_digital_gain_at_the_cutoff_is_the_stated_one() {
                         / theta_at(nn, 1.0).norm_sqr())
                     .log10();
                 assert!(
-                    (db(&delay, fc) - expected).abs() < 1e-8,
+                    (gain_db(&delay, fc) - expected).abs() < 1e-8,
                     "{filter_type:?} {n}"
                 );
             }

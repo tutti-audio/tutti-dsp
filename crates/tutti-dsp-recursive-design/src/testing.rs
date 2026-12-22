@@ -26,7 +26,7 @@ pub(crate) fn response(sos: &Sos, f: f64) -> Complex64 {
 }
 
 /// `|H|` of `sos` at `f` Hz, in decibels.
-pub(crate) fn db(sos: &Sos, f: f64) -> f64 {
+pub(crate) fn gain_db(sos: &Sos, f: f64) -> f64 {
     20.0 * (response(sos, f).norm_sqr().sqrt()).log10()
 }
 
@@ -63,8 +63,8 @@ pub(crate) fn mapped(response: crate::FilterType, omega: f64, fc: f64, rate: Sam
 /// highpass (the prototype's `omega = 0`).
 pub(crate) fn pass_end_db(sos: &Sos, response: crate::FilterType) -> f64 {
     match response {
-        crate::FilterType::HighPass => db(sos, sos.rate().get() / 2.0),
-        _ => db(sos, 0.0),
+        crate::FilterType::HighPass => gain_db(sos, sos.rate().get() / 2.0),
+        _ => gain_db(sos, 0.0),
     }
 }
 

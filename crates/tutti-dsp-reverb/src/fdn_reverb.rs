@@ -950,13 +950,13 @@ impl<F: Float> FdnReverb<F> {
         {
             return memo.tail;
         }
-        let at = |lengths: &[usize; MAX_LINES]| {
+        let figure_of = |lengths: &[usize; MAX_LINES]| {
             self.figure(rates, |i| lengths[i], depth, sweep, mixing, floor)
         };
         let tail = if lengths[0] == lengths[1] {
-            at(&lengths[0])
+            figure_of(&lengths[0])
         } else {
-            match (at(&lengths[0]), at(&lengths[1])) {
+            match (figure_of(&lengths[0]), figure_of(&lengths[1])) {
                 (Tail::Finite(a), Tail::Finite(b)) => Tail::Finite(a.max(b)),
                 (a, b) => a.max(b),
             }

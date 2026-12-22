@@ -23,7 +23,7 @@ fn secs(frames: f64) -> Seconds {
 
 /// Delay 240, attack 480, hold 192, decay 960, release 1440 frames; sustain 0.5.
 fn stages() -> EnvelopeStages {
-    EnvelopeStages::new(secs(480.0), secs(960.0), nz(0.5), secs(1440.0))
+    EnvelopeStages::new(secs(480.0), secs(960.0), normalized(0.5), secs(1440.0))
         .with_delay(secs(240.0))
         .with_hold(secs(192.0))
 }
@@ -46,20 +46,20 @@ fn frame_of(envelope: &mut Envelope, stage: EnvelopeStage) -> usize {
         + 1
 }
 
-fn nz(x: f64) -> Normalized {
+fn normalized(x: f64) -> Normalized {
     Normalized::new(x).unwrap()
 }
 
-fn amp(x: f64) -> Amplitude {
+fn amplitude(x: f64) -> Amplitude {
     Amplitude::new(x).unwrap()
 }
 
-fn db_of(level: Amplitude) -> f64 {
+fn decibels(level: Amplitude) -> f64 {
     Db::from_amplitude(level).get()
 }
 
 /// A dB-linear curve of `depth` decibels.
-fn db(depth: f64) -> EnvelopeCurve {
+fn db_linear(depth: f64) -> EnvelopeCurve {
     EnvelopeCurve::db_linear(Db::new(depth)).expect("a depth above zero")
 }
 
@@ -71,7 +71,7 @@ fn ceil(x: f64) -> usize {
 /// takes its own, whatever the sustain.
 #[test]
 fn a_stage_takes_its_authored_frames_at_the_stage_pace_for_both_curves() {
-    for curve in [EnvelopeCurve::LINEAR, db(60.0)] {
+    for curve in [EnvelopeCurve::LINEAR, db_linear(60.0)] {
         let stages = stages()
             .with_decay_curve(curve)
             .with_pace(EnvelopePace::Stage);
@@ -80,7 +80,7 @@ fn a_stage_takes_its_authored_frames_at_the_stage_pace_for_both_curves() {
         assert_eq!(frame_of(&mut envelope, EnvelopeStage::Hold), 480);
         assert_eq!(frame_of(&mut envelope, EnvelopeStage::Decay), 192);
         assert_eq!(frame_of(&mut envelope, EnvelopeStage::Sustain), 960);
-        assert_eq!(envelope.level(), amp(0.5));
+        assert_eq!(envelope.level(), amplitude(0.5));
         envelope.release();
         assert_eq!(frame_of(&mut envelope, EnvelopeStage::Idle), 1440);
         assert_eq!(envelope.level(), Amplitude::SILENT);
@@ -103,8 +103,8 @@ fn a_full_scale_fall_takes_the_share_of_the_scale_it_covers() {
     );
 
     let curved = stages()
-        .with_decay_curve(db(depth))
-        .with_release_curve(db(depth));
+        .with_decay_curve(db_linear(depth))
+        .with_release_curve(db_linear(depth));
     let mut envelope = runner(&curved);
     frame_of(&mut envelope, EnvelopeStage::Decay);
     assert_eq!(
@@ -126,13 +126,13 @@ fn a_full_scale_fall_takes_the_share_of_the_scale_it_covers() {
 fn a_db_linear_segment_falls_its_depth_over_its_time_in_a_straight_line() {
     let depth = 100.0;
     let decay = 4800.0;
-    let stages =
-        EnvelopeStages::new(secs(0.0), secs(decay), nz(0.0), secs(1.0)).with_decay_curve(db(depth));
+    let stages = EnvelopeStages::new(secs(0.0), secs(decay), normalized(0.0), secs(1.0))
+        .with_decay_curve(db_linear(depth));
     let design = EnvelopeDesign::new(&stages, rate());
     let leg = design.enter(EnvelopeStage::Decay, Amplitude::UNITY);
     assert!((leg.duration(rate()).get() * RATE - decay).abs() < 1e-9);
     for n in [1_usize, 480, 1200, 2400, 4799] {
-        let fell = -db_of(leg.level_at(frames(n)));
+        let fell = -decibels(leg.level_at(frames(n)));
         let want = depth * n as f64 / decay;
         assert!(
             (fell - want).abs() < 1e-11,
@@ -140,7 +140,7 @@ fn a_db_linear_segment_falls_its_depth_over_its_time_in_a_straight_line() {
         );
     }
     // The whole time is the whole depth.
-    assert!((-db_of(leg.end_level()) - depth).abs() < 1e-11);
+    assert!((-decibels(leg.end_level()) - depth).abs() < 1e-11);
 }
 
 /// The closed form `level_at(n)` is the per-frame increments of `step` applied `n` times, to
@@ -149,7 +149,7 @@ fn a_db_linear_segment_falls_its_depth_over_its_time_in_a_straight_line() {
 /// `(n + 1) epsilon` (absolute for a line, relative for a dB line).
 fn recurrence_matches<F: Real>(epsilon: f64) {
     let stages = stages()
-        .with_decay_curve(db(80.0))
+        .with_decay_curve(db_linear(80.0))
         .with_release_curve(EnvelopeCurve::LINEAR);
     let design = EnvelopeDesign::new(&stages, rate());
     for (stage, start) in [
@@ -157,7 +157,7 @@ fn recurrence_matches<F: Real>(epsilon: f64) {
         (EnvelopeStage::Decay, 1.0),
         (EnvelopeStage::Release, 0.75),
     ] {
-        let leg = design.enter(stage, amp(start));
+        let leg = design.enter(stage, amplitude(start));
         let mut level = F::from_design(leg.start_level().get());
         let n = (leg.duration(rate()).get() * RATE).floor() as usize;
         for k in 1..=n {
@@ -227,15 +227,15 @@ fn a_release_and_a_retrigger_start_from_the_current_level() {
 /// the full depth over exactly `T`: half of `T` on, `depth / 2` down from where it began.
 #[test]
 fn a_quick_release_ends_within_its_time() {
-    let stages = EnvelopeStages::new(secs(48.0), secs(4800.0), nz(0.8), secs(240_000.0))
-        .with_release_curve(db(100.0));
+    let stages = EnvelopeStages::new(secs(48.0), secs(4800.0), normalized(0.8), secs(240_000.0))
+        .with_release_curve(db_linear(100.0));
     let mut envelope = runner(&stages);
     envelope.advance(frames(48 + 10_000));
-    let before = db_of(envelope.level());
+    let before = decibels(envelope.level());
     envelope.release_within(secs(480.0));
     envelope.release();
     envelope.advance(frames(240));
-    assert!((before - db_of(envelope.level()) - 50.0).abs() < 1e-11);
+    assert!((before - decibels(envelope.level()) - 50.0).abs() < 1e-11);
     envelope.advance(frames(240));
     assert!(envelope.is_idle());
     assert_eq!(envelope.level(), Amplitude::SILENT);
@@ -245,7 +245,7 @@ fn a_quick_release_ends_within_its_time() {
 /// the cap is not slowed.
 #[test]
 fn a_quick_release_never_slows_a_shorter_release() {
-    let stages = EnvelopeStages::new(secs(0.0), secs(0.0), nz(1.0), secs(100.0))
+    let stages = EnvelopeStages::new(secs(0.0), secs(0.0), normalized(1.0), secs(100.0))
         .with_pace(EnvelopePace::Stage);
     let mut envelope = runner(&stages);
     envelope.release();
@@ -257,7 +257,7 @@ fn a_quick_release_never_slows_a_shorter_release() {
 /// the envelope is in its decay, and a zero release is silent at once.
 #[test]
 fn a_zero_length_stage_takes_no_frame() {
-    let stages = EnvelopeStages::new(secs(0.0), secs(960.0), nz(0.6), secs(0.0));
+    let stages = EnvelopeStages::new(secs(0.0), secs(960.0), normalized(0.6), secs(0.0));
     let mut envelope = runner(&stages);
     assert_eq!(envelope.stage(), EnvelopeStage::Decay);
     assert_eq!(envelope.level(), Amplitude::UNITY);
@@ -280,10 +280,10 @@ fn a_depth_that_is_no_fall_makes_no_curve() {
 #[test]
 fn a_time_under_a_trillionth_of_a_frame_is_a_zero_length_stage() {
     let tiny = Seconds::new(1e-30);
-    let stages = EnvelopeStages::new(tiny, tiny, nz(0.6), tiny);
+    let stages = EnvelopeStages::new(tiny, tiny, normalized(0.6), tiny);
     let mut envelope = runner(&stages);
     assert_eq!(envelope.stage(), EnvelopeStage::Sustain);
-    assert_eq!(envelope.level(), amp(0.6));
+    assert_eq!(envelope.level(), amplitude(0.6));
     envelope.release();
     assert!(envelope.is_idle());
     assert_eq!(envelope.level(), Amplitude::SILENT);
@@ -297,7 +297,7 @@ fn a_time_under_a_trillionth_of_a_frame_is_a_zero_length_stage() {
 fn a_linear_curve_is_the_straight_line_of_its_formula() {
     let stages = stages().with_pace(EnvelopePace::Stage);
     let design = EnvelopeDesign::new(&stages, rate());
-    let attack = design.enter(EnvelopeStage::Attack, amp(0.25));
+    let attack = design.enter(EnvelopeStage::Attack, amplitude(0.25));
     assert_eq!(
         (attack.start_level().get(), attack.end_level().get()),
         (0.25, 1.0)
@@ -317,7 +317,7 @@ fn a_linear_curve_is_the_straight_line_of_its_formula() {
             "decay {n}"
         );
     }
-    let release = design.enter(EnvelopeStage::Release, amp(0.75));
+    let release = design.enter(EnvelopeStage::Release, amplitude(0.75));
     for n in [0_usize, 1, 700, 1439, 1440] {
         let want = 0.75 * (1.0 - n as f64 / 1440.0);
         assert!(
@@ -333,8 +333,8 @@ fn a_linear_curve_is_the_straight_line_of_its_formula() {
 #[test]
 fn a_db_linear_curve_follows_the_decibel_formula_at_full_scale() {
     let (depth, whole) = (60.0, 4_800.0);
-    let stages = EnvelopeStages::new(secs(0.0), secs(whole), nz(0.5), secs(100.0))
-        .with_decay_curve(db(depth));
+    let stages = EnvelopeStages::new(secs(0.0), secs(whole), normalized(0.5), secs(100.0))
+        .with_decay_curve(db_linear(depth));
     let design = EnvelopeDesign::new(&stages, rate());
     let leg = design.enter(EnvelopeStage::Decay, Amplitude::UNITY);
     let frames_to_sustain = 20.0 * 2.0_f64.log10() / depth * whole;
@@ -347,8 +347,8 @@ fn a_db_linear_curve_follows_the_decibel_formula_at_full_scale() {
         );
     }
     // The leg ends on the sustain, exactly, from its last frame on.
-    assert_eq!(leg.level_at(frames(482)), amp(0.5));
-    assert_eq!(leg.level_at(frames(100_000)), amp(0.5));
+    assert_eq!(leg.level_at(frames(482)), amplitude(0.5));
+    assert_eq!(leg.level_at(frames(100_000)), amplitude(0.5));
 }
 
 /// Each stage ends on its level in its time: the attack on unity, the hold on unity, the decay on
@@ -380,7 +380,7 @@ fn each_stage_reaches_its_level_in_its_stated_time() {
     envelope.advance(frames(1));
     assert_eq!(
         (envelope.stage(), envelope.level()),
-        (EnvelopeStage::Sustain, amp(0.5))
+        (EnvelopeStage::Sustain, amplitude(0.5))
     );
     envelope.release();
     envelope.advance(frames(1439));
@@ -439,22 +439,22 @@ fn exponent(p: f64) -> Law {
 /// one with none, the exponentials either way round and at the extremes, the smooth S-curve and
 /// the hold.
 fn laws() -> Vec<Law> {
-    let e = |p| Exponent::new(p).unwrap();
-    let k = |x| Curvature::new(x).unwrap();
+    let exponent = |p| Exponent::new(p).unwrap();
+    let curvature = |x| Curvature::new(x).unwrap();
     vec![
         Law::Linear,
         Law::Hold,
-        Law::PowerIn(e(2.0)),
-        Law::PowerIn(e(0.37)),
-        Law::PowerOut(e(3.0)),
-        Law::PowerOut(e(1e-3)),
-        Law::PowerInOut(e(2.5)),
-        Law::PowerInOut(e(40.0)),
-        Law::Exp(k(4.0)),
-        Law::Exp(k(-4.0)),
-        Law::Exp(k(0.0)),
-        Law::Exp(k(64.0)),
-        Law::Exp(k(-64.0)),
+        Law::PowerIn(exponent(2.0)),
+        Law::PowerIn(exponent(0.37)),
+        Law::PowerOut(exponent(3.0)),
+        Law::PowerOut(exponent(1e-3)),
+        Law::PowerInOut(exponent(2.5)),
+        Law::PowerInOut(exponent(40.0)),
+        Law::Exp(curvature(4.0)),
+        Law::Exp(curvature(-4.0)),
+        Law::Exp(curvature(0.0)),
+        Law::Exp(curvature(64.0)),
+        Law::Exp(curvature(-64.0)),
         Law::Smootherstep,
     ]
 }
@@ -517,7 +517,7 @@ fn a_curved_decay_and_release_fall_along_the_law() {
         );
     }
     // Release from 0.8: 0.8 * 1440 = 1152 frames.
-    let release = design.enter(EnvelopeStage::Release, amp(0.8));
+    let release = design.enter(EnvelopeStage::Release, amplitude(0.8));
     for n in [1, 288, 576, 1000] {
         let p = n as f64 / 1152.0;
         let want = 0.8 - 0.8 * (1.0 - (1.0 - p) * (1.0 - p));
@@ -546,8 +546,8 @@ fn the_linear_law_is_the_straight_line_to_the_bit() {
         (EnvelopeStage::Decay, 1.0),
         (EnvelopeStage::Release, 0.75),
     ] {
-        let a = plain.enter(stage, amp(start));
-        let b = shaped.enter(stage, amp(start));
+        let a = plain.enter(stage, amplitude(start));
+        let b = shaped.enter(stage, amplitude(start));
         assert!(matches!(b.step::<f64>(), EnvelopeStep::Add(_)), "{stage:?}");
         assert_eq!(a.step::<f64>(), b.step::<f64>());
         for n in 0..1500 {
@@ -588,8 +588,8 @@ fn a_curve_leaves_stage_times_and_end_levels_unchanged() {
                 (EnvelopeStage::Decay, 1.0),
                 (EnvelopeStage::Release, 0.75),
             ] {
-                let a = line.enter(stage, amp(start));
-                let b = design.enter(stage, amp(start));
+                let a = line.enter(stage, amplitude(start));
+                let b = design.enter(stage, amplitude(start));
                 assert_eq!(a.duration(rate()), b.duration(rate()), "{law:?} {stage:?}");
                 assert_eq!(a.start_level(), b.start_level());
                 assert_eq!(a.end_level(), b.end_level());
@@ -628,7 +628,7 @@ fn the_curve_step_reads_the_closed_form() {
         .with_decay_curve(EnvelopeCurve::shaped(law));
     let design = design_of(&curved);
     for (stage, start) in [(EnvelopeStage::Attack, 0.0), (EnvelopeStage::Decay, 1.0)] {
-        let leg = design.enter(stage, amp(start));
+        let leg = design.enter(stage, amplitude(start));
         let EnvelopeStep::Curve {
             law,
             start,
@@ -670,7 +670,7 @@ fn a_sweep_of_curved_stages_stays_finite_and_in_range() {
                 EnvelopeStage::Release,
             ] {
                 for start in [0.0, 1e-300, 0.3, 0.9999999, 1.0] {
-                    let leg = design.enter(stage, amp(start));
+                    let leg = design.enter(stage, amplitude(start));
                     for n in (0..4000).step_by(7).chain([usize::MAX / 4]) {
                         let level = leg.level_at(frames(n)).get();
                         assert!(
@@ -703,7 +703,7 @@ fn a_sweep_of_curved_stages_stays_finite_and_in_range() {
 #[test]
 fn a_curved_attack_from_a_level_spans_the_rest_of_the_scale() {
     let design = design_of(&stages().with_attack_curve(exponent(2.0)));
-    let leg = design.enter(EnvelopeStage::Attack, amp(0.4));
+    let leg = design.enter(EnvelopeStage::Attack, amplitude(0.4));
     assert_eq!(leg.duration(rate()), secs(288.0));
     for n in [1, 72, 144, 287] {
         let p = n as f64 / 288.0;
@@ -728,7 +728,7 @@ fn fractional(scale: f64) -> EnvelopeStages {
     EnvelopeStages::new(
         secs(scale * 2.0 + 0.7),
         secs(scale * 4.0 + 0.9),
-        nz(0.3),
+        normalized(0.3),
         secs(scale * 6.0 + 0.3),
     )
     .with_delay(secs(scale + 0.3))
@@ -740,7 +740,10 @@ fn every_shape(base: EnvelopeStages) -> Vec<EnvelopeStages> {
     let curves: Vec<(Law, EnvelopeCurve)> = laws()
         .into_iter()
         .map(|law| (law, EnvelopeCurve::shaped(law)))
-        .chain([(Law::Linear, db(60.0)), (Law::Linear, db(100.0))])
+        .chain([
+            (Law::Linear, db_linear(60.0)),
+            (Law::Linear, db_linear(100.0)),
+        ])
         .collect();
     let mut out = Vec::new();
     for pace in [EnvelopePace::FullScale, EnvelopePace::Stage] {
@@ -758,7 +761,7 @@ fn every_shape(base: EnvelopeStages) -> Vec<EnvelopeStages> {
 
 /// An envelope part way into each stage, reached by running.
 fn in_every_stage(stages: &EnvelopeStages) -> Vec<Envelope> {
-    let to = |stage| {
+    let level_entering = |stage| {
         let mut envelope = runner(stages);
         while envelope.stage() != stage {
             run(&mut envelope, 1);
@@ -774,13 +777,13 @@ fn in_every_stage(stages: &EnvelopeStages) -> Vec<Envelope> {
         EnvelopeStage::Sustain,
     ]
     .into_iter()
-    .map(to)
+    .map(level_entering)
     .collect();
-    let mut released = to(EnvelopeStage::Decay);
+    let mut released = level_entering(EnvelopeStage::Decay);
     released.release();
     run(&mut released, 5);
     assert_eq!(released.stage(), EnvelopeStage::Release);
-    let mut idle = to(EnvelopeStage::Sustain);
+    let mut idle = level_entering(EnvelopeStage::Sustain);
     idle.release();
     while !idle.is_idle() {
         run(&mut idle, 1);
@@ -831,7 +834,7 @@ fn advance_is_running_bit_for_bit_in_every_stage_and_shape() {
 fn advance_is_running_bit_for_bit_over_a_million_frames() {
     let long = (1 << 20) + 7;
     for scale in [700_000.0, 120_000.3] {
-        for curve in [EnvelopeCurve::LINEAR, db(60.0)] {
+        for curve in [EnvelopeCurve::LINEAR, db_linear(60.0)] {
             let stages = fractional(scale)
                 .with_pace(EnvelopePace::Stage)
                 .with_decay_curve(curve)
@@ -846,7 +849,7 @@ fn advance_is_running_bit_for_bit_over_a_million_frames() {
 /// `advance(a); advance(b)` is `advance(a + b)`, and both are running.
 #[test]
 fn a_split_advance_is_the_whole_advance() {
-    let stages = fractional(100.0).with_decay_curve(db(70.0));
+    let stages = fractional(100.0).with_decay_curve(db_linear(70.0));
     for from in in_every_stage(&stages) {
         for (a, b) in [
             (0, 17),
@@ -904,7 +907,7 @@ fn advance_of_any_count_returns() {
         };
         assert_eq!(envelope.stage(), want);
     }
-    let endless = EnvelopeStages::new(Seconds::new(1e300), secs(1.0), nz(0.5), secs(1.0));
+    let endless = EnvelopeStages::new(Seconds::new(1e300), secs(1.0), normalized(0.5), secs(1.0));
     let mut envelope = runner(&endless);
     envelope.advance(frames(usize::MAX / 2));
     assert_eq!(envelope.stage(), EnvelopeStage::Attack);

@@ -1,6 +1,6 @@
 use super::*;
 use crate::jacobi::{Modulus, cd, complete_k};
-use crate::testing::{db, mapped, pass_end_db};
+use crate::testing::{gain_db, mapped, pass_end_db};
 use tutti_dsp_lti::Lti;
 use tutti_units::Db;
 
@@ -39,17 +39,17 @@ fn elliptic_edges_are_the_ripple_and_the_attenuation() {
                     sos.spectral_radius().unwrap() < 1.0,
                     "{response:?} {n} {r} {a}"
                 );
-                let passband = db(&sos, FC);
+                let passband = gain_db(&sos, FC);
                 assert!((passband + r).abs() < 1e-8, "{response:?} {n}: {passband}");
                 let edge = design.stopband_edge(Hz::new(FC), RATE).unwrap();
-                let stopband = db(&sos, edge.get());
+                let stopband = gain_db(&sos, edge.get());
                 assert!(
                     (stopband + a).abs() < 1e-7,
                     "{response:?} {n} {r} {a}: {stopband}"
                 );
                 let omega = design.selectivity().get().recip();
                 for step in 0..400 {
-                    let outside = db(
+                    let outside = gain_db(
                         &sos,
                         mapped(response, omega * (1.0 + 0.05 * f64::from(step)), FC, RATE),
                     );
@@ -77,16 +77,16 @@ fn elliptic_passband_maximum_is_0_db_and_its_minima_are_the_ripple() {
             let order = usize::from(n);
             for j in 1..=order.div_ceil(2) {
                 let omega = cd((2 * j - 1) as f64 / order as f64 * complete_k(m), m);
-                let got = db(&sos, mapped(response, omega, FC, RATE));
+                let got = gain_db(&sos, mapped(response, omega, FC, RATE));
                 assert!(got.abs() < 1e-7, "max {response:?} {n} j {j}: {got}");
             }
             for j in 0..=order / 2 {
                 let omega = cd(2.0 * j as f64 / order as f64 * complete_k(m), m);
-                let got = db(&sos, mapped(response, omega, FC, RATE));
+                let got = gain_db(&sos, mapped(response, omega, FC, RATE));
                 assert!((got + r).abs() < 1e-7, "min {response:?} {n} j {j}: {got}");
             }
             for step in 0..=500 {
-                let got = db(
+                let got = gain_db(
                     &sos,
                     mapped(response, f64::from(step) / 500.0, FC, RATE).max(1e-3),
                 );
@@ -113,7 +113,7 @@ fn elliptic_zeros_are_at_the_mapped_cd_frequencies() {
             let order = usize::from(n);
             for i in 1..=order / 2 {
                 let zeta = cd((2 * i - 1) as f64 / order as f64 * complete_k(m), m);
-                let got = db(&sos, mapped(response, 1.0 / (m.k() * zeta), FC, RATE));
+                let got = gain_db(&sos, mapped(response, 1.0 / (m.k() * zeta), FC, RATE));
                 assert!(got < -250.0, "{response:?} {n} i {i}: {got} dB");
             }
         }
@@ -173,19 +173,19 @@ fn elliptic_meets_a_specification_at_the_order_the_degree_equation_gives() {
                 RATE,
             );
             assert!(
-                db(&met, f) <= -a + 1e-7,
+                gain_db(&met, f) <= -a + 1e-7,
                 "order {n} at step {step}: {}",
-                db(&met, f)
+                gain_db(&met, f)
             );
         }
-        assert!(db(&met, stop) <= -a + 1e-7);
-        assert!((db(&met, FC) + r).abs() < 1e-8);
+        assert!(gain_db(&met, stop) <= -a + 1e-7);
+        assert!((gain_db(&met, FC) + r).abs() < 1e-8);
         let short = elliptic(FilterType::LowPass, n - 1, r, a)
             .design(Hz::new(FC), RATE)
             .unwrap();
         let worst = (0..100)
             .map(|step| {
-                db(
+                gain_db(
                     &short,
                     mapped(
                         FilterType::LowPass,
@@ -356,11 +356,11 @@ fn a_transition_too_narrow_to_place_is_refused() {
                 let sos = design.design(Hz::new(FC), RATE).unwrap();
                 let edge = design.stopband_edge(Hz::new(FC), RATE).unwrap();
                 assert!(
-                    (db(&sos, FC) + r).abs() < 1e-4,
+                    (gain_db(&sos, FC) + r).abs() < 1e-4,
                     "{n} {r} {a}: passband edge"
                 );
                 assert!(
-                    (db(&sos, edge.get()) + a).abs() < 1e-4,
+                    (gain_db(&sos, edge.get()) + a).abs() < 1e-4,
                     "{n} {r} {a}: stopband edge"
                 );
                 assert!(sos.spectral_radius().unwrap() < 1.0, "{n} {r} {a}");

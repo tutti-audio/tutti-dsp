@@ -575,9 +575,10 @@ impl<F: Float> SpringReverb<F> {
                     if g * u >= 1.0 {
                         return [None, None];
                     }
-                    let at = |u: f64| <f64 as Real>::abs((u - g) / (1.0 - g * u));
+                    let magnitude = |u: f64| <f64 as Real>::abs((u - g) / (1.0 - g * u));
                     let sum = g + (1.0 - g * g) * u / (1.0 - g * u);
-                    [at(u).max(at(-u)), sum].map(|x| Some(stages * <f64 as Real>::ln(x)))
+                    [magnitude(u).max(magnitude(-u)), sum]
+                        .map(|x| Some(stages * <f64 as Real>::ln(x)))
                 };
                 let (low, high) = (cascade(g_low), cascade(g_high));
                 [0, 1].map(|norm| {

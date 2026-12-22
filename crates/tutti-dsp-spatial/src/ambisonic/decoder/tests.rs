@@ -13,7 +13,7 @@ fn format(order: u8) -> AmbisonicFormat {
     AmbisonicFormat::ambix(AmbisonicOrder::new(order).unwrap())
 }
 
-fn at(azimuth: f64, elevation: f64) -> Direction {
+fn direction(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 }
 
@@ -22,7 +22,7 @@ fn cube() -> SpeakerLayout {
     let elevation = (1.0f64 / 3.0f64.sqrt()).asin().to_degrees();
     let directions: Vec<Direction> = [45.0, 135.0, -135.0, -45.0]
         .iter()
-        .flat_map(|&a| [at(a, elevation), at(a, -elevation)])
+        .flat_map(|&a| [direction(a, elevation), direction(a, -elevation)])
         .collect();
     SpeakerLayout::new(&directions).unwrap()
 }
@@ -31,12 +31,12 @@ fn cube() -> SpeakerLayout {
 /// so its pairing of speakers is as symmetric as the layout (a cube's quadrilateral faces are not).
 fn octahedron() -> SpeakerLayout {
     SpeakerLayout::new(&[
-        at(0.0, 0.0),
-        at(90.0, 0.0),
-        at(180.0, 0.0),
-        at(-90.0, 0.0),
-        at(0.0, 90.0),
-        at(0.0, -90.0),
+        direction(0.0, 0.0),
+        direction(90.0, 0.0),
+        direction(180.0, 0.0),
+        direction(-90.0, 0.0),
+        direction(0.0, 90.0),
+        direction(0.0, -90.0),
     ])
     .unwrap()
 }
@@ -65,7 +65,7 @@ fn icosahedron() -> SpeakerLayout {
 fn sources() -> Vec<Direction> {
     let n = noise(40, 5);
     (0..20)
-        .map(|i| at(n[2 * i] * 180.0, n[2 * i + 1] * 88.0))
+        .map(|i| direction(n[2 * i] * 180.0, n[2 * i + 1] * 88.0))
         .collect()
 }
 
@@ -217,14 +217,14 @@ fn allrad_on_a_symmetric_layout_treats_every_speaker_alike_and_peaks_at_a_source
 /// A ring of eight at the horizon and one above, with nothing below the listener, or the dome of a
 /// ring of eight at the horizon, four at 40 degrees and one above.
 fn ring_and_top() -> SpeakerLayout {
-    let ring = (0..8).map(|k| at(45.0 * f64::from(k), 0.0));
-    SpeakerLayout::new(&ring.chain([at(0.0, 90.0)]).collect::<Vec<_>>()).unwrap()
+    let ring = (0..8).map(|k| direction(45.0 * f64::from(k), 0.0));
+    SpeakerLayout::new(&ring.chain([direction(0.0, 90.0)]).collect::<Vec<_>>()).unwrap()
 }
 
 fn dome() -> SpeakerLayout {
-    let ring = (0..8).map(|k| at(45.0 * f64::from(k), 0.0));
-    let raised = (0..4).map(|k| at(45.0 + 90.0 * f64::from(k), 40.0));
-    let all: Vec<Direction> = ring.chain(raised).chain([at(0.0, 90.0)]).collect();
+    let ring = (0..8).map(|k| direction(45.0 * f64::from(k), 0.0));
+    let raised = (0..4).map(|k| direction(45.0 + 90.0 * f64::from(k), 40.0));
+    let all: Vec<Direction> = ring.chain(raised).chain([direction(0.0, 90.0)]).collect();
     SpeakerLayout::new(&all).unwrap()
 }
 
@@ -250,7 +250,9 @@ fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
         assert!(imaginary(&closed, &probes).is_empty());
     }
     // A ring on one plane covers every direction by its projection on the plane.
-    let ring: Vec<Direction> = (0..8).map(|k| at(45.0 * f64::from(k), 0.0)).collect();
+    let ring: Vec<Direction> = (0..8)
+        .map(|k| direction(45.0 * f64::from(k), 0.0))
+        .collect();
     assert!(imaginary(&SpeakerLayout::new(&ring).unwrap(), &probes).is_empty());
 
     for open in [ring_and_top(), dome()] {
@@ -266,7 +268,7 @@ fn the_triangulation_is_closed_by_imaginary_speakers_only_where_it_is_open() {
     assert_eq!(added.len(), 1);
     assert!(unit_vector(added[0])[2] < -0.99, "{added:?}");
 
-    let stereo = SpeakerLayout::new(&[at(30.0, 0.0), at(-30.0, 0.0)]).unwrap();
+    let stereo = SpeakerLayout::new(&[direction(30.0, 0.0), direction(-30.0, 0.0)]).unwrap();
     let added = imaginary(&stereo, &probes);
     assert!(!added.is_empty());
     assert!(added.iter().all(|d| unit_vector(*d)[2].abs() < 1e-12));
@@ -347,7 +349,7 @@ fn the_quadrature_integrates_the_products_of_harmonics_of_order_three_exactly() 
 #[test]
 fn the_rows_of_an_open_layout_are_the_virtual_decode_panned_with_the_imaginary_gains_dropped() {
     let real = ring_and_top();
-    let nadir = at(0.0, -90.0);
+    let nadir = direction(0.0, -90.0);
     let all: Vec<Direction> = real.directions().iter().copied().chain([nadir]).collect();
     let augmented = SpeakerLayout::new(&all).unwrap();
     let decoder = AmbisonicDecoder::allrad(format(3), &real).unwrap();
@@ -379,7 +381,7 @@ fn an_open_layout_decodes_a_covered_source_in_place_and_drops_what_has_no_speake
     let layout = dome();
     let decoder = AmbisonicDecoder::allrad(format(3), &layout).unwrap();
     let measure = |elevation: f64, azimuth: f64| {
-        let source = at(azimuth, elevation);
+        let source = direction(azimuth, elevation);
         let (energy, power) = energy_vector(&layout, &feeds(&decoder, source));
         let length = dot(energy, energy).sqrt();
         let angle = (dot(energy, unit_vector(source)) / length)
@@ -419,7 +421,7 @@ fn an_open_layout_decodes_a_covered_source_in_place_and_drops_what_has_no_speake
 /// imaginary speakers, decodes left and right alike but for the sign of the side channel.
 #[test]
 fn a_stereo_pair_decodes_symmetrically_with_the_imaginary_speakers_dropped() {
-    let stereo = SpeakerLayout::new(&[at(30.0, 0.0), at(-30.0, 0.0)]).unwrap();
+    let stereo = SpeakerLayout::new(&[direction(30.0, 0.0), direction(-30.0, 0.0)]).unwrap();
     let decoder = AmbisonicDecoder::allrad(format(1), &stereo).unwrap();
     assert_eq!(decoder.speakers(), ChannelCount::STEREO);
     // ACN order 1: W, Y, Z, X. Mirroring across the front axis flips Y.
@@ -430,8 +432,14 @@ fn a_stereo_pair_decodes_symmetrically_with_the_imaginary_speakers_dropped() {
         );
     }
     // The front is where the pair is: a source ahead is louder than one behind, which is dropped.
-    let ahead: f64 = feeds(&decoder, at(0.0, 0.0)).iter().map(|g| g * g).sum();
-    let behind: f64 = feeds(&decoder, at(180.0, 0.0)).iter().map(|g| g * g).sum();
+    let ahead: f64 = feeds(&decoder, direction(0.0, 0.0))
+        .iter()
+        .map(|g| g * g)
+        .sum();
+    let behind: f64 = feeds(&decoder, direction(180.0, 0.0))
+        .iter()
+        .map(|g| g * g)
+        .sum();
     assert!(behind < 0.5 * ahead, "{behind} against {ahead}");
 }
 

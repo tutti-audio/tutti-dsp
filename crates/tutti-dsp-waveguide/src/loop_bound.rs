@@ -174,14 +174,14 @@ impl LoopBound {
             let ln_gap = <f64 as Real>::ln(-<f64 as Real>::exp_m1(-2.0 * ln_s));
             (ln_m - ln_floor - 0.5 * ln_gap) / ln_s - 1.0
         };
-        let at = |fraction: f64| frames(1.0 + fraction * (reach - 1.0));
+        let frames_at = |fraction: f64| frames(1.0 + fraction * (reach - 1.0));
         // The grid: halving toward the small circles and toward the largest one.
         let mut best = (f64::INFINITY, 0.5);
         let mut fraction = 1.0;
         for _ in 0..GRID {
             fraction *= 0.5;
             for f in [fraction, 1.0 - fraction] {
-                let t = at(f);
+                let t = frames_at(f);
                 if t < best.0 {
                     best = (t, f);
                 }
@@ -196,7 +196,7 @@ impl LoopBound {
         let phi = 0.618_033_988_749_894_9;
         for _ in 0..REFINE {
             let (x, y) = (hi - phi * (hi - lo), lo + phi * (hi - lo));
-            let (tx, ty) = (at(x), at(y));
+            let (tx, ty) = (frames_at(x), frames_at(y));
             for (t, f) in [(tx, x), (ty, y)] {
                 if t < best.0 {
                     best = (t, f);

@@ -15,7 +15,7 @@ fn grid<F: Real>(frames: usize, bins: usize, value: impl Fn(usize, usize) -> f64
     Grid::new(data, ColumnCount::new(bins)).unwrap()
 }
 
-fn at(frame: usize, bin: usize) -> (FrameIndex, ColumnIndex<Bin>) {
+fn cell(frame: usize, bin: usize) -> (FrameIndex, ColumnIndex<Bin>) {
     (FrameIndex::new(frame), ColumnIndex::new(bin))
 }
 
@@ -215,11 +215,11 @@ fn a_ridge_along_time_is_harmonic_and_along_frequency_percussive() {
     for rule in [MaskRule::default(), MaskRule::Binary(Margin::NONE)] {
         let masks = hpss_masks(magnitudes.as_view(), config(9, 9, rule)).unwrap();
         // Away from the click, the partial is all harmonic.
-        assert_eq!(masks.harmonic[at(10, 10)], 1.0);
-        assert_eq!(masks.percussive[at(10, 10)], 0.0);
+        assert_eq!(masks.harmonic[cell(10, 10)], 1.0);
+        assert_eq!(masks.percussive[cell(10, 10)], 0.0);
         // Away from the partial, the click is all percussive.
-        assert_eq!(masks.percussive[at(30, 25)], 1.0);
-        assert_eq!(masks.harmonic[at(30, 25)], 0.0);
+        assert_eq!(masks.percussive[cell(30, 25)], 1.0);
+        assert_eq!(masks.harmonic[cell(30, 25)], 0.0);
     }
 }
 
@@ -234,11 +234,11 @@ fn a_stationary_sinusoid_is_harmonic() {
     let masks = hpss_masks(magnitudes.as_view(), HpssConfig::default()).unwrap();
     for frame in 8..magnitudes.frames().get() - 8 {
         assert!(
-            masks.harmonic[at(frame, 40)] > 0.999,
+            masks.harmonic[cell(frame, 40)] > 0.999,
             "frame {frame}: {}",
-            masks.harmonic[at(frame, 40)]
+            masks.harmonic[cell(frame, 40)]
         );
-        assert!(masks.percussive[at(frame, 40)] < 0.001);
+        assert!(masks.percussive[cell(frame, 40)] < 0.001);
     }
 }
 
@@ -253,16 +253,16 @@ fn an_impulse_is_percussive() {
     // The frame that holds the impulse at the middle of its window.
     let frame = 8_192 / 256;
     assert!(
-        magnitudes[at(frame, 100)] > 0.9,
+        magnitudes[cell(frame, 100)] > 0.9,
         "the window is 1 at its middle"
     );
     for bin in 0..512 {
         assert!(
-            masks.percussive[at(frame, bin)] > 0.999,
+            masks.percussive[cell(frame, bin)] > 0.999,
             "bin {bin}: {}",
-            masks.percussive[at(frame, bin)]
+            masks.percussive[cell(frame, bin)]
         );
-        assert!(masks.harmonic[at(frame, bin)] < 0.001);
+        assert!(masks.harmonic[cell(frame, bin)] < 0.001);
     }
 }
 

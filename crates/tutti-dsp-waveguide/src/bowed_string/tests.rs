@@ -5,14 +5,14 @@ use tutti_dsp_fixtures::{assert_tail_covers, impulse, noise, ring_longest_input}
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 use tutti_units::Db;
 
-fn n(x: f64) -> Normalized {
+fn normalized(x: f64) -> Normalized {
     Normalized::new(x).unwrap()
 }
 
 fn controls(frequency: f64, bow: f64, capture: f64) -> BowedControls {
     BowedControls {
         frequency: Hz::new(frequency),
-        bow: n(bow),
+        bow: normalized(bow),
         capture: CaptureVelocity::new(capture).unwrap(),
         ..BowedControls::DEFAULT
     }
@@ -27,7 +27,7 @@ fn string(c: &BowedControls) -> BowedString<f64> {
 /// One second of a steady bow, `velocity` at `force`; the last 16 384 frames are the steady state.
 fn steady(c: &BowedControls, velocity: f64, force: f64) -> Vec<f64> {
     let mut x = vec![velocity; 48_000];
-    string(c).process(&mut x, n(force));
+    string(c).process(&mut x, normalized(force));
     x[24_000..40_384].to_vec()
 }
 
@@ -45,7 +45,7 @@ fn the_capture_velocity_keeps_the_range_checked_shape() {
 /// 0.5 up to the corner, `0.5 (0.1 / 0.2)^2 = 0.125` at 0.2, `0.5 / 25 = 0.02` at 0.5, even in `v`.
 #[test]
 fn the_bow_table_is_the_closed_form() {
-    let table = BowTable::new(n(0.5), CaptureVelocity::new(0.1).unwrap());
+    let table = BowTable::new(normalized(0.5), CaptureVelocity::new(0.1).unwrap());
     for (v, want) in [
         (0.0, 0.5),
         (0.05, 0.5),
@@ -69,7 +69,7 @@ fn the_bow_table_is_the_closed_form() {
 #[test]
 fn a_table_of_zero_reflection_is_zero_everywhere() {
     for vc in [0.0, 0.1, 5.0] {
-        let table = BowTable::new(n(0.0), CaptureVelocity::new(vc).unwrap());
+        let table = BowTable::new(normalized(0.0), CaptureVelocity::new(vc).unwrap());
         for v in [-3.0, -0.1, 0.0, 0.05, 2.0] {
             assert_eq!(table.reflection(v), 0.0, "vc {vc}, v {v}");
         }
@@ -82,7 +82,7 @@ fn a_table_of_zero_reflection_is_zero_everywhere() {
 #[test]
 fn the_bow_force_peaks_at_the_corner_and_falls_beyond_it() {
     for (s, vc) in [(0.9, 0.45), (0.3, 0.05), (1.0, 2.0)] {
-        let table = BowTable::new(n(s), CaptureVelocity::new(vc).unwrap());
+        let table = BowTable::new(normalized(s), CaptureVelocity::new(vc).unwrap());
         let mut previous = f64::INFINITY;
         for i in 1..=2_000 {
             let v = f64::from(i) * 0.005;
@@ -106,13 +106,13 @@ fn zero_force_is_silent() {
     for velocity in [noise(20_000, 5), vec![0.7; 20_000]] {
         for f0 in [55.0, 220.0, 1_760.0] {
             let mut x = velocity.clone();
-            string(&controls(f0, 0.9, 0.5)).process(&mut x, n(0.0));
+            string(&controls(f0, 0.9, 0.5)).process(&mut x, normalized(0.0));
             assert!(x.iter().all(|&y| y == 0.0), "{f0} Hz");
         }
     }
     // The same string, with the force on, sounds.
     let mut x = vec![0.2; 20_000];
-    string(&controls(220.0, 0.9, 0.5)).process(&mut x, n(0.9));
+    string(&controls(220.0, 0.9, 0.5)).process(&mut x, normalized(0.9));
     assert!(x.iter().any(|&y| y.abs() > 0.1));
 }
 
@@ -122,12 +122,12 @@ fn zero_force_is_silent() {
 fn a_resting_bow_damps_the_string() {
     let mut bowed = string(&controls(220.0, 0.9, 0.5));
     let mut x = vec![0.2; 24_000];
-    bowed.process(&mut x, n(0.9));
+    bowed.process(&mut x, normalized(0.9));
     let mut free = bowed.clone();
     let rms = |y: &[f64]| (y.iter().map(|v| v * v).sum::<f64>() / y.len() as f64).sqrt();
     let (mut resting, mut off) = (vec![0.0; 9_600], vec![0.0; 9_600]);
-    bowed.process(&mut resting, n(0.9));
-    free.process(&mut off, n(0.0));
+    bowed.process(&mut resting, normalized(0.9));
+    free.process(&mut off, normalized(0.0));
     assert!(rms(&resting[4_800..]) < 0.5 * rms(&off[4_800..]));
 }
 
@@ -153,7 +153,7 @@ fn the_string_sticks_for_one_minus_beta_of_the_period() {
     for (f0, bow) in [(100.0, 0.9), (220.0, 0.9), (220.0, 0.8)] {
         let c = controls(f0, bow, 0.5);
         let mut s = string(&c);
-        let table = BowTable::new(n(0.9), CaptureVelocity::new(0.45).unwrap());
+        let table = BowTable::new(normalized(0.9), CaptureVelocity::new(0.45).unwrap());
         let (mut stuck, mut frames) = (0usize, 0usize);
         for i in 0..48_000 {
             let mut slipping = false;
@@ -180,12 +180,12 @@ fn the_string_sticks_for_one_minus_beta_of_the_period() {
 #[test]
 fn the_first_frame_injects_rho_times_the_bow_velocity() {
     let c = BowedControls {
-        pickup: n(0.9),
-        bow: n(0.9),
+        pickup: normalized(0.9),
+        bow: normalized(0.9),
         ..controls(220.0, 0.9, 1000.0)
     };
     let mut s = string(&c);
-    let y = s.tick(0.1, n(0.5));
+    let y = s.tick(0.1, normalized(0.5));
     assert!((y - 2.0 * 0.5 * 0.1).abs() < 1e-15, "{y}");
 }
 
@@ -195,10 +195,10 @@ fn the_first_frame_injects_rho_times_the_bow_velocity() {
 #[test]
 fn the_force_scales_the_capture_velocity() {
     let mut s = string(&BowedControls {
-        pickup: n(0.9),
+        pickup: normalized(0.9),
         ..controls(220.0, 0.9, 0.1)
     });
-    let y = s.tick(0.1, n(0.5));
+    let y = s.tick(0.1, normalized(0.5));
     assert!((y - 0.025).abs() < 1e-15, "{y}");
 }
 
@@ -216,8 +216,8 @@ fn the_bowed_string_stays_finite_and_bounded_over_seeded_sweeps() {
             BowedControls {
                 frequency: Hz::new(40.0 * 200.0f64.powf(u(0))),
                 decay: Some(Seconds::new(0.05 + 5.0 * u(1))),
-                bow: n(u(2)),
-                pickup: n(u(3)),
+                bow: normalized(u(2)),
+                pickup: normalized(u(3)),
                 capture: CaptureVelocity::new(5.0 * u(4)).unwrap(),
             }
         };
@@ -229,7 +229,7 @@ fn the_bowed_string_stays_finite_and_bounded_over_seeded_sweeps() {
             x.fill(0.2);
         }
         let big = x.iter().fold(0.0f64, |a, v| a.max(v.abs()));
-        string(&c).process(&mut x, n(if i == 0 { 0.9 } else { u(5) }));
+        string(&c).process(&mut x, normalized(if i == 0 { 0.9 } else { u(5) }));
         assert!(x.iter().all(|y| y.is_finite()), "sweep {i}");
         assert!(
             x.iter().all(|y| y.abs() <= 100.0 * big),
@@ -252,13 +252,13 @@ fn a_cut_stream_renders_the_same_bits() {
         s
     };
     let mut whole = velocity.clone();
-    make().process(&mut whole, n(0.9));
+    make().process(&mut whole, normalized(0.9));
     assert!(whole.iter().any(|&y| y != 0.0));
     for cut in [1, 7, 64, 333, 4_999] {
         let mut s = make();
         let mut pieces = velocity.clone();
         for chunk in pieces.chunks_mut(cut) {
-            s.process(chunk, n(0.9));
+            s.process(chunk, normalized(0.9));
         }
         assert!(
             pieces
@@ -279,12 +279,12 @@ fn a_non_finite_bow_velocity_does_not_latch() {
         let mut s = string(&c);
         let mut first = vec![0.2; 400];
         first[9] = bad;
-        s.process(&mut first, n(0.9));
+        s.process(&mut first, normalized(0.9));
         assert!(first.iter().any(|y| !y.is_finite()), "{bad}: passed on");
         assert!(s.is_finite(), "{bad}: reset after the block");
         let (mut again, mut fresh) = (vec![0.2; 2_000], vec![0.2; 2_000]);
-        s.process(&mut again, n(0.9));
-        string(&c).process(&mut fresh, n(0.9));
+        s.process(&mut again, normalized(0.9));
+        string(&c).process(&mut fresh, normalized(0.9));
         assert!(
             again
                 .iter()
@@ -324,11 +324,11 @@ fn the_tail_covers_the_ring_out_after_the_bow_lifts() {
             };
             let (force, capture) = (0.9, 0.5 * 0.9);
             let mut y = vec![0.2; 24_000];
-            s.process(&mut y, n(force));
+            s.process(&mut y, normalized(force));
             let sounding = y.iter().fold(0.0f64, |p, v| p.max(v.abs()));
             let bow = vec![2.0 * force * capture; y.len()];
             let mut lifted = vec![0.0; tail.get() + 20_000];
-            s.process(&mut lifted, n(0.0));
+            s.process(&mut lifted, normalized(0.0));
             y.extend_from_slice(&lifted);
             let what = format!("{f0} Hz, {floor:?}");
             assert_tail_covers(&what, &bow, tail.get(), floor, &[&y]);
@@ -350,7 +350,7 @@ fn the_tail_covers_the_ring_out_after_the_bow_lifts() {
 fn the_tail_covers_the_worst_bow() {
     let (force, capture) = (0.8, 0.5);
     let vc = capture * force;
-    let table = BowTable::new(n(force), CaptureVelocity::new(vc).unwrap());
+    let table = BowTable::new(normalized(force), CaptureVelocity::new(vc).unwrap());
     for (f0, bow, decay) in [(220.0, 0.1, 0.3), (110.0, 0.5, 0.3), (880.0, 0.9, 0.1)] {
         let c = BowedControls {
             decay: Some(Seconds::new(decay)),
@@ -381,7 +381,7 @@ fn the_tail_covers_the_worst_bow() {
                 })
                 .collect();
             let mut lifted = vec![0.0; tail + window];
-            s.process(&mut lifted, n(0.0));
+            s.process(&mut lifted, normalized(0.0));
             y.extend_from_slice(&lifted);
             let peak = vec![2.0 * force * vc; window];
             assert_tail_covers(&format!("{f0} Hz, {floor:?}"), &peak, tail, floor, &[&y]);
@@ -398,7 +398,7 @@ fn rest_string(rate: SampleRate, c: &BowedControls) -> BowedString<f32> {
 /// `string` bowed with noise at a force of 0.8 for `frames`.
 fn bow(string: &mut BowedString<f32>, frames: usize) {
     let mut x: Vec<f32> = noise(frames, 21).iter().map(|&v| v as f32).collect();
-    string.process(&mut x, n(0.8));
+    string.process(&mut x, normalized(0.8));
 }
 
 /// At a decay of 4 s and a glide of 300 frames on its way as the bow lifts, a bowed string comes to
@@ -417,7 +417,7 @@ fn a_bowed_string_comes_to_rest_after_the_bow_lifts() {
         let mut s = rest_string(rate, &c);
         assert!(s.is_at_rest(), "a new string");
         let mut x: Vec<f32> = noise(2_000, 21).iter().map(|&v| v as f32).collect();
-        s.process(&mut x, n(0.8));
+        s.process(&mut x, normalized(0.8));
         assert!(!s.is_at_rest());
         s.retarget_in(
             &BowedControls {
@@ -435,19 +435,19 @@ fn a_bowed_string_comes_to_rest_after_the_bow_lifts() {
                 break;
             }
             let mut y = vec![0.0f32; 480];
-            s.process(&mut y, n(0.0));
+            s.process(&mut y, normalized(0.0));
             assert!(y.iter().all(|v| v.is_finite()));
         }
         assert!(landed.is_some(), "not at rest in {limit} frames");
         // At rest silence stays silence, to the bit.
         let mut quiet = vec![0.0f32; 4_800];
-        s.process(&mut quiet, n(0.0));
+        s.process(&mut quiet, normalized(0.0));
         assert!(quiet.iter().all(|y| y.to_bits() == 0));
         // A bow of no velocity on the string at rest injects nothing either.
-        s.process(&mut [0.0f32; 480], n(1.0));
+        s.process(&mut [0.0f32; 480], normalized(1.0));
         assert!(s.is_at_rest());
         // Sound makes it not at rest and reset makes it at rest again.
-        s.tick(1.0, n(1.0));
+        s.tick(1.0, normalized(1.0));
         assert!(!s.is_at_rest());
         s.reset();
         assert!(s.is_at_rest());
@@ -469,13 +469,13 @@ fn a_bowed_string_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
         let to = BowedControls {
             frequency: Hz::new(173.0),
             decay: Some(Seconds::new(0.3)),
-            bow: n(0.3),
+            bow: normalized(0.3),
             ..from
         };
         let again: Vec<f32> = noise(3_000, 6).iter().map(|&v| v as f32).collect();
         let bits = |s: &mut BowedString<f32>| -> Vec<u32> {
             let mut y = again.clone();
-            s.process(&mut y, n(0.7));
+            s.process(&mut y, normalized(0.7));
             y.iter().map(|v| v.to_bits()).collect()
         };
         for glide in [0, 1_000, 9_001] {
@@ -488,16 +488,16 @@ fn a_bowed_string_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
                     at_rest = Some(done);
                     break;
                 }
-                skipped.process(&mut [0.0f32; 100], n(0.0));
+                skipped.process(&mut [0.0f32; 100], normalized(0.0));
             }
             let at_rest = at_rest.expect("it comes to rest");
-            ran.process(&mut vec![0.0f32; at_rest], n(0.0));
+            ran.process(&mut vec![0.0f32; at_rest], normalized(0.0));
             assert!(ran.is_at_rest());
             let silence = 20_000 + 17;
             for s in [&mut ran, &mut skipped] {
                 s.retarget_in(&to, Samples::new(glide));
             }
-            ran.process(&mut vec![0.0f32; silence], n(0.0));
+            ran.process(&mut vec![0.0f32; silence], normalized(0.0));
             skipped.advance(Samples::new(silence));
             let want = bits(&mut ran);
             assert_eq!(bits(&mut skipped), want, "glide {glide}");
@@ -515,9 +515,9 @@ fn the_tail_of_a_bowed_string_on_a_glide_is_unknown_until_it_arrives() {
     s.retarget_in(&target, Samples::new(100));
     let floor = Db::new(-120.0);
     assert_eq!(s.tail(floor), Tail::Unknown);
-    s.process(&mut [0.0; 99], n(0.0));
+    s.process(&mut [0.0; 99], normalized(0.0));
     assert_eq!(s.tail(floor), Tail::Unknown);
-    s.process(&mut [0.0], n(0.0));
+    s.process(&mut [0.0], normalized(0.0));
     assert!(matches!(s.tail(floor), Tail::Finite(_)));
     assert_eq!(s.tail(floor), string(&target).tail(floor));
 }
@@ -543,17 +543,17 @@ fn quiet(s: &mut BowedString<f32>, frames: usize) {
     while left > 0 {
         let take = left.min(block.len());
         block[..take].fill(0.0);
-        s.process(&mut block[..take], n(0.0));
+        s.process(&mut block[..take], normalized(0.0));
         left -= take;
     }
 }
 
 /// The period now and the bits of what a sound then renders, through the rest of a glide.
-fn then(s: &BowedString<f32>) -> (u64, Vec<u32>) {
+fn period_and_bits(s: &BowedString<f32>) -> (u64, Vec<u32>) {
     let mut s = s.clone();
     let period = s.tuning().whole().get() as u64;
     let mut y: Vec<f32> = noise(2_000, 6).iter().map(|&v| v as f32).collect();
-    s.process(&mut y, n(0.7));
+    s.process(&mut y, normalized(0.7));
     (period, y.iter().map(|v| v.to_bits()).collect())
 }
 
@@ -577,7 +577,11 @@ fn advance_on_a_glide_of_a_bowed_string_is_running_bit_for_bit() {
             let (mut ran, mut skipped) = (from.clone(), from.clone());
             quiet(&mut ran, n);
             skipped.advance(Samples::new(n));
-            assert_eq!(then(&skipped), then(&ran), "glide {glide}, {n} frames");
+            assert_eq!(
+                period_and_bits(&skipped),
+                period_and_bits(&ran),
+                "glide {glide}, {n} frames"
+            );
         }
     }
 }
@@ -592,8 +596,8 @@ fn a_split_advance_on_a_glide_of_a_bowed_string_is_the_whole_advance() {
         split.advance(Samples::new(a));
         split.advance(Samples::new(b));
         whole.advance(Samples::new(a + b));
-        assert_eq!(then(&split), then(&ran), "{a} + {b}");
-        assert_eq!(then(&whole), then(&ran), "{a} + {b}");
+        assert_eq!(period_and_bits(&split), period_and_bits(&ran), "{a} + {b}");
+        assert_eq!(period_and_bits(&whole), period_and_bits(&ran), "{a} + {b}");
     }
 }
 

@@ -77,7 +77,7 @@ const SERIES: [f64; 9] = [
 ];
 
 /// `L` and `L'` of the oracle: the series below 0.3 (truncation under `1e-18`), `tanh` above.
-fn lang(x: f64) -> (f64, f64) {
+fn langevin_and_slope(x: f64) -> (f64, f64) {
     if x.abs() < 0.3 {
         let t = x * x;
         let l: f64 = SERIES
@@ -107,7 +107,7 @@ struct Ja {
 
 impl Ja {
     /// The set of the module: `alpha'` from the physical constants, `kappa` at position `w`.
-    fn at(c: f64, w: f64) -> Self {
+    fn new(c: f64, w: f64) -> Self {
         Self {
             alpha: 1.6e-3 * 1.6e6 / 1_100.0,
             kappa: 400.0 / 1_100.0 * 16f64.powf(2.0 * w - 1.0),
@@ -117,7 +117,7 @@ impl Ja {
 
     /// `chi = dm/dh_e` at `(h, m)` going `delta`.
     fn chi(&self, h: f64, m: f64, delta: f64) -> f64 {
-        let (l, l1) = lang(h + self.alpha * m);
+        let (l, l1) = langevin_and_slope(h + self.alpha * m);
         (1.0 - self.c) * (delta * (l - m)).max(0.0) / self.kappa + self.c * l1
     }
 
@@ -311,7 +311,7 @@ fn the_langevin_function_is_odd_to_the_bit() {
 #[test]
 fn the_major_loops_remanence_and_coercivity_match_the_ode_within_the_trapezoids_envelope() {
     let (per, periods, drive) = (2_048, 3, 12.0);
-    let ja = Ja::at(0.2, 0.5);
+    let ja = Ja::new(0.2, 0.5);
     let x = sine(per, periods);
     let h = field(&x, drive);
     let truth = reference(&ja, &h);
@@ -378,7 +378,7 @@ fn the_major_loops_remanence_and_coercivity_match_the_ode_within_the_trapezoids_
 #[test]
 fn with_the_loss_at_its_lowest_the_path_follows_the_anhysteretic_curve_by_the_pinning_lag() {
     let (per, drive) = (2_048, 12.0);
-    let ja = Ja::at(0.2, 0.0);
+    let ja = Ja::new(0.2, 0.0);
     let x = sine(per, 2);
     let h = field(&x, drive);
     let y = run(&mut stage(0.2, 0.0, drive), &x);
@@ -387,7 +387,7 @@ fn with_the_loss_at_its_lowest_the_path_follows_the_anhysteretic_curve_by_the_pi
         let (mut lo, mut hi) = (-1.0, 1.0);
         for _ in 0..80 {
             let mid = 0.5 * (lo + hi);
-            if lang(h[n] + ja.alpha * mid).0 - mid > 0.0 {
+            if langevin_and_slope(h[n] + ja.alpha * mid).0 - mid > 0.0 {
                 lo = mid;
             } else {
                 hi = mid;
@@ -468,7 +468,7 @@ fn the_residual_of_the_trapezoid_equation_after_the_cap_is_under_the_stated_boun
         (0.6, 0.0),
         (0.0, 1.0),
     ] {
-        let ja = Ja::at(c, w);
+        let ja = Ja::new(c, w);
         let model = Model::<f64>::new(Normalized::new(c).unwrap(), Normalized::new(w).unwrap());
         let mut rng = SplitMix64(7);
         let (mut hp, mut mp, mut dir) = (0.0f64, 0.0f64, 1.0);
@@ -630,13 +630,13 @@ fn with_all_of_the_magnetization_reversible_the_loop_has_no_area() {
         "{open_loop} against {closed_loop:e}"
     );
     // The path is the anhysteretic curve: `m = L(h + alpha' m)`, to the step's error.
-    let ja = Ja::at(1.0, 0.5);
+    let ja = Ja::new(1.0, 0.5);
     let x = sine(2_048, 2);
     let y = run(&mut stage(1.0, 0.5, drive), &x);
     let h = field(&x, drive);
     for n in 2_048..4_096 {
         let m = y[n];
-        let (l, _) = lang(h[n] + ja.alpha * m);
+        let (l, _) = langevin_and_slope(h[n] + ja.alpha * m);
         assert!((m - l).abs() < 1e-4, "{n}: m {m} against L {l}");
     }
 }

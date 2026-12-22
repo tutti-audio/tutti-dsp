@@ -225,15 +225,15 @@ fn the_tail_is_the_comb_echoes_plus_the_chain() {
     // The comb's gain is the room's `0.84` rounded to the float's.
     let tail = |reverb: &Freeverb<f32>| reverb.tail(TAIL_FLOOR).samples().unwrap().get();
     assert_eq!(tail(&reverb), comb + chain);
-    let at = |room: f64, damp: f64| {
+    let tail_with = |room: f64, damp: f64| {
         let r = at_target::<f32>(RATE, &controls(room, damp));
         tail(&r)
     };
-    assert!(at(0.9, 0.5) > at(0.5, 0.5) && at(0.5, 0.5) > at(0.1, 0.5));
-    assert!(at(0.5, 0.0) < at(0.5, 1.0));
+    assert!(tail_with(0.9, 0.5) > tail_with(0.5, 0.5) && tail_with(0.5, 0.5) > tail_with(0.1, 0.5));
+    assert!(tail_with(0.5, 0.0) < tail_with(0.5, 1.0));
     assert_eq!(
         reverb.tail_ceiling(TAIL_FLOOR),
-        Tail::Finite(Samples::new(at(1.0, 1.0)))
+        Tail::Finite(Samples::new(tail_with(1.0, 1.0)))
     );
     // At 120 dB the shares are a thousandth of those at 60 dB and each train takes more trips.
     let deep = Db::new(-120.0);

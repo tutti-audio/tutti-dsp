@@ -128,9 +128,9 @@ pub enum DbapError {
 /// use tutti_dsp_spatial::{DbapLayout, Position, Rolloff};
 /// use tutti_units::Metres;
 ///
-/// let at = |x, y| Position::new(x, y, 0.0).unwrap();
-/// let layout = DbapLayout::new(&[at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0), at(-1.0, -1.0)]).unwrap();
-/// let gains = layout.gains(at(0.5, 0.9), Rolloff::FREE_FIELD, Metres::new(0.0).unwrap());
+/// let position = |x, y| Position::new(x, y, 0.0).unwrap();
+/// let layout = DbapLayout::new(&[position(-1.0, 1.0), position(1.0, 1.0), position(1.0, -1.0), position(-1.0, -1.0)]).unwrap();
+/// let gains = layout.gains(position(0.5, 0.9), Rolloff::FREE_FIELD, Metres::new(0.0).unwrap());
 /// // The speaker nearest the source is the loudest, and the power is one.
 /// assert!(gains.as_slice()[1] > gains.as_slice()[0]);
 /// let power: f64 = gains.as_slice().iter().map(|g| g * g).sum();

@@ -171,12 +171,12 @@ fn a_clamped_design_outside_the_ranges_is_the_design_at_the_nearest_edge() {
             (Hz::new(1e12), high),
             (Hz::new(f64::INFINITY), high),
         ] {
-            let at = |c: Hz| ladders(c, 0.7, 2.0).remove(0);
+            let controls_at = |c: Hz| ladders(c, 0.7, 2.0).remove(0);
             assert_eq!(
-                LadderCoefficients::<f64>::new_clamped(&at(asked), rate),
-                LadderCoefficients::new(&at(edge), rate).unwrap()
+                LadderCoefficients::<f64>::new_clamped(&controls_at(asked), rate),
+                LadderCoefficients::new(&controls_at(edge), rate).unwrap()
             );
-            assert!(LadderCoefficients::<f64>::new(&at(asked), rate).is_err());
+            assert!(LadderCoefficients::<f64>::new(&controls_at(asked), rate).is_err());
             let diode = |c: Hz| diodes(c, 0.7, 2.0).remove(0);
             assert_eq!(
                 DiodeLadderCoefficients::<f64>::new_clamped(&diode(asked), rate),

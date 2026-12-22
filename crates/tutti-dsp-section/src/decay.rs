@@ -485,20 +485,20 @@ pub(crate) fn chernoff(radius: f64, floor: f64, weight: impl Fn(f64) -> f64) -> 
     let radius = <f64 as Real>::max(radius, 1e-6);
     let gap = 1.0 - radius;
     let ln_floor = <f64 as Real>::ln(floor);
-    let at = |j: f64| {
+    let bound_at = |j: f64| {
         let s = (1.0 - gap * <f64 as Real>::powf(2.0, -j)) / radius;
         let w = weight(s);
         (<f64 as Real>::ln(w) - ln_floor) / <f64 as Real>::ln(s)
     };
     let mut best = (f64::INFINITY, 1.0);
     for j in 1..=CIRCLES {
-        let figure = at(f64::from(j));
+        let figure = bound_at(f64::from(j));
         if figure < best.0 {
             best = (figure, f64::from(j));
         }
     }
     for half in [-0.5, 0.5] {
-        let figure = at(best.1 + half);
+        let figure = bound_at(best.1 + half);
         if figure < best.0 {
             best.0 = figure;
         }

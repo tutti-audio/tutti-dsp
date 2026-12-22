@@ -114,23 +114,23 @@ fn the_tail_is_the_last_tap_and_the_width_is_the_highest_channel() {
 /// A tap that cannot run is refused with its index, and a block of another width is refused whole.
 #[test]
 fn a_tap_that_cannot_run_is_refused_with_its_index() {
-    let e = |taps: &[Tap]| EarlyReflections::<f32>::new(taps).err();
+    let refusal = |taps: &[Tap]| EarlyReflections::<f32>::new(taps).err();
     assert_eq!(
-        e(&[tap(1.0, 1.0, 0), tap(1.0, f64::NAN, 0)]),
+        refusal(&[tap(1.0, 1.0, 0), tap(1.0, f64::NAN, 0)]),
         Some(EarlyReflectionsError::Gain { index: 1 })
     );
     assert_eq!(
-        e(&[tap(1.0, 1.0, MAX_CHANNELS)]),
+        refusal(&[tap(1.0, 1.0, MAX_CHANNELS)]),
         Some(EarlyReflectionsError::Channel {
             index: 0,
             channel: MAX_CHANNELS
         })
     );
     assert!(matches!(
-        e(&[tap(2_000_000.0, 1.0, 0)]),
+        refusal(&[tap(2_000_000.0, 1.0, 0)]),
         Some(EarlyReflectionsError::Delay { index: 0, .. })
     ));
-    assert_eq!(e(&[tap(1_920_000.0, 1.0, 0)]), None);
+    assert_eq!(refusal(&[tap(1_920_000.0, 1.0, 0)]), None);
     let mut er = EarlyReflections::<f32>::new(&[tap(1.0, 1.0, 1)]).unwrap();
     let mut out = [0.0f32; 4];
     let err = er

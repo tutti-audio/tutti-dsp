@@ -8,13 +8,19 @@ use tutti_units::{Db, SampleRate, Samples};
 
 #[test]
 fn a_convolver_processes_blocks_without_allocating() {
-    let ir: Vec<f32> = (0..200).map(|n| 1.0 / (1.0 + n as f32)).collect();
+    let impulse_response: Vec<f32> = (0..200).map(|n| 1.0 / (1.0 + n as f32)).collect();
     for zero_latency in [false, true] {
-        let ir = Planes::mono(&ir);
+        let impulse_response = Planes::mono(&impulse_response);
         let response = if zero_latency {
-            PartitionedResponse::zero_latency(&ir, SampleRate::HZ_48000, Samples::new(32)).unwrap()
+            PartitionedResponse::zero_latency(
+                &impulse_response,
+                SampleRate::HZ_48000,
+                Samples::new(32),
+            )
+            .unwrap()
         } else {
-            PartitionedResponse::new(&ir, SampleRate::HZ_48000, Samples::new(32)).unwrap()
+            PartitionedResponse::new(&impulse_response, SampleRate::HZ_48000, Samples::new(32))
+                .unwrap()
         };
         let mut convolver =
             Convolver::<f32>::new(ChannelCount::STEREO, SampleRate::HZ_48000, &response).unwrap();
@@ -63,13 +69,18 @@ fn a_convolver_processes_blocks_without_allocating() {
 fn a_fade_runs_without_allocating() {
     for zero_latency in [false, true] {
         let response = |len: usize, scale: f32| {
-            let ir: Vec<f32> = (0..len).map(|n| scale / (1.0 + n as f32)).collect();
-            let ir = Planes::mono(&ir);
+            let impulse_response: Vec<f32> = (0..len).map(|n| scale / (1.0 + n as f32)).collect();
+            let impulse_response = Planes::mono(&impulse_response);
             if zero_latency {
-                PartitionedResponse::zero_latency(&ir, SampleRate::HZ_48000, Samples::new(32))
-                    .unwrap()
+                PartitionedResponse::zero_latency(
+                    &impulse_response,
+                    SampleRate::HZ_48000,
+                    Samples::new(32),
+                )
+                .unwrap()
             } else {
-                PartitionedResponse::new(&ir, SampleRate::HZ_48000, Samples::new(32)).unwrap()
+                PartitionedResponse::new(&impulse_response, SampleRate::HZ_48000, Samples::new(32))
+                    .unwrap()
             }
         };
         let (a, b, c) = (response(200, 1.0), response(300, -0.5), response(400, 1.0));

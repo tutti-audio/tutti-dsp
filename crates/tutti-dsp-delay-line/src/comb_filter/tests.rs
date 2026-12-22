@@ -7,7 +7,7 @@ use tutti_dsp_fixtures::{
 };
 use tutti_units::AllPassCoefficient;
 
-fn nz(n: usize) -> NonZeroUsize {
+fn non_zero(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
 }
 
@@ -27,7 +27,7 @@ fn response(mut filter: CombFilter<f64>, len: usize) -> Vec<f64> {
 }
 
 fn comb(form: CombForm, delay: usize, gain: f64, len: usize) -> Vec<f64> {
-    response(CombFilter::new(form, nz(delay), bipolar(gain)), len)
+    response(CombFilter::new(form, non_zero(delay), bipolar(gain)), len)
 }
 
 /// A feedback comb of `D` frames and gain `g` has `H(z) = z^-D / (1 - g z^-D)`, so
@@ -163,7 +163,7 @@ fn a_damped_feedback_comb_is_the_comb_of_its_definition() {
         (200, 0.98, 0.1),
         (50, 0.9, 0.7),
     ] {
-        let mut comb = CombFilter::<f32>::new(CombForm::Feedback, nz(l), bipolar(g));
+        let mut comb = CombFilter::<f32>::new(CombForm::Feedback, non_zero(l), bipolar(g));
         comb.retarget_damping(damping(d));
         let len = 6 * l + 3;
         let mut y = impulse::<f32>(len);
@@ -196,7 +196,7 @@ fn an_f64_damped_comb_is_its_difference_equation() {
         s = y[n] * (1.0 - d) + s * d;
         v[n] = x[n] + s * g;
     }
-    let mut comb = CombFilter::<f64>::new(CombForm::Feedback, nz(l), bipolar(g));
+    let mut comb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(l), bipolar(g));
     comb.retarget_damping(damping(d));
     let got: Vec<f64> = x.iter().map(|&x| comb.tick(x)).collect();
     assert_close(&got, &y, 2.0f64.powi(-45));
@@ -216,7 +216,7 @@ fn the_tail_of_a_damped_comb_covers_the_ring_out() {
         (5, 0.9, 0.95),
         (1, 0.9, 0.95),
     ] {
-        let mut filter = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(g));
+        let mut filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(g));
         filter.retarget_damping(damping(p));
         let Tail::Finite(tail) = filter.tail() else {
             panic!("finite");
@@ -265,7 +265,7 @@ fn the_tail_of_a_damped_comb_covers_the_ring_out() {
 #[test]
 fn a_feedforward_comb_passes_a_non_finite_frame_on_and_clears_after_d_frames() {
     let d = 6usize;
-    let mut comb = CombFilter::<f32>::new(CombForm::Feedforward, nz(d), bipolar(0.5));
+    let mut comb = CombFilter::<f32>::new(CombForm::Feedforward, non_zero(d), bipolar(0.5));
     let mut x = vec![0.5f32; 10];
     x[8] = f32::NAN;
     comb.process(&mut x);
@@ -282,7 +282,7 @@ fn a_feedforward_comb_passes_a_non_finite_frame_on_and_clears_after_d_frames() {
 #[test]
 fn tick_at_reads_between_frames() {
     let x = wide_signal(100);
-    let mut comb = CombFilter::<f64>::new(CombForm::Feedforward, nz(20), bipolar(-0.4));
+    let mut comb = CombFilter::<f64>::new(CombForm::Feedforward, non_zero(20), bipolar(-0.4));
     let at = ReadPosition::from_samples(Samples::new(7)).saturating_add_frames(0.25);
     for (n, &x0) in x.iter().enumerate() {
         let past = |k: usize| if n >= k { x[n - k] } else { 0.0 };
@@ -324,14 +324,14 @@ fn a_freeverb_chain_returns_the_fixed_gain_times_the_input_at_each_comb_length()
     let mut combs: Vec<CombFilter<f64>> = COMBS
         .iter()
         .map(|&l| {
-            let mut c = CombFilter::new(CombForm::Feedback, nz(l), bipolar(0.84));
+            let mut c = CombFilter::new(CombForm::Feedback, non_zero(l), bipolar(0.84));
             c.retarget_damping(damping(0.2));
             c
         })
         .collect();
     let mut all_passes: Vec<AllPassFilter<f64>> = ALL_PASSES
         .iter()
-        .map(|&l| AllPassFilter::new(AllPassForm::Freeverb, nz(l), coefficient(0.5)))
+        .map(|&l| AllPassFilter::new(AllPassForm::Freeverb, non_zero(l), coefficient(0.5)))
         .collect();
     let out: Vec<f64> = (0..1_300)
         .map(|n| {
@@ -373,7 +373,7 @@ fn a_driven_coefficient_is_clamped_to_the_range_of_what_the_filter_realizes() {
     assert_eq!(clamped(CombForm::Feedback, 3.0), Feedback::MAX_STABLE.get());
 
     // Retargeted live, the clamped coefficient is what recirculates.
-    let mut fb = CombFilter::<f64>::new(CombForm::Feedback, nz(2), bipolar(0.5));
+    let mut fb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(2), bipolar(0.5));
     fb.retarget(Bipolar::MAX);
     assert_eq!(fb.tick(1.0), 0.0);
     let echoes: Vec<f64> = (0..4).map(|_| fb.tick(0.0)).collect();
@@ -397,7 +397,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
         (3, 0.0),
         (50, Feedback::MAX_STABLE.get()),
     ] {
-        let filter = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(g));
+        let filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(g));
         let Tail::Finite(tail) = filter.tail() else {
             panic!("finite");
         };
@@ -423,7 +423,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
             assert!(tail <= 3 * n * d / 2, "D {d} g {g}: {tail} vs {n} trips");
         }
     }
-    let ff = CombFilter::<f64>::new(CombForm::Feedforward, nz(100), bipolar(0.9));
+    let ff = CombFilter::<f64>::new(CombForm::Feedforward, non_zero(100), bipolar(0.9));
     assert_eq!(ff.tail(), Tail::Finite(Samples::new(100)));
 }
 
@@ -432,7 +432,7 @@ fn the_tail_covers_the_ring_out_to_the_floor() {
 /// (`ceil(p / (1 - p))`, which is 3 at `p = 3/4`): Chernoff's bound is proven where that figure is not.
 #[test]
 fn the_damping_lengthens_the_figure_past_its_group_delay_per_trip() {
-    let mut filter = CombFilter::<f64>::new(CombForm::Feedback, nz(20), bipolar(0.5));
+    let mut filter = CombFilter::<f64>::new(CombForm::Feedback, non_zero(20), bipolar(0.5));
     let Tail::Finite(plain) = filter.tail() else {
         panic!("finite");
     };
@@ -451,7 +451,7 @@ fn the_damping_lengthens_the_figure_past_its_group_delay_per_trip() {
         last = damped;
     }
     // A feedforward comb has no loop filter: the damping changes nothing.
-    let mut ff = CombFilter::<f64>::new(CombForm::Feedforward, nz(20), bipolar(0.5));
+    let mut ff = CombFilter::<f64>::new(CombForm::Feedforward, non_zero(20), bipolar(0.5));
     let before = ff.tail();
     ff.retarget_damping(damping(0.75));
     assert_eq!(ff.tail(), before);
@@ -460,7 +460,7 @@ fn the_damping_lengthens_the_figure_past_its_group_delay_per_trip() {
 /// Retargeting the coefficient moves the response.
 #[test]
 fn retargeting_the_coefficient_moves_the_response() {
-    let comb = CombFilter::<f64>::new(CombForm::Feedback, nz(3), bipolar(0.5));
+    let comb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(3), bipolar(0.5));
     let mut moved = comb.clone();
     moved.retarget(bipolar(0.9));
     assert_ne!(response(moved, 20), response(comb, 20));
@@ -472,7 +472,7 @@ fn retargeting_the_coefficient_moves_the_response() {
 #[test]
 fn a_non_finite_input_does_not_latch_in_a_loop() {
     let new = || {
-        let mut c = CombFilter::<f32>::new(CombForm::Feedback, nz(5), bipolar(0.7));
+        let mut c = CombFilter::<f32>::new(CombForm::Feedback, non_zero(5), bipolar(0.7));
         c.retarget_damping(damping(0.3));
         c
     };
@@ -508,10 +508,10 @@ fn tick_at_is_the_filter_of_the_delay_it_reads() {
         |frames: f64| ReadPosition::from_samples(Samples::new(0)).saturating_add_frames(frames);
     let forms: [(&str, fn(usize) -> CombFilter<f64>); 2] = [
         ("feedback", |d| {
-            CombFilter::new(CombForm::Feedback, nz(d), bipolar(0.7))
+            CombFilter::new(CombForm::Feedback, non_zero(d), bipolar(0.7))
         }),
         ("feedforward", |d| {
-            CombFilter::new(CombForm::Feedforward, nz(d), bipolar(-0.4))
+            CombFilter::new(CombForm::Feedforward, non_zero(d), bipolar(-0.4))
         }),
     ];
     for (name, make) in forms {
@@ -539,7 +539,7 @@ fn tick_at_is_the_filter_of_the_delay_it_reads() {
 #[test]
 fn a_frozen_feedback_comb_recirculates_at_gain_one_and_a_thaw_restores_the_loop() {
     let d = 7;
-    let mut comb = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(0.3));
+    let mut comb = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(0.3));
     comb.retarget_damping(OnePole::Decay(0.5));
     comb.set_frozen(true);
     assert!(comb.is_frozen());
@@ -556,7 +556,7 @@ fn a_frozen_feedback_comb_recirculates_at_gain_one_and_a_thaw_restores_the_loop(
     assert!(!comb.is_frozen());
     assert!(matches!(comb.tail(), Tail::Finite(_)));
     comb.reset();
-    let mut fresh = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(0.4));
+    let mut fresh = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(0.4));
     fresh.retarget_damping(OnePole::Decay(0.5));
     let h = response(comb, 40 * d);
     assert_eq!(h, response(fresh, 40 * d));
@@ -566,7 +566,7 @@ fn a_frozen_feedback_comb_recirculates_at_gain_one_and_a_thaw_restores_the_loop(
 /// one, and an unfrozen feedback comb stays clamped.
 #[test]
 fn only_a_frozen_feedback_comb_passes_the_stable_gain() {
-    let mut ff = CombFilter::<f64>::new(CombForm::Feedforward, nz(5), bipolar(0.5));
+    let mut ff = CombFilter::<f64>::new(CombForm::Feedforward, non_zero(5), bipolar(0.5));
     ff.set_frozen(true);
     assert_eq!(response(ff, 10)[5], 0.5);
     let h = comb(CombForm::Feedback, 3, 1.0, 301);

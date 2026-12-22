@@ -92,11 +92,11 @@ fn reverbs(c: &mut Criterion) {
         ChannelCount::STEREO,
         ChannelCount::STEREO
     );
-    let m = |v| Metres::new(v).unwrap();
+    let metres = |v| Metres::new(v).unwrap();
     let room = ShoeboxRoom::new(
-        [m(10.0), m(8.0), m(6.0)],
-        Position::new(m(3.0), m(4.0), m(2.0)),
-        Position::new(m(6.0), m(3.0), m(1.5)),
+        [metres(10.0), metres(8.0), metres(6.0)],
+        Position::new(metres(3.0), metres(4.0), metres(2.0)),
+        Position::new(metres(6.0), metres(3.0), metres(1.5)),
         Normalized::new(0.3).unwrap(),
     )
     .unwrap();

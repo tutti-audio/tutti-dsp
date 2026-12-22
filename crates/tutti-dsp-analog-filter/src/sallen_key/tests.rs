@@ -87,15 +87,21 @@ fn the_linear_response_is_the_analog_transfer_function() {
 /// unit gain there at resonance 0 (`s / (1 + s)^2 = 1/2` at `s = j`: a gain of one half).
 #[test]
 fn the_figures_at_the_cutoff_are_the_analytic_ones() {
-    let at = |mode| {
+    let response_magnitude = |mode| {
         let h = impulse_response(set(mode, 2_000.0, 0.0, SallenKeySaturation::Linear), 40_000);
         let w = std::f64::consts::TAU * 2_000.0 / RATE.get();
         let (re, im) = dtft(&h, w);
         Complex64::new(re, im)
     };
-    assert!(magnitude(at(SallenKeyMode::LowPass) - Complex64::new(0.0, -0.5)) < 1e-9);
-    assert!(magnitude(at(SallenKeyMode::BandPass) - Complex64::new(0.5, 0.0)) < 1e-9);
-    assert!(magnitude(at(SallenKeyMode::HighPass) - Complex64::new(0.0, 0.5)) < 1e-9);
+    assert!(
+        magnitude(response_magnitude(SallenKeyMode::LowPass) - Complex64::new(0.0, -0.5)) < 1e-9
+    );
+    assert!(
+        magnitude(response_magnitude(SallenKeyMode::BandPass) - Complex64::new(0.5, 0.0)) < 1e-9
+    );
+    assert!(
+        magnitude(response_magnitude(SallenKeyMode::HighPass) - Complex64::new(0.0, 0.5)) < 1e-9
+    );
 }
 
 /// **Resonance self-oscillates at `k = 2`, at the cutoff.** At a resonance of 1 the poles are on the unit

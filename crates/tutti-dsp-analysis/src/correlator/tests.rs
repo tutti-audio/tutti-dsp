@@ -27,9 +27,9 @@ fn a_clone_correlates_as_the_original_does() {
 /// The circular sum, written out: `r[k] = sum_n a[(n + k) mod size] b[n]`, with both inputs
 /// zero-padded to `size`.
 fn direct(a: &[f64], b: &[f64], n: usize) -> Vec<f64> {
-    let at = |s: &[f64], i: usize| s.get(i).copied().unwrap_or(0.0);
+    let sample = |s: &[f64], i: usize| s.get(i).copied().unwrap_or(0.0);
     (0..n)
-        .map(|k| (0..n).map(|i| at(a, (i + k) % n) * at(b, i)).sum())
+        .map(|k| (0..n).map(|i| sample(a, (i + k) % n) * sample(b, i)).sum())
         .collect()
 }
 

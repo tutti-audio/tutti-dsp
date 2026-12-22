@@ -24,10 +24,10 @@ fn a_vibrato_depth_is_the_closed_form_of_its_swing() {
 #[test]
 fn a_vibrato_of_zero_swing_or_rate_is_a_plain_delay_and_the_rest_is_refused() {
     let centre = Seconds::new(0.01);
-    let at = |cents: f64, hz: f64| Sweep::vibrato(centre, Cents::new(cents), Hz::new(hz));
-    assert!(at(50.0, 5.0).is_ok());
+    let vibrato = |cents: f64, hz: f64| Sweep::vibrato(centre, Cents::new(cents), Hz::new(hz));
+    assert!(vibrato(50.0, 5.0).is_ok());
     for (cents, hz) in [(0.0, 5.0), (50.0, 0.0), (0.0, 0.0)] {
-        let sweep = at(cents, hz).unwrap();
+        let sweep = vibrato(cents, hz).unwrap();
         assert_eq!(sweep.depth, Seconds::ZERO, "{cents} cents at {hz} Hz");
         assert_eq!(sweep.centre, centre);
         assert_eq!(sweep.rate, Hz::new(hz));
@@ -35,23 +35,23 @@ fn a_vibrato_of_zero_swing_or_rate_is_a_plain_delay_and_the_rest_is_refused() {
     }
     for hz in [-1.0, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
-            at(50.0, hz),
+            vibrato(50.0, hz),
             Err(VibratoError::Rate(Hz::new(hz))),
             "{hz} Hz"
         );
     }
     // A NaN is not equal to itself: the variant says what was refused.
-    assert!(matches!(at(50.0, f64::NAN), Err(VibratoError::Rate(r)) if r.get().is_nan()));
+    assert!(matches!(vibrato(50.0, f64::NAN), Err(VibratoError::Rate(r)) if r.get().is_nan()));
     for cents in [-10.0, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
-            at(cents, 5.0),
+            vibrato(cents, 5.0),
             Err(VibratoError::Swing(Cents::new(cents))),
             "{cents} cents"
         );
     }
-    assert!(matches!(at(f64::NAN, 5.0), Err(VibratoError::Swing(s)) if s.get().is_nan()));
+    assert!(matches!(vibrato(f64::NAN, 5.0), Err(VibratoError::Swing(s)) if s.get().is_nan()));
     // The rate is the first refusal when both are wrong.
-    assert!(matches!(at(-1.0, -1.0), Err(VibratoError::Rate(_))));
+    assert!(matches!(vibrato(-1.0, -1.0), Err(VibratoError::Rate(_))));
 }
 
 /// The clamped vibrato takes every swing and rate, gives the checked form's sweep where that is

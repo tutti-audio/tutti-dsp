@@ -5,12 +5,12 @@ use tutti_test_support::range_contract::{RangeContract, check_range_contract};
 const N: usize = 8192;
 const RATE: f64 = 44100.0;
 
-fn hz(frequency: f64) -> PositiveHz {
+fn hertz(frequency: f64) -> PositiveHz {
     PositiveHz::new(frequency).unwrap()
 }
 
 fn folder(config: ChromaConfig, bins: usize, width: f64) -> ChromaFolder {
-    ChromaFolder::new(config, ColumnCount::<Bin>::new(bins), hz(width)).unwrap()
+    ChromaFolder::new(config, ColumnCount::<Bin>::new(bins), hertz(width)).unwrap()
 }
 
 /// The default config with `edit` applied.
@@ -140,7 +140,7 @@ fn subharmonics_fold_with_the_decay_to_the_order_less_one() {
 fn a_subharmonic_below_the_band_does_not_vote() {
     // The band starts above the 110 Hz of f/3.
     let c = ChromaConfig {
-        band_min: hz(120.0),
+        band_min: hertz(120.0),
         ..config(3)
     };
     let f = folder(c, 1024, 10.0);
@@ -246,14 +246,14 @@ fn shapes_and_configs_are_checked() {
     ));
 
     let bins = ColumnCount::<Bin>::new(1024);
-    let new = |c: ChromaConfig, w: f64| ChromaFolder::new(c, bins, hz(w));
+    let new = |c: ChromaConfig, w: f64| ChromaFolder::new(c, bins, hertz(w));
     let default = ChromaConfig::default();
     assert!(new(default, 10.0).is_ok());
     assert!(matches!(
         new(default, 3.0),
         Err(ChromaError::AboveNyquist { .. })
     ));
-    let band = |min: f64, max: f64| edited(|c| (c.band_min, c.band_max) = (hz(min), hz(max)));
+    let band = |min: f64, max: f64| edited(|c| (c.band_min, c.band_max) = (hertz(min), hertz(max)));
     assert!(matches!(
         new(band(6000.0, 5000.0), 10.0),
         Err(ChromaError::EmptyBand { .. })
@@ -292,8 +292,8 @@ fn the_settings_refuse_what_they_cannot_hold() {
 #[test]
 fn a_class_below_c_wraps_to_b() {
     let c = ChromaConfig {
-        band_min: hz(50.0),
-        band_max: hz(1000.0),
+        band_min: hertz(50.0),
+        band_max: hertz(1000.0),
         ..config(1)
     };
     let f = folder(c, 1024, 1.0);
@@ -306,7 +306,7 @@ fn a_class_below_c_wraps_to_b() {
 #[test]
 fn a_peak_interpolated_past_the_band_edge_is_outside() {
     let c = ChromaConfig {
-        band_max: hz(500.0),
+        band_max: hertz(500.0),
         ..config(1)
     };
     let f = folder(c, 1024, 10.0);

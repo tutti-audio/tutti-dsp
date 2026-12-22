@@ -7,21 +7,21 @@ use super::*;
 /// either side. A `<=` on the elevation or an open azimuth range moves one of these rows.
 #[test]
 fn table_4_edges_are_closed_on_azimuth_and_open_on_elevation() {
-    let at = |azimuth: f64, elevation: f64| {
+    let weight_of = |azimuth: f64, elevation: f64| {
         ChannelWeight::from(Direction::new(
             Azimuth::new(azimuth),
             Elevation::new(elevation).unwrap(),
         )) == ChannelWeight::Surround
     };
     for sign in [1.0f64, -1.0] {
-        assert!(at(sign * 60.0, 0.0), "60 is inside");
-        assert!(at(sign * 120.0, 0.0), "120 is inside");
-        assert!(!at(sign * 59.9, 0.0), "59.9 is outside");
-        assert!(!at(sign * 120.1, 0.0), "120.1 is outside");
-        assert!(at(sign * 90.0, 29.9), "elevation 29.9 is inside");
-        assert!(!at(sign * 90.0, 30.0), "elevation 30 is outside");
-        assert!(at(sign * 90.0, -29.9), "elevation -29.9 is inside");
-        assert!(!at(sign * 90.0, -30.0), "elevation -30 is outside");
+        assert!(weight_of(sign * 60.0, 0.0), "60 is inside");
+        assert!(weight_of(sign * 120.0, 0.0), "120 is inside");
+        assert!(!weight_of(sign * 59.9, 0.0), "59.9 is outside");
+        assert!(!weight_of(sign * 120.1, 0.0), "120.1 is outside");
+        assert!(weight_of(sign * 90.0, 29.9), "elevation 29.9 is inside");
+        assert!(!weight_of(sign * 90.0, 30.0), "elevation 30 is outside");
+        assert!(weight_of(sign * 90.0, -29.9), "elevation -29.9 is inside");
+        assert!(!weight_of(sign * 90.0, -30.0), "elevation -30 is outside");
     }
 }
 

@@ -11,7 +11,7 @@ use tutti_units::{ArcDegrees, Azimuth, Direction, Elevation, Samples};
 
 const FRAMES: usize = 64;
 
-fn at(azimuth: f64) -> Direction {
+fn direction(azimuth: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(10.0).unwrap())
 }
 
@@ -20,9 +20,9 @@ fn the_ambisonic_coders_run_without_allocating() {
     let order = AmbisonicOrder::new(3).unwrap();
     let format = AmbisonicFormat::ambix(order);
     let layout = SpeakerLayout::try_from(SoundSystem::Surround714).unwrap();
-    let mut encoder = AmbisonicEncoder::new(format, at(0.0), Samples::new(32)).unwrap();
+    let mut encoder = AmbisonicEncoder::new(format, direction(0.0), Samples::new(32)).unwrap();
     let mut rotator = AmbisonicRotator::new(
-        Rotation::new(order, at(0.0), ArcDegrees::new(0.0)),
+        Rotation::new(order, direction(0.0), ArcDegrees::new(0.0)),
         Samples::new(32),
     );
     let decoders = [
@@ -36,16 +36,19 @@ fn the_ambisonic_coders_run_without_allocating() {
     let mut feeds = [0.0f32; 11 * FRAMES];
     assert_no_alloc(|| {
         for round in 0..100usize {
-            encoder.retarget(at(round as f64 * 7.0));
-            encoder.retarget(at(f64::NAN));
+            encoder.retarget(direction(round as f64 * 7.0));
+            encoder.retarget(direction(f64::NAN));
             let mut block = Block::new(
                 Planes::mono(&input),
                 PlanesMut::new(&mut field, format.channels()).unwrap(),
             )
             .unwrap();
             encoder.process(&mut block).unwrap();
-            rotator.retarget(at(round as f64 * 40.0), ArcDegrees::new((round % 8) as f64));
-            rotator.retarget(at(f64::INFINITY), ArcDegrees::new(f64::NAN));
+            rotator.retarget(
+                direction(round as f64 * 40.0),
+                ArcDegrees::new((round % 8) as f64),
+            );
+            rotator.retarget(direction(f64::INFINITY), ArcDegrees::new(f64::NAN));
             let mut block = Block::new(
                 Planes::new(&field, format.channels()).unwrap(),
                 PlanesMut::new(&mut rotated, format.channels()).unwrap(),
@@ -93,7 +96,7 @@ fn the_ambisonic_zoom_runs_and_retargets_without_allocating() {
     let order = AmbisonicOrder::new(1).unwrap();
     let mut zoom = AmbisonicZoom::new(
         AmbisonicFormat::ambix(order),
-        at(0.0),
+        direction(0.0),
         Dominance::NEUTRAL,
         Samples::new(32),
     )
@@ -104,11 +107,14 @@ fn the_ambisonic_zoom_runs_and_retargets_without_allocating() {
     assert_no_alloc(|| {
         for round in 0..100usize {
             zoom.retarget(
-                at(round as f64 * 7.0),
+                direction(round as f64 * 7.0),
                 Dominance::new((round % 20) as f64 - 10.0).unwrap(),
             )
             .unwrap();
-            assert!(zoom.retarget(at(f64::NAN), Dominance::NEUTRAL).is_err());
+            assert!(
+                zoom.retarget(direction(f64::NAN), Dominance::NEUTRAL)
+                    .is_err()
+            );
             let mut block = Block::new(
                 Planes::new(&input, order.channels()).unwrap(),
                 PlanesMut::new(&mut output, order.channels()).unwrap(),

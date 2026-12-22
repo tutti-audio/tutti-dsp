@@ -618,7 +618,7 @@ fn the_tail_is_that_of_the_controls_it_is_aimed_at() {
 /// limited value, and the checked form still refuses what is not finite.
 #[test]
 fn retarget_clamped_takes_every_cutoff() {
-    let at = |cutoff: f64| DiodeClipperControls {
+    let controls_with = |cutoff: f64| DiodeClipperControls {
         cutoff: Hz::new(cutoff),
         drive: ClipperDrive::MAX,
     };
@@ -628,24 +628,27 @@ fn retarget_clamped_takes_every_cutoff() {
         (c.cutoff.target(), c.drive.target())
     };
     let top = DiodeClipperControls::MAX_CUTOFF_FRACTION * FS;
-    assert_eq!(target(&at(1_000.0)), (1_000.0, target(&at(1.0e3)).1));
-    assert_eq!(target(&at(f64::INFINITY)).0, top);
-    assert_eq!(target(&at(1.0e9)).0, top);
-    assert_eq!(target(&at(f64::NEG_INFINITY)).0, 20.0);
-    assert_eq!(target(&at(-5.0)).0, 20.0);
     assert_eq!(
-        target(&at(f64::NAN)).0,
+        target(&controls_with(1_000.0)),
+        (1_000.0, target(&controls_with(1.0e3)).1)
+    );
+    assert_eq!(target(&controls_with(f64::INFINITY)).0, top);
+    assert_eq!(target(&controls_with(1.0e9)).0, top);
+    assert_eq!(target(&controls_with(f64::NEG_INFINITY)).0, 20.0);
+    assert_eq!(target(&controls_with(-5.0)).0, 20.0);
+    assert_eq!(
+        target(&controls_with(f64::NAN)).0,
         DiodeClipperControls::DEFAULT.cutoff.get()
     );
     assert_eq!(top, 0.4 * FS);
     // What the checked form takes, the clamped form takes the same.
     let mut checked = DiodeClipper::<f64>::new(ChannelCount::MONO, rate(), Samples::new(STEPS));
-    checked.retarget(&at(300.0)).unwrap();
+    checked.retarget(&controls_with(300.0)).unwrap();
     assert_eq!(
         (checked.cutoff.target(), checked.drive.target()),
-        target(&at(300.0))
+        target(&controls_with(300.0))
     );
-    assert!(checked.retarget(&at(f64::INFINITY)).is_err());
+    assert!(checked.retarget(&controls_with(f64::INFINITY)).is_err());
 }
 
 /// Solves `u + beta sinh u = x` by bisection: the circuit's equilibrium, from the figures of the

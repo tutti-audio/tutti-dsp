@@ -186,8 +186,8 @@ impl<F: Real> Wavetable<F> {
         let i = position as usize;
         let t = F::from_design(position - i as f64);
         let start = (waveform * self.levels + level) * n;
-        let at = |k: usize| self.data[start + (i.wrapping_add(k) & (n - 1))];
-        cubic_hermite(at(n - 1), at(0), at(1), at(2), t)
+        let point = |k: usize| self.data[start + (i.wrapping_add(k) & (n - 1))];
+        cubic_hermite(point(n - 1), point(0), point(1), point(2), t)
     }
 }
 

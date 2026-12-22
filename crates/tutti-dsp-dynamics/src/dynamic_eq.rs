@@ -761,12 +761,12 @@ impl<F: Float> DynamicEq<F> {
     fn tail_of(&self, design: &Design<F>, floor: Db) -> Tail {
         let range: f64 = design.range.into();
         let ring = {
-            let at = |gain: f64| {
+            let bell_tail = |gain: f64| {
                 let bell =
                     Svf::<F>::peaking_clamped(design.centre, design.q, Db::new(gain), self.rate);
                 SvfCoefficients::from(bell).tail(floor)
             };
-            at(range).max(at(-range))
+            bell_tail(range).max(bell_tail(-range))
         };
         // The curve's slope: 0 for a ratio of 1, which asks for no movement.
         let slope = F::ONE - F::ONE / design.ratio;

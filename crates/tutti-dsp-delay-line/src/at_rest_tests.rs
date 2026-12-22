@@ -8,13 +8,13 @@ use tutti_dsp_fixtures::wide_signal;
 use tutti_dsp_section::{OnePole, negligible};
 use tutti_units::{AllPassCoefficient, Bipolar, ReadPosition, Samples};
 
-use crate::testing::pos;
+use crate::testing::read_position;
 use crate::{
     AllPassFilter, AllPassForm, CombFilter, CombForm, DelayLine, InterpolationMode, ThiranAllPass,
     ThiranOrder,
 };
 
-fn nz(n: usize) -> NonZeroUsize {
+fn non_zero(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
 }
 
@@ -28,7 +28,7 @@ fn landing_bound(gain: f64, reach: usize, line: usize) -> usize {
 
 /// A delay of `base` frames moved over `2.5` frames at a period of 37 frames.
 fn swung(base: usize, n: usize) -> ReadPosition {
-    pos(base as f64 - 2.0 + 1.5 * (n as f64 * 0.17).sin())
+    read_position(base as f64 - 2.0 + 1.5 * (n as f64 * 0.17).sin())
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn a_comb_at_the_highest_gain_with_its_read_moving_and_damped_reaches_rest() {
     let g = 0.99;
     for form in [CombForm::Feedback, CombForm::Feedforward] {
         for damping in [0.0, 0.5, 0.9] {
-            let mut comb = CombFilter::<f32>::new(form, nz(40), Bipolar::new(g).unwrap());
+            let mut comb = CombFilter::<f32>::new(form, non_zero(40), Bipolar::new(g).unwrap());
             comb.retarget_damping(OnePole::from_coefficient(1.0 - damping));
             assert!(comb.is_at_rest());
             let bound = landing_bound(g, 40 + 8, 40 + 16);
@@ -186,7 +186,8 @@ fn a_comb_at_the_highest_gain_with_its_read_moving_and_damped_reaches_rest() {
 
 #[test]
 fn a_frozen_comb_never_comes_to_rest() {
-    let mut comb = CombFilter::<f32>::new(CombForm::Feedback, nz(8), Bipolar::new(0.5).unwrap());
+    let mut comb =
+        CombFilter::<f32>::new(CombForm::Feedback, non_zero(8), Bipolar::new(0.5).unwrap());
     comb.set_frozen(true);
     for x in [1.0f32, 0.0, 0.0] {
         comb.tick(x);
@@ -201,7 +202,8 @@ fn a_frozen_comb_never_comes_to_rest() {
 fn an_all_pass_at_the_highest_coefficient_with_its_read_moving_reaches_rest() {
     let g = 0.99;
     for form in [AllPassForm::Lattice, AllPassForm::Freeverb] {
-        let mut ap = AllPassFilter::<f32>::new(form, nz(40), AllPassCoefficient::new(g).unwrap());
+        let mut ap =
+            AllPassFilter::<f32>::new(form, non_zero(40), AllPassCoefficient::new(g).unwrap());
         assert!(ap.is_at_rest());
         let bound = landing_bound(g, 40 + 8, 40 + 16);
         let frames = frames_to_rest(
@@ -238,8 +240,11 @@ fn a_thiran_all_pass_reaches_rest() {
 #[test]
 fn a_comb_that_skipped_its_silence_gives_the_bits_of_one_that_ran_it() {
     flush_denormals::with_no_denormals(|| {
-        let mut ran =
-            CombFilter::<f32>::new(CombForm::Feedback, nz(40), Bipolar::new(0.95).unwrap());
+        let mut ran = CombFilter::<f32>::new(
+            CombForm::Feedback,
+            non_zero(40),
+            Bipolar::new(0.95).unwrap(),
+        );
         ran.retarget_damping(OnePole::from_coefficient(0.5));
         for (n, &x) in wide_signal(300).iter().enumerate() {
             ran.tick_at(x as f32, swung(40, n), InterpolationMode::CubicHermite);

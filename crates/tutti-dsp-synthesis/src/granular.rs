@@ -264,8 +264,8 @@ impl Grain {
         let position = self.age as f64 * self.window_step;
         let i = position as usize;
         let t = F::from_design(position - i as f64);
-        let at = |k: usize| table[(i + k).wrapping_sub(1) & (WINDOW_POINTS - 1)];
-        cubic_hermite(at(0), at(1), at(2), at(3), t)
+        let point = |k: usize| table[(i + k).wrapping_sub(1) & (WINDOW_POINTS - 1)];
+        cubic_hermite(point(0), point(1), point(2), point(3), t)
     }
 
     fn is_done(&self) -> bool {

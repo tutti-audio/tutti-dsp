@@ -347,13 +347,13 @@ fn a_wrong_config_or_shape_is_refused_by_name() {
 #[test]
 fn the_atoms_are_centred_in_the_frame() {
     let cqt = Cqt::new(config(36, 12, 200.0), &hann()).unwrap();
-    let at = |n: usize| {
+    let impulse_magnitudes = |n: usize| {
         let mut frame = vec![0.0; FRAME];
         frame[n] = 1.0;
         magnitudes(&transform(&cqt, &frame))
     };
-    let centre = at(FRAME / 2);
-    let start = at(0);
+    let centre = impulse_magnitudes(FRAME / 2);
+    let start = impulse_magnitudes(0);
     for k in 0..36 {
         let want = 1.0 / cqt.atom_length(k).unwrap() as f64;
         assert!(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{check, db as gain_db, direct_response, magnitude, response};
+use crate::testing::{check, direct_response, gain_db, magnitude, response};
 use core::f64::consts::PI;
 use num_complex::Complex64;
 use tutti_dsp_lti::Lti;

@@ -33,13 +33,13 @@ pub fn radau5_step<const N: usize>(
         ],
         [(16.0 - r6) / 36.0, (16.0 + r6) / 36.0, 1.0 / 9.0],
     ];
-    let at = |k: &[[f64; N]; 3], i: usize| -> [f64; N] {
+    let stage_state = |k: &[[f64; N]; 3], i: usize| -> [f64; N] {
         core::array::from_fn(|n| u[n] + h * (0..3).map(|j| a[i][j] * k[j][n]).sum::<f64>())
     };
     let mut k = [rhs(t, u); 3];
     let mut m = vec![vec![0.0f64; 3 * N + 1]; 3 * N];
     for _ in 0..50 {
-        let stage: [[f64; N]; 3] = core::array::from_fn(|i| at(&k, i));
+        let stage: [[f64; N]; 3] = core::array::from_fn(|i| stage_state(&k, i));
         let size = 3 * N;
         m.iter_mut().for_each(|row| row.fill(0.0));
         for i in 0..3 {
@@ -86,5 +86,5 @@ pub fn radau5_step<const N: usize>(
             break;
         }
     }
-    at(&k, 2)
+    stage_state(&k, 2)
 }

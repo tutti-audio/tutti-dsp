@@ -651,15 +651,15 @@ fn the_tail_is_the_trips_to_the_floor() {
         Phase::START,
         &sweep(0.002, 0.001, 1.0, 0.5),
     );
-    let at = |db: f64| delay.tail(Db::new(db));
-    assert_eq!(at(-60.0), Tail::Finite(Samples::new(12 * 147)));
-    assert_eq!(at(-120.0), Tail::Finite(Samples::new(22 * 147)));
-    assert_eq!(at(0.0), Tail::Finite(Samples::new(147)));
+    let tail_to = |db: f64| delay.tail(Db::new(db));
+    assert_eq!(tail_to(-60.0), Tail::Finite(Samples::new(12 * 147)));
+    assert_eq!(tail_to(-120.0), Tail::Finite(Samples::new(22 * 147)));
+    assert_eq!(tail_to(0.0), Tail::Finite(Samples::new(147)));
     let ceiling = |db: f64| delay.tail_ceiling(Feedback::new(0.5).unwrap(), Db::new(db));
     assert_eq!(ceiling(-120.0), Tail::Finite(Samples::new(22 * (960 + 3))));
     assert_eq!(
         delay.tail_at(&sweep(0.002, 0.001, 1.0, 0.5), Db::new(-120.0)),
-        at(-120.0)
+        tail_to(-120.0)
     );
 }
 
@@ -1093,17 +1093,20 @@ impl<F: Float> Drive<F> {
     }
 
     fn signals(&self, at: core::ops::Range<usize>) -> ModulatedDelaySignals<'_, F> {
-        fn of<F>(signal: &(Offset, Vec<F>), at: core::ops::Range<usize>) -> Modulation<'_, F> {
+        fn modulation<F>(
+            signal: &(Offset, Vec<F>),
+            at: core::ops::Range<usize>,
+        ) -> Modulation<'_, F> {
             Modulation {
                 law: signal.0,
                 frames: &signal.1[at],
             }
         }
         ModulatedDelaySignals {
-            centre: of(&self.centre, at.clone()),
-            depth: of(&self.depth, at.clone()),
-            rate: of(&self.rate, at.clone()),
-            feedback: of(&self.feedback, at),
+            centre: modulation(&self.centre, at.clone()),
+            depth: modulation(&self.depth, at.clone()),
+            rate: modulation(&self.rate, at.clone()),
+            feedback: modulation(&self.feedback, at),
         }
     }
 
@@ -1279,23 +1282,23 @@ fn a_sum_past_either_end_is_clamped() {
             );
         }
     };
-    let to = |x: f64| vec![x; frames];
+    let constant = |x: f64| vec![x; frames];
 
     // The line is 480 frames. A depth of 20 does not take the centre at an end back inside it.
     let mut drive = Drive::zeros(frames);
-    drive.centre.1 = to(1e9);
+    drive.centre.1 = constant(1e9);
     check(
         &drive,
         &|n| (480.0 + 20.0 * sine(n)).min(480.0),
         "centre high",
     );
-    drive.centre.1 = to(-1e9);
+    drive.centre.1 = constant(-1e9);
     check(&drive, &|n| (20.0 * sine(n)).max(0.0), "centre low");
 
     let mut drive = Drive::zeros(frames);
-    drive.depth.1 = to(-1e9);
+    drive.depth.1 = constant(-1e9);
     check(&drive, &|_| 100.0, "depth low");
-    drive.depth.1 = to(1e9);
+    drive.depth.1 = constant(1e9);
     check(
         &drive,
         &|n| (100.0 + 480.0 * sine(n)).clamp(0.0, 480.0),

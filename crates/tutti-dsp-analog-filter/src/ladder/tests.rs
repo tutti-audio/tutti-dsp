@@ -445,19 +445,19 @@ fn any_cut_into_blocks_renders_the_same_bits() {
 /// retarget leaves the ladder aimed where it was.
 #[test]
 fn a_cutoff_outside_zero_and_nyquist_is_refused() {
-    let at = |hz: f64| controls(LadderType::LP24, hz, 0.5, LadderSaturation::Input);
+    let controls_at = |hz: f64| controls(LadderType::LP24, hz, 0.5, LadderSaturation::Input);
     for hz in [0.0, -10.0, 24_000.0, 30_000.0, f64::NAN, f64::INFINITY] {
         assert!(
             matches!(
-                Ladder::<f32>::new(ChannelCount::MONO, RATE, &at(hz), Samples::new(8)),
+                Ladder::<f32>::new(ChannelCount::MONO, RATE, &controls_at(hz), Samples::new(8)),
                 Err(DesignError::Cutoff { .. })
             ),
             "{hz}"
         );
     }
-    let mut ladder = ladder::<f32>(ChannelCount::MONO, &at(1_000.0));
+    let mut ladder = ladder::<f32>(ChannelCount::MONO, &controls_at(1_000.0));
     let target = ladder.filter.target();
-    assert!(ladder.retarget(&at(0.0)).is_err());
+    assert!(ladder.retarget(&controls_at(0.0)).is_err());
     assert_eq!(ladder.filter.target(), target);
 }
 

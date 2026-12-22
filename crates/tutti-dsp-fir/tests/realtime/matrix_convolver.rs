@@ -13,12 +13,12 @@ const FRAMES: usize = 100;
 fn a_matrix_runs_without_allocating() {
     let paths: Vec<Arc<PartitionedResponse<f32>>> = (0..6)
         .map(|k| {
-            let ir: Vec<f32> = (0..40 + k)
+            let impulse_response: Vec<f32> = (0..40 + k)
                 .map(|n| ((n * 3 + k) % 11) as f32 / 11.0)
                 .collect();
             Arc::new(
                 PartitionedResponse::zero_latency(
-                    &Planes::mono(&ir),
+                    &Planes::mono(&impulse_response),
                     SampleRate::HZ_48000,
                     Samples::new(16),
                 )

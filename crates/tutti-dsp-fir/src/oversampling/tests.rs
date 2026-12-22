@@ -41,7 +41,7 @@ fn sine(bin: usize, frames: usize) -> Vec<f32> {
         .collect()
 }
 
-fn db(amplitude: f64) -> f64 {
+fn decibels(amplitude: f64) -> f64 {
     20.0 * Real::log10(amplitude)
 }
 
@@ -265,7 +265,7 @@ fn the_up_sampler_rejects_its_images() {
                     continue;
                 }
                 checked += 1;
-                let level = db(amplitude_at(
+                let level = decibels(amplitude_at(
                     window,
                     Hz::new(image),
                     SampleRate::new(f_hi).unwrap(),
@@ -298,7 +298,7 @@ fn the_down_sampler_rejects_what_would_alias() {
                     n_hi += 1;
                 }
             });
-            let level = db(amplitude_at(&y[WARMUP..], Hz::new(f), RATE));
+            let level = decibels(amplitude_at(&y[WARMUP..], Hz::new(f), RATE));
             assert!(
                 level <= -100.0 + MARGIN_DB,
                 "{factor:?}: the tone at {g} Hz leaves {level} dB at {f} Hz"

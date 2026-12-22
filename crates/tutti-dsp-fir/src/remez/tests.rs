@@ -12,7 +12,7 @@ fn rate() -> SampleRate {
     SampleRate::HZ_48000
 }
 
-fn hz(v: f64) -> Hz {
+fn hertz(v: f64) -> Hz {
     Hz::new(v)
 }
 
@@ -61,8 +61,8 @@ fn a_single_passband_point_gives_the_dolph_chebyshev_figures() {
         let design = RemezDesign::new(
             len(taps),
             [
-                RemezBand::new(hz(0.0), hz(0.0), Gain::UNITY),
-                RemezBand::new(hz(stop_hz), hz(24_000.0), Gain::SILENT),
+                RemezBand::new(hertz(0.0), hertz(0.0), Gain::UNITY),
+                RemezBand::new(hertz(stop_hz), hertz(24_000.0), Gain::SILENT),
             ],
         );
         let got = design.design(rate()).unwrap();
@@ -78,7 +78,7 @@ fn a_single_passband_point_gives_the_dolph_chebyshev_figures() {
         assert!((got.ripple()[1].get() / error - 1.0).abs() < 1e-6);
         // The continuous ripple of the taps, found on a fine grid, is the Dolph-Chebyshev one up to
         // the design grid: the first peaks beside the band edge are closer than its points.
-        let stop = RemezBand::new(hz(stop_hz), hz(24_000.0), Gain::SILENT);
+        let stop = RemezBand::new(hertz(stop_hz), hertz(24_000.0), Gain::SILENT);
         let worst = errors(got.fir().taps(), &stop, 20_001)
             .iter()
             .fold(0.0f64, |a, e| a.max(e.abs()));
@@ -94,8 +94,9 @@ fn a_single_passband_point_gives_the_dolph_chebyshev_figures() {
 #[test]
 fn the_error_alternates_at_l_plus_two_frequencies() {
     let bands = [
-        RemezBand::new(hz(0.0), hz(5_000.0), Gain::UNITY).weight(RemezWeight::new(1.0).unwrap()),
-        RemezBand::new(hz(8_000.0), hz(24_000.0), Gain::SILENT)
+        RemezBand::new(hertz(0.0), hertz(5_000.0), Gain::UNITY)
+            .weight(RemezWeight::new(1.0).unwrap()),
+        RemezBand::new(hertz(8_000.0), hertz(24_000.0), Gain::SILENT)
             .weight(RemezWeight::new(4.0).unwrap()),
     ];
     for taps in [21, 31, 41] {
@@ -128,16 +129,16 @@ fn the_error_alternates_at_l_plus_two_frequencies() {
 fn the_ripple_is_no_worse_than_the_kaiser_designs() {
     let kaiser = FirDesign::new(
         FirResponse::LowPass {
-            cutoff: hz(6_000.0),
+            cutoff: hertz(6_000.0),
         },
-        hz(2_000.0),
+        hertz(2_000.0),
     )
     .attenuation(stopband(50.0))
     .design(rate())
     .unwrap();
     let bands = [
-        RemezBand::new(hz(0.0), hz(5_000.0), Gain::UNITY),
-        RemezBand::new(hz(7_000.0), hz(24_000.0), Gain::SILENT),
+        RemezBand::new(hertz(0.0), hertz(5_000.0), Gain::UNITY),
+        RemezBand::new(hertz(7_000.0), hertz(24_000.0), Gain::SILENT),
     ];
     let worst = |taps: &[f64]| {
         bands
@@ -159,8 +160,8 @@ fn the_ripple_is_inversely_proportional_to_the_weight() {
     let result = RemezDesign::new(
         len(31),
         [
-            RemezBand::new(hz(0.0), hz(4_000.0), Gain::UNITY),
-            RemezBand::new(hz(8_000.0), hz(24_000.0), Gain::SILENT)
+            RemezBand::new(hertz(0.0), hertz(4_000.0), Gain::UNITY),
+            RemezBand::new(hertz(8_000.0), hertz(24_000.0), Gain::SILENT)
                 .weight(RemezWeight::new(10.0).unwrap()),
         ],
     )
@@ -177,8 +178,8 @@ fn a_symmetric_band_pair_gives_a_half_band_filter() {
     let result = RemezDesign::new(
         len(31),
         [
-            RemezBand::new(hz(0.0), hz(9_000.0), Gain::UNITY),
-            RemezBand::new(hz(15_000.0), hz(24_000.0), Gain::SILENT),
+            RemezBand::new(hertz(0.0), hertz(9_000.0), Gain::UNITY),
+            RemezBand::new(hertz(15_000.0), hertz(24_000.0), Gain::SILENT),
         ],
     )
     .design(rate())
@@ -197,9 +198,9 @@ fn the_taps_are_symmetric_bit_for_bit_and_the_filter_linear_phase() {
     let result = RemezDesign::new(
         len(45),
         [
-            RemezBand::new(hz(0.0), hz(3_000.0), Gain::SILENT),
-            RemezBand::new(hz(5_000.0), hz(9_000.0), Gain::UNITY),
-            RemezBand::new(hz(11_000.0), hz(24_000.0), Gain::SILENT),
+            RemezBand::new(hertz(0.0), hertz(3_000.0), Gain::SILENT),
+            RemezBand::new(hertz(5_000.0), hertz(9_000.0), Gain::UNITY),
+            RemezBand::new(hertz(11_000.0), hertz(24_000.0), Gain::SILENT),
         ],
     )
     .design(rate())
@@ -217,35 +218,35 @@ fn a_response_gives_the_bands_around_its_cutoff() {
     let from_response = RemezDesign::from_response(
         len(31),
         FirResponse::LowPass {
-            cutoff: hz(6_000.0),
+            cutoff: hertz(6_000.0),
         },
-        hz(2_000.0),
+        hertz(2_000.0),
         rate(),
     )
     .unwrap();
     let by_hand = RemezDesign::new(
         len(31),
         [
-            RemezBand::new(hz(0.0), hz(5_000.0), Gain::UNITY),
-            RemezBand::new(hz(7_000.0), hz(24_000.0), Gain::SILENT),
+            RemezBand::new(hertz(0.0), hertz(5_000.0), Gain::UNITY),
+            RemezBand::new(hertz(7_000.0), hertz(24_000.0), Gain::SILENT),
         ],
     );
     assert_eq!(from_response, by_hand);
     let bad = RemezDesign::from_response(
         len(31),
         FirResponse::LowPass {
-            cutoff: hz(30_000.0),
+            cutoff: hertz(30_000.0),
         },
-        hz(2_000.0),
+        hertz(2_000.0),
         rate(),
     );
     assert!(matches!(bad, Err(FirError::CutoffOutOfRange { .. })));
     let wide = RemezDesign::from_response(
         len(31),
         FirResponse::LowPass {
-            cutoff: hz(6_000.0),
+            cutoff: hertz(6_000.0),
         },
-        hz(20_000.0),
+        hertz(20_000.0),
         rate(),
     );
     assert!(matches!(wide, Err(FirError::TransitionTooWide { .. })));
@@ -253,8 +254,8 @@ fn a_response_gives_the_bands_around_its_cutoff() {
 
 #[test]
 fn every_response_designs_a_filter_that_passes_and_stops() {
-    let at = |fir: &Fir, f: f64| dtft_magnitude(fir.taps(), 2.0 * PI * f / 48_000.0);
-    let t = hz(2_000.0);
+    let magnitude_of = |fir: &Fir, f: f64| dtft_magnitude(fir.taps(), 2.0 * PI * f / 48_000.0);
+    let t = hertz(2_000.0);
     let design = |response| {
         RemezDesign::from_response(len(61), response, t, rate())
             .unwrap()
@@ -263,25 +264,33 @@ fn every_response_designs_a_filter_that_passes_and_stops() {
             .into_fir()
     };
     let low = design(FirResponse::LowPass {
-        cutoff: hz(6_000.0),
+        cutoff: hertz(6_000.0),
     });
-    assert!(at(&low, 1_000.0) > 0.95 && at(&low, 12_000.0) < 0.05);
+    assert!(magnitude_of(&low, 1_000.0) > 0.95 && magnitude_of(&low, 12_000.0) < 0.05);
     let high = design(FirResponse::HighPass {
-        cutoff: hz(6_000.0),
+        cutoff: hertz(6_000.0),
     });
-    assert!(at(&high, 1_000.0) < 0.05 && at(&high, 12_000.0) > 0.95);
+    assert!(magnitude_of(&high, 1_000.0) < 0.05 && magnitude_of(&high, 12_000.0) > 0.95);
     let pass = design(FirResponse::BandPass {
-        low: hz(6_000.0),
-        high: hz(12_000.0),
+        low: hertz(6_000.0),
+        high: hertz(12_000.0),
     });
-    assert!(at(&pass, 1_000.0) < 0.05 && at(&pass, 9_000.0) > 0.95 && at(&pass, 20_000.0) < 0.05);
+    assert!(
+        magnitude_of(&pass, 1_000.0) < 0.05
+            && magnitude_of(&pass, 9_000.0) > 0.95
+            && magnitude_of(&pass, 20_000.0) < 0.05
+    );
     let stop = design(FirResponse::BandStop {
-        low: hz(6_000.0),
-        high: hz(12_000.0),
+        low: hertz(6_000.0),
+        high: hertz(12_000.0),
     });
-    assert!(at(&stop, 1_000.0) > 0.95 && at(&stop, 9_000.0) < 0.05 && at(&stop, 20_000.0) > 0.95);
+    assert!(
+        magnitude_of(&stop, 1_000.0) > 0.95
+            && magnitude_of(&stop, 9_000.0) < 0.05
+            && magnitude_of(&stop, 20_000.0) > 0.95
+    );
     let half = design(FirResponse::HalfBand);
-    assert!(at(&half, 1_000.0) > 0.95 && at(&half, 20_000.0) < 0.05);
+    assert!(magnitude_of(&half, 1_000.0) > 0.95 && magnitude_of(&half, 20_000.0) < 0.05);
 }
 
 #[test]
@@ -289,8 +298,8 @@ fn an_exchange_cut_short_names_the_error_it_reached() {
     let design = RemezDesign::new(
         len(61),
         [
-            RemezBand::new(hz(0.0), hz(5_000.0), Gain::UNITY),
-            RemezBand::new(hz(7_000.0), hz(24_000.0), Gain::SILENT),
+            RemezBand::new(hertz(0.0), hertz(5_000.0), Gain::UNITY),
+            RemezBand::new(hertz(7_000.0), hertz(24_000.0), Gain::SILENT),
         ],
     );
     let full = design.design(rate()).unwrap();
@@ -310,33 +319,33 @@ fn an_exchange_cut_short_names_the_error_it_reached() {
 fn bad_bands_are_refused_by_name() {
     let one = |bands: Vec<RemezBand>| RemezDesign::new(len(21), bands).design(rate());
     assert_eq!(one(vec![]), Err(FirError::NoBands));
-    let swapped = RemezBand::new(hz(9_000.0), hz(1_000.0), Gain::UNITY);
+    let swapped = RemezBand::new(hertz(9_000.0), hertz(1_000.0), Gain::UNITY);
     assert!(matches!(
         one(vec![swapped]),
         Err(FirError::CutoffsUnordered { .. })
     ));
-    let a = RemezBand::new(hz(0.0), hz(9_000.0), Gain::UNITY);
-    let b = RemezBand::new(hz(8_000.0), hz(24_000.0), Gain::SILENT);
+    let a = RemezBand::new(hertz(0.0), hertz(9_000.0), Gain::UNITY);
+    let b = RemezBand::new(hertz(8_000.0), hertz(24_000.0), Gain::SILENT);
     assert!(matches!(
         one(vec![a, b]),
         Err(FirError::CutoffsUnordered { .. })
     ));
-    let past = RemezBand::new(hz(0.0), hz(24_001.0), Gain::UNITY);
+    let past = RemezBand::new(hertz(0.0), hertz(24_001.0), Gain::UNITY);
     assert!(matches!(
         one(vec![past]),
         Err(FirError::CutoffOutOfRange { .. })
     ));
-    let nan = RemezBand::new(hz(f64::NAN), hz(9_000.0), Gain::UNITY);
+    let nan = RemezBand::new(hertz(f64::NAN), hertz(9_000.0), Gain::UNITY);
     assert!(matches!(
         one(vec![nan]),
         Err(FirError::CutoffOutOfRange { .. })
     ));
-    let infinite = RemezBand::new(hz(0.0), hz(9_000.0), Gain::new(f64::INFINITY));
+    let infinite = RemezBand::new(hertz(0.0), hertz(9_000.0), Gain::new(f64::INFINITY));
     assert_eq!(one(vec![infinite]), Err(FirError::NonFiniteTarget));
     // Two single frequencies cannot fix a filter of ten free coefficients.
     let points = vec![
-        RemezBand::new(hz(0.0), hz(0.0), Gain::UNITY),
-        RemezBand::new(hz(9_000.0), hz(9_000.0), Gain::SILENT),
+        RemezBand::new(hertz(0.0), hertz(0.0), Gain::UNITY),
+        RemezBand::new(hertz(9_000.0), hertz(9_000.0), Gain::SILENT),
     ];
     assert_eq!(
         one(points),

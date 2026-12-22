@@ -34,7 +34,7 @@ fn a_frozen_stage_is_the_first_order_all_pass() {
 fn the_stage_has_unit_gain_and_a_quarter_turn_at_its_break_frequency() {
     let f = 2_000.0;
     let h = impulse(&stage(f), 20_000);
-    let at = |hz: f64| {
+    let response_magnitude = |hz: f64| {
         let w = 2.0 * core::f64::consts::PI * hz / RATE.get();
         let (mut re, mut im) = (0.0, 0.0);
         for (n, &v) in h.iter().enumerate() {
@@ -44,9 +44,12 @@ fn the_stage_has_unit_gain_and_a_quarter_turn_at_its_break_frequency() {
         num_complex::Complex64::new(re, im)
     };
     for hz in [0.0, 100.0, 2_000.0, 9_000.0, 24_000.0] {
-        assert!((at(hz).modulus() - 1.0).abs() < 1e-9, "{hz} Hz");
+        assert!(
+            (response_magnitude(hz).modulus() - 1.0).abs() < 1e-9,
+            "{hz} Hz"
+        );
     }
-    let quarter = at(f).argument();
+    let quarter = response_magnitude(f).argument();
     assert!(
         (quarter + core::f64::consts::FRAC_PI_2).abs() < 1e-9,
         "{quarter}"

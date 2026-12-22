@@ -55,7 +55,7 @@ fn additive(c: &mut Criterion) {
     group.finish();
 }
 
-fn fm(c: &mut Criterion) {
+fn bench_fm(c: &mut Criterion) {
     let mut group = c.benchmark_group("fm_three_operators_512_frames");
     for (name, factor) in [
         ("x2", OversamplingFactor::X2),
@@ -243,7 +243,7 @@ criterion_group!(
     benches,
     additive,
     modal,
-    fm,
+    bench_fm,
     wavetable,
     granular,
     envelope,

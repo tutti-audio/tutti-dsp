@@ -266,13 +266,13 @@ impl<F: Real> WaveguideString<F> {
         self.tap = ReadPosition::from_samples(Samples::new(self.rail));
         self.allpass.retarget(self.tuning.coefficient());
         let rail = self.rail;
-        let at = |x: Normalized| {
+        let frames_at = |x: Normalized| {
             // `x` is in 0..=1, so the product is below `rail`'s range and the cast cannot wrap.
             let frames = <f64 as Real>::round(x.get() * rail as f64) as usize;
             frames.clamp(1, rail - 1)
         };
-        self.excite_at = at(controls.excitation);
-        self.pick_at = at(controls.pickup);
+        self.excite_at = frames_at(controls.excitation);
+        self.pick_at = frames_at(controls.pickup);
         self.rho = rho;
         self.bound = Self::bound_of(rho, self.tuning);
         self.tail.set(None);

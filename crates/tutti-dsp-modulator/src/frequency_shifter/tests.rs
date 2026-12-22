@@ -83,9 +83,9 @@ fn a_sine_moves_by_the_shift_in_both_directions_with_the_other_sideband_suppress
         (12_000.0, -7_000.0),
     ] {
         let y = shifted(f, s, 4_800);
-        let at = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
-        let wanted = at((f + s).abs());
-        let image = at((f - s).abs());
+        let amplitude_of = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
+        let wanted = amplitude_of((f + s).abs());
+        let image = amplitude_of((f - s).abs());
         assert!(
             (wanted_least - 1e-9..=1.0 + 1e-9).contains(&wanted),
             "{f} Hz shifted by {s}: wanted sideband {wanted}"
@@ -98,9 +98,9 @@ fn a_sine_moves_by_the_shift_in_both_directions_with_the_other_sideband_suppress
         for hz in [f, s.abs()] {
             if hz != (f + s).abs() && hz != (f - s).abs() {
                 assert!(
-                    at(hz) < 1e-9,
+                    amplitude_of(hz) < 1e-9,
                     "{f} Hz shifted by {s}: {} at {hz} Hz",
-                    at(hz)
+                    amplitude_of(hz)
                 );
             }
         }
@@ -130,10 +130,14 @@ fn the_output_is_at_exactly_the_input_plus_the_shift() {
     for s in [1_234.5, -1_234.5] {
         let f = 3_000.0;
         let y = shifted(f, s, frames);
-        let at = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
-        assert!(at(f + s) > 0.99, "shift {s}: {}", at(f + s));
+        let amplitude_of = |hz: f64| amplitude_at(&y, Hz::new(hz), RATE);
         assert!(
-            at(f + s + 0.5) < 1e-3 && at(f + s - 0.5) < 1e-3,
+            amplitude_of(f + s) > 0.99,
+            "shift {s}: {}",
+            amplitude_of(f + s)
+        );
+        assert!(
+            amplitude_of(f + s + 0.5) < 1e-3 && amplitude_of(f + s - 0.5) < 1e-3,
             "shift {s}"
         );
     }

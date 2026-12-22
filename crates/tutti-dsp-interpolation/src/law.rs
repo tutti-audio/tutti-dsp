@@ -19,11 +19,11 @@ use crate::{Curvature, Exponent};
 /// ```
 /// use tutti_dsp_interpolation::{Exponent, Law};
 /// use tutti_units::Normalized;
-/// let at = |t| Normalized::new(t).unwrap();
-/// assert_eq!(Law::Linear.eval(at(0.25)), at(0.25));
-/// assert_eq!(Law::PowerIn(Exponent::new(2.0).unwrap()).eval(at(0.5)), at(0.25));
-/// assert_eq!(Law::PowerOut(Exponent::new(2.0).unwrap()).eval(at(0.5)), at(0.75));
-/// assert_eq!(Law::Hold.eval(at(0.99)), at(0.0));
+/// let normalized = |t| Normalized::new(t).unwrap();
+/// assert_eq!(Law::Linear.eval(normalized(0.25)), normalized(0.25));
+/// assert_eq!(Law::PowerIn(Exponent::new(2.0).unwrap()).eval(normalized(0.5)), normalized(0.25));
+/// assert_eq!(Law::PowerOut(Exponent::new(2.0).unwrap()).eval(normalized(0.5)), normalized(0.75));
+/// assert_eq!(Law::Hold.eval(normalized(0.99)), normalized(0.0));
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

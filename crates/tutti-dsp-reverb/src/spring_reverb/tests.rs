@@ -360,7 +360,7 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
             }
         }
     }
-    let at = |d: f64, t: f64, p: f64| {
+    let tail_frames = |d: f64, t: f64, p: f64| {
         reference
             .tail_at(&controls(d, t, p), TAIL_FLOOR)
             .samples()
@@ -370,19 +370,19 @@ fn tail_at_is_the_tail_after_the_controls_converge() {
     for (i, &d) in decays.iter().enumerate() {
         for (j, &t) in tones.iter().enumerate() {
             for (k, &p) in dispersions.iter().enumerate() {
-                let here = at(d, t, p);
+                let here = tail_frames(d, t, p);
                 if let Some(&next) = decays.get(i + 1) {
-                    assert!(here <= at(next, t, p), "decay {d} {t} {p}");
+                    assert!(here <= tail_frames(next, t, p), "decay {d} {t} {p}");
                 }
                 if let Some(&next) = tones.get(j + 1) {
                     assert!(
-                        here <= at(d, next, p),
+                        here <= tail_frames(d, next, p),
                         "tone {d} {t} {p}: {here} {}",
-                        at(d, next, p)
+                        tail_frames(d, next, p)
                     );
                 }
                 if let Some(&next) = dispersions.get(k + 1) {
-                    assert!(here <= at(d, t, next), "dispersion {d} {t} {p}");
+                    assert!(here <= tail_frames(d, t, next), "dispersion {d} {t} {p}");
                 }
             }
         }

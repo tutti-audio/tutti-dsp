@@ -90,16 +90,19 @@ fn the_energy_falls_sixty_db_in_the_decay() {
 fn the_response_peaks_at_the_frequency() {
     let f = 3_000.0;
     let got = strike(&mut bank::<f64>(&[mode(f, 0.5, 1.0)]), 48_000, 48_000);
-    let at = |hz: f64| dtft_magnitude(&got, std::f64::consts::TAU * hz / RATE.get());
-    let peak = at(f);
-    assert!(peak > at(f * 1.001) && peak > at(f * 0.999), "{peak}");
-    assert!(peak > 10.0 * at(f * 2.0) && peak > 10.0 * at(f * 0.5));
+    let magnitude_of = |hz: f64| dtft_magnitude(&got, std::f64::consts::TAU * hz / RATE.get());
+    let peak = magnitude_of(f);
+    assert!(
+        peak > magnitude_of(f * 1.001) && peak > magnitude_of(f * 0.999),
+        "{peak}"
+    );
+    assert!(peak > 10.0 * magnitude_of(f * 2.0) && peak > 10.0 * magnitude_of(f * 0.5));
 }
 
 /// The bank is the sum of its modes: three modes ring the sum of the three single-mode banks, each
 /// at its own gain (a negative one inverts).
 #[test]
-fn modes_add() {
+fn a_bank_is_the_sum_of_its_modes_at_their_own_gains() {
     let all = [
         mode(300.0, 0.4, 1.0),
         mode(777.0, 0.2, -0.5),

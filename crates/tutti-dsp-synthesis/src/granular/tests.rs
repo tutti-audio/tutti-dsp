@@ -15,7 +15,7 @@ fn render<F: Float>(cloud: &mut Granular<F>, settings: &GrainSettings, frames: u
     out
 }
 
-fn nz(x: f64) -> Normalized {
+fn normalized(x: f64) -> Normalized {
     Normalized::new(x).unwrap()
 }
 
@@ -80,7 +80,7 @@ fn a_source_at_half_the_rate_is_read_at_half_a_frame_a_frame_from_its_position()
     let source = source(source_rate, &ramp);
     let mut cloud = Granular::new(source, RATE, MaxGrains::new(1).unwrap(), 0);
     let settings = GrainSettings {
-        position: nz(10.0 / 256.0),
+        position: normalized(10.0 / 256.0),
         ..GrainSettings::new(Hz::new(1.0), Seconds::new(32.0 / 48_000.0))
     };
     let out = render(&mut cloud, &settings, 32);
@@ -182,9 +182,9 @@ fn onsets(seed: u64, settings: &GrainSettings, count: usize) -> Vec<GrainStart> 
 
 fn jittered() -> GrainSettings {
     GrainSettings {
-        position: nz(0.5),
-        position_jitter: nz(0.25),
-        timing_jitter: nz(0.5),
+        position: normalized(0.5),
+        position_jitter: normalized(0.25),
+        timing_jitter: normalized(0.5),
         ..GrainSettings::new(Hz::new(50.0), Seconds::new(0.02))
     }
 }
@@ -476,8 +476,8 @@ fn a_nan_in_the_source_does_not_outlast_the_grain_that_read_it() {
 fn a_clone_is_a_cloud_of_its_own() {
     let rate = SampleRate::new(32_768.0).unwrap();
     let settings = GrainSettings {
-        timing_jitter: nz(0.3),
-        position_jitter: nz(0.5),
+        timing_jitter: normalized(0.3),
+        position_jitter: normalized(0.5),
         ..GrainSettings::new(Hz::new(1024.0), Seconds::new(64.0 / 32_768.0))
     };
     let ramp: Vec<f64> = (0..4096).map(|n| n as f64 / 4096.0).collect();
@@ -501,8 +501,8 @@ fn a_clone_is_a_cloud_of_its_own() {
 #[test]
 fn a_restart_renders_the_same_cloud_again() {
     let settings = GrainSettings {
-        timing_jitter: nz(0.3),
-        position_jitter: nz(0.5),
+        timing_jitter: normalized(0.3),
+        position_jitter: normalized(0.5),
         ..GrainSettings::new(Hz::new(400.0), Seconds::new(0.004))
     };
     let ramp: Vec<f64> = (0..4096).map(|n| n as f64 / 4096.0).collect();

@@ -6,7 +6,7 @@ use tutti_units::SampleRate;
 
 const STEPS: Samples = Samples::new(16);
 
-fn nz(n: usize) -> NonZeroUsize {
+fn non_zero(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
 }
 
@@ -58,7 +58,7 @@ fn impulse_planar(width: ChannelCount, frames: usize) -> Vec<f32> {
 #[test]
 fn a_comb_retargets_every_channel() {
     let width = ChannelCount::STEREO;
-    let mut comb = Comb::<f32>::new(width, CombForm::Feedback, nz(4), bipolar(0.5), STEPS);
+    let mut comb = Comb::<f32>::new(width, CombForm::Feedback, non_zero(4), bipolar(0.5), STEPS);
     assert_eq!(comb.delay().get(), 4);
     comb.retarget(bipolar(0.25));
     comb.jump_to_target();
@@ -81,7 +81,7 @@ fn a_coefficient_ramps_over_its_steps_counted_on_the_stream() {
         let mut comb = Comb::<f32>::new(
             ChannelCount::MONO,
             CombForm::Feedback,
-            nz(d),
+            non_zero(d),
             bipolar(0.2),
             steps,
         );
@@ -106,7 +106,8 @@ fn any_split_of_the_stream_renders_the_same_bits() {
     let x: Vec<f32> = planar(2, len).iter().map(|&v| v as f32).collect();
     for form in [CombForm::Feedback, CombForm::Feedforward] {
         let render = |cuts: &[usize]| {
-            let mut comb = Comb::<f32>::new(width, form, nz(23), bipolar(0.2), Samples::new(300));
+            let mut comb =
+                Comb::<f32>::new(width, form, non_zero(23), bipolar(0.2), Samples::new(300));
             comb.retarget_damping(OnePole::from_coefficient(0.6));
             comb.retarget(bipolar(0.8));
             run_blocks(&mut comb, width, &x, cuts)
@@ -129,7 +130,7 @@ fn a_block_of_another_width_is_refused() {
     let mut comb = Comb::<f32>::new(
         ChannelCount::STEREO,
         CombForm::Feedback,
-        nz(4),
+        non_zero(4),
         bipolar(0.5),
         STEPS,
     );
@@ -153,7 +154,7 @@ fn a_block_of_another_width_is_refused() {
 #[test]
 fn a_non_finite_input_resets_its_channel_alone() {
     let width = ChannelCount::STEREO;
-    let make = || Comb::<f32>::new(width, CombForm::Feedback, nz(5), bipolar(0.7), STEPS);
+    let make = || Comb::<f32>::new(width, CombForm::Feedback, non_zero(5), bipolar(0.7), STEPS);
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let mut comb = make();
         let mut first = vec![0.25f32; 2 * 24];
@@ -180,7 +181,7 @@ fn the_tail_covers_the_ring_out() {
         let comb = Comb::<f64>::new(
             ChannelCount::MONO,
             CombForm::Feedback,
-            nz(d),
+            non_zero(d),
             bipolar(g),
             STEPS,
         );
@@ -188,7 +189,7 @@ fn the_tail_covers_the_ring_out() {
             panic!("finite");
         };
         let tail = tail.get();
-        let own = CombFilter::<f64>::new(CombForm::Feedback, nz(d), bipolar(g));
+        let own = CombFilter::<f64>::new(CombForm::Feedback, non_zero(d), bipolar(g));
         assert_eq!(own.tail(), Tail::Finite(Samples::new(tail)));
         let run = |x: &[f64]| {
             let mut comb = comb.clone();
@@ -211,7 +212,7 @@ fn the_tail_covers_the_ring_out() {
     let ff = Comb::<f64>::new(
         ChannelCount::MONO,
         CombForm::Feedforward,
-        nz(100),
+        non_zero(100),
         bipolar(0.9),
         STEPS,
     );
@@ -225,7 +226,7 @@ fn the_tail_follows_the_target() {
     let mut comb = Comb::<f32>::new(
         ChannelCount::MONO,
         CombForm::Feedback,
-        nz(100),
+        non_zero(100),
         bipolar(0.1),
         STEPS,
     );
@@ -245,7 +246,7 @@ fn the_tail_follows_the_target() {
 fn a_comb_reaches_rest_with_its_coefficient_ramping() {
     let width = ChannelCount::STEREO;
     for form in [CombForm::Feedback, CombForm::Feedforward] {
-        let mut comb = Comb::<f32>::new(width, form, nz(40), bipolar(0.5), STEPS);
+        let mut comb = Comb::<f32>::new(width, form, non_zero(40), bipolar(0.5), STEPS);
         assert!(comb.is_at_rest());
         comb.retarget(bipolar(0.99));
         flush_denormals::with_no_denormals(|| {
@@ -274,7 +275,7 @@ fn advance_is_a_run_of_silence_with_the_coefficient_ramping() {
         .map(|&v| v as f32)
         .collect();
     for skipped in [0usize, 1, 7, 15, 16, 17, 1_000] {
-        let mut ran = Comb::<f32>::new(width, CombForm::Feedback, nz(4), bipolar(0.2), STEPS);
+        let mut ran = Comb::<f32>::new(width, CombForm::Feedback, non_zero(4), bipolar(0.2), STEPS);
         ran.retarget(bipolar(0.9));
         let mut skip = ran.clone();
         for _ in 0..skipped {

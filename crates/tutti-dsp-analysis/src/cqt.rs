@@ -410,7 +410,7 @@ fn atom_kernel(
 
     // The atom's spectrum at bin `m`: the window times a phasor that turns by `TAU * (m -
     // position) / frame` a sample, from the atom's first sample in the frame.
-    let at = |m: usize| -> Complex<f64> {
+    let kernel_value = |m: usize| -> Complex<f64> {
         let turn = -TAU * (m as f64 - position) / frame as f64;
         let (sin, cos) = (Real::sin(turn), Real::cos(turn));
         let (mut re, mut im) = (
@@ -439,7 +439,7 @@ fn atom_kernel(
             let mut loudest = 0.0f64;
             let mut taken = 0;
             while taken < block && (0..=last_bin as isize).contains(&m) {
-                let value = at(m as usize);
+                let value = kernel_value(m as usize);
                 loudest = loudest.max(value.norm_sqr().sqrt());
                 run.push(value);
                 m += step;

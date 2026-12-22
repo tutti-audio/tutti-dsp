@@ -579,11 +579,11 @@ impl<F: Float> EnvelopeFilter<F> {
         if self.check(controls).is_err() {
             return Tail::Unknown;
         }
-        let at = |level: F| {
+        let design_tail = |level: F| {
             self.design_for(controls, level)
                 .map_or(Tail::Unknown, |design| design.tail(floor))
         };
-        let ring = at(F::ZERO).max(at(F::ONE));
+        let ring = design_tail(F::ZERO).max(design_tail(F::ONE));
         let moving = Follower::<F>::new(controls.times, self.rate)
             .release_tail(floor)
             .then(ramp_tail(Samples::new(2 * self.interval)));

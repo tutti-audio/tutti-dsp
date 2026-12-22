@@ -68,8 +68,8 @@ pub const MAX_PARTITION: usize = 1 << 20;
 /// use tutti_buffers::Planes;
 /// use tutti_units::{SampleRate, Samples};
 ///
-/// let ir = [1.0f32, 0.0, 0.5];
-/// let response = PartitionedResponse::<f32>::new(&Planes::mono(&ir), SampleRate::HZ_48000, Samples::new(4)).unwrap();
+/// let impulse_response = [1.0f32, 0.0, 0.5];
+/// let response = PartitionedResponse::<f32>::new(&Planes::mono(&impulse_response), SampleRate::HZ_48000, Samples::new(4)).unwrap();
 /// assert_eq!(response.len(), Samples::new(3));
 /// assert_eq!(response.partition(), Samples::new(4));
 /// assert!(!response.is_zero_latency());
@@ -102,7 +102,7 @@ impl<F: Float + FftFloat> fmt::Debug for PartitionedResponse<F> {
 }
 
 impl<F: Float + FftFloat> PartitionedResponse<F> {
-    /// The response `ir`, one channel of taps made at `rate`, cut into partitions of `partition`
+    /// The response `impulse_response`, one channel of taps made at `rate`, cut into partitions of `partition`
     /// frames and transformed.
     /// The convolver built from it delays its output by `partition` frames;
     /// [`zero_latency`](Self::zero_latency) removes the delay. This allocates; call it while setting
@@ -117,11 +117,11 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     /// [`PartitionedResponseError::NotFinite`] for a tap that is NaN or infinite and
     /// [`PartitionedResponseError::Overflow`] for finite taps whose transform is not.
     pub fn new<S: Sample>(
-        ir: &Planes<'_, S>,
+        impulse_response: &Planes<'_, S>,
         rate: SampleRate,
         partition: Samples,
     ) -> Result<Self, PartitionedResponseError> {
-        Self::split(ir, rate, partition, false)
+        Self::split(impulse_response, rate, partition, false)
     }
 
     /// As [`new`](Self::new), and the first `partition` taps run as a direct filter so the
@@ -132,23 +132,25 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     ///
     /// As [`new`](Self::new).
     pub fn zero_latency<S: Sample>(
-        ir: &Planes<'_, S>,
+        impulse_response: &Planes<'_, S>,
         rate: SampleRate,
         partition: Samples,
     ) -> Result<Self, PartitionedResponseError> {
-        Self::split(ir, rate, partition, true)
+        Self::split(impulse_response, rate, partition, true)
     }
 
     fn split<S: Sample>(
-        ir: &Planes<'_, S>,
+        impulse_response: &Planes<'_, S>,
         rate: SampleRate,
         partition: Samples,
         zero_latency: bool,
     ) -> Result<Self, PartitionedResponseError> {
-        if ir.channels() != ChannelCount::MONO {
-            return Err(PartitionedResponseError::NotMono(ir.channels()));
+        if impulse_response.channels() != ChannelCount::MONO {
+            return Err(PartitionedResponseError::NotMono(
+                impulse_response.channels(),
+            ));
         }
-        if ir.frames().is_zero() {
+        if impulse_response.frames().is_zero() {
             return Err(PartitionedResponseError::EmptyResponse);
         }
         if partition.is_zero() {
@@ -161,10 +163,14 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
             });
         }
         let p = partition.get();
-        if let Some(frame) = ir.plane(0).iter().position(|x| !x.to_f64().is_finite()) {
+        if let Some(frame) = impulse_response
+            .plane(0)
+            .iter()
+            .position(|x| !x.to_f64().is_finite())
+        {
             return Err(PartitionedResponseError::NotFinite { frame });
         }
-        let taps: Vec<F> = ir
+        let taps: Vec<F> = impulse_response
             .plane(0)
             .iter()
             .map(|&x| F::from_design(x.to_f64()))
@@ -658,8 +664,8 @@ impl<F: Float + FftFloat> ChannelState<F> {
 /// use tutti_units::{SampleRate, Samples};
 ///
 /// // An echo: the response is a 1 at frame 0 and a 0.5 at frame 5.
-/// let ir = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.5];
-/// let response = PartitionedResponse::zero_latency(&Planes::mono(&ir), SampleRate::HZ_48000, Samples::new(4)).unwrap();
+/// let impulse_response = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.5];
+/// let response = PartitionedResponse::zero_latency(&Planes::mono(&impulse_response), SampleRate::HZ_48000, Samples::new(4)).unwrap();
 /// let mut convolver = Convolver::<f32>::new(ChannelCount::MONO, SampleRate::HZ_48000, &response).unwrap();
 ///
 /// let mut input = [0.0f32; 8];
@@ -840,8 +846,8 @@ impl<F: Float + FftFloat> Convolver<F> {
     /// use tutti_dsp_fir::{Convolver, PartitionedResponse};
     /// use tutti_units::{SampleRate, Samples};
     ///
-    /// let ir = [1.0f32; 100];
-    /// let response = PartitionedResponse::new(&Planes::mono(&ir), SampleRate::HZ_48000, Samples::new(8)).unwrap();
+    /// let impulse_response = [1.0f32; 100];
+    /// let response = PartitionedResponse::new(&Planes::mono(&impulse_response), SampleRate::HZ_48000, Samples::new(8)).unwrap();
     /// let mut convolver = Convolver::<f32>::new(ChannelCount::STEREO, SampleRate::HZ_48000, &response).unwrap();
     /// convolver.reset();
     /// // A node that skipped a second of silence moves on by it.

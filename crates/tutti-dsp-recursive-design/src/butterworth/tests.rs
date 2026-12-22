@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{RATES, db, direct_response, log_grid, magnitude, response};
+use crate::testing::{RATES, direct_response, gain_db, log_grid, magnitude, response};
 use crate::{MAX_SECTIONS, Order};
 use tutti_dsp_lti::Lti;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
@@ -71,7 +71,7 @@ fn the_gain_at_the_cutoff_is_minus_3_0103_db() {
             for n in 1..=16 {
                 for response_kind in [FilterType::LowPass, FilterType::HighPass] {
                     let sos = butterworth(response_kind, n, fc, rate);
-                    let got = db(&sos, fc);
+                    let got = gain_db(&sos, fc);
                     assert!(
                         (got - half_power).abs() < 1e-9,
                         "{response_kind:?} order {n} at {fc} Hz, {rate:?}: {got} dB"
@@ -125,7 +125,7 @@ fn the_stopband_falls_20_n_db_a_decade() {
     let rate = SampleRate::HZ_192000;
     for n in 1..=16u8 {
         let lowpass = butterworth(FilterType::LowPass, n, 10.0, rate);
-        let slope = db(&lowpass, 10_000.0) - db(&lowpass, 1_000.0);
+        let slope = gain_db(&lowpass, 10_000.0) - gain_db(&lowpass, 1_000.0);
         // The analog decade is in `tan`, which is a decade to 1 part in 1e-3 at these frequencies.
         let decade = x(10_000.0, 10.0, rate) / x(1_000.0, 10.0, rate);
         let want = -20.0 * f64::from(n) * decade.log10();
@@ -134,7 +134,7 @@ fn the_stopband_falls_20_n_db_a_decade() {
             "lowpass order {n}: {slope} against {want}"
         );
         let highpass = butterworth(FilterType::HighPass, n, 10_000.0, rate);
-        let slope = db(&highpass, 1.0) - db(&highpass, 10.0);
+        let slope = gain_db(&highpass, 1.0) - gain_db(&highpass, 10.0);
         assert!(
             (slope + 20.0 * f64::from(n)).abs() < 0.01 * f64::from(n),
             "highpass order {n}: {slope}"
@@ -223,7 +223,7 @@ fn linkwitz_riley_is_butterworth_squared() {
                 (magnitude(&lr, fc) - 0.5).abs() < 1e-12,
                 "order {n}: -6.02 dB at the cutoff"
             );
-            assert!((db(&lr, fc) + 6.0206).abs() < 1e-3);
+            assert!((gain_db(&lr, fc) + 6.0206).abs() < 1e-3);
             for f in log_grid(50.0, 40_000.0, 25) {
                 let want = analytic(response_kind, n, fc, f, rate).powi(2);
                 assert!(

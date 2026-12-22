@@ -7,7 +7,7 @@ use tutti_units::{Ballistics, CompressionRatio, Hz, SampleRate, Seconds};
 
 use super::*;
 use crate::Follower;
-use crate::testing::{CUTS, amp, db, linear, octaves, render};
+use crate::testing::{CUTS, amplitude, decibels, linear, octaves, render};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const RAMP: Samples = Samples::new(240);
@@ -145,7 +145,7 @@ fn a_band_compresses_its_own_band() {
     let mut m = Multiband::<f64>::new(ChannelCount::MONO, d, RAMP, Samples::new(16)).unwrap();
     m.retarget(&controls).unwrap();
     m.jump_to_target();
-    let a = amp(-6.0);
+    let a = amplitude(-6.0);
     let input: Vec<f64> = (0..48_000)
         .map(|n| a * (TAU * 100.0 * n as f64 / 48_000.0).sin())
         .collect();
@@ -158,9 +158,9 @@ fn a_band_compresses_its_own_band() {
     let band_level = 20.0 * (a / (1.0 + w.powi(4))).log10();
     let reduction = 0.75 * (band_level + 20.0);
     assert!(
-        (db(gain) + reduction).abs() < 0.1,
+        (decibels(gain) + reduction).abs() < 0.1,
         "{} dB against {}",
-        db(gain),
+        decibels(gain),
         -reduction
     );
     let reading = m.take_deepest();
@@ -203,7 +203,7 @@ fn a_band_reads_its_own_threshold_signal() {
     let mut controls = MultibandControls::new(d);
     controls.bands[0] = band(0.0, 4.0);
     controls.bands[1] = band(0.0, 4.0);
-    let a = amp(-6.0);
+    let a = amplitude(-6.0);
     let input: Vec<f64> = (0..48_000)
         .map(|n| {
             let t = n as f64 / 48_000.0;

@@ -42,7 +42,7 @@ fn mean_power(tracker: &MinimumStatistics<f64>) -> f64 {
     p.iter().map(|m| m * m).sum::<f64>() / BINS as f64
 }
 
-fn db(ratio: f64) -> f64 {
+fn decibels(ratio: f64) -> f64 {
     10.0 * libm::log10(ratio)
 }
 
@@ -137,7 +137,7 @@ fn the_estimate_of_white_noise_converges_to_its_power() {
                 count += 1.0;
             }
         }
-        let error = db(sum / count / power);
+        let error = decibels(sum / count / power);
         assert!(error.abs() < 0.5, "power {power}: {error} dB");
     }
 }
@@ -269,7 +269,7 @@ fn a_sine_in_noise_lifts_the_estimate_of_its_bin_within_a_bound() {
             "duty {duty}: the tone's bin is not below the noise: {tone}"
         );
         assert!(
-            db(other).abs() < 0.5,
+            decibels(other).abs() < 0.5,
             "duty {duty}: the other bins: {other}"
         );
     }
@@ -357,7 +357,7 @@ fn the_tracker_runs_in_f32() {
             count += 1.0;
         }
     }
-    let error = db(sum / count / 2.0);
+    let error = decibels(sum / count / 2.0);
     assert!(error.abs() < 0.5, "{error} dB");
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::db;
+use crate::testing::gain_db;
 use tutti_dsp_lti::Lti;
 use tutti_units::Db;
 
@@ -58,7 +58,7 @@ fn each_alignment_is_its_family_at_its_cutoff_gain() {
             let cut = CutDesign::new(response, alignment).unwrap();
             let sos = cut.design(Hz::new(1_000.0), RATE).unwrap();
             assert!(
-                (db(&sos, 1_000.0) - want).abs() < 1e-8,
+                (gain_db(&sos, 1_000.0) - want).abs() < 1e-8,
                 "{response:?} {alignment:?}"
             );
             assert!(sos.is_stable());

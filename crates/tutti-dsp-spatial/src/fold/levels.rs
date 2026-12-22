@@ -27,8 +27,8 @@ use tutti_units::Amplitude;
 /// )
 /// .unwrap();
 /// // The left output takes the centre (channel 2) at 0.5.
-/// let ch = |n| ChannelIndex::new(n).unwrap();
-/// assert_eq!(fold.contributions(ch(0)).unwrap().nth(1), Some((ch(2), 0.5)));
+/// let channel = |n| ChannelIndex::new(n).unwrap();
+/// assert_eq!(fold.contributions(channel(0)).unwrap().nth(1), Some((channel(2), 0.5)));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

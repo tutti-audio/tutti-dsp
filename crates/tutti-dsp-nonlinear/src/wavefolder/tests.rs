@@ -119,7 +119,7 @@ fn past_the_knee_the_signal_folds_back_to_a_slope_of_minus_one() {
 /// the knee (the change of slope over 20 mV centred on the peak).
 #[test]
 fn a_larger_load_folds_higher_and_sharper() {
-    let at = |ohms: f64| {
+    let fold_figures = |ohms: f64| {
         let f = fold(ohms);
         let alpha = f.gain();
         let beta = (1.0 + alpha) / SLOPE_VOLTAGE;
@@ -128,9 +128,9 @@ fn a_larger_load_folds_higher_and_sharper() {
         let slope = |x: f64| (f.apply(x + 1e-6) - f.apply(x - 1e-6)) / 2e-6;
         (f.apply(peak), slope(peak - 0.01) - slope(peak + 0.01))
     };
-    let (low, sharp_low) = at(1_000.0);
-    let (mid, sharp_mid) = at(10_000.0);
-    let (high, sharp_high) = at(50_000.0);
+    let (low, sharp_low) = fold_figures(1_000.0);
+    let (mid, sharp_mid) = fold_figures(10_000.0);
+    let (high, sharp_high) = fold_figures(50_000.0);
     assert!(low < mid && mid < high);
     assert!(sharp_low < sharp_mid && sharp_mid < sharp_high);
 }

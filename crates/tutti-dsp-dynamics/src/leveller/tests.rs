@@ -6,7 +6,7 @@ use tutti_units::Hz;
 
 use super::*;
 use crate::k_weighting::KWeighting;
-use crate::testing::{CUTS, amp, exact_floor, linear, octaves, render, silence_frames};
+use crate::testing::{CUTS, amplitude, exact_floor, linear, octaves, render, silence_frames};
 use crate::weights::ChannelWeight;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -15,7 +15,9 @@ const MONO: [ChannelWeight; 1] = [ChannelWeight::Unity];
 /// A 997 Hz sine of `loudness` LKFS in one channel: its level is `loudness + 3.01` dBFS (Annex 1).
 fn tone(seconds: f64, loudness: f64) -> Vec<f64> {
     let wave = sine((seconds * 48_000.0) as usize, Hz::new(997.0), RATE);
-    wave.iter().map(|&x| amp(loudness + 3.01) * x).collect()
+    wave.iter()
+        .map(|&x| amplitude(loudness + 3.01) * x)
+        .collect()
 }
 
 fn controls(target: f64, attack: f64, release: f64) -> LevellerControls {

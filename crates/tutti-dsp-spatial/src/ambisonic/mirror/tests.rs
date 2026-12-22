@@ -10,7 +10,7 @@ fn order(n: u8) -> AmbisonicOrder {
     AmbisonicOrder::new(n).unwrap()
 }
 
-fn at(azimuth: f64, elevation: f64) -> Direction {
+fn direction(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 }
 
@@ -24,7 +24,7 @@ fn harmonics(order: AmbisonicOrder, d: Direction) -> Vec<f64> {
 fn directions() -> Vec<Direction> {
     let n = noise(40, 5);
     (0..20)
-        .map(|i| at(n[2 * i] * 180.0, n[2 * i + 1] * 89.0))
+        .map(|i| direction(n[2 * i] * 180.0, n[2 * i + 1] * 89.0))
         .collect()
 }
 
@@ -32,9 +32,9 @@ fn directions() -> Vec<Direction> {
 fn reflected(axis: MirrorAxis, d: Direction) -> Direction {
     let (az, el) = (d.azimuth.get(), d.elevation.get());
     match axis {
-        MirrorAxis::X => at(180.0 - az, el),
-        MirrorAxis::Y => at(-az, el),
-        MirrorAxis::Z => at(az, -el),
+        MirrorAxis::X => direction(180.0 - az, el),
+        MirrorAxis::Y => direction(-az, el),
+        MirrorAxis::Z => direction(az, -el),
     }
 }
 
@@ -136,7 +136,7 @@ fn mirroring_twice_is_the_identity_and_the_energy_is_kept() {
 #[test]
 fn mirroring_a_rotated_field_reflects_the_rotated_source() {
     let o = order(3);
-    let rotation = Rotation::new(o, at(-130.0, 25.0), ArcDegrees::new(62.0));
+    let rotation = Rotation::new(o, direction(-130.0, 25.0), ArcDegrees::new(62.0));
     for axis in [MirrorAxis::X, MirrorAxis::Y, MirrorAxis::Z] {
         let s = signs(&AmbisonicMirror::new(o, axis));
         for d in directions() {

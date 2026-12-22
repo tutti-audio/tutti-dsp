@@ -2,7 +2,7 @@ use tutti_units::{Azimuth, Elevation};
 
 use super::*;
 
-fn at(azimuth: f64, elevation: f64) -> Direction {
+fn direction(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 }
 
@@ -14,7 +14,7 @@ fn spiral(n: usize) -> Vec<Direction> {
         .map(|k| {
             let z = 1.0 - (2 * k + 1) as f64 / n as f64;
             let azimuth = (k as f64 * golden).to_degrees();
-            at(
+            direction(
                 (azimuth + 180.0).rem_euclid(360.0) - 180.0,
                 Real::asin(z).to_degrees(),
             )
@@ -26,11 +26,11 @@ fn spiral(n: usize) -> Vec<Direction> {
 /// steps, the points of a ring and of the next one cocircular and each quadrilateral between them
 /// planar, with a point at each pole.
 fn rings(azimuths: usize, elevations: &[f64]) -> Vec<Direction> {
-    let mut grid = vec![at(0.0, 90.0), at(0.0, -90.0)];
+    let mut grid = vec![direction(0.0, 90.0), direction(0.0, -90.0)];
     for &elevation in elevations {
         for k in 0..azimuths {
             let azimuth = -180.0 + 360.0 * k as f64 / azimuths as f64;
-            grid.push(at(azimuth, elevation));
+            grid.push(direction(azimuth, elevation));
         }
     }
     grid
@@ -48,7 +48,7 @@ fn probes(n: usize) -> Vec<Direction> {
     (0..n)
         .map(|_| {
             let z = 2.0 * next() - 1.0;
-            at(360.0 * next() - 180.0, Real::asin(z).to_degrees())
+            direction(360.0 * next() - 180.0, Real::asin(z).to_degrees())
         })
         .collect()
 }
@@ -88,21 +88,21 @@ fn the_bases_are_the_facets_of_the_hull() {
     let elevation = Real::asin(1.0 / 3.0f64.sqrt()).to_degrees();
     let cube: Vec<Direction> = [45.0, 135.0, -135.0, -45.0]
         .iter()
-        .flat_map(|&a| [at(a, elevation), at(a, -elevation)])
+        .flat_map(|&a| [direction(a, elevation), direction(a, -elevation)])
         .collect();
     assert_eq!(DirectionSet::new(&cube).unwrap().bases.len(), 12);
     let octahedron = DirectionSet::new(&[
-        at(0.0, 0.0),
-        at(90.0, 0.0),
-        at(180.0, 0.0),
-        at(-90.0, 0.0),
-        at(0.0, 90.0),
-        at(0.0, -90.0),
+        direction(0.0, 0.0),
+        direction(90.0, 0.0),
+        direction(180.0, 0.0),
+        direction(-90.0, 0.0),
+        direction(0.0, 90.0),
+        direction(0.0, -90.0),
     ])
     .unwrap();
     assert_eq!(octahedron.bases.len(), 8);
     let ring = |azimuths: &[f64]| {
-        let d: Vec<Direction> = azimuths.iter().map(|&a| at(a, 0.0)).collect();
+        let d: Vec<Direction> = azimuths.iter().map(|&a| direction(a, 0.0)).collect();
         DirectionSet::new(&d).unwrap()
     };
     assert_eq!(ring(&[0.0, 72.0, 144.0, -144.0, -72.0]).bases.len(), 5);
@@ -165,18 +165,20 @@ fn a_dome_covers_what_is_above_it_and_not_what_is_below() {
 /// and its triangles are the fan of the corners.
 #[test]
 fn a_raised_ring_is_one_polygon() {
-    let ring: Vec<Direction> = (0..8).map(|k| at(f64::from(k) * 45.0, 40.0)).collect();
+    let ring: Vec<Direction> = (0..8)
+        .map(|k| direction(f64::from(k) * 45.0, 40.0))
+        .collect();
     let set = DirectionSet::new(&ring).unwrap();
     assert_eq!(set.bases.len(), 6);
     for direction in [
-        at(0.0, 90.0),
-        at(10.0, 70.0),
-        at(100.0, 60.0),
-        at(-170.0, 50.0),
+        direction(0.0, 90.0),
+        direction(10.0, 70.0),
+        direction(100.0, 60.0),
+        direction(-170.0, 50.0),
     ] {
         assert!(set.covered(direction).is_some(), "{direction:?}");
     }
-    assert!(set.covered(at(0.0, 0.0)).is_none());
+    assert!(set.covered(direction(0.0, 0.0)).is_none());
 }
 
 /// The set holds [`DirectionSet::MAX`] directions and refuses one more, by name.
@@ -187,7 +189,7 @@ fn the_bound_is_the_largest_set_and_one_more_is_refused() {
     assert_eq!(set.len(), DirectionSet::MAX);
     assert_tiles(&set, &probes(500));
     let mut more = full;
-    more.push(at(0.0, 0.0));
+    more.push(direction(0.0, 0.0));
     assert_eq!(
         DirectionSet::new(&more),
         Err(DirectionSetError::TooMany {
@@ -202,14 +204,18 @@ fn the_bound_is_the_largest_set_and_one_more_is_refused() {
 fn a_bad_set_is_refused_by_name() {
     assert_eq!(DirectionSet::new(&[]), Err(DirectionSetError::Empty));
     assert_eq!(
-        DirectionSet::new(&[at(0.0, 0.0), at(90.0, 0.0), at(0.0, 0.0)]),
+        DirectionSet::new(&[
+            direction(0.0, 0.0),
+            direction(90.0, 0.0),
+            direction(0.0, 0.0)
+        ]),
         Err(DirectionSetError::Coincident {
             first: 0,
             second: 2
         })
     );
     assert_eq!(
-        DirectionSet::new(&[at(0.0, 0.0), at(180.0, 0.0)]),
+        DirectionSet::new(&[direction(0.0, 0.0), direction(180.0, 0.0)]),
         Err(DirectionSetError::Degenerate)
     );
 }
@@ -237,23 +243,29 @@ fn every_direction_has_a_base_and_a_covered_one_keeps_its_own() {
     let mut dome = rings(24, &elevations);
     dome.remove(1);
     let sets = [
-        DirectionSet::new(&[at(30.0, 0.0), at(-30.0, 0.0)]).unwrap(),
-        DirectionSet::new(&[at(0.0, 0.0), at(90.0, 0.0), at(180.0, 0.0), at(-90.0, 0.0)]).unwrap(),
+        DirectionSet::new(&[direction(30.0, 0.0), direction(-30.0, 0.0)]).unwrap(),
+        DirectionSet::new(&[
+            direction(0.0, 0.0),
+            direction(90.0, 0.0),
+            direction(180.0, 0.0),
+            direction(-90.0, 0.0),
+        ])
+        .unwrap(),
         DirectionSet::new(
             &(0..8)
-                .map(|k| at(f64::from(k) * 45.0, 40.0))
+                .map(|k| direction(f64::from(k) * 45.0, 40.0))
                 .collect::<Vec<_>>(),
         )
         .unwrap(),
         DirectionSet::new(&dome).unwrap(),
         DirectionSet::new(&spiral(60)).unwrap(),
-        DirectionSet::new(&[at(20.0, 10.0)]).unwrap(),
+        DirectionSet::new(&[direction(20.0, 10.0)]).unwrap(),
     ];
     for (k, set) in sets.iter().enumerate() {
         let mut uncovered = 0;
         for azimuth in (-180..180).step_by(3) {
             for elevation in (-90..=90).step_by(3) {
-                let direction = at(f64::from(azimuth), f64::from(elevation));
+                let direction = direction(f64::from(azimuth), f64::from(elevation));
                 let solution = set.solve(direction);
                 let heavy = &solution.weights[..solution.arity];
                 assert!(heavy.iter().all(|w| w.is_finite() && *w >= 0.0));
@@ -285,9 +297,12 @@ fn every_direction_has_a_base_and_a_covered_one_keeps_its_own() {
 fn a_direction_that_is_not_finite_is_the_front() {
     let set = DirectionSet::new(&spiral(40)).unwrap();
     for azimuth in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let (got, front) = (set.solve(at(azimuth, 25.0)), set.solve(at(0.0, 25.0)));
+        let (got, front) = (
+            set.solve(direction(azimuth, 25.0)),
+            set.solve(direction(0.0, 25.0)),
+        );
         assert_eq!(got.vertices, front.vertices);
         assert_eq!(got.weights, front.weights);
-        assert!(set.covered(at(azimuth, 25.0)).is_none());
+        assert!(set.covered(direction(azimuth, 25.0)).is_none());
     }
 }

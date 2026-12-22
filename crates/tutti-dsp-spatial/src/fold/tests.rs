@@ -25,13 +25,13 @@ fn fold(src: &ChannelMap, dst: &ChannelMap) -> Fold<f64> {
     Fold::between(src, dst).expect("a fold")
 }
 
-fn ch(n: usize) -> ChannelIndex {
+fn channel(n: usize) -> ChannelIndex {
     ChannelIndex::new(n).unwrap()
 }
 
 /// The coefficients of output `o`: `(source, gain)` pairs.
 fn row(f: &Fold<f64>, o: usize) -> Vec<(usize, f64)> {
-    f.contributions(ch(o))
+    f.contributions(channel(o))
         .unwrap()
         .map(|(c, g)| (c.get(), g))
         .collect()
@@ -41,7 +41,7 @@ fn row(f: &Fold<f64>, o: usize) -> Vec<(usize, f64)> {
 /// samples, from the row's first term on, a row of no term being silence.
 fn fold_frame<F: Float>(fold: &Fold<F>, src: &[F], dst: &mut [F]) {
     for (o, out) in dst.iter_mut().enumerate() {
-        let mut terms = fold.contributions(ch(o)).unwrap();
+        let mut terms = fold.contributions(channel(o)).unwrap();
         *out = match terms.next() {
             None => F::ZERO,
             Some((c, g)) => terms.fold(g * src[c.get()], |acc, (c, g)| acc + g * src[c.get()]),
@@ -312,13 +312,13 @@ fn every_fallback_rule_is_as_the_docs_state_it() {
             speakers(&[FrontLeft, FrontRight, missing])
         };
         let f = Fold::<f64>::between(&src, &speakers(dst)).unwrap();
-        let to = |s: Speaker| dst.iter().position(|&d| d == s).unwrap();
+        let destination_of = |s: Speaker| dst.iter().position(|&d| d == s).unwrap();
         for (j, &d) in dst.iter().enumerate() {
             let from_missing: Vec<(usize, f64)> =
                 row(&f, j).into_iter().filter(|&(c, _)| c == 2).collect();
             let want: Vec<(usize, f64)> = goes
                 .iter()
-                .filter(|&&(s, _)| to(s) == j)
+                .filter(|&&(s, _)| destination_of(s) == j)
                 .map(|&(_, g)| (2, g))
                 .collect();
             assert_eq!(from_missing, want, "{missing:?} into {d:?} of {dst:?}");
@@ -405,7 +405,7 @@ fn what_cannot_be_placed_is_an_error() {
     assert_eq!(
         Fold::<f64>::between(&no_front, &speakers(&[FrontCenter, FrontRight])),
         Err(FoldError::Unplaced {
-            channel: ch(0),
+            channel: channel(0),
             speaker: SideLeft
         })
     );
@@ -414,14 +414,14 @@ fn what_cannot_be_placed_is_an_error() {
         Fold::<f64>::between(&unknown, &ChannelMap::STEREO),
         Err(FoldError::UnknownSpeaker {
             end: FoldEnd::From,
-            channel: ch(1)
+            channel: channel(1)
         })
     );
     assert_eq!(
         Fold::<f64>::between(&ChannelMap::STEREO, &unknown),
         Err(FoldError::UnknownSpeaker {
             end: FoldEnd::To,
-            channel: ch(1)
+            channel: channel(1)
         })
     );
     assert!(fold(&unknown, &unknown).is_identity());
@@ -528,7 +528,10 @@ fn a_block_is_the_frame_fold_on_any_cut_and_a_wrong_width_is_refused() {
 fn the_gains_are_rounded_once_to_the_float_of_the_fold() {
     let f = Fold::<f32>::between(&system(SoundSystem::Surround51), &ChannelMap::STEREO).unwrap();
     let want = core::f32::consts::FRAC_1_SQRT_2;
-    assert_eq!(f.contributions(ch(0)).unwrap().nth(1), Some((ch(2), want)));
+    assert_eq!(
+        f.contributions(channel(0)).unwrap().nth(1),
+        Some((channel(2), want))
+    );
     let mut out = [0.0f32; 2];
     fold_frame(&f, &[0.0, 0.0, 1.0, 0.0, 0.0, 0.0], &mut out);
     assert_eq!(out, [want; 2]);
@@ -591,18 +594,18 @@ fn then_is_the_matrix_product() {
             let want: f64 = (0..6)
                 .map(|m| {
                     let get = |f: &Fold<f64>, o: usize, i: usize| {
-                        f.contributions(ch(o))
+                        f.contributions(channel(o))
                             .unwrap()
-                            .find(|&(s, _)| s == ch(i))
+                            .find(|&(s, _)| s == channel(i))
                             .map_or(0.0, |(_, g)| g)
                     };
                     get(&b, o, m) * get(&a, m, i)
                 })
                 .sum();
             let got = both
-                .contributions(ch(o))
+                .contributions(channel(o))
                 .unwrap()
-                .find(|&(s, _)| s == ch(i))
+                .find(|&(s, _)| s == channel(i))
                 .map_or(0.0, |(_, g)| g);
             near(got, want, &format!("[{o}][{i}]"));
         }
@@ -629,8 +632,8 @@ fn then_is_the_matrix_product() {
 fn a_route_list_is_the_matrix_it_names() {
     let count = ChannelCount::from_count;
     let route = |from, to, gain| Route {
-        input: ch(from),
-        output: ch(to),
+        input: channel(from),
+        output: channel(to),
         gain,
     };
     // The pair out of the middle of an eight-channel run.
@@ -673,7 +676,7 @@ fn a_route_list_is_the_matrix_it_names() {
     assert_eq!(
         Fold::<f64>::from_routes(count(2), count(2), &[route(2, 0, 1.0)]),
         Err(FoldError::NoSuchChannel {
-            channel: ch(2),
+            channel: channel(2),
             width: count(2),
             end: FoldEnd::From
         })
@@ -681,7 +684,7 @@ fn a_route_list_is_the_matrix_it_names() {
     assert_eq!(
         Fold::<f64>::from_routes(count(2), count(2), &[route(0, 5, 1.0)]),
         Err(FoldError::NoSuchChannel {
-            channel: ch(5),
+            channel: channel(5),
             width: count(2),
             end: FoldEnd::To
         })
@@ -703,8 +706,8 @@ fn a_route_list_is_the_matrix_it_names() {
     let far = Fold::<f32>::from_routes(wide, count(1), &[route(usize::from(u16::MAX) - 1, 0, 1.0)])
         .unwrap();
     assert_eq!(
-        far.contributions(ch(0)).unwrap().next(),
-        Some((ch(usize::from(u16::MAX) - 1), 1.0))
+        far.contributions(channel(0)).unwrap().next(),
+        Some((channel(usize::from(u16::MAX) - 1), 1.0))
     );
 }
 

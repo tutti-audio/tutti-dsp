@@ -174,13 +174,13 @@ impl<F: Real> AllPassFilter<F> {
     ///     NonZeroUsize::new(4).unwrap(),
     ///     AllPassCoefficient::clamped(0.5),
     /// );
-    /// let at = |frames| ReadPosition::from_samples(Samples::new(frames));
+    /// let frames_back = |frames| ReadPosition::from_samples(Samples::new(frames));
     /// assert_eq!(lattice.tick(1.0), -0.5);
-    /// assert_eq!(lattice.read(at(0), InterpolationMode::Nearest), 1.0);
+    /// assert_eq!(lattice.read(frames_back(0), InterpolationMode::Nearest), 1.0);
     /// for _ in 0..3 {
     ///     lattice.tick(0.0);
     /// }
-    /// assert_eq!(lattice.read(at(3), InterpolationMode::Nearest), 1.0);
+    /// assert_eq!(lattice.read(frames_back(3), InterpolationMode::Nearest), 1.0);
     /// ```
     #[inline]
     #[must_use]

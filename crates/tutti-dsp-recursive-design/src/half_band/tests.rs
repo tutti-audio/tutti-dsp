@@ -138,13 +138,16 @@ fn the_order_one_filter_is_a_two_point_average() {
 /// A higher order or a wider transition gives more attenuation.
 #[test]
 fn attenuation_grows_with_the_order_and_the_width() {
-    let at = |n: u8, w: f64| filter(n, w).stopband_attenuation().get();
+    let attenuation = |n: u8, w: f64| filter(n, w).stopband_attenuation().get();
     for w in [0.03, 0.1, 0.2] {
-        let all: Vec<f64> = (1..=15u8).step_by(2).map(|n| at(n, w)).collect();
+        let all: Vec<f64> = (1..=15u8).step_by(2).map(|n| attenuation(n, w)).collect();
         assert!(all.windows(2).all(|p| p[0] < p[1]), "{w}: {all:?}");
     }
     for n in [3u8, 7, 15] {
-        assert!(at(n, 0.05) < at(n, 0.1) && at(n, 0.1) < at(n, 0.2), "{n}");
+        assert!(
+            attenuation(n, 0.05) < attenuation(n, 0.1) && attenuation(n, 0.1) < attenuation(n, 0.2),
+            "{n}"
+        );
     }
 }
 

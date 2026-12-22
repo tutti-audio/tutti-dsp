@@ -462,7 +462,7 @@ fn smoothed(partials: &[Partial], steps: usize) -> AdditiveBank<f64> {
 }
 
 /// A cosine partial at 0 Hz is the constant 1, so the bank's output is its level ramp itself.
-fn dc(amplitude: f64) -> Partial {
+fn dc_partial(amplitude: f64) -> Partial {
     partial(1.0, amplitude).starting_at(Phase::new(0.25).unwrap())
 }
 
@@ -471,7 +471,7 @@ fn dc(amplitude: f64) -> Partial {
 /// not 0.5, frame 99 is 0.5 and every frame after it is.
 #[test]
 fn a_level_step_is_a_line_that_lands_on_its_last_frame() {
-    let mut bank = smoothed(&[dc(1.0)], 100);
+    let mut bank = smoothed(&[dc_partial(1.0)], 100);
     bank.retarget(&controls(0.0, 1.0));
     bank.retarget(&controls(0.0, 0.5));
     let mut out = vec![0.0; 300];
@@ -491,7 +491,7 @@ fn a_level_step_is_a_line_that_lands_on_its_last_frame() {
 /// frame 40 back to 1, goes on from 0.6 in a step of 1/100 of the way to the new target.
 #[test]
 fn a_retarget_in_flight_continues_from_the_level_it_has() {
-    let mut bank = smoothed(&[dc(1.0)], 100);
+    let mut bank = smoothed(&[dc_partial(1.0)], 100);
     bank.retarget(&controls(0.0, 0.0));
     let mut first = vec![0.0; 40];
     bank.process(&mut first);

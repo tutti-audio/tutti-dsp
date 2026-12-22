@@ -9,7 +9,7 @@ fn order(n: u8) -> AmbisonicOrder {
     AmbisonicOrder::new(n).unwrap()
 }
 
-fn at(azimuth: f64, elevation: f64) -> Direction {
+fn direction(azimuth: f64, elevation: f64) -> Direction {
     Direction::new(Azimuth::new(azimuth), Elevation::new(elevation).unwrap())
 }
 
@@ -51,7 +51,7 @@ fn one(format: AmbisonicFormat, axis: Direction, db: f64, frame: [f64; 4]) -> Ve
 fn directions() -> Vec<Direction> {
     let n = noise(30, 3);
     (0..15)
-        .map(|i| at(n[2 * i] * 180.0, n[2 * i + 1] * 85.0))
+        .map(|i| direction(n[2 * i] * 180.0, n[2 * i + 1] * 85.0))
         .collect()
 }
 
@@ -71,7 +71,7 @@ fn zero_dominance_is_the_identity() {
 fn the_gain_is_lambda_ahead_and_its_inverse_behind() {
     let db = 6.0;
     let lambda = 10f64.powf(db / 20.0);
-    let front = at(0.0, 0.0);
+    let front = direction(0.0, 0.0);
     let ahead = one(sn3d_format(), front, db, [1.0, 0.0, 0.0, 1.0]); // w y z x, planes of one frame
     assert_close(&ahead, &[lambda, 0.0, 0.0, lambda], 1e-12);
     let behind = one(sn3d_format(), front, db, [1.0, 0.0, 0.0, -1.0]);
@@ -193,12 +193,12 @@ fn the_glide_renders_the_same_bits_under_any_cut() {
     let run = |cut| {
         let mut z = AmbisonicZoom::new(
             sn3d_format(),
-            at(0.0, 0.0),
+            direction(0.0, 0.0),
             Dominance::NEUTRAL,
             Samples::new(100),
         )
         .unwrap();
-        z.retarget(at(70.0, 20.0), dominance(12.0)).unwrap();
+        z.retarget(direction(70.0, 20.0), dominance(12.0)).unwrap();
         zoom(&mut z, &x, cut)
     };
     let whole = run(300);
@@ -208,7 +208,7 @@ fn the_glide_renders_the_same_bits_under_any_cut() {
     // The glide ends on the target: past 100 frames the output is the boost of the target.
     let mut z = AmbisonicZoom::new(
         sn3d_format(),
-        at(70.0, 20.0),
+        direction(70.0, 20.0),
         dominance(12.0),
         Samples::new(100),
     )
@@ -228,7 +228,7 @@ fn a_nan_stays_in_its_frame() {
     x[20 + 7] = f64::NAN;
     let mut z = AmbisonicZoom::new(
         sn3d_format(),
-        at(30.0, 0.0),
+        direction(30.0, 0.0),
         dominance(6.0),
         Samples::new(8),
     )
@@ -244,7 +244,7 @@ fn a_nan_stays_in_its_frame() {
 /// width are refused by name.
 #[test]
 fn what_cannot_zoom_is_refused() {
-    let front = at(0.0, 0.0);
+    let front = direction(0.0, 0.0);
     let steps = Samples::new(8);
     assert_eq!(
         AmbisonicZoom::new(

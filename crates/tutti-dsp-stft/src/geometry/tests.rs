@@ -359,36 +359,38 @@ fn a_kaiser_geometry_converts_within_its_ripple_and_not_past_it() {
         .hop_within(flat)
         .unwrap();
     assert_eq!(hop.get(), Samples::new(128));
-    let at = |hop: usize| geometry(length, hop).with_window(window);
-    let cola = ColaGeometry::within(at(128), flat).unwrap();
+    let geometry_with = |hop: usize| geometry(length, hop).with_window(window);
+    let cola = ColaGeometry::within(geometry_with(128), flat).unwrap();
     assert_eq!(cola.hop(), Samples::new(128));
     assert_eq!(cola.geometry().window(), StftWindow::Kaiser(window));
 
     // Overlap 4 leaves 1.1e-2: over the bound, and the error carries both figures.
-    let refused = ColaGeometry::within(at(256), flat).unwrap_err();
+    let refused = ColaGeometry::within(geometry_with(256), flat).unwrap_err();
     assert_eq!(
         refused,
         StftError::RippleAboveBound {
             length: Samples::new(length),
             hop: Samples::new(256),
-            ripple: at(256).ripple(),
+            ripple: geometry_with(256).ripple(),
             bound: flat,
         }
     );
     assert!(refused.to_string().contains("bound of 0.001"));
     // The bound is the ripple's own: 1.13e-2 is refused at 1.0e-2 and taken at 1.2e-2.
-    assert!(at(256).ripple().get() > 1.1e-2 && at(256).ripple().get() < 1.2e-2);
-    assert!(ColaGeometry::within(at(256), bound(1.0e-2)).is_err());
-    assert!(ColaGeometry::within(at(256), bound(1.2e-2)).is_ok());
+    assert!(
+        geometry_with(256).ripple().get() > 1.1e-2 && geometry_with(256).ripple().get() < 1.2e-2
+    );
+    assert!(ColaGeometry::within(geometry_with(256), bound(1.0e-2)).is_err());
+    assert!(ColaGeometry::within(geometry_with(256), bound(1.2e-2)).is_ok());
     assert_eq!(
-        ColaGeometry::within(at(100), flat),
+        ColaGeometry::within(geometry_with(100), flat),
         Err(StftError::HopDoesNotDivideWindow {
             length: Samples::new(length),
             hop: Samples::new(100)
         })
     );
     assert_eq!(
-        ColaGeometry::within(at(2_048), flat),
+        ColaGeometry::within(geometry_with(2_048), flat),
         Err(StftError::HopExceedsWindow {
             length: Samples::new(length),
             hop: Samples::new(2_048)
@@ -397,10 +399,10 @@ fn a_kaiser_geometry_converts_within_its_ripple_and_not_past_it() {
 
     // Exact conversion: not at beta 8 (2e-6 at overlap 8), yes where the window is flat.
     assert!(matches!(
-        ColaGeometry::try_from(at(128)),
+        ColaGeometry::try_from(geometry_with(128)),
         Err(StftError::RippleAboveBound { .. })
     ));
-    assert!(!at(128).is_cola());
+    assert!(!geometry_with(128).is_cola());
     let rectangular = geometry(length, length).with_window(kaiser(0.0));
     assert!(rectangular.is_cola());
     assert!(ColaGeometry::try_from(rectangular).is_ok());

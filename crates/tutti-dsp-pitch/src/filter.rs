@@ -34,14 +34,14 @@ fn median_key(reading: PitchReading) -> f64 {
 /// use tutti_spectrum::{FrameCount, Series};
 /// use tutti_units::{Hz, Normalized};
 ///
-/// let at = |hz: f64| PitchReading::Voiced {
+/// let voiced = |hz: f64| PitchReading::Voiced {
 ///     frequency: Hz::new(hz),
 ///     certainty: Normalized::new(0.9).unwrap(),
 /// };
 /// // One frame jumps an octave.
-/// let track = [at(220.0), at(220.0), at(440.0), at(220.0), at(220.0)];
+/// let track = [voiced(220.0), voiced(220.0), voiced(440.0), voiced(220.0), voiced(220.0)];
 /// let smooth = median_filter(FrameCount::new(3), Series::new(&track));
-/// assert_eq!(smooth[2], at(220.0));
+/// assert_eq!(smooth[2], voiced(220.0));
 /// ```
 #[must_use]
 pub fn median_filter(window: FrameCount, readings: Series<'_, PitchReading>) -> Vec<PitchReading> {
@@ -89,11 +89,11 @@ pub fn median_filter(window: FrameCount, readings: Series<'_, PitchReading>) -> 
 /// use tutti_spectrum::Series;
 /// use tutti_units::{Hz, Normalized};
 ///
-/// let at = |hz: f64| PitchReading::Voiced {
+/// let voiced = |hz: f64| PitchReading::Voiced {
 ///     frequency: Hz::new(hz),
 ///     certainty: Normalized::new(1.0).unwrap(),
 /// };
-/// let track = [at(220.0), at(440.0)];
+/// let track = [voiced(220.0), voiced(440.0)];
 /// let out = penalize_jumps(Normalized::new(0.5).unwrap(), Series::new(&track));
 /// // An octave: exp(-2 * 0.5).
 /// assert!((out[1].certainty().get() - (-1.0f64).exp()).abs() < 1e-12);

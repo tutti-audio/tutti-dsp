@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{check, db as gain_db, direct_response, response};
+use crate::testing::{check, direct_response, gain_db, response};
 use num_complex::Complex64;
 use tutti_dsp_lti::Lti;
 use tutti_test_support::range_contract::{RangeContract, check_range_contract};
@@ -43,14 +43,14 @@ fn the_matched_bell_equals_the_analog_magnitude_at_dc_the_centre_and_nyquist() {
         for qv in QS {
             for db in GAINS {
                 let b = bell(fc, qv, db);
-                let at = |f: f64| gain_db(&b, f) - analog_bell_db(fc, qv, db, f);
+                let error_db = |f: f64| gain_db(&b, f) - analog_bell_db(fc, qv, db, f);
                 let tag = format!("fc {fc} q {qv} gain {db}");
-                assert!(at(0.0).abs() < 1e-9, "{tag} DC: {}", at(0.0));
-                assert!(at(fc).abs() < 1e-5, "{tag} centre: {}", at(fc));
+                assert!(error_db(0.0).abs() < 1e-9, "{tag} DC: {}", error_db(0.0));
+                assert!(error_db(fc).abs() < 1e-5, "{tag} centre: {}", error_db(fc));
                 assert!(
-                    at(RATE.get() / 2.0).abs() < 1e-9,
+                    error_db(RATE.get() / 2.0).abs() < 1e-9,
                     "{tag} Nyquist: {}",
-                    at(RATE.get() / 2.0)
+                    error_db(RATE.get() / 2.0)
                 );
             }
         }
@@ -262,7 +262,7 @@ fn a_bell_gain_keeps_the_range_checked_shape() {
             f64::NEG_INFINITY,
         ],
     });
-    assert_eq!(BellGain::new(6.0).unwrap().db(), Db::new(6.0));
+    assert_eq!(BellGain::new(6.0).unwrap().to_db(), Db::new(6.0));
 }
 
 /// The poles' decay per frame of a design: `w0 / (2 A Q)`.
@@ -278,7 +278,7 @@ fn decay(fc: f64, qv: f64, db: f64) -> f64 {
 fn a_centre_too_low_for_the_q_and_gain_is_refused_as_narrow() {
     for (qv, db) in [(1.0, 24.0), (30.0, 60.0), (1000.0, 12.0), (0.5, -120.0)] {
         // The centre where the decay is `factor` times the limit.
-        let at = |factor: f64| {
+        let bell_at_factor = |factor: f64| {
             let fc = factor
                 * MatchedBell::MIN_DECAY
                 * RATE.get()
@@ -289,7 +289,7 @@ fn a_centre_too_low_for_the_q_and_gain_is_refused_as_narrow() {
                 MatchedBell::new(q(qv), gain(db)).design(Hz::new(fc), RATE),
             )
         };
-        let (fc, below) = at(0.9);
+        let (fc, below) = bell_at_factor(0.9);
         match below {
             Err(BellError::Narrow { decay: d, min }) => {
                 assert!((d - decay(fc, qv, db)).abs() < 1e-12 * d, "{d}");
@@ -297,7 +297,7 @@ fn a_centre_too_low_for_the_q_and_gain_is_refused_as_narrow() {
             }
             other => panic!("q {qv} gain {db} fc {fc}: {other:?}"),
         }
-        let (fc, above) = at(1.1);
+        let (fc, above) = bell_at_factor(1.1);
         let sos = above.unwrap_or_else(|e| panic!("q {qv} gain {db} fc {fc}: {e}"));
         let centre = gain_db(&sos, fc);
         assert!(
@@ -432,20 +432,27 @@ fn a_clamped_bell_is_the_bell_or_the_widest_one_the_decay_allows() {
 fn a_clamped_bell_outside_the_ranges_is_the_bell_at_the_nearest_bound() {
     let rate = SampleRate::HZ_48000;
     let band = tutti_dsp_section::cutoff_range(rate);
-    let at = |qv: f64, centre: Hz| MatchedBell::new(q(qv), gain(9.0)).design_clamped(centre, rate);
+    let designed_clamped =
+        |qv: f64, centre: Hz| MatchedBell::new(q(qv), gain(9.0)).design_clamped(centre, rate);
     let exact = |qv: f64, centre: Hz| {
         MatchedBell::new(q(qv), gain(9.0))
             .design(centre, rate)
             .unwrap()
     };
     let c = Hz::new(2_000.0);
-    assert_eq!(at(1e-9, c), exact(tutti_dsp_section::MIN_Q.get(), c));
     assert_eq!(
-        at(1e12, Hz::new(10_000.0)),
+        designed_clamped(1e-9, c),
+        exact(tutti_dsp_section::MIN_Q.get(), c)
+    );
+    assert_eq!(
+        designed_clamped(1e12, Hz::new(10_000.0)),
         exact(tutti_dsp_section::MAX_Q.get(), Hz::new(10_000.0))
     );
-    assert_eq!(at(1.0, Hz::new(1e9)), exact(1.0, *band.end()));
-    assert_eq!(at(1.0, Hz::new(f64::NAN)), exact(1.0, *band.start()));
+    assert_eq!(designed_clamped(1.0, Hz::new(1e9)), exact(1.0, *band.end()));
+    assert_eq!(
+        designed_clamped(1.0, Hz::new(f64::NAN)),
+        exact(1.0, *band.start())
+    );
     assert!(
         MatchedBell::new(q(1.0), gain(9.0))
             .design(Hz::new(1e9), rate)

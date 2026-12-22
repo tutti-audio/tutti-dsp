@@ -142,11 +142,11 @@ pub enum ShoeboxError {
 /// use tutti_dsp_reverb::{Position, ShoeboxRoom};
 /// use tutti_units::{Metres, Normalized, SampleRate};
 ///
-/// let m = |x| Metres::new(x).unwrap();
+/// let metres = |x| Metres::new(x).unwrap();
 /// // A 10 by 8 by 6 m room with the source and the listener at one point, and walls that absorb
 /// // a tenth: the six images are twice the wall distances away.
-/// let at = Position::new(m(3.0), m(4.0), m(2.0));
-/// let room = ShoeboxRoom::new([m(10.0), m(8.0), m(6.0)], at, at, Normalized::new(0.1).unwrap())
+/// let at = Position::new(metres(3.0), metres(4.0), metres(2.0));
+/// let room = ShoeboxRoom::new([metres(10.0), metres(8.0), metres(6.0)], at, at, Normalized::new(0.1).unwrap())
 ///     .unwrap();
 /// let taps = room.taps(SampleRate::HZ_48000);
 /// assert_eq!(taps.len(), 6);

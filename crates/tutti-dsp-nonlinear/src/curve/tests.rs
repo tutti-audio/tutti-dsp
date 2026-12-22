@@ -274,19 +274,19 @@ fn a_biased_tanh_gives_the_second_harmonic_of_its_curvature() {
 /// side is its `f64` closed form (`tanh(0.5) = 0.46211715726000974`).
 #[test]
 fn tanh_clip_is_tanh_above_zero_and_the_clip_below() {
-    let at = |x: f64, d: f64| Curve::TanhClip.apply::<f64>(x, Drive::new(d));
-    assert_eq!(at(-0.25, 1.0), -0.25);
-    assert_eq!(at(-0.75, 2.0), -1.0);
-    assert_eq!(at(-9.0, 1.0), -1.0);
-    assert!((at(0.5, 1.0) - 0.462_117_157_260_009_74).abs() < 4.0 * f64::EPSILON);
-    assert!((at(0.25, 2.0) - 0.462_117_157_260_009_74).abs() < 4.0 * f64::EPSILON);
-    assert!((at(50.0, 1.0) - 1.0).abs() < 1e-12);
-    assert_eq!(at(0.0, 3.0), 0.0);
+    let tanh_clip = |x: f64, d: f64| Curve::TanhClip.apply::<f64>(x, Drive::new(d));
+    assert_eq!(tanh_clip(-0.25, 1.0), -0.25);
+    assert_eq!(tanh_clip(-0.75, 2.0), -1.0);
+    assert_eq!(tanh_clip(-9.0, 1.0), -1.0);
+    assert!((tanh_clip(0.5, 1.0) - 0.462_117_157_260_009_74).abs() < 4.0 * f64::EPSILON);
+    assert!((tanh_clip(0.25, 2.0) - 0.462_117_157_260_009_74).abs() < 4.0 * f64::EPSILON);
+    assert!((tanh_clip(50.0, 1.0) - 1.0).abs() < 1e-12);
+    assert_eq!(tanh_clip(0.0, 3.0), 0.0);
     // The slope at 0 is 1 on both sides, and the curve is not odd: `g(1) != -g(-1)`.
     let h = 1e-6;
-    assert!((at(h, 1.0) / h - 1.0).abs() < 1e-6);
-    assert!((at(-h, 1.0) / -h - 1.0).abs() < 1e-6);
-    assert!((at(1.0, 1.0) + at(-1.0, 1.0)).abs() > 0.2);
+    assert!((tanh_clip(h, 1.0) / h - 1.0).abs() < 1e-6);
+    assert!((tanh_clip(-h, 1.0) / -h - 1.0).abs() < 1e-6);
+    assert!((tanh_clip(1.0, 1.0) + tanh_clip(-1.0, 1.0)).abs() > 0.2);
 }
 
 /// A symmetric curve gives a sine no even harmonic, and `TanhClip` gives the second one of its

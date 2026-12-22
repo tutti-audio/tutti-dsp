@@ -7,7 +7,7 @@ use crate::{ConvolveError, ResponseRefused, Responses};
 use tutti_buffers::BlockMismatch;
 use tutti_dsp_fixtures::convolve;
 
-fn ir(len: usize) -> Vec<f64> {
+fn impulse_response(len: usize) -> Vec<f64> {
     noise(len, 11)
 }
 
@@ -64,7 +64,7 @@ fn fft_convolution_equals_direct_summation_in_f64() {
     let x = noise(700, 5);
     for partition in [1, 4, 5, 64] {
         for len in [1, 3, partition, partition + 1, 3 * partition + 5, 300] {
-            let h = ir(len);
+            let h = impulse_response(len);
             let want = convolve(&x, &h);
             let s = spectra(&h, partition, false);
             let mut c =
@@ -82,7 +82,7 @@ fn zero_latency_convolution_equals_direct_summation() {
     let x = noise(700, 6);
     for partition in [1, 4, 5, 64] {
         for len in [1, 3, partition, partition + 1, 3 * partition + 5, 300] {
-            let h = ir(len);
+            let h = impulse_response(len);
             let s = spectra(&h, partition, true);
             let mut c =
                 Convolver::<f64>::new(ChannelCount::MONO, SampleRate::HZ_48000, &s).unwrap();
@@ -97,7 +97,7 @@ fn zero_latency_convolution_equals_direct_summation() {
 #[test]
 fn fft_convolution_equals_direct_summation_in_f32() {
     let x = noise(900, 7);
-    let h = ir(300);
+    let h = impulse_response(300);
     let want = convolve(&x, &h);
     for zero_latency in [false, true] {
         let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
@@ -116,7 +116,7 @@ fn fft_convolution_equals_direct_summation_in_f32() {
 /// in, the taps out) starts at frame `latency`, whatever it is.
 #[test]
 fn the_latency_is_the_measured_delay_of_the_response() {
-    let h = ir(100);
+    let h = impulse_response(100);
     for (zero_latency, partition) in [(false, 16), (false, 32), (true, 16)] {
         let s = spectra(&h, partition, zero_latency);
         let c = &mut Convolver::<f64>::new(ChannelCount::MONO, SampleRate::HZ_48000, &s).unwrap();
@@ -142,7 +142,7 @@ fn the_latency_is_the_measured_delay_of_the_response() {
 #[test]
 fn the_output_does_not_depend_on_how_the_stream_is_cut() {
     let x = noise(1000, 8);
-    let h = ir(250);
+    let h = impulse_response(250);
     for zero_latency in [false, true] {
         let s = spectra::<f64>(&h, 16, zero_latency);
         let whole = run(
@@ -171,7 +171,7 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
 #[test]
 fn channels_are_independent() {
     let (left, right) = (noise(300, 9), noise(300, 10));
-    let s = spectra::<f64>(&ir(90), 16, false);
+    let s = spectra::<f64>(&impulse_response(90), 16, false);
     let stereo_in: Vec<f64> = [left.clone(), right.clone()].concat();
     let mut stereo_out = vec![0.0; 600];
     let mut c = Convolver::new(ChannelCount::STEREO, SampleRate::HZ_48000, &s).unwrap();
@@ -187,7 +187,7 @@ fn channels_are_independent() {
 
 #[test]
 fn a_block_of_another_width_is_refused() {
-    let s = spectra(&ir(8), 4, false);
+    let s = spectra(&impulse_response(8), 4, false);
     let mut c = Convolver::<f32>::new(ChannelCount::STEREO, SampleRate::HZ_48000, &s).unwrap();
     let (x, mut y) = ([0.0f32; 8], [0.0f32; 8]);
     let mut b = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
@@ -202,7 +202,7 @@ fn a_block_of_another_width_is_refused() {
 #[test]
 fn a_reset_silences_every_channel_and_keeps_the_response() {
     let x = noise(200, 12);
-    let s = spectra::<f64>(&ir(70), 16, true);
+    let s = spectra::<f64>(&impulse_response(70), 16, true);
     for sound in [17, 61, 333] {
         let mut c = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &s).unwrap();
         let mut silent = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &s).unwrap();
@@ -220,7 +220,7 @@ fn a_reset_silences_every_channel_and_keeps_the_response() {
 fn a_nan_is_not_latched() {
     let (len, partition) = (70, 16);
     for zero_latency in [false, true] {
-        let s = spectra(&ir(len), partition, zero_latency);
+        let s = spectra(&impulse_response(len), partition, zero_latency);
         let mut c = Convolver::<f64>::new(ChannelCount::MONO, SampleRate::HZ_48000, &s).unwrap();
         let mut x = vec![0.0; 40 + len + 2 * partition];
         x[5] = f64::NAN;
@@ -266,15 +266,19 @@ fn a_partition_past_the_cap_is_refused() {
     let h = [1.0f32; 4];
     for partition in [MAX_PARTITION + 1, usize::MAX / 2 + 1, usize::MAX] {
         for zero_latency in [false, true] {
-            let ir = Planes::mono(&h);
+            let impulse_response = Planes::mono(&h);
             let got = if zero_latency {
                 PartitionedResponse::<f32>::zero_latency(
-                    &ir,
+                    &impulse_response,
                     SampleRate::HZ_48000,
                     Samples::new(partition),
                 )
             } else {
-                PartitionedResponse::<f32>::new(&ir, SampleRate::HZ_48000, Samples::new(partition))
+                PartitionedResponse::<f32>::new(
+                    &impulse_response,
+                    SampleRate::HZ_48000,
+                    Samples::new(partition),
+                )
             };
             assert_eq!(
                 got.unwrap_err(),
@@ -295,11 +299,11 @@ fn a_partition_past_the_cap_is_refused() {
 
 #[test]
 fn the_spectra_report_their_shape() {
-    let s = spectra::<f32>(&ir(100), 32, true);
+    let s = spectra::<f32>(&impulse_response(100), 32, true);
     assert_eq!(s.len(), Samples::new(100));
     assert_eq!(s.partition(), Samples::new(32));
     assert!(s.is_zero_latency());
-    assert!(!spectra::<f32>(&ir(100), 32, false).is_zero_latency());
+    assert!(!spectra::<f32>(&impulse_response(100), 32, false).is_zero_latency());
 }
 
 /// `x` through `convolver`, which is on `first`, in calls of `block` frames, moved at once to the
@@ -358,7 +362,7 @@ fn a_swap_gives_the_convolution_with_each_response_from_its_frame_on() {
     let x = noise(500, 21);
     for (partition, zero_latency) in [(4, false), (5, true), (16, false), (16, true)] {
         for (old_len, new_len) in [(100, 97), (30, 100), (100, 3)] {
-            let (old, new) = (ir(old_len), noise(new_len, 22));
+            let (old, new) = (impulse_response(old_len), noise(new_len, 22));
             let (a, b) = (
                 spectra::<f64>(&old, partition, zero_latency),
                 spectra::<f64>(&new, partition, zero_latency),
@@ -388,7 +392,7 @@ fn a_swap_gives_the_convolution_with_each_response_from_its_frame_on() {
 #[test]
 fn a_swap_over_no_frames_equals_building_fresh() {
     let x = noise(600, 23);
-    let responses = [ir(100), noise(100, 24), noise(33, 25)];
+    let responses = [impulse_response(100), noise(100, 24), noise(33, 25)];
     for zero_latency in [false, true] {
         let shared: Vec<_> = responses
             .iter()
@@ -457,7 +461,7 @@ fn a_fade_is_the_mix_of_the_two_responses_outputs() {
     let x = noise(500, 26);
     for zero_latency in [false, true] {
         for (old_len, new_len) in [(100, 100), (20, 130), (130, 5)] {
-            let a = spectra::<f64>(&ir(old_len), 16, zero_latency);
+            let a = spectra::<f64>(&impulse_response(old_len), 16, zero_latency);
             let b = spectra::<f64>(&noise(new_len, 27), 16, zero_latency);
             let (old, new) = (fresh(&a, &x), fresh(&b, &x));
             for (at, frames) in [(75, 1), (75, 9), (80, 64), (81, 250)] {
@@ -480,7 +484,7 @@ fn a_fade_is_the_mix_of_the_two_responses_outputs() {
 #[test]
 fn a_fade_reaches_every_channel() {
     let (left, right) = (noise(300, 28), noise(300, 29));
-    let a = spectra::<f64>(&ir(90), 16, true);
+    let a = spectra::<f64>(&impulse_response(90), 16, true);
     let b = spectra::<f64>(&noise(90, 30), 16, true);
     let mut c = Convolver::new(ChannelCount::STEREO, SampleRate::HZ_48000, &a).unwrap();
     c.fade_to(&b, Samples::new(100)).unwrap();
@@ -560,27 +564,27 @@ fn a_call_over_other_responses_is_refused_and_changes_nothing() {
 #[test]
 fn a_response_of_another_shape_is_refused_and_changes_nothing() {
     let x = noise(200, 39);
-    let a = spectra::<f64>(&ir(100), 16, false);
+    let a = spectra::<f64>(&impulse_response(100), 16, false);
     let mut c = Convolver::<f64>::new(ChannelCount::MONO, SampleRate::HZ_48000, &a).unwrap();
     // 100 frames are 7 partitions of 16, which take up to 112 frames.
     assert_eq!(c.shape().longest(), Samples::new(112));
     for (other, want) in [
         (
-            spectra::<f64>(&ir(100), 8, false),
+            spectra::<f64>(&impulse_response(100), 8, false),
             ResponseRefused::Partition {
                 partition: Samples::new(16),
                 found: Samples::new(8),
             },
         ),
         (
-            spectra::<f64>(&ir(100), 16, true),
+            spectra::<f64>(&impulse_response(100), 16, true),
             ResponseRefused::Latency {
                 latency: a.latency(),
                 found: Latency::ZERO,
             },
         ),
         (
-            spectra::<f64>(&ir(113), 16, false),
+            spectra::<f64>(&impulse_response(113), 16, false),
             ResponseRefused::TooLong {
                 len: Samples::new(113),
                 longest: Samples::new(112),
@@ -592,17 +596,18 @@ fn a_response_of_another_shape_is_refused_and_changes_nothing() {
         assert!(c.is_on(&a) && !c.is_fading());
     }
     assert_eq!(
-        c.shape().admits(&spectra::<f64>(&ir(112), 16, false)),
+        c.shape()
+            .admits(&spectra::<f64>(&impulse_response(112), 16, false)),
         Ok(())
     );
     assert_within(
         &run(&mut c, &a, &x, 50),
-        &piecewise(&x, &[(0, &ir(100))], 16),
+        &piecewise(&x, &[(0, &impulse_response(100))], 16),
         1e-12,
     );
     // A direct head is a partition long whatever the response: a longest of 40 is one partition
     // after it, 32 frames.
-    let short = spectra::<f64>(&ir(3), 16, true);
+    let short = spectra::<f64>(&impulse_response(3), 16, true);
     let c = Convolver::with_longest(
         ChannelCount::MONO,
         SampleRate::HZ_48000,
@@ -611,14 +616,18 @@ fn a_response_of_another_shape_is_refused_and_changes_nothing() {
     )
     .unwrap();
     assert_eq!(c.shape().longest(), Samples::new(32));
-    assert_eq!(c.shape().admits(&spectra::<f64>(&ir(32), 16, true)), Ok(()));
+    assert_eq!(
+        c.shape()
+            .admits(&spectra::<f64>(&impulse_response(32), 16, true)),
+        Ok(())
+    );
 }
 
 /// A reset during a fade leaves the convolver on the response it was going to, silent.
 #[test]
 fn a_reset_ends_a_fade() {
     let x = noise(128, 40);
-    let a = spectra::<f64>(&ir(60), 16, true);
+    let a = spectra::<f64>(&impulse_response(60), 16, true);
     let b = spectra::<f64>(&noise(60, 41), 16, true);
     let mut c = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &a).unwrap();
     c.fade_to(&b, Samples::new(1000)).unwrap();
@@ -636,7 +645,7 @@ fn advance_during_a_fade_is_the_silent_frames_it_stands_for() {
     let sound = noise(1200, 42);
     for zero_latency in [false, true] {
         for len in [20, 200] {
-            let a = spectra::<f64>(&ir(len), 16, zero_latency);
+            let a = spectra::<f64>(&impulse_response(len), 16, zero_latency);
             let b = spectra::<f64>(&noise(len, 43), 16, zero_latency);
             for n in [0, 1, 9, 16, 17, 48, 89, 90, 91, 200, 1000, (1 << 20) + 7] {
                 let mut ran = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &a).unwrap();
@@ -691,7 +700,7 @@ fn bits(y: &[f64]) -> Vec<u64> {
 fn advance_is_the_silent_frames_it_stands_for() {
     let sound = noise(5000, 21);
     for len in [8, 100, 1000] {
-        let h = ir(len);
+        let h = impulse_response(len);
         // 74: a partition whose inverse transform of silence has -0.0 in it.
         for partition in [1, 2, 5, 8, 16, 64, 74, 128, 1024] {
             for zero_latency in [false, true] {
@@ -746,7 +755,7 @@ fn advance_is_the_silent_frames_it_stands_for() {
 /// The longest partition the type takes: the position moves over it as over any other.
 #[test]
 fn advance_keeps_the_position_in_the_longest_partition() {
-    let s = spectra::<f32>(&ir(8), MAX_PARTITION, false);
+    let s = spectra::<f32>(&impulse_response(8), MAX_PARTITION, false);
     let mut ran = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &s).unwrap();
     let mut skipped = Convolver::new(ChannelCount::MONO, SampleRate::HZ_48000, &s).unwrap();
     let n = MAX_PARTITION - 5;
@@ -768,7 +777,7 @@ fn advance_keeps_the_position_in_the_longest_partition() {
 fn a_swap_after_advance_reads_the_history_the_silence_leaves() {
     let sound = noise(900, 23);
     let (a, b) = (
-        spectra::<f64>(&ir(100), 8, false),
+        spectra::<f64>(&impulse_response(100), 8, false),
         spectra::<f64>(&noise(100, 24), 8, false),
     );
     for n in [1, 9, 17, 61, 100, 1000] {
@@ -791,7 +800,7 @@ fn a_swap_after_advance_reads_the_history_the_silence_leaves() {
 #[test]
 fn advance_over_any_count_returns() {
     for zero_latency in [false, true] {
-        let s = spectra::<f64>(&ir(100), 1, zero_latency);
+        let s = spectra::<f64>(&impulse_response(100), 1, zero_latency);
         let mut c = Convolver::new(ChannelCount::STEREO, SampleRate::HZ_48000, &s).unwrap();
         c.advance(&s, Samples::new(usize::MAX)).unwrap();
         let x = noise(34, 25);
@@ -812,7 +821,7 @@ fn advance_over_any_count_returns() {
 fn a_tap_that_is_not_finite_is_refused() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for at in [0, 3, 9] {
-            let mut h = ir(10);
+            let mut h = impulse_response(10);
             h[at] = bad;
             let want = PartitionedResponseError::NotFinite { frame: at };
             let planes = Planes::mono(&h);
@@ -935,10 +944,18 @@ fn the_tail_of_an_analytic_response() {
 /// when built and when swapped, and is left as it was.
 #[test]
 fn a_response_of_another_rate_is_refused() {
-    let at = |rate| {
-        PartitionedResponse::<f64>::new(&Planes::mono(&ir(40)), rate, Samples::new(16)).unwrap()
+    let response_at_rate = |rate| {
+        PartitionedResponse::<f64>::new(
+            &Planes::mono(&impulse_response(40)),
+            rate,
+            Samples::new(16),
+        )
+        .unwrap()
     };
-    let (here, there) = (at(SampleRate::HZ_48000), at(SampleRate::HZ_44100));
+    let (here, there) = (
+        response_at_rate(SampleRate::HZ_48000),
+        response_at_rate(SampleRate::HZ_44100),
+    );
     assert_eq!(there.rate(), SampleRate::HZ_44100);
     let want = ResponseRefused::Rate {
         rate: SampleRate::HZ_48000,

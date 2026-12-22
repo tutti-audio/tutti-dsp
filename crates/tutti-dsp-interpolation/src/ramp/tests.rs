@@ -6,7 +6,7 @@ fn samples(n: usize) -> Samples {
     Samples::new(n)
 }
 
-fn at(count: u64) -> Position {
+fn position(count: u64) -> Position {
     Position::new(ReadPosition::new(count))
 }
 
@@ -170,7 +170,7 @@ fn a_ramp_lands_on_its_target_to_the_bit() {
 
 #[test]
 fn a_position_ramp_lands_on_the_target_and_reads_the_closed_form_between() {
-    let (from, to) = (at(10_u64 << 32), at((30_u64 << 32) + 3));
+    let (from, to) = (position(10_u64 << 32), position((30_u64 << 32) + 3));
     let mut ramp = Ramp::new(from);
     ramp.retarget_in(to, samples(8));
     assert_eq!(ramp.value_at(samples(0)), from);
@@ -182,15 +182,15 @@ fn a_position_ramp_lands_on_the_target_and_reads_the_closed_form_between() {
 
 #[test]
 fn a_position_ramp_retargeted_by_rate_takes_the_distance_over_the_rate_in_steps() {
-    let mut ramp = Ramp::new(at(100_u64 << 32));
+    let mut ramp = Ramp::new(position(100_u64 << 32));
     // 20 frames at no more than 0.5 a step: 40 steps.
-    ramp.retarget_by(at(120_u64 << 32), Steps::Rate(0.5));
+    ramp.retarget_by(position(120_u64 << 32), Steps::Rate(0.5));
     assert_eq!(ramp.value_at(samples(20)).get().get(), 110_u64 << 32);
     assert!(ramp.value_at(samples(39)).get().get() < (120_u64 << 32));
     assert_eq!(ramp.value_at(samples(40)).get().get(), 120_u64 << 32);
     // A ramp runs backwards too.
-    let mut back = Ramp::new(at(100_u64 << 32));
-    back.retarget_by(at(90_u64 << 32), Steps::Fixed(samples(10)));
+    let mut back = Ramp::new(position(100_u64 << 32));
+    back.retarget_by(position(90_u64 << 32), Steps::Fixed(samples(10)));
     assert_eq!(back.value_at(samples(5)).get().get(), 95_u64 << 32);
 }
 
@@ -262,8 +262,14 @@ fn a_target_that_is_not_finite_is_ignored() {
 fn the_distance_is_the_absolute_difference_in_the_values_own_unit() {
     assert_eq!(1.0f32.distance(&-1.5), 2.5);
     assert_eq!(3.0f64.distance(&-1.5), 4.5);
-    assert_eq!(at(100_u64 << 32).distance(&at(90_u64 << 32)), 10.0);
-    assert_eq!(at(90_u64 << 32).distance(&at(100_u64 << 32)), 10.0);
+    assert_eq!(
+        position(100_u64 << 32).distance(&position(90_u64 << 32)),
+        10.0
+    );
+    assert_eq!(
+        position(90_u64 << 32).distance(&position(100_u64 << 32)),
+        10.0
+    );
     assert!(1.0f64.distance(&f64::NAN).is_nan());
     assert!(1.0f32.distance(&f32::INFINITY).is_infinite());
 }

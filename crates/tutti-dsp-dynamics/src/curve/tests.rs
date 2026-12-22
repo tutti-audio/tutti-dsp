@@ -610,7 +610,7 @@ fn a_clamped_limiter_curve_is_the_checked_one_at_the_nearest_edge() {
             LimiterCurve::new(Db::new(threshold), Db::new(ceiling)).unwrap()
         );
     }
-    let at = |threshold: f64, ceiling: f64| {
+    let limiter_curve = |threshold: f64, ceiling: f64| {
         LimiterCurve::new(Db::new(threshold), Db::new(ceiling)).unwrap()
     };
     for (threshold, ceiling, edge) in [
@@ -629,7 +629,7 @@ fn a_clamped_limiter_curve_is_the_checked_one_at_the_nearest_edge() {
         );
         assert_eq!(
             LimiterCurve::clamped(Db::new(threshold), Db::new(ceiling)),
-            at(edge.0, edge.1)
+            limiter_curve(edge.0, edge.1)
         );
     }
 }

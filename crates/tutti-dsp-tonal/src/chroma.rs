@@ -30,7 +30,7 @@ pub struct PeakFloor(f64);
 impl PeakFloor {
     /// The floor as a level.
     #[must_use]
-    pub fn db(self) -> Db {
+    pub fn to_db(self) -> Db {
         Db::new(self.0)
     }
 }
@@ -301,19 +301,20 @@ impl ChromaFolder {
         if m.iter().any(|v| !v.is_finite()) {
             return Scan::NonFinite;
         }
-        let at = |i: usize| -> f64 { m[i].into() };
+        let magnitude = |i: usize| -> f64 { m[i].into() };
         let top = (self.lowest_bin..=self.highest_bin)
-            .map(at)
+            .map(magnitude)
             .fold(0.0f64, f64::max);
         if top < self.config.silence.get() || top <= 0.0 {
             return Scan::Silent;
         }
-        let floor = top * self.config.peak_floor.db().to_amplitude().get();
+        let floor = top * self.config.peak_floor.to_db().to_amplitude().get();
         let (min, max) = (self.config.band_min.get(), self.config.band_max.get());
-        for i in local_maxima(m, self.lowest_bin..self.highest_bin + 1).filter(|&i| at(i) >= floor)
+        for i in local_maxima(m, self.lowest_bin..self.highest_bin + 1)
+            .filter(|&i| magnitude(i) >= floor)
         {
             let ln = |v: f64| Real::ln(v.max(TINY));
-            let peak = parabolic_peak(ln(at(i - 1)), ln(at(i)), ln(at(i + 1)));
+            let peak = parabolic_peak(ln(magnitude(i - 1)), ln(magnitude(i)), ln(magnitude(i + 1)));
             let amplitude = Real::exp(peak.value);
             let frequency = (i as f64 + peak.offset) * self.bin_width.get();
             if frequency >= min && frequency <= max {

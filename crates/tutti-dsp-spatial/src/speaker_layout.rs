@@ -79,14 +79,14 @@ impl From<DirectionSetError> for LayoutError {
 /// use tutti_dsp_spatial::SpeakerLayout;
 /// use tutti_units::{Azimuth, Direction, Elevation};
 ///
-/// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
-/// let stereo = SpeakerLayout::new(&[at(30.0), at(-30.0)]).unwrap();
+/// let direction = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+/// let stereo = SpeakerLayout::new(&[direction(30.0), direction(-30.0)]).unwrap();
 ///
 /// // Straight ahead is between the two, equally.
-/// let gains = stereo.gains(at(0.0));
+/// let gains = stereo.gains(direction(0.0));
 /// assert!((gains.as_slice()[0] - gains.as_slice()[1]).abs() < 1e-12);
 /// // Behind the pair is no base: the nearest speaker takes it.
-/// assert_eq!(stereo.gains(at(180.0)).as_slice(), &[1.0, 0.0]);
+/// assert_eq!(stereo.gains(direction(180.0)).as_slice(), &[1.0, 0.0]);
 /// ```
 ///
 /// With the `serde` feature a layout saves as its list of directions and is read back through
@@ -272,12 +272,12 @@ impl SpeakerLayout {
     /// use tutti_dsp_spatial::{SpeakerLayout, SpreadAngle};
     /// use tutti_units::{Azimuth, Direction, Elevation};
     ///
-    /// let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
-    /// let quad = SpeakerLayout::new(&[at(45.0), at(135.0), at(-135.0), at(-45.0)]).unwrap();
+    /// let direction = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+    /// let quad = SpeakerLayout::new(&[direction(45.0), direction(135.0), direction(-135.0), direction(-45.0)]).unwrap();
     ///
     /// // A point source ahead is shared by the two front speakers; spread, it reaches the back too.
-    /// let point = quad.mdap_gains(at(0.0), SpreadAngle::POINT);
-    /// let wide = quad.mdap_gains(at(0.0), SpreadAngle::new(60.0).unwrap());
+    /// let point = quad.mdap_gains(direction(0.0), SpreadAngle::POINT);
+    /// let wide = quad.mdap_gains(direction(0.0), SpreadAngle::new(60.0).unwrap());
     /// assert_eq!(point.as_slice()[1], 0.0);
     /// assert!(wide.as_slice()[1] > 0.0);
     /// // Both are at unit power.

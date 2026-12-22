@@ -100,9 +100,9 @@
 //! let (left, right) = pan_gains::<f64>(Pan::default(), PanLaw::Sine);
 //! assert!((left * left + right * right - 1.0).abs() < 1e-12);
 //!
-//! let at = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
-//! let stereo = SpeakerLayout::new(&[at(30.0), at(-30.0)]).unwrap();
-//! let gains = stereo.gains(at(10.0));
+//! let direction = |azimuth| Direction::new(Azimuth::new(azimuth), Elevation::default());
+//! let stereo = SpeakerLayout::new(&[direction(30.0), direction(-30.0)]).unwrap();
+//! let gains = stereo.gains(direction(10.0));
 //! assert!(gains.as_slice()[0] > gains.as_slice()[1]); // nearer the left speaker
 //! ```
 #![forbid(unsafe_code)]

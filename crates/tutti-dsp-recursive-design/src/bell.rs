@@ -69,7 +69,7 @@ pub struct BellGain(f64);
 impl BellGain {
     /// The gain as a [`Db`].
     #[must_use]
-    pub const fn db(self) -> Db {
+    pub const fn to_db(self) -> Db {
         Db::new(self.0)
     }
 }
