@@ -73,24 +73,33 @@ impl Glide {
         Some(self.ramp.now())
     }
 
-    /// Moves on by `frames` as that many [`tick`](Self::tick)s do, bit for bit, and returns the period
-    /// of the last redesign they reached, if any: the redesigns before it are not returned, and a
-    /// caller that has nothing to keep between them designs for that one alone.
+    /// Moves on by `frames` as that many [`tick`](Self::tick)s do, bit for bit, in constant time,
+    /// and returns the period of the last redesign they reached, if any: the redesigns before it are
+    /// not returned, and a caller that has nothing to keep between them designs for that one alone.
     pub(crate) fn advance(&mut self, frames: usize) -> Option<f64> {
-        let mut frames = frames;
-        let mut last = None;
-        while frames > 0 && self.left > 0 {
-            if frames < self.until {
-                self.until -= frames;
-                break;
-            }
-            frames -= self.until;
-            self.ramp.advance(Samples::new(self.chunk));
-            self.left -= self.chunk;
-            self.chunk = self.left.min(STEP);
-            self.until = self.chunk;
-            last = Some(self.ramp.now());
+        if self.left == 0 {
+            return None;
         }
-        last
+        if frames < self.until {
+            self.until -= frames;
+            return None;
+        }
+        // Past the redesign that is due, then over the whole steps that follow it, or over all that
+        // is left. The ramp counts its steps, so one call takes them all.
+        let past = frames - self.until;
+        let after = self.left - self.chunk;
+        let steps = if past >= after {
+            after
+        } else {
+            past - past % STEP
+        };
+        self.ramp.advance(Samples::new(self.chunk + steps));
+        self.left = after - steps;
+        self.chunk = self.left.min(STEP);
+        self.until = self.chunk.saturating_sub(past - steps);
+        Some(self.ramp.now())
     }
 }
+
+#[cfg(test)]
+mod tests;

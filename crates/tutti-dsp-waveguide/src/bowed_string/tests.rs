@@ -521,3 +521,90 @@ fn the_tail_of_a_bowed_string_on_a_glide_is_unknown_until_it_arrives() {
     assert!(matches!(s.tail(floor), Tail::Finite(_)));
     assert_eq!(s.tail(floor), string(&target).tail(floor));
 }
+
+/// The frames a glide has run before it is skipped: not a whole count of glide steps.
+const INTO: usize = 7;
+
+/// A string at rest, `INTO` frames into a glide of `glide` frames.
+fn gliding(glide: usize) -> BowedString<f32> {
+    let mut s = rest_string(
+        SampleRate::new(8_000.0).unwrap(),
+        &controls(110.0, 0.5, 0.2),
+    );
+    s.retarget_in(&controls(173.0, 0.3, 0.3), Samples::new(glide));
+    quiet(&mut s, INTO);
+    s
+}
+
+/// Runs `frames` frames of a still bow.
+fn quiet(s: &mut BowedString<f32>, frames: usize) {
+    let mut block = [0.0f32; 512];
+    let mut left = frames;
+    while left > 0 {
+        let take = left.min(block.len());
+        block[..take].fill(0.0);
+        s.process(&mut block[..take], n(0.0));
+        left -= take;
+    }
+}
+
+/// The period now and the bits of what a sound then renders, through the rest of a glide.
+fn then(s: &BowedString<f32>) -> (u64, Vec<u32>) {
+    let mut s = s.clone();
+    let period = s.tuning().whole().get() as u64;
+    let mut y: Vec<f32> = noise(2_000, 6).iter().map(|&v| v as f32).collect();
+    s.process(&mut y, n(0.7));
+    (period, y.iter().map(|v| v.to_bits()).collect())
+}
+
+/// Mid-glide, `advance(n)` leaves the string as `n` frames of a still bow do, bit for bit: within a
+/// glide step, on its edge, over many steps, over a million frames and past the glide's end.
+#[test]
+fn advance_on_a_glide_of_a_bowed_string_is_running_bit_for_bit() {
+    let million = (1 << 20) + 7;
+    let short = 1_000;
+    let left = short - INTO;
+    for (glide, counts) in [
+        (
+            short,
+            &[1, 8, 9, 10, 15, 16, 17, left - 1, left, left + 1, 1_000][..],
+        ),
+        (3_000_001, &[1, 15, 16, 17, 1_000, million][..]),
+        (million - 100, &[million][..]),
+    ] {
+        let from = gliding(glide);
+        for &n in counts {
+            let (mut ran, mut skipped) = (from.clone(), from.clone());
+            quiet(&mut ran, n);
+            skipped.advance(Samples::new(n));
+            assert_eq!(then(&skipped), then(&ran), "glide {glide}, {n} frames");
+        }
+    }
+}
+
+/// `advance(a); advance(b)` on a glide is `advance(a + b)`, and both are running.
+#[test]
+fn a_split_advance_on_a_glide_of_a_bowed_string_is_the_whole_advance() {
+    let from = gliding(1_000);
+    for (a, b) in [(0, 17), (1, 1), (9, 16), (15, 17), (500, 493), (999, 100)] {
+        let (mut ran, mut split, mut whole) = (from.clone(), from.clone(), from.clone());
+        quiet(&mut ran, a + b);
+        split.advance(Samples::new(a));
+        split.advance(Samples::new(b));
+        whole.advance(Samples::new(a + b));
+        assert_eq!(then(&split), then(&ran), "{a} + {b}");
+        assert_eq!(then(&whole), then(&ran), "{a} + {b}");
+    }
+}
+
+/// `advance` on a glide does not step through its frames: a glide of 1e9 s is skipped, part way
+/// and then past its end, where a loop over it would not return.
+#[test]
+fn advance_of_any_count_on_a_glide_of_a_bowed_string_returns() {
+    let glide = 1_000_000_000 * 8_000;
+    let mut s = gliding(glide);
+    s.advance(Samples::new(glide / 2));
+    assert_eq!(s.tail(Db::new(-120.0)), Tail::Unknown);
+    s.advance(Samples::new(usize::MAX / 2));
+    assert_ne!(s.tail(Db::new(-120.0)), Tail::Unknown);
+}
