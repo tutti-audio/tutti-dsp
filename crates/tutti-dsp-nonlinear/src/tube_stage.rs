@@ -475,7 +475,7 @@ impl<F: Float> TubeStage<F> {
 
     /// How long the stage rings after its input stops: the frame past which the output stays under
     /// `floor` of the input's peak for every input ([`FirstOrder::tail`] of the coupling high-pass,
-    /// whose floor is lowered by [`input_ratio`](Self::input_ratio)). Only that high-pass has memory.
+    /// whose floor is lowered by `input_ratio`). Only that high-pass has memory.
     /// The ratio is taken at the highest drive, so the figure does not depend on the drive.
     #[must_use]
     pub fn tail(&self, floor: Db) -> Tail {
