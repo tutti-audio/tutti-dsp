@@ -1496,7 +1496,7 @@ fn silence_cut<F: Float, C: GainCurve>(d: &mut Dynamics<F, C>, frames: usize, cu
     });
 }
 
-/// Holds `skip`, which has advanced over `frames`, to `ran`, which ran them in blocks of `cut`:
+/// Compares `skip`, which advances over `frames`, with `ran`, which runs them in blocks of `cut`:
 /// the ramp, the tail, the meter and the bits of the sound that follows.
 fn assert_advanced<F: Float, C: GainCurve>(
     mut ran: Dynamics<F, C>,
