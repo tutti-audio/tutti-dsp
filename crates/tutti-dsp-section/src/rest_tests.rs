@@ -88,6 +88,28 @@ fn every_shape<F: Real>() {
             flushed::<F>(),
         );
         check(
+            "first order all-pass",
+            &FirstOrder::<F>::allpass(fc, rate).unwrap(),
+            flushed::<F>(),
+        );
+        check(
+            "first order dc blocker",
+            &FirstOrder::<F>::dc_blocker(fc, rate).unwrap(),
+            flushed::<F>(),
+        );
+        for gain in [-12.0, 12.0] {
+            check(
+                "first order low shelf",
+                &FirstOrder::<F>::low_shelf(fc, Db::new(gain), rate).unwrap(),
+                flushed::<F>(),
+            );
+            check(
+                "first order high shelf",
+                &FirstOrder::<F>::high_shelf(fc, Db::new(gain), rate).unwrap(),
+                flushed::<F>(),
+            );
+        }
+        check(
             "orthogonal all-pass",
             &OrthogonalAllPass::<F>::new(fc, rate).unwrap(),
             flushed::<F>(),
