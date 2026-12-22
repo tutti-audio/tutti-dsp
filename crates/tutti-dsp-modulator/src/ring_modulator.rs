@@ -122,7 +122,7 @@ impl RingModulator {
 
     /// Puts the carrier back at phase 0. The frequency keeps its target.
     pub fn reset(&mut self) {
-        self.carrier.reset();
+        self.carrier.restart();
     }
 
     /// Moves the carrier on by `frames` frames without running them, in constant time: its phase is

@@ -34,7 +34,7 @@ fn an_oscillator_ticks_without_allocating() {
 }
 
 /// In `f64`, with a step built for every sample (the frequency modulated), and a start phase,
-/// `reset` and the getter.
+/// `restart` and the getter.
 #[test]
 fn a_modulated_f64_oscillator_runs_without_allocating() {
     let mut peak = 0.0f64;
@@ -46,7 +46,7 @@ fn a_modulated_f64_oscillator_runs_without_allocating() {
                 let step = OscillatorStep::<f64>::new(hz, SampleRate::HZ_48000);
                 peak = peak.max(osc.tick(step).abs());
             }
-            osc.reset();
+            osc.restart();
             assert_eq!(osc.wave(), wave);
         }
     });
@@ -122,7 +122,7 @@ fn building_and_steering_an_lfo_runs_without_allocating() {
                     lfo.locate(f64::NAN);
                 }
             }
-            lfo.reset();
+            lfo.restart();
             sum += lfo.value().get() + wave.start().get();
         }
     });
@@ -150,8 +150,8 @@ fn a_pulse_and_a_synced_oscillator_tick_without_allocating() {
                 peak64 = peak64.max(osc.tick(master, slave).abs());
             }
         }
-        pulse.reset();
-        synced[0].reset();
+        pulse.restart();
+        synced[0].restart();
     });
     assert!(peak32 > 0.9 && peak32 < 1.1, "{peak32}");
     assert!(peak64 > 0.9 && peak64 < 1.5, "{peak64}");

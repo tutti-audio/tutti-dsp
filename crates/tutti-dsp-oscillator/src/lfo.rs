@@ -325,7 +325,7 @@ impl Lfo {
     }
 
     /// Restarts the LFO: the delay and then the first cycle begin again.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
         self.elapsed = 0;
         self.cycle = 0;

@@ -211,8 +211,8 @@ impl<F: Float> FrequencyShifter<F> {
     /// Silences the networks and puts the carrier back at phase 0. The shift keeps its target.
     pub fn reset(&mut self) {
         self.states.fill(Pair::<F>::default());
-        self.carrier.sine.reset();
-        self.carrier.cosine.reset();
+        self.carrier.sine.restart();
+        self.carrier.cosine.restart();
         self.carrier.cosine.locate(0.25);
     }
 

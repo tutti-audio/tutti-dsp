@@ -195,7 +195,7 @@ impl Oscillator {
     }
 
     /// Sets the phase back to 0.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
     }
 

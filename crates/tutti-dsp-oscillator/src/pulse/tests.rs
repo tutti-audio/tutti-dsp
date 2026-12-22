@@ -130,13 +130,13 @@ fn a_swept_width_moves_the_mean_and_stays_bounded() {
 }
 
 #[test]
-fn reset_returns_the_phase_to_zero() {
+fn restart_returns_the_phase_to_zero() {
     let mut osc = PulseOscillator::new();
     osc.tick(
         OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE),
         width(0.3),
     );
-    osc.reset();
+    osc.restart();
     assert_eq!(osc, PulseOscillator::new());
 }
 

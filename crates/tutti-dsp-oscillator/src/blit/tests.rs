@@ -377,9 +377,9 @@ fn a_stopped_phase_is_finite() {
     }
 }
 
-/// The two float widths agree to `f32`'s resolution, and `reset` restarts the wave.
+/// The two float widths agree to `f32`'s resolution, and `restart` begins the wave again.
 #[test]
-fn f32_follows_f64_and_reset_restarts() {
+fn f32_follows_f64_and_restart_begins_again() {
     for wave in WAVES {
         let mut a = BlitOscillator::new(wave);
         let mut b = BlitOscillator::new(wave);
@@ -389,7 +389,7 @@ fn f32_follows_f64_and_reset_restarts() {
         for &want in &first {
             assert!((f64::from(b.tick(s32)) - want).abs() < 2e-3);
         }
-        a.reset();
+        a.restart();
         assert_eq!(a.wave(), wave);
         let again: Vec<f64> = (0..300).map(|_| a.tick(s64)).collect();
         assert_eq!(first, again);

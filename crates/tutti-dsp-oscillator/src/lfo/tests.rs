@@ -102,12 +102,12 @@ fn the_phase_does_not_drift_over_a_billion_frames() {
     assert!(lfo.value().get().abs() < 1e-8, "{}", lfo.value().get());
 }
 
-/// A reset starts the delay again.
+/// A restart starts the delay again.
 #[test]
-fn a_reset_returns_to_the_delay() {
+fn a_restart_returns_to_the_delay() {
     let mut lfo = lfo(LfoWave::Triangle).delay(Seconds::new(100.0 / RATE));
     lfo.advance(frames(125));
-    lfo.reset();
+    lfo.restart();
     lfo.advance(frames(99));
     assert_eq!(lfo.value(), LfoWave::Triangle.start());
 }
@@ -522,7 +522,7 @@ fn smooth_random_joins_the_values_by_straight_lines() {
 }
 
 /// The same seed is the same sequence, another seed another; and the wave is a function of the
-/// clock: a chunk and single frames, a copy, a located position and a reset read the same.
+/// clock: a chunk and single frames, a copy, a located position and a restart read the same.
 #[test]
 fn a_random_wave_is_a_function_of_the_clock() {
     for wave in [
@@ -545,7 +545,7 @@ fn a_random_wave_is_a_function_of_the_clock() {
             "{wave:?}"
         );
         let mut again = played;
-        again.reset();
+        again.restart();
         again.advance(frames(3_725));
         assert_eq!(again.value(), played.value(), "{wave:?}");
     }

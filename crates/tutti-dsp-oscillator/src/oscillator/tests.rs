@@ -143,10 +143,10 @@ fn a_frequency_that_is_not_finite_holds_the_phase() {
 }
 
 #[test]
-fn reset_returns_the_phase_to_zero() {
+fn restart_returns_the_phase_to_zero() {
     let mut osc = Oscillator::new(OscillatorWave::Sine);
     osc.tick(OscillatorStep::<f32>::new(Hz::new(1_000.0), RATE));
-    osc.reset();
+    osc.restart();
     assert_eq!(osc, Oscillator::new(OscillatorWave::Sine));
 }
 

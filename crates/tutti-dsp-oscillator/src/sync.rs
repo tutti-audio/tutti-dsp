@@ -73,7 +73,7 @@ impl SyncedOscillator {
     }
 
     /// Sets both phases back to 0.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         *self = Self::new(self.wave);
     }
 

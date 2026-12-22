@@ -15,6 +15,9 @@
 //! floating-point drift however long the oscillator runs. Where a type parameter `F` appears it is
 //! `f32` or `f64`, the type of the samples.
 //!
+//! A phase is a position on the timeline and not signal state, so no oscillator here has a
+//! `reset`: `restart` goes back to the start, with whatever the wave keeps of its own past.
+//!
 //! A [`PulseOscillator`] is a pulse wave whose width, the duty cycle, is an argument of each
 //! sample and whose two edges are corrected the same way. A [`SyncedOscillator`] is hard sync: a
 //! master phase resets the phase of the wave, and the reset, a jump and a change of slope, is

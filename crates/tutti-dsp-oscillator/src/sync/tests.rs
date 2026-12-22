@@ -180,12 +180,12 @@ fn a_frequency_that_is_not_finite_stops_its_phase() {
 }
 
 #[test]
-fn reset_returns_both_phases_to_zero() {
+fn restart_returns_both_phases_to_zero() {
     let mut osc = SyncedOscillator::new(OscillatorWave::Triangle);
     for _ in 0..100 {
         osc.tick(step(1_000.0), step(3_000.0));
     }
-    osc.reset();
+    osc.restart();
     assert_eq!(osc, SyncedOscillator::new(OscillatorWave::Triangle));
     assert_eq!(osc.wave(), OscillatorWave::Triangle);
 }

@@ -178,11 +178,11 @@ fn a_master_that_never_wraps_leaves_the_oscillator_free_running() {
 }
 
 #[test]
-fn reset_restarts_at_phase_0() {
+fn restart_is_at_phase_0() {
     let step = step64(5_000.0);
     let mut saw = MinBlepOscillator::new(MinBlepWave::Saw, smooth_table());
     let first: Vec<f64> = (0..50).map(|_| saw.tick(step)).collect();
-    saw.reset();
+    saw.restart();
     let again: Vec<f64> = (0..50).map(|_| saw.tick(step)).collect();
     assert_eq!(first, again);
 }

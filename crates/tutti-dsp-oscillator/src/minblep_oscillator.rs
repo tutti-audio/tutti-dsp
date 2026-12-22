@@ -123,7 +123,7 @@ impl MinBlepOscillator {
     }
 
     /// Sets the phase back to 0 and drops the pending corrections.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
         self.blep.reset();
     }
@@ -212,7 +212,7 @@ impl MinBlepSynced {
     }
 
     /// Sets both phases back to 0 and drops the pending corrections.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.slave = RunningPhase::ZERO;
         self.master = RunningPhase::ZERO;
         self.blep.reset();
