@@ -322,7 +322,8 @@ pub fn assert_tail_covers<F: Real>(
 /// response in `responses` (one a channel of its output), [`ring_longest_input`] of `length` frames,
 /// followed by `tail + length` frames of silence, is passed to `run`, which resets the runner, renders
 /// the input and returns the output's channels; every channel must then be under `floor` of the input's
-/// peak from the first frame past the tail ([`assert_tail_covers`]). The responses must reach
+/// peak from the first frame past the tail ([`assert_tail_covers`]); a channel whose response is exactly
+/// 0 from there on is skipped, for it is silent past the tail for every input. The responses must reach
 /// `tail + length` frames, and `length` frames must cover the response's mass past the tail.
 ///
 /// # Panics
@@ -339,6 +340,11 @@ pub fn assert_tail_covers_worst_input<F: Real>(
 ) {
     for (c, h) in responses.iter().enumerate() {
         let worst = ring_longest_input(h, tail, length);
+        // A response that is exactly 0 over the frames past the tail (a runner whose store writes a
+        // word under `negligible` as 0) leaves a linear runner silent past it for every input.
+        if worst.iter().all(|&w| w == F::ZERO) {
+            continue;
+        }
         let mut padded = worst.clone();
         padded.resize(2 * length + tail, F::ZERO);
         let out = run(&padded);
