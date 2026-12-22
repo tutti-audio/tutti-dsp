@@ -623,3 +623,35 @@ fn advance_over_any_count_returns() {
         c.advance(Samples::new(usize::MAX));
     }
 }
+
+/// A tap that is NaN or infinite, in the head or in a partition, is refused with its frame at
+/// either width.
+#[test]
+fn a_tap_that_is_not_finite_is_refused() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for at in [0, 3, 9] {
+            let mut h = ir(10);
+            h[at] = bad;
+            let want = PartitionedResponseError::NotFinite { frame: at };
+            let planes = Planes::mono(&h);
+            assert_eq!(
+                PartitionedResponse::<f64>::new(&planes, Samples::new(4)).unwrap_err(),
+                want
+            );
+            assert_eq!(
+                PartitionedResponse::<f32>::zero_latency(&planes, Samples::new(4)).unwrap_err(),
+                want
+            );
+        }
+    }
+}
+
+/// Finite taps whose sum is past the width's range are refused: their spectrum is infinite.
+#[test]
+fn taps_whose_transform_overflows_are_refused() {
+    let h = [f32::MAX; 4];
+    assert_eq!(
+        PartitionedResponse::<f32>::new(&Planes::mono(&h), Samples::new(4)).unwrap_err(),
+        PartitionedResponseError::Overflow
+    );
+}

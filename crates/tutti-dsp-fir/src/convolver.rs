@@ -33,6 +33,15 @@ pub enum PartitionedResponseError {
         /// The longest partition, [`MAX_PARTITION`].
         max: Samples,
     },
+    /// A tap that is NaN or infinite: its transform would make every output NaN.
+    #[error("tap {frame} of the impulse response is not finite")]
+    NotFinite {
+        /// The first such tap.
+        frame: usize,
+    },
+    /// Taps so large that their transform overflows.
+    #[error("the impulse response is too large to transform")]
+    Overflow,
 }
 
 /// The error [`Convolver::swap_response`] returns, inside a [`SwapRefused`], when the new response
@@ -147,8 +156,10 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
     ///
     /// [`PartitionedResponseError::NotMono`] for a response of more than one channel,
     /// [`PartitionedResponseError::EmptyResponse`] for one of no frames and
-    /// [`PartitionedResponseError::EmptyPartition`] for a `partition` of zero and
-    /// [`PartitionedResponseError::PartitionTooLong`] for one past [`MAX_PARTITION`].
+    /// [`PartitionedResponseError::EmptyPartition`] for a `partition` of zero,
+    /// [`PartitionedResponseError::PartitionTooLong`] for one past [`MAX_PARTITION`],
+    /// [`PartitionedResponseError::NotFinite`] for a tap that is NaN or infinite and
+    /// [`PartitionedResponseError::Overflow`] for finite taps whose transform is not.
     pub fn new<S: Sample>(
         ir: &Planes<'_, S>,
         partition: Samples,
@@ -191,6 +202,9 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
             });
         }
         let p = partition.get();
+        if let Some(frame) = ir.plane(0).iter().position(|x| !x.to_f64().is_finite()) {
+            return Err(PartitionedResponseError::NotFinite { frame });
+        }
         let taps: Vec<F> = ir
             .plane(0)
             .iter()
@@ -211,6 +225,10 @@ impl<F: Float + FftFloat> PartitionedResponse<F> {
             let done = forward.process_with_scratch(&mut buffer, spectrum, &mut scratch);
             // The buffer, spectrum and scratch have the lengths the plan made, so it cannot refuse.
             debug_assert!(done.is_ok());
+        }
+        let finite = |z: &Complex<F>| z.re.to_f64().is_finite() && z.im.to_f64().is_finite();
+        if !spectra.iter().all(finite) {
+            return Err(PartitionedResponseError::Overflow);
         }
         Ok(Self {
             partition: p,
