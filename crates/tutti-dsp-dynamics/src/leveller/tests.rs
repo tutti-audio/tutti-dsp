@@ -778,3 +778,24 @@ fn a_leveller_that_was_driven_skips_as_it_runs() {
         assert!(sound_back(&mut ran) == sound_back(&mut skipped));
     });
 }
+
+/// `reset` keeps the position in the hop: a leveller that ran sound, was reset and skipped gives the
+/// bits of a new one moved on by all those frames, so its hops fall where they would have.
+#[test]
+fn reset_keeps_the_frames_the_hops_fall_on() {
+    let c = controls(-23.0, 0.05, 0.08);
+    let after = tone(1.0, -40.0);
+    for (sound, skipped) in [(17, 0), (5_017, 43), (9_661, 3_001)] {
+        let mut moved = leveller::<f64>(&c);
+        moved.advance(Samples::new(sound + skipped));
+        let mut reset = leveller::<f64>(&c);
+        run(&mut reset, &tone(1.0, -10.0)[..sound]);
+        reset.reset();
+        reset.advance(Samples::new(skipped));
+        assert_eq!(
+            run(&mut reset, &after),
+            run(&mut moved, &after),
+            "{sound} {skipped}"
+        );
+    }
+}

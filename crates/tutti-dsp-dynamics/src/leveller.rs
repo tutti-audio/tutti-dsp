@@ -227,10 +227,15 @@ impl<F: Float> Leveller<F> {
         self.meter.width()
     }
 
-    /// Back to the start: the weighting's state and the window empty, the gain at 0 dB, no reading.
+    /// Back to silence: the weighting's state and the window empty, the gain at 0 dB, no reading.
+    /// The position in the hop of 100 ms keeps its value, so that `reset` and then
+    /// [`advance`](Self::advance) leave the hops on the frames a run of silence puts them.
     /// Allocates nothing.
     pub fn reset(&mut self) {
+        let window = self.meter.window();
+        let into = window.hop() - window.frames_to_hop();
         self.meter.reset();
+        self.meter.window_mut().advance(into);
         self.gain = OnePoleState::ZERO;
         self.applied = (F::ZERO, F::ONE);
         self.loudness = None;

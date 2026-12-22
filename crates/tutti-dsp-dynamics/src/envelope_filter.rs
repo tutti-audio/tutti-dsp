@@ -396,11 +396,13 @@ impl<F: Float> EnvelopeFilter<F> {
         Ok(())
     }
 
-    /// Back to silence: the level at 0, the state empty, the filter at the base cutoff. The count
-    /// of frames the offsets' stride is taken in keeps its value. Allocates nothing.
+    /// Back to silence: the level at 0, the state empty, the filter at the base cutoff. The signal
+    /// state alone is cleared: the position in the design interval and the count of frames the
+    /// offsets' stride is taken in keep their values, so that `reset` and then
+    /// [`advance`](Self::advance) leave the designs on the frames a run of silence puts them.
+    /// Allocates nothing.
     pub fn reset(&mut self) {
         self.level = OnePoleState::ZERO;
-        self.phase = 0;
         self.driven = None;
         self.modulated = false;
         self.filter.reset();

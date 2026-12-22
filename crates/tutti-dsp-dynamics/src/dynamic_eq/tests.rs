@@ -1464,3 +1464,28 @@ fn a_driven_band_states_no_tail_until_a_call_of_zeros() {
     e.reset();
     assert_eq!(e.tail(TAIL_FLOOR), stated);
 }
+
+/// `reset` clears the signal alone: a band that ran sound, was reset and skipped is one that ran as
+/// many frames of silence, bit for bit, wherever in the design interval and in a stride the reset
+/// falls.
+#[test]
+fn reset_keeps_the_frames_the_designs_fall_on() {
+    let c = controls(DynamicMode::Downward, -30.0, 4.0);
+    let x: Vec<f64> = loud_noise(256, 11);
+    let drive = Drive::<f64>::varying(x.len());
+    for (sound, skipped) in [(17, 0), (61, 5), (17, 43), (61, 10_003)] {
+        for after in [drive.clone(), Drive::all(0.0, x.len())] {
+            let mut ran = eq::<f64>(&c);
+            silence(&mut ran, sound + skipped);
+            let mut reset = eq::<f64>(&c);
+            driven(&mut reset, &x[..sound], &drive, usize::MAX);
+            reset.reset();
+            reset.advance(Samples::new(skipped));
+            assert_eq!(
+                driven(&mut reset, &x, &after, usize::MAX),
+                driven(&mut ran, &x, &after, usize::MAX),
+                "{sound} {skipped}"
+            );
+        }
+    }
+}

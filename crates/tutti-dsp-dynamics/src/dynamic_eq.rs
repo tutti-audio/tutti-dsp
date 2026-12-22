@@ -413,12 +413,13 @@ impl<F: Float> DynamicEq<F> {
     }
 
     /// Back to silence: the detector and the bell's state empty, no movement, the bell at its
-    /// centre's identity. The count of frames the offsets' stride is taken in keeps its value.
+    /// centre's identity. The signal state alone is cleared: the position in the design interval and
+    /// the count of frames the offsets' stride is taken in keep their values, so that `reset` and
+    /// then [`advance`](Self::advance) leave the designs on the frames a run of silence puts them.
     /// Allocates nothing.
     pub fn reset(&mut self) {
         self.mean_square = OnePoleState::ZERO;
         self.moved = OnePoleState::ZERO;
-        self.phase = 0;
         self.bell.reset();
         self.key.reset();
         self.driven = Driven::NONE;
