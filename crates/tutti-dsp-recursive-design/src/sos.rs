@@ -3,8 +3,8 @@ use tutti_buffers::ChannelIndex;
 use tutti_dsp_lti::{Lti, ResponseError};
 #[cfg(feature = "serde")]
 use tutti_dsp_section::SvfParts;
-use tutti_dsp_section::{DesignError, SecondOrder, Series, SvfCoefficients, SvfState, ring_out};
-use tutti_units::{Db, Hz, Latency, Real, SampleRate, Samples, Tail};
+use tutti_dsp_section::{DesignError, SecondOrder, Section, Series, SvfCoefficients};
+use tutti_units::{Db, Hz, Latency, Real, SampleRate, Tail};
 
 #[cfg(feature = "serde")]
 use crate::stage::Parts;
@@ -14,10 +14,6 @@ use crate::stage::{Stage, narrow};
 /// equalizer ([`GraphicBands`](crate::GraphicBands)) and for the 16 sections of the largest
 /// Linkwitz-Riley filter.
 pub const MAX_SECTIONS: usize = 32;
-
-/// The longest impulse response [`Sos::tail`](Lti::tail) follows, in frames: a longer ring-out
-/// reads as [`Tail::Unbounded`].
-const MAX_TAIL_FRAMES: u64 = 1 << 24;
 
 /// A filter of any order stored as a cascade of second-order sections (a first-order section is
 /// one with `b2 = a2 = 0`), at one sample rate. The transfer function is the product of the
@@ -68,37 +64,16 @@ pub struct Sos {
 }
 
 impl Sos {
-    /// The ring-out of the cascade from its poles alone, to `floor`, with no run of the filter: the
-    /// slowest section's decay, a multiplicity of the sections whose own decay is within twice the
-    /// slowest one's (their poles are close enough to ring as one multiple pole over the tail) and a
-    /// numerator delay of two frames a section. It is [`Tail::Unbounded`] for a section that is
-    /// not stable and costs a few operations a section.
-    pub(crate) fn ring_tail(&self, floor: Db) -> Tail {
-        if self.is_empty() {
-            return Tail::None;
+    /// The frames after which the output of the cascade of the sections' state-variable forms is
+    /// under `floor` of the input's peak for every input, from the sections' poles and residues
+    /// alone and with no run of the filter ([`Series::tail`]): the Chernoff bound of the product of
+    /// the sections' weights, worked out in closed form. It is [`Tail::Unbounded`] for a section
+    /// that is not stable and a floor that is not a level, and [`Tail::None`] for no sections.
+    pub(crate) fn proven_tail(&self, floor: Db) -> Tail {
+        match self.svf::<f64, MAX_SECTIONS>() {
+            Ok(series) => series.tail(floor),
+            Err(_) => Tail::Unbounded,
         }
-        if !floor.get().is_finite() {
-            return Tail::Unbounded;
-        }
-        let radii = self.stages().iter().map(Stage::spectral_radius);
-        let Some(slowest) = radii
-            .clone()
-            .try_fold(0.0, |slowest, r| r.map(|r| <f64 as Real>::max(slowest, r)))
-        else {
-            return Tail::Unbounded;
-        };
-        // A pole at the origin has no decay to compare: it counts as fast.
-        let slow_decay = -<f64 as Real>::ln(slowest);
-        let near = radii
-            .filter(|r| r.is_some_and(|r| -<f64 as Real>::ln(r) <= 2.0 * slow_decay))
-            .count();
-        let sections = u32::try_from(self.len).unwrap_or(u32::MAX);
-        ring_out(
-            slowest,
-            u32::try_from(near).unwrap_or(u32::MAX).max(1),
-            sections.saturating_mul(2),
-            floor,
-        )
     }
 
     /// A cascade of no sections at `rate`: the identity.
@@ -277,83 +252,6 @@ impl Sos {
             room,
         }
     }
-
-    /// [`tail`](Lti::tail) with the run clamped to `limit` frames: longer is [`Tail::Unbounded`]. The
-    /// run is a measure of the response, so its length is the ring-out; a cascade that cannot fit
-    /// is refused before it starts, and the frame count is checked at every frame, so the work is
-    /// at most `limit` frames through the sections.
-    fn tail_within(&self, floor: Db, limit: u64) -> Tail {
-        if self.is_empty() {
-            return Tail::None;
-        }
-        let eps = floor.to_amplitude().get();
-        let stable = self.spectral_radius().is_some_and(|radius| radius < 1.0);
-        if !floor.get().is_finite() || !stable {
-            return Tail::Unbounded;
-        }
-        let (tau, period) = self.slowest();
-        let steady_from = (2.0 * self.len as f64 * tau) as u64;
-        let window = <f64 as Real>::max(<f64 as Real>::ceil(3.0 * tau + period), 16.0) as u64;
-        // The run ends after a whole window past `steady_from`, so one that is longer than `limit`
-        // does not fit, whatever the response does.
-        if steady_from.max(window) > limit {
-            return Tail::Unbounded;
-        }
-        let mut states = [SvfState::<f64>::default(); MAX_SECTIONS];
-        let (mut peak, mut last, mut n) = (0.0f64, 0u64, 0u64);
-        loop {
-            let mut lull = 0.0f64;
-            for _ in 0..window {
-                let mut y = if n == 0 { 1.0 } else { 0.0 };
-                for (stage, state) in self.stages().iter().zip(&mut states) {
-                    y = stage.state_variable.tick(state, y);
-                }
-                let a = y.abs();
-                peak = <f64 as Real>::max(peak, a);
-                if a >= eps * peak {
-                    last = n;
-                }
-                lull = <f64 as Real>::max(lull, a);
-                n += 1;
-                if n > limit {
-                    return Tail::Unbounded;
-                }
-            }
-            if !peak.is_finite() {
-                return Tail::Unbounded;
-            }
-            if n >= steady_from && lull < 0.1 * eps * peak {
-                break;
-            }
-        }
-        let frames = last + 1 + <f64 as Real>::ceil(period / 4.0) as u64;
-        Tail::Finite(Samples::new(frames as usize))
-    }
-
-    /// The pole of the slowest section: its decay per frame and its angle.
-    fn slowest(&self) -> (f64, f64) {
-        let mut slowest = (0.0f64, 0.0f64);
-        for stage in self.stages() {
-            if let Some(svf) = stage.parts.svf() {
-                for pole in svf.poles() {
-                    let radius = <f64 as Real>::sqrt(pole.norm_sqr());
-                    if radius > slowest.0 {
-                        slowest = (
-                            radius,
-                            <f64 as Real>::abs(<f64 as Real>::atan2(pole.im, pole.re)),
-                        );
-                    }
-                }
-            }
-        }
-        let radius = slowest.0.clamp(1e-12, 1.0);
-        let period = if slowest.1 > 1e-9 {
-            core::f64::consts::TAU / slowest.1
-        } else {
-            0.0
-        };
-        (-1.0 / <f64 as Real>::ln(radius), period)
-    }
 }
 
 /// An upper bound on the l1 norm of the impulse response of one section: `(|b0| + |b1| + |b2|)`
@@ -388,29 +286,24 @@ impl Lti for Sos {
         Latency::ZERO
     }
 
-    /// The frames until the impulse response of the whole cascade is `floor` under its peak, found
-    /// on the response itself in `f64` through the state-variable sections: the last frame at or
-    /// above `floor` of the peak, plus a quarter period of the slowest pole's oscillation (the most
-    /// a sample can fall short of the envelope's crossing), so the figure may be longer than the
-    /// true ring-out, never shorter.
+    /// The frames after which the output of the cascade is under `floor` of the input's peak for
+    /// every input, one of a single sign included: the sum of the impulse response past the figure
+    /// is under `floor`, bounded in closed form from the sections' poles and residues
+    /// ([`Series::tail`]). It is not the longest of the sections' tails, and not their sum: the
+    /// bound is of the product of the sections' weights, whose slack is about `ln(e n)` time
+    /// constants for `n` sections of one pole and under 3 times the true ring-out up to 32
+    /// Butterworth sections.
     ///
-    /// This is not the longest of the sections' tails, and not their sum (the tail a
-    /// [`Filter`](tutti_dsp_section::Filter) of the sections reports, which needs no run and may be longer
-    /// than the true ring-out by about the number of sections): a pole repeated `m` times (a Linkwitz-Riley section
-    /// is a Butterworth one twice) rings as `n^(m-1) r^n`, which peaks `(m - 1)` time constants
-    /// in, so a cascade whose peak is its slow response (a lowpass) falls to the floor sooner than
-    /// its sections' tails add up to.
-    ///
-    /// [`Tail::Unbounded`] when a pole is not inside the unit circle, when the run would pass
-    /// `2^24` frames, and for a floor that is not a finite level under 0 dB.
+    /// [`Tail::Unbounded`] when a pole is not inside the unit circle and for a floor that is not a
+    /// finite level under 0 dB.
     ///
     /// # Real-time
     ///
-    /// Does not allocate, but runs the filter over the ring-out: the work is at most `2^24` frames
-    /// through every section (`MAX_SECTIONS` of them), which takes up to a second. Call it when the
-    /// design changes, not for every block.
+    /// Does not allocate and runs no filter, but is not free: about 1.3 microseconds a section in a
+    /// release build (a 16-section cascade costs about 22 microseconds, the 31 sections of a graphic
+    /// equalizer about 41). Call it when the design changes, not for every block.
     fn tail(&self, floor: Db) -> Tail {
-        self.tail_within(floor, MAX_TAIL_FRAMES)
+        self.proven_tail(floor)
     }
 
     /// The product of the sections' responses, each read from its state-variable form.

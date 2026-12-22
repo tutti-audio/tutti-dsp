@@ -1,9 +1,8 @@
 use super::*;
-use crate::testing::{db as gain_db, direct_response, magnitude, response};
+use crate::testing::{check, db as gain_db, direct_response, magnitude, response};
 use core::f64::consts::PI;
 use num_complex::Complex64;
 use tutti_dsp_lti::Lti;
-use tutti_units::Tail;
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 
@@ -115,38 +114,16 @@ fn the_design_refuses_what_the_rate_or_the_range_cannot_take() {
     }
 }
 
-/// The tilt's tail covers its impulse response: the declared frames reach the last frame of the
-/// `f64` impulse response at the floor of its peak, and not many more.
+/// The tilt's tail covers the worst input of peak 1 and is within 1.3 times the sum of its response
+/// (and 8 frames), at -60 and -120 dB.
 #[test]
-fn the_tilt_tail_covers_the_impulse_response() {
+fn the_tilt_tail_covers_the_worst_input() {
     for fc in [30.0f64, 500.0, 4_000.0, 15_000.0, 23_000.0] {
         for db in [-24.0f64, -6.0, 6.0, 24.0] {
             let sos = tilt(fc, db);
-            let Tail::Finite(declared) = sos.tail(Db::new(-60.0)) else {
-                panic!("fc {fc} gain {db}");
-            };
-            let b = sos.sections().next().unwrap();
-            let mut z = 0.0f64;
-            let h: Vec<f64> = (0..declared.get() * 3 + 500)
-                .map(|n| {
-                    let x = if n == 0 { 1.0 } else { 0.0 };
-                    let y = b.b0 * x + z;
-                    z = b.b1 * x - b.a1 * y;
-                    y
-                })
-                .collect();
-            let peak = h.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-            let last = h.iter().rposition(|v| v.abs() >= 1e-3 * peak).unwrap() + 1;
-            assert!(
-                declared.get() >= last,
-                "fc {fc} gain {db}: {} under {last}",
-                declared.get()
-            );
-            assert!(
-                declared.get() as f64 <= 1.3 * last as f64 + 8.0,
-                "fc {fc} gain {db}: {} over {last}",
-                declared.get()
-            );
+            for floor in [Db::new(-60.0), Db::new(-120.0)] {
+                check(&format!("fc {fc} gain {db}"), &sos, floor, 1.3);
+            }
         }
     }
 }

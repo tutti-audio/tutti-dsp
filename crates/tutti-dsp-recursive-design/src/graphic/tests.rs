@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{magnitude, response};
+use crate::testing::{check, magnitude, response};
 use core::f64::consts::SQRT_2;
 use tutti_dsp_lti::Lti;
 
@@ -194,4 +194,31 @@ fn a_clamped_bank_is_the_bank_inside_the_ranges_and_at_the_bound_outside_them() 
             );
         }
     }
+}
+
+/// The tail of the largest bank, 31 bands (31 sections), covers the worst input: flat, cut by 12
+/// dB, boosted by 12 dB, and alternating, at -60 dB, and the cut bank at -120 dB, within 10
+/// times the sum of its response (the product of 31 sections' weights is far above the sum of the
+/// response: `ln(e n)` time constants of slack for each cluster of poles).
+#[test]
+fn the_tail_of_the_31_band_bank_covers_the_worst_input() {
+    let bands = GraphicBands::ThirdOctave;
+    let n = bands.count();
+    let banks: [(&str, Vec<Db>); 4] = [
+        ("flat", vec![Db::UNITY; n]),
+        ("cut", vec![Db::new(-12.0); n]),
+        ("boost", vec![Db::new(12.0); n]),
+        (
+            "alternating",
+            (0..n)
+                .map(|i| Db::new(if i % 2 == 0 { 12.0 } else { -12.0 }))
+                .collect(),
+        ),
+    ];
+    for (name, gains) in &banks {
+        let sos = bands.design(gains, RATE).unwrap();
+        check(name, &sos, Db::new(-60.0), 10.0);
+    }
+    let cut = bands.design(&banks[1].1, RATE).unwrap();
+    check("cut", &cut, Db::new(-120.0), 10.0);
 }

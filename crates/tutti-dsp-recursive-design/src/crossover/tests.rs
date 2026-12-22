@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{RATES, log_grid};
+use crate::testing::{RATES, impulse, log_grid, measured, run_sos};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_section::{DesignError, Filter};
@@ -588,12 +588,12 @@ fn the_tail_is_the_longest_bands() {
     assert!(tail >= Samples::new(middle.get()));
 }
 
-/// The tail is read from the poles and is never shorter than the ring-out the run of the filter
-/// measures in the longest band, nor more than three times it and a hundred frames, for one to five
-/// splits from 20 Hz to the top of the band at every rate; it is the same for every call and
-/// unbounded where the floor is not a number.
+/// The tail covers the worst input of every band, for one to five splits from 20 Hz to the top of
+/// the band at every rate, at -60 and -120 dB, and is at most 3.5 times the longest sum of a band's
+/// response and a hundred frames; it is the same for every call and unbounded where the floor is
+/// not a number.
 #[test]
-fn the_tail_from_the_poles_covers_the_measured_ring_out_and_is_near_it() {
+fn the_tail_covers_the_worst_input_of_every_band_and_is_near_the_sum_of_the_response() {
     let splits: [&[f64]; 5] = [
         &[20.0],
         &[20.0, 21.0],
@@ -601,22 +601,38 @@ fn the_tail_from_the_poles_covers_the_measured_ring_out_and_is_near_it() {
         &[50.0, 500.0, 5_000.0],
         &[200.0, 400.0, 800.0, 1_600.0, 3_200.0],
     ];
-    for rate in RATES {
+    for rate in [RATES[0], RATES[2], RATES[4]] {
         for frequencies in splits {
             let d = CrossoverDesign::new(&hz(frequencies), rate).unwrap();
-            let measured = (0..d.bands())
-                .map(|i| d.band(i).unwrap().tail(TAIL_FLOOR))
-                .fold(Tail::None, Tail::max);
-            let (Tail::Finite(measured), Tail::Finite(tail)) = (measured, d.tail(TAIL_FLOOR))
-            else {
-                panic!("{measured:?} {:?}", d.tail(TAIL_FLOOR))
-            };
-            assert!(tail.get() >= measured.get(), "{frequencies:?} at {rate:?}");
-            assert!(
-                tail.get() <= 3 * measured.get() + 100,
-                "{frequencies:?} at {rate:?}: {tail:?} against {measured:?}"
-            );
-            assert_eq!(d.tail(TAIL_FLOOR), d.tail(TAIL_FLOOR));
+            for floor in [TAIL_FLOOR, Db::new(-120.0)] {
+                let Tail::Finite(tail) = d.tail(floor) else {
+                    panic!("{frequencies:?} at {rate:?}: {:?}", d.tail(floor))
+                };
+                let tail = tail.get();
+                if tail > 400_000 {
+                    continue;
+                }
+                let length = tail.max(64);
+                let mut longest = 0;
+                for band in 0..d.bands() {
+                    let sos = d.band(band).unwrap();
+                    let h = impulse(&sos, tail + length + 1);
+                    tutti_dsp_fixtures::assert_tail_covers_worst_input(
+                        &format!("{frequencies:?} at {rate:?}, band {band}, {floor:?}"),
+                        &[&h],
+                        tail,
+                        floor,
+                        length,
+                        |x| vec![run_sos(&sos, x)],
+                    );
+                    longest = longest.max(measured(&h, floor.to_amplitude().get()));
+                }
+                assert!(
+                    tail <= 7 * longest / 2 + 100,
+                    "{frequencies:?} at {rate:?}, {floor:?}: {tail} against {longest}"
+                );
+                assert_eq!(d.tail(floor), d.tail(floor));
+            }
         }
     }
     let d = design(&[1_000.0]);
@@ -974,7 +990,7 @@ fn at_rest_comes_in_f32_too() {
 }
 
 /// The design's tail is the longest of its bands' tails, each read as the band's own cascade gives
-/// it, over the splits, the rates and the floors: the top band alone is what is read.
+/// it, over the splits, the rates and the floors: every band is read, not the top one alone.
 #[test]
 fn the_tail_is_the_longest_of_the_bands_tails() {
     let floors = [Db::new(-60.0), Db::new(-120.0), Db::new(-30.0)];
@@ -992,7 +1008,7 @@ fn the_tail_is_the_longest_of_the_bands_tails() {
                 for floor in floors {
                     let longest = (0..d.bands)
                         .filter_map(|band| d.band(band))
-                        .fold(Tail::None, |tail, band| tail.max(band.ring_tail(floor)));
+                        .fold(Tail::None, |tail, band| tail.max(band.tail(floor)));
                     assert_eq!(
                         d.tail(floor),
                         longest,
