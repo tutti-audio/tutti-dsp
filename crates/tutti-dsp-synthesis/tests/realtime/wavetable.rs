@@ -1,4 +1,4 @@
-//! A wavetable oscillator steps, is retuned and reset without allocating (the table is built
+//! A wavetable oscillator steps, is retuned and restarted without allocating (the table is built
 //! before, which allocates).
 
 use std::sync::Arc;
@@ -27,6 +27,6 @@ fn an_oscillator_runs_its_blocks_without_allocating() {
         }
         let step = WavetableStep::new(&table, Hz::new(f64::NAN), rate, Normalized::MAX);
         osc.process(step, &mut block);
-        osc.reset();
+        osc.restart();
     });
 }

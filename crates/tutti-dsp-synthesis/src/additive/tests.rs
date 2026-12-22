@@ -171,16 +171,16 @@ fn a_retarget_continues_from_the_phase_it_had() {
     }
 }
 
-/// `reset` returns every phase to 0: the block after it is the first block again.
+/// `restart` returns every phase to 0: the block after it is the first block again.
 #[test]
-fn reset_returns_the_phases_to_zero() {
+fn restart_returns_the_phases_to_zero() {
     let partials = [partial(1.0, 1.0), partial(3.0, 0.5)];
     let mut bank = bank(&partials);
     bank.retarget(&controls(480.0, 1.0));
     let mut first = vec![0.0; 300];
     bank.process(&mut first);
     bank.process(&mut [0.0; 17]);
-    bank.reset();
+    bank.restart();
     let mut again = vec![0.0; 300];
     bank.process(&mut again);
     assert_eq!(first, again);
@@ -431,9 +431,9 @@ fn the_mean_square_converges_to_the_waveforms() {
     assert!(gap <= 32.0 / (PI.powi(4) * 6.0 * 31.0_f64.powi(3)), "{gap}");
 }
 
-/// A partial that starts at a quarter cycle is a cosine, and `reset` returns it there.
+/// A partial that starts at a quarter cycle is a cosine, and `restart` returns it there.
 #[test]
-fn a_partial_starts_at_its_phase_and_reset_returns_it_there() {
+fn a_partial_starts_at_its_phase_and_restart_returns_it_there() {
     let quarter = Phase::new(0.25).unwrap();
     let partials = [partial(1.0, 0.5).starting_at(quarter), partial(2.0, 0.25)];
     let out = render(&partials, &controls(480.0, 1.0));
@@ -447,7 +447,7 @@ fn a_partial_starts_at_its_phase_and_reset_returns_it_there() {
     let mut first = vec![0.0; 100];
     bank.process(&mut first);
     bank.process(&mut [0.0; 13]);
-    bank.reset();
+    bank.restart();
     let mut again = vec![0.0; 100];
     bank.process(&mut again);
     assert_eq!(first, again);

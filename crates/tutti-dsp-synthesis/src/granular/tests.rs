@@ -140,7 +140,7 @@ fn an_onset_that_finds_no_free_slot_is_counted_and_not_started() {
     let settings = GrainSettings::new(Hz::new(4_800.0), Seconds::new(100.0 / 48_000.0));
     render(&mut cloud, &settings, 200);
     assert_eq!(cloud.dropped(), 18);
-    cloud.reset();
+    cloud.restart();
     assert_eq!((cloud.dropped(), cloud.active()), (0, 0));
 }
 
@@ -198,7 +198,7 @@ fn the_same_seed_gives_the_same_onsets_and_another_seed_others() {
     let mut scheduler = GrainScheduler::new(7);
     scheduler.restart(Samples::ZERO, &jittered(), RATE);
     scheduler.next(&jittered(), RATE);
-    scheduler.reset();
+    scheduler.reseed();
     assert_eq!(
         scheduler.restart(Samples::ZERO, &jittered(), RATE),
         Some(a[0])
@@ -497,9 +497,9 @@ fn a_clone_is_a_cloud_of_its_own() {
     );
 }
 
-/// A reset starts the stream over: the same cloud again, grain for grain.
+/// A restart starts the stream over: the same cloud again, grain for grain.
 #[test]
-fn a_reset_renders_the_same_cloud_again() {
+fn a_restart_renders_the_same_cloud_again() {
     let settings = GrainSettings {
         timing_jitter: nz(0.3),
         position_jitter: nz(0.5),
@@ -509,6 +509,6 @@ fn a_reset_renders_the_same_cloud_again() {
     let mut cloud = Granular::new(source(RATE, &ramp), RATE, MaxGrains::new(16).unwrap(), 9);
     let first = render(&mut cloud, &settings, 2_000);
     render(&mut cloud, &settings, 777);
-    cloud.reset();
+    cloud.restart();
     assert_eq!(render(&mut cloud, &settings, 2_000), first);
 }

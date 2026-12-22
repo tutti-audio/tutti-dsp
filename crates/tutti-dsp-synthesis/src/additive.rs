@@ -230,7 +230,7 @@ impl Default for AdditiveControls {
 /// partial that is dropped for being at or above the Nyquist keeps its phase while it is silent,
 /// so it resumes in phase when the frequency drops, and the phases run on across a
 /// [`retarget`](Self::retarget), so a change of frequency does not click; only
-/// [`reset`](Self::reset) returns the phases to where the partials start.
+/// [`restart`](Self::restart) returns the phases to where the partials start.
 ///
 /// The bank owns the ramp of its [`level`](AdditiveControls::level), which moves in a line over
 /// the `steps` frames the bank was built with and reaches the new level on the last of them,
@@ -331,7 +331,7 @@ impl<F: Real> AdditiveBank<F> {
     }
 
     /// Back to the start: every partial at the phase it starts at. Allocates nothing.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         for (oscillator, partial) in self.oscillators.iter_mut().zip(&*self.partials.0) {
             *oscillator = Oscillator::at(OscillatorWave::Sine, partial.phase);
         }

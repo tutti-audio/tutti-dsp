@@ -456,7 +456,7 @@ impl<F: Real> Stack<F> {
         self.history = [[F::ZERO; 2]; MAX_OPERATORS];
     }
 
-    fn reset(&mut self) {
+    fn restart(&mut self) {
         self.phases = [RunningPhase::ZERO; MAX_OPERATORS];
         self.silence();
     }
@@ -606,8 +606,8 @@ impl<F: Float> FmVoice<F> {
     }
 
     /// Back to the start: every phase at 0 and every history silent. Allocates nothing.
-    pub fn reset(&mut self) {
-        self.stack.reset();
+    pub fn restart(&mut self) {
+        self.stack.restart();
         self.oversampler.reset();
     }
 

@@ -125,8 +125,8 @@ impl GrainScheduler {
         }
     }
 
-    /// Back to the start of the stream.
-    pub fn reset(&mut self) {
+    /// Seeds the stream again and forgets the run: the scheduler is as new.
+    pub fn reseed(&mut self) {
         *self = Self::new(self.seed);
     }
 
@@ -368,7 +368,7 @@ impl<F: Float> Granular<F> {
     }
 
     /// The onsets that found every slot busy and were not started, since the start or the last
-    /// [`reset`](Self::reset), which clears the count.
+    /// [`restart`](Self::restart), which clears the count.
     #[must_use]
     pub const fn dropped(&self) -> u64 {
         self.dropped
@@ -382,8 +382,8 @@ impl<F: Float> Granular<F> {
 
     /// Back to the start: no grain sounding, the stream reseeded, the count cleared. No
     /// allocation.
-    pub fn reset(&mut self) {
-        self.scheduler.reset();
+    pub fn restart(&mut self) {
+        self.scheduler.reseed();
         self.pending = None;
         self.now = 0;
         self.slots.fill(None);

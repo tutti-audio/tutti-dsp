@@ -292,7 +292,7 @@ impl<F: Real> WavetableStep<F> {
 ///
 /// `Clone` shares the table and copies the phase, so a voice is built per note from one table.
 /// The phase runs on across steps of different frequency and position, so a change of either does
-/// not click; only [`reset`](Self::reset) returns the phase to 0.
+/// not click; only [`restart`](Self::restart) returns the phase to 0.
 ///
 /// # Interpolation and its bound
 ///
@@ -347,7 +347,7 @@ impl<F: Real> WavetableOscillator<F> {
     }
 
     /// Returns the phase to 0.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.phase = RunningPhase::ZERO;
     }
 

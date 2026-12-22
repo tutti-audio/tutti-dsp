@@ -1,4 +1,4 @@
-//! An FM voice renders, retargets, is refused a block too long, recovers from a NaN and resets
+//! An FM voice renders, retargets, is refused a block too long, recovers from a NaN and restarts
 //! without allocating.
 
 use assert_no_alloc::assert_no_alloc;
@@ -50,7 +50,7 @@ fn a_voice_runs_its_blocks_without_allocating() {
                 ..FmControls::DEFAULT
             });
             voice.process(&mut block).unwrap();
-            voice.reset();
+            voice.restart();
         });
     }
 }

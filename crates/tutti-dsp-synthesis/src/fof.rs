@@ -164,7 +164,7 @@ impl Fof {
     }
 
     /// The grains that found every slot busy and were not started, since the start or the last
-    /// [`reset`](Self::reset), which clears the count.
+    /// [`restart`](Self::restart), which clears the count.
     #[must_use]
     pub const fn dropped(&self) -> u64 {
         self.dropped
@@ -178,7 +178,7 @@ impl Fof {
 
     /// Back to the start: no grain sounding, the period restarted, the count cleared. No
     /// allocation.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.slots.fill(None);
         self.clock = None;
         self.dropped = 0;

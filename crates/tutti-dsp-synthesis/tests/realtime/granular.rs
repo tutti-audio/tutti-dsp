@@ -1,4 +1,4 @@
-//! A cloud renders, drops the onsets it has no slot for, and resets without allocating.
+//! A cloud renders, drops the onsets it has no slot for, and restarts without allocating.
 
 use std::sync::Arc;
 
@@ -34,6 +34,6 @@ fn a_cloud_runs_its_blocks_without_allocating() {
             );
         }
         assert!(cloud.dropped() > 0);
-        cloud.reset();
+        cloud.restart();
     });
 }

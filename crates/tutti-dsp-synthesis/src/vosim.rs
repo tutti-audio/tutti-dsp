@@ -125,7 +125,7 @@ impl Vosim {
     }
 
     /// Back to the start of an event. Allocates nothing.
-    pub fn reset(&mut self) {
+    pub fn restart(&mut self) {
         self.clock = 0.0;
         self.pulse = 0;
         self.pulse_start = 0.0;
@@ -143,13 +143,13 @@ impl Vosim {
             return 0.0;
         };
         if !(fundamental.is_finite() && fundamental > 0.0 && fundamental <= self.rate.get()) {
-            self.reset();
+            self.restart();
             return 0.0;
         }
         let period = self.rate.get() / fundamental;
         if self.clock >= period {
             let rest = self.clock - period;
-            self.reset();
+            self.restart();
             self.clock = if rest < period { rest } else { 0.0 };
         }
         // At most `pulses` steps: the pulse index only grows within an event.

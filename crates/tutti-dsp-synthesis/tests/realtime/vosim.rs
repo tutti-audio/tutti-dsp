@@ -1,4 +1,4 @@
-//! A Vosim oscillator ticks, retargets and resets without allocating.
+//! A Vosim oscillator ticks, retargets and restarts without allocating.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_synthesis::{PulseCount, Vosim, VosimControls};
@@ -21,7 +21,7 @@ fn an_oscillator_runs_without_allocating() {
             sum += vosim.tick::<f32>(Hz::new(90.0 + f64::from(n) / 400.0));
         }
         vosim.tick::<f32>(Hz::new(f64::NAN));
-        vosim.reset();
+        vosim.restart();
         assert!(sum.is_finite());
     });
 }

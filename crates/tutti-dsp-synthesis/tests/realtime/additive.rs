@@ -1,4 +1,4 @@
-//! A bank of partials renders, retargets, drops a partial past the Nyquist and resets without
+//! A bank of partials renders, retargets, drops a partial past the Nyquist and restarts without
 //! allocating.
 
 use assert_no_alloc::assert_no_alloc;
@@ -29,7 +29,7 @@ fn a_bank_runs_its_blocks_without_allocating() {
             });
             bank.process(&mut block);
         }
-        bank.reset();
+        bank.restart();
         bank.retarget(&AdditiveControls {
             frequency: Hz::new(f64::NAN),
             ..AdditiveControls::DEFAULT

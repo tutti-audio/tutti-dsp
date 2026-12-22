@@ -1,4 +1,4 @@
-//! A Fof oscillator ticks, retargets and resets without allocating, with its grain slots full.
+//! A Fof oscillator ticks, retargets and restarts without allocating, with its grain slots full.
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_synthesis::{Fof, FofControls, MaxGrains};
@@ -28,7 +28,7 @@ fn an_oscillator_runs_without_allocating() {
         }
         assert!(fof.dropped() > 0);
         fof.tick::<f32>(Hz::new(f64::NAN));
-        fof.reset();
+        fof.restart();
         assert!(sum.is_finite());
     });
 }

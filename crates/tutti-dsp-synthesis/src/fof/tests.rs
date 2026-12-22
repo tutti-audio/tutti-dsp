@@ -171,7 +171,7 @@ fn a_fractional_period_keeps_each_onset_exact() {
 
 /// **The grains alive never exceed the cap and a refusal is counted.** Three grains overlap at
 /// 150 Hz and a 960-frame duration: two slots drop one grain per period and sound at most two; four
-/// slots drop none. `reset` clears the count.
+/// slots drop none. `restart` clears the count.
 #[test]
 fn the_cap_refuses_and_counts() {
     let c = controls(900.0, 120.0, 0.001, 0.02);
@@ -191,7 +191,7 @@ fn the_cap_refuses_and_counts() {
         most = most.max(roomy.active());
     }
     assert_eq!((roomy.dropped(), most), (0, 3));
-    small.reset();
+    small.restart();
     assert_eq!((small.dropped(), small.active()), (0, 0));
 }
 
