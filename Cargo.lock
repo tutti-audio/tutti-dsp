@@ -48,6 +48,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic_float"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "628d228f918ac3b82fe590352cc719d30664a0c13ca3a60266fe02c7132d480a"
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1124,6 +1130,7 @@ dependencies = [
  "tutti-dsp-recursive-design",
  "tutti-dsp-section",
  "tutti-dsp-window",
+ "tutti-param",
  "tutti-test-support",
  "tutti-units",
 ]
@@ -1281,6 +1288,18 @@ dependencies = [
  "serde",
  "thiserror",
  "tutti-units",
+]
+
+[[package]]
+name = "tutti-param"
+version = "0.1.0"
+source = "git+https://github.com/tutti-audio/tutti-units?rev=0ff6aa07ce3b47aff8c9daa6374da4c527e5d0e4#0ff6aa07ce3b47aff8c9daa6374da4c527e5d0e4"
+dependencies = [
+ "atomic_float",
+ "libm",
+ "thiserror",
+ "tutti-units",
+ "tutti-units-derive",
 ]
 
 [[package]]

@@ -637,3 +637,24 @@ fn the_spread_angle_is_range_checked() {
         invalid: &[-0.001, 180.001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
     });
 }
+
+/// A `Param<SpreadAngle>` carries degrees: a clone reads what was stored, and a write the range
+/// refuses is refused by the param's own check.
+#[cfg(feature = "param")]
+#[test]
+fn a_spread_angle_is_a_param_value_with_its_own_range() {
+    use tutti_param::{Param, ParamValue};
+
+    let control = Param::new(SpreadAngle::POINT);
+    let reader = control.clone();
+    control.store(spread(45.0));
+    assert_eq!(reader.load(), spread(45.0));
+    assert_eq!(spread(45.0).to_cell(), 45.0);
+    assert_eq!(
+        SpreadAngle::checked_from_cell(180.0),
+        Some(SpreadAngle::MAX)
+    );
+    assert_eq!(SpreadAngle::checked_from_cell(181.0), None);
+    assert_eq!(SpreadAngle::checked_from_cell(f64::NAN), None);
+    assert_eq!(SpreadAngle::from_cell(181.0), SpreadAngle::MAX);
+}

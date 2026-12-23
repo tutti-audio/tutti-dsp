@@ -480,6 +480,12 @@ impl SpreadAngle {
     pub const POINT: SpreadAngle = SpreadAngle::MIN;
 }
 
+/// A spread is a param in degrees: a write outside `0..=180`, or a NaN, is refused.
+#[cfg(feature = "param")]
+impl tutti_param::ParamValue for SpreadAngle {
+    type Encoding = tutti_param::ByUnit;
+}
+
 /// Virtual source `k` of `sources` round `direction`: the source's unit vector turned `spread` away,
 /// in the direction that leaves it at angle `phi = 2 pi k / sources` from the bearing to the left (the
 /// tangent along the horizon), toward up. A planar layout has two, `phi` 0 and `pi`: the bearings to

@@ -24,6 +24,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 # routes, the distance, ambisonic and crosstalk settings, and the range-checked values. Off by
 # default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde", "tutti-buffers/serde"]
+# `SpreadAngle` as the value of a `tutti_param::Param`, so a spread can be a control another thread
+# writes. Off by default, and it enables no `std`.
+param = ["dep:tutti-param"]
 # The binaural HRTF renderer. It runs on `tutti-dsp-fir`'s partitioned
 # convolver, whose FFT is std only, so the feature makes the crate std.
 fft = ["dep:tutti-dsp-fir", "dep:realfft"]
@@ -57,6 +60,8 @@ realfft = { workspace = true, optional = true }
 # `Complex64`: the response and poles of a near-field filter, and the 2 by 2 complex matrices the
 # crosstalk design inverts at each bin.
 num-complex.workspace = true
+# `ParamValue`, behind the `param` feature.
+tutti-param = { workspace = true, optional = true }
 # The `Error` derive of the error types, with core's `Error`.
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
