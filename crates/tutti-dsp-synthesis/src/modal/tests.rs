@@ -617,7 +617,7 @@ fn a_mode_thrown_about_by_its_signal_stays_bounded() {
 /// Skipping frames from rest is running them on silence, bit for bit, with a ramp in flight and
 /// after a signal has driven the bank.
 #[test]
-fn advance_from_rest_is_a_run_of_silence() {
+fn advance_from_rest_matches_rendering_silence() {
     let of = [mode(440.0, 0.3, 1.0)];
     let x: Vec<f32> = noise(200, 9).iter().map(|&v| v as f32).collect();
     let zeros = vec![0.0f32; 1_000];

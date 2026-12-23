@@ -9,13 +9,13 @@ use crate::testing::{
 };
 
 /// A call on the band's own signal whose offsets are all zero.
-fn still_run<F: Float>(e: &mut DynamicEq<F>, b: &mut Block<'_, F>) {
+fn run_still<F: Float>(e: &mut DynamicEq<F>, b: &mut Block<'_, F>) {
     let zeros = vec![F::ZERO; b.frames().get()];
     e.process(still(&zeros), b.input(), b).unwrap();
 }
 
-/// As [`still_run`] with a key, and the refusal.
-fn try_run<F: Float>(
+/// As [`run_still`] with a key, and the refusal.
+fn try_run_still<F: Float>(
     e: &mut DynamicEq<F>,
     key: Planes<'_, F>,
     b: &mut Block<'_, F>,
@@ -61,7 +61,7 @@ fn eq<F: Float>(c: &DynamicEqControls) -> DynamicEq<F> {
 
 fn run(e: &mut DynamicEq<f64>, input: &[f64]) -> Vec<f64> {
     render(ChannelCount::MONO, input, usize::MAX, |_, b| {
-        still_run(e, b);
+        run_still(e, b);
     })
 }
 
@@ -160,14 +160,14 @@ fn the_output_does_not_depend_on_how_the_stream_is_cut() {
         let whole = {
             let mut e = fresh_dynamic_eq();
             render(ChannelCount::STEREO, &input, usize::MAX, |_, b| {
-                still_run(&mut e, b)
+                run_still(&mut e, b)
             })
         };
         assert!(whole != input);
         for cut in CUTS {
             let mut e = fresh_dynamic_eq();
             let got = render(ChannelCount::STEREO, &input, cut, |_, b| {
-                still_run(&mut e, b)
+                run_still(&mut e, b)
             });
             assert_eq!(got, whole, "{mode:?} cut {cut}");
         }
@@ -190,7 +190,7 @@ fn the_tail_covers_the_ring_out() {
             let mut padded = input.clone();
             padded.resize(input.len() + tail.get() + 4_000, 0.0);
             let out = render(ChannelCount::MONO, &padded, usize::MAX, |_, b| {
-                still_run(&mut e, b)
+                run_still(&mut e, b)
             });
             assert_tail_covers(name, &input, tail.get(), TAIL_FLOOR, &[&out]);
         }
@@ -210,7 +210,7 @@ fn a_non_finite_sample_does_not_latch() {
     input[100] = f32::NAN;
     input[200] = f32::INFINITY;
     let mut out = render(ChannelCount::MONO, &input, 1_000, |_, b| {
-        still_run(&mut e, b)
+        run_still(&mut e, b)
     });
     let tail = out.split_off(10_000);
     assert!(tail.iter().all(|y| y.is_finite()), "the bell recovers");
@@ -219,7 +219,7 @@ fn a_non_finite_sample_does_not_latch() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let run = |e: &mut DynamicEq<f32>, input: &[f32]| {
             render(ChannelCount::MONO, input, usize::MAX, |_, b| {
-                still_run(e, b)
+                run_still(e, b)
             })
         };
         let c = controls(DynamicMode::Downward, -20.0, 4.0);
@@ -273,7 +273,7 @@ fn what_cannot_run_is_refused() {
     let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut out)).unwrap();
     let key = [0.0f32; 3];
     assert!(matches!(
-        try_run(&mut e, Planes::mono(&key), &mut block),
+        try_run_still(&mut e, Planes::mono(&key), &mut block),
         Err(BlockMismatch::Frames { .. })
     ));
     assert_eq!(out, [7.0; 16]);
@@ -597,7 +597,7 @@ fn lead<F: Float>(e: &mut DynamicEq<F>, frames: usize) {
         .map(|&x| F::from_design(0.7 * x))
         .collect();
     render(ChannelCount::MONO, &tone, usize::MAX, |_, b| {
-        still_run(e, b);
+        run_still(e, b);
     });
 }
 
@@ -607,7 +607,7 @@ fn silence<F: Float>(e: &mut DynamicEq<F>, frames: usize) {
         &vec![F::ZERO; frames],
         usize::MAX,
         |_, b| {
-            still_run(e, b);
+            run_still(e, b);
         },
     );
 }
@@ -619,7 +619,7 @@ fn sound_back<F: Float>(e: &mut DynamicEq<F>) -> Vec<F> {
         .map(|&x| F::from_design(0.7 * x))
         .collect();
     render(ChannelCount::MONO, &input, usize::MAX, |_, b| {
-        still_run(e, b);
+        run_still(e, b);
     })
 }
 
@@ -646,7 +646,7 @@ fn frames_to_rest<F: Float>(e: &mut DynamicEq<F>, limit: usize) -> Option<usize>
 /// The frames to count on before the band is at rest: the tail at twice the float's precision, and
 /// 745 time constants of the detector's mean square and of the key's band-pass, which fall to the
 /// smallest floats.
-fn cap<F: Float>(e: &DynamicEq<F>) -> usize {
+fn rest_bound<F: Float>(e: &DynamicEq<F>) -> usize {
     let key = Svf::<f64>::bandpass_clamped(e.design.centre, e.design.q, e.rate);
     let radius: f64 = key.spectral_radius();
     let ring: f64 = (745.0 / -tutti_units::Real::ln(radius)).ceil();
@@ -663,14 +663,14 @@ fn cap<F: Float>(e: &DynamicEq<F>) -> usize {
 /// and a downward one, with times of 0 and real ones, a design interval of 7 frames that the silence
 /// does not divide, in both floats, under the flush-to-zero the nodes run in.
 #[test]
-fn a_band_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+fn a_band_at_rest_skipped_gives_the_bits_of_rendering_silence() {
     fn check<F: Float>(c: &DynamicEqControls) {
         flush_denormals::with_no_denormals(|| {
             let mut ran = after_lead::<F>(c, 7);
             assert!(!ran.is_at_rest());
-            let cap = cap(&ran);
-            let rest = frames_to_rest(&mut ran, cap + 64);
-            assert!(rest.is_some(), "{c:?}: not at rest in {cap}");
+            let bound = rest_bound(&ran);
+            let rest = frames_to_rest(&mut ran, bound + 64);
+            assert!(rest.is_some(), "{c:?}: not at rest in {bound}");
             let mut skipped = ran.clone();
             silence(&mut ran, 5_003);
             skipped.advance(Samples::new(5_003));
@@ -700,8 +700,8 @@ fn a_silent_frame_changes_nothing_of_a_band_at_rest_but_the_interval() {
             ..controls(DynamicMode::Upward, -10.0, 4.0)
         };
         let mut e = after_lead::<f32>(&c, 16);
-        let cap = cap(&e);
-        assert!(frames_to_rest(&mut e, cap + 64).is_some());
+        let bound = rest_bound(&e);
+        assert!(frames_to_rest(&mut e, bound + 64).is_some());
         let view = |e: &DynamicEq<f32>| {
             std::format!(
                 "{:?} {:?} {:?} {:?}",
@@ -735,10 +735,10 @@ fn a_band_that_is_still_moving_is_not_at_rest() {
     assert!(!e.is_at_rest());
 }
 
-/// The exact landing, where `is_at_rest` turns true, is inside the cap and, for an upward band, later
+/// The exact landing, where `is_at_rest` turns true, is inside the bound and, for an upward band, later
 /// than the tail at -120 dB: the tail is to a millionth of the distance, the landing is on the lift.
 #[test]
-fn the_landing_is_inside_the_cap() {
+fn the_landing_is_inside_the_bound() {
     let c = DynamicEqControls {
         times: Ballistics::new(Seconds::new(0.01), Seconds::new(0.02)).unwrap(),
         ..controls(DynamicMode::Upward, -10.0, 4.0)
@@ -749,10 +749,13 @@ fn the_landing_is_inside_the_cap() {
         .samples()
         .expect("a finite tail")
         .get();
-    let cap = cap(&e);
-    let landed = flush_denormals::with_no_denormals(|| frames_to_rest(&mut e, cap + 64));
+    let bound = rest_bound(&e);
+    let landed = flush_denormals::with_no_denormals(|| frames_to_rest(&mut e, bound + 64));
     let landed = landed.expect("the band comes to rest");
-    assert!(landed <= cap + 64 && landed > tail, "{tail} {landed} {cap}");
+    assert!(
+        landed <= bound + 64 && landed > tail,
+        "{tail} {landed} {bound}"
+    );
     assert_eq!(e.gain(), Db::new(12.0));
 }
 
@@ -766,8 +769,8 @@ fn a_band_at_rest_with_a_stale_or_moving_or_ringing_bell_is_not_at_rest() {
             ..controls(DynamicMode::Upward, -10.0, 4.0)
         };
         let mut rested = after_lead::<f64>(&c, 16);
-        let cap = cap(&rested);
-        assert!(frames_to_rest(&mut rested, cap + 64).is_some());
+        let bound = rest_bound(&rested);
+        assert!(frames_to_rest(&mut rested, bound + 64).is_some());
 
         let mut stale = rested.clone();
         stale.designed = None;
@@ -803,7 +806,7 @@ fn frames_to_a_tail<F: Float>(e: &mut DynamicEq<F>, limit: usize) -> Option<usiz
                 return Some(n * 16);
             }
             render(ChannelCount::MONO, &silence, usize::MAX, |_, b| {
-                still_run(e, b)
+                run_still(e, b)
             });
             None
         })
@@ -824,7 +827,7 @@ fn a_moving_bell_has_no_tail_in<F: Float>() {
         .map(|&x| F::from_design(x))
         .collect();
     render(ChannelCount::MONO, &loud, usize::MAX, |_, b| {
-        still_run(&mut e, b)
+        run_still(&mut e, b)
     });
     assert_eq!(e.tail(TAIL_FLOOR), Tail::Unknown);
     let limit = 45 * 240;
@@ -835,7 +838,7 @@ fn a_moving_bell_has_no_tail_in<F: Float>() {
     flush_denormals::with_no_denormals(|| {
         for _ in 0..400 {
             render(ChannelCount::MONO, &[F::ZERO; 16], usize::MAX, |_, b| {
-                still_run(&mut e, b)
+                run_still(&mut e, b)
             });
             assert_eq!(e.bell.target(), arrived);
             assert_eq!(e.tail(TAIL_FLOOR), asked);
@@ -1415,7 +1418,7 @@ fn a_driven_output_does_not_depend_on_how_the_stream_is_cut() {
 /// design of a driven stride in progress stays while the skip is inside it and goes once the skip
 /// leaves it, and the strides after are anchored where the silence puts them.
 #[test]
-fn a_skip_is_a_run_of_silence_through_a_driven_stride() {
+fn a_skip_matches_rendering_silence_through_a_driven_stride() {
     let x: Vec<f64> = loud_noise(256, 11);
     let drive = Drive::<f64>::varying(x.len());
     // The offsets of the filters alone leave the movement where it rests.

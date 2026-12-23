@@ -498,7 +498,7 @@ fn rest_cases() -> Vec<(&'static str, LevellerControls, LevellerControls, Vec<f6
 /// bits of one that ran the silence on, once the sound is back, under the flush-to-zero the nodes
 /// run in. The silence does not end on a hop.
 #[test]
-fn a_leveller_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+fn a_leveller_at_rest_skipped_gives_the_bits_of_rendering_silence() {
     for (name, first, then, lead) in rest_cases() {
         flush_denormals::with_no_denormals(|| {
             let mut ran = leveller::<f64>(&first);

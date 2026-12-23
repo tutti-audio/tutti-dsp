@@ -354,7 +354,7 @@ fn the_most_grains_is_a_count_from_one_to_1024() {
 /// and the mean interval is `T` to the standard deviation of the mean, `j T / sqrt(3 N)`, five
 /// times over. The seed is fixed, so the run is the same every time.
 #[test]
-fn the_onsets_of_a_run_have_the_density_of_its_setting() {
+fn the_scheduled_onsets_have_the_density_of_the_setting() {
     let density = 50.0;
     let interval = 960.0;
     let run = 20 * 48_000;

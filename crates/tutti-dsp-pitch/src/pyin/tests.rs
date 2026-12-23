@@ -329,7 +329,7 @@ fn a_frame_that_favours_the_octave_follows_its_neighbours() {
 /// between voiced ones takes the unvoiced layer when its gain `n ln(u / w)` pays for the two
 /// switches, `2 ln((1 - switch) / switch)` (the pitch terms are the same on both paths).
 #[test]
-fn an_unvoiced_run_must_pay_for_its_two_switches() {
+fn an_unvoiced_stretch_must_pay_for_its_two_switches() {
     let pyin = tracker();
     let (w, switch) = (0.0015, 0.01);
     let unvoiced = (1.0 - w) / pyin.bins as f64;

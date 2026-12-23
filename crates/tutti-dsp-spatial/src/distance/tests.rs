@@ -593,7 +593,7 @@ fn a_distance_sent_again_every_block_lands() {
 
 /// `advance` on a source at rest is a run of silence, bit for bit, wherever in the move it ends.
 #[test]
-fn advance_is_a_run_of_silence_along_the_move() {
+fn advance_matches_rendering_silence_along_the_move() {
     let design = DistanceDesign::new(metres(100.0));
     let x = noise(1_024, 3);
     for skipped in [0usize, 1, 7, 100, 479, 480, 481, 20_000] {

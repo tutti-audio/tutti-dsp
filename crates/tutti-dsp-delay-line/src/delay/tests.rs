@@ -1056,7 +1056,7 @@ fn a_switch_on_a_running_delay_keeps_the_lines_and_slews_every_channel_from_wher
     let synced_frames = [512.0f64, 1024.0];
     let tempo = Some(bpm(120.0));
     // Longer than the longest move: 768 frames of delay at 1/8 a frame.
-    const RUN: usize = 6400;
+    const FRAMES: usize = 6400;
     for (name, layout, free_frames) in cases {
         let mut rig = Rig::at_rest(&layout, &timed(DelaySync::Free, 0.25), binary_rate());
         let mut g = 0usize;
@@ -1081,7 +1081,7 @@ fn a_switch_on_a_running_delay_keeps_the_lines_and_slews_every_channel_from_wher
         ];
         for (sync, from, to) in switches {
             rig.delay.retarget(&timed(sync, 0.25), tempo);
-            let (first, y) = run(&mut rig, RUN);
+            let (first, y) = run(&mut rig, FRAMES);
             for c in 0..2 {
                 let dist = (to[c] - from[c]).abs();
                 let sign = (to[c] - from[c]).signum();
@@ -1137,7 +1137,7 @@ fn frames_of(tail: Tail) -> usize {
     n.get()
 }
 
-fn khz8() -> SampleRate {
+fn rate_8_khz() -> SampleRate {
     SampleRate::new(8_000.0).unwrap()
 }
 
@@ -1181,7 +1181,7 @@ fn the_tail_is_the_first_echo_and_the_trips_to_the_floor_at_the_loop_gain() {
         ),
     ];
     for (name, layout, c, g, d) in cases {
-        let rig = Rig::at_rest(&layout, &c, khz8());
+        let rig = Rig::at_rest(&layout, &c, rate_8_khz());
         let got = frames_of(rig.delay.tail(TAIL_FLOOR));
         let want = analytic_tail(g, d);
         assert!(
@@ -1196,7 +1196,7 @@ fn the_tail_is_the_first_echo_and_the_trips_to_the_floor_at_the_loop_gain() {
     );
     // The layout's ceiling is the loop at the greatest stable gain through the longest line.
     assert_eq!(
-        frames_of(one.tail(khz8(), TAIL_FLOOR)).abs_diff(analytic_tail(0.99, 8_000)),
+        frames_of(one.tail(rate_8_khz(), TAIL_FLOOR)).abs_diff(analytic_tail(0.99, 8_000)),
         0
     );
 }
@@ -1208,7 +1208,7 @@ fn the_tail_is_the_first_echo_and_the_trips_to_the_floor_at_the_loop_gain() {
 fn a_ramp_in_flight_is_the_longer_of_its_two_ends() {
     let layout = mono(InterpolationMode::Linear);
     let (long, short) = (controls(0.1, 0.9, 0.0), controls(0.01, 0.2, 0.0));
-    let mut rig = Rig::at_rest(&layout, &long, khz8());
+    let mut rig = Rig::at_rest(&layout, &long, rate_8_khz());
     assert_eq!(
         frames_of(rig.delay.tail(TAIL_FLOOR)),
         analytic_tail(0.9, 800),
@@ -1240,7 +1240,13 @@ fn a_ramp_in_flight_is_the_longer_of_its_two_ends() {
 #[test]
 fn a_cubic_read_adds_a_frame_to_every_trip_and_its_absolute_sum_to_the_trips() {
     let c = controls(0.1, 0.5, 0.0);
-    let tail_of = |mode| frames_of(Rig::at_rest(&mono(mode), &c, khz8()).delay.tail(TAIL_FLOOR));
+    let tail_of = |mode| {
+        frames_of(
+            Rig::at_rest(&mono(mode), &c, rate_8_khz())
+                .delay
+                .tail(TAIL_FLOOR),
+        )
+    };
     let cubic = tail_of(InterpolationMode::CubicHermite);
     let want = (1 + cubic_trips(0.5)) * (800 + 3);
     assert!(cubic >= want, "{cubic} < {want}");
@@ -1257,7 +1263,7 @@ fn a_cubic_read_adds_a_frame_to_every_trip_and_its_absolute_sum_to_the_trips() {
 fn tail_at_is_the_tail_after_taking_the_controls_and_changes_nothing() {
     let layout = mono(InterpolationMode::Linear);
     let (long, short) = (controls(0.1, 0.9, 0.0), controls(0.01, 0.2, 0.0));
-    let mut rig = Rig::at_rest(&layout, &short, khz8());
+    let mut rig = Rig::at_rest(&layout, &short, rate_8_khz());
     let at_rest = rig.delay.tail(TAIL_FLOOR);
     assert_eq!(frames_of(at_rest), analytic_tail(0.2, 80));
     // Asked of the long setting, the tail is the long one's, whether or not it is taken.
@@ -1286,7 +1292,7 @@ fn tail_at_is_the_tail_after_taking_the_controls_and_changes_nothing() {
         analytic_tail(0.9, 8_000)
     );
     // A routing of none leaves the cross-feedback out of the figure.
-    let rig = Rig::at_rest(&stereo_apart(0.1), &short, khz8());
+    let rig = Rig::at_rest(&stereo_apart(0.1), &short, rate_8_khz());
     assert_eq!(
         frames_of(rig.delay.tail_at(&controls(0.1, 0.5, 0.9), TAIL_FLOOR)),
         analytic_tail(0.5, 800)
@@ -1301,7 +1307,7 @@ fn a_synced_delay_rings_for_the_longest_line() {
         sync: DelaySync::Synced,
         ..controls(0.0, 0.5, 0.0)
     };
-    let rig = Rig::at_rest(&synced(NoteDuration::QUARTER), &c, khz8());
+    let rig = Rig::at_rest(&synced(NoteDuration::QUARTER), &c, rate_8_khz());
     assert_eq!(
         frames_of(rig.delay.tail(TAIL_FLOOR)),
         analytic_tail(0.5, 32_000)
@@ -1404,7 +1410,7 @@ fn the_tail_covers_the_ring_out_of_every_stimulus() {
         };
         let (at, to) = (DelayControls { sync, ..at }, DelayControls { sync, ..to });
         for (input_name, input) in tail_stimuli(4 * period) {
-            let mut rig = Rig::at_rest(&layout, &at, khz8());
+            let mut rig = Rig::at_rest(&layout, &at, rate_8_khz());
             rig.delay.retarget(&to, tempo);
             if sync == DelaySync::Synced {
                 rig.delay.jump_to_target();
@@ -1437,9 +1443,9 @@ fn the_tail_to_a_floor_covers_the_measured_ring_out_within_two_trips() {
     let c = controls(0.04, 0.5, 0.0);
     let trip = 320 + 2;
     for (floor, trips) in [(Db::new(-60.0), 11), (Db::new(-120.0), 21)] {
-        let tail = frames_of(Rig::at_rest(&layout, &c, khz8()).delay.tail(floor));
+        let tail = frames_of(Rig::at_rest(&layout, &c, rate_8_khz()).delay.tail(floor));
         assert_eq!(tail, (1 + trips) * trip, "{floor:?}");
-        let mut rig = Rig::at_rest(&layout, &c, khz8());
+        let mut rig = Rig::at_rest(&layout, &c, rate_8_khz());
         let mut x = vec![0.0f32; tail + 4 * trip];
         x[0] = 1.0;
         let y = rig.run(&[x]).remove(0);
@@ -1470,7 +1476,7 @@ fn the_tail_to_a_floor_covers_the_measured_ring_out_within_two_trips() {
             floor,
             tail,
             |x| {
-                let mut rig = Rig::at_rest(&layout, &c, khz8());
+                let mut rig = Rig::at_rest(&layout, &c, rate_8_khz());
                 rig.run(&[x.to_vec()])
             },
         );
@@ -1495,8 +1501,9 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_read() {
                 for floor in [TAIL_FLOOR, Db::new(-120.0)] {
                     let layout = mono(mode);
                     let c = controls(time, g, 0.0);
-                    let tail = frames_of(Rig::at_rest(&layout, &c, khz8()).delay.tail(floor));
-                    let run = |x: &[f32]| Rig::at_rest(&layout, &c, khz8()).run(&[x.to_vec()]);
+                    let tail = frames_of(Rig::at_rest(&layout, &c, rate_8_khz()).delay.tail(floor));
+                    let run =
+                        |x: &[f32]| Rig::at_rest(&layout, &c, rate_8_khz()).run(&[x.to_vec()]);
                     let mut h = vec![0.0f32; 2 * tail + 1];
                     h[0] = 1.0;
                     let h = run(&h).remove(0);
@@ -1540,8 +1547,12 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_nea
         ] {
             let layout = mono(mode);
             let c = controls(time, g, 0.0);
-            let tail = frames_of(Rig::at_rest(&layout, &c, khz8()).delay.tail(TAIL_FLOOR));
-            let run = |x: &[f32]| Rig::at_rest(&layout, &c, khz8()).run(&[x.to_vec()]);
+            let tail = frames_of(
+                Rig::at_rest(&layout, &c, rate_8_khz())
+                    .delay
+                    .tail(TAIL_FLOOR),
+            );
+            let run = |x: &[f32]| Rig::at_rest(&layout, &c, rate_8_khz()).run(&[x.to_vec()]);
             let mut h = vec![0.0f32; 2 * tail + 1];
             h[0] = 1.0;
             let h = run(&h).remove(0);
@@ -1562,11 +1573,11 @@ fn the_tail_covers_the_input_signed_to_ring_longest_for_every_lagrange_order_nea
 #[test]
 fn a_floor_at_full_scale_is_the_first_echo_and_the_layout_is_a_ceiling_at_each_floor() {
     let layout = mono(InterpolationMode::Linear);
-    let rig = Rig::at_rest(&layout, &controls(0.1, 0.9, 0.0), khz8());
+    let rig = Rig::at_rest(&layout, &controls(0.1, 0.9, 0.0), rate_8_khz());
     assert_eq!(frames_of(rig.delay.tail(Db::new(0.0))), 802);
     for floor in [Db::new(-30.0), Db::new(-60.0), Db::new(-120.0)] {
         assert!(
-            frames_of(rig.delay.tail(floor)) <= frames_of(layout.tail(khz8(), floor)),
+            frames_of(rig.delay.tail(floor)) <= frames_of(layout.tail(rate_8_khz(), floor)),
             "{floor:?}"
         );
     }
@@ -1643,7 +1654,7 @@ fn a_signal_shorter_than_the_block_is_refused() {
 /// to `negligible` (the loop gain `MAX_STABLE`, at the longest trip). At rest silence gives 0 for ever.
 #[test]
 fn a_delay_with_its_time_moving_reaches_rest_at_the_highest_feedback() {
-    let rate = khz8();
+    let rate = rate_8_khz();
     for mode in [InterpolationMode::Linear, InterpolationMode::CubicHermite] {
         let layout =
             DelayLayout::new(ChannelCount::STEREO, max_delay(MAX)).with_interpolation(mode);
@@ -1689,7 +1700,7 @@ fn a_delay_with_its_time_moving_reaches_rest_at_the_highest_feedback() {
 /// `advance` on a delay whose lines are empty is a run of silence, bit for bit, with its ramps in
 /// flight: the times gliding, the feedback and the cross-feedback ramping.
 #[test]
-fn advance_is_a_run_of_silence_with_the_ramps_in_flight() {
+fn advance_matches_rendering_silence_with_the_ramps_in_flight() {
     let zeros = vec![0.0f64; 2 * 4_096];
     let run = |delay: &mut Delay<f64>, input: &[f64], cut: usize| -> Vec<f64> {
         tutti_dsp_fixtures::render(

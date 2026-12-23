@@ -105,7 +105,7 @@ impl<F: Real> AllPassFilter<F> {
     /// One frame in, one out, at the all-pass's coefficient.
     #[inline]
     pub fn tick(&mut self, x: F) -> F {
-        let old = self.core.old();
+        let old = self.core.output();
         self.step(x, old)
     }
 
@@ -137,7 +137,7 @@ impl<F: Real> AllPassFilter<F> {
     /// ```
     #[inline]
     pub fn tick_at(&mut self, x: F, delay: ReadPosition, mode: InterpolationMode) -> F {
-        let old = self.core.old_at(delay, mode);
+        let old = self.core.output_at(delay, mode);
         self.step(x, old)
     }
 

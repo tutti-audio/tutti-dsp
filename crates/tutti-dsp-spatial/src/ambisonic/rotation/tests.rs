@@ -299,7 +299,7 @@ fn a_glide_does_not_preserve_energy_until_it_lands() {
 
 /// `advance` is a run of silence, bit for bit, wherever in the glide it ends.
 #[test]
-fn advance_is_a_run_of_silence_along_the_glide() {
+fn advance_matches_rendering_silence_along_the_glide() {
     let channels = order(2).channels().count();
     let x = noise(channels * 128, 3);
     for skipped in [0usize, 1, 63, 199, 200, 201, 5_000] {

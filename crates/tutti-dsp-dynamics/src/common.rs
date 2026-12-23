@@ -67,9 +67,9 @@ impl Stride {
 /// The last state-variable design of a driven filter and the controls it was made from, so that
 /// controls that repeat from stride to stride cost a compare.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Designed<F>(Option<(SvfControls, SvfCoefficients<F>)>);
+pub(crate) struct LastDesign<F>(Option<(SvfControls, SvfCoefficients<F>)>);
 
-impl<F: Float> Designed<F> {
+impl<F: Float> LastDesign<F> {
     pub(crate) const NONE: Self = Self(None);
 
     /// The design of `controls`, the clamped one of [`SvfControls::design`].

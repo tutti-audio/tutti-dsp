@@ -7,7 +7,7 @@ use tutti_dsp_section::{
 use tutti_units::{Ballistics, Db, Hz, Latency, Q, SampleRate, Samples, Seconds, Semitones, Tail};
 
 use crate::Follower;
-use crate::common::{CHUNK, Designed, Stride, moved, ramp_tail};
+use crate::common::{CHUNK, LastDesign, Stride, moved, ramp_tail};
 use crate::error::{ControlsError, within};
 use crate::follower::DrivenPole;
 use crate::key::key_levels;
@@ -292,7 +292,7 @@ pub struct EnvelopeFilter<F: Float> {
     stride: Stride,
     /// The design of the driven stride in progress, where its offsets move the filter.
     driven: Option<SvfCoefficients<F>>,
-    designed: Designed<F>,
+    designed: LastDesign<F>,
     /// Whether the last call rendered with an offset that was not 0.
     modulated: bool,
 }
@@ -338,7 +338,7 @@ impl<F: Float> EnvelopeFilter<F> {
             .with_steps(interval),
             stride: Stride::default(),
             driven: None,
-            designed: Designed::NONE,
+            designed: LastDesign::NONE,
             modulated: false,
         };
         wah.retarget(&controls)?;

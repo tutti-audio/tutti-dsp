@@ -269,7 +269,7 @@ fn a_comb_reaches_rest_with_its_coefficient_ramping() {
 
 /// `advance` on a comb at rest is a run of silence, bit for bit, with its coefficient ramping.
 #[test]
-fn advance_is_a_run_of_silence_with_the_coefficient_ramping() {
+fn advance_matches_rendering_silence_with_the_coefficient_ramping() {
     let width = ChannelCount::STEREO;
     let x: Vec<f32> = planar(width.count(), 64)
         .iter()

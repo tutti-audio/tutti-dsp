@@ -631,7 +631,7 @@ fn the_tail_of_a_target_is_worked_out_once() {
 /// `advance` on a filter whose states are zero is a run of silence, bit for bit, with the ramp in
 /// flight: the input that follows meets the same coefficients at every frame.
 #[test]
-fn advance_is_a_run_of_silence_with_the_ramp_in_flight() {
+fn advance_matches_rendering_silence_with_the_ramp_in_flight() {
     let x = noise(64, 3);
     for skipped in [0usize, 1, 7, 15, 16, 17, 1_000] {
         let mut ran = Filter::new(ChannelCount::MONO, lowpass(200.0), RAMP);

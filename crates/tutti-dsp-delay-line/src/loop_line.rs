@@ -29,13 +29,13 @@ impl<F: Real> LoopLine<F> {
     /// The frame `D` steps before the one pushed now: `D - 1` back from the last push, the line's
     /// capacity.
     #[inline]
-    pub(crate) fn old(&self) -> F {
+    pub(crate) fn output(&self) -> F {
         self.line.read_whole(self.line.capacity())
     }
 
     /// The loop's output with the loop read at `delay` frames.
     #[inline]
-    pub(crate) fn old_at(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
+    pub(crate) fn output_at(&self, delay: ReadPosition, mode: InterpolationMode) -> F {
         self.line.read(delay.saturating_sub(Samples::new(1)), mode)
     }
 

@@ -11,7 +11,9 @@ use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::FftFloat;
 use crate::mass::Mass;
-use crate::swap::{ConvolveError, ConvolverShape, Follow, ResponseRefused, Responses, next_id};
+use crate::swap::{
+    ConvolveError, ConvolverShape, ResponseRefused, ResponseState, Responses, next_id,
+};
 
 /// The frames a fading call is cut into: the size of the scratch for the outgoing response's output.
 pub(crate) const CHUNK: usize = 64;
@@ -685,7 +687,7 @@ impl<F: Float + FftFloat> ChannelState<F> {
 #[derive(Clone)]
 pub struct Convolver<F: Float + FftFloat> {
     shape: ConvolverShape,
-    follow: Follow,
+    follow: ResponseState,
     channels: Box<[ChannelState<F>]>,
 }
 
@@ -739,7 +741,7 @@ impl<F: Float + FftFloat> Convolver<F> {
         shape.admits(response)?;
         Ok(Self {
             shape,
-            follow: Follow::new(response.id),
+            follow: ResponseState::new(response.id),
             channels: (0..width.count())
                 .map(|_| ChannelState::new(response, shape.partitions))
                 .collect(),

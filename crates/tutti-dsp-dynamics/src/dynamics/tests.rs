@@ -977,7 +977,7 @@ fn cap<F: Float, C: GainCurve>(d: &Dynamics<F, C>, attack: f64, release: f64) ->
 /// run under the flush-to-zero the nodes run in. A skipped call is the processor itself: nothing moves
 /// it, as nothing moves a processor at rest.
 #[test]
-fn a_processor_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+fn a_processor_at_rest_skipped_gives_the_bits_of_rendering_silence() {
     fn check<F: Float, C: GainCurve>(curve: C, key_filter: KeyFilter) {
         for (attack, release) in [(0.0, 0.0), (0.02, 0.001), (0.001, 0.02), (0.005, 0.005)] {
             flush_denormals::with_no_denormals(|| {

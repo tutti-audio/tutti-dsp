@@ -160,7 +160,7 @@ fn soft_crush_f1<F: Real>(u: F) -> F {
 impl Curve {
     /// The factor from `x * hardness` to the argument of the unit curve.
     #[inline(always)]
-    fn pre<F: Real>(self) -> F {
+    fn argument_scale<F: Real>(self) -> F {
         match self {
             Self::Atan => F::PI * F::lit(0.5),
             _ => F::ONE,
@@ -302,7 +302,7 @@ impl Curve {
     /// stays undriven. The argument is clamped to `±sqrt(MAX) / 4` so a square of it is finite.
     #[inline(always)]
     fn arguments<F: Real>(self, hardness: F, x: F, history: [F; 2]) -> [F; 3] {
-        let k = hardness * self.pre::<F>();
+        let k = hardness * self.argument_scale::<F>();
         let reach = F::MAX.sqrt() / F::lit(4.0);
         let arg = |v: F| (v * k).clamp(-reach, reach);
         [arg(x), arg(history[0]), arg(history[1])]

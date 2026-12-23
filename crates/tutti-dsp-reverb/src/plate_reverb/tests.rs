@@ -1103,17 +1103,17 @@ fn the_tail_never_falls_as_the_decay_or_the_damping_rises() {
 }
 
 /// The path bound computed so far on this thread.
-fn bound_runs() -> usize {
-    PATH_FRAMES_RUNS.with(Cell::get)
+fn bound_computations() -> usize {
+    PATH_BOUND_COMPUTATIONS.with(Cell::get)
 }
 
-/// What `tail` answers with nothing remembered; the count of bound runs does not see it.
+/// What `tail` answers with nothing remembered; the count of bound computations does not see it.
 fn fresh_tail<F: Float>(plate: &PlateReverb<F>, floor: Db) -> Tail {
     let fresh = plate.clone();
     fresh.memo.set(None);
-    let runs = bound_runs();
+    let computations = bound_computations();
     let tail = fresh.tail(floor);
-    PATH_FRAMES_RUNS.with(|count| count.set(runs));
+    PATH_BOUND_COMPUTATIONS.with(|count| count.set(computations));
     tail
 }
 
@@ -1124,25 +1124,25 @@ fn fresh_tail<F: Float>(plate: &PlateReverb<F>, floor: Db) -> Tail {
 #[test]
 fn a_tail_asked_again_computes_the_bound_once() {
     let mut plate = fresh_plate::<f64>(RATE, &controls(3.0, 0.6, 2000.0));
-    let before = bound_runs();
+    let before = bound_computations();
     let first = plate.tail(TAIL_FLOOR);
     for _ in 0..1_000 {
         assert_eq!(plate.tail(TAIL_FLOOR), first);
     }
-    assert_eq!(bound_runs() - before, 1);
+    assert_eq!(bound_computations() - before, 1);
     assert_eq!(first, fresh_tail(&plate, TAIL_FLOOR));
 
     // Another floor is another question.
-    let before = bound_runs();
+    let before = bound_computations();
     for floor in [Db::new(-60.0), Db::new(-90.0), Db::new(-60.0)] {
         assert_eq!(plate.tail(floor), fresh_tail(&plate, floor));
     }
-    assert!(bound_runs() - before >= 2);
+    assert!(bound_computations() - before >= 2);
 
     // Every control moves to a shorter tail (the decay and the damping fall, the bandwidth rises): the ramps take 20 ms, and the tail is what the plate left until they arrive.
     let before_ramp = plate.tail(TAIL_FLOOR);
     plate.retarget(&controls(1.0, 0.3, 8000.0)).unwrap();
-    let before = bound_runs();
+    let before = bound_computations();
     let silence = vec![0.0f64; 64];
     let mut moving = 0;
     while plate.decay.is_moving() || plate.damping.is_moving() || plate.band.is_moving() {
@@ -1154,13 +1154,17 @@ fn a_tail_asked_again_computes_the_bound_once() {
     }
     assert!(moving > 1);
     assert_eq!(
-        bound_runs() - before,
+        bound_computations() - before,
         0,
         "the ramp moved and the bound did not run"
     );
     let arrived = plate.tail(TAIL_FLOOR);
     assert_eq!(arrived, fresh_tail(&plate, TAIL_FLOOR));
-    assert_eq!(bound_runs() - before, 1, "the arrival is one more question");
+    assert_eq!(
+        bound_computations() - before,
+        1,
+        "the arrival is one more question"
+    );
     assert!(frames_of(arrived) < frames_of(before_ramp));
     assert_eq!(
         arrived,

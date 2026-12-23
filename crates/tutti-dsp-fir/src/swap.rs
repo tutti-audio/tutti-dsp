@@ -341,7 +341,7 @@ impl Fade {
 /// Which response a convolver is on and where its fade is: the part of the state every channel and
 /// path shares.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Follow {
+pub(crate) struct ResponseState {
     current: u64,
     pub(crate) fade: Option<Fade>,
     /// The side of each channel's two output buffers that the current response's output is in; the
@@ -349,7 +349,7 @@ pub(crate) struct Follow {
     pub(crate) front: usize,
 }
 
-impl Follow {
+impl ResponseState {
     pub(crate) fn new(current: u64) -> Self {
         Self {
             current,

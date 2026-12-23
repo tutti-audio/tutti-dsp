@@ -911,7 +911,7 @@ fn a_driven_filter_states_no_tail_until_a_call_of_zeros() {
 /// of a stride and of the design interval: the design of a driven stride in progress stays while the
 /// skip is inside it and goes once the skip leaves it.
 #[test]
-fn a_skip_is_a_run_of_silence() {
+fn a_skip_matches_rendering_silence() {
     let c = controls(12.0, 0.002, 0.03);
     let x: Vec<f64> = loud_noise(256, 11);
     let drive = Drive::<f64>::varying(x.len());

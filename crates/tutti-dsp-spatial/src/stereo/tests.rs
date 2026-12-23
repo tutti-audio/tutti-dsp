@@ -206,7 +206,7 @@ fn a_width_that_is_not_finite_is_refused() {
 
 /// `advance` is a run of silence, bit for bit, wherever in the ramp it ends.
 #[test]
-fn advance_is_a_run_of_silence_along_the_ramp() {
+fn advance_matches_rendering_silence_along_the_ramp() {
     let x = planar(2, 64);
     let run = |w: &mut StereoWidening<f64>, input: &[f64]| {
         render(STEREO, STEREO, input, 61, |_, b| w.process(b).unwrap())

@@ -200,7 +200,7 @@ impl<F: Real> CombFilter<F> {
     /// moves the coefficient every frame.
     #[inline]
     pub(crate) fn tick_with(&mut self, gain: F, x: F) -> F {
-        let old = self.core.old();
+        let old = self.core.output();
         self.step(gain, x, old)
     }
 
@@ -232,7 +232,7 @@ impl<F: Real> CombFilter<F> {
     /// ```
     #[inline]
     pub fn tick_at(&mut self, x: F, delay: ReadPosition, mode: InterpolationMode) -> F {
-        let old = self.core.old_at(delay, mode);
+        let old = self.core.output_at(delay, mode);
         self.step(self.core.gain, x, old)
     }
 

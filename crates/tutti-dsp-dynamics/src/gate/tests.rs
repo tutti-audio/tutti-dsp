@@ -693,7 +693,7 @@ fn rest_gates() -> Vec<GateControls> {
 /// the silence on, once the sound is back: for a gate open on silence, an expander and a gate proper,
 /// in both floats, under the flush-to-zero the nodes run in.
 #[test]
-fn a_gate_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+fn a_gate_at_rest_skipped_gives_the_bits_of_rendering_silence() {
     fn check<F: Float>(controls: &GateControls) {
         flush_denormals::with_no_denormals(|| {
             let mut ran = gate::<F>(controls);

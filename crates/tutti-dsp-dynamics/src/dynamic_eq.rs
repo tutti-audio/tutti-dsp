@@ -10,7 +10,7 @@ use tutti_units::{
 
 use crate::Follower;
 use crate::common::{
-    CHUNK, Designed, MAX_KNEE, MAX_THRESHOLD, Stride, UNDER_FLOOR, clamp_db, level_db, moved,
+    CHUNK, LastDesign, MAX_KNEE, MAX_THRESHOLD, Stride, UNDER_FLOOR, clamp_db, level_db, moved,
     ramp_tail,
 };
 use crate::curve::{CompressorCurve, gain_reduction, ratio_in, upward_gain_lift};
@@ -317,8 +317,8 @@ pub struct DynamicEq<F: Float> {
     tuning: Ramp<Tuning>,
     stride: Stride,
     driven: Driven<F>,
-    bell_designed: Designed<F>,
-    detector_designed: Designed<F>,
+    bell_designed: LastDesign<F>,
+    detector_designed: LastDesign<F>,
     /// Whether the last call rendered with an offset that was not 0.
     modulated: bool,
 }
@@ -383,8 +383,8 @@ impl<F: Float> DynamicEq<F> {
             .with_steps(interval),
             stride: Stride::default(),
             driven: Driven::NONE,
-            bell_designed: Designed::NONE,
-            detector_designed: Designed::NONE,
+            bell_designed: LastDesign::NONE,
+            detector_designed: LastDesign::NONE,
             modulated: false,
         };
         eq.retarget(&controls)?;

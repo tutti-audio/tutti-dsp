@@ -103,8 +103,8 @@ impl AnalogFilter {
             }
         };
         let period = rate.get().recip();
-        let poles = map(self.pole_roots().reals(), self.pole_roots().pairs(), period);
-        let mut zeros = map(self.zero_roots().reals(), self.zero_roots().pairs(), period);
+        let poles = map_roots(self.pole_roots().reals(), self.pole_roots().pairs(), period);
+        let mut zeros = map_roots(self.zero_roots().reals(), self.zero_roots().pairs(), period);
         let missing = self.order() - self.zero_roots().count();
         let at_infinity = match infinite {
             InfiniteZeros::Nyquist => -1.0,
@@ -156,7 +156,7 @@ impl Mapped {
 }
 
 /// `e^{sT}` of each root.
-fn map(real: &[f64], pairs: &[Complex64], period: f64) -> Mapped {
+fn map_roots(real: &[f64], pairs: &[Complex64], period: f64) -> Mapped {
     let mut out = Mapped {
         real: [0.0; 2 * MAX_POLES],
         reals: 0,

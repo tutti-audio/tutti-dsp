@@ -280,7 +280,7 @@ fn a_direction_sent_again_every_block_lands_in_the_steps() {
 
 /// `advance` is a run of silence, bit for bit, wherever in the glide it ends.
 #[test]
-fn advance_is_a_run_of_silence_along_the_glide() {
+fn advance_matches_rendering_silence_along_the_glide() {
     let x = noise(128, 3);
     for skipped in [0usize, 1, 63, 199, 200, 201, 5_000] {
         let mut ran =

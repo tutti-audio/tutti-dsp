@@ -718,11 +718,11 @@ fn any_one_comb_or_all_pass_with_sound_in_it_is_not_at_rest() {
 #[test]
 fn a_freeverb_that_skipped_its_rest_renders_the_bits_of_one_that_ran_it() {
     for hz in [8_000.0, 200.0] {
-        skipped_rest_is_the_bits_of_the_run(SampleRate::new(hz).unwrap());
+        assert_skipped_rest_matches_rendering_it(SampleRate::new(hz).unwrap());
     }
 }
 
-fn skipped_rest_is_the_bits_of_the_run(rate: SampleRate) {
+fn assert_skipped_rest_matches_rendering_it(rate: SampleRate) {
     flush_denormals::with_no_denormals(|| {
         let fresh_freeverb = || at_target::<f32>(rate, &controls(0.3, 0.5));
         let burst: Vec<f32> = noise(700, 5).iter().map(|&v| v as f32).collect();

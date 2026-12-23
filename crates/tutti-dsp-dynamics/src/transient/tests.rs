@@ -472,7 +472,7 @@ fn an_offset_signal_is_cut_independent_checked_and_marks_the_tail() {
 /// A shaper that has been reset, given new amounts and then advanced gives the bits of one that
 /// ran the silence, wherever in the ramps the skip ends; a driven call before it leaves no mark.
 #[test]
-fn advance_is_a_run_of_silence_with_the_amounts_ramping() {
+fn advance_matches_rendering_silence_with_the_amounts_ramping() {
     fn check<F: Float>() {
         let tone: Vec<F> = noise(512, 5)
             .iter()

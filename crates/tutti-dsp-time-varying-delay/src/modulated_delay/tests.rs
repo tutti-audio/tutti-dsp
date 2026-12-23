@@ -88,7 +88,7 @@ fn sweep(centre: f64, depth: f64, rate: f64, feedback: f64) -> Sweep {
 
 /// The delay of channel `c` at frame `n` that PASP's law gives: `centre + depth sin(2 pi (rate
 /// n / fs + c spread))`, in frames, clamped between none and the line.
-fn law(sweep: &Sweep, spread: f64, capacity: f64, c: usize, n: usize) -> f64 {
+fn expected_delay(sweep: &Sweep, spread: f64, capacity: f64, c: usize, n: usize) -> f64 {
     let (centre, depth) = (
         sweep.centre.get() * RATE.get(),
         sweep.depth.get() * RATE.get(),
@@ -114,7 +114,7 @@ fn the_delay_follows_the_sine_of_each_channel() {
                 .skip(480)
             {
                 let d = n as f64 - y;
-                let want = law(&s, 0.25, capacity, c, n);
+                let want = expected_delay(&s, 0.25, capacity, c, n);
                 // The position is kept to a resolution of 2^-32 of a frame.
                 assert!(
                     (d - want).abs() < 1e-8,
@@ -318,7 +318,7 @@ fn the_delay_never_reads_past_the_capacity() {
             (-1e-8..=capacity + 1e-8).contains(&d),
             "frame {n}: delay {d}"
         );
-        assert!((d - law(&s, 0.0, capacity, 0, n)).abs() < 1e-8);
+        assert!((d - expected_delay(&s, 0.0, capacity, 0, n)).abs() < 1e-8);
         clamped += usize::from(d > capacity - 1e-6);
     }
     assert!(

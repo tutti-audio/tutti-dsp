@@ -69,7 +69,7 @@ fn each_frame_takes_the_median_of_its_window_whole() {
 
 /// A window of `w` removes an outlier run of fewer than `w / 2 + 1` frames and keeps a longer one.
 #[test]
-fn a_window_removes_a_lone_octave_error_and_a_run_shorter_than_half_of_it() {
+fn a_window_removes_a_lone_octave_error_and_a_group_shorter_than_half_of_it() {
     let one = track_of(&[220.0, 220.0, 220.0, 440.0, 220.0, 220.0, 220.0]);
     assert_eq!(filtered(3, &one)[3], one[2]);
     let two = track_of(&[220.0, 220.0, 220.0, 440.0, 440.0, 220.0, 220.0, 220.0]);

@@ -985,7 +985,7 @@ impl<F: Float> PlateReverb<F> {
     /// for the passes after the first ones: the loop is too slow for it.
     fn path_frames(&self, at: Ring, floor: Db) -> Option<usize> {
         #[cfg(test)]
-        PATH_FRAMES_RUNS.with(|runs| runs.set(runs.get() + 1));
+        PATH_BOUND_COMPUTATIONS.with(|count| count.set(count.get() + 1));
         let Ring {
             c,
             band,
@@ -1265,7 +1265,7 @@ impl<F: Float> PlateReverb<F> {
 // How many times the path bound was computed on this thread.
 #[cfg(test)]
 thread_local! {
-    static PATH_FRAMES_RUNS: Cell<usize> = const { Cell::new(0) };
+    static PATH_BOUND_COMPUTATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]

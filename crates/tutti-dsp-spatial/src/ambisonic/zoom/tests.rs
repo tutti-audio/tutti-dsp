@@ -43,7 +43,7 @@ fn zoom(zoom: &mut AmbisonicZoom, input: &[f64], cut: usize) -> Vec<f64> {
 }
 
 /// Zooms one frame.
-fn one(format: AmbisonicFormat, axis: Direction, db: f64, frame: [f64; 4]) -> Vec<f64> {
+fn zoom_frame(format: AmbisonicFormat, axis: Direction, db: f64, frame: [f64; 4]) -> Vec<f64> {
     let mut z = AmbisonicZoom::new(format, axis, dominance(db), Samples::new(8)).unwrap();
     zoom(&mut z, &frame, 1)
 }
@@ -72,13 +72,13 @@ fn the_gain_is_lambda_ahead_and_its_inverse_behind() {
     let db = 6.0;
     let lambda = 10f64.powf(db / 20.0);
     let front = direction(0.0, 0.0);
-    let ahead = one(sn3d_format(), front, db, [1.0, 0.0, 0.0, 1.0]); // w y z x, planes of one frame
+    let ahead = zoom_frame(sn3d_format(), front, db, [1.0, 0.0, 0.0, 1.0]); // w y z x, planes of one frame
     assert_close(&ahead, &[lambda, 0.0, 0.0, lambda], 1e-12);
-    let behind = one(sn3d_format(), front, db, [1.0, 0.0, 0.0, -1.0]);
+    let behind = zoom_frame(sn3d_format(), front, db, [1.0, 0.0, 0.0, -1.0]);
     assert_close(&behind, &[1.0 / lambda, 0.0, 0.0, -1.0 / lambda], 1e-12);
     // A source to the side: `w' = cosh p`, from the same boost, and it moves forward.
     let p = lambda.ln();
-    let side = one(sn3d_format(), front, db, [1.0, 1.0, 0.0, 0.0]);
+    let side = zoom_frame(sn3d_format(), front, db, [1.0, 1.0, 0.0, 0.0]);
     assert_close(&side, &[p.cosh(), 1.0, 0.0, p.sinh()], 1e-12);
 }
 
@@ -112,7 +112,8 @@ fn a_plane_wave_moves_to_the_aberrated_direction_at_the_stated_gain() {
                         .iter()
                         .map(|h| h * gain)
                         .collect();
-                    let got = one(format, axis, db, harmonics(format, d).try_into().unwrap());
+                    let got =
+                        zoom_frame(format, axis, db, harmonics(format, d).try_into().unwrap());
                     assert_close(&got, &want, 1e-10);
                 }
             }
@@ -159,7 +160,7 @@ fn the_lorentz_invariant_is_conserved() {
 fn a_plane_wave_stays_null() {
     for axis in directions() {
         for d in directions() {
-            let y = one(
+            let y = zoom_frame(
                 sn3d_format(),
                 axis,
                 20.0,

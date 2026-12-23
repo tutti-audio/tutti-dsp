@@ -761,7 +761,7 @@ enum Change {
 }
 
 /// `x` read as high or low, keeping `high` where it is not a number.
-fn level_of<F: Real>(x: F, high: bool) -> bool {
+fn is_high<F: Real>(x: F, high: bool) -> bool {
     let x: f64 = x.into();
     if x.is_nan() { high } else { x >= THRESHOLD }
 }
@@ -911,8 +911,8 @@ impl Envelope {
                 self.offsets = offsets;
                 self.run_on(self.base.offset_by(&offsets), Change::Signal);
             }
-            let high = level_of(gate, self.gate);
-            let fire = level_of(trigger, self.trigger);
+            let high = is_high(gate, self.gate);
+            let fire = is_high(trigger, self.trigger);
             if high && !self.gate {
                 if self.is_idle() {
                     self.enter(EnvelopeStage::Delay, Amplitude::SILENT);

@@ -134,18 +134,18 @@ impl SpeakerLayout {
     ///
     /// [`LayoutError`] for no speaker, more than 16, two in one direction, or all on one line.
     pub fn new(directions: &[Direction]) -> Result<Self, LayoutError> {
-        let mut layout = Self::open(directions)?;
+        let mut layout = Self::without_imaginary(directions)?;
         let added = imaginary(&layout, &coverage());
         if !added.is_empty() {
             let all: Vec<Direction> = directions.iter().chain(&added).copied().collect();
             // A layout of the most speakers has no room for an imaginary one, and stays open.
-            layout.closed = Self::open(&all).ok().map(Box::new);
+            layout.closed = Self::without_imaginary(&all).ok().map(Box::new);
         }
         Ok(layout)
     }
 
     /// A layout of speakers at `directions`, with no imaginary speakers.
-    fn open(directions: &[Direction]) -> Result<Self, LayoutError> {
+    fn without_imaginary(directions: &[Direction]) -> Result<Self, LayoutError> {
         Ok(Self {
             set: DirectionSet::with_limit(directions, MAX_CHANNELS)?,
             closed: None,
@@ -332,7 +332,7 @@ impl SpeakerLayout {
             return self.clone();
         }
         let all: Vec<Direction> = self.directions().iter().chain(&added).copied().collect();
-        Self::open(&all).unwrap_or_else(|_| self.clone())
+        Self::without_imaginary(&all).unwrap_or_else(|_| self.clone())
     }
 }
 
@@ -434,7 +434,7 @@ pub(crate) fn imaginary(layout: &SpeakerLayout, probes: &[Direction]) -> Vec<Dir
             .copied()
             .chain([farthest])
             .collect();
-        match SpeakerLayout::open(&all) {
+        match SpeakerLayout::without_imaginary(&all) {
             Ok(wider) => closed = wider,
             Err(_) => break,
         }

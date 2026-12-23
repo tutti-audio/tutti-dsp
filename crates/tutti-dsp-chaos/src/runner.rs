@@ -40,7 +40,7 @@ pub(crate) fn scaled<F: Real>(x: F, full_scale: F) -> F {
 
 // How a system takes one step: the state after a step, whether a state is inside the bound,
 // and the sample a state stands for. `MapStep` steps a `ChaosMap` and `Rk4Step` steps a
-// `Flow`; `Run` runs either.
+// `Flow`; `Runner` runs either.
 pub(crate) trait Stepper<F: Real, const N: usize> {
     fn advance(&self, x: [F; N]) -> [F; N];
 
@@ -94,14 +94,14 @@ impl<F: Real, S: Flow<F, N>, const N: usize> Stepper<F, N> for Rk4Step<F, S> {
 // state back at the start and adds one to the reset count; the returned state is then the
 // start. `Iterated` and `Integrated` wrap it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Run<F: Real, T, const N: usize> {
+pub(crate) struct Runner<F: Real, T, const N: usize> {
     stepper: T,
     start: [F; N],
     state: [F; N],
     resets: u64,
 }
 
-impl<F: Real, T: Stepper<F, N>, const N: usize> Run<F, T, N> {
+impl<F: Real, T: Stepper<F, N>, const N: usize> Runner<F, T, N> {
     fn starting(stepper: T, start: [F; N]) -> Option<Self> {
         stepper.contains(start).then_some(Self {
             stepper,
@@ -144,46 +144,46 @@ impl<F: Real, T: Stepper<F, N>, const N: usize> Run<F, T, N> {
 /// [`resets`](Self::resets); the returned state is then the start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Iterated<F: Real, M, const K: usize> {
-    run: Run<F, MapStep<M>, K>,
+    runner: Runner<F, MapStep<M>, K>,
 }
 
 impl<F: Real, M: ChaosMap<F, K>, const K: usize> Iterated<F, M, K> {
     /// The map started at `start`, or `None` when `start` is outside the map's bound.
     #[must_use]
     pub fn new(map: M, start: [F; K]) -> Option<Self> {
-        Run::starting(MapStep { map }, start).map(|run| Self { run })
+        Runner::starting(MapStep { map }, start).map(|runner| Self { runner })
     }
 
     /// Advances one step and returns the new state.
     pub fn step(&mut self) -> [F; K] {
-        self.run.step()
+        self.runner.step()
     }
 
     /// Advances one step and returns the output sample, within `[-1, 1]`.
     pub fn tick(&mut self) -> F {
-        self.run.tick()
+        self.runner.tick()
     }
 
     /// Fills `out` with the next `out.len()` samples of [`tick`](Self::tick).
     pub fn process(&mut self, out: &mut [F]) {
-        self.run.process(out);
+        self.runner.process(out);
     }
 
     /// The current state.
     #[must_use]
     pub fn state(&self) -> [F; K] {
-        self.run.state
+        self.runner.state
     }
 
     /// How many times the orbit left the bound and was put back at the start. Cumulative.
     #[must_use]
     pub fn resets(&self) -> u64 {
-        self.run.resets
+        self.runner.resets
     }
 
     /// Puts the state back at the start. The count of resets keeps its value.
     pub fn restart(&mut self) {
-        self.run.restart();
+        self.runner.restart();
     }
 }
 
@@ -193,7 +193,7 @@ impl<F: Real, M: ChaosMap<F, K>, const K: usize> Iterated<F, M, K> {
 /// [`resets`](Self::resets); the returned state is then the start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Integrated<F: Real, S, const N: usize> {
-    run: Run<F, Rk4Step<F, S>, N>,
+    runner: Runner<F, Rk4Step<F, S>, N>,
 }
 
 impl<F: Real, S: Flow<F, N>, const N: usize> Integrated<F, S, N> {
@@ -205,38 +205,38 @@ impl<F: Real, S: Flow<F, N>, const N: usize> Integrated<F, S, N> {
             system,
             step: F::from_unit(h),
         };
-        Run::starting(stepper, start).map(|run| Self { run })
+        Runner::starting(stepper, start).map(|runner| Self { runner })
     }
 
     /// Advances one integration step and returns the new state.
     pub fn step(&mut self) -> [F; N] {
-        self.run.step()
+        self.runner.step()
     }
 
     /// Advances one step and returns the output sample, within `[-1, 1]`.
     pub fn tick(&mut self) -> F {
-        self.run.tick()
+        self.runner.tick()
     }
 
     /// Fills `out` with the next `out.len()` samples of [`tick`](Self::tick).
     pub fn process(&mut self, out: &mut [F]) {
-        self.run.process(out);
+        self.runner.process(out);
     }
 
     /// The current state.
     #[must_use]
     pub fn state(&self) -> [F; N] {
-        self.run.state
+        self.runner.state
     }
 
     /// How many times the orbit left the bound and was put back at the start. Cumulative.
     #[must_use]
     pub fn resets(&self) -> u64 {
-        self.run.resets
+        self.runner.resets
     }
 
     /// Puts the state back at the start. The count of resets keeps its value.
     pub fn restart(&mut self) {
-        self.run.restart();
+        self.runner.restart();
     }
 }

@@ -740,7 +740,7 @@ fn sound_back<F: Float>(m: &mut Multiband<F>) -> Vec<F> {
 /// in. The stride of driven splits is moved on by `advance`
 /// ([`Multiband::advance`]), which a skip with no offsets does not show.
 #[test]
-fn a_multiband_at_rest_skipped_gives_the_bits_of_the_run_of_silence() {
+fn a_multiband_at_rest_skipped_gives_the_bits_of_rendering_silence() {
     fn check<F: Float>() {
         flush_denormals::with_no_denormals(|| {
             let mut ran = resting::<F>();

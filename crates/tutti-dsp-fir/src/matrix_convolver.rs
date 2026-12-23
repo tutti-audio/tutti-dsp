@@ -7,7 +7,9 @@ use tutti_units::{Db, Latency, SampleRate, Samples, Tail};
 
 use crate::convolver::{CHUNK, ChannelState};
 use crate::mass::Mass;
-use crate::swap::{ConvolveError, ConvolverShape, Follow, ResponseRefused, Responses, next_id};
+use crate::swap::{
+    ConvolveError, ConvolverShape, ResponseRefused, ResponseState, Responses, next_id,
+};
 use crate::{FftFloat, PartitionedResponse};
 
 /// Responses that cannot be a matrix of convolutions.
@@ -218,7 +220,7 @@ impl<F: Float + FftFloat> MatrixResponse<F> {
 #[derive(Clone, Debug)]
 pub struct MatrixConvolver<F: Float + FftFloat> {
     shape: ConvolverShape,
-    follow: Follow,
+    follow: ResponseState,
     /// Input-major, as the response's paths.
     paths: Box<[Path<F>]>,
 }
@@ -273,7 +275,7 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
             .collect();
         Ok(Self {
             shape,
-            follow: Follow::new(response.id),
+            follow: ResponseState::new(response.id),
             paths: paths.into_boxed_slice(),
         })
     }

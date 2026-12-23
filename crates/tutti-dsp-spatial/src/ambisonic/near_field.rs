@@ -137,7 +137,7 @@ impl Section {
     };
 
     /// The section of a real root `rho`: `(s - rho zs) / (s - rho ps)` at `k = 2 fs`.
-    fn first(rho: f64, zero_scale: f64, pole_scale: f64, k: f64) -> Self {
+    fn from_real_root(rho: f64, zero_scale: f64, pole_scale: f64, k: f64) -> Self {
         let pole = -rho * pole_scale;
         let (denominator, difference) = (k + pole, -rho * (zero_scale - pole_scale));
         let e = difference / denominator;
@@ -149,7 +149,7 @@ impl Section {
 
     /// The section of the pair `rho`, `conj(rho)`: `(s^2 + u zs s + v zs^2) / (s^2 + u ps s + v
     /// ps^2)` with `u = -2 Re rho` and `v = |rho|^2`.
-    fn second(rho: Complex64, zero_scale: f64, pole_scale: f64, k: f64) -> Self {
+    fn from_pole_pair(rho: Complex64, zero_scale: f64, pole_scale: f64, k: f64) -> Self {
         let u = -2.0 * rho.re;
         let v = rho.re * rho.re + rho.im * rho.im;
         let (d1, d0) = (u * pole_scale, v * pole_scale * pole_scale);
@@ -197,9 +197,9 @@ impl NearFieldFilter {
         for rho in prototype(degree).poles() {
             // The real root and the root of each pair with a positive imaginary part.
             let section = if rho.im == 0.0 {
-                Section::first(rho.re, zero_scale, pole_scale, k)
+                Section::from_real_root(rho.re, zero_scale, pole_scale, k)
             } else if rho.im > 0.0 {
-                Section::second(rho, zero_scale, pole_scale, k)
+                Section::from_pole_pair(rho, zero_scale, pole_scale, k)
             } else {
                 continue;
             };
