@@ -3,7 +3,7 @@ name = "tutti-dsp-reverb"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Artificial reverberation: Freeverb, feedback delay network, Dattorro plate, spring, nested all-pass, early reflections and a velvet-noise decorrelator"
+description = "Artificial reverberation: Freeverb, feedback delay network and shimmer, Dattorro plate, spring, nested all-pass, early reflections and a velvet-noise decorrelator"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -20,6 +20,10 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
+# `Shimmer`, the pitch-shifted feedback of an `FdnReverb`: it needs the pitch shifter of
+# `tutti-dsp-stft`, whose FFT is std, so the feature makes the crate std.
+fft = ["dep:tutti-dsp-stft", "tutti-dsp-stft/fft"]
+
 # `Serialize` and `Deserialize` of the feedback matrices, the layouts and controls of the reverbs, the
 # shoebox room, the taps and all-passes, and the range-checked values. Off by default, and it enables
 # no `std`.
@@ -37,6 +41,8 @@ tutti-dsp-interpolation.workspace = true
 tutti-dsp-section.workspace = true
 # `DelayLine`, `CombFilter` and `AllPassFilter`: the lines, combs and all-passes every reverb here is built of.
 tutti-dsp-delay-line.workspace = true
+# `PitchShifter`, the shifter in the feedback of a `Shimmer`, and the geometry it runs on.
+tutti-dsp-stft = { workspace = true, optional = true }
 # `TAIL_FLOOR`, the level a tail is measured to.
 tutti-dsp-lti.workspace = true
 # `SplitMix64`, the generator of the velvet-noise sequences, and `rand_core` for its `next_u64`.

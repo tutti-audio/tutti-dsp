@@ -59,10 +59,12 @@
 //! have no loop and the value leaves after their longest delay. A loop decays through the `f32`
 //! subnormals, so the caller wraps the render in flush-to-zero, as the delay-line crate says.
 //!
-//! The crate is `no_std` and uses `alloc` for the lines.
+//! The crate is `no_std` without the `fft` feature and uses `alloc` for the lines.
 //!
 //! # Features
 //!
+//! - `fft` (off by default): `Shimmer`, an [`FdnReverb`] with a pitch shifter in its feedback. It
+//!   makes the crate `std` (the FFT of `tutti-dsp-stft`).
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the feedback matrices, the layouts and controls of the reverbs, the shoebox room, the taps and all-passes, and the range-checked values. It enables no `std`.
 //!
 //! # Examples
@@ -125,6 +127,8 @@ mod network;
 mod plate_reverb;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
+#[cfg(feature = "fft")]
+mod shimmer;
 mod shoebox;
 mod spring_reverb;
 mod velvet;
@@ -139,6 +143,8 @@ pub use max_decay::MaxDecay;
 pub use nested_all_pass::NestedAllPass;
 pub use network::{AllPass, Fdn, Line, Network, Stage, Tap};
 pub use plate_reverb::{PlateControls, PlateError, PlateLayout, PlateReverb};
+#[cfg(feature = "fft")]
+pub use shimmer::Shimmer;
 pub use shoebox::{Axis, Position, ReflectionOrder, ShoeboxError, ShoeboxRoom, Wall};
 pub use spring_reverb::{
     SpringControlError, SpringControls, SpringError, SpringLayout, SpringLength, SpringReverb,

@@ -9,5 +9,7 @@ static ALLOC: AllocDisabler = AllocDisabler;
 mod fdn_reverb;
 mod freeverb;
 mod plate_reverb;
+#[cfg(feature = "fft")]
+mod shimmer;
 mod spring_reverb;
 mod stages;

@@ -1080,6 +1080,7 @@ dependencies = [
  "tutti-dsp-interpolation",
  "tutti-dsp-lti",
  "tutti-dsp-section",
+ "tutti-dsp-stft",
  "tutti-test-support",
  "tutti-units",
 ]

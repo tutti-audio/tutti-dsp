@@ -362,9 +362,9 @@ struct Coefficients<F> {
 /// not fall as a decay moves toward its longest; the mid and the high decays do not change them.
 /// The tail with the controls of [`network`](Self::network) is no longer than these.
 ///
-/// **Shimmer.** [`process_with`](Self::process_with) runs a closure over the feedback every frame,
-/// and [`set_loop_delay`](Self::set_loop_delay) says the frames it adds to a trip: a pitch shifter
-/// in the feedback (a shimmer reverb) is built by the caller from [`process_with`](Self::process_with).
+/// **Processing the feedback.** [`process_with`](Self::process_with) runs a closure over the
+/// feedback every frame, and [`set_loop_delay`](Self::set_loop_delay) says the frames it adds to a
+/// trip. A pitch shifter there is a shimmer reverb, which is `Shimmer` with the `fft` feature.
 ///
 /// # Examples
 ///
@@ -437,6 +437,9 @@ pub struct FdnReverb<F> {
     mixed: Box<[F]>,
     /// The frames a processor in the feedback adds to a trip.
     loop_delay: Samples,
+    /// Whether a processor in the feedback is one the figure cannot take as a gain on each line:
+    /// the tail is then bounded by the energy of the whole loop, mixed lines or not.
+    bounded_by_energy: bool,
     /// The last [`tail`](Self::tail) asked, so a repeated question costs a comparison.
     memo: Cell<Option<TailMemo>>,
 }
@@ -533,6 +536,7 @@ impl<F: Float> FdnReverb<F> {
             outs: (0..n).map(|_| F::ZERO).collect(),
             mixed: (0..n).map(|_| F::ZERO).collect(),
             loop_delay: Samples::ZERO,
+            bounded_by_energy: false,
             memo: Cell::new(None),
         };
         // The default controls are in range, so they are never refused.
@@ -814,6 +818,15 @@ impl<F: Float> FdnReverb<F> {
         self.loop_delay
     }
 
+    /// Bounds the tail by the energy of the whole loop from here on: the figure of a processor in
+    /// the feedback that is known only by the most it gains in energy and the latest it delays
+    /// (the [loop delay](Self::set_loop_delay)), and not as a gain on each line.
+    #[cfg(feature = "fft")]
+    pub(crate) fn bound_by_energy(&mut self) {
+        self.bounded_by_energy = true;
+        self.memo.set(None);
+    }
+
     /// The frames the reverb rings at the controls of the low band `rates`, with lines of `length(i)`
     /// frames, modulated by up to `depth` and mixed (`mixing`) or not; it may be longer than the true
     /// ring-out, never shorter.
@@ -843,6 +856,7 @@ impl<F: Float> FdnReverb<F> {
         if rates == [0.0; 3] {
             return Tail::Unbounded;
         }
+        let mixing = mixing || self.bounded_by_energy;
         let excursion =
             <f64 as Real>::ceil(depth * MAX_MODULATION * self.rate.get() / 44_100.0) as usize;
         // The fastest a read moves against the frame: the modulation's sine.

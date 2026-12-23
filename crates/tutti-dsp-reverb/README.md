@@ -5,7 +5,7 @@
 
 Artificial reverberation: Freeverb, a feedback delay network, a plate, a spring, and the early-reflection and decorrelation stages that go with them. After Julius O. Smith, *Physical Audio Signal Processing*.
 
-`Freeverb`, `FdnReverb` (a feedback delay network through a Householder, Hadamard, identity, reflection, circulant or dense orthogonal `Matrix`, each line absorbing as `Absorption` says, Jot's loop filter from the decay times of three bands, with a size, a diffusion and a modulation), `PlateReverb` (Dattorro's figure-eight tank) and `SpringReverb` (a dispersive loop) process a block, their decay controls moving on ramps they own. `Network` is a reverb as a value that says how it decays and how long it rings without running it, and each reverb gives its own. `NestedAllPass` is a Gardner diffuser, an all-pass inside an all-pass. `EarlyReflections` is a tapped delay line, `ShoeboxRoom` makes its taps by the image-source method, and `Decorrelator` runs a `VelvetNoise` filter on each channel.
+`Freeverb`, `FdnReverb` (a feedback delay network through a Householder, Hadamard, identity, reflection, circulant or dense orthogonal `Matrix`, each line absorbing as `Absorption` says, Jot's loop filter from the decay times of three bands, with a size, a diffusion and a modulation), `PlateReverb` (Dattorro's figure-eight tank) and `SpringReverb` (a dispersive loop) process a block, their decay controls moving on ramps they own. With the `fft` feature, `Shimmer` is an `FdnReverb` whose feedback goes partly through a pitch shifter, its gain bounded so that the loop never gains and its tail stated. `Network` is a reverb as a value that says how it decays and how long it rings without running it, and each reverb gives its own. `NestedAllPass` is a Gardner diffuser, an all-pass inside an all-pass. `EarlyReflections` is a tapped delay line, `ShoeboxRoom` makes its taps by the image-source method, and `Decorrelator` runs a `VelvetNoise` filter on each channel.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
@@ -42,12 +42,13 @@ assert!((dc.get() - 3.0).abs() < 1e-6 && (nyquist.get() - 0.6).abs() < 1e-6);
 assert!(reverb.tail(TAIL_FLOOR).samples().is_some());
 ```
 
-The crate is `no_std` (with `alloc` for the lines), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line` (the lines and all-passes), `tutti-dsp-section` (the damping one-pole), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-lti` (the tail floor), `rand_xoshiro` and `rand_core` (the velvet-noise sequences) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std` without `fft` (with `alloc` for the lines), has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-delay-line` (the lines and all-passes), `tutti-dsp-section` (the damping one-pole), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-lti` (the tail floor), `rand_xoshiro` and `rand_core` (the velvet-noise sequences) and `thiserror`. The tutti crates outside this repository are git dependencies pinned by revision until they are on crates.io.
 
 Requires Rust 1.100 or later. The minimum is raised only in a minor release.
 
 ## Features
 
+- `fft` (off by default): `Shimmer`. It depends on `tutti-dsp-stft` and makes the crate `std`.
 - `serde` (off by default): `Serialize` and `Deserialize` of the feedback matrices, the layouts and controls of the reverbs, the shoebox room, the taps and all-passes, and the range-checked values. It enables no `std`.
 
 ## License
