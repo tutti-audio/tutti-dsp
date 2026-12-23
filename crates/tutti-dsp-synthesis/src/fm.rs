@@ -396,7 +396,7 @@ pub struct FmSignals<'a, F> {
 }
 
 /// Why [`FmVoice::process_modulated`] rendered nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum FmProcessError {
     /// The block is longer than the voice was built for.
@@ -744,6 +744,12 @@ impl<F: Float> FmVoice<F> {
         Ok(())
     }
 }
+
+// Hashable, as the other errors are.
+const _: () = {
+    const fn hash<T: core::hash::Hash>() {}
+    hash::<FmProcessError>();
+};
 
 #[cfg(test)]
 mod tests;

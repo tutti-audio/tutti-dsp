@@ -68,7 +68,7 @@ pub struct BlockLengthMismatch {
 }
 
 /// What [`Oversampler`] refuses a block for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum OversamplerError {
     /// The block is longer than the prepared maximum.
@@ -716,6 +716,12 @@ const _: () = {
     const fn send_sync<T: Send + Sync>() {}
     send_sync::<Plan>();
     send_sync::<OversamplingPlan>();
+};
+
+// Hashable, as the other errors are.
+const _: () = {
+    const fn hash<T: core::hash::Hash>() {}
+    hash::<OversamplerError>();
 };
 
 #[cfg(test)]

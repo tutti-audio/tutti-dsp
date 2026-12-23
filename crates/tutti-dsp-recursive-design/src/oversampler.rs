@@ -65,7 +65,7 @@ pub struct IirBlockLengthMismatch {
 }
 
 /// What [`IirOversampler`] refuses a block for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum IirOversamplerError {
     /// The block is longer than the prepared maximum.
@@ -675,6 +675,12 @@ const _: () = {
     const fn send_sync<T: Send + Sync>() {}
     send_sync::<Plan>();
     send_sync::<IirOversamplingPlan>();
+};
+
+// Hashable, as the other errors are.
+const _: () = {
+    const fn hash<T: core::hash::Hash>() {}
+    hash::<IirOversamplerError>();
 };
 
 #[cfg(test)]

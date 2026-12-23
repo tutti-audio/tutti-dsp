@@ -243,7 +243,7 @@ pub enum ResponseRefused {
 }
 
 /// Why a convolver did not run a call. Nothing is processed or moved then.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConvolveError {
     /// A block that is not the convolver's width.
@@ -398,3 +398,9 @@ impl ResponseState {
         }
     }
 }
+
+// Hashable, as the other errors are.
+const _: () = {
+    const fn hash<T: core::hash::Hash>() {}
+    hash::<ConvolveError>();
+};

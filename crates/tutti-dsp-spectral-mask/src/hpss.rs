@@ -132,7 +132,7 @@ impl Default for HpssConfig {
 }
 
 /// What the mask functions refuse.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum MaskError {
     /// Two grids or frames that must have the same shape do not.
@@ -420,3 +420,9 @@ pub fn hpss_masks<F: Real>(
         percussive,
     })
 }
+
+// Hashable, as the other errors are.
+const _: () = {
+    const fn hash<T: core::hash::Hash>() {}
+    hash::<MaskError>();
+};
