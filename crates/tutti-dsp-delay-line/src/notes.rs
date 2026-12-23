@@ -22,7 +22,7 @@ use tutti_music::NoteDuration;
 /// With the `serde` feature the notes save as `Linked` with the note or as `Each` with the note of
 /// each channel, and are read back through [`TryFrom`], which refuses an empty list and more notes
 /// than there are channels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -32,7 +32,7 @@ pub struct NoteTimes(Notes);
 
 /// What [`NoteTimes`] holds: the first `count` of `notes`, which are one note for every channel when
 /// `linked` and a note for each channel otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Notes {
     linked: bool,
     count: usize,
