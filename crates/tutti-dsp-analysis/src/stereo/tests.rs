@@ -134,3 +134,59 @@ fn an_empty_silent_or_non_finite_block_reads_neutral() {
     // A square that overflows `f64` is no reading either.
     assert_eq!(read(&[1e200], &[1e200]), StereoReading::NEUTRAL);
 }
+
+/// The sums are the means of the products, and those of two stretches of one length average to
+/// those of the two joined, so a follower over each sum reads the recent signal by its level. A
+/// stretch of loud, correlated audio and one of quiet, inverted audio read the loud one, where the
+/// mean of their two correlations is 0.
+#[test]
+fn averaged_sums_are_the_sums_of_the_joined_stretches() {
+    let (loud_l, loud_r) = (noise(512, 1), noise(512, 1));
+    let quiet_l: Vec<f64> = noise(512, 2).iter().map(|v| v * 0.1).collect();
+    let quiet_r: Vec<f64> = quiet_l.iter().map(|v| -v).collect();
+    let a = StereoSums::new(&loud_l, &loud_r).unwrap();
+    let b = StereoSums::new(&quiet_l, &quiet_r).unwrap();
+    let joined = StereoSums::new(
+        &[loud_l.clone(), quiet_l.clone()].concat(),
+        &[loud_r.clone(), quiet_r.clone()].concat(),
+    )
+    .unwrap();
+    let mean = StereoSums {
+        left: (a.left + b.left) / 2.0,
+        right: (a.right + b.right) / 2.0,
+        cross: (a.cross + b.cross) / 2.0,
+        mid: (a.mid + b.mid) / 2.0,
+        side: (a.side + b.side) / 2.0,
+    };
+    for (got, want) in [
+        (mean.left, joined.left),
+        (mean.right, joined.right),
+        (mean.cross, joined.cross),
+        (mean.mid, joined.mid),
+        (mean.side, joined.side),
+    ] {
+        assert!((got - want).abs() < 1e-12, "{got} against {want}");
+    }
+    let squares = |x: &[f64]| x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64;
+    assert!((a.left - squares(&loud_l)).abs() < 1e-12);
+    assert!((b.cross + squares(&quiet_l)).abs() < 1e-12);
+    let correlation = mean.reading().correlation.get();
+    assert!(correlation > 0.9, "{correlation}");
+}
+
+/// A stretch with one bad sample in one channel is NaN in every sum, so no follower takes part of
+/// it, and it reads neutral.
+#[test]
+fn a_non_finite_stretch_is_nan_in_every_sum() {
+    let mut left = noise(64, 1);
+    left[3] = f64::INFINITY;
+    let sums = StereoSums::new(&left, &noise(64, 2)).unwrap();
+    for sum in [sums.left, sums.right, sums.cross, sums.mid, sums.side] {
+        assert!(sum.is_nan(), "{sum}");
+    }
+    assert_eq!(sums.reading(), StereoReading::NEUTRAL);
+    assert_eq!(
+        StereoSums::new::<f64>(&[], &[]).unwrap(),
+        StereoSums::default()
+    );
+}

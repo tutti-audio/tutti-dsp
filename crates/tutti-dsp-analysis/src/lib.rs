@@ -15,7 +15,7 @@
 //!   [`onset_lag`] is where a flux peak's instant lies in its frame, and [`estimate_tempo`] reads
 //!   the tempo from the autocorrelation of the curve under a log-Gaussian prior.
 //! - **Block readings**: [`stereo_reading`] is the correlation, balance and mid and side levels of
-//!   a stereo block, and [`silence_regions`] the stretches of a signal above a threshold.
+//!   a stereo block, [`StereoSums`] the mean products it is read from, which a meter smooths, and [`silence_regions`] the stretches of a signal above a threshold.
 //! - **Peaks and order statistics**: [`parabolic_peak`] refines a spectral peak by parabolic
 //!   interpolation (after Julius O. Smith, *Spectral Audio Signal Processing*, "Sinusoidal Peak
 //!   Interpolation"); [`median`] and
@@ -143,7 +143,7 @@ pub use spectral::{
     spectral_bandwidth, spectral_centroid, spectral_crest, spectral_flatness, spectral_rolloff,
     spectral_slope,
 };
-pub use stereo::{StereoError, StereoReading, stereo_reading};
+pub use stereo::{StereoError, StereoReading, StereoSums, stereo_reading};
 pub use tempo::{
     PriorSpread, TempoCandidate, TempoConfig, TempoError, TempoEstimate, estimate_tempo,
 };

@@ -1,7 +1,7 @@
 //! The stereo reading of a block allocates nothing: it reads two slices and returns a value.
 
 use assert_no_alloc::assert_no_alloc;
-use tutti_dsp_analysis::{StereoReading, stereo_reading};
+use tutti_dsp_analysis::{StereoReading, StereoSums, stereo_reading};
 
 #[test]
 fn the_stereo_reading_of_a_block_runs_without_allocating() {
@@ -20,6 +20,7 @@ fn the_stereo_reading_of_a_block_runs_without_allocating() {
                 StereoReading::NEUTRAL
             );
             assert!(stereo_reading(&left[..10], &right).is_err());
+            total += StereoSums::new(&left, &right).unwrap().reading().side.get();
         }
     });
     assert!(total > 0.0);
