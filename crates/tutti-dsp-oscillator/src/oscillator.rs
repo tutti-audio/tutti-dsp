@@ -162,7 +162,7 @@ impl<F: Real> OscillatorStep<F> {
 /// // 12 kHz at 48 kHz advances a quarter cycle per sample, so the next sample is the peak.
 /// assert!((osc.tick(step) - 1.0).abs() < 1e-6);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Oscillator {
     wave: OscillatorWave,
     phase: RunningPhase,

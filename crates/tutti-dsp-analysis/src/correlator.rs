@@ -7,7 +7,7 @@ use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use tutti_spectrum::{Bin, Complex, FftFloat, SpectrumMut};
 
 /// What a [`Correlator`] refuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum CorrelatorError {
     /// A transform of fewer than two points (none, or one: a one-point real transform has no

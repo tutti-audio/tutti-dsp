@@ -35,7 +35,7 @@ const CYCLE: f64 = 18_446_744_073_709_551_616.0;
 /// let cycle: Vec<f64> = (0..48).map(|_| pulse.tick(step, quarter)).collect();
 /// assert!((cycle[6] - 1.0).abs() < 1e-9 && (cycle[30] + 1.0).abs() < 1e-9);
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PulseOscillator {
     phase: RunningPhase,
 }

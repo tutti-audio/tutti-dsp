@@ -1,7 +1,7 @@
 use tutti_units::{Amplitude, Bipolar, Real};
 
 /// A refusal from [`stereo_reading`]: the two channels have different lengths.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("the left channel has {left} samples and the right {right}")]
 #[non_exhaustive]
 pub struct StereoError {

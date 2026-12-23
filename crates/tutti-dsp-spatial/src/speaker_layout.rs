@@ -10,7 +10,7 @@ use crate::direction_set::{
 };
 
 /// A layout that cannot be panned to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum LayoutError {
     /// No speaker.
@@ -342,6 +342,15 @@ impl AsRef<[Direction]> for SpeakerLayout {
     }
 }
 
+impl<'a> IntoIterator for &'a SpeakerLayout {
+    type Item = &'a Direction;
+    type IntoIter = core::slice::Iter<'a, Direction>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.directions().iter()
+    }
+}
+
 /// The most imaginary speakers that close a layout: a zenith, a nadir and two more is more than any
 /// layout needs.
 const MAX_IMAGINARY: usize = 4;
@@ -553,6 +562,15 @@ impl VbapGains {
 impl AsRef<[f64]> for VbapGains {
     fn as_ref(&self) -> &[f64] {
         self.as_slice()
+    }
+}
+
+impl<'a> IntoIterator for &'a VbapGains {
+    type Item = &'a f64;
+    type IntoIter = core::slice::Iter<'a, f64>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
     }
 }
 

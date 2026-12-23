@@ -77,7 +77,7 @@ impl CrosstalkDesign {
 }
 
 /// A plant that cannot be inverted into filters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum CrosstalkError {
     /// The responses have no frames.

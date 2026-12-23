@@ -57,7 +57,7 @@ impl KeyProfile {
 }
 
 /// What [`estimate_key`] refuses a chroma for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum KeyError {
     /// A column is NaN or infinite.

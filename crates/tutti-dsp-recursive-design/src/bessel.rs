@@ -88,7 +88,7 @@ pub enum NormalizedBy {
 /// assert!((poles[0].re + 2.3222).abs() < 1e-4);
 /// assert_eq!(filter.design(Hz::new(1_000.0), SampleRate::HZ_48000).unwrap().len(), 2);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Bessel {
     filter_type: FilterType,

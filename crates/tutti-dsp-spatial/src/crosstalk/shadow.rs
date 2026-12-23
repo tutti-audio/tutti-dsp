@@ -32,7 +32,7 @@ pub struct ShadowGain(f64);
 const MAX_DELAY: usize = 48_000;
 
 /// A [`ShadowCanceller`] built with a delay it cannot run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("a delay of {delay} frames is not in 1..={max}", delay = delay.get(), max = ShadowCanceller::<f32>::MAX_DELAY.get())]
 pub struct ShadowDelayError {
     /// The delay given.

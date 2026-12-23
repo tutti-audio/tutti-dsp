@@ -83,7 +83,7 @@ impl Rolloff {
 }
 
 /// Why a [`DbapLayout`] cannot be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum DbapError {
     /// No speaker, or more than [`MAX_CHANNELS`] (64).

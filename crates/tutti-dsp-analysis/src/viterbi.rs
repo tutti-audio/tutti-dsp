@@ -200,7 +200,7 @@ impl<F: Real> Transition<F> for StickyTransition<F> {
 }
 
 /// What a [`BandedTransition`] refuses to be built as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum BandedTransitionError {
     /// No pitch positions.

@@ -96,7 +96,7 @@ impl Roots {
 }
 
 /// Why [`AnalogFilter::new`] refused its arguments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum AnalogFilterError {
     /// More than [`MAX_POLES`] poles or zeros, a value that is not finite, or a complex one with

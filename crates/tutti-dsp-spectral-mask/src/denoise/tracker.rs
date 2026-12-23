@@ -46,7 +46,7 @@ const INVERSE_DEGREES_MIN: f64 = 1e-3;
 ///
 /// With the `serde` feature a window saves as its two counts and is read back through
 /// [`new`](Self::new), so a saved window is refused for the same reasons as a built one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -58,7 +58,7 @@ pub struct SearchWindow {
 }
 
 /// What [`SearchWindow::new`] refuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum SearchWindowError {
     /// Fewer than 2 sub-windows: the search needs the current one and a past one.
     #[error("a search window has at least 2 sub-windows, not {0}")]

@@ -345,5 +345,11 @@ impl MinBlep {
     }
 }
 
+// Shared between threads through an `Arc`.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<MinBlepTable>();
+};
+
 #[cfg(test)]
 mod tests;

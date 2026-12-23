@@ -45,7 +45,7 @@ impl Default for IirPassband {
 }
 
 /// A block longer than the oversampler's prepared maximum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("a block of {frames} frames is longer than the prepared maximum of {max}")]
 pub struct IirBlockTooLong {
     /// The frames asked for.
@@ -55,7 +55,7 @@ pub struct IirBlockTooLong {
 }
 
 /// A block to down-sample that is not the length of the block that was opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("the output is {found} frames; the block in flight is {expected}")]
 pub struct IirBlockLengthMismatch {
     /// The frames [`upsample`](IirOversampler::upsample) or [`open`](IirOversampler::open) opened.
@@ -669,6 +669,13 @@ impl<F: Float> IirOversampler<F> {
         Ok(())
     }
 }
+
+// Shared between threads through an `Arc`.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Plan>();
+    send_sync::<IirOversamplingPlan>();
+};
 
 #[cfg(test)]
 mod tests;

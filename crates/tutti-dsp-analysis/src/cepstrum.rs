@@ -26,7 +26,7 @@ const RELATIVE_MAGNITUDE_FLOOR: f64 = 1e-12;
 pub struct CepstrumSize(usize);
 
 /// What a [`Cepstrum`] refuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum CepstrumError {
     /// The signal is longer than the transform.

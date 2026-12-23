@@ -4,7 +4,7 @@ use tutti_spectrum::{Band, Coefficient, ColumnCount, GridError, Spectrum, Spectr
 use tutti_units::Real;
 
 /// What a [`Dct2`] refuses to be built as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum Dct2Error {
     /// A transform of no points.

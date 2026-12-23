@@ -34,7 +34,7 @@ pub struct Route {
 }
 
 /// Why an [`Algorithm`] was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum AlgorithmError {
     /// A route or a carrier names an operator the algorithm does not have.

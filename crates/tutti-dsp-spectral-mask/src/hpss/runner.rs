@@ -10,7 +10,7 @@ use tutti_units::{Latency, Samples};
 use super::{HpssConfig, mask_pair, median_across_bins, median_of, residual_share};
 
 /// Which part of the signal the processor writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     /// The harmonic part: what is steady along time.
     Harmonic,

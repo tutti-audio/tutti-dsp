@@ -31,7 +31,7 @@ const REFLECTION_TOLERANCE: f64 = 1e-6;
 const ENVELOPE_FLOOR: f64 = 1e-24;
 
 /// What an LPC fit or its envelope refuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum LpcError {
     /// An autocorrelation with no lag `order`.

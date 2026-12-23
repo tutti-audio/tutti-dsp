@@ -220,7 +220,7 @@ pub trait Measure {
 }
 
 /// The magnitude `|x|`: a [`Detector`] of it follows the peak level.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Peak;
 
 impl Measure for Peak {
@@ -231,7 +231,7 @@ impl Measure for Peak {
 }
 
 /// The square `x * x`: a [`Detector`] of it follows the mean square, whose root is the RMS level.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MeanSquare;
 
 impl Measure for MeanSquare {

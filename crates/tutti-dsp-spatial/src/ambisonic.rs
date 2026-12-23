@@ -18,13 +18,13 @@ pub use zoom::{AmbisonicZoom, Dominance, ZoomError};
 
 /// An azimuth, or an angle of a rotation, that is NaN or infinite. A source cannot be placed there,
 /// and a field cannot be turned by it: the glide would carry the NaN into every later direction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("an angle that is NaN or infinite cannot place a source or turn a sound field")]
 pub struct NonFiniteAngle;
 
 /// An ambisonic format the coders do not support. Only ACN channel order with SN3D or N3D
 /// normalization is supported.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error(
     "{ordering:?} order with {normalization:?} scaling is not supported: ACN order with SN3D or N3D is"
 )]

@@ -19,7 +19,7 @@ use crate::swap::{
 pub(crate) const CHUNK: usize = 64;
 
 /// The error returned when an impulse response cannot be turned into a [`PartitionedResponse`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum PartitionedResponseError {
     /// An impulse response that is not one channel.
@@ -76,6 +76,7 @@ pub const MAX_PARTITION: usize = 1 << 20;
 /// assert_eq!(response.partition(), Samples::new(4));
 /// assert!(!response.is_zero_latency());
 /// ```
+#[derive(Clone)]
 pub struct PartitionedResponse<F: Float + FftFloat> {
     pub(crate) id: u64,
     rate: SampleRate,
@@ -923,6 +924,13 @@ impl<F: Float + FftFloat> Convolver<F> {
         Ok(())
     }
 }
+
+// Shared between threads through an `Arc`.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<PartitionedResponse<f32>>();
+    send_sync::<PartitionedResponse<f64>>();
+};
 
 #[cfg(test)]
 mod tests;

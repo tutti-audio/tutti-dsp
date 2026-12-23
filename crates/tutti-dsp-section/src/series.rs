@@ -120,6 +120,15 @@ impl<S, const MAX: usize> AsRef<[S]> for Series<S, MAX> {
     }
 }
 
+impl<'a, S, const MAX: usize> IntoIterator for &'a Series<S, MAX> {
+    type Item = &'a S;
+    type IntoIter = core::slice::Iter<'a, S>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.sections[..self.len].iter()
+    }
+}
+
 impl<S: Section, const MAX: usize> Default for Series<S, MAX> {
     fn default() -> Self {
         Self::new()
@@ -331,6 +340,15 @@ impl<S: Section, const MAX: usize> Parallel<S, MAX> {
 impl<S, const MAX: usize> AsRef<[S]> for Parallel<S, MAX> {
     fn as_ref(&self) -> &[S] {
         &self.sections[..self.len]
+    }
+}
+
+impl<'a, S, const MAX: usize> IntoIterator for &'a Parallel<S, MAX> {
+    type Item = &'a S;
+    type IntoIter = core::slice::Iter<'a, S>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.sections[..self.len].iter()
     }
 }
 

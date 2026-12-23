@@ -29,7 +29,7 @@ use tutti_units::{Latency, Real, Samples, StretchFactor, Unit};
 pub struct GrainLength(usize);
 
 /// Why a [`WsolaLayout`] cannot be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum WsolaError {
     /// The search tolerance is longer than the grain: the candidates would not overlap it.
@@ -64,7 +64,7 @@ pub enum WsolaError {
 ///
 /// With the `serde` feature a layout saves as its `grain` and `tolerance` and is read back through
 /// [`new`](Self::new), so a tolerance longer than the grain is refused with its error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WsolaLayout {
     grain: GrainLength,
     tolerance: Samples,

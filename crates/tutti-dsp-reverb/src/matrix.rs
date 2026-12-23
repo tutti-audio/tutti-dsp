@@ -7,7 +7,7 @@ use tutti_units::Real;
 use crate::MAX_LINES;
 
 /// Why a [`Matrix`] cannot mix a given number of lines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum MatrixError {
     /// There are no lines.

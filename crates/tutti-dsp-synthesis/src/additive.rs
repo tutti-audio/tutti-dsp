@@ -193,6 +193,15 @@ impl AsRef<[Partial]> for Partials {
     }
 }
 
+impl<'a> IntoIterator for &'a Partials {
+    type Item = &'a Partial;
+    type IntoIter = core::slice::Iter<'a, Partial>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
 /// The live controls of an [`AdditiveBank`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]

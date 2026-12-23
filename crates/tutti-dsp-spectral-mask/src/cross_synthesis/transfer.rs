@@ -35,7 +35,7 @@ use crate::hpss::MaskError;
 pub struct Lifter(usize);
 
 /// What building a cross-synthesis refuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum CrossSynthesisError {
     /// The transform has fewer than 3 bins, or an odd window: the cepstrum needs an even size of

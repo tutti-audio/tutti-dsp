@@ -164,6 +164,15 @@ impl AsRef<[f64]> for Fir {
     }
 }
 
+impl<'a> IntoIterator for &'a Fir {
+    type Item = &'a f64;
+    type IntoIter = core::slice::Iter<'a, f64>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.taps.iter()
+    }
+}
+
 /// Writes the DTFT of `taps`, `sum h[n] e^(-jwn)`, at each of `frequencies` into `gain`, which is as
 /// long as `frequencies`.
 pub(crate) fn dtft(taps: &[f64], rate: SampleRate, frequencies: &[Hz], gain: &mut [Complex64]) {

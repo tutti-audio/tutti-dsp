@@ -88,7 +88,7 @@ fn train(phase: RunningPhase, step: PhaseStep) -> f64 {
 ///     assert!((got - want).abs() < 1e-12);
 /// }
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Blit {
     phase: RunningPhase,
 }

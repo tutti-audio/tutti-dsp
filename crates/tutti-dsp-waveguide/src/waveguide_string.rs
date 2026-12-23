@@ -59,7 +59,7 @@ impl Default for WaveguideControls {
 
 /// Where a [`WaveguideString`]'s input enters and where its output is read, in whole frames from
 /// the nut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StringTaps {
     /// The frames from the nut to the point the input is injected at.
     pub excitation: Samples,

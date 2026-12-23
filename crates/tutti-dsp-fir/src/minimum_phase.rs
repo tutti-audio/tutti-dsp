@@ -221,6 +221,15 @@ impl AsRef<[f64]> for MinimumPhaseFir {
     }
 }
 
+impl<'a> IntoIterator for &'a MinimumPhaseFir {
+    type Item = &'a f64;
+    type IntoIter = core::slice::Iter<'a, f64>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.taps.iter()
+    }
+}
+
 impl Lti for MinimumPhaseFir {
     /// 0: the response begins at the first tap.
     fn latency(&self) -> Latency {

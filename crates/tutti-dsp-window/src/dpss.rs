@@ -29,7 +29,7 @@ use tutti_units::{Real, Unit};
 pub struct TimeHalfBandwidth(f64);
 
 /// Why [`Dpss::new`] refused its arguments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DpssError {
     /// The length is 0.

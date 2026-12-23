@@ -45,7 +45,7 @@ pub struct HrtfMeasurement<'a, S: Sample> {
 }
 
 /// A set of responses that cannot be rendered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum HrtfError {
     /// The directions are not a set that can be panned between.
@@ -123,7 +123,7 @@ pub(crate) fn resample(impulse_response: &[f64], from: SampleRate, to: SampleRat
 /// directions that finds the base a source lies in. A set holds up to [`DirectionSet::MAX`]
 /// measurements: its size sets the memory of the spectra and the cost of finding a base (one dot
 /// product for each base), and no part of what a block costs, which is nine voices.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HrtfSet<F: Float + FftFloat> {
     directions: DirectionSet,
     /// The left and right spectra of each measurement.
@@ -234,7 +234,7 @@ const POOL: usize = 9;
 /// A pair of convolvers, one for each ear, loaded with the responses of one measurement. Every voice
 /// hears the whole input, so it is always up to date, and is pointed at another measurement's responses
 /// (`Convolver::fade_to`, over no frames) when it has no weight and another measurement needs one.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Voice<F: Float + FftFloat> {
     ears: [Convolver<F>; 2],
     /// The measurement whose responses the convolvers hold.
@@ -300,7 +300,7 @@ struct Voice<F: Float + FftFloat> {
 /// assert!((output[0] - 1.0).abs() < 1e-5); // left ear
 /// assert!((output[16] - 0.5).abs() < 1e-5); // right ear
 /// ```
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HrtfBinaural<F: Float + FftFloat> {
     set: Arc<HrtfSet<F>>,
     voices: Box<[Voice<F>]>,
@@ -520,6 +520,13 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         Ok(())
     }
 }
+
+// Shared between threads through an `Arc`.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<HrtfSet<f32>>();
+    send_sync::<HrtfSet<f64>>();
+};
 
 #[cfg(test)]
 mod tests;

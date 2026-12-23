@@ -13,7 +13,7 @@ use crate::swap::{
 use crate::{FftFloat, PartitionedResponse};
 
 /// Responses that cannot be a matrix of convolutions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum MatrixResponseError {
     /// No input or no output channel.
@@ -48,7 +48,7 @@ pub enum MatrixResponseError {
 /// The paths of one matrix have one rate, one partition and one latency (all
 /// [zero latency](PartitionedResponse::zero_latency), or none), or their outputs would be summed out
 /// of line. Their lengths are their own.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MatrixResponse<F: Float + FftFloat> {
     id: u64,
     inputs: ChannelCount,
@@ -451,6 +451,13 @@ impl<F: Float + FftFloat> MatrixConvolver<F> {
         Ok(())
     }
 }
+
+// Shared between threads through an `Arc`.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<MatrixResponse<f32>>();
+    send_sync::<MatrixResponse<f64>>();
+};
 
 #[cfg(test)]
 mod tests;

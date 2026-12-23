@@ -2,7 +2,7 @@ use tutti_units::{Real, Samples};
 
 /// A refusal from [`LagView::new`]: the lags asked do not fit the correlation without one
 /// aliasing another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 #[error(
     "{negative} negative lags, lag 0 and {positive} positive lags need {} points, not {len}",

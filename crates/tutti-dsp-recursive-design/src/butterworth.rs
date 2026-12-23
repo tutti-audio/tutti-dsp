@@ -35,7 +35,7 @@ use crate::{FilterType, Order, Sos};
 /// filter.frequency_response(ChannelIndex::new(0).unwrap(), &[Hz::new(1_000.0)], &mut gain).unwrap();
 /// assert!((gain[0].norm_sqr() - 0.5).abs() < 1e-12);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Butterworth {
     filter_type: FilterType,
@@ -150,7 +150,7 @@ impl LinkwitzRileyOrder {
 ///     .unwrap();
 /// assert_eq!(lr4.len(), 2);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LinkwitzRiley {
     filter_type: FilterType,

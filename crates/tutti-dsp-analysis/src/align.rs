@@ -20,7 +20,7 @@ const PHAT_FLOOR: f64 = 1e-4;
 const LOBE_FRACTION: f64 = 0.5;
 
 /// Which of the two signals of [`align`] an error names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AlignInput {
     /// The signal the take is compared with.
     Reference,

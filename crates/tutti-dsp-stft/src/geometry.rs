@@ -11,7 +11,7 @@ use crate::StftError;
 ///
 /// [`new`](Self::new) refuses zero and never clamps. The transform is `M` points long (no
 /// zero-padding), so this is also the FFT size.
-#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Unit)]
 #[unit(range(what = "a window of at least one sample", valid = |raw| raw.get() > 0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct WindowLength(Samples);
@@ -19,7 +19,7 @@ pub struct WindowLength(Samples);
 /// The hop size `R` of an STFT, the frames' advance: at least one sample.
 ///
 /// [`new`](Self::new) refuses zero, which would never advance, and never clamps.
-#[derive(Clone, Copy, Debug, PartialEq, Unit)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Unit)]
 #[unit(range(what = "a hop of at least one sample", valid = |raw| raw.get() > 0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct HopSize(Samples);

@@ -23,7 +23,7 @@ pub enum FoldEnd {
 }
 
 /// Why two channel maps cannot be folded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum FoldError {
     /// An end has no channel.

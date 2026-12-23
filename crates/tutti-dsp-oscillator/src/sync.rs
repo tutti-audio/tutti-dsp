@@ -44,7 +44,7 @@ const CYCLE: u128 = 1 << 64;
 /// let out: Vec<f32> = (0..96).map(|_| osc.tick(master, slave)).collect();
 /// assert!((out[49] - out[1]).abs() < 1e-3);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SyncedOscillator {
     wave: OscillatorWave,
     slave: RunningPhase,

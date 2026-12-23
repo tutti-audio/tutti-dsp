@@ -17,7 +17,7 @@ use tutti_units::{
 pub struct TableSize(usize);
 
 /// Why a [`Wavetable`] cannot be built from some waveforms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum WavetableError {
     /// No waveforms were given.

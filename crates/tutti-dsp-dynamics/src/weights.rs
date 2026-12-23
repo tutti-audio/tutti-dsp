@@ -59,7 +59,7 @@ impl ChannelWeight {
 ///
 /// With the `serde` feature the weights save as the list of weights and are read back through
 /// [`new`](Self::new), which refuses an empty list.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -98,7 +98,7 @@ impl<'a> IntoIterator for &'a ChannelWeights {
 }
 
 /// A channel map [`channel_weights`] cannot weigh.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum ChannelWeightError {
     /// An ambisonic signal has no speaker angles to weigh by.

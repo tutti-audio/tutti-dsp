@@ -40,7 +40,7 @@ struct Notes {
 }
 
 /// Why a [`NoteTimes`] could not be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum NoteTimesError {
     /// No note was given.

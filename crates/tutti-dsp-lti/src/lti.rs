@@ -16,7 +16,7 @@ use tutti_units::{Db, Hz, Latency, Tail};
 /// };
 /// assert_eq!(error.to_string(), "output 2 does not exist: the system has 2 outputs");
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("output {} does not exist: the system has {} outputs", output.get(), outputs.count())]
 pub struct OutputOutOfRange {
     /// The output asked for.
@@ -35,7 +35,7 @@ pub struct OutputOutOfRange {
 /// let error = ResponseError::Length { frequencies: 3, gain: 2 };
 /// assert_eq!(error.to_string(), "3 frequencies asked for, 2 places to write the gains");
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum ResponseError {
     /// The output asked for is not one the system has.

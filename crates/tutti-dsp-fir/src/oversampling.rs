@@ -48,7 +48,7 @@ impl Default for Passband {
 }
 
 /// A block longer than the oversampler's prepared maximum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("a block of {frames} frames is longer than the prepared maximum of {max}")]
 pub struct BlockTooLong {
     /// The frames asked for.
@@ -58,7 +58,7 @@ pub struct BlockTooLong {
 }
 
 /// A block to down-sample that is not the length of the block that was opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("the output is {found} frames; the block in flight is {expected}")]
 pub struct BlockLengthMismatch {
     /// The frames [`upsample`](Oversampler::upsample) or [`open`](Oversampler::open) opened.
@@ -710,6 +710,13 @@ impl<F: Float> Oversampler<F> {
         Ok(())
     }
 }
+
+// Shared between threads through an `Arc`.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<Plan>();
+    send_sync::<OversamplingPlan>();
+};
 
 #[cfg(test)]
 mod tests;

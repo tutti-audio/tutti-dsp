@@ -140,7 +140,7 @@ impl<F: Real> Lerp for F {
 /// let at: Vec<u64> = ramp.block(Samples::new(2)).map(|p| p.get().get()).collect();
 /// assert_eq!(at, [50, 100]);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Position(ReadPosition);
 
 impl Position {

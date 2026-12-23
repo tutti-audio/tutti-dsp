@@ -50,7 +50,7 @@ pub(super) fn sn3d(order: u8, direction: Direction) -> [f64; MAX_CHANNELS] {
 }
 
 /// Why a [`Harmonics`] or an [`AmbisonicEncoder`] was not built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum HarmonicsError {
     /// A format other than ACN order with SN3D or N3D scaling.
     #[error(transparent)]
@@ -149,6 +149,15 @@ impl Harmonics {
 impl AsRef<[f64]> for Harmonics {
     fn as_ref(&self) -> &[f64] {
         self.as_slice()
+    }
+}
+
+impl<'a> IntoIterator for &'a Harmonics {
+    type Item = &'a f64;
+    type IntoIter = core::slice::Iter<'a, f64>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
     }
 }
 

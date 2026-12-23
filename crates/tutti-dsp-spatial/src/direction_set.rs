@@ -15,7 +15,7 @@ const COINCIDENT: f64 = 1e-6;
 const PARALLEL: f64 = 1e-9;
 
 /// A set of directions that cannot be panned between.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum DirectionSetError {
     /// No direction.

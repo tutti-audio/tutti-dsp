@@ -37,7 +37,7 @@ const SIGMA_DELTA_TAPS: [[f64; 4]; 4] = [
 ];
 
 /// A noise transfer function that cannot be an error-feedback filter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Error)]
 #[non_exhaustive]
 pub enum NoiseShapingError {
     /// The list of taps is empty: `NTF(z) = 1` shapes nothing.

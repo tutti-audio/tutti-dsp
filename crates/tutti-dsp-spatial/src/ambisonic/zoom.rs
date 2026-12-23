@@ -46,7 +46,7 @@ impl Default for Dominance {
 }
 
 /// An [`AmbisonicZoom`] that cannot be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum ZoomError {
     /// A format other than ACN order with SN3D or N3D scaling.

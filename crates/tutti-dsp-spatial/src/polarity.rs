@@ -2,7 +2,7 @@ use tutti_buffers::{Block, BlockMismatch, ChannelCount, ChannelIndex, Float, MAX
 use tutti_units::{Latency, Tail};
 
 /// A channel an inversion names that the width lacks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("channel {} is not in a width of {} channels", channel.get(), width.count())]
 pub struct ChannelOutOfRange {
     /// The channel named.

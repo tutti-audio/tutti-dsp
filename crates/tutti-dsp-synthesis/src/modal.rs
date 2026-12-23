@@ -119,6 +119,15 @@ impl AsRef<[Mode]> for Modes {
     }
 }
 
+impl<'a> IntoIterator for &'a Modes {
+    type Item = &'a Mode;
+    type IntoIter = core::slice::Iter<'a, Mode>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
 /// The live controls of a [`ModalBank`]: the first mode now.
 ///
 /// Every other mode keeps its configured ratio to the first one's frequency and to its decay, so

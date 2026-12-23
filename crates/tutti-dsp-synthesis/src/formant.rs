@@ -356,6 +356,15 @@ impl AsRef<[Formant]> for Formants {
     }
 }
 
+impl<'a> IntoIterator for &'a Formants {
+    type Item = &'a Formant;
+    type IntoIter = core::slice::Iter<'a, Formant>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
 /// The controls of a [`FormantFilter`]: a vowel, a second one and how far the way there the
 /// filter is.
 ///
