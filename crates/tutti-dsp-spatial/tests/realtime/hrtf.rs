@@ -41,7 +41,13 @@ fn a_binaural_render_runs_without_allocating() {
         )
         .unwrap(),
     );
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(10.0), Samples::new(64));
+    let mut renderer = HrtfBinaural::new(
+        Arc::clone(&set),
+        SampleRate::HZ_48000,
+        direction(10.0),
+        Samples::new(64),
+    )
+    .unwrap();
     let mut input = [0.25f32; FRAMES];
     input[2] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];
@@ -104,7 +110,13 @@ fn a_large_set_retargets_and_renders_without_allocating() {
         .unwrap(),
     );
     assert_eq!(set.len(), COUNT);
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(3), Samples::new(64));
+    let mut renderer = HrtfBinaural::new(
+        Arc::clone(&set),
+        SampleRate::HZ_48000,
+        direction(3),
+        Samples::new(64),
+    )
+    .unwrap();
     let input = [0.25f32; FRAMES];
     let mut output = [0.0f32; 2 * FRAMES];
     assert_no_alloc(|| {

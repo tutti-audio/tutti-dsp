@@ -146,7 +146,7 @@ pub use direction_set::{DirectionSet, DirectionSetError};
 pub use distance::{Distance, DistanceDesign, DistanceError, ReferenceDistance};
 pub use fold::{Fold, FoldEnd, FoldError, FoldLevels, Route};
 #[cfg(feature = "fft")]
-pub use hrtf::{HrtfBinaural, HrtfError, HrtfMeasurement, HrtfSet};
+pub use hrtf::{HrtfBinaural, HrtfError, HrtfMeasurement, HrtfRateMismatch, HrtfSet};
 pub use pan::{PanLaw, balance_gains_in, pan_gains};
 pub use polarity::{ChannelOutOfRange, Polarity};
 pub use speaker_layout::{LayoutError, RING, SpeakerLayout, SpreadAngle, VbapGains};

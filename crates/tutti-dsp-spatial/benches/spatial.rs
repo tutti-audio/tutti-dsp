@@ -184,7 +184,8 @@ fn binaural(c: &mut Criterion) {
         })
         .collect();
     let set = Arc::new(HrtfSet::<f32>::new(&measurements, RATE, RATE, Samples::new(64)).unwrap());
-    let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(10.0), Samples::new(240));
+    let mut renderer =
+        HrtfBinaural::new(Arc::clone(&set), RATE, direction(10.0), Samples::new(240)).unwrap();
     let (input, mut output) = (signal(1), vec![0.0f32; 2 * FRAMES]);
     let mut azimuth = 0.0;
     c.bench_function("hrtf_binaural_512_frames_256_taps_moving", |b| {

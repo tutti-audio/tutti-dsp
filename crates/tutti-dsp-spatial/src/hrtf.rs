@@ -77,6 +77,17 @@ pub enum HrtfError {
     Convolver(#[from] PartitionedResponseError),
 }
 
+/// A renderer asked to run at another rate than its set was built for. Nothing here resamples at
+/// that point: [`HrtfSet::new`] takes the rate the set is played at.
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+#[error("the set was built for {set:?} and the renderer runs at {renderer:?}")]
+pub struct HrtfRateMismatch {
+    /// The set's rate.
+    pub set: SampleRate,
+    /// The renderer's.
+    pub renderer: SampleRate,
+}
+
 /// A response `impulse_response` measured at `from` read at `to`: the band-limited interpolation `y(t) = Σ x[m]
 /// w(t - m)` at the output frames' positions (Julius O. Smith, *Physical Audio Signal Processing*,
 /// "Windowed Sinc Interpolation"), with the kernel's cutoff at the lower Nyquist so a response brought
@@ -286,7 +297,8 @@ struct Voice<F: Float + FftFloat> {
 /// ];
 /// let rate = SampleRate::HZ_48000;
 /// let set = Arc::new(HrtfSet::<f32>::new(&measurements, rate, rate, Samples::new(8)).unwrap());
-/// let mut renderer = HrtfBinaural::new(Arc::clone(&set), direction(30.0), Samples::new(16));
+/// let mut renderer =
+///     HrtfBinaural::new(Arc::clone(&set), rate, direction(30.0), Samples::new(16)).unwrap();
 ///
 /// let mut input = [0.0f32; 16];
 /// input[0] = 1.0;
@@ -313,16 +325,31 @@ pub struct HrtfBinaural<F: Float + FftFloat> {
 }
 
 impl<F: Float + FftFloat> HrtfBinaural<F> {
-    /// A silent renderer of `set` placed at `direction`, whose weights glide to another direction's
-    /// in `steps` frames. Allocates.
+    /// A silent renderer of `set` that runs at `rate`, placed at `direction`, whose weights glide to
+    /// another direction's in `steps` frames. Allocates.
     ///
     /// A `direction` no base of the set contains is placed as [`retarget`](Self::retarget) places it.
+    ///
+    /// # Errors
+    ///
+    /// [`HrtfRateMismatch`] when `rate` is not [`set.rate()`](HrtfSet::rate): the set's responses
+    /// played at another rate would move the ears' cues in frequency and time.
     ///
     /// # Panics
     ///
     /// Never: the responses of a set are at its rate.
-    #[must_use]
-    pub fn new(set: Arc<HrtfSet<F>>, direction: Direction, steps: Samples) -> Self {
+    pub fn new(
+        set: Arc<HrtfSet<F>>,
+        rate: SampleRate,
+        direction: Direction,
+        steps: Samples,
+    ) -> Result<Self, HrtfRateMismatch> {
+        if rate != set.rate {
+            return Err(HrtfRateMismatch {
+                set: set.rate,
+                renderer: rate,
+            });
+        }
         let count = set.ears.len();
         let mut renderer = Self {
             voices: set
@@ -349,7 +376,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
         renderer.target.copy_from_slice(&renderer.next);
         renderer.from.copy_from_slice(&renderer.next);
         renderer.assign_voices();
-        renderer
+        Ok(renderer)
     }
 
     /// Gives every measurement that has weight in `to` a voice: one that holds its responses, or a
