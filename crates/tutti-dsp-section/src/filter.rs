@@ -83,7 +83,7 @@ impl<S: Section> Filter<S> {
     pub fn new(width: ChannelCount, initial: S, steps: Samples) -> Self {
         Self {
             width,
-            coefficients: Ramp::new(initial).steps(steps),
+            coefficients: Ramp::new(initial).with_steps(steps),
             states: vec![S::State::default(); width.count()].into_boxed_slice(),
             tail: Cell::new(None),
         }

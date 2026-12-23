@@ -67,7 +67,7 @@ fn a_random_lfo_advances_locates_and_reads_without_allocating() {
             SampleRate::HZ_48000,
         ),
     ]
-    .map(|lfo| lfo.delay(Seconds::new(0.5)));
+    .map(|lfo| lfo.with_delay(Seconds::new(0.5)));
     let mut peak = 0.0f64;
     assert_no_alloc(|| {
         for lfo in &mut lfos {
@@ -110,8 +110,8 @@ fn building_and_steering_an_lfo_runs_without_allocating() {
             LfoWave::SawtoothDown,
         ] {
             let mut lfo = Lfo::new(wave, Hz::new(3.0), SampleRate::HZ_48000)
-                .delay(Seconds::new(0.01))
-                .fade_in(Seconds::new(0.02));
+                .with_delay(Seconds::new(0.01))
+                .with_fade_in(Seconds::new(0.02));
             for round in 0..50 {
                 lfo.retarget(Hz::new(1.0 + f64::from(round)), SampleRate::HZ_44100);
                 lfo.advance(Samples::new(100));

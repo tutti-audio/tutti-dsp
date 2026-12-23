@@ -8,7 +8,7 @@ use tutti_units::{Db, Hz, Latency, SampleRate, SampleSpan, Samples, Tail, Unit};
 
 use crate::{FirDesign, FirError, FirResponse, Stopband};
 
-/// The attenuation of an [`Oversampling`] until [`attenuation`](Oversampling::attenuation) sets it:
+/// The attenuation of an [`Oversampling`] until [`with_attenuation`](Oversampling::with_attenuation) sets it:
 /// 100 dB puts the images of a tone 100 dB below it, past what a 16-bit signal resolves and a few dB
 /// under what `f32` does, for about 70 taps in the first stage.
 const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(100.0)).unwrap();
@@ -115,15 +115,15 @@ impl OversamplingFactor {
 /// A half-band oversampler, described without a sample rate: a cascade of 2x stages that takes a
 /// block up by 2, 4 or 8, lets the caller process it at the higher rate, and brings it back down.
 ///
-/// Built as `Oversampling::new(factor)` and the options [`attenuation`](Self::attenuation) and
-/// [`passband`](Self::passband); [`plan`](Self::plan) binds the rate.
+/// Built as `Oversampling::new(factor)` and the options [`with_attenuation`](Self::with_attenuation) and
+/// [`with_passband`](Self::with_passband); [`plan`](Self::plan) binds the rate.
 ///
 /// # Planner and state
 ///
 /// An [`Oversampling`] describes the oversampler (its [`OversamplingFactor`], the stopband
 /// attenuation and the [`Passband`]) with no rate; [`plan`](Oversampling::plan) binds a rate and
 /// designs the filters into an [`OversamplingPlan`], immutable and cheap to clone (the taps sit
-/// behind an `Arc`). [`OversamplingPlan::state`] allocates the [`Oversampler`] of a width, with its
+/// behind an `Arc`). [`OversamplingPlan::oversampler`] allocates the [`Oversampler`] of a width, with its
 /// delay lines and the buffers of the oversampled signal. Both run on the control side;
 /// [`Oversampler::upsample`] and [`Oversampler::downsample`] allocate nothing.
 ///
@@ -186,7 +186,7 @@ impl OversamplingFactor {
 /// use tutti_units::{SampleRate, Samples};
 ///
 /// let plan = Oversampling::new(OversamplingFactor::X2).plan(SampleRate::HZ_48000).unwrap();
-/// let mut os = plan.state::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
+/// let mut os = plan.oversampler::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
 ///
 /// let input = [0.0f32; 64];
 /// os.upsample(&Planes::mono(&input)).unwrap();
@@ -220,14 +220,14 @@ impl Oversampling {
     /// passband is attenuated by, and about the size of the passband's ripple
     /// (`10^(-attenuation / 20)`). A [`Stopband`] is above 0 dB and within what the taps resolve.
     #[must_use]
-    pub const fn attenuation(mut self, attenuation: Stopband) -> Self {
+    pub const fn with_attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }
 
     /// The edge of the flat band.
     #[must_use]
-    pub const fn passband(mut self, passband: Passband) -> Self {
+    pub const fn with_passband(mut self, passband: Passband) -> Self {
         self.passband = passband;
         self
     }
@@ -261,7 +261,7 @@ impl Oversampling {
             let transition = base * (two_j - passband).min(two_j / 2.0);
             let stage_rate = scaled(f64::from(2u32 << j))?;
             let fir = FirDesign::new(FirResponse::HalfBand, Hz::new(transition))
-                .attenuation(self.attenuation)
+                .with_attenuation(self.attenuation)
                 .design(stage_rate)?;
             let delay = fir.delay().get();
             let outer: Box<[f64]> = fir.taps().iter().copied().step_by(2).collect();
@@ -396,7 +396,11 @@ impl OversamplingPlan {
     /// and oversampled signal in `F`. This allocates; call it while setting up, not from the audio
     /// callback.
     #[must_use]
-    pub fn state<F: Float>(&self, width: ChannelCount, max_block: MaxBlock) -> Oversampler<F> {
+    pub fn oversampler<F: Float>(
+        &self,
+        width: ChannelCount,
+        max_block: MaxBlock,
+    ) -> Oversampler<F> {
         let stages = self.shared.taps.len();
         let block = max_block.get();
         let channels = width.count();
@@ -518,7 +522,7 @@ fn down_stage<F: Float, O: Float>(
 }
 
 /// The oversampler of a width: the delay lines of every stage and the buffers of the oversampled
-/// signal, for blocks of at most the `max_block` of [`OversamplingPlan::state`]. `F` is the format
+/// signal, for blocks of at most the `max_block` of [`OversamplingPlan::oversampler`]. `F` is the format
 /// the filters and the oversampled signal run in.
 ///
 /// A block goes through [`upsample`](Self::upsample), is processed at the higher rate in

@@ -18,7 +18,7 @@ fn an_oversampler_runs_its_blocks_without_allocating() {
         let plan = Oversampling::new(factor)
             .plan(SampleRate::HZ_48000)
             .unwrap();
-        let mut oversampler = plan.state::<f32>(
+        let mut oversampler = plan.oversampler::<f32>(
             ChannelCount::STEREO,
             MaxBlock::new(Samples::new(FRAMES)).unwrap(),
         );

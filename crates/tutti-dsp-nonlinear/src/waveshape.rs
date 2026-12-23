@@ -168,7 +168,7 @@ pub(crate) enum Form {
 /// use tutti_dsp_nonlinear::{Antialiasing, Curve, SecondOrderCurve, Waveshape};
 ///
 /// assert_eq!(Waveshape::new(Curve::Tanh).antialiasing(), Antialiasing::Off);
-/// let shape = Waveshape::new(Curve::Tanh).first_order();
+/// let shape = Waveshape::new(Curve::Tanh).with_first_order_antialiasing();
 /// assert_eq!((shape.curve(), shape.antialiasing()), (Curve::Tanh, Antialiasing::FirstOrder));
 /// let clip = Waveshape::second_order(SecondOrderCurve::HardClip);
 /// assert_eq!((clip.curve(), clip.antialiasing()), (Curve::HardClip, Antialiasing::SecondOrder));
@@ -200,7 +200,7 @@ impl Waveshape {
     /// This shape's curve with [`Antialiasing::FirstOrder`], which every curve has, whatever order
     /// it had.
     #[must_use]
-    pub const fn first_order(self) -> Self {
+    pub const fn with_first_order_antialiasing(self) -> Self {
         Self {
             form: Form::FirstOrder(self.curve()),
         }

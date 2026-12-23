@@ -323,7 +323,7 @@ fn orders_of(curve: Curve) -> impl Iterator<Item = Antialiasing> {
 fn shape_at(curve: Curve, order: Antialiasing) -> Waveshape {
     match (order, curve) {
         (Antialiasing::Off, _) => Waveshape::new(curve),
-        (Antialiasing::FirstOrder, _) => Waveshape::new(curve).first_order(),
+        (Antialiasing::FirstOrder, _) => Waveshape::new(curve).with_first_order_antialiasing(),
         (Antialiasing::SecondOrder, Curve::HardClip) => {
             Waveshape::second_order(SecondOrderCurve::HardClip)
         }
@@ -399,7 +399,11 @@ fn first_order_tanh_clip_is_its_antiderivative_at_chosen_segments() {
         (1.5, -0.5, (cosh_ln(1.5) - 0.125) / 2.0),
     ];
     for (before, now, want) in cases {
-        let mut waveshaper = shaper::<f64>(Waveshape::new(Curve::TanhClip).first_order(), 1, 1.0);
+        let mut waveshaper = shaper::<f64>(
+            Waveshape::new(Curve::TanhClip).with_first_order_antialiasing(),
+            1,
+            1.0,
+        );
         let y = run(&mut waveshaper, None, &[vec![before, now]]).remove(0);
         assert!(
             (y[1] - want).abs() < 1e-13,
@@ -423,8 +427,11 @@ fn first_order_tanh_clip_is_the_numerical_integral_of_the_curve() {
             (-4.0, -0.1),
             (0.05, 6.0),
         ] {
-            let mut waveshaper =
-                shaper::<f64>(Waveshape::new(Curve::TanhClip).first_order(), 1, drive);
+            let mut waveshaper = shaper::<f64>(
+                Waveshape::new(Curve::TanhClip).with_first_order_antialiasing(),
+                1,
+                drive,
+            );
             let y = run(&mut waveshaper, None, &[vec![before, now]]).remove(0);
             let want = mean(|t| closed(Curve::TanhClip, t, drive), before, now, 400_000);
             assert!(
@@ -1075,7 +1082,7 @@ fn a_curve_converts_to_its_second_order_name_and_back() {
 fn each_constructor_yields_the_curve_and_order_it_names() {
     for curve in CURVES {
         let off = Waveshape::new(curve);
-        let first = off.first_order();
+        let first = off.with_first_order_antialiasing();
         for (shape, order) in [(off, Antialiasing::Off), (first, Antialiasing::FirstOrder)] {
             assert_eq!(shape.curve(), curve, "{curve:?}");
             assert_eq!(shape.antialiasing(), order, "{curve:?}");
@@ -1103,7 +1110,11 @@ fn each_constructor_yields_the_curve_and_order_it_names() {
 /// of `0.5` reads half of it (the history is 0) where it read the full `0.5` before.
 #[test]
 fn the_history_is_per_channel_and_a_reset_clears_it() {
-    let mut waveshaper = shaper::<f32>(Waveshape::new(Curve::HardClip).first_order(), 2, 1.0);
+    let mut waveshaper = shaper::<f32>(
+        Waveshape::new(Curve::HardClip).with_first_order_antialiasing(),
+        2,
+        1.0,
+    );
     let out = run(&mut waveshaper, None, &[vec![0.5; 4], vec![0.0; 4]]);
     assert!(out[1].iter().all(|&y| y == 0.0));
     assert_eq!(out[0][3], 0.5);
@@ -1334,7 +1345,7 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
     let x: Vec<Vec<f32>> = (0..2).map(|c| scaled_noise(700, 40 + c, 0.8)).collect();
     for shape in [
         Waveshape::new(Curve::Tanh),
-        Waveshape::new(Curve::SoftCrush).first_order(),
+        Waveshape::new(Curve::SoftCrush).with_first_order_antialiasing(),
         Waveshape::second_order(SecondOrderCurve::Softsign),
         Waveshape::second_order(SecondOrderCurve::HardClip),
     ] {
@@ -1357,7 +1368,7 @@ fn any_cut_of_the_stream_renders_the_same_bits() {
 fn a_non_finite_input_does_not_latch() {
     for shape in [
         Waveshape::new(Curve::Tanh),
-        Waveshape::new(Curve::Tanh).first_order(),
+        Waveshape::new(Curve::Tanh).with_first_order_antialiasing(),
         Waveshape::second_order(SecondOrderCurve::Softsign),
         Waveshape::second_order(SecondOrderCurve::HardClip),
     ] {
@@ -1385,7 +1396,11 @@ fn a_non_finite_input_does_not_latch() {
 /// the block is `BlockMismatch::Frames`.
 #[test]
 fn a_block_of_another_shape_is_refused_untouched() {
-    let mut shaper = shaper::<f32>(Waveshape::new(Curve::Tanh).first_order(), 2, 1.0);
+    let mut shaper = shaper::<f32>(
+        Waveshape::new(Curve::Tanh).with_first_order_antialiasing(),
+        2,
+        1.0,
+    );
     let (_, result) = testing::run(&[vec![0.5f32; 8]], |block| shaper.process(None, block));
     assert!(
         matches!(result, Err(BlockMismatch::Input { .. })),
@@ -1443,7 +1458,7 @@ fn oversampled_energy(curve: Curve, factor: Option<OversamplingFactor>) -> f64 {
         .plan(SampleRate::HZ_44100)
         .unwrap();
     let max = MaxBlock::new(Samples::new(ALIAS_FRAMES)).unwrap();
-    let mut oversampler = plan.state::<f32>(mono, max);
+    let mut oversampler = plan.oversampler::<f32>(mono, max);
     oversampler
         .upsample(&Planes::new(&x, mono).unwrap())
         .unwrap();

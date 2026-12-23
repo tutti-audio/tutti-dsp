@@ -119,7 +119,7 @@ impl<F: Float> StereoWidening<F> {
     #[must_use]
     pub fn new(steps: Samples) -> Self {
         Self {
-            width: Ramp::new(F::from_unit(StereoWidth::NEUTRAL)).steps(steps),
+            width: Ramp::new(F::from_unit(StereoWidth::NEUTRAL)).with_steps(steps),
         }
     }
 

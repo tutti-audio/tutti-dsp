@@ -18,7 +18,7 @@ let rate = SampleRate::HZ_48000;
 let design = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
     .design(Hz::new(2_000.0), rate)
     .unwrap();
-let mut filter = Filter::new(ChannelCount::STEREO, design.svf::<f32, 2>().unwrap(), Samples::new(16));
+let mut filter = Filter::new(ChannelCount::STEREO, design.to_svf::<f32, 2>().unwrap(), Samples::new(16));
 
 let input = [0.5f32; 2 * 64];
 let mut output = [0.0f32; 2 * 64];

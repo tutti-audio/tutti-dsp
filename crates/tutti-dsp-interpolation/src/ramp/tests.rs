@@ -60,7 +60,7 @@ fn a_rate_of_zero_is_the_slowest_ramp_and_a_bad_rate_lands_at_once() {
 /// directly or after stepping there.
 #[test]
 fn a_step_reads_the_closed_form_and_lands_on_the_target() {
-    let mut g = Ramp::new(2.0f32).steps(samples(8));
+    let mut g = Ramp::new(2.0f32).with_steps(samples(8));
     g.retarget(10.0);
     for k in 0..8usize {
         let want = 2.0 + 8.0 * (k as f32 / 8.0);
@@ -79,7 +79,7 @@ fn a_step_reads_the_closed_form_and_lands_on_the_target() {
 /// A new target starts from the current value, not from the old start or target.
 #[test]
 fn a_retarget_mid_flight_starts_from_the_value_in_flight() {
-    let mut g = Ramp::new(0.0f32).steps(samples(4));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(4));
     g.retarget(4.0);
     g.advance(samples(2));
     g.retarget(0.0);
@@ -99,10 +99,10 @@ fn a_count_past_u32_saturates() {
 /// step `n` reads the target; a ramp that starts on its target blends none.
 #[test]
 fn the_blended_frames_stop_one_short_of_the_last_step() {
-    let mut g = Ramp::new(0.0f32).steps(samples(16));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(16));
     g.retarget(1.0);
     assert_eq!(g.block(samples(64)).blended(), samples(15));
-    let mut g = Ramp::new(0.0f32).steps(samples(16));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(16));
     g.retarget(1.0);
     assert_eq!(g.block(samples(4)).blended(), samples(4));
     g.advance(samples(6));
@@ -110,7 +110,7 @@ fn the_blended_frames_stop_one_short_of_the_last_step() {
     assert_eq!(g.clone().block(samples(64)).blended(), samples(5));
     g.advance(samples(5));
     assert_eq!(g.block(samples(64)).blended(), samples(0));
-    let mut same = Ramp::new(3.0f32).steps(samples(16));
+    let mut same = Ramp::new(3.0f32).with_steps(samples(16));
     same.retarget(3.0);
     assert_eq!(same.block(samples(64)).blended(), samples(0));
 }
@@ -119,7 +119,7 @@ fn the_blended_frames_stop_one_short_of_the_last_step() {
 /// the ramp has taken the block's steps when the block returns.
 #[test]
 fn a_block_reads_the_steps_after_the_taken_ones_and_takes_them() {
-    let mut g = Ramp::new(0.0f32).steps(samples(4));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(4));
     g.retarget(1.0);
     let values: Vec<f32> = g.block(samples(6)).collect();
     assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
@@ -131,12 +131,12 @@ fn a_block_reads_the_steps_after_the_taken_ones_and_takes_them() {
 #[test]
 fn the_values_do_not_depend_on_how_the_frames_are_split_into_blocks() {
     let whole = {
-        let mut g = Ramp::new(-3.0f64).steps(samples(37));
+        let mut g = Ramp::new(-3.0f64).with_steps(samples(37));
         g.retarget(5.0);
         g.block(samples(60)).collect::<Vec<f64>>()
     };
     for split in [1, 7, 16, 36, 37, 38, 59] {
-        let mut g = Ramp::new(-3.0f64).steps(samples(37));
+        let mut g = Ramp::new(-3.0f64).with_steps(samples(37));
         g.retarget(5.0);
         let mut parts: Vec<f64> = g.block(samples(split)).collect();
         parts.extend(g.block(samples(60 - split)));
@@ -148,7 +148,7 @@ fn the_values_do_not_depend_on_how_the_frames_are_split_into_blocks() {
 /// length and target do not change.
 #[test]
 fn a_block_is_a_copy_of_the_ramp_as_it_was() {
-    let mut g = Ramp::new(0.0f32).steps(samples(4));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(4));
     g.retarget(4.0);
     let block = g.block(samples(2));
     g.retarget(100.0);
@@ -162,7 +162,7 @@ fn a_block_is_a_copy_of_the_ramp_as_it_was() {
 #[test]
 fn a_ramp_lands_on_its_target_to_the_bit() {
     let (a, b) = (1.0e8_f32, 1.0_f32);
-    let mut g = Ramp::new(a).steps(samples(3));
+    let mut g = Ramp::new(a).with_steps(samples(3));
     g.retarget(b);
     assert_eq!(g.value_at(samples(3)).to_bits(), b.to_bits());
     assert_eq!(g.value_at(samples(0)).to_bits(), a.to_bits());
@@ -198,7 +198,7 @@ fn a_position_ramp_retargeted_by_rate_takes_the_distance_over_the_rate_in_steps(
 /// and `target` reports it throughout.
 #[test]
 fn jumping_to_the_target_finishes_the_ramp() {
-    let mut g = Ramp::new(0.0f32).steps(samples(100));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(100));
     g.retarget(8.0);
     g.advance(samples(10));
     assert_eq!(g.target(), 8.0);
@@ -212,13 +212,13 @@ fn jumping_to_the_target_finishes_the_ramp() {
 /// at rest stays at rest, and one in flight keeps its remaining steps.
 #[test]
 fn a_target_the_ramp_already_has_leaves_it_as_it_is() {
-    let mut rest = Ramp::new(1.0f32).steps(samples(50));
+    let mut rest = Ramp::new(1.0f32).with_steps(samples(50));
     rest.retarget(1.0);
     rest.retarget_in(1.0, samples(9));
     rest.retarget_by(1.0, Steps::Fixed(samples(9)));
-    assert_eq!(rest, Ramp::new(1.0f32).steps(samples(50)));
+    assert_eq!(rest, Ramp::new(1.0f32).with_steps(samples(50)));
     assert!(!rest.is_moving());
-    let mut g = Ramp::new(0.0f32).steps(samples(8));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(8));
     g.retarget(8.0);
     g.advance(samples(2));
     let in_flight = g;
@@ -235,7 +235,7 @@ fn a_target_the_ramp_already_has_leaves_it_as_it_is() {
 #[test]
 fn a_target_that_is_not_finite_is_ignored() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let mut g = Ramp::new(0.0f64).steps(samples(4));
+        let mut g = Ramp::new(0.0f64).with_steps(samples(4));
         g.retarget(bad);
         g.retarget_in(bad, samples(3));
         g.retarget_by(bad, Steps::Fixed(samples(3)));
@@ -246,7 +246,7 @@ fn a_target_that_is_not_finite_is_ignored() {
         g.retarget(bad);
         let values: Vec<f64> = g.block(samples(4)).collect();
         assert_eq!(values, [0.75, 1.0, 1.0, 1.0], "{bad}");
-        let mut f = Ramp::new(0.0f32).steps(samples(4));
+        let mut f = Ramp::new(0.0f32).with_steps(samples(4));
         f.retarget(bad as f32);
         f.retarget(1.0);
         assert_eq!(
@@ -277,7 +277,7 @@ fn the_distance_is_the_absolute_difference_in_the_values_own_unit() {
 /// A block is fused: once it is exhausted it stays so.
 #[test]
 fn a_block_that_ended_stays_ended() {
-    let mut g = Ramp::new(0.0f32).steps(samples(4));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(4));
     g.retarget(1.0);
     let mut block = g.block(samples(2));
     assert_eq!(
@@ -292,7 +292,7 @@ fn a_block_that_ended_stays_ended() {
 #[test]
 fn a_ramp_over_any_real_lands_exactly_on_its_target() {
     fn check<F: Real>(from: F, to: F) {
-        let mut ramp = Ramp::new(from).steps(samples(7));
+        let mut ramp = Ramp::new(from).with_steps(samples(7));
         ramp.retarget(to);
         assert_eq!(ramp.value_at(samples(0)), from);
         let last = ramp.block(samples(7)).last().unwrap();
@@ -308,7 +308,7 @@ fn a_ramp_over_any_real_lands_exactly_on_its_target() {
 /// every value of that ramp is the same, and its steps still count.
 #[test]
 fn advance_over_no_frames_takes_no_step() {
-    let mut g = Ramp::new(0.0f32).steps(samples(4));
+    let mut g = Ramp::new(0.0f32).with_steps(samples(4));
     g.retarget(1.0);
     g.advance(samples(2));
     g.retarget(0.5);

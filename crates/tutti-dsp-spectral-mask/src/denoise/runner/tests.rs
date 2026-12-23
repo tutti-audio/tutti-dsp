@@ -41,7 +41,7 @@ fn profile_of(signal: &[f64]) -> NoiseProfile<f64> {
     for row in frames.rows() {
         averager.add_spectrum(row).unwrap();
     }
-    averager.profile()
+    averager.to_profile()
 }
 
 fn denoiser<R: GainRule>(rule: R, profile: &NoiseProfile<f64>) -> Denoiser<f64, R> {

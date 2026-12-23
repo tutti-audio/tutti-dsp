@@ -25,7 +25,12 @@ fn a_waveshaper_processes_retargets_and_resets_without_allocating() {
     ];
     let mut shapes: Vec<Waveshape> = curves
         .iter()
-        .flat_map(|&curve| [Waveshape::new(curve), Waveshape::new(curve).first_order()])
+        .flat_map(|&curve| {
+            [
+                Waveshape::new(curve),
+                Waveshape::new(curve).with_first_order_antialiasing(),
+            ]
+        })
         .collect();
     shapes.push(Waveshape::second_order(SecondOrderCurve::HardClip));
     shapes.push(Waveshape::second_order(SecondOrderCurve::Softsign));
@@ -80,11 +85,13 @@ fn a_wavefolder_and_a_chebyshev_shaper_run_without_allocating() {
     let curve = ChebyshevCurve::try_from(&weights[..]).unwrap();
     let mut folders = [
         Wavefolder::<f32>::new(ChannelCount::STEREO, fold, Samples::new(32)),
-        Wavefolder::<f32>::new(ChannelCount::STEREO, fold, Samples::new(32)).first_order(),
+        Wavefolder::<f32>::new(ChannelCount::STEREO, fold, Samples::new(32))
+            .with_first_order_antialiasing(),
     ];
     let mut shapers = [
         ChebyshevShaper::<f32>::new(ChannelCount::STEREO, curve, Samples::new(32)),
-        ChebyshevShaper::<f32>::new(ChannelCount::STEREO, curve, Samples::new(32)).first_order(),
+        ChebyshevShaper::<f32>::new(ChannelCount::STEREO, curve, Samples::new(32))
+            .with_first_order_antialiasing(),
     ];
     let mut input = [0.4f32; 2 * FRAMES];
     input[FRAMES + 5] = f32::NAN;

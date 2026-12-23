@@ -427,7 +427,7 @@ impl<F: Float> TubeStage<F> {
             rest,
             per_volt: F::from_design(operating.per_volt),
             coupling,
-            drive: Ramp::new(drive).steps(steps),
+            drive: Ramp::new(drive).with_steps(steps),
             steps,
             gain: F::ONE,
             into: 0,

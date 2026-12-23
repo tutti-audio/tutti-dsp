@@ -82,7 +82,7 @@ fn the_length_is_odd_and_follows_the_estimate() {
         },
         hertz(1_000.0),
     )
-    .attenuation(stopband(65.0))
+    .with_attenuation(stopband(65.0))
     .design(rate())
     .unwrap();
     let want = published_order(65.0, 2.0 * PI * 1_000.0 / RATE) | 1;
@@ -101,7 +101,7 @@ fn every_response_meets_its_ripple_and_attenuation() {
         for response in responses() {
             let transition = 1_000.0f64;
             let fir = FirDesign::new(response, hertz(transition))
-                .attenuation(stopband(a))
+                .with_attenuation(stopband(a))
                 .design(rate())
                 .unwrap();
             let grid = 4_096;
@@ -233,7 +233,7 @@ fn the_dc_nyquist_and_centre_gains_are_one() {
 fn the_half_band_has_exact_zeros_and_a_centre_of_one_half() {
     for transition in [500.0f64, 2_000.0, 6_000.0] {
         let fir = FirDesign::new(FirResponse::HalfBand, hertz(transition))
-            .attenuation(stopband(70.0))
+            .with_attenuation(stopband(70.0))
             .design(rate())
             .unwrap();
         let h = fir.taps();
@@ -364,7 +364,7 @@ fn the_deepest_stopband_designs() {
     };
     assert!(
         FirDesign::new(response, hertz(2_000.0))
-            .attenuation(Stopband::MAX)
+            .with_attenuation(Stopband::MAX)
             .design(rate())
             .is_ok()
     );
@@ -379,7 +379,7 @@ fn a_filter_beyond_the_maximum_length_is_refused() {
         },
         hertz(0.001),
     )
-    .attenuation(stopband(100.0))
+    .with_attenuation(stopband(100.0))
     .design(rate());
     assert!(matches!(got, Err(FirError::TooLong { max, .. }) if max == MAX_LEN));
 }

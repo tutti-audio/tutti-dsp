@@ -335,7 +335,7 @@ impl<F: Float> EnvelopeFilter<F> {
                 q: controls.q.get(),
                 level: 0.0,
             })
-            .steps(interval),
+            .with_steps(interval),
             stride: Stride::default(),
             driven: None,
             designed: Designed::NONE,

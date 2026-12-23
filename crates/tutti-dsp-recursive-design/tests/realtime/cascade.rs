@@ -27,12 +27,12 @@ fn a_design_remade_every_block_runs_without_allocating() {
     let first = butterworth.design(Hz::new(500.0), RATE).unwrap();
     let mut state_variable = Filter::new(
         ChannelCount::STEREO,
-        first.svf::<f32, 4>().unwrap(),
+        first.to_svf::<f32, 4>().unwrap(),
         Samples::new(16),
     );
     let mut direct = Filter::new(
         ChannelCount::STEREO,
-        first.second_order::<f32, 4>().unwrap(),
+        first.to_second_order::<f32, 4>().unwrap(),
         Samples::new(16),
     );
     let mut input = [0.25f32; 2 * FRAMES];
@@ -43,8 +43,8 @@ fn a_design_remade_every_block_runs_without_allocating() {
             let sos = butterworth
                 .design(Hz::new(300.0 + 20.0 * f64::from(round)), RATE)
                 .unwrap();
-            state_variable.retarget(sos.svf::<f32, 4>().unwrap());
-            direct.retarget(sos.second_order::<f32, 4>().unwrap());
+            state_variable.retarget(sos.to_svf::<f32, 4>().unwrap());
+            direct.retarget(sos.to_second_order::<f32, 4>().unwrap());
             process(&mut state_variable, &input, &mut output);
             process(&mut direct, &input, &mut output);
         }
@@ -143,10 +143,10 @@ fn the_remaining_methods_run_without_allocating() {
                 sos.is_empty(),
                 sos.sections().count(),
             );
-            let _ = sos.svf::<f32, 4>().unwrap();
-            let _ = sos.second_order::<f32, 4>().unwrap();
+            let _ = sos.to_svf::<f32, 4>().unwrap();
+            let _ = sos.to_second_order::<f32, 4>().unwrap();
             // A cascade that does not fit is refused by value.
-            assert!(sos.svf::<f32, 1>().is_err());
+            assert!(sos.to_svf::<f32, 1>().is_err());
             checksum += elliptic.selectivity().get();
             checksum += elliptic.stopband_edge(Hz::new(a), RATE).unwrap().get();
             let _ = (

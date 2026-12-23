@@ -538,7 +538,7 @@ pub struct EnvelopeDesign {
     release: Fall,
     sustain: f64,
     pace: EnvelopePace,
-    /// The longest release `release_within` allows, in frames, which no offset passes.
+    /// The longest release `with_release_within` allows, in frames, which no offset passes.
     release_cap: f64,
 }
 
@@ -563,7 +563,7 @@ impl EnvelopeDesign {
     /// This design with its release no longer than `time`: a release already shorter is
     /// kept, so it never slows a fall.
     #[must_use]
-    pub fn release_within(mut self, time: Seconds) -> Self {
+    pub fn with_release_within(mut self, time: Seconds) -> Self {
         self.release_cap = self.release_cap.min(exact_frames(time, self.rate));
         self.release.frames = self.release.frames.min(self.release_cap);
         self
@@ -854,8 +854,8 @@ impl Envelope {
     /// made no longer than `time`. A release running continues from its level and never
     /// slows.
     pub fn release_within(&mut self, time: Seconds) {
-        self.base = self.base.release_within(time);
-        self.design = self.design.release_within(time);
+        self.base = self.base.with_release_within(time);
+        self.design = self.design.with_release_within(time);
         if self.leg.stage() == EnvelopeStage::Release {
             self.enter(EnvelopeStage::Release, self.level());
         }

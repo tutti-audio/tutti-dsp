@@ -10,7 +10,7 @@ use crate::{Fir, FirError, Stopband};
 /// The longest filter a design builds, in taps.
 pub(crate) const MAX_LEN: usize = 1 << 20;
 
-/// The attenuation a design has until [`FirDesign::attenuation`] sets it.
+/// The attenuation a design has until [`FirDesign::with_attenuation`] sets it.
 const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(60.0)).unwrap();
 
 /// What a [`FirDesign`] passes. Cutoffs are the midpoints of their transition bands, in [`Hz`].
@@ -56,7 +56,7 @@ pub enum FirResponse {
 ///
 /// The ideal response of the [`FirResponse`] is the inverse transform of its brick-wall spectrum, a
 /// sum of sinc functions; the window truncates it. Built as `FirDesign::new(response, transition)`
-/// and the option [`attenuation`](Self::attenuation); [`design`](Self::design) binds the rate.
+/// and the option [`with_attenuation`](Self::with_attenuation); [`design`](Self::design) binds the rate.
 ///
 /// The length and the window shape come from Kaiser's formulas (Kaiser 1974, as scipy's `kaiserord`
 /// and `firwin` use them, and after Oppenheim and Schafer, *Discrete-Time Signal Processing*, for
@@ -75,7 +75,7 @@ pub enum FirResponse {
 /// use tutti_units::{Db, Hz, SampleRate};
 ///
 /// let fir = FirDesign::new(FirResponse::HighPass { cutoff: Hz::new(1_000.0) }, Hz::new(200.0))
-///     .attenuation(Stopband::new(Db::new(80.0)).unwrap())
+///     .with_attenuation(Stopband::new(Db::new(80.0)).unwrap())
 ///     .design(SampleRate::HZ_48000)
 ///     .unwrap();
 /// // The taps are symmetric about the centre.
@@ -92,7 +92,7 @@ pub struct FirDesign {
 
 impl FirDesign {
     /// A filter with `response` whose transition bands are `transition` wide, each centred on its
-    /// cutoff. The stopband attenuation is 60 dB until [`attenuation`](Self::attenuation) sets it.
+    /// cutoff. The stopband attenuation is 60 dB until [`with_attenuation`](Self::with_attenuation) sets it.
     #[must_use]
     pub const fn new(response: FirResponse, transition: Hz) -> Self {
         Self {
@@ -106,7 +106,7 @@ impl FirDesign {
     /// passband ripple is about `10^(-attenuation/20)`. Kaiser's formulas are estimates, so a design
     /// can miss either by a dB or two, most with a wide transition.
     #[must_use]
-    pub const fn attenuation(mut self, attenuation: Stopband) -> Self {
+    pub const fn with_attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }

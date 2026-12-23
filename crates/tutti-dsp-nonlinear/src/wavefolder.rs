@@ -187,7 +187,7 @@ impl<F: Float> Shape<F> for FoldIn<F> {
 ///
 /// A signal of 1 at unity drive is 1 V into the circuit, so it folds (the fold begins near 0.3 V);
 /// a drive below 0.3 passes the signal at the gain of the circuit. Memoryless unless
-/// [`first_order`](Self::first_order) is on, when each channel keeps its last input. A channel
+/// [`with_first_order_antialiasing`](Self::with_first_order_antialiasing) is on, when each channel keeps its last input. A channel
 /// whose block that contained a NaN or an infinity has its history cleared after the block; the NaN
 /// reaches the output at its own frame and the frame after it reads its segment from 0. Everything
 /// is allocated in [`new`](Self::new).
@@ -244,7 +244,7 @@ impl<F: Float> Wavefolder<F> {
 
     /// The wavefolder with first-order antiderivative antialiasing ([`Antialiasing::FirstOrder`]).
     #[must_use]
-    pub fn first_order(mut self) -> Self {
+    pub fn with_first_order_antialiasing(mut self) -> Self {
         self.core = Shaped::new(
             self.core.width(),
             self.fold.in_float(),

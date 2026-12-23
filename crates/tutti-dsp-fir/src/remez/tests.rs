@@ -36,7 +36,7 @@ fn errors(taps: &[f64], band: &RemezBand, n: usize) -> Vec<f64> {
         .map(|i| {
             let f = band.low.get() + (band.high.get() - band.low.get()) * i as f64 / (n - 1) as f64;
             let w = 2.0 * PI * f / rate().get();
-            band.weight_of().get() * (amplitude(taps, w) - band.gain.get())
+            band.weight().get() * (amplitude(taps, w) - band.gain.get())
         })
         .collect()
 }
@@ -95,9 +95,9 @@ fn a_single_passband_point_gives_the_dolph_chebyshev_figures() {
 fn the_error_alternates_at_l_plus_two_frequencies() {
     let bands = [
         RemezBand::new(hertz(0.0), hertz(5_000.0), Gain::UNITY)
-            .weight(RemezWeight::new(1.0).unwrap()),
+            .with_weight(RemezWeight::new(1.0).unwrap()),
         RemezBand::new(hertz(8_000.0), hertz(24_000.0), Gain::SILENT)
-            .weight(RemezWeight::new(4.0).unwrap()),
+            .with_weight(RemezWeight::new(4.0).unwrap()),
     ];
     for taps in [21, 31, 41] {
         let l = (taps - 1) / 2;
@@ -133,7 +133,7 @@ fn the_ripple_is_no_worse_than_the_kaiser_designs() {
         },
         hertz(2_000.0),
     )
-    .attenuation(stopband(50.0))
+    .with_attenuation(stopband(50.0))
     .design(rate())
     .unwrap();
     let bands = [
@@ -162,7 +162,7 @@ fn the_ripple_is_inversely_proportional_to_the_weight() {
         [
             RemezBand::new(hertz(0.0), hertz(4_000.0), Gain::UNITY),
             RemezBand::new(hertz(8_000.0), hertz(24_000.0), Gain::SILENT)
-                .weight(RemezWeight::new(10.0).unwrap()),
+                .with_weight(RemezWeight::new(10.0).unwrap()),
         ],
     )
     .design(rate())
@@ -303,7 +303,9 @@ fn an_exchange_cut_short_names_the_error_it_reached() {
         ],
     );
     let full = design.design(rate()).unwrap();
-    let cut = design.clone().iterations(NonZeroUsize::new(1).unwrap());
+    let cut = design
+        .clone()
+        .with_iterations(NonZeroUsize::new(1).unwrap());
     match cut.design(rate()) {
         Err(FirError::NotConverged { error, iterations }) => {
             assert_eq!(iterations, 1);

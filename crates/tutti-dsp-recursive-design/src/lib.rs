@@ -32,7 +32,7 @@
 //! - [`CutDesign`]: the family and order of a lowpass or a highpass, as a value.
 //!
 //! A [`Sos`] holds each section in direct form and in state-variable form, and hands a filter the
-//! [`Series`](tutti_dsp_section::Series) it runs ([`Sos::second_order`], [`Sos::svf`]); it is an
+//! [`Series`](tutti_dsp_section::Series) it runs ([`Sos::to_second_order`], [`Sos::to_svf`]); it is an
 //! [`Lti`](tutti_dsp_lti::Lti), so its response, poles, norms and tail are asked of the design. The
 //! [`Tail`](tutti_units::Tail) is how long the filter keeps producing output after its input has
 //! gone silent; it may be longer than the true ring-out but never shorter. A
@@ -58,7 +58,7 @@
 //! let design = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
 //!     .design(Hz::new(2_000.0), rate)
 //!     .unwrap();
-//! let mut filter = Filter::new(ChannelCount::STEREO, design.svf::<f32, 2>().unwrap(), Samples::new(16));
+//! let mut filter = Filter::new(ChannelCount::STEREO, design.to_svf::<f32, 2>().unwrap(), Samples::new(16));
 //!
 //! let input = [0.5f32; 2 * 64];
 //! let mut output = [0.0f32; 2 * 64];

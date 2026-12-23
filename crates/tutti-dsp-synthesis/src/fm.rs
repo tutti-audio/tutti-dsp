@@ -295,7 +295,7 @@ impl<'de> serde::Deserialize<'de> for FmPatch {
                 &"one spec for each operator of the algorithm",
             ));
         }
-        Ok(Self::new(algorithm).operators(&operators))
+        Ok(Self::new(algorithm).with_operators(&operators))
     }
 }
 
@@ -314,7 +314,7 @@ impl FmPatch {
     /// The first operators' specs, in order: `operators[k]` is operator `k`'s. Specs past the
     /// algorithm's count are not used, and an operator without one keeps its default.
     #[must_use]
-    pub fn operators(mut self, operators: &[OperatorSpec]) -> Self {
+    pub fn with_operators(mut self, operators: &[OperatorSpec]) -> Self {
         let count = usize::from(self.algorithm.count.get());
         for (slot, spec) in self.operators[..count].iter_mut().zip(operators) {
             *slot = *spec;
@@ -440,9 +440,9 @@ impl<F: Real> Stack<F> {
             history: [[F::ZERO; 2]; MAX_OPERATORS],
             share: [F::ZERO; MAX_OPERATORS],
             gain: [F::ZERO; MAX_OPERATORS],
-            level: Ramp::new(F::from_unit(FmControls::DEFAULT.level)).steps(steps),
-            index: Ramp::new(F::from_unit(FmControls::DEFAULT.index)).steps(steps),
-            feedback: Ramp::new(F::from_unit(FmControls::DEFAULT.feedback)).steps(steps),
+            level: Ramp::new(F::from_unit(FmControls::DEFAULT.level)).with_steps(steps),
+            index: Ramp::new(F::from_unit(FmControls::DEFAULT.index)).with_steps(steps),
+            feedback: Ramp::new(F::from_unit(FmControls::DEFAULT.feedback)).with_steps(steps),
         }
     }
 
@@ -580,7 +580,7 @@ impl<F: Real> Stack<F> {
 /// // A modulator at the voice's frequency into a carrier at ten times it.
 /// let ratio = |r| OperatorFrequency::Ratio(FrequencyRatio::new(r).unwrap());
 /// let patch = FmPatch::new(Algorithm::chain(OperatorCount::new(2).unwrap()))
-///     .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(10.0))]);
+///     .with_operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(10.0))]);
 /// let mut voice = patch
 ///     .voice::<f32>(
 ///         Oversampling::new(OversamplingFactor::X2),
@@ -618,7 +618,7 @@ impl<F: Float> FmVoice<F> {
         let mut voice = Self {
             stack: Stack::new(patch, high_steps),
             high_rate: plan.high_rate(),
-            oversampler: plan.state(ChannelCount::MONO, max_block),
+            oversampler: plan.oversampler(ChannelCount::MONO, max_block),
         };
         voice.retarget(&FmControls::DEFAULT);
         Ok(voice)

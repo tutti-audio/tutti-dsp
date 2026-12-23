@@ -224,7 +224,7 @@ fn the_tree_runs_each_band_as_its_cascade() {
             let sos = d.band(band).unwrap();
             let mut filter = Filter::new(
                 ChannelCount::MONO,
-                sos.svf::<f64, { crate::MAX_SECTIONS }>().unwrap(),
+                sos.to_svf::<f64, { crate::MAX_SECTIONS }>().unwrap(),
                 Samples::new(1),
             );
             let mut y = vec![0.0; x.len()];

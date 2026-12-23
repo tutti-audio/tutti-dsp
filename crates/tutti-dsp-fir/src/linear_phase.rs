@@ -12,7 +12,7 @@ use tutti_units::{Db, Hz, Real, SampleRate};
 use crate::design::{MAX_LEN, kaiser_order, mirrored, odd_up};
 use crate::{Fir, FirError, Stopband};
 
-/// The attenuation a design has until [`LinearPhaseDesign::attenuation`] sets it.
+/// The attenuation a design has until [`LinearPhaseDesign::with_attenuation`] sets it.
 const DEFAULT_ATTENUATION: Stopband = Stopband::new(Db::new(60.0)).unwrap();
 
 /// The largest transform a design takes, in points: `2^21`.
@@ -24,7 +24,7 @@ pub const MAX_GRID: usize = 1 << 21;
 /// [`design`](Self::design); their phases are ignored. The recipe holds no sample rate: it is the
 /// `resolution`, the narrowest feature of the target the filter reproduces (a finer resolution gives
 /// a longer filter), and the attenuation of the window's sidelobes. Build it as
-/// `LinearPhaseDesign::new(resolution)` and the option [`attenuation`](Self::attenuation).
+/// `LinearPhaseDesign::new(resolution)` and the option [`with_attenuation`](Self::with_attenuation).
 ///
 /// The design is the frequency-sampling method with a window (Julius O. Smith, *Spectral Audio
 /// Signal Processing*, "FIR Digital Filter Design", "Frequency-Sampling FIR Filter Design"): the product of the
@@ -85,7 +85,7 @@ pub struct LinearPhaseDesign {
 
 impl LinearPhaseDesign {
     /// A design that resolves features of the target `resolution` wide, at 60 dB of window
-    /// attenuation until [`attenuation`](Self::attenuation) sets it.
+    /// attenuation until [`with_attenuation`](Self::with_attenuation) sets it.
     #[must_use]
     pub const fn new(resolution: Hz) -> Self {
         Self {
@@ -95,9 +95,9 @@ impl LinearPhaseDesign {
     }
 
     /// The window's sidelobe attenuation (see
-    /// [`FirDesign::attenuation`](crate::FirDesign::attenuation)).
+    /// [`FirDesign::with_attenuation`](crate::FirDesign::with_attenuation)).
     #[must_use]
-    pub const fn attenuation(mut self, attenuation: Stopband) -> Self {
+    pub const fn with_attenuation(mut self, attenuation: Stopband) -> Self {
         self.attenuation = attenuation;
         self
     }

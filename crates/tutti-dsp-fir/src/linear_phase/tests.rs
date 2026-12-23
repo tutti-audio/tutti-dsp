@@ -94,7 +94,7 @@ fn the_response_is_the_target_magnitude_within_the_window_error() {
         let target = |w: f64| bands.iter().map(|b| b.magnitude(w)).product::<f64>();
         let attenuation = 80.0;
         let fir = LinearPhaseDesign::new(Hz::new(1_500.0))
-            .attenuation(stopband(attenuation))
+            .with_attenuation(stopband(attenuation))
             .design(RATE, &bands)
             .unwrap();
         let len = fir.len().get();
@@ -138,7 +138,7 @@ fn the_taps_are_symmetric_and_of_odd_length() {
 #[test]
 fn the_length_follows_the_resolution() {
     let fir = LinearPhaseDesign::new(Hz::new(1_000.0))
-        .attenuation(stopband(65.0))
+        .with_attenuation(stopband(65.0))
         .design::<OnePole>(RATE, &[])
         .unwrap();
     let delta_omega = 2.0 * PI * 1_000.0 / 48_000.0;
@@ -165,7 +165,7 @@ fn a_design_that_cannot_exist_is_refused_by_name() {
     ));
     assert!(matches!(
         design(0.001)
-            .attenuation(stopband(100.0))
+            .with_attenuation(stopband(100.0))
             .design(RATE, &one),
         Err(FirError::TooLong { .. })
     ));
@@ -302,7 +302,7 @@ impl Lti for BrickWall {
 fn a_brick_wall_target_meets_the_stopband_attenuation_of_its_window() {
     let (edge, resolution, attenuation) = (6_000.0, 1_000.0, 40.0);
     let fir = LinearPhaseDesign::new(Hz::new(resolution))
-        .attenuation(stopband(attenuation))
+        .with_attenuation(stopband(attenuation))
         .design(
             RATE,
             &[BrickWall {

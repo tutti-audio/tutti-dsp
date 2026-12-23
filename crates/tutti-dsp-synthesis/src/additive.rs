@@ -44,7 +44,7 @@ impl Partial {
 
     /// The partial starting at `phase` (in cycles of the partial itself).
     #[must_use]
-    pub const fn starting_at(self, phase: Phase) -> Self {
+    pub const fn with_phase(self, phase: Phase) -> Self {
         Self { phase, ..self }
     }
 }
@@ -167,7 +167,7 @@ impl Partials {
                     FrequencyRatio::new(n).unwrap_or(FrequencyRatio::UNISON),
                     Amplitude::new(amplitude).unwrap_or(Amplitude::UNITY),
                 )
-                .starting_at(phase)
+                .with_phase(phase)
             })
             .collect();
         Self(partials)
@@ -283,7 +283,7 @@ impl<F: Real> AdditiveBank<F> {
             rate,
             oscillators,
             steps: vec![(OscillatorStep::new(Hz::ZERO, rate), F::ZERO); n].into(),
-            level: Ramp::new(F::from_unit(AdditiveControls::DEFAULT.level)).steps(steps),
+            level: Ramp::new(F::from_unit(AdditiveControls::DEFAULT.level)).with_steps(steps),
         };
         bank.retarget(&AdditiveControls::DEFAULT);
         bank

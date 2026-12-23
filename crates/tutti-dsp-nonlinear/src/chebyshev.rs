@@ -200,7 +200,7 @@ impl<F: Float> Shape<F> for ChebyshevIn<F> {
 /// [`Waveshaper`](crate::Waveshaper) is.
 ///
 /// A full-scale sine at unity drive comes out as the harmonics of the weights alone, when the
-/// shaper is memoryless; first-order antiderivative antialiasing ([`first_order`](Self::first_order))
+/// shaper is memoryless; first-order antiderivative antialiasing ([`with_first_order_antialiasing`](Self::with_first_order_antialiasing))
 /// keeps the high harmonics, which a polynomial of high order makes in quantity, from folding back
 /// below Nyquist as aliases, at half a frame of delay. A drive over 1 clips the signal at the ends
 /// of the curve.
@@ -249,7 +249,7 @@ impl<F: Float> ChebyshevShaper<F> {
 
     /// The shaper with first-order antiderivative antialiasing ([`Antialiasing::FirstOrder`]).
     #[must_use]
-    pub fn first_order(mut self) -> Self {
+    pub fn with_first_order_antialiasing(mut self) -> Self {
         self.core = Shaped::new(
             self.core.width(),
             self.curve.in_float(),

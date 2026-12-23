@@ -41,13 +41,13 @@ fn the_waves_are_their_closed_forms_at_the_eighths_of_a_cycle() {
 /// and a delay of 100.5 frames puts the phase half a frame, 0.005 of a cycle, behind.
 #[test]
 fn the_delay_holds_the_start_value_for_exactly_its_frames() {
-    let delayed = lfo(LfoWave::Triangle).delay(Seconds::new(100.0 / RATE));
+    let delayed = lfo(LfoWave::Triangle).with_delay(Seconds::new(100.0 / RATE));
     for n in [0, 1, 99, 100] {
         assert!(run(delayed, n).abs() < 1e-15, "{n} frames in the delay");
     }
     assert!((run(delayed, 101) - 0.04).abs() < 1e-15);
     assert!((run(delayed, 125) - 1.0).abs() < 1e-15);
-    let half = lfo(LfoWave::Triangle).delay(Seconds::new(100.5 / RATE));
+    let half = lfo(LfoWave::Triangle).with_delay(Seconds::new(100.5 / RATE));
     assert!(run(half, 100).abs() < 1e-15);
     assert!((run(half, 101) - 0.02).abs() < 1e-15);
 }
@@ -58,8 +58,8 @@ fn the_delay_holds_the_start_value_for_exactly_its_frames() {
 #[test]
 fn a_fade_in_is_linear_from_the_end_of_the_delay_over_its_time() {
     let faded = lfo(LfoWave::Triangle)
-        .delay(Seconds::new(50.0 / RATE))
-        .fade_in(Seconds::new(200.0 / RATE));
+        .with_delay(Seconds::new(50.0 / RATE))
+        .with_fade_in(Seconds::new(200.0 / RATE));
     assert!((run(faded, 50 + 25) - 1.0 / 8.0).abs() < 1e-15);
     // 10 frames in: the wave is 0.04 * 10 = 0.4, the gain 10 / 200.
     assert!((run(faded, 50 + 10) - 0.4 * 10.0 / 200.0).abs() < 1e-15);
@@ -71,7 +71,7 @@ fn a_fade_in_is_linear_from_the_end_of_the_delay_over_its_time() {
 /// chunking reads the value of the same phase count, bit for bit.
 #[test]
 fn a_chunk_reads_the_same_value_as_the_frames_one_at_a_time() {
-    let start = lfo(LfoWave::Sine).delay(Seconds::new(7.3 / RATE));
+    let start = lfo(LfoWave::Sine).with_delay(Seconds::new(7.3 / RATE));
     for total in [1, 8, 37, 1000, 4801] {
         let mut ones = start;
         (0..total).for_each(|_| ones.advance(frames(1)));
@@ -105,7 +105,7 @@ fn the_phase_does_not_drift_over_a_billion_frames() {
 /// A restart starts the delay again.
 #[test]
 fn a_restart_returns_to_the_delay() {
-    let mut lfo = lfo(LfoWave::Triangle).delay(Seconds::new(100.0 / RATE));
+    let mut lfo = lfo(LfoWave::Triangle).with_delay(Seconds::new(100.0 / RATE));
     lfo.advance(frames(125));
     lfo.restart();
     lfo.advance(frames(99));
@@ -318,7 +318,7 @@ fn a_chunk_of_the_new_waves_is_the_same_frames_one_at_a_time() {
 #[test]
 fn a_retarget_during_the_delay_starts_the_cycle_where_the_delay_ends() {
     let rate = SampleRate::new(100.0).unwrap();
-    let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).delay(Seconds::new(0.3));
+    let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).with_delay(Seconds::new(0.3));
     lfo.advance(frames(15));
     lfo.retarget(Hz::new(2.0), rate);
     lfo.advance(frames(15));
@@ -339,14 +339,14 @@ fn a_retarget_during_the_delay_starts_the_cycle_where_the_delay_ends() {
 #[test]
 fn a_retarget_after_the_delay_does_not_move_the_start_of_the_cycle() {
     let rate = SampleRate::new(100.0).unwrap();
-    let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).delay(Seconds::new(0.1));
+    let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).with_delay(Seconds::new(0.1));
     lfo.advance(frames(10 + 25));
     lfo.retarget(Hz::new(2.0), rate);
     assert!((lfo.value().get() - 1.0).abs() < 1e-12);
     lfo.advance(frames(25));
     // A quarter cycle at 1 Hz, then 25 frames at 2 Hz: three quarters.
     assert!((lfo.value().get() + 1.0).abs() < 1e-12);
-    let mut half = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).delay(Seconds::new(0.105));
+    let mut half = Lfo::new(LfoWave::Sine, Hz::new(1.0), rate).with_delay(Seconds::new(0.105));
     half.advance(frames(4));
     half.retarget(Hz::new(2.0), rate);
     half.advance(frames(7));
@@ -545,7 +545,7 @@ fn a_random_wave_is_a_function_of_the_clock() {
         LfoWave::SampleAndHold { seed: 3 },
         LfoWave::SmoothRandom { seed: 3 },
     ] {
-        let start = lfo(wave).delay(Seconds::new(237.0 / RATE));
+        let start = lfo(wave).with_delay(Seconds::new(237.0 / RATE));
         for total in [1, 237, 238, 1000, 4_801] {
             let mut ones = start;
             (0..total).for_each(|_| ones.advance(frames(1)));
@@ -577,7 +577,7 @@ fn a_random_wave_is_a_function_of_the_clock() {
 /// after it, whatever phase the clock was at when the delay ended.
 #[test]
 fn the_cycles_are_counted_from_the_end_of_the_delay() {
-    let start = sample_and_hold(8).delay(Seconds::new(250.0 / RATE));
+    let start = sample_and_hold(8).with_delay(Seconds::new(250.0 / RATE));
     let h = |n: i64| random_of_cycle(n, 8);
     assert_eq!(run(start, 0), h(0));
     assert_eq!(run(start, 249), h(0));
@@ -611,7 +611,7 @@ fn a_backward_clock_reads_the_negative_cycles() {
 /// A fade-in and a rate that is not finite act on the random waves as on the others.
 #[test]
 fn the_fade_in_and_a_stopped_clock_apply_to_random_waves() {
-    let faded = sample_and_hold(6).fade_in(Seconds::new(200.0 / RATE));
+    let faded = sample_and_hold(6).with_fade_in(Seconds::new(200.0 / RATE));
     let want = random_of_cycle(0, 6) * 20.0 / 200.0;
     assert!((run(faded, 20) - want).abs() < 1e-15);
     let mut stopped = Lfo::new(
@@ -629,7 +629,7 @@ fn the_fade_in_and_a_stopped_clock_apply_to_random_waves() {
 /// `1/8` short of the new value.
 #[test]
 fn a_jump_between_two_frames_corrects_both_sides() {
-    let start = sample_and_hold(13).delay(Seconds::new(0.5 / RATE));
+    let start = sample_and_hold(13).with_delay(Seconds::new(0.5 / RATE));
     let h = |n: i64| random_of_cycle(n, 13);
     for k in 1..30i64 {
         let jump = h(k) - h(k - 1);
@@ -653,7 +653,7 @@ fn a_jump_between_two_frames_corrects_both_sides() {
 fn a_delay_that_ends_past_a_wrap_of_the_clock_counts_from_its_end() {
     let mut start = sample_and_hold(14);
     start.advance(frames(70));
-    let start = start.delay(Seconds::new(130.0 / RATE));
+    let start = start.with_delay(Seconds::new(130.0 / RATE));
     let h = |n: i64| random_of_cycle(n, 14);
     for (frame, cycle) in [(135, 0), (180, 0), (225, 0), (235, 1), (335, 2), (500, 3)] {
         let got = run(start, frame - 70);

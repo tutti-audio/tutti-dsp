@@ -352,9 +352,9 @@ impl<F: Float> SpringReverb<F> {
             length,
             stages: layout.stages().get(),
             springs: springs.into_boxed_slice(),
-            decay: Ramp::new(F::ONE).steps(steps),
-            tone: Ramp::new(F::ZERO).steps(steps),
-            dispersion: Ramp::new(F::ZERO).steps(steps),
+            decay: Ramp::new(F::ONE).with_steps(steps),
+            tone: Ramp::new(F::ZERO).with_steps(steps),
+            dispersion: Ramp::new(F::ZERO).with_steps(steps),
             taken: (0.0, 0.0, 0.0),
             chunks: Chunks::new(),
         };

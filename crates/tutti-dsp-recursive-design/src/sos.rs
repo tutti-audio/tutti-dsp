@@ -24,8 +24,8 @@ pub const MAX_SECTIONS: usize = 32;
 /// forms a filter runs: direct form and the trapezoidal state-variable form (after Zavalishin,
 /// *The Art of VA Filter Design*, chapter 4), each derived from the analog stage and not from the
 /// other, so that the state-variable form keeps its precision at a cutoff far below the rate.
-/// Run it as the [`Series`] of [`second_order`](Self::second_order) for a filter whose
-/// coefficients do not move, and of [`svf`](Self::svf) for one that does, has a high `Q`, or has a
+/// Run it as the [`Series`] of [`to_second_order`](Self::to_second_order) for a filter whose
+/// coefficients do not move, and of [`to_svf`](Self::to_svf) for one that does, has a high `Q`, or has a
 /// cutoff far below the sample rate.
 ///
 /// A `Sos` is plain data and allocates nothing, so a design can be remade on every block.
@@ -70,7 +70,7 @@ impl Sos {
     /// the sections' weights, worked out in closed form. It is [`Tail::Unbounded`] for a section
     /// that is not stable and a floor that is not a level, and [`Tail::None`] for no sections.
     pub(crate) fn proven_tail(&self, floor: Db) -> Tail {
-        match self.svf::<f64, MAX_SECTIONS>() {
+        match self.to_svf::<f64, MAX_SECTIONS>() {
             Ok(series) => series.tail(floor),
             Err(_) => Tail::Unbounded,
         }
@@ -157,7 +157,7 @@ impl Sos {
     /// [`MAX_SECTIONS`] bounds any cascade.
     ///
     /// Direct-form sections lose precision at a low cutoff in `f32` and can diverge when their
-    /// coefficients change every few frames; use [`svf`](Self::svf) for those cases.
+    /// coefficients change every few frames; use [`to_svf`](Self::to_svf) for those cases.
     ///
     /// # Errors
     ///
@@ -173,13 +173,13 @@ impl Sos {
     /// let sos = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
     ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
     ///     .unwrap();
-    /// assert!(sos.second_order::<f64, 2>().is_ok());
+    /// assert!(sos.to_second_order::<f64, 2>().is_ok());
     /// assert_eq!(
-    ///     sos.second_order::<f64, 1>().unwrap_err(),
+    ///     sos.to_second_order::<f64, 1>().unwrap_err(),
     ///     DesignError::Sections { needed: 2, room: 1 }
     /// );
     /// ```
-    pub fn second_order<F: Real, const N: usize>(
+    pub fn to_second_order<F: Real, const N: usize>(
         &self,
     ) -> Result<Series<SecondOrder<F>, N>, DesignError> {
         if self.len > N {
@@ -204,7 +204,7 @@ impl Sos {
     /// Returns the cascade as the [`Series`] of state-variable sections a
     /// [`Filter`](tutti_dsp_section::Filter) runs, each coefficient narrowed to `F` once from the
     /// `f64` design. Its states stay bounded under a coefficient set that moves every few frames
-    /// and keep their precision at a low cutoff. See [`second_order`](Self::second_order) for the
+    /// and keep their precision at a low cutoff. See [`to_second_order`](Self::to_second_order) for the
     /// choice of `N`.
     ///
     /// # Errors
@@ -220,9 +220,9 @@ impl Sos {
     /// let sos = Butterworth::new(FilterType::HighPass, Order::new(6).unwrap())
     ///     .design(Hz::new(80.0), SampleRate::HZ_48000)
     ///     .unwrap();
-    /// assert_eq!(sos.svf::<f32, 8>().unwrap().len(), 3);
+    /// assert_eq!(sos.to_svf::<f32, 8>().unwrap().len(), 3);
     /// ```
-    pub fn svf<F: Real, const N: usize>(
+    pub fn to_svf<F: Real, const N: usize>(
         &self,
     ) -> Result<Series<SvfCoefficients<F>, N>, DesignError> {
         if self.len > N {

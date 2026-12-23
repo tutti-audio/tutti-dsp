@@ -104,7 +104,7 @@ impl<'de, F: Real + serde::Deserialize<'de>> serde::Deserialize<'de> for NoisePr
 /// let mut averager = NoiseAverager::<f64>::new(ColumnCount::<Bin>::new(2));
 /// averager.add(Spectrum::new(&[1.0, 4.0])).unwrap();
 /// averager.add(Spectrum::new(&[3.0, 0.0])).unwrap();
-/// let profile = averager.profile();
+/// let profile = averager.to_profile();
 /// assert_eq!(profile.as_spectrum().as_slice(), [2.0, 2.0]);
 /// ```
 #[derive(Clone, Debug)]
@@ -215,7 +215,7 @@ impl<F: Real> NoiseAverager<F> {
 
     /// The average as a new profile. It allocates.
     #[must_use]
-    pub fn profile(&self) -> NoiseProfile<F> {
+    pub fn to_profile(&self) -> NoiseProfile<F> {
         let mut profile = NoiseProfile::silent(ColumnCount::new(self.sums.len()));
         // The profile has the averager's bins, so it cannot refuse.
         let _ = self.write_profile(&mut profile);

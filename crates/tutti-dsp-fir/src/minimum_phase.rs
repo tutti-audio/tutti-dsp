@@ -18,7 +18,7 @@ use crate::{Fir, FirError};
 /// leaves an error in the magnitude of the order of `1 / factor` of the cusp's width.
 const OVERSAMPLING: usize = 256;
 
-/// The longest filter [`Fir::minimum_phase`] takes: its transform stays within `2^22` points.
+/// The longest filter [`Fir::to_minimum_phase`] takes: its transform stays within `2^22` points.
 pub(crate) const MAX_MINIMUM_PHASE_LEN: usize = (1 << 22) / OVERSAMPLING;
 
 impl Fir {
@@ -53,7 +53,7 @@ impl Fir {
     /// let linear = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(2_000.0))
     ///     .design(SampleRate::HZ_48000)
     ///     .unwrap();
-    /// let minimum = linear.minimum_phase().unwrap();
+    /// let minimum = linear.to_minimum_phase().unwrap();
     /// assert_eq!(minimum.len(), linear.len());
     /// assert!(minimum.latency().is_zero());
     /// // Most of the energy is in the first half of the taps.
@@ -66,7 +66,7 @@ impl Fir {
     ///
     /// - [`FirError::NoResponse`] when every tap is zero, which has no logarithm.
     /// - [`FirError::TooLong`] when the transform would exceed `2^22` points.
-    pub fn minimum_phase(&self) -> Result<MinimumPhaseFir, FirError> {
+    pub fn to_minimum_phase(&self) -> Result<MinimumPhaseFir, FirError> {
         let len = self.taps().len();
         if len > MAX_MINIMUM_PHASE_LEN {
             return Err(FirError::TooLong {
@@ -125,7 +125,7 @@ impl Fir {
     }
 }
 
-/// The taps of a minimum-phase FIR filter: the filter [`Fir::minimum_phase`] returns, whose
+/// The taps of a minimum-phase FIR filter: the filter [`Fir::to_minimum_phase`] returns, whose
 /// magnitude response is that of a linear-phase [`Fir`] and whose energy is at the front of the
 /// taps.
 ///
@@ -144,7 +144,7 @@ impl Fir {
 /// let minimum = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(2_000.0))
 ///     .design(SampleRate::HZ_48000)
 ///     .unwrap()
-///     .minimum_phase()
+///     .to_minimum_phase()
 ///     .unwrap();
 /// assert!(minimum.latency().is_zero());
 /// assert_eq!(minimum.tail(Db::new(-60.0)), Tail::Finite(Samples::new(minimum.taps().len() - 1)));

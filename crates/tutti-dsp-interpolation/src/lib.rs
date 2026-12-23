@@ -46,7 +46,7 @@
 //! use tutti_dsp_interpolation::Ramp;
 //! use tutti_units::Samples;
 //!
-//! let mut gain = Ramp::new(0.0f32).steps(Samples::new(4));
+//! let mut gain = Ramp::new(0.0f32).with_steps(Samples::new(4));
 //! gain.retarget(1.0);
 //! let values: Vec<f32> = gain.block(Samples::new(6)).collect();
 //! assert_eq!(values, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);

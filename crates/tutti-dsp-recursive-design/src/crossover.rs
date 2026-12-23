@@ -714,7 +714,7 @@ impl<F: Real> Crossover<F> {
         }
         Ok(Self {
             width,
-            design: Ramp::new(initial).steps(steps),
+            design: Ramp::new(initial).with_steps(steps),
             states: vec![ChannelState::default(); width.count()].into_boxed_slice(),
             interval_sections: [SplitSections::from_prewarped(1.0); MAX_SPLITS],
             interval_left: 0,

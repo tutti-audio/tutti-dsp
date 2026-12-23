@@ -41,7 +41,7 @@ impl<B: Body> Driven<B> {
         Self {
             body,
             filter,
-            controls: Ramp::new(controls).steps(steps),
+            controls: Ramp::new(controls).with_steps(steps),
             frame: 0,
             offset: None,
             driven: false,

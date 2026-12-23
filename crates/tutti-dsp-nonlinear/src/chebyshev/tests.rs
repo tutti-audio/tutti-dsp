@@ -183,7 +183,11 @@ fn shaper<F: Float>(c: ChebyshevCurve, aa: bool) -> ChebyshevShaper<F> {
     let mut s = ChebyshevShaper::<F>::new(ChannelCount::MONO, c, Samples::new(240));
     s.retarget(&WaveshaperControls::default()).unwrap();
     s.jump_to_target();
-    if aa { s.first_order() } else { s }
+    if aa {
+        s.with_first_order_antialiasing()
+    } else {
+        s
+    }
 }
 
 /// The power of the 48-sample window's lines that are not harmonics of 5 kHz (a period of 9.6

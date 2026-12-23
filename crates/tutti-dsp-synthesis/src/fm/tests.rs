@@ -105,7 +105,7 @@ fn line(window: &[f64], hz: f64, delay: f64) -> f64 {
 #[test]
 fn the_sidebands_of_two_operator_pm_are_bessel_functions_of_the_index() {
     let (fm, fc) = (1_000.0, 10_000.0);
-    let patch = FmPatch::new(Algorithm::chain(count(2))).operators(&[
+    let patch = FmPatch::new(Algorithm::chain(count(2))).with_operators(&[
         OperatorSpec::new(ratio(1.0)),
         OperatorSpec::new(ratio(10.0)),
     ]);
@@ -132,7 +132,7 @@ fn the_sidebands_of_two_operator_pm_are_bessel_functions_of_the_index() {
 #[test]
 fn the_sidebands_at_a_large_index_are_bessel_functions_up_to_the_twelfth() {
     let (fm, fc) = (1_000.0, 10_000.0);
-    let patch = FmPatch::new(Algorithm::chain(count(2))).operators(&[
+    let patch = FmPatch::new(Algorithm::chain(count(2))).with_operators(&[
         OperatorSpec::new(ratio(1.0)),
         OperatorSpec::new(ratio(10.0)),
     ]);
@@ -154,7 +154,7 @@ fn the_sidebands_at_a_large_index_are_bessel_functions_up_to_the_twelfth() {
 /// J_0(0) = 1 and J_k(0) = 0.
 #[test]
 fn at_index_zero_the_carrier_is_a_unit_sine() {
-    let patch = FmPatch::new(Algorithm::chain(count(2))).operators(&[
+    let patch = FmPatch::new(Algorithm::chain(count(2))).with_operators(&[
         OperatorSpec::new(ratio(1.0)),
         OperatorSpec::new(ratio(10.0)),
     ]);
@@ -178,8 +178,8 @@ fn at_index_zero_the_carrier_is_a_unit_sine() {
 /// An operator with no feedback is `sin(2 pi n f / fs)`, `n` counted from phase 0.
 #[test]
 fn without_feedback_an_operator_is_the_sine_of_its_phase() {
-    let patch =
-        FmPatch::new(Algorithm::parallel(count(1))).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let patch = FmPatch::new(Algorithm::parallel(count(1)))
+        .with_operators(&[OperatorSpec::new(ratio(1.0))]);
     let mut stack = Stack::<f64>::new(patch, Samples::ZERO);
     stack.retarget(&controls(1_234.5, 0.0, 0.0), RATE);
     for n in 0..4_000 {
@@ -197,7 +197,7 @@ fn self_feedback_is_the_average_of_the_last_two_outputs() {
         target: operator(0),
     };
     let algorithm = Algorithm::try_from((count(1), &[route][..], &[operator(0)][..])).unwrap();
-    let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let patch = FmPatch::new(algorithm).with_operators(&[OperatorSpec::new(ratio(1.0))]);
     let beta = 1.0;
     let mut stack = Stack::<f64>::new(patch, Samples::ZERO);
     stack.retarget(&controls(1_000.0, 0.0, beta), RATE);
@@ -219,7 +219,7 @@ fn the_fed_back_operator_stays_within_unit_amplitude_for_every_feedback() {
         target: operator(0),
     };
     let algorithm = Algorithm::try_from((count(1), &[route][..], &[operator(0)][..])).unwrap();
-    let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let patch = FmPatch::new(algorithm).with_operators(&[OperatorSpec::new(ratio(1.0))]);
     for beta in [0.0, 0.25, 1.0, 2.0, 4.0, 16.0, 1_000.0, 1e9] {
         let mut stack = Stack::<f64>::new(patch, Samples::ZERO);
         stack.retarget(&controls(997.0, 0.0, beta), RATE);
@@ -239,7 +239,7 @@ fn zero_feedback_is_a_pure_sine_through_the_oversampling() {
         target: operator(0),
     };
     let algorithm = Algorithm::try_from((count(1), &[route][..], &[operator(0)][..])).unwrap();
-    let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let patch = FmPatch::new(algorithm).with_operators(&[OperatorSpec::new(ratio(1.0))]);
     let mut v = voice(patch, OversamplingFactor::X2, &controls(2_000.0, 0.0, 0.0));
     let delay = v.delay().get();
     let out = render(&mut v, 2 * WINDOW);
@@ -255,7 +255,7 @@ fn zero_feedback_is_a_pure_sine_through_the_oversampling() {
 /// A fixed-frequency operator plays its own frequency whatever the voice's.
 #[test]
 fn a_fixed_operator_ignores_the_voice_frequency() {
-    let patch = FmPatch::new(Algorithm::parallel(count(1))).operators(&[OperatorSpec::new(
+    let patch = FmPatch::new(Algorithm::parallel(count(1))).with_operators(&[OperatorSpec::new(
         OperatorFrequency::Fixed(Hz::new(3_000.0)),
     )]);
     let mut v = voice(patch, OversamplingFactor::X2, &controls(440.0, 0.0, 0.0));
@@ -285,7 +285,7 @@ fn carriers_are_heard_at_their_levels_and_modulators_are_not() {
         },
     ];
     let mut v = voice(
-        FmPatch::new(Algorithm::parallel(count(3))).operators(&specs),
+        FmPatch::new(Algorithm::parallel(count(3))).with_operators(&specs),
         OversamplingFactor::X2,
         &controls(1_000.0, 0.0, 0.0),
     );
@@ -301,7 +301,7 @@ fn carriers_are_heard_at_their_levels_and_modulators_are_not() {
     let muted = Algorithm::try_from((count(2), &[][..], &[operator(1)][..])).unwrap();
     let mut v = voice(
         FmPatch::new(muted)
-            .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]),
+            .with_operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]),
         OversamplingFactor::X2,
         &controls(1_000.0, 0.0, 0.0),
     );
@@ -369,9 +369,9 @@ fn a_patch_gives_its_specs_to_the_operators_in_order_up_to_the_count() {
     let spec = |r| OperatorSpec::new(ratio(r));
     let unset = OperatorSpec::new(ratio(1.0));
     let two = Algorithm::chain(count(2));
-    let long = FmPatch::new(two).operators(&[spec(3.0), spec(5.0), spec(7.0)]);
+    let long = FmPatch::new(two).with_operators(&[spec(3.0), spec(5.0), spec(7.0)]);
     assert_eq!(long.operators[..3], [spec(3.0), spec(5.0), unset]);
-    let short = FmPatch::new(two).operators(&[spec(3.0)]);
+    let short = FmPatch::new(two).with_operators(&[spec(3.0)]);
     assert_eq!(short.operators[..2], [spec(3.0), unset]);
 }
 
@@ -396,7 +396,7 @@ fn the_operator_types_keep_the_range_checked_shape() {
 /// and the half-band filters' lines run on across a block.
 #[test]
 fn any_cut_of_the_stream_into_blocks_renders_the_same_samples() {
-    let patch = FmPatch::new(Algorithm::chain(count(3))).operators(&[
+    let patch = FmPatch::new(Algorithm::chain(count(3))).with_operators(&[
         OperatorSpec::new(ratio(1.0)),
         OperatorSpec::new(ratio(2.0)),
         OperatorSpec::new(ratio(1.0)),
@@ -516,8 +516,8 @@ fn smoothed(
 /// is exactly `sin / 4` from frame 199 on.
 #[test]
 fn a_level_step_is_a_line_that_lands_on_its_last_frame() {
-    let patch =
-        FmPatch::new(Algorithm::parallel(count(1))).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let patch = FmPatch::new(Algorithm::parallel(count(1)))
+        .with_operators(&[OperatorSpec::new(ratio(1.0))]);
     let mut stack = Stack::<f64>::new(patch, Samples::new(200));
     stack.retarget(&controls(1_000.0, 0.0, 0.0), RATE);
     stack.retarget(
@@ -539,7 +539,7 @@ fn a_level_step_is_a_line_that_lands_on_its_last_frame() {
 #[test]
 fn an_index_step_is_a_line_that_lands_on_its_last_frame() {
     let patch = FmPatch::new(Algorithm::chain(count(2)))
-        .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(3.0))]);
+        .with_operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(3.0))]);
     let mut stack = Stack::<f64>::new(patch, Samples::new(200));
     stack.retarget(&controls(1_000.0, 0.0, 0.0), RATE);
     stack.retarget(&controls(1_000.0, 2.0, 0.0), RATE);
@@ -560,7 +560,7 @@ fn a_feedback_step_is_a_line_that_lands_on_its_last_frame() {
         target: operator(0),
     };
     let algorithm = Algorithm::try_from((count(1), &[route][..], &[operator(0)][..])).unwrap();
-    let patch = FmPatch::new(algorithm).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let patch = FmPatch::new(algorithm).with_operators(&[OperatorSpec::new(ratio(1.0))]);
     let mut stack = Stack::<f64>::new(patch, Samples::new(100));
     stack.retarget(&controls(1_000.0, 0.0, 0.0), RATE);
     stack.retarget(&controls(1_000.0, 0.0, 3.0), RATE);
@@ -580,8 +580,8 @@ fn a_feedback_step_is_a_line_that_lands_on_its_last_frame() {
 /// ramp's two corners.
 #[test]
 fn a_voice_counts_its_steps_in_base_frames() {
-    let patch =
-        FmPatch::new(Algorithm::parallel(count(1))).operators(&[OperatorSpec::new(ratio(1.0))]);
+    let patch = FmPatch::new(Algorithm::parallel(count(1)))
+        .with_operators(&[OperatorSpec::new(ratio(1.0))]);
     let mut v = smoothed(
         patch,
         OversamplingFactor::X4,
@@ -618,7 +618,7 @@ fn a_moving_ramp_renders_the_same_samples_in_any_cut() {
     ))
     .unwrap();
     let patch = FmPatch::new(algorithm)
-        .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
+        .with_operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
     let moving = FmControls {
         level: Amplitude::new(0.3).unwrap(),
         ..controls(777.0, 1.5, 0.8)
@@ -652,7 +652,7 @@ fn a_moving_ramp_renders_the_same_samples_in_any_cut() {
 #[test]
 fn jump_to_target_skips_the_transition() {
     let patch = FmPatch::new(Algorithm::chain(count(2)))
-        .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
+        .with_operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
     let target = FmControls {
         level: Amplitude::new(0.5).unwrap(),
         ..controls(600.0, 1.0, 0.0)
@@ -686,7 +686,7 @@ fn a_voice_runs_the_stacks_ramps_through_the_oversampler() {
     ))
     .unwrap();
     let patch = FmPatch::new(algorithm)
-        .operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
+        .with_operators(&[OperatorSpec::new(ratio(1.0)), OperatorSpec::new(ratio(2.0))]);
     let start = controls(900.0, 0.5, 0.2);
     let target = FmControls {
         level: Amplitude::new(0.4).unwrap(),
@@ -699,7 +699,7 @@ fn a_voice_runs_the_stacks_ramps_through_the_oversampler() {
     let plan = Oversampling::new(OversamplingFactor::X2)
         .plan(RATE)
         .unwrap();
-    let mut oversampler = plan.state::<f64>(
+    let mut oversampler = plan.oversampler::<f64>(
         ChannelCount::MONO,
         MaxBlock::new(Samples::new(BLOCK)).unwrap(),
     );
@@ -719,7 +719,7 @@ fn a_voice_runs_the_stacks_ramps_through_the_oversampler() {
 
 /// A two-operator chain whose modulator is at a fixed 300 Hz, and a carrier that follows the voice.
 fn moving_patch() -> FmPatch {
-    FmPatch::new(Algorithm::chain(count(2))).operators(&[
+    FmPatch::new(Algorithm::chain(count(2))).with_operators(&[
         OperatorSpec::new(OperatorFrequency::Fixed(Hz::new(300.0))),
         OperatorSpec::new(ratio(1.0)),
     ])

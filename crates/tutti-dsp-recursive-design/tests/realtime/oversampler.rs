@@ -20,8 +20,8 @@ fn an_oversampler_runs_without_allocating() {
             .plan(SampleRate::HZ_48000)
             .unwrap();
         let max = MaxBlock::new(Samples::new(FRAMES)).unwrap();
-        let mut os32 = plan.state::<f32>(ChannelCount::STEREO, max);
-        let mut os64 = plan.state::<f64>(ChannelCount::STEREO, max);
+        let mut os32 = plan.oversampler::<f32>(ChannelCount::STEREO, max);
+        let mut os64 = plan.oversampler::<f64>(ChannelCount::STEREO, max);
         let mut input = [0.25f32; 2 * FRAMES];
         input[FRAMES + 3] = f32::NAN;
         let mut output = [0.0f32; 2 * FRAMES];

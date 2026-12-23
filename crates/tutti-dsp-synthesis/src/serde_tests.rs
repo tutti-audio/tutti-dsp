@@ -100,7 +100,7 @@ fn partials_round_trip_and_refuse_a_count_outside_their_range() {
         FrequencyRatio::new(3.0).unwrap(),
         Amplitude::new(0.25).unwrap(),
     )
-    .starting_at(Phase::new(0.5).unwrap());
+    .with_phase(Phase::new(0.5).unwrap());
     assert_eq!(round_trip(&partial), partial);
     for series in [
         HarmonicSeries::Sawtooth,
@@ -207,7 +207,7 @@ fn an_fm_patch_round_trips_with_one_spec_per_operator() {
         },
         OperatorSpec::new(OperatorFrequency::Ratio(FrequencyRatio::UNISON)),
     ];
-    let patch = FmPatch::new(Algorithm::chain(count(3))).operators(&specs);
+    let patch = FmPatch::new(Algorithm::chain(count(3))).with_operators(&specs);
     let back = round_trip(&patch);
     assert_eq!(back, patch);
     assert_eq!(back.algorithm(), Algorithm::chain(count(3)));

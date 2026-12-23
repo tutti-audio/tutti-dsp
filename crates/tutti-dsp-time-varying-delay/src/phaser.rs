@@ -308,8 +308,8 @@ impl<F: Float> Phaser<F> {
             states: vec![OrthogonalAllPassState::default(); width.count() * stages.get()]
                 .into_boxed_slice(),
             last: vec![F::ZERO; width.count()].into_boxed_slice(),
-            depth: Ramp::new(0.0).steps(layout.steps()),
-            feedback: Ramp::new(F::ZERO).steps(layout.steps()),
+            depth: Ramp::new(0.0).with_steps(layout.steps()),
+            feedback: Ramp::new(F::ZERO).with_steps(layout.steps()),
         };
         this.retarget(controls);
         this.jump_to_target();

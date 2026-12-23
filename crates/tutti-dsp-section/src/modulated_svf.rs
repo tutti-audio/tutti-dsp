@@ -210,7 +210,7 @@ impl<F: Float> ModulatedSvf<F> {
         let target = initial.clamped(rate);
         Self {
             filter: Filter::new(width, SvfCoefficients::from(target.design(rate)), steps),
-            base: Ramp::new(Base::from_controls(&target)).steps(steps),
+            base: Ramp::new(Base::from_controls(&target)).with_steps(steps),
             target,
             rate,
             frame: 0,

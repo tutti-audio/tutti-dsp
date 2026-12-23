@@ -191,7 +191,7 @@ impl<F: Float> ModulatedDelay<F> {
             driven_gain: None,
             centre: Ramp::new(Position::new(ReadPosition::ZERO)),
             depth: Ramp::new(0.0),
-            feedback: Ramp::new(F::ZERO).steps(layout.steps()),
+            feedback: Ramp::new(F::ZERO).with_steps(layout.steps()),
             capacity,
         };
         this.retarget(sweep);

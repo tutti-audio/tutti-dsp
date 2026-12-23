@@ -99,12 +99,12 @@ fn the_designs_round_trip() {
         },
         Hz::new(200.0),
     )
-    .attenuation(Stopband::new(Db::new(90.0)).unwrap());
+    .with_attenuation(Stopband::new(Db::new(90.0)).unwrap());
     assert_eq!(round_trip(&window_method), window_method);
 
     let oversampling = Oversampling::new(OversamplingFactor::X4)
-        .attenuation(Stopband::new(Db::new(120.0)).unwrap())
-        .passband(Passband::new(0.8).unwrap());
+        .with_attenuation(Stopband::new(Db::new(120.0)).unwrap())
+        .with_passband(Passband::new(0.8).unwrap());
     let back = round_trip(&oversampling);
     assert_eq!(back, oversampling);
     assert_eq!(back.factor(), OversamplingFactor::X4);
@@ -127,14 +127,14 @@ fn remez() -> RemezDesign {
         [
             RemezBand::new(Hz::new(0.0), Hz::new(4_000.0), Gain::UNITY),
             RemezBand::new(Hz::new(8_000.0), Hz::new(24_000.0), Gain::SILENT)
-                .weight(RemezWeight::new(10.0).unwrap()),
+                .with_weight(RemezWeight::new(10.0).unwrap()),
         ],
     )
 }
 
 #[test]
 fn a_remez_recipe_round_trips_and_designs_the_same_filter() {
-    let recipe = remez().iterations(NonZeroUsize::new(40).unwrap());
+    let recipe = remez().with_iterations(NonZeroUsize::new(40).unwrap());
     let back = round_trip(&recipe);
     assert_eq!(back, recipe);
     let rate = SampleRate::HZ_48000;
@@ -264,13 +264,13 @@ mod fft {
     #[test]
     fn the_linear_phase_design_round_trips() {
         let design = LinearPhaseDesign::new(Hz::new(500.0))
-            .attenuation(Stopband::new(Db::new(75.0)).unwrap());
+            .with_attenuation(Stopband::new(Db::new(75.0)).unwrap());
         assert_eq!(round_trip(&design), design);
     }
 
     #[test]
     fn a_minimum_phase_filter_round_trips() {
-        let minimum = low_pass().minimum_phase().unwrap();
+        let minimum = low_pass().to_minimum_phase().unwrap();
         let back = round_trip(&minimum);
         assert_eq!(back, minimum);
         assert_eq!(back.tail(Db::new(-60.0)), minimum.tail(Db::new(-60.0)));

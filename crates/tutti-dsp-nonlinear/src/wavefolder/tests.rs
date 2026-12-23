@@ -194,7 +194,11 @@ fn folder<F: Float>(ohms: f64, aa: bool) -> Wavefolder<F> {
     let mut f = Wavefolder::<F>::new(ChannelCount::MONO, fold(ohms), Samples::new(240));
     f.retarget(&WaveshaperControls::default()).unwrap();
     f.jump_to_target();
-    if aa { f.first_order() } else { f }
+    if aa {
+        f.with_first_order_antialiasing()
+    } else {
+        f
+    }
 }
 
 /// Memoryless, the processor is the fold of each sample.

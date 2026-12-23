@@ -273,7 +273,7 @@ impl<F: Float> Limiter<F> {
         let first = up_delay.to_samples_floor().get().saturating_sub(1);
         let frames = lookahead_frames(lookahead, rate).max(need);
         let detector = TruePeak {
-            oversampler: plan.state(width, CHUNK_BLOCK),
+            oversampler: plan.oversampler(width, CHUNK_BLOCK),
             clean: vec![F::ZERO; width.count() * CHUNK].into_boxed_slice(),
         };
         Ok(Self::from_parts(

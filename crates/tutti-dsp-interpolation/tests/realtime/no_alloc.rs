@@ -13,7 +13,7 @@ const FRAMES: usize = 64;
 #[test]
 fn a_ramp_is_read_a_block_at_a_time_without_allocating() {
     let steps = Seconds::new(0.005).to_samples_ceil(SampleRate::HZ_48000);
-    let mut gain = Ramp::new(0.0f32).steps(steps);
+    let mut gain = Ramp::new(0.0f32).with_steps(steps);
     let mut out = [0.0f32; FRAMES];
     assert_no_alloc(|| {
         for round in 0..100 {
@@ -56,8 +56,8 @@ fn the_windowed_sinc_is_evaluated_without_allocating() {
 #[test]
 fn every_way_to_retarget_a_ramp_runs_without_allocating() {
     let steps = Samples::new(64);
-    let mut position = Ramp::new(Position::new(ReadPosition::new(100 << 32))).steps(steps);
-    let mut gain = Ramp::new(0.0f64).steps(steps);
+    let mut position = Ramp::new(Position::new(ReadPosition::new(100 << 32))).with_steps(steps);
+    let mut gain = Ramp::new(0.0f64).with_steps(steps);
     let mut sum = 0.0f64;
     assert_no_alloc(|| {
         for round in 0..100u64 {

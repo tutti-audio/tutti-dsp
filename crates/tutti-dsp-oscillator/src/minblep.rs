@@ -187,7 +187,7 @@ impl MinBlepTable {
 
     /// Builds Brandt's table: a Kaiser-windowed sinc with `crossings` zero crossings each side of
     /// its centre, `oversampling` entries to the sample, its cutoff at Nyquist, made minimum
-    /// phase ([`Fir::minimum_phase`](tutti_dsp_fir::Fir::minimum_phase)), integrated, and
+    /// phase ([`Fir::to_minimum_phase`](tutti_dsp_fir::Fir::to_minimum_phase)), integrated, and
     /// scaled to end at 1.
     ///
     /// The steps are Brandt's (section 4.2 for the windowed sinc, 6.2 for the conversion, 6.3
@@ -232,10 +232,10 @@ impl MinBlepTable {
             },
             Hz::new(transition),
         )
-        .attenuation(Self::ATTENUATION)
+        .with_attenuation(Self::ATTENUATION)
         .design(rate)
         .map_err(design)?;
-        let impulse = linear.minimum_phase().map_err(design)?;
+        let impulse = linear.to_minimum_phase().map_err(design)?;
 
         let mut step = Vec::with_capacity(impulse.taps().len() + 1);
         let mut sum = 0.0;

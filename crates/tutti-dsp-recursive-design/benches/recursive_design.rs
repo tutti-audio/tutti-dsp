@@ -47,7 +47,7 @@ fn cascades(c: &mut Criterion) {
     group.bench_function("svf_8_f32", |b| {
         let mut filter = Filter::new(
             ChannelCount::MONO,
-            sos.svf::<f32, 4>().unwrap(),
+            sos.to_svf::<f32, 4>().unwrap(),
             Samples::new(16),
         );
         b.iter(|| {
@@ -58,7 +58,7 @@ fn cascades(c: &mut Criterion) {
     group.bench_function("direct_8_f32", |b| {
         let mut filter = Filter::new(
             ChannelCount::MONO,
-            sos.second_order::<f32, 4>().unwrap(),
+            sos.to_second_order::<f32, 4>().unwrap(),
             Samples::new(16),
         );
         b.iter(|| {

@@ -13,7 +13,7 @@ use tutti_units::{Amplitude, FrequencyRatio, Hz, ModulationIndex, SampleRate, Sa
 #[test]
 fn a_voice_runs_its_blocks_without_allocating() {
     let ratio = |r| OperatorFrequency::Ratio(FrequencyRatio::new(r).unwrap());
-    let patch = FmPatch::new(Algorithm::chain(OperatorCount::new(3).unwrap())).operators(&[
+    let patch = FmPatch::new(Algorithm::chain(OperatorCount::new(3).unwrap())).with_operators(&[
         OperatorSpec::new(ratio(1.0)),
         OperatorSpec::new(ratio(2.0)),
         OperatorSpec::new(ratio(1.0)),

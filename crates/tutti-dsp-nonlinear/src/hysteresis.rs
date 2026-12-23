@@ -437,7 +437,7 @@ impl<F: Float> Hysteresis<F> {
         let drive = F::from_design(HysteresisControls::DEFAULT.drive.get().to_amplitude().get());
         Self {
             model: Model::new(material.saturation, material.coercivity),
-            drive: Ramp::new(drive).steps(steps),
+            drive: Ramp::new(drive).with_steps(steps),
             steps,
             gain: drive,
             into: 0,

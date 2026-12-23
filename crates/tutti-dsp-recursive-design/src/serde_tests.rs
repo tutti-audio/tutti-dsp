@@ -147,8 +147,8 @@ fn the_designs_made_of_ranged_values_round_trip() {
     let tilt = Tilt::new(Db::new(-4.5));
     assert_eq!(round_trip(&tilt), tilt);
     let oversampling = IirOversampling::new(IirOversamplingFactor::X4)
-        .attenuation(attenuation(90.0))
-        .passband(IirPassband::new(0.8).unwrap());
+        .with_attenuation(attenuation(90.0))
+        .with_passband(IirPassband::new(0.8).unwrap());
     assert_eq!(round_trip(&oversampling), oversampling);
     assert_eq!(
         round_trip(&IirOversampling::new(IirOversamplingFactor::X2)),

@@ -19,7 +19,7 @@ fn attenuation(db: f64) -> StopbandAttenuation {
 
 fn plan(factor: IirOversamplingFactor, db: f64) -> IirOversamplingPlan {
     IirOversampling::new(factor)
-        .attenuation(attenuation(db))
+        .with_attenuation(attenuation(db))
         .plan(RATE)
         .unwrap()
 }
@@ -71,7 +71,7 @@ fn the_round_trip_is_flat_to_the_designed_ripple() {
         let worst: f64 = (0..factor.stages())
             .map(|j| 2.0 * plan.stage(j).unwrap().passband_ripple().get())
             .sum();
-        let mut oversampler = plan.state::<f64>(ChannelCount::MONO, max_block(512));
+        let mut oversampler = plan.oversampler::<f64>(ChannelCount::MONO, max_block(512));
         let passband = IirPassband::DEFAULT.get();
         let top = (passband * WINDOW as f64 / 2.0) as usize;
         let mut lowest = 0.0f64;
@@ -101,7 +101,7 @@ fn up_sampling_attenuates_every_image() {
             let plan = plan(factor, wanted);
             let high = plan.high_rate();
             let ratio = factor.get();
-            let mut oversampler = plan.state::<f64>(ChannelCount::MONO, max_block(512));
+            let mut oversampler = plan.oversampler::<f64>(ChannelCount::MONO, max_block(512));
             let top = (IirPassband::DEFAULT.get() * WINDOW as f64 / 2.0) as usize;
             for k in (top / 2..=top).step_by(11) {
                 oversampler.reset();
@@ -139,7 +139,7 @@ fn down_sampling_attenuates_every_alias() {
         let plan = plan(factor, wanted);
         let base = RATE.get();
         let stages = factor.stages();
-        let mut oversampler = plan.state::<f64>(ChannelCount::MONO, max_block(512));
+        let mut oversampler = plan.oversampler::<f64>(ChannelCount::MONO, max_block(512));
         let passband = IirPassband::DEFAULT.get();
         // The stopband of stage `j`, in Hz, from `2^j base - p base / 2` to `2^j base`.
         for j in 0..stages {
@@ -183,11 +183,11 @@ fn the_latency_is_the_centre_of_mass_rounded_up() {
     for factor in FACTORS {
         for (wanted, passband) in [(60.0, 0.8), (80.0, 0.9), (100.0, 0.8)] {
             let plan = IirOversampling::new(factor)
-                .attenuation(attenuation(wanted))
-                .passband(IirPassband::new(passband).unwrap())
+                .with_attenuation(attenuation(wanted))
+                .with_passband(IirPassband::new(passband).unwrap())
                 .plan(RATE)
                 .unwrap();
-            let mut oversampler = plan.state::<f64>(ChannelCount::MONO, max_block(256));
+            let mut oversampler = plan.oversampler::<f64>(ChannelCount::MONO, max_block(256));
             let h = round_trip(&mut oversampler, &impulse::<f64>(8192), 256);
             let mass: f64 = h.iter().sum();
             let centre = h
@@ -220,7 +220,7 @@ fn block_splits_give_identical_output() {
         let frames = 1000;
         let input: Vec<f64> = [noise(frames, 1), noise(frames, 2)].concat();
         let run = |block: usize| -> Vec<u64> {
-            let mut oversampler = plan.state::<f64>(channels, max_block(1000));
+            let mut oversampler = plan.oversampler::<f64>(channels, max_block(1000));
             let mut out = vec![0.0; 2 * frames];
             let mut start = 0;
             while start < frames {
@@ -279,19 +279,19 @@ fn a_non_finite_block_clears_the_state_after_it() {
                     .unwrap();
                 y
             };
-            let mut oversampler = plan.state::<f64>(channels, max_block(n));
+            let mut oversampler = plan.oversampler::<f64>(channels, max_block(n));
             let mut poisoned = first.clone();
             poisoned[5] = bad;
             let out = pass(&mut oversampler, &poisoned);
             assert!(out[..n].iter().any(|y| !y.is_finite()), "{factor:?} {bad}");
             let after = pass(&mut oversampler, &second);
             // Channel 0 starts from silence again; channel 1 carries its state on.
-            let mut fresh = plan.state::<f64>(channels, max_block(n));
+            let mut fresh = plan.oversampler::<f64>(channels, max_block(n));
             let mut clean_first = first.clone();
             clean_first[..n].fill(0.0);
             let _ = pass(&mut fresh, &clean_first);
             let want = pass(&mut fresh, &second);
-            let mut zero = plan.state::<f64>(channels, max_block(n));
+            let mut zero = plan.oversampler::<f64>(channels, max_block(n));
             let want0 = pass(&mut zero, &second);
             assert!(after.iter().all(|y| y.is_finite()), "{factor:?} {bad}");
             assert_eq!(&after[..n], &want0[..n], "{factor:?} {bad}: channel 0");
@@ -305,7 +305,7 @@ fn a_non_finite_block_clears_the_state_after_it() {
 fn a_non_finite_processed_block_clears_the_down_state() {
     let plan = plan(IirOversamplingFactor::X4, 80.0);
     let n = 32;
-    let mut oversampler = plan.state::<f64>(ChannelCount::MONO, max_block(n));
+    let mut oversampler = plan.oversampler::<f64>(ChannelCount::MONO, max_block(n));
     let mut y = vec![0.0; n];
     let mut view = oversampler.open(Samples::new(n)).unwrap();
     view.plane_mut(0).fill(0.5);
@@ -318,7 +318,7 @@ fn a_non_finite_processed_block_clears_the_down_state() {
     oversampler
         .downsample(&mut PlanesMut::mono(&mut y))
         .unwrap();
-    let mut fresh = plan.state::<f64>(ChannelCount::MONO, max_block(n));
+    let mut fresh = plan.oversampler::<f64>(ChannelCount::MONO, max_block(n));
     let mut want = vec![0.0; n];
     fresh.open(Samples::new(n)).unwrap().plane_mut(0).fill(0.25);
     fresh.downsample(&mut PlanesMut::mono(&mut want)).unwrap();
@@ -330,7 +330,7 @@ fn a_non_finite_processed_block_clears_the_down_state() {
 fn reset_returns_to_silence() {
     let plan = plan(IirOversamplingFactor::X4, 80.0);
     let x = noise(200, 9);
-    let mut oversampler = plan.state::<f64>(ChannelCount::MONO, max_block(200));
+    let mut oversampler = plan.oversampler::<f64>(ChannelCount::MONO, max_block(200));
     let first = round_trip(&mut oversampler, &x, 200);
     oversampler.reset();
     assert_eq!(round_trip(&mut oversampler, &x, 200), first);
@@ -357,7 +357,7 @@ fn the_stages_are_the_designs_of_their_transitions() {
 #[test]
 fn a_wrong_block_is_refused_and_leaves_the_state() {
     let plan = plan(IirOversamplingFactor::X2, 80.0);
-    let mut oversampler = plan.state::<f32>(ChannelCount::STEREO, max_block(16));
+    let mut oversampler = plan.oversampler::<f32>(ChannelCount::STEREO, max_block(16));
     let mono = [0.0f32; 16];
     assert!(matches!(
         oversampler.upsample(&Planes::mono(&mono)),
@@ -384,8 +384,8 @@ fn a_wrong_block_is_refused_and_leaves_the_state() {
 #[test]
 fn an_unreachable_design_is_an_error() {
     let result = IirOversampling::new(IirOversamplingFactor::X2)
-        .attenuation(attenuation(150.0))
-        .passband(IirPassband::new(0.999).unwrap())
+        .with_attenuation(attenuation(150.0))
+        .with_passband(IirPassband::new(0.999).unwrap())
         .plan(RATE);
     assert!(result.is_err());
 }
@@ -405,7 +405,7 @@ fn the_passband_is_a_range_checked_value() {
 #[test]
 fn f32_holds_the_gain() {
     let plan = plan(IirOversamplingFactor::X4, 80.0);
-    let mut oversampler = plan.state::<f32>(ChannelCount::MONO, max_block(256));
+    let mut oversampler = plan.oversampler::<f32>(ChannelCount::MONO, max_block(256));
     let (f, x) = tone(100, WINDOW, WARMUP + WINDOW, RATE);
     let mut y = Vec::new();
     for chunk in x.chunks(256) {

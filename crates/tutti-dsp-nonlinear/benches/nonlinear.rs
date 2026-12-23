@@ -25,7 +25,7 @@ fn waveshapers(c: &mut Criterion) {
         ("tanh", Waveshape::new(Curve::Tanh)),
         (
             "tanh_first_order",
-            Waveshape::new(Curve::Tanh).first_order(),
+            Waveshape::new(Curve::Tanh).with_first_order_antialiasing(),
         ),
         ("hard_clip", Waveshape::new(Curve::HardClip)),
         (
@@ -40,7 +40,7 @@ fn waveshapers(c: &mut Criterion) {
         ("tanh_clip", Waveshape::new(Curve::TanhClip)),
         (
             "tanh_clip_first_order",
-            Waveshape::new(Curve::TanhClip).first_order(),
+            Waveshape::new(Curve::TanhClip).with_first_order_antialiasing(),
         ),
     ] {
         group.bench_function(name, |b| {

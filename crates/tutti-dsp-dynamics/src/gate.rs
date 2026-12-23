@@ -278,7 +278,7 @@ impl<F: Float> Gate<F> {
                 slope: None,
             },
             steps,
-            range: Ramp::new(F::ZERO).steps(steps),
+            range: Ramp::new(F::ZERO).with_steps(steps),
             open: OnePoleState::ZERO,
             hold_left: 0,
             key: KeyPath::new(width, rate),

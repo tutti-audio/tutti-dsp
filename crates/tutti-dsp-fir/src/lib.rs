@@ -14,14 +14,14 @@
 //!   its own beyond the filter's group delay and no allocation after [`FirFilter::new`].
 //! - [`Oversampling`] describes a cascade of half-band stages that takes a block up by 2, 4 or 8 and
 //!   back; [`Oversampling::plan`] designs it at a rate into an [`OversamplingPlan`] (its latency is
-//!   exact) and [`OversamplingPlan::state`] makes the [`Oversampler`] that runs it, allocating
+//!   exact) and [`OversamplingPlan::oversampler`] makes the [`Oversampler`] that runs it, allocating
 //!   nothing after that. [`Passband`] is the upper limit of the band it keeps flat.
 //!
 //! With the `fft` feature, which makes the crate `std` because the FFT is:
 //!
 //! - `LinearPhaseDesign` designs the taps from the magnitude of any set of
 //!   [`Lti`](tutti_dsp_lti::Lti) bands, an equalizer's sections among them.
-//! - `Fir::minimum_phase` converts a filter to a `MinimumPhaseFir`, the minimum-phase one of the
+//! - `Fir::to_minimum_phase` converts a filter to a `MinimumPhaseFir`, the minimum-phase one of the
 //!   same magnitude response (the cepstral fold, through `tutti_dsp_analysis::Cepstrum`), whose
 //!   energy is at the front of the taps and whose latency is 0.
 //! - `Convolver` is the fast convolution of a signal with a long impulse response (SASP,
@@ -51,7 +51,7 @@
 //! use tutti_units::{Db, Hz, SampleRate};
 //!
 //! let fir = FirDesign::new(FirResponse::LowPass { cutoff: Hz::new(4_000.0) }, Hz::new(1_000.0))
-//!     .attenuation(Stopband::new(Db::new(60.0)).unwrap())
+//!     .with_attenuation(Stopband::new(Db::new(60.0)).unwrap())
 //!     .design(SampleRate::HZ_48000)
 //!     .unwrap();
 //! let dc: f64 = fir.taps().iter().sum();

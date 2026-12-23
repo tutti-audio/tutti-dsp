@@ -29,14 +29,14 @@ pub enum ControlsError {
         value: f64,
     },
     /// A control outside the range it has.
-    #[error("the control `{control}` is {value}: it must be {must}")]
+    #[error("the control `{control}` is {value}: it must be {requirement}")]
     OutOfRange {
         /// The name of the control, as its field is named.
         control: &'static str,
         /// The value given.
         value: f64,
         /// A description of the allowed range, for the message.
-        must: &'static str,
+        requirement: &'static str,
     },
     /// A filter in the controls (a key filter, a bell, an envelope filter) cannot be built at this
     /// sample rate, usually because its frequency is not between 0 Hz and the Nyquist frequency;
@@ -60,7 +60,7 @@ pub(crate) fn within(
     value: f64,
     min: f64,
     max: f64,
-    must: &'static str,
+    requirement: &'static str,
 ) -> Result<f64, ControlsError> {
     let value = finite(control, value)?;
     if (min..=max).contains(&value) {
@@ -69,7 +69,7 @@ pub(crate) fn within(
         Err(ControlsError::OutOfRange {
             control,
             value,
-            must,
+            requirement,
         })
     }
 }

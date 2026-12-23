@@ -82,7 +82,7 @@ impl<F: Float> Comb<F> {
         Self {
             form,
             delay: filter.delay(),
-            gain: Ramp::new(F::from_unit(form.clamp(gain))).steps(steps),
+            gain: Ramp::new(F::from_unit(form.clamp(gain))).with_steps(steps),
             filters: (0..width.count()).map(|_| filter.clone()).collect(),
         }
     }

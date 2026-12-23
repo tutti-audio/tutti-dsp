@@ -124,7 +124,7 @@ impl<F: Float> Waveshaper<F> {
     pub fn new(width: ChannelCount, shape: Waveshape, steps: Samples) -> Self {
         Self {
             shape,
-            drive: Ramp::new(F::from_unit(WaveshaperControls::DEFAULT.drive)).steps(steps),
+            drive: Ramp::new(F::from_unit(WaveshaperControls::DEFAULT.drive)).with_steps(steps),
             steps,
             history: (0..width.count()).map(|_| History::REST).collect(),
             guard: Guard::new(),

@@ -70,7 +70,7 @@ fn step_count(frames: Samples) -> u32 {
 /// use tutti_dsp_interpolation::Ramp;
 /// use tutti_units::Samples;
 ///
-/// let mut gain = Ramp::new(0.0f32).steps(Samples::new(4));
+/// let mut gain = Ramp::new(0.0f32).with_steps(Samples::new(4));
 /// gain.retarget(1.0);
 /// let first: Vec<f32> = gain.block(Samples::new(6)).collect();
 /// assert_eq!(first, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
@@ -86,7 +86,7 @@ pub struct Ramp<T> {
 }
 
 impl<T: Lerp> Ramp<T> {
-    /// A ramp that is already at `value`. Until [`steps`](Self::steps) is called,
+    /// A ramp that is already at `value`. Until [`with_steps`](Self::with_steps) is called,
     /// [`retarget`](Self::retarget) sets a new target that is reached at once.
     #[must_use]
     pub fn new(value: T) -> Self {
@@ -102,7 +102,7 @@ impl<T: Lerp> Ramp<T> {
     /// Returns the ramp with `steps` as the number of steps that [`retarget`](Self::retarget)
     /// takes to reach each new target.
     #[must_use]
-    pub fn steps(self, steps: Samples) -> Self {
+    pub fn with_steps(self, steps: Samples) -> Self {
         Self {
             steps: step_count(steps),
             ..self
@@ -110,7 +110,7 @@ impl<T: Lerp> Ramp<T> {
     }
 
     /// Sets the target to `to`, reached in the ramp's own number of steps
-    /// ([`steps`](Self::steps)), from the current value.
+    /// ([`with_steps`](Self::with_steps)), from the current value.
     ///
     /// A target the ramp already has, or one that is not finite, leaves it as it is.
     pub fn retarget(&mut self, to: T) {
@@ -186,7 +186,7 @@ impl<T: Lerp> Ramp<T> {
     /// use tutti_dsp_interpolation::Ramp;
     /// use tutti_units::Samples;
     ///
-    /// let mut ramp = Ramp::new(0.0f32).steps(Samples::new(4));
+    /// let mut ramp = Ramp::new(0.0f32).with_steps(Samples::new(4));
     /// ramp.retarget(8.0);
     /// // Step 2 of 4 can be read without stepping there.
     /// assert_eq!(ramp.value_at(Samples::new(2)), 4.0);
@@ -269,7 +269,7 @@ impl<T: Lerp> Ramp<T> {
 /// use tutti_dsp_interpolation::Ramp;
 /// use tutti_units::Samples;
 ///
-/// let mut width = Ramp::new(1.0f32).steps(Samples::new(8));
+/// let mut width = Ramp::new(1.0f32).with_steps(Samples::new(8));
 /// let at_rest = width.block(Samples::new(64));
 /// assert_eq!(at_rest.blended(), Samples::ZERO);
 ///

@@ -218,9 +218,11 @@ impl<F: Float> Multiband<F> {
                 .map(|_| Dynamics::new(width, rate, steps, CompressorCurve::default()))
                 .collect(),
             bypass: (0..bands)
-                .map(|_| Ramp::new(F::ZERO).steps(steps))
+                .map(|_| Ramp::new(F::ZERO).with_steps(steps))
                 .collect(),
-            audible: (0..bands).map(|_| Ramp::new(F::ONE).steps(steps)).collect(),
+            audible: (0..bands)
+                .map(|_| Ramp::new(F::ONE).with_steps(steps))
+                .collect(),
             split_modulated: false,
             deepest: [Db::UNITY; CrossoverDesign::MAX_BANDS],
             split: vec![F::ZERO; bands * width.count() * CHUNK].into_boxed_slice(),

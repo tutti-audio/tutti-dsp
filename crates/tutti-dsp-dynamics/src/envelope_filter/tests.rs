@@ -723,7 +723,7 @@ fn a_driven_stride_is_the_design_of_the_offset_controls() {
         got.extend(out);
     }
 
-    let mut base = Ramp::new(500.0f64).steps(Samples::new(16));
+    let mut base = Ramp::new(500.0f64).with_steps(Samples::new(16));
     let mut state = SvfState::default();
     let mut coefficients = SvfCoefficients::<f64>::IDENTITY;
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };

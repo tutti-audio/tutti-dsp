@@ -9,7 +9,7 @@ use tutti_units::{Db, Latency, Real, SampleRate, SampleSpan, Samples, Unit};
 use crate::{HalfBandError, PolyphaseHalfBand, StopbandAttenuation, TransitionWidth};
 
 /// The attenuation of an [`IirOversampling`] until
-/// [`attenuation`](IirOversampling::attenuation) sets it: 80 dB puts the images of a tone 80 dB
+/// [`with_attenuation`](IirOversampling::with_attenuation) sets it: 80 dB puts the images of a tone 80 dB
 /// below it, past what a 12-bit signal resolves.
 const DEFAULT_ATTENUATION: StopbandAttenuation = StopbandAttenuation::new(Db::new(80.0)).unwrap();
 
@@ -119,7 +119,7 @@ impl IirOversamplingFactor {
 /// phase that is not linear.
 ///
 /// Built as `IirOversampling::new(factor)` and the options
-/// [`attenuation`](Self::attenuation) and [`passband`](Self::passband);
+/// [`with_attenuation`](Self::with_attenuation) and [`with_passband`](Self::with_passband);
 /// [`plan`](Self::plan) binds the rate.
 ///
 /// # The stages
@@ -167,7 +167,7 @@ impl IirOversamplingFactor {
 /// let plan = IirOversampling::new(IirOversamplingFactor::X2)
 ///     .plan(SampleRate::HZ_48000)
 ///     .unwrap();
-/// let mut os = plan.state::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
+/// let mut os = plan.oversampler::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
 ///
 /// let input = [0.0f32; 64];
 /// os.upsample(&Planes::mono(&input)).unwrap();
@@ -200,14 +200,14 @@ impl IirOversampling {
     /// The stopband attenuation of each half-band: what an image of a tone below the passband is
     /// attenuated by.
     #[must_use]
-    pub const fn attenuation(mut self, attenuation: StopbandAttenuation) -> Self {
+    pub const fn with_attenuation(mut self, attenuation: StopbandAttenuation) -> Self {
         self.attenuation = attenuation;
         self
     }
 
     /// The edge of the flat band.
     #[must_use]
-    pub const fn passband(mut self, passband: IirPassband) -> Self {
+    pub const fn with_passband(mut self, passband: IirPassband) -> Self {
         self.passband = passband;
         self
     }
@@ -325,7 +325,11 @@ impl IirOversamplingPlan {
     /// sections and oversampled signal in `F`. This allocates; call it while setting up, not from
     /// the audio callback.
     #[must_use]
-    pub fn state<F: Float>(&self, width: ChannelCount, max_block: MaxBlock) -> IirOversampler<F> {
+    pub fn oversampler<F: Float>(
+        &self,
+        width: ChannelCount,
+        max_block: MaxBlock,
+    ) -> IirOversampler<F> {
         let channels = width.count();
         let block = max_block.get();
         let stages: Vec<StageState<F>> = self
@@ -456,7 +460,7 @@ fn all_finite<F: Float>(x: &[F]) -> bool {
 }
 
 /// The oversampler of a width: the sections of every stage and the buffers of the oversampled
-/// signal, for blocks of at most the `max_block` of [`IirOversamplingPlan::state`]. `F` is the
+/// signal, for blocks of at most the `max_block` of [`IirOversamplingPlan::oversampler`]. `F` is the
 /// format the sections and the oversampled signal run in.
 ///
 /// A block goes through [`upsample`](Self::upsample), is processed at the higher rate in

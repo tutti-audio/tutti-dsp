@@ -158,8 +158,8 @@ impl<F: Float> TransientShaper<F> {
             fast_level: OnePoleState::ZERO,
             slow_level: OnePoleState::ZERO,
             steps,
-            attack: Ramp::new(F::ZERO).steps(steps),
-            sustain: Ramp::new(F::ZERO).steps(steps),
+            attack: Ramp::new(F::ZERO).with_steps(steps),
+            sustain: Ramp::new(F::ZERO).with_steps(steps),
             modulated: false,
         }
     }

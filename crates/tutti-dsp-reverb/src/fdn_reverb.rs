@@ -512,11 +512,11 @@ impl<F: Float> FdnReverb<F> {
             output: F::from_design(<f64 as Real>::sqrt(
                 layout.width().count() as f64 / n as f64,
             )),
-            decay: [(); 3].map(|()| Ramp::new(F::ZERO).steps(steps)),
-            diffusion: Ramp::new(F::ONE).steps(steps),
-            depth: Ramp::new(F::ZERO).steps(steps),
+            decay: [(); 3].map(|()| Ramp::new(F::ZERO).with_steps(steps)),
+            diffusion: Ramp::new(F::ONE).with_steps(steps),
+            depth: Ramp::new(F::ZERO).with_steps(steps),
             frozen: false,
-            gate: Ramp::new(F::ONE).steps(steps),
+            gate: Ramp::new(F::ONE).with_steps(steps),
             taken: Design {
                 rates: [0.0; 3],
                 scale: 1.0,

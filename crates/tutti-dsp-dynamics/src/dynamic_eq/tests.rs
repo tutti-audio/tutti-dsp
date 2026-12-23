@@ -1182,7 +1182,7 @@ fn a_driven_stride_is_the_bell_of_the_gain_as_it_ramps() {
     let got = driven(&mut eq(&c), &x, &drive, usize::MAX);
     // The movement is there from the first frame, so the design at frame 16 is the first to have
     // it, and the gain reaches it in 16 frames.
-    let mut gain = Ramp::new(0.0f64).steps(Samples::new(16));
+    let mut gain = Ramp::new(0.0f64).with_steps(Samples::new(16));
     let mut state = SvfState::default();
     let mut coefficients = SvfCoefficients::<f64>::IDENTITY;
     for i in 0..x.len() {

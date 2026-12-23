@@ -47,7 +47,7 @@ pub fn lerp<F: Real>(a: F, b: F, t: F) -> F {
 ///     }
 /// }
 ///
-/// let mut ramp = Ramp::new(Pair(0.0, 1.0)).steps(Samples::new(2));
+/// let mut ramp = Ramp::new(Pair(0.0, 1.0)).with_steps(Samples::new(2));
 /// ramp.retarget(Pair(1.0, 0.0));
 /// assert_eq!(ramp.block(Samples::new(2)).collect::<Vec<_>>(), [Pair(0.5, 0.5), Pair(1.0, 0.0)]);
 /// ```
@@ -135,7 +135,7 @@ impl<F: Real> Lerp for F {
 /// use tutti_dsp_interpolation::{Position, Ramp};
 /// use tutti_units::{ReadPosition, Samples};
 ///
-/// let mut ramp = Ramp::new(Position::new(ReadPosition::new(0))).steps(Samples::new(2));
+/// let mut ramp = Ramp::new(Position::new(ReadPosition::new(0))).with_steps(Samples::new(2));
 /// ramp.retarget(Position::new(ReadPosition::new(100)));
 /// let at: Vec<u64> = ramp.block(Samples::new(2)).map(|p| p.get().get()).collect();
 /// assert_eq!(at, [50, 100]);

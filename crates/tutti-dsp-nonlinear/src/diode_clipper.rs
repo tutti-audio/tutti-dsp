@@ -368,8 +368,8 @@ impl<F: Float> DiodeClipper<F> {
         let drive = F::from_design(controls.drive.get().to_amplitude().get());
         let mut clipper = Self {
             rate,
-            cutoff: Ramp::new(cutoff).steps(steps),
-            drive: Ramp::new(drive).steps(steps),
+            cutoff: Ramp::new(cutoff).with_steps(steps),
+            drive: Ramp::new(drive).with_steps(steps),
             steps,
             step: Step::new(F::ONE, F::ONE),
             into: 0,

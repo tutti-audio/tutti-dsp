@@ -20,7 +20,7 @@ fn bench_round_trip<F: Float>(c: &mut Criterion, name: &str) {
         let plan = Oversampling::new(factor)
             .plan(SampleRate::HZ_48000)
             .unwrap();
-        let mut oversampler = plan.state::<F>(
+        let mut oversampler = plan.oversampler::<F>(
             ChannelCount::MONO,
             MaxBlock::new(Samples::new(FRAMES)).unwrap(),
         );

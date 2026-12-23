@@ -38,7 +38,7 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
                 run(
                     &mut Filter::new(
                         ChannelCount::MONO,
-                        sos.second_order::<f64, 3>().unwrap(),
+                        sos.to_second_order::<f64, 3>().unwrap(),
                         Samples::new(1),
                     ),
                     &x,
@@ -49,7 +49,7 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
                 run(
                     &mut Filter::new(
                         ChannelCount::MONO,
-                        sos.svf::<f64, 3>().unwrap(),
+                        sos.to_svf::<f64, 3>().unwrap(),
                         Samples::new(1),
                     ),
                     &x,
@@ -74,7 +74,7 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
 #[test]
 fn the_series_are_the_design_narrowed_once() {
     let sos = butterworth(5, 700.0, SampleRate::HZ_44100, FilterType::HighPass);
-    let series = sos.second_order::<f32, 3>().unwrap();
+    let series = sos.to_second_order::<f32, 3>().unwrap();
     assert_eq!(series.len(), sos.len());
     for (narrow, wide) in series.as_slice().iter().zip(sos.sections()) {
         assert_eq!(narrow.b0, wide.b0 as f32);
@@ -83,7 +83,7 @@ fn the_series_are_the_design_narrowed_once() {
         assert_eq!(narrow.a1, wide.a1 as f32);
         assert_eq!(narrow.a2, wide.a2 as f32);
     }
-    let svf = sos.svf::<f32, 3>().unwrap();
+    let svf = sos.to_svf::<f32, 3>().unwrap();
     assert_eq!(svf.len(), sos.len());
     for (narrow, stage) in svf.as_slice().iter().zip(sos.stages()) {
         let c = stage.state_variable;
@@ -107,7 +107,7 @@ fn the_series_are_the_design_narrowed_once() {
 fn a_five_hz_high_pass_at_192_khz_holds_its_gain_and_noise_in_f32() {
     let rate = SampleRate::HZ_192000;
     let sos = butterworth(2, 5.0, rate, FilterType::HighPass);
-    let sections = sos.svf::<f32, 1>().unwrap();
+    let sections = sos.to_svf::<f32, 1>().unwrap();
     let mut filter = Filter::new(ChannelCount::MONO, sections, Samples::new(1));
     // Gain at the cutoff, from a sine in `f32`: the section is at `1 / sqrt 2` there.
     let x: Vec<f32> = sine(192_000, Hz::new(5.0), rate)
@@ -126,7 +126,7 @@ fn a_five_hz_high_pass_at_192_khz_holds_its_gain_and_noise_in_f32() {
     let y = run(&mut filter, &n);
     let mut reference = Filter::new(
         ChannelCount::MONO,
-        sos.svf::<f64, 1>().unwrap(),
+        sos.to_svf::<f64, 1>().unwrap(),
         Samples::new(1),
     );
     let exact = run(&mut reference, &noise(192_000, 7));
@@ -154,7 +154,7 @@ fn the_tail_of_a_long_cascade_covers_the_worst_input_and_is_the_series_tail() {
         check("LR16 at 300 Hz", &sos, floor, 3.5);
         assert_eq!(
             sos.tail(floor),
-            tutti_dsp_section::Section::tail(&sos.svf::<f64, 8>().unwrap(), floor)
+            tutti_dsp_section::Section::tail(&sos.to_svf::<f64, 8>().unwrap(), floor)
         );
     }
 }
@@ -271,11 +271,11 @@ fn a_series_too_small_for_the_cascade_is_refused() {
     let sos = butterworth(6, 1_000.0, SampleRate::HZ_48000, FilterType::LowPass);
     assert_eq!(sos.len(), 3);
     let refused = DesignError::Sections { needed: 3, room: 2 };
-    assert_eq!(sos.svf::<f32, 2>().unwrap_err(), refused);
-    assert_eq!(sos.second_order::<f32, 2>().unwrap_err(), refused);
-    assert_eq!(sos.svf::<f32, 3>().map(|s| s.len()), Ok(3));
+    assert_eq!(sos.to_svf::<f32, 2>().unwrap_err(), refused);
+    assert_eq!(sos.to_second_order::<f32, 2>().unwrap_err(), refused);
+    assert_eq!(sos.to_svf::<f32, 3>().map(|s| s.len()), Ok(3));
     assert_eq!(
-        sos.second_order::<f32, MAX_SECTIONS>().map(|s| s.len()),
+        sos.to_second_order::<f32, MAX_SECTIONS>().map(|s| s.len()),
         Ok(3)
     );
 }
@@ -302,7 +302,7 @@ fn a_state_variable_filter_stays_bounded_across_designs_of_different_order_and_f
         Butterworth::new(FilterType::HighPass, order(1)).design(Hz::new(30.0), rate),
         ChebyshevI::new(FilterType::LowPass, order(16), ripple).design(Hz::new(100.0), rate),
     ]
-    .map(|design| design.unwrap().svf::<f64, 8>().unwrap());
+    .map(|design| design.unwrap().to_svf::<f64, 8>().unwrap());
     let x = noise(16_384, 21);
     for steps in [1, 16, 64] {
         for every in [2, 8, 64] {

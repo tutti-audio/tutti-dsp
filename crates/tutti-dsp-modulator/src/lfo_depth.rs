@@ -39,7 +39,7 @@ impl LfoDepth {
             sample_rate,
             rate: start,
             lfo: Lfo::new(wave, start, sample_rate),
-            depth: Ramp::new(depth.get()).steps(steps),
+            depth: Ramp::new(depth.get()).with_steps(steps),
         };
         this.retarget(rate, depth);
         this.jump_to_target();

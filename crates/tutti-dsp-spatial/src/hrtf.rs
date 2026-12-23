@@ -341,7 +341,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             from: vec![0.0; count].into_boxed_slice(),
             target: vec![0.0; count].into_boxed_slice(),
             next: vec![0.0; count].into_boxed_slice(),
-            blend: Ramp::new(1.0).steps(steps),
+            blend: Ramp::new(1.0).with_steps(steps),
             steps,
             set,
         };
@@ -418,7 +418,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
             *from = lerp(*from, to, t);
         }
         self.target.copy_from_slice(&self.next);
-        self.blend = Ramp::new(0.0).steps(self.steps);
+        self.blend = Ramp::new(0.0).with_steps(self.steps);
         self.blend.retarget(1.0);
         self.assign_voices();
     }
@@ -426,7 +426,7 @@ impl<F: Float + FftFloat> HrtfBinaural<F> {
     /// Moves to the direction it glides to now, skipping the rest of the glide.
     pub fn jump_to_target(&mut self) {
         self.from.copy_from_slice(&self.target);
-        self.blend = Ramp::new(1.0).steps(self.steps);
+        self.blend = Ramp::new(1.0).with_steps(self.steps);
     }
 
     /// Silences every convolver. The weights keep their targets, and every convolver its position in

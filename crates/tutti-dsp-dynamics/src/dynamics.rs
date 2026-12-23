@@ -246,7 +246,7 @@ impl<F: Float, C: GainCurve> Dynamics<F, C> {
                 makeup: F::ZERO,
             },
             steps,
-            makeup: Ramp::new(F::ZERO).steps(steps),
+            makeup: Ramp::new(F::ZERO).with_steps(steps),
             ramp: steps,
             change: OnePoleState::ZERO,
             deepest: F::ZERO,

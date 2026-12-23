@@ -22,7 +22,7 @@ fn low_pass(attenuation: f64, transition: f64) -> Fir {
         },
         Hz::new(transition),
     )
-    .attenuation(stopband(attenuation))
+    .with_attenuation(stopband(attenuation))
     .design(rate())
     .unwrap()
 }
@@ -61,7 +61,7 @@ fn zeros(h: &[f64]) -> Vec<Complex64> {
 #[test]
 fn a_filter_with_known_zeros_gives_the_closed_form_minimum_phase_taps() {
     let fir = Fir::new([1.0, -5.0, 8.25, -5.0, 1.0].into(), rate());
-    let min = fir.minimum_phase().unwrap();
+    let min = fir.to_minimum_phase().unwrap();
     let want = [4.0, -8.0, 6.0, -2.0, 0.25];
     assert_eq!(min.taps().len(), 5);
     for (got, want) in min.taps().iter().zip(want) {
@@ -72,7 +72,7 @@ fn a_filter_with_known_zeros_gives_the_closed_form_minimum_phase_taps() {
 #[test]
 fn the_magnitude_response_is_unchanged() {
     let fir = low_pass(60.0, 2_000.0);
-    let min = fir.minimum_phase().unwrap();
+    let min = fir.to_minimum_phase().unwrap();
     let peak = (0..=2048)
         .map(|i| dtft_magnitude(fir.taps(), PI * f64::from(i) / 2048.0))
         .fold(0.0, f64::max);
@@ -92,7 +92,7 @@ fn every_zero_is_inside_or_on_the_unit_circle() {
     let outside = |taps: &[f64]| zeros(taps).iter().map(|z| z.norm()).fold(0.0, f64::max);
     // The original has the reciprocal of every zero off the circle, so it has some outside it.
     assert!(outside(fir.taps()) > 1.05);
-    let min = fir.minimum_phase().unwrap();
+    let min = fir.to_minimum_phase().unwrap();
     assert!(outside(min.taps()) < 1.0 + 1e-3, "{}", outside(min.taps()));
 }
 
@@ -102,7 +102,7 @@ fn every_zero_is_inside_or_on_the_unit_circle() {
 #[test]
 fn the_energy_is_in_front_of_the_linear_phase_filters() {
     let fir = low_pass(60.0, 2_000.0);
-    let min = fir.minimum_phase().unwrap();
+    let min = fir.to_minimum_phase().unwrap();
     let (mut a, mut b) = (0.0, 0.0);
     for (m, l) in min.taps().iter().zip(fir.taps()) {
         a += m * m;
@@ -119,7 +119,7 @@ fn the_energy_is_in_front_of_the_linear_phase_filters() {
 #[test]
 fn the_result_is_a_minimum_phase_filter_with_no_delay() {
     let fir = low_pass(60.0, 2_000.0);
-    let min = fir.minimum_phase().unwrap();
+    let min = fir.to_minimum_phase().unwrap();
     assert_eq!(min.len(), fir.len());
     assert_eq!(min.rate(), fir.rate());
     assert!(min.latency().is_zero());
@@ -140,7 +140,7 @@ fn the_result_has_a_causal_complex_cepstrum() {
     // Zeros on the unit circle, as a designed filter's stopband has, make the phase of the
     // spectrum jump, which a cepstrum cannot unwrap: this filter has zeros at 2 and 1/2 only.
     let fir = Fir::new([1.0, -5.0, 8.25, -5.0, 1.0].into(), rate());
-    let min = fir.minimum_phase().unwrap();
+    let min = fir.to_minimum_phase().unwrap();
     let size = 1 << 10;
     let mut cepstrum = Cepstrum::<f64>::new(CepstrumSize::new(size).unwrap());
     let mut out = vec![0.0; size];
@@ -165,7 +165,7 @@ fn the_result_has_a_causal_complex_cepstrum() {
 fn the_lti_response_has_the_magnitude_of_the_original() {
     use tutti_buffers::ChannelIndex;
     let fir = low_pass(60.0, 2_000.0);
-    let min = fir.minimum_phase().unwrap();
+    let min = fir.to_minimum_phase().unwrap();
     let frequencies: Vec<Hz> = (0..=200).map(|i| Hz::new(120.0 * f64::from(i))).collect();
     let mut a = vec![Complex64::new(0.0, 0.0); frequencies.len()];
     let mut b = a.clone();
@@ -192,7 +192,7 @@ fn the_lti_response_has_the_magnitude_of_the_original() {
 #[test]
 fn a_filter_with_no_response_is_refused() {
     let silent = Fir::new([0.0, 0.0, 0.0].into(), rate());
-    assert_eq!(silent.minimum_phase(), Err(FirError::NoResponse));
+    assert_eq!(silent.to_minimum_phase(), Err(FirError::NoResponse));
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn a_filter_whose_transform_is_too_large_is_refused() {
     let taps = vec![1.0; MAX_MINIMUM_PHASE_LEN + 1].into();
     let long = Fir::new(taps, rate());
     assert_eq!(
-        long.minimum_phase(),
+        long.to_minimum_phase(),
         Err(FirError::TooLong {
             len: MAX_MINIMUM_PHASE_LEN + 1,
             max: MAX_MINIMUM_PHASE_LEN

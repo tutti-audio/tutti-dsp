@@ -79,8 +79,8 @@ impl RemezWeight {
 /// use tutti_units::{Gain, Hz};
 ///
 /// let stop = RemezBand::new(Hz::new(8_000.0), Hz::new(24_000.0), Gain::SILENT)
-///     .weight(RemezWeight::new(10.0).unwrap());
-/// assert_eq!(stop.weight_of().get(), 10.0);
+///     .with_weight(RemezWeight::new(10.0).unwrap());
+/// assert_eq!(stop.weight().get(), 10.0);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -105,14 +105,14 @@ impl RemezBand {
 
     /// Sets the weight of the band's error.
     #[must_use]
-    pub const fn weight(mut self, weight: RemezWeight) -> Self {
+    pub const fn with_weight(mut self, weight: RemezWeight) -> Self {
         self.weight = weight;
         self
     }
 
     /// The weight of the band's error.
     #[must_use]
-    pub const fn weight_of(&self) -> RemezWeight {
+    pub const fn weight(&self) -> RemezWeight {
         self.weight
     }
 }
@@ -152,7 +152,7 @@ impl RemezBand {
 ///     [
 ///         RemezBand::new(Hz::new(0.0), Hz::new(4_000.0), Gain::UNITY),
 ///         RemezBand::new(Hz::new(8_000.0), Hz::new(24_000.0), Gain::SILENT)
-///             .weight(RemezWeight::new(10.0).unwrap()),
+///             .with_weight(RemezWeight::new(10.0).unwrap()),
 ///     ],
 /// );
 /// let filter = design.design(SampleRate::HZ_48000).unwrap();
@@ -164,7 +164,7 @@ impl RemezBand {
 /// # Serde
 ///
 /// With the `serde` feature a recipe saves as its `len`, `bands` and `iterations`. The count of
-/// exchanges is read back under the rule of [`iterations`](Self::iterations): a count of 0 or above
+/// exchanges is read back under the rule of [`with_iterations`](Self::with_iterations): a count of 0 or above
 /// [`MAX_ITERATIONS`] is refused. The bands are checked by [`design`](Self::design), as for a recipe
 /// built in code.
 #[derive(Clone, Debug, PartialEq)]
@@ -190,7 +190,7 @@ impl RemezDesign {
     /// (more are taken as that many). A design that has not converged by then is a
     /// [`FirError::NotConverged`].
     #[must_use]
-    pub fn iterations(mut self, iterations: NonZeroUsize) -> Self {
+    pub fn with_iterations(mut self, iterations: NonZeroUsize) -> Self {
         self.iterations = iterations.get().min(MAX_ITERATIONS);
         self
     }
@@ -248,7 +248,7 @@ impl RemezDesign {
     /// - [`FirError::NonFiniteTarget`] for a gain that is not finite.
     /// - [`FirError::BandsTooNarrow`] when the bands cover too few grid points to fix the filter.
     /// - [`FirError::NotConverged`] when the exchange does not converge within its iterations
-    ///   ([`MAX_ITERATIONS`] unless [`iterations`](Self::iterations) sets fewer).
+    ///   ([`MAX_ITERATIONS`] unless [`with_iterations`](Self::with_iterations) sets fewer).
     pub fn design(&self, rate: SampleRate) -> Result<Equiripple, FirError> {
         let grid = Grid::new(&self.bands, self.len.get(), rate)?;
         let degree = (self.len.get() - 1) / 2;

@@ -279,7 +279,7 @@ impl Lfo {
     /// Returns the LFO giving the start value for `delay` before the first cycle begins. A negative
     /// or non-finite time is no delay.
     #[must_use]
-    pub fn delay(mut self, delay: Seconds) -> Self {
+    pub fn with_delay(mut self, delay: Seconds) -> Self {
         self.delay = exact_frames(delay, self.sample_rate);
         self.place_start_of_cycle();
         self
@@ -288,7 +288,7 @@ impl Lfo {
     /// Returns the LFO with the wave fading in over `fade_in`, linearly from the end of the delay.
     /// A negative or non-finite time is no fade-in.
     #[must_use]
-    pub fn fade_in(mut self, fade_in: Seconds) -> Self {
+    pub fn with_fade_in(mut self, fade_in: Seconds) -> Self {
         self.fade_in = exact_frames(fade_in, self.sample_rate);
         self
     }

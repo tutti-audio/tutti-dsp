@@ -14,7 +14,7 @@ use tutti_units::{SampleRate, Samples};
 
 // Four times oversampled at 48 kHz, for blocks of up to 64 frames.
 let plan = Oversampling::new(OversamplingFactor::X4).plan(SampleRate::HZ_48000).unwrap();
-let mut os = plan.state::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
+let mut os = plan.oversampler::<f32>(ChannelCount::MONO, MaxBlock::new(Samples::new(64)).unwrap());
 
 let input = [0.5f32; 64];
 os.upsample(&Planes::mono(&input)).unwrap();
@@ -28,7 +28,7 @@ os.downsample(&mut PlanesMut::mono(&mut output)).unwrap();
 assert!(plan.latency().get().get() > 0);
 ```
 
-With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude of any set of `Lti` bands, and `Convolver` is the fast convolution of every channel with a long impulse response, partitioned and overlap-added, with the transformed response shared between channels (`PartitionedResponse`, which carries the sample rate its taps were made at and which a call borrows; a convolver at another rate refuses it, nothing resamples) and an optional zero-latency head (`Convolver::fade_to` crossfades to another response with no replay of the input), and `MatrixConvolver` is a matrix of such convolutions over a `MatrixResponse` (true stereo, or ambisonics to the ears), and `Fir::minimum_phase` converts a filter to a `MinimumPhaseFir`, the minimum-phase one of the same magnitude response, by the cepstral fold (its energy at the front of the taps and a latency of 0; `FirFilter` runs either). The feature makes the crate `std`, because the FFT is; without it the crate is `no_std`.
+With the `fft` feature, `LinearPhaseDesign` designs the taps from the magnitude of any set of `Lti` bands, and `Convolver` is the fast convolution of every channel with a long impulse response, partitioned and overlap-added, with the transformed response shared between channels (`PartitionedResponse`, which carries the sample rate its taps were made at and which a call borrows; a convolver at another rate refuses it, nothing resamples) and an optional zero-latency head (`Convolver::fade_to` crossfades to another response with no replay of the input), and `MatrixConvolver` is a matrix of such convolutions over a `MatrixResponse` (true stereo, or ambisonics to the ears), and `Fir::to_minimum_phase` converts a filter to a `MinimumPhaseFir`, the minimum-phase one of the same magnitude response, by the cepstral fold (its energy at the front of the taps and a latency of 0; `FirFilter` runs either). The feature makes the crate `std`, because the FFT is; without it the crate is `no_std`.
 
 The crate has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers), `tutti-dsp-window` (the Kaiser window), `tutti-dsp-lti`, `num-complex` and `thiserror`, and with `fft` on `realfft`, `tutti-spectrum` (for `FftFloat`) and `tutti-dsp-analysis` (for `Cepstrum`). The tutti crates are git dependencies pinned by revision until they are on crates.io.
 

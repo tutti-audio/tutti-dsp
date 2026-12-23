@@ -20,7 +20,7 @@ impl<const N: usize> Glide<N> {
         Self {
             from: values,
             target: values,
-            blend: Ramp::new(1.0).steps(steps),
+            blend: Ramp::new(1.0).with_steps(steps),
             steps,
         }
     }
@@ -35,7 +35,7 @@ impl<const N: usize> Glide<N> {
             *from = lerp(*from, old, t);
         }
         self.target = to;
-        self.blend = Ramp::new(0.0).steps(self.steps);
+        self.blend = Ramp::new(0.0).with_steps(self.steps);
         self.blend.retarget(1.0);
     }
 
@@ -47,7 +47,7 @@ impl<const N: usize> Glide<N> {
     /// Moves to the target now.
     pub(super) fn jump_to_target(&mut self) {
         self.from = self.target;
-        self.blend = Ramp::new(1.0).steps(self.steps);
+        self.blend = Ramp::new(1.0).with_steps(self.steps);
     }
 
     /// Takes `frames` steps of the blend and calls `each` with the chunks of them: the frame the chunk

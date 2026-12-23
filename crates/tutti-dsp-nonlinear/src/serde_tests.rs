@@ -58,7 +58,10 @@ fn a_shape_round_trips_in_every_form_and_refuses_a_second_order_that_does_not_ex
     for curve in CURVES {
         let shape = Waveshape::new(curve);
         assert_eq!(round_trip(&shape), shape);
-        assert_eq!(round_trip(&shape.first_order()), shape.first_order());
+        assert_eq!(
+            round_trip(&shape.with_first_order_antialiasing()),
+            shape.with_first_order_antialiasing()
+        );
     }
     for curve in [SecondOrderCurve::HardClip, SecondOrderCurve::Softsign] {
         let shape = Waveshape::second_order(curve);

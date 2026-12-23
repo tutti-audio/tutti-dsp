@@ -148,11 +148,20 @@ fn the_factor_and_the_floor_refuse_what_they_cannot_hold() {
 fn the_averager_takes_the_mean_magnitude_of_each_bin() {
     let mut averager = NoiseAverager::<f64>::new(ColumnCount::new(3));
     assert_eq!(averager.frames().get(), 0);
-    assert!(averager.profile().as_spectrum().iter().all(|&m| m == 0.0));
+    assert!(
+        averager
+            .to_profile()
+            .as_spectrum()
+            .iter()
+            .all(|&m| m == 0.0)
+    );
     averager.add(Spectrum::new(&[1.0, 0.0, 6.0])).unwrap();
     averager.add(Spectrum::new(&[3.0, 2.0, 0.0])).unwrap();
     assert_eq!(averager.frames().get(), 2);
-    assert_eq!(averager.profile().as_spectrum().as_slice(), [2.0, 1.0, 3.0]);
+    assert_eq!(
+        averager.to_profile().as_spectrum().as_slice(),
+        [2.0, 1.0, 3.0]
+    );
     let mut averager = NoiseAverager::<f32>::new(ColumnCount::new(2));
     averager
         .add_spectrum(Spectrum::new(&[
@@ -160,7 +169,7 @@ fn the_averager_takes_the_mean_magnitude_of_each_bin() {
             Complex::new(0.0, -2.0),
         ]))
         .unwrap();
-    assert_eq!(averager.profile().as_spectrum().as_slice(), [5.0, 2.0]);
+    assert_eq!(averager.to_profile().as_spectrum().as_slice(), [5.0, 2.0]);
     averager.reset();
     assert_eq!(averager.frames().get(), 0);
 }
@@ -194,7 +203,7 @@ fn the_averager_refuses_a_bad_frame_whole() {
         Err(MaskError::NotAMagnitude { frame: 0, bin: 0 })
     );
     assert_eq!(averager.frames().get(), 1);
-    assert_eq!(averager.profile().as_spectrum().as_slice(), [2.0, 2.0]);
+    assert_eq!(averager.to_profile().as_spectrum().as_slice(), [2.0, 2.0]);
 }
 
 /// A profile is copied over another of the same width only.

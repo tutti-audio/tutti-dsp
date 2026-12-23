@@ -154,7 +154,7 @@ mod design {
             },
             Hz::new(transition),
         )
-        .attenuation(MinBlepTable::ATTENUATION)
+        .with_attenuation(MinBlepTable::ATTENUATION)
         .design(rate)
         .unwrap();
         let impulse: Vec<f64> = table.step().windows(2).map(|w| w[1] - w[0]).collect();

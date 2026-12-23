@@ -380,7 +380,7 @@ impl<F: Float> DynamicEq<F> {
                 q: controls.q.get(),
                 gain: 0.0,
             })
-            .steps(interval),
+            .with_steps(interval),
             stride: Stride::default(),
             driven: Driven::NONE,
             bell_designed: Designed::NONE,

@@ -435,7 +435,7 @@ fn the_mean_square_converges_to_the_waveforms() {
 #[test]
 fn a_partial_starts_at_its_phase_and_restart_returns_it_there() {
     let quarter = Phase::new(0.25).unwrap();
-    let partials = [partial(1.0, 0.5).starting_at(quarter), partial(2.0, 0.25)];
+    let partials = [partial(1.0, 0.5).with_phase(quarter), partial(2.0, 0.25)];
     let out = render(&partials, &controls(480.0, 1.0));
     let (re, im) = lock_in(&out, Hz::new(480.0), RATE);
     assert!(
@@ -463,7 +463,7 @@ fn smoothed(partials: &[Partial], steps: usize) -> AdditiveBank<f64> {
 
 /// A cosine partial at 0 Hz is the constant 1, so the bank's output is its level ramp itself.
 fn dc_partial(amplitude: f64) -> Partial {
-    partial(1.0, amplitude).starting_at(Phase::new(0.25).unwrap())
+    partial(1.0, amplitude).with_phase(Phase::new(0.25).unwrap())
 }
 
 /// **A level step reaches its target on the ramp's last frame, with no jump.** The level goes from 1

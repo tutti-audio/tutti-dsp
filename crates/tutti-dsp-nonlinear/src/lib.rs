@@ -73,7 +73,7 @@
 //!     out
 //! };
 //! assert_eq!(render(Waveshape::new(Curve::HardClip))[2], 1.0);
-//! assert_eq!(render(Waveshape::new(Curve::HardClip).first_order())[2], 0.5);
+//! assert_eq!(render(Waveshape::new(Curve::HardClip).with_first_order_antialiasing())[2], 0.5);
 //! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]

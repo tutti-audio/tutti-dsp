@@ -48,7 +48,7 @@ impl<F: Float, S: Shape<F>> Shaped<F, S> {
         Self {
             shape,
             antialiasing,
-            drive: Ramp::new(F::from_unit(Drive::UNITY)).steps(steps),
+            drive: Ramp::new(F::from_unit(Drive::UNITY)).with_steps(steps),
             steps,
             history: (0..width.count()).map(|_| History::REST).collect(),
             guard: Guard::new(),

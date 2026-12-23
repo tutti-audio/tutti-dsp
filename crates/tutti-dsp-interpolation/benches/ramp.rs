@@ -16,7 +16,7 @@ fn width_loops(c: &mut Criterion) {
     let (mut out_l, mut out_r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     // A ramp of 1024 steps just retargeted: every frame of the block blends.
     let ramp = {
-        let mut ramp = Ramp::new(1.0f32).steps(Samples::new(1024));
+        let mut ramp = Ramp::new(1.0f32).with_steps(Samples::new(1024));
         ramp.retarget(0.0);
         ramp
     };
