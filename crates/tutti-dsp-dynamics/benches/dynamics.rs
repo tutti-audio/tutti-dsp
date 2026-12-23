@@ -196,7 +196,7 @@ fn processors(c: &mut Criterion) {
     });
 
     let weights = ChannelWeights::new([ChannelWeight::Unity, ChannelWeight::Unity]).unwrap();
-    let mut loudness = LoudnessMeter::<f32>::new(RATE, &weights, Seconds::new(60.0)).unwrap();
+    let mut loudness = LoudnessMeter::<f32>::new(RATE, &weights).unwrap();
     group.bench_function("loudness_meter", |b| {
         b.iter(|| {
             loudness

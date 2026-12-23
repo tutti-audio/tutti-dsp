@@ -198,7 +198,7 @@ impl<F: Float> Leveller<F> {
     pub fn new(rate: SampleRate, weights: &ChannelWeights) -> Result<Self, DesignError> {
         let mut leveller = Self {
             rate,
-            meter: LoudnessMeter::new(rate, weights, Seconds::ZERO)?,
+            meter: LoudnessMeter::new(rate, weights)?,
             settings: Settings {
                 target: 0.0,
                 max_boost: 0.0,

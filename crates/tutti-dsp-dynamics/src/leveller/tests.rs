@@ -121,7 +121,7 @@ fn a_programme_is_moved_to_the_target() {
     assert!((l.short_term().unwrap().get() + 30.0).abs() < 0.02);
 
     let weights = ChannelWeights::new(MONO).unwrap();
-    let mut meter = LoudnessMeter::<f64>::new(RATE, &weights, Seconds::ZERO).unwrap();
+    let mut meter = LoudnessMeter::<f64>::new(RATE, &weights).unwrap();
     meter.process(&Planes::mono(&out)).unwrap();
     assert!((meter.short_term().unwrap().get() + 23.0).abs() < 0.05);
 }

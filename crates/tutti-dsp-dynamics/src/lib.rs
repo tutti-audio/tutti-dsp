@@ -44,8 +44,8 @@
 //! speaker counts for there. [`LoudnessMeter`] measures the gated integrated loudness of BS.1770-5
 //! (Annex 1, eq. 5 to 7) in LKFS, and the momentary (400 ms) and short-term (3 s) loudness over the
 //! windows of EBU Tech 3341 (V4, November 2023), and the loudness range of EBU Tech 3342 (V4,
-//! November 2023). [`TruePeakMeter`] is the true-peak meter of
-//! Annex 2.
+//! November 2023). Its memory is fixed: the integrated loudness and the range are read from
+//! histograms. [`TruePeakMeter`] is the true-peak meter of Annex 2, a reading for each channel.
 //!
 //! **Controls and ramps.** A processor is built with its width and rate and takes plain controls
 //! structs with `retarget`, which checks every control and changes nothing when one is refused

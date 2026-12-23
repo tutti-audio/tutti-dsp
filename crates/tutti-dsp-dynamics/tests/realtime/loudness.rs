@@ -35,7 +35,7 @@ fn a_detector_and_the_key_levels_run_without_allocating() {
 #[test]
 fn a_loudness_meter_runs_without_allocating() {
     let weights = ChannelWeights::new([ChannelWeight::Unity, ChannelWeight::Surround]).unwrap();
-    let mut meter = LoudnessMeter::<f32>::new(RATE, &weights, Seconds::new(60.0)).unwrap();
+    let mut meter = LoudnessMeter::<f32>::new(RATE, &weights).unwrap();
     let input = stereo_input();
     assert_no_alloc(|| {
         // Enough calls for the 3 s window to fill and its loudness to be counted: 100 frames each,
@@ -44,15 +44,13 @@ fn a_loudness_meter_runs_without_allocating() {
             meter
                 .process(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                 .unwrap();
-            // `integrated` is a pass over the blocks stored, bounded by the history: it allocates
-            // nothing, though it is a call for a display and not for each block.
+            // `integrated` is a pass over the 1000 bins of its histogram: it allocates nothing.
             let _ = (
                 meter.width(),
                 meter.momentary(),
                 meter.short_term(),
                 meter.integrated(),
                 meter.loudness_range(),
-                meter.dropped_blocks(),
             );
         }
         assert!(meter.loudness_range().is_some());
@@ -69,7 +67,8 @@ fn a_true_peak_meter_runs_without_allocating() {
             meter
                 .process(&Planes::new(&input, ChannelCount::STEREO).unwrap())
                 .unwrap();
-            let _ = (meter.width(), meter.peak());
+            let left = ChannelCount::STEREO.index(0).unwrap();
+            let _ = (meter.width(), meter.peak(), meter.channel_peak(left));
         }
         meter.reset();
     });

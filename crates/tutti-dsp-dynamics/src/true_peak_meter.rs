@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 
-use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes};
+use tutti_buffers::{BlockMismatch, ChannelCount, ChannelIndex, Float, Planes};
 use tutti_units::Db;
 
 /// The taps of each phase of BS.1770-5 Annex 2's 4-phase, order 48 interpolating FIR, one row a
@@ -84,8 +84,9 @@ const TAPS: usize = 12;
 /// two times oversampling and one at 192 kHz or more by an oversampled rate of at least 192 kHz; this
 /// crate's reading is that four times is on the safe side at every rate, so the meter takes no rate.
 ///
-/// The meter keeps the largest value seen since the last [`reset`](Self::reset), which
-/// [`peak`](Self::peak) reads. A NaN in the input is ignored: it does not count as a peak. An
+/// The meter keeps the largest value of each channel since the last [`reset`](Self::reset), which
+/// [`channel_peak`](Self::channel_peak) reads, and [`peak`](Self::peak) reads the largest of them.
+/// A NaN in the input is ignored: it does not count as a peak. An
 /// infinity makes the peak the largest amplitude an `f64` has (about 6165 dB TP) until the next
 /// reset. The FIR has no recursion, so nothing else latches.
 ///
@@ -109,7 +110,7 @@ pub struct TruePeakMeter<F: Float> {
     width: ChannelCount,
     /// The last `TAPS - 1` input frames of each channel, newest first.
     history: Box<[[F; TAPS - 1]]>,
-    peak: F,
+    peaks: Box<[F]>,
 }
 
 impl<F: Float> TruePeakMeter<F> {
@@ -119,7 +120,7 @@ impl<F: Float> TruePeakMeter<F> {
         Self {
             width,
             history: vec![[F::ZERO; TAPS - 1]; width.count()].into_boxed_slice(),
-            peak: F::ZERO,
+            peaks: vec![F::ZERO; width.count()].into_boxed_slice(),
         }
     }
 
@@ -131,7 +132,7 @@ impl<F: Float> TruePeakMeter<F> {
 
     /// Forgets the peak and the filters' state. Allocates nothing.
     pub fn reset(&mut self) {
-        self.peak = F::ZERO;
+        self.peaks.fill(F::ZERO);
         self.history.fill([F::ZERO; TAPS - 1]);
     }
 
@@ -139,7 +140,14 @@ impl<F: Float> TruePeakMeter<F> {
     /// TP; silence reads `-inf`.
     #[must_use]
     pub fn peak(&self) -> Db {
-        Db::from_amplitude(tutti_units::Amplitude::clamped(self.peak.into()))
+        decibels(self.peaks.iter().fold(F::ZERO, |max, &p| max.max(p)))
+    }
+
+    /// The largest true peak of `channel` since the start or the last [`reset`](Self::reset), in
+    /// dB TP; silence reads `-inf`. `None` for a channel past the meter's [`width`](Self::width).
+    #[must_use]
+    pub fn channel_peak(&self, channel: ChannelIndex) -> Option<Db> {
+        self.peaks.get(channel.get()).map(|&p| decibels(p))
     }
 
     /// Oversamples `input` four times and takes the largest magnitude. Allocates nothing.
@@ -155,7 +163,8 @@ impl<F: Float> TruePeakMeter<F> {
             });
         }
         let taps: [[F; TAPS]; 4] = PHASES.map(|phase| phase.map(F::from_design));
-        for (c, history) in self.history.iter_mut().enumerate() {
+        let channels = self.history.iter_mut().zip(&mut self.peaks);
+        for (c, (history, peak)) in channels.enumerate() {
             for &x in input.plane(c) {
                 // The newest frame first: the frame `k` back is the filter's tap `k`.
                 let mut line = [F::ZERO; TAPS];
@@ -168,12 +177,17 @@ impl<F: Float> TruePeakMeter<F> {
                         .iter()
                         .zip(&line)
                         .fold(F::ZERO, |sum, (&t, &v)| sum + t * v);
-                    self.peak = self.peak.max(y.abs());
+                    *peak = peak.max(y.abs());
                 }
             }
         }
         Ok(())
     }
+}
+
+/// The amplitude `peak` in dB TP.
+fn decibels<F: Float>(peak: F) -> Db {
+    Db::from_amplitude(tutti_units::Amplitude::clamped(peak.into()))
 }
 
 #[cfg(test)]

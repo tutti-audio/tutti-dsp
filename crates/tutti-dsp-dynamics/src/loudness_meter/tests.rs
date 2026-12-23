@@ -12,8 +12,8 @@ fn weights(of: &[ChannelWeight]) -> ChannelWeights {
     ChannelWeights::new(of.iter().copied()).unwrap()
 }
 
-fn meter<F: Float>(of: &[ChannelWeight], history: f64) -> LoudnessMeter<F> {
-    LoudnessMeter::new(RATE, &weights(of), Seconds::new(history)).unwrap()
+fn meter<F: Float>(of: &[ChannelWeight]) -> LoudnessMeter<F> {
+    LoudnessMeter::new(RATE, &weights(of)).unwrap()
 }
 
 /// `seconds` of a 997 Hz sine of `level` dBFS (the reference frequency of Annex 1), planar over
@@ -44,9 +44,9 @@ fn a_full_scale_997_hz_sine_in_one_channel_reads_minus_3_01_lkfs() {
     let set = [Unity, Unity, Unity, Surround, Surround];
     for channel in [0, 1, 2] {
         let input = tone(5.0, 0.0, 5, &[channel]);
-        let mut m64 = meter::<f64>(&set, 60.0);
+        let mut m64 = meter::<f64>(&set);
         feed(&mut m64, &input, ChannelCount::from_count(5));
-        let mut m32 = meter::<f32>(&set, 60.0);
+        let mut m32 = meter::<f32>(&set);
         feed(&mut m32, &input, ChannelCount::from_count(5));
         for (what, got) in [
             ("momentary", m64.momentary()),
@@ -69,7 +69,7 @@ fn a_full_scale_997_hz_sine_in_one_channel_reads_minus_3_01_lkfs() {
 fn a_surround_channel_counts_1_41() {
     use ChannelWeight::{Surround, Unity};
     let set = [Unity, Unity, Unity, Surround, Surround];
-    let mut m = meter::<f64>(&set, 60.0);
+    let mut m = meter::<f64>(&set);
     feed(
         &mut m,
         &tone(5.0, 0.0, 5, &[3]),
@@ -89,17 +89,17 @@ fn a_surround_channel_counts_1_41() {
 fn the_powers_of_the_channels_add() {
     let both = [ChannelWeight::Unity, ChannelWeight::Unity];
     let stereo = tone(5.0, -20.0, 2, &[0, 1]);
-    let mut m = meter::<f64>(&both, 60.0);
+    let mut m = meter::<f64>(&both);
     feed(&mut m, &stereo, ChannelCount::STEREO);
     let got = m.integrated().unwrap().get();
     assert!((got + 20.0).abs() < 0.01, "stereo -20 dBFS: {got}");
 
-    let mut one = meter::<f64>(&both, 60.0);
+    let mut one = meter::<f64>(&both);
     feed(&mut one, &tone(5.0, -20.0, 2, &[0]), ChannelCount::STEREO);
     let got = one.integrated().unwrap().get();
     assert!((got + 23.01).abs() < 0.01, "one channel at -20 dBFS: {got}");
 
-    let mut ebu = meter::<f64>(&both, 60.0);
+    let mut ebu = meter::<f64>(&both);
     feed(
         &mut ebu,
         &tone(5.0, -23.0, 2, &[0, 1]),
@@ -112,7 +112,7 @@ fn the_powers_of_the_channels_add() {
 #[test]
 fn the_lfe_adds_no_loudness() {
     let set = channel_weights(&SoundSystem::Surround51.into()).unwrap();
-    let mut m = LoudnessMeter::<f64>::new(RATE, &set, Seconds::new(10.0)).unwrap();
+    let mut m = LoudnessMeter::<f64>::new(RATE, &set).unwrap();
     // FL FR FC LFE SL SR: the sine in the LFE.
     feed(
         &mut m,
@@ -126,7 +126,7 @@ fn the_lfe_adds_no_loudness() {
 /// The windows fill: no momentary reading before 400 ms, none short-term before 3 s.
 #[test]
 fn the_windows_report_when_they_are_full() {
-    let mut m = meter::<f64>(&[ChannelWeight::Unity], 60.0);
+    let mut m = meter::<f64>(&[ChannelWeight::Unity]);
     let input = tone(5.0, -10.0, 1, &[0]);
     let hop = 4_800;
     feed(&mut m, &input[..4 * hop - 1], ChannelCount::MONO);
@@ -147,7 +147,7 @@ fn the_windows_report_when_they_are_full() {
 fn gated(loud: f64, soft: f64) -> (f64, f64, usize) {
     let mut input = tone(10.0, loud, 1, &[0]);
     input.extend(tone(10.0, soft, 1, &[0]));
-    let mut m = meter::<f64>(&[ChannelWeight::Unity], 60.0);
+    let mut m = meter::<f64>(&[ChannelWeight::Unity]);
     feed(&mut m, &input, ChannelCount::MONO);
 
     let k = KWeighting::new(RATE).unwrap();
@@ -218,7 +218,7 @@ fn the_relative_gate_is_ten_lu_under_the_gated_loudness() {
 /// one that reads -70.2 has none. A sine of `level` dBFS reads `level - 3.01` LKFS.
 #[test]
 fn the_absolute_gate_is_minus_70_lkfs() {
-    let mut over = meter::<f64>(&[ChannelWeight::Unity], 60.0);
+    let mut over = meter::<f64>(&[ChannelWeight::Unity]);
     feed(&mut over, &tone(10.0, -66.79, 1, &[0]), ChannelCount::MONO);
     let got = over
         .integrated()
@@ -226,29 +226,16 @@ fn the_absolute_gate_is_minus_70_lkfs() {
         .get();
     assert!((got + 69.8).abs() < 0.01, "{got}");
 
-    let mut under = meter::<f64>(&[ChannelWeight::Unity], 60.0);
+    let mut under = meter::<f64>(&[ChannelWeight::Unity]);
     feed(&mut under, &tone(10.0, -67.19, 1, &[0]), ChannelCount::MONO);
     assert!((under.momentary().unwrap().get() + 70.2).abs() < 0.01);
     assert_eq!(under.integrated(), None);
 }
 
-/// The history is at most a day of blocks, one per 100 ms, whatever is asked: a longer or an
-/// infinite one is a day, a negative one or a NaN keeps none.
-#[test]
-fn the_history_is_at_most_a_day() {
-    let blocks = |history: f64| meter::<f32>(&[ChannelWeight::Unity], history).blocks.len();
-    assert_eq!(blocks(3_600.0), 36_000);
-    assert_eq!(blocks(86_400.0), 864_000);
-    assert_eq!(blocks(1.0e12), 864_000);
-    assert_eq!(blocks(f64::INFINITY), 864_000);
-    assert_eq!(blocks(-5.0), 0);
-    assert_eq!(blocks(f64::NAN), 0);
-}
-
 /// A signal under the absolute gate of -70 LKFS has no integrated loudness.
 #[test]
 fn a_signal_under_the_absolute_gate_has_no_integrated_loudness() {
-    let mut m = meter::<f64>(&[ChannelWeight::Unity], 60.0);
+    let mut m = meter::<f64>(&[ChannelWeight::Unity]);
     feed(&mut m, &tone(3.0, -80.0, 1, &[0]), ChannelCount::MONO);
     assert!(m.momentary().unwrap().get() < -70.0);
     assert_eq!(m.integrated(), None);
@@ -269,13 +256,13 @@ fn the_reading_does_not_depend_on_how_the_stream_is_cut() {
     };
     let frames = input.len() / 2;
     let reference = {
-        let mut m = meter::<f32>(&[ChannelWeight::Unity; 2], 10.0);
+        let mut m = meter::<f32>(&[ChannelWeight::Unity; 2]);
         m.process(&Planes::new(&planes(0, frames, frames), ChannelCount::STEREO).unwrap())
             .unwrap();
         (m.momentary(), m.integrated())
     };
     for cut in [1usize, 7, 4_800, 5_000, 33_333] {
-        let mut m = meter::<f32>(&[ChannelWeight::Unity; 2], 10.0);
+        let mut m = meter::<f32>(&[ChannelWeight::Unity; 2]);
         let mut start = 0;
         while start < frames {
             let end = (start + cut).min(frames);
@@ -292,7 +279,7 @@ fn the_reading_does_not_depend_on_how_the_stream_is_cut() {
 /// signal's.
 #[test]
 fn a_non_finite_sample_does_not_latch() {
-    let mut m = meter::<f32>(&[ChannelWeight::Unity], 60.0);
+    let mut m = meter::<f32>(&[ChannelWeight::Unity]);
     let mut wave: Vec<f32> = tone(0.2, -20.0, 1, &[0])
         .iter()
         .map(|&x| x as f32)
@@ -309,18 +296,20 @@ fn a_non_finite_sample_does_not_latch() {
     assert!((got + 23.01).abs() < 0.02, "{got}");
 }
 
-/// The integrated store holds the blocks it was built for and counts the rest; a block of another
-/// width is refused before it is measured.
+/// Every gating block of a signal is counted, one a hop from 400 ms on, in a store of a fixed
+/// size that a reset empties; a block of another width is refused before it is measured.
 #[test]
-fn a_full_store_counts_what_it_drops_and_another_width_is_refused() {
-    let mut m = meter::<f64>(&[ChannelWeight::Unity], 1.0);
-    feed(&mut m, &tone(3.0, -20.0, 1, &[0]), ChannelCount::MONO);
-    // 10 blocks fit; the first completes at 400 ms: 27 completed in all.
-    assert_eq!(m.recorded, 10);
-    assert_eq!(m.dropped_blocks(), 17);
+fn every_block_is_counted_in_a_fixed_store_and_another_width_is_refused() {
+    let mut m = meter::<f64>(&[ChannelWeight::Unity]);
+    for _ in 0..4 {
+        feed(&mut m, &tone(3.0, -20.0, 1, &[0]), ChannelCount::MONO);
+    }
+    // 12 s is 120 hops; the first block completes at the fourth.
+    assert_eq!(m.blocks.total, 117);
+    assert_eq!(m.blocks.counts.len(), BINS);
     assert!((m.integrated().unwrap().get() + 23.01).abs() < 0.05);
     m.reset();
-    assert_eq!((m.recorded, m.dropped_blocks()), (0, 0));
+    assert_eq!((m.blocks.total, m.integrated()), (0, None));
     assert_eq!(m.momentary(), None);
 
     let input = [0.0f64; 8];
@@ -331,12 +320,93 @@ fn a_full_store_counts_what_it_drops_and_another_width_is_refused() {
     assert_eq!(m.window.completed(), 0);
 }
 
+/// A meter after stretches of a 1000 Hz sine of `(seconds, dBFS per channel)`, the levels of
+/// `channels` given per channel, as the test signals of EBU Tech 3341 are (table 1): the peak of
+/// each channel is the level given.
+fn ebu<const N: usize>(
+    of: [ChannelWeight; N],
+    stretches: &[(f64, [f64; N])],
+) -> LoudnessMeter<f64> {
+    let mut m = meter::<f64>(&of);
+    let mut at = 0usize;
+    for &(seconds, levels) in stretches {
+        let frames = (seconds * 48_000.0).round() as usize;
+        let mut planar = vec![0.0; N * frames];
+        for (plane, level) in planar.chunks_exact_mut(frames).zip(levels) {
+            for (n, x) in plane.iter_mut().enumerate() {
+                *x = amplitude(level)
+                    * (core::f64::consts::TAU * 1_000.0 * (at + n) as f64 / 48_000.0).sin();
+            }
+        }
+        at += frames;
+        feed(&mut m, &planar, ChannelCount::from_count(N as u16));
+    }
+    m
+}
+
+fn stereo(stretches: &[(f64, f64)]) -> LoudnessMeter<f64> {
+    let both = [ChannelWeight::Unity, ChannelWeight::Unity];
+    let stretches: Vec<(f64, [f64; 2])> = stretches.iter().map(|&(s, l)| (s, [l, l])).collect();
+    ebu(both, &stretches)
+}
+
+/// EBU Tech 3341 V4, table 1, cases 1 and 2: a stereo sine at -23 and -33 dBFS per channel reads
+/// M, S and I of -23.0 and -33.0, each within 0.1 LUFS.
+#[test]
+fn ebu_3341_cases_1_and_2_read_the_level() {
+    for level in [-23.0, -33.0] {
+        let m = stereo(&[(20.0, level)]);
+        for (what, got) in [
+            ("M", m.momentary()),
+            ("S", m.short_term()),
+            ("I", m.integrated()),
+        ] {
+            let got = got.unwrap().get();
+            assert!((got - level).abs() <= 0.1, "{what} at {level}: {got}");
+        }
+    }
+}
+
+/// EBU Tech 3341 V4, table 1, cases 3 to 5: the gates leave out the quiet stretches, and I reads
+/// -23.0 within 0.1 LUFS.
+#[test]
+fn ebu_3341_cases_3_to_5_are_gated_to_minus_23() {
+    let cases: [&[(f64, f64)]; 3] = [
+        &[(10.0, -36.0), (60.0, -23.0), (10.0, -36.0)],
+        &[
+            (10.0, -72.0),
+            (10.0, -36.0),
+            (60.0, -23.0),
+            (10.0, -36.0),
+            (10.0, -72.0),
+        ],
+        &[(20.0, -26.0), (20.1, -20.0), (20.0, -26.0)],
+    ];
+    for (case, stretches) in (3..).zip(cases) {
+        let got = stereo(stretches).integrated().unwrap().get();
+        assert!((got + 23.0).abs() <= 0.1, "case {case}: {got}");
+    }
+}
+
+/// EBU Tech 3341 V4, table 1, case 6: a 5.0 sine at -28 dBFS in L and R, -24 in C and -30 in the
+/// surrounds reads I = -23.0 within 0.1 LUFS.
+#[test]
+fn ebu_3341_case_6_weighs_the_channels() {
+    use ChannelWeight::{Surround, Unity};
+    let m = ebu(
+        [Unity, Unity, Unity, Surround, Surround],
+        &[(20.0, [-28.0, -28.0, -24.0, -30.0, -30.0])],
+    );
+    let got = m.integrated().unwrap().get();
+    assert!((got + 23.0).abs() <= 0.1, "{got}");
+}
+
 /// The meter after a run of stereo tones of `(seconds, dBFS)`, in phase in both channels, as the
 /// test signals of EBU Tech 3342 V4 (section 4, table 1) are built: a sine at `level` dBFS in both
 /// channels reads `level` LKFS.
 fn stereo_steps(steps: &[(f64, f64)]) -> LoudnessMeter<f64> {
     let both = [ChannelWeight::Unity, ChannelWeight::Unity];
-    let mut m = meter::<f64>(&both, 0.0);
+    let mut m = meter::<f64>(&both);
     for &(seconds, level) in steps {
         feed(
             &mut m,
@@ -429,10 +499,10 @@ fn a_short_quiet_ending_does_not_widen_the_range() {
 #[test]
 fn the_range_store_has_a_fixed_size_and_reset_empties_it() {
     let mut m = stereo_steps(&[(20.0, -20.0), (20.0, -30.0)]);
-    assert_eq!(m.range.counts.len(), RANGE_BINS);
+    assert_eq!(m.range.counts.len(), BINS);
     assert!(m.loudness_range().is_some());
     m.reset();
-    assert_eq!(m.range.counts.len(), RANGE_BINS);
+    assert_eq!(m.range.counts.len(), BINS);
     assert_eq!(m.loudness_range(), None);
 }
 
@@ -448,11 +518,11 @@ fn the_range_does_not_depend_on_how_the_stream_is_cut() {
     let mut input = tone(8.0, -20.0, 1, &[0]);
     input.extend(tone(8.0, -32.0, 1, &[0]));
     let whole = {
-        let mut m = meter::<f64>(&[ChannelWeight::Unity], 0.0);
+        let mut m = meter::<f64>(&[ChannelWeight::Unity]);
         feed(&mut m, &input, ChannelCount::MONO);
         m.loudness_range()
     };
-    let mut m = meter::<f64>(&[ChannelWeight::Unity], 0.0);
+    let mut m = meter::<f64>(&[ChannelWeight::Unity]);
     for part in input.chunks(777) {
         feed(&mut m, part, ChannelCount::MONO);
     }

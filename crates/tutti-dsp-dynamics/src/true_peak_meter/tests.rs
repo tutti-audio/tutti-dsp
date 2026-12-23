@@ -4,6 +4,7 @@ use tutti_dsp_fixtures::sine;
 use tutti_units::{Hz, SampleRate};
 
 use super::*;
+use tutti_buffers::ChannelIndex;
 
 fn read(input: &[f64]) -> f64 {
     let mut meter = TruePeakMeter::<f64>::new(ChannelCount::MONO);
@@ -201,4 +202,52 @@ fn silence_reset_nan_and_width() {
         meter.process(&Planes::new(&stereo, ChannelCount::STEREO).unwrap()),
         Err(BlockMismatch::Input { .. })
     ));
+}
+
+/// EBU Tech 3341 V4, table 1, cases 15 to 19: a stereo sine at a sixth, a quarter or an eighth of
+/// the rate, its samples off its peaks, with 10 ms fades, reads its own amplitude as the maximum
+/// true peak, within +0.2 and -0.4 dB, on each channel. The right channel is silenced in a second
+/// run: the left's reading is its own.
+#[test]
+fn ebu_3341_cases_15_to_19_read_the_amplitude_on_each_channel() {
+    let cases = [
+        (15, 4.0, 0.0, 0.50, -6.0),
+        (16, 4.0, 45.0, 0.50, -6.0),
+        (17, 6.0, 60.0, 0.50, -6.0),
+        (18, 8.0, 67.5, 0.50, -6.0),
+        (19, 4.0, 45.0, 1.41, 3.0),
+    ];
+    for (case, period, phase, amplitude, want) in cases {
+        let frames = 9_600;
+        let tone: Vec<f64> = (0..frames)
+            .map(|n| {
+                let fade = (n.min(frames - 1 - n) as f64 / 480.0).min(1.0);
+                let angle = core::f64::consts::TAU * n as f64 / period;
+                fade * amplitude * (angle + f64::to_radians(phase)).sin()
+            })
+            .collect();
+        for right_sounds in [true, false] {
+            let mut planar = tone.clone();
+            planar.extend(tone.iter().map(|&x| if right_sounds { x } else { 0.0 }));
+            let mut meter = TruePeakMeter::<f64>::new(ChannelCount::STEREO);
+            meter
+                .process(&Planes::new(&planar, ChannelCount::STEREO).unwrap())
+                .unwrap();
+            let [left, right] = [0, 1].map(|c| {
+                meter
+                    .channel_peak(ChannelCount::STEREO.index(c).unwrap())
+                    .unwrap()
+                    .get()
+            });
+            let within = |got: f64| got <= want + 0.2 && got >= want - 0.4;
+            assert!(within(left), "case {case}, left: {left}");
+            if right_sounds {
+                assert!(within(right), "case {case}, right: {right}");
+            } else {
+                assert_eq!(right, f64::NEG_INFINITY, "case {case}");
+            }
+            assert_eq!(meter.peak().get(), left.max(right), "case {case}");
+            assert_eq!(meter.channel_peak(ChannelIndex::new(2).unwrap()), None);
+        }
+    }
 }
