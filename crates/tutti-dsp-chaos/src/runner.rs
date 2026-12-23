@@ -2,6 +2,19 @@ use tutti_units::Real;
 
 use crate::{StepSize, rk4};
 
+/// A [`retarget`](Integrated::retarget) refused: the new system's bound does not contain the
+/// orbit's start, so an orbit that escaped could not be put back inside it. Nothing changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StartOutsideBound;
+
+impl core::fmt::Display for StartOutsideBound {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the orbit's start is outside the new system's bound")
+    }
+}
+
+impl core::error::Error for StartOutsideBound {}
+
 /// A map `x[n+1] = f(x[n])` over `K` coordinates, run by [`Iterated`].
 pub trait ChaosMap<F: Real, const K: usize> {
     /// The next state.
@@ -111,6 +124,14 @@ impl<F: Real, T: Stepper<F, N>, const N: usize> Runner<F, T, N> {
         })
     }
 
+    fn retarget(&mut self, stepper: T) -> Result<(), StartOutsideBound> {
+        if !stepper.contains(self.start) {
+            return Err(StartOutsideBound);
+        }
+        self.stepper = stepper;
+        Ok(())
+    }
+
     fn step(&mut self) -> [F; N] {
         let next = self.stepper.advance(self.state);
         if self.stepper.contains(next) {
@@ -152,6 +173,19 @@ impl<F: Real, M: ChaosMap<F, K>, const K: usize> Iterated<F, M, K> {
     #[must_use]
     pub fn new(map: M, start: [F; K]) -> Option<Self> {
         Runner::starting(MapStep { map }, start).map(|runner| Self { runner })
+    }
+
+    /// Runs `map` from here on, from the state the orbit is in: the start and the reset count
+    /// stay, and a map that is the one in force changes nothing. A state the new bound leaves out
+    /// is put back at the start by the first step that ends outside it, and counted. Allocates
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`StartOutsideBound`] when the new map's bound does not contain the start; the old map
+    /// stays.
+    pub fn retarget(&mut self, map: M) -> Result<(), StartOutsideBound> {
+        self.runner.retarget(MapStep { map })
     }
 
     /// Advances one step and returns the new state.
@@ -206,6 +240,24 @@ impl<F: Real, S: Flow<F, N>, const N: usize> Integrated<F, S, N> {
             step: F::from_unit(h),
         };
         Runner::starting(stepper, start).map(|runner| Self { runner })
+    }
+
+    /// Runs `system` with the step `h` from here on, from the state the orbit is in: the start and
+    /// the reset count stay, and the system and step in force change nothing. So a coefficient can
+    /// be moved while the flow sounds, and the orbit goes on from where it is. A state the new bound
+    /// leaves out is put back at the start by the first step that ends outside it, and counted.
+    /// Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`StartOutsideBound`] when the new system's bound does not contain the start; the old system
+    /// and step stay. Of the flows here only [`Lorenz`](crate::Lorenz)'s bound depends on its
+    /// coefficients, and it holds the start `(1, 1, 1)` whenever `sigma + rho` is at least 1.5.
+    pub fn retarget(&mut self, system: S, h: StepSize) -> Result<(), StartOutsideBound> {
+        self.runner.retarget(Rk4Step {
+            system,
+            step: F::from_unit(h),
+        })
     }
 
     /// Advances one integration step and returns the new state.

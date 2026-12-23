@@ -18,6 +18,9 @@
 //! `process` (a block of `tick`s). The same parameters and start give the same samples bit for
 //! bit, however the stream is cut into blocks.
 //!
+//! A running orbit takes other parameters with `retarget`, which keeps its state, so they can be
+//! moved while it sounds.
+//!
 //! A trajectory that leaves the system's bound (an orbit that escapes, a non-finite value, a
 //! logistic orbit that lands on 0 or 1) is put back at its start state and the loss is counted in
 //! [`resets`](Iterated::resets); no generator latches a NaN or an infinity.
@@ -62,7 +65,7 @@ pub use lorenz::Lorenz;
 pub use params::{Coefficient, HenonA, HenonB, LogisticRate, StepSize};
 pub use rk4::rk4;
 pub use rossler::Rossler;
-pub use runner::{ChaosMap, Flow, Integrated, Iterated};
+pub use runner::{ChaosMap, Flow, Integrated, Iterated, StartOutsideBound};
 
 #[cfg(test)]
 mod tests;

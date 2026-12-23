@@ -3,7 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange.svg)](https://github.com/tutti-audio/tutti-dsp/blob/main/Cargo.toml)
 
-Chaos generators. The logistic and Henon maps are iterated once per sample (`Iterated`); the Lorenz and Rossler flows are integrated by fourth-order Runge-Kutta with a fixed step (`Integrated`, `rk4`). Parameters are range-checked types, the output is scaled to `[-1, 1]`, and an orbit that leaves its bound is put back at its start and counted, never latched.
+Chaos generators. The logistic and Henon maps are iterated once per sample (`Iterated`); the Lorenz and Rossler flows are integrated by fourth-order Runge-Kutta with a fixed step (`Integrated`, `rk4`). Parameters are range-checked types, the output is scaled to `[-1, 1]`, and an orbit that leaves its bound is put back at its start and counted, never latched. `retarget` moves a running orbit to other parameters and keeps its state.
 
 ```rust
 use tutti_dsp_chaos::{Integrated, Lorenz, StepSize};

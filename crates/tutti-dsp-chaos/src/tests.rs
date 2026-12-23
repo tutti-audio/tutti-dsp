@@ -424,3 +424,65 @@ fn the_output_clamps_a_state_past_the_full_scale() {
     close(henon().output([0.75f64, 0.0]), 0.5, 1e-15);
     assert_eq!(logistic(4.0).output([0.25f64]), -0.5);
 }
+
+/// A retarget to the system and step in force changes no sample, and one to another goes on from
+/// the state the orbit is in: the next state is that of the new flow started there.
+#[test]
+fn a_retarget_keeps_the_state() {
+    let other = Lorenz::new(
+        Coefficient::new(10.0).unwrap(),
+        Coefficient::new(35.0).unwrap(),
+        Coefficient::new(8.0 / 3.0).unwrap(),
+    );
+    let h = StepSize::new(0.01).unwrap();
+    let mut orbit = flow(Lorenz::classical(), 0.01, [1.0, 1.0, 1.0]);
+    let mut untouched = orbit.clone();
+    for _ in 0..500 {
+        orbit.step();
+        untouched.step();
+    }
+    orbit.retarget(Lorenz::classical(), h).unwrap();
+    for _ in 0..100 {
+        assert_eq!(orbit.step(), untouched.step());
+    }
+    let mut from_here = flow(other, 0.005, orbit.state());
+    orbit
+        .retarget(other, StepSize::new(0.005).unwrap())
+        .unwrap();
+    for _ in 0..100 {
+        assert_eq!(orbit.step(), from_here.step());
+    }
+    assert_eq!(orbit.resets(), 0);
+
+    let mut map = Iterated::<f64, _, 1>::new(logistic(3.5), [0.3]).unwrap();
+    map.step();
+    let [x] = map.state();
+    map.retarget(logistic(3.9)).unwrap();
+    assert_eq!(map.step(), [3.9 * x * (1.0 - x)]);
+}
+
+/// A system whose bound leaves the start out is refused and the orbit goes on as it was; a state
+/// the new bound leaves out goes back to the start, inside it, and is counted once.
+#[test]
+fn a_retarget_keeps_the_start_inside_the_bound() {
+    let h = StepSize::new(0.01).unwrap();
+    let c = |v| Coefficient::new(v).unwrap();
+    let small = Lorenz::new(c(0.5), c(0.5), c(0.5));
+    let mut orbit = flow(Lorenz::classical(), 0.01, [1.0, 1.0, 1.0]);
+    let mut untouched = orbit.clone();
+    assert_eq!(orbit.retarget(small, h), Err(StartOutsideBound));
+    assert_eq!(orbit.step(), untouched.step());
+
+    // A tight ball, about (0, 0, 3) of radius 3, which holds the start and not the classical orbit.
+    let tight = Lorenz::new(c(1.0), c(2.0), c(1.0));
+    for _ in 0..500 {
+        orbit.step();
+    }
+    assert!(!Flow::<f64, 3>::contains(&tight, orbit.state()));
+    orbit.retarget(tight, h).unwrap();
+    assert_eq!(orbit.step(), [1.0, 1.0, 1.0]);
+    for _ in 0..1_000 {
+        orbit.step();
+    }
+    assert_eq!(orbit.resets(), 1);
+}
