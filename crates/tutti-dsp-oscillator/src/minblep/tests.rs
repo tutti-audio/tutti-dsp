@@ -116,10 +116,9 @@ fn reset_drops_what_is_pending() {
     assert_eq!(blep.tick(), 0.0);
 }
 
-#[cfg(feature = "design")]
-mod design {
-    use tutti_dsp_fir::{FirDesign, FirResponse};
-    use tutti_units::{Hz, SampleRate};
+/// The step `tutti-dsp-fir` designs, as a table.
+mod designed {
+    use tutti_dsp_fir::min_blep_step;
 
     use super::*;
 
@@ -127,51 +126,15 @@ mod design {
     const CROSSINGS: usize = 8;
 
     fn table() -> MinBlepTable {
-        MinBlepTable::design(non_zero(OVERSAMPLING), non_zero(CROSSINGS)).unwrap()
-    }
-
-    /// A step is the integral of a unit-area impulse: it starts at 0 and ends at exactly 1.
-    #[test]
-    fn the_table_goes_from_0_to_1() {
-        let table = table();
-        assert_eq!(table.step()[0], 0.0);
-        assert_eq!(*table.step().last().unwrap(), 1.0);
-        assert_eq!(table.span(), 2 * CROSSINGS + 1);
-        assert!(table.step().iter().all(|v| v.is_finite()));
-    }
-
-    /// The same windowed sinc, as a linear-phase step: its impulse is centred, so the energy of
-    /// its first quarter is nearly nothing, where the minimum-phase impulse has nearly all of
-    /// most of its energy there (0.8 or more).
-    #[test]
-    fn the_minimum_phase_impulse_holds_its_energy_early() {
-        let table = table();
-        let rate = SampleRate::new(OVERSAMPLING as f64).unwrap();
-        let transition = 72.05 / (2.285 * core::f64::consts::TAU * 2.0 * CROSSINGS as f64);
-        let linear = FirDesign::new(
-            FirResponse::LowPass {
-                cutoff: Hz::new(0.5),
-            },
-            Hz::new(transition),
-        )
-        .with_attenuation(MinBlepTable::ATTENUATION)
-        .design(rate)
-        .unwrap();
-        let impulse: Vec<f64> = table.step().windows(2).map(|w| w[1] - w[0]).collect();
-        let early = |h: &[f64]| {
-            let quarter = h.len() / 4;
-            h[..quarter].iter().map(|v| v * v).sum::<f64>() / h.iter().map(|v| v * v).sum::<f64>()
-        };
-        let minimum = early(&impulse);
-        let centred = early(linear.taps());
-        assert!(minimum > 0.8, "{minimum}");
-        assert!(centred < 0.05, "{centred}");
+        let step = min_blep_step(non_zero(OVERSAMPLING), non_zero(CROSSINGS)).unwrap();
+        MinBlepTable::new(&step, non_zero(OVERSAMPLING)).unwrap()
     }
 
     /// The step ends at 1: past the span it is 1, and a jump's correction has died by then.
     #[test]
     fn the_correction_has_died_by_the_end_of_the_span() {
         let table = Arc::new(table());
+        assert_eq!(table.span(), 2 * CROSSINGS + 1);
         let mut blep = MinBlep::new(table.clone());
         blep.add_step(age(0.9), 1.0);
         let corrections: Vec<f64> = (0..table.span()).map(|_| blep.tick()).collect();
@@ -179,13 +142,5 @@ mod design {
         assert_eq!(blep.tick(), 0.0);
         // The first sample is within the step's rise, so the jump is not all there yet.
         assert!(corrections[0] < -0.5);
-    }
-
-    #[test]
-    fn a_design_that_does_not_fit_is_refused() {
-        assert!(matches!(
-            MinBlepTable::design(non_zero(16), non_zero(1)),
-            Err(MinBlepError::Design(_))
-        ));
     }
 }

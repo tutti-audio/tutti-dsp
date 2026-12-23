@@ -14,15 +14,12 @@ exclude.workspace = true
 [lints]
 workspace = true
 
-# The minBLEP table recipe: a windowed-sinc design, its minimum-phase form, integrated. `fir`'s
-# `fft` feature makes it std, and so makes this crate's `design` feature.
 # docs.rs builds every feature, so the gated items are documented.
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-design = ["dep:tutti-dsp-fir"]
 # `Serialize` and `Deserialize` of the wave choices and of the minBLEP table. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde"]
 
@@ -33,12 +30,11 @@ tutti-units.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
 serde = { workspace = true, optional = true }
 
-# The windowed-sinc design and its minimum-phase conversion (feature `design`).
-tutti-dsp-fir = { workspace = true, optional = true, features = ["fft"] }
-
 [dev-dependencies]
 # The `serde` feature's round trip.
 serde_json.workspace = true
+# `min_blep_step`, the designed step the minBLEP tests and doctest build their table from.
+tutti-dsp-fir = { workspace = true, features = ["fft"] }
 # The tick bench.
 criterion.workspace = true
 # The reference sine of the tests, pure Rust.

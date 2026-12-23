@@ -9,7 +9,7 @@ use tutti_units::{Normalized, Real};
 /// reach is a level the wave keeps for ever.
 const END_TOLERANCE: f64 = 1e-9;
 
-/// What [`MinBlepTable::new`] and `MinBlepTable::design` refuse.
+/// What [`MinBlepTable::new`] refuses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum MinBlepError {
@@ -21,9 +21,6 @@ pub enum MinBlepError {
     DoesNotStartAtZero(f64),
     /// A step whose last entry is not 1: it does not reach the level it steps to.
     DoesNotEndAtOne(f64),
-    /// The windowed-sinc design or its minimum-phase conversion refused (feature `design`).
-    #[cfg(feature = "design")]
-    Design(tutti_dsp_fir::FirError),
 }
 
 impl fmt::Display for MinBlepError {
@@ -33,21 +30,11 @@ impl fmt::Display for MinBlepError {
             Self::NotFinite => f.write_str("a minBLEP table entry is not finite"),
             Self::DoesNotStartAtZero(v) => write!(f, "a minBLEP table starts at {v}, not 0"),
             Self::DoesNotEndAtOne(v) => write!(f, "a minBLEP table ends at {v}, not 1"),
-            #[cfg(feature = "design")]
-            Self::Design(e) => write!(f, "the minBLEP design was refused: {e}"),
         }
     }
 }
 
-impl core::error::Error for MinBlepError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        match self {
-            #[cfg(feature = "design")]
-            Self::Design(e) => Some(e),
-            _ => None,
-        }
-    }
-}
+impl core::error::Error for MinBlepError {}
 
 /// A minimum-phase band-limited step, sampled `oversampling` times a sample: entry `j` is the
 /// step `j / oversampling` samples after the discontinuity.
@@ -72,7 +59,7 @@ impl core::error::Error for MinBlepError {
 /// # Serde
 ///
 /// With the `serde` feature a table saves as its `step` and `oversampling`, a design worth keeping
-/// because `design` (feature `design`) takes seconds. It is read back through [`new`](Self::new), so a
+/// because `tutti_dsp_fir::min_blep_step` takes seconds. It is read back through [`new`](Self::new), so a
 /// table that starts away from 0, ends away from 1, has a non-finite entry or is too short is
 /// refused with that error.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,7 +71,21 @@ pub struct MinBlepTable {
 impl MinBlepTable {
     /// A table from `step`, a band-limited step sampled `oversampling` times a sample from the
     /// discontinuity on: any minimum-phase step will do, so long as it starts at 0 and ends at 1
-    /// (within `1e-9`).
+    /// (within `1e-9`). `min_blep_step` of `tutti-dsp-fir` (its `fft` feature) designs the
+    /// standard one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::num::NonZeroUsize;
+    /// use tutti_dsp_fir::min_blep_step;
+    /// use tutti_dsp_oscillator::MinBlepTable;
+    ///
+    /// let (oversampling, crossings) = (NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(8).unwrap());
+    /// let step = min_blep_step(oversampling, crossings).unwrap();
+    /// let table = MinBlepTable::new(&step, oversampling).unwrap();
+    /// assert_eq!(table.span(), 17);
+    /// ```
     ///
     /// # Errors
     ///
@@ -174,80 +175,6 @@ impl<'de> serde::Deserialize<'de> for MinBlepTable {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let MinBlepTableForm { step, oversampling } = MinBlepTableForm::deserialize(deserializer)?;
         Self::new(&step, oversampling).map_err(serde::de::Error::custom)
-    }
-}
-
-#[cfg(feature = "design")]
-impl MinBlepTable {
-    /// The stopband attenuation of the windowed sinc, in dB.
-    pub const DESIGN_ATTENUATION: f64 = 80.0;
-
-    const ATTENUATION: tutti_dsp_fir::Stopband =
-        tutti_dsp_fir::Stopband::new(tutti_units::Db::new(Self::DESIGN_ATTENUATION)).unwrap();
-
-    /// Builds Brandt's table: a Kaiser-windowed sinc with `crossings` zero crossings each side of
-    /// its centre, `oversampling` entries to the sample, its cutoff at Nyquist, made minimum
-    /// phase ([`Fir::to_minimum_phase`](tutti_dsp_fir::Fir::to_minimum_phase)), integrated, and
-    /// scaled to end at 1.
-    ///
-    /// The steps are Brandt's (section 4.2 for the windowed sinc, 6.2 for the conversion, 6.3
-    /// for the integration); the window is Kaiser, not Blackman, so the stopband is set by
-    /// [`DESIGN_ATTENUATION`](Self::DESIGN_ATTENUATION) and the transition width follows from
-    /// the number of crossings through Kaiser's length formula. The step at index `j` is the sum of the
-    /// impulse's taps before `j`, over the sum of all of them, so the table starts at exactly 0
-    /// and ends at exactly 1. The table spans `2 * crossings` samples (one more for the integration's last entry). Brandt's figure 4 uses an oversampling of 64 and 16 crossings with a Blackman window.
-    ///
-    /// The integral is a running sum, which Brandt notes is not strictly the integral: the
-    /// deviation is at high frequencies and falls to 0.25 dB two octaves below the table's
-    /// rate (section 6.1), so the oversampling should be several octaves.
-    ///
-    /// This allocates and runs transforms of several hundred thousand points: call it at set-up.
-    ///
-    /// # Errors
-    ///
-    /// `MinBlepError::Design` when the filter design refuses: a transition that does not fit
-    /// (too few `crossings`), a filter longer than the conversion takes, or a rate that
-    /// overflows.
-    pub fn design(
-        oversampling: NonZeroUsize,
-        crossings: NonZeroUsize,
-    ) -> Result<Self, MinBlepError> {
-        use alloc::vec::Vec;
-        use core::f64::consts::TAU;
-        use tutti_dsp_fir::{FirDesign, FirError, FirResponse};
-        use tutti_units::{Hz, SampleRate};
-
-        let design = |e| MinBlepError::Design(e);
-        // The design runs at the oversampled rate with the sample rate of the wave as 1 Hz: the
-        // cutoff is Nyquist, 1/2 Hz.
-        let rate =
-            SampleRate::new(oversampling.get() as f64).ok_or(design(FirError::RateOverflow))?;
-        // Kaiser's length `(A - 7.95) / (2.285 dw)` for `2 * crossings * oversampling` taps, with
-        // `dw` the transition in rad per oversampled sample.
-        let transition =
-            (Self::DESIGN_ATTENUATION - 7.95) / (2.285 * TAU * 2.0 * crossings.get() as f64);
-        let linear = FirDesign::new(
-            FirResponse::LowPass {
-                cutoff: Hz::new(0.5),
-            },
-            Hz::new(transition),
-        )
-        .with_attenuation(Self::ATTENUATION)
-        .design(rate)
-        .map_err(design)?;
-        let impulse = linear.to_minimum_phase().map_err(design)?;
-
-        let mut step = Vec::with_capacity(impulse.taps().len() + 1);
-        let mut sum = 0.0;
-        step.push(0.0);
-        for h in impulse.taps() {
-            sum += h;
-            step.push(sum);
-        }
-        for v in &mut step {
-            *v /= sum;
-        }
-        Self::new(&step, oversampling)
     }
 }
 

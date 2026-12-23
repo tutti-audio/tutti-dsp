@@ -187,9 +187,10 @@ fn restart_is_at_phase_0() {
     assert_eq!(first, again);
 }
 
-#[cfg(feature = "design")]
 mod aliasing {
     use core::f64::consts::TAU;
+
+    use tutti_dsp_fir::min_blep_step;
 
     use super::*;
 
@@ -237,13 +238,9 @@ mod aliasing {
     #[test]
     fn the_saw_aliases_far_less_than_the_naive_saw() {
         let step = step64(M as f64 / N as f64 * 48_000.0);
-        let table = Arc::new(
-            MinBlepTable::design(
-                NonZeroUsize::new(32).unwrap(),
-                NonZeroUsize::new(16).unwrap(),
-            )
-            .unwrap(),
-        );
+        let oversampling = NonZeroUsize::new(32).unwrap();
+        let designed = min_blep_step(oversampling, NonZeroUsize::new(16).unwrap()).unwrap();
+        let table = Arc::new(MinBlepTable::new(&designed, oversampling).unwrap());
         let mut saw = MinBlepOscillator::new(MinBlepWave::Saw, table);
         let blep = alias_db(&run(|| saw.tick(step)));
 

@@ -32,9 +32,9 @@
 //! minBLEP, the minimum-phase band-limited step of E. Brandt, "Hard Sync Without Aliasing", ICMC
 //! 2001: a [`MinBlepTable`] holds the step, a [`MinBlep`] adds it at each jump, and a
 //! [`MinBlepSynced`] corrects the reset of hard sync the same way. The correction is causal, so
-//! the wave keeps the naive wave's phase. The `design` feature builds the standard table with
-//! `MinBlepTable::design` from `tutti-dsp-fir`; without it a table is any step given to
-//! [`MinBlepTable::new`], and the crate is `no_std` and depends only on `tutti-units`.
+//! the wave keeps the naive wave's phase. A table is any step given to [`MinBlepTable::new`];
+//! `min_blep_step` of `tutti-dsp-fir` (its `fft` feature, which needs `std`) designs the standard
+//! one from a windowed sinc.
 //!
 //! An [`Lfo`] is a low-frequency oscillator for modulating parameters: a sine, triangle, square,
 //! saw or random wave ([`LfoWave`]; sample and hold, and smooth random, take a new value a cycle from
@@ -46,11 +46,10 @@
 //! Nothing here allocates, locks or waits, and no loop depends on the input, so every method is
 //! safe to call on the audio thread. A frequency or rate that is NaN or infinite stops the phase.
 //! The crate is `no_std` (with `alloc` for a minBLEP table and ring) and depends only on
-//! `tutti-units`; with the `design` feature it also depends on `tutti-dsp-fir`.
+//! `tutti-units`.
 //!
 //! # Features
 //!
-//! - `design` (off by default): `MinBlepTable::design`, which builds the minBLEP step table from a windowed sinc with `tutti-dsp-fir`, the `Design` case of `MinBlepError` and the `FirError` re-export. The design needs `std`, so the feature makes the crate need `std`.
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the wave choices and of the minBLEP table. It enables no `std`.
 //!
 //! # Examples
@@ -87,8 +86,6 @@ pub use minblep_oscillator::{MinBlepOscillator, MinBlepSynced, MinBlepWave};
 pub use oscillator::{Oscillator, OscillatorStep, OscillatorWave};
 pub use pulse::PulseOscillator;
 pub use sync::SyncedOscillator;
-#[cfg(feature = "design")]
-pub use tutti_dsp_fir::FirError;
 
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;

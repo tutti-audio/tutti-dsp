@@ -24,6 +24,8 @@
 //! - `Fir::to_minimum_phase` converts a filter to a `MinimumPhaseFir`, the minimum-phase one of the
 //!   same magnitude response (the cepstral fold, through `tutti_dsp_analysis::Cepstrum`), whose
 //!   energy is at the front of the taps and whose latency is 0.
+//! - `min_blep_step` designs the minimum-phase band-limited step (minBLEP): the integral of a
+//!   minimum-phase windowed sinc, which an oscillator adds at each jump of its wave.
 //! - `Convolver` is the fast convolution of a signal with a long impulse response (SASP,
 //!   "Convolving with Long Signals"): uniformly partitioned overlap-add, with the transformed
 //!   response shared between channels in its `PartitionedResponse`. `zero_latency` splits the first
@@ -38,7 +40,7 @@
 //!
 //! # Features
 //!
-//! - `fft` (off by default): the linear-phase design from a target magnitude, the minimum-phase conversion, the partitioned FFT convolver (`Convolver`) and the `MatrixConvolver`. It turns on the `fft` feature of `tutti-dsp-analysis`. The real FFT needs `std`, so the feature makes the crate `std`.
+//! - `fft` (off by default): the linear-phase design from a target magnitude, the minimum-phase conversion, the minBLEP step design (`min_blep_step`), the partitioned FFT convolver (`Convolver`) and the `MatrixConvolver`. It turns on the `fft` feature of `tutti-dsp-analysis`. The real FFT needs `std`, so the feature makes the crate `std`.
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the designs (the window-method, linear-phase, Remez and oversampling settings), the range-checked values and the designed taps. It enables no `std`.
 //!
 //! # Examples
@@ -76,6 +78,8 @@ mod mass;
 #[cfg(feature = "fft")]
 mod matrix_convolver;
 #[cfg(feature = "fft")]
+mod min_blep;
+#[cfg(feature = "fft")]
 mod minimum_phase;
 mod oversampling;
 mod remez;
@@ -95,6 +99,8 @@ pub use fir_filter::FirFilter;
 pub use linear_phase::{LinearPhaseDesign, MAX_GRID};
 #[cfg(feature = "fft")]
 pub use matrix_convolver::{MatrixConvolver, MatrixResponse, MatrixResponseError};
+#[cfg(feature = "fft")]
+pub use min_blep::{MIN_BLEP_ATTENUATION, min_blep_step};
 #[cfg(feature = "fft")]
 pub use minimum_phase::MinimumPhaseFir;
 pub use oversampling::{
