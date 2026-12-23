@@ -9,7 +9,7 @@ use tutti_dsp_recursive_design::{
     Butterworth, Crossover, CrossoverDesign, CrossoverSignals, Elliptic, EllipticTolerances,
     FilterType, MAX_SPLITS, Order, PassbandRipple, StopbandAttenuation,
 };
-use tutti_dsp_section::Filter;
+use tutti_dsp_section::SeriesFilter;
 use tutti_units::{Db, Hz, SampleRate, Samples};
 
 const FRAMES: usize = 512;
@@ -45,20 +45,17 @@ fn cascades(c: &mut Criterion) {
     let input = [0.25f32; FRAMES];
     let mut output = [0.0f32; FRAMES];
     group.bench_function("svf_8_f32", |b| {
-        let mut filter = Filter::new(
-            ChannelCount::MONO,
-            sos.to_svf::<f32, 4>().unwrap(),
-            Samples::new(16),
-        );
+        let mut filter =
+            SeriesFilter::new(ChannelCount::MONO, &sos.to_svf::<f32>(), Samples::new(16));
         b.iter(|| {
             let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
             filter.process(black_box(&mut block)).unwrap();
         });
     });
     group.bench_function("direct_8_f32", |b| {
-        let mut filter = Filter::new(
+        let mut filter = SeriesFilter::new(
             ChannelCount::MONO,
-            sos.to_second_order::<f32, 4>().unwrap(),
+            &sos.to_second_order::<f32>(),
             Samples::new(16),
         );
         b.iter(|| {

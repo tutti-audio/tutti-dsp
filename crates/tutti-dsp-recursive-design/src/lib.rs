@@ -36,7 +36,7 @@
 //! [`Lti`](tutti_dsp_lti::Lti), so its response, poles, norms and tail are asked of the design. The
 //! [`Tail`](tutti_units::Tail) is how long the filter keeps producing output after its input has
 //! gone silent; it may be longer than the true ring-out but never shorter. A
-//! cascade is not a type of its own: it is `Filter<Series<..>>` of `tutti-dsp-section`.
+//! cascade is not a type of its own: it is `SeriesFilter` of `tutti-dsp-section` over a `Series`.
 //!
 //! The crate is `no_std`; a design allocates nothing.
 //!
@@ -51,14 +51,15 @@
 //! ```
 //! use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 //! use tutti_dsp_recursive_design::{Butterworth, Order, FilterType};
-//! use tutti_dsp_section::Filter;
+//! use tutti_dsp_section::SeriesFilter;
 //! use tutti_units::{Hz, SampleRate, Samples};
 //!
 //! let rate = SampleRate::HZ_48000;
 //! let design = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
 //!     .design(Hz::new(2_000.0), rate)
 //!     .unwrap();
-//! let mut filter = Filter::new(ChannelCount::STEREO, design.to_svf::<f32, 2>().unwrap(), Samples::new(16));
+//! let sections = design.to_svf::<f32>();
+//! let mut filter = SeriesFilter::new(ChannelCount::STEREO, &sections, Samples::new(16));
 //!
 //! let input = [0.5f32; 2 * 64];
 //! let mut output = [0.0f32; 2 * 64];

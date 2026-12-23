@@ -2,7 +2,7 @@
 //! tail states, and the end of a ring changes no bit of a signal that does not reach it.
 
 use crate::{
-    FirstOrder, OnePole, OnePoleState, OrthogonalAllPass, Parallel, SecondOrder, Section, Series,
+    Cascade, FirstOrder, OnePole, OnePoleState, OrthogonalAllPass, Parallel, SecondOrder, Section,
     Svf, SvfCoefficients, negligible,
 };
 use tutti_units::{Db, Hz, Q, Real, SampleRate, Tail};
@@ -122,10 +122,9 @@ fn every_shape<F: Real>() {
     let svf = |fc: f64| {
         SvfCoefficients::from(Svf::<F>::lowpass(Hz::new(fc), Q::BUTTERWORTH, rate).unwrap())
     };
-    let mut series = Series::<_, 4>::new();
+    let series = Cascade::new([200.0, 800.0, 3_200.0].map(svf));
     let mut parallel = Parallel::<_, 4>::new();
     for fc in [200.0, 800.0, 3_200.0] {
-        series.push(svf(fc)).unwrap();
         parallel.push(svf(fc)).unwrap();
     }
     check("series of svf", &series, level::<F>());

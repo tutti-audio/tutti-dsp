@@ -12,8 +12,8 @@ use tutti_units::{Db, Real, Tail};
 /// section over a float `F` is `Lerp` and `Section` for any `F: Real`: code generic over `F` needs
 /// no `Lerp` bound on it.
 ///
-/// The trait exists only because [`Filter`](crate::Filter), [`Series`](crate::Series) and
-/// [`Parallel`](crate::Parallel) are generic over the sections. Code that names one section
+/// The trait exists only because [`Filter`](crate::Filter), [`Cascade`](crate::Cascade), [`Series`](crate::Series)
+/// and [`Parallel`](crate::Parallel) are generic over the sections. Code that names one section
 /// calls its own `tick`.
 ///
 /// # Examples
@@ -40,7 +40,8 @@ pub trait Section: Copy + Lerp {
     type State: Copy + Default + core::fmt::Debug;
 
     /// The section that passes its input unchanged (`H(z) = 1`). It fills the unused places of a
-    /// [`Series`](crate::Series), which lets two series of different lengths be blended.
+    /// [`Series`](crate::Series), which lets a [`SeriesFilter`](crate::SeriesFilter) blend two of
+    /// different lengths.
     const IDENTITY: Self;
 
     /// Runs one frame: returns the output for the input `x` and moves `state` on by one frame.
@@ -61,7 +62,7 @@ pub trait Section: Copy + Lerp {
     fn radius(&self) -> f64;
 
     /// A bound of `sum_n |h[n]| s^n` over the impulse response `h`, for `s >= 1` with `s *
-    /// radius` under 1 (infinite otherwise). The weight of a [`Series`](crate::Series) is at most
+    /// radius` under 1 (infinite otherwise). The weight of a [`Cascade`](crate::Cascade) is at most
     /// the product of its sections' and the weight of a [`Parallel`](crate::Parallel) the sum: see
     /// [`Decay`](crate::Decay).
     fn weight(&self, s: f64) -> f64;

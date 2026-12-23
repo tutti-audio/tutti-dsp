@@ -46,7 +46,8 @@
 //! [`Section`] is the one trait that generic code needs. [`Filter`] applies a section to the
 //! channels of a [`Block`](tutti_buffers::Block), carries the coefficients from one design to the
 //! next on a [`Ramp`](tutti_dsp_interpolation::Ramp) it owns, and resets a channel whose state a
-//! NaN or an infinity has reached. [`Series`] and [`Parallel`] are sections made of sections. A
+//! NaN or an infinity has reached. [`Cascade`] and [`Parallel`] are sections made of sections; a
+//! [`Series`] is a cascade whose count is chosen at run time, and [`SeriesFilter`] runs it. A
 //! design that cannot exist (a cutoff at or above Nyquist, a gain that is not finite) is a
 //! [`DesignError`].
 //! The state-variable designs also have a clamped form ([`Svf::lowpass_clamped`] and the others) that
@@ -115,6 +116,7 @@
 
 extern crate alloc;
 
+mod cascade;
 mod decay;
 mod design;
 mod filter;
@@ -132,11 +134,13 @@ mod section;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
 mod series;
+mod series_filter;
 mod states;
 mod svf;
 #[cfg(test)]
 mod testing;
 
+pub use cascade::{Cascade, cascade_tail};
 pub use decay::Decay;
 pub use design::{
     DesignError, MAX_CUTOFF_OF_RATE, MAX_GAIN, MAX_Q, MIN_CUTOFF, MIN_Q, clamp_cutoff, clamp_gain,
@@ -153,6 +157,7 @@ pub use ring::{ring, ring_summed};
 pub use second_order::{SecondOrder, SecondOrderState};
 pub use section::Section;
 pub use series::{Parallel, Series};
+pub use series_filter::SeriesFilter;
 pub use states::SectionStates;
 pub use svf::{IntegratorGain, Svf, SvfCoefficients, SvfControls, SvfParts, SvfShape, SvfState};
 

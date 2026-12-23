@@ -1,6 +1,6 @@
 use super::*;
-use crate::testing::{Polar, run};
-use crate::{FirstOrder, SecondOrder};
+use crate::testing::{Polar, run, run_series};
+use crate::{Cascade, FirstOrder, SecondOrder, SectionStates};
 use tutti_dsp_fixtures::sine;
 use tutti_units::{Hz, Q, SampleRate};
 
@@ -27,9 +27,7 @@ fn amplitude_through<S: Section<Sample = f64>>(section: &S, f: f64) -> f64 {
 #[test]
 fn sections_in_series_multiply_their_gains() {
     let (hp, lp) = (first(300.0, true), first(3_000.0, false));
-    let mut band = Series::<FirstOrder<f64>, 4>::new();
-    band.push(hp).unwrap();
-    band.push(lp).unwrap();
+    let band = Cascade::new([hp, lp]);
     for f in [100.0, 900.0, 7_000.0] {
         let want =
             hp.response(Hz::new(f), RATE).modulus() * lp.response(Hz::new(f), RATE).modulus();
@@ -62,14 +60,21 @@ fn sections_in_parallel_add_their_outputs() {
 #[test]
 fn an_empty_series_passes_its_input_and_an_empty_parallel_is_silent() {
     let x = tutti_dsp_fixtures::noise(20, 1);
-    assert_eq!(run(&Series::<FirstOrder<f64>, 3>::new(), &x), x);
+    assert_eq!(
+        run_series(&Series::<FirstOrder<f64>>::with_capacity(3), &x),
+        x
+    );
+    assert_eq!(
+        run_series(&Series::<FirstOrder<f64>>::with_capacity(0), &x),
+        x
+    );
     assert!(
         run(&Parallel::<FirstOrder<f64>, 3>::new(), &x)
             .iter()
             .all(|&y| y == 0.0)
     );
     assert_eq!(
-        run(&<Series<FirstOrder<f64>, 3> as Section>::IDENTITY, &x),
+        run(&<Cascade<FirstOrder<f64>, 3> as Section>::IDENTITY, &x),
         x
     );
     assert_eq!(
@@ -81,31 +86,37 @@ fn an_empty_series_passes_its_input_and_an_empty_parallel_is_silent() {
 #[test]
 fn a_section_past_the_capacity_comes_back() {
     let one = first(100.0, false);
-    let mut series = Series::<FirstOrder<f64>, 1>::new();
+    let mut series = Series::<FirstOrder<f64>>::with_capacity(1);
     assert_eq!(series.push(one), Ok(()));
     assert_eq!(series.push(first(200.0, false)), Err(first(200.0, false)));
     assert_eq!(series.as_slice(), &[one]);
+    series.clear();
+    assert_eq!((series.len(), series.capacity()), (0, 1));
+    assert_eq!(series.push(first(200.0, false)), Ok(()));
     let mut parallel = Parallel::<FirstOrder<f64>, 1>::new();
     assert_eq!(parallel.push(one), Ok(()));
     assert_eq!(parallel.push(one), Err(one));
     assert_eq!(parallel.as_slice(), &[one]);
 }
 
-/// A series blends with one of more sections by bringing the extra ones in from the identity:
-/// the ends are the series, and the middle of a lowpass joining an empty series is half way
-/// between the identity and the lowpass in each coefficient.
+/// A cascade blends each section with its counterpart.
 #[test]
-fn blending_series_of_different_lengths_pads_with_the_identity() {
-    let lp = first(2_000.0, false);
-    let empty = Series::<FirstOrder<f64>, 2>::new();
-    let mut one = empty;
-    one.push(lp).unwrap();
-    assert_eq!(empty.lerp(&one, 0, 4), empty);
-    assert_eq!(empty.lerp(&one, 4, 4), one);
-    let mid = empty.lerp(&one, 2, 4);
-    assert_eq!(mid.len(), 1);
-    let want = FirstOrder::IDENTITY.lerp(&lp, 2, 4);
-    assert_eq!(mid.as_slice(), &[want]);
+fn a_cascade_blends_section_by_section() {
+    let a = Cascade::new([first(200.0, false), first(400.0, true)]);
+    let b = Cascade::new([first(2_000.0, false), first(4_000.0, true)]);
+    assert_eq!(a.lerp(&b, 0, 4), a);
+    assert_eq!(a.lerp(&b, 4, 4), b);
+    let mid = a.lerp(&b, 1, 4);
+    for i in 0..2 {
+        assert_eq!(
+            mid.as_slice()[i],
+            a.as_slice()[i].lerp(&b.as_slice()[i], 1, 4)
+        );
+    }
+    let parts: f64 = (0..2)
+        .map(|i| a.as_slice()[i].distance(&b.as_slice()[i]))
+        .sum();
+    assert_eq!(a.distance(&b), parts);
 }
 
 /// Parallels of different lengths do not blend: the old one stays until the ramp ends.
@@ -127,27 +138,30 @@ fn the_tail_of_a_series_covers_its_slowest_section_and_a_parallel_takes_a_share(
     let (a, b) = (first(40.0, false), first(400.0, false));
     let floor = Db::new(-60.0);
     let (ta, tb) = (a.tail(floor), b.tail(floor));
-    let mut series = Series::<FirstOrder<f64>, 2>::new();
+    let mut series = Series::<FirstOrder<f64>>::with_capacity(2);
     let mut parallel = Parallel::<FirstOrder<f64>, 2>::new();
     for s in [a, b] {
         series.push(s).unwrap();
         parallel.push(s).unwrap();
     }
     assert!(series.tail(floor).samples() >= ta.max(tb).samples());
+    assert_eq!(series.tail(floor), Cascade::new([a, b]).tail(floor));
     let share = Db::new(-60.0 - 20.0 * 2f64.log10());
     assert_eq!(parallel.tail(floor), a.tail(share).max(b.tail(share)));
     assert!(parallel.tail(floor).samples() >= ta.max(tb).samples());
-    assert_eq!(Series::<FirstOrder<f64>, 2>::new().tail(floor), Tail::None);
+    assert_eq!(
+        Series::<FirstOrder<f64>>::with_capacity(2).tail(floor),
+        Tail::None
+    );
 }
 
 #[test]
 fn a_nan_word_in_any_section_is_not_finite() {
-    let mut series = Series::<FirstOrder<f64>, 2>::new();
-    series.push(first(500.0, false)).unwrap();
-    let mut state = <Series<FirstOrder<f64>, 2> as Section>::State::default();
-    assert!(<Series<FirstOrder<f64>, 2> as Section>::is_finite(&state));
-    series.tick(&mut state, f64::NAN);
-    assert!(!<Series<FirstOrder<f64>, 2> as Section>::is_finite(&state));
+    let cascade = Cascade::new([first(500.0, false), first(900.0, false)]);
+    let mut state = <Cascade<FirstOrder<f64>, 2> as Section>::State::default();
+    assert!(<Cascade<FirstOrder<f64>, 2> as Section>::is_finite(&state));
+    cascade.tick(&mut state, f64::NAN);
+    assert!(!<Cascade<FirstOrder<f64>, 2> as Section>::is_finite(&state));
     let _ = Q::BUTTERWORTH;
 }
 
@@ -162,7 +176,8 @@ fn four_resonant_lowpasses() -> [SecondOrder<f64>; 4] {
 #[test]
 fn a_series_that_grows_again_starts_the_regained_sections_from_silence() {
     let sections = four_resonant_lowpasses();
-    let (mut long, mut short) = (Series::<_, 4>::new(), Series::<_, 4>::new());
+    let mut long = Series::with_capacity(4);
+    let mut short = Series::with_capacity(4);
     for (n, section) in sections.into_iter().enumerate() {
         long.push(section).unwrap();
         if n < 2 {
@@ -170,24 +185,23 @@ fn a_series_that_grows_again_starts_the_regained_sections_from_silence() {
         }
     }
     let loud = tutti_dsp_fixtures::noise(200, 3);
-    let mut state = SectionStates::default();
+    let mut state = [Default::default(); 4];
     for &x in &loud {
         long.tick(&mut state, x);
     }
     // The first two sections alone, from silence, over the same input.
-    let mut kept = SectionStates::default();
+    let mut kept = [Default::default(); 4];
     for &x in &loud {
         short.tick(&mut kept, x);
     }
     // One frame at the short length, then the long series again over silence.
-    let (x0, x1) = (0.25, 0.0);
-    short.tick(&mut state, x0);
-    short.tick(&mut kept, x0);
-    let mut reference = SectionStates::default();
-    reference.0[..2].copy_from_slice(&kept.0[..2]);
+    short.tick(&mut state, 0.25);
+    short.tick(&mut kept, 0.25);
+    let mut reference = [Default::default(); 4];
+    reference[..2].copy_from_slice(&kept[..2]);
     for n in 0..50 {
-        let got = long.tick(&mut state, x1);
-        let want = long.tick(&mut reference, x1);
+        let got = long.tick(&mut state, 0.0);
+        let want = long.tick(&mut reference, 0.0);
         assert_eq!(got, want, "frame {n}");
     }
 }
@@ -221,8 +235,8 @@ fn a_parallel_that_grows_again_starts_the_regained_sections_from_silence() {
     }
 }
 
-/// `distance` of two series of one length is the sum over the sections; of two of different
-/// lengths, the sections the shorter lacks count from the identity. A parallel does the same.
+/// `distance` of two parallels of one length is the sum over the sections; of two of different
+/// lengths, the sections the shorter lacks count from the identity.
 #[test]
 fn the_distance_sums_the_sections_and_counts_a_missing_one_from_the_identity() {
     let a = FirstOrder::<f64> {
@@ -235,27 +249,16 @@ fn the_distance_sums_the_sections_and_counts_a_missing_one_from_the_identity() {
         b1: 0.25,
         a1: 0.0,
     };
-    let (mut one, mut two) = (Series::<FirstOrder<f64>, 3>::new(), Series::new());
-    one.push(a).unwrap();
-    two.push(b).unwrap();
-    // 0.25 + 0.25.
-    assert_eq!(one.distance(&two), 0.5);
-    two.push(b).unwrap();
-    // The second section of `two` against the identity (b0 = 1): 0.75 + 0.25.
-    assert_eq!(one.distance(&two), 0.5 + 1.0);
-    assert_eq!(two.distance(&one), 1.5);
-    assert_eq!(two.distance(&two), 0.0);
-
     let (mut p, mut q) = (Parallel::<FirstOrder<f64>, 3>::new(), Parallel::new());
     p.push(a).unwrap();
     q.push(b).unwrap();
+    // 0.25 + 0.25.
     assert_eq!(p.distance(&q), 0.5);
     q.push(b).unwrap();
+    // The second section of `q` against the identity (b0 = 1): 0.75 + 0.25.
     assert_eq!(p.distance(&q), 1.5);
-
-    let mut bad = one;
-    bad.push(FirstOrder { b0: f64::NAN, ..a }).unwrap();
-    assert!(!one.distance(&bad).is_finite());
+    assert_eq!(q.distance(&p), 1.5);
+    assert_eq!(q.distance(&q), 0.0);
 }
 
 /// A cascade of sections whose numerators equal their denominators to within rounding (a flat
@@ -273,7 +276,7 @@ fn a_flat_cascade_has_no_tail_and_one_that_is_almost_flat_has_a_short_one() {
     };
     let floor = Db::new(-60.0);
     for noise in [0.0, 1e-16, 1e-13] {
-        let mut series = Series::<SecondOrder<f64>, 31>::new();
+        let mut series = Series::<SecondOrder<f64>>::with_capacity(31);
         for _ in 0..31 {
             assert!(series.push(flat(noise)).is_ok());
         }
@@ -281,7 +284,7 @@ fn a_flat_cascade_has_no_tail_and_one_that_is_almost_flat_has_a_short_one() {
     }
     // A section that does ring keeps its tail in a cascade with flat ones, whose poles (the same
     // four-fold cluster) lengthen the bound by the cluster's `ln(e n)` and no more.
-    let mut series = Series::<SecondOrder<f64>, 4>::new();
+    let mut series = Series::<SecondOrder<f64>>::with_capacity(4);
     for _ in 0..3 {
         assert!(series.push(flat(0.0)).is_ok());
     }

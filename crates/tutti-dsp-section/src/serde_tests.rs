@@ -5,8 +5,8 @@ use serde::de::value::{Error as ValueError, MapDeserializer};
 use tutti_units::{Hz, Q, SampleRate};
 
 use crate::{
-    FirstOrder, IntegratorGain, OnePole, OrthogonalAllPass, Parallel, Pole, SecondOrder, Section,
-    Series, Svf, SvfCoefficients, SvfControls, SvfParts, SvfShape,
+    FirstOrder, IntegratorGain, OnePole, OrthogonalAllPass, Parallel, Pole, SecondOrder, Series,
+    Svf, SvfCoefficients, SvfControls, SvfParts, SvfShape,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -187,7 +187,7 @@ fn a_state_variable_filter_refuses_the_parts_from_parts_refuses() {
 
 #[test]
 fn a_series_and_a_parallel_round_trip_as_their_sections() {
-    let mut series = Series::<FirstOrder<f64>, 4>::new();
+    let mut series = Series::<FirstOrder<f64>>::with_capacity(4);
     series
         .push(FirstOrder::highpass(Hz::new(200.0), RATE).unwrap())
         .unwrap();
@@ -196,8 +196,11 @@ fn a_series_and_a_parallel_round_trip_as_their_sections() {
         .unwrap();
     let back = round_trip(&series);
     assert_eq!(back, series);
-    assert_eq!(back.len(), 2);
-    assert_eq!(round_trip(&Series::<FirstOrder<f64>, 4>::new()).len(), 0);
+    assert_eq!((back.len(), back.capacity()), (2, 2));
+    assert_eq!(
+        round_trip(&Series::<FirstOrder<f64>>::with_capacity(4)).len(),
+        0
+    );
 
     let mut parallel = Parallel::<SecondOrder<f32>, 3>::new();
     for hz in [220.0, 331.0, 440.0] {
@@ -213,27 +216,27 @@ fn a_series_and_a_parallel_round_trip_as_their_sections() {
 }
 
 #[test]
-fn a_series_and_a_parallel_refuse_more_sections_than_they_hold() {
+fn a_parallel_refuses_more_sections_than_it_holds_and_a_series_checks_each() {
     let section = r#"{"b0":1.0,"b1":0.0,"a1":0.0}"#;
     let json = |n: usize| format!("[{}]", vec![section; n].join(","));
-    assert!(serde_json::from_str::<Series<FirstOrder<f64>, 2>>(&json(2)).is_ok());
-    assert!(serde_json::from_str::<Series<FirstOrder<f64>, 2>>(&json(3)).is_err());
     assert!(serde_json::from_str::<Parallel<FirstOrder<f64>, 2>>(&json(2)).is_ok());
     assert!(serde_json::from_str::<Parallel<FirstOrder<f64>, 2>>(&json(3)).is_err());
+    let read = serde_json::from_str::<Series<FirstOrder<f64>>>(&json(3)).unwrap();
+    assert_eq!((read.len(), read.capacity()), (3, 3));
     // A section inside is read through its own checks.
     let bad = r#"[{"c":0.6,"r":0.9}]"#;
-    assert!(serde_json::from_str::<Series<OrthogonalAllPass<f64>, 2>>(bad).is_err());
+    assert!(serde_json::from_str::<Series<OrthogonalAllPass<f64>>>(bad).is_err());
 }
 
 #[test]
-fn a_filter_built_from_saved_sections_runs_as_the_original() {
-    let mut series = Series::<SecondOrder<f64>, 2>::new();
+fn a_series_built_from_saved_sections_runs_as_the_original() {
+    let mut series = Series::<SecondOrder<f64>>::with_capacity(2);
     series
         .push(SecondOrder::lowpass(Hz::new(1_000.0), Q::BUTTERWORTH, RATE).unwrap())
         .unwrap();
     let back = round_trip(&series);
-    let mut a = <Series<SecondOrder<f64>, 2> as Section>::State::default();
-    let mut b = a;
+    let mut a = [Default::default(); 1];
+    let mut b = [Default::default(); 1];
     for n in 0..64 {
         let x = f64::from(n % 7) - 3.0;
         assert_eq!(series.tick(&mut a, x), back.tick(&mut b, x));

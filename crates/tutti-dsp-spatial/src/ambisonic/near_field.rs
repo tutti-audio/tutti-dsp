@@ -2,7 +2,7 @@ use num_complex::Complex64;
 use tutti_buffers::{AmbisonicOrder, Block, BlockMismatch, Float, MAX_CHANNELS};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::{AnalogFilter, Bessel, BesselOrder, FilterType, NormalizedBy};
-use tutti_dsp_section::{SecondOrder, Section as _, Series};
+use tutti_dsp_section::{SecondOrder, cascade_tail};
 use tutti_units::{Hz, Latency, Real, SampleRate, Speed, Tail, Unit};
 
 use super::degree_of;
@@ -309,16 +309,15 @@ impl NearFieldFilter {
     /// How long the output rings after the input stops: the frame past which it stays under
     /// [`TAIL_FLOOR`] of the input's peak for every input, one of a single sign included. The sum of
     /// the impulse response past it is bounded in closed form from the poles and residues of the
-    /// sections ([`Series::tail`]), with no run of the filter and no allocation: about a microsecond
+    /// sections ([`cascade_tail`]), with no run of the filter and no allocation: about a microsecond
     /// a section in a release build.
     #[must_use]
     pub fn tail(&self) -> Tail {
-        let mut series = Series::<SecondOrder<f64>, MAX_SECTIONS>::new();
-        for section in &self.sections[..self.len] {
-            // The room is one section for each of the filter's, at most `MAX_SECTIONS`.
-            let _ = series.push(section.second_order());
+        let mut sections = [SecondOrder::<f64>::IDENTITY; MAX_SECTIONS];
+        for (place, section) in sections.iter_mut().zip(&self.sections[..self.len]) {
+            *place = section.second_order();
         }
-        series.tail(TAIL_FLOOR)
+        cascade_tail(&sections[..self.len], TAIL_FLOOR)
     }
 }
 

@@ -1,6 +1,6 @@
 use num_complex::Complex64;
 use tutti_buffers::Float;
-use tutti_dsp_section::{DesignError, Series, Svf, SvfCoefficients, SvfParts, prewarp};
+use tutti_dsp_section::{Cascade, DesignError, Svf, SvfCoefficients, SvfParts, prewarp};
 use tutti_units::{Db, Hz, Q, Real, SampleRate};
 
 /// The K-weighting of ITU-R BS.1770-5 (Annex 1): the pre-filter that models the head, a high shelf
@@ -129,13 +129,8 @@ impl KWeighting {
     /// The shelf then the high-pass, two sections in series to run with a
     /// [`Filter`](tutti_dsp_section::Filter), in the float `F`.
     #[must_use]
-    pub fn sections<F: Float>(&self) -> Series<SvfCoefficients<F>, 2> {
-        let mut series = Series::new();
-        for parts in [self.shelf, self.high_pass] {
-            let pushed = series.push(svf::<F>(parts).into());
-            debug_assert!(pushed.is_ok(), "two sections fit a series of two");
-        }
-        series
+    pub fn sections<F: Float>(&self) -> Cascade<SvfCoefficients<F>, 2> {
+        Cascade::new([self.shelf, self.high_pass].map(|parts| svf::<F>(parts).into()))
     }
 
     /// The response `H(e^jw)` at `frequency`: the product of the two stages.

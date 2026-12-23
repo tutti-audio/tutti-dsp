@@ -50,7 +50,7 @@ const CIRCLES: i32 = 40;
 /// is under 1, and `W` of a cascade is at most the product of the sections' weights and `W` of a
 /// parallel is the sum of them (`|h1 * h2|` is under `|h1| * |h2|`, a convolution of
 /// non-negative sequences, and the weight is the sum of a convolution's factors' terms times `s^n`).
-/// [`weight`](Self::weight) is a section's `W`, and [`Series`](crate::Series) searches the circle for the
+/// [`weight`](Self::weight) is a section's `W`, and [`cascade_tail`](crate::cascade_tail) searches the circle for the
 /// `s` whose figure is shortest.
 ///
 /// # Examples
@@ -336,7 +336,7 @@ impl Decay {
     }
 
     /// The bound of `n` copies of the section `self` bounds, in cascade: the weight is the section's
-    /// to the `n`th (see [`Series`](crate::Series)), which keeps the cancellations inside each
+    /// to the `n`th (see [`cascade_tail`](crate::cascade_tail)), which keeps the cancellations inside each
     /// section (a high-pass is a difference of two terms that a sum of moduli over all four poles
     /// would lose). A power of 0 is the gain 1.
     #[must_use]

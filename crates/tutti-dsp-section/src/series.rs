@@ -1,35 +1,21 @@
+use alloc::boxed::Box;
+use alloc::vec;
 use tutti_dsp_interpolation::Lerp;
 use tutti_units::{Db, Real, Tail};
 
-use crate::decay::{chernoff, frames_to_tail};
-use crate::{Section, SectionStates};
+use crate::cascade::{largest_radius, product_head, product_weight};
+use crate::{Section, SectionStates, cascade_tail};
 
-/// The largest radius of `sections`, not a number if one is.
-fn largest_radius<S: Section>(sections: &[S]) -> f64 {
-    sections.iter().fold(0.0, |largest, section| {
-        let radius = section.radius();
-        if largest.is_nan() || radius.is_nan() {
-            f64::NAN
-        } else {
-            <f64 as Real>::max(largest, radius)
-        }
-    })
-}
-
-/// Up to `MAX` sections run one after another: the output of each is the input of the next
-/// (after Julius O. Smith, *Introduction to Digital Filters*).
-/// The transfer function is the product of the sections', and the tail is that of the product's
-/// weight (see [`Section::tail`]). A series of none passes its input unchanged.
+/// Sections run one after another, as many as the series has room for: the output of each is the
+/// input of the next (after Julius O. Smith, *Introduction to Digital Filters*). The transfer
+/// function is the product of the sections'. A series of none passes its input unchanged.
 ///
-/// The sections are stored inline, so a `Series` is `Copy` and a [`Ramp`] can carry it. The
-/// unused places hold [`Section::IDENTITY`], so blending a series with one of more sections
-/// brings the extra sections in from the identity and the blend is as smooth as the sections'.
+/// The room is chosen when the series is built ([`with_capacity`](Self::with_capacity)) and is
+/// allocated then, so one type holds a cascade of any order. Nothing after that allocates:
+/// [`push`](Self::push) past the room refuses, and [`clear`](Self::clear) keeps it.
 ///
-/// A section past the series' length keeps no state: a frame of a shorter series silences the
-/// states of the places it does not run, so a series that grows again brings its new sections in
-/// from silence and not from what they last stored.
-///
-/// [`Ramp`]: tutti_dsp_interpolation::Ramp
+/// A [`SeriesFilter`](crate::SeriesFilter) runs a series over a block of audio and carries it from
+/// one design to the next. A cascade whose count the theory fixes is a [`Cascade`](crate::Cascade).
 ///
 /// # Examples
 ///
@@ -40,7 +26,7 @@ fn largest_radius<S: Section>(sections: &[S]) -> f64 {
 /// use tutti_units::{Hz, SampleRate};
 ///
 /// let rate = SampleRate::HZ_48000;
-/// let mut band = Series::<FirstOrder<f64>, 2>::new();
+/// let mut band = Series::<FirstOrder<f64>>::with_capacity(2);
 /// band.push(FirstOrder::highpass(Hz::new(200.0), rate).unwrap()).unwrap();
 /// band.push(FirstOrder::lowpass(Hz::new(2_000.0), rate).unwrap()).unwrap();
 /// assert_eq!(band.len(), 2);
@@ -51,39 +37,39 @@ fn largest_radius<S: Section>(sections: &[S]) -> f64 {
 /// # Serde
 ///
 /// With the `serde` feature a series saves as the sequence of its sections, first to last, and is read
-/// back refusing a sequence longer than `MAX`. Each section is read through its own checks.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Series<S, const MAX: usize> {
-    sections: [S; MAX],
+/// back with room for exactly those. Each section is read through its own checks.
+#[derive(Clone, Debug)]
+pub struct Series<S> {
+    /// The room. The places from `len` on hold [`Section::IDENTITY`].
+    sections: Box<[S]>,
     len: usize,
 }
 
-impl<S: Section, const MAX: usize> Series<S, MAX> {
-    /// A series of no places holds nothing: building one does not compile.
-    const NOT_EMPTY: () = assert!(MAX > 0, "a Series needs room for at least one section");
-
-    /// A series of no sections.
+impl<S: Section> Series<S> {
+    /// A series of no sections with room for `capacity`.
     ///
-    /// `MAX` is 1 or more: a series of `MAX = 0` is refused when it is built, at compile time.
+    /// # Real-time
     ///
-    /// ```compile_fail
-    /// use tutti_dsp_section::{FirstOrder, Series};
-    /// let _ = Series::<FirstOrder<f32>, 0>::new();
-    /// ```
+    /// Allocates the room. Call it during setup, not from a real-time audio callback.
     #[must_use]
-    pub const fn new() -> Self {
-        let () = Self::NOT_EMPTY;
+    pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            sections: [S::IDENTITY; MAX],
+            sections: vec![S::IDENTITY; capacity].into_boxed_slice(),
             len: 0,
         }
+    }
+
+    /// The number of sections the series has room for.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.sections.len()
     }
 
     /// Appends `section` after the others.
     ///
     /// # Errors
     ///
-    /// Returns the section back as `Err(section)` if the series already holds `MAX` sections.
+    /// Returns the section back as `Err(section)` if the series is full.
     pub fn push(&mut self, section: S) -> Result<(), S> {
         match self.sections.get_mut(self.len) {
             Some(place) => {
@@ -95,6 +81,89 @@ impl<S: Section, const MAX: usize> Series<S, MAX> {
         }
     }
 
+    /// Removes every section and keeps the room.
+    pub fn clear(&mut self) {
+        self.sections.fill(S::IDENTITY);
+        self.len = 0;
+    }
+
+    /// Takes the sections of `from`, which has no more of them than this series has room for.
+    pub(crate) fn assign(&mut self, from: &Self) {
+        self.clear();
+        self.sections[..from.len].copy_from_slice(from.as_slice());
+        self.len = from.len;
+    }
+
+    /// Sets the count of sections after [`places_mut`](Self::places_mut) has written them.
+    pub(crate) fn set_len(&mut self, len: usize) {
+        self.len = len;
+    }
+
+    /// Every place, the unused ones included. They must stay the identity.
+    pub(crate) fn places_mut(&mut self) -> &mut [S] {
+        &mut self.sections
+    }
+
+    /// The section at `place`, the identity past the length and the room.
+    #[inline]
+    pub(crate) fn place(&self, place: usize) -> S {
+        self.sections.get(place).copied().unwrap_or(S::IDENTITY)
+    }
+
+    /// Runs one frame through the sections, with one state per section from the front of
+    /// `states`, and returns the output. The states past the last section are zeroed, so a series
+    /// that grows again brings its new sections in from silence.
+    ///
+    /// # Panics
+    ///
+    /// If `states` is shorter than the series.
+    #[inline]
+    pub fn tick(&self, states: &mut [S::State], x: S::Sample) -> S::Sample {
+        let (run, rest) = states.split_at_mut(self.len);
+        rest.fill(S::State::default());
+        tick_through(self.as_slice(), run, x)
+    }
+
+    /// How long the cascade rings after its input stops: [`cascade_tail`] of its sections.
+    #[must_use]
+    pub fn tail(&self, floor: Db) -> Tail {
+        cascade_tail(self.as_slice(), floor)
+    }
+
+    /// The largest pole modulus of the sections, not a number if one's is.
+    #[must_use]
+    pub fn radius(&self) -> f64 {
+        largest_radius(self.as_slice())
+    }
+
+    /// The product of the sections' [`weight`](Section::weight)s, which bounds the cascade's.
+    #[must_use]
+    pub fn weight(&self, s: f64) -> f64 {
+        product_weight(self.as_slice(), s)
+    }
+
+    /// The product of the sections' [`head`](Section::head)s, a lower bound of `|h[0]|`.
+    #[must_use]
+    pub fn head(&self) -> f64 {
+        product_head(self.as_slice())
+    }
+}
+
+/// `x` through `sections` in order, with their states.
+#[inline]
+pub(crate) fn tick_through<S: Section>(
+    sections: &[S],
+    states: &mut [S::State],
+    x: S::Sample,
+) -> S::Sample {
+    let mut y = x;
+    for (section, state) in sections.iter().zip(states) {
+        y = section.tick(state, y);
+    }
+    y
+}
+
+impl<S> Series<S> {
     /// The sections in order, first to last.
     #[must_use]
     pub fn as_slice(&self) -> &[S] {
@@ -114,133 +183,25 @@ impl<S: Section, const MAX: usize> Series<S, MAX> {
     }
 }
 
-impl<S, const MAX: usize> AsRef<[S]> for Series<S, MAX> {
-    fn as_ref(&self) -> &[S] {
-        &self.sections[..self.len]
+impl<S: PartialEq> PartialEq for Series<S> {
+    /// Equal sections, whatever the room.
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
     }
 }
 
-impl<'a, S, const MAX: usize> IntoIterator for &'a Series<S, MAX> {
+impl<S> AsRef<[S]> for Series<S> {
+    fn as_ref(&self) -> &[S] {
+        self.as_slice()
+    }
+}
+
+impl<'a, S> IntoIterator for &'a Series<S> {
     type Item = &'a S;
     type IntoIter = core::slice::Iter<'a, S>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.sections[..self.len].iter()
-    }
-}
-
-impl<S: Section, const MAX: usize> Default for Series<S, MAX> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<S: Section, const MAX: usize> Lerp for Series<S, MAX> {
-    /// Each section blended with its counterpart; a section the shorter series lacks is the
-    /// identity.
-    #[inline]
-    fn lerp(&self, to: &Self, k: u32, n: u32) -> Self {
-        if k >= n {
-            return *to;
-        }
-        if k == 0 {
-            return *self;
-        }
-        let len = self.len.max(to.len);
-        let mut sections = [S::IDENTITY; MAX];
-        for ((out, a), b) in sections
-            .iter_mut()
-            .zip(&self.sections)
-            .zip(&to.sections)
-            .take(len)
-        {
-            *out = a.lerp(b, k, n);
-        }
-        Self { sections, len }
-    }
-
-    /// The sum of the distances of the sections, a section the shorter series lacks being the
-    /// identity.
-    #[inline]
-    fn distance(&self, to: &Self) -> f64 {
-        self.sections
-            .iter()
-            .zip(&to.sections)
-            .take(self.len.max(to.len))
-            .map(|(a, b)| a.distance(b))
-            .sum()
-    }
-}
-
-impl<S: Section, const MAX: usize> Section for Series<S, MAX> {
-    type Sample = S::Sample;
-    type State = SectionStates<S::State, MAX>;
-    const IDENTITY: Self = Self::new();
-
-    #[inline]
-    fn tick(&self, state: &mut Self::State, x: S::Sample) -> S::Sample {
-        let mut y = x;
-        for (section, state) in self.as_slice().iter().zip(&mut state.0) {
-            y = section.tick(state, y);
-        }
-        state.clear_from(self.len);
-        y
-    }
-
-    fn is_finite(state: &Self::State) -> bool {
-        state.0.iter().all(S::is_finite)
-    }
-
-    /// The frame past which the cascade's output is under `floor` of the input's peak: the least of
-    /// the circles' figures of the weight `W(s) = prod W_k(s)` (see [`Decay`](crate::Decay)): `s^-(N + 1) W(s)
-    /// <= floor` for every `s >= 1` below `1 / radius` bounds `sum_{n > N} |h[n]|`. One section is its
-    /// own tail. The weight is taken less the cascade's [`head`](Section::head): the sum from frame 1 on
-    /// is the weighted sum less `|h[0]|`, so a cascade of sections that cancel to a flat response has no
-    /// tail.
-    ///
-    /// The figure is longer than the cascade's ring-out by the weight's slack: the product of the
-    /// sections' sums of `|h|` (the cascade's own sum is at most that), and about `ln(e N)` time constants
-    /// for each pole of the slowest cluster. A cascade of sections that boost (the 31 bands of a graphic
-    /// equalizer at +12 dB) has a figure far past its ring-out, because the product of their sums of
-    /// `|h|` is far past the sum of the cascade.
-    ///
-    /// # Real-time
-    ///
-    /// Closed form with no loop over frames: 42 evaluations of every section's weight, about 1.3
-    /// microseconds a section in release (41 microseconds for 31 sections). A [`Filter`](crate::Filter)
-    /// keeps the answer until its target or the floor changes.
-    fn tail(&self, floor: Db) -> Tail {
-        match self.as_slice() {
-            [] => Tail::None,
-            [only] => only.tail(floor),
-            _ => {
-                let amplitude = floor.to_amplitude().get();
-                let radius = self.radius();
-                if amplitude.is_nan() || amplitude <= 0.0 || radius.is_nan() || radius >= 1.0 {
-                    return Tail::Unbounded;
-                }
-                // The sum of `|h|` from frame 1 on is the weighted sum less `|h[0]|`.
-                let head = self.head();
-                frames_to_tail(chernoff(radius, amplitude, |s| {
-                    <f64 as Real>::max(self.weight(s) - head, 0.0)
-                }))
-            }
-        }
-    }
-
-    fn radius(&self) -> f64 {
-        largest_radius(self.as_slice())
-    }
-
-    fn weight(&self, s: f64) -> f64 {
-        self.as_slice()
-            .iter()
-            .map(|section| section.weight(s))
-            .product()
-    }
-
-    fn head(&self) -> f64 {
-        self.as_slice().iter().map(Section::head).product()
+        self.as_slice().iter()
     }
 }
 
@@ -463,23 +424,20 @@ where
 }
 
 #[cfg(feature = "serde")]
-impl<S: Section + serde::Serialize, const MAX: usize> serde::Serialize for Series<S, MAX> {
+impl<S: serde::Serialize> serde::Serialize for Series<S> {
     fn serialize<Z: serde::Serializer>(&self, serializer: Z) -> Result<Z::Ok, Z::Error> {
         self.as_slice().serialize(serializer)
     }
 }
 
 #[cfg(feature = "serde")]
-impl<'de, S: Section + serde::Deserialize<'de>, const MAX: usize> serde::Deserialize<'de>
-    for Series<S, MAX>
-{
+impl<'de, S: Section + serde::Deserialize<'de>> serde::Deserialize<'de> for Series<S> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut series = Self::new();
-        for section in read_sections::<S, D, MAX>(deserializer)? {
-            // The length was checked against `MAX`, so every push fits.
-            let _ = series.push(section);
-        }
-        Ok(series)
+        let sections = <alloc::vec::Vec<S> as serde::Deserialize>::deserialize(deserializer)?;
+        Ok(Self {
+            len: sections.len(),
+            sections: sections.into_boxed_slice(),
+        })
     }
 }
 

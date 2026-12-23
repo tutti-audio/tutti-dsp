@@ -5,12 +5,12 @@
 
 Designs recursive (IIR) filters from a specification: given a filter type (low-pass or high-pass), an order and a cutoff, `Butterworth`, `ChebyshevI`, `ChebyshevII`, `Elliptic` and `LinkwitzRiley` return the coefficients as a `Sos`, a cascade of second-order sections. After Julius O. Smith, *Introduction to Digital Filters*, "Recursive Digital Filter Design", and Vadim Zavalishin, *The Art of VA Filter Design*, chapters 8 to 10. A design processes no audio: `tutti-dsp-section` runs the sections it computes. `Crossover` is the one runner here, built from this crate's designs; `PhaseSplitter` is a pair of chains of sections that a `Filter` runs.
 
-A design takes the zeros, poles and gain of an analog prototype, maps them through the bilinear transform with prewarping at the cutoff (`prewarp`), and pairs the poles into second-order sections: a `Sos`. `Butterworth`, `ChebyshevI`, `ChebyshevII`, `Elliptic` and `LinkwitzRiley` make lowpass and highpass filters (`FilterType`) of an `Order` (a `LinkwitzRiley` one of a `LinkwitzRileyOrder`, LR4 being 4); `MatchedBell`, `Tilt` and `GraphicBands` the equalizers `tutti-dsp-section` has no design for; `Bessel` the filters of flattest group delay; `AnalogFilter` an analog filter in zero-pole-gain form with its `matched_z` digital image; `PolyphaseHalfBand` the all-pass coefficients of an elliptic IIR half-band filter; `CutDesign` holds the family and order of a cut filter as a value. A `Sos` keeps each section in direct form and in state-variable form, each derived from the analog stage, hands a `Filter` the `Series` it runs, and is an `Lti`: its response, poles, norms and tail are asked of the design. Each design that refuses a cutoff outside `(0, Nyquist)` has a `design_clamped` that moves it into `tutti_dsp_section::cutoff_range` and returns the cascade (`MatchedBell` also lowers its gain to what the pole decay allows, `Tilt` and `GraphicBands` clamp their gains); inside the ranges it is the fallible design, bit for bit. `CrossoverDesign` and `Crossover` are a Linkwitz-Riley band tree of up to six bands (`CrossoverDesign::clamped` takes any splits; their tail is read from the poles of the bands, with no run of the filter; `Crossover::process` takes a per-frame offset of each split, `CrossoverSignals`, read every 8 frames), and `PhaseSplitter` two all-pass chains whose outputs are 90 degrees apart.
+A design takes the zeros, poles and gain of an analog prototype, maps them through the bilinear transform with prewarping at the cutoff (`prewarp`), and pairs the poles into second-order sections: a `Sos`. `Butterworth`, `ChebyshevI`, `ChebyshevII`, `Elliptic` and `LinkwitzRiley` make lowpass and highpass filters (`FilterType`) of an `Order` (a `LinkwitzRiley` one of a `LinkwitzRileyOrder`, LR4 being 4); `MatchedBell`, `Tilt` and `GraphicBands` the equalizers `tutti-dsp-section` has no design for; `Bessel` the filters of flattest group delay; `AnalogFilter` an analog filter in zero-pole-gain form with its `matched_z` digital image; `PolyphaseHalfBand` the all-pass coefficients of an elliptic IIR half-band filter; `CutDesign` holds the family and order of a cut filter as a value. A `Sos` keeps each section in direct form and in state-variable form, each derived from the analog stage, hands a `SeriesFilter` the `Series` it runs, and is an `Lti`: its response, poles, norms and tail are asked of the design. Each design that refuses a cutoff outside `(0, Nyquist)` has a `design_clamped` that moves it into `tutti_dsp_section::cutoff_range` and returns the cascade (`MatchedBell` also lowers its gain to what the pole decay allows, `Tilt` and `GraphicBands` clamp their gains); inside the ranges it is the fallible design, bit for bit. `CrossoverDesign` and `Crossover` are a Linkwitz-Riley band tree of up to six bands (`CrossoverDesign::clamped` takes any splits; their tail is read from the poles of the bands, with no run of the filter; `Crossover::process` takes a per-frame offset of each split, `CrossoverSignals`, read every 8 frames), and `PhaseSplitter` two all-pass chains whose outputs are 90 degrees apart.
 
 ```rust
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_recursive_design::{Butterworth, Order, FilterType};
-use tutti_dsp_section::Filter;
+use tutti_dsp_section::SeriesFilter;
 use tutti_units::{Hz, SampleRate, Samples};
 
 // A fourth-order Butterworth lowpass at 2 kHz: two sections, run as state-variable sections.
@@ -18,7 +18,8 @@ let rate = SampleRate::HZ_48000;
 let design = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
     .design(Hz::new(2_000.0), rate)
     .unwrap();
-let mut filter = Filter::new(ChannelCount::STEREO, design.to_svf::<f32, 2>().unwrap(), Samples::new(16));
+let sections = design.to_svf::<f32>();
+let mut filter = SeriesFilter::new(ChannelCount::STEREO, &sections, Samples::new(16));
 
 let input = [0.5f32; 2 * 64];
 let mut output = [0.0f32; 2 * 64];

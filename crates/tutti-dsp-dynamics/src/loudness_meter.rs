@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes};
-use tutti_dsp_section::{DesignError, Section, Series, SvfCoefficients, SvfState};
+use tutti_dsp_section::{Cascade, DesignError, Section, SvfCoefficients, SvfState};
 use tutti_units::{Db, SampleRate, Seconds};
 
 use crate::k_weighting::KWeighting;
@@ -94,7 +94,7 @@ const RANGE_BINS: usize = 1000;
 #[derive(Clone, Debug)]
 pub struct LoudnessMeter<F: Float> {
     weights: Box<[f64]>,
-    weighting: Series<SvfCoefficients<F>, 2>,
+    weighting: Cascade<SvfCoefficients<F>, 2>,
     /// The weighting's two sections' states, for each channel.
     states: Box<[[SvfState<F>; 2]]>,
     window: HopWindow,
@@ -401,7 +401,7 @@ impl<F: Float> LoudnessMeter<F> {
 
     /// One frame `x` through the weighting's two sections, whose states are `state`.
     #[inline]
-    fn weigh(weighting: &Series<SvfCoefficients<F>, 2>, state: &mut [SvfState<F>; 2], x: F) -> F {
+    fn weigh(weighting: &Cascade<SvfCoefficients<F>, 2>, state: &mut [SvfState<F>; 2], x: F) -> F {
         let [shelf, high_pass] = weighting.as_slice() else {
             return x;
         };

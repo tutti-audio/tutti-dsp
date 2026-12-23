@@ -3,7 +3,7 @@ use crate::testing::{RATES, check, direct_response, impulse, log_grid, response}
 use crate::{Butterworth, FilterType, LinkwitzRiley, LinkwitzRileyOrder, Order};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
-use tutti_dsp_section::Filter;
+use tutti_dsp_section::{Series, SeriesFilter};
 use tutti_units::Samples;
 
 fn butterworth(n: u8, fc: f64, rate: SampleRate, filter_type: FilterType) -> Sos {
@@ -13,7 +13,10 @@ fn butterworth(n: u8, fc: f64, rate: SampleRate, filter_type: FilterType) -> Sos
 }
 
 /// Runs `x` through `filter` as one mono block.
-fn run<S: tutti_dsp_section::Section>(filter: &mut Filter<S>, x: &[S::Sample]) -> Vec<S::Sample>
+fn run<S: tutti_dsp_section::Section>(
+    filter: &mut SeriesFilter<S>,
+    x: &[S::Sample],
+) -> Vec<S::Sample>
 where
     S::Sample: tutti_buffers::Float,
 {
@@ -36,9 +39,9 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
             (
                 "direct",
                 run(
-                    &mut Filter::new(
+                    &mut SeriesFilter::new(
                         ChannelCount::MONO,
-                        sos.to_second_order::<f64, 3>().unwrap(),
+                        &sos.to_second_order::<f64>(),
                         Samples::new(1),
                     ),
                     &x,
@@ -47,9 +50,9 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
             (
                 "state variable",
                 run(
-                    &mut Filter::new(
+                    &mut SeriesFilter::new(
                         ChannelCount::MONO,
-                        sos.to_svf::<f64, 3>().unwrap(),
+                        &sos.to_svf::<f64>(),
                         Samples::new(1),
                     ),
                     &x,
@@ -74,7 +77,7 @@ fn a_filter_of_either_form_has_the_gain_the_cascade_states() {
 #[test]
 fn the_series_are_the_design_narrowed_once() {
     let sos = butterworth(5, 700.0, SampleRate::HZ_44100, FilterType::HighPass);
-    let series = sos.to_second_order::<f32, 3>().unwrap();
+    let series = sos.to_second_order::<f32>();
     assert_eq!(series.len(), sos.len());
     for (narrow, wide) in series.as_slice().iter().zip(sos.sections()) {
         assert_eq!(narrow.b0, wide.b0 as f32);
@@ -83,7 +86,7 @@ fn the_series_are_the_design_narrowed_once() {
         assert_eq!(narrow.a1, wide.a1 as f32);
         assert_eq!(narrow.a2, wide.a2 as f32);
     }
-    let svf = sos.to_svf::<f32, 3>().unwrap();
+    let svf = sos.to_svf::<f32>();
     assert_eq!(svf.len(), sos.len());
     for (narrow, stage) in svf.as_slice().iter().zip(sos.stages()) {
         let c = stage.state_variable;
@@ -107,8 +110,8 @@ fn the_series_are_the_design_narrowed_once() {
 fn a_five_hz_high_pass_at_192_khz_holds_its_gain_and_noise_in_f32() {
     let rate = SampleRate::HZ_192000;
     let sos = butterworth(2, 5.0, rate, FilterType::HighPass);
-    let sections = sos.to_svf::<f32, 1>().unwrap();
-    let mut filter = Filter::new(ChannelCount::MONO, sections, Samples::new(1));
+    let sections = sos.to_svf::<f32>();
+    let mut filter = SeriesFilter::new(ChannelCount::MONO, &sections, Samples::new(1));
     // Gain at the cutoff, from a sine in `f32`: the section is at `1 / sqrt 2` there.
     let x: Vec<f32> = sine(192_000, Hz::new(5.0), rate)
         .iter()
@@ -124,11 +127,8 @@ fn a_five_hz_high_pass_at_192_khz_holds_its_gain_and_noise_in_f32() {
     filter.reset();
     let n: Vec<f32> = noise(192_000, 7).iter().map(|&v| v as f32).collect();
     let y = run(&mut filter, &n);
-    let mut reference = Filter::new(
-        ChannelCount::MONO,
-        sos.to_svf::<f64, 1>().unwrap(),
-        Samples::new(1),
-    );
+    let mut reference =
+        SeriesFilter::new(ChannelCount::MONO, &sos.to_svf::<f64>(), Samples::new(1));
     let exact = run(&mut reference, &noise(192_000, 7));
     let worst = y
         .iter()
@@ -152,10 +152,7 @@ fn the_tail_of_a_long_cascade_covers_the_worst_input_and_is_the_series_tail() {
         .unwrap();
     for floor in [Db::new(-60.0), Db::new(-120.0)] {
         check("LR16 at 300 Hz", &sos, floor, 3.5);
-        assert_eq!(
-            sos.tail(floor),
-            tutti_dsp_section::Section::tail(&sos.to_svf::<f64, 8>().unwrap(), floor)
-        );
+        assert_eq!(sos.tail(floor), sos.to_svf::<f64>().tail(floor));
     }
 }
 
@@ -265,22 +262,29 @@ fn a_cascade_has_one_output() {
 }
 
 /// A series with room for fewer sections than the cascade has is refused by name, in both forms,
-/// and one with exactly the room holds every section.
+/// and left as it was; one with the room takes every section, in place of those it had.
 #[test]
 fn a_series_too_small_for_the_cascade_is_refused() {
     let sos = butterworth(6, 1_000.0, SampleRate::HZ_48000, FilterType::LowPass);
     assert_eq!(sos.len(), 3);
-    let refused = DesignError::Sections { needed: 3, room: 2 };
-    assert_eq!(sos.to_svf::<f32, 2>().unwrap_err(), refused);
-    assert_eq!(sos.to_second_order::<f32, 2>().unwrap_err(), refused);
-    assert_eq!(sos.to_svf::<f32, 3>().map(|s| s.len()), Ok(3));
-    assert_eq!(
-        sos.to_second_order::<f32, MAX_SECTIONS>().map(|s| s.len()),
-        Ok(3)
-    );
+    let refused = Err(DesignError::Sections { needed: 3, room: 2 });
+    let first = butterworth(4, 200.0, SampleRate::HZ_48000, FilterType::LowPass);
+    let mut svf = Series::with_capacity(2);
+    let mut direct = Series::with_capacity(2);
+    first.to_svf_into::<f32>(&mut svf).unwrap();
+    first.to_second_order_into::<f32>(&mut direct).unwrap();
+    assert_eq!(sos.to_svf_into(&mut svf), refused);
+    assert_eq!(sos.to_second_order_into(&mut direct), refused);
+    assert_eq!(svf, first.to_svf::<f32>());
+    assert_eq!(direct, first.to_second_order::<f32>());
+    let mut wide = Series::with_capacity(MAX_SECTIONS);
+    first.to_svf_into::<f32>(&mut wide).unwrap();
+    sos.to_svf_into(&mut wide).unwrap();
+    assert_eq!(wide, sos.to_svf::<f32>());
+    assert_eq!(wide.len(), 3);
 }
 
-/// One `N = 8` filter in the state-variable form ramps between designs of different order and
+/// One filter with room for 8 sections in the state-variable form ramps between designs of different order and
 /// family, retargeted every 2, 8 or 64 frames over ramps of 1, 16 or 64 frames, on seeded noise,
 /// and its output stays finite and bounded: Butterworth 2 at 200 Hz, elliptic 15 at 9 kHz,
 /// Butterworth highpass 1 at 30 Hz and Chebyshev I 16 at 100 Hz. (Direct form on the same sequence
@@ -302,14 +306,19 @@ fn a_state_variable_filter_stays_bounded_across_designs_of_different_order_and_f
         Butterworth::new(FilterType::HighPass, order(1)).design(Hz::new(30.0), rate),
         ChebyshevI::new(FilterType::LowPass, order(16), ripple).design(Hz::new(100.0), rate),
     ]
-    .map(|design| design.unwrap().to_svf::<f64, 8>().unwrap());
+    .map(|design| {
+        let mut series = Series::with_capacity(8);
+        design.unwrap().to_svf_into::<f64>(&mut series).unwrap();
+        series
+    });
     let x = noise(16_384, 21);
     for steps in [1, 16, 64] {
         for every in [2, 8, 64] {
-            let mut filter = Filter::new(ChannelCount::MONO, designs[0], Samples::new(steps));
+            let mut filter =
+                SeriesFilter::new(ChannelCount::MONO, &designs[0], Samples::new(steps));
             let mut peak = 0.0f64;
             for (i, block) in x.chunks(every).enumerate() {
-                filter.retarget(designs[i % designs.len()]);
+                filter.retarget(&designs[i % designs.len()]).unwrap();
                 for y in run(&mut filter, block) {
                     assert!(y.is_finite(), "steps {steps}, every {every}: {y}");
                     peak = peak.max(y.abs());
@@ -359,4 +368,67 @@ fn a_section_with_an_unstable_pole_has_no_l1_bound() {
     assert_eq!(section_l1(&section(f64::NAN, 0.25)), None);
     let bound = section_l1(&section(-1.0, 0.25)).unwrap();
     assert!((bound - 4.0).abs() < 1e-9, "{bound}");
+}
+
+/// Butterworth, a Linkwitz-Riley of order 32 (16 sections) and a 31-band graphic equalizer, run as
+/// a `SeriesFilter`, are the cascade of their biquads: in direct form, bit for bit, the chain of
+/// [`SecondOrder::tick`] over the design's sections computed here, in both widths; in the
+/// state-variable form, the same filter, to the rounding of `f64`.
+#[test]
+fn a_series_filter_is_the_cascade_of_the_designs_biquads() {
+    use tutti_dsp_section::SecondOrder;
+    use tutti_units::Db;
+    let rate = SampleRate::HZ_48000;
+    let gains: [Db; 31] = core::array::from_fn(|i| Db::new((i % 5) as f64 * 3.0 - 6.0));
+    let designs = [
+        (4, butterworth(8, 1_200.0, rate, FilterType::LowPass)),
+        (
+            16,
+            LinkwitzRiley::new(FilterType::HighPass, LinkwitzRileyOrder::new(32).unwrap())
+                .design(Hz::new(900.0), rate)
+                .unwrap(),
+        ),
+        (
+            31,
+            crate::GraphicBands::ThirdOctave
+                .design(&gains, rate)
+                .unwrap(),
+        ),
+    ];
+    let x = noise(2_000, 11);
+    let narrow: Vec<f32> = x.iter().map(|&v| v as f32).collect();
+    for (sections, sos) in designs {
+        assert_eq!(sos.len(), sections);
+        let mut wide = x.clone();
+        let mut single = narrow.clone();
+        for b in sos.sections() {
+            let (mut state, mut state_32) = Default::default();
+            let b_32 = SecondOrder {
+                b0: b.b0 as f32,
+                b1: b.b1 as f32,
+                b2: b.b2 as f32,
+                a1: b.a1 as f32,
+                a2: b.a2 as f32,
+            };
+            wide.iter_mut().for_each(|v| *v = b.tick(&mut state, *v));
+            single
+                .iter_mut()
+                .for_each(|v| *v = b_32.tick(&mut state_32, *v));
+        }
+        let mut filter = SeriesFilter::new(
+            ChannelCount::MONO,
+            &sos.to_second_order::<f64>(),
+            Samples::new(1),
+        );
+        assert_eq!(run(&mut filter, &x), wide, "{sections} sections");
+        let mut filter = SeriesFilter::new(
+            ChannelCount::MONO,
+            &sos.to_second_order::<f32>(),
+            Samples::new(1),
+        );
+        assert_eq!(run(&mut filter, &narrow), single, "{sections} sections");
+        let mut filter =
+            SeriesFilter::new(ChannelCount::MONO, &sos.to_svf::<f64>(), Samples::new(1));
+        tutti_dsp_fixtures::assert_close(&run(&mut filter, &x), &wide, 1e-8);
+    }
 }

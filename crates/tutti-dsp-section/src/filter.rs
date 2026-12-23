@@ -211,7 +211,7 @@ impl<S: Section> Filter<S> {
     ///
     /// To learn the tail a design would have, without retargeting, ask the design:
     /// `design.tail(floor)`. Allocates nothing. A section's tail costs 100 to 300 nanoseconds in
-    /// release and a [`Series`](crate::Series) of them about 1.3 microseconds a section, so the filter
+    /// release and a [`Cascade`](crate::Cascade) of them about 1.3 microseconds a section, so the filter
     /// keeps the last answer until the target or the floor changes: asking once a block is a comparison.
     ///
     /// # Examples

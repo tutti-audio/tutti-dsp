@@ -265,10 +265,7 @@ fn a_nan_or_an_infinity_does_not_latch() {
     assert_no_latch(SecondOrder::<f64>::peaking(Hz::new(900.0), q, Db::new(6.0), RATE).unwrap());
     let svf = crate::Svf::<f64>::lowpass(Hz::new(400.0), q, RATE).unwrap();
     assert_no_latch(crate::SvfCoefficients::from(svf));
-    let mut series = crate::Series::<FirstOrder<f64>, 2>::new();
-    series.push(lowpass(2_000.0)).unwrap();
-    series.push(lowpass(300.0)).unwrap();
-    assert_no_latch(series);
+    assert_no_latch(crate::Cascade::new([lowpass(2_000.0), lowpass(300.0)]));
 }
 
 #[test]

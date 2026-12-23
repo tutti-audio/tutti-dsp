@@ -6,7 +6,7 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_section::{
-    Filter, FirstOrder, IntegratorGain, SecondOrder, SecondOrderState, Series, Svf,
+    Filter, FirstOrder, IntegratorGain, SecondOrder, SecondOrderState, Series, SeriesFilter, Svf,
     SvfCoefficients, SvfState,
 };
 use tutti_units::{Db, Hz, Q, SampleRate, Samples};
@@ -62,11 +62,11 @@ fn filters(c: &mut Criterion) {
         });
     });
     group.bench_function("series_of_four_at_rest", |b| {
-        let mut series = Series::<SecondOrder<f32>, 4>::new();
+        let mut series = Series::with_capacity(4);
         for _ in 0..4 {
             series.push(low).unwrap();
         }
-        let mut filter = Filter::new(ChannelCount::MONO, series, Samples::new(16));
+        let mut filter = SeriesFilter::new(ChannelCount::MONO, &series, Samples::new(16));
         b.iter(|| {
             let mut block = Block::new(Planes::mono(&input), PlanesMut::mono(&mut output)).unwrap();
             filter.process(black_box(&mut block)).unwrap();

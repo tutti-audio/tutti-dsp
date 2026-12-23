@@ -4,13 +4,17 @@ use assert_no_alloc::assert_no_alloc;
 use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
 use tutti_dsp_lti::TAIL_FLOOR;
 use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
-use tutti_dsp_section::{Filter, Section};
-use tutti_units::{Hz, SampleRate, Samples};
+use tutti_dsp_section::{Section, Series, SeriesFilter};
+use tutti_units::{Hz, SampleRate, Samples, Tail};
 
 const FRAMES: usize = 64;
 const RATE: SampleRate = SampleRate::HZ_48000;
 
-fn process<S: Section<Sample = f32>>(filter: &mut Filter<S>, input: &[f32], output: &mut [f32]) {
+fn process<S: Section<Sample = f32>>(
+    filter: &mut SeriesFilter<S>,
+    input: &[f32],
+    output: &mut [f32],
+) {
     let mut block = Block::new(
         Planes::new(input, ChannelCount::STEREO).unwrap(),
         PlanesMut::new(output, ChannelCount::STEREO).unwrap(),
@@ -25,16 +29,14 @@ fn process<S: Section<Sample = f32>>(filter: &mut Filter<S>, input: &[f32], outp
 fn a_design_remade_every_block_runs_without_allocating() {
     let butterworth = Butterworth::new(FilterType::LowPass, Order::new(8).unwrap());
     let first = butterworth.design(Hz::new(500.0), RATE).unwrap();
-    let mut state_variable = Filter::new(
-        ChannelCount::STEREO,
-        first.to_svf::<f32, 4>().unwrap(),
-        Samples::new(16),
-    );
-    let mut direct = Filter::new(
-        ChannelCount::STEREO,
-        first.to_second_order::<f32, 4>().unwrap(),
-        Samples::new(16),
-    );
+    let mut svf = Series::with_capacity(4);
+    let mut second_order = Series::with_capacity(4);
+    first.to_svf_into::<f32>(&mut svf).unwrap();
+    first
+        .to_second_order_into::<f32>(&mut second_order)
+        .unwrap();
+    let mut state_variable = SeriesFilter::new(ChannelCount::STEREO, &svf, Samples::new(16));
+    let mut direct = SeriesFilter::new(ChannelCount::STEREO, &second_order, Samples::new(16));
     let mut input = [0.25f32; 2 * FRAMES];
     input[FRAMES + 3] = f32::NAN;
     let mut output = [0.0f32; 2 * FRAMES];
@@ -43,8 +45,10 @@ fn a_design_remade_every_block_runs_without_allocating() {
             let sos = butterworth
                 .design(Hz::new(300.0 + 20.0 * f64::from(round)), RATE)
                 .unwrap();
-            state_variable.retarget(sos.to_svf::<f32, 4>().unwrap());
-            direct.retarget(sos.to_second_order::<f32, 4>().unwrap());
+            sos.to_svf_into(&mut svf).unwrap();
+            sos.to_second_order_into(&mut second_order).unwrap();
+            state_variable.retarget(&svf).unwrap();
+            direct.retarget(&second_order).unwrap();
             process(&mut state_variable, &input, &mut output);
             process(&mut direct, &input, &mut output);
         }
@@ -122,6 +126,9 @@ fn the_remaining_methods_run_without_allocating() {
         .design(Hz::new(700.0), RATE)
         .unwrap();
     let mut checksum = 0.0f64;
+    let mut wide = Series::with_capacity(4);
+    let mut narrow = Series::with_capacity(1);
+    let mut second_order = Series::with_capacity(4);
     assert_no_alloc(|| {
         for round in 0..100 {
             let a = 200.0 + 5.0 * f64::from(round);
@@ -143,10 +150,13 @@ fn the_remaining_methods_run_without_allocating() {
                 sos.is_empty(),
                 sos.sections().count(),
             );
-            let _ = sos.to_svf::<f32, 4>().unwrap();
-            let _ = sos.to_second_order::<f32, 4>().unwrap();
+            sos.to_svf_into::<f32>(&mut wide).unwrap();
+            sos.to_second_order_into::<f32>(&mut second_order).unwrap();
             // A cascade that does not fit is refused by value.
-            assert!(sos.to_svf::<f32, 1>().is_err());
+            assert!(sos.to_svf_into::<f32>(&mut narrow).is_err());
+            checksum += f64::from(u8::from(
+                tutti_dsp_lti::Lti::tail(&sos, TAIL_FLOOR) != Tail::None,
+            ));
             checksum += elliptic.selectivity().get();
             checksum += elliptic.stopband_edge(Hz::new(a), RATE).unwrap().get();
             let _ = (

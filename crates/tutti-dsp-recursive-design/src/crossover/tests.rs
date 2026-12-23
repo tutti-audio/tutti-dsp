@@ -3,7 +3,7 @@ use crate::testing::{RATES, impulse, log_grid, measured, run_sos};
 use tutti_buffers::{Planes, PlanesMut};
 use tutti_dsp_fixtures::{noise, sine};
 use tutti_dsp_lti::TAIL_FLOOR;
-use tutti_dsp_section::{DesignError, Filter};
+use tutti_dsp_section::{DesignError, SeriesFilter};
 
 const RATE: SampleRate = SampleRate::HZ_48000;
 const INTERVAL: usize = 16;
@@ -222,11 +222,8 @@ fn the_tree_runs_each_band_as_its_cascade() {
         let got = run(&mut tree, &x, 6_000);
         for (band, got_band) in got.iter().enumerate() {
             let sos = d.band(band).unwrap();
-            let mut filter = Filter::new(
-                ChannelCount::MONO,
-                sos.to_svf::<f64, { crate::MAX_SECTIONS }>().unwrap(),
-                Samples::new(1),
-            );
+            let mut filter =
+                SeriesFilter::new(ChannelCount::MONO, &sos.to_svf::<f64>(), Samples::new(1));
             let mut y = vec![0.0; x.len()];
             let mut block = Block::new(Planes::mono(&x), PlanesMut::mono(&mut y)).unwrap();
             filter.process(&mut block).unwrap();

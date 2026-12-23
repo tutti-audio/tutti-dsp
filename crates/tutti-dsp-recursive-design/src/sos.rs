@@ -3,7 +3,7 @@ use tutti_buffers::ChannelIndex;
 use tutti_dsp_lti::{Lti, ResponseError};
 #[cfg(feature = "serde")]
 use tutti_dsp_section::SvfParts;
-use tutti_dsp_section::{DesignError, SecondOrder, Section, Series, SvfCoefficients};
+use tutti_dsp_section::{DesignError, SecondOrder, Series, SvfCoefficients, cascade_tail};
 use tutti_units::{Db, Hz, Latency, Real, SampleRate, Tail};
 
 #[cfg(feature = "serde")]
@@ -26,7 +26,7 @@ pub const MAX_SECTIONS: usize = 32;
 /// other, so that the state-variable form keeps its precision at a cutoff far below the rate.
 /// Run it as the [`Series`] of [`to_second_order`](Self::to_second_order) for a filter whose
 /// coefficients do not move, and of [`to_svf`](Self::to_svf) for one that does, has a high `Q`, or has a
-/// cutoff far below the sample rate.
+/// cutoff far below the sample rate. A [`SeriesFilter`](tutti_dsp_section::SeriesFilter) runs either.
 ///
 /// A `Sos` is plain data and allocates nothing, so a design can be remade on every block.
 ///
@@ -66,14 +66,16 @@ pub struct Sos {
 impl Sos {
     /// The frames after which the output of the cascade of the sections' state-variable forms is
     /// under `floor` of the input's peak for every input, from the sections' poles and residues
-    /// alone and with no run of the filter ([`Series::tail`]): the Chernoff bound of the product of
+    /// alone and with no run of the filter ([`cascade_tail`]): the Chernoff bound of the product of
     /// the sections' weights, worked out in closed form. It is [`Tail::Unbounded`] for a section
     /// that is not stable and a floor that is not a level, and [`Tail::None`] for no sections.
     pub(crate) fn proven_tail(&self, floor: Db) -> Tail {
-        match self.to_svf::<f64, MAX_SECTIONS>() {
-            Ok(series) => series.tail(floor),
-            Err(_) => Tail::Unbounded,
+        // On the stack: a caller asks on a real-time thread.
+        let mut sections = [SvfCoefficients::<f64>::IDENTITY; MAX_SECTIONS];
+        for (place, stage) in sections.iter_mut().zip(self.stages()) {
+            *place = stage.state_variable;
         }
+        cascade_tail(&sections[..self.len], floor)
     }
 
     /// A cascade of no sections at `rate`: the identity.
@@ -146,70 +148,85 @@ impl Sos {
     }
 
     /// Returns the cascade as the [`Series`] of direct-form sections a
-    /// [`Filter`](tutti_dsp_section::Filter) runs, each coefficient narrowed to `F` once from the
-    /// `f64` design.
+    /// [`SeriesFilter`](tutti_dsp_section::SeriesFilter) runs, each coefficient narrowed to `F` once
+    /// from the `f64` design, with room for exactly these sections.
     ///
-    /// `N` is the most sections the series can hold. A filter of one fixed order uses that order's
-    /// section count ([`Order::sections`](crate::Order::sections)). A filter whose order is a
-    /// control, or that is retargeted between designs, should use `N = 8` (an order-16 filter has
-    /// 8 sections), because a ramp between two series pads the shorter with the identity; a
-    /// [`LinkwitzRiley`](crate::LinkwitzRiley) filter of order 32 needs `N = 16`.
-    /// [`MAX_SECTIONS`] bounds any cascade.
+    /// A filter retargeted between designs of different counts is built with the room of the
+    /// largest: make a series of that room and fill it with
+    /// [`to_second_order_into`](Self::to_second_order_into). An order-16 filter has 8 sections, a
+    /// [`LinkwitzRiley`](crate::LinkwitzRiley) filter of order 32 has 16, and [`MAX_SECTIONS`] bounds
+    /// any cascade.
     ///
     /// Direct-form sections lose precision at a low cutoff in `f32` and can diverge when their
     /// coefficients change every few frames; use [`to_svf`](Self::to_svf) for those cases.
     ///
-    /// # Errors
+    /// # Real-time
     ///
-    /// [`DesignError::Sections`] if the cascade has more than `N` sections.
+    /// Allocates the series. A real-time caller refills one it has, with
+    /// [`to_second_order_into`](Self::to_second_order_into).
     ///
     /// # Examples
     ///
     /// ```
     /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
-    /// use tutti_dsp_section::DesignError;
     /// use tutti_units::{Hz, SampleRate};
     ///
     /// let sos = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
     ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
     ///     .unwrap();
-    /// assert!(sos.to_second_order::<f64, 2>().is_ok());
-    /// assert_eq!(
-    ///     sos.to_second_order::<f64, 1>().unwrap_err(),
-    ///     DesignError::Sections { needed: 2, room: 1 }
-    /// );
+    /// let series = sos.to_second_order::<f64>();
+    /// assert_eq!((series.len(), series.capacity()), (2, 2));
     /// ```
-    pub fn to_second_order<F: Real, const N: usize>(
-        &self,
-    ) -> Result<Series<SecondOrder<F>, N>, DesignError> {
-        if self.len > N {
-            return Err(self.too_many(N));
-        }
-        let mut series = Series::new();
-        for stage in self.stages() {
-            let b = stage.direct;
-            // The room was checked above: one section for each stage.
-            let pushed = series.push(SecondOrder {
-                b0: narrow(b.b0),
-                b1: narrow(b.b1),
-                b2: narrow(b.b2),
-                a1: narrow(b.a1),
-                a2: narrow(b.a2),
-            });
-            debug_assert!(pushed.is_ok(), "the room was checked above");
-        }
-        Ok(series)
+    #[must_use]
+    pub fn to_second_order<F: Real>(&self) -> Series<SecondOrder<F>> {
+        let mut series = Series::with_capacity(self.len);
+        self.fill_second_order(&mut series);
+        series
     }
 
-    /// Returns the cascade as the [`Series`] of state-variable sections a
-    /// [`Filter`](tutti_dsp_section::Filter) runs, each coefficient narrowed to `F` once from the
-    /// `f64` design. Its states stay bounded under a coefficient set that moves every few frames
-    /// and keep their precision at a low cutoff. See [`to_second_order`](Self::to_second_order) for the
-    /// choice of `N`.
+    /// Replaces the sections of `series` with those of [`to_second_order`](Self::to_second_order).
+    /// Allocates nothing.
     ///
     /// # Errors
     ///
-    /// [`DesignError::Sections`] if the cascade has more than `N` sections.
+    /// [`DesignError::Sections`] if the cascade has more sections than `series` has room for. The
+    /// series is left as it was.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_recursive_design::{Butterworth, FilterType, Order};
+    /// use tutti_dsp_section::{DesignError, Series};
+    /// use tutti_units::{Hz, SampleRate};
+    ///
+    /// let sos = Butterworth::new(FilterType::LowPass, Order::new(4).unwrap())
+    ///     .design(Hz::new(2_000.0), SampleRate::HZ_48000)
+    ///     .unwrap();
+    /// let mut series = Series::with_capacity(1);
+    /// assert_eq!(
+    ///     sos.to_second_order_into::<f64>(&mut series),
+    ///     Err(DesignError::Sections { needed: 2, room: 1 })
+    /// );
+    /// ```
+    pub fn to_second_order_into<F: Real>(
+        &self,
+        series: &mut Series<SecondOrder<F>>,
+    ) -> Result<(), DesignError> {
+        self.fits(series.capacity())?;
+        self.fill_second_order(series);
+        Ok(())
+    }
+
+    /// Returns the cascade as the [`Series`] of state-variable sections a
+    /// [`SeriesFilter`](tutti_dsp_section::SeriesFilter) runs, each coefficient narrowed to `F` once
+    /// from the `f64` design, with room for exactly these sections. Its states stay bounded under a
+    /// coefficient set that moves every few frames and keep their precision at a low cutoff. See
+    /// [`to_second_order`](Self::to_second_order) for the room.
+    ///
+    /// # Real-time
+    ///
+    /// Allocates the series. A real-time caller refills one it has, with
+    /// [`to_svf_into`](Self::to_svf_into).
     ///
     /// # Examples
     ///
@@ -220,18 +237,63 @@ impl Sos {
     /// let sos = Butterworth::new(FilterType::HighPass, Order::new(6).unwrap())
     ///     .design(Hz::new(80.0), SampleRate::HZ_48000)
     ///     .unwrap();
-    /// assert_eq!(sos.to_svf::<f32, 8>().unwrap().len(), 3);
+    /// assert_eq!(sos.to_svf::<f32>().len(), 3);
     /// ```
-    pub fn to_svf<F: Real, const N: usize>(
+    #[must_use]
+    pub fn to_svf<F: Real>(&self) -> Series<SvfCoefficients<F>> {
+        let mut series = Series::with_capacity(self.len);
+        self.fill_svf(&mut series);
+        series
+    }
+
+    /// Replaces the sections of `series` with those of [`to_svf`](Self::to_svf). Allocates
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignError::Sections`] if the cascade has more sections than `series` has room for. The
+    /// series is left as it was.
+    pub fn to_svf_into<F: Real>(
         &self,
-    ) -> Result<Series<SvfCoefficients<F>, N>, DesignError> {
-        if self.len > N {
-            return Err(self.too_many(N));
+        series: &mut Series<SvfCoefficients<F>>,
+    ) -> Result<(), DesignError> {
+        self.fits(series.capacity())?;
+        self.fill_svf(series);
+        Ok(())
+    }
+
+    /// The refusal of a series with room for `room` sections, if the cascade has more.
+    fn fits(&self, room: usize) -> Result<(), DesignError> {
+        if self.len > room {
+            return Err(DesignError::Sections {
+                needed: self.len,
+                room,
+            });
         }
-        let mut series = Series::new();
+        Ok(())
+    }
+
+    /// The direct-form sections in place of those of `series`, which has the room.
+    fn fill_second_order<F: Real>(&self, series: &mut Series<SecondOrder<F>>) {
+        series.clear();
+        for stage in self.stages() {
+            let b = stage.direct;
+            let pushed = series.push(SecondOrder {
+                b0: narrow(b.b0),
+                b1: narrow(b.b1),
+                b2: narrow(b.b2),
+                a1: narrow(b.a1),
+                a2: narrow(b.a2),
+            });
+            debug_assert!(pushed.is_ok(), "the caller checked the room");
+        }
+    }
+
+    /// The state-variable sections in place of those of `series`, which has the room.
+    fn fill_svf<F: Real>(&self, series: &mut Series<SvfCoefficients<F>>) {
+        series.clear();
         for stage in self.stages() {
             let c = stage.state_variable;
-            // The room was checked above: one section for each stage.
             let pushed = series.push(SvfCoefficients {
                 d: narrow(c.d),
                 a2: narrow(c.a2),
@@ -240,16 +302,7 @@ impl Sos {
                 m1: narrow(c.m1),
                 m2: narrow(c.m2),
             });
-            debug_assert!(pushed.is_ok(), "the room was checked above");
-        }
-        Ok(series)
-    }
-
-    /// The refusal of a series with room for `room` sections.
-    fn too_many(&self, room: usize) -> DesignError {
-        DesignError::Sections {
-            needed: self.len,
-            room,
+            debug_assert!(pushed.is_ok(), "the caller checked the room");
         }
     }
 }
@@ -289,7 +342,7 @@ impl Lti for Sos {
     /// The frames after which the output of the cascade is under `floor` of the input's peak for
     /// every input, one of a single sign included: the sum of the impulse response past the figure
     /// is under `floor`, bounded in closed form from the sections' poles and residues
-    /// ([`Series::tail`]). It is not the longest of the sections' tails, and not their sum: the
+    /// ([`cascade_tail`]). It is not the longest of the sections' tails, and not their sum: the
     /// bound is of the product of the sections' weights, whose slack is about `ln(e n)` time
     /// constants for `n` sections of one pole and under 3 times the true ring-out up to 32
     /// Butterworth sections.

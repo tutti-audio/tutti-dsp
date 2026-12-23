@@ -21,7 +21,7 @@ mod filter {
     use assert_no_alloc::assert_no_alloc;
     use tutti_buffers::{Block, ChannelCount, Planes, PlanesMut};
     use tutti_dsp_section::{
-        Filter, FirstOrder, Parallel, SecondOrder, Series, Svf, SvfCoefficients,
+        Filter, FirstOrder, Parallel, SecondOrder, Series, SeriesFilter, Svf, SvfCoefficients,
     };
     use tutti_units::{Db, Hz, Q, SampleRate, Samples};
 
@@ -79,7 +79,7 @@ mod filter {
     #[test]
     fn composed_sections_run_without_allocating() {
         let rate = RATE;
-        let mut series = Series::<FirstOrder<f32>, 3>::new();
+        let mut series = Series::<FirstOrder<f32>>::with_capacity(3);
         series
             .push(FirstOrder::highpass(Hz::new(80.0), rate).unwrap())
             .unwrap();
@@ -97,13 +97,20 @@ mod filter {
             SvfCoefficients::from(svf),
             Samples::new(16),
         );
-        let mut a = Filter::new(ChannelCount::MONO, series, Samples::new(16));
+        let mut a = SeriesFilter::new(ChannelCount::MONO, &series, Samples::new(16));
+        let shelf = series.clone();
+        series
+            .push(FirstOrder::lowpass(Hz::new(9_000.0), rate).unwrap())
+            .unwrap();
         let mut b = Filter::new(ChannelCount::MONO, modes, Samples::new(16));
         let input = [0.5f32; FRAMES];
         let (mut out_a, mut out_b, mut out_c) =
             ([0.0f32; FRAMES], [0.0f32; FRAMES], [0.0f32; FRAMES]);
         assert_no_alloc(|| {
-            for _ in 0..100 {
+            for round in 0..100 {
+                // Ramps between two and three sections, mid-ramp retargets included.
+                a.retarget(if round % 2 == 0 { &series } else { &shelf })
+                    .unwrap();
                 let mut block =
                     Block::new(Planes::mono(&input), PlanesMut::mono(&mut out_a)).unwrap();
                 a.process(&mut block).unwrap();
@@ -136,7 +143,7 @@ mod filter {
         use tutti_units::{Seconds, Tail};
 
         let rate = RATE;
-        let mut series = Series::<FirstOrder<f32>, 3>::new();
+        let mut series = Series::<FirstOrder<f32>>::with_capacity(3);
         series
             .push(FirstOrder::highpass(Hz::new(80.0), rate).unwrap())
             .unwrap();
@@ -190,12 +197,12 @@ mod filter {
                 );
                 checksum += blended.distance(&allpass);
                 assert_ne!(allpass.tail(Db::new(-60.0)), Tail::None);
-                checksum += series.distance(&Series::new());
+                checksum += series.weight(1.0) + series.radius() + series.head();
                 checksum += modes.distance(&Parallel::new());
                 let _ = (series.tail(Db::new(-60.0)), modes.tail(Db::new(-60.0)));
                 series.push(FirstOrder::lowpass(f, rate).unwrap()).unwrap();
                 let _ = series.tail(Db::new(-120.0));
-                series = Series::new();
+                series.clear();
                 series
                     .push(FirstOrder::highpass(Hz::new(80.0), rate).unwrap())
                     .unwrap();

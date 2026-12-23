@@ -9,6 +9,15 @@ pub(crate) fn run<S: crate::Section<Sample = f64>>(section: &S, input: &[f64]) -
     input.iter().map(|&x| section.tick(&mut state, x)).collect()
 }
 
+/// `input` through `series` from silence.
+pub(crate) fn run_series<S: crate::Section<Sample = f64>>(
+    series: &crate::Series<S>,
+    input: &[f64],
+) -> Vec<f64> {
+    let mut states = vec![S::State::default(); series.len()];
+    input.iter().map(|&x| series.tick(&mut states, x)).collect()
+}
+
 /// The unit impulse response of `section`, `frames` long.
 pub(crate) fn impulse<S: crate::Section<Sample = f64>>(section: &S, frames: usize) -> Vec<f64> {
     let mut input = vec![0.0; frames];

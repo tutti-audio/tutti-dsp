@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{impulse, run};
+use crate::testing::{impulse, run, run_series};
 use crate::{
     FirstOrder, OrthogonalAllPass, Parallel, SecondOrder, Section, Series, Svf, SvfCoefficients,
 };
@@ -28,12 +28,36 @@ fn measured(h: &[f64], floor: f64) -> usize {
     0
 }
 
+/// What [`check`] reads of a section or a series.
+trait Response {
+    fn stated(&self, floor: Db) -> Tail;
+    fn response(&self, input: &[f64]) -> Vec<f64>;
+}
+
+impl<S: Section<Sample = f64>> Response for S {
+    fn stated(&self, floor: Db) -> Tail {
+        self.tail(floor)
+    }
+    fn response(&self, input: &[f64]) -> Vec<f64> {
+        run(self, input)
+    }
+}
+
+impl<S: Section<Sample = f64>> Response for Series<S> {
+    fn stated(&self, floor: Db) -> Tail {
+        self.tail(floor)
+    }
+    fn response(&self, input: &[f64]) -> Vec<f64> {
+        run_series(self, input)
+    }
+}
+
 /// The figure `section` states at `floor` dB, checked against the worst input of peak 1: the
 /// response reversed in sign and then silence is under the floor from the stated frame on. Returns
 /// the stated tail and the measured one, or `None` for a tail too long to simulate.
-fn check<S: Section<Sample = f64>>(name: &str, section: &S, floor: f64) -> Option<(usize, usize)> {
+fn check<S: Response>(name: &str, section: &S, floor: f64) -> Option<(usize, usize)> {
     let db = Db::new(floor);
-    let stated = match section.tail(db) {
+    let stated = match section.stated(db) {
         Tail::Finite(frames) => frames.get(),
         Tail::None => 0,
         other => panic!("{name}: {other:?} at {floor} dB"),
@@ -42,14 +66,16 @@ fn check<S: Section<Sample = f64>>(name: &str, section: &S, floor: f64) -> Optio
         return None;
     }
     let length = stated.max(64);
-    let h = impulse(section, stated + length + 1);
+    let mut unit = vec![0.0; stated + length + 1];
+    unit[0] = 1.0;
+    let h = section.response(&unit);
     assert_tail_covers_worst_input(
         &std::format!("{name} at {floor} dB"),
         &[&h],
         stated,
         db,
         length,
-        |x| vec![run(section, x)],
+        |x| vec![section.response(x)],
     );
     Some((stated, measured(&h, db.to_amplitude().get())))
 }
@@ -369,7 +395,7 @@ fn the_tail_of_a_cascade_covers_the_worst_input() {
     for fc in [100.0, 1_000.0, 8_000.0] {
         for sections in [1usize, 2, 4, 8, 16] {
             let order = 2 * sections;
-            let mut series = Series::<SvfCoefficients<f64>, 32>::new();
+            let mut series = Series::<SvfCoefficients<f64>>::with_capacity(32);
             for k in 0..sections {
                 let theta = core::f64::consts::PI * (2 * k + 1) as f64 / (2 * order) as f64;
                 let design = Svf::<f64>::lowpass(
@@ -394,7 +420,7 @@ fn the_tail_of_a_cascade_covers_the_worst_input() {
         }
     }
     // A Linkwitz-Riley of order 32: every section of a Butterworth of order 16, twice.
-    let mut lr = Series::<SvfCoefficients<f64>, 32>::new();
+    let mut lr = Series::<SvfCoefficients<f64>>::with_capacity(32);
     for _ in 0..2 {
         for k in 0..8 {
             let theta = core::f64::consts::PI * (2 * k + 1) as f64 / 32.0;
@@ -415,7 +441,7 @@ fn the_tail_of_a_cascade_covers_the_worst_input() {
     }
     // The 31 bands of a third-octave graphic equalizer at the extremes.
     for gain in [-12.0] {
-        let mut geq = Series::<SvfCoefficients<f64>, 32>::new();
+        let mut geq = Series::<SvfCoefficients<f64>>::with_capacity(32);
         for k in 0..31 {
             let f = 1_000.0 * <f64 as Real>::powf(10.0, (k as f64 - 17.0) / 10.0);
             if (19.0..21_000.0).contains(&f) {
@@ -469,7 +495,7 @@ fn the_tail_of_a_parallel_covers_the_worst_input() {
 fn a_series_of_one_is_its_section_and_an_unstable_section_is_unbounded() {
     let floor = Db::new(-60.0);
     let section = SecondOrder::<f64>::lowpass(Hz::new(500.0), q(2.0), RATE).unwrap();
-    let mut series = Series::<SecondOrder<f64>, 4>::new();
+    let mut series = Series::<SecondOrder<f64>>::with_capacity(4);
     assert_eq!(series.tail(floor), Tail::None);
     series.push(section).unwrap();
     assert_eq!(series.tail(floor), section.tail(floor));
@@ -529,7 +555,7 @@ fn the_figure_of_four_poles_covers_the_worst_input() {
     for (a, b, within) in pairs {
         let (numerator, poles) = product_of_two(&a, &b);
         let decay = Decay::rational(&numerator, &poles);
-        let mut series = Series::<SecondOrder<f64>, 2>::new();
+        let mut series = Series::<SecondOrder<f64>>::with_capacity(2);
         series.push(a).unwrap();
         series.push(b).unwrap();
         for floor in FLOORS {
@@ -539,9 +565,11 @@ fn the_figure_of_four_poles_covers_the_worst_input() {
             };
             let stated = stated.get();
             let length = stated.max(64);
-            let h = impulse(&series, stated + length + 1);
+            let mut unit = vec![0.0; stated + length + 1];
+            unit[0] = 1.0;
+            let h = run_series(&series, &unit);
             assert_tail_covers_worst_input("four poles", &[&h], stated, db, length, |x| {
-                vec![run(&series, x)]
+                vec![run_series(&series, x)]
             });
             let measured = measured(&h, db.to_amplitude().get());
             assert!(

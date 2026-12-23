@@ -1,4 +1,4 @@
-use tutti_dsp_section::{SecondOrder, Series};
+use tutti_dsp_section::{Cascade, SecondOrder};
 use tutti_units::{Db, Hz, Radians, Real, SampleRate, Samples, Tail};
 
 /// The coefficients `a_k` of the in-phase chain: its sections are `a_k^2` in `z^-2`.
@@ -49,11 +49,11 @@ pub fn quadrature_band(rate: SampleRate) -> (Hz, Hz) {
 
 /// The in-phase chain of a [`PhaseSplitter`]: one frame of delay followed by four all-pass
 /// sections in `z^-2`. Run it with a [`Filter`](tutti_dsp_section::Filter).
-pub type InPhase<F> = Series<SecondOrder<F>, 5>;
+pub type InPhase<F> = Cascade<SecondOrder<F>, 5>;
 
 /// The quadrature chain of a [`PhaseSplitter`]: four all-pass sections in `z^-2`. Run it with a
 /// [`Filter`](tutti_dsp_section::Filter).
-pub type Quadrature<F> = Series<SecondOrder<F>, 4>;
+pub type Quadrature<F> = Cascade<SecondOrder<F>, 4>;
 
 /// A pair of all-pass filter chains whose outputs differ in phase by 90 degrees.
 ///
@@ -104,8 +104,6 @@ impl<F: Real> PhaseSplitter<F> {
     /// The two chains.
     #[must_use]
     pub fn new() -> Self {
-        let mut in_phase = Series::new();
-        let mut quadrature = Series::new();
         let delay = SecondOrder {
             b0: F::ZERO,
             b1: F::ONE,
@@ -113,15 +111,12 @@ impl<F: Real> PhaseSplitter<F> {
             a1: F::ZERO,
             a2: F::ZERO,
         };
-        // Both series have room for what is pushed: a push is never refused.
-        let _ = in_phase.push(delay);
-        for (&first, &second) in FIRST.iter().zip(&SECOND) {
-            let _ = in_phase.push(allpass_in_z2(first));
-            let _ = quadrature.push(allpass_in_z2(second));
-        }
         Self {
-            in_phase,
-            quadrature,
+            in_phase: Cascade::new(core::array::from_fn(|k| match k.checked_sub(1) {
+                None => delay,
+                Some(k) => allpass_in_z2(FIRST[k]),
+            })),
+            quadrature: Cascade::new(core::array::from_fn(|k| allpass_in_z2(SECOND[k]))),
         }
     }
 
