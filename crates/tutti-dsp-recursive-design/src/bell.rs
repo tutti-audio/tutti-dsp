@@ -66,11 +66,9 @@ pub struct MatchedBell {
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct BellGain(f64);
 
-impl BellGain {
-    /// The gain as a [`Db`].
-    #[must_use]
-    pub const fn to_db(self) -> Db {
-        Db::new(self.0)
+impl From<BellGain> for Db {
+    fn from(gain: BellGain) -> Self {
+        Self::new(gain.0)
     }
 }
 

@@ -262,7 +262,7 @@ fn a_bell_gain_keeps_the_range_checked_shape() {
             f64::NEG_INFINITY,
         ],
     });
-    assert_eq!(BellGain::new(6.0).unwrap().to_db(), Db::new(6.0));
+    assert_eq!(Db::from(BellGain::new(6.0).unwrap()), Db::new(6.0));
 }
 
 /// The poles' decay per frame of a design: `w0 / (2 A Q)`.

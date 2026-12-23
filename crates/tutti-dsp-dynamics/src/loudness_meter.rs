@@ -391,7 +391,7 @@ impl<F: Float> LoudnessMeter<F> {
                 self.hop_completed();
             }
         }
-        for state in self.states.iter_mut() {
+        for state in &mut self.states {
             if !state.iter().all(SvfCoefficients::<F>::is_finite) {
                 *state = [SvfState::default(); 2];
             }

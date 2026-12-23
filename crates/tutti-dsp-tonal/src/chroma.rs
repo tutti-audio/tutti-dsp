@@ -27,11 +27,9 @@ pub struct HarmonicDecay(f64);
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct PeakFloor(f64);
 
-impl PeakFloor {
-    /// The floor as a level.
-    #[must_use]
-    pub fn to_db(self) -> Db {
-        Db::new(self.0)
+impl From<PeakFloor> for Db {
+    fn from(floor: PeakFloor) -> Self {
+        Self::new(floor.0)
     }
 }
 
@@ -308,7 +306,7 @@ impl ChromaFolder {
         if top < self.config.silence.get() || top <= 0.0 {
             return Scan::Silent;
         }
-        let floor = top * self.config.peak_floor.to_db().to_amplitude().get();
+        let floor = top * Db::from(self.config.peak_floor).to_amplitude().get();
         let (min, max) = (self.config.band_min.get(), self.config.band_max.get());
         for i in local_maxima(m, self.lowest_bin..self.highest_bin + 1)
             .filter(|&i| magnitude(i) >= floor)

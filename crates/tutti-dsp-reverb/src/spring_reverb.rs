@@ -638,10 +638,10 @@ impl<F: Float> SpringReverb<F> {
                     *z = spring.line.read_whole(Samples::new(self.length - 1 - k));
                 }
                 let mut high = low;
-                for f in spring.low.iter_mut() {
+                for f in &mut spring.low {
                     f.process(&mut low[..run]);
                 }
-                for f in spring.high.iter_mut() {
+                for f in &mut spring.high {
                     f.process(&mut high[..run]);
                 }
                 let x = input.plane(c);
