@@ -715,3 +715,45 @@ fn a_refused_frame_is_counted_once_for_each_window_that_holds_it() {
     run(&mut d, &poisoned, 500);
     assert_eq!(d.passed(), 2 * (WINDOW / HOP) as u64);
 }
+
+/// The frames past `last + latency` that the output of `input` still sounds, and `0` for one that
+/// ends on time; every frame after `tail` is exactly zero.
+fn ring_out(out: &[f64], last: usize, latency: usize, tail: usize) -> usize {
+    let end = last + latency;
+    assert!(
+        out[end + tail + 1..].iter().all(|&v| v == 0.0),
+        "the output sounds past the tail"
+    );
+    out[end + 1..=end + tail]
+        .iter()
+        .rposition(|v| v.abs() > 1e-9)
+        .map_or(0, |at| at + 1)
+}
+
+/// The tail is a window less one frame, and no less would do: an impulse through a gain that cuts
+/// the upper half of the bins, whose response fills its frame, sounds past a tail a hop shorter for
+/// some place of the impulse on the hop grid, and for every place is exactly silent after the tail.
+#[test]
+fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
+    let bins = stft_geometry().bins().get();
+    let magnitudes: Vec<f64> = (0..bins)
+        .map(|bin| if bin < bins / 2 { 0.0 } else { 1e3 })
+        .collect();
+    let profile = NoiseProfile::from_magnitudes(Spectrum::new(&magnitudes)).unwrap();
+    let mut longest = 0;
+    for offset in 0..HOP {
+        let mut runner = denoiser(subtraction(1.0, 0.0), &profile);
+        let tail = runner.tail().samples().unwrap().get();
+        assert_eq!(tail, WINDOW - 1);
+        let last = 2_048 + offset;
+        let mut input = vec![0.0; 8 * WINDOW];
+        input[last] = 1.0;
+        let latency = runner.latency().get().get();
+        let out = run(&mut runner, &input, 700);
+        longest = longest.max(ring_out(&out, last, latency, tail));
+    }
+    assert!(
+        longest > WINDOW - 1 - HOP,
+        "the longest ring-out is {longest}"
+    );
+}

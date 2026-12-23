@@ -515,3 +515,37 @@ fn a_finish_is_the_stream_fed_silence() {
         assert_eq!(ended_out[..], whole[..ended_out.len()], "time {time}");
     }
 }
+
+/// A tone and a click that stop together, at every place on the hop grid: the masks of the frames
+/// near the end differ from bin to bin, so their sound fills their windows. The output is exactly
+/// silent after the tail, and some place sounds past a tail a hop shorter.
+#[test]
+fn the_tail_covers_the_ring_out_and_a_hop_less_does_not() {
+    let rate = SampleRate::new(48_000.0).unwrap();
+    let tone = sine(8 * WINDOW, Hz::new(1_234.5), rate);
+    let mut longest = 0;
+    for offset in 0..HOP {
+        let rule = MaskRule::Binary(Margin::NONE);
+        let mut percussive = runner(config(9, rule), Part::Percussive);
+        let tail = percussive.tail().samples().unwrap().get();
+        assert_eq!(tail, WINDOW - 1);
+        let last = 2_048 + offset;
+        let mut input = vec![0.0; 8 * WINDOW];
+        input[..=last].copy_from_slice(&tone[..=last]);
+        input[last] = 4.0;
+        let end = last + percussive.latency().get().get();
+        let out = run(&mut percussive, &input, 700);
+        assert!(
+            out[end + tail + 1..].iter().all(|&v| v == 0.0),
+            "the output sounds past the tail at offset {offset}"
+        );
+        let sounding = out[end + 1..=end + tail]
+            .iter()
+            .rposition(|v| v.abs() > 1e-9);
+        longest = longest.max(sounding.map_or(0, |at| at + 1));
+    }
+    assert!(
+        longest > WINDOW - 1 - HOP,
+        "the longest ring-out is {longest}"
+    );
+}

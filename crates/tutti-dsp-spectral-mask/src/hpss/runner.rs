@@ -5,7 +5,7 @@ use core::fmt;
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft};
 use tutti_spectrum::{Bin, Complex, GridViewMut};
-use tutti_units::{Latency, Samples};
+use tutti_units::{Latency, Samples, Tail};
 
 use super::{HpssConfig, mask_pair, median_across_bins, median_of, residual_share};
 
@@ -130,6 +130,20 @@ impl<F: Float + FftFloat> Hpss<F> {
         let lookahead = self.state.config.time.half() * hop;
         Latency::new(Samples::new(self.stft.latency().get().get() + lookahead))
             .expect("a window and the median's lookahead are far under 2^32 frames, as the transform's memory holds them")
+    }
+
+    /// The ring-out: the frames the output can still sound past the frame that the last input
+    /// frame comes out at, [`latency`](Self::latency) frames after it, and it is silent from then
+    /// on. It is the transform's ([`Stft::tail`]), a window less one frame.
+    ///
+    /// The median along time reads the frames around the centre frame to choose its mask, and the
+    /// centre frame's own spectrum is what is written, `time.half()` hops late, which the latency
+    /// counts. So a centre frame of silence comes out as silence whatever the ring holds, and the
+    /// medians add no length. A mask that differs from bin to bin does spread the centre frame's
+    /// sound over its whole window, which is what the figure covers.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        self.stft.tail()
     }
 
     /// Back to silence: the stream starts again, with [`latency`](Self::latency) frames of

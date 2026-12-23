@@ -5,7 +5,7 @@ use core::fmt;
 use tutti_buffers::{BlockMismatch, ChannelCount, Float, Planes, PlanesMut, StreamCounts};
 use tutti_dsp_stft::{ColaGeometry, FftFloat, Stft};
 use tutti_spectrum::{Bin, Complex, GridError, GridViewMut, Spectrum, SpectrumMut};
-use tutti_units::{Latency, Samples};
+use tutti_units::{Latency, Samples, Tail};
 
 use super::{GainRule, NoiseProfile, NoiseSource};
 use crate::hpss::MaskError;
@@ -123,6 +123,19 @@ impl<F: Float + FftFloat, R: GainRule, N: NoiseSource<F>> Denoiser<F, R, N> {
     #[must_use]
     pub fn latency(&self) -> Latency {
         self.stft.latency()
+    }
+
+    /// The ring-out: the frames the output can still sound past the frame that the last input
+    /// frame comes out at, [`latency`](Self::latency) frames after it, and it is silent from then
+    /// on. It is the transform's ([`Stft::tail`]), a window less one frame.
+    ///
+    /// The gains scale the bins of one frame and nothing else, so a frame of silence comes out as
+    /// silence whatever the rule and the noise source remember of the frames before it: their
+    /// smoothing moves gains and adds no length. A gain that differs from bin to bin does spread
+    /// a frame's sound over its whole window, which is what the figure covers.
+    #[must_use]
+    pub fn tail(&self) -> Tail {
+        self.stft.tail()
     }
 
     /// The analysis frames passed on unprocessed because the frame or the rule was refused: a
