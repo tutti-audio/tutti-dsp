@@ -31,7 +31,7 @@ let mut block = Block::new(
 eq.process(&mut block).unwrap();
 ```
 
-The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp), `tutti-dsp-lti` (the tail floor), `num-complex` and `thiserror`. Both tutti crates are git dependencies pinned by revision until they are on crates.io.
+The crate is `no_std`, has no `unsafe`, builds for `wasm32-unknown-unknown`, and depends on [`tutti-units`](https://github.com/tutti-audio/tutti-units), [`tutti-buffers`](https://github.com/tutti-audio/tutti-buffers) (the block), `tutti-dsp-interpolation` (the ramp), `num-complex` and `thiserror`. Both tutti crates are git dependencies pinned by revision until they are on crates.io.
 
 ## Features
 
