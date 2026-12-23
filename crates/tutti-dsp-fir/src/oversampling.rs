@@ -437,8 +437,16 @@ impl OversamplingPlan {
             high: vec![F::ZERO; high],
             processed: vec![F::ZERO; high],
             frames: 0,
+            poisoned: false,
             max_block: block,
         }
+    }
+}
+
+/// Zeros every delay line of `lines`.
+fn clear<F: Float>(lines: &mut [Line<F>]) {
+    for line in lines {
+        line.buffer.fill(F::ZERO);
     }
 }
 
@@ -529,6 +537,11 @@ fn down_stage<F: Float, O: Float>(
 /// [`oversampled`](Self::oversampled) (read from the first view, written to the second), and comes back
 /// through [`downsample`](Self::downsample). The two views hold `factor` times the frames of the
 /// block, planar, one plane per channel.
+///
+/// A NaN or an infinity does not stay past the block it is in, whether it came in the input or was
+/// written to the second view: the block comes out as far as the filters' delay lets it, and the
+/// oversampler is then as [`reset`](Self::reset) leaves it, so the next block starts from rest.
+/// What of the sample's response would have fallen after the block is dropped with it.
 #[derive(Clone, Debug)]
 pub struct Oversampler<F: Float = f32> {
     plan: OversamplingPlan,
@@ -545,6 +558,8 @@ pub struct Oversampler<F: Float = f32> {
     processed: Vec<F>,
     /// The base frames of the block in flight.
     frames: usize,
+    /// Whether the block in flight had a non-finite input sample.
+    poisoned: bool,
     max_block: usize,
 }
 
@@ -570,15 +585,17 @@ impl<F: Float> Oversampler<F> {
     /// Clears the delay lines, so the next block starts from silence. This does not allocate, so it is
     /// safe to call from the audio callback.
     pub fn reset(&mut self) {
-        for line in self.up_stages.iter_mut().chain(&mut self.down) {
-            line.buffer.fill(F::ZERO);
-        }
+        clear(&mut self.up_stages);
+        clear(&mut self.down);
         self.frames = 0;
+        self.poisoned = false;
     }
 
     /// Up-samples `input` into [`oversampled`](Self::oversampled)'s first view, which is then
     /// `input.frames() * factor` frames.
-    /// This does not allocate, so it is safe to call from the audio callback.
+    /// This does not allocate, so it is safe to call from the audio callback. When `input` holds a
+    /// NaN or an infinity (as `F`), the up-sampled block has it and the up-sampling delay lines are
+    /// cleared after it; [`downsample`](Self::downsample) then clears the rest.
     ///
     /// # Errors
     ///
@@ -597,6 +614,7 @@ impl<F: Float> Oversampler<F> {
         self.frames = n;
         let stages = self.up_stages.len();
         let high_frames = n << stages;
+        let mut finite = true;
         for c in 0..self.width.count() {
             for (line, &x) in self.up_stages[0]
                 .input_mut(c, n)
@@ -604,6 +622,7 @@ impl<F: Float> Oversampler<F> {
                 .zip(input.plane(c))
             {
                 *line = x.convert_to::<F>();
+                finite &= line.is_finite();
             }
             for j in 0..stages {
                 let n_in = n << j;
@@ -617,6 +636,10 @@ impl<F: Float> Oversampler<F> {
                 }
             }
         }
+        if !finite {
+            clear(&mut self.up_stages);
+        }
+        self.poisoned = !finite;
         Ok(())
     }
 
@@ -641,6 +664,7 @@ impl<F: Float> Oversampler<F> {
     /// [`BlockTooLong`] when `frames` is past the prepared maximum; the state is unchanged.
     pub fn open(&mut self, frames: Samples) -> Result<PlanesMut<'_, F>, BlockTooLong> {
         self.frames = self.check(frames)?;
+        self.poisoned = false;
         Ok(self.oversampled().1)
     }
 
@@ -662,7 +686,9 @@ impl<F: Float> Oversampler<F> {
 
     /// Down-samples what was written to [`oversampled`](Self::oversampled)'s second view into `output`,
     /// the same number of base frames as the block that was up-sampled.
-    /// This does not allocate, so it is safe to call from the audio callback.
+    /// This does not allocate, so it is safe to call from the audio callback. When the block's input
+    /// or the second view holds a NaN or an infinity, `output` is written as it would be and the
+    /// oversampler is reset after it.
     ///
     /// # Errors
     ///
@@ -691,6 +717,9 @@ impl<F: Float> Oversampler<F> {
         }
         let stages = self.down.len();
         let high_frames = n << stages;
+        let finite = self.processed[..self.width.count() * high_frames]
+            .iter()
+            .all(|x| x.is_finite());
         for c in 0..self.width.count() {
             self.down[0]
                 .input_mut(c, high_frames)
@@ -706,6 +735,11 @@ impl<F: Float> Oversampler<F> {
                     down_stage(taps, &mut self.down[k], c, n_out, out);
                 }
             }
+        }
+        if self.poisoned || !finite {
+            clear(&mut self.up_stages);
+            clear(&mut self.down);
+            self.poisoned = false;
         }
         Ok(())
     }

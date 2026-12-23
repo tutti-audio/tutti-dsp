@@ -463,24 +463,50 @@ fn a_reset_leaves_silence_exact() {
     }
 }
 
-/// The filters are not recursive, so a NaN is not latched: one NaN at frame 3, then zeros for twice
-/// the latency and a block, and the output is silence again.
+/// A NaN or an infinity is passed on in its block and gone with it: the next block of a finite
+/// input is, bit for bit, that of a new oversampler, at every factor, wherever in the block the
+/// sample was, and whether it came in the input or was written to the second view.
 #[test]
-fn a_nan_leaves_with_its_response() {
+fn a_non_finite_block_is_passed_on_and_the_next_one_is_clean() {
+    const BLOCK: usize = 256;
+    let finite: Vec<f32> = noise(BLOCK, 4).iter().map(|&x| x as f32).collect();
+    let next: Vec<f32> = noise(BLOCK, 5).iter().map(|&x| x as f32).collect();
     for factor in FACTORS {
-        let plan = plan(factor);
-        let mut oversampler = plan.oversampler::<f32>(ChannelCount::MONO, max_block(64));
-        let mut x = vec![0.0f32; 64];
-        x[3] = f32::NAN;
-        let first = pass_through(&mut oversampler, &x, 64);
-        assert!(first.iter().any(|s| s.is_nan()));
-        let rest = pass_through(&mut oversampler, &[0.0; 64 * 8], 64);
-        let latency = plan.latency().get().get();
-        assert!(
-            rest[2 * latency + 64..].iter().all(|&s| s == 0.0),
-            "{factor:?}"
-        );
+        let new = || plan(factor).oversampler::<f32>(ChannelCount::MONO, max_block(BLOCK));
+        let fresh = pass_through(&mut new(), &next, BLOCK);
+        for poison in [f32::NAN, f32::INFINITY] {
+            for at in [0, 31, BLOCK - 1] {
+                let mut oversampler = new();
+                pass_through(&mut oversampler, &finite, BLOCK);
+                let mut bad = finite.clone();
+                bad[at] = poison;
+                let passed = pass_through(&mut oversampler, &bad, BLOCK);
+                // A sample early enough for the round trip's delay comes out in its block.
+                if at + oversampler.latency().get().get() < BLOCK {
+                    assert!(passed.iter().any(|s| !s.is_finite()), "{factor:?} {at}");
+                }
+                let after = pass_through(&mut oversampler, &next, BLOCK);
+                assert_eq!(after, fresh, "{factor:?} {poison} at {at}");
+            }
+        }
+
+        let mut oversampler = new();
+        let mut out = [0.0f32; BLOCK];
+        oversampler.upsample(&Planes::mono(&finite)).unwrap();
+        oversampler.oversampled().1.plane_mut(0).fill(f32::NAN);
+        oversampler
+            .downsample(&mut PlanesMut::mono(&mut out))
+            .unwrap();
+        assert!(out.iter().any(|s| s.is_nan()), "{factor:?}");
+        let after = pass_through(&mut oversampler, &next, BLOCK);
+        assert_eq!(after, fresh, "{factor:?} a NaN from the processor");
     }
+    // The case above is not empty: the sample at frame 0 lands inside the block at every factor.
+    assert!(
+        FACTORS
+            .iter()
+            .all(|&f| plan(f).latency().get().get() < BLOCK)
+    );
 }
 
 /// The state runs in `f64` and takes `f32` or `f64` blocks, in and out.
