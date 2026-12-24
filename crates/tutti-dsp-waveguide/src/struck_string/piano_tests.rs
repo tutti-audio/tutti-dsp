@@ -1,5 +1,6 @@
 //! The struck strings against measured pianos (`tutti_dsp_acoustics::reference`, which gives each
-//! figure's source): C2, C4 and C6 with the crate's default decay, detuning and bridge.
+//! figure's source): C2, C4 and C6 with the crate's default decay, detuning and bridge, but where a test
+//! says otherwise.
 
 use tutti_dsp_acoustics::reference::{self, CONTACT_READING, CONTACT_TIMES};
 use tutti_dsp_acoustics::{Partial, contact_time, inharmonicity, partials, spectral_centroid};
@@ -42,6 +43,11 @@ const KEYS: [u8; 3] = [36, 60, 84];
 
 /// `seconds` of a blow of `speed` m/s on `key`: the force on the bridge and the hammer's.
 fn play(key: &Key, speed: f64, seconds: f64) -> (Vec<f64>, Vec<f64>) {
+    play_on(key, Bridge::Piano, speed, seconds)
+}
+
+/// As [`play`], on `bridge`.
+fn play_on(key: &Key, bridge: Bridge, speed: f64, seconds: f64) -> (Vec<f64>, Vec<f64>) {
     let highest = HighestPitch::new(Hz::new(key.frequency * 1.2)).unwrap();
     let mut s = StruckString::<f64>::new(
         LowestPitch::DEFAULT,
@@ -53,6 +59,7 @@ fn play(key: &Key, speed: f64, seconds: f64) -> (Vec<f64>, Vec<f64>) {
         frequency: Hz::new(key.frequency),
         inharmonicity: Inharmonicity::new(key.b).unwrap(),
         impedance: StringImpedance::new(key.impedance).unwrap(),
+        bridge,
         ..StruckControls::DEFAULT
     });
     let mut hammer = HammerControls::DEFAULT;
@@ -159,28 +166,30 @@ fn b3(f: f64) -> f64 {
     }
 }
 
-/// One string's fundamental, read as Lehtonen et al. read it, falls 60 dB in the concert grand's
-/// time (Table III), and its partials the sooner the higher they are, by the stiff string's loss:
-/// their rate is the fundamental's plus `b3 (w^2 - w0^2)` (Bensa et al.). This is one string
-/// alone: the strings of a unison beat, and what is read of them falls at other rates.
+/// One string's fundamental on a rigid bridge, read as Lehtonen et al. read it, falls 60 dB in its
+/// own time ([`StringDecay::piano_at`]), and its partials the sooner the higher they are, by the
+/// stiff string's loss: their rate is the fundamental's plus `b3 (w^2 - w0^2)` (Bensa et al.).
 #[test]
-fn a_strings_partials_die_by_a_grands_times() {
+fn a_strings_partials_die_by_their_own_times() {
+    let rigid = Bridge::Admittance(BridgeAdmittance::new(0.0).unwrap());
     for (midi, count) in [(36, 10), (60, 8), (84, 4)] {
         let k = Key {
             strings: StringCount::One,
             ..key(midi)
         };
-        let (y, _) = play(&k, BLOWS[1], 6.5);
-        let grand = reference::T60_FUNDAMENTAL_GRAND
-            .iter()
-            .find(|t| t.key == midi)
-            .unwrap()
-            .seconds;
+        let (y, _) = play_on(&k, rigid, BLOWS[1], 6.5);
+        let StringDecay::Times {
+            fundamental: own, ..
+        } = StringDecay::piano_at(Hz::new(k.frequency))
+        else {
+            unreachable!("a piano's decay is times");
+        };
+        let own = own.get();
         let fundamental = &found(&y, &k, 1)[0];
         let got = fundamental.t60_over(Seconds::new(6.0)).unwrap().get();
         assert!(
-            (got / grand - 1.0).abs() < 0.01,
-            "{midi}: {got} s against {grand}"
+            (got / own - 1.0).abs() < 0.01,
+            "{midi}: {got} s against {own}"
         );
 
         let p = found(&y[..144_000], &k, count);
@@ -192,7 +201,7 @@ fn a_strings_partials_die_by_a_grands_times() {
             let rate = 60.0 / partial.t60_over(Seconds::new(3.0)).unwrap().get();
             let f = partial.frequency.get();
             let more = 20.0 * core::f64::consts::E.log10() * b3(k.frequency) * (square(f) - first);
-            let law = 60.0 / grand + more;
+            let law = 60.0 / own + more;
             assert!(
                 (rate / law - 1.0).abs() < 0.03,
                 "{midi} partial {}: {rate} dB/s against {law}",

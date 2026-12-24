@@ -4,21 +4,25 @@ use tutti_units::{Hz, Real, Seconds};
 
 use crate::string_loss::DecayPoint;
 
-/// How long a [`StruckString`](crate::StruckString)'s strings ring: what their loss filters are
-/// designed to ([`StringLoss::Fitted`](crate::StringLoss::Fitted)).
+/// How long a [`StruckString`](crate::StruckString)'s strings ring of themselves: what their loss
+/// filters are designed to ([`StringLoss::Fitted`](crate::StringLoss::Fitted)). What the bridge
+/// takes ([`Bridge`](crate::Bridge)) comes beside it, so what the strings of a note do together
+/// dies sooner than this, and what they do against each other dies by it.
 ///
 /// # A piano's figures
 ///
 /// [`Piano`](Self::Piano), the default, takes the times of a piano at the note's pitch `f0`.
 ///
-/// **At the fundamental**, the T60 H.-M. Lehtonen, H. Penttinen, J. Rauhala and V. Valimaki
-/// measured on a Yamaha concert grand without the sustain pedal ("Analysis and modeling of piano
-/// sustain-pedal effects", JASA 122, 2007, Table III): 9.3 s at C2, 10.0 at C3, 10.3 at C4, 14.2 at
-/// D5 and 9.0 at C6, taken in a straight line in the key between them and as 9.3 s under C2. The
-/// table ends at C6, and a treble string's loss goes on rising, so above C6 the time is 9.0 s times
-/// `b1(C6) / b1(f0)`, `b1 = 4.4e-3 f0 - 4e-2` the fit of a grand's frequency-independent loss by
-/// J. Bensa, S. Bilbao, R. Kronland-Martinet and J. O. Smith ("The simulation of piano string
-/// vibration", JASA 114, 2003, eq. 37a).
+/// **At the fundamental**, the rate of the *aftersound*, the second and slower stage of a unison's
+/// decay, in which the strings move against each other and hardly move the bridge (G. Weinreich,
+/// "The coupled motion of piano strings", in *Five Lectures on the Acoustics of the Piano*, 1990).
+/// The rates are those of a Steinway model B in the University of Iowa Musical Instrument Samples,
+/// read from the fundamental at mf and ff: 1.27 dB/s at C2, 2.05 at C4 and 6.1 at C6 (ff). The
+/// rate lies on a straight line in the key between them and is C2's under C2. A treble string's
+/// loss goes on rising, so above C6 the rate is C6's times `b1(f0) / b1(C6)`,
+/// `b1 = 4.4e-3 f0 - 4e-2` the fit of a grand's frequency-independent loss by J. Bensa, S. Bilbao,
+/// R. Kronland-Martinet and J. O. Smith ("The simulation of piano string vibration", JASA 114,
+/// 2003, eq. 37a).
 ///
 /// **At `max(4 kHz, 2 f0)`**, the rate of the fundamental plus `b3 (w^2 - w0^2)`: the loss that
 /// rises with frequency. Bensa et al. give a mode of wave number `beta` the rate `b1 + b2 beta^2`
@@ -31,10 +35,10 @@ use crate::string_loss::DecayPoint;
 /// use tutti_dsp_waveguide::StringDecay;
 /// use tutti_units::Hz;
 ///
-/// let StringDecay::Times { fundamental, high } = StringDecay::piano_at(Hz::new(261.63)) else {
+/// let StringDecay::Times { fundamental, high } = StringDecay::piano_at(Hz::new(261.626)) else {
 ///     unreachable!()
 /// };
-/// assert!((fundamental.get() - 10.3).abs() < 1e-3);
+/// assert!((fundamental.get() - 60.0 / 2.05).abs() < 1e-3);
 /// assert_eq!(high.frequency, Hz::new(4_000.0));
 /// assert!(high.time < fundamental);
 /// ```
@@ -55,15 +59,69 @@ pub enum StringDecay {
     Unbounded,
 }
 
-/// The keys of Lehtonen's Table III, their pitches in equal temperament from A4 at 440 Hz, and
-/// the T60 of each fundamental.
-const MEASURED: [(f64, f64); 5] = [
-    (65.406, 9.3),
-    (130.813, 10.0),
-    (261.626, 10.3),
-    (587.330, 14.2),
-    (1_046.502, 9.0),
+/// One measured key of a piano: its pitch, the rates of the two stages of its fundamental's decay
+/// in dB/s, its strings, and the wave impedance of one of them in kg/s.
+struct Measured {
+    frequency: f64,
+    prompt: f64,
+    aftersound: f64,
+    strings: f64,
+    impedance: f64,
+}
+
+/// C2, C4 and C6 of the Iowa Steinway, equal temperament from A4 at 440 Hz. The strings and
+/// impedances are those of a grand at these keys.
+const MEASURED: [Measured; 3] = [
+    Measured {
+        frequency: 65.406,
+        prompt: 3.1,
+        aftersound: 1.27,
+        strings: 2.0,
+        impedance: 3.7,
+    },
+    Measured {
+        frequency: 261.626,
+        prompt: 29.75,
+        aftersound: 2.05,
+        strings: 3.0,
+        impedance: 2.06,
+    },
+    Measured {
+        frequency: 1_046.502,
+        prompt: 18.3,
+        aftersound: 6.1,
+        strings: 3.0,
+        impedance: 1.7,
+    },
 ];
+
+/// The decibels of a neper, `20 log10 e`.
+const DB_PER_NEPER: f64 = 20.0 * core::f64::consts::LOG10_E;
+
+/// The real part of the bridge's admittance at `f`, s/kg, from the measured keys.
+///
+/// A string of impedance `Z` on a bridge of admittance `Y` loses `2 f0 Z Re Y` nepers a second at
+/// its fundamental (J. Woodhouse, "A necessary condition for double-decay envelopes in stringed
+/// instruments", JASA 150, 2021, eq. 1), and `n` strings that move together `n` times that. So the
+/// prompt rate over the aftersound's gives `Re Y` at each key; its logarithm lies on a straight
+/// line in the key between them and is flat outside.
+pub(crate) fn admittance(f: f64) -> f64 {
+    let points = MEASURED.map(|key| {
+        let bridge = (key.prompt - key.aftersound) / DB_PER_NEPER / key.strings;
+        let y = bridge / (2.0 * key.frequency * key.impedance);
+        (key.frequency, <f64 as Real>::ln(y))
+    });
+    <f64 as Real>::exp(over_keys(&points, readable(f)))
+}
+
+/// `f`, or the lowest measured key's where it is not finite and above zero.
+fn readable(f: f64) -> f64 {
+    if f.is_finite() && f > 0.0 {
+        f
+    } else {
+        MEASURED[0].frequency
+    }
+}
 
 /// The strings of Bensa et al.'s Table I: pitch, `b2` in m^2/s and wave speed in m/s.
 const STRINGS: [(f64, f64, f64); 3] = [
@@ -99,18 +157,15 @@ impl StringDecay {
     /// the lowest measured key's.
     #[must_use]
     pub fn piano_at(frequency: Hz) -> Self {
-        let f = frequency.get();
-        let f = if f.is_finite() && f > 0.0 {
-            f
+        let f = readable(frequency.get());
+        let rates = MEASURED.map(|key| (key.frequency, key.aftersound));
+        let (top, rate) = rates[rates.len() - 1];
+        let rate = if f > top {
+            rate * frequency_independent_loss(f) / frequency_independent_loss(top)
         } else {
-            MEASURED[0].0
+            over_keys(&rates, f)
         };
-        let (top, time) = MEASURED[MEASURED.len() - 1];
-        let t60 = if f > top {
-            time * frequency_independent_loss(top) / frequency_independent_loss(f)
-        } else {
-            over_keys(&MEASURED, f)
-        };
+        let t60 = 60.0 / rate;
         let ln_b3 = STRINGS.map(|(f, b2, c)| (f, <f64 as Real>::ln(b2 / (c * c))));
         let b3 = <f64 as Real>::exp(over_keys(&ln_b3, f));
         let high = HIGH.max(2.0 * f);

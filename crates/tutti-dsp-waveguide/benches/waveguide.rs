@@ -2,7 +2,8 @@
 //! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst, a
 //! bowed string at a steady bow and a brass at a steady blow (each at the sample rate and oversampled
 //! 2, 4 and 8 times), a clarinet at a steady blow, and a struck note of three strings ringing and
-//! struck once a block; and one `tail_now` of each instrument after a note.
+//! struck once a block; one `tail_now` of each instrument after a note; and the control-side calls of a
+//! struck note, `retarget` and `tail_at`.
 
 use std::hint::black_box;
 
@@ -12,7 +13,7 @@ use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_waveguide::{
     BowedControls, BowedString, Brass, BrassControls, Clarinet, ClarinetControls, DoubleReed,
     Flute, HammerControls, HighestPitch, KarplusStrong, KarplusStrongControls, LowestPitch,
-    StrikeSpeed, StringCount, StruckString, WaveguideControls, WaveguideString,
+    StrikeSpeed, StringCount, StruckControls, StruckString, WaveguideControls, WaveguideString,
 };
 use tutti_units::{Db, Hz, Normalized, SampleRate};
 
@@ -173,10 +174,32 @@ fn bench_tail_now(c: &mut Criterion) {
     group.finish();
 }
 
+/// The control-side calls of a note of three strings: the design of its loops, and the ceiling of
+/// its ring at other controls.
+fn bench_struck_controls(c: &mut Criterion) {
+    let highest = HighestPitch::new(Hz::new(1_000.0)).unwrap();
+    let mut note = StruckString::<f64>::new(
+        LowestPitch::DEFAULT,
+        highest,
+        StringCount::Three,
+        SampleRate::HZ_48000,
+    );
+    let controls = StruckControls::DEFAULT;
+    let mut group = c.benchmark_group("struck_controls_f64");
+    group.bench_function("retarget", |b| {
+        b.iter(|| note.retarget(black_box(&controls)));
+    });
+    group.bench_function("tail_at", |b| {
+        b.iter(|| note.tail_at(black_box(&controls), Db::new(-60.0)));
+    });
+    group.finish();
+}
+
 fn benches(c: &mut Criterion) {
     bench_strings::<f32>(c, "f32");
     bench_strings::<f64>(c, "f64");
     bench_tail_now(c);
+    bench_struck_controls(c);
 }
 
 criterion_group!(group, benches);

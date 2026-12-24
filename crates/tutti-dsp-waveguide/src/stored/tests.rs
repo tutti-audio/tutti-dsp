@@ -7,8 +7,8 @@ use tutti_units::{Amplitude, Cents, Db, Hz, Normalized, SampleRate, Samples, Sec
 use super::*;
 use crate::testing::rings_to;
 use crate::{
-    BowedControls, BowedString, Brass, BrassControls, BridgeCoupling, CaptureVelocity, Clarinet,
-    ClarinetControls, ConicalBore, DecayPoint, DoubleReed, DoubleReedControls, Flute,
+    BowedControls, BowedString, Brass, BrassControls, Bridge, BridgeAdmittance, CaptureVelocity,
+    Clarinet, ClarinetControls, ConicalBore, DecayPoint, DoubleReed, DoubleReedControls, Flute,
     FluteControls, HammerControls, HighestPitch, Inharmonicity, KarplusStrong,
     KarplusStrongControls, LowestPitch, ReflectionPole, StrikeSpeed, StringCount, StringDecay,
     StringLoss, StruckControls, StruckString, WaveguideControls, WaveguideString,
@@ -362,7 +362,7 @@ fn struck(count: StringCount, factor: Option<OversamplingFactor>, f: f64) -> Str
     s.retarget(&StruckControls {
         frequency: Hz::new(f),
         detune: [Cents::new(0.0), Cents::new(2.0), Cents::new(-3.0)],
-        coupling: BridgeCoupling::new(0.01).unwrap(),
+        bridge: Bridge::Admittance(BridgeAdmittance::new(0.002).unwrap()),
         // Times of its own far shorter than a piano's, so that the ring is done within a test.
         decay: StringDecay::Times {
             fundamental: Seconds::new(4.0),

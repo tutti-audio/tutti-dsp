@@ -160,9 +160,6 @@ pub(crate) struct Targets {
     /// The T60 at the fundamental.
     pub(crate) decay: Option<Seconds>,
     pub(crate) high: DecayPoint,
-    /// What the loop keeps a trip elsewhere, at a bridge of the caller's: the filter is designed
-    /// for what is left.
-    pub(crate) elsewhere: f64,
 }
 
 impl Targets {
@@ -179,7 +176,7 @@ impl Targets {
         let high = self.high.frequency.get().max(0.0).min(0.25 * rate.get());
         let high = TAU * high / rate.get();
         let gain = |w: f64, time: Option<Seconds>| {
-            loop_gain(Seconds::new(delay(w) / rate.get()), time).get() / self.elsewhere
+            loop_gain(Seconds::new(delay(w) / rate.get()), time).get()
         };
         let (b, k) = one_pole_through(
             (low, gain(low, self.decay)),

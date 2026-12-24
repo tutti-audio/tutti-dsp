@@ -17,8 +17,9 @@
 //!   frequencies ([`StringLoss`]), and leave its bridge end to
 //!   the caller, so that several strings meet at one bridge.
 //! - [`StruckString`] is one note of a piano: one to three stiff waveguide strings on one bridge,
-//!   mistuned a little, struck by one [`Hammer`]. Its strings ring for a piano's measured times
-//!   at the note's pitch, or for times given ([`StringDecay`]). Its output is the force on the
+//!   mistuned a little, struck by one [`Hammer`]. Its strings ring of themselves for the times of
+//!   a piano at the note's pitch, or for times given ([`StringDecay`]), and the bridge's admittance
+//!   ([`Bridge`]) takes beside them from what they do together. Its output is the force on the
 //!   bridge.
 //! - [`Hammer`] is a felt hammer: a mass against a string through a power-law felt with Stulov's
 //!   hysteresis, solved each frame so that it adds no energy.
@@ -179,7 +180,7 @@ pub use stiffness::Inharmonicity;
 pub use stretch::DecayStretch;
 pub use string_loss::{DecayPoint, StringLoss};
 pub use struck_string::{
-    BridgeCoupling, StrikePosition, StringCount, StruckControls, StruckString,
+    Bridge, BridgeAdmittance, StrikePosition, StringCount, StruckControls, StruckString,
 };
 pub use tuning::{BowedTuning, HighestPitch, LowestPitch, StringTuning};
 pub use waveguide_string::{StringTaps, WaveguideControls, WaveguideString};

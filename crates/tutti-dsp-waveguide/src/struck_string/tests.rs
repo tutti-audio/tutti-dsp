@@ -49,15 +49,26 @@ fn ringing(low: f64, high: f64) -> StringDecay {
     }
 }
 
-/// One string at `f` with no stiffness and no coupling.
+/// One string at `f` with no stiffness, on a rigid bridge.
 fn plain(f: f64) -> StruckControls {
     StruckControls {
         frequency: Hz::new(f),
         inharmonicity: Inharmonicity::NONE,
         detune: [Cents::new(0.0); 3],
-        coupling: BridgeCoupling::new(0.0).unwrap(),
+        bridge: admittance(0.0),
         ..StruckControls::DEFAULT
     }
+}
+
+fn admittance(y: f64) -> Bridge {
+    Bridge::Admittance(BridgeAdmittance::new(y).unwrap())
+}
+
+/// The bridge whose junction with `count` strings of [`StringImpedance::NEUTRAL`] has `kappa`:
+/// `kappa = N Z Y / (1 + N Z Y)`.
+fn bridge(kappa: f64, count: StringCount) -> Bridge {
+    let strings = count.get() as f64 * StringImpedance::NEUTRAL.get();
+    admittance(kappa / ((1.0 - kappa) * strings))
 }
 
 fn render(s: &mut StruckString<f64>, frames: usize) -> Vec<f64> {
@@ -94,10 +105,10 @@ fn the_values_keep_the_range_checked_shape() {
         invalid: &[0.062, 0.501, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
     });
     check_range_contract(&RangeContract {
-        new: BridgeCoupling::new,
-        get: BridgeCoupling::get,
-        valid: &[0.0, 0.005, 0.1],
-        invalid: &[-0.001, 0.101, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+        new: BridgeAdmittance::new,
+        get: BridgeAdmittance::get,
+        valid: &[0.0, 0.001, 1.0],
+        invalid: &[-0.001, 1.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
     });
 }
 
@@ -199,7 +210,7 @@ fn a_bridge_takes_its_part_of_every_trip() {
     let (f, kappa) = (200.0, 0.005);
     let c = StruckControls {
         decay: StringDecay::Unbounded,
-        coupling: BridgeCoupling::new(kappa).unwrap(),
+        bridge: bridge(kappa, StringCount::One),
         ..plain(f)
     };
     let y = struck(&mut note_with(StringCount::One, 500.0, &c), 2.0, 48_000);
@@ -208,25 +219,22 @@ fn a_bridge_takes_its_part_of_every_trip() {
     assert!((got / want - 1.0).abs() < 0.03, "{got} {want}");
 }
 
-/// Strings with decay times count the bridge in them: what they do together falls 60 dB in the
-/// fundamental's time whatever `kappa` asks, and the figure of their tail stays finite, since the
-/// bridge leaves them half of the loss.
+/// The strings' decay times are their own: struck together on a bridge they fall by those and by
+/// what the bridge takes of every trip, `-f ln(1 - 2 kappa)`, beside them.
 #[test]
-fn a_bridge_is_part_of_the_strings_decay_times() {
-    let (f, t60) = (1_000.0, 2.0);
-    for kappa in [0.0, 5e-4, 0.1] {
-        let c = StruckControls {
-            decay: flat(t60),
-            coupling: BridgeCoupling::new(kappa).unwrap(),
-            ..plain(f)
-        };
-        let mut s = note_with(StringCount::Three, 1_500.0, &c);
-        assert!(s.tail(Db::new(-60.0)).samples().is_some(), "{kappa}");
-        let y = struck(&mut s, 2.0, 48_000);
-        let got = (level(&y, f, 0.2, 4_800) / level(&y, f, 0.8, 4_800)).ln() / 0.6;
-        let want = 1000f64.ln() / t60;
-        assert!((got / want - 1.0).abs() < 0.02, "{kappa}: {got} {want}");
-    }
+fn a_bridge_takes_beside_the_strings_own_times() {
+    let (f, t60, kappa) = (1_000.0, 2.0, 1e-3);
+    let c = StruckControls {
+        decay: flat(t60),
+        bridge: bridge(kappa, StringCount::Three),
+        ..plain(f)
+    };
+    let mut s = note_with(StringCount::Three, 1_500.0, &c);
+    assert!(s.tail(Db::new(-60.0)).samples().is_some());
+    let y = struck(&mut s, 2.0, 48_000);
+    let got = (level(&y, f, 0.1, 4_800) / level(&y, f, 0.6, 4_800)).ln() / 0.5;
+    let want = 1000f64.ln() / t60 - f * (1.0 - 2.0 * kappa).ln();
+    assert!((got / want - 1.0).abs() < 0.02, "{got} {want}");
 }
 
 /// A piano's times end every note, the treble's too, where the two times would leave 0 Hz with no
@@ -268,7 +276,7 @@ fn the_ceiling_is_never_short_whatever_the_controls() {
         impedance: StringImpedance::new(0.948).unwrap(),
         decay: ringing(0.136, 0.143),
         strike: StrikePosition::new(0.15).unwrap(),
-        coupling: BridgeCoupling::new(0.036).unwrap(),
+        bridge: admittance(0.006),
     };
     for case in 0..19 {
         let count = [StringCount::One, StringCount::Two, StringCount::Three][case % 3];
@@ -294,7 +302,7 @@ fn the_ceiling_is_never_short_whatever_the_controls() {
             impedance: StringImpedance::new(10f64.powf(next(-1.0, 1.0))).unwrap(),
             decay: ringing(next(0.05, 1.0), next(0.02, 1.0)),
             strike: StrikePosition::new(next(0.0625, 0.5)).unwrap(),
-            coupling: BridgeCoupling::new(next(0.0, 0.1)).unwrap(),
+            bridge: admittance(next(0.0, 0.02)),
         };
         let (highest, c) = if case == 18 {
             (4_200.0, high)
@@ -363,24 +371,31 @@ fn the_ceiling_is_never_short_whatever_the_controls() {
     }
 }
 
-/// The tail at other controls is that of their bridge, not of the one the note has.
+/// The bridge does not enter the ceiling, since what the strings do against each other does not
+/// move it; the strings' own times do, at other controls as at the note's.
 #[test]
-fn the_tail_at_other_controls_counts_their_bridge() {
+fn the_tail_at_other_controls_takes_their_times_and_not_their_bridge() {
     let floor = Db::new(-60.0);
     let rigid = StruckControls {
         decay: flat(1.0),
+        bridge: admittance(0.0),
         ..StruckControls::DEFAULT
     };
-    let coupled = StruckControls {
-        coupling: BridgeCoupling::new(0.1).unwrap(),
+    let moving = StruckControls {
+        bridge: admittance(0.01),
+        ..rigid
+    };
+    let longer = StruckControls {
+        decay: flat(2.0),
         ..rigid
     };
     let note = note_with(StringCount::Three, 500.0, &rigid);
+    assert_eq!(note.tail_at(&moving, floor), note.tail(floor));
     assert_eq!(
-        note.tail_at(&coupled, floor),
-        note_with(StringCount::Three, 500.0, &coupled).tail(floor)
+        note.tail_at(&longer, floor),
+        note_with(StringCount::Three, 500.0, &longer).tail(floor)
     );
-    assert_ne!(note.tail_at(&coupled, floor), note.tail(floor));
+    assert_ne!(note.tail_at(&longer, floor), note.tail(floor));
 }
 
 /// Two strings a few cents apart on a rigid bridge beat: the fundamental is at its least half a
@@ -420,7 +435,7 @@ fn two_strings_on_a_moving_bridge_decay_in_two_stages() {
             Cents::new(cent / 2.0),
             Cents::new(0.0),
         ],
-        coupling: BridgeCoupling::new(kappa).unwrap(),
+        bridge: bridge(kappa, StringCount::Two),
         decay: StringDecay::Unbounded,
         ..plain(f)
     };
@@ -530,7 +545,7 @@ fn the_tail_covers_the_note_once_the_hammer_has_gone() {
             StruckControls {
                 frequency: Hz::new(110.0),
                 decay: ringing(0.8, 0.5),
-                coupling: BridgeCoupling::new(0.1).unwrap(),
+                bridge: admittance(0.02),
                 ..StruckControls::DEFAULT
             },
         ),
@@ -603,10 +618,10 @@ fn controls_outside_the_range_are_limited() {
     assert_eq!(y(wide(f64::NAN)), y(wide(0.0)));
 }
 
-/// A `Param` of the strike's position and of the coupling holds its number.
+/// A `Param` of the strike's position and of the bridge's admittance holds its number.
 #[cfg(feature = "param")]
 #[test]
-fn the_position_and_the_coupling_are_params_with_their_own_ranges() {
+fn the_position_and_the_admittance_are_params_with_their_own_ranges() {
     use tutti_param::{Param, ParamValue};
 
     fn check<P: ParamValue + core::fmt::Debug>(start: P, next: P, edge: f64, past: f64) {
@@ -621,8 +636,8 @@ fn the_position_and_the_coupling_are_params_with_their_own_ranges() {
 
     let at = |v| StrikePosition::new(v).unwrap();
     check(at(0.1), at(0.2), 0.5, 0.6);
-    let coupling = |v| BridgeCoupling::new(v).unwrap();
-    check(coupling(0.01), coupling(0.02), 0.1, 0.2);
+    let y = |v| BridgeAdmittance::new(v).unwrap();
+    check(y(0.01), y(0.02), 1.0, 1.5);
 }
 
 /// The energy of a note: its hammer's, and each string's waves at `Z` a frame of the loop.
@@ -667,7 +682,7 @@ fn no_frame_of_a_note_adds_energy() {
                 StringDecay::Unbounded
             },
             strike: StrikePosition::new(next(0.0625, 0.5)).unwrap(),
-            coupling: BridgeCoupling::new(next(0.0, 0.1)).unwrap(),
+            bridge: admittance(next(0.0, 0.02)),
         };
         let mut s = note_with(count, highest, &c);
         let mut given = 0.0;

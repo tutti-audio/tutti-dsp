@@ -11,7 +11,7 @@ use crate::{
     ReflectionPole, StringLoss, WaveguideControls,
 };
 use crate::{
-    BridgeCoupling, Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness,
+    Bridge, BridgeAdmittance, Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness,
     HammerControls, HammerMass, StrikePosition, StrikeSpeed, StringCount, StringImpedance,
     StruckControls,
 };
@@ -312,7 +312,7 @@ fn the_hammer_and_struck_string_values_round_trip_and_refuse_what_is_outside_the
     check!(FeltRelaxation, Seconds::new(1e-5), "-1.0", "0.02");
     check!(StringImpedance, 2.0, "0.0", "2e5");
     check!(StrikePosition, 0.125, "0.0", "0.6");
-    check!(BridgeCoupling, 0.01, "-0.1", "0.2");
+    check!(BridgeAdmittance, 0.001, "-0.1", "1.5");
     let hammer = HammerControls {
         mass: HammerMass::new(7e-3).unwrap(),
         felt: Felt {
@@ -339,7 +339,9 @@ fn the_hammer_and_struck_string_values_round_trip_and_refuse_what_is_outside_the
         assert_eq!(round_trip(&count), count);
     }
     // A decay left out is not read as no limit.
-    for missing in ["decay", "coupling"] {
+    let admittance = Bridge::Admittance(BridgeAdmittance::new(0.001).unwrap());
+    assert_eq!(round_trip(&admittance), admittance);
+    for missing in ["decay", "bridge"] {
         let mut value = serde_json::to_value(note).unwrap();
         value.as_object_mut().unwrap().remove(missing);
         assert!(

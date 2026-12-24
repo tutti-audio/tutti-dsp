@@ -238,7 +238,6 @@ impl<F: Real> WaveguideString<F> {
             ),
             dispersion: Dispersion::new(),
             coefficient: 0.0,
-            elsewhere: 1.0,
         });
         string.retarget(&WaveguideControls {
             loss: StringLoss::OnePole { high_decay: None },
@@ -292,19 +291,6 @@ impl<F: Real> WaveguideString<F> {
         };
         string.retarget(&WaveguideControls::DEFAULT);
         string
-    }
-
-    /// Says what a trip keeps at the bridge a struck string shares, so that a
-    /// [`StringLoss::Fitted`] is designed for what is left. Takes effect at the next retarget.
-    pub(crate) fn set_bridge(&mut self, keeps: f64) {
-        if let Some(struck) = &mut self.struck {
-            struck.elsewhere = keeps;
-        }
-    }
-
-    /// What a trip keeps past the string's own ends: 1 but for a struck string.
-    fn elsewhere(&self) -> f64 {
-        self.struck.as_ref().map_or(1.0, |s| s.elsewhere)
     }
 
     /// Returns the loop's split at the controls last taken: its whole delay (twice the rail) and the
@@ -374,7 +360,7 @@ impl<F: Real> WaveguideString<F> {
     fn apply(&mut self, controls: &WaveguideControls, period: f64) {
         let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
         self.period = period;
-        let design = self.design(controls, rho, period, self.elsewhere());
+        let design = self.design(controls, rho, period);
         let rho = design.rho;
         if let Some(interpolator) = &mut self.interpolator {
             let tuning = BowedTuning::design(period, ENDS_DELAY);
@@ -426,13 +412,7 @@ impl<F: Real> WaveguideString<F> {
 
     /// The split of a loop of `period` frames at `controls`: the loss, the dispersion all-pass,
     /// then the whole delay and the tuning stage that take up what they leave.
-    fn design(
-        &self,
-        controls: &WaveguideControls,
-        rho: PerTripDecay,
-        period: f64,
-        elsewhere: f64,
-    ) -> Design {
+    fn design(&self, controls: &WaveguideControls, rho: PerTripDecay, period: f64) -> Design {
         let StringLoss::Fitted { high } = controls.loss else {
             let loss = LossDesign::new(controls.loss, controls.decay, rho, period, self.rate);
             return self.split(controls, period, loss, rho);
@@ -440,7 +420,6 @@ impl<F: Real> WaveguideString<F> {
         let targets = Targets {
             decay: controls.decay,
             high,
-            elsewhere,
         };
         // The filter's gains depend on the loop's group delay, and the all-passes of the loop on
         // the filter's phase delay. The second is small, so this converges at once.
@@ -1083,9 +1062,7 @@ impl<F: Real> WaveguideString<F> {
             rail: self.rail,
             bow: self.excite_at,
             gain: self.rho.get(),
-            tuning: self
-                .design(&self.controls, self.rho, self.period, self.elsewhere())
-                .fraction,
+            tuning: self.design(&self.controls, self.rho, self.period).fraction,
         }
         .tail(floor);
         self.still_tail.set(Some((floor, tail)));
@@ -1101,14 +1078,8 @@ impl<F: Real> WaveguideString<F> {
 
     /// The round trip of `controls` as the tail bound reads it.
     pub(crate) fn bound_at(&self, controls: &WaveguideControls) -> LoopBound {
-        self.bound_beside(controls, self.elsewhere())
-    }
-
-    /// As [`bound_at`](Self::bound_at) for a struck string on a bridge that keeps `elsewhere` of a
-    /// trip, which [`set_bridge`](Self::set_bridge) would give it.
-    pub(crate) fn bound_beside(&self, controls: &WaveguideControls, elsewhere: f64) -> LoopBound {
         let (period, rho) = self.loop_of(controls);
-        let design = self.design(controls, rho, period, elsewhere);
+        let design = self.design(controls, rho, period);
         Self::bound_of(design.rho, &design)
     }
 
@@ -1140,8 +1111,6 @@ struct Struck<F> {
     dispersion: Dispersion<F>,
     /// The coefficient of the all-pass.
     coefficient: f64,
-    /// What a trip keeps at the bridge the string shares, past its own filter.
-    elsewhere: f64,
 }
 
 /// Where a struck string's loop is cut.
