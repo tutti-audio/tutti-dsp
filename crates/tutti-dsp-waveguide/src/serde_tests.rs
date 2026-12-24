@@ -8,7 +8,7 @@ use crate::{
     ConeControls, DecayStretch, DoubleReedControls, DoubleReedFlow, DynamicsBandwidth,
     FluteControls, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls, LipDamping,
     LowestPitch, PressureRecovery, RadiationLoss, ReedAperture, ReedClosure, ReedSlope, ReedTable,
-    ReflectionPole, WaveguideControls,
+    ReflectionPole, StringLoss, WaveguideControls,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -114,8 +114,27 @@ fn the_string_and_clarinet_controls_round_trip() {
         decay: Some(Seconds::new(1.25)),
         excitation: Normalized::new(0.4).unwrap(),
         pickup: Normalized::new(0.6).unwrap(),
+        inharmonicity: Inharmonicity::new(4e-4).unwrap(),
+        loss: StringLoss::OnePole {
+            high_decay: Some(Seconds::new(0.25)),
+        },
     };
     assert_eq!(round_trip(&two_rails), two_rails);
+    // Each setting is a field the saved controls have to name.
+    for missing in ["inharmonicity", "loss"] {
+        let mut value = serde_json::to_value(two_rails).unwrap();
+        value.as_object_mut().unwrap().remove(missing);
+        assert!(
+            serde_json::from_value::<WaveguideControls>(value).is_err(),
+            "{missing}"
+        );
+    }
+    for loss in [
+        StringLoss::Average,
+        StringLoss::OnePole { high_decay: None },
+    ] {
+        assert_eq!(round_trip(&loss), loss);
+    }
     let two_rails_forever = WaveguideControls {
         decay: None,
         ..two_rails
@@ -163,7 +182,10 @@ fn the_controls_refuse_a_field_outside_its_range() {
         r#"{"frequency":220.0,"decay":2.0,"stretch":0.5,"dynamics":0.0,"inharmonicity":0.0}"#
     ));
     assert!(refused::<WaveguideControls>(
-        r#"{"frequency":220.0,"decay":2.0,"excitation":1.5,"pickup":0.3}"#
+        r#"{"frequency":220.0,"decay":2.0,"excitation":1.5,"pickup":0.3,"inharmonicity":0.0,"loss":"Average"}"#
+    ));
+    assert!(!refused::<WaveguideControls>(
+        r#"{"frequency":220.0,"decay":2.0,"excitation":0.5,"pickup":0.3,"inharmonicity":0.0,"loss":"Average"}"#
     ));
     assert!(refused::<BowedControls>(
         r#"{"frequency":220.0,"decay":1.0,"bow":0.1,"pickup":0.9,"capture":-1.0}"#

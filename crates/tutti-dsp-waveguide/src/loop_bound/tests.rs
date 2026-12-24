@@ -17,6 +17,7 @@ fn plain(whole: usize, gain: f64) -> LoopBound {
         gain,
         loss: 0.0,
         ends: 1,
+        pole: 0.0,
         tuning: Fraction::AllPass(0.0),
         dispersion: None,
         front: 0.0,
@@ -130,6 +131,7 @@ fn string_loop(c: &KarplusStrongControls, rate: SampleRate) -> (KarplusStrong<f6
         gain: s.loop_gain().get(),
         loss: c.stretch.get(),
         ends: 1,
+        pole: 0.0,
         tuning: Fraction::AllPass(s.tuning().coefficient().get().abs()),
         dispersion: None,
         front: DynamicsBandwidth::pole(c.dynamics, rate),
@@ -196,4 +198,32 @@ fn the_lemma_bounds_the_exact_response_of_a_string() {
             }
         }
     }
+}
+
+/// A one-pole in the loop delays it by up to `b / (1 - b)` frames, which the figure counts: a loop
+/// of 2 frames with a pole of 0.9 rings as a loop of 11.
+#[test]
+fn a_one_pole_in_the_loop_is_covered_with_its_delay() {
+    let (whole, gain, b) = (2usize, 0.9, 0.9);
+    let mut bound = plain(whole, gain);
+    bound.pole = b;
+    let mut h = vec![0.0f64; 20_000];
+    let mut low = 0.0;
+    for n in 0..h.len() {
+        let back = if n >= whole { h[n - whole] } else { 0.0 };
+        low = (1.0 - b) * back + b * low;
+        h[n] = f64::from(u8::from(n == 0)) + gain * low;
+    }
+    // The frame past which the sum of the response is at the floor.
+    let level = FLOOR.to_amplitude().get();
+    let mut sum = 0.0;
+    let exact = h
+        .iter()
+        .rposition(|v| {
+            sum += v.abs();
+            sum > level
+        })
+        .unwrap();
+    let got = frames(bound.tail(FLOOR));
+    assert!(got >= exact, "{got} is short of {exact}");
 }

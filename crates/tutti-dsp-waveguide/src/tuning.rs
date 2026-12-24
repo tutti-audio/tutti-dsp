@@ -140,6 +140,31 @@ impl StringTuning {
         Self::design_at(period, TAU / period, fixed, step, taken)
     }
 
+    /// As [`design`](Self::design), with at most `most` frames of whole delay: a longer one is
+    /// cut to it and the all-pass takes the rest, a delay of under 3 `step`s. For the rails of a
+    /// string whose loss or stiffness leaves more of the loop to them than they were built for, at
+    /// its lowest pitches, where `w` is small and the all-pass is stable at any such delay.
+    pub(crate) fn design_within(
+        period: f64,
+        fixed: f64,
+        step: usize,
+        taken: f64,
+        most: usize,
+    ) -> Self {
+        let design = Self::design(period, fixed, step, taken);
+        if design.whole.get() <= most {
+            return design;
+        }
+        let w = TAU / period;
+        let d = period - fixed - taken - most as f64;
+        let eta = <f64 as Real>::sin((1.0 - d) * w / 2.0) / <f64 as Real>::sin((1.0 + d) * w / 2.0);
+        Self {
+            whole: NonZeroUsize::new(most).unwrap_or(NonZeroUsize::MIN),
+            allpass_delay: SampleSpan::clamped(d),
+            coefficient: AllPassCoefficient::clamped(-eta),
+        }
+    }
+
     /// As [`design`](Self::design) for a loop of `frames` of delay at the angular frequency `w`,
     /// where the loop is `frames` long at `w` and not one period of it: a loop that inverts its
     /// signal once per trip sounds at half the rate of a trip and has `w = pi / frames`.

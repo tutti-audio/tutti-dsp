@@ -4,7 +4,8 @@
 //! the loop filter `R`, with `u` standing for one frame of delay. `R` is the product of first-order
 //! sections, each with its pole outside the circle `|u| = s` for the `s` used below:
 //!
-//! - the loss filter `(1 - S) + S u` (once, or once per end of a waveguide string),
+//! - the loss filter `(1 - S) + S u` (once, or once per end of a waveguide string), or a one-pole
+//!   `(1 - b) / (1 - b u)`, whose largest value on the circle is `(1 - b) / (1 - b s)`,
 //! - the tuning all-pass `(c + u) / (1 + c u)`, or in a bowed string the interpolator
 //!   `u^k ((1 - a) + a u)`, with no pole, whose largest value on the circle is `s^k ((1 - a) + a s)`,
 //! - the dispersion all-pass `(-g + u) / (1 - g u)`, eight of them.
@@ -103,6 +104,8 @@ pub(crate) struct LoopBound {
     /// How many loss filters a trip passes: one in a Karplus-Strong string, one at each end of a
     /// waveguide string.
     pub(crate) ends: usize,
+    /// The pole `b` of a one-pole loss filter `(1 - b) / (1 - b u)` in the loop; 0 for none.
+    pub(crate) pole: f64,
     /// The stage of the tuning's fraction of a frame.
     pub(crate) tuning: Fraction,
     /// The coefficient of each of the dispersion all-passes, if the string has them.
@@ -135,6 +138,7 @@ impl LoopBound {
         gain: 0.0,
         loss: 0.5,
         ends: 1,
+        pole: 0.0,
         tuning: Fraction::AllPass(0.0),
         dispersion: None,
         front: 0.0,
@@ -148,7 +152,12 @@ impl LoopBound {
         let dispersion = self
             .dispersion
             .map_or(0.0, |g| SECTIONS as f64 * ln_allpass(g, s));
-        loss + tuning + dispersion
+        let pole = if self.pole > 0.0 {
+            <f64 as Real>::ln((1.0 - self.pole) / (1.0 - self.pole * s))
+        } else {
+            0.0
+        };
+        loss + pole + tuning + dispersion
     }
 
     /// The natural log of `q(s) = rho s^N R(s)`, the bound on `|L|` on the circle.
@@ -181,6 +190,7 @@ impl LoopBound {
             self.tuning.pole(),
             self.dispersion.unwrap_or(0.0),
             self.front,
+            self.pole,
         ] {
             if pole > 0.0 {
                 s = s.min(1.0 / pole);

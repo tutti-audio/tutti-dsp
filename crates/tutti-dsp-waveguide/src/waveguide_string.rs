@@ -1,4 +1,5 @@
 use core::cell::Cell;
+use core::f64::consts::TAU;
 use core::num::NonZeroUsize;
 
 use tutti_dsp_delay_line::{AllPassFilter, AllPassForm, DelayLine, InterpolationMode, loop_gain};
@@ -10,12 +11,14 @@ use tutti_units::{
 
 use crate::glide::Glide;
 use crate::loop_bound::{Entry, Fraction, LoopBound};
+use crate::stiffness::{self, Dispersion, Inharmonicity};
 use crate::still_bow::StillBow;
+use crate::string_loss::{ENDS_DELAY, LossDesign, StringLoss};
 use crate::tuning::{
     BowedTuning, Interpolator, LowestPitch, StringTuning, period, two_point_average,
 };
 
-/// The pitch, decay time and positions of a [`WaveguideString`]. Positions run along the string
+/// The pitch, decay time, positions, stiffness and loss of a [`WaveguideString`]. Positions run along the string
 /// from the nut (0), the end where the string is fixed, to the bridge (1), the end that carries its
 /// vibration to the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,7 +29,8 @@ pub struct WaveguideControls {
     /// is taken as the lowest.
     pub frequency: Hz,
     /// The time for the ring to fall by 60 dB (the T60 decay time), not counting the extra damping of
-    /// the end filters, or `None` for no limit: the ring never falls. A value that is not finite and
+    /// the ends' averages (with [`StringLoss::OnePole`] it is the T60 at 0 Hz), or `None` for no
+    /// limit: the ring never falls. A value that is not finite and
     /// above zero gives a string that does not ring. With the `serde` feature a `None` saves as
     /// `null`; a missing field is an error, not `None`.
     #[cfg_attr(
@@ -40,16 +44,25 @@ pub struct WaveguideControls {
     /// Where the output is read, a fraction of the string from the nut, rounded and clamped as the
     /// excitation is.
     pub pickup: Normalized,
+    /// The stiffness of the string, [`Inharmonicity::NONE`] for an ideal one: its partial `n`
+    /// sounds at `n f0 sqrt(1 + B n^2)`, by a dispersion all-pass at the nut, as
+    /// [`Inharmonicity`] says. The all-pass takes a part of the loop from the rails, so the taps
+    /// are whole frames of shorter rails.
+    pub inharmonicity: Inharmonicity,
+    /// What the ends lose besides the decay: [`StringLoss::Average`] by default.
+    pub loss: StringLoss,
 }
 
 impl WaveguideControls {
     /// A string at 220 Hz that rings for 2 s, excited a fifth of the way along and read a third of
-    /// the way along.
+    /// the way along, with no stiffness and the two-point average at each end.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(220.0),
         decay: Some(Seconds::new(2.0)),
         excitation: Normalized::new(0.2).unwrap(),
         pickup: Normalized::new(0.33).unwrap(),
+        inharmonicity: Inharmonicity::NONE,
+        loss: StringLoss::Average,
     };
 }
 
@@ -73,14 +86,12 @@ pub struct StringTaps {
 /// changes the rails' length: their memory of the waves has fallen under 1e-4 by then.
 const PRIME: usize = 96;
 
-/// The two ends' averages together hold a delay of one frame.
-const ENDS_DELAY: f64 = 1.0;
-
 /// A string as two traveling waves between a nut and a bridge, over the float `F` (Julius O.
 /// Smith, *Physical Audio Signal Processing*, "Digital Waveguide Models": the traveling-wave
 /// solution of the ideal string, with the loss lumped at the ends).
 ///
-/// Two rails of `M` frames carry the waves, one from the nut to the bridge and one back. Each end
+/// Two rails of `M` frames carry the waves, one from the nut to the bridge and one back. By default
+/// (no stiffness, [`StringLoss::Average`]) each end
 /// reflects with an inversion (a rigid termination), the gain `sqrt(rho)` and the two-point average
 /// `(1 + z^-1) / 2` (a delay of half a frame and the magnitude `cos(w / 2)`), and the nut holds the
 /// all-pass that supplies the fraction of a frame of the tuning ([`StringTuning`]). A round trip is
@@ -100,13 +111,23 @@ const ENDS_DELAY: f64 = 1.0;
 /// [`process`](Self::process) resets it after the block that wrote it; a caller of
 /// [`tick`](Self::tick) asks [`is_finite`](Self::is_finite) at the end of its block.
 ///
+/// # Stiffness, loss and the bridge
+///
+/// [`inharmonicity`](WaveguideControls::inharmonicity) adds the dispersion all-pass of a stiff
+/// string at the nut, and [`loss`](WaveguideControls::loss) can replace the two averages with one
+/// low-pass at the bridge whose two decay times hold at any sample rate. Both are off by default.
+///
+/// The bridge is a fixed end of the string's own, or the caller's: [`bridge_wave`](Self::bridge_wave)
+/// gives the wave that reaches it in a frame and [`tick_reflected`](Self::tick_reflected) takes the
+/// wave it sends back, so several strings can meet at one bridge.
+///
 /// Only [`new`](Self::new) allocates; every other method is allocation-free.
 ///
 /// # Examples
 ///
 /// A string of 500 Hz at 49 kHz has a round trip of 98 frames, rails of 48, and an all-pass that
 /// is one frame of delay: the pickup repeats at the round trip, each time through the two ends'
-/// averages, `h[n] = rho (h[n - 99] + 2 h[n - 100] + h[n - 101]) / 4`:
+/// averages, `h[n] = rho (h[n - 97] + 2 h[n - 98] + h[n - 99]) / 4`:
 ///
 /// ```
 /// use tutti_dsp_waveguide::{LowestPitch, WaveguideControls, WaveguideString};
@@ -123,9 +144,11 @@ const ENDS_DELAY: f64 = 1.0;
 /// h[0] = 1.0;
 /// string.process(&mut h);
 /// let rho = string.loop_gain().get();
-/// let n = 250;
-/// let want = rho * (h[n - 99] + 2.0 * h[n - 100] + h[n - 101]) / 4.0;
-/// assert!((h[n] - want).abs() < 1e-15);
+/// for n in 99..h.len() {
+///     let want = rho * (h[n - 97] + 2.0 * h[n - 98] + h[n - 99]) / 4.0;
+///     assert!((h[n] - want).abs() < 1e-15);
+/// }
+/// assert!(h[300..].iter().any(|&v| v.abs() > 1e-4));
 /// ```
 #[derive(Clone, Debug)]
 pub struct WaveguideString<F> {
@@ -139,6 +162,10 @@ pub struct WaveguideString<F> {
     nut_loss: FirstOrder<F>,
     nut_state: FirstOrderState<F>,
     allpass: AllPassFilter<F>,
+    /// The dispersion all-pass of a stiff string, at the nut; bypassed for an ideal one.
+    dispersion: Dispersion<F>,
+    /// The loss as designed for the period.
+    loss: LossDesign,
     tuning: StringTuning,
     /// The stage of a bowed string's fraction of a frame, which takes the all-pass's place; `None`
     /// for a plucked one.
@@ -151,8 +178,9 @@ pub struct WaveguideString<F> {
     pick_at: usize,
     period: f64,
     rho: PerTripDecay,
-    /// One end's gain, `sqrt(rho)`.
-    end: F,
+    /// The gains of the two ends, whose product is `rho`.
+    nut_gain: F,
+    bridge_gain: F,
     /// The controls last taken: a glide designs for them at each period on its way.
     controls: WaveguideControls,
     glide: Glide,
@@ -205,6 +233,8 @@ impl<F: Real> WaveguideString<F> {
                 NonZeroUsize::MIN,
                 AllPassCoefficient::NEUTRAL,
             ),
+            dispersion: Dispersion::new(),
+            loss: LossDesign::Average,
             tuning,
             interpolator,
             rail,
@@ -213,7 +243,8 @@ impl<F: Real> WaveguideString<F> {
             pick_at: 1,
             period: longest,
             rho: PerTripDecay::SILENT,
-            end: F::ZERO,
+            nut_gain: F::ZERO,
+            bridge_gain: F::ZERO,
             controls: WaveguideControls::DEFAULT,
             glide: Glide::new(longest),
             bound: LoopBound::SILENT,
@@ -290,16 +321,29 @@ impl<F: Real> WaveguideString<F> {
     fn apply(&mut self, controls: &WaveguideControls, period: f64) {
         let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
         self.period = period;
-        let (whole, fraction) = self.design(period);
+        let design = self.design(controls, rho, period);
         if let Some(interpolator) = &mut self.interpolator {
             let tuning = BowedTuning::design(period, ENDS_DELAY);
             interpolator.weight = F::from_design(tuning.weight().get());
             interpolator.frames = usize::from(tuning.carries_a_frame());
-        } else {
-            self.tuning = StringTuning::design(period, ENDS_DELAY, Self::RAILS, 0.0);
-            self.allpass.retarget(self.tuning.coefficient());
+        } else if let Some(tuning) = design.tuning {
+            self.tuning = tuning;
+            self.allpass.retarget(tuning.coefficient());
         }
-        self.rail = whole / Self::RAILS;
+        self.dispersion
+            .retarget(design.fit.map(|fit| fit.coefficient));
+        // A filter of another kind has another memory.
+        if matches!(design.loss, LossDesign::Average) != matches!(self.loss, LossDesign::Average) {
+            self.bridge_state = FirstOrderState::default();
+            self.nut_state = FirstOrderState::default();
+        }
+        self.loss = design.loss;
+        let ends = design.loss.ends(rho);
+        self.nut_loss = ends.nut;
+        self.bridge_loss = ends.bridge;
+        self.nut_gain = ends.nut_gain;
+        self.bridge_gain = ends.bridge_gain;
+        self.rail = design.whole / Self::RAILS;
         self.tap = ReadPosition::from_samples(Samples::new(self.rail));
         let rail = self.rail;
         let frames_at = |x: Normalized| {
@@ -310,26 +354,45 @@ impl<F: Real> WaveguideString<F> {
         self.excite_at = frames_at(controls.excitation);
         self.pick_at = frames_at(controls.pickup);
         self.rho = rho;
-        self.bound = Self::bound_of(rho, whole, fraction);
+        self.bound = Self::bound_of(rho, &design);
         self.tail.set(None);
         self.still_tail.set(None);
-        self.end = F::from_design(<f64 as Real>::sqrt(rho.get()));
     }
 
-    /// The whole delay of the loop at `period` frames and the stage of its fraction, as the bounds
-    /// read it.
-    fn design(&self, period: f64) -> (usize, Fraction) {
+    /// The split of a loop of `period` frames at `controls`: the loss, the dispersion all-pass,
+    /// then the whole delay and the tuning stage that take up what they leave.
+    fn design(&self, controls: &WaveguideControls, rho: PerTripDecay, period: f64) -> Design {
+        let loss = LossDesign::new(controls.loss, controls.decay, rho, period, self.rate);
         if self.interpolator.is_some() {
             let t = BowedTuning::design(period, ENDS_DELAY);
             let fraction = Fraction::Linear {
                 weight: t.weight().get(),
                 frames: usize::from(t.carries_a_frame()),
             };
-            (t.whole().get(), fraction)
-        } else {
-            let t = StringTuning::design(period, ENDS_DELAY, Self::RAILS, 0.0);
-            let fraction = Fraction::AllPass(t.coefficient().get().abs());
-            (t.whole().get(), fraction)
+            return Design {
+                loss,
+                fit: None,
+                tuning: None,
+                whole: t.whole().get(),
+                fraction,
+            };
+        }
+        let fit = stiffness::fit(controls.inharmonicity, period, Self::RAILS, |w| {
+            loss.phase_delay(w)
+        });
+        let t = StringTuning::design_within(
+            period,
+            loss.phase_delay(TAU / period),
+            Self::RAILS,
+            fit.map_or(0.0, |fit| fit.delay),
+            Self::RAILS * self.right.capacity().get(),
+        );
+        Design {
+            loss,
+            fit,
+            tuning: Some(t),
+            whole: t.whole().get(),
+            fraction: Fraction::AllPass(t.coefficient().get().abs()),
         }
     }
 
@@ -354,8 +417,9 @@ impl<F: Real> WaveguideString<F> {
         }
     }
 
-    /// Whether every state the next frame reads is exactly 0: the two rails, the two ends' averages
-    /// and the tuning all-pass. Silent input then gives exactly 0 out for ever at the controls the
+    /// Whether every state the next frame reads is exactly 0: the two rails, the two ends' loss
+    /// filters, the dispersion cascade of a stiff string (a bypassed one too) and the tuning
+    /// all-pass. Silent input then gives exactly 0 out for ever at the controls the
     /// string has, and [`advance`](Self::advance) is the same as running the silence, bit for bit. A
     /// rail stores a word under [`negligible()`](tutti_dsp_section::negligible) as 0 and counts its
     /// consecutive exact-zero writes ([`DelayLine::is_at_rest`]), so under flush-to-zero (the
@@ -382,6 +446,7 @@ impl<F: Real> WaveguideString<F> {
             && self.bridge_state == FirstOrderState::default()
             && self.nut_state == FirstOrderState::default()
             && self.allpass.is_at_rest()
+            && self.dispersion.is_at_rest()
             && self
                 .interpolator
                 .as_ref()
@@ -400,6 +465,7 @@ impl<F: Real> WaveguideString<F> {
     /// Clears the memory of the tuning stage.
     fn reset_fraction(&mut self) {
         self.allpass.reset();
+        self.dispersion.reset();
         if let Some(interpolator) = &mut self.interpolator {
             interpolator.reset();
         }
@@ -410,7 +476,7 @@ impl<F: Real> WaveguideString<F> {
     fn fraction(&mut self, x: F) -> F {
         match &mut self.interpolator {
             Some(interpolator) => interpolator.tick(x),
-            None => self.allpass.tick(x),
+            None => self.allpass.tick(self.dispersion.tick(x)),
         }
     }
 
@@ -433,32 +499,93 @@ impl<F: Real> WaveguideString<F> {
     /// before the excitation acts) and returns the excitation, injected as in [`tick`](Self::tick).
     #[inline]
     pub(crate) fn tick_with(&mut self, drive: impl FnOnce(F) -> F) -> F {
+        let at_bridge = self.bridge_wave();
+        self.advance_rails(-at_bridge);
+        let arriving = self.at_excitation();
+        self.inject(drive(arriving));
+        self.read_pickup()
+    }
+
+    /// Starts a frame at the bridge end: the wave that reaches it, after that end's losses. A rigid
+    /// bridge sends back its negation, and the wave that goes back is given to
+    /// [`tick_reflected`](Self::tick_reflected).
+    ///
+    /// Call it once a frame, then `tick_reflected` once; each call moves a glide and the end's
+    /// filter on by a frame. [`tick`](Self::tick) is
+    /// `tick_reflected(-bridge_wave(), x)`, bit for bit.
+    ///
+    /// A bridge that gives back more than it is given makes the string grow, and no
+    /// [`tail`](Self::tail) of this string holds for one: the figure is for its own rigid end.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tutti_dsp_waveguide::{LowestPitch, WaveguideString};
+    /// use tutti_units::SampleRate;
+    ///
+    /// let mut own = WaveguideString::<f64>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+    /// let mut joined = own.clone();
+    /// for n in 0..1_000 {
+    ///     let x = f64::from(n == 0);
+    ///     let arriving = joined.bridge_wave();
+    ///     assert_eq!(joined.tick_reflected(-arriving, x), own.tick(x));
+    /// }
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn bridge_wave(&mut self) -> F {
         if let Some(period) = self.glide.tick() {
             self.step_glide(period);
         }
-        let nearest = InterpolationMode::Nearest;
         // Each wave reaches the end of its rail `M` frames after it entered.
-        let at_bridge = self.bridge_loss.tick(
-            &mut self.bridge_state,
-            self.right.loop_tap(self.tap, nearest),
-        );
-        let at_nut = self
-            .nut_loss
-            .tick(&mut self.nut_state, self.left.loop_tap(self.tap, nearest));
-        let into_left = -(self.end * at_bridge);
-        let into_right = self.fraction(-(self.end * at_nut));
+        let wave = self.right.loop_tap(self.tap, InterpolationMode::Nearest);
+        self.bridge_gain * self.bridge_loss.tick(&mut self.bridge_state, wave)
+    }
+
+    /// Ends the frame that [`bridge_wave`](Self::bridge_wave) started: `reflected` is the wave the
+    /// bridge sends back into the string and `x` the excitation, injected as in
+    /// [`tick`](Self::tick). Returns the string's output at the pickup.
+    #[inline]
+    pub fn tick_reflected(&mut self, reflected: F, x: F) -> F {
+        self.advance_rails(reflected);
+        self.inject(x);
+        self.read_pickup()
+    }
+
+    /// Moves both rails on by a frame: `reflected` enters at the bridge, and the nut sends back what
+    /// reaches it.
+    #[inline]
+    fn advance_rails(&mut self, reflected: F) {
+        let wave = self.left.loop_tap(self.tap, InterpolationMode::Nearest);
+        let at_nut = self.nut_loss.tick(&mut self.nut_state, wave);
+        let into_right = self.fraction(-(self.nut_gain * at_nut));
         self.right.push(into_right);
-        self.left.push(into_left);
+        self.left.push(reflected);
+    }
+
+    /// The sum of the two waves at the excitation position.
+    #[inline]
+    fn at_excitation(&self) -> F {
         // The frame just pushed is position 0 of its rail: the nut's on the right rail, the
         // bridge's (position `M`) on the left.
-        let arriving = self.right.read_whole(Samples::new(self.excite_at))
+        self.right.read_whole(Samples::new(self.excite_at))
             + self
                 .left
-                .read_whole(Samples::new(self.rail - self.excite_at));
-        let injected = drive(arriving) * F::lit(0.5);
+                .read_whole(Samples::new(self.rail - self.excite_at))
+    }
+
+    /// Adds `x`, half into each rail, at the excitation position.
+    #[inline]
+    fn inject(&mut self, x: F) {
+        let injected = x * F::lit(0.5);
         self.right.add(Samples::new(self.excite_at), injected);
         self.left
             .add(Samples::new(self.rail - self.excite_at), injected);
+    }
+
+    /// The sum of the two waves at the pickup.
+    #[inline]
+    fn read_pickup(&self) -> F {
         self.right.read_whole(Samples::new(self.pick_at))
             + self.left.read_whole(Samples::new(self.rail - self.pick_at))
     }
@@ -484,7 +611,7 @@ impl<F: Real> WaveguideString<F> {
                 let at_nut = self
                     .nut_loss
                     .tick(&mut self.nut_state, self.left.loop_tap(at, nearest));
-                let _ = self.fraction(-(self.end * at_nut));
+                let _ = self.fraction(-(self.nut_gain * at_nut));
             }
         }
     }
@@ -507,7 +634,8 @@ impl<F: Real> WaveguideString<F> {
     ///
     /// An input of one sign adds every echo of the round trip, so the figure bounds the sum of the
     /// response past it, through the supremum of the round trip on a circle just inside the unit
-    /// circle (the two ends' averages and the all-pass), as the `loop_bound` module's lemma states.
+    /// circle (the ends' averages or the one-pole, the dispersion all-passes and the tuning
+    /// all-pass), as the `loop_bound` module's lemma states.
     /// The input reaches the pickup by at most four half-gain paths of no more than a round trip. The
     /// tests hold the figure to at most 3 times the shortest tail that covers the worst input, at -60
     /// and -120 dB, at the pickups where the two waves do not nearly cancel.
@@ -547,7 +675,7 @@ impl<F: Real> WaveguideString<F> {
             rail: self.rail,
             bow: self.excite_at,
             gain: self.rho.get(),
-            tuning: self.design(self.period).1,
+            tuning: self.design(&self.controls, self.rho, self.period).fraction,
         }
         .tail(floor);
         self.still_tail.set(Some((floor, tail)));
@@ -564,24 +692,38 @@ impl<F: Real> WaveguideString<F> {
     /// The round trip of `controls` as the tail bound reads it.
     fn bound_at(&self, controls: &WaveguideControls) -> LoopBound {
         let (period, rho) = self.loop_of(controls);
-        let (whole, fraction) = self.design(period);
-        Self::bound_of(rho, whole, fraction)
+        Self::bound_of(rho, &self.design(controls, rho, period))
     }
 
-    /// The round trip of `whole` frames of rail with the gain `rho`: two ends' averages and one
-    /// tuning stage.
-    fn bound_of(rho: PerTripDecay, whole: usize, fraction: Fraction) -> LoopBound {
+    /// The round trip of `design` with the gain `rho`: the ends' averages or the one-pole, the
+    /// dispersion cascade and one tuning stage.
+    fn bound_of(rho: PerTripDecay, design: &Design) -> LoopBound {
+        let (loss, ends, pole) = match design.loss {
+            LossDesign::Average => (0.5, 2, 0.0),
+            LossDesign::Pole(b) => (0.0, 0, b),
+        };
         LoopBound {
             entry: Entry::Rails,
-            whole,
+            whole: design.whole,
             gain: rho.get(),
-            loss: 0.5,
-            ends: 2,
-            tuning: fraction,
-            dispersion: None,
+            loss,
+            ends,
+            pole,
+            tuning: design.fraction,
+            dispersion: design.fit.map(|fit| fit.coefficient),
             front: 0.0,
         }
     }
+}
+
+/// A loop's split: its loss, its dispersion all-pass and its tuning.
+struct Design {
+    loss: LossDesign,
+    fit: Option<stiffness::Fit>,
+    /// The all-pass split; `None` for a bowed string, whose interpolator has its own.
+    tuning: Option<StringTuning>,
+    whole: usize,
+    fraction: Fraction,
 }
 
 #[cfg(test)]

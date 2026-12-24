@@ -1,5 +1,7 @@
 use super::*;
-use crate::testing::{assert_covers_worst_input, cents, frames_to_rest, peak, ring_frames};
+use crate::testing::{
+    assert_covers_worst_input, cents, frames_to_rest, peak, peak_near, ring_frames,
+};
 use core::f64::consts::TAU;
 use num_complex::Complex64;
 use tutti_dsp_fixtures::{
@@ -14,6 +16,7 @@ fn controls(frequency: f64, decay: f64, excitation: f64, pickup: f64) -> Wavegui
         decay: Some(Seconds::new(decay)),
         excitation: Normalized::new(excitation).unwrap(),
         pickup: Normalized::new(pickup).unwrap(),
+        ..WaveguideControls::DEFAULT
     }
 }
 
@@ -875,4 +878,225 @@ fn advance_of_any_count_on_a_glide_of_a_waveguide_string_returns() {
     assert_eq!(s.tail(Db::new(-120.0)), Tail::Unknown);
     s.advance(Samples::new(usize::MAX / 2));
     assert_ne!(s.tail(Db::new(-120.0)), Tail::Unknown);
+}
+
+/// A string with both settings on: a stiff one that loses through one pole.
+fn stiff(frequency: f64) -> WaveguideControls {
+    WaveguideControls {
+        inharmonicity: Inharmonicity::new(3.8e-4).unwrap(),
+        loss: StringLoss::OnePole {
+            high_decay: Some(Seconds::new(0.4)),
+        },
+        ..controls(frequency, 2.0, 0.13, 0.33)
+    }
+}
+
+/// Handing the bridge's wave back negated is the string's own rigid end, to the bit, on a glide and
+/// with every setting.
+#[test]
+fn a_rigid_bridge_given_back_by_hand_is_the_string_to_the_bit() {
+    for c in [controls(330.0, 1.0, 0.2, 0.33), stiff(330.0)] {
+        let mut own = string(&c, 48_000.0);
+        let mut joined = own.clone();
+        let target = WaveguideControls {
+            frequency: Hz::new(247.0),
+            ..c
+        };
+        own.retarget_in(&target, Samples::new(700));
+        joined.retarget_in(&target, Samples::new(700));
+        for x in noise(3_000, 9) {
+            let arriving = joined.bridge_wave();
+            let y = joined.tick_reflected(-arriving, x);
+            assert_eq!(y.to_bits(), own.tick(x).to_bits());
+        }
+    }
+}
+
+/// A bridge that gives back `k` of the wave is a round trip of `rho k`: at a whole all-pass the
+/// pickup repeats as `h[n] = rho k (h[n - 97] + 2 h[n - 98] + h[n - 99]) / 4`.
+#[test]
+fn a_bridge_that_gives_back_less_is_a_round_trip_that_keeps_less() {
+    let k = 0.8;
+    let mut s = string(&controls(500.0, 0.5, 0.2, 0.33), 49_000.0);
+    let rho = s.loop_gain().get();
+    let h: Vec<f64> = (0..2_000)
+        .map(|n| {
+            let arriving = s.bridge_wave();
+            s.tick_reflected(-k * arriving, f64::from(u8::from(n == 0)))
+        })
+        .collect();
+    assert!(h[500..].iter().any(|&v| v.abs() > 1e-4));
+    for n in 99..h.len() {
+        let want = rho * k * (h[n - 97] + 2.0 * h[n - 98] + h[n - 99]) / 4.0;
+        assert!((h[n] - want).abs() < 1e-14, "frame {n}");
+    }
+}
+
+/// A stiff string's partials are at `f_m = m f0 sqrt(1 + B m^2)`, `f1` the pitch asked for: within
+/// 1.5 cents to the eighth, where the eighth is 20 cents over the harmonic.
+#[test]
+fn a_stiff_strings_partials_are_stretched_as_the_stiffness_says() {
+    let (rate, f1, b) = (48_000.0, 261.63, 3.8e-4);
+    for loss in [
+        StringLoss::Average,
+        StringLoss::OnePole { high_decay: None },
+    ] {
+        let c = WaveguideControls {
+            inharmonicity: Inharmonicity::new(b).unwrap(),
+            loss,
+            ..controls(f1, 4.0, 0.13, 0.33)
+        };
+        let h = impulse_response(&mut string(&c, rate), 48_000);
+        let f0 = f1 / (1.0 + b).sqrt();
+        for m in 1..=7 {
+            let m = f64::from(m);
+            let want = TAU * m * f0 * (1.0 + b * m * m).sqrt() / rate;
+            let got = peak_near(&h, want);
+            assert!(
+                cents(got, want).abs() < 1.5,
+                "{loss:?}, partial {m}: {} cents",
+                cents(got, want)
+            );
+        }
+    }
+}
+
+/// The amplitude of the partial at `w` in the `len` frames of `h` from `from`.
+fn level(h: &[f64], w: f64, from: usize, len: usize) -> f64 {
+    let windowed: Vec<f64> = h[from..from + len]
+        .iter()
+        .enumerate()
+        .map(|(n, &v)| v * (0.5 - 0.5 * (TAU * n as f64 / len as f64).cos()))
+        .collect();
+    tutti_dsp_fixtures::dtft_magnitude(&windowed, w)
+}
+
+/// The T60 of the partial near `hz`, from its amplitude at two times.
+fn partial_t60(h: &[f64], hz: f64, rate: f64) -> f64 {
+    let len = (0.04 * rate) as usize;
+    let (early, late) = ((0.05 * rate) as usize, (0.2 * rate) as usize);
+    let w = peak_near(&h[early..early + len], TAU * hz / rate);
+    let fall = 20.0 * (level(h, w, late, len) / level(h, w, early, len)).log10();
+    -60.0 * (late - early) as f64 / rate / fall
+}
+
+/// The one-pole's two decay times are the T60 of the low modes and of the modes at 4 kHz, at 48 kHz
+/// and at 192 kHz alike.
+#[test]
+fn the_one_pole_holds_its_two_decay_times_at_any_rate() {
+    let c = WaveguideControls {
+        loss: StringLoss::OnePole {
+            high_decay: Some(Seconds::new(0.3)),
+        },
+        ..controls(200.0, 2.0, 0.13, 0.33)
+    };
+    for rate in [48_000.0, 192_000.0] {
+        let h = impulse_response(&mut string(&c, rate), (0.25 * rate) as usize);
+        let low = partial_t60(&h, 200.0, rate);
+        let high = partial_t60(&h, 4_000.0, rate);
+        assert!((low / 2.0 - 1.0).abs() < 0.05, "{rate}: low {low} s");
+        assert!((high / 0.3 - 1.0).abs() < 0.05, "{rate}: high {high} s");
+    }
+}
+
+/// At the lowest pitch a flat one-pole, and a stiffness, leave more of the loop to the rails than
+/// the averages do: the all-pass takes what the rails cannot hold, and the pitch is kept.
+#[test]
+fn the_lowest_pitch_is_in_tune_where_the_rails_are_full() {
+    // A lowest period of 2401 frames: rails of 1199 under the averages, 1200 without them.
+    let (rate, f0) = (48_000.0, 48_000.0 / 2_401.0);
+    let c = WaveguideControls {
+        loss: StringLoss::OnePole { high_decay: None },
+        ..controls(f0, 30.0, 0.13, 0.33)
+    };
+    let h = impulse_response(&mut string_with(f0, &c, rate), 192_000);
+    let w0 = TAU * f0 / rate;
+    let got = peak_near(&h, w0);
+    assert!(cents(got, w0).abs() < 0.2, "{} cents", cents(got, w0));
+}
+
+/// The tail of a string with the settings on covers the worst input.
+#[test]
+fn the_tail_covers_the_worst_input_with_stiffness_and_one_pole() {
+    let cases = [
+        stiff(220.0),
+        stiff(1_760.0),
+        // A short loop whose pole carries more than half of its delay.
+        WaveguideControls {
+            loss: StringLoss::OnePole {
+                high_decay: Some(Seconds::new(1e-6)),
+            },
+            ..controls(3_000.0, 0.3, 0.3, 0.7)
+        },
+        WaveguideControls {
+            loss: StringLoss::OnePole {
+                high_decay: Some(Seconds::new(0.02)),
+            },
+            ..controls(440.0, 0.3, 0.3, 0.7)
+        },
+        WaveguideControls {
+            inharmonicity: Inharmonicity::new(0.01).unwrap(),
+            ..controls(880.0, 0.3, 0.3, 0.7)
+        },
+    ];
+    for c in cases {
+        assert_covers_worst_input(
+            &format!("{c:?}"),
+            f64::INFINITY,
+            |floor| string(&c, 48_000.0).tail(floor),
+            |x| {
+                let mut y = x.to_vec();
+                string(&c, 48_000.0).process(&mut y);
+                y
+            },
+        );
+    }
+}
+
+/// A reset silences the dispersion cascade with the rest.
+#[test]
+fn a_reset_stiff_string_is_at_rest_and_silent() {
+    let mut s = string(&stiff(220.0), 48_000.0);
+    let mut x = noise(2_000, 4);
+    s.process(&mut x);
+    assert!(!s.is_at_rest());
+    s.reset();
+    assert!(s.is_at_rest());
+    assert!((0..2_000).all(|_| s.tick(0.0) == 0.0));
+}
+
+/// A glide on a stiff string rebuilds the cascade where the rails change length: no step larger
+/// than the string's own.
+#[test]
+fn a_glide_on_a_stiff_string_has_no_step_larger_than_its_own() {
+    let mut s = string(&stiff(330.0), 48_000.0);
+    let mut x = vec![0.0; 24_000];
+    for (i, v) in x.iter_mut().take(100).enumerate() {
+        *v = (TAU * i as f64 / 100.0).sin();
+    }
+    s.process(&mut x[..12_000]);
+    let own = steepest(&x[4_000..12_000]);
+    s.retarget_in(&stiff(294.0), Samples::new(6_000));
+    s.process(&mut x[12_000..]);
+    let glided = steepest(&x[11_999..]);
+    assert!(glided < 1.5 * own, "{glided} against {own}");
+}
+
+/// A stiffness taken off leaves its sound in the bypassed cascade: the string is not at rest, since
+/// that sound comes out when the stiffness returns, until a reset.
+#[test]
+fn a_cascade_bypassed_with_sound_in_it_keeps_the_string_from_rest() {
+    flush_denormals::with_no_denormals(|| {
+        let mut s = WaveguideString::<f32>::new(LowestPitch::DEFAULT, SampleRate::HZ_48000);
+        s.retarget(&stiff(220.0));
+        let mut x: Vec<f32> = noise(2_000, 6).iter().map(|&v| v as f32).collect();
+        s.process(&mut x);
+        s.retarget(&controls(220.0, 0.05, 0.13, 0.33));
+        let mut silence = vec![0.0f32; 48_000];
+        s.process(&mut silence);
+        assert!(silence[47_000..].iter().all(|&y| y == 0.0));
+        assert!(!s.is_at_rest());
+        s.reset();
+        assert!(s.is_at_rest());
+    });
 }

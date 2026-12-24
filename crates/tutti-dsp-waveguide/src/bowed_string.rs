@@ -3,6 +3,8 @@ use tutti_dsp_fir::OversamplingFactor;
 use tutti_units::{Db, Hz, Latency, Normalized, Real, SampleRate, Samples, Seconds, Tail, Unit};
 
 use crate::decimator::Decimator;
+use crate::stiffness::Inharmonicity;
+use crate::string_loss::StringLoss;
 use crate::tuning::{BowedTuning, HighestPitch, LowestPitch};
 use crate::waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 
@@ -356,6 +358,8 @@ impl<F: Float> BowedString<F> {
             decay: controls.decay,
             excitation: controls.bow,
             pickup: controls.pickup,
+            inharmonicity: Inharmonicity::NONE,
+            loss: StringLoss::Average,
         }
     }
 

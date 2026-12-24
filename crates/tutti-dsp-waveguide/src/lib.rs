@@ -12,7 +12,9 @@
 //!   low-pass on the excitation that makes a pluck soft or bright, and [`Inharmonicity`] is the
 //!   stiffness whose dispersion all-pass stretches the partials above the harmonics.
 //! - [`WaveguideString`] is a string as two traveling waves between two reflecting ends, excited
-//!   and read at a position along it.
+//!   and read at a position along it. It can be stiff ([`Inharmonicity`]), lose through one
+//!   low-pass whose two decay times hold at any rate ([`StringLoss`]), and leave its bridge end to
+//!   the caller, so that several strings meet at one bridge.
 //! - [`BowedString`] is the waveguide string with a bow: a nonlinear friction junction ([`BowTable`])
 //!   at the bow point, driven by the bow's velocity and force (PASP, "Bowed Strings").
 //! - [`Clarinet`] is a cylindrical bore as one delay loop with an inverting low-pass reflection at
@@ -129,6 +131,7 @@ mod shut_bore;
 mod stiffness;
 mod still_bow;
 mod stretch;
+mod string_loss;
 #[cfg(test)]
 mod testing;
 mod tuning;
@@ -147,6 +150,7 @@ pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
 pub use pick::PickComb;
 pub use stiffness::Inharmonicity;
 pub use stretch::DecayStretch;
+pub use string_loss::StringLoss;
 pub use tuning::{BowedTuning, HighestPitch, LowestPitch, StringTuning};
 pub use waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 

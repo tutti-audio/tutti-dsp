@@ -489,6 +489,7 @@ impl<F: Real> KarplusStrong<F> {
             gain: rho.get(),
             loss: controls.stretch.get(),
             ends: 1,
+            pole: 0.0,
             tuning: Fraction::AllPass(design.tuning.coefficient().get().abs()),
             dispersion: design.fit.map(|f| f.coefficient),
             front: DynamicsBandwidth::pole(controls.dynamics, self.rate),
