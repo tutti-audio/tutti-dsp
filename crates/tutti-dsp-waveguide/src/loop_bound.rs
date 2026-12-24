@@ -66,6 +66,9 @@ pub(crate) enum Fraction {
     AllPass(f64),
     /// The interpolator `u^k ((1 - a) + a u)`.
     Linear { weight: f64, frames: usize },
+    /// Two first-order all-passes in the one loop, by their coefficients' magnitudes: a struck
+    /// string tunes each side of the strike with one.
+    TwoAllPasses(f64, f64),
 }
 
 impl Fraction {
@@ -74,6 +77,7 @@ impl Fraction {
     pub(crate) fn ln_sup(self, s: f64) -> f64 {
         match self {
             Self::AllPass(c) => ln_allpass(c, s),
+            Self::TwoAllPasses(a, b) => ln_allpass(a, s) + ln_allpass(b, s),
             Self::Linear { weight, frames } => {
                 frames as f64 * <f64 as Real>::ln(s)
                     + <f64 as Real>::ln((1.0 - weight) + weight * s)
@@ -86,6 +90,7 @@ impl Fraction {
     pub(crate) fn pole(self) -> f64 {
         match self {
             Self::AllPass(c) => c,
+            Self::TwoAllPasses(a, b) => a.max(b),
             Self::Linear { .. } => 0.0,
         }
     }
@@ -205,28 +210,49 @@ impl LoopBound {
     ///
     /// A gain of 1 or more, or a pole on the unit circle, never falls: the tail is `Unbounded`.
     pub(crate) fn tail(&self, floor: Db) -> Tail {
-        let level = floor.to_amplitude().get();
-        if self.gain.is_nan() || self.gain >= 1.0 || level <= 0.0 || self.nearest_pole() <= 1.0 {
-            return Tail::Unbounded;
-        }
-        let ln_floor = <f64 as Real>::ln(level);
-        let reach = self.reach();
-        shortest_tail(reach, |s| {
-            let ln_q = self.ln_loop(s);
-            if ln_q.is_nan() || ln_q >= 0.0 {
-                return f64::INFINITY;
-            }
-            let ln_m = self.ln_numerator(s) - <f64 as Real>::ln(-<f64 as Real>::exp_m1(ln_q));
-            let ln_s = <f64 as Real>::ln(s);
-            let ln_gap = <f64 as Real>::ln(-<f64 as Real>::exp_m1(-2.0 * ln_s));
-            (ln_m - ln_floor - 0.5 * ln_gap) / ln_s - 1.0
-        })
+        joined_tail(core::slice::from_ref(self), floor)
     }
 
     /// The largest circle the bound may use: the poles outside it and `q` below 1 on it.
+    #[cfg(test)]
     fn reach(&self) -> f64 {
         largest_circle(self.nearest_pole(), |s| self.ln_loop(s) < 0.0)
     }
+}
+
+/// As [`LoopBound::tail`], for loops joined where they reflect by a constant matrix of norm at most
+/// 1: the strings of one note on their bridge. The vector loop's gain is then at most the largest
+/// of the loops' own, and the lemma holds with the matrix's norm in the modulus's place: the figure
+/// takes the largest `q` and the largest `|P|` of them on each circle. The output is the sum over
+/// the loops, scaled by no more than one over their number, and each takes its share of the input.
+pub(crate) fn joined_tail(loops: &[LoopBound], floor: Db) -> Tail {
+    let level = floor.to_amplitude().get();
+    let pole = loops
+        .iter()
+        .fold(f64::INFINITY, |p, l| p.min(l.nearest_pole()));
+    if loops.iter().any(|l| l.gain.is_nan() || l.gain >= 1.0) || level <= 0.0 || pole <= 1.0 {
+        return Tail::Unbounded;
+    }
+    let ln_floor = <f64 as Real>::ln(level);
+    let ln_loops = |s: f64| {
+        loops
+            .iter()
+            .fold(f64::NEG_INFINITY, |q, l| q.max(l.ln_loop(s)))
+    };
+    let reach = largest_circle(pole, |s| ln_loops(s) < 0.0);
+    shortest_tail(reach, |s| {
+        let ln_q = ln_loops(s);
+        if ln_q.is_nan() || ln_q >= 0.0 {
+            return f64::INFINITY;
+        }
+        let ln_numerator = loops
+            .iter()
+            .fold(f64::NEG_INFINITY, |p, l| p.max(l.ln_numerator(s)));
+        let ln_m = ln_numerator - <f64 as Real>::ln(-<f64 as Real>::exp_m1(ln_q));
+        let ln_s = <f64 as Real>::ln(s);
+        let ln_gap = <f64 as Real>::ln(-<f64 as Real>::exp_m1(-2.0 * ln_s));
+        (ln_m - ln_floor - 0.5 * ln_gap) / ln_s - 1.0
+    })
 }
 
 /// The largest circle `|u| = s`, `s` from 1 up, on which `holds`, which is true from 1 up to some

@@ -1,7 +1,8 @@
 //! The per-sample cost of the strings and the clarinet: one block of 512 frames at `f32` and `f64`, a
 //! Karplus-Strong string and a waveguide string at 220 Hz and 48 kHz, ringing on a noise burst, a
 //! bowed string at a steady bow and a brass at a steady blow (each at the sample rate and oversampled
-//! 2, 4 and 8 times), and a clarinet at a steady blow.
+//! 2, 4 and 8 times), a clarinet at a steady blow, and a struck note of three strings ringing and
+//! struck once a block.
 
 use std::hint::black_box;
 
@@ -9,8 +10,9 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use tutti_buffers::Float;
 use tutti_dsp_fir::OversamplingFactor;
 use tutti_dsp_waveguide::{
-    BowedControls, BowedString, Brass, BrassControls, Clarinet, ClarinetControls, HighestPitch,
-    KarplusStrong, KarplusStrongControls, LowestPitch, WaveguideControls, WaveguideString,
+    BowedControls, BowedString, Brass, BrassControls, Clarinet, ClarinetControls, HammerControls,
+    HighestPitch, KarplusStrong, KarplusStrongControls, LowestPitch, StrikeSpeed, StringCount,
+    StruckString, WaveguideControls, WaveguideString,
 };
 use tutti_units::{Hz, Normalized, SampleRate};
 
@@ -93,6 +95,24 @@ fn bench_strings<F: Float>(c: &mut Criterion, name: &str) {
             });
         });
     }
+    let top = HighestPitch::new(Hz::new(500.0)).unwrap();
+    let mut struck = StruckString::<F>::new(LowestPitch::DEFAULT, top, StringCount::Three, rate);
+    let mut block = [F::ZERO; FRAMES];
+    struck.strike(&HammerControls::DEFAULT, StrikeSpeed::NEUTRAL);
+    struck.process(&mut block);
+    group.bench_function("struck_string_ringing", |b| {
+        b.iter(|| {
+            struck.process(black_box(&mut block));
+            block[FRAMES - 1]
+        });
+    });
+    group.bench_function("struck_string_struck", |b| {
+        b.iter(|| {
+            struck.strike(&HammerControls::DEFAULT, black_box(StrikeSpeed::NEUTRAL));
+            struck.process(black_box(&mut block));
+            block[FRAMES - 1]
+        });
+    });
     group.finish();
 }
 

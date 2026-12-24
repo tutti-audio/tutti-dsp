@@ -227,3 +227,34 @@ fn a_one_pole_in_the_loop_is_covered_with_its_delay() {
     let got = frames(bound.tail(FLOOR));
     assert!(got >= exact, "{got} is short of {exact}");
 }
+
+/// Two all-passes in the loop delay it by up to `(1 + c) / (1 - c)` frames each, which the figure
+/// counts for both.
+#[test]
+fn two_all_passes_in_the_loop_are_covered_with_their_delays() {
+    let (whole, gain, c) = (2usize, 0.9, 0.9);
+    let mut bound = plain(whole, gain);
+    bound.tuning = Fraction::TwoAllPasses(c, c);
+    let mut h = vec![0.0f64; 40_000];
+    let mut states = [(0.0, 0.0); 2];
+    for n in 0..h.len() {
+        let mut x = if n >= whole { h[n - whole] } else { 0.0 };
+        for (last_in, last_out) in &mut states {
+            let y = -c * x + *last_in + c * *last_out;
+            (*last_in, *last_out) = (x, y);
+            x = y;
+        }
+        h[n] = f64::from(u8::from(n == 0)) + gain * x;
+    }
+    let level = FLOOR.to_amplitude().get();
+    let mut sum = 0.0;
+    let exact = h
+        .iter()
+        .rposition(|v| {
+            sum += v.abs();
+            sum > level
+        })
+        .unwrap();
+    let got = frames(bound.tail(FLOOR));
+    assert!(got >= exact, "{got} is short of {exact}");
+}

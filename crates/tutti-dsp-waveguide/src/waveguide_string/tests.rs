@@ -1100,3 +1100,38 @@ fn a_cascade_bypassed_with_sound_in_it_keeps_the_string_from_rest() {
         assert!(s.is_at_rest());
     });
 }
+
+/// What a stage whose state gives `tick` has stored: for a lossless one, all that comes out of it
+/// with no input.
+fn released(mut tick: impl FnMut() -> f64) -> f64 {
+    (0..1_500).map(|_| tick().powi(2)).sum()
+}
+
+/// The energy of a string's waves as a sum of squares, without the impedance and the frame: the
+/// rails, the all-passes and the bridge's low-pass `y = (1 - b) x + b y'`, which stores
+/// `b / (1 - b) y'^2` and gives no more than it takes.
+pub(crate) fn wave_energy(s: &WaveguideString<f64>) -> f64 {
+    let mut sum: f64 = (0..s.rail)
+        .map(|k| {
+            let at = Samples::new(k);
+            s.right.read_whole(at).powi(2) + s.left.read_whole(at).powi(2)
+        })
+        .sum();
+    let LossDesign::Pole(b) = s.loss else {
+        panic!("a struck string has a one-pole");
+    };
+    if b > 0.0 {
+        let mut state = s.bridge_state;
+        let out = s.bridge_loss.tick(&mut state, 0.0);
+        sum += out * out / (b * (1.0 - b));
+    }
+    let mut allpass = s.allpass.clone();
+    sum += released(|| allpass.tick(0.0));
+    let mut dispersion = s.dispersion.clone();
+    sum += released(|| dispersion.tick(0.0));
+    let struck = s.struck.as_ref().expect("a struck string");
+    let mut allpass = struck.allpass.clone();
+    sum += released(|| allpass.tick(0.0));
+    let mut dispersion = struck.dispersion.clone();
+    sum + released(|| dispersion.tick(0.0))
+}

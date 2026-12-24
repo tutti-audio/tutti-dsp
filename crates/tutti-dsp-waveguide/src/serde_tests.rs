@@ -1,7 +1,7 @@
 //! The `serde` feature: each saved type comes back equal, and each invalid value is refused.
 
 use serde::Deserialize;
-use tutti_units::{Hz, Normalized, Seconds};
+use tutti_units::{Cents, Hz, Normalized, Seconds};
 
 use crate::{
     ApexRatio, BowTable, BowedControls, BrassControls, CaptureVelocity, ClarinetControls,
@@ -9,6 +9,11 @@ use crate::{
     FluteControls, HighestPitch, Inharmonicity, JetRatio, KarplusStrongControls, LipDamping,
     LowestPitch, PressureRecovery, RadiationLoss, ReedAperture, ReedClosure, ReedSlope, ReedTable,
     ReflectionPole, StringLoss, WaveguideControls,
+};
+use crate::{
+    BridgeCoupling, Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness,
+    HammerControls, HammerMass, StrikePosition, StrikeSpeed, StringCount, StringImpedance,
+    StruckControls,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -288,4 +293,51 @@ fn the_cone_and_double_reed_controls_round_trip_and_refuse_a_value_outside_its_r
     assert!(refused::<DoubleReedControls>(
         r#"{"frequency":87.0,"apex":0.3,"loss":0.03}"#
     ));
+}
+
+#[test]
+fn the_hammer_and_struck_string_values_round_trip_and_refuse_what_is_outside_their_range() {
+    macro_rules! check {
+        ($t:ty, $good:expr, $($bad:expr),+) => {
+            let value = <$t>::new($good).unwrap();
+            assert_eq!(round_trip(&value), value);
+            $(assert!(refused::<$t>($bad), $bad);)+
+        };
+    }
+    check!(StrikeSpeed, 2.5, "-0.1", "10.5", "null");
+    check!(HammerMass, 9e-3, "0.0", "0.2");
+    check!(FeltStiffness, 4e9, "1.0", "1e17");
+    check!(FeltExponent, 3.0, "0.9", "5.1");
+    check!(FeltHysteresis, 0.9, "-0.1", "1.0");
+    check!(FeltRelaxation, Seconds::new(1e-5), "-1.0", "0.02");
+    check!(StringImpedance, 2.0, "0.0", "2e5");
+    check!(StrikePosition, 0.125, "0.0", "0.6");
+    check!(BridgeCoupling, 0.01, "-0.1", "0.2");
+    let hammer = HammerControls {
+        mass: HammerMass::new(7e-3).unwrap(),
+        felt: Felt {
+            hysteresis: FeltHysteresis::new(0.9).unwrap(),
+            ..Felt::DEFAULT
+        },
+    };
+    assert_eq!(round_trip(&hammer), hammer);
+    let note = StruckControls {
+        frequency: Hz::new(440.0),
+        detune: [Cents::new(-1.0), Cents::new(1.0), Cents::new(0.25)],
+        decay: None,
+        ..StruckControls::DEFAULT
+    };
+    assert_eq!(round_trip(&note), note);
+    for count in [StringCount::One, StringCount::Two, StringCount::Three] {
+        assert_eq!(round_trip(&count), count);
+    }
+    // A decay left out is not read as no limit.
+    for missing in ["decay", "high_decay", "coupling"] {
+        let mut value = serde_json::to_value(note).unwrap();
+        value.as_object_mut().unwrap().remove(missing);
+        assert!(
+            serde_json::from_value::<StruckControls>(value).is_err(),
+            "{missing}"
+        );
+    }
 }

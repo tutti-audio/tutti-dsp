@@ -1,0 +1,524 @@
+use core::f64::consts::TAU;
+
+use assert_no_alloc::assert_no_alloc;
+use tutti_dsp_fixtures::{dtft_magnitude, noise};
+use tutti_test_support::range_contract::{RangeContract, check_range_contract};
+
+use super::*;
+use crate::hammer::tests::energy as hammer_energy;
+use crate::hammer::{FeltExponent, FeltHysteresis, FeltStiffness, HammerMass};
+use crate::testing::{cents, peak_near};
+use crate::waveguide_string::tests::wave_energy;
+
+const FS: f64 = 48_000.0;
+
+fn hz(f: f64) -> HighestPitch {
+    HighestPitch::new(Hz::new(f)).unwrap()
+}
+
+fn speed(v: f64) -> StrikeSpeed {
+    StrikeSpeed::new(v).unwrap()
+}
+
+/// A note of `count` strings whose range ends at `highest`, at `controls`.
+fn note_with(count: StringCount, highest: f64, controls: &StruckControls) -> StruckString<f64> {
+    let mut s = StruckString::new(
+        LowestPitch::DEFAULT,
+        hz(highest),
+        count,
+        SampleRate::HZ_48000,
+    );
+    s.retarget(controls);
+    s
+}
+
+/// One string at `f` with no stiffness and no coupling.
+fn plain(f: f64) -> StruckControls {
+    StruckControls {
+        frequency: Hz::new(f),
+        inharmonicity: Inharmonicity::NONE,
+        detune: [Cents::new(0.0); 3],
+        coupling: BridgeCoupling::new(0.0).unwrap(),
+        ..StruckControls::DEFAULT
+    }
+}
+
+fn render(s: &mut StruckString<f64>, frames: usize) -> Vec<f64> {
+    let mut out = vec![0.0; frames];
+    s.process(&mut out);
+    out
+}
+
+fn struck(s: &mut StruckString<f64>, v: f64, frames: usize) -> Vec<f64> {
+    s.strike(&HammerControls::DEFAULT, speed(v));
+    render(s, frames)
+}
+
+fn hann(x: &[f64]) -> Vec<f64> {
+    let len = x.len() as f64;
+    x.iter()
+        .enumerate()
+        .map(|(n, &v)| v * (0.5 - 0.5 * (TAU * n as f64 / len).cos()))
+        .collect()
+}
+
+/// The level of the partial at `f` Hz in the `len` frames of `x` around `at` seconds.
+fn level(x: &[f64], f: f64, at: f64, len: usize) -> f64 {
+    let start = (at * FS) as usize - len / 2;
+    dtft_magnitude(&hann(&x[start..start + len]), TAU * f / FS)
+}
+
+#[test]
+fn the_values_keep_the_range_checked_shape() {
+    check_range_contract(&RangeContract {
+        new: StrikePosition::new,
+        get: StrikePosition::get,
+        valid: &[0.0625, 0.12, 0.5],
+        invalid: &[0.062, 0.501, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+    });
+    check_range_contract(&RangeContract {
+        new: BridgeCoupling::new,
+        get: BridgeCoupling::get,
+        valid: &[0.0, 0.005, 0.1],
+        invalid: &[-0.001, 0.101, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+    });
+}
+
+/// A strike at `1 / n` leaves out the partials `n` and `2 n`, stiff string or not: each is 30 dB
+/// or more under the two beside it (their geometric mean).
+#[test]
+fn a_strike_at_a_node_leaves_out_its_partials() {
+    let f = 110.0;
+    for b in [0.0, 4e-4] {
+        for n in [7usize, 8] {
+            let c = StruckControls {
+                inharmonicity: Inharmonicity::new(b).unwrap(),
+                strike: StrikePosition::new(1.0 / n as f64).unwrap(),
+                decay: None,
+                high_decay: None,
+                ..plain(f)
+            };
+            let y = hann(&struck(
+                &mut note_with(StringCount::One, 500.0, &c),
+                2.0,
+                32_768,
+            ));
+            let w = |m: usize| {
+                let m = m as f64;
+                TAU * m * f * ((1.0 + b * m * m) / (1.0 + b)).sqrt() / FS
+            };
+            // The partials above the eighth are not fitted: take the peak near each.
+            let near = |m: usize| dtft_magnitude(&y, peak_near(&y, w(m)));
+            for node in [n, 2 * n] {
+                let beside = (near(node - 1) * near(node + 1)).sqrt();
+                let got = dtft_magnitude(&y, w(node));
+                assert!(
+                    got < beside / 31.6,
+                    "B {b}, n {n}, partial {node}: {:.1} dB",
+                    20.0 * (got / beside).log10()
+                );
+            }
+        }
+    }
+}
+
+/// The fundamental of a note is at its pitch at every factor, and the factor is the least that
+/// gives the highest pitch 48 frames a period.
+#[test]
+fn the_pitch_is_kept_at_every_factor() {
+    for (highest, factor, f) in [
+        (500.0, 1, 261.63),
+        (1_500.0, 2, 1_000.0),
+        (3_000.0, 4, 2_093.0),
+        (6_000.0, 8, 4_186.0),
+    ] {
+        let c = StruckControls {
+            inharmonicity: Inharmonicity::new(3.8e-4).unwrap(),
+            decay: Some(Seconds::new(4.0)),
+            high_decay: None,
+            ..plain(f)
+        };
+        let mut s = note_with(StringCount::One, highest, &c);
+        assert_eq!(s.oversampling().map_or(1, OversamplingFactor::get), factor);
+        assert_eq!(s.latency() == Latency::ZERO, factor == 1);
+        let y = struck(&mut s, 2.0, 24_000);
+        let w = TAU * f / FS;
+        let got = peak_near(&y[4_800..], w);
+        assert!(
+            cents(got, w).abs() < 2.0,
+            "{f} at {factor}: {} cents",
+            cents(got, w)
+        );
+    }
+}
+
+/// A harder blow is a brighter note: the felt stiffens and the contact is shorter.
+#[test]
+fn a_harder_blow_is_a_brighter_note() {
+    let f = 220.0;
+    let centroid = |v: f64| {
+        let y = hann(&struck(
+            &mut note_with(StringCount::One, 500.0, &plain(f)),
+            v,
+            16_384,
+        ));
+        let (mut weighted, mut total) = (0.0, 0.0);
+        for m in 1..=40 {
+            let a = dtft_magnitude(&y, TAU * m as f64 * f / FS);
+            weighted += m as f64 * a;
+            total += a;
+        }
+        weighted / total
+    };
+    let (soft, mid, hard) = (centroid(0.5), centroid(2.0), centroid(8.0));
+    assert!(
+        mid > 1.15 * soft && hard > 1.04 * mid,
+        "{soft} {mid} {hard}"
+    );
+}
+
+/// The fundamental of one string on a bridge that moves decays by `1 - 2 kappa` a trip more than on
+/// a rigid one.
+#[test]
+fn a_bridge_takes_its_part_of_every_trip() {
+    let (f, t60, kappa) = (200.0, 2.0, 0.005);
+    let c = StruckControls {
+        decay: Some(Seconds::new(t60)),
+        high_decay: None,
+        coupling: BridgeCoupling::new(kappa).unwrap(),
+        ..plain(f)
+    };
+    let y = struck(&mut note_with(StringCount::One, 500.0, &c), 2.0, 48_000);
+    let got = (level(&y, f, 0.2, 4_800) / level(&y, f, 0.8, 4_800)).ln() / 0.6;
+    let want = 1000f64.ln() / t60 - f * (1.0 - 2.0 * kappa).ln();
+    assert!((got / want - 1.0).abs() < 0.03, "{got} {want}");
+}
+
+/// Two strings a few cents apart on a rigid bridge beat: the fundamental is at its least half a
+/// beat after the strike.
+#[test]
+fn two_strings_on_a_rigid_bridge_beat_at_their_difference() {
+    let f = 400.0;
+    let c = StruckControls {
+        detune: [Cents::new(-3.0), Cents::new(3.0), Cents::new(0.0)],
+        decay: None,
+        high_decay: None,
+        ..plain(f)
+    };
+    let y = struck(&mut note_with(StringCount::Two, 500.0, &c), 2.0, 36_000);
+    let beat = f * (2f64.powf(3.0 / 1200.0) - 2f64.powf(-3.0 / 1200.0));
+    let least = (0..400)
+        .map(|i| 0.15 + 0.001 * f64::from(i))
+        .min_by(|a, b| level(&y, f, *a, 2_400).total_cmp(&level(&y, f, *b, 2_400)))
+        .unwrap();
+    assert!(
+        (least / (0.5 / beat) - 1.0).abs() < 0.05,
+        "{least} {}",
+        0.5 / beat
+    );
+    assert!(level(&y, f, least, 2_400) < 0.1 * level(&y, f, 0.05, 2_400));
+}
+
+/// Two strings on one bridge decay in two stages (Weinreich): with `g = -f ln(1 - 2 kappa)` and
+/// `d` their difference in rad/s, under `g`, the fundamental of a strike goes as
+/// `e^(-g t / 2) (cosh(b t) - g / (2 b) sinh(b t))`, `b = sqrt(g^2 - d^2) / 2`: fast at first,
+/// through a null, then at the slow rate `g / 2 - b`.
+#[test]
+fn two_strings_on_a_moving_bridge_decay_in_two_stages() {
+    let (f, kappa, cent) = (400.0, 0.01, 1.5);
+    let c = StruckControls {
+        detune: [
+            Cents::new(-cent / 2.0),
+            Cents::new(cent / 2.0),
+            Cents::new(0.0),
+        ],
+        coupling: BridgeCoupling::new(kappa).unwrap(),
+        decay: Some(Seconds::new(20.0)),
+        high_decay: None,
+        ..plain(f)
+    };
+    let y = struck(&mut note_with(StringCount::Two, 500.0, &c), 2.0, 96_000);
+    let g = -f * (1.0 - 2.0 * kappa).ln();
+    let d = TAU * f * (2f64.powf(cent / 2400.0) - 2f64.powf(-cent / 2400.0));
+    let b = (g * g - d * d).sqrt() / 2.0;
+    let own = 1000f64.ln() / 20.0;
+    let want = |t: f64| {
+        ((-(g / 2.0 + own) * t).exp() * ((b * t).cosh() - g / (2.0 * b) * (b * t).sinh())).abs()
+    };
+    let at = |t: f64| level(&y, f, t, 2_400);
+    for t in [0.1, 0.2, 0.8, 1.2, 1.8] {
+        let (got, figure) = (at(t) / at(0.05), want(t) / want(0.05));
+        assert!(
+            (got / figure - 1.0).abs() < 0.12,
+            "{t}: {got} against {figure}"
+        );
+    }
+}
+
+/// A blow leaves the note with its hammer caught after it, and a hard one on a stiff felt with
+/// hysteresis, again and again on a ringing low note or a high one, never grows the sound past
+/// what the hammer's energy can be.
+#[test]
+fn repeated_blows_leave_the_hammer_free_and_the_sound_bounded() {
+    let felts = [
+        (1e2, 1.0, 0.0),
+        (1.35e10, 2.5, 0.0),
+        (1e16, 5.0, 0.0),
+        (1e12, 3.5, 0.999),
+    ];
+    for (f, highest) in [(65.4, 500.0), (261.63, 500.0), (2_093.0, 3_000.0)] {
+        for (k, p, eps) in felts {
+            let mut hammer = HammerControls::DEFAULT;
+            hammer.mass = HammerMass::new(0.01).unwrap();
+            hammer.felt.stiffness = FeltStiffness::new(k).unwrap();
+            hammer.felt.exponent = FeltExponent::new(p).unwrap();
+            hammer.felt.hysteresis = FeltHysteresis::new(eps).unwrap();
+            let c = StruckControls {
+                frequency: Hz::new(f),
+                decay: None,
+                high_decay: None,
+                ..StruckControls::DEFAULT
+            };
+            let mut s = note_with(StringCount::Three, highest, &c);
+            // The force of a wave on the bridge: the hammer's energy in one period's waves.
+            let energy = 0.5 * 0.01 * 100.0;
+            for blow in 1..=6 {
+                s.strike(&hammer, speed(10.0));
+                let y = render(&mut s, 4_000);
+                assert!(s.hammer.is_free(), "{f} {k}: blow {blow}");
+                // All `n` strings' energy at once in the few frames at the bridge.
+                let most = y.iter().fold(0.0f64, |m, &v| m.max(v.abs()));
+                let bound = 2.0
+                    * (3.0
+                        * s.controls.impedance.get()
+                        * f64::from(blow)
+                        * energy
+                        * (FS * s.decimator.as_ref().map_or(1, |d| d.factor().get()) as f64))
+                        .sqrt();
+                assert!(most.is_finite() && most <= bound, "{f} {k}: {most} {bound}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_note_that_is_not_struck_is_at_rest_and_silent() {
+    let mut s = note_with(StringCount::Three, 500.0, &StruckControls::DEFAULT);
+    assert!(s.is_at_rest());
+    assert!(struck(&mut s, 0.0, 2_000).iter().all(|&y| y == 0.0));
+    assert!(s.is_at_rest());
+    assert!(struck(&mut s, 2.0, 2_000).iter().any(|&y| y.abs() > 1.0));
+    assert!(!s.is_at_rest());
+    s.strike(&HammerControls::DEFAULT, speed(2.0));
+    s.reset();
+    assert!(s.is_at_rest());
+    assert!(render(&mut s, 2_000).iter().all(|&y| y == 0.0));
+}
+
+/// A rail that is not finite is reset after the block that wrote it.
+#[test]
+fn a_note_that_is_not_finite_is_reset_after_its_block() {
+    let mut s = note_with(StringCount::Two, 500.0, &StruckControls::DEFAULT);
+    struck(&mut s, 2.0, 100);
+    s.strings[0].as_mut().unwrap().inject(f64::NAN);
+    render(&mut s, 2_000);
+    assert!(s.is_finite() && s.is_at_rest());
+}
+
+/// While a hammer is on its way the tail is not known. After it, a force of 1 N on the strings
+/// leaves at most `floor` of output past the tail, coupled, mistuned, stiff and oversampled, and
+/// the figure is at most 6 times the ring.
+#[test]
+fn the_tail_covers_the_note_once_the_hammer_has_gone() {
+    let floor = Db::new(-60.0);
+    let cases = [
+        (
+            500.0,
+            StringCount::Three,
+            StruckControls {
+                decay: Some(Seconds::new(1.0)),
+                high_decay: Some(Seconds::new(0.2)),
+                ..StruckControls::DEFAULT
+            },
+        ),
+        (
+            500.0,
+            StringCount::Two,
+            StruckControls {
+                frequency: Hz::new(110.0),
+                decay: Some(Seconds::new(0.8)),
+                coupling: BridgeCoupling::new(0.1).unwrap(),
+                ..StruckControls::DEFAULT
+            },
+        ),
+        (
+            6_000.0,
+            StringCount::Three,
+            StruckControls {
+                frequency: Hz::new(3_000.0),
+                decay: Some(Seconds::new(0.5)),
+                high_decay: Some(Seconds::new(0.4)),
+                ..StruckControls::DEFAULT
+            },
+        ),
+    ];
+    for (highest, count, c) in cases {
+        let mut s = note_with(count, highest, &c);
+        let ahead = s.tail_at(&c, floor);
+        s.strike(&HammerControls::DEFAULT, speed(2.0));
+        assert_eq!(s.tail(floor), Tail::Unknown);
+        render(&mut s, 4_000);
+        assert_eq!(s.tail(floor), ahead);
+        let tail = ahead.samples().unwrap().get();
+        s.reset();
+        let share = s.share;
+        s.strings.iter_mut().flatten().for_each(|t| t.inject(share));
+        let y = render(&mut s, tail + 48_000);
+        let past: f64 = y[tail + 1..].iter().map(|v| v.abs()).sum();
+        let level = floor.to_amplitude().get();
+        assert!(past <= level, "{c:?}: {past} past {tail}");
+        let early: f64 = y[tail / 6..].iter().map(|v| v.abs()).sum();
+        assert!(early > level, "{c:?}: {tail} is far past the ring");
+    }
+}
+
+#[test]
+fn a_note_with_no_decay_has_no_end() {
+    let c = StruckControls {
+        decay: None,
+        high_decay: None,
+        ..StruckControls::DEFAULT
+    };
+    let s = note_with(StringCount::Three, 500.0, &c);
+    assert_eq!(s.tail(Db::new(-60.0)), Tail::Unbounded);
+}
+
+#[test]
+fn strikes_blocks_retargets_and_tails_do_not_allocate() {
+    let mut s = note_with(StringCount::Three, 3_000.0, &StruckControls::DEFAULT);
+    let mut block = vec![0.0; 512];
+    assert_no_alloc(|| {
+        s.strike(&HammerControls::DEFAULT, speed(3.0));
+        s.process(&mut block);
+        s.retarget(&plain(880.0));
+        s.process(&mut block);
+        let _ = s.tail(Db::new(-60.0));
+        let _ = s.tail_at(&StruckControls::DEFAULT, Db::new(-90.0));
+        s.reset();
+    });
+}
+
+/// Controls outside what the note plays are limited: a pitch to the range's top, a detune to 50
+/// cents, and a pitch or a detune that is not a number to the string's own reading of it.
+#[test]
+fn controls_outside_the_range_are_limited() {
+    let y = |c: StruckControls| struck(&mut note_with(StringCount::Two, 500.0, &c), 2.0, 2_000);
+    assert_eq!(y(plain(20_000.0)), y(plain(500.0)));
+    let wide = |cents: f64| StruckControls {
+        detune: [Cents::new(cents), Cents::new(0.0), Cents::new(0.0)],
+        ..plain(220.0)
+    };
+    assert_eq!(y(wide(900.0)), y(wide(50.0)));
+    assert_eq!(y(wide(f64::NAN)), y(wide(0.0)));
+}
+
+/// A `Param` of the strike's position and of the coupling holds its number.
+#[cfg(feature = "param")]
+#[test]
+fn the_position_and_the_coupling_are_params_with_their_own_ranges() {
+    use tutti_param::{Param, ParamValue};
+
+    fn check<P: ParamValue + core::fmt::Debug>(start: P, next: P, edge: f64, past: f64) {
+        let control = Param::new(start);
+        let reader = control.clone();
+        control.store(next);
+        assert_eq!(reader.load(), next);
+        assert!(P::checked_from_cell(edge).is_some());
+        assert_eq!(P::checked_from_cell(past), None);
+        assert_eq!(P::from_cell(past).to_cell(), edge);
+    }
+
+    let at = |v| StrikePosition::new(v).unwrap();
+    check(at(0.1), at(0.2), 0.5, 0.6);
+    let coupling = |v| BridgeCoupling::new(v).unwrap();
+    check(coupling(0.01), coupling(0.02), 0.1, 0.2);
+}
+
+/// The energy of a note: its hammer's, and each string's waves at `Z` a frame of the loop.
+fn energy(s: &StruckString<f64>) -> f64 {
+    let fs = FS * s.oversampling().map_or(1, OversamplingFactor::get) as f64;
+    let waves: f64 = s.strings.iter().flatten().map(wave_energy).sum();
+    hammer_energy(&s.hammer) + s.controls.impedance.get() * waves / fs
+}
+
+/// With string controls that stay put, a note's energy never grows but by the `m v^2 / 2` of a
+/// strike: hammer, strings and bridge, stiff or not, at every frame of the loop, whatever the
+/// controls and however often it is struck.
+#[test]
+fn no_frame_of_a_note_adds_energy() {
+    let draw = noise(4_000, 21);
+    let mut i = 0;
+    let mut next = |lo: f64, hi: f64| {
+        i += 1;
+        lo + (hi - lo) * 0.5 * (draw[i % draw.len()] + 1.0)
+    };
+    for case in 0..24 {
+        let count = [StringCount::One, StringCount::Two, StringCount::Three][case % 3];
+        let (highest, lo, hi) = if case % 4 == 3 {
+            (3_000.0, 1_000.0, 3_000.0)
+        } else {
+            (500.0, 60.0, 500.0)
+        };
+        let decays = case % 8 < 4;
+        let c = StruckControls {
+            frequency: Hz::new(next(lo, hi)),
+            inharmonicity: Inharmonicity::new(if case % 2 == 0 { 0.0 } else { next(1e-5, 0.01) })
+                .unwrap(),
+            detune: [
+                Cents::new(next(-20.0, 20.0)),
+                Cents::new(next(-20.0, 20.0)),
+                Cents::new(next(-20.0, 20.0)),
+            ],
+            impedance: StringImpedance::new(10f64.powf(next(-1.0, 1.0))).unwrap(),
+            decay: decays.then(|| Seconds::new(next(0.1, 8.0))),
+            high_decay: decays.then(|| Seconds::new(next(0.05, 1.0))),
+            strike: StrikePosition::new(next(0.0625, 0.5)).unwrap(),
+            coupling: BridgeCoupling::new(next(0.0, 0.1)).unwrap(),
+        };
+        let mut s = note_with(count, highest, &c);
+        let mut given = 0.0;
+        let mut before = 0.0;
+        let mut most = 0.0f64;
+        for n in 0..2_400 {
+            if n % 600 == 0 {
+                let p = next(1.0, 5.0);
+                let mut hammer = HammerControls::DEFAULT;
+                hammer.mass = HammerMass::new(10f64.powf(next(-3.3, -1.0))).unwrap();
+                hammer.felt.exponent = FeltExponent::new(p).unwrap();
+                let k = (10.0 / 10f64.powf(next(-5.0, -2.0)).powf(p)).clamp(1e2, 1e16);
+                hammer.felt.stiffness = FeltStiffness::new(k).unwrap();
+                hammer.felt.hysteresis = FeltHysteresis::new(next(0.0, 0.999)).unwrap();
+                let v = next(0.1, 10.0);
+                let blow = 0.5 * hammer.mass.get() * v * v;
+                s.strike(&hammer, speed(v));
+                let now = energy(&s);
+                assert!(
+                    now <= before + blow * (1.0 + 1e-9),
+                    "{case} {n}: {before} to {now}"
+                );
+                given += blow;
+                before = now;
+            }
+            s.frame();
+            let now = energy(&s);
+            assert!(
+                now <= before + 1e-9 * given,
+                "{case} {n} {c:?}: {before} to {now}"
+            );
+            before = now;
+            most = most.max(now - hammer_energy(&s.hammer));
+        }
+        // The blows reach the strings: the sum is not of silence.
+        assert!(most > 0.02 * given / 4.0, "{case}: {most} of {given}");
+    }
+}

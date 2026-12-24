@@ -11,7 +11,7 @@ use tutti_units::{
 
 use crate::glide::Glide;
 use crate::loop_bound::{Entry, Fraction, LoopBound};
-use crate::stiffness::{self, Dispersion, Inharmonicity};
+use crate::stiffness::{self, Dispersion, Inharmonicity, SECTIONS};
 use crate::still_bow::StillBow;
 use crate::string_loss::{ENDS_DELAY, LossDesign, StringLoss};
 use crate::tuning::{
@@ -167,6 +167,9 @@ pub struct WaveguideString<F> {
     /// The loss as designed for the period.
     loss: LossDesign,
     tuning: StringTuning,
+    /// The bridge side of a struck string's tuning, which tunes each side of the strike on its
+    /// own; `None` for every other.
+    struck: Option<Struck<F>>,
     /// The stage of a bowed string's fraction of a frame, which takes the all-pass's place; `None`
     /// for a plucked one.
     interpolator: Option<Interpolator<F>>,
@@ -195,6 +198,8 @@ pub struct WaveguideString<F> {
 impl<F: Real> WaveguideString<F> {
     /// Two rails per string: the whole delay of a loop is a multiple of this.
     const RAILS: usize = 2;
+    /// The fewest frames of a side of a struck string: a whole delay of 2 and an all-pass of 1.
+    pub(crate) const SHORTEST_SIDE: f64 = 3.0;
 
     /// Creates a silent string at [`WaveguideControls::DEFAULT`] whose pitch goes down to `lowest` at
     /// `rate`. Allocates two delay lines, each half as long as the loop of the lowest pitch, so call
@@ -209,6 +214,30 @@ impl<F: Real> WaveguideString<F> {
     /// ([`BowedTuning`]) and not an all-pass.
     pub(crate) fn bowed(lowest: LowestPitch, rate: SampleRate) -> Self {
         Self::with(lowest, rate, Some(Interpolator::SILENT))
+    }
+
+    /// The string of a [`StruckString`](crate::StruckString): its excitation position is where
+    /// the hammer strikes, at that very fraction of the sounding length, since each side of it is
+    /// tuned on its own. It takes [`StringLoss::OnePole`] and has no pickup of use.
+    pub(crate) fn struck(lowest: LowestPitch, rate: SampleRate) -> Self {
+        let mut string = Self::with(lowest, rate, None);
+        // The two sides' all-passes leave up to two frames more of a loop to the rails.
+        let rail = Samples::new(string.right.capacity().get() + 2);
+        string.right = DelayLine::new(rail);
+        string.left = DelayLine::new(rail);
+        string.struck = Some(Struck {
+            allpass: AllPassFilter::new(
+                AllPassForm::Lattice,
+                NonZeroUsize::MIN,
+                AllPassCoefficient::NEUTRAL,
+            ),
+            dispersion: Dispersion::new(),
+        });
+        string.retarget(&WaveguideControls {
+            loss: StringLoss::OnePole { high_decay: None },
+            ..WaveguideControls::DEFAULT
+        });
+        string
     }
 
     fn with(lowest: LowestPitch, rate: SampleRate, interpolator: Option<Interpolator<F>>) -> Self {
@@ -236,6 +265,7 @@ impl<F: Real> WaveguideString<F> {
             dispersion: Dispersion::new(),
             loss: LossDesign::Average,
             tuning,
+            struck: None,
             interpolator,
             rail,
             tap: ReadPosition::from_samples(Samples::new(rail)),
@@ -330,8 +360,14 @@ impl<F: Real> WaveguideString<F> {
             self.tuning = tuning;
             self.allpass.retarget(tuning.coefficient());
         }
-        self.dispersion
-            .retarget(design.fit.map(|fit| fit.coefficient));
+        let coefficient = design.fit.map(|fit| fit.coefficient);
+        self.dispersion.retarget(coefficient);
+        if let (Some(struck), Some(split)) = (&mut self.struck, design.split) {
+            struck.allpass.retarget(split.bridge);
+            struck.dispersion.share(SECTIONS - split.nut_sections);
+            struck.dispersion.retarget(coefficient);
+            self.dispersion.share(split.nut_sections);
+        }
         // A filter of another kind has another memory.
         if matches!(design.loss, LossDesign::Average) != matches!(self.loss, LossDesign::Average) {
             self.bridge_state = FirstOrderState::default();
@@ -351,7 +387,9 @@ impl<F: Real> WaveguideString<F> {
             let frames = <f64 as Real>::round(x.get() * rail as f64) as usize;
             frames.clamp(1, rail - 1)
         };
-        self.excite_at = frames_at(controls.excitation);
+        self.excite_at = design
+            .split
+            .map_or_else(|| frames_at(controls.excitation), |split| split.excite_at);
         self.pick_at = frames_at(controls.pickup);
         self.rho = rho;
         self.bound = Self::bound_of(rho, &design);
@@ -372,6 +410,7 @@ impl<F: Real> WaveguideString<F> {
             return Design {
                 loss,
                 fit: None,
+                split: None,
                 tuning: None,
                 whole: t.whole().get(),
                 fraction,
@@ -380,6 +419,9 @@ impl<F: Real> WaveguideString<F> {
         let fit = stiffness::fit(controls.inharmonicity, period, Self::RAILS, |w| {
             loss.phase_delay(w)
         });
+        if self.struck.is_some() {
+            return Self::struck_design(controls.excitation, period, loss, fit);
+        }
         let t = StringTuning::design_within(
             period,
             loss.phase_delay(TAU / period),
@@ -390,10 +432,68 @@ impl<F: Real> WaveguideString<F> {
         Design {
             loss,
             fit,
+            split: None,
             tuning: Some(t),
             whole: t.whole().get(),
             fraction: Fraction::AllPass(t.coefficient().get().abs()),
         }
+    }
+
+    /// The split of a struck string's loop: `strike` of it from the nut to the hammer and back, the
+    /// rest from there to the bridge and back, each a whole even delay, its share of the
+    /// dispersion cascade and an all-pass of its own.
+    fn struck_design(
+        strike: Normalized,
+        period: f64,
+        loss: LossDesign,
+        fit: Option<stiffness::Fit>,
+    ) -> Design {
+        let w = TAU / period;
+        let pole = loss.phase_delay(w);
+        let section = fit.map_or(0.0, |fit| fit.delay / SECTIONS as f64);
+        // A side holds a frame each way and its all-pass's one: a shorter one moves the strike.
+        let side = Self::SHORTEST_SIDE;
+        let nut = (strike.get() * period).clamp(side, (period - pole - side).max(side));
+        let mut sections =
+            (<f64 as Real>::round(strike.get() * SECTIONS as f64) as usize).min(SECTIONS);
+        // A side too short for its share of the cascade gives it to the other.
+        while sections > 0 && nut - (sections as f64) * section < side {
+            sections -= 1;
+        }
+        while sections < SECTIONS
+            && period - nut - pole - ((SECTIONS - sections) as f64) * section < side
+        {
+            sections += 1;
+        }
+        let nut_tuning =
+            StringTuning::design_at(nut, w, 0.0, Self::RAILS, sections as f64 * section);
+        let bridge_tuning = StringTuning::design_at(
+            period - nut,
+            w,
+            pole,
+            Self::RAILS,
+            (SECTIONS - sections) as f64 * section,
+        );
+        Design {
+            loss,
+            fit,
+            split: Some(Split {
+                excite_at: nut_tuning.whole().get() / Self::RAILS,
+                bridge: bridge_tuning.coefficient(),
+                nut_sections: sections,
+            }),
+            tuning: Some(nut_tuning),
+            whole: nut_tuning.whole().get() + bridge_tuning.whole().get(),
+            fraction: Fraction::TwoAllPasses(
+                nut_tuning.coefficient().get().abs(),
+                bridge_tuning.coefficient().get().abs(),
+            ),
+        }
+    }
+
+    /// The period in frames the string takes for `controls`.
+    pub(crate) fn period_of(&self, controls: &WaveguideControls) -> f64 {
+        self.loop_of(controls).0
     }
 
     /// The round trip's period in frames and its gain `rho` at `controls`, for this string's lowest
@@ -448,6 +548,10 @@ impl<F: Real> WaveguideString<F> {
             && self.allpass.is_at_rest()
             && self.dispersion.is_at_rest()
             && self
+                .struck
+                .as_ref()
+                .is_none_or(|s| s.allpass.is_at_rest() && s.dispersion.is_at_rest())
+            && self
                 .interpolator
                 .as_ref()
                 .is_none_or(Interpolator::is_at_rest)
@@ -466,6 +570,10 @@ impl<F: Real> WaveguideString<F> {
     fn reset_fraction(&mut self) {
         self.allpass.reset();
         self.dispersion.reset();
+        if let Some(struck) = &mut self.struck {
+            struck.allpass.reset();
+            struck.dispersion.reset();
+        }
         if let Some(interpolator) = &mut self.interpolator {
             interpolator.reset();
         }
@@ -555,7 +663,11 @@ impl<F: Real> WaveguideString<F> {
     /// Moves both rails on by a frame: `reflected` enters at the bridge, and the nut sends back what
     /// reaches it.
     #[inline]
-    fn advance_rails(&mut self, reflected: F) {
+    pub(crate) fn advance_rails(&mut self, reflected: F) {
+        let reflected = match &mut self.struck {
+            Some(struck) => struck.allpass.tick(struck.dispersion.tick(reflected)),
+            None => reflected,
+        };
         let wave = self.left.loop_tap(self.tap, InterpolationMode::Nearest);
         let at_nut = self.nut_loss.tick(&mut self.nut_state, wave);
         let into_right = self.fraction(-(self.nut_gain * at_nut));
@@ -565,7 +677,7 @@ impl<F: Real> WaveguideString<F> {
 
     /// The sum of the two waves at the excitation position.
     #[inline]
-    fn at_excitation(&self) -> F {
+    pub(crate) fn at_excitation(&self) -> F {
         // The frame just pushed is position 0 of its rail: the nut's on the right rail, the
         // bridge's (position `M`) on the left.
         self.right.read_whole(Samples::new(self.excite_at))
@@ -576,7 +688,7 @@ impl<F: Real> WaveguideString<F> {
 
     /// Adds `x`, half into each rail, at the excitation position.
     #[inline]
-    fn inject(&mut self, x: F) {
+    pub(crate) fn inject(&mut self, x: F) {
         let injected = x * F::lit(0.5);
         self.right.add(Samples::new(self.excite_at), injected);
         self.left
@@ -690,7 +802,7 @@ impl<F: Real> WaveguideString<F> {
     }
 
     /// The round trip of `controls` as the tail bound reads it.
-    fn bound_at(&self, controls: &WaveguideControls) -> LoopBound {
+    pub(crate) fn bound_at(&self, controls: &WaveguideControls) -> LoopBound {
         let (period, rho) = self.loop_of(controls);
         Self::bound_of(rho, &self.design(controls, rho, period))
     }
@@ -716,10 +828,29 @@ impl<F: Real> WaveguideString<F> {
     }
 }
 
+/// What a struck string has at its bridge end besides the loss.
+#[derive(Clone, Debug)]
+struct Struck<F> {
+    allpass: AllPassFilter<F>,
+    dispersion: Dispersion<F>,
+}
+
+/// Where a struck string's loop is cut.
+#[derive(Clone, Copy, Debug)]
+struct Split {
+    /// The frames of the rails from the nut to the strike.
+    excite_at: usize,
+    /// The coefficient of the bridge side's all-pass.
+    bridge: AllPassCoefficient,
+    /// The dispersion sections on the nut side.
+    nut_sections: usize,
+}
+
 /// A loop's split: its loss, its dispersion all-pass and its tuning.
 struct Design {
     loss: LossDesign,
     fit: Option<stiffness::Fit>,
+    split: Option<Split>,
     /// The all-pass split; `None` for a bowed string, whose interpolator has its own.
     tuning: Option<StringTuning>,
     whole: usize,
@@ -727,4 +858,4 @@ struct Design {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

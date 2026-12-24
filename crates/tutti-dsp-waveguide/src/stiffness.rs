@@ -57,6 +57,9 @@ pub(crate) struct Dispersion<F> {
     section: FirstOrder<F>,
     states: [FirstOrderState<F>; SECTIONS],
     active: bool,
+    /// The sections a frame runs: [`SECTIONS`], or a share of them where a string splits its
+    /// cascade between two places.
+    count: usize,
 }
 
 impl<F: Real> Dispersion<F> {
@@ -65,6 +68,19 @@ impl<F: Real> Dispersion<F> {
             section: FirstOrder::IDENTITY,
             states: [FirstOrderState::default(); SECTIONS],
             active: false,
+            count: SECTIONS,
+        }
+    }
+
+    /// Runs `count` of the sections a frame, at most all of them. A section that comes or goes
+    /// starts from silence.
+    pub(crate) fn share(&mut self, count: usize) {
+        let count = count.min(SECTIONS);
+        if count != self.count {
+            for state in &mut self.states[count.min(self.count)..] {
+                *state = FirstOrderState::default();
+            }
+            self.count = count;
         }
     }
 
@@ -103,7 +119,7 @@ impl<F: Real> Dispersion<F> {
             return x;
         }
         let mut y = x;
-        for state in &mut self.states {
+        for state in &mut self.states[..self.count] {
             y = self.section.tick(state, y);
         }
         y

@@ -1,5 +1,5 @@
 //! String and wind models: the Karplus-Strong plucked string, a two-wave digital waveguide string,
-//! a bowed string, a clarinet, a flute, a brass instrument and a double reed, tuned to a given pitch.
+//! the struck string of a piano with its felt hammer, a bowed string, a clarinet, a flute, a brass instrument and a double reed, tuned to a given pitch.
 //!
 //! Based on Julius O. Smith, *Physical Audio Signal Processing* ("Digital Waveguide Models"),
 //! cited as *PASP* and found at <https://ccrma.stanford.edu/~jos/pasp/>, and on Jaffe and Smith,
@@ -15,6 +15,10 @@
 //!   and read at a position along it. It can be stiff ([`Inharmonicity`]), lose through one
 //!   low-pass whose two decay times hold at any rate ([`StringLoss`]), and leave its bridge end to
 //!   the caller, so that several strings meet at one bridge.
+//! - [`StruckString`] is one note of a piano: one to three stiff waveguide strings on one bridge,
+//!   mistuned a little, struck by one [`Hammer`]. Its output is the force on the bridge.
+//! - [`Hammer`] is a felt hammer: a mass against a string through a power-law felt with Stulov's
+//!   hysteresis, solved each frame so that it adds no energy.
 //! - [`BowedString`] is the waveguide string with a bow: a nonlinear friction junction ([`BowTable`])
 //!   at the bow point, driven by the bow's velocity and force (PASP, "Bowed Strings").
 //! - [`Clarinet`] is a cylindrical bore as one delay loop with an inverting low-pass reflection at
@@ -122,6 +126,7 @@ mod double_reed;
 mod dynamics;
 mod flute;
 mod glide;
+mod hammer;
 mod karplus_strong;
 mod loop_bound;
 mod pick;
@@ -132,6 +137,7 @@ mod stiffness;
 mod still_bow;
 mod stretch;
 mod string_loss;
+mod struck_string;
 #[cfg(test)]
 mod testing;
 mod tuning;
@@ -146,11 +152,18 @@ pub use double_reed::{
 };
 pub use dynamics::DynamicsBandwidth;
 pub use flute::{Flute, FluteControls, JetRatio};
+pub use hammer::{
+    Felt, FeltExponent, FeltHysteresis, FeltRelaxation, FeltStiffness, Hammer, HammerControls,
+    HammerMass, StrikeSpeed, StringImpedance,
+};
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
 pub use pick::PickComb;
 pub use stiffness::Inharmonicity;
 pub use stretch::DecayStretch;
 pub use string_loss::StringLoss;
+pub use struck_string::{
+    BridgeCoupling, StrikePosition, StringCount, StruckControls, StruckString,
+};
 pub use tuning::{BowedTuning, HighestPitch, LowestPitch, StringTuning};
 pub use waveguide_string::{StringTaps, WaveguideControls, WaveguideString};
 
