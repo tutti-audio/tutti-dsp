@@ -1,0 +1,30 @@
+[package]
+name = "tutti-dsp-splice"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Declicking a jump in a signal: the old side runs on as a fading tail while the new one fades in"
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["audio", "dsp", "declick", "crossfade", "no_std"]
+categories = ["multimedia::audio", "no-std"]
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# `Samples`, the unit of `FADE_LENGTH`.
+tutti-units.workspace = true
+# `Planes`, `PlanesMut`, `ChannelCount`, `Float` and `BlockMismatch`: what a splice reads, writes
+# and refuses.
+tutti-buffers.workspace = true
+
+[dev-dependencies]
+# `SplitMix64`, the seeded spacings of a test.
+rand_xoshiro.workspace = true
+# `Rng` for its `next_u64` and `SeedableRng` for `seed_from_u64`.
+rand_core.workspace = true
+# The allocation gate of the per-block calls: the test binary installs `AllocDisabler`.
+assert_no_alloc.workspace = true
