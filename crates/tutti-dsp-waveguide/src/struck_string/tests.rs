@@ -9,6 +9,7 @@ use crate::hammer::tests::energy as hammer_energy;
 use crate::hammer::{FeltExponent, FeltHysteresis, FeltStiffness, HammerMass};
 use crate::testing::{cents, peak_near};
 use crate::waveguide_string::tests::wave_energy;
+use crate::{DecayPoint, StringDecay};
 
 const FS: f64 = 48_000.0;
 
@@ -30,6 +31,22 @@ fn note_with(count: StringCount, highest: f64, controls: &StruckControls) -> Str
     );
     s.retarget(controls);
     s
+}
+
+/// The T60 `t60` at the fundamental and at every frequency above it.
+fn flat(t60: f64) -> StringDecay {
+    ringing(t60, t60)
+}
+
+/// The T60 `low` at the fundamental and `high` at 4 kHz.
+fn ringing(low: f64, high: f64) -> StringDecay {
+    StringDecay::Times {
+        fundamental: Seconds::new(low),
+        high: DecayPoint {
+            frequency: Hz::new(4_000.0),
+            time: Seconds::new(high),
+        },
+    }
 }
 
 /// One string at `f` with no stiffness and no coupling.
@@ -94,8 +111,7 @@ fn a_strike_at_a_node_leaves_out_its_partials() {
             let c = StruckControls {
                 inharmonicity: Inharmonicity::new(b).unwrap(),
                 strike: StrikePosition::new(1.0 / n as f64).unwrap(),
-                decay: None,
-                high_decay: None,
+                decay: StringDecay::Unbounded,
                 ..plain(f)
             };
             let y = hann(&struck(
@@ -134,8 +150,7 @@ fn the_pitch_is_kept_at_every_factor() {
     ] {
         let c = StruckControls {
             inharmonicity: Inharmonicity::new(3.8e-4).unwrap(),
-            decay: Some(Seconds::new(4.0)),
-            high_decay: None,
+            decay: flat(4.0),
             ..plain(f)
         };
         let mut s = note_with(StringCount::One, highest, &c);
@@ -177,21 +192,77 @@ fn a_harder_blow_is_a_brighter_note() {
     );
 }
 
-/// The fundamental of one string on a bridge that moves decays by `1 - 2 kappa` a trip more than on
-/// a rigid one.
+/// The fundamental of one string that loses nothing of its own decays by `1 - 2 kappa` a trip on
+/// its bridge.
 #[test]
 fn a_bridge_takes_its_part_of_every_trip() {
-    let (f, t60, kappa) = (200.0, 2.0, 0.005);
+    let (f, kappa) = (200.0, 0.005);
     let c = StruckControls {
-        decay: Some(Seconds::new(t60)),
-        high_decay: None,
+        decay: StringDecay::Unbounded,
         coupling: BridgeCoupling::new(kappa).unwrap(),
         ..plain(f)
     };
     let y = struck(&mut note_with(StringCount::One, 500.0, &c), 2.0, 48_000);
     let got = (level(&y, f, 0.2, 4_800) / level(&y, f, 0.8, 4_800)).ln() / 0.6;
-    let want = 1000f64.ln() / t60 - f * (1.0 - 2.0 * kappa).ln();
+    let want = -f * (1.0 - 2.0 * kappa).ln();
     assert!((got / want - 1.0).abs() < 0.03, "{got} {want}");
+}
+
+/// Strings with decay times count the bridge in them: what they do together falls 60 dB in the
+/// fundamental's time whatever `kappa` asks, and the figure of their tail stays finite, since the
+/// bridge leaves them half of the loss.
+#[test]
+fn a_bridge_is_part_of_the_strings_decay_times() {
+    let (f, t60) = (1_000.0, 2.0);
+    for kappa in [0.0, 5e-4, 0.1] {
+        let c = StruckControls {
+            decay: flat(t60),
+            coupling: BridgeCoupling::new(kappa).unwrap(),
+            ..plain(f)
+        };
+        let mut s = note_with(StringCount::Three, 1_500.0, &c);
+        assert!(s.tail(Db::new(-60.0)).samples().is_some(), "{kappa}");
+        let y = struck(&mut s, 2.0, 48_000);
+        let got = (level(&y, f, 0.2, 4_800) / level(&y, f, 0.8, 4_800)).ln() / 0.6;
+        let want = 1000f64.ln() / t60;
+        assert!((got / want - 1.0).abs() < 0.02, "{kappa}: {got} {want}");
+    }
+}
+
+/// A piano's times end every note, the treble's too, where the two times would leave 0 Hz with no
+/// loss.
+#[test]
+fn every_note_of_a_piano_has_an_end() {
+    for midi in [21, 36, 60, 84, 96, 108] {
+        let f = 440.0 * 2f64.powf((f64::from(midi) - 69.0) / 12.0);
+        let c = StruckControls {
+            frequency: Hz::new(f),
+            ..StruckControls::DEFAULT
+        };
+        let s = note_with(StringCount::Three, 4_200.0, &c);
+        let tail = s.tail(Db::new(-60.0)).samples();
+        assert!(tail.is_some(), "{midi}");
+    }
+}
+
+/// The tail at other controls is that of their bridge, not of the one the note has.
+#[test]
+fn the_tail_at_other_controls_counts_their_bridge() {
+    let floor = Db::new(-60.0);
+    let rigid = StruckControls {
+        decay: flat(1.0),
+        ..StruckControls::DEFAULT
+    };
+    let coupled = StruckControls {
+        coupling: BridgeCoupling::new(0.1).unwrap(),
+        ..rigid
+    };
+    let note = note_with(StringCount::Three, 500.0, &rigid);
+    assert_eq!(
+        note.tail_at(&coupled, floor),
+        note_with(StringCount::Three, 500.0, &coupled).tail(floor)
+    );
+    assert_ne!(note.tail_at(&coupled, floor), note.tail(floor));
 }
 
 /// Two strings a few cents apart on a rigid bridge beat: the fundamental is at its least half a
@@ -201,8 +272,7 @@ fn two_strings_on_a_rigid_bridge_beat_at_their_difference() {
     let f = 400.0;
     let c = StruckControls {
         detune: [Cents::new(-3.0), Cents::new(3.0), Cents::new(0.0)],
-        decay: None,
-        high_decay: None,
+        decay: StringDecay::Unbounded,
         ..plain(f)
     };
     let y = struck(&mut note_with(StringCount::Two, 500.0, &c), 2.0, 36_000);
@@ -233,18 +303,15 @@ fn two_strings_on_a_moving_bridge_decay_in_two_stages() {
             Cents::new(0.0),
         ],
         coupling: BridgeCoupling::new(kappa).unwrap(),
-        decay: Some(Seconds::new(20.0)),
-        high_decay: None,
+        decay: StringDecay::Unbounded,
         ..plain(f)
     };
     let y = struck(&mut note_with(StringCount::Two, 500.0, &c), 2.0, 96_000);
     let g = -f * (1.0 - 2.0 * kappa).ln();
     let d = TAU * f * (2f64.powf(cent / 2400.0) - 2f64.powf(-cent / 2400.0));
     let b = (g * g - d * d).sqrt() / 2.0;
-    let own = 1000f64.ln() / 20.0;
-    let want = |t: f64| {
-        ((-(g / 2.0 + own) * t).exp() * ((b * t).cosh() - g / (2.0 * b) * (b * t).sinh())).abs()
-    };
+    let want =
+        |t: f64| ((-g / 2.0 * t).exp() * ((b * t).cosh() - g / (2.0 * b) * (b * t).sinh())).abs();
     let at = |t: f64| level(&y, f, t, 2_400);
     for t in [0.1, 0.2, 0.8, 1.2, 1.8] {
         let (got, figure) = (at(t) / at(0.05), want(t) / want(0.05));
@@ -275,8 +342,7 @@ fn repeated_blows_leave_the_hammer_free_and_the_sound_bounded() {
             hammer.felt.hysteresis = FeltHysteresis::new(eps).unwrap();
             let c = StruckControls {
                 frequency: Hz::new(f),
-                decay: None,
-                high_decay: None,
+                decay: StringDecay::Unbounded,
                 ..StruckControls::DEFAULT
             };
             let mut s = note_with(StringCount::Three, highest, &c);
@@ -336,8 +402,7 @@ fn the_tail_covers_the_note_once_the_hammer_has_gone() {
             500.0,
             StringCount::Three,
             StruckControls {
-                decay: Some(Seconds::new(1.0)),
-                high_decay: Some(Seconds::new(0.2)),
+                decay: ringing(1.0, 0.2),
                 ..StruckControls::DEFAULT
             },
         ),
@@ -346,7 +411,7 @@ fn the_tail_covers_the_note_once_the_hammer_has_gone() {
             StringCount::Two,
             StruckControls {
                 frequency: Hz::new(110.0),
-                decay: Some(Seconds::new(0.8)),
+                decay: ringing(0.8, 0.5),
                 coupling: BridgeCoupling::new(0.1).unwrap(),
                 ..StruckControls::DEFAULT
             },
@@ -356,8 +421,7 @@ fn the_tail_covers_the_note_once_the_hammer_has_gone() {
             StringCount::Three,
             StruckControls {
                 frequency: Hz::new(3_000.0),
-                decay: Some(Seconds::new(0.5)),
-                high_decay: Some(Seconds::new(0.4)),
+                decay: ringing(0.5, 0.4),
                 ..StruckControls::DEFAULT
             },
         ),
@@ -385,8 +449,7 @@ fn the_tail_covers_the_note_once_the_hammer_has_gone() {
 #[test]
 fn a_note_with_no_decay_has_no_end() {
     let c = StruckControls {
-        decay: None,
-        high_decay: None,
+        decay: StringDecay::Unbounded,
         ..StruckControls::DEFAULT
     };
     let s = note_with(StringCount::Three, 500.0, &c);
@@ -480,8 +543,11 @@ fn no_frame_of_a_note_adds_energy() {
                 Cents::new(next(-20.0, 20.0)),
             ],
             impedance: StringImpedance::new(10f64.powf(next(-1.0, 1.0))).unwrap(),
-            decay: decays.then(|| Seconds::new(next(0.1, 8.0))),
-            high_decay: decays.then(|| Seconds::new(next(0.05, 1.0))),
+            decay: if decays {
+                ringing(next(0.1, 8.0), next(0.05, 1.0))
+            } else {
+                StringDecay::Unbounded
+            },
             strike: StrikePosition::new(next(0.0625, 0.5)).unwrap(),
             coupling: BridgeCoupling::new(next(0.0, 0.1)).unwrap(),
         };

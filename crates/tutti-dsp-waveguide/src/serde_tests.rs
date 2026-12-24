@@ -324,15 +324,22 @@ fn the_hammer_and_struck_string_values_round_trip_and_refuse_what_is_outside_the
     let note = StruckControls {
         frequency: Hz::new(440.0),
         detune: [Cents::new(-1.0), Cents::new(1.0), Cents::new(0.25)],
-        decay: None,
+        decay: crate::StringDecay::Unbounded,
         ..StruckControls::DEFAULT
     };
     assert_eq!(round_trip(&note), note);
+    let times = crate::StringDecay::piano_at(Hz::new(440.0));
+    assert_eq!(round_trip(&times), times);
+    let crate::StringDecay::Times { high, .. } = times else {
+        panic!("{times:?}");
+    };
+    let loss = crate::StringLoss::Fitted { high };
+    assert_eq!(round_trip(&loss), loss);
     for count in [StringCount::One, StringCount::Two, StringCount::Three] {
         assert_eq!(round_trip(&count), count);
     }
     // A decay left out is not read as no limit.
-    for missing in ["decay", "high_decay", "coupling"] {
+    for missing in ["decay", "coupling"] {
         let mut value = serde_json::to_value(note).unwrap();
         value.as_object_mut().unwrap().remove(missing);
         assert!(

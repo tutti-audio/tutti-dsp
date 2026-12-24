@@ -1,5 +1,5 @@
 //! The struck strings against measured pianos (`tutti_dsp_acoustics::reference`, which gives each
-//! figure's source): C2, C4 and C6 with the crate's default loss, detuning and bridge.
+//! figure's source): C2, C4 and C6 with the crate's default decay, detuning and bridge.
 
 use tutti_dsp_acoustics::reference::{self, CONTACT_READING, CONTACT_TIMES};
 use tutti_dsp_acoustics::{Partial, contact_time, inharmonicity, partials, spectral_centroid};
@@ -145,37 +145,65 @@ fn a_harder_blow_raises_the_centroid_at_every_key() {
     }
 }
 
-/// One string's partials die the sooner the higher they are, and by what its loss asks: the
-/// bridge takes the same of each a second, and the one-pole low-pass, whose T60 is `decay` at
-/// 0 Hz and `high_decay` at 4 kHz, adds a rate that goes as `sin^2(pi f / fs)` for a pole as
-/// small as these. The highest partial here dies faster than the first by that, within a factor
-/// of two: the rails' fractional delay and dispersion lose a little of their own. This is one
-/// string alone; strings side by side also decouple on their bridge partial by partial, which
-/// this does not check.
+/// `b2 / c^2` of the strings C2, C4 and C7 of J. Bensa et al., "The simulation of piano string
+/// vibration", JASA 114, 2003, Table I, in s: the law `rate = c1 + b3 w^2` of the loss a second.
+fn b3(f: f64) -> f64 {
+    let at = |b2: f64, c: f64| (b2 / (c * c)).ln();
+    let (c2, c4, c7) = (at(7.5e-5, 160.9), at(2.7e-4, 329.6), at(2.1e-3, 418.6));
+    let (f2, f4, f7) = (65.406_f64, 261.626_f64, 2_093.005_f64);
+    let between = |a: f64, b: f64, fa: f64, fb: f64| a + (b - a) * (f / fa).ln() / (fb / fa).ln();
+    if f <= f4 {
+        between(c2, c4, f2, f4).exp()
+    } else {
+        between(c4, c7, f4, f7).exp()
+    }
+}
+
+/// One string's fundamental, read as Lehtonen et al. read it, falls 60 dB in the concert grand's
+/// time (Table III), and its partials the sooner the higher they are, by the stiff string's loss:
+/// their rate is the fundamental's plus `b3 (w^2 - w0^2)` (Bensa et al.). This is one string
+/// alone: the strings of a unison beat, and what is read of them falls at other rates.
 #[test]
-fn a_strings_higher_partials_die_sooner() {
-    let c = StruckControls::DEFAULT;
-    let (low, high) = (c.decay.unwrap().get(), c.high_decay.unwrap().get());
-    let shape = |f: f64| (core::f64::consts::PI * f / 48_000.0).sin().powi(2);
+fn a_strings_partials_die_by_a_grands_times() {
     for (midi, count) in [(36, 10), (60, 8), (84, 4)] {
         let k = Key {
             strings: StringCount::One,
             ..key(midi)
         };
-        let (y, _) = play(&k, BLOWS[1], 3.0);
-        let p = found(&y, &k, count);
-        assert!(p.len() + 1 >= count, "{midi}: {} partials", p.len());
-        let rates: Vec<f64> = p
+        let (y, _) = play(&k, BLOWS[1], 6.5);
+        let grand = reference::T60_FUNDAMENTAL_GRAND
             .iter()
-            .map(|p| 60.0 / p.t60_over(Seconds::new(3.0)).unwrap().get())
-            .collect();
-        assert!(rates.is_sorted_by(|a, b| a < b), "{midi}: {rates:?}");
-        let ends = [&p[0], &p[p.len() - 1]].map(|p| shape(p.frequency.get()));
-        let law = 60.0 * (1.0 / high - 1.0 / low) * (ends[1] - ends[0]) / shape(4_000.0);
-        let more = rates[rates.len() - 1] - rates[0];
+            .find(|t| t.key == midi)
+            .unwrap()
+            .seconds;
+        let fundamental = &found(&y, &k, 1)[0];
+        let got = fundamental.t60_over(Seconds::new(6.0)).unwrap().get();
         assert!(
-            more > 0.5 * law && more < 2.0 * law,
-            "{midi}: {more} dB/s more, of {law}: {rates:?}"
+            (got / grand - 1.0).abs() < 0.01,
+            "{midi}: {got} s against {grand}"
         );
+
+        let p = found(&y[..144_000], &k, count);
+        assert!(p.len() + 1 >= count, "{midi}: {} partials", p.len());
+        let square = |f: f64| (core::f64::consts::TAU * f).powi(2);
+        let first = square(p[0].frequency.get());
+        let mut last = 0.0;
+        for partial in &p {
+            let rate = 60.0 / partial.t60_over(Seconds::new(3.0)).unwrap().get();
+            let f = partial.frequency.get();
+            let more = 20.0 * core::f64::consts::E.log10() * b3(k.frequency) * (square(f) - first);
+            let law = 60.0 / grand + more;
+            assert!(
+                (rate / law - 1.0).abs() < 0.03,
+                "{midi} partial {}: {rate} dB/s against {law}",
+                partial.number
+            );
+            assert!(
+                rate > last,
+                "{midi} partial {}: {rate} dB/s",
+                partial.number
+            );
+            last = rate;
+        }
     }
 }

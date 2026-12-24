@@ -13,10 +13,13 @@
 //!   stiffness whose dispersion all-pass stretches the partials above the harmonics.
 //! - [`WaveguideString`] is a string as two traveling waves between two reflecting ends, excited
 //!   and read at a position along it. It can be stiff ([`Inharmonicity`]), lose through one
-//!   low-pass whose two decay times hold at any rate ([`StringLoss`]), and leave its bridge end to
+//!   low-pass whose two decay times hold at any rate or one designed to decay times at two
+//!   frequencies ([`StringLoss`]), and leave its bridge end to
 //!   the caller, so that several strings meet at one bridge.
 //! - [`StruckString`] is one note of a piano: one to three stiff waveguide strings on one bridge,
-//!   mistuned a little, struck by one [`Hammer`]. Its output is the force on the bridge.
+//!   mistuned a little, struck by one [`Hammer`]. Its strings ring for a piano's measured times
+//!   at the note's pitch, or for times given ([`StringDecay`]). Its output is the force on the
+//!   bridge.
 //! - [`Hammer`] is a felt hammer: a mass against a string through a power-law felt with Stulov's
 //!   hysteresis, solved each frame so that it adds no energy.
 //! - [`BowedString`] is the waveguide string with a bow: a nonlinear friction junction ([`BowTable`])
@@ -140,6 +143,7 @@ mod glide;
 mod hammer;
 mod karplus_strong;
 mod loop_bound;
+mod piano_decay;
 mod pick;
 #[cfg(all(test, feature = "serde"))]
 mod serde_tests;
@@ -169,10 +173,11 @@ pub use hammer::{
     HammerMass, StrikeSpeed, StringImpedance,
 };
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
+pub use piano_decay::StringDecay;
 pub use pick::PickComb;
 pub use stiffness::Inharmonicity;
 pub use stretch::DecayStretch;
-pub use string_loss::StringLoss;
+pub use string_loss::{DecayPoint, StringLoss};
 pub use struck_string::{
     BridgeCoupling, StrikePosition, StringCount, StruckControls, StruckString,
 };

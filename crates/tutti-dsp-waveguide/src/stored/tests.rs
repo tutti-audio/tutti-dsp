@@ -8,10 +8,10 @@ use super::*;
 use crate::testing::rings_to;
 use crate::{
     BowedControls, BowedString, Brass, BrassControls, BridgeCoupling, CaptureVelocity, Clarinet,
-    ClarinetControls, ConicalBore, DoubleReed, DoubleReedControls, Flute, FluteControls,
-    HammerControls, HighestPitch, Inharmonicity, KarplusStrong, KarplusStrongControls, LowestPitch,
-    ReflectionPole, StrikeSpeed, StringCount, StringLoss, StruckControls, StruckString,
-    WaveguideControls, WaveguideString,
+    ClarinetControls, ConicalBore, DecayPoint, DoubleReed, DoubleReedControls, Flute,
+    FluteControls, HammerControls, HighestPitch, Inharmonicity, KarplusStrong,
+    KarplusStrongControls, LowestPitch, ReflectionPole, StrikeSpeed, StringCount, StringDecay,
+    StringLoss, StruckControls, StruckString, WaveguideControls, WaveguideString,
 };
 
 const RATE: SampleRate = SampleRate::HZ_48000;
@@ -363,6 +363,14 @@ fn struck(count: StringCount, factor: Option<OversamplingFactor>, f: f64) -> Str
         frequency: Hz::new(f),
         detune: [Cents::new(0.0), Cents::new(2.0), Cents::new(-3.0)],
         coupling: BridgeCoupling::new(0.01).unwrap(),
+        // Times of its own far shorter than a piano's, so that the ring is done within a test.
+        decay: StringDecay::Times {
+            fundamental: Seconds::new(4.0),
+            high: DecayPoint {
+                frequency: Hz::new(4_000.0),
+                time: Seconds::new(1.0),
+            },
+        },
         ..StruckControls::DEFAULT
     });
     s
@@ -653,6 +661,8 @@ fn the_reading_is_done_far_sooner_than_the_ceiling() {
         8,
     );
 
+    // The bridge's loss is part of the strings' times, so the ceiling, which counts the strings'
+    // own, is near the ring.
     let mut s = struck(StringCount::One, None, 262.0);
     strike(&mut s, 2.0, 0);
     assert_done_sooner(
@@ -661,6 +671,6 @@ fn the_reading_is_done_far_sooner_than_the_ceiling() {
         StruckString::tail,
         StruckString::tail_now,
         |s| s.tick(),
-        15,
+        2,
     );
 }

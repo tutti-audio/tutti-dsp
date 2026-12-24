@@ -1,6 +1,7 @@
 use core::cell::Cell;
 
 use tutti_buffers::Float;
+use tutti_dsp_delay_line::loop_gain;
 use tutti_dsp_fir::OversamplingFactor;
 use tutti_units::{
     Amplitude, Cents, Db, Hz, Latency, Normalized, Real, SampleRate, Seconds, Tail, Unit,
@@ -9,9 +10,10 @@ use tutti_units::{
 use crate::decimator::Decimator;
 use crate::hammer::{Hammer, HammerControls, StrikeSpeed, StringImpedance};
 use crate::loop_bound::{LoopBound, joined_tail};
+use crate::piano_decay::StringDecay;
 use crate::stiffness::Inharmonicity;
 use crate::stored::{self, Chain, Stored};
-use crate::string_loss::StringLoss;
+use crate::string_loss::{DecayPoint, StringLoss};
 use crate::tuning::{HighestPitch, LowestPitch};
 use crate::waveguide_string::{WaveguideControls, WaveguideString};
 
@@ -36,6 +38,16 @@ pub struct StrikePosition(f64);
 /// they do against each other keeps all: the prompt sound and the aftersound of G. Weinreich,
 /// "The coupling of piano strings", JASA 62, 1977.
 ///
+/// Strings that ring for times of their own ([`StringDecay::Piano`] and
+/// [`StringDecay::Times`]) count the bridge in those times: their loss filters are designed for
+/// what the bridge leaves of each trip, so what the strings do together decays by the times and what
+/// they do against each other more slowly. The bridge takes at most half of a trip's loss at the
+/// fundamental (in dB), and `kappa` is limited to that at the note's pitch: some `1.7 / (f T60)`,
+/// which is `6e-4` for a middle C of 10 s. Strings that lose nothing of their own
+/// ([`StringDecay::Unbounded`]) take `kappa` as it is. The default is 0, a rigid bridge: what a
+/// resistance takes is the same at every frequency, and measured pianos are nearest with none
+/// of it.
+///
 /// ```
 /// use tutti_dsp_waveguide::BridgeCoupling;
 ///
@@ -43,7 +55,7 @@ pub struct StrikePosition(f64);
 /// assert_eq!(BridgeCoupling::new(0.5), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Unit)]
-#[unit(range(min = 0.0, max = 0.1, neutral = 0.005))]
+#[unit(range(min = 0.0, max = 0.1, neutral = 0.0))]
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct BridgeCoupling(f64);
 
@@ -85,6 +97,9 @@ impl StringCount {
 /// A factor of 2 in dB.
 const TWICE_DB: f64 = 6.020_6;
 
+/// The most of a trip's loss the bridge takes at the fundamental.
+const BRIDGE_SHARE: f64 = 0.5;
+
 /// The most strings of a note.
 const MOST: usize = 3;
 
@@ -107,19 +122,8 @@ pub struct StruckControls {
     /// The wave impedance of one string, limited so that all the note's together are at most
     /// [`StringImpedance::MAX`].
     pub impedance: StringImpedance,
-    /// The T60 of the lowest modes, `None` for no limit, as [`StringLoss::OnePole`]'s `decay`.
-    #[cfg_attr(
-        feature = "serde",
-        serde(deserialize_with = "serde::Deserialize::deserialize")
-    )]
-    pub decay: Option<Seconds>,
-    /// The T60 at 4 kHz, or at a quarter of the sample rate where that is lower, as
-    /// [`StringLoss::OnePole::high_decay`].
-    #[cfg_attr(
-        feature = "serde",
-        serde(deserialize_with = "serde::Deserialize::deserialize")
-    )]
-    pub high_decay: Option<Seconds>,
+    /// How long the strings ring.
+    pub decay: StringDecay,
     /// Where the hammer strikes.
     pub strike: StrikePosition,
     /// How much the strings move their bridge.
@@ -127,15 +131,15 @@ pub struct StruckControls {
 }
 
 impl StruckControls {
-    /// A middle C: 261.63 Hz, `B = 3.8e-4`, strings a cent apart, `Z = 2.06`, a T60 of 8 s at the
-    /// bottom and 1 s at 4 kHz, struck at 0.12 of the length, on a bridge of `kappa = 0.005`.
+    /// A middle C: 261.63 Hz, `B = 3.8e-4`, strings a cent apart, `Z = 2.06`, a piano's decay
+    /// times at its pitch ([`StringDecay::Piano`]), struck at 0.12 of the length, on a rigid
+    /// bridge.
     pub const DEFAULT: Self = Self {
         frequency: Hz::new(261.63),
         inharmonicity: Inharmonicity::new(3.8e-4).unwrap(),
         detune: [Cents::new(-0.5), Cents::new(0.5), Cents::new(0.0)],
         impedance: StringImpedance::NEUTRAL,
-        decay: Some(Seconds::new(8.0)),
-        high_decay: Some(Seconds::new(1.0)),
+        decay: StringDecay::Piano,
         strike: StrikePosition::NEUTRAL,
         coupling: BridgeCoupling::NEUTRAL,
     };
@@ -172,7 +176,8 @@ fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
 ///
 /// # The model
 ///
-/// Each string is a [`WaveguideString`] with its stiffness and [`StringLoss::OnePole`], tuned on
+/// Each string is a [`WaveguideString`] with its stiffness and a one-pole loss filter designed to
+/// the note's [`decay`](StruckControls::decay) times ([`StringLoss::Fitted`]), tuned on
 /// each side of the strike so that the hammer is at exactly
 /// [`strike`](StruckControls::strike) of its sounding length.
 ///
@@ -199,9 +204,11 @@ fn factor_for(highest: Hz, rate: SampleRate) -> Option<OversamplingFactor> {
 /// loop's frames, before the half-bands of an oversampled note, and holds while the string controls
 /// stay put.
 ///
-/// Strings mistuned a little start together, move their bridge and decay fast, and drift into
-/// moving against each other, which decays slowly: beats, and a decay in two stages. With no
-/// coupling they only beat.
+/// Strings mistuned a little beat. On a bridge that moves they start together, move it and decay
+/// fast, and drift into moving against each other, which decays slowly: a decay in two stages,
+/// as far as the bridge's share of the loss goes ([`BridgeCoupling`]). The beats take from the
+/// level of the unison: a note read over a few seconds can fall faster than its strings' own
+/// times.
 ///
 /// # Oversampling
 ///
@@ -342,27 +349,64 @@ impl<F: Float> StruckString<F> {
 
     /// The controls of string `i` as its [`WaveguideString`] takes them.
     fn string_controls(&self, controls: &StruckControls, i: usize) -> WaveguideControls {
-        let f = controls.frequency.get();
-        let note = if f.is_finite() && f > self.highest.get() {
-            self.highest.get()
-        } else {
-            f
-        };
+        let note = self.note(controls);
         let cents = controls.detune[i].get();
         let cents = if cents.is_nan() {
             0.0
         } else {
             cents.clamp(-MOST_DETUNE, MOST_DETUNE)
         };
+        // The times are the note's, not each detuned string's.
+        let (decay, loss) = match Self::times(controls, note) {
+            Some((fundamental, high)) => (Some(fundamental), StringLoss::Fitted { high }),
+            None => (None, StringLoss::OnePole { high_decay: None }),
+        };
         WaveguideControls {
             frequency: Hz::new(note * detune_ratio(Cents::new(cents))),
-            decay: controls.decay,
+            decay,
             excitation: Normalized::new(controls.strike.get()).unwrap_or(Normalized::MIN),
             pickup: Normalized::MIN,
             inharmonicity: controls.inharmonicity,
-            loss: StringLoss::OnePole {
-                high_decay: controls.high_decay,
-            },
+            loss,
+        }
+    }
+
+    /// The pitch the note plays at `controls`: theirs, at most the range's top.
+    fn note(&self, controls: &StruckControls) -> f64 {
+        let f = controls.frequency.get();
+        if f.is_finite() && f > self.highest.get() {
+            self.highest.get()
+        } else {
+            f
+        }
+    }
+
+    /// The T60 at the fundamental and the point above it, `None` for strings with no loss.
+    fn times(controls: &StruckControls, note: f64) -> Option<(Seconds, DecayPoint)> {
+        let decay = match controls.decay {
+            StringDecay::Piano => StringDecay::piano_at(Hz::new(note)),
+            other => other,
+        };
+        match decay {
+            StringDecay::Times { fundamental, high } => Some((fundamental, high)),
+            // `piano_at` returns times.
+            StringDecay::Piano | StringDecay::Unbounded => None,
+        }
+    }
+
+    /// The `kappa` the strings' bridge has at `controls`: theirs, at most what leaves the strings
+    /// their share of the loss of a trip at the fundamental.
+    fn bridge(&self, controls: &StruckControls) -> f64 {
+        let kappa = controls.coupling.get();
+        let note = self.note(controls);
+        let Some((fundamental, _)) = Self::times(controls, note) else {
+            return kappa;
+        };
+        let trip = loop_gain(Seconds::new(1.0 / note), Some(fundamental)).get();
+        if note > 0.0 {
+            kappa.min(0.5 * (1.0 - <f64 as Real>::powf(trip, BRIDGE_SHARE)))
+        } else {
+            kappa
         }
     }
 
@@ -372,9 +416,11 @@ impl<F: Float> StruckString<F> {
     pub fn retarget(&mut self, controls: &StruckControls) {
         self.controls = *controls;
         let mut longest = 0.0f64;
+        let kappa = self.bridge(controls);
         for i in 0..self.count.get() {
             let c = self.string_controls(controls, i);
             if let Some(string) = &mut self.strings[i] {
+                string.set_bridge(1.0 - 2.0 * kappa);
                 string.retarget(&c);
                 longest = longest.max(string.period_of(&c));
             }
@@ -387,7 +433,6 @@ impl<F: Float> StruckString<F> {
             .impedance
             .get()
             .min(StringImpedance::MAX.get() / strings);
-        let kappa = controls.coupling.get();
         self.reflect = F::from_design(2.0 * kappa / strings);
         self.push = F::from_design(2.0 * z * (1.0 - kappa));
         self.load = StringImpedance::new(strings * z).unwrap_or(controls.impedance);
@@ -507,12 +552,13 @@ impl<F: Float> StruckString<F> {
     fn ring(&self, controls: &StruckControls, floor: Db) -> Tail {
         let mut bounds = [LoopBound::SILENT; MOST];
         let count = self.count.get();
+        let keeps = 1.0 - 2.0 * self.bridge(controls);
         for (i, (bound, string)) in bounds
             .iter_mut()
             .zip(self.strings.iter().flatten())
             .enumerate()
         {
-            *bound = string.bound_at(&self.string_controls(controls, i));
+            *bound = string.bound_beside(&self.string_controls(controls, i), keeps);
         }
         joined_tail(&bounds[..count], floor)
     }
@@ -535,7 +581,8 @@ impl<F: Float> StruckString<F> {
     ///
     /// While a hammer is on its way or on the strings the answer is [`Tail::Unknown`]: its force
     /// is not linear. The figure can be some five times the ring of a high note, whose loop is short
-    /// against the dispersion all-passes. A note that decays by `None` is [`Tail::Unbounded`], and so it is whatever
+    /// against the dispersion all-passes. A note of [`StringDecay::Unbounded`] is
+    /// [`Tail::Unbounded`], and so it is whatever
     /// its bridge takes, since what the strings do against each other does not move the bridge.
     /// Above a factor of 1 the figure counts the half-bands as a
     /// [`BowedString`](crate::BowedString::tail)'s does.

@@ -14,7 +14,7 @@ use crate::loop_bound::{Entry, Fraction, LoopBound};
 use crate::stiffness::{self, Dispersion, Inharmonicity, SECTIONS};
 use crate::still_bow::StillBow;
 use crate::stored::{self, Chain, Read, Section, Stage, Stored};
-use crate::string_loss::{ENDS_DELAY, LossDesign, StringLoss};
+use crate::string_loss::{ENDS_DELAY, LossDesign, StringLoss, Targets, allpass_group_delay};
 use crate::tuning::{
     BowedTuning, Interpolator, LowestPitch, StringTuning, period, two_point_average,
 };
@@ -222,7 +222,8 @@ impl<F: Real> WaveguideString<F> {
 
     /// The string of a [`StruckString`](crate::StruckString): its excitation position is where
     /// the hammer strikes, at that very fraction of the sounding length, since each side of it is
-    /// tuned on its own. It takes [`StringLoss::OnePole`] and has no pickup of use.
+    /// tuned on its own. It takes [`StringLoss::Fitted`] or [`StringLoss::OnePole`] and has no
+    /// pickup of use.
     pub(crate) fn struck(lowest: LowestPitch, rate: SampleRate) -> Self {
         let mut string = Self::with(lowest, rate, None);
         // The two sides' all-passes leave up to two frames more of a loop to the rails.
@@ -237,6 +238,7 @@ impl<F: Real> WaveguideString<F> {
             ),
             dispersion: Dispersion::new(),
             coefficient: 0.0,
+            elsewhere: 1.0,
         });
         string.retarget(&WaveguideControls {
             loss: StringLoss::OnePole { high_decay: None },
@@ -292,6 +294,19 @@ impl<F: Real> WaveguideString<F> {
         string
     }
 
+    /// Says what a trip keeps at the bridge a struck string shares, so that a
+    /// [`StringLoss::Fitted`] is designed for what is left. Takes effect at the next retarget.
+    pub(crate) fn set_bridge(&mut self, keeps: f64) {
+        if let Some(struck) = &mut self.struck {
+            struck.elsewhere = keeps;
+        }
+    }
+
+    /// What a trip keeps past the string's own ends: 1 but for a struck string.
+    fn elsewhere(&self) -> f64 {
+        self.struck.as_ref().map_or(1.0, |s| s.elsewhere)
+    }
+
     /// Returns the loop's split at the controls last taken: its whole delay (twice the rail) and the
     /// all-pass.
     #[must_use]
@@ -305,7 +320,8 @@ impl<F: Real> WaveguideString<F> {
     }
 
     /// Returns the round trip's gain `rho` at the controls last taken, the fraction one round trip
-    /// keeps before the ends' averages.
+    /// keeps before the ends' averages: with [`StringLoss::Fitted`], the gain of the fitted
+    /// filter at 0 Hz.
     #[must_use]
     pub fn loop_gain(&self) -> PerTripDecay {
         self.rho
@@ -358,7 +374,8 @@ impl<F: Real> WaveguideString<F> {
     fn apply(&mut self, controls: &WaveguideControls, period: f64) {
         let rho = loop_gain(Seconds::new(period / self.rate.get()), controls.decay);
         self.period = period;
-        let design = self.design(controls, rho, period);
+        let design = self.design(controls, rho, period, self.elsewhere());
+        let rho = design.rho;
         if let Some(interpolator) = &mut self.interpolator {
             let tuning = BowedTuning::design(period, ENDS_DELAY);
             interpolator.weight = F::from_design(tuning.weight().get());
@@ -409,8 +426,40 @@ impl<F: Real> WaveguideString<F> {
 
     /// The split of a loop of `period` frames at `controls`: the loss, the dispersion all-pass,
     /// then the whole delay and the tuning stage that take up what they leave.
-    fn design(&self, controls: &WaveguideControls, rho: PerTripDecay, period: f64) -> Design {
-        let loss = LossDesign::new(controls.loss, controls.decay, rho, period, self.rate);
+    fn design(
+        &self,
+        controls: &WaveguideControls,
+        rho: PerTripDecay,
+        period: f64,
+        elsewhere: f64,
+    ) -> Design {
+        let StringLoss::Fitted { high } = controls.loss else {
+            let loss = LossDesign::new(controls.loss, controls.decay, rho, period, self.rate);
+            return self.split(controls, period, loss, rho);
+        };
+        let targets = Targets {
+            decay: controls.decay,
+            high,
+            elsewhere,
+        };
+        // The filter's gains depend on the loop's group delay, and the all-passes of the loop on
+        // the filter's phase delay. The second is small, so this converges at once.
+        let mut design = self.split(controls, period, LossDesign::Pole(0.0), rho);
+        for _ in 0..2 {
+            let (loss, rho) = targets.design(period, self.rate, |w| design.group_delay(w));
+            design = self.split(controls, period, loss, rho);
+        }
+        design
+    }
+
+    /// The split of a loop of `period` frames with the loss `loss` and the gain `rho`.
+    fn split(
+        &self,
+        controls: &WaveguideControls,
+        period: f64,
+        loss: LossDesign,
+        rho: PerTripDecay,
+    ) -> Design {
         if self.interpolator.is_some() {
             let t = BowedTuning::design(period, ENDS_DELAY);
             let fraction = Fraction::Linear {
@@ -419,6 +468,7 @@ impl<F: Real> WaveguideString<F> {
             };
             return Design {
                 loss,
+                rho,
                 fit: None,
                 split: None,
                 tuning: None,
@@ -430,7 +480,7 @@ impl<F: Real> WaveguideString<F> {
             loss.phase_delay(w)
         });
         if self.struck.is_some() {
-            return Self::struck_design(controls.excitation, period, loss, fit);
+            return Self::struck_design(controls.excitation, period, loss, rho, fit);
         }
         let t = StringTuning::design_within(
             period,
@@ -441,6 +491,7 @@ impl<F: Real> WaveguideString<F> {
         );
         Design {
             loss,
+            rho,
             fit,
             split: None,
             tuning: Some(t),
@@ -456,6 +507,7 @@ impl<F: Real> WaveguideString<F> {
         strike: Normalized,
         period: f64,
         loss: LossDesign,
+        rho: PerTripDecay,
         fit: Option<stiffness::Fit>,
     ) -> Design {
         let w = TAU / period;
@@ -486,8 +538,10 @@ impl<F: Real> WaveguideString<F> {
         );
         Design {
             loss,
+            rho,
             fit,
             split: Some(Split {
+                bridge_allpass: bridge_tuning.coefficient().get(),
                 excite_at: nut_tuning.whole().get() / Self::RAILS,
                 bridge: bridge_tuning.coefficient(),
                 nut_sections: sections,
@@ -1029,7 +1083,9 @@ impl<F: Real> WaveguideString<F> {
             rail: self.rail,
             bow: self.excite_at,
             gain: self.rho.get(),
-            tuning: self.design(&self.controls, self.rho, self.period).fraction,
+            tuning: self
+                .design(&self.controls, self.rho, self.period, self.elsewhere())
+                .fraction,
         }
         .tail(floor);
         self.still_tail.set(Some((floor, tail)));
@@ -1045,8 +1101,15 @@ impl<F: Real> WaveguideString<F> {
 
     /// The round trip of `controls` as the tail bound reads it.
     pub(crate) fn bound_at(&self, controls: &WaveguideControls) -> LoopBound {
+        self.bound_beside(controls, self.elsewhere())
+    }
+
+    /// As [`bound_at`](Self::bound_at) for a struck string on a bridge that keeps `elsewhere` of a
+    /// trip, which [`set_bridge`](Self::set_bridge) would give it.
+    pub(crate) fn bound_beside(&self, controls: &WaveguideControls, elsewhere: f64) -> LoopBound {
         let (period, rho) = self.loop_of(controls);
-        Self::bound_of(rho, &self.design(controls, rho, period))
+        let design = self.design(controls, rho, period, elsewhere);
+        Self::bound_of(design.rho, &design)
     }
 
     /// The round trip of `design` with the gain `rho`: the ends' averages or the one-pole, the
@@ -1077,6 +1140,8 @@ struct Struck<F> {
     dispersion: Dispersion<F>,
     /// The coefficient of the all-pass.
     coefficient: f64,
+    /// What a trip keeps at the bridge the string shares, past its own filter.
+    elsewhere: f64,
 }
 
 /// Where a struck string's loop is cut.
@@ -1088,17 +1153,39 @@ struct Split {
     bridge: AllPassCoefficient,
     /// The dispersion sections on the nut side.
     nut_sections: usize,
+    /// The coefficient of the bridge side's all-pass as a number.
+    bridge_allpass: f64,
 }
 
 /// A loop's split: its loss, its dispersion all-pass and its tuning.
 struct Design {
     loss: LossDesign,
+    /// The gain a trip keeps at 0 Hz.
+    rho: PerTripDecay,
     fit: Option<stiffness::Fit>,
     split: Option<Split>,
     /// The all-pass split; `None` for a bowed string, whose interpolator has its own.
     tuning: Option<StringTuning>,
     whole: usize,
     fraction: Fraction,
+}
+
+impl Design {
+    /// The group delay of the loop of an all-pass string at `w`, in frames: the whole delay and
+    /// that of every filter.
+    fn group_delay(&self, w: f64) -> f64 {
+        let dispersion = self.fit.map_or(0.0, |fit| {
+            SECTIONS as f64 * allpass_group_delay(fit.coefficient, w)
+        });
+        let tuning = self
+            .tuning
+            .map_or(0.0, |t| allpass_group_delay(t.coefficient().get(), w));
+        let bridge = self
+            .split
+            .map_or(0.0, |s| allpass_group_delay(s.bridge_allpass, w));
+        let whole = self.whole as f64;
+        whole + dispersion + tuning + bridge + self.loss.group_delay(w)
+    }
 }
 
 #[cfg(test)]
