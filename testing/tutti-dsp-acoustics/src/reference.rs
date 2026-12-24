@@ -10,12 +10,18 @@
 //! - **Lehtonen**: H.-M. Lehtonen, H. Penttinen, J. Rauhala and V. Valimaki, "Analysis and
 //!   modeling of piano sustain-pedal effects", JASA 122, 2007, Tables II and III: a Yamaha
 //!   concert grand.
+//! - **Iowa**: the University of Iowa Musical Instrument Samples of a Steinway model B, a grand,
+//!   recorded in a room with a Neumann KM84: C2, C4 and C6 at pp, mf and ff. The figures are read
+//!   from them by this crate: the louder channel, the first six seconds from the onset.
 //! - **Rigaud**: F. Rigaud, B. David and L. Daudet, "A parametric model and estimation techniques
-//!   for the inharmonicity and tuning of the piano", JASA 133, 2013.
+//!   for the inharmonicity and tuning of the piano", JASA 133, 2013. Its six pianos are four
+//!   grands, an upright and a synthesizer of a sampled grand (section IV A).
 //! - **Weinreich**: G. Weinreich, "The coupled motion of piano strings", in *Five Lectures*, 1990
 //!   (after his "Coupled piano strings", JASA 62, 1977).
-//! - **Wogram**: K. Wogram, "The strings and the soundboard", in *Five Lectures*, 1990: a small
-//!   upright.
+//!
+//! The decay figures are all of grands. The one figure here that takes in an upright is
+//! [`treble_inharmonicity`]. The sources of the contact times and of Weinreich's two stages do not
+//! name the instrument.
 //!
 //! Not here, because no figure of them was found in a source that could be read: a table of `B`
 //! for the bass bridge's strings (H. A. Conklin, JASA 100, 1996) and the felt's largest force
@@ -108,40 +114,63 @@ pub const T60_NOTE_GRAND: [DecayTime; 5] = [
     time(84, 12.0),
 ];
 
-/// The early decay time of the whole note, `T20`, at one key and over its neighbours.
+/// The least and the most of a figure over the blows it can be read at.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EarlyDecay {
-    /// The key.
-    pub key: u8,
-    /// At the key, in seconds.
-    pub at_key: f64,
-    /// The least of the keys within three semitones.
+pub struct Spread {
+    /// The least.
     pub least: f64,
-    /// The most of them.
+    /// The most.
     pub most: f64,
 }
 
-/// `T20` of a small upright (Wogram, "Decay of the piano tone", Fig. 11), read off the figure to
-/// about 0.1 s. Neighbouring keys differ up to five to one, so the spread of the keys around a
-/// note is what the figure gives for it.
-pub const T20_UPRIGHT: [EarlyDecay; 3] = [
-    EarlyDecay {
+const fn spread(least: f64, most: f64) -> Spread {
+    Spread { least, most }
+}
+
+/// The decay of one key of a grand (Iowa). A blow whose recording reads no figure, for its noise,
+/// is left out of that figure's [`Spread`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrandDecay {
+    /// The key.
+    pub key: u8,
+    /// `T20` of the whole note ([`t20`](fn@crate::t20)), in seconds.
+    pub t20: Spread,
+    /// The T60 of the fundamental over six seconds ([`Partial::t60_over`](crate::Partial::t60_over)),
+    /// in seconds.
+    pub t60: Spread,
+    /// The rate of the fundamental before its knee, the prompt sound, in dB/s.
+    pub prompt: Spread,
+    /// Where the fundamental's two lines meet, in seconds.
+    pub knee: Spread,
+    /// The rate after the knee, the aftersound, in dB/s.
+    pub aftersound: Spread,
+}
+
+/// C2, C4 and C6 (Iowa). C6 shows two stages at ff alone.
+pub const DECAY_GRAND: [GrandDecay; 3] = [
+    GrandDecay {
         key: 36,
-        at_key: 3.5,
-        least: 3.0,
-        most: 5.2,
+        t20: spread(4.47, 4.67),
+        t60: spread(27.5, 32.55),
+        prompt: spread(1.84, 3.15),
+        knee: spread(2.95, 3.0),
+        aftersound: spread(1.17, 1.37),
     },
-    EarlyDecay {
+    GrandDecay {
         key: 60,
-        at_key: 1.6,
-        least: 1.5,
-        most: 3.5,
+        t20: spread(0.77, 1.10),
+        t60: spread(11.29, 14.71),
+        prompt: spread(28.61, 30.86),
+        knee: spread(1.20, 1.29),
+        aftersound: spread(1.63, 2.48),
     },
-    EarlyDecay {
+    GrandDecay {
         key: 84,
-        at_key: 1.1,
-        least: 0.65,
-        most: 1.1,
+        t20: spread(0.22, 0.73),
+        t60: spread(7.83, 8.36),
+        prompt: spread(7.17, 18.26),
+        knee: spread(1.37, 1.37),
+        aftersound: spread(6.08, 6.08),
     },
 ];
 
@@ -172,6 +201,13 @@ mod tests {
     /// a half keys.
     #[test]
     fn the_tables_show_their_sources_trends() {
+        for d in DECAY_GRAND {
+            for s in [d.t20, d.t60, d.prompt, d.knee, d.aftersound] {
+                assert!(s.least > 0.0 && s.least <= s.most, "{d:?}");
+            }
+            // The prompt sound falls faster than the aftersound.
+            assert!(d.prompt.least > d.aftersound.most, "{d:?}");
+        }
         for c in CONTACT_TIMES {
             assert!(c.fortissimo <= c.mezzo_forte && c.mezzo_forte <= c.pianissimo);
         }

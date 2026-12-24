@@ -1,6 +1,27 @@
-//! The struck strings against measured pianos (`tutti_dsp_acoustics::reference`, which gives each
+//! The struck strings against measured grands (`tutti_dsp_acoustics::reference`, which gives each
 //! figure's source): C2, C4 and C6 with the crate's default decay, detuning and bridge, but where a test
 //! says otherwise.
+//!
+//! # Findings
+//!
+//! Figures of the decay that are outside the grands', each as this model reads at a blow of 3 m/s,
+//! with the grand's beside it. No test pins them.
+//!
+//! - **C4's fundamental, prompt sound:** 33.1 dB/s against 28.6 to 30.9, with the knee at 1.11 s
+//!   against 1.20 to 1.29.
+//! - **C4's fundamental, aftersound:** the two locked strings beat to a null at 1.37 s, 70 dB under
+//!   the start, after which the level falls some 3.3 dB/s against 1.6 to 2.5. The two-line fit
+//!   ends at the null, so it does not read this stage.
+//! - **C4's fundamental, T60 over 6 s:** 7.3 s against 10.3 (Lehtonen) to 14.7 (Iowa).
+//! - **C6's fundamental, T60 over 6 s:** 5.9 s against 7.8 (Iowa) to 9.0 (Lehtonen).
+//! - **C6's fundamental, the two stages:** its strings are not locked and beat, with nulls at
+//!   0.85 and 1.9 s, so no knee is there to read (the grand's prompt sound is 7 to 18 dB/s): the
+//!   two-line fit gives 42 dB/s over 3 s of signal and 7.3 over 6.
+//! - **T20 of the note:** 7.2 s at C2 against 4.5 to 4.7, and 0.62 s at C4 against 0.77 to 1.10.
+//! - **Partial trends:** the T60s over 3 s do not fall with the partial's number at C2
+//!   (18.0, 14.6, 10.4, 5.4, 5.6, 8.1, 13.3, 25.2, 59.6 and 188 s for partials 1 to 10) or at C4
+//!   (4.3, 5.1, 5.7, 10.9, 14.1, 6.9, 5.8 and 4.2 s for 1 to 8), as strings a cent apart on a
+//!   bridge with no reactance beat.
 
 use tutti_dsp_acoustics::reference::{self, CONTACT_READING, CONTACT_TIMES};
 use tutti_dsp_acoustics::{Partial, contact_time, inharmonicity, partials, spectral_centroid};
@@ -215,4 +236,44 @@ fn a_strings_partials_die_by_their_own_times() {
             last = rate;
         }
     }
+}
+
+/// The reference's figures of `midi` from the Iowa grand.
+fn grand(midi: u8) -> reference::GrandDecay {
+    *reference::DECAY_GRAND
+        .iter()
+        .find(|d| d.key == midi)
+        .unwrap()
+}
+
+/// C2's fundamental, read as Lehtonen et al. read it, falls 60 dB in a time between the two
+/// grands': the Yamaha's (Table III) and the Steinway's (Iowa).
+#[test]
+fn the_bass_fundamental_dies_in_a_grands_time() {
+    let k = key(36);
+    let (y, _) = play(&k, BLOWS[1], 6.5);
+    let got = found(&y, &k, 1)[0]
+        .t60_over(Seconds::new(6.0))
+        .unwrap()
+        .get();
+    let yamaha = reference::T60_FUNDAMENTAL_GRAND
+        .iter()
+        .find(|t| t.key == 36)
+        .unwrap()
+        .seconds;
+    let steinway = grand(36).t60;
+    let (least, most) = (yamaha.min(steinway.least), yamaha.max(steinway.most));
+    assert!(got > least && got < most, "{got} s, {least} to {most}");
+}
+
+/// C6 falls its first 20 dB in the Iowa grand's time.
+#[test]
+fn the_top_note_falls_20_db_in_a_grands_time() {
+    let k = key(84);
+    let (y, _) = play(&k, BLOWS[1], 3.0);
+    let range = grand(84).t20;
+    let got = tutti_dsp_acoustics::t20(&y, SampleRate::HZ_48000)
+        .unwrap()
+        .get();
+    assert!(got > range.least && got < range.most, "{got} s, {range:?}");
 }
