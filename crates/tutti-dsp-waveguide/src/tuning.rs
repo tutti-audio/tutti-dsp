@@ -209,14 +209,55 @@ impl BowedTuning {
         let whole = 2.0 * <f64 as Real>::floor(remaining / 2.0);
         let d = remaining - whole;
         let f = d - <f64 as Real>::floor(d);
-        let late = <f64 as Real>::sin(f * w);
-        let a = late / (late + <f64 as Real>::sin((1.0 - f) * w));
+        let a = linear_weight(f, w);
         Self {
             // `whole` is at least 6, since `period` is at least `shortest_period(2)`.
             whole: NonZeroUsize::new(whole as usize).unwrap_or(NonZeroUsize::MIN),
             interpolator_delay: SampleSpan::clamped(d),
             weight: Normalized::clamped(a),
         }
+    }
+}
+
+/// The weight `a` that gives the linear interpolator `(1 - a) + a z^-1` the phase delay `f`, from 0
+/// to 1, at the angular frequency `w` in `(0, pi)`: see [`BowedTuning`].
+pub(crate) fn linear_weight(f: f64, w: f64) -> f64 {
+    let late = <f64 as Real>::sin(f * w);
+    late / (late + <f64 as Real>::sin((1.0 - f) * w))
+}
+
+/// The linear interpolator `z^-k ((1 - a) + a z^-1)` of a bowed string's and a flute's tuning.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Interpolator<F> {
+    /// The weight `a`.
+    pub(crate) weight: F,
+    /// The whole frames `k`, 0 or 1.
+    pub(crate) frames: usize,
+    /// The last two inputs, the newer first.
+    past: [F; 2],
+}
+
+impl<F: Real> Interpolator<F> {
+    pub(crate) const SILENT: Self = Self {
+        weight: F::ZERO,
+        frames: 0,
+        past: [F::ZERO; 2],
+    };
+
+    #[inline]
+    pub(crate) fn tick(&mut self, x: F) -> F {
+        let at = [x, self.past[0], self.past[1]];
+        let (newer, older) = (at[self.frames], at[self.frames + 1]);
+        self.past = [x, self.past[0]];
+        newer + self.weight * (older - newer)
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.past = [F::ZERO; 2];
+    }
+
+    pub(crate) fn is_at_rest(&self) -> bool {
+        self.past == [F::ZERO; 2]
     }
 }
 

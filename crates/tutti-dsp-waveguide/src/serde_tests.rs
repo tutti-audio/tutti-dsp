@@ -5,8 +5,8 @@ use tutti_units::{Hz, Normalized, Seconds};
 
 use crate::{
     BowTable, BowedControls, CaptureVelocity, ClarinetControls, DecayStretch, DynamicsBandwidth,
-    Inharmonicity, KarplusStrongControls, LowestPitch, ReedClosure, ReedSlope, ReedTable,
-    ReflectionPole, WaveguideControls,
+    FluteControls, Inharmonicity, JetRatio, KarplusStrongControls, LowestPitch, ReedClosure,
+    ReedSlope, ReedTable, ReflectionPole, WaveguideControls,
 };
 
 fn round_trip<T>(value: &T) -> T
@@ -137,6 +137,14 @@ fn the_string_and_clarinet_controls_round_trip() {
         round_trip(&ClarinetControls::DEFAULT),
         ClarinetControls::DEFAULT
     );
+    let flute = FluteControls {
+        frequency: Hz::new(587.0),
+        jet: JetRatio::new(0.25).unwrap(),
+        reflection: ReflectionPole::new(-0.3).unwrap(),
+        noise: Normalized::new(0.1).unwrap(),
+    };
+    assert_eq!(round_trip(&flute), flute);
+    assert_eq!(round_trip(&FluteControls::DEFAULT), FluteControls::DEFAULT);
 }
 
 #[test]
@@ -155,6 +163,9 @@ fn the_controls_refuse_a_field_outside_its_range() {
     ));
     assert!(refused::<ClarinetControls>(
         r#"{"frequency":220.0,"reed":{"closure":0.5,"slope":0.5},"reflection":0.5}"#
+    ));
+    assert!(refused::<FluteControls>(
+        r#"{"frequency":440.0,"jet":0.0,"reflection":-0.5,"noise":0.0}"#
     ));
     // A field left out is not defaulted.
     assert!(refused::<WaveguideControls>(

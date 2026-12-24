@@ -3,7 +3,7 @@ name = "tutti-dsp-waveguide"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Strings and winds as digital waveguides: the Karplus-Strong string with its all-pass tuning, the two-rail waveguide string, a bowed string with a friction table and a single-reed clarinet"
+description = "Strings and winds as digital waveguides: the Karplus-Strong string with its all-pass tuning, the two-rail waveguide string, a bowed string with a friction table, a single-reed clarinet and a jet-drive flute"
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -20,7 +20,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-# `Serialize` and `Deserialize` of the string and clarinet controls, the bow and reed tables, and the
+# `Serialize` and `Deserialize` of the string, clarinet and flute controls, the bow and reed tables, and the
 # range-checked values they hold. Off by default, and it enables no `std`.
 serde = ["dep:serde", "tutti-units/serde"]
 
@@ -36,6 +36,8 @@ tutti-dsp-delay-line.workspace = true
 tutti-dsp-interpolation.workspace = true
 # `FirstOrder`, the two-point average of the loss filter.
 tutti-dsp-section.workspace = true
+# `Noise`, the seeded white noise of a flute's breath.
+tutti-dsp-noise.workspace = true
 # `TAIL_FLOOR`, the level a tail is measured to, linked from the `tail` docs.
 tutti-dsp-lti.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.

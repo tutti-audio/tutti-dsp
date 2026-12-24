@@ -1,5 +1,5 @@
 //! String and wind models: the Karplus-Strong plucked string, a two-wave digital waveguide string,
-//! a bowed string and a clarinet, tuned to a given pitch.
+//! a bowed string, a clarinet and a flute, tuned to a given pitch.
 //!
 //! Based on Julius O. Smith, *Physical Audio Signal Processing* ("Digital Waveguide Models"),
 //! cited as *PASP* and found at <https://ccrma.stanford.edu/~jos/pasp/>, and on Jaffe and Smith,
@@ -19,6 +19,8 @@
 //!   the open end and a single reed ([`ReedTable`]) at the mouthpiece, driven by the mouth
 //!   pressure (PASP, "Single-Reed Instruments"). PASP gives its reed table in closed form; its
 //!   bow table only as a figure, so [`BowTable`] documents the closed form this crate uses.
+//! - [`Flute`] is an open bore as one delay loop, driven by an air jet: a delay of a fraction of
+//!   the period ([`JetRatio`]) and a sigmoid, with seeded noise in the breath.
 //! - [`LowestPitch`] sizes the lines of all of them, and [`StringTuning`] is how a loop of one period is
 //!   split into whole frames of delay and a first-order all-pass.
 //!
@@ -31,7 +33,8 @@
 //! the string's lowest and the highest its tuning designs (`fs / 6` for a [`KarplusStrong`] and
 //! `fs / 8` for a [`WaveguideString`] and a [`BowedString`]). The loop of a [`Clarinet`] inverts the
 //! wave once per trip, so the trip is half a period (the loop's phase is a half turn at the
-//! fundamental) and its highest pitch is `fs / 6`; its `tail` is `Tail::Unknown` while it is blown.
+//! fundamental) and its highest pitch is `fs / 6`; the highest of a [`Flute`] is `fs / 8`. The
+//! `tail` of a clarinet or a flute is `Tail::Unknown` while it is blown.
 //!
 //! [`Tail`](tutti_units::Tail) is how long a processor keeps producing output after its input has
 //! gone silent; a `tail` here may be longer than the true ring-out but never shorter, and
@@ -55,11 +58,12 @@
 //!
 //! The crate is `no_std` and uses `alloc` for the lines. It depends on `tutti-units`,
 //! `tutti-dsp-delay-line` (the lines and the all-pass), `tutti-dsp-interpolation`,
-//! `tutti-dsp-section` (the loss filter) and `tutti-dsp-lti` (the tail floor).
+//! `tutti-dsp-section` (the loss filter), `tutti-dsp-noise` (a flute's breath) and
+//! `tutti-dsp-lti` (the tail floor).
 //!
 //! # Features
 //!
-//! - `serde` (off by default): `Serialize` and `Deserialize` of the string and clarinet controls, the bow and reed tables, and the range-checked values they hold. It enables no `std`.
+//! - `serde` (off by default): `Serialize` and `Deserialize` of the string, clarinet and flute controls, the bow and reed tables, and the range-checked values they hold. It enables no `std`.
 //!
 //! # Examples
 //!
@@ -92,6 +96,7 @@ extern crate alloc;
 mod bowed_string;
 mod clarinet;
 mod dynamics;
+mod flute;
 mod glide;
 mod karplus_strong;
 mod loop_bound;
@@ -110,6 +115,7 @@ mod waveguide_string;
 pub use bowed_string::{BowTable, BowedControls, BowedString, CaptureVelocity};
 pub use clarinet::{Clarinet, ClarinetControls, ReedClosure, ReedSlope, ReedTable, ReflectionPole};
 pub use dynamics::DynamicsBandwidth;
+pub use flute::{Flute, FluteControls, JetRatio};
 pub use karplus_strong::{KarplusStrong, KarplusStrongControls};
 pub use pick::PickComb;
 pub use stiffness::Inharmonicity;

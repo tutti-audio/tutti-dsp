@@ -11,7 +11,9 @@ use tutti_units::{
 use crate::glide::Glide;
 use crate::loop_bound::{Entry, Fraction, LoopBound};
 use crate::still_bow::StillBow;
-use crate::tuning::{BowedTuning, LowestPitch, StringTuning, period, two_point_average};
+use crate::tuning::{
+    BowedTuning, Interpolator, LowestPitch, StringTuning, period, two_point_average,
+};
 
 /// The pitch, decay time and positions of a [`WaveguideString`]. Positions run along the string
 /// from the nut (0), the end where the string is fixed, to the bridge (1), the end that carries its
@@ -579,41 +581,6 @@ impl<F: Real> WaveguideString<F> {
             dispersion: None,
             front: 0.0,
         }
-    }
-}
-
-/// The linear interpolator `z^-k ((1 - a) + a z^-1)` of a bowed string's tuning ([`BowedTuning`]).
-#[derive(Clone, Copy, Debug)]
-struct Interpolator<F> {
-    /// The weight `a`.
-    weight: F,
-    /// The whole frames `k`, 0 or 1.
-    frames: usize,
-    /// The last two inputs, the newer first.
-    past: [F; 2],
-}
-
-impl<F: Real> Interpolator<F> {
-    const SILENT: Self = Self {
-        weight: F::ZERO,
-        frames: 0,
-        past: [F::ZERO; 2],
-    };
-
-    #[inline]
-    fn tick(&mut self, x: F) -> F {
-        let at = [x, self.past[0], self.past[1]];
-        let (newer, older) = (at[self.frames], at[self.frames + 1]);
-        self.past = [x, self.past[0]];
-        newer + self.weight * (older - newer)
-    }
-
-    fn reset(&mut self) {
-        self.past = [F::ZERO; 2];
-    }
-
-    fn is_at_rest(&self) -> bool {
-        self.past == [F::ZERO; 2]
     }
 }
 
