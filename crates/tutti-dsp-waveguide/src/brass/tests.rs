@@ -277,6 +277,25 @@ fn a_loose_lip_widens_the_pitch_bound() {
     }
 }
 
+/// Lips moved 150 cents above those of `lip_for` take the fourth harmonic over 30 cents sharp;
+/// moved 150 cents below they flatten it by under 5, the outward-striking valve staying above the
+/// bore's resonance.
+#[test]
+fn lips_below_the_note_barely_flatten_it() {
+    let note = 466.0;
+    let off_at = |moved: f64| {
+        let c = controls(116.5, 4);
+        let c = BrassControls {
+            lip: Hz::new(c.lip.get() * (moved / 1_200.0).exp2()),
+            ..c
+        };
+        pitch(&c, 1_200.0, 48_000.0, note, 0.8, 1.0).0
+    };
+    let [below, at, above] = [-150.0, 0.0, 150.0].map(off_at);
+    assert!(below - at < 0.0 && below - at > -5.0, "{at} then {below}");
+    assert!(above - at > 30.0, "{at} then {above}");
+}
+
 /// Up to the twelfth harmonic the lips of `lip_for` sound the one they are set for; the fourteenth
 /// of a 116.5 Hz bore sounds its thirteenth.
 #[test]

@@ -283,8 +283,10 @@ impl ClosedBore {
 ///
 /// Lips set by `lip_for` for a bore up to 233 Hz sound harmonics up to the twelfth. Higher up the
 /// neighbours are so close that they may sound the one below, as the fourteenth of a 116.5 Hz bore
-/// does. Lips set off the note by a little lip it sharp or flat; far off it they lock to another
-/// harmonic.
+/// does. Lips set a little above [`lip_for`](BrassControls::lip_for)'s lip the note sharp. Set below
+/// it they barely flatten it, by under 5 cents at the default damping: an outward-striking valve
+/// does not sound below the bore's resonance, which the bore's correction leaves just under the
+/// note. Far off the note they lock to another harmonic.
 ///
 /// # Oversampling
 ///
