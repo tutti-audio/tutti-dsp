@@ -5,6 +5,8 @@
 
 use super::*;
 
+use core::num::NonZeroU32;
+
 const RATE: f64 = 48_000.0;
 
 fn lfo(wave: LfoWave) -> Lfo {
@@ -662,4 +664,207 @@ fn a_delay_that_ends_past_a_wrap_of_the_clock_counts_from_its_end() {
             "frame {frame}: {got} against cycle {cycle}"
         );
     }
+}
+
+/// 1 Hz at 64 Hz: 64 frames a cycle and a step of exactly `2^-6`, so a frame count is an exact
+/// phase.
+fn cycle_of_64(wave: LfoWave) -> Lfo {
+    Lfo::new(wave, Hz::new(1.0), SampleRate::new(64.0).unwrap())
+}
+
+/// The LFO at `frames` frames, fractions included, from its start.
+fn at(mut lfo: Lfo, frames: f64) -> Lfo {
+    lfo.locate(frames / 64.0);
+    lfo
+}
+
+/// A pulse of 12.5, 25, 50 and 75 % of 64 frames is 1 for 8, 16, 32 and 48 frames: 1 inside its
+/// width, -1 outside, and halfway across each jump on the frame of it (PolyBLEP).
+#[test]
+fn a_pulse_is_high_for_exactly_its_part_of_the_cycle() {
+    for (width, high) in [
+        (PulseWidth::EIGHTH, 8),
+        (PulseWidth::QUARTER, 16),
+        (PulseWidth::HALF, 32),
+        (PulseWidth::THREE_QUARTERS, 48),
+    ] {
+        let mut lfo = cycle_of_64(LfoWave::Pulse { width });
+        for n in 0..192 {
+            let frame = n % 64;
+            let want = if frame == 0 || frame == high {
+                0.0
+            } else if frame < high {
+                1.0
+            } else {
+                -1.0
+            };
+            assert_eq!(lfo.value().get(), want, "{high} of 64, frame {n}");
+            lfo.advance(frames(1));
+        }
+        // Half a frame either side of the falling jump of -2 the PolyBLEP step is `(1/2)^2 / 2` of
+        // it.
+        let lfo = cycle_of_64(LfoWave::Pulse { width });
+        let edge = f64::from(high);
+        assert_eq!(at(lfo, edge - 0.5).value().get(), 0.75);
+        assert_eq!(at(lfo, edge + 0.5).value().get(), -0.75);
+    }
+}
+
+/// Sample and hold twice a cycle takes a new value at frames 0 and 32 of 64, and they are the
+/// values sample and hold takes cycle by cycle under the same seed.
+#[test]
+fn sample_and_hold_twice_changes_at_the_start_and_the_middle_of_a_cycle() {
+    let once = LfoWave::SampleAndHold { seed: 7 };
+    let values: Vec<f64> = (0..6)
+        .map(|n| once.value_in_cycle(n, RunningPhase::ZERO).get())
+        .collect();
+    assert!(values.windows(2).all(|w| w[0] != w[1]), "{values:?}");
+    let mut lfo = cycle_of_64(LfoWave::SampleAndHoldTwice { seed: 7 });
+    for n in 0..192_usize {
+        let half = n / 32;
+        if n % 32 != 0 {
+            assert_eq!(lfo.value().get(), values[half], "frame {n}");
+        } else if n > 0 {
+            let midway = (values[half - 1] + values[half]) / 2.0;
+            assert!((lfo.value().get() - midway).abs() < 1e-15, "frame {n}");
+        }
+        lfo.advance(frames(1));
+    }
+}
+
+/// With two cycles a saw ramps twice and then gives 0: halfway from its last value, 1, on the
+/// frame of the stop, and the clock runs on. The count starts at the end of the delay.
+#[test]
+fn a_count_of_cycles_stops_the_output_after_exactly_that_many() {
+    let two = cycle_of_64(LfoWave::Sawtooth).with_cycles(NonZeroU32::new(2).unwrap());
+    let delayed = two.with_delay(Seconds::new(10.0 / 64.0));
+    for (mut lfo, delay) in [(two, 0), (delayed, 10)] {
+        lfo.advance(frames(delay));
+        for n in 0..300 {
+            let got = lfo.value().get();
+            match n {
+                0 | 64 => assert!(got.abs() < 1e-15, "frame {n}: {got}"),
+                128 => assert!((got - 0.5).abs() < 1e-15, "frame {n}: {got}"),
+                n if n < 128 => {
+                    assert_eq!(got, 2.0 * f64::from(n % 64) / 64.0 - 1.0, "frame {n}");
+                }
+                _ => assert_eq!(got, 0.0, "frame {n}"),
+            }
+            lfo.advance(frames(1));
+        }
+        assert_eq!(lfo.cycles(), (300 + delay) as f64 / 64.0);
+    }
+    // Half a frame before the stop: the saw's `63.5 / 32 - 1`, less `(1/2)^2 / 2` of the jump.
+    assert!((at(two, 127.5).value().get() - (63.5 / 32.0 - 1.0 - 0.125)).abs() < 1e-15);
+    assert!((at(two, 128.5).value().get() - 0.125).abs() < 1e-15);
+}
+
+/// A phase that runs backwards stops after the same count.
+#[test]
+fn a_count_of_cycles_stops_a_phase_that_runs_backwards() {
+    let mut lfo = Lfo::new(
+        LfoWave::Triangle,
+        Hz::new(-1.0),
+        SampleRate::new(64.0).unwrap(),
+    )
+    .with_cycles(NonZeroU32::MIN);
+    lfo.advance(frames(48));
+    assert_eq!(lfo.value().get(), 1.0);
+    lfo.advance(frames(32));
+    assert_eq!(lfo.value().get(), 0.0);
+}
+
+/// Four levels over 64 frames are 16 frames each, halfway across each jump on its frame, the
+/// jump from the last level back to the first included.
+#[test]
+fn a_step_sequence_holds_each_level_for_its_share_of_the_cycle() {
+    let levels = [0.5, -1.0, 0.25, 1.0].map(Bipolar::clamped);
+    let mut lfo = cycle_of_64(LfoWave::Sine);
+    for n in 0..192_usize {
+        let (step, into) = (n / 16 % 4, n % 16);
+        let want = if into == 0 {
+            (levels[(step + 3) % 4].get() + levels[step].get()) / 2.0
+        } else {
+            levels[step].get()
+        };
+        assert_eq!(lfo.stepped(&levels).get(), want, "frame {n}");
+        lfo.advance(frames(1));
+    }
+    let lfo = cycle_of_64(LfoWave::Sine);
+    // The jump from 0.5 to -1 is -1.5: an eighth of it either side of the edge at frame 16.
+    assert_eq!(at(lfo, 15.5).stepped(&levels).get(), 0.5 - 1.5 * 0.125);
+    assert_eq!(at(lfo, 16.5).stepped(&levels).get(), -1.0 + 1.5 * 0.125);
+    assert_eq!(lfo.stepped(&[]).get(), 0.0);
+    let delayed = lfo.with_delay(Seconds::new(1.0));
+    assert_eq!(delayed.stepped(&levels).get(), 0.5);
+}
+
+/// A sum of a triangle at the rate and a sine at four times it, each scaled and offset, is that
+/// sum of the closed forms at every frame, and after a million cycles too.
+#[test]
+fn sub_waves_are_summed_at_their_ratios_offsets_and_scales() {
+    let waves = [
+        SubWave {
+            offset: 0.25,
+            scale: 0.5,
+            ..SubWave::new(LfoWave::Triangle)
+        },
+        SubWave {
+            ratio: FrequencyRatio::new(4.0).unwrap(),
+            offset: -0.125,
+            scale: 1.5,
+            ..SubWave::new(LfoWave::Sine)
+        },
+    ];
+    let want = |frame: usize| {
+        let p = (frame % 64) as f64 / 64.0;
+        let triangle = if p < 0.25 {
+            4.0 * p
+        } else if p < 0.75 {
+            2.0 - 4.0 * p
+        } else {
+            4.0 * p - 4.0
+        };
+        let sine = (core::f64::consts::TAU * 4.0 * p).sin();
+        0.25 + 0.5 * triangle - 0.125 + 1.5 * sine
+    };
+    let mut lfo = cycle_of_64(LfoWave::Square);
+    for n in 0..128 {
+        assert!((lfo.mix(&waves) - want(n)).abs() < 1e-12, "frame {n}");
+        lfo.advance(frames(1));
+    }
+    lfo.advance(frames(64_000_000 + 5));
+    assert!((lfo.mix(&waves) - want(5)).abs() < 1e-12);
+    assert_eq!(lfo.mix(&[]), 0.0);
+}
+
+/// A ratio that is not whole keeps its own cycles: a sample and hold at 1.5 times the rate
+/// changes every `64 / 1.5` frames, and a square at twice the rate jumps every 16 frames,
+/// band-limited over its own step: a quarter frame before a jump of -2 is `1 - (3/4)^2` there. The count is of the LFO's cycles, and the delay gives the sum of the start values.
+#[test]
+fn sub_waves_count_their_own_cycles_under_the_lfos_clock() {
+    let values = LfoWave::SampleAndHold { seed: 3 };
+    let slow = [SubWave {
+        ratio: FrequencyRatio::new(1.5).unwrap(),
+        ..SubWave::new(values)
+    }];
+    let lfo = cycle_of_64(LfoWave::Sine);
+    // Positions 0.5, 1.5 and 2.5 of the wave's own cycles.
+    for (frame, cycle) in [(64.0 / 3.0, 0), (64.0, 1), (320.0 / 3.0, 2)] {
+        let want = values.value_in_cycle(cycle, RunningPhase::ZERO).get();
+        assert_eq!(at(lfo, frame).mix(&slow), want, "{frame}");
+    }
+    let square = [SubWave {
+        ratio: FrequencyRatio::OCTAVE,
+        ..SubWave::new(LfoWave::Square)
+    }];
+    for (frame, want) in [(15.0, 1.0), (16.0, 0.0), (17.0, -1.0), (15.75, 0.4375)] {
+        assert_eq!(at(lfo, frame).mix(&square), want, "{frame}");
+    }
+    let one = lfo.with_cycles(NonZeroU32::MIN);
+    assert_eq!(at(one, 65.0).mix(&square), 0.0);
+    let delayed = lfo.with_delay(Seconds::new(1.0));
+    let both = [slow[0], square[0]];
+    let start = values.start().get() + 1.0;
+    assert_eq!(delayed.mix(&both), start);
 }

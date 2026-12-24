@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde::de::value::{Error as ValueError, MapDeserializer, SeqDeserializer};
 use serde::de::{Deserializer, IntoDeserializer, Visitor};
 
-use crate::{BlitWave, LfoWave, MinBlepTable, MinBlepWave, OscillatorWave};
+use crate::{BlitWave, LfoWave, MinBlepTable, MinBlepWave, OscillatorWave, PulseWidth, SubWave};
 
 fn round_trip<T>(value: &T) -> T
 where
@@ -39,9 +39,24 @@ fn the_waves_round_trip() {
         LfoWave::Sawtooth,
         LfoWave::SawtoothDown,
         LfoWave::SampleAndHold { seed: u64::MAX },
+        LfoWave::SampleAndHoldTwice { seed: 5 },
+        LfoWave::Pulse {
+            width: PulseWidth::EIGHTH,
+        },
     ] {
         assert_eq!(round_trip(&wave), wave);
     }
+}
+
+#[test]
+fn a_sub_wave_round_trips() {
+    let wave = SubWave {
+        ratio: tutti_units::FrequencyRatio::OCTAVE,
+        offset: -0.25,
+        scale: 0.5,
+        ..SubWave::new(LfoWave::Square)
+    };
+    assert_eq!(round_trip(&wave), wave);
 }
 
 #[test]

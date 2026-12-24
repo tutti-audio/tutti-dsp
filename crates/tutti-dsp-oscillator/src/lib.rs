@@ -37,8 +37,10 @@
 //! one from a windowed sinc.
 //!
 //! An [`Lfo`] is a low-frequency oscillator for modulating parameters: a sine, triangle, square,
-//! saw or random wave ([`LfoWave`]; sample and hold, and smooth random, take a new value a cycle from
-//! a seed with no state) at a rate in hertz, with an optional delay and fade-in. Advance it by a
+//! pulse, saw or random wave ([`LfoWave`]; sample and hold, once or twice a cycle, and smooth random,
+//! take their values from a seed with no state) at a rate in hertz, with an optional delay, fade-in
+//! and count of cycles. On the same clock it reads a step sequence ([`Lfo::stepped`]) and a sum of
+//! waves at ratios of the rate ([`Lfo::mix`], [`SubWave`]). Advance it by a
 //! block of frames with [`advance`](Lfo::advance) and read it with [`value`](Lfo::value), in
 //! `-1..=1`. The jumps of a square or a saw are smoothed with PolyBLEP when read with
 //! [`value`](Lfo::value); [`LfoWave::value_at`] gives the ideal curve.
@@ -80,7 +82,7 @@ mod pulse;
 mod sync;
 
 pub use blit::{Blit, BlitOscillator, BlitWave};
-pub use lfo::{Lfo, LfoWave};
+pub use lfo::{Lfo, LfoWave, PulseWidth, SubWave};
 pub use minblep::{MinBlep, MinBlepError, MinBlepTable};
 pub use minblep_oscillator::{MinBlepOscillator, MinBlepSynced, MinBlepWave};
 pub use oscillator::{Oscillator, OscillatorStep, OscillatorWave};

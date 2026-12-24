@@ -1,15 +1,16 @@
 //! Every method of an oscillator and an LFO runs without allocating. Every loop in them is over
 //! the frames asked for or over a fixed count of terms, so none grows with the input.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use assert_no_alloc::assert_no_alloc;
 use tutti_dsp_oscillator::{
     Blit, BlitOscillator, BlitWave, Lfo, LfoWave, MinBlepOscillator, MinBlepSynced, MinBlepTable,
-    MinBlepWave, Oscillator, OscillatorStep, OscillatorWave, PulseOscillator, SyncedOscillator,
+    MinBlepWave, Oscillator, OscillatorStep, OscillatorWave, PulseOscillator, PulseWidth, SubWave,
+    SyncedOscillator,
 };
-use tutti_units::{Hz, Normalized, Phase, SampleRate, Samples, Seconds};
+use tutti_units::{Bipolar, Hz, Normalized, Phase, SampleRate, Samples, Seconds};
 
 const WAVES: [OscillatorWave; 4] = [
     OscillatorWave::Sine,
@@ -208,4 +209,28 @@ fn a_minblep_oscillator_runs_without_allocating() {
         }
     });
     assert!(peak > 0.9 && peak < 3.0, "{peak}");
+}
+
+/// A pulse, a sample and hold twice a cycle, a step sequence and a sum of sub-waves, with a count
+/// of cycles that ends inside the run.
+#[test]
+fn an_lfo_reads_steps_and_sub_waves_without_allocating() {
+    let levels = [0.5, -1.0, 0.25].map(Bipolar::clamped);
+    let waves = [
+        SubWave::new(LfoWave::Pulse {
+            width: PulseWidth::QUARTER,
+        }),
+        SubWave::new(LfoWave::SampleAndHoldTwice { seed: 4 }),
+    ];
+    let mut lfo = Lfo::new(LfoWave::Sine, Hz::new(50.0), SampleRate::HZ_48000)
+        .with_cycles(NonZeroU32::new(5).unwrap());
+    let mut peak = 0.0f64;
+    assert_no_alloc(|| {
+        for _ in 0..1_000 {
+            lfo.advance(Samples::new(16));
+            peak = peak.max(lfo.stepped(&levels).get().abs() + lfo.mix(&waves).abs());
+        }
+    });
+    assert!(peak > 1.0, "{peak}");
+    assert_eq!(lfo.mix(&waves), 0.0);
 }
