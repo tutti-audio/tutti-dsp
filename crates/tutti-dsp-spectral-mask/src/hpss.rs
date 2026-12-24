@@ -71,6 +71,39 @@ impl Power {
     pub const WIENER: Self = Self::NEUTRAL;
 }
 
+/// Which [`MaskRule`] makes the masks, without its number: a switch a control can hold beside the
+/// margin of the binary mask and the power of the soft one.
+///
+/// ```
+/// use tutti_dsp_spectral_mask::{Margin, MaskKind, MaskRule, Power};
+///
+/// let rule = MaskKind::Binary.rule(Margin::NONE, Power::WIENER);
+/// assert_eq!(rule, MaskRule::Binary(Margin::NONE));
+/// assert_eq!(rule.kind(), MaskKind::Binary);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "param", derive(tutti_param::Stepped))]
+pub enum MaskKind {
+    /// [`MaskRule::Soft`].
+    #[default]
+    Soft,
+    /// [`MaskRule::Binary`].
+    Binary,
+}
+
+impl MaskKind {
+    /// The rule of this kind: the binary mask takes `margin`, the soft one `power`, and the other
+    /// number is not read.
+    #[must_use]
+    pub const fn rule(self, margin: Margin, power: Power) -> MaskRule {
+        match self {
+            Self::Soft => MaskRule::Soft(power),
+            Self::Binary => MaskRule::Binary(margin),
+        }
+    }
+}
+
 /// How the harmonic-enhanced and percussive-enhanced magnitudes become masks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -82,10 +115,52 @@ pub enum MaskRule {
     Soft(Power),
 }
 
+impl MaskRule {
+    /// Which rule this is, without its number.
+    #[must_use]
+    pub const fn kind(self) -> MaskKind {
+        match self {
+            Self::Soft(_) => MaskKind::Soft,
+            Self::Binary(_) => MaskKind::Binary,
+        }
+    }
+}
+
 impl Default for MaskRule {
     /// The soft mask of the Wiener power.
     fn default() -> Self {
         Self::Soft(Power::WIENER)
+    }
+}
+
+/// `Margin` and `Power` are params in their own number: a write outside the range, or a NaN, is
+/// refused. A `KernelLength` is stepped: the step is the values either side of the middle one.
+#[cfg(feature = "param")]
+mod param {
+    use tutti_param::{ByUnit, ParamValue, Stepped};
+
+    use super::{KernelLength, Margin, Power};
+
+    impl ParamValue for Margin {
+        type Encoding = ByUnit;
+    }
+
+    impl ParamValue for Power {
+        type Encoding = ByUnit;
+    }
+
+    /// A window of up to `2^21 - 1` values; a longer one is stored as that.
+    impl Stepped for KernelLength {
+        const COUNT: u32 = 1 << 20;
+
+        fn to_step(self) -> u32 {
+            u32::try_from(self.half()).map_or(Self::COUNT - 1, |half| half.min(Self::COUNT - 1))
+        }
+
+        fn from_step(index: u32) -> Self {
+            // Below `COUNT`, so the odd length fits a `usize` of 32 bits.
+            Self(2 * index.min(Self::COUNT - 1) as usize + 1)
+        }
     }
 }
 

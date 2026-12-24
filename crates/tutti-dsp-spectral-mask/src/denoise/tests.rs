@@ -576,3 +576,31 @@ fn a_decision_directed_rule_keeps_its_state_across_new_settings() {
     changed.set_floor(floor(0.95));
     assert_eq!(gain!(changed, 1.0), 0.95);
 }
+
+/// A `Param` of each gain-rule setting holds its number: a clone reads what was stored, and a write
+/// outside the range is refused.
+#[cfg(feature = "param")]
+#[test]
+fn the_gain_rule_settings_are_param_values_with_their_own_ranges() {
+    use tutti_param::{Param, ParamValue};
+
+    /// `edge` is the upper end of the range and `past` the first number checked beyond it.
+    fn check<P: ParamValue + core::fmt::Debug>(start: P, next: P, edge: f64, past: f64) {
+        let control = Param::new(start);
+        let reader = control.clone();
+        control.store(next);
+        assert_eq!(reader.load(), next);
+        assert_eq!(P::checked_from_cell(next.to_cell()), Some(next));
+        assert!(P::checked_from_cell(edge).is_some());
+        assert_eq!(P::checked_from_cell(past), None);
+        assert_eq!(P::checked_from_cell(f64::NAN), None);
+        assert_eq!(P::from_cell(past).to_cell(), edge);
+    }
+
+    let over = |v| OverSubtraction::new(v).unwrap();
+    check(over(1.0), over(5.0), 20.0, 21.0);
+    let floor = |v| SpectralFloor::new(v).unwrap();
+    check(floor(0.0), floor(0.25), 1.0, 1.5);
+    let smoothing = |v| Smoothing::new(v).unwrap();
+    check(smoothing(0.0), smoothing(0.98), 0.999, 1.0);
+}

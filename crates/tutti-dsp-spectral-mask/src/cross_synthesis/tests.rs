@@ -643,3 +643,24 @@ fn a_lifter_changed_while_the_stream_runs_applies_from_the_next_frames() {
     assert_eq!(second[2 * WINDOW..], want[4_096 + 2 * WINDOW..]);
     assert_ne!(second[2 * WINDOW..], kept[4_096 + 2 * WINDOW..]);
 }
+
+/// A `Param<Lifter>` carries the cutoff as a step, the cutoff less one.
+#[cfg(feature = "param")]
+#[test]
+fn a_lifter_is_a_param_value() {
+    use tutti_param::{Param, ParamValue, Stepped};
+
+    let lifter = |n| Lifter::new(n).unwrap();
+    let control = Param::new(lifter(1));
+    let reader = control.clone();
+    control.store(lifter(40));
+    assert_eq!(reader.load(), lifter(40));
+    assert_eq!(lifter(40).to_cell(), 39.0);
+    assert_eq!(Lifter::checked_from_cell(0.0), Some(lifter(1)));
+    assert_eq!(Lifter::checked_from_cell(2.5), None);
+    assert_eq!(Lifter::checked_from_cell(-1.0), None);
+    assert_eq!(Lifter::checked_from_cell(f64::NAN), None);
+    assert_eq!(<Lifter as Stepped>::COUNT, 1 << 20);
+    assert_eq!(Lifter::from_cell(1e12), lifter(1 << 20));
+    assert_eq!(lifter((1 << 20) + 5).to_step(), (1 << 20) - 1);
+}

@@ -348,3 +348,60 @@ fn a_frame_of_masks_checks_its_shape_and_its_values() {
         Err(MaskError::NotAMagnitude { frame: 0, bin: 1 })
     );
 }
+
+/// A `Param` of each separation setting: a clone reads what was stored, a number's cell is the
+/// number and a window's is the values either side of its middle, and a write the type cannot hold
+/// is refused.
+#[cfg(feature = "param")]
+#[test]
+fn the_separation_settings_are_param_values() {
+    use tutti_param::{Param, ParamValue, Stepped};
+
+    fn carries<P: ParamValue + core::fmt::Debug>(start: P, next: P, cell: f64) {
+        let control = Param::new(start);
+        let reader = control.clone();
+        control.store(next);
+        assert_eq!(reader.load(), next);
+        assert_eq!(next.to_cell(), cell);
+        assert_eq!(P::checked_from_cell(cell), Some(next));
+        assert_eq!(P::checked_from_cell(f64::NAN), None);
+    }
+
+    carries(Margin::NONE, margin(3.0), 3.0);
+    assert_eq!(Margin::checked_from_cell(0.5), None);
+    assert_eq!(Margin::from_cell(2000.0), Margin::MAX);
+    let power = |p| Power::new(p).unwrap();
+    carries(Power::WIENER, power(8.0), 8.0);
+    assert_eq!(Power::checked_from_cell(17.0), None);
+    assert_eq!(Power::from_cell(17.0), Power::MAX);
+
+    carries(KernelLength::ONE, kernel(17), 8.0);
+    assert_eq!(
+        KernelLength::checked_from_cell(0.0),
+        Some(KernelLength::ONE)
+    );
+    assert_eq!(KernelLength::checked_from_cell(1.5), None);
+    assert_eq!(KernelLength::checked_from_cell(-1.0), None);
+    assert_eq!(<KernelLength as Stepped>::COUNT, 1 << 20);
+    let longest = kernel((1 << 21) - 1);
+    assert_eq!(KernelLength::from_cell(1e12), longest);
+    assert_eq!(kernel((1 << 21) + 1).to_step(), longest.to_step());
+    assert_eq!(longest.to_step(), (1 << 20) - 1);
+
+    carries(MaskKind::default(), MaskKind::Binary, 1.0);
+    assert_eq!(MaskKind::from_cell(0.0), MaskKind::Soft);
+    assert_eq!(MaskKind::checked_from_cell(2.0), None);
+}
+
+#[test]
+fn a_mask_kind_and_its_numbers_make_the_rule_of_that_kind() {
+    let (beta, p) = (margin(3.0), Power::new(8.0).unwrap());
+    for (kind, rule) in [
+        (MaskKind::Soft, MaskRule::Soft(p)),
+        (MaskKind::Binary, MaskRule::Binary(beta)),
+    ] {
+        assert_eq!(kind.rule(beta, p), rule);
+        assert_eq!(rule.kind(), kind);
+    }
+    assert_eq!(MaskKind::default(), MaskRule::default().kind());
+}

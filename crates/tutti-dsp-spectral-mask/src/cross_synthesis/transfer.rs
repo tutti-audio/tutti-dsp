@@ -34,6 +34,27 @@ use crate::hpss::MaskError;
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Lifter(usize);
 
+/// A `Lifter` is stepped: the step is the cutoff less one.
+#[cfg(feature = "param")]
+mod param {
+    use tutti_param::Stepped;
+
+    use super::Lifter;
+
+    /// A cutoff of up to `2^20`; a longer one is stored as that.
+    impl Stepped for Lifter {
+        const COUNT: u32 = 1 << 20;
+
+        fn to_step(self) -> u32 {
+            u32::try_from(self.0 - 1).map_or(Self::COUNT - 1, |step| step.min(Self::COUNT - 1))
+        }
+
+        fn from_step(index: u32) -> Self {
+            Self(index.min(Self::COUNT - 1) as usize + 1)
+        }
+    }
+}
+
 /// What building a cross-synthesis refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]

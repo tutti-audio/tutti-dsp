@@ -32,6 +32,7 @@
 //!
 //! - `stft` (off by default): `Hpss`, `Denoiser` and `CrossSynthesizer`, which run the masks, the gain rules and the cross-synthesis on audio inside an `Stft` of `tutti-dsp-stft`. It turns on the `fft` feature of `tutti-dsp-stft` and of `tutti-dsp-analysis`. The STFT needs `std`, so the feature makes the crate `std`.
 //! - `serde` (off by default): `Serialize` and `Deserialize` of the mask and gain-rule settings, the noise profile, the search window and the range-checked values. It enables no `std` and no `stft`..
+//! - `param` (off by default): `Margin`, `Power`, `OverSubtraction`, `SpectralFloor`, `Smoothing`, `KernelLength`, `MaskKind` and, with `stft`, `Lifter` are each a `tutti_param::ParamValue`, so each can be a `tutti_param::Param`. It enables no `std` and no `stft`.
 //!
 //! # Examples
 //!
@@ -79,8 +80,8 @@ pub use denoise::{
 #[cfg(feature = "stft")]
 pub use hpss::{Hpss, Part};
 pub use hpss::{
-    HpssConfig, KernelLength, Margin, MaskError, MaskRule, Masks, Power, hpss_masks, mask_frame,
-    median_along_frequency, median_along_time,
+    HpssConfig, KernelLength, Margin, MaskError, MaskKind, MaskRule, Masks, Power, hpss_masks,
+    mask_frame, median_along_frequency, median_along_time,
 };
 
 // The README's examples are compiled as tests.

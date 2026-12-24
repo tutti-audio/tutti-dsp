@@ -18,6 +18,12 @@ use tutti_units::{Real, Unit};
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct Smoothing(f64);
 
+/// A smoothing is a param in its own number: a write outside the range, or a NaN, is refused.
+#[cfg(feature = "param")]
+impl tutti_param::ParamValue for Smoothing {
+    type Encoding = tutti_param::ByUnit;
+}
+
 /// The per-bin state of the decision-directed rule: the last frame's estimate of the clean
 /// signal's power over the noise's, `G'^2 gamma'`.
 #[derive(Clone, Debug, PartialEq)]

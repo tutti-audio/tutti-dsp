@@ -1151,6 +1151,7 @@ dependencies = [
  "tutti-dsp-fixtures",
  "tutti-dsp-stft",
  "tutti-dsp-window",
+ "tutti-param",
  "tutti-spectrum",
  "tutti-test-support",
  "tutti-units",

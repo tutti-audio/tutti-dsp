@@ -21,6 +21,22 @@ pub struct OverSubtraction(f64);
 #[cfg_attr(feature = "serde", unit(Serde))]
 pub struct SpectralFloor(f64);
 
+/// Each setting is a param in its own number: a write outside the range, or a NaN, is refused.
+#[cfg(feature = "param")]
+mod param {
+    use tutti_param::{ByUnit, ParamValue};
+
+    use super::{OverSubtraction, SpectralFloor};
+
+    impl ParamValue for OverSubtraction {
+        type Encoding = ByUnit;
+    }
+
+    impl ParamValue for SpectralFloor {
+        type Encoding = ByUnit;
+    }
+}
+
 /// Spectral subtraction (S. F. Boll, "Suppression of acoustic noise in speech using spectral
 /// subtraction", IEEE Trans. ASSP 27(2), 1979), as a gain: with the noisy magnitude `X` and the
 /// noise's `N`, the gain is `1 - alpha N / X`, limited to the range from the floor `beta` and 1. A bin with no

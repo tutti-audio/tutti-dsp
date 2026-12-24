@@ -27,6 +27,10 @@ stft = ["dep:tutti-dsp-stft", "tutti-dsp-stft/fft", "dep:tutti-buffers", "dep:re
 # `Serialize` and `Deserialize` of the mask and gain-rule settings, the noise profile, the search
 # window and the range-checked values. Off by default, and it enables no `std` and no `stft`.
 serde = ["dep:serde", "tutti-units/serde", "tutti-spectrum/serde"]
+# The mask and gain-rule settings, and with `stft` the `Lifter`, as the values of a
+# `tutti_param::Param`, so each can be a control another thread writes. Off by default, and it
+# enables no `std` and no `stft`.
+param = ["dep:tutti-param"]
 
 [dependencies]
 # `Real`, the float of the masks and rules, and `Latency` of a processor.
@@ -40,6 +44,8 @@ tutti-dsp-analysis.workspace = true
 thiserror.workspace = true
 # `Serialize` and `Deserialize`, behind the `serde` feature.
 serde = { workspace = true, optional = true }
+# `ParamValue` and `Stepped`, behind the `param` feature.
+tutti-param = { workspace = true, optional = true }
 # `Stft` and its geometry, the transform the processor runs inside.
 tutti-dsp-stft = { workspace = true, optional = true }
 # `Float`, `ChannelCount`, `Planes` and `PlanesMut`, the blocks the processor takes.
